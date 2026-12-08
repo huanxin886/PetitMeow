@@ -12,6 +12,9 @@
 #include <utility>
 #include <vector>
 
+#include "petit/dialogue_detector.hpp"
+#include "petit/exploration_vision.hpp"
+#include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
 #include "../task_internal.hpp"
@@ -24,6 +27,8 @@ constexpr double kArrivalRadiusTiles = 0.85;
 constexpr double kFallbackDegPerCamPx = 0.25;
 constexpr double kCoastArrivedOceanRatio = 0.14;
 constexpr double kHorizonOceanRatioThresh = 0.08;
+constexpr double kSurfExtendMinOceanRatio = 0.02;
+constexpr double kAheadCorridorWaterStopThresh = 0.22;
 constexpr int kDx4[4] = {1, -1, 0, 0};
 constexpr int kDy4[4] = {0, 0, 1, -1};
 constexpr int kDx8[8] = {1, -1, 0, 0, 1, 1, -1, -1};
@@ -41,45 +46,145 @@ bool ieq_ascii(std::string_view a, std::string_view b) noexcept {
     return true;
 }
 
-// 4-连通边界泛洪提取与栅格外缘连通的外海 WaterDeep 掩膜（严格剥离内陆小水潭与淡水湖）。
+// 提取外海 WaterDeep 掩膜：
+// 先对 WaterDeep 做 3x3 形态学腐蚀（仅保留宽度 >= 3 格的开阔外海核，掐断 1~2 格宽内陆河入海口，
+// 防止外海泛洪沿河口倒灌进内陆环河导致岸格误选河岸），再从栅格外缘 4-连通泛洪外海核，
+// 最后在 WaterDeep 内 8-邻域外扩 1 格还原真实外海海岸线；若微小合成图无 3x3 外海核则平滑回退常规边界泛洪。
 std::vector<std::uint8_t> compute_outer_ocean_mask(const WeightedTraversableGrid& grid, bool* out_any = nullptr) {
     const int w = grid.width();
     const int h = grid.height();
-    std::vector<std::uint8_t> outer(static_cast<std::size_t>(std::max(0, w * h)), 0);
+    const std::size_t n = static_cast<std::size_t>(std::max(0, w * h));
+    std::vector<std::uint8_t> outer(n, 0);
     if (w <= 0 || h <= 0) {
         if (out_any) *out_any = false;
         return outer;
     }
 
-    std::queue<Point> q;
-    auto push_if_water = [&](int gx, int gy) {
-        const auto idx = static_cast<std::size_t>(gy * w + gx);
-        if (outer[idx] == 0 && grid.cell_kind(gx, gy) == GridCellKind::WaterDeep) {
-            outer[idx] = 1;
-            q.push({gx, gy});
-        }
+    auto is_ocean_or_outer_void = [&](int gx, int gy) noexcept -> bool {
+        if (gx < 0 || gy < 0 || gx >= w || gy >= h) return true;
+        const GridCellKind k = grid.cell_kind(gx, gy);
+        return k == GridCellKind::WaterDeep || k == GridCellKind::Blocked;
     };
-    for (int gx = 0; gx < w; ++gx) {
-        push_if_water(gx, 0);
-        push_if_water(gx, h - 1);
+
+    // 1. 形态学腐蚀求开阔外海核：完整岛图优先尝试 5x5 腐蚀（掐断 3~4 格宽东侧内陆河入海口），
+    //    若核为空则平滑降级 3x3 腐蚀（兼容中等/合成栅格）。
+    auto build_outer_with_radius = [&](int radius) -> bool {
+        std::vector<std::uint8_t> core(n, 0);
+        for (int gy = 0; gy < h; ++gy) {
+            for (int gx = 0; gx < w; ++gx) {
+                if (grid.cell_kind(gx, gy) != GridCellKind::WaterDeep) continue;
+                bool all_open = true;
+                for (int dy = -radius; dy <= radius && all_open; ++dy) {
+                    for (int dx = -radius; dx <= radius; ++dx) {
+                        if (!is_ocean_or_outer_void(gx + dx, gy + dy)) {
+                            all_open = false;
+                            break;
+                        }
+                    }
+                }
+                if (all_open) {
+                    core[static_cast<std::size_t>(gy * w + gx)] = 1;
+                }
+            }
+        }
+
+        std::vector<std::uint8_t> core_outer(n, 0);
+        std::queue<Point> q;
+        auto push_core = [&](int gx, int gy) {
+            if (gx < 0 || gy < 0 || gx >= w || gy >= h) return;
+            const auto idx = static_cast<std::size_t>(gy * w + gx);
+            if (core_outer[idx] == 0 && core[idx] != 0) {
+                core_outer[idx] = 1;
+                q.push({gx, gy});
+            }
+        };
+        const int margin = std::min(3, std::max(1, std::min(w, h) / 6));
+        for (int gy = 0; gy < h; ++gy) {
+            for (int gx = 0; gx < w; ++gx) {
+                if (gx < margin || gx >= w - margin || gy < margin || gy >= h - margin) {
+                    push_core(gx, gy);
+                }
+            }
+        }
+        while (!q.empty()) {
+            const Point p = q.front();
+            q.pop();
+            for (int d = 0; d < 4; ++d) {
+                push_core(p.x + kDx4[d], p.y + kDy4[d]);
+            }
+        }
+
+        // 在 WaterDeep 内做 radius 步 8-邻域外扩还原真实外海海岸线（绝不深入窄河口）。
+        std::vector<std::uint8_t> cur = core_outer;
+        for (int step = 0; step < radius; ++step) {
+            std::vector<std::uint8_t> nxt = cur;
+            for (int gy = 0; gy < h; ++gy) {
+                for (int gx = 0; gx < w; ++gx) {
+                    const auto idx = static_cast<std::size_t>(gy * w + gx);
+                    if (cur[idx] != 0 || grid.cell_kind(gx, gy) != GridCellKind::WaterDeep) continue;
+                    for (int d = 0; d < 8; ++d) {
+                        const int nx = gx + kDx8[d];
+                        const int ny = gy + kDy8[d];
+                        if (nx >= 0 && ny >= 0 && nx < w && ny < h &&
+                            cur[static_cast<std::size_t>(ny * w + nx)] != 0) {
+                            nxt[idx] = 1;
+                            break;
+                        }
+                    }
+                }
+            }
+            cur = std::move(nxt);
+        }
+        bool any_found = false;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (cur[i] != 0) {
+                outer[i] = 1;
+                any_found = true;
+            }
+        }
+        return any_found;
+    };
+
+    bool any = false;
+    if (w >= 32 && h >= 24) {
+        any = build_outer_with_radius(2);
     }
-    for (int gy = 0; gy < h; ++gy) {
-        push_if_water(0, gy);
-        push_if_water(w - 1, gy);
+    if (!any) {
+        any = build_outer_with_radius(1);
     }
 
-    bool any = !q.empty();
-    while (!q.empty()) {
-        const Point p = q.front();
-        q.pop();
-        for (int d = 0; d < 4; ++d) {
-            const int nx = p.x + kDx4[d];
-            const int ny = p.y + kDy4[d];
-            if (nx >= 0 && ny >= 0 && nx < w && ny < h) {
-                push_if_water(nx, ny);
+    // 4. 兜底：若极小合成测试栅格海边仅 1~2 格宽导致 core_outer 为空，退回传统边界 4-连通泛洪。
+    if (!any) {
+        std::queue<Point> q;
+        auto push_if_water = [&](int gx, int gy) {
+            const auto idx = static_cast<std::size_t>(gy * w + gx);
+            if (outer[idx] == 0 && grid.cell_kind(gx, gy) == GridCellKind::WaterDeep) {
+                outer[idx] = 1;
+                q.push({gx, gy});
+            }
+        };
+        for (int gx = 0; gx < w; ++gx) {
+            push_if_water(gx, 0);
+            push_if_water(gx, h - 1);
+        }
+        for (int gy = 0; gy < h; ++gy) {
+            push_if_water(0, gy);
+            push_if_water(w - 1, gy);
+        }
+        any = !q.empty();
+        while (!q.empty()) {
+            const Point p = q.front();
+            q.pop();
+            for (int d = 0; d < 4; ++d) {
+                const int nx = p.x + kDx4[d];
+                const int ny = p.y + kDy4[d];
+                if (nx >= 0 && ny >= 0 && nx < w && ny < h) {
+                    push_if_water(nx, ny);
+                }
             }
         }
     }
+
     if (out_any) *out_any = any;
     return outer;
 }
@@ -156,7 +261,10 @@ public:
 
     void close() noexcept {
         if (ctx_ != nullptr) {
-            (void)close_mobile_map(*ctx_);
+            try {
+                (void)close_mobile_map(*ctx_);
+            } catch (...) {
+            }
             ctx_ = nullptr;
         }
     }
@@ -175,19 +283,91 @@ void turn_camera_smooth(TaskContext& ctx,
                                   0.08, 0.45);
     double rem = normalize_angle_deg(delta_deg);
     for (int i = 0; i < 6 && std::abs(rem) >= 4.0 && !ctx.should_stop(); ++i) {
-        const double step_px = std::clamp(rem / dpp, -120.0, 120.0);
+        const double step_px = std::clamp(rem / dpp, -180.0, 180.0);
         if (std::abs(step_px) < 4.0) break;
-        (void)joy.drag_camera(step_px, 0.0, 4, 0.015, false);
+        (void)joy.drag_camera(step_px, 0.0, 8, 0.025, false);
         const double applied = step_px * dpp;
         if (nav != nullptr && nav->active()) {
             (void)nav->record_yaw_delta(static_cast<float>(applied));
         }
         rem -= applied;
-        sleep_interruptible(ctx, 0.04);
+        if (std::abs(rem) >= 4.0 && !ctx.should_stop()) {
+            sleep_interruptible(ctx, 0.12);
+        }
     }
 }
 
-// 朝当前镜头正前方守卫直走最多 max_s 秒，实时检测见海早停（ocean_ratio >= 0.14）与卡墙。
+const CoastalSegmenterAI* active_coastal_segmenter(const TaskContext& ctx) noexcept {
+    return (ctx.coastal_ai && ctx.coastal_ai->segmenter.ready())
+               ? &ctx.coastal_ai->segmenter
+               : nullptr;
+}
+
+// 优先调用 segment_coastal_scene（接入 coastal_seg.onnx，未就绪时平滑降级纯 C++ segment_open_ocean），
+// 仅当 ocean_ratio >= 0.02 时合并连通近海冷白浪（并排除木码头掩膜）以防顶白浪空气墙。
+struct SurfAwareOceanCheck {
+    OceanSegmentResult raw;
+    Image effective_mask;
+    double effective_ratio = 0.0;
+    double horizon_ratio = 0.0;
+    double ahead_corridor_water = 0.0;
+    double lower_ocean_ratio = 0.0;
+    bool is_sky_only = false;
+
+    ImageView mask_view() const noexcept {
+        return effective_mask.empty() ? raw.mask_small.view() : effective_mask.view();
+    }
+
+    bool arrived_at_coast() const noexcept {
+        return !is_sky_only &&
+               (effective_ratio >= kCoastArrivedOceanRatio ||
+                ahead_corridor_water >= kAheadCorridorWaterStopThresh);
+    }
+};
+
+SurfAwareOceanCheck evaluate_ocean_with_surf(const ImageView& frame_bgr,
+                                             const CoastalSegmenterAI* seg_ai = nullptr,
+                                             const CoordMapper* mapper = nullptr) {
+    SurfAwareOceanCheck out{};
+    const CoastalSceneSegment scene = segment_coastal_scene(frame_bgr, seg_ai, mapper);
+    out.raw = scene.ocean;
+    out.effective_ratio = out.raw.ocean_ratio;
+    if (out.raw.ocean_ratio >= kSurfExtendMinOceanRatio && !out.raw.mask_small.empty()) {
+        out.effective_mask = extend_ocean_with_surf(
+            frame_bgr, out.raw.mask_small.view(), scene.pier_mask_small.view());
+        if (!out.effective_mask.empty()) {
+            const int total = out.effective_mask.width() * out.effective_mask.height();
+            if (total > 0) {
+                out.effective_ratio = std::max(
+                    out.raw.ocean_ratio,
+                    static_cast<double>(count_nonzero(out.effective_mask.view())) /
+                        static_cast<double>(total));
+            }
+        }
+    }
+    const ImageView mv = out.mask_view();
+    out.horizon_ratio = ahead_horizon_ocean_ratio(mv);
+    if (!mv.empty()) {
+        const int w = mv.width();
+        const int h = mv.height();
+        const Rect ahead_r{w * 540 / 1280, h * 230 / 720,
+                           std::max(1, w * 200 / 1280), std::max(1, h * 180 / 720)};
+        out.ahead_corridor_water = static_cast<double>(count_nonzero(mv, ahead_r)) /
+                                   static_cast<double>(std::max(1, ahead_r.area()));
+        // 防仰角/对话夜空误判海面：若掩膜仅悬在顶部 35% 天空带且中下部（y >= 35%）海洋占比 < 1.5%、
+        // 正前方走廊 < 2%，判定为纯天空误分割，绝不触发到位。
+        const int split_y = std::clamp(static_cast<int>(std::lround(h * 0.35)), 1, std::max(1, h - 1));
+        const Rect lower_r{0, split_y, w, std::max(1, h - split_y)};
+        out.lower_ocean_ratio = static_cast<double>(count_nonzero(mv, lower_r)) /
+                                static_cast<double>(std::max(1, lower_r.area()));
+        out.is_sky_only = (out.effective_ratio > 0.0) &&
+                          (out.lower_ocean_ratio < 0.015) &&
+                          (out.ahead_corridor_water < 0.02);
+    }
+    return out;
+}
+
+// 朝当前镜头正前方守卫直走最多 max_s 秒，实时检测见海早停（含白浪扩展防空气墙）与卡墙。
 bool guarded_walk_to_ocean(TaskContext& ctx,
                            VirtualJoystick& joy,
                            NavSession* nav,
@@ -195,9 +375,18 @@ bool guarded_walk_to_ocean(TaskContext& ctx,
                            bool& out_stalled,
                            Image& io_last_frame) {
     out_stalled = false;
+    struct JoyMoveGuard {
+        VirtualJoystick& joy_ref;
+        ~JoyMoveGuard() noexcept { joy_ref.release_move(); }
+    } move_guard{joy};
+
+    if (ctx.should_stop()) {
+        return false;
+    }
     VisualOdometry2D local_vo;
     StallDetector local_stall(4, 1.2, 0.15);
     double walked = 0.0;
+    double last_jump_s = -1e9;
     while (walked < max_s && !ctx.should_stop()) {
         const double seg = std::min(0.25, max_s - walked);
         const bool release_now = (walked + seg + 1e-4 >= max_s);
@@ -208,33 +397,52 @@ bool guarded_walk_to_ocean(TaskContext& ctx,
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty()) continue;
 
+        // 直行途中遇到 1 层台子/小溪亮出黄色跳跃圆钮：保持前推并发按跳翻越，不误判为卡滞。
+        bool auto_jumped = false;
+        if (ctx.mapper != nullptr && ctx.clock != nullptr && (ctx.clock->now_s() - last_jump_s) >= 0.55 &&
+            ::petit::JumpPromptDetector::is_visible(cap.value.view(), *ctx.mapper)) {
+            (void)joy.tap_slot("jump_button", 0.05, !release_now);
+            last_jump_s = ctx.clock->now_s();
+            auto_jumped = true;
+        }
+
         if (nav != nullptr && nav->active()) {
             MotionCommand cmd{seg, true, false, 0.0, 1.0, 0.0};
             (void)nav->record_motion(io_last_frame, cap.value, cmd);
-            if (nav->is_stalled()) {
+            if (!auto_jumped && nav->is_stalled()) {
                 out_stalled = true;
                 io_last_frame = std::move(cap.value);
-                joy.release_move();
                 return false;
             }
         } else if (!io_last_frame.empty()) {
             const auto obs = local_vo.estimate(io_last_frame.view(), cap.value.view());
-            if (local_stall.update(true, obs)) {
+            if (!auto_jumped && local_stall.update(true, obs)) {
                 out_stalled = true;
                 io_last_frame = std::move(cap.value);
-                joy.release_move();
                 return false;
             }
         }
 
-        const auto oseg = segment_open_ocean(cap.value.view());
+        // 对话弹窗/奶油气泡在场时镜头会被抬起露夜空，严禁误判到位，立刻标卡滞交由外层自愈。
+        if (ctx.mapper != nullptr) {
+            const ImageView cv = cap.value.view();
+            const bool in_dialogue =
+                DialogueDetector::has_cream_bubble_body(cv, *ctx.mapper) ||
+                (ctx.dialogue != nullptr && ctx.dialogue->detect(cv, *ctx.mapper).has_value());
+            if (in_dialogue) {
+                out_stalled = true;
+                io_last_frame = std::move(cap.value);
+                return false;
+            }
+        }
+
+        const auto ocheck = evaluate_ocean_with_surf(
+            cap.value.view(), active_coastal_segmenter(ctx), ctx.mapper);
         io_last_frame = std::move(cap.value);
-        if (oseg.ocean_ratio >= kCoastArrivedOceanRatio) {
-            joy.release_move();
+        if (ocheck.arrived_at_coast()) {
             return true;
         }
     }
-    joy.release_move();
     return false;
 }
 
@@ -263,41 +471,139 @@ NavTaskProfile nav_profile_from_tag(std::string_view task_tag) noexcept {
     return NavTaskProfile::AutoNavigate;
 }
 
-std::optional<TileCoord> NavSession::find_nearest_shore_tile(float tx,
-                                                             float ty,
-                                                             std::string_view task_tag) const {
+std::optional<TileCoord> NavSession::find_nearest_shore_tile_filtered(
+    float tx,
+    float ty,
+    std::string_view task_tag,
+    const std::set<std::pair<int, int>>* excluded_shores) const {
     if (!active_ || grid_.empty() || !std::isfinite(tx) || !std::isfinite(ty)) return std::nullopt;
+    const int w = grid_.width();
+    const int h = grid_.height();
     bool has_outer = false;
     const std::vector<std::uint8_t> outer = compute_outer_ocean_mask(grid_, &has_outer);
 
-    auto search = [&](bool require_outer, bool avoid_cliff) -> std::optional<TileCoord> {
+    auto is_excluded = [&](int gx, int gy) noexcept {
+        return excluded_shores != nullptr && excluded_shores->count({gx, gy}) > 0;
+    };
+
+    auto check_shore_adj = [&](int gx, int gy, bool require_outer) -> std::pair<bool, bool> {
+        if (require_outer) {
+            return check_adj_outer_ocean(grid_, outer, gx, gy);
+        }
+        bool adj8 = false;
+        for (int d = 0; d < 8; ++d) {
+            const int nx = gx + kDx8[d];
+            const int ny = gy + kDy8[d];
+            if (grid_.in_bounds(nx, ny) && grid_.cell_kind(nx, ny) == GridCellKind::WaterDeep) {
+                adj8 = true;
+                if (d < 4) return {true, true};
+            }
+        }
+        return {adj8, false};
+    };
+
+    // 1. 单源 Dijkstra 计算真实绕河/绕建筑步行代价（严格复用 grid_.edge_cost 与区域权限），
+    //    彻底替代纯直线欧氏距离选岸，防止执着冲击被宽河隔断的假近岸！
+    const int sx0 = std::clamp(static_cast<int>(std::floor(tx)), 0, w - 1);
+    const int sy0 = std::clamp(static_cast<int>(std::floor(ty)), 0, h - 1);
+    if (const auto start_opt = grid_.nearest_walkable_cell(sx0, sy0, 8); start_opt.has_value()) {
+        const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+        std::vector<double> dist(n, kInfCost);
+        auto idx_of = [w](int gx, int gy) noexcept {
+            return static_cast<std::size_t>(gy) * static_cast<std::size_t>(w) + static_cast<std::size_t>(gx);
+        };
+        struct Node {
+            double cost = 0.0;
+            int idx = 0;
+            bool operator>(const Node& rhs) const noexcept { return cost > rhs.cost; }
+        };
+        std::priority_queue<Node, std::vector<Node>, std::greater<Node>> pq;
+        const std::size_t sidx = idx_of(start_opt->x, start_opt->y);
+        dist[sidx] = 0.0;
+        pq.push({0.0, static_cast<int>(sidx)});
+
+        while (!pq.empty()) {
+            const Node cur = pq.top();
+            pq.pop();
+            const auto cidx = static_cast<std::size_t>(cur.idx);
+            if (cur.cost > dist[cidx] + 1e-9) continue;
+            const int cx = cur.idx % w;
+            const int cy = cur.idx / w;
+            for (int d = 0; d < 8; ++d) {
+                const int nx = cx + kDx8[d];
+                const int ny = cy + kDy8[d];
+                if (!grid_.in_bounds(nx, ny)) continue;
+                const double ec = grid_.edge_cost(cx, cy, nx, ny);
+                if (!std::isfinite(ec)) continue;
+                const double nc = cur.cost + ec;
+                const std::size_t nidx = idx_of(nx, ny);
+                if (nc + 1e-9 < dist[nidx]) {
+                    dist[nidx] = nc;
+                    pq.push({nc, static_cast<int>(nidx)});
+                }
+            }
+        }
+
+        auto pick_dijkstra = [&](bool require_outer, bool avoid_cliff, bool prefer_open_beach) -> std::optional<TileCoord> {
+            std::optional<TileCoord> best;
+            double best_cost = std::numeric_limits<double>::infinity();
+            double best_d2 = std::numeric_limits<double>::infinity();
+            bool best_pref = false;
+            for (int gy = 0; gy < h; ++gy) {
+                for (int gx = 0; gx < w; ++gx) {
+                    const double c = dist[idx_of(gx, gy)];
+                    if (!std::isfinite(c)) continue;
+                    if (grid_.cell_kind(gx, gy) != GridCellKind::Walkable) continue;
+                    if (is_excluded(gx, gy)) continue;
+                    if (!is_point_allowed(static_cast<float>(gx) + 0.5f, static_cast<float>(gy) + 0.5f, task_tag)) {
+                        continue;
+                    }
+                    if (avoid_cliff && has_neighbor_kind8(grid_, gx, gy, GridCellKind::CliffHigh)) continue;
+                    if (prefer_open_beach && count_unwalkable_neighbors8(grid_, gx, gy) > 4) continue;
+                    const auto [adj8, adj4] = check_shore_adj(gx, gy, require_outer);
+                    if (!adj8) continue;
+
+                    const double dx = static_cast<double>(gx) + 0.5 - static_cast<double>(tx);
+                    const double dy = static_cast<double>(gy) + 0.5 - static_cast<double>(ty);
+                    const double d2 = dx * dx + dy * dy;
+                    const bool better =
+                        (c + 1e-6 < best_cost) ||
+                        (std::abs(c - best_cost) <= 1e-6 &&
+                         ((adj4 && !best_pref) || (adj4 == best_pref && d2 + 1e-9 < best_d2)));
+                    if (better) {
+                        best_cost = c;
+                        best_d2 = d2;
+                        best_pref = adj4;
+                        best = TileCoord{gx, gy};
+                    }
+                }
+            }
+            return best;
+        };
+
+        if (has_outer) {
+            if (auto open_safe = pick_dijkstra(true, true, true); open_safe.has_value()) return open_safe;
+            if (auto safe = pick_dijkstra(true, true, false); safe.has_value()) return safe;
+            if (auto any_outer = pick_dijkstra(true, false, false); any_outer.has_value()) return any_outer;
+        }
+        if (auto safe_any = pick_dijkstra(false, true, false); safe_any.has_value()) return safe_any;
+        if (auto any_w = pick_dijkstra(false, false, false); any_w.has_value()) return any_w;
+    }
+
+    // 2. 兜底回退（兼容隔离合成图单测）：当 Dijkstra 无可达岸格时，按欧氏距离选最近未排除岸格。
+    auto search_euclid = [&](bool require_outer, bool avoid_cliff, bool honor_excl) -> std::optional<TileCoord> {
         std::optional<TileCoord> best;
         double best_d2 = std::numeric_limits<double>::infinity();
         bool best_pref = false;
-        for (int gy = 0; gy < grid_.height(); ++gy) {
-            for (int gx = 0; gx < grid_.width(); ++gx) {
+        for (int gy = 0; gy < h; ++gy) {
+            for (int gx = 0; gx < w; ++gx) {
                 if (grid_.cell_kind(gx, gy) != GridCellKind::Walkable) continue;
+                if (honor_excl && is_excluded(gx, gy)) continue;
                 if (!is_point_allowed(static_cast<float>(gx) + 0.5f, static_cast<float>(gy) + 0.5f, task_tag)) {
                     continue;
                 }
                 if (avoid_cliff && has_neighbor_kind8(grid_, gx, gy, GridCellKind::CliffHigh)) continue;
-
-                bool adj8 = false, adj4 = false;
-                if (require_outer) {
-                    std::tie(adj8, adj4) = check_adj_outer_ocean(grid_, outer, gx, gy);
-                } else {
-                    for (int d = 0; d < 8; ++d) {
-                        const int nx = gx + kDx8[d];
-                        const int ny = gy + kDy8[d];
-                        if (grid_.in_bounds(nx, ny) && grid_.cell_kind(nx, ny) == GridCellKind::WaterDeep) {
-                            adj8 = true;
-                            if (d < 4) {
-                                adj4 = true;
-                                break;
-                            }
-                        }
-                    }
-                }
+                const auto [adj8, adj4] = check_shore_adj(gx, gy, require_outer);
                 if (!adj8) continue;
 
                 const double dx = static_cast<double>(gx) + 0.5 - static_cast<double>(tx);
@@ -313,12 +619,22 @@ std::optional<TileCoord> NavSession::find_nearest_shore_tile(float tx,
         return best;
     };
 
-    if (has_outer) {
-        if (auto safe = search(true, true); safe.has_value()) return safe;
-        if (auto any_outer = search(true, false); any_outer.has_value()) return any_outer;
+    for (bool honor_excl : {true, false}) {
+        if (!honor_excl && excluded_shores == nullptr) break;
+        if (has_outer) {
+            if (auto safe = search_euclid(true, true, honor_excl); safe.has_value()) return safe;
+            if (auto any_outer = search_euclid(true, false, honor_excl); any_outer.has_value()) return any_outer;
+        }
+        if (auto safe_any = search_euclid(false, true, honor_excl); safe_any.has_value()) return safe_any;
+        if (auto any_w = search_euclid(false, false, honor_excl); any_w.has_value()) return any_w;
     }
-    if (auto safe_any = search(false, true); safe_any.has_value()) return safe_any;
-    return search(false, false);
+    return std::nullopt;
+}
+
+std::optional<TileCoord> NavSession::find_nearest_shore_tile(float tx,
+                                                             float ty,
+                                                             std::string_view task_tag) const {
+    return find_nearest_shore_tile_filtered(tx, ty, task_tag, nullptr);
 }
 
 std::vector<TileCoord> NavSession::build_patrol_waypoints(std::string_view task_tag,
@@ -512,8 +828,20 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
     const double deadline = t0 + std::clamp(timeout_s, 3.0, 300.0);
     Image last_frame;
 
+    struct NavJoyReleaseGuard {
+        VirtualJoystick& joy_ref;
+        ~NavJoyReleaseGuard() noexcept { joy_ref.release_all(); }
+    } joy_release_guard{joy};
+
     auto finish = [&](bool ok, bool arrived, std::string msg) -> CoastNavResult {
         joy.release_all();
+        if (ctx.should_stop()) {
+            res.ok = false;
+            res.arrived = false;
+            res.elapsed_s = std::max(0.0, ctx.clock->now_s() - t0);
+            res.message = "任务已停止";
+            return res;
+        }
         res.ok = ok;
         res.arrived = arrived;
         res.elapsed_s = std::max(0.0, ctx.clock->now_s() - t0);
@@ -521,49 +849,119 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
         return res;
     };
 
-    // Tier 1：实拍帧直判（已见大片开阔海直接到位；远海地平线 >= 0.08 守卫直走 <= 2.2s）。
+    if (ctx.should_stop()) {
+        return finish(false, false, "任务已停止");
+    }
+
+    bool pitch_locked = false;
+    auto ensure_pitch_locked = [&]() {
+        if (!pitch_locked && !ctx.should_stop()) {
+            pitch_locked = ::petit::lock_top_down_pitch(ctx, joy, 3);
+        }
+    };
+
+    // Tier 1：实拍帧直判（先极速排查误触对话/来电/播报；已见大片开阔海或近海白浪走廊零触控直接到位；
+    // 远海地平线 >= 0.08 锁俯视后守卫直走 <= 2.2s）。
     if (auto cap = ctx.frames->capture(); cap.ok() && !cap.value.empty()) {
-        const auto oseg = segment_open_ocean(cap.value.view());
         last_frame = std::move(cap.value);
-        if (oseg.ocean_ratio >= kCoastArrivedOceanRatio) {
+        {
+            const ImageView lv = last_frame.view();
+            const auto rec = ::petit::recover_from_accidental_dialogue(
+                ctx, &joy, 12.0, /*relock_pitch_after=*/true, &lv);
+            if (rec.was_blocked) {
+                if (!rec.recovered || ctx.should_stop()) {
+                    return finish(false, false, "误触发对话自愈失败或已停止");
+                }
+                pitch_locked = rec.relocked_pitch;
+                if (auto fresh = ctx.frames->capture(); fresh.ok() && !fresh.value.empty()) {
+                    last_frame = std::move(fresh.value);
+                }
+            }
+        }
+        const auto ocheck = evaluate_ocean_with_surf(
+            last_frame.view(), active_coastal_segmenter(ctx), ctx.mapper);
+        if (ocheck.arrived_at_coast()) {
             return finish(true, true, "当前画面已在海边");
         }
-        if (ahead_horizon_ocean_ratio(oseg.mask_small.view()) >= kHorizonOceanRatioThresh) {
-            bool stalled = false;
-            const double walk_lim = std::min(2.2, std::max(0.25, deadline - ctx.clock->now_s()));
-            if (guarded_walk_to_ocean(ctx, joy, active_ ? this : nullptr, walk_lim, stalled, last_frame)) {
-                return finish(true, true, "沿远海地平线直走已到达海边");
-            }
+        if (ocheck.horizon_ratio >= kHorizonOceanRatioThresh) {
+            ensure_pitch_locked();
             if (ctx.should_stop()) return finish(false, false, "任务已停止");
+            // 压满俯视后重抓帧复检：若是仰角蓝天/夜空，俯视后 horizon_ratio 与下屏海面均归零，跳过 Tier 1 直进 Tier 2。
+            bool horizon_confirmed = true;
+            if (auto pcap = ctx.frames->capture(); pcap.ok() && !pcap.value.empty()) {
+                last_frame = std::move(pcap.value);
+                const auto post_oc = evaluate_ocean_with_surf(
+                    last_frame.view(), active_coastal_segmenter(ctx), ctx.mapper);
+                horizon_confirmed =
+                    post_oc.arrived_at_coast() || (post_oc.horizon_ratio >= kHorizonOceanRatioThresh);
+            }
+            if (horizon_confirmed && !ctx.should_stop()) {
+                bool stalled = false;
+                const double walk_lim = std::min(2.2, std::max(0.25, deadline - ctx.clock->now_s()));
+                if (guarded_walk_to_ocean(ctx, joy, active_ ? this : nullptr, walk_lim, stalled, last_frame)) {
+                    return finish(true, true, "沿远海地平线直走已到达海边");
+                }
+                if (stalled && !ctx.should_stop() && !last_frame.empty()) {
+                    const ImageView lv = last_frame.view();
+                    const auto rec = ::petit::recover_from_accidental_dialogue(ctx, &joy, 12.0, true, &lv);
+                    if (rec.was_blocked && rec.recovered) {
+                        pitch_locked = pitch_locked || rec.relocked_pitch;
+                    }
+                }
+                if (ctx.should_stop()) return finish(false, false, "任务已停止");
+            }
         }
     }
 
-    // Tier 2：缓存岛图快路径（外海 flood-fill -> 最近可达平地岸格 -> A* + VO + 纠偏 + 2×跳败封边，见海即早停）。
+    // Tier 2：缓存岛图快路径（开局仅锁一次俯视 -> 前探定真相机航向 -> Dijkstra 真实绕河选岸 -> 连续不抬指 A* + VO + 纠偏，见海即早停）。
     if (active_ && !grid_.empty() && !ctx.should_stop() && ctx.clock->now_s() < deadline) {
+        ensure_pitch_locked();
+        if (timeout_s >= 8.0 || !pose_.pose().yaw_known) {
+            (void)verify_camera_yaw_by_forward_probe(ctx, joy, /*allow_turn_retry=*/(timeout_s >= 10.0));
+        }
+        if (ctx.should_stop()) return finish(false, false, "任务已停止");
         res.used_cached_map = true;
         int stall_streak = 0;
+        int blind_reached_retries = 0;
+        std::set<std::pair<int, int>> failed_shores;
+        ::petit::MoveReleaseGuard tier2_move_guard(&joy);
         while (!ctx.should_stop() && ctx.clock->now_s() < deadline) {
             (void)poll_overrides();
             const Pose2D p = pose_.pose();
-            auto goal = find_nearest_shore_tile(static_cast<float>(p.x), static_cast<float>(p.y), task_tag_);
+            auto goal = find_nearest_shore_tile_filtered(
+                static_cast<float>(p.x), static_cast<float>(p.y), task_tag_,
+                failed_shores.empty() ? nullptr : &failed_shores);
             if (!goal.has_value()) break;
 
             const auto path = plan_path_to(*goal, /*allow_cliff_jump=*/true);
             if (path.empty()) {
+                // 单岸格因封边或局部孤立暂时无路时，拉黑该岸格周边尝试下一个候选海滩，避免 0 步踢出 Tier 2。
+                for (int dy = -2; dy <= 2; ++dy) {
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        failed_shores.insert({goal->gx + dx, goal->gy + dy});
+                    }
+                }
+                if (failed_shores.size() < 200u) {
+                    continue;
+                }
+                joy.release_move();
                 publish_state("unreachable", *goal, {}, true, {}, "unreachable");
                 break;
             }
 
             Image cur_frame;
-            const bool reached = step_along_path(ctx, joy, last_frame, cur_frame, path, /*max_steps=*/3, "to_coast");
+            const bool reached = step_along_path(
+                ctx, joy, last_frame, cur_frame, path, /*max_steps=*/8, "to_coast", /*keep_holding=*/true);
             if (!cur_frame.empty()) {
                 last_frame = std::move(cur_frame);
-                const auto oseg = segment_open_ocean(last_frame.view());
-                if (oseg.ocean_ratio >= kCoastArrivedOceanRatio) {
+                const auto ocheck = evaluate_ocean_with_surf(
+                    last_frame.view(), active_coastal_segmenter(ctx), ctx.mapper);
+                if (ocheck.arrived_at_coast()) {
                     return finish(true, true, "经由缓存岛图 A* 导航已见海到位");
                 }
-                if (ahead_horizon_ocean_ratio(oseg.mask_small.view()) >= kHorizonOceanRatioThresh &&
+                if (ocheck.horizon_ratio >= kHorizonOceanRatioThresh &&
                     std::hypot(goal->center_x() - pose_.pose().x, goal->center_y() - pose_.pose().y) <= 3.0) {
+                    joy.release_move();
                     bool st_h = false;
                     if (guarded_walk_to_ocean(ctx, joy, this,
                                               std::min(2.2, std::max(0.25, deadline - ctx.clock->now_s())),
@@ -575,36 +973,127 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
             if (ctx.should_stop()) return finish(false, false, "任务已停止");
 
             if (reached) {
-                // 已抵达目标海边瓦片：若当前朝向背海，转向邻接外海格方向后确认到位。
-                for (int d = 0; d < 8; ++d) {
+                joy.release_move();
+                // 已抵达目标海边瓦片：若当前朝向背海，先转向邻接外海格方向，再用实拍帧严格确认真正见海。
+                for (int d = 0; d < 8 && !ctx.should_stop(); ++d) {
                     const int nx = goal->gx + kDx8[d];
                     const int ny = goal->gy + kDy8[d];
                     if (grid_.in_bounds(nx, ny) && grid_.cell_kind(nx, ny) == GridCellKind::WaterDeep) {
                         const double sea_yaw = normalize_angle_deg(std::atan2(static_cast<double>(kDx8[d]),
                                                                               -static_cast<double>(kDy8[d])) * kRadToDeg);
                         const double diff = angle_diff_deg(sea_yaw, pose_.pose().yaw_deg);
-                        if (std::abs(diff) > 25.0) {
+                        if (std::abs(diff) > 25.0 && !ctx.should_stop()) {
                             turn_camera_smooth(ctx, joy, this, diff, calib_.deg_per_camera_px);
                         }
                         break;
                     }
                 }
-                return finish(true, true, "已通过缓存岛图抵达最近外海岸边格");
+                if (ctx.should_stop()) return finish(false, false, "任务已停止");
+
+                if (auto verify_cap = ctx.frames->capture(); verify_cap.ok() && !verify_cap.value.empty()) {
+                    last_frame = std::move(verify_cap.value);
+                }
+                const auto ocheck = last_frame.empty()
+                                        ? SurfAwareOceanCheck{}
+                                        : evaluate_ocean_with_surf(
+                                              last_frame.view(), active_coastal_segmenter(ctx), ctx.mapper);
+                if (ocheck.effective_ratio >= 0.06 ||
+                    ocheck.ahead_corridor_water >= 0.12 ||
+                    ocheck.horizon_ratio >= 0.06) {
+                    return finish(true, true, "已通过缓存岛图抵达并实拍确认海边");
+                }
+
+                // 假到位守卫：开环死算以为走到岸边但实拍完全未见海面，
+                // 将当前假岸格及其 Chebyshev 半径 <= 3 格全部拉黑并强制开 M 图纠偏，转选真正开阔可达的大沙滩！
+                ++blind_reached_retries;
+                for (int dy = -3; dy <= 3; ++dy) {
+                    for (int dx = -3; dx <= 3; ++dx) {
+                        const int fx = goal->gx + dx;
+                        const int fy = goal->gy + dy;
+                        if (grid_.in_bounds(fx, fy)) {
+                            failed_shores.insert({fx, fy});
+                        }
+                    }
+                }
+                detail::emit_warn(ctx, "缓存岛图死算到达岸格(" + std::to_string(goal->gx) + "," +
+                                           std::to_string(goal->gy) + ")但实拍未见海面（ocean=" +
+                                           std::to_string(ocheck.effective_ratio) +
+                                           "），拉黑该假岸并触发 M 图强制纠偏改选开阔沙滩（第 " +
+                                           std::to_string(blind_reached_retries) + "/2 次）");
+                if (blind_reached_retries > 2) {
+                    break;
+                }
+                const bool reprobed =
+                    maybe_reprobe(ctx, /*stalled=*/false, /*target_missing=*/false, /*force=*/true);
+                if (ctx.should_stop()) return finish(false, false, "任务已停止");
+                if (!reprobed) {
+                    break;
+                }
+                stall_.reset();
+                stall_streak = 0;
+                continue;
             }
 
             if (stall_.is_stalled()) {
+                joy.release_move();
+                if (!last_frame.empty()) {
+                    const ImageView lv = last_frame.view();
+                    const auto rec = ::petit::recover_from_accidental_dialogue(ctx, &joy, 12.0, true, &lv);
+                    if (rec.was_blocked) {
+                        if (!rec.recovered || ctx.should_stop()) {
+                            return finish(false, false, "误触发对话自愈失败或已停止");
+                        }
+                        stall_.reset();
+                        stall_streak = 0;
+                        continue;
+                    }
+                }
                 ++stall_streak;
-                (void)maybe_reprobe(ctx, true, false);
-                if (stall_streak >= 3) break;
+                const bool did_reprobe = maybe_reprobe(ctx, true, false);
+                if (!did_reprobe && !ctx.should_stop()) {
+                    // 优先检查脚前是否亮出黄色跳跃圆钮（卡在 1 层台子/小溪边）：直接前推并并发按跳翻越！
+                    const bool jump_ready =
+                        !last_frame.empty() && ctx.mapper != nullptr &&
+                        ::petit::JumpPromptDetector::is_visible(last_frame.view(), *ctx.mapper);
+                    if (jump_ready) {
+                        (void)joy.push(-VirtualJoystick::kPi * 0.5, 1.0);
+                        (void)joy.tap_slot("jump_button", 0.05, /*resume_move=*/true);
+                        if (!ctx.should_stop()) {
+                            (void)joy.step_move(-VirtualJoystick::kPi * 0.5, 1.0, 0.35, true);
+                        }
+                    } else {
+                        // 纠偏处于限频冷却期（如刚做完开局前探或顶到广场木桌）：先退步再明显侧移绕开障碍，
+                        // 并清零残留 stall_ 防止下轮绕行路径被残留卡滞标志直接踢出 Tier 2。
+                        (void)joy.step_move(VirtualJoystick::kPi * 0.5, 0.90, 0.42, true);
+                        if (!ctx.should_stop()) {
+                            const double side_ang = ((stall_streak % 2) == 1) ? 0.0 : VirtualJoystick::kPi;
+                            (void)joy.step_move(side_ang, 1.0, 0.58, true);
+                        }
+                    }
+                }
+                stall_.reset();
+                if (stall_streak >= 5) break;
             } else {
                 stall_streak = 0;
-                (void)maybe_reprobe(ctx, false, false);
+                // 仅当确实到期需开图时再松杆，避免常规循环无谓中断连续推杆。
+                const double now_s = ctx.clock->now_s();
+                const bool reprobe_due =
+                    (options_.min_reprobe_interval_s <= 0.0 ||
+                     (now_s - last_reprobe_s_) + 1e-9 >= options_.min_reprobe_interval_s) &&
+                    reprobe_policy_.should_reprobe({pose_.pose().sigma_xy, events_since_reprobe_,
+                                                    consecutive_jump_fails_, false, false});
+                if (reprobe_due) {
+                    joy.release_move();
+                    (void)maybe_reprobe(ctx, false, false);
+                }
             }
         }
+        joy.release_move();
     }
 
-    // Tier 3：无缓存 M 图 360° 外海方位兜底（RAII 关图守卫 -> 全画幅玩家定位 -> 外海方位角 -> 分段守卫行进+侧绕脱困）。
+    // Tier 3：无缓存 M 图 360° 外海方位兜底（开图前自愈对话 -> RAII 关图守卫 -> 关图后锁俯视 -> 分段守卫行进+侧绕脱困）。
     if (allow_uncached_map_fallback && !ctx.should_stop() && ctx.clock->now_s() < deadline) {
+        stall_.reset();
         res.used_uncached_map_fallback = true;
         double est_yaw = active_ ? pose_.pose().yaw_deg : 0.0;
         const double deg_per_px = (active_ && std::abs(calib_.deg_per_camera_px) > 1e-6)
@@ -613,6 +1102,16 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
         int flank_sign = 1;
 
         for (int leg = 0; leg < 4 && !ctx.should_stop() && ctx.clock->now_s() < deadline; ++leg) {
+            joy.release_all();
+            {
+                const ImageView lv = last_frame.empty() ? ImageView{} : last_frame.view();
+                const auto rec = ::petit::recover_from_accidental_dialogue(
+                    ctx, &joy, 12.0, /*relock_pitch_after=*/false, lv.empty() ? nullptr : &lv);
+                if (rec.was_blocked && (!rec.recovered || ctx.should_stop())) {
+                    return finish(false, false, "开图前对话自愈失败或已停止");
+                }
+            }
+
             std::optional<double> coast_bearing;
             bool opened = open_mobile_map(ctx);
             if (!opened) {
@@ -649,11 +1148,18 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
                 if (!map_frame.empty()) {
                     const Vec2d player_px = loc.found ? loc.player.foot_px
                                                       : Vec2d{map_frame.width() * 0.5, map_frame.height() * 0.5};
-                    if (loc.found && loc.player.yaw_known) est_yaw = loc.player.yaw_deg;
+                    if (active_ && pose_.pose().yaw_known) {
+                        // 已知真实相机航向时（经前探/位移反推锁定），严禁被后退脱困翻转后的身体橙箭头覆写。
+                        est_yaw = pose_.pose().yaw_deg;
+                    } else if (loc.found && loc.player.yaw_known) {
+                        est_yaw = loc.player.yaw_deg;
+                    }
                     coast_bearing = find_nearest_map_coast_bearing(map_frame.view(), player_px);
                 }
             } // RAII 关闭大地图（(1212, 46)，严禁 keyevent 4）
 
+            if (ctx.should_stop()) return finish(false, false, "任务已停止");
+            (void)::petit::lock_top_down_pitch(ctx, joy);
             if (ctx.should_stop()) return finish(false, false, "任务已停止");
             if (!coast_bearing.has_value()) {
                 return finish(true, false, "M 图当前视口未检测到外海环岸（可能位于大岛腹地）");
@@ -666,7 +1172,8 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
             }
             if (ctx.should_stop()) return finish(false, false, "任务已停止");
 
-            // 多段守卫直行（<= 3.8s/段），见海立即停步，卡死则侧绕脱困。
+            // 多段守卫直行（<= 3.8s/段），见海立即停步，卡死先排查误触对话再侧绕脱困。
+            stall_.reset();
             bool stalled = false;
             const double walk_s = std::min(3.8, std::max(0.30, deadline - ctx.clock->now_s()));
             if (guarded_walk_to_ocean(ctx, joy, active_ ? this : nullptr, walk_s, stalled, last_frame)) {
@@ -674,18 +1181,30 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
             }
             if (ctx.should_stop()) return finish(false, false, "任务已停止");
 
-            if (stalled && ctx.clock->now_s() < deadline) {
+            if (stalled && !ctx.should_stop() && ctx.clock->now_s() < deadline) {
+                if (!last_frame.empty()) {
+                    const ImageView lv = last_frame.view();
+                    const auto rec = ::petit::recover_from_accidental_dialogue(ctx, &joy, 12.0, true, &lv);
+                    if (rec.was_blocked && rec.recovered) {
+                        stall_.reset();
+                        continue;
+                    }
+                }
                 (void)joy.step_move(VirtualJoystick::kPi * 0.5, 0.9, 0.35, true);
+                if (ctx.should_stop()) return finish(false, false, "任务已停止");
                 const double flank_deg = 55.0 * static_cast<double>(flank_sign);
                 flank_sign = -flank_sign;
                 turn_camera_smooth(ctx, joy, active_ ? this : nullptr, flank_deg, deg_per_px);
+                if (ctx.should_stop()) return finish(false, false, "任务已停止");
                 est_yaw = normalize_angle_deg(est_yaw + flank_deg);
+                stall_.reset();
                 bool st2 = false;
                 if (guarded_walk_to_ocean(ctx, joy, active_ ? this : nullptr,
                                           std::min(0.85, std::max(0.20, deadline - ctx.clock->now_s())),
                                           st2, last_frame)) {
                     return finish(true, true, "侧绕脱困后成功抵达海边");
                 }
+                if (ctx.should_stop()) return finish(false, false, "任务已停止");
             }
         }
     }
@@ -703,8 +1222,55 @@ CoastNavResult navigate_to_coast_unified(TaskContext& ctx,
         r.message = "navigate_to_coast_unified 缺少核心上下文";
         return r;
     }
+    if (ctx.should_stop()) {
+        CoastNavResult r{};
+        r.ok = false;
+        r.message = "任务已停止";
+        return r;
+    }
+
+    // 快速首帧零触控海边判定：当前已见开阔海面且无弹窗时直接到位，不无谓开 M 图或建图。
+    if (!opt.use_cached_map) {
+        NavSession nav;
+        NavIdleGuard idle_guard{&nav};
+        VirtualJoystick joy(*ctx.touch, *ctx.mapper, *ctx.clock);
+        return nav.navigate_to_coast(ctx, joy, timeout_s, allow_uncached_map_fallback);
+    }
+
+    const double started = ctx.clock->now_s();
+    if (auto cap = ctx.frames->capture(); cap.ok() && !cap.value.empty()) {
+        Image first_frame = std::move(cap.value);
+        const ImageView fv0 = first_frame.view();
+        const auto rec = ::petit::recover_from_accidental_dialogue(
+            ctx, nullptr, 12.0, /*relock_pitch_after=*/false, &fv0);
+        if (ctx.should_stop()) {
+            CoastNavResult r{};
+            r.ok = false;
+            r.elapsed_s = ctx.clock->now_s() - started;
+            r.message = "任务已停止";
+            return r;
+        }
+        if (rec.was_blocked && rec.recovered) {
+            if (auto cap2 = ctx.frames->capture(); cap2.ok() && !cap2.value.empty()) {
+                first_frame = std::move(cap2.value);
+            }
+        }
+        const auto ocheck = evaluate_ocean_with_surf(
+            first_frame.view(), active_coastal_segmenter(ctx), ctx.mapper);
+        if (ocheck.arrived_at_coast()) {
+            CoastNavResult r{};
+            r.ok = true;
+            r.arrived = true;
+            r.elapsed_s = ctx.clock->now_s() - started;
+            r.message = "当前画面已在海边，无需建图或寻路";
+            return r;
+        }
+    }
+
     NavSession nav;
-    (void)nav.try_attach(ctx, "navigate_to_coast", opt);
+    bool auto_init_attempted = false;
+    (void)::petit::ensure_island_map_ready(
+        ctx, nav, "navigate_to_coast", opt, /*require_valid_ocean=*/true, &auto_init_attempted);
     NavIdleGuard idle_guard{&nav};
     VirtualJoystick joy(*ctx.touch, *ctx.mapper, *ctx.clock);
     return nav.navigate_to_coast(ctx, joy, timeout_s, allow_uncached_map_fallback);
@@ -740,7 +1306,19 @@ bool try_nav_shore_recovery(TaskContext& ctx, VirtualJoystick& stick, NavSession
     out_arrived = false;
     if (!nav.active() || ctx.should_stop()) return false;
     stick.release_move();
+    if (!cur_frame.empty()) {
+        const ImageView cv = cur_frame.view();
+        const auto rec = ::petit::recover_from_accidental_dialogue(ctx, &stick, 12.0, true, &cv);
+        if (rec.was_blocked) {
+            io_stall_attempts = 0;
+            return true;
+        }
+    }
+    const int before_maps = nav.map_open_count();
     (void)nav.maybe_reprobe(ctx, stalled, target_missing);
+    if (nav.map_open_count() > before_maps && !ctx.should_stop()) {
+        (void)::petit::lock_top_down_pitch(ctx, stick);
+    }
     if (ctx.should_stop()) return true;
 
     const Pose2D pose = nav.pose();

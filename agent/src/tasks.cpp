@@ -472,6 +472,26 @@ FixedFishingConfig FixedFishingConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("auto_eat"); v && v->is_bool()) {
         cfg.auto_eat = v->as_bool();
     }
+    if (const auto* v = obj.find("auto_claim_footprints"); v && v->is_bool()) {
+        cfg.auto_claim_footprints = v->as_bool();
+    }
+    if (const auto* v = obj.find("custom_stop"); v && v->is_bool()) {
+        cfg.custom_stop = v->as_bool();
+    }
+    auto parse_non_neg_double = [](const JsonValue* v) -> double {
+        if (!v) return 0.0;
+        if (v->is_number()) return std::max(0.0, v->as_double(0.0));
+        if (v->is_string() && !v->as_string().empty()) {
+            try { return std::max(0.0, std::stod(v->as_string())); } catch (...) { return 0.0; }
+        }
+        return 0.0;
+    };
+    if (const auto* v = obj.find("custom_target_catches")) {
+        cfg.custom_target_catches = std::clamp(static_cast<int>(std::lround(parse_non_neg_double(v))), 0, 999);
+    }
+    if (const auto* v = obj.find("custom_max_duration_minutes")) {
+        cfg.custom_max_duration_minutes = std::clamp(parse_non_neg_double(v), 0.0, 1440.0);
+    }
     if (const auto* v = obj.find("ocr_catch_name"); v && v->is_bool()) {
         cfg.ocr_catch_name = v->as_bool();
     }
@@ -519,7 +539,7 @@ bool dismiss_overeat_confirm(TaskContext& ctx, const ImageView& initial_frame) {
 
     bool confirmed = is_overeat_continue_texts(choice_texts);
     if (!confirmed) {
-        const auto bubble_hits = ctx.ocr->recognize(view, ctx.mapper->roi("bubble_interior"));
+        const auto bubble_hits = ctx.ocr->recognize(view, ctx.mapper->bottom_anchored_roi("bubble_interior", 0));
         std::vector<std::string> all_texts = choice_texts;
         for (const auto& h : bubble_hits) {
             all_texts.push_back(h.text);

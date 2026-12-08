@@ -35,11 +35,11 @@ Powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) & [MaaFwApp](h
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/huanxin886/PetitMeow/releases) 下载 **Android `arm64-v8a` 安装包**（`PetitMeow-<version>-arm64-v8a.apk`，当前为 `v0.2.3-preview.*` 自动预览系列，具体以 Releases 页面最新预发行版为准），并可按需核对同页提供的 `.sha256` / `SHA256SUMS.txt`。应用内更新默认从 GitHub Releases 检查与下载。
+前往 [GitHub Releases](https://github.com/huanxin886/PetitMeow/releases) 下载 **Android `arm64-v8a` 安装包**（`PetitMeow-<version>-arm64-v8a.apk`，如 `v0.3.1-beta.1` 预发布版或正式版），并可按需核对同页提供的 `.sha256` / `SHA256SUMS.txt`。应用内更新默认从 GitHub Releases 检查与下载，亦可在设置中按需切换至第三方 **Mirror酱**（资源 ID：`PetitMeow`）加速下载源。
 
 - **可选离线资源包**（供设置页通过系统文件选择器 SAF 热导入，不覆盖用户 `overrides/`）：
-  - 完整版：`petitmeow-resource-v0.2.0.zip`（含 `PP-OCRv6 small` 与可选 `fish_n_640.onnx`）
-  - 精简版：`petitmeow-resource-v0.2.0-lite.zip`（排除 `.onnx` 模型，保留字典、模板与锚点）
+  - 完整版：`petitmeow-resource-v0.3.1.zip`（含 `PP-OCRv6 small` 与海岸/鱼影/抛竿圈 ONNX 模型）
+  - 精简版：`petitmeow-resource-v0.3.1-lite.zip`（排除 `.onnx` 模型，保留字典、模板与锚点）
 
 > [!NOTE]
 > **APK 签名与覆盖升级**：`huanxin886/PetitMeow` 已配置持久化 Release Keystore（公钥证书 SHA-256：`38:87:D9:63:02:D8:7B:F1:8D:48:71:39:CD:4B:4B:33:7B:51:86:01:41:D1:31:B1:65:AB:8F:AD:14:5D:46:67`）。自 `v0.2.3-preview.20261207.562` 之后由官方 `ci.yml` / `nightly-preview.yml` / `release.yml` 构建并标注「正式 Release 签名」的预览版与正式版共用同一证书，**支持直接覆盖升级**。若从更早的临时签名预览版（`≤ v0.2.3-preview.20261207.562`）、本地 `debug.keystore` 包、PR 试构建包（零 Secrets）或未配置密钥的 Fork 迁移，请先在「实机校准模式」导出校准 `.zip`、在「岛屿地图编辑器」导出地图 `.zip` 备份，卸载旧包后再安装一次即可。
@@ -198,15 +198,17 @@ resource/                                  # PI 根目录（对应 petitmeow.pi-
 
 ## 交流与反馈
 
+- 💬 **官方交流群（QQ）**：`152598498`（日常使用交流、答疑与经验分享，免费开放）。
+- 🛠️ **官方开发群（QQ）**：`1139544355`（参与开发、提交 PR / 实机校准样本与技术协作，**入群需通过 GitHub 验证**）。
 - 🐛 **问题反馈与建议**：请直接提交 [GitHub Issue](https://github.com/huanxin886/PetitMeow/issues)（提交前请确认截图已遮盖右下角 UID 且不含账号敏感信息）。
-- 🚫 **免费开源防倒卖声明**：星布喵（PetitMeow）**永久免费开源**，唯一官方发布渠道为 [huanxin886/PetitMeow](https://github.com/huanxin886/PetitMeow)。如果您在任何第三方平台或个人处付费购买了本软件，说明遭遇了倒卖，请立即申请退款并举报。
+- 🚫 **免费开源防倒卖声明**：星布喵（PetitMeow）**本体永久免费开源**，官方仅设以上两个免费 QQ 群，无任何付费群或本体授权码；官方免费发布渠道为 [huanxin886/PetitMeow](https://github.com/huanxin886/PetitMeow)（应用内亦提供可选的第三方 Mirror酱加速下载源，免费更新请直接使用 GitHub Releases）。如果您在任何第三方平台或个人处付费购买了本软件，说明遭遇了倒卖，请立即申请退款并举报。
 
 如果星布喵帮你省下了时间，欢迎点个 [⭐ Star](https://github.com/huanxin886/PetitMeow) 支持！
 
 ## 致谢
 
 - [Aliothmoon/MaaFwApp](https://github.com/Aliothmoon/MaaFwApp)（`AGPL-3.0-only`）：Android 宿主客户端基础框架。
-- [architect9331/MaaPetit](https://github.com/architect9331/MaaPetit)（`AGPL-3.0-only`）：核心视觉算法参考、通用无键帽模板、默认图标与公测兑换码清单。
+- [architect9331/MaaPetit](https://github.com/architect9331/MaaPetit)（`AGPL-3.0-only`）：核心视觉算法参考、通用无键帽模板与公测兑换码清单。
 - [mywen35-beep/XXB](https://github.com/mywen35-beep/XXB)（`GPL-3.0-only`）：钓鱼咬钩图标、红线张力检测思路与可选 `fish_n_640.onnx` 鱼影模型来源。
 - [MaaXYZ/MaaFramework](https://github.com/MaaXYZ/MaaFramework)（`LGPL-3.0-only`）：跨平台图像识别与自动化核心运行时。
 - [MaaXYZ/MaaCommonAssets](https://github.com/MaaXYZ/MaaCommonAssets)（`MIT`） / [PaddlePaddle/PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)（`Apache-2.0`）：`PP-OCRv6 small` 离线 OCR 模型与字典。

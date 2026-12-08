@@ -532,9 +532,11 @@ std::vector<FishDetection> detect_fish_onnx_fused(const ImageView& frame,
         water_check = dilated_water.view();
     }
 
-    const double min_y = opts.min_y_720 * s;
-    const double max_y = opts.max_y_720 * s;
-    const double margin_x = opts.margin_x_720 * s;
+    const Rect safe = mapper.safe_rect();
+    const double min_y = static_cast<double>(safe.y) + opts.min_y_720 * s;
+    const double max_y = static_cast<double>(safe.y) + opts.max_y_720 * s;
+    const double min_x = static_cast<double>(safe.x) + opts.margin_x_720 * s;
+    const double max_x = static_cast<double>(safe.right()) - opts.margin_x_720 * s;
     const double max_side = opts.max_side_720 * s;
     const double min_area = opts.min_area_720 * s * s;
     const double ex_rx = std::max(1.0, opts.exclude_rx_720 * s);
@@ -550,7 +552,7 @@ std::vector<FishDetection> detect_fish_onnx_fused(const ImageView& frame,
         if (std::max(bw, bh) > max_side || d.area() < min_area) continue;
         const double cx = (d.x1 + d.x2) * 0.5;
         const double cy = (d.y1 + d.y2) * 0.5;
-        if (cy < min_y || cy > max_y || cx < margin_x || cx > (frame.width() - margin_x)) {
+        if (cy < min_y || cy > max_y || cx < min_x || cx > max_x) {
             continue;
         }
         if (opts.exclude_xy.has_value()) {

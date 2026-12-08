@@ -1,10 +1,12 @@
 #pragma once
 
+#include <array>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/fish_onnx.hpp"
 #include "petit/image.hpp"
@@ -64,6 +66,14 @@ struct OceanSegmentResult {
     double med_r_over_b = 0.0;
     double warm_ctx_ratio = 0.0;
     bool used_gray_world = false;
+    bool from_onnx = false;
+};
+
+struct CoastalSceneSegment {
+    OceanSegmentResult ocean;
+    Image pier_mask_small;
+    double pier_ratio = 0.0;
+    bool from_onnx = false;
 };
 
 struct RiverSegmentResult {
@@ -127,6 +137,10 @@ struct BobberHit {
     double scale = 1.0;
     double ring_cov = 0.0;
     int ring_transitions = 0;
+    bool ai_used = false;
+    ReticleClass ai_label = ReticleClass::None;
+    double ai_confidence = 0.0;
+    std::array<double, 4> ai_probs{};
 };
 
 struct CompetitorHit {
@@ -143,18 +157,35 @@ struct BeachCollectible {
     int area_px_720 = 0;
 };
 
-// 构建 320x180 通用 HUD 遮蔽掩膜（255=可分析区域, 0=HUD 屏蔽区）。
-Image build_hud_valid_mask_small(int w = 320, int h = 180, bool bazaar_layout = false);
+// 构建通用 HUD 遮蔽掩膜（255=可分析区域, 0=HUD 屏蔽区）。
+// 传入 mapper 时按 safe_rect 真实边角坐标映射左下摇杆/右下按钮与顶栏，兼容 20:9 及挖孔屏；为 nullptr 时回退 16:9 比例。
+Image build_hud_valid_mask_small(int w = 320,
+                                 int h = 180,
+                                 bool bazaar_layout = false,
+                                 const CoordMapper* mapper = nullptr);
 
 // 将 320x180 水域掩膜放大到原始帧尺寸。
 Image upscale_water_mask(const ImageView& mask_small, int dst_w, int dst_h);
 
 // ---- 海岸多光照水域分割（完整覆盖 #18 晴天/暗夜/清晨翡翠/黄昏晚霞/强日落/热带浅海/咖啡镜面） ----
-OceanSegmentResult segment_open_ocean(const ImageView& frame_bgr);
+OceanSegmentResult segment_open_ocean(const ImageView& frame_bgr,
+                                      const CoordMapper* mapper = nullptr);
+
+// 统一海岸场景分割：优先运行 CoastalSegmenterAI（coastal_seg.onnx）输出高精度海面与木码头掩膜，
+// 缺失或未就绪时自动回退纯 C++ segment_open_ocean + segment_wooden_pier。
+CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
+                                          const CoastalSegmenterAI* seg_ai = nullptr,
+                                          const CoordMapper* mapper = nullptr);
 
 // 鱼影专用双掩膜：合并 open_ocean 与平滑青绿/翡翠浅水（不污染巡逻导航掩膜）。
 Image segment_fish_water_candidates(const ImageView& frame_bgr,
-                                    const OceanSegmentResult* cached_ocean = nullptr);
+                                    const OceanSegmentResult* cached_ocean = nullptr,
+                                    const CoordMapper* mapper = nullptr);
+
+// 将与已确认海面连通的冷色/中性高亮近海白浪并入海面掩膜（供岸线转向与扫海使用，排除木码头与角色剪影）。
+Image extend_ocean_with_surf(const ImageView& bgr_frame,
+                             const ImageView& ocean_mask,
+                             const ImageView& pier_mask = {});
 
 // ---- 河道与星空街市运河分割 ----
 bool is_map_overlay_frame(const ImageView& frame_bgr);
@@ -213,7 +244,9 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
                                             const FishDetector* fallback_detector = nullptr,
                                             bool use_onnx = true,
                                             std::optional<Point> exclude_xy = std::nullopt,
-                                            std::string_view target_quality = "all");
+                                            std::string_view target_quality = "all",
+                                            const FishDetectorOnnx* fish_onnx = nullptr,
+                                            const ImageView& pier_mask_small = {});
 
 std::vector<FishShadow> detect_river_fish_shadows(const ImageView& frame_bgr,
                                                   const CoordMapper& mapper,
@@ -221,20 +254,22 @@ std::vector<FishShadow> detect_river_fish_shadows(const ImageView& frame_bgr,
                                                   INeuralDetectProvider* nn_provider = nullptr,
                                                   const FishDetector* fallback_detector = nullptr,
                                                   bool use_onnx = true,
-                                                  std::string_view target_quality = "all");
+                                                  std::string_view target_quality = "all",
+                                                  const FishDetectorOnnx* fish_onnx = nullptr);
 
 std::vector<FishShadow> detect_bazaar_canal_fish(const ImageView& frame_bgr,
                                                  const CoordMapper& mapper,
                                                  INeuralDetectProvider* nn_provider = nullptr,
                                                  const FishDetector* fallback_detector = nullptr,
-                                                 bool use_onnx = true);
+                                                 bool use_onnx = true,
+                                                 const FishDetectorOnnx* fish_onnx = nullptr);
 
 // 星空街市避让竞争玩家：检测他人珊瑚红浮漂或纯白细鱼线。
 CompetitorHit detect_bazaar_competitor(const ImageView& frame_bgr,
                                        const ImageView& canal_mask_small,
                                        std::optional<Point> self_bobber = std::nullopt);
 
-// ---- 瞄准浮标检测（cast_bobber_hit.png / cast_bobber_miss.png + 环连续性 + 陆地红圈） ----
+// ---- 瞄准浮标检测（cast_bobber_hit.png / cast_bobber_miss.png + 环连续性 + ReticleClassifierAI + 陆地红圈） ----
 class BobberDetector {
 public:
     static constexpr double kMatchThreshold = 0.56;
@@ -243,12 +278,23 @@ public:
     void set_templates(const Image& hit_tpl, const Image& miss_tpl);
     bool has_templates() const { return !hit_hp_.empty() || !miss_hp_.empty(); }
 
+    void set_reticle_classifier(const ReticleClassifierAI* reticle_ai) noexcept {
+        reticle_ai_ = reticle_ai;
+    }
+    const ReticleClassifierAI* reticle_classifier() const noexcept { return reticle_ai_; }
+
+    // 20:9 / safe_insets 友好全画面搜索区（保留顶 92*s、底 96*s、左右 24*s 边距）。
+    static Rect full_search_rect(const ImageView& frame_bgr, const CoordMapper& mapper);
+
     BobberHit detect(const ImageView& frame_bgr,
                      const CoordMapper& mapper,
-                     std::optional<Point> predicted_xy = std::nullopt) const;
+                     std::optional<Point> predicted_xy = std::nullopt,
+                     const ReticleClassifierAI* reticle_ai = nullptr) const;
 
-    static std::optional<BobberHit> detect_red_land_ring(const ImageView& frame_bgr,
-                                                         const CoordMapper& mapper);
+    static std::optional<BobberHit> detect_red_land_ring(
+        const ImageView& frame_bgr,
+        const CoordMapper& mapper,
+        const ReticleClassifierAI* reticle_ai = nullptr);
     // 纯 C++20 可分离 13x13 灰度顶帽滤波：从日落暖红沙滩中分离细红色瞄准环。
     static Image red_prominence_tophat_13x13(const ImageView& bgr);
 
@@ -257,11 +303,14 @@ private:
     static BobberState classify_ring(const ImageView& bgr,
                                      const Point& center,
                                      double scale,
+                                     double vertical_scale,
                                      double* out_cov,
-                                     int* out_trans);
+                                     int* out_trans,
+                                     Point* out_ring_center = nullptr);
 
     Image hit_hp_;
     Image miss_hp_;
+    const ReticleClassifierAI* reticle_ai_ = nullptr;
 };
 
 } // namespace petit

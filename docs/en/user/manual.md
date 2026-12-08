@@ -372,6 +372,15 @@ Check **Phone → Settings → Graphics (`画面`) → `UI缩进` (UI Inset)** i
 
 Place it at relative resource path **`model/detect/fishing/fish_n_640.onnx`** (`<piRoot>/resource/model/detect/fishing/fish_n_640.onnx`). It is **optional**—`-lite` packs omit `.onnx` files and fishing falls back automatically to multi-illuminant classical water segmentation. Required offline OCR files live under `model/ocr/{det.onnx, rec.onnx, keys.txt}`.
 
+### 10. Are there official QQ groups for discussion or development?
+
+Yes — there are two free official QQ groups:
+
+- **Official Community QQ Group**: `152598498` (general usage discussion, Q&A, and tips; free and open).
+- **Official Developer QQ Group**: `1139544355` (for contributors, PRs, real-device samples, and development collaboration; **GitHub verification is required to join**).
+
+PetitMeow itself is permanently free and open source (`AGPL-3.0-only`) with no paid groups or license keys. Official free builds are published via GitHub Releases (`huanxin886/PetitMeow`), with an optional third-party MirrorChyan (`PetitMeow`) accelerated download channel available in Settings.
+
 ---
 
 **Further Reading**: [Setup Backends](setup-backends.md) · [Calibration Guide](calibration-guide.md) · [MCP Server Guide](mcp-guide.md) · [Architecture & Repo Guide](../dev/architecture.md) · [CI / CD Workflows](../dev/ci-workflows.md) · [Mobile Asset & Navigation Index](../dev/mobile-asset-and-nav-index.md)

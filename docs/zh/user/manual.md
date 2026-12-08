@@ -372,6 +372,15 @@ Native Agent 与客户端按以下顺序解析图像模板、锚点配置、模�
 
 鱼影检测模型位于资源包相对路径 **`model/detect/fishing/fish_n_640.onnx`**（对应解包目录 `<piRoot>/resource/model/detect/fishing/fish_n_640.onnx`）。该模型为**可选项**：若你导入了 `*-lite.zip` 精简包，钓鱼任务会自动回退到多光照传统水域分割正常运行；如需启用 YOLOv8n 鱼影融合，请导入完整版资源包或补齐该文件。离线 OCR 必需文件位于 `model/ocr/{det.onnx, rec.onnx, keys.txt}`。
 
+### 10. 有官方 QQ 交流群或开发群吗？
+
+有，目前设有两个免费官方 QQ 群：
+
+- **官方交流群**：`152598498`（日常使用交流、答疑与经验分享，免费开放）。
+- **官方开发群**：`1139544355`（参与开发、提交 PR / 实机校准样本与问题协作，**入群需通过 GitHub 验证**）。
+
+PetitMeow 本体永久开源免费（`AGPL-3.0-only`），无任何付费群或软件授权码，官方免费安装包通过 GitHub Releases（`huanxin886/PetitMeow`）发布（应用内亦可按需切换至第三方 Mirror酱加速源 `PetitMeow`），谨防倒卖。
+
 ---
 
 **延伸阅读**：[后端配置与降级说明](setup-backends.md) · [实机校准指南](calibration-guide.md) · [MCP 服务使用指南](mcp-guide.md) · [系统架构与目录导览](../dev/architecture.md) · [CI / CD 工作流说明](../dev/ci-workflows.md) · [移动端图标资产与寻路索引](../dev/mobile-asset-and-nav-index.md)

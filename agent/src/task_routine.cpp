@@ -562,6 +562,153 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
     return res;
 }
 
+namespace detail {
+
+HudFootprintsClaimResult maybe_claim_hud_footprints(TaskContext& ctx,
+                                                    const ImageView& frame,
+                                                    HudFootprintsClaimState& state,
+                                                    double after_claim_cooldown_s,
+                                                    double zero_claim_cooldown_s,
+                                                    double open_fail_cooldown_s) {
+    HudFootprintsClaimResult out{};
+    if (ctx.should_stop() || !ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper ||
+        !ctx.vision || frame.empty()) {
+        out.reason = "not_ready";
+        return out;
+    }
+
+    const double now = ctx.clock->now_s();
+    if (now < state.cooldown_until) {
+        out.reason = "cooldown";
+        return out;
+    }
+
+    const int fw = frame.width();
+    const int fh = frame.height();
+    const double s = std::max(0.25, ctx.mapper->scale());
+    if (fh < 90 || fw < 420) {
+        out.reason = "frame_too_small";
+        return out;
+    }
+
+    // 阶段 1：零 OCR 极速预检右上角窄角标条（适配不同宽屏/状态栏，常规帧 <0.5ms）。
+    const Rect badge_roi = ctx.mapper->map_roi({Anchor::TopRight, -400.0, 0.0, 400.0, 52.0});
+    const auto badges = ctx.vision->claim.find_gift_badges(frame, badge_roi, s, 0.68);
+    if (badges.empty()) {
+        out.reason = "no_badge";
+        return out;
+    }
+
+    // 阶段 2：仅对命中角标正下方窄标签区做轻 OCR 核验，严格排除「活动中心 / 街市导览 / 星湾 / 背包」。
+    static const std::initializer_list<std::string_view> kEntryKws = {
+        "络米足迹", "足迹", "足跡", "Footprints", "Loomi",
+    };
+    static const std::vector<std::string_view> kForbidKws = {
+        "街市导览", "导览", "活动中心", "活动", "星海唤舟", "星湾", "星球建设", "背包",
+    };
+    static const std::initializer_list<std::string_view> kHeaderKws = {
+        "足迹手册", "络米足迹", "常驻",
+    };
+    static const std::initializer_list<std::string_view> kMainHudKws = {
+        "星湾", "络米足迹", "背包", "街市导览", "Footprints", "Backpack",
+    };
+
+    std::optional<Point> entry_pt;
+    for (const auto& b : badges) {
+        const int lx = std::clamp(b.center.x - static_cast<int>(std::lround(60.0 * s)), 0, std::max(0, fw - 1));
+        const int ly = std::clamp(b.center.y + static_cast<int>(std::lround(24.0 * s)), 0, std::max(0, fh - 1));
+        const int lw = std::min(static_cast<int>(std::lround(76.0 * s)), fw - lx);
+        const int lh = std::min(static_cast<int>(std::lround(44.0 * s)), fh - ly);
+        if (lw < 20 || lh < 14) continue;
+        const auto hit = find_ocr_roi(ctx, frame, {lx, ly, lw, lh}, kEntryKws);
+        if (!hit.has_value()) continue;
+        std::vector<std::string> one_text = {hit->text};
+        if (contains_any_keyword(one_text, kForbidKws)) continue;
+        const int cx = std::clamp(b.center.x - static_cast<int>(std::lround(24.0 * s)), 20, std::max(20, fw - 20));
+        const int cy = std::clamp(b.center.y + static_cast<int>(std::lround(22.0 * s)), 20, std::max(20, fh - 20));
+        entry_pt = Point{cx, cy};
+        break;
+    }
+    if (!entry_pt.has_value()) {
+        out.reason = "not_footprints_badge";
+        return out;
+    }
+
+    ctx.touch->release_all();
+    ++state.attempts;
+    out.triggered = true;
+
+    const Rect header_roi = map_720(*ctx.mapper, 30, 15, 260, 75);
+    const Rect hud_roi = ctx.mapper->map_roi({Anchor::TopRight, -380.0, 0.0, 380.0, 100.0});
+    auto is_in_fp = [&](const ImageView& fv) {
+        return find_ocr_roi(ctx, fv, header_roi, kHeaderKws).has_value();
+    };
+    auto is_main_hud = [&](const ImageView& fv) {
+        if (is_in_fp(fv)) return false;
+        return find_ocr_roi(ctx, fv, hud_roi, kMainHudKws).has_value();
+    };
+    auto close_to_main_hud = [&]() -> bool {
+        for (int attempt = 0; attempt < 4 && !ctx.should_stop(); ++attempt) {
+            auto fc = ctx.frames->capture();
+            if (!fc.ok() || fc.value.empty()) return false;
+            if (dismiss_reward_popup(ctx, 2) > 0) {
+                continue;
+            }
+            if (is_main_hud(fc.value.view())) {
+                return true;
+            }
+            click_close_x_or_fallback(ctx, fc.value.view());
+            ctx.clock->sleep_s(0.65);
+        }
+        auto fc = ctx.frames->capture();
+        return fc.ok() && !fc.value.empty() && is_main_hud(fc.value.view());
+    };
+
+    // 移动端纯触控直接点击右上角「络米足迹」入口，等待至多 2.5s 确认打开手册页。
+    (void)ctx.touch->click(entry_pt->x, entry_pt->y);
+    ctx.clock->sleep_s(0.85);
+    bool opened = false;
+    const double open_deadline = ctx.clock->now_s() + 2.5;
+    while (ctx.clock->now_s() <= open_deadline && !ctx.should_stop()) {
+        auto fc = ctx.frames->capture();
+        if (fc.ok() && !fc.value.empty() && is_in_fp(fc.value.view())) {
+            opened = true;
+            break;
+        }
+        ctx.clock->sleep_s(0.25);
+    }
+
+    if (!opened) {
+        out.returned_to_hud = !ctx.should_stop() && close_to_main_hud();
+        state.cooldown_until = ctx.clock->now_s() + open_fail_cooldown_s;
+        out.reason = "open_failed";
+        emit_warn(ctx, "检测到右上角「络米足迹」角标但未能打开界面，已跳过并暂缓 3 分钟检测");
+        return out;
+    }
+
+    // 复用 run_claim_footprints 完整领取「常驻 + 每日」并关页签，再二次确认回到主世界 HUD。
+    ClaimFootprintsConfig fp_cfg{};
+    fp_cfg.max_rounds = 20;
+    const ClaimTaskResult fp_res = run_claim_footprints(ctx, fp_cfg);
+    out.claimed = fp_res.claimed_count;
+    out.returned_to_hud = !ctx.should_stop() && close_to_main_hud();
+    state.total_claimed += out.claimed;
+
+    if (out.claimed > 0) {
+        state.cooldown_until = ctx.clock->now_s() + after_claim_cooldown_s;
+        out.reason = "claimed";
+        emit_ok(ctx, "检测到右上角「络米足迹」可领奖，已顺手领取 " +
+                         std::to_string(out.claimed) + " 项奖励，继续钓鱼");
+    } else {
+        state.cooldown_until = ctx.clock->now_s() + zero_claim_cooldown_s;
+        out.reason = "nothing_claimed";
+        emit_info(ctx, "打开「络米足迹」后未检测到可领奖励，5 分钟内暂停重复检测");
+    }
+    return out;
+}
+
+} // namespace detail
+
 // ---- PetitClaimEncyclopedia（万象收藏） ----
 ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopediaConfig& cfg) {
     ClaimTaskResult res{};

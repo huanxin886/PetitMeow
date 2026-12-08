@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/nav/spherical_stitch.hpp"
 #include "player_locator_detail.hpp"
 
 namespace petit::nav {
@@ -476,9 +477,15 @@ std::vector<PlayerArrowHit> detect_all_map_player_arrows(const ImageView& map_bg
         for (int x = 0; x < w; ++x) {
             const std::size_t idx = roff + static_cast<std::size_t>(x);
             if (roi_mask[idx] == 0) continue;
-            // 冬季高光下饱和度可降至 ~121，故 S>=110 联合严格 CIE LAB(a>=138, b>=160) 兼顾高光并滤除浅金屋顶。
-            if (c.h_u8[idx] >= 6 && c.h_u8[idx] <= 22 && c.s_u8[idx] >= 110 && c.v_u8[idx] >= 170 &&
-                c.a_u8[idx] >= 138 && c.b_u8[idx] >= 160) {
+            // 冬季高光下饱和度可降至 ~121，故 S>=110 联合严格 CIE LAB(a>=138, b>=160) 兼顾高光并滤除浅金屋顶；
+            // 大地图左右及下缘径向暗角下橙箭头 V 可降至 135..168，边缘带叠加高饱和暗角橙分支避免漏检。
+            const bool near_vignette = (x < w * 28 / 100 || x >= w * 70 / 100 || y >= h * 62 / 100);
+            const bool bright_orange = (c.h_u8[idx] >= 6 && c.h_u8[idx] <= 22 && c.s_u8[idx] >= 110 &&
+                                        c.v_u8[idx] >= 170 && c.a_u8[idx] >= 138 && c.b_u8[idx] >= 160);
+            const bool vignette_orange = near_vignette &&
+                                         (c.h_u8[idx] >= 6 && c.h_u8[idx] <= 22 && c.s_u8[idx] >= 145 &&
+                                          c.v_u8[idx] >= 130 && c.a_u8[idx] >= 138 && c.b_u8[idx] >= 150);
+            if (bright_orange || vignette_orange) {
                 mr[x] = 255;
             }
         }
@@ -542,15 +549,24 @@ std::vector<PlayerArrowHit> detect_all_map_player_arrows(const ImageView& map_bg
             const double bbox_fill = static_cast<double>(area) / static_cast<double>(bw * bh);
             if (bbox_fill < 0.30 || bbox_fill > 0.88) continue;
 
-            // 中位色度守卫：拦截广场棕屋/篝火/立柱（V<=191）与浅金屋顶（LAB_a<=129）。
+            // 中位色度守卫：拦截广场棕屋/篝火/立柱（V<=191）与浅金屋顶（LAB_a<=129），
+            // 适度放宽 V 下限至 196 兼容真机淡入后微暗橙箭头；边缘径向暗角带（x<28%/x>=70%/y>=62%）
+            // 对大面积高饱和箭头 (area>=100, S>=150, V>=140) 额外放行，防止南部/右侧边缘箭头漏检。
             const double med_s = median_u8(sv);
             const double med_v = median_u8(vv);
             const double med_a = median_u8(av);
             const double med_b = median_u8(bv);
-            if (med_s < 118.0 || med_v < 208.0 || med_a < 140.0 || med_b < 162.0) continue;
-
             const double cx = sx / static_cast<double>(area);
             const double cy = sy / static_cast<double>(area);
+            const bool comp_in_vignette =
+                (cx < static_cast<double>(w) * 0.28 || cx >= static_cast<double>(w) * 0.70 ||
+                 cy >= static_cast<double>(h) * 0.62);
+            const bool pass_bright =
+                (med_s >= 118.0 && med_v >= 196.0 && med_a >= 140.0 && med_b >= 162.0);
+            const bool pass_vignette =
+                comp_in_vignette && area >= 100 &&
+                (med_s >= 150.0 && med_v >= 140.0 && med_a >= 140.0 && med_b >= 152.0);
+            if (!pass_bright && !pass_vignette) continue;
             const TriangleYawResult tri = extract_yaw_from_points(pts, cx, cy);
             if (!tri.valid) continue;
             const double solidity = static_cast<double>(area) / std::max(1.0, tri.hull_area);
@@ -735,12 +751,14 @@ std::optional<double> find_nearest_map_coast_bearing(const ImageView& map_bgr, V
 
     const double sx = static_cast<double>(fw) / 1280.0;
     const double sy = static_cast<double>(fh) / 720.0;
-    Image water(rw, rh, PixelFormat::Gray8, 0);
+    Image water_blue(rw, rh, PixelFormat::Gray8, 0);
+    Image water_olive(rw, rh, PixelFormat::Gray8, 0);
 
     for (int y = 0; y < rh; ++y) {
         const int gy = vp.y + y;
         const std::uint8_t* sr = view.row(gy);
-        std::uint8_t* wr = water.row(y);
+        std::uint8_t* wb = water_blue.row(y);
+        std::uint8_t* wo = water_olive.row(y);
         for (int x = 0; x < rw; ++x) {
             const int gx = vp.x + x;
             if (large_frame) {
@@ -768,54 +786,84 @@ std::optional<double> find_nearest_map_coast_bearing(const ImageView& map_bgr, V
                                   b_minus_r >= 45 && g_minus_r >= 55 && g_minus_b <= 45);
             const bool mid = (hh >= 90 && hh <= 124 && ss >= 110 && vv >= 105 && b_minus_r >= 42 && g_minus_b <= 30);
             const bool dark_vignette_sea = (hh >= 85 && hh <= 126 && vv <= 48 && ss >= 100);
+            // 5) 黄昏暖光橄榄绿外海候选（仅在未检测到昼/夜蓝青外海时启用，防止误伤日间绿草）。
+            const bool golden_olive_sea = (hh >= 40 && hh <= 74 && ss >= 95 && vv >= 20 &&
+                                           g_minus_r >= 12 && g_minus_b >= 8);
             if (deep || shallow || mid || dark_vignette_sea) {
-                wr[x] = 255;
+                wb[x] = 255;
+            }
+            if (golden_olive_sea) {
+                wo[x] = 255;
             }
         }
     }
 
-    // 开运算剥离 6..10px 细条蓝紫悬崖阶梯边。
+    // 开运算剥离 6..10px 细条蓝紫悬崖阶梯边，仅保留与视口 2px 外缘连通的大片外海连通域。
     const int ksz = large_frame ? 5 : 3;
     const Image ell = make_ellipse_kernel(ksz, ksz);
-    const Image opened = dilate_binary(erode_binary(water.view(), ell.view(), 1).view(), ell.view(), 1);
-
-    // 仅保留与视口 2px 外缘连通的大片外海连通域，彻底过滤内陆湖泊与小溪。
     const double area_scale = static_cast<double>(rw * rh) / (899.0 * 485.0);
     const int min_ocean_px = std::max(48, static_cast<int>(std::lround(2400.0 * area_scale)));
     const int min_border_px = std::max(8, static_cast<int>(std::lround(48.0 * std::sqrt(area_scale))));
 
-    std::vector<std::uint8_t> visited(static_cast<std::size_t>(rw * rh), 0);
-    Image exterior(rw, rh, PixelFormat::Gray8, 0);
-    std::vector<Point> q;
-    q.reserve(1024);
-    int total_ext = 0;
+    auto extract_exterior = [&](const Image& raw_water, Image& out_ext) -> int {
+        const Image opened = dilate_binary(erode_binary(raw_water.view(), ell.view(), 1).view(), ell.view(), 1);
+        std::vector<std::uint8_t> visited(static_cast<std::size_t>(rw * rh), 0);
+        out_ext = Image(rw, rh, PixelFormat::Gray8, 0);
+        std::vector<Point> q;
+        q.reserve(1024);
+        int total_ext = 0;
 
-    for (int y = 0; y < rh; ++y) {
-        for (int x = 0; x < rw; ++x) {
-            const auto sidx = static_cast<std::size_t>(y * rw + x);
-            if (opened.row(y)[x] == 0 || visited[sidx] != 0) continue;
-            visited[sidx] = 1;
-            q.clear();
-            q.push_back({x, y});
-            int border_hits = 0;
-            for (std::size_t head = 0; head < q.size(); ++head) {
-                const Point p = q[head];
-                if (p.x < 2 || p.x >= rw - 2 || p.y < 2 || p.y >= rh - 2) ++border_hits;
-                for (int d = 0; d < 8; ++d) {
-                    const int nx = p.x + kDx8[d];
-                    const int ny = p.y + kDy8[d];
-                    if (nx < 0 || ny < 0 || nx >= rw || ny >= rh) continue;
-                    const auto nidx = static_cast<std::size_t>(ny * rw + nx);
-                    if (visited[nidx] == 0 && opened.row(ny)[nx] != 0) {
-                        visited[nidx] = 1;
-                        q.push_back({nx, ny});
+        for (int y = 0; y < rh; ++y) {
+            for (int x = 0; x < rw; ++x) {
+                const auto sidx = static_cast<std::size_t>(y * rw + x);
+                if (opened.row(y)[x] == 0 || visited[sidx] != 0) continue;
+                visited[sidx] = 1;
+                q.clear();
+                q.push_back({x, y});
+                int border_hits = 0;
+                for (std::size_t head = 0; head < q.size(); ++head) {
+                    const Point p = q[head];
+                    if (p.x < 2 || p.x >= rw - 2 || p.y < 2 || p.y >= rh - 2) ++border_hits;
+                    for (int d = 0; d < 8; ++d) {
+                        const int nx = p.x + kDx8[d];
+                        const int ny = p.y + kDy8[d];
+                        if (nx < 0 || ny < 0 || nx >= rw || ny >= rh) continue;
+                        const auto nidx = static_cast<std::size_t>(ny * rw + nx);
+                        if (visited[nidx] == 0 && opened.row(ny)[nx] != 0) {
+                            visited[nidx] = 1;
+                            q.push_back({nx, ny});
+                        }
                     }
                 }
+                if (static_cast<int>(q.size()) >= min_ocean_px && border_hits >= min_border_px) {
+                    for (const Point& p : q) out_ext.row(p.y)[p.x] = 255;
+                    total_ext += static_cast<int>(q.size());
+                }
             }
-            if (static_cast<int>(q.size()) >= min_ocean_px && border_hits >= min_border_px) {
-                for (const Point& p : q) exterior.row(p.y)[p.x] = 255;
-                total_ext += static_cast<int>(q.size());
+        }
+        return total_ext;
+    };
+
+    Image exterior;
+    int total_ext = extract_exterior(water_blue, exterior);
+    if (total_ext < min_ocean_px) {
+        // 暖黄昏物理双门控：仅在有效视口满足暖黄昏色温门控且候选外海区域平滑时启用橄榄绿外海。
+        if (!detail::is_warm_sunset_map_scene(view.subview(vp))) {
+            return std::nullopt;
+        }
+        Image water_combined(rw, rh, PixelFormat::Gray8, 0);
+        for (int y = 0; y < rh; ++y) {
+            const std::uint8_t* wb = water_blue.row(y);
+            const std::uint8_t* wo = water_olive.row(y);
+            std::uint8_t* wc = water_combined.row(y);
+            for (int x = 0; x < rw; ++x) {
+                wc[x] = (wb[x] != 0 || wo[x] != 0) ? 255 : 0;
             }
+        }
+        total_ext = extract_exterior(water_combined, exterior);
+        if (total_ext < min_ocean_px || total_ext >= (rw * rh * 90) / 100 ||
+            !detail::is_smooth_ocean_region(view, exterior.data(), rw, rh, vp.x, vp.y, 4.5, 0.72)) {
+            return std::nullopt;
         }
     }
     if (total_ext < min_ocean_px) return std::nullopt;

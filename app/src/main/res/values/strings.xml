@@ -1754,6 +1754,8 @@
     <string name="cal_auto_msg_applied">已应用四角自动校准并保存：%1$s</string>
     <!-- UI Theme Style Presets -->
     <string name="ui_style_picker_hint">即时切换全应用配色、圆角、描边层级、底栏形态与按压动效</string>
+    <string name="ui_style_drawer_expanded">已展开</string>
+    <string name="ui_style_drawer_collapsed">已收起</string>
     <string name="ui_style_search_keywords">原生星布 飞书简约 极简液态 苹果风 质感跃动 谷歌风 精密工坊 控制台 主题 样式 Semi Cupertino Apple Material Expressive Linear Studio</string>
     <string name="ui_style_active_badge">当前</string>
     <string name="ui_style_default_name">原生星布</string>

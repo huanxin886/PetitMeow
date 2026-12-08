@@ -247,6 +247,23 @@ PETIT_TEST(VirtualJoystickMultitouchAndAccessibilityDowngrade) {
         }
         EXPECT_EQ(sw, 2);
     }
+
+    // 4. drag_camera 物理帧驻留时长下限：即便调用方传入 4步/12ms 极速参数，大位移拖拽仍强制 >=8 步且总时长 >=0.23s，
+    //    避免游戏在真机上吞掉手势导致视角只转 ~1/3。
+    {
+        TraceTouchBackend be;
+        petit::TouchGuard guard(be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        const double t0 = clock.now_s();
+        EXPECT_TRUE(stick.drag_camera(140.0, 0.0, 4, 0.012, false));
+        const double elapsed = clock.now_s() - t0;
+        int c1_moves = 0;
+        for (const auto& ev : be.events) {
+            if (ev.contact == 1 && ev.op == "move") ++c1_moves;
+        }
+        EXPECT_TRUE(c1_moves >= 8);
+        EXPECT_TRUE(elapsed >= 0.23);
+    }
 }
 
 PETIT_TEST(OrtFishEngineDetailParsingFusionAndGracefulDegrade) {

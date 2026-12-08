@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "petit/bite_detector.hpp"
+#include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/food_vision.hpp"
@@ -102,6 +103,7 @@ struct TaskContext {
     const FishDetector* fish_detector = nullptr;
     const ResourceResolver* resolver = nullptr;
     VisionBundle* vision = nullptr;
+    const CoastalAiBundle* coastal_ai = nullptr;
     std::filesystem::path debug_root;
     std::function<void()> request_task_stop;
     std::function<bool()> is_stopping;
@@ -193,6 +195,10 @@ struct FixedFishingConfig {
     double bite_timeout_s = 18.0; // [8.0, 40.0]
     double reel_timeout_s = 45.0; // [15.0, 60.0]
     bool auto_eat = true;
+    bool auto_claim_footprints = false;
+    bool custom_stop = false;
+    int custom_target_catches = 0;            // 0 = 不限
+    double custom_max_duration_minutes = 0.0; // 0 = 不限
     bool ocr_catch_name = true;
     bool gentle_redline = true;
     bool auto_aim = false;            // 兼容 v0.1 单测直抛默认；from_json 按 #19 默认 true
@@ -210,6 +216,9 @@ struct FixedFishingConfig {
 
 enum class FishingStopReason {
     CompletedMaxCasts,
+    CustomTargetCatchesReached,
+    CustomDurationReached,
+    InvalidCustomStop,
     BagFullOrToolBroken,
     RejectCastSpot,
     OutOfStaminaNoFood,
@@ -247,6 +256,7 @@ struct FixedFishingResult {
     int eat_attempts = 0;
     int red_events = 0;
     int pulse_taps = 0;
+    int footprints_claimed = 0;
     std::map<std::string, int> harvest_counts;
     std::string summary;
     std::string message;

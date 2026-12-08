@@ -3,15 +3,19 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <iostream>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "petit/bite_detector.hpp"
+#include "petit/coastal_ai.hpp"
+#include "petit/coastal_contour.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/ort_fish_engine.hpp"
+#include "petit/ort_session.hpp"
 #include "petit/water_vision.hpp"
 
 namespace petit::probe_detail {
@@ -204,6 +208,26 @@ ProbeResponse handle_inspect_water_vision(const JsonValue& req,
     const Image bgr = to_bgr24(loaded.img.view());
     const CoordMapper mapper = build_mapper(bgr.width(), bgr.height(), resolver, opts);
 
+    CoastalAiBundle coastal_ai;
+    if (use_onnx) {
+        if (coastal_ai.load_from_resolver(resolver)) {
+            const auto& ort_rt = OrtRuntime::instance();
+            std::cerr << "[petit-probe] CoastalAiBundle: ort="
+                      << (ort_rt.available()
+                              ? (ort_rt.version_string() + "/api" + std::to_string(ort_rt.api_version()))
+                              : ("degraded:" + ort_rt.last_error()))
+                      << " reticle_cls=" << (coastal_ai.reticle.ready() ? "ready" : "absent")
+                      << " coastal_seg=" << (coastal_ai.segmenter.ready() ? "ready" : "absent")
+                      << " fish_det=" << (coastal_ai.fish.ready() ? "ready" : "absent")
+                      << '\n';
+        }
+    }
+    const CoastalSegmenterAI* seg_ai =
+        (use_onnx && coastal_ai.segmenter.ready()) ? &coastal_ai.segmenter : nullptr;
+    const FishDetectorOnnx* fish_ai =
+        (use_onnx && coastal_ai.fish.ready()) ? &coastal_ai.fish : nullptr;
+    bool coastal_ai_applied = false;
+
     JsonValue out = JsonValue::object();
     out.set("ok", true);
     out.set("width", bgr.width());
@@ -211,19 +235,28 @@ ProbeResponse handle_inspect_water_vision(const JsonValue& req,
 
     JsonValue beach_arr = JsonValue::array();
     if (mode == "both" || mode == "ocean") {
-        const OceanSegmentResult oc = segment_open_ocean(bgr.view());
+        const CoastalSceneSegment scene = segment_coastal_scene(bgr.view(), seg_ai, &mapper);
+        const OceanSegmentResult& oc = scene.ocean;
+        const PierObstacleState pier = analyze_pier_obstacle(scene.pier_mask_small.view());
         const OceanSide side = detect_ocean_side(oc.mask_small.view());
         const CoastlineAnalysis coast = analyze_coastline(oc.mask_small.view(), side);
         const bool boulder = has_ahead_boulder_wall(bgr.view(), oc.mask_small.view());
-        // 离线探针无 MaaContext RPC，nn_provider 为空时优雅降级为纯视觉多光照鱼影检测。
-        const auto fishes = detect_fish_shadows(bgr.view(), mapper, &oc, nullptr, nullptr, use_onnx);
+        const auto fishes = detect_fish_shadows(bgr.view(), mapper, &oc, nullptr, nullptr, use_onnx,
+                                                std::nullopt, "all", fish_ai, scene.pier_mask_small.view());
+        coastal_ai_applied = coastal_ai_applied || scene.from_onnx || (fish_ai != nullptr);
 
         JsonValue o = JsonValue::object();
+        o.set("from_onnx", scene.from_onnx);
         o.set("mode", ocean_lighting_mode_to_string(oc.mode));
         o.set("side", ocean_side_str(side));
         o.set("strict_area_720", oc.strict_area_720);
         o.set("ocean_area_720", oc.ocean_area_720);
         o.set("ocean_ratio", round_digits(oc.ocean_ratio, 4));
+        o.set("pier_ratio", round_digits(scene.pier_ratio, 4));
+        o.set("pier_detected", pier.detected);
+        o.set("pier_total_px", pier.total_px);
+        o.set("pier_ahead_px", pier.ahead_px);
+        o.set("pier_near_feet_px", pier.near_feet_px);
         o.set("med_v", round_digits(oc.med_v, 2));
         o.set("med_r_over_b", round_digits(oc.med_r_over_b, 4));
         o.set("warm_ctx_ratio", round_digits(oc.warm_ctx_ratio, 4));
@@ -264,7 +297,9 @@ ProbeResponse handle_inspect_water_vision(const JsonValue& req,
     if (mode == "both" || mode == "river") {
         const RiverSegmentResult rv = segment_river_water(bgr.view());
         const OceanSide rside = detect_ocean_side(rv.mask_small.view());
-        const auto rfishes = detect_river_fish_shadows(bgr.view(), mapper, &rv, nullptr, nullptr, use_onnx);
+        const auto rfishes = detect_river_fish_shadows(bgr.view(), mapper, &rv, nullptr, nullptr, use_onnx,
+                                                       "all", fish_ai);
+        coastal_ai_applied = coastal_ai_applied || (fish_ai != nullptr);
 
         JsonValue r = JsonValue::object();
         r.set("mode", river_mode_str(rv.mode));
@@ -286,6 +321,21 @@ ProbeResponse handle_inspect_water_vision(const JsonValue& req,
 
     out.set("beach_collectibles", std::move(beach_arr));
     out.set("nn_models", build_anonymous_nn_models_json(resolver));
+    out.set("coastal_ai_applied", coastal_ai_applied);
+    if (use_onnx) {
+        const auto& ort_rt = OrtRuntime::instance();
+        JsonValue ai_status = JsonValue::object();
+        ai_status.set("ort_available", ort_rt.available());
+        ai_status.set("ort_version", ort_rt.version_string());
+        ai_status.set("ort_api_version", static_cast<int>(ort_rt.api_version()));
+        if (!ort_rt.available() && !ort_rt.last_error().empty()) {
+            ai_status.set("ort_error", ort_rt.last_error());
+        }
+        ai_status.set("reticle_cls", coastal_ai.reticle.ready());
+        ai_status.set("coastal_seg", coastal_ai.segmenter.ready());
+        ai_status.set("fish_det", coastal_ai.fish.ready());
+        out.set("coastal_ai", std::move(ai_status));
+    }
     return {kProbeExitOk, std::move(out)};
 }
 
@@ -420,12 +470,24 @@ ProbeResponse handle_detect_game_state(const JsonValue& req,
                   call_hit ? make_point_arr(call_hit->answer_720.x, call_hit->answer_720.y)
                            : JsonValue(nullptr));
 
-    const OceanSegmentResult oc = segment_open_ocean(fv);
+    CoastalAiBundle coastal_ai;
+    const bool ai_loaded = coastal_ai.load_from_resolver(resolver);
+    const CoastalSegmenterAI* seg_ai =
+        (ai_loaded && coastal_ai.segmenter.ready()) ? &coastal_ai.segmenter : nullptr;
+    const FishDetectorOnnx* fish_ai =
+        (ai_loaded && coastal_ai.fish.ready()) ? &coastal_ai.fish : nullptr;
+
+    const CoastalSceneSegment scene = segment_coastal_scene(fv, seg_ai, &mapper);
+    const OceanSegmentResult& oc = scene.ocean;
     const OceanSide oside = detect_ocean_side(oc.mask_small.view());
     const int ofish = (oside != OceanSide::None)
-                          ? static_cast<int>(detect_fish_shadows(fv, mapper, &oc, nullptr, nullptr, false).size())
+                          ? static_cast<int>(detect_fish_shadows(
+                                fv, mapper, &oc, nullptr, nullptr, fish_ai != nullptr,
+                                std::nullopt, "all", fish_ai, scene.pier_mask_small.view()).size())
                           : 0;
     JsonValue ocean_json = JsonValue::object();
+    ocean_json.set("from_onnx", scene.from_onnx);
+    ocean_json.set("ocean_ratio", round_digits(oc.ocean_ratio, 4));
     ocean_json.set("side", ocean_side_str(oside));
     ocean_json.set("fish_count", ofish);
 

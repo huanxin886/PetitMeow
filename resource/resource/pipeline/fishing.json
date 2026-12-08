@@ -12,6 +12,10 @@
       "target_quality": "all",
       "use_onnx": true,
       "auto_eat": true,
+      "auto_claim_footprints": false,
+      "custom_stop": false,
+      "custom_target_catches": 0,
+      "custom_max_duration_minutes": 0,
       "ocr_catch_name": true,
       "gentle_redline": true
     },
@@ -27,6 +31,10 @@
       "patrol_mode": "loop",
       "target_quality": "all",
       "auto_eat": true,
+      "auto_claim_footprints": false,
+      "custom_stop": false,
+      "custom_target_catches": 0,
+      "custom_max_duration_minutes": 0,
       "ocr_catch_name": true,
       "gentle_redline": true,
       "use_onnx": true

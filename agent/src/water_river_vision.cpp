@@ -531,11 +531,17 @@ double coastal_scene_motion(const ImageView& prev_bgr, const ImageView& cur_bgr,
 
     double sum = 0.0;
     int cnt = 0;
+    // 屏蔽手机端左下虚拟摇杆 (65,130,r=39)、左侧任务栏 (x<105,y<88) 与右侧动作按钮 (x>=260,y>=76)，
+    // 防止推杆动画或任务图标抖动把帧差抬过阈值、掩盖顶墙卡死。
     for (int y = y0; y < y1; ++y) {
         const std::uint8_t* hr = hsv.row(y);
         const std::uint8_t* rp = gp.row(y);
         const std::uint8_t* rc = gc.row(y);
+        const int dy_j = y - 130;
         for (int x = x0; x < x1; ++x) {
+            if ((x < 105 && y < 88) || (x >= 260 && y >= 76)) continue;
+            const int dx_j = x - 65;
+            if (dx_j * dx_j + dy_j * dy_j <= 39 * 39) continue;
             const int h = hr[x * 3 + 0];
             const int s = hr[x * 3 + 1];
             const bool low_sat_solid = (s <= 105);
@@ -592,12 +598,15 @@ bool has_ahead_boulder_wall(const ImageView& frame_bgr, const ImageView& mask_sm
         for (int x = x0; x < x1; ++x) {
             ++total;
             if (mr && mr[x] != 0) continue;
-            const int b = br[x * 3 + 0], r = br[x * 3 + 2];
+            const int b = br[x * 3 + 0], g = br[x * 3 + 1], r = br[x * 3 + 2];
             const int h = hr[x * 3 + 0], s = hr[x * 3 + 1], v = hr[x * 3 + 2];
             const bool walkable_sand = (h >= 12 && h <= 32 && s >= 24 && s <= 135 && v >= 130 && (r - b) >= 14);
             const bool walkable_snow = (s <= 45 && v >= 175);
             const bool walkable_grass = (h >= 34 && h <= 76 && s >= 55 && v >= 85);
-            if (!walkable_sand && !walkable_snow && !walkable_grass) {
+            // 南侧退潮赶海浅滩为可涉水亮青绿/青蓝浅海（实测夜间 H=82..108, S>=120, V>=110），绝不可误判为巨石墙。
+            const bool walkable_tidal_shallow =
+                (h >= 70 && h <= 112 && s >= 65 && v >= 65 && (g - r) >= 24 && (b - r) >= 18);
+            if (!walkable_sand && !walkable_snow && !walkable_grass && !walkable_tidal_shallow) {
                 ++blocked;
             }
         }

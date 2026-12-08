@@ -15,15 +15,17 @@ namespace nav {
 // 移动端 1280x720 已验证地图入口坐标（严禁发送 Android keyevent 4！）。
 inline constexpr double kMobilePhoneBtnX = 62.0;
 inline constexpr double kMobilePhoneBtnY = 34.0;
-inline constexpr double kMobileMapAppX = 282.0;
-inline constexpr double kMobileMapAppY = 570.0;
+inline constexpr double kMobileMapAppX = 306.0;
+inline constexpr double kMobileMapAppY = 405.0;
 inline constexpr double kMobileMapCloseX = 1212.0;
-inline constexpr double kMobileMapCloseY = 46.0;
+inline constexpr double kMobileMapCloseY = 54.0;
+inline constexpr double kMobileMapZoomOutX = 54.0;
+inline constexpr double kMobileMapZoomOutY = 452.0;
 inline constexpr double kMobileMapOpenWaitS = 2.0;
 
 struct IslandMapInitConfig {
     std::filesystem::path pi_root; // 空则自动从 resolver / PETIT_PI_ROOT / debug_root 解析
-    int grid_cols = 3;             // 基础网格列数（adaptive_ocean 最多自动扩扫至 8 列）
+    int grid_cols = 3;             // 基础网格列数（adaptive_ocean 最多自动扩扫至 10 列）
     int grid_rows = 3;             // 基础网格行数（adaptive_ocean 最多自动扩扫至 12 行）
     double overlap_ratio = 0.35;   // >= 0.35
     double top_inset_ratio = 0.0;  // 单帧梯形透视拉正上底内收比 [0, 0.25]

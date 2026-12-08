@@ -66,6 +66,26 @@ UnwarpConsts make_unwarp_consts(const SphericalUnwarpSpec& spec) {
     return c;
 }
 
+// 区分全画幅帧与已裁剪视口条（如 1120x398 或其缩放条，宽高比 ≈ 2.814 显著宽于 16:9~22:9 全画幅），
+// 避免对已裁剪视口条二次执行全画幅 HUD 裁切。
+bool is_precropped_strip_input(int src_w, int src_h, const SphericalUnwarpSpec& spec) {
+    if (src_w <= 0 || src_h <= 0 || spec.roi.w <= 0 || spec.roi.h <= 0) return false;
+    if (!spec.auto_scale_from_720p) return false;
+    if (src_w == spec.roi.w && src_h == spec.roi.h) return true;
+    const double src_aspect = static_cast<double>(src_w) / static_cast<double>(src_h);
+    const double roi_aspect = static_cast<double>(spec.roi.w) / static_cast<double>(spec.roi.h);
+    if (src_aspect >= 2.55) return true;
+    if (roi_aspect >= 2.45 && std::abs(src_aspect - roi_aspect) <= 0.15) return true;
+    return false;
+}
+
+SphericalUnwarpSpec resolve_spec_for_lut(const SphericalUnwarpSpec& spec, int src_w, int src_h) {
+    if (src_w <= 0 || src_h <= 0 || is_precropped_strip_input(src_w, src_h, spec)) {
+        return spec;
+    }
+    return resolve_spherical_spec_for_frame(spec, src_w, src_h);
+}
+
 void box_blur_1d_h(const float* src, float* dst, int w, int h, int radius) {
     if (radius <= 0) {
         std::memcpy(dst, src, static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * sizeof(float));
@@ -366,15 +386,63 @@ double zncc_f32(const float* a,
 
 // ---------- Spherical Unwarp & Exact Ray-Sphere Projection ----------
 
+SphericalUnwarpSpec resolve_spherical_spec_for_frame(const SphericalUnwarpSpec& base,
+                                                     int frame_w,
+                                                     int frame_h) {
+    if (frame_w <= 0 || frame_h <= 0 || !base.auto_scale_from_720p) {
+        return base;
+    }
+    if (frame_w == 1280 && frame_h == 720) {
+        return base;
+    }
+
+    SphericalUnwarpSpec out = base;
+    const double s = static_cast<double>(frame_h) / 720.0;
+    out.cx = static_cast<double>(frame_w) * 0.5 + (base.cx - 640.0) * s;
+    out.cy = static_cast<double>(frame_h) * 0.5 + (base.cy - 360.0) * s;
+    out.R_px = base.R_px * s;
+
+    if (base.roi.w > 0 && base.roi.h > 0) {
+        const double base_right_margin = std::max(0.0, 1280.0 - static_cast<double>(base.roi.right()));
+        const double base_bottom_margin = std::max(0.0, 720.0 - static_cast<double>(base.roi.bottom()));
+
+        int left = std::max(0, static_cast<int>(std::lround(static_cast<double>(base.roi.x) * s)));
+        int right_margin = std::max(0, static_cast<int>(std::lround(base_right_margin * s)));
+        int right = frame_w - right_margin;
+        // 极窄画幅保护：若按高度缩放后的左右 HUD 留白之和超过宽度，回退按宽度比例分配。
+        if (left + right_margin >= frame_w) {
+            const double sx = static_cast<double>(frame_w) / 1280.0;
+            left = std::clamp(static_cast<int>(std::lround(static_cast<double>(base.roi.x) * sx)),
+                              0, std::max(0, frame_w - 1));
+            right = std::clamp(static_cast<int>(std::lround(static_cast<double>(base.roi.right()) * sx)),
+                               left + 1, frame_w);
+        } else {
+            left = std::clamp(left, 0, std::max(0, frame_w - 1));
+            right = std::clamp(right, left + 1, frame_w);
+        }
+
+        const int top = std::clamp(static_cast<int>(std::lround(static_cast<double>(base.roi.y) * s)),
+                                   0, std::max(0, frame_h - 1));
+        const int bottom_margin = std::max(0, static_cast<int>(std::lround(base_bottom_margin * s)));
+        const int bottom = std::clamp(frame_h - bottom_margin, top + 1, frame_h);
+        out.roi = Rect{left, top, right - left, bottom - top}.clamped(frame_w, frame_h);
+    }
+
+    // 标记为已针对当前帧完成解析，确保重复传入 build_spherical_remap_lut / project_* 幂等不二次缩放。
+    out.auto_scale_from_720p = false;
+    return out;
+}
+
 SphericalRemapLut build_spherical_remap_lut(int src_w,
                                             int src_h,
                                             const SphericalUnwarpSpec& spec) {
     SphericalRemapLut lut{};
     if (src_w <= 0 || src_h <= 0) return lut;
 
-    const Rect& roi = spec.roi;
+    const SphericalUnwarpSpec eff = resolve_spec_for_lut(spec, src_w, src_h);
+    const Rect& roi = eff.roi;
     const bool has_roi = (roi.w > 0 && roi.h > 0);
-    // 全画幅输入（如 1280x720）直接输出 ROI 尺寸并映射原画幅像素；已裁剪视口条按 sx/sy 映射回条内。
+    // 全画幅输入（如 1280x720 / 2780x1264）直接输出解析后 ROI 尺寸并映射原画幅像素；已裁剪视口条按 sx/sy 映射回条内。
     const bool full_frame =
         has_roi && src_w >= roi.right() && src_h >= roi.bottom() &&
         (roi.x > 0 || roi.y > 0 || roi.w < src_w || roi.h < src_h);
@@ -401,10 +469,10 @@ SphericalRemapLut build_spherical_remap_lut(int src_w,
     lut.map_y.assign(npix, -10.0f);
     lut.valid_mask = Image(out_w, out_h, PixelFormat::Gray8, 0);
 
-    const UnwarpConsts c = make_unwarp_consts(spec);
+    const UnwarpConsts c = make_unwarp_consts(eff);
     const double inv_r_cosp = 1.0 / std::max(1e-6, c.r_px * c.cos_p);
     const double inv_r = 1.0 / c.r_px;
-    const double margin = (std::min(out_w, out_h) >= 12) ? spec.margin_px : std::min(spec.margin_px, 0.5);
+    const double margin = (std::min(out_w, out_h) >= 12) ? eff.margin_px : std::min(eff.margin_px, 0.5);
     const double min_mx = full_frame ? std::max(margin, rx + margin) : margin;
     const double max_mx = full_frame ? std::min(static_cast<double>(src_w - 1) - margin, rx + rw - 1.0 - margin)
                                      : (static_cast<double>(src_w - 1) - margin);
@@ -512,7 +580,8 @@ std::optional<Vec2d> project_frame_pt_to_unwarped(double fx,
                                                   const SphericalRemapLut& lut,
                                                   const SphericalUnwarpSpec& spec) {
     if (!std::isfinite(fx) || !std::isfinite(fy)) return std::nullopt;
-    const UnwarpConsts c = make_unwarp_consts(spec);
+    const SphericalUnwarpSpec eff = resolve_spec_for_lut(spec, lut.src_width, lut.src_height);
+    const UnwarpConsts c = make_unwarp_consts(eff);
     if (std::abs(c.cos_c) < 1e-6 || std::abs(c.f_px) < 1e-6) return std::nullopt;
 
     const double rx_p = (fx - c.cx) / c.f_px;
@@ -536,8 +605,8 @@ std::optional<Vec2d> project_frame_pt_to_unwarped(double fx,
     const double lat = std::asin(std::clamp(y_w, -1.0, 1.0));
     const double lon = std::atan2(x_c0, z_w);
 
-    const double rx = (spec.roi.w > 0) ? static_cast<double>(spec.roi.x) : 0.0;
-    const double ry = (spec.roi.h > 0) ? static_cast<double>(spec.roi.y) : 0.0;
+    const double rx = (eff.roi.w > 0) ? static_cast<double>(eff.roi.x) : 0.0;
+    const double ry = (eff.roi.h > 0) ? static_cast<double>(eff.roi.y) : 0.0;
     const double sx = (!lut.empty() && lut.sx > 1e-6) ? lut.sx : 1.0;
     const double sy = (!lut.empty() && lut.sy > 1e-6) ? lut.sy : 1.0;
     const double ux = (lon * c.r_px * c.cos_p + c.cx - rx) / sx;
@@ -551,9 +620,10 @@ std::optional<Vec2d> unwarped_pt_to_frame_pt(double ux,
                                              const SphericalRemapLut& lut,
                                              const SphericalUnwarpSpec& spec) {
     if (!std::isfinite(ux) || !std::isfinite(uy)) return std::nullopt;
-    const UnwarpConsts c = make_unwarp_consts(spec);
-    const double rx = (spec.roi.w > 0) ? static_cast<double>(spec.roi.x) : 0.0;
-    const double ry = (spec.roi.h > 0) ? static_cast<double>(spec.roi.y) : 0.0;
+    const SphericalUnwarpSpec eff = resolve_spec_for_lut(spec, lut.src_width, lut.src_height);
+    const UnwarpConsts c = make_unwarp_consts(eff);
+    const double rx = (eff.roi.w > 0) ? static_cast<double>(eff.roi.x) : 0.0;
+    const double ry = (eff.roi.h > 0) ? static_cast<double>(eff.roi.y) : 0.0;
     const double sx = (!lut.empty() && lut.sx > 1e-6) ? lut.sx : 1.0;
     const double sy = (!lut.empty() && lut.sy > 1e-6) ? lut.sy : 1.0;
 
@@ -571,9 +641,125 @@ std::optional<Vec2d> unwarped_pt_to_frame_pt(double ux,
     return Vec2d{c.f_px * (x_w / z_p) + c.cx, (c.f_px * (y_p / z_p) - c.v_off) * c.cos_c + c.cy};
 }
 
-// ---------- 4-Edge Ocean Border Analyzer ----------
+// ---------- 4-Edge Ocean Border Analyzer & Sunset Physical Dual-Gate ----------
 
-double border_land_ratio(const ImageView& bgr, int side, int band_px) {
+namespace detail {
+
+bool is_warm_sunset_map_scene(const ImageView& bgr) {
+    if (bgr.empty() || bgr.channels() < 3) return false;
+    const int w = bgr.width(), h = bgr.height();
+    if (w < 16 || h < 16) return false;
+
+    const int sc = bgr.channels();
+    const int step = std::max(1, std::min(w, h) / 160);
+    std::array<int, 511> rb_hist{};
+    int valid_cnt = 0;
+    int blue_ocean_cnt = 0;
+    int bright_nongreen_cnt = 0;
+
+    for (int y = 0; y < h; y += step) {
+        const std::uint8_t* row = bgr.row(y);
+        for (int x = 0; x < w; x += step) {
+            const std::uint8_t* p = row + static_cast<std::size_t>(x * sc);
+            const std::uint8_t b = p[0], g = p[1], r = p[2];
+            const std::uint8_t max_c = std::max({b, g, r});
+            if (max_c <= 8u) continue;
+            ++valid_cnt;
+            if (is_ocean_bgr_pixel(b, g, r, /*allow_sunset_olive=*/false)) {
+                ++blue_ocean_cnt;
+            }
+            if (max_c >= 135u && std::abs(static_cast<int>(g) - static_cast<int>(r)) <= 28) {
+                const int rb = static_cast<int>(r) - static_cast<int>(b);
+                ++rb_hist[static_cast<std::size_t>(rb + 255)];
+                ++bright_nongreen_cnt;
+            }
+        }
+    }
+    if (valid_cnt < 64) return false;
+    // 已有主导蓝青/暗角外海 (>=5%) 说明为昼/夜光场景，严禁开启橄榄绿海面分支。
+    if (static_cast<double>(blue_ocean_cnt) / static_cast<double>(valid_cnt) >= 0.05) {
+        return false;
+    }
+    const int min_land = std::max(24, valid_cnt / 40);
+    if (bright_nongreen_cnt < min_land) return false;
+
+    const int target = bright_nongreen_cnt / 2;
+    int acc = 0;
+    int med_rb = 0;
+    for (int i = 0; i < 511; ++i) {
+        acc += rb_hist[static_cast<std::size_t>(i)];
+        if (acc > target) {
+            med_rb = i - 255;
+            break;
+        }
+    }
+    return med_rb >= 38;
+}
+
+bool is_smooth_ocean_region(const ImageView& bgr,
+                            const std::uint8_t* region_mask,
+                            int mask_w,
+                            int mask_h,
+                            int roi_x,
+                            int roi_y,
+                            double max_median_grad,
+                            double min_smooth_ratio) {
+    if (bgr.empty() || bgr.channels() < 3 || region_mask == nullptr || mask_w <= 1 || mask_h <= 1) {
+        return false;
+    }
+    const int fw = bgr.width(), fh = bgr.height(), sc = bgr.channels();
+    const int step = std::max(1, std::min(mask_w, mask_h) / 160);
+    std::array<int, 256> g_hist{};
+    int total = 0;
+    int smooth_cnt = 0;
+
+    auto lum_at = [](const std::uint8_t* p) -> int {
+        return (29 * static_cast<int>(p[0]) + 150 * static_cast<int>(p[1]) + 77 * static_cast<int>(p[2])) >> 8;
+    };
+
+    for (int my = 0; my < mask_h; my += step) {
+        const int gy = roi_y + my;
+        if (gy < 0 || gy + 1 >= fh) continue;
+        const std::uint8_t* r0 = bgr.row(gy);
+        const std::uint8_t* r1 = bgr.row(gy + 1);
+        const auto moff = static_cast<std::size_t>(my) * static_cast<std::size_t>(mask_w);
+        for (int mx = 0; mx < mask_w; mx += step) {
+            if (region_mask[moff + static_cast<std::size_t>(mx)] == 0) continue;
+            const int gx = roi_x + mx;
+            if (gx < 0 || gx + 1 >= fw) continue;
+            const std::uint8_t* pc = r0 + static_cast<std::size_t>(gx * sc);
+            const std::uint8_t* pr = r0 + static_cast<std::size_t>((gx + 1) * sc);
+            const std::uint8_t* pd = r1 + static_cast<std::size_t>(gx * sc);
+            if (std::max({pr[0], pr[1], pr[2]}) <= 8u || std::max({pd[0], pd[1], pd[2]}) <= 8u) continue;
+            const int lc = lum_at(pc);
+            const int grad = (std::abs(lum_at(pr) - lc) + std::abs(lum_at(pd) - lc) + 1) / 2;
+            const int g_bin = std::clamp(grad, 0, 255);
+            ++g_hist[static_cast<std::size_t>(g_bin)];
+            ++total;
+            if (g_bin <= 6) ++smooth_cnt;
+        }
+    }
+    if (total < 16) return false;
+    const int target = total / 2;
+    int acc = 0;
+    int med_g = 255;
+    for (int b = 0; b < 256; ++b) {
+        acc += g_hist[static_cast<std::size_t>(b)];
+        if (acc > target) {
+            med_g = b;
+            break;
+        }
+    }
+    const double smooth_ratio = static_cast<double>(smooth_cnt) / static_cast<double>(total);
+    return static_cast<double>(med_g) <= max_median_grad && smooth_ratio >= min_smooth_ratio;
+}
+
+} // namespace detail
+
+double border_land_ratio(const ImageView& bgr,
+                         int side,
+                         int band_px,
+                         std::optional<bool> sunset_scene_hint) {
     if (bgr.empty() || bgr.channels() < 3) return 0.0;
     const int w = bgr.width(), h = bgr.height();
     if (std::min(w, h) < 16) return 0.0;
@@ -590,17 +776,38 @@ double border_land_ratio(const ImageView& bgr, int side, int band_px) {
     if (roi.empty()) return 0.0;
 
     const int sc = bgr.channels();
-    int n_val = 0, n_land = 0;
+    std::vector<std::uint8_t> olive_mask(static_cast<std::size_t>(roi.w) * static_cast<std::size_t>(roi.h), 0);
+    int n_val = 0, n_blue_ocean = 0, n_olive_ocean = 0;
     for (int y = roi.y; y < roi.bottom(); ++y) {
         const std::uint8_t* row = bgr.row(y);
+        const auto moff = static_cast<std::size_t>(y - roi.y) * static_cast<std::size_t>(roi.w);
         for (int x = roi.x; x < roi.right(); ++x) {
             const std::uint8_t* p = row + static_cast<std::size_t>(x * sc);
             if (std::max({p[0], p[1], p[2]}) <= 8) continue;
             ++n_val;
-            if (!detail::is_ocean_bgr_pixel(p[0], p[1], p[2])) ++n_land;
+            if (detail::is_ocean_bgr_pixel(p[0], p[1], p[2], /*allow_sunset_olive=*/false)) {
+                ++n_blue_ocean;
+            } else if (detail::is_ocean_bgr_pixel(p[0], p[1], p[2], /*allow_sunset_olive=*/true)) {
+                ++n_olive_ocean;
+                olive_mask[moff + static_cast<std::size_t>(x - roi.x)] = 1;
+            }
         }
     }
-    return (n_val < 32) ? 0.0 : (static_cast<double>(n_land) / static_cast<double>(n_val));
+    if (n_val < 32) return 0.0;
+
+    bool allow_olive = false;
+    if (n_olive_ocean > 0) {
+        const bool warm_ok = sunset_scene_hint.has_value()
+                                 ? *sunset_scene_hint
+                                 : detail::is_warm_sunset_map_scene(bgr);
+        if (warm_ok &&
+            detail::is_smooth_ocean_region(bgr, olive_mask.data(), roi.w, roi.h, roi.x, roi.y, 4.5, 0.72)) {
+            allow_olive = true;
+        }
+    }
+    const int n_ocean = n_blue_ocean + (allow_olive ? n_olive_ocean : 0);
+    const int n_land = std::max(0, n_val - n_ocean);
+    return static_cast<double>(n_land) / static_cast<double>(n_val);
 }
 
 OuterBorderLandRatios compute_outer_border_land_ratios(const std::vector<StitchTileInput>& tiles,
@@ -609,14 +816,6 @@ OuterBorderLandRatios compute_outer_border_land_ratios(const std::vector<StitchT
     OuterBorderLandRatios out{};
     if (tiles.empty()) return out;
     std::map<int, std::pair<int, std::size_t>> row_min_c, row_max_c, col_min_r, col_max_r;
-    for (std::size_t i = 0; i < tiles.size(); ++i) {
-        if (tiles[i].bgr.empty()) continue;
-        const int r = tiles[i].grid_row, c = tiles[i].grid_col;
-        if (auto it = row_min_c.find(r); it == row_min_c.end() || c < it->second.first) row_min_c[r] = {c, i};
-        if (auto it = row_max_c.find(r); it == row_max_c.end() || c > it->second.first) row_max_c[r] = {c, i};
-        if (auto it = col_min_r.find(c); it == col_min_r.end() || r < it->second.first) col_min_r[c] = {r, i};
-        if (auto it = col_max_r.find(c); it == col_max_r.end() || r > it->second.first) col_max_r[c] = {r, i};
-    }
     auto tile_view = [&](std::size_t idx) -> ImageView {
         const ImageView v = tiles[idx].bgr.view();
         if (!viewport_roi.empty() && v.width() >= viewport_roi.right() && v.height() >= viewport_roi.bottom()) {
@@ -624,10 +823,24 @@ OuterBorderLandRatios compute_outer_border_land_ratios(const std::vector<StitchT
         }
         return v;
     };
-    for (const auto& [_, rec] : col_min_r) out.north = std::max(out.north, border_land_ratio(tile_view(rec.second), 0, band_px));
-    for (const auto& [_, rec] : col_max_r) out.south = std::max(out.south, border_land_ratio(tile_view(rec.second), 1, band_px));
-    for (const auto& [_, rec] : row_min_c) out.west = std::max(out.west, border_land_ratio(tile_view(rec.second), 2, band_px));
-    for (const auto& [_, rec] : row_max_c) out.east = std::max(out.east, border_land_ratio(tile_view(rec.second), 3, band_px));
+
+    bool any_sunset_tile = false;
+    for (std::size_t i = 0; i < tiles.size(); ++i) {
+        if (tiles[i].bgr.empty()) continue;
+        const int r = tiles[i].grid_row, c = tiles[i].grid_col;
+        if (auto it = row_min_c.find(r); it == row_min_c.end() || c < it->second.first) row_min_c[r] = {c, i};
+        if (auto it = row_max_c.find(r); it == row_max_c.end() || c > it->second.first) row_max_c[r] = {c, i};
+        if (auto it = col_min_r.find(c); it == col_min_r.end() || r < it->second.first) col_min_r[c] = {r, i};
+        if (auto it = col_max_r.find(c); it == col_max_r.end() || r > it->second.first) col_max_r[c] = {r, i};
+        if (!any_sunset_tile && detail::is_warm_sunset_map_scene(tile_view(i))) {
+            any_sunset_tile = true;
+        }
+    }
+    const std::optional<bool> hint = any_sunset_tile ? std::optional<bool>(true) : std::nullopt;
+    for (const auto& [_, rec] : col_min_r) out.north = std::max(out.north, border_land_ratio(tile_view(rec.second), 0, band_px, hint));
+    for (const auto& [_, rec] : col_max_r) out.south = std::max(out.south, border_land_ratio(tile_view(rec.second), 1, band_px, hint));
+    for (const auto& [_, rec] : row_min_c) out.west = std::max(out.west, border_land_ratio(tile_view(rec.second), 2, band_px, hint));
+    for (const auto& [_, rec] : row_max_c) out.east = std::max(out.east, border_land_ratio(tile_view(rec.second), 3, band_px, hint));
     return out;
 }
 

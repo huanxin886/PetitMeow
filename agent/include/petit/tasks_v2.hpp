@@ -1,11 +1,13 @@
 #pragma once
 
+#include <cmath>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "petit/tasks.hpp"
@@ -187,6 +189,51 @@ enum class AimCastStatus {
     CaptureFailed,
 };
 
+struct FishTrajectorySample {
+    double t_s = 0.0;
+    double x = 0.0;
+    double y = 0.0;
+};
+
+// 鱼影 2D 运动轨迹追踪与动态截击预判器：
+// - 维护滑动观测窗口（至多 6 帧 / 1.4s），用时间指数加权回归估计平滑速度 (vx, vy) 与转向加速度 (ax, ay)；
+// - 鱼影急停/掉头（速度点积 < 0）立即清零陈旧动量，不拖尾过冲；
+// - 丢检/被浮标遮挡帧按衰减速度外推当前位置；
+// - 结合浮标距鱼距离与追击速率做二步迭代动态拦截预判（迎面游来缩短提前量、远去加大提前量抄近道）。
+class FishTrajectoryTracker {
+public:
+    void reset(double now_s, double x, double y, double scale = 1.0);
+    void observe(double now_s, double x, double y, double scale = 1.0);
+    void note_miss();
+
+    bool initialized() const { return has_obs_; }
+    int observation_count() const { return obs_count_; }
+    double vx() const { return vx_; }
+    double vy() const { return vy_; }
+    double ax() const { return ax_; }
+    double ay() const { return ay_; }
+    double speed() const { return std::hypot(vx_, vy_); }
+
+    std::pair<double, double> predict_position(double now_s, double scale = 1.0) const;
+    std::pair<double, double> predict_intercept(double now_s,
+                                                Point bobber_xy,
+                                                double scale = 1.0,
+                                                double reticle_speed_720 = 260.0) const;
+
+private:
+    std::vector<FishTrajectorySample> history_;
+    bool has_obs_ = false;
+    int obs_count_ = 0;
+    int miss_streak_ = 0;
+    double last_t_ = 0.0;
+    double last_x_ = 0.0;
+    double last_y_ = 0.0;
+    double vx_ = 0.0;
+    double vy_ = 0.0;
+    double ax_ = 0.0;
+    double ay_ = 0.0;
+};
+
 struct AimCastOutcome {
     AimCastStatus status = AimCastStatus::Cancelled;
     bool cast_released = false;
@@ -196,19 +243,22 @@ struct AimCastOutcome {
     bool competitor_aborted = false;
     bool stamina_exhausted = false;
     Point final_bobber{};
+    Point final_fish{};
     Image last_frame;
 };
 
-// 闭环浮标瞄准抛竿（v0.2.0 增强：显式回报瞄准中体力耗尽，供原地补食后重锁鱼影）。
-AimCastOutcome aim_and_cast_reticle_guarded(TaskContext& ctx,
-                                            Point target_xy,
-                                            double fallback_hold_s,
-                                            double timeout_s,
-                                            bool strict_hit,
-                                            bool cancel_down,
-                                            OceanSide coast_side = OceanSide::None,
-                                            bool guard_competitor = false,
-                                            const ImageView& canal_mask_small = {});
+// 闭环浮标瞄准抛竿（v0.2.0 增强：显式回报瞄准中体力耗尽，并支持长按期间每帧重检鱼影与速度提前量）。
+AimCastOutcome aim_and_cast_reticle_guarded(
+    TaskContext& ctx,
+    Point target_xy,
+    double fallback_hold_s,
+    double timeout_s,
+    bool strict_hit,
+    bool cancel_down,
+    OceanSide coast_side = OceanSide::None,
+    bool guard_competitor = false,
+    const ImageView& canal_mask_small = {},
+    const std::function<std::vector<FishShadow>(const ImageView&)>& live_fish_detect_fn = {});
 
 inline constexpr double kReacquireFishRadiusPx720 = 145.0;
 
@@ -249,6 +299,10 @@ struct PatrolFishingConfig {
     std::string target_quality = "all";
     bool avoid_competition = true;
     bool auto_eat = true;
+    bool auto_claim_footprints = false;
+    bool custom_stop = false;
+    int custom_target_catches = 0;            // 0 = 不限
+    double custom_max_duration_minutes = 0.0; // 0 = 不限
     bool ocr_catch_name = true;
     bool gentle_redline = true;
     bool use_onnx = true;
@@ -274,6 +328,7 @@ struct PatrolFishingResult {
     int competitor_switches = 0;
     int red_events = 0;
     int eat_attempts = 0;
+    int footprints_claimed = 0;
     std::map<std::string, int> harvest_counts;
     std::string summary;
     std::string message;

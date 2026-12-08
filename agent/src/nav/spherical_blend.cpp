@@ -273,13 +273,19 @@ VoronoiBlendResult blend_rigid_tiles_voronoi(const std::vector<Image>& strips,
     }
     for (int i = 0; i < bot_band; ++i) {
         const float r = static_cast<float>(i + 1) / static_cast<float>(bot_band);
-        for (int x = 0; x < tw; ++x) base_dist[static_cast<std::size_t>((th - bot_band + i) * tw + x)] += 0.24f * r * r;
+        // 移动端底部栏上方暗影梯度更深，适度抬高底边暗角势垒防止玩家遮罩误切入底部阴影区。
+        for (int x = 0; x < tw; ++x) base_dist[static_cast<std::size_t>((th - bot_band + i) * tw + x)] += 0.65f * r * r;
     }
     for (int y = 0; y < th; ++y) {
         for (int x = 0; x < side_band; ++x) {
             const float r = static_cast<float>(side_band - x) / static_cast<float>(side_band);
-            base_dist[static_cast<std::size_t>(y * tw + x)] += 0.36f * r * r;
-            base_dist[static_cast<std::size_t>(y * tw + (tw - 1 - x))] += 0.36f * r * r;
+            base_dist[static_cast<std::size_t>(y * tw + x)] += 0.55f * r * r;
+            base_dist[static_cast<std::size_t>(y * tw + (tw - 1 - x))] += 0.55f * r * r;
+        }
+    }
+    for (std::size_t i = 0; i < tpix; ++i) {
+        if (dist_norm[i] > 0.80f) {
+            base_dist[i] += 2.2f * (dist_norm[i] - 0.80f);
         }
     }
 
@@ -306,10 +312,11 @@ VoronoiBlendResult blend_rigid_tiles_voronoi(const std::vector<Image>& strips,
     const std::size_t nk = used_indices.size();
     out.shifted_transforms.resize(nk);
     std::vector<TileRoi> rois(nk);
-    std::vector<std::vector<float>> dist_srcs(nk), grays(nk);
+    std::vector<std::vector<float>> dist_srcs(nk), mask_pens(nk), grays(nk);
     const auto cpix = static_cast<std::size_t>(cw) * static_cast<std::size_t>(ch);
     std::vector<float> min_dist(cpix, 99.0f), prim_gray(gain_comp ? cpix : 0u, 0.0f);
     std::vector<std::int16_t> best_idx(cpix, -1);
+    std::vector<std::uint8_t> mask_feather_zone(cpix, 0);
 
     auto sample_bl = [tw, th](const std::vector<float>& buf, double sx, double sy) -> float {
         const int ix = static_cast<int>(std::floor(sx)), iy = static_cast<int>(std::floor(sy));
@@ -337,17 +344,24 @@ VoronoiBlendResult blend_rigid_tiles_voronoi(const std::vector<Image>& strips,
         const int rx1 = std::min(cw, static_cast<int>(std::ceil(bx1)) + 2), ry1 = std::min(ch, static_cast<int>(std::ceil(by1)) + 2);
 
         auto d_src = base_dist;
+        std::vector<float> m_pen;
         auto add_pen = [&](const std::vector<Image>& masks, float peak, float feather) {
             if (s_idx >= 0 && s_idx < static_cast<int>(masks.size()) &&
                 !masks[static_cast<std::size_t>(s_idx)].empty() &&
                 count_nonzero(masks[static_cast<std::size_t>(s_idx)].view()) > 0) {
                 const auto pen = smooth_mask_penalty(masks[static_cast<std::size_t>(s_idx)], peak, feather);
-                for (std::size_t i = 0; i < tpix; ++i) d_src[i] += pen[i];
+                if (m_pen.empty()) m_pen.assign(tpix, 0.0f);
+                for (std::size_t i = 0; i < tpix; ++i) {
+                    d_src[i] += pen[i];
+                    m_pen[i] += pen[i];
+                }
             }
         };
-        add_pen(dyn_masks, 2.8f, 10.0f);
-        add_pen(player_masks, 4.0f, 22.0f);
+        // 玩家框中心罚分 1.15 + 24px 羽化：存在干净亮区邻片时彻底净除名牌与箭头，同时低于远端暗角势垒避免切出深暗块。
+        add_pen(dyn_masks, 1.4f, 18.0f);
+        add_pen(player_masks, 1.15f, 24.0f);
         dist_srcs[k] = std::move(d_src);
+        mask_pens[k] = std::move(m_pen);
 
         if (gain_comp) {
             grays[k].resize(tpix);
@@ -380,6 +394,12 @@ VoronoiBlendResult blend_rigid_tiles_voronoi(const std::vector<Image>& strips,
                 if (sx < 0.0 || sy < 0.0 || sx > tw - 1 || sy > th - 1) continue;
                 const float dw = sample_bl(dist_srcs[k], sx, sy);
                 const auto ci = coff + static_cast<std::size_t>(x);
+                if (!mask_pens[k].empty()) {
+                    const float pv = sample_bl(mask_pens[k], sx, sy);
+                    if (pv > 0.02f && pv < 1.80f) {
+                        mask_feather_zone[ci] = 1;
+                    }
+                }
                 if (dw < min_dist[ci]) {
                     min_dist[ci] = dw;
                     best_idx[ci] = static_cast<std::int16_t>(k);
@@ -502,8 +522,11 @@ VoronoiBlendResult blend_rigid_tiles_voronoi(const std::vector<Image>& strips,
         }
     }
 
-    // Pass 2：局部 tight-ROI 沿 Voronoi 接缝窄带高斯羽化融合（seam_px=8, dd<=3.5）。
-    const float inv_sig = 1.0f / static_cast<float>(std::max(1e-3, seam_px / std::max(1.0, 0.5 * std::min(tw, th))));
+    // Pass 2：局部 tight-ROI 沿 Voronoi 接缝窄带高斯羽化融合；
+    // 遮罩羽化过渡区自动放宽等效接缝宽度至 >=24px，消除玩家框周边硬切暗块同时保持遮罩核心净除。
+    const double half_min_dim = std::max(1.0, 0.5 * std::min(tw, th));
+    const float inv_sig = 1.0f / static_cast<float>(std::max(1e-3, seam_px / half_min_dim));
+    const float inv_sig_mask = 1.0f / static_cast<float>(std::max(1e-3, std::max(seam_px, 24.0) / half_min_dim));
     std::vector<float> acc_b(cpix, 0.0f), acc_g(cpix, 0.0f), acc_r(cpix, 0.0f), w_acc(cpix, 0.0f);
     std::vector<float> sb(tpix), sg(tpix), sr(tpix);
 
@@ -540,8 +563,10 @@ VoronoiBlendResult blend_rigid_tiles_voronoi(const std::vector<Image>& strips,
                 if (nsx < 0 || nsx >= tw || nsy < 0 || nsy >= th || val_bin[static_cast<std::size_t>(nsy * tw + nsx)] == 0) continue;
                 if (sx < 0.0 || sy < 0.0 || sx > tw - 1 || sy > th - 1) continue;
                 const auto ci = coff + static_cast<std::size_t>(x);
-                const float dd = std::max(0.0f, sample_bl(dist_srcs[k], sx, sy) - min_dist[ci]) * inv_sig;
-                if (dd > 3.5f) continue;
+                const bool in_mask_feather = (mask_feather_zone[ci] != 0);
+                const float eff_inv_sig = in_mask_feather ? inv_sig_mask : inv_sig;
+                const float dd = std::max(0.0f, sample_bl(dist_srcs[k], sx, sy) - min_dist[ci]) * eff_inv_sig;
+                if (dd > (in_mask_feather ? 4.5f : 3.5f)) continue;
                 const float wt = std::exp(-(dd * dd)) * std::max(1e-4f, sample_bl(edge_fade_src, sx, sy));
                 acc_b[ci] += sample_bl(sb, sx, sy) * wt;
                 acc_g[ci] += sample_bl(sg, sx, sy) * wt;

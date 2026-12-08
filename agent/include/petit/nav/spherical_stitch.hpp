@@ -23,7 +23,17 @@ struct SphericalUnwarpSpec {
     double cy = 360.0;
     Rect roi{90, 72, 1120, 398};
     double margin_px = 1.5;
+    // 为 true 时按 Unity MatchHeight（s = frame_h / 720）自动适配非 1280x720 全画幅主点/曲率半径/视口 ROI。
+    bool auto_scale_from_720p = true;
 };
+
+// 将 1280x720 基准球面参数解析为目标全画幅分辨率 (frame_w, frame_h) 下的等效参数：
+// 1280x720 或 auto_scale_from_720p=false 时原样返回（100% 位一致）；
+// 其余全画幅（含 1920x1080、2400x1080、1584x720、2780x1264 等 16:9/20:9 屏幕）按 s = frame_h / 720.0
+// 居中对齐光学主点、等比缩放曲率半径 R_px，并按上下左右 HUD 留白对称裁剪 ROI（幂等：返回结果置 auto_scale_from_720p=false）。
+SphericalUnwarpSpec resolve_spherical_spec_for_frame(const SphericalUnwarpSpec& base,
+                                                     int frame_w,
+                                                     int frame_h);
 
 // 球面展平预计算查找表（map_x/map_y 索引源图坐标，valid_mask 为 Gray8 0/255）。
 struct SphericalRemapLut {
@@ -78,8 +88,12 @@ struct OuterBorderLandRatios {
 };
 
 // 计算视口外边沿 band_px 有效非黑像素中的陆地占比（side: 0=北, 1=南, 2=西, 3=东）。
-// 兼容强径向暗角深暗外海（H∈[85,126], V<=48, S>=100），避免误判为陆地。
-double border_land_ratio(const ImageView& bgr, int side, int band_px = 28);
+// 默认仅将蓝青/暗角外海判为海；仅当满足暖黄昏色温门控（或显式 sunset_scene_hint=true）
+// 且外海边带局部梯度平滑时才启用黄昏橄榄绿外海分支，彻底避免日间晴天绿草地误判停扫。
+double border_land_ratio(const ImageView& bgr,
+                         int side,
+                         int band_px = 28,
+                         std::optional<bool> sunset_scene_hint = std::nullopt);
 
 // 按逐行 min_c/max_c 与逐列 min_r/max_r 真实外露瓦片统计四边最大陆地占比。
 // viewport_roi 非空且落在瓦片范围内时自动先裁出纯地图视口。
@@ -240,14 +254,62 @@ bool is_collapsed_stitch(int raw_tile_count, int stitched_count, int tree_count 
 
 namespace detail {
 
-inline bool is_ocean_bgr_pixel(std::uint8_t b, std::uint8_t g, std::uint8_t r) {
+inline bool is_sunset_olive_ocean_bgr_pixel(std::uint8_t b, std::uint8_t g, std::uint8_t r) {
     std::uint8_t h = 0;
     std::uint8_t s = 0;
     std::uint8_t v = 0;
     bgr_to_hsv_pixel(b, g, r, h, s, v);
-    return (h >= 80 && h <= 126 && s >= 135) ||
-           (h >= 85 && h <= 126 && v <= 48 && s >= 100);
+    return (h >= 40 && h <= 74 && s >= 95 && v >= 20 &&
+            (static_cast<int>(g) - static_cast<int>(r)) >= 12 &&
+            (static_cast<int>(g) - static_cast<int>(b)) >= 8);
 }
+
+// 南部退潮赶海浅滩为高亮度翠青色（实测 RGB≈(55,190,155), H∈[74,89], V>=155, G-B>=18），
+// 与外海深蓝/暗青（H>=90 或 V<=135 或 B>=G）显著分离，扫图边界与体素分类均不可将其误判为深海。
+inline bool is_bright_tidal_flat_bgr_pixel(std::uint8_t b, std::uint8_t g, std::uint8_t r) {
+    std::uint8_t h = 0;
+    std::uint8_t s = 0;
+    std::uint8_t v = 0;
+    bgr_to_hsv_pixel(b, g, r, h, s, v);
+    return (h >= 74 && h <= 89 && v >= 155 &&
+            (static_cast<int>(g) - static_cast<int>(b)) >= 18);
+}
+
+inline bool is_ocean_bgr_pixel(std::uint8_t b,
+                               std::uint8_t g,
+                               std::uint8_t r,
+                               bool allow_sunset_olive = false) {
+    std::uint8_t h = 0;
+    std::uint8_t s = 0;
+    std::uint8_t v = 0;
+    bgr_to_hsv_pixel(b, g, r, h, s, v);
+    const bool bright_tidal_flat =
+        (h >= 74 && h <= 89 && v >= 155 && (static_cast<int>(g) - static_cast<int>(b)) >= 18);
+    const bool blue_cyan_sea = (!bright_tidal_flat && h >= 80 && h <= 126 && s >= 135) ||
+                               (h >= 85 && h <= 126 && v <= 48 && s >= 100);
+    if (blue_cyan_sea) return true;
+    if (!allow_sunset_olive) return false;
+    // 黄昏/暖光下蓝绿海面偏移至橄榄绿（实测 H∈[44,57], S∈[122,170], G-R>=12, G-B>=8），
+    // 仅在通过暖黄昏色温与平滑度双门控时启用，默认路径绝不把日间绿草当海。
+    return (h >= 40 && h <= 74 && s >= 98 && v >= 22 &&
+            (static_cast<int>(g) - static_cast<int>(r)) >= 12 &&
+            (static_cast<int>(g) - static_cast<int>(b)) >= 8);
+}
+
+// 暖黄昏色温门控：全图（或有效视口）非绿亮地像素 (max>=135 && |G-R|<=28) 数量充足、
+// median(R-B) >= 38 且无主导蓝青外海 (<5%)，与日间绿草+灰白广场显著分离。
+bool is_warm_sunset_map_scene(const ImageView& bgr);
+
+// 外海平滑度门控：检查掩膜区域局部灰度梯度中位数 <= max_median_grad 且平滑像素占比 >= min_smooth_ratio，
+// 排除充满圆斑树冠/树干暗点与悬崖阶梯边缘的内陆绿草树林。
+bool is_smooth_ocean_region(const ImageView& bgr,
+                            const std::uint8_t* region_mask,
+                            int mask_w,
+                            int mask_h,
+                            int roi_x = 0,
+                            int roi_y = 0,
+                            double max_median_grad = 4.5,
+                            double min_smooth_ratio = 0.72);
 
 // 精确 O(W*H) Felzenszwalb-Huttenlocher 2D L2 欧氏距离变换（计算非零像素到最近零像素的距离）。
 std::vector<float> compute_edt_l2(const std::uint8_t* binary_nonzero, int w, int h);

@@ -189,6 +189,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     double dlg_exit_t = -1e9;
     bool dlg_was_active = false;
     double last_eat_t = -1e9;
+    double eat_cooldown_until = -1e9;
     double eat_guard_until = -1e9;
     int eat_no_gain_streak = 0;
     double last_fish_t = -1e9;
@@ -287,14 +288,17 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         const bool in_dlg_action_guard = (now - dlg_exit_t) < 0.55;
         const bool in_dlg_eat_guard = (now - dlg_exit_t) < 0.60;
 
-        // 优先级 3：自动吃食（冷却 4.2s / 连续2次无提升 8.0s，进食保护 2.4s；#52 空闲预检防吞食）。
+        // 优先级 3：自动吃食（对齐 MaaPetit v0.2.2 #66035b3：已验效 4.2s+2.4s 护栏；动作后摇吞按前 3 次
+        // 仅 1.0s 短重试且不阻塞工具，第 4 次 4.2s，>=5 次退避 8.0s；#52 空闲预检防吞食）。
         auto lazy_eat_check = [&]() {
             if (!cfg.enable_auto_eat || !ctx.food || in_dlg_eat_guard) return;
-            const double cd = (eat_no_gain_streak >= 2) ? 8.0 : 4.2;
-            if ((now - last_eat_t) < cd) return;
+            if (now < eat_cooldown_until) return;
             const auto fst = ctx.food->inspect(fv, *ctx.mapper);
-            if (!fst.hunger_zero && !fst.low_stamina_toast) return;
-            // 使用工具/抛竿或打开地图/来电/对话/菜单时直接跳过，既不盲点也不累加无提升计数。
+            if (!fst.hunger_zero && !fst.low_stamina_toast) {
+                eat_no_gain_streak = 0;
+                return;
+            }
+            // 使用工具/抛竿或打开地图/来电/好友总结/对话/菜单时直接跳过，既不盲点也不累加无提升计数。
             if (!is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true)) return;
             bool pre_blocked = false;
             const auto er = run_safe_eat_guarded(ctx, AutoEatConfig{}, false, 1.2, 0.12, &pre_blocked);
@@ -304,18 +308,30 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 ++res.eat_actions;
                 eat_no_gain_streak = 0;
                 eat_guard_until = last_eat_t + 2.40;
+                eat_cooldown_until = last_eat_t + 4.20;
             } else if (er.attempts > 0) {
                 ++eat_no_gain_streak;
-                eat_guard_until = last_eat_t + 2.40;
+                if (eat_no_gain_streak < 4) {
+                    eat_cooldown_until = last_eat_t + 1.00;
+                } else if (eat_no_gain_streak == 4) {
+                    eat_cooldown_until = last_eat_t + 4.20;
+                } else {
+                    eat_cooldown_until = last_eat_t + 8.00;
+                }
             }
         };
         lazy_eat_check();
         const bool in_eat_guard = (ctx.clock->now_s() < eat_guard_until);
         const bool hud_idle = (ctx.hud_probe != nullptr) && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper);
 
-        // 优先级 4：钓鱼自动收线（冷却 0.80s，非进食保护）。
+        // 优先级 4：钓鱼自动收线（冷却 0.80s，非进食保护；同步接入主按钮外圈金环优先短路 + HSV 门控）。
         if (cfg.enable_auto_reel && ctx.bite && !in_eat_guard && (now - last_fish_t) >= 0.80) {
-            if (ctx.bite->detect(fv, *ctx.mapper).has_value()) {
+            const BiteGateResult gate = BiteDetector::evaluate_bite_gate(fv, *ctx.mapper);
+            const bool safety_refine = (((ticks - 1) % 6) == 0);
+            const bool bite_by_ring = gate.ring_confirmed && !hud_idle;
+            const bool bite_by_icon =
+                !bite_by_ring && (gate.triggered || safety_refine) && ctx.bite->detect(fv, *ctx.mapper).has_value();
+            if (bite_by_ring || bite_by_icon) {
                 FixedFishingConfig fcfg{};
                 const auto rr = run_reel_loop(ctx, fcfg, illum);
                 if (rr.outcome == ReelOutcome::Caught || rr.outcome == ReelOutcome::NewCatch) {
@@ -998,7 +1014,11 @@ InspectUiResult run_inspect_ui(TaskContext& ctx, const InspectUiConfig& cfg) {
     root.set("illuminant_cast", illuminant_cast_to_string(illum.cast));
     root.set("is_strong_sunset", illum.is_strong_sunset);
 
-    const auto ocean = segment_open_ocean(fv);
+    const CoastalSegmenterAI* seg_ai =
+        (ctx.coastal_ai && ctx.coastal_ai->segmenter.ready()) ? &ctx.coastal_ai->segmenter : nullptr;
+    const CoastalSceneSegment scene = segment_coastal_scene(fv, seg_ai, ctx.mapper);
+    const OceanSegmentResult& ocean = scene.ocean;
+    root.set("ocean_from_onnx", scene.from_onnx);
     root.set("ocean_mode", ocean_lighting_mode_to_string(ocean.mode));
     root.set("ocean_ratio", ocean.ocean_ratio);
 

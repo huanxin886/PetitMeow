@@ -774,3 +774,565 @@ PETIT_TEST(V6AutoNavigateCoastMobileTrackingAndFishingNavWiring) {
         EXPECT_EQ(snap.value.status, std::string("idle"));
     }
 }
+
+// ============================================================================
+// 5. v0.2.1 近海白浪连通扩展（排除孤立白块、暖沙滩、木码头与角色剪影）
+// ============================================================================
+
+PETIT_TEST(V6ExtendOceanWithSurf) {
+    // 1. 连通近海冷白浪成功并入；暖沙滩、孤立内陆白块与木码头区域不被并入。
+    petit::Image frame = make_solid_bgr(320, 180, 110, 165, 200); // 暖干沙滩 (B-R = -90)
+    fill_rect(frame, 0, 0, 90, 180, 180, 100, 30);               // 左侧深蓝海面
+    fill_rect(frame, 90, 40, 25, 100, 235, 232, 225);            // 紧贴海面的冷白浪花带
+    fill_rect(frame, 125, 50, 16, 30, 240, 238, 232);            // 隔着暖沙滩的孤立内陆白块（不连通）
+
+    petit::Image ocean(320, 180, petit::PixelFormat::Gray8, 0);
+    fill_mask_rect(ocean, 0, 0, 90, 180, 255);
+    petit::Image pier(320, 180, petit::PixelFormat::Gray8, 0);
+    fill_mask_rect(pier, 90, 120, 25, 20, 255); // 覆盖白浪带底部一段，应被保护
+
+    const petit::Image ext = petit::extend_ocean_with_surf(frame.view(), ocean.view(), pier.view());
+    EXPECT_EQ(ext.width(), 320);
+    EXPECT_EQ(ext.height(), 180);
+    EXPECT_EQ(ext.row(80)[102], std::uint8_t{255});  // 连通白浪成功并入
+    EXPECT_EQ(ext.row(65)[132], std::uint8_t{0});    // 孤立内陆白块未误扩
+    EXPECT_EQ(ext.row(20)[102], std::uint8_t{0});    // 暖干沙滩未误扩
+    EXPECT_EQ(ext.row(130)[102], std::uint8_t{0});   // 木码头区域被保护
+
+    // 2. 角色剪影圆 (160, 104, r=12) 必须被清除，并切断白衣服将浪花桥接到内陆的路径。
+    petit::Image avatar_frame = make_solid_bgr(320, 180, 110, 165, 200);
+    fill_rect(avatar_frame, 0, 0, 135, 180, 180, 100, 30);
+    fill_rect(avatar_frame, 135, 96, 55, 17, 238, 236, 232); // 横跨角色圆中心 (160, 104) 直到 x=189
+    petit::Image avatar_ocean(320, 180, petit::PixelFormat::Gray8, 0);
+    fill_mask_rect(avatar_ocean, 0, 0, 135, 180, 255);
+
+    const petit::Image avatar_ext = petit::extend_ocean_with_surf(avatar_frame.view(), avatar_ocean.view());
+    EXPECT_EQ(avatar_ext.row(104)[140], std::uint8_t{255}); // 角色海侧连通浪花保留
+    EXPECT_EQ(avatar_ext.row(104)[160], std::uint8_t{0});   // 角色圆心受保护
+    EXPECT_EQ(avatar_ext.row(104)[182], std::uint8_t{0});   // 被角色圆阻断的内陆白块不得桥接
+
+    // 3. 原海面占比低于 15000/(1280*720) 时直接返回原掩膜拷贝。
+    petit::Image tiny_ocean(320, 180, petit::PixelFormat::Gray8, 0);
+    fill_mask_rect(tiny_ocean, 0, 0, 20, 20, 255); // 400 px < 938 px
+    const petit::Image tiny_ext = petit::extend_ocean_with_surf(frame.view(), tiny_ocean.view());
+    EXPECT_EQ(petit::count_nonzero(tiny_ext.view()), 400);
+
+    // 4. 冬季雪地内陆河防护：大面积冷白雪地紧贴 ~7% 内陆河时，不得将白雪泛洪为近海白浪。
+    petit::Image snow_frame = make_solid_bgr(320, 180, 224, 220, 216); // 全屏冷白雪地
+    fill_rect(snow_frame, 0, 0, 80, 50, 180, 100, 30);                 // 左上角 ~6.9% 内陆河
+    petit::Image river_mask(320, 180, petit::PixelFormat::Gray8, 0);
+    fill_mask_rect(river_mask, 0, 0, 80, 50, 255);
+    const petit::Image snow_ext = petit::extend_ocean_with_surf(snow_frame.view(), river_mask.view());
+    EXPECT_EQ(petit::count_nonzero(snow_ext.view()), 4000);
+}
+
+// ============================================================================
+// 6. v0.2.1 360° 抬头扫海占比（顶部裁剪 + 天空过滤）与回退步数
+// ============================================================================
+
+PETIT_TEST(V6OceanScanRatioAndRewindSteps) {
+    // 1280x720 源帧 + 320x180 海面掩膜，测试跨分辨率最近邻采样与浅天蓝过滤。
+    petit::Image bgr = make_solid_bgr(1280, 720, 100, 150, 180);
+    fill_rect(bgr, 0, 0, 1280, 288, 240, 225, 195);    // 顶部 40% 浅天蓝 (H=100, S=48, V=240)
+    fill_rect(bgr, 0, 288, 640, 216, 240, 225, 195);   // 中带左半浅天蓝
+    fill_rect(bgr, 640, 288, 640, 216, 180, 90, 30);   // 中带右半深海蓝 (H=108, S=213, V=180)
+
+    petit::Image mask(320, 180, petit::PixelFormat::Gray8, 0);
+    fill_mask_rect(mask, 0, 0, 320, 126, 255); // 前 70% 行标为掩膜前景，后 30% 为陆地
+
+    EXPECT_NEAR(petit::compute_ocean_scan_ratio(bgr.view(), mask.view(), 0.0, false), 0.70, 1e-6);
+    EXPECT_NEAR(petit::compute_ocean_scan_ratio(bgr.view(), mask.view(), 0.40, false), 0.50, 1e-6);
+    EXPECT_NEAR(petit::compute_ocean_scan_ratio(bgr.view(), mask.view(), 0.40, true), 0.25, 1e-6);
+    EXPECT_NEAR(petit::compute_ocean_scan_ratio(bgr.view(), mask.view(), 0.0, true), 0.15, 1e-6);
+
+    // 步数回退边界（含 best_step=1/9/18、越界钳位与 total_steps<=0）。
+    EXPECT_EQ(petit::compute_rewind_scan_steps(1, 18), 17);
+    EXPECT_EQ(petit::compute_rewind_scan_steps(9, 18), 9);
+    EXPECT_EQ(petit::compute_rewind_scan_steps(18, 18), 0);
+    EXPECT_EQ(petit::compute_rewind_scan_steps(0, 18), 17);
+    EXPECT_EQ(petit::compute_rewind_scan_steps(25, 18), 0);
+    EXPECT_EQ(petit::compute_rewind_scan_steps(5, 0), 0);
+    EXPECT_EQ(petit::compute_rewind_scan_steps(5, -4), 0);
+}
+
+// ============================================================================
+// 7. v0.2.1 Tier-1 / Tier-2 防死循环内陆轻绕预算决策（全分支）
+// ============================================================================
+
+PETIT_TEST(V6InlandNudgeBudgetAllBranches) {
+    // 1. 冷却中 -> {0, 0.12}
+    const auto b_cd = petit::select_inland_nudge_budget(true, 0, 0.30, 15.0, 0.0, 0.25, 45.0, 20.0);
+    EXPECT_EQ(b_cd.max_stages, 0);
+    EXPECT_NEAR(b_cd.min_ocean_ratio, 0.12, 1e-6);
+
+    // 2. 连续快速卡死 -> {0, 0.12}
+    const auto b_streak = petit::select_inland_nudge_budget(false, 1, 0.30, 50.0, 0.0, 0.25, 45.0, 20.0);
+    EXPECT_EQ(b_streak.max_stages, 0);
+    EXPECT_NEAR(b_streak.min_ocean_ratio, 0.12, 1e-6);
+
+    // 3. 2D 缺海 (<0.14) -> {0, 0.14}
+    const auto b_2d_low = petit::select_inland_nudge_budget(true, 0, 0.13, 50.0, 0.0, 0.25, 50.0, 20.0);
+    EXPECT_EQ(b_2d_low.max_stages, 0);
+    EXPECT_NEAR(b_2d_low.min_ocean_ratio, 0.14, 1e-6);
+
+    // 4. 2D 实心陆地死角 (corridor < 0.15 且 dist >= 95px) -> {0, 0.14}
+    const auto b_2d_dead = petit::select_inland_nudge_budget(true, 0, 0.22, 50.0, 0.0, 0.10, 95.0, 20.0);
+    EXPECT_EQ(b_2d_dead.max_stages, 0);
+    EXPECT_NEAR(b_2d_dead.min_ocean_ratio, 0.14, 1e-6);
+
+    // 5. 2D 正常近岸卡阻 -> 1 阶, 保海阈值 0.14
+    const auto b_2d_ok = petit::select_inland_nudge_budget(true, 0, 0.22, 50.0, 0.0, 0.10, 60.0, 20.0);
+    EXPECT_EQ(b_2d_ok.max_stages, 1);
+    EXPECT_NEAR(b_2d_ok.min_ocean_ratio, 0.14, 1e-6);
+
+    // 6. 1D 缺海 (<0.10) vs 正常 1D -> 0 阶 vs 3 阶 (阈值 0.12)
+    const auto b_1d_low = petit::select_inland_nudge_budget(false, 0, 0.09, 50.0, 0.0, 0.05, std::nullopt, 20.0);
+    EXPECT_EQ(b_1d_low.max_stages, 0);
+    EXPECT_NEAR(b_1d_low.min_ocean_ratio, 0.12, 1e-6);
+
+    const auto b_1d_ok = petit::select_inland_nudge_budget(false, 0, 0.18, 50.0, 0.0, 0.05, std::nullopt, 20.0);
+    EXPECT_EQ(b_1d_ok.max_stages, 3);
+    EXPECT_NEAR(b_1d_ok.min_ocean_ratio, 0.12, 1e-6);
+}
+
+// ============================================================================
+// 8. v0.2.1 纯 C++20 木码头视觉分割、障碍分析与归岸移交判定
+// ============================================================================
+
+PETIT_TEST(V6WoodenPierSegmentAnalyzeAndReturnHandoff) {
+    // 1. 正样本：左侧海面 + 浅色中性干沙滩 + 紧贴海面探入前向通道的暖棕木码头。
+    petit::Image pier_scene = make_solid_bgr(320, 180, 185, 205, 215); // 浅白干沙滩
+    fill_rect(pier_scene, 0, 0, 115, 180, 180, 95, 35);                // 左侧海面
+    fill_rect(pier_scene, 115, 36, 80, 54, 55, 105, 165);              // 暖棕木码头 (H=14, S=170, V=165)
+
+    petit::Image ocean(320, 180, petit::PixelFormat::Gray8, 0);
+    fill_mask_rect(ocean, 0, 0, 115, 180, 255);
+
+    const petit::Image pier_mask = petit::segment_wooden_pier(pier_scene.view(), ocean.view());
+    EXPECT_EQ(pier_mask.width(), 320);
+    EXPECT_EQ(pier_mask.height(), 180);
+    EXPECT_TRUE(petit::count_nonzero(pier_mask.view()) > 2000);
+
+    const petit::PierObstacleState pst = petit::analyze_pier_obstacle(pier_mask.view());
+    EXPECT_TRUE(pst.detected);
+    EXPECT_TRUE(pst.blocking_center);
+    EXPECT_TRUE(pst.ahead_px >= 16000);
+    EXPECT_TRUE(pst.pier_cx_720.has_value());
+    EXPECT_TRUE(pst.pier_left_x_720.has_value());
+    EXPECT_TRUE(pst.pier_right_x_720.has_value());
+    EXPECT_TRUE(pst.pier_top_y_720.has_value());
+    EXPECT_TRUE(pst.pier_bottom_y_720.has_value());
+    EXPECT_NEAR(*pst.pier_left_x_720, 460.0, 24.0);
+    EXPECT_NEAR(*pst.pier_right_x_720, 776.0, 24.0);
+    EXPECT_NEAR(*pst.pier_top_y_720, 144.0, 20.0);
+    EXPECT_NEAR(*pst.pier_bottom_y_720, 356.0, 20.0);
+    EXPECT_TRUE(petit::is_pier_in_side_front(pst, 420.0));
+
+    // 2. 负样本 A：纯夕阳暖棕沙滩覆盖整片陆地 -> 零误报。
+    petit::Image sunset_beach = make_solid_bgr(320, 180, 65, 112, 172); // 夕阳染成木色的全沙滩
+    fill_rect(sunset_beach, 0, 0, 100, 180, 180, 95, 35);
+    petit::Image sunset_ocean(320, 180, petit::PixelFormat::Gray8, 0);
+    fill_mask_rect(sunset_ocean, 0, 0, 100, 180, 255);
+    const petit::Image sunset_pier = petit::segment_wooden_pier(sunset_beach.view(), sunset_ocean.view());
+    EXPECT_EQ(petit::count_nonzero(sunset_pier.view()), 0);
+
+    // 3. 负样本 B：远离海面的内陆木屋 (距离 > 6px) -> 零误报。
+    petit::Image inland_wood = make_solid_bgr(320, 180, 185, 205, 215);
+    fill_rect(inland_wood, 0, 0, 90, 180, 180, 95, 35);
+    fill_rect(inland_wood, 180, 40, 55, 50, 55, 105, 165);
+    petit::Image inland_ocean(320, 180, petit::PixelFormat::Gray8, 0);
+    fill_mask_rect(inland_ocean, 0, 0, 90, 180, 255);
+    EXPECT_EQ(petit::count_nonzero(petit::segment_wooden_pier(inland_wood.view(), inland_ocean.view()).view()), 0);
+
+    // 4. 负样本 C：无海面场景 -> 零误报。
+    petit::Image no_ocean(320, 180, petit::PixelFormat::Gray8, 0);
+    EXPECT_EQ(petit::count_nonzero(petit::segment_wooden_pier(pier_scene.view(), no_ocean.view()).view()), 0);
+
+    // 5. is_pier_in_side_front 与 pier_return_shoreline_reacquired（含晴天浅水透明区移交）。
+    petit::PierObstacleState passed_pier{};
+    passed_pier.total_px = 6000;
+    passed_pier.ahead_px = 1200;
+    passed_pier.blocking_center = false;
+    passed_pier.pier_top_y_720 = 475.0; // 已滑落至脚后方 (>= 420 + 40)
+    EXPECT_FALSE(petit::is_pier_in_side_front(passed_pier, 420.0));
+
+    petit::CoastlineAnalysis coast{};
+    coast.ocean_ratio = 0.20;
+    coast.front_ocean_ratio = 0.10;
+    coast.steer_err_x_720 = -120.0; // Left 海侧仍偏内陆，未回巡逻轨
+    // 码头仍在侧前方时一律禁止移交。
+    EXPECT_FALSE(petit::pier_return_shoreline_reacquired(coast, petit::OceanSide::Left, true, 0));
+    // 码头仍可见 (>=3500) 且未回轨道时禁止移交。
+    EXPECT_FALSE(petit::pier_return_shoreline_reacquired(coast, petit::OceanSide::Left, false, 5000));
+    // 晴天浅水透明区：码头已消失 (<3500) 且 ocean_ratio >= 0.18 -> 安全移交！
+    EXPECT_TRUE(petit::pier_return_shoreline_reacquired(coast, petit::OceanSide::Left, false, 1200));
+
+    // 标准回轨（Left >= -65 / Right <= +65）与前方大海 (>=0.28) 移交。
+    coast.ocean_ratio = 0.15;
+    coast.steer_err_x_720 = -50.0;
+    EXPECT_TRUE(petit::pier_return_shoreline_reacquired(coast, petit::OceanSide::Left, false, 5000));
+    coast.steer_err_x_720 = 55.0;
+    EXPECT_TRUE(petit::pier_return_shoreline_reacquired(coast, petit::OceanSide::Right, false, 5000));
+    coast.steer_err_x_720 = 90.0;
+    EXPECT_FALSE(petit::pier_return_shoreline_reacquired(coast, petit::OceanSide::Right, false, 5000));
+    coast.front_ocean_ratio = 0.30;
+    EXPECT_TRUE(petit::pier_return_shoreline_reacquired(coast, petit::OceanSide::Right, false, 5000));
+}
+
+// ============================================================================
+// 9. v0.2.1 3-DOF 码头偏航对齐、甲板判定、绕行航点规划与摇杆扇区映射
+// ============================================================================
+
+PETIT_TEST(V6Pier3DofGeometryMath) {
+    constexpr double kPi = 3.14159265358979323846;
+
+    // 1. pier_yaw_align_dx：死区、超限置零、跨 ±180° 环绕与 [-180, 180] 限幅。
+    EXPECT_EQ(petit::pier_yaw_align_dx(4.0, petit::OceanSide::Right), 0);
+    EXPECT_EQ(petit::pier_yaw_align_dx(60.0, petit::OceanSide::Right), 0);
+    EXPECT_EQ(petit::pier_yaw_align_dx(-10.0, petit::OceanSide::Right), 52);  // +10 * 8 * 0.65 = 52
+    EXPECT_EQ(petit::pier_yaw_align_dx(-45.0, petit::OceanSide::Right), 180); // 限幅 +180
+    EXPECT_EQ(petit::pier_yaw_align_dx(-170.0, petit::OceanSide::Left), -52); // target=180 -> err=-10
+    EXPECT_EQ(petit::pier_yaw_align_dx(170.0, petit::OceanSide::Left), 52);   // target=180 -> err=+10
+
+    // 2. is_pose_on_pier_deck 边界判定。
+    EXPECT_TRUE(petit::is_pose_on_pier_deck(20.0, 0.0));
+    EXPECT_TRUE(petit::is_pose_on_pier_deck(-10.0, -115.0));
+    EXPECT_TRUE(petit::is_pose_on_pier_deck(-10.0, 145.0));
+    EXPECT_FALSE(petit::is_pose_on_pier_deck(-10.5, 0.0));
+    EXPECT_FALSE(petit::is_pose_on_pier_deck(20.0, -116.0));
+    EXPECT_FALSE(petit::is_pose_on_pier_deck(20.0, 146.0));
+
+    // 3. plan_pier_bypass_waypoints：甲板优先退坡 (-50, 10) 与左右海方向完整绕行序列。
+    const auto wp_deck_r = petit::plan_pier_bypass_waypoints(40.0, 15.0, petit::OceanSide::Right);
+    EXPECT_EQ(wp_deck_r.size(), 3u);
+    EXPECT_NEAR(wp_deck_r[0].x, -50.0, 1e-6);
+    EXPECT_NEAR(wp_deck_r[0].y, 10.0, 1e-6);
+    EXPECT_NEAR(wp_deck_r[1].x, -32.0, 1e-6);
+    EXPECT_NEAR(wp_deck_r[1].y, 105.0, 1e-6);
+    EXPECT_NEAR(wp_deck_r[2].x, 185.0, 1e-6);
+    EXPECT_NEAR(wp_deck_r[2].y, 210.0, 1e-6);
+
+    const auto wp_app_r = petit::plan_pier_bypass_waypoints(60.0, -140.0, petit::OceanSide::Right);
+    EXPECT_EQ(wp_app_r.size(), 3u);
+    EXPECT_NEAR(wp_app_r[0].x, -32.0, 1e-6);
+    EXPECT_NEAR(wp_app_r[0].y, -90.0, 1e-6);
+    EXPECT_NEAR(wp_app_r[2].x, 185.0, 1e-6);
+
+    const auto wp_deck_l = petit::plan_pier_bypass_waypoints(40.0, 15.0, petit::OceanSide::Left);
+    EXPECT_EQ(wp_deck_l.size(), 3u);
+    EXPECT_NEAR(wp_deck_l[0].x, -50.0, 1e-6);
+    EXPECT_NEAR(wp_deck_l[0].y, 10.0, 1e-6);
+    EXPECT_NEAR(wp_deck_l[1].y, -95.0, 1e-6);
+    EXPECT_NEAR(wp_deck_l[2].x, 210.0, 1e-6);
+    EXPECT_NEAR(wp_deck_l[2].y, -280.0, 1e-6);
+
+    const auto wp_app_l = petit::plan_pier_bypass_waypoints(60.0, 180.0, petit::OceanSide::Left);
+    EXPECT_EQ(wp_app_l.size(), 3u);
+    EXPECT_NEAR(wp_app_l[0].y, 115.0, 1e-6);
+    EXPECT_NEAR(wp_app_l[1].y, -95.0, 1e-6);
+    EXPECT_NEAR(wp_app_l[2].y, -280.0, 1e-6);
+
+    // 4. pier_world_delta_to_joystick_angle：标准朝向 + keep_forward=true 扩宽斜前扇区至 ±82°。
+    EXPECT_NEAR(petit::pier_world_delta_to_joystick_angle(0.0, 100.0, 0.0, false), -kPi * 0.5, 1e-6);
+    EXPECT_NEAR(petit::pier_world_delta_to_joystick_angle(0.0, -100.0, 180.0, false), -kPi * 0.5, 1e-6);
+    EXPECT_NEAR(petit::pier_world_delta_to_joystick_angle(-50.0, 0.0, 180.0, false), 0.0, 1e-6);
+
+    // ang = atan2(100, 25) ≈ 75.96°：默认退化为纯右移 (0.0)，keep_forward=true 保持斜前右 (-PI/4)。
+    EXPECT_NEAR(petit::pier_world_delta_to_joystick_angle(100.0, 25.0, 0.0, false), 0.0, 1e-6);
+    EXPECT_NEAR(petit::pier_world_delta_to_joystick_angle(100.0, 25.0, 0.0, true), -kPi * 0.25, 1e-6);
+    // 左侧对称 -75.96°：默认纯左移 (PI)，keep_forward=true 保持斜前左 (-3*PI/4)。
+    EXPECT_NEAR(petit::pier_world_delta_to_joystick_angle(-100.0, 25.0, 0.0, false), kPi, 1e-6);
+    EXPECT_NEAR(petit::pier_world_delta_to_joystick_angle(-100.0, 25.0, 0.0, true), -kPi * 0.75, 1e-6);
+    // 超过 82° (atan2(100, 10) ≈ 84.3°)：即便 keep_forward=true 仍转纯横移。
+    EXPECT_NEAR(petit::pier_world_delta_to_joystick_angle(100.0, 10.0, 0.0, true), 0.0, 1e-6);
+}
+
+PETIT_TEST(V6UpstreamFootprintsCustomStopLineSnapAndTidalGuard) {
+    // 1. FixedFishingConfig & PatrolFishingConfig 上游 4abccee / d70ea9e 字段解析（兼容整数与字符串）。
+    const auto fcfg = petit::FixedFishingConfig::from_json(
+        R"({"auto_claim_footprints":true,"custom_stop":true,"custom_target_catches":"12","custom_max_duration_minutes":"25"})");
+    EXPECT_TRUE(fcfg.auto_claim_footprints);
+    EXPECT_TRUE(fcfg.custom_stop);
+    EXPECT_EQ(fcfg.custom_target_catches, 12);
+    EXPECT_NEAR(fcfg.custom_max_duration_minutes, 25.0, 1e-6);
+
+    const auto pcfg = petit::PatrolFishingConfig::from_json(
+        R"({"auto_claim_footprints":true,"custom_stop":true,"custom_target_catches":8,"custom_max_duration_minutes":30})");
+    EXPECT_TRUE(pcfg.auto_claim_footprints);
+    EXPECT_TRUE(pcfg.custom_stop);
+    EXPECT_EQ(pcfg.custom_target_catches, 8);
+    EXPECT_NEAR(pcfg.custom_max_duration_minutes, 30.0, 1e-6);
+
+    // 2. 自定义停止条件开启但双阈值为 0 时安全停机（不抛出、不空转）。
+    petit::CoordMapper mapper(1280, 720);
+    V6SocialClock clk;
+    V6SocialTouch tb;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    const petit::Image frame = make_solid_bgr(1280, 720, 126, 118, 51);
+    V6SocialFrames frames([&](int) { return frame; });
+    petit::BiteDetector bite;
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.bite = &bite;
+
+    petit::FixedFishingConfig bad_f{};
+    bad_f.custom_stop = true;
+    const auto fr = petit::run_fixed_fishing(ctx, bad_f);
+    EXPECT_EQ(static_cast<int>(fr.reason), static_cast<int>(petit::FishingStopReason::InvalidCustomStop));
+
+    petit::PatrolFishingConfig bad_p{};
+    bad_p.custom_stop = true;
+    const auto pr = petit::run_coastal_fishing(ctx, bad_p);
+    EXPECT_FALSE(pr.ok);
+
+    // 3. 断线/脱钩关键词判定（d70ea9e）。
+    EXPECT_TRUE(petit::is_line_snap_texts({"鱼线断了"}));
+    EXPECT_TRUE(petit::is_line_snap_texts({"哎呀，鱼跑了！"}));
+    EXPECT_TRUE(petit::is_line_snap_texts({"已脱钩"}));
+    EXPECT_FALSE(petit::is_line_snap_texts({"获得了海鲈鱼"}));
+
+    // 4. 南部赶海浅滩稍深青蓝水色 (RGB=51,118,126, H≈94.3) 不得被误判为巨石墙。
+    const petit::Image empty_mask;
+    EXPECT_FALSE(petit::has_ahead_boulder_wall(frame.view(), empty_mask.view()));
+
+    // 5. 电脑端同款 4-DOF 静态陆地地标里程计：静止钉死 dy≈0、前向步行 dy≈+48。
+    petit::Image shore1 = make_solid_bgr(1280, 720, 145, 160, 175);
+    // 用确定性伪随机非重复复合岩块纹理铺满陆地区（避开重复方格导致描述子自相似），验证匹配与平移恢复。
+    std::uint32_t rng = 0x12345678u;
+    auto next_u = [&]() -> std::uint32_t {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        return rng;
+    };
+    for (int i = 0; i < 180; ++i) {
+        const int gx = 80 + static_cast<int>(next_u() % 1100u);
+        const int gy = 140 + static_cast<int>(next_u() % 430u);
+        const int w1 = 10 + static_cast<int>(next_u() % 26u);
+        const int h1 = 10 + static_cast<int>(next_u() % 26u);
+        const std::uint8_t c1 = static_cast<std::uint8_t>(30 + (next_u() % 190u));
+        const std::uint8_t c2 = static_cast<std::uint8_t>(30 + (next_u() % 190u));
+        shore1.fill_rect_bgr({gx, gy, w1, h1}, c1, c1, c1);
+        shore1.fill_rect_bgr({gx + (w1 / 3), gy + (h1 / 3), std::max(4, w1 / 2), std::max(4, h1 / 2)},
+                             c2, c2, c2);
+    }
+    petit::Image shore_walk = make_solid_bgr(1280, 720, 145, 160, 175);
+    for (int y = 48; y < 720; ++y) {
+        std::copy_n(shore1.row(y - 48), static_cast<std::size_t>(1280 * 3), shore_walk.row(y));
+    }
+    const auto f1 = petit::extract_shore_features(shore1.view());
+    const auto f_same = petit::extract_shore_features(shore1.view());
+    const auto f_walk = petit::extract_shore_features(shore_walk.view());
+    EXPECT_TRUE(f1.keypoints.size() >= 20u);
+    const auto m_pin = petit::match_shore_progress(f1, f_same);
+    EXPECT_TRUE(m_pin.matched);
+    EXPECT_TRUE(m_pin.inliers >= 20);
+    EXPECT_NEAR(m_pin.dy_1280, 0.0, 2.0);
+    EXPECT_NEAR(m_pin.dx_1280, 0.0, 2.0);
+
+    const auto m_walk = petit::match_shore_progress(f1, f_walk);
+    EXPECT_TRUE(m_walk.matched);
+    EXPECT_NEAR(m_walk.dy_1280, 48.0, 6.0);
+    EXPECT_NEAR(m_walk.dx_1280, 0.0, 6.0);
+}
+
+PETIT_TEST(V6GoldRingAutoReelAssistAndZeroOcrFastCast) {
+    petit::CoordMapper mapper(1280, 720);
+
+    // 1. 暗光/收缩呼吸相金环 (r=65..74, RGB=(192,162,76)) 也能可靠命中，且实心同色满屏仍拒绝。
+    auto make_tagged_ring = [](bool idle_tag, bool with_ring) {
+        petit::Image img = make_solid_bgr(1280, 720, 86, 63, 11);
+        if (with_ring) {
+            const int rcx = 1132, rcy = 526;
+            for (int y = rcy - 80; y <= rcy + 80; ++y) {
+                for (int x = rcx - 80; x <= rcx + 80; ++x) {
+                    const double d = std::hypot(x - rcx, y - rcy);
+                    if (d >= 64.0 && d <= 74.0) {
+                        img.set_bgr(x, y, 76, 162, 192);
+                    }
+                }
+            }
+        }
+        img.set_bgr(0, 0, 0, 0, idle_tag ? 1 : 0);
+        return img;
+    };
+    const petit::Image dim_ring = make_tagged_ring(false, true);
+    EXPECT_TRUE(petit::BiteDetector::detect_cast_button_gold_ring(dim_ring.view(), mapper));
+    const auto g_dim = petit::evaluate_bite_gate(dim_ring.view(), mapper);
+    EXPECT_TRUE(g_dim.ring_confirmed);
+    EXPECT_TRUE(g_dim.sampled_pixels < 2000);
+
+    petit::Image dim_solid = make_solid_bgr(1280, 720, 76, 162, 192);
+    EXPECT_FALSE(petit::BiteDetector::detect_cast_button_gold_ring(dim_solid.view(), mapper));
+
+    class TagHud final : public petit::IHudProbe {
+    public:
+        bool is_idle_hud(const petit::ImageView& f, const petit::CoordMapper&) override {
+            return !f.empty() && f.ptr(0, 0)[2] == 1;
+        }
+        bool is_rod_equipped(const petit::ImageView& f, const petit::CoordMapper& m) override {
+            return is_idle_hud(f, m);
+        }
+    };
+    TagHud hud;
+
+    // 2. PetitAutoReel 无 bite_icon 模板时，凭主按钮亮金环即可立即提竿收鱼。
+    {
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::BiteDetector bite; // 故意不加载模板，仅验金环短路
+        V6SocialFrames frames([&](int idx) {
+            if (idx == 0) return make_tagged_ring(false, false);
+            if (idx == 1) return make_tagged_ring(false, true);
+            return make_tagged_ring(clk.now_s() >= 301.2, false);
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.bite = &bite;
+        ctx.hud_probe = &hud;
+
+        petit::AutoReelConfig acfg{};
+        acfg.max_catches = 1;
+        acfg.auto_eat = false;
+        acfg.ocr_catch_name = false;
+        const auto ar = petit::run_auto_reel(ctx, acfg);
+        EXPECT_EQ(ar.total_catches, 1);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 3. PetitExplorationAssist 自动收线：无模板 + 非空闲态金环亮起时也能立即收鱼。
+    {
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::BiteDetector bite;
+        V6SocialFrames frames([&](int idx) {
+            if (idx == 0) return make_tagged_ring(false, true);
+            return make_tagged_ring(clk.now_s() >= 301.2, false);
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.bite = &bite;
+        ctx.hud_probe = &hud;
+
+        petit::ExplorationAssistConfig ecfg{};
+        ecfg.enable_rhythm = false;
+        ecfg.enable_dialogue = false;
+        ecfg.enable_auto_eat = false;
+        ecfg.enable_pickup = false;
+        ecfg.enable_auto_jump = false;
+        ecfg.enable_tongs = false;
+        ecfg.enable_bug_catch = false;
+        ecfg.enable_cooking = false;
+        ecfg.enable_footprints = false;
+        ecfg.enable_encyclopedia = false;
+        ecfg.enable_auto_reel = true;
+        ecfg.max_ticks = 4;
+        const auto er = petit::run_exploration_assist(ctx, ecfg);
+        EXPECT_EQ(er.fish_caught, 1);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 4. PetitFixedFishing 抛竿确认在已离开空闲态时跳过 center_toast OCR，并由金环极速提竿。
+    {
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::BiteDetector bite;
+        int hot_phase_ocr_calls = 0;
+        int stage = 0;
+        V6SocialOcr ocr([&](const petit::Rect&) {
+            if (stage >= 1 && clk.now_s() < 302.0) {
+                ++hot_phase_ocr_calls;
+            }
+            return std::vector<petit::OcrHit>{};
+        });
+        V6SocialFrames frames([&](int) {
+            if (stage == 0) {
+                if (tb.ops > 0) {
+                    stage = 1;
+                    return make_tagged_ring(false, false);
+                }
+                return make_tagged_ring(true, false);
+            }
+            if (stage == 1) {
+                stage = 2;
+                return make_tagged_ring(false, true);
+            }
+            return make_tagged_ring(clk.now_s() >= 302.0, false);
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.bite = &bite;
+        ctx.hud_probe = &hud;
+        ctx.ocr = &ocr;
+
+        petit::FixedFishingConfig fcfg{};
+        fcfg.max_casts = 1;
+        fcfg.auto_aim = false;
+        fcfg.auto_eat = false;
+        fcfg.ocr_catch_name = false;
+        const auto fr = petit::run_fixed_fishing(ctx, fcfg);
+        EXPECT_EQ(fr.total_catches, 1);
+        // cast_confirm 与 wait_bite 热阶段全程零 OCR 阻塞。
+        EXPECT_EQ(hot_phase_ocr_calls, 0);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+PETIT_TEST(V6FishTrajectoryTrackerAndDynamicIntercept) {
+    petit::FishTrajectoryTracker tr;
+    // 1. 匀速右游鱼影（80 px/s）：准确估计速度、遮挡帧连续外推、动态截击提前量随距离与方向自适应。
+    tr.reset(10.0, 500.0, 260.0, 1.0);
+    tr.observe(10.15, 512.0, 260.0, 1.0);
+    tr.observe(10.30, 524.0, 260.0, 1.0);
+    tr.observe(10.45, 536.0, 260.0, 1.0);
+    EXPECT_NEAR(tr.vx(), 80.0, 4.0);
+    EXPECT_NEAR(tr.vy(), 0.0, 4.0);
+
+    // 帧间 0.20s 无新观测仍外推至 ~552。
+    const auto [ext_x, ext_y] = tr.predict_position(10.65, 1.0);
+    EXPECT_NEAR(ext_x, 552.0, 4.0);
+    EXPECT_NEAR(ext_y, 260.0, 2.0);
+
+    // 浮标在鱼左侧（鱼远离浮标）提前量应明显大于浮标在鱼右侧（鱼迎面游向浮标）。
+    const auto [lead_away_x, lead_away_y] = tr.predict_intercept(10.45, petit::Point{420, 260}, 1.0, 260.0);
+    const auto [lead_toward_x, lead_toward_y] = tr.predict_intercept(10.45, petit::Point{656, 260}, 1.0, 260.0);
+    EXPECT_TRUE(lead_away_x > 536.0 + 35.0);
+    EXPECT_TRUE(lead_toward_x > 536.0 + 10.0);
+    EXPECT_TRUE(lead_away_x > lead_toward_x + 8.0);
+    EXPECT_NEAR(lead_away_y, 260.0, 2.0);
+    EXPECT_NEAR(lead_toward_y, 260.0, 2.0);
+
+    // 2. 鱼影突然掉头左游（-70 px/s）：瞬清陈旧向右动量，不沿旧方向过冲。
+    tr.observe(10.60, 525.5, 260.0, 1.0);
+    EXPECT_TRUE(tr.vx() < -45.0);
+    const auto [rev_x, rev_y] = tr.predict_intercept(10.60, petit::Point{560, 260}, 1.0, 260.0);
+    EXPECT_TRUE(rev_x < 525.5 - 10.0);
+    EXPECT_NEAR(rev_y, 260.0, 2.0);
+
+    // 3. 弧线转弯轨迹：向下弯转时加速度 ay > 0，截击点提前下移。
+    petit::FishTrajectoryTracker curve;
+    curve.reset(20.0, 600.0, 220.0, 1.0);
+    curve.observe(20.15, 612.0, 222.0, 1.0);
+    curve.observe(20.30, 622.0, 230.0, 1.0);
+    curve.observe(20.45, 630.0, 244.0, 1.0);
+    EXPECT_TRUE(curve.vy() > 40.0);
+    EXPECT_TRUE(curve.ay() > 20.0);
+    const auto [cx, cy] = curve.predict_intercept(20.45, petit::Point{600, 320}, 1.0, 260.0);
+    EXPECT_TRUE(cx > 630.0);
+    EXPECT_TRUE(cy > 244.0 + 18.0);
+}

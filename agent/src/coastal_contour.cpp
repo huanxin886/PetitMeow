@@ -2,11 +2,14 @@
 #include "water_internal.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <queue>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -323,6 +326,14 @@ double score_turn_candidate(double ocean_ratio,
     const double aw = std::max(0.0, ahead_water_ratio);
     const double ahead_pen = 60000.0 * std::min(1.0, aw) + 80000.0 * std::max(0.0, aw - 0.28);
     return base + ahead_bonus - err_pen - ahead_pen;
+}
+
+double wrap_angle_deg(double deg) {
+    double a = std::fmod(deg + 180.0, 360.0);
+    if (a < 0.0) {
+        a += 360.0;
+    }
+    return a - 180.0;
 }
 
 } // namespace
@@ -803,6 +814,859 @@ SmoothTurnStep SmoothTurnServo::step(double now_s,
     net_yaw_dx_ += *cmd;
     total_abs_dx_ += std::abs(*cmd);
     return {SmoothTurnAction::Yaw, *cmd, 0.0, new_side_, net_yaw_dx_};
+}
+
+// ---- 360° 抬头扫海与步数回退 ----
+
+double compute_ocean_scan_ratio(const ImageView& bgr_frame,
+                                const ImageView& ocean_mask,
+                                double exclude_top_frac,
+                                bool filter_sky) {
+    if (ocean_mask.empty() || ocean_mask.channels() != 1) {
+        return 0.0;
+    }
+    const int ow = ocean_mask.width();
+    const int oh = ocean_mask.height();
+    const double frac = std::clamp(exclude_top_frac, 0.0, 0.95);
+    const int y0 = std::clamp(
+        static_cast<int>(std::lround(static_cast<double>(oh) * frac)), 0, oh - 1);
+    const int total_px = ow * (oh - y0);
+    if (total_px <= 0) {
+        return 0.0;
+    }
+
+    const bool do_filter_sky = filter_sky && !bgr_frame.empty() && bgr_frame.channels() >= 3;
+    if (!do_filter_sky) {
+        const int cnt = count_nonzero(ocean_mask, {0, y0, ow, oh - y0});
+        return static_cast<double>(cnt) / static_cast<double>(total_px);
+    }
+
+    // 按最近邻坐标直接采样源帧底部区域，避免为抬头天空过滤分配整帧临时缓冲。
+    const int fw = bgr_frame.width();
+    const int fh = bgr_frame.height();
+    const int fch = bgr_frame.channels();
+    std::vector<int> fx_map(static_cast<std::size_t>(ow), 0);
+    for (int x = 0; x < ow; ++x) {
+        fx_map[static_cast<std::size_t>(x)] = std::clamp(
+            static_cast<int>((static_cast<double>(x) + 0.5) * static_cast<double>(fw) /
+                             static_cast<double>(ow)),
+            0, fw - 1);
+    }
+
+    int valid_ocean_cnt = 0;
+    for (int y = y0; y < oh; ++y) {
+        const std::uint8_t* mr = ocean_mask.row(y);
+        const int fy = std::clamp(
+            static_cast<int>((static_cast<double>(y) + 0.5) * static_cast<double>(fh) /
+                             static_cast<double>(oh)),
+            0, fh - 1);
+        const std::uint8_t* fr = bgr_frame.row(fy);
+        for (int x = 0; x < ow; ++x) {
+            if (mr[x] == 0) {
+                continue;
+            }
+            const std::uint8_t* p =
+                fr + static_cast<std::size_t>(fx_map[static_cast<std::size_t>(x)]) *
+                         static_cast<std::size_t>(fch);
+            std::uint8_t h = 0;
+            std::uint8_t s = 0;
+            std::uint8_t v = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], h, s, v);
+            const bool sky_like = (h >= 92 && h <= 122 && s <= 115 && v >= 210);
+            if (!sky_like) {
+                ++valid_ocean_cnt;
+            }
+        }
+    }
+    return static_cast<double>(valid_ocean_cnt) / static_cast<double>(total_px);
+}
+
+int compute_rewind_scan_steps(int best_step, int total_steps) {
+    if (total_steps <= 0) {
+        return 0;
+    }
+    return std::max(0, total_steps - std::clamp(best_step, 1, total_steps));
+}
+
+// ---- Tier-1 / Tier-2 防死循环内陆轻绕预算决策 ----
+
+InlandNudgeBudget select_inland_nudge_budget(
+    bool use_contour_2d,
+    int quick_stall_streak,
+    double ocean_ratio,
+    double walk_time_s,
+    double last_inland_nudge_walk_s,
+    double ahead_corridor_water_ratio,
+    std::optional<double> player_ocean_dist_px_720,
+    double cooldown_s) {
+    if (quick_stall_streak != 0 || (walk_time_s - last_inland_nudge_walk_s) < cooldown_s) {
+        return {0, 0.12};
+    }
+    if (use_contour_2d) {
+        if (ocean_ratio < 0.14) {
+            return {0, 0.14};
+        }
+        // 前方走廊无水且角色已远离海面 >= 95px：属实心陆地死角，禁止继续内陆绕行以免死循环。
+        if (ahead_corridor_water_ratio < 0.15 &&
+            player_ocean_dist_px_720.has_value() &&
+            *player_ocean_dist_px_720 >= 95.0) {
+            return {0, 0.14};
+        }
+        return {1, 0.14};
+    }
+    if (ocean_ratio < 0.10) {
+        return {0, 0.12};
+    }
+    return {3, 0.12};
+}
+
+// ---- 纯 C++20 木码头视觉分割、障碍分析与归岸移交判定 ----
+
+Image segment_wooden_pier(const ImageView& bgr_frame, const ImageView& ocean_mask_small) {
+    constexpr int kW = water_detail::kWorkW;
+    constexpr int kH = water_detail::kWorkH;
+    Image empty_mask(kW, kH, 1, 0);
+    if (bgr_frame.empty() || bgr_frame.channels() < 3 ||
+        ocean_mask_small.empty() || ocean_mask_small.channels() != 1) {
+        return empty_mask;
+    }
+
+    Image oc_owned;
+    ImageView oc_s = ocean_mask_small;
+    if (ocean_mask_small.width() != kW || ocean_mask_small.height() != kH) {
+        oc_owned = resize(ocean_mask_small, kW, kH, InterpMode::Nearest);
+        oc_s = oc_owned.view();
+    }
+
+    // 仅在画面确认存在足够海面（>= 3%）时触发木码头检测，杜绝内陆木屋/木地板误报。
+    const int ocean_px = count_nonzero(oc_s);
+    if (static_cast<double>(ocean_px) / static_cast<double>(kW * kH) < 0.03) {
+        return empty_mask;
+    }
+
+    const Image small = water_detail::downsample_work(bgr_frame);
+    if (small.empty()) {
+        return empty_mask;
+    }
+    const Image valid = build_hud_valid_mask_small(kW, kH, /*bazaar_layout=*/false);
+
+    const int avatar_cx = kW / 2;
+    const int avatar_cy = static_cast<int>(static_cast<double>(kH) * 0.58);
+    const int avatar_r = std::max(6, static_cast<int>(static_cast<double>(kW) * 0.045));
+    const int avatar_r2 = avatar_r * avatar_r;
+
+    Image raw(kW, kH, 1, 0);
+    int valid_land_px = 0;
+    for (int y = 0; y < kH; ++y) {
+        const std::uint8_t* vr = valid.row(y);
+        const std::uint8_t* orow = oc_s.row(y);
+        const std::uint8_t* br = small.row(y);
+        std::uint8_t* dst = raw.row(y);
+        const int dy = y - avatar_cy;
+        for (int x = 0; x < kW; ++x) {
+            if (vr[x] == 0 || orow[x] != 0) {
+                continue;
+            }
+            ++valid_land_px;
+            const int dx = x - avatar_cx;
+            if (dx * dx + dy * dy <= avatar_r2) {
+                continue;
+            }
+            const int b = br[x * 3 + 0];
+            const int g = br[x * 3 + 1];
+            const int r = br[x * 3 + 2];
+            if (r <= g || g < b + 6 || (r - b) < 32) {
+                continue;
+            }
+            std::uint8_t h = 0;
+            std::uint8_t s = 0;
+            std::uint8_t v = 0;
+            bgr_to_hsv_pixel(static_cast<std::uint8_t>(b),
+                             static_cast<std::uint8_t>(g),
+                             static_cast<std::uint8_t>(r), h, s, v);
+            // 暖棕木板颜色门限：排除浅灰/暖白干沙滩与深黑礁石。
+            if (h >= 8 && h <= 25 && s >= 62 && s <= 205 && v >= 65 && v <= 205) {
+                dst[x] = 255;
+            }
+        }
+    }
+    if (valid_land_px <= 0 || count_nonzero(raw.view()) == 0) {
+        return empty_mask;
+    }
+
+    Image clean = morph_open_binary(raw.view(), 3);
+    clean = morph_close_binary(clean.view(), 5);
+    for (int y = 0; y < kH; ++y) {
+        const std::uint8_t* vr = valid.row(y);
+        const std::uint8_t* orow = oc_s.row(y);
+        std::uint8_t* cr = clean.row(y);
+        const int dy = y - avatar_cy;
+        for (int x = 0; x < kW; ++x) {
+            const int dx = x - avatar_cx;
+            if (vr[x] == 0 || orow[x] != 0 || (dx * dx + dy * dy <= avatar_r2)) {
+                cr[x] = 0;
+            }
+        }
+    }
+
+    const std::vector<float> dist_to_ocean = compute_edt_l2(oc_s);
+    if (dist_to_ocean.size() != static_cast<std::size_t>(kW * kH)) {
+        return empty_mask;
+    }
+
+    const double max_land_wood_px = 0.45 * static_cast<double>(valid_land_px);
+    const int full_beach_w = static_cast<int>(static_cast<double>(kW) * 0.80);
+    const int full_beach_h = static_cast<int>(static_cast<double>(kH) * 0.65);
+
+    Image out = water_detail::filter_components_custom(
+        clean.view(), [&](const ComponentStat& st, const std::vector<int>& pts) {
+            const int area_720 =
+                static_cast<int>(std::lround(static_cast<double>(st.area) * water_detail::kAreaTo720));
+            if (area_720 < 3500) {
+                return false;
+            }
+            // 排除夕阳暖光染红整片沙滩的巨型连通块。
+            if (static_cast<double>(st.area) > max_land_wood_px) {
+                return false;
+            }
+            if (st.w >= full_beach_w && st.h >= full_beach_h) {
+                return false;
+            }
+            // 真正探入或紧贴海面的码头木结构必须在工作分辨率 <= 6px 内邻接海面。
+            for (int idx : pts) {
+                if (dist_to_ocean[static_cast<std::size_t>(idx)] <= 6.0f) {
+                    return true;
+                }
+            }
+            return false;
+        });
+
+    if (static_cast<double>(count_nonzero(out.view())) > max_land_wood_px) {
+        return empty_mask;
+    }
+    return out;
+}
+
+PierObstacleState analyze_pier_obstacle(const ImageView& pier_mask, int ahead_min_px_720) {
+    PierObstacleState st{};
+    if (pier_mask.empty() || pier_mask.channels() != 1) {
+        return st;
+    }
+    const int w = pier_mask.width();
+    const int h = pier_mask.height();
+    const double area_scale = (1280.0 * 720.0) / static_cast<double>(w * h);
+    const double sx_720 = 1280.0 / static_cast<double>(w);
+    const double sy_720 = 720.0 / static_cast<double>(h);
+
+    const int raw_total = count_nonzero(pier_mask);
+    st.total_px = static_cast<int>(std::lround(static_cast<double>(raw_total) * area_scale));
+    if (raw_total <= 0 || st.total_px < 4000) {
+        return st;
+    }
+
+    const int ay0 = static_cast<int>(static_cast<double>(h) * 0.10);
+    const int ay1 = static_cast<int>(static_cast<double>(h) * 0.61);
+    const int ax0 = static_cast<int>(static_cast<double>(w) * 0.18);
+    const int ax1 = static_cast<int>(static_cast<double>(w) * 0.82);
+    const Rect ahead_roi{ax0, ay0, std::max(0, ax1 - ax0), std::max(0, ay1 - ay0)};
+
+    const int fy0 = static_cast<int>(static_cast<double>(h) * 0.40);
+    const int fy1 = static_cast<int>(static_cast<double>(h) * 0.65);
+    const int fx0 = static_cast<int>(static_cast<double>(w) * 0.37);
+    const int fx1 = static_cast<int>(static_cast<double>(w) * 0.63);
+    const Rect feet_roi{fx0, fy0, std::max(0, fx1 - fx0), std::max(0, fy1 - fy0)};
+
+    const int cy0 = static_cast<int>(static_cast<double>(h) * 0.16);
+    const int cy1 = static_cast<int>(static_cast<double>(h) * 0.61);
+    const int cx0 = static_cast<int>(static_cast<double>(w) * 0.34);
+    const int cx1 = static_cast<int>(static_cast<double>(w) * 0.66);
+    const Rect center_roi{cx0, cy0, std::max(0, cx1 - cx0), std::max(0, cy1 - cy0)};
+
+    const int ahead_raw = count_nonzero(pier_mask, ahead_roi);
+    const int feet_raw = count_nonzero(pier_mask, feet_roi);
+    const int center_raw = count_nonzero(pier_mask, center_roi);
+
+    st.ahead_px = static_cast<int>(std::lround(static_cast<double>(ahead_raw) * area_scale));
+    st.near_feet_px = static_cast<int>(std::lround(static_cast<double>(feet_raw) * area_scale));
+    const int center_px = static_cast<int>(std::lround(static_cast<double>(center_raw) * area_scale));
+
+    std::vector<double> all_xs;
+    std::vector<double> all_ys;
+    all_xs.reserve(static_cast<std::size_t>(raw_total));
+    all_ys.reserve(static_cast<std::size_t>(raw_total));
+    double all_x_sum = 0.0;
+    double ahead_x_sum = 0.0;
+    int ahead_x_cnt = 0;
+
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* row = pier_mask.row(y);
+        const bool in_ay = (y >= ay0 && y < ay1);
+        const double y_720 = static_cast<double>(y) * sy_720;
+        for (int x = 0; x < w; ++x) {
+            if (row[x] == 0) {
+                continue;
+            }
+            const double x_720 = static_cast<double>(x) * sx_720;
+            all_xs.push_back(x_720);
+            all_ys.push_back(y_720);
+            all_x_sum += x_720;
+            if (in_ay && x >= ax0 && x < ax1) {
+                ahead_x_sum += x_720;
+                ++ahead_x_cnt;
+            }
+        }
+    }
+
+    st.pier_left_x_720 = percentile(all_xs, 2.0);
+    st.pier_right_x_720 = percentile(all_xs, 98.0);
+    st.pier_top_y_720 = percentile(all_ys, 2.0);
+    st.pier_bottom_y_720 = percentile(all_ys, 98.0);
+    st.pier_cx_720 = (ahead_x_cnt > 0)
+                         ? (ahead_x_sum / static_cast<double>(ahead_x_cnt))
+                         : (all_x_sum / static_cast<double>(all_xs.size()));
+
+    st.blocking_center = (center_px >= 6000) || (st.near_feet_px >= 2500);
+    st.detected = (st.ahead_px >= ahead_min_px_720) && (st.blocking_center || st.ahead_px >= 32000);
+    return st;
+}
+
+bool is_pier_in_side_front(const PierObstacleState& pier, double player_feet_y_720) {
+    if (pier.total_px < 3500) {
+        return false;
+    }
+    if (pier.blocking_center || pier.ahead_px >= 4000) {
+        return true;
+    }
+    return pier.pier_top_y_720.has_value() && (*pier.pier_top_y_720 < player_feet_y_720 + 40.0);
+}
+
+bool pier_return_shoreline_reacquired(const CoastlineAnalysis& coast,
+                                      OceanSide ocean_side,
+                                      bool pier_in_side_front,
+                                      int pier_total_px,
+                                      double lane_tol_px_720) {
+    if (pier_in_side_front) {
+        return false;
+    }
+    if (coast.front_ocean_ratio >= 0.28) {
+        return true;
+    }
+    const double tol = std::max(0.0, lane_tol_px_720);
+    const bool on_lane =
+        coast.steer_err_x_720.has_value() &&
+        ((ocean_side == OceanSide::Left && *coast.steer_err_x_720 >= -tol) ||
+         (ocean_side == OceanSide::Right && *coast.steer_err_x_720 <= tol));
+    if (coast.ocean_ratio >= 0.14 && on_lane) {
+        return true;
+    }
+    // 晴天浅水透明区下码头已退出视野且海面占比充足时直接安全移交巡逻。
+    if (pier_total_px < 3500 && coast.ocean_ratio >= 0.18) {
+        return true;
+    }
+    return false;
+}
+
+// ---- 无依赖 3-DOF 码头几何控制数学 ----
+
+int pier_yaw_align_dx(double yaw_deg,
+                      OceanSide ocean_side,
+                      double px_per_deg,
+                      double deadband_deg,
+                      double max_err_deg) {
+    if (ocean_side == OceanSide::None || px_per_deg <= 0.0) {
+        return 0;
+    }
+    const double target = (ocean_side == OceanSide::Right) ? 0.0 : 180.0;
+    const double err = wrap_angle_deg(target - yaw_deg);
+    if (std::abs(err) <= deadband_deg || std::abs(err) > max_err_deg) {
+        return 0;
+    }
+    return std::clamp(static_cast<int>(std::lround(err * px_per_deg * 0.65)), -180, 180);
+}
+
+bool is_pose_on_pier_deck(double x, double y) {
+    return (x >= -10.0) && (y >= -115.0) && (y <= 145.0);
+}
+
+std::vector<PierWaypoint> plan_pier_bypass_waypoints(double x, double y, OceanSide ocean_side) {
+    std::vector<PierWaypoint> wps;
+    if (ocean_side == OceanSide::None) {
+        return wps;
+    }
+    double ref_y = y;
+    if (is_pose_on_pier_deck(x, y)) {
+        // 已站在高架木甲板上时须先沿内陆坡道退回沙滩 (-50, 10)，再进入内陆绕行通道。
+        wps.push_back({-50.0, 10.0});
+        ref_y = 10.0;
+    }
+    if (ocean_side == OceanSide::Right) {
+        if (ref_y < -90.0) {
+            wps.push_back({-32.0, -90.0});
+        }
+        if (ref_y < 105.0) {
+            wps.push_back({-32.0, 105.0});
+        }
+        wps.push_back({185.0, 210.0});
+    } else {
+        if (ref_y > 115.0) {
+            wps.push_back({-32.0, 115.0});
+        }
+        if (ref_y > -95.0) {
+            wps.push_back({-32.0, -95.0});
+        }
+        wps.push_back({210.0, -280.0});
+    }
+    return wps;
+}
+
+double pier_world_delta_to_joystick_angle(double dx_w,
+                                          double dy_w,
+                                          double yaw_deg,
+                                          bool keep_forward) {
+    const double rad = yaw_deg * kDegToRad;
+    const double c = std::cos(rad);
+    const double s = std::sin(rad);
+    const double mr = dx_w * c - dy_w * s;
+    const double mf = dx_w * s + dy_w * c;
+    if (std::hypot(mr, mf) < 1e-6) {
+        return -kPi * 0.5;
+    }
+
+    const double ang_deg = std::atan2(mr, mf) * kRadToDeg;
+    const double diag_max = keep_forward ? 82.0 : 67.5;
+
+    if (std::abs(ang_deg) <= 22.5) {
+        return -kPi * 0.5;
+    }
+    if (ang_deg > 22.5 && ang_deg <= diag_max) {
+        return -kPi * 0.25;
+    }
+    if (ang_deg < -22.5 && ang_deg >= -diag_max) {
+        return -kPi * 0.75;
+    }
+    if (ang_deg > diag_max && ang_deg <= 112.5) {
+        return 0.0;
+    }
+    if (ang_deg < -diag_max && ang_deg >= -112.5) {
+        return kPi;
+    }
+    if (ang_deg > 112.5 && ang_deg <= 157.5) {
+        return kPi * 0.25;
+    }
+    if (ang_deg < -112.5 && ang_deg >= -157.5) {
+        return kPi * 0.75;
+    }
+    return kPi * 0.5;
+}
+
+// ============================================================================
+// 抗旋转/抗侧滑 4-DOF 海岸陆地地标里程计（纯 C++20 零 OpenCV，对齐电脑端 place_history）
+// ============================================================================
+
+namespace {
+
+constexpr int kShoreW = 640;
+constexpr int kShoreH = 360;
+
+struct BriefPair {
+    std::int8_t x1;
+    std::int8_t y1;
+    std::int8_t x2;
+    std::int8_t y2;
+};
+
+const std::array<BriefPair, 256>& shore_brief_pattern() {
+    static const std::array<BriefPair, 256> kPattern = [] {
+        std::array<BriefPair, 256> pat{};
+        std::uint64_t rng = 0x9E3779B97F4A7C15ULL;
+        auto next_coord = [&]() -> std::int8_t {
+            rng ^= rng >> 12;
+            rng ^= rng << 25;
+            rng ^= rng >> 27;
+            const std::uint64_t v = rng * 0x2545F4914F6CDD1DULL;
+            const int u1 = static_cast<int>((v >> 16) % 23) - 11;
+            const int u2 = static_cast<int>((v >> 28) % 23) - 11;
+            const int u3 = static_cast<int>((v >> 40) % 23) - 11;
+            return static_cast<std::int8_t>((u1 + u2 + u3) / 3);
+        };
+        for (std::size_t i = 0; i < pat.size(); ++i) {
+            std::int8_t x1 = next_coord();
+            std::int8_t y1 = next_coord();
+            std::int8_t x2 = next_coord();
+            std::int8_t y2 = next_coord();
+            if (x1 == x2 && y1 == y2) {
+                x2 = static_cast<std::int8_t>(std::clamp<int>(x1 + 4, -11, 11));
+            }
+            pat[i] = {x1, y1, x2, y2};
+        }
+        return pat;
+    }();
+    return kPattern;
+}
+
+inline int hamming_256(const std::array<std::uint64_t, 4>& a,
+                       const std::array<std::uint64_t, 4>& b) noexcept {
+    return std::popcount(a[0] ^ b[0]) + std::popcount(a[1] ^ b[1]) +
+           std::popcount(a[2] ^ b[2]) + std::popcount(a[3] ^ b[3]);
+}
+
+} // namespace
+
+ShoreFeatures extract_shore_features(const ImageView& frame_bgr,
+                                     const ImageView& ocean_mask) {
+    ShoreFeatures out{};
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return out;
+    }
+
+    const Image small = resize(to_bgr24(frame_bgr).view(), kShoreW, kShoreH, InterpMode::Area);
+    const Image gray = to_gray8(small.view());
+    if (gray.empty()) {
+        return out;
+    }
+
+    // 1. 构建静态陆地有效掩膜（屏蔽 HUD、手机端左摇杆/右侧动作键、角色圆与膨胀 25x25 的海面/近岸白浪）。
+    Image valid(kShoreW, kShoreH, 1, 255);
+    if (!ocean_mask.empty() && ocean_mask.channels() == 1) {
+        Image oc_half = (ocean_mask.width() == 320 && ocean_mask.height() == 180)
+                            ? Image::from_view(ocean_mask)
+                            : resize(ocean_mask, 320, 180, InterpMode::Nearest);
+        if (count_nonzero(oc_half.view()) > 0) {
+            Image oc_dil = dilate_binary(oc_half.view(), make_ellipse_kernel(13, 13).view());
+            Image oc_640 = resize(oc_dil.view(), kShoreW, kShoreH, InterpMode::Nearest);
+            for (int y = 0; y < kShoreH; ++y) {
+                const std::uint8_t* orow = oc_640.row(y);
+                std::uint8_t* vrow = valid.row(y);
+                for (int x = 0; x < kShoreW; ++x) {
+                    if (orow[x] != 0) vrow[x] = 0;
+                }
+            }
+        }
+    }
+
+    for (int y = 0; y < kShoreH; ++y) {
+        std::uint8_t* vrow = valid.row(y);
+        if (y < 65 || y >= 300) {
+            std::fill_n(vrow, kShoreW, std::uint8_t{0});
+            continue;
+        }
+        const int dy_p = y - 205;
+        const int dy_j = y - 261;
+        for (int x = 0; x < kShoreW; ++x) {
+            if (x < 16 || x >= kShoreW - 16) {
+                vrow[x] = 0;
+                continue;
+            }
+            if ((y < 185 && x < 200) || (y >= 155 && x >= 520)) {
+                vrow[x] = 0;
+                continue;
+            }
+            const int dx_j = x - 130;
+            if (dx_j * dx_j + dy_j * dy_j <= 80 * 80) {
+                vrow[x] = 0;
+                continue;
+            }
+            const int dx_p = x - 320;
+            if (dx_p * dx_p + dy_p * dy_p <= 75 * 75) {
+                vrow[x] = 0;
+                continue;
+            }
+        }
+    }
+
+    // 2. 3x3 盒式平滑灰度图（提升描述子抗噪稳定性）。
+    Image smooth(kShoreW, kShoreH, 1, 0);
+    for (int y = 1; y < kShoreH - 1; ++y) {
+        const std::uint8_t* r0 = gray.row(y - 1);
+        const std::uint8_t* r1 = gray.row(y);
+        const std::uint8_t* r2 = gray.row(y + 1);
+        std::uint8_t* dst = smooth.row(y);
+        for (int x = 1; x < kShoreW - 1; ++x) {
+            const int sum = r0[x - 1] + r0[x] + r0[x + 1] +
+                            r1[x - 1] + r1[x] + r1[x + 1] +
+                            r2[x - 1] + r2[x] + r2[x + 1];
+            dst[x] = static_cast<std::uint8_t>((sum + 4) / 9);
+        }
+    }
+
+    // 3. 在有效陆地区域计算 2px 步长 Harris 角点响应（带 32x32 空间分桶，每格至多保留 3 个最强点）。
+    constexpr int kHalfW = kShoreW / 2;
+    constexpr int kHalfH = kShoreH / 2;
+    std::vector<float> harris(static_cast<std::size_t>(kHalfW * kHalfH), 0.0f);
+
+    for (int hy = 33; hy < 149; ++hy) {
+        const int y = hy * 2;
+        const std::uint8_t* vrow = valid.row(y);
+        for (int hx = 8; hx < kHalfW - 8; ++hx) {
+            const int x = hx * 2;
+            if (vrow[x] == 0) continue;
+            float sxx = 0.0f, syy = 0.0f, sxy = 0.0f;
+            for (int dy = -2; dy <= 2; dy += 2) {
+                const std::uint8_t* ru = smooth.row(y + dy - 1);
+                const std::uint8_t* rc = smooth.row(y + dy);
+                const std::uint8_t* rd = smooth.row(y + dy + 1);
+                for (int dx = -2; dx <= 2; dx += 2) {
+                    const float gx = static_cast<float>(rc[x + dx + 1]) - static_cast<float>(rc[x + dx - 1]);
+                    const float gy = static_cast<float>(rd[x + dx]) - static_cast<float>(ru[x + dx]);
+                    sxx += gx * gx;
+                    syy += gy * gy;
+                    sxy += gx * gy;
+                }
+            }
+            const float det = sxx * syy - sxy * sxy;
+            const float tr = sxx + syy;
+            const float resp = det - 0.04f * tr * tr;
+            if (resp > 12000.0f) {
+                harris[static_cast<std::size_t>(hy * kHalfW + hx)] = resp;
+            }
+        }
+    }
+
+    struct RawCorner {
+        int x;
+        int y;
+        float resp;
+    };
+    constexpr int kCellCols = (kShoreW + 31) / 32;
+    constexpr int kCellRows = (kShoreH + 31) / 32;
+    std::vector<std::vector<RawCorner>> buckets(static_cast<std::size_t>(kCellCols * kCellRows));
+
+    for (int hy = 34; hy < 148; ++hy) {
+        for (int hx = 9; hx < kHalfW - 9; ++hx) {
+            const float r = harris[static_cast<std::size_t>(hy * kHalfW + hx)];
+            if (r <= 0.0f) continue;
+            bool is_max = true;
+            for (int dy = -1; dy <= 1 && is_max; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (dx == 0 && dy == 0) continue;
+                    if (harris[static_cast<std::size_t>((hy + dy) * kHalfW + (hx + dx))] > r) {
+                        is_max = false;
+                        break;
+                    }
+                }
+            }
+            if (!is_max) continue;
+            const int x = hx * 2;
+            const int y = hy * 2;
+            const int cell = (y / 32) * kCellCols + (x / 32);
+            buckets[static_cast<std::size_t>(cell)].push_back({x, y, r});
+        }
+    }
+
+    std::vector<RawCorner> kept;
+    kept.reserve(240);
+    for (auto& cell_pts : buckets) {
+        if (cell_pts.empty()) continue;
+        std::sort(cell_pts.begin(), cell_pts.end(), [](const RawCorner& a, const RawCorner& b) {
+            return a.resp > b.resp;
+        });
+        const std::size_t take = std::min<std::size_t>(3u, cell_pts.size());
+        for (std::size_t i = 0; i < take; ++i) {
+            kept.push_back(cell_pts[i]);
+        }
+    }
+    if (kept.size() > 220u) {
+        std::nth_element(kept.begin(), kept.begin() + 220, kept.end(),
+                         [](const RawCorner& a, const RawCorner& b) { return a.resp > b.resp; });
+        kept.resize(220u);
+    }
+
+    // 4. 计算主方向（r=7 灰度质心）与 256-bit 旋转不变 rBRIEF 描述子。
+    const auto& pat = shore_brief_pattern();
+    out.keypoints.reserve(kept.size());
+    for (const auto& c : kept) {
+        double m10 = 0.0;
+        double m01 = 0.0;
+        for (int dy = -7; dy <= 7; ++dy) {
+            const std::uint8_t* row = smooth.row(c.y + dy);
+            const int max_dx = static_cast<int>(std::sqrt(std::max(0, 49 - dy * dy)));
+            for (int dx = -max_dx; dx <= max_dx; ++dx) {
+                const double w = static_cast<double>(row[c.x + dx]);
+                m10 += static_cast<double>(dx) * w;
+                m01 += static_cast<double>(dy) * w;
+            }
+        }
+        const double ang = std::atan2(m01, m10);
+        const double ca = std::cos(ang);
+        const double sa = std::sin(ang);
+
+        ShoreKeypoint kp{};
+        kp.x = static_cast<float>(c.x);
+        kp.y = static_cast<float>(c.y);
+        kp.response = c.resp;
+        for (std::size_t i = 0; i < 256u; ++i) {
+            const auto& p = pat[i];
+            const int rx1 = std::clamp(c.x + static_cast<int>(std::lround(p.x1 * ca - p.y1 * sa)), 1, kShoreW - 2);
+            const int ry1 = std::clamp(c.y + static_cast<int>(std::lround(p.x1 * sa + p.y1 * ca)), 1, kShoreH - 2);
+            const int rx2 = std::clamp(c.x + static_cast<int>(std::lround(p.x2 * ca - p.y2 * sa)), 1, kShoreW - 2);
+            const int ry2 = std::clamp(c.y + static_cast<int>(std::lround(p.x2 * sa + p.y2 * ca)), 1, kShoreH - 2);
+            if (smooth.row(ry1)[rx1] < smooth.row(ry2)[rx2]) {
+                kp.desc[i >> 6] |= (std::uint64_t{1} << (i & 63u));
+            }
+        }
+        out.keypoints.push_back(kp);
+    }
+    return out;
+}
+
+ShoreMatchResult match_shore_progress(const ShoreFeatures& old_feat,
+                                      const ShoreFeatures& curr_feat) {
+    ShoreMatchResult res{};
+    if (old_feat.keypoints.size() < 12u || curr_feat.keypoints.size() < 12u) {
+        return res;
+    }
+
+    struct MatchPair {
+        double x1, y1;
+        double x2, y2;
+    };
+    std::vector<MatchPair> good;
+    good.reserve(old_feat.keypoints.size());
+
+    for (const auto& okp : old_feat.keypoints) {
+        int best1 = 999;
+        int best2 = 999;
+        std::size_t best_j = 0;
+        for (std::size_t j = 0; j < curr_feat.keypoints.size(); ++j) {
+            const int d = hamming_256(okp.desc, curr_feat.keypoints[j].desc);
+            if (d < best1) {
+                best2 = best1;
+                best1 = d;
+                best_j = j;
+            } else if (d < best2) {
+                best2 = d;
+            }
+        }
+        if (best1 <= 72 && static_cast<double>(best1) < 0.78 * static_cast<double>(best2)) {
+            const auto& ckp = curr_feat.keypoints[best_j];
+            good.push_back({okp.x, okp.y, ckp.x, ckp.y});
+        }
+    }
+    if (good.size() < 10u) {
+        return res;
+    }
+
+    // 确定性 2 点 RANSAC 估计 4-DOF 刚体相似变换（平移 + 旋转 + 缩放，250 轮）。
+    const std::size_t n = good.size();
+    std::uint64_t rng = 0xD1B54A32D192ED03ULL ^ (static_cast<std::uint64_t>(n) * 0x9E3779B97F4A7C15ULL);
+    auto next_idx = [&]() -> std::size_t {
+        rng ^= rng >> 12;
+        rng ^= rng << 25;
+        rng ^= rng >> 27;
+        return static_cast<std::size_t>((rng * 0x2545F4914F6CDD1DULL) % n);
+    };
+
+    int best_inliers = 0;
+    double best_a = 1.0, best_b = 0.0, best_tx = 0.0, best_ty = 0.0;
+    constexpr double kThresh2 = 16.0;
+
+    for (int iter = 0; iter < 250; ++iter) {
+        const std::size_t i1 = next_idx();
+        const std::size_t i2 = next_idx();
+        if (i1 == i2) continue;
+        const auto& m1 = good[i1];
+        const auto& m2 = good[i2];
+        const double dpx = m2.x1 - m1.x1;
+        const double dpy = m2.y1 - m1.y1;
+        const double d2 = dpx * dpx + dpy * dpy;
+        if (d2 < 24.0 * 24.0) continue;
+
+        const double dqx = m2.x2 - m1.x2;
+        const double dqy = m2.y2 - m1.y2;
+        const double a = (dpx * dqx + dpy * dqy) / d2;
+        const double b = (dpx * dqy - dpy * dqx) / d2;
+        const double scale = std::hypot(a, b);
+        if (scale < 0.85 || scale > 1.18) continue;
+
+        const double tx = m1.x2 - (a * m1.x1 - b * m1.y1);
+        const double ty = m1.y2 - (b * m1.x1 + a * m1.y1);
+
+        int cnt = 0;
+        for (const auto& m : good) {
+            const double ex = (a * m.x1 - b * m.y1 + tx) - m.x2;
+            const double ey = (b * m.x1 + a * m.y1 + ty) - m.y2;
+            if (ex * ex + ey * ey <= kThresh2) {
+                ++cnt;
+            }
+        }
+        if (cnt > best_inliers) {
+            best_inliers = cnt;
+            best_a = a;
+            best_b = b;
+            best_tx = tx;
+            best_ty = ty;
+        }
+    }
+
+    if (best_inliers < 14) {
+        res.inliers = best_inliers;
+        return res;
+    }
+
+    std::vector<const MatchPair*> inlier_list;
+    inlier_list.reserve(static_cast<std::size_t>(best_inliers));
+    double mx1 = 0.0, my1 = 0.0, mx2 = 0.0, my2 = 0.0;
+    double min_x = 1e9, max_x = -1e9, min_y = 1e9, max_y = -1e9;
+    std::unordered_set<int> cells;
+    for (const auto& m : good) {
+        const double ex = (best_a * m.x1 - best_b * m.y1 + best_tx) - m.x2;
+        const double ey = (best_b * m.x1 + best_a * m.y1 + best_ty) - m.y2;
+        if (ex * ex + ey * ey <= kThresh2) {
+            inlier_list.push_back(&m);
+            mx1 += m.x1;
+            my1 += m.y1;
+            mx2 += m.x2;
+            my2 += m.y2;
+            min_x = std::min(min_x, m.x1);
+            max_x = std::max(max_x, m.x1);
+            min_y = std::min(min_y, m.y1);
+            max_y = std::max(max_y, m.y1);
+            cells.insert((static_cast<int>(m.y1) / 48) * 64 + (static_cast<int>(m.x1) / 48));
+        }
+    }
+    const int n_in = static_cast<int>(inlier_list.size());
+    const double span_px = std::hypot(max_x - min_x, max_y - min_y);
+    res.inliers = n_in;
+    if (n_in < 14 || cells.size() < 4u || span_px < 120.0) {
+        return res;
+    }
+
+    const double inv_n = 1.0 / static_cast<double>(n_in);
+    mx1 *= inv_n;
+    my1 *= inv_n;
+    mx2 *= inv_n;
+    my2 *= inv_n;
+    double num_a = 0.0, num_b = 0.0, den = 0.0;
+    for (const MatchPair* mp : inlier_list) {
+        const double px = mp->x1 - mx1;
+        const double py = mp->y1 - my1;
+        const double qx = mp->x2 - mx2;
+        const double qy = mp->y2 - my2;
+        num_a += px * qx + py * qy;
+        num_b += px * qy - py * qx;
+        den += px * px + py * py;
+    }
+    if (den < 1e-6) {
+        return res;
+    }
+    const double ref_a = num_a / den;
+    const double ref_b = num_b / den;
+    const double scale = std::hypot(ref_a, ref_b);
+    const double angle_deg = std::atan2(ref_b, ref_a) * kRadToDeg;
+    if (scale < 0.85 || scale > 1.18) {
+        res.angle_deg = angle_deg;
+        return res;
+    }
+    const double ref_tx = mx2 - (ref_a * mx1 - ref_b * my1);
+    const double ref_ty = my2 - (ref_b * mx1 + ref_a * my1);
+
+    const double px2 = ref_a * 320.0 - ref_b * 210.0 + ref_tx;
+    const double py2 = ref_b * 320.0 + ref_a * 210.0 + ref_ty;
+    res.matched = true;
+    res.dx_1280 = (px2 - 320.0) * 2.0;
+    res.dy_1280 = (py2 - 210.0) * 2.0;
+    res.angle_deg = angle_deg;
+    return res;
 }
 
 } // namespace petit

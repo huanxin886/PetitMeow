@@ -140,14 +140,25 @@ void BobberDetector::set_templates(const Image& hit_tpl, const Image& miss_tpl) 
 BobberState BobberDetector::classify_ring(const ImageView& bgr,
                                           const Point& center,
                                           double scale,
+                                          double vertical_scale,
                                           double* out_cov,
-                                          int* out_trans) {
+                                          int* out_trans,
+                                          Point* out_ring_center) {
     const int w = bgr.width();
     const int h = bgr.height();
     const double s = std::max(0.25, scale);
-    double best_cov = 0.0;
-    int best_tr = 72;
-    double best_p50 = 0.0;
+    const double vs = std::clamp(std::isfinite(vertical_scale) ? vertical_scale : 1.0, 0.5, 1.5);
+
+    static const std::array<double, 72> kCos72 = []() {
+        std::array<double, 72> arr{};
+        for (int i = 0; i < 72; ++i) arr[static_cast<std::size_t>(i)] = std::cos((2.0 * kPi * i) / 72.0);
+        return arr;
+    }();
+    static const std::array<double, 72> kSin72 = []() {
+        std::array<double, 72> arr{};
+        for (int i = 0; i < 72; ++i) arr[static_cast<std::size_t>(i)] = std::sin((2.0 * kPi * i) / 72.0);
+        return arr;
+    }();
 
     auto sample_ring_val = [&](double fx, double fy) -> double {
         const int ix = std::clamp(static_cast<int>(std::lround(fx)), 0, w - 1);
@@ -158,38 +169,77 @@ BobberState BobberDetector::classify_ring(const ImageView& bgr,
         return std::max(0.0, static_cast<double>(vv) - 0.35 * static_cast<double>(ss));
     };
 
-    for (double rx_base : {48.0, 56.0, 64.0, 72.0}) {
-        const double rx = rx_base * s;
-        for (double ar : {0.52, 0.64, 0.76}) {
-            const double ry = rx * ar;
-            std::uint8_t on[72]{};
-            std::vector<double> contrasts;
-            contrasts.reserve(72);
-            int hits = 0;
-            for (int i = 0; i < 72; ++i) {
-                const double ang = (2.0 * kPi * i) / 72.0;
-                const double ca = std::cos(ang), sa = std::sin(ang);
-                const double v_on = sample_ring_val(center.x + rx * ca, center.y + ry * sa);
-                const double v_bg = 0.5 * (sample_ring_val(center.x + (rx - 7.0 * s) * ca, center.y + (ry - 7.0 * s) * sa) +
-                                           sample_ring_val(center.x + (rx + 7.0 * s) * ca, center.y + (ry + 7.0 * s) * sa));
-                const double ct = v_on - v_bg;
-                contrasts.push_back(ct);
-                if (ct >= 32.0 && v_on >= 145.0) {
-                    on[i] = 1;
-                    ++hits;
+    bool has_best = false;
+    double best_mean_c = -1e9;
+    double best_cov = 0.0;
+    int best_tr = 72;
+    double best_p50 = 0.0;
+    Point best_center = center;
+
+    // 真实游戏模板浮标图标位于水面椭圆环心上方 ~8*s*vs px；同时测试 0 偏移兼容居中合成单测环。
+    const double y_offsets[2] = {8.0 * s * vs, 0.0};
+    constexpr double kRxBases[7] = {48.0, 52.0, 56.0, 60.0, 64.0, 68.0, 72.0};
+    constexpr double kArBases[5] = {0.48, 0.56, 0.64, 0.72, 0.80};
+    constexpr double kDrOffsets[5] = {-2.0, -1.0, 0.0, 1.0, 2.0};
+
+    std::vector<double> contrasts;
+    contrasts.reserve(72);
+
+    for (double y_off : y_offsets) {
+        const double cy_ring = static_cast<double>(center.y) + y_off;
+        for (double rx_base : kRxBases) {
+            const double rx = rx_base * s;
+            for (double ar_base : kArBases) {
+                const double ar = ar_base * vs;
+                const double ry = rx * ar;
+                std::uint8_t on[72]{};
+                contrasts.clear();
+                double sum_ct = 0.0;
+                int hits = 0;
+                for (int i = 0; i < 72; ++i) {
+                    const double ca = kCos72[static_cast<std::size_t>(i)];
+                    const double sa = kSin72[static_cast<std::size_t>(i)];
+                    double v_on = 0.0;
+                    for (double dr : kDrOffsets) {
+                        const double cur = sample_ring_val(center.x + (rx + dr * s) * ca,
+                                                           cy_ring + (ry + dr * s * ar) * sa);
+                        if (cur > v_on) v_on = cur;
+                    }
+                    // 对齐上游 coastal_vision.py:2882-2893：以环内 0.72*rx 纯水面为局部背景，避免外侧浪花干扰。
+                    const double v_bg = sample_ring_val(center.x + rx * 0.72 * ca,
+                                                        cy_ring + ry * 0.72 * sa);
+                    const double ct = v_on - v_bg;
+                    contrasts.push_back(ct);
+                    sum_ct += ct;
+                    if (ct >= 32.0 && v_on >= 145.0) {
+                        on[i] = 1;
+                        ++hits;
+                    }
+                }
+                const double mean_c = sum_ct / 72.0;
+                if (!has_best || mean_c > best_mean_c) {
+                    int tr = 0;
+                    for (int i = 0; i < 72; ++i) {
+                        if (on[i] != on[(i + 1) % 72]) ++tr;
+                    }
+                    has_best = true;
+                    best_mean_c = mean_c;
+                    best_cov = static_cast<double>(hits) / 72.0;
+                    best_tr = tr;
+                    best_p50 = median(contrasts);
+                    best_center = {center.x, std::clamp(static_cast<int>(std::lround(cy_ring)), 0, h - 1)};
                 }
             }
-            int tr = 0;
-            for (int i = 0; i < 72; ++i) {
-                if (on[i] != on[(i + 1) % 72]) ++tr;
-            }
-            const double cov = static_cast<double>(hits) / 72.0;
-            if (cov > best_cov || (std::abs(cov - best_cov) < 0.02 && tr < best_tr)) {
-                best_cov = cov;
-                best_tr = tr;
-                best_p50 = median(std::move(contrasts));
-            }
         }
+    }
+
+    if (out_cov) *out_cov = best_cov;
+    if (out_trans) *out_trans = best_tr;
+    if (out_ring_center) *out_ring_center = best_center;
+
+    // 环覆盖率或均值对比度不足时视为未确认环（返回 None，交由 AI 兜底或放行红圈检测，绝不强判 Miss/Hit）。
+    if (!has_best || best_cov < 0.30 || best_mean_c < 22.0) {
+        return BobberState::None;
     }
 
     int inner_bright = 0;
@@ -203,11 +253,10 @@ BobberState BobberDetector::classify_ring(const ImageView& bgr,
         }
     }
     const double inner_720 = static_cast<double>(inner_bright) / (s * s);
-    if (out_cov) *out_cov = best_cov;
-    if (out_trans) *out_trans = best_tr;
 
-    if ((best_cov >= 0.82 && best_tr <= 10) ||
-        (best_tr <= 10 && inner_720 >= 170.0 && best_p50 >= 65.0)) {
+    if ((best_cov >= 0.58 && best_tr <= 10) ||
+        (best_cov >= 0.50 && best_tr <= 6) ||
+        (best_tr <= 10 && inner_720 >= 170.0 * vs && best_p50 >= 65.0)) {
         return BobberState::Hit;
     }
     return BobberState::Miss;
@@ -312,35 +361,41 @@ Image BobberDetector::red_prominence_tophat_13x13(const ImageView& bgr) {
 }
 
 std::optional<BobberHit> BobberDetector::detect_red_land_ring(const ImageView& frame_bgr,
-                                                              const CoordMapper& mapper) {
+                                                              const CoordMapper& mapper,
+                                                              const ReticleClassifierAI* reticle_ai) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return std::nullopt;
     const int hw = std::max(160, frame_bgr.width() / 2);
     const int hh = std::max(90, frame_bgr.height() / 2);
     const Image half = resize(to_bgr24(frame_bgr).view(), hw, hh, InterpMode::Area);
     const Image hsv = bgr_to_hsv(half.view());
-    const Image hud_valid = build_hud_valid_mask_small(hw, hh, /*bazaar_layout=*/false);
+    const Image hud_valid = build_hud_valid_mask_small(hw, hh, /*bazaar_layout=*/false, &mapper);
 
+    const bool ai_ready = (reticle_ai != nullptr && reticle_ai->ready());
     const double s_ui = std::max(0.25, mapper.scale());
-    const double to_720 = (static_cast<double>(frame_bgr.width()) / static_cast<double>(hw)) / s_ui;
-    const double v_scale = (static_cast<double>(hh) / static_cast<double>(std::max(1, hw))) * (16.0 / 9.0);
+    const double to_720_x = (static_cast<double>(frame_bgr.width()) / static_cast<double>(hw)) / s_ui;
+    const double to_720_y = (static_cast<double>(frame_bgr.height()) / static_cast<double>(hh)) / s_ui;
+    const double area_to_720 = to_720_x * to_720_y;
+    // 严格复用 mapper.vertical_scale()（20:9/21:9 恒为 1.0，16:10 为 0.9），避免超宽屏下误压 aspect 漏检红圈。
+    const double v_scale = std::clamp(mapper.vertical_scale(), 0.5, 1.5);
     const double min_red_px_720 = 90.0 * v_scale;
     const double max_red_px_720 = 2200.0 * v_scale;
+    const double min_red_fill = ai_ready ? 0.032 : 0.042;
     const Image dil_kernel = make_ellipse_kernel(5, 5);
 
     auto scan_red_mask = [&](const ImageView& red_mask,
                              bool strict_continuity,
                              bool& out_had_oversized) -> std::optional<BobberHit> {
         out_had_oversized = false;
-        const double total_px_720 = static_cast<double>(count_nonzero(red_mask)) * to_720 * to_720;
+        const double total_px_720 = static_cast<double>(count_nonzero(red_mask)) * area_to_720;
         if (total_px_720 < min_red_px_720) {
             return std::nullopt;
         }
         const Image dil = dilate_binary(red_mask, dil_kernel.view());
         for (const auto& st : connected_components(dil.view())) {
-            const double bw = static_cast<double>(st.w) * to_720;
-            const double bh = static_cast<double>(st.h) * to_720;
+            const double bw = static_cast<double>(st.w) * to_720_x;
+            const double bh = static_cast<double>(st.h) * to_720_y;
             const int px_sub = count_nonzero(red_mask, {st.x, st.y, st.w, st.h});
-            const double px_720 = static_cast<double>(px_sub) * to_720 * to_720;
+            const double px_720 = static_cast<double>(px_sub) * area_to_720;
             if (bw > 130.0 || (bh / v_scale) > 115.0 || px_720 > max_red_px_720) {
                 out_had_oversized = true;
                 continue;
@@ -349,7 +404,7 @@ std::optional<BobberHit> BobberDetector::detect_red_land_ring(const ImageView& f
             const double aspect = (bw * v_scale) / std::max(1.0, bh);
             if (aspect < 0.85 || aspect > 1.68) continue;
             const double fill = static_cast<double>(px_sub) / std::max(1, st.w * st.h);
-            if (px_720 < min_red_px_720 || fill < 0.042 || fill > 0.42) continue;
+            if (px_720 < min_red_px_720 || fill < min_red_fill || fill > 0.42) continue;
 
             const double cx = st.x + st.w * 0.5;
             const double cy = st.y + st.h * 0.5;
@@ -400,14 +455,40 @@ std::optional<BobberHit> BobberDetector::detect_red_land_ring(const ImageView& f
                 }
             }
 
+            const int full_cx = static_cast<int>(std::lround(cx * frame_bgr.width() / hw));
+            const int full_cy = static_cast<int>(std::lround(cy * frame_bgr.height() / hh));
+
+            if (ai_ready) {
+                // 有 ReticleClassifierAI 时放宽前置几何初筛但严格要求 probs[Red] >= 0.70 二次确认（防夕阳暖沙误判）。
+                const bool ai_cand = strict_continuity
+                                         ? (ring_hits >= 11 && mid_hits <= 9 && transitions <= 14)
+                                         : (ring_hits >= 11 && mid_hits <= 9);
+                if (!ai_cand) continue;
+                const auto cls = reticle_ai->classify(frame_bgr, full_cx, full_cy, s_ui, v_scale);
+                if (!cls.has_value()) continue;
+                const double p_red = cls->probs[static_cast<std::size_t>(ReticleClass::Red)];
+                if (p_red < 0.70) continue;
+
+                BobberHit hit{};
+                hit.state = BobberState::Red;
+                hit.center = {full_cx, full_cy};
+                hit.score = p_red;
+                hit.ring_cov = static_cast<double>(ring_hits) / 36.0;
+                hit.ring_transitions = transitions;
+                hit.ai_used = true;
+                hit.ai_label = cls->label;
+                hit.ai_confidence = cls->confidence;
+                hit.ai_probs = cls->probs;
+                return hit;
+            }
+
             const bool ok_ring = strict_continuity
                                      ? (ring_hits >= 18 && mid_hits <= 6 && transitions <= 10 && longest_arc >= 8)
                                      : (ring_hits >= 16 && mid_hits <= 6);
             if (ok_ring) {
                 BobberHit hit{};
                 hit.state = BobberState::Red;
-                hit.center = {static_cast<int>(std::lround(cx * frame_bgr.width() / hw)),
-                              static_cast<int>(std::lround(cy * frame_bgr.height() / hh))};
+                hit.center = {full_cx, full_cy};
                 hit.score = static_cast<double>(ring_hits) / 36.0;
                 hit.ring_cov = hit.score;
                 hit.ring_transitions = transitions;
@@ -463,62 +544,235 @@ std::optional<BobberHit> BobberDetector::detect_red_land_ring(const ImageView& f
     return std::nullopt;
 }
 
+Rect BobberDetector::full_search_rect(const ImageView& frame_bgr, const CoordMapper& mapper) {
+    if (frame_bgr.empty()) return {};
+    const int fw = frame_bgr.width();
+    const int fh = frame_bgr.height();
+    const double mfw = static_cast<double>(std::max(1, mapper.frame_width()));
+    const double mfh = static_cast<double>(std::max(1, mapper.frame_height()));
+    const double rx = static_cast<double>(fw) / mfw;
+    const double ry = static_cast<double>(fh) / mfh;
+    const Rect safe = mapper.safe_rect();
+    const double s = std::max(0.25, mapper.scale());
+
+    // 基于 safe_rect 全宽度搜索（保留顶 92*s、底 96*s、左右 24*s 边距），消除 20:9 下 16:9 窄框截断。
+    const int x0 = static_cast<int>(std::lround((safe.x + 24.0 * s) * rx));
+    const int y0 = static_cast<int>(std::lround((safe.y + 92.0 * s) * ry));
+    const int x1 = static_cast<int>(std::lround((safe.right() - 24.0 * s) * rx));
+    const int y1 = static_cast<int>(std::lround((safe.bottom() - 96.0 * s) * ry));
+    if (x1 > x0 && y1 > y0) {
+        const Rect clamped = Rect{x0, y0, x1 - x0, y1 - y0}.clamped(fw, fh);
+        if (!clamped.empty()) {
+            return clamped;
+        }
+    }
+    const Rect fallback = Rect{
+        static_cast<int>(std::lround(safe.x * rx)),
+        static_cast<int>(std::lround(safe.y * ry)),
+        std::max(1, static_cast<int>(std::lround(safe.w * rx))),
+        std::max(1, static_cast<int>(std::lround(safe.h * ry)))
+    }.clamped(fw, fh);
+    return fallback.empty() ? Rect{0, 0, fw, fh} : fallback;
+}
+
 BobberHit BobberDetector::detect(const ImageView& frame_bgr,
                                  const CoordMapper& mapper,
-                                 std::optional<Point> predicted_xy) const {
-    BobberHit best{};
-    if (frame_bgr.empty() || frame_bgr.channels() < 3) return best;
+                                 std::optional<Point> predicted_xy,
+                                 const ReticleClassifierAI* reticle_ai) const {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return {};
 
-    const double ui_s = std::max(0.25, mapper.scale());
-    if (has_templates()) {
-        Rect search = mapper.roi("fish_detect");
-        if (predicted_xy.has_value()) {
-            const int rx = static_cast<int>(std::lround(190.0 * ui_s));
-            const int ry = static_cast<int>(std::lround(150.0 * ui_s));
-            search = Rect{predicted_xy->x - rx, predicted_xy->y - ry, rx * 2, ry * 2}
-                         .clamped(frame_bgr.width(), frame_bgr.height());
-        }
-        const Image crop_hp = make_whiteness_highpass(to_bgr24(frame_bgr.subview(search)).view());
-        // 全帧搜索走 0.5x 降采样提速，局部窗口直接 1.0x 精配。
-        const bool coarse = !predicted_xy.has_value() && crop_hp.width() > 480;
-        const double ds = coarse ? 0.5 : 1.0;
-        const Image work_hp = coarse
-                                  ? resize(crop_hp.view(), std::max(16, crop_hp.width() / 2),
-                                           std::max(16, crop_hp.height() / 2), InterpMode::Area)
-                                  : crop_hp;
+    const ReticleClassifierAI* active_ai = (reticle_ai != nullptr) ? reticle_ai : reticle_ai_;
+    const bool ai_ready = (active_ai != nullptr && active_ai->ready());
+    const int fw = frame_bgr.width();
+    const int fh = frame_bgr.height();
+    const double mfw = static_cast<double>(std::max(1, mapper.frame_width()));
+    const double mfh = static_cast<double>(std::max(1, mapper.frame_height()));
+    const double rx_map = static_cast<double>(fw) / mfw;
+    const double ry_map = static_cast<double>(fh) / mfh;
+    const double ui_s = std::max(0.25, mapper.scale()) * ry_map;
+    const double v_scale = std::clamp(mapper.vertical_scale(), 0.5, 1.5);
+    const Rect safe = mapper.safe_rect();
 
-        constexpr double kScales[6] = {0.80, 0.88, 0.96, 1.00, 1.08, 1.16};
-        bool best_is_hit_tpl = false;
-        for (const auto& [tpl, is_hit] : std::vector<std::pair<const Image*, bool>>{
-                 {&hit_hp_, true}, {&miss_hp_, false}}) {
+    auto mask_hud_in_crop = [&](Image& hp_crop, const Rect& search) {
+        auto zero_frame_rect = [&](int gx0, int gy0, int gx1, int gy1) {
+            const int lx0 = std::clamp(gx0 - search.x, 0, hp_crop.width());
+            const int ly0 = std::clamp(gy0 - search.y, 0, hp_crop.height());
+            const int lx1 = std::clamp(gx1 - search.x, 0, hp_crop.width());
+            const int ly1 = std::clamp(gy1 - search.y, 0, hp_crop.height());
+            if (lx1 <= lx0 || ly1 <= ly0) return;
+            for (int y = ly0; y < ly1; ++y) {
+                std::fill_n(hp_crop.row(y) + lx0, lx1 - lx0, std::uint8_t{0});
+            }
+        };
+        const double s_raw = std::max(0.25, mapper.scale());
+        const int top_y = static_cast<int>(std::lround((safe.y + 90.0 * s_raw) * ry_map));
+        const int tl_x = static_cast<int>(std::lround((safe.x + 335.0 * s_raw) * rx_map));
+        const int tl_y = static_cast<int>(std::lround((safe.y + 245.0 * s_raw) * ry_map));
+        const int bl_x = static_cast<int>(std::lround((safe.x + 390.0 * s_raw) * rx_map));
+        const int bl_y = static_cast<int>(std::lround((safe.bottom() - 315.0 * s_raw) * ry_map));
+        const int br_x = static_cast<int>(std::lround((safe.right() - 320.0 * s_raw) * rx_map));
+        const int br_y = static_cast<int>(std::lround((safe.bottom() - 200.0 * s_raw) * ry_map));
+        zero_frame_rect(0, 0, fw, top_y);
+        zero_frame_rect(0, 0, tl_x, tl_y);
+        zero_frame_rect(0, bl_y, bl_x + 1, fh);
+        zero_frame_rect(br_x, br_y, fw, fh);
+    };
+
+    constexpr double kScales[6] = {0.80, 0.88, 0.96, 1.00, 1.08, 1.16};
+
+    auto match_fullres_in_crop = [&](const ImageView& hp_view, int ox, int oy, BobberHit& out_best) {
+        for (const Image* tpl : {&hit_hp_, &miss_hp_}) {
             if (tpl->empty()) continue;
             for (double sc : kScales) {
-                const int tw = std::max(6, static_cast<int>(std::lround(tpl->width() * sc * ui_s * ds)));
-                const int th = std::max(6, static_cast<int>(std::lround(tpl->height() * sc * ui_s * ds)));
-                if (tw > work_hp.width() || th > work_hp.height()) continue;
+                const int tw = std::max(6, static_cast<int>(std::lround(tpl->width() * sc * ui_s)));
+                const int th = std::max(6, static_cast<int>(std::lround(tpl->height() * sc * ui_s * v_scale)));
+                if (tw > hp_view.width() || th > hp_view.height()) continue;
                 const Image stpl = resize(tpl->view(), tw, th, InterpMode::Area);
-                const MatchResult mr = match_template_best(work_hp.view(), stpl.view(), MatchMethod::CCoeffNormed);
-                if (mr.valid && mr.score > best.score) {
-                    best.score = mr.score;
-                    best.scale = sc;
-                    best.center = {search.x + static_cast<int>(std::lround((mr.location.x + tw * 0.5) / ds)),
-                                   search.y + static_cast<int>(std::lround((mr.location.y + th * 0.5) / ds))};
-                    best_is_hit_tpl = is_hit;
+                const MatchResult mr = match_template_best(hp_view, stpl.view(), MatchMethod::CCoeffNormed);
+                if (mr.valid && mr.score > out_best.score) {
+                    out_best.score = mr.score;
+                    out_best.scale = sc;
+                    out_best.center = {ox + static_cast<int>(std::lround(mr.location.x + tw * 0.5)),
+                                       oy + static_cast<int>(std::lround(mr.location.y + th * 0.5))};
                 }
             }
         }
-        const double floor_thr = coarse ? 0.40 : kMatchThreshold;
-        if (best.score >= floor_thr) {
-            const BobberState ring_st = classify_ring(frame_bgr, best.center, best.scale * ui_s,
-                                                      &best.ring_cov, &best.ring_transitions);
-            best.state = (ring_st == BobberState::Hit || (best_is_hit_tpl && best.score >= 0.72))
-                             ? BobberState::Hit
-                             : BobberState::Miss;
-            return best;
+    };
+
+    auto try_white_search = [&](const Rect& search, bool allow_coarse) -> std::optional<BobberHit> {
+        if (search.empty()) return std::nullopt;
+        Image crop_hp = make_whiteness_highpass(to_bgr24(frame_bgr.subview(search)).view());
+        if (crop_hp.empty()) return std::nullopt;
+        mask_hud_in_crop(crop_hp, search);
+
+        BobberHit cand{};
+        const bool coarse = allow_coarse && crop_hp.width() > 480 && crop_hp.height() >= 60;
+        if (coarse) {
+            const Image work_hp = resize(crop_hp.view(), std::max(16, crop_hp.width() / 2),
+                                         std::max(16, crop_hp.height() / 2), InterpMode::Area);
+            struct Peak { double score; int lx; int ly; };
+            std::vector<Peak> peaks;
+            constexpr double kCoarseFloor = kMatchThreshold - 0.16;
+            for (const Image* tpl : {&hit_hp_, &miss_hp_}) {
+                if (tpl->empty()) continue;
+                for (double sc : kScales) {
+                    const int tw = std::max(6, static_cast<int>(std::lround(tpl->width() * sc * ui_s * 0.5)));
+                    const int th = std::max(6, static_cast<int>(std::lround(tpl->height() * sc * ui_s * v_scale * 0.5)));
+                    if (tw > work_hp.width() || th > work_hp.height()) continue;
+                    const Image stpl = resize(tpl->view(), tw, th, InterpMode::Area);
+                    const MatchResult mr = match_template_best(work_hp.view(), stpl.view(), MatchMethod::CCoeffNormed);
+                    if (mr.valid && mr.score >= kCoarseFloor) {
+                        const int lx = static_cast<int>(std::lround((mr.location.x + tw * 0.5) * 2.0));
+                        const int ly = static_cast<int>(std::lround((mr.location.y + th * 0.5) * 2.0));
+                        peaks.push_back({mr.score, lx, ly});
+                    }
+                }
+            }
+            std::sort(peaks.begin(), peaks.end(), [](const Peak& a, const Peak& b) { return a.score > b.score; });
+            std::vector<Point> chosen;
+            const int min_sep = std::max(16, static_cast<int>(std::lround(28.0 * ui_s)));
+            for (const auto& pk : peaks) {
+                bool dup = false;
+                for (const auto& c : chosen) {
+                    if (std::abs(pk.lx - c.x) <= min_sep && std::abs(pk.ly - c.y) <= min_sep) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    chosen.push_back({pk.lx, pk.ly});
+                    if (chosen.size() >= 4u) break;
+                }
+            }
+            const int refine_r = std::max(28, static_cast<int>(std::lround(52.0 * ui_s)));
+            for (const auto& c : chosen) {
+                const Rect sub = Rect{c.x - refine_r, c.y - refine_r, refine_r * 2, refine_r * 2}
+                                     .clamped(crop_hp.width(), crop_hp.height());
+                if (sub.empty()) continue;
+                match_fullres_in_crop(crop_hp.subview(sub), search.x + sub.x, search.y + sub.y, cand);
+            }
+        } else {
+            match_fullres_in_crop(crop_hp.view(), search.x, search.y, cand);
+        }
+
+        if (cand.score < kMatchThreshold) {
+            return std::nullopt;
+        }
+
+        Point ring_center = cand.center;
+        const BobberState ring_st = classify_ring(frame_bgr, cand.center, cand.scale * ui_s, v_scale,
+                                                  &cand.ring_cov, &cand.ring_transitions, &ring_center);
+        BobberState resolved = ring_st;
+
+        // 严禁按 best_is_hit_tpl 做 OR 短路（会令中心模板高分的虚线圈误判 Hit 空抛）；
+        // 严格融合 classify_ring 与 ReticleClassifierAI（对齐上游 _refine_white_reticle）。
+        const int rcx = cand.center.x;
+        const int rcy = std::clamp(
+            cand.center.y + static_cast<int>(std::lround(8.0 * ui_s * v_scale)), 0, fh - 1);
+        if (ai_ready && (ring_st != BobberState::None || cand.score >= 0.72)) {
+            if (const auto cls = active_ai->classify(frame_bgr, rcx, rcy, ui_s, v_scale); cls.has_value()) {
+                cand.ai_used = true;
+                cand.ai_label = cls->label;
+                cand.ai_confidence = cls->confidence;
+                cand.ai_probs = cls->probs;
+                const double p_none = cls->probs[static_cast<std::size_t>(ReticleClass::None)];
+                const double p_miss = cls->probs[static_cast<std::size_t>(ReticleClass::Miss)];
+                const double p_solid = cls->probs[static_cast<std::size_t>(ReticleClass::Solid)];
+                const double p_red = cls->probs[static_cast<std::size_t>(ReticleClass::Red)];
+
+                if (p_none >= 0.80) {
+                    resolved = BobberState::None;
+                } else if (ring_st != BobberState::None) {
+                    if (p_solid >= 0.72) {
+                        resolved = BobberState::Hit;
+                    } else if (p_miss >= 0.50) {
+                        resolved = BobberState::Miss;
+                    } else if (p_red >= 0.78) {
+                        resolved = BobberState::Red;
+                        cand.score = p_red;
+                    }
+                } else {
+                    // 亮浅水/强反光环对比度偏低时的 AI 兜底（已要求模板分 >= 0.72）。
+                    if (p_solid >= 0.85) {
+                        resolved = BobberState::Hit;
+                        cand.ring_cov = p_solid;
+                        cand.ring_transitions = 0;
+                    } else if (p_miss >= 0.85) {
+                        resolved = BobberState::Miss;
+                        cand.ring_cov = p_miss;
+                        cand.ring_transitions = 30;
+                    } else {
+                        resolved = BobberState::None;
+                    }
+                }
+            }
+        }
+
+        if (resolved == BobberState::None) {
+            return std::nullopt;
+        }
+        cand.state = resolved;
+        cand.center = (ring_st != BobberState::None) ? ring_center : Point{rcx, rcy};
+        return cand;
+    };
+
+    if (has_templates()) {
+        if (predicted_xy.has_value()) {
+            const int rx = static_cast<int>(std::lround(190.0 * ui_s));
+            const int ry = static_cast<int>(std::lround(150.0 * ui_s));
+            const Rect local = Rect{predicted_xy->x - rx, predicted_xy->y - ry, rx * 2, ry * 2}.clamped(fw, fh);
+            if (auto hit = try_white_search(local, /*allow_coarse=*/false); hit.has_value()) {
+                return *hit;
+            }
+        }
+        const Rect full = full_search_rect(frame_bgr, mapper);
+        if (auto hit = try_white_search(full, /*allow_coarse=*/true); hit.has_value()) {
+            return *hit;
         }
     }
 
-    if (const auto red = detect_red_land_ring(frame_bgr, mapper); red.has_value()) {
+    // 白圈未命中或被 AI none>=0.80 否决时，始终放行进入红圈检测分支（避免白圈高分遮蔽陆地红圈）。
+    if (const auto red = detect_red_land_ring(frame_bgr, mapper, active_ai); red.has_value()) {
         return *red;
     }
     return {};

@@ -47,6 +47,13 @@ const std::vector<std::string_view>& reject_cast_keywords() {
     return kList;
 }
 
+const std::vector<std::string_view>& line_snap_keywords() {
+    static const std::vector<std::string_view> kList = {
+        "鱼线断了", "鱼线崩断", "断线", "鱼跑了", "逃走了", "脱钩",
+    };
+    return kList;
+}
+
 const std::vector<std::string_view>& overeat_confirm_keywords() {
     // 精确对齐 MaaPetit agent/food_vision.py:48-63 的 14 个关键词。
     static const std::vector<std::string_view> kList = {
@@ -84,6 +91,7 @@ const std::vector<std::string_view>& blocking_overlay_title_keywords() {
     // 严禁放入裸 "种星月卡"，避免月卡推广/续费弹窗在无领取提示词时触发误点。
     static const std::vector<std::string_view> kList = {
         "种星月卡每日福利", "每日福利", "获得物品", "恭喜获得",
+        "每日星光播报", "星光播报", "嗒啦",
     };
     return kList;
 }
@@ -92,6 +100,20 @@ const std::vector<std::string_view>& blocking_overlay_forbid_keywords() {
     static const std::vector<std::string_view> kList = {
         "购买", "续费", "充值", "消耗", "前往", "退出游戏", "确定退出",
         "¥", "￥", "开通", "订阅", "商城",
+    };
+    return kList;
+}
+
+const std::vector<std::string_view>& blocking_exit_forbid_keywords() {
+    static const std::vector<std::string_view> kList = {
+        "退出游戏", "确定退出",
+    };
+    return kList;
+}
+
+const std::vector<std::string_view>& friend_summary_keywords() {
+    static const std::vector<std::string_view> kList = {
+        "好友互动总结", "难忘的互动记录", "更多卫星待解锁",
     };
     return kList;
 }
@@ -120,6 +142,10 @@ bool is_bag_full_texts(const std::vector<std::string>& texts) {
 
 bool is_reject_cast_texts(const std::vector<std::string>& texts) {
     return contains_any_keyword(texts, reject_cast_keywords());
+}
+
+bool is_line_snap_texts(const std::vector<std::string>& texts) {
+    return contains_any_keyword(texts, line_snap_keywords());
 }
 
 bool is_overeat_confirm_texts(const std::vector<std::string>& texts) {
@@ -583,6 +609,261 @@ std::optional<IncomingCallHit> detect_incoming_call_popup(const ImageView& frame
     }
     CoordMapper mapper(frame_bgr.width(), frame_bgr.height());
     return detect_incoming_call_popup(frame_bgr, mapper);
+}
+
+namespace {
+
+double percentile_u8(std::vector<std::uint8_t>& vals, double q) {
+    if (vals.empty()) return 0.0;
+    std::sort(vals.begin(), vals.end());
+    const double pos = std::clamp(q, 0.0, 1.0) * static_cast<double>(vals.size() - 1);
+    const std::size_t lo = static_cast<std::size_t>(std::floor(pos));
+    const std::size_t hi = std::min(vals.size() - 1, lo + 1);
+    const double frac = pos - static_cast<double>(lo);
+    return static_cast<double>(vals[lo]) * (1.0 - frac) + static_cast<double>(vals[hi]) * frac;
+}
+
+// 内部复用：同时返回关闭按钮的物理像素中心与对比度评分。
+std::optional<FriendSummaryHit> locate_friend_summary_close_impl(const ImageView& frame_bgr,
+                                                                 const CoordMapper& mapper) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 ||
+        frame_bgr.width() < 160 || frame_bgr.height() < 120) {
+        return std::nullopt;
+    }
+    constexpr int kNormW = 72;
+    constexpr int kNormH = 130;
+    const Rect roi = mapper.map_roi(kFriendSummaryCloseRoiSpec).clamped(frame_bgr.width(), frame_bgr.height());
+    if (roi.w < 12 || roi.h < 20) {
+        return std::nullopt;
+    }
+
+    const Image sub_bgr = to_bgr24(frame_bgr.subview(roi));
+    const Image norm_bgr = (roi.w == kNormW && roi.h == kNormH)
+                               ? sub_bgr.clone()
+                               : resize(sub_bgr.view(), kNormW, kNormH,
+                                        (roi.w >= kNormW && roi.h >= kNormH) ? InterpMode::Area
+                                                                             : InterpMode::Bilinear);
+    const Image hsv = bgr_to_hsv(norm_bgr.view());
+
+    std::vector<std::uint8_t> white(static_cast<std::size_t>(kNormW * kNormH), 0);
+    for (int y = 0; y < kNormH; ++y) {
+        const std::uint8_t* hrow = hsv.row(y);
+        for (int x = 0; x < kNormW; ++x) {
+            const int s = hrow[x * 3 + 1];
+            const int v = hrow[x * 3 + 2];
+            if (s <= 85 && v >= 155) {
+                white[static_cast<std::size_t>(y * kNormW + x)] = 1;
+            }
+        }
+    }
+
+    // 8-连通域 BFS 枚举白色 X 字形候选并校验周围深色圆形底盘。
+    static constexpr int kDx8[8] = {-1, 0, 1, -1, 1, -1, 0, 1};
+    static constexpr int kDy8[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
+    std::vector<int> labels(static_cast<std::size_t>(kNormW * kNormH), 0);
+    std::vector<Point> q;
+    q.reserve(256);
+    std::vector<std::uint8_t> ring_v;
+    std::vector<std::uint8_t> glyph_v;
+    ring_v.reserve(512);
+    glyph_v.reserve(256);
+
+    int cur_label = 0;
+    std::optional<FriendSummaryHit> best;
+    const double sx = static_cast<double>(roi.w) / static_cast<double>(kNormW);
+    const double sy = static_cast<double>(roi.h) / static_cast<double>(kNormH);
+
+    for (int sy0 = 0; sy0 < kNormH; ++sy0) {
+        for (int sx0 = 0; sx0 < kNormW; ++sx0) {
+            const std::size_t sidx = static_cast<std::size_t>(sy0 * kNormW + sx0);
+            if (white[sidx] == 0 || labels[sidx] != 0) continue;
+            ++cur_label;
+            q.clear();
+            q.push_back({sx0, sy0});
+            labels[sidx] = cur_label;
+            int min_x = sx0, max_x = sx0, min_y = sy0, max_y = sy0;
+            double sum_x = 0.0, sum_y = 0.0;
+            glyph_v.clear();
+
+            for (std::size_t head = 0; head < q.size(); ++head) {
+                const Point p = q[head];
+                min_x = std::min(min_x, p.x);
+                max_x = std::max(max_x, p.x);
+                min_y = std::min(min_y, p.y);
+                max_y = std::max(max_y, p.y);
+                sum_x += static_cast<double>(p.x);
+                sum_y += static_cast<double>(p.y);
+                glyph_v.push_back(hsv.row(p.y)[p.x * 3 + 2]);
+                for (int d = 0; d < 8; ++d) {
+                    const int nx = p.x + kDx8[d];
+                    const int ny = p.y + kDy8[d];
+                    if (nx < 0 || ny < 0 || nx >= kNormW || ny >= kNormH) continue;
+                    const std::size_t nidx = static_cast<std::size_t>(ny * kNormW + nx);
+                    if (white[nidx] != 0 && labels[nidx] == 0) {
+                        labels[nidx] = cur_label;
+                        q.push_back({nx, ny});
+                    }
+                }
+            }
+
+            const int area = static_cast<int>(q.size());
+            const int bw = max_x - min_x + 1;
+            const int bh = max_y - min_y + 1;
+            if (bw < 10 || bw > 38 || bh < 10 || bh > 38 || area < 60 || area > 850) continue;
+            const double aspect = static_cast<double>(bw) / static_cast<double>(std::max(1, bh));
+            if (aspect < 0.58 || aspect > 1.72) continue;
+
+            const double cx = sum_x / static_cast<double>(area);
+            const double cy = sum_y / static_cast<double>(area);
+            const double span = static_cast<double>(std::max(bw, bh));
+            const double r_in = std::max(7.5, span * 0.52);
+            const double r_out = std::max(r_in + 3.5, span * 0.78);
+            if (cx - r_out < -2.0 || cx + r_out > static_cast<double>(kNormW) + 2.0 ||
+                cy - r_out < -2.0 || cy + r_out > static_cast<double>(kNormH) + 2.0) {
+                continue;
+            }
+
+            ring_v.clear();
+            const int rx0 = std::max(0, static_cast<int>(std::floor(cx - r_out)));
+            const int rx1 = std::min(kNormW - 1, static_cast<int>(std::ceil(cx + r_out)));
+            const int ry0 = std::max(0, static_cast<int>(std::floor(cy - r_out)));
+            const int ry1 = std::min(kNormH - 1, static_cast<int>(std::ceil(cy + r_out)));
+            for (int ry = ry0; ry <= ry1; ++ry) {
+                const std::uint8_t* hrow = hsv.row(ry);
+                for (int rx = rx0; rx <= rx1; ++rx) {
+                    const double dist = std::hypot(static_cast<double>(rx) - cx, static_cast<double>(ry) - cy);
+                    if (dist >= r_in && dist <= r_out) {
+                        ring_v.push_back(hrow[rx * 3 + 2]);
+                    }
+                }
+            }
+            if (ring_v.size() < 40u) continue;
+            const double ring_med = percentile_u8(ring_v, 0.50);
+            const double ring_p75 = percentile_u8(ring_v, 0.75);
+            const double glyph_med = percentile_u8(glyph_v, 0.50);
+            if (ring_med > 120.0 || ring_p75 > 138.0 || (glyph_med - ring_med) < 75.0) continue;
+
+            const double score = glyph_med - ring_med;
+            if (!best.has_value() || score > best->score) {
+                FriendSummaryHit hit{};
+                hit.score = score;
+                hit.close_pt = {
+                    std::clamp(static_cast<int>(std::lround(static_cast<double>(roi.x) + cx * sx)),
+                               0, frame_bgr.width() - 1),
+                    std::clamp(static_cast<int>(std::lround(static_cast<double>(roi.y) + cy * sy)),
+                               0, frame_bgr.height() - 1),
+                };
+                hit.close_pt_720 = {
+                    static_cast<int>(std::lround(1024.0 + cx)),
+                    static_cast<int>(std::lround(78.0 + cy)),
+                };
+                best = hit;
+            }
+        }
+    }
+    return best;
+}
+
+} // namespace
+
+std::optional<Point> locate_friend_summary_close_button(const ImageView& frame_bgr,
+                                                        const CoordMapper& mapper) {
+    const auto hit = locate_friend_summary_close_impl(frame_bgr, mapper);
+    return hit.has_value() ? std::optional<Point>(hit->close_pt) : std::nullopt;
+}
+
+std::optional<FriendSummaryHit> detect_friend_summary_popup(const ImageView& frame_bgr,
+                                                            const CoordMapper& mapper) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 ||
+        frame_bgr.width() < 160 || frame_bgr.height() < 120) {
+        return std::nullopt;
+    }
+    const int sc = frame_bgr.channels();
+    const double ui_s = std::max(0.25, mapper.scale());
+    const auto map_center_roi = [&](double x720, double y720, double w720, double h720) -> Rect {
+        return mapper.map_roi({Anchor::Center, x720 - 640.0, y720 - 360.0, w720, h720})
+            .clamped(frame_bgr.width(), frame_bgr.height());
+    };
+    const auto bgr_sv = [](int b, int g, int r, int& out_s, int& out_v) {
+        const int mx = std::max({b, g, r});
+        const int mn = std::min({b, g, r});
+        out_v = mx;
+        out_s = (mx > 0) ? ((mx - mn) * 255 / mx) : 0;
+    };
+
+    // 1. 右侧暖米白总结卡片内区 (500, 245, 515, 250)：S<=75 & V>=150 占比 >= 0.62。
+    {
+        const Rect card = map_center_roi(500.0, 245.0, 515.0, 250.0);
+        if (card.empty()) return std::nullopt;
+        const int step = std::max(1, static_cast<int>(std::lround(4.0 * ui_s)));
+        int tot = 0, hit = 0;
+        for (int y = card.y; y < card.bottom(); y += step) {
+            const std::uint8_t* row = frame_bgr.row(y);
+            for (int x = card.x; x < card.right(); x += step) {
+                const std::uint8_t* p = row + x * sc;
+                int s = 0, v = 0;
+                bgr_sv(p[0], p[1], p[2], s, v);
+                ++tot;
+                if (s <= 75 && v >= 150) ++hit;
+            }
+        }
+        if (tot <= 0 || static_cast<double>(hit) / static_cast<double>(tot) < 0.62) {
+            return std::nullopt;
+        }
+    }
+
+    // 2. 卡片上方深海蓝书册顶栏 (460, 125, 490, 65)：B-R>=12 & S>=60 & 20<=V<=170 占比 >= 0.55。
+    {
+        const Rect hdr = map_center_roi(460.0, 125.0, 490.0, 65.0);
+        if (hdr.empty()) return std::nullopt;
+        const int step = std::max(1, static_cast<int>(std::lround(3.0 * ui_s)));
+        int tot = 0, hit = 0;
+        for (int y = hdr.y; y < hdr.bottom(); y += step) {
+            const std::uint8_t* row = frame_bgr.row(y);
+            for (int x = hdr.x; x < hdr.right(); x += step) {
+                const std::uint8_t* p = row + x * sc;
+                const int b = p[0], g = p[1], r = p[2];
+                int s = 0, v = 0;
+                bgr_sv(b, g, r, s, v);
+                ++tot;
+                if ((b - r) >= 12 && s >= 60 && v >= 20 && v <= 170) ++hit;
+            }
+        }
+        if (tot <= 0 || static_cast<double>(hit) / static_cast<double>(tot) < 0.55) {
+            return std::nullopt;
+        }
+    }
+
+    // 3. 卡片右侧深海蓝书边 (1056, 245, 38, 250)：B-R>=10 & 18<=V<=190 占比 >= 0.55（拦截沙滩误报）。
+    {
+        const Rect rb = map_center_roi(1056.0, 245.0, 38.0, 250.0);
+        if (rb.empty()) return std::nullopt;
+        const int step = std::max(1, static_cast<int>(std::lround(3.0 * ui_s)));
+        int tot = 0, hit = 0;
+        for (int y = rb.y; y < rb.bottom(); y += step) {
+            const std::uint8_t* row = frame_bgr.row(y);
+            for (int x = rb.x; x < rb.right(); x += step) {
+                const std::uint8_t* p = row + x * sc;
+                const int b = p[0], g = p[1], r = p[2];
+                const int v = std::max({b, g, r});
+                ++tot;
+                if ((b - r) >= 10 && v >= 18 && v <= 190) ++hit;
+            }
+        }
+        if (tot <= 0 || static_cast<double>(hit) / static_cast<double>(tot) < 0.55) {
+            return std::nullopt;
+        }
+    }
+
+    return locate_friend_summary_close_impl(frame_bgr, mapper);
+}
+
+std::optional<FriendSummaryHit> detect_friend_summary_popup(const ImageView& frame_bgr) {
+    if (frame_bgr.empty()) {
+        return std::nullopt;
+    }
+    CoordMapper mapper(frame_bgr.width(), frame_bgr.height());
+    return detect_friend_summary_popup(frame_bgr, mapper);
 }
 
 } // namespace petit

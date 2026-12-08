@@ -13,12 +13,16 @@
 #include <vector>
 
 #include "petit/bite_detector.hpp"
+#include "petit/coastal_ai.hpp"
+#include "petit/coastal_contour.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/ort_fish_engine.hpp"
+#include "petit/ort_session.hpp"
 #include "petit/redline_detector.hpp"
+#include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
 #include "petit/thermal_policy.hpp"
 #include "petit/water_vision.hpp"
@@ -644,5 +648,287 @@ PETIT_TEST(V3BeachCollectiblesWarmCoolCloseUpAndZeroUiFp) {
         indoor.fill_bgr(130, 180, 212); // 无海面暖墙
         indoor.fill_rect_bgr({500, 340, 32, 32}, 240, 248, 255);
         EXPECT_TRUE(petit::detect_beach_collectibles(indoor.view(), {}).empty());
+    }
+}
+
+PETIT_TEST(V3BobberDashedNoHitShortCircuitWide20x9AndCoastalSceneAiFallback) {
+    constexpr double kPi = 3.14159265358979323846;
+
+    // 构造清晰白色中心浮标模板（用于 hit_tpl，即使中心高分匹配也绝不可靠 best_is_hit_tpl 把虚线圈短路判成 Hit）。
+    petit::Image hit_tpl(24, 30, 3);
+    hit_tpl.fill_bgr(190, 120, 20);
+    hit_tpl.fill_rect_bgr({9, 5, 6, 20}, 248, 248, 248);
+    hit_tpl.fill_rect_bgr({6, 11, 12, 8}, 252, 252, 252);
+
+    auto blit_bgr = [](petit::Image& dst, const petit::Image& src, int ox, int oy) {
+        for (int y = 0; y < src.height(); ++y) {
+            const int dy = oy + y;
+            if (dy < 0 || dy >= dst.height()) continue;
+            for (int x = 0; x < src.width(); ++x) {
+                const int dx = ox + x;
+                if (dx < 0 || dx >= dst.width()) continue;
+                const std::uint8_t* p = src.ptr(x, y);
+                dst.set_bgr(dx, dy, p[0], p[1], p[2]);
+            }
+        }
+    };
+
+    auto draw_ellipse_ring = [&](petit::Image& img, int cx, int cy, double rx, double ry,
+                                 bool dashed, std::uint8_t b, std::uint8_t g, std::uint8_t r,
+                                 int thickness = 2) {
+        for (int a = 0; a < 360; ++a) {
+            if (dashed && ((a / 15) % 2 == 1)) continue; // 12 段虚线 -> 24 次亮暗跳变
+            const double rad = static_cast<double>(a) * kPi / 180.0;
+            const double ca = std::cos(rad);
+            const double sa = std::sin(rad);
+            for (int t = -thickness; t <= thickness; ++t) {
+                const int px = static_cast<int>(std::lround(cx + (rx + t) * ca));
+                const int py = static_cast<int>(std::lround(cy + (ry + t * (ry / std::max(1.0, rx))) * sa));
+                if (px >= 0 && px < img.width() && py >= 0 && py < img.height()) {
+                    img.set_bgr(px, py, b, g, r);
+                }
+            }
+        }
+    };
+
+    petit::BobberDetector det;
+    det.set_templates(hit_tpl, {});
+
+    // 1. 去掉 best_is_hit_tpl OR 短路后：hit_tpl 高分匹配 + 虚线圈必须判为 Miss（绝不误判 Hit 空抛）！
+    {
+        petit::CoordMapper m720(1280, 720);
+        petit::Image dashed_frame(1280, 720, 3);
+        dashed_frame.fill_bgr(190, 120, 20);
+        const int cx = 640, cy = 320;
+        blit_bgr(dashed_frame, hit_tpl, cx - hit_tpl.width() / 2, cy - hit_tpl.height() / 2);
+        draw_ellipse_ring(dashed_frame, cx, cy + 8, 56.0, 36.0, /*dashed=*/true, 248, 248, 248);
+
+        const petit::BobberHit bh = det.detect(dashed_frame.view(), m720);
+        EXPECT_TRUE(bh.score >= 0.72); // 中心模板高分命中
+        EXPECT_EQ(bh.state, petit::BobberState::Miss);
+        EXPECT_TRUE(bh.ring_transitions > 10);
+
+        // 同一模板配连续实线环必须判为 Hit！
+        petit::Image solid_frame(1280, 720, 3);
+        solid_frame.fill_bgr(190, 120, 20);
+        blit_bgr(solid_frame, hit_tpl, cx - hit_tpl.width() / 2, cy - hit_tpl.height() / 2);
+        draw_ellipse_ring(solid_frame, cx, cy + 8, 56.0, 36.0, /*dashed=*/false, 248, 248, 248);
+
+        const petit::BobberHit sh = det.detect(solid_frame.view(), m720);
+        EXPECT_EQ(sh.state, petit::BobberState::Hit);
+        EXPECT_TRUE(sh.ring_transitions <= 10);
+
+        // 假白点（无外环）绝不可遮蔽陆地红圈：classify_ring 返回 None 后放行红圈分支！
+        petit::Image red_with_white_noise(1280, 720, 3);
+        red_with_white_noise.fill_bgr(110, 160, 120);
+        blit_bgr(red_with_white_noise, hit_tpl, 420, 240); // 无外环的孤立白模板噪点
+        draw_ellipse_ring(red_with_white_noise, 760, 340, 42.0, 30.0, /*dashed=*/false, 20, 20, 238);
+        const petit::BobberHit rh = det.detect(red_with_white_noise.view(), m720);
+        EXPECT_EQ(rh.state, petit::BobberState::Red);
+        EXPECT_NEAR(rh.center.x, 760, 12.0);
+        EXPECT_NEAR(rh.center.y, 340, 12.0);
+    }
+
+    // 2. 20:9 (2780x1264) + safe_insets(120, 20, 40, 24)：HUD 掩膜精确锚定、搜索框左右不截断、safe_rect 偏移正确。
+    {
+        petit::CoordMapper m20x9(2780, 1264, {120, 20, 40, 24});
+        const petit::Rect safe = m20x9.safe_rect();
+        const double s = m20x9.scale(); // 1220 / 720 ≈ 1.6944
+        EXPECT_EQ(safe.x, 120);
+        EXPECT_EQ(safe.y, 20);
+        EXPECT_EQ(safe.w, 2620);
+        EXPECT_EQ(safe.h, 1220);
+
+        const petit::Image hud = petit::build_hud_valid_mask_small(2780, 1264, /*bazaar_layout=*/false, &m20x9);
+        const int expected_bl_x = static_cast<int>(std::lround(safe.x + 390.0 * s));
+        const int expected_bl_y = static_cast<int>(std::lround(safe.bottom() - 315.0 * s));
+        const int expected_br_x = static_cast<int>(std::lround(safe.right() - 320.0 * s));
+        const int expected_br_y = static_cast<int>(std::lround(safe.bottom() - 200.0 * s));
+        const int expected_top_y = static_cast<int>(std::lround(safe.y + 90.0 * s));
+
+        EXPECT_EQ(hud.row(expected_top_y - 1)[1400], std::uint8_t{0});
+        EXPECT_EQ(hud.row(expected_top_y + 1)[1400], std::uint8_t{255});
+        EXPECT_EQ(hud.row(expected_bl_y)[expected_bl_x], std::uint8_t{0});
+        EXPECT_EQ(hud.row(expected_bl_y)[expected_bl_x + 2], std::uint8_t{255}); // 20:9 真实水面未被 16:9 拉伸误遮
+        EXPECT_EQ(hud.row(expected_br_y)[expected_br_x], std::uint8_t{0});
+        EXPECT_EQ(hud.row(expected_br_y)[expected_br_x - 2], std::uint8_t{255}); // 右侧按钮紧邻水面保持可见
+
+        // BobberDetector 全画面搜索框覆盖完整 safe_rect 宽度（远大于 16:9 fish_detect 窄框）
+        petit::Image wide_frame(2780, 1264, 3);
+        wide_frame.fill_bgr(190, 120, 20);
+        const petit::Rect sr = petit::BobberDetector::full_search_rect(wide_frame.view(), m20x9);
+        const petit::Rect legacy_fish_roi = m20x9.roi("fish_detect");
+        EXPECT_TRUE(sr.x <= safe.x + static_cast<int>(std::lround(26.0 * s)));
+        EXPECT_TRUE(sr.right() >= safe.right() - static_cast<int>(std::lround(26.0 * s)));
+        EXPECT_TRUE(sr.w > legacy_fish_roi.w + 300);
+
+        // 在 20:9 远右侧（超出 16:9 居中框右侧）放置等比缩放的实线白圈，必须准确检出 Hit！
+        const int far_cx = safe.right() - static_cast<int>(std::lround(140.0 * s));
+        const int far_cy = safe.y + static_cast<int>(std::lround(280.0 * s));
+        const petit::Image scaled_tpl = petit::resize(
+            hit_tpl.view(),
+            static_cast<int>(std::lround(hit_tpl.width() * s)),
+            static_cast<int>(std::lround(hit_tpl.height() * s)),
+            petit::InterpMode::Bilinear);
+        blit_bgr(wide_frame, scaled_tpl, far_cx - scaled_tpl.width() / 2, far_cy - scaled_tpl.height() / 2);
+        draw_ellipse_ring(wide_frame, far_cx, far_cy + static_cast<int>(std::lround(8.0 * s)),
+                          56.0 * s, 36.0 * s, /*dashed=*/false, 248, 248, 248, 3);
+        const petit::BobberHit wide_hit = det.detect(wide_frame.view(), m20x9);
+        EXPECT_EQ(wide_hit.state, petit::BobberState::Hit);
+        EXPECT_NEAR(wide_hit.center.x, far_cx, 16.0);
+
+        // ort_fish_engine 坐标过滤必须遵守 safe_rect_.x/y 偏移
+        struct SingleBoxProvider final : public petit::INeuralDetectProvider {
+            std::vector<petit::FishDetection> dets;
+            bool is_available() const override { return true; }
+            std::vector<petit::FishDetection> detect_fish(const petit::ImageView&, const petit::Rect&, double) override {
+                return dets;
+            }
+        } prov;
+        const double bad_y = static_cast<double>(safe.y) + 40.0 * s; // 低于 min_y_720=92
+        const double ok_y = static_cast<double>(safe.y) + 220.0 * s;
+        const double ok_x = static_cast<double>(safe.x) + 120.0 * s;
+        prov.dets = {
+            {ok_x - 20.0 * s, bad_y - 12.0 * s, ok_x + 20.0 * s, bad_y + 12.0 * s, 0.90, 0},
+            {ok_x - 20.0 * s, ok_y - 12.0 * s, ok_x + 20.0 * s, ok_y + 12.0 * s, 0.88, 0},
+        };
+        petit::FishOnnxFusionOptions fopts{};
+        fopts.mask_hud = false;
+        fopts.normalize_strong_sunset = false;
+        const auto filtered = petit::detect_fish_onnx_fused(wide_frame.view(), m20x9, &prov, nullptr, fopts);
+        EXPECT_EQ(filtered.size(), std::size_t{1});
+        EXPECT_NEAR(filtered[0].center().y, ok_y, 2.0);
+    }
+
+    // 3. segment_coastal_scene 与 detect_fish_shadows(FishDetectorOnnx)：无模型优雅回退；有模型产出 from_onnx=true 及全门控。
+    {
+        petit::CoordMapper m720(1280, 720);
+        petit::Image pier_scene(320, 180, 3);
+        pier_scene.fill_bgr(185, 205, 215);
+        pier_scene.fill_rect_bgr({0, 0, 135, 180}, 195, 125, 18);
+        pier_scene.fill_rect_bgr({135, 36, 75, 54}, 55, 105, 165);
+
+        const petit::CoastalSceneSegment fb = petit::segment_coastal_scene(pier_scene.view(), nullptr, &m720);
+        EXPECT_FALSE(fb.from_onnx);
+        EXPECT_FALSE(fb.ocean.from_onnx);
+        EXPECT_TRUE(fb.ocean.ocean_ratio > 0.25);
+        EXPECT_TRUE(petit::count_nonzero(fb.pier_mask_small.view()) > 1500);
+
+        // 未加载的 CoastalSegmenterAI 实例同样安全回退纯 C++
+        petit::CoastalSegmenterAI empty_seg;
+        const petit::CoastalSceneSegment fb2 = petit::segment_coastal_scene(pier_scene.view(), &empty_seg, &m720);
+        EXPECT_FALSE(fb2.from_onnx);
+        EXPECT_TRUE(fb2.ocean.ocean_ratio > 0.25);
+
+        // 单模型降级回归（coastal_seg.onnx 产出 ocean.from_onnx=true 但 med_v/med_r_over_b 未填，且无 fish_det.onnx）：
+        // detect_fish_shadows 纯视觉回退必须自动补齐海面亮度中位数，确保暗夜亮青鱼分支不被静默屏蔽！
+        {
+            petit::Image night_sea(640, 360, 3);
+            night_sea.fill_bgr(72, 34, 6); // 暗夜深海 (V=72 <= 105, H≈107)
+            night_sea.fill_rect_bgr({220, 150, 18, 12}, 118, 72, 12); // 亮青鱼影 (b/g 明显抬升, H≈102, S≈230)
+            petit::OceanSegmentResult night_onnx{};
+            night_onnx.from_onnx = true;
+            night_onnx.med_v = 0.0;
+            night_onnx.med_r_over_b = 0.0;
+            night_onnx.mask_small = petit::Image(320, 180, 1, 255);
+            const auto night_hits = petit::detect_fish_shadows(
+                night_sea.view(), m720, &night_onnx, nullptr, nullptr, /*use_onnx=*/false);
+            bool saw_night_cyan = false;
+            for (const auto& f : night_hits) {
+                if (f.branch == "night_cyan") saw_night_cyan = true;
+            }
+            EXPECT_TRUE(saw_night_cyan);
+        }
+
+        // 若本机存在 ORT 运行时与 repo 三大 ONNX 模型，实测端到端 from_onnx=true 与 FishDetectorOnnx 全部门控！
+        const fs::path repo_res = fs::path(__FILE__).parent_path().parent_path().parent_path() / "resource/resource";
+        const fs::path seg_model = repo_res / "model/coastal/coastal_seg.onnx";
+        if (petit::OrtRuntime::instance().available() && fs::is_regular_file(seg_model)) {
+            petit::CoastalAiBundle bundle;
+            petit::ResourceResolver resolver(repo_res, fs::path{});
+            EXPECT_TRUE(bundle.load_from_resolver(resolver, 2));
+            EXPECT_TRUE(bundle.segmenter.ready());
+            EXPECT_TRUE(bundle.fish.ready());
+            EXPECT_TRUE(bundle.reticle.ready());
+
+            const petit::CoastalSceneSegment ai_seg =
+                petit::segment_coastal_scene(pier_scene.view(), &bundle.segmenter, &m720);
+            EXPECT_TRUE(ai_seg.from_onnx);
+            EXPECT_TRUE(ai_seg.ocean.from_onnx);
+            EXPECT_EQ(ai_seg.ocean.mask_small.width(), 320);
+            EXPECT_EQ(ai_seg.ocean.mask_small.height(), 180);
+            EXPECT_EQ(ai_seg.pier_mask_small.width(), 320);
+            EXPECT_EQ(ai_seg.pier_mask_small.height(), 180);
+            // 顶栏 HUD 区 (y=0) 已被安全掩膜清零
+            EXPECT_EQ(ai_seg.ocean.mask_small.row(0)[160], std::uint8_t{0});
+            EXPECT_EQ(ai_seg.pier_mask_small.row(0)[160], std::uint8_t{0});
+
+            // 构造确定性 1280x720 海面 + (900, 360) 鱼影，验证 FishDetectorOnnx 主路径 + pier/exclude/干沙滩门控。
+            petit::Image fish_frame(1280, 720, 3);
+            for (int y = 0; y < 720; ++y) {
+                std::uint8_t* row = fish_frame.row(y);
+                for (int x = 0; x < 1280; ++x) {
+                    std::uint8_t b = 0, g = 0, r = 0;
+                    if (y < 140) {
+                        b = 225; g = 185; r = 135;
+                    } else if (x >= 560) {
+                        b = static_cast<std::uint8_t>(180 - (y - 140) / 16);
+                        g = static_cast<std::uint8_t>(110 + (x - 560) / 24);
+                        r = static_cast<std::uint8_t>(35 + ((x + y) & 15));
+                    } else {
+                        b = static_cast<std::uint8_t>(70 + (x & 31));
+                        g = static_cast<std::uint8_t>(145 + (y & 15));
+                        r = static_cast<std::uint8_t>(125 + ((x ^ y) & 15));
+                    }
+                    const double fdx = static_cast<double>(x - 900) / 32.0;
+                    const double fdy = static_cast<double>(y - 360) / 14.0;
+                    if (fdx * fdx + fdy * fdy <= 1.0) {
+                        b = 62; g = 40; r = 18;
+                    }
+                    row[x * 3 + 0] = b; row[x * 3 + 1] = g; row[x * 3 + 2] = r;
+                }
+            }
+            petit::OceanSegmentResult oc_right{};
+            oc_right.from_onnx = true;
+            oc_right.mask_small = petit::Image(320, 180, 1, 0);
+            for (int y = 35; y < 180; ++y) {
+                for (int x = 140; x < 320; ++x) oc_right.mask_small.row(y)[x] = 255;
+            }
+            oc_right.ocean_area_720 = petit::count_nonzero(oc_right.mask_small.view()) * 16;
+            oc_right.ocean_ratio = static_cast<double>(oc_right.ocean_area_720) / (1280.0 * 720.0);
+
+            const auto ai_fishes = petit::detect_fish_shadows(
+                fish_frame.view(), m720, &oc_right, nullptr, nullptr, true,
+                std::nullopt, "all", &bundle.fish, {});
+            EXPECT_TRUE(!ai_fishes.empty());
+            EXPECT_TRUE(ai_fishes.front().from_onnx);
+            EXPECT_NEAR(ai_fishes.front().cx, 901, 16.0);
+            EXPECT_NEAR(ai_fishes.front().cy, 362, 16.0);
+
+            // pier_mask 覆盖鱼影坐标 -> 必须剔除
+            petit::Image pier_cover(320, 180, 1, 0);
+            for (int y = 80; y < 102; ++y) {
+                for (int x = 210; x < 240; ++x) pier_cover.row(y)[x] = 255;
+            }
+            const auto pier_blocked = petit::detect_fish_shadows(
+                fish_frame.view(), m720, &oc_right, nullptr, nullptr, true,
+                std::nullopt, "all", &bundle.fish, pier_cover.view());
+            EXPECT_TRUE(pier_blocked.empty());
+
+            // exclude_xy 覆盖鱼影 -> 必须剔除
+            const auto excl_blocked = petit::detect_fish_shadows(
+                fish_frame.view(), m720, &oc_right, nullptr, nullptr, true,
+                petit::Point{901, 362}, "all", &bundle.fish, {});
+            EXPECT_TRUE(excl_blocked.empty());
+
+            // 干沙滩（无水域掩膜）-> 绝不误报鱼影
+            petit::OceanSegmentResult dry_land{};
+            dry_land.from_onnx = true;
+            dry_land.mask_small = petit::Image(320, 180, 1, 0);
+            const auto dry_blocked = petit::detect_fish_shadows(
+                fish_frame.view(), m720, &dry_land, nullptr, nullptr, true,
+                std::nullopt, "all", &bundle.fish, {});
+            EXPECT_TRUE(dry_blocked.empty());
+        }
     }
 }

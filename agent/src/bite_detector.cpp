@@ -42,7 +42,9 @@ const TrigTables& ring_trig() {
 
 inline bool is_bright_gold_bgr(const std::uint8_t* p) {
     const int b = p[0], g = p[1], r = p[2];
-    return r >= 200 && g >= 155 && (r - b) >= 85 && (g - b) >= 50;
+    // 兼容实机 81_bite_hit (248,211,75) 到 82_bite_hit (213,188,76) 以及黄昏/暗光呼吸收缩帧，
+    // 同时仍严格剔除深蓝水面、纯白浪花、冷灰礁石与常规暗灰按钮。
+    return r >= 182 && g >= 142 && (r - b) >= 70 && (g - b) >= 40;
 }
 
 inline bool is_gate_gold_hsv(const std::uint8_t* p) {
@@ -69,12 +71,13 @@ double sample_cast_button_gold_ring(const ImageView& frame_bgr,
     const TrigTables& trig = ring_trig();
 
     // 实机 81_bite_hit/82_bite_hit 测得咬钩脉冲金环圆心位于 (1131.5, 526.0)，较待机 cast_button (1136,546)
-    // 左偏 4*s、上移 20*s，且外环随呼吸动画在 r=72..88*s 之间波动；同时兼容以 cast_button 为圆心的校准布局。
+    // 左偏 4*s、上移 20*s，且外环随呼吸动画在 r=65..88*s 之间收缩/扩张（82_bite_hit 实测 r=65..76）；
+    // 同时兼容以 cast_button 为圆心的校准布局。
     const std::array<std::pair<double, double>, 2> centers = {{
         {cast_pt.x - 4.0 * s, cast_pt.y - 20.0 * s},
         {static_cast<double>(cast_pt.x), static_cast<double>(cast_pt.y)},
     }};
-    constexpr std::array<double, 3> kRadii720 = {72.0, 76.0, 84.0};
+    constexpr std::array<double, 4> kRadii720 = {65.0, 72.0, 78.0, 86.0};
 
     int sampled = 0;
     double best_ratio = 0.0;
@@ -535,9 +538,9 @@ BiteGateResult BiteDetector::evaluate_bite_gate(const ImageView& frame_bgr,
             const int act_x = safe.right() - static_cast<int>(std::lround(320.0 * s)); // 1280 - 960 = 320
             const int act_y = safe.bottom() - static_cast<int>(std::lround(200.0 * s)); // 720 - 520 = 200
 
-            // 60x29 网格剔除左下摇杆后约 1604 px，叠加金环 <= 1856 px < 2000 px。
-            const int cols = std::min(band.w, 60);
-            const int rows = std::min(band.h, 29);
+            // 58x28 网格剔除左下摇杆与右下动作键后约 1490 px，叠加 4 半径金环 <= 1820 px < 2000 px。
+            const int cols = std::min(band.w, 58);
+            const int rows = std::min(band.h, 28);
             const double dx = static_cast<double>(band.w) / static_cast<double>(std::max(1, cols));
             const double dy = static_cast<double>(band.h) / static_cast<double>(std::max(1, rows));
             for (int r = 0; r < rows && res.sampled_pixels < kGateMaxSampledPixels; ++r) {

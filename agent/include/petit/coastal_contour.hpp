@@ -157,4 +157,120 @@ private:
     OceanSide locked_side_ = OceanSide::None;
 };
 
+// ---- 360° 抬头扫海与步数回退（对齐上游 v0.2.1 8599d72 / be63292 / d222ea0） ----
+
+// 计算下半带有效海面占比；抬头扫海阶段开启 filter_sky 可剔除高亮度浅天蓝误检。
+double compute_ocean_scan_ratio(const ImageView& bgr_frame,
+                                const ImageView& ocean_mask,
+                                double exclude_top_frac = 0.0,
+                                bool filter_sky = false);
+
+// 按原始扫海总步数与最佳帧步号计算精确反向回退步数（不依赖 px_per_deg 标定）。
+int compute_rewind_scan_steps(int best_step, int total_steps);
+
+// ---- Tier-1 / Tier-2 防死循环内陆轻绕预算决策（对齐上游 v0.2.1 8395c14 / 407c42f） ----
+
+struct InlandNudgeBudget {
+    int max_stages = 0;
+    double min_ocean_ratio = 0.12;
+};
+
+InlandNudgeBudget select_inland_nudge_budget(
+    bool use_contour_2d,
+    int quick_stall_streak,
+    double ocean_ratio,
+    double walk_time_s,
+    double last_inland_nudge_walk_s,
+    double ahead_corridor_water_ratio,
+    std::optional<double> player_ocean_dist_px_720 = std::nullopt,
+    double cooldown_s = 20.0);
+
+// ---- 纯 C++20 木码头视觉分割、障碍分析与归岸移交判定（对齐上游 v0.2.1） ----
+
+// 像素计数与边界坐标统一归一化至 1280x720 基准。
+struct PierObstacleState {
+    bool detected = false;
+    int ahead_px = 0;
+    int near_feet_px = 0;
+    int total_px = 0;
+    std::optional<double> pier_cx_720;
+    std::optional<double> pier_left_x_720;
+    std::optional<double> pier_right_x_720;
+    std::optional<double> pier_top_y_720;
+    std::optional<double> pier_bottom_y_720;
+    bool blocking_center = false;
+};
+
+// 输出 320x180 二值掩膜（255=探入/紧贴海面的木码头结构）；保守零误报，拒绝夕阳暖滩与内陆木屋。
+Image segment_wooden_pier(const ImageView& bgr_frame, const ImageView& ocean_mask_small);
+
+PierObstacleState analyze_pier_obstacle(const ImageView& pier_mask,
+                                        int ahead_min_px_720 = 16000);
+
+bool is_pier_in_side_front(const PierObstacleState& pier,
+                           double player_feet_y_720 = 420.0);
+
+bool pier_return_shoreline_reacquired(const CoastlineAnalysis& coast,
+                                      OceanSide ocean_side,
+                                      bool pier_in_side_front,
+                                      int pier_total_px,
+                                      double lane_tol_px_720 = 65.0);
+
+// ---- 无依赖 3-DOF 码头几何控制数学（对齐上游 coastal_pier_pose.py） ----
+// 世界坐标系：原点在木坡道内陆端中心，+X 朝海，+Y 为 Right 巡逻前向 (yaw=0°)，-Y 为 Left 巡逻前向 (yaw=±180°)。
+
+struct PierWaypoint {
+    double x = 0.0;
+    double y = 0.0;
+};
+
+// 输出相机水平偏航校正像素增量；仅在 (deadband_deg, max_err_deg] 区间生效并限幅至 [-180, 180]。
+int pier_yaw_align_dx(double yaw_deg,
+                      OceanSide ocean_side,
+                      double px_per_deg = 8.0,
+                      double deadband_deg = 4.5,
+                      double max_err_deg = 55.0);
+
+bool is_pose_on_pier_deck(double x, double y);
+
+std::vector<PierWaypoint> plan_pier_bypass_waypoints(double x,
+                                                     double y,
+                                                     OceanSide ocean_side);
+
+// 将世界位移 (dx_w, dy_w) 按当前偏航 yaw_deg 映射为 VirtualJoystick::push 屏幕角（弧度：-PI/2=前, 0=右, +PI/2=后, PI=左）。
+// keep_forward=true 时将斜前扇区从 ±67.5° 扩宽至 ±82.0°，避免偏航抖动退化为纯横移。
+double pier_world_delta_to_joystick_angle(double dx_w,
+                                          double dy_w,
+                                          double yaw_deg,
+                                          bool keep_forward = false);
+
+// ---- 抗旋转/抗侧滑 4-DOF 海岸陆地地标里程计（1:1 对齐电脑端 coastal_vision.py place_history） ----
+
+struct ShoreKeypoint {
+    float x = 0.0f; // 640x360 坐标
+    float y = 0.0f;
+    float response = 0.0f;
+    std::array<std::uint64_t, 4> desc{}; // 256-bit 旋转不变二值描述子
+};
+
+struct ShoreFeatures {
+    std::vector<ShoreKeypoint> keypoints;
+};
+
+struct ShoreMatchResult {
+    bool matched = false;
+    int inliers = 0;
+    double dy_1280 = 0.0; // >0 表示地面向下滚动（角色向前推进）
+    double dx_1280 = 0.0;
+    double angle_deg = 0.0;
+};
+
+// 提取静态陆地空间分桶地标（屏蔽海浪/HUD/手机端左摇杆与角色区，32x32 格至多 3 点，耗时 <2ms）。
+ShoreFeatures extract_shore_features(const ImageView& frame_bgr,
+                                     const ImageView& ocean_mask = {});
+
+// 2 点 RANSAC 4-DOF 相似变换估计角色脚下 (640,420) 的真实陆地净位移（抗镜头旋转与沿巨石斜向侧滑）。
+ShoreMatchResult match_shore_progress(const ShoreFeatures& old_feat,
+                                      const ShoreFeatures& curr_feat);
+
 } // namespace petit

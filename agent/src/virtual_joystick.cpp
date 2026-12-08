@@ -37,12 +37,16 @@ Point VirtualJoystick::stick_target(double angle_rad, double magnitude) const {
     const Point c = center();
     const double m = std::clamp(magnitude, 0.0, 1.0);
     const double r = radius_px() * m;
+    const int fw = mapper_.frame_width();
+    const int fh = mapper_.frame_height();
+    const int pad_x = (fw >= 64) ? 20 : 0;
+    const int pad_y = (fh >= 64) ? 20 : 0;
     const int tx = std::clamp(static_cast<int>(std::lround(c.x + std::cos(angle_rad) * r)),
-                              0,
-                              mapper_.frame_width());
+                              pad_x,
+                              std::max(pad_x, fw - pad_x));
     const int ty = std::clamp(static_cast<int>(std::lround(c.y + std::sin(angle_rad) * r)),
-                              0,
-                              mapper_.frame_height());
+                              pad_y,
+                              std::max(pad_y, fh - pad_y));
     return {tx, ty};
 }
 
@@ -85,35 +89,67 @@ bool VirtualJoystick::push(double angle_rad, double magnitude) {
             moving_ = false;
             return false;
         }
-        // 先经中点推出，确保游戏摇杆死区平滑激活。
+        // 先经中点推出，确保游戏摇杆死区平滑激活；任一步失败或中途停止立即抬指，防止触点泄漏。
         const Point mid{(c.x + tgt.x) / 2, (c.y + tgt.y) / 2};
-        (void)touch_.move(kMoveContact, mid.x, mid.y);
-        clock_.sleep_s(0.012);
-        const bool ok = touch_.move(kMoveContact, tgt.x, tgt.y);
-        moving_ = ok;
-        if (ok) {
-            current_angle_ = angle_rad;
-            current_mag_ = mag;
+        if (touch_.is_stopped() || !touch_.move(kMoveContact, mid.x, mid.y)) {
+            release_move();
+            return false;
         }
-        return ok;
-    }
-
-    // 掉头角度 > 110° 时先回中再推向新方向，避免角色动画锁死或原地抖动。
-    constexpr double kSmoothTurnRad = 110.0 * kPi / 180.0;
-    if (current_mag_ > 0.25 && angle_diff_abs(angle_rad, current_angle_) > kSmoothTurnRad) {
-        (void)touch_.move(kMoveContact, c.x, c.y);
-        clock_.sleep_s(0.015);
-        const Point mid{(c.x + tgt.x) / 2, (c.y + tgt.y) / 2};
-        (void)touch_.move(kMoveContact, mid.x, mid.y);
         clock_.sleep_s(0.012);
-    }
-
-    const bool ok = touch_.move(kMoveContact, tgt.x, tgt.y);
-    if (ok) {
+        if (touch_.is_stopped() || !touch_.move(kMoveContact, tgt.x, tgt.y)) {
+            release_move();
+            return false;
+        }
+        moving_ = true;
         current_angle_ = angle_rad;
         current_mag_ = mag;
+        return true;
     }
-    return ok;
+
+    // 掉头角度 > 110° 时先回中再推向新方向，避免角色动画锁死或原地抖动；
+    // <= 110° 且方向/力度明显变化时做 2 步极短弧线过渡替代瞬移跳变，保持行走转向丝滑。
+    constexpr double kSmoothTurnRad = 110.0 * kPi / 180.0;
+    constexpr double kArcMinAngleRad = 4.0 * kPi / 180.0;
+    const double signed_delta = std::atan2(std::sin(angle_rad - current_angle_),
+                                           std::cos(angle_rad - current_angle_));
+    const double abs_delta = std::abs(signed_delta);
+    if (current_mag_ > 0.25 && abs_delta > kSmoothTurnRad) {
+        if (touch_.is_stopped() || !touch_.move(kMoveContact, c.x, c.y)) {
+            release_move();
+            return false;
+        }
+        clock_.sleep_s(0.015);
+        const Point mid{(c.x + tgt.x) / 2, (c.y + tgt.y) / 2};
+        if (touch_.is_stopped() || !touch_.move(kMoveContact, mid.x, mid.y)) {
+            release_move();
+            return false;
+        }
+        clock_.sleep_s(0.012);
+    } else if (abs_delta > kArcMinAngleRad || std::abs(mag - current_mag_) > 0.12) {
+        for (int step = 1; step <= 2; ++step) {
+            if (touch_.is_stopped()) {
+                release_move();
+                return false;
+            }
+            const double frac = static_cast<double>(step) / 3.0;
+            const double interp_angle = current_angle_ + signed_delta * frac;
+            const double interp_mag = current_mag_ + (mag - current_mag_) * frac;
+            const Point arc_pt = stick_target(interp_angle, interp_mag);
+            if (!touch_.move(kMoveContact, arc_pt.x, arc_pt.y)) {
+                release_move();
+                return false;
+            }
+            clock_.sleep_s(0.008);
+        }
+    }
+
+    if (touch_.is_stopped() || !touch_.move(kMoveContact, tgt.x, tgt.y)) {
+        release_move();
+        return false;
+    }
+    current_angle_ = angle_rad;
+    current_mag_ = mag;
+    return true;
 }
 
 bool VirtualJoystick::push_direction(double dx_norm, double dy_norm) {
@@ -179,7 +215,25 @@ bool VirtualJoystick::step_move(double angle_rad, double magnitude, double durat
     if (!push(angle_rad, mag)) {
         return false;
     }
-    clock_.sleep_s(dur);
+    // 持续按住摇杆期间按 <=0.10s 切片保活 touch_move，确保 Android/Unity 摇杆不失活且可即时响应停止信号。
+    const Point tgt = stick_target(angle_rad, mag);
+    double remaining = dur;
+    constexpr double kKeepaliveSliceS = 0.10;
+    while (remaining > 1e-4 && !touch_.is_stopped()) {
+        const double slice = std::min(remaining, kKeepaliveSliceS);
+        clock_.sleep_s(slice);
+        remaining -= slice;
+        if (remaining > 1e-4 && !touch_.is_stopped()) {
+            if (!touch_.move(kMoveContact, tgt.x, tgt.y)) {
+                release_move();
+                return false;
+            }
+        }
+    }
+    if (touch_.is_stopped()) {
+        release_move();
+        return false;
+    }
     if (release_after) {
         release_move();
     }
@@ -217,8 +271,14 @@ bool VirtualJoystick::drag_camera(double dx_720,
     const int y0 = std::clamp(origin.y, safe.y + 8, std::max(safe.y + 8, safe.bottom() - 8));
     const int x1 = std::clamp(x0 + seg_dx, safe.x + 8, std::max(safe.x + 8, safe.right() - 8));
     const int y1 = std::clamp(y0 + seg_dy, safe.y + 8, std::max(safe.y + 8, safe.bottom() - 8));
-    const int n_steps = std::clamp(steps, 1, 20);
-    const double delay = std::clamp(step_delay_s, 0.004, 0.08);
+    // 真机 1280x720 扫频与 360° 闭环实测：48~60ms/4步极快滑动且零起手驻留会被游戏吞掉约 2/3 转角；
+    // 强制下限：起手驻留 25ms + 6~8 步总时长 >=140~200ms + 抬指前 20ms 稳定，线性对称且灵敏度稳定 ~0.24 deg/px。
+    const double seg_len_720 = std::hypot(dx_720 / static_cast<double>(seg_count),
+                                          dy_720 / static_cast<double>(seg_count));
+    const int min_steps = (seg_len_720 >= 60.0) ? 8 : 6;
+    const int n_steps = std::clamp(std::max(steps, min_steps), 1, 20);
+    const double min_move_s = (seg_len_720 >= 80.0) ? 0.20 : 0.14;
+    const double delay = std::clamp(std::max(step_delay_s, min_move_s / static_cast<double>(n_steps)), 0.015, 0.08);
 
     if (!is_multitouch()) {
         // 无障碍降级：停步 -> 单指 contact 0 分段回中滑动 -> 必要时继续短步（不发 contact 1）。
@@ -228,7 +288,7 @@ bool VirtualJoystick::drag_camera(double dx_720,
         if (was_moving || touch_.is_pressed(kMoveContact)) {
             release_move();
         }
-        const int dur_ms = std::clamp(static_cast<int>(std::lround(n_steps * delay * 1000.0)) + 80, 90, 420);
+        const int dur_ms = std::clamp(static_cast<int>(std::lround(n_steps * delay * 1000.0)) + 80, 180, 420);
         bool ok = true;
         for (int seg = 0; seg < seg_count && !touch_.is_stopped(); ++seg) {
             wait_accessibility_gap();
@@ -249,7 +309,8 @@ bool VirtualJoystick::drag_camera(double dx_720,
         if (!touch_.down(kCameraContact, x0, y0)) {
             return false;
         }
-        for (int i = 1; i <= n_steps; ++i) {
+        clock_.sleep_s(0.025);
+        for (int i = 1; i <= n_steps && !touch_.is_stopped(); ++i) {
             const double t = static_cast<double>(i) / static_cast<double>(n_steps);
             const int mx = static_cast<int>(std::lround(x0 + (x1 - x0) * t));
             const int my = static_cast<int>(std::lround(y0 + (y1 - y0) * t));
@@ -259,10 +320,15 @@ bool VirtualJoystick::drag_camera(double dx_720,
             }
             clock_.sleep_s(delay);
         }
+        if (ok && !touch_.is_stopped()) {
+            clock_.sleep_s(0.020);
+        }
         (void)touch_.up(kCameraContact);
         if (!ok) break;
         if (seg + 1 < seg_count) {
-            clock_.sleep_s(0.02);
+            // 真机实测：段间 25ms 间隔会导致 Unity 吞掉第二段转向（回程 NCC 仅 0.205）；
+            // 拉长至 120ms 后多段连续转向完全对称稳定（回程 NCC 0.745）。
+            clock_.sleep_s(0.12);
         }
     }
     return ok;

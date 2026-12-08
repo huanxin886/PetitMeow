@@ -36,9 +36,14 @@ public:
 class MockTouch final : public petit::ITouchBackend {
 public:
     std::vector<petit::Point> clicks;
+    std::vector<petit::Point> downs;
     int total_ops = 0;
 
-    bool touch_down(int, int, int, int) override { ++total_ops; return true; }
+    bool touch_down(int, int x, int y, int) override {
+        ++total_ops;
+        downs.push_back({x, y});
+        return true;
+    }
     bool touch_move(int, int, int, int) override { ++total_ops; return true; }
     bool touch_up(int) override { ++total_ops; return true; }
     bool click(int x, int y, int, int) override {
@@ -1059,12 +1064,14 @@ PETIT_TEST(EnsureRodEquippedGuardAndGoldRingWaitBiteFallback) {
         cfg.bite_timeout_s = 1.0;
         (void)petit::run_fixed_fishing(ctx, cfg);
 
-        int wheel_clicks = 0, starbay_misclicks = 0;
+        int wheel_holds = 0, starbay_misclicks = 0;
+        for (const auto& pt : tb.downs) {
+            if (pt == petit::Point{1165, 360}) ++wheel_holds;
+        }
         for (const auto& pt : tb.clicks) {
-            if (pt == petit::Point{1165, 360}) ++wheel_clicks;
             if (pt == petit::Point{1038, 63}) ++starbay_misclicks;
         }
-        EXPECT_TRUE(wheel_clicks >= 2);
+        EXPECT_TRUE(wheel_holds >= 2);
         EXPECT_EQ(starbay_misclicks, 0);
     }
 
@@ -1081,7 +1088,7 @@ PETIT_TEST(EnsureRodEquippedGuardAndGoldRingWaitBiteFallback) {
             auto img = blank_frame(86, 63, 11);
             if (stage == 0) {
                 img.set_bgr(0, 0, 0, 0, 1);
-                if (!tb.clicks.empty()) {
+                if (!tb.downs.empty()) {
                     stage = 1;
                     img.fill_rect_bgr({960, 40, 150, 220}, 235, 235, 235); // 帧差 > 150
                 }
@@ -1123,5 +1130,760 @@ PETIT_TEST(EnsureRodEquippedGuardAndGoldRingWaitBiteFallback) {
         }
         EXPECT_TRUE(clicked_rod);
         EXPECT_EQ(res.total_catches, 1);
+    }
+}
+
+namespace {
+
+// 模拟多指虚拟摇杆与相机拖拽的测试后端：
+// - contact 1 (kCameraContact) 累计水平 yaw_px 与竖直 pitch_px（下压 >0，抬头 <0）；
+// - contact 0 (kMoveContact) 记录每次推离摇杆圆心的屏幕方向角，用于断言斜前/直行/切海时序。
+class PatrolSimTouch final : public petit::ITouchBackend {
+public:
+    double cam_yaw_px = 0.0;
+    double cam_pitch_px = 0.0;
+    double min_cam_pitch_px = 0.0;
+    double total_pos_pitch_px = 0.0;
+    int positive_pitch_drags_after_stop = 0;
+    int forward_steps = 0;
+    std::vector<double> yaw_drag_deltas;
+    std::vector<double> pitch_drag_deltas;
+    std::vector<double> move_angles;
+    std::function<bool()> stop_probe;
+
+    bool touch_down(int contact, int x, int y, int) override {
+        if (contact == 1) {
+            cam_down_ = true;
+            cam_x0_ = cam_last_x_ = x;
+            cam_y0_ = cam_last_y_ = y;
+        } else if (contact == 0) {
+            move_down_ = true;
+            move_x0_ = x;
+            move_y0_ = y;
+        }
+        return true;
+    }
+
+    bool touch_move(int contact, int x, int y, int) override {
+        if (contact == 1 && cam_down_) {
+            cam_last_x_ = x;
+            cam_last_y_ = y;
+        } else if (contact == 0 && move_down_) {
+            const double dx = static_cast<double>(x - move_x0_);
+            const double dy = static_cast<double>(y - move_y0_);
+            if (std::hypot(dx, dy) >= 60.0) {
+                const double ang = std::atan2(dy, dx);
+                move_angles.push_back(ang);
+                if (std::abs(ang + 3.14159265358979323846 * 0.5) < 0.35) {
+                    ++forward_steps;
+                }
+            }
+        }
+        return true;
+    }
+
+    bool touch_up(int contact) override {
+        if (contact == 1 && cam_down_) {
+            const double dx = static_cast<double>(cam_last_x_ - cam_x0_);
+            const double dy = static_cast<double>(cam_last_y_ - cam_y0_);
+            if (std::abs(dx) >= 1.0) {
+                cam_yaw_px += dx;
+                yaw_drag_deltas.push_back(dx);
+            }
+            if (std::abs(dy) >= 1.0) {
+                // 模拟游戏物理顶俯视硬限位（<= 0.0）：继续下压 (+dy) 维持顶俯视 0.0，抬头 (-dy) 相对顶俯视减为负值。
+                if (dy > 0.0) {
+                    total_pos_pitch_px += dy;
+                }
+                cam_pitch_px = std::min(0.0, cam_pitch_px + dy);
+                min_cam_pitch_px = std::min(min_cam_pitch_px, cam_pitch_px);
+                pitch_drag_deltas.push_back(dy);
+                if (dy > 0.0 && stop_probe && stop_probe()) {
+                    ++positive_pitch_drags_after_stop;
+                }
+            }
+            cam_down_ = false;
+        } else if (contact == 0) {
+            move_down_ = false;
+        }
+        return true;
+    }
+
+    bool click(int, int, int, int) override { return true; }
+    bool swipe(int, int, int, int, int, int, int) override { return true; }
+
+private:
+    bool cam_down_ = false;
+    int cam_x0_ = 0;
+    int cam_y0_ = 0;
+    int cam_last_x_ = 0;
+    int cam_last_y_ = 0;
+    bool move_down_ = false;
+    int move_x0_ = 0;
+    int move_y0_ = 0;
+};
+
+} // namespace
+
+// 7. v0.2.1 开局 360° 扫海：窄条海面精确步数回退锁定 + 3 级抬头过滤浅天蓝与 RAII 压回俯视。
+PETIT_TEST(CoastalFishingStartupScan360SliverRewindAndRaisedPitchStages) {
+    // 7a. 常规俯视扫海：仅在第 4 步 (yaw ≈ +880px) 出现约 2.5% 窄条海面（0.015 <= r < 0.05），
+    //     必须扫满 18 步后按 compute_rewind_scan_steps(4, 18)=14 精确回退至 +880px，再前走贴岸锁定左侧海面。
+    {
+        FakeClock clock;
+        PatrolSimTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        bool stop_flag = false;
+        bool saw_post_lock_walk = false;
+
+        ScriptFrameSource frames{[&](int) {
+            petit::Image img(320, 180, 3);
+            img.fill_bgr(45, 165, 55); // 纯绿内陆草地
+            if (std::abs(tb.cam_yaw_px - 880.0) <= 60.0) {
+                if (tb.forward_steps >= 1) {
+                    // 回退对准窄海后前走贴海 -> 展开完整左侧开阔海面。
+                    img.fill_bgr(185, 205, 215);
+                    img.fill_rect_bgr({0, 0, 145, 180}, 195, 125, 18);
+                    saw_post_lock_walk = true;
+                    if (tb.forward_steps >= 4) stop_flag = true;
+                } else {
+                    // 触左边且避开左上/左下 HUD 的 40x34 窄条远海（1360/57600 ≈ 2.36%，处于 [0.015, 0.05)）。
+                    img.fill_rect_bgr({0, 64, 40, 34}, 195, 125, 18);
+                }
+            }
+            return img;
+        }};
+
+        std::vector<std::string> logs;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.is_stopping = [&]() { return stop_flag; };
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_minutes = 0.20;
+        cfg.auto_nav_to_coast = false;
+        cfg.use_cached_map = false;
+        cfg.use_onnx = false;
+        cfg.auto_eat = false;
+        (void)petit::run_coastal_fishing(ctx, cfg);
+
+        int neg_rewinds = 0;
+        for (double dx : tb.yaw_drag_deltas) {
+            if (dx <= -180.0) ++neg_rewinds;
+        }
+        EXPECT_TRUE(neg_rewinds >= 12); // compute_rewind_scan_steps(4, 18) == 14
+        EXPECT_NEAR(tb.min_cam_pitch_px, 0.0, 1e-6);
+        EXPECT_TRUE(saw_post_lock_walk);
+        bool logged_left_lock = false;
+        for (const auto& l : logs) {
+            if (l.find("开局 360° 扫海锁定海岸：海面在左侧") != std::string::npos) logged_left_lock = true;
+        }
+        EXPECT_TRUE(logged_left_lock);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 7b. 柔化抬头 3 级渐进扫海（-90 -> -180 -> -270，绝不再仰天到 -480/-720）：
+    //     常规与第 1 级 (-90px) 仅见浅天蓝（须被 filter_sky 拒判），
+    //     第 2 级 (-180px) 在 yaw ≈ +440px 出现右侧远海 -> 必须先 RAII 补压回俯视再前走锁右侧海面。
+    {
+        FakeClock clock;
+        PatrolSimTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        bool stop_flag = false;
+        double pitch_when_first_walk = -999.0;
+        bool saw_post_raised_ocean = false;
+
+        ScriptFrameSource frames{[&](int) {
+            petit::Image img(320, 180, 3);
+            img.fill_bgr(45, 165, 55);
+            // 上半部填充高亮度浅天蓝 (H=100, S=48, V=240)，验证抬头天空过滤不误锁。
+            img.fill_rect_bgr({0, 0, 320, 82}, 240, 225, 195);
+
+            if (tb.forward_steps >= 1) {
+                if (pitch_when_first_walk < -500.0) {
+                    pitch_when_first_walk = tb.cam_pitch_px;
+                }
+                if (tb.cam_pitch_px >= -40.0) {
+                    img.fill_bgr(185, 205, 215);
+                    img.fill_rect_bgr({175, 0, 145, 180}, 195, 125, 18); // 右侧完整海面
+                    saw_post_raised_ocean = true;
+                    if (tb.forward_steps >= 3) stop_flag = true;
+                }
+            } else {
+                double yaw_mod = std::fmod(tb.cam_yaw_px, 3960.0);
+                if (yaw_mod < 0.0) yaw_mod += 3960.0;
+                if (tb.cam_pitch_px <= -170.0 && std::abs(yaw_mod - 440.0) <= 60.0) {
+                    // 抬头第 2 级 (-180px) 下半带 (y=90..150, 排除 top 30% 后仍 >= 18%) 出现深海蓝。
+                    img.fill_rect_bgr({160, 90, 160, 60}, 195, 125, 18);
+                }
+            }
+            return img;
+        }};
+
+        std::vector<std::string> logs;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.is_stopping = [&]() { return stop_flag; };
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_minutes = 0.25;
+        cfg.auto_nav_to_coast = false;
+        cfg.use_cached_map = false;
+        cfg.use_onnx = false;
+        cfg.auto_eat = false;
+        (void)petit::run_coastal_fishing(ctx, cfg);
+
+        EXPECT_TRUE(tb.total_pos_pitch_px >= 550.0);         // 启动自动锁俯视 (+120 x 5)
+        EXPECT_TRUE(tb.min_cam_pitch_px <= -175.0);          // 达到第 2 档 (-180)
+        EXPECT_TRUE(tb.min_cam_pitch_px >= -280.0);          // 绝不仰天到 -480/-720
+        EXPECT_TRUE(pitch_when_first_walk >= -10.0);         // 补压 +90 后稳回顶俯视才前走贴岸
+        EXPECT_TRUE(saw_post_raised_ocean);
+        bool logged_right_lock = false;
+        for (const auto& l : logs) {
+            if (l.find("开局 360° 扫海锁定海岸：海面在右侧") != std::string::npos) logged_right_lock = true;
+        }
+        EXPECT_TRUE(logged_right_lock);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 7c. 全内陆无海场景走完 3 档柔化抬头扫描：总抬头幅度严格封顶 -270px（不再是 -720px），退出补压 +90 稳回 0。
+    {
+        FakeClock clock;
+        PatrolSimTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        bool stop_flag = false;
+        int frames_seen = 0;
+
+        ScriptFrameSource frames{[&](int) {
+            // 扫描完 18 步常规 + 3 档 x 19 帧后停止。
+            if (++frames_seen >= 85) stop_flag = true;
+            petit::Image img(320, 180, 3);
+            img.fill_bgr(45, 165, 55);
+            return img;
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.is_stopping = [&]() { return stop_flag; };
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_minutes = 0.50;
+        cfg.auto_nav_to_coast = false;
+        cfg.use_cached_map = false;
+        cfg.use_onnx = false;
+        cfg.auto_eat = false;
+        (void)petit::run_coastal_fishing(ctx, cfg);
+
+        EXPECT_NEAR(tb.min_cam_pitch_px, -270.0, 6.0); // 严格 -90 x 3 = -270，彻底告别 -720 仰天
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+// 8. v0.2.1 木码头斜前绕行 + 浅水白浪归岸移交 + 2D 实心陆地死角预算 0 直接掉头 + 停止安全退出。
+PETIT_TEST(CoastalFishingPierBypassDeadEndBudgetAndStopSafety) {
+    constexpr double kPi = 3.14159265358979323846;
+
+    // 8a. 木码头检测触发斜前绕行（前+内陆 -> 侧前清隙纯直行 -> 脚下清离切海 -> 浅水白浪安全移交）。
+    {
+        FakeClock clock;
+        PatrolSimTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        bool stop_flag = false;
+        int frame_idx = 0;
+
+        ScriptFrameSource frames{[&](int) {
+            const int idx = frame_idx++;
+            petit::Image img(320, 180, 3);
+            img.fill_bgr(185, 205, 215); // 浅白干沙滩
+            if (idx <= 3) {
+                // 阶段 0：左海 + 木码头横亘正前中心且尚未踩上甲板（near_feet_px=0, pier_right_x_720 ≈ 820 -> 2帧确认后前+右斜行）。
+                img.fill_rect_bgr({0, 0, 125, 180}, 195, 125, 18);
+                img.fill_rect_bgr({125, 22, 80, 50}, 55, 105, 165);
+            } else if (idx <= 5) {
+                // 阶段 1：已绕出侧隙 >= 75px（pier_right_x_720 ≈ 560 -> 侧隙 +80px），但仍在侧前方 -> 强制纯直行。
+                img.fill_rect_bgr({0, 0, 105, 180}, 195, 125, 18);
+                img.fill_rect_bgr({105, 42, 35, 50}, 55, 105, 165);
+            } else if (idx <= 7) {
+                // 阶段 2：码头滑落至脚后且避开左下摇杆 HUD (x>=102, y>=120 -> pier_top_y_720≈480>=460 -> !is_pier_in_side_front)，
+                //         码头仍可见 (>=3500) 且海面较窄 (<0.14) -> 立即切海侧（前+左 / 纯左）。
+                img.fill_rect_bgr({0, 0, 102, 180}, 195, 125, 18);
+                img.fill_rect_bgr({102, 120, 32, 40}, 55, 105, 165);
+            } else {
+                // 阶段 3：码头消失 (<3500)，晴天浅水原始海面仅 ~10.4% (<0.14)，叠加连通冷白浪后 >= 18% -> 安全移交！
+                img.fill_rect_bgr({0, 0, 108, 180}, 195, 125, 18);
+                img.fill_rect_bgr({108, 26, 38, 148}, 235, 232, 225);
+                if (idx >= 11) stop_flag = true;
+            }
+            return img;
+        }};
+
+        std::vector<std::string> logs;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.is_stopping = [&]() { return stop_flag; };
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_minutes = 0.25;
+        cfg.auto_nav_to_coast = false;
+        cfg.use_cached_map = false;
+        cfg.use_onnx = false;
+        cfg.auto_eat = false;
+        const auto res = petit::run_coastal_fishing(ctx, cfg);
+
+        EXPECT_TRUE(res.obstacle_bypasses >= 1);
+        int first_fwd_inland = -1;
+        int first_pure_fwd = -1;
+        int first_seaward = -1;
+        for (int i = 0; i < static_cast<int>(tb.move_angles.size()); ++i) {
+            const double a = tb.move_angles[static_cast<std::size_t>(i)];
+            if (first_fwd_inland < 0 && std::abs(a - (-kPi * 0.25)) < 0.22) first_fwd_inland = i;
+            if (first_fwd_inland >= 0 && first_pure_fwd < 0 && std::abs(a - (-kPi * 0.5)) < 0.22) {
+                first_pure_fwd = i;
+            }
+            if (first_pure_fwd >= 0 && first_seaward < 0 &&
+                (std::abs(a - (-kPi * 0.75)) < 0.22 || std::abs(std::abs(a) - kPi) < 0.22)) {
+                first_seaward = i;
+            }
+        }
+        EXPECT_TRUE(first_fwd_inland >= 0);
+        EXPECT_TRUE(first_pure_fwd > first_fwd_inland);
+        EXPECT_TRUE(first_seaward > first_pure_fwd);
+        bool logged_handoff = false;
+        for (const auto& l : logs) {
+            if (l.find("木码头绕行完成并重新锁定海岸线") != std::string::npos) logged_handoff = true;
+        }
+        EXPECT_TRUE(logged_handoff);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 8b. 2D 实心陆地死角卡死（ocean_ratio=0.375 >= 0.14, corridor=0 < 0.15, dist=160px >= 95px）：
+    //     select_inland_nudge_budget 返回 max_stages=0 -> 跳过内陆轻绕直接 S-curve 掉头！
+    {
+        FakeClock clock;
+        PatrolSimTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        petit::Image dead_end_frame(320, 180, 3);
+        dead_end_frame.fill_bgr(185, 205, 215);
+        dead_end_frame.fill_rect_bgr({0, 0, 120, 180}, 195, 125, 18); // 左侧海至 x_720=480（距角色 160px）
+
+        ScriptFrameSource frames{[&](int) { return dead_end_frame; }};
+        std::vector<std::string> logs;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_minutes = 0.08; // 4.8s：足够触发 5 次卡死检测并直接掉头
+        cfg.patrol_mode = "loop";
+        cfg.shore_mode = "contour_2d";
+        cfg.auto_nav_to_coast = false;
+        cfg.use_cached_map = false;
+        cfg.use_onnx = false;
+        cfg.auto_eat = false;
+        const auto res = petit::run_coastal_fishing(ctx, cfg);
+
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.obstacle_bypasses, 0);
+        EXPECT_TRUE(res.turnarounds >= 1);
+        bool logged_skip_nudge = false;
+        for (const auto& l : logs) {
+            if (l.find("不满足内陆轻绕预算，直接执行 S-curve 掉头") != std::string::npos) {
+                logged_skip_nudge = true;
+            }
+        }
+        EXPECT_TRUE(logged_skip_nudge);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 8c. 抬头扫海途中收到停止信号：RAII 守卫立即安全松开摇杆且不补发多余俯仰拉镜。
+    {
+        FakeClock clock;
+        PatrolSimTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        bool stop_flag = false;
+        tb.stop_probe = [&]() { return stop_flag; };
+
+        ScriptFrameSource frames{[&](int) {
+            if (tb.cam_pitch_px <= -120.0) {
+                stop_flag = true;
+            }
+            return blank_frame(45, 165, 55);
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.is_stopping = [&]() { return stop_flag; };
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_minutes = 0.25;
+        cfg.auto_nav_to_coast = false;
+        cfg.use_cached_map = false;
+        cfg.use_onnx = false;
+        cfg.auto_eat = false;
+        const auto res = petit::run_coastal_fishing(ctx, cfg);
+
+        EXPECT_FALSE(res.ok);
+        EXPECT_TRUE(tb.min_cam_pitch_px <= -120.0);
+        EXPECT_EQ(tb.positive_pitch_drags_after_stop, 0);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 8d. 连续 2 帧码头确认（单帧闪现不触发绕行）+ 已踩上木坡道（near_feet_px >= 12000）先斜退下坡再沿内陆绕行。
+    {
+        FakeClock clock;
+        PatrolSimTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        bool stop_flag = false;
+        int frame_idx = 0;
+
+        ScriptFrameSource frames{[&](int) {
+            const int idx = frame_idx++;
+            petit::Image img(320, 180, 3);
+            img.fill_bgr(185, 205, 215);
+            if (idx == 0) {
+                // 第 0 帧：单帧偶发码头闪现，下帧消失 -> 不应触发 bypass。
+                img.fill_rect_bgr({0, 0, 125, 180}, 195, 125, 18);
+                img.fill_rect_bgr({125, 22, 80, 50}, 55, 105, 165);
+            } else if (idx == 1) {
+                // 第 1 帧：纯海岸无码头 -> 清除 pier_seen_ticks。
+                img.fill_rect_bgr({0, 0, 125, 180}, 195, 125, 18);
+            } else if (idx <= 3) {
+                // 第 2~3 帧：连续 2 帧且脚下已踩上木坡道（y=56..114 覆盖 feet_roi，near_feet_px >> 12000）-> 先斜退下坡！
+                img.fill_rect_bgr({0, 0, 125, 180}, 195, 125, 18);
+                img.fill_rect_bgr({125, 56, 80, 58}, 55, 105, 165);
+            } else if (idx <= 5) {
+                // 第 4~5 帧：斜退后脚下离开码头（y=22..70 -> near_feet_px == 0），继续前+内陆绕过坡道前端。
+                img.fill_rect_bgr({0, 0, 125, 180}, 195, 125, 18);
+                img.fill_rect_bgr({125, 22, 80, 48}, 55, 105, 165);
+            } else if (idx <= 7) {
+                // 第 6~7 帧：侧隙 >= 75px -> 纯直行越过码头。
+                img.fill_rect_bgr({0, 0, 105, 180}, 195, 125, 18);
+                img.fill_rect_bgr({105, 42, 35, 50}, 55, 105, 165);
+            } else if (idx <= 9) {
+                // 第 8~9 帧：码头滑落脚后 -> 切向海侧。
+                img.fill_rect_bgr({0, 0, 102, 180}, 195, 125, 18);
+                img.fill_rect_bgr({102, 120, 32, 40}, 55, 105, 165);
+            } else {
+                // 第 10+ 帧：浅水白浪归岸移交。
+                img.fill_rect_bgr({0, 0, 108, 180}, 195, 125, 18);
+                img.fill_rect_bgr({108, 26, 38, 148}, 235, 232, 225);
+                if (idx >= 13) stop_flag = true;
+            }
+            return img;
+        }};
+
+        std::vector<std::string> logs;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.is_stopping = [&]() { return stop_flag; };
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_minutes = 0.25;
+        cfg.auto_nav_to_coast = false;
+        cfg.use_cached_map = false;
+        cfg.use_onnx = false;
+        cfg.auto_eat = false;
+        const auto res = petit::run_coastal_fishing(ctx, cfg);
+
+        EXPECT_EQ(res.obstacle_bypasses, 1);
+        int first_back_inland = -1;
+        int first_fwd_inland = -1;
+        for (int i = 0; i < static_cast<int>(tb.move_angles.size()); ++i) {
+            const double a = tb.move_angles[static_cast<std::size_t>(i)];
+            if (first_back_inland < 0 && std::abs(a - (kPi * 0.25)) < 0.22) first_back_inland = i;
+            if (first_back_inland >= 0 && first_fwd_inland < 0 && std::abs(a - (-kPi * 0.25)) < 0.22) {
+                first_fwd_inland = i;
+            }
+        }
+        EXPECT_TRUE(first_back_inland >= 0);
+        EXPECT_TRUE(first_fwd_inland > first_back_inland);
+        bool logged_ramp_backoff = false;
+        for (const auto& l : logs) {
+            if (l.find("先斜退下坡") != std::string::npos) logged_ramp_backoff = true;
+        }
+        EXPECT_TRUE(logged_ramp_backoff);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+// 9. 无 ONNX reticle_ai 时要求连续 2 帧 Hit 才松手抛竿，单帧浪花闪烁不误抛空水。
+PETIT_TEST(AimAndCastRequiresTwoConsecutiveHitFramesWithoutOnnxReticleAi) {
+    constexpr double kPi = 3.14159265358979323846;
+    petit::Image hit_tpl(24, 30, 3);
+    hit_tpl.fill_bgr(190, 120, 20);
+    hit_tpl.fill_rect_bgr({9, 5, 6, 20}, 248, 248, 248);
+    hit_tpl.fill_rect_bgr({6, 11, 12, 8}, 252, 252, 252);
+
+    auto make_reticle_frame = [&](bool solid) {
+        petit::Image img(1280, 720, 3);
+        img.fill_bgr(190, 120, 20);
+        const int cx = 640, cy = 320;
+        for (int y = 0; y < hit_tpl.height(); ++y) {
+            for (int x = 0; x < hit_tpl.width(); ++x) {
+                const std::uint8_t* p = hit_tpl.ptr(x, y);
+                img.set_bgr(cx - hit_tpl.width() / 2 + x, cy - hit_tpl.height() / 2 + y, p[0], p[1], p[2]);
+            }
+        }
+        for (int a = 0; a < 360; ++a) {
+            if (!solid && ((a / 15) % 2 == 1)) continue;
+            const double rad = static_cast<double>(a) * kPi / 180.0;
+            for (int t = -2; t <= 2; ++t) {
+                const int px = static_cast<int>(std::lround(cx + (56.0 + t) * std::cos(rad)));
+                const int py = static_cast<int>(std::lround(cy + 8 + (36.0 + t * (36.0 / 56.0)) * std::sin(rad)));
+                img.set_bgr(px, py, 248, 248, 248);
+            }
+        }
+        return img;
+    };
+
+    const petit::Image solid_f = make_reticle_frame(true);
+    const petit::Image dashed_f = make_reticle_frame(false);
+
+    // 仅第 0 帧闪烁 Hit，随后全是虚线 Miss -> 无 ONNX 时绝不可提前松手，最终超时取消！
+    {
+        FakeClock clock;
+        MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VisionBundle vb;
+        vb.bobber.set_templates(hit_tpl, {});
+
+        int idx = 0;
+        ScriptFrameSource frames{[&](int) { return (idx++ == 0) ? solid_f.clone() : dashed_f.clone(); }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        const auto res = petit::aim_and_cast_reticle_guarded(ctx, {640, 328}, 0.20, 0.35, /*strict_hit=*/true, false);
+        EXPECT_FALSE(res.hit_fish);
+        EXPECT_TRUE(res.cancelled);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 连续 2 帧实线 Hit -> 确认并松手抛竿！
+    {
+        FakeClock clock;
+        MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VisionBundle vb;
+        vb.bobber.set_templates(hit_tpl, {});
+
+        int idx = 0;
+        ScriptFrameSource frames{[&](int) { ++idx; return solid_f.clone(); }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        const auto res = petit::aim_and_cast_reticle_guarded(ctx, {640, 328}, 0.20, 0.60, /*strict_hit=*/true, false);
+        EXPECT_TRUE(res.hit_fish);
+        EXPECT_TRUE(res.cast_released);
+        EXPECT_EQ(res.status, petit::AimCastStatus::HitCast);
+        EXPECT_EQ(idx, 2); // 严格消费 2 帧确认
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+// 10. PetitStartApp：主世界 HUD 已可见但底部仍存在「每日星光播报」暗色框时，绝不提前返回 ReadyHud，
+//     必须点击跳过播报框并重置 hud_streak，待播报消失且连续 2 帧干净 HUD 后才算进服完成。
+PETIT_TEST(StartGameSkipsDarkBroadcastBoxBeforeReadyHud) {
+    FakeClock clock;
+    int broadcast_clicks = 0;
+    bool broadcast_visible = true;
+    int clean_hud_frames = 0;
+
+    struct BroadcastTouch final : public petit::ITouchBackend {
+        int& clicks_ref;
+        bool& vis_ref;
+        std::vector<petit::Point> pts;
+        BroadcastTouch(int& c, bool& v) : clicks_ref(c), vis_ref(v) {}
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int x, int y, int, int) override {
+            pts.push_back({x, y});
+            ++clicks_ref;
+            if (clicks_ref >= 2) vis_ref = false; // 模拟 2 段星光播报点击后才消失
+            return true;
+        }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    } tb(broadcast_clicks, broadcast_visible);
+
+    struct AlwaysIdleHud final : public petit::IHudProbe {
+        bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+        bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+    } hud;
+
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+
+    ScriptFrameSource frames{[&](int) {
+        petit::Image img(1280, 720, 3);
+        // 丰富主世界背景（center_std >= 18）。
+        img.fill_bgr(70, 140, 82);
+        img.fill_rect_bgr({300, 160, 680, 220}, 185, 200, 215);
+        if (broadcast_visible) {
+            // 底部暗色半透明「每日星光播报」框 + 浅白文字。
+            img.fill_rect_bgr({220, 535, 840, 130}, 30, 34, 40);
+            img.fill_rect_bgr({280, 565, 340, 18}, 236, 238, 242);
+            img.fill_rect_bgr({280, 602, 420, 16}, 225, 228, 232);
+        } else {
+            ++clean_hud_frames;
+        }
+        return img;
+    }};
+    ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (roi == mapper.roi("top_right_hud")) {
+            return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
+        }
+        if (broadcast_visible && roi.y >= 480 && roi.h >= 120) {
+            return {{"每日星光播报：今日星湾风和日丽", {300, 560, 460, 28}, 0.98}};
+        }
+        return {};
+    }};
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+
+    petit::StartGameConfig cfg{};
+    cfg.timeout_s = 60.0;
+    cfg.hud_confirm_frames = 2;
+    const auto res = petit::run_start_game(ctx, cfg);
+
+    EXPECT_TRUE(res.success);
+    EXPECT_EQ(res.last_stage, petit::StartGameStage::ReadyHud);
+    EXPECT_FALSE(broadcast_visible);
+    EXPECT_EQ(broadcast_clicks, 2);
+    EXPECT_EQ(res.popups_dismissed, 2);
+    EXPECT_EQ(clean_hud_frames, 2);
+    EXPECT_EQ(tb.pts.size(), std::size_t{2});
+    EXPECT_EQ(tb.pts[0], (petit::Point{640, 620}));
+    EXPECT_EQ(tb.pts[1], (petit::Point{640, 620}));
+
+    // 10b. 夜间深灰地面 + 左下白色摇杆圆环 + 右下白色冲刺钮 + is_idle_hud=true（无播报 OCR）-> 0 弹窗点击直接进服。
+    {
+        FakeClock clk_night;
+        int night_clicks = 0;
+        bool dummy_vis = false;
+        BroadcastTouch tb_night(night_clicks, dummy_vis);
+        petit::TouchGuard guard_night(tb_night, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+        ScriptFrameSource night_frames{[](int) {
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(55, 62, 74);
+            img.fill_rect_bgr({300, 140, 680, 200}, 150, 165, 180);
+            img.fill_rect_bgr({0, 440, 1280, 280}, 38, 42, 46);
+            for (int y = 415; y < 631; ++y) {
+                for (int x = 158; x < 374; ++x) {
+                    const int d2 = (x - 266) * (x - 266) + (y - 523) * (y - 523);
+                    if (d2 >= 72 * 72 && d2 <= 90 * 90) img.set_bgr(x, y, 238, 240, 244);
+                }
+            }
+            for (int y = 545; y < 629; ++y) {
+                for (int x = 920; x < 1004; ++x) {
+                    const int d2 = (x - 962) * (x - 962) + (y - 587) * (y - 587);
+                    if (d2 <= 34 * 34) img.set_bgr(x, y, 240, 242, 245);
+                }
+            }
+            return img;
+        }};
+        ScriptOcr night_ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("top_right_hud")) {
+                return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
+            }
+            return {};
+        }};
+        petit::TaskContext ctx_n{};
+        ctx_n.frames = &night_frames;
+        ctx_n.touch = &guard_night;
+        ctx_n.ocr = &night_ocr;
+        ctx_n.clock = &clk_night;
+        ctx_n.mapper = &mapper;
+        ctx_n.hud_probe = &hud;
+
+        const auto res_n = petit::run_start_game(ctx_n, cfg);
+        EXPECT_TRUE(res_n.success);
+        EXPECT_EQ(res_n.last_stage, petit::StartGameStage::ReadyHud);
+        EXPECT_EQ(night_clicks, 0);
+        EXPECT_EQ(res_n.popups_dismissed, 0);
+    }
+
+    // 10c. 无 hud_probe 且无播报 OCR 时的静态暗框误报 -> 熔断机制在 <=3 次点击内停止阻断，绝不超时！
+    {
+        FakeClock clk_cb;
+        int cb_clicks = 0;
+        bool cb_vis = true;
+        BroadcastTouch tb_cb(cb_clicks, cb_vis);
+        petit::TouchGuard guard_cb(tb_cb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+        ScriptFrameSource static_dark_frames{[](int) {
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(70, 140, 82);
+            img.fill_rect_bgr({300, 160, 680, 220}, 185, 200, 215);
+            img.fill_rect_bgr({220, 535, 840, 130}, 30, 34, 40);
+            img.fill_rect_bgr({420, 565, 340, 18}, 236, 238, 242);
+            return img;
+        }};
+        ScriptOcr cb_ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("top_right_hud")) {
+                return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
+            }
+            return {};
+        }};
+        petit::TaskContext ctx_cb{};
+        ctx_cb.frames = &static_dark_frames;
+        ctx_cb.touch = &guard_cb;
+        ctx_cb.ocr = &cb_ocr;
+        ctx_cb.clock = &clk_cb;
+        ctx_cb.mapper = &mapper;
+
+        const auto res_cb = petit::run_start_game(ctx_cb, cfg);
+        EXPECT_TRUE(res_cb.success);
+        EXPECT_EQ(res_cb.last_stage, petit::StartGameStage::ReadyHud);
+        EXPECT_TRUE(cb_clicks >= 1 && cb_clicks <= 3);
     }
 }

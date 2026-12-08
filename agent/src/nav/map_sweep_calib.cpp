@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <map>
 #include <optional>
 #include <string>
@@ -28,31 +29,71 @@ struct SweepCaptureResult {
     int expanded_tiles = 0;
     std::string south_stop_reason = "fixed_grid";
     OuterBorderLandRatios border_ratios{};
+    std::optional<std::size_t> player_tile_idx;
+    std::optional<PlayerArrowHit> player_tile_hit;
 };
 
 namespace {
 
 constexpr int kMaxAdaptiveRows = 12;
-constexpr int kMaxAdaptiveCols = 8;
+constexpr int kMaxAdaptiveCols = 10;
 constexpr double kAdaptiveLandThresh = 0.12;
 constexpr double kAdaptiveCornerRetryThresh = 0.14;
 constexpr int kAdaptiveBandPx = 28;
 constexpr double kStripUnchangedMadThresh = 1.5;
+constexpr double kCalibStopSettleS = 0.28;
+constexpr double kCalibTurnSettleS = 0.08;
+constexpr double kCalibSprintTapSettleS = 0.08;
+
+int adaptive_band_px_for_frame(int fh) {
+    if (fh <= 0) return kAdaptiveBandPx;
+    return std::max(12, static_cast<int>(std::lround(static_cast<double>(kAdaptiveBandPx) * (static_cast<double>(fh) / 720.0))));
+}
 
 std::optional<Rect> player_mask_from_hit(const std::optional<PlayerArrowHit>& hit, int w, int h) {
     if (!hit.has_value()) return std::nullopt;
     const Rect& b = hit->bbox_px;
-    return Rect{b.x - 56, b.y - 56, b.w + 112, b.h + 84}.clamped(w, h);
+    const double s = std::max(0.5, static_cast<double>(h) / 720.0);
+    // 扩大玩家周边屏蔽框以完整覆盖上方浮动名牌胶囊与任务/定位蓝环。
+    const int pad_x = static_cast<int>(std::lround(82.0 * s));
+    const int pad_top = static_cast<int>(std::lround(96.0 * s));
+    const int pad_bot = static_cast<int>(std::lround(48.0 * s));
+    return Rect{b.x - pad_x, b.y - pad_top, b.w + 2 * pad_x, b.h + pad_top + pad_bot}.clamped(w, h);
+}
+
+// 无惯性大地图拖动：非 Accessibility 模式 12 步匀速拖动并在终点按住 80ms 耗散 Unity 惯性；
+// Accessibility 单指模式退回慢速 swipe (>=400ms)。
+void swipe_map_no_inertia(TaskContext& ctx, int x0, int y0, int x1, int y1, int dur_ms) {
+    if (!ctx.touch || !ctx.clock || ctx.should_stop()) return;
+    const auto& cap = ctx.touch->capability();
+    if (cap.mode == BackendMode::Accessibility) {
+        (void)ctx.touch->swipe(x0, y0, x1, y1, std::max(dur_ms, 400), 0);
+        return;
+    }
+    constexpr int kSteps = 12;
+    constexpr double kEndHoldS = 0.08;
+    const double step_s = std::max(0.010, (static_cast<double>(std::max(dur_ms, 120)) * 0.001) / kSteps);
+    if (!ctx.touch->down(0, x0, y0)) {
+        (void)ctx.touch->swipe(x0, y0, x1, y1, std::max(dur_ms, 400), 0);
+        return;
+    }
+    for (int s = 1; s <= kSteps && !ctx.should_stop(); ++s) {
+        const double t = static_cast<double>(s) / static_cast<double>(kSteps);
+        const int mx = static_cast<int>(std::lround(static_cast<double>(x0) + static_cast<double>(x1 - x0) * t));
+        const int my = static_cast<int>(std::lround(static_cast<double>(y0) + static_cast<double>(y1 - y0) * t));
+        (void)ctx.touch->move(0, mx, my);
+        ctx.clock->sleep_s(step_s);
+    }
+    if (!ctx.should_stop()) {
+        ctx.clock->sleep_s(kEndHoldS);
+    }
+    (void)ctx.touch->up(0);
 }
 
 Rect viewport_roi_for_border(int fw, int fh) {
     if (fw >= 640 && fh >= 360) {
-        const Rect& base = SphericalUnwarpSpec{}.roi;
-        const int x0 = std::clamp(static_cast<int>(std::lround(base.x * fw / 1280.0)), 0, std::max(0, fw - 1));
-        const int y0 = std::clamp(static_cast<int>(std::lround(base.y * fh / 720.0)), 0, std::max(0, fh - 1));
-        const int rw = std::clamp(static_cast<int>(std::lround(base.w * fw / 1280.0)), 1, fw - x0);
-        const int rh = std::clamp(static_cast<int>(std::lround(base.h * fh / 720.0)), 1, fh - y0);
-        return {x0, y0, rw, rh};
+        const Rect roi = resolve_spherical_spec_for_frame(SphericalUnwarpSpec{}, fw, fh).roi.clamped(fw, fh);
+        if (!roi.empty()) return roi;
     }
     return {0, 0, fw, fh};
 }
@@ -83,12 +124,19 @@ void turn_camera_for_calib(TaskContext& ctx,
                            double deg_per_px) {
     const double dpp = std::clamp(deg_per_px, 0.08, 0.45);
     double rem = normalize_angle_deg(delta_deg);
+    bool moved = false;
     for (int i = 0; i < 8 && std::abs(rem) >= 3.0 && !ctx.should_stop(); ++i) {
         const double step = std::clamp(rem / dpp, -180.0, 180.0);
         if (std::abs(step) < 3.0) break;
-        (void)joy.drag_camera(step, 0.0, 4, 0.015, false);
+        (void)joy.drag_camera(step, 0.0, 8, 0.025, false);
+        moved = true;
         rem -= step * dpp;
-        sleep_interruptible(ctx, 0.03);
+        if (std::abs(rem) >= 3.0 && !ctx.should_stop()) {
+            sleep_interruptible(ctx, 0.12);
+        }
+    }
+    if (moved && !ctx.should_stop()) {
+        sleep_interruptible(ctx, kCalibTurnSettleS);
     }
 }
 
@@ -103,30 +151,60 @@ bool walk_leg_guarded_calib(TaskContext& ctx,
     StallDetector stall(4, 1.0, 0.15);
     auto prev_cap = ctx.frames->capture();
     const double mag = std::clamp(stick_mag, 0.25, 1.0);
+    const bool multitouch = joy.is_multitouch();
 
+    // 手机端奔跑键机制：需在按住左摇杆移动的同时持续长按冲刺圆钮 (960,575)（长按满 3s 才会松手不中断）；
+    // 多指模式下先推左摇杆再以 contact 2 全程按住冲刺键测纯奔跑速度，结束时由 joy.release_all() 统一释放。
+    const double hold_start_s = ctx.clock ? ctx.clock->now_s() : 0.0;
     if (sprint_tap && !ctx.should_stop()) {
-        (void)joy.tap_slot("sprint_button", 0.04, false);
-        sleep_interruptible(ctx, 0.05);
+        if (multitouch && ctx.touch && ctx.mapper) {
+            (void)joy.push(-VirtualJoystick::kPi * 0.5, mag);
+            const Point sp = ctx.mapper->point("sprint_button");
+            (void)ctx.touch->down(VirtualJoystick::kActionContact, sp.x, sp.y);
+            sleep_interruptible(ctx, 0.03);
+        } else {
+            (void)joy.tap_slot("sprint_button", 0.04, false);
+            sleep_interruptible(ctx, kCalibSprintTapSettleS);
+        }
     }
 
-    while (out_elapsed_s < duration_s && !ctx.should_stop()) {
-        const double dt = std::min(0.25, duration_s - out_elapsed_s);
-        const bool release_now = (out_elapsed_s + dt + 1e-4 >= duration_s);
+    const double move_start_s = (sprint_tap && !multitouch && ctx.clock) ? ctx.clock->now_s() : hold_start_s;
+    double nominal_s = 0.0;
+    bool stalled = false;
+    while (nominal_s + 1e-4 < duration_s && !ctx.should_stop()) {
+        const double rem = multitouch && ctx.clock
+                               ? std::max(0.0, duration_s - std::max(nominal_s, ctx.clock->now_s() - move_start_s))
+                               : (duration_s - nominal_s);
+        if (rem <= 1e-4) break;
+        const double dt = std::min(0.25, rem);
+        const bool release_now = (rem <= 0.25 + 1e-4);
         (void)joy.step_move(-VirtualJoystick::kPi * 0.5, mag, dt, release_now);
-        out_elapsed_s += dt;
-        if (ctx.should_stop()) break;
+        nominal_s += dt;
+        if (release_now || ctx.should_stop()) break;
         auto cur_cap = ctx.frames->capture();
         if (prev_cap.ok() && !prev_cap.value.empty() && cur_cap.ok() && !cur_cap.value.empty()) {
             const auto obs = vo.estimate(prev_cap.value.view(), cur_cap.value.view());
             if (stall.update(true, obs)) {
-                joy.release_all();
-                return true; // stalled
+                stalled = true;
+                break;
             }
         }
         prev_cap = std::move(cur_cap);
     }
-    joy.release_move();
-    return false;
+    joy.release_all();
+    const double hold_end_s = ctx.clock ? ctx.clock->now_s() : move_start_s;
+    // 多点触控下摇杆在 capture+VO 期间保持按下，精确到松杆时刻取挂钟与名义时长较大值避免高估或低估；
+    // 无障碍模式每步独立 swipe+gap，与日常寻路 step_along_path 保持同一名义时长口径。
+    if (multitouch && ctx.clock && hold_end_s > move_start_s) {
+        out_elapsed_s = std::clamp(std::max(nominal_s, hold_end_s - move_start_s), nominal_s, duration_s + 1.5);
+    } else {
+        out_elapsed_s = nominal_s;
+    }
+    // 松开摇杆后停稳等待角色惯性收脚，再开 M 图读取坐标以消除滑行误差。
+    if (!ctx.should_stop()) {
+        sleep_interruptible(ctx, kCalibStopSettleS);
+    }
+    return stalled;
 }
 
 std::optional<PlayerArrowHit> probe_calib_pose(TaskContext& ctx,
@@ -166,6 +244,7 @@ Result<SweepCaptureResult> capture_fixed_serpentine_tiles(TaskContext& ctx,
     const int fw = out.center_frame.width();
     const int fh = out.center_frame.height();
     const Rect vp_roi = viewport_roi_for_border(fw, fh);
+    const int band_px = adaptive_band_px_for_frame(fh);
     const auto name_cb = make_name_ocr_cb(ctx);
     const auto full_cb = make_full_ocr_cb(ctx);
 
@@ -173,26 +252,38 @@ Result<SweepCaptureResult> capture_fixed_serpentine_tiles(TaskContext& ctx,
         const auto ahit = detect_player_for_mask(out.center_frame.view(), name_cb, full_cb,
                                                  io_self_name, foot_offset_px);
         out.tiles.push_back({out.center_frame, 0, 0, player_mask_from_hit(ahit, fw, fh)});
-        out.border_ratios = compute_outer_border_land_ratios(out.tiles, kAdaptiveBandPx, vp_roi);
+        out.border_ratios = compute_outer_border_land_ratios(out.tiles, band_px, vp_roi);
         return Result<SweepCaptureResult>::success(std::move(out));
     }
 
-    const int step_x = static_cast<int>(std::lround(fw * (1.0 - overlap) * 0.5));
-    const int step_y = static_cast<int>(std::lround(fh * (1.0 - overlap) * 0.5));
-    const int cx = fw / 2;
-    const int cy = fh / 2;
+    // 按实际地图裁剪视口 vp_roi 收紧步幅（保留 >= 55~62% 重叠抗球面边缘拉伸），全程无惯性拖动。
+    const double eff_step_ratio = std::clamp((1.0 - overlap) * 0.90, 0.16, 0.56);
+    const int step_x = std::clamp(static_cast<int>(std::lround(vp_roi.w * eff_step_ratio * 0.5)),
+                                  20, std::max(20, vp_roi.w * 19 / 100));
+    const int step_y = std::clamp(static_cast<int>(std::lround(vp_roi.h * eff_step_ratio * 0.5)),
+                                  16, std::max(16, vp_roi.h * 20 / 100));
+    const int cx = vp_roi.x + vp_roi.w / 2;
+    const int cy = vp_roi.y + vp_roi.h / 2;
+    const int min_x = std::min(cx, vp_roi.x + 8);
+    const int max_x = std::max(cx, vp_roi.right() - 8);
+    const int min_y = std::min(cy, vp_roi.y + 8);
+    const int max_y = std::max(cy, vp_roi.bottom() - 8);
 
     auto pan_delta = [&](int dc, int dr) {
         while (dc != 0 && !ctx.should_stop()) {
             const int s = (dc > 0) ? 1 : -1;
-            (void)ctx.touch->swipe(cx + s * step_x, cy, cx - s * step_x, cy, 260, 0);
-            sleep_interruptible(ctx, 0.32);
+            const int x0 = std::clamp(cx + s * step_x, min_x, max_x);
+            const int x1 = std::clamp(cx - s * step_x, min_x, max_x);
+            swipe_map_no_inertia(ctx, x0, cy, x1, cy, 280);
+            sleep_interruptible(ctx, 0.28);
             dc -= s;
         }
         while (dr != 0 && !ctx.should_stop()) {
             const int s = (dr > 0) ? 1 : -1;
-            (void)ctx.touch->swipe(cx, cy + s * step_y, cx, cy - s * step_y, 260, 0);
-            sleep_interruptible(ctx, 0.32);
+            const int y0 = std::clamp(cy + s * step_y, min_y, max_y);
+            const int y1 = std::clamp(cy - s * step_y, min_y, max_y);
+            swipe_map_no_inertia(ctx, cx, y0, cx, y1, 280);
+            sleep_interruptible(ctx, 0.28);
             dr -= s;
         }
     };
@@ -224,11 +315,11 @@ Result<SweepCaptureResult> capture_fixed_serpentine_tiles(TaskContext& ctx,
     if (ctx.should_stop()) {
         return Result<SweepCaptureResult>::failure("任务已停止");
     }
-    out.border_ratios = compute_outer_border_land_ratios(out.tiles, kAdaptiveBandPx, vp_roi);
+    out.border_ratios = compute_outer_border_land_ratios(out.tiles, band_px, vp_roi);
     return Result<SweepCaptureResult>::success(std::move(out));
 }
 
-// 四边见海自适应全岛蛇形扫图（上限 12x8）：
+// 四边见海自适应全岛蛇形扫图（上限 12x10）：
 // 含东侧先外扩防阶梯缺口、球面边角触底回中段列 mid_c 重试与 1 行北侧回滑兜底。
 Result<SweepCaptureResult> capture_adaptive_ocean_tiles(TaskContext& ctx,
                                                         int base_cols,
@@ -255,41 +346,69 @@ Result<SweepCaptureResult> capture_adaptive_ocean_tiles(TaskContext& ctx,
     const int fw = out.center_frame.width();
     const int fh = out.center_frame.height();
     const Rect vp_roi = viewport_roi_for_border(fw, fh);
+    const int band_px = adaptive_band_px_for_frame(fh);
     const auto name_cb = make_name_ocr_cb(ctx);
     const auto full_cb = make_full_ocr_cb(ctx);
 
-    const int half_h = std::clamp(static_cast<int>(std::lround(fw * (1.0 - overlap) * 0.45)), 40, fw / 3);
-    const int half_v = std::clamp(static_cast<int>(std::lround(fh * (1.0 - overlap) * 0.38)), 30, fh / 3);
-    const int big_hv = std::min(fh / 3, half_v + std::max(16, static_cast<int>(std::lround(40.0 * fh / 720.0))));
-    const int cx = fw / 2;
-    const int cy = static_cast<int>(std::lround(fh * (290.0 / 720.0)));
+    // 围绕裁剪视口中心收紧步幅（保留 >= 55~62% 重叠抗球面边缘拉伸；720p 下 H<=426px, V<=160px, big_V<=175px）。
+    const double step_ratio = std::clamp((1.0 - overlap) * 0.90, 0.16, 0.56);
+    const int half_h = std::clamp(static_cast<int>(std::lround(vp_roi.w * step_ratio * 0.5)),
+                                  32, std::max(32, vp_roi.w * 19 / 100));
+    const int half_v = std::clamp(static_cast<int>(std::lround(vp_roi.h * step_ratio * 0.5)),
+                                  24, std::max(24, vp_roi.h * 20 / 100));
+    const int big_hv = std::clamp(half_v + std::max(8, static_cast<int>(std::lround(10.0 * fh / 720.0))),
+                                  half_v, std::max(half_v, vp_roi.h * 22 / 100));
+    const int cx = vp_roi.x + vp_roi.w / 2;
+    const int cy = vp_roi.y + vp_roi.h / 2;
+    const int min_x = std::min(cx, vp_roi.x + 8);
+    const int max_x = std::max(cx, vp_roi.right() - 8);
+    const int min_y = std::min(cy, vp_roi.y + 8);
+    const int max_y = std::max(cy, vp_roi.bottom() - 8);
 
     auto swipe_dir = [&](int dr, int dc, int hv_px, bool record_step) {
         const int dur = record_step ? 320 : 280;
         const double settle = record_step ? 0.28 : 0.22;
         if (dc > 0) {
-            (void)ctx.touch->swipe(cx + half_h, cy, cx - half_h, cy, dur, 0);
+            swipe_map_no_inertia(ctx,
+                                 std::clamp(cx + half_h, min_x, max_x), cy,
+                                 std::clamp(cx - half_h, min_x, max_x), cy, dur);
         } else if (dc < 0) {
-            (void)ctx.touch->swipe(cx - half_h, cy, cx + half_h, cy, dur, 0);
+            swipe_map_no_inertia(ctx,
+                                 std::clamp(cx - half_h, min_x, max_x), cy,
+                                 std::clamp(cx + half_h, min_x, max_x), cy, dur);
         } else if (dr > 0) {
-            (void)ctx.touch->swipe(cx, cy + hv_px, cx, cy - hv_px, dur, 0);
+            swipe_map_no_inertia(ctx,
+                                 cx, std::clamp(cy + hv_px, min_y, max_y),
+                                 cx, std::clamp(cy - hv_px, min_y, max_y), dur);
         } else {
-            (void)ctx.touch->swipe(cx, cy - hv_px, cx, cy + hv_px, dur, 0);
+            swipe_map_no_inertia(ctx,
+                                 cx, std::clamp(cy - hv_px, min_y, max_y),
+                                 cx, std::clamp(cy + hv_px, min_y, max_y), dur);
         }
         sleep_interruptible(ctx, settle);
+    };
+
+    // 基于中心帧（及后续新帧）执行暖黄昏色温门控，确保日间绿草岛绝不误停扫、黄昏外圈纯海瓦片可准确停扫。
+    bool island_is_sunset = is_warm_sunset_map_scene(out.center_frame.subview(vp_roi));
+    auto tile_border_land = [&](const Image& frame, int side) -> double {
+        const ImageView vp = frame.subview(vp_roi);
+        if (!island_is_sunset && is_warm_sunset_map_scene(vp)) {
+            island_is_sunset = true;
+        }
+        return border_land_ratio(vp, side, band_px, std::optional<bool>(island_is_sunset));
     };
 
     // 先从初始居中视野锚定至西北角（最多各推 b_cols/2 + 1、b_rows/2 + 1 步，见海或触顶/左即停）。
     Image cur = out.center_frame;
     for (int s = 0; s < std::max(1, b_cols / 2 + 1) && !ctx.should_stop(); ++s) {
-        if (border_land_ratio(cur.subview(vp_roi), /*side=W*/ 2, kAdaptiveBandPx) < kAdaptiveLandThresh) break;
+        if (tile_border_land(cur, /*side=W*/ 2) < kAdaptiveLandThresh) break;
         swipe_dir(0, -1, half_v, false);
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty() || is_strip_unchanged(cur.view(), cap.value.view(), vp_roi)) break;
         cur = std::move(cap.value);
     }
     for (int s = 0; s < std::max(1, b_rows / 2 + 1) && !ctx.should_stop(); ++s) {
-        if (border_land_ratio(cur.subview(vp_roi), /*side=N*/ 0, kAdaptiveBandPx) < kAdaptiveLandThresh) break;
+        if (tile_border_land(cur, /*side=N*/ 0) < kAdaptiveLandThresh) break;
         swipe_dir(-1, 0, half_v, false);
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty() || is_strip_unchanged(cur.view(), cap.value.view(), vp_roi)) break;
@@ -307,8 +426,26 @@ Result<SweepCaptureResult> capture_adaptive_ocean_tiles(TaskContext& ctx,
         if (captured.count({r, c}) != 0) return;
         const auto ahit = detect_player_for_mask(img.view(), name_cb, full_cb,
                                                  io_self_name, foot_offset_px);
-        captured[{r, c}] = out.tiles.size();
+        const std::size_t tidx = out.tiles.size();
+        captured[{r, c}] = tidx;
         out.tiles.push_back({img, c, r, player_mask_from_hit(ahit, fw, fh)});
+        if (ahit.has_value()) {
+            // 优先保留最靠近画面中心且置信度最高的瓦片玩家命中，供角色在南岸/画外时也能触发三速自动标定。
+            const double cx_f = fw * 0.5;
+            const double cy_f = fh * 0.44;
+            const double d_new = std::hypot(ahit->foot_px.x - cx_f, ahit->foot_px.y - cy_f);
+            bool take = !out.player_tile_hit.has_value();
+            if (!take) {
+                const double d_old = std::hypot(out.player_tile_hit->foot_px.x - cx_f,
+                                                out.player_tile_hit->foot_px.y - cy_f);
+                take = (d_new + 24.0 < d_old) ||
+                       (std::abs(d_new - d_old) <= 24.0 && ahit->confidence > out.player_tile_hit->confidence);
+            }
+            if (take) {
+                out.player_tile_idx = tidx;
+                out.player_tile_hit = ahit;
+            }
+        }
         min_c = std::min(min_c, c);
         max_c = std::max(max_c, c);
         min_r = std::min(min_r, r);
@@ -348,7 +485,7 @@ Result<SweepCaptureResult> capture_adaptive_ocean_tiles(TaskContext& ctx,
             if (aborted) return false;
             if (!moved) {
                 const int side = (sc > 0) ? 3 : 2; // 3=E, 2=W
-                if (border_land_ratio(cur.subview(vp_roi), side, kAdaptiveBandPx) >= kAdaptiveLandThresh) {
+                if (tile_border_land(cur, side) >= kAdaptiveLandThresh) {
                     moved = move_step(0, sc, rec);
                     if (aborted) return false;
                 }
@@ -363,7 +500,7 @@ Result<SweepCaptureResult> capture_adaptive_ocean_tiles(TaskContext& ctx,
         while (!aborted && !ctx.should_stop()) {
             const int nxt_c = cur_c + dc;
             if ((nxt_c < min_c || nxt_c > max_c) && (max_c - min_c + 1) >= kMaxAdaptiveCols) break;
-            if (border_land_ratio(cur.subview(vp_roi), side, kAdaptiveBandPx) < kAdaptiveLandThresh) break;
+            if (tile_border_land(cur, side) < kAdaptiveLandThresh) break;
             const bool rec = (captured.count({cur_r, nxt_c}) == 0);
             if (!move_step(0, dc, rec)) break;
         }
@@ -404,7 +541,7 @@ Result<SweepCaptureResult> capture_adaptive_ocean_tiles(TaskContext& ctx,
         bool has_south_land = false;
         for (const auto& [rc, idx] : captured) {
             if (rc.first != cur_r) continue;
-            const double rv = border_land_ratio(out.tiles[idx].bgr.subview(vp_roi), /*side=S*/ 1, kAdaptiveBandPx);
+            const double rv = tile_border_land(out.tiles[idx].bgr, /*side=S*/ 1);
             row_items.push_back({rc.second, rv});
             if (rv >= kAdaptiveLandThresh) has_south_land = true;
         }
@@ -474,7 +611,7 @@ Result<SweepCaptureResult> capture_adaptive_ocean_tiles(TaskContext& ctx,
     bool top_trunc = false;
     for (const auto& [rc, idx] : captured) {
         if (rc.first == min_r &&
-            border_land_ratio(out.tiles[idx].bgr.subview(vp_roi), /*side=N*/ 0, kAdaptiveBandPx) >= kAdaptiveLandThresh) {
+            tile_border_land(out.tiles[idx].bgr, /*side=N*/ 0) >= kAdaptiveLandThresh) {
             top_trunc = true;
             break;
         }
@@ -512,7 +649,7 @@ Result<SweepCaptureResult> capture_adaptive_ocean_tiles(TaskContext& ctx,
     }
     out.eff_rows = max_r - min_r + 1;
     out.eff_cols = max_c - min_c + 1;
-    out.border_ratios = compute_outer_border_land_ratios(out.tiles, kAdaptiveBandPx, vp_roi);
+    out.border_ratios = compute_outer_border_land_ratios(out.tiles, band_px, vp_roi);
     return Result<SweepCaptureResult>::success(std::move(out));
 }
 
@@ -592,9 +729,10 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
             const Point goal_pt{std::clamp(static_cast<int>(std::floor(spot->x)), 0, std::max(0, grid.width() - 1)),
                                 std::clamp(static_cast<int>(std::floor(spot->y)), 0, std::max(0, grid.height() - 1))};
             const auto path = plan_flat_calibration_path(grid, start_pt, goal_pt);
-            if (path.found && path.waypoints.size() >= 2u) {
+            if (path.found && !path.waypoints.empty()) {
                 petit::detail::emit_info(ctx, "原地标定直道不足，沿纯平无跳跃 A* 迁址至开阔平地");
-                for (std::size_t i = 1; i < path.waypoints.size() && !ctx.should_stop(); ++i) {
+                // 从 i=0 开始遍历：未吸附起点会被 seg_d<0.35 自动跳过，建筑边吸附起点则先踏上 waypoints[0] 脱困格。
+                for (std::size_t i = 0; i < path.waypoints.size() && !ctx.should_stop(); ++i) {
                     const auto& wp = path.waypoints[i];
                     const double seg_d = std::hypot(wp.x - cur_xy.x, wp.y - cur_xy.y);
                     if (seg_d < 0.35) continue;
@@ -652,35 +790,88 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
     joy.release_all();
     if (ctx.should_stop()) return;
 
-    // (1) 正常走速 v_walk 实测。
+    // (1) 正常走速 v_walk 实测（若首段因摇杆起步延迟导致位移过短，自动追加一次 2.0s 延步重试）。
+    auto measure_walk_leg = [&](const Vec2d& origin_xy,
+                                double origin_yaw,
+                                double leg_dur_s,
+                                Vec2d& out_xy1,
+                                double& out_dist,
+                                double& out_el,
+                                bool& out_yaw_known,
+                                double& out_yaw_deg) -> bool {
+        out_el = 0.0;
+        const bool st = walk_leg_guarded_calib(ctx, joy, leg_dur_s, 1.0, false, out_el);
+        joy.release_all();
+        if (st || out_el < 0.35 || ctx.should_stop()) return false;
+        Pose2D p_pred{};
+        p_pred.x = origin_xy.x;
+        p_pred.y = origin_xy.y;
+        p_pred.yaw_deg = origin_yaw;
+        const auto hit = probe_calib_pose(ctx, meta, p_pred, calib, assume_min_zoom, grace_s, pano_bgr);
+        if (!hit.has_value()) return false;
+        out_xy1 = meta.px_to_tile(hit->foot_px.x, hit->foot_px.y);
+        out_dist = std::hypot(out_xy1.x - origin_xy.x, out_xy1.y - origin_xy.y);
+        out_yaw_known = hit->yaw_known;
+        out_yaw_deg = hit->yaw_deg;
+        return true;
+    };
+
+    Vec2d walk_origin_xy = cur_xy;
+    Vec2d xy_w1 = cur_xy;
+    double dist_w = 0.0;
     double el_w = 0.0;
-    const bool st_w = walk_leg_guarded_calib(ctx, joy, 1.4, 1.0, false, el_w);
-    joy.release_all();
-    if (st_w || el_w < 0.35 || ctx.should_stop()) {
-        petit::detail::emit_warn(ctx, "平地标定正常走阶段遇阻，保留默认标定");
+    bool w1_yk = false;
+    double w1_yaw = cur_yaw;
+    if (!measure_walk_leg(walk_origin_xy, cur_yaw, 1.4, xy_w1, dist_w, el_w, w1_yk, w1_yaw)) {
+        petit::detail::emit_warn(ctx, "平地标定正常走阶段遇阻或定位失败，保留默认标定");
         return;
     }
-    Pose2D pred{};
-    pred.x = cur_xy.x;
-    pred.y = cur_xy.y;
-    pred.yaw_deg = cur_yaw;
-    const auto p_w1 = probe_calib_pose(ctx, meta, pred, calib, assume_min_zoom, grace_s, pano_bgr);
-    if (!p_w1.has_value()) return;
-    const Vec2d xy_w1 = meta.px_to_tile(p_w1->foot_px.x, p_w1->foot_px.y);
-    const double dist_w = std::hypot(xy_w1.x - cur_xy.x, xy_w1.y - cur_xy.y);
+    if (dist_w < 0.80 && !ctx.should_stop()) {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf),
+                      "平地标定首段位移过短（dist=%.2f tiles, dt=%.2fs），自动延步至 2.0s 重试测速",
+                      dist_w, el_w);
+        petit::detail::emit_info(ctx, buf);
+        const Vec2d retry_origin = xy_w1;
+        const double retry_yaw = w1_yk ? w1_yaw : cur_yaw;
+        Vec2d xy_w2 = retry_origin;
+        double dist_w2 = 0.0;
+        double el_w2 = 0.0;
+        bool w2_yk = false;
+        double w2_yaw = retry_yaw;
+        if (measure_walk_leg(retry_origin, retry_yaw, 2.0, xy_w2, dist_w2, el_w2, w2_yk, w2_yaw) &&
+            dist_w2 > dist_w) {
+            walk_origin_xy = retry_origin;
+            xy_w1 = xy_w2;
+            dist_w = dist_w2;
+            el_w = el_w2;
+            w1_yk = w2_yk;
+            w1_yaw = w2_yaw;
+        }
+    }
     const double v_walk_meas = dist_w / std::max(0.35, el_w);
     if (dist_w < 0.35 || v_walk_meas < 0.5 || v_walk_meas > 8.0) {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf),
+                      "平地标定实测步行速度异常（dist=%.2f tiles, dt=%.2fs, v=%.2f），回退清洗后默认标定",
+                      dist_w, el_w, v_walk_meas);
+        petit::detail::emit_warn(ctx, buf);
         sanitize_calibration(calib);
         return;
     }
     double v_walk = v_walk_meas;
     double v_sprint = std::clamp(v_walk * 1.45, v_walk, 12.0);
     double v_slow = std::clamp(v_walk * 0.55, 0.25, v_walk);
-    double last_brg = normalize_angle_deg(std::atan2(xy_w1.x - cur_xy.x, -(xy_w1.y - cur_xy.y)) * kRadToDeg);
+    double last_brg = normalize_angle_deg(
+        std::atan2(xy_w1.x - walk_origin_xy.x, -(xy_w1.y - walk_origin_xy.y)) * kRadToDeg);
     double last_dist = dist_w;
     cur_xy = xy_w1;
-    cur_yaw = p_w1->yaw_known ? p_w1->yaw_deg : last_brg;
+    cur_yaw = w1_yk ? w1_yaw : last_brg;
     double active_dir = last_brg;
+    Pose2D pred{};
+    pred.x = cur_xy.x;
+    pred.y = cur_xy.y;
+    pred.yaw_deg = cur_yaw;
 
     // (2) 冲刺 v_sprint 实测（折返 180° 复用洁净直道，起步已冲刺则自动互换）。
     if (!ctx.should_stop()) {
@@ -688,7 +879,7 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
         active_dir = normalize_angle_deg(active_dir + 180.0);
         last_dist = 0.0;
         double el_s = 0.0;
-        const bool st_s = walk_leg_guarded_calib(ctx, joy, 1.2, 1.0, true, el_s);
+        const bool st_s = walk_leg_guarded_calib(ctx, joy, 1.8, 1.0, true, el_s);
         joy.release_all();
         if (!st_s && el_s >= 0.30 && !ctx.should_stop()) {
             pred.x = cur_xy.x;
@@ -720,7 +911,7 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
         active_dir = normalize_angle_deg(active_dir + 180.0);
         last_dist = 0.0;
         double el_sl = 0.0;
-        const bool st_sl = walk_leg_guarded_calib(ctx, joy, 1.2, 0.50, false, el_sl);
+        const bool st_sl = walk_leg_guarded_calib(ctx, joy, 1.8, 0.45, false, el_sl);
         joy.release_all();
         if (!st_sl && el_sl >= 0.30 && !ctx.should_stop()) {
             pred.x = cur_xy.x;
@@ -747,8 +938,8 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
     if (!ctx.should_stop()) {
         constexpr double kTurnDx720 = 180.0;
         const double yaw_t0 = cur_yaw;
-        (void)joy.drag_camera(kTurnDx720, 0.0, 5, 0.015, false);
-        sleep_interruptible(ctx, 0.10);
+        (void)joy.drag_camera(kTurnDx720, 0.0, 8, 0.025, false);
+        sleep_interruptible(ctx, 0.12);
         double el_t = 0.0;
         const bool st_t = walk_leg_guarded_calib(ctx, joy, 0.80, 1.0, false, el_t);
         joy.release_all();
@@ -780,6 +971,14 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
     calib.deg_per_camera_px = dpp_est;
     calib.speed_calibrated = true;
     sanitize_calibration(calib);
+    {
+        char buf[180];
+        std::snprintf(buf, sizeof(buf),
+                      "平地多速度标定完成：v_walk=%.2f v_sprint=%.2f v_slow=%.2f deg_per_px=%.3f (yaw_cal=%s)",
+                      calib.v_walk, calib.v_sprint, calib.v_slow_walk, calib.deg_per_camera_px,
+                      calib.yaw_calibrated ? "true" : "false");
+        petit::detail::emit_ok(ctx, buf);
+    }
 }
 
 // 将新拼接全景图按 (reg_dx, reg_dy) 重采样回 prev 画布坐标系，保证零坐标系撕裂。

@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "petit/coastal_contour.hpp"
+
 namespace petit {
 
 using namespace water_detail;
@@ -40,6 +42,177 @@ void push_or_merge_shadow(std::vector<FishShadow>& list, FishShadow cand, double
     }
     cand.quality = classify_fish_quality(cand);
     list.push_back(std::move(cand));
+}
+
+struct SafeFrameGeom {
+    double rx = 1.0;
+    double ry = 1.0;
+    double frame_s = 1.0;
+    double safe_x0 = 0.0;
+    double safe_y0 = 0.0;
+    double safe_x1 = 0.0;
+    double safe_y1 = 0.0;
+    Point player_pt{};
+};
+
+SafeFrameGeom compute_safe_frame_geom(const ImageView& frame_bgr,
+                                      const CoordMapper& mapper,
+                                      double player_y_720 = 410.0) {
+    SafeFrameGeom g{};
+    const double fw = static_cast<double>(std::max(1, frame_bgr.width()));
+    const double fh = static_cast<double>(std::max(1, frame_bgr.height()));
+    const double mfw = static_cast<double>(std::max(1, mapper.frame_width()));
+    const double mfh = static_cast<double>(std::max(1, mapper.frame_height()));
+    const Rect safe = mapper.safe_rect();
+    const double ui_s = std::max(0.25, mapper.scale());
+
+    g.rx = fw / mfw;
+    g.ry = fh / mfh;
+    g.frame_s = std::max(0.25, ui_s * g.ry);
+    g.safe_x0 = std::clamp(static_cast<double>(safe.x) * g.rx, 0.0, fw);
+    g.safe_y0 = std::clamp(static_cast<double>(safe.y) * g.ry, 0.0, fh);
+    g.safe_x1 = std::clamp(static_cast<double>(safe.right()) * g.rx, g.safe_x0, fw);
+    g.safe_y1 = std::clamp(static_cast<double>(safe.bottom()) * g.ry, g.safe_y0, fh);
+    const double px = (static_cast<double>(safe.x) + static_cast<double>(safe.w) * 0.5) * g.rx;
+    const double py = (static_cast<double>(safe.y) + player_y_720 * ui_s) * g.ry;
+    g.player_pt = {
+        std::clamp(static_cast<int>(std::lround(px)), 0, std::max(0, frame_bgr.width() - 1)),
+        std::clamp(static_cast<int>(std::lround(py)), 0, std::max(0, frame_bgr.height() - 1)),
+    };
+    return g;
+}
+
+// 将整帧 letterbox YOLOv8n (fish_det.onnx) 检出框叠加 HUD/码头/角色区/exclude_xy/近岸水域距离门控。
+std::vector<FishShadow> detect_fish_via_onnx_primary(const ImageView& frame_bgr,
+                                                     const CoordMapper& mapper,
+                                                     const FishDetectorOnnx& fish_onnx,
+                                                     const ImageView& water_mask_small,
+                                                     const ImageView& pier_mask_small,
+                                                     std::optional<Point> exclude_xy,
+                                                     std::string_view target_quality,
+                                                     double min_y_720,
+                                                     double max_y_720,
+                                                     double water_tol_px_720,
+                                                     bool strict_water_inside,
+                                                     bool bazaar_layout,
+                                                     double player_y_720) {
+    std::vector<FishShadow> out;
+    if (water_mask_small.empty() || water_mask_small.channels() != 1) {
+        return out;
+    }
+    const int min_water_small = bazaar_layout ? 150 : area_from_720(8000);
+    if (count_nonzero(water_mask_small) < min_water_small) {
+        return out;
+    }
+
+    const auto boxes = fish_onnx.detect(frame_bgr, /*conf_fish=*/0.20, /*conf_gold=*/0.26, /*nms_iou=*/0.45);
+    if (boxes.empty()) {
+        return out;
+    }
+
+    const SafeFrameGeom geom = compute_safe_frame_geom(frame_bgr, mapper, player_y_720);
+    const int fw = frame_bgr.width();
+    const int fh = frame_bgr.height();
+    const Image hud_valid = build_hud_valid_mask_small(kWorkW, kWorkH, bazaar_layout, &mapper);
+
+    std::vector<float> dist_to_water;
+    float max_water_small_dist = 0.0f;
+    if (!strict_water_inside) {
+        dist_to_water = compute_edt_l2(water_mask_small);
+        const double px_per_sx = static_cast<double>(fw) / static_cast<double>(std::max(1, water_mask_small.width()));
+        const double px_per_sy = static_cast<double>(fh) / static_cast<double>(std::max(1, water_mask_small.height()));
+        const double avg_px_per_small = 0.5 * (px_per_sx + px_per_sy);
+        max_water_small_dist = static_cast<float>((water_tol_px_720 * geom.frame_s) / std::max(1.0, avg_px_per_small));
+    }
+
+    const double min_y = geom.safe_y0 + min_y_720 * geom.frame_s;
+    const double max_y = geom.safe_y0 + max_y_720 * geom.frame_s;
+    const double min_x = geom.safe_x0 + 12.0 * geom.frame_s;
+    const double max_x = geom.safe_x1 - 12.0 * geom.frame_s;
+    const bool has_pier = !pier_mask_small.empty() && pier_mask_small.channels() == 1;
+
+    for (const auto& b : boxes) {
+        const double bw = b.x2 - b.x1;
+        const double bh = b.y2 - b.y1;
+        if (bw <= 1.0 || bh <= 1.0) continue;
+        const double fcx = 0.5 * (b.x1 + b.x2);
+        const double fcy = 0.5 * (b.y1 + b.y2);
+        if (fcy < min_y || fcy > max_y || fcx < min_x || fcx > max_x) {
+            continue;
+        }
+
+        // 1. 20:9 / safe_insets 精确 HUD 遮罩剔除。
+        const int hx = std::clamp(static_cast<int>(std::lround(fcx * kWorkW / std::max(1, fw))), 0, kWorkW - 1);
+        const int hy = std::clamp(static_cast<int>(std::lround(fcy * kWorkH / std::max(1, fh))), 0, kWorkH - 1);
+        if (hud_valid.row(hy)[hx] == 0) {
+            continue;
+        }
+
+        // 2. 木码头掩膜剔除（避免木板阴影与桩柱误报鱼影）。
+        if (has_pier) {
+            const int px = std::clamp(
+                static_cast<int>(std::lround(fcx * pier_mask_small.width() / std::max(1, fw))),
+                0, pier_mask_small.width() - 1);
+            const int py = std::clamp(
+                static_cast<int>(std::lround(fcy * pier_mask_small.height() / std::max(1, fh))),
+                0, pier_mask_small.height() - 1);
+            if (pier_mask_small.row(py)[px] != 0) {
+                continue;
+            }
+        }
+
+        // 3. 角色中心区剔除（防角色服饰/头饰/背饰被误判为金鱼或暗鱼）。
+        if (std::abs(fcx - geom.player_pt.x) <= 36.0 * geom.frame_s &&
+            fcy >= (geom.player_pt.y - 96.0 * geom.frame_s) &&
+            fcy <= (geom.player_pt.y + 28.0 * geom.frame_s)) {
+            continue;
+        }
+
+        // 4. exclude_xy 椭圆剔除（防刚取消点位或活动准星自检）。
+        if (in_exclude_ellipse(fcx, fcy, exclude_xy, 78.0 * geom.frame_s, 54.0 * geom.frame_s)) {
+            continue;
+        }
+
+        // 5. 水域门控（海岸允许 22*s px 近岸容差，绝不在干沙滩误报鱼影）。
+        const int wx = std::clamp(
+            static_cast<int>(std::lround(fcx * water_mask_small.width() / std::max(1, fw))),
+            0, water_mask_small.width() - 1);
+        const int wy = std::clamp(
+            static_cast<int>(std::lround(fcy * water_mask_small.height() / std::max(1, fh))),
+            0, water_mask_small.height() - 1);
+        if (strict_water_inside) {
+            if (water_mask_small.row(wy)[wx] == 0) {
+                continue;
+            }
+        } else if (!dist_to_water.empty()) {
+            const float d_small = dist_to_water[static_cast<std::size_t>(wy * water_mask_small.width() + wx)];
+            if (d_small > max_water_small_dist) {
+                continue;
+            }
+        }
+
+        FishShadow fs{};
+        fs.cx = static_cast<int>(std::lround(fcx));
+        fs.cy = static_cast<int>(std::lround(fcy));
+        fs.box = {static_cast<int>(std::floor(b.x1)),
+                  static_cast<int>(std::floor(b.y1)),
+                  std::max(1, static_cast<int>(std::ceil(bw))),
+                  std::max(1, static_cast<int>(std::ceil(bh)))};
+        // 对齐上游 coastal_ai.py:295：椭圆鱼影面积 ≈ bw * bh * 0.55，再归一化至 720p。
+        fs.area_px_720 = std::max(
+            1, static_cast<int>(std::lround((bw * bh * 0.55) / (geom.frame_s * geom.frame_s))));
+        fs.score = b.score;
+        fs.peak_contrast = b.score * 100.0;
+        fs.is_gold = b.is_gold;
+        fs.from_onnx = true;
+        fs.branch = b.is_gold ? "ai_gold" : "ai_fish";
+        fs.quality = classify_fish_quality(fs);
+        out.push_back(std::move(fs));
+    }
+
+    std::erase_if(out, [&](const FishShadow& f) { return !matches_target_quality(f, target_quality); });
+    sort_fish_shadows(out, geom.player_pt, target_quality);
+    return out;
 }
 
 } // namespace
@@ -115,13 +288,71 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
                                             const FishDetector* fallback_detector,
                                             bool use_onnx,
                                             std::optional<Point> exclude_xy,
-                                            std::string_view target_quality) {
+                                            std::string_view target_quality,
+                                            const FishDetectorOnnx* fish_onnx,
+                                            const ImageView& pier_mask_small) {
     std::vector<FishShadow> out;
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return out;
 
     OceanSegmentResult owned;
-    const OceanSegmentResult& ocean = cached_ocean ? *cached_ocean : (owned = segment_open_ocean(frame_bgr));
-    const Image fish_water = segment_fish_water_candidates(frame_bgr, &ocean);
+    const OceanSegmentResult& ocean =
+        cached_ocean ? *cached_ocean : (owned = segment_open_ocean(frame_bgr, &mapper));
+
+    // 主检测路径：优先使用整帧 letterbox YOLOv8n (fish_det.onnx)，完整覆盖 20:9 左右边缘零截断。
+    // 移动端赶海浅滩（亮青绿涉水区 H=72..112, S>=95, V>=70, G-R>=26, B-R>=18）虽不属于深海导航掩膜，
+    // 但仍会刷新可钓鱼影；仅对鱼影水域门控并入亮青绿浅滩掩膜，既拦截干沙滩蟹贝/内陆误报，又放行浅滩鱼影。
+    if (use_onnx && fish_onnx != nullptr && fish_onnx->ready()) {
+        Image combined_water;
+        ImageView water_gate = ocean.mask_small.view();
+        if (!ocean.from_onnx) {
+            combined_water = segment_fish_water_candidates(frame_bgr, &ocean, &mapper);
+            water_gate = combined_water.view();
+        } else if (!ocean.mask_small.empty() && ocean.mask_small.width() == kWorkW &&
+                   ocean.mask_small.height() == kWorkH &&
+                   count_nonzero(ocean.mask_small.view()) > 0) {
+            const Image small = downsample_work(frame_bgr);
+            const Image hsv = bgr_to_hsv(small.view());
+            const Image hud_valid = build_hud_valid_mask_small(kWorkW, kWorkH, false, &mapper);
+            Image tidal(kWorkW, kWorkH, 1, 0);
+            int tidal_raw_px = 0;
+            for (int y = 0; y < kWorkH; ++y) {
+                const std::uint8_t* vr = hud_valid.row(y);
+                const std::uint8_t* br = small.row(y);
+                const std::uint8_t* hr = hsv.row(y);
+                std::uint8_t* dst = tidal.row(y);
+                for (int x = 0; x < kWorkW; ++x) {
+                    if (vr[x] == 0) continue;
+                    const int b = br[x * 3 + 0];
+                    const int g = br[x * 3 + 1];
+                    const int r = br[x * 3 + 2];
+                    const int h = hr[x * 3 + 0];
+                    const int s = hr[x * 3 + 1];
+                    const int v = hr[x * 3 + 2];
+                    if (h >= 72 && h <= 112 && s >= 95 && v >= 70 &&
+                        (g - r) >= 26 && (b - r) >= 18) {
+                        dst[x] = 255;
+                        ++tidal_raw_px;
+                    }
+                }
+            }
+            if (tidal_raw_px >= area_from_720(6000)) {
+                tidal = clean_water_mask(tidal.view(), 3, 6000, 15, 16000);
+                if (count_nonzero(tidal.view()) >= area_from_720(6000)) {
+                    combined_water = or_binary(ocean.mask_small.view(), tidal.view());
+                    water_gate = combined_water.view();
+                }
+            }
+        }
+        return detect_fish_via_onnx_primary(frame_bgr, mapper, *fish_onnx, water_gate, pier_mask_small,
+                                            exclude_xy, target_quality,
+                                            /*min_y_720=*/65.0, /*max_y_720=*/575.0,
+                                            /*water_tol_px_720=*/22.0, /*strict_water_inside=*/false,
+                                            /*bazaar_layout=*/false, /*player_y_720=*/410.0);
+    }
+
+    const Image fish_water = ocean.from_onnx
+                                 ? ocean.mask_small.clone()
+                                 : segment_fish_water_candidates(frame_bgr, &ocean, &mapper);
     if (count_nonzero(fish_water.view()) < 150) {
         return out;
     }
@@ -129,8 +360,23 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
     // 在 320x180 掩膜归一化背景下执行多分支鱼影检测（主暗鱼 / 中性暗鱼 / 金边鱼 / 黄昏 / 暗夜亮青）。
     const Image small = resize(to_bgr24(frame_bgr).view(), kWorkW, kWorkH, InterpMode::Area);
     const Image hsv = bgr_to_hsv(small.view());
-    // 距岸 >= 8px (720p -> 2px small)
-    const Image inner_water = erode_binary(fish_water.view(), make_rect_kernel(5, 5).view());
+    // 距岸 >= 8px (720p -> 2px small)，并剔除已知木码头区域。
+    Image inner_water = erode_binary(fish_water.view(), make_rect_kernel(5, 5).view());
+    if (!pier_mask_small.empty() && pier_mask_small.channels() == 1) {
+        Image pier_owned;
+        ImageView pier_v = pier_mask_small;
+        if (pier_v.width() != kWorkW || pier_v.height() != kWorkH) {
+            pier_owned = resize(pier_mask_small, kWorkW, kWorkH, InterpMode::Nearest);
+            pier_v = pier_owned.view();
+        }
+        for (int y = 0; y < kWorkH; ++y) {
+            const std::uint8_t* pr = pier_v.row(y);
+            std::uint8_t* ir = inner_water.row(y);
+            for (int x = 0; x < kWorkW; ++x) {
+                if (pr[x] != 0) ir[x] = 0;
+            }
+        }
+    }
     const std::size_t n = kWorkW * kWorkH;
     std::vector<float> vf(n), gf(n), bf(n), rf(n), hf(n), sf(n);
     for (int y = 0; y < kWorkH; ++y) {
@@ -154,8 +400,16 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
     const auto bg_h = masked_gaussian_blur(hf, fish_water.view(), kWorkW, kWorkH, 7.5);
     const auto bg_s = masked_gaussian_blur(sf, fish_water.view(), kWorkW, kWorkH, 7.5);
 
-    const double ocean_v_med = (ocean.med_v > 1.0) ? ocean.med_v : 110.0;
-    const double ocean_r_med = ocean.med_r_over_b;
+    double ocean_v_med = ocean.med_v;
+    double ocean_r_med = ocean.med_r_over_b;
+    // 单模型降级（coastal_seg.onnx 就绪但 fish_det.onnx 缺失）时补齐海面亮度与红蓝比统计，
+    // 确保暗夜亮青鱼（ocean_v_med <= 105）与晚霞鱼影（ocean_r_med >= 0.48）纯视觉分支正常触发。
+    if (ocean.from_onnx && (ocean_v_med <= 0.0 || ocean_r_med <= 0.0)) {
+        compute_mask_color_stats(small.view(), hsv.view(), fish_water.view(), ocean_v_med, ocean_r_med);
+    }
+    if (ocean_v_med <= 1.0) {
+        ocean_v_med = 110.0;
+    }
     const double dark_scale = std::clamp(ocean_v_med / 110.0, 0.55, 1.0);
 
     Image m_dark(kWorkW, kWorkH, 1, 0);
@@ -164,12 +418,16 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
     Image m_dusk(kWorkW, kWorkH, 1, 0);
     Image m_night_cyan(kWorkW, kWorkH, 1, 0);
 
-    const int y0 = kWorkH * 105 / 720;
-    const int y1 = kWorkH * 575 / 720;
-    const int x0 = kWorkW * 55 / 1280;
-    const int x1 = kWorkW * 1225 / 1280;
-    const int px_s = kWorkW / 2;
-    const int py_s = kWorkH * 395 / 720;
+    // 基于 safe_rect 映射搜索边界与角色位置，消除 20:9 / safe_insets 坐标偏移。
+    const SafeFrameGeom geom = compute_safe_frame_geom(frame_bgr, mapper, 410.0);
+    const double fw = static_cast<double>(std::max(1, frame_bgr.width()));
+    const double fh = static_cast<double>(std::max(1, frame_bgr.height()));
+    const int y0 = std::clamp(static_cast<int>(std::lround((geom.safe_y0 + 105.0 * geom.frame_s) * kWorkH / fh)), 0, kWorkH);
+    const int y1 = std::clamp(static_cast<int>(std::lround((geom.safe_y0 + 575.0 * geom.frame_s) * kWorkH / fh)), y0, kWorkH);
+    const int x0 = std::clamp(static_cast<int>(std::lround((geom.safe_x0 + 55.0 * geom.frame_s) * kWorkW / fw)), 0, kWorkW);
+    const int x1 = std::clamp(static_cast<int>(std::lround((geom.safe_x1 - 55.0 * geom.frame_s) * kWorkW / fw)), x0, kWorkW);
+    const int px_s = std::clamp(static_cast<int>(std::lround(geom.player_pt.x * kWorkW / fw)), 0, kWorkW - 1);
+    const int py_s = std::clamp(static_cast<int>(std::lround((geom.safe_y0 + 395.0 * geom.frame_s) * kWorkH / fh)), 0, kWorkH - 1);
 
     for (int y = y0; y < y1; ++y) {
         const std::uint8_t* iwr = inner_water.row(y);
@@ -294,8 +552,7 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
     }
 
     std::erase_if(out, [&](const FishShadow& f) { return !matches_target_quality(f, target_quality); });
-    const Point player_pt{frame_bgr.width() / 2, static_cast<int>(frame_bgr.height() * (410.0 / 720.0))};
-    sort_fish_shadows(out, player_pt, target_quality);
+    sort_fish_shadows(out, geom.player_pt, target_quality);
     return out;
 }
 
@@ -305,12 +562,29 @@ std::vector<FishShadow> detect_river_fish_shadows(const ImageView& frame_bgr,
                                                   INeuralDetectProvider* nn_provider,
                                                   const FishDetector* fallback_detector,
                                                   bool use_onnx,
-                                                  std::string_view target_quality) {
+                                                  std::string_view target_quality,
+                                                  const FishDetectorOnnx* fish_onnx) {
     std::vector<FishShadow> out;
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return out;
     RiverSegmentResult owned;
     const RiverSegmentResult& rv = cached_river ? *cached_river : (owned = segment_river_water(frame_bgr));
     if (rv.mask_small.empty() || count_nonzero(rv.mask_small.view()) < 100) return out;
+
+    if (use_onnx && fish_onnx != nullptr && fish_onnx->ready()) {
+        return detect_fish_via_onnx_primary(frame_bgr, mapper, *fish_onnx, rv.mask_small.view(), {},
+                                            std::nullopt, target_quality,
+                                            /*min_y_720=*/85.0, /*max_y_720=*/575.0,
+                                            /*water_tol_px_720=*/22.0, /*strict_water_inside=*/false,
+                                            /*bazaar_layout=*/false, /*player_y_720=*/410.0);
+    }
+
+    const SafeFrameGeom geom = compute_safe_frame_geom(frame_bgr, mapper, 410.0);
+    const double fw = static_cast<double>(std::max(1, frame_bgr.width()));
+    const double fh = static_cast<double>(std::max(1, frame_bgr.height()));
+    const int ry0 = std::clamp(static_cast<int>(std::lround((geom.safe_y0 + 95.0 * geom.frame_s) * kWorkH / fh)), 0, kWorkH);
+    const int ry1 = std::clamp(static_cast<int>(std::lround((geom.safe_y0 + 575.0 * geom.frame_s) * kWorkH / fh)), ry0, kWorkH);
+    const int rx0 = std::clamp(static_cast<int>(std::lround((geom.safe_x0 + 55.0 * geom.frame_s) * kWorkW / fw)), 0, kWorkW);
+    const int rx1 = std::clamp(static_cast<int>(std::lround((geom.safe_x1 - 55.0 * geom.frame_s) * kWorkW / fw)), rx0, kWorkW);
 
     const bool has_yolo = use_onnx && ((nn_provider && nn_provider->is_available()) ||
                                        (fallback_detector && fallback_detector->available()));
@@ -337,8 +611,8 @@ std::vector<FishShadow> detect_river_fish_shadows(const ImageView& frame_bgr,
         const auto bg_h = masked_gaussian_blur(hf, rv.mask_small.view(), kWorkW, kWorkH, 6.0);
         Image m_dark(kWorkW, kWorkH, 1, 0);
         Image m_gold(kWorkW, kWorkH, 1, 0);
-        for (int y = kWorkH * 95 / 720; y < kWorkH * 575 / 720; ++y) {
-            for (int x = kWorkW * 55 / 1280; x < kWorkW * 1225 / 1280; ++x) {
+        for (int y = ry0; y < ry1; ++y) {
+            for (int x = rx0; x < rx1; ++x) {
                 if (inner.row(y)[x] == 0) continue;
                 const auto idx = static_cast<std::size_t>(y * kWorkW + x);
                 const std::uint8_t* bp = small.row(y) + x * 3;
@@ -398,8 +672,7 @@ std::vector<FishShadow> detect_river_fish_shadows(const ImageView& frame_bgr,
     }
 
     std::erase_if(out, [&](const FishShadow& f) { return !matches_target_quality(f, target_quality); });
-    const Point player_pt{frame_bgr.width() / 2, static_cast<int>(frame_bgr.height() * (410.0 / 720.0))};
-    sort_fish_shadows(out, player_pt, target_quality);
+    sort_fish_shadows(out, geom.player_pt, target_quality);
     return out;
 }
 
@@ -407,11 +680,28 @@ std::vector<FishShadow> detect_bazaar_canal_fish(const ImageView& frame_bgr,
                                                  const CoordMapper& mapper,
                                                  INeuralDetectProvider* nn_provider,
                                                  const FishDetector* fallback_detector,
-                                                 bool use_onnx) {
+                                                 bool use_onnx,
+                                                 const FishDetectorOnnx* fish_onnx) {
     std::vector<FishShadow> out;
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return out;
     const Image canal = segment_bazaar_canal(frame_bgr);
     if (count_nonzero(canal.view()) < 150) return out;
+
+    if (use_onnx && fish_onnx != nullptr && fish_onnx->ready()) {
+        return detect_fish_via_onnx_primary(frame_bgr, mapper, *fish_onnx, canal.view(), {},
+                                            std::nullopt, "all",
+                                            /*min_y_720=*/100.0, /*max_y_720=*/600.0,
+                                            /*water_tol_px_720=*/0.0, /*strict_water_inside=*/true,
+                                            /*bazaar_layout=*/true, /*player_y_720=*/445.0);
+    }
+
+    const SafeFrameGeom geom = compute_safe_frame_geom(frame_bgr, mapper, 445.0);
+    const double fw = static_cast<double>(std::max(1, frame_bgr.width()));
+    const double fh = static_cast<double>(std::max(1, frame_bgr.height()));
+    const int by0 = std::clamp(static_cast<int>(std::lround((geom.safe_y0 + 100.0 * geom.frame_s) * kWorkH / fh)), 0, kWorkH);
+    const int by1 = std::clamp(static_cast<int>(std::lround((geom.safe_y0 + 600.0 * geom.frame_s) * kWorkH / fh)), by0, kWorkH);
+    const int bx0 = std::clamp(static_cast<int>(std::lround((geom.safe_x0 + 50.0 * geom.frame_s) * kWorkW / fw)), 0, kWorkW);
+    const int bx1 = std::clamp(static_cast<int>(std::lround((geom.safe_x1 - 50.0 * geom.frame_s) * kWorkW / fw)), bx0, kWorkW);
     const Image small = resize(to_bgr24(frame_bgr).view(), kWorkW, kWorkH, InterpMode::Area);
     const Image hsv = bgr_to_hsv(small.view());
 
@@ -433,11 +723,11 @@ std::vector<FishShadow> detect_bazaar_canal_fish(const ImageView& frame_bgr,
 
     Image m_dark(kWorkW, kWorkH, 1, 0);
     Image m_gold(kWorkW, kWorkH, 1, 0);
-    for (int y = kWorkH * 100 / 720; y < kWorkH * 600 / 720; ++y) {
+    for (int y = by0; y < by1; ++y) {
         const std::uint8_t* cr = canal.row(y);
         const std::uint8_t* br = small.row(y);
         const std::uint8_t* hr = hsv.row(y);
-        for (int x = kWorkW * 50 / 1280; x < kWorkW * 1230 / 1280; ++x) {
+        for (int x = bx0; x < bx1; ++x) {
             if (cr[x] == 0) continue;
             const int b = br[x * 3 + 0], g = br[x * 3 + 1], r = br[x * 3 + 2];
             const int h = hr[x * 3 + 0], s = hr[x * 3 + 1], v = hr[x * 3 + 2];
@@ -486,8 +776,7 @@ std::vector<FishShadow> detect_bazaar_canal_fish(const ImageView& frame_bgr,
         const auto dets = detect_fish_onnx_fused(frame_bgr, mapper, nn_provider, fallback_detector, fopts);
         out = merge_fish_shadows(std::move(out), dets, 42.0, ui_s);
     }
-    const Point origin{frame_bgr.width() / 2, static_cast<int>(frame_bgr.height() * (445.0 / 720.0))};
-    sort_fish_shadows(out, origin, "all");
+    sort_fish_shadows(out, geom.player_pt, "all");
     return out;
 }
 

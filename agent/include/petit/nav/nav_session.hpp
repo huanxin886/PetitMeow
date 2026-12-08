@@ -208,6 +208,7 @@ public:
     Pose2D record_yaw_delta(float delta_deg);
 
     // 按 ReprobePolicy 与 min_reprobe_interval_s 限频触发 M 图闭环纠偏；
+    // 在满足有效直行位移条件时利用实测位移/单向拉镜通过 EMA 在线微调 v_walk / deg_per_camera_px 并持久化 calibration.json；
     // 仅发射不透明 @@PETIT:METRIC@@ 字段（零 PII），并刷新 minimap_state.json。
     // 返回 true 表示成功命中玩家箭头并完成硬闭环锚定。
     bool maybe_reprobe(TaskContext& ctx,
@@ -263,15 +264,25 @@ public:
     // 加权 A* 寻路；有区域约束且目标在允许区内时优先绕开禁区，无法绕开（如已漂移入禁区）时回退全图脱困。
     std::vector<TileCoord> plan_path_to(TileCoord goal, bool allow_cliff_jump = true) const;
 
-    // 复用 VirtualJoystick 单指安全步进沿 path 推进最多 max_steps 步；
-    // 到达终点（<= 0.85 tile）返回 true；步数耗尽、should_stop() 或跳跃边被封边返回 false。
+    // 开局纯前探定真相机航向（仅在 active_ && !camera_yaw_verified_ && allow_initial_map_open 时执行一次）：
+    // 纯前推 0.65s + 强制 M 图纠偏由真实位移反推真实 camera_yaw，彻底杜绝初始身体背向/侧向镜头导致 180° 走反。
+    // allow_turn_retry=true 时若正前方受阻（位移 < 0.35 格）会自动右转 +90° 再前探一次。
+    bool verify_camera_yaw_by_forward_probe(TaskContext& ctx,
+                                            VirtualJoystick& joy,
+                                            bool allow_turn_retry = true);
+
+    // 复用 VirtualJoystick 沿 path 推进最多 max_steps 步：
+    // - 多指模式下并发用 contact 1 自动相机偏航跟随（10°<|yaw_err|<=38° 边走边柔和追正，>38° 先转正镜头再近正前方前推）；
+    // - keep_holding=true 且未到终点/未触发跳跃/未停止时，尾部不松开左摇杆以消除一顿一顿（调用方须配 RAII 释放守卫）；
+    // - 到达终点（<= 0.85 tile）松杆并返回 true；步数耗尽、should_stop() 或卡阻边被封边返回 false。
     bool step_along_path(TaskContext& ctx,
                          VirtualJoystick& joy,
                          const Image& prev_frame,
                          Image& out_cur_frame,
                          const std::vector<TileCoord>& path,
                          int max_steps,
-                         std::string_view status);
+                         std::string_view status,
+                         bool keep_holding = false);
 
     // 三级自动寻路至海边：
     // 1) 实拍直判（ocean_ratio >= 0.14 即到位；远海地平线 >= 0.08 守卫直走 <= 2.2s）；
@@ -284,14 +295,25 @@ public:
 
 private:
     void reset_state();
+    void reset_reprobe_calib_window(double anchor_x,
+                                    double anchor_y,
+                                    double anchor_yaw_deg,
+                                    bool anchor_yaw_known,
+                                    bool has_anchor) noexcept;
     std::string_view effective_task_tag(std::string_view task_tag) const noexcept;
     int count_active_zones(std::string_view task_tag) const noexcept;
     double current_time_s(const IClock* clock_override = nullptr) const noexcept;
     std::optional<TileCoord> find_center_walkable_tile() const;
+    std::optional<TileCoord> find_nearest_shore_tile_filtered(
+        float tx,
+        float ty,
+        std::string_view task_tag,
+        const std::set<std::pair<int, int>>* excluded_shores) const;
     WeightedTraversableGrid build_planning_grid(bool allow_cliff_jump,
                                                 bool mask_disallowed_zones) const;
 
     bool active_ = false;
+    bool camera_yaw_verified_ = false;
     NavTaskProfile profile_ = NavTaskProfile::AutoNavigate;
     std::string task_tag_;
     std::string island_id_;
@@ -326,8 +348,26 @@ private:
     std::vector<std::string> tsp_order_;
     int consecutive_jump_fails_ = 0;
     std::map<std::pair<int, int>, int> jump_cell_fails_;
+    GridEdge flat_stall_edge_{};
+    int flat_stall_steps_ = 0;
     int frame_counter_ = 0;
     double attach_ncc_ = 1.0;
+
+    // 两次成功 M 图硬锚定间的运动学累计量，用于在线反推步行速度与拉镜灵敏度。
+    bool reprobe_has_anchor_ = false;
+    double reprobe_anchor_x_ = 0.0;
+    double reprobe_anchor_y_ = 0.0;
+    double reprobe_anchor_yaw_ = 0.0;
+    bool reprobe_anchor_yaw_known_ = false;
+    double reprobe_walk_s_ = 0.0;
+    double reprobe_sprint_s_ = 0.0;
+    double reprobe_pred_dist_tiles_ = 0.0;
+    double reprobe_pred_dx_tiles_ = 0.0;
+    double reprobe_pred_dy_tiles_ = 0.0;
+    double reprobe_cam_drag_dx_ = 0.0;
+    double reprobe_cam_drag_abs_dx_ = 0.0;
+    bool reprobe_had_stall_ = false;
+    double last_hold_motion_clock_s_ = -1.0;
 
     std::string last_status_ = "idle";
     std::optional<TileCoord> last_goal_;

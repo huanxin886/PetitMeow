@@ -426,6 +426,149 @@ PETIT_TEST(DialogueDetectorCreamQuoteChoiceDotsAndTeardrop) {
     EXPECT_EQ(h4->box.y, 320);
 }
 
+PETIT_TEST(DialogueDetector16x10VerticalScalePremulAndPillsDots) {
+    petit::CoordMapper mapper(1152, 720);
+    EXPECT_NEAR(mapper.vertical_scale(), 0.9, 1e-9);
+    petit::DialogueDetector dd;
+
+    // 构造 31x21 双引号 BGRA 模板：透明区填入洋红毒色 (255,0,255,0)，验证纵向预乘缩放不渗色。
+    petit::Image quote_tpl(31, 21, 4, 0);
+    petit::Image quote_clean(31, 21, 3, 0);
+    quote_clean.fill_bgr(212, 234, 236);
+    for (int y = 0; y < 21; ++y) {
+        for (int x = 0; x < 31; ++x) {
+            quote_tpl.set_bgra(x, y, 255, 0, 255, 0);
+            const bool top_bulb = (y >= 2 && y < 12) && ((x >= 3 && x < 14) || (x >= 17 && x < 28));
+            const bool tail = (y >= 12 && y < 19) && ((x >= 8 && x < 14) || (x >= 22 && x < 28));
+            if (top_bulb || tail) {
+                std::uint8_t b = 212, g = 234, r = 236;
+                const bool gold_body =
+                    ((y >= 4 && y < 10) && ((x >= 5 && x < 12) || (x >= 19 && x < 26))) ||
+                    ((y >= 12 && y < 17) && ((x >= 9 && x < 13) || (x >= 23 && x < 27)));
+                const bool dark_accent = (y >= 5 && y < 9) && ((x >= 6 && x < 9) || (x >= 20 && x < 23));
+                if (dark_accent) {
+                    b = 50; g = 70; r = 90;
+                } else if (gold_body) {
+                    b = 65; g = 165; r = 245;
+                }
+                quote_tpl.set_bgra(x, y, b, g, r, 255);
+                quote_clean.set_bgr(x, y, b, g, r);
+            }
+        }
+    }
+    dd.set_quote_template(quote_tpl, "bubble_quote.png");
+
+    // 构造 16x12 泪滴模板（透明区填亮绿毒色 (0,255,0,0)）。
+    petit::Image arrow_tpl(16, 12, 4, 0);
+    petit::Image arrow_clean(16, 12, 3, 0);
+    arrow_clean.fill_bgr(212, 234, 236);
+    for (int y = 0; y < 12; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            arrow_tpl.set_bgra(x, y, 0, 255, 0, 0);
+            if (x >= 1 && x < 15 && y >= 1 && y < 11) {
+                const bool inside = std::abs(x - 8) <= (10 - y) / 2;
+                const std::uint8_t b = inside ? 60 : 212;
+                const std::uint8_t g = inside ? 190 : 234;
+                const std::uint8_t r = inside ? 245 : 236;
+                arrow_tpl.set_bgra(x, y, b, g, r, 255);
+                arrow_clean.set_bgr(x, y, b, g, r);
+            }
+        }
+    }
+    dd.add_arrow_template(arrow_tpl, "continue_gold.png");
+
+    const petit::Image quote_16_10 = petit::resize(quote_clean.view(), 31, 19, petit::InterpMode::Area);
+    const petit::Image arrow_16_10 = petit::resize(arrow_clean.view(), 16, 11, petit::InterpMode::Area);
+
+    auto make_16_10_bubble = [&]() {
+        petit::Image img(1152, 720, 3);
+        img.fill_bgr(100, 120, 90);
+        // 16:10 底部气泡区域下移并纵向压缩，覆盖 bottom_anchored_roi("bubble_interior") 与三点等待区。
+        img.fill_rect_bgr({290, 548, 572, 170}, 212, 234, 236);
+        img.fill_rect_bgr({340, 590, 180, 14}, 60, 75, 95);
+        // 放置在 y=522..541（越出 16:9 未缩放 bubble_quote 下界 530，但位于 16:10 bottom_anchored_roi [500,553) 内）。
+        const auto qroi = mapper.bottom_anchored_roi("bubble_quote", 4);
+        blit_bgr(img, quote_16_10, qroi.x + 12, 522);
+        return img;
+    };
+
+    // 1. 16:10 奶油气泡 + 预乘纵向缩放引号 -> Typing，且返回底边锚定 box。
+    petit::Image f_typing = make_16_10_bubble();
+    EXPECT_TRUE(petit::DialogueDetector::has_cream_bubble_body(f_typing.view(), mapper));
+    const auto h_typing = dd.detect(f_typing.view(), mapper);
+    EXPECT_TRUE(h_typing.has_value());
+    EXPECT_EQ(h_typing->kind, petit::DialogueKind::Typing);
+    EXPECT_EQ(h_typing->box, mapper.bottom_anchored_roi("bubble_interior", 0));
+
+    // 2. 16:10 泪滴续播图标 -> Teardrop。
+    petit::Image f_arrow = make_16_10_bubble();
+    const auto aroi = mapper.bottom_anchored_roi("dialogue_arrow", 4);
+    blit_bgr(f_arrow, arrow_16_10, aroi.x + 14, aroi.y + 16);
+    const auto h_arrow = dd.detect(f_arrow.view(), mapper);
+    EXPECT_TRUE(h_arrow.has_value());
+    EXPECT_EQ(h_arrow->kind, petit::DialogueKind::Teardrop);
+    EXPECT_EQ(h_arrow->label, std::string("continue_gold.png"));
+
+    // 3a. 16:10 等待三点几何检测（高度 7px < 未缩放门限 8px，但在 16:10 下 min_dh=7 命中并暂停）。
+    petit::Image f_dots = make_16_10_bubble();
+    f_dots.fill_rect_bgr({550, 678, 10, 7}, 120, 130, 140);
+    f_dots.fill_rect_bgr({572, 679, 10, 7}, 120, 130, 140);
+    f_dots.fill_rect_bgr({594, 678, 10, 7}, 120, 130, 140);
+    EXPECT_TRUE(dd.has_waiting_dots(f_dots.view(), mapper));
+    EXPECT_FALSE(dd.detect(f_dots.view(), mapper).has_value());
+
+    // 3b. 16:10 等待三点模板分支（单连通波浪条不触发几何 3 点，验证预乘模板纵向匹配）。
+    petit::DialogueDetector dd_dots;
+    petit::Image dots_tpl(44, 14, 4, 0);
+    petit::Image dots_clean(44, 14, 3, 0);
+    dots_clean.fill_bgr(212, 234, 236);
+    for (int y = 0; y < 14; ++y) {
+        for (int x = 0; x < 44; ++x) {
+            dots_tpl.set_bgra(x, y, 255, 0, 255, 0);
+            if (x >= 2 && x < 42 && y >= 2 && y < 12) {
+                const bool bar = (x >= 6 && x < 38 && y >= 5 && y < 9);
+                const std::uint8_t b = bar ? 95 : 212;
+                const std::uint8_t g = bar ? 110 : 234;
+                const std::uint8_t r = bar ? 125 : 236;
+                dots_tpl.set_bgra(x, y, b, g, r, 255);
+                dots_clean.set_bgr(x, y, b, g, r);
+            }
+        }
+    }
+    dd_dots.add_dots_template(dots_tpl, "continue_dots.png");
+    petit::Image f_dots_tpl = make_16_10_bubble();
+    const petit::Image dots_16_10 = petit::resize(dots_clean.view(), 44, 13, petit::InterpMode::Area);
+    const auto droi = mapper.bottom_anchored_roi("dialogue_dots", 4);
+    blit_bgr(f_dots_tpl, dots_16_10, droi.x + 10, droi.y + 12);
+    EXPECT_TRUE(dd_dots.has_waiting_dots(f_dots_tpl.view(), mapper));
+
+    // 4. 16:10 压缩高度选项胶囊（28px < 16:9 下限 30px，但在 16:10 min_h=27 下命中且金色优先）。
+    petit::Image f_choice = make_16_10_bubble();
+    f_choice.fill_rect_bgr({700, 200, 140, 28}, 42, 46, 53);
+    f_choice.fill_rect_bgr({720, 208, 60, 10}, 235, 235, 235);
+    f_choice.fill_rect_bgr({700, 320, 140, 28}, 106, 211, 244);
+    f_choice.fill_rect_bgr({720, 328, 60, 10}, 40, 40, 45);
+    const auto h_choice = dd.detect(f_choice.view(), mapper);
+    EXPECT_TRUE(h_choice.has_value());
+    EXPECT_EQ(h_choice->kind, petit::DialogueKind::Choice);
+    EXPECT_EQ(h_choice->choice_boxes.size(), std::size_t{2});
+    EXPECT_EQ(h_choice->box.y, 320);
+
+    // 5. 16:10 高分平板 (2560x1600, scale=1600/720, v=0.9) 双线性放大预乘路径验证。
+    petit::CoordMapper mapper_hi(2560, 1600);
+    petit::Image f_hi(2560, 1600, 3);
+    f_hi.fill_bgr(100, 120, 90);
+    f_hi.fill_rect_bgr({640, 1220, 1280, 370}, 212, 234, 236);
+    f_hi.fill_rect_bgr({760, 1320, 360, 28}, 60, 75, 95);
+    const petit::Image quote_hi = petit::resize(quote_clean.view(), 69, 42, petit::InterpMode::Bilinear);
+    const auto qroi_hi = mapper_hi.bottom_anchored_roi("bubble_quote", 4);
+    blit_bgr(f_hi, quote_hi, qroi_hi.x + 24, qroi_hi.y + 30);
+    const auto h_hi = dd.detect(f_hi.view(), mapper_hi);
+    EXPECT_TRUE(h_hi.has_value());
+    EXPECT_EQ(h_hi->kind, petit::DialogueKind::Typing);
+    EXPECT_EQ(h_hi->box, mapper_hi.bottom_anchored_roi("bubble_interior", 0));
+}
+
 PETIT_TEST(FishOnnxLetterboxDecodeNmsAndNoBgLock) {
     // 1. Letterbox 1280x720 -> 640x640，灰值 114，BGR->RGB /255.0。
     petit::Image src(1280, 720, 3);
@@ -504,4 +647,66 @@ PETIT_TEST(FishOnnxLetterboxDecodeNmsAndNoBgLock) {
     emerald_sea.fill_bgr(80, 180, 150);
     const auto dets = det.detect(emerald_sea.view(), mapper);
     EXPECT_EQ(dets.size(), std::size_t{1});
+}
+
+PETIT_TEST(DialogueDetectorHasDarkBroadcastBoxAndExcludesBlackSplash) {
+    petit::CoordMapper mapper(1280, 720);
+
+    // 1. 正样本：主世界草地背景 + 底部半透明暗色播报条 (220,535,840,130) + 高对比浅白播报文字。
+    petit::Image broadcast_frame(1280, 720, 3);
+    broadcast_frame.fill_bgr(72, 138, 86);
+    broadcast_frame.fill_rect_bgr({220, 535, 840, 130}, 32, 36, 42);
+    broadcast_frame.fill_rect_bgr({280, 562, 260, 18}, 238, 240, 245);
+    broadcast_frame.fill_rect_bgr({280, 598, 420, 16}, 225, 228, 232);
+    EXPECT_TRUE(petit::DialogueDetector::has_dark_broadcast_box(broadcast_frame.view(), mapper));
+
+    // 2. 负样本 A：纯黑加载屏（哪怕底部也有白字「加载中」）绝不可误判为播报框。
+    petit::Image black_loading(1280, 720, 3);
+    black_loading.fill_bgr(4, 4, 4);
+    black_loading.fill_rect_bgr({460, 580, 320, 18}, 235, 235, 235);
+    EXPECT_FALSE(petit::DialogueDetector::has_dark_broadcast_box(black_loading.view(), mapper));
+
+    // 3. 负样本 B：普通奶油色对话气泡与纯暗灰无字背景均不得命中。
+    petit::Image cream_dlg(1280, 720, 3);
+    cream_dlg.fill_bgr(72, 138, 86);
+    cream_dlg.fill_rect_bgr({350, 528, 580, 168}, 212, 234, 236);
+    cream_dlg.fill_rect_bgr({420, 575, 160, 14}, 60, 75, 95);
+    EXPECT_FALSE(petit::DialogueDetector::has_dark_broadcast_box(cream_dlg.view(), mapper));
+
+    petit::Image blank_dark(1280, 720, 3);
+    blank_dark.fill_bgr(40, 40, 40);
+    EXPECT_FALSE(petit::DialogueDetector::has_dark_broadcast_box(blank_dark.view(), mapper));
+
+    // 4. 负样本 C：普通开阔深蓝海面 + 浅沙滩不误报。
+    petit::Image beach(1280, 720, 3);
+    beach.fill_bgr(170, 200, 215);
+    beach.fill_rect_bgr({0, 0, 500, 720}, 195, 125, 18);
+    EXPECT_FALSE(petit::DialogueDetector::has_dark_broadcast_box(beach.view(), mapper));
+
+    // 5. 负样本 D：夜间深灰地面 + 左下白色摇杆圆环 (266,523) + 右下白色冲刺钮 (962,587) 绝不误报！
+    petit::Image night_hud(1280, 720, 3);
+    night_hud.fill_bgr(55, 62, 74);                       // 偏暗夜空/远景（不触发纯黑加载排除）
+    night_hud.fill_rect_bgr({0, 360, 1280, 360}, 38, 42, 46); // 下半屏连续夜间暗灰地面
+    // 绘制左下固定摇杆白圈（x: 158..374, y: 415..631）与右下 sprint_button 白圆（x: 920..1004, y: 545..629）。
+    for (int y = 415; y < 631; ++y) {
+        for (int x = 158; x < 374; ++x) {
+            const int d2 = (x - 266) * (x - 266) + (y - 523) * (y - 523);
+            if (d2 >= 72 * 72 && d2 <= 90 * 90) {
+                night_hud.set_bgr(x, y, 238, 240, 244);
+            }
+        }
+    }
+    for (int y = 545; y < 629; ++y) {
+        for (int x = 920; x < 1004; ++x) {
+            const int d2 = (x - 962) * (x - 962) + (y - 587) * (y - 587);
+            if (d2 <= 34 * 34) {
+                night_hud.set_bgr(x, y, 240, 242, 245);
+            }
+        }
+    }
+    EXPECT_FALSE(petit::DialogueDetector::has_dark_broadcast_box(night_hud.view(), mapper));
+
+    // 6. 负样本 E：连续夜间暗色地面即使中央出现白石/白浪反光，因顶部无亮度跃变也必须拒识！
+    night_hud.fill_rect_bgr({540, 580, 180, 20}, 235, 238, 242);
+    EXPECT_FALSE(petit::DialogueDetector::has_dark_broadcast_box(night_hud.view(), mapper));
 }

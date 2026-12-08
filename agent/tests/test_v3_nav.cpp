@@ -62,6 +62,7 @@ public:
     };
     std::vector<Op> ops;
     int max_contact_seen = -1;
+    bool map_open = false;
 
     bool touch_down(int c, int x, int y, int) override {
         max_contact_seen = std::max(max_contact_seen, c);
@@ -81,6 +82,8 @@ public:
     bool click(int x, int y, int c, int) override {
         max_contact_seen = std::max(max_contact_seen, c);
         ops.push_back({"click", c, x, y, 0, 0});
+        if (std::abs(x - 62) <= 6 && std::abs(y - 34) <= 6) map_open = true;
+        else if (std::abs(x - 1212) <= 8 && std::abs(y - 54) <= 8) map_open = false;
         return true;
     }
     bool swipe(int x1, int y1, int x2, int y2, int, int c, int) override {
@@ -500,8 +503,8 @@ PETIT_TEST(NavVoxelDetectorCrossSeasonAndShakenFruit) {
     snow.fill_rect_bgr({75, 196, 10, 11}, 22, 42, 72);
     snow.fill_rect_bgr({107, 196, 10, 11}, 22, 42, 72);
 
-    // 1 格宽窄河 (gx=6, x=192..224, y=128..256) + 木桥 (gx=6, gy=5, y=160..192)。
-    snow.fill_rect_bgr({192, 128, 32, 128}, 215, 175, 50);
+    // 极细可跳小溪 (14px <= 13*30/23 ≈ 16.96px, gx=6, x=201..215, y=128..256) + 木桥 (gx=6, gy=5, y=160..192)。
+    snow.fill_rect_bgr({201, 128, 14, 128}, 215, 175, 50);
     snow.fill_rect_bgr({192, 160, 32, 32}, 75, 125, 175);
 
     nav::IslandMeta meta{};
@@ -885,11 +888,11 @@ PETIT_TEST(NavActionsInitUpdateWoodcuttingAndProbe) {
     EXPECT_EQ(tg_shizuku.active_count(), 0);
     EXPECT_TRUE(touch_be.max_contact_seen >= 1); // 执行了双指捏合
 
-    // 检查是否点击了 (62,34) 与 (1212,46) 且发出了 @@PETIT:METRIC@@。
+    // 检查是否点击了 (62,34) 与 (1212,54) 且发出了 @@PETIT:METRIC@@。
     bool saw_phone = false, saw_close = false, saw_metric = false;
     for (const auto& op : touch_be.ops) {
         if (op.kind == "click" && op.x1 == 62 && op.y1 == 34) saw_phone = true;
-        if (op.kind == "click" && op.x1 == 1212 && op.y1 == 46) saw_close = true;
+        if (op.kind == "click" && op.x1 == 1212 && op.y1 == 54) saw_close = true;
     }
     for (const auto& line : logs) {
         if (line.rfind("@@PETIT:METRIC@@ ", 0) == 0) {
@@ -915,7 +918,7 @@ PETIT_TEST(NavActionsInitUpdateWoodcuttingAndProbe) {
     const fs::path idir = nav::island_dir_path(tmp.path, ids[0]).value;
 
     // 写入用户框选，验证 Accessibility 单指模式下 PetitIslandMapUpdate：
-    // ① 绝不发送 contact >= 1；② 发出 WARN 引导；③ 保留 user_overrides；④ 保留摇光果树！
+    // ① 绝不发送 contact >= 1；② 直接点击左侧 '-' 钮 (54,452) 4 次缩放；③ 保留 user_overrides；④ 保留摇光果树！
     nav::UserMapOverrides user_ov{};
     user_ov.revision = 5;
     user_ov.island_id = ids[0];
@@ -935,15 +938,17 @@ PETIT_TEST(NavActionsInitUpdateWoodcuttingAndProbe) {
     ucfg.island_id = ids[0];
     ucfg.grid_cols = 1;
     ucfg.grid_rows = 1;
-    ucfg.assume_min_zoom = true;
+    ucfg.assume_min_zoom = false;
+    const double t_before_a11y = clk.now_s();
     EXPECT_TRUE(petit::run_island_map_update(ctx, ucfg));
     EXPECT_TRUE(touch_a11y.max_contact_seen <= 0); // 严格单指！
 
-    bool saw_warn = false;
-    for (const auto& l : upd_logs) {
-        if (l.rfind("[warn] ", 0) == 0) saw_warn = true;
+    int zoom_out_clicks = 0;
+    for (const auto& op : touch_a11y.ops) {
+        if (op.kind == "click" && op.x1 == 54 && op.y1 == 452) ++zoom_out_clicks;
     }
-    EXPECT_TRUE(saw_warn);
+    EXPECT_EQ(zoom_out_clicks, 4);
+    EXPECT_TRUE(clk.now_s() - t_before_a11y < 8.0); // 不再白等 8s 手动捏合宽限！
 
     auto ov_after = nav::load_user_overrides(idir / "user_overrides.json");
     EXPECT_TRUE(ov_after.ok());
@@ -969,8 +974,9 @@ PETIT_TEST(NavActionsInitUpdateWoodcuttingAndProbe) {
     petit::Image alt_a(1280, 720, petit::PixelFormat::BGR24, 240);
     petit::Image alt_b(1280, 720, petit::PixelFormat::BGR24, 240);
     alt_b.fill_rect_bgr({540, 220, 200, 180}, 40, 140, 60);
+    touch_be.map_open = false;
     NavScriptFrames frames_chop([&](int idx) {
-        if (idx <= 2) return map_shaken;
+        if (touch_be.map_open) return map_shaken;
         return (idx % 2 == 0) ? alt_a : alt_b;
     });
     ctx.frames = &frames_chop;
@@ -1140,8 +1146,9 @@ PETIT_TEST(NavShiftedUpdateFrameAlignmentAndShakeMissGuard) {
     for (const std::string mode : {"shake_only", "shake_then_chop"}) {
         std::error_code ec;
         fs::remove(idir / "daily_progress.json", ec);
-        NavScriptFrames frames_miss([&](int idx) {
-            return (idx <= 2) ? map_near : empty_world;
+        touch_be.map_open = false;
+        NavScriptFrames frames_miss([&](int) {
+            return touch_be.map_open ? map_near : empty_world;
         });
         ctx.frames = &frames_miss;
 

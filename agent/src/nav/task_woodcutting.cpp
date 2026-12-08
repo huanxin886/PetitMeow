@@ -17,6 +17,7 @@
 #include "petit/nav/pose_estimator.hpp"
 #include "petit/nav/route_planner.hpp"
 #include "petit/nav/woodcutting_vision.hpp"
+#include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "../task_internal.hpp"
 
@@ -151,6 +152,12 @@ bool run_auto_woodcutting(TaskContext& ctx, const nav::AutoWoodcuttingConfig& cf
     const double run_deadline = run_t0 + cfg.max_total_minutes * 60.0;
     const std::filesystem::path pi_root = resolve_pi_root(ctx, cfg.pi_root);
 
+    // 入口先自愈误触发对话/弹窗/来电，避免开 M 图或寻路被阻塞。
+    (void)recover_from_accidental_dialogue(ctx, nullptr, 12.0, /*relock_pitch_after=*/false);
+    if (ctx.should_stop()) {
+        return false;
+    }
+
     NavSessionOptions nopt{};
     nopt.use_cached_map = true;
     nopt.island_id = cfg.island_id;
@@ -223,6 +230,7 @@ bool run_auto_woodcutting(TaskContext& ctx, const nav::AutoWoodcuttingConfig& cf
     if (!nav.pose().yaw_known) {
         calibrate_unknown_heading(ctx, joy, nav);
     }
+    (void)lock_top_down_pitch(ctx, joy);
 
     auto recompute_plan = [&](TargetFilterResult& out_filt, TspPlanResult& out_tsp) {
         out_filt = filter_targets_with_overrides(nav.objects(), nav.overrides(), "woodcutting",
@@ -281,121 +289,161 @@ bool run_auto_woodcutting(TaskContext& ctx, const nav::AutoWoodcuttingConfig& cf
                                     ? Vec2d{spot_opt->x, spot_opt->y}
                                     : Vec2d{goal_g.x + 0.5, goal_g.y + 0.5};
 
-        // 2. 加权 A* 寻路 + 统一 NavSession 运动学/VO 融合推进（|yaw_err|>42° 松杆原地转向并重置 VO 窗口）。
+        // 2. 加权 A* 寻路 + 统一 NavSession 运动学/VO 融合推进：
+        //    多指模式 |yaw_err|>75° 短停快转，10°<|yaw_err|<=75° 保持摇杆连续按住并并发 contact 1 柔和追正。
         const double nav_deadline = ctx.clock->now_s() + cfg.nav_timeout_per_tree_s;
         bool arrived = false;
+        double last_dlg_check_t = ctx.clock->now_s();
         Image prev_frame;
         if (auto fc = ctx.frames->capture(); fc.ok()) {
             prev_frame = std::move(fc.value);
             ++frame_counter;
         }
 
-        while (!ctx.should_stop() && ctx.clock->now_s() < nav_deadline) {
-            const Pose2D cur_p = nav.pose();
-            const Point start_g{
-                std::clamp(static_cast<int>(std::floor(cur_p.x)), 0, std::max(0, nav.grid().width() - 1)),
-                std::clamp(static_cast<int>(std::floor(cur_p.y)), 0, std::max(0, nav.grid().height() - 1)),
-            };
-            const auto path = plan_path_astar(nav.grid(), start_g, goal_g, true);
-            if (!path.found || path.waypoints.empty()) {
-                petit::detail::emit_warn(ctx, "目标 " + target.id + " 无可达路径，跳过");
-                break;
-            }
-            nav.publish_state("navigating", TileCoord{goal_g.x, goal_g.y},
-                              to_tile_coords(path.waypoints), false, target.id, "running");
-
-            const double dist_to_goal = std::hypot(anchor_xy.x - cur_p.x, anchor_xy.y - cur_p.y);
-            if (dist_to_goal <= 0.85) {
-                arrived = true;
-                break;
-            }
-
-            const Waypoint& next_wp = (path.waypoints.size() >= 2u) ? path.waypoints[1] : path.waypoints[0];
-            const double desired_yaw = normalize_angle_deg(
-                std::atan2(next_wp.x - cur_p.x, -(next_wp.y - cur_p.y)) * kRadToDeg);
-            const double yaw_err = angle_diff_deg(desired_yaw, cur_p.yaw_deg);
-            const double dpp = std::max(0.08, nav.calibration().deg_per_camera_px);
-
-            if (std::abs(yaw_err) > 42.0) {
-                joy.release_move();
-                double rem = yaw_err;
-                for (int ti = 0; ti < 6 && std::abs(rem) > 22.0 && !ctx.should_stop(); ++ti) {
-                    const double dx = std::clamp(rem / dpp, -120.0, 120.0);
-                    if (std::abs(dx) < 3.0) break;
-                    (void)joy.drag_camera(dx, 0.0, 4, 0.015, false);
-                    (void)nav.record_yaw_delta(static_cast<float>(dx * dpp));
-                    rem = angle_diff_deg(desired_yaw, nav.pose().yaw_deg);
-                    sleep_interruptible(ctx, 0.03);
+        {
+            MoveReleaseGuard tree_move_guard(&joy, /*all=*/true);
+            while (!ctx.should_stop() && ctx.clock->now_s() < nav_deadline) {
+                const Pose2D cur_p = nav.pose();
+                const Point start_g{
+                    std::clamp(static_cast<int>(std::floor(cur_p.x)), 0, std::max(0, nav.grid().width() - 1)),
+                    std::clamp(static_cast<int>(std::floor(cur_p.y)), 0, std::max(0, nav.grid().height() - 1)),
+                };
+                const auto path = plan_path_astar(nav.grid(), start_g, goal_g, true);
+                if (!path.found || path.waypoints.empty()) {
+                    petit::detail::emit_warn(ctx, "目标 " + target.id + " 无可达路径，跳过");
+                    break;
                 }
-                nav.pose_estimator_mut().reset_visual_window();
-                nav.stall_detector_mut().reset();
-                prev_frame = Image{};
-                if (auto fc = ctx.frames->capture(); fc.ok()) {
-                    prev_frame = std::move(fc.value);
-                    ++frame_counter;
+                nav.publish_state("navigating", TileCoord{goal_g.x, goal_g.y},
+                                  to_tile_coords(path.waypoints), false, target.id, "running");
+
+                const double dist_to_goal = std::hypot(anchor_xy.x - cur_p.x, anchor_xy.y - cur_p.y);
+                if (dist_to_goal <= 0.85) {
+                    arrived = true;
+                    break;
                 }
-                continue;
-            }
 
-            const bool turn_cam = std::abs(yaw_err) > 18.0;
-            const double applied_cam_dx = turn_cam ? std::clamp(yaw_err / dpp, -80.0, 80.0) : 0.0;
-            if (turn_cam) {
-                (void)joy.drag_camera(applied_cam_dx, 0.0, 3, 0.015, true);
-            }
-            const double post_yaw = normalize_angle_deg(cur_p.yaw_deg + applied_cam_dx * dpp);
-            const double move_rel_deg = angle_diff_deg(desired_yaw, post_yaw);
-            const double stick_angle = (-kNavPi * 0.5) + move_rel_deg * kDegToRad;
-            const double step_dt = std::clamp(dist_to_goal / std::max(0.5, nav.calibration().v_walk), 0.08, 0.25);
-            (void)joy.step_move(stick_angle, 1.0, step_dt, false);
-            if (next_wp.jump) {
-                (void)joy.tap_slot("jump_button", 0.05, true);
-            }
+                const Waypoint& next_wp = (path.waypoints.size() >= 2u) ? path.waypoints[1] : path.waypoints[0];
+                const double desired_yaw = normalize_angle_deg(
+                    std::atan2(next_wp.x - cur_p.x, -(next_wp.y - cur_p.y)) * kRadToDeg);
+                const double yaw_err = angle_diff_deg(desired_yaw, cur_p.yaw_deg);
+                const double dpp = std::max(0.08, nav.calibration().deg_per_camera_px);
+                const double step_dt = std::clamp(dist_to_goal / std::max(0.5, nav.calibration().v_walk), 0.08, 0.32);
 
-            Image cur_frame;
-            if (auto cur_cap = ctx.frames->capture(); cur_cap.ok() && !cur_cap.value.empty()) {
-                ++frame_counter;
-                (void)petit::detail::dismiss_incoming_call_if_present(ctx, cur_cap.value.view(), last_call_check_t);
-                cur_frame = std::move(cur_cap.value);
-            }
-
-            MotionCommand mcmd{};
-            mcmd.dt_s = step_dt;
-            mcmd.moving = true;
-            mcmd.move_rel_deg = move_rel_deg;
-            mcmd.move_magnitude = 1.0;
-            mcmd.camera_dx_px = applied_cam_dx;
-            (void)nav.record_motion(prev_frame, cur_frame, mcmd);
-            if (!cur_frame.empty()) prev_frame = std::move(cur_frame);
-
-            const bool stalled = nav.is_stalled();
-            if (next_wp.jump && stalled) {
-                const GridEdge jedge{start_g.x, start_g.y, next_wp.gx, next_wp.gy};
-                const bool edge_blk = nav.grid_mut().record_jump_failure(jedge);
-                const bool cell_blk = nav.record_jump_fail_at_cell(next_wp.gx, next_wp.gy);
-                if (edge_blk || cell_blk) {
-                    petit::detail::emit_warn(ctx, "跳跃格连续失败 2 次，已动态封锁邻接跳跃边并触发 A* 重规划");
-                }
-                nav.stall_detector_mut().reset();
-            } else if (!stalled && next_wp.jump) {
-                nav.reset_jump_fail_at_cell(next_wp.gx, next_wp.gy);
-                nav.grid_mut().record_jump_success({start_g.x, start_g.y, next_wp.gx, next_wp.gy});
-            }
-
-            if (stalled || nav.pose().sigma_xy >= cfg.sigma_reprobe_thresh) {
-                joy.release_all();
-                if (nav.maybe_reprobe(ctx, stalled, false, false)) {
+                const double pivot_deg = joy.is_multitouch() ? 75.0 : 42.0;
+                if (std::abs(yaw_err) > pivot_deg) {
+                    joy.release_move();
+                    double rem = yaw_err;
+                    for (int ti = 0; ti < 6 && std::abs(rem) > 22.0 && !ctx.should_stop(); ++ti) {
+                        const double dx = std::clamp(rem / dpp, -140.0, 140.0);
+                        if (std::abs(dx) < 3.0) break;
+                        (void)joy.drag_camera(dx, 0.0, 8, 0.025, false);
+                        (void)nav.record_yaw_delta(static_cast<float>(dx * dpp));
+                        rem = angle_diff_deg(desired_yaw, nav.pose().yaw_deg);
+                        if (std::abs(rem) > 22.0 && !ctx.should_stop()) {
+                            sleep_interruptible(ctx, 0.12);
+                        }
+                    }
+                    nav.pose_estimator_mut().reset_visual_window();
+                    nav.stall_detector_mut().reset();
                     prev_frame = Image{};
+                    if (auto fc = ctx.frames->capture(); fc.ok()) {
+                        prev_frame = std::move(fc.value);
+                        ++frame_counter;
+                    }
+                    continue;
                 }
-            }
 
-            const double now_t = ctx.clock->now_s();
-            if (now_t - last_metric_t >= 2.0) {
-                const double fps = static_cast<double>(frame_counter) / std::max(1e-3, now_t - run_t0);
-                emit_nav_metric(ctx, nav.opaque_island_key(), nav.override_revision(), filt.total_trees,
-                                static_cast<int>(completed_set.size()),
-                                filt.active_include_zone_count + filt.active_exclude_zone_count,
-                                nav.pose().sigma_xy, nav.reprobe_count(), fps);
-                last_metric_t = now_t;
+                double applied_cam_dx = 0.0;
+                double move_rel_deg = 0.0;
+                if (joy.is_multitouch() && std::abs(yaw_err) > 10.0) {
+                    applied_cam_dx = std::clamp(yaw_err * 0.65 / dpp, -110.0, 110.0);
+                    const double mid_yaw = normalize_angle_deg(cur_p.yaw_deg + 0.5 * applied_cam_dx * dpp);
+                    const double post_yaw = normalize_angle_deg(cur_p.yaw_deg + applied_cam_dx * dpp);
+                    const double mid_stick = (-kNavPi * 0.5) + angle_diff_deg(desired_yaw, mid_yaw) * kDegToRad;
+                    move_rel_deg = angle_diff_deg(desired_yaw, post_yaw);
+                    const double post_stick = (-kNavPi * 0.5) + move_rel_deg * kDegToRad;
+                    (void)joy.push(mid_stick, 1.0);
+                    const double ct0 = ctx.clock->now_s();
+                    (void)joy.drag_camera(applied_cam_dx, 0.0, 5, 0.012, /*resume_move=*/true);
+                    (void)joy.push(post_stick, 1.0);
+                    const double rem_dt = std::max(0.02, step_dt - std::max(0.0, ctx.clock->now_s() - ct0));
+                    ctx.clock->sleep_s(rem_dt);
+                } else {
+                    const bool turn_cam = !joy.is_multitouch() && std::abs(yaw_err) > 26.0;
+                    applied_cam_dx = turn_cam ? std::clamp(yaw_err / dpp, -95.0, 95.0) : 0.0;
+                    if (turn_cam) {
+                        (void)joy.drag_camera(applied_cam_dx, 0.0, 3, 0.015, false);
+                    }
+                    const double post_yaw = normalize_angle_deg(cur_p.yaw_deg + applied_cam_dx * dpp);
+                    move_rel_deg = angle_diff_deg(desired_yaw, post_yaw);
+                    const double stick_angle = (-kNavPi * 0.5) + move_rel_deg * kDegToRad;
+                    (void)joy.step_move(stick_angle, 1.0, step_dt, false);
+                }
+                if (next_wp.jump) {
+                    (void)joy.tap_slot("jump_button", 0.05, true);
+                }
+
+                Image cur_frame;
+                if (auto cur_cap = ctx.frames->capture(); cur_cap.ok() && !cur_cap.value.empty()) {
+                    ++frame_counter;
+                    (void)petit::detail::dismiss_incoming_call_if_present(ctx, cur_cap.value.view(), last_call_check_t);
+                    cur_frame = std::move(cur_cap.value);
+                }
+
+                MotionCommand mcmd{};
+                mcmd.dt_s = step_dt;
+                mcmd.moving = true;
+                mcmd.move_rel_deg = move_rel_deg;
+                mcmd.move_magnitude = 1.0;
+                mcmd.camera_dx_px = applied_cam_dx;
+                (void)nav.record_motion(prev_frame, cur_frame, mcmd);
+                if (!cur_frame.empty()) prev_frame = std::move(cur_frame);
+
+                const double now_t = ctx.clock->now_s();
+                const bool stalled = nav.is_stalled();
+                if (!prev_frame.empty() && (stalled || (now_t - last_dlg_check_t) >= 3.0)) {
+                    last_dlg_check_t = now_t;
+                    const ImageView pv = prev_frame.view();
+                    const auto rec = recover_from_accidental_dialogue(ctx, &joy, 12.0, /*relock_pitch_after=*/true, &pv);
+                    if (rec.was_blocked) {
+                        nav.stall_detector_mut().reset();
+                        prev_frame = Image{};
+                        continue;
+                    }
+                }
+
+                if (next_wp.jump && stalled) {
+                    const GridEdge jedge{start_g.x, start_g.y, next_wp.gx, next_wp.gy};
+                    const bool edge_blk = nav.grid_mut().record_jump_failure(jedge);
+                    const bool cell_blk = nav.record_jump_fail_at_cell(next_wp.gx, next_wp.gy);
+                    if (edge_blk || cell_blk) {
+                        petit::detail::emit_warn(ctx, "跳跃格连续失败 2 次，已动态封锁邻接跳跃边并触发 A* 重规划");
+                    }
+                    nav.stall_detector_mut().reset();
+                } else if (!stalled && next_wp.jump) {
+                    nav.reset_jump_fail_at_cell(next_wp.gx, next_wp.gy);
+                    nav.grid_mut().record_jump_success({start_g.x, start_g.y, next_wp.gx, next_wp.gy});
+                }
+
+                if (stalled || nav.pose().sigma_xy >= cfg.sigma_reprobe_thresh) {
+                    joy.release_all();
+                    const int before_maps = nav.map_open_count();
+                    if (nav.maybe_reprobe(ctx, stalled, false, false)) {
+                        prev_frame = Image{};
+                    }
+                    if (nav.map_open_count() > before_maps && !ctx.should_stop()) {
+                        (void)lock_top_down_pitch(ctx, joy);
+                    }
+                }
+
+                if (now_t - last_metric_t >= 2.0) {
+                    const double fps = static_cast<double>(frame_counter) / std::max(1e-3, now_t - run_t0);
+                    emit_nav_metric(ctx, nav.opaque_island_key(), nav.override_revision(), filt.total_trees,
+                                    static_cast<int>(completed_set.size()),
+                                    filt.active_include_zone_count + filt.active_exclude_zone_count,
+                                    nav.pose().sigma_xy, nav.reprobe_count(), fps);
+                    last_metric_t = now_t;
+                }
             }
         }
         joy.release_all();
@@ -499,7 +547,11 @@ bool run_auto_woodcutting(TaskContext& ctx, const nav::AutoWoodcuttingConfig& cf
             ++done_this_run;
             nav.notify_event_completed();
             nav.set_progress_counts(filt.total_trees, static_cast<int>(completed_set.size()), tsp.ordered_ids);
+            const int before_maps = nav.map_open_count();
             (void)nav.maybe_reprobe(ctx, false, false, false);
+            if (nav.map_open_count() > before_maps && !ctx.should_stop()) {
+                (void)lock_top_down_pitch(ctx, joy);
+            }
             ++cursor;
         } else if (!ctx.should_stop()) {
             const int mc = ++miss_counts[target.id];

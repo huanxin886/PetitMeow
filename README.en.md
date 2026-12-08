@@ -35,11 +35,11 @@ Powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) & [MaaFwApp](h
 
 ## Download & Installation
 
-Go to [GitHub Releases](https://github.com/huanxin886/PetitMeow/releases) and download the **Android `arm64-v8a` APK** (`PetitMeow-<version>-arm64-v8a.apk`; active `v0.2.3-preview.*` automated preview stream — check the Releases page for the latest build). Matching `.sha256` and `SHA256SUMS.txt` checksums are attached to every release. In-app updates check GitHub Releases by default.
+Go to [GitHub Releases](https://github.com/huanxin886/PetitMeow/releases) and download the **Android `arm64-v8a` APK** (`PetitMeow-<version>-arm64-v8a.apk`, e.g., `v0.3.1-beta.1` pre-release or stable release). Matching `.sha256` and `SHA256SUMS.txt` checksums are attached to every release. In-app updates check GitHub Releases by default and also support the optional third-party **MirrorChyan** accelerated channel (RID: `PetitMeow`).
 
 - **Optional Offline Resource Packs** (for SAF hot-import in Settings without clearing your `overrides/`):
-  - Full pack: `petitmeow-resource-v0.2.0.zip` (includes `PP-OCRv6 small` and optional `fish_n_640.onnx`)
-  - Lite pack: `petitmeow-resource-v0.2.0-lite.zip` (excludes `.onnx` models; keeps OCR dictionary, templates, and anchors)
+  - Full pack: `petitmeow-resource-v0.3.1.zip` (includes `PP-OCRv6 small` and coastal/fish/reticle ONNX models)
+  - Lite pack: `petitmeow-resource-v0.3.1-lite.zip` (excludes `.onnx` models; keeps OCR dictionary, templates, and anchors)
 
 > [!NOTE]
 > **APK Signing & In-Place Upgrades**: `huanxin886/PetitMeow` uses a persistent Release Keystore (public cert SHA-256: `38:87:D9:63:02:D8:7B:F1:8D:48:71:39:CD:4B:4B:33:7B:51:86:01:41:D1:31:B1:65:AB:8F:AD:14:5D:46:67`). Official previews and releases built after `v0.2.3-preview.20261207.562` by `ci.yml`, `nightly-preview.yml`, and `release.yml` marked with official Release signing share the same certificate and **support direct in-place upgrades**. When migrating once from earlier ephemeral previews (`≤ v0.2.3-preview.20261207.562`), local `debug.keystore` builds, PR trial APKs (zero secrets), or unconfigured forks, export your calibration `.zip` and island map `.zip` backups first, uninstall the old APK, and install the Release-signed APK.
@@ -198,15 +198,17 @@ Pull requests, clean `1280×720` mobile templates, and bug reports are always we
 
 ## Community & Feedback
 
+- 💬 **Official Community QQ Group**: `152598498` (general usage discussion, Q&A, and tips; free & open).
+- 🛠️ **Official Developer QQ Group**: `1139544355` (contributors, PRs, real-device samples, and technical discussion; **GitHub verification required to join**).
 - 🐛 **Bug Reports & Suggestions**: Open a [GitHub Issue](https://github.com/huanxin886/PetitMeow/issues) (please mask your bottom-right UID and redact any account details before uploading screenshots).
-- 🚫 **Free Open-Source Anti-Resale Notice**: PetitMeow is **100% free and open source**, officially distributed **only** at [huanxin886/PetitMeow](https://github.com/huanxin886/PetitMeow). If you paid any third-party store or reseller for this app, request a refund immediately and report the listing.
+- 🚫 **Free Open-Source Anti-Resale Notice**: PetitMeow itself is **100% free and open source**, with only the two free official QQ groups listed above and no paid groups or software license keys; official free builds are distributed via [huanxin886/PetitMeow](https://github.com/huanxin886/PetitMeow) (an optional third-party MirrorChyan accelerated download mirror is also available in-app; use GitHub Releases for free updates). If you paid any third-party store or reseller for this app, request a refund immediately and report the listing.
 
 If PetitMeow saves you time, please consider giving it a [⭐ Star](https://github.com/huanxin886/PetitMeow)!
 
 ## Acknowledgements
 
 - [Aliothmoon/MaaFwApp](https://github.com/Aliothmoon/MaaFwApp) (`AGPL-3.0-only`): Android host client foundation.
-- [architect9331/MaaPetit](https://github.com/architect9331/MaaPetit) (`AGPL-3.0-only`): Core vision algorithm references, keyless templates, default icon, and open-beta gift code list.
+- [architect9331/MaaPetit](https://github.com/architect9331/MaaPetit) (`AGPL-3.0-only`): Core vision algorithm references, keyless templates, and open-beta gift code list.
 - [mywen35-beep/XXB](https://github.com/mywen35-beep/XXB) (`GPL-3.0-only`): Fishing bite icon, red-line tension detection ideas, and optional `fish_n_640.onnx` fish-shadow model.
 - [MaaXYZ/MaaFramework](https://github.com/MaaXYZ/MaaFramework) (`LGPL-3.0-only`): Cross-platform image recognition and automation runtime.
 - [MaaXYZ/MaaCommonAssets](https://github.com/MaaXYZ/MaaCommonAssets) (`MIT`) / [PaddlePaddle/PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) (`Apache-2.0`): `PP-OCRv6 small` offline OCR models and dictionary.

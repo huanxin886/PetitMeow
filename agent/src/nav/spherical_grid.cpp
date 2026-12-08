@@ -38,18 +38,27 @@ bool step_allowed_scalar(double sx,
                          double sy,
                          std::optional<std::pair<int, int>> expected_sign,
                          double min_step_px,
-                         double max_step_px,
-                         double max_cross_px,
+                         double max_step_x_px,
+                         double max_step_y_px,
+                         double max_cross_x_px,
+                         double max_cross_y_px,
                          double ncc_zero) {
     const double mag = std::hypot(sx, sy);
+    const double max_step_diag = std::max(max_step_x_px, max_step_y_px);
     if (expected_sign.has_value()) {
         const int esx = expected_sign->first, esy = expected_sign->second;
-        if (esx != 0 && esy == 0) return (sx * esx >= min_step_px) && (std::abs(sx) <= max_step_px) && (std::abs(sy) <= max_cross_px);
-        if (esy != 0 && esx == 0) return (sy * esy >= min_step_px) && (std::abs(sy) <= max_step_px) && (std::abs(sx) <= max_cross_px);
-        if (esx != 0 && esy != 0) return (sx * esx >= min_step_px * 0.5) && (sy * esy >= min_step_px * 0.5) && (mag <= max_step_px);
-        return (mag >= 2.0) && (mag <= max_step_px);
+        if (esx != 0 && esy == 0) {
+            return (sx * esx >= min_step_px) && (std::abs(sx) <= max_step_x_px) && (std::abs(sy) <= max_cross_y_px);
+        }
+        if (esy != 0 && esx == 0) {
+            return (sy * esy >= min_step_px) && (std::abs(sy) <= max_step_y_px) && (std::abs(sx) <= max_cross_x_px);
+        }
+        if (esx != 0 && esy != 0) {
+            return (sx * esx >= min_step_px * 0.5) && (sy * esy >= min_step_px * 0.5) && (mag <= max_step_diag);
+        }
+        return (mag >= 2.0) && (mag <= max_step_diag);
     }
-    return (mag >= ((ncc_zero < 0.72) ? min_step_px : 2.0)) && (mag <= max_step_px);
+    return (mag >= ((ncc_zero < 0.72) ? min_step_px : 2.0)) && (mag <= max_step_diag);
 }
 
 struct OverlapRigidStats { double ov_all = 0.0; int area = 0; double ov_blur = 0.0; double best_half = 0.0; };
@@ -121,8 +130,10 @@ RigidPairMatch estimate_tile_rigid_pair(const PreppedTileFeat& pf,
                                         const PreppedTileFeat& cf,
                                         std::optional<std::pair<int, int>> expected_sign,
                                         double min_step_px,
-                                        double max_step_px,
-                                        double max_cross_px,
+                                        double max_step_x_px,
+                                        double max_step_y_px,
+                                        double max_cross_x_px,
+                                        double max_cross_y_px,
                                         double max_angle_deg,
                                         double inner_margin_ratio,
                                         double zero_ncc_dup_thresh,
@@ -151,8 +162,10 @@ RigidPairMatch estimate_tile_rigid_pair(const PreppedTileFeat& pf,
     const double ncc_zero = detail::zncc_f32(pi.data(), ci.data(), pi.size(), zm.data(), 32);
     if (ncc_zero >= zero_ncc_dup_thresh) { res.conf = ncc_zero; return res; }
 
+    // 720p (1120x398) 保持 ds=0.5 与既有模板尺寸一致；20:9 高分（如 2780x1264 展平后 2499x699）
+    // 按高度比例放大物理模板视野并将粗配准长边控制在 ~640px，兼顾匹配辨识度与移动端耗时。
     const bool use_ds = (std::max(w, h) >= 520 && std::min(w, h) >= 120);
-    const double ds = use_ds ? 0.5 : 1.0;
+    const double ds = use_ds ? std::clamp(640.0 / static_cast<double>(std::max(w, h)), 0.25, 0.5) : 1.0;
     const int dw = use_ds ? std::max(32, static_cast<int>(std::lround(w * ds))) : w;
     const int dh = use_ds ? std::max(32, static_cast<int>(std::lround(h * ds))) : h;
     const auto p_s = use_ds ? detail::resize_f32_area(pf.hp_clean.data(), w, h, dw, dh) : pf.hp_clean;
@@ -162,11 +175,12 @@ RigidPairMatch estimate_tile_rigid_pair(const PreppedTileFeat& pf,
 
     const int ex = expected_sign.has_value() ? expected_sign->first : 0;
     const int ey = expected_sign.has_value() ? expected_sign->second : 0;
+    const double h_scale = std::max(1.0, static_cast<double>(h) / 398.0);
     const double w_cap = (ex != 0) ? 0.30 : 0.40;
     const double h_cap = (ey != 0) ? 0.30 : 0.52;
-    const int sub_w = std::max(20, std::min({static_cast<int>(std::lround((ex != 0 ? 280.0 : 320.0) * ds)),
+    const int sub_w = std::max(20, std::min({static_cast<int>(std::lround((ex != 0 ? 280.0 : 320.0) * h_scale * ds)),
                                              static_cast<int>(std::lround(dw * w_cap)), dw - 2}));
-    const int sub_h = std::max(20, std::min({static_cast<int>(std::lround((ey != 0 ? 130.0 : 200.0) * ds)),
+    const int sub_h = std::max(20, std::min({static_cast<int>(std::lround((ey != 0 ? 130.0 : 200.0) * h_scale * ds)),
                                              static_cast<int>(std::lround(dh * h_cap)), dh - 2}));
     if (sub_w < 20 || sub_h < 20 || sub_w >= dw || sub_h >= dh) return res;
 
@@ -234,7 +248,9 @@ RigidPairMatch estimate_tile_rigid_pair(const PreppedTileFeat& pf,
             for (int rx = 0; rx < rw; ++rx) {
                 const auto idx = static_cast<std::size_t>(ry * rw + rx);
                 if (win_valid[idx] == 0) continue;
-                if (!step_allowed_scalar(rx - tx0, ry - ty0, expected_sign, min_step_px * ds, max_step_px * ds, max_cross_px * ds, ncc_zero)) continue;
+                if (!step_allowed_scalar(rx - tx0, ry - ty0, expected_sign, min_step_px * ds,
+                                         max_step_x_px * ds, max_step_y_px * ds,
+                                         max_cross_x_px * ds, max_cross_y_px * ds, ncc_zero)) continue;
                 if (std::isfinite(resp[idx]) && resp[idx] > best_v) { best_v = resp[idx]; bx = rx; by = ry; }
             }
         }
@@ -292,9 +308,11 @@ RigidPairMatch estimate_tile_rigid_pair(const PreppedTileFeat& pf,
                             rc.data() + static_cast<std::size_t>((fty0 + y) * w + ftx0),
                             static_cast<std::size_t>(fsw) * sizeof(float));
             }
-            const int px0 = std::max(0, static_cast<int>(std::lround(ftx0 + sh_x)) - 6);
-            const int py0 = std::max(0, static_cast<int>(std::lround(fty0 + sh_y)) - 6);
-            const int px1 = std::min(w, px0 + fsw + 12), py1 = std::min(h, py0 + fsh + 12);
+            const int fine_pad = std::max(6, static_cast<int>(std::ceil(3.0 / ds)));
+            const int px0 = std::max(0, static_cast<int>(std::lround(ftx0 + sh_x)) - fine_pad);
+            const int py0 = std::max(0, static_cast<int>(std::lround(fty0 + sh_y)) - fine_pad);
+            const int px1 = std::min(w, px0 + fsw + 2 * fine_pad);
+            const int py1 = std::min(h, py0 + fsh + 2 * fine_pad);
             if (px1 - px0 > fsw && py1 - py0 > fsh && detail::buf_std_f32(ftpl.data(), ftpl.size()) >= 0.08) {
                 const int srw = px1 - px0, srh = py1 - py0;
                 std::vector<float> srch(static_cast<std::size_t>(srw * srh));
@@ -337,7 +355,8 @@ RigidPairMatch estimate_tile_rigid_pair(const PreppedTileFeat& pf,
                   sa,  ca, cy0 - (sa * (cx0 + sh_x) + ca * (cy0 + sh_y))};
         const Vec2d mc = m_pc.apply(cx0, cy0);
         const double bdx = mc.x - cx0, bdy = mc.y - cy0;
-        if (!step_allowed_scalar(-bdx, -bdy, expected_sign, min_step_px, max_step_px, max_cross_px, ncc_zero)) continue;
+        if (!step_allowed_scalar(-bdx, -bdy, expected_sign, min_step_px,
+                                 max_step_x_px, max_step_y_px, max_cross_x_px, max_cross_y_px, ncc_zero)) continue;
         auto ov = eval_overlap_rigid_ncc(pf.hp, pf.safe_mask, cf.hp, cf.safe_mask, w, h, m_pc, ov_margin, false);
         if (ov.area < min_ov_area) continue;
         bool coast_ok = false;
@@ -432,8 +451,9 @@ Result<StitchResult> stitch_panorama_grid_advanced(const std::vector<StitchTileI
         return Result<StitchResult>::success(std::move(res));
     }
 
-    // 7x7 腐蚀屏蔽球面展平黑色楔角边缘 2.1x 高通尖刺。
-    const Image eroded_vm = tile_vm.empty() ? Image{} : erode_binary(tile_vm.view(), make_rect_kernel(7, 7).view(), 1);
+    // 按瓦片高度比例腐蚀屏蔽球面展平黑色楔角边缘 2.1x 高通尖刺（720p 下保持 7x7）。
+    const int erode_k = std::clamp(static_cast<int>(std::lround(7.0 * std::max(1.0, static_cast<double>(th) / 398.0))) | 1, 7, 15);
+    const Image eroded_vm = tile_vm.empty() ? Image{} : erode_binary(tile_vm.view(), make_rect_kernel(erode_k, erode_k).view(), 1);
     const auto tpix = static_cast<std::size_t>(tw * th);
     std::vector<PreppedTileFeat> feats(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i) {
@@ -460,8 +480,13 @@ Result<StitchResult> stitch_panorama_grid_advanced(const std::vector<StitchTileI
     for (int i = 0; i < n; ++i) grid_coords[static_cast<std::size_t>(i)] = {tiles[static_cast<std::size_t>(i)].grid_row, tiles[static_cast<std::size_t>(i)].grid_col};
     const double max_dim = static_cast<double>(std::max(tw, th));
     const double min_step = (cfg.min_step_px > 0.0) ? cfg.min_step_px : std::max(4.0, std::min(tw, th) * 0.04);
-    const double max_step = (cfg.max_step_px > 0.0) ? cfg.max_step_px : (max_dim * 0.80);
-    const double max_cross = (cfg.max_cross_px > 0.0) ? cfg.max_cross_px : (max_dim * 0.35);
+    // 20:9 超宽视口下 tw/th 可达 ~3.6，分轴约束主步长与交叉漂移，避免垂直边放行远超单瓦片高度的误配。
+    const double max_step_x = (cfg.max_step_px > 0.0) ? cfg.max_step_px : (static_cast<double>(tw) * 0.80);
+    const double max_step_y = (cfg.max_step_px > 0.0) ? cfg.max_step_px : (static_cast<double>(th) * 0.88);
+    const double max_cross_x = (cfg.max_cross_px > 0.0) ? cfg.max_cross_px : (static_cast<double>(tw) * 0.35);
+    const double max_cross_y = (cfg.max_cross_px > 0.0) ? cfg.max_cross_px : std::min(max_dim * 0.35, static_cast<double>(th) * 0.55);
+    const double max_step = std::max(max_step_x, max_step_y);
+    const double max_cross = std::max(max_cross_x, max_cross_y);
     const double max_chord = std::hypot(static_cast<double>(tw), static_cast<double>(th)) * 0.90;
     const double agree_tol = std::max(28.0, max_chord * 0.10);
     const Vec2d t_center{tw * 0.5, th * 0.5};
@@ -477,7 +502,7 @@ Result<StitchResult> stitch_panorama_grid_advanced(const std::vector<StitchTileI
             const auto reg = estimate_tile_rigid_pair(
                 feats[static_cast<std::size_t>(u)], feats[static_cast<std::size_t>(v)],
                 std::make_pair(sign_i(cv - cu), sign_i(rv - ru)),
-                min_step, max_step, max_cross, cfg.max_angle_deg,
+                min_step, max_step_x, max_step_y, max_cross_x, max_cross_y, cfg.max_angle_deg,
                 cfg.inner_margin_ratio, cfg.zero_ncc_dup_thresh, cfg.min_overlap_ncc);
             if (reg.ok && std::hypot(-reg.bg_dx, -reg.bg_dy) >= 2.0) {
                 raw_edges.push_back({u, v, reg.mat_prev_to_curr, reg.conf});
@@ -497,7 +522,7 @@ Result<StitchResult> stitch_panorama_grid_advanced(const std::vector<StitchTileI
                     const auto reg = estimate_tile_rigid_pair(
                         feats[static_cast<std::size_t>(u)], feats[static_cast<std::size_t>(v)],
                         std::make_pair(sign_i(cv - cu), sign_i(rv - ru)),
-                        min_step, s_diag, c_diag, cfg.max_angle_deg * 1.30,
+                        min_step, s_diag, s_diag, c_diag, c_diag, cfg.max_angle_deg * 1.30,
                         cfg.inner_margin_ratio, cfg.zero_ncc_dup_thresh, cfg.min_overlap_ncc);
                     if (reg.ok && std::hypot(-reg.bg_dx, -reg.bg_dy) >= 2.0) {
                         raw_edges.push_back({u, v, reg.mat_prev_to_curr, reg.conf * 0.82});
@@ -619,10 +644,13 @@ Result<StitchResult> stitch_panorama_grid_advanced(const std::vector<StitchTileI
                 std::vector<std::optional<std::pair<int, int>>> tries{std::make_pair(sign_i(dc), sign_i(dr))};
                 if (span == 1) tries.emplace_back(std::nullopt);
                 for (const auto& exp_try : tries) {
+                    const double lim_sx = (span == 1) ? max_step_x : std::min(max_chord, max_step_x * span);
+                    const double lim_sy = (span == 1) ? max_step_y : std::min(max_chord, max_step_y * span);
+                    const double lim_cx = (span == 1) ? max_cross_x : std::min(max_chord, max_cross_x * span);
+                    const double lim_cy = (span == 1) ? max_cross_y : std::min(max_chord, max_cross_y * span);
                     const auto reg = estimate_tile_rigid_pair(
                         feats[static_cast<std::size_t>(u)], feats[static_cast<std::size_t>(o)], exp_try,
-                        min_step, (span == 1) ? max_step : std::min(max_chord, max_step * span),
-                        (span == 1) ? max_cross : std::min(max_chord, max_cross * span),
+                        min_step, lim_sx, lim_sy, lim_cx, lim_cy,
                         cfg.max_angle_deg * ((span == 1) ? 1.25 : std::min(2.0, 0.9 * span)),
                         cfg.inner_margin_ratio, cfg.zero_ncc_dup_thresh, cfg.min_overlap_ncc);
                     if (reg.ok && std::hypot(-reg.bg_dx, -reg.bg_dy) >= 2.0) {

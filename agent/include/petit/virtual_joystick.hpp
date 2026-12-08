@@ -19,7 +19,9 @@ public:
     static constexpr int kMoveContact = 0;
     static constexpr int kCameraContact = 1;
     static constexpr int kActionContact = 2;
-    static constexpr double kDefaultRadius720 = 96.0;
+    // 真机 1280x720 物理 A/B 实测：r=96px 落入内圈慢走区 (~0.77 tiles/s)，
+    // r=152px 触达外圈满速奔走 (~1.31 tiles/s，+71% 提速) 且与底边/右视角区留足安全裕度。
+    static constexpr double kDefaultRadius720 = 152.0;
     static constexpr double kPi = 3.14159265358979323846;
 
     VirtualJoystick(TouchGuard& touch,
@@ -39,7 +41,7 @@ public:
     double radius_px() const;
 
     // 推杆至任意屏幕角 (angle_rad: 0=右, +PI/2=下, -PI/2=上, PI=左; magnitude ∈ [0, 1])。
-    // 大角度掉头 (>110°) 时自动经由圆心平滑过渡，避免角色原地顿挫。
+    // 已按住摇杆时：<=110° 做 2 步极短弧线过渡平滑转向；>110° 经由圆心平滑过渡，避免角色原地顿挫。
     bool push(double angle_rad, double magnitude = 1.0);
     bool push_direction(double dx_norm, double dy_norm);
     bool walk_forward(double magnitude = 1.0) { return push(-kPi * 0.5, magnitude); }
@@ -58,8 +60,8 @@ public:
     // Accessibility 模式下自动先松开摇杆，用 contact 0 滑动后再按 resume_move 决定是否恢复。
     bool drag_camera(double dx_720,
                      double dy_720,
-                     int steps = 4,
-                     double step_delay_s = 0.015,
+                     int steps = 8,
+                     double step_delay_s = 0.025,
                      bool resume_move = true);
 
     // 动作/跳跃/冲刺/拾取点击：Native 走 contact 2 并发，Accessibility 暂释摇杆后走 contact 0。

@@ -3,9 +3,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <string>
 
+#include "petit/dialogue_detector.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/task_recovery.hpp"
 
 namespace petit {
 namespace {
@@ -83,6 +86,153 @@ std::optional<std::string> detect_ocr_main_hud(TaskContext& ctx, const ImageView
     return std::nullopt;
 }
 
+struct StartBroadcastGuard {
+    int pure_visual_clicks = 0;
+    Image last_visual_gray;
+    bool tripped = false;
+};
+
+Image extract_start_broadcast_core_gray(const ImageView& frame_bgr, const CoordMapper& mapper) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return {};
+    }
+    const Rect base_core = mapper.map_roi({Anchor::BottomCenter, -250.0, -175.0, 505.0, 105.0});
+    const Rect core = CoordMapper::scale_bottom_anchored_roi(
+                          base_core, mapper.safe_rect().bottom(), frame_bgr.height(), mapper.vertical_scale(), 0)
+                          .clamped(frame_bgr.width(), frame_bgr.height());
+    if (core.empty()) {
+        return {};
+    }
+    const int sw = std::max(1, (core.w + 3) / 4);
+    const int sh = std::max(1, (core.h + 3) / 4);
+    Image gray(sw, sh, 1, 0);
+    const int sc = frame_bgr.channels();
+    for (int gy = 0; gy < sh; ++gy) {
+        const int sy = std::min(core.bottom() - 1, core.y + gy * 4);
+        const std::uint8_t* src_row = frame_bgr.row(sy);
+        std::uint8_t* dst_row = gray.row(gy);
+        for (int gx = 0; gx < sw; ++gx) {
+            const int sx = std::min(core.right() - 1, core.x + gx * 4);
+            const std::uint8_t* p = src_row + sx * sc;
+            dst_row[gx] = static_cast<std::uint8_t>(
+                (29 * static_cast<int>(p[0]) + 150 * static_cast<int>(p[1]) + 77 * static_cast<int>(p[2])) >> 8);
+        }
+    }
+    return gray;
+}
+
+double start_mean_absdiff_gray(const Image& a, const Image& b) noexcept {
+    if (a.empty() || b.empty() || a.width() != b.width() || a.height() != b.height() ||
+        a.channels() != 1 || b.channels() != 1) {
+        return 255.0;
+    }
+    const int total = a.width() * a.height();
+    if (total <= 0) {
+        return 255.0;
+    }
+    long long sum = 0;
+    for (int y = 0; y < a.height(); ++y) {
+        const std::uint8_t* ra = a.row(y);
+        const std::uint8_t* rb = b.row(y);
+        for (int x = 0; x < a.width(); ++x) {
+            sum += std::abs(static_cast<int>(ra[x]) - static_cast<int>(rb[x]));
+        }
+    }
+    return static_cast<double>(sum) / static_cast<double>(total);
+}
+
+// 进服完成前的遮挡/播报/对话守卫：
+// 若当前帧仍存在「每日星光播报」播报文本/暗色框、奶油对话气泡、选项胶囊或安全奖励弹窗，
+// 立刻点击推进/关闭并返回 true，阻止 Step 1/3 带着弹窗提前误判 ReadyHud。
+bool try_dismiss_start_world_blocker(TaskContext& ctx,
+                                     const ImageView& fv,
+                                     StartGameResult& res,
+                                     double& last_action_at,
+                                     StartBroadcastGuard& bcast_guard) {
+    if (!ctx.mapper || !ctx.touch || !ctx.clock || fv.empty()) {
+        return false;
+    }
+
+    // 安全底部居中推进点（避开右侧 cast_button (1044..1228,454..638) 与左侧摇杆）。
+    const Point advance_pt = ctx.mapper->has_point("dialogue_continue")
+                                 ? ctx.mapper->point("dialogue_continue")
+                                 : detail::map_pt_720(*ctx.mapper, 640.0, 620.0);
+
+    // 1. 优先用底部播报 OCR 关键词确认（「每日星光播报 / 星光播报 / 每日播报 / 嗒啦」，已排除付费禁词）。
+    if (has_broadcast_ocr_keyword(ctx, fv)) {
+        bcast_guard.pure_visual_clicks = 0;
+        bcast_guard.last_visual_gray = {};
+        bcast_guard.tripped = false;
+        res.last_stage = StartGameStage::PostEntryPopup;
+        (void)ctx.touch->click(advance_pt.x, advance_pt.y);
+        ++res.popups_dismissed;
+        detail::emit_info(ctx, "检测到「每日星光播报」播报文本，已点击跳过（累计 " +
+                                   std::to_string(res.popups_dismissed) + " 个）");
+        ctx.clock->sleep_s(0.55);
+        last_action_at = ctx.clock->now_s();
+        return true;
+    }
+
+    // 2. 纯视觉底部暗色半透明「每日星光播报」框：
+    //    - 若主世界空闲 HUD (is_idle_hud) 已可见但无上方 OCR 播报关键词佐证，不凭纯视觉阻断进服；
+    //    - 否则受连续 <= 3 次且帧差 >= 2.0 熔断保护，杜绝深色场景卡死进服至超时。
+    const bool idle_hud = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
+    if (!bcast_guard.tripped && !idle_hud && DialogueDetector::has_dark_broadcast_box(fv, *ctx.mapper)) {
+        Image cur_gray = extract_start_broadcast_core_gray(fv, *ctx.mapper);
+        const bool unchanged = !bcast_guard.last_visual_gray.empty() &&
+                               start_mean_absdiff_gray(bcast_guard.last_visual_gray, cur_gray) < 2.0;
+        if (unchanged || bcast_guard.pure_visual_clicks >= 3) {
+            bcast_guard.tripped = true;
+            detail::emit_warn(ctx, "纯视觉暗色播报框点击无变化或达上限（" +
+                                       std::to_string(bcast_guard.pure_visual_clicks) +
+                                       " 次），停止阻断进服判定");
+        } else {
+            bcast_guard.last_visual_gray = std::move(cur_gray);
+            ++bcast_guard.pure_visual_clicks;
+            res.last_stage = StartGameStage::PostEntryPopup;
+            (void)ctx.touch->click(advance_pt.x, advance_pt.y);
+            ++res.popups_dismissed;
+            detail::emit_info(ctx, "检测到主世界底部「每日星光播报」暗色框，已点击跳过（累计 " +
+                                       std::to_string(res.popups_dismissed) + " 个）");
+            ctx.clock->sleep_s(0.55);
+            last_action_at = ctx.clock->now_s();
+            return true;
+        }
+    }
+
+    // 3. 常规对话气泡 / 多选项胶囊 / 文本输入弹窗。
+    const bool has_dialogue =
+        DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper) ||
+        (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) ||
+        (DialogueDetector::find_choice_pills(fv, *ctx.mapper).size() >= 2u);
+    if (has_dialogue) {
+        const auto rec = recover_from_accidental_dialogue(ctx, nullptr, 4.0, /*relock_pitch_after=*/false, &fv);
+        if (rec.was_blocked) {
+            res.last_stage = StartGameStage::PostEntryPopup;
+            res.popups_dismissed += std::max(1, rec.actions_taken);
+            last_action_at = ctx.clock->now_s();
+            return true;
+        }
+    }
+
+    // 4. 安全奖励/月卡遮挡弹窗（自动拦截付费禁词）。
+    std::string overlay_kind;
+    if (detail::dismiss_blocking_overlay_if_safe(ctx, fv, &overlay_kind)) {
+        res.last_stage = StartGameStage::PostEntryPopup;
+        ++res.popups_dismissed;
+        detail::emit_info(ctx, overlay_kind == "monthly_card"
+                                   ? ("检测到「种星月卡每日福利」弹窗，已点击领取（累计 " +
+                                      std::to_string(res.popups_dismissed) + " 个）")
+                                   : ("关闭进游奖励/播报弹窗（累计 " +
+                                      std::to_string(res.popups_dismissed) + " 个）"));
+        ctx.clock->sleep_s(0.35);
+        last_action_at = ctx.clock->now_s();
+        return true;
+    }
+
+    return false;
+}
+
 } // namespace
 
 const char* start_game_stage_to_string(StartGameStage stage) {
@@ -147,6 +297,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
     double first_start_click_at = -1e9;
     int hud_streak = 0;
     int consecutive_cap_err = 0;
+    StartBroadcastGuard bcast_guard{};
 
     ctx.emit_log("正在等待《星布谷地》启动、点击开始游戏并加载进入主世界（超时 " +
                  std::to_string(static_cast<int>(cfg.timeout_s)) + "s）……");
@@ -207,8 +358,13 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             continue;
         }
 
-        // 1. 优先用 OCR 确认真实主世界 HUD（对齐 PC MaaPetit start_game.py，连续 2 帧才算进服成功）。
+        // 1. 优先用 OCR 确认真实主世界 HUD（对齐 PC MaaPetit start_game.py，连续 2 帧才算进服成功；
+        //    返回 ReadyHud 前必先拦截底部「每日星光播报」暗色框、对话气泡、选项胶囊与安全奖励弹窗）。
         if (const auto hud_reason = detect_ocr_main_hud(ctx, fv); hud_reason.has_value()) {
+            if (try_dismiss_start_world_blocker(ctx, fv, res, last_action_at, bcast_guard)) {
+                hud_streak = 0;
+                continue;
+            }
             ++hud_streak;
             if (hud_streak == 1 && needed_hud > 1) {
                 ctx.emit_log("首次检测到主世界特征: " + *hud_reason + "，等待二次确认……");
@@ -280,10 +436,15 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             continue;
         }
 
-        // 3. 移动端纯图标 HUD 兜底：仅在非白屏/黑屏、非加载、画面细节丰富（std>=18）且已点进入（或等待>=8s）时才认可。
+        // 3. 移动端纯图标 HUD 兜底：仅在非白屏/黑屏、非加载、画面细节丰富（std>=18）且已点进入（或等待>=8s）时才认可；
+        //    确认前同样拦截「每日星光播报」暗色框、对话气泡、选项胶囊与奖励弹窗。
         const bool allow_icon_hud = !is_blank_splash && stats.center_std >= 18.0 &&
                                     (clicked_enter || (now - started) >= 8.0);
         if (allow_icon_hud && ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper)) {
+            if (try_dismiss_start_world_blocker(ctx, fv, res, last_action_at, bcast_guard)) {
+                hud_streak = 0;
+                continue;
+            }
             ++hud_streak;
             if (hud_streak >= needed_hud) {
                 res.success = true;
@@ -375,9 +536,13 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             continue;
         }
 
-        // 7. 进服后弹窗/游戏内公告/种星月卡每日福利清理（clicked_enter 后，或点击开始游戏 5s 后出现公告浮窗）。
+        // 7. 进服后弹窗/游戏内公告/种星月卡每日福利/每日星光播报清理（clicked_enter 后，或点击开始游戏 5s 后出现公告浮窗）。
         const bool check_popups = clicked_enter || (clicked_start && (now - first_start_click_at) >= 5.0);
         if (check_popups && now - last_action_at >= 1.2) {
+            if (try_dismiss_start_world_blocker(ctx, fv, res, last_action_at, bcast_guard)) {
+                hud_streak = 0;
+                continue;
+            }
             const auto prompt_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("reward_prompt"));
             std::vector<std::string> combined_texts;
             combined_texts.reserve(prompt_hits.size() + dlg_hits.size());

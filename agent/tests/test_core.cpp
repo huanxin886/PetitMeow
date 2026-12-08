@@ -224,6 +224,60 @@ PETIT_TEST(CoordMapperExact16x9AndWideNotchAndOverrides) {
     }
 }
 
+PETIT_TEST(CoordMapperVerticalScaleAndBottomAnchoredRoi) {
+    // 1. 16:9 基准与 20:9 / 21:9 超宽屏：vertical_scale 恒为 1.0，bottom_anchored_roi 不膨胀原精确 ROI。
+    petit::CoordMapper m16_9(1280, 720);
+    EXPECT_NEAR(m16_9.vertical_scale(), 1.0, 1e-9);
+    EXPECT_EQ(m16_9.bottom_anchored_roi("bubble_interior", 0), (petit::Rect{360, 535, 560, 145}));
+    EXPECT_EQ(m16_9.bottom_anchored_roi("bubble_quote", 4), m16_9.roi("bubble_quote"));
+    EXPECT_EQ(m16_9.bottom_anchored_roi("dialogue_text", 4), m16_9.roi("dialogue_text"));
+    EXPECT_TRUE(m16_9.bottom_anchored_roi("nonexistent_slot", 4).empty());
+
+    petit::CoordMapper m20_9(2400, 1080);
+    EXPECT_NEAR(m20_9.vertical_scale(), 1.0, 1e-9);
+    EXPECT_EQ(m20_9.bottom_anchored_roi("bubble_quote", 4), m20_9.roi("bubble_quote"));
+    EXPECT_EQ(m20_9.bottom_anchored_roi("dialogue_text", 4), m20_9.roi("dialogue_text"));
+
+    petit::CoordMapper m21_9(2520, 1080, petit::Insets{120, 0, 80, 0});
+    EXPECT_NEAR(m21_9.vertical_scale(), 1.0, 1e-9);
+
+    // 2. 16:10 720p (1152x720, scale=1.0, vertical_scale=0.9)。
+    petit::CoordMapper m16_10_720(1152, 720);
+    EXPECT_NEAR(m16_10_720.scale(), 1.0, 1e-9);
+    EXPECT_NEAR(m16_10_720.vertical_scale(), 0.9, 1e-9);
+    EXPECT_EQ(m16_10_720.bottom_anchored_roi("bubble_interior", 0), (petit::Rect{296, 554, 560, 130}));
+    EXPECT_EQ(m16_10_720.bottom_anchored_roi("bubble_quote", 4), (petit::Rect{862, 500, 68, 53}));
+    EXPECT_EQ(m16_10_720.bottom_anchored_roi("dialogue_dots_geom", 3), (petit::Rect{546, 668, 62, 26}));
+    EXPECT_EQ(m16_10_720.bottom_anchored_roi("dialogue_dots", 4), (petit::Rect{541, 664, 70, 38}));
+    EXPECT_EQ(m16_10_720.bottom_anchored_roi("dialogue_arrow", 4), (petit::Rect{551, 682, 50, 38}));
+    EXPECT_EQ(m16_10_720.bottom_anchored_roi("dialogue_text", 4), (petit::Rect{261, 536, 625, 139}));
+
+    // 3. 16:10 高分平板 (2560x1600, scale=1600/720, vertical_scale=0.9, pad_y_720=4 -> 9px)。
+    petit::CoordMapper m16_10_hi(2560, 1600);
+    EXPECT_NEAR(m16_10_hi.scale(), 1600.0 / 720.0, 1e-9);
+    EXPECT_NEAR(m16_10_hi.vertical_scale(), 0.9, 1e-9);
+    EXPECT_EQ(m16_10_hi.bottom_anchored_roi("bubble_interior", 0), (petit::Rect{658, 1230, 1244, 290}));
+    EXPECT_EQ(m16_10_hi.bottom_anchored_roi("bubble_quote", 4), (petit::Rect{1916, 1111, 151, 118}));
+
+    // 4. 4:3 (960x720 -> 0.75)、极窄屏钳位 (0.5) 及底部安全区内缩锚定。
+    petit::CoordMapper m4_3(960, 720);
+    EXPECT_NEAR(m4_3.vertical_scale(), 0.75, 1e-9);
+    petit::CoordMapper m_narrow(400, 1000);
+    EXPECT_NEAR(m_narrow.vertical_scale(), 0.5, 1e-9);
+    petit::CoordMapper m16_10_inset(1152, 760, petit::Insets{0, 0, 0, 40});
+    EXPECT_NEAR(m16_10_inset.vertical_scale(), 0.9, 1e-9);
+    EXPECT_EQ(m16_10_inset.bottom_anchored_roi("bubble_interior", 0), (petit::Rect{296, 554, 560, 130}));
+
+    // 5. 静态 scale_bottom_anchored_roi 边界行为。
+    EXPECT_TRUE(petit::CoordMapper::scale_bottom_anchored_roi({10, 20, 0, 10}, 720, 720, 0.9, 4).empty());
+    EXPECT_EQ(petit::CoordMapper::scale_bottom_anchored_roi({360, 535, 560, 145}, 720, 720, 1.0, 0),
+              (petit::Rect{360, 535, 560, 145}));
+    EXPECT_EQ(petit::CoordMapper::scale_bottom_anchored_roi({360, 535, 560, 145}, 720, 720, 0.9, 0),
+              (petit::Rect{360, 554, 560, 130}));
+    EXPECT_EQ(petit::CoordMapper::scale_bottom_anchored_roi({615, 682, 50, 36}, 720, 720, 0.9, 4),
+              (petit::Rect{615, 682, 50, 38}));
+}
+
 PETIT_TEST(ResourceResolverLayerPriorityAndTraversalGuard) {
     TempDir tmp("res");
     const fs::path res_img = (tmp.path / "resource/image/fishing/bite_icon.png").lexically_normal();

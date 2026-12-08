@@ -21,18 +21,22 @@ inline constexpr double kOvereatToastCooldownS = 1.2;
 const std::vector<std::string_view>& no_stamina_keywords();
 const std::vector<std::string_view>& bag_full_keywords();
 const std::vector<std::string_view>& reject_cast_keywords();
+const std::vector<std::string_view>& line_snap_keywords();
 const std::vector<std::string_view>& overeat_confirm_keywords();
 const std::vector<std::string_view>& overeat_continue_keywords();
 const std::vector<std::string_view>& overeat_cancel_keywords();
 const std::vector<std::string_view>& blocking_overlay_prompt_keywords();
 const std::vector<std::string_view>& blocking_overlay_title_keywords();
 const std::vector<std::string_view>& blocking_overlay_forbid_keywords();
+const std::vector<std::string_view>& blocking_exit_forbid_keywords();
+const std::vector<std::string_view>& friend_summary_keywords();
 
 bool contains_any_keyword(const std::vector<std::string>& texts,
                           const std::vector<std::string_view>& keywords);
 bool is_no_stamina_texts(const std::vector<std::string>& texts);
 bool is_bag_full_texts(const std::vector<std::string>& texts);
 bool is_reject_cast_texts(const std::vector<std::string>& texts);
+bool is_line_snap_texts(const std::vector<std::string>& texts);
 bool is_overeat_confirm_texts(const std::vector<std::string>& texts);
 bool is_overeat_continue_texts(const std::vector<std::string>& texts);
 bool is_overeat_cancel_text(std::string_view text);
@@ -57,6 +61,26 @@ inline constexpr int kIncomingCallNormH = 145;
 std::optional<IncomingCallHit> detect_incoming_call_popup(const ImageView& frame_bgr,
                                                           const CoordMapper& mapper);
 std::optional<IncomingCallHit> detect_incoming_call_popup(const ImageView& frame_bgr);
+
+struct FriendSummaryHit {
+    Point close_pt{};      // 映射回原图物理像素的右上角关闭 X 中心
+    Point close_pt_720{};  // 归一化 1280x720 坐标
+    double score = 0.0;    // 亮字形与暗圆底对比分
+};
+
+// 「好友互动总结」模态框标题与右上角关闭 X 区域（1280x720 下对齐 MaaPetit v0.2.2）。
+inline constexpr RoiSpec kFriendSummaryTitleRoiSpec{Anchor::Center, -450.0, -280.0, 450.0, 155.0};
+inline constexpr RoiSpec kFriendSummaryCloseRoiSpec{Anchor::Center, 384.0, -282.0, 72.0, 130.0};
+inline constexpr PointSpec kFriendSummaryClosePointSpec{Anchor::Center, 422.0, -237.0};
+
+// 动态定位「好友互动总结」弹窗右上角深圆底白 X 关闭按钮（物理像素坐标）。
+std::optional<Point> locate_friend_summary_close_button(const ImageView& frame_bgr,
+                                                        const CoordMapper& mapper);
+
+// 零 OCR 极速视觉预检（<0.15ms）检测好友来访弹出的「好友互动总结」弹窗；命中后需配合标题区轻量 OCR 确认。
+std::optional<FriendSummaryHit> detect_friend_summary_popup(const ImageView& frame_bgr,
+                                                            const CoordMapper& mapper);
+std::optional<FriendSummaryHit> detect_friend_summary_popup(const ImageView& frame_bgr);
 
 struct FoodStatus {
     bool hud_visible = false;

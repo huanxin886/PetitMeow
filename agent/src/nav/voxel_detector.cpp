@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "petit/nav/route_planner.hpp"
+#include "petit/nav/spherical_stitch.hpp"
 
 namespace petit::nav {
 
@@ -1299,8 +1300,210 @@ double estimate_canopy_scale(const std::vector<std::uint8_t>& canopy_mask,
 // 地形分层：水域/深海/瀑布/木桥 + 四向相对悬崖（对齐 weighted_grid.py）
 // ---------------------------------------------------------------------------
 
-void extract_water_and_bridge(const ColorField& f,
+// 从有效外边界（图像四边及紧邻外部无效黑边的像素）做 4-连通泛洪提取大片环岛外海：
+// 晴/暗夜优先采用蓝青/暗角外海；黄昏暖光外海蓝青占比极低时自动切入蓝青∪橄榄绿外海，
+// 既根治黄昏外海漏检导致 WaterDeep=0 与假建筑，又避免日间绿草岛被橄榄绿误吞。
+std::vector<std::uint8_t> build_exterior_ocean_mask(const ImageView& bgr,
+                                                    const ColorField& f,
+                                                    std::vector<std::uint8_t>& out_outer_border) {
+    const int w = f.w;
+    const int h = f.h;
+    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    std::vector<std::uint8_t> ext_ocean(n, 0);
+    out_outer_border.assign(n, 0);
+    if (w < 8 || h < 8 || bgr.empty() || bgr.channels() < 3) {
+        return ext_ocean;
+    }
+
+    // 1. 仅从图像四边泛洪 f.valid==0 确定外部无效画布黑边，排除岛内孤立极暗树影像素。
+    std::vector<std::uint8_t> ext_invalid(n, 0);
+    if (f.has_invalid) {
+        std::vector<int> iq;
+        iq.reserve(static_cast<std::size_t>(w + h) * 2u);
+        auto push_inv = [&](int x, int y) {
+            const auto idx = static_cast<std::size_t>(y) * static_cast<std::size_t>(w) +
+                             static_cast<std::size_t>(x);
+            if (f.valid[idx] == 0 && ext_invalid[idx] == 0) {
+                ext_invalid[idx] = 1;
+                iq.push_back(static_cast<int>(idx));
+            }
+        };
+        for (int x = 0; x < w; ++x) {
+            push_inv(x, 0);
+            push_inv(x, h - 1);
+        }
+        for (int y = 1; y < h - 1; ++y) {
+            push_inv(0, y);
+            push_inv(w - 1, y);
+        }
+        for (std::size_t head = 0; head < iq.size(); ++head) {
+            const int cur = iq[head];
+            const int cx = cur % w;
+            const int cy = cur / w;
+            if (cx > 0) push_inv(cx - 1, cy);
+            if (cx + 1 < w) push_inv(cx + 1, cy);
+            if (cy > 0) push_inv(cx, cy - 1);
+            if (cy + 1 < h) push_inv(cx, cy + 1);
+        }
+    }
+
+    // 2. 构建有效外边界标记与蓝青/黄昏橄榄绿候选掩膜。
+    std::vector<std::uint8_t> blue_cand(n, 0);
+    std::vector<std::uint8_t> sunset_cand(n, 0);
+    std::size_t valid_px = 0;
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* row = bgr.row(y);
+        const auto off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        for (int x = 0; x < w; ++x) {
+            const auto idx = off + static_cast<std::size_t>(x);
+            if (f.valid[idx] == 0) continue;
+            ++valid_px;
+            const bool touches_edge = (x == 0 || x == w - 1 || y == 0 || y == h - 1) ||
+                                      (x > 0 && ext_invalid[idx - 1u] != 0) ||
+                                      (x + 1 < w && ext_invalid[idx + 1u] != 0) ||
+                                      (y > 0 && ext_invalid[idx - static_cast<std::size_t>(w)] != 0) ||
+                                      (y + 1 < h && ext_invalid[idx + static_cast<std::size_t>(w)] != 0);
+            if (touches_edge) {
+                out_outer_border[idx] = 1;
+            }
+
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * 3u;
+            const int b = static_cast<int>(p[0]);
+            const int g = static_cast<int>(p[1]);
+            const int r = static_cast<int>(p[2]);
+            const std::uint8_t hh = f.h_u8[idx];
+            const std::uint8_t ss = f.s_u8[idx];
+            const std::uint8_t vv = f.v_u8[idx];
+            const std::uint8_t aa = f.a_u8[idx];
+            const std::uint8_t bb = f.b_u8[idx];
+
+            // 排除南部高亮度翠青退潮赶海浅滩（H∈[74,89], V>=155, G-B>=18），防止浅滩并入外海深水。
+            const bool is_bright_tidal_flat = (hh >= 74 && hh <= 89 && vv >= 155 && (g - b) >= 18);
+            const bool is_blue = (!is_bright_tidal_flat && hh >= 72 && hh <= 122 && ss >= 128 && aa <= 114) ||
+                                 (hh >= 99 && hh <= 115 && ss >= 115 && bb <= 100) ||
+                                 (hh >= 92 && hh <= 125 && ss >= 165 && aa <= 130) ||
+                                 (hh >= 85 && hh <= 126 && vv <= 48 && ss >= 100);
+            const bool is_sunset_olive = (hh >= 40 && hh <= 74 && ss >= 95 && vv >= 20 &&
+                                          (g - r) >= 12 && (g - b) >= 8);
+            if (is_blue) blue_cand[idx] = 1;
+            if (is_sunset_olive) sunset_cand[idx] = 1;
+        }
+    }
+
+    const std::size_t min_area = std::max<std::size_t>(800u, n / 80u);
+    const int min_border = std::max(24, std::min(w, h) / 6);
+
+    auto flood_exterior = [&](const std::vector<std::uint8_t>& cand,
+                              double max_valid_ratio,
+                              bool require_smooth,
+                              std::vector<std::uint8_t>& out_mask) -> std::size_t {
+        out_mask.assign(n, 0);
+        std::vector<std::uint8_t> visited(n, 0);
+        std::vector<int> q;
+        q.reserve(4096);
+        const std::size_t max_area =
+            static_cast<std::size_t>(std::floor(static_cast<double>(std::max<std::size_t>(1u, valid_px)) * max_valid_ratio));
+        std::size_t total = 0;
+
+        auto lum_at = [&](int x, int y) -> int {
+            const std::uint8_t* p = bgr.row(y) + static_cast<std::size_t>(x) * 3u;
+            return (29 * static_cast<int>(p[0]) + 150 * static_cast<int>(p[1]) + 77 * static_cast<int>(p[2])) >> 8;
+        };
+        auto comp_is_smooth = [&](const std::vector<int>& comp) -> bool {
+            std::array<int, 256> hist{};
+            int g_total = 0;
+            int smooth_cnt = 0;
+            const std::size_t q_step = std::max<std::size_t>(1u, comp.size() / 8192u);
+            for (std::size_t k = 0; k < comp.size(); k += q_step) {
+                const int cur = comp[k];
+                const int cx = cur % w;
+                const int cy = cur / w;
+                if (cx + 1 >= w || cy + 1 >= h) continue;
+                const auto idx_r = static_cast<std::size_t>(cur + 1);
+                const auto idx_d = static_cast<std::size_t>(cur + w);
+                if (f.valid[idx_r] == 0 || f.valid[idx_d] == 0) continue;
+                const int lc = lum_at(cx, cy);
+                const int grad = (std::abs(lum_at(cx + 1, cy) - lc) + std::abs(lum_at(cx, cy + 1) - lc) + 1) / 2;
+                const int g_bin = std::clamp(grad, 0, 255);
+                ++hist[static_cast<std::size_t>(g_bin)];
+                ++g_total;
+                if (g_bin <= 6) ++smooth_cnt;
+            }
+            if (g_total < 16) return false;
+            const int target = g_total / 2;
+            int acc = 0;
+            int med_g = 255;
+            for (int b = 0; b < 256; ++b) {
+                acc += hist[static_cast<std::size_t>(b)];
+                if (acc > target) {
+                    med_g = b;
+                    break;
+                }
+            }
+            return static_cast<double>(med_g) <= 4.5 &&
+                   (static_cast<double>(smooth_cnt) / static_cast<double>(g_total)) >= 0.72;
+        };
+
+        for (std::size_t i = 0; i < n; ++i) {
+            if (out_outer_border[i] == 0 || cand[i] == 0 || visited[i] != 0) continue;
+            visited[i] = 1;
+            q.clear();
+            q.push_back(static_cast<int>(i));
+            int border_hits = 0;
+            for (std::size_t head = 0; head < q.size(); ++head) {
+                const int cur = q[head];
+                const auto cidx = static_cast<std::size_t>(cur);
+                if (out_outer_border[cidx] != 0) ++border_hits;
+                const int cx = cur % w;
+                const int cy = cur / w;
+                auto try_push = [&](int nx, int ny) {
+                    const auto nidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(w) +
+                                      static_cast<std::size_t>(nx);
+                    if (visited[nidx] == 0 && cand[nidx] != 0) {
+                        visited[nidx] = 1;
+                        q.push_back(static_cast<int>(nidx));
+                    }
+                };
+                if (cx > 0) try_push(cx - 1, cy);
+                if (cx + 1 < w) try_push(cx + 1, cy);
+                if (cy > 0) try_push(cx, cy - 1);
+                if (cy + 1 < h) try_push(cx, cy + 1);
+            }
+            if (q.size() >= min_area && border_hits >= min_border && q.size() <= max_area &&
+                (!require_smooth || comp_is_smooth(q))) {
+                for (const int idx_i : q) {
+                    out_mask[static_cast<std::size_t>(idx_i)] = 1;
+                }
+                total += q.size();
+            }
+        }
+        return total;
+    };
+
+    std::vector<std::uint8_t> blue_ext;
+    const std::size_t blue_px = flood_exterior(blue_cand, 1.0, false, blue_ext);
+    // 若外圈已有成片蓝青外海（>=5% 有效面积）或未通过暖黄昏色温门控，严禁并入橄榄绿以防日间绿草泛洪。
+    const std::size_t blue_dominant_thr = std::max<std::size_t>(min_area, valid_px / 20u);
+    if (blue_px >= blue_dominant_thr || !detail::is_warm_sunset_map_scene(bgr)) {
+        return blue_ext;
+    }
+
+    std::vector<std::uint8_t> union_cand(n, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (blue_cand[i] != 0 || sunset_cand[i] != 0) {
+            union_cand[i] = 1;
+        }
+    }
+    std::vector<std::uint8_t> union_ext;
+    // 叠加连通域平滑度门控（中位梯度 <= 4.5）+ 94% 有效面积上限，精准隔离平滑黄昏外海与内陆绿树林。
+    const std::size_t union_px = flood_exterior(union_cand, 0.94, true, union_ext);
+    return (union_px > blue_px) ? std::move(union_ext) : std::move(blue_ext);
+}
+
+void extract_water_and_bridge(const ImageView& bgr,
+                              const ColorField& f,
                               const std::vector<std::uint8_t>& bldg_mask,
+                              const std::vector<std::uint8_t>& exterior_ocean_mask,
                               std::vector<std::uint8_t>& out_water,
                               std::vector<std::uint8_t>& out_bridge) {
     const int w = f.w;
@@ -1308,36 +1511,79 @@ void extract_water_and_bridge(const ColorField& f,
     const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
     std::vector<std::uint8_t> water_init(n, 0);
     std::vector<std::uint8_t> brown_init(n, 0);
+    auto is_tidal_flat_at = [&](std::size_t idx) -> bool {
+        if (bgr.empty() || bgr.channels() < 3) return false;
+        const int px = static_cast<int>(idx % static_cast<std::size_t>(w));
+        const int py = static_cast<int>(idx / static_cast<std::size_t>(w));
+        const std::uint8_t* p = bgr.row(py) + static_cast<std::size_t>(px) * static_cast<std::size_t>(bgr.channels());
+        const int b = static_cast<int>(p[0]);
+        const int g = static_cast<int>(p[1]);
+        return f.h_u8[idx] >= 74 && f.h_u8[idx] <= 89 && f.v_u8[idx] >= 158 && (g - b) >= 18;
+    };
 
     for (std::size_t i = 0; i < n; ++i) {
+        const bool ext_ocean = (!exterior_ocean_mask.empty() && exterior_ocean_mask[i] != 0);
         const bool non_bldg = (bldg_mask[i] == 0);
+        const bool tidal_flat = is_tidal_flat_at(i);
         const std::uint8_t hh = f.h_u8[i];
         const std::uint8_t ss = f.s_u8[i];
         const std::uint8_t vv = f.v_u8[i];
         const std::uint8_t aa = f.a_u8[i];
         const std::uint8_t bb = f.b_u8[i];
 
-        // 河流高饱和（排除极亮中低饱和雪地蓝影与河东青屋）+ 外圈深蓝/暗海（修复 V<45 暗海并排除内陆蓝影）。
-        const bool river_raw = non_bldg && hh >= 72 && hh <= 122 && ss >= 122 && vv >= 45 &&
-                               aa <= 116 && !(vv >= 210 && ss < 185);
-        const bool deep_ocean = non_bldg && f.valid[i] != 0 && hh >= 92 && hh <= 125 && vv >= 8 &&
+        // 内陆河水/深绿水潭高饱和水核（实测 H≈83,S≈172,V≈128；严守 non_bldg 与 !tidal_flat 保护青屋与南部赶海浅滩）+ 外圈深蓝/暗海 + 黄昏外海掩膜。
+        const bool river_raw = non_bldg && !tidal_flat && f.valid[i] != 0 &&
+                               hh >= 72 && hh <= 122 && ss >= 115 && vv >= 35 &&
+                               aa <= 118 && !(vv >= 210 && ss < 185);
+        const bool deep_ocean = non_bldg && !tidal_flat && f.valid[i] != 0 && hh >= 92 && hh <= 125 && vv >= 8 &&
                                 aa <= 130 && ((ss >= 165 && vv <= 145) || (ss >= 195 && vv <= 185));
-        if (river_raw || deep_ocean) {
+        if (ext_ocean || river_raw || deep_ocean) {
             water_init[i] = 1;
         }
-        if (hh >= 9 && hh <= 26 && ss >= 68 && vv >= 72 && aa >= 122 && bb >= 138) {
+        // 木桥候选：兼容暖棕木桥及跨水灰棕/暗阴影木桥（低饱和分支在下方严格要求双侧临水并限亮防误吞亮沙滩）。
+        const bool warm_wood = (hh >= 8 && hh <= 28 && ss >= 48 && vv >= 58 && aa >= 120 && bb >= 134);
+        const bool weathered_wood = (hh >= 7 && hh <= 32 && ss >= 30 && vv >= 55 && vv <= 195 && aa >= 118 && bb >= 130);
+        if (warm_wood || weathered_wood) {
             brown_init[i] = 1;
         }
     }
 
-    const std::vector<std::uint8_t> water_raw = morph_open_u8(morph_close_u8(water_init, w, h, 3), w, h, 3);
+    std::vector<std::uint8_t> water_raw = morph_open_u8(morph_close_u8(water_init, w, h, 3), w, h, 3);
+    // 对紧邻水核 15px 内的贴岸阴影河水/深绿水潭（实测 H≈87,S≈109,V≈104）执行受限连通生长，严守 non_bldg 保护青屋。
+    {
+        std::vector<std::uint8_t> bank_cand(n, 0);
+        bool any_seed = false;
+        bool any_bank = false;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (water_raw[i] != 0) any_seed = true;
+            if (f.valid[i] != 0 && bldg_mask[i] == 0 && water_raw[i] == 0 && !is_tidal_flat_at(i) &&
+                f.h_u8[i] >= 68 && f.h_u8[i] <= 125 && f.s_u8[i] >= 78 && f.v_u8[i] >= 32 &&
+                f.a_u8[i] <= 122 && !(f.v_u8[i] >= 210 && f.s_u8[i] < 185)) {
+                bank_cand[i] = 1;
+                any_bank = true;
+            }
+        }
+        if (any_seed && any_bank) {
+            for (int step = 0; step < 15; ++step) {
+                const std::vector<std::uint8_t> dil = dilate_rect_u8(water_raw, w, h, 3);
+                bool changed = false;
+                for (std::size_t i = 0; i < n; ++i) {
+                    if (water_raw[i] == 0 && dil[i] != 0 && bank_cand[i] != 0) {
+                        water_raw[i] = 1;
+                        changed = true;
+                    }
+                }
+                if (!changed) break;
+            }
+        }
+    }
     const std::vector<std::uint8_t> brown_raw = morph_close_u8(brown_init, w, h, 3);
 
     out_bridge.assign(n, 0);
     const bool any_water = std::any_of(water_raw.begin(), water_raw.end(), [](std::uint8_t v) { return v != 0; });
     const bool any_brown = std::any_of(brown_raw.begin(), brown_raw.end(), [](std::uint8_t v) { return v != 0; });
     if (any_water && any_brown) {
-        const std::vector<std::uint8_t> water_near = dilate_rect_u8(water_raw, w, h, 11);
+        const std::vector<std::uint8_t> water_near = dilate_rect_u8(water_raw, w, h, 15);
         const LabeledCC bcc = connected_components_8(brown_raw, w, h);
         auto has_water_rect = [&](int x0, int y0, int x1, int y1) -> bool {
             x0 = std::clamp(x0, 0, w);
@@ -1354,15 +1600,85 @@ void extract_water_and_bridge(const ColorField& f,
             }
             return false;
         };
+        auto has_land_rect = [&](int x0, int y0, int x1, int y1) -> bool {
+            x0 = std::clamp(x0, 0, w);
+            x1 = std::clamp(x1, 0, w);
+            y0 = std::clamp(y0, 0, h);
+            y1 = std::clamp(y1, 0, h);
+            int tot = 0;
+            int land = 0;
+            for (int y = y0; y < y1; ++y) {
+                const auto off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+                for (int x = x0; x < x1; ++x) {
+                    const auto idx = off + static_cast<std::size_t>(x);
+                    ++tot;
+                    if (f.valid[idx] != 0 && water_raw[idx] == 0 &&
+                        (exterior_ocean_mask.empty() || exterior_ocean_mask[idx] == 0)) {
+                        ++land;
+                    }
+                }
+            }
+            return tot > 0 && (static_cast<double>(land) / static_cast<double>(tot)) >= 0.20;
+        };
+        auto has_ext_ocean_rect = [&](int x0, int y0, int x1, int y1) -> bool {
+            if (exterior_ocean_mask.empty()) return false;
+            x0 = std::clamp(x0, 0, w);
+            x1 = std::clamp(x1, 0, w);
+            y0 = std::clamp(y0, 0, h);
+            y1 = std::clamp(y1, 0, h);
+            for (int y = y0; y < y1; ++y) {
+                const auto off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+                for (int x = x0; x < x1; ++x) {
+                    if (exterior_ocean_mask[off + static_cast<std::size_t>(x)] != 0) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
         for (std::size_t i = 0; i < bcc.stats.size(); ++i) {
             const auto& st = bcc.stats[i];
-            if (st.area < 36 || st.area > 8000) {
+            if (st.area < 32 || st.area > 8000) {
                 continue;
             }
             const int cid = static_cast<int>(i + 1u);
+            // 杜绝外海孤立礁石/小船/单岸木栈道误标 Bridge：检查 8px 外扩框邻水中的外海占比及四向全外海。
+            if (!exterior_ocean_mask.empty()) {
+                const int rx0 = std::max(0, st.x - 8);
+                const int ry0 = std::max(0, st.y - 8);
+                const int rx1 = std::min(w, st.x + st.w + 8);
+                const int ry1 = std::min(h, st.y + st.h + 8);
+                int ring_water = 0;
+                int ring_ext_water = 0;
+                for (int y = ry0; y < ry1; ++y) {
+                    const auto off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+                    for (int x = rx0; x < rx1; ++x) {
+                        const auto idx = off + static_cast<std::size_t>(x);
+                        if (bcc.labels[idx] == cid) continue;
+                        if (water_raw[idx] != 0 || exterior_ocean_mask[idx] != 0) {
+                            ++ring_water;
+                            if (exterior_ocean_mask[idx] != 0) {
+                                ++ring_ext_water;
+                            }
+                        }
+                    }
+                }
+                const double ext_water_ratio =
+                    (ring_water > 0) ? (static_cast<double>(ring_ext_water) / static_cast<double>(ring_water)) : 0.0;
+                const bool all_sides_ext =
+                    has_ext_ocean_rect(st.x, st.y - 8, st.x + st.w, st.y) &&
+                    has_ext_ocean_rect(st.x, st.y + st.h, st.x + st.w, st.y + st.h + 8) &&
+                    has_ext_ocean_rect(st.x - 8, st.y, st.x, st.y + st.h) &&
+                    has_ext_ocean_rect(st.x + st.w, st.y, st.x + st.w + 8, st.y + st.h);
+                if (all_sides_ext || ext_water_ratio >= 0.50) {
+                    continue;
+                }
+            }
             int near_cnt = 0;
             std::vector<float> s_vals;
+            std::vector<float> v_vals;
             s_vals.reserve(static_cast<std::size_t>(st.area));
+            v_vals.reserve(static_cast<std::size_t>(st.area));
             for (int y = st.y; y < st.y + st.h; ++y) {
                 const auto off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
                 for (int x = st.x; x < st.x + st.w; ++x) {
@@ -1370,20 +1686,32 @@ void extract_water_and_bridge(const ColorField& f,
                     if (bcc.labels[idx] == cid) {
                         if (water_near[idx] != 0) ++near_cnt;
                         s_vals.push_back(static_cast<float>(f.s_u8[idx]));
+                        v_vals.push_back(static_cast<float>(f.v_u8[idx]));
                     }
                 }
             }
             const double near_ratio = static_cast<double>(near_cnt) / static_cast<double>(std::max(1, st.area));
-            if (near_ratio < 0.30 || median_inplace(s_vals) < 75.0) {
+            const double med_s = median_inplace(s_vals);
+            const double med_v = median_inplace(v_vals);
+            if (med_s < 32.0) {
                 continue;
             }
-            const bool top_w = has_water_rect(st.x, st.y - 6, st.x + st.w, st.y);
-            const bool bot_w = has_water_rect(st.x, st.y + st.h, st.x + st.w, st.y + st.h + 6);
-            const bool lft_w = has_water_rect(st.x - 6, st.y, st.x, st.y + st.h);
-            const bool rgt_w = has_water_rect(st.x + st.w, st.y, st.x + st.w + 6, st.y + st.h);
-            const double ar = static_cast<double>(std::max(st.w, st.h)) /
-                              static_cast<double>(std::max(1, std::min(st.w, st.h)));
-            if ((top_w && bot_w) || (lft_w && rgt_w) || (ar >= 1.8 && near_ratio >= 0.55)) {
+            const bool top_w = has_water_rect(st.x, st.y - 8, st.x + st.w, st.y);
+            const bool bot_w = has_water_rect(st.x, st.y + st.h, st.x + st.w, st.y + st.h + 8);
+            const bool lft_w = has_water_rect(st.x - 8, st.y, st.x, st.y + st.h);
+            const bool rgt_w = has_water_rect(st.x + st.w, st.y, st.x + st.w + 8, st.y + st.h);
+            const bool top_land = has_land_rect(st.x, st.y - 8, st.x + st.w, st.y);
+            const bool bot_land = has_land_rect(st.x, st.y + st.h, st.x + st.w, st.y + st.h + 8);
+            const bool lft_land = has_land_rect(st.x - 8, st.y, st.x, st.y + st.h);
+            const bool rgt_land = has_land_rect(st.x + st.w, st.y, st.x + st.w + 8, st.y + st.h);
+            // 严格要求真桥同时满足「相对两侧跨水 + 垂直两端接陆地」，杜绝孤立礁石/单岸船坞误杀。
+            const bool spans_water_and_banks =
+                (top_w && bot_w && lft_land && rgt_land) || (lft_w && rgt_w && top_land && bot_land);
+            const bool ok_warm = (med_s >= 72.0) && spans_water_and_banks && (near_ratio >= 0.16);
+            const bool ok_weathered =
+                (med_s >= 32.0 && med_s < 72.0 && med_v <= 195.0 && st.area <= 4000 &&
+                 spans_water_and_banks && near_ratio >= 0.25);
+            if (ok_warm || ok_weathered) {
                 for (int y = st.y; y < st.y + st.h; ++y) {
                     const auto off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
                     for (int x = st.x; x < st.x + st.w; ++x) {
@@ -1435,7 +1763,8 @@ void extract_water_and_bridge(const ColorField& f,
     }
     out_water.assign(n, 0);
     for (std::size_t i = 0; i < n; ++i) {
-        if (grown[i] != 0 && out_bridge[i] == 0) {
+        const bool ext_ocean = (!exterior_ocean_mask.empty() && exterior_ocean_mask[i] != 0);
+        if ((grown[i] != 0 || ext_ocean) && out_bridge[i] == 0) {
             out_water[i] = 1;
         }
     }
@@ -1797,6 +2126,14 @@ Result<VoxelDetectionResult> ClassicalVoxelObjectDetector::detect(const ImageVie
     const int gh = (meta.grid_h > 0) ? meta.grid_h : std::max(1, static_cast<int>(std::ceil(h / tile_px)));
 
     const ColorField f = compute_color_field(view);
+    std::vector<std::uint8_t> outer_border_mask;
+    const std::vector<std::uint8_t> exterior_ocean_mask =
+        build_exterior_ocean_mask(view, f, outer_border_mask);
+    const bool has_exterior_ocean = std::any_of(
+        exterior_ocean_mask.begin(), exterior_ocean_mask.end(), [](std::uint8_t v) { return v != 0; });
+    const std::vector<std::uint8_t> ext_ocean_near =
+        has_exterior_ocean ? dilate_rect_u8(exterior_ocean_mask, w, h, 5) : std::vector<std::uint8_t>{};
+
     std::vector<float> bg_l, bg_a, bg_b;
     estimate_local_bg_lab_u8(f, std::max(10.0, tile_px), bg_l, bg_a, bg_b);
 
@@ -1814,11 +2151,43 @@ Result<VoxelDetectionResult> ClassicalVoxelObjectDetector::detect(const ImageVie
         const std::uint8_t ss = f.s_u8[i];
         const std::uint8_t aa = f.a_u8[i];
         const std::uint8_t bb = f.b_u8[i];
-        // 对象分割用水域初筛：保留河东青屋 (H≈88, S≈105, B≈123)。
-        if ((hh >= 72 && hh <= 122 && ss >= 128 && aa <= 114) ||
+        // 对象分割用水域初筛：先并入环岛外海掩膜（含黄昏橄榄绿外海），再保留河东青屋 (H≈88, S≈105, B≈123)。
+        if (exterior_ocean_mask[i] != 0 ||
+            (hh >= 72 && hh <= 122 && ss >= 128 && aa <= 114) ||
             (hh >= 99 && hh <= 115 && ss >= 115 && bb <= 100) ||
             (hh >= 92 && hh <= 125 && ss >= 165 && aa <= 130)) {
             obj_water[i] = 1;
+        }
+    }
+
+    // 对紧邻水核的贴岸阴影河水/圆形深绿水潭边（H≈87,S≈109,V≈104）执行受限连通生长并入 obj_water，
+    // 防止水潭阴影环被非绿建筑通道 fill_external_holes 误判为 Building 并用 bldg_mask 掩盖水潭；
+    // 孤立河东青屋不连通水核，100% 保持原样识别为 Building。
+    {
+        std::vector<std::uint8_t> pond_rim(n, 0);
+        bool any_seed = false;
+        bool any_rim = false;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (obj_water[i] != 0) any_seed = true;
+            if (f.valid[i] != 0 && obj_water[i] == 0 &&
+                f.h_u8[i] >= 68 && f.h_u8[i] <= 125 && f.s_u8[i] >= 78 && f.v_u8[i] >= 32 &&
+                f.a_u8[i] <= 122 && !(f.v_u8[i] >= 210 && f.s_u8[i] < 185)) {
+                pond_rim[i] = 1;
+                any_rim = true;
+            }
+        }
+        if (any_seed && any_rim) {
+            for (int step = 0; step < 12; ++step) {
+                const std::vector<std::uint8_t> dil = dilate_rect_u8(obj_water, w, h, 3);
+                bool changed = false;
+                for (std::size_t i = 0; i < n; ++i) {
+                    if (obj_water[i] == 0 && dil[i] != 0 && pond_rim[i] != 0) {
+                        obj_water[i] = 1;
+                        changed = true;
+                    }
+                }
+                if (!changed) break;
+            }
         }
     }
 
@@ -1902,12 +2271,55 @@ Result<VoxelDetectionResult> ClassicalVoxelObjectDetector::detect(const ImageVie
         double y_px = 0.0;
         Rect bbox{};
         double confidence = 0.85;
+        std::vector<std::uint8_t> local_mask;
     };
     std::vector<TreeCand> trees;
     std::vector<BldgCand> buildings;
 
-    auto add_bldg = [&](const Rect& bb, double conf) {
-        buildings.push_back({bb.x + bb.w * 0.5, bb.y + bb.h * 0.5, bb, conf});
+    // 建筑防误判双保险：拒绝触及有效外边界的超大连通域、空心环状广场/沿岸框及紧贴外海的细长海滨条带。
+    auto allow_bldg_candidate = [&](const Rect& bb,
+                                    int comp_area,
+                                    const std::vector<std::uint8_t>& comp_local) -> bool {
+        if (bb.w <= 0 || bb.h <= 0 || comp_area <= 0) return false;
+        const double area_d = static_cast<double>(comp_area);
+        const double bbox_area = static_cast<double>(bb.w) * static_cast<double>(bb.h);
+        const double fill_ratio = area_d / std::max(1.0, bbox_area);
+        if ((bbox_area > 50.0 * a_ref && fill_ratio < 0.35) ||
+            (bbox_area > 60.0 * a_ref && fill_ratio < 0.25)) {
+            return false;
+        }
+        bool touches_outer = false;
+        int ext_adj_cnt = 0;
+        const bool check_local = (comp_local.size() == static_cast<std::size_t>(bb.w) * static_cast<std::size_t>(bb.h));
+        for (int r = 0; r < bb.h; ++r) {
+            const auto foff = static_cast<std::size_t>(bb.y + r) * static_cast<std::size_t>(w) +
+                              static_cast<std::size_t>(bb.x);
+            const auto moff = static_cast<std::size_t>(r) * static_cast<std::size_t>(bb.w);
+            for (int c = 0; c < bb.w; ++c) {
+                if (check_local && comp_local[moff + static_cast<std::size_t>(c)] == 0) continue;
+                const auto idx = foff + static_cast<std::size_t>(c);
+                if (outer_border_mask[idx] != 0) touches_outer = true;
+                if (has_exterior_ocean && ext_ocean_near[idx] != 0) ++ext_adj_cnt;
+            }
+        }
+        if (touches_outer && area_d > 35.0 * a_ref) {
+            return false;
+        }
+        if (has_exterior_ocean) {
+            const double ext_adj_ratio = static_cast<double>(ext_adj_cnt) / std::max(1.0, area_d);
+            if (ext_adj_ratio >= 0.45 && (fill_ratio < 0.35 || area_d > 20.0 * a_ref)) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    auto add_bldg = [&](const Rect& bb,
+                        double conf,
+                        int comp_area,
+                        const std::vector<std::uint8_t>& comp_local) {
+        if (!allow_bldg_candidate(bb, comp_area, comp_local)) return;
+        buildings.push_back({bb.x + bb.w * 0.5, bb.y + bb.h * 0.5, bb, conf, comp_local});
     };
 
     auto eval_single = [&](const std::vector<std::uint8_t>& local_mask,
@@ -2116,7 +2528,7 @@ Result<VoxelDetectionResult> ClassicalVoxelObjectDetector::detect(const ImageVie
                     }
                 }
             }
-            add_bldg(bb, high_sat ? 0.92 : 0.85);
+            add_bldg(bb, high_sat ? 0.92 : 0.85, st.area, local_mask);
             continue;
         }
 
@@ -2124,7 +2536,7 @@ Result<VoxelDetectionResult> ClassicalVoxelObjectDetector::detect(const ImageVie
             const double sol = contour_solidity(local_mask, st.w, st.h);
             const TrunkCheckResult tr = detect_trunk_below(f, bg_l, local_mask, bb);
             if (area_d >= 1.15 * a_ref && (high_sat || tr.is_wide_wall || sol < 0.88)) {
-                add_bldg(bb, high_sat ? 0.90 : 0.82);
+                add_bldg(bb, high_sat ? 0.90 : 0.82, st.area, local_mask);
             }
         }
     }
@@ -2217,7 +2629,7 @@ Result<VoxelDetectionResult> ClassicalVoxelObjectDetector::detect(const ImageVie
             }
             if (contour_solidity(sub_filled, st.w, st.h) < 0.50) continue;
 
-            add_bldg({st.x, st.y, st.w, st.h}, 0.85);
+            add_bldg({st.x, st.y, st.w, st.h}, 0.85, st.area, sub);
         }
     }
 
@@ -2255,7 +2667,41 @@ Result<VoxelDetectionResult> ClassicalVoxelObjectDetector::detect(const ImageVie
         const int y0 = std::max(0, b.bbox.y - 2);
         const int x1 = std::min(w, b.bbox.right() + 2);
         const int y1 = std::min(h, b.bbox.bottom() + 2);
-        mark_rect(bldg_mask, x0, y0, x1, y1);
+        const bool has_mask = (b.bbox.w > 0 && b.bbox.h > 0 &&
+                               b.local_mask.size() == static_cast<std::size_t>(b.bbox.w) * static_cast<std::size_t>(b.bbox.h));
+        // 优先按真实连通域像素掩膜（+2px 膨胀）写入 bldg_mask，绝不把 L/U 形建筑或广场边框的空心外接矩形涂死成实心建筑；
+        // 且绝不覆盖环岛外海像素。
+        if (has_mask) {
+            for (int r = 0; r < b.bbox.h; ++r) {
+                const auto moff = static_cast<std::size_t>(r) * static_cast<std::size_t>(b.bbox.w);
+                for (int c = 0; c < b.bbox.w; ++c) {
+                    if (b.local_mask[moff + static_cast<std::size_t>(c)] == 0) continue;
+                    const int py0 = std::max(0, b.bbox.y + r - 2);
+                    const int py1 = std::min(h, b.bbox.y + r + 3);
+                    const int px0 = std::max(0, b.bbox.x + c - 2);
+                    const int px1 = std::min(w, b.bbox.x + c + 3);
+                    for (int py = py0; py < py1; ++py) {
+                        const auto off = static_cast<std::size_t>(py) * static_cast<std::size_t>(w);
+                        for (int px = px0; px < px1; ++px) {
+                            const auto idx = off + static_cast<std::size_t>(px);
+                            if (exterior_ocean_mask[idx] == 0) {
+                                bldg_mask[idx] = 1;
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for (int y = y0; y < y1; ++y) {
+                const auto off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+                for (int x = x0; x < x1; ++x) {
+                    const auto idx = off + static_cast<std::size_t>(x);
+                    if (exterior_ocean_mask[idx] == 0) {
+                        bldg_mask[idx] = 1;
+                    }
+                }
+            }
+        }
         mark_rect(obj_exclude, x0 - 3, y0 - 4, x1 + 3, y1 + 10);
     }
     const int tile_int = std::max(2, static_cast<int>(std::lround(tile_px)));
@@ -2273,7 +2719,128 @@ Result<VoxelDetectionResult> ClassicalVoxelObjectDetector::detect(const ImageVie
 
     // 地形分层：水域/深海/瀑布/木桥 + 四向相对悬崖 + 窄/宽水与缩颈分离。
     std::vector<std::uint8_t> water_clean, bridge_mask;
-    extract_water_and_bridge(f, bldg_mask, water_clean, bridge_mask);
+    extract_water_and_bridge(view, f, bldg_mask, exterior_ocean_mask, water_clean, bridge_mask);
+
+    // 基于 EDT 开阔外海核分离真实外海（含浅青海浪带）与内陆河道：
+    // 1) 对 exterior_ocean_mask（视画布外侧与球面黑角 f.valid==0 为外海兼容）求距离变换，
+    //    仅保留距陆地 >= core_r（约 1.15 格、直径 >72px）的开阔外海核，彻底掐断宽河入海口倒灌进北环河；
+    // 2) 从画布四边/外黑角对开阔外海核做 4-连通泛洪，并在 water_clean 内做 <= (core_r + 6) 步 3x3 测地恢复，
+    //    完整吸收南/西/东沙滩 2~12px 浅青海浪过渡带，同时绝不跨越哪怕 1px 干陆白堤侵入内陆环河；
+    // 3) 若极小合成图外海窄于 core_r 导致外海核为空，平滑退回原 exterior_ocean_mask + 24 步测地扩张。
+    std::vector<std::uint8_t> ext_water_mask(n, 0);
+    {
+        const bool any_ext_ocean = std::any_of(
+            exterior_ocean_mask.begin(), exterior_ocean_mask.end(), [](std::uint8_t v) { return v != 0; });
+        if (any_ext_ocean) {
+            const float core_r = static_cast<float>(std::clamp(tile_px * 0.95, 18.0, 32.0));
+            const int pad = static_cast<int>(std::ceil(core_r)) + 2;
+            const int pw = w + 2 * pad;
+            const int ph = h + 2 * pad;
+            std::vector<std::uint8_t> padded(static_cast<std::size_t>(pw) * static_cast<std::size_t>(ph), 1);
+            for (int y = 0; y < h; ++y) {
+                const auto src_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+                const auto dst_off = static_cast<std::size_t>(y + pad) * static_cast<std::size_t>(pw) +
+                                     static_cast<std::size_t>(pad);
+                for (int x = 0; x < w; ++x) {
+                    const std::size_t sidx = src_off + static_cast<std::size_t>(x);
+                    padded[dst_off + static_cast<std::size_t>(x)] =
+                        (f.valid[sidx] == 0 || exterior_ocean_mask[sidx] != 0) ? std::uint8_t{1} : std::uint8_t{0};
+                }
+            }
+            const std::vector<float> dt = distance_transform_l2(padded, pw, ph);
+
+            std::vector<std::uint8_t> core_seed(n, 0);
+            std::vector<int> q;
+            q.reserve(n / 8u);
+            for (int y = 0; y < h; ++y) {
+                const auto s_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+                const auto p_off = static_cast<std::size_t>(y + pad) * static_cast<std::size_t>(pw) +
+                                   static_cast<std::size_t>(pad);
+                for (int x = 0; x < w; ++x) {
+                    const std::size_t idx = s_off + static_cast<std::size_t>(x);
+                    if (exterior_ocean_mask[idx] != 0 && water_clean[idx] != 0 &&
+                        dt[p_off + static_cast<std::size_t>(x)] >= core_r) {
+                        core_seed[idx] = 1;
+                    }
+                }
+            }
+
+            // 仅保留从外缘/球面黑角 4-连通可达的开阔外海核，剔除任何偶发大型内陆湖。
+            std::vector<std::uint8_t> core_outer(n, 0);
+            for (int y = 0; y < h; ++y) {
+                const auto off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+                for (int x = 0; x < w; ++x) {
+                    const std::size_t idx = off + static_cast<std::size_t>(x);
+                    if (core_seed[idx] == 0) continue;
+                    const bool on_outer =
+                        (x == 0 || x + 1 == w || y == 0 || y + 1 == h) ||
+                        (x > 0 && f.valid[idx - 1u] == 0) ||
+                        (x + 1 < w && f.valid[idx + 1u] == 0) ||
+                        (y > 0 && f.valid[idx - static_cast<std::size_t>(w)] == 0) ||
+                        (y + 1 < h && f.valid[idx + static_cast<std::size_t>(w)] == 0);
+                    if (on_outer) {
+                        core_outer[idx] = 1;
+                        q.push_back(static_cast<int>(idx));
+                    }
+                }
+            }
+            for (std::size_t head = 0; head < q.size(); ++head) {
+                const int cur = q[head];
+                const int cx = cur % w;
+                const int cy = cur / w;
+                auto try_push4 = [&](int nx, int ny) {
+                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) return;
+                    const std::size_t nidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(w) +
+                                             static_cast<std::size_t>(nx);
+                    if (core_outer[nidx] == 0 && core_seed[nidx] != 0) {
+                        core_outer[nidx] = 1;
+                        q.push_back(static_cast<int>(nidx));
+                    }
+                };
+                try_push4(cx - 1, cy);
+                try_push4(cx + 1, cy);
+                try_push4(cx, cy - 1);
+                try_push4(cx, cy + 1);
+            }
+
+            std::vector<std::uint8_t> ext_dist(n, 255);
+            q.clear();
+            const bool have_core = std::any_of(core_outer.begin(), core_outer.end(), [](std::uint8_t v) { return v != 0; });
+            const int max_steps = have_core ? std::clamp(static_cast<int>(std::ceil(core_r)) + 16, 32, 56) : 24;
+            for (std::size_t i = 0; i < n; ++i) {
+                const bool is_seed = have_core ? (core_outer[i] != 0) : (water_clean[i] != 0 && exterior_ocean_mask[i] != 0);
+                if (is_seed) {
+                    ext_water_mask[i] = 1;
+                    ext_dist[i] = 0;
+                    q.push_back(static_cast<int>(i));
+                }
+            }
+            for (std::size_t head = 0; head < q.size(); ++head) {
+                const int cur = q[head];
+                const std::uint8_t d = ext_dist[static_cast<std::size_t>(cur)];
+                if (static_cast<int>(d) >= max_steps) continue;
+                const int cx = cur % w;
+                const int cy = cur / w;
+                const std::uint8_t nd = static_cast<std::uint8_t>(d + 1u);
+                for (int dy = -1; dy <= 1; ++dy) {
+                    const int ny = cy + dy;
+                    if (ny < 0 || ny >= h) continue;
+                    const auto roff = static_cast<std::size_t>(ny) * static_cast<std::size_t>(w);
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        const int nx = cx + dx;
+                        if (nx < 0 || nx >= w) continue;
+                        const std::size_t nidx = roff + static_cast<std::size_t>(nx);
+                        if (ext_water_mask[nidx] == 0 && water_clean[nidx] != 0) {
+                            ext_water_mask[nidx] = 1;
+                            ext_dist[nidx] = nd;
+                            q.push_back(static_cast<int>(nidx));
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     std::vector<std::uint8_t> cliff_exclude(n, 0);
     for (std::size_t i = 0; i < n; ++i) {
@@ -2291,9 +2858,10 @@ Result<VoxelDetectionResult> ClassicalVoxelObjectDetector::detect(const ImageVie
             cliff_all[i] = 1;
         }
     }
-    // 实机 23px 树冠尺度下默认 max_jump_river_px = 26px (dist > 13px -> WaterDeep)，并按 canopy_px 与配置比例自适配。
+    // 禾夏内陆宽河/水渠/水潭严禁直跳：23px 树冠尺度下收紧可跳河宽至 13px (dist > 6.5px -> WaterDeep)，
+    // 仅极细小溪允许起跳，其余宽河强制归为 WaterDeep(4) 逼迫 A* 绕河头或走木桥。
     const double max_jump_river_px = std::max(
-        4.0, 26.0 * (canopy_px / 23.0) * (std::max(0.25, cfg_.max_jump_river_tiles) / 1.5));
+        4.0, 13.0 * (canopy_px / 23.0) * (std::max(0.25, cfg_.max_jump_river_tiles) / 1.5));
     std::vector<std::uint8_t> narrow_water, wide_water;
     split_narrow_and_wide_water(water_clean, cliff_all, f.valid, f.has_invalid, w, h,
                                 max_jump_river_px, cfg_.single_tier_px, narrow_water, wide_water);
@@ -2303,8 +2871,13 @@ Result<VoxelDetectionResult> ClassicalVoxelObjectDetector::detect(const ImageVie
     res.grid.width = gw;
     res.grid.height = gh;
     res.grid.tile_size_px = tile_px;
-    res.grid.cells.assign(static_cast<std::size_t>(gw) * static_cast<std::size_t>(gh),
-                          static_cast<std::uint8_t>(GridCellKind::Walkable));
+    const std::size_t grid_n = static_cast<std::size_t>(gw) * static_cast<std::size_t>(gh);
+    res.grid.cells.assign(grid_n, static_cast<std::uint8_t>(GridCellKind::Walkable));
+    std::vector<double> cell_water_ratio(grid_n, 0.0);
+    std::vector<std::uint8_t> cell_has_ww(grid_n, 0);
+    std::vector<int> cell_c_ext(grid_n, 0);
+    std::vector<int> cell_c_inl(grid_n, 0);
+    std::vector<double> cell_non_water_valid_ratio(grid_n, 0.0);
 
     for (int gy = 0; gy < gh; ++gy) {
         const int py0 = std::clamp(static_cast<int>(std::floor(meta.origin_px_y + gy * tile_px)), 0, h);
@@ -2314,6 +2887,7 @@ Result<VoxelDetectionResult> ClassicalVoxelObjectDetector::detect(const ImageVie
             const int px1 = std::clamp(static_cast<int>(std::ceil(meta.origin_px_x + (gx + 1) * tile_px)), 0, w);
             int total = 0, c_valid = 0;
             int c_c1 = 0, c_nw = 0, c_ch = 0, c_ww = 0, c_tr = 0, c_bl = 0, c_br = 0;
+            int c_ext = 0, c_inl = 0;
             for (int y = py0; y < py1; ++y) {
                 const auto off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
                 for (int x = px0; x < px1; ++x) {
@@ -2327,23 +2901,211 @@ Result<VoxelDetectionResult> ClassicalVoxelObjectDetector::detect(const ImageVie
                     c_tr += trunk_mask[idx];
                     c_bl += bldg_mask[idx];
                     c_br += bridge_mask[idx];
+                    if (water_clean[idx] != 0) {
+                        if (ext_water_mask[idx] != 0) {
+                            ++c_ext;
+                        } else {
+                            ++c_inl;
+                        }
+                    }
                 }
             }
             if (total == 0) {
                 continue;
             }
             const double inv_t = 1.0 / static_cast<double>(total);
+            const int c_water = c_nw + c_ww;
+            const double water_ratio = c_water * inv_t;
+            const double ww_ratio = c_ww * inv_t;
+            const double non_water_valid_ratio = static_cast<double>(std::max(0, c_valid - c_water)) * inv_t;
+            const bool mixed_ext_inl =
+                (c_ext * inv_t >= 0.04 && c_inl * inv_t >= 0.04 && non_water_valid_ratio >= 0.08);
+            const auto gidx = static_cast<std::size_t>(gy) * static_cast<std::size_t>(gw) +
+                              static_cast<std::size_t>(gx);
+            cell_water_ratio[gidx] = water_ratio;
+            cell_has_ww[gidx] = (c_ww > 0) ? 1u : 0u;
+            cell_c_ext[gidx] = c_ext;
+            cell_c_inl[gidx] = c_inl;
+            cell_non_water_valid_ratio[gidx] = non_water_valid_ratio;
+
             GridCellKind kind = GridCellKind::Walkable;
-            // 按优先级自低到高覆写；木桥最后写入确保打通水域。
+            // 水格联合投票防撕裂：只要总水占比 >=0.16 且含主导宽水 (>=0.14 或 c_ww>=c_nw) 即标 WaterDeep；
+            // 非桥格同时含外海与内陆水（各自 >=4%）说明横跨极窄海堤/沙坝，强制标 CliffHigh 斩断粘连；
+            // 木桥最后写入确保打通宽河跨桥通道。
             if (c_c1 * inv_t >= 0.20) kind = GridCellKind::Cliff1;
-            if (c_nw * inv_t >= 0.25) kind = GridCellKind::NarrowRiver;
             if (c_ch * inv_t >= 0.25) kind = GridCellKind::CliffHigh;
-            if (c_ww * inv_t >= 0.30) kind = GridCellKind::WaterDeep;
+            if (water_ratio >= 0.16) {
+                kind = (ww_ratio >= 0.14 || c_ww >= c_nw) ? GridCellKind::WaterDeep : GridCellKind::NarrowRiver;
+            }
             if (c_tr * inv_t >= 0.22) kind = GridCellKind::Trunk;
             if (c_bl * inv_t >= 0.22) kind = GridCellKind::Building;
-            if (c_br * inv_t >= 0.18) kind = GridCellKind::Bridge;
+            if (mixed_ext_inl && kind != GridCellKind::Building) kind = GridCellKind::CliffHigh;
+            if (c_br * inv_t >= 0.14 && c_br >= 24) kind = GridCellKind::Bridge;
             if (f.has_invalid && c_valid * inv_t < 0.45) kind = GridCellKind::Blocked;
             res.grid.set(gx, gy, kind);
+        }
+    }
+
+    // 宽河边缘格补全：紧邻 WaterDeep 且格内含明显宽水边缘的非木桥/非建筑格升级为 WaterDeep，堵死沿河钻缝。
+    std::vector<std::pair<int, int>> promote_deep;
+    for (int gy = 0; gy < gh; ++gy) {
+        for (int gx = 0; gx < gw; ++gx) {
+            const auto k = res.grid.get(gx, gy);
+            if (k != GridCellKind::Walkable && k != GridCellKind::NarrowRiver) continue;
+            const auto gidx = static_cast<std::size_t>(gy) * static_cast<std::size_t>(gw) +
+                              static_cast<std::size_t>(gx);
+            if (cell_has_ww[gidx] == 0 || cell_water_ratio[gidx] < 0.12) continue;
+            const bool adj_deep =
+                (gx > 0 && res.grid.get(gx - 1, gy) == GridCellKind::WaterDeep) ||
+                (gx + 1 < gw && res.grid.get(gx + 1, gy) == GridCellKind::WaterDeep) ||
+                (gy > 0 && res.grid.get(gx, gy - 1) == GridCellKind::WaterDeep) ||
+                (gy + 1 < gh && res.grid.get(gx, gy + 1) == GridCellKind::WaterDeep);
+            if (adj_deep) {
+                promote_deep.emplace_back(gx, gy);
+            }
+        }
+    }
+    for (const auto& [gx, gy] : promote_deep) {
+        res.grid.set(gx, gy, GridCellKind::WaterDeep);
+    }
+
+    // 外海-内河白堤防粘连二遍隔断：记录每个 WaterDeep 格主导归属（外海 vs 内河），
+    // 若含非水有效像素 (>=10%) 且同时 4-邻接外海与内河（或自身为内河格且 4-邻接外海），降格为 CliffHigh 彻底隔断。
+    std::vector<std::uint8_t> is_ext_deep(grid_n, 0);
+    std::vector<std::uint8_t> is_inl_deep(grid_n, 0);
+    for (int gy = 0; gy < gh; ++gy) {
+        for (int gx = 0; gx < gw; ++gx) {
+            if (res.grid.get(gx, gy) != GridCellKind::WaterDeep) continue;
+            const auto gidx = static_cast<std::size_t>(gy) * static_cast<std::size_t>(gw) +
+                              static_cast<std::size_t>(gx);
+            if (cell_c_ext[gidx] > 0 && cell_c_ext[gidx] >= cell_c_inl[gidx]) {
+                is_ext_deep[gidx] = 1;
+            } else if (cell_c_inl[gidx] > 0) {
+                is_inl_deep[gidx] = 1;
+            }
+        }
+    }
+    auto has_adj4_mask = [&](int gx, int gy, const std::vector<std::uint8_t>& mask) -> bool {
+        static constexpr int kDx4[4] = {-1, 1, 0, 0};
+        static constexpr int kDy4[4] = {0, 0, -1, 1};
+        for (int d = 0; d < 4; ++d) {
+            const int nx = gx + kDx4[d];
+            const int ny = gy + kDy4[d];
+            if (nx >= 0 && nx < gw && ny >= 0 && ny < gh) {
+                if (mask[static_cast<std::size_t>(ny) * static_cast<std::size_t>(gw) +
+                         static_cast<std::size_t>(nx)] != 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    std::vector<std::pair<int, int>> levee_cuts;
+    for (int gy = 0; gy < gh; ++gy) {
+        for (int gx = 0; gx < gw; ++gx) {
+            if (res.grid.get(gx, gy) != GridCellKind::WaterDeep) continue;
+            const auto gidx = static_cast<std::size_t>(gy) * static_cast<std::size_t>(gw) +
+                              static_cast<std::size_t>(gx);
+            if (cell_non_water_valid_ratio[gidx] < 0.10) continue;
+            const bool adj_ext = has_adj4_mask(gx, gy, is_ext_deep);
+            const bool adj_inl = has_adj4_mask(gx, gy, is_inl_deep);
+            if ((adj_ext && adj_inl) || (is_inl_deep[gidx] != 0 && adj_ext)) {
+                levee_cuts.emplace_back(gx, gy);
+            }
+        }
+    }
+    for (const auto& [gx, gy] : levee_cuts) {
+        const auto gidx = static_cast<std::size_t>(gy) * static_cast<std::size_t>(gw) +
+                          static_cast<std::size_t>(gx);
+        res.grid.set(gx, gy, GridCellKind::CliffHigh);
+        is_ext_deep[gidx] = 0;
+        is_inl_deep[gidx] = 0;
+    }
+    // 兜底：若整条白堤落在紧贴纯内河格的外海主导格内（例如外海侧触及图像顶边无外海邻格），切掉该含堤外海格防粘连。
+    std::vector<std::pair<int, int>> ext_levee_cuts;
+    for (int gy = 0; gy < gh; ++gy) {
+        for (int gx = 0; gx < gw; ++gx) {
+            const auto gidx = static_cast<std::size_t>(gy) * static_cast<std::size_t>(gw) +
+                              static_cast<std::size_t>(gx);
+            if (is_ext_deep[gidx] == 0 || cell_non_water_valid_ratio[gidx] < 0.10) continue;
+            if (has_adj4_mask(gx, gy, is_inl_deep)) {
+                ext_levee_cuts.emplace_back(gx, gy);
+            }
+        }
+    }
+    for (const auto& [gx, gy] : ext_levee_cuts) {
+        res.grid.set(gx, gy, GridCellKind::CliffHigh);
+    }
+
+    // 未开放外环孤立陆地拓扑剪枝（非硬编码坐标）：
+    // 对全部可通行格做 4-连通分量分析；当主岛分量 >= 64 格时，被宽河/高崖与主岛彻底隔断、
+    // 无跨河木桥且紧贴深水/高崖的小孤立狭带（如禾夏尚未开新图时的北环河以北外缘）自动标为 Blocked；
+    // 后续游戏推进解锁新海滩并与主岛连通后，重扫建图即自动并入主岛恢复 Walkable。
+    {
+        std::vector<std::uint8_t> comp_vis(grid_n, 0);
+        struct WalkComp {
+            std::vector<std::size_t> cells;
+            bool has_bridge = false;
+            bool touches_water_or_cliff = false;
+        };
+        std::vector<WalkComp> comps;
+        std::vector<int> bfs_q;
+        bfs_q.reserve(grid_n / 4u);
+        static constexpr int kDx4[4] = {-1, 1, 0, 0};
+        static constexpr int kDy4[4] = {0, 0, -1, 1};
+
+        for (int gy = 0; gy < gh; ++gy) {
+            for (int gx = 0; gx < gw; ++gx) {
+                const std::size_t sidx = static_cast<std::size_t>(gy) * static_cast<std::size_t>(gw) +
+                                         static_cast<std::size_t>(gx);
+                if (comp_vis[sidx] != 0 || !cell_is_walkable(res.grid.get(gx, gy))) continue;
+                WalkComp comp{};
+                bfs_q.clear();
+                comp_vis[sidx] = 1;
+                bfs_q.push_back(static_cast<int>(sidx));
+                for (std::size_t head = 0; head < bfs_q.size(); ++head) {
+                    const int cur = bfs_q[head];
+                    const int cx = cur % gw;
+                    const int cy = cur / gw;
+                    comp.cells.push_back(static_cast<std::size_t>(cur));
+                    if (res.grid.get(cx, cy) == GridCellKind::Bridge) {
+                        comp.has_bridge = true;
+                    }
+                    for (int d = 0; d < 4; ++d) {
+                        const int nx = cx + kDx4[d];
+                        const int ny = cy + kDy4[d];
+                        if (nx < 0 || nx >= gw || ny < 0 || ny >= gh) continue;
+                        const GridCellKind nk = res.grid.get(nx, ny);
+                        if (nk == GridCellKind::WaterDeep || nk == GridCellKind::CliffHigh) {
+                            comp.touches_water_or_cliff = true;
+                        }
+                        const std::size_t nidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(gw) +
+                                                 static_cast<std::size_t>(nx);
+                        if (comp_vis[nidx] == 0 && cell_is_walkable(nk)) {
+                            comp_vis[nidx] = 1;
+                            bfs_q.push_back(static_cast<int>(nidx));
+                        }
+                    }
+                }
+                comps.push_back(std::move(comp));
+            }
+        }
+
+        std::size_t main_size = 0;
+        for (const auto& c : comps) {
+            main_size = std::max(main_size, c.cells.size());
+        }
+        if (main_size >= 64u) {
+            const std::size_t max_isolated = std::max<std::size_t>(36u, main_size / 5u);
+            for (const auto& c : comps) {
+                if (c.cells.size() >= main_size || c.cells.size() >= max_isolated) continue;
+                if (c.has_bridge || !c.touches_water_or_cliff) continue;
+                for (std::size_t idx : c.cells) {
+                    const int gx = static_cast<int>(idx % static_cast<std::size_t>(gw));
+                    const int gy = static_cast<int>(idx / static_cast<std::size_t>(gw));
+                    res.grid.set(gx, gy, GridCellKind::Blocked);
+                }
+            }
         }
     }
 

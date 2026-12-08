@@ -194,10 +194,14 @@ public:
           min_texture_for_vo_(min_texture_for_vo),
           max_step_px_(max_step_px) {}
 
-    void reset() { stuck_count_ = 0; }
+    void reset() {
+        stuck_count_ = 0;
+        last_sample_zero_motion_ = false;
+    }
     bool update(bool commanding_move, const VoObservation& vo);
     bool is_stalled() const { return stuck_count_ >= trigger_frames_; }
     int stuck_count() const { return stuck_count_; }
+    bool last_sample_was_zero_motion() const noexcept { return last_sample_zero_motion_; }
 
 private:
     int trigger_frames_ = 5;
@@ -205,6 +209,7 @@ private:
     double min_texture_for_vo_ = 0.15;
     double max_step_px_ = 180.0;
     int stuck_count_ = 0;
+    bool last_sample_zero_motion_ = false;
 };
 
 struct MotionCommand {
@@ -228,6 +233,7 @@ public:
 
     const Pose2D& pose() const { return pose_; }
     bool last_yaw_inferred() const noexcept { return last_yaw_inferred_; }
+    bool last_yaw_locked() const noexcept { return last_yaw_locked_; }
 
     Pose2D predict_and_fuse(const MotionCommand& cmd,
                             const VoObservation* vo,
@@ -243,8 +249,9 @@ public:
                          double min_neighbor_dist_tiles,
                          double alpha = kDefaultSoftAnchorAlpha);
 
-    // M 图亮橙三角硬闭环：清零位置与朝向漂移；当 !pose_.yaw_known 或直行位移与航向偏差 >= 55° 时，
-    // 由真实位移反推 W 航向 bearing(prev_anchor, new) + 0.5*walk_dyaw + post_walk_dyaw 并置 yaw_known=true。
+    // M 图亮橙三角硬闭环：清零位置漂移并解耦身体箭头 (body_yaw) 与相机朝向 (camera_yaw)。
+    // - 锚点间无卡墙且净位移足够时（不限摇杆推角），利用 real_bearing - pred_bearing 反推真实相机航向；
+    // - 未触发位移反推且刚走过斜推/倒推（|move_rel_deg| > 15°）时，严禁用身体箭头覆写 pose_.yaw_deg。
     void apply_map_anchor(double x, double y, double yaw_deg,
                           double sigma_xy = 0.15, double sigma_yaw_deg = 3.0,
                           bool yaw_known = true);
@@ -256,6 +263,7 @@ private:
     bool has_anchor_ = false;
     Vec2d anchor_xy_{};
     bool last_yaw_inferred_ = false;
+    bool last_yaw_locked_ = false;
 
     // 跨 min_dt 节流的运动学预测累计窗口。
     double win_pred_dx_ = 0.0;

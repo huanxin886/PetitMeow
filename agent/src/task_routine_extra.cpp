@@ -19,6 +19,7 @@
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/nav/resident_catalog.hpp"
+#include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 
 namespace petit {
@@ -90,22 +91,6 @@ bool dismiss_unity_keyboard_bar(TaskContext& ctx) {
         }
     }
     return false;
-}
-
-bool is_text_input_modal_open(const ImageView& frame_bgr, const CoordMapper& mapper) {
-    if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
-    const Rect r = detail::map_720(mapper, 410, 220, 460, 210).clamped(frame_bgr.width(), frame_bgr.height());
-    if (r.empty()) return false;
-    int total = 0, warm_white = 0;
-    for (int y = r.y; y < r.bottom(); y += 2) {
-        for (int x = r.x; x < r.right(); x += 2) {
-            const std::uint8_t* p = frame_bgr.ptr(x, y);
-            const int b = p[0], g = p[1], rv = p[2];
-            ++total;
-            if (rv >= 220 && g >= 210 && b >= 175 && rv >= b) ++warm_white;
-        }
-    }
-    return total > 0 && (static_cast<double>(warm_white) / total >= 0.55);
 }
 
 enum class ChatPillKind {
@@ -230,15 +215,15 @@ ChatPillKind classify_npc_choice(std::string_view text, std::string_view target_
     static constexpr std::array<std::string_view, 6> kSub = {
         "找你有点事", "有点事找你", "有事找你", "找你有事", "有事想找你", "有点事",
     };
-    static constexpr std::array<std::string_view, 21> kExit = {
+    static constexpr std::array<std::string_view, 22> kExit = {
         "现在没事了", "没事了", "没什么事", "晚点再聊", "待会再聊", "一会儿再聊",
-        "下次再聊", "下次聊", "下次再说", "改天再聊", "回头再聊", "有空再聊",
+        "下次再聊", "下次聊", "下次再说", "下次再来", "改天再聊", "回头再聊", "有空再聊",
         "我想好再找你", "想好再找你", "想好了再", "先不聊了", "不打扰了",
         "再见", "先走了", "回见", "离开",
     };
-    static constexpr std::array<std::string_view, 21> kSkip = {
-        "送礼", "赠礼", "赠送", "去星空街市", "传送", "购买", "商店", "充值", "兑换",
-        "委托", "帮忙", "拍照", "合影", "邀约", "装扮", "搬家", "管理", "浇水",
+    static constexpr std::array<std::string_view, 24> kSkip = {
+        "送礼", "赠礼", "赠送", "去星空街市", "传送", "购买", "商店", "买点什么", "买东西", "卖东西",
+        "充值", "兑换", "委托", "帮忙", "拍照", "合影", "邀约", "装扮", "搬家", "管理", "浇水",
         "星海航行", "出海", "唤舟",
     };
     // 过滤淡入淡出重叠帧中混入大世界交互胶囊的友邻名（含双向别名）。
@@ -490,6 +475,7 @@ bool wait_dialogue_exit(TaskContext& ctx,
     Rect last_click_box = initial_exit_box.value_or(Rect{});
     double last_click_t = initial_exit_box.has_value() ? start_at : -1e9;
     int empty_pill_retries = 0;
+    int broadcast_clicks = 0;
 
     while (!ctx.should_stop()) {
         const double now = ctx.clock->now_s();
@@ -500,6 +486,15 @@ bool wait_dialogue_exit(TaskContext& ctx,
         const ImageView fv = cap.value.view();
 
         const bool has_bubble = DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
+        bool has_broadcast = false;
+        bool broadcast_ocr = false;
+        if (!has_bubble && DialogueDetector::has_dark_broadcast_box(fv, *ctx.mapper)) {
+            broadcast_ocr = has_broadcast_ocr_keyword(ctx, fv);
+            const bool idle_hud = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
+            if (broadcast_ocr || (!idle_hud && broadcast_clicks < 3)) {
+                has_broadcast = true;
+            }
+        }
         const auto dhit = ctx.dialogue ? ctx.dialogue->detect(fv, *ctx.mapper) : std::nullopt;
         const auto pills = has_bubble ? DialogueDetector::find_choice_pills(fv, *ctx.mapper) : std::vector<Rect>{};
         const bool waiting_dots = has_bubble && ctx.dialogue && ctx.dialogue->has_waiting_dots(fv, *ctx.mapper);
@@ -507,6 +502,16 @@ bool wait_dialogue_exit(TaskContext& ctx,
                                     ? detail::ocr_roi(ctx, fv, choice_roi)
                                     : std::vector<OcrHit>{};
         if (ctx.should_stop()) return false;
+
+        if (has_broadcast && !has_bubble) {
+            absent_frames = 0;
+            if (!broadcast_ocr) {
+                ++broadcast_clicks;
+            }
+            (void)ctx.touch->click(cont_pt.x, cont_pt.y);
+            ctx.clock->sleep_s(0.42);
+            continue;
+        }
 
         const bool in_dialogue = has_bubble || dhit.has_value() || !pills.empty() || !choice_ocr.empty();
         if (in_dialogue) {

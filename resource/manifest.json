@@ -1,6 +1,6 @@
 {
   "name": "petitmeow-resource",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "format_version": 1,
   "interface_version": 2,
   "pi_root_layout": {
@@ -12,7 +12,7 @@
     "count": 28,
     "groups": 6,
     "presets": 6,
-    "options": 136
+    "options": 142
   },
   "anchors": {
     "path": "resource/presets/default_anchors.json",
@@ -33,8 +33,8 @@
   },
   "icon": {
     "path": "resource/icon.png",
-    "size": 331983,
-    "sha256": "6ba1cdd4d4d22c68fbfa89868aa546b449625e81adf413ce26ba460493e9a153"
+    "size": 290787,
+    "sha256": "fdb35309fe19b5539bef3c0ce018caf1ebddddd4e365204eca9b3957055cdbda"
   },
   "data": [
     {
@@ -79,12 +79,39 @@
     },
     {
       "path": "resource/model/detect/fishing/fish_n_640.onnx",
-      "role": "fish_shadow_detector",
+      "role": "fish_shadow_detector_legacy",
       "required": false,
       "size": 4978850,
       "sha256": "5d434b9de5d5c10d2b2dc042fa358d0d2124a37d5e0f5738b5cb5bd6ac307639",
       "license": "GPL-3.0-only / AGPL-3.0-only",
       "source": "mywen35-beep/XXB assets/local/fish/fish_n_640.onnx (2026-12-05 main via architect9331/MaaPetit; fp16-weights)"
+    },
+    {
+      "path": "resource/model/detect/fishing/fish_det.onnx",
+      "role": "fish_shadow_detector",
+      "required": false,
+      "size": 6373257,
+      "sha256": "5a36f67c3aa35ce8feddf5f85145c6d6e98c8e33791a30d53b4fca0b9add085a",
+      "license": "AGPL-3.0-only",
+      "source": "architect9331/MaaPetit resource/model/fish/fish_det.onnx (v0.2.1; fp16-weights)"
+    },
+    {
+      "path": "resource/model/coastal/reticle_cls.onnx",
+      "role": "reticle_classifier",
+      "required": false,
+      "size": 114669,
+      "sha256": "53592c4272f6b5c42d63ef86dda6a02de44f9d9c92d3c3c3894f2e7d77a991d0",
+      "license": "AGPL-3.0-only",
+      "source": "architect9331/MaaPetit resource/model/coastal/reticle_cls.onnx (v0.2.1; fp16-weights)"
+    },
+    {
+      "path": "resource/model/coastal/coastal_seg.onnx",
+      "role": "coastal_pier_segmenter",
+      "required": false,
+      "size": 3855573,
+      "sha256": "d69fd199bfed968868827d2038109cb21c3b043e7a7d692e55765bd9ce28c20a",
+      "license": "AGPL-3.0-only",
+      "source": "architect9331/MaaPetit resource/model/coastal/coastal_seg.onnx (v0.2.1; fp16-weights)"
     }
   ]
 }

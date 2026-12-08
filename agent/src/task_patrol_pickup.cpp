@@ -14,6 +14,7 @@
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/nav/resident_catalog.hpp"
+#include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
 
@@ -367,12 +368,16 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
     nav_opt.island_id = cfg.island_id;
     (void)nav.try_attach(ctx, "coastal_pickup", nav_opt);
     nav::NavIdleGuard nav_idle_guard{&nav};
+    (void)lock_top_down_pitch(ctx, stick);
 
     const bool one_way = (cfg.patrol_mode == "one_way" || cfg.patrol_mode == "single_pass");
     const int target_cycles = one_way ? 1 : cfg.max_cycles;
     bool paused_by_thermal = false;
     bool startup_coast_checked = false;
+    bool auto_map_init_tried = false;
     double last_call_check_t = -1e9;
+    double last_dlg_check_t = -1e9;
+    double last_pitch_t = ctx.clock->now_s();
     detail::emit_info(ctx, "开始海岸巡海赶海：模式=" + std::string(one_way ? "单程" : "往返") +
                                "，计划轮次=" + (target_cycles > 0 ? std::to_string(target_cycles) : std::string("持续")) +
                                "，每轮 " + std::to_string(static_cast<int>(std::lround(cfg.patrol_minutes))) +
@@ -500,6 +505,20 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             if (detail::dismiss_incoming_call_if_present(ctx, fv, last_call_check_t, 1.5) && !stick.is_multitouch()) {
                 stick.release_move();
             }
+            if ((now - last_dlg_check_t) >= 3.0) {
+                last_dlg_check_t = now;
+                const auto rec = recover_from_accidental_dialogue(ctx, &stick, 12.0, /*relock_pitch_after=*/true, &fv);
+                if (rec.was_blocked) {
+                    last_pitch_t = ctx.clock->now_s();
+                    prev_frame = {};
+                    if (nav.active()) reset_nav_track();
+                    continue;
+                }
+            }
+            if ((now - last_pitch_t) >= 12.0) {
+                (void)stick.drag_camera(0.0, 110.0, 3, 0.012, /*resume_move=*/true);
+                last_pitch_t = now;
+            }
             if (now - last_hb_t >= 15.0) {
                 last_hb_t = now;
                 detail::emit_info(ctx, "巡海赶海中（第 " + std::to_string(cycle + 1) + " 轮 " +
@@ -520,13 +539,19 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 }
             }
 
-            const auto ocean = segment_open_ocean(fv);
+            const CoastalSegmenterAI* seg_ai =
+                (ctx.coastal_ai && ctx.coastal_ai->segmenter.ready()) ? &ctx.coastal_ai->segmenter : nullptr;
+            const OceanSegmentResult ocean = segment_coastal_scene(fv, seg_ai, ctx.mapper).ocean;
             // 首帧若位于内陆（无明显海面）且开启 auto_nav_to_coast，则先自动寻路到海边（不丢弃已在海边的首帧）。
             if (!startup_coast_checked) {
                 startup_coast_checked = true;
                 if (cfg.auto_nav_to_coast && ocean.ocean_ratio < 0.10) {
                     const double rem_s = std::max(0.0, cycle_end - ctx.clock->now_s());
                     const double coast_timeout_s = std::min(60.0, std::max(1.5, rem_s * 0.55));
+                    if (cfg.use_cached_map && cfg.patrol_minutes >= 0.10) {
+                        (void)ensure_island_map_ready(
+                            ctx, nav, "coastal_pickup", nav_opt, /*require_valid_ocean=*/true, &auto_map_init_tried);
+                    }
                     if (nav.active() && cfg.patrol_minutes >= 0.10) {
                         detail::emit_info(ctx, "开局未检测到海面，先使用离线地图自动寻路前往海边……");
                         const auto cn = nav.navigate_to_coast(
@@ -534,6 +559,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                             /*allow_uncached_map_fallback=*/(cfg.patrol_minutes >= 0.50));
                         detail::emit_info(ctx, cn.arrived ? "已抵达海岸，开始海岸赶海"
                                                           : ("自动前往海边未完全抵达，继续赶海：" + cn.message));
+                        (void)lock_top_down_pitch(ctx, stick);
+                        last_pitch_t = ctx.clock->now_s();
                         prev_frame = {};
                         side = OceanSide::None;
                         reset_nav_track();
@@ -541,10 +568,12 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     }
                     if (!nav.active() && cfg.patrol_minutes >= 0.50) {
                         detail::emit_info(ctx, "开局未检测到海面且无地图缓存，先按大地图朝向自动前往海边……");
-                        const auto cn = nav::navigate_to_coast_unified(
-                            ctx, nav_opt, coast_timeout_s, /*allow_uncached_map_fallback=*/true);
+                        const auto cn = nav.navigate_to_coast(
+                            ctx, stick, coast_timeout_s, /*allow_uncached_map_fallback=*/true);
                         detail::emit_info(ctx, cn.arrived ? "已抵达海岸，开始海岸赶海"
                                                           : ("自动前往海边未完全抵达，继续赶海：" + cn.message));
+                        (void)lock_top_down_pitch(ctx, stick);
+                        last_pitch_t = ctx.clock->now_s();
                         prev_frame = {};
                         side = OceanSide::None;
                         continue;
@@ -696,6 +725,12 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         detail::emit_ok(ctx, "拾取：" + target_tag->text + "（累计 " +
                                                  std::to_string(res.items_picked) + "）");
                         ctx.clock->sleep_s(0.38);
+                        if (!ctx.should_stop()) {
+                            const auto rec = recover_from_accidental_dialogue(ctx, &stick, 8.0, true);
+                            if (rec.was_blocked) {
+                                last_pitch_t = ctx.clock->now_s();
+                            }
+                        }
                         if (nav.active()) reset_nav_track();
                         continue;
                     }
@@ -827,6 +862,16 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             if (!prev_frame.empty() && (now - last_motion_t) >= 0.40) {
                 if (coastal_scene_motion(prev_frame.view(), fv, side) < 1.8) {
                     if (++stall_ticks >= 5) {
+                        const auto rec = recover_from_accidental_dialogue(
+                            ctx, &stick, 12.0, /*relock_pitch_after=*/true, &fv);
+                        if (rec.was_blocked) {
+                            last_dlg_check_t = ctx.clock->now_s();
+                            last_pitch_t = last_dlg_check_t;
+                            stall_ticks = 0;
+                            prev_frame = {};
+                            if (nav.active()) reset_nav_track();
+                            continue;
+                        }
                         if (nav.active()) {
                             flush_pending_yaw();
                             if (!stick.is_multitouch() && commanded_walk) {
@@ -1124,7 +1169,36 @@ AutoNavigateResult run_auto_navigate(TaskContext& ctx, const AutoNavigateConfig&
     }
 
     nav::NavSession nav;
-    (void)nav.try_attach(ctx, "auto_navigate", nav_opt);
+    bool auto_map_init_tried = false;
+    bool already_checked_probe = false;
+
+    if (!trimmed_target.empty() && !ctx.should_stop()) {
+        if (auto probe_cap = ctx.frames->capture(); probe_cap.ok()) {
+            already_checked_probe = true;
+            const ImageView pfv = probe_cap.value.view();
+            const ArrivalCheck arr = check_arrival_state(ctx, pfv, trimmed_target);
+            if (arr == ArrivalCheck::Arrived) {
+                res.arrived = true;
+                res.message = "已在目标附近";
+                return res;
+            }
+            if (arr == ArrivalCheck::WrongDialogue) {
+                const auto rec = recover_from_accidental_dialogue(ctx, nullptr, 12.0, /*relock_pitch_after=*/false, &pfv);
+                if (!rec.recovered || ctx.should_stop()) {
+                    res.arrived = false;
+                    res.message = "当前已打开非目标友邻对话且未能自动退出，中止寻路";
+                    return res;
+                }
+            } else {
+                (void)recover_from_accidental_dialogue(ctx, nullptr, 12.0, /*relock_pitch_after=*/false, &pfv);
+            }
+        }
+    }
+
+    if (nav_opt.use_cached_map && !ctx.should_stop()) {
+        (void)ensure_island_map_ready(
+            ctx, nav, "auto_navigate", nav_opt, /*require_valid_ocean=*/false, &auto_map_init_tried);
+    }
     nav::NavIdleGuard nav_idle_guard{&nav};
 
     if (!trimmed_target.empty() && cfg.auto_open_map_track && !ctx.should_stop()) {
@@ -1136,10 +1210,13 @@ AutoNavigateResult run_auto_navigate(TaskContext& ctx, const AutoNavigateConfig&
                 res.message = "已在目标附近";
                 return res;
             }
-            if (arr == ArrivalCheck::WrongDialogue) {
-                res.arrived = false;
-                res.message = "当前已打开非目标友邻对话，中止寻路";
-                return res;
+            if (!already_checked_probe && arr == ArrivalCheck::WrongDialogue) {
+                const auto rec = recover_from_accidental_dialogue(ctx, nullptr, 12.0, /*relock_pitch_after=*/false, &pfv);
+                if (!rec.recovered || ctx.should_stop()) {
+                    res.arrived = false;
+                    res.message = "当前已打开非目标友邻对话，中止寻路";
+                    return res;
+                }
             }
             const bool beacon_visible =
                 (ctx.vision && ctx.vision->beacon.has_template() &&
@@ -1177,6 +1254,7 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
                                "，超时=" + std::to_string(static_cast<int>(std::lround(cfg.timeout_s))) + "s");
     if (has_nav) nav_session->publish_state("navigate_beacon", std::nullopt, {}, false);
 
+    // 真机已实测极性：+dy 压低镜头向俯视（屏幕目标上移、by 减小），-dy 抬向天空；默认 +1.0 不反向乱甩。
     double pitch_sign = 1.0;
     int pitch_wrong_streak = 0;
     std::optional<double> prev_beacon_y;
@@ -1194,6 +1272,7 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
     bool nudged_after_loss = false;
     double last_jump_t = -1e9;
     double last_motion_t = started;
+    double last_dlg_check_t = -1e9;
     int stall_ticks = 0;
     int flank_dir = 1; // +1 右, -1 左
     int flank_same_dir_fails = 0;
@@ -1250,7 +1329,18 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
         nav_prev_frame = {};
     };
 
+    bool sprint_holding_c2 = false;
+    double sprint_hold_start_t = -1e9;
     auto cancel_sprint_if_active = [&](double now_s) -> bool {
+        if (sprint_holding_c2) {
+            if (ctx.touch && ctx.touch->is_pressed(VirtualJoystick::kActionContact)) {
+                (void)ctx.touch->up(VirtualJoystick::kActionContact);
+            }
+            sprint_holding_c2 = false;
+            sprinting = false;
+            last_sprint_cancel_t = now_s;
+            return true;
+        }
         if (sprinting && (now_s - last_sprint_cancel_t) >= 0.45) {
             (void)stick.tap_slot("sprint_button", 0.04, true);
             sprinting = false;
@@ -1306,10 +1396,32 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
         if (ctx.should_stop()) break;
         if (arr == ArrivalCheck::WrongDialogue) {
             stick.release_move();
+            sprinting = false;
+            const auto rec = recover_from_accidental_dialogue(ctx, &stick, 12.0, /*relock_pitch_after=*/false, &fv);
+            if (rec.was_blocked && rec.recovered && !ctx.should_stop()) {
+                (void)stick.drag_camera(0.0, 90.0 * pitch_sign, 3, 0.012, false);
+                last_dlg_check_t = ctx.clock->now_s();
+                prev_frame = {};
+                if (has_nav) reset_nav_track();
+                continue;
+            }
             res.arrived = false;
             res.elapsed_s = now - started;
             res.message = "当前已打开非目标友邻对话，中止寻路";
             break;
+        }
+        if (arr == ArrivalCheck::None && (now - last_dlg_check_t) >= 3.0) {
+            last_dlg_check_t = now;
+            const auto rec = recover_from_accidental_dialogue(ctx, &stick, 12.0, /*relock_pitch_after=*/false, &fv);
+            if (rec.was_blocked) {
+                sprinting = false;
+                if (rec.recovered && !ctx.should_stop()) {
+                    (void)stick.drag_camera(0.0, 90.0 * pitch_sign, 3, 0.012, false);
+                }
+                prev_frame = {};
+                if (has_nav) reset_nav_track();
+                continue;
+            }
         }
         if (arr == ArrivalCheck::Arrived) {
             if (stick.is_moving() || near_range_approach) {
@@ -1358,7 +1470,9 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
                                 ? ctx.vision->beacon.detect(fv, *ctx.mapper)
                                 : std::nullopt;
         if (!beacon.has_value()) {
-            const auto oc = segment_open_ocean(fv);
+            const CoastalSegmenterAI* seg_ai =
+                (ctx.coastal_ai && ctx.coastal_ai->segmenter.ready()) ? &ctx.coastal_ai->segmenter : nullptr;
+            const OceanSegmentResult oc = segment_coastal_scene(fv, seg_ai, ctx.mapper).ocean;
             const auto ca = analyze_coastline(oc.mask_small.view(), OceanSide::None, 165.0);
             // 极近距信标淡出：0.8m (~0.35s) 慢步前挪 (mag=0.55) + 0.16s 刹停复检。
             if (!nudged_after_loss && last_seen_t > -1e8 && (now - last_seen_t) <= 2.0 &&
@@ -1405,10 +1519,24 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
             stick.release_move();
             sprinting = false;
             walk_started_t = -1e9;
+            if (scan_steps >= 1) {
+                const auto rec = recover_from_accidental_dialogue(ctx, &stick, 12.0, /*relock_pitch_after=*/false, &fv);
+                if (rec.was_blocked) {
+                    last_dlg_check_t = ctx.clock->now_s();
+                    if (rec.recovered && !ctx.should_stop()) {
+                        (void)stick.drag_camera(0.0, 90.0 * pitch_sign, 3, 0.012, false);
+                    }
+                    prev_frame = {};
+                    if (has_nav) reset_nav_track();
+                    continue;
+                }
+            }
+            // 丢信标扫描俯仰初始化优先按 +dy 压低镜头（让目标上移），绝不先连续仰天乱甩。
             double pdy = 0.0;
             const int mod = scan_steps % 6;
-            if (mod == 1 || mod == 2) pdy = -90.0 * pitch_sign;
-            else if (mod == 4 || mod == 5) pdy = 90.0 * pitch_sign;
+            if (mod == 0) pdy = 80.0 * pitch_sign;
+            else if (mod == 2) pdy = -65.0 * pitch_sign;
+            else if (mod == 4) pdy = 65.0 * pitch_sign;
             (void)stick.drag_camera(280.0, pdy, 4, 0.015, false);
             ++scan_steps;
             if (has_nav) {
@@ -1545,10 +1673,26 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
                     last_steer_dx = dx;
                 }
             }
+            if (sprint_holding_c2 && (now - sprint_hold_start_t) >= 3.2) {
+                // 手机端奔跑键已长按满 3.2s 完成常亮锁存，可安全释放 contact 2 保持奔跑态。
+                if (ctx.touch && ctx.touch->is_pressed(VirtualJoystick::kActionContact)) {
+                    (void)ctx.touch->up(VirtualJoystick::kActionContact);
+                }
+                sprint_holding_c2 = false;
+            }
             if (cfg.allow_sprint && !sprinting && by < 275.0 &&
                 (now - walk_started_t) >= 1.1 && now >= suppress_sprint_until) {
-                (void)stick.tap_slot("sprint_button", 0.04, true);
-                sprinting = true;
+                if (stick.is_multitouch() && ctx.touch && ctx.mapper) {
+                    const Point sp = ctx.mapper->point("sprint_button");
+                    if (ctx.touch->down(VirtualJoystick::kActionContact, sp.x, sp.y)) {
+                        sprint_holding_c2 = true;
+                        sprint_hold_start_t = now;
+                        sprinting = true;
+                    }
+                } else {
+                    (void)stick.tap_slot("sprint_button", 0.04, true);
+                    sprinting = true;
+                }
             }
         }
 
@@ -1561,6 +1705,19 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
                     (void)stick.tap_slot("jump_button", 0.04);
                     ++res.jumps;
                 } else if (stall_ticks >= 5) {
+                    const auto rec = recover_from_accidental_dialogue(
+                        ctx, &stick, 12.0, /*relock_pitch_after=*/false, &fv);
+                    if (rec.was_blocked) {
+                        sprinting = false;
+                        last_dlg_check_t = ctx.clock->now_s();
+                        if (rec.recovered && !ctx.should_stop()) {
+                            (void)stick.drag_camera(0.0, 90.0 * pitch_sign, 3, 0.012, false);
+                        }
+                        stall_ticks = 0;
+                        prev_frame = {};
+                        if (has_nav) reset_nav_track();
+                        continue;
+                    }
                     if (has_nav) {
                         flush_pending_yaw();
                         if (!stick.is_multitouch() && commanded_walk) {

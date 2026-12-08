@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "petit/bite_detector.hpp"
+#include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
@@ -22,6 +23,7 @@
 #include "petit/json_lite.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/ort_fish_engine.hpp"
+#include "petit/ort_session.hpp"
 #include "petit/probe_runner.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
@@ -93,6 +95,7 @@ std::string format_fishing_summary_cn(const char* title, const petit::FixedFishi
                     "，取消 " + std::to_string(r.cancelled_casts) +
                     "，红线 " + std::to_string(r.red_events) +
                     "，补食 " + std::to_string(r.eat_attempts);
+    if (r.footprints_claimed > 0) s += "，顺手领足迹 " + std::to_string(r.footprints_claimed) + " 项";
     if (!r.summary.empty()) s += "｜" + r.summary;
     return s;
 }
@@ -109,6 +112,7 @@ std::string format_patrol_summary_cn(const char* title, const petit::PatrolFishi
                     "，竞争避让 " + std::to_string(r.competitor_switches) +
                     "，红线 " + std::to_string(r.red_events) +
                     "，补食 " + std::to_string(r.eat_attempts);
+    if (r.footprints_claimed > 0) s += "，顺手领足迹 " + std::to_string(r.footprints_claimed) + " 项";
     if (!r.summary.empty()) s += "｜" + r.summary;
     return s;
 }
@@ -507,6 +511,7 @@ struct AgentRuntime {
     bool fish_model_is_multiclass = false;
     std::string fish_model_rel_path;
     petit::InferenceEp inference_ep = petit::InferenceEp::Auto;
+    petit::CoastalAiBundle coastal_ai;
 
     void init_from_env() {
         std::error_code ec;
@@ -549,6 +554,8 @@ struct AgentRuntime {
             fish_model_rel_path.clear();
         }
         const auto ort = petit::probe_onnxruntime_library("libonnxruntime.so");
+        (void)coastal_ai.load_from_resolver(resolver);
+        const auto& ort_rt = petit::OrtRuntime::instance();
         const std::string fish_model_tag = fish_model_present
             ? std::string(fish_model_is_multiclass ? "ready:petit_multi_n.onnx" : "ready:fish_n_640.onnx")
             : std::string("absent");
@@ -560,6 +567,13 @@ struct AgentRuntime {
                  " fish_onnx=" + fish_model_tag +
                  " ort=" + (ort.loaded ? (ort.version_string + "/api" + std::to_string(ort.negotiated_api_version))
                                         : ("degraded:" + ort.error)));
+        log_diag("CoastalAiBundle 加载: ort=" +
+                 (ort_rt.available()
+                      ? (ort_rt.version_string() + "/api" + std::to_string(ort_rt.api_version()))
+                      : ("degraded:" + ort_rt.last_error())) +
+                 " reticle_cls=" + (coastal_ai.reticle.ready() ? "ready" : "absent") +
+                 " coastal_seg=" + (coastal_ai.segmenter.ready() ? "ready" : "absent") +
+                 " fish_det=" + (coastal_ai.fish.ready() ? "ready" : "absent"));
     }
 };
 
@@ -618,6 +632,7 @@ struct ActionSession {
                 log_diag("提示(模板可选): " + w);
             }
         }
+        vision.bobber.set_reticle_classifier(&rt.coastal_ai.reticle);
 
         task_ctx.frames = &frame_source;
         task_ctx.touch = &touch_guard;
@@ -634,6 +649,7 @@ struct ActionSession {
         task_ctx.nn_detect = nn_fish.is_available() ? &nn_fish : nullptr;
         task_ctx.resolver = &rt.resolver;
         task_ctx.vision = &vision;
+        task_ctx.coastal_ai = &rt.coastal_ai;
         task_ctx.request_task_stop = [this]() {
             if (tasker != nullptr) {
                 (void)MaaTaskerPostStop(tasker);
@@ -730,7 +746,8 @@ DEFINE_ACTION(act_npc_chat, "PetitNpcChat", true, {
 DEFINE_ACTION(act_fixed_fishing, "PetitFixedFishing", true, {
     const auto r = petit::run_fixed_fishing(ctx, petit::FixedFishingConfig::from_json(p));
     const bool stopped = (r.reason == petit::FishingStopReason::Stopped || r.reason == petit::FishingStopReason::ThermalPaused);
-    const bool failed = (r.reason == petit::FishingStopReason::CaptureFailed);
+    const bool failed = (r.reason == petit::FishingStopReason::CaptureFailed ||
+                         r.reason == petit::FishingStopReason::InvalidCustomStop);
     log_user(failed ? "ERR" : (stopped ? "WARN" : "OK"), format_fishing_summary_cn("定点钓鱼", r));
     return !failed && !ctx.should_stop();
 })

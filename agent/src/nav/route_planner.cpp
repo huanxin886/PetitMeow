@@ -1141,15 +1141,47 @@ AStarResult plan_flat_calibration_path(const WeightedTraversableGrid& grid,
                                        Point start,
                                        Point goal) {
     AStarResult res{};
-    if (grid.empty() || !is_flat_terrain_cell(grid, start.x, start.y) ||
-        !is_flat_terrain_cell(grid, goal.x, goal.y)) {
+    if (grid.empty() || !is_flat_terrain_cell(grid, goal.x, goal.y)) {
         return res;
     }
-    if (start == goal) {
-        res.found = true;
-        res.total_cost = 0.0;
-        res.waypoints.push_back({start.x, start.y, start.x + 0.5, start.y + 0.5, false});
-        return res;
+
+    // 起点若落在建筑/树干等非平地边缘格（例如紧贴小木屋侧门），自动在 ±3 格内查找最近的平地格
+    // 作为有效起点（同距优先更靠近 goal 的一侧，且若最近连通域被隔断则依次尝试 ±3 内其余平地格）；
+    // 目标点 goal 始终严格要求 is_flat_terrain_cell。
+    std::vector<Point> candidate_starts;
+    if (is_flat_terrain_cell(grid, start.x, start.y)) {
+        candidate_starts.push_back(start);
+    } else {
+        struct StartSnapCand {
+            double d_start = 0.0;
+            double d_goal = 0.0;
+            Point pt{};
+        };
+        std::vector<StartSnapCand> snaps;
+        snaps.reserve(49);
+        for (int dy = -3; dy <= 3; ++dy) {
+            for (int dx = -3; dx <= 3; ++dx) {
+                const int nx = start.x + dx;
+                const int ny = start.y + dy;
+                if (!is_flat_terrain_cell(grid, nx, ny)) continue;
+                snaps.push_back({
+                    std::hypot(static_cast<double>(dx), static_cast<double>(dy)),
+                    std::hypot(static_cast<double>(goal.x - nx), static_cast<double>(goal.y - ny)),
+                    Point{nx, ny},
+                });
+            }
+        }
+        if (snaps.empty()) {
+            return res;
+        }
+        std::sort(snaps.begin(), snaps.end(), [](const StartSnapCand& a, const StartSnapCand& b) {
+            if (std::abs(a.d_start - b.d_start) > 1e-9) return a.d_start < b.d_start;
+            return a.d_goal < b.d_goal;
+        });
+        candidate_starts.reserve(snaps.size());
+        for (const auto& sc : snaps) {
+            candidate_starts.push_back(sc.pt);
+        }
     }
 
     const int w = grid.width();
@@ -1158,10 +1190,6 @@ AStarResult plan_flat_calibration_path(const WeightedTraversableGrid& grid,
     auto idx_of = [w](int x, int y) {
         return static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x);
     };
-
-    std::vector<double> g_score(n, kInfCost);
-    std::vector<int> parent(n, -1);
-    std::vector<std::uint8_t> closed(n, 0);
 
     struct OpenNode {
         double f = 0.0;
@@ -1172,70 +1200,94 @@ AStarResult plan_flat_calibration_path(const WeightedTraversableGrid& grid,
             return g > rhs.g;
         }
     };
-    std::priority_queue<OpenNode, std::vector<OpenNode>, std::greater<OpenNode>> open;
-
-    const std::size_t sidx = idx_of(start.x, start.y);
-    const std::size_t gidx = idx_of(goal.x, goal.y);
-    g_score[sidx] = 0.0;
-    open.push({octile_heuristic(start, goal, false), 0.0, static_cast<int>(sidx)});
 
     static constexpr int kDx4[4] = {1, -1, 0, 0};
     static constexpr int kDy4[4] = {0, 0, 1, -1};
+    const std::size_t gidx = idx_of(goal.x, goal.y);
+    std::vector<std::uint8_t> unreachable_comp(n, 0);
 
-    while (!open.empty()) {
-        const OpenNode cur = open.top();
-        open.pop();
-        const auto cidx = static_cast<std::size_t>(cur.idx);
-        if (closed[cidx] != 0) {
-            continue;
-        }
-        closed[cidx] = 1;
-        ++res.expanded_nodes;
-
-        if (cidx == gidx) {
+    for (const Point eff_start : candidate_starts) {
+        if (eff_start == goal) {
             res.found = true;
-            res.total_cost = g_score[gidx];
-            std::vector<Waypoint> rev;
-            int trace = static_cast<int>(gidx);
-            while (trace >= 0) {
-                const int tx = trace % w;
-                const int ty = trace / w;
-                rev.push_back({tx, ty, tx + 0.5, ty + 0.5, false});
-                if (static_cast<std::size_t>(trace) == sidx) {
-                    break;
-                }
-                trace = parent[static_cast<std::size_t>(trace)];
-            }
-            std::reverse(rev.begin(), rev.end());
-            res.waypoints = std::move(rev);
+            res.total_cost = 0.0;
+            res.waypoints.push_back({eff_start.x, eff_start.y, eff_start.x + 0.5, eff_start.y + 0.5, false});
             return res;
         }
+        const std::size_t sidx = idx_of(eff_start.x, eff_start.y);
+        if (unreachable_comp[sidx] != 0) {
+            continue;
+        }
 
-        const int cx = cur.idx % w;
-        const int cy = cur.idx / w;
-        for (int d = 0; d < 4; ++d) {
-            const int nx = cx + kDx4[d];
-            const int ny = cy + kDy4[d];
-            if (!is_flat_terrain_cell(grid, nx, ny)) {
+        std::vector<double> g_score(n, kInfCost);
+        std::vector<int> parent(n, -1);
+        std::vector<std::uint8_t> closed(n, 0);
+        std::priority_queue<OpenNode, std::vector<OpenNode>, std::greater<OpenNode>> open;
+
+        g_score[sidx] = 0.0;
+        open.push({octile_heuristic(eff_start, goal, false), 0.0, static_cast<int>(sidx)});
+
+        while (!open.empty()) {
+            const OpenNode cur = open.top();
+            open.pop();
+            const auto cidx = static_cast<std::size_t>(cur.idx);
+            if (closed[cidx] != 0) {
                 continue;
             }
-            const std::size_t nidx = idx_of(nx, ny);
-            if (closed[nidx] != 0) {
-                continue;
+            closed[cidx] = 1;
+            ++res.expanded_nodes;
+
+            if (cidx == gidx) {
+                res.found = true;
+                res.total_cost = g_score[gidx];
+                std::vector<Waypoint> rev;
+                int trace = static_cast<int>(gidx);
+                while (trace >= 0) {
+                    const int tx = trace % w;
+                    const int ty = trace / w;
+                    rev.push_back({tx, ty, tx + 0.5, ty + 0.5, false});
+                    if (static_cast<std::size_t>(trace) == sidx) {
+                        break;
+                    }
+                    trace = parent[static_cast<std::size_t>(trace)];
+                }
+                std::reverse(rev.begin(), rev.end());
+                res.waypoints = std::move(rev);
+                return res;
             }
-            if (grid.is_edge_blacklisted({cx, cy, nx, ny})) {
-                continue;
+
+            const int cx = cur.idx % w;
+            const int cy = cur.idx / w;
+            for (int d = 0; d < 4; ++d) {
+                const int nx = cx + kDx4[d];
+                const int ny = cy + kDy4[d];
+                if (!is_flat_terrain_cell(grid, nx, ny)) {
+                    continue;
+                }
+                const std::size_t nidx = idx_of(nx, ny);
+                if (closed[nidx] != 0) {
+                    continue;
+                }
+                if (grid.is_edge_blacklisted({cx, cy, nx, ny})) {
+                    continue;
+                }
+                const double step_cost = grid.cell_cost(nx, ny);
+                if (!std::isfinite(step_cost)) {
+                    continue;
+                }
+                const double ng = g_score[cidx] + step_cost;
+                if (ng + 1e-12 < g_score[nidx]) {
+                    g_score[nidx] = ng;
+                    parent[nidx] = cur.idx;
+                    const double nf = ng + octile_heuristic({nx, ny}, goal, false);
+                    open.push({nf, ng, static_cast<int>(nidx)});
+                }
             }
-            const double step_cost = grid.cell_cost(nx, ny);
-            if (!std::isfinite(step_cost)) {
-                continue;
-            }
-            const double ng = g_score[cidx] + step_cost;
-            if (ng + 1e-12 < g_score[nidx]) {
-                g_score[nidx] = ng;
-                parent[nidx] = cur.idx;
-                const double nf = ng + octile_heuristic({nx, ny}, goal, false);
-                open.push({nf, ng, static_cast<int>(nidx)});
+        }
+
+        // 记录不可达连通域，避免同一连通域内其余候选起点重复搜索。
+        for (std::size_t i = 0; i < n; ++i) {
+            if (closed[i] != 0) {
+                unreachable_comp[i] = 1;
             }
         }
     }

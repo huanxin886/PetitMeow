@@ -6,7 +6,11 @@
 #include <string>
 #include <vector>
 
+#include "petit/exploration_vision.hpp"
+#include "petit/task_recovery.hpp"
 #include "petit/tasks.hpp"
+#include "petit/tasks_v2.hpp"
+#include "petit/virtual_joystick.hpp"
 
 namespace {
 
@@ -420,4 +424,622 @@ PETIT_TEST(AutoDialogueAdvancesWaitsDotsAndPausesOnChoice) {
     EXPECT_EQ(res.reason, petit::DialogueStopReason::PausedOnChoice);
     EXPECT_EQ(res.taps, 1);
     EXPECT_EQ(res.waiting_dots_polls, 1);
+}
+
+PETIT_TEST(TaskRecoveryAccidentalDialogueRescueBroadcastAndLockTopDownPitch) {
+    struct CamTrackTouch final : public petit::ITouchBackend {
+        std::vector<petit::Point> clicks;
+        std::vector<double> cam_dy_drags;
+        int c0_ups = 0;
+        bool cam_down = false;
+        int cam_y0 = 0;
+        int cam_y1 = 0;
+
+        bool touch_down(int c, int /*x*/, int y, int) override {
+            if (c == 1) {
+                cam_down = true;
+                cam_y0 = cam_y1 = y;
+            }
+            return true;
+        }
+        bool touch_move(int c, int /*x*/, int y, int) override {
+            if (c == 1 && cam_down) cam_y1 = y;
+            return true;
+        }
+        bool touch_up(int c) override {
+            if (c == 0) ++c0_ups;
+            if (c == 1 && cam_down) {
+                cam_dy_drags.push_back(static_cast<double>(cam_y1 - cam_y0));
+                cam_down = false;
+            }
+            return true;
+        }
+        bool click(int x, int y, int, int) override {
+            clicks.push_back({x, y});
+            return true;
+        }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+
+    petit::CoordMapper mapper(1280, 720);
+    petit::DialogueDetector dd;
+
+    auto make_world = []() {
+        petit::Image img(1280, 720, 3);
+        img.fill_bgr(70, 130, 82);
+        return img;
+    };
+    auto make_cream_with_two_pills = [&]() {
+        petit::Image img = make_world();
+        img.fill_rect_bgr({350, 528, 580, 168}, 212, 234, 236);
+        img.fill_rect_bgr({420, 575, 160, 14}, 60, 75, 95);
+        // 上下两个炭黑选项胶囊。
+        img.fill_rect_bgr({700, 310, 220, 44}, 42, 46, 53);
+        img.fill_rect_bgr({730, 326, 90, 12}, 235, 235, 235);
+        img.fill_rect_bgr({700, 380, 220, 44}, 42, 46, 53);
+        img.fill_rect_bgr({730, 396, 90, 12}, 235, 235, 235);
+        return img;
+    };
+
+    // 1. 正常大世界帧：零触控、零 OCR 极速返回 {was_blocked=false, recovered=true}。
+    {
+        FakeClock clock;
+        CamTrackTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        LambdaFrameSource frames([&]() { return petit::Result<petit::Image>::success(make_world()); });
+        int ocr_calls = 0;
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            ++ocr_calls;
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 8.0, true);
+        EXPECT_FALSE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_EQ(r.actions_taken, 0);
+        EXPECT_EQ(ocr_calls, 0); // 热路径像素预门控：正常 3D 主世界 0 次 OCR！
+        EXPECT_TRUE(tb.clicks.empty());
+        EXPECT_TRUE(tb.cam_dy_drags.empty());
+    }
+
+    // 2. 奶油气泡 + 2 个无退出词纯剧情回复分支 -> 点最底部安全胶囊 -> 退出后自动按 +dy 压俯视！
+    {
+        FakeClock clock;
+        CamTrackTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        EXPECT_TRUE(stick.walk_forward(1.0)); // 模拟移动中误触 NPC
+
+        int stage = 0; // 0=剧情双分支, 1=结尾纯气泡, 2..=大世界恢复
+        LambdaFrameSource frames([&]() {
+            if (stage == 0 && tb.clicks.size() >= 1) stage = 1;
+            else if (stage == 1 && tb.clicks.size() >= 2) stage = 2;
+            if (stage == 0) return petit::Result<petit::Image>::success(make_cream_with_two_pills());
+            if (stage == 1) {
+                petit::Image img = make_world();
+                img.fill_rect_bgr({350, 528, 580, 168}, 212, 234, 236);
+                img.fill_rect_bgr({420, 575, 160, 14}, 60, 75, 95);
+                return petit::Result<petit::Image>::success(std::move(img));
+            }
+            return petit::Result<petit::Image>::success(make_world());
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (stage == 0 && roi == mapper.roi("dialogue_choice")) {
+                return {
+                    {"举手之劳，交给我吧！", {700, 310, 220, 44}, 0.99},
+                    {"有点难度，我姑且一试！", {700, 380, 220, 44}, 0.99},
+                };
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 10.0, /*relock_pitch_after=*/true);
+        EXPECT_TRUE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_TRUE(r.relocked_pitch);
+        EXPECT_FALSE(stick.is_moving());
+        EXPECT_TRUE(tb.clicks.size() >= std::size_t{2});
+        // 第 1 次点击必须落在最底部安全选项「有点难度，我姑且一试！」(y=402)。
+        EXPECT_EQ(tb.clicks[0].y, 402);
+        // 第 2 次点击推进纯气泡落在安全底部居中 dialogue_continue (640, 620)，避开 cast_button。
+        EXPECT_EQ(tb.clicks[1], (petit::Point{640, 620}));
+        // 退出后自动调用 lock_top_down_pitch：至少 5 段 +dy 压俯视！
+        EXPECT_EQ(tb.cam_dy_drags.size(), std::size_t{5});
+        for (double dy : tb.cam_dy_drags) {
+            EXPECT_TRUE(dy >= 115.0);
+        }
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 3. 「呼叫救援 / 取消」弹窗 -> 绝不点呼叫救援，必点「取消」！
+    {
+        FakeClock clock;
+        CamTrackTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+
+        LambdaFrameSource frames([&]() {
+            if (!tb.clicks.empty()) return petit::Result<petit::Image>::success(make_world());
+            return petit::Result<petit::Image>::success(make_cream_with_two_pills());
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (tb.clicks.empty() && roi == mapper.roi("dialogue_choice")) {
+                // 故意把「取消」放在上面、「呼叫救援」放在下面，验证显式取消优先于底部策略！
+                return {
+                    {"取消", {700, 310, 220, 44}, 0.99},
+                    {"呼叫救援", {700, 380, 220, 44}, 0.99},
+                };
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 10.0, false);
+        EXPECT_TRUE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_EQ(tb.clicks.size(), std::size_t{1});
+        EXPECT_EQ(tb.clicks[0].y, 332); // 严格命中「取消」而非下方「呼叫救援」
+    }
+
+    // 4. 底部暗色星光播报框 -> 点击安全底部居中点 (640, 620) 推进清除。
+    {
+        FakeClock clock;
+        CamTrackTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+
+        LambdaFrameSource frames([&]() {
+            petit::Image img = make_world();
+            if (tb.clicks.empty()) {
+                img.fill_rect_bgr({220, 535, 840, 130}, 32, 36, 42);
+                img.fill_rect_bgr({280, 568, 320, 18}, 238, 240, 244);
+            }
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 10.0, true);
+        EXPECT_TRUE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_EQ(tb.clicks.size(), std::size_t{1});
+        EXPECT_EQ(tb.clicks[0], (petit::Point{640, 620}));
+        EXPECT_EQ(tb.cam_dy_drags.size(), std::size_t{5});
+    }
+
+    // 5. lock_top_down_pitch 显式验证 +dy 极性与段数。
+    {
+        FakeClock clock;
+        CamTrackTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        EXPECT_TRUE(petit::lock_top_down_pitch(ctx, stick, 5));
+        EXPECT_EQ(tb.cam_dy_drags.size(), std::size_t{5});
+        for (double dy : tb.cam_dy_drags) {
+            EXPECT_NEAR(dy, 120.0, 2.0);
+        }
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 6. 纯视觉暗色播报框防误报熔断：静态误报画面点击 1 次发现无变化即熔断，绝不产生 12s 点击风暴！
+    {
+        FakeClock clock;
+        CamTrackTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+
+        LambdaFrameSource frames([&]() {
+            petit::Image img = make_world();
+            img.fill_rect_bgr({220, 535, 840, 130}, 32, 36, 42);
+            img.fill_rect_bgr({420, 568, 320, 18}, 238, 240, 244);
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 12.0, true);
+        EXPECT_TRUE(r.was_blocked);
+        EXPECT_FALSE(r.recovered);
+        EXPECT_EQ(r.actions_taken, 1);
+        EXPECT_EQ(tb.clicks.size(), std::size_t{1});
+        EXPECT_EQ(tb.clicks[0], (petit::Point{640, 620}));
+        EXPECT_TRUE(tb.cam_dy_drags.empty()); // 熔断退出不乱压俯视角
+    }
+
+    // 7. is_idle_hud=true 且无 OCR 播报关键词佐证时，门控拦截纯视觉暗色框（0 点击、不阻塞）。
+    {
+        struct AlwaysIdleHud final : public petit::IHudProbe {
+            bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+            bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+        } idle_hud;
+        FakeClock clock;
+        CamTrackTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+
+        LambdaFrameSource frames([&]() {
+            petit::Image img = make_world();
+            img.fill_rect_bgr({220, 535, 840, 130}, 32, 36, 42);
+            img.fill_rect_bgr({420, 568, 320, 18}, 238, 240, 244);
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+        ctx.hud_probe = &idle_hud;
+
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 8.0, true);
+        EXPECT_FALSE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_EQ(r.actions_taken, 0);
+        EXPECT_TRUE(tb.clicks.empty());
+    }
+
+    // 8. VirtualJoystick::push 中途 touch_move 失败 -> 立即 release_move()，严禁触点 0 泄漏按住！
+    {
+        struct FailOnMoveTouch final : public petit::ITouchBackend {
+            int fail_on_move_idx = 1;
+            int moves = 0;
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return (++moves != fail_on_move_idx); }
+            bool touch_up(int) override { return true; }
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        };
+        // 8a. 首次推杆第 1 次 mid move 失败。
+        {
+            FakeClock clock;
+            FailOnMoveTouch tb;
+            tb.fail_on_move_idx = 1;
+            petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            petit::VirtualJoystick stick(guard, mapper, clock);
+            EXPECT_FALSE(stick.push(-petit::VirtualJoystick::kPi * 0.5, 1.0));
+            EXPECT_FALSE(stick.is_moving());
+            EXPECT_EQ(guard.active_count(), 0);
+        }
+        // 8b. 按住转向弧线过渡第 4 次 move 失败。
+        {
+            FakeClock clock;
+            FailOnMoveTouch tb;
+            tb.fail_on_move_idx = 4;
+            petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            petit::VirtualJoystick stick(guard, mapper, clock);
+            EXPECT_TRUE(stick.push(-petit::VirtualJoystick::kPi * 0.5, 1.0)); // 消耗 2 次 move
+            EXPECT_TRUE(guard.is_pressed(0));
+            EXPECT_FALSE(stick.push(-petit::VirtualJoystick::kPi * 0.25, 1.0)); // 弧线第 2 步失败
+            EXPECT_FALSE(stick.is_moving());
+            EXPECT_EQ(guard.active_count(), 0);
+        }
+    }
+
+    // 9. 误停留/残留手机应用菜单页面 -> 自动点击左上外侧关闭钮 (83, 71) 恢复主世界（并验证最多 2 次上限）。
+    {
+        // 9a. 首次点击 (83, 71) 后退回主世界 -> 成功恢复并重锁俯视角。
+        FakeClock clock;
+        CamTrackTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        EXPECT_TRUE(stick.walk_forward(1.0));
+
+        bool phone_open = true;
+        LambdaFrameSource frames([&]() {
+            if (!tb.clicks.empty() && tb.clicks.back() == (petit::Point{83, 71})) {
+                phone_open = false;
+            }
+            petit::Image img = make_world();
+            if (phone_open) {
+                // 模拟手机页面左侧米白卡片（同时验证手机菜单优先于 has_modal 处理，不被误点 modal_cancel）。
+                img.fill_rect_bgr({90, 120, 520, 480}, 235, 240, 245);
+            }
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (phone_open && roi == mapper.roi("phone_apps")) {
+                return {{"友呼", {180, 180, 60, 40}, 0.99}, {"奇物商城", {280, 180, 90, 40}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 10.0, /*relock_pitch_after=*/true);
+        EXPECT_TRUE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_TRUE(r.relocked_pitch);
+        EXPECT_FALSE(phone_open);
+        EXPECT_FALSE(stick.is_moving());
+        EXPECT_EQ(tb.clicks.size(), std::size_t{1});
+        EXPECT_EQ(tb.clicks[0], (petit::Point{83, 71}));
+        EXPECT_EQ(tb.cam_dy_drags.size(), std::size_t{5});
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+    {
+        // 9b. 若点击 (83, 71) 2 次仍未关闭手机菜单 -> 触发 2 次上限安全停止，不无限点击。
+        FakeClock clock;
+        CamTrackTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+
+        LambdaFrameSource frames([&]() {
+            petit::Image img = make_world();
+            img.fill_rect_bgr({126, 135, 455, 440}, 235, 240, 245); // 左侧米白手机面板底色
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("phone_apps")) {
+                return {{"友呼", {180, 180, 60, 40}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 10.0, true);
+        EXPECT_TRUE(r.was_blocked);
+        EXPECT_FALSE(r.recovered);
+        EXPECT_EQ(r.actions_taken, 2);
+        EXPECT_EQ(tb.clicks.size(), std::size_t{2});
+        EXPECT_EQ(tb.clicks[0], (petit::Point{83, 71}));
+        EXPECT_EQ(tb.clicks[1], (petit::Point{83, 71}));
+        EXPECT_TRUE(tb.cam_dy_drags.empty());
+    }
+    {
+        // 9c. 仅左上外侧黑色圆底白 × 关闭钮 (83, 71) 特征（无左侧亮卡片）同样通过预门控并精准点击 (83, 71) 恢复。
+        FakeClock clock;
+        CamTrackTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+
+        bool phone_open = true;
+        LambdaFrameSource frames([&]() {
+            if (!tb.clicks.empty() && tb.clicks.back() == (petit::Point{83, 71})) {
+                phone_open = false;
+            }
+            petit::Image img = make_world();
+            if (phone_open) {
+                for (int y = 53; y < 89; ++y) {
+                    for (int x = 65; x < 101; ++x) {
+                        const int dx = x - 83;
+                        const int dy = y - 71;
+                        if (dx * dx + dy * dy <= 16 * 16) {
+                            img.set_bgr(x, y, 28, 30, 34);
+                        }
+                    }
+                }
+                // 中心亮白 × 笔画。
+                for (int d = -6; d <= 6; ++d) {
+                    for (int t = -1; t <= 1; ++t) {
+                        img.set_bgr(83 + d + t, 71 + d, 244, 245, 248);
+                        img.set_bgr(83 + d + t, 71 - d, 244, 245, 248);
+                    }
+                }
+            }
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (phone_open && roi == mapper.roi("phone_apps")) {
+                return {{"星海唤舟", {180, 180, 90, 40}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 10.0, false);
+        EXPECT_TRUE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_FALSE(phone_open);
+        EXPECT_EQ(tb.clicks.size(), std::size_t{1});
+        EXPECT_EQ(tb.clicks[0], (petit::Point{83, 71}));
+    }
+
+    // 10. 误开背包/右侧面板自愈（非主世界 HUD + 像素预门控 + OCR/find_close_x 精检 -> 点击右上关闭 × (1212, 54)）。
+    {
+        struct NotIdleHud final : public petit::IHudProbe {
+            bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override { return false; }
+            bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return false; }
+        } not_idle_hud;
+
+        auto draw_top_right_close_x = [](petit::Image& img, int cx, int cy) {
+            for (int y = cy - 18; y <= cy + 18; ++y) {
+                for (int x = cx - 18; x <= cx + 18; ++x) {
+                    const int dx = x - cx;
+                    const int dy = y - cy;
+                    if (dx * dx + dy * dy <= 16 * 16) {
+                        img.set_bgr(x, y, 28, 30, 34);
+                    }
+                }
+            }
+            for (int d = -6; d <= 6; ++d) {
+                for (int t = -1; t <= 1; ++t) {
+                    img.set_bgr(cx + d + t, cy + d, 244, 245, 248);
+                    img.set_bgr(cx + d + t, cy - d, 244, 245, 248);
+                }
+            }
+        };
+
+        // 10a. 右侧浅米白背包面板 + OCR 命中「背包 / 消耗品」-> 点击 (1212, 54) 退回主世界。
+        {
+            FakeClock clock;
+            CamTrackTouch tb;
+            petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            petit::VirtualJoystick stick(guard, mapper, clock);
+
+            bool bag_open = true;
+            LambdaFrameSource frames([&]() {
+                if (!tb.clicks.empty() && tb.clicks.back() == (petit::Point{1212, 54})) {
+                    bag_open = false;
+                }
+                petit::Image img = make_world();
+                if (bag_open) {
+                    img.fill_rect_bgr({700, 110, 520, 510}, 236, 240, 244);
+                    draw_top_right_close_x(img, 1212, 54);
+                }
+                return petit::Result<petit::Image>::success(std::move(img));
+            });
+            LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+                if (bag_open && roi.x >= 600 && roi.y <= 40) {
+                    return {{"背包", {740, 42, 70, 30}, 0.99}, {"消耗品", {840, 42, 90, 30}, 0.99}};
+                }
+                return {};
+            });
+
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.ocr = &ocr;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.dialogue = &dd;
+            ctx.hud_probe = &not_idle_hud;
+
+            const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 10.0, true);
+            EXPECT_TRUE(r.was_blocked);
+            EXPECT_TRUE(r.recovered);
+            EXPECT_FALSE(bag_open);
+            EXPECT_EQ(tb.clicks.size(), std::size_t{1});
+            EXPECT_EQ(tb.clicks[0], (petit::Point{1212, 54}));
+            EXPECT_EQ(tb.cam_dy_drags.size(), std::size_t{5});
+        }
+
+        // 10b. 无 OCR 时仅凭右上圆底关闭 × + find_close_x 模板命中 -> 自动点击关闭 × 退回主世界。
+        {
+            FakeClock clock;
+            CamTrackTouch tb;
+            petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            petit::VirtualJoystick stick(guard, mapper, clock);
+
+            petit::Image tpl_x(36, 36, 3);
+            tpl_x.fill_bgr(70, 145, 85);
+            draw_top_right_close_x(tpl_x, 18, 18);
+            petit::VisionBundle vb;
+            vb.claim.set_close_x(tpl_x);
+
+            bool panel_open = true;
+            LambdaFrameSource frames([&]() {
+                if (!tb.clicks.empty() && std::abs(tb.clicks.back().x - 1212) <= 4 &&
+                    std::abs(tb.clicks.back().y - 54) <= 4) {
+                    panel_open = false;
+                }
+                petit::Image img = make_world();
+                if (panel_open) {
+                    draw_top_right_close_x(img, 1212, 54);
+                }
+                return petit::Result<petit::Image>::success(std::move(img));
+            });
+
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.dialogue = &dd;
+            ctx.vision = &vb;
+            ctx.hud_probe = &not_idle_hud;
+
+            const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 10.0, false);
+            EXPECT_TRUE(r.was_blocked);
+            EXPECT_TRUE(r.recovered);
+            EXPECT_FALSE(panel_open);
+            EXPECT_EQ(tb.clicks.size(), std::size_t{1});
+            EXPECT_TRUE(std::abs(tb.clicks[0].x - 1212) <= 4);
+            EXPECT_TRUE(std::abs(tb.clicks[0].y - 54) <= 4);
+        }
+
+        // 10c. 点击关闭 × 2 次仍未退出 -> 触发 2 次上限安全停止。
+        {
+            FakeClock clock;
+            CamTrackTouch tb;
+            petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            petit::VirtualJoystick stick(guard, mapper, clock);
+
+            LambdaFrameSource frames([&]() {
+                petit::Image img = make_world();
+                img.fill_rect_bgr({700, 110, 520, 510}, 236, 240, 244);
+                draw_top_right_close_x(img, 1212, 54);
+                return petit::Result<petit::Image>::success(std::move(img));
+            });
+            LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+                if (roi.x >= 600 && roi.y <= 40) {
+                    return {{"背包", {740, 42, 70, 30}, 0.99}};
+                }
+                return {};
+            });
+
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.ocr = &ocr;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.dialogue = &dd;
+            ctx.hud_probe = &not_idle_hud;
+
+            const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 10.0, true);
+            EXPECT_TRUE(r.was_blocked);
+            EXPECT_FALSE(r.recovered);
+            EXPECT_EQ(r.actions_taken, 2);
+            EXPECT_EQ(tb.clicks.size(), std::size_t{2});
+            EXPECT_EQ(tb.clicks[0], (petit::Point{1212, 54}));
+            EXPECT_EQ(tb.clicks[1], (petit::Point{1212, 54}));
+            EXPECT_TRUE(tb.cam_dy_drags.empty());
+        }
+    }
 }

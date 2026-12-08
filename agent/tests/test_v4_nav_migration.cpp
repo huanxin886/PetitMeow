@@ -104,7 +104,7 @@ public:
     }
 
     static bool is_joystick_pt(int x, int y) {
-        return std::hypot(static_cast<double>(x - 266), static_cast<double>(y - 523)) <= 130.0;
+        return std::hypot(static_cast<double>(x - 266), static_cast<double>(y - 523)) <= 170.0;
     }
 
     bool touch_down(int c, int x, int y, int) override {
@@ -155,9 +155,9 @@ public:
         } else if (near_pt(x, y, 80, 69)) {
             ++phone_close_clicks;
             map_open = false;
-        } else if (near_pt(x, y, 282, 570)) {
+        } else if (near_pt(x, y, 282, 570) || near_pt(x, y, 306, 405)) {
             ++map_app_clicks;
-        } else if (near_pt(x, y, 1212, 46)) {
+        } else if (near_pt(x, y, 1212, 54)) {
             ++map_close_clicks;
             map_open = false;
         }
@@ -648,13 +648,17 @@ PETIT_TEST(M4CoastalFishingCachedShoreRecovery) {
     // 初始锚定于内陆 (14.5, 8.5)，最近岸边格位于 gx=2（西侧 -x 方向）。
     petit::Image map_frame = make_solid_bgr(1280, 720, 240, 240, 240);
     draw_player_arrow(map_frame, 14.5 * 32.0, 8.5 * 32.0, 0.0);
-    // 可通行亮绿草地：ocean_ratio==0（触发 lost_coast_streak>=6）且不误触发礁石墙。
+    // 内陆亮绿草地：ocean_ratio==0（触发缓存岛图 A* 回岸）；持续步行接近海岸后视野切换为左侧蓝海+右侧陆地，
+    // 以满足 coast_navigator 实拍见海确认门控（避免无海面假到位守卫将位姿回弹到静态旧 M 图坐标）。
     const petit::Image land_frame = make_solid_bgr(1280, 720, 45, 165, 55);
+    petit::Image coastal_frame = make_solid_bgr(1280, 720, 45, 165, 55);
+    coastal_frame.fill_rect_bgr({0, 0, 460, 720}, 205, 130, 35);
 
     int cap_count = 0;
     M4ScriptFrames frames([&](int) {
         ++cap_count;
-        return tb.map_open ? map_frame : land_frame;
+        if (tb.map_open) return map_frame;
+        return (tb.joystick_ops >= 12) ? coastal_frame : land_frame;
     });
     M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
         if (tb.map_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
@@ -733,11 +737,14 @@ PETIT_TEST(M4CoastalPickupZoneFilterAndStallAStar) {
     petit::Image map_frame = make_solid_bgr(1280, 720, 240, 240, 240);
     draw_player_arrow(map_frame, 14.5 * 32.0, 4.5 * 32.0, 0.0);
     const petit::Image land_frame = make_solid_bgr(1280, 720, 45, 165, 55);
+    petit::Image coastal_frame = make_solid_bgr(1280, 720, 45, 165, 55);
+    coastal_frame.fill_rect_bgr({0, 0, 460, 720}, 205, 130, 35);
 
     int cap_count = 0;
     M4ScriptFrames frames([&](int) {
         ++cap_count;
-        return tb.map_open ? map_frame : land_frame;
+        if (tb.map_open) return map_frame;
+        return (tb.joystick_ops >= 12) ? coastal_frame : land_frame;
     });
     M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
         if (tb.map_open && rects_overlap(roi, mapper.roi("phone_apps"))) {

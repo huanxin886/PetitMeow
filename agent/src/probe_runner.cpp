@@ -17,8 +17,14 @@
 #include <system_error>
 #include <vector>
 
+#include "petit/coastal_ai.hpp"
+#include "petit/coastal_contour.hpp"
+#include "petit/exploration_vision.hpp"
 #include "petit/nav/task_nav_actions.hpp"
+#include "petit/ort_session.hpp"
 #include "petit/png_loader.hpp"
+#include "petit/tasks.hpp"
+#include "petit/water_vision.hpp"
 
 namespace petit {
 
@@ -663,6 +669,139 @@ ProbeResponse handle_nav_detect(const JsonValue& req, const ResourceResolver& re
     return {kProbeExitOk, std::move(parsed.value)};
 }
 
+JsonValue build_coastal_ai_status_json(const CoastalAiBundle& bundle) {
+    const auto& ort_rt = OrtRuntime::instance();
+    JsonValue status = JsonValue::object();
+    status.set("ort_available", ort_rt.available());
+    status.set("ort_version", ort_rt.version_string());
+    status.set("ort_api_version", static_cast<int>(ort_rt.api_version()));
+    if (!ort_rt.available() && !ort_rt.last_error().empty()) {
+        status.set("ort_error", ort_rt.last_error());
+    }
+    status.set("reticle_cls", bundle.reticle.ready());
+    status.set("coastal_seg", bundle.segmenter.ready());
+    status.set("fish_det", bundle.fish.ready());
+    return status;
+}
+
+void log_coastal_ai_status_stderr(const CoastalAiBundle& bundle) {
+    const auto& ort_rt = OrtRuntime::instance();
+    std::cerr << "[petit-probe] CoastalAiBundle: ort="
+              << (ort_rt.available()
+                      ? (ort_rt.version_string() + "/api" + std::to_string(ort_rt.api_version()))
+                      : ("degraded:" + ort_rt.last_error()))
+              << " reticle_cls=" << (bundle.reticle.ready() ? "ready" : "absent")
+              << " coastal_seg=" << (bundle.segmenter.ready() ? "ready" : "absent")
+              << " fish_det=" << (bundle.fish.ready() ? "ready" : "absent")
+              << '\n';
+}
+
+const char* bobber_state_name(BobberState st) {
+    switch (st) {
+    case BobberState::Hit: return "hit";
+    case BobberState::Miss: return "miss";
+    case BobberState::Red: return "red";
+    case BobberState::None:
+    default: return "none";
+    }
+}
+
+ProbeResponse handle_inspect_coastal_ai(const JsonValue& req,
+                                        const ResourceResolver& resolver,
+                                        const ProbeOptions& opts) {
+    CoastalAiBundle bundle;
+    (void)bundle.load_from_resolver(resolver);
+    log_coastal_ai_status_stderr(bundle);
+
+    VisionBundle vision;
+    (void)vision.bobber.load_from_resolver(resolver);
+    vision.bobber.set_reticle_classifier(&bundle.reticle);
+
+    TaskContext ctx{};
+    ctx.resolver = &resolver;
+    ctx.vision = &vision;
+    ctx.coastal_ai = &bundle;
+
+    bool use_onnx = true;
+    if (const auto* uv = req.find("use_onnx"); uv && !uv->is_null()) {
+        if (!uv->is_bool()) {
+            return make_error(kProbeExitInvalidRequest, "invalid_request", "'use_onnx' must be a boolean");
+        }
+        use_onnx = uv->as_bool();
+    }
+
+    JsonValue out = JsonValue::object();
+    out.set("ok", true);
+    out.set("coastal_ai", build_coastal_ai_status_json(*ctx.coastal_ai));
+
+    const auto* img_v = req.find("image_path");
+    if (img_v && !img_v->is_null()) {
+        if (!img_v->is_string() || img_v->as_string().empty()) {
+            return make_error(kProbeExitInvalidRequest, "invalid_request",
+                              "'image_path' must be a non-empty string");
+        }
+        LoadedImage frame;
+        if (auto err = load_png_checked(img_v->as_string(), "image_path", false, resolver, frame)) {
+            return *err;
+        }
+        const Image bgr = to_bgr24(frame.img.view());
+        const CoordMapper mapper = build_mapper(bgr.width(), bgr.height(), resolver, opts);
+
+        const CoastalSegmenterAI* seg_ai =
+            (use_onnx && ctx.coastal_ai->segmenter.ready()) ? &ctx.coastal_ai->segmenter : nullptr;
+        const FishDetectorOnnx* fish_ai =
+            (use_onnx && ctx.coastal_ai->fish.ready()) ? &ctx.coastal_ai->fish : nullptr;
+        const ReticleClassifierAI* reticle_ai =
+            (use_onnx && ctx.coastal_ai->reticle.ready()) ? &ctx.coastal_ai->reticle : nullptr;
+
+        const CoastalSceneSegment scene = segment_coastal_scene(bgr.view(), seg_ai, &mapper);
+        const PierObstacleState pier = analyze_pier_obstacle(scene.pier_mask_small.view());
+        const auto fishes = detect_fish_shadows(bgr.view(), mapper, &scene.ocean, nullptr, nullptr,
+                                                use_onnx, std::nullopt, "all",
+                                                fish_ai, scene.pier_mask_small.view());
+        const BobberHit bh = ctx.vision->bobber.detect(bgr.view(), mapper, std::nullopt, reticle_ai);
+
+        out.set("width", bgr.width());
+        out.set("height", bgr.height());
+
+        JsonValue sc = JsonValue::object();
+        sc.set("from_onnx", scene.from_onnx);
+        sc.set("ocean_ratio", round_digits(scene.ocean.ocean_ratio, 4));
+        sc.set("ocean_area_720", scene.ocean.ocean_area_720);
+        sc.set("pier_ratio", round_digits(scene.pier_ratio, 4));
+        sc.set("pier_detected", pier.detected);
+        sc.set("pier_ahead_px", pier.ahead_px);
+        sc.set("pier_near_feet_px", pier.near_feet_px);
+        sc.set("pier_total_px", pier.total_px);
+        out.set("scene", std::move(sc));
+
+        JsonValue farr = JsonValue::array();
+        for (const auto& f : fishes) {
+            JsonValue fo = JsonValue::object();
+            fo.set("center", make_point_arr(f.cx, f.cy));
+            fo.set("box", make_rect_arr(f.box));
+            fo.set("score", round_digits(f.score, 4));
+            fo.set("is_gold", f.is_gold);
+            fo.set("from_onnx", f.from_onnx);
+            fo.set("branch", f.branch);
+            farr.push_back(std::move(fo));
+        }
+        out.set("fish_count", static_cast<int>(fishes.size()));
+        out.set("fishes", std::move(farr));
+
+        JsonValue bo = JsonValue::object();
+        bo.set("state", bobber_state_name(bh.state));
+        bo.set("center", make_point_arr(bh.center.x, bh.center.y));
+        bo.set("score", round_digits(bh.score, 4));
+        bo.set("ai_used", bh.ai_used);
+        bo.set("ai_label", reticle_class_to_string(bh.ai_label));
+        bo.set("ai_confidence", round_digits(bh.ai_confidence, 4));
+        out.set("bobber", std::move(bo));
+    }
+
+    return {kProbeExitOk, std::move(out)};
+}
+
 std::optional<ProbeResponse> read_stream_limited(std::istream& in, std::string& out) {
     out.clear();
     char buf[8192];
@@ -702,6 +841,7 @@ ProbeResponse run_probe_request(const JsonValue& req, const ProbeOptions& opts) 
 
         ResourceResolver resolver;
         if (auto err = build_resolver(req, opts, resolver)) return *err;
+        if (op == "inspect_coastal_ai") return handle_inspect_coastal_ai(req, resolver, opts);
         if (op == "inspect_water_vision") return handle_inspect_water_vision(req, resolver, opts);
         if (op == "match_template_region") return handle_match_template_region(req, resolver);
         if (op == "sample_region_colors") return handle_sample_region_colors(req, resolver);

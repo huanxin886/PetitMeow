@@ -12,19 +12,25 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
+#include "petit/json_lite.hpp"
 #include "petit/nav/island_cache.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/nav/nav_types.hpp"
 #include "petit/nav/pose_estimator.hpp"
+#include "petit/nav/route_planner.hpp"
 #include "petit/nav/spherical_stitch.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/nav/woodcutting_vision.hpp"
+#include "petit/ort_session.hpp"
 #include "petit/png_loader.hpp"
+#include "petit/task_recovery.hpp"
 #include "petit/tasks.hpp"
 #include "petit/touch_guard.hpp"
 #include "petit/virtual_joystick.hpp"
+#include "petit/water_vision.hpp"
 
 namespace fs = std::filesystem;
 namespace nav = petit::nav;
@@ -61,6 +67,7 @@ public:
     int ops = 0;
     int phone_clicks = 0;
     int map_close_clicks = 0;
+    int map_swipes = 0;
     int joystick_ops = 0;
     bool map_open = false;
 
@@ -95,6 +102,7 @@ public:
     }
     bool swipe(int x1, int y1, int, int, int, int, int) override {
         ++ops;
+        if (map_open) ++map_swipes;
         if (!map_open && is_joystick(x1, y1)) ++joystick_ops;
         return true;
     }
@@ -448,12 +456,18 @@ PETIT_TEST(V6NavProfilesPatrolWaypointsAndCoastNav) {
         EXPECT_EQ(guard.active_count(), 0);
     }
 
-    // 4b. NavSession::navigate_to_coast：内陆开局经缓存岛图外海 A* 抵达岸边。
+    // 4b. NavSession::navigate_to_coast：内陆开局经缓存岛图外海 A* 抵达岸边并实拍见海确认。
     {
         petit::Image map_frame = make_solid(1280, 720, 225, 225, 225);
         draw_orange_arrow(map_frame, 6.5 * 32.0, 6.5 * 32.0, 0.0);
         const petit::Image inland_frame = make_solid(1280, 720, 58, 128, 62);
-        V6ScriptFrames coast_frames([&](int) { return tb.map_open ? map_frame : inland_frame; });
+        petit::Image shore_frame = make_solid(1280, 720, 115, 168, 200);
+        fill_rect_bgr(shore_frame, 0, 80, 1280, 220, 195, 125, 18);
+        nav::NavSession ns;
+        V6ScriptFrames coast_frames([&](int) {
+            if (tb.map_open) return map_frame;
+            return (ns.active() && ns.pose().x <= 4.5) ? shore_frame : inland_frame;
+        });
         V6ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
             if (tb.map_open) {
                 return {{"地图", {252, 550, 60, 40}, 0.99}};
@@ -474,7 +488,6 @@ PETIT_TEST(V6NavProfilesPatrolWaypointsAndCoastNav) {
         ctx.mapper = &mapper;
         ctx.debug_root = tmp.path;
 
-        nav::NavSession ns;
         nav::NavSessionOptions opt{};
         opt.use_cached_map = true;
         opt.island_id = island_id;
@@ -667,11 +680,10 @@ PETIT_TEST(V6MultiTilePanoViewportProjectionAndPannedReprobe) {
         }
         return {};
     });
-    int map_captures = 0;
+    const petit::Image world_view = make_solid(1280, 720, 62, 126, 68);
     V6ScriptFrames frames([&](int) {
-        // open_mobile_map 占 1 次截屏，随后 inspect_frame 第 1 帧给中心无玩家，拖图后给东南视口。
-        const int c = map_captures++;
-        return (c <= 1) ? center_view : se_view;
+        if (!tb.map_open) return world_view;
+        return (tb.map_swipes == 0) ? center_view : se_view;
     });
     petit::TaskContext ctx{};
     ctx.frames = &frames;
@@ -736,7 +748,8 @@ PETIT_TEST(V6PoseAnchorRejectsNonForwardStrafeAndBackoffYawOverwrite) {
     nav::CalibrationData calib{};
     nav::sanitize_calibration(calib);
 
-    // 1. 倒退脱困（move_rel_deg = 180°）后开图纠偏：严禁把正确地图箭头朝向 5° 覆写为 180°！
+    // 1. 倒退脱困（move_rel_deg = 180°）后开图纠偏（实机橙箭头会随身体翻成 180°）：
+    //    严禁把身体箭头 180° 误当相机朝向，应经 real_bearing - pred_bearing 反推回真实 camera_yaw = 0°！
     {
         nav::PoseEstimator2D pe;
         pe.reset(10.0, 10.0, 0.0, 0.2, 3.0, /*yaw_known=*/true);
@@ -748,13 +761,13 @@ PETIT_TEST(V6PoseAnchorRejectsNonForwardStrafeAndBackoffYawOverwrite) {
             cmd.move_magnitude = 1.0;
             pe.predict_and_fuse(cmd, nullptr, calib);
         }
-        pe.apply_map_anchor(10.0, 12.4, 5.0, 0.15, 3.0, /*yaw_known=*/true);
-        EXPECT_FALSE(pe.last_yaw_inferred());
+        pe.apply_map_anchor(10.0, 12.4, 180.0, 0.15, 3.0, /*yaw_known=*/true);
+        EXPECT_TRUE(pe.last_yaw_inferred());
         EXPECT_TRUE(pe.pose().yaw_known);
-        EXPECT_NEAR(pe.pose().yaw_deg, 5.0, 1e-6);
+        EXPECT_NEAR(pe.pose().yaw_deg, 0.0, 1e-6);
     }
 
-    // 2. 横移绕障（move_rel_deg = +90°）后开图纠偏：严禁覆写地图箭头朝向 3° 为 +90°！
+    // 2. 横移绕障（move_rel_deg = +90°）位移不足未触发位移反推 -> 核心防反走锁生效，严禁用身体箭头 +90° 覆写 pose_.yaw_deg！
     {
         nav::PoseEstimator2D pe;
         pe.reset(10.0, 10.0, 0.0, 0.2, 3.0, /*yaw_known=*/true);
@@ -766,13 +779,14 @@ PETIT_TEST(V6PoseAnchorRejectsNonForwardStrafeAndBackoffYawOverwrite) {
             cmd.move_magnitude = 1.0;
             pe.predict_and_fuse(cmd, nullptr, calib);
         }
-        pe.apply_map_anchor(12.4, 10.0, 3.0, 0.15, 3.0, /*yaw_known=*/true);
+        pe.apply_map_anchor(10.2, 10.0, 90.0, 0.15, 3.0, /*yaw_known=*/true);
         EXPECT_FALSE(pe.last_yaw_inferred());
         EXPECT_TRUE(pe.pose().yaw_known);
-        EXPECT_NEAR(pe.pose().yaw_deg, 3.0, 1e-6);
+        EXPECT_NEAR(pe.pose().yaw_deg, 0.0, 1e-6);
     }
 
-    // 3. 航向未知 + 横移（move_rel_deg = -90°）：禁止把横移轨迹角误当相机 W 朝向。
+    // 3. 航向未知 + 横移（move_rel_deg = -90°）且实际向西移动 2.4 格：
+    //    利用 pred_bearing(-90°) 与 real_bearing(-90°) 差值精确反推唯一相机朝向 0.0°，绝不把 -90° 轨迹角当相机朝向！
     {
         nav::PoseEstimator2D pe;
         pe.reset(10.0, 10.0, 0.0, 0.2, 35.0, /*yaw_known=*/false);
@@ -784,9 +798,10 @@ PETIT_TEST(V6PoseAnchorRejectsNonForwardStrafeAndBackoffYawOverwrite) {
             cmd.move_magnitude = 1.0;
             pe.predict_and_fuse(cmd, nullptr, calib);
         }
-        pe.apply_map_anchor(7.6, 10.0, 0.0, 0.15, 35.0, /*yaw_known=*/false);
-        EXPECT_FALSE(pe.last_yaw_inferred());
-        EXPECT_FALSE(pe.pose().yaw_known);
+        pe.apply_map_anchor(7.6, 10.0, -90.0, 0.15, 35.0, /*yaw_known=*/false);
+        EXPECT_TRUE(pe.last_yaw_inferred());
+        EXPECT_TRUE(pe.pose().yaw_known);
+        EXPECT_NEAR(pe.pose().yaw_deg, 0.0, 1e-6);
     }
 }
 
@@ -859,4 +874,1308 @@ PETIT_TEST(V6MapUpdateRefusesOverwriteOnAlignmentFailure) {
     EXPECT_EQ(pano_after.value.ptr(10, 10)[2], static_cast<std::uint8_t>(99));
     EXPECT_EQ(meta_after.value.updated_at, std::int64_t{1700000123LL});
     EXPECT_EQ(ov_after.value.revision, std::int64_t{9});
+}
+
+PETIT_TEST(V6CoastNavigatorSurfAntiWallAndStopSafety) {
+    // 1. Tier 1 白浪扩展防空气墙：原始海面仅 ~5.6% (<0.14 且 >=0.02)，但紧贴连通冷白浪覆盖前向走廊 ->
+    //    零触控直接判定已到海边，严禁继续直走顶白浪空气墙。
+    {
+        petit::Image surf_shore = make_solid(1280, 720, 115, 168, 200); // 暖干沙滩
+        fill_rect_bgr(surf_shore, 420, 140, 440, 118, 195, 125, 18);    // 原始深海 ~5.6%
+        fill_rect_bgr(surf_shore, 460, 258, 360, 160, 235, 232, 225);   // 连通冷白浪覆盖前向走廊 (540..740, 230..410)
+
+        const auto raw_oc = petit::segment_open_ocean(surf_shore.view());
+        EXPECT_TRUE(raw_oc.ocean_ratio >= 0.02 && raw_oc.ocean_ratio < 0.14);
+
+        V6FakeClock clk;
+        V6MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        V6ScriptFrames frames([&](int) { return surf_shore; });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        nav::NavSessionOptions opt{};
+        opt.use_cached_map = false;
+        const auto cres = nav::navigate_to_coast_unified(ctx, opt, 15.0, false);
+        EXPECT_TRUE(cres.ok);
+        EXPECT_TRUE(cres.arrived);
+        EXPECT_EQ(tb.ops, 0);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 2. guarded_walk_to_ocean 地平线直走途中遇到白浪走廊 -> 首步早停，不空耗 2.2s 顶墙。
+    {
+        petit::Image horizon_frame = make_solid(1280, 720, 115, 168, 200);
+        fill_rect_bgr(horizon_frame, 200, 16, 880, 100, 195, 125, 18); // 顶部远海 ~9.5%（horizon >= 0.08, raw < 0.14）
+
+        petit::Image surf_arrived = make_solid(1280, 720, 115, 168, 200);
+        fill_rect_bgr(surf_arrived, 420, 140, 440, 118, 195, 125, 18);
+        fill_rect_bgr(surf_arrived, 460, 258, 360, 160, 235, 232, 225);
+
+        V6FakeClock clk;
+        V6MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        int cap_idx = 0;
+        V6ScriptFrames frames([&](int) { return (cap_idx++ == 0) ? horizon_frame : surf_arrived; });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        nav::NavSessionOptions opt{};
+        opt.use_cached_map = false;
+        const auto cres = nav::navigate_to_coast_unified(ctx, opt, 15.0, false);
+        EXPECT_TRUE(cres.ok);
+        EXPECT_TRUE(cres.arrived);
+        EXPECT_TRUE(tb.joystick_ops >= 1);
+        EXPECT_TRUE(cap_idx <= 3);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 3. 停止信号安全退出：开局已停止零动作 + 守卫直走中途停止安全释放摇杆不发多余动作。
+    {
+        V6FakeClock clk;
+        V6MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        V6ScriptFrames frames([](int) { return make_solid(1280, 720, 58, 128, 62); });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.is_stopping = []() { return true; };
+
+        nav::NavSessionOptions opt{};
+        opt.use_cached_map = false;
+        const auto cres = nav::navigate_to_coast_unified(ctx, opt, 15.0, true);
+        EXPECT_FALSE(cres.ok);
+        EXPECT_FALSE(cres.arrived);
+        EXPECT_EQ(tb.ops, 0);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+    {
+        petit::Image horizon_frame = make_solid(1280, 720, 115, 168, 200);
+        fill_rect_bgr(horizon_frame, 200, 16, 880, 100, 195, 125, 18);
+
+        V6FakeClock clk;
+        V6MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        bool stop_flag = false;
+        int cap_idx = 0;
+        V6ScriptFrames frames([&](int) {
+            if (++cap_idx >= 2) stop_flag = true;
+            return horizon_frame;
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.is_stopping = [&]() { return stop_flag; };
+
+        nav::NavSessionOptions opt{};
+        opt.use_cached_map = false;
+        const auto cres = nav::navigate_to_coast_unified(ctx, opt, 15.0, true);
+        EXPECT_FALSE(cres.ok);
+        EXPECT_FALSE(cres.arrived);
+        EXPECT_EQ(tb.phone_clicks, 0); // 停止后严禁继续进入 Tier 3 开图
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+PETIT_TEST(V6NavSessionOnlineSpeedEmaConvergenceAndRejectGuards) {
+    V6PoseTempDir tmp("online_speed_ema");
+    nav::GridData grid{};
+    grid.width = 40;
+    grid.height = 22;
+    grid.tile_size_px = 32.0;
+    grid.cells.assign(static_cast<std::size_t>(grid.width * grid.height),
+                      static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+
+    auto run_reprobe_scenario = [&](const std::string& island_id,
+                                    double init_v_walk,
+                                    double init_dpp,
+                                    double true_v_walk,
+                                    double true_dpp,
+                                    bool test_cam_drag,
+                                    std::vector<double>& out_v_hist,
+                                    double& out_dpp,
+                                    std::vector<std::string>& out_logs) -> fs::path {
+        nav::CalibrationData calib{};
+        calib.v_walk = init_v_walk;
+        calib.v_sprint = std::max(init_v_walk * 1.5, 4.8);
+        calib.v_slow_walk = std::min(init_v_walk * 0.55, init_v_walk);
+        calib.deg_per_camera_px = init_dpp;
+        calib.arrow_foot_offset_px = 0.0;
+        const fs::path idir = write_synthetic_island(tmp.path, island_id, grid, calib);
+
+        V6FakeClock clk;
+        V6MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        double cur_x_tiles = 6.5;
+        double cur_y_tiles = 12.5;
+        double cur_yaw_deg = 90.0; // 正东 (+x)
+
+        auto make_map_frame = [&]() -> petit::Image {
+            petit::Image img = make_solid(1280, 720, 78, 142, 84);
+            draw_orange_arrow(img, cur_x_tiles * 32.0, cur_y_tiles * 32.0, cur_yaw_deg);
+            return img;
+        };
+        const petit::Image world_frame = make_solid(1280, 720, 62, 126, 68);
+        V6ScriptFrames frames([&](int) { return tb.map_open ? make_map_frame() : world_frame; });
+        V6ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
+            if (tb.map_open) return {{"地图", {252, 550, 60, 40}, 0.99}};
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.debug_root = tmp.path;
+        ctx.log = [&](std::string_view line) { out_logs.emplace_back(line); };
+
+        nav::NavSession ns;
+        nav::NavSessionOptions opt{};
+        opt.island_id = island_id;
+        opt.allow_initial_map_open = true;
+        opt.min_reprobe_interval_s = 0.0;
+        EXPECT_TRUE(ns.try_attach(ctx, "woodcutting", opt));
+        EXPECT_NEAR(ns.calibration().v_walk, init_v_walk, 1e-6);
+
+        const petit::Image empty_img;
+        for (int round = 0; round < 3; ++round) {
+            if (test_cam_drag && round == 0) {
+                // 单向水平拉镜 +80px：真实转角 = 80 * true_dpp，测试 deg_per_camera_px 同步收敛。
+                constexpr double kDragPx = 80.0;
+                (void)ns.record_motion(empty_img, empty_img, nav::MotionCommand{0.0, false, false, 0.0, 0.0, kDragPx});
+                cur_yaw_deg = nav::normalize_angle_deg(cur_yaw_deg + kDragPx * true_dpp);
+            }
+            // 直行 1.0s（4 拍 × 0.25s），真实沿 cur_yaw_deg 前进 true_v_walk * 1.0 tiles。
+            for (int step = 0; step < 4; ++step) {
+                (void)ns.record_motion(empty_img, empty_img, nav::MotionCommand{0.25, true, false, 0.0, 1.0, 0.0});
+                clk.sleep_s(0.25);
+            }
+            const double rad = cur_yaw_deg * nav::kDegToRad;
+            cur_x_tiles += true_v_walk * 1.0 * std::sin(rad);
+            cur_y_tiles += -true_v_walk * 1.0 * std::cos(rad);
+            EXPECT_TRUE(ns.maybe_reprobe(ctx, /*stalled=*/false, /*target_missing=*/false, /*force=*/true));
+            out_v_hist.push_back(ns.calibration().v_walk);
+        }
+        out_dpp = ns.calibration().deg_per_camera_px;
+        return idir;
+    };
+
+    // 1. 初始 v_walk 偏高 50%（4.5 vs 真实 3.0）且 deg_per_camera_px 偏高（0.25 vs 真实 0.20）：
+    //    3 次锚定后 v_walk 单调下降收敛至 3.0、deg_per_camera_px 下降收敛、落盘持久化且发射无 PII METRIC。
+    {
+        std::vector<double> vh;
+        std::vector<std::string> logs;
+        double final_dpp = 0.25;
+        const fs::path idir = run_reprobe_scenario(
+            "synth_ema_high_50", 4.5, 0.25, 3.0, 0.20, true, vh, final_dpp, logs);
+        EXPECT_EQ(vh.size(), std::size_t{3});
+        EXPECT_TRUE(vh[0] < 4.5 && vh[1] < vh[0] && vh[2] < vh[1]);
+        EXPECT_TRUE(vh[2] > 3.0 && std::abs(vh[2] - 3.0) < 0.70);
+        EXPECT_TRUE(final_dpp < 0.25 && final_dpp >= 0.20);
+
+        const auto persisted = nav::load_calibration(idir / "calibration.json");
+        EXPECT_TRUE(persisted.ok());
+        EXPECT_NEAR(persisted.value.v_walk, vh[2], 1e-4);
+        EXPECT_NEAR(persisted.value.deg_per_camera_px, final_dpp, 1e-4);
+
+        bool saw_speed_metric = false;
+        for (const auto& line : logs) {
+            EXPECT_TRUE(line.find("synth_ema_high_50") == std::string::npos);
+            if (line.rfind("@@PETIT:METRIC@@ ", 0) == 0) {
+                const auto jp = petit::parse_json(line.substr(17));
+                EXPECT_TRUE(jp.ok() && jp.value.is_object());
+                EXPECT_TRUE(jp.value.contains("pred_dist"));
+                EXPECT_TRUE(jp.value.contains("actual_dist"));
+                EXPECT_TRUE(jp.value.contains("speed_ratio"));
+                EXPECT_TRUE(jp.value.contains("v_walk"));
+                EXPECT_TRUE(jp.value.contains("deg_per_camera_px"));
+                const auto* idv = jp.value.find("island_id");
+                EXPECT_TRUE(idv != nullptr && idv->is_string() && idv->as_string().rfind("isle_", 0) == 0);
+                saw_speed_metric = true;
+            }
+        }
+        EXPECT_TRUE(saw_speed_metric);
+    }
+
+    // 2. 初始 v_walk 偏低 40%（1.8 vs 真实 3.0）：3 次锚定后严格单调上升逼近真实 3.0。
+    {
+        std::vector<double> vh;
+        std::vector<std::string> logs;
+        double final_dpp = 0.25;
+        (void)run_reprobe_scenario("synth_ema_low_40", 1.8, 0.25, 3.0, 0.25, false, vh, final_dpp, logs);
+        EXPECT_EQ(vh.size(), std::size_t{3});
+        EXPECT_TRUE(vh[0] > 1.8 && vh[1] > vh[0] && vh[2] > vh[1]);
+        EXPECT_TRUE(vh[2] < 3.0 && vh[2] > 2.35);
+    }
+
+    // 3. 卡死与折返污染拒收守卫：stalled / 180° 折返 / 90° L 形绕障 / 过短位移(<1.2)均不得修改 v_walk。
+    {
+        nav::CalibrationData calib{};
+        calib.v_walk = 3.2;
+        calib.deg_per_camera_px = 0.25;
+        calib.arrow_foot_offset_px = 0.0;
+        const std::string gid = "synth_ema_guard";
+        (void)write_synthetic_island(tmp.path, gid, grid, calib);
+
+        V6FakeClock clk;
+        V6MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        double cur_x = 10.5;
+        double cur_y = 10.5;
+        auto make_map_frame = [&]() -> petit::Image {
+            petit::Image img = make_solid(1280, 720, 78, 142, 84);
+            draw_orange_arrow(img, cur_x * 32.0, cur_y * 32.0, 90.0);
+            return img;
+        };
+        const petit::Image world_frame = make_solid(1280, 720, 62, 126, 68);
+        V6ScriptFrames frames([&](int) { return tb.map_open ? make_map_frame() : world_frame; });
+        V6ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
+            if (tb.map_open) return {{"地图", {252, 550, 60, 40}, 0.99}};
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.debug_root = tmp.path;
+
+        nav::NavSession ns;
+        nav::NavSessionOptions opt{};
+        opt.island_id = gid;
+        opt.allow_initial_map_open = true;
+        opt.min_reprobe_interval_s = 0.0;
+        EXPECT_TRUE(ns.try_attach(ctx, "woodcutting", opt));
+
+        const petit::Image empty_img;
+        // 3a. 卡死触发 reprobe：即便位移异常也不得污染 v_walk。
+        for (int i = 0; i < 4; ++i) {
+            (void)ns.record_motion(empty_img, empty_img, nav::MotionCommand{0.25, true, false, 0.0, 1.0, 0.0});
+        }
+        cur_x += 1.6;
+        EXPECT_TRUE(ns.maybe_reprobe(ctx, /*stalled=*/true, /*target_missing=*/false, /*force=*/true));
+        EXPECT_NEAR(ns.calibration().v_walk, 3.2, 1e-9);
+
+        // 3b. 180° 折返（前行 1.2s + 倒退 0.5s，straightness ≈ 0.41 < 0.85）：拒收。
+        for (int i = 0; i < 4; ++i) {
+            (void)ns.record_motion(empty_img, empty_img, nav::MotionCommand{0.30, true, false, 0.0, 1.0, 0.0});
+        }
+        for (int i = 0; i < 2; ++i) {
+            (void)ns.record_motion(empty_img, empty_img, nav::MotionCommand{0.25, true, false, 180.0, 1.0, 0.0});
+        }
+        cur_x += 2.2;
+        EXPECT_TRUE(ns.maybe_reprobe(ctx, /*stalled=*/false, /*target_missing=*/false, /*force=*/true));
+        EXPECT_NEAR(ns.calibration().v_walk, 3.2, 1e-9);
+
+        // 3c. 90° L 形绕障（前行 1.0s + 右横移 1.0s，straightness ≈ 0.707 < 0.85）：拒收。
+        for (int i = 0; i < 4; ++i) {
+            (void)ns.record_motion(empty_img, empty_img, nav::MotionCommand{0.25, true, false, 0.0, 1.0, 0.0});
+        }
+        for (int i = 0; i < 4; ++i) {
+            (void)ns.record_motion(empty_img, empty_img, nav::MotionCommand{0.25, true, false, 90.0, 1.0, 0.0});
+        }
+        cur_x += 3.0;
+        cur_y += 3.0;
+        EXPECT_TRUE(ns.maybe_reprobe(ctx, /*stalled=*/false, /*target_missing=*/false, /*force=*/true));
+        EXPECT_NEAR(ns.calibration().v_walk, 3.2, 1e-9);
+
+        // 3d. 过短位移（dist_actual = 0.8 < 1.2）：拒收。
+        for (int i = 0; i < 2; ++i) {
+            (void)ns.record_motion(empty_img, empty_img, nav::MotionCommand{0.25, true, false, 0.0, 1.0, 0.0});
+        }
+        cur_x += 0.8;
+        EXPECT_TRUE(ns.maybe_reprobe(ctx, /*stalled=*/false, /*target_missing=*/false, /*force=*/true));
+        EXPECT_NEAR(ns.calibration().v_walk, 3.2, 1e-9);
+    }
+}
+
+PETIT_TEST(NavSessionKeepHoldingConcurrentYawFollowAndArcJoystick) {
+    struct MultiTouchTrace final : public petit::ITouchBackend {
+        int c0_downs = 0;
+        int c0_moves = 0;
+        int c0_ups = 0;
+        int c1_downs = 0;
+        int c1_while_c0_down = 0;
+        bool c0_active = false;
+        double c1_dx_sum = 0.0;
+        int c1_x0 = 0;
+        int c1_x1 = 0;
+        bool c1_active = false;
+
+        bool touch_down(int c, int x, int, int) override {
+            if (c == 0) {
+                ++c0_downs;
+                c0_active = true;
+            } else if (c == 1) {
+                ++c1_downs;
+                c1_active = true;
+                c1_x0 = c1_x1 = x;
+                if (c0_active) ++c1_while_c0_down;
+            }
+            return true;
+        }
+        bool touch_move(int c, int x, int, int) override {
+            if (c == 0) ++c0_moves;
+            if (c == 1 && c1_active) c1_x1 = x;
+            return true;
+        }
+        bool touch_up(int c) override {
+            if (c == 0) {
+                ++c0_ups;
+                c0_active = false;
+            } else if (c == 1 && c1_active) {
+                c1_dx_sum += static_cast<double>(c1_x1 - c1_x0);
+                c1_active = false;
+            }
+            return true;
+        }
+        bool click(int, int, int, int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+
+    // 1. VirtualJoystick::push 在已按住且角度差 <=110° 时走 2 步极短弧线过渡（不抬指）。
+    {
+        V6FakeClock clk;
+        MultiTouchTrace tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick stick(guard, mapper, clk);
+
+        EXPECT_TRUE(stick.push(-petit::VirtualJoystick::kPi * 0.5, 1.0));
+        const int moves_before = tb.c0_moves;
+        const int ups_before = tb.c0_ups;
+        EXPECT_TRUE(stick.push(-petit::VirtualJoystick::kPi * 0.25, 1.0)); // +45° <= 110°
+        EXPECT_EQ(tb.c0_ups, ups_before);                                  // 零抬指
+        EXPECT_TRUE((tb.c0_moves - moves_before) >= 3);                    // 2 步弧线过渡 + 终点
+        stick.release_all();
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 2. NavSession::step_along_path(..., keep_holding=true)：
+    //    连续推杆不抬指（c0_ups==0）+ 40° 偏航角并发触发 contact 1 相机偏航跟随。
+    V6PoseTempDir tmp("keep_hold_yaw");
+    nav::GridData grid{};
+    grid.width = 24;
+    grid.height = 16;
+    grid.tile_size_px = 32.0;
+    grid.cells.assign(static_cast<std::size_t>(grid.width * grid.height),
+                      static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+    nav::CalibrationData calib{};
+    calib.v_walk = 3.0;
+    calib.deg_per_camera_px = 0.25;
+    calib.arrow_foot_offset_px = 0.0;
+    const std::string island_id = "synth_keep_hold_01";
+    (void)write_synthetic_island(tmp.path, island_id, grid, calib);
+
+    V6FakeClock clk;
+    MultiTouchTrace tb;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Image world_frame = make_solid(320, 180, 62, 126, 68);
+    V6ScriptFrames frames([&](int) { return world_frame; });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.debug_root = tmp.path;
+
+    nav::NavSession ns;
+    nav::NavSessionOptions opt{};
+    opt.island_id = island_id;
+    opt.allow_initial_map_open = false;
+    EXPECT_TRUE(ns.try_attach(ctx, "navigate_to_coast", opt));
+    // 起始位于 (4.5, 10.5)，初始朝向 yaw=60°，目标在正东 (14.5, 10.5)（desired_yaw=90°，yaw_err=+30° ∈ (10°, 38°]）。
+    ns.pose_estimator_mut().reset(4.5, 10.5, 60.0, 0.2, 3.0, true);
+
+    std::vector<nav::TileCoord> path;
+    for (int gx = 4; gx <= 14; ++gx) path.push_back({gx, 10});
+
+    petit::VirtualJoystick joy(guard, mapper, clk);
+    petit::Image cur;
+    {
+        petit::MoveReleaseGuard mg(&joy);
+        const bool arrived = ns.step_along_path(
+            ctx, joy, world_frame, cur, path, /*max_steps=*/3, "to_coast", /*keep_holding=*/true);
+        EXPECT_FALSE(arrived);               // 尚未抵达终点 (14.5, 10.5)
+        EXPECT_TRUE(guard.is_pressed(0));    // keep_holding=true：尾部未松开左摇杆！
+        EXPECT_EQ(tb.c0_ups, 0);             // 全程 0 次抬指，彻底消除一顿一顿
+        EXPECT_TRUE(tb.c1_while_c0_down >= 1); // 并发 contact 1 相机偏航跟随发生在 contact 0 按住期间
+        EXPECT_TRUE(tb.c1_dx_sum > 20.0);    // 朝正向 (+40°) 柔和追正相机
+    }
+    EXPECT_EQ(guard.active_count(), 0); // MoveReleaseGuard RAII 离开作用域必然释放左摇杆
+}
+
+PETIT_TEST(EnsureIslandMapReadyRebuildsZeroOceanCacheOnce) {
+    V6PoseTempDir tmp("zero_ocean_rebuild");
+    nav::GridData no_ocean_grid{};
+    no_ocean_grid.width = 16;
+    no_ocean_grid.height = 12;
+    no_ocean_grid.tile_size_px = 32.0;
+    no_ocean_grid.cells.assign(static_cast<std::size_t>(no_ocean_grid.width * no_ocean_grid.height),
+                               static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+    nav::CalibrationData calib{};
+    const std::string island_id = "synth_zero_ocean_01";
+    (void)write_synthetic_island(tmp.path, island_id, no_ocean_grid, calib);
+
+    V6FakeClock clk;
+    V6MockTouch tb;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Image world_frame = make_solid(320, 180, 62, 126, 68);
+    V6ScriptFrames frames([&](int) { return world_frame; });
+
+    std::vector<std::string> logs;
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.debug_root = tmp.path;
+    ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    nav::NavSession ns;
+    nav::NavSessionOptions opt{};
+    opt.use_cached_map = true;
+    opt.island_id = island_id;
+    opt.allow_initial_map_open = true;
+
+    bool attempted = false;
+    // 旧图 WaterDeep == 0：第一次必须检测到无外海废图并尝试自动建图，attempted 置为 true；
+    const bool r1 = petit::ensure_island_map_ready(ctx, ns, "coastal_fishing", opt, /*require_valid_ocean=*/true, &attempted);
+    EXPECT_FALSE(r1);
+    EXPECT_TRUE(attempted);
+    EXPECT_EQ(petit::count_water_deep_cells(ns.grid()), 0);
+    bool logged_zero_ocean = false;
+    for (const auto& l : logs) {
+        if (l.find("外海格数为 0") != std::string::npos) logged_zero_ocean = true;
+    }
+    EXPECT_TRUE(logged_zero_ocean);
+
+    // 同一次任务内第二次调用：attempted==true 必须直接短路返回 false，绝不反复重扫！
+    const int ops_after_first = tb.ops;
+    const bool r2 = petit::ensure_island_map_ready(ctx, ns, "coastal_fishing", opt, /*require_valid_ocean=*/true, &attempted);
+    EXPECT_FALSE(r2);
+    EXPECT_EQ(tb.ops, ops_after_first);
+}
+
+PETIT_TEST(NavigateToCoastUnifiedCachedMapAlreadyAtCoastZeroTouch) {
+    // 场景：use_cached_map=true 且具备可写 debug_root（尚无岛屿缓存），但角色首帧已站在开阔海边。
+    // 必须直接零触控到位返回 arrived=true，绝不触发 ensure_island_map_ready 全岛开图建图！
+    V6PoseTempDir tmp("coast_already_arrived_cached");
+
+    petit::Image coast_frame = make_solid(1280, 720, 115, 168, 200);       // 沙滩底色
+    fill_rect_bgr(coast_frame, 0, 80, 1280, 260, 195, 125, 18);            // 开阔深蓝外海（ocean_ratio > 0.25）
+
+    V6FakeClock clk;
+    V6MockTouch tb;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    V6ScriptFrames frames([&](int) { return coast_frame; });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+    ctx.debug_root = tmp.path;
+
+    nav::NavSessionOptions opt{};
+    opt.use_cached_map = true;
+    opt.allow_initial_map_open = true;
+
+    const auto cres = nav::navigate_to_coast_unified(ctx, opt, 15.0, /*allow_uncached_map_fallback=*/true);
+    EXPECT_TRUE(cres.ok);
+    EXPECT_TRUE(cres.arrived);
+    EXPECT_EQ(tb.ops, 0);
+    EXPECT_EQ(tb.phone_clicks, 0);
+    EXPECT_EQ(guard.active_count(), 0);
+}
+
+PETIT_TEST(PlanFlatCalibrationPathSnapsBuildingEdgeStartToFlatTerrain) {
+    nav::GridData gd{};
+    gd.width = 36;
+    gd.height = 24;
+    gd.tile_size_px = 32.0;
+    gd.cells.assign(static_cast<std::size_t>(gd.width * gd.height),
+                    static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+    // 在 (24..28, 11..15) 放置小木屋建筑体，模拟角色贴着侧门 (28, 13) 站立，而 3 格外 (31, 13) 为大广场平地。
+    for (int y = 11; y <= 15; ++y) {
+        for (int x = 24; x <= 28; ++x) {
+            gd.cells[static_cast<std::size_t>(y * gd.width + x)] =
+                static_cast<std::uint8_t>(nav::GridCellKind::Building);
+        }
+    }
+    // 再放一栋 9x9 大建筑测试超出 ±3 格无法吸附时必须安全失败。
+    for (int y = 1; y <= 9; ++y) {
+        for (int x = 1; x <= 9; ++x) {
+            gd.cells[static_cast<std::size_t>(y * gd.width + x)] =
+                static_cast<std::uint8_t>(nav::GridCellKind::Building);
+        }
+    }
+
+    nav::WeightedTraversableGrid grid(gd);
+
+    // 1. 起点落在小木屋边缘 Building 格 (28, 13) -> 自动在 ±3 格内吸附至邻接平地 (29, 13) 并规划纯平路径至 (31, 13)。
+    const auto spot = nav::find_nearest_calibration_spot(grid, {28.27, 13.37}, {}, 2.0, 12);
+    EXPECT_TRUE(spot.has_value());
+    const auto path = nav::plan_flat_calibration_path(grid, {28, 13}, {31, 13});
+    EXPECT_TRUE(path.found);
+    EXPECT_TRUE(path.waypoints.size() >= std::size_t{2});
+    EXPECT_EQ(path.waypoints.front().gx, 29);
+    EXPECT_EQ(path.waypoints.front().gy, 13);
+    EXPECT_EQ(path.waypoints.back().gx, 31);
+    EXPECT_EQ(path.waypoints.back().gy, 13);
+    for (const auto& wp : path.waypoints) {
+        EXPECT_FALSE(wp.jump);
+        EXPECT_EQ(grid.cell_kind(wp.gx, wp.gy), nav::GridCellKind::Walkable);
+    }
+
+    // 2. 目标格 goal 仍严格要求为平地（Building 格直接拒绝）。
+    const auto bad_goal = nav::plan_flat_calibration_path(grid, {29, 13}, {27, 13});
+    EXPECT_FALSE(bad_goal.found);
+
+    // 3. 起点位于 9x9 建筑正中 (5, 5)，±3 格内全无平地 -> 安全返回未找到。
+    const auto deep_inside = nav::plan_flat_calibration_path(grid, {5, 5}, {31, 13});
+    EXPECT_FALSE(deep_inside.found);
+}
+
+PETIT_TEST(CoastNavigatorUsesCoastalSegmenterAiAndRejectsColdBlueSnow) {
+    // 1. 纯 C++ 降级兜底：清晨/雪夜冷蓝紫雪地 + 暖色小木屋墙 -> 绝不误判为开阔海面，也不 0 秒谎称已在海边。
+    {
+        petit::Image snow_cabin = make_solid(1280, 720, 206, 190, 186);      // 高亮低饱和冷灰蓝/冷紫雪地 (V=206, S=25)
+        fill_rect_bgr(snow_cabin, 0, 280, 720, 300, 112, 92, 82);            // 冷蓝紫雪影 (V=112, B-G=20)
+        fill_rect_bgr(snow_cabin, 820, 120, 360, 260, 52, 96, 148);          // 暖棕小木屋木墙 (dusk_warm > 0.10)
+
+        const auto oc_cpp = petit::segment_open_ocean(snow_cabin.view());
+        EXPECT_TRUE(oc_cpp.ocean_ratio < 0.05);
+
+        V6FakeClock clk;
+        V6MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        V6ScriptFrames frames([&](int) { return snow_cabin; });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        nav::NavSessionOptions opt{};
+        opt.use_cached_map = false;
+        const auto cres = nav::navigate_to_coast_unified(ctx, opt, 2.0, /*allow_uncached_map_fallback=*/false);
+        EXPECT_FALSE(cres.arrived);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 2. 当本机存在 ORT 与 coastal_seg.onnx 时，验证 coast_navigator 优先走 ONNX 语义分割而非绕过回退纯 C++。
+    const fs::path repo_res = fs::path(__FILE__).parent_path().parent_path().parent_path() / "resource/resource";
+    const fs::path seg_model = repo_res / "model/coastal/coastal_seg.onnx";
+    if (petit::OrtRuntime::instance().available() && fs::is_regular_file(seg_model)) {
+        petit::CoastalAiBundle bundle;
+        petit::ResourceResolver resolver(repo_res, fs::path{});
+        EXPECT_TRUE(bundle.load_from_resolver(resolver, 2));
+        EXPECT_TRUE(bundle.segmenter.ready());
+
+        // 构造纯 C++ PlumTwilight 会判为大面积海面（ocean_ratio > 0.30）、但 coastal_seg.onnx 识别为纯陆地/非海面的帧，
+        // 做严格 A/B 对比证明 coast_navigator 确实调用了 segment_coastal_scene(..., &bundle.segmenter, ctx.mapper)！
+        petit::Image plum_land = make_solid(1280, 720, 60, 100, 140);
+        fill_rect_bgr(plum_land, 0, 100, 720, 560, 86, 88, 108);
+
+        petit::CoordMapper mapper(1280, 720);
+        const auto raw_cpp = petit::segment_open_ocean(plum_land.view(), &mapper);
+        const auto ai_sc = petit::segment_coastal_scene(plum_land.view(), &bundle.segmenter, &mapper);
+        EXPECT_TRUE(raw_cpp.ocean_ratio >= 0.14);
+        EXPECT_TRUE(ai_sc.from_onnx);
+        EXPECT_TRUE(ai_sc.ocean.from_onnx);
+
+        V6FakeClock clk;
+        V6MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        V6ScriptFrames frames([&](int) { return plum_land; });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.coastal_ai = &bundle;
+
+        nav::NavSessionOptions opt{};
+        opt.use_cached_map = false;
+        const auto cres = nav::navigate_to_coast_unified(ctx, opt, 2.0, /*allow_uncached_map_fallback=*/false);
+        const bool expected_arrived = (ai_sc.ocean.ocean_ratio >= 0.14);
+        EXPECT_EQ(cres.arrived, expected_arrived);
+        if (!expected_arrived) {
+            EXPECT_FALSE(cres.arrived); // 纯 C++ 会 0 秒误判 arrived=true，接入 ONNX 后绝不再误判！
+        }
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+PETIT_TEST(CoastNavigatorRejectsBlindReachedAndFlatStallBlacklistsEdge) {
+    // 1. 校验未标定默认速度与 sanitize_calibration 对齐手机端实测初值 (1.30 / 0.75 / 1.65)。
+    {
+        const nav::CalibrationData def{};
+        EXPECT_NEAR(def.v_walk, 1.30, 1e-9);
+        EXPECT_NEAR(def.v_slow_walk, 0.75, 1e-9);
+        EXPECT_NEAR(def.v_sprint, 1.65, 1e-9);
+
+        nav::CalibrationData bad{};
+        bad.v_walk = -1.0;
+        bad.v_slow_walk = 0.0;
+        bad.v_sprint = std::numeric_limits<double>::quiet_NaN();
+        nav::sanitize_calibration(bad);
+        EXPECT_NEAR(bad.v_walk, 1.30, 1e-9);
+        EXPECT_NEAR(bad.v_slow_walk, 0.75, 1e-9);
+        EXPECT_NEAR(bad.v_sprint, 1.65, 1e-9);
+    }
+
+    // 2. Tier 2 假到位拦截：内陆开局死算走到西岸格 (3, 6)，但全程实拍无海面且重开 M 图箭头仍在原地 ->
+    //    绝不谎报 arrived=true，且强制触发 maybe_reprobe 纠偏！
+    {
+        V6PoseTempDir tmp("blind_reached_reject");
+        nav::GridData grid{};
+        grid.width = 16;
+        grid.height = 12;
+        grid.tile_size_px = 32.0;
+        grid.cells.assign(static_cast<std::size_t>(grid.width * grid.height),
+                          static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+        for (int gy = 0; gy < grid.height; ++gy) {
+            for (int gx = 0; gx < 3; ++gx) {
+                grid.cells[static_cast<std::size_t>(gy * grid.width + gx)] =
+                    static_cast<std::uint8_t>(nav::GridCellKind::WaterDeep);
+            }
+        }
+        nav::CalibrationData calib{};
+        calib.v_walk = 2.0;
+        calib.deg_per_camera_px = 0.25;
+        calib.arrow_foot_offset_px = 0.0;
+        const std::string island_id = "synth_blind_coast_01";
+        (void)write_synthetic_island(tmp.path, island_id, grid, calib);
+
+        petit::Image map_frame = make_solid(1280, 720, 225, 225, 225);
+        draw_orange_arrow(map_frame, 6.5 * 32.0, 6.5 * 32.0, 0.0);
+        const petit::Image pure_inland = make_solid(1280, 720, 58, 128, 62);
+
+        V6FakeClock clk;
+        V6MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        V6ScriptFrames frames([&](int) { return tb.map_open ? map_frame : pure_inland; });
+        V6ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
+            if (tb.map_open) return {{"地图", {252, 550, 60, 40}, 0.99}};
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.debug_root = tmp.path;
+
+        nav::NavSession ns;
+        nav::NavSessionOptions opt{};
+        opt.use_cached_map = true;
+        opt.island_id = island_id;
+        EXPECT_TRUE(ns.try_attach(ctx, "navigate_to_coast", opt));
+        petit::VirtualJoystick joy(guard, mapper, clk);
+        const auto cres = ns.navigate_to_coast(ctx, joy, 25.0, /*allow_uncached_map_fallback=*/false);
+        EXPECT_FALSE(cres.arrived);           // 实拍无海面，严禁谎报抵达！
+        EXPECT_TRUE(ns.reprobe_count() >= 1); // 假到位已强制触发 M 图纠偏！
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 3. step_along_path 平地（非跳跃）碰河/碰墙卡滞 -> 连续失步自动封禁前方平地边并促使 A* 绕行！
+    {
+        V6PoseTempDir tmp("flat_stall_blacklist");
+        nav::GridData grid{};
+        grid.width = 16;
+        grid.height = 12;
+        grid.tile_size_px = 32.0;
+        grid.cells.assign(static_cast<std::size_t>(grid.width * grid.height),
+                          static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+        nav::CalibrationData calib{};
+        calib.v_walk = 0.5; // 低速确保连续卡滞期间仍停留在起始格 (5, 6) 上验证精准封边 {5,6,6,6}
+        calib.deg_per_camera_px = 0.25;
+        calib.arrow_foot_offset_px = 0.0;
+        const std::string island_id = "synth_flat_stall_01";
+        (void)write_synthetic_island(tmp.path, island_id, grid, calib);
+
+        // 构造静态无周期高梯度纹理地面帧，确保 VO 高置信观测到零位移 (dx=0, dy=0) 并触发 StallDetector。
+        petit::Image textured(320, 180, 3);
+        for (int y = 0; y < 180; ++y) {
+            for (int x = 0; x < 320; ++x) {
+                const double wave = 42.0 * std::sin(0.23 * x + 0.009 * x * y) +
+                                    34.0 * std::cos(0.29 * y + 0.005 * x * x);
+                const int hash = (((x * 73) ^ (y * 151) ^ ((x + y) * 37)) & 31) - 16;
+                const int g = std::clamp(static_cast<int>(std::lround(122.0 + wave)) + hash, 24, 232);
+                const int b = std::clamp(g - 18, 16, 224);
+                const int r = std::clamp(g - 12, 16, 228);
+                textured.set_bgr(x, y, static_cast<std::uint8_t>(b),
+                                 static_cast<std::uint8_t>(g),
+                                 static_cast<std::uint8_t>(r));
+            }
+        }
+
+        V6FakeClock clk;
+        V6MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        V6ScriptFrames frames([&](int) { return textured; });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.debug_root = tmp.path;
+
+        nav::NavSession ns;
+        nav::NavSessionOptions opt{};
+        opt.island_id = island_id;
+        opt.allow_initial_map_open = false;
+        EXPECT_TRUE(ns.try_attach(ctx, "navigate_to_coast", opt));
+        ns.pose_estimator_mut().reset(5.5, 6.5, 90.0, 0.2, 3.0, true);
+
+        const std::vector<nav::TileCoord> path{{5, 6}, {6, 6}, {7, 6}, {8, 6}};
+        petit::VirtualJoystick joy(guard, mapper, clk);
+        petit::Image cur;
+        for (int round = 0; round < 6 && !ns.grid().is_edge_blacklisted({5, 6, 6, 6}); ++round) {
+            const bool arrived = ns.step_along_path(
+                ctx, joy, textured, cur, path, /*max_steps=*/6, "to_coast", /*keep_holding=*/true);
+            EXPECT_FALSE(arrived);
+        }
+        joy.release_all();
+        EXPECT_TRUE(ns.grid().is_edge_blacklisted({5, 6, 6, 6}));
+        EXPECT_TRUE(ns.grid().blacklisted_edge_count() >= std::size_t{1});
+
+        // 封边后再次规划到 (8, 6)：A* 必须绕开已封禁平地边 {5,6}->{6,6}！
+        ns.pose_estimator_mut().reset(5.5, 6.5, 90.0, 0.2, 3.0, true);
+        const auto rerouted = ns.plan_path_to({8, 6});
+        EXPECT_TRUE(rerouted.size() >= std::size_t{3});
+        bool crossed_blocked = false;
+        for (std::size_t i = 0; i + 1u < rerouted.size(); ++i) {
+            const nav::GridEdge e{rerouted[i].gx, rerouted[i].gy, rerouted[i + 1u].gx, rerouted[i + 1u].gy};
+            if (e.canonical() == nav::GridEdge{5, 6, 6, 6}.canonical()) {
+                crossed_blocked = true;
+            }
+        }
+        EXPECT_FALSE(crossed_blocked);
+
+        // 回归验证：按边独立统计真实 VO 零位移，切入新绕行路径在低纹理雪地帧上走 4 步，
+        // 即使公共 is_stalled() 仍为 true 供外层消费，新绕行首边也绝不会被连坐封禁！
+        petit::Image low_tex_snow(320, 180, 3);
+        low_tex_snow.fill_bgr(228, 224, 220);
+        V6ScriptFrames snow_frames([&](int) { return low_tex_snow; });
+        ctx.frames = &snow_frames;
+        petit::Image snow_cur;
+        (void)ns.step_along_path(
+            ctx, joy, low_tex_snow, snow_cur, rerouted, /*max_steps=*/4, "to_coast", /*keep_holding=*/false);
+        const nav::GridEdge detour_first{rerouted[0].gx, rerouted[0].gy, rerouted[1].gx, rerouted[1].gy};
+        EXPECT_FALSE(ns.grid().is_edge_blacklisted(detour_first));
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 4. 外海 3x3 开运算掐断内陆宽河入海口：即使 2 格宽内陆河直通外海，find_nearest_shore_tile 也绝不误选内陆河岸！
+    {
+        V6PoseTempDir tmp("outer_ocean_river_mouth");
+        nav::GridData grid{};
+        grid.width = 28;
+        grid.height = 22;
+        grid.tile_size_px = 32.0;
+        grid.cells.assign(static_cast<std::size_t>(grid.width * grid.height),
+                          static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+        // 四周 4 格宽开阔外海
+        for (int y = 0; y < grid.height; ++y) {
+            for (int x = 0; x < grid.width; ++x) {
+                if (x < 4 || x >= grid.width - 4 || y < 4 || y >= grid.height - 4) {
+                    grid.set(x, y, nav::GridCellKind::WaterDeep);
+                }
+            }
+        }
+        // 中央一条 2 格宽内陆宽河 (x=13..14, y=4..14) 直接汇入北侧外海 (y=0..3)
+        for (int y = 4; y <= 14; ++y) {
+            grid.set(13, y, nav::GridCellKind::WaterDeep);
+            grid.set(14, y, nav::GridCellKind::WaterDeep);
+        }
+        nav::CalibrationData calib{};
+        const std::string island_id = "synth_river_mouth_01";
+        (void)write_synthetic_island(tmp.path, island_id, grid, calib);
+
+        V6FakeClock clk;
+        V6MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::Image land(320, 180, 3);
+        land.fill_bgr(90, 130, 95);
+        V6ScriptFrames frames([&](int) { return land; });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.debug_root = tmp.path;
+
+        nav::NavSession ns;
+        nav::NavSessionOptions opt{};
+        opt.island_id = island_id;
+        opt.allow_initial_map_open = false;
+        EXPECT_TRUE(ns.try_attach(ctx, "navigate_to_coast", opt));
+
+        // 玩家站在内陆河中段东岸 (15.5, 11.5)：紧贴内陆河 (14,11)，但真实最近外海应在东/南/北真实外海边！
+        const auto shore = ns.find_nearest_shore_tile(15.5f, 11.5f, "navigate_to_coast");
+        EXPECT_TRUE(shore.has_value());
+        if (shore.has_value()) {
+            // 绝不可选在距离玩家仅 0 格的内陆河岸 (15, 11) 或 (15, 10..14)！
+            const bool is_inland_river_bank = (shore->gx == 15 && shore->gy >= 7 && shore->gy <= 14);
+            EXPECT_FALSE(is_inland_river_bank);
+            // 必须紧邻真实外海边界 (x==4 || x==23 || y==4 || y==17)
+            const bool on_true_outer_shore =
+                (shore->gx == 4 || shore->gx == 23 || shore->gy == 4 || shore->gy == 17);
+            EXPECT_TRUE(on_true_outer_shore);
+        }
+    }
+}
+
+PETIT_TEST(CameraYawDecouplingDijkstraShoreAndFailedShoreBlacklist) {
+    // a) 斜推摇杆防身体箭头覆写 + 任意推角位移反推真实 camera_yaw：
+    //    模型初始误判相机朝北 0°（真实相机朝南 180°），右斜推 +90°（模型预测向东 +90°，实际向西 -90° 移动 2.4 格），
+    //    M 图传回身体箭头 -90° -> apply_map_anchor 必须按 real_bearing - pred_bearing 精确反推出真实 camera_yaw = -180°！
+    {
+        nav::CalibrationData calib{};
+        nav::sanitize_calibration(calib);
+        nav::PoseEstimator2D pe;
+        pe.reset(12.0, 12.0, 0.0, 0.2, 3.0, /*yaw_known=*/true);
+        for (int i = 0; i < 6; ++i) {
+            nav::MotionCommand cmd{};
+            cmd.dt_s = 0.25;
+            cmd.moving = true;
+            cmd.move_rel_deg = 90.0;
+            cmd.move_magnitude = 1.0;
+            pe.predict_and_fuse(cmd, nullptr, calib);
+        }
+        pe.apply_map_anchor(9.6, 12.0, -90.0, 0.15, 3.0, /*yaw_known=*/true);
+        EXPECT_TRUE(pe.last_yaw_inferred());
+        EXPECT_TRUE(pe.pose().yaw_known);
+        EXPECT_TRUE(std::abs(nav::angle_diff_deg(pe.pose().yaw_deg, 180.0)) < 1e-6);
+
+        // 位移不足（0.2 格 < 0.45）且刚斜推 +90° -> 核心防反走锁禁止身体箭头 +110° 覆写已知 camera_yaw = 20°！
+        pe.reset(12.0, 12.0, 20.0, 0.2, 3.0, /*yaw_known=*/true);
+        for (int i = 0; i < 3; ++i) {
+            nav::MotionCommand cmd{};
+            cmd.dt_s = 0.25;
+            cmd.moving = true;
+            cmd.move_rel_deg = 90.0;
+            cmd.move_magnitude = 1.0;
+            pe.predict_and_fuse(cmd, nullptr, calib);
+        }
+        pe.apply_map_anchor(12.2, 12.0, 110.0, 0.15, 3.0, /*yaw_known=*/true);
+        EXPECT_FALSE(pe.last_yaw_inferred());
+        EXPECT_NEAR(pe.pose().yaw_deg, 20.0, 1e-6);
+    }
+
+    // b) Dijkstra 真实绕河选岸优于直线欧氏距离：
+    //    玩家位于 (10.5, 10.5)：距北岸 (10,4) 直线 6 格但被宽河隔断（绕东端河头需 >50 格），
+    //    距南岸 (10,21) 直线 11 格且平地直达 -> 必须直接选中南岸 (gy==21) 绝不死磕北岸！
+    {
+        V6PoseTempDir tmp("dijkstra_shore_bypass_river");
+        nav::GridData grid{};
+        grid.width = 42;
+        grid.height = 26;
+        grid.tile_size_px = 32.0;
+        grid.cells.assign(static_cast<std::size_t>(grid.width * grid.height),
+                          static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+        // 四周 4 格开阔外海：北岸 y=4，南岸 y=21，西岸 x=4，东岸 x=37。
+        for (int y = 0; y < grid.height; ++y) {
+            for (int x = 0; x < grid.width; ++x) {
+                if (x < 4 || x >= grid.width - 4 || y < 4 || y >= grid.height - 4) {
+                    grid.set(x, y, nav::GridCellKind::WaterDeep);
+                }
+            }
+        }
+        // 在 y=7..8 铺设横贯中部的宽河（x=4..36，仅最东端 x=37 留 1 格绕河通路），并在西侧 x=4..6, y=9..21 设崖壁隔离西岸。
+        for (int x = 4; x <= 36; ++x) {
+            grid.set(x, 7, nav::GridCellKind::WaterDeep);
+            grid.set(x, 8, nav::GridCellKind::WaterDeep);
+        }
+        for (int y = 9; y <= 21; ++y) {
+            grid.set(5, y, nav::GridCellKind::CliffHigh);
+            grid.set(6, y, nav::GridCellKind::CliffHigh);
+        }
+        nav::CalibrationData calib{};
+        const std::string island_id = "synth_dijkstra_shore_01";
+        (void)write_synthetic_island(tmp.path, island_id, grid, calib);
+
+        V6FakeClock clk;
+        V6MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::Image land = make_solid(320, 180, 80, 130, 85);
+        V6ScriptFrames frames([&](int) { return land; });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.debug_root = tmp.path;
+
+        nav::NavSession ns;
+        nav::NavSessionOptions opt{};
+        opt.island_id = island_id;
+        opt.allow_initial_map_open = false;
+        EXPECT_TRUE(ns.try_attach(ctx, "navigate_to_coast", opt));
+
+        const auto shore = ns.find_nearest_shore_tile(10.5f, 10.5f, "navigate_to_coast");
+        EXPECT_TRUE(shore.has_value());
+        if (shore.has_value()) {
+            EXPECT_EQ(shore->gy, 21); // 严格选中直达南岸，绕开直线更近但被河阻隔的北岸 (gy==4)！
+        }
+    }
+
+    // c) 假到位自动拉黑假岸格转向开阔南沙滩：
+    //    玩家从 (11.5, 8.5) 出发，先走较近的北岸 (y=4) 实拍无海面 -> 自动拉黑北岸 ±3 格并 reprobe，
+    //    下一轮自动转向开阔南沙滩 (y=15) 并实拍见海成功返回 arrived=true！
+    {
+        V6PoseTempDir tmp("failed_shore_blacklist_to_south");
+        nav::GridData grid{};
+        grid.width = 22;
+        grid.height = 20;
+        grid.tile_size_px = 32.0;
+        grid.cells.assign(static_cast<std::size_t>(grid.width * grid.height),
+                          static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+        // 仅南北两侧设 4 格开阔外海（北岸 y=4，南岸 y=15），东西为陆地边缘避免侧岸干扰。
+        for (int y = 0; y < grid.height; ++y) {
+            for (int x = 0; x < grid.width; ++x) {
+                if (y < 4 || y >= grid.height - 4) {
+                    grid.set(x, y, nav::GridCellKind::WaterDeep);
+                }
+            }
+        }
+        // 在北岸两侧加宽假岸区宽度以外区域为 CliffHigh，确保拉黑 (11,4) ±3 格后最近开阔真沙滩在南岸 (y=15)。
+        for (int x = 0; x < grid.width; ++x) {
+            if (x < 8 || x > 14) {
+                grid.set(x, 4, nav::GridCellKind::CliffHigh);
+            }
+        }
+        nav::CalibrationData calib{};
+        calib.v_walk = 2.0;
+        calib.deg_per_camera_px = 0.25;
+        calib.arrow_foot_offset_px = 0.0;
+        const std::string island_id = "synth_blacklist_shore_01";
+        (void)write_synthetic_island(tmp.path, island_id, grid, calib);
+
+        const petit::Image pure_land = make_solid(1280, 720, 58, 128, 62);
+        petit::Image south_ocean = make_solid(1280, 720, 115, 168, 200);
+        fill_rect_bgr(south_ocean, 0, 80, 1280, 240, 195, 125, 18);
+
+        V6FakeClock clk;
+        V6MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        nav::NavSession ns;
+        V6ScriptFrames frames([&](int) {
+            if (tb.map_open) {
+                petit::Image mf = make_solid(1280, 720, 225, 225, 225);
+                const double px = ns.active() ? std::clamp(ns.pose().x, 1.0, 20.0) : 11.5;
+                const double py = ns.active() ? std::clamp(ns.pose().y, 4.5, 15.5) : 8.5;
+                draw_orange_arrow(mf, px * 32.0, py * 32.0, 0.0);
+                return mf;
+            }
+            // 北岸假海区全程无海面，只有真正走到南岸 (y >= 13.5) 实拍才见开阔外海！
+            return (ns.active() && ns.pose().y >= 13.5) ? south_ocean : pure_land;
+        });
+        V6ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
+            if (tb.map_open) return {{"地图", {252, 550, 60, 40}, 0.99}};
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.debug_root = tmp.path;
+
+        nav::NavSessionOptions opt{};
+        opt.use_cached_map = true;
+        opt.island_id = island_id;
+        opt.allow_initial_map_open = true;
+        EXPECT_TRUE(ns.try_attach(ctx, "navigate_to_coast", opt));
+        ns.pose_estimator_mut().reset(11.5, 8.5, 0.0, 0.2, 3.0, true);
+
+        petit::VirtualJoystick joy(guard, mapper, clk);
+        const auto cres = ns.navigate_to_coast(ctx, joy, 45.0, /*allow_uncached_map_fallback=*/false);
+        EXPECT_TRUE(cres.ok);
+        EXPECT_TRUE(cres.arrived);
+        EXPECT_TRUE(ns.pose().y >= 13.5);     // 成功放弃假北岸并转抵真正开阔的南沙滩！
+        EXPECT_TRUE(ns.reprobe_count() >= 1); // 经过了前探定航与假岸纠偏
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+PETIT_TEST(CoastSkyBandRejectAndIdleHudWorldInteractPillsSafe) {
+    // 1. 顶部蓝天/夜空（仅 y < 35% 为亮蓝，中下部为广场石砖）+ 底部奶油对话框：
+    //    navigate_to_coast 绝不可误判 arrived=true（无论是否触发 horizon 压俯视复检）！
+    {
+        petit::Image sky_and_plaza = make_solid(1280, 720, 128, 122, 118); // 广场石砖
+        fill_rect_bgr(sky_and_plaza, 0, 0, 1280, 235, 224, 152, 42);       // 上部 32% 亮蓝夜空/天空
+        fill_rect_bgr(sky_and_plaza, 220, 520, 840, 150, 225, 238, 246);   // 底部奶油对话气泡
+
+        V6FakeClock clk;
+        V6MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        V6ScriptFrames frames([&](int) { return sky_and_plaza; });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        nav::NavSessionOptions opt{};
+        opt.use_cached_map = false;
+        const auto cres = nav::navigate_to_coast_unified(ctx, opt, 2.0, /*allow_uncached_map_fallback=*/false);
+        EXPECT_FALSE(cres.arrived);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 2. 大世界空闲 HUD（idle_hud=true）且无对话气泡时，身旁 NPC 出现的 2 个交互胶囊（如「聊天」「小柴犬」）
+    //    严禁被 recover_from_accidental_dialogue 误点触发 NPC 对话！
+    {
+        struct AlwaysIdleHud final : public petit::IHudProbe {
+            bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+            bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return false; }
+        };
+        petit::Image world_with_npc_pills = make_solid(1280, 720, 110, 125, 112);
+        // 在 dialogue_choice ROI (740..1240, 160..520) 绘制 2 个浅米白交互胶囊
+        fill_rect_bgr(world_with_npc_pills, 860, 280, 220, 44, 218, 235, 245);
+        fill_rect_bgr(world_with_npc_pills, 860, 340, 220, 44, 218, 235, 245);
+
+        V6FakeClock clk;
+        V6MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        V6ScriptFrames frames([&](int) { return world_with_npc_pills; });
+        V6ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
+            return {{"聊天", {880, 286, 80, 30}, 0.96}, {"友邻", {880, 346, 80, 30}, 0.95}};
+        });
+        AlwaysIdleHud idle_hud;
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &idle_hud;
+
+        const petit::ImageView fv = world_with_npc_pills.view();
+        const auto rec = petit::recover_from_accidental_dialogue(ctx, nullptr, 3.0, false, &fv);
+        EXPECT_FALSE(rec.was_blocked);
+        EXPECT_TRUE(rec.recovered);
+        EXPECT_EQ(rec.actions_taken, 0);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 3. 玩家站在被标为 Building 的建筑檐角/广场边缘格内时，NavSession::plan_path_to 必须自动吸附到最近可通行格，
+    //    绝不可返回空路径导致 Tier 2 缓存岛图寻路 0 步直接退出！
+    {
+        V6PoseTempDir tmp("plan_snap_from_bldg");
+        nav::GridData grid{};
+        grid.width = 16;
+        grid.height = 14;
+        grid.tile_size_px = 32.0;
+        grid.cells.assign(static_cast<std::size_t>(grid.width * grid.height),
+                          static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+        for (int gy = 4; gy <= 8; ++gy) {
+            for (int gx = 5; gx <= 9; ++gx) {
+                grid.set(gx, gy, nav::GridCellKind::Building);
+            }
+        }
+        nav::CalibrationData calib{};
+        const std::string iid = "synth_snap_bldg_01";
+        (void)write_synthetic_island(tmp.path, iid, grid, calib);
+
+        V6FakeClock clk;
+        V6MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::Image land = make_solid(320, 180, 80, 120, 80);
+        V6ScriptFrames frames([&](int) { return land; });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.debug_root = tmp.path;
+
+        nav::NavSession ns;
+        nav::NavSessionOptions opt{};
+        opt.island_id = iid;
+        opt.allow_initial_map_open = false;
+        EXPECT_TRUE(ns.try_attach(ctx, "navigate_to_coast", opt));
+        ns.pose_estimator_mut().reset(7.5, 6.5, 0.0, 0.2, 3.0, true); // 位于 5x5 Building 中心 (7, 6)
+        const auto path = ns.plan_path_to({7, 12}, true);
+        EXPECT_TRUE(path.size() >= std::size_t{4});
+        EXPECT_EQ(path.back().gx, 7);
+        EXPECT_EQ(path.back().gy, 12);
+    }
+
+    // 4. 自动跳跃：Walkable 格上实时画面亮出右下黄色跳跃圆钮（jump_prompt ROI (924,343,136x136)）时，
+    //    step_along_path 必须在多指模式下保持 contact 0 不抬指，同时用 contact 2 并发点击 jump_button (992,411)！
+    {
+        struct JumpTraceTouch final : public petit::ITouchBackend {
+            int c0_ups = 0;
+            int c2_downs = 0;
+            int c2_while_c0_down = 0;
+            int c2_x = -1, c2_y = -1;
+            bool c0_down = false;
+            bool touch_down(int c, int x, int y, int) override {
+                if (c == 0) c0_down = true;
+                if (c == 2) {
+                    ++c2_downs;
+                    c2_x = x;
+                    c2_y = y;
+                    if (c0_down) ++c2_while_c0_down;
+                }
+                return true;
+            }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int c) override {
+                if (c == 0) {
+                    ++c0_ups;
+                    c0_down = false;
+                }
+                return true;
+            }
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        };
+
+        V6PoseTempDir tmp("auto_jump_prompt");
+        nav::GridData grid{};
+        grid.width = 16;
+        grid.height = 12;
+        grid.tile_size_px = 32.0;
+        grid.cells.assign(static_cast<std::size_t>(grid.width * grid.height),
+                          static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+        nav::CalibrationData calib{};
+        const std::string iid = "synth_auto_jump_01";
+        (void)write_synthetic_island(tmp.path, iid, grid, calib);
+
+        // 在 jump_prompt ROI (924,343,136x136) 内绘制亮黄色跳跃按钮（H≈25, S≈230, V≈245，占比 ~45%）
+        petit::Image ledge_frame = make_solid(1280, 720, 90, 120, 95);
+        fill_rect_bgr(ledge_frame, 945, 364, 92, 92, 24, 215, 245);
+
+        V6FakeClock clk;
+        JumpTraceTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        V6ScriptFrames frames([&](int) { return ledge_frame; });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.debug_root = tmp.path;
+
+        nav::NavSession ns;
+        nav::NavSessionOptions opt{};
+        opt.island_id = iid;
+        opt.allow_initial_map_open = false;
+        EXPECT_TRUE(ns.try_attach(ctx, "navigate_to_coast", opt));
+        ns.pose_estimator_mut().reset(4.5, 6.5, 90.0, 0.2, 3.0, true);
+
+        const std::vector<nav::TileCoord> path{{4, 6}, {5, 6}, {6, 6}, {7, 6}, {8, 6}, {9, 6}};
+        petit::VirtualJoystick joy(guard, mapper, clk);
+        petit::Image cur;
+        {
+            petit::MoveReleaseGuard mg(&joy);
+            (void)ns.step_along_path(ctx, joy, ledge_frame, cur, path, /*max_steps=*/2, "to_coast", /*keep_holding=*/true);
+            EXPECT_EQ(tb.c0_ups, 0);
+            EXPECT_TRUE(tb.c2_downs >= 1);
+            EXPECT_TRUE(tb.c2_while_c0_down >= 1);
+            EXPECT_NEAR(tb.c2_x, 992, 4);
+            EXPECT_NEAR(tb.c2_y, 411, 4);
+        }
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 3. 大角度静止预转向 (>55°) 不污染 walk_dyaw_deg_ + 停步后原地转镜防身体箭头覆写 camera_yaw：
+    //    a) 初始朝北 0°，经静止预转向转到朝南 180° 后直行；若真实仍向北移动（模拟外力/漂移），
+    //       apply_map_anchor 必须能借位移反推立刻纠正回真实 camera_yaw=0°。
+    //    b) 直行后停步再原地转镜 +75°（body_yaw 仍指原行进方向，camera_yaw 已偏转 +75°），
+    //       apply_map_anchor 绝不得用旧身体箭头覆盖已转正的 camera_yaw！
+    {
+        nav::CalibrationData calib{};
+        nav::sanitize_calibration(calib);
+        nav::PoseEstimator2D pe;
+        pe.reset(12.0, 12.0, 0.0, 0.2, 3.0, /*yaw_known=*/true);
+        // 起步前静止原地转镜 180°（此时 cmd_path_len_ == 0）
+        for (int i = 0; i < 4; ++i) {
+            nav::MotionCommand turn{};
+            turn.camera_dx_px = 45.0 / calib.deg_per_camera_px;
+            pe.predict_and_fuse(turn, nullptr, calib);
+        }
+        // 模型以为面向南 180° 直走 3 格，但 M 图锚定实测向北移动 3 格 (12.0, 9.0)
+        for (int i = 0; i < 6; ++i) {
+            nav::MotionCommand walk{};
+            walk.dt_s = 0.4;
+            walk.moving = true;
+            walk.move_rel_deg = 0.0;
+            walk.move_magnitude = 1.0;
+            pe.predict_and_fuse(walk, nullptr, calib);
+        }
+        pe.apply_map_anchor(12.0, 9.0, 175.0, 0.15, 3.0, /*yaw_known=*/true);
+        EXPECT_TRUE(pe.last_yaw_inferred());
+        EXPECT_TRUE(std::abs(nav::angle_diff_deg(pe.pose().yaw_deg, 0.0)) < 1e-6);
+
+        // b) 面向东 90° 直走 3 格至 (15.0, 9.0)，停步后原地转镜 +75° 至 165°（但身体箭头仍朝东 90°）：
+        //    apply_map_anchor 传入 body_yaw=90° 时必须保留/反推出真实 camera_yaw=165° 而非被 90° 覆写！
+        pe.reset(12.0, 9.0, 90.0, 0.2, 3.0, /*yaw_known=*/true);
+        for (int i = 0; i < 6; ++i) {
+            nav::MotionCommand walk{};
+            walk.dt_s = 0.4;
+            walk.moving = true;
+            walk.move_rel_deg = 0.0;
+            walk.move_magnitude = 1.0;
+            pe.predict_and_fuse(walk, nullptr, calib);
+        }
+        nav::MotionCommand post_turn{};
+        post_turn.camera_dx_px = 75.0 / calib.deg_per_camera_px;
+        pe.predict_and_fuse(post_turn, nullptr, calib);
+        pe.apply_map_anchor(15.0, 9.0, 90.0, 0.15, 3.0, /*yaw_known=*/true);
+        EXPECT_TRUE(std::abs(nav::angle_diff_deg(pe.pose().yaw_deg, 165.0)) < 1e-6);
+    }
 }

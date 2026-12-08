@@ -349,7 +349,7 @@ Image build_dynamic_label_mask(const ImageView& bgr) {
 
     const auto npix = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
     std::vector<std::uint8_t> s_arr(npix, 0), v_arr(npix, 0), l_arr(npix, 0);
-    std::vector<std::uint8_t> white_hi(npix, 0), orange_hi(npix, 0);
+    std::vector<std::uint8_t> white_hi(npix, 0), orange_hi(npix, 0), blue_hi(npix, 0);
     const int sc = bgr.channels();
     for (int y = 0; y < h; ++y) {
         const std::uint8_t* sr = bgr.row(y);
@@ -364,6 +364,10 @@ Image build_dynamic_label_mask(const ImageView& bgr) {
             l_arr[idx] = bgr_to_lab_l_u8(p[0], p[1], p[2]);
             if (ss <= 42 && vv >= 232) white_hi[idx] = 255;
             if (hh >= 6 && hh <= 21 && ss >= 165 && vv >= 175) orange_hi[idx] = 255;
+            if (hh >= 96 && hh <= 122 && ss >= 155 && vv >= 160 &&
+                (static_cast<int>(p[0]) - static_cast<int>(p[2])) >= 60) {
+                blue_hi[idx] = 255;
+            }
         }
     }
 
@@ -374,6 +378,8 @@ Image build_dynamic_label_mask(const ImageView& bgr) {
 
     // 1. 白字必须紧邻深色描边外环 (L_u8<=145 占比 >=0.25)，防止冬季果园纯白雪地被误挖。
     bool any_mask = false;
+    bool any_white_text = false;
+    Image white_text(w, h, PixelFormat::Gray8, 0);
     const auto w_cc = label_cc8(white_hi.data(), w, h);
     for (std::size_t ci = 0; ci < w_cc.stats.size(); ++ci) {
         const auto& st = w_cc.stats[ci];
@@ -403,6 +409,61 @@ Image build_dynamic_label_mask(const ImageView& bgr) {
                 for (int xx = 0; xx < rw; ++xx) {
                     if (cm.row(yy)[xx] != 0) {
                         mask.row(y0 + yy)[x0 + xx] = 255;
+                        white_text.row(y0 + yy)[x0 + xx] = 255;
+                        any_mask = true;
+                        any_white_text = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // 1b. 将白描边字下方与周围紧邻的暗色半透明名牌胶囊底框一并并入动态遮罩（限制单块面积防渗入大悬崖暗影）。
+    if (any_white_text) {
+        const Image seed_ring = dilate_binary(white_text.view(), k5.view(), 1);
+        const Image bound_base = dilate_binary(white_text.view(), make_rect_kernel(25, 19).view(), 1);
+        std::vector<std::uint8_t> in_bound(npix, 0);
+        for (int y = 0; y < h; ++y) {
+            const std::uint8_t* br = bound_base.row(y);
+            const std::uint8_t* br_up = (y >= 6) ? bound_base.row(y - 6) : nullptr;
+            const auto off = static_cast<std::size_t>(y * w);
+            for (int x = 0; x < w; ++x) {
+                if (br[x] != 0 || (br_up != nullptr && br_up[x] != 0)) {
+                    in_bound[off + static_cast<std::size_t>(x)] = 1;
+                }
+            }
+        }
+        std::vector<std::uint8_t> visited(npix, 0);
+        std::vector<int> q;
+        q.reserve(512);
+        const std::size_t cap_area = static_cast<std::size_t>(std::max(1800, (w * h) / 120));
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const auto sidx = static_cast<std::size_t>(y * w + x);
+                if (seed_ring.row(y)[x] == 0 || visited[sidx] != 0 || in_bound[sidx] == 0) continue;
+                if (!(l_arr[sidx] <= 150 && s_arr[sidx] <= 95)) continue;
+                visited[sidx] = 1;
+                q.clear();
+                q.push_back(static_cast<int>(sidx));
+                for (std::size_t head = 0; head < q.size() && q.size() <= cap_area; ++head) {
+                    const int cur = q[head];
+                    const int cx = cur % w, cy = cur / w;
+                    auto try_push = [&](int nx, int ny) {
+                        const auto nidx = static_cast<std::size_t>(ny * w + nx);
+                        if (visited[nidx] == 0 && in_bound[nidx] != 0 &&
+                            l_arr[nidx] <= 150 && s_arr[nidx] <= 95) {
+                            visited[nidx] = 1;
+                            q.push_back(static_cast<int>(nidx));
+                        }
+                    };
+                    if (cx > 0) try_push(cx - 1, cy);
+                    if (cx + 1 < w) try_push(cx + 1, cy);
+                    if (cy > 0) try_push(cx, cy - 1);
+                    if (cy + 1 < h) try_push(cx, cy + 1);
+                }
+                if (q.size() <= cap_area) {
+                    for (const int qi : q) {
+                        mask.row(qi / w)[qi % w] = 255;
                         any_mask = true;
                     }
                 }
@@ -419,6 +480,38 @@ Image build_dynamic_label_mask(const ImageView& bgr) {
         for (int yy = st.y; yy < st.y + st.h; ++yy) {
             for (int xx = st.x; xx < st.x + st.w; ++xx) {
                 if (o_cc.labels[static_cast<std::size_t>(yy * w + xx)] == cid) {
+                    mask.row(yy)[xx] = 255;
+                    any_mask = true;
+                }
+            }
+        }
+    }
+
+    // 2b. 屏蔽中小型高饱和亮蓝任务/玩家定位圆环前景（严格限定小连通域与纵横比，绝不误伤大片水域/河流）。
+    const auto bl_cc = label_cc8(blue_hi.data(), w, h);
+    const int max_blue_area = std::min(max_area, std::max(120, static_cast<int>(static_cast<double>(w * h) * 0.004)));
+    const int max_blue_w = std::min(max_bw, std::max(44, w / 5));
+    const int max_blue_h = std::min(max_bh, std::max(44, h / 3));
+    for (std::size_t ci = 0; ci < bl_cc.stats.size(); ++ci) {
+        const auto& st = bl_cc.stats[ci];
+        if (st.area < 16 || st.area > max_blue_area || st.w > max_blue_w || st.h > max_blue_h) continue;
+        const double ar = static_cast<double>(std::max(st.w, st.h)) /
+                          static_cast<double>(std::max(1, std::min(st.w, st.h)));
+        if (ar > 2.5) continue;
+        const int cid = static_cast<int>(ci) + 1;
+        int edge_cnt = 0;
+        for (int yy = st.y; yy < st.y + st.h; ++yy) {
+            for (int xx = st.x; xx < st.x + st.w; ++xx) {
+                if (bl_cc.labels[static_cast<std::size_t>(yy * w + xx)] == cid &&
+                    (xx < 2 || xx >= w - 2 || yy < 2 || yy >= h - 2)) {
+                    ++edge_cnt;
+                }
+            }
+        }
+        if (edge_cnt >= 16) continue;
+        for (int yy = st.y; yy < st.y + st.h; ++yy) {
+            for (int xx = st.x; xx < st.x + st.w; ++xx) {
+                if (bl_cc.labels[static_cast<std::size_t>(yy * w + xx)] == cid) {
                     mask.row(yy)[xx] = 255;
                     any_mask = true;
                 }

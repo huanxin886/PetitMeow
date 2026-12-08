@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(petit_agent VERSION 0.3.0 LANGUAGES CXX)
+project(petit_agent VERSION 0.3.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,6 +28,8 @@ add_library(petit_core STATIC
     src/dialogue_detector.cpp
     src/fish_onnx.cpp
     src/ort_fish_engine.cpp
+    src/ort_session.cpp
+    src/coastal_ai.cpp
     src/water_vision.cpp
     src/water_river_vision.cpp
     src/water_fish_vision.cpp
@@ -47,6 +49,7 @@ add_library(petit_core STATIC
     src/task_patrol.cpp
     src/task_patrol_pickup.cpp
     src/task_assist.cpp
+    src/task_recovery.cpp
     src/nav/homography_stitch.cpp
     src/nav/spherical_stitch.cpp
     src/nav/spherical_graph.cpp
@@ -72,6 +75,9 @@ add_library(petit_core STATIC
 target_include_directories(petit_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
+target_include_directories(petit_core SYSTEM PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+)
 
 if (MSVC)
     target_compile_options(petit_core PRIVATE /W4 /utf-8)
@@ -91,6 +97,9 @@ else()
     if (ZLIB_FOUND)
         target_compile_definitions(petit_core PRIVATE PETIT_HAS_ZLIB=1)
         target_link_libraries(petit_core PUBLIC ZLIB::ZLIB)
+    endif()
+    if (UNIX AND NOT ANDROID)
+        target_link_libraries(petit_core PUBLIC ${CMAKE_DL_LIBS})
     endif()
 endif()
 
@@ -154,6 +163,7 @@ if (PETIT_BUILD_TESTS)
         tests/test_v6_nav_upgrade.cpp
         tests/test_v6_nav_pose_session.cpp
         tests/test_v6_coastal_social.cpp
+        tests/test_v7_ort_models.cpp
     )
     target_link_libraries(petit_agent_tests PRIVATE petit_core)
     target_include_directories(petit_agent_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)

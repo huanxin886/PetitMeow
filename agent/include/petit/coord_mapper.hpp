@@ -53,6 +53,12 @@ public:
     static Result<Insets> parse_safe_insets(std::string_view text);
     static std::optional<Anchor> parse_anchor(std::string_view name);
     static const char* anchor_to_string(Anchor anchor);
+    // 围绕安全区底边做竖向比例缩放（用于 16:10 / 4:3 等窄于 16:9 画面下的底部对话气泡与上钩 OCR ROI 适配）。
+    static Rect scale_bottom_anchored_roi(const Rect& roi,
+                                          int bottom_edge_y,
+                                          int frame_h,
+                                          double vertical_scale,
+                                          int pad_y = 0);
 
     // 从 JSON 字符串增量覆写 points / rois / refHeight（未声明槽位保留下层默认值）。
     Result<bool> apply_profile_json(std::string_view json_text);
@@ -69,12 +75,16 @@ public:
     Rect safe_rect() const { return safe_rect_; }
     double ref_height() const { return ref_height_; }
     double scale() const { return scale_; }
+    // 窄宽高比竖向缩放因子：16:9 及更宽屏（19.5:9 / 20:9 / 21:9）恒为 1.0，16:10 平板为 0.9。
+    double vertical_scale() const;
 
     Point map_point(const PointSpec& spec) const;
     Rect map_roi(const RoiSpec& spec) const;
 
     Point point(std::string_view slot) const;
     Rect roi(std::string_view slot) const;
+    // 仅当 vertical_scale() < 1.0 时按底边锚定缩放并施加 pad_y_720；16:9 / 超宽屏原样返回 roi(slot)。
+    Rect bottom_anchored_roi(std::string_view slot, int pad_y_720 = 0) const;
 
     bool has_point(std::string_view slot) const;
     bool has_roi(std::string_view slot) const;

@@ -32,6 +32,9 @@ inline void emit_err(TaskContext& ctx, std::string_view msg) {
 inline const char* fishing_stop_reason_cn(FishingStopReason reason) {
     switch (reason) {
     case FishingStopReason::CompletedMaxCasts: return "已达目标次数";
+    case FishingStopReason::CustomTargetCatchesReached: return "已达自定义钓获条数";
+    case FishingStopReason::CustomDurationReached: return "已达自定义最长时长";
+    case FishingStopReason::InvalidCustomStop: return "自定义停止条件未设置有效阈值";
     case FishingStopReason::Stopped: return "已手动停止";
     case FishingStopReason::ThermalPaused: return "温控暂停";
     case FishingStopReason::BagFullOrToolBroken: return "背包已满或工具损坏";
@@ -207,7 +210,7 @@ inline bool open_phone_menu(TaskContext& ctx) {
 
 inline bool close_phone_menu(TaskContext& ctx) {
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return false;
-    const Point close_pt = map_pt_720(*ctx.mapper, 80.0, 69.0);
+    const Point close_pt = map_pt_720(*ctx.mapper, 83.0, 71.0);
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (ctx.should_stop()) return false;
         auto cap = ctx.frames->capture();
@@ -253,7 +256,7 @@ inline bool is_monthly_card_overlay_texts(const std::vector<std::string>& texts)
     return contains_any_keyword(texts, kMonthlyKeywords);
 }
 
-// 关闭安全领奖/月卡遮挡弹窗（命中付费/续费/充值/消耗/前往/退出关键词时严禁自动点击）。
+// 关闭安全领奖/月卡/好友互动总结遮挡弹窗（命中付费/续费/充值/消耗/前往/退出关键词时严禁自动点击）。
 inline bool dismiss_blocking_overlay_if_safe(TaskContext& ctx,
                                              const ImageView& frame,
                                              std::string* out_kind = nullptr) {
@@ -271,11 +274,45 @@ inline bool dismiss_blocking_overlay_if_safe(TaskContext& ctx,
         }
         return texts;
     };
+
+    // 优先走零 OCR 极速预检的「好友互动总结」通道：仅在视觉命中时对标题区做单次轻 OCR 确认。
+    if (const auto fhit = detect_friend_summary_popup(frame, *ctx.mapper); fhit.has_value()) {
+        const auto title_texts = collect_texts(ctx.mapper->map_roi(kFriendSummaryTitleRoiSpec));
+        if (!contains_any_keyword(title_texts, blocking_exit_forbid_keywords()) &&
+            contains_any_keyword(title_texts, friend_summary_keywords())) {
+            if (out_kind != nullptr) {
+                *out_kind = "friend_summary";
+            } else {
+                emit_info(ctx, "检测到「好友互动总结」弹窗遮挡画面，已点击右上关闭按钮 (" +
+                                   std::to_string(fhit->close_pt.x) + "," + std::to_string(fhit->close_pt.y) + ")");
+            }
+            (void)ctx.touch->click(fhit->close_pt.x, fhit->close_pt.y);
+            ctx.clock->sleep_s(0.55);
+            return true;
+        }
+    }
+
     const auto prompt_texts = collect_texts(ctx.mapper->roi("blocking_prompt"));
     const auto modal_texts = collect_texts(ctx.mapper->roi("blocking_modal"));
     std::vector<std::string> combined = prompt_texts;
     combined.insert(combined.end(), modal_texts.begin(), modal_texts.end());
 
+    if (contains_any_keyword(combined, blocking_exit_forbid_keywords())) {
+        return false;
+    }
+    if (contains_any_keyword(combined, friend_summary_keywords())) {
+        const Point close_pt = locate_friend_summary_close_button(frame, *ctx.mapper)
+                                   .value_or(ctx.mapper->map_point(kFriendSummaryClosePointSpec));
+        if (out_kind != nullptr) {
+            *out_kind = "friend_summary";
+        } else {
+            emit_info(ctx, "检测到「好友互动总结」弹窗遮挡画面，已点击关闭按钮 (" +
+                               std::to_string(close_pt.x) + "," + std::to_string(close_pt.y) + ")");
+        }
+        (void)ctx.touch->click(close_pt.x, close_pt.y);
+        ctx.clock->sleep_s(0.55);
+        return true;
+    }
     if (contains_any_keyword(combined, blocking_overlay_forbid_keywords())) {
         return false;
     }
@@ -297,6 +334,25 @@ inline bool dismiss_blocking_overlay_if_safe(TaskContext& ctx,
     (void)ctx.touch->click(pt.x, pt.y);
     ctx.clock->sleep_s(0.45);
     return true;
+}
+
+// 节流零 OCR 预检「好友互动总结」弹窗并在标题 OCR 确认后自动关闭（常规帧零 OCR 开销）。
+inline bool dismiss_friend_summary_if_present(TaskContext& ctx,
+                                              const ImageView& frame,
+                                              double& last_check_t,
+                                              double interval_s = 1.2) {
+    if (!ctx.mapper || !ctx.touch || !ctx.clock || frame.empty()) {
+        return false;
+    }
+    const double now = ctx.clock->now_s();
+    if ((now - last_check_t) < interval_s) {
+        return false;
+    }
+    last_check_t = now;
+    if (!detect_friend_summary_popup(frame, *ctx.mapper).has_value()) {
+        return false;
+    }
+    return dismiss_blocking_overlay_if_safe(ctx, frame);
 }
 
 // 按 interval_s 节流检测右上角「友邻来电」胶囊并自动点击红色挂断钮。
@@ -340,6 +396,41 @@ inline void click_close_x_or_fallback(TaskContext& ctx, const ImageView& frame, 
 }
 
 // 闭环浮标瞄准抛竿（供定点/海岸/河流/街市钓鱼复用）。
+void ensure_rod_equipped(TaskContext& ctx, const ImageView& frame);
+
+// 收线后未见真实渔获提示时，检查屏幕中央是否出现断线/脱钩提示（对齐上游 d70ea9e）。
+inline bool is_line_snap_after_reel(TaskContext& ctx) {
+    if (!ctx.frames || !ctx.ocr || !ctx.mapper) return false;
+    auto cap = ctx.frames->capture();
+    if (!cap.ok() || cap.value.empty()) return false;
+    std::vector<std::string> texts;
+    for (const auto& h : ocr_roi(ctx, cap.value.view(), ctx.mapper->roi("center_toast"))) {
+        if (!h.text.empty()) texts.push_back(h.text);
+    }
+    return is_line_snap_texts(texts);
+}
+
+// 钓鱼空闲边界检测右上角「络米足迹」橙色礼物角标并顺手领奖（对齐上游 4abccee，纯触控适配移动端）。
+struct HudFootprintsClaimState {
+    double cooldown_until = -1e9;
+    int attempts = 0;
+    int total_claimed = 0;
+};
+
+struct HudFootprintsClaimResult {
+    bool triggered = false;
+    int claimed = 0;
+    bool returned_to_hud = true;
+    std::string reason;
+};
+
+HudFootprintsClaimResult maybe_claim_hud_footprints(TaskContext& ctx,
+                                                    const ImageView& frame,
+                                                    HudFootprintsClaimState& state,
+                                                    double after_claim_cooldown_s = 25.0,
+                                                    double zero_claim_cooldown_s = 300.0,
+                                                    double open_fail_cooldown_s = 180.0);
+
 struct AimCastResult {
     bool cast_released = false;
     bool hit_fish = false;

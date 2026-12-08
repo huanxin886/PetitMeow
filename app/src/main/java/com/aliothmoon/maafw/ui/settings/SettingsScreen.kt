@@ -1,9 +1,31 @@
 package com.aliothmoon.maafw.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import com.aliothmoon.maafw.domain.ProjectMetadata
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.settings.search.SearchCondition
@@ -11,10 +33,15 @@ import com.aliothmoon.maafw.settings.search.SettingAnchors
 import com.aliothmoon.maafw.settings.search.SettingSearchEntry
 import com.aliothmoon.maafw.settings.search.SettingSearchIndex
 import com.aliothmoon.maafw.settings.search.SettingsSections
+import com.aliothmoon.maafw.theme.MaaMotion
 import com.aliothmoon.maafw.theme.OpaqueTheme
+import com.aliothmoon.maafw.theme.ThemeStyle
+import com.aliothmoon.maafw.theme.colorSchemeOf
+import com.aliothmoon.maafw.theme.isPureBlackSurface
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchField
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchResults
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
+import com.aliothmoon.maafw.ui.settings.search.anchorRevealToken
 import com.aliothmoon.maafw.ui.settings.search.sectionRevealToken
 import android.content.Context
 import android.content.Intent
@@ -83,11 +110,17 @@ import com.aliothmoon.maafw.ui.components.MaaValueSlider
 import timber.log.Timber
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.aliothmoon.maafw.theme.MaaIcons
+import com.aliothmoon.maafw.ui.components.CardCollapse
+import com.aliothmoon.maafw.ui.components.CardExpand
+import com.aliothmoon.maafw.ui.components.LocalCardRowBleed
+import com.aliothmoon.maafw.ui.components.MaaExpandChevron
+import com.aliothmoon.maafw.ui.components.MaaSettingIcon
 import com.aliothmoon.maafw.ui.components.MaaSettingNavRow
 import com.aliothmoon.maafw.ui.components.MaaSettingRow
 import com.aliothmoon.maafw.ui.components.MaaSettingSwitchRow
 import com.aliothmoon.maafw.ui.components.MaaSettingsSection
 import com.aliothmoon.maafw.ui.components.ThemeStylePicker
+import com.aliothmoon.maafw.ui.components.cardRowClickable
 import com.aliothmoon.maafw.ui.components.themeStyleNameRes
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -222,19 +255,11 @@ private fun DisplaySection(
             )
         }
         SettingSearchTarget(SettingAnchors.THEME_STYLE) {
-            MaaSettingRow(
-                title = stringResource(R.string.settings_theme_style),
-                icon = MaaIcons.Palette,
-                description = stringResource(R.string.ui_style_picker_hint),
-                value = stringResource(themeStyleNameRes(state.themeStyle)),
-                footerInset = false,
-                footer = {
-                    ThemeStylePicker(
-                        selected = state.themeStyle,
-                        themeMode = state.themeMode,
-                        onSelect = { onIntent(SessionIntent.SetThemeStyle(it)) },
-                    )
-                },
+            ThemeStyleDrawerSetting(
+                selected = state.themeStyle,
+                themeMode = state.themeMode,
+                revealToken = anchorRevealToken(SettingAnchors.THEME_STYLE),
+                onSelect = { onIntent(SessionIntent.SetThemeStyle(it)) },
             )
         }
         SettingSearchTarget(SettingAnchors.UI_SCALE) {
@@ -258,6 +283,272 @@ private fun DisplaySection(
             )
         }
     }
+}
+
+/**
+ * 主题风格可折叠抽屉：默认收起为清爽单行（当前风格名 + 亮暗自适应色板点 + 旋转箭头），
+ * 点击整行平滑展开内嵌抽屉容器，设置搜索命中时经 [revealToken] 自动展开高亮
+ */
+@Composable
+private fun ThemeStyleDrawerSetting(
+    selected: ThemeStyle,
+    themeMode: ThemeMode,
+    revealToken: Any?,
+    onSelect: (ThemeStyle) -> Unit,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    if (revealToken != null) {
+        LaunchedEffect(revealToken) { expanded = true }
+    }
+
+    val style = MaaTheme.style
+    val scheme = MaterialTheme.colorScheme
+    val systemDark = isSystemInDarkTheme()
+    val isDark = when (themeMode) {
+        ThemeMode.System -> systemDark
+        ThemeMode.Light -> false
+        ThemeMode.Dark, ThemeMode.PureDark -> true
+    }
+    val pureBlack = themeMode == ThemeMode.PureDark
+    val isPureBlackSurface = scheme.isPureBlackSurface()
+    val isGlassSurface = scheme.background == Color.Transparent
+    val previewScheme = remember(selected, isDark, pureBlack) {
+        colorSchemeOf(selected, dark = isDark, pureBlack = pureBlack)
+    }
+
+    // 当 tertiary 与 primary 同色相（DEFAULT / SEMI_DESIGN）时回落 primaryContainer，保证三枚色点各有区分
+    val primaryDot by animateColorAsState(
+        targetValue = previewScheme.primary,
+        animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
+        label = "themeDrawerPrimaryDot",
+    )
+    val accentTarget = if (previewScheme.tertiary.copy(alpha = 1f) != previewScheme.primary.copy(alpha = 1f)) {
+        previewScheme.tertiary
+    } else {
+        previewScheme.primaryContainer
+    }
+    val accentDot by animateColorAsState(
+        targetValue = accentTarget,
+        animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
+        label = "themeDrawerAccentDot",
+    )
+    val secondaryDot by animateColorAsState(
+        targetValue = previewScheme.secondary,
+        animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
+        label = "themeDrawerSecondaryDot",
+    )
+
+    val pillShape = RoundedCornerShape(style.radii.inner)
+    val pillContainerColor by animateColorAsState(
+        targetValue = when {
+            expanded -> scheme.primaryContainer.copy(alpha = if (isDark) 0.55f else 0.72f)
+            style.useTonalElevationOnly && !isPureBlackSurface -> scheme.surfaceContainerLow
+            else -> scheme.surfaceContainerHigh
+        },
+        animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
+        label = "themeDrawerPillBg",
+    )
+    val pillContentColor by animateColorAsState(
+        targetValue = if (expanded) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+        animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
+        label = "themeDrawerPillFg",
+    )
+    val pillBorderColor by animateColorAsState(
+        targetValue = when {
+            expanded -> scheme.primary.copy(alpha = 0.38f)
+            isPureBlackSurface -> scheme.outline.copy(alpha = 0.6f)
+            !style.useTonalElevationOnly || isGlassSurface -> scheme.outline.copy(alpha = 0.45f)
+            else -> scheme.primary.copy(alpha = 0f)
+        },
+        animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
+        label = "themeDrawerPillBorder",
+    )
+
+    val title = stringResource(R.string.settings_theme_style)
+    val activeStyleName = stringResource(themeStyleNameRes(selected))
+    val stateLabel = stringResource(
+        if (expanded) R.string.ui_style_drawer_expanded else R.string.ui_style_drawer_collapsed,
+    )
+    val actionLabel = stringResource(
+        if (expanded) R.string.common_collapse_action else R.string.common_expand_action,
+    )
+    val toggleDrawer = { expanded = !expanded }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                // 排在点击修饰符之前，使合并后的按钮语义保留「已展开/已收起」状态与「展开/收起」操作标签
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    stateDescription = stateLabel
+                    onClick(label = actionLabel) {
+                        toggleDrawer()
+                        true
+                    }
+                }
+                .cardRowClickable(LocalCardRowBleed.current, onClick = toggleDrawer)
+                .heightIn(min = MaaDesignTokens.RowHeight.setting)
+                .padding(vertical = MaaDesignTokens.Spacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.md),
+        ) {
+            MaaSettingIcon(MaaIcons.Palette)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = scheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(pillShape)
+                                .background(pillContainerColor)
+                                .then(
+                                    if (pillBorderColor.alpha > 0f) {
+                                        Modifier.border(
+                                            width = MaaDesignTokens.Separator.thickness,
+                                            color = pillBorderColor,
+                                            shape = pillShape,
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .padding(
+                                    horizontal = MaaDesignTokens.Spacing.sm,
+                                    vertical = MaaDesignTokens.Spacing.xxsLg,
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                        ) {
+                            ThemeStyleSwatchDots(
+                                primary = primaryDot,
+                                accent = accentDot,
+                                secondary = secondaryDot,
+                                outline = previewScheme.outline,
+                            )
+                            Text(
+                                text = activeStyleName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = pillContentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = stringResource(R.string.ui_style_picker_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+            MaaExpandChevron(expanded)
+        }
+
+        // 柔和分隔与内边距放在 AnimatedVisibility 内，保证收起态无残余底部留白
+        AnimatedVisibility(
+            visible = expanded,
+            enter = CardExpand,
+            exit = CardCollapse,
+        ) {
+            val dividerColor = if (style.useTonalElevationOnly && !isPureBlackSurface) {
+                scheme.outlineVariant.copy(alpha = 0.55f)
+            } else {
+                scheme.outlineVariant
+            }
+            // 内嵌抽屉槽底色比外层卡片略沉一档，让 5 套预览卡自然浮出层级
+            val drawerContainerColor = when {
+                isDark -> scheme.surfaceContainerLowest
+                style.useTonalElevationOnly -> scheme.surfaceContainer
+                else -> scheme.surfaceContainerLow
+            }
+            val drawerShape = RoundedCornerShape(style.radii.inner)
+            val drawerBorder = when {
+                isPureBlackSurface -> BorderStroke(
+                    MaaDesignTokens.Separator.thickness,
+                    scheme.outline.copy(alpha = 0.6f),
+                )
+                isGlassSurface -> BorderStroke(
+                    MaaDesignTokens.Separator.thickness,
+                    scheme.outline.copy(alpha = 0.45f),
+                )
+                style.useTonalElevationOnly -> null
+                else -> BorderStroke(MaaDesignTokens.Separator.thickness, scheme.outlineVariant)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = MaaDesignTokens.Spacing.md),
+                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+            ) {
+                HorizontalDivider(
+                    thickness = MaaDesignTokens.Separator.thickness,
+                    color = dividerColor,
+                )
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = drawerShape,
+                    color = drawerContainerColor,
+                    border = drawerBorder,
+                ) {
+                    ThemeStylePicker(
+                        selected = selected,
+                        themeMode = themeMode,
+                        onSelect = onSelect,
+                        modifier = Modifier.padding(MaaDesignTokens.Spacing.sm),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeStyleSwatchDots(
+    primary: Color,
+    accent: Color,
+    secondary: Color,
+    outline: Color,
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ThemeSwatchDot(fill = primary, outline = outline)
+        ThemeSwatchDot(fill = accent, outline = outline)
+        ThemeSwatchDot(fill = secondary, outline = outline)
+    }
+}
+
+@Composable
+private fun ThemeSwatchDot(fill: Color, outline: Color) {
+    Box(
+        modifier = Modifier
+            .size(MaaDesignTokens.IconSize.dotMd)
+            .clip(CircleShape)
+            .background(fill)
+            .border(
+                width = MaaDesignTokens.Separator.thickness,
+                color = outline.copy(alpha = 0.6f),
+                shape = CircleShape,
+            ),
+    )
 }
 
 @Composable

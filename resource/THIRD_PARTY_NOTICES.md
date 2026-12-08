@@ -16,6 +16,7 @@
 | **MaaFramework** | [MaaXYZ/MaaFramework](https://github.com/MaaXYZ/MaaFramework) `v5.16.1`（`arm64-v8a`） | `LGPL-3.0-only` | [licenses/MaaFramework-LGPL-3.0.md](licenses/MaaFramework-LGPL-3.0.md) | 图像识别与自动化核心运行时、Native Controller、Custom Controller、AgentServer 与内置 OCR / ONNX 推理 |
 | **MaaCommonAssets** | [MaaXYZ/MaaCommonAssets](https://github.com/MaaXYZ/MaaCommonAssets/tree/dabcd4681ac990dc4361de26416d986abd80e4aa/OCR/ppocr_v6/small)（`dabcd4681ac990dc4361de26416d986abd80e4aa`） | `MIT` | [licenses/MaaCommonAssets-MIT.txt](licenses/MaaCommonAssets-MIT.txt) | 预打包 `PP-OCRv6 small` ONNX 模型与字典分发 |
 | **PaddleOCR** | [PaddlePaddle/PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) | `Apache-2.0` | [licenses/PaddleOCR-Apache-2.0.txt](licenses/PaddleOCR-Apache-2.0.txt) | `PP-OCRv6 small` 模型上游权重与词典来源 |
+| **ONNX Runtime C API Header** | [microsoft/onnxruntime](https://github.com/microsoft/onnxruntime) `v1.17.3` (`onnxruntime_c_api.h`) | `MIT` | [licenses/OnnxRuntime-MIT.txt](licenses/OnnxRuntime-MIT.txt) | 仅作为 C++ Agent 动态调用运行时 `libonnxruntime.so`（`GetApi(17)`）的 ABI 头文件声明 |
 | **sentry-android-core** | [getsentry/sentry-java](https://github.com/getsentry/sentry-java) `8.58.0` | `MIT` | [licenses/Sentry-MIT.txt](licenses/Sentry-MIT.txt) | 可选匿名崩溃与脱敏失败诊断上报 SDK（默认关闭 opt-in，禁用 `auto-init`，默认零截图与零附件；仅在额外单独开启二级故障截图开关后附带最多 1 张涂黑右下角 UID 且 `<= 250 KiB` 的 JPEG，兼容自建 GlitchTip；与 `AGPL-3.0-only` 兼容） |
 
 > 注：上游 `MaaPetit` 桌面客户端使用的 `MistEO/MXU` **未被** PetitMeow 引入，因此本仓库未复制 `MXU-AGPL-3.0.txt`。
@@ -31,9 +32,12 @@
 | `resource/model/ocr/det.onnx` | PP-OCRv6 文本检测 | 是（OCR） | `9893172` | `66c0f34caaf432553710fd9973a7134d8cf924db7109310c3d2562dcc39b209d` | MaaCommonAssets (`MIT`) / PaddleOCR (`Apache-2.0`) |
 | `resource/model/ocr/rec.onnx` | PP-OCRv6 文本识别 | 是（OCR） | `21146753` | `7dcf6298d77d2a6eb44c1ebeed990826ca895a9c68d955a3eace00763d052949` | MaaCommonAssets (`MIT`) / PaddleOCR (`Apache-2.0`) |
 | `resource/model/ocr/keys.txt` | PP-OCRv6 字典 | 是（OCR） | `74947` | `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d` | MaaCommonAssets (`MIT`) / PaddleOCR (`Apache-2.0`) |
-| `resource/model/detect/fishing/fish_n_640.onnx` | 鱼影检测（640×640 YOLO，`fp16-weights`） | 否（可选） | `4978850` | `5d434b9de5d5c10d2b2dc042fa358d0d2124a37d5e0f5738b5cb5bd6ac307639` | `mywen35-beep/XXB`（`GPL-3.0-only` / Ultralytics `AGPL-3.0`） |
+| `resource/model/detect/fishing/fish_n_640.onnx` | 鱼影检测兜底模型（640×640 YOLO，`fp16-weights`） | 否（可选） | `4978850` | `5d434b9de5d5c10d2b2dc042fa358d0d2124a37d5e0f5738b5cb5bd6ac307639` | `mywen35-beep/XXB`（`GPL-3.0-only` / Ultralytics `AGPL-3.0`） |
+| `resource/model/detect/fishing/fish_det.onnx` | 鱼影/金鱼主检测模型（640×384 YOLOv8n，`fp16-weights`） | 否（可选） | `6373257` | `5a36f67c3aa35ce8feddf5f85145c6d6e98c8e33791a30d53b4fca0b9add085a` | `architect9331/MaaPetit` `v0.2.1`（`AGPL-3.0-only`） |
+| `resource/model/coastal/reticle_cls.onnx` | 抛竿圈四分类模型（96×96 `none/miss/solid/red`，`fp16-weights`） | 否（可选） | `114669` | `53592c4272f6b5c42d63ef86dda6a02de44f9d9c92d3c3c3894f2e7d77a991d0` | `architect9331/MaaPetit` `v0.2.1`（`AGPL-3.0-only`） |
+| `resource/model/coastal/coastal_seg.onnx` | 海岸水体与木码头语义分割模型（320×192 MobileNetV2-FPN，`fp16-weights`） | 否（可选） | `3855573` | `d69fd199bfed968868827d2038109cb21c3b043e7a7d692e55765bd9ce28c20a` | `architect9331/MaaPetit` `v0.2.1`（`AGPL-3.0-only`） |
 | `resource/data/redeem_codes.json` | 内置公测兑换码清单（11 项，更新于 `2026-12-04`） | 是（兑换任务） | `235` | `d5548256f305be9e16d9627c19ee8bcf07a146cc7c8691050d48a96f7909a9bf` | 只读复制自 `architect9331/MaaPetit` `resource/data/redeem_codes.json`（`AGPL-3.0-only`，仅本地离线读取） |
-| `resource/icon.png` | 默认应用与 PI 图标 | 否 | `331983` | `6ba1cdd4d4d22c68fbfa89868aa546b449625e81adf413ce26ba460493e9a153` | 本项目手绘蜡笔风鹊可图标（保留《星布谷地》原角色及相关权利人权益） |
+| `resource/icon.png` | 默认应用与 PI 图标 | 否 | `290787` | `fdb35309fe19b5539bef3c0ce018caf1ebddddd4e365204eca9b3957055cdbda` | 本项目手绘粗蜡笔风缇卡图标（保留《星布谷地》原角色及相关权利人权益） |
 
 ---
 

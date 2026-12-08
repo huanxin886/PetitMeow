@@ -465,6 +465,7 @@ VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
 }
 
 bool StallDetector::update(bool commanding_move, const VoObservation& vo) {
+    last_sample_zero_motion_ = false;
     if (!commanding_move) {
         stuck_count_ = 0;
         return false;
@@ -479,6 +480,7 @@ bool StallDetector::update(bool commanding_move, const VoObservation& vo) {
     }
     if (disp < min_motion_px_) {
         ++stuck_count_;
+        last_sample_zero_motion_ = true;
     } else {
         stuck_count_ = 0;
     }
@@ -519,6 +521,7 @@ void PoseEstimator2D::reset(double x, double y, double yaw_deg,
     has_anchor_ = true;
     anchor_xy_ = {x, y};
     last_yaw_inferred_ = false;
+    last_yaw_locked_ = false;
     reset_visual_window();
     reset_inference_accumulators();
 }
@@ -649,17 +652,21 @@ void PoseEstimator2D::apply_map_anchor(double x, double y, double yaw_deg,
     double nyaw = normalize_angle_deg(yaw_deg);
     double eff_sy = std::max(0.0, sigma_yaw_deg);
     last_yaw_inferred_ = false;
+    last_yaw_locked_ = false;
     const bool heading_unknown = (!pose_.yaw_known) || (!yaw_known);
+    const bool had_non_forward_move = (max_abs_move_rel_deg_ > 15.0);
+    const bool had_in_place_cam_turn = (std::abs(post_walk_dyaw_deg_) > 15.0);
+    const bool body_decoupled_from_camera = had_non_forward_move || had_in_place_cam_turn;
 
-    // 锚点间纯前向无卡墙直行后（max_abs_move_rel_deg <= 10°，严防横移/后退污染 W 航向），
-    // 若当前/传入航向未知或与真实位移夹角 >= 55°，反推真实相机 W 航向。
+    // 真机物理实测：M 图橙色箭头代表角色身体朝向 (body_yaw)，绝非相机镜头朝向 (camera_yaw)。
+    // 任意摇杆推角（含斜推/倒推）或停步后原地转镜下，只要锚点间无卡墙且净位移足够，直接利用模型预期方位
+    // pred_bearing = atan2(cmd_dx_, -cmd_dy_) 与实际位移方位 real_bearing = atan2(real_dx, -real_dy)
+    // 之差精确反推真实相机航向：inferred = pose_.yaw_deg + angle_diff(real_bearing, pred_bearing)。
     const double cmd_net = std::hypot(cmd_dx_, cmd_dy_);
-    const bool pure_forward_walk = (max_abs_move_rel_deg_ <= 10.0);
     const bool can_infer =
         has_anchor_ && !had_stall_ && targets_since_anchor_ == 0 &&
-        pure_forward_walk &&
         (walk_sec_ + sprint_sec_) >= 0.30 && cmd_path_len_ >= 0.45 &&
-        (cmd_net / std::max(1e-6, cmd_path_len_)) >= 0.88 &&
+        (cmd_net / std::max(1e-6, cmd_path_len_)) >= 0.80 &&
         walk_after_turn_tiles_ <= 0.60 &&
         std::abs(walk_dyaw_deg_) <= 95.0 && std::abs(post_walk_dyaw_deg_) <= 95.0;
 
@@ -667,17 +674,23 @@ void PoseEstimator2D::apply_map_anchor(double x, double y, double yaw_deg,
         const double real_dx = x - anchor_xy_.x;
         const double real_dy = y - anchor_xy_.y;
         const double real_net = std::hypot(real_dx, real_dy);
-        if (real_net >= 0.55) {
-            const double bearing = normalize_angle_deg(std::atan2(real_dx, -real_dy) * kRadToDeg);
-            const double inferred = normalize_angle_deg(bearing + 0.5 * walk_dyaw_deg_ + post_walk_dyaw_deg_);
+        if (real_net >= 0.45) {
+            const double pred_bearing = normalize_angle_deg(std::atan2(cmd_dx_, -cmd_dy_) * kRadToDeg);
+            const double real_bearing = normalize_angle_deg(std::atan2(real_dx, -real_dy) * kRadToDeg);
+            const double inferred = normalize_angle_deg(
+                pose_.yaw_deg + angle_diff_deg(real_bearing, pred_bearing));
             if (heading_unknown) {
                 nyaw = inferred;
                 last_yaw_inferred_ = true;
                 eff_sy = std::min(eff_sy, 10.0);
-            } else if (real_net >= 1.0 &&
+            } else if (body_decoupled_from_camera) {
+                nyaw = inferred;
+                last_yaw_inferred_ = true;
+                eff_sy = std::min(eff_sy, 12.0);
+            } else if (real_net >= 0.85 &&
                        std::abs(walk_dyaw_deg_) <= 45.0 &&
                        std::abs(post_walk_dyaw_deg_) <= 8.0 &&
-                       std::abs(angle_diff_deg(inferred, nyaw)) >= 55.0) {
+                       std::abs(angle_diff_deg(inferred, nyaw)) >= 35.0) {
                 nyaw = inferred;
                 last_yaw_inferred_ = true;
                 eff_sy = 12.0;
@@ -685,8 +698,11 @@ void PoseEstimator2D::apply_map_anchor(double x, double y, double yaw_deg,
         }
     }
 
-    if (!last_yaw_inferred_ && !yaw_known && pose_.yaw_known) {
+    // 核心防反走锁：未触发位移反推时，若刚斜推/倒推摇杆或停步原地转镜（橙箭头仍留旧身体朝向）或传入航向未知，
+    // 严禁用身体箭头覆写已知的 pose_.yaw_deg！
+    if (!last_yaw_inferred_ && pose_.yaw_known && (!yaw_known || body_decoupled_from_camera)) {
         nyaw = pose_.yaw_deg;
+        last_yaw_locked_ = true;
     }
 
     pose_.x = x;
@@ -799,19 +815,19 @@ std::vector<MapSwipeCmd> plan_spiral_map_swipes(int max_rings,
 
 void sanitize_calibration(CalibrationData& calib) {
     if (!std::isfinite(calib.v_walk) || calib.v_walk <= 0.0) {
-        calib.v_walk = 3.2;
+        calib.v_walk = 1.30;
     } else {
         calib.v_walk = std::clamp(calib.v_walk, 0.5, 8.0);
     }
 
     if (!std::isfinite(calib.v_slow_walk) || calib.v_slow_walk <= 0.0) {
-        calib.v_slow_walk = std::clamp(calib.v_walk * 0.55, 0.25, calib.v_walk);
+        calib.v_slow_walk = std::clamp(calib.v_walk * (0.75 / 1.30), 0.25, calib.v_walk);
     } else {
         calib.v_slow_walk = std::clamp(calib.v_slow_walk, 0.25, calib.v_walk);
     }
 
     if (!std::isfinite(calib.v_sprint) || calib.v_sprint <= 0.0) {
-        calib.v_sprint = std::clamp(calib.v_walk * 1.5, calib.v_walk, 12.0);
+        calib.v_sprint = std::clamp(calib.v_walk * (1.65 / 1.30), calib.v_walk, 12.0);
     } else {
         calib.v_sprint = std::clamp(calib.v_sprint, calib.v_walk, 12.0);
     }

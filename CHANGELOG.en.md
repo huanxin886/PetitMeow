@@ -8,6 +8,21 @@
 
 ## [Unreleased]
 
+## [0.3.1-beta.1] - 2026-12-09
+
+### ✨ Features
+
+- (Full Upstream `MaaPetit v0.2.1`–`v0.2.2` Coastal AI & Fishing Parity) Integrated lightweight FP16 `coastal_seg.onnx`, `fish_det.onnx`, and `reticle_cls.onnx` models via pure C++20 `OrtSession`:
+  - **Pure Vision+ONNX Coastal Handover & 4-DOF Shore Odometry**: Disables offline map-nav overrides once on the coast, running PC-tuned 2D distance-field iso-contour patrol with 4-DOF landmark odometry (`extract_shore_features` / `match_shore_progress` / `place_history` + mobile joystick/HUD masking to catch boulder dead-ends in 2–6s), deepened wooden-pier inland bypass (`b414e5a`), mobile-calibrated S-curve turnaround, and zero-ocean in-place 360° anti-inland-drift guard.
+  - **Auto-Claim HUD Footprints & Custom Stop Guards**: Ported `4abccee` (0-OCR gift-badge pre-filter + tight OCR pure-touch claim for「络米足迹」during Fixed & Coastal fishing) and `d70ea9e` (custom catch-count/duration stop options + line-snap false-catch prevention; 142 interface options).
+  - **MirrorChyan (`PetitMeow`) Accelerated Channel & Refreshed Icon**: Enabled `mirrorchyan_rid: PetitMeow` in `petitmeow.pi-profile.yaml` and `resource/interface.json`, refreshed the hand-drawn crayon Quece app/README icon, and added the collapsible UI theme-style drawer.
+
+### 🚀 Improvements & Fixes
+
+- (Instant Bite Detection Across All Fishing Modes) Fixed the ~1.1 FPS wait-bite stall caused by unconditional `center_toast` OCR every 0.45s and ungated template search: unified all 5 fishing modes (`Coastal`, `Fixed`, `River`, `Bazaar`, `AutoReel`, plus `ExplorationAssist`) onto `<3ms` cast-button gold-ring short-circuiting (expanded `{65,72,78,86}` breathing radii & dusk gold tolerance) + gated HSV refine, restoring ~14 FPS (65–78ms/frame) live wait-bite responsiveness and removing unnecessary OCR during aiming and cast confirmation.
+- (Closed-Loop Camera Centering & Dynamic Fish Trajectory Interception) Added `center_camera_on_fish` to rotate the camera toward off-axis fish shadows by true bearing (`atan2`), align character facing forward, and restore patrol heading post-cast; added `FishTrajectoryTracker` with 0.12s sliding-window weighted velocity/turn-acceleration estimation, instant U-turn momentum reset, occlusion extrapolation, and two-step dynamic intercept lead prediction.
+- (Tidal Shallow Fish Recall & Verification) Extended `detect_fish_shadows` water gating for turquoise tidal shallows while preserving dry-land zero-ocean guards; expanded offline C++ unit tests to 135/135 passing alongside 101/101 golden vision benchmark.
+
 ## [0.3.0] - 2026-12-08
 
 ### ✨ Features

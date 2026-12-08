@@ -9,11 +9,13 @@
 #include <mutex>
 #include <utility>
 
+#include "petit/dialogue_detector.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/homography_stitch.hpp"
 #include "petit/nav/spherical_stitch.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/png_loader.hpp"
+#include "petit/task_recovery.hpp"
 #include "../task_internal.hpp"
 
 namespace petit::nav {
@@ -23,8 +25,8 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr std::size_t kMaxSessionAnchors = 512;
-constexpr double kMobilePhoneCloseX = 80.0;
-constexpr double kMobilePhoneCloseY = 69.0;
+constexpr double kMobilePhoneCloseX = 83.0;
+constexpr double kMobilePhoneCloseY = 71.0;
 // RAII 地图浮层守卫：只要 open_mobile_map 成功，任何早退路径离开作用域前都必点右上角 X 关闭。
 class MapOverlayGuard {
 public:
@@ -119,77 +121,275 @@ void sleep_interruptible(TaskContext& ctx, double seconds) {
     }
 }
 
-// 移动端大地图入口：phone_button (62,34) -> 滚动 -> map (282,570) 等待 settle_s。严禁发送 keyevent 4！
+// 若当前停留在手机应用菜单页面，点击外侧关闭钮 (83,71) 最多 3 次并等待 0.60s 确认彻底回到主世界。
+void dismiss_phone_menu_if_open(TaskContext& ctx, const ImageView* initial_fv = nullptr) {
+    if (!ctx.touch || !ctx.mapper || !ctx.clock || ctx.should_stop()) return;
+    const Point close_phone = petit::detail::map_pt_720(*ctx.mapper, kMobilePhoneCloseX, kMobilePhoneCloseY);
+
+    auto check_open = [&](const ImageView* fv_opt) -> bool {
+        if (fv_opt != nullptr && !fv_opt->empty()) {
+            return petit::detail::is_phone_menu_open(ctx, *fv_opt);
+        }
+        if (!ctx.frames) return false;
+        auto cap = ctx.frames->capture();
+        return cap.ok() && !cap.value.empty() && petit::detail::is_phone_menu_open(ctx, cap.value.view());
+    };
+
+    if (!check_open(initial_fv)) return;
+    for (int attempt = 0; attempt < 3 && !ctx.should_stop(); ++attempt) {
+        (void)ctx.touch->click(close_phone.x, close_phone.y);
+        sleep_interruptible(ctx, 0.60);
+        if (!check_open(nullptr)) break;
+    }
+}
+
+// 手机网格中轴匀速下滑一轮并末端停顿 60ms 消惯性；Accessibility 单指模式退回慢速 swipe。
+void scroll_phone_grid_down(TaskContext& ctx) {
+    if (!ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) return;
+    const Point s_from = petit::detail::map_pt_720(*ctx.mapper, 350.0, 520.0);
+    const Point s_to = petit::detail::map_pt_720(*ctx.mapper, 350.0, 220.0);
+    const auto& cap = ctx.touch->capability();
+    if (cap.mode == BackendMode::Accessibility) {
+        (void)ctx.touch->swipe(s_from.x, s_from.y, s_to.x, s_to.y, 300, 0);
+        return;
+    }
+    constexpr int kSteps = 10;
+    if (!ctx.touch->down(0, s_from.x, s_from.y)) {
+        (void)ctx.touch->swipe(s_from.x, s_from.y, s_to.x, s_to.y, 300, 0);
+        return;
+    }
+    for (int s = 1; s <= kSteps && !ctx.should_stop(); ++s) {
+        const double t = static_cast<double>(s) / static_cast<double>(kSteps);
+        const int mx = static_cast<int>(std::lround(static_cast<double>(s_from.x) +
+                                                    static_cast<double>(s_to.x - s_from.x) * t));
+        const int my = static_cast<int>(std::lround(static_cast<double>(s_from.y) +
+                                                    static_cast<double>(s_to.y - s_from.y) * t));
+        (void)ctx.touch->move(0, mx, my);
+        ctx.clock->sleep_s(0.026);
+    }
+    if (!ctx.should_stop()) {
+        ctx.clock->sleep_s(0.06);
+    }
+    (void)ctx.touch->up(0);
+}
+
+// 移动端大地图入口：未在手机菜单内时点 phone_button (62,34)，下滑最多 2 轮 OCR 找「地图」或兜底 (306,405)，
+// 等待 settle_s 后校验未误弹「呼叫救援」确认框。严禁发送 keyevent 4！
 bool open_mobile_map(TaskContext& ctx, double settle_s) {
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) return false;
-    const Point phone_pt = ctx.mapper->has_point("phone_button")
-                               ? ctx.mapper->point("phone_button")
-                               : petit::detail::map_pt_720(*ctx.mapper, kMobilePhoneBtnX, kMobilePhoneBtnY);
-    if (!ctx.touch->click(phone_pt.x, phone_pt.y)) return false;
 
     auto dismiss_phone_on_stop = [&]() {
         const Point close_phone = petit::detail::map_pt_720(*ctx.mapper, kMobilePhoneCloseX, kMobilePhoneCloseY);
         (void)ctx.touch->click(close_phone.x, close_phone.y);
     };
 
-    sleep_interruptible(ctx, 0.85);
-    if (ctx.should_stop()) {
-        dismiss_phone_on_stop();
-        return false;
-    }
-
-    auto find_map_app = [&]() -> std::optional<OcrHit> {
-        auto cap = ctx.frames->capture();
-        if (!cap.ok()) return std::nullopt;
-        return petit::detail::find_ocr_roi(ctx, cap.value.view(), ctx.mapper->roi("phone_apps"),
+    auto find_map_app_in = [&](const ImageView& frame) -> std::optional<OcrHit> {
+        return petit::detail::find_ocr_roi(ctx, frame, ctx.mapper->roi("phone_apps"),
                                            {"地图", "星球地图", "岛屿地图"});
     };
 
-    std::optional<OcrHit> map_hit = find_map_app();
+    // 若已在手机菜单内勿重复点击手机钮，防止将其意外关掉。
+    bool phone_already_open = false;
+    Image pre_frame;
+    if (auto pre_cap = ctx.frames->capture(); pre_cap.ok() && !pre_cap.value.empty()) {
+        if (petit::detail::is_phone_menu_open(ctx, pre_cap.value.view())) {
+            phone_already_open = true;
+            pre_frame = std::move(pre_cap.value);
+        }
+    }
+
+    if (!phone_already_open) {
+        const Point phone_pt = ctx.mapper->has_point("phone_button")
+                                   ? ctx.mapper->point("phone_button")
+                                   : petit::detail::map_pt_720(*ctx.mapper, kMobilePhoneBtnX, kMobilePhoneBtnY);
+        if (!ctx.touch->click(phone_pt.x, phone_pt.y)) return false;
+
+        sleep_interruptible(ctx, 0.85);
+        if (ctx.should_stop()) {
+            dismiss_phone_on_stop();
+            return false;
+        }
+    }
+
+    auto capture_and_find_map_app = [&]() -> std::optional<OcrHit> {
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) return std::nullopt;
+        return find_map_app_in(cap.value.view());
+    };
+
+    std::optional<OcrHit> map_hit =
+        phone_already_open ? find_map_app_in(pre_frame.view()) : capture_and_find_map_app();
     if (ctx.should_stop()) {
         dismiss_phone_on_stop();
         return false;
     }
-    if (!map_hit.has_value()) {
-        const Point s_from = petit::detail::map_pt_720(*ctx.mapper, 320.0, 500.0);
-        const Point s_to = petit::detail::map_pt_720(*ctx.mapper, 320.0, 220.0);
-        (void)ctx.touch->swipe(s_from.x, s_from.y, s_to.x, s_to.y, 260, 0);
+
+    for (int round = 0; round < 2 && !map_hit.has_value(); ++round) {
+        scroll_phone_grid_down(ctx);
         sleep_interruptible(ctx, 0.45);
         if (ctx.should_stop()) {
             dismiss_phone_on_stop();
             return false;
         }
-        map_hit = find_map_app();
-    }
-    if (ctx.should_stop()) {
-        dismiss_phone_on_stop();
-        return false;
+        map_hit = capture_and_find_map_app();
+        if (ctx.should_stop()) {
+            dismiss_phone_on_stop();
+            return false;
+        }
     }
 
     petit::detail::click_hit_or(ctx, map_hit, petit::detail::map_pt_720(*ctx.mapper, kMobileMapAppX, kMobileMapAppY));
-    sleep_interruptible(ctx, std::clamp(settle_s, 0.05, 8.0));
+    // 真机实测点击「地图」1.5s 时橙箭头仍半透明淡入（V_med≈164），需等满 ~1.8s 才稳定亮出（V_med≈207..236）；
+    // 默认/常规调用（settle_s >= 1.0s）自动保证 >= 1.80s 等待，单测显式传短 settle_s（如 0.05s/0.2s）原样保留。
+    const double eff_settle_s = (settle_s >= 1.0) ? std::clamp(std::max(settle_s, 1.80), 0.05, 8.0)
+                                                  : std::clamp(settle_s, 0.05, 8.0);
+    sleep_interruptible(ctx, eff_settle_s);
     if (ctx.should_stop()) {
         (void)close_mobile_map(ctx);
         return false;
     }
+
+    // 打开校验：
+    // 1) 只要误弹「呼叫救援/被困住了」确认框，优先点 OCR「取消」，漏识「取消」时点最底部选项胶囊或实测取消兜底 (945,397)，
+    //    且必须返回 false；
+    // 2) 若仍停留在手机菜单或暖米白文本输入弹窗内，同样返回 false，绝不带着弹窗进入扫图。
+    if (auto post_cap = ctx.frames->capture(); post_cap.ok() && !post_cap.value.empty()) {
+        const ImageView fv = post_cap.value.view();
+        if (ctx.ocr != nullptr) {
+            const Rect modal_roi = petit::detail::map_720(*ctx.mapper, 180.0, 120.0, 920.0, 500.0);
+            const auto modal_hits = petit::detail::ocr_roi(ctx, fv, modal_roi);
+            const bool is_rescue_modal =
+                petit::detail::find_ocr_any(modal_hits, {"呼叫救援", "被困住了", "呼叫络米星联"}).has_value();
+            if (is_rescue_modal) {
+                const auto cancel_hit = petit::detail::find_ocr_any(modal_hits, {"取消"});
+                if (cancel_hit.has_value() && !cancel_hit->box.empty()) {
+                    const Point pt = cancel_hit->box.center();
+                    (void)ctx.touch->click(pt.x, pt.y);
+                } else {
+                    const auto pills = DialogueDetector::find_choice_pills(fv, *ctx.mapper);
+                    if (!pills.empty()) {
+                        const auto bottom_it = std::max_element(
+                            pills.begin(), pills.end(),
+                            [](const Rect& a, const Rect& b) { return a.center().y < b.center().y; });
+                        const Point pt = bottom_it->center();
+                        (void)ctx.touch->click(pt.x, pt.y);
+                    } else {
+                        const Point fb = petit::detail::map_pt_720(*ctx.mapper, 945.0, 397.0);
+                        (void)ctx.touch->click(fb.x, fb.y);
+                    }
+                }
+                sleep_interruptible(ctx, 0.45);
+                dismiss_phone_menu_if_open(ctx);
+                petit::detail::emit_warn(ctx, "打开大地图时误弹「呼叫救援」确认框，已自动取消并中止开图");
+                return false;
+            }
+        }
+        if (petit::detail::is_phone_menu_open(ctx, fv)) {
+            dismiss_phone_menu_if_open(ctx, &fv);
+            petit::detail::emit_warn(ctx, "点击地图图标后仍停留在手机菜单，已关闭手机并中止开图");
+            return false;
+        }
+        if (petit::is_text_input_modal_open(fv, *ctx.mapper)) {
+            petit::detail::emit_warn(ctx, "打开大地图后检测到文本输入弹窗遮挡，中止开图");
+            return false;
+        }
+    }
     return true;
 }
 
-// 关闭大地图：严格点击右上角 X (1212, 46)，严禁使用 keyevent 4！
+// 关闭大地图：
+// 1) 调用前先抓帧：若已在主世界闲置 HUD 直接返回 true 绝不误点 (1212,54) 打开背包；若已在手机菜单则直接点 (83,71) 退出；
+// 2) 点完大地图右上角 X (1212,54) 后每 0.25s 轮询最多 1.3s：一见手机应用菜单立刻点 (83,71) 并等 0.55s 确认退回主世界；
+//    仅当轮询 >=0.75s 仍检出高置信 M 图橙箭头且非手机/非主世界 HUD 时补点 1 次 (1212,54) 再轮询关手机。严禁 keyevent 4！
 bool close_mobile_map(TaskContext& ctx, double settle_s) {
     if (!ctx.touch || !ctx.mapper || !ctx.clock) return false;
+
+    if (ctx.frames != nullptr && !ctx.should_stop()) {
+        if (auto pre_cap = ctx.frames->capture(); pre_cap.ok() && !pre_cap.value.empty()) {
+            const ImageView pre_fv = pre_cap.value.view();
+            if (petit::detail::is_phone_menu_open(ctx, pre_fv)) {
+                dismiss_phone_menu_if_open(ctx, &pre_fv);
+                return true;
+            }
+            if (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(pre_fv, *ctx.mapper)) {
+                return true;
+            }
+        }
+    }
+
     const Point close_pt = petit::detail::map_pt_720(*ctx.mapper, kMobileMapCloseX, kMobileMapCloseY);
     const bool clicked = ctx.touch->click(close_pt.x, close_pt.y);
-    sleep_interruptible(ctx, std::clamp(settle_s, 0.05, 4.0));
+    const double base_wait_s = std::clamp(settle_s, 0.05, 4.0);
+    if (!clicked || ctx.frames == nullptr || ctx.should_stop()) {
+        sleep_interruptible(ctx, base_wait_s);
+        return clicked;
+    }
+
+    auto poll_after_close = [&](bool allow_retry, bool& out_still_on_map) {
+        out_still_on_map = false;
+        const bool real_settle = (base_wait_s >= 0.40);
+        const double max_poll_s = real_settle ? std::max(1.80, base_wait_s) : std::max(1.30, base_wait_s);
+        const double t_start = ctx.clock->now_s();
+        while (!ctx.should_stop()) {
+            const double elapsed_before = ctx.clock->now_s() - t_start;
+            const double rem = max_poll_s - elapsed_before;
+            if (rem <= 1e-4) break;
+            sleep_interruptible(ctx, std::min(0.25, rem));
+            if (ctx.should_stop()) break;
+
+            auto cap = ctx.frames->capture();
+            if (!cap.ok() || cap.value.empty()) continue;
+            const ImageView fv = cap.value.view();
+            if (petit::detail::is_phone_menu_open(ctx, fv)) {
+                dismiss_phone_menu_if_open(ctx, &fv);
+                if (real_settle && !ctx.should_stop()) {
+                    sleep_interruptible(ctx, 0.25);
+                    dismiss_phone_menu_if_open(ctx);
+                }
+                return;
+            }
+            if (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper)) {
+                // 关大地图回退到手机菜单滑入动画期间，右侧主世界 HUD 可能先短暂露出一帧；
+                // 真实等待模式下额外隔 0.25s 复检手机菜单，防滑入漏关。
+                if (real_settle && !ctx.should_stop()) {
+                    sleep_interruptible(ctx, 0.25);
+                    dismiss_phone_menu_if_open(ctx);
+                }
+                return;
+            }
+            const double elapsed_now = ctx.clock->now_s() - t_start;
+            if (allow_retry && elapsed_now >= 0.75 - 1e-6 && !petit::detail::is_main_world_hud(ctx, fv)) {
+                const auto arrows = detect_all_map_player_arrows(fv);
+                const bool still_on_map = std::any_of(
+                    arrows.begin(), arrows.end(), [](const PlayerArrowHit& h) { return h.confidence >= 0.70; });
+                if (still_on_map) {
+                    out_still_on_map = true;
+                    return;
+                }
+            }
+        }
+    };
+
+    bool still_on_map = false;
+    poll_after_close(/*allow_retry=*/true, still_on_map);
+    if (still_on_map && !ctx.should_stop()) {
+        (void)ctx.touch->click(close_pt.x, close_pt.y);
+        bool unused = false;
+        poll_after_close(/*allow_retry=*/false, unused);
+    }
     return clicked;
 }
 
-// 缩放到最小地图档：仅在非 Accessibility 且 max_contacts >= 2 时执行双指捏合，单指模式绝不发出 contact >= 1。
+// 缩放到最小地图档：多指模式捏合 2 轮后再补点 1 次左侧 '-' 钮 (54,452)；
+// 单指无障碍模式直接连点 4 次左侧 '-' 钮 (54,452)（每次间隔 0.18s），绝不发出 contact >= 1 且不再白等 8s。
 bool ensure_min_map_zoom(TaskContext& ctx,
                          bool assume_min_zoom,
                          double manual_zoom_grace_s,
                          int pinch_steps) {
+    (void)assume_min_zoom;
+    (void)manual_zoom_grace_s;
     if (!ctx.touch || !ctx.clock || !ctx.mapper) return false;
+    const Point zoom_out_pt = petit::detail::map_pt_720(*ctx.mapper, kMobileMapZoomOutX, kMobileMapZoomOutY);
     const auto& cap = ctx.touch->capability();
     if (cap.mode != BackendMode::Accessibility && cap.max_contacts >= 2) {
         const int steps = std::clamp(pinch_steps, 3, 16);
@@ -214,18 +414,17 @@ bool ensure_min_map_zoom(TaskContext& ctx,
             if (d0) (void)ctx.touch->up(0);
             sleep_interruptible(ctx, 0.25);
         }
+        if (!ctx.should_stop()) {
+            (void)ctx.touch->click(zoom_out_pt.x, zoom_out_pt.y);
+            sleep_interruptible(ctx, 0.18);
+        }
         return !ctx.should_stop();
     }
 
-    if (assume_min_zoom) {
-        petit::detail::emit_warn(ctx, "无障碍单指模式不支持双指捏合缩放，已按 assume_min_zoom=true 假定地图处于最小档继续");
-        return true;
+    for (int i = 0; i < 4 && !ctx.should_stop(); ++i) {
+        (void)ctx.touch->click(zoom_out_pt.x, zoom_out_pt.y);
+        sleep_interruptible(ctx, 0.18);
     }
-    const double grace = std::clamp(manual_zoom_grace_s, 0.0, 30.0);
-    petit::detail::emit_warn(ctx, "无障碍单指模式不支持双指捏合，请在 " +
-                                      std::to_string(static_cast<int>(std::lround(grace))) +
-                                      "s 内手动双指将大地图缩至最小档（也可开启 assume_min_zoom 跳过等待）");
-    sleep_interruptible(ctx, grace);
     return !ctx.should_stop();
 }
 
@@ -679,7 +878,7 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
                                                     bool* out_map_opened,
                                                     const ImageView& pano_bgr) {
     if (out_map_opened != nullptr) *out_map_opened = false;
-    if (!open_mobile_map(ctx)) return std::nullopt;
+    if (!open_mobile_map(ctx, 1.85)) return std::nullopt;
     if (out_map_opened != nullptr) *out_map_opened = true;
     MapOverlayGuard close_guard(ctx);
 
@@ -770,6 +969,18 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
     if (auto hit = sweep(plan_directed_map_swipes({predicted_pose.x, predicted_pose.y}, meta, fw, fh), 0.30);
         hit.has_value()) {
         return hit;
+    }
+
+    // 底部友邻头像栏遮挡防护：玩家位于南半区/赶海浅滩时，首帧常被底部头像栏 (y=560..720) 盖住；
+    // 先向南轻滑 1~2 步（手指上滑把南部海滩/赶海区推到屏幕中央）再回退慢速螺旋扫图。
+    if (fw > 0 && fh > 0 && !ctx.should_stop()) {
+        const std::vector<MapSwipeCmd> south_reveal = {
+            {{fw / 2, fh * 70 / 100}, {fw / 2, fh * 22 / 100}, 320},
+            {{fw / 2, fh * 70 / 100}, {fw / 2, fh * 22 / 100}, 320},
+        };
+        if (auto hit = sweep(south_reveal, 0.32); hit.has_value()) {
+            return hit;
+        }
     }
 
     const int est_rows = (meta.pano_h > 0 && fh > 0) ? std::max(3, (meta.pano_h + fh - 1) / fh) : 3;

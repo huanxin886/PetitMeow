@@ -1768,6 +1768,8 @@
     <string name="cal_auto_msg_applied">Applied 4-corner auto-cal and saved: %1$s</string>
     <!-- UI Theme Style Presets -->
     <string name="ui_style_picker_hint">Instantly switch palette, corners, border depth, bottom bar, and motion</string>
+    <string name="ui_style_drawer_expanded">Expanded</string>
+    <string name="ui_style_drawer_collapsed">Collapsed</string>
     <string name="ui_style_search_keywords">Classic Semi Design Cupertino Minimal Apple Material Expressive Precision Linear Studio theme style appearance</string>
     <string name="ui_style_active_badge">Active</string>
     <string name="ui_style_default_name">Classic</string>

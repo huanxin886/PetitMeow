@@ -64,7 +64,7 @@ void CoordMapper::reset_defaults() {
     points_["camera_drag_center"] = {Anchor::CenterRight, -620.0, -70.0};// (660, 290) 手机端安全视角拖拽起点（避开左摇杆与右动作键）
     points_["interact_button"] = {Anchor::CenterRight, -482.0, 60.0};    // (798, 420) 手机端交互胶囊 (678,388,241,63)
     points_["jump_button"] = {Anchor::BottomRight, -288.0, -309.0};      // (992, 411) 手机端实测发光跳跃圆钮 (924,343,136,136)
-    points_["sprint_button"] = {Anchor::BottomRight, -318.0, -133.0};    // (962, 587) 手机端奔跑冲刺圆钮 (920,545,84,84)
+    points_["sprint_button"] = {Anchor::BottomRight, -320.0, -145.0};    // (960, 575) 手机端奔跑冲刺圆钮（长按>=3s锁定常亮奔跑）
     points_["phone_button"] = {Anchor::TopLeft, 62.0, 34.0};             // (62, 34) 手机端图标内且避开展开后的关闭 X (53..107,43..95)
     points_["close_button"] = {Anchor::TopRight, -68.0, 46.0};           // (1212, 46) 手机端实测右上角关闭 X
     points_["title_start_button"] = {Anchor::BottomCenter, 0.0, -130.0}; // (640, 590)
@@ -206,6 +206,45 @@ const char* CoordMapper::anchor_to_string(Anchor anchor) {
     return "center";
 }
 
+double CoordMapper::vertical_scale() const {
+    const double denom = 1280.0 * static_cast<double>(std::max(1, safe_rect_.h));
+    const double raw = (kDefaultRefHeight * static_cast<double>(safe_rect_.w)) / denom;
+    // Unity MatchHeight 仅在画面窄于 16:9（如 16:10 / 4:3）时压缩底部 UI 高度，16:9 及超宽屏手机保持 1.0。
+    if (!std::isfinite(raw) || raw >= 1.0 - 1e-4) {
+        return 1.0;
+    }
+    return std::clamp(raw, 0.5, 1.0);
+}
+
+Rect CoordMapper::scale_bottom_anchored_roi(const Rect& roi,
+                                            int bottom_edge_y,
+                                            int frame_h,
+                                            double vertical_scale,
+                                            int pad_y) {
+    if (roi.empty()) {
+        return roi;
+    }
+    const int pad = std::max(0, pad_y);
+    const double v_in = std::isfinite(vertical_scale) ? vertical_scale : 1.0;
+    if (std::abs(v_in - 1.0) < 1e-6 && pad == 0) {
+        return roi;
+    }
+    if (frame_h <= 0) {
+        return {};
+    }
+    const double v = std::clamp(v_in, 0.5, 1.5);
+    const double by = static_cast<double>(bottom_edge_y);
+    const int y0 = std::clamp(
+        static_cast<int>(std::lround(by - (by - static_cast<double>(roi.y)) * v)) - pad,
+        0,
+        std::max(0, frame_h - 1));
+    const int y1 = std::clamp(
+        static_cast<int>(std::lround(by - (by - static_cast<double>(roi.bottom())) * v)) + pad,
+        y0 + 1,
+        std::max(1, frame_h));
+    return {roi.x, y0, roi.w, y1 - y0};
+}
+
 Result<bool> CoordMapper::apply_profile_json(std::string_view json_text) {
     auto parsed = parse_json(json_text);
     if (!parsed.ok()) {
@@ -335,6 +374,22 @@ Rect CoordMapper::roi(std::string_view slot) const {
         return {};
     }
     return map_roi(it->second);
+}
+
+Rect CoordMapper::bottom_anchored_roi(std::string_view slot, int pad_y_720) const {
+    const Rect base = roi(slot);
+    if (base.empty()) {
+        return base;
+    }
+    const double v = vertical_scale();
+    // 16:9 及超宽屏直接返回原精确 ROI，避免额外 pad 破坏既有契约。
+    if (std::abs(v - 1.0) < 1e-6) {
+        return base;
+    }
+    const int pad_px = (pad_y_720 > 0)
+                           ? std::max(1, static_cast<int>(std::lround(static_cast<double>(pad_y_720) * scale_)))
+                           : 0;
+    return scale_bottom_anchored_roi(base, safe_rect_.bottom(), frame_height_, v, pad_px);
 }
 
 bool CoordMapper::has_point(std::string_view slot) const {

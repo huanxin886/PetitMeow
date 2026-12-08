@@ -54,6 +54,7 @@ public:
     bool has_quote_template() const { return !quote_template_.bgr.empty(); }
 
     static bool has_cream_bubble_body(const ImageView& frame, const CoordMapper& mapper);
+    static bool has_dark_broadcast_box(const ImageView& frame, const CoordMapper& mapper);
     static std::vector<Rect> find_choice_pills(const ImageView& frame, const CoordMapper& mapper);
     bool has_waiting_dots(const ImageView& frame, const CoordMapper& mapper) const;
 
@@ -64,7 +65,8 @@ private:
     static MaskedTemplate make_masked_template(const Image& raw, std::string name);
     static std::pair<double, double> match_masked_scaled(const ImageView& crop,
                                                          const MaskedTemplate& tpl,
-                                                         double ui_scale);
+                                                         double ui_scale,
+                                                         double vertical_scale = 1.0);
 
     MaskedTemplate quote_template_{};
     std::vector<MaskedTemplate> arrow_templates_;

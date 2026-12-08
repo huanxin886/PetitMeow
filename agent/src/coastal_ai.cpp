@@ -1,0 +1,649 @@
+#include "petit/coastal_ai.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <numeric>
+#include <utility>
+
+namespace petit {
+
+namespace {
+
+constexpr float kInv255 = 1.0f / 255.0f;
+constexpr float kLetterboxPadFloat = 114.0f * kInv255;
+
+// 将 BGR/BGRA 紧凑图像按 RGB 顺序写入 NCHW float32 张量，像素缩放到 [0, 1]。
+std::vector<float> pack_bgr_to_nchw_rgb_float(const ImageView& img) {
+    if (img.empty() || img.channels() < 3) {
+        return {};
+    }
+    const int w = img.width();
+    const int h = img.height();
+    const int c = img.channels();
+    const std::size_t plane = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    std::vector<float> tensor(3u * plane, 0.0f);
+    float* dst_r = tensor.data();
+    float* dst_g = dst_r + plane;
+    float* dst_b = dst_g + plane;
+
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* row = img.row(y);
+        const std::size_t row_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        for (int x = 0; x < w; ++x) {
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(c);
+            const std::size_t idx = row_off + static_cast<std::size_t>(x);
+            dst_r[idx] = static_cast<float>(p[2]) * kInv255;
+            dst_g[idx] = static_cast<float>(p[1]) * kInv255;
+            dst_b[idx] = static_cast<float>(p[0]) * kInv255;
+        }
+    }
+    return tensor;
+}
+
+double box_area(const FishDetBox& b) noexcept {
+    const double w = b.x2 - b.x1;
+    const double h = b.y2 - b.y1;
+    return (w > 0.0 && h > 0.0) ? (w * h) : 0.0;
+}
+
+double compute_iou(const FishDetBox& a, const FishDetBox& b) noexcept {
+    const double ix0 = std::max(a.x1, b.x1);
+    const double iy0 = std::max(a.y1, b.y1);
+    const double ix1 = std::min(a.x2, b.x2);
+    const double iy1 = std::min(a.y2, b.y2);
+    const double iw = std::max(0.0, ix1 - ix0);
+    const double ih = std::max(0.0, iy1 - iy0);
+    const double inter = iw * ih;
+    const double denom = box_area(a) + box_area(b) - inter;
+    return (denom > 1e-12) ? (inter / denom) : 0.0;
+}
+
+} // namespace
+
+// ============================================================================
+// ReticleClassifierAI
+// ============================================================================
+
+const char* reticle_class_to_string(ReticleClass cls) noexcept {
+    switch (cls) {
+    case ReticleClass::None: return "none";
+    case ReticleClass::Miss: return "miss";
+    case ReticleClass::Solid: return "solid";
+    case ReticleClass::Red: return "red";
+    default: return "none";
+    }
+}
+
+bool ReticleClassifierAI::load(const std::filesystem::path& model_path,
+                               int intra_threads,
+                               std::string* err_out) {
+    return session_.load(model_path, intra_threads, err_out);
+}
+
+Image ReticleClassifierAI::extract_crop_replicate(const ImageView& bgr_frame,
+                                                  int cx,
+                                                  int cy,
+                                                  double ui_scale,
+                                                  double vertical_scale) {
+    if (bgr_frame.empty() || bgr_frame.channels() < 3) {
+        return {};
+    }
+    const int w = bgr_frame.width();
+    const int h = bgr_frame.height();
+    if (w < 32 || h < 32) {
+        return {};
+    }
+
+    const double u_scale = (std::isfinite(ui_scale) && ui_scale > 0.0) ? ui_scale : 1.0;
+    const double v_scale = std::clamp(std::isfinite(vertical_scale) ? vertical_scale : 1.0, 0.5, 1.5);
+    const int crop_w = std::max(32, static_cast<int>(std::lround(static_cast<double>(kBaseCropW) * u_scale)));
+    const int crop_h = std::max(32, static_cast<int>(std::lround(static_cast<double>(kBaseCropH) * u_scale * v_scale)));
+
+    const int hw = crop_w / 2;
+    const int hh = crop_h / 2;
+    const int x0 = cx - hw;
+    const int y0 = cy - hh;
+    const int x1 = x0 + crop_w;
+    const int y1 = y0 + crop_h;
+
+    // 与上游一致：裁剪窗口与原图无交集时直接返回空，不凭空构造全边复制图。
+    if (x1 <= 0 || x0 >= w || y1 <= 0 || y0 >= h) {
+        return {};
+    }
+
+    Image crop(crop_w, crop_h, PixelFormat::BGR24);
+    const int sc = bgr_frame.channels();
+    for (int dy = 0; dy < crop_h; ++dy) {
+        const int sy = std::clamp(y0 + dy, 0, h - 1);
+        const std::uint8_t* srow = bgr_frame.row(sy);
+        std::uint8_t* drow = crop.row(dy);
+        for (int dx = 0; dx < crop_w; ++dx) {
+            const int sx = std::clamp(x0 + dx, 0, w - 1);
+            const std::uint8_t* sp = srow + static_cast<std::size_t>(sx) * static_cast<std::size_t>(sc);
+            std::uint8_t* dp = drow + static_cast<std::size_t>(dx) * 3u;
+            dp[0] = sp[0];
+            dp[1] = sp[1];
+            dp[2] = sp[2];
+        }
+    }
+    return crop;
+}
+
+std::vector<float> ReticleClassifierAI::preprocess_crop(const ImageView& bgr_frame,
+                                                        int cx,
+                                                        int cy,
+                                                        double ui_scale,
+                                                        double vertical_scale) {
+    const Image crop = extract_crop_replicate(bgr_frame, cx, cy, ui_scale, vertical_scale);
+    if (crop.empty()) {
+        return {};
+    }
+    const Image resized = resize(crop.view(), kInputSize, kInputSize, InterpMode::Area);
+    if (resized.empty()) {
+        return {};
+    }
+    return pack_bgr_to_nchw_rgb_float(resized.view());
+}
+
+std::optional<ReticleClassification> ReticleClassifierAI::decode_logits(const float* logits, std::size_t count) {
+    if (logits == nullptr || count < 4u) {
+        return std::nullopt;
+    }
+    double vals[4];
+    for (int i = 0; i < 4; ++i) {
+        vals[i] = static_cast<double>(logits[i]);
+        if (!std::isfinite(vals[i])) {
+            return std::nullopt;
+        }
+    }
+    const double max_v = std::max({vals[0], vals[1], vals[2], vals[3]});
+    double exps[4];
+    double sum = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        exps[i] = std::exp(vals[i] - max_v);
+        sum += exps[i];
+    }
+    const double denom = std::max(sum, 1e-8);
+
+    ReticleClassification out{};
+    int best_idx = 0;
+    for (int i = 0; i < 4; ++i) {
+        out.probs[static_cast<std::size_t>(i)] = exps[i] / denom;
+        if (out.probs[static_cast<std::size_t>(i)] > out.probs[static_cast<std::size_t>(best_idx)]) {
+            best_idx = i;
+        }
+    }
+    out.label = static_cast<ReticleClass>(best_idx);
+    out.confidence = out.probs[static_cast<std::size_t>(best_idx)];
+    return out;
+}
+
+std::optional<ReticleClassification> ReticleClassifierAI::classify(const ImageView& bgr_frame,
+                                                                   int cx,
+                                                                   int cy,
+                                                                   double ui_scale,
+                                                                   double vertical_scale) const {
+    if (!ready()) {
+        return std::nullopt;
+    }
+    const std::vector<float> input = preprocess_crop(bgr_frame, cx, cy, ui_scale, vertical_scale);
+    if (input.empty()) {
+        return std::nullopt;
+    }
+
+    const std::vector<int64_t> in_shape = {1, 3, kInputSize, kInputSize};
+    std::vector<float> out_data;
+    std::vector<int64_t> out_shape;
+    if (!session_.run_float("input", input.data(), in_shape, "logits", out_data, out_shape)) {
+        return std::nullopt;
+    }
+    return decode_logits(out_data.data(), out_data.size());
+}
+
+// ============================================================================
+// CoastalSegmenterAI
+// ============================================================================
+
+bool CoastalSegmenterAI::load(const std::filesystem::path& model_path,
+                              int intra_threads,
+                              std::string* err_out) {
+    return session_.load(model_path, intra_threads, err_out);
+}
+
+std::vector<float> CoastalSegmenterAI::preprocess_frame(const ImageView& bgr_frame) {
+    if (bgr_frame.empty() || bgr_frame.channels() < 3) {
+        return {};
+    }
+    // ImageNet mean/std 已内置于 coastal_seg.onnx 前两层，仅需 INTER_AREA 缩放与 /255。
+    const Image resized = resize(bgr_frame, kInputW, kInputH, InterpMode::Area);
+    if (resized.empty()) {
+        return {};
+    }
+    return pack_bgr_to_nchw_rgb_float(resized.view());
+}
+
+Image CoastalSegmenterAI::morph_open_cross3(const ImageView& mask) {
+    if (mask.empty() || mask.channels() != 1) {
+        return {};
+    }
+    const int w = mask.width();
+    const int h = mask.height();
+
+    // 3x3 椭圆核（等价 4-邻域十字核）开运算，边界行为严格对齐 OpenCV morphologyEx：
+    // 腐蚀越界视为前景(不削掉贴屏边的海岸线)，膨胀越界视为背景。
+    Image eroded(w, h, 1, 0);
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* r_cur = mask.row(y);
+        const std::uint8_t* r_up = (y > 0) ? mask.row(y - 1) : r_cur;
+        const std::uint8_t* r_dn = (y + 1 < h) ? mask.row(y + 1) : r_cur;
+        std::uint8_t* dst = eroded.row(y);
+        for (int x = 0; x < w; ++x) {
+            if (r_cur[x] == 0) {
+                continue;
+            }
+            const std::uint8_t left = (x > 0) ? r_cur[x - 1] : 255;
+            const std::uint8_t right = (x + 1 < w) ? r_cur[x + 1] : 255;
+            if (left != 0 && right != 0 && r_up[x] != 0 && r_dn[x] != 0) {
+                dst[x] = 255;
+            }
+        }
+    }
+
+    Image opened(w, h, 1, 0);
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* r_cur = eroded.row(y);
+        const std::uint8_t* r_up = (y > 0) ? eroded.row(y - 1) : nullptr;
+        const std::uint8_t* r_dn = (y + 1 < h) ? eroded.row(y + 1) : nullptr;
+        std::uint8_t* dst = opened.row(y);
+        for (int x = 0; x < w; ++x) {
+            bool on = (r_cur[x] != 0) ||
+                      (x > 0 && r_cur[x - 1] != 0) ||
+                      (x + 1 < w && r_cur[x + 1] != 0) ||
+                      (r_up != nullptr && r_up[x] != 0) ||
+                      (r_dn != nullptr && r_dn[x] != 0);
+            if (on) {
+                dst[x] = 255;
+            }
+        }
+    }
+    return opened;
+}
+
+std::optional<CoastalSegResult> CoastalSegmenterAI::postprocess_logits(const float* logits,
+                                                                       int grid_w,
+                                                                       int grid_h,
+                                                                       int out_w,
+                                                                       int out_h,
+                                                                       double ocean_thr,
+                                                                       double pier_thr) {
+    if (logits == nullptr || grid_w <= 0 || grid_h <= 0 || out_w <= 0 || out_h <= 0) {
+        return std::nullopt;
+    }
+
+    const std::size_t plane = static_cast<std::size_t>(grid_w) * static_cast<std::size_t>(grid_h);
+    const float* c0 = logits;
+    const float* c1 = logits + plane;
+    const float* c2 = logits + 2u * plane;
+
+    Image ocean_grid(grid_w, grid_h, 1, 0);
+    Image pier_grid(grid_w, grid_h, 1, 0);
+    for (int y = 0; y < grid_h; ++y) {
+        std::uint8_t* oc_row = ocean_grid.row(y);
+        std::uint8_t* pr_row = pier_grid.row(y);
+        const std::size_t row_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(grid_w);
+        for (int x = 0; x < grid_w; ++x) {
+            const std::size_t idx = row_off + static_cast<std::size_t>(x);
+            const double l0 = static_cast<double>(c0[idx]);
+            const double l1 = static_cast<double>(c1[idx]);
+            const double l2 = static_cast<double>(c2[idx]);
+            if (!std::isfinite(l0) || !std::isfinite(l1) || !std::isfinite(l2)) {
+                continue;
+            }
+            const double m = std::max({l0, l1, l2});
+            const double e0 = std::exp(l0 - m);
+            const double e1 = std::exp(l1 - m);
+            const double e2 = std::exp(l2 - m);
+            const double inv_sum = 1.0 / (e0 + e1 + e2);
+            if (e1 * inv_sum >= ocean_thr) {
+                oc_row[x] = 255;
+            }
+            if (e2 * inv_sum >= pier_thr) {
+                pr_row[x] = 255;
+            }
+        }
+    }
+
+    const Image ocean_clean = morph_open_cross3(ocean_grid.view());
+    const Image pier_clean = morph_open_cross3(pier_grid.view());
+
+    CoastalSegResult res{};
+    res.ocean_mask = resize(ocean_clean.view(), out_w, out_h, InterpMode::Nearest);
+    res.pier_mask = resize(pier_clean.view(), out_w, out_h, InterpMode::Nearest);
+    const double total = static_cast<double>(out_w) * static_cast<double>(out_h);
+    res.ocean_ratio = static_cast<double>(count_nonzero(res.ocean_mask.view())) / total;
+    res.pier_ratio = static_cast<double>(count_nonzero(res.pier_mask.view())) / total;
+    res.from_onnx = true;
+    return res;
+}
+
+std::optional<CoastalSegResult> CoastalSegmenterAI::segment(const ImageView& bgr_frame,
+                                                            int out_w,
+                                                            int out_h,
+                                                            double ocean_thr,
+                                                            double pier_thr) const {
+    if (!ready() || out_w <= 0 || out_h <= 0) {
+        return std::nullopt;
+    }
+    const std::vector<float> input = preprocess_frame(bgr_frame);
+    if (input.empty()) {
+        return std::nullopt;
+    }
+
+    const std::vector<int64_t> in_shape = {1, 3, kInputH, kInputW};
+    std::vector<float> out_data;
+    std::vector<int64_t> out_shape;
+    if (!session_.run_float("images", input.data(), in_shape, "logits", out_data, out_shape)) {
+        return std::nullopt;
+    }
+
+    int grid_h = 0;
+    int grid_w = 0;
+    if (out_shape.size() == 4 && out_shape[0] == 1 && out_shape[1] == 3) {
+        grid_h = static_cast<int>(out_shape[2]);
+        grid_w = static_cast<int>(out_shape[3]);
+    } else if (out_shape.size() == 3 && out_shape[0] == 3) {
+        grid_h = static_cast<int>(out_shape[1]);
+        grid_w = static_cast<int>(out_shape[2]);
+    } else {
+        return std::nullopt;
+    }
+
+    const std::size_t expected = 3u * static_cast<std::size_t>(grid_h) * static_cast<std::size_t>(grid_w);
+    if (grid_h <= 0 || grid_w <= 0 || out_data.size() < expected) {
+        return std::nullopt;
+    }
+    return postprocess_logits(out_data.data(), grid_w, grid_h, out_w, out_h, ocean_thr, pier_thr);
+}
+
+// ============================================================================
+// FishDetectorOnnx
+// ============================================================================
+
+bool FishDetectorOnnx::load(const std::filesystem::path& model_path,
+                            int intra_threads,
+                            std::string* err_out) {
+    return session_.load(model_path, intra_threads, err_out);
+}
+
+std::vector<float> FishDetectorOnnx::preprocess_letterbox(const ImageView& bgr_frame,
+                                                          FishLetterboxMeta* out_meta) {
+    FishLetterboxMeta meta{};
+    meta.input_w = kInputW;
+    meta.input_h = kInputH;
+    if (bgr_frame.empty() || bgr_frame.channels() < 3) {
+        if (out_meta != nullptr) {
+            *out_meta = meta;
+        }
+        return {};
+    }
+
+    const int sw = bgr_frame.width();
+    const int sh = bgr_frame.height();
+    const double scale = std::min(static_cast<double>(kInputW) / static_cast<double>(sw),
+                                  static_cast<double>(kInputH) / static_cast<double>(sh));
+    const int nw = std::clamp(static_cast<int>(std::lround(static_cast<double>(sw) * scale)), 1, kInputW);
+    const int nh = std::clamp(static_cast<int>(std::lround(static_cast<double>(sh) * scale)), 1, kInputH);
+    const int pad_x = (kInputW - nw) / 2;
+    const int pad_y = (kInputH - nh) / 2;
+
+    meta.src_w = sw;
+    meta.src_h = sh;
+    meta.resized_w = nw;
+    meta.resized_h = nh;
+    meta.pad_x = pad_x;
+    meta.pad_y = pad_y;
+    meta.scale = scale;
+    if (out_meta != nullptr) {
+        *out_meta = meta;
+    }
+
+    // 与上游 FishDetectorAI._letterbox 一致：INTER_LINEAR 缩放，灰边填充 114。
+    const Image resized = resize(bgr_frame, nw, nh, InterpMode::Bilinear);
+    if (resized.empty()) {
+        return {};
+    }
+
+    const std::size_t plane = static_cast<std::size_t>(kInputW) * static_cast<std::size_t>(kInputH);
+    std::vector<float> tensor(3u * plane, kLetterboxPadFloat);
+    float* dst_r = tensor.data();
+    float* dst_g = dst_r + plane;
+    float* dst_b = dst_g + plane;
+
+    const int rc = resized.channels();
+    for (int y = 0; y < nh; ++y) {
+        const std::uint8_t* srow = resized.row(y);
+        const std::size_t dst_row = static_cast<std::size_t>(pad_y + y) * static_cast<std::size_t>(kInputW) +
+                                    static_cast<std::size_t>(pad_x);
+        for (int x = 0; x < nw; ++x) {
+            const std::uint8_t* sp = srow + static_cast<std::size_t>(x) * static_cast<std::size_t>(rc);
+            const std::size_t idx = dst_row + static_cast<std::size_t>(x);
+            dst_r[idx] = static_cast<float>(sp[2]) * kInv255;
+            dst_g[idx] = static_cast<float>(sp[1]) * kInv255;
+            dst_b[idx] = static_cast<float>(sp[0]) * kInv255;
+        }
+    }
+    return tensor;
+}
+
+std::vector<FishDetBox> FishDetectorOnnx::nms_per_class(std::vector<FishDetBox> candidates, double nms_iou) {
+    if (candidates.empty()) {
+        return {};
+    }
+    std::stable_sort(candidates.begin(), candidates.end(), [](const FishDetBox& a, const FishDetBox& b) {
+        if (a.score != b.score) return a.score > b.score;
+        if (a.class_id != b.class_id) return a.class_id < b.class_id;
+        if (a.x1 != b.x1) return a.x1 < b.x1;
+        return a.y1 < b.y1;
+    });
+
+    std::vector<FishDetBox> kept;
+    kept.reserve(candidates.size());
+    std::vector<std::uint8_t> suppressed(candidates.size(), 0);
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        if (suppressed[i] != 0) {
+            continue;
+        }
+        kept.push_back(candidates[i]);
+        for (std::size_t j = i + 1; j < candidates.size(); ++j) {
+            if (suppressed[j] != 0) {
+                continue;
+            }
+            if (candidates[i].class_id != candidates[j].class_id) {
+                continue;
+            }
+            if (compute_iou(candidates[i], candidates[j]) > nms_iou) {
+                suppressed[j] = 1;
+            }
+        }
+    }
+    return kept;
+}
+
+std::vector<FishDetBox> FishDetectorOnnx::decode_output(const float* raw_output,
+                                                        const std::vector<int64_t>& out_shape,
+                                                        const FishLetterboxMeta& meta,
+                                                        double conf_fish,
+                                                        double conf_gold,
+                                                        double nms_iou) {
+    if (raw_output == nullptr || meta.scale <= 0.0 || meta.src_w <= 0 || meta.src_h <= 0) {
+        return {};
+    }
+
+    int64_t d0 = 0;
+    int64_t d1 = 0;
+    if (out_shape.size() == 3 && out_shape[0] == 1) {
+        d0 = out_shape[1];
+        d1 = out_shape[2];
+    } else if (out_shape.size() == 2) {
+        d0 = out_shape[0];
+        d1 = out_shape[1];
+    } else {
+        return {};
+    }
+    if (d0 <= 0 || d1 <= 0) {
+        return {};
+    }
+
+    // 标准 YOLOv8 输出为 [1, 6, 5040] (channels_first=true)，同时兼容微型单测张量 [1, 6, N] 与转置布局 [1, N, 6]。
+    bool channels_first = true;
+    if (d0 == 6 && d1 != 6) {
+        channels_first = true;
+    } else if (d1 == 6 && d0 != 6) {
+        channels_first = false;
+    } else {
+        channels_first = (d0 <= d1);
+    }
+    const std::size_t num_attrs = static_cast<std::size_t>(channels_first ? d0 : d1);
+    const std::size_t num_anchors = static_cast<std::size_t>(channels_first ? d1 : d0);
+    if (num_attrs < 5u || num_anchors == 0u) {
+        return {};
+    }
+    const std::size_t num_classes = num_attrs - 4u;
+
+    auto at = [&](std::size_t attr, std::size_t anchor) -> double {
+        const std::size_t idx = channels_first ? (attr * num_anchors + anchor) : (anchor * num_attrs + attr);
+        return static_cast<double>(raw_output[idx]);
+    };
+
+    const double max_x = static_cast<double>(meta.src_w);
+    const double max_y = static_cast<double>(meta.src_h);
+    const double inv_scale = 1.0 / meta.scale;
+
+    std::vector<FishDetBox> candidates;
+    for (std::size_t i = 0; i < num_anchors; ++i) {
+        int best_cls = -1;
+        double best_score = -1.0;
+        for (std::size_t c = 0; c < num_classes; ++c) {
+            const double s = at(4u + c, i);
+            if (std::isfinite(s) && s > best_score) {
+                best_score = s;
+                best_cls = static_cast<int>(c);
+            }
+        }
+        if (best_cls < 0) {
+            continue;
+        }
+        const bool is_gold = (best_cls == 1);
+        const double thr = is_gold ? conf_gold : conf_fish;
+        if (best_score < thr) {
+            continue;
+        }
+
+        const double cx = at(0, i);
+        const double cy = at(1, i);
+        const double bw = at(2, i);
+        const double bh = at(3, i);
+        if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(bw) || !std::isfinite(bh) ||
+            bw <= 0.0 || bh <= 0.0) {
+            continue;
+        }
+
+        const double ox = (cx - static_cast<double>(meta.pad_x)) * inv_scale;
+        const double oy = (cy - static_cast<double>(meta.pad_y)) * inv_scale;
+        const double ow = bw * inv_scale;
+        const double oh = bh * inv_scale;
+
+        const double x1 = std::clamp(ox - ow * 0.5, 0.0, max_x);
+        const double y1 = std::clamp(oy - oh * 0.5, 0.0, max_y);
+        const double x2 = std::clamp(ox + ow * 0.5, 0.0, max_x);
+        const double y2 = std::clamp(oy + oh * 0.5, 0.0, max_y);
+        if (x2 <= x1 || y2 <= y1) {
+            continue;
+        }
+
+        FishDetBox box{};
+        box.x1 = x1;
+        box.y1 = y1;
+        box.x2 = x2;
+        box.y2 = y2;
+        box.score = best_score;
+        box.class_id = best_cls;
+        box.is_gold = is_gold;
+        candidates.push_back(box);
+    }
+
+    return nms_per_class(std::move(candidates), nms_iou);
+}
+
+std::vector<FishDetBox> FishDetectorOnnx::detect(const ImageView& bgr_frame,
+                                                 double conf_fish,
+                                                 double conf_gold,
+                                                 double nms_iou) const {
+    if (!ready()) {
+        return {};
+    }
+    FishLetterboxMeta meta{};
+    const std::vector<float> input = preprocess_letterbox(bgr_frame, &meta);
+    if (input.empty()) {
+        return {};
+    }
+
+    const std::vector<int64_t> in_shape = {1, 3, kInputH, kInputW};
+    std::vector<float> out_data;
+    std::vector<int64_t> out_shape;
+    if (!session_.run_float("images", input.data(), in_shape, "output0", out_data, out_shape)) {
+        return {};
+    }
+    if (out_data.empty()) {
+        return {};
+    }
+
+    std::size_t expected = 1u;
+    for (int64_t dim : out_shape) {
+        if (dim <= 0) {
+            return {};
+        }
+        expected *= static_cast<std::size_t>(dim);
+    }
+    if (out_data.size() < expected) {
+        return {};
+    }
+    return decode_output(out_data.data(), out_shape, meta, conf_fish, conf_gold, nms_iou);
+}
+
+// ============================================================================
+// CoastalAiBundle
+// ============================================================================
+
+bool CoastalAiBundle::load_from_resolver(const ResourceResolver& resolver, int intra_threads) {
+    bool any_loaded = false;
+
+    if (const auto p = resolver.resolve_model("coastal/reticle_cls.onnx"); p.has_value()) {
+        if (reticle.load(*p, intra_threads)) {
+            any_loaded = true;
+        }
+    } else {
+        reticle.reset();
+    }
+
+    if (const auto p = resolver.resolve_model("coastal/coastal_seg.onnx"); p.has_value()) {
+        if (segmenter.load(*p, intra_threads)) {
+            any_loaded = true;
+        }
+    } else {
+        segmenter.reset();
+    }
+
+    if (const auto p = resolver.resolve_model("detect/fishing/fish_det.onnx"); p.has_value()) {
+        if (fish.load(*p, intra_threads)) {
+            any_loaded = true;
+        }
+    } else {
+        fish.reset();
+    }
+
+    return any_loaded;
+}
+
+} // namespace petit

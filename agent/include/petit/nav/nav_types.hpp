@@ -286,11 +286,11 @@ struct UserMapOverrides {
     std::vector<std::string> runtime_false_positives;
 };
 
-// calibration.json 运动学与定位标定参数。
+// calibration.json 运动学与定位标定参数（未标定初值对齐手机端外圈实测移速：满推 ~1.31 / 慢走 ~0.77 tiles/s）。
 struct CalibrationData {
-    double v_walk = 3.2;              // tiles / s
-    double v_sprint = 4.8;            // tiles / s
-    double v_slow_walk = 1.6;         // tiles / s（多速度平地标定慢走档）
+    double v_walk = 1.30;             // tiles / s
+    double v_sprint = 1.65;           // tiles / s
+    double v_slow_walk = 0.75;        // tiles / s（多速度平地标定慢走档）
     double deg_per_camera_px = 0.25;  // deg / 720p px
     double arrow_foot_offset_px = 18.0;
     double px_to_tile_vo = 0.015;     // 3D 主画面像素位移 -> tile 位移

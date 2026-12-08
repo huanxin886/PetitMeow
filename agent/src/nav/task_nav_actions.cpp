@@ -41,6 +41,8 @@ struct SweepCaptureResult {
     int expanded_tiles = 0;
     std::string south_stop_reason = "fixed_grid";
     OuterBorderLandRatios border_ratios{};
+    std::optional<std::size_t> player_tile_idx;
+    std::optional<PlayerArrowHit> player_tile_hit;
 };
 
 Result<SweepCaptureResult> capture_fixed_serpentine_tiles(TaskContext& ctx,
@@ -82,7 +84,7 @@ Image align_panorama_to_prev_frame(const ImageView& prev_bgr,
 
 namespace {
 
-// RAII 移动端大地图关闭守卫：退出作用域必点击右上角 X (1212,46)，严禁发送 Android keyevent 4。
+// RAII 移动端大地图关闭守卫：退出作用域必点击右上角 X (1212,54)，严禁发送 Android keyevent 4。
 struct MapCloseGuard {
     TaskContext* ctx = nullptr;
     bool armed = false;
@@ -129,7 +131,7 @@ IslandMapInitConfig IslandMapInitConfig::from_json(std::string_view json_text) {
     if (!parsed.ok() || !parsed.value.is_object()) return c;
     const auto& o = parsed.value;
     if (const auto* f = o.find("pi_root"); f && f->is_string()) c.pi_root = f->as_string();
-    if (const auto* f = o.find("grid_cols")) c.grid_cols = std::clamp(f->as_int(c.grid_cols), 1, 8);
+    if (const auto* f = o.find("grid_cols")) c.grid_cols = std::clamp(f->as_int(c.grid_cols), 1, 10);
     if (const auto* f = o.find("grid_rows")) c.grid_rows = std::clamp(f->as_int(c.grid_rows), 1, 12);
     if (const auto* f = o.find("overlap_ratio")) {
         c.overlap_ratio = std::clamp(f->as_double(c.overlap_ratio), 0.35, 0.80);
@@ -168,7 +170,7 @@ IslandMapUpdateConfig IslandMapUpdateConfig::from_json(std::string_view json_tex
     const auto& o = parsed.value;
     if (const auto* f = o.find("pi_root"); f && f->is_string()) c.pi_root = f->as_string();
     if (const auto* f = o.find("island_id"); f && f->is_string()) c.island_id = f->as_string();
-    if (const auto* f = o.find("grid_cols")) c.grid_cols = std::clamp(f->as_int(c.grid_cols), 1, 8);
+    if (const auto* f = o.find("grid_cols")) c.grid_cols = std::clamp(f->as_int(c.grid_cols), 1, 10);
     if (const auto* f = o.find("grid_rows")) c.grid_rows = std::clamp(f->as_int(c.grid_rows), 1, 12);
     if (const auto* f = o.find("overlap_ratio")) {
         c.overlap_ratio = std::clamp(f->as_double(c.overlap_ratio), 0.35, 0.80);
@@ -344,10 +346,18 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     meta.h_rect = default_mobile_map_homography(center_frame.width(), center_frame.height(), cfg.top_inset_ratio);
     meta.updated_at = current_epoch_sec();
 
-    // 将单帧屏幕像素中心玩家位姿统一投影配准到刚建好的全景画布坐标系，再供标定与 minimap_state 使用。
+    // 将单帧屏幕像素中心玩家位姿统一投影配准到刚建好的全景画布坐标系，再供标定与 minimap_state 使用；
+    // 若角色位于南岸/赶海浅滩导致 center_frame 漏检（落在底部栏画外），自动回退使用扫图瓦片中检出的最佳玩家帧。
     if (center_arrow.has_value()) {
         center_arrow = project_map_hit_to_pano_px(
             center_frame.view(), *center_arrow, stitch_res.value.panorama_bgr.view(), meta);
+    } else if (sweep_res.value.player_tile_idx.has_value() && sweep_res.value.player_tile_hit.has_value() &&
+               *sweep_res.value.player_tile_idx < sweep_res.value.tiles.size()) {
+        const Image& pframe = sweep_res.value.tiles[*sweep_res.value.player_tile_idx].bgr;
+        PlayerArrowHit phit = *sweep_res.value.player_tile_hit;
+        phit.matched_name.clear();
+        center_arrow = project_map_hit_to_pano_px(
+            pframe.view(), phit, stitch_res.value.panorama_bgr.view(), meta);
     }
 
     const auto detector = make_voxel_object_detector(resolve_optional_voxel_model(ctx.resolver));
@@ -378,10 +388,24 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
         }
     }
 
-    if (cfg.run_auto_calibration && center_arrow.has_value() && !ctx.should_stop()) {
-        nav::detail::run_multi_speed_flat_calibration(ctx, wgrid, meta, objects, *center_arrow, calib,
-                                                      cfg.assume_min_zoom, cfg.manual_zoom_grace_s,
-                                                      stitch_res.value.panorama_bgr.view());
+    if (cfg.run_auto_calibration && !ctx.should_stop()) {
+        if (!center_arrow.has_value()) {
+            // 若全图瓦片均未命中玩家箭头（如站位恰在暗角/底部栏缝隙），主动重探一次大地图（含南向优先翻屏）后再标定。
+            Pose2D pred{};
+            pred.x = static_cast<double>(meta.grid_w) * 0.5;
+            pred.y = static_cast<double>(meta.grid_h) * 0.5;
+            const auto reprobe = reprobe_player_on_map(
+                ctx, meta, pred, calib, cfg.assume_min_zoom, cfg.manual_zoom_grace_s, nullptr,
+                stitch_res.value.panorama_bgr.view());
+            if (reprobe.has_value()) {
+                center_arrow = reprobe;
+            }
+        }
+        if (center_arrow.has_value()) {
+            nav::detail::run_multi_speed_flat_calibration(ctx, wgrid, meta, objects, *center_arrow, calib,
+                                                          cfg.assume_min_zoom, cfg.manual_zoom_grace_s,
+                                                          stitch_res.value.panorama_bgr.view());
+        }
     }
     sanitize_calibration(calib);
 
@@ -427,6 +451,11 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
         snap.player_yaw_deg = center_arrow->yaw_deg;
     }
     (void)save_minimap_state(island_dir / "minimap_state.json", snap);
+
+    // 收尾强保障：无论标定是否迁址重开过地图，退出前都确认残留手机菜单已彻底关闭回到 3D 主世界。
+    if (!ctx.should_stop()) {
+        (void)petit::detail::close_phone_menu(ctx);
+    }
 
     const std::string opaque_tag = make_opaque_island_tag(island_id);
     const double elapsed = std::max(1e-3, ctx.clock->now_s() - t0);
