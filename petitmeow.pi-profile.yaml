@@ -52,3 +52,7 @@ app:
   id: petitmeow
   label: PetitMeow
   icon: resource/resource/icon.png
+
+# Mirror酱（MirrorChyan）分发资源 ID（构建期注入 BuildConfig.MAFW_MIRRORCHYAN_RID）
+update:
+  mirrorchyanRid: PetitMeow

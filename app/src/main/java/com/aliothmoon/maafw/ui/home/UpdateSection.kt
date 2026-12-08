@@ -79,7 +79,7 @@ import com.aliothmoon.maafw.update.formatSpeed
 import timber.log.Timber
 
 /** source 让 MirrorChyan 认出访问来自本应用 */
-private const val MIRRORCHYAN_SITE = "https://mirrorchyan.com/?source=MaaFwApp"
+private const val MIRRORCHYAN_SITE = "https://mirrorchyan.com/?source=PetitMeow"
 
 /** 概览行左侧标签；不用 MaaFieldLabel（组标题档），颜色跟 MaaInfoRow 的 onSurface 一致 */
 @Composable

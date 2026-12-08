@@ -118,7 +118,7 @@ class MirrorChyanUpdateTest {
         assertEquals("1.0.0", parsedUrl.queryParameter("current_version"))
         assertEquals("android", parsedUrl.queryParameter("os"))
         assertEquals("arm64", parsedUrl.queryParameter("arch"))
-        assertEquals("MaaFwApp", parsedUrl.queryParameter("user_agent"))
+        assertEquals("PetitMeow", parsedUrl.queryParameter("user_agent"))
     }
 
     @Test
