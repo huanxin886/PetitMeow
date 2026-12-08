@@ -19,7 +19,6 @@ import com.aliothmoon.maafw.runner.RunPlan
 import com.aliothmoon.maafw.runner.RunnerEvent
 import com.aliothmoon.maafw.runner.RunnerEventEnvelope
 import com.aliothmoon.maafw.runner.RunnerPort
-import com.aliothmoon.maafw.runner.ThermalStateReader
 import com.aliothmoon.maafw.runner.isPetitMetricLine
 import com.aliothmoon.maafw.runner.parseStructuredAgentLine
 import com.aliothmoon.maafw.settings.AppSettingsGateway
@@ -71,7 +70,6 @@ class TelemetryController internal constructor(
     private val metricsAccumulator: LiveRunMetricsAccumulator = LiveRunMetricsAccumulator(),
     private val diagnosticsStoreProvider: () -> RunDiagnosticsStore? = { null },
     private val maskedScreenshotProvider: suspend (TaskFailure) -> ByteArray? = { null },
-    private val thermalFileProvider: () -> File? = { null },
     private val clock: () -> Long = System::currentTimeMillis,
     private val ioDispatcher: CoroutineDispatcher = MaaDispatchers.IO,
 ) {
@@ -110,13 +108,6 @@ class TelemetryController internal constructor(
                 runId = failure.runId,
                 minTimestampMs = failure.startedAtMs,
             )
-        },
-        thermalFileProvider = {
-            try {
-                PetitAgentEnv.thermalStateFile(File(AppPaths.ROOT, AppFiles.PI_DIR))
-            } catch (_: Throwable) {
-                null
-            }
         },
     )
 
@@ -218,11 +209,8 @@ class TelemetryController internal constructor(
         scope.launch {
             runnerEvents.collect { envelope ->
                 var reportToPersist: RunDiagnosticReport? = null
-                var shouldRefreshThermal = false
                 synchronized(lock) {
-                    val outcome = recordLocalDiagnostics(envelope)
-                    reportToPersist = outcome.first
-                    shouldRefreshThermal = outcome.second
+                    reportToPersist = recordLocalDiagnostics(envelope)
 
                     val telemetry = active ?: return@synchronized
                     when (val event = envelope.event) {
@@ -233,9 +221,6 @@ class TelemetryController internal constructor(
                         else -> Unit
                     }
                     tracer.onEvent(envelope.executionId, envelope.event)
-                }
-                if (shouldRefreshThermal) {
-                    refreshThermalAsync()
                 }
                 reportToPersist?.let { report ->
                     persistLocalReportAsync(report)
@@ -253,7 +238,6 @@ class TelemetryController internal constructor(
             tracer.begin(executionId, plan)
             active != null
         }
-        refreshThermalAsync()
         if (enabled) {
             scope.launch(ioDispatcher) {
                 loadAndCacheSecrets()
@@ -291,8 +275,6 @@ class TelemetryController internal constructor(
             fpsP50 = snap.fps.p50,
             fpsP95 = snap.fps.p95,
             fpsSamples = snap.fps.sampleCount,
-            thermalPeakC = snap.thermalPeakC ?: snap.thermalTempC,
-            thermalLevel = snap.thermalLevel.wire,
             backend = run?.backend.orEmpty(),
             displayMode = run?.displayMode ?: settings.runMode.value.name.lowercase(),
             resolution = run?.resolution ?: settings.resolutionPreset.value.id,
@@ -325,9 +307,8 @@ class TelemetryController internal constructor(
         return createLocalRunState(executionId, plan).also { localRun = it }
     }
 
-    private fun recordLocalDiagnostics(envelope: RunnerEventEnvelope): Pair<RunDiagnosticReport?, Boolean> {
+    private fun recordLocalDiagnostics(envelope: RunnerEventEnvelope): RunDiagnosticReport? {
         val event = envelope.event
-        var refreshThermal = false
         when (event) {
             is RunnerEvent.Progress -> {
                 val run = ensureLocalRun(envelope.executionId)
@@ -344,7 +325,6 @@ class TelemetryController internal constructor(
                 )
                 metricsAccumulator.onTaskStarted(event.taskName, label)
                 appendLogLine(run.recentLogs, "START ${event.taskName} (${event.completed + 1}/${event.total})", MAX_RECENT_LOGS)
-                refreshThermal = true
             }
 
             is RunnerEvent.AgentOutput -> {
@@ -395,7 +375,6 @@ class TelemetryController internal constructor(
                     run.completedTasks += finalizeLocalTask(activeTask, status)
                     run.activeTask = null
                     appendLogLine(run.recentLogs, "END ${activeTask.taskId}: $status", MAX_RECENT_LOGS)
-                    refreshThermal = true
                 }
             }
 
@@ -411,7 +390,7 @@ class TelemetryController internal constructor(
 
             is RunnerEvent.ExecutionFinished -> {
                 pendingPlans.remove(envelope.executionId)
-                val run = localRun?.takeIf { it.runId == envelope.executionId } ?: return null to false
+                val run = localRun?.takeIf { it.runId == envelope.executionId } ?: return null
                 run.activeTask?.let { dangling ->
                     val status = if (event.result is ExecutionResult.Cancelled) {
                         RunTaskDiagnostic.STATUS_CANCELLED
@@ -423,7 +402,7 @@ class TelemetryController internal constructor(
                 }
                 val report = snapshotLocalReport(run, event.result)
                 localRun = null
-                return report to false
+                return report
             }
 
             is RunnerEvent.Log -> {
@@ -434,7 +413,7 @@ class TelemetryController internal constructor(
 
             else -> Unit
         }
-        return null to refreshThermal
+        return null
     }
 
     private fun handleCallbackForLocalRun(run: LocalRunState, message: String, details: String) {
@@ -501,19 +480,10 @@ class TelemetryController internal constructor(
             fpsAvg = snap.fps.avg,
             fpsP50 = snap.fps.p50,
             fpsP95 = snap.fps.p95,
-            thermalPeakC = snap.thermalPeakC ?: snap.thermalTempC,
-            thermalLevel = snap.thermalLevel.wire,
             tasks = run.completedTasks.toList(),
             recentLogs = run.recentLogs.toList(),
             stderrTail = run.stderrTail.toList(),
         )
-    }
-
-    private fun refreshThermalAsync() {
-        val file = thermalFileProvider() ?: return
-        scope.launch(ioDispatcher) {
-            ThermalStateReader.readSnapshot(file)?.let(metricsAccumulator::updateThermal)
-        }
     }
 
     private fun persistLocalReportAsync(report: RunDiagnosticReport) {

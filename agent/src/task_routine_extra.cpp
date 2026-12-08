@@ -831,11 +831,9 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
     const Point confirm_fb = detail::map_pt_720(*ctx.mapper, 640, 458);
 
     bool stopped_by_user = false;
-    bool paused_by_thermal = false;
 
     for (std::size_t idx = 0; idx < codes.size(); ++idx) {
         if (ctx.should_stop()) { stopped_by_user = true; break; }
-        if (detail::poll_thermal_and_check_pause(ctx)) { paused_by_thermal = true; break; }
         const std::string& code = codes[idx];
         const std::string tag = "[" + std::to_string(idx + 1) + "/" + std::to_string(total_codes) + "] ";
 
@@ -961,7 +959,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
     }
 
     // 清理关闭兑换码弹窗（手机 (900, 177)，未关闭时兼容 PC (859, 212)）。
-    if (!stopped_by_user && !paused_by_thermal) {
+    if (!stopped_by_user) {
         if (auto ec = ctx.frames->capture(); ec.ok() && is_modal_open(ec.value.view())) {
             const Point close_modal = detail::map_pt_720(*ctx.mapper, 900, 177);
             (void)ctx.touch->click(close_modal.x, close_modal.y);
@@ -988,9 +986,6 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
     if (stopped_by_user || ctx.should_stop()) {
         res.ok = false;
         head = "批量兑换已停止";
-    } else if (paused_by_thermal) {
-        res.ok = false;
-        head = "批量兑换已温控暂停";
     }
     res.message = head + "：总计 " + std::to_string(total_codes) +
                   "，已尝试 " + std::to_string(res.total_attempted) +
@@ -1217,7 +1212,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         hard_round_deadline = t_now + 2.0 * cfg.round_timeout_s;
     };
 
-    while (!ctx.should_stop() && !detail::poll_thermal_and_check_pause(ctx)) {
+    while (!ctx.should_stop()) {
         if (cfg.rounds > 0 && res.rounds_completed >= cfg.rounds) {
             break;
         }
@@ -1504,8 +1499,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                     Image step_cur;
                     std::optional<OcrHit> pre_talk;
                     for (int taken = 0;
-                         taken < kMaxPreApproachSteps && !ctx.should_stop() &&
-                         !detail::poll_thermal_and_check_pause(ctx);
+                         taken < kMaxPreApproachSteps && !ctx.should_stop();
                          taken += kChunkSteps) {
                         const int budget = std::min(kChunkSteps, kMaxPreApproachSteps - taken);
                         const bool reached = nav.step_along_path(
@@ -1520,7 +1514,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                         if (reached || nav.is_stalled()) break;
                     }
                     reset_round_deadlines(ctx.clock->now_s());
-                    if (ctx.should_stop() || (ctx.thermal && ctx.thermal->should_pause())) {
+                    if (ctx.should_stop()) {
                         break;
                     }
                     if (pre_talk.has_value()) {
@@ -1579,9 +1573,6 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
     if (ctx.should_stop()) {
         res.ok = false;
         res.message = "已手动停止，完成 " + std::to_string(res.rounds_completed) + " 轮";
-    } else if (ctx.thermal && ctx.thermal->should_pause()) {
-        res.ok = false;
-        res.message = "温控暂停，完成 " + std::to_string(res.rounds_completed) + " 轮";
     } else if (res.message.empty()) {
         res.message = "完成 " + std::to_string(res.rounds_completed) + " 轮";
     }

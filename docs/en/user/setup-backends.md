@@ -26,7 +26,7 @@ PetitMeow supports **three touch and screen-capture backends**, switchable at an
 
 ## 2. Common Prerequisites (Required for All Backends)
 
-1. **Notification permission**: Required on Android 13+ for foreground keep-alive service progress, thermal-guard pause alerts, and emergency-stop notices.
+1. **Notification permission**: Required on Android 13+ for foreground keep-alive service progress and emergency-stop notices.
 2. **Battery optimization exemption**: Set PetitMeow to **Unrestricted** so the system does not kill it in the background during unattended runs.
 3. **Overlay permission (Foreground / Calibration mode)**: Allow **Display over other apps** to show the floating ball and quickly enter Calibration mode.
 4. **Required for background virtual display**: When using a virtual display, enable **「启动并进入星布谷地」 (Launch & Enter Game, `PetitStartApp`)** in the task list first (pre-filled with the CN package name `com.miHoYo.Planet`; for other distribution channels, inspect via `adb shell pm list packages` or App Info and update accordingly). Without it, no game window will appear on the virtual display. After launching the app, this task automatically chains `PetitStartGame` to tap `「开始游戏」 (Start Game)` / `「进入游戏」 (Enter Game)` and completes only after 2 consecutive frames confirm the overworld HUD.
@@ -75,10 +75,7 @@ Because Android's `AccessibilityService.dispatchGesture()` introduces IPC schedu
 
 ---
 
-## 5. Emergency Stop & Thermal Safety Guard
+## 5. Emergency Stop & Touch Safety
 
+- **RAII `TouchGuard` contact protection**: Every press, swipe, and hold contact in the Native Agent is owned by `TouchGuard`. Normal exit, errors, timeouts, or emergency stop automatically release all active touches so inputs never stick.
 - **Volume-key emergency stop**: With the Accessibility service enabled, pressing **Volume Up + Volume Down together within `300ms`** while a task is running (`isBusy`) immediately calls `stop()`, terminates the task, releases all touch contacts, and shows a confirmation notice.
-- **Battery thermal guard**: Monitors system battery temperature while tasks are running (default thresholds are configurable in Settings):
-  - `≥ 44.0°C`: Enters `throttle` state (`fps_scale = 0.5`, halving sampling frame rate to cool down: WaitBite `9 FPS`, Reel `13 FPS`).
-  - `≥ 47.0°C`: Enters `pause` overheat protection, immediately stops the task, releases all contacts, and posts a system notification.
-  - `≤ 41.5°C`: Hysteresis recovery back to `normal` sampling cadence (idle/dialogue `2.5 FPS`, WaitBite `18 FPS`, Reel `26 FPS`).

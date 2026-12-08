@@ -10,7 +10,7 @@ import java.io.File
 
 /**
  * PetitMeow 共享接口契约（v0.1）：
- * - 启动 `libpetit_agent.so` 时注入的 5 个 `PETIT_*` 环境变量（Shizuku / Root / Accessibility 全生效）
+ * - 启动 `libpetit_agent.so` 时注入的 4 个 `PETIT_*` 环境变量（Shizuku / Root / Accessibility 全生效）
  * - `overrides/` 三层资源包追加规则
  * - 前台模式物理像素 `DisplayCutout` + 手势条安全区读取
  */
@@ -20,11 +20,9 @@ object PetitAgentEnv {
     const val KEY_DISPLAY_MODE = "PETIT_DISPLAY_MODE"
     const val KEY_SAFE_INSETS = "PETIT_SAFE_INSETS"
     const val KEY_OVERRIDES_DIR = "PETIT_OVERRIDES_DIR"
-    const val KEY_THERMAL_STATE_FILE = "PETIT_THERMAL_STATE_FILE"
 
     const val OVERRIDES_DIR_NAME = "overrides"
     const val RUNTIME_DIR_NAME = "runtime"
-    const val THERMAL_STATE_FILE_NAME = "thermal_state.json"
 
     data class SafeInsets(
         val left: Int = 0,
@@ -54,9 +52,7 @@ object PetitAgentEnv {
 
     fun overridesDir(piRoot: File): File = File(piRoot, OVERRIDES_DIR_NAME)
 
-    fun thermalStateFile(piRoot: File): File = File(File(piRoot, RUNTIME_DIR_NAME), THERMAL_STATE_FILE_NAME)
-
-    /** 构造 5 个 PetitMeow 共享环境变量 */
+    /** 构造 4 个 PetitMeow 共享环境变量 */
     fun build(
         backend: RemoteBackend,
         runMode: RunMode,
@@ -70,7 +66,6 @@ object PetitAgentEnv {
             KEY_DISPLAY_MODE to effectiveDisplay,
             KEY_SAFE_INSETS to insets.format(),
             KEY_OVERRIDES_DIR to overridesDir(piRoot).absolutePath,
-            KEY_THERMAL_STATE_FILE to thermalStateFile(piRoot).absolutePath,
         )
     }
 

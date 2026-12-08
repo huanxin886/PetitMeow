@@ -17,14 +17,11 @@ import com.aliothmoon.maafw.runner.RunPlan
 import com.aliothmoon.maafw.runner.RunnerEvent
 import com.aliothmoon.maafw.runner.RunnerEventEnvelope
 import com.aliothmoon.maafw.runner.SlidingFpsTracker
-import com.aliothmoon.maafw.runner.ThermalStateReader
 import com.aliothmoon.maafw.runner.isPetitMetricLine
 import com.aliothmoon.maafw.runner.parsePetitMetricLine
 import com.aliothmoon.maafw.runner.parseStructuredAgentLine
 import com.aliothmoon.maafw.runner.splitUserFacing
 import com.aliothmoon.maafw.runner.toLogText
-import com.aliothmoon.maafw.service.ThermalLevel
-import com.aliothmoon.maafw.service.ThermalSnapshot
 import com.aliothmoon.maafw.settings.AppSettings
 import com.aliothmoon.maafw.settings.FakeAppSettingsGateway
 import com.aliothmoon.maafw.update.UpdateChannel
@@ -386,15 +383,20 @@ class RunDiagnosticsAndTelemetryTest {
     }
 
     @Test
-    fun `thermal json parser parses all levels safely`() {
-        val snap = ThermalStateReader.parseThermalJson(
-            """{"level":"throttle","temp_c":44.6,"fps_scale":0.5,"updated_ms":1700000000000}""",
-        )
-        assertNotNull(snap)
-        assertEquals(ThermalLevel.THROTTLE, snap!!.level)
-        assertEquals(44.6f, snap.tempC, 0.01f)
-        assertEquals(0.5, snap.fpsScale, 1e-6)
-        assertNull(ThermalStateReader.parseThermalJson("not-json"))
+    fun `legacy diagnostic report json with removed keys deserializes safely`() {
+        val runsDir = File(tempRoot, "debug/legacy_runs")
+        val reportFile = File(runsDir, "run_legacy/report.json").apply {
+            parentFile!!.mkdirs()
+            writeText(
+                """{"run_id":"run_legacy","started_at_ms":1700000000000,"duration_ms":1200,"outcome":"ok","fps_avg":29.5,"legacy_removed_num":44.6,"legacy_removed_str":"throttle"}""",
+                Charsets.UTF_8,
+            )
+        }
+        assertTrue(reportFile.isFile)
+        val loaded = RunDiagnosticsStore(runsDir).loadReport("run_legacy")
+        assertNotNull(loaded)
+        assertEquals("run_legacy", loaded!!.runId)
+        assertEquals(29.5, loaded.fpsAvg, 1e-6)
     }
 
     @Test
@@ -426,8 +428,6 @@ class RunDiagnosticsAndTelemetryTest {
                     fpsAvg = 29.4,
                     fpsP50 = 30.0,
                     fpsP95 = 30.0,
-                    thermalPeakC = 41.2f,
-                    thermalLevel = "normal",
                     tasks = listOf(
                         RunTaskDiagnostic(
                             taskId = "PetitAutoWoodcutting",
@@ -534,7 +534,6 @@ class RunDiagnosticsAndTelemetryTest {
             advanceUntilIdle()
 
             // 1) Telemetry OFF -> zero Sentry init, yet local report.json is persisted
-            metrics.updateThermal(ThermalSnapshot(ThermalLevel.THROTTLE, 44.5f, 0.5, 10_000L))
             eventsFlow.emit(RunnerEventEnvelope("run-offline", "Woodcut", RunnerEvent.Progress("PetitAutoWoodcutting", 0, 1)))
             eventsFlow.emit(
                 RunnerEventEnvelope(
@@ -551,7 +550,6 @@ class RunDiagnosticsAndTelemetryTest {
             assertNotNull(offlineReport)
             assertEquals("ok", offlineReport!!.outcome)
             assertEquals(28.0, offlineReport.fpsAvg, 1e-6)
-            assertEquals("throttle", offlineReport.thermalLevel)
 
             // 2) Telemetry ON + attachScreenshots OFF -> rich run_metrics context, ZERO screenshot attachment
             settings.setTelemetryEnabled(true)
@@ -596,7 +594,6 @@ class RunDiagnosticsAndTelemetryTest {
             assertEquals("mapping", runMetrics["task_group"])
             assertEquals("LOW_STAMINA", runMetrics["error_code"])
             assertEquals(1, runMetrics["step_count"])
-            assertEquals("throttle", runMetrics["thermal_level"])
 
             // 3) Telemetry ON + attachScreenshots ON -> attaches 1 UID-masked JPEG <= 250 KiB
             attachFlow.value = true
@@ -636,8 +633,6 @@ class RunDiagnosticsAndTelemetryTest {
                 fpsP50 = 30.0,
                 fpsP95 = 30.0,
                 fpsSamples = 10,
-                thermalPeakC = 39.5f,
-                thermalLevel = "normal",
                 backend = "shizuku",
                 displayMode = "virtual",
                 resolution = "1280x720",

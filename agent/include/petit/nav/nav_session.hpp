@@ -282,7 +282,8 @@ public:
                          const std::vector<TileCoord>& path,
                          int max_steps,
                          std::string_view status,
-                         bool keep_holding = false);
+                         bool keep_holding = false,
+                         double deadline_s = 0.0);
 
     // 三级自动寻路至海边：
     // 1) 实拍直判（ocean_ratio >= 0.14 即到位；远海地平线 >= 0.08 守卫直走 <= 2.2s）；

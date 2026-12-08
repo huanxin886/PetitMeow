@@ -257,7 +257,7 @@ class ClaimVision {
 public:
     static constexpr int kRedDotMinPixels720 = 24;
     static constexpr double kSevenDayClaimedRatio = 0.45;
-    static constexpr double kGiftBadgeCcThreshold = 0.78;
+    static constexpr double kGiftBadgeCcThreshold = 0.63;
     static constexpr int kOrangeArrowMinPixels720 = 220;
     static constexpr double kCloseXCcThreshold = 0.78;
     static constexpr double kHeaderSigSameL1 = 4.0;
@@ -273,6 +273,10 @@ public:
     static bool has_red_dot(const ImageView& frame_bgr, const Rect& pill_box, double ui_scale = 1.0);
     static bool is_seven_day_card_claimed(const ImageView& frame_bgr, const Point& card_center, double ui_scale = 1.0);
     static bool has_orange_jump_arrow(const ImageView& frame_bgr, const Rect& roi, double ui_scale = 1.0);
+    // 0-OCR 检测「络米足迹·常驻」已达成可领奖的亮金黄色整卡（实机 17 帧 0 误检），按从上到下从左到右返回矩形。
+    static std::vector<Rect> find_footprints_yellow_cards(const ImageView& frame_bgr,
+                                                          const Rect& cards_roi,
+                                                          double ui_scale = 1.0);
     static bool has_redeem_inline_error_red(const ImageView& frame_bgr, const Rect& roi, double ui_scale = 1.0);
 
     std::vector<BadgeHit> find_gift_badges(const ImageView& frame_bgr,

@@ -76,6 +76,7 @@ struct ClaimEventsConfig {
 
 struct ClaimFootprintsConfig {
     int max_rounds = 40; // [1, 100]
+    bool daily_only = false; // 钓鱼中顺手领奖仅处理「每日」，不进「常驻」浪费 UI 时间
     static ClaimFootprintsConfig from_json(std::string_view json_text);
 };
 
@@ -195,14 +196,15 @@ struct FishTrajectorySample {
     double y = 0.0;
 };
 
-// 鱼影 2D 运动轨迹追踪与动态截击预判器：
-// - 维护滑动观测窗口（至多 6 帧 / 1.4s），用时间指数加权回归估计平滑速度 (vx, vy) 与转向加速度 (ax, ay)；
+// 鱼影 2D 鱼身轨迹追踪与低延迟鱼身补偿预判器：
+// - 维护滑动观测窗口（至多 6 帧 / 1.4s），用时间指数加权回归估计平滑鱼身速度 (vx, vy) 与转向加速度 (ax, ay)；
 // - 鱼影急停/掉头（速度点积 < 0）立即清零陈旧动量，不拖尾过冲；
-// - 丢检/被浮标遮挡帧按衰减速度外推当前位置；
-// - 结合浮标距鱼距离与追击速率做二步迭代动态拦截预判（迎面游来缩短提前量、远去加大提前量抄近道）。
+// - 丢检/被浮标遮挡帧按衰减速度线性外推鱼身中心位置；
+// - 严格以鱼身中心为基准做小幅响应延迟补偿（限幅 <=28px），绝不超前鱼头落入空水。
 class FishTrajectoryTracker {
 public:
     void reset(double now_s, double x, double y, double scale = 1.0);
+    void seed_velocity(double vx, double vy, double scale = 1.0);
     void observe(double now_s, double x, double y, double scale = 1.0);
     void note_miss();
 
@@ -247,6 +249,16 @@ struct AimCastOutcome {
     Image last_frame;
 };
 
+// 实心白圈正盖鱼身 (<=45px) 且 ONNX 实时确认实心命中 (solid>=85%) 时的有界遮挡豁免判定（<=3.0s 且 <=10 次漏检）。
+inline bool should_exempt_solid_occlusion(bool ai_used,
+                                          double p_solid,
+                                          double d_body_720,
+                                          double obs_age_s,
+                                          int fish_miss_ticks) {
+    return ai_used && (p_solid >= 0.85) && (d_body_720 <= 45.0) &&
+           (obs_age_s >= 0.0) && (obs_age_s <= 3.0) && (fish_miss_ticks <= 10);
+}
+
 // 闭环浮标瞄准抛竿（v0.2.0 增强：显式回报瞄准中体力耗尽，并支持长按期间每帧重检鱼影与速度提前量）。
 AimCastOutcome aim_and_cast_reticle_guarded(
     TaskContext& ctx,
@@ -258,7 +270,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     OceanSide coast_side = OceanSide::None,
     bool guard_competitor = false,
     const ImageView& canal_mask_small = {},
-    const std::function<std::vector<FishShadow>(const ImageView&)>& live_fish_detect_fn = {});
+    const std::function<std::vector<FishShadow>(const ImageView&)>& live_fish_detect_fn = {},
+    std::optional<std::pair<double, double>> initial_fish_velocity = std::nullopt);
 
 inline constexpr double kReacquireFishRadiusPx720 = 145.0;
 
@@ -299,7 +312,7 @@ struct PatrolFishingConfig {
     std::string target_quality = "all";
     bool avoid_competition = true;
     bool auto_eat = true;
-    bool auto_claim_footprints = false;
+    bool auto_claim_footprints = true;
     bool custom_stop = false;
     int custom_target_catches = 0;            // 0 = 不限
     double custom_max_duration_minutes = 0.0; // 0 = 不限

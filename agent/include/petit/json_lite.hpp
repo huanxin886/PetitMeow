@@ -10,7 +10,7 @@
 
 namespace petit {
 
-// 轻量无外部依赖 JSON 值对象，用于解析 thermal_state、校准 profile、Action 参数及 OCR detail_json。
+// 轻量无外部依赖 JSON 值对象，用于解析校准 profile、Action 参数及 OCR detail_json。
 class JsonValue {
 public:
     enum class Type {

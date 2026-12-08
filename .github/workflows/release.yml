@@ -39,7 +39,7 @@ jobs:
       - name: 检出目标提交
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
           fetch-depth: 1
 
       - name: 解析 SemVer Tag
@@ -49,8 +49,8 @@ jobs:
         run: |
           set -euo pipefail
           tag="${RAW_TAG}"
-          if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-            echo "::error::非法发布 Tag：${tag}（要求 SemVer 2.0.0 格式，如 v0.2.3 或 v0.3.0-beta.1）"
+          if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || [[ "${tag}" == *-preview.* ]] || [[ "${tag}" == *.preview.* ]]; then
+            echo "::error::非法发布 Tag：${tag}（要求正式/Beta SemVer 2.0.0 格式，且禁止 preview 标签）"
             exit 1
           fi
           version_name="${tag#v}"
@@ -132,7 +132,12 @@ jobs:
             echo "| \`petitmeow-resource-v${MANIFEST_VER}-lite.zip\` | 独立 PI V2 精简资源包（不含 ONNX 模型） |"
             echo "| \`SHA256SUMS.txt\` | 全部产物 SHA-256 校验值 |"
             echo ""
+            echo "> **国内高速下载**：首次下载若 GitHub 访问缓慢，可通过 [Mirror酱](https://mirrorchyan.com/zh/projects?rid=PetitMeow) 高速下载；应用内「设置 → 更新检查」同样支持配置 Mirror酱 CDK 一键加速更新。GitHub Releases 永久免费直下。"
+            echo ""
             echo "<!-- downloads:end -->"
+            echo ""
+            echo "[已有 Mirror酱 CDK？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=PetitMeow)"
+            echo ""
             echo "<!-- petitmeow-commit: ${HEAD_SHA} -->"
           } > "${notes}"
 
@@ -142,6 +147,7 @@ jobs:
           fi
 
           gh release create "${TAG}" \
+            --verify-tag \
             --repo "${REPO}" \
             --title "PetitMeow ${TAG}" \
             --generate-notes \

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,7 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.app.Activity
 import android.content.Intent
 import android.provider.Settings
@@ -56,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.DiagnosticSeverity
@@ -74,9 +78,15 @@ import com.aliothmoon.maafw.session.SessionUiState
 import com.aliothmoon.maafw.i18n.asString
 import com.aliothmoon.maafw.ui.i18n.diagnosticsSummaryUiText
 import com.aliothmoon.maafw.theme.MaaDesignTokens
+import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.theme.MaaTheme
+import com.aliothmoon.maafw.theme.MaaTone
+import com.aliothmoon.maafw.stats.FishingStatsBus
+import com.aliothmoon.maafw.stats.serverGameDayKey
 import com.aliothmoon.maafw.ui.components.MaaButton
+import com.aliothmoon.maafw.ui.components.MaaCardSurface
 import com.aliothmoon.maafw.ui.components.MaaExpandChevron
+import java.util.Locale
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaSemanticOutlinedButton
 import com.aliothmoon.maafw.ui.components.LocalCardRowBleed
@@ -103,6 +113,7 @@ fun HomeScreen(
     onIntent: (SessionIntent) -> Unit,
     update: UpdatePanelState,
     onSettingsIntent: (SettingsIntent) -> Unit,
+    onOpenFishingStats: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // 取 app 标签（profile 的 app.label）而非 PI 的 name：后者是 PI 自己的标识符，不是对外呈现的名字
@@ -142,6 +153,7 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(MaaTheme.style.sectionSpacing),
         ) {
             OverviewCard(state, update, onSettingsIntent)
+            FishingStatsHomeCard(onClick = onOpenFishingStats)
             SettingSearchTarget(SettingAnchors.RESOURCE) { ResourceCard(state, onIntent) }
             // 出不出卡得在锚点外判断：锚点的 Box 里空着也占一份 spacedBy 间距
             state.environment?.takeIf { it.controllerCandidates.size >= 2 }?.let { environment ->
@@ -177,6 +189,260 @@ private fun OverviewCard(
             trailing = { ServiceStatusIndicator(status = state.serviceStatus) },
         )
         UpdateSection(update, onSettingsIntent)
+    }
+}
+
+/** 首页紧凑鱼获统计摘要卡：展示今日/累计、金/紫/普统计与实时速率，点击直达完整统计报表 */
+@Composable
+private fun FishingStatsHomeCard(onClick: () -> Unit) {
+    val snapshot by FishingStatsBus.state.collectAsStateWithLifecycle()
+    val todayKey = remember(snapshot.updatedAtMs) { serverGameDayKey(System.currentTimeMillis()) }
+    val today = snapshot.days[todayKey]
+    val todayCatches = today?.catches ?: 0
+    val displayCpm = if (today != null && today.catchesPerMinute > 0.0) {
+        today.catchesPerMinute
+    } else {
+        snapshot.catchesPerMinute
+    }
+    val displayCph = if (today != null && today.estimatedCatchesPerHour > 0.0) {
+        today.estimatedCatchesPerHour
+    } else {
+        snapshot.estimatedCatchesPerHour
+    }
+    val scheme = MaterialTheme.colorScheme
+    val palette = MaaTheme.palette
+    val style = MaaTheme.style
+
+    MaaCardSurface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .maaClickable(shape = MaterialTheme.shapes.medium, onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier.padding(
+                horizontal = style.cardPaddingHorizontal,
+                vertical = style.cardPaddingVertical,
+            ),
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                ) {
+                    Icon(
+                        imageVector = MaaIcons.Telemetry,
+                        contentDescription = null,
+                        tint = scheme.primary,
+                        modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                    )
+                    Text(
+                        text = stringResource(R.string.fishing_stats_home_card_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = scheme.onSurface,
+                    )
+                    if (snapshot.activeSessionId != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(MaaDesignTokens.IconSize.dotMd)
+                                .clip(CircleShape)
+                                .background(palette.success.content),
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+                ) {
+                    Text(
+                        text = stringResource(R.string.fishing_stats_home_view_report),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.primary,
+                    )
+                    Icon(
+                        imageVector = MaaIcons.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = scheme.primary,
+                        modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                    )
+                }
+            }
+
+            if (snapshot.totalSessions == 0) {
+                Text(
+                    text = stringResource(R.string.fishing_stats_home_empty_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                ) {
+                    HomeStatColumn(
+                        label = stringResource(R.string.fishing_stats_home_today),
+                        value = todayCatches.toString(),
+                        sub = stringResource(R.string.fishing_stats_home_total_meta, snapshot.totalCatches),
+                        valueColor = scheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HomeStatColumn(
+                        label = stringResource(R.string.fishing_stats_home_per_min),
+                        value = String.format(Locale.US, "%.2f", displayCpm),
+                        sub = stringResource(R.string.fishing_stats_rate_per_min_unit),
+                        valueColor = scheme.primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HomeStatColumn(
+                        label = stringResource(R.string.fishing_stats_home_est_hour),
+                        value = String.format(Locale.US, "%.1f", displayCph),
+                        sub = "${stringResource(R.string.fishing_stats_unit_fish)}/h",
+                        valueColor = scheme.primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                if (snapshot.totalCatches > 0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(CircleShape)
+                            .background(scheme.surfaceVariant),
+                        horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+                    ) {
+                        if (snapshot.goldRarityCatches > 0) {
+                            Box(
+                                Modifier
+                                    .weight(snapshot.goldRarityCatches.toFloat())
+                                    .fillMaxHeight()
+                                    .background(palette.warning.content),
+                            )
+                        }
+                        if (snapshot.purpleRarityCatches > 0) {
+                            Box(
+                                Modifier
+                                    .weight(snapshot.purpleRarityCatches.toFloat())
+                                    .fillMaxHeight()
+                                    .background(palette.violet.content),
+                            )
+                        }
+                        if (snapshot.normalRarityCatches > 0) {
+                            Box(
+                                Modifier
+                                    .weight(snapshot.normalRarityCatches.toFloat())
+                                    .fillMaxHeight()
+                                    .background(palette.info.content),
+                            )
+                        }
+                        if (snapshot.unknownRarityCatches > 0) {
+                            Box(
+                                Modifier
+                                    .weight(snapshot.unknownRarityCatches.toFloat())
+                                    .fillMaxHeight()
+                                    .background(palette.neutral.content),
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HomeRarityBadge(
+                        label = stringResource(R.string.fishing_stats_rarity_gold_short),
+                        count = snapshot.goldRarityCatches,
+                        tone = palette.warning,
+                    )
+                    HomeRarityBadge(
+                        label = stringResource(R.string.fishing_stats_rarity_purple_short),
+                        count = snapshot.purpleRarityCatches,
+                        tone = palette.violet,
+                    )
+                    HomeRarityBadge(
+                        label = stringResource(R.string.fishing_stats_rarity_normal_short),
+                        count = snapshot.normalRarityCatches,
+                        tone = palette.info,
+                    )
+                    if (snapshot.radiantCatches > 0) {
+                        HomeRarityBadge(
+                            label = stringResource(R.string.fishing_stats_radiant_label),
+                            count = snapshot.radiantCatches,
+                            tone = palette.success,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeStatColumn(
+    label: String,
+    value: String,
+    sub: String,
+    valueColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.Bold,
+            color = valueColor,
+            maxLines = 1,
+        )
+        Text(
+            text = sub,
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun HomeRarityBadge(
+    label: String,
+    count: Int,
+    tone: MaaTone,
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(tone.container)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = tone.content,
+        )
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.SemiBold,
+            color = tone.content,
+        )
     }
 }
 

@@ -19,6 +19,7 @@
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/image.hpp"
+#include "petit/json_lite.hpp"
 #include "petit/nav/island_cache.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/nav/nav_types.hpp"
@@ -1308,12 +1309,12 @@ PETIT_TEST(V6FishTrajectoryTrackerAndDynamicIntercept) {
     EXPECT_NEAR(ext_x, 552.0, 4.0);
     EXPECT_NEAR(ext_y, 260.0, 2.0);
 
-    // 浮标在鱼左侧（鱼远离浮标）提前量应明显大于浮标在鱼右侧（鱼迎面游向浮标）。
+    // 鱼身基准低延迟补偿：远距/游离鱼略大于迎面鱼，且严格留在鱼身包络内（<=28px，绝不超前鱼头落空水）。
     const auto [lead_away_x, lead_away_y] = tr.predict_intercept(10.45, petit::Point{420, 260}, 1.0, 260.0);
-    const auto [lead_toward_x, lead_toward_y] = tr.predict_intercept(10.45, petit::Point{656, 260}, 1.0, 260.0);
-    EXPECT_TRUE(lead_away_x > 536.0 + 35.0);
-    EXPECT_TRUE(lead_toward_x > 536.0 + 10.0);
-    EXPECT_TRUE(lead_away_x > lead_toward_x + 8.0);
+    const auto [lead_toward_x, lead_toward_y] = tr.predict_intercept(10.45, petit::Point{550, 260}, 1.0, 260.0);
+    EXPECT_TRUE(lead_away_x > 536.0 + 12.0 && lead_away_x <= 536.0 + 28.1);
+    EXPECT_TRUE(lead_toward_x > 536.0 + 3.0 && lead_toward_x <= 536.0 + 16.0);
+    EXPECT_TRUE(lead_away_x > lead_toward_x + 4.0);
     EXPECT_NEAR(lead_away_y, 260.0, 2.0);
     EXPECT_NEAR(lead_toward_y, 260.0, 2.0);
 
@@ -1321,10 +1322,10 @@ PETIT_TEST(V6FishTrajectoryTrackerAndDynamicIntercept) {
     tr.observe(10.60, 525.5, 260.0, 1.0);
     EXPECT_TRUE(tr.vx() < -45.0);
     const auto [rev_x, rev_y] = tr.predict_intercept(10.60, petit::Point{560, 260}, 1.0, 260.0);
-    EXPECT_TRUE(rev_x < 525.5 - 10.0);
+    EXPECT_TRUE(rev_x < 525.5 - 4.0 && rev_x >= 525.5 - 28.1);
     EXPECT_NEAR(rev_y, 260.0, 2.0);
 
-    // 3. 弧线转弯轨迹：向下弯转时加速度 ay > 0，截击点提前下移。
+    // 3. 弧线转弯轨迹：向下弯转时保持鱼身方向跟进，但不因二次加速度项大幅冲过鱼头。
     petit::FishTrajectoryTracker curve;
     curve.reset(20.0, 600.0, 220.0, 1.0);
     curve.observe(20.15, 612.0, 222.0, 1.0);
@@ -1334,5 +1335,440 @@ PETIT_TEST(V6FishTrajectoryTrackerAndDynamicIntercept) {
     EXPECT_TRUE(curve.ay() > 20.0);
     const auto [cx, cy] = curve.predict_intercept(20.45, petit::Point{600, 320}, 1.0, 260.0);
     EXPECT_TRUE(cx > 630.0);
-    EXPECT_TRUE(cy > 244.0 + 18.0);
+    EXPECT_TRUE(cy > 244.0 + 6.0 && cy <= 244.0 + 28.1);
+}
+
+PETIT_TEST(V6SeedVelocityAndAimFirstLiveSnapPreservesVelocity) {
+    // 1. FishTrajectoryTracker::seed_velocity 第 0 帧即给出鱼游前方拦截点，并限幅与忽略低速噪声。
+    {
+        petit::FishTrajectoryTracker uninit;
+        uninit.seed_velocity(80.0, 0.0, 1.0);
+        EXPECT_FALSE(uninit.initialized());
+        EXPECT_NEAR(uninit.vx(), 0.0, 1e-6);
+
+        petit::FishTrajectoryTracker tr;
+        tr.reset(10.0, 500.0, 260.0, 1.0);
+        EXPECT_EQ(tr.observation_count(), 1);
+        const auto [p0_x, p0_y] = tr.predict_intercept(10.0, petit::Point{420, 260}, 1.0, 260.0);
+        EXPECT_NEAR(p0_x, 500.0, 1e-6);
+        EXPECT_NEAR(p0_y, 260.0, 1e-6);
+
+        // 低于 4.0 * s 的极慢抖动不注入速度。
+        tr.seed_velocity(3.0, 0.0, 1.0);
+        EXPECT_EQ(tr.observation_count(), 1);
+        EXPECT_NEAR(tr.vx(), 0.0, 1e-6);
+
+        // 注入右游初速 90 px/s：第 0 帧（t=10.0）立即带鱼身补偿（留在 <=28px 鱼身包络内，不过冲鱼头）。
+        tr.seed_velocity(90.0, 0.0, 1.0);
+        EXPECT_EQ(tr.observation_count(), 2);
+        EXPECT_NEAR(tr.vx(), 90.0, 1e-6);
+        EXPECT_NEAR(tr.vy(), 0.0, 1e-6);
+        const auto [lead_x, lead_y] = tr.predict_intercept(10.0, petit::Point{420, 260}, 1.0, 260.0);
+        EXPECT_TRUE(lead_x > 500.0 + 12.0 && lead_x <= 500.0 + 28.1);
+        EXPECT_NEAR(lead_y, 260.0, 1e-6);
+
+        // 超过 180.0 * s 限幅至 180.0 * s，且截击偏移严格限制在鱼身包络 <=28px 内。
+        tr.seed_velocity(400.0, 0.0, 1.0);
+        EXPECT_NEAR(tr.vx(), 180.0, 1e-6);
+        EXPECT_NEAR(tr.vy(), 0.0, 1e-6);
+        const auto [capped_x, capped_y] = tr.predict_intercept(10.0, petit::Point{420, 260}, 1.0, 260.0);
+        EXPECT_NEAR(capped_x, 500.0 + 28.0, 0.5);
+        EXPECT_NEAR(capped_y, 260.0, 1e-6);
+    }
+
+    // 2. aim_and_cast_reticle_guarded 带 initial_fish_velocity 时，first_live_snap 不清零初速并输出速度/预判遥测。
+    constexpr double kPi = 3.14159265358979323846;
+    petit::Image hit_tpl(24, 30, 3);
+    hit_tpl.fill_bgr(190, 120, 20);
+    hit_tpl.fill_rect_bgr({9, 5, 6, 20}, 248, 248, 248);
+    hit_tpl.fill_rect_bgr({6, 11, 12, 8}, 252, 252, 252);
+
+    auto make_dashed_bobber = [&](int cx, int cy) {
+        petit::Image img(1280, 720, 3);
+        img.fill_bgr(190, 120, 20);
+        for (int y = 0; y < hit_tpl.height(); ++y) {
+            for (int x = 0; x < hit_tpl.width(); ++x) {
+                const std::uint8_t* p = hit_tpl.ptr(x, y);
+                img.set_bgr(cx - hit_tpl.width() / 2 + x, cy - hit_tpl.height() / 2 + y, p[0], p[1], p[2]);
+            }
+        }
+        for (int a = 0; a < 360; ++a) {
+            if ((a / 15) % 2 == 1) continue;
+            const double rad = static_cast<double>(a) * kPi / 180.0;
+            for (int t = -2; t <= 2; ++t) {
+                const int px = static_cast<int>(std::lround(cx + (56.0 + t) * std::cos(rad)));
+                const int py = static_cast<int>(std::lround(cy + 8 + (36.0 + t * (36.0 / 56.0)) * std::sin(rad)));
+                img.set_bgr(px, py, 248, 248, 248);
+            }
+        }
+        return img;
+    };
+
+    struct MoveRecorderTouch final : public petit::ITouchBackend {
+        std::vector<petit::Point> moves;
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int x, int y, int) override { moves.push_back({x, y}); return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int, int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+
+    const petit::Image dashed_f = make_dashed_bobber(500, 320);
+
+    // 2a. 首帧 dt < 0.05s：first_live_snap 走 reset + seed_velocity，保留初速 v=(90,0) 并立即向右提前量推杆。
+    {
+        V6SocialClock clk;
+        MoveRecorderTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VisionBundle vb;
+        vb.bobber.set_templates(hit_tpl, {});
+
+        V6SocialFrames frames([&](int) { return dashed_f.clone(); });
+        std::vector<std::string> logs;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        auto live_fish = [&](const petit::ImageView&) {
+            petit::FishShadow fs{};
+            fs.cx = 500;
+            fs.cy = 320;
+            return std::vector<petit::FishShadow>{fs};
+        };
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {500, 320}, 0.20, 0.08, /*strict_hit=*/false, /*cancel_down=*/true,
+            petit::OceanSide::None, false, {}, live_fish, std::make_pair(90.0, 0.0));
+        EXPECT_TRUE(ar.cast_released);
+        EXPECT_FALSE(tb.moves.empty());
+        const petit::Point cast_pt = mapper.point("cast_button");
+        EXPECT_TRUE(tb.moves.front().x > cast_pt.x + 2);
+        bool saw_seeded_telemetry = false;
+        for (const auto& l : logs) {
+            if (l.find("抛竿圈瞄准中") != std::string::npos &&
+                l.find("v=(90,0) -> aim=(") != std::string::npos) {
+                saw_seeded_telemetry = true;
+            }
+        }
+        EXPECT_TRUE(saw_seeded_telemetry);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 2b. 首帧 dt >= 0.05s 且鱼影距预测点 <= 140px：first_live_snap 走 observe() 平滑融合初速而非清零。
+    {
+        V6SocialClock clk;
+        MoveRecorderTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VisionBundle vb;
+        vb.bobber.set_templates(hit_tpl, {});
+
+        V6SocialFrames frames([&](int) {
+            clk.sleep_s(0.10); // 模拟真机抓帧耗时 100ms (>= 0.05s)
+            return dashed_f.clone();
+        });
+        std::vector<std::string> logs;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        auto live_fish = [&](const petit::ImageView&) {
+            petit::FishShadow fs{};
+            fs.cx = 509; // 0.10s * 90px/s = +9px，贴合初速预测
+            fs.cy = 320;
+            return std::vector<petit::FishShadow>{fs};
+        };
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {500, 320}, 0.20, 0.12, /*strict_hit=*/false, /*cancel_down=*/true,
+            petit::OceanSide::None, false, {}, live_fish, std::make_pair(90.0, 0.0));
+        EXPECT_TRUE(ar.cast_released);
+        EXPECT_FALSE(tb.moves.empty());
+        const petit::Point cast_pt = mapper.point("cast_button");
+        EXPECT_TRUE(tb.moves.front().x > cast_pt.x + 2);
+        bool saw_blended_telemetry = false;
+        for (const auto& l : logs) {
+            if (l.find("抛竿圈瞄准中") != std::string::npos &&
+                l.find("body=(509,320) v=(90,0) -> aim=(") != std::string::npos) {
+                saw_blended_telemetry = true;
+            }
+        }
+        EXPECT_TRUE(saw_blended_telemetry);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 2c. 首帧鱼影跳变 > 140px（仍在 250px 首帧匹配窗内）：reset 后重新 seed_velocity，保留初速不归零。
+    {
+        V6SocialClock clk;
+        MoveRecorderTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VisionBundle vb;
+        vb.bobber.set_templates(hit_tpl, {});
+
+        V6SocialFrames frames([&](int) {
+            clk.sleep_s(0.10);
+            return dashed_f.clone();
+        });
+        std::vector<std::string> logs;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        auto live_fish = [&](const petit::ImageView&) {
+            petit::FishShadow fs{};
+            fs.cx = 680; // 距预测点 509 达 171px (> 140px, <= 250px)
+            fs.cy = 320;
+            return std::vector<petit::FishShadow>{fs};
+        };
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {500, 320}, 0.20, 0.12, /*strict_hit=*/false, /*cancel_down=*/true,
+            petit::OceanSide::None, false, {}, live_fish, std::make_pair(90.0, 0.0));
+        EXPECT_TRUE(ar.cast_released);
+        bool saw_reseeded_telemetry = false;
+        for (const auto& l : logs) {
+            if (l.find("抛竿圈瞄准中") != std::string::npos &&
+                l.find("body=(680,320) v=(90,0) -> aim=(") != std::string::npos) {
+                saw_reseeded_telemetry = true;
+            }
+        }
+        EXPECT_TRUE(saw_reseeded_telemetry);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+PETIT_TEST(V6FishingStatsStructuredMetricEvents) {
+    petit::CoordMapper mapper(1280, 720);
+
+    auto make_tagged_ring = [](bool idle_tag, bool with_ring) {
+        petit::Image img = make_solid_bgr(1280, 720, 86, 63, 11);
+        if (with_ring) {
+            const int rcx = 1132, rcy = 526;
+            for (int y = rcy - 80; y <= rcy + 80; ++y) {
+                for (int x = rcx - 80; x <= rcx + 80; ++x) {
+                    const double d = std::hypot(x - rcx, y - rcy);
+                    if (d >= 64.0 && d <= 74.0) {
+                        img.set_bgr(x, y, 76, 162, 192);
+                    }
+                }
+            }
+        }
+        img.set_bgr(0, 0, 0, 0, idle_tag ? 1 : 0);
+        return img;
+    };
+
+    class TagHud final : public petit::IHudProbe {
+    public:
+        bool is_idle_hud(const petit::ImageView& f, const petit::CoordMapper&) override {
+            return !f.empty() && f.ptr(0, 0)[2] == 1;
+        }
+        bool is_rod_equipped(const petit::ImageView& f, const petit::CoordMapper& m) override {
+            return is_idle_hud(f, m);
+        }
+    };
+    TagHud hud;
+
+    auto extract_metrics = [](const std::vector<std::string>& logs) {
+        std::vector<petit::JsonValue> out;
+        constexpr std::string_view kPrefix = "@@PETIT:METRIC@@ ";
+        for (const auto& line : logs) {
+            if (line.rfind(kPrefix, 0) == 0) {
+                auto parsed = petit::parse_json(line.substr(kPrefix.size()));
+                EXPECT_TRUE(parsed.ok());
+                EXPECT_TRUE(parsed.value.is_object());
+                out.push_back(std::move(parsed.value));
+            }
+        }
+        return out;
+    };
+
+    // 1. run_fixed_fishing (mode="spot")：发出 fish_session_start / fish_catch（含鱼名、焕彩、计数、时长）/ fish_session_end。
+    std::string spot_sid;
+    {
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::BiteDetector bite;
+        const petit::Rect catch_toast_roi = mapper.roi("catch_toast");
+        V6SocialOcr ocr([&](const petit::Rect& roi) {
+            if (rects_overlap(roi, catch_toast_roi)) {
+                return std::vector<petit::OcrHit>{petit::OcrHit{"获得 锦鲤【焕彩】", roi, 0.98}};
+            }
+            return std::vector<petit::OcrHit>{};
+        });
+        int stage = 0;
+        V6SocialFrames frames([&](int) {
+            if (stage == 0) {
+                if (tb.ops > 0) {
+                    stage = 1;
+                    return make_tagged_ring(false, false);
+                }
+                return make_tagged_ring(true, false);
+            }
+            if (stage == 1) {
+                stage = 2;
+                return make_tagged_ring(false, true);
+            }
+            return make_tagged_ring(clk.now_s() >= 302.0, false);
+        });
+        std::vector<std::string> logs;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.bite = &bite;
+        ctx.hud_probe = &hud;
+        ctx.ocr = &ocr;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        petit::FixedFishingConfig fcfg{};
+        fcfg.max_casts = 1;
+        fcfg.auto_aim = false;
+        fcfg.auto_eat = false;
+        fcfg.ocr_catch_name = true;
+        const auto fr = petit::run_fixed_fishing(ctx, fcfg);
+        EXPECT_EQ(fr.total_catches, 1);
+        EXPECT_EQ(guard.active_count(), 0);
+
+        const auto metrics = extract_metrics(logs);
+        const petit::JsonValue* ev_start = nullptr;
+        const petit::JsonValue* ev_catch = nullptr;
+        const petit::JsonValue* ev_end = nullptr;
+        int start_cnt = 0, catch_cnt = 0, end_cnt = 0;
+        for (const auto& obj : metrics) {
+            const auto* ph = obj.find("phase");
+            if (!ph) continue;
+            if (ph->as_string() == "fish_session_start") { ev_start = &obj; ++start_cnt; }
+            else if (ph->as_string() == "fish_catch") { ev_catch = &obj; ++catch_cnt; }
+            else if (ph->as_string() == "fish_session_end") { ev_end = &obj; ++end_cnt; }
+        }
+        EXPECT_EQ(start_cnt, 1);
+        EXPECT_EQ(catch_cnt, 1);
+        EXPECT_EQ(end_cnt, 1);
+        EXPECT_TRUE(ev_start != nullptr && ev_catch != nullptr && ev_end != nullptr);
+
+        EXPECT_EQ(ev_start->find("task")->as_string(), "fixed_fishing");
+        EXPECT_EQ(ev_start->find("mode")->as_string(), "spot");
+        spot_sid = ev_start->find("session_id")->as_string();
+        EXPECT_TRUE(spot_sid.rfind("spot_", 0) == 0);
+
+        EXPECT_EQ(ev_catch->find("task")->as_string(), "fixed_fishing");
+        EXPECT_EQ(ev_catch->find("mode")->as_string(), "spot");
+        EXPECT_EQ(ev_catch->find("session_id")->as_string(), spot_sid);
+        EXPECT_EQ(ev_catch->find("fish_name")->as_string(), "锦鲤");
+        EXPECT_TRUE(ev_catch->find("is_radiant")->as_bool());
+        EXPECT_FALSE(ev_catch->find("is_new")->as_bool());
+        EXPECT_FALSE(ev_catch->find("is_gold_shadow")->as_bool());
+        EXPECT_EQ(ev_catch->find("casts")->as_int(), 1);
+        EXPECT_EQ(ev_catch->find("catches")->as_int(), 1);
+        EXPECT_EQ(ev_catch->find("red_events")->as_int(), 0);
+        EXPECT_EQ(ev_catch->find("eats")->as_int(), 0);
+        EXPECT_EQ(ev_catch->find("escaped")->as_int(), 0);
+        EXPECT_EQ(ev_catch->find("timeouts")->as_int(), 0);
+        const double catch_dur = ev_catch->find("duration_s")->as_double();
+        EXPECT_TRUE(catch_dur > 0.0);
+
+        EXPECT_EQ(ev_end->find("task")->as_string(), "fixed_fishing");
+        EXPECT_EQ(ev_end->find("mode")->as_string(), "spot");
+        EXPECT_EQ(ev_end->find("session_id")->as_string(), spot_sid);
+        EXPECT_EQ(ev_end->find("status")->as_string(), "completed");
+        EXPECT_EQ(ev_end->find("casts")->as_int(), 1);
+        EXPECT_EQ(ev_end->find("catches")->as_int(), 1);
+        EXPECT_EQ(ev_end->find("radiant_catches")->as_int(), 1);
+        EXPECT_EQ(ev_end->find("new_catches")->as_int(), 0);
+        EXPECT_EQ(ev_end->find("red_events")->as_int(), 0);
+        EXPECT_EQ(ev_end->find("eats")->as_int(), 0);
+        EXPECT_EQ(ev_end->find("escaped")->as_int(), 0);
+        EXPECT_EQ(ev_end->find("timeouts")->as_int(), 0);
+        EXPECT_TRUE(ev_end->find("duration_s")->as_double() >= catch_dur);
+    }
+
+    // 2. run_auto_reel (mode="assist")：未开 OCR 时 fish_name 为空串，start/catch/end 均合法且 session_id 唯一。
+    {
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::BiteDetector bite;
+        V6SocialFrames frames([&](int idx) {
+            if (idx == 0) return make_tagged_ring(false, false);
+            if (idx == 1) return make_tagged_ring(false, true);
+            return make_tagged_ring(clk.now_s() >= 301.2, false);
+        });
+        std::vector<std::string> logs;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.bite = &bite;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        petit::AutoReelConfig acfg{};
+        acfg.max_catches = 1;
+        acfg.auto_eat = false;
+        acfg.ocr_catch_name = false;
+        const auto ar = petit::run_auto_reel(ctx, acfg);
+        EXPECT_EQ(ar.total_catches, 1);
+        EXPECT_EQ(guard.active_count(), 0);
+
+        const auto metrics = extract_metrics(logs);
+        const petit::JsonValue* ev_start = nullptr;
+        const petit::JsonValue* ev_catch = nullptr;
+        const petit::JsonValue* ev_end = nullptr;
+        int start_cnt = 0, catch_cnt = 0, end_cnt = 0;
+        for (const auto& obj : metrics) {
+            const auto* ph = obj.find("phase");
+            if (!ph) continue;
+            if (ph->as_string() == "fish_session_start") { ev_start = &obj; ++start_cnt; }
+            else if (ph->as_string() == "fish_catch") { ev_catch = &obj; ++catch_cnt; }
+            else if (ph->as_string() == "fish_session_end") { ev_end = &obj; ++end_cnt; }
+        }
+        EXPECT_EQ(start_cnt, 1);
+        EXPECT_EQ(catch_cnt, 1);
+        EXPECT_EQ(end_cnt, 1);
+        EXPECT_TRUE(ev_start != nullptr && ev_catch != nullptr && ev_end != nullptr);
+
+        const std::string assist_sid = ev_start->find("session_id")->as_string();
+        EXPECT_EQ(ev_start->find("task")->as_string(), "auto_reel");
+        EXPECT_EQ(ev_start->find("mode")->as_string(), "assist");
+        EXPECT_TRUE(assist_sid.rfind("assist_", 0) == 0);
+        EXPECT_TRUE(assist_sid != spot_sid);
+
+        EXPECT_EQ(ev_catch->find("task")->as_string(), "auto_reel");
+        EXPECT_EQ(ev_catch->find("mode")->as_string(), "assist");
+        EXPECT_EQ(ev_catch->find("session_id")->as_string(), assist_sid);
+        EXPECT_EQ(ev_catch->find("fish_name")->as_string(), "");
+        EXPECT_FALSE(ev_catch->find("is_radiant")->as_bool());
+        EXPECT_FALSE(ev_catch->find("is_new")->as_bool());
+        EXPECT_FALSE(ev_catch->find("is_gold_shadow")->as_bool());
+        EXPECT_EQ(ev_catch->find("casts")->as_int(), 1);
+        EXPECT_EQ(ev_catch->find("catches")->as_int(), 1);
+        EXPECT_TRUE(ev_catch->find("duration_s")->as_double() > 0.0);
+
+        EXPECT_EQ(ev_end->find("task")->as_string(), "auto_reel");
+        EXPECT_EQ(ev_end->find("mode")->as_string(), "assist");
+        EXPECT_EQ(ev_end->find("session_id")->as_string(), assist_sid);
+        EXPECT_EQ(ev_end->find("status")->as_string(), "completed");
+        EXPECT_EQ(ev_end->find("casts")->as_int(), 1);
+        EXPECT_EQ(ev_end->find("catches")->as_int(), 1);
+        EXPECT_EQ(ev_end->find("radiant_catches")->as_int(), 0);
+        EXPECT_EQ(ev_end->find("new_catches")->as_int(), 0);
+        EXPECT_TRUE(ev_end->find("duration_s")->as_double() >= ev_catch->find("duration_s")->as_double());
+    }
 }

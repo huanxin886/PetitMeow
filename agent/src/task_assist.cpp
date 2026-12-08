@@ -55,7 +55,7 @@ bool run_single_rhythm_session(TaskContext& ctx,
         return ctx.mapper->point("rhythm_key_d");
     };
 
-    while (!ctx.should_stop() && !detail::poll_thermal_and_check_pause(ctx)) {
+    while (!ctx.should_stop()) {
         const double now = ctx.clock->now_s();
 
         // 演奏回放阶段：音符前 PLAY_CAPTURE_LOCKOUT_SEC(95ms) 禁阻塞截屏，最后 4ms 紧对齐。
@@ -215,11 +215,6 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
         if (cfg.max_ticks > 0 && ticks >= cfg.max_ticks) break;
         ++ticks;
-        if (detail::poll_thermal_and_check_pause(ctx)) {
-            res.ok = false;
-            res.message = "温控暂停";
-            break;
-        }
 
         auto cap = ctx.frames->capture();
         if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
@@ -575,7 +570,7 @@ AutoCookingResult run_auto_cooking(TaskContext& ctx, const AutoCookingConfig& cf
     int reward_miss_streak = 0;
     bool saw_reward_in_dish = false;
 
-    while (!ctx.should_stop() && !detail::poll_thermal_and_check_pause(ctx)) {
+    while (!ctx.should_stop()) {
         if (cfg.max_dishes > 0 && res.dishes_completed >= cfg.max_dishes) break;
         const double now = ctx.clock->now_s();
         if (cfg.idle_timeout_s > 0.0 && (now - last_seen) >= cfg.idle_timeout_s) break;
@@ -647,9 +642,6 @@ AutoCookingResult run_auto_cooking(TaskContext& ctx, const AutoCookingConfig& cf
         if (ctx.should_stop()) {
             res.ok = false;
             res.message = "已手动停止";
-        } else if (ctx.thermal && ctx.thermal->should_pause()) {
-            res.ok = false;
-            res.message = "温控暂停";
         } else {
             res.message = "自动烹饪完成";
         }
@@ -762,7 +754,7 @@ static ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowC
     const double deadline = (cfg.max_minutes > 0.0) ? (ctx.clock->now_s() + cfg.max_minutes * 60.0) : 1e18;
     double last_hit = -1e9;
     int ticks = 0;
-    while (ctx.clock->now_s() < deadline && !ctx.should_stop() && !detail::poll_thermal_and_check_pause(ctx)) {
+    while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
         if (cfg.max_ticks > 0 && ticks >= cfg.max_ticks) break;
         ++ticks;
         const int caught = is_bug ? res.bugs_caught : res.tongs_caught;
@@ -881,7 +873,6 @@ static ExplorationAssistResult run_yellow_single(TaskContext& ctx, const YellowC
     }
     if (res.message.empty()) {
         if (ctx.should_stop()) { res.ok = false; res.message = "已手动停止"; }
-        else if (ctx.thermal && ctx.thermal->should_pause()) { res.ok = false; res.message = "温控暂停"; }
         else { res.message = label + "结束"; }
     }
     return res;
@@ -924,7 +915,7 @@ AutoRhythmResult run_auto_rhythm(TaskContext& ctx, const AutoRhythmConfig& cfg) 
                                "，偏移 " + std::to_string(cfg.replay_bias_ms) + "ms）");
     const double bias_s = static_cast<double>(cfg.replay_bias_ms) / 1000.0;
     const double started = ctx.clock->now_s();
-    while (!ctx.should_stop() && !detail::poll_thermal_and_check_pause(ctx)) {
+    while (!ctx.should_stop()) {
         if (cfg.max_songs > 0 && res.songs_completed >= cfg.max_songs) break;
         if (cfg.max_wait_s > 0.0 && (ctx.clock->now_s() - started) >= cfg.max_wait_s) break;
 
@@ -945,7 +936,6 @@ AutoRhythmResult run_auto_rhythm(TaskContext& ctx, const AutoRhythmConfig& cfg) 
     }
     if (res.message.empty()) {
         if (ctx.should_stop()) { res.ok = false; res.message = "节拍演奏已手动停止"; }
-        else if (ctx.thermal && ctx.thermal->should_pause()) { res.ok = false; res.message = "节拍演奏温控暂停"; }
         else { res.message = "节拍演奏完成"; }
     }
     res.message += "：曲数 " + std::to_string(res.songs_completed) +

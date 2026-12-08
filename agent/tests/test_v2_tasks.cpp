@@ -1887,3 +1887,337 @@ PETIT_TEST(StartGameSkipsDarkBroadcastBoxBeforeReadyHud) {
         EXPECT_TRUE(cb_clicks >= 1 && cb_clicks <= 3);
     }
 }
+
+// 11. 抛竿圈擦边亮起时绝不立即松手空抛，必须先拉向鱼身中心 (<=32px) 再松手。
+PETIT_TEST(AimAndCastRefinesOffCenterHitTowardFishCenterBeforeRelease) {
+    constexpr double kPi = 3.14159265358979323846;
+    petit::Image hit_tpl(24, 30, 3);
+    hit_tpl.fill_bgr(190, 120, 20);
+    hit_tpl.fill_rect_bgr({9, 5, 6, 20}, 248, 248, 248);
+    hit_tpl.fill_rect_bgr({6, 11, 12, 8}, 252, 252, 252);
+
+    auto make_solid_at = [&](int cx, int cy) {
+        petit::Image img(1280, 720, 3);
+        img.fill_bgr(190, 120, 20);
+        for (int y = 0; y < hit_tpl.height(); ++y) {
+            for (int x = 0; x < hit_tpl.width(); ++x) {
+                const std::uint8_t* p = hit_tpl.ptr(x, y);
+                img.set_bgr(cx - hit_tpl.width() / 2 + x, cy - hit_tpl.height() / 2 + y, p[0], p[1], p[2]);
+            }
+        }
+        for (int a = 0; a < 360; ++a) {
+            const double rad = static_cast<double>(a) * kPi / 180.0;
+            for (int t = -2; t <= 2; ++t) {
+                const int px = static_cast<int>(std::lround(cx + (56.0 + t) * std::cos(rad)));
+                const int py = static_cast<int>(std::lround(cy + 8 + (36.0 + t * (36.0 / 56.0)) * std::sin(rad)));
+                img.set_bgr(px, py, 248, 248, 248);
+            }
+        }
+        return img;
+    };
+
+    FakeClock clock;
+    struct MoveTrackTouch final : public petit::ITouchBackend {
+        std::vector<petit::Point> moves;
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int x, int y, int) override { moves.push_back({x, y}); return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int, int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    } tb;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    petit::VisionBundle vb;
+    vb.bobber.set_templates(hit_tpl, {});
+
+    // 前 2 帧实线亮圈在 (640,320)，距鱼心 (735,328) 95px -> 不松手并向右推杆；第 3-4 帧拉到 (725,320)（距鱼心 10px）-> 居中确认松手！
+    const petit::Image off_f = make_solid_at(640, 320);
+    const petit::Image centered_f = make_solid_at(725, 320);
+    int fidx = 0;
+    ScriptFrameSource frames{[&](int) {
+        return (fidx++ < 2) ? off_f.clone() : centered_f.clone();
+    }};
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vb;
+
+    auto live_fish = [&](const petit::ImageView&) {
+        petit::FishShadow fs{};
+        fs.cx = 735;
+        fs.cy = 328;
+        return std::vector<petit::FishShadow>{fs};
+    };
+
+    const auto res = petit::aim_and_cast_reticle_guarded(
+        ctx, {735, 328}, 0.20, 1.5, /*strict_hit=*/true, /*cancel_down=*/true,
+        petit::OceanSide::None, false, {}, live_fish);
+    EXPECT_TRUE(res.hit_fish);
+    EXPECT_TRUE(res.cast_released);
+    EXPECT_EQ(res.status, petit::AimCastStatus::HitCast);
+    EXPECT_EQ(fidx, 4); // 消费前 2 帧拉向鱼心 + 后 2 帧居中确认
+    EXPECT_FALSE(tb.moves.empty());
+    EXPECT_TRUE(tb.moves.front().x > mapper.point("cast_button").x + 2);
+    EXPECT_EQ(guard.active_count(), 0);
+
+    // 11b. 纵向擦边亮圈（dy=+26px，椭圆距≈35px）绝不提前松手，必须向上压近至 |dy|<=10px 再抛！
+    {
+        FakeClock clock2;
+        MoveTrackTouch tb2;
+        petit::TouchGuard guard2(tb2, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        const petit::Image graze_y = make_solid_at(735, 354);   // dy = +26px -> ellip = 35.1px > 24px
+        const petit::Image center_y = make_solid_at(735, 324);  // dy = -4px  -> ellip = 5.4px <= 24px
+        int idx2 = 0;
+        ScriptFrameSource frames2{[&](int) {
+            return (idx2++ < 2) ? graze_y.clone() : center_y.clone();
+        }};
+        petit::TaskContext ctx2{};
+        ctx2.frames = &frames2;
+        ctx2.touch = &guard2;
+        ctx2.clock = &clock2;
+        ctx2.mapper = &mapper;
+        ctx2.vision = &vb;
+        const auto res2 = petit::aim_and_cast_reticle_guarded(
+            ctx2, {735, 328}, 0.20, 1.5, /*strict_hit=*/true, /*cancel_down=*/true,
+            petit::OceanSide::None, false, {}, live_fish);
+        EXPECT_TRUE(res2.hit_fish);
+        EXPECT_TRUE(res2.cast_released);
+        EXPECT_EQ(idx2, 4);
+        EXPECT_FALSE(tb2.moves.empty());
+        EXPECT_TRUE(tb2.moves.front().y < mapper.point("cast_button").y - 1);
+        EXPECT_EQ(guard2.active_count(), 0);
+    }
+
+    // 11c. 非 strict_hit 模式下若浮标触及限位（clamped），必须取消抛竿并返回 Clamped（绝不盲放 Released）。
+    {
+        FakeClock clock3;
+        MoveTrackTouch tb3;
+        petit::TouchGuard guard3(tb3, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        const petit::Image stuck_f = make_solid_at(640, 320); // 距目标 (900, 180) 极远且浮标始终不动 -> 3 拍触发 clamped
+        ScriptFrameSource frames3{[&](int) { return stuck_f.clone(); }};
+        petit::TaskContext ctx3{};
+        ctx3.frames = &frames3;
+        ctx3.touch = &guard3;
+        ctx3.clock = &clock3;
+        ctx3.mapper = &mapper;
+        ctx3.vision = &vb;
+        const auto res3 = petit::aim_and_cast_reticle_guarded(
+            ctx3, {900, 180}, 0.20, 2.0, /*strict_hit=*/false, /*cancel_down=*/true);
+        EXPECT_TRUE(res3.clamped);
+        EXPECT_TRUE(res3.cancelled);
+        EXPECT_FALSE(res3.cast_released);
+        EXPECT_EQ(res3.status, petit::AimCastStatus::Clamped);
+        EXPECT_EQ(guard3.active_count(), 0);
+    }
+
+    // 11d. 实心遮挡豁免边界（ai_used=true 时 <=3.0s && <=10 漏检才豁免）+ 端到端持续无鱼超 3.0s 非限位安全取消。
+    {
+        EXPECT_TRUE(petit::should_exempt_solid_occlusion(true, 0.92, 30.0, 2.5, 5));
+        EXPECT_TRUE(petit::should_exempt_solid_occlusion(true, 0.85, 45.0, 3.0, 10));
+        EXPECT_FALSE(petit::should_exempt_solid_occlusion(true, 0.95, 20.0, 3.05, 0));
+        EXPECT_FALSE(petit::should_exempt_solid_occlusion(true, 0.95, 20.0, 1.2, 11));
+        EXPECT_FALSE(petit::should_exempt_solid_occlusion(true, 0.95, 46.0, 1.0, 0));
+        EXPECT_FALSE(petit::should_exempt_solid_occlusion(false, 0.99, 10.0, 0.5, 0));
+
+        FakeClock clock4;
+        const double t0 = clock4.now_s();
+        MoveTrackTouch tb4;
+        petit::TouchGuard guard4(tb4, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        // 每帧在 x=675 与 x=695 间交替移动（moved=20px 不触发 clamp_streak），模拟持续无真实鱼影的陈旧亮圈直至超过 3.0s。
+        const petit::Image alt_a = make_solid_at(675, 328);
+        const petit::Image alt_b = make_solid_at(695, 328);
+        const petit::Image late_center = make_solid_at(735, 328);
+        int idx4 = 0;
+        ScriptFrameSource frames4{[&](int) {
+            ++idx4;
+            if ((clock4.now_s() - t0) > 3.30) return late_center.clone();
+            return ((idx4 % 2) == 0) ? alt_a.clone() : alt_b.clone();
+        }};
+        auto empty_live_fish = [](const petit::ImageView&) {
+            return std::vector<petit::FishShadow>{};
+        };
+        petit::TaskContext ctx4{};
+        ctx4.frames = &frames4;
+        ctx4.touch = &guard4;
+        ctx4.clock = &clock4;
+        ctx4.mapper = &mapper;
+        ctx4.vision = &vb;
+        const auto res4 = petit::aim_and_cast_reticle_guarded(
+            ctx4, {735, 328}, 0.20, 5.0, /*strict_hit=*/true, /*cancel_down=*/true,
+            petit::OceanSide::None, false, {}, empty_live_fish);
+        EXPECT_FALSE(res4.clamped);
+        EXPECT_FALSE(res4.hit_fish);
+        EXPECT_FALSE(res4.cast_released);
+        EXPECT_TRUE(res4.cancelled);
+        EXPECT_EQ(res4.status, petit::AimCastStatus::Cancelled);
+        EXPECT_TRUE((clock4.now_s() - t0) >= 3.20);
+        EXPECT_EQ(guard4.active_count(), 0);
+    }
+
+    // 11e. FishTrajectoryTracker::predict_position 在连续 note_miss 后保持单调前推，绝不倒拉回旧点。
+    {
+        petit::FishTrajectoryTracker tr;
+        tr.reset(1.0, 711.0, 255.0, 1.0);
+        tr.seed_velocity(-48.0, 18.0, 1.0);
+        const auto [x1, y1] = tr.predict_position(1.20, 1.0);
+        tr.note_miss();
+        tr.note_miss();
+        tr.note_miss();
+        const auto [x2, y2] = tr.predict_position(1.40, 1.0);
+        tr.note_miss();
+        const auto [x3, y3] = tr.predict_position(1.60, 1.0);
+        EXPECT_TRUE(x2 <= x1 + 1e-6);
+        EXPECT_TRUE(x3 <= x2 + 1e-6);
+        EXPECT_TRUE(y2 >= y1 - 1e-6);
+        EXPECT_TRUE(y3 >= y2 - 1e-6);
+    }
+}
+
+// 12. 络米足迹常驻快捷领奖：0-OCR 亮黄卡识别 + 点击右下角礼包跳转 -> 点黄卡 -> 礼包消失即止。
+PETIT_TEST(ClaimVisionYellowCardAndFastFootprintsJumpLoop) {
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Rect cards_roi{140, 100, 1030, 610};
+
+    auto make_fp_frame = [](bool has_perm_badge, bool has_jump_down, bool has_yellow_card) {
+        petit::Image img(1280, 720, 3);
+        img.fill_bgr(235, 244, 248); // 淡奶黄/米白底色
+        // 正常未完成淡奶黄卡（不应误检）
+        img.fill_rect_bgr({510, 180, 300, 300}, 190, 232, 245);
+        if (has_perm_badge) {
+            // 顶栏「常驻」橙圆白礼盒角标 (247..273, 12..37)
+            img.fill_rect_bgr({248, 13, 24, 24}, 45, 130, 245);
+            img.fill_rect_bgr({254, 19, 12, 12}, 248, 248, 248);
+        }
+        if (has_jump_down) {
+            // 右下角橙色礼包跳转按钮 (1151..1202, 614..666)
+            img.fill_rect_bgr({1152, 615, 48, 48}, 35, 120, 245);
+            img.fill_rect_bgr({1166, 629, 20, 20}, 248, 248, 248);
+        }
+        if (has_yellow_card) {
+            // 已达成可领奖亮金黄色整卡（实机校准 RGB≈(248,220,112) -> BGR=(112,220,248)）
+            img.fill_rect_bgr({188, 178, 304, 310}, 112, 220, 248);
+        }
+        return img;
+    };
+
+    // 12a. 静态视觉验证：普通卡片 0 误检，亮金黄卡片精确命中中心。
+    const petit::Image f_initial = make_fp_frame(true, true, false);
+    const petit::Image f_jumped = make_fp_frame(true, false, true);
+    const petit::Image f_claimed = make_fp_frame(false, false, false);
+    EXPECT_TRUE(petit::ClaimVision::find_footprints_yellow_cards(f_initial.view(), cards_roi, 1.0).empty());
+    const auto ycards = petit::ClaimVision::find_footprints_yellow_cards(f_jumped.view(), cards_roi, 1.0);
+    EXPECT_EQ(ycards.size(), 1u);
+    EXPECT_NEAR(ycards.front().center().x, 340, 12);
+    EXPECT_NEAR(ycards.front().center().y, 333, 12);
+    EXPECT_TRUE(petit::ClaimVision::find_footprints_yellow_cards(f_claimed.view(), cards_roi, 1.0).empty());
+
+    // 12b. 端到端快捷闭环验证：点右下角跳转钮 (1176,638) -> 现黄卡 -> 点黄卡 -> 顶栏角标消失立即退出（0 盲滑）。
+    FakeClock clock;
+    int stage = 0; // 0=initial(jump_down), 1=jumped(yellow_card), 2=claimed(all clear)
+    struct FpMockTouch final : public petit::ITouchBackend {
+        int& stage_ref;
+        std::vector<petit::Point> clicks;
+        int swipes = 0;
+        explicit FpMockTouch(int& s) : stage_ref(s) {}
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int x, int y, int, int) override {
+            clicks.push_back({x, y});
+            if (stage_ref == 0 && std::abs(x - 1176) <= 30 && std::abs(y - 638) <= 30) {
+                stage_ref = 1;
+            } else if (stage_ref == 1 && x >= 180 && x <= 500 && y >= 170 && y <= 500) {
+                stage_ref = 2;
+            }
+            return true;
+        }
+        bool swipe(int, int, int, int, int, int, int) override { ++swipes; return true; }
+    } tb(stage);
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    ScriptFrameSource frames{[&](int) {
+        if (stage == 0) return f_initial.clone();
+        if (stage == 1) return f_jumped.clone();
+        return f_claimed.clone();
+    }};
+    ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (roi.x <= 40 && roi.y <= 30 && roi.w <= 300) {
+            return {{"常驻", {130, 35, 50, 30}, 0.99}};
+        }
+        return {};
+    }};
+    petit::VisionBundle vb;
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vb;
+
+    petit::ClaimFootprintsConfig cfg{};
+    cfg.daily_only = false;
+    cfg.max_rounds = 12;
+    const auto res = petit::run_claim_footprints(ctx, cfg);
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(stage, 2);
+    EXPECT_EQ(res.claimed_count, 1);
+    EXPECT_EQ(tb.swipes, 0);
+}
+
+// 13. 前方大面积近距离立体巨石/岩崖检测：严排暖色沙滩、亮白雪地、低矮小礁石与海面/木码头掩膜，精准命中立体巨崖。
+PETIT_TEST(DetectClose3DBoulderBlockProtectsBeachAndSmallReefs) {
+    // 13a. 纯暖色沙滩 -> 必须 0 误检。
+    {
+        petit::Image sand(1280, 720, 3);
+        sand.fill_bgr(135, 195, 222); // 暖黄米色沙滩 (r-b = 87 > 22)
+        const auto h = petit::detect_close_3d_boulder_block(sand.view());
+        EXPECT_FALSE(h.detected);
+    }
+    // 13b. 纯亮白雪地 -> 必须 0 误检。
+    {
+        petit::Image snow(1280, 720, 3);
+        snow.fill_bgr(225, 222, 218); // 高亮雪地 (v = 225 > 182)
+        const auto h = petit::detect_close_3d_boulder_block(snow.view());
+        EXPECT_FALSE(h.detected);
+    }
+    // 13c. 沙滩上的低矮小礁石 (140x85px) -> 面积/高度不足，绝不误伤小礁石！
+    {
+        petit::Image reef(1280, 720, 3);
+        reef.fill_bgr(135, 195, 222);
+        reef.fill_rect_bgr({540, 260, 140, 45}, 148, 145, 142);
+        reef.fill_rect_bgr({540, 305, 140, 40}, 82, 80, 78);
+        const auto h = petit::detect_close_3d_boulder_block(reef.view());
+        EXPECT_FALSE(h.detected);
+    }
+    // 13d. 近距离大面积立体灰黑岩崖（左侧岩崖 + 右侧海面，左右均无宽阔干滩走廊）-> 必须精准命中！
+    {
+        petit::Image cliff(1280, 720, 3);
+        cliff.fill_bgr(205, 130, 22); // 右侧与周围为深蓝海面（不可通行）
+        // 上半受光岩面 (V≈155) + 下半暗影立体岩面 (V≈85)，覆盖 x=260..760, y=90..375
+        cliff.fill_rect_bgr({260, 90, 500, 145}, 158, 152, 146);
+        cliff.fill_rect_bgr({260, 235, 500, 140}, 90, 86, 82);
+        const auto h = petit::detect_close_3d_boulder_block(cliff.view());
+        EXPECT_TRUE(h.detected);
+        EXPECT_TRUE(h.area_px_720 >= 42000);
+        EXPECT_TRUE(h.center_rock >= 0.25);
+        EXPECT_TRUE(h.left_walkable < 0.18 && h.right_walkable < 0.18);
+        EXPECT_TRUE(h.v_span >= 24.0);
+
+        // 若该区域在海面掩膜内（深暗海面/湿滩）-> 掩膜屏蔽后必须 0 误检！
+        petit::Image full_ocean(320, 180, 1, 255);
+        const auto h_masked = petit::detect_close_3d_boulder_block(cliff.view(), full_ocean.view());
+        EXPECT_FALSE(h_masked.detected);
+    }
+    // 13e. 左侧有立体大岩崖但右侧仍留有宽阔可通行沙滩（x=640..1280 干滩）-> 绝不可误触发掉头！
+    {
+        petit::Image passable_right(1280, 720, 3);
+        passable_right.fill_bgr(135, 195, 222); // 右侧与背景为暖色可走干沙滩
+        passable_right.fill_rect_bgr({240, 90, 410, 145}, 158, 152, 146);
+        passable_right.fill_rect_bgr({240, 235, 410, 140}, 90, 86, 82);
+        const auto h = petit::detect_close_3d_boulder_block(passable_right.view());
+        EXPECT_FALSE(h.detected);
+        EXPECT_TRUE(h.right_walkable >= 0.18);
+    }
+}

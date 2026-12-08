@@ -161,34 +161,75 @@ std::vector<FishShadow> detect_fish_via_onnx_primary(const ImageView& frame_bgr,
             }
         }
 
-        // 3. 角色中心区剔除（防角色服饰/头饰/背饰被误判为金鱼或暗鱼）。
-        if (std::abs(fcx - geom.player_pt.x) <= 36.0 * geom.frame_s &&
-            fcy >= (geom.player_pt.y - 96.0 * geom.frame_s) &&
-            fcy <= (geom.player_pt.y + 28.0 * geom.frame_s)) {
-            continue;
-        }
-
-        // 4. exclude_xy 椭圆剔除（防刚取消点位或活动准星自检）。
-        if (in_exclude_ellipse(fcx, fcy, exclude_xy, 78.0 * geom.frame_s, 54.0 * geom.frame_s)) {
-            continue;
-        }
-
-        // 5. 水域门控（海岸允许 22*s px 近岸容差，绝不在干沙滩误报鱼影）。
+        // 3. 水域门控 + 外环/内部水域支持率校验（兼容手机端鱼影白/青描边在掩膜内部挖洞，同时严拒干沙滩/礁石/贝壳误报）。
         const int wx = std::clamp(
             static_cast<int>(std::lround(fcx * water_mask_small.width() / std::max(1, fw))),
             0, water_mask_small.width() - 1);
         const int wy = std::clamp(
             static_cast<int>(std::lround(fcy * water_mask_small.height() / std::max(1, fh))),
             0, water_mask_small.height() - 1);
+        const bool center_in_water = (water_mask_small.row(wy)[wx] != 0);
+        int interior_hits = 0;
+        int ring_hits = 0;
+        if (!bazaar_layout) {
+            for (int gy = 0; gy < 3; ++gy) {
+                const double sy = b.y1 + (0.20 + 0.30 * gy) * bh;
+                const int m_y = std::clamp(
+                    static_cast<int>(std::lround(sy * water_mask_small.height() / std::max(1, fh))),
+                    0, water_mask_small.height() - 1);
+                const std::uint8_t* wrow = water_mask_small.row(m_y);
+                for (int gx = 0; gx < 3; ++gx) {
+                    const double sx = b.x1 + (0.20 + 0.30 * gx) * bw;
+                    const int m_x = std::clamp(
+                        static_cast<int>(std::lround(sx * water_mask_small.width() / std::max(1, fw))),
+                        0, water_mask_small.width() - 1);
+                    if (wrow[m_x] != 0) ++interior_hits;
+                }
+            }
+            const double pad = 10.0 * geom.frame_s;
+            const double rx[3] = {b.x1 - pad, fcx, b.x2 + pad};
+            const double ry[3] = {b.y1 - pad, fcy, b.y2 + pad};
+            for (int gy = 0; gy < 3; ++gy) {
+                for (int gx = 0; gx < 3; ++gx) {
+                    if (gx == 1 && gy == 1) continue;
+                    const int m_x = std::clamp(
+                        static_cast<int>(std::lround(rx[gx] * water_mask_small.width() / std::max(1, fw))),
+                        0, water_mask_small.width() - 1);
+                    const int m_y = std::clamp(
+                        static_cast<int>(std::lround(ry[gy] * water_mask_small.height() / std::max(1, fh))),
+                        0, water_mask_small.height() - 1);
+                    if (water_mask_small.row(m_y)[m_x] != 0) ++ring_hits;
+                }
+            }
+        }
+        // 外环 8 点 >=5 在水中时放行移动端白/青描边造成的内部掩膜空洞鱼影，同时严格拒掉岸上石头/贝壳。
+        const bool rescued_by_outer_ring = (!bazaar_layout && ring_hits >= 5);
         if (strict_water_inside) {
-            if (water_mask_small.row(wy)[wx] == 0) {
+            if (!center_in_water && !rescued_by_outer_ring) {
                 continue;
             }
         } else if (!dist_to_water.empty()) {
             const float d_small = dist_to_water[static_cast<std::size_t>(wy * water_mask_small.width() + wx)];
-            if (d_small > max_water_small_dist) {
+            if (d_small > max_water_small_dist && !rescued_by_outer_ring) {
                 continue;
             }
+        }
+        if (!bazaar_layout && interior_hits < 4 && ring_hits < 4) {
+            continue;
+        }
+
+        // 4. 角色本体误检剔除：仅在中心不位于开阔海面且外环海域不足时过滤角色头身区域，
+        //    绝不误删游到角色正前方水中的真实近岸鱼影（如 (635,395)）。
+        if (std::abs(fcx - geom.player_pt.x) <= 28.0 * geom.frame_s &&
+            fcy >= (geom.player_pt.y - 72.0 * geom.frame_s) &&
+            fcy <= (geom.player_pt.y + 24.0 * geom.frame_s) &&
+            (!center_in_water || interior_hits < 5) && !rescued_by_outer_ring) {
+            continue;
+        }
+
+        // 5. exclude_xy 椭圆剔除（防刚取消点位或活动准星自检）。
+        if (in_exclude_ellipse(fcx, fcy, exclude_xy, 78.0 * geom.frame_s, 54.0 * geom.frame_s)) {
+            continue;
         }
 
         FishShadow fs{};
@@ -298,55 +339,19 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
     const OceanSegmentResult& ocean =
         cached_ocean ? *cached_ocean : (owned = segment_open_ocean(frame_bgr, &mapper));
 
-    // 主检测路径：优先使用整帧 letterbox YOLOv8n (fish_det.onnx)，完整覆盖 20:9 左右边缘零截断。
-    // 移动端赶海浅滩（亮青绿涉水区 H=72..112, S>=95, V>=70, G-R>=26, B-R>=18）虽不属于深海导航掩膜，
-    // 但仍会刷新可钓鱼影；仅对鱼影水域门控并入亮青绿浅滩掩膜，既拦截干沙滩蟹贝/内陆误报，又放行浅滩鱼影。
+    // 主检测路径：使用整帧 letterbox YOLOv8n (fish_det.onnx)，并严格受 coastal_seg.onnx 真海面掩膜约束
+    // （不再并入亮青浅滩涉水区，容差收紧至 6px + 鱼框 3x3 水域覆盖 >=4/9，彻底消除浅滩浪花/礁石/湿沙误报抛线）。
     if (use_onnx && fish_onnx != nullptr && fish_onnx->ready()) {
         Image combined_water;
         ImageView water_gate = ocean.mask_small.view();
         if (!ocean.from_onnx) {
             combined_water = segment_fish_water_candidates(frame_bgr, &ocean, &mapper);
             water_gate = combined_water.view();
-        } else if (!ocean.mask_small.empty() && ocean.mask_small.width() == kWorkW &&
-                   ocean.mask_small.height() == kWorkH &&
-                   count_nonzero(ocean.mask_small.view()) > 0) {
-            const Image small = downsample_work(frame_bgr);
-            const Image hsv = bgr_to_hsv(small.view());
-            const Image hud_valid = build_hud_valid_mask_small(kWorkW, kWorkH, false, &mapper);
-            Image tidal(kWorkW, kWorkH, 1, 0);
-            int tidal_raw_px = 0;
-            for (int y = 0; y < kWorkH; ++y) {
-                const std::uint8_t* vr = hud_valid.row(y);
-                const std::uint8_t* br = small.row(y);
-                const std::uint8_t* hr = hsv.row(y);
-                std::uint8_t* dst = tidal.row(y);
-                for (int x = 0; x < kWorkW; ++x) {
-                    if (vr[x] == 0) continue;
-                    const int b = br[x * 3 + 0];
-                    const int g = br[x * 3 + 1];
-                    const int r = br[x * 3 + 2];
-                    const int h = hr[x * 3 + 0];
-                    const int s = hr[x * 3 + 1];
-                    const int v = hr[x * 3 + 2];
-                    if (h >= 72 && h <= 112 && s >= 95 && v >= 70 &&
-                        (g - r) >= 26 && (b - r) >= 18) {
-                        dst[x] = 255;
-                        ++tidal_raw_px;
-                    }
-                }
-            }
-            if (tidal_raw_px >= area_from_720(6000)) {
-                tidal = clean_water_mask(tidal.view(), 3, 6000, 15, 16000);
-                if (count_nonzero(tidal.view()) >= area_from_720(6000)) {
-                    combined_water = or_binary(ocean.mask_small.view(), tidal.view());
-                    water_gate = combined_water.view();
-                }
-            }
         }
         return detect_fish_via_onnx_primary(frame_bgr, mapper, *fish_onnx, water_gate, pier_mask_small,
                                             exclude_xy, target_quality,
                                             /*min_y_720=*/65.0, /*max_y_720=*/575.0,
-                                            /*water_tol_px_720=*/22.0, /*strict_water_inside=*/false,
+                                            /*water_tol_px_720=*/14.0, /*strict_water_inside=*/false,
                                             /*bazaar_layout=*/false, /*player_y_720=*/410.0);
     }
 

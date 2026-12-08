@@ -372,7 +372,6 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
 
     const bool one_way = (cfg.patrol_mode == "one_way" || cfg.patrol_mode == "single_pass");
     const int target_cycles = one_way ? 1 : cfg.max_cycles;
-    bool paused_by_thermal = false;
     bool startup_coast_checked = false;
     bool auto_map_init_tried = false;
     double last_call_check_t = -1e9;
@@ -384,8 +383,6 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                                " 分钟，屏蔽雪球=" + std::string(cfg.block_snowball ? "开" : "关"));
 
     for (int cycle = 0; (target_cycles == 0 || cycle < target_cycles) && !ctx.should_stop(); ++cycle) {
-        if (detail::poll_thermal_and_check_pause(ctx)) { paused_by_thermal = true; break; }
-
         // 双道沙滩交替（±35px, clamp 到 [140, 310]），提高贝壳与珊瑚枝覆盖率。
         const double lane_delta = (cycle % 2 == 0) ? -35.0 : 35.0;
         const double lane_offset = std::clamp(cfg.beach_offset_px_720 + lane_delta, 140.0, 310.0);
@@ -460,7 +457,6 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
         };
 
         while (ctx.clock->now_s() < cycle_end && !ctx.should_stop()) {
-            if (detail::poll_thermal_and_check_pause(ctx)) { paused_by_thermal = true; cycle_interrupted = true; break; }
             auto cap = ctx.frames->capture();
             if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; cycle_interrupted = true; break; }
             const ImageView fv = cap.value.view();
@@ -945,17 +941,16 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                                      " / 避NPC " + std::to_string(res.pier_npc_avoided) +
                                      " / 避水 " + std::to_string(res.water_evades));
         }
-        if (!res.ok || paused_by_thermal || ctx.should_stop() || one_way) break;
+        if (!res.ok || ctx.should_stop() || one_way) break;
         if (target_cycles > 0 && res.cycles_completed >= target_cycles) break;
 
-        // 轮间等待（分段睡眠快速响应急停与温控）。
+        // 轮间等待（分段睡眠快速响应急停）。
         const double wait_s = cfg.interval_minutes * 60.0;
         if (wait_s > 1.0) {
             detail::emit_info(ctx, "等待下一轮刷新（" + std::to_string(static_cast<int>(std::lround(wait_s))) + "s）……");
         }
         const double wait_end = ctx.clock->now_s() + wait_s;
         while (ctx.clock->now_s() < wait_end && !ctx.should_stop()) {
-            if (detail::poll_thermal_and_check_pause(ctx)) { paused_by_thermal = true; break; }
             ctx.clock->sleep_s(std::min(1.0, wait_end - ctx.clock->now_s()));
         }
     }
@@ -973,9 +968,6 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
     } else if (ctx.should_stop()) {
         res.ok = false;
         res.message = "海岸赶海已手动停止：" + stats;
-    } else if (paused_by_thermal) {
-        res.ok = false;
-        res.message = "海岸赶海温控暂停：" + stats;
     } else {
         res.message = "海岸赶海完成：" + stats;
     }
@@ -1247,7 +1239,6 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
     const double s = std::max(0.25, ctx.mapper->scale());
     const Rect safe = ctx.mapper->safe_rect();
     const double center_x = static_cast<double>(safe.x) + static_cast<double>(safe.w) * 0.5;
-    bool paused_by_thermal = false;
     // 严格隐私：日志不回显原始 target_name（可能包含玩家/好友昵称或自定义名）。
     detail::emit_info(ctx, std::string("开始信标寻路：目标=") +
                                (cfg.target_name.empty() ? "当前追踪信标" : "已指定目标") +
@@ -1351,7 +1342,6 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
     };
 
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
-        if (detail::poll_thermal_and_check_pause(ctx)) { paused_by_thermal = true; break; }
         auto cap = ctx.frames->capture();
         if (!cap.ok()) { res.ok = false; res.message = cap.error; break; }
         const ImageView fv = cap.value.view();
@@ -1809,9 +1799,6 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
         if (ctx.should_stop()) {
             res.ok = false;
             res.message = "信标寻路已手动停止";
-        } else if (paused_by_thermal) {
-            res.ok = false;
-            res.message = "信标寻路已温控暂停";
         } else {
             res.message = "信标寻路超时未到达";
         }

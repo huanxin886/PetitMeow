@@ -10,7 +10,8 @@
 | [`ci.yml`](../../../.github/workflows/ci.yml) | `push` 到 `main` / 手动触发 | 自动运行校验、构建 `arm64-v8a` Release APK 与资源包并上传 Artifact（保留 14 天）；若 `HEAD` 相对上次发布存在源码/资源改动，**零重复编译自动发布 GitHub Pre-release** `v<base>-preview.<YYYYMMDD>.<commitCount>`（写入 `<!-- petitmeow-commit: <sha> -->`）；若 `HEAD` 已绑定正式发布 Tag 则自动跳过并交由 `release.yml`，若仅变更 CI/文档/辅助脚本则仅执行静态校验与 C++20 单测，且 `cancel-in-progress: false` 避免提交出现误报取消叉号 | 检查与构建 `contents: read`；仅发布作业 `contents: write`；继承可选签名 Secrets |
 | [`pr-check.yml`](../../../.github/workflows/pr-check.yml) | 指向 `main` 的 `pull_request` | 先停在 **`approval-gate`（`environment: pr-approval`）等待仓库所有者批准**（当前仓库已启用），批准后才执行静态校验、C++/JVM 单测与试构建（保留 7 天） | 严格 `contents: read`，**绝不传入任何 Secrets**，禁用 `pull_request_target` |
 | [`nightly-preview.yml`](../../../.github/workflows/nightly-preview.yml) | 每日 **UTC 19:00（北京时间 03:00）** / 手动触发（`force` / `dry_run`） | 调用 [`scripts/ci_preview_version.py`](../../../scripts/ci_preview_version.py) 比对 `main` `HEAD` 与上次非草稿发布（正式版或预览版）的 `<!-- petitmeow-commit: <sha> -->`；**若 `ci.yml` 已发布或无新提交则 5 秒内直接跳过**，否则兜底构建并发布 SemVer 2.0.0 Pre-release | 检查与构建 `contents: read`；仅发布作业 `contents: write` |
-| [`release.yml`](../../../.github/workflows/release.yml) | 推送 `v*` Tag（排除预览版 Tag）/ 手动触发 | 正式版 / `alpha` / `beta` / `rc` 发版；**正式版默认强制要求配置 `ANDROID_KEYSTORE_*` Secrets** | 仅发布作业 `contents: write` |
+| [`release.yml`](../../../.github/workflows/release.yml) | 推送 `v*` Tag（排除预览版 Tag）/ 手动触发 | 正式版 / `alpha` / `beta` / `rc` 发版；**正式版默认强制要求配置 `ANDROID_KEYSTORE_*` Secrets**；Release Notes 附带 [Mirror酱高速下载](https://mirrorchyan.com/zh/projects?rid=PetitMeow) 引导入口，发版后自动触发 `mirrorchyan_release.yml` 与 `mirrorchyan_release_note.yml` 同步产物与发版说明至 Mirror酱 | 发布作业 `contents: write`、`actions: write` |
+| [`mirrorchyan_release.yml`](../../../.github/workflows/mirrorchyan_release.yml) / [`mirrorchyan_release_note.yml`](../../../.github/workflows/mirrorchyan_release_note.yml) | 由 `release.yml` 发版后自动 `workflow_dispatch`（说明同步亦监听 `release: [edited]`） | 仅在官方仓库（`huanxin886/PetitMeow`）执行：将 Tag Release 的 `arm64-v8a` APK、完整资源包及 Release Notes 自动同步至 [Mirror酱](https://mirrorchyan.com/zh/projects?rid=PetitMeow)（RID：`PetitMeow`） | `MirrorChyanUploadToken` Secret |
 
 > **提示**：公开仓库连续 60 天无任何提交活动时，GitHub 会自动暂停 `schedule` 定时工作流，在 Actions 页面点击「Enable workflow」即可恢复。
 
@@ -70,3 +71,10 @@
 - **已配置时**：`ci.yml`、`nightly-preview.yml` 与 `release.yml` 自动使用持久化证书签名（`signing_mode=release`），预览版与正式版可直接覆盖升级；从早期临时签名包（`≤ v0.2.3-preview.20261207.562`）迁移时需先备份校准 `.zip` 与地图 `.zip`，一次性卸载重装。
 - **未配置 / PR 试构建时**：`pr-check.yml` 故意不传入任何 Secrets，始终使用 `keytool` 临时测试签名；未配置 Secrets 的 Fork 仓库在 `ci.yml` 与 `nightly-preview.yml` 下也会自动回退为**临时测试签名**并在 Release Notes 显著提示；`release.yml` 正式发版则会**主动报错拦截**。
 - **应用内更新兼容**：预览版版本号 `v0.2.3-preview.<YYYYMMDD>.<commitCount>` 严格符合 SemVer 2.0.0，且 APK 命名为 `PetitMeow-<version>-arm64-v8a.apk`，与 `GitHubUpdate.kt` / `UpdateVersion.kt` 自动匹配（且 `<!-- downloads:start --> ... <!-- downloads:end -->` 下载表会在 App 更新弹窗内自动剥离）。首个正式 Tag 须 `>= v0.2.3`。
+
+## 4. Mirror酱自动同步与高速下载入口
+
+- **自动同步范围**：`release.yml` 发布的正式版与 Beta 预发布 Tag 版在创建 GitHub Release 后，会自动触发 [`mirrorchyan_release.yml`](../../../.github/workflows/mirrorchyan_release.yml) 与 [`mirrorchyan_release_note.yml`](../../../.github/workflows/mirrorchyan_release_note.yml)（限定 `github.repository_owner == 'huanxin886'`），将 `PetitMeow-*-arm64-v8a.apk`、完整资源包 `petitmeow-resource-v!(*-lite).zip` 与发版说明同步至 [**Mirror酱（项目 ID：`PetitMeow`）**](https://mirrorchyan.com/zh/projects?rid=PetitMeow)。
+- **Release Notes 下载说明与边界**：
+  - `release.yml`、`ci.yml` 与 `nightly-preview.yml` 均保留 `<!-- downloads:start -->`、`<!-- downloads:end -->` 与 `<!-- petitmeow-commit: <sha> -->` 标记，并在产物表及底部补充 `[已有 Mirror酱 CDK？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=PetitMeow)` 引导链接。
+  - `ci.yml` 与 `nightly-preview.yml` 产出的每日 / CI 自动预览版**仅发布于 GitHub Releases**（永久免费直下），不会同步至 Mirror酱；正式版与 Beta 预发布 Tag 版支持在 [Mirror酱项目页](https://mirrorchyan.com/zh/projects?rid=PetitMeow) 或应用内「设置 → 更新检查」配置 CDK 一键高速更新。

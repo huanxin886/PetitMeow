@@ -179,7 +179,7 @@ class PiInstallerOverridesTest {
     }
 
     @Test
-    fun `PetitAgentEnv生成5个共享环境变量并正确追加overrides层`() {
+    fun `PetitAgentEnv生成4个共享环境变量并正确追加overrides层`() {
         val piRoot = temp.newFolder("pi")
         val envVirtual = PetitAgentEnv.build(
             backend = RemoteBackend.SHIZUKU,
@@ -187,11 +187,11 @@ class PiInstallerOverridesTest {
             piRoot = piRoot,
             foregroundSafeInsets = PetitAgentEnv.SafeInsets(90, 0, 0, 42),
         )
+        assertEquals(4, envVirtual.size)
         assertEquals("shizuku", envVirtual[PetitAgentEnv.KEY_BACKEND_MODE])
         assertEquals("virtual", envVirtual[PetitAgentEnv.KEY_DISPLAY_MODE])
         assertEquals("0,0,0,0", envVirtual[PetitAgentEnv.KEY_SAFE_INSETS])
         assertEquals(File(piRoot, "overrides").absolutePath, envVirtual[PetitAgentEnv.KEY_OVERRIDES_DIR])
-        assertEquals(File(piRoot, "runtime/thermal_state.json").absolutePath, envVirtual[PetitAgentEnv.KEY_THERMAL_STATE_FILE])
 
         val envA11y = PetitAgentEnv.build(
             backend = RemoteBackend.ACCESSIBILITY,

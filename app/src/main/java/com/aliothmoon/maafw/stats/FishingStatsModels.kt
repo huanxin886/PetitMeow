@@ -1,0 +1,720 @@
+package com.aliothmoon.maafw.stats
+
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlin.math.pow
+import kotlin.math.round
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+const val FISHING_STATS_SCHEMA_VERSION = 1
+
+/** 游戏内每日 06:00 刷新，与桌面端 `daily.clock.server_day_key` 对齐。 */
+const val GAME_DAY_RESET_HOUR = 6L
+
+val FishingStatsJson: Json = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
+
+/** 钓鱼模式枚举，[wire] 与 C++ `@@PETIT:METRIC@@` 及桌面端保持一致。 */
+@Serializable
+enum class FishingMode(val wire: String) {
+    COASTAL("coastal"),
+    RIVER("river"),
+    BAZAAR_BRIDGE("bazaar_bridge"),
+    SPOT("spot"),
+    ASSIST("assist");
+
+    companion object {
+        fun fromWire(raw: String?): FishingMode = when (raw?.trim()?.lowercase()) {
+            "coastal", "coastal_fishing" -> COASTAL
+            "river", "river_fishing" -> RIVER
+            "bazaar_bridge", "bazaar_bridge_fishing" -> BAZAAR_BRIDGE
+            "spot", "fixed", "fixed_fishing" -> SPOT
+            "assist", "auto_reel" -> ASSIST
+            else -> SPOT
+        }
+    }
+}
+
+/**
+ * 计算 06:00 游戏日切键（`YYYY-MM-DD`）。
+ * 将时刻回退 6 小时取当地日期，使凌晨 00:00–05:59 归属上一游戏日。
+ */
+fun serverGameDayKey(
+    epochMs: Long,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String = Instant.ofEpochMilli(epochMs)
+    .atZone(zoneId)
+    .minusHours(GAME_DAY_RESET_HOUR)
+    .toLocalDate()
+    .format(DateTimeFormatter.ISO_LOCAL_DATE)
+
+/** 每分钟钓获数；钓获 <= 0 或时长不足 10 秒时返回 0.0，避免启动初期尖峰失真。 */
+fun calcCatchesPerMinute(catches: Int, durationSecs: Long): Double {
+    if (catches <= 0 || durationSecs < 10L) return 0.0
+    return roundToDecimals(catches.toDouble() / (durationSecs.toDouble() / 60.0), decimals = 2)
+}
+
+/** 预计每小时钓获数；钓获 <= 0 或时长不足 15 秒时返回 0.0，保留 1 位小数。 */
+fun calcEstimatedCatchesPerHour(catches: Int, durationSecs: Long): Double {
+    if (catches <= 0 || durationSecs < 15L) return 0.0
+    return roundToDecimals(catches.toDouble() / (durationSecs.toDouble() / 3600.0), decimals = 1)
+}
+
+/** 收竿成功率（%），限幅在 [0.0, 100.0] 并保留 1 位小数。 */
+fun calcCatchRatePct(catches: Int, casts: Int): Double {
+    if (catches <= 0 || casts <= 0) return 0.0
+    val pct = (catches.toDouble() * 100.0 / casts.toDouble()).coerceIn(0.0, 100.0)
+    return roundToDecimals(pct, decimals = 1)
+}
+
+/** 占比百分比（%），限幅在 [0.0, 100.0] 并保留 1 位小数。 */
+fun calcSharePct(part: Int, total: Int): Double {
+    if (part <= 0 || total <= 0) return 0.0
+    val pct = (part.toDouble() * 100.0 / total.toDouble()).coerceIn(0.0, 100.0)
+    return roundToDecimals(pct, decimals = 1)
+}
+
+private fun roundToDecimals(value: Double, decimals: Int): Double {
+    if (!value.isFinite()) return 0.0
+    val factor = when (decimals) {
+        0 -> 1.0
+        1 -> 10.0
+        2 -> 100.0
+        else -> 10.0.pow(decimals)
+    }
+    val scaled = value * factor
+    if (!scaled.isFinite()) return 0.0
+    val rounded = round(scaled) / factor
+    return if (rounded == 0.0) 0.0 else rounded
+}
+
+@Serializable
+data class FishingSessionRecord(
+    val sessionId: String,
+    val dayKey: String,
+    val mode: String,
+    val startedAtMs: Long,
+    val updatedAtMs: Long,
+    val endedAtMs: Long? = null,
+    val durationSecs: Long = 0L,
+    val status: String = STATUS_RUNNING,
+    val casts: Int = 0,
+    val catches: Int = 0,
+    val goldRarityCatches: Int = 0,
+    val purpleRarityCatches: Int = 0,
+    val normalRarityCatches: Int = 0,
+    val unknownRarityCatches: Int = 0,
+    val goldShadowCatches: Int = 0,
+    val radiantCatches: Int = 0,
+    val newCatches: Int = 0,
+    val unidentifiedCatches: Int = 0,
+    val eats: Int = 0,
+    val escaped: Int = 0,
+    val timeouts: Int = 0,
+    val redEvents: Int = 0,
+    val fishCounts: Map<String, Int> = emptyMap(),
+    val radiantFishCounts: Map<String, Int> = emptyMap(),
+    val fishRarityHints: Map<String, String> = emptyMap(),
+) {
+    val fishingMode: FishingMode get() = FishingMode.fromWire(mode)
+    val catchesPerMinute: Double get() = calcCatchesPerMinute(catches, durationSecs)
+    val estimatedCatchesPerHour: Double get() = calcEstimatedCatchesPerHour(catches, durationSecs)
+    val catchRatePct: Double get() = calcCatchRatePct(catches, casts)
+
+    companion object {
+        const val STATUS_RUNNING = "running"
+        const val STATUS_COMPLETED = "completed"
+        const val STATUS_STOPPED = "stopped"
+        const val STATUS_INTERRUPTED = "interrupted"
+
+        val VALID_STATUSES: Set<String> = setOf(
+            STATUS_RUNNING,
+            STATUS_COMPLETED,
+            STATUS_STOPPED,
+            STATUS_INTERRUPTED,
+        )
+    }
+}
+
+@Serializable
+data class FishingModeStats(
+    val sessions: Int = 0,
+    val casts: Int = 0,
+    val catches: Int = 0,
+    val goldRarityCatches: Int = 0,
+    val purpleRarityCatches: Int = 0,
+    val normalRarityCatches: Int = 0,
+    val radiantCatches: Int = 0,
+    val newCatches: Int = 0,
+    val eats: Int = 0,
+    val escaped: Int = 0,
+    val timeouts: Int = 0,
+    val durationSecs: Long = 0L,
+    val catchesPerMinute: Double = 0.0,
+    val estimatedCatchesPerHour: Double = 0.0,
+    val catchRatePct: Double = 0.0,
+)
+
+@Serializable
+data class SpeciesStatItem(
+    val name: String,
+    val rarity: FishRarity,
+    val count: Int,
+    val radiantCount: Int = 0,
+    val sharePct: Double = 0.0,
+    val lastCaughtAtMs: Long? = null,
+)
+
+@Serializable
+data class FishingDaySummary(
+    val dayKey: String,
+    val sessions: List<FishingSessionRecord> = emptyList(),
+    val casts: Int = 0,
+    val catches: Int = 0,
+    val goldRarityCatches: Int = 0,
+    val purpleRarityCatches: Int = 0,
+    val normalRarityCatches: Int = 0,
+    val unknownRarityCatches: Int = 0,
+    val goldShadowCatches: Int = 0,
+    val radiantCatches: Int = 0,
+    val newCatches: Int = 0,
+    val unidentifiedCatches: Int = 0,
+    val eats: Int = 0,
+    val escaped: Int = 0,
+    val timeouts: Int = 0,
+    val redEvents: Int = 0,
+    val durationSecs: Long = 0L,
+    val catchesPerMinute: Double = 0.0,
+    val estimatedCatchesPerHour: Double = 0.0,
+    val catchRatePct: Double = 0.0,
+    val fishCounts: Map<String, Int> = emptyMap(),
+    val radiantFishCounts: Map<String, Int> = emptyMap(),
+    val speciesBreakdown: List<SpeciesStatItem> = emptyList(),
+    val byMode: Map<FishingMode, FishingModeStats> = emptyMap(),
+)
+
+@Serializable
+data class FishingLedgerSnapshot(
+    val updatedAtMs: Long = 0L,
+    val activeDays: Int = 0,
+    val totalSessions: Int = 0,
+    val totalCasts: Int = 0,
+    val totalCatches: Int = 0,
+    val goldRarityCatches: Int = 0,
+    val purpleRarityCatches: Int = 0,
+    val normalRarityCatches: Int = 0,
+    val unknownRarityCatches: Int = 0,
+    val goldShadowCatches: Int = 0,
+    val radiantCatches: Int = 0,
+    val newCatches: Int = 0,
+    val unidentifiedCatches: Int = 0,
+    val totalEats: Int = 0,
+    val totalEscaped: Int = 0,
+    val totalTimeouts: Int = 0,
+    val totalRedEvents: Int = 0,
+    val totalDurationSecs: Long = 0L,
+    val catchesPerMinute: Double = 0.0,
+    val estimatedCatchesPerHour: Double = 0.0,
+    val bestCatchesPerHour: Double = 0.0,
+    val catchRatePct: Double = 0.0,
+    val days: Map<String, FishingDaySummary> = emptyMap(),
+    val speciesBreakdown: List<SpeciesStatItem> = emptyList(),
+    val byMode: Map<FishingMode, FishingModeStats> = emptyMap(),
+    val activeSessionId: String? = null,
+) {
+    /** 扁平化全部场次（按日期倒序），供 UI 传给 [FishingStatsAggregator.aggregateSessions] 做动态筛选。 */
+    val allSessions: List<FishingSessionRecord>
+        get() = days.values.flatMap { it.sessions }
+
+    val goldSharePct: Double get() = calcSharePct(goldRarityCatches, totalCatches)
+    val purpleSharePct: Double get() = calcSharePct(purpleRarityCatches, totalCatches)
+    val normalSharePct: Double get() = calcSharePct(normalRarityCatches, totalCatches)
+
+    /** 取出指定年月（如 `"2026-04"`）的全部场次。 */
+    fun sessionsInMonth(yearMonth: String): List<FishingSessionRecord> =
+        days.entries
+            .filter { (dayKey, _) -> dayKey.startsWith(yearMonth) }
+            .flatMap { (_, summary) -> summary.sessions }
+
+    companion object {
+        val EMPTY = FishingLedgerSnapshot()
+    }
+}
+
+/** 磁盘落盘信封：仅持久化场次明细，聚合视图在加载时按最新鱼类目录实时重算，避免脏冗余。 */
+@Serializable
+data class FishingLedgerFile(
+    val schemaVersion: Int = FISHING_STATS_SCHEMA_VERSION,
+    val updatedAtMs: Long = 0L,
+    val sessions: List<FishingSessionRecord> = emptyList(),
+)
+
+/**
+ * 鱼获统计聚合器：支持无筛选全局汇总，以及按「全部/本月/今日/单日/模式/鱼种」实时重算
+ * 每分钟、预计每小时、金/紫/普占比与分模式对比。
+ */
+object FishingStatsAggregator {
+
+    private const val STABLE_BEST_MIN_DURATION_SECS = 180L
+    private const val STABLE_BEST_MIN_CATCHES = 3
+    private const val MAX_FISH_NAME_LEN = 24
+
+    fun aggregateSessions(
+        sessions: List<FishingSessionRecord>,
+        speciesFilter: String? = null,
+        modeFilter: FishingMode? = null,
+        dayKeysFilter: Set<String>? = null,
+    ): FishingLedgerSnapshot {
+        val canonicalSpecies = speciesFilter
+            ?.trim()
+            ?.takeIf(String::isNotEmpty)
+            ?.let(FishRarityCatalog::canonicalDisplayName)
+
+        val effectiveSessions = ArrayList<FishingSessionRecord>(sessions.size)
+        for (raw in sessions) {
+            val sanitized = sanitizeSession(raw)
+            if (dayKeysFilter != null && sanitized.dayKey !in dayKeysFilter) continue
+            if (modeFilter != null && FishingMode.fromWire(sanitized.mode) != modeFilter) continue
+            if (canonicalSpecies != null) {
+                val projected = projectForSpecies(sanitized, canonicalSpecies) ?: continue
+                effectiveSessions.add(projected)
+            } else {
+                effectiveSessions.add(sanitized)
+            }
+        }
+
+        if (effectiveSessions.isEmpty()) return FishingLedgerSnapshot.EMPTY
+
+        val groupedByDay = effectiveSessions.groupBy { it.dayKey }
+        val sortedDayKeys = groupedByDay.keys.sortedDescending()
+        val daysMap = LinkedHashMap<String, FishingDaySummary>(sortedDayKeys.size)
+        for (dayKey in sortedDayKeys) {
+            val daySessions = groupedByDay[dayKey].orEmpty()
+                .sortedWith(compareByDescending<FishingSessionRecord> { it.startedAtMs }.thenByDescending { it.updatedAtMs })
+            daysMap[dayKey] = buildDaySummary(dayKey, daySessions)
+        }
+
+        var updatedAtMs = 0L
+        var totalCasts = 0
+        var totalCatches = 0
+        var goldRarity = 0
+        var purpleRarity = 0
+        var normalRarity = 0
+        var unknownRarity = 0
+        var goldShadow = 0
+        var radiant = 0
+        var newCatches = 0
+        var unidentified = 0
+        var totalEats = 0
+        var totalEscaped = 0
+        var totalTimeouts = 0
+        var totalRedEvents = 0
+        var totalDurationSecs = 0L
+        var stableBestCph = 0.0
+        var fallbackBestCph = 0.0
+        var activeSessionId: String? = null
+        var activeUpdatedAt = Long.MIN_VALUE
+
+        val modeBuckets = LinkedHashMap<FishingMode, MutableModeBucket>()
+        val speciesAcc = LinkedHashMap<String, MutableSpeciesAcc>()
+
+        for (session in effectiveSessions) {
+            if (session.updatedAtMs > updatedAtMs) updatedAtMs = session.updatedAtMs
+            totalCasts += session.casts
+            totalCatches += session.catches
+            goldRarity += session.goldRarityCatches
+            purpleRarity += session.purpleRarityCatches
+            normalRarity += session.normalRarityCatches
+            unknownRarity += session.unknownRarityCatches
+            goldShadow += session.goldShadowCatches
+            radiant += session.radiantCatches
+            newCatches += session.newCatches
+            unidentified += session.unidentifiedCatches
+            totalEats += session.eats
+            totalEscaped += session.escaped
+            totalTimeouts += session.timeouts
+            totalRedEvents += session.redEvents
+            totalDurationSecs += session.durationSecs
+
+            val cph = calcEstimatedCatchesPerHour(session.catches, session.durationSecs)
+            // 优先采用 >=180s 且 >=3 条的稳定场次计算最佳时速，与桌面端一致；
+            // 尚无长场次时回退到 >=15s 的有效场次，避免新手期一直显示 0.0。
+            if (session.durationSecs >= STABLE_BEST_MIN_DURATION_SECS && session.catches >= STABLE_BEST_MIN_CATCHES) {
+                if (cph > stableBestCph) stableBestCph = cph
+            } else if (cph > fallbackBestCph) {
+                fallbackBestCph = cph
+            }
+
+            if (session.status == FishingSessionRecord.STATUS_RUNNING && session.updatedAtMs >= activeUpdatedAt) {
+                activeUpdatedAt = session.updatedAtMs
+                activeSessionId = session.sessionId
+            }
+
+            accumulateMode(modeBuckets, session)
+            accumulateSpecies(speciesAcc, session)
+        }
+
+        val bestCph = if (stableBestCph > 0.0) stableBestCph else fallbackBestCph
+        return FishingLedgerSnapshot(
+            updatedAtMs = updatedAtMs,
+            activeDays = daysMap.size,
+            totalSessions = effectiveSessions.size,
+            totalCasts = totalCasts,
+            totalCatches = totalCatches,
+            goldRarityCatches = goldRarity,
+            purpleRarityCatches = purpleRarity,
+            normalRarityCatches = normalRarity,
+            unknownRarityCatches = unknownRarity,
+            goldShadowCatches = goldShadow,
+            radiantCatches = radiant,
+            newCatches = newCatches,
+            unidentifiedCatches = unidentified,
+            totalEats = totalEats,
+            totalEscaped = totalEscaped,
+            totalTimeouts = totalTimeouts,
+            totalRedEvents = totalRedEvents,
+            totalDurationSecs = totalDurationSecs,
+            catchesPerMinute = calcCatchesPerMinute(totalCatches, totalDurationSecs),
+            estimatedCatchesPerHour = calcEstimatedCatchesPerHour(totalCatches, totalDurationSecs),
+            bestCatchesPerHour = bestCph,
+            catchRatePct = calcCatchRatePct(totalCatches, totalCasts),
+            days = daysMap,
+            speciesBreakdown = buildSpeciesBreakdown(speciesAcc, totalCatches),
+            byMode = finalizeModeMap(modeBuckets),
+            activeSessionId = activeSessionId,
+        )
+    }
+
+    /**
+     * 规范化并自洽单场记录：合并 OCR 别名鱼名、按最新目录校准已知鱼种品质，
+     * 并保持不变量 `gold + purple + normal + unknown == catches`。
+     */
+    internal fun sanitizeSession(session: FishingSessionRecord): FishingSessionRecord {
+        val cleanFish = sanitizeCountMap(session.fishCounts)
+        val cleanRadiantFish = sanitizeCountMap(session.radiantFishCounts)
+        val cleanHints = sanitizeHintsMap(session.fishRarityHints)
+
+        var namedGold = 0
+        var namedPurple = 0
+        var namedNormal = 0
+        var namedUnknown = 0
+        var namedTotal = 0
+
+        for ((name, qty) in cleanFish) {
+            namedTotal += qty
+            when (FishRarityCatalog.resolveRarity(name, cleanHints[name])) {
+                FishRarity.GOLD -> namedGold += qty
+                FishRarity.PURPLE -> namedPurple += qty
+                FishRarity.NORMAL -> namedNormal += qty
+                FishRarity.UNKNOWN -> namedUnknown += qty
+            }
+        }
+
+        val safeCatches = maxOf(session.catches.coerceAtLeast(0), namedTotal)
+        val unid = (safeCatches - namedTotal).coerceAtLeast(0)
+
+        // 未识别鱼获若携带 toast_rarity，其品质计数只允许消耗 unid 预算，不覆盖已知鱼种固有品质
+        val extraGold = (session.goldRarityCatches.coerceAtLeast(0) - namedGold).coerceAtLeast(0).coerceAtMost(unid)
+        val remAfterGold = unid - extraGold
+        val extraPurple = (session.purpleRarityCatches.coerceAtLeast(0) - namedPurple).coerceAtLeast(0).coerceAtMost(remAfterGold)
+        val remAfterPurple = remAfterGold - extraPurple
+        val extraNormal = (session.normalRarityCatches.coerceAtLeast(0) - namedNormal).coerceAtLeast(0).coerceAtMost(remAfterPurple)
+        val remUnknown = remAfterPurple - extraNormal
+
+        val gold = namedGold + extraGold
+        val purple = namedPurple + extraPurple
+        val normal = namedNormal + extraNormal
+        val unknown = namedUnknown + remUnknown
+
+        val namedRadiantTotal = cleanRadiantFish.values.sum()
+        val safeRadiant = maxOf(namedRadiantTotal, session.radiantCatches.coerceAtLeast(0))
+            .coerceAtMost(maxOf(safeCatches, namedRadiantTotal))
+
+        val safeStatus = session.status.trim().lowercase().let {
+            if (it in FishingSessionRecord.VALID_STATUSES) it else FishingSessionRecord.STATUS_COMPLETED
+        }
+
+        return session.copy(
+            mode = FishingMode.fromWire(session.mode).wire,
+            durationSecs = session.durationSecs.coerceAtLeast(0L),
+            status = safeStatus,
+            casts = session.casts.coerceAtLeast(0),
+            catches = safeCatches,
+            goldRarityCatches = gold,
+            purpleRarityCatches = purple,
+            normalRarityCatches = normal,
+            unknownRarityCatches = unknown,
+            goldShadowCatches = session.goldShadowCatches.coerceAtLeast(0),
+            radiantCatches = safeRadiant,
+            newCatches = session.newCatches.coerceAtLeast(0),
+            unidentifiedCatches = unid,
+            eats = session.eats.coerceAtLeast(0),
+            escaped = session.escaped.coerceAtLeast(0),
+            timeouts = session.timeouts.coerceAtLeast(0),
+            redEvents = session.redEvents.coerceAtLeast(0),
+            fishCounts = cleanFish,
+            radiantFishCounts = cleanRadiantFish,
+            fishRarityHints = cleanHints,
+        )
+    }
+
+    /** 按单鱼种投影场次：保留时长与抛竿投入，将钓获与品质聚焦到目标鱼种以便重算单鱼效率。 */
+    private fun projectForSpecies(
+        session: FishingSessionRecord,
+        canonicalSpecies: String,
+    ): FishingSessionRecord? {
+        val qty = session.fishCounts[canonicalSpecies] ?: 0
+        val radiantQty = (session.radiantFishCounts[canonicalSpecies] ?: 0).coerceAtMost(maxOf(qty, 0))
+        if (qty <= 0 && radiantQty <= 0) return null
+        val effectiveQty = maxOf(qty, radiantQty)
+        val rarity = FishRarityCatalog.resolveRarity(canonicalSpecies, session.fishRarityHints[canonicalSpecies])
+        val hints = session.fishRarityHints[canonicalSpecies]?.let { mapOf(canonicalSpecies to it) } ?: emptyMap()
+        return session.copy(
+            catches = effectiveQty,
+            goldRarityCatches = if (rarity == FishRarity.GOLD) effectiveQty else 0,
+            purpleRarityCatches = if (rarity == FishRarity.PURPLE) effectiveQty else 0,
+            normalRarityCatches = if (rarity == FishRarity.NORMAL) effectiveQty else 0,
+            unknownRarityCatches = if (rarity == FishRarity.UNKNOWN) effectiveQty else 0,
+            goldShadowCatches = session.goldShadowCatches.coerceAtMost(effectiveQty),
+            radiantCatches = radiantQty,
+            newCatches = session.newCatches.coerceAtMost(effectiveQty),
+            unidentifiedCatches = 0,
+            fishCounts = mapOf(canonicalSpecies to effectiveQty),
+            radiantFishCounts = if (radiantQty > 0) mapOf(canonicalSpecies to radiantQty) else emptyMap(),
+            fishRarityHints = hints,
+        )
+    }
+
+    private fun buildDaySummary(
+        dayKey: String,
+        sessions: List<FishingSessionRecord>,
+    ): FishingDaySummary {
+        var casts = 0
+        var catches = 0
+        var gold = 0
+        var purple = 0
+        var normal = 0
+        var unknown = 0
+        var goldShadow = 0
+        var radiant = 0
+        var newCatches = 0
+        var unid = 0
+        var eats = 0
+        var escaped = 0
+        var timeouts = 0
+        var redEvents = 0
+        var durationSecs = 0L
+
+        val fishCounts = LinkedHashMap<String, Int>()
+        val radiantCounts = LinkedHashMap<String, Int>()
+        val modeBuckets = LinkedHashMap<FishingMode, MutableModeBucket>()
+        val speciesAcc = LinkedHashMap<String, MutableSpeciesAcc>()
+
+        for (session in sessions) {
+            casts += session.casts
+            catches += session.catches
+            gold += session.goldRarityCatches
+            purple += session.purpleRarityCatches
+            normal += session.normalRarityCatches
+            unknown += session.unknownRarityCatches
+            goldShadow += session.goldShadowCatches
+            radiant += session.radiantCatches
+            newCatches += session.newCatches
+            unid += session.unidentifiedCatches
+            eats += session.eats
+            escaped += session.escaped
+            timeouts += session.timeouts
+            redEvents += session.redEvents
+            durationSecs += session.durationSecs
+
+            for ((name, qty) in session.fishCounts) {
+                fishCounts[name] = (fishCounts[name] ?: 0) + qty
+            }
+            for ((name, qty) in session.radiantFishCounts) {
+                radiantCounts[name] = (radiantCounts[name] ?: 0) + qty
+            }
+            accumulateMode(modeBuckets, session)
+            accumulateSpecies(speciesAcc, session)
+        }
+
+        return FishingDaySummary(
+            dayKey = dayKey,
+            sessions = sessions,
+            casts = casts,
+            catches = catches,
+            goldRarityCatches = gold,
+            purpleRarityCatches = purple,
+            normalRarityCatches = normal,
+            unknownRarityCatches = unknown,
+            goldShadowCatches = goldShadow,
+            radiantCatches = radiant,
+            newCatches = newCatches,
+            unidentifiedCatches = unid,
+            eats = eats,
+            escaped = escaped,
+            timeouts = timeouts,
+            redEvents = redEvents,
+            durationSecs = durationSecs,
+            catchesPerMinute = calcCatchesPerMinute(catches, durationSecs),
+            estimatedCatchesPerHour = calcEstimatedCatchesPerHour(catches, durationSecs),
+            catchRatePct = calcCatchRatePct(catches, casts),
+            fishCounts = fishCounts,
+            radiantFishCounts = radiantCounts,
+            speciesBreakdown = buildSpeciesBreakdown(speciesAcc, catches),
+            byMode = finalizeModeMap(modeBuckets),
+        )
+    }
+
+    private fun accumulateMode(
+        buckets: MutableMap<FishingMode, MutableModeBucket>,
+        session: FishingSessionRecord,
+    ) {
+        val mode = FishingMode.fromWire(session.mode)
+        val bucket = buckets.getOrPut(mode) { MutableModeBucket() }
+        bucket.sessions += 1
+        bucket.casts += session.casts
+        bucket.catches += session.catches
+        bucket.goldRarityCatches += session.goldRarityCatches
+        bucket.purpleRarityCatches += session.purpleRarityCatches
+        bucket.normalRarityCatches += session.normalRarityCatches
+        bucket.radiantCatches += session.radiantCatches
+        bucket.newCatches += session.newCatches
+        bucket.eats += session.eats
+        bucket.escaped += session.escaped
+        bucket.timeouts += session.timeouts
+        bucket.durationSecs += session.durationSecs
+    }
+
+    private fun finalizeModeMap(
+        buckets: Map<FishingMode, MutableModeBucket>,
+    ): Map<FishingMode, FishingModeStats> {
+        val ordered = LinkedHashMap<FishingMode, FishingModeStats>(buckets.size)
+        for (mode in FishingMode.entries) {
+            val b = buckets[mode] ?: continue
+            ordered[mode] = FishingModeStats(
+                sessions = b.sessions,
+                casts = b.casts,
+                catches = b.catches,
+                goldRarityCatches = b.goldRarityCatches,
+                purpleRarityCatches = b.purpleRarityCatches,
+                normalRarityCatches = b.normalRarityCatches,
+                radiantCatches = b.radiantCatches,
+                newCatches = b.newCatches,
+                eats = b.eats,
+                escaped = b.escaped,
+                timeouts = b.timeouts,
+                durationSecs = b.durationSecs,
+                catchesPerMinute = calcCatchesPerMinute(b.catches, b.durationSecs),
+                estimatedCatchesPerHour = calcEstimatedCatchesPerHour(b.catches, b.durationSecs),
+                catchRatePct = calcCatchRatePct(b.catches, b.casts),
+            )
+        }
+        return ordered
+    }
+
+    private fun accumulateSpecies(
+        speciesMap: MutableMap<String, MutableSpeciesAcc>,
+        session: FishingSessionRecord,
+    ) {
+        val stamp = (session.endedAtMs ?: session.updatedAtMs).takeIf { it > 0L }
+        for ((name, qty) in session.fishCounts) {
+            if (qty <= 0) continue
+            val resolved = FishRarityCatalog.resolveRarity(name, session.fishRarityHints[name])
+            val acc = speciesMap.getOrPut(name) { MutableSpeciesAcc(rarity = resolved) }
+            acc.count += qty
+            if (resolved.sortRank < acc.rarity.sortRank) {
+                acc.rarity = resolved
+            }
+            if (stamp != null && (acc.lastCaughtAtMs == null || stamp > acc.lastCaughtAtMs!!)) {
+                acc.lastCaughtAtMs = stamp
+            }
+        }
+        for ((name, rqty) in session.radiantFishCounts) {
+            if (rqty <= 0) continue
+            val resolved = FishRarityCatalog.resolveRarity(name, session.fishRarityHints[name])
+            val acc = speciesMap.getOrPut(name) { MutableSpeciesAcc(rarity = resolved) }
+            acc.radiantCount += rqty
+            if (resolved.sortRank < acc.rarity.sortRank) {
+                acc.rarity = resolved
+            }
+            if (stamp != null && (acc.lastCaughtAtMs == null || stamp > acc.lastCaughtAtMs!!)) {
+                acc.lastCaughtAtMs = stamp
+            }
+        }
+    }
+
+    private fun buildSpeciesBreakdown(
+        speciesMap: Map<String, MutableSpeciesAcc>,
+        totalCatches: Int,
+    ): List<SpeciesStatItem> = speciesMap.entries
+        .map { (name, acc) ->
+            SpeciesStatItem(
+                name = name,
+                rarity = acc.rarity,
+                count = acc.count,
+                radiantCount = acc.radiantCount,
+                sharePct = calcSharePct(acc.count, totalCatches),
+                lastCaughtAtMs = acc.lastCaughtAtMs,
+            )
+        }
+        .sortedWith(
+            compareByDescending<SpeciesStatItem> { it.count }
+                .thenBy { it.rarity.sortRank }
+                .thenByDescending { it.radiantCount }
+                .thenBy { it.name },
+        )
+
+    private fun sanitizeCountMap(raw: Map<String, Int>): Map<String, Int> {
+        if (raw.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, Int>(raw.size)
+        for ((k, v) in raw) {
+            if (v <= 0) continue
+            val name = FishRarityCatalog.canonicalDisplayName(k)
+            if (name.isEmpty() || name.length > MAX_FISH_NAME_LEN) continue
+            out[name] = (out[name] ?: 0) + v
+        }
+        return out
+    }
+
+    private fun sanitizeHintsMap(raw: Map<String, String>): Map<String, String> {
+        if (raw.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, String>(raw.size)
+        for ((k, v) in raw) {
+            val name = FishRarityCatalog.canonicalDisplayName(k)
+            if (name.isEmpty() || name.length > MAX_FISH_NAME_LEN) continue
+            val resolved = FishRarityCatalog.resolveRarity(name, v)
+            if (resolved == FishRarity.UNKNOWN) continue
+            val existing = out[name]?.let(FishRarity::fromWire)
+            if (existing == null || resolved.sortRank < existing.sortRank) {
+                out[name] = resolved.wire
+            }
+        }
+        return out
+    }
+
+    private class MutableModeBucket {
+        var sessions: Int = 0
+        var casts: Int = 0
+        var catches: Int = 0
+        var goldRarityCatches: Int = 0
+        var purpleRarityCatches: Int = 0
+        var normalRarityCatches: Int = 0
+        var radiantCatches: Int = 0
+        var newCatches: Int = 0
+        var eats: Int = 0
+        var escaped: Int = 0
+        var timeouts: Int = 0
+        var durationSecs: Long = 0L
+    }
+
+    private class MutableSpeciesAcc(
+        var rarity: FishRarity,
+        var count: Int = 0,
+        var radiantCount: Int = 0,
+        var lastCaughtAtMs: Long? = null,
+    )
+}

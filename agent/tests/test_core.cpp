@@ -12,7 +12,6 @@
 #include "petit/json_lite.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/resource_resolver.hpp"
-#include "petit/thermal_policy.hpp"
 #include "petit/touch_guard.hpp"
 
 namespace fs = std::filesystem;
@@ -354,41 +353,6 @@ PETIT_TEST(TouchGuardRaiiExceptionAndAccessibilityDowngrade) {
     petit::TouchGuard guard_a11y(backend, a11y_cap);
     EXPECT_TRUE(guard_a11y.down(0, 10, 20));
     EXPECT_FALSE(guard_a11y.down(1, 30, 40));
-}
-
-PETIT_TEST(ThermalPolicyStatesAndCorruptGuard) {
-    TempDir tmp("thermal");
-    const fs::path tf = tmp.path / "thermal_state.json";
-    petit::ThermalPolicy tp(tf, 0.5);
-
-    // 文件不存在默认 Normal。
-    EXPECT_FALSE(tp.should_pause());
-    EXPECT_NEAR(tp.target_fps(petit::ActivityPhase::Idle), 2.5, 1e-6);
-    EXPECT_NEAR(tp.target_fps(petit::ActivityPhase::Dialogue), 2.5, 1e-6);
-    EXPECT_NEAR(tp.target_fps(petit::ActivityPhase::WaitBite), 18.0, 1e-6);
-    EXPECT_NEAR(tp.target_fps(petit::ActivityPhase::Reel), 26.0, 1e-6);
-
-    // Throttle (>=44C, fps_scale=0.5)。
-    write_text_file(tf, R"({"level":"throttle","temp_c":44.5,"fps_scale":0.5,"updated_ms":1733480000000})");
-    EXPECT_TRUE(tp.poll_now());
-    EXPECT_TRUE(tp.is_throttled());
-    EXPECT_FALSE(tp.should_pause());
-    EXPECT_NEAR(tp.target_fps(petit::ActivityPhase::Idle), 1.25, 1e-6);
-    EXPECT_NEAR(tp.target_fps(petit::ActivityPhase::WaitBite), 9.0, 1e-6);
-    EXPECT_NEAR(tp.target_fps(petit::ActivityPhase::Reel), 13.0, 1e-6);
-
-    // 半写入/损坏 JSON 保留上次有效 throttle 状态。
-    write_text_file(tf, R"({"level":"pau)");
-    std::string err;
-    EXPECT_FALSE(tp.poll_now(&err));
-    EXPECT_FALSE(err.empty());
-    EXPECT_TRUE(tp.is_throttled());
-
-    // Pause (>=47C)。
-    write_text_file(tf, R"({"level":"pause","temp_c":47.2,"fps_scale":0.0,"updated_ms":1733480005000})");
-    EXPECT_TRUE(tp.poll_now());
-    EXPECT_TRUE(tp.should_pause());
-    EXPECT_NEAR(tp.target_fps(petit::ActivityPhase::Reel), 0.0, 1e-6);
 }
 
 int main() {

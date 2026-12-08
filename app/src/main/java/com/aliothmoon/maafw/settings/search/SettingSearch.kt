@@ -65,6 +65,7 @@ object SettingAnchors {
     const val REINSTALL_PI = "pi.reinstall"
     const val MCP_SETTINGS = "mcp.entry"
     const val AI_SETTINGS = "ai.entry"
+    const val FISHING_STATS = "petit.fishing_stats"
     const val BACKEND = "other.backend"
     const val RESOLUTION = "other.resolution"
     const val PIP_ON_HOME = "other.pip"
@@ -162,6 +163,11 @@ object SettingSearchIndex {
         listOf(uiTextOf(R.string.nav_settings), uiTextOf(R.string.wallpaper_title)),
     )
 
+    private val fishingStatsPage = SettingLocation.Page(
+        Routes.FISHING_STATS,
+        listOf(uiTextOf(R.string.settings_petit_section), uiTextOf(R.string.fishing_stats_title)),
+    )
+
     private fun entry(
         titleRes: Int,
         location: SettingLocation,
@@ -199,6 +205,7 @@ object SettingSearchIndex {
         entry(R.string.pi_reinstall_title, pi, SettingAnchors.REINSTALL_PI, R.string.pi_reinstall_desc),
         entry(R.string.mcp_settings_entry_title, mcp, SettingAnchors.MCP_SETTINGS, R.string.mcp_settings_entry_desc),
         entry(R.string.ai_settings_entry_title, ai, SettingAnchors.AI_SETTINGS, R.string.ai_settings_entry_desc),
+        entry(R.string.fishing_stats_entry_title, fishingStatsPage, SettingAnchors.FISHING_STATS, R.string.fishing_stats_entry_desc, R.string.search_keywords_fishing_stats),
         entry(R.string.permission_backend, other, SettingAnchors.BACKEND, keywordsRes = R.string.search_keywords_backend),
         entry(R.string.settings_resolution, other, SettingAnchors.RESOLUTION, keywordsRes = R.string.search_keywords_resolution),
         entry(R.string.settings_pip_on_home, other, SettingAnchors.PIP_ON_HOME, R.string.settings_pip_on_home_desc, condition = SearchCondition.PIP_SUPPORTED),

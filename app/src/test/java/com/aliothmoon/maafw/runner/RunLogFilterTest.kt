@@ -330,7 +330,7 @@ class RunLogFilterTest {
         val lines = listOf(
             "[2026-12-07 12:00:00.001] D Boot: debug line",
             "[2026-12-07 12:00:00.010] I Runner: started",
-            "[2026-12-07 12:00:00.020] W Thermal: warm state",
+            "[2026-12-07 12:00:00.020] W Runner: slow frame",
             "[2026-12-07 12:00:00.030] E Agent: IllegalStateException: boom",
             "    at com.aliothmoon.maafw.Agent.run(Agent.kt:42)",
             "    at java.lang.Thread.run(Thread.java:1012)",

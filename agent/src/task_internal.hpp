@@ -1,14 +1,21 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "petit/exploration_vision.hpp"
 #include "petit/food_vision.hpp"
+#include "petit/json_lite.hpp"
 #include "petit/tasks.hpp"
 
 namespace petit::detail {
@@ -36,7 +43,6 @@ inline const char* fishing_stop_reason_cn(FishingStopReason reason) {
     case FishingStopReason::CustomDurationReached: return "已达自定义最长时长";
     case FishingStopReason::InvalidCustomStop: return "自定义停止条件未设置有效阈值";
     case FishingStopReason::Stopped: return "已手动停止";
-    case FishingStopReason::ThermalPaused: return "温控暂停";
     case FishingStopReason::BagFullOrToolBroken: return "背包已满或工具损坏";
     case FishingStopReason::OutOfStaminaNoFood: return "体力耗尽且无食物";
     case FishingStopReason::EatCircuitBroken: return "补食失败触发熔断";
@@ -54,7 +60,6 @@ inline const char* eat_outcome_cn(EatOutcome outcome) {
     case EatOutcome::OvereatDismissed: return "过饱弹窗已取消";
     case EatOutcome::NoFoodConfigured: return "快捷食物槽为空";
     case EatOutcome::CircuitBroken: return "连续补食未恢复触发熔断";
-    case EatOutcome::ThermalPaused: return "温控暂停";
     case EatOutcome::Stopped: return "已手动停止";
     case EatOutcome::CaptureFailed: return "截屏失败";
     default: return "已结束";
@@ -66,7 +71,6 @@ inline const char* dialogue_stop_reason_cn(DialogueStopReason reason) {
     case DialogueStopReason::Completed: return "对话已结束";
     case DialogueStopReason::PausedOnChoice: return "遇到选项胶囊已暂停";
     case DialogueStopReason::MaxStepsReached: return "达到最大推进步数";
-    case DialogueStopReason::ThermalPaused: return "温控暂停";
     case DialogueStopReason::Stopped: return "已手动停止";
     case DialogueStopReason::CaptureFailed: return "截屏失败";
     default: return "已结束";
@@ -85,18 +89,6 @@ inline std::string join_codes_preview(const std::vector<std::string>& items, std
         out += " 等共" + std::to_string(items.size()) + "个";
     }
     return out;
-}
-
-inline bool poll_thermal_and_check_pause(TaskContext& ctx) {
-    if (ctx.thermal == nullptr || ctx.clock == nullptr) {
-        return false;
-    }
-    std::string err;
-    (void)ctx.thermal->poll_if_due(ctx.clock->now_s(), &err);
-    if (!err.empty()) {
-        ctx.emit_log("[thermal] " + err);
-    }
-    return ctx.thermal->should_pause();
 }
 
 inline std::vector<OcrHit> ocr_roi(TaskContext& ctx, const ImageView& frame, const Rect& roi) {
@@ -429,7 +421,11 @@ HudFootprintsClaimResult maybe_claim_hud_footprints(TaskContext& ctx,
                                                     HudFootprintsClaimState& state,
                                                     double after_claim_cooldown_s = 25.0,
                                                     double zero_claim_cooldown_s = 300.0,
-                                                    double open_fail_cooldown_s = 180.0);
+                                                    double open_fail_cooldown_s = 180.0,
+                                                    double settle_wait_s = 2.2);
+
+// 开局检查左侧是否存在「备忘录任务追踪」，若有则打开手机 -> 备忘录 -> 取消追踪并退回主世界，防止遮挡左侧鱼获提示与视野。
+bool maybe_untrack_left_memo(TaskContext& ctx, const ImageView& frame);
 
 struct AimCastResult {
     bool cast_released = false;
@@ -455,5 +451,185 @@ AimCastResult aim_and_cast_reticle(TaskContext& ctx,
                                    OceanSide coast_side = OceanSide::None,
                                    bool guard_competitor = false,
                                    const ImageView& canal_mask_small = {});
+
+// ---- 结构化钓鱼鱼获统计事件（@@PETIT:METRIC@@，供 Android FishingStatsStore 实时入账） ----
+
+inline double round_metric_1dp(double v) {
+    if (!std::isfinite(v) || v <= 0.0) return 0.0;
+    const double r = std::round(v * 10.0) / 10.0;
+    return (r == 0.0) ? 0.0 : r;
+}
+
+inline std::string make_fishing_session_id(std::string_view mode) {
+    static std::atomic<std::uint64_t> g_seq{1};
+    const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count();
+    const auto seq = g_seq.fetch_add(1, std::memory_order_relaxed);
+    return std::string(mode) + "_" + std::to_string(now_ms) + "_" + std::to_string(seq);
+}
+
+inline void emit_metric_json(TaskContext& ctx, const JsonValue& obj) {
+    if (!ctx.log) return;
+    ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
+}
+
+inline void emit_fish_session_start(TaskContext& ctx,
+                                    std::string_view task,
+                                    std::string_view mode,
+                                    std::string_view session_id) {
+    if (!ctx.log) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("task", std::string(task));
+    obj.set("phase", "fish_session_start");
+    obj.set("mode", std::string(mode));
+    obj.set("session_id", std::string(session_id));
+    emit_metric_json(ctx, obj);
+}
+
+struct FishCatchMetric {
+    std::string_view task;
+    std::string_view mode;
+    std::string_view session_id;
+    std::string fish_name;
+    bool is_radiant = false;
+    bool is_new = false;
+    bool is_gold_shadow = false;
+    int casts = 0;
+    int catches = 0;
+    int red_events = 0;
+    int eats = 0;
+    int escaped = 0;
+    int timeouts = 0;
+    double duration_s = 0.0;
+};
+
+inline void emit_fish_catch(TaskContext& ctx, const FishCatchMetric& m) {
+    if (!ctx.log) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("task", std::string(m.task));
+    obj.set("phase", "fish_catch");
+    obj.set("mode", std::string(m.mode));
+    obj.set("session_id", std::string(m.session_id));
+    obj.set("fish_name", m.fish_name);
+    obj.set("is_radiant", m.is_radiant);
+    obj.set("is_new", m.is_new);
+    obj.set("is_gold_shadow", m.is_gold_shadow);
+    obj.set("casts", m.casts);
+    obj.set("catches", m.catches);
+    obj.set("red_events", m.red_events);
+    obj.set("eats", m.eats);
+    obj.set("escaped", m.escaped);
+    obj.set("timeouts", m.timeouts);
+    obj.set("duration_s", round_metric_1dp(m.duration_s));
+    emit_metric_json(ctx, obj);
+}
+
+struct FishSessionEndMetric {
+    std::string_view task;
+    std::string_view mode;
+    std::string_view session_id;
+    std::string_view status = "completed"; // "completed" | "stopped" | "interrupted"
+    int casts = 0;
+    int catches = 0;
+    int radiant_catches = 0;
+    int new_catches = 0;
+    int red_events = 0;
+    int eats = 0;
+    int escaped = 0;
+    int timeouts = 0;
+    double duration_s = 0.0;
+};
+
+inline void emit_fish_session_end(TaskContext& ctx, const FishSessionEndMetric& m) {
+    if (!ctx.log) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("task", std::string(m.task));
+    obj.set("phase", "fish_session_end");
+    obj.set("mode", std::string(m.mode));
+    obj.set("session_id", std::string(m.session_id));
+    obj.set("status", std::string(m.status));
+    obj.set("casts", m.casts);
+    obj.set("catches", m.catches);
+    obj.set("radiant_catches", m.radiant_catches);
+    obj.set("new_catches", m.new_catches);
+    obj.set("red_events", m.red_events);
+    obj.set("eats", m.eats);
+    obj.set("escaped", m.escaped);
+    obj.set("timeouts", m.timeouts);
+    obj.set("duration_s", round_metric_1dp(m.duration_s));
+    emit_metric_json(ctx, obj);
+}
+
+inline std::string_view fishing_stop_reason_to_metric_status(FishingStopReason reason) {
+    switch (reason) {
+    case FishingStopReason::CompletedMaxCasts:
+    case FishingStopReason::CustomTargetCatchesReached:
+    case FishingStopReason::CustomDurationReached:
+        return "completed";
+    case FishingStopReason::Stopped:
+        return "stopped";
+    default:
+        return "interrupted";
+    }
+}
+
+// 单场钓鱼会话统计 RAII 守卫：构造即发 fish_session_start，正常退出可显式 finish(status)，
+// 异常/早退栈展开时析构兜底补发 1 次 fish_session_end，确保时长与计数不丢。
+// 调用方须在被 snapshot_fn 捕获的局部计数器之后声明本守卫，保证析构顺序安全。
+class FishSessionMetricGuard {
+public:
+    FishSessionMetricGuard(TaskContext& ctx,
+                           std::string task,
+                           std::string mode,
+                           double start_t,
+                           std::function<FishSessionEndMetric()> snapshot_fn)
+        : ctx_(ctx),
+          task_(std::move(task)),
+          mode_(std::move(mode)),
+          session_id_(make_fishing_session_id(mode_)),
+          start_t_(start_t),
+          snapshot_fn_(std::move(snapshot_fn)) {
+        emit_fish_session_start(ctx_, task_, mode_, session_id_);
+    }
+
+    FishSessionMetricGuard(const FishSessionMetricGuard&) = delete;
+    FishSessionMetricGuard& operator=(const FishSessionMetricGuard&) = delete;
+
+    ~FishSessionMetricGuard() {
+        if (!emitted_) {
+            finish(ctx_.should_stop() ? "stopped" : "interrupted");
+        }
+    }
+
+    const std::string& session_id() const { return session_id_; }
+    const std::string& task() const { return task_; }
+    const std::string& mode() const { return mode_; }
+    double start_t() const { return start_t_; }
+    double elapsed_s() const {
+        return ctx_.clock ? std::max(0.0, ctx_.clock->now_s() - start_t_) : 0.0;
+    }
+
+    void finish(std::string_view status) {
+        if (emitted_) return;
+        emitted_ = true;
+        FishSessionEndMetric m = snapshot_fn_ ? snapshot_fn_() : FishSessionEndMetric{};
+        m.task = task_;
+        m.mode = mode_;
+        m.session_id = session_id_;
+        m.status = status;
+        m.duration_s = elapsed_s();
+        emit_fish_session_end(ctx_, m);
+    }
+
+private:
+    TaskContext& ctx_;
+    std::string task_;
+    std::string mode_;
+    std::string session_id_;
+    double start_t_ = 0.0;
+    std::function<FishSessionEndMetric()> snapshot_fn_;
+    bool emitted_ = false;
+};
 
 } // namespace petit::detail

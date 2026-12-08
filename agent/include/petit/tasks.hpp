@@ -18,11 +18,38 @@
 #include "petit/image.hpp"
 #include "petit/redline_detector.hpp"
 #include "petit/resource_resolver.hpp"
-#include "petit/thermal_policy.hpp"
 #include "petit/touch_guard.hpp"
 #include "petit/types.hpp"
 
 namespace petit {
+
+// 各任务活动阶段的基础节拍常量。
+enum class ActivityPhase {
+    Idle,
+    Dialogue,
+    WaitBite,
+    Reel,
+};
+
+inline constexpr double kFpsIdle = 2.5;
+inline constexpr double kFpsDialogue = 2.5;
+inline constexpr double kFpsWaitBite = 18.0;
+inline constexpr double kFpsReel = 26.0;
+
+inline constexpr double base_fps(ActivityPhase phase) {
+    switch (phase) {
+    case ActivityPhase::Idle: return kFpsIdle;
+    case ActivityPhase::Dialogue: return kFpsDialogue;
+    case ActivityPhase::WaitBite: return kFpsWaitBite;
+    case ActivityPhase::Reel: return kFpsReel;
+    }
+    return kFpsIdle;
+}
+
+inline constexpr double base_frame_interval_s(ActivityPhase phase) {
+    const double fps = base_fps(phase);
+    return (fps > 0.0) ? (1.0 / fps) : 0.0;
+}
 
 // 纯接口解耦：便于生产环境对接 MaaAgentServer，离线单元测试注入确定性 Mock。
 class IFrameSource {
@@ -91,7 +118,6 @@ struct TaskContext {
     IOcrProvider* ocr = nullptr;
     IClock* clock = nullptr;
     CoordMapper* mapper = nullptr;
-    ThermalPolicy* thermal = nullptr;
     BiteDetector* bite = nullptr;
     FoodVision* food = nullptr;
     DialogueDetector* dialogue = nullptr;
@@ -140,7 +166,6 @@ enum class EatOutcome {
     OvereatDismissed,
     NoFoodConfigured,
     CircuitBroken, // 达到 max_eat_attempts 仍未恢复
-    ThermalPaused,
     Stopped,
     CaptureFailed,
 };
@@ -173,7 +198,6 @@ enum class DialogueStopReason {
     PausedOnChoice,
     WaitingDotsLimit,
     MaxStepsReached,
-    ThermalPaused,
     Stopped,
     CaptureFailed,
 };
@@ -195,7 +219,7 @@ struct FixedFishingConfig {
     double bite_timeout_s = 18.0; // [8.0, 40.0]
     double reel_timeout_s = 45.0; // [15.0, 60.0]
     bool auto_eat = true;
-    bool auto_claim_footprints = false;
+    bool auto_claim_footprints = true;
     bool custom_stop = false;
     int custom_target_catches = 0;            // 0 = 不限
     double custom_max_duration_minutes = 0.0; // 0 = 不限
@@ -223,7 +247,6 @@ enum class FishingStopReason {
     RejectCastSpot,
     OutOfStaminaNoFood,
     EatCircuitBroken,
-    ThermalPaused,
     Stopped,
     LoopLimitReached,
     CaptureFailed,
@@ -233,7 +256,6 @@ enum class ReelOutcome {
     Caught,
     NewCatch,
     Timeout,
-    ThermalPaused,
     Stopped,
     CaptureFailed,
 };
@@ -243,6 +265,7 @@ struct ReelResult {
     int red_events = 0;
     int pulse_taps = 0;
     Image dialogue_frame;
+    std::vector<Image> catch_toast_frames;
 };
 
 struct FixedFishingResult {

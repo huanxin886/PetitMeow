@@ -10,7 +10,7 @@
 
 | 组件 | 上游仓库 / 版本 | 许可证 | 许可文件 | 用途说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| **MaaFwApp** | [Aliothmoon/MaaFwApp](https://github.com/Aliothmoon/MaaFwApp) | `AGPL-3.0-only` | [LICENSE](LICENSE) · [licenses/MaaFwApp-AGPL-3.0.txt](licenses/MaaFwApp-AGPL-3.0.txt) | Android 宿主客户端基础框架（本项目在此基础上独立二开：默认关闭遥测与截图上报且全量本地脱敏、新增无障碍后端、三层资源覆写、实机校准与温控守卫） |
+| **MaaFwApp** | [Aliothmoon/MaaFwApp](https://github.com/Aliothmoon/MaaFwApp) | `AGPL-3.0-only` | [LICENSE](LICENSE) · [licenses/MaaFwApp-AGPL-3.0.txt](licenses/MaaFwApp-AGPL-3.0.txt) | Android 宿主客户端基础框架（本项目在此基础上独立二开：默认关闭遥测与截图上报且全量本地脱敏、新增无障碍后端、三层资源覆写与实机校准） |
 | **MaaPetit** | [architect9331/MaaPetit](https://github.com/architect9331/MaaPetit) | `AGPL-3.0-only` | [LICENSE](LICENSE) | 进服启动状态机、日常领奖、钓鱼与多光照水域分割、海岸赶海巡逻、信标寻路、常驻探索辅助（烹饪/拾取/捕虫/钳子/节拍演奏）等算法参考；37 张无键帽图像模板、默认应用图标与 `redeem_codes.json` 内置兑换码清单来源 |
 | **XXB** | [mywen35-beep/XXB](https://github.com/mywen35-beep/XXB)（2026-12-05 `main` 分支） | `GPL-3.0-only` / 模型导出元数据标注 `Ultralytics AGPL-3.0` | [LICENSE](LICENSE) | 咬钩图标模板（`bite_icon.png`）、鱼线变红防断线思路，以及可选鱼影检测模型 `fish_n_640.onnx`（与本项目 AGPL-3.0-only 第 13 条兼容；模型缺失时自动降级） |
 | **MaaFramework** | [MaaXYZ/MaaFramework](https://github.com/MaaXYZ/MaaFramework) `v5.16.1`（`arm64-v8a`） | `LGPL-3.0-only` | [licenses/MaaFramework-LGPL-3.0.md](licenses/MaaFramework-LGPL-3.0.md) | 图像识别与自动化核心运行时、Native Controller、Custom Controller、AgentServer 与内置 OCR / ONNX 推理 |

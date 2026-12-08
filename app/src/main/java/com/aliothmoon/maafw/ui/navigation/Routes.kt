@@ -66,4 +66,7 @@ object Routes {
 
     /** 岛屿缓存地图交互编辑器（白名单/黑名单框选、点选树、障碍笔刷、离线 zip 导入导出） */
     const val ISLAND_MAP_EDITOR = "island_map_editor"
+
+    /** 鱼获统计与效率报表（日历热力图、趋势图、品质占比、模式对比与鱼种榜单） */
+    const val FISHING_STATS = "fishing_stats"
 }

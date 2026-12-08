@@ -126,7 +126,7 @@ class AccessibilityGestureInjector(
         return dispatchContinuationSegment(service, entry, terminalStroke, isTerminal = true)
     }
 
-    /** 紧急释放全部活跃触点（用于 stop / 温控暂停 / 音量键急停 / 服务销毁） */
+    /** 紧急释放全部活跃触点（用于 stop / 音量键急停 / 服务销毁） */
     fun cancelActiveStrokes() {
         val service = serviceProvider()
         val snapshot: List<ActiveStroke>

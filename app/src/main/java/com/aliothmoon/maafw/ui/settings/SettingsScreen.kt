@@ -137,6 +137,7 @@ fun SettingsScreen(
     onOpenWallpaper: () -> Unit,
     onOpenMcpSettings: () -> Unit,
     onOpenAiSettings: () -> Unit,
+    onOpenFishingStats: () -> Unit = {},
     onExportLogs: () -> Unit,
     onConfigBackup: (ConfigBackupAction) -> Unit,
     /** 点了某条搜索结果：发定位请求、按位置切页由 AppRoot 做，本页只管清掉输入 */
@@ -211,6 +212,7 @@ fun SettingsScreen(
                 PetitToolsSection(
                     locked = state.configurationLocked,
                     onRestoreBundled = { onIntent(SessionIntent.ReinstallPi) },
+                    onOpenFishingStats = onOpenFishingStats,
                 )
                 McpSection(onOpenMcpSettings)
                 AiSection(onOpenAiSettings)

@@ -24,7 +24,6 @@
 #include "petit/redline_detector.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
-#include "petit/thermal_policy.hpp"
 #include "petit/water_vision.hpp"
 
 namespace fs = std::filesystem;
@@ -43,12 +42,6 @@ struct ScopedTempDir {
         fs::remove_all(path, ec);
     }
 };
-
-void write_file_utf8(const fs::path& p, const std::string& content) {
-    fs::create_directories(p.parent_path());
-    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
-    ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
-}
 
 double ref_patch_score_double(const petit::ImageView& src,
                               int ox,
@@ -308,56 +301,21 @@ PETIT_TEST(V3ImageMatchSolidWhiteZeroAndParityWithDoubleRef) {
     EXPECT_NEAR(chk_res.score, 1.0, 1e-4);
 }
 
-PETIT_TEST(V3ThermalPolicyDecision5RatesAndHysteresis) {
-    EXPECT_NEAR(petit::ThermalPolicy::kFpsIdle, 2.5, 1e-9);
-    EXPECT_NEAR(petit::ThermalPolicy::kFpsDialogue, 2.5, 1e-9);
-    EXPECT_NEAR(petit::ThermalPolicy::kFpsWaitBite, 18.0, 1e-9);
-    EXPECT_NEAR(petit::ThermalPolicy::kFpsReel, 26.0, 1e-9);
-    EXPECT_NEAR(petit::ThermalPolicy::kThrottleTempC, 44.0, 1e-9);
-    EXPECT_NEAR(petit::ThermalPolicy::kPauseTempC, 47.0, 1e-9);
-    EXPECT_NEAR(petit::ThermalPolicy::kRecoverTempC, 41.5, 1e-9);
+PETIT_TEST(V3ActivityPhaseBasePacingRates) {
+    EXPECT_NEAR(petit::kFpsIdle, 2.5, 1e-9);
+    EXPECT_NEAR(petit::kFpsDialogue, 2.5, 1e-9);
+    EXPECT_NEAR(petit::kFpsWaitBite, 18.0, 1e-9);
+    EXPECT_NEAR(petit::kFpsReel, 26.0, 1e-9);
 
-    ScopedTempDir tmp("thermal_v3");
-    const fs::path tf = tmp.path / "thermal.json";
-    petit::ThermalPolicy tp(tf, 0.2);
+    EXPECT_NEAR(petit::base_fps(petit::ActivityPhase::Idle), 2.5, 1e-9);
+    EXPECT_NEAR(petit::base_fps(petit::ActivityPhase::Dialogue), 2.5, 1e-9);
+    EXPECT_NEAR(petit::base_fps(petit::ActivityPhase::WaitBite), 18.0, 1e-9);
+    EXPECT_NEAR(petit::base_fps(petit::ActivityPhase::Reel), 26.0, 1e-9);
 
-    EXPECT_NEAR(tp.target_fps(petit::ActivityPhase::WaitBite), 18.0, 1e-6);
-    EXPECT_NEAR(tp.target_fps(petit::ActivityPhase::Reel), 26.0, 1e-6);
-
-    // >= 44.0C -> Throttle (fps_scale=0.5 -> 9.0 / 13.0)
-    write_file_utf8(tf, R"({"level":"throttle","temp_c":44.2,"fps_scale":0.5,"updated_ms":1})");
-    EXPECT_TRUE(tp.poll_now());
-    EXPECT_TRUE(tp.is_throttled());
-    EXPECT_NEAR(tp.target_fps(petit::ActivityPhase::WaitBite), 9.0, 1e-6);
-    EXPECT_NEAR(tp.target_fps(petit::ActivityPhase::Reel), 13.0, 1e-6);
-
-    // 迟滞区 (41.5 < 42.6 < 44.0)：仍保持 Throttle，不抖回 Normal。
-    write_file_utf8(tf, R"({"level":"normal","temp_c":42.6,"fps_scale":1.0,"updated_ms":2})");
-    EXPECT_TRUE(tp.poll_now());
-    EXPECT_TRUE(tp.is_throttled());
-    EXPECT_NEAR(tp.target_fps(petit::ActivityPhase::WaitBite), 9.0, 1e-6);
-
-    // 降至 <= 41.5C：恢复 Normal。
-    write_file_utf8(tf, R"({"level":"normal","temp_c":41.5,"fps_scale":1.0,"updated_ms":3})");
-    EXPECT_TRUE(tp.poll_now());
-    EXPECT_FALSE(tp.is_throttled());
-    EXPECT_FALSE(tp.should_pause());
-    EXPECT_NEAR(tp.target_fps(petit::ActivityPhase::WaitBite), 18.0, 1e-6);
-    EXPECT_NEAR(tp.target_fps(petit::ActivityPhase::Reel), 26.0, 1e-6);
-
-    // >= 47.0C -> Pause；降到 43.0C 退回 Throttle，降到 41.0C 恢复 Normal。
-    write_file_utf8(tf, R"({"level":"pause","temp_c":47.1,"fps_scale":0.0,"updated_ms":4})");
-    EXPECT_TRUE(tp.poll_now());
-    EXPECT_TRUE(tp.should_pause());
-    EXPECT_NEAR(tp.target_fps(petit::ActivityPhase::Reel), 0.0, 1e-6);
-
-    write_file_utf8(tf, R"({"level":"normal","temp_c":43.0,"updated_ms":5})");
-    EXPECT_TRUE(tp.poll_now());
-    EXPECT_TRUE(tp.is_throttled());
-
-    write_file_utf8(tf, R"({"level":"normal","temp_c":41.0,"updated_ms":6})");
-    EXPECT_TRUE(tp.poll_now());
-    EXPECT_FALSE(tp.is_throttled());
+    EXPECT_NEAR(petit::base_frame_interval_s(petit::ActivityPhase::Idle), 1.0 / 2.5, 1e-9);
+    EXPECT_NEAR(petit::base_frame_interval_s(petit::ActivityPhase::Dialogue), 1.0 / 2.5, 1e-9);
+    EXPECT_NEAR(petit::base_frame_interval_s(petit::ActivityPhase::WaitBite), 1.0 / 18.0, 1e-9);
+    EXPECT_NEAR(petit::base_frame_interval_s(petit::ActivityPhase::Reel), 1.0 / 26.0, 1e-9);
 }
 
 PETIT_TEST(V3BiteGateBudgetLatencyAndFishingTelemetry) {
@@ -422,7 +380,6 @@ PETIT_TEST(V3BiteGateBudgetLatencyAndFishingTelemetry) {
     V3SimClock clock;
     V3TouchBackend tb;
     petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
-    petit::ThermalPolicy thermal;
     petit::BiteDetector bite;
     EXPECT_TRUE(bite.set_template(tpl, 1.0));
     V3TagHud hud;
@@ -456,7 +413,6 @@ PETIT_TEST(V3BiteGateBudgetLatencyAndFishingTelemetry) {
     ctx.touch = &guard;
     ctx.clock = &clock;
     ctx.mapper = &mapper;
-    ctx.thermal = &thermal;
     ctx.bite = &bite;
     ctx.hud_probe = &hud;
     ctx.log = [&](std::string_view m) { logs.emplace_back(m); };

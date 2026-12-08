@@ -614,6 +614,157 @@ bool has_ahead_boulder_wall(const ImageView& frame_bgr, const ImageView& mask_sm
     return total > 0 && (static_cast<double>(blocked) / total >= 0.62);
 }
 
+Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
+                                                const ImageView& ocean_mask_small,
+                                                const ImageView& pier_mask_small) {
+    Close3DBoulderHit out{};
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return out;
+    const int fw = frame_bgr.width();
+    const int fh = frame_bgr.height();
+    if (fw < 160 || fh < 90) return out;
+
+    // 720p 对称角色居中近前走廊：x=240..1040 (宽 800, 中心 640), y=60..390 (高 330)，4x 降采样为 200x82 极速分析。
+    constexpr int kSubW = 200;
+    constexpr int kSubH = 82;
+    const int rx0 = fw * 240 / 1280;
+    const int ry0 = fh * 60 / 720;
+    const int rw = std::max(16, fw * 800 / 1280);
+    const int rh = std::max(16, fh * 330 / 720);
+    const Rect roi = Rect{rx0, ry0, rw, rh}.clamped(fw, fh);
+    if (roi.w < 16 || roi.h < 16) return out;
+
+    const Image crop = resize(to_bgr24(frame_bgr.subview(roi)).view(), kSubW, kSubH, InterpMode::Area);
+    Image rock_mask(kSubW, kSubH, 1, 0);
+    std::array<int, 256> v_hist{};
+    int total_rock = 0;
+    int dark_rock = 0;
+    int center_rock_hits = 0;
+    int center_total = 0;
+    int left_walk_hits = 0;
+    int left_total = 0;
+    int right_walk_hits = 0;
+    int right_total = 0;
+
+    const bool has_ocean = (!ocean_mask_small.empty() && ocean_mask_small.channels() == 1);
+    const bool has_pier = (!pier_mask_small.empty() && pier_mask_small.channels() == 1);
+
+    for (int y = 0; y < kSubH; ++y) {
+        const std::uint8_t* prow = crop.row(y);
+        std::uint8_t* mrow = rock_mask.row(y);
+        const int oy = has_ocean ? std::clamp((ry0 + (y * rh) / kSubH) * ocean_mask_small.height() / fh,
+                                              0, ocean_mask_small.height() - 1)
+                                 : 0;
+        const int py = has_pier ? std::clamp((ry0 + (y * rh) / kSubH) * pier_mask_small.height() / fh,
+                                             0, pier_mask_small.height() - 1)
+                                : 0;
+        const std::uint8_t* orow = has_ocean ? ocean_mask_small.row(oy) : nullptr;
+        const std::uint8_t* pirow = has_pier ? pier_mask_small.row(py) : nullptr;
+        const bool in_fwd_y = (y >= 25 && y < 78); // 720p y=160..372
+
+        for (int x = 0; x < kSubW; ++x) {
+            const bool in_left_lane = in_fwd_y && (x >= 50 && x < 100);   // 720p x=440..640
+            const bool in_right_lane = in_fwd_y && (x >= 100 && x < 150); // 720p x=640..840
+            const bool in_center_lane = in_fwd_y && (x >= 70 && x < 130); // 720p x=520..760
+            if (in_left_lane) ++left_total;
+            if (in_right_lane) ++right_total;
+            if (in_center_lane) ++center_total;
+
+            const int fx = rx0 + (x * rw) / kSubW;
+            bool is_water_or_pier = false;
+            if (orow != nullptr) {
+                const int ox = std::clamp(fx * ocean_mask_small.width() / fw, 0, ocean_mask_small.width() - 1);
+                if (orow[ox] != 0) is_water_or_pier = true;
+            }
+            if (pirow != nullptr) {
+                const int px = std::clamp(fx * pier_mask_small.width() / fw, 0, pier_mask_small.width() - 1);
+                if (pirow[px] != 0) is_water_or_pier = true;
+            }
+
+            const int b = prow[x * 3 + 0];
+            const int g = prow[x * 3 + 1];
+            const int r = prow[x * 3 + 2];
+            std::uint8_t h = 0, sat = 0, v = 0;
+            bgr_to_hsv_pixel(static_cast<std::uint8_t>(b),
+                             static_cast<std::uint8_t>(g),
+                             static_cast<std::uint8_t>(r), h, sat, v);
+            // 同步以蓝青高饱和海面色判不可通行水体（防未传掩膜或掩膜边沿漏水被当成可走沙滩）。
+            const bool hsv_water = (h >= 82 && h <= 128 && sat >= 75 && v >= 55);
+            if (is_water_or_pier || hsv_water) {
+                continue;
+            }
+
+            // 严格冷/中性立体岩壁色域：排暖色沙滩、亮白雪地、青绿浅滩与绿草。
+            const bool is_rock =
+                (sat <= 72 && v >= 35 && v <= 182 && std::abs(r - b) <= 34 && (r - b) <= 22 && (g - r) <= 18);
+            if (is_rock) {
+                mrow[x] = 255;
+                ++total_rock;
+                ++v_hist[v];
+                if (v <= 125) ++dark_rock;
+                if (in_center_lane) ++center_rock_hits;
+            } else {
+                // 非岩、非水、非木码头 -> 视为可通行干陆地/沙滩通路。
+                if (in_left_lane) ++left_walk_hits;
+                if (in_right_lane) ++right_walk_hits;
+            }
+        }
+    }
+
+    if (total_rock < 200 || center_total <= 0 || left_total <= 0 || right_total <= 0) return out;
+    out.center_rock = static_cast<double>(center_rock_hits) / static_cast<double>(center_total);
+    out.fwd_coverage = out.center_rock;
+    out.left_walkable = static_cast<double>(left_walk_hits) / static_cast<double>(left_total);
+    out.right_walkable = static_cast<double>(right_walk_hits) / static_cast<double>(right_total);
+
+    int best_area = 0;
+    int best_x = 0, best_y = 0, best_w = 0, best_h = 0;
+    for (const auto& st : connected_components(rock_mask.view())) {
+        if (st.area > best_area) {
+            best_area = st.area;
+            best_x = st.x;
+            best_y = st.y;
+            best_w = st.w;
+            best_h = st.h;
+        }
+    }
+    if (best_area <= 0) return out;
+
+    out.area_px_720 = best_area * 16;
+    out.bbox_w_720 = best_w * 4;
+    out.bbox_h_720 = best_h * 4;
+    const int top_y_720 = 60 + best_y * 4;
+    const int bot_y_720 = 60 + (best_y + best_h - 1) * 4;
+    out.dark_share = static_cast<double>(dark_rock) / static_cast<double>(total_rock);
+
+    auto pct_v = [&](double p) -> int {
+        const int target = std::clamp(static_cast<int>(std::lround(p * static_cast<double>(total_rock - 1))), 0, total_rock - 1);
+        int acc = 0;
+        for (int vi = 0; vi < 256; ++vi) {
+            acc += v_hist[static_cast<std::size_t>(vi)];
+            if (acc > target) return vi;
+        }
+        return 255;
+    };
+    out.v_span = static_cast<double>(pct_v(0.92) - pct_v(0.12));
+
+    // 七重立体巨石死角门槛（46 帧实机验证）：
+    // 1..5 同前（排沙滩/雪地/低矮小礁石/海面/木码头）；
+    // 6. 正前居中走廊 x=520..760 岩石遮挡 >= 25%；
+    // 7. 关键防误掉头守卫：左右两侧近前走廊 (440..640 与 640..840) 均无宽阔可通行干滩 (<18%)！
+    //    若右边或左边明明还能走 (walkable >= 18%)，绝不误判为死角掉头！
+    (void)best_x;
+    out.detected = (out.area_px_720 >= 42000) &&
+                   (out.bbox_w_720 >= 220) &&
+                   (out.bbox_h_720 >= 160) &&
+                   (bot_y_720 >= 310) &&
+                   (top_y_720 <= 220) &&
+                   (out.center_rock >= 0.25) &&
+                   (out.left_walkable < 0.18 && out.right_walkable < 0.18) &&
+                   (out.v_span >= 24.0) &&
+                   (out.dark_share >= 0.15 && out.dark_share <= 0.90);
+    return out;
+}
+
 std::vector<BeachCollectible> detect_beach_collectibles(const ImageView& frame_bgr,
                                                         const ImageView& ocean_mask_small) {
     std::vector<BeachCollectible> out;

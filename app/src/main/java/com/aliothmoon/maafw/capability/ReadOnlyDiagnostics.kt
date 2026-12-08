@@ -515,14 +515,6 @@ internal fun buildDeviceInfoJson(platform: CapabilityPlatform): JsonObject {
                 put("charging", info.batteryCharging)
             },
         )
-        put(
-            "thermal",
-            buildJsonObject {
-                put("level", info.thermalLevel)
-                put("temp_c", round4(info.thermalTempC))
-                put("fps_scale", round4(info.thermalFpsScale))
-            },
-        )
         put("fgs_active", info.fgsActive)
     }
 }

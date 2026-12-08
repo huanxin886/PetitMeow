@@ -163,7 +163,6 @@ PETIT_TEST(FixedFishingFullFlowWithRedlineReleaseInvariant) {
     FakeClock clock;
     ScriptedTouchBackend backend;
     petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
-    petit::ThermalPolicy thermal;
     petit::BiteDetector bite;
     const auto tpl = make_bite_tpl();
     EXPECT_TRUE(bite.set_template(tpl, 1.0));
@@ -252,7 +251,6 @@ PETIT_TEST(FixedFishingFullFlowWithRedlineReleaseInvariant) {
     ctx.ocr = &ocr;
     ctx.clock = &clock;
     ctx.mapper = &mapper;
-    ctx.thermal = &thermal;
     ctx.bite = &bite;
     ctx.food = &food;
     ctx.dialogue = &dialogue;
@@ -277,7 +275,6 @@ PETIT_TEST(FixedFishingEatCircuitBreakerAndOvereatCancel) {
     FakeClock clock;
     ScriptedTouchBackend backend;
     petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
-    petit::ThermalPolicy thermal;
     petit::BiteDetector bite;
     EXPECT_TRUE(bite.set_template(make_bite_tpl(), 1.0));
     petit::FoodVision food;
@@ -298,7 +295,6 @@ PETIT_TEST(FixedFishingEatCircuitBreakerAndOvereatCancel) {
     ctx.ocr = &empty_ocr;
     ctx.clock = &clock;
     ctx.mapper = &mapper;
-    ctx.thermal = &thermal;
     ctx.bite = &bite;
     ctx.food = &food;
     ctx.dialogue = &dialogue;
@@ -340,12 +336,11 @@ PETIT_TEST(FixedFishingEatCircuitBreakerAndOvereatCancel) {
     EXPECT_EQ(backend.clicked_points[1], (petit::Point{906, 433}));
 }
 
-PETIT_TEST(FixedFishingBagFullRejectSpotAndThermalPause) {
+PETIT_TEST(FixedFishingBagFullAndRejectSpot) {
     petit::CoordMapper mapper(1280, 720);
     FakeClock clock;
     ScriptedTouchBackend backend;
     petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
-    petit::ThermalPolicy thermal;
     petit::BiteDetector bite;
     EXPECT_TRUE(bite.set_template(make_bite_tpl(), 1.0));
     TagHudProbe hud;
@@ -356,7 +351,6 @@ PETIT_TEST(FixedFishingBagFullRejectSpotAndThermalPause) {
     ctx.touch = &guard;
     ctx.clock = &clock;
     ctx.mapper = &mapper;
-    ctx.thermal = &thermal;
     ctx.bite = &bite;
     ctx.hud_probe = &hud;
 
@@ -378,11 +372,6 @@ PETIT_TEST(FixedFishingBagFullRejectSpotAndThermalPause) {
     ctx.ocr = &reject_ocr;
     EXPECT_EQ(petit::run_fixed_fishing(ctx, petit::FixedFishingConfig{}).reason,
               petit::FishingStopReason::RejectCastSpot);
-
-    // 温控 pause。
-    thermal.set_state_for_test({petit::ThermalLevel::Pause, 48.0, 0.0, 1, true});
-    EXPECT_EQ(petit::run_fixed_fishing(ctx, petit::FixedFishingConfig{}).reason,
-              petit::FishingStopReason::ThermalPaused);
 }
 
 PETIT_TEST(AutoDialogueAdvancesWaitsDotsAndPausesOnChoice) {

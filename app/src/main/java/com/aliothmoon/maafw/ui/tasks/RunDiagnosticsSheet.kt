@@ -107,7 +107,6 @@ import com.aliothmoon.maafw.runner.inferPlainLineSeverity
 import com.aliothmoon.maafw.runner.isErrorLevel
 import com.aliothmoon.maafw.runner.matches
 import com.aliothmoon.maafw.runner.redactLogText
-import com.aliothmoon.maafw.service.ThermalLevel
 import com.aliothmoon.maafw.telemetry.ErrorHintKind
 import com.aliothmoon.maafw.telemetry.RunDiagnosticReport
 import com.aliothmoon.maafw.telemetry.RunDiagnosticsStore
@@ -137,7 +136,7 @@ internal const val DIAG_TAB_SCREENSHOTS = 2
 
 /**
  * In-app structured Error & Debug Inspector modal sheet with:
- * - Summary & Metrics (timing, FPS avg/P50/P95, thermal peak, backend/resolution, per-task breakdown)
+ * - Summary & Metrics (timing, FPS avg/P50/P95, backend/resolution, per-task breakdown)
  * - Errors & Logs (exact error_code, scrubbed reason, contextual fix hint, copy pre-redacted report)
  * - UID-Masked Screenshot Gallery (`debug/runs/`, `on_error/`, `debug/inspect/`) with pinch-zoom preview
  * - 1-tap Export Offline Debug ZIP footer button
@@ -435,8 +434,6 @@ private fun rememberLiveFallbackReport(
         fpsAvg = liveMetrics.fps.avg,
         fpsP50 = liveMetrics.fps.p50,
         fpsP95 = liveMetrics.fps.p95,
-        thermalPeakC = liveMetrics.thermalPeakC ?: liveMetrics.thermalTempC,
-        thermalLevel = liveMetrics.thermalLevel.wire,
         tasks = taskRows,
         recentLogs = renderedProgress,
         stderrTail = renderedStderr,
@@ -459,9 +456,6 @@ private fun SummaryMetricsTab(
         else -> stringResource(R.string.diag_outcome_cancelled)
     }
     val outcomeAccent = outcomeColor(report.outcome, isLive)
-    val thermalEnum = ThermalLevel.entries.firstOrNull { it.wire == report.thermalLevel.lowercase(Locale.ROOT) }
-        ?: ThermalLevel.NORMAL
-    val (thermalLevelText, thermalFg, thermalBg) = thermalPillStyle(thermalEnum)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -515,31 +509,16 @@ private fun SummaryMetricsTab(
 
         item(key = "kpi_grid") {
             Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
-                Row(
+                DiagnosticKpiCard(
+                    title = stringResource(R.string.diag_metric_fps_title),
+                    value = stringResource(
+                        R.string.diag_metric_fps_value,
+                        formatOneDecimal(report.fpsAvg),
+                        formatOneDecimal(report.fpsP50),
+                        formatOneDecimal(report.fpsP95),
+                    ),
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
-                ) {
-                    DiagnosticKpiCard(
-                        title = stringResource(R.string.diag_metric_fps_title),
-                        value = stringResource(
-                            R.string.diag_metric_fps_value,
-                            formatOneDecimal(report.fpsAvg),
-                            formatOneDecimal(report.fpsP50),
-                            formatOneDecimal(report.fpsP95),
-                        ),
-                        modifier = Modifier.weight(1f),
-                    )
-                    DiagnosticKpiCard(
-                        title = stringResource(R.string.diag_metric_thermal_title),
-                        value = report.thermalPeakC?.let {
-                            stringResource(R.string.diag_metric_thermal_peak, formatOneDecimal(it.toDouble()))
-                        } ?: stringResource(R.string.diag_metric_thermal_na),
-                        badgeText = thermalLevelText,
-                        badgeFg = thermalFg,
-                        badgeBg = thermalBg,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
@@ -670,9 +649,6 @@ private fun DiagnosticKpiCard(
     value: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
-    badgeText: String? = null,
-    badgeFg: Color = Color.Unspecified,
-    badgeBg: Color = Color.Unspecified,
 ) {
     Surface(
         modifier = modifier,
@@ -684,22 +660,13 @@ private fun DiagnosticKpiCard(
             modifier = Modifier.padding(horizontal = MaaDesignTokens.Spacing.sm, vertical = MaaDesignTokens.Spacing.sm),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (badgeText != null) {
-                    TaskInlineBadge(label = badgeText, contentColor = badgeFg, containerColor = badgeBg)
-                }
-            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Text(
                 text = value,
                 style = MaterialTheme.typography.bodyMedium.copy(
@@ -1510,7 +1477,6 @@ private fun errorHintText(kind: ErrorHintKind): String = when (kind) {
     ErrorHintKind.ADB_INPUT_RESTRICTED -> stringResource(R.string.diag_hint_adb_input)
     ErrorHintKind.AGENT_CRASH -> stringResource(R.string.diag_hint_agent_crash)
     ErrorHintKind.TEMPLATE_NOT_FOUND -> stringResource(R.string.diag_hint_template_not_found)
-    ErrorHintKind.THERMAL_PAUSED -> stringResource(R.string.diag_hint_thermal_paused)
     ErrorHintKind.UNKNOWN -> stringResource(R.string.diag_hint_unknown)
 }
 

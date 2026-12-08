@@ -9,6 +9,7 @@
 ✨ 一款面向《星布谷地》（*Petit Planet*）的 Android 端独立开源小助手 ✨
 
 [![版本](https://img.shields.io/github/v/release/huanxin886/PetitMeow?include_prereleases&label=release&color=2f7d57)](https://github.com/huanxin886/PetitMeow/releases)
+[![Mirror酱高速下载](https://img.shields.io/badge/Mirror%E9%85%B1-%E9%AB%98%E9%80%9F%E4%B8%8B%E8%BD%BD-3b82f6)](https://mirrorchyan.com/zh/projects?rid=PetitMeow)
 [![CI](https://img.shields.io/github/actions/workflow/status/huanxin886/PetitMeow/ci.yml?branch=main&label=CI)](https://github.com/huanxin886/PetitMeow/actions/workflows/ci.yml)
 [![Stars](https://img.shields.io/github/stars/huanxin886/PetitMeow?color=d6a24a)](https://github.com/huanxin886/PetitMeow/stargazers)
 [![下载量](https://img.shields.io/github/downloads/huanxin886/PetitMeow/total?color=4a9f76)](https://github.com/huanxin886/PetitMeow/releases)
@@ -19,7 +20,7 @@
 
 Powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) & [MaaFwApp](https://github.com/Aliothmoon/MaaFwApp)
 
-[官方网站](https://petitmeow.cn) · [下载最新版](https://github.com/huanxin886/PetitMeow/releases) · [用户手册](docs/zh/user/manual.md) · [更新日志](CHANGELOG.md) · [构建指南](BUILDING.md)
+[官方网站](https://petitmeow.cn) · [GitHub 免费下载](https://github.com/huanxin886/PetitMeow/releases) · [**Mirror酱高速下载**](https://mirrorchyan.com/zh/projects?rid=PetitMeow) · [用户手册](docs/zh/user/manual.md) · [更新日志](CHANGELOG.md) · [构建指南](BUILDING.md)
 
 </div>
 
@@ -35,7 +36,12 @@ Powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) & [MaaFwApp](h
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/huanxin886/PetitMeow/releases) 下载 **Android `arm64-v8a` 安装包**（`PetitMeow-<version>-arm64-v8a.apk`，如 `v0.3.1-beta.1` 预发布版或正式版），并可按需核对同页提供的 `.sha256` / `SHA256SUMS.txt`。应用内更新默认从 GitHub Releases 检查与下载，亦可在设置中按需切换至第三方 **Mirror酱**（资源 ID：`PetitMeow`）加速下载源。
+支持以下两种官方下载方式，安装 **Android `arm64-v8a` 安装包**（`PetitMeow-<version>-arm64-v8a.apk`，如 `v0.3.1` 正式版或预发布版），并可按需核对同页提供的 `.sha256` / `SHA256SUMS.txt`：
+
+| 下载渠道 | 入口链接 | 收录版本 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **GitHub Releases（免费）** | [前往 GitHub Releases 免费下载](https://github.com/huanxin886/PetitMeow/releases) | 正式版 / Beta / 每日与 CI 预览版 | 永久免费直下，应用内默认更新源 |
+| **Mirror酱（高速加速）** | [已有 Mirror酱 CDK？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=PetitMeow) | 正式版 / Beta 预发布 Tag 版（自动同步） | 国内高速分发（资源 ID：`PetitMeow`）；应用内「设置 → 更新检查」同样支持填入 CDK 一键加速更新 |
 
 - **可选离线资源包**（供设置页通过系统文件选择器 SAF 热导入，不覆盖用户 `overrides/`）：
   - 完整版：`petitmeow-resource-v0.3.1.zip`（含 `PP-OCRv6 small` 与海岸/鱼影/抛竿圈 ONNX 模型）
@@ -50,16 +56,16 @@ Powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) & [MaaFwApp](h
 
 - 🚀 **完整进服状态机（`PetitStartApp` → `PetitStartGame`）**：先以标准 `StartApp` 拉起 `com.miHoYo.Planet` 兼容后台虚拟屏，再自动点击「开始游戏 / 进入游戏」、处理热更新与重启自动重拉起、拦截白屏闪屏误匹配、遇到登录验证弹窗安全暂停，**连续 2 帧确认主世界 HUD 后才返回成功**。
 - 📅 **日常与福利（7 项）**：覆盖飞件箱、活动中心签到与领奖（严格排除购买/充值/前往/解锁/兑换/抽取/祈愿）、络米足迹、万象收藏图鉴、星空街市日常、批量兑换礼包码（内置 11 个公测码 + 自定义码）与友邻 NPC 对话。
-- 🎣 **多场景自动钓鱼（NEON 热路径加速）**：覆盖**定点自动钓鱼**、**海岸巡逻海钓**、**河道巡逻钓鱼**与**星空街市绕桥钓鱼**；精确整数 SAT + 零漂移方差 + ARMv8-A NEON + `2×` 金字塔加速，支持 `WaitBite=18 FPS`（降频 `9`）`<2,000 px` 守门员快筛（宿主机 `0.0039 ms/frame`）与 `Reel=26 FPS`（降频 `13`）`±96×±64` 动态追踪窗；解除晴天深海 `B-G >= 12` 硬锁以适配多光照水域，可选融合 `fish_n_640.onnx`（含 HUD 摇杆/按键预遮罩与 `InferenceEp` `auto/cpu/ncnn` 后端选择，缺模型自动降级），支持单指瞄准摇杆、抛竿金环咬钩兜底、红线脉冲控线、零饥饿自动补食与 1.5s 节流友邻来电自动挂断。
+- 🎣 **多场景自动钓鱼（NEON 热路径加速 + v0.3.1 钓鱼视觉升级）**：覆盖**定点自动钓鱼**、**海岸巡逻海钓**、**河道巡逻钓鱼**与**星空街市绕桥钓鱼**；融合 **ONNX 海岸分割 / 鱼影 / 抛竿圈识别**（含 HUD 摇杆/按键预遮罩与 `InferenceEp` `auto/cpu/ncnn` 后端选择，缺模型自动降级）、**闭环转屏对准鱼影**、**初速预判动态截击**与 **14 FPS 金环秒提钩**；精确整数 SAT + 零漂移方差 + ARMv8-A NEON + `2×` 金字塔加速，支持 `WaitBite=18 FPS` `<2,000 px` 守门员快筛（宿主机 `0.0039 ms/frame`）与 `Reel=26 FPS` `±96×±64` 动态追踪窗；支持单指瞄准摇杆、红线脉冲控线、零饥饿自动补食与 1.5s 节流友邻来电自动挂断。
 - 🐚 **定时双道沙滩赶海**：`PetitCoastalPickup` 沿双道沙滩防涉水巡逻，默认仅拾取贝壳与珊瑚枝、屏蔽雪球、联动钳子赶海并支持轮间等待（`detect_beach_collectibles` 已完成 `0 FP` 离线基准修复）。
 - 🪵 **岛屿全景建图与自动砍树摇果**：`PetitIslandMapInit` 最小缩放 `3×3`–`4×4` 蛇形拖扫 + `H_rect` 梯形矫正拼接岛屿全景图并自动标定步速；`PetitIslandMapUpdate` 刚体配准增量刷新并防摇空果树退化（`<=0.45` 格），100% 保留 `user_overrides.json`；`PetitAutoWoodcutting` 结合 `PoseEstimator2D`、连通分量 2-opt TSP + 加权 A* 与 `06:00` UTC+8 日切完成摇果/挥斧与清扫掉落物，支持白名单 `include_zones`「仅砍框选区域」与 `revision` 实时热重载。
 - 🗺️ **双模实时小地图、框选编辑器与 3D 信标寻路**：应用内 Compose 交互地图编辑器（`IslandMapEditorScreen` + 任务页紧凑 `LiveMinimapCard`）支持点按排除/恢复/强选、长按改类、拖拽白名单 `include_zones` / 黑名单 `exclude_zones`、新增节点、禁行刷、30 步撤销、重置误报、SAF `.zip` 导入导出与原子 `revision++` 热重载；虚拟屏模式下支持 `Display #0` **FloatingX** 透明悬浮小地图（硬守卫 `(shizuku|root) && activeVirtualDisplayId > 0`，无障碍模式进程级自动收起，支持穿透运行 ↔ 快捷编辑）；另提供 `PetitAutoNavigate` 3D 靶心信标寻路。
 - 🧭 **常驻探索辅助（11 级优先级调度）**：支持 `PetitExplorationAssist` 综合并发调度及 8 项独立子任务，包含炭棕胶囊 + OCR 门控自动拾取（支持采摘 / 摇树 / 挖掘与黑白名单）、自动烹饪、0.42s 按住松手自动捕虫与钳子赶海、30 FPS 适配自动节拍演奏、手动抛竿自动收线、零饥饿双轨自动吃食与奶油气泡自动对话推进。
-- 📊 **任务页筛选、实时指标条与调试截图检视器**：支持分类 `FilterChip`、搜索与可折叠分组（筛选态禁用拖拽重排）、任务详情徽章与地图编辑器快捷入口；底部停靠实时 `@@PETIT:...@@` 中文日志与 `@@PETIT:METRIC@@` 指标条（FPS `cur/P50/P95`、电池温度与热控档位、步数、目标数、匹配分）；本地保留近 30 次 `debug/runs/<run_id>/report.json`（随诊断 ZIP 导出），可在 `RunDiagnosticsSheet` 中查看指标、上下文排障提示、一键脱敏复制与双指缩放 UID 遮黑截图画廊。
+- 📊 **任务页筛选、实时指标条与调试截图检视器**：支持分类 `FilterChip`、搜索与可折叠分组（筛选态禁用拖拽重排）、任务详情徽章与地图编辑器快捷入口；底部停靠实时 `@@PETIT:...@@` 中文日志与 `@@PETIT:METRIC@@` 指标条（FPS `cur/P50/P95`、步数、目标数、匹配分）；本地保留近 30 次 `debug/runs/<run_id>/report.json`（随诊断 ZIP 导出），可在 `RunDiagnosticsSheet` 中查看指标、上下文排障提示、一键脱敏复制与双指缩放 UID 遮黑截图画廊。
 - 📱 **手机 30 FPS 锁帧与原生触屏模板**：针对移动端锁 30 FPS 静音 `<30 FPS` 警告、下调点击补足阈值并启用低帧率单帧切姿确认；内置 37 张无 PC 键帽模板（其中 **17/37** 已替换为 `1280×720` 虚拟屏原生裁图）。
 - 🔌 **三后端与多指虚拟摇杆**：支持 **Shizuku（推荐）**、**Root** 与 **无障碍 + MediaProjection**；提权模式支持后台虚拟屏与 `contact 0/1/2` 三指并发操作（含建图自动双指捏合），无障碍模式自动降级为分段单指移动、保守红线脉冲与建图手动缩放提示。
 - 🎯 **三层资源包与实机校准（含单帧四角自动校准）**：`overrides/` 覆写层独立于 APK 升级与资源包热导入；内置冻结抓帧校准器（立即 / 3 秒倒计时 / 5 帧连拍、10 分类 Chip、双指缩放、拖拽 `18 点位 + 33 ROI`、**单帧四角自动校准 `AutoCornerCalibrator`**、裁剪模板 PNG 与 `.zip` 离线导入导出）。
-- 🛡️ **安全护机机制**：RAII `TouchGuard` 异常/退出强制抬手；**双音量键急停**（同时按下音量上下键 300ms 立即中止）；**电池温控守卫**（`≥44.0°C` 降频 `fps_scale=0.5`、`≥47.0°C` 自动暂停、`≤41.5°C` 回滞恢复）。
+- 🛡️ **安全护机机制**：RAII `TouchGuard` 异常/退出强制抬手；**双音量键急停**（同时按下音量上下键 300ms 立即中止并释放全部触点）。
 - 🤖 **本地 MCP 服务与独立 BYOK AI 助手**：二者**默认关闭、零互相耦合**，共享底层 `capability/` 能力内核；MCP 提供 **51 个工具 + 5 个只读资源**供外部 AI 客户端连接调试，BYOK AI 助手支持用户自带 OpenAI 兼容 API Key 完成受控对话、脱敏日志诊断、公告兑换码提取与默认关闭的 UID 遮黑 VLM 兜底。
 
 <details>
@@ -130,7 +136,7 @@ Powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) & [MaaFwApp](h
 客户端与 C++ Agent 严格按**高优先级覆写低优先级**顺序解析资源：
 
 1. **用户实机覆写层（`<piRoot>/overrides/`）**：位于设备私有外部目录，**不随 APK 覆盖升级、重新解压或热导入 `resource.zip` 被清空**（`profiles/<w>x<h>.json`、`images/<rel>`、`model/<rel>`）。
-2. **热导入资源包（可选）**：设置页通过 SAF 离线导入 `petitmeow-resource-v0.2.0.zip`（带 zip-slip 路径穿越防护与暂存原子替换），支持一键恢复内置包。
+2. **热导入资源包（可选）**：设置页通过 SAF 离线导入 `petitmeow-resource-v0.3.1.zip`（带 zip-slip 路径穿越防护与暂存原子替换），支持一键恢复内置包。
 3. **APK 内置资源包（`assets/pi.zip`）**：构建期按 [petitmeow.pi-profile.yaml](petitmeow.pi-profile.yaml) 从仓库 `resource/` 同步打包。
 
 ```text
@@ -186,10 +192,10 @@ resource/                                  # PI 根目录（对应 petitmeow.pi-
 
 ## 路线图
 
-- **v0.1（已完成）**：Android 三后端（Shizuku / Root / 无障碍 + MediaProjection）、零遥测改造、自包含 C++20 Agent（`libpetit_agent.so`，16KB 页对齐）、定点自动钓鱼、零饥饿自动吃食、自动对话推进、三层资源包热导入、冻结抓帧实机校准、双音量键急停与电池温控守卫。
+- **v0.1（已完成）**：Android 三后端（Shizuku / Root / 无障碍 + MediaProjection）、零遥测改造、自包含 C++20 Agent（`libpetit_agent.so`，16KB 页对齐）、定点自动钓鱼、零饥饿自动吃食、自动对话推进、三层资源包热导入、冻结抓帧实机校准与双音量键急停。
 - **v0.2（已完成）**：扩展至全量 **25 项任务 + 5 套一键预设 + 97 选项 + 51 校准槽位**；补齐 `PetitStartApp` → `PetitStartGame` 进服状态机、7 项日常领奖与兑换码、海岸/河道/星空街市巡逻钓鱼、定时双道赶海、信标寻路、综合常驻探索辅助（11 级调度）、30 FPS 锁帧适配、17/37 原生手游裁图、`@@PETIT:...@@` 结构化实时日志、本地 MCP 服务（48 工具 + 5 资源）、独立 BYOK AI 助手与 CI 自动预发布。
 - **v0.3（核心已落地，M4–M5 推进中）**：
-  - **已实现（M1–M3 + 界面/诊断/隐私升级）**：NEON / 整数 SAT / `2×` 金字塔视觉热路径、`WaitBite=18 / Reel=26 FPS` 与 `scripts/vision_benchmark.py`（`0 FP` 硬门禁）；`H_rect` 矫正岛屿全景建图、增量更新、`PoseEstimator2D` + 2-opt TSP + 加权 A* 与 `AutoWoodcutting`（28 任务 / 6 分组 / 6 预设 / 120 选项 / 27 C++ 动作）；Compose 交互小地图与白名单框选编辑器、`Display #0` FloatingX 虚拟屏悬浮小地图、单帧四角自动校准；任务页分类 `FilterChip`、`@@PETIT:METRIC@@` 实时指标条、`RunDiagnosticsSheet` UID 遮黑截图画廊、双重 opt-in 遥测与 MCP 51 工具 / `--probe` 7 项操作。
+  - **已实现（M1–M3 + v0.3.1 钓鱼升级 / 界面 / 诊断 / 隐私升级）**：NEON / 整数 SAT / `2×` 金字塔视觉热路径、`WaitBite=18 / Reel=26 FPS` 与 `scripts/vision_benchmark.py`（`0 FP` 硬门禁）；v0.3.1 钓鱼升级（ONNX 海岸分割 / 鱼影 / 抛竿圈识别、闭环转屏对准鱼影、初速预判动态截击与 14 FPS 金环秒提钩）；`H_rect` 矫正岛屿全景建图、增量更新、`PoseEstimator2D` + 2-opt TSP + 加权 A* 与 `AutoWoodcutting`（28 任务 / 6 分组 / 6 预设 / 120 选项 / 27 C++ 动作）；Compose 交互小地图与白名单框选编辑器、`Display #0` FloatingX 虚拟屏悬浮小地图、单帧四角自动校准；任务页分类 `FilterChip`、`@@PETIT:METRIC@@` 实时指标条、`RunDiagnosticsSheet` UID 遮黑截图画廊、双重 opt-in 遥测与 MCP 51 工具 / `--probe` 7 项操作。
   - **下一步**：**M4**（将钓鱼 / 赶海 / 捕虫 / NPC 任务迁移至 `IslandPanoramaCache` + `PoseEstimator2D`）与 **M5**（多类别 ONNX 模型微调瘦身 + 补齐剩余 20/37 门控手游模板）。
 
 ## 参与开发
@@ -201,7 +207,7 @@ resource/                                  # PI 根目录（对应 petitmeow.pi-
 - 💬 **官方交流群（QQ）**：`152598498`（日常使用交流、答疑与经验分享，免费开放）。
 - 🛠️ **官方开发群（QQ）**：`1139544355`（参与开发、提交 PR / 实机校准样本与技术协作，**入群需通过 GitHub 验证**）。
 - 🐛 **问题反馈与建议**：请直接提交 [GitHub Issue](https://github.com/huanxin886/PetitMeow/issues)（提交前请确认截图已遮盖右下角 UID 且不含账号敏感信息）。
-- 🚫 **免费开源防倒卖声明**：星布喵（PetitMeow）**本体永久免费开源**，官方仅设以上两个免费 QQ 群，无任何付费群或本体授权码；官方免费发布渠道为 [huanxin886/PetitMeow](https://github.com/huanxin886/PetitMeow)（应用内亦提供可选的第三方 Mirror酱加速下载源，免费更新请直接使用 GitHub Releases）。如果您在任何第三方平台或个人处付费购买了本软件，说明遭遇了倒卖，请立即申请退款并举报。
+- 🚫 **免费开源防倒卖声明**：星布喵（PetitMeow）**本体永久免费开源**，官方仅设以上两个免费 QQ 群，无任何付费群或本体授权码；官方免费发布渠道为 [huanxin886/PetitMeow](https://github.com/huanxin886/PetitMeow)（同时已接入第三方 [Mirror酱高速下载](https://mirrorchyan.com/zh/projects?rid=PetitMeow)，免费更新请直接使用 GitHub Releases）。如果您在任何第三方平台或个人处付费购买了本软件，说明遭遇了倒卖，请立即申请退款并举报。
 
 如果星布喵帮你省下了时间，欢迎点个 [⭐ Star](https://github.com/huanxin886/PetitMeow) 支持！
 

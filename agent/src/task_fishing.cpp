@@ -168,7 +168,7 @@ bool retract_cast_and_wait(TaskContext& ctx) {
     }
     const Point cast_pt = ctx.mapper->point("cast_button");
     for (int attempt = 0; attempt < 2; ++attempt) {
-        if (ctx.should_stop() || detail::poll_thermal_and_check_pause(ctx)) {
+        if (ctx.should_stop()) {
             return false;
         }
         (void)ctx.touch->down(0, cast_pt.x, cast_pt.y);
@@ -177,7 +177,7 @@ bool retract_cast_and_wait(TaskContext& ctx) {
 
         const double deadline = ctx.clock->now_s() + 2.4;
         while (ctx.clock->now_s() < deadline) {
-            if (ctx.should_stop() || detail::poll_thermal_and_check_pause(ctx)) {
+            if (ctx.should_stop()) {
                 return false;
             }
             ctx.clock->sleep_s(0.15);
@@ -420,11 +420,6 @@ AutoEatResult run_safe_eat_guarded(TaskContext& ctx,
     bool hud_ready = false;
 
     while (!ctx.should_stop()) {
-        if (detail::poll_thermal_and_check_pause(ctx)) {
-            res.outcome = EatOutcome::ThermalPaused;
-            res.message = "温控暂停，停止补食";
-            return res;
-        }
         auto cap = ctx.frames->capture();
         if (!cap.ok()) {
             res.outcome = EatOutcome::CaptureFailed;
@@ -485,6 +480,47 @@ AutoEatResult run_safe_eat_guarded(TaskContext& ctx,
     return run_auto_eat(ctx, cfg, force_attempt);
 }
 
+// 零 OCR 极速评分左侧渔获弹窗帧（<0.1ms）：捕获收线末段仅存 ~0.9s 的左侧白字暗底鱼获浮条。
+double score_catch_toast_frame(const ImageView& fv, const CoordMapper& mapper) {
+    if (fv.empty() || fv.channels() < 3) return 0.0;
+    const Rect r = mapper.roi("catch_toast");
+    if (r.w < 24 || r.h < 16) return 0.0;
+    const int x0 = std::clamp(r.x, 0, fv.width() - 1);
+    const int y0 = std::clamp(r.y, 0, fv.height() - 1);
+    const int x1 = std::clamp(r.right(), x0 + 1, fv.width());
+    const int y1 = std::clamp(r.bottom(), y0 + 1, fv.height());
+    int white_px = 0;
+    int left_white_px = 0;
+    int dark_px = 0;
+    int total = 0;
+    const int left_cut = x0 + std::max(1, (x1 - x0) / 2);
+    for (int y = y0; y < y1; y += 2) {
+        const std::uint8_t* row = fv.ptr(0, y);
+        for (int x = x0; x < x1; x += 2) {
+            const int b = row[x * 3 + 0];
+            const int g = row[x * 3 + 1];
+            const int rr = row[x * 3 + 2];
+            const int mx = std::max({b, g, rr});
+            const int mn = std::min({b, g, rr});
+            const int sat = (mx > 0) ? ((mx - mn) * 255 / mx) : 0;
+            ++total;
+            if (mx >= 200 && sat <= 65) {
+                ++white_px;
+                if (x < left_cut) ++left_white_px;
+            } else if (mx <= 120) {
+                ++dark_px;
+            }
+        }
+    }
+    if (total <= 0) return 0.0;
+    const double white_ratio = static_cast<double>(white_px) / static_cast<double>(total);
+    const double dark_ratio = static_cast<double>(dark_px) / static_cast<double>(total);
+    if (white_px < 10 || left_white_px < 5 || white_ratio > 0.48 || dark_ratio < 0.10) {
+        return 0.0;
+    }
+    return static_cast<double>(std::min(white_px, 240)) * (1.0 + dark_ratio);
+}
+
 ReelResult run_reel_loop(TaskContext& ctx,
                          const FixedFishingConfig& cfg,
                          IlluminantCache& illum_cache) {
@@ -519,7 +555,45 @@ ReelResult run_reel_loop(TaskContext& ctx,
     int idle_streak = 0;
     double last_reel_metric_t = start_s;
     double last_popup_check_t = start_s;
+    double last_bg_red_sample_t = start_s - 1.0;
+    std::vector<Segment> bg_pending_segments;
+    bg_pending_segments.reserve(6);
+    std::vector<Segment> bg_ignore_segments;
+    bg_ignore_segments.reserve(6);
     const int full_red_roi_px = ctx.mapper->roi("red_line").area();
+    struct ToastCand {
+        double score = 0.0;
+        double t_s = 0.0;
+        Image frame;
+    };
+    std::vector<ToastCand> toast_buf;
+    toast_buf.reserve(4);
+    std::vector<std::pair<double, Image>> recent_reel_frames;
+    recent_reel_frames.reserve(6);
+    double last_recent_reel_t = start_s - 1.0;
+    auto finalize_toasts = [&]() {
+        std::sort(toast_buf.begin(), toast_buf.end(),
+                  [](const ToastCand& a, const ToastCand& b) { return a.score > b.score; });
+        res.catch_toast_frames.clear();
+        for (auto& tc : toast_buf) {
+            res.catch_toast_frames.push_back(std::move(tc.frame));
+        }
+        // 兜底：若高分弹窗帧为空（例如极快上鱼或亮背景压低暗底占比），补 1 帧收尾前 ~1.4s 历史帧供 OCR 兜底。
+        if (res.catch_toast_frames.empty() && !recent_reel_frames.empty()) {
+            const double end_t = ctx.clock->now_s();
+            const double target_t = end_t - 1.4;
+            std::size_t best_idx = 0;
+            double best_dt = 1e9;
+            for (std::size_t i = 0; i < recent_reel_frames.size(); ++i) {
+                const double dt = std::abs(recent_reel_frames[i].first - target_t);
+                if (dt < best_dt) {
+                    best_dt = dt;
+                    best_idx = i;
+                }
+            }
+            res.catch_toast_frames.push_back(std::move(recent_reel_frames[best_idx].second));
+        }
+    };
 
     while (true) {
         const double now_s = ctx.clock->now_s();
@@ -527,12 +601,6 @@ ReelResult run_reel_loop(TaskContext& ctx,
         if (ctx.should_stop()) {
             ensure_release();
             res.outcome = ReelOutcome::Stopped;
-            res.red_events = pulser.red_event_count();
-            return res;
-        }
-        if (detail::poll_thermal_and_check_pause(ctx)) {
-            ensure_release();
-            res.outcome = ReelOutcome::ThermalPaused;
             res.red_events = pulser.red_event_count();
             return res;
         }
@@ -559,9 +627,50 @@ ReelResult run_reel_loop(TaskContext& ctx,
         const double post_cap_s = ctx.clock->now_s();
         const double post_elapsed = post_cap_s - start_s;
 
+        // 收线末段实时缓存左侧渔获弹窗高分帧（弹窗在空闲 HUD 返回前 1.7s 出现且仅持续 ~0.9s）。
+        if (cfg.ocr_catch_name && post_elapsed >= 0.35) {
+            if ((post_cap_s - last_recent_reel_t) >= 0.35) {
+                last_recent_reel_t = post_cap_s;
+                recent_reel_frames.emplace_back(post_cap_s, cap.value.clone());
+                if (recent_reel_frames.size() > 6) {
+                    recent_reel_frames.erase(recent_reel_frames.begin());
+                }
+            }
+            const double ts = score_catch_toast_frame(fv, *ctx.mapper);
+            if (ts > 0.0) {
+                bool merged_recent = false;
+                for (auto& tc : toast_buf) {
+                    if (std::abs(post_cap_s - tc.t_s) < 0.18) {
+                        merged_recent = true;
+                        if (ts > tc.score) {
+                            tc.score = ts;
+                            tc.t_s = post_cap_s;
+                            tc.frame = cap.value.clone();
+                        }
+                        break;
+                    }
+                }
+                if (!merged_recent) {
+                    if (toast_buf.size() < 3) {
+                        toast_buf.push_back({ts, post_cap_s, cap.value.clone()});
+                    } else {
+                        auto min_it = std::min_element(
+                            toast_buf.begin(), toast_buf.end(),
+                            [](const ToastCand& a, const ToastCand& b) { return a.score < b.score; });
+                        if (min_it != toast_buf.end() && ts > min_it->score) {
+                            min_it->score = ts;
+                            min_it->t_s = post_cap_s;
+                            min_it->frame = cap.value.clone();
+                        }
+                    }
+                }
+            }
+        }
+
         // 优先级 1：新图鉴/特殊渔获对话气泡。
         if (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) {
             ensure_release();
+            finalize_toasts();
             res.outcome = ReelOutcome::NewCatch;
             res.red_events = pulser.red_event_count();
             res.dialogue_frame = std::move(cap.value);
@@ -591,6 +700,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
             ++idle_streak;
             if (idle_streak >= 2) {
                 ensure_release();
+                finalize_toasts();
                 res.outcome = ReelOutcome::Caught;
                 res.red_events = pulser.red_event_count();
                 return res;
@@ -599,18 +709,65 @@ ReelResult run_reel_loop(TaskContext& ctx,
             idle_streak = 0;
         }
 
-        // 优先级 3：起竿保护期 (1.10s) 后启用红线防断线脉冲控线（动态窗口 ±96*s, ±64*s 追踪）。
-        if (cfg.gentle_redline && post_elapsed >= cfg.initial_lift_hold_s) {
+        // 优先级 3：起竿保护期 (0.35..0.95s) 采集静态背景红线干扰并抑制；保护期后启用高占空比红线稳拉控线。
+        if (cfg.gentle_redline && post_elapsed < cfg.initial_lift_hold_s) {
+            if (post_elapsed >= 0.35 && post_elapsed <= std::min(0.95, cfg.initial_lift_hold_s - 0.10) &&
+                bg_ignore_segments.size() < 6 && (post_cap_s - last_bg_red_sample_t) >= 0.20) {
+                last_bg_red_sample_t = post_cap_s;
+                const auto& illum = illum_cache.get(fv, post_cap_s);
+                if (auto bg_hit = RedLineDetector::detect(fv, *ctx.mapper, illum, nullptr); bg_hit.has_value()) {
+                    // 要求同一位置背景红段至少跨 2 帧稳定复现才加入抑制表，防止早期 0.4s 真实咬钩红线被单帧误吞。
+                    bool already_ignored = false;
+                    for (const auto& old_seg : bg_ignore_segments) {
+                        if (red_lines_compatible(bg_hit->segment, old_seg, 18.0, 28.0)) {
+                            already_ignored = true;
+                            break;
+                        }
+                    }
+                    if (!already_ignored) {
+                        bool confirmed_pending = false;
+                        for (const auto& pend : bg_pending_segments) {
+                            if (red_lines_compatible(bg_hit->segment, pend, 18.0, 28.0)) {
+                                confirmed_pending = true;
+                                break;
+                            }
+                        }
+                        if (confirmed_pending) {
+                            bg_ignore_segments.push_back(bg_hit->segment);
+                        } else if (bg_pending_segments.size() < 6) {
+                            bg_pending_segments.push_back(bg_hit->segment);
+                        }
+                    }
+                }
+            }
+            ensure_hold();
+        } else if (cfg.gentle_redline && post_elapsed >= cfg.initial_lift_hold_s) {
+            // 若当帧已见空闲 HUD（待第 2 帧确认收尾），禁止再次松键又重按触发误抛竿。
+            if (idle_streak > 0) {
+                const double interval = base_frame_interval_s(ActivityPhase::Reel);
+                if (interval > 0.0) {
+                    ctx.clock->sleep_s(interval);
+                }
+                continue;
+            }
             const auto& illum = illum_cache.get(fv, post_cap_s);
             const auto pre_lock = line_lock.region();
-            const auto red_hit = RedLineDetector::detect(fv, *ctx.mapper, illum, &line_lock);
+            auto red_hit = RedLineDetector::detect(fv, *ctx.mapper, illum, &line_lock);
+            if (red_hit.has_value() && !bg_ignore_segments.empty()) {
+                for (const auto& bg_seg : bg_ignore_segments) {
+                    if (red_lines_compatible(red_hit->segment, bg_seg, 18.0, 28.0)) {
+                        red_hit.reset();
+                        line_lock.reset();
+                        break;
+                    }
+                }
+            }
             const PulseAction act = pulser.update(red_hit.has_value(), post_cap_s);
             const bool emit_event = (act == PulseAction::PulseTapNow) ||
                                     (red_hit.has_value() && !pre_lock.has_value() && line_lock.region().has_value());
             if (emit_event || (post_cap_s - last_reel_metric_t) >= 2.0) {
                 last_reel_metric_t = post_cap_s;
-                const double fps = ctx.thermal ? ctx.thermal->target_fps(ActivityPhase::Reel)
-                                               : ThermalPolicy::kFpsReel;
+                const double fps = base_fps(ActivityPhase::Reel);
                 const int active_px = pre_lock.has_value() ? pre_lock->area() : full_red_roi_px;
                 emit_reel_metric(ctx, line_lock.region().has_value(), active_px, red_hit.has_value(), fps);
             }
@@ -619,8 +776,10 @@ ReelResult run_reel_loop(TaskContext& ctx,
             } else if (act == PulseAction::ReleaseAndWait) {
                 ensure_release();
             } else if (act == PulseAction::PulseTapNow) {
+                // 对齐电脑端高占空比控线（~155ms 稳拉后松开，远低于 0.80s 断线阈值），彻底消除 45ms 微点导致的反复甩杆感。
+                const double steady_pull_s = std::max(pulser.pulse_duration_s(), 0.155);
                 ensure_hold();
-                ctx.clock->sleep_s(pulser.pulse_duration_s());
+                ctx.clock->sleep_s(steady_pull_s);
                 ensure_release();
                 pulser.mark_pulse_finished(ctx.clock->now_s());
                 ++res.pulse_taps;
@@ -629,8 +788,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
             ensure_hold();
         }
 
-        const double interval = ctx.thermal ? ctx.thermal->frame_interval_s(ActivityPhase::Reel)
-                                            : (1.0 / ThermalPolicy::kFpsReel);
+        const double interval = base_frame_interval_s(ActivityPhase::Reel);
         if (interval > 0.0) {
             ctx.clock->sleep_s(interval);
         }
@@ -666,6 +824,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
     detail::HudFootprintsClaimState fp_state{};
     int consecutive_eat_failures = 0;
     int radiant_catches = 0;
+    int escaped_count = 0;
+    int timeout_count = 0;
     double last_call_check_t = -1e9;
     std::string target_note = "目标 " + std::to_string(max_casts) + " 竿";
     if (use_custom_stop) {
@@ -684,6 +844,20 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                std::string((cfg.use_onnx && ctx.nn_detect != nullptr) ? "就绪" : "纯视觉") +
                                "，自动补食=" + std::string(cfg.auto_eat ? "开" : "关") +
                                (cfg.auto_claim_footprints ? " + 自动领足迹" : ""));
+
+    detail::FishSessionMetricGuard session_guard(
+        ctx, "fixed_fishing", "spot", start_t, [&]() {
+            detail::FishSessionEndMetric m{};
+            m.casts = res.casts_attempted;
+            m.catches = res.total_catches;
+            m.radiant_catches = radiant_catches;
+            m.new_catches = res.new_catches;
+            m.red_events = res.red_events;
+            m.eats = res.eat_attempts;
+            m.escaped = escaped_count;
+            m.timeouts = timeout_count;
+            return m;
+        });
 
     auto check_custom_stop = [&]() -> std::optional<FishingStopReason> {
         if (!use_custom_stop) return std::nullopt;
@@ -731,8 +905,6 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         case EatOutcome::CircuitBroken:
             ++consecutive_eat_failures;
             return FishingStopReason::EatCircuitBroken;
-        case EatOutcome::ThermalPaused:
-            return FishingStopReason::ThermalPaused;
         case EatOutcome::Stopped:
             return FishingStopReason::Stopped;
         case EatOutcome::CaptureFailed:
@@ -741,7 +913,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         return std::nullopt;
     };
 
-    auto record_catch = [&](const ReelResult& rr) -> bool {
+    auto record_catch = [&](const ReelResult& rr, bool is_gold_shadow) -> bool {
         std::optional<std::string> fish_name;
         bool caught_radiant = false;
         if (rr.outcome == ReelOutcome::NewCatch) {
@@ -757,7 +929,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             // 至多点击 8 次关闭新图鉴气泡，直到空闲 HUD 恢复或对话连续两次消失。
             int clear_cnt = 0;
             for (int k = 0; k < 8; ++k) {
-                if (ctx.should_stop() || detail::poll_thermal_and_check_pause(ctx)) break;
+                if (ctx.should_stop()) break;
                 (void)ctx.touch->click(cont_pt.x, cont_pt.y);
                 ctx.clock->sleep_s(0.45);
                 auto c = ctx.frames->capture();
@@ -774,28 +946,53 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 }
             }
             if (cfg.ocr_catch_name && !fish_name.has_value()) {
-                auto c = ctx.frames->capture();
-                if (c.ok()) {
-                    const auto ttexts = ocr_texts(ctx, c.value.view(), ctx.mapper->roi("catch_toast"));
+                for (const auto& tf : rr.catch_toast_frames) {
+                    if (tf.empty()) continue;
+                    const auto ttexts = ocr_texts(ctx, tf.view(), ctx.mapper->roi("catch_toast"));
                     const CatchOcrInfo info = extract_catch_info(ttexts, /*dialogue_only=*/false);
-                    fish_name = info.name;
                     caught_radiant = caught_radiant || info.is_radiant;
+                    if (info.name.has_value()) {
+                        fish_name = info.name;
+                        break;
+                    }
+                }
+                if (!fish_name.has_value()) {
+                    auto c = ctx.frames->capture();
+                    if (c.ok()) {
+                        const auto ttexts = ocr_texts(ctx, c.value.view(), ctx.mapper->roi("catch_toast"));
+                        const CatchOcrInfo info = extract_catch_info(ttexts, /*dialogue_only=*/false);
+                        fish_name = info.name;
+                        caught_radiant = caught_radiant || info.is_radiant;
+                    }
                 }
             }
         } else {
-            ctx.clock->sleep_s(0.25);
             if (cfg.ocr_catch_name) {
-                auto c = ctx.frames->capture();
-                if (c.ok()) {
-                    const auto ttexts = ocr_texts(ctx, c.value.view(), ctx.mapper->roi("catch_toast"));
+                for (const auto& tf : rr.catch_toast_frames) {
+                    if (tf.empty()) continue;
+                    const auto ttexts = ocr_texts(ctx, tf.view(), ctx.mapper->roi("catch_toast"));
                     const CatchOcrInfo info = extract_catch_info(ttexts, /*dialogue_only=*/false);
-                    fish_name = info.name;
                     caught_radiant = caught_radiant || info.is_radiant;
+                    if (info.name.has_value()) {
+                        fish_name = info.name;
+                        break;
+                    }
+                }
+                if (!fish_name.has_value()) {
+                    ctx.clock->sleep_s(0.25);
+                    auto c = ctx.frames->capture();
+                    if (c.ok()) {
+                        const auto ttexts = ocr_texts(ctx, c.value.view(), ctx.mapper->roi("catch_toast"));
+                        const CatchOcrInfo info = extract_catch_info(ttexts, /*dialogue_only=*/false);
+                        fish_name = info.name;
+                        caught_radiant = caught_radiant || info.is_radiant;
+                    }
                 }
             }
             // 断线/脱钩防误计（对齐上游 d70ea9e）：未见真实渔获名时核查中央断线提示。
             if (!fish_name.has_value() && detail::is_line_snap_after_reel(ctx)) {
                 ++res.reel_timeouts;
+                ++escaped_count;
                 detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +
                                            " 竿检测到断线/脱钩提示，不计入钓获条数");
                 return false;
@@ -808,7 +1005,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         if (caught_radiant) {
             ++radiant_catches;
         }
-        const std::string tag_new = (rr.outcome == ReelOutcome::NewCatch) ? "（新图鉴！）" : "";
+        const bool is_new_catch = (rr.outcome == ReelOutcome::NewCatch);
+        const std::string tag_new = is_new_catch ? "（新图鉴！）" : "";
         const std::string tag_rad = caught_radiant ? "【焕彩】" : "";
         const std::string fname = fish_name.value_or("未知渔获");
         detail::emit_ok(ctx, "第 " + std::to_string(res.casts_attempted) +
@@ -819,16 +1017,28 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                  " / 脱钩超时 " + std::to_string(res.reel_timeouts) +
                                  " / 红线 " + std::to_string(res.red_events) +
                                  " / 补食 " + std::to_string(res.eat_attempts));
+        detail::FishCatchMetric cm{};
+        cm.task = session_guard.task();
+        cm.mode = session_guard.mode();
+        cm.session_id = session_guard.session_id();
+        cm.fish_name = fish_name.value_or("");
+        cm.is_radiant = caught_radiant;
+        cm.is_new = is_new_catch;
+        cm.is_gold_shadow = is_gold_shadow;
+        cm.casts = res.casts_attempted;
+        cm.catches = res.total_catches;
+        cm.red_events = res.red_events;
+        cm.eats = res.eat_attempts;
+        cm.escaped = escaped_count;
+        cm.timeouts = timeout_count;
+        cm.duration_s = session_guard.elapsed_s();
+        detail::emit_fish_catch(ctx, cm);
         return true;
     };
 
     for (int step = 0; step < max_loop_steps && (use_custom_stop || res.casts_attempted < max_casts); ++step) {
         if (ctx.should_stop()) {
             res.reason = FishingStopReason::Stopped;
-            break;
-        }
-        if (detail::poll_thermal_and_check_pause(ctx)) {
-            res.reason = FishingStopReason::ThermalPaused;
             break;
         }
         if (const auto stop_r = check_custom_stop(); stop_r.has_value()) {
@@ -843,6 +1053,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             res.message = cap.error;
             break;
         }
+        const double fv_cap_t = ctx.clock->now_s();
         const ImageView fv = cap.value.view();
 
         // Pre-cast 0：节流挂断右上角「友邻来电」浮窗，防止遮挡 HUD 与干扰抛竿。
@@ -872,13 +1083,33 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             continue;
         }
 
-        // Pre-cast 4：首次抛竿前确认手持鱼竿，并在开启时检查右上角「络米足迹」角标。
+        // Pre-cast 4：首次抛竿前确认手持鱼竿、清理左侧备忘录追踪，并在开启时检查右上角「络米足迹」角标。
         if (res.casts_attempted == 0) {
             ensure_rod_equipped(ctx, fv);
+            if (!ctx.should_stop() && detail::maybe_untrack_left_memo(ctx, fv)) {
+                continue;
+            }
             if (cfg.auto_claim_footprints && !ctx.should_stop()) {
                 const auto fp_r = detail::maybe_claim_hud_footprints(ctx, fv, fp_state);
                 res.footprints_claimed = fp_state.total_claimed;
                 if (fp_r.triggered) {
+                    bool back_on_hud = fp_r.returned_to_hud;
+                    for (int r = 0; r < 3 && !back_on_hud && !ctx.should_stop(); ++r) {
+                        if (auto fc2 = ctx.frames->capture(); fc2.ok() && !fc2.value.empty()) {
+                            if (is_idle_hud(ctx, fc2.value.view())) {
+                                back_on_hud = true;
+                                break;
+                            }
+                            detail::click_close_x_or_fallback(ctx, fc2.value.view());
+                            ctx.clock->sleep_s(0.55);
+                        }
+                    }
+                    if (!back_on_hud) {
+                        res.reason = FishingStopReason::Stopped;
+                        res.message = "足迹领奖后未能确认返回主世界 HUD，安全停止定点钓鱼";
+                        detail::emit_warn(ctx, res.message);
+                        break;
+                    }
                     continue;
                 }
             }
@@ -900,6 +1131,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
 
         // Stage 1：抛竿（若已在抛竿等待态且非零体力则直接续接 Stage 2）。
         std::optional<Point> bobber_hint;
+        bool target_is_gold_shadow = false;
         bool cast_confirmed = (!idle_now && !zero_stamina && ctx.hud_probe != nullptr);
         if (!cast_confirmed) {
             bool aimed_released = false;
@@ -932,17 +1164,14 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                     }
                 }
                 if (!shadows.empty() && ctx.vision->bobber.has_templates()) {
-                    detail::emit_info(ctx, "第 " + std::to_string(next_cast) + "/" + std::to_string(max_casts) +
-                                               " 竿：发现 " + std::to_string(shadows.size()) +
-                                               " 条鱼影，瞄准 (" + std::to_string(shadows.front().cx) + "," +
-                                               std::to_string(shadows.front().cy) + ")……");
+                    FishShadow target_fish = shadows.front();
+                    // 定点钓鱼镜头静止：直接复用首帧 scene.ocean 与 pier_mask_small，瞄准期零次重跑 coastal_seg。
                     auto fixed_live_fish_fn = [&](const ImageView& rf) -> std::vector<FishShadow> {
-                        const CoastalSceneSegment rsc = segment_coastal_scene(rf, seg_ai, ctx.mapper);
-                        if (rsc.ocean.ocean_ratio >= 0.04) {
-                            return detect_fish_shadows(rf, *ctx.mapper, &rsc.ocean, ctx.nn_detect,
+                        if (scene.ocean.ocean_ratio >= 0.04) {
+                            return detect_fish_shadows(rf, *ctx.mapper, &scene.ocean, ctx.nn_detect,
                                                        ctx.fish_detector, cfg.use_onnx,
                                                        std::nullopt, cfg.target_quality,
-                                                       fish_ai, rsc.pier_mask_small.view());
+                                                       fish_ai, scene.pier_mask_small.view());
                         }
                         auto fs = detect_fish_shadows(rf, *ctx.mapper, nullptr, ctx.nn_detect,
                                                       ctx.fish_detector, cfg.use_onnx,
@@ -955,18 +1184,67 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                         }
                         return fs;
                     };
-                    const auto ar = aim_and_cast_reticle_guarded(
-                        ctx, {shadows.front().cx, shadows.front().cy},
-                        cfg.cast_hold_s, /*timeout_s=*/4.5,
-                        /*strict_hit=*/false, /*cancel_down=*/true,
-                        OceanSide::None, /*guard_competitor=*/false, {},
-                        fixed_live_fish_fn);
+                    std::optional<std::pair<double, double>> init_vel;
+                    const double s = std::max(0.25, ctx.mapper->scale());
+                    ctx.clock->sleep_s(0.12);
+                    if (!ctx.should_stop()) {
+                        if (auto c2 = ctx.frames->capture(); c2.ok() && !c2.value.empty()) {
+                            const double dt = ctx.clock->now_s() - fv_cap_t;
+                            if (dt >= 0.04) {
+                                const auto f2s = fixed_live_fish_fn(c2.value.view());
+                                const double match_r = 130.0 * s;
+                                const FishShadow* best = nullptr;
+                                double best_d = match_r + 1.0;
+                                for (const auto& f : f2s) {
+                                    const double d = std::hypot(static_cast<double>(f.cx - target_fish.cx),
+                                                                static_cast<double>(f.cy - target_fish.cy));
+                                    if (d <= match_r && d < best_d) {
+                                        best_d = d;
+                                        best = &f;
+                                    }
+                                }
+                                if (best != nullptr) {
+                                    const double vx = static_cast<double>(best->cx - target_fish.cx) / dt;
+                                    const double vy = static_cast<double>(best->cy - target_fish.cy) / dt;
+                                    const double sp = std::hypot(vx, vy);
+                                    target_fish = *best;
+                                    if (sp >= 4.0 * s && sp <= 220.0 * s) {
+                                        init_vel = std::make_pair(vx, vy);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (ctx.should_stop()) {
                         res.reason = FishingStopReason::Stopped;
                         break;
                     }
+                    detail::emit_info(ctx, "第 " + std::to_string(next_cast) + "/" + std::to_string(max_casts) +
+                                               " 竿：发现 " + std::to_string(shadows.size()) +
+                                               " 条鱼影，瞄准 (" + std::to_string(target_fish.cx) + "," +
+                                               std::to_string(target_fish.cy) + ")……");
+                    const auto ar = aim_and_cast_reticle_guarded(
+                        ctx, {target_fish.cx, target_fish.cy},
+                        cfg.cast_hold_s, /*timeout_s=*/4.5,
+                        /*strict_hit=*/false, /*cancel_down=*/true,
+                        OceanSide::None, /*guard_competitor=*/false, {},
+                        fixed_live_fish_fn, init_vel);
+                    if (ctx.should_stop() || ar.status == AimCastStatus::Stopped) {
+                        res.reason = FishingStopReason::Stopped;
+                        break;
+                    }
+                    if (ar.status == AimCastStatus::CaptureFailed) {
+                        res.reason = FishingStopReason::CaptureFailed;
+                        res.message = "瞄准期间截屏失败，中止本轮抛竿";
+                        break;
+                    }
                     aimed_released = ar.cast_released;
+                    if (ar.cancelled && !aimed_released) {
+                        detail::emit_warn(ctx, "第 " + std::to_string(next_cast) + " 竿瞄准已中止/未确认离手，跳过补抛并重检状态");
+                        continue;
+                    }
                     if (aimed_released) {
+                        target_is_gold_shadow = target_fish.is_gold;
                         if (ar.final_bobber.x > 0 || ar.final_bobber.y > 0) {
                             bobber_hint = ar.final_bobber;
                         }
@@ -1088,11 +1366,6 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 fatal_stop = true;
                 break;
             }
-            if (detail::poll_thermal_and_check_pause(ctx)) {
-                res.reason = FishingStopReason::ThermalPaused;
-                fatal_stop = true;
-                break;
-            }
             if (use_custom_stop && cfg.custom_max_duration_minutes > 0.0 && ctx.clock->now_s() >= custom_deadline) {
                 duration_expired_waiting = true;
                 break;
@@ -1117,8 +1390,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 bite_hit = ctx.bite->detect(wv, *ctx.mapper);
             }
             const bool bite_by_icon = bite_hit.has_value();
-            const double cur_fps = ctx.thermal ? ctx.thermal->target_fps(ActivityPhase::WaitBite)
-                                               : ThermalPolicy::kFpsWaitBite;
+            const double cur_fps = base_fps(ActivityPhase::WaitBite);
             const double now_wait_t = ctx.clock->now_s();
             if (bite_by_icon || bite_by_ring) {
                 emit_wait_bite_metric(ctx,
@@ -1165,8 +1437,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 idle_reappear_streak = 0;
             }
 
-            const double poll_s = ctx.thermal ? ctx.thermal->frame_interval_s(ActivityPhase::WaitBite)
-                                              : (1.0 / ThermalPolicy::kFpsWaitBite);
+            const double poll_s = base_frame_interval_s(ActivityPhase::WaitBite);
             ctx.clock->sleep_s(std::max(0.02, poll_s));
         }
 
@@ -1206,7 +1477,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             ReelResult rr{};
             rr.outcome = ReelOutcome::NewCatch;
             rr.dialogue_frame = std::move(early_dialogue_frame);
-            const bool caught_ok = record_catch(rr);
+            const bool caught_ok = record_catch(rr, target_is_gold_shadow);
             consecutive_eat_failures = 0;
             if (const auto stop_r = check_custom_stop(); stop_r.has_value()) {
                 res.reason = *stop_r;
@@ -1215,14 +1486,34 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             }
             if (caught_ok && cfg.auto_claim_footprints && !ctx.should_stop()) {
                 if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
-                    (void)detail::maybe_claim_hud_footprints(ctx, fc.value.view(), fp_state);
+                    const auto fp_r = detail::maybe_claim_hud_footprints(ctx, fc.value.view(), fp_state);
                     res.footprints_claimed = fp_state.total_claimed;
+                    if (fp_r.triggered && !fp_r.returned_to_hud && !ctx.should_stop()) {
+                        bool back_on_hud = false;
+                        for (int r = 0; r < 3 && !back_on_hud && !ctx.should_stop(); ++r) {
+                            if (auto fc2 = ctx.frames->capture(); fc2.ok() && !fc2.value.empty()) {
+                                if (is_idle_hud(ctx, fc2.value.view())) {
+                                    back_on_hud = true;
+                                    break;
+                                }
+                                detail::click_close_x_or_fallback(ctx, fc2.value.view());
+                                ctx.clock->sleep_s(0.55);
+                            }
+                        }
+                        if (!back_on_hud) {
+                            res.reason = FishingStopReason::Stopped;
+                            res.message = "钓获后足迹领奖未能确认返回主世界 HUD，安全停止定点钓鱼";
+                            detail::emit_warn(ctx, res.message);
+                            break;
+                        }
+                    }
                 }
             }
             continue;
         }
         if (!got_bite) {
             ++res.bite_timeouts;
+            ++timeout_count;
             detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +
                                        " 竿等待咬钩超时，收竿重试（累计咬钩超时 " +
                                        std::to_string(res.bite_timeouts) + " 次）");
@@ -1239,10 +1530,6 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             res.reason = FishingStopReason::Stopped;
             break;
         }
-        if (rr.outcome == ReelOutcome::ThermalPaused) {
-            res.reason = FishingStopReason::ThermalPaused;
-            break;
-        }
         if (rr.outcome == ReelOutcome::CaptureFailed) {
             res.reason = FishingStopReason::CaptureFailed;
             res.message = "收线过程中截屏失败";
@@ -1250,6 +1537,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         }
         if (rr.outcome == ReelOutcome::Timeout) {
             ++res.reel_timeouts;
+            ++timeout_count;
             detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +
                                        " 竿收线超时脱钩（累计脱钩 " + std::to_string(res.reel_timeouts) +
                                        " 次，成功 " + std::to_string(res.total_catches) + " 条）");
@@ -1257,7 +1545,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         }
 
         // Stage 4：新图鉴关闭、断线防误计、渔获名统计与顺手领足迹。
-        const bool caught_ok = record_catch(rr);
+        const bool caught_ok = record_catch(rr, target_is_gold_shadow);
         consecutive_eat_failures = 0;
         if (const auto stop_r = check_custom_stop(); stop_r.has_value()) {
             res.reason = *stop_r;
@@ -1266,8 +1554,27 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         }
         if (caught_ok && cfg.auto_claim_footprints && !ctx.should_stop()) {
             if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
-                (void)detail::maybe_claim_hud_footprints(ctx, fc.value.view(), fp_state);
+                const auto fp_r = detail::maybe_claim_hud_footprints(ctx, fc.value.view(), fp_state);
                 res.footprints_claimed = fp_state.total_claimed;
+                if (fp_r.triggered && !fp_r.returned_to_hud && !ctx.should_stop()) {
+                    bool back_on_hud = false;
+                    for (int r = 0; r < 3 && !back_on_hud && !ctx.should_stop(); ++r) {
+                        if (auto fc2 = ctx.frames->capture(); fc2.ok() && !fc2.value.empty()) {
+                            if (is_idle_hud(ctx, fc2.value.view())) {
+                                back_on_hud = true;
+                                break;
+                            }
+                            detail::click_close_x_or_fallback(ctx, fc2.value.view());
+                            ctx.clock->sleep_s(0.55);
+                        }
+                    }
+                    if (!back_on_hud) {
+                        res.reason = FishingStopReason::Stopped;
+                        res.message = "钓获后足迹领奖未能确认返回主世界 HUD，安全停止定点钓鱼";
+                        detail::emit_warn(ctx, res.message);
+                        break;
+                    }
+                }
             }
         }
     }
@@ -1289,6 +1596,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
     if (res.message.empty()) {
         res.message = detail::fishing_stop_reason_cn(res.reason);
     }
+    session_guard.finish(detail::fishing_stop_reason_to_metric_status(res.reason));
     return res;
 }
 

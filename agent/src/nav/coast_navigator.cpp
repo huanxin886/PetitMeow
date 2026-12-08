@@ -924,8 +924,12 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
         int stall_streak = 0;
         int blind_reached_retries = 0;
         std::set<std::pair<int, int>> failed_shores;
+        // 为 Tier 3 实时 M 图 360° 外海方位兜底严格保留 35% (<=28s) 预算（timeout>=10s 时始终生效），防止缓存假岸耗尽超时。
+        const double tier3_reserve_s =
+            (allow_uncached_map_fallback && timeout_s >= 10.0) ? std::min(28.0, timeout_s * 0.35) : 0.0;
+        const double tier2_deadline = deadline - tier3_reserve_s;
         ::petit::MoveReleaseGuard tier2_move_guard(&joy);
-        while (!ctx.should_stop() && ctx.clock->now_s() < deadline) {
+        while (!ctx.should_stop() && ctx.clock->now_s() < tier2_deadline) {
             (void)poll_overrides();
             const Pose2D p = pose_.pose();
             auto goal = find_nearest_shore_tile_filtered(
@@ -950,8 +954,12 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
             }
 
             Image cur_frame;
+            const double rem_tier2_s = std::max(0.0, tier2_deadline - ctx.clock->now_s());
+            if (rem_tier2_s < 1.2) break;
+            const int step_budget = std::clamp(static_cast<int>((rem_tier2_s - 0.5) / 1.2), 1, 6);
             const bool reached = step_along_path(
-                ctx, joy, last_frame, cur_frame, path, /*max_steps=*/8, "to_coast", /*keep_holding=*/true);
+                ctx, joy, last_frame, cur_frame, path, /*max_steps=*/step_budget, "to_coast", /*keep_holding=*/true,
+                tier2_deadline);
             if (!cur_frame.empty()) {
                 last_frame = std::move(cur_frame);
                 const auto ocheck = evaluate_ocean_with_surf(
@@ -1020,7 +1028,10 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
                                            std::to_string(ocheck.effective_ratio) +
                                            "），拉黑该假岸并触发 M 图强制纠偏改选开阔沙滩（第 " +
                                            std::to_string(blind_reached_retries) + "/2 次）");
-                if (blind_reached_retries > 2) {
+                if (blind_reached_retries >= 2) {
+                    break;
+                }
+                if (ctx.clock->now_s() + 3.0 >= tier2_deadline) {
                     break;
                 }
                 const bool reprobed =
@@ -1037,8 +1048,13 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
             if (stall_.is_stalled()) {
                 joy.release_move();
                 if (!last_frame.empty()) {
+                    const double rem_dlg = tier2_deadline - ctx.clock->now_s();
+                    if (rem_dlg < 0.5) {
+                        break;
+                    }
                     const ImageView lv = last_frame.view();
-                    const auto rec = ::petit::recover_from_accidental_dialogue(ctx, &joy, 12.0, true, &lv);
+                    const auto rec = ::petit::recover_from_accidental_dialogue(
+                        ctx, &joy, std::min(12.0, rem_dlg), true, &lv);
                     if (rec.was_blocked) {
                         if (!rec.recovered || ctx.should_stop()) {
                             return finish(false, false, "误触发对话自愈失败或已停止");
@@ -1049,7 +1065,8 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
                     }
                 }
                 ++stall_streak;
-                const bool did_reprobe = maybe_reprobe(ctx, true, false);
+                const bool did_reprobe =
+                    (ctx.clock->now_s() + 2.5 < tier2_deadline) ? maybe_reprobe(ctx, true, false) : false;
                 if (!did_reprobe && !ctx.should_stop()) {
                     // 优先检查脚前是否亮出黄色跳跃圆钮（卡在 1 层台子/小溪边）：直接前推并并发按跳翻越！
                     const bool jump_ready =
@@ -1078,6 +1095,7 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
                 // 仅当确实到期需开图时再松杆，避免常规循环无谓中断连续推杆。
                 const double now_s = ctx.clock->now_s();
                 const bool reprobe_due =
+                    (now_s + 3.0 < tier2_deadline) &&
                     (options_.min_reprobe_interval_s <= 0.0 ||
                      (now_s - last_reprobe_s_) + 1e-9 >= options_.min_reprobe_interval_s) &&
                     reprobe_policy_.should_reprobe({pose_.pose().sigma_xy, events_since_reprobe_,

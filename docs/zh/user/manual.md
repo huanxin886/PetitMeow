@@ -36,7 +36,7 @@
 
 ### 首次启动步骤
 
-1. 前往 [GitHub Releases](https://github.com/huanxin886/PetitMeow/releases) 下载最新的 `PetitMeow-<version>-arm64-v8a.apk` 并安装。
+1. 获取最新的 `PetitMeow-<version>-arm64-v8a.apk` 并安装：可通过 [GitHub Releases](https://github.com/huanxin886/PetitMeow/releases) 永久免费直下（包含正式版、Beta 及每日预览版）；若国内访问 GitHub 缓慢，也可前往 [**Mirror酱高速下载**](https://mirrorchyan.com/zh/projects?rid=PetitMeow) 获取正式版与 Beta 预发布 Tag 版（应用内「设置 → 更新检查」同样支持配置 Mirror酱 CDK 一键加速更新）。
 2. 首次启动会弹出欢迎与隐私声明（默认关闭遥测），阅读确认后进入主界面。
 3. 前往 **设置 → 运行后端** 选择运行模式（推荐 **Shizuku**；无电脑或不想提权可选 **无障碍 + MediaProjection**），按引导授予通知（Android 13+）、电池优化「不受限制」及悬浮窗权限。详细步骤见 [后端配置与降级说明](setup-backends.md)。
 4. 确认显示模式：
@@ -76,7 +76,7 @@
 
 ### 实时指标条、底部停靠日志、小地图卡片与悬浮球
 
-- **实时遥测指标条（`@@PETIT:METRIC@@`）**：运行期间顶部/任务页实时展示 **FPS（当前 / P50 / P95）**、电池温度与热控档位、已执行步数、目标进度与模板匹配分。
+- **实时遥测指标条（`@@PETIT:METRIC@@`）**：运行期间顶部/任务页实时展示 **FPS（当前 / P50 / P95）**、已执行步数、目标进度与模板匹配分。
 - **紧凑实时小地图卡片（`LiveMinimapCard`）**：任务页内嵌当前缓存岛屿的缩略实时位姿与路径视图，点击即可进入全屏交互式 **岛屿地图编辑器（`IslandMapEditorScreen`）**。
 - **底部停靠运行日志**：主界面底部实时展示当前阶段、识别命中、钓获/拾取计数与异常告警，可随时展开排查，或打开 **运行诊断面板（`RunDiagnosticsSheet`）** 查看历史报告与脱敏截图。
 - **浮动公告弹窗**：首次加载或资源包版本更新时以浮动弹窗呈现说明与注意事项，确认后可随时在设置/关于页重看。
@@ -142,10 +142,10 @@ PetitMeow 支持 **三种截屏与触控后端**，可在 **设置 → 运行后
 
 ### 手机端核心触控与视觉机制
 
-- **单指浮标摇杆瞄准与下滑取消**：移动端长按右下主工具按钮 `cast_button` `(1136, 546)` 后直接化为浮标瞄准摇杆。Agent 在安全半径 `≤ 85px`（720p 基准）内平移触点微调浮标落点（灵敏度约 `4.4 px/px`），识别 `cast_bobber_hit` 纯白实心椭圆环锁中鱼影后松手抛竿；若需放弃本竿，自动下滑至取消区 `(1136, 661)` 停顿 `0.20s` 后松手。
-- **双通道咬钩检测**：同时运行 8 尺度（`0.72..1.30`）`bite_icon` 模板匹配（`CC ≥ 0.78` 且 `Sq ≥ 0.70`）与 `cast_button` 外圈**金环兜底检测**，降低强光或水花遮挡导致的漏提竿。
+- **单指浮标摇杆瞄准、闭环转屏对准与动态截击**：移动端长按右下主工具按钮 `cast_button` `(1136, 546)` 后直接化为浮标瞄准摇杆。v0.3.1 新增**闭环转屏对准鱼影**与**初速预判动态截击**，在安全半径 `≤ 85px`（720p 基准）内平移触点微调浮标落点（灵敏度约 `4.4 px/px`），结合抛竿圈识别与 `cast_bobber_hit` 纯白实心椭圆环锁中鱼影后松手抛竿；若需放弃本竿，自动下滑至取消区 `(1136, 661)` 停顿 `0.20s` 后松手。
+- **双通道咬钩检测与 14 FPS 金环秒提钩**：同时运行 8 尺度（`0.72..1.30`）`bite_icon` 模板匹配（`CC ≥ 0.78` 且 `Sq ≥ 0.70`）与 `cast_button` 外圈 **14 FPS 金环秒提钩兜底检测**，降低强光或水花遮挡导致的漏提竿。
 - **红线张力控线（按后端自适应）**：开启 `*_GentleRedline`（默认 `on`）后，初始提竿保压结束即持续监测 `red_line` 区域。Shizuku / Root 执行 `45ms` 按住 / `115ms` 松开的高频温和点按；无障碍后端自动降级为 `85ms` 按住 / `195ms` 松开的保守脉冲并在抓帧期松手。
-- **多光照水域分割 + 可选 ONNX 鱼影融合**：通过 8× 下采样色偏估计自动区分 **`Neutral` / `WarmSunset` / `PinkDusk` / `CoolTwilight` / `DarkNight`** 五种光照；开启 `*_UseOnnx`（默认 `on`）且资源包内存在 `model/detect/fishing/fish_n_640.onnx` 时，自动融合 YOLOv8n 鱼影检测结果（精简无模型包自动回退传统分割）。
+- **多光照水域分割 + 可选 ONNX 海岸分割 / 鱼影 / 抛竿圈识别**：通过 8× 下采样色偏估计自动区分 **`Neutral` / `WarmSunset` / `PinkDusk` / `CoolTwilight` / `DarkNight`** 五种光照；开启 `*_UseOnnx`（默认 `on`）且资源包内存在对应 ONNX 模型时，自动融合海岸分割、鱼影与抛竿圈检测结果（精简无模型包自动回退传统视觉分割）。
 - **自动挂断友邻来电**：抛竿前与等咬钩期间按 `1.5s` 节流检测右上角来电浮窗，命中后自动点击红色挂断按钮，避免遮挡 HUD 与打断收线。
 - **月卡 / 奖励遮挡弹窗护栏**：每竿抛竿前检查是否处于空闲主世界 HUD；若被种星月卡每日领取或安全奖励提示遮挡，先尝试安全关闭再继续抛竿。
 - **零饥饿自动吃食与渔获 OCR**：开启 `*_AutoEat` 后低体力自动吃快捷栏食物；开启 `*_OcrCatchName` 后在起竿时识别左侧渔获名吐司并写入运行日志。
@@ -291,12 +291,8 @@ Native Agent 与客户端按以下顺序解析图像模板、锚点配置、模�
 
 ## 安全护机与隐私设置
 
-- **RAII `TouchGuard` 触点保护**：Native Agent 所有按下/滑动/长按触控槽均由 `TouchGuard` 生命周期托管。无论任务正常结束、抛错、超时、温控暂停还是手动急停，析构时必然释放全部活跃触点，防止虚拟摇杆卡死或长按不抬手。
+- **RAII `TouchGuard` 触点保护**：Native Agent 所有按下/滑动/长按触控槽均由 `TouchGuard` 生命周期托管。无论任务正常结束、抛错、超时还是手动急停，析构时必然释放全部活跃触点，防止虚拟摇杆卡死或长按不抬手。
 - **双音量键急停（`300ms`）**：开启辅助服务后，在任务运行期间（`isBusy`）**`300ms` 内同时按下音量上键 + 音量下键**，立即终止当前任务、释放全部触点并弹出提示。
-- **电池温控守卫**（默认阈值可在设置页微调）：
-  - **`≥ 44.0°C`（`throttle`）**：采样帧率减半（`fps_scale = 0.5`，等咬钩 `9 FPS`、拉线 `13 FPS`）降温。
-  - **`≥ 47.0°C`（`pause`）**：立即停止任务、释放触点并推送系统过热通知。
-  - **`≤ 41.5°C`（回滞恢复 `normal`）**：恢复正常采样频率（空闲/对话 `2.5 FPS`、等咬钩 `18 FPS`、拉线 `26 FPS`）。
 - **双 Opt-in 可选匿名遥测（均严格默认关闭）**：集成 `sentry-android-core`（已禁用 auto-init，锁定 `isSendDefaultPii = false`、`isAttachViewHierarchy = false`、`traces_sample_rate = 0.0`），主开关 `telemetryEnabled` 与独立二级开关 `telemetryAttachScreenshots` **均为默认 `false`** 且各自配有独立知情同意弹窗：
   - 仅开启 **主开关 `telemetryEnabled`** 时：匿名上报崩溃堆栈、经 `TelemetryScrubber` 脱敏的失败摘要与 `run_metrics`（**默认零截图**）。
   - 仅当用户额外主动开启 **二级开关 `telemetryAttachScreenshots`** 并确认后：失败事件才最多附带 **1 张 `<= 250 KiB` 的 JPEG 截图（`masked_error_snapshot.jpg`）**，上传前强制经 `UidMasker.maskBottomRightUid` 涂黑右下角 UID。
@@ -310,6 +306,7 @@ Native Agent 与客户端按以下顺序解析图像模板、锚点配置、模�
 ### 应用内更新与 ABI 匹配规则
 
 - 客户端内置 GitHub Releases 更新检查（`GitHubUpdate.kt` / `UpdateVersion.kt`），完整兼容 **SemVer 2.0.0 预览版**（例如 `v0.2.3-preview.<YYYYMMDD>.<commitCount>`），并在更新弹窗中自动剥离 Release 正文的下载表注释块。
+- **Mirror酱高速下载与加速更新**：正式版与 Beta 预发布 Tag 版已接入 [**Mirror酱（资源 ID：`PetitMeow`）**](https://mirrorchyan.com/zh/projects?rid=PetitMeow) 自动同步。首次下载若 GitHub 访问缓慢可直接前往 [已有 Mirror酱 CDK？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=PetitMeow)；应用内「设置 → 更新检查」同样支持切换 Mirror酱通道并填入 CDK 一键加速更新。GitHub Releases 永久免费直下（每日 / CI 自动预览版仅发布于 GitHub Releases）。
 - **ABI 挑包规则**：
   - 安装**单 ABI 包**（如 CI 默认产出的 `PetitMeow-<version>-arm64-v8a.apk`）时，优先匹配同 ABI 资产（`arm64-v8a` → `arm64` → `aarch64`），找不到时回退到 `universal` 通用包。
   - 安装 **`universal` 通用包**（文件名不含任何 ABI 标记）时，**只匹配 `universal` 包**，不会自动降级换成单 ABI 包。
@@ -319,7 +316,7 @@ Native Agent 与客户端按以下顺序解析图像模板、锚点配置、模�
 
 - 每次运行会自动向 `<piRoot>/debug/runs/<run_id>/report.json` 写入本地诊断报告（**最多保留近 30 次运行**，并在日志导出 ZIP 中一并打包）。
 - 打开 **运行诊断面板（`RunDiagnosticsSheet`）** 可按标签查看：
-  - **指标摘要**：FPS（当前 / P50 / P95）、热控档位、步数、目标与匹配分；
+  - **指标摘要**：FPS（当前 / P50 / P95）、步数、目标与匹配分；
   - **错误与建议**：附上下文排查提示，支持一键 **脱敏复制**；
   - **UID 涂黑截图画廊**：支持双指缩放查看本次运行保存的错误/调试截帧（右下角 UID 已遮黑）。
 - 在设置或日志页点击 **导出日志**，客户端会按 `petitmeow.pi-profile.yaml` 的配置收集 App 运行日志、运行报告与 **`debug/**/*.log`（仅保留近 7 天）** 并打包到你选择的本地位置，全程不自动上传。提交 GitHub Issue 前请确认已隐藏个人账号信息。
@@ -379,7 +376,7 @@ Native Agent 与客户端按以下顺序解析图像模板、锚点配置、模�
 - **官方交流群**：`152598498`（日常使用交流、答疑与经验分享，免费开放）。
 - **官方开发群**：`1139544355`（参与开发、提交 PR / 实机校准样本与问题协作，**入群需通过 GitHub 验证**）。
 
-PetitMeow 本体永久开源免费（`AGPL-3.0-only`），无任何付费群或软件授权码，官方免费安装包通过 GitHub Releases（`huanxin886/PetitMeow`）发布（应用内亦可按需切换至第三方 Mirror酱加速源 `PetitMeow`），谨防倒卖。
+PetitMeow 本体永久开源免费（`AGPL-3.0-only`），无任何付费群或软件授权码，官方免费安装包通过 [GitHub Releases](https://github.com/huanxin886/PetitMeow/releases)（`huanxin886/PetitMeow`）发布（同时提供可选的第三方 [Mirror酱高速下载](https://mirrorchyan.com/zh/projects?rid=PetitMeow)，资源 ID `PetitMeow`），谨防倒卖。
 
 ---
 

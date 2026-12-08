@@ -222,6 +222,23 @@ double beacon_scene_motion(const ImageView& prev_bgr, const ImageView& cur_bgr);
 // 前方走廊阻挡（巨型礁石墙 / 崖壁）检测。
 bool has_ahead_boulder_wall(const ImageView& frame_bgr, const ImageView& mask_small);
 
+// 近距离大面积立体巨石/岩崖阻挡检测（严格排除暖色沙滩、亮白雪地、矮小礁石、海面与木码头，供全模式巡海持续计时掉头）。
+struct Close3DBoulderHit {
+    bool detected = false;
+    int area_px_720 = 0;
+    int bbox_w_720 = 0;
+    int bbox_h_720 = 0;
+    double fwd_coverage = 0.0;
+    double center_rock = 0.0;
+    double left_walkable = 0.0;
+    double right_walkable = 0.0;
+    double v_span = 0.0;
+    double dark_share = 0.0;
+};
+Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
+                                                const ImageView& ocean_mask_small = {},
+                                                const ImageView& pier_mask_small = {});
+
 // 沙滩 LAB 局部显著度可拾取物候选。
 std::vector<BeachCollectible> detect_beach_collectibles(const ImageView& frame_bgr,
                                                         const ImageView& ocean_mask_small);

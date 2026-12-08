@@ -263,7 +263,6 @@ bool run_auto_woodcutting(TaskContext& ctx, const nav::AutoWoodcuttingConfig& cf
     std::size_t cursor = 0;
     while (cursor < tsp.ordered_indices.size()) {
         if (ctx.should_stop()) { stop_reason = "已手动停止"; break; }
-        if (petit::detail::poll_thermal_and_check_pause(ctx)) { stop_reason = "温控暂停"; break; }
         if (ctx.clock->now_s() >= run_deadline) { stop_reason = "达到最长运行时长"; break; }
         if (cfg.max_trees > 0 && done_this_run >= cfg.max_trees) { stop_reason = "已达 max_trees 上限"; break; }
 

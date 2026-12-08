@@ -13,8 +13,6 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.aliothmoon.maafw.MainActivity
 import com.aliothmoon.maafw.accessibility.ScreenCaptureSession
-import com.aliothmoon.maafw.constant.AppFiles
-import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.di.AppCoroutineScope
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.R
@@ -27,7 +25,6 @@ import com.aliothmoon.maafw.notification.live.XmsfNetworkGate
 import com.aliothmoon.maafw.notification.stringRes
 import com.aliothmoon.maafw.runner.FocusChannel
 import com.aliothmoon.maafw.runner.FocusDispatcher
-import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.RunLogRecorder
 import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.RunnerPort
@@ -48,8 +45,6 @@ import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 import org.koin.core.qualifier.named
 import timber.log.Timber
-import java.io.File
-import java.util.Locale
 
 /**
  * 执行期间把 app 进程钉成前台
@@ -96,7 +91,6 @@ class RunForegroundService : Service() {
     /** 超级岛：本轮是否已浮出过一次，之后的刷新不再浮 */
     private var islandFloated = false
 
-    private var thermalGuard: ThermalGuard? = null
     private var safetyChannelReady = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -162,33 +156,10 @@ class RunForegroundService : Service() {
             )
             appScope.launch { runnerPort.stop() }
         }
-        if (thermalGuard == null) {
-            val piRoot = File(AppPaths.ROOT, AppFiles.PI_DIR)
-            val stateFile = PetitAgentEnv.thermalStateFile(piRoot)
-            thermalGuard = ThermalGuard(
-                context = applicationContext,
-                stateFile = stateFile,
-                onPauseTriggered = { snapshot ->
-                    val tempText = String.format(Locale.ROOT, "%.1f", snapshot.tempC)
-                    Timber.w("RunForegroundService: thermal pause triggered at %sC", tempText)
-                    AccessibilityHelperService.cancelActiveGestures()
-                    val body = getString(R.string.thermal_pause_notification_body, tempText)
-                    Toast.makeText(applicationContext, body, Toast.LENGTH_LONG).show()
-                    postSafetyNotification(
-                        id = THERMAL_NOTIFICATION_ID,
-                        title = getString(R.string.thermal_pause_notification_title),
-                        body = body,
-                    )
-                    appScope.launch { runnerPort.stop() }
-                },
-            ).also { it.start() }
-        }
     }
 
     private fun detachSafetyGuards() {
         AccessibilityHelperService.setEmergencyStopListener(null)
-        thermalGuard?.stop()
-        thermalGuard = null
     }
 
     private fun postSafetyNotification(id: Int, title: String, body: String) {
@@ -404,7 +375,6 @@ class RunForegroundService : Service() {
 
     companion object {
         private const val NOTIFICATION_ID = 1001
-        private const val THERMAL_NOTIFICATION_ID = 1002
         private const val EMERGENCY_NOTIFICATION_ID = 1003
         private const val MIN_UPDATE_INTERVAL_MS = 1_000L
 

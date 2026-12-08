@@ -115,8 +115,6 @@ object TelemetryScrubber {
         "task.group",
         "display_mode",
         "display.mode",
-        "thermal_level",
-        "thermal.level",
         "fps_avg",
         "fps_p50",
         "fps_p95",

@@ -576,11 +576,6 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             res.message = "已手动停止补食";
             return res;
         }
-        if (detail::poll_thermal_and_check_pause(ctx)) {
-            res.outcome = EatOutcome::ThermalPaused;
-            res.message = "温控达到 pause 阈值，暂停吃食";
-            return res;
-        }
         auto cap = ctx.frames->capture();
         if (!cap.ok()) {
             res.outcome = EatOutcome::CaptureFailed;
@@ -621,11 +616,6 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             if (ctx.should_stop()) {
                 res.outcome = EatOutcome::Stopped;
                 res.message = "已手动停止补食";
-                return res;
-            }
-            if (detail::poll_thermal_and_check_pause(ctx)) {
-                res.outcome = EatOutcome::ThermalPaused;
-                res.message = "温控达到 pause 阈值，暂停吃食";
                 return res;
             }
             ctx.clock->sleep_s(cfg.poll_interval_s);
@@ -677,11 +667,6 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
             res.message = "已手动停止对话推进";
             return res;
         }
-        if (detail::poll_thermal_and_check_pause(ctx)) {
-            res.reason = DialogueStopReason::ThermalPaused;
-            res.message = "温控达到 pause 阈值，停止对话推进";
-            return res;
-        }
         auto cap = ctx.frames->capture();
         if (!cap.ok()) {
             res.reason = DialogueStopReason::CaptureFailed;
@@ -697,10 +682,8 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
                 ctx.dialogue->has_waiting_dots(fv, *ctx.mapper)) {
                 clear_streak = 0;
                 ++res.waiting_dots_polls;
-                const double wait_s = ctx.thermal
-                                          ? std::max(cfg.clear_confirm_delay_s,
-                                                     ctx.thermal->frame_interval_s(ActivityPhase::Dialogue))
-                                          : cfg.clear_confirm_delay_s;
+                const double wait_s = std::max(cfg.clear_confirm_delay_s,
+                                               base_frame_interval_s(ActivityPhase::Dialogue));
                 ctx.clock->sleep_s(wait_s);
                 continue;
             }
@@ -731,10 +714,8 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
             ++res.taps;
         }
 
-        const double delay = ctx.thermal
-                                 ? std::max(cfg.step_delay_s,
-                                            ctx.thermal->frame_interval_s(ActivityPhase::Dialogue))
-                                 : cfg.step_delay_s;
+        const double delay = std::max(cfg.step_delay_s,
+                                      base_frame_interval_s(ActivityPhase::Dialogue));
         ctx.clock->sleep_s(delay);
     }
 

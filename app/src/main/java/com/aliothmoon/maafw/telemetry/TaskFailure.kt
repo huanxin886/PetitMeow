@@ -32,8 +32,6 @@ internal data class RunTelemetryMetrics(
     val fpsP50: Double = 0.0,
     val fpsP95: Double = 0.0,
     val fpsSamples: Int = 0,
-    val thermalPeakC: Float? = null,
-    val thermalLevel: String = "normal",
     val backend: String = "",
     val displayMode: String = "",
     val resolution: String = "",
@@ -138,8 +136,6 @@ internal fun SentryEvent.setRunMetricsContext(
         put("fps_p50", metrics.fpsP50)
         put("fps_p95", metrics.fpsP95)
         put("fps_samples", metrics.fpsSamples)
-        metrics.thermalPeakC?.let { put("thermal_peak_c", it) }
-        put("thermal_level", metrics.thermalLevel)
         if (metrics.backend.isNotBlank()) put("backend", metrics.backend)
         if (metrics.displayMode.isNotBlank()) put("display_mode", metrics.displayMode)
         if (metrics.resolution.isNotBlank()) put("resolution", metrics.resolution)
@@ -155,12 +151,10 @@ internal fun SentryEvent.setRunMetricsContext(
     setExtra("metric.fps_avg", metrics.fpsAvg)
     setExtra("metric.fps_p50", metrics.fpsP50)
     setExtra("metric.fps_p95", metrics.fpsP95)
-    metrics.thermalPeakC?.let { setExtra("metric.thermal_peak_c", it) }
     setExtra("metric.step_count", steps)
     if (group.isNotBlank()) setTag("task.group", group.take(MAX_TAG_VALUE_LENGTH))
     if (metrics.backend.isNotBlank()) setTag("backend", metrics.backend.take(MAX_TAG_VALUE_LENGTH))
     if (metrics.displayMode.isNotBlank()) setTag("display.mode", metrics.displayMode.take(MAX_TAG_VALUE_LENGTH))
-    if (metrics.thermalLevel.isNotBlank()) setTag("thermal.level", metrics.thermalLevel.take(MAX_TAG_VALUE_LENGTH))
     metrics.errorCode?.takeIf(String::isNotBlank)?.let { setTag("error.code", it.take(MAX_TAG_VALUE_LENGTH)) }
 }
 

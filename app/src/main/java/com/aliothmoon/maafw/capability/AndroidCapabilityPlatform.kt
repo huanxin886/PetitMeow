@@ -49,7 +49,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -143,9 +142,7 @@ class AndroidCapabilityPlatform(
         val pct = if (level >= 0) ((level * 100f) / scale).roundToInt().coerceIn(0, 100) else -1
         val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
-        val batteryTempC = ((batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10.0)
 
-        val thermal = readThermalState(batteryTempC)
         return DeviceRuntimeInfo(
             device = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
             apiLevel = Build.VERSION.SDK_INT,
@@ -157,30 +154,12 @@ class AndroidCapabilityPlatform(
             serviceConnected = servicePort.serviceState.value == PrivilegedServiceState.Connected,
             batteryPct = pct,
             batteryCharging = charging,
-            thermalLevel = thermal.first,
-            thermalTempC = thermal.second,
-            thermalFpsScale = thermal.third,
             fgsActive = runnerPort.state.value.phase.isBusy || RunForegroundService.isMediaProjectionActive,
             telemetryEnabled = appSettings.telemetryEnabled.value,
             runMode = appSettings.runMode.value,
             appVersion = BuildConfig.VERSION_NAME,
             foregroundDebugAllowed = foregroundDebugAllowedProvider(),
         )
-    }
-
-    private fun readThermalState(fallbackTempC: Double): Triple<String, Double, Double> {
-        val piRoot = piRootOrNull()
-        val file = piRoot?.let { PetitAgentEnv.thermalStateFile(it) }
-        if (file != null && file.isFile) {
-            val parsed = runCatching { json.parseToJsonElement(file.readText(Charsets.UTF_8)).jsonObject }.getOrNull()
-            if (parsed != null) {
-                val lvl = parsed["level"]?.jsonPrimitive?.content ?: "normal"
-                val tmp = parsed["temp_c"]?.jsonPrimitive?.doubleOrNull ?: fallbackTempC
-                val fps = parsed["fps_scale"]?.jsonPrimitive?.doubleOrNull ?: 1.0
-                return Triple(lvl, tmp, fps)
-            }
-        }
-        return Triple("normal", fallbackTempC, 1.0)
     }
 
     override suspend fun virtualDisplayInfo(): VirtualDisplayInfoSnapshot = withContext(Dispatchers.IO) {

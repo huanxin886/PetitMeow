@@ -753,7 +753,8 @@ bool NavSession::step_along_path(TaskContext& ctx,
                                  const std::vector<TileCoord>& path,
                                  int max_steps,
                                  std::string_view status,
-                                 bool keep_holding) {
+                                 bool keep_holding,
+                                 double deadline_s) {
     if (!active_ || path.empty() || max_steps <= 0 || !ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
         return false;
     }
@@ -777,11 +778,17 @@ bool NavSession::step_along_path(TaskContext& ctx,
     const bool aliased = (&prev_frame == &out_cur_frame);
     bool have_ref_in_prev_buf = false;
 
-    // 首步前极速检查误触发对话/来电/救援/播报弹窗（零阻塞时直接返回无额外耗时）。
+    // 首步前极速检查误触发对话/来电/救援/播报弹窗（零阻塞时直接返回无额外耗时），受可选 deadline_s 硬约束。
     {
+        const double dlg_budget = (deadline_s > 0.0) ? std::min(12.0, deadline_s - ctx.clock->now_s()) : 12.0;
+        if (deadline_s > 0.0 && dlg_budget < 0.5) {
+            joy.release_move();
+            last_hold_motion_clock_s_ = -1.0;
+            return false;
+        }
         const ImageView seed_v = prev_frame.empty() ? ImageView{} : prev_frame.view();
         const auto rec = ::petit::recover_from_accidental_dialogue(
-            ctx, &joy, 12.0, /*relock_pitch_after=*/true, seed_v.empty() ? nullptr : &seed_v);
+            ctx, &joy, dlg_budget, /*relock_pitch_after=*/true, seed_v.empty() ? nullptr : &seed_v);
         if (rec.was_blocked) {
             if (!rec.recovered || ctx.should_stop()) {
                 joy.release_all();
@@ -809,6 +816,11 @@ bool NavSession::step_along_path(TaskContext& ctx,
     };
 
     for (int step = 0; step < max_steps && !ctx.should_stop(); ++step) {
+        if (deadline_s > 0.0 && ctx.clock->now_s() >= deadline_s) {
+            joy.release_move();
+            last_hold_motion_clock_s_ = -1.0;
+            break;
+        }
         // 持续按住左摇杆期间，上一步 capture() 之后经历的 VO/ONNX/自动跳等待挂钟耗时均在真实奔走，
         // 统一补记入本拍 dt_s（或在停步转向/到位前结算），彻底消除小地图与实际步速的 1.5~2x 滞后。
         double carryover_dt = 0.0;
@@ -971,11 +983,17 @@ bool NavSession::step_along_path(TaskContext& ctx,
             (void)record_motion(empty_img, empty_img, mcmd);
         }
 
-        // 卡滞时优先排查是否误触 NPC 对话/弹窗，避免误计跳跃失败或原地顶墙。
+        // 卡滞时优先排查是否误触 NPC 对话/弹窗，避免误计跳跃失败或原地顶墙（同样受可选 deadline_s 硬约束）。
         if (stall_.is_stalled() && !out_cur_frame.empty()) {
+            const double dlg_budget = (deadline_s > 0.0) ? std::min(12.0, deadline_s - ctx.clock->now_s()) : 12.0;
+            if (deadline_s > 0.0 && dlg_budget < 0.5) {
+                joy.release_move();
+                last_hold_motion_clock_s_ = -1.0;
+                break;
+            }
             const ImageView cur_v = out_cur_frame.view();
             const auto rec = ::petit::recover_from_accidental_dialogue(
-                ctx, &joy, 12.0, /*relock_pitch_after=*/true, &cur_v);
+                ctx, &joy, dlg_budget, /*relock_pitch_after=*/true, &cur_v);
             if (rec.was_blocked) {
                 if (!rec.recovered || ctx.should_stop()) {
                     joy.release_all();

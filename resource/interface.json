@@ -1566,7 +1566,7 @@
       "type": "switch",
       "label": "钓鱼顺手自动领「络米足迹」",
       "description": "开局与每次成功收竿后零 OCR 预检右上角「络米足迹」橙色礼物角标，出现可领奖时自动进入手册领完常驻与每日奖励并返回继续钓鱼。",
-      "default_case": "off",
+      "default_case": "on",
       "cases": [
         {
           "name": "on",
@@ -1977,7 +1977,7 @@
       "type": "switch",
       "label": "海钓顺手自动领「络米足迹」",
       "description": "开局与每次成功收竿后零 OCR 预检右上角「络米足迹」橙色礼物角标，出现可领奖时自动领取常驻与每日奖励，返回后重锁俯视角继续巡海。",
-      "default_case": "off",
+      "default_case": "on",
       "cases": [
         {
           "name": "on",

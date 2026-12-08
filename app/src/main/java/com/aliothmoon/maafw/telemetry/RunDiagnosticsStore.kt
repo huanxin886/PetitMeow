@@ -54,8 +54,6 @@ data class RunDiagnosticReport(
     @SerialName("fps_avg") val fpsAvg: Double = 0.0,
     @SerialName("fps_p50") val fpsP50: Double = 0.0,
     @SerialName("fps_p95") val fpsP95: Double = 0.0,
-    @SerialName("thermal_peak_c") val thermalPeakC: Float? = null,
-    @SerialName("thermal_level") val thermalLevel: String = "normal",
     val tasks: List<RunTaskDiagnostic> = emptyList(),
     @SerialName("recent_logs") val recentLogs: List<String> = emptyList(),
     @SerialName("stderr_tail") val stderrTail: List<String> = emptyList(),
@@ -95,7 +93,6 @@ enum class ErrorHintKind {
     ADB_INPUT_RESTRICTED,
     AGENT_CRASH,
     TEMPLATE_NOT_FOUND,
-    THERMAL_PAUSED,
     UNKNOWN,
 }
 
@@ -559,8 +556,6 @@ class RunDiagnosticsStore(
                 "agent_exit" in haystack || "sigsegv" in haystack || "sigabrt" in haystack ||
                     "sigkill" in haystack || "agent crashed" in haystack ->
                     ErrorHintKind.AGENT_CRASH
-                "thermal" in haystack || "overheat" in haystack ->
-                    ErrorHintKind.THERMAL_PAUSED
                 "template" in haystack || "recognition" in haystack || "not_found" in haystack ||
                     "match_timeout" in haystack || "timeout" in haystack ->
                     ErrorHintKind.TEMPLATE_NOT_FOUND
@@ -592,8 +587,6 @@ class RunDiagnosticsStore(
                     scrubbed.fpsP95,
                 ),
             )
-            val tempStr = scrubbed.thermalPeakC?.let { String.format(Locale.ROOT, "%.1fC", it) } ?: "n/a"
-            sb.append("thermal: peak=").append(tempStr).append(" level=").append(scrubbed.thermalLevel).append('\n')
             if (scrubbed.tasks.isNotEmpty()) {
                 sb.append("\n[Tasks]\n")
                 scrubbed.tasks.forEach { t ->
@@ -645,7 +638,6 @@ class RunDiagnosticsStore(
             displayMode = TelemetryScrubber.scrubText(displayMode, dynamicSecrets),
             resolution = TelemetryScrubber.scrubText(resolution, dynamicSecrets),
             safeInsets = TelemetryScrubber.scrubText(safeInsets, dynamicSecrets),
-            thermalLevel = TelemetryScrubber.scrubText(thermalLevel, dynamicSecrets),
             tasks = tasks.map { t ->
                 t.copy(
                     taskId = TelemetryScrubber.scrubText(t.taskId, dynamicSecrets),

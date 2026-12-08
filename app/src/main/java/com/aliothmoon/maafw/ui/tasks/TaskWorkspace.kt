@@ -29,7 +29,6 @@ import androidx.compose.material.icons.outlined.CloseFullscreen
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.OpenInFull
-import androidx.compose.material.icons.outlined.Thermostat
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,18 +57,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.R
-import com.aliothmoon.maafw.constant.AppFiles
-import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.domain.ResolvedRunConfiguration
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.runner.ExecutionResult
 import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.runner.LiveRunMetricsSnapshot
-import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.RunLogKind
 import com.aliothmoon.maafw.runner.RunLogSnapshot
-import com.aliothmoon.maafw.runner.ThermalStateReader
-import com.aliothmoon.maafw.service.ThermalLevel
 import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.SessionUiState
 import com.aliothmoon.maafw.telemetry.RunDiagnosticReport
@@ -81,7 +75,6 @@ import com.aliothmoon.maafw.ui.components.MaaEmptyState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.Locale
 
 /**
@@ -128,18 +121,6 @@ internal fun TaskWorkspace(
             latestReport = withContext(MaaDispatchers.IO) {
                 RunDiagnosticsStore.defaultOrNull()?.latestReport()
             }
-        }
-    }
-
-    // 后台轮询 thermal_state.json（不阻塞主线程），供 LiveProgressStrip 实时显示温度与温控挡位
-    LaunchedEffect(locked) {
-        val thermalFile = runCatching {
-            PetitAgentEnv.thermalStateFile(File(AppPaths.ROOT, AppFiles.PI_DIR))
-        }.getOrNull() ?: return@LaunchedEffect
-        while (true) {
-            ThermalStateReader.readSnapshot(thermalFile)?.let(LiveRunMetricsBus::updateThermal)
-            if (!locked) break
-            delay(THERMAL_POLL_INTERVAL_MS)
         }
     }
 
@@ -404,7 +385,7 @@ internal fun TaskWorkspace(
     }
 }
 
-/** Compact high-signal live progress & telemetry strip (active task, phase, elapsed, FPS, thermal, counters, match). */
+/** Compact high-signal live progress & telemetry strip (active task, phase, elapsed, FPS, counters, match). */
 @Composable
 internal fun LiveProgressStrip(
     metricsFlow: StateFlow<LiveRunMetricsSnapshot>,
@@ -446,8 +427,6 @@ internal fun LiveProgressStrip(
 
     val borderColor = when {
         hasErrorHighlight || metrics.errorCode != null -> scheme.error.copy(alpha = 0.5f)
-        metrics.thermalLevel == ThermalLevel.PAUSE -> scheme.error.copy(alpha = 0.55f)
-        metrics.thermalLevel == ThermalLevel.THROTTLE -> palette.warning.content.copy(alpha = 0.5f)
         running -> scheme.primary.copy(alpha = 0.4f)
         else -> scheme.outlineVariant
     }
@@ -542,20 +521,6 @@ internal fun LiveProgressStrip(
                         monospace = true,
                     )
                 }
-                metrics.thermalTempC?.let { tempC ->
-                    val (levelLabel, fg, bg) = thermalPillStyle(metrics.thermalLevel)
-                    MetricPill(
-                        text = stringResource(
-                            R.string.live_metrics_thermal_fmt,
-                            String.format(Locale.ROOT, "%.1f", tempC),
-                            levelLabel,
-                        ),
-                        fg = fg,
-                        bg = bg,
-                        leadingIcon = Icons.Outlined.Thermostat,
-                        monospace = true,
-                    )
-                }
                 val targetsTotal = metrics.targetsTotal
                 if (targetsTotal != null && targetsTotal > 0) {
                     MetricPill(
@@ -615,29 +580,6 @@ internal fun LiveProgressStrip(
                 }
             }
         }
-    }
-}
-
-@Composable
-internal fun thermalPillStyle(level: ThermalLevel): Triple<String, Color, Color> {
-    val palette = MaaTheme.palette
-    val scheme = MaterialTheme.colorScheme
-    return when (level) {
-        ThermalLevel.NORMAL -> Triple(
-            stringResource(R.string.live_metrics_thermal_normal),
-            palette.success.content,
-            palette.success.container,
-        )
-        ThermalLevel.THROTTLE -> Triple(
-            stringResource(R.string.live_metrics_thermal_throttle),
-            palette.warning.content,
-            palette.warning.container,
-        )
-        ThermalLevel.PAUSE -> Triple(
-            stringResource(R.string.live_metrics_thermal_pause),
-            scheme.onErrorContainer,
-            scheme.errorContainer,
-        )
     }
 }
 
@@ -894,6 +836,5 @@ private fun CollapsedLogBar(
     }
 }
 
-private const val THERMAL_POLL_INTERVAL_MS = 3_000L
 private const val FadeOutMillis = 120
 private const val FadeInMillis = MaaMotion.DURATION_MEDIUM - 60

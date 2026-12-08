@@ -76,8 +76,10 @@ bool TouchGuard::down(int contact, int x, int y, int pressure) {
         return false;
     }
     if (active_[static_cast<std::size_t>(contact)]) {
-        // 同一触点重复 down 前先安全释放，避免内核多点协议状态错乱。
-        up(contact);
+        // 同一触点重复 down 前必须确认旧触点释放成功，否则直接拒发避免多点状态错乱。
+        if (!up(contact)) {
+            return false;
+        }
     }
     // 先置位再调用：即便底层 touch_down 内部抛异常，析构/急停也会尝试补发 touch_up。
     active_[static_cast<std::size_t>(contact)] = true;
@@ -102,8 +104,11 @@ bool TouchGuard::up(int contact) {
     if (!active_[static_cast<std::size_t>(contact)]) {
         return true;
     }
-    active_[static_cast<std::size_t>(contact)] = false;
-    return backend_.touch_up(contact);
+    const bool ok = backend_.touch_up(contact);
+    if (ok) {
+        active_[static_cast<std::size_t>(contact)] = false;
+    }
+    return ok;
 }
 
 bool TouchGuard::click(int x, int y, int contact, int pressure) {
@@ -111,7 +116,9 @@ bool TouchGuard::click(int x, int y, int contact, int pressure) {
         return false;
     }
     if (active_[static_cast<std::size_t>(contact)]) {
-        up(contact);
+        if (!up(contact)) {
+            return false;
+        }
     }
     return backend_.click(x, y, contact, pressure);
 }
@@ -121,7 +128,9 @@ bool TouchGuard::swipe(int x1, int y1, int x2, int y2, int duration_ms, int cont
         return false;
     }
     if (active_[static_cast<std::size_t>(contact)]) {
-        up(contact);
+        if (!up(contact)) {
+            return false;
+        }
     }
     const int safe_dur = std::max(1, duration_ms);
     return backend_.swipe(x1, y1, x2, y2, safe_dur, contact, pressure);
@@ -132,11 +141,12 @@ void TouchGuard::release_all() noexcept {
         if (!active_[static_cast<std::size_t>(i)]) {
             continue;
         }
-        active_[static_cast<std::size_t>(i)] = false;
         try {
-            (void)backend_.touch_up(i);
+            if (backend_.touch_up(i)) {
+                active_[static_cast<std::size_t>(i)] = false;
+            }
         } catch (...) {
-            // 析构与急停路径严禁抛异常，继续释放剩余触点。
+            // 析构与急停路径严禁抛异常，保留 active_ 以便后续析构/重试继续清理。
         }
     }
 }

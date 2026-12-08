@@ -128,6 +128,63 @@ bool ClaimVision::has_orange_jump_arrow(const ImageView& frame_bgr, const Rect& 
     return cnt >= std::max(24, static_cast<int>(std::lround(kOrangeArrowMinPixels720 * s * s)));
 }
 
+std::vector<Rect> ClaimVision::find_footprints_yellow_cards(const ImageView& frame_bgr,
+                                                            const Rect& cards_roi,
+                                                            double ui_scale) {
+    std::vector<Rect> out;
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 || cards_roi.empty()) return out;
+    const Rect r = cards_roi.clamped(frame_bgr.width(), frame_bgr.height());
+    if (r.w < 32 || r.h < 32) return out;
+    const double s = std::max(0.25, ui_scale);
+    constexpr int kStep = 4;
+    const int sw = std::max(4, r.w / kStep);
+    const int sh = std::max(4, r.h / kStep);
+    Image ymask(sw, sh, 1, 0);
+    int nz = 0;
+    for (int y = 0; y < sh; ++y) {
+        const int fy = r.y + y * kStep;
+        const std::uint8_t* row = frame_bgr.ptr(0, fy);
+        std::uint8_t* mrow = ymask.row(y);
+        for (int x = 0; x < sw; ++x) {
+            const int fx = r.x + x * kStep;
+            const std::uint8_t* p = row + fx * 3;
+            std::uint8_t h = 0, sat = 0, v = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], h, sat, v);
+            // 实机 17 帧校准确认：已达成可领奖成就整卡呈亮金黄色 (H 20..29, S 115..175, V >= 225)，
+            // 有效面积约 55,000px (316x256)，普通奶黄卡与每日界面均为 0 误检。
+            if (h >= 20 && h <= 29 && sat >= 115 && sat <= 175 && v >= 225) {
+                mrow[x] = 255;
+                ++nz;
+            }
+        }
+    }
+    const int min_area_sub = std::max(250, static_cast<int>(std::lround((10000.0 * s * s) / (kStep * kStep))));
+    if (nz < min_area_sub) return out;
+    const int min_w_sub = std::max(18, static_cast<int>(std::lround((120.0 * s) / kStep)));
+    const int min_h_sub = std::max(14, static_cast<int>(std::lround((80.0 * s) / kStep)));
+
+    for (const auto& st : connected_components(ymask.view())) {
+        if (st.area < min_area_sub || st.w < min_w_sub || st.h < min_h_sub) continue;
+        const Rect box = Rect{
+            r.x + st.x * kStep,
+            r.y + st.y * kStep,
+            st.w * kStep,
+            st.h * kStep,
+        }.clamped(frame_bgr.width(), frame_bgr.height());
+        if (!box.empty()) out.push_back(box);
+    }
+    const int row_tol = std::max(20, static_cast<int>(std::lround(40.0 * s)));
+    // 严格弱序：按量化行桶 (y / row_tol) -> x -> y 排序，杜绝 std::sort 非传递比较 UB。
+    std::sort(out.begin(), out.end(), [row_tol](const Rect& a, const Rect& b) {
+        const int ra = a.y / row_tol;
+        const int rb = b.y / row_tol;
+        if (ra != rb) return ra < rb;
+        if (a.x != b.x) return a.x < b.x;
+        return a.y < b.y;
+    });
+    return out;
+}
+
 bool ClaimVision::has_redeem_inline_error_red(const ImageView& frame_bgr, const Rect& roi, double ui_scale) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3 || roi.empty()) return false;
     const Rect r = roi.clamped(frame_bgr.width(), frame_bgr.height());
@@ -208,7 +265,25 @@ std::vector<BadgeHit> ClaimVision::find_gift_badges(const ImageView& frame_bgr,
             }
         }
         if (!best.valid || best.score < threshold) continue;
-        const Rect box{sub.x + best.location.x, sub.y + best.location.y, best_w, best_h};
+        const Rect box = Rect{sub.x + best.location.x, sub.y + best.location.y, best_w, best_h}
+                             .clamped(frame_bgr.width(), frame_bgr.height());
+        // 二次盒内橙色像素占比核验：彻底排除「每日」未满黄星粒 (orange≈8px, score=0.59) 与红邮箱/花朵背景误检，
+        // 真实手机橙圆白礼盒角标盒内橙色占比均 >30% (实测 20x20 盒内 >=110px)。
+        int box_orange = 0;
+        for (int by = box.y; by < box.bottom(); ++by) {
+            const std::uint8_t* brow = frame_bgr.ptr(0, by);
+            for (int bx = box.x; bx < box.right(); ++bx) {
+                const int b = brow[bx * 3 + 0];
+                const int g = brow[bx * 3 + 1];
+                const int r = brow[bx * 3 + 2];
+                if (r > 190 && g >= 75 && g <= 185 && b < 95 && (r - b) > 105) {
+                    ++box_orange;
+                }
+            }
+        }
+        if (box.area() <= 0 || static_cast<double>(box_orange) / static_cast<double>(box.area()) < 0.22) {
+            continue;
+        }
         const Point ctr = box.center();
         bool dup = false;
         for (auto& ex : out) {

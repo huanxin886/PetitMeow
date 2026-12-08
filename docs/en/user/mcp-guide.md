@@ -29,7 +29,7 @@ All tools are gated by three independent permission tiers. Enabling the MCP serv
 | 8 | `verify_runtime_health` | Verify `libpetit_agent.so`, MaaFramework `.so` libraries, template integrity, model SHA-256 digests, and telemetry off state |
 | 9 | `get_task_status` | Non-blocking query of task/queue execution phase, elapsed time, history, and scrubbed progress logs |
 | 10 | `get_session_overrides` | Inspect current in-memory transient `pipeline_override` hot-override entries |
-| 11 | `get_device_and_backend_info` | Device model, Android API level, resolution/safe-area insets, backend authorization, battery, thermal tier, and FGS state |
+| 11 | `get_device_and_backend_info` | Device model, Android API level, resolution/safe-area insets, backend authorization, basic battery info (`battery_pct` / `battery_charging`), and FGS state |
 | 12 | `get_anchor_overrides` | Inspect 720p default baselines, mapped device pixels, and `overrides/` values for all 18 points + 33 ROIs |
 | 13 | `list_cached_islands` | List cached island maps under `<piRoot>/cache/islands/` with display name, object/tree counts, override `revision`, zone counts, and updated timestamp |
 | 14 | `get_island_map_summary` | Return species counts, active vs. excluded trees under current include/exclude zones, daily progress, calibration constants, and live pose for an `island_id` (**PII-safe**: omits `self_player_name` and emits boolean `has_self_player_name` instead) |

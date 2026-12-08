@@ -175,6 +175,7 @@ import com.aliothmoon.maafw.ui.schedule.ScheduleAppBlacklistScreen
 import com.aliothmoon.maafw.ui.settings.ConfigBackupAction
 import com.aliothmoon.maafw.ui.settings.ConfigBackupController
 import com.aliothmoon.maafw.ui.settings.SettingsScreen
+import com.aliothmoon.maafw.ui.stats.FishingStatsScreen
 import com.aliothmoon.maafw.ui.tasks.FullscreenPreview
 import com.aliothmoon.maafw.ui.tasks.TasksScreen
 import com.aliothmoon.maafw.ui.tasks.rememberMovablePreview
@@ -427,6 +428,9 @@ fun AppRoot(
 
         val openMapEditor: () -> Unit = {
             navController.navigate(Routes.ISLAND_MAP_EDITOR) { launchSingleTop = true }
+        }
+        val openFishingStats: () -> Unit = {
+            navController.navigate(Routes.FISHING_STATS) { launchSingleTop = true }
         }
         val toggleFloatingMinimap: (Boolean) -> Unit = { enable ->
             if (!enable) {
@@ -715,6 +719,7 @@ fun AppRoot(
                         onIntent = viewModel::onIntent,
                         update = settingsState.update,
                         onSettingsIntent = settingsViewModel::onIntent,
+                        onOpenFishingStats = openFishingStats,
                         modifier = Modifier.fillMaxSize(),
                     )
                     TopDestination.Tasks -> TasksScreen(
@@ -765,6 +770,7 @@ fun AppRoot(
                         onOpenWallpaper = { navController.navigate(Routes.WALLPAPER) },
                         onOpenMcpSettings = { navController.navigate(Routes.MCP_SETTINGS) { launchSingleTop = true } },
                         onOpenAiSettings = { navController.navigate(Routes.AI_SETTINGS) { launchSingleTop = true } },
+                        onOpenFishingStats = openFishingStats,
                         onExportLogs = { exportSheetVisible = true },
                         onConfigBackup = { configBackupAction = it },
                         onOpenSearchResult = { entry ->
@@ -913,6 +919,9 @@ fun AppRoot(
                             }
                         },
                     )
+                }
+                subPage(Routes.FISHING_STATS) {
+                    FishingStatsScreen(onBack = { navController.popBackStack() })
                 }
                 subPage(Routes.ISLAND_MAP_EDITOR) {
                     val exportMapLauncher = rememberLauncherForActivityResult(

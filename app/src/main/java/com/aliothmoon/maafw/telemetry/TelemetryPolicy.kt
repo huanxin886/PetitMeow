@@ -40,7 +40,7 @@ internal data class ActiveTelemetry(
 
 /**
  * 二级遥测开关（附带最多 1 张右下角 UID 已涂黑的 JPEG 出错截图，<= 250 KiB）本地偏好。
- * 与 [com.aliothmoon.maafw.service.ThermalPreferences] 同风格，严格默认 `false`。
+ * 轻量本地偏好存储，严格默认 `false`。
  */
 object TelemetryScreenshotPrefs {
     private const val PREF_NAME = "petit_telemetry_opts"

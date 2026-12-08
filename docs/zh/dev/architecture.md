@@ -45,7 +45,7 @@ flowchart LR
    - **Shizuku / Root**：经特权进程桥接 `MaaAndroidNativeController`，支持 Android 10+ 后台虚拟屏（`MaaFwVirtualDisplay`，`720P` `1280×720 @ 240dpi` / `1080P` `1920×1080 @ 280dpi`）与最多 5 触点并发多指。
    - **无障碍 + MediaProjection**：通过 `app/src/main/native/custom_controller.cpp` 注册 `MaaCustomController` JNI 回调，调用 `AccessibilityService.dispatchGesture()` 与分段续接笔画；Agent 自动降级为前台单指与保守红线脉冲（`85ms / 195ms`）。
 3. **自包含 C++20 Native Agent（`agent/`）**
-   - 静态核心库 `petit_core` 零 OpenCV 依赖，提供 **27 个 C++ 自定义动作**、整数积分图（SAT）+ 零漂移方差 + ARMv8-A NEON + `2×` 金字塔模板匹配（`image_match.cpp`）、PNG 解码、多光照估测、单尺度光流、水域/鱼影分割、`WaitBite` `<2,000 px` 门卫预检与 `Reel` `±96×±64` 动态跟踪窗、岛屿全景建图与寻路模块（`nav/`）、JSON 解析、虚拟摇杆、RAII `TouchGuard` 与温控策略（正常 `WaitBite 18 FPS` / `Reel 26 FPS`，降频 `9 / 13 FPS`）。
+   - 静态核心库 `petit_core` 零 OpenCV 依赖，提供 **27 个 C++ 自定义动作**、整数积分图（SAT）+ 零漂移方差 + ARMv8-A NEON + `2×` 金字塔模板匹配（`image_match.cpp`）、PNG 解码、多光照估测、单尺度光流、水域/鱼影分割、`WaitBite` `<2,000 px` 门卫预检与 `Reel` `±96×±64` 动态跟踪窗、岛屿全景建图与寻路模块（`nav/`）、JSON 解析、虚拟摇杆、RAII `TouchGuard` 与分阶段采样帧率控制（`WaitBite 18 FPS` / `Reel 26 FPS`）。
    - 可执行目标 `libpetit_agent.so`（Android `arm64-v8a`，强制 **16 KB `0x4000` ELF 段对齐**）**仅动态链接 `libMaaAgentServer.so`**（及系统库 `log` / `z` / `dl`）；可选 `fish_n_640.onnx` 推理带 HUD 摇杆/按钮预遮罩与 `InferenceEp`（`auto/cpu/ncnn`），运行时动态加载 ONNX Runtime。
    - 内置离线 **`--probe` 协议**（同时提供宿主机 `petit_probe` 可执行文件），开放 **7 项纯离线视觉探针操作**：
      - `inspect_water_vision`：海岸/河道分割、鱼影与海滩采集物检测
@@ -176,7 +176,7 @@ C++ `island_cache` 与 Kotlin `IslandMapRepository` 共享同一原子落盘目�
 ## 5. `v0.3` 架构演进状态
 
 - **已落地（M1–M3 核心里程碑 + 任务 UI / 诊断 / 双 Opt-in 遥测）**：
-  - **M1 视觉热路径与基准**：`image_match.cpp` 整数 SAT + 零漂移方差 + ARMv8-A NEON + `2×` 金字塔；`ThermalPolicy` 提频至 `WaitBite 18 FPS / Reel 26 FPS`（降频 `9 / 13 FPS`）；`WaitBite` `<2,000 px` 门卫预检与 `Reel` `±96×±64` 动态跟踪窗；`fish_n_640.onnx` HUD 预遮罩 + `InferenceEp`（`auto/cpu/ncnn`）；修复 `detect_beach_collectibles`（`66a_coral_near` `0→3`，128 负样本 `0 FP`）；新增离线 `scripts/vision_benchmark.py`（`0 FP` 硬门禁）。
+  - **M1 视觉热路径与基准**：`image_match.cpp` 整数 SAT + 零漂移方差 + ARMv8-A NEON + `2×` 金字塔；采样帧率提频至 `WaitBite 18 FPS / Reel 26 FPS`；`WaitBite` `<2,000 px` 门卫预检与 `Reel` `±96×±64` 动态跟踪窗；`fish_n_640.onnx` HUD 预遮罩 + `InferenceEp`（`auto/cpu/ncnn`）；修复 `detect_beach_collectibles`（`66a_coral_near` `0→3`，128 负样本 `0 FP`）；新增离线 `scripts/vision_benchmark.py`（`0 FP` 硬门禁）。
   - **M2 C++20 建图与导航引擎**：`agent/src/nav/` 6 模块落地（`H_rect` 梯形校正与蛇形拼接、`IslandPanoramaCache`、`PoseEstimator2D`、`ClassicalVoxelObjectDetector`、连通分量 2-opt TSP + 加权 A*），新增 `nav_map.json`、`PetitIslandMapInit` / `PetitIslandMapUpdate` / `PetitAutoWoodcutting` 与 `--probe nav_detect`。
   - **M3 双模小地图、编辑器与四角自动校准**：`IslandMapEditorScreen` + `LiveMinimapCard`（含 `include_zones` 白名单「仅砍框选区域」与 `revision++` 热重载）、`FloatingMinimapController`、`AutoCornerCalibrator`、`RunDiagnosticsStore` / `RunDiagnosticsSheet`、`LiveRunMetrics` 与 3 个 MCP 地图工具（总计 51 工具）。
 - **下一步（M4–M5）**：

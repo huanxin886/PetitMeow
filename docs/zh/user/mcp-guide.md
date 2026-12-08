@@ -29,7 +29,7 @@ PetitMeow 内置了一个**纯本地、零第三方 HTTP 依赖**的 MCP（Model
 | 8 | `verify_runtime_health` | 检查 `libpetit_agent.so`、MaaFramework `.so`、模板完整性、模型 SHA-256 与遥测关闭态 |
 | 9 | `get_task_status` | 非阻塞查询任务/队列运行阶段、耗时、历史记录与脱敏进度日志 |
 | 10 | `get_session_overrides` | 查看当前内存态临时 `pipeline_override` 热覆盖条目 |
-| 11 | `get_device_and_backend_info` | 机型、Android API、屏幕分辨率/安全区 insets、控制后端授权、电量、热控档位与 FGS 状态 |
+| 11 | `get_device_and_backend_info` | 机型、Android API、屏幕分辨率/安全区 insets、控制后端授权、基础电量（`battery_pct` / `battery_charging`）与 FGS 状态 |
 | 12 | `get_anchor_overrides` | 查询 18 点位 + 33 ROI 的 720p 默认基准、实机映射像素与 `overrides/` 覆盖值 |
 | 13 | `list_cached_islands` | 列出 `<piRoot>/cache/islands/` 下已缓存岛屿地图（显示名、对象/树木计数、覆盖 `revision`、选区数与更新时间） |
 | 14 | `get_island_map_summary` | 查询指定 `island_id` 的树种计数、当前白/黑名单生效与排除树数、每日进度、标定常量与实时位姿（**隐私脱敏**：省略 `self_player_name`，仅输出布尔标记 `has_self_player_name`） |

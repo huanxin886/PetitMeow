@@ -196,7 +196,12 @@ jobs:
             echo "| \`petitmeow-resource-v${MANIFEST_VER}-lite.zip\` | 独立 PI V2 精简资源包（不含 ONNX 模型） |"
             echo "| \`SHA256SUMS.txt\` | 全部产物的 SHA-256 校验值 |"
             echo ""
+            echo "> **下载说明**：每日自动预览版仅发布于 GitHub Releases（永久免费直下）；正式版与 Beta 预发布 Tag 版已接入 Mirror酱高速分发，详见 [Mirror酱项目页](https://mirrorchyan.com/zh/projects?rid=PetitMeow)。"
+            echo ""
             echo "<!-- downloads:end -->"
+            echo ""
+            echo "[已有 Mirror酱 CDK？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=PetitMeow)"
+            echo ""
             echo "<!-- petitmeow-commit: ${HEAD_SHA} -->"
           } > "${notes}"
 

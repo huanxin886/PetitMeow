@@ -188,7 +188,7 @@ internal fun buildReadOnlyTools(platform: CapabilityPlatform): List<CapabilityTo
     ),
     CapabilityTool(
         name = "get_device_and_backend_info",
-        description = "Return device model, Android API level, screen size, safe insets, active control backend, battery, thermal state, and FGS status.",
+        description = "Return device model, Android API level, screen size, safe insets, active control backend, battery, and FGS status.",
         category = ToolCategory.STATUS_AND_HEALTH,
         tier = PermissionTier.READ_ONLY,
         inputSchema = schemaObject(),

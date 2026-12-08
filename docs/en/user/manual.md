@@ -36,7 +36,7 @@ Welcome to PetitMeow! This is an offline, open-source Android automation client 
 
 ### First-Time Launch Steps
 
-1. Download the latest `PetitMeow-<version>-arm64-v8a.apk` from [GitHub Releases](https://github.com/huanxin886/PetitMeow/releases) and install it.
+1. Download and install the latest `PetitMeow-<version>-arm64-v8a.apk`: get it free directly from [GitHub Releases](https://github.com/huanxin886/PetitMeow/releases) (stable, Beta, and daily/CI preview builds), or use [**MirrorChyan Fast Download**](https://mirrorchyan.com/en/projects?rid=PetitMeow) for accelerated delivery of stable and Beta tag releases (MirrorChyan CDK is also supported in-app under **Settings → Update Check**).
 2. Read and accept the welcome & privacy notice on first launch (telemetry is **off by default**).
 3. Open **Settings → Backend** and choose your control mode (**Shizuku** recommended; choose **Accessibility + MediaProjection** if you prefer zero privilege elevation). Grant notifications (Android 13+), unrestricted battery usage, and overlay permission when prompted. See [Setup Backends](setup-backends.md) for step-by-step instructions.
 4. Pick your display mode:
@@ -76,7 +76,7 @@ Welcome to PetitMeow! This is an offline, open-source Android automation client 
 
 ### Live Metrics Strip, Bottom Docked Log, Minimap Card & Overlay
 
-- **Live Telemetry Strip (`@@PETIT:METRIC@@`)**: Displays real-time **FPS (`cur / P50 / P95`)**, battery temperature & thermal tier, steps, targets, and match score while a task runs.
+- **Live Telemetry Strip (`@@PETIT:METRIC@@`)**: Displays real-time **FPS (`cur / P50 / P95`)**, steps, targets, and match score while a task runs.
 - **Compact Live Minimap Card (`LiveMinimapCard`)**: Embedded on the Tasks screen to show live pose and planned route over the cached island panorama; tap to open the full interactive **Island Map Editor (`IslandMapEditorScreen`)**.
 - **Bottom Docked Run Log**: Streams live execution phases, detection hits, catch/pickup counters, and warnings directly at the bottom of the home screen, with quick access to **`RunDiagnosticsSheet`** for run reports and redacted screenshots.
 - **Floating Announcement Dialog**: Surfaces version notes and usage notices on first launch or after a resource pack update; accessible again anytime from settings/about.
@@ -142,10 +142,10 @@ The `periodic` group includes **4 fishing tasks** and **1 scheduled coastal pick
 
 ### Mobile Touch & Vision Mechanics
 
-- **Single-Finger Bobber Joystick Aim & Swipe-Down Cancel**: Long-pressing `cast_button` `(1136, 546)` turns it directly into a bobber steering joystick on mobile. The agent slides within a safe radius (`≤ 85px` at 720p, `~4.4 px/px`) to lock onto a fish shadow (`cast_bobber_hit` solid white ellipse ring) before releasing. To abort a cast, it swipes down to the cancel zone `(1136, 661)`, holds `0.20s`, and releases.
-- **Dual Bite Detection**: Combines 8-scale (`0.72..1.30`) `bite_icon` template matching (`CC ≥ 0.78`, `Sq ≥ 0.70`) with a **golden ring fallback** around `cast_button` to handle glare and water splashes.
+- **Single-Finger Bobber Aim, Closed-Loop Camera Alignment & Lead Interception**: Long-pressing `cast_button` `(1136, 546)` turns it directly into a bobber steering joystick on mobile. v0.3.1 adds **closed-loop camera rotation to center fish shadows** and **initial-velocity lead interception**, sliding within a safe radius (`≤ 85px` at 720p, `~4.4 px/px`) to lock onto a fish shadow with cast-reticle recognition and the `cast_bobber_hit` solid white ellipse ring before releasing. To abort a cast, it swipes down to the cancel zone `(1136, 661)`, holds `0.20s`, and releases.
+- **Dual Bite Detection & 14 FPS Golden-Ring Instant Hook-Set**: Combines 8-scale (`0.72..1.30`) `bite_icon` template matching (`CC ≥ 0.78`, `Sq ≥ 0.70`) with a **14 FPS golden-ring instant hook-set fallback** around `cast_button` to handle glare and water splashes.
 - **Adaptive Red-Line Tension Control**: With `*_GentleRedline` enabled (default `on`), the agent monitors `red_line` once initial hook-set finishes—pulsing **`45ms` hold / `115ms` release** on Shizuku/Root, or automatically downgrading to **`85ms` hold / `195ms` release** (releasing during frame capture) on Accessibility.
-- **Multi-Illuminant Water Segmentation + Optional ONNX Detector**: 8× downsampled scene estimation classifies **`Neutral` / `WarmSunset` / `PinkDusk` / `CoolTwilight` / `DarkNight`** lighting. When `*_UseOnnx` is on (default) and `model/detect/fishing/fish_n_640.onnx` is present, YOLOv8n shadow detections fuse with classical water masks (`-lite` packs fall back gracefully without ONNX).
+- **Multi-Illuminant Water Segmentation + Optional ONNX Coastal / Fish / Reticle Detection**: 8× downsampled scene estimation classifies **`Neutral` / `WarmSunset` / `PinkDusk` / `CoolTwilight` / `DarkNight`** lighting. When `*_UseOnnx` is on (default) and the ONNX models are present, coastal segmentation, fish-shadow, and cast-reticle detections fuse with classical vision masks (`-lite` packs fall back gracefully without ONNX).
 - **Auto Incoming-Call Hangup**: Checks the top-right corner every `1.5s` (pre-cast and while waiting for a bite) and automatically taps the red hangup button on neighbor call popups so HUD icons stay unobstructed.
 - **Monthly-Card / Reward Overlay Guard**: Verifies idle main-world HUD before each cast and safely dismisses monthly-card daily reward or non-spending popups first.
 - **Auto-Eat & Catch OCR**: `*_AutoEat` eats quick-slot food at low stamina; `*_OcrCatchName` reads the left catch toast when reeling completes and records it in the run log.
@@ -291,12 +291,8 @@ For users who want in-app troubleshooting powered by their own OpenAI-compatible
 
 ## Safety Guards & Privacy Settings
 
-- **RAII `TouchGuard`**: Every press, move, and hold contact in the native agent is owned by `TouchGuard`. Normal exit, errors, timeouts, thermal pause, or emergency stop automatically release all active touches so inputs never stick.
+- **RAII `TouchGuard`**: Every press, move, and hold contact in the native agent is owned by `TouchGuard`. Normal exit, errors, timeouts, or emergency stop automatically release all active touches so inputs never stick.
 - **Dual Volume-Key Emergency Stop (`300ms`)**: With the accessibility helper enabled, pressing **Volume Up + Volume Down within `300ms`** while a task is running (`isBusy`) immediately calls `stop()`, releases all contacts, and shows a toast.
-- **Battery Thermal Guard** (thresholds customizable in Settings):
-  - **`≥ 44.0°C` (`throttle`)**: Halves capture frame rate (`fps_scale = 0.5`: WaitBite `9 FPS`, Reel `13 FPS`) to cool down.
-  - **`≥ 47.0°C` (`pause`)**: Stops active tasks, releases touches, and posts an overheat notification.
-  - **`≤ 41.5°C` (`normal` hysteresis recovery)**: Restores normal rates (`2.5 FPS` idle/dialogue, `18 FPS` WaitBite, `26 FPS` Reel).
 - **Dual-Opt-In Anonymous Telemetry (Both Strictly Off by Default)**: Powered by `sentry-android-core` with auto-init disabled (`isSendDefaultPii = false`, `isAttachViewHierarchy = false`, `traces_sample_rate = 0.0`). Both the master `telemetryEnabled` toggle and the secondary `telemetryAttachScreenshots` toggle **default to `false`**, each gated by its own consent dialog:
   - **Master `telemetryEnabled` only**: Uploads anonymized crash stacks, `TelemetryScrubber`-sanitized failure summaries, and scrubbed `run_metrics` (**zero screenshots by default**).
   - **Secondary `telemetryAttachScreenshots` explicitly enabled**: Allows a failure report to attach at most **1 JPEG (`<= 250 KiB`, `masked_error_snapshot.jpg`)** with the bottom-right UID masked via `UidMasker.maskBottomRightUid` prior to upload.
@@ -310,6 +306,7 @@ For users who want in-app troubleshooting powered by their own OpenAI-compatible
 ### In-App Updates & ABI Matching
 
 - Built-in GitHub Releases updater (`GitHubUpdate.kt` / `UpdateVersion.kt`) supports **SemVer 2.0.0 preview tags** (for example `v0.2.3-preview.<YYYYMMDD>.<commitCount>`) and strips download-table comment blocks from the release dialog.
+- **MirrorChyan Fast Download & Accelerated Updates**: Stable and Beta tag releases are automatically synced to [**MirrorChyan (RID: `PetitMeow`)**](https://mirrorchyan.com/en/projects?rid=PetitMeow). For faster regional downloads, visit [MirrorChyan Fast Download](https://mirrorchyan.com/en/projects?rid=PetitMeow) or configure your MirrorChyan CDK in **Settings → Update Check** for one-tap accelerated updates. GitHub Releases remains permanently free (daily and CI preview builds are published exclusively on GitHub Releases).
 - **Universal vs. `arm64-v8a` ABI Rule**:
   - Single-ABI installs (such as CI's `PetitMeow-<version>-arm64-v8a.apk`) pick matching ABI assets first (`arm64-v8a` → `arm64` → `aarch64`), falling back to `universal` if absent.
   - `universal` installs (APKs without ABI tags) **only match `universal` APKs** and never silently switch to a single-ABI split.
@@ -319,7 +316,7 @@ For users who want in-app troubleshooting powered by their own OpenAI-compatible
 
 - Every run writes a local diagnostic report to `<piRoot>/debug/runs/<run_id>/report.json` (**retaining the latest 30 runs**, bundled into the exported log ZIP).
 - Open **`RunDiagnosticsSheet`** to inspect:
-  - **Metrics**: live/summary FPS (`cur / P50 / P95`), thermal tier, steps, targets, and match score;
+  - **Metrics**: live/summary FPS (`cur / P50 / P95`), steps, targets, and match score;
   - **Errors & hints**: contextual troubleshooting hints with one-tap **redacted copy**;
   - **UID-masked screenshot gallery**: pinch-to-zoom viewer for saved error/debug frames with the bottom-right UID blacked out.
 - Export logs locally from Settings or the Logs screen. Per `petitmeow.pi-profile.yaml`, this bundles app logs, run reports, and agent **`debug/**/*.log` files from the last 7 days** into a user-chosen destination without uploading anything automatically.
@@ -379,7 +376,7 @@ Yes — there are two free official QQ groups:
 - **Official Community QQ Group**: `152598498` (general usage discussion, Q&A, and tips; free and open).
 - **Official Developer QQ Group**: `1139544355` (for contributors, PRs, real-device samples, and development collaboration; **GitHub verification is required to join**).
 
-PetitMeow itself is permanently free and open source (`AGPL-3.0-only`) with no paid groups or license keys. Official free builds are published via GitHub Releases (`huanxin886/PetitMeow`), with an optional third-party MirrorChyan (`PetitMeow`) accelerated download channel available in Settings.
+PetitMeow itself is permanently free and open source (`AGPL-3.0-only`) with no paid groups or license keys. Official free builds are published via [GitHub Releases](https://github.com/huanxin886/PetitMeow/releases) (`huanxin886/PetitMeow`), alongside an optional third-party [MirrorChyan Fast Download](https://mirrorchyan.com/en/projects?rid=PetitMeow) mirror (`PetitMeow`).
 
 ---
 

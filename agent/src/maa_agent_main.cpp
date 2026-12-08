@@ -28,7 +28,6 @@
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
-#include "petit/thermal_policy.hpp"
 #include "petit/touch_guard.hpp"
 
 namespace {
@@ -77,8 +76,6 @@ void log_from_ctx(std::string_view msg) {
         log_user("WARN", msg.substr(7));
     } else if (msg.rfind("[err] ", 0) == 0) {
         log_user("ERR", msg.substr(6));
-    } else if (msg.rfind("[thermal] ", 0) == 0) {
-        log_user("WARN", std::string("温控：") + std::string(msg.substr(10)));
     } else {
         log_user("INFO", msg);
     }
@@ -588,7 +585,6 @@ struct ActionSession {
     MaaFrameSource frame_source;
     MaaOcrProvider ocr;
     MaaNeuralFishProvider nn_fish;
-    petit::ThermalPolicy thermal;
     petit::CoordMapper mapper;
     petit::BiteDetector bite;
     petit::FoodVision food;
@@ -607,7 +603,6 @@ struct ActionSession {
           frame_source(ctrl),
           ocr(ctx, tasker),
           nn_fish(ctx, tasker, rt.fish_model_rel_path, rt.fish_model_is_multiclass, rt.inference_ep, &mapper),
-          thermal(petit::ThermalPolicy::from_environment()),
           mapper(1280, 720, rt.safe_insets) {
         auto first = frame_source.capture();
         if (first.ok()) {
@@ -639,7 +634,6 @@ struct ActionSession {
         task_ctx.ocr = &ocr;
         task_ctx.clock = &clock;
         task_ctx.mapper = &mapper;
-        task_ctx.thermal = &thermal;
         task_ctx.bite = &bite;
         task_ctx.food = &food;
         task_ctx.dialogue = &dialogue;
@@ -745,7 +739,7 @@ DEFINE_ACTION(act_npc_chat, "PetitNpcChat", true, {
 })
 DEFINE_ACTION(act_fixed_fishing, "PetitFixedFishing", true, {
     const auto r = petit::run_fixed_fishing(ctx, petit::FixedFishingConfig::from_json(p));
-    const bool stopped = (r.reason == petit::FishingStopReason::Stopped || r.reason == petit::FishingStopReason::ThermalPaused);
+    const bool stopped = (r.reason == petit::FishingStopReason::Stopped);
     const bool failed = (r.reason == petit::FishingStopReason::CaptureFailed ||
                          r.reason == petit::FishingStopReason::InvalidCustomStop);
     log_user(failed ? "ERR" : (stopped ? "WARN" : "OK"), format_fishing_summary_cn("定点钓鱼", r));
@@ -818,7 +812,7 @@ DEFINE_ACTION(act_auto_rhythm, "PetitAutoRhythm", true, {
 })
 DEFINE_ACTION(act_auto_reel, "PetitAutoReel", false, {
     const auto r = petit::run_auto_reel(ctx, petit::AutoReelConfig::from_json(p));
-    const bool stopped = (r.reason == petit::FishingStopReason::Stopped || r.reason == petit::FishingStopReason::ThermalPaused);
+    const bool stopped = (r.reason == petit::FishingStopReason::Stopped);
     const bool failed = (r.reason == petit::FishingStopReason::CaptureFailed);
     log_user(failed ? "ERR" : (stopped ? "WARN" : "OK"), format_fishing_summary_cn("自动提竿收线", r));
     return !failed && !ctx.should_stop();

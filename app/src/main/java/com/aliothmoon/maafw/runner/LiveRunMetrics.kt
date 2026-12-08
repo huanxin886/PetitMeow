@@ -1,23 +1,17 @@
 package com.aliothmoon.maafw.runner
 
-import android.content.Context
-import com.aliothmoon.maafw.MaaDispatchers
-import com.aliothmoon.maafw.service.ThermalLevel
-import com.aliothmoon.maafw.service.ThermalPreferences
-import com.aliothmoon.maafw.service.ThermalSnapshot
-import com.aliothmoon.maafw.service.ThermalThresholds
+import com.aliothmoon.maafw.stats.FishingStatsBus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
-import java.io.File
 import kotlin.math.floor
 
 /** Prefix for structured agent telemetry metric lines emitted on stdout (`@@PETIT:METRIC@@ <json>`). */
@@ -180,6 +174,12 @@ fun parsePetitMetricLine(line: String): ParsedMetricPayload? {
         if (k in KNOWN_METRIC_KEYS || k.isBlank()) return@forEach
         val prim = v as? JsonPrimitive ?: return@forEach
         if (!prim.isString) {
+            // 显式捕获 JSON 布尔值（如 is_radiant / is_new / is_gold_shadow）落入 extras，避免被数值分支跳过或歧义处理
+            val boolVal = prim.booleanOrNull
+            if (boolVal != null) {
+                extras[k] = boolVal.toString()
+                return@forEach
+            }
             val num = prim.doubleOrNull
             if (num != null && num.isFinite()) {
                 counters[k] = num
@@ -237,9 +237,6 @@ data class LiveRunMetricsSnapshot(
     val stepCount: Int = 0,
     val counters: Map<String, Double> = emptyMap(),
     val matchScores: Map<String, Double> = emptyMap(),
-    val thermalTempC: Float? = null,
-    val thermalPeakC: Float? = null,
-    val thermalLevel: ThermalLevel = ThermalLevel.NORMAL,
 ) {
     val hasMetrics: Boolean
         get() = fps.hasSamples ||
@@ -248,7 +245,6 @@ data class LiveRunMetricsSnapshot(
             targetsTotal != null ||
             counters.isNotEmpty() ||
             matchScores.isNotEmpty() ||
-            thermalTempC != null ||
             errorCode != null
 
     /** Returns the highest-signal active vision match score for compact strip rendering. */
@@ -266,7 +262,7 @@ data class LiveRunMetricsSnapshot(
 
 /**
  * Thread-safe accumulator merging `@@PETIT:METRIC@@` lines, runner lifecycle ticks,
- * FPS sliding samples, and thermal snapshots into a reactive [StateFlow].
+ * and FPS sliding samples into a reactive [StateFlow].
  */
 class LiveRunMetricsAccumulator(
     windowSize: Int = SlidingFpsTracker.DEFAULT_WINDOW_SIZE,
@@ -286,15 +282,10 @@ class LiveRunMetricsAccumulator(
             fpsTracker.reset()
             counters.clear()
             matchScores.clear()
-            val prevTemp = current.thermalTempC
-            val prevLevel = current.thermalLevel
             current = LiveRunMetricsSnapshot(
                 runId = runId,
                 startedAtMs = startedAtMs,
                 updatedAtMs = startedAtMs,
-                thermalTempC = prevTemp,
-                thermalPeakC = prevTemp,
-                thermalLevel = prevLevel,
             )
             _state.value = current
         }
@@ -387,20 +378,6 @@ class LiveRunMetricsAccumulator(
         }
     }
 
-    fun updateThermal(snapshot: ThermalSnapshot) {
-        synchronized(lock) {
-            val temp = snapshot.tempC.takeIf { it.isFinite() && it > -30f && it < 120f } ?: return
-            val peak = current.thermalPeakC?.let { maxOf(it, temp) } ?: temp
-            current = current.copy(
-                thermalTempC = temp,
-                thermalPeakC = peak,
-                thermalLevel = snapshot.level,
-                updatedAtMs = maxOf(current.updatedAtMs, snapshot.updatedMs),
-            )
-            _state.value = current
-        }
-    }
-
     fun reset() {
         synchronized(lock) {
             fpsTracker.reset()
@@ -428,39 +405,7 @@ object LiveRunMetricsBus {
 
     fun recordMetric(payload: ParsedMetricPayload) {
         default.mergeMetric(payload)
-    }
-
-    fun updateThermal(snapshot: ThermalSnapshot) {
-        default.updateThermal(snapshot)
-    }
-}
-
-/** Non-blocking IO reader for `thermal_state.json` and [ThermalPreferences]. */
-object ThermalStateReader {
-
-    fun parseThermalJson(raw: String): ThermalSnapshot? {
-        val obj = runCatching { METRIC_JSON.parseToJsonElement(raw.trim()) }.getOrNull() as? JsonObject
-            ?: return null
-        val levelWire = obj.nonBlankString("level")?.lowercase() ?: return null
-        val level = ThermalLevel.entries.firstOrNull { it.wire == levelWire } ?: ThermalLevel.NORMAL
-        val tempC = obj.finiteDouble("temp_c")?.toFloat() ?: return null
-        val fpsScale = obj.finiteDouble("fps_scale") ?: level.fpsScale
-        val updatedMs = obj.longValue("updated_ms") ?: 0L
-        return ThermalSnapshot(
-            level = level,
-            tempC = tempC,
-            fpsScale = fpsScale,
-            updatedMs = updatedMs,
-        )
-    }
-
-    suspend fun readSnapshot(stateFile: File): ThermalSnapshot? = withContext(MaaDispatchers.IO) {
-        if (!stateFile.isFile) return@withContext null
-        runCatching { parseThermalJson(stateFile.readText(Charsets.UTF_8)) }.getOrNull()
-    }
-
-    suspend fun readThresholds(context: Context): ThermalThresholds = withContext(MaaDispatchers.IO) {
-        runCatching { ThermalPreferences.load(context) }.getOrDefault(ThermalThresholds())
+        FishingStatsBus.onMetric(payload)
     }
 }
 
