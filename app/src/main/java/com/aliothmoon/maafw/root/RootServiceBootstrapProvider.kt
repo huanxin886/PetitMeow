@@ -31,7 +31,7 @@ class RootServiceBootstrapProvider : ContentProvider() {
             ?: return null
 
         val appBinder = RootServiceBootstrapRegistry.attach(token, binder) ?: run {
-            Timber.w("Root bootstrap token not found: %s", token)
+            Timber.w("Root bootstrap token not found: %s", token.take(8))
             return null
         }
 

@@ -95,7 +95,7 @@ abstract class ProcessServiceConnectorBackend(
                 // 先清旧日志，确保 dump 到的一定是本次启动的产物
                 logFile.delete()
                 val command = buildStartCommand(token, logFile)
-                ServiceBootLogger.event("${eventPrefix}_SPAWN_CALL", "token=$token")
+                ServiceBootLogger.event("${eventPrefix}_SPAWN_CALL", "token=${token.take(8)}…")
                 val handle = spawner.spawn(command)
                 spawned = true
                 awaitBinder(deferred, handle)
