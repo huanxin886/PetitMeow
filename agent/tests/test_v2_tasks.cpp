@@ -747,7 +747,7 @@ PETIT_TEST(CoastalFishingDetectsFishAndPatrolsCleanly) {
     EXPECT_EQ(guard.active_count(), 0);
 }
 
-PETIT_TEST(CoastalFishingFailsAfterTwoConsecutiveMapNavFailures) {
+PETIT_TEST(CoastalFishingDisablesMapNavAfterConsecutiveFailures) {
     FakeClock clock;
     MockTouch touch_be;
     petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
@@ -777,7 +777,7 @@ PETIT_TEST(CoastalFishingFailsAfterTwoConsecutiveMapNavFailures) {
 
     petit::PatrolFishingConfig cfg{};
     // 完全内陆后现在先掉头折返 + 平视扫海，扫海本身就要多拍；
-    // 时长给足才能跑到“连续 2 次地图返海失败”那条安全网
+    // 时长给足才能跑到「连续 2 次地图返海失败 → 本局停用地图」那条降级路径
     cfg.patrol_minutes = 3.0;
     cfg.auto_nav_to_coast = true;
     cfg.use_cached_map = false;
@@ -786,13 +786,14 @@ PETIT_TEST(CoastalFishingFailsAfterTwoConsecutiveMapNavFailures) {
     cfg.auto_claim_footprints = false;
     const auto res = petit::run_coastal_fishing(ctx, cfg);
 
-    EXPECT_FALSE(res.ok);
-    EXPECT_TRUE(res.message.find("游戏重启/掉线") != std::string::npos);
-    int failures = 0;
+    // 地图只是辅助手段：连续给出假岸时应降级到纯视觉继续跑，而不是终结任务。
+    // 真掉线由「连续 90s 无主世界 HUD 且视野无深海」那条独立判据管。
+    EXPECT_TRUE(res.message.find("游戏重启/掉线") == std::string::npos);
+    bool disabled = false;
     for (const auto& l : logs) {
-        if (l.find("地图寻路返海未完全到位") != std::string::npos) ++failures;
+        if (l.find("本局停用地图导航") != std::string::npos) disabled = true;
     }
-    EXPECT_TRUE(failures >= 2);
+    EXPECT_TRUE(disabled);
     EXPECT_EQ(guard.active_count(), 0);
 }
 
