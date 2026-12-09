@@ -139,7 +139,7 @@ class TelemetryController internal constructor(
                 level = SentryLevel.INFO
                 message = Message().apply {
                     message = "dataset-samples"
-                    formatted = "训练数据样本 ${batch.size} 张"
+                    formatted = "dataset samples: ${batch.size}"
                 }
                 setTag("dataset.run", runId)
                 setExtra("dataset.count", batch.size)
