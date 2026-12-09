@@ -2551,17 +2551,33 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 if (found_coast) locked = scanned_side;
             }
         }
-        // 0.24°/px 是标定假设；净偏航不足 90% 就当作没转成，绝不翻侧。
+        // 掉头成功与否只看画面：重新分割一次，海面真的换到另一侧才算过。
         constexpr double kDegPerPx = 0.24;
         const double need_px = 180.0 / std::max(0.10, kDegPerPx);
-        const bool uturn_ok = std::abs(sent_yaw_dx) >= need_px * 0.9;
-        if (uturn_ok) {
+        bool uturn_ok = false;
+        if (!ctx.should_stop()) {
+            if (auto vc = ctx.frames->capture(); vc.ok()) {
+                const CoastalSceneSegment vs = segment_coastal_scene(vc.value.view(), seg_ai, ctx.mapper);
+                const OceanSide now_side = detect_ocean_side(vs.ocean.mask_small.view());
+                if (now_side != OceanSide::None && now_side != pre_turn_side) {
+                    side = now_side;
+                    uturn_ok = true;
+                }
+            }
+        }
+        // 画面看不到海时再用下发量兜底，但仍然要求够 90% 名义量
+        if (!uturn_ok && std::abs(sent_yaw_dx) >= need_px * 0.9) {
+            uturn_ok = true;
             side = (locked != OceanSide::None)
                        ? locked
                        : ((pre_turn_side == OceanSide::Left) ? OceanSide::Right : OceanSide::Left);
-        } else {
-            // 没转够 180°：侧别归零，让主循环用新画面重新检测。
-            // 沿用 pre_turn_side 会让角色继续贴着同一侧走回同一块石头。
+        }
+        if (!uturn_ok) {
+            // 没转够就不能继续往前走：相机只转了一小角度，屏幕上方仍是原方向（往往是内陆）。
+            // 先物理倒退退出碰撞口，再把侧别归零交给主循环用新画面重检。
+            (void)walk_coastal_guarded(ctx, stick, nav, VirtualJoystick::kPi * 0.5, 0.60, pre_turn_side,
+                                       cfg.offset_px_720, false, false, false, false, 0.06, 0.12, 3,
+                                       nullptr, false, seg_ai);
             side = OceanSide::None;
         }
         const double yaw_deg = std::abs(sent_yaw_dx) * kDegPerPx;
