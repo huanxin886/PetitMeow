@@ -2300,6 +2300,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     double last_map_nav_coast_t = -1e9;
     // 地图返海连续失败是重启/掉线的硬信号；单次失败仍保留 20s 冷却恢复机会。
     int map_nav_fail_streak = 0;
+    bool map_nav_disabled = false;
     bool map_nav_fatal = false;
     double hud_missing_since = -1.0;
 
@@ -2322,15 +2323,17 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                        " 次），保留 20s 冷却后再试一次");
             return;
         }
-        map_nav_fatal = true;
-        res.ok = false;
-        res.message = "游戏重启/掉线，交回队列重跑 PetitStartApp";
-        detail::emit_warn(ctx, res.message + "（连续 " + std::to_string(map_nav_fail_streak) +
-                                   " 次地图返海未抵达）");
+        // 连续 4 次都给出站人看不到海的岸点，说明这份离线岛图在当前区域不可信
+        // （雪地/码头/冬季浅色水反复命中假岸）。继续用只会把时间耗在来回寻路上。
+        // 本局停用地图导航降级到纯视觉寻海；真正的掉线另有判据（连续 90s 无 HUD 且视野无深海）。
+        map_nav_disabled = true;
+        map_nav_fail_streak = 0;
+        detail::emit_warn(ctx, "地图返海连续 4 次未见海面，本局停用地图导航，改纯视觉寻海");
     };
 
     auto run_map_nav_to_coast = [&](const char* reason_msg, bool ignore_cooldown = false) -> MapCoastNavOutcome {
         const double now_nav = ctx.clock->now_s();
+        if (map_nav_disabled) return MapCoastNavOutcome::NotRun;
         if (!cfg.auto_nav_to_coast || cfg.patrol_minutes < 0.10 || ctx.should_stop()) {
             return MapCoastNavOutcome::NotRun;
         }
