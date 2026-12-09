@@ -165,6 +165,10 @@ internal interface TelemetryRuntime {
     fun addBreadcrumb(breadcrumb: Breadcrumb)
     fun captureEvent(event: SentryEvent): String
     fun captureEventWithMaskedSnapshot(event: SentryEvent, jpegBytes: ByteArray?): String = captureEvent(event)
+
+    /** 多附件上传（训练样本批量）；默认退化为只发事件 */
+    fun captureEventWithAttachments(event: SentryEvent, attachments: List<Pair<String, ByteArray>>): String =
+        captureEvent(event)
     fun captureLog(level: SentryLogLevel, attributes: Map<String, Any>, body: String)
 }
 
@@ -277,6 +281,19 @@ internal class SentryTelemetryRuntime(
             "image/jpeg",
         )
         val hint = io.sentry.Hint().apply { addAttachment(snapshot) }
+        return Sentry.captureEvent(event, hint).toString()
+    }
+
+    override fun captureEventWithAttachments(
+        event: SentryEvent,
+        attachments: List<Pair<String, ByteArray>>,
+    ): String {
+        if (attachments.isEmpty()) return captureEvent(event)
+        val hint = io.sentry.Hint()
+        for ((name, bytes) in attachments) {
+            if (bytes.isEmpty()) continue
+            hint.addAttachment(io.sentry.Attachment(bytes, name, "image/jpeg"))
+        }
         return Sentry.captureEvent(event, hint).toString()
     }
 

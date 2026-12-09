@@ -2137,6 +2137,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     const bool one_way = (cfg.patrol_mode == "one_way" || cfg.patrol_mode == "single_pass");
     const bool use_contour_2d = (cfg.shore_mode != "legacy_1d");
     const double base_contour_offset = std::clamp(cfg.contour_offset_px_720, 45.0, 220.0);
+    // 1D 扫描线兜底也必须用同一条轨道偏移，否则 55/165 两套目标会在等高线与 1D 之间来回拉扯。
+    const double coast_track_offset = use_contour_2d ? base_contour_offset : std::clamp(cfg.offset_px_720, 45.0, 220.0);
     // 地图寻路仅用于开局从内陆走到海边；一旦抵达海岸立即停用地图干预，全程交给电脑端纯视觉+ONNX 算法巡海。
     bool coast_patrol_use_map_nav = nav.active();
     double last_hb_t = start_t;
@@ -2181,7 +2183,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                        ",fish=" + std::string(fish_ai ? "1" : "0") +
                                        ",reticle=" + std::string(has_reticle_ai ? "1" : "0") + ")")
                                     : std::string()) +
-                               (cfg.auto_claim_footprints ? " + 自动领足迹" : ""));
+                               (cfg.auto_claim_footprints ? " + 自动领足迹=开" : " + 自动领足迹=关"));
 
     PatrolSessionStats session_stats{"coastal_fishing", "coastal", {}, start_t, 0, 0};
     bool session_interrupted = false;
@@ -2249,10 +2251,32 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     nav_trk.init(nav, start_t);
     std::optional<Point> exclude_xy;
     double last_map_nav_coast_t = -1e9;
+    // 地图返海连续失败是重启/掉线的硬信号；单次失败仍保留 20s 冷却恢复机会。
+    int map_nav_fail_streak = 0;
+    bool map_nav_fatal = false;
+    double hud_missing_since = -1.0;
 
     enum class MapCoastNavOutcome { NotRun, RanNotArrived, RanArrived };
     // 统一地图返海寻路：当周围视野确实找不到海面时（而非仅轻度拐弯），直接调用离线岛图 A* + 实时 M 图外海方位兜底
     // 走回开阔海滩，避免在内陆/草地/悬崖盲目原地 360° 四处乱转；抵岸后立刻锁俯视并交回纯视觉+ONNX 巡海。
+    auto record_map_nav_outcome = [&](MapCoastNavOutcome outcome) {
+        if (outcome == MapCoastNavOutcome::NotRun || ctx.should_stop()) return;
+        if (outcome == MapCoastNavOutcome::RanArrived) {
+            map_nav_fail_streak = 0;
+            return;
+        }
+        ++map_nav_fail_streak;
+        if (map_nav_fail_streak < 2) {
+            detail::emit_warn(ctx, "地图返海未抵达（第 1 次），保留 20s 冷却后再试一次");
+            return;
+        }
+        map_nav_fatal = true;
+        res.ok = false;
+        res.message = "游戏重启/掉线，交回队列重跑 PetitStartApp";
+        detail::emit_warn(ctx, res.message + "（连续 " + std::to_string(map_nav_fail_streak) +
+                                   " 次地图返海未抵达）");
+    };
+
     auto run_map_nav_to_coast = [&](const char* reason_msg, bool ignore_cooldown = false) -> MapCoastNavOutcome {
         const double now_nav = ctx.clock->now_s();
         if (!cfg.auto_nav_to_coast || cfg.patrol_minutes < 0.10 || ctx.should_stop()) {
@@ -2277,7 +2301,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         const double coast_timeout_s = std::min(80.0, std::max(8.0, rem_s * 0.55));
         const bool allow_m_fallback = (cfg.patrol_minutes >= 0.50);
         if (!nav.active() && !allow_m_fallback) {
-            return touched_world ? MapCoastNavOutcome::RanNotArrived : MapCoastNavOutcome::NotRun;
+            const MapCoastNavOutcome early =
+                touched_world ? MapCoastNavOutcome::RanNotArrived : MapCoastNavOutcome::NotRun;
+            record_map_nav_outcome(early);
+            return early;
         }
         detail::emit_info(ctx, reason_msg);
         const auto cn = nav.navigate_to_coast(ctx, stick, coast_timeout_s, allow_m_fallback);
@@ -2311,7 +2338,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         }
         coast_patrol_use_map_nav = false;
         nav_trk.reset(after_t);
-        return (cn.arrived || side != OceanSide::None) ? MapCoastNavOutcome::RanArrived : MapCoastNavOutcome::RanNotArrived;
+        const MapCoastNavOutcome outcome =
+            (cn.arrived || side != OceanSide::None) ? MapCoastNavOutcome::RanArrived
+                                                    : MapCoastNavOutcome::RanNotArrived;
+        record_map_nav_outcome(outcome);
+        return outcome;
     };
 
     auto do_turn_around = [&]() {
@@ -2483,6 +2514,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     };
 
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
+        if (map_nav_fatal) break;
         if (eff_max_catches > 0 && res.total_catches >= eff_max_catches) {
             res.message = "已达目标上鱼数（" + std::to_string(res.total_catches) + " 条）";
             detail::emit_info(ctx, "已满足停止条件（" + res.message + "），海岸巡海钓鱼安全收尾");
@@ -2612,6 +2644,22 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         const CoastalSceneSegment scene = segment_coastal_scene(fv, seg_ai, ctx.mapper);
         const OceanSegmentResult& ocean = scene.ocean;
         const Image& pier_mask = scene.pier_mask_small;
+        // 重启/掉线时截图仍成功，只能靠「无主世界 HUD + 无深海」持续超时判定；90s 已越过登录/热更/加载的正常窗口。
+        if (ctx.hud_probe != nullptr && ctx.mapper != nullptr) {
+            const bool hud_ready = ctx.hud_probe->is_idle_hud(fv, *ctx.mapper);
+            if (!hud_ready && scene.raw_deep_ocean_ratio <= 0.0) {
+                if (hud_missing_since < 0.0) hud_missing_since = now;
+                if ((now - hud_missing_since) >= 90.0) {
+                    map_nav_fatal = true;
+                    res.ok = false;
+                    res.message = "游戏重启/掉线，交回队列重跑 PetitStartApp";
+                    detail::emit_warn(ctx, "连续 90s 无主世界 HUD 且视野无深海，判定游戏重启/掉线，交回队列重跑 PetitStartApp");
+                    break;
+                }
+            } else {
+                hud_missing_since = -1.0;
+            }
+        }
         // 首帧若位于内陆（无明显海面）：优先执行 auto_nav_to_coast 走到海边；
         // 一旦抵达海边（或开局已在海边），立即停用离线地图寻路干预，全程使用电脑端纯视觉+ONNX 巡海算法。
         if (!startup_coast_checked) {
@@ -2730,7 +2778,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                             ? (" / 足迹 " + std::to_string(res.footprints_claimed))
                                             : std::string()));
         }
-        const auto coast = analyze_coastline(steer_mask_view, side, cfg.offset_px_720);
+        const auto coast = analyze_coastline(steer_mask_view, side, coast_track_offset);
 
         // 0. 仅在尚未抵达海岸、仍处于地图返海过渡态时允许地图区域检查；抵达海边后全程使用电脑端纯视觉+ONNX 巡海。
         bool out_of_zone = false;
@@ -3182,9 +3230,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         const double wading_bias = (coast.feet_water_ratio >= 0.42) ? 38.0 : 0.0;
         const double contour_offset =
             base_contour_offset + ((now < contour_bump_boost_until) ? 65.0 : 0.0) + wading_bias;
+        // 等高线必须贴真实水线：白浪扩展掩膜只用于扫海/找回海边，不能作为轨道基准。
         const std::optional<Contour2DPlan> contour_plan =
             (use_contour_2d && coast.ocean_ratio >= 0.03 && side != OceanSide::None)
-                ? plan_coastal_contour_2d(steer_mask_view, side, pier_mask.view(), contour_offset)
+                ? plan_coastal_contour_2d(ocean.mask_small.view(), side, pier_mask.view(), contour_offset)
                 : std::nullopt;
 
         const auto glide = evaluate_bridge_glide(coast, prev_ahead_x);
@@ -3326,6 +3375,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             }
         } else {
             lost_coast_streak = 0;
+            map_nav_fail_streak = 0;
             glide_until = -1e9;
             prev_ahead_x = coast.ahead_edge_x_720;
             if (bypass_stage == 0 && !out_of_zone) {

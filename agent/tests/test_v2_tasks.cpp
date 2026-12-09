@@ -20,6 +20,11 @@
 #include "petit/touch_guard.hpp"
 #include "../src/task_internal.hpp"
 
+namespace petit::detail {
+double reticle_deadbeat_axis(double stick_720, double err_720, double gain);
+std::pair<double, double> reticle_near_miss_offset(double dist_720, int miss_streak, int micro_idx);
+} // namespace petit::detail
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -687,6 +692,98 @@ PETIT_TEST(CoastalFishingDetectsFishAndPatrolsCleanly) {
     EXPECT_TRUE(r.ok);
     EXPECT_TRUE(r.fish_sighted >= 1);
     EXPECT_TRUE(r.casts_attempted >= 1);
+    EXPECT_EQ(guard.active_count(), 0);
+}
+
+PETIT_TEST(CoastalFishingFailsAfterTwoConsecutiveMapNavFailures) {
+    FakeClock clock;
+    MockTouch touch_be;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    int frame_no = 0;
+    std::vector<std::string> logs;
+
+    ScriptFrameSource frames{[&](int) {
+        if (frame_no++ < 2) {
+            petit::Image sea(320, 180, 3);
+            sea.fill_bgr(185, 205, 215);
+            sea.fill_rect_bgr({0, 0, 145, 180}, 195, 125, 18);
+            return sea;
+        }
+        petit::Image land(320, 180, 3);
+        land.fill_bgr(45, 165, 55);
+        return land;
+    }};
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    petit::PatrolFishingConfig cfg{};
+    cfg.patrol_minutes = 0.99;
+    cfg.auto_nav_to_coast = true;
+    cfg.use_cached_map = false;
+    cfg.use_onnx = false;
+    cfg.auto_eat = false;
+    cfg.auto_claim_footprints = false;
+    const auto res = petit::run_coastal_fishing(ctx, cfg);
+
+    EXPECT_FALSE(res.ok);
+    EXPECT_TRUE(res.message.find("游戏重启/掉线") != std::string::npos);
+    int failures = 0;
+    for (const auto& l : logs) {
+        if (l.find("地图寻路返海未完全到位") != std::string::npos) ++failures;
+    }
+    EXPECT_TRUE(failures >= 2);
+    EXPECT_EQ(guard.active_count(), 0);
+}
+
+PETIT_TEST(CoastalFishingSingleMapNavFailureThenRecoveryKeepsOk) {
+    FakeClock clock;
+    MockTouch touch_be;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    int frame_no = 0;
+    bool map_nav_failed_once = false;
+    std::vector<std::string> logs;
+
+    ScriptFrameSource frames{[&](int) {
+        for (const auto& l : logs) {
+            if (l.find("地图寻路返海未完全到位") != std::string::npos) map_nav_failed_once = true;
+        }
+        if (frame_no++ < 2 || map_nav_failed_once) {
+            petit::Image sea(320, 180, 3);
+            sea.fill_bgr(185, 205, 215);
+            sea.fill_rect_bgr({0, 0, 145, 180}, 195, 125, 18);
+            return sea;
+        }
+        petit::Image land(320, 180, 3);
+        land.fill_bgr(45, 165, 55);
+        return land;
+    }};
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    petit::PatrolFishingConfig cfg{};
+    cfg.patrol_minutes = 0.50;
+    cfg.auto_nav_to_coast = true;
+    cfg.use_cached_map = false;
+    cfg.use_onnx = false;
+    cfg.auto_eat = false;
+    cfg.auto_claim_footprints = false;
+    const auto res = petit::run_coastal_fishing(ctx, cfg);
+
+    EXPECT_TRUE(map_nav_failed_once);
+    EXPECT_TRUE(res.ok);
+    EXPECT_TRUE(res.message.find("游戏重启/掉线") == std::string::npos);
     EXPECT_EQ(guard.active_count(), 0);
 }
 
@@ -1424,9 +1521,9 @@ PETIT_TEST(CoastalFishingPierBypassDeadEndBudgetAndStopSafety) {
                 img.fill_rect_bgr({0, 0, 102, 180}, 195, 125, 18);
                 img.fill_rect_bgr({102, 120, 32, 40}, 55, 105, 165);
             } else {
-                // 阶段 3：码头消失 (<3500)，晴天浅水原始海面仅 ~10.4% (<0.14)，叠加连通冷白浪后 >= 18% -> 安全移交！
-                img.fill_rect_bgr({0, 0, 108, 180}, 195, 125, 18);
-                img.fill_rect_bgr({108, 26, 38, 148}, 235, 232, 225);
+                // 阶段 3：码头消失 (<3500)，晴天浅水原始海面 ~13% (<0.14)，叠加紧贴水线的连通冷白浪后 >= 14% -> 安全移交！
+                img.fill_rect_bgr({0, 0, 118, 180}, 195, 125, 18);
+                img.fill_rect_bgr({118, 26, 38, 148}, 235, 232, 225);
                 if (idx >= 11) stop_flag = true;
             }
             return img;
@@ -1593,9 +1690,9 @@ PETIT_TEST(CoastalFishingPierBypassDeadEndBudgetAndStopSafety) {
                 img.fill_rect_bgr({0, 0, 102, 180}, 195, 125, 18);
                 img.fill_rect_bgr({102, 120, 32, 40}, 55, 105, 165);
             } else {
-                // 第 10+ 帧：浅水白浪归岸移交。
-                img.fill_rect_bgr({0, 0, 108, 180}, 195, 125, 18);
-                img.fill_rect_bgr({108, 26, 38, 148}, 235, 232, 225);
+                // 第 10+ 帧：浅水白浪归岸移交（0.03*w 只并入贴水线浪花，原始海面需 >=14% 才够移交）。
+                img.fill_rect_bgr({0, 0, 118, 180}, 195, 125, 18);
+                img.fill_rect_bgr({118, 26, 38, 148}, 235, 232, 225);
                 if (idx >= 13) stop_flag = true;
             }
             return img;
@@ -1896,7 +1993,7 @@ PETIT_TEST(AimAndCastRefinesOffCenterHitTowardFishCenterBeforeRelease) {
     hit_tpl.fill_rect_bgr({9, 5, 6, 20}, 248, 248, 248);
     hit_tpl.fill_rect_bgr({6, 11, 12, 8}, 252, 252, 252);
 
-    auto make_solid_at = [&](int cx, int cy) {
+    auto make_solid_at = [&](int cx, int cy, bool solid = true) {
         petit::Image img(1280, 720, 3);
         img.fill_bgr(190, 120, 20);
         for (int y = 0; y < hit_tpl.height(); ++y) {
@@ -1906,6 +2003,7 @@ PETIT_TEST(AimAndCastRefinesOffCenterHitTowardFishCenterBeforeRelease) {
             }
         }
         for (int a = 0; a < 360; ++a) {
+            if (!solid && ((a / 15) % 2 == 1)) continue;
             const double rad = static_cast<double>(a) * kPi / 180.0;
             for (int t = -2; t <= 2; ++t) {
                 const int px = static_cast<int>(std::lround(cx + (56.0 + t) * std::cos(rad)));
@@ -2025,15 +2123,12 @@ PETIT_TEST(AimAndCastRefinesOffCenterHitTowardFishCenterBeforeRelease) {
         const double t0 = clock4.now_s();
         MoveTrackTouch tb4;
         petit::TouchGuard guard4(tb4, petit::capability_for_backend(petit::BackendMode::Shizuku));
-        // 每帧在 x=675 与 x=695 间交替移动（moved=20px 不触发 clamp_streak），模拟持续无真实鱼影的陈旧亮圈直至超过 3.0s。
-        const petit::Image alt_a = make_solid_at(675, 328);
-        const petit::Image alt_b = make_solid_at(695, 328);
+        // 每帧保持虚线 miss 在与鱼心重合的位置，验证近距冻结不会把圈推走；超过 3.0s 后迟到的亮圈必须因鱼影陈旧而安全取消。
+        const petit::Image stale_miss = make_solid_at(735, 328, false);
         const petit::Image late_center = make_solid_at(735, 328);
-        int idx4 = 0;
         ScriptFrameSource frames4{[&](int) {
-            ++idx4;
             if ((clock4.now_s() - t0) > 3.30) return late_center.clone();
-            return ((idx4 % 2) == 0) ? alt_a.clone() : alt_b.clone();
+            return stale_miss.clone();
         }};
         auto empty_live_fish = [](const petit::ImageView&) {
             return std::vector<petit::FishShadow>{};
@@ -2072,6 +2167,38 @@ PETIT_TEST(AimAndCastRefinesOffCenterHitTowardFishCenterBeforeRelease) {
         EXPECT_TRUE(x3 <= x2 + 1e-6);
         EXPECT_TRUE(y2 >= y1 - 1e-6);
         EXPECT_TRUE(y3 >= y2 - 1e-6);
+    }
+}
+
+// 11f. deadbeat 数学验证：k=2.5、误差 100px 时一次 move 必须落进 5px 内。
+PETIT_TEST(ReticleDeadbeatEliminatesErrorInOneMove) {
+    constexpr double kGain = 2.5;
+    double stick_720 = 0.0;
+    double err_720 = 100.0;
+    const double next = petit::detail::reticle_deadbeat_axis(stick_720, err_720, kGain);
+    const double finger_move = next - stick_720;
+    EXPECT_NEAR(finger_move, 40.0, 1e-9);
+    err_720 -= finger_move * kGain;
+    EXPECT_TRUE(std::abs(err_720) <= 5.0);
+}
+
+// 11g. dist=15 的 miss 前两帧必须完全稳杆；第 3 帧起也只允许 <=6px，绝不能复用旧的 14/28/42px 六边形微扫。
+PETIT_TEST(ReticleNearMissUsesBoundedSearchOnlyAfterThreeFrames) {
+    const auto wait_first = petit::detail::reticle_near_miss_offset(15.0, 1, 0);
+    const auto wait_second = petit::detail::reticle_near_miss_offset(15.0, 2, 0);
+    EXPECT_NEAR(wait_first.first, 0.0, 1e-9);
+    EXPECT_NEAR(wait_first.second, 0.0, 1e-9);
+    EXPECT_NEAR(wait_second.first, 0.0, 1e-9);
+    EXPECT_NEAR(wait_second.second, 0.0, 1e-9);
+
+    const auto frozen = petit::detail::reticle_near_miss_offset(12.0, 10, 0);
+    EXPECT_NEAR(frozen.first, 0.0, 1e-9);
+    EXPECT_NEAR(frozen.second, 0.0, 1e-9);
+
+    for (int i = 0; i < 8; ++i) {
+        const auto off = petit::detail::reticle_near_miss_offset(15.0, 3, i);
+        const double mag = std::hypot(off.first, off.second);
+        EXPECT_TRUE(mag >= 4.0 && mag <= 6.0);
     }
 }
 

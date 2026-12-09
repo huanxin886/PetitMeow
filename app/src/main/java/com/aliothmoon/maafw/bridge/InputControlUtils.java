@@ -90,6 +90,9 @@ public final class InputControlUtils {
             coord.pressure = (cancel || i == liftingIndex) ? 0.0f : 1.0f;
             coord.size = 1.0f;
         }
+        // 单指走与 shell `input` 完全同构的构造。
+        // 注意：不能在这写 `if (n == 1)` 调 14 参单指针重载——本工程 javac 开了 -Werror，
+        // 那个重载在部分 SDK 上会因参数类型推断报 lossy conversion 而中断构建。
         return MotionEvent.obtain(
                 gestureDownTime, eventTime, action,
                 n, POINTER_PROPERTIES, POINTER_COORDS,
@@ -167,6 +170,10 @@ public final class InputControlUtils {
 
     @SuppressWarnings("BooleanMethodIsAlwaysInverted")
     private static boolean setDisplayId(InputEvent event, int displayId) {
+        // 只能用 hidden 的 InputManager.setDisplayId：公开的 MotionEvent.setDisplayId(int)
+        // 不在 SDK 里（它只在 framework 内部对 input 命令可见），这也意味着 displayId
+        // 已经是 App 侧能做到的最好状态。injectInputEvent 在本机被 DROPPED 的原因在
+        // InputDispatcher 侧，不在这里，所以 Keep 住直注入、失败时走 shell 兵底。
         return displayId == 0 || InputManager.setDisplayId(event, displayId);
     }
 

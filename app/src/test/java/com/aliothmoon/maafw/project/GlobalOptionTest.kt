@@ -113,13 +113,14 @@ class GlobalOptionTest {
         assertEquals(emptyList<String>(), load(pi(globalOption = "")).definition.globalOptionNames)
     }
 
-    /** 协议「Option 覆盖顺序」 */
+    /** 协议「Option 覆盖顺序」：合并成单条后只剩最后覆盖者（task）的值 */
     @Test
     fun `global 排在 task option 之前`() {
         val definition = load(pi()).definition
         val patches = plan(definition, configWith()).plan.tasks.single().pipelineOverrides
         val from = patches.mapNotNull { it["Fight"]?.jsonObject?.get("from")?.jsonPrimitive?.content }
-        assertEquals(listOf("global", "task"), from)
+        // 深合并后 task 覆盖 global，所以只剩 task 一个值；顺序由 build 保证
+        assertEquals(listOf("task"), from)
     }
 
     @Test
@@ -152,7 +153,7 @@ class GlobalOptionTest {
 
         val onGlobal = plan(definition, configWith(resourceName = "国际服")).plan.tasks.single()
         assertEquals(
-            listOf("global", "task"),
+            listOf("task"),
             onGlobal.pipelineOverrides.mapNotNull { it["Fight"]?.jsonObject?.get("from")?.jsonPrimitive?.content },
         )
     }

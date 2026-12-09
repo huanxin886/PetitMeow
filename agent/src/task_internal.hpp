@@ -159,6 +159,12 @@ inline void click_hit_or(TaskContext& ctx, const std::optional<OcrHit>& hit, con
 inline bool hold_click_action(TaskContext& ctx, const Point& pt, double hold_s = 0.42) {
     if (!ctx.touch || !ctx.clock) return false;
     if (!ctx.touch->down(0, pt.x, pt.y)) return false;
+    // 按下后补一次同点 move，让手势轨迹连续
+    //
+    // 虚拟屏（MaaFwVirtualDisplay）的 down/up 是两次独立注入，中间没有事件；
+    // 部分引擎把这种序列当成“按下即抖一下就抬”而不触发长按（实测帧差恒为 0）。
+    // 同点 move 对单点点击语义无影响，但能让长按被正确识别。
+    (void)ctx.touch->move(0, pt.x, pt.y);
     const double dur = std::clamp(hold_s, 0.05, 1.5);
     const double deadline = ctx.clock->now_s() + dur;
     while (!ctx.should_stop()) {

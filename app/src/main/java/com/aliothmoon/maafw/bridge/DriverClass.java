@@ -113,6 +113,12 @@ public final class DriverClass {
      */
     public static boolean touchDown(int x, int y, int contact, int displayId) {
         InputControlUtils.TouchResult result = InputControlUtils.down(x, y, contact, displayId);
+        if (result == InputControlUtils.TouchResult.DROPPED) {
+            // 窗口刚可见（游戏还在加载）时 dispatcher 会判「该坐标无可触摸窗口」并丢掉 DOWN，
+            // 一个 40ms 的延迟重试就能覆盖这个窗口；仍丢也照旧返回 true，不改 ADB 控制器的语义
+            SystemClock.sleep(40);
+            result = InputControlUtils.down(x, y, contact, displayId);
+        }
         if (result == InputControlUtils.TouchResult.DELIVERED) {
             downAt.put(contact, SystemClock.uptimeMillis());
             moved.remove(contact);

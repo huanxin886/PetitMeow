@@ -462,8 +462,8 @@
     <string name="dialog_cannot_start">Cannot start</string>
     <string name="dialog_ok">OK</string>
     <string name="settings_dataset_capture">Training data capture</string>
-    <string name="settings_dataset_capture_desc">Saves one frame when a stall, fish shadow, obstacle or bite is detected (bottom-right nickname is masked). Stays on this device, never uploaded.</string>
-    <string name="settings_dataset_usage">%1$d frames \u00b7 %2$s kept, ready to export for training</string>
+    <string name="settings_dataset_capture_desc">Saves one frame when a stall, fish shadow, obstacle or bite is detected (UID masked), then uploads it to the telemetry service after the run to train the model.</string>
+    <string name="settings_dataset_usage">%1$d frames \u00b7 %2$s kept; uploaded samples are cleared before the next run</string>
     <string name="settings_dataset_export">Export dataset</string>
     <string name="settings_dataset_exported">Exported %1$d frames (%2$s). The local copy is cleared before the next run starts.</string>
     <string name="settings_dataset_export_failed">Export failed; the samples are still on this device.</string>

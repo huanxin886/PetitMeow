@@ -39,6 +39,10 @@ object DatasetCaptureBus {
     @Volatile
     private var rootDir: File? = null
 
+    /** 由 [com.aliothmoon.maafw.telemetry.TelemetryController] 注册：把一批压缩样本交给遥测通道 */
+    @Volatile
+    var uploader: (suspend (String, List<DatasetCaptureStore.UploadSample>) -> Unit)? = null
+
     init {
         scope.launch {
             for (job in queue) {
@@ -80,7 +84,25 @@ object DatasetCaptureBus {
     }
 
     fun end() {
+        val current = session ?: return
         session = null
+        val sink = uploader ?: return
+        // 上传在独立协程：finalize 要等收尾钩子落完，不能被网络拖住
+        scope.launch {
+            val samples = runCatching { current.store.collectForUpload(current.runId) }
+                .getOrElse {
+                    Timber.w(it, "DatasetCapture: collect for upload failed")
+                    return@launch
+                }
+            if (samples.isEmpty()) return@launch
+            runCatching { sink(current.runId, samples) }
+                .onSuccess {
+                    // 上传成功才允许下次开跑前清盘
+                    current.store.markExported(current.runId)
+                    Timber.i("DatasetCapture: uploaded %d samples (%s)", samples.size, current.runId)
+                }
+                .onFailure { Timber.w(it, "DatasetCapture: upload failed") }
+        }
     }
 
     /** 当前轮的统计；未开始采集时返回 null */

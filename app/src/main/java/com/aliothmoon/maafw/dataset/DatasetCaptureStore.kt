@@ -4,10 +4,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.aliothmoon.maafw.capability.UidMasker
 import com.aliothmoon.maafw.runner.PetitShot
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -140,6 +143,32 @@ class DatasetCaptureStore(
 
     fun totalBytes(): Long = dirSize(pendingDir)
 
+    /**
+     * 把本轮样本压成 JPEG 供上传
+     *
+     * 训练侧看的是鱼影/石头/咬钩的细节，所以 quality 92（720×1600 约 200~300KB，
+     * 与 PNG 相比几乎看不出差异）。[maxTotalBytes] 是单批上限，Sentry 默认单事件
+     * 20MB，留出余量按 15MB 切。
+     */
+    suspend fun collectForUpload(
+        runId: String,
+        quality: Int = UPLOAD_JPEG_QUALITY,
+        maxTotalBytes: Long = UPLOAD_BATCH_BYTES,
+    ): List<UploadSample> = withContext(Dispatchers.IO) {
+        val dir = File(pendingDir, runId)
+        if (!dir.isDirectory) return@withContext emptyList()
+        val out = mutableListOf<UploadSample>()
+        var total = 0L
+        for (file in dir.walkTopDown().filter { it.isFile && it.extension == "png" }.sortedBy { it.name }) {
+            if (total >= maxTotalBytes) break
+            val bytes = runCatching { compressToJpeg(file, quality) }.getOrNull() ?: continue
+            if (bytes.isEmpty() || total + bytes.size > maxTotalBytes) break
+            out += UploadSample(file.nameWithoutExtension + ".jpg", bytes)
+            total += bytes.size
+        }
+        out
+    }
+
     fun pendingRuns(): List<PendingRun> {
         val dirs = pendingDir.listFiles()?.filter { it.isDirectory } ?: return emptyList()
         return dirs.map { dir ->
@@ -177,6 +206,9 @@ class DatasetCaptureStore(
 
     data class CaptureStats(val saved: Int, val limit: Int)
 
+    /** 待上传的压缩样本（JPEG） */
+    data class UploadSample(val name: String, val bytes: ByteArray)
+
     data class PendingRun(
         val runId: String,
         val files: Int,
@@ -198,6 +230,12 @@ class DatasetCaptureStore(
 
         /** 全局上限；超了从最旧目录删起 */
         const val MAX_TOTAL_BYTES = 2L * 1024 * 1024 * 1024
+
+        /** 上传压缩质量：训练要细节，92 在 720×1600 下约 200~300KB/张 */
+        const val UPLOAD_JPEG_QUALITY = 92
+
+        /** 单批上传上限（Sentry 默认单事件 20MB，留 5MB 余量） */
+        const val UPLOAD_BATCH_BYTES = 15L * 1024 * 1024
 
         internal fun safeSegment(raw: String): String =
             raw.trim().map { if (it.isLetterOrDigit() || it == '_' || it == '-') it else '_' }
@@ -221,6 +259,20 @@ private fun defaultMaskInPlace(file: File): Boolean = runCatching {
 }.getOrElse {
     Timber.w(it, "DatasetCapture: mask failed for %s", file.name)
     false
+}
+
+/** 上传前把遮黑后的 PNG 压成 JPEG；训练侧不存 PNG 原图，省一半以上流量 */
+private fun compressToJpeg(file: File, quality: Int): ByteArray {
+    val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+    val bitmap = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return ByteArray(0)
+    return try {
+        ByteArrayOutputStream().use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(1, 100), out)
+            out.toByteArray()
+        }
+    } finally {
+        bitmap.recycle()
+    }
 }
 
 /** 供导出脚本与设置页共用的元数据行（字段名与 `index.jsonl` 对齐） */

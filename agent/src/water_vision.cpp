@@ -848,12 +848,15 @@ Image extend_ocean_with_surf(const ImageView& bgr_frame,
     };
     mask_exclusions(cool_surf);
 
-    // 用精确 O(W*H) L2 欧氏距离场构建近海扩张带（dist <= 0.125*w，等效 640x360 上 80px 膨胀）。
+    // 用精确 O(W*H) L2 欧氏距离场构建近海扩张带。
+    // 0.03*w 是「掩膜宽度比例」：320x180 工作掩膜上约 9.6px（720p 约 38px），只并入紧贴水线的浪花；
+    // 0.125*w 会把轨道基准推到白浪外缘（720p 最多 160px），导致巡海角色离真实水线过远。
     const std::vector<float> dist = compute_edt_l2(ocean_mask);
     if (dist.size() != static_cast<std::size_t>(w) * static_cast<std::size_t>(h)) {
         return Image::from_view(ocean_mask);
     }
-    const float max_near_dist = 0.125f * static_cast<float>(w);
+    constexpr float kNearSurfExpandWidthFrac = 0.03f;
+    const float max_near_dist = kNearSurfExpandWidthFrac * static_cast<float>(w);
     const int ground_y0 = std::clamp(static_cast<int>(std::lround(h * 0.30)), 0, std::max(0, h - 1));
     int far_ground_total = 0;
     int far_ground_cool = 0;

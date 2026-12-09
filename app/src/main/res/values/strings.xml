@@ -454,8 +454,8 @@
     <string name="dialog_cannot_start">无法开始</string>
     <string name="dialog_ok">知道了</string>
     <string name="settings_dataset_capture">训练数据采集</string>
-    <string name="settings_dataset_capture_desc">命中卡住、鱼影、障碍与咬钩时自动存一帧（右下角昵称已涂黑），只留在本机，不上报</string>
-    <string name="settings_dataset_usage">已保留 %1$d 张 · %2$s，可导出给训练脚本</string>
+    <string name="settings_dataset_capture_desc">命中卡住、鱼影、障碍与咬钩时自动存一帧（右下角 UID 已涂黑），任务结束后**压缩上传到遥测服务**用于训练模型</string>
+    <string name="settings_dataset_usage">已保留 %1$d 张 · %2$s；上传成功后会在下次开始任务前清理</string>
     <string name="settings_dataset_export">导出数据集</string>
     <string name="settings_dataset_exported">已导出 %1$d 张（%2$s），本地副本会在下次开始任务前清理</string>
     <string name="settings_dataset_export_failed">导出失败，样本仍保留在本机</string>
