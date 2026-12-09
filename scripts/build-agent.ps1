@@ -14,6 +14,8 @@ param(
     [switch]$HostOnly,
     [switch]$AndroidOnly,
     [switch]$Clean,
+    # 跳过 ctest：用于改一个常量就想装机验证的快速迭代，推送前必须带测试跑一遍
+    [switch]$SkipTests,
     [ValidateSet("Release", "RelWithDebInfo", "Debug")]
     [string]$BuildType = "Release",
     [string]$NdkDir = "",
@@ -137,9 +139,13 @@ if (-not $AndroidOnly) {
     & $cmake --build $HostBuildDir --parallel
     if ($LASTEXITCODE -ne 0) { throw "宿主机编译失败。" }
 
-    Write-Host "[petit-agent] 运行 ctest 离线单元测试 ..."
-    & ctest --test-dir $HostBuildDir --output-on-failure
-    if ($LASTEXITCODE -ne 0) { throw "离线单元测试未全部通过。" }
+    if ($SkipTests) {
+        Write-Host "[petit-agent] 已指定 -SkipTests，跳过 ctest（推送前必须补跑一次）"
+    } else {
+        Write-Host "[petit-agent] 运行 ctest 离线单元测试 ..."
+        & ctest --test-dir $HostBuildDir --output-on-failure
+        if ($LASTEXITCODE -ne 0) { throw "离线单元测试未全部通过。" }
+    }
 }
 
 if (-not $HostOnly) {

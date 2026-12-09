@@ -341,7 +341,12 @@ OceanSide detect_ocean_side(const ImageView& mask_small) {
     const int half_area = std::max(1, mid * std::max(1, y1 - y0));
     const int left_cnt = count_nonzero(mask_small, {0, y0, mid, y1 - y0});
     const int right_cnt = count_nonzero(mask_small, {mid, y0, w - mid, y1 - y0});
-    const double lr = static_cast<double>(left_cnt) / half_area;
+    // 左右半区的 HUD 遮挡量不同：左下摇杆 + 左上任务条吃掉左半约 39% 面积，
+    // 右半只有约 8%。同一片海在左侧时像素计数天然偏少，实测要 1.87 倍面积
+    // 才能判成 Left，于是海在左时经常被误判为 Right，接着就往内陆转。
+    // 这里用 1.35 的保守补偿缩小偏差（不取全量 1.87，避免对称海湾反复抖动）。
+    constexpr double kLeftHudCompensation = 1.35;
+    const double lr = static_cast<double>(left_cnt) * kLeftHudCompensation / half_area;
     const double rr = static_cast<double>(right_cnt) / half_area;
     if (std::max(lr, rr) < 0.04) return OceanSide::None;
     return (lr >= rr) ? OceanSide::Left : OceanSide::Right;

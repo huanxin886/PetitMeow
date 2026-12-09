@@ -2408,6 +2408,27 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                            false, true, false, true, 0.06, 0.12, 3, nullptr, false, seg_ai);
             }
             short_turns = 0;
+        } else if (side == OceanSide::None) {
+            // 之前这里是 else-if，side 为 None 时整段 S-curve 被跳跳，sent_yaw_dx 保持 0，
+            // 下一行直接把“刺头未完成”，角色一毫米都不动——这是“误入雪地出不来”的直接死锁。
+            // 方向未知时按推测侧的反面转；完全没有历史就固定按右侧反面走，
+            // 紧跟其后的 360° 扫海会把错方向纠回来（多转半圈总比原地不动好）。
+            const OceanSide guess_side =
+                (pre_turn_side != OceanSide::None) ? pre_turn_side : OceanSide::Right;
+            detail::emit_info(ctx, std::string("侧别未知（") + side_cn(pre_turn_side) +
+                                       "），按推测侧 " + side_cn(guess_side) + " 的反方向掉头……");
+            // 先倒退脱离碰撞口，同 L0
+            (void)walk_coastal_guarded(ctx, stick, nav, VirtualJoystick::kPi * 0.5, 0.95, guess_side,
+                                       cfg.offset_px_720, false, false, false, false, 0.06, 0.12, 3, nullptr,
+                                       false, seg_ai);
+            if (!ctx.should_stop()) {
+                // 不依赖 servo 锁定（无海时永不锁定），直接定量转 750px≈180°
+                const double yaw_dx = (guess_side == OceanSide::Left) ? -750.0 : 750.0;
+                (void)stick.drag_camera(yaw_dx, 0.0, 6, 0.012, false);
+                nav::record_cam_drag_yaw(nav, yaw_dx);
+                sent_yaw_dx += yaw_dx;
+            }
+            short_turns = 0;
         } else if (side != OceanSide::None) {
             // 1. 先沿来路守卫倒退脱离礁石/崖壁（L0: 0.95s + 内陆侧让 0.30s；L1: 1.10s + 斜退 0.55s + 内陆 0.35s）；
             //    卡在石头/崖壁时短退根本退不出来，0.95s 才能沿沙路真正退出碰撞口。
@@ -3302,8 +3323,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         // 4. 2D 距离场等高线规划 + 浅滩防涉水拉回 + 丢海渐进向海偏头与远海返岸。
         //    去掉 ocean_ratio < 0.25 截断：只要脚下涉水 feet_water_ratio >= 0.42 一律向干滩拉回，防 Branch 7b 抬高占比后失效。
         const double wading_bias = (coast.feet_water_ratio >= 0.42) ? 38.0 : 0.0;
+        // 旧值 55 + 110(撞后) + 38(涉水) = 203~368px，是画高的 28%~51%。
+        // 等高线会朝这个画外目标点求 bearing 并沿切线外推，直接把人送进内陆，
+        // 封顶 120px（≈16.7% 画高）；同时与注释对齐，撞后增量改回 65。
         const double contour_offset =
-            base_contour_offset + ((now < contour_bump_boost_until) ? 110.0 : 0.0) + wading_bias;
+            std::clamp(base_contour_offset + ((now < contour_bump_boost_until) ? 65.0 : 0.0) + wading_bias,
+                       45.0, 120.0);
         // 等高线必须贴真实水线：白浪扩展掩膜只用于扫海/找回海边，不能作为轨道基准。
         const std::optional<Contour2DPlan> contour_plan =
             (use_contour_2d && coast.ocean_ratio >= 0.03 && side != OceanSide::None)

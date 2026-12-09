@@ -421,18 +421,41 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
     if (!cap.ok()) { res.ok = false; return res; }
     if (!in_fp(cap.value.view())) {
         auto hud_hit = detail::find_ocr_roi(ctx, cap.value.view(), ctx.mapper->roi("top_right_hud"), {"络米足迹"});
+        // 手册加载时间不固定：首次打开、网络抖动、设备繁忙时都能超过 1 秒，
+        // 原来固定 sleep 0.75s 再单次判帧，慢一拍就直接失败（实测两次一败一成）。
+        // 改成 0.35s 一轮轮询，最多等 6 秒，并把真实耗时打出来便于后续校准。
+        const double enter_t0 = ctx.clock->now_s();
+        bool entered = false;
         if (hud_hit.has_value()) {
             detail::click_hit_or(ctx, hud_hit, hud_hit->box.center());
-            ctx.clock->sleep_s(0.75);
         } else if (detail::open_phone_menu(ctx)) {
             auto pc = ctx.frames->capture();
             if (pc.ok()) {
                 auto app = detail::find_ocr_roi(ctx, pc.value.view(), ctx.mapper->roi("phone_apps"), {"络米足迹"});
                 if (app.has_value()) {
                     detail::click_hit_or(ctx, app, app->box.center());
-                    ctx.clock->sleep_s(0.75);
                 }
             }
+        }
+        const double enter_deadline = ctx.clock->now_s() + 6.0;
+        while (!entered && ctx.clock->now_s() < enter_deadline && !ctx.should_stop()) {
+            ctx.clock->sleep_s(0.35);
+            auto c = ctx.frames->capture();
+            if (c.ok() && in_fp(c.value.view())) {
+                entered = true;
+                detail::emit_info(ctx, "络米足迹手册已打开（等待 " +
+                                           std::to_string(static_cast<int>(std::lround(
+                                               (ctx.clock->now_s() - enter_t0) * 1000.0))) +
+                                           "ms）");
+            }
+        }
+        if (!entered) {
+            res.ok = false;
+            res.message = "未能进入络米足迹手册（等待 " +
+                          std::to_string(static_cast<int>(std::lround(
+                              (ctx.clock->now_s() - enter_t0) * 1000.0))) +
+                          "ms 仍未出现手册页）";
+            return res;
         }
         cap = ctx.frames->capture();
         if (!cap.ok() || !in_fp(cap.value.view())) {
