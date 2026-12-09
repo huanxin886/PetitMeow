@@ -3003,9 +3003,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                    ? rsc.raw_deep_mask_small
                                    : rsc.ocean.mask_small;
                     };
+                    // 估距只在极端情况触发：阈值 600px，实测 200~450px 的鱼全都抛得到
                     const ApproachFishResult ap = approach_fish_in_topdown_view(
                         ctx, stick, target, reacquire_fn, coast_water_mask_fn,
-                        /*trigger_dist_720=*/420.0, /*ideal_dist_720=*/380.0,
+                        /*trigger_dist_720=*/600.0, /*ideal_dist_720=*/480.0,
                         /*max_steps=*/1, &pre_aim_cam_dx);
                     if (coast_patrol_use_map_nav && std::abs(pre_aim_cam_dx) >= 1.0) {
                         nav::record_cam_drag_yaw(nav, pre_aim_cam_dx);
