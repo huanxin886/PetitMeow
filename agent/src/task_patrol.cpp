@@ -2983,7 +2983,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             }
             return fo;
         };
-        if (!out_of_zone && scene.raw_deep_ocean_ratio >= 0.03) {
+        // 原门槛 0.03 是按「俯视能看到大片深海」定的，但实测岸边站位海只占画面很小一块，
+        // 0.03 直接把整条岸边的鱼影滤掉了（鱼影 15 个/16.5 分钟，每 66 秒才一个）。
+        // 降到 0.015：仍能挡住纯陆地帧（实测沙滩帧 ocean 精确 0.0），但不再误杀岸边水面。
+        if (!out_of_zone && scene.raw_deep_ocean_ratio >= 0.015) {
             const OceanSegmentResult fish_ocean = fish_ocean_of(scene);
             const auto fishes = detect_fish_shadows(fv, *ctx.mapper, &fish_ocean, ctx.nn_detect,
                                                     ctx.fish_detector, cfg.use_onnx,
