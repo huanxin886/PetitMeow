@@ -108,7 +108,9 @@ dependencies {
     implementation(libs.jakarta.activation.api)
     // 前台模式控制层：拖拽/吸边/多屏/返回键拦截都在库里，自己写这几样是纯坑区
     implementation(libs.floatingx)
-    implementation(libs.floatingx.compose)
+    // compose 支持由 floatingx 的传递依赖提供。不要显式加：
+    // 手加时容易用错 group（少了 .floatingx），同一个 namespace
+    // com.petterp.floatingx.compose 会被两个坐标占用，AGP 拒绝合并 manifest
 
     testImplementation(libs.junit)
     testImplementation(libs.mockk)

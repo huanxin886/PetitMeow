@@ -137,7 +137,6 @@ libsu = { group = "com.github.topjohnwu.libsu", name = "core", version.ref = "li
 xx-permissions = { group = "com.github.getActivity", name = "XXPermissions", version.ref = "xxPermissions" }
 floatingx = { group = "io.github.petterpx", name = "floatingx", version.ref = "floatingX" }
 # compose 支持是独立 artifact（2.3.7 的 core 已不再内置 FxAppBuilder.enableComposeSupport）
-floatingx-compose = { group = "io.github.petterpx", name = "floatingx-compose", version.ref = "floatingX" }
 jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
 
 [plugins]
