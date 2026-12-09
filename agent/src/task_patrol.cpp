@@ -1735,6 +1735,9 @@ bool bypass_pier_obstacle(TaskContext& ctx,
         Image prev_b;
         while (!ctx.should_stop() && ctx.clock->now_s() < back_deadline) {
             advance_bypass_step(back_inland_angle, 0.0);
+            // 码头甲板到沙滩是台阶落差，超过行走能登上的高度，只会沿墙滑动。
+            // 实测从出生点脱困光靠斜退+沿内陆走廊要 4 分钟；边推边跳能直接上岸。
+            (void)stick.tap_slot("jump_button", 0.04);
             auto cap_b = ctx.frames->capture();
             if (!cap_b.ok() || cap_b.value.empty()) {
                 return false;
