@@ -36,6 +36,27 @@ inline void emit_err(TaskContext& ctx, std::string_view msg) {
     ctx.emit_log(std::string("[err] ") + std::string(msg));
 }
 
+/**
+ * 训练数据采集请求：agent 只发事件与判决依据，截帧与落盘在 Kotlin 侧
+ *
+ * 不在 C++ 里存图：本仓库只有 PNG 解码没有编码器；而且右下角 UID 遮黑、
+ * 同事件节流、容量配额都在 Kotlin 侧统一做。同 event+tag 有节流窗口，
+ * 重复发不会堆图，所以调用点不必自己判重。
+ */
+inline void emit_shot(TaskContext& ctx,
+                      std::string_view event,
+                      std::string_view stage,
+                      std::string_view tag,
+                      const JsonValue* meta = nullptr) {
+    if (!ctx.log) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("event", std::string(event));
+    obj.set("stage", std::string(stage));
+    obj.set("tag", std::string(tag));
+    if (meta != nullptr) obj.set("meta", *meta);
+    ctx.emit_log(std::string("@@PETIT:SHOT@@ ") + obj.dump());
+}
+
 inline const char* fishing_stop_reason_cn(FishingStopReason reason) {
     switch (reason) {
     case FishingStopReason::CompletedMaxCasts: return "已达目标次数";

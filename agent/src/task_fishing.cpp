@@ -819,9 +819,12 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
     const int max_casts = std::clamp(cfg.max_casts, 1, 200);
     const int max_loop_steps = use_custom_stop ? 100000 : (max_casts * 2 + 8);
     const double start_t = ctx.clock->now_s();
-    const double custom_deadline = (use_custom_stop && cfg.custom_max_duration_minutes > 0.0)
-                                       ? (start_t + cfg.custom_max_duration_minutes * 60.0)
-                                       : 1e18;
+    // 填 0 是「不限」，但 UI 文案承诺的是「最长 1440 分钟」：这里必须与 task_patrol 同口径，
+    // 否则日志/界面写 24 小时、实际却跑到 100000 步或永不因时长停
+    const double eff_max_minutes = (cfg.custom_max_duration_minutes > 0.0)
+                                       ? cfg.custom_max_duration_minutes
+                                       : kUnboundedStopMinutes;
+    const double custom_deadline = use_custom_stop ? (start_t + eff_max_minutes * 60.0) : 1e18;
     const Point cast_pt = ctx.mapper->point("cast_button");
     const Point cont_pt = ctx.mapper->point("dialogue_continue");
     IlluminantCache illum_cache(IlluminantCache::kDefaultRefreshIntervalS);
@@ -869,8 +872,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             res.message = "已钓够 " + std::to_string(cfg.custom_target_catches) + " 条";
             return FishingStopReason::CustomTargetCatchesReached;
         }
-        if (cfg.custom_max_duration_minutes > 0.0 && ctx.clock->now_s() >= custom_deadline) {
-            res.message = "已达到 " + std::to_string(static_cast<int>(std::lround(cfg.custom_max_duration_minutes))) + " 分钟";
+        if (ctx.clock->now_s() >= custom_deadline) {
+            res.message = "已达到 " + std::to_string(static_cast<int>(std::lround(eff_max_minutes))) + " 分钟";
             return FishingStopReason::CustomDurationReached;
         }
         return std::nullopt;
@@ -1171,6 +1174,15 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 }
                 if (!shadows.empty() && ctx.vision->bobber.has_templates()) {
                     FishShadow target_fish = shadows.front();
+                    {
+                        // 用户要的"鱼影截图"：带数量与质量，供后续重训检测器时对齐当前判据
+                        JsonValue shot_meta = JsonValue::object();
+                        shot_meta.set("count", static_cast<int>(shadows.size()));
+                        shot_meta.set("quality", std::string(fish_quality_to_string(target_fish.quality)));
+                        shot_meta.set("target", std::string(cfg.target_quality));
+                        shot_meta.set("ocean_ratio", scene.ocean.ocean_ratio);
+                        detail::emit_shot(ctx, "fish", "shadow_seen", "shadow_seen", &shot_meta);
+                    }
                     // 定点钓鱼镜头静止：直接复用首帧 scene.ocean 与 pier_mask_small，瞄准期零次重跑 coastal_seg。
                     auto fixed_live_fish_fn = [&](const ImageView& rf) -> std::vector<FishShadow> {
                         if (scene.ocean.ocean_ratio >= 0.04) {
@@ -1378,7 +1390,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 fatal_stop = true;
                 break;
             }
-            if (use_custom_stop && cfg.custom_max_duration_minutes > 0.0 && ctx.clock->now_s() >= custom_deadline) {
+            if (use_custom_stop && ctx.clock->now_s() >= custom_deadline) {
                 duration_expired_waiting = true;
                 break;
             }
@@ -1413,6 +1425,15 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                       gate.triggered,
                                       safety_refine);
                 got_bite = true;
+                {
+                    // 咬钩窗口是短瞬事件，错过就没了：带上命中方式与得分，便于后续校准检测器
+                    JsonValue shot_meta = JsonValue::object();
+                    shot_meta.set("elapsed_ms", gate.elapsed_ms);
+                    shot_meta.set("by_ring", bite_by_ring);
+                    shot_meta.set("cc_score", bite_hit ? bite_hit->cc_score : 0.0);
+                    shot_meta.set("cast", res.casts_attempted);
+                    detail::emit_shot(ctx, "bite", bite_by_ring ? "ring" : "icon", "bite", &shot_meta);
+                }
                 if (bite_by_ring) {
                     detail::emit_info(ctx, "第 " + std::to_string(res.casts_attempted) +
                                                " 竿由主按钮外圈金环兜底命中咬钩");

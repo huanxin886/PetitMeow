@@ -13,6 +13,14 @@ interface RunnerPort {
     /** [executionId] 由编排层先生成：会话日志在 start 之前就要按它开文件 */
     suspend fun start(plan: RunPlan, executionId: String): RunnerCommandResult
     suspend fun stop(): RunnerCommandResult
+
+    /**
+     * 把当前缓存帧按已编码格式写到 [path]（PNG）；拿不到帧或后端不支持时返回 false
+     *
+     * 走文件而不是回传字节：一帧 720p PNG 几百 KB，binder 事务缓冲总共才 1MB。
+     * 训练数据采集（[com.aliothmoon.maafw.dataset.DatasetCaptureBus]）用得上。
+     */
+    suspend fun saveCurrentFrame(path: String): Boolean = false
 }
 
 /** 轮次与任务名在收到回调时冻下：日志异步消费，那时 state 可能已进下一个任务甚至下一轮 */

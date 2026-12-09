@@ -119,6 +119,7 @@ private data class QuickSnapshot(
     val closeAppAfterTask: Boolean = false,
     val touchPreviewEnabled: Boolean = true,
     val telemetryEnabled: Boolean = false,
+    val datasetCaptureEnabled: Boolean = false,
 )
 
 /** 提权相关几条流的一次快照；只为把外层 combine 的元数压回 4 以内 */
@@ -191,6 +192,7 @@ class SessionViewModel(
                 appSettings.closeAppAfterTask,
                 appSettings.touchPreviewEnabled,
                 appSettings.telemetryEnabled,
+                appSettings.datasetCaptureEnabled,
                 ::QuickSnapshot,
             ),
         ) { snapshot, quick -> snapshot.copy(quick = quick) }
@@ -417,6 +419,7 @@ class SessionViewModel(
             closeAppAfterTask = settings.quick.closeAppAfterTask,
             touchPreviewEnabled = settings.quick.touchPreviewEnabled,
             telemetryEnabled = false,
+            datasetCaptureEnabled = false,
             resolutionPreset = settings.resolutionPreset,
             remoteAccess = privileged.access,
             remoteAccessGranting = privileged.granting,
@@ -433,6 +436,7 @@ class SessionViewModel(
             telemetryDeclared = telemetryDeclared,
             // 未配置合法 DSN 时非破坏性回落为 false（不抹除旧 DataStore 值），设置页置灰显示关闭
             telemetryEnabled = telemetryDeclared && settings.quick.telemetryEnabled,
+            datasetCaptureEnabled = settings.quick.datasetCaptureEnabled,
             configurationList = session.configurationList,
             activeConfiguration = session.activeConfiguration,
             taskCatalog = session.taskCatalog,
@@ -661,6 +665,9 @@ class SessionViewModel(
                     appSettings.setTelemetryEnabled(intent.enabled)
                 }
             }
+
+            is SessionIntent.SetDatasetCaptureEnabled ->
+                appSettings.setDatasetCaptureEnabled(intent.enabled)
 
             is SessionIntent.SetTouchPreviewEnabled ->
                 appSettings.setTouchPreviewEnabled(intent.enabled)

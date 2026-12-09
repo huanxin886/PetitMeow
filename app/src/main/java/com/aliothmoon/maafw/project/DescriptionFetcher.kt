@@ -5,17 +5,25 @@ import com.aliothmoon.maafw.MaaDispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
+import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import timber.log.Timber
 import java.io.File
+import java.net.InetAddress
+import java.net.UnknownHostException
 
 /** URL 形态 description 的拉取器：OkHttp + ETag 磁盘缓存 */
 class DescriptionFetcher private constructor(context: Context) : RemoteTextFetcher {
 
     private val client = OkHttpClient.Builder()
+        // 重定向必须自己管：OkHttp 默认跟随 302，而重定向后的 URL 不会再过 isPublicHttps
+        // （恶意 PI 可以首跳给公网 https，302 再跳到 http://192.168.1.1/admin）
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .dns(PUBLIC_ONLY_DNS)
         .cache(Cache(File(context.cacheDir, "pi_description_http"), CACHE_SIZE_BYTES))
         .build()
 
@@ -47,6 +55,32 @@ class DescriptionFetcher private constructor(context: Context) : RemoteTextFetch
 
     companion object {
         private const val CACHE_SIZE_BYTES = 5L * 1024 * 1024
+
+        /**
+         * 只接受公网解析结果
+         *
+         * `isPublicHttps()` 只看字面量主机名，挡不住「域名 A 记录指向 127.0.0.1」与 DNS rebinding。
+         * 这里在拨号前把非公网地址滤掉；滤空即失败，不做回落。
+         */
+        private val PUBLIC_ONLY_DNS = Dns { hostname ->
+            val addresses = Dns.SYSTEM.lookup(hostname).filterNot { it.isNonPublicAddress() }
+            if (addresses.isEmpty()) {
+                throw UnknownHostException("Blocked non-public address for $hostname")
+            }
+            addresses
+        }
+
+        private fun InetAddress.isNonPublicAddress(): Boolean {
+            if (isLoopbackAddress || isSiteLocalAddress || isLinkLocalAddress ||
+                isAnyLocalAddress || isMulticastAddress
+            ) {
+                return true
+            }
+            // 100.64.0.0/10（CGNAT）不属于 RFC1918，isSiteLocalAddress 不覆盖
+            val bytes = address
+            return bytes.size == 4 && (bytes[0].toInt() and 0xFF) == 100 &&
+                (bytes[1].toInt() and 0xC0) == 64
+        }
 
         @Volatile
         private var instance: DescriptionFetcher? = null

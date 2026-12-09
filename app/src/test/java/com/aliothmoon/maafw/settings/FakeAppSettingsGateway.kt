@@ -119,6 +119,12 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         telemetryEnabled.value = enabled
     }
 
+    override val datasetCaptureEnabled = MutableStateFlow(false)
+
+    override suspend fun setDatasetCaptureEnabled(enabled: Boolean) {
+        datasetCaptureEnabled.value = enabled
+    }
+
     override val updateChannel = MutableStateFlow(UpdateChannel.STABLE)
 
     override suspend fun setUpdateChannel(channel: UpdateChannel) {

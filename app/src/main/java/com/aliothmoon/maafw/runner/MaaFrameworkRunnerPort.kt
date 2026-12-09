@@ -19,6 +19,7 @@ import com.aliothmoon.maafw.privileged.PrivilegedServiceState
 import com.aliothmoon.maafw.privileged.RemoteCallStuckException
 import com.aliothmoon.maafw.privileged.START_DISPLAY_TIMEOUT_MS
 import com.aliothmoon.maafw.privileged.ServiceConnectResult
+import com.aliothmoon.maafw.privileged.callWithTimeout
 import com.aliothmoon.maafw.privileged.message
 import com.aliothmoon.maafw.privileged.remoteAccessMessage
 import com.aliothmoon.maafw.privileged.remoteAccessMessageOrNull
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
@@ -109,6 +111,12 @@ class MaaFrameworkRunnerPort(
     /** 细节只在特权进程 logcat 里，调试模式才抓得下来 */
     private fun withDebugHint(failed: UiText): UiText =
         if (debugMode()) failed else uiTextOf(R.string.msg_fail_debug_hint, failed)
+
+    /** 训练数据采集：让特权进程把当前缓存帧写成 PNG；拿不到帧就返回 false，不抛 */
+    override suspend fun saveCurrentFrame(path: String): Boolean {
+        if (path.isBlank()) return false
+        return servicePort.callWithTimeout(FRAME_SAVE_TIMEOUT) { it.saveCachedImage(path) } == true
+    }
 
     init {
         // 特权进程没了 onFinished 就永远不会来，phase 卡在 Running，configurationLocked
@@ -545,6 +553,9 @@ class MaaFrameworkRunnerPort(
          * 「没在跑」。onFinished 是 oneway 调用，微秒级就该落地，等这么久足够分辨
          */
         const val RECONCILE_GRACE_MS = 2_000L
+
+        /** 采集截帧的单次期限：一帧写盘就几毫秒，拖到 2s 已属特权进程出事，丢掉这一张就是 */
+        val FRAME_SAVE_TIMEOUT = 2.seconds
     }
 }
 

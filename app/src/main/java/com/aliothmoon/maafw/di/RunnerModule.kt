@@ -202,6 +202,7 @@ val runnerModule = module {
             projectRepository = get(),
             configurationStore = get(),
             runnerPort = get(),
+            datasetCaptureEnabled = { get<AppSettingsManager>().datasetCaptureEnabled.value },
             prechecks = listOf(
                 PrivilegedAccessPrecheck(get(), get()),
                 AppBlacklistPrecheck(blacklist, get()),

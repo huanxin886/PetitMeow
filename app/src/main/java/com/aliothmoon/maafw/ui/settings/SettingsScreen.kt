@@ -981,6 +981,8 @@ private fun OtherSection(
             description = stringResource(R.string.settings_telemetry_privacy_entry_desc),
             onClick = { telemetryInfoVisible = true },
         )
+        // 训练数据采集：与遥测完全独立的一条链路，只写本机
+        DatasetCaptureSection(state = state, onIntent = onIntent)
     }
 
     if (telemetryConsentVisible) {

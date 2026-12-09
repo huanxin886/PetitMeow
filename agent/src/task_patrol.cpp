@@ -583,6 +583,8 @@ bool ensure_stamina_ok(TaskContext& ctx,
     eat_attempts += er.attempts;
     if (pre_blocked) {
         // 界面/弹窗短暂遮挡导致跳过吃食，不下发停机，留待下拍空闲重检。
+        // 这类遮挡让整轮看起来「卡住」，且是训练时最容易被漏掉的干扰样本
+        detail::emit_shot(ctx, "stuck", "eat_blocked", "eat_blocked");
         return true;
     }
     return er.outcome == EatOutcome::AteRestored ||
@@ -1014,6 +1016,14 @@ ApproachFishResult approach_fish_in_topdown_view(
             if ((best_seen_dist_720 - new_dist_720) < 15.0) {
                 if (++no_progress_streak >= 2) {
                     out.stalled = true;
+                    {
+                        // 净拉近不足 15px 连续 2 次：收线/跟影推不动的真"卡住"，训练时最缺这类负样本
+                        JsonValue shot_meta = JsonValue::object();
+                        shot_meta.set("best_dist_720", best_seen_dist_720);
+                        shot_meta.set("final_dist_720", new_dist_720);
+                        shot_meta.set("streak", no_progress_streak);
+                        detail::emit_shot(ctx, "stuck", "reel_no_progress", "reel_no_progress", &shot_meta);
+                    }
                     break;
                 }
             } else {
@@ -2121,7 +2131,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     const int eff_max_catches = use_custom_stop ? cfg.custom_target_catches : cfg.max_catches;
     const double eff_patrol_minutes =
         use_custom_stop
-            ? ((cfg.custom_max_duration_minutes > 0.0) ? cfg.custom_max_duration_minutes : 1440.0)
+            ? ((cfg.custom_max_duration_minutes > 0.0) ? cfg.custom_max_duration_minutes : kUnboundedStopMinutes)
             : cfg.patrol_minutes;
     const double deadline = start_t + std::max(1.0, eff_patrol_minutes * 60.0);
     const bool one_way = (cfg.patrol_mode == "one_way" || cfg.patrol_mode == "single_pass");
@@ -3131,6 +3141,14 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 if (close_boulder_sec >= 2.6) {
                     close_boulder_sec = 0.0;
                     if (one_way) { res.message = "单程到达巨石崖壁尽头"; break; }
+                    {
+                        // 两侧都被立体巨石/岩崖夹住且停滞超 2.6s：正是用户要集的"两边石头卡住"样本
+                        JsonValue shot_meta = JsonValue::object();
+                        shot_meta.set("area_px_720", b3d.area_px_720);
+                        shot_meta.set("center_rock", b3d.center_rock);
+                        shot_meta.set("scene_motion", last_scene_motion);
+                        detail::emit_shot(ctx, "stuck", "boulder_3d", "boulder_3d", &shot_meta);
+                    }
                     detail::emit_info(ctx, "前方持续受阻于近距离大面积立体巨石/岩崖（面积 " +
                                                std::to_string(b3d.area_px_720 / 1000) + "k，居中遮挡 " +
                                                std::to_string(static_cast<int>(std::lround(b3d.center_rock * 100.0))) +

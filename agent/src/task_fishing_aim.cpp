@@ -282,6 +282,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             }
             if (is_reject_cast_texts(texts)) {
                 if (out_cast_rejected) *out_cast_rejected = true;
+                // 体力不足/禁止抛竿提示：抛竿失败的典型负样本
+                detail::emit_shot(ctx, "cast", "rejected", "cast_rejected");
             }
         }
         return false;
@@ -827,6 +829,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         } else {
             res.cast_released = true;
             res.status = AimCastStatus::Released;
+            // 吐竿落下那一刻：画面里同时有拌准圈与浮标落点，是抛竿环节最有价值的样本
+            detail::emit_shot(ctx, "cast", "released", "cast_released");
         }
     }
     return res;

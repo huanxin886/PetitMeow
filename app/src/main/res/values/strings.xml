@@ -453,6 +453,15 @@
     <string name="nav_settings">设置</string>
     <string name="dialog_cannot_start">无法开始</string>
     <string name="dialog_ok">知道了</string>
+    <string name="settings_dataset_capture">训练数据采集</string>
+    <string name="settings_dataset_capture_desc">命中卡住、鱼影、障碍与咬钩时自动存一帧（右下角昵称已涂黑），只留在本机，不上报</string>
+    <string name="settings_dataset_usage">已保留 %1$d 张 · %2$s，可导出给训练脚本</string>
+    <string name="settings_dataset_export">导出数据集</string>
+    <string name="settings_dataset_exported">已导出 %1$d 张（%2$s），本地副本会在下次开始任务前清理</string>
+    <string name="settings_dataset_export_failed">导出失败，样本仍保留在本机</string>
+    <string name="settings_dataset_clear">清空数据集</string>
+    <string name="settings_dataset_clear_desc">删除本机所有未导出的采集样本</string>
+    <string name="settings_dataset_clear_confirm">删除本机全部采集样本？已导出的 zip 不受影响，删除后无法恢复。</string>
     <string name="telemetry_thanks_title">感谢支持</string>
     <string name="telemetry_thanks_message">已开启匿名遥测：只在任务失败时上报经脱敏的运行指标，不含截图、账号与任何个人信息。</string>
 

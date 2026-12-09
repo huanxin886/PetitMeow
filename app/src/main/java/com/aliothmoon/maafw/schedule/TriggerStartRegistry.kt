@@ -1,7 +1,5 @@
 package com.aliothmoon.maafw.schedule
 
-import java.util.concurrent.atomic.AtomicInteger
-
 /**
  * 定时触发服务的 startId 与在途计数
  *
@@ -10,27 +8,35 @@ import java.util.concurrent.atomic.AtomicInteger
  * 还没跑 `scheduleNext` 的这一发，把该规则的闹钟链永久掐断（服务是 START_NOT_STICKY，不重投）。
  *
  * 抽成独立类只为让这条并发协议能被单测覆盖——Service 本身没有 Robolectric 基础设施。
+ *
+ * 用 `@Synchronized` 而不是两个 `AtomicInteger`：两个独立原子变量之间没有顺序保证，
+ * 就算写成「先增在途再写 startId」，读侧仍可能读到「在途为 0 + 新的 startId」的交叉组合。
+ * 这里纯内存、纳秒级，直接上锁最直观也最安全。
  */
 internal class TriggerStartRegistry {
 
-    private val inFlight = AtomicInteger(0)
-    private val latestStartId = AtomicInteger(0)
+    private var inFlight = 0
+    private var latestStartId = 0
 
     /** `onStartCommand` 入口：登记 startId 并计入在途，一次完成 */
+    @Synchronized
     fun begin(startId: Int) {
-        latestStartId.set(startId)
-        inFlight.incrementAndGet()
+        latestStartId = startId
+        inFlight++
     }
 
     /** 一次触发结束（含早退分支），返回剩余在途数 */
-    fun end(): Int = inFlight.decrementAndGet()
+    @Synchronized
+    fun end(): Int = --inFlight
 
-    fun inFlightCount(): Int = inFlight.get()
+    @Synchronized
+    fun inFlightCount(): Int = inFlight
 
     /**
      * 可以停服务时返回最近一次的 startId；还有在途触发则返回 null
      *
      * 按 latestStartId 停：其后又有 `startForegroundService` 排进来就停不掉，交给那一发自己收尾。
      */
-    fun startIdToStop(): Int? = if (inFlight.get() > 0) null else latestStartId.get()
+    @Synchronized
+    fun startIdToStop(): Int? = if (inFlight > 0) null else latestStartId
 }

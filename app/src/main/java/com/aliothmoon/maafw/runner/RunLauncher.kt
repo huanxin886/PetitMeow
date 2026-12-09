@@ -5,6 +5,7 @@ import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.config.UserConfigurationStore
 import com.aliothmoon.maafw.domain.Diagnostic
 import com.aliothmoon.maafw.domain.OptionValue
+import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.UserConfiguration
@@ -130,6 +131,9 @@ class RunLauncher(
     private val renderText: (UiText) -> String,
     /** 可选补充自定义兑换码 CSV（由 RedeemCodeStore 懒提供），仅当本轮含启用的 PetitRedeemCodes 时按需读取并在内存合并 */
     private val extraRedeemCodes: (suspend () -> String)? = null,
+
+    /** 训练数据采集开关：关着就不开采集会话，`@@PETIT:SHOT@@` 行直接吞掉 */
+    private val datasetCaptureEnabled: () -> Boolean = { false },
     /** 单次 release 的硬期限；测试可缩小，生产用 [RELEASE_TIMEOUT_MS] */
     private val releaseTimeoutMs: Long = RELEASE_TIMEOUT_MS,
     /** 等上一轮收尾 / 回落 Idle 的硬期限；测试可缩小，生产用 [SETTLE_TIMEOUT_MS] */
@@ -278,6 +282,10 @@ class RunLauncher(
                     return RunLaunchResult.Rejected(command.reason, command.error)
                 }
             }
+            // 采集会话跟着这一轮走：被拒就不开；后面任何一条路径都经过 finalize，必定收摊
+            if (accepted && datasetCaptureEnabled()) {
+                DatasetCaptureBus.begin(ctx.executionId) { runnerPort.saveCurrentFrame(it) }
+            }
             requestId?.let(::remember)
 
             engage(Anchor.AfterAccepted, ctx, engaged, steps)?.let { halt ->
@@ -296,11 +304,19 @@ class RunLauncher(
             // Accepted 之后取消：远端已经在跑，只回滚 engage 会留下无日志、无收尾钩子的孤儿轮。
             // 先把停发下去，再按正常路径交棒给 settling，等它真正回落 Idle 再走 finalize
             if (accepted) {
-                runCatching { runnerPort.stop() }
-                    .onFailure { Timber.w(it, "stop after cancelled launch failed") }
+                // 这个 catch 分支里当前协程已经是 Cancelled：stop() 内部第一个挂起点（withContext(IO)）
+                // 会立刻抛 CancellationException，被 runCatching 吞掉后停机指令就永远发不出去。
+                // 所以把 stop() 搬进独立的结算协程，并且必须登记到 settling，否则下一轮看不到这一轮还在收尾。
                 val pending = engaged.toList()
                 engaged.clear()
-                scope.launch { awaitSettledThenFinalize(pending, logLabel(trigger, configurationId)) }
+                val label = logLabel(trigger, configurationId)
+                settling.set(
+                    scope.launch {
+                        runCatching { runnerPort.stop() }
+                            .onFailure { Timber.w(it, "stop after cancelled launch failed") }
+                        awaitSettledThenFinalize(pending, label)
+                    },
+                )
             } else {
                 finalize(engaged, RunEndReason.NotRun(NotRunCause.Cancelled))
             }
@@ -508,13 +524,23 @@ class RunLauncher(
     }
 
     private suspend fun awaitSettledThenFinalize(pending: List<Release>, label: String) {
-        // 落回 Idle 可能永远等不到（远端死锁、onFinished 丢失）：超时就按失败收尾。
-        // 没这道闸的话 settling 永不完成，下一次 launch 会卡在 join() 上直到重启
-        val settled = withTimeoutOrNull(settleTimeoutMs) {
-            runnerPort.state.first { !it.phase.isBusy }
+        // 任务正常跑 15 分钟还是 24 小时由它自己决定，这里绝不能套收尾期限。
+        // 上一版直接拿 settleTimeoutMs 包住整个等待，Anyrun > 60s 的正常任务都会被判失败，
+        // 再被 CloseTargetAppHook / AutoSleepHook 当成失败收尾——那是在 60 秒时把游戏杀掉。
+        val afterRun = runnerPort.state.first {
+            it.phase != RunnerPhase.Preparing && it.phase != RunnerPhase.Running
+        }
+        // 只有已经进入 Stopping 却迟迟不落回 Idle 才是真卡住：这一段才设硬期限，
+        // 否则 settling 永不完成，下一次 launch 会卡在 join() 上直到重启
+        val settled = if (!afterRun.phase.isBusy) {
+            afterRun
+        } else {
+            withTimeoutOrNull(settleTimeoutMs) {
+                runnerPort.state.first { !it.phase.isBusy }
+            }
         }
         if (settled == null) {
-            Timber.e("run %s did not settle within %dms, forcing finalize", label, settleTimeoutMs)
+            Timber.e("run %s stuck in Stopping beyond %dms, forcing finalize", label, settleTimeoutMs)
         }
         val result = settled?.latestResult ?: run {
             if (settled != null) Timber.e("runner became idle without a result, synthesizing Failed")
@@ -528,6 +554,7 @@ class RunLauncher(
 
     /** 逆序、不可取消、逐项隔离：一项挂了或卡了，后面照撤 */
     private suspend fun finalize(engaged: ArrayDeque<Release>, reason: RunEndReason) {
+        DatasetCaptureBus.end()
         if (engaged.isEmpty()) return
         withContext(NonCancellable) {
             while (engaged.isNotEmpty()) {

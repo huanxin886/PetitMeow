@@ -32,14 +32,18 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -938,6 +942,38 @@ class RunLauncherTest {
         }
     }
 
+    /**
+     * 结算期限只管「已经不该 busy 之后的收尾」：正常任务跑多久都不能被它判失败
+     *
+     * 修复前 `settleTimeoutMs` 从交棒那一刻就开始计时，任何跑过 100ms（生产上 60s）的任务
+     * 都会落进「等不到 Idle」分支被合成 Failed，再被 CloseTargetAppHook / AutoSleepHook
+     * 当成失败收尾——等于在第 60 秒把正在钓鱼的游戏杀掉。
+     */
+    @Test
+    fun `task running longer than settleTimeout is not failed`() = runBlocking {
+        val runner = StubRunnerPort(
+            scope = this,
+            scenario = StubRunnerScenario(prepareDelayMillis = 10, taskDelayMillis = 600),
+        )
+        val launcher = launcher(
+            scope = this,
+            runner = runner,
+            releaseTimeoutMs = 50,
+            settleTimeoutMs = 100,
+        )
+        val launched = launcher.launch(RunTrigger.Manual)
+        assertTrue("应受理", launched is RunLaunchResult.Started)
+
+        val settled = withTimeoutOrNull(5_000) { runner.state.first { !it.phase.isBusy } }
+        assertNotNull("600ms 的任务不该被 100ms 的结算期限强收", settled)
+        val result = settled!!.latestResult
+        assertNotNull(result)
+        assertTrue(
+            "正常完成必须是 Completed*，不能是合成出来的 Failed：实际 $result",
+            result is ExecutionResult.Completed || result is ExecutionResult.CompletedWithFailures,
+        )
+    }
+
     @Test
     fun `cancelling after accept stops the run instead of orphaning it`() = runBlocking {
         val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -966,6 +1002,10 @@ class RunLauncherTest {
             assertTrue("AfterAccepted 没被调用", accepted.await(5, TimeUnit.SECONDS))
             job.cancelAndJoin()
 
+            // 停现在是从独立结算协程里发出的（不能在已取消的调用协程里做），给它落地的机会再断言
+            withTimeout(2_000) {
+                while (port.stopCalls.get() == 0) delay(10)
+            }
             // 修复前这里是 0：远端在跑，但编排只按 NotRun(Cancelled) 回滚，留下无收尾的孤儿轮
             assertEquals(1, port.stopCalls.get())
         } finally {
@@ -974,8 +1014,7 @@ class RunLauncherTest {
     }
 
     /** 只记 stop 次数；start 立即受理但永不自己回落，逼出「取消后必须显式停」这条路径 */
-    private class StopRecordingPort : RunnerPort {
-        val stopCalls = AtomicInteger(0)
+    private class StopRecordingPort : RunnerPort {        val stopCalls = AtomicInteger(0)
         private val stateFlow = MutableStateFlow(RunnerState())
         override val state: StateFlow<RunnerState> = stateFlow
         private val eventFlow = MutableSharedFlow<RunnerEventEnvelope>(extraBufferCapacity = 16)
@@ -987,6 +1026,10 @@ class RunLauncherTest {
         }
 
         override suspend fun stop(): RunnerCommandResult {
+            // 真实端口的 stop() 第一行就是 withContext(IO)：桩里必须同样过一道挂起点，
+            // 否则「在已取消的协程里调 stop，挂起点直接抛 CancellationException 被 runCatching 吞掉」
+            // 这条缺陷在单测里永远看不见
+            withContext(Dispatchers.Default) { }
             stopCalls.incrementAndGet()
             stateFlow.value = RunnerState(phase = RunnerPhase.Idle)
             return RunnerCommandResult.Accepted
