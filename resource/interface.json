@@ -5039,10 +5039,10 @@
           "enabled": true,
           "option": {
             "CoastalFish_MaxCatches": {
-              "max_catches": "20"
+              "max_catches": "100"
             },
             "CoastalFish_PatrolMinutes": {
-              "patrol_minutes": "15"
+              "patrol_minutes": "180"
             },
             "CoastalFish_PatrolMode": "loop",
             "CoastalFish_ShoreMode": "contour_2d",

@@ -3425,7 +3425,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             if (lost_coast_streak == 3 && (deadline - ctx.clock->now_s() >= 3.5)) {
                 stick.release_move();
                 nav_trk.flush_yaw();
-                const bool completely_inland = (ocean.ocean_ratio < 0.025 && coast.horizon_ocean_ratio < 0.04);
+                // 不依赖 ocean_ratio 的口径：那一个字段在 analyze_coastline 里是
+                // “全帧分母”，在 segment_open_ocean 里是“HUD 有效区分母”，两者差 1.63 倍，
+                // 同一个 0.025 在两条链路上含义完全不同。这里改用两个只由 segment 侧
+                // 计算、分母一致的量：raw_deep（原始深海，不含白浪扩张）与 horizon（远海带）。
+                const bool completely_inland =
+                    (scene.raw_deep_ocean_ratio < 0.02 && coast.horizon_ocean_ratio < 0.04);
                 // 视野里彻底没海：已经走进内陆了。先 180° 掉头沿来路折返，再切平视找海。
                 // 地图寻路要 2~27 秒，原地扫海又容易在草地上打转，而“回头”在绝大多数情况下
                 // 就是海岸方向——先把人从内陆拉出来，比慢则慢已已经晚了。
