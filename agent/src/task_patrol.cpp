@@ -1286,7 +1286,11 @@ GuardWalkStatus walk_coastal_guarded(TaskContext& ctx,
                                      bool stop_on_shore_lane,
                                      bool stop_if_ocean_lost,
                                      double min_ocean_ratio = 0.075,
-                                     double step_s = 0.12,
+                                     // 巡航采样步长。每拍都要做一次 320x192 ONNX 分割 + 白浪扩张，
+                                     // 推理耗时实际压在行进速度上：0.12s 一拍时“走一步停一下”，
+                                     // 实测鱼影发现率只有 1 个/82 秒。放到 0.18s 后相同距离下
+                                     // 分割次数少 1/3，而停步保护最多晚 0.18s（远小于碰撞容错）。
+                                     double step_s = 0.18,
                                      int stall_confirm_ticks = 3,
                                      double* out_elapsed_s = nullptr,
                                      bool stop_on_pier = false,
@@ -3069,10 +3073,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         if (coast_patrol_use_map_nav) nav_trk.reset(ctx.clock->now_s());
                         continue;
                     }
-                    // 实测移动端浮标出生 135px + 前推 110px + 命中半径 25px 可覆盖至 ~265px：
-                    // 仅对真正远超射程 (>265px 抵岸 / >285px 受阻) 的远海鱼跳过，绝不误跳 225..265px 可抓鱼影。
+                    // 实测浮标出生 135px + 前推 110px + 命中半径 25px 可覆盖至 ~265px，
+                    // 但真机验证 283px 仍能稳定命中，360px 是否真的够不着没有证据。
+                    // 先把跳过门槛放宽到 340/360，用实测把真实射程探出来，而不是按推算砍掉。
                     if (ctx.vision && ctx.vision->bobber.has_templates() &&
-                        ((ap.hit_waterline && est_dist_720 > 265) || est_dist_720 > 285)) {
+                        ((ap.hit_waterline && est_dist_720 > 340) || est_dist_720 > 360)) {
                         detail::emit_info(ctx, ap.hit_waterline
                                                    ? ("俯视估距 " + std::to_string(est_dist_720) +
                                                       "px 已抵水岸但仍超移动端抛竿极限（>265px），跳过远海鱼影继续巡海")
