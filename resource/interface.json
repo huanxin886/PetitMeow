@@ -5022,6 +5022,19 @@
       ],
       "task": [
         {
+          "name": "PetitStartApp",
+          "enabled": true,
+          "option": {
+            "StartApp_Package": {
+              "package": "com.miHoYo.Planet"
+            },
+            "StartApp_TimeoutS": {
+              "timeout_s": "300"
+            },
+            "StartApp_AutoRelaunch": "on"
+          }
+        },
+        {
           "name": "PetitCoastalFishing",
           "enabled": true,
           "option": {
