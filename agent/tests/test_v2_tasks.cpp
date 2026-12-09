@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -114,6 +115,56 @@ petit::Image blank_frame(std::uint8_t b = 40, std::uint8_t g = 40, std::uint8_t 
     img.fill_bgr(b, g, r);
     return img;
 }
+
+class HudOnlyOcr final : public petit::IOcrProvider {
+public:
+    explicit HudOnlyOcr(const petit::CoordMapper& mapper) : mapper_(&mapper) {}
+    void bind(petit::TaskContext& ctx) { ctx_ = &ctx; }
+    std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+        // 入口预检放行一次后立即摘掉 OCR，后续地图开关仍按真实无 OCR 环境验证。
+        if (hits_left_ > 0 && roi == mapper_->roi("top_right_hud")) {
+            --hits_left_;
+            if (ctx_ != nullptr) ctx_->ocr = nullptr;
+            return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
+        }
+        return {};
+    }
+
+private:
+    const petit::CoordMapper* mapper_;
+    petit::TaskContext* ctx_ = nullptr;
+    int hits_left_ = 1;
+};
+
+// 入口 HUD 预检会先 capture；这层只发一帧假 HUD，不推进底层脚本序号，
+// 让既有假帧脚本仍从 idx=0 开始验证巡海逻辑。
+class HudPreludeFrames final : public petit::IFrameSource {
+public:
+    explicit HudPreludeFrames(petit::IFrameSource& inner) : inner_(&inner) {}
+    petit::Result<petit::Image> capture() override {
+        if (!served_hud_) {
+            served_hud_ = true;
+            return petit::Result<petit::Image>::success(blank_frame());
+        }
+        return inner_->capture();
+    }
+
+private:
+    petit::IFrameSource* inner_;
+    bool served_hud_ = false;
+};
+
+struct FishingHudHarness {
+    HudOnlyOcr ocr;
+    HudPreludeFrames prelude;
+    FishingHudHarness(ScriptFrameSource& inner, const petit::CoordMapper& mapper)
+        : ocr(mapper), prelude(inner) {}
+    void attach(petit::TaskContext& ctx) {
+        ocr.bind(ctx);
+        ctx.frames = &prelude;
+        ctx.ocr = &ocr;
+    }
+};
 
 bool roi_overlaps(const petit::Rect& a, const petit::Rect& b) {
     return a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y;
@@ -681,8 +732,9 @@ PETIT_TEST(CoastalFishingDetectsFishAndPatrolsCleanly) {
         return img;
     }};
 
+    FishingHudHarness hud(frames, mapper);
     petit::TaskContext ctx{};
-    ctx.frames = &frames; ctx.touch = &guard; ctx.clock = &clock; ctx.mapper = &mapper; ctx.bite = &bite;
+    hud.attach(ctx); ctx.touch = &guard; ctx.clock = &clock; ctx.mapper = &mapper; ctx.bite = &bite;
 
     petit::PatrolFishingConfig cfg{};
     cfg.patrol_minutes = 0.06;
@@ -715,8 +767,9 @@ PETIT_TEST(CoastalFishingFailsAfterTwoConsecutiveMapNavFailures) {
         return land;
     }};
 
+    FishingHudHarness hud(frames, mapper);
     petit::TaskContext ctx{};
-    ctx.frames = &frames;
+    hud.attach(ctx);
     ctx.touch = &guard;
     ctx.clock = &clock;
     ctx.mapper = &mapper;
@@ -765,8 +818,9 @@ PETIT_TEST(CoastalFishingSingleMapNavFailureThenRecoveryKeepsOk) {
         return land;
     }};
 
+    FishingHudHarness hud(frames, mapper);
     petit::TaskContext ctx{};
-    ctx.frames = &frames;
+    hud.attach(ctx);
     ctx.touch = &guard;
     ctx.clock = &clock;
     ctx.mapper = &mapper;
@@ -1353,8 +1407,9 @@ PETIT_TEST(CoastalFishingStartupScan360SliverRewindAndRaisedPitchStages) {
         }};
 
         std::vector<std::string> logs;
+        FishingHudHarness hud(frames, mapper);
         petit::TaskContext ctx{};
-        ctx.frames = &frames;
+        hud.attach(ctx);
         ctx.touch = &guard;
         ctx.clock = &clock;
         ctx.mapper = &mapper;
@@ -1424,8 +1479,9 @@ PETIT_TEST(CoastalFishingStartupScan360SliverRewindAndRaisedPitchStages) {
         }};
 
         std::vector<std::string> logs;
+        FishingHudHarness hud(frames, mapper);
         petit::TaskContext ctx{};
-        ctx.frames = &frames;
+        hud.attach(ctx);
         ctx.touch = &guard;
         ctx.clock = &clock;
         ctx.mapper = &mapper;
@@ -1470,8 +1526,9 @@ PETIT_TEST(CoastalFishingStartupScan360SliverRewindAndRaisedPitchStages) {
             return img;
         }};
 
+        FishingHudHarness hud(frames, mapper);
         petit::TaskContext ctx{};
-        ctx.frames = &frames;
+        hud.attach(ctx);
         ctx.touch = &guard;
         ctx.clock = &clock;
         ctx.mapper = &mapper;
@@ -1530,8 +1587,9 @@ PETIT_TEST(CoastalFishingPierBypassDeadEndBudgetAndStopSafety) {
         }};
 
         std::vector<std::string> logs;
+        FishingHudHarness hud(frames, mapper);
         petit::TaskContext ctx{};
-        ctx.frames = &frames;
+        hud.attach(ctx);
         ctx.touch = &guard;
         ctx.clock = &clock;
         ctx.mapper = &mapper;
@@ -1586,8 +1644,9 @@ PETIT_TEST(CoastalFishingPierBypassDeadEndBudgetAndStopSafety) {
 
         ScriptFrameSource frames{[&](int) { return dead_end_frame; }};
         std::vector<std::string> logs;
+        FishingHudHarness hud(frames, mapper);
         petit::TaskContext ctx{};
-        ctx.frames = &frames;
+        hud.attach(ctx);
         ctx.touch = &guard;
         ctx.clock = &clock;
         ctx.mapper = &mapper;
@@ -1632,8 +1691,9 @@ PETIT_TEST(CoastalFishingPierBypassDeadEndBudgetAndStopSafety) {
             return blank_frame(45, 165, 55);
         }};
 
+        FishingHudHarness hud(frames, mapper);
         petit::TaskContext ctx{};
-        ctx.frames = &frames;
+        hud.attach(ctx);
         ctx.touch = &guard;
         ctx.clock = &clock;
         ctx.mapper = &mapper;
@@ -1699,8 +1759,9 @@ PETIT_TEST(CoastalFishingPierBypassDeadEndBudgetAndStopSafety) {
         }};
 
         std::vector<std::string> logs;
+        FishingHudHarness hud(frames, mapper);
         petit::TaskContext ctx{};
-        ctx.frames = &frames;
+        hud.attach(ctx);
         ctx.touch = &guard;
         ctx.clock = &clock;
         ctx.mapper = &mapper;
@@ -1734,6 +1795,157 @@ PETIT_TEST(CoastalFishingPierBypassDeadEndBudgetAndStopSafety) {
         EXPECT_TRUE(logged_ramp_backoff);
         EXPECT_EQ(guard.active_count(), 0);
     }
+}
+
+PETIT_TEST(CoastalFishingTurnaroundNetYawGateRejectsShortTurn) {
+    constexpr double kPi = 3.14159265358979323846;
+    FakeClock clock;
+    PatrolSimTouch tb;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::Image dead_end_frame(320, 180, 3);
+    dead_end_frame.fill_bgr(185, 205, 215);
+    dead_end_frame.fill_rect_bgr({0, 0, 120, 180}, 195, 125, 18);
+
+    double turn_start_yaw = std::numeric_limits<double>::quiet_NaN();
+    ScriptFrameSource frames{[&](int) {
+        for (double a : tb.move_angles) {
+            if (std::isnan(turn_start_yaw) && std::abs(a - kPi * 0.5) < 0.22) {
+                turn_start_yaw = tb.cam_yaw_px;
+                break;
+            }
+        }
+        return dead_end_frame;
+    }};
+    FishingHudHarness hud(frames, mapper);
+    std::vector<std::string> logs;
+    petit::TaskContext ctx{};
+    hud.attach(ctx);
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.is_stopping = [&]() {
+        return !std::isnan(turn_start_yaw) && (tb.cam_yaw_px - turn_start_yaw) <= -400.0;
+    };
+    ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    petit::PatrolFishingConfig cfg{};
+    cfg.patrol_minutes = 0.25;
+    cfg.auto_nav_to_coast = false;
+    cfg.use_cached_map = false;
+    cfg.use_onnx = false;
+    cfg.auto_eat = false;
+    cfg.auto_claim_footprints = false;
+    const auto res = petit::run_coastal_fishing(ctx, cfg);
+
+    EXPECT_EQ(res.turnarounds, 0);
+    bool logged_fail = false;
+    bool logged_done = false;
+    bool logged_same_side = false;
+    for (const auto& l : logs) {
+        if (l.find("掉头未完成") != std::string::npos) logged_fail = true;
+        if (l.find("海岸掉头完成") != std::string::npos) logged_done = true;
+        if (l.find("海面 左侧 -> 左侧") != std::string::npos) logged_same_side = true;
+    }
+    EXPECT_TRUE(logged_fail);
+    EXPECT_FALSE(logged_done);
+    EXPECT_TRUE(logged_same_side);
+    EXPECT_EQ(guard.active_count(), 0);
+}
+
+PETIT_TEST(CoastalFishingTurnaroundNetYawGateAcceptsFullTurn) {
+    constexpr double kPi = 3.14159265358979323846;
+    FakeClock clock;
+    PatrolSimTouch tb;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::Image dead_end_frame(320, 180, 3);
+    dead_end_frame.fill_bgr(185, 205, 215);
+    dead_end_frame.fill_rect_bgr({0, 0, 120, 180}, 195, 125, 18);
+
+    double turn_start_yaw = std::numeric_limits<double>::quiet_NaN();
+    ScriptFrameSource frames{[&](int) {
+        for (double a : tb.move_angles) {
+            if (std::isnan(turn_start_yaw) && std::abs(a - kPi * 0.5) < 0.22) {
+                turn_start_yaw = tb.cam_yaw_px;
+                break;
+            }
+        }
+        return dead_end_frame;
+    }};
+    FishingHudHarness hud(frames, mapper);
+    std::vector<std::string> logs;
+    petit::TaskContext ctx{};
+    hud.attach(ctx);
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.is_stopping = [&]() {
+        return !std::isnan(turn_start_yaw) && (tb.cam_yaw_px - turn_start_yaw) <= -700.0;
+    };
+    ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    petit::PatrolFishingConfig cfg{};
+    cfg.patrol_minutes = 0.25;
+    cfg.auto_nav_to_coast = false;
+    cfg.use_cached_map = false;
+    cfg.use_onnx = false;
+    cfg.auto_eat = false;
+    cfg.auto_claim_footprints = false;
+    const auto res = petit::run_coastal_fishing(ctx, cfg);
+
+    EXPECT_EQ(res.turnarounds, 1);
+    bool logged_done = false;
+    bool logged_flip = false;
+    for (const auto& l : logs) {
+        if (l.find("海岸掉头完成") != std::string::npos) logged_done = true;
+        if (l.find("海面 左侧 -> 右侧") != std::string::npos) logged_flip = true;
+    }
+    EXPECT_TRUE(logged_done);
+    EXPECT_TRUE(logged_flip);
+    EXPECT_EQ(guard.active_count(), 0);
+}
+
+PETIT_TEST(CoastalScanFallbackRejectsZeroHorizontalSteps) {
+    EXPECT_FALSE(petit::detail::scan_ocean_hit_allowed(/*require_turn=*/true, /*horizontal_steps=*/0, 0.50, 0.08));
+    EXPECT_FALSE(petit::detail::scan_ocean_hit_allowed(/*require_turn=*/true, /*horizontal_steps=*/2, 0.50, 0.08));
+    EXPECT_TRUE(petit::detail::scan_ocean_hit_allowed(/*require_turn=*/true, /*horizontal_steps=*/3, 0.50, 0.08));
+    EXPECT_TRUE(petit::detail::scan_ocean_hit_allowed(/*require_turn=*/false, /*horizontal_steps=*/0, 0.50, 0.08));
+    EXPECT_FALSE(petit::detail::scan_ocean_hit_allowed(/*require_turn=*/false, /*horizontal_steps=*/3, 0.01, 0.08));
+}
+
+PETIT_TEST(CoastalFishingFailsFastWithoutMainWorldHud) {
+    FakeClock clock;
+    MockTouch touch_be;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    int captures = 0;
+    ScriptFrameSource frames{[&](int) {
+        ++captures;
+        return blank_frame(45, 165, 55);
+    }};
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    petit::PatrolFishingConfig cfg{};
+    cfg.patrol_minutes = 0.05;
+    cfg.auto_nav_to_coast = false;
+    cfg.use_cached_map = false;
+    cfg.use_onnx = false;
+    cfg.auto_eat = false;
+    cfg.auto_claim_footprints = false;
+    const auto res = petit::run_coastal_fishing(ctx, cfg);
+
+    EXPECT_FALSE(res.ok);
+    EXPECT_TRUE(res.message.find("启动并进入星布谷地") != std::string::npos);
+    EXPECT_EQ(captures, 2);
+    EXPECT_EQ(guard.active_count(), 0);
 }
 
 // 9. 无 ONNX reticle_ai 时要求连续 2 帧 Hit 才松手抛竿，单帧浪花闪烁不误抛空水。

@@ -340,6 +340,7 @@ struct PatrolFishingResult {
     int casts_attempted = 0;
     int turnarounds = 0;
     int obstacle_bypasses = 0;
+    int obstacle_bypass_attempts = 0;
     int competitor_switches = 0;
     int red_events = 0;
     int eat_attempts = 0;
@@ -349,6 +350,15 @@ struct PatrolFishingResult {
     std::string message;
     int radiant_catches = 0;
 };
+
+namespace detail {
+// 掉头 fallback 若没转够 3 个 220px 水平步（≈160°），锁到的仍是原侧海面；
+// 此处集中判定，避免零旋转预检再次制造假成功。
+inline bool scan_ocean_hit_allowed(bool require_turn, int horizontal_steps, double ratio, double immediate_min) {
+    if (ratio < immediate_min) return false;
+    return !require_turn || horizontal_steps >= 3;
+}
+} // namespace detail
 
 PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingConfig& cfg);
 PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfig& cfg);

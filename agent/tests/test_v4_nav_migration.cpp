@@ -426,7 +426,14 @@ PETIT_TEST(M4NoCacheGracefulFallbackAllFourTasks) {
     petit::VisionBundle vb;
     const petit::Image grass = make_solid_bgr(1280, 720, 45, 165, 55);
     M4ScriptFrames frames([&](int) { return grass; });
-    M4ScriptOcr ocr([](const petit::Rect&) { return std::vector<petit::OcrHit>{}; });
+    bool hud_once = false;
+    M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (!hud_once && roi == mapper.roi("top_right_hud")) {
+            hud_once = true;
+            return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
+        }
+        return {};
+    });
     std::vector<std::string> logs;
 
     petit::TaskContext ctx{};
@@ -660,7 +667,12 @@ PETIT_TEST(M4CoastalFishingCachedShoreRecovery) {
         if (tb.map_open) return map_frame;
         return (tb.joystick_ops >= 12) ? coastal_frame : land_frame;
     });
+    bool hud_once = false;
     M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (!hud_once && roi == mapper.roi("top_right_hud")) {
+            hud_once = true;
+            return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
+        }
         if (tb.map_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
             return {{"地图", {252, 550, 60, 40}, 0.99}};
         }
@@ -1271,7 +1283,12 @@ PETIT_TEST(M4AccessibilityWalkUpdatesPoseAndZoneGuard) {
             }
             return tb.map_open ? map_frame : land_frame;
         });
+        bool hud_once = false;
         M4ScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (!hud_once && roi == mapper.roi("top_right_hud")) {
+                hud_once = true;
+                return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
+            }
             if (tb.map_open && rects_overlap(roi, mapper.roi("phone_apps"))) {
                 return {{"地图", {252, 550, 60, 40}, 0.99}};
             }
