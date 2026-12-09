@@ -2382,16 +2382,30 @@ PETIT_TEST(AimAndCastRefinesOffCenterHitTowardFishCenterBeforeRelease) {
     }
 }
 
-// 11f. deadbeat 数学验证：k=2.5、误差 100px 时一次 move 必须落进 5px 内。
+// 11f. 分档限幅：100px 误差落在 70~120 档，单步最多 18px，不再一步到位把圈跳出鱼口。
 PETIT_TEST(ReticleDeadbeatEliminatesErrorInOneMove) {
     constexpr double kGain = 2.5;
     double stick_720 = 0.0;
     double err_720 = 100.0;
     const double next = petit::detail::reticle_deadbeat_axis(stick_720, err_720, kGain);
     const double finger_move = next - stick_720;
-    EXPECT_NEAR(finger_move, 40.0, 1e-9);
+    EXPECT_NEAR(finger_move, 18.0, 1e-9);
     err_720 -= finger_move * kGain;
-    EXPECT_TRUE(std::abs(err_720) <= 5.0);
+    // 一次限幅后仍需多轮才能收敛，这是刻意的：大跳会把已亮起的圈拖离鱼口
+    EXPECT_TRUE(std::abs(err_720) > 5.0);
+}
+// 11f2. 近距分档要更小：25px 误差只允许 7px 单步，避免微调一拉就脱离亮圈。
+PETIT_TEST(ReticleDeadbeatUsesSmallerStepsWhenClose) {
+    constexpr double kGain = 2.5;
+    const double far = petit::detail::reticle_deadbeat_axis(0.0, 100.0, kGain);
+    const double mid = petit::detail::reticle_deadbeat_axis(0.0, 50.0, kGain);
+    const double near = petit::detail::reticle_deadbeat_axis(0.0, 25.0, kGain);
+    const double tiny = petit::detail::reticle_deadbeat_axis(0.0, 8.0, kGain);
+    EXPECT_TRUE(far > mid);
+    EXPECT_TRUE(mid > near);
+    EXPECT_TRUE(near > tiny);
+    EXPECT_NEAR(near, 7.0, 1e-9);
+    EXPECT_NEAR(tiny, 2.0, 1e-9);
 }
 
 // 11g. dist=15 的 miss 前两帧必须完全稳杆；第 3 帧起也只允许 <=6px，绝不能复用旧的 14/28/42px 六边形微扫。

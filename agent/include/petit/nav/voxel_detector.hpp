@@ -40,7 +40,7 @@ struct ClassicalDetectorConfig {
     double max_jump_river_tiles = 1.5;    // 宽度 <= 此值的水带判为可跳窄河
     double max_cliff1_height_tiles = 1.4; // 垂直暗带高度 <= 此值判为 1 层矮悬崖
     double ground_block_tiles = 3.0;      // 局部地面背景中值估计算块尺寸（体素格）
-    // 实机校准增强阈值（对齐 pr/woodcutting-minimap b05d9d7..3a18916）。
+    // 实机校准增强阈值。
     double fruit_combo_thresh = 2.60;     // DoG(a*) + 0.08 * p95(|Laplacian(L)|) 组合阈值
     double fruit_da_thresh = 1.32;        // DoG(a*) p95 下限
     double single_tier_px = 9.0;          // 单层悬崖像素高度基准（vrun > 1.225 * single_tier_px -> CliffHigh）

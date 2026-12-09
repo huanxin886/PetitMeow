@@ -6,7 +6,7 @@
 
 namespace petit::nav {
 
-// 与上游 architect9331/MaaPetit PR #33 (agent/daily/catalog.py) 对齐的 4 对已核实双向 OCR 异体字别名。
+// 4 对已核实双向 OCR 异体字别名。
 // 仅用于角色名称事实核对与常见 OCR 误识兼容，不含任何用户隐私标识。
 struct ResidentAliasPair {
     std::string_view canonical;

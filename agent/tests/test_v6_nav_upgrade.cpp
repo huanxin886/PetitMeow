@@ -2015,7 +2015,7 @@ PETIT_TEST(UnopenedOuterArcTopologyPruningAndJoystickOuterRingKeepalive) {
         EXPECT_TRUE(!vig_hits.empty());
     }
 
-    // 3b. 上游 MaaPetit v0.2.2 回归：「好友互动总结」零 OCR 预检 + 暗背景窄桥粘连选项胶囊分离。
+    // 3b. 回归：「好友互动总结」零 OCR 预检 + 暗背景窄桥粘连选项胶囊分离。
     {
         petit::CoordMapper mapper(1280, 720);
         // 正样本：暖米白卡 (500,245,515,250) + 深海蓝顶栏 (460,125,490,65) + 右书边 (1056,245,38,250) + 暗圆白 X (1062,123)

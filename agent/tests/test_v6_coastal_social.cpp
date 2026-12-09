@@ -418,7 +418,7 @@ PETIT_TEST(V6BobberTophatSunsetRedRingCookingAndRadiant) {
 }
 
 // ============================================================================
-// 4. 友邻 4 对双向异体字别名 & PR #33 NPC 聊天安全护栏与严格零 PII
+// 4. 友邻 4 对双向异体字别名 & NPC 聊天安全护栏与严格零 PII
 // ============================================================================
 
 PETIT_TEST(V6ResidentCatalogAliasesAndNpcChatPr33) {
@@ -459,7 +459,7 @@ PETIT_TEST(V6ResidentCatalogAliasesAndNpcChatPr33) {
     const petit::Rect modal_btns_roi{380, 450, 520, 85};
     const petit::Point cont_pt = mapper.point("dialogue_continue");
 
-    // 3a. PR #33 误入非目标友邻对话：至多点击 1 次退出胶囊，绝不盲点 cont_pt，绝不计轮次。
+    // 3a. 误入非目标友邻对话：至多点击 1 次退出胶囊，绝不盲点 cont_pt，绝不计轮次。
     {
         V6SocialClock clk;
         V6SocialTouch tb;
@@ -496,7 +496,7 @@ PETIT_TEST(V6ResidentCatalogAliasesAndNpcChatPr33) {
         }
     }
 
-    // 3b. PR #33 自由输入弹窗连续 3 次取消无响应立即停机（3-strike cap），且日志零 PII。
+    // 3b. 自由输入弹窗连续 3 次取消无响应立即停机（3-strike cap），且日志零 PII。
     {
         V6SocialClock clk;
         V6SocialTouch tb;
@@ -530,7 +530,7 @@ PETIT_TEST(V6ResidentCatalogAliasesAndNpcChatPr33) {
         }
     }
 
-    // 3c. PR #33 偏好非输入优先级：跳过「最近看过一本书」，优先「对，我听了」与「最近没看书」。
+    // 3c. 偏好非输入优先级：跳过「最近看过一本书」，优先「对，我听了」与「最近没看书」。
     {
         V6SocialClock clk;
         V6SocialTouch tb;
@@ -1082,7 +1082,7 @@ PETIT_TEST(V6Pier3DofGeometryMath) {
 }
 
 PETIT_TEST(V6UpstreamFootprintsCustomStopLineSnapAndTidalGuard) {
-    // 1. FixedFishingConfig & PatrolFishingConfig 上游 4abccee / d70ea9e 字段解析（兼容整数与字符串）。
+    // 1. FixedFishingConfig & PatrolFishingConfig 字段解析（兼容整数与字符串）。
     const auto fcfg = petit::FixedFishingConfig::from_json(
         R"({"auto_claim_footprints":true,"custom_stop":true,"custom_target_catches":"12","custom_max_duration_minutes":"25"})");
     EXPECT_TRUE(fcfg.auto_claim_footprints);
@@ -1119,7 +1119,7 @@ PETIT_TEST(V6UpstreamFootprintsCustomStopLineSnapAndTidalGuard) {
     EXPECT_FALSE(petit::custom_stop_is_unbounded(true, 8, 0.0));
     EXPECT_FALSE(petit::custom_stop_is_unbounded(false, 0, 0.0));
 
-    // 3. 断线/脱钩关键词判定（d70ea9e）。
+    // 3. 断线/脱钩关键词判定。
     EXPECT_TRUE(petit::is_line_snap_texts({"鱼线断了"}));
     EXPECT_TRUE(petit::is_line_snap_texts({"哎呀，鱼跑了！"}));
     EXPECT_TRUE(petit::is_line_snap_texts({"已脱钩"}));
@@ -1129,7 +1129,7 @@ PETIT_TEST(V6UpstreamFootprintsCustomStopLineSnapAndTidalGuard) {
     const petit::Image empty_mask;
     EXPECT_FALSE(petit::has_ahead_boulder_wall(frame.view(), empty_mask.view()));
 
-    // 5. 电脑端同款 4-DOF 静态陆地地标里程计：静止钉死 dy≈0、前向步行 dy≈+48。
+    // 5. 4-DOF 静态陆地地标里程计：静止钉死 dy≈0、前向步行 dy≈+48。
     petit::Image shore1 = make_solid_bgr(1280, 720, 145, 160, 175);
     // 用确定性伪随机非重复复合岩块纹理铺满陆地区（避开重复方格导致描述子自相似），验证匹配与平移恢复。
     std::uint32_t rng = 0x12345678u;

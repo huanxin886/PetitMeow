@@ -782,7 +782,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
             } else if (act == PulseAction::ReleaseAndWait) {
                 ensure_release();
             } else if (act == PulseAction::PulseTapNow) {
-                // 对齐电脑端高占空比控线（~155ms 稳拉后松开，远低于 0.80s 断线阈值），彻底消除 45ms 微点导致的反复甩杆感。
+                // 高占空比控线（~155ms 稳拉后松开，远低于 0.80s 断线阈值），彻底消除 45ms 微点导致的反复甩杆感。
                 const double steady_pull_s = std::max(pulser.pulse_duration_s(), 0.155);
                 ensure_hold();
                 ctx.clock->sleep_s(steady_pull_s);
@@ -998,7 +998,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                     }
                 }
             }
-            // 断线/脱钩防误计（对齐上游 d70ea9e）：未见真实渔获名时核查中央断线提示。
+            // 断线/脱钩防误计：未见真实渔获名时核查中央断线提示。
             if (!fish_name.has_value() && detail::is_line_snap_after_reel(ctx)) {
                 ++res.reel_timeouts;
                 ++escaped_count;

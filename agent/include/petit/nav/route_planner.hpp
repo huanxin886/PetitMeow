@@ -115,7 +115,7 @@ struct TargetFilterResult {
     int active_exclude_zone_count = 0;
 };
 
-// 严格优先级过滤（与 Android Kotlin IslandTargetFilter.evaluate 1:1 对齐）：
+// 严格优先级过滤（与 Android Kotlin IslandTargetFilter.evaluate 严格对齐）：
 // 合并 custom_nodes & type_overrides -> 跳过 completed_ids -> 跳过 excluded_ids ->
 // 保留 force_included_ids -> 若存在匹配 task_tag（或 "*"）的 include_zones 则仅保留框内目标 ->
 // 排除匹配 exclude_zones 内目标 -> 排除 runtime_false_positives（force_included 除外）。

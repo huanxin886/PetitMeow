@@ -144,7 +144,7 @@ struct TaskContext {
     }
 };
 
-// 渔获名提取与统计汇总（对齐 MaaPetit fishing_vision.py:87-124，UTF-8 安全）。
+// 渔获名提取与统计汇总（UTF-8 安全）。
 std::optional<std::string> extract_catch_name(const std::vector<std::string>& texts,
                                               bool dialogue_only = false);
 std::string format_harvest_summary(const std::map<std::string, int>& counts, int total_catches);

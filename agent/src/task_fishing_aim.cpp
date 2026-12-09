@@ -50,9 +50,19 @@ constexpr double kReticleMaxStickRadius720 = 85.0;
 namespace detail {
 
 // 宿主机单测直接验证控制律，不依赖触控后端或真实帧。
+// 单步必须随距离连续变小：err/gain 在标定偏差时会算出一大歩，直接把已经亮起的圈
+// 拖离鱼口；鱼还在游（v 常 60px/s），大跳之后必然后悔。越近越慢，给分类器复检时机。
 double reticle_deadbeat_axis(double stick_720, double err_720, double gain) {
     const double safe_gain = (std::isfinite(gain) && gain >= 1.0) ? std::min(gain, 8.0) : 2.5;
-    return stick_720 + err_720 / safe_gain;
+    const double dist = std::abs(err_720);
+    const double cap = dist <= 10.0 ? 2.0
+                     : dist <= 22.0 ? 4.0
+                     : dist <= 40.0 ? 7.0
+                     : dist <= 70.0 ? 12.0
+                     : dist <= 120.0 ? 18.0
+                     : 24.0;
+    const double step = std::clamp(err_720 / safe_gain, -cap, cap);
+    return stick_720 + step;
 }
 
 // 近距先稳杆让分类器复检；只有连续 miss 后才用 <=6px 小步，避免把 2px 的圈推回 10px 的极限环。
@@ -382,6 +392,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     double last_sent_dx = 0.0;
     double last_sent_dy = 0.0;
     int clamp_streak = 0;
+    // 实线偏心时只尝试一次收心：直接远抛实测空竿（dist>90px 的 4 竿里 2 竿空竿），
+    // 但反复收心会把已经亮起的圈拖脱，所以每竿只给一次机会，失败就按当前圈位抛。
+    bool solid_center_nudged = false;
     int hit_confirm_streak = 0;
     int miss_center_streak = 0;
     int near_miss_streak = 0;
@@ -710,6 +723,42 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 (live_fish_detect_fn && (fish_miss_ticks >= 4) && (d_body_720 > 130.0)) || stale_fish_obs;
             if (!mirage_far_empty) {
                 lost_hit_recover_tries = 0;
+                // 已亮但偏心 14~110px：先向鱼心滑动一次把圈收进去再抛。
+                // 此前只有“追到 24px”和“直接抛”两种选择：前者追不上游动的鱼，
+                // 后者在 dist>90px 时实测 2/4 空竿。收心失败就继续走原有抛杆路径，不阻塞。
+                if (!solid_center_nudged && bh.ai_used && g_reticle_aim_calib.n >= 2) {
+                    const double edge_dx = (cur_fx - bh.center.x) / s;
+                    const double edge_dy = (cur_fy - bh.center.y) / s;
+                    const double edge_dist = std::hypot(edge_dx, edge_dy);
+                    if (edge_dist > 14.0 && edge_dist <= 110.0) {
+                        solid_center_nudged = true;
+                        const double frac = std::min(45.0, edge_dist * 0.80) / edge_dist;
+                        const double fdx = std::clamp(
+                            edge_dx * frac / std::max(1.0, g_reticle_aim_calib.kx), -18.0, 18.0);
+                        const double fdy = std::clamp(
+                            edge_dy * frac / std::max(1.0, g_reticle_aim_calib.ky), -18.0, 18.0);
+                        const double nx = std::clamp(stick_x + fdx, -kMaxStickRadius720, kMaxStickRadius720);
+                        const double ny = std::clamp(stick_y + fdy, -kMaxStickRadius720, kMaxStickRadius720);
+                        if (std::abs(nx - stick_x) >= 2.0 || std::abs(ny - stick_y) >= 2.0) {
+                            last_sent_dx = nx - stick_x;
+                            last_sent_dy = ny - stick_y;
+                            stick_x = nx;
+                            stick_y = ny;
+                            const int nax = std::clamp(
+                                static_cast<int>(std::lround(cast_pt.x + stick_x * s)), safe_x0, safe_x1);
+                            const int nay = std::clamp(
+                                static_cast<int>(std::lround(cast_pt.y + stick_y * s)), safe_y0, safe_y1);
+                            (void)ctx.touch->move(0, nax, nay);
+                            cur_ax = nax;
+                            cur_ay = nay;
+                            detail::emit_info(ctx, "抛竿圈已实线但偏心 " +
+                                                       std::to_string(static_cast<int>(std::lround(edge_dist))) +
+                                                       "px，向鱼心滑动收心一次");
+                            ctx.clock->sleep_s(0.10);
+                            continue;
+                        }
+                    }
+                }
                 if (d_center_720 <= 48.0 &&
                     (best_hit_t < 0.0 || (now - best_hit_t) > 0.80 || d_center_720 <= best_hit_d + 2.0)) {
                     best_hit_sx = stick_x;
@@ -732,10 +781,19 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             const bool refined_close_enough =
                 (d_center_720 <= kRefineFallbackDist720) &&
                 (hit_refine_elapsed >= kHitRefineBudgetS && hit_refine_ticks >= 3);
+            // ONNX 实线就是游戏已经认可锁定，必须提到距离门槛外面判：
+            // 游动的鱼（v 常 60px/s）永远追不到 24px 中心，硬追只会一步跳过头变 miss，
+            // 白丢一竿后再重新找鱼。
+            // 判定放宽到三选一：solid 类概率高、或分类器直接标了 Solid 且置信度高
+            // （日志里的 conf=98% 是分类器整体置信，p_solid_now 未必有 0.85）。
+            const bool ai_solid_confirmed =
+                bh.ai_used && (!live_fish_detect_fn || fish_miss_ticks <= 2) &&
+                (p_solid_now >= 0.85 ||
+                 (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.90));
 
-            if (!mirage_far_empty && (centered_now || refined_close_enough)) {
-                const bool ai_solid_confirmed =
-                    bh.ai_used && (p_solid_now >= 0.85) && (!live_fish_detect_fn || fish_miss_ticks <= 2);
+            if (!mirage_far_empty &&
+                (ai_solid_confirmed || centered_now || refined_close_enough)) {
+                // 递增必须在内层：放到外层会在第一帧递增后又清零，永远等不到第 2 帧
                 if (ai_solid_confirmed || ++hit_confirm_streak >= 2) {
                     if (bh.ai_used) {
                         detail::emit_info(ctx, "抛竿圈居中锁定鱼身 [reticle_cls=" +
@@ -825,9 +883,22 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             next_sx = detail::reticle_deadbeat_axis(stick_x, ex, g_reticle_aim_calib.kx);
             next_sy = detail::reticle_deadbeat_axis(stick_y, ey, g_reticle_aim_calib.ky);
         }
-        if (std::hypot(next_sx, next_sy) > kMaxStickRadius720) {
-            res.clamped = true;
-            break;
+        const double next_len = std::hypot(next_sx, next_sy);
+        if (next_len > kMaxStickRadius720) {
+            // 超出摇杆安全半径时把摇杆推到边界继续靠近，绝不能原地不动就退出：
+            // 鱼在上方/下方/侧面时所需手指位移经常超过 85px，一超就 break 会让
+            // “实线但偏心”永远收不进来，用户看到的就是圈既不往下也不往侧边滑。
+            const double k = kMaxStickRadius720 / std::max(1e-6, next_len);
+            next_sx *= k;
+            next_sy *= k;
+            ++clamp_streak;
+            // 连续两轮都顶到边界且没能拉近就判定够不着：找鱼很贵，不能把时间花在反复顶边界上
+            if (clamp_streak >= 2) {
+                res.clamped = true;
+                break;
+            }
+        } else {
+            clamp_streak = 0;
         }
         const double actual_dx = next_sx - stick_x;
         const double actual_dy = next_sy - stick_y;

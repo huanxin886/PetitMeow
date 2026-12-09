@@ -17,7 +17,7 @@ inline constexpr double kEatSettleTimeoutS = 3.6;
 inline constexpr double kEatPollIntervalS = 0.45;
 inline constexpr double kOvereatToastCooldownS = 1.2;
 
-// 关键词表（精确对齐 MaaPetit fishing_vision.py & food_vision.py）。
+// 关键词表。
 const std::vector<std::string_view>& no_stamina_keywords();
 const std::vector<std::string_view>& bag_full_keywords();
 const std::vector<std::string_view>& reject_cast_keywords();
@@ -68,7 +68,7 @@ struct FriendSummaryHit {
     double score = 0.0;    // 亮字形与暗圆底对比分
 };
 
-// 「好友互动总结」模态框标题与右上角关闭 X 区域（1280x720 下对齐 MaaPetit v0.2.2）。
+// 「好友互动总结」模态框标题与右上角关闭 X 区域（1280x720）。
 inline constexpr RoiSpec kFriendSummaryTitleRoiSpec{Anchor::Center, -450.0, -280.0, 450.0, 155.0};
 inline constexpr RoiSpec kFriendSummaryCloseRoiSpec{Anchor::Center, 384.0, -282.0, 72.0, 130.0};
 inline constexpr PointSpec kFriendSummaryClosePointSpec{Anchor::Center, 422.0, -237.0};

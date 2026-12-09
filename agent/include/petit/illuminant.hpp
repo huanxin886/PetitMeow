@@ -25,11 +25,11 @@ struct IlluminantEstimate {
 
 const char* illuminant_cast_to_string(IlluminantCast cast);
 
-// 对齐 MaaPetit illuminant.py：8x INTER_AREA 下采样中央区域并识别强日落色偏。
+// 8x INTER_AREA 下采样中央区域并识别强日落色偏。
 IlluminantEstimate estimate_scene_illuminant(const ImageView& bgr,
                                              const ImageView& exclude_mask = {});
 
-// Von Kries 对角增益白平衡（对齐 MaaPetit illuminant.py:128-186）。
+// Von Kries 对角增益白平衡。
 Image apply_von_kries_gains(const ImageView& bgr,
                             const Vec3f& ref_bgr,
                             double max_gain = 2.6,

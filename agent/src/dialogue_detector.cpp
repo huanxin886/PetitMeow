@@ -118,7 +118,7 @@ std::pair<double, double> DialogueDetector::match_masked_scaled(const ImageView&
         if (tw != sw || th != sh) {
             if (!tpl.alpha.empty() && tpl.alpha.channels() == 1 &&
                 tpl.alpha.width() == sw && tpl.alpha.height() == sh) {
-                // 预乘 Alpha 后再缩放并除回还原，避免透明边颜色渗入前景（对齐上游 MaaPetit 0f713e5）。
+                // 预乘 Alpha 后再缩放并除回还原，避免透明边颜色渗入前景。
                 Image premul(sw, sh, 3);
                 for (int y = 0; y < sh; ++y) {
                     const std::uint8_t* srow = tpl.bgr.row(y);
@@ -379,7 +379,7 @@ std::vector<Rect> DialogueDetector::find_choice_pills(const ImageView& frame, co
             if (std::abs(b - 106) <= 4 && std::abs(g - 211) <= 4 && std::abs(r - 244) <= 4) {
                 gr[x] = 255;
             }
-            // 炭黑普通胶囊收紧为 ±5（对齐 MaaPetit v0.2.2 #54789f0），避免暗色商店室内背景与堆叠胶囊粘连。
+            // 炭黑普通胶囊收紧为 ±5，避免暗色商店室内背景与堆叠胶囊粘连。
             if (std::abs(b - 42) <= 5 && std::abs(g - 46) <= 5 && std::abs(r - 53) <= 5) {
                 cr[x] = 255;
             }

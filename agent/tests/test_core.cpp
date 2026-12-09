@@ -154,7 +154,7 @@ PETIT_TEST(PngLoaderRejectsCorruptAndReadsRealTemplates) {
 }
 
 PETIT_TEST(CoordMapperExact16x9AndWideNotchAndOverrides) {
-    // 16:9 1280x720 与 MaaPetit #3 像素级一致。
+    // 16:9 1280x720 像素级一致。
     petit::CoordMapper m720(1280, 720);
     EXPECT_NEAR(m720.scale(), 1.0, 1e-9);
     EXPECT_EQ(m720.roi("bite_search"), (petit::Rect{80, 40, 1120, 620}));

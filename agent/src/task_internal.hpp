@@ -417,7 +417,7 @@ inline void click_close_x_or_fallback(TaskContext& ctx, const ImageView& frame, 
 // 闭环浮标瞄准抛竿（供定点/海岸/河流/街市钓鱼复用）。
 void ensure_rod_equipped(TaskContext& ctx, const ImageView& frame);
 
-// 收线后未见真实渔获提示时，检查屏幕中央是否出现断线/脱钩提示（对齐上游 d70ea9e）。
+// 收线后未见真实渔获提示时，检查屏幕中央是否出现断线/脱钩提示。
 inline bool is_line_snap_after_reel(TaskContext& ctx) {
     if (!ctx.frames || !ctx.ocr || !ctx.mapper) return false;
     auto cap = ctx.frames->capture();
@@ -429,7 +429,7 @@ inline bool is_line_snap_after_reel(TaskContext& ctx) {
     return is_line_snap_texts(texts);
 }
 
-// 钓鱼空闲边界检测右上角「络米足迹」橙色礼物角标并顺手领奖（对齐上游 4abccee，纯触控适配移动端）。
+// 钓鱼空闲边界检测右上角「络米足迹」橙色礼物角标并顺手领奖（纯触控适配移动端）。
 struct HudFootprintsClaimState {
     double cooldown_until = -1e9;
     int attempts = 0;

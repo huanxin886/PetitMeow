@@ -318,7 +318,7 @@ double score_turn_candidate(double ocean_ratio,
                             double ahead_water_ratio,
                             bool has_ahead_coast,
                             std::optional<double> steer_err_x) {
-    // 归一化到 1280x720 像素口径（与上游 smooth_turn._score_turn_candidate 同尺度）。
+    // 归一化到 1280x720 像素口径（与转向候选评分同尺度）。
     const double oc_px = std::max(0.0, ocean_ratio) * (1280.0 * 720.0);
     const double base = std::min(oc_px, 180000.0);
     const double ahead_bonus = has_ahead_coast ? 60000.0 : 0.0;
@@ -1260,7 +1260,7 @@ double pier_world_delta_to_joystick_angle(double dx_w,
 }
 
 // ============================================================================
-// 抗旋转/抗侧滑 4-DOF 海岸陆地地标里程计（纯 C++20 零 OpenCV，对齐电脑端 place_history）
+// 抗旋转/抗侧滑 4-DOF 海岸陆地地标里程计（纯 C++20 零 OpenCV）
 // ============================================================================
 
 namespace {

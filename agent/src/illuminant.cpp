@@ -29,7 +29,6 @@ void classify_cast(const Vec3f& mean_bgr,
     const double r_over_b = mr / std::max(mb, 1.0);
     const double r_over_g = mr / std::max(mg, 1.0);
     // 区分真·橘红日落/朝霞（R 显著高于 G 与 B）与正午金沙（G 同样偏高）。
-    // 公式来源：MaaPetit agent/illuminant.py:49-53。
     out_is_strong_sunset = (r_over_b >= 1.50) &&
                            ((mr - mb) >= 42.0) &&
                            (((mr - mg) >= 38.0) || (r_over_g >= 1.32));

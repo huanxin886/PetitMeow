@@ -55,7 +55,7 @@ const std::vector<std::string_view>& line_snap_keywords() {
 }
 
 const std::vector<std::string_view>& overeat_confirm_keywords() {
-    // 精确对齐 MaaPetit agent/food_vision.py:48-63 的 14 个关键词。
+    // 14 个过食确认关键词。
     static const std::vector<std::string_view> kList = {
         "还不是很饿", "不是很饿", "需要吃饭吗", "无法恢复", "无法完全恢复",
         "不会恢复", "溢出", "继续食用", "确定食用", "是否食用",
