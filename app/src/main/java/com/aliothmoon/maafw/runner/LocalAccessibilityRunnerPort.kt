@@ -31,6 +31,9 @@ import com.aliothmoon.maafw.service.RunForegroundService
 import com.sun.jna.Memory
 import com.sun.jna.Pointer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -40,10 +43,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import timber.log.Timber
 import java.io.File
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -80,9 +87,15 @@ class LocalAccessibilityRunnerPort(
     )
     override val events: Flow<RunnerEventEnvelope> = _events.asSharedFlow()
 
-    private val worker = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "local-accessibility-runner").apply { isDaemon = true }
-    }
+    private val watchdogScope = CoroutineScope(
+        SupervisorJob() + MaaDispatchers.IO + CoroutineExceptionHandler { _, e ->
+            Timber.e(e, "accessibility runner watchdog failed")
+        },
+    )
+    private var watchdogJob: kotlinx.coroutines.Job? = null
+
+    @Volatile
+    private var worker: ExecutorService = newWorker()
 
     private val lifecycleLock = Any()
     private var activeTasker: Pointer? = null
@@ -148,6 +161,7 @@ class LocalAccessibilityRunnerPort(
             val safeInsets = PetitAgentEnv.readForegroundSafeInsets(appContext)
             val isDebug = debugMode()
             val isSaveOnError = saveOnError()
+            startWatchdog(executionId)
             worker.execute {
                 executeOnWorker(plan, executionId, piRoot, safeInsets, isDebug, isSaveOnError)
             }
@@ -578,6 +592,68 @@ class LocalAccessibilityRunnerPort(
         }
     }
 
+    /**
+     * 运行期看门狗
+     *
+     * `MaaTaskerWait` 没有超时参数（C API 只提供状态查询），native 一侧死锁时 worker
+     * 线程永不返回，`finally` 不执行、phase 永卡 Running，之后所有启动都被拒。
+     * 这里定期反问 `MaaTaskerRunning`：连续两次答「没在跑」就强制收尾并换掉 worker。
+     *
+     * 只有明确的 false 才算数：问不出来（binder 超时/native 报错）时不能据此判死。
+     */
+    private fun startWatchdog(executionId: String) {
+        watchdogJob?.cancel()
+        watchdogJob = watchdogScope.launch {
+            var deadStreak = 0
+            while (isActive) {
+                delay(WATCHDOG_INTERVAL_MS)
+                if (_state.value.activeExecution?.executionId != executionId) return@launch
+                if (!_state.value.phase.isBusy) return@launch
+                val lib = MaaFrameworkLoader.library ?: continue
+                val tasker = synchronized(lifecycleLock) { activeTasker } ?: continue
+                val running = withTimeoutOrNull(WATCHDOG_QUERY_TIMEOUT_MS) {
+                    withContext(MaaDispatchers.IO) {
+                        runCatching { lib.MaaTaskerRunning(tasker).toInt() != 0 }.getOrNull()
+                    }
+                }
+                when (running) {
+                    false -> {
+                        if (++deadStreak < WATCHDOG_DEAD_STREAK) continue
+                        Timber.w(
+                            "accessibility runner: tasker stopped answering as running, forcing abort (%s)",
+                            executionId,
+                        )
+                        recycleWorker()
+                        finishRun(
+                            executionId,
+                            ExecutionResult.Failed(uiTextOf(R.string.msg_fail_runner_unresponsive)),
+                        )
+                        return@launch
+                    }
+
+                    true -> deadStreak = 0
+                    null -> Unit
+                }
+            }
+        }
+    }
+
+    private fun newWorker(): ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "local-accessibility-runner").apply { isDaemon = true }
+    }
+
+    /**
+     * 换掉 worker 线程池
+     *
+     * 旧线程可能还卡在 MaaTaskerWait 上（native 调用不可中断），单线程池不会再有
+     * 空闲线程执行新任务。旧池只 shutdown 不 await，让它自然结束。
+     */
+    private fun recycleWorker() {
+        val old = worker
+        worker = newWorker()
+        old.shutdown()
+    }
+
     private fun emit(executionId: String, taskLabel: String?, event: RunnerEvent) {
         _events.tryEmit(RunnerEventEnvelope(executionId, taskLabel, event))
     }
@@ -589,5 +665,12 @@ class LocalAccessibilityRunnerPort(
         private const val AGENT_CONNECT_STEP_MS = 1_500L
         private const val AGENT_CONNECT_POLL_MS = 100L
         private const val AGENT_REQUEST_TIMEOUT_MS = -1L
+
+        /** 看门狗自检间隔；与 native 查询的超时分开：查询本身也可能卡 */
+        private const val WATCHDOG_INTERVAL_MS = 5_000L
+        private const val WATCHDOG_QUERY_TIMEOUT_MS = 3_000L
+
+        /** 连续几次「没在跑」才判死；两次约 10s，既不被瞬时抖动误伤，也不至于拖太久 */
+        private const val WATCHDOG_DEAD_STREAK = 2
     }
 }

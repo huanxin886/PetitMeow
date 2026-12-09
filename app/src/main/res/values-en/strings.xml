@@ -509,6 +509,7 @@
 
     <!-- Runner reject/failure reasons: reason is now UiText, no longer interpolated as %s -->
     <string name="msg_fail_default">Run failed</string>
+    <string name="msg_fail_runner_unresponsive">Run stopped responding; forced to end</string>
     <string name="msg_prepare_framework_not_loaded">Failed to load the MaaFramework native library</string>
     <string name="msg_prepare_bridge_not_loaded">Native bridge library not loaded; cannot create the controller</string>
     <string name="msg_prepare_capture_not_started">Main display capture not started</string>

@@ -501,6 +501,7 @@
 
     <!-- Runner 拒绝/失败原因：reason 现为 UiText，不再当 %s 拼接 -->
     <string name="msg_fail_default">执行失败</string>
+    <string name="msg_fail_runner_unresponsive">任务无响应，已强制结束</string>
     <string name="msg_prepare_framework_not_loaded">MaaFramework 原生库加载失败</string>
     <string name="msg_prepare_bridge_not_loaded">原生桥接库未加载，无法建立控制器</string>
     <string name="msg_prepare_capture_not_started">主屏采集未启动</string>
