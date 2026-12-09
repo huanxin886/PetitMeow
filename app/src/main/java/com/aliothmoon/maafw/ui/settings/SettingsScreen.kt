@@ -95,6 +95,7 @@ import com.aliothmoon.maafw.ui.components.MaaDescriptionPanel
 import com.aliothmoon.maafw.ui.components.MaaMarkdown
 import com.aliothmoon.maafw.ui.components.MaaAnnouncementDialog
 import com.aliothmoon.maafw.ui.components.MaaLicenseDialog
+import com.aliothmoon.maafw.ui.components.MaaPromptDialog
 import com.aliothmoon.maafw.ui.components.MaaTelemetryPrivacyDialog
 import com.aliothmoon.maafw.ui.components.maaClickable
 import com.aliothmoon.maafw.ui.components.MaaSingleChoiceFlow
@@ -850,6 +851,8 @@ private fun OtherSection(
     val locked = state.configurationLocked
     var telemetryConsentVisible by remember { mutableStateOf(false) }
     var telemetryInfoVisible by remember { mutableStateOf(false) }
+    // 同意后只弹一次；二次开启（开关直接拉）不重复打扰
+    var telemetryThanksVisible by remember { mutableStateOf(false) }
     MaaSettingsSection(
         title = stringResource(R.string.settings_section_other),
         revealToken = sectionRevealToken(SettingsSections.OTHER),
@@ -987,9 +990,21 @@ private fun OtherSection(
             telemetryEnabled = state.telemetryEnabled,
             onAgree = {
                 telemetryConsentVisible = false
+                telemetryThanksVisible = true
                 onIntent(SessionIntent.SetTelemetryEnabled(true))
             },
             onDismiss = { telemetryConsentVisible = false },
+        )
+    }
+    if (telemetryThanksVisible) {
+        MaaPromptDialog(
+            title = stringResource(R.string.telemetry_thanks_title),
+            message = stringResource(R.string.telemetry_thanks_message),
+            icon = MaaIcons.Telemetry,
+            confirmText = stringResource(R.string.dialog_ok),
+            onConfirm = { telemetryThanksVisible = false },
+            onDismissRequest = { telemetryThanksVisible = false },
+            dismissOnOutsideClick = false,
         )
     }
     if (telemetryInfoVisible) {

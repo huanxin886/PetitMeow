@@ -461,6 +461,8 @@
     <string name="nav_settings">Settings</string>
     <string name="dialog_cannot_start">Cannot start</string>
     <string name="dialog_ok">OK</string>
+    <string name="telemetry_thanks_title">Thanks for helping</string>
+    <string name="telemetry_thanks_message">Anonymous telemetry is on. Only scrubbed run metrics are sent when a task fails \u2014 never screenshots, account names, or personal data.</string>
 
     <!-- Option editor -->
     <string name="option_input_invalid">Invalid input</string>

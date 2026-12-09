@@ -453,6 +453,8 @@
     <string name="nav_settings">设置</string>
     <string name="dialog_cannot_start">无法开始</string>
     <string name="dialog_ok">知道了</string>
+    <string name="telemetry_thanks_title">感谢支持</string>
+    <string name="telemetry_thanks_message">已开启匿名遥测：只在任务失败时上报经脱敏的运行指标，不含截图、账号与任何个人信息。</string>
 
     <!-- option 编辑器 -->
     <string name="option_input_invalid">输入不合法</string>
