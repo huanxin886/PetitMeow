@@ -36,7 +36,7 @@ Powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) & [MaaFwApp](h
 
 ## 下载与安装
 
-支持以下两种官方下载方式，安装 **Android `arm64-v8a` 安装包**（`PetitMeow-<version>-arm64-v8a.apk`，如 `v0.3.1` 正式版或预发布版），并可按需核对同页提供的 `.sha256` / `SHA256SUMS.txt`：
+支持以下两种官方下载方式，安装 **Android `arm64-v8a` 安装包**（`PetitMeow-<version>-arm64-v8a.apk`，如 `v0.3.2` 正式版或预发布版），并可按需核对同页提供的 `.sha256` / `SHA256SUMS.txt`：
 
 | 下载渠道 | 入口链接 | 收录版本 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -44,8 +44,8 @@ Powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) & [MaaFwApp](h
 | **Mirror酱（高速加速）** | [已有 Mirror酱 CDK？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=PetitMeow) | 正式版 / Beta 预发布 Tag 版（自动同步） | 国内高速分发（资源 ID：`PetitMeow`）；应用内「设置 → 更新检查」同样支持填入 CDK 一键加速更新 |
 
 - **可选离线资源包**（供设置页通过系统文件选择器 SAF 热导入，不覆盖用户 `overrides/`）：
-  - 完整版：`petitmeow-resource-v0.3.1.zip`（含 `PP-OCRv6 small` 与海岸/鱼影/抛竿圈 ONNX 模型）
-  - 精简版：`petitmeow-resource-v0.3.1-lite.zip`（排除 `.onnx` 模型，保留字典、模板与锚点）
+  - 完整版：`petitmeow-resource-v0.3.2.zip`（含 `PP-OCRv6 small` 与海岸/鱼影/抛竿圈 ONNX 模型）
+  - 精简版：`petitmeow-resource-v0.3.2-lite.zip`（排除 `.onnx` 模型，保留字典、模板与锚点）
 
 > [!NOTE]
 > **APK 签名与覆盖升级**：`huanxin886/PetitMeow` 已配置持久化 Release Keystore（公钥证书 SHA-256：`38:87:D9:63:02:D8:7B:F1:8D:48:71:39:CD:4B:4B:33:7B:51:86:01:41:D1:31:B1:65:AB:8F:AD:14:5D:46:67`）。自 `v0.2.3-preview.20261207.562` 之后由官方 `ci.yml` / `nightly-preview.yml` / `release.yml` 构建并标注「正式 Release 签名」的预览版与正式版共用同一证书，**支持直接覆盖升级**。若从更早的临时签名预览版（`≤ v0.2.3-preview.20261207.562`）、本地 `debug.keystore` 包、PR 试构建包（零 Secrets）或未配置密钥的 Fork 迁移，请先在「实机校准模式」导出校准 `.zip`、在「岛屿地图编辑器」导出地图 `.zip` 备份，卸载旧包后再安装一次即可。
@@ -136,7 +136,7 @@ Powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) & [MaaFwApp](h
 客户端与 C++ Agent 严格按**高优先级覆写低优先级**顺序解析资源：
 
 1. **用户实机覆写层（`<piRoot>/overrides/`）**：位于设备私有外部目录，**不随 APK 覆盖升级、重新解压或热导入 `resource.zip` 被清空**（`profiles/<w>x<h>.json`、`images/<rel>`、`model/<rel>`）。
-2. **热导入资源包（可选）**：设置页通过 SAF 离线导入 `petitmeow-resource-v0.3.1.zip`（带 zip-slip 路径穿越防护与暂存原子替换），支持一键恢复内置包。
+2. **热导入资源包（可选）**：设置页通过 SAF 离线导入 `petitmeow-resource-v0.3.2.zip`（带 zip-slip 路径穿越防护与暂存原子替换），支持一键恢复内置包。
 3. **APK 内置资源包（`assets/pi.zip`）**：构建期按 [petitmeow.pi-profile.yaml](petitmeow.pi-profile.yaml) 从仓库 `resource/` 同步打包。
 
 ```text

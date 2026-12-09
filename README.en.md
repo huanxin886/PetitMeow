@@ -36,7 +36,7 @@ Powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) & [MaaFwApp](h
 
 ## Download & Installation
 
-Choose either official download channel below to get the **Android `arm64-v8a` APK** (`PetitMeow-<version>-arm64-v8a.apk`, e.g., `v0.3.1` stable release or pre-release); matching `.sha256` and `SHA256SUMS.txt` checksums are attached to every release:
+Choose either official download channel below to get the **Android `arm64-v8a` APK** (`PetitMeow-<version>-arm64-v8a.apk`, e.g., `v0.3.2` stable release or pre-release); matching `.sha256` and `SHA256SUMS.txt` checksums are attached to every release:
 
 | Channel | Link | Builds Included | Notes |
 | :--- | :--- | :--- | :--- |
@@ -44,8 +44,8 @@ Choose either official download channel below to get the **Android `arm64-v8a` A
 | **MirrorChyan (Accelerated)** | [Already have a MirrorChyan CDK? Fast Download on MirrorChyan](https://mirrorchyan.com/en/projects?rid=PetitMeow) | Stable / Beta Tag Releases (auto-synced) | Accelerated regional mirror (RID: `PetitMeow`); also supports CDK one-tap updates in **Settings → Update Check** |
 
 - **Optional Offline Resource Packs** (for SAF hot-import in Settings without clearing your `overrides/`):
-  - Full pack: `petitmeow-resource-v0.3.1.zip` (includes `PP-OCRv6 small` and coastal/fish/reticle ONNX models)
-  - Lite pack: `petitmeow-resource-v0.3.1-lite.zip` (excludes `.onnx` models; keeps OCR dictionary, templates, and anchors)
+  - Full pack: `petitmeow-resource-v0.3.2.zip` (includes `PP-OCRv6 small` and coastal/fish/reticle ONNX models)
+  - Lite pack: `petitmeow-resource-v0.3.2-lite.zip` (excludes `.onnx` models; keeps OCR dictionary, templates, and anchors)
 
 > [!NOTE]
 > **APK Signing & In-Place Upgrades**: `huanxin886/PetitMeow` uses a persistent Release Keystore (public cert SHA-256: `38:87:D9:63:02:D8:7B:F1:8D:48:71:39:CD:4B:4B:33:7B:51:86:01:41:D1:31:B1:65:AB:8F:AD:14:5D:46:67`). Official previews and releases built after `v0.2.3-preview.20261207.562` by `ci.yml`, `nightly-preview.yml`, and `release.yml` marked with official Release signing share the same certificate and **support direct in-place upgrades**. When migrating once from earlier ephemeral previews (`≤ v0.2.3-preview.20261207.562`), local `debug.keystore` builds, PR trial APKs (zero secrets), or unconfigured forks, export your calibration `.zip` and island map `.zip` backups first, uninstall the old APK, and install the Release-signed APK.
@@ -136,7 +136,7 @@ See the [Backend Setup Guide](docs/en/user/setup-backends.md) for step-by-step i
 Both the Android app and C++ Agent resolve assets strictly from highest to lowest priority:
 
 1. **User Override Layer (`<piRoot>/overrides/`)**: Stored in app-private external storage; **preserved across APK in-place upgrades, re-extractions, and `resource.zip` hot-imports** (`profiles/<w>x<h>.json`, `images/<rel>`, `model/<rel>`).
-2. **Hot-Imported Resource Pack (Optional)**: Offline SAF import of `petitmeow-resource-v0.3.1.zip` in Settings (zip-slip traversal protection + staged atomic swap), with one-tap reset to the bundled pack.
+2. **Hot-Imported Resource Pack (Optional)**: Offline SAF import of `petitmeow-resource-v0.3.2.zip` in Settings (zip-slip traversal protection + staged atomic swap), with one-tap reset to the bundled pack.
 3. **APK Bundled Pack (`assets/pi.zip`)**: Synced from `resource/` at build time per [petitmeow.pi-profile.yaml](petitmeow.pi-profile.yaml).
 
 ```text

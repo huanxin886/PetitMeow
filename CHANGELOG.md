@@ -8,6 +8,16 @@
 
 ## [待发布]
 
+## [0.3.2] - 2026-12-09
+
+### 🐛 Bug 修复与优化
+
+- (根治浅滩不可钓滞留与红圈死循环) 全链路分离纯深海与赶海浅滩分割结果，杜绝海岸巡海卡死在不可抛竿浅滩：
+  - **纯深海掩膜双路径隔离**：在 ONNX 与经典回退两条路径均独立保留原始深海掩膜 `raw_deep_mask_small` 与 `raw_deep_ocean_ratio`，不再让 Branch 7b 青绿赶海浅滩回退污染鱼影水域门控、涉水拉回与浅滩脱困计数；同步收紧 ONNX 鱼影水域容差至 `6px`，彻底杜绝把浅滩海草/暗斑当成鱼影。
+  - **平视扫海与地图返海深海到位校验**：浅滩脱困直行开启纯深海早停（`require_deep_ocean_stop=true`），平视扫海与 `SurfAwareOceanCheck::arrived_at_coast()` / Tier-2 校验均要求纯深海占比达标并排除纯天空帧，避免在浅滩原地 0.1s 假锁跳过地图返海。
+  - **持续红圈与「离水面近一点/无法钓鱼」快退**：新增 `AimCastStatus::CastRejected` / `FishAttemptResult::CastRejected`，瞄准与等咬钩复用既有节流 OCR 识别拒抛提示并对持续红圈（`>=10 帧 && >=1.2s`）立即中止，海钓连续 2 次浅滩拒抛自动触发无冷却地图返海或掉头驶离，定点钓鱼命中拒抛直接 `RejectCastSpot` 安全停机；同时前置 `14s` 浅滩滞留计时并在涉水失线时自动向内陆退回干滩重算航向。
+- (CI 静态门禁修复) 统一 `fishing_stats_month_label` 英文占位符为 `%1$d-%2$d`，并在 `scripts/check_i18n_strings.py` 豁免纯游戏内 OCR 鱼种词典文件 `FishRarityCatalog.kt`，修复正式版 `Tag Release` 流水线校验报错。
+
 ## [0.3.1] - 2026-12-09
 
 ### ✨ 新功能

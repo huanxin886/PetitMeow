@@ -8,6 +8,16 @@
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-09
+
+### 🐛 Bug Fixes & Improvements
+
+- (Shallow Tidal-Flat Stuck & Red-Reticle Loop Fix) Separated fishable deep ocean from un-fishable shallow tidal flats end-to-end across coastal fishing and coast navigation:
+  - **Deep vs. Tidal Mask Isolation (ONNX + Classic)**: Preserved `raw_deep_mask_small` and `raw_deep_ocean_ratio` independently from Branch 7b tidal-flat fallback on both ONNX and classic paths, tightened ONNX fish water tolerance to `6px`, and blocked tidal-flat expansion during fish detection/reacquisition.
+  - **Strict Deep-Ocean Verification for Eye-Level Scan & Coast Nav**: Added `require_deep_ocean_stop=true` during shallow-beach escape walks and gated `scan_360_in_place(raised=true)`, `SurfAwareOceanCheck::arrived_at_coast()`, and Tier-2 arrival checks on raw deep-ocean coverage (excluding sky-only frames) so shallow surf no longer false-locks and skips map-nav recovery.
+  - **Fast Red-Reticle & Reject-Toast Abort**: Added `AimCastStatus::CastRejected` / `FishAttemptResult::CastRejected`, piggybacking `is_reject_cast_texts` onto existing throttled `center_toast` OCR plus fast cancellation on sustained `BobberState::Red` (`>=10` frames & `>=1.2s`); 2 consecutive coastal rejections trigger cooldown-free map recovery (or turnaround/stop in one-way mode), while fixed-spot fishing stops immediately with `RejectCastSpot`. Also moved the `14s` shallow-patrol escape timer ahead of fishing attempts, removed the `ocean_ratio < 0.25` cap on `wading_bias`, and added an inland step-back on water-ahead loss.
+- (CI Release Gate Fix) Aligned English `fishing_stats_month_label` placeholders (`%1$d-%2$d`) with the Chinese source and exempted the pure in-game OCR species table `FishRarityCatalog.kt` in `scripts/check_i18n_strings.py`, unblocking the formal `Tag Release` workflow.
+
 ## [0.3.1] - 2026-12-09
 
 ### ✨ Features
