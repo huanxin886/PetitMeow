@@ -2310,8 +2310,13 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             return;
         }
         ++map_nav_fail_streak;
-        if (map_nav_fail_streak < 2) {
-            detail::emit_warn(ctx, "地图返海未抵达（第 1 次），保留 20s 冷却后再试一次");
+        // 阈值原来是 2，但真机上「缓存岛图死算到达岸格但实拍未见海面」很常见：
+        // 雪地/沙滩/冬季浅色水都会让 map 包算出一个假岸点，连拉黑两个就凑满 2 次，
+        // 于是整轮被当成「游戏重启」终结（实测 21 分钟 13 条就断在这里）。
+        // 地图只是辅助手段，它失败不等于游戏掉了：给足 4 次机会，期间继续靠纯视觉巡海。
+        if (map_nav_fail_streak < 4) {
+            detail::emit_warn(ctx, "地图返海未抵达（第 " + std::to_string(map_nav_fail_streak) +
+                                       " 次），保留 20s 冷却后再试一次");
             return;
         }
         map_nav_fatal = true;
