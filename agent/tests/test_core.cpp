@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "petit/coord_mapper.hpp"
+#include "petit/tasks.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/png_loader.hpp"
@@ -374,4 +375,37 @@ int main() {
     std::cout << "\nSummary: " << passed << " passed, " << failed << " failed (total "
               << (passed + failed) << ")\n";
     return failed == 0 ? 0 : 1;
+}
+
+PETIT_TEST(CatchToastCropMatchesFullFrameRoi) {
+    // 收线末段只缓存弹窗那一块：裁剪坐标与全帧坐标必须逐像素等价，
+    // 否则 OCR 会静默读错区域（渔获名识别失败但不报错）
+    petit::Image frame(200, 160, 3);
+    frame.fill_rect_bgr({0, 0, 200, 160}, 10, 20, 30);
+    frame.fill_rect_bgr({50, 30, 20, 10}, 200, 100, 50);
+
+    const petit::Rect primary{80, 50, 60, 40};
+    const petit::Rect crop = petit::catch_toast_capture_roi(primary, 200, 160);
+    EXPECT_TRUE(crop.x >= 0 && crop.y >= 0);
+    EXPECT_TRUE(crop.x + crop.w <= 200 && crop.y + crop.h <= 160);
+    EXPECT_TRUE(crop.w >= primary.w && crop.h >= primary.h);
+
+    const petit::Image cropped = frame.crop(crop);
+    EXPECT_EQ(cropped.width(), crop.w);
+    EXPECT_EQ(cropped.height(), crop.h);
+
+    const petit::Rect roi{90, 60, 30, 20};
+    const petit::Rect local = petit::roi_in_crop(roi, crop);
+    bool same = true;
+    for (int y = 0; y < roi.h && same; ++y) {
+        const std::uint8_t* a = frame.view().ptr(roi.x, roi.y + y);
+        const std::uint8_t* b = cropped.view().ptr(local.x, local.y + y);
+        for (int x = 0; x < roi.w * 3; ++x) {
+            if (a[x] != b[x]) {
+                same = false;
+                break;
+            }
+        }
+    }
+    EXPECT_TRUE(same);
 }

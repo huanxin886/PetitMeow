@@ -432,7 +432,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             for (const auto& tf : rr.catch_toast_frames) {
                 if (tf.empty()) continue;
                 std::vector<std::string> texts;
-                for (const auto& h : detail::ocr_roi(ctx, tf.view(), primary_roi)) {
+                for (const auto& h : detail::ocr_roi(ctx, tf.img.view(), roi_in_crop(primary_roi, tf.origin))) {
                     texts.push_back(h.text);
                 }
                 const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
@@ -444,7 +444,10 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             }
             if (!rr.catch_toast_frames.empty() && !rr.catch_toast_frames.front().empty()) {
                 std::vector<std::string> texts;
-                for (const auto& h : detail::ocr_roi(ctx, rr.catch_toast_frames.front().view(), wide_roi)) {
+                for (const auto& h : detail::ocr_roi(
+                         ctx,
+                         rr.catch_toast_frames.front().img.view(),
+                         roi_in_crop(wide_roi, rr.catch_toast_frames.front().origin))) {
                     texts.push_back(h.text);
                 }
                 const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
@@ -480,7 +483,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             for (const auto& tf : rr.catch_toast_frames) {
                 if (tf.empty()) continue;
                 std::vector<std::string> texts;
-                for (const auto& h : detail::ocr_roi(ctx, tf.view(), primary_roi)) {
+                for (const auto& h : detail::ocr_roi(ctx, tf.img.view(), roi_in_crop(primary_roi, tf.origin))) {
                     texts.push_back(h.text);
                 }
                 const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
@@ -492,7 +495,10 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             }
             if (!fish_name.has_value() && !rr.catch_toast_frames.empty() && !rr.catch_toast_frames.front().empty()) {
                 std::vector<std::string> texts;
-                for (const auto& h : detail::ocr_roi(ctx, rr.catch_toast_frames.front().view(), wide_roi)) {
+                for (const auto& h : detail::ocr_roi(
+                         ctx,
+                         rr.catch_toast_frames.front().img.view(),
+                         roi_in_crop(wide_roi, rr.catch_toast_frames.front().origin))) {
                     texts.push_back(h.text);
                 }
                 const auto info = extract_catch_info(texts, /*dialogue_only=*/false);

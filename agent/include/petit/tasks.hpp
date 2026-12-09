@@ -260,12 +260,45 @@ enum class ReelOutcome {
     CaptureFailed,
 };
 
+/**
+ * 渔获弹窗的缓存区：catch_toast 主区 + 向左上扩展的宽区（包含鱼种名与小字）
+ *
+ * 主区和宽区两套 ROI 都落在这个矩形内，所以裁一次就能同时服务两路 OCR。
+ */
+inline Rect catch_toast_capture_roi(const Rect& primary, int frame_w, int frame_h) {
+    const Rect wide{
+        std::max(0, primary.x - primary.w / 6),
+        std::max(0, primary.y - primary.h),
+        primary.w + primary.w / 3,
+        primary.h * 2 + primary.h / 2,
+    };
+    return wide.clamped(frame_w, frame_h);
+}
+
+/// 把全帧坐标的 ROI 换算到裁剪图坐标；超出裁剪图的部分由 OCR 侧自行 clamp
+inline Rect roi_in_crop(const Rect& roi, const Rect& origin) {
+    return Rect{roi.x - origin.x, roi.y - origin.y, roi.w, roi.h};
+}
+
+/**
+ * 收线末段缓存的渔获弹窗帧
+ *
+ * 只存弹窗那一块（[origin] 是裁剪区在全帧中的位置），不存整帧：720p 下 9 份整帧
+ * 常驻 25 MB，竖屏 31 MB，而 OCR 永远只读 catch_toast 附近。
+ */
+struct CatchToastFrame {
+    Image img;
+    Rect origin{0, 0, 0, 0};
+
+    bool empty() const { return img.empty(); }
+};
+
 struct ReelResult {
     ReelOutcome outcome = ReelOutcome::Timeout;
     int red_events = 0;
     int pulse_taps = 0;
     Image dialogue_frame;
-    std::vector<Image> catch_toast_frames;
+    std::vector<CatchToastFrame> catch_toast_frames;
 };
 
 struct FixedFishingResult {

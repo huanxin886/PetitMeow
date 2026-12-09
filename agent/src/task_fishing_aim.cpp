@@ -1055,7 +1055,10 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                         for (const auto& tf : rr.catch_toast_frames) {
                             if (tf.empty()) continue;
                             std::vector<std::string> texts;
-                            for (const auto& h : detail::ocr_roi(ctx, tf.view(), ctx.mapper->roi("catch_toast"))) {
+                            for (const auto& h : detail::ocr_roi(
+                                     ctx,
+                                     tf.img.view(),
+                                     roi_in_crop(ctx.mapper->roi("catch_toast"), tf.origin))) {
                                 texts.push_back(h.text);
                             }
                             const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
@@ -1082,7 +1085,10 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                         for (const auto& tf : rr.catch_toast_frames) {
                             if (tf.empty()) continue;
                             std::vector<std::string> texts;
-                            for (const auto& h : detail::ocr_roi(ctx, tf.view(), ctx.mapper->roi("catch_toast"))) {
+                            for (const auto& h : detail::ocr_roi(
+                                     ctx,
+                                     tf.img.view(),
+                                     roi_in_crop(ctx.mapper->roi("catch_toast"), tf.origin))) {
                                 texts.push_back(h.text);
                             }
                             const auto info = extract_catch_info(texts, /*dialogue_only=*/false);

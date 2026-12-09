@@ -564,12 +564,18 @@ ReelResult run_reel_loop(TaskContext& ctx,
     struct ToastCand {
         double score = 0.0;
         double t_s = 0.0;
-        Image frame;
+        CatchToastFrame frame;
     };
     std::vector<ToastCand> toast_buf;
     toast_buf.reserve(4);
-    std::vector<std::pair<double, Image>> recent_reel_frames;
+    std::vector<std::pair<double, CatchToastFrame>> recent_reel_frames;
     recent_reel_frames.reserve(6);
+    // 只裁弹窗那一块：OCR 永远读 catch_toast 附近，整帧 clone 是纯浪费
+    auto make_toast_frame = [&](const Image& frame) {
+        const Rect crop = catch_toast_capture_roi(
+            ctx.mapper->roi("catch_toast"), frame.width(), frame.height());
+        return CatchToastFrame{frame.crop(crop), crop};
+    };
     double last_recent_reel_t = start_s - 1.0;
     auto finalize_toasts = [&]() {
         std::sort(toast_buf.begin(), toast_buf.end(),
@@ -631,7 +637,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
         if (cfg.ocr_catch_name && post_elapsed >= 0.35) {
             if ((post_cap_s - last_recent_reel_t) >= 0.35) {
                 last_recent_reel_t = post_cap_s;
-                recent_reel_frames.emplace_back(post_cap_s, cap.value.clone());
+                recent_reel_frames.emplace_back(post_cap_s, make_toast_frame(cap.value));
                 if (recent_reel_frames.size() > 6) {
                     recent_reel_frames.erase(recent_reel_frames.begin());
                 }
@@ -645,14 +651,14 @@ ReelResult run_reel_loop(TaskContext& ctx,
                         if (ts > tc.score) {
                             tc.score = ts;
                             tc.t_s = post_cap_s;
-                            tc.frame = cap.value.clone();
+                            tc.frame = make_toast_frame(cap.value);
                         }
                         break;
                     }
                 }
                 if (!merged_recent) {
                     if (toast_buf.size() < 3) {
-                        toast_buf.push_back({ts, post_cap_s, cap.value.clone()});
+                        toast_buf.push_back({ts, post_cap_s, make_toast_frame(cap.value)});
                     } else {
                         auto min_it = std::min_element(
                             toast_buf.begin(), toast_buf.end(),
@@ -660,7 +666,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
                         if (min_it != toast_buf.end() && ts > min_it->score) {
                             min_it->score = ts;
                             min_it->t_s = post_cap_s;
-                            min_it->frame = cap.value.clone();
+                            min_it->frame = make_toast_frame(cap.value);
                         }
                     }
                 }
@@ -946,7 +952,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             if (cfg.ocr_catch_name && !fish_name.has_value()) {
                 for (const auto& tf : rr.catch_toast_frames) {
                     if (tf.empty()) continue;
-                    const auto ttexts = ocr_texts(ctx, tf.view(), ctx.mapper->roi("catch_toast"));
+                    const auto ttexts = ocr_texts(
+                        ctx, tf.img.view(), roi_in_crop(ctx.mapper->roi("catch_toast"), tf.origin));
                     const CatchOcrInfo info = extract_catch_info(ttexts, /*dialogue_only=*/false);
                     caught_radiant = caught_radiant || info.is_radiant;
                     if (info.name.has_value()) {
@@ -968,7 +975,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             if (cfg.ocr_catch_name) {
                 for (const auto& tf : rr.catch_toast_frames) {
                     if (tf.empty()) continue;
-                    const auto ttexts = ocr_texts(ctx, tf.view(), ctx.mapper->roi("catch_toast"));
+                    const auto ttexts = ocr_texts(
+                        ctx, tf.img.view(), roi_in_crop(ctx.mapper->roi("catch_toast"), tf.origin));
                     const CatchOcrInfo info = extract_catch_info(ttexts, /*dialogue_only=*/false);
                     caught_radiant = caught_radiant || info.is_radiant;
                     if (info.name.has_value()) {
