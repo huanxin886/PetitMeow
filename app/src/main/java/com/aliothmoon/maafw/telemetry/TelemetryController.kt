@@ -27,6 +27,10 @@ import com.aliothmoon.maafw.util.parseJsonObject
 import com.aliothmoon.maafw.util.string
 import io.sentry.NoOpSpan
 import io.sentry.SentryEvent
+import io.sentry.SentryLevel
+import io.sentry.protocol.Message
+import com.aliothmoon.maafw.dataset.DatasetCaptureBus
+import com.aliothmoon.maafw.dataset.DatasetCaptureStore
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -113,6 +117,38 @@ class TelemetryController internal constructor(
 
     private val lock = Any()
     private var active: ActiveTelemetry? = null
+
+    init {
+        // 采集样本的上传走遥测同一条阴道：训练开关与遥测开关都开着才真的发
+        DatasetCaptureBus.uploader = ::uploadDatasetSamples
+    }
+
+    /**
+     * 把本轮采集的样本分批作为 Sentry 附件发出去
+     *
+     * 分批是为了不撞单事件体积上限（默认 20MB，每批在 store 里按 15MB 切）；
+     * 遥测没开就直接跳过——没 DSN 时上传没有去处，发也发不出去。
+     */
+    private suspend fun uploadDatasetSamples(
+        runId: String,
+        samples: List<DatasetCaptureStore.UploadSample>,
+    ) {
+        if (synchronized(lock) { active == null }) return
+        samples.chunked(DATASET_ATTACHMENTS_PER_EVENT).forEach { batch ->
+            val event = SentryEvent().apply {
+                level = SentryLevel.INFO
+                message = Message().apply {
+                    message = "dataset-samples"
+                    formatted = "dataset samples: ${batch.size}"
+                }
+                setTag("dataset.run", runId)
+                setExtra("dataset.count", batch.size)
+            }
+            runCatching {
+                runtime.captureEventWithAttachments(event, batch.map { it.name to it.bytes })
+            }.onFailure { Timber.w(it, "dataset upload batch failed") }
+        }
+    }
 
     /** 供同步 `beforeSend` / `beforeBreadcrumb` / `beforeSendLog` 回调读取的动态密钥快照 */
     @Volatile
@@ -621,6 +657,9 @@ class TelemetryController internal constructor(
         const val CLIENT_NAME = "PetitMeow"
         const val MAX_RECENT_LOGS = 80
         const val MAX_STDERR_LINES = 60
+
+        /** 单个 Sentry 事件最多带多少张训练样本：一张 JPEG 约 300KB，20 张 ≈ 6MB，留足余量 */
+        const val DATASET_ATTACHMENTS_PER_EVENT = 20
 
         fun appendLogLine(buffer: ArrayDeque<String>, line: String, limit: Int) {
             val clean = line.trim()

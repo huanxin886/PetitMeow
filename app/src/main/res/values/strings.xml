@@ -145,8 +145,6 @@
     <string name="wallpaper_crop_rotate">旋转 90°</string>
     <string name="wallpaper_crop_save">保存背景</string>
     <string name="settings_ui_scale_preview">预览：拖动滑块，这段文字会跟着缩放</string>
-    <string name="settings_theme_style_default">默认</string>
-    <string name="settings_theme_style_semi">Semi Design</string>
     <string name="settings_language">语言</string>
     <string name="settings_run_mode">运行模式</string>
     <string name="settings_run_mode_background">后台模式</string>
@@ -367,7 +365,6 @@
     <string name="schedule_edit_error_interval">间隔须大于 0</string>
     <string name="schedule_edit_every_day">每天</string>
 
-    <string name="schedule_interval_minutes">每 %1$d 分钟</string>
     <string name="schedule_interval_hours">每 %1$d 小时</string>
     <string name="schedule_interval_days">每 %1$d 天</string>
     <string name="schedule_edit_days_unit">天</string>
@@ -456,6 +453,17 @@
     <string name="nav_settings">设置</string>
     <string name="dialog_cannot_start">无法开始</string>
     <string name="dialog_ok">知道了</string>
+    <string name="settings_dataset_capture">训练数据采集</string>
+    <string name="settings_dataset_capture_desc">命中卡住、鱼影、障碍与咬钩时自动存一帧（右下角 UID 已涂黑），任务结束后**压缩上传到遥测服务**用于训练模型</string>
+    <string name="settings_dataset_usage">已保留 %1$d 张 · %2$s；上传成功后会在下次开始任务前清理</string>
+    <string name="settings_dataset_export">导出数据集</string>
+    <string name="settings_dataset_exported">已导出 %1$d 张（%2$s），本地副本会在下次开始任务前清理</string>
+    <string name="settings_dataset_export_failed">导出失败，样本仍保留在本机</string>
+    <string name="settings_dataset_clear">清空数据集</string>
+    <string name="settings_dataset_clear_desc">删除本机所有未导出的采集样本</string>
+    <string name="settings_dataset_clear_confirm">删除本机全部采集样本？已导出的 zip 不受影响，删除后无法恢复。</string>
+    <string name="telemetry_thanks_title">感谢支持</string>
+    <string name="telemetry_thanks_message">已开启匿名遥测：只在任务失败时上报经脱敏的运行指标，不含截图、账号与任何个人信息。</string>
 
     <!-- option 编辑器 -->
     <string name="option_input_invalid">输入不合法</string>
@@ -504,6 +512,7 @@
 
     <!-- Runner 拒绝/失败原因：reason 现为 UiText，不再当 %s 拼接 -->
     <string name="msg_fail_default">执行失败</string>
+    <string name="msg_fail_runner_unresponsive">任务无响应，已强制结束</string>
     <string name="msg_prepare_framework_not_loaded">MaaFramework 原生库加载失败</string>
     <string name="msg_prepare_bridge_not_loaded">原生桥接库未加载，无法建立控制器</string>
     <string name="msg_prepare_capture_not_started">主屏采集未启动</string>

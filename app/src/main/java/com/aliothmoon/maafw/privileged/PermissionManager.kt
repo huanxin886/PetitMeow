@@ -26,9 +26,11 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -93,6 +95,8 @@ class PermissionManager(
                 }
             }
         }
+        // 每 2s 一次 binder 往返：必须在 IO 上跑，Main.immediate 下特权进程一卡就 ANR
+        .flowOn(MaaDispatchers.IO)
         .stateIn(scope, SharingStarted.Eagerly, WatchdogState.IDLE)
 
     private val serviceConnected: StateFlow<Boolean> = serviceState
@@ -155,6 +159,18 @@ class PermissionManager(
             serviceConnected.filter { it }.collect {
                 grantViaPrivileged(PrivilegedGrant.ALL)
                 enableXiaomiAdbInputIfRoot()
+            }
+        }
+        // 无障碍可能被系统省电策略或用户中途关掉；Shizuku/Root 在线时定期补授，
+        // 让用户永远不需要再去系统设置里手动开。已连上就跳过，正常路径下这里不会发任何 binder
+        scope.launch {
+            while (isActive) {
+                delay(ACCESSIBILITY_REGRANT_INTERVAL_MS)
+                if (accessPort.state.value.configuredBackend == RemoteBackend.ACCESSIBILITY) continue
+                if (servicePort.serviceOrNull() == null) continue
+                if (AccessibilityHelperService.isConnected.value) continue
+                Timber.i("Accessibility service offline; re-granting via privileged backend")
+                grantViaPrivileged(PrivilegedGrant.ACCESSIBILITY)
             }
         }
     }
@@ -314,6 +330,9 @@ class PermissionManager(
     private companion object {
         /** 系统绑定无障碍服务是异步的，3 秒等不到就当没连上，不卡住授权流程 */
         const val ACCESSIBILITY_BIND_TIMEOUT_MS = 3_000L
+
+        /** 无障碍掉线后的补授间隔；已连上时直接跳过，不产生任何 binder 调用 */
+        const val ACCESSIBILITY_REGRANT_INTERVAL_MS = 60_000L
     }
 }
 

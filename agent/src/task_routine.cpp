@@ -622,7 +622,7 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
         }
     }
 
-    // 每日绕圈页签奖励（对齐电脑端 claim_assist.py:433-484）：
+    // 每日绕圈页签奖励：
     // 先校验「每日」页签角标（未亮起直接跳过省去多余切页），领奖后强制核验弹窗/角标消失/画面变化，连续 2 拍无变化立刻收手！
     if (auto fc = ctx.frames->capture(); fc.ok() && !ctx.should_stop()) {
         const bool already_on_daily =

@@ -36,6 +36,27 @@ inline void emit_err(TaskContext& ctx, std::string_view msg) {
     ctx.emit_log(std::string("[err] ") + std::string(msg));
 }
 
+/**
+ * 训练数据采集请求：agent 只发事件与判决依据，截帧与落盘在 Kotlin 侧
+ *
+ * 不在 C++ 里存图：本仓库只有 PNG 解码没有编码器；而且右下角 UID 遮黑、
+ * 同事件节流、容量配额都在 Kotlin 侧统一做。同 event+tag 有节流窗口，
+ * 重复发不会堆图，所以调用点不必自己判重。
+ */
+inline void emit_shot(TaskContext& ctx,
+                      std::string_view event,
+                      std::string_view stage,
+                      std::string_view tag,
+                      const JsonValue* meta = nullptr) {
+    if (!ctx.log) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("event", std::string(event));
+    obj.set("stage", std::string(stage));
+    obj.set("tag", std::string(tag));
+    if (meta != nullptr) obj.set("meta", *meta);
+    ctx.emit_log(std::string("@@PETIT:SHOT@@ ") + obj.dump());
+}
+
 inline const char* fishing_stop_reason_cn(FishingStopReason reason) {
     switch (reason) {
     case FishingStopReason::CompletedMaxCasts: return "已达目标次数";
@@ -138,6 +159,12 @@ inline void click_hit_or(TaskContext& ctx, const std::optional<OcrHit>& hit, con
 inline bool hold_click_action(TaskContext& ctx, const Point& pt, double hold_s = 0.42) {
     if (!ctx.touch || !ctx.clock) return false;
     if (!ctx.touch->down(0, pt.x, pt.y)) return false;
+    // 按下后补一次同点 move，让手势轨迹连续
+    //
+    // 虚拟屏（MaaFwVirtualDisplay）的 down/up 是两次独立注入，中间没有事件；
+    // 部分引擎把这种序列当成“按下即抖一下就抬”而不触发长按（实测帧差恒为 0）。
+    // 同点 move 对单点点击语义无影响，但能让长按被正确识别。
+    (void)ctx.touch->move(0, pt.x, pt.y);
     const double dur = std::clamp(hold_s, 0.05, 1.5);
     const double deadline = ctx.clock->now_s() + dur;
     while (!ctx.should_stop()) {
@@ -390,7 +417,7 @@ inline void click_close_x_or_fallback(TaskContext& ctx, const ImageView& frame, 
 // 闭环浮标瞄准抛竿（供定点/海岸/河流/街市钓鱼复用）。
 void ensure_rod_equipped(TaskContext& ctx, const ImageView& frame);
 
-// 收线后未见真实渔获提示时，检查屏幕中央是否出现断线/脱钩提示（对齐上游 d70ea9e）。
+// 收线后未见真实渔获提示时，检查屏幕中央是否出现断线/脱钩提示。
 inline bool is_line_snap_after_reel(TaskContext& ctx) {
     if (!ctx.frames || !ctx.ocr || !ctx.mapper) return false;
     auto cap = ctx.frames->capture();
@@ -402,7 +429,7 @@ inline bool is_line_snap_after_reel(TaskContext& ctx) {
     return is_line_snap_texts(texts);
 }
 
-// 钓鱼空闲边界检测右上角「络米足迹」橙色礼物角标并顺手领奖（对齐上游 4abccee，纯触控适配移动端）。
+// 钓鱼空闲边界检测右上角「络米足迹」橙色礼物角标并顺手领奖（纯触控适配移动端）。
 struct HudFootprintsClaimState {
     double cooldown_until = -1e9;
     int attempts = 0;

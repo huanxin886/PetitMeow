@@ -279,7 +279,9 @@ class AiSettingsStore(
         val storedUrl = prefs.getString(KEY_BASE_URL, DEFAULT_BASE_URL).orEmpty()
         val safeUrl = when (val checked = validateBaseUrl(storedUrl)) {
             is BaseUrlValidationResult.Valid -> checked.normalizedUrl
-            is BaseUrlValidationResult.Invalid -> DEFAULT_BASE_URL
+            // 非法值不能回落官方端点：那会把指向自建网关/内网的 key 发给 OpenAI。
+            // 原值留着，由客户端每次请求前的校验拒掉（OpenAiCompatibleClient 的 validateBaseUrl）
+            is BaseUrlValidationResult.Invalid -> storedUrl
         }
         val sealedKey = prefs.getString(KEY_API_KEY_SEALED, null).orEmpty()
         val rawPolicy = prefs.getString(KEY_VLM_POLICY, VlmActionPolicy.ADVISE_ONLY.name)

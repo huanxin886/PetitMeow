@@ -283,8 +283,8 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         const bool in_dlg_action_guard = (now - dlg_exit_t) < 0.55;
         const bool in_dlg_eat_guard = (now - dlg_exit_t) < 0.60;
 
-        // 优先级 3：自动吃食（对齐 MaaPetit v0.2.2 #66035b3：已验效 4.2s+2.4s 护栏；动作后摇吞按前 3 次
-        // 仅 1.0s 短重试且不阻塞工具，第 4 次 4.2s，>=5 次退避 8.0s；#52 空闲预检防吞食）。
+        // 优先级 3：自动吃食（已验效 4.2s+2.4s 护栏；动作后摇吞按前 3 次
+        // 仅 1.0s 短重试且不阻塞工具，第 4 次 4.2s，>=5 次退避 8.0s；空闲预检防吞食）。
         auto lazy_eat_check = [&]() {
             if (!cfg.enable_auto_eat || !ctx.food || in_dlg_eat_guard) return;
             if (now < eat_cooldown_until) return;

@@ -13,7 +13,7 @@ constexpr double kPi = 3.14159265358979323846;
 
 inline bool is_red_pixel_hsv(std::uint8_t h, std::uint8_t s, std::uint8_t v, bool is_sunset) {
     if (is_sunset) {
-        // 强日落收紧阈值：抑制橘红海面反光同时保留偏暗冷混红线（MaaPetit fishing_vision.py:624-631）。
+        // 强日落收紧阈值：抑制橘红海面反光同时保留偏暗冷混红线。
         const bool high = (h >= 165 && h <= 179 && s >= 120 && v >= 165);
         const bool pure = (h <= 2 && s >= 130 && v >= 165);
         const bool warm = (h >= 3 && h <= 6 && s >= 185 && v >= 155);

@@ -33,7 +33,7 @@ class AccessibilityControllerBridge(
         }
         // 等待首帧到达（最多 2.5s），避免首次 screencap 取空失败
         val deadline = System.currentTimeMillis() + FIRST_FRAME_TIMEOUT_MS
-        while (ScreenCaptureSession.latestFrame() == null && System.currentTimeMillis() < deadline) {
+        while (!ScreenCaptureSession.hasFrame() && System.currentTimeMillis() < deadline) {
             try {
                 Thread.sleep(25L)
             } catch (_: InterruptedException) {

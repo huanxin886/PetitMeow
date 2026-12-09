@@ -47,7 +47,7 @@ BackendCapability capability_for_backend(BackendMode mode) {
         cap.min_gesture_gap_ms = 25;
         return cap;
     }
-    // Shizuku / Root 原生 5 指高频注入，对齐 MaaPetit 45ms/115ms 温和点按参数。
+    // Shizuku / Root 原生 5 指高频注入，45ms/115ms 温和点按参数。
     cap.max_contacts = 5;
     cap.high_freq_touch = true;
     cap.red_tap_pulse_s = 0.045;

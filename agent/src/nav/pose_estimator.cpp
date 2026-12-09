@@ -378,7 +378,7 @@ VoObservation VisualOdometry2D::estimate(const ImageView& prev_frame,
             }
         }
         if (best_inliers.size() >= 2u) {
-            // 1e9b275 内点空间跨度门控：要求 >= 4 个 48x48 等效分格且跨度 >= 120px（按分辨率同比缩放）。
+            // 内点空间跨度门控：要求 >= 4 个 48x48 等效分格且跨度 >= 120px（按分辨率同比缩放）。
             const double cell48_w = std::max(12.0, 48.0 * scale640_x);
             const double cell48_h = std::max(12.0, 48.0 * scale640_y);
             const double min_span = cfg_.min_inlier_span_640 * scale640;

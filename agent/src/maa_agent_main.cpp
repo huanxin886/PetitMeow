@@ -64,7 +64,8 @@ void log_user(const char* level, std::string_view msg) {
 }
 
 void log_from_ctx(std::string_view msg) {
-    if (msg.rfind("@@PETIT:METRIC@@ ", 0) == 0) {
+    // 采集请求与指标行同属机器协议，原样输出，不要包成 @@PETIT:INFO@@ 污染结构化行
+    if (msg.rfind("@@PETIT:METRIC@@ ", 0) == 0 || msg.rfind("@@PETIT:SHOT@@ ", 0) == 0) {
         std::fwrite(msg.data(), 1, msg.size(), stdout);
         std::fputc('\n', stdout);
         std::fflush(stdout);
@@ -295,15 +296,19 @@ public:
     std::vector<petit::OcrHit> recognize(const petit::ImageView& frame, const petit::Rect& roi) override {
         std::vector<petit::OcrHit> out;
         if (!ctx_ || !tasker_ || frame.empty() || roi.empty()) return out;
+        // MaaFramework 把负坐标当「从右/下边缘倒数」：必须先钳到帧内，
+        // 否则裁剪图上算出的负 x 会被反向定位到完全不相干的位置
+        const petit::Rect region = roi.clamped(frame.width(), frame.height());
+        if (region.empty()) return out;
         const petit::Image bgr = petit::to_bgr24(frame);
         MaaImageBuffer* img_buf = make_cv8uc3_buffer(bgr);
         if (!img_buf) return out;
 
         petit::JsonValue roi_arr = petit::JsonValue::array();
-        roi_arr.push_back(roi.x);
-        roi_arr.push_back(roi.y);
-        roi_arr.push_back(roi.w);
-        roi_arr.push_back(roi.h);
+        roi_arr.push_back(region.x);
+        roi_arr.push_back(region.y);
+        roi_arr.push_back(region.w);
+        roi_arr.push_back(region.h);
 
         petit::JsonValue direct_param = petit::JsonValue::object();
         direct_param.set("roi", roi_arr);

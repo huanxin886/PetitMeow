@@ -107,7 +107,7 @@ Image ReticleClassifierAI::extract_crop_replicate(const ImageView& bgr_frame,
     const int x1 = x0 + crop_w;
     const int y1 = y0 + crop_h;
 
-    // 与上游一致：裁剪窗口与原图无交集时直接返回空，不凭空构造全边复制图。
+    // 裁剪窗口与原图无交集时直接返回空，不凭空构造全边复制图。
     if (x1 <= 0 || x0 >= w || y1 <= 0 || y0 >= h) {
         return {};
     }
@@ -408,7 +408,7 @@ std::vector<float> FishDetectorOnnx::preprocess_letterbox(const ImageView& bgr_f
         *out_meta = meta;
     }
 
-    // 与上游 FishDetectorAI._letterbox 一致：INTER_LINEAR 缩放，灰边填充 114。
+    // INTER_LINEAR 缩放，灰边填充 114。
     const Image resized = resize(bgr_frame, nw, nh, InterpMode::Bilinear);
     if (resized.empty()) {
         return {};

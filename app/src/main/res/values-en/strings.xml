@@ -151,8 +151,6 @@
     <string name="wallpaper_crop_rotate">Rotate 90°</string>
     <string name="wallpaper_crop_save">Save background</string>
     <string name="settings_ui_scale_preview">Preview: drag the slider and this text scales with it</string>
-    <string name="settings_theme_style_default">Default</string>
-    <string name="settings_theme_style_semi">Semi Design</string>
     <string name="settings_language">Language</string>
     <string name="settings_run_mode">Run mode</string>
     <string name="settings_run_mode_background">Background mode</string>
@@ -374,7 +372,6 @@
     <string name="schedule_edit_error_interval">Interval must be greater than 0</string>
     <string name="schedule_edit_every_day">Every day</string>
 
-    <string name="schedule_interval_minutes">Every %1$d min</string>
     <string name="schedule_interval_hours">Every %1$d h</string>
     <string name="schedule_interval_days">Every %1$d d</string>
     <string name="schedule_edit_days_unit">Days</string>
@@ -464,6 +461,17 @@
     <string name="nav_settings">Settings</string>
     <string name="dialog_cannot_start">Cannot start</string>
     <string name="dialog_ok">OK</string>
+    <string name="settings_dataset_capture">Training data capture</string>
+    <string name="settings_dataset_capture_desc">Saves one frame when a stall, fish shadow, obstacle or bite is detected (UID masked), then uploads it to the telemetry service after the run to train the model.</string>
+    <string name="settings_dataset_usage">%1$d frames \u00b7 %2$s kept; uploaded samples are cleared before the next run</string>
+    <string name="settings_dataset_export">Export dataset</string>
+    <string name="settings_dataset_exported">Exported %1$d frames (%2$s). The local copy is cleared before the next run starts.</string>
+    <string name="settings_dataset_export_failed">Export failed; the samples are still on this device.</string>
+    <string name="settings_dataset_clear">Clear dataset</string>
+    <string name="settings_dataset_clear_desc">Delete every captured sample that has not been exported</string>
+    <string name="settings_dataset_clear_confirm">Delete all captured samples on this device? Exported zips are unaffected; this cannot be undone.</string>
+    <string name="telemetry_thanks_title">Thanks for helping</string>
+    <string name="telemetry_thanks_message">Anonymous telemetry is on. Only scrubbed run metrics are sent when a task fails \u2014 never screenshots, account names, or personal data.</string>
 
     <!-- Option editor -->
     <string name="option_input_invalid">Invalid input</string>
@@ -512,6 +520,7 @@
 
     <!-- Runner reject/failure reasons: reason is now UiText, no longer interpolated as %s -->
     <string name="msg_fail_default">Run failed</string>
+    <string name="msg_fail_runner_unresponsive">Run stopped responding; forced to end</string>
     <string name="msg_prepare_framework_not_loaded">Failed to load the MaaFramework native library</string>
     <string name="msg_prepare_bridge_not_loaded">Native bridge library not loaded; cannot create the controller</string>
     <string name="msg_prepare_capture_not_started">Main display capture not started</string>

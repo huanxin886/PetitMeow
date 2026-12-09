@@ -32,7 +32,7 @@ struct MaskedTemplate {
     Image alpha;
 };
 
-// 自动对话推进检测器（对齐 MaaPetit exploration.py DialogueDetector）。
+// 自动对话推进检测器。
 class DialogueDetector {
 public:
     static constexpr double kMinCreamRatio = 0.62;

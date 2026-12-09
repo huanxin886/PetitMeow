@@ -198,6 +198,9 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     private val _telemetryEnabled = MutableStateFlow(defaults.telemetryEnabled.toBoolean())
     override val telemetryEnabled: StateFlow<Boolean> = _telemetryEnabled.asStateFlow()
 
+    private val _datasetCaptureEnabled = MutableStateFlow(defaults.datasetCaptureEnabled.toBoolean())
+    override val datasetCaptureEnabled: StateFlow<Boolean> = _datasetCaptureEnabled.asStateFlow()
+
     private val _autoCheckUpdate = MutableStateFlow(defaults.autoCheckUpdate.toBoolean())
     override val autoCheckUpdate: StateFlow<Boolean> = _autoCheckUpdate.asStateFlow()
 
@@ -247,6 +250,7 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _runDurationLimitEnabled.value = s.runDurationLimitEnabled.toBoolean()
                 _runDurationLimitMinutes.value = RunDurationLimit.parse(s.runDurationLimitMinutes)
                 _telemetryEnabled.value = s.telemetryEnabled.toBoolean()
+        _datasetCaptureEnabled.value = s.datasetCaptureEnabled.toBoolean()
                 _autoCheckUpdate.value = s.autoCheckUpdate.toBoolean()
                 _autoDownloadUpdate.value = s.autoDownloadUpdate.toBoolean()
                 _updateChannel.value = parseUpdateChannel(s.updateChannel)
@@ -396,6 +400,10 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
 
     override suspend fun setTelemetryEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
         context.dataStore.edit { it[telemetryEnabled] = enabled.toString() }
+    }
+
+    override suspend fun setDatasetCaptureEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[datasetCaptureEnabled] = enabled.toString() }
     }
 
     override suspend fun setAutoCheckUpdate(enabled: Boolean): Unit = with(AppSettingsSchema) {

@@ -564,12 +564,18 @@ ReelResult run_reel_loop(TaskContext& ctx,
     struct ToastCand {
         double score = 0.0;
         double t_s = 0.0;
-        Image frame;
+        CatchToastFrame frame;
     };
     std::vector<ToastCand> toast_buf;
     toast_buf.reserve(4);
-    std::vector<std::pair<double, Image>> recent_reel_frames;
+    std::vector<std::pair<double, CatchToastFrame>> recent_reel_frames;
     recent_reel_frames.reserve(6);
+    // 只裁弹窗那一块：OCR 永远读 catch_toast 附近，整帧 clone 是纯浪费
+    auto make_toast_frame = [&](const Image& frame) {
+        const Rect crop = catch_toast_capture_roi(
+            ctx.mapper->roi("catch_toast"), frame.width(), frame.height());
+        return CatchToastFrame{frame.crop(crop), crop};
+    };
     double last_recent_reel_t = start_s - 1.0;
     auto finalize_toasts = [&]() {
         std::sort(toast_buf.begin(), toast_buf.end(),
@@ -631,7 +637,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
         if (cfg.ocr_catch_name && post_elapsed >= 0.35) {
             if ((post_cap_s - last_recent_reel_t) >= 0.35) {
                 last_recent_reel_t = post_cap_s;
-                recent_reel_frames.emplace_back(post_cap_s, cap.value.clone());
+                recent_reel_frames.emplace_back(post_cap_s, make_toast_frame(cap.value));
                 if (recent_reel_frames.size() > 6) {
                     recent_reel_frames.erase(recent_reel_frames.begin());
                 }
@@ -645,14 +651,14 @@ ReelResult run_reel_loop(TaskContext& ctx,
                         if (ts > tc.score) {
                             tc.score = ts;
                             tc.t_s = post_cap_s;
-                            tc.frame = cap.value.clone();
+                            tc.frame = make_toast_frame(cap.value);
                         }
                         break;
                     }
                 }
                 if (!merged_recent) {
                     if (toast_buf.size() < 3) {
-                        toast_buf.push_back({ts, post_cap_s, cap.value.clone()});
+                        toast_buf.push_back({ts, post_cap_s, make_toast_frame(cap.value)});
                     } else {
                         auto min_it = std::min_element(
                             toast_buf.begin(), toast_buf.end(),
@@ -660,7 +666,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
                         if (min_it != toast_buf.end() && ts > min_it->score) {
                             min_it->score = ts;
                             min_it->t_s = post_cap_s;
-                            min_it->frame = cap.value.clone();
+                            min_it->frame = make_toast_frame(cap.value);
                         }
                     }
                 }
@@ -776,7 +782,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
             } else if (act == PulseAction::ReleaseAndWait) {
                 ensure_release();
             } else if (act == PulseAction::PulseTapNow) {
-                // 对齐电脑端高占空比控线（~155ms 稳拉后松开，远低于 0.80s 断线阈值），彻底消除 45ms 微点导致的反复甩杆感。
+                // 高占空比控线（~155ms 稳拉后松开，远低于 0.80s 断线阈值），彻底消除 45ms 微点导致的反复甩杆感。
                 const double steady_pull_s = std::max(pulser.pulse_duration_s(), 0.155);
                 ensure_hold();
                 ctx.clock->sleep_s(steady_pull_s);
@@ -804,20 +810,21 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         return res;
     }
 
-    if (cfg.custom_stop && cfg.custom_target_catches <= 0 && cfg.custom_max_duration_minutes <= 0.0) {
-        res.reason = FishingStopReason::InvalidCustomStop;
-        res.message = "已启用自定义停止条件，但未设置有效的钓获条数或最长执行时长，定点自动钓鱼安全停止";
-        detail::emit_warn(ctx, res.message);
-        return res;
+    if (custom_stop_is_unbounded(cfg.custom_stop, cfg.custom_target_catches, cfg.custom_max_duration_minutes)) {
+        // 两项都填 0 是 UI 明确支持的「不限」，只提示不拒绝
+        detail::emit_warn(ctx, "已启用自定义停止条件但未设置阈值，按不限执行（最长 1440 分钟）");
     }
 
     const bool use_custom_stop = cfg.custom_stop;
     const int max_casts = std::clamp(cfg.max_casts, 1, 200);
     const int max_loop_steps = use_custom_stop ? 100000 : (max_casts * 2 + 8);
     const double start_t = ctx.clock->now_s();
-    const double custom_deadline = (use_custom_stop && cfg.custom_max_duration_minutes > 0.0)
-                                       ? (start_t + cfg.custom_max_duration_minutes * 60.0)
-                                       : 1e18;
+    // 填 0 是「不限」，但 UI 文案承诺的是「最长 1440 分钟」：这里必须与 task_patrol 同口径，
+    // 否则日志/界面写 24 小时、实际却跑到 100000 步或永不因时长停
+    const double eff_max_minutes = (cfg.custom_max_duration_minutes > 0.0)
+                                       ? cfg.custom_max_duration_minutes
+                                       : kUnboundedStopMinutes;
+    const double custom_deadline = use_custom_stop ? (start_t + eff_max_minutes * 60.0) : 1e18;
     const Point cast_pt = ctx.mapper->point("cast_button");
     const Point cont_pt = ctx.mapper->point("dialogue_continue");
     IlluminantCache illum_cache(IlluminantCache::kDefaultRefreshIntervalS);
@@ -865,8 +872,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             res.message = "已钓够 " + std::to_string(cfg.custom_target_catches) + " 条";
             return FishingStopReason::CustomTargetCatchesReached;
         }
-        if (cfg.custom_max_duration_minutes > 0.0 && ctx.clock->now_s() >= custom_deadline) {
-            res.message = "已达到 " + std::to_string(static_cast<int>(std::lround(cfg.custom_max_duration_minutes))) + " 分钟";
+        if (ctx.clock->now_s() >= custom_deadline) {
+            res.message = "已达到 " + std::to_string(static_cast<int>(std::lround(eff_max_minutes))) + " 分钟";
             return FishingStopReason::CustomDurationReached;
         }
         return std::nullopt;
@@ -948,7 +955,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             if (cfg.ocr_catch_name && !fish_name.has_value()) {
                 for (const auto& tf : rr.catch_toast_frames) {
                     if (tf.empty()) continue;
-                    const auto ttexts = ocr_texts(ctx, tf.view(), ctx.mapper->roi("catch_toast"));
+                    const auto ttexts = ocr_texts(
+                        ctx, tf.img.view(), roi_in_crop(ctx.mapper->roi("catch_toast"), tf.origin));
                     const CatchOcrInfo info = extract_catch_info(ttexts, /*dialogue_only=*/false);
                     caught_radiant = caught_radiant || info.is_radiant;
                     if (info.name.has_value()) {
@@ -970,7 +978,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             if (cfg.ocr_catch_name) {
                 for (const auto& tf : rr.catch_toast_frames) {
                     if (tf.empty()) continue;
-                    const auto ttexts = ocr_texts(ctx, tf.view(), ctx.mapper->roi("catch_toast"));
+                    const auto ttexts = ocr_texts(
+                        ctx, tf.img.view(), roi_in_crop(ctx.mapper->roi("catch_toast"), tf.origin));
                     const CatchOcrInfo info = extract_catch_info(ttexts, /*dialogue_only=*/false);
                     caught_radiant = caught_radiant || info.is_radiant;
                     if (info.name.has_value()) {
@@ -989,7 +998,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                     }
                 }
             }
-            // 断线/脱钩防误计（对齐上游 d70ea9e）：未见真实渔获名时核查中央断线提示。
+            // 断线/脱钩防误计：未见真实渔获名时核查中央断线提示。
             if (!fish_name.has_value() && detail::is_line_snap_after_reel(ctx)) {
                 ++res.reel_timeouts;
                 ++escaped_count;
@@ -1165,6 +1174,15 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 }
                 if (!shadows.empty() && ctx.vision->bobber.has_templates()) {
                     FishShadow target_fish = shadows.front();
+                    {
+                        // 用户要的"鱼影截图"：带数量与质量，供后续重训检测器时对齐当前判据
+                        JsonValue shot_meta = JsonValue::object();
+                        shot_meta.set("count", static_cast<int>(shadows.size()));
+                        shot_meta.set("quality", std::string(fish_quality_to_string(target_fish.quality)));
+                        shot_meta.set("target", std::string(cfg.target_quality));
+                        shot_meta.set("ocean_ratio", scene.ocean.ocean_ratio);
+                        detail::emit_shot(ctx, "fish", "shadow_seen", "shadow_seen", &shot_meta);
+                    }
                     // 定点钓鱼镜头静止：直接复用首帧 scene.ocean 与 pier_mask_small，瞄准期零次重跑 coastal_seg。
                     auto fixed_live_fish_fn = [&](const ImageView& rf) -> std::vector<FishShadow> {
                         if (scene.ocean.ocean_ratio >= 0.04) {
@@ -1372,7 +1390,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 fatal_stop = true;
                 break;
             }
-            if (use_custom_stop && cfg.custom_max_duration_minutes > 0.0 && ctx.clock->now_s() >= custom_deadline) {
+            if (use_custom_stop && ctx.clock->now_s() >= custom_deadline) {
                 duration_expired_waiting = true;
                 break;
             }
@@ -1407,6 +1425,15 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                       gate.triggered,
                                       safety_refine);
                 got_bite = true;
+                {
+                    // 咬钩窗口是短瞬事件，错过就没了：带上命中方式与得分，便于后续校准检测器
+                    JsonValue shot_meta = JsonValue::object();
+                    shot_meta.set("elapsed_ms", gate.elapsed_ms);
+                    shot_meta.set("by_ring", bite_by_ring);
+                    shot_meta.set("cc_score", bite_hit ? bite_hit->cc_score : 0.0);
+                    shot_meta.set("cast", res.casts_attempted);
+                    detail::emit_shot(ctx, "bite", bite_by_ring ? "ring" : "icon", "bite", &shot_meta);
+                }
                 if (bite_by_ring) {
                     detail::emit_info(ctx, "第 " + std::to_string(res.casts_attempted) +
                                                " 竿由主按钮外圈金环兜底命中咬钩");

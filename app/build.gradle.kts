@@ -77,7 +77,6 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.datastore)
     implementation(libs.androidx.datastore.preferences)
-    implementation(libs.androidx.window)
     // 自定义背景选图时按 EXIF 方向摆正
     implementation(libs.androidx.exifinterface)
     // 运行通知走小米超级岛时拼焦点通知模板
@@ -109,6 +108,7 @@ dependencies {
     implementation(libs.jakarta.activation.api)
     // 前台模式控制层：拖拽/吸边/多屏/返回键拦截都在库里，自己写这几样是纯坑区
     implementation(libs.floatingx)
+    implementation(libs.floatingx.compose)
 
     testImplementation(libs.junit)
     testImplementation(libs.mockk)

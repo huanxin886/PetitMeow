@@ -31,6 +31,9 @@ import com.aliothmoon.maafw.service.RunForegroundService
 import com.sun.jna.Memory
 import com.sun.jna.Pointer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -40,10 +43,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import timber.log.Timber
 import java.io.File
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -80,12 +87,22 @@ class LocalAccessibilityRunnerPort(
     )
     override val events: Flow<RunnerEventEnvelope> = _events.asSharedFlow()
 
-    private val worker = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "local-accessibility-runner").apply { isDaemon = true }
-    }
+    private val watchdogScope = CoroutineScope(
+        SupervisorJob() + MaaDispatchers.IO + CoroutineExceptionHandler { _, e ->
+            Timber.e(e, "accessibility runner watchdog failed")
+        },
+    )
+    private var watchdogJob: kotlinx.coroutines.Job? = null
+
+    @Volatile
+    private var worker: ExecutorService = newWorker()
 
     private val lifecycleLock = Any()
     private var activeTasker: Pointer? = null
+
+    /** 采集截帧用：worker 建好 controller 后挂上，收尾时清掉；不参与生命周期决策 */
+    @Volatile
+    private var activeController: Pointer? = null
     private val stopRequested = AtomicBoolean(false)
 
     private val currentExecutionId = AtomicReference<String?>(null)
@@ -144,10 +161,17 @@ class LocalAccessibilityRunnerPort(
         return try {
             // Android 14-16 要求在 getMediaProjection() 前激活带 mediaProjection 类型的 FGS
             RunForegroundService.start(appContext)
-            waitForMediaProjectionFgs()
+            // 只等不判的话，FGS 被拒/还没起来时 startCapture 会在 Android 14 上报
+            // SecurityException，被 runCatching 吞成 false，整轮只剩一个笼统的 CONTROLLER_CONNECT
+            if (!waitForMediaProjectionFgs()) {
+                throw IllegalStateException(
+                    "MediaProjection foreground service not ready within ${FGS_READY_TIMEOUT_MS}ms",
+                )
+            }
             val safeInsets = PetitAgentEnv.readForegroundSafeInsets(appContext)
             val isDebug = debugMode()
             val isSaveOnError = saveOnError()
+            startWatchdog(executionId)
             worker.execute {
                 executeOnWorker(plan, executionId, piRoot, safeInsets, isDebug, isSaveOnError)
             }
@@ -159,6 +183,33 @@ class LocalAccessibilityRunnerPort(
             val reason = uiTextFromFramework(t.message ?: t.javaClass.simpleName)
             finishRun(executionId, ExecutionResult.Failed(reason))
             RunnerCommandResult.Rejected(reason, t)
+        }
+    }
+
+    /**
+     * 训练数据采集：把当前缓存帧写成 PNG
+     *
+     * 无障碍后端的帧同样进 MaaFramework 的 image buffer，所以直接走 `MaaControllerCachedImage`，
+     * 不需要另开 MediaProjection 或启用每帧 RGB→BGR 转换。
+     */
+    override suspend fun saveCurrentFrame(path: String): Boolean = withContext(MaaDispatchers.IO) {
+        if (path.isBlank()) return@withContext false
+        val lib = MaaFrameworkLoader.library ?: return@withContext false
+        val ctrl = activeController ?: return@withContext false
+        val buffer = lib.MaaImageBufferCreate() ?: return@withContext false
+        try {
+            if (lib.MaaControllerCachedImage(ctrl, buffer).toInt() == 0) return@withContext false
+            if (lib.MaaImageBufferIsEmpty(buffer).toInt() != 0) return@withContext false
+            val size = lib.MaaImageBufferGetEncodedSize(buffer)
+            if (size <= 0) return@withContext false
+            val data = lib.MaaImageBufferGetEncoded(buffer) ?: return@withContext false
+            File(path).apply { parentFile?.mkdirs() }.writeBytes(data.getByteArray(0, size.toInt()))
+            true
+        } catch (e: Throwable) {
+            Timber.w(e, "LocalAccessibilityRunnerPort: saveCurrentFrame failed")
+            false
+        } finally {
+            runCatching { lib.MaaImageBufferDestroy(buffer) }
         }
     }
 
@@ -181,11 +232,13 @@ class LocalAccessibilityRunnerPort(
         return RunnerCommandResult.Accepted
     }
 
-    private suspend fun waitForMediaProjectionFgs() {
+    /** 等 FGS 就绪；返回 false 表示超时，调用方必须当成失败而不是继续往下跑 */
+    private suspend fun waitForMediaProjectionFgs(): Boolean {
         val deadline = System.currentTimeMillis() + FGS_READY_TIMEOUT_MS
         while (!RunForegroundService.isMediaProjectionActive && System.currentTimeMillis() < deadline) {
             delay(30L)
         }
+        return RunForegroundService.isMediaProjectionActive
     }
 
     private fun executeOnWorker(
@@ -347,6 +400,7 @@ class LocalAccessibilityRunnerPort(
                 return
             }
             controller = Pointer(controllerAddr)
+            activeController = controller
             lib.MaaControllerAddSink(controller, sink, null)
             val connId = lib.MaaControllerPostConnection(controller)
             if (connId == INVALID_ID || lib.MaaControllerWait(controller, connId) != MaaStatus.SUCCEEDED) {
@@ -463,6 +517,7 @@ class LocalAccessibilityRunnerPort(
             val agentLib = MaaAgentClientLoader.library
 
             synchronized(lifecycleLock) { activeTasker = null }
+            activeController = null
             activeAgents.forEach { (_, session) -> runCatching { session.flushOutput() } }
             // 必须先断开并销毁 agent（它们会对已登记的 resource/controller/tasker 执行 remove_sink）
             activeAgents.forEach { (client, session) ->
@@ -484,10 +539,15 @@ class LocalAccessibilityRunnerPort(
             if (lib != null && resource != null) {
                 runCatching { lib.MaaResourceDestroy(resource) }
             }
-            // 保留 MediaProjection 授权会话还是释放：停止任务后释放 VirtualDisplay/ImageReader 避免后台耗电
-            ScreenCaptureSession.stopCapture(clearConsent = false)
+            // 保留 MediaProjection 授权会话还是释放：停止任务后释放 VirtualDisplay/ImageReader 避免后台耗电。
+            // 只在「这一轮仍是当前轮」时停：卡死线程被看门狗摘掉后，它的 finally 可能在新一轮
+            // 已经重新开好截屏之后才苏醒，无条件 stopCapture 会把新会话一起关掉。
+            if (currentExecutionId.get() == executionId) {
+                ScreenCaptureSession.stopCapture(clearConsent = false)
+                currentExecutionId.set(null)
+            }
+            watchdogJob?.cancel()
             currentTaskLabel.set(null)
-            currentExecutionId.set(null)
             stopRequested.set(false)
             finishRun(executionId, finalResult)
         }
@@ -578,6 +638,86 @@ class LocalAccessibilityRunnerPort(
         }
     }
 
+    /**
+     * 运行期看门狗
+     *
+     * `MaaTaskerWait` 没有超时参数（C API 只提供状态查询），native 一侧死锁时 worker
+     * 线程永不返回，`finally` 不执行、phase 永卡 Running，之后所有启动都被拒。
+     * 这里定期反问 `MaaTaskerRunning`：连续两次答「没在跑」就强制收尾并换掉 worker。
+     *
+     * 只有明确的 false 才算数：问不出来（binder 超时/native 报错）时不能据此判死。
+     */
+    private fun startWatchdog(executionId: String) {
+        watchdogJob?.cancel()
+        watchdogJob = watchdogScope.launch {
+            var deadStreak = 0
+            while (isActive) {
+                delay(WATCHDOG_INTERVAL_MS)
+                if (_state.value.activeExecution?.executionId != executionId) return@launch
+                if (!_state.value.phase.isBusy) return@launch
+                val lib = MaaFrameworkLoader.library ?: continue
+                val tasker = synchronized(lifecycleLock) { activeTasker } ?: continue
+                val running = withTimeoutOrNull(WATCHDOG_QUERY_TIMEOUT_MS) {
+                    withContext(MaaDispatchers.IO) {
+                        runCatching { lib.MaaTaskerRunning(tasker).toInt() != 0 }.getOrNull()
+                    }
+                }
+                when (running) {
+                    true -> deadStreak = 0
+                    false -> {
+                        if (++deadStreak < WATCHDOG_DEAD_STREAK) continue
+                        abortUnresponsive(executionId)
+                        return@launch
+                    }
+
+                    // 探针本身连续超时同属卡死：只兜 false 会漏掉「binder/native 一起挂」那种，
+                    // 那时 MaaTaskerRunning 根本回不来。阈值放宽一拍避免瞬时抖动
+                    null -> {
+                        if (++deadStreak < WATCHDOG_UNRESPONSIVE_STREAK) continue
+                        Timber.w(
+                            "accessibility runner: tasker never answered for %d probes, forcing abort (%s)",
+                            deadStreak,
+                            executionId,
+                        )
+                        abortUnresponsive(executionId)
+                        return@launch
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 看门狗认定 tasker 失联：先清轮次标记再回收 worker
+     *
+     * 顺序不能反：旧线程的 finally 靠 `currentExecutionId` 判断自己还算不算数，
+     * 清晚了它会以为仍是当前轮，把下一轮刚开好的截屏会话关掉。
+     */
+    private fun abortUnresponsive(executionId: String) {
+        currentExecutionId.set(null)
+        recycleWorker()
+        finishRun(
+            executionId,
+            ExecutionResult.Failed(uiTextOf(R.string.msg_fail_runner_unresponsive)),
+        )
+    }
+
+    private fun newWorker(): ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "local-accessibility-runner").apply { isDaemon = true }
+    }
+
+    /**
+     * 换掉 worker 线程池
+     *
+     * 旧线程可能还卡在 MaaTaskerWait 上（native 调用不可中断），单线程池不会再有
+     * 空闲线程执行新任务。旧池只 shutdown 不 await，让它自然结束。
+     */
+    private fun recycleWorker() {
+        val old = worker
+        worker = newWorker()
+        old.shutdown()
+    }
+
     private fun emit(executionId: String, taskLabel: String?, event: RunnerEvent) {
         _events.tryEmit(RunnerEventEnvelope(executionId, taskLabel, event))
     }
@@ -589,5 +729,15 @@ class LocalAccessibilityRunnerPort(
         private const val AGENT_CONNECT_STEP_MS = 1_500L
         private const val AGENT_CONNECT_POLL_MS = 100L
         private const val AGENT_REQUEST_TIMEOUT_MS = -1L
+
+        /** 看门狗自检间隔；与 native 查询的超时分开：查询本身也可能卡 */
+        private const val WATCHDOG_INTERVAL_MS = 5_000L
+        private const val WATCHDOG_QUERY_TIMEOUT_MS = 3_000L
+
+        /** 连续几次「没在跑」才判死；两次约 10s，既不被瞬时抖动误伤，也不至于拖太久 */
+        private const val WATCHDOG_DEAD_STREAK = 2
+
+        /** 连续几次探针超时才判死；比 false 多一拍，避免一次 binder 抖动就回收 */
+        private const val WATCHDOG_UNRESPONSIVE_STREAK = 3
     }
 }

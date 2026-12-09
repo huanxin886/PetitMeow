@@ -14,6 +14,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import kotlinx.coroutines.delay
@@ -48,6 +49,21 @@ object ScreenCaptureSession {
     private val lock = Any()
     private val pendingConsent = AtomicReference<ConsentToken?>(null)
     private val latestBgrFrame = AtomicReference<RawFrame?>(null)
+
+    /** 首帧到达时刻；与 BGR 副本解耦，只用来回答「capture 是否已出帧」 */
+    @Volatile private var lastFrameAtMs = 0L
+
+    /**
+     * 是否保留 Kotlin 侧 BGR 副本
+     *
+     * 默认关：1080p 一帧就是 `ByteArray(7.78 MB)` + 259 万次逐像素循环，无障碍模式下
+     * 是每秒上百 MB 的垃圾。native 侧 NEON 转的 BGR 照常喂给 MaaFramework，不受影响。
+     *
+     * 但**不能永久关着**：校准抓拍（`CalibrationCapturer`）与 MCP/AI 截屏
+     * （`AndroidCapabilityPlatform.saveRawDisplayFrame`）都靠 [latestBitmap] 取帧。
+     * 所以抓拍入口会临时打开并等一帧（[freshBgrFrame]），取完恢复原状。
+     */
+    @Volatile private var bgrExportEnabled = false
 
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -199,9 +215,12 @@ object ScreenCaptureSession {
             if (CustomControllerNative.loaded && buffer.isDirect) {
                 CustomControllerNative.pushRgbaFrame(buffer, width, height, rowStride, pixelStride)
             }
-            // 同步保存一份轻量 BGR24 供校准抓拍使用（仅当非空缓冲时转换）
-            val bgr = rgbaBufferToBgr24(buffer, width, height, rowStride, pixelStride)
-            latestBgrFrame.set(RawFrame(width, height, bgr, System.currentTimeMillis()))
+            lastFrameAtMs = System.currentTimeMillis()
+            // 只在显式开启时才做 Kotlin 侧的整帧转换（校准抓拍），见 bgrExportEnabled
+            if (bgrExportEnabled) {
+                val bgr = rgbaBufferToBgr24(buffer, width, height, rowStride, pixelStride)
+                latestBgrFrame.set(RawFrame(width, height, bgr, lastFrameAtMs))
+            }
         } catch (t: Throwable) {
             Timber.w(t, "Error reading MediaProjection frame")
         } finally {
@@ -231,6 +250,7 @@ object ScreenCaptureSession {
         captureWidth = 0
         captureHeight = 0
         latestBgrFrame.set(null)
+        lastFrameAtMs = 0L
         CustomControllerNative.clearFrame()
         if (clearConsent) {
             pendingConsent.set(null)
@@ -239,13 +259,51 @@ object ScreenCaptureSession {
         _hasConsent.value = pendingConsent.get() != null
     }
 
-    /** 获取最新 BGR24 帧（线程安全快照） */
+    /** 是否已经有帧到达；不依赖 BGR 副本，默认路径零转换时也能正确回答 */
+    fun hasFrame(): Boolean = lastFrameAtMs > 0L
+
+    /** 开启/关闭 Kotlin 侧 BGR 副本；关闭时清掉旧帧，避免调用方拿到过期数据 */
+    fun setBgrExportEnabled(enabled: Boolean) {
+        bgrExportEnabled = enabled
+        if (!enabled) latestBgrFrame.set(null)
+    }
+
+    /** 获取最新 BGR24 帧（线程安全快照）；未开启 BGR 副本时为 null */
     fun latestFrame(): RawFrame? = latestBgrFrame.get()
 
     /** 将最新帧转为 Bitmap（调用方负责 recycle） */
     fun latestBitmap(): Bitmap? {
-        val frame = latestBgrFrame.get() ?: return null
+        val frame = freshBgrFrame() ?: return null
         return bgr24ToBitmap(frame.bgr24, frame.width, frame.height)
+    }
+
+    /**
+     * 取一帧可用的 BGR 副本
+     *
+     * 默认路径不保留副本，所以这里按需临时打开转换、等一帧到达再关。
+     * 只在抓拍入口调，且调用方都在后台线程（`Dispatchers.IO` 或校准流程），可以短暂阻塞。
+     * 缓存帧超过 [CACHED_FRAME_MAX_AGE_MS] 就当没有：画面已变还拿旧帧比拿不到更坑。
+     */
+    private fun freshBgrFrame(
+        timeoutMs: Long = FRAME_WAIT_TIMEOUT_MS,
+    ): RawFrame? {
+        val now = SystemClock.elapsedRealtime()
+        latestBgrFrame.get()?.let { cached ->
+            if (now - cached.timestampMs <= CACHED_FRAME_MAX_AGE_MS) return cached
+        }
+        val previous = bgrExportEnabled
+        bgrExportEnabled = true
+        try {
+            val deadline = now + timeoutMs
+            while (SystemClock.elapsedRealtime() < deadline) {
+                latestBgrFrame.get()?.let { return it }
+                Thread.sleep(FRAME_POLL_MS)
+            }
+            return latestBgrFrame.get()
+        } finally {
+            // 只恢复开关，不清缓存：本次已取出的 RawFrame 不受影响，后续调用还能命中刚这一帧
+            bgrExportEnabled = previous
+        }
     }
 
     /** 单帧保存为 PNG 文件 */
@@ -354,4 +412,13 @@ object ScreenCaptureSession {
     }
 
     private const val MAX_IMAGES = 2
+
+    /** 抓拍等一期帧的上限：虚拟显示静止时推帧会变慢，500ms 足够一次正常回调 */
+    private const val FRAME_WAIT_TIMEOUT_MS = 500L
+
+    /** 等待时的轮询间隔，约一帧时间 */
+    private const val FRAME_POLL_MS = 16L
+
+    /** 缓存帧的最大可用时差：超过就当没有，宁可现等一帧也不给过期画面 */
+    private const val CACHED_FRAME_MAX_AGE_MS = 500L
 }

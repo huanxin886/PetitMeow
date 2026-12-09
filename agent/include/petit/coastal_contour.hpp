@@ -157,7 +157,7 @@ private:
     OceanSide locked_side_ = OceanSide::None;
 };
 
-// ---- 360° 抬头扫海与步数回退（对齐上游 v0.2.1 8599d72 / be63292 / d222ea0） ----
+// ---- 360° 抬头扫海与步数回退 ----
 
 // 计算下半带有效海面占比；抬头扫海阶段开启 filter_sky 可剔除高亮度浅天蓝误检。
 double compute_ocean_scan_ratio(const ImageView& bgr_frame,
@@ -168,7 +168,7 @@ double compute_ocean_scan_ratio(const ImageView& bgr_frame,
 // 按原始扫海总步数与最佳帧步号计算精确反向回退步数（不依赖 px_per_deg 标定）。
 int compute_rewind_scan_steps(int best_step, int total_steps);
 
-// ---- Tier-1 / Tier-2 防死循环内陆轻绕预算决策（对齐上游 v0.2.1 8395c14 / 407c42f） ----
+// ---- Tier-1 / Tier-2 防死循环内陆轻绕预算决策 ----
 
 struct InlandNudgeBudget {
     int max_stages = 0;
@@ -185,7 +185,7 @@ InlandNudgeBudget select_inland_nudge_budget(
     std::optional<double> player_ocean_dist_px_720 = std::nullopt,
     double cooldown_s = 20.0);
 
-// ---- 纯 C++20 木码头视觉分割、障碍分析与归岸移交判定（对齐上游 v0.2.1） ----
+// ---- 纯 C++20 木码头视觉分割、障碍分析与归岸移交判定 ----
 
 // 像素计数与边界坐标统一归一化至 1280x720 基准。
 struct PierObstacleState {
@@ -216,7 +216,7 @@ bool pier_return_shoreline_reacquired(const CoastlineAnalysis& coast,
                                       int pier_total_px,
                                       double lane_tol_px_720 = 65.0);
 
-// ---- 无依赖 3-DOF 码头几何控制数学（对齐上游 coastal_pier_pose.py） ----
+// ---- 无依赖 3-DOF 码头几何控制数学 ----
 // 世界坐标系：原点在木坡道内陆端中心，+X 朝海，+Y 为 Right 巡逻前向 (yaw=0°)，-Y 为 Left 巡逻前向 (yaw=±180°)。
 
 struct PierWaypoint {
@@ -244,7 +244,7 @@ double pier_world_delta_to_joystick_angle(double dx_w,
                                           double yaw_deg,
                                           bool keep_forward = false);
 
-// ---- 抗旋转/抗侧滑 4-DOF 海岸陆地地标里程计（1:1 对齐电脑端 coastal_vision.py place_history） ----
+// ---- 抗旋转/抗侧滑 4-DOF 海岸陆地地标里程计 ----
 
 struct ShoreKeypoint {
     float x = 0.0f; // 640x360 坐标

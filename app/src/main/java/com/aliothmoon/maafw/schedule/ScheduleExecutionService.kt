@@ -81,66 +81,65 @@ class ScheduleExecutionService : Service() {
     )
 
     /** 生命周期跟在途触发数走，不跟最后一个 startId：并发触发时后到的收尾会把前一条掐掉 */
-    private val inFlight = AtomicInteger(0)
-
-    /**
-     * 最近一次 onStartCommand 的 startId；停服务只认它
-     *
-     * 已排队还没轮到 onStartCommand 的 startForegroundService 不在 [inFlight] 里，
-     * 裸 stopSelf 会把它连同 serviceScope 一起掐掉，那一发的续排就丢了
-     */
-    private val latestStartId = AtomicInteger(0)
+    private val starts = TriggerStartRegistry()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        latestStartId.set(startId)
-        // 5 秒内必须 startForeground，等不了协程调度
-        ensureChannel()
-        startAsForeground(buildNotification(getString(R.string.notification_schedule_triggered)))
+        // 计数与 startId 已在 [TriggerStartRegistry.begin] 里原子完成：上一发的 finally 碰不到这个窗口
+        starts.begin(startId)
+        var handedOff = false
+        try {
+            // 5 秒内必须 startForeground，等不了协程调度
+            ensureChannel()
+            startAsForeground(buildNotification(getString(R.string.notification_schedule_triggered)))
 
-        // 倒计时上的两个按钮回到这里；不新起一轮，只把信号置位。
-        // 它们也占了 latestStartId，那一轮已经收尾的话得由这里停
-        when (intent?.action) {
-            ACTION_START_NOW -> {
-                signalsByStrategy[intent.getStringExtra(EXTRA_STRATEGY_ID)]?.requestStartNow()
-                stopIfIdle()
+            // 倒计时上的两个按钮回到这里；不新起一轮，只把信号置位。
+            // 它们也占了 latestStartId，那一轮已经收尾的话得由 finally 停
+            when (intent?.action) {
+                ACTION_START_NOW -> {
+                    signalsByStrategy[intent.getStringExtra(EXTRA_STRATEGY_ID)]?.requestStartNow()
+                    return START_NOT_STICKY
+                }
+
+                ACTION_CANCEL_RUN -> {
+                    signalsByStrategy[intent.getStringExtra(EXTRA_STRATEGY_ID)]?.requestCancel()
+                    return START_NOT_STICKY
+                }
+            }
+
+            val strategyId = intent?.getStringExtra(EXTRA_STRATEGY_ID)
+            if (intent?.action != ACTION_SCHEDULE_TRIGGER || strategyId.isNullOrEmpty()) {
+                Timber.w("Schedule service received invalid intent: action=%s", intent?.action)
                 return START_NOT_STICKY
             }
 
-            ACTION_CANCEL_RUN -> {
-                signalsByStrategy[intent.getStringExtra(EXTRA_STRATEGY_ID)]?.requestCancel()
-                stopIfIdle()
-                return START_NOT_STICKY
+            val scheduledTime = intent.getLongExtra(EXTRA_SCHEDULED_TIME, 0L)
+            val retryCount = intent.getIntExtra(EXTRA_RETRY_COUNT, 0)
+            // 锁覆盖到 launch 受理为止：排队、亮屏解锁、倒计时、投递都在这段，之后的保活归 RunForegroundService。
+            // 排队也得持锁：前一轮收尾放掉它的锁后 CPU 随时会睡，本轮就拖到下次有人亮屏
+            val queueWindowMs = triggerTimeLeftMs(scheduledTime, System.currentTimeMillis())
+                .coerceIn(0L, TRIGGER_EXPIRE_AFTER_MS)
+            val wakeLock = ScheduleWakeLock.acquire(this, TRIGGER_WAKE_TIMEOUT_MS + queueWindowMs)
+            serviceScope.launch {
+                try {
+                    handleTrigger(strategyId, scheduledTime, retryCount)
+                } finally {
+                    ScheduleWakeLock.release(wakeLock)
+                    starts.end()
+                    stopIfIdle()
+                }
             }
-        }
-
-        val strategyId = intent?.getStringExtra(EXTRA_STRATEGY_ID)
-        if (intent?.action != ACTION_SCHEDULE_TRIGGER || strategyId.isNullOrEmpty()) {
-            Timber.w("Schedule service received invalid intent: action=%s", intent?.action)
-            stopIfIdle()
+            handedOff = true
             return START_NOT_STICKY
-        }
-
-        val scheduledTime = intent.getLongExtra(EXTRA_SCHEDULED_TIME, 0L)
-        val retryCount = intent.getIntExtra(EXTRA_RETRY_COUNT, 0)
-        // 锁覆盖到 launch 受理为止：排队、亮屏解锁、倒计时、投递都在这段，之后的保活归 RunForegroundService。
-        // 排队也得持锁：前一轮收尾放掉它的锁后 CPU 随时会睡，本轮就拖到下次有人亮屏
-        val queueWindowMs = triggerTimeLeftMs(scheduledTime, System.currentTimeMillis())
-            .coerceIn(0L, TRIGGER_EXPIRE_AFTER_MS)
-        val wakeLock = ScheduleWakeLock.acquire(this, TRIGGER_WAKE_TIMEOUT_MS + queueWindowMs)
-        // 必须先于 launch：协程调度前计数还是 0，会被并发触发的收尾停掉
-        inFlight.incrementAndGet()
-        serviceScope.launch {
-            try {
-                handleTrigger(strategyId, scheduledTime, retryCount)
-            } finally {
-                ScheduleWakeLock.release(wakeLock)
-                inFlight.decrementAndGet()
+        } finally {
+            // 早退分支（按钮、非法 intent、startForeground 抛异常）没有交给协程，
+            // 这里配对减计数，否则 inFlight 永远 >0，服务永不停
+            if (!handedOff) {
+                starts.end()
                 stopIfIdle()
             }
         }
-        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -248,7 +247,9 @@ class ScheduleExecutionService : Service() {
                 },
             )
         } finally {
-            signalsByStrategy.remove(strategy.id)
+            // 双参数移除：同一策略的重试与原投递并发时，只删自己放进去的那份，
+            // 否则先收尾的那一轮会把后到一轮的信号一并删掉，倒计时按钮随之失效
+            signalsByStrategy.remove(strategy.id, signals)
             updateNotification(
                 getString(R.string.notification_schedule_triggered),
                 strategy.id,
@@ -371,8 +372,8 @@ class ScheduleExecutionService : Service() {
      * 按 [latestStartId] 停：其后又有 startForegroundService 排进来就停不掉，交给那一发自己收尾
      */
     private fun stopIfIdle() {
-        if (inFlight.get() > 0) return
-        if (stopSelfResult(latestStartId.get())) stopForeground(STOP_FOREGROUND_REMOVE)
+        val stopId = starts.startIdToStop() ?: return
+        if (stopSelfResult(stopId)) stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
     private fun ensureChannel() {

@@ -659,7 +659,7 @@ Result<bool> save_island_meta(const fs::path& path, const IslandMeta& meta) {
         harr.push_back(JsonValue(v));
     }
     obj.set("h_rect", std::move(harr));
-    // 与 Kotlin IslandMeta.updatedAt (String) 1:1 对齐：输出可字典序排序的 ISO-8601 UTC 字符串。
+    // 与 Kotlin IslandMeta.updatedAt (String) 严格对齐：输出可字典序排序的 ISO-8601 UTC 字符串。
     if (meta.updated_at > 0) {
         constexpr std::int64_t kDaySec = 86400;
         std::int64_t z = meta.updated_at / kDaySec;

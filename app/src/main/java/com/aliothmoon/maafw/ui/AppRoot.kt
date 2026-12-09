@@ -62,6 +62,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -338,6 +339,11 @@ fun AppRoot(
         val scope = rememberCoroutineScope()
         var diagnosticsDialog by remember { mutableStateOf<List<Diagnostic>?>(null) }
         var confirmStartDialog by remember { mutableStateOf<SessionEffect.ConfirmStart?>(null) }
+    // 确认请求是状态：转屏/重组空窗期也不会丢，重新订阅后仍能弹出
+    val pendingConfirm by viewModel.pendingConfirm.collectAsState()
+    LaunchedEffect(pendingConfirm) {
+        if (pendingConfirm != null) confirmStartDialog = pendingConfirm
+    }
         var confirmCloseTargetApp by remember { mutableStateOf(false) }
         // 递增即「打开任务页日志」；Saveable 免得转屏后 TaskWorkspace 把同一次当成新的
         var runLogRequest by rememberSaveable { mutableIntStateOf(0) }
@@ -539,7 +545,7 @@ fun AppRoot(
 
                     is SessionEffect.ShowDiagnostics -> diagnosticsDialog = effect.diagnostics
 
-                    is SessionEffect.ConfirmStart -> confirmStartDialog = effect
+                    is SessionEffect.ConfirmStart -> Unit // 走 pendingConfirm 状态，不经一次性 effect
                     SessionEffect.ConfirmCloseTargetApp -> confirmCloseTargetApp = true
                     // 悬浮窗那份由 OverlayController 自己收
                     is SessionEffect.ShowRunLog -> if (effect.surface == TaskSurface.InApp) runLogRequest++
@@ -1068,6 +1074,7 @@ fun AppRoot(
                 confirmText = stringResource(R.string.precheck_start_anyway),
                 onConfirm = {
                     confirmStartDialog = null
+                    viewModel.consumeConfirm()
                     viewModel.onIntent(
                         SessionIntent.Start(
                             acknowledged = confirm.acknowledged,
@@ -1076,7 +1083,10 @@ fun AppRoot(
                     )
                 },
                 dismissText = stringResource(R.string.dialog_cancel),
-                onDismissRequest = { confirmStartDialog = null },
+                onDismissRequest = {
+                    confirmStartDialog = null
+                    viewModel.consumeConfirm()
+                },
                 dismissOnOutsideClick = true,
             )
         }

@@ -171,6 +171,14 @@ data class AppSettings(
     val telemetryEnabled: String = "false",
 
     /**
+     * 训练数据采集：只在 agent 命中卡住/鱼影/障碍/咬钩时存一帧，默认关
+     *
+     * 与遥测分属两件事：这里只写本机 `files/datasets`，不上报、不进云备份；
+     * 命中点由 agent 判定，节流与 2GB 配额在 `DatasetCaptureStore`。
+     */
+    @PrefKey(default = "false")
+    val datasetCaptureEnabled: String = "false",
+    /**
      * 二级默认关闭开关 schema 保留键（默认值严格 `"false"`）；
      * 运行期同步读写由 `TelemetryScreenshotPrefs`（`SharedPreferences("petit_telemetry_opts")`）承担。
      */

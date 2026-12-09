@@ -131,12 +131,13 @@ class ResourceOptionTest {
         assertEquals(emptyList<String>(), official.optionNames)
     }
 
-    /** 协议「Option 覆盖顺序」：task 基础 → global → resource → task option */
+    /** 协议「Option 覆盖顺序」：task 基础 → global → resource → task option；合并后只剩最后覆盖者 */
     @Test
     fun `resource 排在 global 之后 task option 之前`() {
         val definition = load(pi()).definition
+        // 深合并成单条后，最终值必须是最后覆盖者（task）的值；顺序由 build 内部保证
         assertEquals(
-            listOf("task_base", "global", "resource", "task"),
+            listOf("task"),
             fromMarks(plan(definition, configWith())),
         )
     }

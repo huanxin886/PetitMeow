@@ -144,7 +144,7 @@ struct TaskContext {
     }
 };
 
-// 渔获名提取与统计汇总（对齐 MaaPetit fishing_vision.py:87-124，UTF-8 安全）。
+// 渔获名提取与统计汇总（UTF-8 安全）。
 std::optional<std::string> extract_catch_name(const std::vector<std::string>& texts,
                                               bool dialogue_only = false);
 std::string format_harvest_summary(const std::map<std::string, int>& counts, int total_catches);
@@ -260,12 +260,45 @@ enum class ReelOutcome {
     CaptureFailed,
 };
 
+/**
+ * 渔获弹窗的缓存区：catch_toast 主区 + 向左上扩展的宽区（包含鱼种名与小字）
+ *
+ * 主区和宽区两套 ROI 都落在这个矩形内，所以裁一次就能同时服务两路 OCR。
+ */
+inline Rect catch_toast_capture_roi(const Rect& primary, int frame_w, int frame_h) {
+    const Rect wide{
+        std::max(0, primary.x - primary.w / 6),
+        std::max(0, primary.y - primary.h),
+        primary.w + primary.w / 3,
+        primary.h * 2 + primary.h / 2,
+    };
+    return wide.clamped(frame_w, frame_h);
+}
+
+/// 把全帧坐标的 ROI 换算到裁剪图坐标；超出裁剪图的部分由 OCR 侧自行 clamp
+inline Rect roi_in_crop(const Rect& roi, const Rect& origin) {
+    return Rect{roi.x - origin.x, roi.y - origin.y, roi.w, roi.h};
+}
+
+/**
+ * 收线末段缓存的渔获弹窗帧
+ *
+ * 只存弹窗那一块（[origin] 是裁剪区在全帧中的位置），不存整帧：720p 下 9 份整帧
+ * 常驻 25 MB，竖屏 31 MB，而 OCR 永远只读 catch_toast 附近。
+ */
+struct CatchToastFrame {
+    Image img;
+    Rect origin{0, 0, 0, 0};
+
+    bool empty() const { return img.empty(); }
+};
+
 struct ReelResult {
     ReelOutcome outcome = ReelOutcome::Timeout;
     int red_events = 0;
     int pulse_taps = 0;
     Image dialogue_frame;
-    std::vector<Image> catch_toast_frames;
+    std::vector<CatchToastFrame> catch_toast_frames;
 };
 
 struct FixedFishingResult {
@@ -290,5 +323,17 @@ ReelResult run_reel_loop(TaskContext& ctx,
                          IlluminantCache& illum_cache);
 
 FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig& cfg);
+
+/**
+ * 自定义停止条件开了、两项阈值又都是 0
+ *
+ * UI 上 0 表示「不限」：这种组合按不限执行（最长 [kUnboundedStopMinutes] 分钟兜底），
+ * 只提一句警告，不能当成配置错误拒绝启动——想跑通宵的用户会被直接掉
+ */
+constexpr double kUnboundedStopMinutes = 1440.0;
+
+inline bool custom_stop_is_unbounded(bool custom_stop, int target_catches, double max_duration_minutes) {
+    return custom_stop && target_catches <= 0 && max_duration_minutes <= 0.0;
+}
 
 } // namespace petit

@@ -418,7 +418,7 @@ PETIT_TEST(V6BobberTophatSunsetRedRingCookingAndRadiant) {
 }
 
 // ============================================================================
-// 4. 友邻 4 对双向异体字别名 & PR #33 NPC 聊天安全护栏与严格零 PII
+// 4. 友邻 4 对双向异体字别名 & NPC 聊天安全护栏与严格零 PII
 // ============================================================================
 
 PETIT_TEST(V6ResidentCatalogAliasesAndNpcChatPr33) {
@@ -459,7 +459,7 @@ PETIT_TEST(V6ResidentCatalogAliasesAndNpcChatPr33) {
     const petit::Rect modal_btns_roi{380, 450, 520, 85};
     const petit::Point cont_pt = mapper.point("dialogue_continue");
 
-    // 3a. PR #33 误入非目标友邻对话：至多点击 1 次退出胶囊，绝不盲点 cont_pt，绝不计轮次。
+    // 3a. 误入非目标友邻对话：至多点击 1 次退出胶囊，绝不盲点 cont_pt，绝不计轮次。
     {
         V6SocialClock clk;
         V6SocialTouch tb;
@@ -496,7 +496,7 @@ PETIT_TEST(V6ResidentCatalogAliasesAndNpcChatPr33) {
         }
     }
 
-    // 3b. PR #33 自由输入弹窗连续 3 次取消无响应立即停机（3-strike cap），且日志零 PII。
+    // 3b. 自由输入弹窗连续 3 次取消无响应立即停机（3-strike cap），且日志零 PII。
     {
         V6SocialClock clk;
         V6SocialTouch tb;
@@ -530,7 +530,7 @@ PETIT_TEST(V6ResidentCatalogAliasesAndNpcChatPr33) {
         }
     }
 
-    // 3c. PR #33 偏好非输入优先级：跳过「最近看过一本书」，优先「对，我听了」与「最近没看书」。
+    // 3c. 偏好非输入优先级：跳过「最近看过一本书」，优先「对，我听了」与「最近没看书」。
     {
         V6SocialClock clk;
         V6SocialTouch tb;
@@ -784,7 +784,7 @@ PETIT_TEST(V6ExtendOceanWithSurf) {
     // 1. 连通近海冷白浪成功并入；暖沙滩、孤立内陆白块与木码头区域不被并入。
     petit::Image frame = make_solid_bgr(320, 180, 110, 165, 200); // 暖干沙滩 (B-R = -90)
     fill_rect(frame, 0, 0, 90, 180, 180, 100, 30);               // 左侧深蓝海面
-    fill_rect(frame, 90, 40, 25, 100, 235, 232, 225);            // 紧贴海面的冷白浪花带
+    fill_rect(frame, 90, 40, 8, 100, 235, 232, 225);             // 紧贴海面的冷白浪花带（0.03*w 内）
     fill_rect(frame, 125, 50, 16, 30, 240, 238, 232);            // 隔着暖沙滩的孤立内陆白块（不连通）
 
     petit::Image ocean(320, 180, petit::PixelFormat::Gray8, 0);
@@ -795,7 +795,7 @@ PETIT_TEST(V6ExtendOceanWithSurf) {
     const petit::Image ext = petit::extend_ocean_with_surf(frame.view(), ocean.view(), pier.view());
     EXPECT_EQ(ext.width(), 320);
     EXPECT_EQ(ext.height(), 180);
-    EXPECT_EQ(ext.row(80)[102], std::uint8_t{255});  // 连通白浪成功并入
+    EXPECT_EQ(ext.row(80)[95], std::uint8_t{255});   // 紧贴水线的白浪成功并入
     EXPECT_EQ(ext.row(65)[132], std::uint8_t{0});    // 孤立内陆白块未误扩
     EXPECT_EQ(ext.row(20)[102], std::uint8_t{0});    // 暖干沙滩未误扩
     EXPECT_EQ(ext.row(130)[102], std::uint8_t{0});   // 木码头区域被保护
@@ -825,6 +825,39 @@ PETIT_TEST(V6ExtendOceanWithSurf) {
     fill_mask_rect(river_mask, 0, 0, 80, 50, 255);
     const petit::Image snow_ext = petit::extend_ocean_with_surf(snow_frame.view(), river_mask.view());
     EXPECT_EQ(petit::count_nonzero(snow_ext.view()), 4000);
+}
+
+PETIT_TEST(V6CoastalContourTracksRealWaterlineInsteadOfInflatedSurf) {
+    // 白浪最多再外扩 0.03*w（320 宽 = 9.6px，720p 约 38px），不能把 55px 轨道推到白浪外缘。
+    petit::Image frame = make_solid_bgr(320, 180, 185, 205, 215); // 暖干沙滩
+    constexpr int kWaterW = 82;
+    fill_rect(frame, 0, 0, kWaterW, 180, 195, 125, 18);          // 左侧真实海面，x_720 = 328
+    fill_rect(frame, kWaterW, 0, 40, 180, 235, 232, 225);        // 40px 宽冷白浪花带
+
+    petit::Image ocean(320, 180, petit::PixelFormat::Gray8, 0);
+    fill_mask_rect(ocean, 0, 0, kWaterW, 180, 255);
+
+    const auto raw_plan = petit::plan_coastal_contour_2d(
+        ocean.view(), petit::OceanSide::Left, {}, 55.0, 165.0, 280.0, 640.0, 420.0);
+    EXPECT_TRUE(raw_plan.has_value());
+    const double true_waterline_x_720 = static_cast<double>(kWaterW) * 4.0;
+    const double raw_gap_px = raw_plan->nearest_x_720 - true_waterline_x_720;
+    EXPECT_TRUE(raw_gap_px >= 43.0 && raw_gap_px <= 68.0); // 55px 基准 ± 等高线离散误差
+
+    const petit::Image ext = petit::extend_ocean_with_surf(frame.view(), ocean.view());
+    int ext_right = -1;
+    for (int x = 0; x < 320; ++x) {
+        if (ext.row(90)[x] != 0) ext_right = x;
+    }
+    EXPECT_TRUE(ext_right >= kWaterW);
+    EXPECT_TRUE(ext_right <= kWaterW + 11); // 只并入紧贴水线的 <= 0.03*w，绝不吞掉整条 40px 白浪
+
+    const auto ext_plan = petit::plan_coastal_contour_2d(
+        ext.view(), petit::OceanSide::Left, {}, 55.0, 165.0, 280.0, 640.0, 420.0);
+    EXPECT_TRUE(ext_plan.has_value());
+    const double ext_gap_px = ext_plan->nearest_x_720 - true_waterline_x_720;
+    EXPECT_TRUE(ext_gap_px > raw_gap_px);       // 白浪确实抬高了基准
+    EXPECT_TRUE(ext_gap_px <= 100.0);            // 但仍贴近真实水线，不再出现旧 0.125*w 的 ~200px 漂移
 }
 
 // ============================================================================
@@ -1049,7 +1082,7 @@ PETIT_TEST(V6Pier3DofGeometryMath) {
 }
 
 PETIT_TEST(V6UpstreamFootprintsCustomStopLineSnapAndTidalGuard) {
-    // 1. FixedFishingConfig & PatrolFishingConfig 上游 4abccee / d70ea9e 字段解析（兼容整数与字符串）。
+    // 1. FixedFishingConfig & PatrolFishingConfig 字段解析（兼容整数与字符串）。
     const auto fcfg = petit::FixedFishingConfig::from_json(
         R"({"auto_claim_footprints":true,"custom_stop":true,"custom_target_catches":"12","custom_max_duration_minutes":"25"})");
     EXPECT_TRUE(fcfg.auto_claim_footprints);
@@ -1079,17 +1112,14 @@ PETIT_TEST(V6UpstreamFootprintsCustomStopLineSnapAndTidalGuard) {
     ctx.mapper = &mapper;
     ctx.bite = &bite;
 
-    petit::FixedFishingConfig bad_f{};
-    bad_f.custom_stop = true;
-    const auto fr = petit::run_fixed_fishing(ctx, bad_f);
-    EXPECT_EQ(static_cast<int>(fr.reason), static_cast<int>(petit::FishingStopReason::InvalidCustomStop));
+    // 自定义停止条件开了但两项阈值都是 0：按「不限」执行（最长 1440 分钟），不再拒绝启动。
+    // 旧契约返回 InvalidCustomStop，会把想跑通宵的用户直接掉（v0.3.3 修正）
+    EXPECT_TRUE(petit::custom_stop_is_unbounded(true, 0, 0.0));
+    EXPECT_FALSE(petit::custom_stop_is_unbounded(true, 0, 30.0));
+    EXPECT_FALSE(petit::custom_stop_is_unbounded(true, 8, 0.0));
+    EXPECT_FALSE(petit::custom_stop_is_unbounded(false, 0, 0.0));
 
-    petit::PatrolFishingConfig bad_p{};
-    bad_p.custom_stop = true;
-    const auto pr = petit::run_coastal_fishing(ctx, bad_p);
-    EXPECT_FALSE(pr.ok);
-
-    // 3. 断线/脱钩关键词判定（d70ea9e）。
+    // 3. 断线/脱钩关键词判定。
     EXPECT_TRUE(petit::is_line_snap_texts({"鱼线断了"}));
     EXPECT_TRUE(petit::is_line_snap_texts({"哎呀，鱼跑了！"}));
     EXPECT_TRUE(petit::is_line_snap_texts({"已脱钩"}));
@@ -1099,7 +1129,7 @@ PETIT_TEST(V6UpstreamFootprintsCustomStopLineSnapAndTidalGuard) {
     const petit::Image empty_mask;
     EXPECT_FALSE(petit::has_ahead_boulder_wall(frame.view(), empty_mask.view()));
 
-    // 5. 电脑端同款 4-DOF 静态陆地地标里程计：静止钉死 dy≈0、前向步行 dy≈+48。
+    // 5. 4-DOF 静态陆地地标里程计：静止钉死 dy≈0、前向步行 dy≈+48。
     petit::Image shore1 = make_solid_bgr(1280, 720, 145, 160, 175);
     // 用确定性伪随机非重复复合岩块纹理铺满陆地区（避开重复方格导致描述子自相似），验证匹配与平移恢复。
     std::uint32_t rng = 0x12345678u;
@@ -1313,7 +1343,8 @@ PETIT_TEST(V6FishTrajectoryTrackerAndDynamicIntercept) {
     const auto [lead_away_x, lead_away_y] = tr.predict_intercept(10.45, petit::Point{420, 260}, 1.0, 260.0);
     const auto [lead_toward_x, lead_toward_y] = tr.predict_intercept(10.45, petit::Point{550, 260}, 1.0, 260.0);
     EXPECT_TRUE(lead_away_x > 536.0 + 12.0 && lead_away_x <= 536.0 + 28.1);
-    EXPECT_TRUE(lead_toward_x > 536.0 + 3.0 && lead_toward_x <= 536.0 + 16.0);
+    // 圈距鱼心仅 14px 时必须禁用前视，否则近距多出的几 px 会直接制造过冲。
+    EXPECT_NEAR(lead_toward_x, 536.0, 1e-6);
     EXPECT_TRUE(lead_away_x > lead_toward_x + 4.0);
     EXPECT_NEAR(lead_away_y, 260.0, 2.0);
     EXPECT_NEAR(lead_toward_y, 260.0, 2.0);
@@ -1413,7 +1444,7 @@ PETIT_TEST(V6SeedVelocityAndAimFirstLiveSnapPreservesVelocity) {
         bool swipe(int, int, int, int, int, int, int) override { return true; }
     };
 
-    const petit::Image dashed_f = make_dashed_bobber(500, 320);
+    const petit::Image dashed_f = make_dashed_bobber(500, 312);
 
     // 2a. 首帧 dt < 0.05s：first_live_snap 走 reset + seed_velocity，保留初速 v=(90,0) 并立即向右提前量推杆。
     {
@@ -1445,9 +1476,8 @@ PETIT_TEST(V6SeedVelocityAndAimFirstLiveSnapPreservesVelocity) {
             ctx, {500, 320}, 0.20, 0.08, /*strict_hit=*/false, /*cancel_down=*/true,
             petit::OceanSide::None, false, {}, live_fish, std::make_pair(90.0, 0.0));
         EXPECT_TRUE(ar.cast_released);
-        EXPECT_FALSE(tb.moves.empty());
-        const petit::Point cast_pt = mapper.point("cast_button");
-        EXPECT_TRUE(tb.moves.front().x > cast_pt.x + 2);
+        // 圈与鱼心重合且仍是 miss 时必须冻结手指，低速前视不能再把圈推离鱼身。
+        EXPECT_TRUE(tb.moves.empty());
         bool saw_seeded_telemetry = false;
         for (const auto& l : logs) {
             if (l.find("抛竿圈瞄准中") != std::string::npos &&
@@ -1492,9 +1522,8 @@ PETIT_TEST(V6SeedVelocityAndAimFirstLiveSnapPreservesVelocity) {
             ctx, {500, 320}, 0.20, 0.12, /*strict_hit=*/false, /*cancel_down=*/true,
             petit::OceanSide::None, false, {}, live_fish, std::make_pair(90.0, 0.0));
         EXPECT_TRUE(ar.cast_released);
-        EXPECT_FALSE(tb.moves.empty());
-        const petit::Point cast_pt = mapper.point("cast_button");
-        EXPECT_TRUE(tb.moves.front().x > cast_pt.x + 2);
+        // 9px 已在 12px 冻结区内：保持手指不动，等分类器复检而不是叠加前视。
+        EXPECT_TRUE(tb.moves.empty());
         bool saw_blended_telemetry = false;
         for (const auto& l : logs) {
             if (l.find("抛竿圈瞄准中") != std::string::npos &&

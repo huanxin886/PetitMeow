@@ -358,7 +358,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             continue;
         }
 
-        // 1. 优先用 OCR 确认真实主世界 HUD（对齐 PC MaaPetit start_game.py，连续 2 帧才算进服成功；
+        // 1. 优先用 OCR 确认真实主世界 HUD（连续 2 帧才算进服成功；
         //    返回 ReadyHud 前必先拦截底部「每日星光播报」暗色框、对话气泡、选项胶囊与安全奖励弹窗）。
         if (const auto hud_reason = detect_ocr_main_hud(ctx, fv); hud_reason.has_value()) {
             if (try_dismiss_start_world_blocker(ctx, fv, res, last_action_at, bcast_guard)) {

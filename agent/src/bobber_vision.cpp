@@ -205,7 +205,7 @@ BobberState BobberDetector::classify_ring(const ImageView& bgr,
                                                            cy_ring + (ry + dr * s * ar) * sa);
                         if (cur > v_on) v_on = cur;
                     }
-                    // 对齐上游 coastal_vision.py:2882-2893：以环内 0.72*rx 纯水面为局部背景，避免外侧浪花干扰。
+                    // 以环内 0.72*rx 纯水面为局部背景，避免外侧浪花干扰。
                     const double v_bg = sample_ring_val(center.x + rx * 0.72 * ca,
                                                         cy_ring + ry * 0.72 * sa);
                     const double ct = v_on - v_bg;
@@ -705,7 +705,7 @@ BobberHit BobberDetector::detect(const ImageView& frame_bgr,
         BobberState resolved = ring_st;
 
         // 严禁按 best_is_hit_tpl 做 OR 短路（会令中心模板高分的虚线圈误判 Hit 空抛）；
-        // 严格融合 classify_ring 与 ReticleClassifierAI（对齐上游 _refine_white_reticle）。
+        // 严格融合 classify_ring 与 ReticleClassifierAI。
         const int rcx = cand.center.x;
         const int rcy = std::clamp(
             cand.center.y + static_cast<int>(std::lround(8.0 * ui_s * v_scale)), 0, fh - 1);

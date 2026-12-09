@@ -166,7 +166,7 @@ struct GridData {
     }
 };
 
-// pano_meta.json（字段与 Android Kotlin IslandMeta 1:1 对齐）。
+// pano_meta.json（字段与 Android Kotlin IslandMeta 严格对齐）。
 struct IslandMeta {
     std::string island_id;
     std::string display_name;
@@ -192,7 +192,7 @@ struct IslandMeta {
     }
 };
 
-// objects.json 单条对象记录（坐标为统一拉正体素格坐标 tile coords，与 Kotlin MapObject 1:1 对齐）。
+// objects.json 单条对象记录（坐标为统一拉正体素格坐标 tile coords，与 Kotlin MapObject 严格对齐）。
 struct MapObject {
     std::string id;
     std::string species = "plain"; // "fruit" | "plain" | "building" | "landmark"
@@ -270,7 +270,7 @@ struct CellOverride {
     std::string kind = "blocked"; // "blocked" | "walkable"
 };
 
-// user_overrides.json（与 Android Kotlin UserMapOverrides 1:1 精确对齐）。
+// user_overrides.json（与 Android Kotlin UserMapOverrides 严格精确对齐）。
 struct UserMapOverrides {
     int schema_version = 1;
     std::int64_t revision = 0;

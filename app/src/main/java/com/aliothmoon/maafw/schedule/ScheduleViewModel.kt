@@ -9,7 +9,9 @@ import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.privileged.PermissionGateway
 import com.aliothmoon.maafw.settings.AppSettingsGateway
+import timber.log.Timber
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -192,7 +194,16 @@ class ScheduleViewModel(
 
     init {
         viewModelScope.launch {
-            for (intent in intents) handle(intent)
+            for (intent in intents) {
+                // 同 SessionViewModel：单个 intent 抛异常不能把消费循环带死
+                try {
+                    handle(intent)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (t: Throwable) {
+                    Timber.e(t, "schedule intent failed: %s", intent)
+                }
+            }
         }
     }
 

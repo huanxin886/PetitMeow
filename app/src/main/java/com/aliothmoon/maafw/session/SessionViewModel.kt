@@ -82,6 +82,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -118,6 +119,7 @@ private data class QuickSnapshot(
     val closeAppAfterTask: Boolean = false,
     val touchPreviewEnabled: Boolean = true,
     val telemetryEnabled: Boolean = false,
+    val datasetCaptureEnabled: Boolean = false,
 )
 
 /** 提权相关几条流的一次快照；只为把外层 combine 的元数压回 4 以内 */
@@ -190,6 +192,7 @@ class SessionViewModel(
                 appSettings.closeAppAfterTask,
                 appSettings.touchPreviewEnabled,
                 appSettings.telemetryEnabled,
+                appSettings.datasetCaptureEnabled,
                 ::QuickSnapshot,
             ),
         ) { snapshot, quick -> snapshot.copy(quick = quick) }
@@ -257,8 +260,22 @@ class SessionViewModel(
     )
     val effects: SharedFlow<SessionEffect> = _effects.asSharedFlow()
 
+    private val _pendingConfirm = MutableStateFlow<SessionEffect.ConfirmStart?>(null)
+    val pendingConfirm: StateFlow<SessionEffect.ConfirmStart?> = _pendingConfirm.asStateFlow()
+
     private fun emitEffect(effect: SessionEffect) {
+        // 确认请求走状态而不是一次性 effect：转屏/重组空窗期没有订阅者时
+        // tryEmit 会直接丢弃，用户点了开始就永远等不到确认框
+        if (effect is SessionEffect.ConfirmStart) {
+            _pendingConfirm.value = effect
+            return
+        }
         _effects.tryEmit(effect)
+    }
+
+    /** UI 关闭确认框后调用，避免重组时重新弹 */
+    fun consumeConfirm() {
+        _pendingConfirm.value = null
     }
 
     // Intent 串行消费，保证配置写入不交错
@@ -282,7 +299,17 @@ class SessionViewModel(
             if (piInstall.ensureInstalled()) projectRepository.ensureLoaded()
         }
         viewModelScope.launch {
-            for (intent in intents) handle(intent)
+            for (intent in intents) {
+                // 单个 intent 失败（写盘 IOException、解析异常）不能终止消费循环：
+                // 循环一死，之后所有界面操作都静默无效，直到 Activity 重建
+                try {
+                    handle(intent)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (t: Throwable) {
+                    Timber.e(t, "session intent failed: %s", intent)
+                }
+            }
         }
         viewModelScope.launch {
             focusDispatcher.resolved.collect { focus -> dispatchFocus(focus) }
@@ -392,6 +419,7 @@ class SessionViewModel(
             closeAppAfterTask = settings.quick.closeAppAfterTask,
             touchPreviewEnabled = settings.quick.touchPreviewEnabled,
             telemetryEnabled = false,
+            datasetCaptureEnabled = false,
             resolutionPreset = settings.resolutionPreset,
             remoteAccess = privileged.access,
             remoteAccessGranting = privileged.granting,
@@ -408,6 +436,7 @@ class SessionViewModel(
             telemetryDeclared = telemetryDeclared,
             // 未配置合法 DSN 时非破坏性回落为 false（不抹除旧 DataStore 值），设置页置灰显示关闭
             telemetryEnabled = telemetryDeclared && settings.quick.telemetryEnabled,
+            datasetCaptureEnabled = settings.quick.datasetCaptureEnabled,
             configurationList = session.configurationList,
             activeConfiguration = session.activeConfiguration,
             taskCatalog = session.taskCatalog,
@@ -636,6 +665,9 @@ class SessionViewModel(
                     appSettings.setTelemetryEnabled(intent.enabled)
                 }
             }
+
+            is SessionIntent.SetDatasetCaptureEnabled ->
+                appSettings.setDatasetCaptureEnabled(intent.enabled)
 
             is SessionIntent.SetTouchPreviewEnabled ->
                 appSettings.setTouchPreviewEnabled(intent.enabled)

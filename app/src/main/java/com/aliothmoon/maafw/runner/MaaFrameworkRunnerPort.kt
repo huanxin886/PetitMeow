@@ -19,6 +19,7 @@ import com.aliothmoon.maafw.privileged.PrivilegedServiceState
 import com.aliothmoon.maafw.privileged.RemoteCallStuckException
 import com.aliothmoon.maafw.privileged.START_DISPLAY_TIMEOUT_MS
 import com.aliothmoon.maafw.privileged.ServiceConnectResult
+import com.aliothmoon.maafw.privileged.callWithTimeout
 import com.aliothmoon.maafw.privileged.message
 import com.aliothmoon.maafw.privileged.remoteAccessMessage
 import com.aliothmoon.maafw.privileged.remoteAccessMessageOrNull
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
@@ -110,6 +112,12 @@ class MaaFrameworkRunnerPort(
     private fun withDebugHint(failed: UiText): UiText =
         if (debugMode()) failed else uiTextOf(R.string.msg_fail_debug_hint, failed)
 
+    /** 训练数据采集：让特权进程把当前缓存帧写成 PNG；拿不到帧就返回 false，不抛 */
+    override suspend fun saveCurrentFrame(path: String): Boolean {
+        if (path.isBlank()) return false
+        return servicePort.callWithTimeout(FRAME_SAVE_TIMEOUT) { it.saveCachedImage(path) } == true
+    }
+
     init {
         // 特权进程没了 onFinished 就永远不会来，phase 卡在 Running，configurationLocked
         // 跟着卡死，UI 全灰且再也发不起下一轮。没了不只 Died 一种：主动 unbind 与换身份重起
@@ -156,12 +164,8 @@ class MaaFrameworkRunnerPort(
      * Disconnected / Connecting 是正常过程，那时收回执行态会让 `start` 在新进程上投出孤儿轮；
      * 这段的失败由 `start` 自己的错误路径收。投出去之后再见到它们，只能是远端被 destroy 了
      */
-    private fun remoteGone(serviceState: PrivilegedServiceState): Boolean = when (serviceState) {
-        PrivilegedServiceState.Died -> true
-        PrivilegedServiceState.Disconnected, PrivilegedServiceState.Connecting ->
-            _state.value.phase == RunnerPhase.Running || _state.value.phase == RunnerPhase.Stopping
-        else -> false
-    }
+    private fun remoteGone(serviceState: PrivilegedServiceState): Boolean =
+        remoteGoneDuring(serviceState, _state.value.phase)
 
     private suspend fun remoteRunning(): Boolean? = withContext(MaaDispatchers.IO) {
         runCatching { servicePort.serviceOrNull()?.isRunning() }.getOrNull()
@@ -549,5 +553,29 @@ class MaaFrameworkRunnerPort(
          * 「没在跑」。onFinished 是 oneway 调用，微秒级就该落地，等这么久足够分辨
          */
         const val RECONCILE_GRACE_MS = 2_000L
+
+        /** 采集截帧的单次期限：一帧写盘就几毫秒，拖到 2s 已属特权进程出事，丢掉这一张就是 */
+        val FRAME_SAVE_TIMEOUT = 2.seconds
     }
 }
+
+/**
+ * 特权进程是不是「已经没了」
+ *
+ * [PrivilegedServiceState.Error] 必须算进来：授权失效时 bind() 会不经
+ * Connecting/Disconnected 直接把状态置 Error（`RemoteServiceManager.kt:237-245`），
+ * 漏掉它 phase 会永久停在 Running，UI 全灰且前台服务不退。
+ *
+ * Preparing 期间不算：那时 start 自己在连，换后端会先 unbind 再重绑，
+ * 冒出来的 Disconnected/Connecting 是正常过程，提前收回执行态会投出孤儿轮。
+ */
+internal fun remoteGoneDuring(serviceState: PrivilegedServiceState, phase: RunnerPhase): Boolean =
+    when (serviceState) {
+        PrivilegedServiceState.Died -> true
+        PrivilegedServiceState.Disconnected,
+        PrivilegedServiceState.Connecting,
+        PrivilegedServiceState.Error,
+        -> phase == RunnerPhase.Running || phase == RunnerPhase.Stopping
+
+        else -> false
+    }

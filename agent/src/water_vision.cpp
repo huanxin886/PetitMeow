@@ -144,7 +144,7 @@ OceanSegmentResult segment_open_ocean(const ImageView& frame_bgr,
             // 高亮度低饱和冷灰蓝/冷紫雪地统计（用于无 ONNX 时防止雪夜/清晨冷雪地误触发黄昏暗蓝分支）。
             if (v >= 150 && s < 60 && b >= r - 6 && b >= g - 6) ++cool_snow_cnt;
 
-            // MaaPetit coastal_vision.py:488-495 严格深海种子。
+            // 严格深海种子：只用高置信深海像素，避免岸边浅水混入。
             if (h >= 93 && h <= 122 && s >= 165 && v >= 32 && rb <= 0.27 && (b - g) >= 14) {
                 sr[x] = 255;
             }
@@ -784,7 +784,7 @@ Image extend_ocean_with_surf(const ImageView& bgr_frame,
     }
     const int ch = bgr_s.channels();
 
-    // 提取冷色/中性高亮白浪（与上游 coastal_vision.py:1284-1329 门限一致，排除暖沙滩、草地与暗影）。
+    // 提取冷色/中性高亮白浪（排除暖沙滩、草地与暗影）。
     Image cool_surf(w, h, 1, 0);
     for (int y = 0; y < h; ++y) {
         const std::uint8_t* br = bgr_s.row(y);
@@ -848,12 +848,15 @@ Image extend_ocean_with_surf(const ImageView& bgr_frame,
     };
     mask_exclusions(cool_surf);
 
-    // 用精确 O(W*H) L2 欧氏距离场构建近海扩张带（dist <= 0.125*w，等效 640x360 上 80px 膨胀）。
+    // 用精确 O(W*H) L2 欧氏距离场构建近海扩张带。
+    // 0.03*w 是「掩膜宽度比例」：320x180 工作掩膜上约 9.6px（720p 约 38px），只并入紧贴水线的浪花；
+    // 0.125*w 会把轨道基准推到白浪外缘（720p 最多 160px），导致巡海角色离真实水线过远。
     const std::vector<float> dist = compute_edt_l2(ocean_mask);
     if (dist.size() != static_cast<std::size_t>(w) * static_cast<std::size_t>(h)) {
         return Image::from_view(ocean_mask);
     }
-    const float max_near_dist = 0.125f * static_cast<float>(w);
+    constexpr float kNearSurfExpandWidthFrac = 0.03f;
+    const float max_near_dist = kNearSurfExpandWidthFrac * static_cast<float>(w);
     const int ground_y0 = std::clamp(static_cast<int>(std::lround(h * 0.30)), 0, std::max(0, h - 1));
     int far_ground_total = 0;
     int far_ground_cool = 0;

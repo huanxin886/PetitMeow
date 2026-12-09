@@ -46,7 +46,7 @@ Result<bool> save_grid_bin(const std::filesystem::path& path,
                            bool compress = true);
 Result<GridData> load_grid_bin(const std::filesystem::path& path);
 
-// JSON 文件读写（schema 与 Android Kotlin IslandMapModels.kt 1:1 保持一致）。
+// JSON 文件读写（schema 与 Android Kotlin IslandMapModels.kt 严格保持一致）。
 Result<bool> save_island_meta(const std::filesystem::path& path, const IslandMeta& meta);
 Result<IslandMeta> load_island_meta(const std::filesystem::path& path);
 

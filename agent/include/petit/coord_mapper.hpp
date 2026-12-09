@@ -39,7 +39,7 @@ struct RoiSpec {
 class ResourceResolver;
 
 // 安全区九宫格 MatchHeight (refHeight = 720.0) 坐标映射器。
-// 遵循共享契约 #5：1280x720 + safe_insets=(0,0,0,0) 下与 MaaPetit 基准像素级一致。
+// 遵循共享契约 #5：1280x720 + safe_insets=(0,0,0,0) 下像素级一致。
 class CoordMapper {
 public:
     static constexpr double kDefaultRefHeight = 720.0;

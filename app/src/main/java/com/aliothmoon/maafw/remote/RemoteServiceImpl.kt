@@ -622,7 +622,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
         val (cx, cy) = clampCoord(x, y)
         val holdMs = durationMs.coerceIn(1, MAX_TOUCH_DURATION_MS).toLong()
         if (InputControlUtils.down(cx, cy, contact, displayId) != InputControlUtils.TouchResult.DELIVERED) {
-            return false
+            // injectInputEvent 被 InputDispatcher 丢掉（日志里 result=DROPPED，但 displayId/权限都正常）时，
+            // 降级到系统 input 命令：特权进程本来就是 shell 身份，这条路径实测能送进虚拟屏。
+            // 只在这条失败分支才走，正常点击仍然是零进程开销的直注入。
+            return shellTapFallback(cx, cy, displayId, holdMs)
         }
         return try {
             Thread.sleep(holdMs)
@@ -633,6 +636,29 @@ class RemoteServiceImpl : RemoteService.Stub() {
         } finally {
             InputControlUtils.up(cx, cy, contact, displayId)
         }
+    }
+
+    /** 直注入被丢时的兜底：借用系统 input 命令，超时或非零退出就放弃 */
+    private fun shellTapFallback(x: Int, y: Int, displayId: Int, holdMs: Long): Boolean = runCatching {
+        val cmd = if (holdMs >= 80) {
+            "input -d $displayId swipe $x $y $x $y ${holdMs.coerceAtMost(2_000L)}"
+        } else {
+            "input -d $displayId tap $x $y"
+        }
+        val process = Runtime.getRuntime().exec(arrayOf("sh", "-c", cmd))
+        val finished = process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)
+        if (!finished) {
+            process.destroyForcibly()
+            Ln.w("$TAG: shell tap fallback timed out")
+            false
+        } else {
+            val ok = process.exitValue() == 0
+            if (!ok) Ln.w("$TAG: shell tap fallback exit=${process.exitValue()}")
+            ok
+        }
+    }.getOrElse {
+        Ln.w("$TAG: shell tap fallback failed: $it")
+        false
     }
 
     override fun cancelTouches(): Boolean {

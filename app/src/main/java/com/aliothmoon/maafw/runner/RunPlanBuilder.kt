@@ -18,6 +18,7 @@ import com.aliothmoon.maafw.telemetry.TelemetrySummary
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import timber.log.Timber
 import kotlinx.serialization.json.JsonPrimitive
 
 sealed interface RunPlanResult {
@@ -148,10 +149,22 @@ object RunPlanBuilder {
                 patches = patches,
                 diagnostics = diagnostics,
             )
+            val mergedPatches = mergePatches(patches)
+            // 配置到 agent 的中间态只有这里能看到：MaaFramework 侧的日志在 release 包里读不到
+            Timber.tag("RunPlan").d(
+                "task=%s optionKeys=%s patchCount=%d patches=%s",
+                task.name,
+                configured.optionValues.keys.joinToString(","),
+                mergedPatches.size,
+                mergedPatches.joinToString(" | "),
+            )
             runtimeTasks += RuntimeTask(
                 taskName = task.name,
                 entry = task.entry,
-                pipelineOverrides = patches,
+                // 必须深合并成一个 patch 再交出去：MaaFramework 对 custom_action_param 是整对象替换，
+                // 不是递归合并。拆成多个 patch 时后一个只有自己的 key，会把前面所有字段盖掉，
+                // 实测「时长=15分钟 + 自动领足迹=开」就是这么来的（用户改了也不生效）
+                pipelineOverrides = mergedPatches,
                 label = task.label.ifBlank { task.name },
                 telemetryOptions = TelemetrySummary.summarize(definition, task.optionNames, configured.optionValues),
             )
@@ -287,6 +300,34 @@ object RunPlanBuilder {
         }
 
         optionNames.forEach { compile(it) }
+    }
+
+    /**
+     * 把同节点的 patch 深合并成一个
+     *
+     * MaaFramework 的 `custom_action_param` 是按 key 整对象替换的，不是递归合并：多个 patch
+     * 各带一个字段时，后一个会把前一个整个对象盖掉——结果只有最后一个 option 生效，
+     * 其余全部回落 agent 默认值（实测「时长=15分+自动领足迹=开」）。
+     */
+    private fun mergePatches(patches: List<JsonObject>): List<JsonObject> {
+        if (patches.size <= 1) return patches
+        var merged: JsonObject = JsonObject(emptyMap())
+        for (patch in patches) merged = deepMerge(merged, patch)
+        return listOf(merged)
+    }
+
+    private fun deepMerge(base: JsonObject, overlay: JsonObject): JsonObject {
+        if (base.isEmpty()) return overlay
+        val out = base.toMutableMap()
+        for ((key, value) in overlay) {
+            val existing = out[key]
+            out[key] = if (existing is JsonObject && value is JsonObject) {
+                deepMerge(existing, value)
+            } else {
+                value
+            }
+        }
+        return JsonObject(out)
     }
 
     private fun substitute(

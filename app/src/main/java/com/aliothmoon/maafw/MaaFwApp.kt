@@ -7,6 +7,7 @@ import com.aliothmoon.maafw.ai.aiModule
 import com.aliothmoon.maafw.capability.capabilityModule
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
+import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.di.AppCoroutineScope
 import com.aliothmoon.maafw.di.coreModule
 import com.aliothmoon.maafw.di.logModule
@@ -76,6 +77,8 @@ class MaaFwApp : Application() {
         if (getProcessName() != packageName) return
         AppPaths.init(this)
         AppLocales.init(this)
+        // 采集目录只需建一次；真正开不开由每轮开始时的开关决定
+        DatasetCaptureBus.configure(filesDir)
         CrashHandler().install()
         val app = this
         val koin = startKoin {

@@ -109,8 +109,9 @@ private fun configure(settings: WebSettings) {
     settings.allowFileAccess = false
     settings.allowContentAccess = false
     settings.setSupportMultipleWindows(false)
-    // 正文里偶有 http 图片，跟浏览器一样放行被动内容
-    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+    // 正文里偶有 http 图片也不放行：PI 资源来自第三方，一个 <img src=http://…> 就能
+    // 既泄露 IP/UA，又在正文区域做视觉伪装
+    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
 }
 
 private class PiHtmlClient : WebViewClient() {

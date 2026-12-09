@@ -239,7 +239,7 @@ std::vector<FishShadow> detect_fish_via_onnx_primary(const ImageView& frame_bgr,
                   static_cast<int>(std::floor(b.y1)),
                   std::max(1, static_cast<int>(std::ceil(bw))),
                   std::max(1, static_cast<int>(std::ceil(bh)))};
-        // 对齐上游 coastal_ai.py:295：椭圆鱼影面积 ≈ bw * bh * 0.55，再归一化至 720p。
+        // 椭圆鱼影面积 ≈ bw * bh * 0.55，再归一化至 720p。
         fs.area_px_720 = std::max(
             1, static_cast<int>(std::lround((bw * bh * 0.55) / (geom.frame_s * geom.frame_s))));
         fs.score = b.score;
@@ -260,7 +260,7 @@ std::vector<FishShadow> detect_fish_via_onnx_primary(const ImageView& frame_bgr,
 
 FishQuality classify_fish_quality(const FishShadow& fish) {
     if (fish.is_gold) return FishQuality::Golden;
-    // MaaPetit 源码以 is_gold + area_px 排序；此处按 720p 归一化面积映射 #19 体型档位。
+    // 以 is_gold + area_px 排序；此处按 720p 归一化面积映射 #19 体型档位。
     if (fish.area_px_720 >= 420) return FishQuality::Large;
     if (fish.area_px_720 >= 180) return FishQuality::Medium;
     return FishQuality::Small;
@@ -289,7 +289,7 @@ void sort_fish_shadows(std::vector<FishShadow>& list,
         if (gold_first && a.is_gold != b.is_gold) {
             return a.is_gold > b.is_gold;
         }
-        // 对齐 MaaPetit coastal_vision.py:3653：dist_to_player - min(area_px, 1800) * 0.04
+        // dist_to_player - min(area_px, 1800) * 0.04
         const double ka = std::hypot(a.cx - player_pt.x, a.cy - player_pt.y) -
                           std::min(a.area_px_720, 1800) * 0.04;
         const double kb = std::hypot(b.cx - player_pt.x, b.cy - player_pt.y) -

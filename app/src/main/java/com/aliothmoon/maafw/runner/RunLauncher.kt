@@ -5,6 +5,7 @@ import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.config.UserConfigurationStore
 import com.aliothmoon.maafw.domain.Diagnostic
 import com.aliothmoon.maafw.domain.OptionValue
+import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.UserConfiguration
@@ -14,10 +15,13 @@ import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -127,6 +131,20 @@ class RunLauncher(
     private val renderText: (UiText) -> String,
     /** 可选补充自定义兑换码 CSV（由 RedeemCodeStore 懒提供），仅当本轮含启用的 PetitRedeemCodes 时按需读取并在内存合并 */
     private val extraRedeemCodes: (suspend () -> String)? = null,
+
+    /** 训练数据采集开关：关着就不开采集会话，`@@PETIT:SHOT@@` 行直接吞掉 */
+    private val datasetCaptureEnabled: () -> Boolean = { false },
+    /** 单次 release 的硬期限；测试可缩小，生产用 [RELEASE_TIMEOUT_MS] */
+    private val releaseTimeoutMs: Long = RELEASE_TIMEOUT_MS,
+    /** 等上一轮收尾 / 回落 Idle 的硬期限；测试可缩小，生产用 [SETTLE_TIMEOUT_MS] */
+    private val settleTimeoutMs: Long = SETTLE_TIMEOUT_MS,
+    /**
+     * 跑 release 的 dispatcher
+     *
+     * 必须是调用方之外的线程：Release 里是同步 binder，调用方协程一旦被它卡住就再无机会取消。
+     * 测试注入 testDispatcher，让虚拟时间能接管。
+     */
+    private val releaseDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
 
     /** 只护投递这一段，不护整轮；运行中的第二次 Start 由 RunnerPort 拒 */
@@ -195,6 +213,8 @@ class RunLauncher(
             return RunLaunchResult.Blocked(uiTextOf(R.string.msg_launch_in_progress), BlockSource.Busy)
         }
         val engaged = ArrayDeque<Release>()
+        // Accepted 之后远端就开始跑了：取消路径要靠它判断该撤栈还是该交棒收尾
+        var accepted = false
         try {
             if (requestId != null && requestId in handled) {
                 Timber.i("duplicate run request, skipping: %s", requestId.value)
@@ -247,7 +267,7 @@ class RunLauncher(
             if (whenBusy == WhenBusy.Preempt) {
                 preemptRunning()
             } else if (!runnerPort.state.value.phase.isBusy) {
-                settling.get()?.join()
+                awaitPreviousSettlement()
             }
 
             engage(Anchor.BeforeDispatch, ctx, engaged, steps)?.let { halt ->
@@ -256,11 +276,15 @@ class RunLauncher(
             }
 
             when (val command = runnerPort.start(plan, ctx.executionId)) {
-                RunnerCommandResult.Accepted -> Unit
+                RunnerCommandResult.Accepted -> accepted = true
                 is RunnerCommandResult.Rejected -> {
                     finalize(engaged, RunEndReason.NotRun(NotRunCause.Rejected, command.reason, command.error))
                     return RunLaunchResult.Rejected(command.reason, command.error)
                 }
+            }
+            // 采集会话跟着这一轮走：被拒就不开；后面任何一条路径都经过 finalize，必定收摊
+            if (accepted && datasetCaptureEnabled()) {
+                DatasetCaptureBus.begin(ctx.executionId) { runnerPort.saveCurrentFrame(it) }
             }
             requestId?.let(::remember)
 
@@ -277,7 +301,25 @@ class RunLauncher(
             settling.set(scope.launch { awaitSettledThenFinalize(pending, label) })
             return RunLaunchResult.Started
         } catch (cancellation: CancellationException) {
-            finalize(engaged, RunEndReason.NotRun(NotRunCause.Cancelled))
+            // Accepted 之后取消：远端已经在跑，只回滚 engage 会留下无日志、无收尾钩子的孤儿轮。
+            // 先把停发下去，再按正常路径交棒给 settling，等它真正回落 Idle 再走 finalize
+            if (accepted) {
+                // 这个 catch 分支里当前协程已经是 Cancelled：stop() 内部第一个挂起点（withContext(IO)）
+                // 会立刻抛 CancellationException，被 runCatching 吞掉后停机指令就永远发不出去。
+                // 所以把 stop() 搬进独立的结算协程，并且必须登记到 settling，否则下一轮看不到这一轮还在收尾。
+                val pending = engaged.toList()
+                engaged.clear()
+                val label = logLabel(trigger, configurationId)
+                settling.set(
+                    scope.launch {
+                        runCatching { runnerPort.stop() }
+                            .onFailure { Timber.w(it, "stop after cancelled launch failed") }
+                        awaitSettledThenFinalize(pending, label)
+                    },
+                )
+            } else {
+                finalize(engaged, RunEndReason.NotRun(NotRunCause.Cancelled))
+            }
             throw cancellation
         } finally {
             gate.unlock()
@@ -348,7 +390,7 @@ class RunLauncher(
             if (previousRoundSettled()) return
             gate.unlock()
             runnerPort.state.first { !it.phase.isBusy }
-            settling.get()?.join()
+            awaitPreviousSettlement()
         }
     }
 
@@ -382,7 +424,24 @@ class RunLauncher(
             runnerPort.stop()
         }
         // 已落回 Idle 也要等：收尾还没走完的话，同样会与本轮的 engage 交错
-        settling.getAndSet(null)?.join()
+        settling.getAndSet(null)?.let { job ->
+            if (withTimeoutOrNull(settleTimeoutMs) { job.join() } == null) {
+                Timber.e("preempt: previous settling exceeded %dms, proceeding", settleTimeoutMs)
+            }
+        }
+    }
+
+    /**
+     * 等上一轮收尾走完
+     *
+     * 收尾自己有 [RELEASE_TIMEOUT_MS] 与 [SETTLE_TIMEOUT_MS] 两层上限，这里再兜一层：
+     * 能卡住 join 的只剩 settling 协程挂在不返回的调用上，继续等只会把这一轮也拖死
+     */
+    private suspend fun awaitPreviousSettlement() {
+        val job = settling.get() ?: return
+        if (withTimeoutOrNull(settleTimeoutMs) { job.join() } == null) {
+            Timber.e("previous round settling exceeded %dms, proceeding", settleTimeoutMs)
+        }
     }
 
     /**
@@ -465,9 +524,26 @@ class RunLauncher(
     }
 
     private suspend fun awaitSettledThenFinalize(pending: List<Release>, label: String) {
-        val settled = runnerPort.state.first { !it.phase.isBusy }
-        val result = settled.latestResult ?: run {
-            Timber.e("runner became idle without a result, synthesizing Failed")
+        // 任务正常跑 15 分钟还是 24 小时由它自己决定，这里绝不能套收尾期限。
+        // 上一版直接拿 settleTimeoutMs 包住整个等待，Anyrun > 60s 的正常任务都会被判失败，
+        // 再被 CloseTargetAppHook / AutoSleepHook 当成失败收尾——那是在 60 秒时把游戏杀掉。
+        val afterRun = runnerPort.state.first {
+            it.phase != RunnerPhase.Preparing && it.phase != RunnerPhase.Running
+        }
+        // 只有已经进入 Stopping 却迟迟不落回 Idle 才是真卡住：这一段才设硬期限，
+        // 否则 settling 永不完成，下一次 launch 会卡在 join() 上直到重启
+        val settled = if (!afterRun.phase.isBusy) {
+            afterRun
+        } else {
+            withTimeoutOrNull(settleTimeoutMs) {
+                runnerPort.state.first { !it.phase.isBusy }
+            }
+        }
+        if (settled == null) {
+            Timber.e("run %s stuck in Stopping beyond %dms, forcing finalize", label, settleTimeoutMs)
+        }
+        val result = settled?.latestResult ?: run {
+            if (settled != null) Timber.e("runner became idle without a result, synthesizing Failed")
             ExecutionResult.Failed(uiTextOf(R.string.msg_fail_default))
         }
         if (result is ExecutionResult.Failed) {
@@ -478,21 +554,41 @@ class RunLauncher(
 
     /** 逆序、不可取消、逐项隔离：一项挂了或卡了，后面照撤 */
     private suspend fun finalize(engaged: ArrayDeque<Release>, reason: RunEndReason) {
+        DatasetCaptureBus.end()
         if (engaged.isEmpty()) return
         withContext(NonCancellable) {
             while (engaged.isNotEmpty()) {
-                val release = engaged.removeLast()
-                try {
-                    withTimeout(RELEASE_TIMEOUT_MS) { release(reason) }
-                } catch (t: Throwable) {
-                    Timber.w(t, "release failed, continuing with the rest")
-                }
+                releaseWithDeadline(engaged.removeLast(), reason)
             }
+        }
+    }
+
+    /**
+     * 单次 release 的硬期限
+     *
+     * 直接 withTimeout 包住 release 没用：它只在挂起点生效，而 Release 里的
+     * stopTargetApp / lockAndSleep 是同步 binder，特权进程假死时打不断。
+     * 放到独立 IO 任务里等，到点就放弃——宁可留一个卡住的线程，也不能让
+     * settling 永不完成，把后续所有启动一起拖死
+     */
+    private suspend fun releaseWithDeadline(release: Release, reason: RunEndReason) {
+        val task = scope.async(releaseDispatcher) { runCatching { release(reason) } }
+        val done = withTimeoutOrNull(releaseTimeoutMs) { task.await() }
+        when {
+            done == null -> {
+                Timber.w("release exceeded %dms, abandoning wait", releaseTimeoutMs)
+                task.cancel()
+            }
+
+            done.isFailure -> Timber.w(done.exceptionOrNull(), "release failed, continuing with the rest")
         }
     }
 
     private companion object {
         const val RELEASE_TIMEOUT_MS = 10_000L
+
+        /** 一轮结束后等收尾 / 回落 Idle 的硬上限：超时按失败收尾，不能让 settling 永久悬着 */
+        const val SETTLE_TIMEOUT_MS = 60_000L
 
         /** 闹钟重投的间隔是秒级，记这么多足够，也不至于无限长 */
         const val HANDLED_HISTORY = 32

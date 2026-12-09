@@ -94,6 +94,17 @@ class McpProtocolHandler(
 
     /** 处理 `POST /mcp`（MCP Streamable HTTP JSON-RPC 2.0，单请求或通知）。 */
     suspend fun handleMcpPost(rawBody: String, snapshot: McpConfigSnapshot): McpHttpOutcome {
+        // 递归下降解析遇到 2 MiB 的 "[[[[…" 会栈溢出；StackOverflowError 继承 Error，
+        // 下面那个 catch (Exception) 拦不住，会穿透到线程默认处理器把进程带走（长跑任务一起死）
+        if (exceedsJsonNestingLimit(rawBody)) {
+            return rpcErrorOutcome(
+                statusCode = 400,
+                reason = "Bad Request",
+                id = JsonNull,
+                code = ERR_PARSE,
+                message = "Parse error: JSON nesting too deep",
+            )
+        }
         val element = try {
             json.parseToJsonElement(rawBody)
         } catch (_: Exception) {
@@ -103,6 +114,15 @@ class McpProtocolHandler(
                 id = JsonNull,
                 code = ERR_PARSE,
                 message = "Parse error: invalid JSON payload",
+            )
+        } catch (_: StackOverflowError) {
+            // 深度扫描已拦住绝大多数；这里兑万一（如解析器内部递归超预期）
+            return rpcErrorOutcome(
+                statusCode = 400,
+                reason = "Bad Request",
+                id = JsonNull,
+                code = ERR_PARSE,
+                message = "Parse error: JSON nesting too deep",
             )
         }
         val request = element as? JsonObject
@@ -493,6 +513,31 @@ class McpProtocolHandler(
         const val PROTOCOL_VERSION: String = "2025-03-26"
         const val SERVER_NAME: String = "petitmeow-mobile-mcp"
         private const val METHOD_NOTIFICATIONS_INITIALIZED = "notifications/initialized"
+
+        /** JSON 嵌套深度上限；正常请求不会超过十几层 */
+        internal const val MAX_JSON_DEPTH: Int = 64
+
+        /**
+         * O(N) 扫一遍括号深度（跳过字符串内容与转义），超限就不进解析器
+         *
+         * 扫到即返回，不构建任何中间对象；深度超限的请求一定无法被合法消费。
+         */
+        internal fun exceedsJsonNestingLimit(text: String, limit: Int = MAX_JSON_DEPTH): Boolean {
+            var depth = 0
+            var inString = false
+            var escaped = false
+            for (c in text) {
+                when {
+                    escaped -> escaped = false
+                    inString && c == '\\' -> escaped = true
+                    c == '"' -> inString = !inString
+                    inString -> Unit
+                    c == '{' || c == '[' -> if (++depth > limit) return true
+                    c == '}' || c == ']' -> if (depth > 0) depth--
+                }
+            }
+            return false
+        }
 
         const val ERR_PARSE: Int = -32700
         const val ERR_INVALID_REQUEST: Int = -32600

@@ -70,6 +70,10 @@ interface AppSettingsGateway {
     val telemetryEnabled: StateFlow<Boolean>
     suspend fun setTelemetryEnabled(enabled: Boolean)
 
+    /** 训练数据采集（本地落盘，不上报）；开关变化立即生效 */
+    val datasetCaptureEnabled: StateFlow<Boolean>
+    suspend fun setDatasetCaptureEnabled(enabled: Boolean)
+
     /** 启动时自动检查更新；只控启动自检 */
     val autoCheckUpdate: StateFlow<Boolean>
     suspend fun setAutoCheckUpdate(enabled: Boolean)
