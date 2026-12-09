@@ -82,6 +82,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -257,8 +258,22 @@ class SessionViewModel(
     )
     val effects: SharedFlow<SessionEffect> = _effects.asSharedFlow()
 
+    private val _pendingConfirm = MutableStateFlow<SessionEffect.ConfirmStart?>(null)
+    val pendingConfirm: StateFlow<SessionEffect.ConfirmStart?> = _pendingConfirm.asStateFlow()
+
     private fun emitEffect(effect: SessionEffect) {
+        // 确认请求走状态而不是一次性 effect：转屏/重组空窗期没有订阅者时
+        // tryEmit 会直接丢弃，用户点了开始就永远等不到确认框
+        if (effect is SessionEffect.ConfirmStart) {
+            _pendingConfirm.value = effect
+            return
+        }
         _effects.tryEmit(effect)
+    }
+
+    /** UI 关闭确认框后调用，避免重组时重新弹 */
+    fun consumeConfirm() {
+        _pendingConfirm.value = null
     }
 
     // Intent 串行消费，保证配置写入不交错

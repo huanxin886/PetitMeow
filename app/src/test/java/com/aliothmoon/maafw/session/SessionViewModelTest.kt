@@ -576,28 +576,29 @@ class SessionViewModelTest {
         )
         val (vm, _, _) = createVm(runner = runner, hazards = hazards)
         advanceUntilIdle()
-        val effects = mutableListOf<SessionEffect>()
-        backgroundScope.launch { vm.effects.collect { effects += it } }
 
         vm.onIntent(SessionIntent.Start())
         advanceUntilIdle()
-        val first = effects.filterIsInstance<SessionEffect.ConfirmStart>().single()
+        // 确认请求走 pendingConfirm 状态（一次性 effect 在无订阅者时会丢）
+        val first = requireNotNull(vm.pendingConfirm.value)
         assertTrue(first.prompt.isResource(R.string.precheck_smart_resolution_enabled))
         assertEquals(setOf(DisplayHazardPrecheck.SMART_RESOLUTION), first.acknowledged)
         assertEquals(RunnerPhase.Idle, runner.state.value.phase)
+        vm.consumeConfirm()
 
         vm.onIntent(SessionIntent.Start(acknowledged = first.acknowledged))
         advanceUntilIdle()
-        val second = effects.filterIsInstance<SessionEffect.ConfirmStart>().last()
+        val second = requireNotNull(vm.pendingConfirm.value)
         assertTrue(second.prompt.isResource(R.string.precheck_eye_protection_enabled))
         assertEquals(
             setOf(DisplayHazardPrecheck.SMART_RESOLUTION, DisplayHazardPrecheck.EYE_PROTECTION),
             second.acknowledged,
         )
+        vm.consumeConfirm()
 
         vm.onIntent(SessionIntent.Start(acknowledged = second.acknowledged))
         advanceUntilIdle()
-        assertEquals(2, effects.filterIsInstance<SessionEffect.ConfirmStart>().size)
+        assertNull("两项都已确认，不该再弹第三项", vm.pendingConfirm.value)
         assertTrue(runner.state.value.phase.isBusy)
     }
 
@@ -618,6 +619,7 @@ class SessionViewModelTest {
         advanceUntilIdle()
 
         assertTrue(effects.none { it is SessionEffect.ConfirmStart })
+        assertNull("悬浮窗不问确认，也不该往状态里写入", vm.pendingConfirm.value)
         assertTrue(runner.state.value.phase.isBusy)
     }
 

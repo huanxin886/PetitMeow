@@ -157,7 +157,13 @@ class LocalAccessibilityRunnerPort(
         return try {
             // Android 14-16 要求在 getMediaProjection() 前激活带 mediaProjection 类型的 FGS
             RunForegroundService.start(appContext)
-            waitForMediaProjectionFgs()
+            // 只等不判的话，FGS 被拒/还没起来时 startCapture 会在 Android 14 上报
+            // SecurityException，被 runCatching 吞成 false，整轮只剩一个笼统的 CONTROLLER_CONNECT
+            if (!waitForMediaProjectionFgs()) {
+                throw IllegalStateException(
+                    "MediaProjection foreground service not ready within ${FGS_READY_TIMEOUT_MS}ms",
+                )
+            }
             val safeInsets = PetitAgentEnv.readForegroundSafeInsets(appContext)
             val isDebug = debugMode()
             val isSaveOnError = saveOnError()
@@ -195,11 +201,13 @@ class LocalAccessibilityRunnerPort(
         return RunnerCommandResult.Accepted
     }
 
-    private suspend fun waitForMediaProjectionFgs() {
+    /** 等 FGS 就绪；返回 false 表示超时，调用方必须当成失败而不是继续往下跑 */
+    private suspend fun waitForMediaProjectionFgs(): Boolean {
         val deadline = System.currentTimeMillis() + FGS_READY_TIMEOUT_MS
         while (!RunForegroundService.isMediaProjectionActive && System.currentTimeMillis() < deadline) {
             delay(30L)
         }
+        return RunForegroundService.isMediaProjectionActive
     }
 
     private fun executeOnWorker(

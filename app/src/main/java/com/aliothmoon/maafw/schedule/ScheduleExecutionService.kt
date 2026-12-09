@@ -247,7 +247,9 @@ class ScheduleExecutionService : Service() {
                 },
             )
         } finally {
-            signalsByStrategy.remove(strategy.id)
+            // 双参数移除：同一策略的重试与原投递并发时，只删自己放进去的那份，
+            // 否则先收尾的那一轮会把后到一轮的信号一并删掉，倒计时按钮随之失效
+            signalsByStrategy.remove(strategy.id, signals)
             updateNotification(
                 getString(R.string.notification_schedule_triggered),
                 strategy.id,
