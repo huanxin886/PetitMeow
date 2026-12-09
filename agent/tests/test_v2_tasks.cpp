@@ -776,7 +776,9 @@ PETIT_TEST(CoastalFishingFailsAfterTwoConsecutiveMapNavFailures) {
     ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
 
     petit::PatrolFishingConfig cfg{};
-    cfg.patrol_minutes = 0.99;
+    // 完全内陆后现在先掉头折返 + 平视扫海，扫海本身就要多拍；
+    // 时长给足才能跑到“连续 2 次地图返海失败”那条安全网
+    cfg.patrol_minutes = 3.0;
     cfg.auto_nav_to_coast = true;
     cfg.use_cached_map = false;
     cfg.use_onnx = false;
@@ -1842,15 +1844,20 @@ PETIT_TEST(CoastalFishingTurnaroundNetYawGateRejectsShortTurn) {
     EXPECT_EQ(res.turnarounds, 0);
     bool logged_fail = false;
     bool logged_done = false;
-    bool logged_same_side = false;
+    bool side_unknown = false;
     for (const auto& l : logs) {
         if (l.find("掉头未完成") != std::string::npos) logged_fail = true;
         if (l.find("海岸掉头完成") != std::string::npos) logged_done = true;
-        if (l.find("海面 左侧 -> 左侧") != std::string::npos) logged_same_side = true;
+        // 没转够 180° 时 side 必须归零交回主循环重检，不能沿用掉头前的侧别，
+        // 否则角色会继续贴着同一侧走回同一块石头
+        if (l.find("左侧 -> 探测中") != std::string::npos ||
+            l.find("右侧 -> 探测中") != std::string::npos) {
+            side_unknown = true;
+        }
     }
     EXPECT_TRUE(logged_fail);
     EXPECT_FALSE(logged_done);
-    EXPECT_TRUE(logged_same_side);
+    EXPECT_TRUE(side_unknown);
     EXPECT_EQ(guard.active_count(), 0);
 }
 

@@ -2517,8 +2517,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 bool found_coast = scan_360_in_place(ctx, stick, nav, deadline, /*raised=*/true, scanned_side,
                                                      cfg.offset_px_720, seg_ai, /*require_turn=*/true);
                 if (!found_coast && run_map_nav_to_coast("掉头后周围未见海面，启用地图寻路返回海边……") == MapCoastNavOutcome::RanArrived) {
-                    found_coast = (side != OceanSide::None);
-                    scanned_side = side;
+                    // 地图寻路已把角色送到海岸，但具体到了哪一侧只有新画面知道。
+                    // 绝不能把 scanned_side 改回 pre_turn_side：那样“锁定侧”永远等于原侧，
+                    // 掉头就白转了（实测日志里“锁定=左侧，海面 左侧 -> 左侧”就是这个）。
+                    found_coast = true;
                 }
                 if (found_coast) locked = scanned_side;
             }
@@ -2532,7 +2534,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                        ? locked
                        : ((pre_turn_side == OceanSide::Left) ? OceanSide::Right : OceanSide::Left);
         } else {
-            side = pre_turn_side;
+            // 没转够 180°：侧别归零，让主循环用新画面重新检测。
+            // 沿用 pre_turn_side 会让角色继续贴着同一侧走回同一块石头。
+            side = OceanSide::None;
         }
         const double yaw_deg = std::abs(sent_yaw_dx) * kDegPerPx;
         const std::string yaw_note =
@@ -3390,8 +3394,36 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             if (lost_coast_streak == 3 && (deadline - ctx.clock->now_s() >= 3.5)) {
                 stick.release_move();
                 nav_trk.flush_yaw();
-                // 若周围彻底无海面且开启了地图返海：优先直接用离线岛图 / M 图寻路走回海边，严禁在草地/内陆原地四处乱转！
                 const bool completely_inland = (ocean.ocean_ratio < 0.025 && coast.horizon_ocean_ratio < 0.04);
+                // 视野里彻底没海：已经走进内陆了。先 180° 掉头沿来路折返，再切平视找海。
+                // 地图寻路要 2~27 秒，原地扫海又容易在草地上打转，而“回头”在绝大多数情况下
+                // 就是海岸方向——先把人从内陆拉出来，比慢则慢已已经晚了。
+                if (completely_inland) {
+                    detail::emit_info(ctx, "视野内彻底无海面（疑似误入内陆），先 180° 掉头折返再平视找海……");
+                    do_turn_around();
+                    if (ctx.should_stop()) break;
+                    const bool found = scan_360_in_place(ctx, stick, nav, deadline, /*raised=*/true, side,
+                                                         cfg.offset_px_720, seg_ai, /*require_turn=*/true);
+                    if (ctx.should_stop()) break;
+                    // 回头 + 平视扫海都没找到海岸，才交地图。这条兜底不能删：
+                    // 它连着“连续 2 次地图返海失败 → ok=false → 队列重跑启动任务”的安全网。
+                    if (!found && cfg.auto_nav_to_coast && cfg.patrol_minutes >= 0.50 &&
+                        run_map_nav_to_coast("掉头折返与平视扫海仍未见海，切换地图寻路返回海边……") !=
+                            MapCoastNavOutcome::NotRun) {
+                        continue;
+                    }
+                    last_lost_scan_t = ctx.clock->now_s();
+                    lost_coast_streak = 0;
+                    low_raw_ocean_ticks = 0;
+                    stall_ticks = 0;
+                    boulder_streak = 0;
+                    prev_frame = {};
+                    place_history.clear();
+                    place_warned = false;
+                    stall_grace_until = ctx.clock->now_s() + 0.8;
+                    prev_ahead_x.reset();
+                    continue;
+                }
                 if (completely_inland && cfg.auto_nav_to_coast && cfg.patrol_minutes >= 0.50 &&
                     run_map_nav_to_coast("周围视野找不到海面，切换地图寻路直接返回海边……") != MapCoastNavOutcome::NotRun) {
                     continue;
