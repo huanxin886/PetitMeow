@@ -1385,7 +1385,12 @@ bool scan_360_in_place(TaskContext& ctx,
                        OceanSide& out_side,
                        double desired_offset_px = 165.0,
                        const CoastalSegmenterAI* seg_ai = nullptr,
-                       bool require_turn = false) {
+                       bool require_turn = false,
+                       // 扫完圈后要求超视内仍有这么多深海才算“找到海岸”。
+                       // PC 端 0.065 合理（视角大），但手机窄视角下扫到 1.5%~4% 的
+                       // 远海带是常态，6.5% 会把前面的扫圈与行走全部作废，
+                       // 然后直接掉进地图寻路→连续 2 次失败→整轮重启。
+                       double deep_confirm_min = 0.065) {
     if (ctx.should_stop() || ctx.clock->now_s() >= deadline) {
         return false;
     }
@@ -1601,7 +1606,7 @@ bool scan_360_in_place(TaskContext& ctx,
         }
         const ImageView pfv = post.value.view();
         const CoastalSceneSegment post_sc = segment_coastal_scene(pfv, seg_ai, ctx.mapper);
-        if (post_sc.raw_deep_ocean_ratio < 0.065) {
+        if (post_sc.raw_deep_ocean_ratio < deep_confirm_min) {
             return false;
         }
         const OceanSegmentResult& post_oc = post_sc.ocean;
@@ -3429,7 +3434,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     do_turn_around();
                     if (ctx.should_stop()) break;
                     const bool found = scan_360_in_place(ctx, stick, nav, deadline, /*raised=*/true, side,
-                                                         cfg.offset_px_720, seg_ai, /*require_turn=*/true);
+                                                         cfg.offset_px_720, seg_ai, /*require_turn=*/true,
+                                                         /*deep_confirm_min=*/0.040);
                     if (ctx.should_stop()) break;
                     // 回头 + 平视扫海都没找到海岸，才交地图。这条兜底不能删：
                     // 它连着“连续 2 次地图返海失败 → ok=false → 队列重跑启动任务”的安全网。
@@ -3801,7 +3807,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 (deadline - ctx.clock->now_s()) >= 5.0) {
                 stick.release_move();
                 detail::emit_info(ctx, "浅滩区域卡滞且深海视野不足，切平视视角左右扫海脱困……");
-                const bool raised_ok = scan_360_in_place(ctx, stick, nav, deadline, /*raised=*/true, side, cfg.offset_px_720, seg_ai);
+                const bool raised_ok = scan_360_in_place(ctx, stick, nav, deadline, /*raised=*/true, side,
+                                                         cfg.offset_px_720, seg_ai, /*require_turn=*/false,
+                                                         /*deep_confirm_min=*/0.045);
                 last_raised_scan_t = ctx.clock->now_s();
                 last_lost_scan_t = last_raised_scan_t;
                 low_raw_ocean_ticks = 0;
