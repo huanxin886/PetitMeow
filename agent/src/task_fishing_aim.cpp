@@ -267,7 +267,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     const ReticleClassifierAI* reticle_ai =
         (ctx.coastal_ai != nullptr && ctx.coastal_ai->reticle.ready()) ? &ctx.coastal_ai->reticle : nullptr;
 
-    auto check_stamina_toast = [&](const ImageView& fv, bool allow_ocr) -> bool {
+    auto check_aim_toasts = [&](const ImageView& fv, bool allow_ocr, bool* out_cast_rejected) -> bool {
+        if (out_cast_rejected) *out_cast_rejected = false;
         if (ctx.food != nullptr && ctx.food->inspect(fv, *ctx.mapper).low_stamina_toast) {
             return true;
         }
@@ -278,6 +279,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             }
             if (is_no_stamina_texts(texts)) {
                 return true;
+            }
+            if (is_reject_cast_texts(texts)) {
+                if (out_cast_rejected) *out_cast_rejected = true;
             }
         }
         return false;
@@ -325,6 +329,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     double best_hit_t = -1.0;
     int lost_hit_recover_tries = 0;
     int none_streak = 0;
+    int red_streak = 0;
+    double red_started_s = -1.0;
+    BobberState last_seen_state = BobberState::None;
     int fish_miss_ticks = 0;
     bool last_sync_saw_fish = true;
     int micro_idx = 0;
@@ -392,12 +399,18 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         const double now = ctx.clock->now_s();
 
         const BobberHit bh = ctx.vision->bobber.detect(fv, *ctx.mapper, prev_bobber, reticle_ai);
-        // 仅在浮标连续未出现（可能因零体力被游戏拦截抛竿）时才做节流 OCR；浮标正常跟鱼期间绝不跑 385ms OCR 拖慢瞄准/松手。
-        const bool allow_ocr = (bh.state == BobberState::None && none_streak >= 1 && (now - last_stamina_ocr_t) >= 0.80);
+        last_seen_state = bh.state;
+        // 仅在浮标连续未出现或持续红圈不可抛时才做节流 OCR（同一次 OCR 复用校验零体力 + 离水面近一点/无法钓鱼）；
+        // 浮标正常跟鱼期间绝不跑 OCR 拖慢瞄准/松手。
+        const bool allow_ocr =
+            ((bh.state == BobberState::None && none_streak >= 1) ||
+             (bh.state == BobberState::Red && red_streak >= 4)) &&
+            (now - last_stamina_ocr_t) >= 0.80;
         if (allow_ocr) {
             last_stamina_ocr_t = now;
         }
-        if (check_stamina_toast(fv, allow_ocr)) {
+        bool toast_rejected = false;
+        if (check_aim_toasts(fv, allow_ocr, &toast_rejected)) {
             res.stamina_exhausted = true;
             res.status = AimCastStatus::StaminaExhausted;
             res.last_frame = cap.value.clone();
@@ -405,6 +418,29 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             res.cancelled = true;
             res.cast_released = false;
             return res;
+        }
+        if (toast_rejected) {
+            detail::emit_info(ctx, "检测到游戏提示当前位置无法钓鱼/离水面近一点，立即取消本竿");
+            cancel_cast();
+            res.cast_rejected = true;
+            res.status = AimCastStatus::CastRejected;
+            res.last_frame = cap.value.clone();
+            return res;
+        }
+        if (bh.state == BobberState::Red) {
+            if (red_started_s < 0.0) red_started_s = now;
+            ++red_streak;
+            if (red_streak >= 10 && (now - red_started_s) >= 1.2) {
+                detail::emit_info(ctx, "抛竿圈持续处于红圈不可抛区（疑似浅滩/岸上），提前取消本竿避免空耗");
+                cancel_cast();
+                res.cast_rejected = true;
+                res.status = AimCastStatus::CastRejected;
+                res.last_frame = cap.value.clone();
+                return res;
+            }
+        } else {
+            red_streak = 0;
+            red_started_s = -1.0;
         }
 
         if (guard_competitor && !canal_mask_small.empty()) {
@@ -770,11 +806,18 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         res.cancelled = true;
         res.cast_released = false;
         res.status = AimCastStatus::CaptureFailed;
-    } else if (strict_hit || res.clamped ||
+    } else if (res.clamped) {
+        cancel_cast();
+        res.status = AimCastStatus::Clamped;
+    } else if (last_seen_state == BobberState::Red) {
+        cancel_cast();
+        res.cast_rejected = true;
+        res.status = AimCastStatus::CastRejected;
+    } else if (strict_hit ||
                (live_fish_detect_fn &&
                 (fish_miss_ticks >= 6 || (ctx.clock->now_s() - last_real_fish_obs_t) > 2.2))) {
         cancel_cast();
-        res.status = res.clamped ? AimCastStatus::Clamped : AimCastStatus::Cancelled;
+        res.status = AimCastStatus::Cancelled;
     } else {
         if (!ctx.touch->up(0)) {
             ctx.touch->release_all();

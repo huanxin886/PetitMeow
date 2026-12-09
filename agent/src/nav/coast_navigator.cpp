@@ -308,6 +308,7 @@ const CoastalSegmenterAI* active_coastal_segmenter(const TaskContext& ctx) noexc
 struct SurfAwareOceanCheck {
     OceanSegmentResult raw;
     Image effective_mask;
+    double raw_deep_ratio = 0.0;
     double effective_ratio = 0.0;
     double horizon_ratio = 0.0;
     double ahead_corridor_water = 0.0;
@@ -318,8 +319,10 @@ struct SurfAwareOceanCheck {
         return effective_mask.empty() ? raw.mask_small.view() : effective_mask.view();
     }
 
+    // 严防把不可钓的宽阔浅滩（Branch 7b 并入或白浪膨胀）误判为已抵深海海岸：要求纯深海占比 >=0.075。
     bool arrived_at_coast() const noexcept {
         return !is_sky_only &&
+               raw_deep_ratio >= 0.075 &&
                (effective_ratio >= kCoastArrivedOceanRatio ||
                 ahead_corridor_water >= kAheadCorridorWaterStopThresh);
     }
@@ -331,6 +334,7 @@ SurfAwareOceanCheck evaluate_ocean_with_surf(const ImageView& frame_bgr,
     SurfAwareOceanCheck out{};
     const CoastalSceneSegment scene = segment_coastal_scene(frame_bgr, seg_ai, mapper);
     out.raw = scene.ocean;
+    out.raw_deep_ratio = scene.raw_deep_ocean_ratio;
     out.effective_ratio = out.raw.ocean_ratio;
     if (out.raw.ocean_ratio >= kSurfExtendMinOceanRatio && !out.raw.mask_small.empty()) {
         out.effective_mask = extend_ocean_with_surf(
@@ -1005,9 +1009,9 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
                                         ? SurfAwareOceanCheck{}
                                         : evaluate_ocean_with_surf(
                                               last_frame.view(), active_coastal_segmenter(ctx), ctx.mapper);
-                if (ocheck.effective_ratio >= 0.06 ||
-                    ocheck.ahead_corridor_water >= 0.12 ||
-                    ocheck.horizon_ratio >= 0.06) {
+                if (!ocheck.is_sky_only &&
+                    (ocheck.raw_deep_ratio >= 0.06 ||
+                     (ocheck.horizon_ratio >= 0.08 && ocheck.raw_deep_ratio >= 0.03))) {
                     return finish(true, true, "已通过缓存岛图抵达并实拍确认海边");
                 }
 

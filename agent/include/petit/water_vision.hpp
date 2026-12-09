@@ -67,6 +67,9 @@ struct OceanSegmentResult {
     double warm_ctx_ratio = 0.0;
     bool used_gray_world = false;
     bool from_onnx = false;
+    bool used_tidal_branch = false;
+    Image pre_tidal_mask_small;
+    double pre_tidal_ocean_ratio = 0.0;
 };
 
 struct CoastalSceneSegment {
@@ -74,6 +77,11 @@ struct CoastalSceneSegment {
     Image pier_mask_small;
     double pier_ratio = 0.0;
     bool from_onnx = false;
+    // 纯深海可钓掩膜与占比（ONNX 原始输出，不含 Branch 7b 赶海浅滩并入与白浪扩展），
+    // 供浅滩滞留判定、地图返海到位校验与鱼影水域门控使用，杜绝浅滩假锁死循环。
+    Image raw_deep_mask_small;
+    double raw_deep_ocean_ratio = 0.0;
+    bool used_tidal_fallback = false;
 };
 
 struct RiverSegmentResult {

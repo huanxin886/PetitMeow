@@ -2221,3 +2221,108 @@ PETIT_TEST(DetectClose3DBoulderBlockProtectsBeachAndSmallReefs) {
         EXPECT_TRUE(h.right_walkable >= 0.18);
     }
 }
+
+// 14. 浅滩拒抛快退护栏：持续红圈或“离水面近一点”弹窗必须提前返回 CastRejected（绝不空耗 5.5s 或盲放抛竿）。
+PETIT_TEST(AimAndCastFastRejectsSustainedRedAndRejectToast) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::Image hit_tpl(24, 24, 3);
+    hit_tpl.fill_bgr(20, 20, 20);
+    hit_tpl.fill_rect_bgr({6, 6, 12, 12}, 250, 250, 250);
+    petit::VisionBundle vb;
+    vb.bobber.set_templates(hit_tpl, {});
+
+    struct NoopTouch final : public petit::ITouchBackend {
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int, int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+
+    // 14a. 持续红圈（无鱼且处于陆地/浅滩红圈）在 ~1.2s 内立即中止并返回 CastRejected（即使 strict_hit=false 也不盲抛）。
+    {
+        FakeClock clock;
+        const double t0 = clock.now_s();
+        NoopTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::Image red_frame(1280, 720, 3);
+        red_frame.fill_bgr(120, 175, 200);
+        // 在 (640, 320) 绘出标准尺寸实心红圈（bw≈82px, bh≈64px, px_720≈780）触发 BobberState::Red
+        for (int y = 275; y <= 365; ++y) {
+            for (int x = 585; x <= 695; ++x) {
+                const double dx = (x - 640.0) / 38.0;
+                const double dy = (y - 320.0) / 28.0;
+                const double r = std::hypot(dx, dy);
+                if (r >= 0.88 && r <= 1.08) {
+                    auto* p = red_frame.ptr(x, y);
+                    p[0] = 20; p[1] = 25; p[2] = 245;
+                }
+            }
+        }
+
+        ScriptFrameSource frames{[&](int) { return red_frame.clone(); }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        const auto res = petit::aim_and_cast_reticle_guarded(
+            ctx, {640, 320}, 0.20, 5.5, /*strict_hit=*/false, /*cancel_down=*/true);
+        EXPECT_TRUE(res.cast_rejected);
+        EXPECT_TRUE(res.cancelled);
+        EXPECT_FALSE(res.cast_released);
+        EXPECT_EQ(res.status, petit::AimCastStatus::CastRejected);
+        EXPECT_TRUE((clock.now_s() - t0) < 3.5);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 14b. 浮标不出现且中央弹出“请离水面近一点” -> 首轮 OCR 立即返回 CastRejected。
+    {
+        FakeClock clock;
+        const double t0 = clock.now_s();
+        NoopTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::Image blank(1280, 720, 3);
+        blank.fill_bgr(130, 190, 215);
+        ScriptFrameSource frames{[&](int) { return blank.clone(); }};
+        ScriptOcr ocr{[](const petit::Rect&) -> std::vector<petit::OcrHit> {
+            return {{"请离水面近一点", {520, 180, 240, 40}, 0.98}};
+        }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        const auto res = petit::aim_and_cast_reticle_guarded(
+            ctx, {640, 320}, 0.20, 5.5, /*strict_hit=*/true, /*cancel_down=*/true);
+        EXPECT_TRUE(res.cast_rejected);
+        EXPECT_TRUE(res.cancelled);
+        EXPECT_FALSE(res.cast_released);
+        EXPECT_EQ(res.status, petit::AimCastStatus::CastRejected);
+        EXPECT_TRUE((clock.now_s() - t0) < 2.0);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 14c. 经典非 ONNX 路径命中 Branch 7b 亮青绿赶海浅滩时，raw_deep_ocean_ratio 必须严格保持为 0 且不检出浅滩暗斑鱼影。
+    {
+        petit::Image tidal_flat(320, 180, 3);
+        tidal_flat.fill_bgr(140, 195, 220); // 暖沙滩
+        tidal_flat.fill_rect_bgr({0, 10, 190, 160}, 125, 147, 64); // Branch 7b 亮青绿浅滩（无深蓝海）
+        tidal_flat.fill_rect_bgr({60, 70, 22, 12}, 35, 55, 25);    // 浅滩内暗色海草斑（绝不可当鱼影）
+        const auto sc = petit::segment_coastal_scene(tidal_flat.view(), nullptr, nullptr);
+        EXPECT_TRUE(sc.used_tidal_fallback);
+        EXPECT_TRUE(sc.ocean.ocean_ratio >= 0.12);
+        EXPECT_TRUE(sc.raw_deep_ocean_ratio < 0.01);
+        petit::OceanSegmentResult deep_only = sc.ocean;
+        deep_only.mask_small = sc.raw_deep_mask_small.clone();
+        deep_only.ocean_ratio = sc.raw_deep_ocean_ratio;
+        deep_only.used_tidal_branch = true;
+        const auto fishes = petit::detect_fish_shadows(tidal_flat.view(), mapper, &deep_only);
+        EXPECT_TRUE(fishes.empty());
+    }
+}

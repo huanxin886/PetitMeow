@@ -344,18 +344,18 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
     if (use_onnx && fish_onnx != nullptr && fish_onnx->ready()) {
         Image combined_water;
         ImageView water_gate = ocean.mask_small.view();
-        if (!ocean.from_onnx) {
+        if (!ocean.from_onnx && !ocean.used_tidal_branch) {
             combined_water = segment_fish_water_candidates(frame_bgr, &ocean, &mapper);
             water_gate = combined_water.view();
         }
         return detect_fish_via_onnx_primary(frame_bgr, mapper, *fish_onnx, water_gate, pier_mask_small,
                                             exclude_xy, target_quality,
                                             /*min_y_720=*/65.0, /*max_y_720=*/575.0,
-                                            /*water_tol_px_720=*/14.0, /*strict_water_inside=*/false,
+                                            /*water_tol_px_720=*/6.0, /*strict_water_inside=*/false,
                                             /*bazaar_layout=*/false, /*player_y_720=*/410.0);
     }
 
-    const Image fish_water = ocean.from_onnx
+    const Image fish_water = (ocean.from_onnx || ocean.used_tidal_branch)
                                  ? ocean.mask_small.clone()
                                  : segment_fish_water_candidates(frame_bgr, &ocean, &mapper);
     if (count_nonzero(fish_water.view()) < 150) {

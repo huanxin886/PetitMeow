@@ -184,6 +184,7 @@ enum class AimCastStatus {
     Released,
     Clamped,
     Cancelled,
+    CastRejected,
     CompetitorAborted,
     StaminaExhausted,
     Stopped,
@@ -242,6 +243,7 @@ struct AimCastOutcome {
     bool hit_fish = false;
     bool clamped = false;
     bool cancelled = false;
+    bool cast_rejected = false;
     bool competitor_aborted = false;
     bool stamina_exhausted = false;
     Point final_bobber{};

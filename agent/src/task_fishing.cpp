@@ -1238,6 +1238,12 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                         res.message = "瞄准期间截屏失败，中止本轮抛竿";
                         break;
                     }
+                    if (ar.status == AimCastStatus::CastRejected || ar.cast_rejected) {
+                        res.reason = FishingStopReason::RejectCastSpot;
+                        res.message = "当前位置无法钓鱼，已停机";
+                        detail::emit_warn(ctx, res.message);
+                        break;
+                    }
                     aimed_released = ar.cast_released;
                     if (ar.cancelled && !aimed_released) {
                         detail::emit_warn(ctx, "第 " + std::to_string(next_cast) + " 竿瞄准已中止/未确认离手，跳过补抛并重检状态");

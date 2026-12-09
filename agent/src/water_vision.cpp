@@ -562,6 +562,10 @@ OceanSegmentResult segment_open_ocean(const ImageView& frame_bgr,
             return st.area >= area_from_720(18000) && component_touches_border(st, kWorkW, kWorkH, 4);
         });
         if (count_nonzero(tidal.view()) >= area_from_720(18000)) {
+            const int pre_tidal_px = count_nonzero(ocean.view());
+            res.used_tidal_branch = true;
+            res.pre_tidal_mask_small = ocean.clone();
+            res.pre_tidal_ocean_ratio = static_cast<double>(pre_tidal_px) / static_cast<double>(total_valid);
             ocean = or_binary(ocean.view(), tidal.view());
             mode = OceanLightingMode::TropicalTeal;
         }
@@ -659,11 +663,14 @@ CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
             out.ocean.mode = (out.ocean.ocean_area_720 >= 8000)
                                  ? OceanLightingMode::DeepOcean
                                  : OceanLightingMode::None;
+            out.raw_deep_mask_small = out.ocean.mask_small.clone();
+            out.raw_deep_ocean_ratio = out.ocean.ocean_ratio;
             out.pier_mask_small = std::move(pier_m);
             out.pier_ratio = static_cast<double>(pier_px) / static_cast<double>(total_valid);
 
             // 夜间/低潮亮青绿赶海浅滩场景下 coastal_seg.onnx 可能仅召回远端深蓝海角（ocean_ratio<0.12），
-            // 此时叠加纯 C++ 浅滩海面补回并同步补全木码头视觉检测，防止丢海空转或漏绕木桥。
+            // 此时仅将浅滩海面补入转向辅助掩膜并标记 used_tidal_fallback=true，严格保留原始 raw_deep_ocean_ratio
+            // 与 raw_deep_mask_small，防止浅滩被误判为已抵深海海岸或屏蔽浅滩脱困逻辑。
             if (out.ocean.ocean_ratio < 0.12) {
                 const OceanSegmentResult fb = segment_open_ocean(frame_bgr, mapper);
                 if ((fb.mode == OceanLightingMode::WarmCyanEmerald || fb.mode == OceanLightingMode::TropicalTeal) &&
@@ -674,6 +681,7 @@ CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
                     out.ocean.ocean_area_720 = static_cast<int>(std::lround(merged_px * kAreaTo720));
                     out.ocean.ocean_ratio = static_cast<double>(merged_px) / static_cast<double>(total_valid);
                     out.ocean.mode = fb.mode;
+                    out.used_tidal_fallback = true;
                 }
             }
             if (out.pier_ratio < 0.005 && out.ocean.ocean_ratio >= 0.03) {
@@ -691,6 +699,14 @@ CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
 
     // 无 coastal_seg.onnx 或推理失败时无缝回退纯 C++ 海面与木码头分割。
     out.ocean = segment_open_ocean(frame_bgr, mapper);
+    if (out.ocean.used_tidal_branch) {
+        out.raw_deep_mask_small = out.ocean.pre_tidal_mask_small.clone();
+        out.raw_deep_ocean_ratio = out.ocean.pre_tidal_ocean_ratio;
+        out.used_tidal_fallback = true;
+    } else {
+        out.raw_deep_mask_small = out.ocean.mask_small.clone();
+        out.raw_deep_ocean_ratio = out.ocean.ocean_ratio;
+    }
     if (out.ocean.ocean_ratio >= 0.03) {
         out.pier_mask_small = segment_wooden_pier(frame_bgr, out.ocean.mask_small.view());
     } else {

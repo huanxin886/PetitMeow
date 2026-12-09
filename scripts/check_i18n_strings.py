@@ -43,6 +43,10 @@ VALUES_ZH = RES_DIR / "values-zh" / "strings.xml"     # 冗余中文副本
 SOURCE_ROOT = PROJECT_ROOT / "app" / "src" / "main" / "java"
 ALLOWLIST = PROJECT_ROOT / "scripts" / "chinese_literal_allowlist.tsv"
 SOURCE_EXTENSIONS = {".kt", ".java"}
+# 纯游戏内 OCR 鱼种/词典静态数据表（非界面文案，不纳入 UI 中文字面量扫描）
+DATA_CATALOG_FILES = {
+    "com/aliothmoon/maafw/stats/FishRarityCatalog.kt",
+}
 # 汉字之外带上中文标点与全角符号：单独一个「、」也会进界面
 HAN_RE = re.compile(r"[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]")
 
@@ -269,6 +273,8 @@ def check_source_literals() -> int:
         if file.suffix not in SOURCE_EXTENSIONS or not file.is_file():
             continue
         path = file.relative_to(SOURCE_ROOT).as_posix()
+        if path in DATA_CATALOG_FILES:
+            continue
         for literal in han_literals(file.read_text(encoding="utf-8")):
             found.add((path, literal))
     allowed = load_allowlist()
