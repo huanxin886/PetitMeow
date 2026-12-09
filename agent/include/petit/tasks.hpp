@@ -291,4 +291,16 @@ ReelResult run_reel_loop(TaskContext& ctx,
 
 FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig& cfg);
 
+/**
+ * 自定义停止条件开了、两项阈值又都是 0
+ *
+ * UI 上 0 表示「不限」：这种组合按不限执行（最长 [kUnboundedStopMinutes] 分钟兜底），
+ * 只提一句警告，不能当成配置错误拒绝启动——想跑通宵的用户会被直接掉
+ */
+constexpr double kUnboundedStopMinutes = 1440.0;
+
+inline bool custom_stop_is_unbounded(bool custom_stop, int target_catches, double max_duration_minutes) {
+    return custom_stop && target_catches <= 0 && max_duration_minutes <= 0.0;
+}
+
 } // namespace petit

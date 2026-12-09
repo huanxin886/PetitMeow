@@ -49,6 +49,18 @@ object ScreenCaptureSession {
     private val pendingConsent = AtomicReference<ConsentToken?>(null)
     private val latestBgrFrame = AtomicReference<RawFrame?>(null)
 
+    /** 首帧到达时刻；与 BGR 副本解耦，只用来回答「capture 是否已出帧」 */
+    @Volatile private var lastFrameAtMs = 0L
+
+    /**
+     * 是否保留 Kotlin 侧 BGR 副本
+     *
+     * 默认关：1080p 一帧就是 `ByteArray(7.78 MB)` + 259 万次逐像素循环，无障碍模式下
+     * 是每秒上百 MB 的垃圾。目前只有校准抓拍会读它（而那条路径本身尚无调用方），
+     * 所以默认路径一次转换都不做；native 侧 NEON 转的 BGR 照常喂给 MaaFramework。
+     */
+    @Volatile private var bgrExportEnabled = false
+
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
@@ -199,9 +211,12 @@ object ScreenCaptureSession {
             if (CustomControllerNative.loaded && buffer.isDirect) {
                 CustomControllerNative.pushRgbaFrame(buffer, width, height, rowStride, pixelStride)
             }
-            // 同步保存一份轻量 BGR24 供校准抓拍使用（仅当非空缓冲时转换）
-            val bgr = rgbaBufferToBgr24(buffer, width, height, rowStride, pixelStride)
-            latestBgrFrame.set(RawFrame(width, height, bgr, System.currentTimeMillis()))
+            lastFrameAtMs = System.currentTimeMillis()
+            // 只在显式开启时才做 Kotlin 侧的整帧转换（校准抓拍），见 bgrExportEnabled
+            if (bgrExportEnabled) {
+                val bgr = rgbaBufferToBgr24(buffer, width, height, rowStride, pixelStride)
+                latestBgrFrame.set(RawFrame(width, height, bgr, lastFrameAtMs))
+            }
         } catch (t: Throwable) {
             Timber.w(t, "Error reading MediaProjection frame")
         } finally {
@@ -231,6 +246,7 @@ object ScreenCaptureSession {
         captureWidth = 0
         captureHeight = 0
         latestBgrFrame.set(null)
+        lastFrameAtMs = 0L
         CustomControllerNative.clearFrame()
         if (clearConsent) {
             pendingConsent.set(null)
@@ -239,7 +255,16 @@ object ScreenCaptureSession {
         _hasConsent.value = pendingConsent.get() != null
     }
 
-    /** 获取最新 BGR24 帧（线程安全快照） */
+    /** 是否已经有帧到达；不依赖 BGR 副本，默认路径零转换时也能正确回答 */
+    fun hasFrame(): Boolean = lastFrameAtMs > 0L
+
+    /** 开启/关闭 Kotlin 侧 BGR 副本；关闭时清掉旧帧，避免调用方拿到过期数据 */
+    fun setBgrExportEnabled(enabled: Boolean) {
+        bgrExportEnabled = enabled
+        if (!enabled) latestBgrFrame.set(null)
+    }
+
+    /** 获取最新 BGR24 帧（线程安全快照）；未开启 BGR 副本时为 null */
     fun latestFrame(): RawFrame? = latestBgrFrame.get()
 
     /** 将最新帧转为 Bitmap（调用方负责 recycle） */

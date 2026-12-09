@@ -29,6 +29,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -93,6 +94,8 @@ class PermissionManager(
                 }
             }
         }
+        // 每 2s 一次 binder 往返：必须在 IO 上跑，Main.immediate 下特权进程一卡就 ANR
+        .flowOn(MaaDispatchers.IO)
         .stateIn(scope, SharingStarted.Eagerly, WatchdogState.IDLE)
 
     private val serviceConnected: StateFlow<Boolean> = serviceState

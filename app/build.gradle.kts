@@ -77,7 +77,6 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.datastore)
     implementation(libs.androidx.datastore.preferences)
-    implementation(libs.androidx.window)
     // 自定义背景选图时按 EXIF 方向摆正
     implementation(libs.androidx.exifinterface)
     // 运行通知走小米超级岛时拼焦点通知模板

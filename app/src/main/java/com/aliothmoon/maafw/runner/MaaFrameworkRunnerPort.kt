@@ -156,12 +156,8 @@ class MaaFrameworkRunnerPort(
      * Disconnected / Connecting 是正常过程，那时收回执行态会让 `start` 在新进程上投出孤儿轮；
      * 这段的失败由 `start` 自己的错误路径收。投出去之后再见到它们，只能是远端被 destroy 了
      */
-    private fun remoteGone(serviceState: PrivilegedServiceState): Boolean = when (serviceState) {
-        PrivilegedServiceState.Died -> true
-        PrivilegedServiceState.Disconnected, PrivilegedServiceState.Connecting ->
-            _state.value.phase == RunnerPhase.Running || _state.value.phase == RunnerPhase.Stopping
-        else -> false
-    }
+    private fun remoteGone(serviceState: PrivilegedServiceState): Boolean =
+        remoteGoneDuring(serviceState, _state.value.phase)
 
     private suspend fun remoteRunning(): Boolean? = withContext(MaaDispatchers.IO) {
         runCatching { servicePort.serviceOrNull()?.isRunning() }.getOrNull()
@@ -551,3 +547,24 @@ class MaaFrameworkRunnerPort(
         const val RECONCILE_GRACE_MS = 2_000L
     }
 }
+
+/**
+ * 特权进程是不是「已经没了」
+ *
+ * [PrivilegedServiceState.Error] 必须算进来：授权失效时 bind() 会不经
+ * Connecting/Disconnected 直接把状态置 Error（`RemoteServiceManager.kt:237-245`），
+ * 漏掉它 phase 会永久停在 Running，UI 全灰且前台服务不退。
+ *
+ * Preparing 期间不算：那时 start 自己在连，换后端会先 unbind 再重绑，
+ * 冒出来的 Disconnected/Connecting 是正常过程，提前收回执行态会投出孤儿轮。
+ */
+internal fun remoteGoneDuring(serviceState: PrivilegedServiceState, phase: RunnerPhase): Boolean =
+    when (serviceState) {
+        PrivilegedServiceState.Died -> true
+        PrivilegedServiceState.Disconnected,
+        PrivilegedServiceState.Connecting,
+        PrivilegedServiceState.Error,
+        -> phase == RunnerPhase.Running || phase == RunnerPhase.Stopping
+
+        else -> false
+    }

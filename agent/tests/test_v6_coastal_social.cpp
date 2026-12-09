@@ -1079,15 +1079,12 @@ PETIT_TEST(V6UpstreamFootprintsCustomStopLineSnapAndTidalGuard) {
     ctx.mapper = &mapper;
     ctx.bite = &bite;
 
-    petit::FixedFishingConfig bad_f{};
-    bad_f.custom_stop = true;
-    const auto fr = petit::run_fixed_fishing(ctx, bad_f);
-    EXPECT_EQ(static_cast<int>(fr.reason), static_cast<int>(petit::FishingStopReason::InvalidCustomStop));
-
-    petit::PatrolFishingConfig bad_p{};
-    bad_p.custom_stop = true;
-    const auto pr = petit::run_coastal_fishing(ctx, bad_p);
-    EXPECT_FALSE(pr.ok);
+    // 自定义停止条件开了但两项阈值都是 0：按「不限」执行（最长 1440 分钟），不再拒绝启动。
+    // 旧契约返回 InvalidCustomStop，会把想跑通宵的用户直接掉（v0.3.3 修正）
+    EXPECT_TRUE(petit::custom_stop_is_unbounded(true, 0, 0.0));
+    EXPECT_FALSE(petit::custom_stop_is_unbounded(true, 0, 30.0));
+    EXPECT_FALSE(petit::custom_stop_is_unbounded(true, 8, 0.0));
+    EXPECT_FALSE(petit::custom_stop_is_unbounded(false, 0, 0.0));
 
     // 3. 断线/脱钩关键词判定（d70ea9e）。
     EXPECT_TRUE(petit::is_line_snap_texts({"鱼线断了"}));

@@ -5,7 +5,16 @@
 <full-backup-content>
     <!-- 录制的解锁手势等价于锁屏凭证，且按本机屏幕录制，不进备份 -->
     <exclude domain="file" path="unlock/" />
+    <!-- Preferences DataStore 落在 files/datastore/，不是 sharedpref：
+         app_settings 含明文锁屏 PIN 与 MirrorChyan CDK，notification_settings 含 SMTP 密码与各推送 token。
+         宁可换机后重设，也不让它们离开本机。.tmp 是同目录写盘中间态，一并排除 -->
+    <exclude domain="file" path="datastore/app_settings.preferences_pb" />
+    <exclude domain="file" path="datastore/app_settings.preferences_pb.tmp" />
+    <exclude domain="file" path="datastore/notification_settings.preferences_pb" />
+    <exclude domain="file" path="datastore/notification_settings.preferences_pb.tmp" />
     <!-- MCP Bearer 令牌与 BYOK AI 加密 API Key 严禁随云备份离开本机 -->
     <exclude domain="sharedpref" path="petit_mcp_settings.xml" />
     <exclude domain="sharedpref" path="petit_ai_settings.xml" />
+    <!-- 遥测二级开关（是否允许附图）是同意态，不随备份迁移 -->
+    <exclude domain="sharedpref" path="petit_telemetry_opts.xml" />
 </full-backup-content>

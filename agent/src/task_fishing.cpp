@@ -804,11 +804,9 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         return res;
     }
 
-    if (cfg.custom_stop && cfg.custom_target_catches <= 0 && cfg.custom_max_duration_minutes <= 0.0) {
-        res.reason = FishingStopReason::InvalidCustomStop;
-        res.message = "已启用自定义停止条件，但未设置有效的钓获条数或最长执行时长，定点自动钓鱼安全停止";
-        detail::emit_warn(ctx, res.message);
-        return res;
+    if (custom_stop_is_unbounded(cfg.custom_stop, cfg.custom_target_catches, cfg.custom_max_duration_minutes)) {
+        // 两项都填 0 是 UI 明确支持的「不限」，只提示不拒绝
+        detail::emit_warn(ctx, "已启用自定义停止条件但未设置阈值，按不限执行（最长 1440 分钟）");
     }
 
     const bool use_custom_stop = cfg.custom_stop;

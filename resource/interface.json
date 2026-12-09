@@ -1534,7 +1534,7 @@
     "Fishing_CustomStopLimits": {
       "type": "input",
       "label": "自定义停止阈值",
-      "description": "填写目标钓获条数或最长执行分钟数（0 表示不限，两项至少填一项正整数）。",
+      "description": "填写目标钓获条数或最长执行分钟数；0 表示不限，两项都填 0 时一直运行（最长 24 小时，由手动或双音量键急停结束）。",
       "inputs": [
         {
           "name": "custom_target_catches",
@@ -1677,7 +1677,7 @@
     "CoastalFish_PatrolMinutes": {
       "type": "input",
       "label": "最长巡逻时长（分钟）",
-      "description": "海岸巡逻海钓的最长运行时长，范围 1–180，默认 15。",
+      "description": "海岸巡逻海钓的最长运行时长，范围 1–180，默认 15。开启「自定义停止条件」后由它接管。",
       "inputs": [
         {
           "name": "patrol_minutes",
@@ -1945,7 +1945,7 @@
     "CoastalFish_CustomStopLimits": {
       "type": "input",
       "label": "自定义停止阈值",
-      "description": "填写目标钓获条数或最长执行分钟数（0 表示不限，两项至少填一项正整数）。",
+      "description": "填写目标钓获条数或最长执行分钟数；0 表示不限，两项都填 0 时一直运行（最长 24 小时，由手动或双音量键急停结束）。",
       "inputs": [
         {
           "name": "custom_target_catches",

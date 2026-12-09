@@ -98,6 +98,8 @@ compile_commands.json
 htmlcov/
 
 # Personal AI coding-assistant instructions & local dev state
+# 本地审查产物（audit / review / verification 报告）不入库，只存本机
+/docs/zh/dev/audit/
 AGENTS*.md
 CLAUDE*.md
 GEMINI*.md
