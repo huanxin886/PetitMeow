@@ -3102,6 +3102,19 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     detail::emit_info(ctx, "发现 " + std::to_string(fishes.size()) + " 条海鱼影，俯视估距 " +
                                                std::to_string(est_dist_720) + "px，停步瞄准鱼身 (" +
                                                std::to_string(target.cx) + "," + std::to_string(target.cy) + ")……");
+                    // 每条鱼影落盘一张带元数据的截图：抛竿转化率、距离分布、周旋耗时
+                    // 这些只能从真机画面反推，光看计数日志调不动参数。
+                    {
+                        JsonValue fm = JsonValue::object();
+                        fm.set("fish_count", static_cast<int>(fishes.size()));
+                        fm.set("est_dist_720", est_dist_720);
+                        fm.set("target_cx", target.cx);
+                        fm.set("target_cy", target.cy);
+                        fm.set("ocean_ratio", coast.ocean_ratio);
+                        fm.set("raw_deep_ratio", scene.raw_deep_ocean_ratio);
+                        fm.set("side", std::string(side == OceanSide::Left ? "left" : (side == OceanSide::Right ? "right" : "none")));
+                        detail::emit_shot(ctx, "fish", "approach", "fish_approach", &fm);
+                    }
                     const double cam_before_attempt = pre_aim_cam_dx;
                     const auto f_res = attempt_fish_with_stamina_retry(
                         ctx, stick, cfg, illum, res, last_call_check_t, target,
