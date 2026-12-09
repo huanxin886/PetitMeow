@@ -282,7 +282,17 @@ class SessionViewModel(
             if (piInstall.ensureInstalled()) projectRepository.ensureLoaded()
         }
         viewModelScope.launch {
-            for (intent in intents) handle(intent)
+            for (intent in intents) {
+                // 单个 intent 失败（写盘 IOException、解析异常）不能终止消费循环：
+                // 循环一死，之后所有界面操作都静默无效，直到 Activity 重建
+                try {
+                    handle(intent)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (t: Throwable) {
+                    Timber.e(t, "session intent failed: %s", intent)
+                }
+            }
         }
         viewModelScope.launch {
             focusDispatcher.resolved.collect { focus -> dispatchFocus(focus) }

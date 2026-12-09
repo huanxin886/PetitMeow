@@ -151,8 +151,6 @@
     <string name="wallpaper_crop_rotate">Rotate 90°</string>
     <string name="wallpaper_crop_save">Save background</string>
     <string name="settings_ui_scale_preview">Preview: drag the slider and this text scales with it</string>
-    <string name="settings_theme_style_default">Default</string>
-    <string name="settings_theme_style_semi">Semi Design</string>
     <string name="settings_language">Language</string>
     <string name="settings_run_mode">Run mode</string>
     <string name="settings_run_mode_background">Background mode</string>
@@ -374,7 +372,6 @@
     <string name="schedule_edit_error_interval">Interval must be greater than 0</string>
     <string name="schedule_edit_every_day">Every day</string>
 
-    <string name="schedule_interval_minutes">Every %1$d min</string>
     <string name="schedule_interval_hours">Every %1$d h</string>
     <string name="schedule_interval_days">Every %1$d d</string>
     <string name="schedule_edit_days_unit">Days</string>

@@ -145,8 +145,6 @@
     <string name="wallpaper_crop_rotate">旋转 90°</string>
     <string name="wallpaper_crop_save">保存背景</string>
     <string name="settings_ui_scale_preview">预览：拖动滑块，这段文字会跟着缩放</string>
-    <string name="settings_theme_style_default">默认</string>
-    <string name="settings_theme_style_semi">Semi Design</string>
     <string name="settings_language">语言</string>
     <string name="settings_run_mode">运行模式</string>
     <string name="settings_run_mode_background">后台模式</string>
@@ -367,7 +365,6 @@
     <string name="schedule_edit_error_interval">间隔须大于 0</string>
     <string name="schedule_edit_every_day">每天</string>
 
-    <string name="schedule_interval_minutes">每 %1$d 分钟</string>
     <string name="schedule_interval_hours">每 %1$d 小时</string>
     <string name="schedule_interval_days">每 %1$d 天</string>
     <string name="schedule_edit_days_unit">天</string>
