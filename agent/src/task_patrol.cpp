@@ -633,12 +633,17 @@ void center_camera_on_fish(TaskContext& ctx,
     bool rotated_any = false;
     const double init_dx_720 = (static_cast<double>(target.cx) - center_x) / s;
     const double init_dy_up_720 = (player_y - static_cast<double>(target.cy)) / s;
-    const bool originally_off_axis = (std::abs(init_dx_720) > 60.0 || init_dy_up_720 < 40.0);
+    // 转屏门槛原为 60px，等于鱼稍偏就转一次：转屏 ~0.5-1s + 重新检测 + 重新锁目标
+    // + 钓完转回来，实测占掉每竿 35-40s 找鱼时间里的大头。而抛竿圈本来就能从
+    // 屏幕中心滑到鱼身上（微调就是干这个的），实测 200~450px 的鱼也全都抛得到。
+    // 放到 150px：只在鱼快出屏时才转，其余直接瞄。
+    constexpr double kCenterTolPx = 150.0;
+    const bool originally_off_axis = (std::abs(init_dx_720) > kCenterTolPx || init_dy_up_720 < 40.0);
 
     for (int iter = 0; iter < max_iters && !ctx.should_stop(); ++iter) {
         const double dx_720 = (static_cast<double>(target.cx) - center_x) / s;
         const double dy_up_720 = (player_y - static_cast<double>(target.cy)) / s;
-        if (std::abs(dx_720) <= 60.0 && dy_up_720 >= 40.0) {
+        if (std::abs(dx_720) <= kCenterTolPx && dy_up_720 >= 40.0) {
             break;
         }
         const double bearing_deg = std::atan2(dx_720, dy_up_720) * kRadToDeg;
