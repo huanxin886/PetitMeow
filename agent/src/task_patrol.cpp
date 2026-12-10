@@ -3095,8 +3095,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     // 实测浮标出生 135px + 前推 110px + 命中半径 25px 可覆盖至 ~265px，
                     // 但真机验证 283px 仍能稳定命中，360px 是否真的够不着没有证据。
                     // 先把跳过门槛放宽到 340/360，用实测把真实射程探出来，而不是按推算砍掉。
+                    // 实测拒绝日志全是 366/374/416/464/512px 这条距离判定：角色已经站到
+                    // 水边（hit_waterline/stalled）走不动了，但鱼还在他前面。用户真机验证
+                    // 450px 仍能抛中，而拒绝掉一个鱼影同样要花 5-10 秒（跟过去、发现走不动、转回）。
+                    // 放到 480：多出来的抛竿就算一半落空，也比白白放过划算。
                     if (ctx.vision && ctx.vision->bobber.has_templates() &&
-                        ((ap.hit_waterline && est_dist_720 > 340) || est_dist_720 > 360)) {
+                        ((ap.hit_waterline && est_dist_720 > 480) || est_dist_720 > 480)) {
                         detail::emit_info(ctx, ap.hit_waterline
                                                    ? ("俯视估距 " + std::to_string(est_dist_720) +
                                                       "px 已抵水岸但仍超移动端抛竿极限（>265px），跳过远海鱼影继续巡海")
