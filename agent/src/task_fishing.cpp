@@ -783,7 +783,9 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 ensure_release();
             } else if (act == PulseAction::PulseTapNow) {
                 // 高占空比控线（~155ms 稳拉后松开，远低于 0.80s 断线阈值），彻底消除 45ms 微点导致的反复甩杆感。
-                const double steady_pull_s = std::max(pulser.pulse_duration_s(), 0.155);
+                // 按住时长直接取自后端能力，不再用 max() 另调下限：
+                // 保持状态机周期与实际执行时长一致。
+                const double steady_pull_s = pulser.pulse_duration_s();
                 ensure_hold();
                 ctx.clock->sleep_s(steady_pull_s);
                 ensure_release();

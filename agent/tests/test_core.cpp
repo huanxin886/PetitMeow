@@ -312,8 +312,17 @@ PETIT_TEST(TouchGuardRaiiExceptionAndAccessibilityDowngrade) {
     RecordingTouchBackend backend;
     const auto shizuku_cap = petit::capability_for_backend(petit::BackendMode::Shizuku);
     EXPECT_EQ(shizuku_cap.max_contacts, 5);
-    EXPECT_NEAR(shizuku_cap.red_tap_pulse_s, 0.045, 1e-6);
-    EXPECT_NEAR(shizuku_cap.red_release_s, 0.115, 1e-6);
+    // 占空比（按住/(按住+松开)）决定收线速度，太低会让大鱼拖到断线：
+    // 0.155/0.045 → 77.5%，接近拉线效率上限。
+    EXPECT_NEAR(shizuku_cap.red_tap_pulse_s, 0.155, 1e-6);
+    EXPECT_NEAR(shizuku_cap.red_release_s, 0.045, 1e-6);
+    const double shizuku_duty = shizuku_cap.red_tap_pulse_s /
+                                (shizuku_cap.red_tap_pulse_s + shizuku_cap.red_release_s);
+    EXPECT_TRUE(shizuku_duty >= 0.70);
+    const auto ax_cap = petit::capability_for_backend(petit::BackendMode::Accessibility);
+    const double ax_duty =
+        ax_cap.red_tap_pulse_s / (ax_cap.red_tap_pulse_s + ax_cap.red_release_s);
+    EXPECT_TRUE(ax_duty >= 0.65);  // 无障碍后端有手势队列开销，留一点余量但也要够快
 
     bool caught = false;
     try {
@@ -345,12 +354,12 @@ PETIT_TEST(TouchGuardRaiiExceptionAndAccessibilityDowngrade) {
     EXPECT_FALSE(guard2.down(0, 10, 10));
     EXPECT_FALSE(guard2.click(10, 10));
 
-    // Accessibility 保守能力：单指 + 85ms / 195ms。
+    // Accessibility 保守能力：单指 + 150ms / 60ms（占空比 71%，低于 Shizuku 但足够拉得动大鱼）。
     const auto a11y_cap = petit::capability_for_backend(petit::BackendMode::Accessibility);
     EXPECT_EQ(a11y_cap.max_contacts, 1);
     EXPECT_FALSE(a11y_cap.high_freq_touch);
-    EXPECT_NEAR(a11y_cap.red_tap_pulse_s, 0.085, 1e-6);
-    EXPECT_NEAR(a11y_cap.red_release_s, 0.195, 1e-6);
+    EXPECT_NEAR(a11y_cap.red_tap_pulse_s, 0.150, 1e-6);
+    EXPECT_NEAR(a11y_cap.red_release_s, 0.060, 1e-6);
     petit::TouchGuard guard_a11y(backend, a11y_cap);
     EXPECT_TRUE(guard_a11y.down(0, 10, 20));
     EXPECT_FALSE(guard_a11y.down(1, 30, 40));

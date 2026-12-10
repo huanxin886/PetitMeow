@@ -19,10 +19,11 @@ struct BackendCapability {
     BackendMode mode = BackendMode::Shizuku;
     int max_contacts = 5;            // 触点索引 0..max_contacts-1
     bool high_freq_touch = true;     // Shizuku/Root 原生低延迟多指注入
-    double red_tap_pulse_s = 0.045;  // 红线温和点按按住时长
-    double red_release_s = 0.115;    // 红线温和点按松开时长
+    // 红线控线的占空比决定收线速度：按住越短、松开越久，拉得越慢。
+    // 大鱼拖得久，低速拉会让张力长时间累积，拖到第三次红线就断线。
+    double red_tap_pulse_s = 0.155;  // 红线控线单次按住时长
+    double red_release_s = 0.045;    // 红线控线单次松开时长
     double red_initial_delay_s = 0.060;
-    double red_tap_interval_s = 0.160;
     int min_gesture_gap_ms = 0;      // Accessibility 防止 dispatchGesture 队列堆积
 };
 

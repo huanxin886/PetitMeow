@@ -368,11 +368,13 @@ void RedLinePulser::reset() {
     next_tap_at_ = 0.0;
     last_event_s_ = -1e9;
     red_event_count_ = 0;
+    hold_heartbeat_at_ = 0.0;
 }
 
 PulseAction RedLinePulser::update(bool has_red_line, double now_s) {
     if (has_red_line) {
         clear_streak_ = 0;
+        hold_heartbeat_at_ = 0.0;
         if (!in_red_mode_) {
             in_red_mode_ = true;
             if ((now_s - last_event_s_) >= kEventDebounceS) {
@@ -392,6 +394,17 @@ PulseAction RedLinePulser::update(bool has_red_line, double now_s) {
     }
 
     if (!in_red_mode_) {
+        // 无红线：持续按住收线，但不能一直按着。真机连续按住约 0.8s 就会断线，
+        // 而大鱼拉得慢、红线可能长时间不出现，只在红线时才松键会让张力一路
+        // 累积到断线上限（表现为第三次红线就断）。每 kHoldHeartbeatS 主动松一帧。
+        constexpr double kHoldHeartbeatS = 0.48;
+        if (hold_heartbeat_at_ <= 0.0) {
+            hold_heartbeat_at_ = now_s + kHoldHeartbeatS;
+        }
+        if (now_s >= hold_heartbeat_at_) {
+            hold_heartbeat_at_ = now_s + kHoldHeartbeatS;
+            return PulseAction::ReleaseAndWait;
+        }
         return PulseAction::HoldContinuous;
     }
     ++clear_streak_;

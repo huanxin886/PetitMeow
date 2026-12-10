@@ -229,17 +229,26 @@ PETIT_TEST(RedLinePulserTimingAndClearDebounce) {
     EXPECT_EQ(pulser.red_event_count(), 1);
     EXPECT_EQ(pulser.update(true, 1.050), petit::PulseAction::ReleaseAndWait);
 
-    // 到达 1.060s 触发 45ms 点按，结束后冷却 115ms。
+    // 到达 1.060s 触发一次控线拉竿（按住 155ms），结束后冷却 45ms。
     EXPECT_EQ(pulser.update(true, 1.060), petit::PulseAction::PulseTapNow);
-    pulser.mark_pulse_finished(1.105);
-    EXPECT_EQ(pulser.update(true, 1.210), petit::PulseAction::ReleaseAndWait);
-    EXPECT_EQ(pulser.update(true, 1.225), petit::PulseAction::PulseTapNow);
+    pulser.mark_pulse_finished(1.215);  // 1.060 + 155ms 按住
+    EXPECT_EQ(pulser.update(true, 1.230), petit::PulseAction::ReleaseAndWait);
+    // 1.215 + 45ms 冷却结束后允许下一次拉竿。
+    EXPECT_EQ(pulser.update(true, 1.261), petit::PulseAction::PulseTapNow);
 
     // 仅 1 帧无红线保持松键；连续第 2 帧才恢复 HoldContinuous。
     EXPECT_EQ(pulser.update(false, 1.280), petit::PulseAction::ReleaseAndWait);
     EXPECT_TRUE(pulser.should_be_released_for_capture());
     EXPECT_EQ(pulser.update(false, 1.330), petit::PulseAction::HoldContinuous);
     EXPECT_FALSE(pulser.should_be_released_for_capture());
+
+    // 无红线时不能一路按住：连续收线超过 0.48s 必须主动松一帧，
+    // 否则大鱼拖久了张力累积到断线上限（表现为第三次红线必断）。
+    // 心跳从 1.700 这帧（首次进入无红线保持态）开始计，1.700+0.48=2.180 触发。
+    EXPECT_EQ(pulser.update(false, 1.700), petit::PulseAction::HoldContinuous);
+    EXPECT_EQ(pulser.update(false, 2.100), petit::PulseAction::HoldContinuous);
+    EXPECT_EQ(pulser.update(false, 2.200), petit::PulseAction::ReleaseAndWait);
+    EXPECT_EQ(pulser.update(false, 2.250), petit::PulseAction::HoldContinuous);
 
     // 0.35s 去抖窗口内再次见红不重复累加 red_event_count。
     EXPECT_EQ(pulser.update(true, 1.340), petit::PulseAction::ReleaseAndWait);
