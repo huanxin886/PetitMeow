@@ -1,4 +1,4 @@
-﻿param(
+param(
     [int]$Minutes = 20
 )
 $ErrorActionPreference = 'Continue'

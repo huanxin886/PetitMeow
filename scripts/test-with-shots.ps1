@@ -1,4 +1,4 @@
-﻿param(
+param(
     [int]$Minutes = 12,
     [int]$ShotSeconds = 45
 )

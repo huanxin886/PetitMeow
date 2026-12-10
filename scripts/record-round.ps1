@@ -1,4 +1,4 @@
-﻿# 录制 PetitMeow 海钓一轮（虚拟屏 screencap 轮询 + ffmpeg 分段合成）
+# 录制 PetitMeow 海钓一轮（虚拟屏 screencap 轮询 + ffmpeg 分段合成）
 #
 # 为什么不用 screenrecord：它只接受物理屏 ID，对 MaaFwVirtualDisplay 报
 # "Invalid physical display ID"。screencap -d <SurfaceFlingerID> 是唯一能
