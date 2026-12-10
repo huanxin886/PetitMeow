@@ -465,6 +465,36 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
         }
     }
 
+    // 标题出现不等于页面渲染完：卡片区还在渐入时就判定角标会全落空。
+    // 用识别确认卡片区/页签已出现再动手，而不是靠一个固定 sleep 去赌加载时长。
+    {
+        const double ready_deadline = ctx.clock->now_s() + 3.0;
+        bool cards_ready = false;
+        const double ready_t0 = ctx.clock->now_s();
+        while (!cards_ready && ctx.clock->now_s() < ready_deadline && !ctx.should_stop()) {
+            auto rc = ctx.frames->capture();
+            if (rc.ok() && !rc.value.empty()) {
+                const ImageView rv = rc.value.view();
+                cards_ready =
+                    !ClaimVision::find_footprints_yellow_cards(rv, cards_roi, s).empty() ||
+                    detail::find_ocr_roi(ctx, rv, cards_roi, {"领取"}, /*exact=*/true).has_value() ||
+                    detail::find_ocr_roi(ctx, rv, top_tabs_roi, {"常驻", "每日"}).has_value() ||
+                    has_orange_gift_cue(rv, jump_down_roi) || has_orange_gift_cue(rv, jump_up_roi);
+            }
+            if (!cards_ready) ctx.clock->sleep_s(0.25);
+        }
+        if (cards_ready) {
+            detail::emit_info(ctx, "络米足迹手册页已就绪（等待 " +
+                                       std::to_string(static_cast<int>(std::lround(
+                                           (ctx.clock->now_s() - ready_t0) * 1000.0))) +
+                                       "ms）");
+        } else {
+            res.ok = false;
+            res.message = "络米足迹手册页面未就绪（3s 内未见卡片区或页签）";
+            return res;
+        }
+    }
+
     // 快捷常驻领奖闭环：优先点击右下角/右上角橙色礼包跳转按钮直达已达成的亮黄色成就卡，
     // 0-OCR 定位点击黄色整卡（并辅以「领取」OCR 兜底）-> 清弹窗 -> 检查顶栏/右下角礼包角标是否消失，循环直至清空。
     // 绝不盲滑列表、绝不重复回点顶部已激活大类角标，避免在 UI 上浪费时间或卡死。
@@ -515,43 +545,59 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                 if (claim_pt.has_value()) {
                     const Point pt = *claim_pt;
                     (void)ctx.touch->click(pt.x, pt.y);
-                    ctx.clock->sleep_s(0.45);
-                    const int dismissed = detail::dismiss_reward_popup(ctx, 4);
-                    res.popups_dismissed += dismissed;
-                    auto vcap = ctx.frames->capture();
-                    bool verified = (dismissed > 0);
-                    if (vcap.ok()) {
-                        const ImageView vfv = vcap.value.view();
-                        const bool still_in_fp = in_fp(vfv);
-                        if (still_in_fp) {
-                            const int tol = std::max(18, static_cast<int>(std::lround(45.0 * s)));
-                            if (matched_yellow_card) {
-                                bool still_yellow = false;
-                                for (const auto& yc : ClaimVision::find_footprints_yellow_cards(vfv, cards_roi, s)) {
-                                    if (std::hypot(static_cast<double>(yc.center().x - pt.x),
-                                                   static_cast<double>(yc.center().y - pt.y)) <= tol) {
-                                        still_yellow = true;
-                                        break;
-                                    }
+                    // 领取后不靠固定 sleep：奖励弹窗有展现动画，固定 0.45s 常在动画中
+                    // 就被 dismiss 跳过，随后又被下一帧的弹窗挡住，表现就是「点了没领到」。
+                    // 改成轮询——看到弹窗就关，看到卡片/「领取」变化就算成功。
+                    const int tol = std::max(18, static_cast<int>(std::lround(45.0 * s)));
+                    auto claim_looks_done = [&](const ImageView& vfv) -> bool {
+                        if (!in_fp(vfv)) return false;
+                        if (matched_yellow_card) {
+                            for (const auto& yc : ClaimVision::find_footprints_yellow_cards(vfv, cards_roi, s)) {
+                                if (std::hypot(static_cast<double>(yc.center().x - pt.x),
+                                               static_cast<double>(yc.center().y - pt.y)) <= tol) {
+                                    return false;
                                 }
-                                if (!still_yellow) verified = true;
-                            } else {
-                                bool still_text = false;
-                                const int ttol = std::max(6, static_cast<int>(std::lround(12.0 * s)));
-                                for (const auto& h : detail::ocr_roi(ctx, vfv, cards_roi)) {
-                                    if (h.text == "领取" && std::abs(h.box.center().x - pt.x) <= ttol &&
-                                        std::abs(h.box.center().y - pt.y) <= ttol) {
-                                        still_text = true;
-                                        break;
-                                    }
-                                }
-                                if (!still_text) verified = true;
                             }
-                        } else if (!verified) {
-                            // 意外退出足迹页时严禁误计为领奖成功。
+                            return true;
+                        }
+                        const int ttol = std::max(6, static_cast<int>(std::lround(12.0 * s)));
+                        for (const auto& h : detail::ocr_roi(ctx, vfv, cards_roi)) {
+                            if (h.text == "领取" && std::abs(h.box.center().x - pt.x) <= ttol &&
+                                std::abs(h.box.center().y - pt.y) <= ttol) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    };
+                    int dismissed = 0;
+                    bool verified = false;
+                    bool left_fp = false;
+                    const double claim_deadline = ctx.clock->now_s() + 2.2;
+                    while (!ctx.should_stop() && ctx.clock->now_s() < claim_deadline) {
+                        ctx.clock->sleep_s(0.22);
+                        dismissed += detail::dismiss_reward_popup(ctx, 2);
+                        if (dismissed > 0) {
+                            verified = true;
+                            break;
+                        }
+                        auto vc = ctx.frames->capture();
+                        if (!vc.ok() || vc.value.empty()) continue;
+                        const ImageView vfv = vc.value.view();
+                        if (!in_fp(vfv)) {
+                            left_fp = true;
+                            break;
+                        }
+                        if (claim_looks_done(vfv)) {
+                            verified = true;
                             break;
                         }
                     }
+                    res.popups_dismissed += dismissed;
+                    if (left_fp && !verified) {
+                        // 意外退出足迹页时严禁误计为领奖成功。
+                        break;
+                    }
+                    auto vcap = ctx.frames->capture();
                     if (verified) {
                         ++res.claimed_count;
                         jump_clicks = 0;
