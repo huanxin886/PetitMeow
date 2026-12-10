@@ -2682,3 +2682,115 @@ PETIT_TEST(AimAndCastFastRejectsSustainedRedAndRejectToast) {
         EXPECT_TRUE(fishes.empty());
     }
 }
+
+PETIT_TEST(CoastalFishingPostCastStowClearsEquipCooldownAndGuardsStarbay) {
+    struct StatefulRodHud final : public petit::IHudProbe {
+        bool equipped = false;
+        bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+        bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return equipped; }
+    };
+
+    FakeClock clock;
+    petit::CoordMapper mapper(1280, 720);
+    petit::BiteDetector bite;
+    StatefulRodHud hud;
+    bool wheel_expanded = false;
+    bool allow_wheel_expand = true;
+    int cast_presses_while_unequipped = 0;
+    int wheel_rod_clicks = 0;
+
+    class RodWheelTouch final : public petit::ITouchBackend {
+    public:
+        StatefulRodHud& hud_ref;
+        bool& wheel_ref;
+        bool& allow_expand_ref;
+        int& unequipped_casts_ref;
+        int& rod_clicks_ref;
+        RodWheelTouch(StatefulRodHud& h, bool& w, bool& a, int& u, int& rc)
+            : hud_ref(h), wheel_ref(w), allow_expand_ref(a), unequipped_casts_ref(u), rod_clicks_ref(rc) {}
+        bool touch_down(int, int x, int y, int) override {
+            if (std::hypot(x - 1165, y - 360) <= 16.0 && allow_expand_ref) {
+                wheel_ref = true;
+            }
+            if (std::hypot(x - 1165, y - 595) <= 24.0 && !hud_ref.equipped) {
+                ++unequipped_casts_ref;
+            }
+            return true;
+        }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int x, int y, int, int) override {
+            if (std::hypot(x - 1038, y - 63) <= 16.0) {
+                ++rod_clicks_ref;
+                if (wheel_ref) {
+                    hud_ref.equipped = !hud_ref.equipped;
+                    wheel_ref = false;
+                }
+            }
+            if (std::hypot(x - 1165, y - 595) <= 24.0 && !hud_ref.equipped) {
+                ++unequipped_casts_ref;
+            }
+            return true;
+        }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    } tb(hud, wheel_expanded, allow_wheel_expand, cast_presses_while_unequipped, wheel_rod_clicks);
+
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    int fish_round = 0;
+    ScriptFrameSource frames{[&](int) {
+        petit::Image img(1280, 720, 3);
+        img.fill_bgr(120, 175, 200);
+        img.fill_rect_bgr({0, 100, 680, 560}, 195, 125, 18);
+        // 两条不同位置暗鱼影（exclude_xy 排除第 1 条后命中第 2 条），验证收竿后 15s 内立即重掏钓竿
+        if (fish_round == 0) {
+            img.fill_rect_bgr({280, 300, 40, 24}, 130, 50, 10);
+        }
+        img.fill_rect_bgr({420, 410, 40, 24}, 130, 50, 10);
+        if (wheel_expanded) {
+            // 右上工具栏展开区域 (960,40,150,220) 填充亮面板使帧差 >= 18
+            img.fill_rect_bgr({960, 40, 150, 220}, 248, 248, 248);
+        }
+        return img;
+    }};
+
+    FishingHudHarness harness(frames, mapper);
+    petit::TaskContext ctx{};
+    harness.attach(ctx);
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.bite = &bite;
+    ctx.hud_probe = &hud;
+
+    // 子断言 A：工具栏未展开（帧差=0 且无 OCR 钓竿）时 stow_rod_if_equipped 严禁盲点 (1038,63) 误触星湾
+    {
+        petit::TaskContext stow_ctx{};
+        stow_ctx.frames = &frames;
+        stow_ctx.touch = &guard;
+        stow_ctx.clock = &clock;
+        stow_ctx.mapper = &mapper;
+        stow_ctx.hud_probe = &hud;
+        hud.equipped = true;
+        allow_wheel_expand = false;
+        wheel_expanded = false;
+        auto still_frame = frames.capture();
+        EXPECT_TRUE(still_frame.ok());
+        EXPECT_FALSE(petit::detail::stow_rod_if_equipped(stow_ctx, still_frame.value.view()));
+        EXPECT_EQ(wheel_rod_clicks, 0);
+    }
+
+    // 子断言 B：工具栏正常展开时，第 1 竿结束后收竿切回空手，15s 内遇到第 2 条鱼能立即重掏钓竿并抛第 2 竿（0 次空手按抛竿键）
+    hud.equipped = false;
+    allow_wheel_expand = true;
+    petit::PatrolFishingConfig cfg{};
+    cfg.patrol_minutes = 0.20; // 12s (< 15.0s 掏竿失败冷却窗口)
+    cfg.bite_timeout_s = 1.0;
+    cfg.use_onnx = false;
+    cfg.auto_eat = false;
+    cfg.auto_claim_footprints = false;
+    const auto res = petit::run_coastal_fishing(ctx, cfg);
+    EXPECT_TRUE(res.ok);
+    EXPECT_TRUE(res.casts_attempted >= 2);
+    EXPECT_EQ(cast_presses_while_unequipped, 0);
+    EXPECT_EQ(guard.active_count(), 0);
+}

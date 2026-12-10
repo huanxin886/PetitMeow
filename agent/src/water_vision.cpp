@@ -621,6 +621,213 @@ OceanSegmentResult segment_open_ocean(const ImageView& frame_bgr,
     return res;
 }
 
+
+namespace {
+
+// 夜间/极低画质近岸水带测地扩展与连通赶海浅滩分割（同时服务 ONNX 与纯 C++ 路径）：
+// 1. 保持 raw_deep_mask_small 严格为纯深海（不混入暗浅水与翠绿浅滩），杜绝在浅滩珊瑚/水草上误抛竿；
+// 2. 将紧贴深海 (<=14px@320w) 的低画质近岸青绿过渡水带 (H=82..98, S>=140, R/B<=0.35) 与暗色涉水槽
+//    (H=92..115, S>=68, V=52..122, B-G=6..26, R/B<=0.66，天然排除 B-G>=31 的海岸巨石与 H>=120/S<=55 的夜沙滩)
+//    测地并入导航用 out.ocean.mask_small，使 2D 等高线贴合真实水边而非退后 160px；
+// 3. 独立于深海占比门限提取紧贴海面的翠绿/暗斑赶海浅滩 (tidal_mask_small) 与脚下涉滩状态 (on_tidal_flat)，
+//    彻底修复“左侧有 16%~52% 深海时浅滩分支被跳过，导致宽浅滩被误判为内陆触发沙滩守护/掉头”的缺陷。
+void refine_nearshore_and_tidal_masks(const ImageView& frame_bgr,
+                                      const CoordMapper* mapper,
+                                      CoastalSceneSegment& out) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 ||
+        out.ocean.mask_small.empty() ||
+        out.ocean.mask_small.width() != kWorkW ||
+        out.ocean.mask_small.height() != kWorkH) {
+        return;
+    }
+
+    const Image small = downsample_work(frame_bgr);
+    if (small.empty()) return;
+    const Image hsv = bgr_to_hsv(small.view());
+    const Image valid = build_hud_valid_mask_small(kWorkW, kWorkH, /*bazaar_layout=*/false, mapper);
+    const int total_valid = std::max(1, count_nonzero(valid.view()));
+
+    int warm_ctx_cnt = 0;
+    int grass_cnt = 0;
+    int cool_snow_cnt = 0;
+    for (int y = 0; y < kWorkH; ++y) {
+        const std::uint8_t* vr = valid.row(y);
+        const std::uint8_t* br = small.row(y);
+        const std::uint8_t* hr = hsv.row(y);
+        for (int x = 0; x < kWorkW; ++x) {
+            if (vr[x] == 0) continue;
+            const int b = br[x * 3 + 0];
+            const int g = br[x * 3 + 1];
+            const int r = br[x * 3 + 2];
+            const int h = hr[x * 3 + 0];
+            const int s = hr[x * 3 + 1];
+            const int v = hr[x * 3 + 2];
+            if (r - b >= 18 && r >= 70) ++warm_ctx_cnt;
+            if (h >= 34 && h <= 74 && s >= 75 && v >= 55 && g >= r + 8 && g >= b + 12) ++grass_cnt;
+            if (v >= 150 && s < 60 && b >= r - 6 && b >= g - 6) ++cool_snow_cnt;
+        }
+    }
+    const double warm_ctx = static_cast<double>(warm_ctx_cnt) / static_cast<double>(total_valid);
+    const double grass_r = static_cast<double>(grass_cnt) / static_cast<double>(total_valid);
+    const double cool_snow_r = static_cast<double>(cool_snow_cnt) / static_cast<double>(total_valid);
+
+    const Image deep_anchor_owned =
+        (!out.raw_deep_mask_small.empty() && count_nonzero(out.raw_deep_mask_small.view()) > 0)
+            ? out.raw_deep_mask_small.clone()
+            : out.ocean.mask_small.clone();
+    const ImageView deep_anchor = deep_anchor_owned.view();
+    const int deep_px = count_nonzero(deep_anchor);
+    std::vector<float> dist_to_deep;
+    if (deep_px > 0) {
+        dist_to_deep = compute_edt_l2(deep_anchor);
+    }
+
+    // A. 夜间/极低画质近岸水带测地补齐（仅在非暖色日间/夕阳且已有明确深海锚点 >=1.5% 时启用，不触碰白天/黄昏阈值）。
+    if (deep_px >= area_from_720(14000) && warm_ctx < 0.12 && cool_snow_r < 0.25 &&
+        dist_to_deep.size() == static_cast<std::size_t>(kWorkW * kWorkH)) {
+        double deep_med_v = 115.0;
+        double deep_med_rb = 0.15;
+        compute_mask_color_stats(small.view(), hsv.view(), deep_anchor, deep_med_v, deep_med_rb);
+        if (deep_med_v <= 142.0) {
+            Image shelf(kWorkW, kWorkH, 1, 0);
+            int shelf_cnt = 0;
+            for (int y = 0; y < kWorkH; ++y) {
+                const std::uint8_t* vr = valid.row(y);
+                const std::uint8_t* br = small.row(y);
+                const std::uint8_t* hr = hsv.row(y);
+                const float* dr = dist_to_deep.data() + static_cast<std::size_t>(y * kWorkW);
+                std::uint8_t* dst = shelf.row(y);
+                for (int x = 0; x < kWorkW; ++x) {
+                    if (vr[x] == 0 || dr[x] > 14.0f) continue;
+                    const int b = br[x * 3 + 0];
+                    const int g = br[x * 3 + 1];
+                    const int r = br[x * 3 + 2];
+                    const int h = hr[x * 3 + 0];
+                    const int s = hr[x * 3 + 1];
+                    const int v = hr[x * 3 + 2];
+                    const double rb = static_cast<double>(r) / std::max(b, 1);
+                    const double rg = static_cast<double>(r) / std::max(g, 1);
+                    const int bg = b - g;
+                    // 1) 极低画质深海边缘青绿浅水带 (如 20-27-40 R≈2, B≈120, G≈119, H=88..97, S>=150)
+                    const bool pure_cyan_shelf =
+                        (h >= 84 && h <= 98 && s >= 145 && v >= 56 && v <= 165 &&
+                         rb <= 0.30 && rg <= 0.30 && bg >= -16);
+                    // 2) 极低画质夜间外浪与内浪之间的暗色涉水槽 (如 20-28-07/12 H=95..113, S=68..220, V=55..122, B-G=6..25)
+                    //    巨石 B-G≈36 (>26) 且夜沙滩 H≈130, S≈42, R/B≈0.90，均被天然排除。
+                    const bool dark_trough =
+                        (h >= 93 && h <= 114 && s >= 68 && v >= 52 && v <= 124 &&
+                         bg >= 6 && bg <= 26 && rb <= 0.66 && rg <= 0.78 && (b - r) >= 22);
+                    if (pure_cyan_shelf || dark_trough) {
+                        dst[x] = 255;
+                        ++shelf_cnt;
+                    }
+                }
+            }
+            if (shelf_cnt >= area_from_720(2500)) {
+                shelf = morph_open_binary(shelf.view(), 3);
+                Image merged = or_binary(out.ocean.mask_small.view(), shelf.view());
+                merged = filter_components_custom(
+                    merged.view(), [&](const ComponentStat&, const std::vector<int>& pts) {
+                        for (int idx : pts) {
+                            if (deep_anchor.row(idx / kWorkW)[idx % kWorkW] != 0) return true;
+                        }
+                        return false;
+                    });
+                const int merged_px = count_nonzero(merged.view());
+                if (merged_px > count_nonzero(out.ocean.mask_small.view())) {
+                    out.ocean.mask_small = std::move(merged);
+                    out.ocean.ocean_area_720 = static_cast<int>(std::lround(merged_px * kAreaTo720));
+                    out.ocean.ocean_ratio = static_cast<double>(merged_px) / static_cast<double>(total_valid);
+                }
+            }
+        }
+    }
+
+    // B. 连通翠绿/暗斑赶海浅滩独立识别（含 20-27-51 / 20-28-01 / 20-28-20 实测翡翠绿与礁斑暗绿区，
+    //    强制要求与海面距离 <=5px 连通，100% 剔除 20-27-40 中隔着干沙滩的左下星纹草地）。
+    if (grass_r < 0.24 && cool_snow_r < 0.35) {
+        Image tidal_raw(kWorkW, kWorkH, 1, 0);
+        for (int y = 0; y < kWorkH; ++y) {
+            const std::uint8_t* vr = valid.row(y);
+            const std::uint8_t* br = small.row(y);
+            const std::uint8_t* hr = hsv.row(y);
+            std::uint8_t* dst = tidal_raw.row(y);
+            for (int x = 0; x < kWorkW; ++x) {
+                if (vr[x] == 0) continue;
+                const int b = br[x * 3 + 0];
+                const int g = br[x * 3 + 1];
+                const int r = br[x * 3 + 2];
+                const int h = hr[x * 3 + 0];
+                const int s = hr[x * 3 + 1];
+                const int v = hr[x * 3 + 2];
+                if (h < 75 || h > 96 || s < 100 || v < 64) continue;
+                const double rg = static_cast<double>(r) / std::max(g, 1);
+                const double rb = static_cast<double>(r) / std::max(b, 1);
+                const bool bright_emerald =
+                    (v >= 78 && (g - r) >= 34 && (b - r) >= 24 && rg <= 0.54 && rb <= 0.66);
+                const bool mottled_tidal =
+                    (h >= 78 && h <= 96 && s >= 105 && v >= 64 && v <= 138 &&
+                     (g - r) >= 26 && (b - r) >= 24 && rg <= 0.56 && rb <= 0.65 && (b - g) <= 12);
+                if (bright_emerald || mottled_tidal) {
+                    dst[x] = 255;
+                }
+            }
+        }
+        if (count_nonzero(tidal_raw.view()) >= area_from_720(10000)) {
+            Image tidal_clean = clean_water_mask(tidal_raw.view(), 5, 10000, 19, 24000);
+            const std::vector<float> dist_to_ocean =
+                (count_nonzero(out.ocean.mask_small.view()) > 0)
+                    ? compute_edt_l2(out.ocean.mask_small.view())
+                    : std::vector<float>{};
+            const bool has_ocean_edt =
+                (dist_to_ocean.size() == static_cast<std::size_t>(kWorkW * kWorkH));
+            tidal_clean = filter_components_custom(
+                tidal_clean.view(), [&](const ComponentStat& st, const std::vector<int>& pts) {
+                    if (st.area < area_from_720(10000)) return false;
+                    if (has_ocean_edt) {
+                        for (int idx : pts) {
+                            if (dist_to_ocean[static_cast<std::size_t>(idx)] <= 5.0f) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                    return out.raw_deep_ocean_ratio < 0.12 &&
+                           st.area >= area_from_720(18000) &&
+                           component_touches_border(st, kWorkW, kWorkH, 4);
+                });
+            const int tidal_px = count_nonzero(tidal_clean.view());
+            if (tidal_px > 0) {
+                out.tidal_mask_small = std::move(tidal_clean);
+                out.tidal_ratio = static_cast<double>(tidal_px) / static_cast<double>(total_valid);
+
+                // 检测角色脚下及近身周围是否正涉水站在赶海浅滩上。
+                const int fx0 = std::clamp(static_cast<int>(std::lround(kWorkW * 0.36)), 0, kWorkW - 1);
+                const int fx1 = std::clamp(static_cast<int>(std::lround(kWorkW * 0.64)), fx0 + 1, kWorkW);
+                const int fy0 = std::clamp(static_cast<int>(std::lround(kWorkH * 0.44)), 0, kWorkH - 1);
+                const int fy1 = std::clamp(static_cast<int>(std::lround(kWorkH * 0.76)), fy0 + 1, kWorkH);
+                int feet_valid = 0;
+                int feet_tidal = 0;
+                for (int y = fy0; y < fy1; ++y) {
+                    const std::uint8_t* vr = valid.row(y);
+                    const std::uint8_t* tr = out.tidal_mask_small.row(y);
+                    for (int x = fx0; x < fx1; ++x) {
+                        if (vr[x] == 0) continue;
+                        ++feet_valid;
+                        if (tr[x] != 0) ++feet_tidal;
+                    }
+                }
+                const double feet_tidal_ratio =
+                    (feet_valid > 0) ? (static_cast<double>(feet_tidal) / static_cast<double>(feet_valid)) : 0.0;
+                out.on_tidal_flat =
+                    (feet_tidal_ratio >= 0.15) || (out.tidal_ratio >= 0.20 && feet_tidal_ratio >= 0.06);
+            }
+        }
+    }
+}
+
+} // namespace
+
 CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
                                           const CoastalSegmenterAI* seg_ai,
                                           const CoordMapper* mapper) {
@@ -684,6 +891,7 @@ CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
                     out.used_tidal_fallback = true;
                 }
             }
+            refine_nearshore_and_tidal_masks(frame_bgr, mapper, out);
             if (out.pier_ratio < 0.005 && out.ocean.ocean_ratio >= 0.03) {
                 const Image fb_pier = segment_wooden_pier(frame_bgr, out.ocean.mask_small.view());
                 const int fb_pier_px = count_nonzero(fb_pier.view());
@@ -707,6 +915,7 @@ CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
         out.raw_deep_mask_small = out.ocean.mask_small.clone();
         out.raw_deep_ocean_ratio = out.ocean.ocean_ratio;
     }
+    refine_nearshore_and_tidal_masks(frame_bgr, mapper, out);
     if (out.ocean.ocean_ratio >= 0.03) {
         out.pier_mask_small = segment_wooden_pier(frame_bgr, out.ocean.mask_small.view());
     } else {
@@ -795,7 +1004,12 @@ Image extend_ocean_with_surf(const ImageView& bgr_frame,
             const int g = p[1];
             const int r = p[2];
             const int v = std::max({b, g, r});
-            if (v >= 175 && r >= 120 && (b - r) >= -10 && (g - r) >= -5 && (b - g) >= -18) {
+            const bool bright_white_surf =
+                (v >= 175 && r >= 120 && (b - r) >= -10 && (g - r) >= -5 && (b - g) >= -18);
+            // 夜间极低画质下浪花呈冷蓝白色（实测 B≈135..207, R≈75..150, B-R>=16, B>=G-4），不会命中 B-R<16 的冷白雪地或夜沙滩。
+            const bool night_cool_surf =
+                (v >= 132 && b >= 120 && r >= 55 && (b - r) >= 18 && (b - g) >= -4 && (g - r) >= -6);
+            if (bright_white_surf || night_cool_surf) {
                 dst[x] = 255;
             }
         }

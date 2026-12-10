@@ -614,8 +614,8 @@ struct ActionSession {
     MaaAppLauncher app_launcher;
     MaaFrameSource frame_source;
     MaaOcrProvider ocr;
-    MaaNeuralFishProvider nn_fish;
     petit::CoordMapper mapper;
+    MaaNeuralFishProvider nn_fish;
     petit::BiteDetector bite;
     petit::FoodVision food;
     petit::DialogueDetector dialogue;
@@ -632,8 +632,8 @@ struct ActionSession {
           app_launcher(ctrl),
           frame_source(ctrl),
           ocr(ctx, tasker),
-          nn_fish(ctx, tasker, rt.fish_model_rel_path, rt.fish_model_is_multiclass, rt.inference_ep, &mapper),
-          mapper(1280, 720, rt.safe_insets) {
+          mapper(1280, 720, rt.safe_insets),
+          nn_fish(ctx, tasker, rt.fish_model_rel_path, rt.fish_model_is_multiclass, rt.inference_ep, &mapper) {
         auto first = frame_source.capture();
         if (first.ok()) {
             mapper.update_frame_geometry(first.value.width(), first.value.height(), rt.safe_insets);

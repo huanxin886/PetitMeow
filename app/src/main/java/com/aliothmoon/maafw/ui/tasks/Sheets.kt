@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -435,6 +436,72 @@ internal fun TaskOptionContent(
     val horizontalBleed = if (onClose != null) MaaDesignTokens.Spacing.lg else 0.dp
     val showHeaderBadges = groupLabel != null || executionModeBadge != null || lastRunInfo != null || task.hasOptions
     val supportsMapEditor = task.taskName in MAP_EDITOR_TASK_NAMES && onOpenMapEditor != null
+    val cfg = LocalConfiguration.current
+    val compactHeight = cfg.screenHeightDp <= 540 || cfg.screenWidthDp > cfg.screenHeightDp
+
+    @Composable
+    fun HeaderBadgesRow() {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            groupLabel?.takeIf(String::isNotBlank)?.let { label ->
+                val tone = groupTone ?: MaaTheme.palette.info
+                TaskInlineBadge(
+                    label = label,
+                    contentColor = tone.content,
+                    containerColor = tone.container,
+                    showDot = true,
+                )
+            }
+            executionModeBadge?.let { mode ->
+                val palette = MaaTheme.palette
+                val (modeText, tone) = when (mode) {
+                    TaskExecutionModeBadge.VIRTUAL_DISPLAY ->
+                        stringResource(R.string.tasks_mode_badge_vd) to palette.success
+                    TaskExecutionModeBadge.FOREGROUND ->
+                        stringResource(R.string.tasks_mode_badge_foreground) to palette.info
+                    TaskExecutionModeBadge.ACCESSIBILITY_FALLBACK ->
+                        stringResource(R.string.tasks_mode_badge_a11y_fallback) to palette.warning
+                }
+                TaskInlineBadge(
+                    label = modeText,
+                    contentColor = tone.content,
+                    containerColor = tone.container,
+                )
+            }
+            lastRunInfo?.let { info ->
+                val (statusText, fg, bg) = taskStatusBadgeStyle(info.status)
+                val prefix = stringResource(R.string.tasks_detail_last_run)
+                val combined = if (info.durationMs != null && info.status != RunLogTaskStatus.Running) {
+                    "$prefix: $statusText · ${formatExactDurationMs(info.durationMs)}"
+                } else {
+                    "$prefix: $statusText"
+                }
+                TaskInlineBadge(
+                    label = combined,
+                    contentColor = fg,
+                    containerColor = bg,
+                    monospace = info.durationMs != null,
+                    onClick = if (info.status == RunLogTaskStatus.Failed) onInspectDiagnostics else null,
+                )
+            }
+            if (task.hasOptions) {
+                TaskInlineBadge(
+                    label = stringResource(R.string.tasks_detail_options_count, task.options.size),
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                )
+            }
+            Text(
+                text = task.taskName,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+        }
+    }
 
     Column(
         modifier = modifier,
@@ -445,67 +512,8 @@ internal fun TaskOptionContent(
         } else {
             Text(text = task.label, style = MaterialTheme.typography.titleMedium)
         }
-        if (showHeaderBadges) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                groupLabel?.takeIf(String::isNotBlank)?.let { label ->
-                    val tone = groupTone ?: MaaTheme.palette.info
-                    TaskInlineBadge(
-                        label = label,
-                        contentColor = tone.content,
-                        containerColor = tone.container,
-                        showDot = true,
-                    )
-                }
-                executionModeBadge?.let { mode ->
-                    val palette = MaaTheme.palette
-                    val (modeText, tone) = when (mode) {
-                        TaskExecutionModeBadge.VIRTUAL_DISPLAY ->
-                            stringResource(R.string.tasks_mode_badge_vd) to palette.success
-                        TaskExecutionModeBadge.FOREGROUND ->
-                            stringResource(R.string.tasks_mode_badge_foreground) to palette.info
-                        TaskExecutionModeBadge.ACCESSIBILITY_FALLBACK ->
-                            stringResource(R.string.tasks_mode_badge_a11y_fallback) to palette.warning
-                    }
-                    TaskInlineBadge(
-                        label = modeText,
-                        contentColor = tone.content,
-                        containerColor = tone.container,
-                    )
-                }
-                lastRunInfo?.let { info ->
-                    val (statusText, fg, bg) = taskStatusBadgeStyle(info.status)
-                    val prefix = stringResource(R.string.tasks_detail_last_run)
-                    val combined = if (info.durationMs != null && info.status != RunLogTaskStatus.Running) {
-                        "$prefix: $statusText · ${formatExactDurationMs(info.durationMs)}"
-                    } else {
-                        "$prefix: $statusText"
-                    }
-                    TaskInlineBadge(
-                        label = combined,
-                        contentColor = fg,
-                        containerColor = bg,
-                        monospace = info.durationMs != null,
-                        onClick = if (info.status == RunLogTaskStatus.Failed) onInspectDiagnostics else null,
-                    )
-                }
-                if (task.hasOptions) {
-                    TaskInlineBadge(
-                        label = stringResource(R.string.tasks_detail_options_count, task.options.size),
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    )
-                }
-                Text(
-                    text = task.taskName,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.CenterVertically),
-                )
-            }
+        if (showHeaderBadges && !compactHeight) {
+            HeaderBadgesRow()
         }
         Column(
             modifier = Modifier
@@ -515,9 +523,12 @@ internal fun TaskOptionContent(
                 .maaVerticalScrollbar(scrollState)
                 .verticalScroll(scrollState)
                 .padding(horizontal = horizontalBleed)
-                .padding(bottom = MaaDesignTokens.Spacing.md),
+                .padding(bottom = MaaDesignTokens.Spacing.xl),
             verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
         ) {
+            if (showHeaderBadges && compactHeight) {
+                HeaderBadgesRow()
+            }
             if (lastRunInfo?.status == RunLogTaskStatus.Failed && onInspectDiagnostics != null) {
                 Surface(
                     shape = RoundedCornerShape(MaaTheme.style.radii.card),

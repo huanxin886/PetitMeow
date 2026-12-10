@@ -454,7 +454,7 @@
     <string name="dialog_cannot_start">无法开始</string>
     <string name="dialog_ok">知道了</string>
     <string name="settings_dataset_capture">训练数据采集</string>
-    <string name="settings_dataset_capture_desc">命中卡住、鱼影、障碍与咬钩时自动存一帧（右下角 UID 已涂黑），任务结束后**压缩上传到遥测服务**用于训练模型</string>
+    <string name="settings_dataset_capture_desc">命中卡住、鱼影、障碍与咬钩时自动存一帧（右下角 UID 已涂黑），任务结束后压缩上传到遥测服务用于训练模型</string>
     <string name="settings_dataset_usage">已保留 %1$d 张 · %2$s；上传成功后会在下次开始任务前清理</string>
     <string name="settings_dataset_export">导出数据集</string>
     <string name="settings_dataset_exported">已导出 %1$d 张（%2$s），本地副本会在下次开始任务前清理</string>
@@ -594,6 +594,9 @@
     <string name="dialog_shizuku_need_auth_title">Shizuku 未授权</string>
     <string name="dialog_shizuku_need_auth_message">Shizuku 服务正在运行但尚未授权本应用，请完成授权。授权成功前会持续提示。</string>
     <string name="common_later">稍后</string>
+    <string name="abi_mismatch_x86_64_title">模拟器架构不匹配提示</string>
+    <string name="abi_mismatch_x86_64_message">检测到当前设备为 %2$s 架构（如 MuMu 模拟器），但当前安装的应用包（%1$s，内置架构：%3$s）未包含 x86_64 原生 IO 组件。在模拟器上通过 Shizuku/Root 拉起特权服务时会出现原生库无法加载或「服务已断开」，请改安装 x86_64 专用包或 universal 通用安装包。</string>
+    <string name="abi_mismatch_x86_64_banner">当前设备为 %1$s 架构，但已安装包仅含 %2$s（缺少 x86_64 组件），可能导致特权服务断开，请更换为 x86_64 或 universal 安装包。</string>
 
     <!-- 运行日志 -->
     <plurals name="run_log_raw_omitted">

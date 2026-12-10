@@ -6,6 +6,7 @@
     <!-- 录制的解锁手势等价于锁屏凭证，且按本机屏幕录制，不进备份也不随换机迁移 -->
     <cloud-backup>
         <exclude domain="file" path="unlock/" />
+        <exclude domain="file" path="datasets/" />
         <!-- Preferences DataStore 落在 files/datastore/，不是 sharedpref：
              app_settings 含明文锁屏 PIN 与 MirrorChyan CDK，notification_settings 含 SMTP 密码与各推送 token。
              宁可换机后重设，也不让它们离开本机。.tmp 是同目录写盘中间态，一并排除 -->
@@ -20,6 +21,7 @@
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="unlock/" />
+        <exclude domain="file" path="datasets/" />
         <exclude domain="file" path="datastore/app_settings.preferences_pb" />
         <exclude domain="file" path="datastore/app_settings.preferences_pb.tmp" />
         <exclude domain="file" path="datastore/notification_settings.preferences_pb" />

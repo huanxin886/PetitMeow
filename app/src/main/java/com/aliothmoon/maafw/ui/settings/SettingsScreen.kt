@@ -105,7 +105,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.theme.UiScale
+import com.aliothmoon.maafw.ui.components.maaVerticalScrollbar
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaValueSlider
 import timber.log.Timber
@@ -148,7 +150,13 @@ fun SettingsScreen(
     var query by rememberSaveable { mutableStateOf("") }
     val searching by remember { derivedStateOf { query.isNotBlank() } }
     val focusManager = LocalFocusManager.current
-    Column(modifier = modifier.fillMaxSize()) {
+    val scrollState = rememberScrollState()
+    // 横屏游戏模拟器（如 MuMu 1280x720 @ 160/240/320dpi 对应 720dp/480dp/360dp 横屏）垂直空间受限：
+    // 横屏或高度 <=540dp 时一律让顶栏随列表滚走以释放 64dp 视口，并加大底部留白确保最末项越过底栏。
+    val cfg = LocalConfiguration.current
+    val compactHeight = cfg.screenHeightDp <= 540 || cfg.screenWidthDp > cfg.screenHeightDp
+    @Composable
+    fun SettingsTopBar() {
         TopAppBar(
             title = {
                 Text(
@@ -164,6 +172,11 @@ fun SettingsScreen(
                 actionIconContentColor = MaterialTheme.colorScheme.primary,
             ),
         )
+    }
+    Column(modifier = modifier.fillMaxSize()) {
+        if (!compactHeight) {
+            SettingsTopBar()
+        }
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -171,15 +184,19 @@ fun SettingsScreen(
                 // 主 tab 里唯一有行内输入框的一页，键盘只压这一列：底栏不动，另外三个 tab 也不必每帧重测
                 // 必须排在 verticalScroll 之前，排后面只是给内容尾部垫一段，视口照旧被键盘盖住
                 .imePadding()
-                .verticalScroll(rememberScrollState())
+                .maaVerticalScrollbar(scrollState)
+                .verticalScroll(scrollState)
                 .padding(
                     start = MaaDesignTokens.Spacing.lg,
                     end = MaaDesignTokens.Spacing.lg,
-                    top = MaaDesignTokens.Spacing.sm,
-                    bottom = MaaDesignTokens.Spacing.lg,
+                    top = if (compactHeight) 0.dp else MaaDesignTokens.Spacing.sm,
+                    bottom = MaaDesignTokens.Spacing.xxl + 88.dp,
                 ),
             verticalArrangement = Arrangement.spacedBy(MaaTheme.style.sectionSpacing),
         ) {
+            if (compactHeight) {
+                SettingsTopBar()
+            }
             SettingSearchField(query = query, onQueryChange = { query = it })
             if (searching) {
                 SettingSearchResults(

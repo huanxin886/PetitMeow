@@ -155,3 +155,13 @@ scripts/adb-http.js
 _logext/
 blk-probe/
 .datasets-tmp/
+
+# NEON 补丁覆盖前的本地备份
+.neon-backup-*/
+
+# 录屏产物
+rec/
+rec-test/
+
+# 崩溃现场与本机实测产物（tombstone / logcat / 截图）
+logs/

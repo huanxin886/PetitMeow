@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -476,4 +477,54 @@ PETIT_TEST(BppPanoGridMappingAndSidecar) {
     EXPECT_TRUE(fs::is_regular_file(tmp.path / "bpp_terrain.json"));
     auto full = bpp::full_frame_pano_grid_mapping(pano.view());
     EXPECT_NEAR(full.tile_size_px, 300.0 / 144.0, 1e-9);
+}
+
+PETIT_TEST(BppLoadSyncedSnapshotSupportsPrivilegedNavmeshLayoutAndTerrainSourceJson) {
+    BppTempDir tmp("priv_sync");
+    bpp::MapKey key{};
+    key.scene = 2;
+    key.map_id = 10000031;
+    const fs::path nav_dir = tmp.path / "Navmesh" / "Uid_102863335";
+    const fs::path btid_dir = tmp.path / "BlockTerrainInfo" / "Uid_102863335";
+    fs::create_directories(nav_dir);
+    fs::create_directories(btid_dir);
+
+    const fs::path nav_file = nav_dir / "navmesh_2_10000031_1.nav";
+    {
+        std::ofstream nf(nav_file, std::ios::binary);
+        nf << "NVDB";
+    }
+    const std::array<const char*, 6> layers = {
+        "Beach", "Cliff", "Fishing", "OpenArea", "RiverBank", "SeaCatchingArea"};
+    for (const char* ly : layers) {
+        std::ofstream lf(btid_dir / (std::string("2_10000031_") + ly + ".bin"), std::ios::binary);
+        lf << "BTID";
+    }
+    {
+        std::ofstream mf(tmp.path / "manifest_2_10000031_Uid_102863335.txt");
+        mf << "PETIT_BPP_SNAPSHOT_V1\n";
+        mf << "uid\t102863335\n";
+        mf << "source\t/data/media/0/Android/data/com.miHoYo.Planet/files\n";
+        mf << "missing\tFarmland\n";
+        mf << "4\t1\tNavmesh/Uid_102863335/navmesh_2_10000031_1.nav\n";
+        for (const char* ly : layers) {
+            mf << "4\t1\tBlockTerrainInfo/Uid_102863335/2_10000031_" << ly << ".bin\n";
+        }
+    }
+
+    auto loaded = bpp::load_synced_snapshot(tmp.path, key);
+    EXPECT_TRUE(loaded.ok());
+    EXPECT_EQ(loaded.value.uid, std::string("102863335"));
+    EXPECT_EQ(loaded.value.navmesh_path.filename().string(),
+              std::string("navmesh_2_10000031_1.nav"));
+    EXPECT_EQ(static_cast<int>(loaded.value.layer_paths.size()), 6);
+
+    const auto upd_b = petit::nav::IslandMapUpdateConfig::from_json(
+        R"({"use_game_cache_terrain":false,"terrain_source":"b_only"})");
+    EXPECT_EQ(upd_b.terrain_source, std::string("b_only"));
+    EXPECT_TRUE(upd_b.use_game_cache_terrain);
+    const auto upd_a = petit::nav::IslandMapUpdateConfig::from_json(
+        R"({"use_game_cache_terrain":true,"terrain_source":"a_only"})");
+    EXPECT_EQ(upd_a.terrain_source, std::string("a_only"));
+    EXPECT_FALSE(upd_a.use_game_cache_terrain);
 }
