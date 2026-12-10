@@ -374,37 +374,22 @@ void RedLinePulser::reset() {
 PulseAction RedLinePulser::update(bool has_red_line, double now_s) {
     if (has_red_line) {
         clear_streak_ = 0;
-        hold_heartbeat_at_ = 0.0;
         if (!in_red_mode_) {
             in_red_mode_ = true;
             if ((now_s - last_event_s_) >= kEventDebounceS) {
                 ++red_event_count_;
                 last_event_s_ = now_s;
             }
-            // 首次见到红线立即松键，等待 initial_delay (Shizuku/Root=60ms, Accessibility=90ms)。
-            next_tap_at_ = now_s + cap_.red_initial_delay_s;
-            return PulseAction::ReleaseAndWait;
         }
-        if (now_s >= next_tap_at_) {
-            // 预推进 next_tap_at_，即使调用方未显式调 mark_pulse_finished 也不会死循环连按。
-            next_tap_at_ = now_s + cap_.red_tap_pulse_s + cap_.red_release_s;
-            return PulseAction::PulseTapNow;
-        }
+        // 红线在就全程松开，不夹脉冲（对应电脑端：immediately release until tension clears）。
+        // 夹 155ms 的脉冲等于红线期间还在拉，张力下不去，大鱼拖久了仍会断。
         return PulseAction::ReleaseAndWait;
     }
 
     if (!in_red_mode_) {
-        // 无红线：持续按住收线，但不能一直按着。真机连续按住约 0.8s 就会断线，
-        // 而大鱼拉得慢、红线可能长时间不出现，只在红线时才松键会让张力一路
-        // 累积到断线上限（表现为第三次红线就断）。每 kHoldHeartbeatS 主动松一帧。
-        constexpr double kHoldHeartbeatS = 0.48;
-        if (hold_heartbeat_at_ <= 0.0) {
-            hold_heartbeat_at_ = now_s + kHoldHeartbeatS;
-        }
-        if (now_s >= hold_heartbeat_at_) {
-            hold_heartbeat_at_ = now_s + kHoldHeartbeatS;
-            return PulseAction::ReleaseAndWait;
-        }
+        // 无红线：一直按住收线（与电脑端一致：hold continuously until a red line appears）。
+        // 之前这里每 0.48s 主动松一帧，长线大鱼拉得慢时表现为「一直松手」，
+        // 横向位移几乎为零，红线反而不容易触发。张力保护完全交给红线检测。
         return PulseAction::HoldContinuous;
     }
     ++clear_streak_;

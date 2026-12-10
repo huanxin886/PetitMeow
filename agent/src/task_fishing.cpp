@@ -264,6 +264,41 @@ namespace detail {
 void ensure_rod_equipped(TaskContext& ctx, const ImageView& frame) {
     ::petit::ensure_rod_equipped(ctx, frame);
 }
+
+// 举着钓竿时角色不能移动，巡海/走路前必须切回空手。
+// 与 ensure_rod_equipped 走同一条工具栏路径，只是目标状态相反；返回是否已脱手。
+bool stow_rod_if_equipped(TaskContext& ctx, const ImageView& frame) {
+    if (ctx.hud_probe == nullptr || ctx.mapper == nullptr || ctx.touch == nullptr ||
+        ctx.clock == nullptr || ctx.frames == nullptr) {
+        return false;
+    }
+    ImageView cur = frame;
+    if (cur.empty()) return false;
+    if (!ctx.hud_probe->is_rod_equipped(cur, *ctx.mapper)) return true;
+
+    const Point wheel = ctx.mapper->point("tool_wheel");
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (ctx.should_stop()) return false;
+        (void)detail::hold_click_action(ctx, wheel, 0.65);
+        ctx.clock->sleep_s(0.45);
+        if (ctx.should_stop()) return false;
+        auto wc = ctx.frames->capture();
+        if (!wc.ok() || wc.value.empty()) return false;
+        if (!ctx.hud_probe->is_rod_equipped(wc.value.view(), *ctx.mapper)) return true;
+
+        // 工具栏已展开时再点一次钓竿槽位就会切回空手。
+        const Point rod = ctx.mapper->point("wheel_rod");
+        (void)ctx.touch->click(rod.x, rod.y);
+        ctx.clock->sleep_s(0.35);
+        if (ctx.should_stop()) return false;
+        auto after = ctx.frames->capture();
+        if (after.ok() && !after.value.empty() &&
+            !ctx.hud_probe->is_rod_equipped(after.value.view(), *ctx.mapper)) {
+            return true;
+        }
+    }
+    return false;
+}
 } // namespace detail
 
 bool is_radiant_catch_text(const std::vector<std::string>& texts) {

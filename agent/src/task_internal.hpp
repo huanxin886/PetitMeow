@@ -416,6 +416,9 @@ inline void click_close_x_or_fallback(TaskContext& ctx, const ImageView& frame, 
 
 // 闭环浮标瞄准抛竿（供定点/海岸/河流/街市钓鱼复用）。
 void ensure_rod_equipped(TaskContext& ctx, const ImageView& frame);
+// 确保钓竿已收起（空手）。举竿时角色无法移动，巡海走路前必须先调用。
+// 返回 true 表示已确认脱手。
+bool stow_rod_if_equipped(TaskContext& ctx, const ImageView& frame);
 
 // 收线后未见真实渔获提示时，检查屏幕中央是否出现断线/脱钩提示。
 inline bool is_line_snap_after_reel(TaskContext& ctx) {
