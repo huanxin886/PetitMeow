@@ -851,7 +851,10 @@ bool NavSession::step_along_path(TaskContext& ctx,
         const double eff_deg_per_px = std::max(
             0.05, (std::abs(calib_.deg_per_camera_px) > 1e-6) ? calib_.deg_per_camera_px : kFallbackDegPerCamPx);
         const double dist_to_wp = std::hypot(next_wp.center_x() - p.x, next_wp.center_y() - p.y);
-        const double step_dt = std::clamp(dist_to_wp / std::max(0.5, calib_.v_walk), 0.12, 0.48);
+        // 上限从 0.48s 提到 1.20s：走 1 格 @ v_walk=1.30 需 0.77s，旧的 0.48s
+        // 使每拍恒定少推 38%，拍末 release_move 后下一拍重新推出，
+        // 表现就是「走着走着摇杆被拉下一小节」。
+        const double step_dt = std::clamp(dist_to_wp / std::max(0.5, calib_.v_walk), 0.12, 1.20);
         const bool need_jump = grid_.requires_jump(next_wp.gx, next_wp.gy);
         // 多指模式下遇到规划跳跃格 (Cliff1/NarrowRiver) 严禁先松左手摇杆，保持前推并发 contact 2 翻越台子；
         // 单指无障碍模式保持先松摇杆再单指点击跳跃钮的零冲突契约。

@@ -89,13 +89,17 @@ bool VirtualJoystick::push(double angle_rad, double magnitude) {
             moving_ = false;
             return false;
         }
-        // 先经中点推出，确保游戏摇杆死区平滑激活；任一步失败或中途停止立即抬指，防止触点泄漏。
-        const Point mid{(c.x + tgt.x) / 2, (c.y + tgt.y) / 2};
-        if (touch_.is_stopped() || !touch_.move(kMoveContact, mid.x, mid.y)) {
-            release_move();
-            return false;
+        // 满推时跳过中点：经半边推出会让摇杆在前 12ms 只到 50%，
+        // 角色表现为「每重新起步都先慢走一拍」。只有小幅度才需要中点
+        // 来平滑跨过游戏摇杆死区。
+        if (mag < 0.9) {
+            const Point mid{(c.x + tgt.x) / 2, (c.y + tgt.y) / 2};
+            if (touch_.is_stopped() || !touch_.move(kMoveContact, mid.x, mid.y)) {
+                release_move();
+                return false;
+            }
+            clock_.sleep_s(0.012);
         }
-        clock_.sleep_s(0.012);
         if (touch_.is_stopped() || !touch_.move(kMoveContact, tgt.x, tgt.y)) {
             release_move();
             return false;
@@ -128,6 +132,9 @@ bool VirtualJoystick::push(double angle_rad, double magnitude) {
         }
         clock_.sleep_s(0.012);
     } else if (abs_delta > kArcMinAngleRad || std::abs(mag - current_mag_) > 0.12) {
+        // 幅度不随 frac 插值：current_mag_ 可能是 0（刚 release_move 过）或小于目标，
+        // 按 frac 插值会依次变成 0.33 / 0.67，即用户看到的「走着走着摇杆被拉下一小节」。
+        // 弧线只用来平滑角度，幅度直接取目标值。
         for (int step = 1; step <= 2; ++step) {
             if (touch_.is_stopped()) {
                 release_move();
@@ -135,8 +142,7 @@ bool VirtualJoystick::push(double angle_rad, double magnitude) {
             }
             const double frac = static_cast<double>(step) / 3.0;
             const double interp_angle = current_angle_ + signed_delta * frac;
-            const double interp_mag = current_mag_ + (mag - current_mag_) * frac;
-            const Point arc_pt = stick_target(interp_angle, interp_mag);
+            const Point arc_pt = stick_target(interp_angle, mag);
             if (!touch_.move(kMoveContact, arc_pt.x, arc_pt.y)) {
                 release_move();
                 return false;
@@ -219,7 +225,7 @@ bool VirtualJoystick::step_move(double angle_rad, double magnitude, double durat
     // 每步都重推就会变成“一会慢走一会正常跑”。
     const bool same_heading =
         moving_ && touch_.is_pressed(kMoveContact) &&
-        angle_diff_abs(angle_rad, current_angle_) < (2.0 * kPi / 180.0) &&
+        angle_diff_abs(angle_rad, current_angle_) < (6.0 * kPi / 180.0) &&
         std::abs(mag - current_mag_) < 0.01;
     if (!same_heading) {
         if (!push(angle_rad, mag)) {

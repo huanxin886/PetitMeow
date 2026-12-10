@@ -903,7 +903,11 @@ InlandNudgeBudget select_inland_nudge_budget(
         return {0, 0.12};
     }
     if (use_contour_2d) {
-        if (ocean_ratio < 0.14) {
+        // ocean_ratio 低只说明镜头/biasing 偏内陆，不等于前方真过不去：
+        // 浅滩边缘这个值天然就低。给 1 阶轻绕只要 4s，而贸然掉头要 20s+ 并
+        // 重新找海，所以门槛放到 0.05。真正的实心死角由下方
+        // ahead_corridor + player_ocean_dist 那条兜住。
+        if (ocean_ratio < 0.05) {
             return {0, 0.14};
         }
         // 前方走廊无水且角色已远离海面 >= 95px：属实心陆地死角，禁止继续内陆绕行以免死循环。
@@ -914,7 +918,7 @@ InlandNudgeBudget select_inland_nudge_budget(
         }
         return {1, 0.14};
     }
-    if (ocean_ratio < 0.10) {
+    if (ocean_ratio < 0.05) {
         return {0, 0.12};
     }
     return {3, 0.12};

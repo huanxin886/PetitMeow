@@ -733,7 +733,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     // 远距目标：轻转视角靠近（将 dx 留至下拍 record_motion 与 VO 融合，避免偏航重复计入）。
                     const double dx = std::clamp((target_tag->box.center().x - fv.width() * 0.5) / s * 0.30, -140.0, 140.0);
                     (void)stick.drag_camera(dx, 0.0, 3, 0.014, true);
-                    const bool pushed = stick.walk_forward(0.95);
+                    const bool pushed = stick.walk_forward(1.0);
                     if (nav.active()) {
                         nav_pending_cam_dx += dx;
                         nav.publish_state("coastal_pickup", std::nullopt, {}, false);
@@ -846,7 +846,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     nav_did_discrete_step = true;
                 } else {
                     if (nav.active()) nav.publish_state("coastal_pickup", std::nullopt, {}, false);
-                    if (stick.walk_forward(0.9)) {
+                    if (stick.walk_forward(1.0)) {
                         commanded_walk = true;
                         walk_angle = -VirtualJoystick::kPi * 0.5;
                         walk_mag = 0.9;
