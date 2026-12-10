@@ -18,6 +18,10 @@ jobs:
           - os: android
             arch: arm64
             filename: 'PetitMeow-*-arm64-v8a.apk'
+          # 模拟器包单独投递：Mirror酱 按 (os, arch) 归类，amd64 对 x86_64
+          - os: android
+            arch: amd64
+            filename: 'PetitMeow-*-x86_64.apk'
           - os: ''
             arch: ''
             filename: 'petitmeow-resource-v!(*-lite).zip'

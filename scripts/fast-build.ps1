@@ -1,11 +1,11 @@
 <#
-快速迭代通道：编译 agent .so + debug APK，跳过全部测试，一条命令出可装机产物。
+快速迭代通道：编译 agent .so（arm64-v8a + x86_64）+ debug APK，跳过全部测试，一条命令出可装机产物。
 
 用途：改一个常量/阈值就想装机看效果时用它，几十秒到一分钟级。
 推送前必须跑一次完整验证（scripts/build-agent.ps1 不带 -SkipTests 的 ctest + gradle test）。
 
 用法：
-  pwsh -NoProfile -File scripts\fast-build.ps1             # 只编 .so + APK
+  pwsh -NoProfile -File scripts\fast-build.ps1             # 只编 .so + APK（两个 ABI 都编，否则包不完整）
   pwsh -NoProfile -File scripts\fast-build.ps1 -Install    # 编完直接静默装到设备
   pwsh -NoProfile -File scripts\fast-build.ps1 -HostOnly   # 只验宿主机能编过，不碰 NDK
 
@@ -31,8 +31,9 @@ if ($HostOnly) {
     & pwsh -NoProfile -File $agentBuild -HostOnly -SkipTests
     if ($LASTEXITCODE -ne 0) { throw "宿主机编译失败。" }
 } else {
-    Write-Host "[fast] 交叉编译 agent .so（不跑 ctest）..."
-    & pwsh -NoProfile -File $agentBuild -AndroidOnly -SkipTests
+    Write-Host "[fast] 交叉编译 agent .so（arm64-v8a + x86_64，不跑 ctest）..."
+    # 两 ABI 都要有：profile 的 agent.abi 两个都列，缺一个打包阶段就会失败
+    & pwsh -NoProfile -File $agentBuild -AndroidOnly -SkipTests -Abi all
     if ($LASTEXITCODE -ne 0) { throw "agent 交叉编译失败。" }
 
     Write-Host "[fast] 打包 debug APK..."

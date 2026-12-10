@@ -44,9 +44,13 @@ on:
         type: string
         default: '29.0.13599879'
       release_abi:
-        description: 目标 ABI
+        description: 目标 ABI（逗号分隔可传多个，例如 arm64-v8a,x86_64 出一个多 ABI 包）
         type: string
         default: arm64-v8a
+      apk_label:
+        description: 产物文件名里的 ABI 标签，留空时把 release_abi 的逗号换成 -
+        type: string
+        default: ''
       checkout_ref:
         description: 可选检出 ref/SHA（为空时使用触发事件的默认 ref）
         type: string
@@ -111,6 +115,13 @@ jobs:
 
       - name: 运行 CI 版本、MCP 代理与视觉基准辅助脚本单测
         run: python3 -m unittest scripts/test_ci_preview_version.py scripts/mcp/test_petitmeow_mcp_proxy.py scripts/test_vision_benchmark.py scripts/test_m5_ml_scripts.py
+
+      # run: 块的语法错只能等 Android 构建跑到那一步才暴露，而一次构建是二十分钟起步
+      - name: 校验 workflow 内 run 块的 bash 语法
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --disable-pip-version-check pyyaml
+          python3 scripts/check_workflow_shell.py
 
       - name: 校验文本文件 UTF-8 无 BOM
         run: |
@@ -229,16 +240,17 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .maa-cache/MAA-android-*-${{ inputs.maa_version }}.zip
-          key: maafw-${{ inputs.maa_version }}-${{ inputs.release_abi }}
+          # 两个 ABI 的产物都要缓存：agent .so 按 abi 各编一份，缓存键不再跟 release_abi 走
+          key: maafw-${{ inputs.maa_version }}
 
       - name: 准备 MaaFramework Android 动态库
         env:
           GITHUB_TOKEN: ${{ github.token }}
           MAA_VERSION: ${{ inputs.maa_version }}
-          RELEASE_ABI: ${{ inputs.release_abi }}
         run: |
           set -euo pipefail
-          python3 scripts/setup_maa_framework.py --tag "${MAA_VERSION}" --abi "${RELEASE_ABI}"
+          # 铺满 aarch64 与 x86_64：下一步的 agent 交叉编译按 ABI 各拿一份 libMaaAgentServer.so
+          python3 scripts/setup_maa_framework.py --tag "${MAA_VERSION}" --abi all
 
       - name: 交叉编译 libpetit_agent.so 并校验 16KB 页对齐
         shell: pwsh
@@ -247,7 +259,8 @@ jobs:
           NDK_VERSION: ${{ inputs.ndk_version }}
         run: |
           $ndkDir = Join-Path $env:ANDROID_HOME "ndk" $env:NDK_VERSION
-          & ./scripts/build-agent.ps1 -AndroidOnly -MaaVersion $env:MAA_VERSION -NdkDir $ndkDir
+          # -Abi all：每个 APK 都要自带自己的 libpetit_agent.so，缺了在设备上 prepare() 直接失败
+          & ./scripts/build-agent.ps1 -AndroidOnly -Abi all -MaaVersion $env:MAA_VERSION -NdkDir $ndkDir
 
       - name: 配置 Gradle 与构建缓存
         uses: gradle/actions/setup-gradle@v4
@@ -402,6 +415,7 @@ jobs:
           BUILD_PACKS: ${{ inputs.build_resource_packs }}
           RESOLVED_VERSION: ${{ steps.meta.outputs.resolved_version }}
           RELEASE_ABI: ${{ inputs.release_abi }}
+          APK_LABEL: ${{ inputs.apk_label }}
         run: |
           set -euo pipefail
           rm -rf ci-dist
@@ -414,9 +428,37 @@ jobs:
               echo "::error::未在 app/build/outputs/apk/release 找到 APK 产物"
               exit 1
             fi
-            apk_name="PetitMeow-${RESOLVED_VERSION}-${RELEASE_ABI}.apk"
+            # 以包内 lib/<abi>/ 为准：这是唯一不能被配置掩盖的事实，abiFilters 配错也不会骗过它
+            apk_abis=$(unzip -Z1 "${src_apk}" | grep '^lib/' | cut -d/ -f2 | sort -u | tr '\n' ' ')
+            apk_abis="${apk_abis% }"
+            expected_abis=$(tr ',' '\n' <<< "${RELEASE_ABI}" | sed '/^$/d' | sort -u | tr '\n' ' ')
+            expected_abis="${expected_abis% }"
+            if [[ -z "${apk_abis}" ]]; then
+              echo "::error::$([ -n "${src_apk}" ] && basename "${src_apk}") 里没有任何 lib/<abi>/，native 依赖没进包"
+              exit 1
+            fi
+            if [[ "${apk_abis}" != "${expected_abis}" ]]; then
+              echo "::error::APK 内 ABI（${apk_abis}）与 release_abi（${expected_abis}）不一致"
+              exit 1
+            fi
+            label="${APK_LABEL}"
+            if [[ -z "${label}" ]]; then
+              label="${RELEASE_ABI//,/-}"
+            fi
+            # universal 的资产名是不带任何 ABI 标记的那一份，更新检查会把“唯一没有标记的 apk”
+            # 当成 universal 兜底；标签写错会让单 ABI 包抢占这个位置，两边一起跑错
+            if [[ "${label}" == "universal" && "${apk_abis}" != *" "* ]]; then
+              echo "::error::标签为 universal 的包必须包含多个 ABI，实际只有：${apk_abis}"
+              exit 1
+            fi
+            if [[ "${label}" != "universal" && "${apk_abis}" == *" "* ]]; then
+              echo "::error::多 ABI 包（${apk_abis}）的标签必须是 universal，而不是 ${label}"
+              exit 1
+            fi
+            apk_name="PetitMeow-${RESOLVED_VERSION}-${label}.apk"
             cp "${src_apk}" "ci-dist/${apk_name}"
             (cd ci-dist && sha256sum "${apk_name}" > "${apk_name}.sha256")
+            echo "[OK] ${apk_name}  ABI: ${apk_abis}"
             apksigner_bin=$(find "${ANDROID_HOME}/build-tools" -name apksigner -type f | sort -V | tail -n 1 || true)
             if [[ -n "${apksigner_bin}" ]]; then
               "${apksigner_bin}" verify --print-certs "ci-dist/${apk_name}"
@@ -428,10 +470,8 @@ jobs:
             pwsh -NoProfile -File scripts/build-resource-pack.ps1 -NoModels -OutDir ci-dist
           fi
 
-          (
-            cd ci-dist
-            LC_ALL=C ls -1 *.apk *.zip 2>/dev/null | xargs -r sha256sum > SHA256SUMS.txt
-          )
+          # SHA256SUMS.txt 不在这里生成：多 ABI 是多个并行 job，各写一份只会在合并时互相覆盖
+          # 汇总清单由最终发布 job 对合并后的产物统一生成
           echo "apk_filename=${apk_name}" >> "${GITHUB_OUTPUT}"
           ls -lh ci-dist
 
