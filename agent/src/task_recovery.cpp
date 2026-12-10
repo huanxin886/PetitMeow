@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <optional>
 #include <string>
@@ -492,22 +493,90 @@ bool has_circular_close_x_cue(const ImageView& frame_bgr, const Rect& close_roi)
     return dark_disc_white_x || light_disc_dark_x;
 }
 
-// <0.05ms 右上关闭 × 或右侧背包/图鉴浅米白面板预门控（严保正常 3D 主世界帧 0 模板匹配、0 OCR）。
-bool has_right_panel_or_close_x_visual_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
+struct RightPanelCue {
+    bool big_panel = false;         // 右侧大块浅米白卡片面板（背包/仓库/图鉴/消耗品）
+    bool modal_x = false;           // 深色圆底板 + 白 × 的小弹窗式关闭钮
+    std::optional<Point> close_pt;  // 面板右上角 × 的实测中心，直接作为点击目标
+};
+
+// 真机「消耗品/背包」面板的关闭钮是裸深棕色笔画（中心一点浅色圆点），与资源模板 ui/close_x.png
+// （深色底板 + 白 ×）形态不同，模板匹配 CC 在面板帧上恒不命中；这里改用几何特征直判，
+// 顺带给出真实可点坐标，避免写死坐标把点击落到空白面板上。
+std::optional<Point> locate_top_right_close_x(const ImageView& frame_bgr,
+                                              const CoordMapper& mapper) noexcept {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) {
-        return false;
+        return std::nullopt;
     }
-    // 线索 1：右上角实测关闭钮 (1212, 54)（兼顾默认 close_button (1212, 46)）圆底 × 几何特征。
+    const Rect roi = detail::map_720(mapper, 1180.0, 6.0, 88.0, 80.0)
+                         .clamped(frame_bgr.width(), frame_bgr.height());
+    if (roi.w < 12 || roi.h < 12) {
+        return std::nullopt;
+    }
+    const int sc = frame_bgr.channels();
+    int dark = 0;
+    int min_x = roi.right();
+    int max_x = -1;
+    int min_y = roi.bottom();
+    int max_y = -1;
+    for (int y = roi.y; y < roi.bottom(); y += 2) {
+        const std::uint8_t* row = frame_bgr.row(y);
+        for (int x = roi.x; x < roi.right(); x += 2) {
+            const std::uint8_t* p = row + x * sc;
+            if (((29 * p[0] + 150 * p[1] + 77 * p[2]) >> 8) > 100) {
+                continue;
+            }
+            ++dark;
+            min_x = std::min(min_x, x);
+            max_x = std::max(max_x, x);
+            min_y = std::min(min_y, y);
+            max_y = std::max(max_y, y);
+        }
+    }
+    const int w = max_x - min_x + 1;
+    const int h = max_y - min_y + 1;
+    const double s = std::max(0.25, mapper.scale());
+    const int min_side = std::max(8, static_cast<int>(std::lround(10.0 * s)));
+    const int max_side = std::max(min_side + 2, static_cast<int>(std::lround(34.0 * s)));
+    // 深色簇必须「小而方」：全黑加载屏、世界 HUD 图标群、进度条底槽的簇都远超此边长。
+    if (dark < 20 || w < min_side || h < min_side || w > max_side || h > max_side ||
+        std::abs(w - h) > std::max(6, static_cast<int>(std::lround(10.0 * s)))) {
+        return std::nullopt;
+    }
+    const double fill = static_cast<double>(dark) * 4.0 / static_cast<double>(w * h);
+    if (fill < 0.12) {
+        return std::nullopt;
+    }
+    // × 落在浅色圆底按钮上：簇四周取样点必须仍然亮，排除深色场景里的暗块。
+    const int pad = std::max(3, static_cast<int>(std::lround(4.0 * s)));
+    const std::array<Point, 4> around = {
+        Point{min_x - pad, min_y - pad}, Point{max_x + pad, min_y - pad},
+        Point{min_x - pad, max_y + pad}, Point{max_x + pad, max_y + pad},
+    };
+    for (const Point& pt : around) {
+        if (pt.x < 0 || pt.y < 0 || pt.x >= frame_bgr.width() || pt.y >= frame_bgr.height()) {
+            return std::nullopt;
+        }
+        const std::uint8_t* p = frame_bgr.ptr(pt.x, pt.y);
+        if (((29 * p[0] + 150 * p[1] + 77 * p[2]) >> 8) < 180) {
+            return std::nullopt;
+        }
+    }
+    return Point{(min_x + max_x) / 2, (min_y + max_y) / 2};
+}
+
+// <0.05ms 右侧背包/图鉴/仓库面板与右上关闭 × 的预门控（严保正常 3D 主世界帧 0 模板匹配、0 OCR）。
+RightPanelCue scan_right_panel_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
+    RightPanelCue cue{};
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return cue;
+    }
+    // 线索 1：小弹窗风格的深色圆底 + 白 × 关闭钮（实测 (1212, 54)，兼顾默认 close_button (1212, 46)）。
     const Rect close_roi_54 = detail::map_720(mapper, 1192.0, 34.0, 40.0, 40.0)
                                   .clamped(frame_bgr.width(), frame_bgr.height());
-    if (has_circular_close_x_cue(frame_bgr, close_roi_54)) {
-        return true;
-    }
     const Rect close_roi_46 = detail::map_720(mapper, 1192.0, 26.0, 40.0, 40.0)
                                   .clamped(frame_bgr.width(), frame_bgr.height());
-    if (has_circular_close_x_cue(frame_bgr, close_roi_46)) {
-        return true;
-    }
+    cue.modal_x = has_circular_close_x_cue(frame_bgr, close_roi_54) ||
+                  has_circular_close_x_cue(frame_bgr, close_roi_46);
 
     // 线索 2：右侧背包/仓库/图鉴大块浅米白卡片面板（步长 4 采样，同时排除全屏纯白过场）。
     const int sc = frame_bgr.channels();
@@ -547,11 +616,16 @@ bool has_right_panel_or_close_x_visual_cue(const ImageView& frame_bgr, const Coo
                 }
             }
             if (l_tot <= 0 || static_cast<double>(l_white) / static_cast<double>(l_tot) < 0.85) {
-                return true;
+                cue.big_panel = true;
             }
         }
     }
-    return false;
+
+    // 线索 3：只有前两条命中才做 × 定位，正常主世界热路径额外开销为 0。
+    if (cue.big_panel || cue.modal_x) {
+        cue.close_pt = locate_top_right_close_x(frame_bgr, mapper);
+    }
+    return cue;
 }
 
 FrameBlockState inspect_blocking_state(TaskContext& ctx, const ImageView& fv) {
@@ -596,38 +670,48 @@ FrameBlockState inspect_blocking_state(TaskContext& ctx, const ImageView& fv) {
     }
 
     // 误开背包/右侧面板检测：仅非空闲 HUD 且 <0.05ms 右上关闭 × / 右侧亮面板预门控命中后才进模板/OCR 精检。
-    if (!idle_hud && !st.has_phone_menu && !st.has_cream && !st.incoming_call.has_value() &&
-        has_right_panel_or_close_x_visual_cue(fv, *ctx.mapper)) {
-        if (ctx.vision != nullptr) {
-            if (const auto cx = ctx.vision->claim.find_close_x(fv, *ctx.mapper, 0.80); cx.has_value()) {
-                st.has_bag_or_panel = true;
-                st.panel_close_pt = *cx;
+    if (!idle_hud && !st.has_phone_menu && !st.has_cream && !st.incoming_call.has_value()) {
+        const RightPanelCue panel_cue = scan_right_panel_cue(fv, *ctx.mapper);
+        if (panel_cue.big_panel || panel_cue.modal_x) {
+            if (ctx.vision != nullptr) {
+                if (const auto cx = ctx.vision->claim.find_close_x(fv, *ctx.mapper, 0.80); cx.has_value()) {
+                    st.has_bag_or_panel = true;
+                    st.panel_close_pt = *cx;
+                }
             }
-        }
-        if (!st.has_bag_or_panel && ctx.ocr != nullptr) {
-            auto check_panel_ocr = [&](const Rect& roi) -> bool {
-                const auto hits = detail::ocr_roi(ctx, fv, roi);
-                if (hits.empty()) return false;
-                std::vector<std::string> texts;
-                texts.reserve(hits.size());
-                for (const auto& h : hits) {
-                    if (!h.text.empty()) texts.push_back(h.text);
-                }
-                // 注意：不得复用含「消耗」子串的通用付费禁词表，避免误杀背包合法页签「消耗品」；
-                // 此处仅排除付费确认与退出游戏对话框关键词，右上角 × 为纯关闭退出操作。
-                static const std::vector<std::string_view> kPanelForbid = {
-                    "购买", "续费", "充值", "退出游戏", "确定退出", "¥", "￥", "开通", "订阅",
+            if (!st.has_bag_or_panel && ctx.ocr != nullptr) {
+                auto check_panel_ocr = [&](const Rect& roi) -> bool {
+                    const auto hits = detail::ocr_roi(ctx, fv, roi);
+                    if (hits.empty()) return false;
+                    std::vector<std::string> texts;
+                    texts.reserve(hits.size());
+                    for (const auto& h : hits) {
+                        if (!h.text.empty()) texts.push_back(h.text);
+                    }
+                    // 注意：不得复用含「消耗」子串的通用付费禁词表，避免误杀背包合法页签「消耗品」；
+                    // 此处仅排除付费确认与退出游戏对话框关键词，右上角 × 为纯关闭退出操作。
+                    static const std::vector<std::string_view> kPanelForbid = {
+                        "购买", "续费", "充值", "退出游戏", "确定退出", "¥", "￥", "开通", "订阅",
+                    };
+                    if (contains_any_keyword(texts, kPanelForbid)) {
+                        return false;
+                    }
+                    return detail::find_ocr_any(hits, {"背包", "消耗品", "装备", "图鉴", "仓库"}).has_value();
                 };
-                if (contains_any_keyword(texts, kPanelForbid)) {
-                    return false;
+                const Rect right_top_roi = detail::map_720(*ctx.mapper, 680.0, 15.0, 540.0, 240.0);
+                const Rect left_top_roi = detail::map_720(*ctx.mapper, 60.0, 15.0, 320.0, 110.0);
+                if (check_panel_ocr(right_top_roi) || (!ctx.should_stop() && check_panel_ocr(left_top_roi))) {
+                    st.has_bag_or_panel = true;
+                    st.panel_close_pt =
+                        panel_cue.close_pt.value_or(detail::map_pt_720(*ctx.mapper, 1212.0, 54.0));
                 }
-                return detail::find_ocr_any(hits, {"背包", "消耗品", "装备", "图鉴", "仓库"}).has_value();
-            };
-            const Rect right_top_roi = detail::map_720(*ctx.mapper, 680.0, 15.0, 540.0, 240.0);
-            const Rect left_top_roi = detail::map_720(*ctx.mapper, 60.0, 15.0, 320.0, 110.0);
-            if (check_panel_ocr(right_top_roi) || (!ctx.should_stop() && check_panel_ocr(left_top_roi))) {
+            }
+            // 大块米白面板 + 已定位到 × 本身就是充分证据：面板帧上 close_x.png 模板恒不命中
+            // （真机 × 是裸深棕笔画，模板是深色底板 + 白 ×），OCR 也可能未就绪，
+            // 少了这条兜底就只剩「看着角色卡死到任务超时」。
+            if (!st.has_bag_or_panel && panel_cue.big_panel && panel_cue.close_pt.has_value()) {
                 st.has_bag_or_panel = true;
-                st.panel_close_pt = detail::map_pt_720(*ctx.mapper, 1212.0, 54.0);
+                st.panel_close_pt = *panel_cue.close_pt;
             }
         }
     }

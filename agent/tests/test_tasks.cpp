@@ -1,12 +1,17 @@
 #include "test_framework.hpp"
 
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <string>
 #include <vector>
 
 #include "petit/exploration_vision.hpp"
+#include "petit/png_loader.hpp"
+#include "petit/resource_resolver.hpp"
+#include "petit/water_vision.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/tasks.hpp"
 #include "petit/tasks_v2.hpp"
@@ -1030,5 +1035,152 @@ PETIT_TEST(TaskRecoveryAccidentalDialogueRescueBroadcastAndLockTopDownPitch) {
             EXPECT_EQ(tb.clicks[1], (petit::Point{1212, 54}));
             EXPECT_TRUE(tb.cam_dy_drags.empty());
         }
+    }
+}
+namespace {
+
+// 真机「消耗品」背包面板帧（pm-p 实测几何）：右侧米白卡片面板 + 裸深棕色 × 关闭钮。
+// 该 × 是笔画直接画在米白圆底上，与资源模板 ui/close_x.png（深色底板 + 白 ×）形态不同。
+petit::Image make_consumable_bag_panel_frame() {
+    petit::Image img(1280, 720, 3);
+    img.fill_bgr(70, 130, 82);                              // 主世界草地
+    img.fill_rect_bgr({0, 455, 800, 265}, 112, 173, 211);   // 沙滩
+    img.fill_rect_bgr({790, 14, 490, 646}, 203, 225, 229);  // 背包面板本体（实测 BGR）
+    img.fill_rect_bgr({34, 600, 210, 46}, 52, 62, 74);      // 左下「便携餐食包」徽章
+    // 右上角裸深棕 ×（真机 bbox 1204..1225 × 24..45，中心带一粒米白点）。
+    const int cx = 1214;
+    const int cy = 34;
+    for (int d = -10; d <= 10; ++d) {
+        for (int t = -3; t <= 3; ++t) {
+            img.set_bgr(cx + d + t, cy + d, 50, 71, 90);
+            img.set_bgr(cx + d + t, cy - d, 50, 71, 90);
+        }
+    }
+    for (int dy = -3; dy <= 3; ++dy) {
+        for (int dx = -3; dx <= 3; ++dx) {
+            if (dx * dx + dy * dy <= 9) img.set_bgr(cx + dx, cy + dy, 217, 250, 255);
+        }
+    }
+    return img;
+}
+
+// 正常 3D 主世界帧：草地 + 沙滩 + 右上角手机快捷图标（真机为橙色系，无深色 × 簇）。
+petit::Image make_beach_world_frame() {
+    petit::Image img(1280, 720, 3);
+    img.fill_bgr(70, 130, 82);
+    img.fill_rect_bgr({0, 455, 1280, 265}, 112, 173, 211);
+    img.fill_rect_bgr({30, 585, 200, 60}, 48, 60, 72);      // 左下摇杆底
+    img.fill_rect_bgr({1148, 24, 40, 40}, 92, 196, 233);    // 「络米足迹」快捷图标
+    img.fill_rect_bgr({1196, 24, 40, 40}, 92, 196, 233);    // 「背包」快捷图标
+    img.fill_rect_bgr({1096, 520, 120, 120}, 214, 232, 236); // 右下动作钮底盘
+    return img;
+}
+
+} // namespace
+
+// 回归：真机「消耗品」背包面板必须被判为需要自愈，且在 3s 内点掉（点的是面板右上真实 × 位置），
+// 全程 0 OCR 0 模板匹配；同时正常沙滩帧与「HUD 深色小图标」世界帧都不得误判。
+PETIT_TEST(TaskRecoveryConsumableBagPanelPixelRescue) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::DialogueDetector dd;
+
+    // 1. 背包面板帧（无 OCR、无视觉模板）-> 像素直判自愈，点击落在 (1214, 34) 附近。
+    {
+        FakeClock clock;
+        ScriptedTouchBackend tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        int ocr_calls = 0;
+        bool panel_open = true;
+        LambdaFrameSource frames([&]() {
+            if (panel_open && !tb.clicked_points.empty()) {
+                const auto& pt = tb.clicked_points.back();
+                if (std::abs(pt.x - 1214) <= 6 && std::abs(pt.y - 34) <= 6) panel_open = false;
+            }
+            return petit::Result<petit::Image>::success(panel_open ? make_consumable_bag_panel_frame()
+                                                                   : make_beach_world_frame());
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            ++ocr_calls;
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 10.0, false);
+        EXPECT_TRUE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_TRUE(panel_open == false);
+        EXPECT_TRUE(clock.t <= 3.0);      // 3s 内必须关掉
+        EXPECT_EQ(ocr_calls, 0);          // 像素直判，不依赖 OCR
+        EXPECT_EQ(tb.clicked_points.size(), std::size_t{1});
+        EXPECT_TRUE(std::abs(tb.clicked_points[0].x - 1214) <= 2);
+        EXPECT_TRUE(std::abs(tb.clicked_points[0].y - 34) <= 2);
+    }
+
+    // 2. 正常沙滩帧 -> 不阻塞、零点击、零 OCR（热路径 0 模板匹配、0 OCR 约束）。
+    {
+        FakeClock clock;
+        ScriptedTouchBackend tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        int ocr_calls = 0;
+        LambdaFrameSource frames([&]() {
+            return petit::Result<petit::Image>::success(make_beach_world_frame());
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            ++ocr_calls;
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 8.0, false);
+        EXPECT_FALSE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_EQ(r.actions_taken, 0);
+        EXPECT_EQ(ocr_calls, 0);
+        EXPECT_TRUE(tb.clicked_points.empty());
+    }
+
+    // 3. 世界帧右上角存在深色小图标（模拟 HUD 深色轮廓）-> 无米白面板时绝不当成背包面板点掉。
+    {
+        FakeClock clock;
+        ScriptedTouchBackend tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        int ocr_calls = 0;
+        LambdaFrameSource frames([&]() {
+            petit::Image img = make_beach_world_frame();
+            img.fill_rect_bgr({1204, 24, 21, 21}, 50, 71, 90);  // 小而方的深色块
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            ++ocr_calls;
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 8.0, false);
+        EXPECT_FALSE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_EQ(ocr_calls, 0);
+        EXPECT_TRUE(tb.clicked_points.empty());
     }
 }
