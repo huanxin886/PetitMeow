@@ -467,8 +467,10 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
 
     // 标题出现不等于页面渲染完：卡片区还在渐入时就判定角标会全落空。
     // 用识别确认卡片区/页签已出现再动手，而不是靠一个固定 sleep 去赌加载时长。
+    // 手机端手册页有本地缓存，首次进入或缓存回写时首帧可能是空壳，
+    // 因此给到 6s，并且每轮都重新抓帧，不能拿进页那一帧当结果。
     {
-        const double ready_deadline = ctx.clock->now_s() + 3.0;
+        const double ready_deadline = ctx.clock->now_s() + 6.0;
         bool cards_ready = false;
         const double ready_t0 = ctx.clock->now_s();
         while (!cards_ready && ctx.clock->now_s() < ready_deadline && !ctx.should_stop()) {
@@ -484,13 +486,18 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
             if (!cards_ready) ctx.clock->sleep_s(0.25);
         }
         if (cards_ready) {
+            // 就绪后必须刷新 cap：否则后面判角标用的还是进页那一帧，
+            // 会出现「页面确实有奖励却报无可领」的假阴性。
+            if (auto fresh = ctx.frames->capture(); fresh.ok() && !fresh.value.empty()) {
+                cap = std::move(fresh);
+            }
             detail::emit_info(ctx, "络米足迹手册页已就绪（等待 " +
                                        std::to_string(static_cast<int>(std::lround(
                                            (ctx.clock->now_s() - ready_t0) * 1000.0))) +
                                        "ms）");
         } else {
             res.ok = false;
-            res.message = "络米足迹手册页面未就绪（3s 内未见卡片区或页签）";
+            res.message = "络米足迹手册页面未就绪（6s 内未见卡片区或页签）";
             return res;
         }
     }
@@ -501,13 +508,11 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
     if (!cfg.daily_only && !ctx.should_stop()) {
         const bool on_daily_now =
             detail::find_ocr_roi(ctx, cap.value.view(), daily_banner_roi, {"每日足迹行为", "今日已走过星球"}).has_value();
-        const bool perm_has_badge =
-            has_orange_gift_cue(cap.value.view(), perm_tab_badge_roi) ||
-            (!on_daily_now && (ClaimVision::has_orange_jump_arrow(cap.value.view(), jump_down_roi, s) ||
-                               ClaimVision::has_orange_jump_arrow(cap.value.view(), jump_up_roi, s) ||
-                               has_orange_gift_cue(cap.value.view(), jump_down_roi) ||
-                               has_orange_gift_cue(cap.value.view(), jump_up_roi) ||
-                               !ClaimVision::find_footprints_yellow_cards(cap.value.view(), cards_roi, s).empty()));
+        // 不再用角标预判常驻页是否要扫：手机端页签角标非常小、又有渐入，
+        // 预判一漏就整段跳过，表现就是「页面明明有奖励却报无可领」。
+        // 已进入手册页就直接逐页签硬扫，让黄色卡片/「领取」自己说话。
+        const bool perm_has_badge = true;
+        (void)perm_has_badge;
         if (perm_has_badge) {
             if (on_daily_now) {
                 if (auto perm = detail::find_ocr_roi(ctx, cap.value.view(), top_tabs_roi, {"常驻"}); perm) {
@@ -706,10 +711,23 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                     const Point dp = detail::map_pt_720(*ctx.mapper, 384, 50);
                     (void)ctx.touch->click(dp.x, dp.y);
                 }
-                ctx.clock->sleep_s(0.75);
-                if (auto dchk = ctx.frames->capture(); dchk.ok() && !dchk.value.empty()) {
-                    switched_daily =
-                        detail::find_ocr_roi(ctx, dchk.value.view(), daily_banner_roi, {"每日足迹行为", "今日已走过星球"}).has_value();
+                // 每日页有渐入动画，固定 0.75s 往往还没刷出来。旧代码在这一拍判 false
+                // 就直接跳出，随后流程继续点其它东西/退出页面，
+                // 用户看到的就是「点了每日又立刻退出」。
+                // 改为轮询等待就绪，期间绝不点任何按钮。
+                for (int w = 0; w < 10 && !ctx.should_stop(); ++w) {
+                    ctx.clock->sleep_s(0.40);
+                    auto dchk = ctx.frames->capture();
+                    if (!dchk.ok() || dchk.value.empty()) continue;
+                    if (detail::find_ocr_roi(ctx, dchk.value.view(), daily_banner_roi,
+                                             {"每日足迹行为", "今日已走过星球"})
+                            .has_value()) {
+                        switched_daily = true;
+                        break;
+                    }
+                }
+                if (!switched_daily) {
+                    detail::emit_info(ctx, "「每日」页签 4s 内未就绪，本轮不领奖以免误点退出");
                 }
             }
             if (switched_daily) {
