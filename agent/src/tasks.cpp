@@ -316,7 +316,9 @@ void TaskContext::emit_log(std::string_view msg) const {
 }
 
 std::optional<std::string> extract_catch_name(const std::vector<std::string>& texts,
-                                              bool dialogue_only) {
+                                              bool dialogue_only,
+                                              std::size_t min_cp_len) {
+    if (min_cp_len < 1) min_cp_len = 1;
     std::vector<std::string> lines;
     for (const auto& t : texts) {
         std::string trimmed = trim_ascii_ws(t);
@@ -364,8 +366,8 @@ std::optional<std::string> extract_catch_name(const std::vector<std::string>& te
             std::size_t cp_len = 0;
             bool has_cjk = false;
             const std::string cand = filter_name_chars(codepoints_to_utf8(inner), cp_len, has_cjk);
-            if (cp_len >= 1 && cp_len <= 10 && has_cjk && !has_harvest_ignore_substring(cand)) {
-                return cand;
+            if (cp_len >= min_cp_len && cp_len <= 10 && has_cjk && !has_harvest_ignore_substring(cand)) {
+                return normalize_fish_name(cand);
             }
         }
     }
@@ -381,19 +383,115 @@ std::optional<std::string> extract_catch_name(const std::vector<std::string>& te
         std::size_t cp_len = 0;
         bool has_cjk = false;
         cleaned = filter_name_chars(cleaned, cp_len, has_cjk);
-        if (cp_len < 1 || cp_len > 10 || !has_cjk) {
+        if (cp_len < min_cp_len || cp_len > 10 || !has_cjk) {
             continue;
         }
         if (has_harvest_ignore_substring(cleaned)) {
             continue;
         }
-        return cleaned;
+        return normalize_fish_name(cleaned);
     }
     return std::nullopt;
 }
 
-std::string format_harvest_summary(const std::map<std::string, int>& counts, int total_catches) {
-    if (counts.empty()) {
+namespace {
+
+// 收线弹窗里左侧 x≈36~37、宽≤21px 的碎片是图标边缘被 OCR 切下的单字；
+// 真实鱼名起点 x≈54~65、宽 40~104px。整块 ROI 被读成单字则是弹窗已淡出。
+// 历史日志实证："豪"(0.10) 与 "主刺盖鱼"(0.999) 同批出现，取错一个即报错名。
+bool catch_ocr_hit_usable(const OcrHit& h, const Rect& roi) {
+    if (h.score < 0.55) return false;
+    if (roi.w > 0 && roi.h > 0) {
+        if (h.box.w >= roi.w * 9 / 10 && h.box.h >= roi.h * 9 / 10) return false;
+        if (h.box.x - roi.x <= 4) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+std::optional<std::string> extract_catch_name(const std::vector<OcrHit>& hits,
+                                              const Rect& roi,
+                                              bool dialogue_only) {
+    std::vector<std::string> texts;
+    texts.reserve(hits.size());
+    for (const auto& h : hits) {
+        if (!catch_ocr_hit_usable(h, roi)) continue;
+        texts.push_back(h.text);
+    }
+    if (texts.empty()) return std::nullopt;
+    return extract_catch_name(texts, dialogue_only, /*min_cp_len=*/2);
+}
+
+// OCR 在繁体字上更容易认错，而鱼种名的字高度重合：不归一的话
+// 「銀鯧」与「银鲳」会被当成两个鱼种计数，同一轮汇总里拆成两条。
+// 表只收实测出现过的字，不做全量繁简转换，避免误改未知的新鱼种名。
+namespace {
+
+// 用字符串字面量配对而不是手写码点：CJK 码点手算极易错位，而配对写错
+// 会把正常鱼名改成别的字，比不归一更糟。
+const std::map<std::uint32_t, std::uint32_t>& trad_to_simp_table() {
+    static const std::map<std::uint32_t, std::uint32_t> kTable = [] {
+        static constexpr std::pair<std::string_view, std::string_view> kPairs[] = {
+            {"魚", "鱼"}, {"鮭", "鲑"}, {"鯧", "鲳"}, {"鱒", "鳟"}, {"鯉", "鲤"},
+            {"鱸", "鲈"}, {"鰻", "鳗"}, {"鰍", "鳅"}, {"鮪", "鲔"}, {"鯛", "鲷"},
+            {"鱖", "鳜"}, {"鱈", "鳕"}, {"鯽", "鲫"}, {"鱔", "鳝"}, {"鰉", "鳇"},
+            {"鰭", "鳍"}, {"紅", "红"}, {"藍", "蓝"}, {"黃", "黄"}, {"銀", "银"},
+            {"東", "东"}, {"雲", "云"}, {"紋", "纹"}, {"龍", "龙"}, {"鱷", "鳄"},
+            {"帶", "带"}, {"麗", "丽"}, {"點", "点"}, {"線", "线"}, {"鱗", "鳞"},
+            {"雙", "双"}, {"條", "条"}, {"頭", "头"}, {"體", "体"}, {"烏", "乌"},
+            {"鰣", "鲥"}, {"槍", "枪"}, {"錦", "锦"}, {"鰺", "鲹"}, {"鰱", "鲢"},
+            {"鱅", "鳙"}, {"鯪", "鲮"}, {"鯖", "鲭"}, {"鰈", "蝶"}, {"鯰", "鲶"},
+            {"鮐", "鲐"}, {"鯕", "鲯"}, {"鯿", "鳊"}, {"鰷", "鲦"}, {"鱣", "鳣"},
+        };
+        std::map<std::uint32_t, std::uint32_t> m;
+        for (const auto& [from, to] : kPairs) {
+            const auto fc = utf8_to_codepoints(std::string(from));
+            const auto tc = utf8_to_codepoints(std::string(to));
+            if (fc.size() == 1 && tc.size() == 1) m.emplace(fc[0], tc[0]);
+        }
+        return m;
+    }();
+    return kTable;
+}
+
+constexpr std::pair<std::string_view, std::string_view> kOcrAliases[] = {
+    // 魟鱼类：OCR 把它读成形近的「红」
+    {"赤红", "赤魟"}, {"花尾燕红", "花尾燕魟"}, {"豹纹红", "豹纹魟"},
+    {"鞭尾红", "鞭尾魟"}, {"黑斑条尾红", "黑斑条尾魟"}, {"蓝斑条尾红", "蓝斑条尾魟"},
+    {"多鳞沙粒红", "多鳞沙粒魟"},
+    // 鲀鱼类：繁简混用把「鲀」读成「豚」
+    {"虎河豚", "虎河鲀"}, {"翻车豚", "翻车鲀"}, {"金球豚", "金球鲀"},
+    {"箱豚", "箱鲀"}, {"斑腰单孔豚", "斑腰单孔鲀"}, {"真多棘鳞豚", "真多棘鳞鲀"},
+    {"暗纹东方豚", "暗纹东方鲀"}, {"角扳机豚", "角扳机鲀"},
+    {"潜水艇河豚", "潜水艇河鲀"},
+    // 其余实测出现的错字/异体
+    {"松球鱼", "松毬鱼"}, {"黑珍珠鳉", "黑珍珠鱂"}, {"红杉鱼", "红衫鱼"},
+    {"玫瑰䰾", "玫瑰鿕"}, {"玫瑰鲃", "玫瑰鿕"},
+};
+
+}  // namespace
+
+std::string normalize_fish_name(std::string_view raw) {
+    const std::string trimmed = trim_ascii_ws(std::string(raw));
+    if (trimmed.empty()) return {};
+    // 逐码点替换，不能按字节：一个 CJK 字三字节，换字节会错位。
+    const auto& table = trad_to_simp_table();
+    const auto cps = utf8_to_codepoints(trimmed);
+    std::vector<std::uint32_t> out;
+    out.reserve(cps.size());
+    for (std::uint32_t cp : cps) {
+        const auto it = table.find(cp);
+        out.push_back(it == table.end() ? cp : it->second);
+    }
+    const std::string simplified = codepoints_to_utf8(out);
+    for (const auto& [from, to] : kOcrAliases) {
+        if (simplified == from) return std::string(to);
+    }
+    return simplified;
+}
+
+std::string format_harvest_summary(const std::map<std::string, int>& counts, int total_catches) {    if (counts.empty()) {
         return {};
     }
     std::vector<std::pair<std::string, int>> items(counts.begin(), counts.end());

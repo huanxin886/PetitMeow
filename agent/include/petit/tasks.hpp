@@ -145,7 +145,17 @@ struct TaskContext {
 };
 
 // 渔获名提取与统计汇总（UTF-8 安全）。
+// min_cp_len 默认 2：OCR 常把图标边缘或滑入动画边缘切成单字（"虹" 0.96、
+// "鱼" 0.99），单字不可能是完整鱼种名，当成名字用会让统计落到伪键上。
+// 鱼种名归一：繁转简 + 实测 OCR 错字修正。不归一的话同一鱼种的不同
+// OCR 变体会落成不同键，同一轮汇总里被拆成两条。
+std::string normalize_fish_name(std::string_view raw);
 std::optional<std::string> extract_catch_name(const std::vector<std::string>& texts,
+                                              bool dialogue_only = false,
+                                              std::size_t min_cp_len = 2);
+// 带分数/位置的版本：直接拒掉低分碎片、整块 ROI 与贴左边框的单字碎片。
+std::optional<std::string> extract_catch_name(const std::vector<OcrHit>& hits,
+                                              const Rect& roi,
                                               bool dialogue_only = false);
 std::string format_harvest_summary(const std::map<std::string, int>& counts, int total_catches);
 
