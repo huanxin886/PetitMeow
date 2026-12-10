@@ -880,11 +880,13 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
     };
 
     // 发现四向离屏小箭头时沿指示方向反向拖图追踪（防乒乓，未命中时回退原地保持后续坐标系一致）。
+    // 步数从 4 提到 8：岛屿跨度 208×144 格 @ 0.6m，单步最多 220px，
+    // 4 步盖不住一个岛直径，玩家在远侧时永远追不到，只能靠后面的螺旋盲扫。
     auto follow_offscreen = [&](Vec2d init_dir) -> std::optional<PlayerArrowHit> {
         Vec2d cur_dir = init_dir;
         std::optional<Vec2d> prev_dir;
         std::vector<MapSwipeCmd> executed;
-        for (int step = 0; step < 4 && !ctx.should_stop(); ++step) {
+        for (int step = 0; step < 8 && !ctx.should_stop(); ++step) {
             if (prev_dir.has_value() && (prev_dir->x * cur_dir.x + prev_dir->y * cur_dir.y) <= -0.5) break;
             const MapSwipeCmd sw = compute_offscreen_follow_swipe(cur_dir, fw, fh);
             if (std::hypot(static_cast<double>(sw.to.x - sw.from.x),
@@ -937,6 +939,48 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
         }
     }
 
+    // 名字导向搜索：玩家名字标签始终在箭头正上方，只要能把名字拖到屏幕中心，
+    // 箭头就回到视口。旧逻辑只在名字与箭头同屏时才用名字（locate_player_adaptive
+    // 的 Tier 3），名字在屏上但箭头在视口外时什么都不做，于是用户看到的就是
+    // 「打开了 M 地图却不往玩家名字那里滑，只靠盲螺旋扫」。
+    if (!calib.self_player_name.empty() && full_cb && fw > 0 && fh > 0) {
+        const std::string want = calib.self_player_name;
+        const Point center{fw / 2, fh / 2};
+        for (int step = 0; step < 6 && !ctx.should_stop(); ++step) {
+            auto cap = ctx.frames->capture();
+            if (!cap.ok() || cap.value.empty()) break;
+            const auto hits = full_cb(cap.value.view(),
+                                      Rect{0, 0, cap.value.width(), cap.value.height()});
+            std::optional<Rect> label;
+            for (const auto& h : hits) {
+                if (h.text.find(want) == std::string::npos) continue;
+                if (h.box.w < 12 || h.box.h < 6) continue;
+                if (h.score > 0.0 && h.score < 0.45) continue;
+                label = h.box;
+                break;
+            }
+            if (!label.has_value()) break;
+            const Point lc{label->x + label->w / 2, label->y + label->h / 2};
+            const double dx = center.x - lc.x;
+            const double dy = center.y - lc.y;
+            if (std::hypot(dx, dy) < 60.0) break;
+            // 单段拖拽限幅 220px，超出拆成多段，避免一次拉太远把名字甩出视口。
+            const double seg = 200.0;
+            const double len = std::hypot(dx, dy);
+            const double k = std::min(1.0, seg / len);
+            const int x0 = center.x;
+            const int y0 = center.y;
+            const int x1 = std::clamp(x0 + static_cast<int>(std::lround(dx * k)), 20, fw - 20);
+            const int y1 = std::clamp(y0 + static_cast<int>(std::lround(dy * k)), 100, fh - 120);
+            (void)ctx.touch->swipe(x0, y0, x1, y1, 300, 0);
+            sleep_interruptible(ctx, 0.28);
+            auto [res, fr] = inspect_frame(/*is_panned=*/true);
+            if (res.found) {
+                if (auto hit = project_found(fr, res.player); hit.has_value()) return hit;
+            }
+        }
+    }
+
     if (auto hit = sweep(plan_directed_map_swipes({predicted_pose.x, predicted_pose.y}, meta, fw, fh), 0.30);
         hit.has_value()) {
         return hit;
@@ -957,7 +1001,7 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
     const int est_rows = (meta.pano_h > 0 && fh > 0) ? std::max(3, (meta.pano_h + fh - 1) / fh) : 3;
     const int est_cols = (meta.pano_w > 0 && fw > 0) ? std::max(3, (meta.pano_w + fw - 1) / fw) : 3;
     const auto [clamped_r, clamped_c] = clamp_reprobe_grid(est_rows, est_cols);
-    const int max_rings = std::clamp(std::max(clamped_r, clamped_c) / 2, 1, 2);
+    const int max_rings = std::clamp(std::max(clamped_r, clamped_c) / 2, 1, 4);
     return sweep(plan_spiral_map_swipes(max_rings, fw, fh), 0.28);
 }
 
