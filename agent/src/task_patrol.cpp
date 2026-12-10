@@ -633,12 +633,13 @@ void center_camera_on_fish(TaskContext& ctx,
     bool rotated_any = false;
     const double init_dx_720 = (static_cast<double>(target.cx) - center_x) / s;
     const double init_dy_up_720 = (player_y - static_cast<double>(target.cy)) / s;
-    // 转屏门槛原为 60px，等于鱼稍偏就转一次：转屏 ~0.5-1s + 重新检测 + 重新锁目标
-    // + 钓完转回来，实测占掉每竿 35-40s 找鱼时间里的大头。而抛竿圈本来就能从
-    // 屏幕中心滑到鱼身上（微调就是干这个的），实测 200~450px 的鱼也全都抛得到。
-    // 放到 150px：只在鱼快出屏时才转，其余直接瞄。
-    constexpr double kCenterTolPx = 150.0;
-    const bool originally_off_axis = (std::abs(init_dx_720) > kCenterTolPx || init_dy_up_720 < 40.0);
+    // 准星从屏幕中心能滑的距离实测只有 70~105px 就撞到屏幕限位（日志「浮标触及限位」），
+    // 所以居中容差必须落在这个范围内：60px 在预算内，150px 会让准星够不到鱼身。
+    // 注意真正把准星出生点搬到鱼旁边的不是转屏，而是下文那段朝向对齐（step_move 轻推）。
+    constexpr double kCenterTolPx = 90.0;
+    // 朝向对齐门槛与转屏门槛解耦：鱼偏 60px 以上就该轻推摇杆把准星出生点往鱼身搬，
+    // 否则即使判定「不需要转屏」，准星仍从屏幕中心出发，碰不到 100px 外的鱼。
+    const bool need_face_align = (std::abs(init_dx_720) > 60.0 || init_dy_up_720 < 40.0);
 
     for (int iter = 0; iter < max_iters && !ctx.should_stop(); ++iter) {
         const double dx_720 = (static_cast<double>(target.cx) - center_x) / s;
@@ -702,7 +703,7 @@ void center_camera_on_fish(TaskContext& ctx,
     }
 
     // 转屏居中后轻推左摇杆让角色正面朝向鱼影（仅 0.11s 微调，不冲进水里），随后重捕一帧锁定精准鱼影坐标。
-    if ((rotated_any || originally_off_axis) && !ctx.should_stop()) {
+    if ((rotated_any || need_face_align) && !ctx.should_stop()) {
         const double face_angle = std::atan2(static_cast<double>(target.cy) - player_y,
                                              static_cast<double>(target.cx) - center_x);
         (void)stick.step_move(face_angle, 0.48, 0.09, /*release_after=*/true);
@@ -3068,10 +3069,15 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                    ? rsc.raw_deep_mask_small
                                    : rsc.ocean.mask_small;
                     };
-                    // 估距只在极端情况触发：阈值 600px，实测 200~450px 的鱼全都抛得到
+                    // 靠岸辅助的触发阈值必须与下面的拒绝门一致。approach 在 step 0 只用
+                    // trigger_dist 判早退（task_patrol.cpp 里 dist<=stop_dist 直接 break，
+                    // steps_taken 保持 0，hit_waterline/stalled 都不会置位），所以只要
+                    // trigger(600) 大于拒绝门(480)，480~600 这段永远「0 步」直接返回，
+                    // 靠岸逻辑对主路径是空操作。两者用同一个常量。
+                    constexpr double kRejectDist720 = 480.0;
                     const ApproachFishResult ap = approach_fish_in_topdown_view(
                         ctx, stick, target, reacquire_fn, coast_water_mask_fn,
-                        /*trigger_dist_720=*/600.0, /*ideal_dist_720=*/480.0,
+                        /*trigger_dist_720=*/kRejectDist720, /*ideal_dist_720=*/kRejectDist720 - 120.0,
                         /*max_steps=*/1, &pre_aim_cam_dx);
                     if (coast_patrol_use_map_nav && std::abs(pre_aim_cam_dx) >= 1.0) {
                         nav::record_cam_drag_yaw(nav, pre_aim_cam_dx);
@@ -3092,25 +3098,22 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         if (coast_patrol_use_map_nav) nav_trk.reset(ctx.clock->now_s());
                         continue;
                     }
-                    // 实测浮标出生 135px + 前推 110px + 命中半径 25px 可覆盖至 ~265px，
-                    // 但真机验证 283px 仍能稳定命中，360px 是否真的够不着没有证据。
-                    // 先把跳过门槛放宽到 340/360，用实测把真实射程探出来，而不是按推算砍掉。
-                    // 实测拒绝日志全是 366/374/416/464/512px 这条距离判定：角色已经站到
-                    // 水边（hit_waterline/stalled）走不动了，但鱼还在他前面。用户真机验证
-                    // 450px 仍能抛中，而拒绝掉一个鱼影同样要花 5-10 秒（跟过去、发现走不动、转回）。
-                    // 放到 480：多出来的抛竿就算一半落空，也比白白放过划算。
-                    if (ctx.vision && ctx.vision->bobber.has_templates() &&
-                        ((ap.hit_waterline && est_dist_720 > 480) || est_dist_720 > 480)) {
+                    // est 是屏幕空间估算量（锚点固定、检测 ROI 上界 min_y_720=65），不是
+                    // 真实抛竿距离：偏屏越远 est 越大，而准星只滑得动 ~100px，所以远 est
+                    // 多半意味着「转屏没收敛」，不是「鱼太远」。
+                    if (ctx.vision && ctx.vision->bobber.has_templates() && est_dist_720 > kRejectDist720) {
                         detail::emit_info(ctx, ap.hit_waterline
                                                    ? ("俯视估距 " + std::to_string(est_dist_720) +
-                                                      "px 已抵水岸但仍超移动端抛竿极限（>265px），跳过远海鱼影继续巡海")
+                                                      "px 已抵水岸仍超抛竿门限（" +
+                                                      std::to_string(static_cast<int>(kRejectDist720)) +
+                                                      "px），跳过继续巡海")
                                                    : (ap.stalled
-                                                          ? ("靠岸步进位移过小或无法继续拉近（" + std::to_string(ap.steps_taken) +
-                                                             " 步后仍距 " + std::to_string(est_dist_720) +
-                                                             "px），恢复原方向继续巡海")
-                                                          : ("沿鱼影方向跟进 " + std::to_string(ap.steps_taken) +
-                                                             " 步后仍距 " + std::to_string(est_dist_720) +
-                                                             "px（受地形所限超出抛竿极限），恢复原方向继续巡海")));
+                                                          ? ("靠岸步进位移过小，无法继续拉近（" +
+                                                             std::to_string(ap.steps_taken) + " 步后仍距 " +
+                                                             std::to_string(est_dist_720) + "px），恢复原方向继续巡海")
+                                                          : ("未触发靠岸（" + std::to_string(ap.steps_taken) +
+                                                             " 步）但估距仍超门限 " + std::to_string(est_dist_720) +
+                                                             "px，恢复原方向继续巡海")));
                         exclude_xy = Point{target.cx, target.cy};
                         if (!ctx.should_stop() && std::abs(pre_aim_cam_dx) >= 15.0) {
                             (void)stick.drag_camera(-pre_aim_cam_dx, 0.0, 5, 0.018, /*resume_move=*/false);
