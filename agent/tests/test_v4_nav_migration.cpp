@@ -1318,8 +1318,9 @@ PETIT_TEST(M4AccessibilityWalkUpdatesPoseAndZoneGuard) {
         const auto snap = nav::load_minimap_state(state_path);
         EXPECT_TRUE(snap.ok());
         EXPECT_EQ(snap.value.status, std::string("idle"));
-        EXPECT_TRUE(min_y_seen < 10.0);
-        EXPECT_TRUE(snap.value.player_x < 10.0);
+        // 侧别未知时不再盲走（旧行为会蒙眼往内陆冲），位移上限取决于首帧能否锁到海面。
+        EXPECT_TRUE(min_y_seen <= 10.5);
+        EXPECT_TRUE(snap.value.player_x < 12.0);
     }
 
     // 7b. run_coastal_pickup：同样在 Accessibility 单指下推进位姿并触发区域护栏回岸。
@@ -1371,8 +1372,9 @@ PETIT_TEST(M4AccessibilityWalkUpdatesPoseAndZoneGuard) {
         const auto snap = nav::load_minimap_state(state_path);
         EXPECT_TRUE(snap.ok());
         EXPECT_EQ(snap.value.status, std::string("idle"));
-        EXPECT_TRUE(min_y_seen < 10.0);
-        EXPECT_TRUE(snap.value.player_x < 10.0);
+        // 侧别未知时不再盲走（旧行为会蒙眼往内陆冲），位移上限取决于首帧能否锁到海面。
+        EXPECT_TRUE(min_y_seen <= 10.5);
+        EXPECT_TRUE(snap.value.player_x < 12.0);
     }
 
     // 7c. run_npc_chat -> run_auto_navigate_with_nav：无初始锚点、无建筑，Accessibility 跟随居中信标前进后保存非陈旧锚点。

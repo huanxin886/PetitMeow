@@ -179,6 +179,17 @@ struct IslandMeta {
     int pano_w = 0;
     int pano_h = 0;
     bool use_spherical_unwarp = false;
+    // PR #54 Tier-A 最大放大网格拼接标记：为 true 时 reprobe_player_on_map 同样切最大放大 '+' 进行同尺度配准。
+    bool flat_max_zoom = false;
+    // 地图重建档位与 B（游戏缓存地形）溯源；terrain_only=true 时只有 grid.bin，
+    // 没有 pano_rect/objects，寻路可用但砍树必须显式拒绝。
+    std::string rebuild_tier = "original";
+    bool terrain_only = false;
+    bool bpp_used = false;
+    std::string bpp_uid;
+    std::string bpp_navmesh;
+    std::string bpp_source_root;
+    std::vector<std::string> bpp_missing_layers;
     Mat3 h_rect = Mat3::identity();
     std::int64_t updated_at = 0; // Unix epoch seconds
 
@@ -288,9 +299,14 @@ struct UserMapOverrides {
 
 // calibration.json 运动学与定位标定参数（未标定初值对齐手机端外圈实测移速：满推 ~1.31 / 慢走 ~0.77 tiles/s）。
 struct CalibrationData {
+    // 未标定初值。三档比例按真机内存坐标实测校准（同一台机、60fps 去重后按速度阈值分档）：
+    //   walk 2.989 m/s / sprint 4.180 m/s / slow 0.875 m/s，比例 1 : 1.398 : 0.293。
+    // v_walk 保持 1.30 不动：它的单位是建图 tile 而不是世界格，tile 对应的米数
+    // 由建图时的 tile_size_px 与全景尺度共同决定，需要实建一次图才能定，不能直接套 m/s。
+    // 但 sprint 与 slow 相对 walk 的比例是与尺度无关的，可以直接用实测值。
     double v_walk = 1.30;             // tiles / s
-    double v_sprint = 1.65;           // tiles / s
-    double v_slow_walk = 0.75;        // tiles / s（多速度平地标定慢走档）
+    double v_sprint = 1.82;           // tiles / s（实测 1.398×walk）
+    double v_slow_walk = 0.75;        // tiles / s（摇杆内圈档，不是 Ctrl 的 0.293×）
     double deg_per_camera_px = 0.25;  // deg / 720p px
     double arrow_foot_offset_px = 18.0;
     double px_to_tile_vo = 0.015;     // 3D 主画面像素位移 -> tile 位移

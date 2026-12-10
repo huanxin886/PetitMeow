@@ -68,20 +68,39 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
 
   build:
-    name: 构建发布版 APK 与资源包
+    name: 构建发布版 APK（${{ matrix.label }}）与资源包
     needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        # 每条腿一次独立 Gradle 调用：ndk.abiFilters 决定 BuildConfig.MAFW_PACKAGE_ABI，
+        # 更新检查按它选资产，所以单 ABI 包必须真只编一个 ABI（splits 会把同一个 variant
+        # 的所有 split 都标成 universal，arm64 用户每次更新都会被换发大包）
+        include:
+          - abi: arm64-v8a
+            label: arm64-v8a
+            primary: true
+          - abi: x86_64
+            label: x86_64
+            primary: false
+          # 两条腿都编，出一个不带 ABI 标记的通用包：universal 安装包只认这种资产名
+          - abi: arm64-v8a,x86_64
+            label: universal
+            primary: false
     uses: ./.github/workflows/_build-and-check.yml
     permissions:
       contents: read
     with:
-      run_unit_tests: true
+      run_unit_tests: ${{ matrix.primary }}
       build_apk: true
-      build_resource_packs: true
+      build_resource_packs: ${{ matrix.primary }}
       upload_artifacts: true
-      artifact_name: petitmeow-release-${{ needs.prepare.outputs.version_name }}
+      artifact_name: petitmeow-release-${{ needs.prepare.outputs.version_name }}-${{ matrix.label }}
       artifact_retention_days: 30
       version_name: ${{ needs.prepare.outputs.version_name }}
       checkout_ref: ${{ needs.prepare.outputs.head_sha }}
+      release_abi: ${{ matrix.abi }}
+      apk_label: ${{ matrix.label }}
       # 正式版默认强校验正式签名密钥，防止误发临时签名正式包
       allow_ephemeral_signing: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_ephemeral_signing == true }}
     secrets: inherit
@@ -98,8 +117,16 @@ jobs:
       - name: 下载构建产物
         uses: actions/download-artifact@v4
         with:
-          name: petitmeow-release-${{ needs.prepare.outputs.version_name }}
+          pattern: petitmeow-release-${{ needs.prepare.outputs.version_name }}-*
           path: release-assets
+          merge-multiple: true
+
+      - name: 汇总产物校验和
+        run: |
+          set -euo pipefail
+          cd release-assets
+          LC_ALL=C ls -1 *.apk *.zip 2>/dev/null | xargs -r sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: 创建 GitHub Release
         env:
@@ -110,7 +137,6 @@ jobs:
           HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
           HEAD_SHORT: ${{ needs.prepare.outputs.head_short }}
           VERSION_CODE: ${{ needs.build.outputs.version_code }}
-          APK_FILE: ${{ needs.build.outputs.apk_filename }}
           MANIFEST_VER: ${{ needs.build.outputs.manifest_version }}
           SIGNING_MODE: ${{ needs.build.outputs.signing_mode }}
         run: |
@@ -127,10 +153,25 @@ jobs:
             echo ""
             echo "| 文件 | 说明 |"
             echo "| :--- | :--- |"
-            echo "| \`${APK_FILE}\` | Android \`arm64-v8a\` 安装包（内置完整资源、模型与 \`libpetit_agent.so\`） |"
+            # 按实际产出的 APK 逐个列，新增 ABI 时这段不用跟着改
+            while IFS= read -r apk; do
+              case "${apk}" in
+                *-universal.apk)
+                  desc='多 ABI 通用包（`arm64-v8a` + `x86_64`，真机与模拟器都装这个也行，体积更大）' ;;
+                *-arm64-v8a.apk)
+                  desc='Android `arm64-v8a` 安装包（真机首选，内置完整资源、模型与 `libpetit_agent.so`）' ;;
+                *-x86_64.apk)
+                  desc='Android `x86_64` 安装包（模拟器用，内置完整资源、模型与 `libpetit_agent.so`）' ;;
+                *)
+                  desc='Android 安装包' ;;
+              esac
+              echo "| \`$(basename "${apk}")\` | ${desc} |"
+            done < <(LC_ALL=C ls -1 release-assets/*.apk)
             echo "| \`petitmeow-resource-v${MANIFEST_VER}.zip\` | 独立 PI V2 完整资源包 |"
             echo "| \`petitmeow-resource-v${MANIFEST_VER}-lite.zip\` | 独立 PI V2 精简资源包（不含 ONNX 模型） |"
             echo "| \`SHA256SUMS.txt\` | 全部产物 SHA-256 校验值 |"
+            echo ""
+            echo "> **装哪个包**：应用内「设置 → 更新检查」按已装包的 ABI 自动挑，装 `arm64-v8a` 的只会收到 `arm64-v8a`，装 `universal` 的只会收到 `universal`。同版本号、同签名时换包可直接覆盖安装；跨签名（如临时签名的预览版）才需先卸载。"
             echo ""
             echo "> **国内高速下载**：首次下载若 GitHub 访问缓慢，可通过 [Mirror酱](https://mirrorchyan.com/zh/projects?rid=PetitMeow) 高速下载；应用内「设置 → 更新检查」同样支持配置 Mirror酱 CDK 一键加速更新。GitHub Releases 永久免费直下。"
             echo ""

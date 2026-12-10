@@ -4,7 +4,7 @@
     "action": "Custom",
     "custom_action": "PetitIslandMapInit",
     "custom_action_param": {
-      "sweep_mode": "adaptive_ocean",
+      "sweep_mode": "flat_grid",
       "use_spherical_unwarp": true,
       "grid_cols": 3,
       "grid_rows": 3,
@@ -12,10 +12,9 @@
       "top_inset_ratio": 0.0,
       "tile_size_px": 32.0,
       "preserve_overrides": true,
-      "run_auto_calibration": true,
+      "run_auto_calibration": false,
       "assume_min_zoom": false,
       "manual_zoom_grace_s": 8,
-      "pinch_steps": 6,
       "fallback_island_name": "island"
     },
     "timeout": 600000
@@ -26,7 +25,7 @@
     "custom_action": "PetitIslandMapUpdate",
     "custom_action_param": {
       "island_id": "",
-      "sweep_mode": "adaptive_ocean",
+      "sweep_mode": "flat_grid",
       "use_spherical_unwarp": true,
       "grid_cols": 3,
       "grid_rows": 3,
@@ -35,8 +34,7 @@
       "tile_size_px": 32.0,
       "fruit_match_radius_tiles": 0.45,
       "assume_min_zoom": false,
-      "manual_zoom_grace_s": 8,
-      "pinch_steps": 6
+      "manual_zoom_grace_s": 8
     },
     "timeout": 600000
   },

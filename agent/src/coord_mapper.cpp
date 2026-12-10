@@ -5,7 +5,9 @@
 #include <cmath>
 #include <fstream>
 #include <sstream>
+#include <vector>
 
+#include "petit/image.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/resource_resolver.hpp"
 
@@ -176,6 +178,60 @@ Result<Insets> CoordMapper::parse_safe_insets(std::string_view text) {
         start = (comma == std::string_view::npos) ? text.size() : (comma + 1);
     }
     return Result<Insets>::success(Insets{vals[0], vals[1], vals[2], vals[3]});
+}
+
+Insets CoordMapper::detect_pillarbox_insets(const ImageView& frame_bgr, Insets base) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return base;
+    }
+    const int fw = frame_bgr.width();
+    const int fh = frame_bgr.height();
+    if (fw < 64 || fh < 36 || static_cast<double>(fw) / static_cast<double>(fh) <= 1.80) {
+        return base;
+    }
+    const int target_16_9_w = static_cast<int>(std::lround(static_cast<double>(fh) * (16.0 / 9.0)));
+    const int max_bar = std::clamp((fw - target_16_9_w) / 2 + 24, 0, fw / 3);
+    if (max_bar < 8) {
+        return base;
+    }
+
+    // 采样 y∈[14%..86%]，自动跳过右上角虚拟屏悬浮关闭 ×（如 1600x720 下 (1536,61)）与顶部性能条。
+    const int y0 = std::clamp(fh * 14 / 100, 0, fh - 1);
+    const int y1 = std::clamp(fh * 86 / 100, y0 + 1, fh);
+    const int y_step = std::max(1, (y1 - y0) / 96);
+    const int ch = frame_bgr.channels();
+    std::vector<std::uint8_t> col_max;
+    col_max.reserve(static_cast<std::size_t>((y1 - y0) / y_step + 2));
+
+    auto is_black_pillar_col = [&](int x) -> bool {
+        col_max.clear();
+        for (int y = y0; y < y1; y += y_step) {
+            const std::uint8_t* p = frame_bgr.row(y) + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+            col_max.push_back(std::max({p[0], p[1], p[2]}));
+        }
+        if (col_max.empty()) return false;
+        const std::size_t idx95 = std::min(col_max.size() - 1u, (col_max.size() * 95u) / 100u);
+        std::nth_element(col_max.begin(), col_max.begin() + static_cast<std::ptrdiff_t>(idx95), col_max.end());
+        return col_max[idx95] <= 16u;
+    };
+
+    int det_left = 0;
+    while (det_left < max_bar && is_black_pillar_col(det_left)) {
+        ++det_left;
+    }
+    int det_right = 0;
+    while (det_right < max_bar && is_black_pillar_col(fw - 1 - det_right)) {
+        ++det_right;
+    }
+    if (det_left < 8 && det_right < 8) {
+        return base;
+    }
+    const int eff_left = std::max(base.left, det_left);
+    const int eff_right = std::max(base.right, det_right);
+    if (fw - eff_left - eff_right < static_cast<int>(std::lround(static_cast<double>(fh) * 1.50))) {
+        return base;
+    }
+    return Insets{eff_left, base.top, eff_right, base.bottom};
 }
 
 std::optional<Anchor> CoordMapper::parse_anchor(std::string_view name) {

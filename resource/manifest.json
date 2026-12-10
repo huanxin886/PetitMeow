@@ -1,6 +1,6 @@
 {
   "name": "petitmeow-resource",
-  "version": "0.3.2",
+  "version": "0.3.4",
   "format_version": 1,
   "interface_version": 2,
   "pi_root_layout": {
@@ -12,7 +12,7 @@
     "count": 28,
     "groups": 6,
     "presets": 6,
-    "options": 142
+    "options": 148
   },
   "anchors": {
     "path": "resource/presets/default_anchors.json",

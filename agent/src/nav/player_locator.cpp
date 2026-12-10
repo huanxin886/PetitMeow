@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/coord_mapper.hpp"
 #include "petit/nav/spherical_stitch.hpp"
 #include "player_locator_detail.hpp"
 
@@ -58,11 +59,84 @@ std::string ascii_lower(std::string_view sv) {
     return out;
 }
 
-Rect scale_rect_1280(const Rect& r, int w, int h) {
-    const int x0 = std::clamp(static_cast<int>(std::lround(r.x * static_cast<double>(w) / 1280.0)), 0, std::max(0, w - 1));
-    const int y0 = std::clamp(static_cast<int>(std::lround(r.y * static_cast<double>(h) / 720.0)), 0, std::max(0, h - 1));
-    const int x1 = std::clamp(static_cast<int>(std::lround((r.x + r.w) * static_cast<double>(w) / 1280.0)), x0 + 1, w);
-    const int y1 = std::clamp(static_cast<int>(std::lround((r.y + r.h) * static_cast<double>(h) / 720.0)), y0 + 1, h);
+// 解码 UTF-8 为 Unicode 码点序列（便于单字昵称计数、剥离离屏三角符号与字符级编辑距离）。
+std::vector<std::uint32_t> decode_utf8_codepoints(std::string_view sv) {
+    std::vector<std::uint32_t> cps;
+    cps.reserve(sv.size());
+    std::size_t i = 0;
+    while (i < sv.size()) {
+        const auto b0 = static_cast<unsigned char>(sv[i]);
+        if (b0 < 0x80u) {
+            cps.push_back(b0);
+            ++i;
+        } else if ((b0 & 0xE0u) == 0xC0u && i + 1u < sv.size()) {
+            const std::uint32_t cp = ((b0 & 0x1Fu) << 6) | (static_cast<unsigned char>(sv[i + 1u]) & 0x3Fu);
+            cps.push_back(cp);
+            i += 2u;
+        } else if ((b0 & 0xF0u) == 0xE0u && i + 2u < sv.size()) {
+            const std::uint32_t cp = ((b0 & 0x0Fu) << 12) |
+                                     ((static_cast<unsigned char>(sv[i + 1u]) & 0x3Fu) << 6) |
+                                     (static_cast<unsigned char>(sv[i + 2u]) & 0x3Fu);
+            cps.push_back(cp);
+            i += 3u;
+        } else if ((b0 & 0xF8u) == 0xF0u && i + 3u < sv.size()) {
+            const std::uint32_t cp = ((b0 & 0x07u) << 18) |
+                                     ((static_cast<unsigned char>(sv[i + 1u]) & 0x3Fu) << 12) |
+                                     ((static_cast<unsigned char>(sv[i + 2u]) & 0x3Fu) << 6) |
+                                     (static_cast<unsigned char>(sv[i + 3u]) & 0x3Fu);
+            cps.push_back(cp);
+            i += 4u;
+        } else {
+            ++i;
+        }
+    }
+    return cps;
+}
+
+void append_utf8_codepoint(std::string& out, std::uint32_t cp) {
+    if (cp < 0x80u) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800u) {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x10000u) {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+bool is_ignorable_arrow_or_punct_cp(std::uint32_t cp) noexcept {
+    if (cp < 0x80u) {
+        const bool is_dig = (cp >= '0' && cp <= '9');
+        const bool is_alp = (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z');
+        const bool is_sym = (cp == '_' || cp == '-');
+        return !is_dig && !is_alp && !is_sym;
+    }
+    // 剔除 OCR 把离屏白色小箭头（▶/◀/▲/▼/▸/◂/·/•）或全角标点粘进名字的噪声码点。
+    if ((cp >= 0x25A0u && cp <= 0x25FFu) || (cp >= 0x2000u && cp <= 0x206Fu) ||
+        (cp >= 0x3000u && cp <= 0x303Fu) || (cp >= 0xFF00u && cp <= 0xFF0Fu) ||
+        (cp >= 0xFF1Au && cp <= 0xFF20u) || cp == 0x00B7u) {
+        return true;
+    }
+    return false;
+}
+
+Rect scale_rect_in_act_1280(const Rect& r, const Rect& act) {
+    if (act.empty()) return {};
+    const int x0 = std::clamp(act.x + static_cast<int>(std::lround(r.x * static_cast<double>(act.w) / 1280.0)),
+                              act.x, std::max(act.x, act.right() - 1));
+    const int y0 = std::clamp(act.y + static_cast<int>(std::lround(r.y * static_cast<double>(act.h) / 720.0)),
+                              act.y, std::max(act.y, act.bottom() - 1));
+    const int x1 = std::clamp(act.x + static_cast<int>(std::lround((r.x + r.w) * static_cast<double>(act.w) / 1280.0)),
+                              x0 + 1, act.right());
+    const int y1 = std::clamp(act.y + static_cast<int>(std::lround((r.y + r.h) * static_cast<double>(act.h) / 720.0)),
+                              y0 + 1, act.bottom());
     return {x0, y0, x1 - x0, y1 - y0};
 }
 
@@ -114,61 +188,65 @@ double polygon_area(const std::vector<Vec2d>& poly) {
 } // namespace
 
 HsvLabCache HsvLabCache::build(const ImageView& bgr) {
-        HsvLabCache c;
-        c.w = bgr.width();
-        c.h = bgr.height();
-        const std::size_t n = static_cast<std::size_t>(c.w) * static_cast<std::size_t>(c.h);
-        c.h_u8.resize(n);
-        c.s_u8.resize(n);
-        c.v_u8.resize(n);
-        c.l_u8.resize(n);
-        c.a_u8.resize(n);
-        c.b_u8.resize(n);
-        for (int y = 0; y < c.h; ++y) {
-            const std::uint8_t* sr = bgr.row(y);
-            const std::size_t row_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(c.w);
-            for (int x = 0; x < c.w; ++x) {
-                const std::uint8_t* p = sr + static_cast<std::size_t>(x) * 3u;
-                std::uint8_t hv = 0, sv = 0, vv = 0;
-                bgr_to_hsv_pixel(p[0], p[1], p[2], hv, sv, vv);
-                double lf = 0.0, af = 0.0, bf = 0.0;
-                bgr_to_lab_pixel(p[0], p[1], p[2], lf, af, bf);
-                const std::size_t idx = row_off + static_cast<std::size_t>(x);
-                c.h_u8[idx] = hv;
-                c.s_u8[idx] = sv;
-                c.v_u8[idx] = vv;
-                c.l_u8[idx] = static_cast<std::uint8_t>(std::clamp(std::lround(lf * 2.55), 0L, 255L));
-                c.a_u8[idx] = static_cast<std::uint8_t>(std::clamp(std::lround(af + 128.0), 0L, 255L));
-                c.b_u8[idx] = static_cast<std::uint8_t>(std::clamp(std::lround(bf + 128.0), 0L, 255L));
-            }
+    HsvLabCache c;
+    c.w = bgr.width();
+    c.h = bgr.height();
+    const std::size_t n = static_cast<std::size_t>(c.w) * static_cast<std::size_t>(c.h);
+    c.h_u8.resize(n);
+    c.s_u8.resize(n);
+    c.v_u8.resize(n);
+    c.l_u8.resize(n);
+    c.a_u8.resize(n);
+    c.b_u8.resize(n);
+    for (int y = 0; y < c.h; ++y) {
+        const std::uint8_t* sr = bgr.row(y);
+        const std::size_t row_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(c.w);
+        for (int x = 0; x < c.w; ++x) {
+            const std::uint8_t* p = sr + static_cast<std::size_t>(x) * 3u;
+            std::uint8_t hv = 0, sv = 0, vv = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], hv, sv, vv);
+            double lf = 0.0, af = 0.0, bf = 0.0;
+            bgr_to_lab_pixel(p[0], p[1], p[2], lf, af, bf);
+            const std::size_t idx = row_off + static_cast<std::size_t>(x);
+            c.h_u8[idx] = hv;
+            c.s_u8[idx] = sv;
+            c.v_u8[idx] = vv;
+            c.l_u8[idx] = static_cast<std::uint8_t>(std::clamp(std::lround(lf * 2.55), 0L, 255L));
+            c.a_u8[idx] = static_cast<std::uint8_t>(std::clamp(std::lround(af + 128.0), 0L, 255L));
+            c.b_u8[idx] = static_cast<std::uint8_t>(std::clamp(std::lround(bf + 128.0), 0L, 255L));
         }
-        return c;
     }
+    return c;
+}
 
-std::string clean_name_token(std::string_view raw, std::string_view planet_name) {
-    std::string s = trim_copy(raw);
+std::string clean_name_token(std::string_view raw,
+                             std::string_view planet_name,
+                             bool allow_single_char) {
+    const std::string s = trim_copy(raw);
     if (s.empty()) return {};
-    // 剔除常见空白与 ASCII 标点符号，保留 UTF-8 中文/字母/数字。
+    const auto cps = decode_utf8_codepoints(s);
     std::string out;
     out.reserve(s.size());
     bool all_digits = true;
-    int alnum_or_utf8 = 0;
-    for (std::size_t i = 0; i < s.size(); ++i) {
-        const auto c = static_cast<unsigned char>(s[i]);
-        if (c < 0x80u) {
-            const bool is_dig = (c >= '0' && c <= '9');
-            const bool is_alp = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-            if (!is_dig && !is_alp) continue;
-            if (!is_dig) all_digits = false;
-            ++alnum_or_utf8;
-            out.push_back(static_cast<char>(c));
+    int valid_cp_count = 0;
+    std::uint32_t first_cp = 0;
+
+    for (std::uint32_t cp : cps) {
+        if (is_ignorable_arrow_or_punct_cp(cp)) continue;
+        if (cp < 0x80u) {
+            if (!(cp >= '0' && cp <= '9')) all_digits = false;
         } else {
             all_digits = false;
-            ++alnum_or_utf8;
-            out.push_back(static_cast<char>(c));
         }
+        if (valid_cp_count == 0) first_cp = cp;
+        ++valid_cp_count;
+        append_utf8_codepoint(out, cp);
     }
-    if (out.empty() || all_digits || alnum_or_utf8 < 2) return {};
+
+    const int min_cps = allow_single_char ? 1 : 2;
+    if (out.empty() || all_digits || valid_cp_count < min_cps) return {};
+    if (valid_cp_count == 1 && (first_cp == 'x' || first_cp == 'X')) return {};
+
     const std::string low = ascii_lower(out);
     for (const auto sw : kUiNameStopwords) {
         if (low.find(sw) != std::string::npos) return {};
@@ -176,7 +254,7 @@ std::string clean_name_token(std::string_view raw, std::string_view planet_name)
     if (!planet_name.empty()) {
         const std::string plow = ascii_lower(planet_name);
         if (!plow.empty() && plow != "home" && plow != "island" &&
-            (low == plow || (low.size() >= 2u && plow.find(low) != std::string::npos))) {
+            (low == plow || (valid_cp_count >= 2 && plow.find(low) != std::string::npos))) {
             return {};
         }
     }
@@ -188,28 +266,58 @@ double fuzzy_name_sim(std::string_view obs_raw, std::string_view tgt_raw) {
     const std::string t = ascii_lower(tgt_raw);
     if (o.empty() || t.empty()) return 0.0;
     if (o == t) return 1.0;
+
+    const auto oc = decode_utf8_codepoints(o);
+    const auto tc = decode_utf8_codepoints(t);
+    if (oc.empty() || tc.empty()) return 0.0;
+
     if (o.find(t) != std::string::npos || t.find(o) != std::string::npos) {
-        return 0.82 * static_cast<double>(std::min(o.size(), t.size())) /
-               static_cast<double>(std::max(o.size(), t.size()));
+        return std::max(0.55,
+                        0.85 * static_cast<double>(std::min(oc.size(), tc.size())) /
+                            static_cast<double>(std::max(oc.size(), tc.size())));
     }
-    // UTF-8 字节级编辑距离近似（短昵称单字错识兜底）。
-    if (o.size() <= 48u && t.size() <= 48u) {
-        std::vector<int> prev(t.size() + 1u), cur(t.size() + 1u);
-        for (std::size_t j = 0; j <= t.size(); ++j) prev[j] = static_cast<int>(j);
-        for (std::size_t i = 1; i <= o.size(); ++i) {
+
+    // Unicode 码点级编辑距离（修复 2 字中文短昵称错 1 字即差 3 字节被误判为 0.0 的问题）。
+    if (oc.size() <= 24u && tc.size() <= 24u) {
+        std::vector<int> prev(tc.size() + 1u), cur(tc.size() + 1u);
+        for (std::size_t j = 0; j <= tc.size(); ++j) prev[j] = static_cast<int>(j);
+        for (std::size_t i = 1; i <= oc.size(); ++i) {
             cur[0] = static_cast<int>(i);
-            for (std::size_t j = 1; j <= t.size(); ++j) {
-                const int cost = (o[i - 1u] == t[j - 1u]) ? 0 : 1;
+            for (std::size_t j = 1; j <= tc.size(); ++j) {
+                const int cost = (oc[i - 1u] == tc[j - 1u]) ? 0 : 1;
                 cur[j] = std::min({prev[j] + 1, cur[j - 1u] + 1, prev[j - 1u] + cost});
             }
             prev.swap(cur);
         }
-        const int dist = prev[t.size()];
-        if (dist <= 3 && std::min(o.size(), t.size()) >= 3u) {
-            return std::max(0.55, 0.86 - 0.08 * static_cast<double>(dist - 1));
+        const int dist = prev[tc.size()];
+        const int max_len = static_cast<int>(std::max(oc.size(), tc.size()));
+        const int min_len = static_cast<int>(std::min(oc.size(), tc.size()));
+        if (min_len >= 2 && dist == 1) {
+            return (max_len == 2) ? 0.62 : std::max(0.65, 1.0 - static_cast<double>(dist) / max_len);
+        }
+        if (min_len >= 3 && dist <= 2) {
+            return std::max(0.55, 1.0 - 0.35 * static_cast<double>(dist));
         }
     }
     return 0.0;
+}
+
+Rect active_16_9_frame_rect(const ImageView& bgr,
+                            std::optional<bool> apply_ui_mask,
+                            bool* out_is_full) {
+    const int w = bgr.width();
+    const int h = bgr.height();
+    const Insets ins = (w >= 960 && h >= 540) ? CoordMapper::detect_pillarbox_insets(bgr) : Insets{};
+    const int ax = std::clamp(ins.left, 0, std::max(0, w - 1));
+    const int ay = std::clamp(ins.top, 0, std::max(0, h - 1));
+    const int aw = std::max(1, w - ax - std::max(0, ins.right));
+    const int ah = std::max(1, h - ay - std::max(0, ins.bottom));
+    const bool is_full = apply_ui_mask.has_value()
+                             ? *apply_ui_mask
+                             : (aw >= 960 && ah >= 540 &&
+                                std::abs((static_cast<double>(aw) / static_cast<double>(ah)) - (16.0 / 9.0)) < 0.25);
+    if (out_is_full != nullptr) *out_is_full = is_full;
+    return is_full ? Rect{ax, ay, aw, ah} : Rect{0, 0, w, h};
 }
 
 bool is_full_16_9_frame(int w, int h, std::optional<bool> apply_ui_mask) {
@@ -217,15 +325,16 @@ bool is_full_16_9_frame(int w, int h, std::optional<bool> apply_ui_mask) {
     return w >= 960 && h >= 540 && std::abs((static_cast<double>(w) / static_cast<double>(h)) - (16.0 / 9.0)) < 0.25;
 }
 
-Rect viewport_rect_for_frame(int w, int h, bool is_full) {
-    if (!is_full) return {0, 0, w, h};
-    return scale_rect_1280(kAdaptiveMapViewport1280, w, h);
+Rect viewport_rect_for_frame(const Rect& act, bool is_full) {
+    if (!is_full) return act;
+    return scale_rect_in_act_1280(kAdaptiveMapViewport1280, act);
 }
 
-bool in_fixed_ui_zone(double cx, double cy, int w, int h, bool is_full) {
+bool in_fixed_ui_zone(double cx, double cy, const Rect& act, bool is_full) {
     if (!is_full) return false;
-    const double nx = cx * (1280.0 / static_cast<double>(std::max(1, w)));
-    const double ny = cy * (720.0 / static_cast<double>(std::max(1, h)));
+    if (cx < act.x || cx >= act.right() || cy < act.y || cy >= act.bottom()) return true;
+    const double nx = (cx - static_cast<double>(act.x)) * (1280.0 / static_cast<double>(std::max(1, act.w)));
+    const double ny = (cy - static_cast<double>(act.y)) * (720.0 / static_cast<double>(std::max(1, act.h)));
     if (ny < 8.0 || ny >= 570.0) return true;
     for (const Rect& ex : kFixedUiExclusions1280) {
         if (nx >= ex.x && nx < ex.right() && ny >= ex.y && ny < ex.bottom()) {
@@ -235,16 +344,16 @@ bool in_fixed_ui_zone(double cx, double cy, int w, int h, bool is_full) {
     return false;
 }
 
-std::vector<std::uint8_t> build_search_roi_mask(int w, int h, bool is_full) {
+std::vector<std::uint8_t> build_search_roi_mask(int w, int h, const Rect& act, bool is_full) {
     std::vector<std::uint8_t> mask(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), is_full ? 0 : 1);
     if (!is_full) return mask;
-    const Rect vp = scale_rect_1280(kAdaptiveMapViewport1280, w, h);
+    const Rect vp = scale_rect_in_act_1280(kAdaptiveMapViewport1280, act).clamped(w, h);
     for (int y = vp.y; y < vp.bottom(); ++y) {
         std::uint8_t* mr = mask.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
         for (int x = vp.x; x < vp.right(); ++x) mr[x] = 1;
     }
     for (const Rect& ex : kFixedUiExclusions1280) {
-        const Rect sr = scale_rect_1280(ex, w, h);
+        const Rect sr = scale_rect_in_act_1280(ex, act).clamped(w, h);
         for (int y = sr.y; y < sr.bottom(); ++y) {
             std::uint8_t* mr = mask.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
             for (int x = sr.x; x < sr.right(); ++x) mr[x] = 0;
@@ -400,8 +509,6 @@ TriangleYawResult extract_yaw_from_points(const std::vector<Point>& pts, double 
     const double e0 = edges[0].len;
     const double e1 = edges[1].len;
     const double e2 = edges[2].len;
-    // 对称离群边比规则：比较最长边离群度 r_long=e0/e1 与最短边离群度 r_short=e1/e2，
-    // 同时正确解出扁宽钝角三角（南北向）与瘦长锐角三角（东西向实机箭头）。
     const double r_long = (e1 > 1e-6) ? (e0 / e1) : 0.0;
     const double r_short = (e2 > 1e-6) ? (e1 / e2) : 0.0;
     Vec2d apex{};
@@ -466,8 +573,9 @@ std::vector<PlayerArrowHit> detect_all_map_player_arrows(const ImageView& map_bg
 
     const int w = view.width();
     const int h = view.height();
-    const bool is_full = is_full_16_9_frame(w, h, apply_ui_mask);
-    const std::vector<std::uint8_t> roi_mask = build_search_roi_mask(w, h, is_full);
+    bool is_full = false;
+    const Rect act = active_16_9_frame_rect(view, apply_ui_mask, &is_full);
+    const std::vector<std::uint8_t> roi_mask = build_search_roi_mask(w, h, act, is_full);
     const HsvLabCache c = HsvLabCache::build(view);
 
     Image mask(w, h, PixelFormat::Gray8, 0);
@@ -477,9 +585,9 @@ std::vector<PlayerArrowHit> detect_all_map_player_arrows(const ImageView& map_bg
         for (int x = 0; x < w; ++x) {
             const std::size_t idx = roff + static_cast<std::size_t>(x);
             if (roi_mask[idx] == 0) continue;
-            // 冬季高光下饱和度可降至 ~121，故 S>=110 联合严格 CIE LAB(a>=138, b>=160) 兼顾高光并滤除浅金屋顶；
-            // 大地图左右及下缘径向暗角下橙箭头 V 可降至 135..168，边缘带叠加高饱和暗角橙分支避免漏检。
-            const bool near_vignette = (x < w * 28 / 100 || x >= w * 70 / 100 || y >= h * 62 / 100);
+            const bool near_vignette = ((x - act.x) < act.w * 28 / 100 ||
+                                        (x - act.x) >= act.w * 70 / 100 ||
+                                        (y - act.y) >= act.h * 62 / 100);
             const bool bright_orange = (c.h_u8[idx] >= 6 && c.h_u8[idx] <= 22 && c.s_u8[idx] >= 110 &&
                                         c.v_u8[idx] >= 170 && c.a_u8[idx] >= 138 && c.b_u8[idx] >= 160);
             const bool vignette_orange = near_vignette &&
@@ -499,7 +607,7 @@ std::vector<PlayerArrowHit> detect_all_map_player_arrows(const ImageView& map_bg
     vv.reserve(256);
     av.reserve(256);
     bv.reserve(256);
-    const double max_rel_area = std::max(35.0, 0.12 * static_cast<double>(w * h));
+    const double max_rel_area = std::max(35.0, 0.12 * static_cast<double>(act.w * act.h));
 
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
@@ -545,13 +653,10 @@ std::vector<PlayerArrowHit> detect_all_map_player_arrows(const ImageView& map_bg
             const int bw = max_x - min_x + 1;
             const int bh = max_y - min_y + 1;
             if (bw < 5 || bh < 5) continue;
-            if (static_cast<double>(std::max(bw, bh)) / static_cast<double>(std::min(bw, bh)) > 2.6) continue;
+            if (static_cast<double>(std::max(bw, bh)) / static_cast<double>(std::min(bw, bh)) > 2.8) continue;
             const double bbox_fill = static_cast<double>(area) / static_cast<double>(bw * bh);
             if (bbox_fill < 0.30 || bbox_fill > 0.88) continue;
 
-            // 中位色度守卫：拦截广场棕屋/篝火/立柱（V<=191）与浅金屋顶（LAB_a<=129），
-            // 适度放宽 V 下限至 196 兼容真机淡入后微暗橙箭头；边缘径向暗角带（x<28%/x>=70%/y>=62%）
-            // 对大面积高饱和箭头 (area>=100, S>=150, V>=140) 额外放行，防止南部/右侧边缘箭头漏检。
             const double med_s = median_u8(sv);
             const double med_v = median_u8(vv);
             const double med_a = median_u8(av);
@@ -559,8 +664,9 @@ std::vector<PlayerArrowHit> detect_all_map_player_arrows(const ImageView& map_bg
             const double cx = sx / static_cast<double>(area);
             const double cy = sy / static_cast<double>(area);
             const bool comp_in_vignette =
-                (cx < static_cast<double>(w) * 0.28 || cx >= static_cast<double>(w) * 0.70 ||
-                 cy >= static_cast<double>(h) * 0.62);
+                ((cx - act.x) < static_cast<double>(act.w) * 0.28 ||
+                 (cx - act.x) >= static_cast<double>(act.w) * 0.70 ||
+                 (cy - act.y) >= static_cast<double>(act.h) * 0.62);
             const bool pass_bright =
                 (med_s >= 118.0 && med_v >= 196.0 && med_a >= 140.0 && med_b >= 162.0);
             const bool pass_vignette =
@@ -613,14 +719,14 @@ std::optional<PlayerArrowHit> detect_map_player_arrow(
         return std::nullopt;
     }
 
-    const std::string target_name = trim_copy(self_player_name);
+    const std::string target_name = clean_name_token(self_player_name, {}, /*allow_single_char=*/true);
     if (hits.size() == 1u) {
         if (name_ocr_cb) {
             const Rect& b = hits[0].bbox_px;
             const Rect roi = Rect{b.x - 60, b.y - 56, b.w + 120, 48}
                                  .clamped(map_bgr.width(), map_bgr.height());
             if (!roi.empty()) {
-                hits[0].matched_name = trim_copy(name_ocr_cb(map_bgr, roi));
+                hits[0].matched_name = clean_name_token(name_ocr_cb(map_bgr, roi), {}, /*allow_single_char=*/true);
             }
         }
         return hits[0];
@@ -634,7 +740,7 @@ std::optional<PlayerArrowHit> detect_map_player_arrow(
             const Rect roi = Rect{b.x - 60, b.y - 56, b.w + 120, 48}
                                  .clamped(map_bgr.width(), map_bgr.height());
             if (roi.empty()) continue;
-            const std::string got = trim_copy(name_ocr_cb(map_bgr, roi));
+            const std::string got = clean_name_token(name_ocr_cb(map_bgr, roi), {}, /*allow_single_char=*/true);
             h.matched_name = got;
             const double sim = fuzzy_name_sim(got, target_name);
             if (sim > best_sim) {
@@ -669,23 +775,29 @@ MapSwipeCmd compute_offscreen_follow_swipe(Vec2d dir_xy,
                                            int view_h_px,
                                            double h_swipe_ratio,
                                            double v_swipe_ratio) {
-    const int cx = view_w_px / 2;
+    // 若是超宽屏（如 1600x720），围绕中央 16:9 游戏视口生成拖图起止点，避免触点落入两侧黑边无效区。
+    int eff_x0 = 0;
+    int eff_w = view_w_px;
+    if (view_w_px > 0 && view_h_px > 0 && static_cast<double>(view_w_px) / static_cast<double>(view_h_px) > 1.85) {
+        eff_w = static_cast<int>(std::lround(static_cast<double>(view_h_px) * (16.0 / 9.0)));
+        eff_x0 = std::max(0, (view_w_px - eff_w) / 2);
+    }
+    const int cx = eff_x0 + eff_w / 2;
     const int cy = static_cast<int>(std::lround(view_h_px * (290.0 / 720.0)));
-    if (std::hypot(dir_xy.x, dir_xy.y) < 1e-6 || view_w_px <= 0 || view_h_px <= 0) {
+    if (std::hypot(dir_xy.x, dir_xy.y) < 1e-6 || eff_w <= 0 || view_h_px <= 0) {
         return {{cx, cy}, {cx, cy}, 260};
     }
-    // 按主分量归一化至 1.0，使纯正交与 45° 斜向都能获得饱满位移；手指反向拖图将视口拉向玩家侧。
     const double scale_axis = std::max(std::abs(dir_xy.x), std::abs(dir_xy.y));
     const double ux = dir_xy.x / scale_axis;
     const double uy = dir_xy.y / scale_axis;
-    const double hx = std::clamp(view_w_px * h_swipe_ratio, view_w_px * 0.08, view_w_px * 0.65);
-    const double vy = std::clamp(view_h_px * v_swipe_ratio, view_h_px * 0.08, view_h_px * 0.50);
+    const double hx = std::clamp(eff_w * h_swipe_ratio, eff_w * 0.08, eff_w * 0.62);
+    const double vy = std::clamp(view_h_px * v_swipe_ratio, view_h_px * 0.08, view_h_px * 0.48);
     const double drag_x = -ux * hx;
     const double drag_y = -uy * vy;
-    const int min_x = static_cast<int>(std::lround(view_w_px * 0.11));
-    const int max_x = static_cast<int>(std::lround(view_w_px * 0.89));
+    const int min_x = eff_x0 + static_cast<int>(std::lround(eff_w * 0.11));
+    const int max_x = eff_x0 + static_cast<int>(std::lround(eff_w * 0.89));
     const int min_y = static_cast<int>(std::lround(view_h_px * 0.14));
-    const int max_y = static_cast<int>(std::lround(view_h_px * 0.67));
+    const int max_y = static_cast<int>(std::lround(view_h_px * 0.66));
     return {
         {std::clamp(static_cast<int>(std::lround(cx - drag_x * 0.5)), min_x, max_x),
          std::clamp(static_cast<int>(std::lround(cy - drag_y * 0.5)), min_y, max_y)},
@@ -740,17 +852,18 @@ std::optional<double> find_nearest_map_coast_bearing(const ImageView& map_bgr, V
 
     const int fw = view.width();
     const int fh = view.height();
-    const bool large_frame = (fw >= 640 && fh >= 360);
-    // 复用 map_coast_planner 全宽安全视口（72,30,1188,485），剔除 3 处固定 UI 角标以覆盖 360° 四向环海。
+    bool is_full = false;
+    const Rect act = active_16_9_frame_rect(view, std::nullopt, &is_full);
+    const bool large_frame = (act.w >= 640 && act.h >= 360);
     const Rect vp = large_frame
-                        ? scale_rect_1280({72, 30, 1188, 485}, fw, fh)
+                        ? scale_rect_in_act_1280({72, 30, 1188, 485}, act).clamped(fw, fh)
                         : Rect{0, 0, fw, fh};
     const int rw = vp.w;
     const int rh = vp.h;
     if (rw < 32 || rh < 32) return std::nullopt;
 
-    const double sx = static_cast<double>(fw) / 1280.0;
-    const double sy = static_cast<double>(fh) / 720.0;
+    const double sx = static_cast<double>(act.w) / 1280.0;
+    const double sy = static_cast<double>(act.h) / 720.0;
     Image water_blue(rw, rh, PixelFormat::Gray8, 0);
     Image water_olive(rw, rh, PixelFormat::Gray8, 0);
 
@@ -762,8 +875,8 @@ std::optional<double> find_nearest_map_coast_bearing(const ImageView& map_bgr, V
         for (int x = 0; x < rw; ++x) {
             const int gx = vp.x + x;
             if (large_frame) {
-                const double nx = static_cast<double>(gx) / sx;
-                const double ny = static_cast<double>(gy) / sy;
+                const double nx = static_cast<double>(gx - act.x) / sx;
+                const double ny = static_cast<double>(gy - act.y) / sy;
                 if ((nx < 240.0 && ny < 95.0) || (nx < 490.0 && ny >= 476.0) || (nx >= 900.0 && ny < 86.0)) {
                     continue;
                 }
@@ -780,13 +893,11 @@ std::optional<double> find_nearest_map_coast_bearing(const ImageView& map_bgr, V
             const int g_minus_b = g - b;
             const int g_minus_r = g - r;
 
-            // 1) 深海/中海 + 2) 浅海青绿带 + 3) 晴阴中饱和蓝海 + 4) 重度暗角深海兜底 (H∈[85,126], V<=48, S>=100)。
             const bool deep = (hh >= 88 && hh <= 124 && ss >= 145 && vv >= 20 && b_minus_r >= 26 && g_minus_b <= 35);
             const bool shallow = (hh >= 80 && hh <= 94 && ss >= 145 && vv >= 85 &&
                                   b_minus_r >= 45 && g_minus_r >= 55 && g_minus_b <= 45);
             const bool mid = (hh >= 90 && hh <= 124 && ss >= 110 && vv >= 105 && b_minus_r >= 42 && g_minus_b <= 30);
             const bool dark_vignette_sea = (hh >= 85 && hh <= 126 && vv <= 48 && ss >= 100);
-            // 5) 黄昏暖光橄榄绿外海候选（仅在未检测到昼/夜蓝青外海时启用，防止误伤日间绿草）。
             const bool golden_olive_sea = (hh >= 40 && hh <= 74 && ss >= 95 && vv >= 20 &&
                                            g_minus_r >= 12 && g_minus_b >= 8);
             if (deep || shallow || mid || dark_vignette_sea) {
@@ -798,7 +909,7 @@ std::optional<double> find_nearest_map_coast_bearing(const ImageView& map_bgr, V
         }
     }
 
-    // 开运算剥离 6..10px 细条蓝紫悬崖阶梯边，仅保留与视口 2px 外缘连通的大片外海连通域。
+    // 开运算剥离 6..10px 细条蓝紫悬崖阶梯边，仅保留与 16:9 有效视口 2px 外缘连通的大片外海连通域（剔除内陆水潭）。
     const int ksz = large_frame ? 5 : 3;
     const Image ell = make_ellipse_kernel(ksz, ksz);
     const double area_scale = static_cast<double>(rw * rh) / (899.0 * 485.0);
@@ -825,8 +936,8 @@ std::optional<double> find_nearest_map_coast_bearing(const ImageView& map_bgr, V
                     const Point p = q[head];
                     if (p.x < 2 || p.x >= rw - 2 || p.y < 2 || p.y >= rh - 2) ++border_hits;
                     for (int d = 0; d < 8; ++d) {
-                        const int nx = p.x + kDx8[d];
-                        const int ny = p.y + kDy8[d];
+                        const int nx = p.x + pl_detail::kDx8[d];
+                        const int ny = p.y + pl_detail::kDy8[d];
                         if (nx < 0 || ny < 0 || nx >= rw || ny >= rh) continue;
                         const auto nidx = static_cast<std::size_t>(ny * rw + nx);
                         if (visited[nidx] == 0 && opened.row(ny)[nx] != 0) {
@@ -847,7 +958,6 @@ std::optional<double> find_nearest_map_coast_bearing(const ImageView& map_bgr, V
     Image exterior;
     int total_ext = extract_exterior(water_blue, exterior);
     if (total_ext < min_ocean_px) {
-        // 暖黄昏物理双门控：仅在有效视口满足暖黄昏色温门控且候选外海区域平滑时启用橄榄绿外海。
         if (!detail::is_warm_sunset_map_scene(view.subview(vp))) {
             return std::nullopt;
         }
@@ -870,7 +980,6 @@ std::optional<double> find_nearest_map_coast_bearing(const ImageView& map_bgr, V
 
     const Image k3 = make_rect_kernel(3, 3);
     const Image eroded = erode_binary(exterior.view(), k3.view(), 1);
-
     const double px_r = player_px.x - static_cast<double>(vp.x);
     const double py_r = player_px.y - static_cast<double>(vp.y);
     double best_d2 = std::numeric_limits<double>::infinity();
@@ -911,7 +1020,6 @@ std::optional<double> find_nearest_map_coast_bearing(const ImageView& map_bgr, V
         }
     }
     if (!found_edge) return std::nullopt;
-
     const double dx = best_x - player_px.x;
     const double dy = best_y - player_px.y;
     if (std::hypot(dx, dy) < 1e-4) return 0.0;

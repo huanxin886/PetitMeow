@@ -223,27 +223,33 @@ PETIT_TEST(RedLinePulserTimingAndClearDebounce) {
     EXPECT_EQ(pulser.update(false, 0.0), petit::PulseAction::HoldContinuous);
     EXPECT_FALSE(pulser.should_be_released_for_capture());
 
-    // 见红线立即松键，延迟 60ms 才允许首次点按。
+    // 初见红线首帧立即松键卸除尖峰张力，经过 60ms 初始释放延迟后进入同步电脑端的「一收一顿」脉冲点拉。
     EXPECT_EQ(pulser.update(true, 1.000), petit::PulseAction::ReleaseAndWait);
     EXPECT_TRUE(pulser.should_be_released_for_capture());
     EXPECT_EQ(pulser.red_event_count(), 1);
-    EXPECT_EQ(pulser.update(true, 1.050), petit::PulseAction::ReleaseAndWait);
 
-    // 到达 1.060s 触发 45ms 点按，结束后冷却 115ms。
-    EXPECT_EQ(pulser.update(true, 1.060), petit::PulseAction::PulseTapNow);
-    pulser.mark_pulse_finished(1.105);
-    EXPECT_EQ(pulser.update(true, 1.210), petit::PulseAction::ReleaseAndWait);
-    EXPECT_EQ(pulser.update(true, 1.225), petit::PulseAction::PulseTapNow);
+    EXPECT_EQ(pulser.update(true, 1.040), petit::PulseAction::ReleaseAndWait);
+    EXPECT_EQ(pulser.update(true, 1.065), petit::PulseAction::PulseTapNow);
+    pulser.mark_pulse_finished(1.220); // 155ms 稳拉完成 -> 进入 45ms 松线间隙
+    EXPECT_EQ(pulser.update(true, 1.245), petit::PulseAction::ReleaseAndWait);
+    EXPECT_EQ(pulser.update(true, 1.270), petit::PulseAction::PulseTapNow);
+    pulser.mark_pulse_finished(1.425);
+    EXPECT_EQ(pulser.red_event_count(), 1);
 
-    // 仅 1 帧无红线保持松键；连续第 2 帧才恢复 HoldContinuous。
-    EXPECT_EQ(pulser.update(false, 1.280), petit::PulseAction::ReleaseAndWait);
+    // 连续 2 帧无红线才确认清除；首帧仍处于确认期，保持松键防抖。
+    EXPECT_EQ(pulser.update(false, 4.100), petit::PulseAction::ReleaseAndWait);
     EXPECT_TRUE(pulser.should_be_released_for_capture());
-    EXPECT_EQ(pulser.update(false, 1.330), petit::PulseAction::HoldContinuous);
+    EXPECT_EQ(pulser.update(false, 4.200), petit::PulseAction::HoldContinuous);
     EXPECT_FALSE(pulser.should_be_released_for_capture());
 
-    // 0.35s 去抖窗口内再次见红不重复累加 red_event_count。
-    EXPECT_EQ(pulser.update(true, 1.340), petit::PulseAction::ReleaseAndWait);
-    EXPECT_EQ(pulser.red_event_count(), 1);
+    // 无红线时恒按住全速收线。
+    EXPECT_EQ(pulser.update(false, 4.680), petit::PulseAction::HoldContinuous);
+    EXPECT_EQ(pulser.update(false, 9.000), petit::PulseAction::HoldContinuous);
+    EXPECT_FALSE(pulser.should_be_released_for_capture());
+
+    // 间隔超过 0.35s 再次见红，计为新的一次红线事件。
+    EXPECT_EQ(pulser.update(true, 9.050), petit::PulseAction::ReleaseAndWait);
+    EXPECT_EQ(pulser.red_event_count(), 2);
 }
 
 PETIT_TEST(FoodVisionHollowZeroSolidRejectToastAndKeywords) {

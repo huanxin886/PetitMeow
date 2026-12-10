@@ -904,8 +904,9 @@ PETIT_TEST(V6InlandNudgeBudgetAllBranches) {
     EXPECT_EQ(b_streak.max_stages, 0);
     EXPECT_NEAR(b_streak.min_ocean_ratio, 0.12, 1e-6);
 
-    // 3. 2D 缺海 (<0.14) -> {0, 0.14}
-    const auto b_2d_low = petit::select_inland_nudge_budget(true, 0, 0.13, 50.0, 0.0, 0.25, 50.0, 20.0);
+    // 3. 2D 缺海 (<0.05) -> {0, 0.14}；门槛已从 0.14 降到 0.05，因为浅滩边缘
+    //    ocean_ratio 天然就低，误判成死角会白白掉头。
+    const auto b_2d_low = petit::select_inland_nudge_budget(true, 0, 0.03, 50.0, 0.0, 0.25, 50.0, 20.0);
     EXPECT_EQ(b_2d_low.max_stages, 0);
     EXPECT_NEAR(b_2d_low.min_ocean_ratio, 0.14, 1e-6);
 
@@ -919,8 +920,8 @@ PETIT_TEST(V6InlandNudgeBudgetAllBranches) {
     EXPECT_EQ(b_2d_ok.max_stages, 1);
     EXPECT_NEAR(b_2d_ok.min_ocean_ratio, 0.14, 1e-6);
 
-    // 6. 1D 缺海 (<0.10) vs 正常 1D -> 0 阶 vs 3 阶 (阈值 0.12)
-    const auto b_1d_low = petit::select_inland_nudge_budget(false, 0, 0.09, 50.0, 0.0, 0.05, std::nullopt, 20.0);
+    // 6. 1D 缺海 (<0.05) vs 正常 1D -> 0 阶 vs 3 阶 (阈值 0.12)
+    const auto b_1d_low = petit::select_inland_nudge_budget(false, 0, 0.03, 50.0, 0.0, 0.05, std::nullopt, 20.0);
     EXPECT_EQ(b_1d_low.max_stages, 0);
     EXPECT_NEAR(b_1d_low.min_ocean_ratio, 0.12, 1e-6);
 
@@ -1801,3 +1802,64 @@ PETIT_TEST(V6FishingStatsStructuredMetricEvents) {
         EXPECT_TRUE(ev_end->find("duration_s")->as_double() >= ev_catch->find("duration_s")->as_double());
     }
 }
+
+PETIT_TEST(V7NightUltraLowNearshoreTidalAndPier) {
+    petit::CoordMapper mapper(320, 180);
+
+    // 1. 夜间极低画质宽翠绿赶海浅滩（左侧深海 + 中右大面积翡翠绿/暗绿斑驳浅滩）：
+    //    即使深海占比 >12%，也必须识别出 tidal_mask_small 与 on_tidal_flat=true，同时 raw_deep 保持纯深海不膨胀。
+    {
+        petit::Image tidal_frame = make_solid_bgr(320, 180, 95, 118, 36); // 夜间翡翠浅滩 (H≈81, S≈178, V≈118)
+        fill_rect(tidal_frame, 0, 0, 108, 180, 112, 82, 2);               // 左侧夜间深海 (H≈98, S≈250, V≈112)
+        fill_rect(tidal_frame, 145, 72, 42, 40, 88, 92, 38);              // 脚旁暗斑浅滩 (H≈88, S≈148, V≈92)
+
+        const petit::CoastalSceneSegment sc = petit::segment_coastal_scene(tidal_frame.view(), nullptr, &mapper);
+        EXPECT_TRUE(sc.raw_deep_ocean_ratio >= 0.14 && sc.raw_deep_ocean_ratio <= 0.40);
+        EXPECT_TRUE(sc.tidal_ratio >= 0.45);
+        EXPECT_TRUE(sc.on_tidal_flat);
+    }
+
+    // 2. 夜间干沙滩 + 右侧深海/低饱和暗涉水槽(S≈118, R/B≈0.54)/冷蓝白浪 + 左下隔着沙滩的青绿星纹草地：
+    //    近岸暗涉水槽与冷色白浪并入导航水掩膜，左下孤立草地不与大海连通，严禁误标 on_tidal_flat。
+    {
+        petit::Image beach_frame = make_solid_bgr(320, 180, 84, 68, 74);  // 夜间冷棕干沙滩 (B=84, G=68, R=74)
+        fill_rect(beach_frame, 224, 0, 96, 180, 130, 98, 2);              // 右侧深海
+        fill_rect(beach_frame, 212, 0, 12, 180, 78, 65, 42);              // 紧贴深海的低饱和暗色涉水槽 (20-28-07 实测色)
+        fill_rect(beach_frame, 206, 30, 6, 130, 178, 152, 145);           // 夜间冷蓝白浪花 (B-R=33>=18)
+        fill_rect(beach_frame, 0, 90, 95, 90, 89, 88, 17);                // 左下孤立青绿草地（与右海相隔 >100px 干沙滩）
+
+        const petit::CoastalSceneSegment sc = petit::segment_coastal_scene(beach_frame.view(), nullptr, &mapper);
+        EXPECT_FALSE(sc.on_tidal_flat);
+        EXPECT_TRUE(sc.ocean.ocean_ratio > sc.raw_deep_ocean_ratio); // 近岸暗涉水槽已测地并入导航海面
+        const petit::Image ext = petit::extend_ocean_with_surf(
+            beach_frame.view(), sc.ocean.mask_small.view(), sc.pier_mask_small.view());
+        EXPECT_EQ(ext.row(95)[208], std::uint8_t{255});              // 夜间冷蓝白浪成功并入 steer 掩膜
+    }
+
+    // 3. 夜间极低画质暗棕木栈桥（V≈62, R=62, G=46, B=36 -> R-B=26>=18）：紧贴海面时可检出，夜沙滩/巨石零误报。
+    {
+        petit::Image night_pier = make_solid_bgr(320, 180, 84, 68, 74);   // 夜间干沙滩 (R<B)
+        fill_rect(night_pier, 0, 0, 110, 180, 115, 85, 2);                // 左侧夜间深海
+        fill_rect(night_pier, 110, 38, 76, 52, 36, 46, 62);               // 夜间暗木栈桥
+        fill_rect(night_pier, 195, 35, 65, 55, 115, 78, 55);              // 夜间海岸巨石 (B=115 > R=55)
+
+        petit::Image ocean(320, 180, petit::PixelFormat::Gray8, 0);
+        fill_mask_rect(ocean, 0, 0, 110, 180, 255);
+        const petit::Image pm = petit::segment_wooden_pier(night_pier.view(), ocean.view());
+        EXPECT_TRUE(petit::count_nonzero(pm.view()) >= 1500);
+        EXPECT_EQ(pm.row(60)[220], std::uint8_t{0}); // 巨石像素零误检
+    }
+
+    // 4. Rect::clamped 与 count_nonzero 极端大整数无符号/有符号溢出防护（UBSan 零告警）。
+    {
+        petit::Image mask(320, 180, petit::PixelFormat::Gray8, 255);
+        const petit::Rect huge_roi{100, 50, std::numeric_limits<int>::max(), std::numeric_limits<int>::max()};
+        const petit::Rect clamped = huge_roi.clamped(mask.width(), mask.height());
+        EXPECT_EQ(clamped.x, 100);
+        EXPECT_EQ(clamped.y, 50);
+        EXPECT_EQ(clamped.w, 220);
+        EXPECT_EQ(clamped.h, 130);
+        EXPECT_EQ(petit::count_nonzero(mask.view(), huge_roi), 220 * 130);
+    }
+}
+

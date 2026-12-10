@@ -537,7 +537,7 @@ PETIT_TEST(V6NightTreeTrunkAndMapInitConfig) {
 
     // 3. IslandMapInitConfig / IslandMapUpdateConfig 默认值与 JSON 覆盖。
     const auto init_def = nav::IslandMapInitConfig::from_json("{}");
-    EXPECT_EQ(init_def.sweep_mode, std::string("adaptive_ocean"));
+    EXPECT_EQ(init_def.sweep_mode, std::string("flat_grid"));
     EXPECT_TRUE(init_def.use_spherical_unwarp);
 
     const auto init_ovr = nav::IslandMapInitConfig::from_json(
@@ -1539,12 +1539,13 @@ PETIT_TEST(CoastNavigatorUsesCoastalSegmenterAiAndRejectsColdBlueSnow) {
 }
 
 PETIT_TEST(CoastNavigatorRejectsBlindReachedAndFlatStallBlacklistsEdge) {
-    // 1. 校验未标定默认速度与 sanitize_calibration 对齐手机端实测初值 (1.30 / 0.75 / 1.65)。
+    // 1. 校验未标定默认速度与 sanitize_calibration 对齐手机端实测初值 (1.30 / 0.75 / 1.82)。
+    //    sprint/walk = 1.398 来自真机内存坐标实测（sprint 4.180 / walk 2.989 m/s）。
     {
         const nav::CalibrationData def{};
         EXPECT_NEAR(def.v_walk, 1.30, 1e-9);
         EXPECT_NEAR(def.v_slow_walk, 0.75, 1e-9);
-        EXPECT_NEAR(def.v_sprint, 1.65, 1e-9);
+        EXPECT_NEAR(def.v_sprint, 1.82, 1e-9);
 
         nav::CalibrationData bad{};
         bad.v_walk = -1.0;
@@ -1553,7 +1554,7 @@ PETIT_TEST(CoastNavigatorRejectsBlindReachedAndFlatStallBlacklistsEdge) {
         nav::sanitize_calibration(bad);
         EXPECT_NEAR(bad.v_walk, 1.30, 1e-9);
         EXPECT_NEAR(bad.v_slow_walk, 0.75, 1e-9);
-        EXPECT_NEAR(bad.v_sprint, 1.65, 1e-9);
+        EXPECT_NEAR(bad.v_sprint, 1.82, 1e-9);
     }
 
     // 2. Tier 2 假到位拦截：内陆开局死算走到西岸格 (3, 6)，但全程实拍无海面且重开 M 图箭头仍在原地 ->

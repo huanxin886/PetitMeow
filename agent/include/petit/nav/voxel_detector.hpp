@@ -46,12 +46,14 @@ struct ClassicalDetectorConfig {
     double single_tier_px = 9.0;          // 单层悬崖像素高度基准（vrun > 1.225 * single_tier_px -> CliffHigh）
     double cliff_dl_thresh = 24.0;        // 双尺度垂直相对亮度骤降阈值（OpenCV L_u8）
     bool enable_seasonal_foliage = true;  // 启用秋黄/樱粉季节树冠分支
+    // PR #54 Tier-A 区域负荷显示 16x16 绿色区块网格线屏蔽掩膜（Gray8，非零像素禁止计入树冠/建筑前景）。
+    Image grid_line_exclusion{};
 };
 
 // 一期零模型检测器：跨季节局部地面 LAB 中值去背 + 树冠/细暗树干/屋脊分离 + 内缩 ROI 果点 DoG 计数。
 class ClassicalVoxelObjectDetector final : public IMapObjectDetector {
 public:
-    explicit ClassicalVoxelObjectDetector(ClassicalDetectorConfig cfg = {}) : cfg_(cfg) {}
+    explicit ClassicalVoxelObjectDetector(ClassicalDetectorConfig cfg = {}) : cfg_(std::move(cfg)) {}
 
     std::string name() const override { return "classical_voxel_v1"; }
     const ClassicalDetectorConfig& config() const { return cfg_; }

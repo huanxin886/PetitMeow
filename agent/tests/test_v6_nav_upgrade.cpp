@@ -1356,7 +1356,7 @@ PETIT_TEST(V6MobileMapOpenCloseZoomAndRescueGuard) {
         EXPECT_EQ(guard.active_count(), 0);
     }
 
-    // 5. ensure_min_map_zoom：Accessibility 单指连点 4 次 (54,452)（不再白等 8s）；Shizuku 捏合 2 轮 + 补点 1 次 (54,452)。
+    // 5. ensure_min_map_zoom：所有后端统一连点 6 次 (54,452)（不再白等 8s，也不发多指接触）。
     {
         FakeClock clk;
         TraceTouch tb(&clk);
@@ -1367,14 +1367,14 @@ PETIT_TEST(V6MobileMapOpenCloseZoomAndRescueGuard) {
         ctx.mapper = &mapper;
 
         const double t0 = clk.now_s();
-        EXPECT_TRUE(nav::ensure_min_map_zoom(ctx, false, 8.0, 6));
+        EXPECT_TRUE(nav::ensure_min_map_zoom(ctx, false, 8.0));
         EXPECT_TRUE(tb.max_contact <= 0);
         EXPECT_TRUE(clk.now_s() - t0 < 2.0);
         int minus_clicks = 0;
         for (const auto& op : tb.ops) {
             if (op.kind == "click" && op.x1 == 54 && op.y1 == 452) ++minus_clicks;
         }
-        EXPECT_EQ(minus_clicks, 4);
+        EXPECT_EQ(minus_clicks, 6);
     }
     {
         FakeClock clk;
@@ -1385,13 +1385,13 @@ PETIT_TEST(V6MobileMapOpenCloseZoomAndRescueGuard) {
         ctx.clock = &clk;
         ctx.mapper = &mapper;
 
-        EXPECT_TRUE(nav::ensure_min_map_zoom(ctx, false, 8.0, 6));
-        EXPECT_TRUE(tb.max_contact >= 1);
+        EXPECT_TRUE(nav::ensure_min_map_zoom(ctx, false, 8.0));
+        EXPECT_TRUE(tb.max_contact <= 0);
         int minus_clicks = 0;
         for (const auto& op : tb.ops) {
             if (op.kind == "click" && op.x1 == 54 && op.y1 == 452) ++minus_clicks;
         }
-        EXPECT_EQ(minus_clicks, 1);
+        EXPECT_EQ(minus_clicks, 6);
         EXPECT_EQ(guard.active_count(), 0);
     }
 }
@@ -1983,7 +1983,7 @@ PETIT_TEST(UnopenedOuterArcTopologyPruningAndJoystickOuterRingKeepalive) {
         EXPECT_TRUE(stick.step_move(petit::VirtualJoystick::kPi * 0.5, 1.0, 0.45, /*release_after=*/false));
         EXPECT_EQ(tb.downs, 1);
         EXPECT_EQ(tb.ups, 0);
-        EXPECT_TRUE(tb.moves >= 6); // 2 初始推杆 + >=4 次 0.10s 保活 move
+        EXPECT_TRUE(tb.moves >= 4); // 1 次满推（跳过中点）+ >=3 次 0.10s 保活 move
         EXPECT_TRUE(tb.max_dist_from_center >= 148 && tb.max_dist_from_center <= 154);
         EXPECT_TRUE(tb.min_x >= 20 && tb.max_x <= 1260 && tb.min_y >= 20 && tb.max_y <= 700);
         stick.release_all();

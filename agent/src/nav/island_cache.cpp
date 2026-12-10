@@ -654,6 +654,16 @@ Result<bool> save_island_meta(const fs::path& path, const IslandMeta& meta) {
     obj.set("pano_w", meta.pano_w);
     obj.set("pano_h", meta.pano_h);
     obj.set("use_spherical_unwarp", meta.use_spherical_unwarp);
+    obj.set("flat_max_zoom", meta.flat_max_zoom);
+    obj.set("rebuild_tier", meta.rebuild_tier);
+    obj.set("terrain_only", meta.terrain_only);
+    obj.set("bpp_used", meta.bpp_used);
+    obj.set("bpp_uid", meta.bpp_uid);
+    obj.set("bpp_navmesh", meta.bpp_navmesh);
+    obj.set("bpp_source_root", meta.bpp_source_root);
+    JsonValue missing = JsonValue::array();
+    for (const auto& layer : meta.bpp_missing_layers) missing.push_back(JsonValue(layer));
+    obj.set("bpp_missing_layers", std::move(missing));
     JsonValue harr = JsonValue::array();
     for (double v : meta.h_rect.m) {
         harr.push_back(JsonValue(v));
@@ -716,6 +726,22 @@ Result<IslandMeta> load_island_meta(const fs::path& path) {
     if (const auto* f = o.find("use_spherical_unwarp"); f != nullptr && f->is_bool()) {
         m.use_spherical_unwarp = f->as_bool(false);
     }
+    if (const auto* f = o.find("flat_max_zoom"); f != nullptr && f->is_bool()) {
+        m.flat_max_zoom = f->as_bool(false);
+    }
+    if (const auto* f = o.find("rebuild_tier"); f != nullptr && f->is_string()) {
+        m.rebuild_tier = f->as_string_or("original");
+    }
+    if (const auto* f = o.find("terrain_only"); f != nullptr && f->is_bool()) {
+        m.terrain_only = f->as_bool(false);
+    }
+    if (const auto* f = o.find("bpp_used"); f != nullptr && f->is_bool()) {
+        m.bpp_used = f->as_bool(false);
+    }
+    if (const auto* f = o.find("bpp_uid")) m.bpp_uid = f->as_string_or("");
+    if (const auto* f = o.find("bpp_navmesh")) m.bpp_navmesh = f->as_string_or("");
+    if (const auto* f = o.find("bpp_source_root")) m.bpp_source_root = f->as_string_or("");
+    read_string_array(o.find("bpp_missing_layers"), m.bpp_missing_layers);
     if (const auto* f = o.find("updated_at")) {
         if (f->is_number()) {
             m.updated_at = f->as_int64(0);
@@ -1135,6 +1161,10 @@ Result<MinimapStateSnapshot> load_minimap_state(const fs::path& path) {
 bool is_degenerate_island_cache(const IslandMeta& meta,
                                 const std::vector<MapObject>& objects,
                                 int stitched_tiles) {
+    if (meta.terrain_only) {
+        // B 单独可用：没有 pano/树木是预期状态，寻路层可读；砍树在 task_woodcutting 显式拒绝。
+        return meta.grid_w <= 0 || meta.grid_h <= 0;
+    }
     if (meta.pano_w < 64 || meta.pano_h < 64 || meta.grid_w <= 0 || meta.grid_h <= 0) {
         return true;
     }

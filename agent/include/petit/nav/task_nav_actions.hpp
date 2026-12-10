@@ -19,25 +19,42 @@ inline constexpr double kMobileMapAppX = 306.0;
 inline constexpr double kMobileMapAppY = 405.0;
 inline constexpr double kMobileMapCloseX = 1212.0;
 inline constexpr double kMobileMapCloseY = 54.0;
+inline constexpr double kMobileMapZoomInX = 54.0;
+inline constexpr double kMobileMapZoomInY = 186.0;
 inline constexpr double kMobileMapZoomOutX = 54.0;
 inline constexpr double kMobileMapZoomOutY = 452.0;
+inline constexpr double kMobileMapRegionLoadX = 1118.0;
+inline constexpr double kMobileMapRegionLoadY = 47.0;
 inline constexpr double kMobileMapOpenWaitS = 2.0;
 
 struct IslandMapInitConfig {
     std::filesystem::path pi_root; // 空则自动从 resolver / PETIT_PI_ROOT / debug_root 解析
-    int grid_cols = 3;             // 基础网格列数（adaptive_ocean 最多自动扩扫至 10 列）
-    int grid_rows = 3;             // 基础网格行数（adaptive_ocean 最多自动扩扫至 12 行）
+    int grid_cols = 3;             // 基础网格列数（flat_grid / adaptive_ocean 自动扩扫至海边）
+    int grid_rows = 3;             // 基础网格行数
     double overlap_ratio = 0.35;   // >= 0.35
     double top_inset_ratio = 0.0;  // 单帧梯形透视拉正上底内收比 [0, 0.25]
     double tile_size_px = 32.0;
     bool preserve_overrides = true;
-    bool run_auto_calibration = true;
-    bool assume_min_zoom = false;      // Accessibility 单指模式跳过手动捏合等待
-    double manual_zoom_grace_s = 8.0;  // Accessibility 手动捏合宽限秒数
-    int pinch_steps = 6;
+    bool run_auto_calibration = false;
+    bool assume_min_zoom = false;      // 兼容旧配置
+    double manual_zoom_grace_s = 8.0;  // 兼容旧配置
     std::string fallback_island_name = "island";
-    std::string sweep_mode = "adaptive_ocean"; // "adaptive_ocean" | "fixed_grid"
-    bool use_spherical_unwarp = true;          // 开启球面逆投影 + Huber SE(2) IRLS + Voronoi 融合
+    // 默认升级为 PR #54 Tier-A "flat_grid"（开启区域负荷显示 + 放大到最大 '+' + 西南角起步逐格拼接 + 16x16 区块拉正）；
+    // 若运行于无「区域负荷显示」开关的合成单测帧则无感自动回退 adaptive_ocean。
+    std::string sweep_mode = "flat_grid"; // "flat_grid" | "adaptive_ocean" | "fixed_grid"
+    bool use_spherical_unwarp = true;     // adaptive_ocean / fixed_grid 回退时使用球面逆投影
+    // BPP 游戏缓存地形融合（BTID 7 层 + NVDB，208x144 / 0.6m）。
+    bool use_game_cache_terrain = true;
+    // 地形来源档位：
+    //   "a_plus_b" 截图扫图 + 缓存地形（寻路 + 砍树 + 小地图）
+    //   "a_only"   仅截图扫图（PR #54 区域负荷最大缩放逐格拼接）
+    //   "b_only"   仅缓存地形（只能寻路，不能砍树）
+    //   "original" 旧视觉 voxel 检测兜底
+    std::string terrain_source = "a_plus_b";
+    std::filesystem::path game_cache_root;
+    int game_cache_scene = 2;
+    int game_cache_map_id = 10000031;
+    int game_cache_cell_px = 32;
 
     static IslandMapInitConfig from_json(std::string_view json_text);
 };
@@ -53,9 +70,14 @@ struct IslandMapUpdateConfig {
     double fruit_match_radius_tiles = 0.45;
     bool assume_min_zoom = false;
     double manual_zoom_grace_s = 8.0;
-    int pinch_steps = 6;
-    std::string sweep_mode = "adaptive_ocean"; // "adaptive_ocean" | "fixed_grid"
+    std::string sweep_mode = "flat_grid"; // "flat_grid" | "adaptive_ocean" | "fixed_grid"
     bool use_spherical_unwarp = true;
+    bool use_game_cache_terrain = true;
+    std::string terrain_source = "a_plus_b";
+    std::filesystem::path game_cache_root;
+    int game_cache_scene = 2;
+    int game_cache_map_id = 10000031;
+    int game_cache_cell_px = 32;
 
     static IslandMapUpdateConfig from_json(std::string_view json_text);
 };

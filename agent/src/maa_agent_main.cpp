@@ -182,8 +182,20 @@ public:
 
     bool click(int x, int y, int contact, int pressure) override {
         if (!ctrl_) return false;
-        const MaaCtrlId id = MaaControllerPostClickV2(ctrl_, x, y, contact, pressure);
-        return id != MaaInvalidId && MaaControllerWait(ctrl_, id) == MaaStatus_Succeeded;
+        // 不用 ClickV2：它内部的按住时长短到被游戏当成悬停，只出高亮不触发按钮（虚拟屏上尤其明显）。
+        // 显式 down → 按住 kClickHoldMs → up，让触摸序列完整到足以被 UI 判为点击。
+        constexpr int kClickHoldMs = 130;
+        const MaaCtrlId down_id = MaaControllerPostTouchDown(ctrl_, contact, x, y, pressure);
+        if (down_id == MaaInvalidId || MaaControllerWait(ctrl_, down_id) != MaaStatus_Succeeded) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(kClickHoldMs));
+        const MaaCtrlId up_id = MaaControllerPostTouchUp(ctrl_, contact);
+        if (up_id == MaaInvalidId || MaaControllerWait(ctrl_, up_id) != MaaStatus_Succeeded) {
+            (void)MaaControllerPostTouchUp(ctrl_, contact);
+            return false;
+        }
+        return true;
     }
 
     bool swipe(int x1, int y1, int x2, int y2, int duration_ms, int contact, int pressure) override {
@@ -328,8 +340,15 @@ public:
         if (detail_json.empty()) return out;
         auto parsed = petit::parse_json(detail_json);
         if (!parsed.ok() || !parsed.value.is_object()) return out;
-        const auto* arr = parsed.value.find("all");
-        if (!arr || !arr->is_array()) arr = parsed.value.find("filtered");
+        // MAA 的 filtered_results 已按 score 与重叠规则筛选过，best 只有一个；
+        // all_results 是按引擎内部顺序（≈按 x）排列的未过滤列表，低分碎片会排在
+        // 真实鱼名之前。历史日志里 "豪"(0.10) 抢走 "主刺盖鱼"(0.999) 即此故。
+        const auto* arr = parsed.value.find("filtered");
+        bool from_all = false;
+        if (!arr || !arr->is_array() || arr->as_array().empty()) {
+            arr = parsed.value.find("all");
+            from_all = true;
+        }
         if (!arr || !arr->is_array()) return out;
 
         for (const auto& item : arr->as_array()) {
@@ -345,8 +364,16 @@ public:
                 const auto& b = bv->as_array();
                 oh.box = {b[0].as_int(), b[1].as_int(), b[2].as_int(), b[3].as_int()};
             }
+            // 退回 all_results 时没有 MAA 的分数过滤，低分碎片（整块 ROI 被读成
+            // 单字符时分数只有 0.08~0.26）会直接变成"渔获名"；但对尺寸紧凑的单字/短名牌（Issue #5）放宽至 0.42。
+            const bool compact_short_badge =
+                (oh.text.size() <= 4u && oh.box.w >= 5 && oh.box.h >= 5 && oh.box.w <= 64 && oh.box.h <= 48);
+            if (from_all && oh.score < (compact_short_badge ? 0.42 : 0.55)) continue;
             out.push_back(std::move(oh));
         }
+        // 即便退回 all_results，也按分数降序，让调用方的「取第一个」退化为「取最可信」。
+        std::stable_sort(out.begin(), out.end(),
+                         [](const petit::OcrHit& a, const petit::OcrHit& b) { return a.score > b.score; });
         return out;
     }
 
@@ -589,8 +616,8 @@ struct ActionSession {
     MaaAppLauncher app_launcher;
     MaaFrameSource frame_source;
     MaaOcrProvider ocr;
-    MaaNeuralFishProvider nn_fish;
     petit::CoordMapper mapper;
+    MaaNeuralFishProvider nn_fish;
     petit::BiteDetector bite;
     petit::FoodVision food;
     petit::DialogueDetector dialogue;
@@ -607,11 +634,13 @@ struct ActionSession {
           app_launcher(ctrl),
           frame_source(ctrl),
           ocr(ctx, tasker),
-          nn_fish(ctx, tasker, rt.fish_model_rel_path, rt.fish_model_is_multiclass, rt.inference_ep, &mapper),
-          mapper(1280, 720, rt.safe_insets) {
+          mapper(1280, 720, rt.safe_insets),
+          nn_fish(ctx, tasker, rt.fish_model_rel_path, rt.fish_model_is_multiclass, rt.inference_ep, &mapper) {
         auto first = frame_source.capture();
         if (first.ok()) {
-            mapper.update_frame_geometry(first.value.width(), first.value.height(), rt.safe_insets);
+            const auto eff_insets =
+                petit::CoordMapper::detect_pillarbox_insets(first.value.view(), rt.safe_insets);
+            mapper.update_frame_geometry(first.value.width(), first.value.height(), eff_insets);
         } else if (ctrl) {
             int32_t rw = 0, rh = 0;
             if (MaaControllerGetResolution(ctrl, &rw, &rh) && rw > 0 && rh > 0) {

@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/nav/flat_grid_stitch.hpp"
 #include "petit/nav/homography_stitch.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/nav/pose_estimator.hpp"
@@ -650,6 +651,153 @@ Result<SweepCaptureResult> capture_adaptive_ocean_tiles(TaskContext& ctx,
     out.eff_rows = max_r - min_r + 1;
     out.eff_cols = max_c - min_c + 1;
     out.border_ratios = compute_outer_border_land_ratios(out.tiles, band_px, vp_roi);
+    return Result<SweepCaptureResult>::success(std::move(out));
+}
+
+// PR #54 Tier-A 最大放大 '+' 网格逐格扫图：
+// 先抓中心帧 -> 推至西南角 (S -> W) -> 由南向北蛇形 (E / N / W / N) 无惯性逐格截取 _SAFE_CROP，确保覆盖完整岛屿。
+Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
+                                                              int max_cols,
+                                                              int max_rows,
+                                                              double foot_offset_px,
+                                                              std::string& io_self_name) {
+    max_cols = std::clamp(max_cols, 2, 12);
+    max_rows = std::clamp(max_rows, 2, 16);
+
+    auto first = ctx.frames->capture();
+    if (!first.ok() || first.value.empty()) {
+        return Result<SweepCaptureResult>::failure("抓拍大地图初始帧失败");
+    }
+
+    SweepCaptureResult out{};
+    out.center_frame = first.value;
+    out.south_stop_reason = "flat_grid_sw_serpentine";
+
+    const int fw = out.center_frame.width();
+    const int fh = out.center_frame.height();
+    const FlatGridCropSpec crop_spec{};
+    const Rect safe_crop = crop_spec.resolve_crop(out.center_frame.view());
+    const int band_px = adaptive_band_px_for_frame(fh);
+    const auto name_cb = make_name_ocr_cb(ctx);
+    const auto full_cb = make_full_ocr_cb(ctx);
+
+    // 保留 ~44% 安全裁剪区重叠度，确保相邻两格至少共享 1~2 条绿色 16x16 区域负荷网格线。
+    const int cx = safe_crop.x + safe_crop.w / 2;
+    const int cy = safe_crop.y + safe_crop.h / 2;
+    const int half_h = std::max(28, static_cast<int>(std::lround(safe_crop.w * 0.26)));
+    const int half_v = std::max(24, static_cast<int>(std::lround(safe_crop.h * 0.25)));
+
+    // 视角向 dr(+1=南/-1=北), dc(+1=东/-1=西) 移动一步：手指反向拖动。
+    auto pan_cell = [&](int dr, int dc) {
+        const int x0 = cx + dc * half_h;
+        const int x1 = cx - dc * half_h;
+        const int y0 = cy + dr * half_v;
+        const int y1 = cy - dr * half_v;
+        swipe_map_no_inertia(ctx, x0, y0, x1, y1, 320);
+        sleep_interruptible(ctx, 0.25);
+    };
+
+    auto side_land_ratio = [&](const Image& img, int side) -> double {
+        const auto br = compute_outer_border_land_ratios({{img, 0, 0, std::nullopt}}, band_px, safe_crop);
+        if (side == 0) return br.north;
+        if (side == 1) return br.south;
+        if (side == 2) return br.west;
+        return br.east;
+    };
+
+    // 1. 先推到西南角（先向南触海/触底，再向西触海/触边）。
+    Image cur = out.center_frame;
+    for (int i = 0; i < max_rows && !ctx.should_stop(); ++i) {
+        if (side_land_ratio(cur, /*S=*/1) < 0.04 && side_land_ratio(cur, /*N=*/0) < 0.10 && i >= 2) break;
+        const Image prev = cur;
+        pan_cell(+1, 0);
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) break;
+        cur = std::move(cap.value);
+        if (is_strip_unchanged(prev.view(), cur.view(), safe_crop)) break;
+    }
+    for (int i = 0; i < max_cols && !ctx.should_stop(); ++i) {
+        if (side_land_ratio(cur, /*W=*/2) < 0.04 && side_land_ratio(cur, /*E=*/3) < 0.10 && i >= 2) break;
+        const Image prev = cur;
+        pan_cell(0, -1);
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) break;
+        cur = std::move(cap.value);
+        if (is_strip_unchanged(prev.view(), cur.view(), safe_crop)) break;
+    }
+
+    // 2. 从西南角开始蛇形逐行向北逐格拍摄。
+    int cur_c = 0;
+    int min_c = 0, max_c = 0;
+    int max_south_r = 0;
+    bool seen_any_island_land = false;
+
+    auto record_cell = [&](int r_from_south, int c, const Image& img) {
+        const auto ahit = detect_player_for_mask(img.view(), name_cb, full_cb, io_self_name, foot_offset_px);
+        if (ahit.has_value() &&
+            (!out.player_tile_hit.has_value() || ahit->confidence > out.player_tile_hit->confidence)) {
+            out.player_tile_idx = out.tiles.size();
+            out.player_tile_hit = ahit;
+        }
+        const auto br = compute_outer_border_land_ratios({{img, 0, 0, std::nullopt}}, band_px, safe_crop);
+        if (std::max({br.north, br.south, br.west, br.east}) >= 0.08) {
+            seen_any_island_land = true;
+        }
+        min_c = std::min(min_c, c);
+        max_c = std::max(max_c, c);
+        max_south_r = std::max(max_south_r, r_from_south);
+        out.tiles.push_back({img, c, r_from_south, player_mask_from_hit(ahit, fw, fh)});
+    };
+
+    for (int r_s = 0; r_s < max_rows && !ctx.should_stop(); ++r_s) {
+        const int dc = ((r_s % 2) == 0) ? +1 : -1;
+        bool row_has_north_land = false;
+        record_cell(r_s, cur_c, cur);
+        if (side_land_ratio(cur, /*N=*/0) >= 0.025) row_has_north_land = true;
+
+        for (int step = 1; step < max_cols && !ctx.should_stop(); ++step) {
+            const int lead_side = (dc > 0) ? /*E=*/3 : /*W=*/2;
+            if (seen_any_island_land && step >= 3 && side_land_ratio(cur, lead_side) < 0.03 &&
+                side_land_ratio(cur, /*N=*/0) < 0.05 && side_land_ratio(cur, /*S=*/1) < 0.05) {
+                break;
+            }
+            const Image prev = cur;
+            pan_cell(0, dc);
+            auto cap = ctx.frames->capture();
+            if (!cap.ok() || cap.value.empty()) break;
+            cur = std::move(cap.value);
+            if (is_strip_unchanged(prev.view(), cur.view(), safe_crop)) break;
+            cur_c += dc;
+            record_cell(r_s, cur_c, cur);
+            if (side_land_ratio(cur, /*N=*/0) >= 0.025) row_has_north_land = true;
+        }
+
+        if (seen_any_island_land && r_s >= 4 && !row_has_north_land) {
+            out.south_stop_reason = "north_ocean_reached";
+            break;
+        }
+        if (r_s + 1 >= max_rows || ctx.should_stop()) break;
+        const Image prev_row = cur;
+        pan_cell(-1, 0); // 向北推进一行
+        auto cap_n = ctx.frames->capture();
+        if (!cap_n.ok() || cap_n.value.empty()) break;
+        cur = std::move(cap_n.value);
+        if (is_strip_unchanged(prev_row.view(), cur.view(), safe_crop)) {
+            out.south_stop_reason = "north_physical_edge";
+            break;
+        }
+    }
+
+    if (ctx.should_stop()) {
+        return Result<SweepCaptureResult>::failure("任务已停止");
+    }
+    for (auto& t : out.tiles) {
+        t.grid_row = max_south_r - t.grid_row; // 翻转为 0=最北行 .. R-1=最南行
+        t.grid_col -= min_c;
+    }
+    out.eff_rows = max_south_r + 1;
+    out.eff_cols = max_c - min_c + 1;
+    out.border_ratios = compute_outer_border_land_ratios(out.tiles, band_px, safe_crop);
     return Result<SweepCaptureResult>::success(std::move(out));
 }
 

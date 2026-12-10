@@ -11,11 +11,13 @@
 
 #include "petit/dialogue_detector.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/nav/flat_grid_stitch.hpp"
 #include "petit/nav/homography_stitch.hpp"
 #include "petit/nav/spherical_stitch.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/task_recovery.hpp"
+#include "player_locator_detail.hpp"
 #include "../task_internal.hpp"
 
 namespace petit::nav {
@@ -380,52 +382,73 @@ bool close_mobile_map(TaskContext& ctx, double settle_s) {
     return clicked;
 }
 
-// 缩放到最小地图档：多指模式捏合 2 轮后再补点 1 次左侧 '-' 钮 (54,452)；
-// 单指无障碍模式直接连点 4 次左侧 '-' 钮 (54,452)（每次间隔 0.18s），绝不发出 contact >= 1 且不再白等 8s。
+// 真机虚拟屏多指捏合经常不生效且 2 轮要花 1-2s，统一改为点左侧 '-' 钮；
+// 4 次在最大档起步时没有余量，取 6 次覆盖 5 档缩放并吸收动画期间的漏点，
+// 已到最小档后继续点会被游戏钳制，多出的耗时仅约 0.36s。
 bool ensure_min_map_zoom(TaskContext& ctx,
                          bool assume_min_zoom,
-                         double manual_zoom_grace_s,
-                         int pinch_steps) {
+                         double manual_zoom_grace_s) {
     (void)assume_min_zoom;
     (void)manual_zoom_grace_s;
     if (!ctx.touch || !ctx.clock || !ctx.mapper) return false;
     const Point zoom_out_pt = petit::detail::map_pt_720(*ctx.mapper, kMobileMapZoomOutX, kMobileMapZoomOutY);
-    const auto& cap = ctx.touch->capability();
-    if (cap.mode != BackendMode::Accessibility && cap.max_contacts >= 2) {
-        const int steps = std::clamp(pinch_steps, 3, 16);
-        const Point a0 = petit::detail::map_pt_720(*ctx.mapper, 400.0, 230.0);
-        const Point b0 = petit::detail::map_pt_720(*ctx.mapper, 880.0, 490.0);
-        const Point a1 = petit::detail::map_pt_720(*ctx.mapper, 600.0, 340.0);
-        const Point b1 = petit::detail::map_pt_720(*ctx.mapper, 680.0, 380.0);
-        for (int round = 0; round < 2 && !ctx.should_stop(); ++round) {
-            const bool d0 = ctx.touch->down(0, a0.x, a0.y);
-            const bool d1 = d0 && ctx.touch->down(1, b0.x, b0.y);
-            if (d0 && d1) {
-                for (int s = 1; s <= steps && !ctx.should_stop(); ++s) {
-                    const double t = static_cast<double>(s) / static_cast<double>(steps);
-                    (void)ctx.touch->move(0, static_cast<int>(std::lround(a0.x + (a1.x - a0.x) * t)),
-                                          static_cast<int>(std::lround(a0.y + (a1.y - a0.y) * t)));
-                    (void)ctx.touch->move(1, static_cast<int>(std::lround(b0.x + (b1.x - b0.x) * t)),
-                                          static_cast<int>(std::lround(b0.y + (b1.y - b0.y) * t)));
-                    ctx.clock->sleep_s(0.03);
-                }
-            }
-            if (d1) (void)ctx.touch->up(1);
-            if (d0) (void)ctx.touch->up(0);
-            sleep_interruptible(ctx, 0.25);
-        }
-        if (!ctx.should_stop()) {
-            (void)ctx.touch->click(zoom_out_pt.x, zoom_out_pt.y);
-            sleep_interruptible(ctx, 0.18);
-        }
-        return !ctx.should_stop();
-    }
-
-    for (int i = 0; i < 4 && !ctx.should_stop(); ++i) {
+    constexpr int kZoomOutClicks = 6;
+    constexpr double kZoomOutGapS = 0.18;
+    for (int i = 0; i < kZoomOutClicks && !ctx.should_stop(); ++i) {
         (void)ctx.touch->click(zoom_out_pt.x, zoom_out_pt.y);
-        sleep_interruptible(ctx, 0.18);
+        sleep_interruptible(ctx, kZoomOutGapS);
     }
     return !ctx.should_stop();
+}
+
+bool ensure_max_map_zoom(TaskContext& ctx) {
+    if (!ctx.touch || !ctx.clock || !ctx.mapper) return false;
+    const Point zoom_in_pt = petit::detail::map_pt_720(*ctx.mapper, kMobileMapZoomInX, kMobileMapZoomInY);
+    constexpr int kZoomInClicks = 6;
+    constexpr double kZoomInGapS = 0.18;
+    for (int i = 0; i < kZoomInClicks && !ctx.should_stop(); ++i) {
+        (void)ctx.touch->click(zoom_in_pt.x, zoom_in_pt.y);
+        sleep_interruptible(ctx, kZoomInGapS);
+    }
+    return !ctx.should_stop();
+}
+
+bool set_mobile_region_load_grid(TaskContext& ctx, bool enable) {
+    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) return false;
+    auto cap = ctx.frames->capture();
+    if (!cap.ok() || cap.value.empty()) return false;
+
+    Point sw_pt = petit::detail::map_pt_720(*ctx.mapper, kMobileMapRegionLoadX, kMobileMapRegionLoadY);
+    RegionLoadSwitchState st = detect_region_load_switch(cap.value.view(), &sw_pt);
+    if (st == RegionLoadSwitchState::NotFound && ctx.ocr != nullptr) {
+        const Rect top_r = petit::detail::map_720(*ctx.mapper, 880.0, 12.0, 310.0, 76.0);
+        if (const auto hit = petit::detail::find_ocr_roi(ctx, cap.value.view(), top_r, {"区域负荷显示", "区域负荷"});
+            hit.has_value()) {
+            const double s = std::max(0.25, ctx.mapper->scale());
+            sw_pt = {std::min(cap.value.width() - 8, hit->box.right() + static_cast<int>(std::lround(42.0 * s))),
+                     hit->box.center().y};
+            st = has_green_chunk_grid_lines(cap.value.view()) ? RegionLoadSwitchState::On : RegionLoadSwitchState::Off;
+        }
+    }
+    if (st == RegionLoadSwitchState::NotFound) {
+        return false;
+    }
+    if ((enable && st == RegionLoadSwitchState::On) || (!enable && st == RegionLoadSwitchState::Off)) {
+        return true;
+    }
+    (void)ctx.touch->click(sw_pt.x, sw_pt.y);
+    sleep_interruptible(ctx, 0.38);
+    if (ctx.should_stop()) return false;
+    if (auto cap2 = ctx.frames->capture(); cap2.ok() && !cap2.value.empty()) {
+        const RegionLoadSwitchState st2 = detect_region_load_switch(cap2.value.view(), nullptr);
+        if (enable && (st2 == RegionLoadSwitchState::On || has_green_chunk_grid_lines(cap2.value.view()))) {
+            return true;
+        }
+        if (!enable && st2 == RegionLoadSwitchState::Off) {
+            return true;
+        }
+    }
+    return true;
 }
 
 std::string ocr_planet_name(TaskContext& ctx, const ImageView& map_frame, std::string_view fallback) {
@@ -519,7 +542,36 @@ std::optional<std::pair<std::string, double>> locate_cached_island(
     if (auto hp = match_existing_island_id_highpass(center_frame, planet_name, hp_cands, hp_opt); hp.has_value()) {
         return hp;
     }
-    return match_cached_island_by_ncc(center_frame, ncc_cands, match_ncc_thresh);
+    if (auto ncc_hit = match_cached_island_by_ncc(center_frame, ncc_cands, match_ncc_thresh); ncc_hit.has_value()) {
+        return ncc_hit;
+    }
+
+    auto has_grid = [&](const std::string& id) {
+        const auto d = island_dir_path(pi_root, id);
+        std::error_code ec;
+        return d.ok() && fs::exists(d.value / "grid.bin", ec);
+    };
+    if (!planet_name.empty() && planet_name != "island") {
+        std::string unique_name_id;
+        int name_matches = 0;
+        for (const auto& c : hp_cands) {
+            if (!c.display_name.empty() && c.display_name == planet_name && has_grid(c.island_id)) {
+                unique_name_id = c.island_id;
+                ++name_matches;
+            }
+        }
+        if (name_matches == 1) {
+            return std::make_pair(unique_name_id, 0.50);
+        }
+    }
+    if (hp_cands.size() == 1u && has_grid(hp_cands[0].island_id)) {
+        const auto& c = hp_cands[0];
+        if (planet_name.empty() || planet_name == "island" || c.display_name.empty() ||
+            c.display_name == planet_name) {
+            return std::make_pair(c.island_id, 0.45);
+        }
+    }
+    return std::nullopt;
 }
 
 namespace {
@@ -689,8 +741,9 @@ std::optional<PlayerArrowHit> project_map_hit_to_pano_px(const ImageView& frame_
     const int sw = strip_view.width();
     const int sh = strip_view.height();
 
-    // 无全景图或未展平且同尺寸单帧合成缓存：零偏移直通兼容。
+    // 纯 B 档 terrain_only 无视觉全景图时无法将 1280x720 屏幕像素直接当 208x144 世界格像素，必须显式返回 nullopt。
     if (pano_bgr.empty()) {
+        if (meta.terrain_only) return std::nullopt;
         if (out_reg_ncc != nullptr) *out_reg_ncc = 1.0;
         return out_hit;
     }
@@ -882,19 +935,45 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
     if (out_map_opened != nullptr) *out_map_opened = true;
     MapOverlayGuard close_guard(ctx);
 
-    if (!ensure_min_map_zoom(ctx, assume_min_zoom, grace_s, 5)) return std::nullopt;
+    if (meta.flat_max_zoom) {
+        if (!ensure_max_map_zoom(ctx)) return std::nullopt;
+    } else {
+        if (!ensure_min_map_zoom(ctx, assume_min_zoom, grace_s)) return std::nullopt;
+    }
     const auto name_cb = make_name_ocr_cb(ctx);
     const auto full_cb = make_full_ocr_cb(ctx);
     const Vec2d pred_pano_px = meta.tile_to_px(predicted_pose.x, predicted_pose.y);
     const int fw = ctx.mapper->frame_width();
     const int fh = ctx.mapper->frame_height();
 
+    auto drag_map_controlled = [&](int x0, int y0, int x1, int y1, int dur_ms) {
+        if (!ctx.touch || !ctx.clock || ctx.should_stop()) return;
+        if (ctx.touch->capability().mode == BackendMode::Accessibility) {
+            (void)ctx.touch->swipe(x0, y0, x1, y1, std::max(dur_ms, 360), 0);
+            return;
+        }
+        constexpr int kSteps = 10;
+        const double step_s = std::max(0.010, (static_cast<double>(std::max(dur_ms, 140)) * 0.001) / kSteps);
+        if (!ctx.touch->down(0, x0, y0)) {
+            (void)ctx.touch->swipe(x0, y0, x1, y1, std::max(dur_ms, 360), 0);
+            return;
+        }
+        for (int s = 1; s <= kSteps && !ctx.should_stop(); ++s) {
+            const double t = static_cast<double>(s) / static_cast<double>(kSteps);
+            const int mx = static_cast<int>(std::lround(x0 + (x1 - x0) * t));
+            const int my = static_cast<int>(std::lround(y0 + (y1 - y0) * t));
+            (void)ctx.touch->move(0, mx, my);
+            ctx.clock->sleep_s(step_s);
+        }
+        if (!ctx.should_stop()) ctx.clock->sleep_s(0.07);
+        (void)ctx.touch->up(0);
+    };
+
     auto inspect_frame = [&](bool is_panned) -> std::pair<AdaptivePlayerLocateResult, Image> {
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty()) return {{}, {}};
-        // 仅在未拖动且单帧与全景同坐标系时传屏幕先验，避免拿全景像素与 1280x720 局部屏幕坐标错比。
         const bool same_frame_space =
-            !is_panned && !meta.use_spherical_unwarp &&
+            !is_panned && !meta.use_spherical_unwarp && !meta.flat_max_zoom && !meta.terrain_only &&
             (pano_bgr.empty() || (pano_bgr.width() == cap.value.width() && pano_bgr.height() == cap.value.height()));
         const std::optional<Vec2d> screen_pred =
             same_frame_space ? std::optional<Vec2d>(pred_pano_px) : std::nullopt;
@@ -904,36 +983,76 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
         return {std::move(res), std::move(cap.value)};
     };
 
-    auto project_found = [&](const Image& fr, const PlayerArrowHit& screen_hit) -> std::optional<PlayerArrowHit> {
-        return project_map_hit_to_pano_px(fr.view(), screen_hit, pano_bgr, meta, pred_pano_px);
+    // 当角色名刚从边框进入视口边缘（或仅见贴边 NameOnly 尚未完整露出下方棕色小方块与橙箭头）时，
+    // 再向视口内侧轻拉一步，确保名字彻底脱离边框后再读小方块位置与箭头方向。
+    auto settle_into_inner_viewport_and_project =
+        [&](Image fr, AdaptivePlayerLocateResult res, bool allow_pull) -> std::optional<PlayerArrowHit> {
+        if (!res.found || fr.empty()) return std::nullopt;
+        bool is_full = false;
+        const Rect act = pl_detail::active_16_9_frame_rect(fr.view(), std::nullopt, &is_full);
+        const Rect vp = pl_detail::viewport_rect_for_frame(act, is_full);
+        const double sc = std::max(0.5, static_cast<double>(act.h) / 720.0);
+        const double mx = 115.0 * sc;
+        const double my = 84.0 * sc;
+        const Vec2d fp = res.player.foot_px;
+        const bool near_border =
+            is_full &&
+            (res.player.tier == PlayerLocateTier::NameOnly ||
+             fp.x < vp.x + mx || fp.x > vp.right() - mx ||
+             fp.y < vp.y + my || fp.y > vp.bottom() - my);
+        if (allow_pull && near_border && !ctx.should_stop()) {
+            const int cx = act.x + act.w / 2;
+            const int cy = act.y + static_cast<int>(std::lround(act.h * (295.0 / 720.0)));
+            const double dx = std::clamp(static_cast<double>(cx) - fp.x, -220.0 * sc, 220.0 * sc);
+            const double dy = std::clamp(static_cast<double>(cy) - fp.y, -160.0 * sc, 160.0 * sc);
+            if (std::hypot(dx, dy) >= 28.0 * sc) {
+                const int x1 = std::clamp(cx + static_cast<int>(std::lround(dx * 0.75)),
+                                          act.x + 40, act.right() - 40);
+                const int y1 = std::clamp(cy + static_cast<int>(std::lround(dy * 0.75)),
+                                          act.y + 90, act.bottom() - 150);
+                drag_map_controlled(cx, cy, x1, y1, 280);
+                sleep_interruptible(ctx, 0.24);
+                auto [res2, fr2] = inspect_frame(/*is_panned=*/true);
+                if (res2.found && !fr2.empty()) {
+                    if (auto hit2 = project_map_hit_to_pano_px(fr2.view(), res2.player, pano_bgr, meta, pred_pano_px);
+                        hit2.has_value()) {
+                        return hit2;
+                    }
+                }
+            }
+        }
+        return project_map_hit_to_pano_px(fr.view(), res.player, pano_bgr, meta, pred_pano_px);
     };
 
-    // 发现四向离屏小箭头时沿指示方向反向拖图追踪（防乒乓，未命中时回退原地保持后续坐标系一致）。
+    // 顺着名字旁边的白色离屏小箭头持续滑向名字（最大放大 '+' 下跨度更大，步数提升至 14 步），直到名字进入屏幕内部露出小方块。
     auto follow_offscreen = [&](Vec2d init_dir) -> std::optional<PlayerArrowHit> {
         Vec2d cur_dir = init_dir;
         std::optional<Vec2d> prev_dir;
         std::vector<MapSwipeCmd> executed;
-        for (int step = 0; step < 4 && !ctx.should_stop(); ++step) {
+        for (int step = 0; step < 14 && !ctx.should_stop(); ++step) {
             if (prev_dir.has_value() && (prev_dir->x * cur_dir.x + prev_dir->y * cur_dir.y) <= -0.5) break;
             const MapSwipeCmd sw = compute_offscreen_follow_swipe(cur_dir, fw, fh);
             if (std::hypot(static_cast<double>(sw.to.x - sw.from.x),
                            static_cast<double>(sw.to.y - sw.from.y)) < 8.0) {
                 break;
             }
-            (void)ctx.touch->swipe(sw.from.x, sw.from.y, sw.to.x, sw.to.y, sw.duration_ms, 0);
+            drag_map_controlled(sw.from.x, sw.from.y, sw.to.x, sw.to.y, sw.duration_ms);
             executed.push_back(sw);
-            sleep_interruptible(ctx, 0.25);
+            sleep_interruptible(ctx, 0.24);
             auto [res, fr] = inspect_frame(/*is_panned=*/true);
             if (res.found) {
-                if (auto hit = project_found(fr, res.player); hit.has_value()) return hit;
+                if (auto hit = settle_into_inner_viewport_and_project(std::move(fr), std::move(res), true);
+                    hit.has_value()) {
+                    return hit;
+                }
             }
             if (!res.offscreen || res.offscreen_hits.empty()) break;
             prev_dir = cur_dir;
             cur_dir = res.offscreen_hits.front().dir_xy;
         }
         for (auto it = executed.rbegin(); it != executed.rend() && !ctx.should_stop(); ++it) {
-            (void)ctx.touch->swipe(it->to.x, it->to.y, it->from.x, it->from.y, 260, 0);
-            sleep_interruptible(ctx, 0.20);
+            drag_map_controlled(it->to.x, it->to.y, it->from.x, it->from.y, 260);
+            sleep_interruptible(ctx, 0.18);
         }
         return std::nullopt;
     };
@@ -941,11 +1060,14 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
     auto sweep = [&](const std::vector<MapSwipeCmd>& swipes, double wait_s) -> std::optional<PlayerArrowHit> {
         for (const auto& sw : swipes) {
             if (ctx.should_stop()) return std::nullopt;
-            (void)ctx.touch->swipe(sw.from.x, sw.from.y, sw.to.x, sw.to.y, sw.duration_ms, 0);
+            drag_map_controlled(sw.from.x, sw.from.y, sw.to.x, sw.to.y, sw.duration_ms);
             sleep_interruptible(ctx, wait_s);
             auto [res, fr] = inspect_frame(/*is_panned=*/true);
             if (res.found) {
-                if (auto hit = project_found(fr, res.player); hit.has_value()) return hit;
+                if (auto hit = settle_into_inner_viewport_and_project(std::move(fr), std::move(res), true);
+                    hit.has_value()) {
+                    return hit;
+                }
             }
             if (res.offscreen && !res.offscreen_hits.empty()) {
                 if (auto hit = follow_offscreen(res.offscreen_hits.front().dir_xy); hit.has_value()) {
@@ -958,11 +1080,73 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
 
     auto [res0, fr0] = inspect_frame(/*is_panned=*/false);
     if (res0.found) {
-        if (auto hit = project_found(fr0, res0.player); hit.has_value()) return hit;
+        if (auto hit = settle_into_inner_viewport_and_project(std::move(fr0), std::move(res0), !pano_bgr.empty());
+            hit.has_value()) {
+            return hit;
+        }
     }
     if (res0.offscreen && !res0.offscreen_hits.empty()) {
         if (auto hit = follow_offscreen(res0.offscreen_hits.front().dir_xy); hit.has_value()) {
             return hit;
+        }
+    }
+
+    // 名字导向搜索（兼容 1 字超短昵称 Issue #5 与 1600x720 去黑边活跃视口）：
+    // 把边框附近的名字拖到 16:9 视口内侧中央，露出下方的棕色角色小方块与箭头方向。
+    if (!calib.self_player_name.empty() && full_cb && fw > 0 && fh > 0) {
+        const std::string want = pl_detail::clean_name_token(calib.self_player_name, {}, /*allow_single_char=*/true);
+        for (int step = 0; step < 8 && !want.empty() && !ctx.should_stop(); ++step) {
+            auto cap = ctx.frames->capture();
+            if (!cap.ok() || cap.value.empty()) break;
+            bool is_full = false;
+            const Rect act = pl_detail::active_16_9_frame_rect(cap.value.view(), std::nullopt, &is_full);
+            const Rect vp = pl_detail::viewport_rect_for_frame(act, is_full);
+            const Point center{act.x + act.w / 2, act.y + static_cast<int>(std::lround(act.h * (295.0 / 720.0)))};
+            const auto hits = full_cb(cap.value.view(), vp);
+            std::optional<Rect> label;
+            double best_sim = 0.0;
+            for (const auto& h : hits) {
+                if (h.box.w < 5 || h.box.h < 5) continue;
+                if (h.score > 0.0 && h.score < 0.42) continue;
+                const std::string cleaned =
+                    pl_detail::clean_name_token(h.text, meta.display_name, /*allow_single_char=*/true);
+                if (cleaned.empty()) continue;
+                const double sim = pl_detail::fuzzy_name_sim(cleaned, want);
+                if (sim >= 0.60 && sim > best_sim) {
+                    best_sim = sim;
+                    label = h.box;
+                }
+            }
+            if (!label.has_value()) break;
+            const Point lc{label->x + label->w / 2, label->y + label->h / 2};
+            const double dx = center.x - lc.x;
+            const double dy = center.y - lc.y;
+            if (std::hypot(dx, dy) < 52.0) {
+                auto [res, fr] = inspect_frame(/*is_panned=*/true);
+                if (res.found) {
+                    if (auto hit = settle_into_inner_viewport_and_project(std::move(fr), std::move(res), false);
+                        hit.has_value()) {
+                        return hit;
+                    }
+                }
+                break;
+            }
+            const double seg = 220.0;
+            const double len = std::hypot(dx, dy);
+            const double k = std::min(1.0, seg / len);
+            const int x0 = center.x;
+            const int y0 = center.y;
+            const int x1 = std::clamp(x0 + static_cast<int>(std::lround(dx * k)), act.x + 36, act.right() - 36);
+            const int y1 = std::clamp(y0 + static_cast<int>(std::lround(dy * k)), act.y + 92, act.bottom() - 140);
+            drag_map_controlled(x0, y0, x1, y1, 290);
+            sleep_interruptible(ctx, 0.26);
+            auto [res, fr] = inspect_frame(/*is_panned=*/true);
+            if (res.found) {
+                if (auto hit = settle_into_inner_viewport_and_project(std::move(fr), std::move(res), true);
+                    hit.has_value()) {
+                    return hit;
+                }
+            }
         }
     }
 
@@ -986,7 +1170,7 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
     const int est_rows = (meta.pano_h > 0 && fh > 0) ? std::max(3, (meta.pano_h + fh - 1) / fh) : 3;
     const int est_cols = (meta.pano_w > 0 && fw > 0) ? std::max(3, (meta.pano_w + fw - 1) / fw) : 3;
     const auto [clamped_r, clamped_c] = clamp_reprobe_grid(est_rows, est_cols);
-    const int max_rings = std::clamp(std::max(clamped_r, clamped_c) / 2, 1, 2);
+    const int max_rings = std::clamp(std::max(clamped_r, clamped_c) / 2, 1, 4);
     return sweep(plan_spiral_map_swipes(max_rings, fw, fh), 0.28);
 }
 

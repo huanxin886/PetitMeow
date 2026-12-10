@@ -89,13 +89,17 @@ bool VirtualJoystick::push(double angle_rad, double magnitude) {
             moving_ = false;
             return false;
         }
-        // 先经中点推出，确保游戏摇杆死区平滑激活；任一步失败或中途停止立即抬指，防止触点泄漏。
-        const Point mid{(c.x + tgt.x) / 2, (c.y + tgt.y) / 2};
-        if (touch_.is_stopped() || !touch_.move(kMoveContact, mid.x, mid.y)) {
-            release_move();
-            return false;
+        // 满推时跳过中点：经半边推出会让摇杆在前 12ms 只到 50%，
+        // 角色表现为「每重新起步都先慢走一拍」。只有小幅度才需要中点
+        // 来平滑跨过游戏摇杆死区。
+        if (mag < 0.9) {
+            const Point mid{(c.x + tgt.x) / 2, (c.y + tgt.y) / 2};
+            if (touch_.is_stopped() || !touch_.move(kMoveContact, mid.x, mid.y)) {
+                release_move();
+                return false;
+            }
+            clock_.sleep_s(0.012);
         }
-        clock_.sleep_s(0.012);
         if (touch_.is_stopped() || !touch_.move(kMoveContact, tgt.x, tgt.y)) {
             release_move();
             return false;
@@ -106,9 +110,11 @@ bool VirtualJoystick::push(double angle_rad, double magnitude) {
         return true;
     }
 
-    // 掉头角度 > 110° 时先回中再推向新方向，避免角色动画锁死或原地抖动；
-    // <= 110° 且方向/力度明显变化时做 2 步极短弧线过渡替代瞬移跳变，保持行走转向丝滑。
-    constexpr double kSmoothTurnRad = 110.0 * kPi / 180.0;
+    // 掉头角度 > 150° 时先回中再推向新方向，避免角色动画锁死或原地抖动；
+    // 原来 110° 太低：沿岸微调时方向经常在 110~150° 之间跳，每跳一次就回中一次，
+    // 摇杆瞬间归零，角色就慢一拍（用户看到的“一会慢走一会正常跑”）。
+    // <= 150° 且方向/力度明显变化时做 2 步极短弧线过渡替代瞬移跳变，保持行走转向丝滑。
+    constexpr double kSmoothTurnRad = 150.0 * kPi / 180.0;
     constexpr double kArcMinAngleRad = 4.0 * kPi / 180.0;
     const double signed_delta = std::atan2(std::sin(angle_rad - current_angle_),
                                            std::cos(angle_rad - current_angle_));
@@ -126,6 +132,9 @@ bool VirtualJoystick::push(double angle_rad, double magnitude) {
         }
         clock_.sleep_s(0.012);
     } else if (abs_delta > kArcMinAngleRad || std::abs(mag - current_mag_) > 0.12) {
+        // 幅度不随 frac 插值：current_mag_ 可能是 0（刚 release_move 过）或小于目标，
+        // 按 frac 插值会依次变成 0.33 / 0.67，即用户看到的「走着走着摇杆被拉下一小节」。
+        // 弧线只用来平滑角度，幅度直接取目标值。
         for (int step = 1; step <= 2; ++step) {
             if (touch_.is_stopped()) {
                 release_move();
@@ -133,8 +142,7 @@ bool VirtualJoystick::push(double angle_rad, double magnitude) {
             }
             const double frac = static_cast<double>(step) / 3.0;
             const double interp_angle = current_angle_ + signed_delta * frac;
-            const double interp_mag = current_mag_ + (mag - current_mag_) * frac;
-            const Point arc_pt = stick_target(interp_angle, interp_mag);
+            const Point arc_pt = stick_target(interp_angle, mag);
             if (!touch_.move(kMoveContact, arc_pt.x, arc_pt.y)) {
                 release_move();
                 return false;
@@ -212,8 +220,20 @@ bool VirtualJoystick::step_move(double angle_rad, double magnitude, double durat
         return all_ok;
     }
 
-    if (!push(angle_rad, mag)) {
-        return false;
+    // 方向与力度都没变时不要重走 push()：它会在方向变化时插入“回中→中点→目标”过渡，
+    // 摇杆归零的那几十毫秒里角色会慢一拍。沿岸行走是每 0.12s 调一次本函数，
+    // 每步都重推就会变成“一会慢走一会正常跑”。
+    const bool same_heading =
+        moving_ && touch_.is_pressed(kMoveContact) &&
+        angle_diff_abs(angle_rad, current_angle_) < (6.0 * kPi / 180.0) &&
+        std::abs(mag - current_mag_) < 0.01;
+    if (!same_heading) {
+        if (!push(angle_rad, mag)) {
+            return false;
+        }
+    } else {
+        current_angle_ = angle_rad;
+        current_mag_ = mag;
     }
     // 持续按住摇杆期间按 <=0.10s 切片保活 touch_move，确保 Android/Unity 摇杆不失活且可即时响应停止信号。
     const Point tgt = stick_target(angle_rad, mag);

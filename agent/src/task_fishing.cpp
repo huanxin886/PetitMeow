@@ -264,6 +264,72 @@ namespace detail {
 void ensure_rod_equipped(TaskContext& ctx, const ImageView& frame) {
     ::petit::ensure_rod_equipped(ctx, frame);
 }
+
+// 举着钓竿时角色不能移动，巡海/走路前必须切回空手。
+// 与 ensure_rod_equipped 走同一条工具栏路径，只是目标状态相反；返回是否已脱手。
+bool stow_rod_if_equipped(TaskContext& ctx, const ImageView& frame) {
+    if (ctx.hud_probe == nullptr || ctx.mapper == nullptr || ctx.touch == nullptr ||
+        ctx.clock == nullptr || ctx.frames == nullptr) {
+        return false;
+    }
+    ImageView cur = frame;
+    if (cur.empty()) return false;
+    if (!ctx.hud_probe->is_rod_equipped(cur, *ctx.mapper)) return true;
+
+    constexpr double kExpandDiffThreshold = 18.0;
+    const Point wheel = ctx.mapper->point("tool_wheel");
+    const Rect panel_roi = ctx.mapper->map_roi({Anchor::TopRight, -320.0, 40.0, 150.0, 220.0});
+    const Rect bar_roi = ctx.mapper->map_roi({Anchor::TopRight, -400.0, 10.0, 310.0, 630.0});
+    Image before_gray = to_gray8(cur.subview(panel_roi));
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (ctx.should_stop()) return false;
+        if (attempt > 0) {
+            if (auto bc = ctx.frames->capture(); bc.ok() && !bc.value.empty()) {
+                if (!ctx.hud_probe->is_rod_equipped(bc.value.view(), *ctx.mapper)) return true;
+                before_gray = to_gray8(bc.value.view().subview(panel_roi));
+            }
+        }
+        (void)detail::hold_click_action(ctx, wheel, 0.65);
+        ctx.clock->sleep_s(0.45);
+        if (ctx.should_stop()) return false;
+        auto wc = ctx.frames->capture();
+        if (!wc.ok() || wc.value.empty()) return false;
+        const ImageView wv = wc.value.view();
+        if (!ctx.hud_probe->is_rod_equipped(wv, *ctx.mapper)) return true;
+
+        Point rod = ctx.mapper->point("wheel_rod");
+        bool ocr_found = false;
+        if (ctx.ocr != nullptr) {
+            if (auto hit = detail::find_ocr_roi(ctx, wv, bar_roi, {"钓竿", "鱼竿"}); hit.has_value()) {
+                rod = hit->box.center();
+                ocr_found = true;
+            }
+        }
+        const Image after_gray = to_gray8(wv.subview(panel_roi));
+        double diff = 0.0;
+        if (!before_gray.empty() && before_gray.width() == after_gray.width() &&
+            before_gray.height() == after_gray.height()) {
+            diff = mean_absdiff_gray(before_gray.view(), after_gray.view());
+        }
+        if (!ocr_found && diff < kExpandDiffThreshold) {
+            detail::emit_warn(ctx, "收竿时未确认右侧工具栏展开（帧差<18 且无钓竿文本），拒绝盲点以防误触「星湾」");
+            before_gray = after_gray;
+            continue;
+        }
+
+        // 工具栏已展开时再点一次钓竿槽位就会切回空手。
+        (void)ctx.touch->click(rod.x, rod.y);
+        ctx.clock->sleep_s(0.35);
+        if (ctx.should_stop()) return false;
+        auto after = ctx.frames->capture();
+        if (after.ok() && !after.value.empty() &&
+            !ctx.hud_probe->is_rod_equipped(after.value.view(), *ctx.mapper)) {
+            return true;
+        }
+    }
+    return false;
+}
 } // namespace detail
 
 bool is_radiant_catch_text(const std::vector<std::string>& texts) {
@@ -683,10 +749,12 @@ ReelResult run_reel_loop(TaskContext& ctx,
             return res;
         }
 
-        // 优先级 1.5：收线期间零 OCR 节流检测「好友互动总结」遮挡弹窗，关闭后重置红线状态恢复拉线。
+        // 优先级 1.5：收线期间零 OCR 节流检测「好友互动总结」与「学会了/知道了」教学弹窗（同步 #158/#168/#228：
+        // OCR 未确认时施加 5.0s 冷却，绝不在侧视角隐藏 HUD 帧反复松手或高频跑 OCR）。
         if (post_elapsed >= 0.60 && (post_cap_s - last_popup_check_t) >= 1.0) {
             last_popup_check_t = post_cap_s;
-            if (detect_friend_summary_popup(fv, *ctx.mapper).has_value()) {
+            if (detect_friend_summary_popup(fv, *ctx.mapper).has_value() ||
+                detail::has_center_guide_modal_cue(fv, *ctx.mapper)) {
                 ensure_release();
                 if (detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
                     idle_streak = 0;
@@ -695,13 +763,14 @@ ReelResult run_reel_loop(TaskContext& ctx,
                     ensure_hold();
                     continue;
                 }
+                last_popup_check_t = post_cap_s + 4.0; // 合计 5.0s 冷却防假阳性重复打断收线
                 if (!pulser.should_be_released_for_capture()) {
                     ensure_hold();
                 }
             }
         }
 
-        // 优先级 2：起竿 0.80s 后连续 2 帧恢复空闲 HUD -> 已上鱼。
+        // 优先级 2：起竿 0.80s 后连续 2 帧恢复空闲 HUD -> 已上鱼（保存 end_frame 供断线提示即时核查）。
         if (post_elapsed >= cfg.idle_confirm_min_s && is_idle_hud(ctx, fv)) {
             ++idle_streak;
             if (idle_streak >= 2) {
@@ -709,6 +778,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 finalize_toasts();
                 res.outcome = ReelOutcome::Caught;
                 res.red_events = pulser.red_event_count();
+                res.end_frame = std::move(cap.value);
                 return res;
             }
         } else {
@@ -783,7 +853,9 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 ensure_release();
             } else if (act == PulseAction::PulseTapNow) {
                 // 高占空比控线（~155ms 稳拉后松开，远低于 0.80s 断线阈值），彻底消除 45ms 微点导致的反复甩杆感。
-                const double steady_pull_s = std::max(pulser.pulse_duration_s(), 0.155);
+                // 按住时长直接取自后端能力，不再用 max() 另调下限：
+                // 保持状态机周期与实际执行时长一致。
+                const double steady_pull_s = pulser.pulse_duration_s();
                 ensure_hold();
                 ctx.clock->sleep_s(steady_pull_s);
                 ensure_release();
@@ -987,6 +1059,14 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                         break;
                     }
                 }
+                // 先在收竿结束当帧 end_frame 即时核查「鱼线断了」，防止 0.25s sleep 期间断线横幅淡出导致误记 +1（Issue #3）。
+                if (!fish_name.has_value() && detail::is_line_snap_in_frame(ctx, rr.end_frame.view())) {
+                    ++res.reel_timeouts;
+                    ++escaped_count;
+                    detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +
+                                               " 竿结束帧检测到断线/脱钩提示，不计入钓获条数");
+                    return false;
+                }
                 if (!fish_name.has_value()) {
                     ctx.clock->sleep_s(0.25);
                     auto c = ctx.frames->capture();
@@ -998,8 +1078,9 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                     }
                 }
             }
-            // 断线/脱钩防误计：未见真实渔获名时核查中央断线提示。
-            if (!fish_name.has_value() && detail::is_line_snap_after_reel(ctx)) {
+            // 断线/脱钩防误计：未见真实渔获名时核查收竿结束帧与实时中央断线提示。
+            if (!fish_name.has_value() &&
+                (detail::is_line_snap_in_frame(ctx, rr.end_frame.view()) || detail::is_line_snap_after_reel(ctx))) {
                 ++res.reel_timeouts;
                 ++escaped_count;
                 detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +

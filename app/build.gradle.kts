@@ -108,6 +108,8 @@ dependencies {
     implementation(libs.jakarta.activation.api)
     // 前台模式控制层：拖拽/吸边/多屏/返回键拦截都在库里，自己写这几样是纯坑区
     implementation(libs.floatingx)
+    // enableComposeSupport 需要 compose 扩展；group 必须是 io.github.petterpx.floatingx，
+    // 写成 io.github.petterpx 会和传递依赖构成两个坐标抢同一个 namespace，AGP 拒绝合并 manifest
     implementation(libs.floatingx.compose)
 
     testImplementation(libs.junit)

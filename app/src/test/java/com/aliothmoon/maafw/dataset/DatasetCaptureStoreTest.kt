@@ -90,6 +90,16 @@ class DatasetCaptureStoreTest {
     }
 
     @Test
+    fun `offline capture keeps samples unexported when telemetry uploader returns false`() = runTest {
+        val s = store(windowMs = 0, now = { 1_000L })
+        s.capture("run_offline", shot(tag = "fish_approach"), writeFrame)
+        val uploaded = false // TelemetryController.active == null 时返回 false
+        if (uploaded) s.markExported("run_offline")
+        assertEquals(0, s.cleanupExported())
+        assertTrue("未开遥测时下一轮不得清掉本地样本", File(root, "pending/run_offline").exists())
+    }
+
+    @Test
     fun `cleanup removes only exported runs`() = runTest {
         val s = store(windowMs = 0, now = { 1_000L })
         s.capture("run1", shot(tag = "a"), writeFrame)

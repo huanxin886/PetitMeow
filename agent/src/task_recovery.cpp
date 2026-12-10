@@ -492,22 +492,90 @@ bool has_circular_close_x_cue(const ImageView& frame_bgr, const Rect& close_roi)
     return dark_disc_white_x || light_disc_dark_x;
 }
 
-// <0.05ms 右上关闭 × 或右侧背包/图鉴浅米白面板预门控（严保正常 3D 主世界帧 0 模板匹配、0 OCR）。
-bool has_right_panel_or_close_x_visual_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
+struct RightPanelCue {
+    bool big_panel = false;         // 右侧大块浅米白卡片面板（背包/仓库/图鉴/消耗品）
+    bool modal_x = false;           // 深色圆底板 + 白 × 的小弹窗式关闭钮
+    std::optional<Point> close_pt;  // 面板右上角 × 的实测中心，直接作为点击目标
+};
+
+// 真机「消耗品/背包」面板的关闭钮是裸深棕色笔画（中心一点浅色圆点），与资源模板 ui/close_x.png
+// （深色底板 + 白 ×）形态不同，模板匹配 CC 在面板帧上恒不命中；这里改用几何特征直判，
+// 顺带给出真实可点坐标，避免写死坐标把点击落到空白面板上。
+std::optional<Point> locate_top_right_close_x(const ImageView& frame_bgr,
+                                              const CoordMapper& mapper) noexcept {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) {
-        return false;
+        return std::nullopt;
     }
-    // 线索 1：右上角实测关闭钮 (1212, 54)（兼顾默认 close_button (1212, 46)）圆底 × 几何特征。
+    const Rect roi = detail::map_720(mapper, 1180.0, 6.0, 88.0, 80.0)
+                         .clamped(frame_bgr.width(), frame_bgr.height());
+    if (roi.w < 12 || roi.h < 12) {
+        return std::nullopt;
+    }
+    const int sc = frame_bgr.channels();
+    int dark = 0;
+    int min_x = roi.right();
+    int max_x = -1;
+    int min_y = roi.bottom();
+    int max_y = -1;
+    for (int y = roi.y; y < roi.bottom(); y += 2) {
+        const std::uint8_t* row = frame_bgr.row(y);
+        for (int x = roi.x; x < roi.right(); x += 2) {
+            const std::uint8_t* p = row + x * sc;
+            if (((29 * p[0] + 150 * p[1] + 77 * p[2]) >> 8) > 100) {
+                continue;
+            }
+            ++dark;
+            min_x = std::min(min_x, x);
+            max_x = std::max(max_x, x);
+            min_y = std::min(min_y, y);
+            max_y = std::max(max_y, y);
+        }
+    }
+    const int w = max_x - min_x + 1;
+    const int h = max_y - min_y + 1;
+    const double s = std::max(0.25, mapper.scale());
+    const int min_side = std::max(8, static_cast<int>(std::lround(10.0 * s)));
+    const int max_side = std::max(min_side + 2, static_cast<int>(std::lround(34.0 * s)));
+    // 深色簇必须「小而方」：全黑加载屏、世界 HUD 图标群、进度条底槽的簇都远超此边长。
+    if (dark < 20 || w < min_side || h < min_side || w > max_side || h > max_side ||
+        std::abs(w - h) > std::max(6, static_cast<int>(std::lround(10.0 * s)))) {
+        return std::nullopt;
+    }
+    const double fill = static_cast<double>(dark) * 4.0 / static_cast<double>(w * h);
+    if (fill < 0.12) {
+        return std::nullopt;
+    }
+    // × 落在浅色圆底按钮上：簇四周取样点必须仍然亮，排除深色场景里的暗块。
+    const int pad = std::max(3, static_cast<int>(std::lround(4.0 * s)));
+    const std::array<Point, 4> around = {
+        Point{min_x - pad, min_y - pad}, Point{max_x + pad, min_y - pad},
+        Point{min_x - pad, max_y + pad}, Point{max_x + pad, max_y + pad},
+    };
+    for (const Point& pt : around) {
+        if (pt.x < 0 || pt.y < 0 || pt.x >= frame_bgr.width() || pt.y >= frame_bgr.height()) {
+            return std::nullopt;
+        }
+        const std::uint8_t* p = frame_bgr.ptr(pt.x, pt.y);
+        if (((29 * p[0] + 150 * p[1] + 77 * p[2]) >> 8) < 180) {
+            return std::nullopt;
+        }
+    }
+    return Point{(min_x + max_x) / 2, (min_y + max_y) / 2};
+}
+
+// <0.05ms 右侧背包/图鉴/仓库面板与右上关闭 × 的预门控（严保正常 3D 主世界帧 0 模板匹配、0 OCR）。
+RightPanelCue scan_right_panel_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
+    RightPanelCue cue{};
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return cue;
+    }
+    // 线索 1：小弹窗风格的深色圆底 + 白 × 关闭钮（实测 (1212, 54)，兼顾默认 close_button (1212, 46)）。
     const Rect close_roi_54 = detail::map_720(mapper, 1192.0, 34.0, 40.0, 40.0)
                                   .clamped(frame_bgr.width(), frame_bgr.height());
-    if (has_circular_close_x_cue(frame_bgr, close_roi_54)) {
-        return true;
-    }
     const Rect close_roi_46 = detail::map_720(mapper, 1192.0, 26.0, 40.0, 40.0)
                                   .clamped(frame_bgr.width(), frame_bgr.height());
-    if (has_circular_close_x_cue(frame_bgr, close_roi_46)) {
-        return true;
-    }
+    cue.modal_x = has_circular_close_x_cue(frame_bgr, close_roi_54) ||
+                  has_circular_close_x_cue(frame_bgr, close_roi_46);
 
     // 线索 2：右侧背包/仓库/图鉴大块浅米白卡片面板（步长 4 采样，同时排除全屏纯白过场）。
     const int sc = frame_bgr.channels();
@@ -547,11 +615,16 @@ bool has_right_panel_or_close_x_visual_cue(const ImageView& frame_bgr, const Coo
                 }
             }
             if (l_tot <= 0 || static_cast<double>(l_white) / static_cast<double>(l_tot) < 0.85) {
-                return true;
+                cue.big_panel = true;
             }
         }
     }
-    return false;
+
+    // 线索 3：只有前两条命中才做 × 定位，正常主世界热路径额外开销为 0。
+    if (cue.big_panel || cue.modal_x) {
+        cue.close_pt = locate_top_right_close_x(frame_bgr, mapper);
+    }
+    return cue;
 }
 
 FrameBlockState inspect_blocking_state(TaskContext& ctx, const ImageView& fv) {
@@ -596,38 +669,49 @@ FrameBlockState inspect_blocking_state(TaskContext& ctx, const ImageView& fv) {
     }
 
     // 误开背包/右侧面板检测：仅非空闲 HUD 且 <0.05ms 右上关闭 × / 右侧亮面板预门控命中后才进模板/OCR 精检。
-    if (!idle_hud && !st.has_phone_menu && !st.has_cream && !st.incoming_call.has_value() &&
-        has_right_panel_or_close_x_visual_cue(fv, *ctx.mapper)) {
-        if (ctx.vision != nullptr) {
-            if (const auto cx = ctx.vision->claim.find_close_x(fv, *ctx.mapper, 0.80); cx.has_value()) {
+    if (!idle_hud && !st.has_phone_menu && !st.has_cream && !st.incoming_call.has_value()) {
+        const RightPanelCue panel_cue = scan_right_panel_cue(fv, *ctx.mapper);
+        if (panel_cue.big_panel || panel_cue.modal_x) {
+            // 最先做便宜的像素直判：面板帧上模板恒不命中、OCR 又贵，这条能直接省掉整段 OCR。
+            // 大块米白面板 + 已定位到 × 本身就是充分证据：面板帧上 close_x.png 模板恒不命中
+            // （真机 × 是裸深棕笔画，模板是深色底板 + 白 ×），OCR 也可能未就绪，
+            // 少了这条兜底就只剩「看着角色卡死到任务超时」。
+            if (!st.has_bag_or_panel && panel_cue.big_panel && panel_cue.close_pt.has_value()) {
                 st.has_bag_or_panel = true;
-                st.panel_close_pt = *cx;
+                st.panel_close_pt = *panel_cue.close_pt;
             }
-        }
-        if (!st.has_bag_or_panel && ctx.ocr != nullptr) {
-            auto check_panel_ocr = [&](const Rect& roi) -> bool {
-                const auto hits = detail::ocr_roi(ctx, fv, roi);
-                if (hits.empty()) return false;
-                std::vector<std::string> texts;
-                texts.reserve(hits.size());
-                for (const auto& h : hits) {
-                    if (!h.text.empty()) texts.push_back(h.text);
+            if (ctx.vision != nullptr) {
+                if (const auto cx = ctx.vision->claim.find_close_x(fv, *ctx.mapper, 0.80); cx.has_value()) {
+                    st.has_bag_or_panel = true;
+                    st.panel_close_pt = *cx;
                 }
-                // 注意：不得复用含「消耗」子串的通用付费禁词表，避免误杀背包合法页签「消耗品」；
-                // 此处仅排除付费确认与退出游戏对话框关键词，右上角 × 为纯关闭退出操作。
-                static const std::vector<std::string_view> kPanelForbid = {
-                    "购买", "续费", "充值", "退出游戏", "确定退出", "¥", "￥", "开通", "订阅",
+            }
+            if (!st.has_bag_or_panel && ctx.ocr != nullptr) {
+                auto check_panel_ocr = [&](const Rect& roi) -> bool {
+                    const auto hits = detail::ocr_roi(ctx, fv, roi);
+                    if (hits.empty()) return false;
+                    std::vector<std::string> texts;
+                    texts.reserve(hits.size());
+                    for (const auto& h : hits) {
+                        if (!h.text.empty()) texts.push_back(h.text);
+                    }
+                    // 注意：不得复用含「消耗」子串的通用付费禁词表，避免误杀背包合法页签「消耗品」；
+                    // 此处仅排除付费确认与退出游戏对话框关键词，右上角 × 为纯关闭退出操作。
+                    static const std::vector<std::string_view> kPanelForbid = {
+                        "购买", "续费", "充值", "退出游戏", "确定退出", "¥", "￥", "开通", "订阅",
+                    };
+                    if (contains_any_keyword(texts, kPanelForbid)) {
+                        return false;
+                    }
+                    return detail::find_ocr_any(hits, {"背包", "消耗品", "装备", "图鉴", "仓库"}).has_value();
                 };
-                if (contains_any_keyword(texts, kPanelForbid)) {
-                    return false;
+                const Rect right_top_roi = detail::map_720(*ctx.mapper, 680.0, 15.0, 540.0, 240.0);
+                const Rect left_top_roi = detail::map_720(*ctx.mapper, 60.0, 15.0, 320.0, 110.0);
+                if (check_panel_ocr(right_top_roi) || (!ctx.should_stop() && check_panel_ocr(left_top_roi))) {
+                    st.has_bag_or_panel = true;
+                    st.panel_close_pt =
+                        panel_cue.close_pt.value_or(detail::map_pt_720(*ctx.mapper, 1212.0, 54.0));
                 }
-                return detail::find_ocr_any(hits, {"背包", "消耗品", "装备", "图鉴", "仓库"}).has_value();
-            };
-            const Rect right_top_roi = detail::map_720(*ctx.mapper, 680.0, 15.0, 540.0, 240.0);
-            const Rect left_top_roi = detail::map_720(*ctx.mapper, 60.0, 15.0, 320.0, 110.0);
-            if (check_panel_ocr(right_top_roi) || (!ctx.should_stop() && check_panel_ocr(left_top_roi))) {
-                st.has_bag_or_panel = true;
-                st.panel_close_pt = detail::map_pt_720(*ctx.mapper, 1212.0, 54.0);
             }
         }
     }
@@ -1089,6 +1173,256 @@ bool ensure_island_map_ready(TaskContext& ctx,
         }
     }
     return is_ready();
+}
+
+UnstuckResult try_unstuck_recovery(TaskContext& ctx,
+                                   VirtualJoystick* stick,
+                                   nav::NavSession* nav,
+                                   const nav::UnstuckConfig& cfg,
+                                   nav::UnstuckState& state) {
+    UnstuckResult res{};
+    if ((!cfg.enable_menu_unstuck && !cfg.enable_visit_unstuck) ||
+        !ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) {
+        return res;
+    }
+
+    const int max_attempts = std::clamp(cfg.max_attempts, 0, 5);
+    const double now_s = ctx.clock->now_s();
+    if (max_attempts <= 0 || state.attempts >= max_attempts) {
+        res.message = "脱离卡死次数已达本次任务上限";
+        return res;
+    }
+    if (cfg.cooldown_s > 0.0 && (now_s - state.last_attempt_s) < cfg.cooldown_s) {
+        res.message = "脱离卡死处于冷却期";
+        return res;
+    }
+
+    if (stick != nullptr) {
+        stick->release_all();
+    }
+    state.attempts += 1;
+    state.last_attempt_s = now_s;
+    res.attempted = true;
+
+    const bool has_nav = (nav != nullptr && nav->active());
+    const nav::Pose2D before_pose = has_nav ? nav->pose() : nav::Pose2D{};
+
+    auto close_residual_ui = [&]() {
+        if (ctx.should_stop()) return;
+        const Point settings_close = detail::map_pt_720(*ctx.mapper, 1212, 54);
+        const Point phone_close = detail::map_pt_720(*ctx.mapper, 83, 71);
+        for (int i = 0; i < 3 && !ctx.should_stop(); ++i) {
+            auto c = ctx.frames->capture();
+            if (!c.ok() || c.value.empty()) break;
+            const ImageView fv = c.value.view();
+            const Rect hdr = detail::map_720(*ctx.mapper, 40, 15, 240, 85);
+            if (detail::find_ocr_roi(ctx, fv, hdr, {"设置", "账号", "控制", "画面", "声音", "语言", "好友", "友呼", "星海"}).has_value()) {
+                (void)ctx.touch->click(settings_close.x, settings_close.y);
+                ctx.clock->sleep_s(0.45);
+                continue;
+            }
+            if (detail::is_phone_menu_open(ctx, fv)) {
+                (void)ctx.touch->click(phone_close.x, phone_close.y);
+                ctx.clock->sleep_s(0.45);
+                continue;
+            }
+            break;
+        }
+        (void)recover_from_accidental_dialogue(ctx, stick, 6.0, /*relock_pitch_after=*/false);
+    };
+
+    auto verify_moved_after_unstuck = [&]() -> bool {
+        if (ctx.should_stop()) return false;
+        if (!has_nav) return true;
+        const bool reprobed = nav->maybe_reprobe(ctx, /*stalled=*/true, /*target_missing=*/false, /*force=*/true);
+        if (!reprobed) return true;
+        const nav::Pose2D after_pose = nav->pose();
+        const double moved = std::hypot(after_pose.x - before_pose.x, after_pose.y - before_pose.y);
+        return moved >= 1.5;
+    };
+
+    if (cfg.enable_menu_unstuck && !ctx.should_stop()) {
+        detail::emit_info(ctx, "检测到持续卡死，尝试一级脱卡（游戏菜单「脱离卡死」，第 " +
+                                   std::to_string(state.attempts) + "/" + std::to_string(max_attempts) + " 次）……");
+        bool tier1_triggered = false;
+        if (detail::open_phone_menu(ctx) && !ctx.should_stop()) {
+            auto pc = ctx.frames->capture();
+            if (pc.ok() && !pc.value.empty()) {
+                Point set_pt = detail::map_pt_720(*ctx.mapper, 200, 653);
+                if (ctx.vision) {
+                    if (auto found = ctx.vision->claim.find_phone_settings(pc.value.view(), *ctx.mapper, 0.74); found) {
+                        set_pt = *found;
+                    }
+                }
+                (void)ctx.touch->click(set_pt.x, set_pt.y);
+                const Rect hdr_roi = detail::map_720(*ctx.mapper, 40, 15, 240, 85);
+                bool in_settings = false;
+                for (int poll = 0; poll < 5 && !ctx.should_stop(); ++poll) {
+                    ctx.clock->sleep_s(0.32);
+                    if (auto sc = ctx.frames->capture(); sc.ok() && !sc.value.empty()) {
+                        if (detail::find_ocr_roi(ctx, sc.value.view(), hdr_roi,
+                                                 {"设置", "账号", "控制", "画面", "声音", "语言", "其他"}).has_value()) {
+                            in_settings = true;
+                            break;
+                        }
+                    }
+                }
+                if (in_settings && !ctx.should_stop()) {
+                    const Rect body_roi = detail::map_720(*ctx.mapper, 140, 75, 1100, 620);
+                    const Rect confirm_roi = detail::map_720(*ctx.mapper, 340, 220, 600, 350);
+                    const Point sw_from = detail::map_pt_720(*ctx.mapper, 680, 540);
+                    const Point sw_to = detail::map_pt_720(*ctx.mapper, 680, 210);
+                    for (int scroll = 0; scroll < 3 && !tier1_triggered && !ctx.should_stop(); ++scroll) {
+                        if (auto sc = ctx.frames->capture(); sc.ok() && !sc.value.empty()) {
+                            if (auto hit = detail::find_ocr_roi(ctx, sc.value.view(), body_roi,
+                                                                {"脱离卡死", "脱卡"});
+                                hit.has_value()) {
+                                const Point pt = hit->box.center();
+                                (void)ctx.touch->click(pt.x, pt.y);
+                                tier1_triggered = true;
+                                for (int c_poll = 0; c_poll < 5 && !ctx.should_stop(); ++c_poll) {
+                                    ctx.clock->sleep_s(0.35);
+                                    if (auto cc = ctx.frames->capture(); cc.ok() && !cc.value.empty()) {
+                                        if (auto ok_hit = detail::find_ocr_roi(ctx, cc.value.view(), confirm_roi,
+                                                                               {"确定", "确认"});
+                                            ok_hit.has_value()) {
+                                            const Point cpt = ok_hit->box.center();
+                                            (void)ctx.touch->click(cpt.x, cpt.y);
+                                            break;
+                                        }
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                        if (scroll + 1 < 3 && !ctx.should_stop()) {
+                            (void)ctx.touch->swipe(sw_from.x, sw_from.y, sw_to.x, sw_to.y, 280, 0);
+                            ctx.clock->sleep_s(0.35);
+                        }
+                    }
+                }
+            }
+        }
+        if (tier1_triggered && !ctx.should_stop()) {
+            nav::sleep_interruptible(ctx, 3.2);
+            close_residual_ui();
+            if (verify_moved_after_unstuck()) {
+                res.recovered = true;
+                res.tier_used = 1;
+                res.message = "一级脱卡成功（已通过游戏菜单「脱离卡死」脱离卡点）";
+                detail::emit_info(ctx, res.message);
+                return res;
+            }
+            detail::emit_warn(ctx, "一级「脱离卡死」后坐标未明显变化（可能卡在室内/车站）");
+        } else {
+            close_residual_ui();
+            detail::emit_warn(ctx, "一级脱卡未在设置页定位到「脱离卡死」按钮");
+        }
+    }
+
+    if (cfg.enable_visit_unstuck && !ctx.should_stop()) {
+        detail::emit_info(ctx, "尝试二级深度脱卡（拜访星球再回家重置至星海车站）……");
+        bool departed = false;
+        if (detail::open_phone_menu(ctx) && !ctx.should_stop()) {
+            const Rect menu_roi = detail::map_720(*ctx.mapper, 60, 80, 560, 580);
+            if (auto mc = ctx.frames->capture(); mc.ok() && !mc.value.empty()) {
+                if (auto entry = detail::find_ocr_roi(ctx, mc.value.view(), menu_roi,
+                                                      {"友呼", "好友", "星海", "拜访"});
+                    entry.has_value()) {
+                    const Point ept = entry->box.center();
+                    (void)ctx.touch->click(ept.x, ept.y);
+                    nav::sleep_interruptible(ctx, 1.0);
+                    const Rect full_roi = detail::map_720(*ctx.mapper, 80, 70, 1140, 610);
+                    if (!cfg.visit_star_code.empty() && ctx.text_input != nullptr && !ctx.should_stop()) {
+                        if (auto sc = ctx.frames->capture(); sc.ok() && !sc.value.empty()) {
+                            if (auto code_btn = detail::find_ocr_roi(ctx, sc.value.view(), full_roi,
+                                                                     {"星空码", "输入星空码", "搜索", "拜访"});
+                                code_btn.has_value()) {
+                                const Point cpt = code_btn->box.center();
+                                (void)ctx.touch->click(cpt.x, cpt.y);
+                                ctx.clock->sleep_s(0.45);
+                                (void)ctx.text_input->input_text(cfg.visit_star_code);
+                                ctx.clock->sleep_s(0.45);
+                                if (auto vc = ctx.frames->capture(); vc.ok() && !vc.value.empty()) {
+                                    if (auto go = detail::find_ocr_roi(ctx, vc.value.view(), full_roi,
+                                                                       {"前往", "拜访", "确认", "确定"});
+                                        go.has_value()) {
+                                        const Point gpt = go->box.center();
+                                        (void)ctx.touch->click(gpt.x, gpt.y);
+                                        departed = true;
+                                    }
+                                }
+                            }
+                        }
+                    } else if (!ctx.should_stop()) {
+                        if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
+                            const auto hits = detail::ocr_roi(ctx, fc.value.view(), full_roi);
+                            for (const auto& h : hits) {
+                                const std::string c = compact_ws(h.text);
+                                const bool looks_offline =
+                                    contains_any(c, {"离线", "天前", "小时前", "分钟前", "前在线"});
+                                const bool looks_online =
+                                    (c.find("在线") != std::string::npos) &&
+                                    (c.find("前在线") == std::string::npos);
+                                if (looks_offline && !looks_online) {
+                                    const Point fpt = h.box.center();
+                                    (void)ctx.touch->click(fpt.x, fpt.y);
+                                    ctx.clock->sleep_s(0.60);
+                                    if (auto vc = ctx.frames->capture(); vc.ok() && !vc.value.empty()) {
+                                        if (auto go = detail::find_ocr_roi(ctx, vc.value.view(), full_roi,
+                                                                           {"拜访", "前往星球", "前往", "去Ta的星球"});
+                                            go.has_value()) {
+                                            const Point gpt = go->box.center();
+                                            (void)ctx.touch->click(gpt.x, gpt.y);
+                                            departed = true;
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (departed && !ctx.should_stop()) {
+            nav::sleep_interruptible(ctx, 7.0);
+            if (detail::open_phone_menu(ctx) && !ctx.should_stop()) {
+                const Rect full_roi = detail::map_720(*ctx.mapper, 60, 60, 1160, 620);
+                if (auto hc = ctx.frames->capture(); hc.ok() && !hc.value.empty()) {
+                    if (auto home = detail::find_ocr_roi(ctx, hc.value.view(), full_roi,
+                                                         {"回家", "返回星球", "我的星球", "离开星球"});
+                        home.has_value()) {
+                        const Point hpt = home->box.center();
+                        (void)ctx.touch->click(hpt.x, hpt.y);
+                        ctx.clock->sleep_s(0.60);
+                        if (auto cc = ctx.frames->capture(); cc.ok() && !cc.value.empty()) {
+                            if (auto ok_hit = detail::find_ocr_roi(ctx, cc.value.view(), full_roi, {"确定", "确认"});
+                                ok_hit.has_value()) {
+                                const Point cpt = ok_hit->box.center();
+                                (void)ctx.touch->click(cpt.x, cpt.y);
+                            }
+                        }
+                        nav::sleep_interruptible(ctx, 7.0);
+                    }
+                }
+            }
+            close_residual_ui();
+            if (has_nav && !ctx.should_stop()) {
+                (void)nav->maybe_reprobe(ctx, /*stalled=*/true, /*target_missing=*/false, /*force=*/true);
+            }
+            res.recovered = !ctx.should_stop();
+            res.tier_used = 2;
+            res.message = "二级深度脱卡完成（已拜访星球并返航至星海车站）";
+            detail::emit_info(ctx, res.message);
+            return res;
+        }
+        close_residual_ui();
+        detail::emit_warn(ctx, "二级深度脱卡未找到可用星空码/离线好友入口");
+    }
+
+    res.message = "脱离卡死未能生效";
+    return res;
 }
 
 } // namespace petit

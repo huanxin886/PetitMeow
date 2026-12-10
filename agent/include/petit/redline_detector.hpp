@@ -106,6 +106,10 @@ private:
     double next_tap_at_ = 0.0;
     double last_event_s_ = -1e9;
     int red_event_count_ = 0;
+    // 无红线时的安全心跳：连续按住超过这个时长就主动松一次。
+    // 真机连续按住约 0.8s 就会断线，而大鱼拉得慢、红线可能很久不出现，
+    // 只在红线时才松键会让张力一路累积到断线上限。
+    double hold_heartbeat_at_ = 0.0;
 };
 
 } // namespace petit

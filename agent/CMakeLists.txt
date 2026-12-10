@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(petit_agent VERSION 0.3.2 LANGUAGES CXX)
+project(petit_agent VERSION 0.3.4 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -55,7 +55,9 @@ add_library(petit_core STATIC
     src/nav/spherical_affine.cpp
     src/nav/spherical_blend.cpp
     src/nav/spherical_grid.cpp
+    src/nav/flat_grid_stitch.cpp
     src/nav/island_cache.cpp
+    src/nav/bpp_map_rebuild.cpp
     src/nav/voxel_detector.cpp
     src/nav/pose_estimator.cpp
     src/nav/player_locator.cpp
@@ -77,6 +79,8 @@ target_include_directories(petit_core PUBLIC
 target_include_directories(petit_core SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
+# 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局时递增该宏，强制 Ninja 全量重编所有编译单元。
+target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121003)
 
 if (MSVC)
     target_compile_options(petit_core PRIVATE /W4 /utf-8)
@@ -141,7 +145,8 @@ if (PETIT_BUILD_AGENT_BIN)
             -Wl,--gc-sections
         )
         if (CMAKE_BUILD_TYPE STREQUAL "Release")
-            target_link_options(petit_agent PRIVATE -Wl,--strip-all)
+            # 仅剥离 DWARF debug_info，保留 .dynsym/.symtab 以便 tombstone 可直接用 llvm-addr2line 符号化定位。
+            target_link_options(petit_agent PRIVATE -Wl,--strip-debug)
         endif()
     endif()
 endif()
@@ -163,6 +168,8 @@ if (PETIT_BUILD_TESTS)
         tests/test_v6_nav_pose_session.cpp
         tests/test_v6_coastal_social.cpp
         tests/test_v7_ort_models.cpp
+        tests/test_v7_bpp_map_rebuild.cpp
+        tests/test_v8_pr54_and_fixes.cpp
     )
     target_link_libraries(petit_agent_tests PRIVATE petit_core)
     target_include_directories(petit_agent_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)

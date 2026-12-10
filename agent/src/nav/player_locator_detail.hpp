@@ -40,12 +40,21 @@ struct TriangleYawResult {
     double hull_area = 0.0;
 };
 
-std::string clean_name_token(std::string_view raw, std::string_view planet_name = {});
+// allow_single_char=true 时放行已验证浮动名牌或用户显式配置的单字中文/单字母昵称（修复 Issue #5）。
+std::string clean_name_token(std::string_view raw,
+                             std::string_view planet_name = {},
+                             bool allow_single_char = false);
 double fuzzy_name_sim(std::string_view obs_raw, std::string_view tgt_raw);
+
+// 自动剔除超宽屏（如 1600x720）两侧黑边，返回真实 16:9 游戏视口矩形及全画幅 UI 掩膜标记。
+Rect active_16_9_frame_rect(const ImageView& bgr,
+                            std::optional<bool> apply_ui_mask,
+                            bool* out_is_full = nullptr);
 bool is_full_16_9_frame(int w, int h, std::optional<bool> apply_ui_mask);
-Rect viewport_rect_for_frame(int w, int h, bool is_full);
-bool in_fixed_ui_zone(double cx, double cy, int w, int h, bool is_full);
-std::vector<std::uint8_t> build_search_roi_mask(int w, int h, bool is_full);
+Rect viewport_rect_for_frame(const Rect& act, bool is_full);
+bool in_fixed_ui_zone(double cx, double cy, const Rect& act, bool is_full);
+std::vector<std::uint8_t> build_search_roi_mask(int w, int h, const Rect& act, bool is_full);
+
 double median_u8(std::vector<std::uint8_t>& vals);
 TriangleYawResult extract_yaw_from_points(const std::vector<Point>& pts, double cx, double cy);
 Rect estimate_name_roi(double cx, double cy, double sq_area, int w, int h);
@@ -59,6 +68,7 @@ std::optional<OffscreenArrowHit> find_edge_arrow_near_box(const HsvLabCache& c,
                                                           double scale);
 std::vector<OffscreenArrowHit> scan_visual_offscreen_arrows(const HsvLabCache& c,
                                                             const Rect& vp,
+                                                            const Rect& act,
                                                             double scale,
                                                             bool is_full);
 

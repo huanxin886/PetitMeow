@@ -18,9 +18,11 @@ include:
 exclude: []
 
 # 自包含 C++20 Native Agent（按序对应 interface.json 的 agent[0]）
+# abi 必须覆盖 APK 会打包的每个 ABI：列了却没有对应 agent-dist/<abi>/ 会让 verifyAgentRuntimes
+# 在打包阶段失败（这是有意的，防止出一个跑不起 agent 的包）
 agent:
   sourceDir: agent-dist
-  abi: [arm64-v8a]
+  abi: [arm64-v8a, x86_64]
   runtimes:
     - location: nativeLibs
       executable: libpetit_agent.so

@@ -211,7 +211,9 @@ std::vector<BadgeHit> ClaimVision::find_gift_badges(const ImageView& frame_bgr,
     if (r.w < 10 || r.h < 10) return out;
     const double s = std::max(0.25, ui_scale);
 
-    // 0.5x HSV 橙色预筛，大幅降低大区域模板匹配耗时。
+    // 同步电脑端 MaaPetit v0.2.5 (#169)：
+    // 1) HSV 预筛覆盖纯红~红橙角标 (H<=22 || H>=168)，不再因 h>=2 漏掉偏红礼物标；
+    // 2) 用内切圆掩膜屏蔽模板四角背景像素，彻底解决「每日」浅黄气泡/亮青天幕背景与深色侧栏背景反差导致的 CCoeffNormed 暴跌。
     const int hw = std::max(4, r.w / 2);
     const int hh = std::max(4, r.h / 2);
     Image omask(hw, hh, 1, 0);
@@ -221,28 +223,46 @@ std::vector<BadgeHit> ClaimVision::find_gift_badges(const ImageView& frame_bgr,
             const std::uint8_t* p = frame_bgr.ptr(r.x + x * 2, r.y + y * 2);
             std::uint8_t h = 0, sat = 0, v = 0;
             bgr_to_hsv_pixel(p[0], p[1], p[2], h, sat, v);
-            if (h >= 2 && h <= 20 && sat >= 130 && v >= 160) {
+            if ((h <= 22 || h >= 168) && sat >= 100 && v >= 145) {
                 omask.row(y)[x] = 255;
                 ++nz;
             }
         }
     }
-    if (nz < std::max(4, static_cast<int>(std::lround(14.0 * s * s)))) return out;
+    if (nz < std::max(3, static_cast<int>(std::lround(10.0 * s * s)))) return out;
+
+    auto make_badge_circle_mask = [](int w, int h) -> Image {
+        Image m(w, h, 1, 0);
+        const double cx = (w - 1) * 0.5;
+        const double cy = (h - 1) * 0.5;
+        const double rad = std::max(2.0, std::min(w, h) * 0.43);
+        const double r2 = rad * rad;
+        for (int y = 0; y < h; ++y) {
+            std::uint8_t* mr = m.row(y);
+            for (int x = 0; x < w; ++x) {
+                const double dx = x - cx;
+                const double dy = y - cy;
+                if (dx * dx + dy * dy <= r2) mr[x] = 255;
+            }
+        }
+        return m;
+    };
 
     const Image tpl_base = scale_image_if_needed(gift_badge_gray_, s, s > 1.0 ? InterpMode::Bilinear : InterpMode::Area);
-    static constexpr std::array<double, 4> kBadgeFallbackMults = {1.15, 1.22, 1.08, 0.90};
-    std::vector<Image> fallback_tpls;
+    const Image mask_base = make_badge_circle_mask(tpl_base.width(), tpl_base.height());
+    static constexpr std::array<double, 6> kBadgeFallbackMults = {1.15, 1.22, 1.08, 0.90, 0.82, 1.30};
+    std::vector<std::pair<Image, Image>> fallback_tpls;
     const int pad = std::max(tpl_base.width(), tpl_base.height()) + static_cast<int>(std::lround(14.0 * s));
     const double dedup_dist = 16.0 * s;
 
     for (const auto& st : connected_components(omask.view())) {
-        if (st.area < 4) continue;
+        if (st.area < 3) continue;
         const Rect sub = Rect{r.x + st.x * 2 - pad, r.y + st.y * 2 - pad,
                               st.w * 2 + pad * 2, st.h * 2 + pad * 2}
                              .clamped(frame_bgr.width(), frame_bgr.height());
         if (tpl_base.width() > sub.w || tpl_base.height() > sub.h) continue;
         const Image sg = to_gray8(frame_bgr.subview(sub));
-        MatchResult best = match_template_best(sg.view(), tpl_base.view(), MatchMethod::CCoeffNormed);
+        MatchResult best = match_template_best(sg.view(), tpl_base.view(), MatchMethod::CCoeffNormed, mask_base.view());
         int best_w = tpl_base.width();
         int best_h = tpl_base.height();
         if (!best.valid || best.score < threshold) {
@@ -250,13 +270,15 @@ std::vector<BadgeHit> ClaimVision::find_gift_badges(const ImageView& frame_bgr,
                 fallback_tpls.reserve(kBadgeFallbackMults.size());
                 for (double m : kBadgeFallbackMults) {
                     const double eff = s * m;
-                    fallback_tpls.push_back(scale_image_if_needed(
-                        gift_badge_gray_, eff, eff > 1.0 ? InterpMode::Bilinear : InterpMode::Area));
+                    Image ft = scale_image_if_needed(
+                        gift_badge_gray_, eff, eff > 1.0 ? InterpMode::Bilinear : InterpMode::Area);
+                    Image fm = make_badge_circle_mask(ft.width(), ft.height());
+                    fallback_tpls.emplace_back(std::move(ft), std::move(fm));
                 }
             }
-            for (const auto& ft : fallback_tpls) {
+            for (const auto& [ft, fm] : fallback_tpls) {
                 if (ft.width() > sub.w || ft.height() > sub.h) continue;
-                const MatchResult mr = match_template_best(sg.view(), ft.view(), MatchMethod::CCoeffNormed);
+                const MatchResult mr = match_template_best(sg.view(), ft.view(), MatchMethod::CCoeffNormed, fm.view());
                 if (mr.valid && (!best.valid || mr.score > best.score)) {
                     best = mr;
                     best_w = ft.width();
@@ -267,21 +289,25 @@ std::vector<BadgeHit> ClaimVision::find_gift_badges(const ImageView& frame_bgr,
         if (!best.valid || best.score < threshold) continue;
         const Rect box = Rect{sub.x + best.location.x, sub.y + best.location.y, best_w, best_h}
                              .clamped(frame_bgr.width(), frame_bgr.height());
-        // 二次盒内橙色像素占比核验：彻底排除「每日」未满黄星粒 (orange≈8px, score=0.59) 与红邮箱/花朵背景误检，
-        // 真实手机橙圆白礼盒角标盒内橙色占比均 >30% (实测 20x20 盒内 >=110px)。
-        int box_orange = 0;
+        // 二次盒内红橙底 + 白色礼盒丝带双色核验：同时放行红橙/正红礼盒标并拦截纯黄星粒与纯红花朵。
+        int box_red_orange = 0;
+        int box_white_ribbon = 0;
         for (int by = box.y; by < box.bottom(); ++by) {
             const std::uint8_t* brow = frame_bgr.ptr(0, by);
             for (int bx = box.x; bx < box.right(); ++bx) {
                 const int b = brow[bx * 3 + 0];
                 const int g = brow[bx * 3 + 1];
-                const int r = brow[bx * 3 + 2];
-                if (r > 190 && g >= 75 && g <= 185 && b < 95 && (r - b) > 105) {
-                    ++box_orange;
+                const int rv = brow[bx * 3 + 2];
+                if (rv >= 175 && g >= 42 && g <= 190 && b <= 115 && (rv - b) >= 80) {
+                    ++box_red_orange;
+                } else if (rv >= 205 && g >= 200 && b >= 190 && (std::max({rv, g, b}) - std::min({rv, g, b})) <= 48) {
+                    ++box_white_ribbon;
                 }
             }
         }
-        if (box.area() <= 0 || static_cast<double>(box_orange) / static_cast<double>(box.area()) < 0.22) {
+        if (box.area() <= 0 ||
+            static_cast<double>(box_red_orange) / static_cast<double>(box.area()) < 0.15 ||
+            box_white_ribbon < 3) {
             continue;
         }
         const Point ctr = box.center();
@@ -299,6 +325,72 @@ std::vector<BadgeHit> ClaimVision::find_gift_badges(const ImageView& frame_bgr,
         return a.score > b.score;
     });
     return out;
+}
+
+std::optional<Point> ClaimVision::find_daily_reward_bubble(const ImageView& frame_bgr,
+                                                           const Rect& roi,
+                                                           double ui_scale) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 || roi.empty()) return std::nullopt;
+    const Rect r = roi.clamped(frame_bgr.width(), frame_bgr.height());
+    if (r.w < 32 || r.h < 32) return std::nullopt;
+    const double s = std::max(0.25, ui_scale);
+
+    Image gold_mask(r.w, r.h, 1, 0);
+    for (int y = 0; y < r.h; ++y) {
+        std::uint8_t* gr = gold_mask.row(y);
+        for (int x = 0; x < r.w; ++x) {
+            const std::uint8_t* p = frame_bgr.ptr(r.x + x, r.y + y);
+            std::uint8_t h = 0, sat = 0, v = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], h, sat, v);
+            // 「络米足迹·每日」右下角金色奖励圆泡（H∈[15,34], S∈[68,225], V>=185, R>=B+45）。
+            if (h >= 15 && h <= 34 && sat >= 68 && sat <= 225 && v >= 185 &&
+                static_cast<int>(p[2]) >= static_cast<int>(p[0]) + 45) {
+                gr[x] = 255;
+            }
+        }
+    }
+    gold_mask = morph_close_binary(gold_mask.view(), 5);
+    const int min_bubble_area = std::max(240, static_cast<int>(std::lround(1400.0 * s * s)));
+    const int min_badge_red = std::max(10, static_cast<int>(std::lround(22.0 * s * s)));
+    const int min_badge_white = std::max(3, static_cast<int>(std::lround(5.0 * s * s)));
+
+    std::optional<Point> best_pt;
+    int best_area = 0;
+    for (const auto& st : connected_components(gold_mask.view())) {
+        if (st.area < min_bubble_area) continue;
+        const double ar = static_cast<double>(st.w) / static_cast<double>(std::max(1, st.h));
+        if (ar < 0.45 || ar > 2.35) continue;
+
+        const Rect bb{r.x + st.x, r.y + st.y, st.w, st.h};
+        // 校验金色奖励泡右上方紧邻处存在红色/红橙色礼物小图标（含白色十字丝带像素），杜绝未满进度纯黄装饰误触。
+        const int pad = std::max(8, static_cast<int>(std::lround(20.0 * s)));
+        const Rect corner = Rect{
+            bb.x + bb.w * 2 / 5,
+            bb.y - pad,
+            bb.w * 3 / 5 + pad,
+            bb.h * 3 / 5 + pad,
+        }.clamped(frame_bgr.width(), frame_bgr.height());
+        int red_px = 0;
+        int white_px = 0;
+        for (int cy = corner.y; cy < corner.bottom(); ++cy) {
+            for (int cx = corner.x; cx < corner.right(); ++cx) {
+                const std::uint8_t* p = frame_bgr.ptr(cx, cy);
+                const int b = p[0], g = p[1], rv = p[2];
+                std::uint8_t h = 0, sat = 0, v = 0;
+                bgr_to_hsv_pixel(p[0], p[1], p[2], h, sat, v);
+                if ((h <= 20 || h >= 168) && sat >= 105 && v >= 150 && (rv - b) >= 75) {
+                    ++red_px;
+                } else if (rv >= 210 && g >= 205 && b >= 198 && (std::max({rv, g, b}) - std::min({rv, g, b})) <= 40) {
+                    ++white_px;
+                }
+            }
+        }
+        if (red_px >= min_badge_red && white_px >= min_badge_white && st.area > best_area) {
+            best_area = st.area;
+            best_pt = bb.center();
+        }
+    }
+    return best_pt;
 }
 
 std::optional<Point> ClaimVision::match_gray_center(const ImageView& frame_bgr,

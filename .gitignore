@@ -129,3 +129,39 @@ SKILL.md
 /.github/prompts/
 /.github/agents/
 .local/
+
+# 真机调试截图：pm-*.png / *.jpg 是临时落盘看画面用的，不该进仓库
+/pm-*.png
+/pm-*.jpg
+# 本机构建用的阿里云/腾讯镜像覆盖，依赖官方仓库的 CI 不应该用它
+/pm-mirror.init.gradle
+# 手机端 .blk 格式探查的临时产物（样本文件 + 脚本）
+/blk-probe/
+
+# MCP 中转密钥与运行产物
+.mcp-relay.env
+.mcp-relay.pid
+.mcp-relay-logs/
+tools/cloudflared.exe
+
+# MCP 公网中转（本机专用，不入库）
+scripts/mcp-relay.js
+scripts/mcp-tunnel.ps1
+docs/zh/gemini-mcp-setup.md
+tools/cloudflared.exe
+scripts/adb-http.js
+
+# 日志解压与分析产物（体积大，不入库）
+_logext/
+blk-probe/
+.datasets-tmp/
+
+# NEON 补丁覆盖前的本地备份
+.neon-backup-*/
+
+# 录屏产物
+rec/
+rec-test/
+
+# 崩溃现场与本机实测产物（tombstone / logcat / 截图）
+logs/

@@ -132,20 +132,37 @@ jobs:
           retention-days: 1
 
   build-and-check:
-    name: 提交检查与 App 自动构建
+    name: 提交检查与 App 自动构建（${{ matrix.label }}）
     needs: prepare-preview
     if: github.event_name == 'workflow_dispatch' || needs.prepare-preview.outputs.skip_for_release_tag != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # 每条腿一次独立 Gradle 调用，ABI 集合由 ndk.abiFilters 决定；
+        # 单 ABI 包与 universal 包同时存在，应用内更新才能按已装包选对资产
+        include:
+          - abi: arm64-v8a
+            label: arm64-v8a
+            primary: true
+          - abi: x86_64
+            label: x86_64
+            primary: false
+          - abi: arm64-v8a,x86_64
+            label: universal
+            primary: false
     uses: ./.github/workflows/_build-and-check.yml
     permissions:
       contents: read
     with:
-      run_unit_tests: ${{ github.event_name == 'workflow_dispatch' || needs.prepare-preview.outputs.has_build_changes == 'true' }}
+      run_unit_tests: ${{ matrix.primary && (github.event_name == 'workflow_dispatch' || needs.prepare-preview.outputs.has_build_changes == 'true') }}
       build_apk: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_apk) || (github.event_name == 'push' && needs.prepare-preview.outputs.has_build_changes == 'true') }}
-      build_resource_packs: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_apk) || (github.event_name == 'push' && needs.prepare-preview.outputs.has_build_changes == 'true') }}
+      build_resource_packs: ${{ matrix.primary && ((github.event_name == 'workflow_dispatch' && inputs.build_apk) || (github.event_name == 'push' && needs.prepare-preview.outputs.has_build_changes == 'true')) }}
       upload_artifacts: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_apk) || (github.event_name == 'push' && needs.prepare-preview.outputs.has_build_changes == 'true') }}
-      artifact_name: petitmeow-main-${{ github.sha }}
+      artifact_name: petitmeow-main-${{ github.sha }}-${{ matrix.label }}
       artifact_retention_days: 14
       version_name: ${{ needs.prepare-preview.outputs.should_publish == 'true' && needs.prepare-preview.outputs.preview_version || '' }}
+      release_abi: ${{ matrix.abi }}
+      apk_label: ${{ matrix.label }}
       allow_ephemeral_signing: true
     secrets: inherit
 
@@ -161,14 +178,22 @@ jobs:
       - name: 下载构建产物
         uses: actions/download-artifact@v4
         with:
-          name: petitmeow-main-${{ github.sha }}
+          pattern: petitmeow-main-${{ github.sha }}-*
           path: release-assets
+          merge-multiple: true
 
       - name: 下载变更日志
         uses: actions/download-artifact@v4
         with:
           name: ci-preview-changelog-${{ github.run_id }}
           path: ${{ runner.temp }}
+
+      - name: 汇总产物校验和
+        run: |
+          set -euo pipefail
+          cd release-assets
+          LC_ALL=C ls -1 *.apk *.zip 2>/dev/null | xargs -r sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: 生成 Release Notes 并幂等发布预发行版
         env:
@@ -180,7 +205,6 @@ jobs:
           HEAD_SHORT: ${{ needs.prepare-preview.outputs.head_short }}
           LAST_TAG: ${{ needs.prepare-preview.outputs.last_tag }}
           SIGNING_MODE: ${{ needs.build-and-check.outputs.signing_mode }}
-          APK_FILE: ${{ needs.build-and-check.outputs.apk_filename }}
           MANIFEST_VER: ${{ needs.build-and-check.outputs.manifest_version }}
         run: |
           set -euo pipefail
@@ -216,7 +240,15 @@ jobs:
             echo ""
             echo "| 文件 | 说明 |"
             echo "| :--- | :--- |"
-            echo "| \`${APK_FILE}\` | Android \`arm64-v8a\` 独立安装包（内置全部资源、模型与 \`libpetit_agent.so\`） |"
+            while IFS= read -r apk; do
+              case "${apk}" in
+                *-universal.apk) desc='多 ABI 通用包（`arm64-v8a` + `x86_64`）' ;;
+                *-arm64-v8a.apk) desc='Android `arm64-v8a` 安装包（真机首选）' ;;
+                *-x86_64.apk)    desc='Android `x86_64` 安装包（模拟器）' ;;
+                *) desc='Android 安装包' ;;
+              esac
+              echo "| \`$(basename "${apk}")\` | ${desc}（内置全部资源、模型与 \`libpetit_agent.so\`） |"
+            done < <(LC_ALL=C ls -1 release-assets/*.apk)
             echo "| \`petitmeow-resource-v${MANIFEST_VER}.zip\` | 独立 PI V2 完整资源包（含 OCR 与鱼影 ONNX 模型） |"
             echo "| \`petitmeow-resource-v${MANIFEST_VER}-lite.zip\` | 独立 PI V2 精简资源包（不含 ONNX 模型） |"
             echo "| \`SHA256SUMS.txt\` | 全部产物的 SHA-256 校验值 |"

@@ -191,6 +191,12 @@ bool run_auto_woodcutting(TaskContext& ctx, const nav::AutoWoodcuttingConfig& cf
             return false;
         }
     }
+    if (nav.meta().terrain_only) {
+        petit::detail::emit_err(
+            ctx, "当前岛屿缓存仅有 B（游戏缓存地形，terrain_only），没有树木/玩家视觉地图，"
+                 "拒绝砍树；请先执行 PetitIslandMapInit 完成截图扫图");
+        return false;
+    }
     if (is_degenerate_island_cache(nav.meta(), nav.objects())) {
         petit::detail::emit_warn(ctx, "检测到退化残图缓存，尝试自动重建");
         if (!trigger_auto_init_and_reattach() || is_degenerate_island_cache(nav.meta(), nav.objects())) {

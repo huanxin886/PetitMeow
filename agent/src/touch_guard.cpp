@@ -37,23 +37,22 @@ BackendCapability capability_for_backend(BackendMode mode) {
     cap.mode = mode;
     if (mode == BackendMode::Accessibility) {
         // Android AccessibilityService.dispatchGesture 单次调度存在异步排队开销，
-        // 放宽脉冲至 85ms 按住 / 195ms 松开并限制单指，避免手势堆积导致拉线失控。
+        // 限制单指，并给松键留一点余量防手势堆积。原来 85/195 的占空比只有 30%，
+        // 大鱼拖久了张力累积到断线上限，现在按 71% 占空比。
         cap.max_contacts = 1;
         cap.high_freq_touch = false;
-        cap.red_tap_pulse_s = 0.085;
-        cap.red_release_s = 0.195;
+        cap.red_tap_pulse_s = 0.150;
+        cap.red_release_s = 0.060;
         cap.red_initial_delay_s = 0.090;
-        cap.red_tap_interval_s = 0.280;
         cap.min_gesture_gap_ms = 25;
         return cap;
     }
-    // Shizuku / Root 原生 5 指高频注入，45ms/115ms 温和点按参数。
+    // Shizuku / Root 原生 5 指高频注入，满占空比控线。
     cap.max_contacts = 5;
     cap.high_freq_touch = true;
-    cap.red_tap_pulse_s = 0.045;
-    cap.red_release_s = 0.115;
+    cap.red_tap_pulse_s = 0.155;
+    cap.red_release_s = 0.045;
     cap.red_initial_delay_s = 0.060;
-    cap.red_tap_interval_s = 0.160;
     cap.min_gesture_gap_ms = 0;
     return cap;
 }

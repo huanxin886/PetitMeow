@@ -148,7 +148,7 @@ fun HomeScreen(
                     start = MaaDesignTokens.Spacing.lg,
                     end = MaaDesignTokens.Spacing.lg,
                     top = MaaDesignTokens.Spacing.sm,
-                    bottom = MaaDesignTokens.Spacing.lg,
+                    bottom = MaaDesignTokens.Spacing.xxl + 72.dp,
                 ),
             verticalArrangement = Arrangement.spacedBy(MaaTheme.style.sectionSpacing),
         ) {
@@ -176,6 +176,7 @@ private fun OverviewCard(
     // 分辨率展示用设备真实屏幕尺寸（Misc.getScreenSize），与前后台 / 虚拟屏偏好无关
     val context = LocalContext.current
     val screen = remember(context) { screenSize(context) }
+    val abiMismatch = remember(context) { com.aliothmoon.maafw.util.AbiCompatibility.detectMissingX8664ForIoApp(context) }
     MaaCard(title = stringResource(R.string.home_overview)) {
         MaaInfoRow(
             stringResource(R.string.home_display_resolution),
@@ -188,6 +189,18 @@ private fun OverviewCard(
             labelColor = MaterialTheme.colorScheme.onSurface,
             trailing = { ServiceStatusIndicator(status = state.serviceStatus) },
         )
+        if (abiMismatch != null) {
+            Text(
+                text = stringResource(
+                    R.string.abi_mismatch_x86_64_banner,
+                    abiMismatch.devicePrimaryAbi,
+                    abiMismatch.packageAbi,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = MaaDesignTokens.Spacing.xs),
+            )
+        }
         UpdateSection(update, onSettingsIntent)
     }
 }

@@ -827,7 +827,7 @@ void sanitize_calibration(CalibrationData& calib) {
     }
 
     if (!std::isfinite(calib.v_sprint) || calib.v_sprint <= 0.0) {
-        calib.v_sprint = std::clamp(calib.v_walk * (1.65 / 1.30), calib.v_walk, 12.0);
+        calib.v_sprint = std::clamp(calib.v_walk * (1.82 / 1.30), calib.v_walk, 12.0);
     } else {
         calib.v_sprint = std::clamp(calib.v_sprint, calib.v_walk, 12.0);
     }

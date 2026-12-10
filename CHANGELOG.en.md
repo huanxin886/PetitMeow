@@ -8,6 +8,14 @@
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-11
+
+### ✨ Features & Improvements
+
+- (Flat Max-Zoom Mapping & Rectangular BPP Framing) Added `flat_grid` max-zoom stitching with BPP 208x144 terrain fusion, ocean-aware margin flattening (zero sand extrusion or 45-degree seams), 1:1 rectangular grid framing via `frame_pano_to_grid_box`, and simplified map init/update options.
+- (Cached-Map-First Navigation & Beachcombing Calibration) Fixed `flat_max_zoom` zoom handling in `NavSession::try_attach` and enabled cached-map coast navigation and periodic beachcombing calibration / A* shore return.
+- (Two-Tier Unstuck Recovery, Issue #7) Added Tier-1 menu unstuck (default ON) and Tier-2 visit-planet unstuck (default OFF) to Coastal Fishing and Coastal Pickup with 90s cooldown and 2-attempt cap.
+
 ## [0.3.2] - 2026-12-09
 
 ### 🐛 Bug Fixes & Improvements

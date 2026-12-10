@@ -5,6 +5,8 @@
 <full-backup-content>
     <!-- 录制的解锁手势等价于锁屏凭证，且按本机屏幕录制，不进备份 -->
     <exclude domain="file" path="unlock/" />
+    <!-- 本地训练数据采集截图体积大（上限 2GB），不进自动备份 -->
+    <exclude domain="file" path="datasets/" />
     <!-- Preferences DataStore 落在 files/datastore/，不是 sharedpref：
          app_settings 含明文锁屏 PIN 与 MirrorChyan CDK，notification_settings 含 SMTP 密码与各推送 token。
          宁可换机后重设，也不让它们离开本机。.tmp 是同目录写盘中间态，一并排除 -->
