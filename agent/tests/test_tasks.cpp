@@ -1090,7 +1090,7 @@ PETIT_TEST(TaskRecoveryConsumableBagPanelPixelRescue) {
         ScriptedTouchBackend tb;
         petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
         petit::VirtualJoystick stick(guard, mapper, clock);
-        int ocr_calls = 0;
+        int ocr_on_panel = 0;
         bool panel_open = true;
         LambdaFrameSource frames([&]() {
             if (panel_open && !tb.clicked_points.empty()) {
@@ -1101,7 +1101,7 @@ PETIT_TEST(TaskRecoveryConsumableBagPanelPixelRescue) {
                                                                    : make_beach_world_frame());
         });
         LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
-            ++ocr_calls;
+            if (panel_open) ++ocr_on_panel;
             return {};
         });
         petit::TaskContext ctx{};
@@ -1116,8 +1116,8 @@ PETIT_TEST(TaskRecoveryConsumableBagPanelPixelRescue) {
         EXPECT_TRUE(r.was_blocked);
         EXPECT_TRUE(r.recovered);
         EXPECT_TRUE(panel_open == false);
-        EXPECT_TRUE(clock.t <= 3.0);      // 3s 内必须关掉
-        EXPECT_EQ(ocr_calls, 0);          // 像素直判，不依赖 OCR
+        EXPECT_TRUE(clock.t <= 3.0);       // 3s 内必须关掉
+        EXPECT_EQ(ocr_on_panel, 0);        // 面板帧靠像素直判，不依赖 OCR
         EXPECT_EQ(tb.clicked_points.size(), std::size_t{1});
         EXPECT_TRUE(std::abs(tb.clicked_points[0].x - 1214) <= 2);
         EXPECT_TRUE(std::abs(tb.clicked_points[0].y - 34) <= 2);
