@@ -112,7 +112,7 @@ std::optional<Image> open_zoom_capture_map(TaskContext& ctx,
     MapOverlayGuard close_guard(ctx);
     ++io_map_open_count;
     out_opened = true;
-    if (!ensure_min_map_zoom(ctx, opt.assume_min_zoom, opt.manual_zoom_grace_s, 5) || ctx.should_stop()) {
+    if (!ensure_min_map_zoom(ctx, opt.assume_min_zoom, opt.manual_zoom_grace_s) || ctx.should_stop()) {
         return std::nullopt;
     }
     auto cap = ctx.frames->capture();

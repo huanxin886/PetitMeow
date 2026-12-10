@@ -1141,7 +1141,7 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
             }
             {
                 LocalMapCloseGuard close_guard(ctx);
-                if (!ensure_min_map_zoom(ctx, options_.assume_min_zoom, options_.manual_zoom_grace_s, 5)) {
+                if (!ensure_min_map_zoom(ctx, options_.assume_min_zoom, options_.manual_zoom_grace_s)) {
                     return finish(false, false, "无缓存返海兜底：地图缩放中止");
                 }
                 const auto name_cb = make_name_ocr_cb(ctx);

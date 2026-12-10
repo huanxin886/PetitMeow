@@ -80,13 +80,12 @@ void emit_nav_metric(TaskContext& ctx,
 void sleep_interruptible(TaskContext& ctx, double seconds);
 
 // 移动端大地图入口/关闭/最小缩放：严禁发送 Android keyevent 4；
-// 双指捏合仅在非 Accessibility 且 max_contacts >= 2 时执行。
+// 最小缩放统一点左侧 '-' 钮，不依赖真机上不稳定的多指捏合。
 bool open_mobile_map(TaskContext& ctx, double settle_s = 1.35);
 bool close_mobile_map(TaskContext& ctx, double settle_s = 0.45);
 bool ensure_min_map_zoom(TaskContext& ctx,
                          bool assume_min_zoom = false,
-                         double manual_zoom_grace_s = 8.0,
-                         int pinch_steps = 6);
+                         double manual_zoom_grace_s = 8.0);
 
 // 读取大地图标题栏 OCR（隐私红线：调用方严禁将原始名称写入日志、METRIC 或 minimap_state.json）。
 std::string ocr_planet_name(TaskContext& ctx,

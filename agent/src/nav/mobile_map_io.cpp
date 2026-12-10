@@ -380,50 +380,21 @@ bool close_mobile_map(TaskContext& ctx, double settle_s) {
     return clicked;
 }
 
-// 缩放到最小地图档：多指模式捏合 2 轮后再补点 1 次左侧 '-' 钮 (54,452)；
-// 单指无障碍模式直接连点 4 次左侧 '-' 钮 (54,452)（每次间隔 0.18s），绝不发出 contact >= 1 且不再白等 8s。
+// 真机虚拟屏多指捏合经常不生效且 2 轮要花 1-2s，统一改为点左侧 '-' 钮；
+// 4 次在最大档起步时没有余量，取 6 次覆盖 5 档缩放并吸收动画期间的漏点，
+// 已到最小档后继续点会被游戏钳制，多出的耗时仅约 0.36s。
 bool ensure_min_map_zoom(TaskContext& ctx,
                          bool assume_min_zoom,
-                         double manual_zoom_grace_s,
-                         int pinch_steps) {
+                         double manual_zoom_grace_s) {
     (void)assume_min_zoom;
     (void)manual_zoom_grace_s;
     if (!ctx.touch || !ctx.clock || !ctx.mapper) return false;
     const Point zoom_out_pt = petit::detail::map_pt_720(*ctx.mapper, kMobileMapZoomOutX, kMobileMapZoomOutY);
-    const auto& cap = ctx.touch->capability();
-    if (cap.mode != BackendMode::Accessibility && cap.max_contacts >= 2) {
-        const int steps = std::clamp(pinch_steps, 3, 16);
-        const Point a0 = petit::detail::map_pt_720(*ctx.mapper, 400.0, 230.0);
-        const Point b0 = petit::detail::map_pt_720(*ctx.mapper, 880.0, 490.0);
-        const Point a1 = petit::detail::map_pt_720(*ctx.mapper, 600.0, 340.0);
-        const Point b1 = petit::detail::map_pt_720(*ctx.mapper, 680.0, 380.0);
-        for (int round = 0; round < 2 && !ctx.should_stop(); ++round) {
-            const bool d0 = ctx.touch->down(0, a0.x, a0.y);
-            const bool d1 = d0 && ctx.touch->down(1, b0.x, b0.y);
-            if (d0 && d1) {
-                for (int s = 1; s <= steps && !ctx.should_stop(); ++s) {
-                    const double t = static_cast<double>(s) / static_cast<double>(steps);
-                    (void)ctx.touch->move(0, static_cast<int>(std::lround(a0.x + (a1.x - a0.x) * t)),
-                                          static_cast<int>(std::lround(a0.y + (a1.y - a0.y) * t)));
-                    (void)ctx.touch->move(1, static_cast<int>(std::lround(b0.x + (b1.x - b0.x) * t)),
-                                          static_cast<int>(std::lround(b0.y + (b1.y - b0.y) * t)));
-                    ctx.clock->sleep_s(0.03);
-                }
-            }
-            if (d1) (void)ctx.touch->up(1);
-            if (d0) (void)ctx.touch->up(0);
-            sleep_interruptible(ctx, 0.25);
-        }
-        if (!ctx.should_stop()) {
-            (void)ctx.touch->click(zoom_out_pt.x, zoom_out_pt.y);
-            sleep_interruptible(ctx, 0.18);
-        }
-        return !ctx.should_stop();
-    }
-
-    for (int i = 0; i < 4 && !ctx.should_stop(); ++i) {
+    constexpr int kZoomOutClicks = 6;
+    constexpr double kZoomOutGapS = 0.18;
+    for (int i = 0; i < kZoomOutClicks && !ctx.should_stop(); ++i) {
         (void)ctx.touch->click(zoom_out_pt.x, zoom_out_pt.y);
-        sleep_interruptible(ctx, 0.18);
+        sleep_interruptible(ctx, kZoomOutGapS);
     }
     return !ctx.should_stop();
 }
@@ -882,7 +853,7 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
     if (out_map_opened != nullptr) *out_map_opened = true;
     MapOverlayGuard close_guard(ctx);
 
-    if (!ensure_min_map_zoom(ctx, assume_min_zoom, grace_s, 5)) return std::nullopt;
+    if (!ensure_min_map_zoom(ctx, assume_min_zoom, grace_s)) return std::nullopt;
     const auto name_cb = make_name_ocr_cb(ctx);
     const auto full_cb = make_full_ocr_cb(ctx);
     const Vec2d pred_pano_px = meta.tile_to_px(predicted_pose.x, predicted_pose.y);

@@ -32,9 +32,8 @@ struct IslandMapInitConfig {
     double tile_size_px = 32.0;
     bool preserve_overrides = true;
     bool run_auto_calibration = true;
-    bool assume_min_zoom = false;      // Accessibility 单指模式跳过手动捏合等待
-    double manual_zoom_grace_s = 8.0;  // Accessibility 手动捏合宽限秒数
-    int pinch_steps = 6;
+    bool assume_min_zoom = false;      // 兼容旧配置；最小缩放已统一改为点击 '-' 钮
+    double manual_zoom_grace_s = 8.0;  // 兼容旧配置；不再等待手动捏合
     std::string fallback_island_name = "island";
     std::string sweep_mode = "adaptive_ocean"; // "adaptive_ocean" | "fixed_grid"
     bool use_spherical_unwarp = true;          // 开启球面逆投影 + Huber SE(2) IRLS + Voronoi 融合
@@ -51,9 +50,8 @@ struct IslandMapUpdateConfig {
     double top_inset_ratio = 0.0;
     double tile_size_px = 32.0;
     double fruit_match_radius_tiles = 0.45;
-    bool assume_min_zoom = false;
-    double manual_zoom_grace_s = 8.0;
-    int pinch_steps = 6;
+    bool assume_min_zoom = false;      // 兼容旧配置；最小缩放已统一改为点击 '-' 钮
+    double manual_zoom_grace_s = 8.0;  // 兼容旧配置；不再等待手动捏合
     std::string sweep_mode = "adaptive_ocean"; // "adaptive_ocean" | "fixed_grid"
     bool use_spherical_unwarp = true;
 

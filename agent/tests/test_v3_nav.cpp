@@ -861,7 +861,7 @@ PETIT_TEST(NavActionsInitUpdateWoodcuttingAndProbe) {
     const petit::Image map_with_fruit = build_map_frame(true);
     const petit::Image map_shaken = build_map_frame(false);
 
-    // 1. Shizuku 多指模式执行 PetitIslandMapInit：验证双指捏合 contact 0 & 1 且退出 0 残留。
+    // 1. Shizuku 多指模式执行 PetitIslandMapInit：统一点击左侧 '-' 钮，验证零多指接触且退出 0 残留。
     NavFakeClock clk;
     NavMockTouch touch_be;
     petit::TouchGuard tg_shizuku(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
@@ -886,14 +886,17 @@ PETIT_TEST(NavActionsInitUpdateWoodcuttingAndProbe) {
     icfg.run_auto_calibration = false;
     EXPECT_TRUE(petit::run_island_map_init(ctx, icfg));
     EXPECT_EQ(tg_shizuku.active_count(), 0);
-    EXPECT_TRUE(touch_be.max_contact_seen >= 1); // 执行了双指捏合
+    EXPECT_TRUE(touch_be.max_contact_seen <= 0); // 不再执行双指捏合
 
     // 检查是否点击了 (62,34) 与 (1212,54) 且发出了 @@PETIT:METRIC@@。
     bool saw_phone = false, saw_close = false, saw_metric = false;
+    int shizuku_zoom_out_clicks = 0;
     for (const auto& op : touch_be.ops) {
         if (op.kind == "click" && op.x1 == 62 && op.y1 == 34) saw_phone = true;
         if (op.kind == "click" && op.x1 == 1212 && op.y1 == 54) saw_close = true;
+        if (op.kind == "click" && op.x1 == 54 && op.y1 == 452) ++shizuku_zoom_out_clicks;
     }
+    EXPECT_EQ(shizuku_zoom_out_clicks, 6);
     for (const auto& line : logs) {
         if (line.rfind("@@PETIT:METRIC@@ ", 0) == 0) {
             auto jp = petit::parse_json(line.substr(17));
@@ -918,7 +921,7 @@ PETIT_TEST(NavActionsInitUpdateWoodcuttingAndProbe) {
     const fs::path idir = nav::island_dir_path(tmp.path, ids[0]).value;
 
     // 写入用户框选，验证 Accessibility 单指模式下 PetitIslandMapUpdate：
-    // ① 绝不发送 contact >= 1；② 直接点击左侧 '-' 钮 (54,452) 4 次缩放；③ 保留 user_overrides；④ 保留摇光果树！
+    // ① 绝不发送 contact >= 1；② 直接点击左侧 '-' 钮 (54,452) 6 次缩放；③ 保留 user_overrides；④ 保留摇光果树！
     nav::UserMapOverrides user_ov{};
     user_ov.revision = 5;
     user_ov.island_id = ids[0];
@@ -947,7 +950,7 @@ PETIT_TEST(NavActionsInitUpdateWoodcuttingAndProbe) {
     for (const auto& op : touch_a11y.ops) {
         if (op.kind == "click" && op.x1 == 54 && op.y1 == 452) ++zoom_out_clicks;
     }
-    EXPECT_EQ(zoom_out_clicks, 4);
+    EXPECT_EQ(zoom_out_clicks, 6);
     EXPECT_TRUE(clk.now_s() - t_before_a11y < 8.0); // 不再白等 8s 手动捏合宽限！
 
     auto ov_after = nav::load_user_overrides(idir / "user_overrides.json");

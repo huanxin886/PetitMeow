@@ -150,7 +150,6 @@ IslandMapInitConfig IslandMapInitConfig::from_json(std::string_view json_text) {
     if (const auto* f = o.find("manual_zoom_grace_s")) {
         c.manual_zoom_grace_s = std::clamp(f->as_double(c.manual_zoom_grace_s), 0.0, 30.0);
     }
-    if (const auto* f = o.find("pinch_steps")) c.pinch_steps = std::clamp(f->as_int(c.pinch_steps), 3, 16);
     if (const auto* f = o.find("fallback_island_name"); f && f->is_string() && !f->as_string().empty()) {
         c.fallback_island_name = f->as_string();
     }
@@ -188,7 +187,6 @@ IslandMapUpdateConfig IslandMapUpdateConfig::from_json(std::string_view json_tex
     if (const auto* f = o.find("manual_zoom_grace_s")) {
         c.manual_zoom_grace_s = std::clamp(f->as_double(c.manual_zoom_grace_s), 0.0, 30.0);
     }
-    if (const auto* f = o.find("pinch_steps")) c.pinch_steps = std::clamp(f->as_int(c.pinch_steps), 3, 16);
     if (const auto* f = o.find("sweep_mode"); f && f->is_string()) {
         c.sweep_mode = normalize_sweep_mode(f->as_string());
     }
@@ -269,7 +267,7 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     }
     MapCloseGuard close_guard(ctx, true);
 
-    if (!ensure_min_map_zoom(ctx, cfg.assume_min_zoom, cfg.manual_zoom_grace_s, cfg.pinch_steps)) {
+    if (!ensure_min_map_zoom(ctx, cfg.assume_min_zoom, cfg.manual_zoom_grace_s)) {
         petit::detail::emit_warn(ctx, "地图缩放阶段已中止");
         return false;
     }
@@ -492,7 +490,7 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
     }
     MapCloseGuard close_guard(ctx, true);
 
-    if (!ensure_min_map_zoom(ctx, cfg.assume_min_zoom, cfg.manual_zoom_grace_s, cfg.pinch_steps)) {
+    if (!ensure_min_map_zoom(ctx, cfg.assume_min_zoom, cfg.manual_zoom_grace_s)) {
         return false;
     }
 
