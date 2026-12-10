@@ -432,7 +432,8 @@ std::optional<Contour2DPlan> plan_coastal_contour_2d(
         const int min_pr_s = std::max(12, static_cast<int>(std::lround(1200.0 * scale * scale)));
         pr_s = filter_components_by_area(pr_s.view(), min_pr_s);
         if (count_nonzero(pr_s.view()) > 0) {
-            pr_s = dilate_binary(pr_s.view(), make_ellipse_kernel(5, 5).view());
+            // 加大木码头障碍膨胀外包络（9x9，对应 720p ~16px 外扩安全余量），使 2D 等高线在靠近栈桥前提前平滑外弧绕开。
+            pr_s = dilate_binary(pr_s.view(), make_ellipse_kernel(9, 9).view());
             blocked_s = water_detail::or_binary(blocked_s.view(), pr_s.view());
         }
     }
@@ -979,7 +980,7 @@ Image segment_wooden_pier(const ImageView& bgr_frame, const ImageView& ocean_mas
             const int b = br[x * 3 + 0];
             const int g = br[x * 3 + 1];
             const int r = br[x * 3 + 2];
-            if (r <= g || g < b + 6 || (r - b) < 32) {
+            if (r <= g || g < b + 3 || (r - b) < 18) {
                 continue;
             }
             std::uint8_t h = 0;
@@ -988,8 +989,10 @@ Image segment_wooden_pier(const ImageView& bgr_frame, const ImageView& ocean_mas
             bgr_to_hsv_pixel(static_cast<std::uint8_t>(b),
                              static_cast<std::uint8_t>(g),
                              static_cast<std::uint8_t>(r), h, s, v);
-            // 暖棕木板颜色门限：排除浅灰/暖白干沙滩与深黑礁石。
-            if (h >= 8 && h <= 25 && s >= 62 && s <= 205 && v >= 65 && v <= 205) {
+            // 暖棕/暗夜棕木板颜色门限：兼容夜间极低画质暗木桥（V>=42, R-B>=18），同时严格排除夜沙滩(B>R)、浅白干沙滩与深蓝灰礁石(B>R)。
+            const bool day_wood = (h >= 8 && h <= 25 && s >= 62 && s <= 205 && v >= 65 && v <= 205 && (r - b) >= 30);
+            const bool night_dark_wood = (h >= 6 && h <= 28 && s >= 45 && s <= 215 && v >= 42 && v <= 125 && (r - b) >= 18);
+            if (day_wood || night_dark_wood) {
                 dst[x] = 255;
             }
         }

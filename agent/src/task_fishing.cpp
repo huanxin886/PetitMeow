@@ -276,18 +276,49 @@ bool stow_rod_if_equipped(TaskContext& ctx, const ImageView& frame) {
     if (cur.empty()) return false;
     if (!ctx.hud_probe->is_rod_equipped(cur, *ctx.mapper)) return true;
 
+    constexpr double kExpandDiffThreshold = 18.0;
     const Point wheel = ctx.mapper->point("tool_wheel");
+    const Rect panel_roi = ctx.mapper->map_roi({Anchor::TopRight, -320.0, 40.0, 150.0, 220.0});
+    const Rect bar_roi = ctx.mapper->map_roi({Anchor::TopRight, -400.0, 10.0, 310.0, 630.0});
+    Image before_gray = to_gray8(cur.subview(panel_roi));
+
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (ctx.should_stop()) return false;
+        if (attempt > 0) {
+            if (auto bc = ctx.frames->capture(); bc.ok() && !bc.value.empty()) {
+                if (!ctx.hud_probe->is_rod_equipped(bc.value.view(), *ctx.mapper)) return true;
+                before_gray = to_gray8(bc.value.view().subview(panel_roi));
+            }
+        }
         (void)detail::hold_click_action(ctx, wheel, 0.65);
         ctx.clock->sleep_s(0.45);
         if (ctx.should_stop()) return false;
         auto wc = ctx.frames->capture();
         if (!wc.ok() || wc.value.empty()) return false;
-        if (!ctx.hud_probe->is_rod_equipped(wc.value.view(), *ctx.mapper)) return true;
+        const ImageView wv = wc.value.view();
+        if (!ctx.hud_probe->is_rod_equipped(wv, *ctx.mapper)) return true;
+
+        Point rod = ctx.mapper->point("wheel_rod");
+        bool ocr_found = false;
+        if (ctx.ocr != nullptr) {
+            if (auto hit = detail::find_ocr_roi(ctx, wv, bar_roi, {"钓竿", "鱼竿"}); hit.has_value()) {
+                rod = hit->box.center();
+                ocr_found = true;
+            }
+        }
+        const Image after_gray = to_gray8(wv.subview(panel_roi));
+        double diff = 0.0;
+        if (!before_gray.empty() && before_gray.width() == after_gray.width() &&
+            before_gray.height() == after_gray.height()) {
+            diff = mean_absdiff_gray(before_gray.view(), after_gray.view());
+        }
+        if (!ocr_found && diff < kExpandDiffThreshold) {
+            detail::emit_warn(ctx, "收竿时未确认右侧工具栏展开（帧差<18 且无钓竿文本），拒绝盲点以防误触「星湾」");
+            before_gray = after_gray;
+            continue;
+        }
 
         // 工具栏已展开时再点一次钓竿槽位就会切回空手。
-        const Point rod = ctx.mapper->point("wheel_rod");
         (void)ctx.touch->click(rod.x, rod.y);
         ctx.clock->sleep_s(0.35);
         if (ctx.should_stop()) return false;

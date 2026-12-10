@@ -41,8 +41,10 @@ struct Rect {
         }
         const int x0 = std::clamp(x, 0, max_w);
         const int y0 = std::clamp(y, 0, max_h);
-        const int x1 = std::clamp(x + std::max(0, w), 0, max_w);
-        const int y1 = std::clamp(y + std::max(0, h), 0, max_h);
+        const int x1 = static_cast<int>(std::clamp<std::int64_t>(
+            static_cast<std::int64_t>(x) + static_cast<std::int64_t>(std::max(0, w)), 0, max_w));
+        const int y1 = static_cast<int>(std::clamp<std::int64_t>(
+            static_cast<std::int64_t>(y) + static_cast<std::int64_t>(std::max(0, h)), 0, max_h));
         return {x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
     }
 

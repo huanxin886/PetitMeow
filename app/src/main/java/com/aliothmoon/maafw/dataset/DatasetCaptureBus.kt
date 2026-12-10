@@ -39,9 +39,9 @@ object DatasetCaptureBus {
     @Volatile
     private var rootDir: File? = null
 
-    /** 由 [com.aliothmoon.maafw.telemetry.TelemetryController] 注册：把一批压缩样本交给遥测通道 */
+    /** 由 [com.aliothmoon.maafw.telemetry.TelemetryController] 注册：把一批压缩样本交给遥测通道，仅真实上报成功时返回 true */
     @Volatile
-    var uploader: (suspend (String, List<DatasetCaptureStore.UploadSample>) -> Unit)? = null
+    var uploader: (suspend (String, List<DatasetCaptureStore.UploadSample>) -> Boolean)? = null
 
     init {
         scope.launch {
@@ -96,10 +96,12 @@ object DatasetCaptureBus {
                 }
             if (samples.isEmpty()) return@launch
             runCatching { sink(current.runId, samples) }
-                .onSuccess {
-                    // 上传成功才允许下次开跑前清盘
-                    current.store.markExported(current.runId)
-                    Timber.i("DatasetCapture: uploaded %d samples (%s)", samples.size, current.runId)
+                .onSuccess { uploaded ->
+                    // 仅遥测实际开启且全部批次发送成功时才打 .exported，避免离线采集态下一轮误删本地样本
+                    if (uploaded) {
+                        current.store.markExported(current.runId)
+                        Timber.i("DatasetCapture: uploaded %d samples (%s)", samples.size, current.runId)
+                    }
                 }
                 .onFailure { Timber.w(it, "DatasetCapture: upload failed") }
         }

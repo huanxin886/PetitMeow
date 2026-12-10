@@ -1288,13 +1288,13 @@ Result<bool> privileged_sync_tree(const fs::path& destination_root,
             return true;
         };
         if (!add_entry(snap.navmesh_path,
-                       "Uid_" + snap.uid + "/Navmesh/" +
+                       "Navmesh/Uid_" + snap.uid + "/" +
                            snap.navmesh_path.filename().string())) {
             continue;
         }
         bool layers_ok = true;
         for (const auto& [layer, path] : snap.layer_paths) {
-            if (!add_entry(path, "Uid_" + snap.uid + "/BlockTerrainInfo/" +
+            if (!add_entry(path, "BlockTerrainInfo/Uid_" + snap.uid + "/" +
                                     path.filename().string())) {
                 layers_ok = false;
                 break;
@@ -1352,7 +1352,7 @@ Result<CacheSnapshot> load_synced_snapshot(const fs::path& destination_root, con
             snap.navmesh_path.clear();
             return Result<CacheSnapshot>::failure("已同步快照文件缺失: " + p.string());
         }
-        if (rel.find("/Navmesh/") != std::string::npos) {
+        if (rel.find("/Navmesh/") != std::string::npos || rel.rfind("Navmesh/", 0) == 0) {
             snap.navmesh_path = p;
         } else {
             const std::string name = p.filename().string();

@@ -82,6 +82,10 @@ struct CoastalSceneSegment {
     Image raw_deep_mask_small;
     double raw_deep_ocean_ratio = 0.0;
     bool used_tidal_fallback = false;
+    // 与深海连通的翠绿/暗斑赶海浅滩掩膜与脚下浅滩涉水判定（独立于深海占比门限，防宽浅滩误判内陆）。
+    Image tidal_mask_small;
+    double tidal_ratio = 0.0;
+    bool on_tidal_flat = false;
 };
 
 struct RiverSegmentResult {

@@ -427,6 +427,14 @@ IslandMapUpdateConfig IslandMapUpdateConfig::from_json(std::string_view json_tex
     if (const auto* f = o.find("use_game_cache_terrain")) {
         c.use_game_cache_terrain = f->as_bool(c.use_game_cache_terrain);
     }
+    if (const auto* f = o.find("terrain_source"); f && f->is_string()) {
+        c.terrain_source = f->as_string();
+        if (c.terrain_source == "a_only" || c.terrain_source == "original") {
+            c.use_game_cache_terrain = false;
+        } else if (c.terrain_source == "a_plus_b" || c.terrain_source == "b_only") {
+            c.use_game_cache_terrain = true;
+        }
+    }
     if (const auto* f = o.find("game_cache_root"); f && f->is_string()) {
         c.game_cache_root = f->as_string();
     }
@@ -504,6 +512,48 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
         return false;
     }
     const double t0 = ctx.clock->now_s();
+    if (cfg.terrain_source == "b_only") {
+        const std::filesystem::path pi_root = resolve_pi_root(ctx, cfg.pi_root);
+        petit::detail::emit_info(ctx, "开始岛屿地图初始化/重建（档位=B 纯游戏缓存）：直接解析 NVDB + BTID 地形……");
+        BppTerrainProbe bpp_probe = probe_bpp_terrain(
+            ctx, pi_root, cfg.game_cache_root, cfg.game_cache_scene, cfg.game_cache_map_id,
+            cfg.game_cache_cell_px, /*enabled=*/true);
+        if (!bpp_probe.available) {
+            petit::detail::emit_err(ctx, "纯 B 档建图失败：未读到可用的 BPP 游戏缓存地形（" + bpp_probe.error + "）");
+            return false;
+        }
+        const std::string planet_name =
+            cfg.fallback_island_name.empty() ? std::string("island") : cfg.fallback_island_name;
+        const std::string synth_hash = dhash64_to_hex(hash_target_key_fnv1a("bpp_uid_" + bpp_probe.fusion.snapshot.uid));
+        std::string island_id = make_island_id(planet_name, synth_hash);
+        std::error_code ec;
+        const std::filesystem::path islands_root = pi_root / "cache" / "islands";
+        if (std::filesystem::is_directory(islands_root, ec)) {
+            for (const auto& entry : std::filesystem::directory_iterator(islands_root, ec)) {
+                if (ec || !entry.is_directory(ec)) continue;
+                auto em = load_island_meta(entry.path() / "pano_meta.json");
+                if (em.ok() && em.value.bpp_uid == bpp_probe.fusion.snapshot.uid && !em.value.island_id.empty()) {
+                    island_id = em.value.island_id;
+                    break;
+                }
+            }
+        }
+        auto dir_res = island_dir_path(pi_root, island_id);
+        if (!dir_res.ok()) {
+            petit::detail::emit_err(ctx, dir_res.error);
+            return false;
+        }
+        auto saved = bpp::save_terrain_only_island(
+            dir_res.value, bpp_probe.fusion, island_id, planet_name, synth_hash, "terrain_source=b_only");
+        if (!saved.ok()) {
+            petit::detail::emit_err(ctx, "纯 B 档写盘失败：" + saved.error);
+            return false;
+        }
+        const std::string opaque_tag = make_opaque_island_tag(island_id);
+        petit::detail::emit_ok(ctx, "岛屿地图初始化完成：key=" + opaque_tag +
+                                        "，档位=B（纯游戏缓存 208x144），B=" + bpp_source_summary(bpp_probe));
+        return true;
+    }
     const std::string sweep_mode = normalize_sweep_mode(cfg.sweep_mode);
     petit::detail::emit_info(ctx, "开始岛屿地图初始化/重建（模式=" + sweep_mode + "）：打开大地图并切至最小缩放");
 

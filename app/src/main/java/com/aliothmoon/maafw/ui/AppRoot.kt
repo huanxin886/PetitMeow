@@ -180,6 +180,7 @@ import com.aliothmoon.maafw.ui.stats.FishingStatsScreen
 import com.aliothmoon.maafw.ui.tasks.FullscreenPreview
 import com.aliothmoon.maafw.ui.tasks.TasksScreen
 import com.aliothmoon.maafw.ui.tasks.rememberMovablePreview
+import com.aliothmoon.maafw.util.AbiCompatibility
 import com.aliothmoon.maafw.util.Misc
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -382,6 +383,8 @@ fun AppRoot(
         }
 
         val context = LocalContext.current
+        val abiMismatch = remember(context) { AbiCompatibility.detectMissingX8664ForIoApp(context) }
+        var abiWarningDismissed by rememberSaveable { mutableStateOf(false) }
         val backendMode = PetitAgentEnv.backendModeValue(state.remoteAccess.configuredBackend)
         var activeVirtualDisplayId by remember { mutableIntStateOf(DefaultDisplayConfig.DISPLAY_NONE) }
         val isMapUiVisible = currentRoute == Routes.ISLAND_MAP_EDITOR ||
@@ -1088,6 +1091,23 @@ fun AppRoot(
                     viewModel.consumeConfirm()
                 },
                 dismissOnOutsideClick = true,
+            )
+        }
+
+        if (abiMismatch != null && !abiWarningDismissed) {
+            MaaPromptDialog(
+                title = stringResource(R.string.abi_mismatch_x86_64_title),
+                message = stringResource(
+                    R.string.abi_mismatch_x86_64_message,
+                    abiMismatch.packageName,
+                    abiMismatch.devicePrimaryAbi,
+                    abiMismatch.packageAbi,
+                ),
+                icon = Icons.Outlined.WarningAmber,
+                confirmText = stringResource(R.string.dialog_ok),
+                onConfirm = { abiWarningDismissed = true },
+                onDismissRequest = { abiWarningDismissed = true },
+                dismissOnOutsideClick = false,
             )
         }
 

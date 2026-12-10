@@ -602,6 +602,9 @@
     <string name="dialog_shizuku_need_auth_title">Shizuku Not Authorized</string>
     <string name="dialog_shizuku_need_auth_message">Shizuku is running but has not authorized this app yet. Please grant access. This prompt keeps showing until access is granted.</string>
     <string name="common_later">Later</string>
+    <string name="abi_mismatch_x86_64_title">Emulator Architecture Mismatch</string>
+    <string name="abi_mismatch_x86_64_message">Detected an %2$s device/emulator (such as MuMu Emulator), while the installed package (%1$s, bundled ABI: %3$s) does not include x86_64 native IO libraries. Starting the Shizuku/Root privileged service on an x86_64 emulator without x86_64 native libraries can fail to load native modules or disconnect unexpectedly. Please install the x86_64 or universal APK instead.</string>
+    <string name="abi_mismatch_x86_64_banner">Device ABI is %1$s, but this APK only bundles %2$s (missing x86_64 native libraries), which can cause privileged service disconnection. Please install the x86_64 or universal APK.</string>
 
     <!-- Run log -->
     <plurals name="run_log_raw_omitted">

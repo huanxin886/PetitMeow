@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
@@ -68,8 +69,14 @@ fun MaaModalSheet(
     onDismiss: () -> Unit,
     content: @Composable (Modifier) -> Unit,
 ) {
+    val cfg = LocalConfiguration.current
+    val heightFraction = if (cfg.screenHeightDp <= 540 || cfg.screenWidthDp > cfg.screenHeightDp) {
+        0.94f
+    } else {
+        MaaDesignTokens.Sheet.heightFraction
+    }
     val screenHeightPx = LocalWindowInfo.current.containerSize.height.toFloat()
-    val sheetHeightPx = screenHeightPx * MaaDesignTokens.Sheet.heightFraction
+    val sheetHeightPx = screenHeightPx * heightFraction
     val context = LocalContext.current
     val reduceMotion = remember(context) { isReduceMotionEnabled(context) }
 
@@ -113,7 +120,7 @@ fun MaaModalSheet(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .fillMaxHeight(MaaDesignTokens.Sheet.heightFraction)
+                        .fillMaxHeight(heightFraction)
                         .graphicsLayer { translationY = (1f - progress.value) * sheetHeightPx },
                     shape = RoundedCornerShape(topStart = topRadius, topEnd = topRadius),
                     color = if (isPureBlack) scheme.surfaceContainer else scheme.surfaceContainerLow,

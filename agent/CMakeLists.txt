@@ -78,6 +78,8 @@ target_include_directories(petit_core PUBLIC
 target_include_directories(petit_core SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
+# 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局时递增该宏，强制 Ninja 全量重编所有编译单元。
+target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121002)
 
 if (MSVC)
     target_compile_options(petit_core PRIVATE /W4 /utf-8)
@@ -142,7 +144,8 @@ if (PETIT_BUILD_AGENT_BIN)
             -Wl,--gc-sections
         )
         if (CMAKE_BUILD_TYPE STREQUAL "Release")
-            target_link_options(petit_agent PRIVATE -Wl,--strip-all)
+            # 仅剥离 DWARF debug_info，保留 .dynsym/.symtab 以便 tombstone 可直接用 llvm-addr2line 符号化定位。
+            target_link_options(petit_agent PRIVATE -Wl,--strip-debug)
         endif()
     endif()
 endif()

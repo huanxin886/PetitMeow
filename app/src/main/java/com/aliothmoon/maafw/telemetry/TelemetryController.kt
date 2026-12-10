@@ -119,7 +119,7 @@ class TelemetryController internal constructor(
     private var active: ActiveTelemetry? = null
 
     init {
-        // 采集样本的上传走遥测同一条阴道：训练开关与遥测开关都开着才真的发
+        // 采集样本的上传走遥测同一条通道：训练开关与遥测开关都开着才真的发
         DatasetCaptureBus.uploader = ::uploadDatasetSamples
     }
 
@@ -127,13 +127,15 @@ class TelemetryController internal constructor(
      * 把本轮采集的样本分批作为 Sentry 附件发出去
      *
      * 分批是为了不撞单事件体积上限（默认 20MB，每批在 store 里按 15MB 切）；
-     * 遥测没开就直接跳过——没 DSN 时上传没有去处，发也发不出去。
+     * 遥测没开时返回 false，严禁把仅存本机的样本标成已导出。
      */
     private suspend fun uploadDatasetSamples(
         runId: String,
         samples: List<DatasetCaptureStore.UploadSample>,
-    ) {
-        if (synchronized(lock) { active == null }) return
+    ): Boolean {
+        if (synchronized(lock) { active == null }) return false
+        if (samples.isEmpty()) return false
+        var allSucceeded = true
         samples.chunked(DATASET_ATTACHMENTS_PER_EVENT).forEach { batch ->
             val event = SentryEvent().apply {
                 level = SentryLevel.INFO
@@ -146,8 +148,12 @@ class TelemetryController internal constructor(
             }
             runCatching {
                 runtime.captureEventWithAttachments(event, batch.map { it.name to it.bytes })
-            }.onFailure { Timber.w(it, "dataset upload batch failed") }
+            }.onFailure {
+                allSucceeded = false
+                Timber.w(it, "dataset upload batch failed")
+            }
         }
+        return allSucceeded
     }
 
     /** 供同步 `beforeSend` / `beforeBreadcrumb` / `beforeSendLog` 回调读取的动态密钥快照 */

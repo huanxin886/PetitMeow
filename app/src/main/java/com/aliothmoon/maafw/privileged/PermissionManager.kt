@@ -2,6 +2,8 @@ package com.aliothmoon.maafw.privileged
 import com.aliothmoon.maafw.MaaDispatchers
 
 import android.content.Context
+import android.os.SystemClock
+import com.aliothmoon.maafw.util.AbiCompatibility
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -107,6 +109,10 @@ class PermissionManager(
     override val systemPermissions: StateFlow<SystemPermissionState> = _systemPermissions.asStateFlow()
 
     private val refreshTrigger = MutableStateFlow(0)
+    @Volatile
+    private var lastAutoRebindAtMs: Long = 0L
+    @Volatile
+    private var autoRebindStreak: Int = 0
 
     override val readiness: StateFlow<ShizukuReadiness> = combine(
         accessPort.state,
@@ -154,12 +160,37 @@ class PermissionManager(
                 .filter { (backend, granted) -> backend != RemoteBackend.ACCESSIBILITY && granted }
                 .collect { servicePort.bind() }
         }
-        // 特权进程一上线就代授，省掉用户逐个点系统页
+        // 特权进程一上线就代授，省掉用户逐个点系统页；存活稳定后清零自动重连计数
         scope.launch {
             serviceConnected.filter { it }.collect {
                 grantViaPrivileged(PrivilegedGrant.ALL)
                 enableXiaomiAdbInputIfRoot()
+                delay(10_000L)
+                if (serviceState.value == PrivilegedServiceState.Connected) {
+                    autoRebindStreak = 0
+                }
             }
+        }
+        // 模拟器 adb / Shizuku 偶发抖动导致特权进程被动断开（Died）但 Shizuku 授权未变时，
+        // distinctUntilChanged 不会再次触发 bind()；自动延迟自愈重连（带连续次数上限防崩溃死循环）。
+        scope.launch {
+            serviceState
+                .filter { it == PrivilegedServiceState.Died }
+                .collect {
+                    if (AbiCompatibility.detectMissingX8664ForIoApp(appContext) != null) return@collect
+                    if (autoRebindStreak >= MAX_AUTO_REBIND_STREAK) return@collect
+                    delay(AUTO_REBIND_DELAY_MS)
+                    if (serviceState.value != PrivilegedServiceState.Died) return@collect
+                    val latest = accessPort.refresh()
+                    val backend = latest.configuredBackend
+                    if (backend != RemoteBackend.ACCESSIBILITY && latest.isGranted(backend)) {
+                        autoRebindStreak += 1
+                        lastAutoRebindAtMs = SystemClock.elapsedRealtime()
+                        Timber.i("Privileged service died while %s still granted; auto-rebinding (#%d)", backend, autoRebindStreak)
+                        runCatching { servicePort.bind() }
+                            .onFailure { Timber.w(it, "Auto-rebind after Died failed") }
+                    }
+                }
         }
         // 无障碍可能被系统省电策略或用户中途关掉；Shizuku/Root 在线时定期补授，
         // 让用户永远不需要再去系统设置里手动开。已连上就跳过，正常路径下这里不会发任何 binder
@@ -186,9 +217,24 @@ class PermissionManager(
         Timber.w("Xiaomi USB debugging (Security settings) is off and blocks shell input; enabled with root: %s", enabled)
     }
 
-    /** 从 Shizuku 的授权界面切回来时状态已变，但没有回调会通知我们 */
+    /** 从 Shizuku 界面切回或模拟器后台恢复时主动刷新；若已授权却停留在 Died/Disconnected 则自动重连 */
     override fun onResume(owner: LifecycleOwner) {
         refresh()
+        val cur = accessPort.state.value
+        val backend = cur.configuredBackend
+        val svc = serviceState.value
+        val nowMs = SystemClock.elapsedRealtime()
+        if (backend != RemoteBackend.ACCESSIBILITY &&
+            cur.isGranted(backend) &&
+            (svc == PrivilegedServiceState.Died || svc == PrivilegedServiceState.Disconnected) &&
+            AbiCompatibility.detectMissingX8664ForIoApp(appContext) == null &&
+            (nowMs - lastAutoRebindAtMs) >= RESUME_REBIND_COOLDOWN_MS
+        ) {
+            lastAutoRebindAtMs = nowMs
+            Timber.i("onResume detected %s granted while service=%s; rebinding privileged service", backend, svc)
+            runCatching { servicePort.bind() }
+                .onFailure { Timber.w(it, "onResume rebind failed") }
+        }
     }
 
     override fun refresh() {
@@ -333,6 +379,9 @@ class PermissionManager(
 
         /** 无障碍掉线后的补授间隔；已连上时直接跳过，不产生任何 binder 调用 */
         const val ACCESSIBILITY_REGRANT_INTERVAL_MS = 60_000L
+        const val AUTO_REBIND_DELAY_MS = 1_500L
+        const val RESUME_REBIND_COOLDOWN_MS = 3_000L
+        const val MAX_AUTO_REBIND_STREAK = 2
     }
 }
 
