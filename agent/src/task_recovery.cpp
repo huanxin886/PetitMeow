@@ -673,6 +673,14 @@ FrameBlockState inspect_blocking_state(TaskContext& ctx, const ImageView& fv) {
     if (!idle_hud && !st.has_phone_menu && !st.has_cream && !st.incoming_call.has_value()) {
         const RightPanelCue panel_cue = scan_right_panel_cue(fv, *ctx.mapper);
         if (panel_cue.big_panel || panel_cue.modal_x) {
+            // 最先做便宜的像素直判：面板帧上模板恒不命中、OCR 又贵，这条能直接省掉整段 OCR。
+            // 大块米白面板 + 已定位到 × 本身就是充分证据：面板帧上 close_x.png 模板恒不命中
+            // （真机 × 是裸深棕笔画，模板是深色底板 + 白 ×），OCR 也可能未就绪，
+            // 少了这条兜底就只剩「看着角色卡死到任务超时」。
+            if (!st.has_bag_or_panel && panel_cue.big_panel && panel_cue.close_pt.has_value()) {
+                st.has_bag_or_panel = true;
+                st.panel_close_pt = *panel_cue.close_pt;
+            }
             if (ctx.vision != nullptr) {
                 if (const auto cx = ctx.vision->claim.find_close_x(fv, *ctx.mapper, 0.80); cx.has_value()) {
                     st.has_bag_or_panel = true;
@@ -705,13 +713,6 @@ FrameBlockState inspect_blocking_state(TaskContext& ctx, const ImageView& fv) {
                     st.panel_close_pt =
                         panel_cue.close_pt.value_or(detail::map_pt_720(*ctx.mapper, 1212.0, 54.0));
                 }
-            }
-            // 大块米白面板 + 已定位到 × 本身就是充分证据：面板帧上 close_x.png 模板恒不命中
-            // （真机 × 是裸深棕笔画，模板是深色底板 + 白 ×），OCR 也可能未就绪，
-            // 少了这条兜底就只剩「看着角色卡死到任务超时」。
-            if (!st.has_bag_or_panel && panel_cue.big_panel && panel_cue.close_pt.has_value()) {
-                st.has_bag_or_panel = true;
-                st.panel_close_pt = *panel_cue.close_pt;
             }
         }
     }
