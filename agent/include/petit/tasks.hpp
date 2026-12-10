@@ -308,6 +308,7 @@ struct ReelResult {
     int red_events = 0;
     int pulse_taps = 0;
     Image dialogue_frame;
+    Image end_frame;
     std::vector<CatchToastFrame> catch_toast_frames;
 };
 

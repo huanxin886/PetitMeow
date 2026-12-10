@@ -2,11 +2,11 @@
   "interface_version": 2,
   "name": "PetitMeow",
   "label": "星布喵 (PetitMeow)",
-  "version": "0.3.2",
+  "version": "0.3.4",
   "mirrorchyan_rid": "PetitMeow",
   "mirrorchyan_multiplatform": true,
   "welcome": [
-    "## 欢迎使用\n欢迎使用星布喵 (PetitMeow) v0.3.2！本资源包面向《星布谷地》（Petit Planet）Android 端自动化，基于 MaaFramework Project Interface V2 构建，现已完整支持 28 项任务与 6 套一键预设。",
+    "## 欢迎使用\n欢迎使用星布喵 (PetitMeow) v0.3.4！本资源包面向《星布谷地》（Petit Planet）Android 端自动化，基于 MaaFramework Project Interface V2 构建，现已完整支持 28 项任务与 6 套一键预设。",
     "## 独立开源与隐私声明\nPetitMeow 是独立开源项目，与 Aliothmoon（MaaFwApp）及 architect9331（MaaPetit）无隶属关系。本项目默认关闭遥测且默认绝不上传截图；仅在你于设置页主动开启并同意后，才会匿名上报崩溃堆栈与脱敏失败摘要；仅在额外单独开启故障截图开关后，才附带最多 1 张已涂黑右下角 UID 的脱敏截图（<= 250 KiB），绝不上传账号隐私。本工具仅通过公开图像识别与模拟触控运行，不读取或修改游戏内存。",
     "## 首次使用提示\n内置 37 张触屏视觉模板，已适配手机端 30 FPS 锁帧环境。不同机型与屏幕比例下，如 18 个点位或 33 个识别框存在偏移，请通过悬浮球或设置页进入「实机校准模式」拖拽调整并保存到 overrides 目录。"
   ],
@@ -295,7 +295,10 @@
         "CoastalFish_AutoClaimFootprints",
         "CoastalFish_OcrCatchName",
         "CoastalFish_GentleRedline",
-        "CoastalFish_UseOnnx"
+        "CoastalFish_UseOnnx",
+        "CoastalFish_MenuUnstuck",
+        "CoastalFish_VisitUnstuck",
+        "CoastalFish_VisitStarCode"
       ]
     },
     {
@@ -366,7 +369,10 @@
         "CoastalPickup_IntervalMinutes",
         "CoastalPickup_MaxCycles",
         "CoastalPickup_EnableTongs",
-        "CoastalPickup_AutoEat"
+        "CoastalPickup_AutoEat",
+        "CoastalPickup_MenuUnstuck",
+        "CoastalPickup_VisitUnstuck",
+        "CoastalPickup_VisitStarCode"
       ]
     },
     {
@@ -580,8 +586,6 @@
       "option": [
         "MapInit_TerrainSource",
         "MapInit_SweepMode",
-        "MapInit_GridSize",
-        "MapInit_RunAutoCalibration",
         "MapInit_PreserveOverrides",
         "MapInit_AssumeMinZoom",
         "MapInit_ManualZoomGraceS",
@@ -604,7 +608,6 @@
         "MapUpdate_TerrainSource",
         "MapUpdate_IslandId",
         "MapUpdate_SweepMode",
-        "MapUpdate_GridSize",
         "MapUpdate_AssumeMinZoom",
         "MapUpdate_ManualZoomGraceS"
       ]
@@ -4182,12 +4185,23 @@
     "MapInit_SweepMode": {
       "type": "select",
       "label": "扫图策略模式",
-      "description": "四边见海自适应扫图会自动向四个方向扩展直至边缘全部见海（最多 12×8 瓦片），无需手工猜岛屿尺寸；固定行列模式按下方网格尺寸执行蛇形拖扫。",
-      "default_case": "adaptive_ocean",
+      "description": "区域负荷最大放大逐格拼接（PR #54）自动开启右上角「区域负荷显示」、将地图放大至最大档（+）并从西南角逐格拼接与 16×16 区块网格拉正；亦可切换为四边见海自适应扫图或固定行列蛇形扫图。",
+      "default_case": "flat_grid",
       "cases": [
         {
+          "name": "flat_grid",
+          "label": "区域负荷最大放大逐格拼接（推荐）",
+          "pipeline_override": {
+            "PetitIslandMapInit": {
+              "custom_action_param": {
+                "sweep_mode": "flat_grid"
+              }
+            }
+          }
+        },
+        {
           "name": "adaptive_ocean",
-          "label": "四边见海自适应扫图（推荐）",
+          "label": "四边见海自适应扫图（最小缩放）",
           "pipeline_override": {
             "PetitIslandMapInit": {
               "custom_action_param": {
@@ -4209,67 +4223,11 @@
         }
       ]
     },
-    "MapInit_GridSize": {
-      "type": "select",
-      "label": "扫图网格尺寸",
-      "description": "蛇形拖扫大地图的列×行瓦片数（相邻重叠率 ≥ 35%）。默认 3×3 兼顾速度与覆盖，较大岛屿可选 4×4。",
-      "default_case": "3x3",
-      "cases": [
-        {
-          "name": "3x3",
-          "label": "3 × 3（标准，推荐）",
-          "pipeline_override": {
-            "PetitIslandMapInit": {
-              "custom_action_param": {
-                "grid_cols": 3,
-                "grid_rows": 3
-              }
-            }
-          }
-        },
-        {
-          "name": "3x4",
-          "label": "3 × 4（纵向扩展）",
-          "pipeline_override": {
-            "PetitIslandMapInit": {
-              "custom_action_param": {
-                "grid_cols": 3,
-                "grid_rows": 4
-              }
-            }
-          }
-        },
-        {
-          "name": "4x3",
-          "label": "4 × 3（横向扩展）",
-          "pipeline_override": {
-            "PetitIslandMapInit": {
-              "custom_action_param": {
-                "grid_cols": 4,
-                "grid_rows": 3
-              }
-            }
-          }
-        },
-        {
-          "name": "4x4",
-          "label": "4 × 4（大型岛屿全覆盖）",
-          "pipeline_override": {
-            "PetitIslandMapInit": {
-              "custom_action_param": {
-                "grid_cols": 4,
-                "grid_rows": 4
-              }
-            }
-          }
-        }
-      ]
-    },
     "MapInit_RunAutoCalibration": {
       "type": "switch",
       "label": "建图后自动标定步速",
       "description": "建图完成后自动短距试走并对比大地图位移，校准摇杆步行速度与方向映射，显著降低航位推算漂移。",
-      "default_case": "on",
+      "default_case": "off",
       "cases": [
         {
           "name": "on",
@@ -4424,12 +4382,23 @@
     "MapUpdate_SweepMode": {
       "type": "select",
       "label": "更新扫图策略模式",
-      "description": "四边见海自适应扫图自动覆盖全岛至四边见海；固定行列模式按下方网格尺寸执行蛇形拖扫。",
-      "default_case": "adaptive_ocean",
+      "description": "区域负荷最大放大逐格拼接（PR #54）自动开启右上角「区域负荷显示」、放大至最大档（+）并逐格拼接刷新；亦可切换为四边见海自适应扫图或固定行列蛇形扫图。",
+      "default_case": "flat_grid",
       "cases": [
         {
+          "name": "flat_grid",
+          "label": "区域负荷最大放大逐格拼接（推荐）",
+          "pipeline_override": {
+            "PetitIslandMapUpdate": {
+              "custom_action_param": {
+                "sweep_mode": "flat_grid"
+              }
+            }
+          }
+        },
+        {
           "name": "adaptive_ocean",
-          "label": "四边见海自适应扫图（推荐）",
+          "label": "四边见海自适应扫图（最小缩放）",
           "pipeline_override": {
             "PetitIslandMapUpdate": {
               "custom_action_param": {
@@ -4445,62 +4414,6 @@
             "PetitIslandMapUpdate": {
               "custom_action_param": {
                 "sweep_mode": "fixed_grid"
-              }
-            }
-          }
-        }
-      ]
-    },
-    "MapUpdate_GridSize": {
-      "type": "select",
-      "label": "更新扫图网格尺寸",
-      "description": "增量更新时拖扫大地图的列×行瓦片数，建议与初始化建图保持一致，默认 3×3。",
-      "default_case": "3x3",
-      "cases": [
-        {
-          "name": "3x3",
-          "label": "3 × 3（标准，推荐）",
-          "pipeline_override": {
-            "PetitIslandMapUpdate": {
-              "custom_action_param": {
-                "grid_cols": 3,
-                "grid_rows": 3
-              }
-            }
-          }
-        },
-        {
-          "name": "3x4",
-          "label": "3 × 4（纵向扩展）",
-          "pipeline_override": {
-            "PetitIslandMapUpdate": {
-              "custom_action_param": {
-                "grid_cols": 3,
-                "grid_rows": 4
-              }
-            }
-          }
-        },
-        {
-          "name": "4x3",
-          "label": "4 × 3（横向扩展）",
-          "pipeline_override": {
-            "PetitIslandMapUpdate": {
-              "custom_action_param": {
-                "grid_cols": 4,
-                "grid_rows": 3
-              }
-            }
-          }
-        },
-        {
-          "name": "4x4",
-          "label": "4 × 4（大型岛屿全覆盖）",
-          "pipeline_override": {
-            "PetitIslandMapUpdate": {
-              "custom_action_param": {
-                "grid_cols": 4,
-                "grid_rows": 4
               }
             }
           }
@@ -4966,6 +4879,166 @@
           }
         }
       }
+    },
+    "CoastalFish_MenuUnstuck": {
+      "type": "switch",
+      "label": "卡死自动脱卡（游戏菜单）",
+      "description": "持续卡死在角落或障碍处时，自动打开游戏设置菜单点击「脱离卡死」并验证坐标脱离（默认开启，零打扰）。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "enable_menu_unstuck": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "enable_menu_unstuck": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFish_VisitUnstuck": {
+      "type": "switch",
+      "label": "深度脱卡（拜访星球回家）",
+      "description": "一级菜单脱卡无效（如误进车站）时，拜访指定星空码或离线好友星球再回家重生至星海车站（默认关闭）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "enable_visit_unstuck": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "enable_visit_unstuck": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFish_VisitStarCode": {
+      "type": "input",
+      "label": "深度脱卡星空码（可选）",
+      "description": "开启「深度脱卡」时优先拜访的星空码；留空则自动选择离线好友/过客星球，避免打扰在线玩家。",
+      "inputs": [
+        {
+          "name": "visit_star_code",
+          "label": "星空码（可留空）",
+          "pipeline_type": "string",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "PetitCoastalFishing": {
+          "custom_action_param": {
+            "visit_star_code": "{visit_star_code}"
+          }
+        }
+      }
+    },
+    "CoastalPickup_MenuUnstuck": {
+      "type": "switch",
+      "label": "卡死自动脱卡（游戏菜单）",
+      "description": "持续卡死在角落或障碍处时，自动打开游戏设置菜单点击「脱离卡死」并验证坐标脱离（默认开启，零打扰）。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "enable_menu_unstuck": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "enable_menu_unstuck": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalPickup_VisitUnstuck": {
+      "type": "switch",
+      "label": "深度脱卡（拜访星球回家）",
+      "description": "一级菜单脱卡无效（如误进车站）时，拜访指定星空码或离线好友星球再回家重生至星海车站（默认关闭）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "enable_visit_unstuck": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitCoastalPickup": {
+              "custom_action_param": {
+                "enable_visit_unstuck": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalPickup_VisitStarCode": {
+      "type": "input",
+      "label": "深度脱卡星空码（可选）",
+      "description": "开启「深度脱卡」时优先拜访的星空码；留空则自动选择离线好友/过客星球，避免打扰在线玩家。",
+      "inputs": [
+        {
+          "name": "visit_star_code",
+          "label": "星空码（可留空）",
+          "pipeline_type": "string",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "PetitCoastalPickup": {
+          "custom_action_param": {
+            "visit_star_code": "{visit_star_code}"
+          }
+        }
+      }
     }
   },
   "preset": [
@@ -5241,9 +5314,7 @@
           "name": "PetitIslandMapInit",
           "enabled": false,
           "option": {
-            "MapInit_SweepMode": "adaptive_ocean",
-            "MapInit_GridSize": "3x3",
-            "MapInit_RunAutoCalibration": "on",
+            "MapInit_SweepMode": "flat_grid",
             "MapInit_PreserveOverrides": "on",
             "MapInit_AssumeMinZoom": "off",
             "MapInit_ManualZoomGraceS": {

@@ -335,6 +335,47 @@ inline bool dismiss_blocking_overlay_if_safe(TaskContext& ctx,
     if (contains_any_keyword(combined, blocking_overlay_forbid_keywords())) {
         return false;
     }
+    // 同步电脑端 MaaPetit #228：钓鱼途中弹出的只读新手教学卡片（如「什么是紧绷红线」+ 底部「学会了/知道了」单按钮）自动点击按钮关闭。
+    {
+        auto trim_btn = [](std::string_view sv) {
+            while (!sv.empty() && static_cast<unsigned char>(sv.front()) <= 0x20u) {
+                sv.remove_prefix(1);
+            }
+            while (!sv.empty() && static_cast<unsigned char>(sv.back()) <= 0x20u) {
+                sv.remove_suffix(1);
+            }
+            return sv;
+        };
+        static const std::vector<std::string_view> kGuideContextKeywords = {
+            "什么是", "紧绷红线", "教学", "指南", "小贴士", "说明",
+        };
+        const bool has_guide_ctx = contains_any_keyword(combined, kGuideContextKeywords);
+        auto scan_guide_btn = [&](const Rect& roi) -> std::optional<Point> {
+            for (const auto& h : ocr_roi(ctx, frame, roi)) {
+                const std::string_view t = trim_btn(h.text);
+                if (t == "学会了" || t == "知道了" || t == "我知道了" || t == "明白了" ||
+                    (has_guide_ctx && t == "好的")) {
+                    return h.box.center();
+                }
+            }
+            return std::nullopt;
+        };
+        std::optional<Point> guide_pt = scan_guide_btn(ctx.mapper->roi("blocking_modal"));
+        if (!guide_pt.has_value()) {
+            guide_pt = scan_guide_btn(ctx.mapper->roi("blocking_prompt"));
+        }
+        if (guide_pt.has_value()) {
+            if (out_kind != nullptr) {
+                *out_kind = "guide_modal";
+            } else {
+                emit_info(ctx, "检测到只读教学说明弹窗，已自动点击确认按钮 (" +
+                                   std::to_string(guide_pt->x) + "," + std::to_string(guide_pt->y) + ")");
+            }
+            (void)ctx.touch->click(guide_pt->x, guide_pt->y);
+            ctx.clock->sleep_s(0.45);
+            return true;
+        }
+    }
     const bool has_prompt = contains_any_keyword(prompt_texts, blocking_overlay_prompt_keywords());
     const bool has_title = contains_any_keyword(modal_texts, blocking_overlay_title_keywords());
     if (!has_prompt && !has_title) {
@@ -419,6 +460,43 @@ void ensure_rod_equipped(TaskContext& ctx, const ImageView& frame);
 // 确保钓竿已收起（空手）。举竿时角色无法移动，巡海走路前必须先调用。
 // 返回 true 表示已确认脱手。
 bool stow_rod_if_equipped(TaskContext& ctx, const ImageView& frame);
+
+// 零 OCR 极速预检屏幕中央是否弹出米白色教学说明卡片（供收线循环节流触发 #228「学会了/知道了」关闭，避免侧视角隐藏 HUD 误判）。
+inline bool has_center_guide_modal_cue(const ImageView& frame, const CoordMapper& mapper) {
+    if (frame.empty() || frame.channels() < 3) return false;
+    const Rect r = mapper.roi("blocking_modal").clamped(frame.width(), frame.height());
+    if (r.w < 80 || r.h < 60) return false;
+    const int sx0 = r.x + r.w / 5;
+    const int sx1 = r.right() - r.w / 5;
+    const int sy0 = r.y + r.h / 5;
+    const int sy1 = r.bottom() - r.h / 5;
+    const int step_x = std::max(2, (sx1 - sx0) / 28);
+    const int step_y = std::max(2, (sy1 - sy0) / 20);
+    int total = 0;
+    int cream = 0;
+    for (int y = sy0; y < sy1; y += step_y) {
+        const std::uint8_t* row = frame.row(y);
+        for (int x = sx0; x < sx1; x += step_x) {
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(frame.channels());
+            ++total;
+            const int b = p[0], g = p[1], rv = p[2];
+            if (rv >= 215 && g >= 208 && b >= 188 && (rv - b) <= 45 && std::abs(rv - g) <= 22) {
+                ++cream;
+            }
+        }
+    }
+    return total > 0 && (static_cast<double>(cream) / static_cast<double>(total)) >= 0.45;
+}
+
+// 直接在给定帧（如收竿结束当帧 ReelResult::end_frame）核查中央「鱼线断了/鱼跑了」提示，避免 sleep 期间提示淡出漏检（Issue #3）。
+inline bool is_line_snap_in_frame(TaskContext& ctx, const ImageView& fv) {
+    if (!ctx.ocr || !ctx.mapper || fv.empty()) return false;
+    std::vector<std::string> texts;
+    for (const auto& h : ocr_roi(ctx, fv, ctx.mapper->roi("center_toast"))) {
+        if (!h.text.empty()) texts.push_back(h.text);
+    }
+    return is_line_snap_texts(texts);
+}
 
 // 收线后未见真实渔获提示时，检查屏幕中央是否出现断线/脱钩提示。
 inline bool is_line_snap_after_reel(TaskContext& ctx) {

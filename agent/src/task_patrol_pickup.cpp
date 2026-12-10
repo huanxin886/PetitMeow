@@ -350,6 +350,9 @@ CoastalPickupConfig CoastalPickupConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("use_cached_map"); v && v->is_bool()) cfg.use_cached_map = v->as_bool();
     if (const auto* v = obj.find("island_id"); v && v->is_string()) cfg.island_id = v->as_string();
     if (const auto* v = obj.find("auto_nav_to_coast"); v && v->is_bool()) cfg.auto_nav_to_coast = v->as_bool();
+    if (const auto* v = obj.find("enable_menu_unstuck"); v && v->is_bool()) cfg.enable_menu_unstuck = v->as_bool();
+    if (const auto* v = obj.find("enable_visit_unstuck"); v && v->is_bool()) cfg.enable_visit_unstuck = v->as_bool();
+    if (const auto* v = obj.find("visit_star_code"); v && v->is_string()) cfg.visit_star_code = v->as_string();
     return cfg;
 }
 
@@ -366,8 +369,19 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
     nav::NavSessionOptions nav_opt{};
     nav_opt.use_cached_map = cfg.use_cached_map;
     nav_opt.island_id = cfg.island_id;
+    nav_opt.unstuck.enable_menu_unstuck = cfg.enable_menu_unstuck;
+    nav_opt.unstuck.enable_visit_unstuck = cfg.enable_visit_unstuck;
+    nav_opt.unstuck.visit_star_code = cfg.visit_star_code;
     (void)nav.try_attach(ctx, "coastal_pickup", nav_opt);
     nav::NavIdleGuard nav_idle_guard{&nav};
+    nav::UnstuckState unstuck_state{};
+    if (nav.active()) {
+        detail::emit_info(ctx, "赶海已启用缓存地图数据寻路与海岸校准（网格 " +
+                                   std::to_string(nav.grid().width()) + "x" +
+                                   std::to_string(nav.grid().height()) + "）");
+    } else if (cfg.use_cached_map) {
+        detail::emit_info(ctx, "当前未命中缓存地图，将在需要时按视觉与大地图兜底巡海");
+    }
     (void)lock_top_down_pitch(ctx, stick);
 
     const bool one_way = (cfg.patrol_mode == "one_way" || cfg.patrol_mode == "single_pass");
@@ -413,9 +427,37 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
         double nav_move_mag = 0.0;
         double nav_pending_cam_dx = 0.0;
         int nav_recovery_stalls = 0;
+        int hard_stall_rounds = 0;
         double nav_recovery_cooldown_until = -1e9;
+        double last_map_calib_t = cycle_start;
         std::int64_t nav_recovery_rev = nav.active() ? nav.overrides().revision : 0;
         bool prev_out_of_zone = false;
+
+        auto infer_ocean_side_from_nav = [&]() -> OceanSide {
+            if (!nav.active() || !nav.pose().yaw_known) return OceanSide::None;
+            const nav::Pose2D np = nav.pose();
+            const auto shore = nav.find_nearest_shore_tile(
+                static_cast<float>(np.x), static_cast<float>(np.y), "coastal_pickup");
+            if (!shore.has_value()) return OceanSide::None;
+            static constexpr int kDx8[8] = {1, -1, 0, 0, 1, 1, -1, -1};
+            static constexpr int kDy8[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+            double vx = 0.0, vy = 0.0;
+            int wcnt = 0;
+            for (int d = 0; d < 8; ++d) {
+                const int nx = shore->gx + kDx8[d];
+                const int ny = shore->gy + kDy8[d];
+                if (nav.grid().in_bounds(nx, ny) &&
+                    nav.grid().cell_kind(nx, ny) == nav::GridCellKind::WaterDeep) {
+                    vx += static_cast<double>(kDx8[d]);
+                    vy += static_cast<double>(kDy8[d]);
+                    ++wcnt;
+                }
+            }
+            if (wcnt == 0 || (std::abs(vx) < 1e-6 && std::abs(vy) < 1e-6)) return OceanSide::None;
+            const double sea_yaw = nav::normalize_angle_deg(std::atan2(vx, -vy) * (180.0 / VirtualJoystick::kPi));
+            const double rel = nav::angle_diff_deg(sea_yaw, np.yaw_deg);
+            return (rel < 0.0) ? OceanSide::Left : OceanSide::Right;
+        };
 
         auto flush_pending_yaw = [&]() {
             if (nav.active() && nav_pending_cam_dx != 0.0) {
@@ -577,6 +619,57 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 }
             }
             if (side == OceanSide::None) side = detect_ocean_side(ocean.mask_small.view());
+            if (side == OceanSide::None && nav.active()) {
+                side = infer_ocean_side_from_nav();
+            }
+            if (nav.active() && !did_nav_recovery && cfg.patrol_minutes >= 0.30 &&
+                ((now - last_map_calib_t) >= 28.0 ||
+                 (nav.pose().sigma_xy >= 1.8 && (now - last_map_calib_t) >= 14.0))) {
+                last_map_calib_t = now;
+                flush_pending_motion();
+                const int maps_before = nav.map_open_count();
+                const bool anchored = nav.maybe_reprobe(ctx, /*stalled=*/false, /*target_missing=*/false);
+                if (nav.map_open_count() > maps_before && !ctx.should_stop()) {
+                    (void)lock_top_down_pitch(ctx, stick);
+                    last_pitch_t = ctx.clock->now_s();
+                }
+                if (anchored && !ctx.should_stop()) {
+                    const nav::Pose2D ap = nav.pose();
+                    if (const auto sh = nav.find_nearest_shore_tile(
+                            static_cast<float>(ap.x), static_cast<float>(ap.y), "coastal_pickup");
+                        sh.has_value()) {
+                        const double sh_dist = std::hypot(sh->center_x() - ap.x, sh->center_y() - ap.y);
+                        if (sh_dist > 3.5) {
+                            detail::emit_info(
+                                ctx, "缓存地图校准赶海：偏离缓存海岸 " +
+                                         std::to_string(static_cast<int>(std::lround(sh_dist))) +
+                                         " 格，触发 A* 归岸");
+                            did_nav_recovery = true;
+                            bool arrived = false;
+                            if (nav::try_nav_shore_recovery(ctx, stick, nav, cap.value, nav_prev_frame,
+                                                            "coastal_pickup", false, false, false,
+                                                            nav_recovery_stalls, arrived)) {
+                                if (arrived) {
+                                    lost_streak = 0;
+                                    stall_ticks = 0;
+                                    hard_stall_rounds = 0;
+                                }
+                                prev_frame = {};
+                                nav_was_moving = false;
+                                nav_was_pulse = false;
+                                nav_last_t = ctx.clock->now_s();
+                                continue;
+                            }
+                        } else {
+                            detail::emit_info(
+                                ctx, "缓存地图完成赶海位姿校准：坐标=(" +
+                                         std::to_string(static_cast<int>(std::lround(ap.x))) + "," +
+                                         std::to_string(static_cast<int>(std::lround(ap.y))) + ")，距海岸 " +
+                                         std::to_string(static_cast<int>(std::lround(sh_dist))) + " 格");
+                        }
+                    }
+                }
+            }
             const auto coast = analyze_coastline(ocean.mask_small.view(), side, lane_offset);
 
             // 1. 严禁涉水：前方水 >= 0.22 或脚下水 >= 0.20 立即向内陆急转 ±190。
@@ -811,7 +904,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 }
             } else {
                 ++lost_streak;
-                if (nav.active() && !did_nav_recovery && lost_streak >= 6 && now >= nav_recovery_cooldown_until) {
+                if (nav.active() && !did_nav_recovery && lost_streak >= 4 && now >= nav_recovery_cooldown_until) {
                     did_nav_recovery = true;
                     flush_pending_yaw();
                     bool arrived = false;
@@ -892,6 +985,24 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                                 continue;
                             }
                         }
+                        ++hard_stall_rounds;
+                        if (hard_stall_rounds >= 2 &&
+                            (nav_opt.unstuck.enable_menu_unstuck || nav_opt.unstuck.enable_visit_unstuck)) {
+                            const auto ur = try_unstuck_recovery(
+                                ctx, &stick, nav.active() ? &nav : nullptr, nav_opt.unstuck, unstuck_state);
+                            if (ur.recovered && !ctx.should_stop()) {
+                                (void)lock_top_down_pitch(ctx, stick);
+                                last_pitch_t = ctx.clock->now_s();
+                                stall_ticks = 0;
+                                lost_streak = 0;
+                                nav_recovery_stalls = 0;
+                                hard_stall_rounds = 0;
+                                prev_frame = {};
+                                side = OceanSide::None;
+                                reset_nav_track();
+                                continue;
+                            }
+                        }
                         const double inland_angle = (side == OceanSide::Left) ? 0.0 : VirtualJoystick::kPi;
                         (void)stick.step_move(VirtualJoystick::kPi * 0.5, 1.0, 0.55);
                         nav::record_kinematic_step(nav, VirtualJoystick::kPi * 0.5, 1.0, 0.55);
@@ -903,6 +1014,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     }
                 } else {
                     stall_ticks = 0;
+                    hard_stall_rounds = 0;
                 }
                 prev_frame = cap.value.clone();
                 last_motion_t = now;

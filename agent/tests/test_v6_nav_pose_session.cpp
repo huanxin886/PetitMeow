@@ -537,7 +537,7 @@ PETIT_TEST(V6NightTreeTrunkAndMapInitConfig) {
 
     // 3. IslandMapInitConfig / IslandMapUpdateConfig 默认值与 JSON 覆盖。
     const auto init_def = nav::IslandMapInitConfig::from_json("{}");
-    EXPECT_EQ(init_def.sweep_mode, std::string("adaptive_ocean"));
+    EXPECT_EQ(init_def.sweep_mode, std::string("flat_grid"));
     EXPECT_TRUE(init_def.use_spherical_unwarp);
 
     const auto init_ovr = nav::IslandMapInitConfig::from_json(

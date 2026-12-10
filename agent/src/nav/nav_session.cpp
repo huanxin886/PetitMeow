@@ -102,8 +102,40 @@ std::optional<TileCoord> scan_nearest_tile(const WeightedTraversableGrid& grid,
     return best;
 }
 
+bool detect_preferred_max_zoom(const fs::path& pi_root, std::string_view preferred_id) {
+    auto read_flag = [&](std::string_view id, std::int64_t& out_updated_at) -> std::optional<bool> {
+        if (id.empty() || !is_safe_island_id(id)) return std::nullopt;
+        const auto d = island_dir_path(pi_root, id);
+        std::error_code ec;
+        if (!d.ok() || !fs::exists(d.value / "pano_meta.json", ec) || !fs::exists(d.value / "grid.bin", ec)) {
+            return std::nullopt;
+        }
+        auto mr = load_island_meta(d.value / "pano_meta.json");
+        if (!mr.ok()) return std::nullopt;
+        out_updated_at = mr.value.updated_at;
+        return mr.value.flat_max_zoom;
+    };
+    std::int64_t ts = 0;
+    if (auto f = read_flag(preferred_id, ts); f.has_value()) {
+        return *f;
+    }
+    bool best_flag = false;
+    std::int64_t best_ts = -1;
+    for (const auto& id : list_cached_island_ids(pi_root)) {
+        std::int64_t cur_ts = 0;
+        if (auto f = read_flag(id, cur_ts); f.has_value()) {
+            if (best_ts < 0 || cur_ts >= best_ts) {
+                best_ts = cur_ts;
+                best_flag = *f;
+            }
+        }
+    }
+    return best_flag;
+}
+
 std::optional<Image> open_zoom_capture_map(TaskContext& ctx,
                                            const NavSessionOptions& opt,
+                                           bool use_max_zoom,
                                            int& io_map_open_count,
                                            bool& out_opened) {
     out_opened = false;
@@ -112,7 +144,10 @@ std::optional<Image> open_zoom_capture_map(TaskContext& ctx,
     MapOverlayGuard close_guard(ctx);
     ++io_map_open_count;
     out_opened = true;
-    if (!ensure_min_map_zoom(ctx, opt.assume_min_zoom, opt.manual_zoom_grace_s) || ctx.should_stop()) {
+    const bool zoom_ok = use_max_zoom
+                             ? ensure_max_map_zoom(ctx)
+                             : ensure_min_map_zoom(ctx, opt.assume_min_zoom, opt.manual_zoom_grace_s);
+    if (!zoom_ok || ctx.should_stop()) {
         return std::nullopt;
     }
     auto cap = ctx.frames->capture();
@@ -162,6 +197,7 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
     std::optional<PlayerArrowHit> init_arrow;
     Image init_map_frame;
     bool opened_initial_map = false;
+    const bool use_max_zoom = detect_preferred_max_zoom(pi_root, opt.island_id);
     CalibrationData calib{};
 
     if (!opt.island_id.empty()) {
@@ -175,7 +211,8 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
         selected_id = opt.island_id;
         if (auto cr = load_calibration(dir_res.value / "calibration.json"); cr.ok()) calib = std::move(cr.value);
         if (opt.allow_initial_map_open) {
-            if (auto frame = open_zoom_capture_map(ctx, opt, map_open_count_, opened_initial_map); frame.has_value()) {
+            if (auto frame = open_zoom_capture_map(ctx, opt, use_max_zoom, map_open_count_, opened_initial_map);
+                frame.has_value()) {
                 const auto loc = locate_player_adaptive(frame->view(), make_name_ocr_cb(ctx), make_full_ocr_cb(ctx),
                                                         calib.self_player_name, {}, calib.arrow_foot_offset_px);
                 if (loc.found) init_arrow = loc.player;
@@ -185,7 +222,7 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
         }
     } else {
         if (!opt.allow_initial_map_open) return false;
-        auto map_frame = open_zoom_capture_map(ctx, opt, map_open_count_, opened_initial_map);
+        auto map_frame = open_zoom_capture_map(ctx, opt, use_max_zoom, map_open_count_, opened_initial_map);
         if (!map_frame.has_value()) return false;
         const std::string planet_name = ocr_planet_name(ctx, map_frame->view(), "island");
         const std::string fp_id = make_island_id(planet_name, dhash64_to_hex(compute_dhash64(map_frame->view())));
@@ -242,7 +279,28 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
     last_reprobe_s_ = opened_initial_map ? run_start_s_ : -1e18;
 
     if (init_arrow.has_value() && !init_map_frame.empty()) {
-        init_arrow = project_map_hit_to_pano_px(init_map_frame.view(), *init_arrow, pano_bgr_.view(), meta_);
+        if (meta_.flat_max_zoom == use_max_zoom) {
+            init_arrow = project_map_hit_to_pano_px(init_map_frame.view(), *init_arrow, pano_bgr_.view(), meta_);
+        } else {
+            init_arrow.reset();
+        }
+    }
+    if (!init_arrow.has_value() && opt.allow_initial_map_open && !ctx.should_stop()) {
+        bool reprobe_opened = false;
+        Pose2D center_guess{};
+        center_guess.x = grid_.width() * 0.5;
+        center_guess.y = grid_.height() * 0.5;
+        if (auto rp = reprobe_player_on_map(ctx, meta_, center_guess, calib_,
+                                            opt.assume_min_zoom, opt.manual_zoom_grace_s,
+                                            &reprobe_opened, pano_bgr_.view());
+            rp.has_value()) {
+            rp->matched_name.clear();
+            init_arrow = std::move(rp);
+        }
+        if (reprobe_opened) {
+            ++map_open_count_;
+            last_reprobe_s_ = current_time_s(ctx.clock);
+        }
     }
     if (init_arrow.has_value()) {
         const Vec2d p = meta_.px_to_tile(init_arrow->foot_px.x, init_arrow->foot_px.y);
@@ -258,6 +316,13 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
     }
 
     active_ = true;
+    petit::detail::emit_info(
+        ctx, "已挂载缓存地图（网格 " + std::to_string(grid_.width()) + "x" + std::to_string(grid_.height()) +
+                 (init_arrow.has_value()
+                      ? ("，已锚定=(" + std::to_string(static_cast<int>(std::lround(pose_.pose().x))) + "," +
+                         std::to_string(static_cast<int>(std::lround(pose_.pose().y))) + ")")
+                      : "，待重定位") +
+                 (meta_.flat_max_zoom ? "，最大放大平面图" : "，全景图") + "）");
     publish_state("running", std::nullopt, {}, true);
     return true;
 }

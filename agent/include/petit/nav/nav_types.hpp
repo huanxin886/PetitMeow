@@ -179,6 +179,8 @@ struct IslandMeta {
     int pano_w = 0;
     int pano_h = 0;
     bool use_spherical_unwarp = false;
+    // PR #54 Tier-A 最大放大网格拼接标记：为 true 时 reprobe_player_on_map 同样切最大放大 '+' 进行同尺度配准。
+    bool flat_max_zoom = false;
     // 地图重建档位与 B（游戏缓存地形）溯源；terrain_only=true 时只有 grid.bin，
     // 没有 pano_rect/objects，寻路可用但砍树必须显式拒绝。
     std::string rebuild_tier = "original";

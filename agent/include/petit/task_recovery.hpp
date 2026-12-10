@@ -68,4 +68,17 @@ bool ensure_island_map_ready(TaskContext& ctx,
                              bool require_valid_ocean = false,
                              bool* io_auto_init_attempted = nullptr);
 
+struct UnstuckResult {
+    bool attempted = false;
+    bool recovered = false;
+    int tier_used = 0; // 0=未触发, 1=游戏菜单脱离卡死, 2=拜访星球回家
+    std::string message;
+};
+
+UnstuckResult try_unstuck_recovery(TaskContext& ctx,
+                                   VirtualJoystick* stick,
+                                   nav::NavSession* nav,
+                                   const nav::UnstuckConfig& cfg,
+                                   nav::UnstuckState& state);
+
 } // namespace petit

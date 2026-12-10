@@ -1,6 +1,7 @@
 #include "petit/exploration_vision.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -16,6 +17,16 @@ Image scale_tpl(const Image& src, double ui_scale, InterpMode mode) {
     const int w = std::max(2, static_cast<int>(std::lround(src.width() * ui_scale)));
     const int h = std::max(2, static_cast<int>(std::lround(src.height() * ui_scale)));
     return resize(src.view(), w, h, mode);
+}
+
+Rect padded_rhythm_banner_roi(const ImageView& frame_bgr, const CoordMapper& mapper) {
+    const Rect base = mapper.roi("rhythm_banner").clamped(frame_bgr.width(), frame_bgr.height());
+    if (base.empty()) return base;
+    const double s = std::max(0.25, mapper.scale());
+    const int px = static_cast<int>(std::lround(52.0 * s));
+    const int py = static_cast<int>(std::lround(24.0 * s));
+    return Rect{base.x - px, base.y - py, base.w + 2 * px, base.h + 2 * py}
+        .clamped(frame_bgr.width(), frame_bgr.height());
 }
 
 } // namespace
@@ -91,61 +102,95 @@ Result<bool> RhythmDetector::load_from_resolver(const ResourceResolver& resolver
 
 RhythmBanner RhythmDetector::detect_banner_fast(const ImageView& frame_bgr, const CoordMapper& mapper) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return RhythmBanner::None;
-    const Rect roi = mapper.roi("rhythm_banner").clamped(frame_bgr.width(), frame_bgr.height());
-    if (roi.empty()) return RhythmBanner::None;
+    const Rect tight_roi = mapper.roi("rhythm_banner").clamped(frame_bgr.width(), frame_bgr.height());
+    const Rect wide_roi = padded_rhythm_banner_roi(frame_bgr, mapper);
+    if (wide_roi.empty()) return RhythmBanner::None;
     const double s2 = std::max(0.0625, mapper.scale() * mapper.scale());
-    int yellow = 0;
-    int white = 0;
-    for (int y = roi.y; y < roi.bottom(); ++y) {
-        for (int x = roi.x; x < roi.right(); ++x) {
-            const std::uint8_t* p = frame_bgr.ptr(x, y);
-            const int b = p[0], g = p[1], r = p[2];
-            if (r > 210 && g > 180 && b < 125) ++yellow;
-            if (r > 220 && g > 220 && b > 220) ++white;
+
+    auto eval_roi = [&](const Rect& roi, double mult) -> RhythmBanner {
+        if (roi.empty()) return RhythmBanner::None;
+        int yellow = 0;
+        int white = 0;
+        for (int y = roi.y; y < roi.bottom(); ++y) {
+            for (int x = roi.x; x < roi.right(); ++x) {
+                const std::uint8_t* p = frame_bgr.ptr(x, y);
+                const int b = p[0], g = p[1], r = p[2];
+                if (r > 210 && g > 180 && b < 125) ++yellow;
+                if (r > 220 && g > 220 && b > 220) ++white;
+            }
         }
-    }
-    if (yellow >= static_cast<int>(std::lround(280.0 * s2))) return RhythmBanner::Play;
-    if (white >= static_cast<int>(std::lround(350.0 * s2))) return RhythmBanner::Listen;
-    return RhythmBanner::None;
+        if (yellow >= static_cast<int>(std::lround(280.0 * mult * s2))) return RhythmBanner::Play;
+        if (white >= static_cast<int>(std::lround(350.0 * mult * s2))) return RhythmBanner::Listen;
+        return RhythmBanner::None;
+    };
+
+    if (const RhythmBanner b = eval_roi(tight_roi, 1.0); b != RhythmBanner::None) return b;
+    // 移动端不同屏幕比例下节拍横幅有 0.82x..1.20x 缩放与垂直微移，扩展窗口按 0.65x 面积门限兜底。
+    return eval_roi(wide_roi, 0.65);
 }
 
 RhythmBanner RhythmDetector::detect_banner_confirmed(const ImageView& frame_bgr, const CoordMapper& mapper) const {
     const RhythmBanner fast = detect_banner_fast(frame_bgr, mapper);
     if (fast == RhythmBanner::None) return RhythmBanner::None;
     const double s = std::max(0.25, mapper.scale());
-    const Rect roi = mapper.roi("rhythm_banner").clamped(frame_bgr.width(), frame_bgr.height());
+    const Rect roi = padded_rhythm_banner_roi(frame_bgr, mapper);
+    if (roi.empty()) return RhythmBanner::None;
     const Image crop = to_bgr24(frame_bgr.subview(roi));
 
+    static constexpr std::array<double, 5> kScaleMults = {1.0, 1.12, 0.88, 1.20, 0.82};
+    auto confirm_tpl = [&](const Image& tpl_bgr, const Image& tpl_alpha) -> bool {
+        if (tpl_bgr.empty()) return true;
+        for (double mult : kScaleMults) {
+            const double eff = s * mult;
+            const Image tpl = scale_tpl(tpl_bgr, eff, eff > 1.0 ? InterpMode::Bilinear : InterpMode::Area);
+            const Image msk = scale_tpl(tpl_alpha, eff, InterpMode::Nearest);
+            if (tpl.width() > crop.width() || tpl.height() > crop.height()) continue;
+            const MatchResult mr = match_template_best(crop.view(), tpl.view(), MatchMethod::CCoeffNormed, msk.view());
+            if (mr.valid && mr.score >= kBannerMatchThreshold) {
+                return true;
+            }
+        }
+        return false;
+    };
+
     if (fast == RhythmBanner::Play) {
-        if (play_bgr_.empty()) return RhythmBanner::Play;
-        const Image tpl = scale_tpl(play_bgr_, s, InterpMode::Area);
-        const Image msk = scale_tpl(play_alpha_, s, InterpMode::Nearest);
-        if (tpl.width() > crop.width() || tpl.height() > crop.height()) return RhythmBanner::None;
-        const MatchResult mr = match_template_best(crop.view(), tpl.view(), MatchMethod::CCoeffNormed, msk.view());
-        return (mr.valid && mr.score >= kBannerMatchThreshold) ? RhythmBanner::Play : RhythmBanner::None;
+        return confirm_tpl(play_bgr_, play_alpha_) ? RhythmBanner::Play : RhythmBanner::None;
     }
-    if (listen_bgr_.empty()) return RhythmBanner::Listen;
-    const Image tpl = scale_tpl(listen_bgr_, s, InterpMode::Area);
-    const Image msk = scale_tpl(listen_alpha_, s, InterpMode::Nearest);
-    if (tpl.width() > crop.width() || tpl.height() > crop.height()) return RhythmBanner::None;
-    const MatchResult mr = match_template_best(crop.view(), tpl.view(), MatchMethod::CCoeffNormed, msk.view());
-    return (mr.valid && mr.score >= kBannerMatchThreshold) ? RhythmBanner::Listen : RhythmBanner::None;
+    return confirm_tpl(listen_bgr_, listen_alpha_) ? RhythmBanner::Listen : RhythmBanner::None;
 }
 
 RhythmPoseResult RhythmDetector::match_host_pose(const ImageView& frame_bgr, const CoordMapper& mapper) const {
     RhythmPoseResult res{};
     if (host_templates_.empty() || frame_bgr.empty() || frame_bgr.channels() < 3) return res;
-    const Rect roi = mapper.roi("rhythm_host").clamped(frame_bgr.width(), frame_bgr.height());
-    if (roi.empty()) return res;
-    const Image crop = to_bgr24(frame_bgr.subview(roi));
+    const Rect tight_roi = mapper.roi("rhythm_host").clamped(frame_bgr.width(), frame_bgr.height());
+    if (tight_roi.empty()) return res;
+    const double s = std::max(0.25, mapper.scale());
+    const Image tight_crop = to_bgr24(frame_bgr.subview(tight_roi));
 
-    // 按姿态聚合同类最高分，便于计算最优姿态与次优姿态的 margin（30FPS 单帧确认依赖 margin）。
+    const int pad_px = static_cast<int>(std::lround(16.0 * s));
+    const Rect wide_roi = Rect{tight_roi.x - pad_px, tight_roi.y - pad_px,
+                               tight_roi.w + 2 * pad_px, tight_roi.h + 2 * pad_px}
+                              .clamped(frame_bgr.width(), frame_bgr.height());
+    const Image wide_crop = to_bgr24(frame_bgr.subview(wide_roi));
+
+    // 按姿态聚合同类最高分：先跑精确原框匹配（保持 1280x720 单测零偏差），低于 0.85 时在扩展窗口做 3 尺度滑窗搜索适配手机端视角微偏。
     double best_by_pose[4] = {-1.0, -1.0, -1.0, -1.0};
+    static constexpr std::array<double, 3> kHostScales = {1.0, 1.12, 0.88};
     for (const auto& ht : host_templates_) {
-        const Image patch = (crop.width() == ht.bgr.width() && crop.height() == ht.bgr.height())
-                                ? crop
-                                : resize(crop.view(), ht.bgr.width(), ht.bgr.height(), InterpMode::Area);
-        const double sc = match_patch_score(patch.view(), ht.bgr.view(), MatchMethod::CCoeffNormed);
+        const Image patch = (tight_crop.width() == ht.bgr.width() && tight_crop.height() == ht.bgr.height())
+                                ? tight_crop
+                                : resize(tight_crop.view(), ht.bgr.width(), ht.bgr.height(), InterpMode::Area);
+        double sc = match_patch_score(patch.view(), ht.bgr.view(), MatchMethod::CCoeffNormed);
+        if (sc < 0.85 && !wide_crop.empty()) {
+            for (double mult : kHostScales) {
+                const double eff = s * mult;
+                const Image stpl = scale_tpl(ht.bgr, eff, eff > 1.0 ? InterpMode::Bilinear : InterpMode::Area);
+                if (stpl.width() <= wide_crop.width() && stpl.height() <= wide_crop.height()) {
+                    const MatchResult mr = match_template_best(wide_crop.view(), stpl.view(), MatchMethod::CCoeffNormed);
+                    if (mr.valid) sc = std::max(sc, mr.score);
+                }
+            }
+        }
         const auto idx = static_cast<std::size_t>(ht.pose);
         best_by_pose[idx] = std::max(best_by_pose[idx], sc);
     }

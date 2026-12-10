@@ -692,25 +692,38 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
             bgr_to_hsv_pixel(static_cast<std::uint8_t>(b),
                              static_cast<std::uint8_t>(g),
                              static_cast<std::uint8_t>(r), h, sat, v);
-            // 同步以蓝青高饱和海面色判不可通行水体（防未传掩膜或掩膜边沿漏水被当成可走沙滩）。
-            const bool hsv_water = (h >= 82 && h <= 128 && sat >= 75 && v >= 55);
-            if (is_water_or_pier || hsv_water) {
+            // 同步以青绿浅海/蓝青深海及近岸白浪泡沫判不可通行水体，严防白浪带与焦散浅水被误计入 right_walkable 阻断礁石掉头！
+            const bool hsv_water =
+                (h >= 70 && h <= 98 && sat >= 105 && v >= 48 && (g - r) >= 36) ||
+                (h > 98 && h <= 130 && sat >= 132 && v >= 48 && (b - r) >= 52);
+            const bool surf_foam = (sat <= 52 && v >= 180 && b >= r - 6);
+            if (is_water_or_pier || hsv_water || surf_foam) {
                 continue;
             }
 
-            // 严格冷/中性立体岩壁色域：排暖色沙滩、亮白雪地、青绿浅滩与绿草。
-            const bool is_rock =
-                (sat <= 72 && v >= 35 && v <= 182 && std::abs(r - b) <= 34 && (r - b) <= 22 && (g - r) <= 18);
+            // 立体海岸礁石/岩崖色域：同时覆盖中性灰岩与海边环境光冷蓝灰礁石（实测 H∈[96,140], S∈[28,125], V∈[35,192], B>R），
+            // 严格排暖色沙滩 (R>B+10)、绿草 (H∈[34,70]) 与纯白干雪 (V>192, S<30)。
+            const bool neutral_rock =
+                (sat <= 72 && v >= 35 && v <= 186 && std::abs(r - b) <= 36 && (r - b) <= 22 && (g - r) <= 20);
+            const bool slate_blue_rock =
+                (h >= 96 && h <= 142 && sat >= 24 && sat <= 126 && v >= 35 && v <= 192 &&
+                 (b - r) >= 8 && (b - r) <= 78 && (g - r) <= 46);
+            const bool is_rock = neutral_rock || slate_blue_rock;
             if (is_rock) {
                 mrow[x] = 255;
                 ++total_rock;
                 ++v_hist[v];
-                if (v <= 125) ++dark_rock;
+                if (v <= 132) ++dark_rock;
                 if (in_center_lane) ++center_rock_hits;
             } else {
-                // 非岩、非水、非木码头 -> 视为可通行干陆地/沙滩通路。
-                if (in_left_lane) ++left_walk_hits;
-                if (in_right_lane) ++right_walk_hits;
+                // 仅把真实暖色干沙滩、绿草地或平坦高明度干陆计为可绕行干滩走廊，防止礁石暗缝稀释阻挡率。
+                const bool walkable_sand = (h >= 8 && h <= 34 && r >= b + 8 && v >= 65);
+                const bool walkable_grass = (h >= 34 && h <= 70 && sat >= 45 && g >= b + 6 && v >= 50);
+                const bool walkable_dry = (sat < 42 && v > 186 && r >= b - 8);
+                if (walkable_sand || walkable_grass || walkable_dry) {
+                    if (in_left_lane) ++left_walk_hits;
+                    if (in_right_lane) ++right_walk_hits;
+                }
             }
         }
     }
@@ -761,8 +774,8 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
     out.detected = (out.area_px_720 >= 42000) &&
                    (out.bbox_w_720 >= 220) &&
                    (out.bbox_h_720 >= 160) &&
-                   (bot_y_720 >= 310) &&
-                   (top_y_720 <= 220) &&
+                   (bot_y_720 >= 300) &&
+                   (top_y_720 <= 252) &&
                    (out.center_rock >= 0.25) &&
                    (out.left_walkable < 0.18 && out.right_walkable < 0.18) &&
                    (out.v_span >= 24.0) &&

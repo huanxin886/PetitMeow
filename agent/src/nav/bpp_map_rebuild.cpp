@@ -2172,17 +2172,18 @@ Result<PanoGridMapping> estimate_pano_grid_mapping(const ImageView& pano_bgr,
     PanoGridMapping map{};
     map.world_land_bbox = world_bbox;
     map.pano_land_bbox = {px0, py0, px1 - px0, py1 - py0};
-    map.scale_x = static_cast<double>(world_bbox.w) / static_cast<double>(map.pano_land_bbox.w);
-    map.scale_y = static_cast<double>(world_bbox.h) / static_cast<double>(map.pano_land_bbox.h);
+    // IslandMeta 约定 px = origin_px + tile * tile_size_px（单位：全景像素 / 世界格），与 full_frame_pano_grid_mapping 保持严格一致。
+    map.scale_x = static_cast<double>(map.pano_land_bbox.w) / static_cast<double>(world_bbox.w);
+    map.scale_y = static_cast<double>(map.pano_land_bbox.h) / static_cast<double>(world_bbox.h);
     map.tile_size_px = 0.5 * (map.scale_x + map.scale_y);
     if (!(map.tile_size_px > 1e-6) || !std::isfinite(map.tile_size_px)) {
         return Result<PanoGridMapping>::failure("pano->grid 缩放非法");
     }
     map.anisotropy = std::abs(map.scale_x - map.scale_y) / map.tile_size_px;
-    map.origin_px_x = static_cast<double>(world_bbox.x) -
-                      static_cast<double>(map.pano_land_bbox.x) * map.tile_size_px;
-    map.origin_px_y = static_cast<double>(world_bbox.y) -
-                      static_cast<double>(map.pano_land_bbox.y) * map.tile_size_px;
+    map.origin_px_x = static_cast<double>(map.pano_land_bbox.x) -
+                      static_cast<double>(world_bbox.x) * map.tile_size_px;
+    map.origin_px_y = static_cast<double>(map.pano_land_bbox.y) -
+                      static_cast<double>(world_bbox.y) * map.tile_size_px;
     map.used_land_bbox = true;
     return Result<PanoGridMapping>::success(std::move(map));
 }

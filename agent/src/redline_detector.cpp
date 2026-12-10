@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <deque>
 #include <vector>
 
 namespace petit {
@@ -24,6 +25,107 @@ inline bool is_red_pixel_hsv(std::uint8_t h, std::uint8_t s, std::uint8_t v, boo
     const bool pure = (h <= 2 && s >= 125 && v >= 155);
     const bool warm = (h >= 3 && h <= 8 && s >= 180 && v >= 150);
     return high || pure || warm;
+}
+
+// O(W*H) 可分离 1D 滑动单调队列灰度腐蚀/膨胀（对齐 MaaPetit v0.2.5 #200 11x11 连续红度 Top-Hat，
+// 在二值化前将大块夕阳红沙滩/红礁石背景红度扣除，仅保留 2..6px 紧绷红线峰值）。
+void morph_1d_rows_u8(const std::uint8_t* src, std::uint8_t* dst, int w, int h, int k, bool is_max) {
+    const int r = k / 2;
+    std::vector<int> q(static_cast<std::size_t>(w + k + 2));
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* srow = src + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        std::uint8_t* drow = dst + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        int head = 0;
+        int tail = 0;
+        auto push_idx = [&](int idx) {
+            const int clamped = std::clamp(idx, 0, w - 1);
+            const std::uint8_t val = srow[clamped];
+            while (tail > head) {
+                const std::uint8_t back_v = srow[std::clamp(q[static_cast<std::size_t>(tail - 1)], 0, w - 1)];
+                if (is_max ? (back_v <= val) : (back_v >= val)) {
+                    --tail;
+                } else {
+                    break;
+                }
+            }
+            q[static_cast<std::size_t>(tail++)] = idx;
+        };
+        for (int i = -r; i < r; ++i) {
+            push_idx(i);
+        }
+        for (int x = 0; x < w; ++x) {
+            push_idx(x + r);
+            while (head < tail && q[static_cast<std::size_t>(head)] < x - r) {
+                ++head;
+            }
+            drow[x] = srow[std::clamp(q[static_cast<std::size_t>(head)], 0, w - 1)];
+        }
+    }
+}
+
+void morph_1d_cols_u8(const std::uint8_t* src, std::uint8_t* dst, int w, int h, int k, bool is_max) {
+    const int r = k / 2;
+    std::vector<int> q(static_cast<std::size_t>(h + k + 2));
+    for (int x = 0; x < w; ++x) {
+        int head = 0;
+        int tail = 0;
+        auto val_at = [&](int y) -> std::uint8_t {
+            const int cy = std::clamp(y, 0, h - 1);
+            return src[static_cast<std::size_t>(cy) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)];
+        };
+        auto push_idx = [&](int idx) {
+            const std::uint8_t val = val_at(idx);
+            while (tail > head) {
+                const std::uint8_t back_v = val_at(q[static_cast<std::size_t>(tail - 1)]);
+                if (is_max ? (back_v <= val) : (back_v >= val)) {
+                    --tail;
+                } else {
+                    break;
+                }
+            }
+            q[static_cast<std::size_t>(tail++)] = idx;
+        };
+        for (int i = -r; i < r; ++i) {
+            push_idx(i);
+        }
+        for (int y = 0; y < h; ++y) {
+            push_idx(y + r);
+            while (head < tail && q[static_cast<std::size_t>(head)] < y - r) {
+                ++head;
+            }
+            dst[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)] =
+                val_at(q[static_cast<std::size_t>(head)]);
+        }
+    }
+}
+
+std::vector<std::uint8_t> compute_redness_tophat_u8(const ImageView& crop, int ksize) {
+    const int rw = crop.width();
+    const int rh = crop.height();
+    const int sc = crop.channels();
+    const std::size_t n = static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh);
+    std::vector<std::uint8_t> redness(n, 0);
+    for (int y = 0; y < rh; ++y) {
+        const std::uint8_t* srow = crop.row(y);
+        std::uint8_t* rrow = redness.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
+        for (int x = 0; x < rw; ++x) {
+            const std::uint8_t* p = srow + x * sc;
+            const int diff = static_cast<int>(p[2]) - std::max(static_cast<int>(p[0]), static_cast<int>(p[1]));
+            rrow[x] = (diff > 0) ? static_cast<std::uint8_t>(std::min(255, diff)) : 0u;
+        }
+    }
+    std::vector<std::uint8_t> tmp(n, 0);
+    std::vector<std::uint8_t> eroded(n, 0);
+    std::vector<std::uint8_t> opened(n, 0);
+    morph_1d_rows_u8(redness.data(), tmp.data(), rw, rh, ksize, /*is_max=*/false);
+    morph_1d_cols_u8(tmp.data(), eroded.data(), rw, rh, ksize, /*is_max=*/false);
+    morph_1d_rows_u8(eroded.data(), tmp.data(), rw, rh, ksize, /*is_max=*/true);
+    morph_1d_cols_u8(tmp.data(), opened.data(), rw, rh, ksize, /*is_max=*/true);
+    for (std::size_t i = 0; i < n; ++i) {
+        const int th = static_cast<int>(redness[i]) - static_cast<int>(opened[i]);
+        redness[i] = (th > 0) ? static_cast<std::uint8_t>(th) : 0u;
+    }
+    return redness;
 }
 
 } // namespace
@@ -150,14 +252,24 @@ std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
     const int rh = crop.height();
     const int sc = crop.channels();
 
+    // 同步电脑端 MaaPetit v0.2.5 (#200)：11x11 连续红度形态学开运算 Top-Hat 抑制大块夕阳红沙滩/红礁石反光，
+    // 仅允许比局部邻域红度高出 >=18（强日落 >=24）的 2..6px 细红线进入红掩膜，彻底根治夕阳红海面假红线松手。
+    const int tophat_k = std::max(9, static_cast<int>(std::lround(11.0 * s)) | 1);
+    const std::vector<std::uint8_t> tophat = compute_redness_tophat_u8(crop, tophat_k);
+    const int min_tophat = illum.is_strong_sunset ? 24 : 18;
+
     Image red_mask(rw, rh, 1, 0);
     int red_count = 0;
     std::vector<Point> red_pts;
     const int min_r_fast = illum.is_strong_sunset ? 155 : 105;
     for (int y = 0; y < rh; ++y) {
         const std::uint8_t* srow = crop.row(y);
+        const std::uint8_t* trow = tophat.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
         std::uint8_t* mrow = red_mask.row(y);
         for (int x = 0; x < rw; ++x) {
+            if (static_cast<int>(trow[x]) < min_tophat) {
+                continue;
+            }
             const std::uint8_t* p = srow + x * sc;
             const int bv = p[0], gv = p[1], rv = p[2];
             // 数学等价 RGB 早退：H∈[150,179]∪[0,8] 必有 R >= max(G,B) 且 R >= min_r_fast, S >= 65。
@@ -380,16 +492,19 @@ PulseAction RedLinePulser::update(bool has_red_line, double now_s) {
                 ++red_event_count_;
                 last_event_s_ = now_s;
             }
+            // 初见红线首帧立即松线卸除瞬时尖峰张力，经过 red_initial_delay_s (~60ms) 后进入
+            // 同步电脑端的「一收一顿」脉冲点拉（~155ms 稳拉 + ~45ms 松线），既不断线也不因纯松手被鱼拖远。
+            next_tap_at_ = now_s + std::max(0.0, cap_.red_initial_delay_s);
+            return PulseAction::ReleaseAndWait;
         }
-        // 红线在就全程松开，不夹脉冲（对应电脑端：immediately release until tension clears）。
-        // 夹 155ms 的脉冲等于红线期间还在拉，张力下不去，大鱼拖久了仍会断。
+        if (now_s + 1e-9 >= next_tap_at_) {
+            next_tap_at_ = now_s + std::max(0.02, cap_.red_tap_pulse_s) + std::max(0.02, cap_.red_release_s);
+            return PulseAction::PulseTapNow;
+        }
         return PulseAction::ReleaseAndWait;
     }
 
     if (!in_red_mode_) {
-        // 无红线：一直按住收线（与电脑端一致：hold continuously until a red line appears）。
-        // 之前这里每 0.48s 主动松一帧，长线大鱼拉得慢时表现为「一直松手」，
-        // 横向位移几乎为零，红线反而不容易触发。张力保护完全交给红线检测。
         return PulseAction::HoldContinuous;
     }
     ++clear_streak_;

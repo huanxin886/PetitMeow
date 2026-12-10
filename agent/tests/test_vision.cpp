@@ -223,16 +223,17 @@ PETIT_TEST(RedLinePulserTimingAndClearDebounce) {
     EXPECT_EQ(pulser.update(false, 0.0), petit::PulseAction::HoldContinuous);
     EXPECT_FALSE(pulser.should_be_released_for_capture());
 
-    // 见红线立刻松键。
+    // 初见红线首帧立即松键卸除尖峰张力，经过 60ms 初始释放延迟后进入同步电脑端的「一收一顿」脉冲点拉。
     EXPECT_EQ(pulser.update(true, 1.000), petit::PulseAction::ReleaseAndWait);
     EXPECT_TRUE(pulser.should_be_released_for_capture());
     EXPECT_EQ(pulser.red_event_count(), 1);
 
-    // 红线在就全程松开，不夹 155ms 脉冲：夹脉冲等于红线期间还在拉，
-    // 张力下不去，大鱼拖久了仍然断线。
-    EXPECT_EQ(pulser.update(true, 1.060), petit::PulseAction::ReleaseAndWait);
-    EXPECT_EQ(pulser.update(true, 1.500), petit::PulseAction::ReleaseAndWait);
-    EXPECT_EQ(pulser.update(true, 4.000), petit::PulseAction::ReleaseAndWait);
+    EXPECT_EQ(pulser.update(true, 1.040), petit::PulseAction::ReleaseAndWait);
+    EXPECT_EQ(pulser.update(true, 1.065), petit::PulseAction::PulseTapNow);
+    pulser.mark_pulse_finished(1.220); // 155ms 稳拉完成 -> 进入 45ms 松线间隙
+    EXPECT_EQ(pulser.update(true, 1.245), petit::PulseAction::ReleaseAndWait);
+    EXPECT_EQ(pulser.update(true, 1.270), petit::PulseAction::PulseTapNow);
+    pulser.mark_pulse_finished(1.425);
     EXPECT_EQ(pulser.red_event_count(), 1);
 
     // 连续 2 帧无红线才确认清除；首帧仍处于确认期，保持松键防抖。
@@ -241,14 +242,12 @@ PETIT_TEST(RedLinePulserTimingAndClearDebounce) {
     EXPECT_EQ(pulser.update(false, 4.200), petit::PulseAction::HoldContinuous);
     EXPECT_FALSE(pulser.should_be_released_for_capture());
 
-    // 无红线时恒按住收线，不再每 0.48s 心跳松一帧。
-    // 心跳松手在长线大鱼上表现为「一直松手」，张力保护完全交给红线检测。
+    // 无红线时恒按住全速收线。
     EXPECT_EQ(pulser.update(false, 4.680), petit::PulseAction::HoldContinuous);
     EXPECT_EQ(pulser.update(false, 9.000), petit::PulseAction::HoldContinuous);
     EXPECT_FALSE(pulser.should_be_released_for_capture());
 
-    // 0.35s 去抖窗口内再次见红不重复累加 red_event_count；
-    // 这里已经隔了 8s，应当算作新的一次红线事件。
+    // 间隔超过 0.35s 再次见红，计为新的一次红线事件。
     EXPECT_EQ(pulser.update(true, 9.050), petit::PulseAction::ReleaseAndWait);
     EXPECT_EQ(pulser.red_event_count(), 2);
 }

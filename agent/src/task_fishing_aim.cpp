@@ -786,8 +786,10 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             // 白丢一竿后再重新找鱼。
             // 判定放宽到三选一：solid 类概率高、或分类器直接标了 Solid 且置信度高
             // （日志里的 conf=98% 是分类器整体置信，p_solid_now 未必有 0.85）。
+            // 同步电脑端 MaaPetit #229：高亮实心白圈正盖住鱼影时鱼影分类器会被白圈自身遮挡导致 fish_miss_ticks>2，
+            // 只要 should_exempt_solid_occlusion 成立即允许实线确认松手抛竿。
             const bool ai_solid_confirmed =
-                bh.ai_used && (!live_fish_detect_fn || fish_miss_ticks <= 2) &&
+                bh.ai_used && (!live_fish_detect_fn || fish_miss_ticks <= 2 || solid_occluding_fish) &&
                 (p_solid_now >= 0.85 ||
                  (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.90));
 
@@ -1394,6 +1396,9 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
     if (const auto* v = obj.find("use_cached_map"); v && v->is_bool()) cfg.use_cached_map = v->as_bool();
     if (const auto* v = obj.find("island_id"); v && v->is_string()) cfg.island_id = v->as_string();
     if (const auto* v = obj.find("auto_nav_to_coast"); v && v->is_bool()) cfg.auto_nav_to_coast = v->as_bool();
+    if (const auto* v = obj.find("enable_menu_unstuck"); v && v->is_bool()) cfg.enable_menu_unstuck = v->as_bool();
+    if (const auto* v = obj.find("enable_visit_unstuck"); v && v->is_bool()) cfg.enable_visit_unstuck = v->as_bool();
+    if (const auto* v = obj.find("visit_star_code"); v && v->is_string()) cfg.visit_star_code = v->as_string();
     return cfg;
 }
 

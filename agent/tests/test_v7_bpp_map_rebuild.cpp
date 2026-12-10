@@ -464,9 +464,9 @@ PETIT_TEST(BppPanoGridMappingAndSidecar) {
     auto mapping = bpp::estimate_pano_grid_mapping(pano.view(), model);
     EXPECT_TRUE(mapping.ok());
     EXPECT_TRUE(mapping.value.used_land_bbox);
-    EXPECT_NEAR(mapping.value.tile_size_px, 0.5, 0.08);
-    EXPECT_NEAR(mapping.value.origin_px_x, 0.0, 12.0);
-    EXPECT_NEAR(mapping.value.origin_px_y, 0.0, 12.0);
+    EXPECT_NEAR(mapping.value.tile_size_px, 2.0, 0.25);
+    EXPECT_NEAR(mapping.value.origin_px_x, 0.0, 16.0);
+    EXPECT_NEAR(mapping.value.origin_px_y, 0.0, 16.0);
 
     BppTempDir tmp("sidecar");
     auto saved = bpp::save_terrain_model_sidecar(tmp.path, model, nullptr,

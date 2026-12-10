@@ -654,6 +654,7 @@ Result<bool> save_island_meta(const fs::path& path, const IslandMeta& meta) {
     obj.set("pano_w", meta.pano_w);
     obj.set("pano_h", meta.pano_h);
     obj.set("use_spherical_unwarp", meta.use_spherical_unwarp);
+    obj.set("flat_max_zoom", meta.flat_max_zoom);
     obj.set("rebuild_tier", meta.rebuild_tier);
     obj.set("terrain_only", meta.terrain_only);
     obj.set("bpp_used", meta.bpp_used);
@@ -724,6 +725,9 @@ Result<IslandMeta> load_island_meta(const fs::path& path) {
     if (const auto* f = o.find("pano_h")) m.pano_h = f->as_int(0);
     if (const auto* f = o.find("use_spherical_unwarp"); f != nullptr && f->is_bool()) {
         m.use_spherical_unwarp = f->as_bool(false);
+    }
+    if (const auto* f = o.find("flat_max_zoom"); f != nullptr && f->is_bool()) {
+        m.flat_max_zoom = f->as_bool(false);
     }
     if (const auto* f = o.find("rebuild_tier"); f != nullptr && f->is_string()) {
         m.rebuild_tier = f->as_string_or("original");

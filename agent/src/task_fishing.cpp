@@ -749,10 +749,12 @@ ReelResult run_reel_loop(TaskContext& ctx,
             return res;
         }
 
-        // 优先级 1.5：收线期间零 OCR 节流检测「好友互动总结」遮挡弹窗，关闭后重置红线状态恢复拉线。
+        // 优先级 1.5：收线期间零 OCR 节流检测「好友互动总结」与「学会了/知道了」教学弹窗（同步 #158/#168/#228：
+        // OCR 未确认时施加 5.0s 冷却，绝不在侧视角隐藏 HUD 帧反复松手或高频跑 OCR）。
         if (post_elapsed >= 0.60 && (post_cap_s - last_popup_check_t) >= 1.0) {
             last_popup_check_t = post_cap_s;
-            if (detect_friend_summary_popup(fv, *ctx.mapper).has_value()) {
+            if (detect_friend_summary_popup(fv, *ctx.mapper).has_value() ||
+                detail::has_center_guide_modal_cue(fv, *ctx.mapper)) {
                 ensure_release();
                 if (detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
                     idle_streak = 0;
@@ -761,13 +763,14 @@ ReelResult run_reel_loop(TaskContext& ctx,
                     ensure_hold();
                     continue;
                 }
+                last_popup_check_t = post_cap_s + 4.0; // 合计 5.0s 冷却防假阳性重复打断收线
                 if (!pulser.should_be_released_for_capture()) {
                     ensure_hold();
                 }
             }
         }
 
-        // 优先级 2：起竿 0.80s 后连续 2 帧恢复空闲 HUD -> 已上鱼。
+        // 优先级 2：起竿 0.80s 后连续 2 帧恢复空闲 HUD -> 已上鱼（保存 end_frame 供断线提示即时核查）。
         if (post_elapsed >= cfg.idle_confirm_min_s && is_idle_hud(ctx, fv)) {
             ++idle_streak;
             if (idle_streak >= 2) {
@@ -775,6 +778,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 finalize_toasts();
                 res.outcome = ReelOutcome::Caught;
                 res.red_events = pulser.red_event_count();
+                res.end_frame = std::move(cap.value);
                 return res;
             }
         } else {
@@ -1055,6 +1059,14 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                         break;
                     }
                 }
+                // 先在收竿结束当帧 end_frame 即时核查「鱼线断了」，防止 0.25s sleep 期间断线横幅淡出导致误记 +1（Issue #3）。
+                if (!fish_name.has_value() && detail::is_line_snap_in_frame(ctx, rr.end_frame.view())) {
+                    ++res.reel_timeouts;
+                    ++escaped_count;
+                    detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +
+                                               " 竿结束帧检测到断线/脱钩提示，不计入钓获条数");
+                    return false;
+                }
                 if (!fish_name.has_value()) {
                     ctx.clock->sleep_s(0.25);
                     auto c = ctx.frames->capture();
@@ -1066,8 +1078,9 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                     }
                 }
             }
-            // 断线/脱钩防误计：未见真实渔获名时核查中央断线提示。
-            if (!fish_name.has_value() && detail::is_line_snap_after_reel(ctx)) {
+            // 断线/脱钩防误计：未见真实渔获名时核查收竿结束帧与实时中央断线提示。
+            if (!fish_name.has_value() &&
+                (detail::is_line_snap_in_frame(ctx, rr.end_frame.view()) || detail::is_line_snap_after_reel(ctx))) {
                 ++res.reel_timeouts;
                 ++escaped_count;
                 detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +

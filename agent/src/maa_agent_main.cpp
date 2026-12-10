@@ -365,8 +365,10 @@ public:
                 oh.box = {b[0].as_int(), b[1].as_int(), b[2].as_int(), b[3].as_int()};
             }
             // 退回 all_results 时没有 MAA 的分数过滤，低分碎片（整块 ROI 被读成
-            // 单字符时分数只有 0.08~0.26）会直接变成"渔获名"。
-            if (from_all && oh.score < 0.55) continue;
+            // 单字符时分数只有 0.08~0.26）会直接变成"渔获名"；但对尺寸紧凑的单字/短名牌（Issue #5）放宽至 0.42。
+            const bool compact_short_badge =
+                (oh.text.size() <= 4u && oh.box.w >= 5 && oh.box.h >= 5 && oh.box.w <= 64 && oh.box.h <= 48);
+            if (from_all && oh.score < (compact_short_badge ? 0.42 : 0.55)) continue;
             out.push_back(std::move(oh));
         }
         // 即便退回 all_results，也按分数降序，让调用方的「取第一个」退化为「取最可信」。
@@ -636,7 +638,9 @@ struct ActionSession {
           nn_fish(ctx, tasker, rt.fish_model_rel_path, rt.fish_model_is_multiclass, rt.inference_ep, &mapper) {
         auto first = frame_source.capture();
         if (first.ok()) {
-            mapper.update_frame_geometry(first.value.width(), first.value.height(), rt.safe_insets);
+            const auto eff_insets =
+                petit::CoordMapper::detect_pillarbox_insets(first.value.view(), rt.safe_insets);
+            mapper.update_frame_geometry(first.value.width(), first.value.height(), eff_insets);
         } else if (ctrl) {
             int32_t rw = 0, rh = 0;
             if (MaaControllerGetResolution(ctrl, &rw, &rh) && rw > 0 && rh > 0) {

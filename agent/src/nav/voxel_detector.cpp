@@ -2195,9 +2195,19 @@ Result<VoxelDetectionResult> ClassicalVoxelObjectDetector::detect(const ImageVie
     const std::vector<std::uint8_t> near_w_15 =
         cfg_.enable_seasonal_foliage ? dilate_rect_u8(obj_water, w, h, 15) : std::vector<std::uint8_t>{};
 
+    const bool has_grid_excl =
+        (cfg_.grid_line_exclusion.width() == w && cfg_.grid_line_exclusion.height() == h &&
+         cfg_.grid_line_exclusion.channels() == 1);
+    auto is_grid_line_px = [&](std::size_t idx) -> bool {
+        if (!has_grid_excl) return false;
+        const int py = static_cast<int>(idx / static_cast<std::size_t>(w));
+        const int px = static_cast<int>(idx % static_cast<std::size_t>(w));
+        return cfg_.grid_line_exclusion.row(py)[px] != 0;
+    };
+
     std::vector<std::uint8_t> canopy_bool(n, 0);
     for (std::size_t i = 0; i < n; ++i) {
-        if (f.valid[i] == 0 || obj_water[i] != 0) {
+        if (f.valid[i] == 0 || obj_water[i] != 0 || is_grid_line_px(i)) {
             continue;
         }
         const std::uint8_t hh = f.h_u8[i];
@@ -2545,7 +2555,7 @@ Result<VoxelDetectionResult> ClassicalVoxelObjectDetector::detect(const ImageVie
     {
         std::vector<std::uint8_t> other(n, 0);
         for (std::size_t i = 0; i < n; ++i) {
-            if (f.valid[i] != 0 && obj_water[i] == 0 && canopy_bool[i] == 0 &&
+            if (f.valid[i] != 0 && obj_water[i] == 0 && canopy_bool[i] == 0 && !is_grid_line_px(i) &&
                 f.s_u8[i] >= 76 && f.v_u8[i] >= 75 && dc_bg[i] >= 15.0f) {
                 other[i] = 1;
             }

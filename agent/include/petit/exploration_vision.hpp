@@ -277,6 +277,10 @@ public:
     static std::vector<Rect> find_footprints_yellow_cards(const ImageView& frame_bgr,
                                                           const Rect& cards_roi,
                                                           double ui_scale = 1.0);
+    // 0-OCR 检测「络米足迹·每日」右下角金色奖励气泡 + 右上红色/红橙礼物小圆标（如 400/200/100/25/20/10 奖励球）。
+    static std::optional<Point> find_daily_reward_bubble(const ImageView& frame_bgr,
+                                                         const Rect& roi,
+                                                         double ui_scale = 1.0);
     static bool has_redeem_inline_error_red(const ImageView& frame_bgr, const Rect& roi, double ui_scale = 1.0);
 
     std::vector<BadgeHit> find_gift_badges(const ImageView& frame_bgr,
@@ -389,7 +393,7 @@ public:
     static constexpr double kNoBannerExitS = 4.2;
     static constexpr double kDefaultReplayBiasS = -0.015;
     static constexpr double kPlayCaptureLockoutS = 0.095;
-    static constexpr double kKeyHoldS = 0.022;
+    static constexpr double kKeyHoldS = 0.035;
     static constexpr double kLowFpsMedDtS = 0.034; // 适配 30 FPS (dt≈33.3ms) 及轻微抖动
 
     Result<bool> load_from_resolver(const ResourceResolver& resolver);

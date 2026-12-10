@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -79,13 +80,15 @@ void emit_nav_metric(TaskContext& ctx,
 
 void sleep_interruptible(TaskContext& ctx, double seconds);
 
-// 移动端大地图入口/关闭/最小缩放：严禁发送 Android keyevent 4；
-// 最小缩放统一点左侧 '-' 钮，不依赖真机上不稳定的多指捏合。
+// 移动端大地图入口/关闭/缩放与区域负荷显示切换：严禁发送 Android keyevent 4；
+// 最小/最大缩放统一点左侧 '-' / '+' 钮，不依赖真机上不稳定的多指捏合。
 bool open_mobile_map(TaskContext& ctx, double settle_s = 1.35);
 bool close_mobile_map(TaskContext& ctx, double settle_s = 0.45);
 bool ensure_min_map_zoom(TaskContext& ctx,
                          bool assume_min_zoom = false,
                          double manual_zoom_grace_s = 8.0);
+bool ensure_max_map_zoom(TaskContext& ctx);
+bool set_mobile_region_load_grid(TaskContext& ctx, bool enable);
 
 // 读取大地图标题栏 OCR（隐私红线：调用方严禁将原始名称写入日志、METRIC 或 minimap_state.json）。
 std::string ocr_planet_name(TaskContext& ctx,
@@ -117,7 +120,7 @@ std::optional<Vec2d> estimate_coarse_highpass_shift(const ImageView& prev_pano_b
                                                     const ImageView& new_pano_bgr,
                                                     double* out_ncc = nullptr);
 
-// 定向开 M 图闭环纠偏：中心帧优先 -> 四向离屏小箭头顺向追踪 -> 0~2 次定向拖拽 -> 钳位螺旋兜底；
+// 定向开 M 图闭环纠偏：中心帧优先 -> 四向离屏白色小箭头顺向滑入屏幕内侧 -> 名字导向拉回中心 -> 0~2 次定向拖拽 -> 钳位螺旋兜底；
 // 传入非空 pano_bgr 时自动将实际捕获视口帧中的屏幕坐标投影配准回全景画布坐标；
 // 只要成功打开大地图，退出前通过 RAII 守卫确保关闭地图浮层。
 std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
@@ -143,6 +146,21 @@ void clear_session_anchors();
 
 // ---- 共享任务级地图导航会话 ----
 
+// Issue #7 两级脱离卡死配置：一级调用游戏菜单自带「脱离卡死」（默认开启），
+// 二级可选拜访星空码或离线好友星球后回家重生至星海车站（默认关闭，专治误进车站等硬卡死）。
+struct UnstuckConfig {
+    bool enable_menu_unstuck = true;
+    bool enable_visit_unstuck = false;
+    std::string visit_star_code;
+    int max_attempts = 2;
+    double cooldown_s = 90.0;
+};
+
+struct UnstuckState {
+    int attempts = 0;
+    double last_attempt_s = -1e9;
+};
+
 struct NavSessionOptions {
     bool use_cached_map = true;
     std::string island_id;                 // 可选显式覆盖；空则开图指纹匹配
@@ -154,6 +172,7 @@ struct NavSessionOptions {
     bool assume_min_zoom = true;           // 无障碍单指模式默认跳过 8s 手动捏合等待
     double manual_zoom_grace_s = 0.0;
     double match_ncc_thresh = 0.78;
+    UnstuckConfig unstuck{};
 };
 
 // 生命周期约束：try_attach 会缓存 ctx.clock 指针用于 <= 12 Hz 限频，ctx.clock 需长于本会话存活。
@@ -176,6 +195,7 @@ public:
     Pose2D pose() const noexcept { return pose_.pose(); }
     PoseEstimator2D& pose_estimator_mut() noexcept { return pose_; }
     StallDetector& stall_detector_mut() noexcept { return stall_; }
+    UnstuckState& unstuck_state_mut() noexcept { return unstuck_state_; }
     const IslandMeta& meta() const noexcept { return meta_; }
     const CalibrationData& calibration() const noexcept { return calib_; }
     CalibrationData& calibration_mut() noexcept { return calib_; }
@@ -368,6 +388,8 @@ private:
     double reprobe_cam_drag_abs_dx_ = 0.0;
     bool reprobe_had_stall_ = false;
     double last_hold_motion_clock_s_ = -1.0;
+
+    UnstuckState unstuck_state_{};
 
     std::string last_status_ = "idle";
     std::optional<TileCoord> last_goal_;

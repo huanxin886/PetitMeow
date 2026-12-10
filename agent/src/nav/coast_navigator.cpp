@@ -319,10 +319,10 @@ struct SurfAwareOceanCheck {
         return effective_mask.empty() ? raw.mask_small.view() : effective_mask.view();
     }
 
-    // 严防把不可钓的宽阔浅滩（Branch 7b 并入或白浪膨胀）误判为已抵深海海岸：要求纯深海占比 >=0.075。
+    // 要求存在真实深海锚点（纯深海 >=0.055，或近岸为大片青绿浅海 effective>=0.18 且远角可见深海 >=0.025）。
     bool arrived_at_coast() const noexcept {
         return !is_sky_only &&
-               raw_deep_ratio >= 0.075 &&
+               (raw_deep_ratio >= 0.055 || (raw_deep_ratio >= 0.025 && effective_ratio >= 0.18)) &&
                (effective_ratio >= kCoastArrivedOceanRatio ||
                 ahead_corridor_water >= kAheadCorridorWaterStopThresh);
     }
@@ -1093,7 +1093,21 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
                     }
                 }
                 stall_.reset();
-                if (stall_streak >= 5) break;
+                if (stall_streak >= 5) {
+                    if ((options_.unstuck.enable_menu_unstuck || options_.unstuck.enable_visit_unstuck) &&
+                        ctx.clock->now_s() + 6.0 < tier2_deadline && !ctx.should_stop()) {
+                        const auto ur = ::petit::try_unstuck_recovery(
+                            ctx, &joy, this, options_.unstuck, unstuck_state_);
+                        if (ur.recovered && !ctx.should_stop()) {
+                            stall_.reset();
+                            stall_streak = 0;
+                            failed_shores.clear();
+                            (void)::petit::lock_top_down_pitch(ctx, joy);
+                            continue;
+                        }
+                    }
+                    break;
+                }
             } else {
                 stall_streak = 0;
                 // 仅当确实到期需开图时再松杆，避免常规循环无谓中断连续推杆。

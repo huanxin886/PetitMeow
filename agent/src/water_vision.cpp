@@ -477,8 +477,8 @@ OceanSegmentResult segment_open_ocean(const ImageView& frame_bgr,
                 const double rb = static_cast<double>(r) / std::max(b, 1);
                 const double rg = static_cast<double>(r) / std::max(g, 1);
                 const int bg = b - g;
-                if (h >= 75 && h <= 96 && s >= 140 && v >= 85 && v <= 235 &&
-                    rb <= 0.48 && rg <= 0.43 && bg >= -38 && bg <= 18) {
+                if (h >= 74 && h <= 98 && s >= 115 && v >= 74 && v <= 238 &&
+                    rb <= 0.48 && rg <= 0.45 && bg >= -55 && bg <= 24) {
                     teal.row(y)[x] = 255;
                 }
                 if (h >= 10 && h <= 34 && s >= 25 && s <= 155 && v >= 95 && r >= b + 12) {
@@ -504,7 +504,8 @@ OceanSegmentResult segment_open_ocean(const ImageView& frame_bgr,
             const double mv = median(vs);
             const double p90v = percentile(std::move(vs), 90.0);
             if (mv < 100.0 || p90v < 110.0) return false;
-            if (median_laplacian_abs(gray.view(), cm.view()) > 1.8) return false;
+            // 日间焦散网格水纹的 Laplacian 中位数实测可达 ~2.2..3.8，放宽至 4.2 防止青绿浅海被整块误杀。
+            if (median_laplacian_abs(gray.view(), cm.view()) > 4.2) return false;
             const Image dil = morph_close_binary(dilate_binary(cm.view(), make_rect_kernel(9, 9).view()).view(), 3);
             int ring_cnt = 0, sand_hits = 0, foam_hits = 0;
             for (int y = 0; y < kWorkH; ++y) {
@@ -682,13 +683,14 @@ void refine_nearshore_and_tidal_masks(const ImageView& frame_bgr,
         dist_to_deep = compute_edt_l2(deep_anchor);
     }
 
-    // A. 夜间/极低画质近岸水带测地补齐（仅在非暖色日间/夕阳且已有明确深海锚点 >=1.5% 时启用，不触碰白天/黄昏阈值）。
-    if (deep_px >= area_from_720(14000) && warm_ctx < 0.12 && cool_snow_r < 0.25 &&
+    // A. 日间焦散青绿近岸水带 + 夜间低画质涉水槽测地补齐（紧贴深海 <=18px@320w，不污染夕阳暖海）：
+    if (deep_px >= area_from_720(10000) && warm_ctx < 0.42 && cool_snow_r < 0.25 &&
         dist_to_deep.size() == static_cast<std::size_t>(kWorkW * kWorkH)) {
         double deep_med_v = 115.0;
         double deep_med_rb = 0.15;
         compute_mask_color_stats(small.view(), hsv.view(), deep_anchor, deep_med_v, deep_med_rb);
-        if (deep_med_v <= 142.0) {
+        const bool allow_night_trough = (warm_ctx < 0.12 && deep_med_v <= 142.0);
+        {
             Image shelf(kWorkW, kWorkH, 1, 0);
             int shelf_cnt = 0;
             for (int y = 0; y < kWorkH; ++y) {
@@ -698,7 +700,7 @@ void refine_nearshore_and_tidal_masks(const ImageView& frame_bgr,
                 const float* dr = dist_to_deep.data() + static_cast<std::size_t>(y * kWorkW);
                 std::uint8_t* dst = shelf.row(y);
                 for (int x = 0; x < kWorkW; ++x) {
-                    if (vr[x] == 0 || dr[x] > 14.0f) continue;
+                    if (vr[x] == 0 || dr[x] > 18.0f) continue;
                     const int b = br[x * 3 + 0];
                     const int g = br[x * 3 + 1];
                     const int r = br[x * 3 + 2];
@@ -708,13 +710,13 @@ void refine_nearshore_and_tidal_masks(const ImageView& frame_bgr,
                     const double rb = static_cast<double>(r) / std::max(b, 1);
                     const double rg = static_cast<double>(r) / std::max(g, 1);
                     const int bg = b - g;
-                    // 1) 极低画质深海边缘青绿浅水带 (如 20-27-40 R≈2, B≈120, G≈119, H=88..97, S>=150)
+                    // 1) 日间/夜间紧贴深海的青绿浅海焦散带 (H=74..98, G>=B>R, R/G<=0.45)
                     const bool pure_cyan_shelf =
-                        (h >= 84 && h <= 98 && s >= 145 && v >= 56 && v <= 165 &&
-                         rb <= 0.30 && rg <= 0.30 && bg >= -16);
-                    // 2) 极低画质夜间外浪与内浪之间的暗色涉水槽 (如 20-28-07/12 H=95..113, S=68..220, V=55..122, B-G=6..25)
-                    //    巨石 B-G≈36 (>26) 且夜沙滩 H≈130, S≈42, R/B≈0.90，均被天然排除。
+                        (h >= 74 && h <= 98 && s >= 105 && v >= 56 && v <= 228 &&
+                         rb <= 0.48 && rg <= 0.45 && bg >= -55);
+                    // 2) 夜间暗色涉水槽（仍严格限制在冷夜场景）
                     const bool dark_trough =
+                        allow_night_trough &&
                         (h >= 93 && h <= 114 && s >= 68 && v >= 52 && v <= 124 &&
                          bg >= 6 && bg <= 26 && rb <= 0.66 && rg <= 0.78 && (b - r) >= 22);
                     if (pure_cyan_shelf || dark_trough) {
@@ -821,6 +823,18 @@ void refine_nearshore_and_tidal_masks(const ImageView& frame_bgr,
                     (feet_valid > 0) ? (static_cast<double>(feet_tidal) / static_cast<double>(feet_valid)) : 0.0;
                 out.on_tidal_flat =
                     (feet_tidal_ratio >= 0.15) || (out.tidal_ratio >= 0.20 && feet_tidal_ratio >= 0.06);
+
+                // 将与外海连通 (<=5px) 的青绿浅海水域同步并入导航用 out.ocean.mask_small（保持 raw_deep_mask_small 仍为纯深海），
+                // 使 2D 海岸等高线与沙滩守护紧贴真实青绿水边，不再误把焦散浅海当干沙滩冲进水里或误触发离岸回切。
+                if (has_ocean_edt) {
+                    Image merged_nav = or_binary(out.ocean.mask_small.view(), out.tidal_mask_small.view());
+                    const int nav_px = count_nonzero(merged_nav.view());
+                    if (nav_px > count_nonzero(out.ocean.mask_small.view())) {
+                        out.ocean.mask_small = std::move(merged_nav);
+                        out.ocean.ocean_area_720 = static_cast<int>(std::lround(nav_px * kAreaTo720));
+                        out.ocean.ocean_ratio = static_cast<double>(nav_px) / static_cast<double>(total_valid);
+                    }
+                }
             }
         }
     }

@@ -328,6 +328,9 @@ struct PatrolFishingConfig {
     bool use_cached_map = true;
     std::string island_id;
     bool auto_nav_to_coast = true; // 非海边开局时先自动寻路前往海边再开始巡海
+    bool enable_menu_unstuck = true;
+    bool enable_visit_unstuck = false;
+    std::string visit_star_code;
 
     static PatrolFishingConfig from_json(std::string_view json_text, double default_offset = 165.0);
 };
@@ -377,6 +380,9 @@ struct CoastalPickupConfig {
     bool use_cached_map = true;
     std::string island_id;
     bool auto_nav_to_coast = true; // 非海边开局时先自动寻路前往海边再开始赶海
+    bool enable_menu_unstuck = true;
+    bool enable_visit_unstuck = false;
+    std::string visit_star_code;
 
     static CoastalPickupConfig from_json(std::string_view json_text);
 };

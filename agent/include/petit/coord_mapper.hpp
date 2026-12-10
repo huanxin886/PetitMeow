@@ -5,10 +5,14 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "petit/types.hpp"
 
 namespace petit {
+
+class ImageView;
+class ResourceResolver;
 
 enum class Anchor {
     TopLeft,
@@ -36,8 +40,6 @@ struct RoiSpec {
     double h = 0.0;
 };
 
-class ResourceResolver;
-
 // 安全区九宫格 MatchHeight (refHeight = 720.0) 坐标映射器。
 // 遵循共享契约 #5：1280x720 + safe_insets=(0,0,0,0) 下像素级一致。
 class CoordMapper {
@@ -51,6 +53,9 @@ public:
 
     // 解析环境变量 PETIT_SAFE_INSETS ("left,top,right,bottom")。
     static Result<Insets> parse_safe_insets(std::string_view text);
+    // 自动检测超宽屏（如 1600x720 / 2400x1080）两侧纯黑 pillarbox 边条并合并入 base insets，
+    // 采样 y∈[14%..86%] 自动避开右上悬浮窗关闭 × 与底部手势条，使 16:9 游戏视口精确对齐 UI 锚点。
+    static Insets detect_pillarbox_insets(const ImageView& frame_bgr, Insets base = {});
     static std::optional<Anchor> parse_anchor(std::string_view name);
     static const char* anchor_to_string(Anchor anchor);
     // 围绕安全区底边做竖向比例缩放（用于 16:10 / 4:3 等窄于 16:9 画面下的底部对话气泡与上钩 OCR ROI 适配）。
