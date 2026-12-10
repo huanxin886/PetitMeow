@@ -37,6 +37,18 @@ struct IslandMapInitConfig {
     std::string fallback_island_name = "island";
     std::string sweep_mode = "adaptive_ocean"; // "adaptive_ocean" | "fixed_grid"
     bool use_spherical_unwarp = true;          // 开启球面逆投影 + Huber SE(2) IRLS + Voronoi 融合
+    // BPP 游戏缓存地形融合（BTID 7 层 + NVDB，208x144 / 0.6m）。
+    bool use_game_cache_terrain = true;
+    // 地形来源档位（界面直接选，不用再去调扫图网格）：
+    //   "a_plus_b" 截图扫图 + 缓存地形（寻路 + 砍树 + 小地图，只能这一档全功能）
+    //   "a_only"   仅截图扫图（不读游戏缓存，无真实高程）
+    //   "b_only"   仅缓存地形（只能寻路，不能砍树：缓存里没有树木）
+    //   "original" 旧视觉 voxel 检测兜底
+    std::string terrain_source = "a_plus_b";
+    std::filesystem::path game_cache_root; // 空 = 自动候选（Android external files / LocalLow）
+    int game_cache_scene = 2;
+    int game_cache_map_id = 10000031;
+    int game_cache_cell_px = 32;
 
     static IslandMapInitConfig from_json(std::string_view json_text);
 };
@@ -54,6 +66,13 @@ struct IslandMapUpdateConfig {
     double manual_zoom_grace_s = 8.0;  // 兼容旧配置；不再等待手动捏合
     std::string sweep_mode = "adaptive_ocean"; // "adaptive_ocean" | "fixed_grid"
     bool use_spherical_unwarp = true;
+    bool use_game_cache_terrain = true;
+    // 同 IslandMapInitConfig::terrain_source。
+    std::string terrain_source = "a_plus_b";
+    std::filesystem::path game_cache_root;
+    int game_cache_scene = 2;
+    int game_cache_map_id = 10000031;
+    int game_cache_cell_px = 32;
 
     static IslandMapUpdateConfig from_json(std::string_view json_text);
 };

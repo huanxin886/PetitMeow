@@ -179,6 +179,15 @@ struct IslandMeta {
     int pano_w = 0;
     int pano_h = 0;
     bool use_spherical_unwarp = false;
+    // 地图重建档位与 B（游戏缓存地形）溯源；terrain_only=true 时只有 grid.bin，
+    // 没有 pano_rect/objects，寻路可用但砍树必须显式拒绝。
+    std::string rebuild_tier = "original";
+    bool terrain_only = false;
+    bool bpp_used = false;
+    std::string bpp_uid;
+    std::string bpp_navmesh;
+    std::string bpp_source_root;
+    std::vector<std::string> bpp_missing_layers;
     Mat3 h_rect = Mat3::identity();
     std::int64_t updated_at = 0; // Unix epoch seconds
 

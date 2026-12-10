@@ -1,0 +1,479 @@
+#include "test_framework.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "petit/image.hpp"
+#include "petit/nav/bpp_map_rebuild.hpp"
+#include "petit/nav/island_cache.hpp"
+#include "petit/nav/nav_types.hpp"
+#include "petit/nav/task_nav_actions.hpp"
+
+namespace fs = std::filesystem;
+namespace bpp = petit::nav::bpp;
+
+namespace {
+
+struct BppTempDir {
+    fs::path path;
+    explicit BppTempDir(const std::string& tag) {
+        static std::uint64_t seq = 1;
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        path = fs::temp_directory_path() /
+               ("petit_bpp_" + tag + "_" + std::to_string(stamp) + "_" + std::to_string(seq++));
+        fs::create_directories(path);
+    }
+    ~BppTempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+void put_le16(std::vector<std::uint8_t>& out, std::uint16_t v) {
+    out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>((v >> 8) & 0xFFu));
+}
+
+void put_le32(std::vector<std::uint8_t>& out, std::uint32_t v) {
+    for (int i = 0; i < 4; ++i) out.push_back(static_cast<std::uint8_t>((v >> (i * 8)) & 0xFFu));
+}
+
+void put_i32(std::vector<std::uint8_t>& out, std::int32_t v) {
+    std::uint32_t u = 0;
+    std::memcpy(&u, &v, sizeof(u));
+    put_le32(out, u);
+}
+
+void put_f32(std::vector<std::uint8_t>& out, float v) {
+    std::uint32_t u = 0;
+    std::memcpy(&u, &v, sizeof(u));
+    put_le32(out, u);
+}
+
+std::vector<std::uint8_t> make_btid(
+    int scene,
+    int map_id,
+    const std::vector<std::pair<std::int16_t, std::int16_t>>& cells) {
+    std::vector<std::uint8_t> out;
+    out.insert(out.end(), {'B', 'T', 'I', 'D'});
+    put_le32(out, 2);
+    put_le32(out, static_cast<std::uint32_t>(scene));
+    put_le32(out, static_cast<std::uint32_t>(map_id));
+    put_le32(out, 0);
+    put_le32(out, 1);
+    for (int i = 0; i < 20; ++i) out.push_back(0);
+    put_le32(out, static_cast<std::uint32_t>(cells.size()));
+    for (const auto& [gx, gz] : cells) {
+        put_le16(out, static_cast<std::uint16_t>(gx));
+        put_le16(out, static_cast<std::uint16_t>(gz));
+    }
+    return out;
+}
+
+std::vector<std::uint8_t> make_nvdb(int map_id) {
+    const std::array<std::array<float, 3>, 4> verts = {{
+        {-5.0f, 1.0f, -5.0f},
+        {5.0f, 1.0f, -5.0f},
+        {5.0f, 1.0f, 5.0f},
+        {-5.0f, 1.0f, 5.0f},
+    }};
+    const std::array<std::array<std::uint16_t, 3>, 2> polys = {{{0, 1, 2}, {0, 2, 3}}};
+
+    std::vector<std::uint8_t> tile;
+    tile.insert(tile.end(), {'V', 'A', 'N', 'D'});
+    put_i32(tile, 16);
+    for (int i = 0; i < 12; ++i) tile.push_back(0);
+    put_i32(tile, static_cast<std::int32_t>(polys.size()));
+    put_i32(tile, static_cast<std::int32_t>(verts.size()));
+    for (int i = 28; i < 72; ++i) tile.push_back(0);
+    for (const auto& v : verts) {
+        put_f32(tile, v[0]);
+        put_f32(tile, v[1]);
+        put_f32(tile, v[2]);
+    }
+    for (const auto& p : polys) {
+        const std::size_t start = tile.size();
+        for (std::uint16_t idx : p) put_le16(tile, idx);
+        tile.resize(start + 24, 0);
+        put_le16(tile, 1);
+        tile.resize(start + 27, 0);
+        tile.push_back(0);
+        tile.push_back(static_cast<std::uint8_t>(p.size()));
+        tile.resize(start + 32, 0);
+    }
+
+    std::vector<std::uint8_t> surface_tiles;
+    put_le32(surface_tiles, 1);
+    put_le32(surface_tiles, static_cast<std::uint32_t>(tile.size()));
+    surface_tiles.insert(surface_tiles.end(), tile.begin(), tile.end());
+    for (int i = 0; i < 16; ++i) surface_tiles.push_back(0);
+
+    const std::string name = "NavmeshSurface_0";
+    std::vector<std::uint8_t> surface;
+    put_le32(surface, 4 + static_cast<std::uint32_t>(name.size()) +
+                          static_cast<std::uint32_t>(surface_tiles.size()));
+    put_le32(surface, static_cast<std::uint32_t>(name.size()));
+    surface.insert(surface.end(), name.begin(), name.end());
+    surface.insert(surface.end(), surface_tiles.begin(), surface_tiles.end());
+
+    std::vector<std::uint8_t> out;
+    out.insert(out.end(), {'N', 'V', 'D', 'B'});
+    put_le32(out, static_cast<std::uint32_t>(map_id));
+    put_le32(out, 0x12345678u);
+    put_le32(out, 0x9ABCDEF0u);
+    put_le32(out, 1);
+    out.insert(out.end(), surface.begin(), surface.end());
+    return out;
+}
+
+void write_bytes(const fs::path& p, const std::vector<std::uint8_t>& bytes) {
+    fs::create_directories(p.parent_path());
+    std::FILE* f = std::fopen(p.string().c_str(), "wb");
+    if (f == nullptr) throw std::runtime_error("open failed: " + p.string());
+    if (!bytes.empty()) std::fwrite(bytes.data(), 1, bytes.size(), f);
+    std::fclose(f);
+}
+
+fs::path find_real_cache_fixture() {
+    if (const char* env = std::getenv("PETIT_BPP_CACHE_ROOT"); env != nullptr && env[0] != '\0') {
+        return fs::path(env);
+    }
+#ifdef PETIT_REPO_RESOURCE_DIR
+    const fs::path repo = fs::path(PETIT_REPO_RESOURCE_DIR).parent_path().parent_path();
+    const fs::path candidate = repo / "blk-probe" / "bpp_mobile_cache";
+    std::error_code ec;
+    if (fs::is_directory(candidate / "Navmesh", ec) &&
+        fs::is_directory(candidate / "BlockTerrainInfo", ec)) {
+        return candidate;
+    }
+#endif
+    return {};
+}
+
+} // namespace
+
+PETIT_TEST(BppBtidParseExactFieldsAndErrors) {
+    const auto bytes = make_btid(2, 10000031, {{416, 208}, {417, 209}});
+    auto parsed = bpp::parse_btid(std::span<const std::uint8_t>(bytes.data(), bytes.size()));
+    EXPECT_TRUE(parsed.ok());
+    EXPECT_EQ(static_cast<int>(parsed.value.size()), 2);
+    EXPECT_EQ(static_cast<int>(parsed.value[0].gx), 416);
+    EXPECT_EQ(static_cast<int>(parsed.value[0].gz), 208);
+
+    bpp::MapKey key{};
+    EXPECT_TRUE(bpp::parse_btid(std::span<const std::uint8_t>(bytes.data(), bytes.size()), &key).ok());
+    bpp::MapKey wrong{2, 10000032};
+    EXPECT_FALSE(
+        bpp::parse_btid(std::span<const std::uint8_t>(bytes.data(), bytes.size()), &wrong).ok());
+
+    auto truncated = bytes;
+    truncated.resize(20);
+    EXPECT_FALSE(bpp::parse_btid(
+                     std::span<const std::uint8_t>(truncated.data(), truncated.size()))
+                     .ok());
+    auto trailing = bytes;
+    trailing.push_back(0);
+    EXPECT_FALSE(bpp::parse_btid(
+                     std::span<const std::uint8_t>(trailing.data(), trailing.size()))
+                     .ok());
+    auto bad_version = bytes;
+    bad_version[4] = 3;
+    EXPECT_FALSE(bpp::parse_btid(
+                     std::span<const std::uint8_t>(bad_version.data(), bad_version.size()))
+                     .ok());
+}
+
+PETIT_TEST(BppNvdbParseAndRasterizeMatchesWorldGrid) {
+    const auto bytes = make_nvdb(10000031);
+    bpp::MapKey key{};
+    auto polygons =
+        bpp::parse_nvdb(std::span<const std::uint8_t>(bytes.data(), bytes.size()), 0, &key);
+    EXPECT_TRUE(polygons.ok());
+    EXPECT_EQ(static_cast<int>(polygons.value.size()), 2);
+    EXPECT_EQ(static_cast<int>(polygons.value[0].flags), 1);
+    EXPECT_EQ(static_cast<int>(polygons.value[0].vertices.size()), 3);
+
+    bpp::WorldGrid grid{};
+    auto nav = bpp::rasterize_navmesh(polygons.value, grid);
+    EXPECT_TRUE(nav.ok());
+    EXPECT_EQ(nav.value.width, 208);
+    EXPECT_EQ(nav.value.height, 144);
+    EXPECT_NEAR(nav.value.height_at(96, 63), 1.0f, 1e-4);
+    EXPECT_NEAR(nav.value.coverage_at(96, 63), 1.0f, 1e-4);
+    EXPECT_EQ(static_cast<int>(nav.value.flags_at(96, 63)), 1);
+    EXPECT_TRUE(std::isnan(nav.value.height_at(10, 10)));
+    EXPECT_NEAR(nav.value.coverage_at(10, 10), 0.0f, 1e-6);
+
+    auto bad_magic = bytes;
+    bad_magic[0] = 'X';
+    EXPECT_FALSE(bpp::parse_nvdb(
+                     std::span<const std::uint8_t>(bad_magic.data(), bad_magic.size()), 0, &key)
+                     .ok());
+    auto bad_tile_version = bytes;
+    const std::size_t tile_start = 20 + 4 + 4 + std::string("NavmeshSurface_0").size() + 4 + 4;
+    bad_tile_version[tile_start + 4] = 17;
+    EXPECT_FALSE(bpp::parse_nvdb(std::span<const std::uint8_t>(bad_tile_version.data(),
+                                                               bad_tile_version.size()),
+                                 0, &key)
+                     .ok());
+}
+
+PETIT_TEST(BppDiscoveryStrictSevenLayersThenFarmlandRelaxed) {
+    BppTempDir tmp("discover");
+    const fs::path root = tmp.path / "cache_root";
+    const fs::path nav_dir = root / "Navmesh" / "Uid_42";
+    const fs::path btid_dir = root / "BlockTerrainInfo" / "Uid_42";
+    fs::create_directories(nav_dir);
+    fs::create_directories(btid_dir);
+    write_bytes(nav_dir / "navmesh_2_10000031_7.nav", make_nvdb(10000031));
+    const auto btid = make_btid(2, 10000031, {{416, 208}});
+    for (const auto layer : bpp::kRequiredLayers) {
+        write_bytes(btid_dir / ("2_10000031_" + std::string(layer) + ".bin"), btid);
+    }
+
+    bpp::MapKey key{};
+    const auto roots = bpp::collect_candidate_cache_roots(root);
+    EXPECT_FALSE(roots.empty());
+    EXPECT_TRUE(std::any_of(roots.begin(), roots.end(), [&](const fs::path& p) {
+        return p.lexically_normal() == root.lexically_normal();
+    }));
+
+    auto strict = bpp::enumerate_valid_sets(root, key);
+    EXPECT_EQ(static_cast<int>(strict.size()), 1);
+    EXPECT_EQ(strict.front().uid, std::string("42"));
+    EXPECT_EQ(static_cast<int>(strict.front().layer_paths.size()), 7);
+
+    fs::remove(btid_dir / "2_10000031_Farmland.bin");
+    EXPECT_TRUE(bpp::enumerate_valid_sets(root, key).empty());
+    auto relaxed = bpp::discover_cache_snapshots(key, root);
+    EXPECT_EQ(static_cast<int>(relaxed.snapshots.size()), 1);
+    EXPECT_TRUE(relaxed.used_relaxed_farmland);
+    EXPECT_EQ(static_cast<int>(relaxed.snapshots.front().layer_paths.size()), 6);
+    EXPECT_EQ(static_cast<int>(relaxed.snapshots.front().missing_layers.size()), 1);
+    EXPECT_EQ(relaxed.snapshots.front().missing_layers.front(), std::string("Farmland"));
+
+    BppTempDir snap_tmp("snapshot");
+    auto snap = bpp::sync_read_only_snapshot(snap_tmp.path / "snap", key, root);
+    EXPECT_TRUE(snap.ok());
+    EXPECT_EQ(snap.value.uid, std::string("42"));
+    EXPECT_TRUE(fs::is_regular_file(snap.value.navmesh_path));
+    EXPECT_EQ(static_cast<int>(snap.value.layer_paths.size()), 6);
+    // 第二次同步按 (size, mtime) 命中 manifest，不重拷 navmesh。
+    const auto first_mtime = fs::last_write_time(snap.value.navmesh_path);
+    auto snap_again = bpp::sync_read_only_snapshot(snap_tmp.path / "snap", key, root);
+    EXPECT_TRUE(snap_again.ok());
+    EXPECT_EQ(fs::last_write_time(snap_again.value.navmesh_path), first_mtime);
+    // 源缓存被卸载/拒权时，B 侧仍能读上次同步快照。
+    fs::remove_all(root);
+    auto cached = bpp::sync_read_only_snapshot(snap_tmp.path / "snap", key, root);
+    EXPECT_TRUE(cached.ok());
+    EXPECT_EQ(cached.value.uid, std::string("42"));
+    EXPECT_TRUE(fs::is_regular_file(cached.value.navmesh_path));
+    auto fusion = bpp::build_fusion_from_snapshot(snap.value, key, {}, 32);
+    EXPECT_TRUE(fusion.ok());
+    EXPECT_EQ(fusion.value.model.cols, 208);
+    EXPECT_EQ(fusion.value.model.rows, 144);
+}
+
+PETIT_TEST(BppRealCacheFusionMatchesReferenceCounts) {
+    const fs::path root = find_real_cache_fixture();
+    if (root.empty()) return; // CI 无真实缓存时跳过
+    auto discovery = bpp::discover_cache_snapshots({}, root);
+    EXPECT_FALSE(discovery.snapshots.empty());
+    EXPECT_TRUE(discovery.used_relaxed_farmland);
+    auto fusion = bpp::build_fusion_from_snapshot(discovery.snapshots.front(), {}, {}, 32);
+    EXPECT_TRUE(fusion.ok());
+    const auto& m = fusion.value.model;
+    EXPECT_EQ(m.cols, 208);
+    EXPECT_EQ(m.rows, 144);
+    EXPECT_EQ(static_cast<int>(fusion.value.polygons.size()), 4526);
+    EXPECT_EQ(m.beach_cells, 3602);
+    EXPECT_EQ(m.fishing_cells, 77);
+    EXPECT_EQ(m.cliff_cells, 107);
+    EXPECT_EQ(m.farmland_cells, 0);
+    EXPECT_EQ(m.grass_cells, 8087);
+    EXPECT_EQ(m.class_counts[0], 16019);
+    EXPECT_EQ(m.class_counts[1], 2321);
+    EXPECT_EQ(m.class_counts[2], 3602);
+    EXPECT_EQ(m.class_counts[3], 7903);
+    EXPECT_EQ(m.class_counts[5], 107);
+    EXPECT_EQ(m.elevation_counts[0], 21942);
+    EXPECT_EQ(m.elevation_counts[1], 3789);
+    EXPECT_EQ(m.elevation_counts[2], 3665);
+    EXPECT_EQ(m.elevation_counts[3], 556);
+
+    auto grid = bpp::terrain_model_to_grid_data(m);
+    EXPECT_EQ(grid.width, 208);
+    EXPECT_EQ(grid.height, 144);
+    EXPECT_NEAR(grid.tile_size_px, 32.0, 1e-9);
+    EXPECT_EQ(static_cast<int>(grid.cells.size()), 208 * 144);
+    bool saw_deep = false, saw_sand = false, saw_cliff = false;
+    for (int r = 0; r < m.rows; ++r) {
+        for (int c = 0; c < m.cols; ++c) {
+            const auto kind = grid.get(c, r);
+            if (m.at(c, r) == 0) {
+                saw_deep = saw_deep || kind == petit::nav::GridCellKind::WaterDeep;
+            } else if (m.at(c, r) == 2) {
+                saw_sand = saw_sand || kind == petit::nav::GridCellKind::Walkable;
+            } else if (m.at(c, r) == 5) {
+                saw_cliff = saw_cliff || kind == petit::nav::GridCellKind::CliffHigh;
+            }
+        }
+    }
+    EXPECT_TRUE(saw_deep);
+    EXPECT_TRUE(saw_sand);
+    EXPECT_TRUE(saw_cliff);
+
+    // 只读快照路径也必须能处理真实 2.3MB NVDB + 6 层 BTID。
+    BppTempDir snap_tmp("real_snapshot");
+    auto synced = bpp::sync_read_only_snapshot(snap_tmp.path / "snap", {}, root);
+    EXPECT_TRUE(synced.ok());
+    auto synced_fusion = bpp::build_fusion_from_snapshot(synced.value, {}, {}, 32);
+    EXPECT_TRUE(synced_fusion.ok());
+    EXPECT_EQ(synced_fusion.value.model.beach_cells, m.beach_cells);
+
+    auto cfg = petit::nav::IslandMapInitConfig::from_json(
+        R"({"use_game_cache_terrain":false,"game_cache_scene":7,"game_cache_map_id":42,"game_cache_cell_px":16})");
+    EXPECT_FALSE(cfg.use_game_cache_terrain);
+    EXPECT_EQ(cfg.game_cache_scene, 7);
+    EXPECT_EQ(cfg.game_cache_map_id, 42);
+    EXPECT_EQ(cfg.game_cache_cell_px, 16);
+}
+
+PETIT_TEST(BppRebuildTierFallbackChain) {
+    using bpp::RebuildTier;
+    EXPECT_EQ(std::string(bpp::rebuild_tier_name(bpp::resolve_rebuild_tier(true, true))),
+              std::string("A+B"));
+    EXPECT_EQ(std::string(bpp::rebuild_tier_name(bpp::resolve_rebuild_tier(true, false))),
+              std::string("A"));
+    EXPECT_EQ(std::string(bpp::rebuild_tier_name(bpp::resolve_rebuild_tier(false, true))),
+              std::string("B"));
+    EXPECT_EQ(std::string(bpp::rebuild_tier_name(bpp::resolve_rebuild_tier(false, false))),
+              std::string("original"));
+    EXPECT_TRUE(bpp::tier_has_visual(RebuildTier::APlusB));
+    EXPECT_TRUE(bpp::tier_has_terrain(RebuildTier::APlusB));
+    EXPECT_TRUE(bpp::tier_allows_woodcutting(RebuildTier::APlusB));
+    EXPECT_TRUE(bpp::tier_allows_woodcutting(RebuildTier::A));
+    EXPECT_FALSE(bpp::tier_allows_woodcutting(RebuildTier::B));
+    EXPECT_FALSE(bpp::tier_allows_woodcutting(RebuildTier::Original));
+    EXPECT_FALSE(bpp::tier_has_visual(RebuildTier::B));
+
+    // A+B：B 地形基底 + A 视觉树干覆盖，B 仍提供水陆/高程。
+    bpp::TerrainModel model{};
+    model.cols = 4;
+    model.rows = 3;
+    model.cell_px = 32;
+    model.terrain.assign(12, static_cast<int>(bpp::TerrainClass::Grass));
+    model.elevation.assign(12, 1);
+    model.cliff_mask.assign(12, 0);
+    model.walkable.assign(12, 1);
+    model.terrain[5] = static_cast<int>(bpp::TerrainClass::DeepOcean);
+    model.walkable[5] = 0;
+    auto base = bpp::terrain_model_to_grid_data(model);
+    petit::nav::GridData visual{};
+    visual.width = 4;
+    visual.height = 3;
+    visual.cells.assign(12, static_cast<std::uint8_t>(petit::nav::GridCellKind::Walkable));
+    visual.set(2, 1, petit::nav::GridCellKind::Trunk);
+    bpp::overlay_visual_obstacles(base, visual);
+    EXPECT_EQ(base.get(1, 1), petit::nav::GridCellKind::WaterDeep);
+    EXPECT_EQ(base.get(2, 1), petit::nav::GridCellKind::Trunk);
+    EXPECT_EQ(base.get(0, 0), petit::nav::GridCellKind::Walkable);
+}
+
+PETIT_TEST(BppTerrainOnlyIslandIsNavigableButNotWoodcuttable) {
+    BppTempDir tmp("terrain_only");
+    bpp::CacheFusion fusion{};
+    fusion.snapshot.uid = "102863335";
+    fusion.snapshot.root = "/game/root";
+    fusion.snapshot.source_root = "/game/root";
+    fusion.snapshot.navmesh_path =
+        "/game/root/Navmesh/Uid_102863335/navmesh_2_10000031_-1201530994.nav";
+    fusion.snapshot.source_navmesh_path = fusion.snapshot.navmesh_path;
+    fusion.snapshot.missing_layers = {"Farmland"};
+    fusion.model.cols = 208;
+    fusion.model.rows = 144;
+    fusion.model.cell_px = 32;
+    fusion.model.terrain.assign(208 * 144, static_cast<int>(bpp::TerrainClass::Grass));
+    fusion.model.elevation.assign(208 * 144, 1);
+    fusion.model.cliff_mask.assign(208 * 144, 0);
+    fusion.model.walkable.assign(208 * 144, 1);
+    fusion.polygons.resize(3);
+
+    auto saved = bpp::save_terrain_only_island(tmp.path / "island", fusion, "island_b",
+                                               "测试岛", "dhash", "A 失败");
+    EXPECT_TRUE(saved.ok());
+    EXPECT_TRUE(fs::is_regular_file(tmp.path / "island" / "grid.bin"));
+    EXPECT_TRUE(fs::is_regular_file(tmp.path / "island" / "bpp_terrain.json"));
+    EXPECT_TRUE(fs::is_regular_file(tmp.path / "island" / "bpp_terrain_only.json"));
+    EXPECT_FALSE(fs::is_regular_file(tmp.path / "island" / "pano_rect.png"));
+
+    auto meta = petit::nav::load_island_meta(tmp.path / "island" / "pano_meta.json");
+    EXPECT_TRUE(meta.ok());
+    EXPECT_TRUE(meta.value.terrain_only);
+    EXPECT_TRUE(meta.value.bpp_used);
+    EXPECT_EQ(meta.value.rebuild_tier, std::string("B"));
+    EXPECT_EQ(meta.value.bpp_uid, std::string("102863335"));
+    EXPECT_EQ(meta.value.bpp_navmesh,
+              std::string("navmesh_2_10000031_-1201530994.nav"));
+    EXPECT_EQ(meta.value.bpp_source_root, std::string("/game/root"));
+    EXPECT_EQ(static_cast<int>(meta.value.bpp_missing_layers.size()), 1);
+    EXPECT_TRUE(petit::nav::is_degenerate_island_cache(meta.value, {}, 1) == false);
+
+    auto grid = petit::nav::load_grid_bin(tmp.path / "island" / "grid.bin");
+    EXPECT_TRUE(grid.ok());
+    EXPECT_EQ(grid.value.width, 208);
+    EXPECT_EQ(grid.value.height, 144);
+    EXPECT_FALSE(grid.value.empty());
+}
+
+PETIT_TEST(BppPanoGridMappingAndSidecar) {
+    bpp::TerrainModel model{};
+    model.cols = 208;
+    model.rows = 144;
+    model.terrain.assign(static_cast<std::size_t>(model.cols) * model.rows, 0);
+    model.elevation.assign(model.terrain.size(), 0);
+    model.cliff_mask.assign(model.terrain.size(), 0);
+    model.walkable.assign(model.terrain.size(), 0);
+    for (int r = 30; r < 90; ++r) {
+        for (int c = 20; c < 120; ++c) {
+            model.terrain[static_cast<std::size_t>(r) * model.cols + c] = 3;
+            model.walkable[static_cast<std::size_t>(r) * model.cols + c] = 1;
+        }
+    }
+    petit::Image pano(400, 300, petit::PixelFormat::BGR24, 0);
+    pano.fill_bgr(150, 80, 30);
+    for (int y = 60; y < 180; ++y) {
+        std::uint8_t* row = pano.row(y);
+        for (int x = 40; x < 240; ++x) {
+            row[x * 3 + 0] = 60;
+            row[x * 3 + 1] = 160;
+            row[x * 3 + 2] = 70;
+        }
+    }
+    auto mapping = bpp::estimate_pano_grid_mapping(pano.view(), model);
+    EXPECT_TRUE(mapping.ok());
+    EXPECT_TRUE(mapping.value.used_land_bbox);
+    EXPECT_NEAR(mapping.value.tile_size_px, 0.5, 0.08);
+    EXPECT_NEAR(mapping.value.origin_px_x, 0.0, 12.0);
+    EXPECT_NEAR(mapping.value.origin_px_y, 0.0, 12.0);
+
+    BppTempDir tmp("sidecar");
+    auto saved = bpp::save_terrain_model_sidecar(tmp.path, model, nullptr,
+                                                 mapping.value.tile_size_px,
+                                                 mapping.value.origin_px_x,
+                                                 mapping.value.origin_px_y);
+    EXPECT_TRUE(saved.ok());
+    EXPECT_TRUE(fs::is_regular_file(tmp.path / "bpp_terrain.json"));
+    auto full = bpp::full_frame_pano_grid_mapping(pano.view());
+    EXPECT_NEAR(full.tile_size_px, 300.0 / 144.0, 1e-9);
+}

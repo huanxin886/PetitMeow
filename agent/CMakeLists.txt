@@ -56,6 +56,7 @@ add_library(petit_core STATIC
     src/nav/spherical_blend.cpp
     src/nav/spherical_grid.cpp
     src/nav/island_cache.cpp
+    src/nav/bpp_map_rebuild.cpp
     src/nav/voxel_detector.cpp
     src/nav/pose_estimator.cpp
     src/nav/player_locator.cpp
@@ -163,6 +164,7 @@ if (PETIT_BUILD_TESTS)
         tests/test_v6_nav_pose_session.cpp
         tests/test_v6_coastal_social.cpp
         tests/test_v7_ort_models.cpp
+        tests/test_v7_bpp_map_rebuild.cpp
     )
     target_link_libraries(petit_agent_tests PRIVATE petit_core)
     target_include_directories(petit_agent_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
