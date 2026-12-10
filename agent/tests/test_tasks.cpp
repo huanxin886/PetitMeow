@@ -269,7 +269,8 @@ PETIT_TEST(FixedFishingFullFlowWithRedlineReleaseInvariant) {
     EXPECT_EQ(res.casts_attempted, 1);
     EXPECT_EQ(res.total_catches, 1);
     EXPECT_TRUE(res.red_events >= 1);
-    EXPECT_TRUE(res.pulse_taps >= 1);
+    // 红线语义已改为「无红线常按、见红线全程松开」，不再夹 155ms 脉冲。
+    EXPECT_EQ(res.pulse_taps, 0);
     EXPECT_FALSE(red_capture_held_violation);
     EXPECT_FALSE(backend.pressed[0]);
     EXPECT_EQ(res.harvest_counts.at("金枪鱼"), 1);

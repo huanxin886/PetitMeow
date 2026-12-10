@@ -904,8 +904,9 @@ PETIT_TEST(V6InlandNudgeBudgetAllBranches) {
     EXPECT_EQ(b_streak.max_stages, 0);
     EXPECT_NEAR(b_streak.min_ocean_ratio, 0.12, 1e-6);
 
-    // 3. 2D 缺海 (<0.14) -> {0, 0.14}
-    const auto b_2d_low = petit::select_inland_nudge_budget(true, 0, 0.13, 50.0, 0.0, 0.25, 50.0, 20.0);
+    // 3. 2D 缺海 (<0.05) -> {0, 0.14}；门槛已从 0.14 降到 0.05，因为浅滩边缘
+    //    ocean_ratio 天然就低，误判成死角会白白掉头。
+    const auto b_2d_low = petit::select_inland_nudge_budget(true, 0, 0.03, 50.0, 0.0, 0.25, 50.0, 20.0);
     EXPECT_EQ(b_2d_low.max_stages, 0);
     EXPECT_NEAR(b_2d_low.min_ocean_ratio, 0.14, 1e-6);
 
@@ -919,8 +920,8 @@ PETIT_TEST(V6InlandNudgeBudgetAllBranches) {
     EXPECT_EQ(b_2d_ok.max_stages, 1);
     EXPECT_NEAR(b_2d_ok.min_ocean_ratio, 0.14, 1e-6);
 
-    // 6. 1D 缺海 (<0.10) vs 正常 1D -> 0 阶 vs 3 阶 (阈值 0.12)
-    const auto b_1d_low = petit::select_inland_nudge_budget(false, 0, 0.09, 50.0, 0.0, 0.05, std::nullopt, 20.0);
+    // 6. 1D 缺海 (<0.05) vs 正常 1D -> 0 阶 vs 3 阶 (阈值 0.12)
+    const auto b_1d_low = petit::select_inland_nudge_budget(false, 0, 0.03, 50.0, 0.0, 0.05, std::nullopt, 20.0);
     EXPECT_EQ(b_1d_low.max_stages, 0);
     EXPECT_NEAR(b_1d_low.min_ocean_ratio, 0.12, 1e-6);
 

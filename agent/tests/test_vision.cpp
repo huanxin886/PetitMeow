@@ -223,36 +223,34 @@ PETIT_TEST(RedLinePulserTimingAndClearDebounce) {
     EXPECT_EQ(pulser.update(false, 0.0), petit::PulseAction::HoldContinuous);
     EXPECT_FALSE(pulser.should_be_released_for_capture());
 
-    // 见红线立即松键，延迟 60ms 才允许首次点按。
+    // 见红线立刻松键。
     EXPECT_EQ(pulser.update(true, 1.000), petit::PulseAction::ReleaseAndWait);
     EXPECT_TRUE(pulser.should_be_released_for_capture());
     EXPECT_EQ(pulser.red_event_count(), 1);
-    EXPECT_EQ(pulser.update(true, 1.050), petit::PulseAction::ReleaseAndWait);
 
-    // 到达 1.060s 触发一次控线拉竿（按住 155ms），结束后冷却 45ms。
-    EXPECT_EQ(pulser.update(true, 1.060), petit::PulseAction::PulseTapNow);
-    pulser.mark_pulse_finished(1.215);  // 1.060 + 155ms 按住
-    EXPECT_EQ(pulser.update(true, 1.230), petit::PulseAction::ReleaseAndWait);
-    // 1.215 + 45ms 冷却结束后允许下一次拉竿。
-    EXPECT_EQ(pulser.update(true, 1.261), petit::PulseAction::PulseTapNow);
+    // 红线在就全程松开，不夹 155ms 脉冲：夹脉冲等于红线期间还在拉，
+    // 张力下不去，大鱼拖久了仍然断线。
+    EXPECT_EQ(pulser.update(true, 1.060), petit::PulseAction::ReleaseAndWait);
+    EXPECT_EQ(pulser.update(true, 1.500), petit::PulseAction::ReleaseAndWait);
+    EXPECT_EQ(pulser.update(true, 4.000), petit::PulseAction::ReleaseAndWait);
+    EXPECT_EQ(pulser.red_event_count(), 1);
 
-    // 仅 1 帧无红线保持松键；连续第 2 帧才恢复 HoldContinuous。
-    EXPECT_EQ(pulser.update(false, 1.280), petit::PulseAction::ReleaseAndWait);
+    // 连续 2 帧无红线才确认清除；首帧仍处于确认期，保持松键防抖。
+    EXPECT_EQ(pulser.update(false, 4.100), petit::PulseAction::ReleaseAndWait);
     EXPECT_TRUE(pulser.should_be_released_for_capture());
-    EXPECT_EQ(pulser.update(false, 1.330), petit::PulseAction::HoldContinuous);
+    EXPECT_EQ(pulser.update(false, 4.200), petit::PulseAction::HoldContinuous);
     EXPECT_FALSE(pulser.should_be_released_for_capture());
 
-    // 无红线时不能一路按住：连续收线超过 0.48s 必须主动松一帧，
-    // 否则大鱼拖久了张力累积到断线上限（表现为第三次红线必断）。
-    // 心跳从 1.700 这帧（首次进入无红线保持态）开始计，1.700+0.48=2.180 触发。
-    EXPECT_EQ(pulser.update(false, 1.700), petit::PulseAction::HoldContinuous);
-    EXPECT_EQ(pulser.update(false, 2.100), petit::PulseAction::HoldContinuous);
-    EXPECT_EQ(pulser.update(false, 2.200), petit::PulseAction::ReleaseAndWait);
-    EXPECT_EQ(pulser.update(false, 2.250), petit::PulseAction::HoldContinuous);
+    // 无红线时恒按住收线，不再每 0.48s 心跳松一帧。
+    // 心跳松手在长线大鱼上表现为「一直松手」，张力保护完全交给红线检测。
+    EXPECT_EQ(pulser.update(false, 4.680), petit::PulseAction::HoldContinuous);
+    EXPECT_EQ(pulser.update(false, 9.000), petit::PulseAction::HoldContinuous);
+    EXPECT_FALSE(pulser.should_be_released_for_capture());
 
-    // 0.35s 去抖窗口内再次见红不重复累加 red_event_count。
-    EXPECT_EQ(pulser.update(true, 1.340), petit::PulseAction::ReleaseAndWait);
-    EXPECT_EQ(pulser.red_event_count(), 1);
+    // 0.35s 去抖窗口内再次见红不重复累加 red_event_count；
+    // 这里已经隔了 8s，应当算作新的一次红线事件。
+    EXPECT_EQ(pulser.update(true, 9.050), petit::PulseAction::ReleaseAndWait);
+    EXPECT_EQ(pulser.red_event_count(), 2);
 }
 
 PETIT_TEST(FoodVisionHollowZeroSolidRejectToastAndKeywords) {

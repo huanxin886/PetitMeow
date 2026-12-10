@@ -1983,7 +1983,7 @@ PETIT_TEST(UnopenedOuterArcTopologyPruningAndJoystickOuterRingKeepalive) {
         EXPECT_TRUE(stick.step_move(petit::VirtualJoystick::kPi * 0.5, 1.0, 0.45, /*release_after=*/false));
         EXPECT_EQ(tb.downs, 1);
         EXPECT_EQ(tb.ups, 0);
-        EXPECT_TRUE(tb.moves >= 6); // 2 初始推杆 + >=4 次 0.10s 保活 move
+        EXPECT_TRUE(tb.moves >= 4); // 1 次满推（跳过中点）+ >=3 次 0.10s 保活 move
         EXPECT_TRUE(tb.max_dist_from_center >= 148 && tb.max_dist_from_center <= 154);
         EXPECT_TRUE(tb.min_x >= 20 && tb.max_x <= 1260 && tb.min_y >= 20 && tb.max_y <= 700);
         stick.release_all();
