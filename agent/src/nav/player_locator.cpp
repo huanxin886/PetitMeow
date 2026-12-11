@@ -512,12 +512,66 @@ TriangleYawResult extract_yaw_from_points(const std::vector<Point>& pts, double 
     const double r_long = (e1 > 1e-6) ? (e0 / e1) : 0.0;
     const double r_short = (e2 > 1e-6) ? (e1 / e2) : 0.0;
     Vec2d apex{};
-    if (r_long >= 1.05 && r_long >= r_short) {
+    if (r_long >= 1.10 && r_long >= r_short) {
         apex = edges[0].opp;
-    } else if (r_short >= 1.12) {
+    } else if (r_short >= 1.15) {
         apex = edges[2].opp;
     } else {
-        return out;
+        // PR #303 双主轴 2x2 PCA + 标准化三阶矩偏度消歧：解决 2.5D 东西向透视压缩导致的近等边三角顶角歧义。
+        const double inv_n = 1.0 / static_cast<double>(pts.size());
+        double sxx = 0.0, syy = 0.0, sxy = 0.0;
+        for (const Point& p : pts) {
+            const double dx = static_cast<double>(p.x) - cx;
+            const double dy = static_cast<double>(p.y) - cy;
+            sxx += dx * dx;
+            syy += dy * dy;
+            sxy += dx * dy;
+        }
+        sxx *= inv_n;
+        syy *= inv_n;
+        sxy *= inv_n;
+        const double trace = sxx + syy;
+        const double det_t = std::hypot(sxx - syy, 2.0 * sxy);
+        const double lam1 = std::max(1e-6, 0.5 * (trace + det_t));
+        const double lam2 = std::max(1e-6, 0.5 * (trace - det_t));
+        const double th = 0.5 * std::atan2(2.0 * sxy, sxx - syy);
+        const double u1x = std::cos(th), u1y = std::sin(th);
+        const double u2x = -u1y, u2y = u1x;
+        double m3_1 = 0.0, m3_2 = 0.0;
+        for (const Point& p : pts) {
+            const double dx = static_cast<double>(p.x) - cx;
+            const double dy = static_cast<double>(p.y) - cy;
+            const double p1 = dx * u1x + dy * u1y;
+            const double p2 = dx * u2x + dy * u2y;
+            m3_1 += p1 * p1 * p1;
+            m3_2 += p2 * p2 * p2;
+        }
+        const double s1 = (m3_1 * inv_n) / std::max(1e-6, std::pow(lam1, 1.5));
+        const double s2 = (m3_2 * inv_n) / std::max(1e-6, std::pow(lam2, 1.5));
+        if (std::max(std::abs(s1), std::abs(s2)) < 0.16) {
+            if (r_long >= 1.05 && r_long >= r_short) apex = edges[0].opp;
+            else if (r_short >= 1.12) apex = edges[2].opp;
+            else return out;
+        } else {
+            double fx = 0.0, fy = 0.0;
+            if (std::abs(s1) >= std::abs(s2)) {
+                fx = (s1 >= 0.0) ? u1x : -u1x;
+                fy = (s1 >= 0.0) ? u1y : -u1y;
+            } else {
+                fx = (s2 >= 0.0) ? u2x : -u2x;
+                fy = (s2 >= 0.0) ? u2y : -u2y;
+            }
+            // 取外接三角三顶点中与偏度方向点积最大者为精确顶角。
+            const std::array<Vec2d, 3> verts = {v0, v1, v2};
+            double best_dot = -1e18;
+            for (const Vec2d& v : verts) {
+                const double d = (v.x - cx) * fx + (v.y - cy) * fy;
+                if (d > best_dot) {
+                    best_dot = d;
+                    apex = v;
+                }
+            }
+        }
     }
 
     const double vx = apex.x - cx;

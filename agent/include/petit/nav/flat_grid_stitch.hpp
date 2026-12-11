@@ -10,15 +10,18 @@
 
 namespace petit::nav {
 
-// 对齐 MaaPetit PR #54 Tier-A 平面最大放大网格建图安全裁剪区（相对于去黑边后的 16:9 活跃游戏视口）：
-// 避开左上星球名、右上「区域负荷显示」与关闭 X、左侧 +/- 缩放条、左下友邻/设施/房屋胶囊及底部头像栏。
+// 对齐 BetterPetitPlanet / MaaPetit PR #54 (commits 308127e & 5abb3f3) 平面最大放大网格建图安全裁剪区（相对于去黑边后的 16:9 活跃游戏视口）：
+// 左侧 0..0.065 为缩放条故裁 0.08；右侧扩至 0.96 完整保留东界第 13 列区块；
+// 顶边扩至 0.096、底边下扩至 0.792（配合左下角「友邻/设施/房屋」胶囊掩膜 x<0.390, y>0.675）使南侧浅滩与码头零截断。
 struct FlatGridCropSpec {
-    double x0_ratio = 0.11;
-    double y0_ratio = 0.14;
-    double x1_ratio = 0.89;
-    double y1_ratio = 0.62;
+    double x0_ratio = 0.08;
+    double y0_ratio = 0.096;
+    double x1_ratio = 0.96;
+    double y1_ratio = 0.792;
 
     Rect resolve_crop(const ImageView& frame_bgr) const;
+    // 返回裁剪框局部坐标系下需要屏蔽的左下角「友邻/设施/房屋」页签矩形（无重叠时返回空 Rect）。
+    Rect resolve_bottom_left_hud_in_crop(const ImageView& frame_bgr, const Rect& crop) const;
 };
 
 enum class RegionLoadSwitchState {
@@ -46,12 +49,24 @@ struct ChunkGridRectifyResult {
     double tile_size_px = 32.0;
     double scale_x = 1.0;
     double scale_y = 1.0;
+    double phase_x_px = 0.0; // 拉正后首条垂直绿线（16 格区块边界）在 rectified_bgr 中的精确像素 X
+    double phase_y_px = 0.0; // 拉正后首条水平绿线（16 格区块边界）在 rectified_bgr 中的精确像素 Y
+    int chunks_x = 0;        // 检出+拟合补全后的水平区块列数（整岛标准为 13 列 = 208 格）
+    int chunks_y = 0;        // 检出+拟合补全后的垂直区块行数（整岛标准为 9 行 = 144 格）
+    std::vector<double> x_lines; // 拉正后每条垂直绿线的精确像素 X 坐标
+    std::vector<double> y_lines; // 拉正后每条水平绿线的精确像素 Y 坐标
 };
 
 // 利用「区域负荷显示」16x16 正方形区块绿线在 X/Y 方向的周期 (Tx, Ty) 将倾斜压缩的地图拉正为严格 1:1 正交正方形网格，
 // 并反推精确 tile_size_px = chunk_px / 16.0 与绿线屏蔽掩膜。
 ChunkGridRectifyResult rectify_pano_by_chunk_grid(const ImageView& pano_bgr,
                                                   double default_tile_size_px = 32.0);
+
+// 为已知周期 chunk_px 与首线相位 (phase_x_px, phase_y_px) 的拉正全景图生成绿色区块网格线排除掩膜。
+Image build_chunk_grid_line_mask(const ImageView& rectified_bgr,
+                                 double chunk_px,
+                                 double phase_x_px = 0.0,
+                                 double phase_y_px = 0.0);
 
 // 修复拼接接缝内部的细小黑洞（保留外围与大海相连的黑背景不涂抹）。
 Image repair_pano_black_holes(const ImageView& pano_bgr, int max_passes = 6);
@@ -73,6 +88,8 @@ struct FlatGridStitchConfig {
 struct FlatGridStitchOutput {
     StitchResult stitch;
     ChunkGridRectifyResult chunk_grid;
+    Image unrectified_pano_bgr;   // 拉正前原始拼接画布（供 BPP align_chunk_grid_to_world 单次无损逐格对齐）
+    Image unrectified_valid_mask; // Gray8，255 表示拉正前真实有效地图覆盖区
 };
 
 // PR #54 Tier-A 行优先 + 全局 Huber IRLS 束平差平面网格拼接器（最大放大 '+' 档位无球面畸变，逐格高重叠拼接）。

@@ -94,6 +94,7 @@ private:
                                          bool from_pyramid) const;
 
     Image base_template_;
+    double tpl_scale_ = 1.0;
     double built_ui_scale_ = 0.0;
     int max_bite_dim_ = 0;
     Image ellipse_kernel_15_;

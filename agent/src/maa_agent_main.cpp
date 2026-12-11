@@ -589,8 +589,13 @@ struct AgentRuntime {
             ? std::string(fish_model_is_multiclass ? "ready:petit_multi_n.onnx" : "ready:fish_n_640.onnx")
             : std::string("absent");
 
+        const std::string res_bundle_tag = resolver.overlay_resource_roots().empty()
+            ? std::string("720p_default")
+            : ("overlay:" + resolver.overlay_resource_roots().back().filename().string());
+
         log_diag("启动参数 v0.2 backend=" + std::string(petit::backend_mode_to_string(capability.mode)) +
                  " display=" + display_mode +
+                 " res=" + res_bundle_tag +
                  " insets=" + insets_str +
                  " ep=" + std::string(petit::inference_ep_to_string(inference_ep)) +
                  " fish_onnx=" + fish_model_tag +

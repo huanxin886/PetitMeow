@@ -227,11 +227,13 @@ Result<bool> TemplateHudProbe::load_from_resolver(const ResourceResolver& resolv
         return Result<bool>::failure("加载 rod_action_icon.png 失败: " + img.error);
     }
     set_rod_action_template(img.value);
+    rod_tpl_scale_ = resolver.resolve_image_scale_factor("fishing/rod_action_icon.png");
     return Result<bool>::success(true);
 }
 
 void TemplateHudProbe::set_rod_action_template(const Image& img) {
     rod_gray_ = to_gray8(img.view());
+    rod_tpl_scale_ = 1.0;
 }
 
 double TemplateHudProbe::rod_match_score(const ImageView& frame, const CoordMapper& mapper) const {
@@ -242,7 +244,7 @@ double TemplateHudProbe::rod_match_score(const ImageView& frame, const CoordMapp
     if (roi.empty()) {
         return 0.0;
     }
-    const double s = std::max(0.25, mapper.scale());
+    const double s = std::max(0.25, mapper.scale() * rod_tpl_scale_);
     Image tpl = rod_gray_;
     if (std::abs(s - 1.0) >= 1e-3) {
         const int tw = std::max(6, static_cast<int>(std::lround(rod_gray_.width() * s)));
@@ -646,6 +648,24 @@ bool dismiss_overeat_confirm(TaskContext& ctx, const ImageView& initial_frame) {
             }
         }
         confirmed = is_overeat_confirm_texts(all_texts);
+        if (!confirmed) {
+            const double sx = static_cast<double>(view.width()) / 1280.0;
+            const double sy = static_cast<double>(view.height()) / 720.0;
+            const Rect center_modal{
+                static_cast<int>(std::lround(220.0 * sx)),
+                static_cast<int>(std::lround(140.0 * sy)),
+                static_cast<int>(std::lround(840.0 * sx)),
+                static_cast<int>(std::lround(440.0 * sy)),
+            };
+            const auto modal_hits = ctx.ocr->recognize(view, center_modal);
+            for (const auto& h : modal_hits) {
+                all_texts.push_back(h.text);
+                if (!cancel_pt.has_value() && is_overeat_cancel_text(h.text) && !h.box.empty()) {
+                    cancel_pt = h.box.center();
+                }
+            }
+            confirmed = is_overeat_confirm_texts(all_texts);
+        }
     }
     if (!confirmed) {
         return false;
@@ -710,6 +730,7 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
                                    std::to_string(max_attempts) + " 次）……");
 
         const double deadline = ctx.clock->now_s() + cfg.settle_timeout_s;
+        bool hunger_cleared_once = false;
         while (ctx.clock->now_s() < deadline) {
             if (ctx.should_stop()) {
                 res.outcome = EatOutcome::Stopped;
@@ -726,17 +747,42 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             if (dismiss_overeat_confirm(ctx, after.value.view())) {
                 res.outcome = EatOutcome::OvereatDismissed;
                 res.overeat_cancelled = true;
-                res.message = "命中过饱确认弹窗，已取消并停止连按";
+                res.message = "命中过饱/重复食用确认弹窗，已取消并停止连按";
                 detail::emit_info(ctx, res.message);
                 return res;
             }
             const FoodStatus after_st = ctx.food->inspect(after.value.view(), *ctx.mapper);
+            if (st.hunger_zero && !after_st.hunger_zero) {
+                hunger_cleared_once = true;
+            }
             if (!after_st.hunger_zero && !after_st.low_stamina_toast) {
                 res.outcome = EatOutcome::AteRestored;
                 res.message = "自动补食成功，体力已恢复";
                 detail::emit_ok(ctx, res.message);
                 return res;
             }
+        }
+        // 若饥饿图标已恢复、仅旧「体力不足」提示尚未消退，绝不再次点击吃食触发重复食用弹窗。
+        if (hunger_cleared_once) {
+            const double fade_deadline = ctx.clock->now_s() + 1.8;
+            while (ctx.clock->now_s() < fade_deadline && !ctx.should_stop()) {
+                ctx.clock->sleep_s(0.30);
+                if (auto after2 = ctx.frames->capture(); after2.ok()) {
+                    if (dismiss_overeat_confirm(ctx, after2.value.view())) {
+                        res.outcome = EatOutcome::OvereatDismissed;
+                        res.overeat_cancelled = true;
+                        res.message = "命中过饱/重复食用确认弹窗，已取消并停止连按";
+                        detail::emit_info(ctx, res.message);
+                        return res;
+                    }
+                    const FoodStatus st2 = ctx.food->inspect(after2.value.view(), *ctx.mapper);
+                    if (!st2.hunger_zero && !st2.low_stamina_toast) break;
+                }
+            }
+            res.outcome = EatOutcome::AteRestored;
+            res.message = "自动补食成功，体力已恢复";
+            detail::emit_ok(ctx, res.message);
+            return res;
         }
     }
 

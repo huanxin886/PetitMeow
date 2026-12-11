@@ -55,11 +55,12 @@ const std::vector<std::string_view>& line_snap_keywords() {
 }
 
 const std::vector<std::string_view>& overeat_confirm_keywords() {
-    // 14 个过食确认关键词。
+    // 过食/重复食用确认关键词。
     static const std::vector<std::string_view> kList = {
         "还不是很饿", "不是很饿", "需要吃饭吗", "无法恢复", "无法完全恢复",
         "不会恢复", "溢出", "继续食用", "确定食用", "是否食用",
         "确认食用", "饱食度已满", "体力已满", "力气已满",
+        "重复食用", "重复吃", "仍然食用", "仍要食用", "继续吃", "已有效果", "是否重复",
     };
     return kList;
 }
@@ -174,6 +175,7 @@ Result<bool> FoodVision::load_from_resolver(const ResourceResolver& resolver) {
             return Result<bool>::failure("加载 food_zero_mask.png 失败: " + img.error);
         }
         set_zero_mask_template(img.value);
+        zero_tpl_scale_ = resolver.resolve_image_scale_factor("exploration/food_zero_mask.png");
         loaded_any = true;
     }
     if (const auto p = resolver.resolve_image("exploration/food_empty.png"); p.has_value()) {
@@ -182,6 +184,7 @@ Result<bool> FoodVision::load_from_resolver(const ResourceResolver& resolver) {
             return Result<bool>::failure("加载 food_empty.png 失败: " + img.error);
         }
         set_empty_slot_template(img.value);
+        empty_tpl_scale_ = resolver.resolve_image_scale_factor("exploration/food_empty.png");
         loaded_any = true;
     }
     if (const auto p = resolver.resolve_image("exploration/food_no_stamina.png"); p.has_value()) {
@@ -190,6 +193,7 @@ Result<bool> FoodVision::load_from_resolver(const ResourceResolver& resolver) {
             return Result<bool>::failure("加载 food_no_stamina.png 失败: " + img.error);
         }
         set_no_stamina_template(img.value);
+        no_stamina_tpl_scale_ = resolver.resolve_image_scale_factor("exploration/food_no_stamina.png");
         loaded_any = true;
     }
     return Result<bool>::success(loaded_any);
@@ -197,14 +201,17 @@ Result<bool> FoodVision::load_from_resolver(const ResourceResolver& resolver) {
 
 void FoodVision::set_zero_mask_template(const Image& gray_mask) {
     zero_mask_ = to_gray8(gray_mask.view());
+    zero_tpl_scale_ = 1.0;
 }
 
 void FoodVision::set_empty_slot_template(const Image& image) {
     empty_gray_ = to_gray8(image.view());
+    empty_tpl_scale_ = 1.0;
 }
 
 void FoodVision::set_no_stamina_template(const Image& image) {
     no_stamina_gray_ = to_gray8(image.view());
+    no_stamina_tpl_scale_ = 1.0;
 }
 
 Image FoodVision::scaled_template(const Image& base_gray, double ui_scale) {
@@ -301,7 +308,7 @@ double FoodVision::match_hunger_zero(const ImageView& frame,
         return 0.85;
     }
 
-    const Image tpl = scaled_template(zero_mask_, s);
+    const Image tpl = scaled_template(zero_mask_, s * zero_tpl_scale_);
     if (mask.width() < tpl.width() || mask.height() < tpl.height()) {
         return 0.0;
     }
@@ -342,7 +349,7 @@ double FoodVision::match_low_stamina_toast(const ImageView& frame, const CoordMa
     }
     const double s = std::max(0.25, mapper.scale());
     const Image crop_gray = to_gray8(frame.subview(toast_roi));
-    const Image tpl = scaled_template(no_stamina_gray_, s);
+    const Image tpl = scaled_template(no_stamina_gray_, s * no_stamina_tpl_scale_);
     if (crop_gray.width() < tpl.width() || crop_gray.height() < tpl.height()) {
         return 0.0;
     }
@@ -387,7 +394,7 @@ double FoodVision::match_empty_slot(const ImageView& frame, const CoordMapper& m
     }
     const double s = std::max(0.25, mapper.scale());
     const Image crop_gray = to_gray8(frame.subview(slot_roi));
-    const Image tpl = scaled_template(empty_gray_, s);
+    const Image tpl = scaled_template(empty_gray_, s * empty_tpl_scale_);
     if (crop_gray.width() < tpl.width() || crop_gray.height() < tpl.height()) {
         return 0.0;
     }

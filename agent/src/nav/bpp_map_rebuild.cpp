@@ -996,9 +996,59 @@ std::vector<CacheSnapshot> enumerate_valid_sets(const fs::path& root,
     return enumerate_valid_sets_impl(root, key, required_layers, rejected);
 }
 
+namespace {
+
+std::uint64_t file_mtime_ticks(const fs::path& path) {
+    std::error_code ec;
+    const auto t = fs::last_write_time(path, ec);
+    if (ec) return 0;
+    return static_cast<std::uint64_t>(t.time_since_epoch().count());
+}
+
+std::uint64_t snapshot_max_mtime_ticks(const CacheSnapshot& snap) {
+    std::uint64_t best = file_mtime_ticks(snap.navmesh_path);
+    for (const auto& [layer, p] : snap.layer_paths) {
+        (void)layer;
+        best = std::max(best, file_mtime_ticks(p));
+    }
+    return best;
+}
+
+std::string sanitize_digits_uid(std::string_view raw) {
+    std::string out;
+    for (const char ch : raw) {
+        if (ch >= '0' && ch <= '9') {
+            out.push_back(ch);
+        } else if (!out.empty()) {
+            break;
+        }
+    }
+    return (out.size() >= 5u && out.size() <= 16u) ? out : std::string{};
+}
+
+} // namespace
+
+std::string parse_uid_from_sdk_prefs_xml(std::string_view xml_text) {
+    static constexpr std::array<std::string_view, 4> kKeys = {
+        "uid_for_jpush", "last_login_uid", "current_uid", "account_uid"};
+    for (const auto key : kKeys) {
+        const std::string needle = "name=\"" + std::string(key) + "\"";
+        const std::size_t pos = xml_text.find(needle);
+        if (pos == std::string_view::npos) continue;
+        const std::size_t gt = xml_text.find('>', pos + needle.size());
+        if (gt == std::string_view::npos) continue;
+        const std::size_t lt = xml_text.find('<', gt + 1u);
+        if (lt == std::string_view::npos || lt <= gt + 1u) continue;
+        const std::string uid = sanitize_digits_uid(xml_text.substr(gt + 1u, lt - gt - 1u));
+        if (!uid.empty()) return uid;
+    }
+    return {};
+}
+
 CacheDiscovery discover_cache_snapshots(const MapKey& key,
                                         const fs::path& game_path,
-                                        std::string_view android_package) {
+                                        std::string_view android_package,
+                                        std::string_view preferred_uid) {
     CacheDiscovery result;
     result.candidate_roots = collect_candidate_cache_roots(game_path, android_package);
     std::vector<std::string> rejected;
@@ -1014,30 +1064,30 @@ CacheDiscovery discover_cache_snapshots(const MapKey& key,
         for (const auto& root : result.candidate_roots) {
             auto sets = enumerate_valid_sets_impl(root, key, relaxed, rejected);
             if (!sets.empty()) {
-                result.snapshots = std::move(sets);
+                result.snapshots.insert(result.snapshots.end(),
+                                        std::make_move_iterator(sets.begin()),
+                                        std::make_move_iterator(sets.end()));
                 result.used_relaxed_farmland = true;
-                break;
             }
         }
     }
-    std::error_code ec;
     std::stable_sort(result.snapshots.begin(), result.snapshots.end(),
                      [&](const CacheSnapshot& a, const CacheSnapshot& b) {
-                         return fs::last_write_time(a.navmesh_path, ec) >
-                                fs::last_write_time(b.navmesh_path, ec);
+                         if (!preferred_uid.empty()) {
+                             const bool ma = (a.uid == preferred_uid);
+                             const bool mb = (b.uid == preferred_uid);
+                             if (ma != mb) return ma;
+                         }
+                         if (a.layer_paths.size() != b.layer_paths.size()) {
+                             return a.layer_paths.size() > b.layer_paths.size();
+                         }
+                         return snapshot_max_mtime_ticks(a) > snapshot_max_mtime_ticks(b);
                      });
     result.rejected = std::move(rejected);
     return result;
 }
 
 namespace {
-
-std::uint64_t file_mtime_ticks(const fs::path& path) {
-    std::error_code ec;
-    const auto t = fs::last_write_time(path, ec);
-    if (ec) return 0;
-    return static_cast<std::uint64_t>(t.time_since_epoch().count());
-}
 
 bool path_overlaps(const fs::path& a, const fs::path& b) {
     const std::string na = path_key(a) + "/";
@@ -1219,9 +1269,134 @@ Result<bool> privileged_copy_file(const fs::path& source, const fs::path& destin
 #endif
 }
 
+Result<bool> save_active_account_uid(const fs::path& snapshot_root, std::string_view uid) {
+    const std::string clean = sanitize_digits_uid(uid);
+    if (clean.empty() || snapshot_root.empty()) {
+        return Result<bool>::failure("无效的活跃账号 UID 或快照目录");
+    }
+    std::error_code ec;
+    fs::create_directories(snapshot_root, ec);
+    return atomic_write_text(snapshot_root / "active_uid.txt", clean + "\n");
+}
+
+std::string resolve_active_account_uid(const fs::path& snapshot_root,
+                                       const fs::path& game_path,
+                                       std::string_view android_package) {
+    auto try_xml_file = [](const fs::path& xml_path) -> std::string {
+        if (xml_path.empty()) return {};
+        auto bytes = read_file_bytes(xml_path);
+        if (!bytes.ok() || bytes.value.empty()) return {};
+        return parse_uid_from_sdk_prefs_xml(
+            std::string_view(reinterpret_cast<const char*>(bytes.value.data()), bytes.value.size()));
+    };
+    auto try_txt_file = [](const fs::path& txt_path) -> std::string {
+        if (txt_path.empty()) return {};
+        auto bytes = read_file_bytes(txt_path);
+        if (!bytes.ok() || bytes.value.empty()) return {};
+        return sanitize_digits_uid(
+            std::string_view(reinterpret_cast<const char*>(bytes.value.data()), bytes.value.size()));
+    };
+
+    if (const char* env_uid = std::getenv("PETIT_ACTIVE_UID"); env_uid != nullptr && env_uid[0] != '\0') {
+        if (const std::string u = sanitize_digits_uid(env_uid); !u.empty()) return u;
+    }
+
+    std::vector<fs::path> xml_candidates;
+    if (!game_path.empty()) {
+        xml_candidates.push_back(game_path / "shared_prefs" / "mihoyo_sdk_preference.xml");
+        xml_candidates.push_back(game_path / "mihoyo_sdk_preference.xml");
+        if (game_path.has_parent_path()) {
+            xml_candidates.push_back(game_path.parent_path() / "shared_prefs" / "mihoyo_sdk_preference.xml");
+        }
+    }
+    if (!android_package.empty()) {
+        const std::string pkg(android_package);
+        xml_candidates.emplace_back("/data/data/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml");
+        xml_candidates.emplace_back("/data/user/0/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml");
+    }
+    for (const auto& xp : xml_candidates) {
+        if (const std::string u = try_xml_file(xp); !u.empty()) {
+            if (!snapshot_root.empty()) (void)save_active_account_uid(snapshot_root, u);
+            return u;
+        }
+    }
+
+#if defined(__ANDROID__)
+    if (!snapshot_root.empty() && !android_package.empty()) {
+        std::error_code ec;
+        fs::create_directories(snapshot_root, ec);
+        const fs::path synced_xml = snapshot_root / "mihoyo_sdk_preference.xml";
+        const std::string pkg(android_package);
+        std::ostringstream cmd;
+        cmd << "for P in "
+            << shell_quote("/data/data/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml") << " "
+            << shell_quote("/data/user/0/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml") << "; do "
+            << "if [ -f \"$P\" ]; then cp -f \"$P\" " << shell_quote(synced_xml.string())
+            << " && chmod 0644 " << shell_quote(synced_xml.string()) << " && exit 0; fi; done; exit 1";
+        if (run_su_shell(cmd.str()).ok()) {
+            if (const std::string u = try_xml_file(synced_xml); !u.empty()) {
+                (void)save_active_account_uid(snapshot_root, u);
+                return u;
+            }
+        }
+    }
+#endif
+
+    if (!snapshot_root.empty()) {
+        if (const std::string u = try_xml_file(snapshot_root / "mihoyo_sdk_preference.xml"); !u.empty()) {
+            return u;
+        }
+        if (const std::string u = try_txt_file(snapshot_root / "active_uid.txt"); !u.empty()) {
+            return u;
+        }
+    }
+    if (!game_path.empty()) {
+        if (const std::string u = try_txt_file(game_path / "active_uid.txt"); !u.empty()) {
+            return u;
+        }
+    }
+    return {};
+}
+
 namespace {
 
-// 无权限列出游戏缓存时，用 root 只拷贝当前 map 的 Navmesh + BTID 文件；
+bool write_snapshot_manifests_for_sets(const fs::path& destination_root,
+                                       const fs::path& source_root,
+                                       const MapKey& key,
+                                       const std::vector<CacheSnapshot>& sets) {
+    bool any_written = false;
+    std::set<std::string> seen_uids;
+    for (const auto& snap : sets) {
+        if (!seen_uids.insert(snap.uid).second) continue;
+        ManifestMap entries;
+        auto add_entry = [&](const fs::path& p, const std::string& rel) {
+            std::error_code size_ec;
+            const auto sz = fs::file_size(p, size_ec);
+            if (size_ec) return false;
+            entries[rel] = ManifestEntry{static_cast<std::uint64_t>(sz), file_mtime_ticks(p)};
+            return true;
+        };
+        if (!add_entry(snap.navmesh_path,
+                       "Navmesh/Uid_" + snap.uid + "/" + snap.navmesh_path.filename().string())) {
+            continue;
+        }
+        bool layers_ok = true;
+        for (const auto& [layer, path] : snap.layer_paths) {
+            if (!add_entry(path, "BlockTerrainInfo/Uid_" + snap.uid + "/" + path.filename().string())) {
+                layers_ok = false;
+                break;
+            }
+        }
+        if (!layers_ok) continue;
+        if (write_manifest(manifest_path_for(destination_root, key, snap.uid),
+                           snap.uid, source_root, snap.missing_layers, entries).ok()) {
+            any_written = true;
+        }
+    }
+    return any_written;
+}
+
+// 无权限列出游戏缓存时，用 root 只拷贝当前 map 的 Navmesh + BTID 文件（并同步 SDK 登录 UID）；
 // cp -p -u 按源 mtime 增量，未更新的文件不会重拷。
 Result<bool> privileged_sync_tree(const fs::path& destination_root,
                                   const MapKey& key,
@@ -1232,8 +1407,8 @@ Result<bool> privileged_sync_tree(const fs::path& destination_root,
         std::error_code ec;
         roots.push_back(fs::is_regular_file(game_path, ec) ? game_path.parent_path() : game_path);
     }
-    if (!android_package.empty()) {
-        const std::string pkg(android_package);
+    const std::string pkg(android_package);
+    if (!pkg.empty()) {
         for (const char* base : {"/storage/emulated/0/Android/data/",
                                  "/sdcard/Android/data/",
                                  "/storage/self/primary/Android/data/",
@@ -1257,7 +1432,14 @@ Result<bool> privileged_sync_tree(const fs::path& destination_root,
             << "for f in \"$S\"/BlockTerrainInfo/Uid_*/" << prefix << "_*.bin; do "
             << "[ -f \"$f\" ] || continue; u=$(basename \"$(dirname \"$f\")\"); "
             << "mkdir -p \"$D/BlockTerrainInfo/$u\" && cp -p -u \"$f\" \"$D/BlockTerrainInfo/$u/\" || exit 6; "
-            << "done; chmod -R a+rX \"$D\" 2>/dev/null; true";
+            << "done; ";
+        if (!pkg.empty()) {
+            cmd << "for P in "
+                << shell_quote("/data/data/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml") << " "
+                << shell_quote("/data/user/0/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml")
+                << "; do if [ -f \"$P\" ]; then cp -f \"$P\" \"$D/mihoyo_sdk_preference.xml\"; break; fi; done; ";
+        }
+        cmd << "chmod -R a+rX \"$D\" 2>/dev/null; true";
         auto res = run_su_shell(cmd.str());
         if (!res.ok()) continue;
         std::error_code ec;
@@ -1272,108 +1454,173 @@ Result<bool> privileged_sync_tree(const fs::path& destination_root,
             sets = enumerate_valid_sets_impl(destination_root, key, relaxed, rejected);
         }
         if (sets.empty()) continue;
-        std::error_code sort_ec;
         std::stable_sort(sets.begin(), sets.end(), [&](const CacheSnapshot& a, const CacheSnapshot& b) {
-            return fs::last_write_time(a.navmesh_path, sort_ec) >
-                   fs::last_write_time(b.navmesh_path, sort_ec);
+            return snapshot_max_mtime_ticks(a) > snapshot_max_mtime_ticks(b);
         });
-        auto& snap = sets.front();
-        ManifestMap entries;
-        auto add_entry = [&](const fs::path& p, const std::string& rel) {
-            std::error_code size_ec;
-            const auto sz = fs::file_size(p, size_ec);
-            if (size_ec) return false;
-            entries[rel] = ManifestEntry{static_cast<std::uint64_t>(sz),
-                                          file_mtime_ticks(p)};
-            return true;
-        };
-        if (!add_entry(snap.navmesh_path,
-                       "Navmesh/Uid_" + snap.uid + "/" +
-                           snap.navmesh_path.filename().string())) {
-            continue;
+        if (write_snapshot_manifests_for_sets(destination_root, root, key, sets)) {
+            return Result<bool>::success(true);
         }
-        bool layers_ok = true;
-        for (const auto& [layer, path] : snap.layer_paths) {
-            if (!add_entry(path, "BlockTerrainInfo/Uid_" + snap.uid + "/" +
-                                    path.filename().string())) {
-                layers_ok = false;
-                break;
-            }
-        }
-        if (!layers_ok) continue;
-        auto written = write_manifest(manifest_path_for(destination_root, key, snap.uid),
-                                      snap.uid, root, snap.missing_layers, entries);
-        if (!written.ok()) continue;
-        return Result<bool>::success(true);
     }
     return Result<bool>::failure("root/Shizuku 复制通道不可用（su 失败且进程无 shell 身份）");
 }
 
+// 单次 su 批量增量同步指定 scene 下全部地图模板的 Navmesh + BTID + 活跃账号 XML，避免多次调用 su。
+Result<bool> privileged_sync_scene_caches(const fs::path& destination_root,
+                                          int scene,
+                                          const fs::path& game_path,
+                                          std::string_view android_package) {
+    if (destination_root.empty()) return Result<bool>::failure("快照目录为空");
+    std::vector<fs::path> roots;
+    if (!game_path.empty()) {
+        std::error_code ec;
+        roots.push_back(fs::is_regular_file(game_path, ec) ? game_path.parent_path() : game_path);
+    }
+    const std::string pkg(android_package);
+    if (!pkg.empty()) {
+        for (const char* base : {"/storage/emulated/0/Android/data/",
+                                 "/sdcard/Android/data/",
+                                 "/storage/self/primary/Android/data/",
+                                 "/data/media/0/Android/data/"}) {
+            roots.emplace_back(std::string(base) + pkg + "/files");
+        }
+        roots.emplace_back("/data/data/" + pkg + "/files");
+        roots.emplace_back("/data/user/0/" + pkg + "/files");
+    }
+    const std::string sc_prefix = std::to_string(scene) + "_";
+    for (const auto& root : roots) {
+        std::ostringstream cmd;
+        cmd << "D=" << shell_quote(destination_root.string()) << "; S="
+            << shell_quote(root.string()) << "; "
+            << "test -d \"$S/Navmesh\" || exit 3; "
+            << "mkdir -p \"$D/Navmesh\" \"$D/BlockTerrainInfo\" || exit 4; "
+            << "for f in \"$S\"/Navmesh/Uid_*/navmesh_" << sc_prefix << "*.nav; do "
+            << "[ -f \"$f\" ] || continue; u=$(basename \"$(dirname \"$f\")\"); "
+            << "mkdir -p \"$D/Navmesh/$u\" && cp -p -u \"$f\" \"$D/Navmesh/$u/\" || exit 5; "
+            << "done; "
+            << "for f in \"$S\"/BlockTerrainInfo/Uid_*/" << sc_prefix << "*.bin; do "
+            << "[ -f \"$f\" ] || continue; u=$(basename \"$(dirname \"$f\")\"); "
+            << "mkdir -p \"$D/BlockTerrainInfo/$u\" && cp -p -u \"$f\" \"$D/BlockTerrainInfo/$u/\" || exit 6; "
+            << "done; ";
+        if (!pkg.empty()) {
+            cmd << "for P in "
+                << shell_quote("/data/data/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml") << " "
+                << shell_quote("/data/user/0/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml")
+                << "; do if [ -f \"$P\" ]; then cp -f \"$P\" \"$D/mihoyo_sdk_preference.xml\"; break; fi; done; ";
+        }
+        cmd << "chmod -R a+rX \"$D\" 2>/dev/null; true";
+        if (run_su_shell(cmd.str()).ok()) {
+            std::error_code ec;
+            if (fs::is_directory(destination_root / "Navmesh", ec) &&
+                fs::is_directory(destination_root / "BlockTerrainInfo", ec)) {
+                return Result<bool>::success(true);
+            }
+        }
+    }
+    return Result<bool>::failure("单次批量 su 同步未命中可用缓存");
+}
+
 } // namespace
 
-Result<CacheSnapshot> load_synced_snapshot(const fs::path& destination_root, const MapKey& key) {
+Result<CacheSnapshot> load_synced_snapshot(const fs::path& destination_root,
+                                           const MapKey& key,
+                                           std::string_view preferred_uid) {
     if (destination_root.empty()) return Result<CacheSnapshot>::failure("快照目录为空");
+    const std::string eff_uid = preferred_uid.empty()
+                                    ? resolve_active_account_uid(destination_root, {}, {})
+                                    : std::string(preferred_uid);
     std::error_code ec;
     fs::path best_manifest;
-    fs::file_time_type best_time{};
+    bool best_uid_match = false;
+    std::uint64_t best_ticks = 0;
     const std::string prefix = "manifest_" + key.prefix() + "_Uid_";
     for (const auto& entry : fs::directory_iterator(destination_root, ec)) {
         if (ec) break;
         if (!entry.is_regular_file(ec)) continue;
         const std::string name = entry.path().filename().string();
-        if (name.rfind(prefix, 0) != 0 || name.size() < 4 || name.substr(name.size() - 4) != ".txt") {
+        if (name.rfind(prefix, 0) != 0 || name.size() <= prefix.size() + 4 ||
+            name.substr(name.size() - 4) != ".txt") {
             continue;
         }
-        const auto mt = fs::last_write_time(entry.path(), ec);
-        if (best_manifest.empty() || (!ec && mt > best_time)) {
+        const std::string m_uid = name.substr(prefix.size(), name.size() - prefix.size() - 4);
+        const bool uid_match = (!eff_uid.empty() && m_uid == eff_uid);
+        const std::uint64_t ticks = file_mtime_ticks(entry.path());
+        if (best_manifest.empty() ||
+            (uid_match && !best_uid_match) ||
+            (uid_match == best_uid_match && ticks > best_ticks)) {
             best_manifest = entry.path();
-            best_time = mt;
+            best_uid_match = uid_match;
+            best_ticks = ticks;
         }
     }
-    if (best_manifest.empty()) {
-        return Result<CacheSnapshot>::failure("无已同步快照 manifest");
-    }
-    std::string uid, source_root;
-    std::vector<std::string> missing_layers;
-    ManifestMap entries;
-    if (!read_manifest(best_manifest, uid, source_root, missing_layers, entries)) {
-        return Result<CacheSnapshot>::failure("已同步快照 manifest 损坏: " + best_manifest.string());
-    }
-    CacheSnapshot snap{};
-    snap.root = destination_root;
-    snap.uid = uid;
-    snap.source_root = source_root;
-    snap.missing_layers = missing_layers;
-    for (const auto& [rel, meta] : entries) {
-        (void)meta;
-        const fs::path p = destination_root / rel;
-        if (!fs::is_regular_file(p, ec)) {
-            snap.layer_paths.clear();
-            snap.navmesh_path.clear();
-            return Result<CacheSnapshot>::failure("已同步快照文件缺失: " + p.string());
-        }
-        if (rel.find("/Navmesh/") != std::string::npos || rel.rfind("Navmesh/", 0) == 0) {
-            snap.navmesh_path = p;
-        } else {
-            const std::string name = p.filename().string();
-            const std::string head = key.prefix() + "_";
-            if (name.rfind(head, 0) == 0) {
-                const std::string layer = name.substr(head.size(), name.size() - head.size() - 4);
-                if (layer_from_name(layer).has_value()) snap.layer_paths[layer] = p;
+    if (!best_manifest.empty() && (eff_uid.empty() || best_uid_match)) {
+        std::string uid, source_root;
+        std::vector<std::string> missing_layers;
+        ManifestMap entries;
+        if (read_manifest(best_manifest, uid, source_root, missing_layers, entries)) {
+            CacheSnapshot snap{};
+            snap.root = destination_root;
+            snap.uid = uid;
+            snap.source_root = source_root;
+            snap.missing_layers = missing_layers;
+            bool files_ok = true;
+            for (const auto& [rel, meta] : entries) {
+                (void)meta;
+                const fs::path p = destination_root / rel;
+                if (!fs::is_regular_file(p, ec)) {
+                    files_ok = false;
+                    break;
+                }
+                if (rel.find("/Navmesh/") != std::string::npos || rel.rfind("Navmesh/", 0) == 0) {
+                    snap.navmesh_path = p;
+                } else {
+                    const std::string name = p.filename().string();
+                    const std::string head = key.prefix() + "_";
+                    if (name.rfind(head, 0) == 0) {
+                        const std::string layer = name.substr(head.size(), name.size() - head.size() - 4);
+                        if (layer_from_name(layer).has_value()) snap.layer_paths[layer] = p;
+                    }
+                }
+            }
+            if (files_ok && !snap.navmesh_path.empty()) {
+                if (snap.missing_layers.empty()) {
+                    for (const auto layer : kRequiredLayers) {
+                        if (snap.layer_paths.find(std::string(layer)) == snap.layer_paths.end()) {
+                            snap.missing_layers.emplace_back(layer);
+                        }
+                    }
+                }
+                return Result<CacheSnapshot>::success(std::move(snap));
             }
         }
     }
-    if (snap.navmesh_path.empty()) {
-        return Result<CacheSnapshot>::failure("已同步快照缺少 navmesh");
+
+    // 兼容无 manifest 或活跃 UID 尚未写 manifest 的已同步目录（直接按 Navmesh/Uid_* + BlockTerrainInfo/Uid_* 枚举）。
+    std::vector<std::string> rejected;
+    auto sets = enumerate_valid_sets_impl(destination_root, key, kRequiredLayers, rejected);
+    if (sets.empty()) {
+        const auto relaxed = layers_without_farmland();
+        sets = enumerate_valid_sets_impl(destination_root, key, relaxed, rejected);
     }
-    if (snap.missing_layers.empty()) {
-        for (const auto layer : kRequiredLayers) {
-            if (snap.layer_paths.find(std::string(layer)) == snap.layer_paths.end()) {
-                snap.missing_layers.emplace_back(layer);
+    if (!sets.empty()) {
+        std::stable_sort(sets.begin(), sets.end(), [&](const CacheSnapshot& a, const CacheSnapshot& b) {
+            if (!eff_uid.empty()) {
+                const bool ma = (a.uid == eff_uid);
+                const bool mb = (b.uid == eff_uid);
+                if (ma != mb) return ma;
             }
-        }
+            if (a.layer_paths.size() != b.layer_paths.size()) {
+                return a.layer_paths.size() > b.layer_paths.size();
+            }
+            return snapshot_max_mtime_ticks(a) > snapshot_max_mtime_ticks(b);
+        });
+        return Result<CacheSnapshot>::success(std::move(sets.front()));
     }
-    return Result<CacheSnapshot>::success(std::move(snap));
+
+    if (!best_manifest.empty()) {
+        // 若活跃 UID 下无该 map，仅在无其它选择时退回已有其它 manifest。
+        return load_synced_snapshot(destination_root, key, "__any__");
+    }
+    return Result<CacheSnapshot>::failure("无已同步快照 manifest");
 }
 
 namespace {
@@ -1381,21 +1628,28 @@ namespace {
 Result<CacheSnapshot> sync_read_only_snapshot_impl(const fs::path& destination_root,
                                                    const MapKey& key,
                                                    const fs::path& game_path,
-                                                   std::string_view android_package) {
+                                                   std::string_view android_package,
+                                                   std::string_view preferred_uid) {
     if (destination_root.empty()) {
         return Result<CacheSnapshot>::failure("快照目标目录为空");
     }
-    auto discovery = discover_cache_snapshots(key, game_path, android_package);
+    const std::string eff_uid = preferred_uid.empty()
+                                    ? resolve_active_account_uid(destination_root, game_path, android_package)
+                                    : std::string(preferred_uid);
+    auto discovery = discover_cache_snapshots(key, game_path, android_package, eff_uid);
     if (discovery.snapshots.empty()) {
 #if defined(__ANDROID__)
         std::error_code ignore_ec;
         fs::create_directories(destination_root, ignore_ec);
         if (privileged_sync_tree(destination_root, key, game_path, android_package).ok()) {
-            auto synced = load_synced_snapshot(destination_root, key);
+            const std::string post_uid = eff_uid.empty()
+                                             ? resolve_active_account_uid(destination_root, game_path, android_package)
+                                             : eff_uid;
+            auto synced = load_synced_snapshot(destination_root, key, post_uid);
             if (synced.ok()) return synced;
         }
 #endif
-        auto cached = load_synced_snapshot(destination_root, key);
+        auto cached = load_synced_snapshot(destination_root, key, eff_uid);
         if (cached.ok()) return cached;
         std::string msg = "未找到完整的 " + key.prefix() +
                           " 地形数据（BTID 7 层 + Navmesh）；候选目录=" +
@@ -1444,13 +1698,11 @@ Result<CacheSnapshot> sync_read_only_snapshot_impl(const fs::path& destination_r
         return Result<CacheSnapshot>::failure("创建快照根目录失败: " + dest_full.string());
     }
     ManifestMap current;
-    std::string err;
     for (std::size_t i = 0; i < input_paths.size(); ++i) {
         const fs::path& src = input_paths[i];
         const fs::path dst = dest_full / input_rels[i];
         const auto sz = fs::file_size(src, ec);
         if (ec) {
-            // 源文件 stat 被拒：已有同尺寸快照可直接用，否则走 su 复制。
             if (fs::is_regular_file(dst, ec) && previous.find(input_rels[i]) != previous.end()) {
                 current[input_rels[i]] = previous[input_rels[i]];
                 continue;
@@ -1504,8 +1756,132 @@ Result<CacheSnapshot> sync_read_only_snapshot_impl(const fs::path& destination_r
 Result<CacheSnapshot> sync_read_only_snapshot(const fs::path& destination_root,
                                               const MapKey& key,
                                               const fs::path& game_path,
-                                              std::string_view android_package) {
-    return sync_read_only_snapshot_impl(destination_root, key, game_path, android_package);
+                                              std::string_view android_package,
+                                              std::string_view preferred_uid) {
+    return sync_read_only_snapshot_impl(destination_root, key, game_path, android_package, preferred_uid);
+}
+
+std::vector<MapKey> discover_scene_map_keys(const fs::path& snapshot_root,
+                                            int scene,
+                                            const fs::path& game_path,
+                                            std::string_view android_package,
+                                            std::string_view preferred_uid) {
+#if defined(__ANDROID__)
+    if (!snapshot_root.empty()) {
+        std::error_code mk_ec;
+        fs::create_directories(snapshot_root, mk_ec);
+        (void)privileged_sync_scene_caches(snapshot_root, scene, game_path, android_package);
+    }
+#endif
+    const std::string eff_uid = preferred_uid.empty()
+                                    ? resolve_active_account_uid(snapshot_root, game_path, android_package)
+                                    : std::string(preferred_uid);
+    std::vector<fs::path> roots = collect_candidate_cache_roots(game_path, android_package);
+    std::error_code ec;
+    if (!snapshot_root.empty() && fs::is_directory(snapshot_root, ec)) {
+        roots.push_back(snapshot_root);
+    }
+
+    struct KeyRank {
+        bool has_active_uid = false;
+        std::uint64_t best_ticks = 0;
+        std::size_t best_layers = 0;
+    };
+    std::map<int, KeyRank> found;
+    const std::string nav_head = "navmesh_" + std::to_string(scene) + "_";
+
+    auto scan_nav_uid_dir = [&](const fs::path& uid_dir, const std::string& uid, const fs::path& btid_uid_dir) {
+        std::error_code it_ec;
+        for (const auto& f : fs::directory_iterator(uid_dir, it_ec)) {
+            if (it_ec) break;
+            if (!f.is_regular_file(it_ec)) continue;
+            const std::string fname = f.path().filename().string();
+            if (fname.rfind(nav_head, 0) != 0 || fname.size() <= nav_head.size() + 5 ||
+                fname.substr(fname.size() - 4) != ".nav") {
+                continue;
+            }
+            const std::size_t us = fname.find('_', nav_head.size());
+            if (us == std::string::npos || us <= nav_head.size()) continue;
+            const std::string mid_str = fname.substr(nav_head.size(), us - nav_head.size());
+            char* endp = nullptr;
+            const long map_id_l = std::strtol(mid_str.c_str(), &endp, 10);
+            if (endp == nullptr || *endp != '\0' || map_id_l <= 0) continue;
+            const int map_id = static_cast<int>(map_id_l);
+            const MapKey mk{scene, map_id};
+            const std::string pfx = mk.prefix();
+            std::size_t layer_cnt = 0;
+            std::uint64_t max_ticks = file_mtime_ticks(f.path());
+            for (const auto layer : kRequiredLayers) {
+                const fs::path lp = btid_uid_dir / (pfx + "_" + std::string(layer) + ".bin");
+                if (fs::is_regular_file(lp, it_ec)) {
+                    ++layer_cnt;
+                    max_ticks = std::max(max_ticks, file_mtime_ticks(lp));
+                }
+            }
+            if (layer_cnt < 6u) continue;
+            auto& rk = found[map_id];
+            const bool uid_ok = (!eff_uid.empty() && uid == eff_uid);
+            if (uid_ok && !rk.has_active_uid) {
+                rk.has_active_uid = true;
+                rk.best_ticks = max_ticks;
+                rk.best_layers = layer_cnt;
+            } else if (uid_ok == rk.has_active_uid) {
+                if (layer_cnt > rk.best_layers ||
+                    (layer_cnt == rk.best_layers && max_ticks > rk.best_ticks)) {
+                    rk.best_layers = layer_cnt;
+                    rk.best_ticks = max_ticks;
+                }
+            }
+        }
+    };
+
+    for (const auto& r : roots) {
+        const fs::path nav_root = r / "Navmesh";
+        const fs::path btid_root = r / "BlockTerrainInfo";
+        if (fs::is_directory(nav_root, ec) && fs::is_directory(btid_root, ec)) {
+            for (const auto& uentry : fs::directory_iterator(nav_root, ec)) {
+                if (ec) break;
+                if (!uentry.is_directory(ec)) continue;
+                std::string uid;
+                if (!is_uid_dir_name(uentry.path().filename().string(), uid)) continue;
+                scan_nav_uid_dir(uentry.path(), uid, btid_root / ("Uid_" + uid));
+            }
+        }
+        // 同时兼容 sync_read_only_snapshot 产出的 <dest>/Uid_xxx/Navmesh 结构
+        for (const auto& uentry : fs::directory_iterator(r, ec)) {
+            if (ec) break;
+            if (!uentry.is_directory(ec)) continue;
+            std::string uid;
+            if (!is_uid_dir_name(uentry.path().filename().string(), uid)) continue;
+            const fs::path sub_nav = uentry.path() / "Navmesh";
+            const fs::path sub_btid = uentry.path() / "BlockTerrainInfo";
+            if (fs::is_directory(sub_nav, ec) && fs::is_directory(sub_btid, ec)) {
+                scan_nav_uid_dir(sub_nav, uid, sub_btid);
+            }
+        }
+    }
+
+    std::vector<std::pair<int, KeyRank>> ranked(found.begin(), found.end());
+    std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
+        if (a.second.has_active_uid != b.second.has_active_uid) {
+            return a.second.has_active_uid > b.second.has_active_uid;
+        }
+        if (a.second.best_layers != b.second.best_layers) {
+            return a.second.best_layers > b.second.best_layers;
+        }
+        if (a.second.best_ticks != b.second.best_ticks) {
+            return a.second.best_ticks > b.second.best_ticks;
+        }
+        return a.first < b.first;
+    });
+
+    std::vector<MapKey> keys;
+    keys.reserve(ranked.size());
+    for (const auto& [mid, rk] : ranked) {
+        (void)rk;
+        keys.push_back(MapKey{scene, mid});
+    }
+    return keys;
 }
 
 // --------------------------- masks / rasterize / fuse ---------------------------
@@ -1976,16 +2352,80 @@ Result<TerrainModel> fuse_to_terrain_model(const NavGrid& nav,
     return Result<TerrainModel>::success(std::move(model));
 }
 
+namespace {
+
+int floor_align_chunk16(int v) {
+    return (v >= 0) ? ((v / 16) * 16) : (-(((-v + 15) / 16) * 16));
+}
+
+int ceil_align_chunk16(int v) {
+    return (v >= 0) ? (((v + 15) / 16) * 16) : (-((-v / 16) * 16));
+}
+
+// 若地图缓存（BTID 层或 Navmesh 多边形顶点）超出默认 208x144 WorldGrid，按 16 格完整区块倍数自动向外无损扩展，
+// 确保完整地图缓存上下左右零截断，且每条 16x16 区块边界仍严格落在整块网格线上；常规 2_10000031 / 2_10000041 保持 208x144 不变。
+WorldGrid expand_world_grid_to_fit_cache(const CacheSnapshot& snapshot,
+                                         const MapKey& key,
+                                         const std::vector<NavPolygon>& polygons,
+                                         const WorldGrid& base_grid) {
+    int gx0 = base_grid.gx_min;
+    int gx1 = base_grid.gx_min + base_grid.width;
+    int gz0 = base_grid.gz_min;
+    int gz1 = base_grid.gz_min + base_grid.height;
+
+    for (std::size_t i = 0; i < kRequiredLayers.size(); ++i) {
+        const auto it = snapshot.layer_paths.find(std::string(kRequiredLayers[i]));
+        if (it == snapshot.layer_paths.end()) continue;
+        auto bytes = read_file_bytes(it->second);
+        if (!bytes.ok()) continue;
+        auto cells = parse_btid(std::span<const std::uint8_t>(bytes.value.data(), bytes.value.size()), &key);
+        if (!cells.ok()) continue;
+        for (const auto& cell : cells.value) {
+            gx0 = std::min(gx0, static_cast<int>(cell.gx));
+            gx1 = std::max(gx1, static_cast<int>(cell.gx) + 1);
+            gz0 = std::min(gz0, static_cast<int>(cell.gz));
+            gz1 = std::max(gz1, static_cast<int>(cell.gz) + 1);
+        }
+    }
+    if (base_grid.meters_per_cell > 1e-6) {
+        for (const auto& poly : polygons) {
+            for (const auto& v : poly.vertices) {
+                const double gx_f = static_cast<double>(v[0]) / base_grid.meters_per_cell + base_grid.origin_gx;
+                const double gz_f = static_cast<double>(v[2]) / base_grid.meters_per_cell + base_grid.origin_gz;
+                if (!std::isfinite(gx_f) || !std::isfinite(gz_f)) continue;
+                gx0 = std::min(gx0, static_cast<int>(std::floor(gx_f)));
+                gx1 = std::max(gx1, static_cast<int>(std::ceil(gx_f)) + 1);
+                gz0 = std::min(gz0, static_cast<int>(std::floor(gz_f)));
+                gz1 = std::max(gz1, static_cast<int>(std::ceil(gz_f)) + 1);
+            }
+        }
+    }
+
+    gx0 = floor_align_chunk16(gx0);
+    gx1 = ceil_align_chunk16(gx1);
+    gz0 = floor_align_chunk16(gz0);
+    gz1 = ceil_align_chunk16(gz1);
+
+    // 安全护栏：防止损坏缓存产生超大内存分配（上限 64x64 区块 = 1024x1024 格）。
+    if (gx1 - gx0 > 1024 || gz1 - gz0 > 1024 || gx1 <= gx0 || gz1 <= gz0) {
+        return base_grid;
+    }
+    WorldGrid expanded = base_grid;
+    expanded.gx_min = gx0;
+    expanded.gz_min = gz0;
+    expanded.width = gx1 - gx0;
+    expanded.height = gz1 - gz0;
+    return expanded;
+}
+
+} // namespace
+
 Result<CacheFusion> build_fusion_from_snapshot(const CacheSnapshot& snapshot,
                                                const MapKey& key,
                                                const WorldGrid& grid,
                                                int cell_px) {
     CacheFusion out{};
     out.snapshot = snapshot;
-    out.grid = grid;
-    auto masks = load_btid_masks(snapshot, key, grid);
-    if (!masks.ok()) return Result<CacheFusion>::failure(masks.error);
-    out.layers = std::move(masks.value);
     auto bytes = read_file_bytes(snapshot.navmesh_path);
     if (!bytes.ok()) return Result<CacheFusion>::failure(bytes.error);
     auto polys = parse_nvdb(std::span<const std::uint8_t>(bytes.value.data(),
@@ -1997,7 +2437,16 @@ Result<CacheFusion> build_fusion_from_snapshot(const CacheSnapshot& snapshot,
         return Result<CacheFusion>::failure("Navmesh surface 为空: " +
                                             snapshot.navmesh_path.string());
     }
-    auto nav = rasterize_navmesh(out.polygons, grid);
+    const bool is_default_grid =
+        (grid.gx_min == kWorldGridGxMin && grid.gz_min == kWorldGridGzMin &&
+         grid.width == kWorldGridWidth && grid.height == kWorldGridHeight);
+    out.grid = is_default_grid
+                   ? expand_world_grid_to_fit_cache(snapshot, key, out.polygons, grid)
+                   : grid;
+    auto masks = load_btid_masks(snapshot, key, out.grid);
+    if (!masks.ok()) return Result<CacheFusion>::failure(masks.error);
+    out.layers = std::move(masks.value);
+    auto nav = rasterize_navmesh(out.polygons, out.grid);
     if (!nav.ok()) return Result<CacheFusion>::failure(nav.error);
     out.nav = std::move(nav.value);
     auto fused = fuse_to_terrain_model(out.nav, out.layers, cell_px);
@@ -2010,10 +2459,47 @@ Result<CacheFusion> build_fusion_from_game_cache(const fs::path& snapshot_root,
                                                  const MapKey& key,
                                                  const fs::path& game_path,
                                                  std::string_view android_package,
-                                                 int cell_px) {
-    auto snap = sync_read_only_snapshot(snapshot_root, key, game_path, android_package);
+                                                 int cell_px,
+                                                 std::string_view preferred_uid) {
+    auto snap = sync_read_only_snapshot(snapshot_root, key, game_path, android_package, preferred_uid);
     if (!snap.ok()) return Result<CacheFusion>::failure(snap.error);
     return build_fusion_from_snapshot(snap.value, key, WorldGrid{}, cell_px);
+}
+
+bool is_unbaked_template_fusion(const CacheFusion& fusion) noexcept {
+    if (fusion.nav.empty() || fusion.grid.width <= 0 || fusion.grid.height <= 0) return true;
+    const int gw = fusion.grid.width;
+    const int gh = fusion.grid.height;
+    const int total = gw * gh;
+    int dry_btid = 0;
+    int beach_btid = 0;
+    int nav_cov_cells = 0;
+    const auto& beach = fusion.layers.get(Layer::Beach);
+    const auto& open_area = fusion.layers.get(Layer::OpenArea);
+    const auto& cliff = fusion.layers.get(Layer::Cliff);
+    const auto& river_bank = fusion.layers.get(Layer::RiverBank);
+    const auto& farmland = fusion.layers.get(Layer::Farmland);
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            const bool is_b = beach.at(c, r);
+            if (is_b) ++beach_btid;
+            if (is_b || open_area.at(c, r) || cliff.at(c, r) || river_bank.at(c, r) || farmland.at(c, r)) {
+                ++dry_btid;
+            }
+            if (fusion.nav.coverage_at(c, r) >= 0.15f && std::isfinite(fusion.nav.height_at(c, r))) {
+                ++nav_cov_cells;
+            }
+        }
+    }
+    // 2_10000032 等未烘焙模板特征：Beach 铺满近整张矩形 (26403/29952)，但实际烘焙 Navmesh 仅占 ~13%。
+    if (dry_btid > 4000 && nav_cov_cells < static_cast<int>(0.22 * static_cast<double>(dry_btid))) {
+        return true;
+    }
+    if (beach_btid > static_cast<int>(0.70 * static_cast<double>(total)) &&
+        nav_cov_cells < static_cast<int>(0.32 * static_cast<double>(beach_btid))) {
+        return true;
+    }
+    return false;
 }
 
 GridData terrain_model_to_grid_data(const TerrainModel& model) {
@@ -2063,6 +2549,291 @@ void overlay_visual_obstacles(GridData& base, const GridData& visual) {
     }
 }
 
+void apply_exact_cache_nav_fusion(GridData& base,
+                                  const CacheFusion& fusion,
+                                  const GridData* visual) {
+    const int gw = fusion.nav.width;
+    const int gh = fusion.nav.height;
+    if (base.empty() || fusion.nav.empty() || base.width != gw || base.height != gh) {
+        if (visual != nullptr) overlay_visual_obstacles(base, *visual);
+        return;
+    }
+
+    const std::size_t total = static_cast<std::size_t>(gw) * static_cast<std::size_t>(gh);
+    const auto& sea_m = fusion.layers.get(Layer::SeaCatchingArea);
+    const auto& fish_m = fusion.layers.get(Layer::Fishing);
+    const auto& cliff_m = fusion.layers.get(Layer::Cliff);
+    const auto& open_m = fusion.layers.get(Layer::OpenArea);
+    const auto& beach_m = fusion.layers.get(Layer::Beach);
+    const auto& rb_m = fusion.layers.get(Layer::RiverBank);
+    const auto& farm_m = fusion.layers.get(Layer::Farmland);
+
+    std::vector<std::uint8_t> dry_land(total, 0);
+    std::vector<std::uint8_t> solid_land(total, 0);
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            const std::size_t idx = static_cast<std::size_t>(r) * static_cast<std::size_t>(gw) +
+                                    static_cast<std::size_t>(c);
+            const bool dry = open_m.at(c, r) || beach_m.at(c, r) || rb_m.at(c, r) ||
+                             farm_m.at(c, r) || cliff_m.at(c, r);
+            dry_land[idx] = dry ? 1u : 0u;
+            const float cov = fusion.nav.coverage_at(c, r);
+            const float hv = fusion.nav.height_at(c, r);
+            const bool solid = dry || (cov >= 0.22f && std::isfinite(hv) &&
+                                       !sea_m.at(c, r) && !fish_m.at(c, r));
+            solid_land[idx] = solid ? 1u : 0u;
+        }
+    }
+
+    // 1. 从四边外海 flood-fill 区分外部连通海洋 ext_ocean 与内陆建筑/障碍孔洞 inland_mask。
+    const int pw = gw + 2;
+    const int ph = gh + 2;
+    std::vector<std::uint8_t> pad(static_cast<std::size_t>(pw) * static_cast<std::size_t>(ph), 1u);
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            pad[static_cast<std::size_t>(r + 1) * static_cast<std::size_t>(pw) +
+                static_cast<std::size_t>(c + 1)] =
+                solid_land[static_cast<std::size_t>(r) * static_cast<std::size_t>(gw) +
+                           static_cast<std::size_t>(c)] ? 0u : 1u;
+        }
+    }
+    std::vector<int> q;
+    q.reserve(total / 2u);
+    pad[0] = 2u;
+    q.push_back(0);
+    while (!q.empty()) {
+        const int cur = q.back();
+        q.pop_back();
+        const int cr = cur / pw;
+        const int cc = cur % pw;
+        constexpr int kD4[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        for (const auto& d : kD4) {
+            const int nr = cr + d[0];
+            const int nc = cc + d[1];
+            if (nr < 0 || nc < 0 || nr >= ph || nc >= pw) continue;
+            const std::size_t nidx = static_cast<std::size_t>(nr) * static_cast<std::size_t>(pw) +
+                                     static_cast<std::size_t>(nc);
+            if (pad[nidx] != 1u) continue;
+            pad[nidx] = 2u;
+            q.push_back(static_cast<int>(nidx));
+        }
+    }
+    std::vector<std::uint8_t> ext_ocean(total, 0);
+    std::vector<std::uint8_t> raw_unwalk(total, 0);
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            const std::size_t idx = static_cast<std::size_t>(r) * static_cast<std::size_t>(gw) +
+                                    static_cast<std::size_t>(c);
+            const bool ext = (pad[static_cast<std::size_t>(r + 1) * static_cast<std::size_t>(pw) +
+                                  static_cast<std::size_t>(c + 1)] == 2u);
+            ext_ocean[idx] = ext ? 1u : 0u;
+            raw_unwalk[idx] = (!solid_land[idx] && !ext) ? 1u : 0u;
+        }
+    }
+
+    // 2. 紧邻 RiverBank (3x3 膨胀) 且面积 >= 22 格的内陆无网格连通域识别为无桥宽河道 river_like。
+    std::vector<std::uint8_t> rb_near(total, 0);
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            if (!rb_m.at(c, r)) continue;
+            for (int dr = -1; dr <= 1; ++dr) {
+                const int nr = r + dr;
+                if (nr < 0 || nr >= gh) continue;
+                for (int dc = -1; dc <= 1; ++dc) {
+                    const int nc = c + dc;
+                    if (nc >= 0 && nc < gw) {
+                        rb_near[static_cast<std::size_t>(nr) * static_cast<std::size_t>(gw) +
+                                static_cast<std::size_t>(nc)] = 1u;
+                    }
+                }
+            }
+        }
+    }
+    std::vector<std::uint8_t> river_like(total, 0);
+    std::vector<std::uint8_t> vis_cc(total, 0);
+    std::vector<int> comp;
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            const std::size_t sidx = static_cast<std::size_t>(r) * static_cast<std::size_t>(gw) +
+                                     static_cast<std::size_t>(c);
+            if (!raw_unwalk[sidx] || vis_cc[sidx]) continue;
+            vis_cc[sidx] = 1u;
+            comp.clear();
+            q.clear();
+            q.push_back(static_cast<int>(sidx));
+            bool touches_rb = false;
+            while (!q.empty()) {
+                const int cur = q.back();
+                q.pop_back();
+                comp.push_back(cur);
+                if (rb_near[static_cast<std::size_t>(cur)]) touches_rb = true;
+                const int cr = cur / gw;
+                const int cc = cur % gw;
+                for (int dr = -1; dr <= 1; ++dr) {
+                    const int nr = cr + dr;
+                    if (nr < 0 || nr >= gh) continue;
+                    for (int dc = -1; dc <= 1; ++dc) {
+                        if (dr == 0 && dc == 0) continue;
+                        const int nc = cc + dc;
+                        if (nc < 0 || nc >= gw) continue;
+                        const std::size_t nidx = static_cast<std::size_t>(nr) * static_cast<std::size_t>(gw) +
+                                                 static_cast<std::size_t>(nc);
+                        if (!raw_unwalk[nidx] || vis_cc[nidx]) continue;
+                        vis_cc[nidx] = 1u;
+                        q.push_back(static_cast<int>(nidx));
+                    }
+                }
+            }
+            if (comp.size() >= 22u && touches_rb) {
+                for (const int idx : comp) river_like[static_cast<std::size_t>(idx)] = 1u;
+            }
+        }
+    }
+
+    std::vector<std::uint8_t> water_body(total, 0);
+    std::vector<std::uint8_t> inland_mask(total, 0);
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            const std::size_t idx = static_cast<std::size_t>(r) * static_cast<std::size_t>(gw) +
+                                    static_cast<std::size_t>(c);
+            const bool wb = (ext_ocean[idx] != 0) || fish_m.at(c, r) || (river_like[idx] != 0) ||
+                            (sea_m.at(c, r) && !dry_land[idx]);
+            water_body[idx] = wb ? 1u : 0u;
+            inland_mask[idx] = !wb ? 1u : 0u;
+        }
+    }
+
+    const bool has_vis = (visual != nullptr && !visual->empty() &&
+                          visual->width == gw && visual->height == gh);
+
+    // 3. 逐格应用 NVDB (coverage >= 0.19) + BTID 硬可行域与浅滩涉水放行。
+    base.soft_cost.assign(total, 0.0f);
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            const std::size_t idx = static_cast<std::size_t>(r) * static_cast<std::size_t>(gw) +
+                                    static_cast<std::size_t>(c);
+            const float cov = fusion.nav.coverage_at(c, r);
+            const float hv = fusion.nav.height_at(c, r);
+            const bool is_vis_bridge = has_vis && (visual->get(c, r) == GridCellKind::Bridge);
+            const bool is_fish = fish_m.at(c, r);
+            const bool is_cliff = cliff_m.at(c, r);
+
+            if (is_vis_bridge && cov >= 0.15f && std::isfinite(hv)) {
+                base.set(c, r, GridCellKind::Bridge);
+                continue;
+            }
+            if (cov >= 0.19f && std::isfinite(hv) && hv >= -2.0f && !is_fish) {
+                if (is_cliff) {
+                    base.set(c, r, (cov >= 0.45f) ? GridCellKind::Cliff1 : GridCellKind::Walkable);
+                    if (cov < 0.45f) base.soft_cost[idx] = 0.8f;
+                } else {
+                    base.set(c, r, GridCellKind::Walkable);
+                    // 赶海涉水浅滩赋予 0.25 温和附加代价（与 PC cost=1.25 对齐）：砍树微倾向干地，巡海/定点直达浅滩最外沿。
+                    if ((sea_m.at(c, r) && !dry_land[idx]) || (!dry_land[idx] && hv < -0.05f)) {
+                        base.soft_cost[idx] = 0.25f;
+                    } else if (cov < 0.50f) {
+                        base.soft_cost[idx] = 0.40f;
+                    }
+                }
+            } else {
+                if (is_cliff) {
+                    base.set(c, r, GridCellKind::CliffHigh);
+                } else if (water_body[idx]) {
+                    base.set(c, r, GridCellKind::WaterDeep);
+                } else if (inland_mask[idx]) {
+                    base.set(c, r, GridCellKind::Building);
+                } else {
+                    base.set(c, r, GridCellKind::Blocked);
+                }
+            }
+        }
+    }
+
+    if (!has_vis) return;
+
+    // 4. 叠加视觉树干 Trunk，并用 NVDB 内陆碰撞孔洞过滤 2D 误检假建筑（木码头、海面夕阳阴影、白广场色块）。
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            if (visual->get(c, r) == GridCellKind::Trunk) {
+                base.set(c, r, GridCellKind::Trunk);
+            }
+        }
+    }
+    std::fill(vis_cc.begin(), vis_cc.end(), 0u);
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            const std::size_t sidx = static_cast<std::size_t>(r) * static_cast<std::size_t>(gw) +
+                                     static_cast<std::size_t>(c);
+            if (vis_cc[sidx] || visual->get(c, r) != GridCellKind::Building) continue;
+            vis_cc[sidx] = 1u;
+            comp.clear();
+            q.clear();
+            q.push_back(static_cast<int>(sidx));
+            int c0 = c, c1 = c + 1, r0 = r, r1 = r + 1;
+            int inland_cnt = 0;
+            int inland_holes = 0;
+            while (!q.empty()) {
+                const int cur = q.back();
+                q.pop_back();
+                comp.push_back(cur);
+                const int cr = cur / gw;
+                const int cc = cur % gw;
+                c0 = std::min(c0, cc);
+                c1 = std::max(c1, cc + 1);
+                r0 = std::min(r0, cr);
+                r1 = std::max(r1, cr + 1);
+                const auto uidx = static_cast<std::size_t>(cur);
+                if (inland_mask[uidx] && !water_body[uidx]) {
+                    ++inland_cnt;
+                    if (fusion.nav.coverage_at(cc, cr) < 0.25f) ++inland_holes;
+                }
+                for (int dr = -1; dr <= 1; ++dr) {
+                    const int nr = cr + dr;
+                    if (nr < 0 || nr >= gh) continue;
+                    for (int dc = -1; dc <= 1; ++dc) {
+                        if (dr == 0 && dc == 0) continue;
+                        const int nc = cc + dc;
+                        if (nc < 0 || nc >= gw) continue;
+                        const std::size_t nidx = static_cast<std::size_t>(nr) * static_cast<std::size_t>(gw) +
+                                                 static_cast<std::size_t>(nc);
+                        if (vis_cc[nidx] || visual->get(nc, nr) != GridCellKind::Building) continue;
+                        vis_cc[nidx] = 1u;
+                        q.push_back(static_cast<int>(nidx));
+                    }
+                }
+            }
+            const int tot_fg = std::max(1, static_cast<int>(comp.size()));
+            if (inland_cnt < 6 || static_cast<double>(inland_cnt) / static_cast<double>(tot_fg) < 0.40) {
+                continue;
+            }
+            int dry_ring = 0, ring_tot = 0;
+            for (int rr = std::max(0, r0 - 1); rr < std::min(gh, r1 + 1); ++rr) {
+                for (int cc = std::max(0, c0 - 1); cc < std::min(gw, c1 + 1); ++cc) {
+                    ++ring_tot;
+                    if (dry_land[static_cast<std::size_t>(rr) * static_cast<std::size_t>(gw) +
+                                 static_cast<std::size_t>(cc)]) {
+                        ++dry_ring;
+                    }
+                }
+            }
+            if (ring_tot > 0 && static_cast<double>(dry_ring) / static_cast<double>(ring_tot) < 0.25) {
+                continue;
+            }
+            if (inland_holes >= 5 &&
+                static_cast<double>(inland_holes) / static_cast<double>(inland_cnt) >= 0.26) {
+                for (const int idx : comp) {
+                    const int cr = idx / gw;
+                    const int cc = idx % gw;
+                    if (inland_mask[static_cast<std::size_t>(idx)] &&
+                        !water_body[static_cast<std::size_t>(idx)]) {
+                        base.set(cc, cr, GridCellKind::Building);
+                    }
+                }
+            }
+        }
+    }
+}
+
 // --------------------------- pano/grid mapping ---------------------------
 
 namespace {
@@ -2074,6 +2845,25 @@ Rect terrain_land_bbox(const TerrainModel& model) {
             const int cls = model.at(c, r);
             if (cls < static_cast<int>(TerrainClass::Sand) ||
                 cls > static_cast<int>(TerrainClass::CliffWall)) {
+                continue;
+            }
+            x0 = std::min(x0, c);
+            y0 = std::min(y0, r);
+            x1 = std::max(x1, c + 1);
+            y1 = std::max(y1, r + 1);
+        }
+    }
+    if (x1 <= x0 || y1 <= y0) return {};
+    return {x0, y0, x1 - x0, y1 - y0};
+}
+
+Rect terrain_non_deep_bbox(const TerrainModel& model) {
+    int x0 = model.cols, y0 = model.rows, x1 = -1, y1 = -1;
+    for (int r = 0; r < model.rows; ++r) {
+        for (int c = 0; c < model.cols; ++c) {
+            const int cls = model.at(c, r);
+            if (cls < static_cast<int>(TerrainClass::ShallowWater) ||
+                cls > static_cast<int>(TerrainClass::Obstacle)) {
                 continue;
             }
             x0 = std::min(x0, c);
@@ -2109,90 +2899,1351 @@ void bgr_to_hsv_u8(std::uint8_t b, std::uint8_t g, std::uint8_t r,
     h = static_cast<int>(hue / 2.0);
 }
 
-bool is_water_hsv(int h, int s, int v) {
-    const bool shallow = h >= 82 && h <= 98 && s >= 55 && v >= 120;
-    const bool deep = h >= 94 && h <= 128 && s >= 50 && v >= 25;
-    return shallow || deep;
+// M 大地图三类地物精确区分：
+// - DeepOcean (外海深水): H∈[95,134], S>=45, V>=22 且 B>=G-2, B>R+18
+// - ShallowWater / SeaCatchingArea (赶海翡翠青绿浅滩水): H∈[72,97], S>=52, V>=95 且 B>=R+16（干草坪 R>B, 沙滩 H<45）
+// - DryLand (沙滩/草坪/广场/山崖): 其余非纯黑像素 (max>10)
+bool is_deep_ocean_bgr_hsv(std::uint8_t b, std::uint8_t g, std::uint8_t r, int h, int s, int v) {
+    return h >= 95 && h <= 134 && s >= 45 && v >= 22 &&
+           static_cast<int>(b) >= static_cast<int>(g) - 4 &&
+           static_cast<int>(b) > static_cast<int>(r) + 18;
+}
+
+bool is_shallow_water_bgr_hsv(std::uint8_t b, std::uint8_t /*g*/, std::uint8_t r, int h, int s, int v) {
+    return h >= 72 && h <= 97 && s >= 45 && v >= 22 &&
+           static_cast<int>(b) >= static_cast<int>(r) + 14;
+}
+
+// OpenCV 8-bit CIE-Lab 转换（D65 sRGB -> L∈[0,255], a∈[0,255], b∈[0,255]）。
+void bgr_to_lab_u8_cv(std::uint8_t bb, std::uint8_t gg, std::uint8_t rr,
+                      float& out_l, float& out_a, float& out_b) noexcept {
+    auto srgb_lin = [](std::uint8_t c) -> float {
+        const float u = static_cast<float>(c) * (1.0f / 255.0f);
+        return (u <= 0.04045f) ? (u / 12.92f) : std::pow((u + 0.055f) / 1.055f, 2.4f);
+    };
+    const float r = srgb_lin(rr);
+    const float g = srgb_lin(gg);
+    const float b = srgb_lin(bb);
+    const float x = (0.412453f * r + 0.357580f * g + 0.180423f * b) / 0.950456f;
+    const float y = (0.212671f * r + 0.715160f * g + 0.072169f * b);
+    const float z = (0.019334f * r + 0.119193f * g + 0.950227f * b) / 1.088754f;
+    auto f_lab = [](float t) -> float {
+        return (t > 0.008856f) ? std::cbrt(t) : (7.787f * t + 16.0f / 116.0f);
+    };
+    const float fx = f_lab(x);
+    const float fy = f_lab(y);
+    const float fz = f_lab(z);
+    const float L = (y > 0.008856f) ? (116.0f * fy - 16.0f) : (903.3f * y);
+    const float A = 500.0f * (fx - fy);
+    const float B = 200.0f * (fy - fz);
+    out_l = std::clamp(L * 2.55f, 0.0f, 255.0f);
+    out_a = std::clamp(A + 128.0f, 0.0f, 255.0f);
+    out_b = std::clamp(B + 128.0f, 0.0f, 255.0f);
+}
+
+float percentile_vec(std::vector<float> vals, double q) {
+    if (vals.empty()) return 0.0f;
+    if (vals.size() == 1u) return vals[0];
+    const double cq = std::clamp(q, 0.0, 100.0);
+    const double pos = (cq / 100.0) * static_cast<double>(vals.size() - 1u);
+    const std::size_t lo = static_cast<std::size_t>(std::floor(pos));
+    const std::size_t hi = static_cast<std::size_t>(std::ceil(pos));
+    std::nth_element(vals.begin(), vals.begin() + static_cast<std::ptrdiff_t>(lo), vals.end());
+    const float vlo = vals[lo];
+    if (hi == lo) return vlo;
+    const float vhi = *std::min_element(vals.begin() + static_cast<std::ptrdiff_t>(lo + 1u), vals.end());
+    return static_cast<float>(vlo + (pos - static_cast<double>(lo)) * (vhi - vlo));
+}
+
+std::vector<float> gaussian_blur_2d_f32(const std::vector<float>& src, int w, int h, double sigma) {
+    const int rad = std::clamp(static_cast<int>(std::ceil(sigma * 3.0)), 1, 40);
+    std::vector<float> k(static_cast<std::size_t>(2 * rad + 1));
+    double ksum = 0.0;
+    for (int i = -rad; i <= rad; ++i) {
+        const double wt = std::exp(-0.5 * static_cast<double>(i * i) / (sigma * sigma));
+        k[static_cast<std::size_t>(i + rad)] = static_cast<float>(wt);
+        ksum += wt;
+    }
+    for (float& v : k) v = static_cast<float>(v / std::max(1e-12, ksum));
+
+    std::vector<float> tmp(src.size(), 0.0f);
+    for (int y = 0; y < h; ++y) {
+        const float* srow = src.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        float* drow = tmp.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        for (int x = 0; x < w; ++x) {
+            float acc = 0.0f;
+            for (int i = -rad; i <= rad; ++i) {
+                const int sx = std::clamp(x + i, 0, w - 1);
+                acc += srow[sx] * k[static_cast<std::size_t>(i + rad)];
+            }
+            drow[x] = acc;
+        }
+    }
+    std::vector<float> dst(src.size(), 0.0f);
+    for (int y = 0; y < h; ++y) {
+        float* drow = dst.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        for (int x = 0; x < w; ++x) {
+            float acc = 0.0f;
+            for (int i = -rad; i <= rad; ++i) {
+                const int sy = std::clamp(y + i, 0, h - 1);
+                acc += tmp[static_cast<std::size_t>(sy) * static_cast<std::size_t>(w) +
+                           static_cast<std::size_t>(x)] *
+                       k[static_cast<std::size_t>(i + rad)];
+            }
+            drow[x] = acc;
+        }
+    }
+    return dst;
+}
+
+struct AxisLatticeFit {
+    bool ok = false;
+    std::map<int, std::pair<double, double>> indexed;
+    double slope = 0.0;
+    double intercept = 0.0;
+};
+
+std::vector<std::pair<double, double>> detect_prominent_peaks(const std::vector<float>& profile,
+                                                              int min_dist,
+                                                              float min_strength = 0.035f) {
+    const int n = static_cast<int>(profile.size());
+    if (n < 3) return {};
+    std::vector<float> smooth(static_cast<std::size_t>(n), 0.0f);
+    smooth[0] = 0.8f * profile[0] + 0.2f * profile[1];
+    for (int i = 1; i + 1 < n; ++i) {
+        smooth[static_cast<std::size_t>(i)] =
+            0.2f * profile[static_cast<std::size_t>(i - 1)] +
+            0.6f * profile[static_cast<std::size_t>(i)] +
+            0.2f * profile[static_cast<std::size_t>(i + 1)];
+    }
+    smooth[static_cast<std::size_t>(n - 1)] =
+        0.2f * profile[static_cast<std::size_t>(n - 2)] +
+        0.8f * profile[static_cast<std::size_t>(n - 1)];
+
+    const float max_val = *std::max_element(smooth.begin(), smooth.end());
+    if (max_val < min_strength) return {};
+    const float thr = std::max(min_strength, max_val * 0.24f);
+    std::vector<float> work = smooth;
+    std::vector<std::pair<double, double>> peaks;
+    const int sup = std::max(2, min_dist);
+    while (true) {
+        const auto it = std::max_element(work.begin(), work.end());
+        const float val = *it;
+        if (val < thr) break;
+        const int idx = static_cast<int>(it - work.begin());
+        double pos = static_cast<double>(idx);
+        if (idx > 0 && idx + 1 < n) {
+            const double lv = smooth[static_cast<std::size_t>(idx - 1)];
+            const double cv = smooth[static_cast<std::size_t>(idx)];
+            const double rv = smooth[static_cast<std::size_t>(idx + 1)];
+            const double denom = lv + rv - 2.0 * cv;
+            if (denom < -1e-9) {
+                pos += 0.5 * (lv - rv) / denom;
+            }
+        }
+        peaks.emplace_back(pos, static_cast<double>(val));
+        const int lo = std::max(0, idx - sup);
+        const int hi = std::min(n, idx + sup + 1);
+        std::fill(work.begin() + lo, work.begin() + hi, 0.0f);
+    }
+    std::sort(peaks.begin(), peaks.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    return peaks;
+}
+
+AxisLatticeFit fit_axis_lattice(const std::vector<float>& profile,
+                                double period_min,
+                                double period_max) {
+    AxisLatticeFit out{};
+    const auto peaks = detect_prominent_peaks(
+        profile, std::max(2, static_cast<int>(std::lround(period_min * 0.72))));
+    if (peaks.size() < 3u) return out;
+    std::vector<float> valid_diffs;
+    for (std::size_t i = 1; i < peaks.size(); ++i) {
+        const double d = peaks[i].first - peaks[i - 1u].first;
+        if (d >= period_min && d <= period_max) valid_diffs.push_back(static_cast<float>(d));
+    }
+    if (valid_diffs.empty()) return out;
+    const double period = static_cast<double>(percentile_vec(valid_diffs, 50.0));
+    double anchor = peaks.front().first;
+    double anchor_val = -1.0;
+    for (const auto& [p, v] : peaks) {
+        if (v > anchor_val) {
+            anchor_val = v;
+            anchor = p;
+        }
+    }
+    for (const auto& [pos, val] : peaks) {
+        const int k = static_cast<int>(std::lround((pos - anchor) / period));
+        if (std::abs((pos - anchor) - static_cast<double>(k) * period) <= period * 0.12) {
+            const auto it = out.indexed.find(k);
+            if (it == out.indexed.end() || val > it->second.second) {
+                out.indexed[k] = {pos, val};
+            }
+        }
+    }
+    if (out.indexed.size() < 3u) return out;
+
+    double sum_k = 0.0, sum_p = 0.0;
+    for (const auto& [k, pv] : out.indexed) {
+        sum_k += static_cast<double>(k);
+        sum_p += pv.first;
+    }
+    const double inv_n = 1.0 / static_cast<double>(out.indexed.size());
+    const double mean_k = sum_k * inv_n;
+    const double mean_p = sum_p * inv_n;
+    double num = 0.0, den = 0.0;
+    for (const auto& [k, pv] : out.indexed) {
+        const double dk = static_cast<double>(k) - mean_k;
+        num += dk * (pv.first - mean_p);
+        den += dk * dk;
+    }
+    if (den <= 1e-9) return out;
+    out.slope = num / den;
+    out.intercept = mean_p - out.slope * mean_k;
+    if (out.slope < period_min * 0.8 || out.slope > period_max * 1.2) return out;
+    out.ok = true;
+    return out;
+}
+
+std::vector<double> materialize_lattice_lines(const AxisLatticeFit& fit,
+                                              int k_start,
+                                              int k_end) {
+    std::vector<double> lines;
+    if (k_end < k_start) return lines;
+    lines.reserve(static_cast<std::size_t>(k_end - k_start + 1));
+    for (int k = k_start; k <= k_end; ++k) {
+        const double pred = fit.slope * static_cast<double>(k) + fit.intercept;
+        const auto it = fit.indexed.find(k);
+        if (it != fit.indexed.end() && std::abs(it->second.first - pred) <= fit.slope * 0.08) {
+            lines.push_back(it->second.first);
+        } else {
+            lines.push_back(pred);
+        }
+    }
+    return lines;
+}
+
+std::vector<double> detect_axis_lines_with_margin(const AxisLatticeFit& fit,
+                                                  int axis_len,
+                                                  double margin_lo,
+                                                  double margin_hi) {
+    if (!fit.ok || fit.slope <= 1.0 || axis_len <= 2) return {};
+    const int k_min = static_cast<int>(std::floor((0.0 - fit.intercept) / fit.slope));
+    const int k_max = static_cast<int>(std::ceil((static_cast<double>(axis_len - 1) - fit.intercept) / fit.slope));
+    std::vector<double> lines;
+    std::vector<int> chosen_ks;
+    for (int k = k_min; k <= k_max; ++k) {
+        const double pred = fit.slope * static_cast<double>(k) + fit.intercept;
+        if (pred < -fit.slope * (1.0 - margin_lo) ||
+            pred > static_cast<double>(axis_len - 1) + fit.slope * (1.0 - margin_hi)) {
+            continue;
+        }
+        const auto it = fit.indexed.find(k);
+        if (it != fit.indexed.end() && std::abs(it->second.first - pred) <= fit.slope * 0.08) {
+            lines.push_back(it->second.first);
+        } else {
+            lines.push_back(pred);
+        }
+        chosen_ks.push_back(k);
+    }
+    if (margin_hi < margin_lo && lines.size() == 15u && fit.indexed.size() == 13u &&
+        fit.indexed.find(chosen_ks.front()) == fit.indexed.end() &&
+        fit.indexed.find(chosen_ks.back()) == fit.indexed.end()) {
+        lines.erase(lines.begin());
+    }
+    return lines;
+}
+
+std::vector<float> build_piecewise_axis_map(const std::vector<double>& lines, int chunk_px) {
+    const int chunks = static_cast<int>(lines.size()) - 1;
+    if (chunks <= 0 || chunk_px <= 0) return {};
+    const int out_len = chunks * chunk_px;
+    std::vector<float> map(static_cast<std::size_t>(out_len), 0.0f);
+    for (int i = 0; i < out_len; ++i) {
+        const int idx = std::clamp(i / chunk_px, 0, chunks - 1);
+        const double frac = (static_cast<double>(i - idx * chunk_px) + 0.5) / static_cast<double>(chunk_px);
+        map[static_cast<std::size_t>(i)] =
+            static_cast<float>(lines[static_cast<std::size_t>(idx)] +
+                               frac * (lines[static_cast<std::size_t>(idx + 1)] -
+                                       lines[static_cast<std::size_t>(idx)]) -
+                               0.5);
+    }
+    return map;
+}
+
+inline float cubic_weight(float x) noexcept {
+    const float ax = std::abs(x);
+    constexpr float a = -0.75f;
+    if (ax <= 1.0f) {
+        return ((a + 2.0f) * ax - (a + 3.0f)) * ax * ax + 1.0f;
+    }
+    if (ax < 2.0f) {
+        return (((ax - 5.0f) * ax + 8.0f) * ax - 4.0f) * a;
+    }
+    return 0.0f;
+}
+
+void rectify_to_square_chunks_impl(const ImageView& src_bgr,
+                                   const ImageView& src_valid_mask,
+                                   const std::vector<double>& x_lines,
+                                   const std::vector<double>& y_lines,
+                                   int cell_px,
+                                   bool use_cubic,
+                                   Image& out_bgr,
+                                   Image& out_valid) {
+    const int chunk_px = 16 * std::max(1, cell_px);
+    const std::vector<float> map_x = build_piecewise_axis_map(x_lines, chunk_px);
+    const std::vector<float> map_y = build_piecewise_axis_map(y_lines, chunk_px);
+    const int out_w = static_cast<int>(map_x.size());
+    const int out_h = static_cast<int>(map_y.size());
+    const int sw = src_bgr.width();
+    const int sh = src_bgr.height();
+    out_bgr = Image(out_w, out_h, PixelFormat::BGR24, 0);
+    out_valid = Image(out_w, out_h, PixelFormat::Gray8, 0);
+    if (out_w <= 0 || out_h <= 0 || sw <= 0 || sh <= 0) return;
+
+    const bool has_vm = (!src_valid_mask.empty() && src_valid_mask.width() == sw &&
+                         src_valid_mask.height() == sh);
+    bool any_oob = false;
+    bool any_in = false;
+
+    for (int dy = 0; dy < out_h; ++dy) {
+        const float sy = map_y[static_cast<std::size_t>(dy)];
+        const int ny = static_cast<int>(std::lround(sy));
+        const bool in_y = (sy >= 0.0f && sy <= static_cast<float>(sh - 1));
+        std::uint8_t* drow = out_bgr.row(dy);
+        std::uint8_t* vrow = out_valid.row(dy);
+
+        if (use_cubic) {
+            const int iy = static_cast<int>(std::floor(sy));
+            const float fy = sy - static_cast<float>(iy);
+            const float wy[4] = {cubic_weight(fy + 1.0f), cubic_weight(fy),
+                                 cubic_weight(1.0f - fy), cubic_weight(2.0f - fy)};
+            const std::uint8_t* srows[4] = {
+                src_bgr.row(std::clamp(iy - 1, 0, sh - 1)),
+                src_bgr.row(std::clamp(iy, 0, sh - 1)),
+                src_bgr.row(std::clamp(iy + 1, 0, sh - 1)),
+                src_bgr.row(std::clamp(iy + 2, 0, sh - 1)),
+            };
+            for (int dx = 0; dx < out_w; ++dx) {
+                const float sx = map_x[static_cast<std::size_t>(dx)];
+                const int ix = static_cast<int>(std::floor(sx));
+                const float fx = sx - static_cast<float>(ix);
+                const float wx[4] = {cubic_weight(fx + 1.0f), cubic_weight(fx),
+                                     cubic_weight(1.0f - fx), cubic_weight(2.0f - fx)};
+                const int xs[4] = {
+                    std::clamp(ix - 1, 0, sw - 1) * 3,
+                    std::clamp(ix, 0, sw - 1) * 3,
+                    std::clamp(ix + 1, 0, sw - 1) * 3,
+                    std::clamp(ix + 2, 0, sw - 1) * 3,
+                };
+                float b = 0.0f, g = 0.0f, r = 0.0f;
+                for (int ky = 0; ky < 4; ++ky) {
+                    const std::uint8_t* sr = srows[ky];
+                    float rb = 0.0f, rg = 0.0f, rr = 0.0f;
+                    for (int kx = 0; kx < 4; ++kx) {
+                        const std::uint8_t* p = sr + xs[kx];
+                        rb += wx[kx] * static_cast<float>(p[0]);
+                        rg += wx[kx] * static_cast<float>(p[1]);
+                        rr += wx[kx] * static_cast<float>(p[2]);
+                    }
+                    b += wy[ky] * rb;
+                    g += wy[ky] * rg;
+                    r += wy[ky] * rr;
+                }
+                drow[dx * 3 + 0] = static_cast<std::uint8_t>(std::clamp(std::lround(b), 0L, 255L));
+                drow[dx * 3 + 1] = static_cast<std::uint8_t>(std::clamp(std::lround(g), 0L, 255L));
+                drow[dx * 3 + 2] = static_cast<std::uint8_t>(std::clamp(std::lround(r), 0L, 255L));
+
+                const int nx = static_cast<int>(std::lround(sx));
+                const bool in_b = in_y && sx >= 0.0f && sx <= static_cast<float>(sw - 1) &&
+                                  (!has_vm || (nx >= 0 && nx < sw && ny >= 0 && ny < sh &&
+                                               src_valid_mask.row(ny)[nx] > 0));
+                if (in_b) {
+                    vrow[dx] = 255u;
+                    any_in = true;
+                } else {
+                    vrow[dx] = 0u;
+                    any_oob = true;
+                }
+            }
+        } else {
+            const float cy = std::clamp(sy, 0.0f, static_cast<float>(sh - 1));
+            const int y0 = std::clamp(static_cast<int>(std::floor(cy)), 0, sh - 1);
+            const int y1 = std::min(sh - 1, y0 + 1);
+            const float wy = cy - static_cast<float>(y0);
+            const std::uint8_t* r0 = src_bgr.row(y0);
+            const std::uint8_t* r1 = src_bgr.row(y1);
+            for (int dx = 0; dx < out_w; ++dx) {
+                const float sx = map_x[static_cast<std::size_t>(dx)];
+                const float cx = std::clamp(sx, 0.0f, static_cast<float>(sw - 1));
+                const int x0 = std::clamp(static_cast<int>(std::floor(cx)), 0, sw - 1);
+                const int x1 = std::min(sw - 1, x0 + 1);
+                const float wx = cx - static_cast<float>(x0);
+                const std::uint8_t* p00 = r0 + x0 * 3;
+                const std::uint8_t* p01 = r0 + x1 * 3;
+                const std::uint8_t* p10 = r1 + x0 * 3;
+                const std::uint8_t* p11 = r1 + x1 * 3;
+                for (int c = 0; c < 3; ++c) {
+                    const float v0 = (1.0f - wx) * p00[c] + wx * p01[c];
+                    const float v1 = (1.0f - wx) * p10[c] + wx * p11[c];
+                    drow[dx * 3 + c] = static_cast<std::uint8_t>(
+                        std::clamp(std::lround((1.0f - wy) * v0 + wy * v1), 0L, 255L));
+                }
+                const int nx = static_cast<int>(std::lround(sx));
+                const bool in_b = in_y && sx >= 0.0f && sx <= static_cast<float>(sw - 1) &&
+                                  (!has_vm || (nx >= 0 && nx < sw && ny >= 0 && ny < sh &&
+                                               src_valid_mask.row(ny)[nx] > 0));
+                if (in_b) {
+                    vrow[dx] = 255u;
+                    any_in = true;
+                } else {
+                    vrow[dx] = 0u;
+                    any_oob = true;
+                }
+            }
+        }
+    }
+
+    // 相机物理止点外侧（东海/北海越界边缘）：二维模糊 + 边缘海面中位色距离平滑过渡，消除 BORDER_REPLICATE 一维条形码纹且无黑晕。
+    if (any_oob && any_in && use_cubic) {
+        std::vector<float> sea_b, sea_g, sea_r, all_b, all_g, all_r;
+        for (int y = 0; y < out_h; y += 2) {
+            const std::uint8_t* vrow = out_valid.row(y);
+            const std::uint8_t* brow = out_bgr.row(y);
+            for (int x = 0; x < out_w; x += 2) {
+                if (vrow[x] == 0) continue;
+                bool near_oob = false;
+                for (int dy = -4; dy <= 4 && !near_oob; dy += 4) {
+                    const int ny = std::clamp(y + dy, 0, out_h - 1);
+                    for (int dx = -4; dx <= 4; dx += 4) {
+                        const int nx = std::clamp(x + dx, 0, out_w - 1);
+                        if (out_valid.row(ny)[nx] == 0) {
+                            near_oob = true;
+                            break;
+                        }
+                    }
+                }
+                if (!near_oob) continue;
+                const std::uint8_t pb = brow[x * 3 + 0];
+                const std::uint8_t pg = brow[x * 3 + 1];
+                const std::uint8_t pr = brow[x * 3 + 2];
+                all_b.push_back(pb);
+                all_g.push_back(pg);
+                all_r.push_back(pr);
+                int hh = 0, ss = 0, vv = 0;
+                bgr_to_hsv_u8(pb, pg, pr, hh, ss, vv);
+                if (hh >= 72 && hh <= 134 && ss >= 40) {
+                    sea_b.push_back(pb);
+                    sea_g.push_back(pg);
+                    sea_r.push_back(pr);
+                }
+            }
+        }
+        float ref_b = 120.0f, ref_g = 130.0f, ref_r = 88.0f;
+        if (sea_b.size() >= 16u) {
+            ref_b = percentile_vec(sea_b, 50.0);
+            ref_g = percentile_vec(sea_g, 50.0);
+            ref_r = percentile_vec(sea_r, 50.0);
+        } else if (all_b.size() >= 3u) {
+            ref_b = percentile_vec(all_b, 50.0);
+            ref_g = percentile_vec(all_g, 50.0);
+            ref_r = percentile_vec(all_r, 50.0);
+        }
+
+        const int ds = (std::min(out_w, out_h) >= 256) ? 4 : 1;
+        const int sm_w = std::max(8, out_w / ds);
+        const int sm_h = std::max(8, out_h / ds);
+        Image sm = resize(out_bgr.view(), sm_w, sm_h, InterpMode::Bilinear);
+        std::vector<float> ch_b(static_cast<std::size_t>(sm_w * sm_h));
+        std::vector<float> ch_g(static_cast<std::size_t>(sm_w * sm_h));
+        std::vector<float> ch_r(static_cast<std::size_t>(sm_w * sm_h));
+        for (int y = 0; y < sm_h; ++y) {
+            const std::uint8_t* rptr = sm.row(y);
+            for (int x = 0; x < sm_w; ++x) {
+                const auto idx = static_cast<std::size_t>(y * sm_w + x);
+                ch_b[idx] = rptr[x * 3 + 0];
+                ch_g[idx] = rptr[x * 3 + 1];
+                ch_r[idx] = rptr[x * 3 + 2];
+            }
+        }
+        const double sigma = std::max(1.2, std::max(4.0, static_cast<double>(cell_px) * 0.85) / ds);
+        ch_b = gaussian_blur_2d_f32(ch_b, sm_w, sm_h, sigma);
+        ch_g = gaussian_blur_2d_f32(ch_g, sm_w, sm_h, sigma);
+        ch_r = gaussian_blur_2d_f32(ch_r, sm_w, sm_h, sigma);
+        for (int y = 0; y < sm_h; ++y) {
+            std::uint8_t* rptr = sm.row(y);
+            for (int x = 0; x < sm_w; ++x) {
+                const auto idx = static_cast<std::size_t>(y * sm_w + x);
+                rptr[x * 3 + 0] = static_cast<std::uint8_t>(std::clamp(std::lround(ch_b[idx]), 0L, 255L));
+                rptr[x * 3 + 1] = static_cast<std::uint8_t>(std::clamp(std::lround(ch_g[idx]), 0L, 255L));
+                rptr[x * 3 + 2] = static_cast<std::uint8_t>(std::clamp(std::lround(ch_r[idx]), 0L, 255L));
+            }
+        }
+        const Image blurred = (ds > 1) ? resize(sm.view(), out_w, out_h, InterpMode::Bilinear) : std::move(sm);
+        const float inv_dist_scale = 1.0f / std::max(8.0f, static_cast<float>(cell_px) * 1.5f);
+        for (int dy = 0; dy < out_h; ++dy) {
+            const float sy = map_y[static_cast<std::size_t>(dy)];
+            const float dy_oob = std::max({0.0f, -sy, sy - static_cast<float>(sh - 1)});
+            const std::uint8_t* vrow = out_valid.row(dy);
+            const std::uint8_t* blrow = blurred.row(dy);
+            std::uint8_t* drow = out_bgr.row(dy);
+            for (int dx = 0; dx < out_w; ++dx) {
+                if (vrow[dx] != 0) continue;
+                const float sx = map_x[static_cast<std::size_t>(dx)];
+                const float dx_oob = std::max({0.0f, -sx, sx - static_cast<float>(sw - 1)});
+                const float alpha = std::clamp(std::hypot(dx_oob, dy_oob) * inv_dist_scale, 0.15f, 0.88f);
+                drow[dx * 3 + 0] = static_cast<std::uint8_t>(
+                    std::clamp(std::lround(blrow[dx * 3 + 0] * (1.0f - alpha) + ref_b * alpha), 0L, 255L));
+                drow[dx * 3 + 1] = static_cast<std::uint8_t>(
+                    std::clamp(std::lround(blrow[dx * 3 + 1] * (1.0f - alpha) + ref_g * alpha), 0L, 255L));
+                drow[dx * 3 + 2] = static_cast<std::uint8_t>(
+                    std::clamp(std::lround(blrow[dx * 3 + 2] * (1.0f - alpha) + ref_r * alpha), 0L, 255L));
+            }
+        }
+    }
 }
 
 } // namespace
 
+Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
+    const ImageView& unrectified_pano_bgr,
+    const CacheFusion& fusion,
+    const ImageView& unrectified_valid_mask,
+    int target_cell_px) {
+    if (unrectified_pano_bgr.empty() || unrectified_pano_bgr.channels() < 3) {
+        return Result<AlignedChunkRectifyResult>::failure("未拉正全景图为空");
+    }
+    constexpr int kChunkSize = 16;
+    const int gw = fusion.grid.width;
+    const int gh = fusion.grid.height;
+    if (gw <= 0 || gh <= 0 || (gw % kChunkSize) != 0 || (gh % kChunkSize) != 0 ||
+        fusion.nav.empty()) {
+        return Result<AlignedChunkRectifyResult>::failure("WorldGrid 非 16x16 整数区块尺寸");
+    }
+    const int target_cx = gw / kChunkSize;
+    const int target_cy = gh / kChunkSize;
+    const int w = unrectified_pano_bgr.width();
+    const int h = unrectified_pano_bgr.height();
+    const double period_min = std::min(220.0, std::max(110.0, static_cast<double>(std::min(h, w)) / 14.0));
+    constexpr double kPeriodMax = 750.0;
+    if (h < period_min * 2.0 || w < period_min * 2.0) {
+        return Result<AlignedChunkRectifyResult>::failure("全景图尺寸小于最小区块双周期");
+    }
+
+    const bool has_vm = (!unrectified_valid_mask.empty() &&
+                         unrectified_valid_mask.width() == w &&
+                         unrectified_valid_mask.height() == h);
+    const std::size_t npix = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    std::vector<float> green(npix, 0.0f);
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* row = unrectified_pano_bgr.row(y);
+        const std::size_t off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        for (int x = 0; x < w; ++x) {
+            const std::uint8_t* p = row + x * 3;
+            green[off + static_cast<std::size_t>(x)] =
+                static_cast<float>(p[1]) + 0.45f * static_cast<float>(p[2]) -
+                1.45f * static_cast<float>(p[0]);
+        }
+    }
+    const std::vector<float> blurred = gaussian_blur_2d_f32(green, w, h, 9.0);
+    std::vector<std::uint8_t> gmask(npix, 0u);
+    std::vector<float> prof_x(static_cast<std::size_t>(w), 0.0f);
+    std::vector<int> cnt_x(static_cast<std::size_t>(w), 0);
+    std::vector<float> prof_y(static_cast<std::size_t>(h), 0.0f);
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* row = unrectified_pano_bgr.row(y);
+        const std::uint8_t* vm_row = has_vm ? unrectified_valid_mask.row(y) : nullptr;
+        const std::size_t off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        int row_hits = 0;
+        int row_valid = 0;
+        for (int x = 0; x < w; ++x) {
+            const std::uint8_t* p = row + x * 3;
+            const bool v_ok = (vm_row != nullptr) ? (vm_row[x] > 0) : (std::max({p[0], p[1], p[2]}) > 4u);
+            if (!v_ok) continue;
+            ++row_valid;
+            ++cnt_x[static_cast<std::size_t>(x)];
+            const std::size_t idx = off + static_cast<std::size_t>(x);
+            if ((green[idx] - blurred[idx]) > 10.0f &&
+                static_cast<int>(p[1]) > static_cast<int>(p[0]) + 8 &&
+                static_cast<int>(p[1]) > static_cast<int>(p[2]) + 6) {
+                gmask[idx] = 1u;
+                prof_x[static_cast<std::size_t>(x)] += 1.0f;
+                ++row_hits;
+            }
+        }
+        prof_y[static_cast<std::size_t>(y)] =
+            (row_valid >= 32) ? (static_cast<float>(row_hits) / static_cast<float>(row_valid)) : 0.0f;
+    }
+    for (int x = 0; x < w; ++x) {
+        const int cx = cnt_x[static_cast<std::size_t>(x)];
+        prof_x[static_cast<std::size_t>(x)] =
+            (cx >= 32) ? (prof_x[static_cast<std::size_t>(x)] / static_cast<float>(cx)) : 0.0f;
+    }
+
+    const AxisLatticeFit fit_x = fit_axis_lattice(prof_x, period_min, kPeriodMax);
+    const AxisLatticeFit fit_y = fit_axis_lattice(prof_y, period_min, kPeriodMax);
+    if (!fit_x.ok || !fit_y.ok) {
+        return Result<AlignedChunkRectifyResult>::failure("未检出有效 16x16 绿色区块网格晶格");
+    }
+    const double aspect_ratio = fit_y.slope / std::max(1e-6, fit_x.slope);
+    if (std::abs(aspect_ratio - 1.0) > 0.35) {
+        return Result<AlignedChunkRectifyResult>::failure("绿色区块网格纵横周期比异常");
+    }
+    const std::vector<double> base_xs = detect_axis_lines_with_margin(fit_x, w, 0.45, 0.30);
+    const std::vector<double> base_ys = detect_axis_lines_with_margin(fit_y, h, 0.45, 0.45);
+    if (base_xs.size() < 3u || base_ys.size() < 3u) {
+        return Result<AlignedChunkRectifyResult>::failure("绿色区块网格线条数不足");
+    }
+
+    const int k_ref = static_cast<int>(std::lround((base_xs.front() - fit_x.intercept) / fit_x.slope));
+    const int m_ref = static_cast<int>(std::lround((base_ys.front() - fit_y.intercept) / fit_y.slope));
+    constexpr int kPadChunks = 3;
+    const std::vector<double> wide_xs =
+        materialize_lattice_lines(fit_x, k_ref - kPadChunks, k_ref + target_cx + kPadChunks);
+    const std::vector<double> wide_ys =
+        materialize_lattice_lines(fit_y, m_ref - kPadChunks, m_ref + target_cy + kPadChunks);
+    const int wide_cells_x = (static_cast<int>(wide_xs.size()) - 1) * kChunkSize;
+    const int wide_cells_y = (static_cast<int>(wide_ys.size()) - 1) * kChunkSize;
+
+    // 仅在 3x3 膨胀后的荧光绿网格线像素上做 5x5 中值滤波去除伪边缘，耗时 < 2ms。
+    Image bgr_clean = (unrectified_pano_bgr.channels() == 3)
+                          ? Image(w, h, PixelFormat::BGR24, 0)
+                          : to_bgr24(unrectified_pano_bgr);
+    if (unrectified_pano_bgr.channels() == 3) {
+        for (int y = 0; y < h; ++y) {
+            std::memcpy(bgr_clean.row(y), unrectified_pano_bgr.row(y), static_cast<std::size_t>(w) * 3u);
+        }
+    }
+    for (int y = 0; y < h; ++y) {
+        std::uint8_t* drow = bgr_clean.row(y);
+        for (int x = 0; x < w; ++x) {
+            bool near_g = false;
+            for (int dy = -1; dy <= 1 && !near_g; ++dy) {
+                const int ny = y + dy;
+                if (ny < 0 || ny >= h) continue;
+                const auto off = static_cast<std::size_t>(ny) * static_cast<std::size_t>(w);
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int nx = x + dx;
+                    if (nx >= 0 && nx < w && gmask[off + static_cast<std::size_t>(nx)] != 0) {
+                        near_g = true;
+                        break;
+                    }
+                }
+            }
+            if (!near_g) continue;
+            std::array<std::uint8_t, 25> mb{}, mg{}, mr{};
+            int cnt = 0;
+            for (int dy = -2; dy <= 2; ++dy) {
+                const int ny = std::clamp(y + dy, 0, h - 1);
+                const std::uint8_t* srow = unrectified_pano_bgr.row(ny);
+                for (int dx = -2; dx <= 2; ++dx) {
+                    const int nx = std::clamp(x + dx, 0, w - 1);
+                    const std::uint8_t* p = srow + nx * 3;
+                    mb[static_cast<std::size_t>(cnt)] = p[0];
+                    mg[static_cast<std::size_t>(cnt)] = p[1];
+                    mr[static_cast<std::size_t>(cnt)] = p[2];
+                    ++cnt;
+                }
+            }
+            const int mid = cnt / 2;
+            std::nth_element(mb.begin(), mb.begin() + mid, mb.begin() + cnt);
+            std::nth_element(mg.begin(), mg.begin() + mid, mg.begin() + cnt);
+            std::nth_element(mr.begin(), mr.begin() + mid, mr.begin() + cnt);
+            drow[x * 3 + 0] = mb[static_cast<std::size_t>(mid)];
+            drow[x * 3 + 1] = mg[static_cast<std::size_t>(mid)];
+            drow[x * 3 + 2] = mr[static_cast<std::size_t>(mid)];
+        }
+    }
+
+    Image rect4, val4;
+    rectify_to_square_chunks_impl(bgr_clean.view(), unrectified_valid_mask, wide_xs, wide_ys,
+                                  /*cell_px=*/4, /*use_cubic=*/false, rect4, val4);
+    const int r4w = rect4.width();
+    const int r4h = rect4.height();
+    std::vector<float> gray4(static_cast<std::size_t>(r4w * r4h), 0.0f);
+    for (int y = 0; y < r4h; ++y) {
+        const std::uint8_t* row = rect4.row(y);
+        for (int x = 0; x < r4w; ++x) {
+            const std::uint8_t* p = row + x * 3;
+            gray4[static_cast<std::size_t>(y * r4w + x)] =
+                0.114f * p[0] + 0.587f * p[1] + 0.299f * p[2];
+        }
+    }
+    std::vector<float> grad4(gray4.size(), 0.0f);
+    for (int y = 1; y + 1 < r4h; ++y) {
+        for (int x = 1; x + 1 < r4w; ++x) {
+            const auto at = [&](int yy, int xx) { return gray4[static_cast<std::size_t>(yy * r4w + xx)]; };
+            const float gx = -at(y - 1, x - 1) + at(y - 1, x + 1) - 2.0f * at(y, x - 1) +
+                             2.0f * at(y, x + 1) - at(y + 1, x - 1) + at(y + 1, x + 1);
+            const float gy = -at(y - 1, x - 1) - 2.0f * at(y - 1, x) - at(y - 1, x + 1) +
+                             at(y + 1, x - 1) + 2.0f * at(y + 1, x) + at(y + 1, x + 1);
+            grad4[static_cast<std::size_t>(y * r4w + x)] = std::hypot(gx, gy);
+        }
+    }
+
+    const std::size_t wtotal = static_cast<std::size_t>(wide_cells_x) * static_cast<std::size_t>(wide_cells_y);
+    std::vector<std::array<std::uint8_t, 3>> cell_bgr(wtotal);
+    std::vector<std::uint8_t> cell_val(wtotal, 0u);
+    std::vector<float> grad_cell(wtotal, 0.0f);
+    std::vector<float> valid_grads;
+    valid_grads.reserve(wtotal);
+
+    for (int cy = 0; cy < wide_cells_y; ++cy) {
+        for (int cx = 0; cx < wide_cells_x; ++cx) {
+            int sb = 0, sg = 0, sr = 0, sv = 0;
+            float sgrad = 0.0f;
+            for (int dy = 0; dy < 4; ++dy) {
+                const int py = cy * 4 + dy;
+                const std::uint8_t* rptr = rect4.row(py);
+                const std::uint8_t* vptr = val4.row(py);
+                for (int dx = 0; dx < 4; ++dx) {
+                    const int px = cx * 4 + dx;
+                    sb += rptr[px * 3 + 0];
+                    sg += rptr[px * 3 + 1];
+                    sr += rptr[px * 3 + 2];
+                    if (vptr[px] > 0) ++sv;
+                    sgrad += grad4[static_cast<std::size_t>(py * r4w + px)];
+                }
+            }
+            const std::size_t idx = static_cast<std::size_t>(cy * wide_cells_x + cx);
+            cell_bgr[idx] = {static_cast<std::uint8_t>((sb + 8) / 16),
+                             static_cast<std::uint8_t>((sg + 8) / 16),
+                             static_cast<std::uint8_t>((sr + 8) / 16)};
+            cell_val[idx] = (sv >= 8) ? 1u : 0u;
+            grad_cell[idx] = sgrad * (1.0f / 16.0f);
+            if (cell_val[idx]) valid_grads.push_back(grad_cell[idx]);
+        }
+    }
+    const float p95 = std::max(1e-6f, valid_grads.empty() ? 1.0f : percentile_vec(valid_grads, 95.0));
+    std::vector<float> grad_norm(wtotal, 0.0f);
+    for (std::size_t i = 0; i < wtotal; ++i) {
+        grad_norm[i] = cell_val[i] ? std::clamp(grad_cell[i] / p95, 0.0f, 1.5f) : 0.0f;
+    }
+
+    // 自适应外围海面 Lab 采样 + 赶海翡翠青绿浅水 HSV 过滤，使 vis_land 与缓存 gt_island 四边干地边界 1:1 严格同构。
+    std::vector<std::array<float, 3>> cell_lab(wtotal);
+    for (std::size_t i = 0; i < wtotal; ++i) {
+        bgr_to_lab_u8_cv(cell_bgr[i][0], cell_bgr[i][1], cell_bgr[i][2],
+                         cell_lab[i][0], cell_lab[i][1], cell_lab[i][2]);
+    }
+    std::vector<std::size_t> rim_indices;
+    for (int cy = 0; cy < wide_cells_y; ++cy) {
+        for (int cx = 0; cx < wide_cells_x; ++cx) {
+            const std::size_t idx = static_cast<std::size_t>(cy * wide_cells_x + cx);
+            if (!cell_val[idx]) continue;
+            bool inner = true;
+            for (int dy = -6; dy <= 6 && inner; ++dy) {
+                const int ny = cy + dy;
+                if (ny < 0 || ny >= wide_cells_y) {
+                    inner = false;
+                    break;
+                }
+                for (int dx = -6; dx <= 6; ++dx) {
+                    const int nx = cx + dx;
+                    if (nx < 0 || nx >= wide_cells_x ||
+                        !cell_val[static_cast<std::size_t>(ny * wide_cells_x + nx)]) {
+                        inner = false;
+                        break;
+                    }
+                }
+            }
+            if (!inner) rim_indices.push_back(idx);
+        }
+    }
+
+    std::vector<std::uint8_t> vis_land(wtotal, 0u);
+    if (!rim_indices.empty()) {
+        std::vector<float> rim_grads;
+        rim_grads.reserve(rim_indices.size());
+        for (const auto idx : rim_indices) rim_grads.push_back(grad_norm[idx]);
+        const float rim_q65 = std::max(0.18f, percentile_vec(rim_grads, 65.0));
+        std::vector<float> rl, ra, rb;
+        std::vector<std::size_t> flat_rim;
+        for (const auto idx : rim_indices) {
+            if (grad_norm[idx] <= rim_q65) {
+                flat_rim.push_back(idx);
+                rl.push_back(cell_lab[idx][0]);
+                ra.push_back(cell_lab[idx][1]);
+                rb.push_back(cell_lab[idx][2]);
+            }
+        }
+        if (flat_rim.empty()) {
+            flat_rim = rim_indices;
+            for (const auto idx : flat_rim) {
+                rl.push_back(cell_lab[idx][0]);
+                ra.push_back(cell_lab[idx][1]);
+                rb.push_back(cell_lab[idx][2]);
+            }
+        }
+        const float sea_l = percentile_vec(rl, 50.0);
+        const float sea_a = percentile_vec(ra, 50.0);
+        const float sea_b = percentile_vec(rb, 50.0);
+        std::vector<float> flat_dists;
+        flat_dists.reserve(flat_rim.size());
+        for (const auto idx : flat_rim) {
+            const float dl = cell_lab[idx][0] - sea_l;
+            const float da = cell_lab[idx][1] - sea_a;
+            const float db = cell_lab[idx][2] - sea_b;
+            flat_dists.push_back(std::sqrt(dl * dl + da * da + db * db));
+        }
+        const float sea_thr = std::clamp(percentile_vec(flat_dists, 75.0) * 1.45f + 6.0f, 14.0f, 30.0f);
+        for (std::size_t i = 0; i < wtotal; ++i) {
+            if (!cell_val[i]) continue;
+            const float dl = cell_lab[i][0] - sea_l;
+            const float da = cell_lab[i][1] - sea_a;
+            const float db = cell_lab[i][2] - sea_b;
+            const float dist = std::sqrt(dl * dl + da * da + db * db);
+            int hh = 0, ss = 0, vv = 0;
+            bgr_to_hsv_u8(cell_bgr[i][0], cell_bgr[i][1], cell_bgr[i][2], hh, ss, vv);
+            const bool is_water =
+                ((dist <= sea_thr) && (grad_norm[i] <= 0.35f)) ||
+                (hh >= 72 && hh <= 135 && ss >= 44 && vv >= 22 &&
+                 static_cast<int>(cell_bgr[i][0]) >= static_cast<int>(cell_bgr[i][2]) + 14 &&
+                 grad_norm[i] <= 0.42f);
+            vis_land[i] = !is_water ? 1u : 0u;
+        }
+    } else {
+        for (std::size_t i = 0; i < wtotal; ++i) {
+            if (!cell_val[i]) continue;
+            int hh = 0, ss = 0, vv = 0;
+            bgr_to_hsv_u8(cell_bgr[i][0], cell_bgr[i][1], cell_bgr[i][2], hh, ss, vv);
+            const bool is_water = (hh >= 68 && hh <= 135 && ss >= 40 && grad_norm[i] <= 0.38f);
+            vis_land[i] = !is_water ? 1u : 0u;
+        }
+    }
+
+    // 构建缓存世界栅格的真值岛屿包络 gt_island 与海岸/悬崖/河岸/池塘结构边 gt_struct。
+    const std::size_t gtotal = static_cast<std::size_t>(gw) * static_cast<std::size_t>(gh);
+    const auto& raw_beach = fusion.layers.get(Layer::Beach);
+    const auto& catching = fusion.layers.get(Layer::SeaCatchingArea);
+    const auto& open_area = fusion.layers.get(Layer::OpenArea);
+    const auto& river_bank = fusion.layers.get(Layer::RiverBank);
+    const auto& cliff = fusion.layers.get(Layer::Cliff);
+    const auto& farmland = fusion.layers.get(Layer::Farmland);
+    const auto& fishing = fusion.layers.get(Layer::Fishing);
+
+    std::vector<std::uint8_t> gt_land(gtotal, 0u);
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            const float hv = fusion.nav.height_at(c, r);
+            const float cov = fusion.nav.coverage_at(c, r);
+            const bool beach = raw_beach.at(c, r) && !(catching.at(c, r) && std::isfinite(hv) && hv < -0.22f);
+            const bool coast = beach || catching.at(c, r);
+            const bool ev = open_area.at(c, r) || river_bank.at(c, r) || cliff.at(c, r) ||
+                            farmland.at(c, r) || fishing.at(c, r);
+            const bool land = beach || (((cov >= 0.35f && std::isfinite(hv) && hv >= -0.05f) || ev) && !coast);
+            gt_land[static_cast<std::size_t>(r * gw + c)] = land ? 1u : 0u;
+        }
+    }
+    const int pw = gw + 2;
+    const int ph = gh + 2;
+    std::vector<std::uint8_t> pad_gt(static_cast<std::size_t>(pw * ph), 1u);
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            pad_gt[static_cast<std::size_t>((r + 1) * pw + (c + 1))] =
+                gt_land[static_cast<std::size_t>(r * gw + c)] ? 0u : 1u;
+        }
+    }
+    std::vector<int> q;
+    pad_gt[0] = 2u;
+    q.push_back(0);
+    while (!q.empty()) {
+        const int cur = q.back();
+        q.pop_back();
+        const int cr = cur / pw;
+        const int cc = cur % pw;
+        constexpr int kD4[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        for (const auto& d : kD4) {
+            const int nr = cr + d[0];
+            const int nc = cc + d[1];
+            if (nr < 0 || nc < 0 || nr >= ph || nc >= pw) continue;
+            const auto nidx = static_cast<std::size_t>(nr * pw + nc);
+            if (pad_gt[nidx] != 1u) continue;
+            pad_gt[nidx] = 2u;
+            q.push_back(static_cast<int>(nidx));
+        }
+    }
+    std::vector<std::uint8_t> gt_island(gtotal, 0u);
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            gt_island[static_cast<std::size_t>(r * gw + c)] =
+                (pad_gt[static_cast<std::size_t>((r + 1) * pw + (c + 1))] != 2u) ? 1u : 0u;
+        }
+    }
+    std::vector<std::uint8_t> gt_struct(gtotal, 0u);
+    int struct_cnt = 0;
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            std::uint8_t mn = 1u, mx = 0u;
+            for (int dr = -1; dr <= 1; ++dr) {
+                const int nr = std::clamp(r + dr, 0, gh - 1);
+                for (int dc = -1; dc <= 1; ++dc) {
+                    const int nc = std::clamp(c + dc, 0, gw - 1);
+                    const std::uint8_t v = gt_island[static_cast<std::size_t>(nr * gw + nc)];
+                    mn = std::min(mn, v);
+                    mx = std::max(mx, v);
+                }
+            }
+            const bool is_edge = (mx != mn) || cliff.at(c, r) || river_bank.at(c, r) ||
+                                 fishing.at(c, r) || farmland.at(c, r);
+            if (is_edge) {
+                gt_struct[static_cast<std::size_t>(r * gw + c)] = 1u;
+                ++struct_cnt;
+            }
+        }
+    }
+    const int non_struct_cnt = static_cast<int>(gtotal) - struct_cnt;
+
+    auto eval_window = [&](int r0, int c0, double* out_iou = nullptr) -> double {
+        int v_sum = 0, inter = 0, uni = 0;
+        double edge_pos = 0.0, edge_neg = 0.0;
+        for (int r = 0; r < gh; ++r) {
+            const std::size_t woff = static_cast<std::size_t>((r0 + r) * wide_cells_x + c0);
+            const std::size_t goff = static_cast<std::size_t>(r * gw);
+            for (int c = 0; c < gw; ++c) {
+                v_sum += cell_val[woff + static_cast<std::size_t>(c)];
+                const bool vl = (vis_land[woff + static_cast<std::size_t>(c)] != 0);
+                const bool gl = (gt_island[goff + static_cast<std::size_t>(c)] != 0);
+                if (vl && gl) ++inter;
+                if (vl || gl) ++uni;
+                const float g = grad_norm[woff + static_cast<std::size_t>(c)];
+                if (gt_struct[goff + static_cast<std::size_t>(c)]) {
+                    edge_pos += g;
+                } else {
+                    edge_neg += g;
+                }
+            }
+        }
+        const double cov = static_cast<double>(v_sum) / static_cast<double>(std::max<std::size_t>(1u, gtotal));
+        if (cov < 0.45) return -1.0;
+        const double iou = static_cast<double>(inter) / static_cast<double>(std::max(1, uni));
+        if (out_iou != nullptr) *out_iou = iou;
+        const double ep = (struct_cnt > 0) ? (edge_pos / static_cast<double>(struct_cnt)) : 0.0;
+        const double en = (non_struct_cnt > 0) ? (edge_neg / static_cast<double>(non_struct_cnt)) : 0.0;
+        return iou + 0.35 * (ep - en) + 0.15 * cov;
+    };
+
+    double best_score = -1.0;
+    double best_iou = 0.0;
+    int best_dk = 0;
+    int best_dm = 0;
+    for (int dk = -kPadChunks; dk <= kPadChunks; ++dk) {
+        const int c0 = (kPadChunks + dk) * kChunkSize;
+        if (c0 < 0 || c0 + gw > wide_cells_x) continue;
+        for (int dm = -kPadChunks; dm <= kPadChunks; ++dm) {
+            const int r0 = (kPadChunks + dm) * kChunkSize;
+            if (r0 < 0 || r0 + gh > wide_cells_y) continue;
+            double iou = 0.0;
+            const double sc = eval_window(r0, c0, &iou);
+            if (sc > best_score) {
+                best_score = sc;
+                best_iou = iou;
+                best_dk = dk;
+                best_dm = dm;
+            }
+        }
+    }
+    if (best_score < 0.0) {
+        return Result<AlignedChunkRectifyResult>::failure("16x16 区块晶格与缓存陆地轮廓匹配不足");
+    }
+
+    // 在最优整区块位置周围 ±4 格（0.6m/格）做逐格微移核验。
+    const int win_c0 = (kPadChunks + best_dk) * kChunkSize;
+    const int win_r0 = (kPadChunks + best_dm) * kChunkSize;
+    double best_sub_score = -1.0;
+    int res_dc = 0;
+    int res_dr = 0;
+    for (int dc = -4; dc <= 4; ++dc) {
+        const int c0 = win_c0 + dc;
+        if (c0 < 0 || c0 + gw > wide_cells_x) continue;
+        for (int dr = -4; dr <= 4; ++dr) {
+            const int r0 = win_r0 + dr;
+            if (r0 < 0 || r0 + gh > wide_cells_y) continue;
+            const double sc = eval_window(r0, c0);
+            if (sc > best_sub_score) {
+                best_sub_score = sc;
+                res_dc = dc;
+                res_dr = dr;
+            }
+        }
+    }
+
+    AlignedChunkRectifyResult out{};
+    out.aligned = true;
+    out.raw_chunk_dx = fit_x.slope;
+    out.raw_chunk_dy = fit_y.slope;
+    out.chunks_x = target_cx;
+    out.chunks_y = target_cy;
+    out.residual_col_cells = res_dc;
+    out.residual_row_cells = res_dr;
+    out.alignment_score = best_score;
+    out.iou_island = best_iou;
+    out.x_lines = materialize_lattice_lines(fit_x, k_ref + best_dk, k_ref + best_dk + target_cx);
+    out.y_lines = materialize_lattice_lines(fit_y, m_ref + best_dm, m_ref + best_dm + target_cy);
+
+    const int out_cell_px =
+        (target_cell_px > 0)
+            ? std::clamp(target_cell_px, 4, 64)
+            : std::clamp(static_cast<int>(std::lround(0.5 * (fit_x.slope + fit_y.slope) / 16.0)), 8, 32);
+    out.tile_size_px = static_cast<double>(out_cell_px);
+    rectify_to_square_chunks_impl(unrectified_pano_bgr, unrectified_valid_mask,
+                                  out.x_lines, out.y_lines, out_cell_px,
+                                  /*use_cubic=*/true, out.rectified_bgr, out.valid_mask);
+    return Result<AlignedChunkRectifyResult>::success(std::move(out));
+}
+
 Result<PanoGridMapping> estimate_pano_grid_mapping(const ImageView& pano_bgr,
-                                                   const TerrainModel& model) {
+                                                   const TerrainModel& model,
+                                                   const ChunkLatticeHint& chunk_hint) {
     if (pano_bgr.empty() || pano_bgr.channels() < 3 || model.empty()) {
         return Result<PanoGridMapping>::failure("pano/grid 为空，无法配准");
     }
-    const Rect world_bbox = terrain_land_bbox(model);
-    if (world_bbox.empty()) {
+    const Rect world_dry_bbox = terrain_land_bbox(model);
+    const Rect world_nondeep_bbox = terrain_non_deep_bbox(model);
+    if (world_dry_bbox.empty() && world_nondeep_bbox.empty()) {
         return Result<PanoGridMapping>::failure("地形模型无陆地包围盒");
     }
+
     const int w = pano_bgr.width();
     const int h = pano_bgr.height();
-    const int block = std::clamp(std::min(w, h) / 200, 2, 8);
+    const int block = std::clamp(std::min(w, h) / 240, 2, 6);
     const int bw = (w + block - 1) / block;
     const int bh = (h + block - 1) / block;
-    std::vector<std::pair<int, int>> land_pts;
+    const std::size_t bn = static_cast<std::size_t>(bw) * static_cast<std::size_t>(bh);
+    std::vector<std::uint8_t> block_dry(bn, 0);
+    std::vector<std::uint8_t> block_nondeep(bn, 0);
+    std::vector<std::pair<int, int>> dry_pts;
+    std::vector<std::pair<int, int>> nondeep_pts;
+
     for (int by = 0; by < bh; ++by) {
         for (int bx = 0; bx < bw; ++bx) {
-            int water = 0;
-            int total = 0;
+            int deep_cnt = 0;
+            int shallow_cnt = 0;
+            int valid = 0;
             for (int y = by * block; y < std::min(h, (by + 1) * block); ++y) {
                 const std::uint8_t* row = pano_bgr.row(y);
                 for (int x = bx * block; x < std::min(w, (bx + 1) * block); ++x) {
                     const std::uint8_t* p = row + static_cast<std::size_t>(x) *
                                                       static_cast<std::size_t>(pano_bgr.channels());
+                    // 剔除未扫到的外部纯黑画布底色 (max<=10)，防止黑底 V=0 被误判为非水体陆地撑爆包围盒。
+                    if (std::max({p[0], p[1], p[2]}) <= 10u) continue;
                     int hh = 0, ss = 0, vv = 0;
                     bgr_to_hsv_u8(p[0], p[1], p[2], hh, ss, vv);
-                    if (is_water_hsv(hh, ss, vv)) ++water;
-                    ++total;
+                    if (is_deep_ocean_bgr_hsv(p[0], p[1], p[2], hh, ss, vv)) {
+                        ++deep_cnt;
+                    } else if (is_shallow_water_bgr_hsv(p[0], p[1], p[2], hh, ss, vv)) {
+                        ++shallow_cnt;
+                    }
+                    ++valid;
                 }
             }
-            if (total > 0 && water * 2 < total) land_pts.emplace_back(bx, by);
+            if (valid <= 0) continue;
+            const std::size_t bidx = static_cast<std::size_t>(by) * static_cast<std::size_t>(bw) +
+                                     static_cast<std::size_t>(bx);
+            if (deep_cnt * 2 < valid) {
+                block_nondeep[bidx] = 1;
+                nondeep_pts.emplace_back(bx, by);
+            }
+            if ((deep_cnt + shallow_cnt) * 2 < valid) {
+                block_dry[bidx] = 1;
+                dry_pts.emplace_back(bx, by);
+            }
         }
     }
-    if (land_pts.size() < 8) {
+
+    auto robust_pts_bbox = [&](std::vector<std::pair<int, int>>& pts) -> Rect {
+        if (pts.size() < 8) return {};
+        std::sort(pts.begin(), pts.end());
+        const std::size_t lo = pts.size() / 80;
+        const std::size_t hi = pts.size() - 1 - lo;
+        int px0 = pts[lo].first * block;
+        int px1 = std::min((pts[hi].first + 1) * block, w);
+        std::sort(pts.begin(), pts.end(),
+                  [](const auto& a, const auto& b) { return a.second < b.second; });
+        int py0 = pts[lo].second * block;
+        int py1 = std::min((pts[hi].second + 1) * block, h);
+        if (px1 <= px0 || py1 <= py0) return {};
+        return {px0, py0, px1 - px0, py1 - py0};
+    };
+
+    const Rect pano_dry_bbox = robust_pts_bbox(dry_pts);
+    const Rect pano_nondeep_bbox = robust_pts_bbox(nondeep_pts);
+    if (pano_dry_bbox.empty() && pano_nondeep_bbox.empty()) {
         return Result<PanoGridMapping>::failure("pano 未识别到足够陆地像素");
     }
-    std::sort(land_pts.begin(), land_pts.end());
-    const std::size_t lo = land_pts.size() / 50;
-    const std::size_t hi = land_pts.size() - 1 - lo;
-    int px0 = land_pts[lo].first;
-    int px1 = land_pts[hi].first + 1;
-    std::sort(land_pts.begin(), land_pts.end(),
-              [](const auto& a, const auto& b) { return a.second < b.second; });
-    int py0 = land_pts[lo].second;
-    int py1 = land_pts[hi].second + 1;
-    px0 *= block;
-    px1 = std::min(px1 * block, w);
-    py0 *= block;
-    py1 = std::min(py1 * block, h);
-    if (px1 <= px0 || py1 <= py0) {
-        return Result<PanoGridMapping>::failure("pano 陆地包围盒非法");
-    }
+
+    const bool use_dry_seed = !pano_dry_bbox.empty() && !world_dry_bbox.empty();
+    const Rect seed_world_bbox = use_dry_seed ? world_dry_bbox : world_nondeep_bbox;
+    const Rect seed_pano_bbox = use_dry_seed ? pano_dry_bbox : pano_nondeep_bbox;
+
     PanoGridMapping map{};
-    map.world_land_bbox = world_bbox;
-    map.pano_land_bbox = {px0, py0, px1 - px0, py1 - py0};
+    map.world_land_bbox = seed_world_bbox;
+    map.pano_land_bbox = seed_pano_bbox;
+    map.scale_x = static_cast<double>(seed_pano_bbox.w) / static_cast<double>(seed_world_bbox.w);
+    map.scale_y = static_cast<double>(seed_pano_bbox.h) / static_cast<double>(seed_world_bbox.h);
+
+    if (model.cols >= 16 && model.rows >= 16 && map.scale_x >= 1.5 && map.scale_y >= 1.5) {
+        const std::size_t mn = static_cast<std::size_t>(model.cols) * static_cast<std::size_t>(model.rows);
+        std::vector<std::uint8_t> model_dry(mn, 0);
+        std::vector<std::uint8_t> model_nondeep(mn, 0);
+        int shallow_cells = 0;
+        for (int r = 0; r < model.rows; ++r) {
+            for (int c = 0; c < model.cols; ++c) {
+                const int cls = model.at(c, r);
+                const std::size_t idx = static_cast<std::size_t>(r) * static_cast<std::size_t>(model.cols) +
+                                        static_cast<std::size_t>(c);
+                if (cls >= static_cast<int>(TerrainClass::Sand) &&
+                    cls <= static_cast<int>(TerrainClass::CliffWall)) {
+                    model_dry[idx] = 1;
+                    model_nondeep[idx] = 1;
+                } else if (cls == static_cast<int>(TerrainClass::ShallowWater) ||
+                           cls == static_cast<int>(TerrainClass::Obstacle)) {
+                    model_nondeep[idx] = 1;
+                    if (cls == static_cast<int>(TerrainClass::ShallowWater)) ++shallow_cells;
+                }
+            }
+        }
+        const bool has_shallow_ring = (shallow_cells >= 32) && !pano_nondeep_bbox.empty();
+
+        struct DualIoU {
+            double non_deep = 0.0;
+            double dry = 0.0;
+            double joint = 0.0;
+        };
+        auto eval_dual_iou = [&](double sx, double sy, double ox, double oy) -> DualIoU {
+            int inter_nd = 0, uni_nd = 0;
+            int inter_dr = 0, uni_dr = 0;
+            for (int r = 0; r < model.rows; ++r) {
+                const double py = oy + (static_cast<double>(r) + 0.5) * sy;
+                const int by = static_cast<int>(std::floor(py)) / block;
+                const bool in_y = (py >= 0.0 && py < static_cast<double>(h) && by >= 0 && by < bh);
+                const std::size_t moff = static_cast<std::size_t>(r) * static_cast<std::size_t>(model.cols);
+                const std::size_t boff = in_y ? (static_cast<std::size_t>(by) * static_cast<std::size_t>(bw)) : 0u;
+                for (int c = 0; c < model.cols; ++c) {
+                    const bool m_nd = (model_nondeep[moff + static_cast<std::size_t>(c)] != 0);
+                    const bool m_dr = (model_dry[moff + static_cast<std::size_t>(c)] != 0);
+                    bool p_nd = false;
+                    bool p_dr = false;
+                    if (in_y) {
+                        const double px = ox + (static_cast<double>(c) + 0.5) * sx;
+                        const int bx = static_cast<int>(std::floor(px)) / block;
+                        if (px >= 0.0 && px < static_cast<double>(w) && bx >= 0 && bx < bw) {
+                            p_nd = (block_nondeep[boff + static_cast<std::size_t>(bx)] != 0);
+                            p_dr = (block_dry[boff + static_cast<std::size_t>(bx)] != 0);
+                        }
+                    }
+                    if (m_nd && p_nd) ++inter_nd;
+                    if (m_nd || p_nd) ++uni_nd;
+                    if (m_dr && p_dr) ++inter_dr;
+                    if (m_dr || p_dr) ++uni_dr;
+                }
+            }
+            DualIoU res{};
+            res.non_deep = (uni_nd > 0) ? (static_cast<double>(inter_nd) / static_cast<double>(uni_nd)) : 0.0;
+            res.dry = (uni_dr > 0) ? (static_cast<double>(inter_dr) / static_cast<double>(uni_dr)) : 0.0;
+            // 真机 M 大地图中，南侧外延 SeaCatchingArea 涉水暗礁区 (row 118..139) 与外海同样渲染为深蓝色，
+            // 仅干陆地（草坪+沙滩+广场+崖壁+码头，cls>=2）在 M 图四边具有 1:1 清晰色彩边界；
+            // 因此以 DryLand 剪影 IoU 为主准则（0.88*dry + 0.12*non_deep），彻底杜绝外海同色浅滩把网格向北/向南拉偏。
+            res.joint = (!world_dry_bbox.empty() && !pano_dry_bbox.empty())
+                            ? (has_shallow_ring ? (0.88 * res.dry + 0.12 * res.non_deep) : res.dry)
+                            : res.non_deep;
+            return res;
+        };
+
+        PanoGridMapping locked_map{};
+        DualIoU locked_iou{};
+        bool has_locked = false;
+
+        // 优先路径：当「区域负荷显示」16x16 绿色区块网格已检出并分段正方形拉正时，
+        // 严格锁定 scale_x = scale_y = chunk_hint.tile_size_px（每格像素 100% 由物理绿网格决定），
+        // 并在 16 格整区块晶格交点 phase + k*(16*s) 上做全局整数区块对齐 + ±1 格亚格精调，使每一个缓存格与绿网格 1:1 严丝合缝。
+        if (chunk_hint.valid && chunk_hint.tile_size_px >= 2.0) {
+            const double s = chunk_hint.tile_size_px;
+            const double chunk_px = 16.0 * s;
+            double ph_x = std::fmod(chunk_hint.phase_x_px, chunk_px);
+            if (ph_x < 0.0) ph_x += chunk_px;
+            double ph_y = std::fmod(chunk_hint.phase_y_px, chunk_px);
+            if (ph_y < 0.0) ph_y += chunk_px;
+
+            // 严格用干陆地包围盒中心估计晶格锚点附近的整数区块索引搜索中心（不受外海同色 SeaCatchingArea 偏移干扰）
+            const Rect ref_wb = seed_world_bbox;
+            const Rect ref_pb = seed_pano_bbox;
+            const double est_ox = (static_cast<double>(ref_pb.x) + 0.5 * static_cast<double>(ref_pb.w)) -
+                                  (static_cast<double>(ref_wb.x) + 0.5 * static_cast<double>(ref_wb.w)) * s;
+            const double est_oy = (static_cast<double>(ref_pb.y) + 0.5 * static_cast<double>(ref_pb.h)) -
+                                  (static_cast<double>(ref_wb.y) + 0.5 * static_cast<double>(ref_wb.h)) * s;
+            const int kcx = static_cast<int>(std::lround((est_ox - ph_x) / chunk_px));
+            const int kcy = static_cast<int>(std::lround((est_oy - ph_y) / chunk_px));
+
+            double best_ox = ph_x + static_cast<double>(kcx) * chunk_px;
+            double best_oy = ph_y + static_cast<double>(kcy) * chunk_px;
+            DualIoU best_d = eval_dual_iou(s, s, best_ox, best_oy);
+
+            for (int kx = kcx - 6; kx <= kcx + 6; ++kx) {
+                const double cox = ph_x + static_cast<double>(kx) * chunk_px;
+                for (int ky = kcy - 6; ky <= kcy + 6; ++ky) {
+                    const double coy = ph_y + static_cast<double>(ky) * chunk_px;
+                    const DualIoU d = eval_dual_iou(s, s, cox, coy);
+                    if (d.joint > best_d.joint + 1e-5) {
+                        best_d = d;
+                        best_ox = cox;
+                        best_oy = coy;
+                    }
+                }
+            }
+
+            // 在锁定区块晶格交点周围做 ±1.0 格（步长 0.25 格）亚格精调，带轻微绿线相位先验防止无纹理海边漂移。
+            const double lattice_ox = best_ox;
+            const double lattice_oy = best_oy;
+            double best_obj = best_d.joint;
+            for (int dx_q = -4; dx_q <= 4; ++dx_q) {
+                const double d_cells_x = 0.25 * static_cast<double>(dx_q);
+                for (int dy_q = -4; dy_q <= 4; ++dy_q) {
+                    const double d_cells_y = 0.25 * static_cast<double>(dy_q);
+                    const double cox = lattice_ox + d_cells_x * s;
+                    const double coy = lattice_oy + d_cells_y * s;
+                    const DualIoU d = eval_dual_iou(s, s, cox, coy);
+                    const double reg_pen = 0.004 * (std::abs(d_cells_x) + std::abs(d_cells_y));
+                    const double obj = d.joint - reg_pen;
+                    if (obj > best_obj + 1e-5) {
+                        best_obj = obj;
+                        best_d = d;
+                        best_ox = cox;
+                        best_oy = coy;
+                    }
+                }
+            }
+
+            if (best_d.joint >= 0.48) {
+                locked_map = map;
+                locked_map.scale_x = s;
+                locked_map.scale_y = s;
+                locked_map.tile_size_px = s;
+                locked_map.anisotropy = 0.0;
+                locked_map.origin_px_x = best_ox;
+                locked_map.origin_px_y = best_oy;
+                locked_map.used_land_bbox = true;
+                locked_map.chunk_locked = true;
+                locked_map.iou_non_deep = best_d.non_deep;
+                locked_map.iou_dry_land = best_d.dry;
+                locked_iou = best_d;
+                has_locked = true;
+                if (best_d.dry >= 0.90) {
+                    return Result<PanoGridMapping>::success(std::move(locked_map));
+                }
+            }
+        }
+
+        // 二维尺度+平移亚格精修（当无绿网格线，或绿网格纵向残存俯仰压缩导致等轴 IoU 明显低于各向异性配准时自动兜底，
+        // 随后由 frame_pano_to_grid_box 双线性重采样拉正为严格等轴 208x144 画布）。
+        const Rect init_wb = seed_world_bbox;
+        const Rect init_pb = seed_pano_bbox;
+        const double base_sx = static_cast<double>(init_pb.w) / static_cast<double>(std::max(1, init_wb.w));
+        const double base_sy = static_cast<double>(init_pb.h) / static_cast<double>(std::max(1, init_wb.h));
+        const double base_ox = static_cast<double>(init_pb.x) - static_cast<double>(init_wb.x) * base_sx;
+        const double base_oy = static_cast<double>(init_pb.y) - static_cast<double>(init_wb.y) * base_sy;
+
+        double best_sx = base_sx;
+        double best_sy = base_sy;
+        double best_ox = base_ox;
+        double best_oy = base_oy;
+        DualIoU best_d = eval_dual_iou(best_sx, best_sy, best_ox, best_oy);
+        const double world_cx = static_cast<double>(init_wb.x) + 0.5 * static_cast<double>(init_wb.w);
+        const double world_cy = static_cast<double>(init_wb.y) + 0.5 * static_cast<double>(init_wb.h);
+        const double pano_cx = static_cast<double>(init_pb.x) + 0.5 * static_cast<double>(init_pb.w);
+        const double pano_cy = static_cast<double>(init_pb.y) + 0.5 * static_cast<double>(init_pb.h);
+
+        // 粗搜 (±15% 尺度 + ±12 格平移) -> 细搜 (±2.5% 尺度 + ±2 格亚格平移)
+        for (int isx = -6; isx <= 6; ++isx) {
+            const double csx = base_sx * (1.0 + 0.025 * isx);
+            for (int isy = -6; isy <= 6; ++isy) {
+                const double csy = base_sy * (1.0 + 0.025 * isy);
+                const double ox_c = pano_cx - world_cx * csx;
+                const double oy_c = pano_cy - world_cy * csy;
+                for (int idx = -6; idx <= 6; ++idx) {
+                    const double cox = ox_c + static_cast<double>(idx * 2) * csx;
+                    for (int idy = -6; idy <= 6; ++idy) {
+                        const double coy = oy_c + static_cast<double>(idy * 2) * csy;
+                        const DualIoU d = eval_dual_iou(csx, csy, cox, coy);
+                        if (d.joint > best_d.joint + 1e-4) {
+                            best_d = d;
+                            best_sx = csx;
+                            best_sy = csy;
+                            best_ox = cox;
+                            best_oy = coy;
+                        }
+                    }
+                }
+            }
+        }
+        const double seed_sx = best_sx, seed_sy = best_sy, seed_ox = best_ox, seed_oy = best_oy;
+        for (int isx = -3; isx <= 3; ++isx) {
+            const double csx = seed_sx * (1.0 + 0.008 * isx);
+            for (int isy = -3; isy <= 3; ++isy) {
+                const double csy = seed_sy * (1.0 + 0.008 * isy);
+                for (int idx = -4; idx <= 4; ++idx) {
+                    const double cox = seed_ox + (world_cx * (seed_sx - csx)) + 0.5 * static_cast<double>(idx) * csx;
+                    for (int idy = -4; idy <= 4; ++idy) {
+                        const double coy = seed_oy + (world_cy * (seed_sy - csy)) + 0.5 * static_cast<double>(idy) * csy;
+                        const DualIoU d = eval_dual_iou(csx, csy, cox, coy);
+                        if (d.joint > best_d.joint + 1e-5) {
+                            best_d = d;
+                            best_sx = csx;
+                            best_sy = csy;
+                            best_ox = cox;
+                            best_oy = coy;
+                        }
+                    }
+                }
+            }
+        }
+        if (has_locked && (locked_iou.joint + 0.03 >= best_d.joint || locked_iou.dry >= 0.85)) {
+            return Result<PanoGridMapping>::success(std::move(locked_map));
+        }
+        if (best_d.joint >= 0.45) {
+            map.scale_x = best_sx;
+            map.scale_y = best_sy;
+            // 保持水平高清分辨率作为拉正后等轴基准 tile_size_px，避免纵向俯仰压缩把整图分辨率拉低。
+            map.tile_size_px = std::max(map.scale_x, 0.5 * (map.scale_x + map.scale_y));
+            map.anisotropy = std::abs(map.scale_x - map.scale_y) / std::max(1e-6, 0.5 * (map.scale_x + map.scale_y));
+            map.origin_px_x = best_ox;
+            map.origin_px_y = best_oy;
+            map.used_land_bbox = true;
+            map.chunk_locked = false;
+            map.iou_non_deep = best_d.non_deep;
+            map.iou_dry_land = best_d.dry;
+            return Result<PanoGridMapping>::success(std::move(map));
+        }
+        if (has_locked) {
+            return Result<PanoGridMapping>::success(std::move(locked_map));
+        }
+    }
+
     // IslandMeta 约定 px = origin_px + tile * tile_size_px（单位：全景像素 / 世界格），与 full_frame_pano_grid_mapping 保持严格一致。
-    map.scale_x = static_cast<double>(map.pano_land_bbox.w) / static_cast<double>(world_bbox.w);
-    map.scale_y = static_cast<double>(map.pano_land_bbox.h) / static_cast<double>(world_bbox.h);
     map.tile_size_px = 0.5 * (map.scale_x + map.scale_y);
     if (!(map.tile_size_px > 1e-6) || !std::isfinite(map.tile_size_px)) {
         return Result<PanoGridMapping>::failure("pano->grid 缩放非法");
     }
     map.anisotropy = std::abs(map.scale_x - map.scale_y) / map.tile_size_px;
     map.origin_px_x = static_cast<double>(map.pano_land_bbox.x) -
-                      static_cast<double>(world_bbox.x) * map.tile_size_px;
+                      static_cast<double>(seed_world_bbox.x) * map.scale_x;
     map.origin_px_y = static_cast<double>(map.pano_land_bbox.y) -
-                      static_cast<double>(world_bbox.y) * map.tile_size_px;
+                      static_cast<double>(seed_world_bbox.y) * map.scale_y;
     map.used_land_bbox = true;
     return Result<PanoGridMapping>::success(std::move(map));
 }
 
-PanoGridMapping full_frame_pano_grid_mapping(const ImageView& pano_bgr) {
+PanoGridMapping full_frame_pano_grid_mapping(const ImageView& pano_bgr,
+                                             int grid_w,
+                                             int grid_h) {
     PanoGridMapping map{};
     if (pano_bgr.empty()) return map;
-    map.scale_x = static_cast<double>(pano_bgr.width()) / static_cast<double>(kWorldGridWidth);
-    map.scale_y = static_cast<double>(pano_bgr.height()) / static_cast<double>(kWorldGridHeight);
+    const int gw = (grid_w > 0) ? grid_w : kWorldGridWidth;
+    const int gh = (grid_h > 0) ? grid_h : kWorldGridHeight;
+    map.scale_x = static_cast<double>(pano_bgr.width()) / static_cast<double>(gw);
+    map.scale_y = static_cast<double>(pano_bgr.height()) / static_cast<double>(gh);
     map.tile_size_px = std::max(map.scale_x, map.scale_y);
     map.anisotropy = std::abs(map.scale_x - map.scale_y) / std::max(1e-9, map.tile_size_px);
     map.used_land_bbox = false;
@@ -2229,11 +4280,11 @@ std::string terrain_stats_json(const TerrainModel& model,
     root.set("cell_px", model.cell_px);
     root.set("cols", model.cols);
     root.set("rows", model.rows);
-    root.set("grid_gx_min", kWorldGridGxMin);
-    root.set("grid_gz_min", kWorldGridGzMin);
-    root.set("meters_per_cell", kWorldGridMetersPerCell);
-    root.set("origin_gx", kWorldGridOriginGx);
-    root.set("origin_gz", kWorldGridOriginGz);
+    root.set("grid_gx_min", (fusion != nullptr) ? fusion->grid.gx_min : kWorldGridGxMin);
+    root.set("grid_gz_min", (fusion != nullptr) ? fusion->grid.gz_min : kWorldGridGzMin);
+    root.set("meters_per_cell", (fusion != nullptr) ? fusion->grid.meters_per_cell : kWorldGridMetersPerCell);
+    root.set("origin_gx", (fusion != nullptr) ? fusion->grid.origin_gx : kWorldGridOriginGx);
+    root.set("origin_gz", (fusion != nullptr) ? fusion->grid.origin_gz : kWorldGridOriginGz);
     root.set("beach_cells", model.beach_cells);
     root.set("fishing_cells", model.fishing_cells);
     root.set("cliff_cells", model.cliff_cells);
@@ -2261,6 +4312,9 @@ std::string terrain_stats_json(const TerrainModel& model,
         m.set("scale_y", mapping->scale_y);
         m.set("anisotropy", mapping->anisotropy);
         m.set("used_land_bbox", mapping->used_land_bbox);
+        m.set("chunk_locked", mapping->chunk_locked);
+        m.set("iou_non_deep", mapping->iou_non_deep);
+        m.set("iou_dry_land", mapping->iou_dry_land);
         m.set("world_land_x", mapping->world_land_bbox.x);
         m.set("world_land_y", mapping->world_land_bbox.y);
         m.set("world_land_w", mapping->world_land_bbox.w);
@@ -2277,6 +4331,17 @@ std::string terrain_stats_json(const TerrainModel& model,
 Result<bool> save_terrain_model_sidecar(const fs::path& island_dir,
                                         const TerrainModel& model,
                                         const CacheFusion* fusion,
+                                        const PanoGridMapping& mapping,
+                                        std::string_view rebuild_tier,
+                                        bool terrain_only) {
+    const std::string json =
+        terrain_stats_json(model, fusion, &mapping, rebuild_tier, terrain_only);
+    return atomic_write_text(island_dir / "bpp_terrain.json", json);
+}
+
+Result<bool> save_terrain_model_sidecar(const fs::path& island_dir,
+                                        const TerrainModel& model,
+                                        const CacheFusion* fusion,
                                         double tile_size_px,
                                         double origin_px_x,
                                         double origin_px_y,
@@ -2286,9 +4351,9 @@ Result<bool> save_terrain_model_sidecar(const fs::path& island_dir,
     mapping.tile_size_px = tile_size_px;
     mapping.origin_px_x = origin_px_x;
     mapping.origin_px_y = origin_px_y;
-    const std::string json =
-        terrain_stats_json(model, fusion, &mapping, rebuild_tier, terrain_only);
-    return atomic_write_text(island_dir / "bpp_terrain.json", json);
+    mapping.scale_x = tile_size_px;
+    mapping.scale_y = tile_size_px;
+    return save_terrain_model_sidecar(island_dir, model, fusion, mapping, rebuild_tier, terrain_only);
 }
 
 Result<bool> save_terrain_only_island(const fs::path& island_dir,

@@ -158,6 +158,19 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
                                  ? ctx.mapper->point("dialogue_continue")
                                  : detail::map_pt_720(*ctx.mapper, 640.0, 620.0);
 
+    // 0. 引导/赛季遮罩角落「跳过」按钮（如沐雪季引导遮罩右下角 (1155,650)）：即使右上角 HUD 透出也必须先点跳过。
+    if (const auto skip_pt = find_corner_skip_button(ctx, fv); skip_pt.has_value()) {
+        res.last_stage = StartGameStage::PostEntryPopup;
+        (void)ctx.touch->click(skip_pt->x, skip_pt->y);
+        ++res.popups_dismissed;
+        detail::emit_info(ctx, "检测到引导/赛季遮罩「跳过」按钮，已点击跳过 (" +
+                                   std::to_string(skip_pt->x) + "," + std::to_string(skip_pt->y) +
+                                   "，累计 " + std::to_string(res.popups_dismissed) + " 个)");
+        ctx.clock->sleep_s(0.60);
+        last_action_at = ctx.clock->now_s();
+        return true;
+    }
+
     // 1. 优先用底部播报 OCR 关键词确认（「每日星光播报 / 星光播报 / 每日播报 / 嗒啦」，已排除付费禁词）。
     if (has_broadcast_ocr_keyword(ctx, fv)) {
         bcast_guard.pure_visual_clicks = 0;
@@ -200,13 +213,13 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
         }
     }
 
-    // 3. 常规对话气泡 / 多选项胶囊 / 文本输入弹窗。
+    // 3. 常规对话气泡 / 多选项胶囊 / 文本输入弹窗（含每日播报「鹊可」奶油气泡，预算 15s 一次点完多段台词）。
     const bool has_dialogue =
         DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper) ||
         (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) ||
         (DialogueDetector::find_choice_pills(fv, *ctx.mapper).size() >= 2u);
     if (has_dialogue) {
-        const auto rec = recover_from_accidental_dialogue(ctx, nullptr, 4.0, /*relock_pitch_after=*/false, &fv);
+        const auto rec = recover_from_accidental_dialogue(ctx, nullptr, 15.0, /*relock_pitch_after=*/false, &fv);
         if (rec.was_blocked) {
             res.last_stage = StartGameStage::PostEntryPopup;
             res.popups_dismissed += std::max(1, rec.actions_taken);
@@ -536,13 +549,16 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             continue;
         }
 
-        // 7. 进服后弹窗/游戏内公告/种星月卡每日福利/每日星光播报清理（clicked_enter 后，或点击开始游戏 5s 后出现公告浮窗）。
-        const bool check_popups = clicked_enter || (clicked_start && (now - first_start_click_at) >= 5.0);
-        if (check_popups && now - last_action_at >= 1.2) {
+        // 7. 进服后弹窗/游戏内公告/种星月卡每日福利/每日星光播报清理：
+        //    即使启动任务时游戏已停留在「每日主播/鹊可」播报页（未经历点击开始/进入），也立即清理对话与播报遮挡。
+        if (!is_blank_splash && now - last_action_at >= 0.35) {
             if (try_dismiss_start_world_blocker(ctx, fv, res, last_action_at, bcast_guard)) {
                 hud_streak = 0;
                 continue;
             }
+        }
+        const bool check_popups = clicked_enter || (clicked_start && (now - first_start_click_at) >= 5.0);
+        if (check_popups && now - last_action_at >= 1.2) {
             const auto prompt_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("reward_prompt"));
             std::vector<std::string> combined_texts;
             combined_texts.reserve(prompt_hits.size() + dlg_hits.size());

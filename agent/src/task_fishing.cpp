@@ -587,6 +587,110 @@ double score_catch_toast_frame(const ImageView& fv, const CoordMapper& mapper) {
     return static_cast<double>(std::min(white_px, 240)) * (1.0 + dark_ratio);
 }
 
+struct ReelButtonVisual {
+    double bright_yellow_ratio = 0.0;
+    double white_ratio = 0.0;
+    double spool_core_fill = 0.0;
+    bool has_yellow_ripple = false;
+    bool has_reel_spool = false;
+};
+
+// 零 OCR 极速识别右下角钓鱼主按钮状态（<0.15ms）：
+// 1) 普通钓鱼：咬钩点击后保持俯视角+鱼竿图标，按钮周围持续出现亮黄色波动环 (bright_yellow_ratio >= 0.010, spool_core < 0.34)，需高频连点；
+// 2) 需要拉线的钓鱼：点击起竿后切换为白色圆形渔轮摇柄图标且无黄色波动 (white_ratio >= 0.042, spool_core >= 0.34)，需常按拉线+红线延迟放拉。
+ReelButtonVisual inspect_reel_button_visual(const ImageView& fv, const CoordMapper& mapper) {
+    ReelButtonVisual out{};
+    if (fv.empty() || fv.channels() < 3 || fv.width() < 320 || fv.height() < 240) {
+        return out;
+    }
+    const double s = std::max(0.25, mapper.scale());
+    const int fw = fv.width();
+    const int fh = fv.height();
+    const int x0 = std::clamp(static_cast<int>(std::lround(fw - 245.0 * s)), 0, fw - 1);
+    const int x1 = std::clamp(static_cast<int>(std::lround(fw - 45.0 * s)), x0 + 1, fw);
+    const int y0 = std::clamp(static_cast<int>(std::lround(fh - 275.0 * s)), 0, fh - 1);
+    const int y1 = std::clamp(static_cast<int>(std::lround(fh - 75.0 * s)), y0 + 1, fh);
+    const int step = std::max(1, static_cast<int>(std::lround(2.0 * s)));
+
+    int total = 0;
+    int yellow_cnt = 0;
+    std::vector<int> wx;
+    std::vector<int> wy;
+    wx.reserve(256);
+    wy.reserve(256);
+
+    for (int y = y0; y < y1; y += step) {
+        const std::uint8_t* row = fv.ptr(0, y);
+        for (int x = x0; x < x1; x += step) {
+            const int b = row[x * 3 + 0];
+            const int g = row[x * 3 + 1];
+            const int r = row[x * 3 + 2];
+            ++total;
+            if (r >= 195 && g >= 168 && (r - b) >= 80 && (g - b) >= 55) {
+                std::uint8_t hh = 0, ss = 0, vv = 0;
+                bgr_to_hsv_pixel(static_cast<std::uint8_t>(b),
+                                 static_cast<std::uint8_t>(g),
+                                 static_cast<std::uint8_t>(r), hh, ss, vv);
+                if (hh >= 20 && hh <= 35 && ss >= 105 && vv >= 185) {
+                    ++yellow_cnt;
+                }
+            }
+            if (r >= 190 && g >= 190 && b >= 180) {
+                const int mx = std::max({b, g, r});
+                const int mn = std::min({b, g, r});
+                if (mx >= 195 && (mx - mn) * 255 <= 52 * mx) {
+                    wx.push_back(x);
+                    wy.push_back(y);
+                }
+            }
+        }
+    }
+    if (total <= 0) {
+        return out;
+    }
+    out.bright_yellow_ratio = static_cast<double>(yellow_cnt) / static_cast<double>(total);
+    out.white_ratio = static_cast<double>(wx.size()) / static_cast<double>(total);
+
+    if (out.white_ratio >= 0.042 && wx.size() >= 12) {
+        auto mid_x = wx.begin() + static_cast<std::ptrdiff_t>(wx.size() / 2);
+        auto mid_y = wy.begin() + static_cast<std::ptrdiff_t>(wy.size() / 2);
+        std::nth_element(wx.begin(), mid_x, wx.end());
+        std::nth_element(wy.begin(), mid_y, wy.end());
+        const int wcx = *mid_x;
+        const int wcy = *mid_y;
+        const int rad = std::max(4, static_cast<int>(std::lround(19.0 * s)));
+        const int cx0 = std::max(x0, wcx - rad);
+        const int cx1 = std::min(x1, wcx + rad + 1);
+        const int cy0 = std::max(y0, wcy - rad);
+        const int cy1 = std::min(y1, wcy + rad + 1);
+        int core_total = 0;
+        int core_white = 0;
+        for (int y = cy0; y < cy1; y += step) {
+            const std::uint8_t* row = fv.ptr(0, y);
+            for (int x = cx0; x < cx1; x += step) {
+                const int b = row[x * 3 + 0];
+                const int g = row[x * 3 + 1];
+                const int r = row[x * 3 + 2];
+                ++core_total;
+                if (r >= 190 && g >= 190 && b >= 180) {
+                    const int mx = std::max({b, g, r});
+                    const int mn = std::min({b, g, r});
+                    if (mx >= 195 && (mx - mn) * 255 <= 52 * mx) {
+                        ++core_white;
+                    }
+                }
+            }
+        }
+        if (core_total > 0) {
+            out.spool_core_fill = static_cast<double>(core_white) / static_cast<double>(core_total);
+        }
+    }
+
+    out.has_reel_spool = (out.white_ratio >= 0.042 && out.spool_core_fill >= 0.34);
+    out.has_yellow_ripple = !out.has_reel_spool && (out.bright_yellow_ratio >= 0.010);
+    return out;
+}
+
 ReelResult run_reel_loop(TaskContext& ctx,
                          const FixedFishingConfig& cfg,
                          IlluminantCache& illum_cache) {
@@ -616,8 +720,17 @@ ReelResult run_reel_loop(TaskContext& ctx,
         }
     };
 
-    // 咬钩后立即按住起竿。
+    // 咬钩后先执行一次干净的起竿短点，让客户端立即响应上钩并切换出「普通鱼黄色波动」或「拉线鱼白色渔轮」。
     ensure_hold();
+    ctx.clock->sleep_s(0.060);
+    ensure_release();
+    ctx.clock->sleep_s(0.055);
+
+    bool ordinary_ripple_mode = false;
+    bool line_pull_confirmed = false;
+    bool logged_ordinary_mode = false;
+    bool logged_pull_mode = false;
+    double last_yellow_ripple_t = start_s;
     int idle_streak = 0;
     double last_reel_metric_t = start_s;
     double last_popup_check_t = start_s;
@@ -646,6 +759,8 @@ ReelResult run_reel_loop(TaskContext& ctx,
     auto finalize_toasts = [&]() {
         std::sort(toast_buf.begin(), toast_buf.end(),
                   [](const ToastCand& a, const ToastCand& b) { return a.score > b.score; });
+        const double best_ts = toast_buf.empty() ? 0.0 : toast_buf.front().score;
+        (void)best_ts;
         res.catch_toast_frames.clear();
         for (auto& tc : toast_buf) {
             res.catch_toast_frames.push_back(std::move(tc.frame));
@@ -665,6 +780,13 @@ ReelResult run_reel_loop(TaskContext& ctx,
             }
             res.catch_toast_frames.push_back(std::move(recent_reel_frames[best_idx].second));
         }
+        PETIT_DBG_LOG(ctx, std::string("[REEL] Done ms=") +
+                               std::to_string(static_cast<int>(std::lround((ctx.clock->now_s() - start_s) * 1000.0))) +
+                               " mode=" + (line_pull_confirmed ? "spool" : (logged_ordinary_mode ? "yellow" : "fast")) +
+                               " taps=" + std::to_string(res.pulse_taps) +
+                               " red_ev=" + std::to_string(pulser.red_event_count()) +
+                               " toasts=" + std::to_string(res.catch_toast_frames.size()) +
+                               " best_ts=" + std::to_string(static_cast<int>(std::lround(best_ts))));
     };
 
     while (true) {
@@ -783,6 +905,45 @@ ReelResult run_reel_loop(TaskContext& ctx,
             }
         } else {
             idle_streak = 0;
+        }
+
+        // 优先级 2.5：区分「普通钓鱼（按钮黄色波动 -> 连续点击）」与「需要拉线的钓鱼（无黄波/渔轮图标 -> 持续拉线 + 红线延迟放拉）」。
+        const ReelButtonVisual btn_vis = inspect_reel_button_visual(fv, *ctx.mapper);
+        if (btn_vis.has_reel_spool) {
+            line_pull_confirmed = true;
+            ordinary_ripple_mode = false;
+            if (!logged_pull_mode) {
+                logged_pull_mode = true;
+                detail::emit_info(ctx, "识别到拉线鱼状态（渔轮无黄色波动），启用持续拉线 + 红线延迟放拉控线");
+            }
+        } else if (!line_pull_confirmed && btn_vis.has_yellow_ripple) {
+            ordinary_ripple_mode = true;
+            last_yellow_ripple_t = post_cap_s;
+            if (!logged_ordinary_mode && post_elapsed >= 0.22) {
+                logged_ordinary_mode = true;
+                detail::emit_info(ctx, "识别到普通鱼按钮黄色波动，切换高频连续点击收竿");
+            }
+        } else if (ordinary_ripple_mode && (post_cap_s - last_yellow_ripple_t) > 0.90) {
+            ordinary_ripple_mode = false;
+        }
+
+        if (ordinary_ripple_mode) {
+            if (idle_streak > 0) {
+                ensure_release();
+                ctx.clock->sleep_s(0.045);
+                continue;
+            }
+            pulser.reset();
+            line_lock.reset();
+            ensure_release();
+            if (ctx.touch->down(0, cast_pt.x, cast_pt.y)) {
+                holding = true;
+            }
+            ctx.clock->sleep_s(0.048);
+            ensure_release();
+            ++res.pulse_taps;
+            ctx.clock->sleep_s(0.042);
+            continue;
         }
 
         // 优先级 3：起竿保护期 (0.35..0.95s) 采集静态背景红线干扰并抑制；保护期后启用高占空比红线稳拉控线。

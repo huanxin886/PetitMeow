@@ -284,6 +284,7 @@ void CookingDetector::set_skip_icon(const Image& bgra_or_bgr) {
     skip_outline_mask_ = {};
     skip_fill_count_ = 0;
     skip_outline_count_ = 0;
+    skip_tpl_scale_ = 1.0;
     if (bgra_or_bgr.empty()) return;
 
     const Image bgr = to_bgr24(bgra_or_bgr.view());
@@ -313,30 +314,49 @@ void CookingDetector::set_skip_icon(const Image& bgra_or_bgr) {
 
 void CookingDetector::set_reward_continue(const Image& img) {
     reward_cont_gray_ = img.empty() ? Image{} : to_gray8(img.view());
+    reward_cont_tpl_scale_ = 1.0;
 }
 
 void CookingDetector::set_reward_title(const Image& img) {
     reward_title_gray_ = img.empty() ? Image{} : to_gray8(img.view());
+    reward_title_tpl_scale_ = 1.0;
 }
 
 void CookingDetector::set_showcase_leaves(const Image& img) {
     showcase_gray_ = img.empty() ? Image{} : to_gray8(img.view());
+    showcase_tpl_scale_ = 1.0;
 }
 
 Result<bool> CookingDetector::load_from_resolver(const ResourceResolver& resolver) {
     // 移动端严禁加载 PC 键帽 cook_skip_esc.png，仅用 4 张无键帽模板。
     int loaded = 0;
     if (auto p = resolver.resolve_image("exploration/cook_skip_icon.png"); p) {
-        if (auto img = load_png_file(*p); img.ok()) { set_skip_icon(img.value); ++loaded; }
+        if (auto img = load_png_file(*p); img.ok()) {
+            set_skip_icon(img.value);
+            skip_tpl_scale_ = resolver.resolve_image_scale_factor("exploration/cook_skip_icon.png");
+            ++loaded;
+        }
     }
     if (auto p = resolver.resolve_image("exploration/cook_reward_continue.png"); p) {
-        if (auto img = load_png_file(*p); img.ok()) { set_reward_continue(img.value); ++loaded; }
+        if (auto img = load_png_file(*p); img.ok()) {
+            set_reward_continue(img.value);
+            reward_cont_tpl_scale_ = resolver.resolve_image_scale_factor("exploration/cook_reward_continue.png");
+            ++loaded;
+        }
     }
     if (auto p = resolver.resolve_image("exploration/cook_reward_title.png"); p) {
-        if (auto img = load_png_file(*p); img.ok()) { set_reward_title(img.value); ++loaded; }
+        if (auto img = load_png_file(*p); img.ok()) {
+            set_reward_title(img.value);
+            reward_title_tpl_scale_ = resolver.resolve_image_scale_factor("exploration/cook_reward_title.png");
+            ++loaded;
+        }
     }
     if (auto p = resolver.resolve_image("exploration/cook_showcase_leaves.png"); p) {
-        if (auto img = load_png_file(*p); img.ok()) { set_showcase_leaves(img.value); ++loaded; }
+        if (auto img = load_png_file(*p); img.ok()) {
+            set_showcase_leaves(img.value);
+            showcase_tpl_scale_ = resolver.resolve_image_scale_factor("exploration/cook_showcase_leaves.png");
+            ++loaded;
+        }
     }
     if (loaded == 0) {
         return Result<bool>::failure("未加载到烹饪无键帽模板");
@@ -349,8 +369,8 @@ std::optional<CookHit> CookingDetector::detect_skip(const ImageView& frame, cons
     const Rect roi = mapper.roi("cook_skip");
     if (roi.empty()) return std::nullopt;
     const Image crop_gray = to_gray8(frame.subview(roi));
-    const double s = std::max(0.25, mapper.scale());
-    const Image tpl = scale_image_if_needed(skip_gray_, s, InterpMode::Area);
+    const double s = std::max(0.25, mapper.scale() * skip_tpl_scale_);
+    const Image tpl = scale_image_if_needed(skip_gray_, s, s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
     const Image alpha = scale_image_if_needed(skip_alpha_, s, InterpMode::Nearest);
     if (tpl.width() > crop_gray.width() || tpl.height() > crop_gray.height()) return std::nullopt;
 
@@ -388,7 +408,9 @@ std::optional<CookHit> CookingDetector::detect_reward(const ImageView& frame, co
     if (!reward_cont_gray_.empty()) {
         const Rect roi = mapper.map_roi({Anchor::BottomCenter, -110.0, -100.0, 220.0, 80.0});
         const Image cg = to_gray8(frame.subview(roi));
-        const Image tpl = scale_image_if_needed(reward_cont_gray_, s, InterpMode::Area);
+        const double eff_s = s * reward_cont_tpl_scale_;
+        const Image tpl = scale_image_if_needed(
+            reward_cont_gray_, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
         if (tpl.width() <= cg.width() && tpl.height() <= cg.height()) {
             const MatchResult mr = match_template_best(cg.view(), tpl.view(), MatchMethod::CCoeffNormed);
             if (mr.valid && mr.score >= kRewardContinueCcThreshold) {
@@ -402,7 +424,9 @@ std::optional<CookHit> CookingDetector::detect_reward(const ImageView& frame, co
         const Rect roi = mapper.map_roi({Anchor::TopCenter, -95.0, 130.0, 195.0, 85.0});
         const Image cbgr = to_bgr24(frame.subview(roi));
         const Image cg = to_gray8(cbgr.view());
-        const Image tpl = scale_image_if_needed(reward_title_gray_, s, InterpMode::Area);
+        const double eff_s = s * reward_title_tpl_scale_;
+        const Image tpl = scale_image_if_needed(
+            reward_title_gray_, eff_s, eff_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
         if (tpl.width() <= cg.width() && tpl.height() <= cg.height()) {
             bool matched = false;
             double score = 0.0;
@@ -467,8 +491,8 @@ std::optional<CookHit> CookingDetector::detect_showcase(const ImageView& frame, 
     const Rect roi = mapper.map_roi({Anchor::BottomLeft, 0.0, -54.0, 225.0, 54.0});
     if (roi.empty()) return std::nullopt;
     const Image cg = to_gray8(frame.subview(roi));
-    const double s = std::max(0.25, mapper.scale());
-    const Image tpl = scale_image_if_needed(showcase_gray_, s, InterpMode::Area);
+    const double s = std::max(0.25, mapper.scale() * showcase_tpl_scale_);
+    const Image tpl = scale_image_if_needed(showcase_gray_, s, s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
     if (tpl.width() > cg.width() || tpl.height() > cg.height()) return std::nullopt;
 
     const MatchResult mr = match_template_best(cg.view(), tpl.view(), MatchMethod::CCoeffNormed);
@@ -606,11 +630,13 @@ Result<bool> PickupDetector::load_from_resolver(const ResourceResolver& resolver
     auto img = load_png_file(*p);
     if (!img.ok()) return Result<bool>::failure(img.error);
     set_pickup_template(img.value);
+    tpl_scale_ = resolver.resolve_image_scale_factor("exploration/pickup_text.png");
     return Result<bool>::success(true);
 }
 
 void PickupDetector::set_pickup_template(const Image& img) {
     tpl_gray_ = img.empty() ? Image{} : to_gray8(img.view());
+    tpl_scale_ = 1.0;
 }
 
 bool PickupDetector::has_trailing_pill_text(const ImageView& frame_bgr, const Rect& text_box, double ui_scale) {
@@ -655,7 +681,9 @@ std::optional<PickupHit> PickupDetector::detect(const ImageView& frame, const Co
     const Rect roi = mapper.roi("pickup_prompt");
     if (roi.empty()) return std::nullopt;
     const double s = std::max(0.25, mapper.scale());
-    const Image tpl = scale_image_if_needed(tpl_gray_, s, InterpMode::Area);
+    const double eff_tpl_s = s * tpl_scale_;
+    const Image tpl = scale_image_if_needed(
+        tpl_gray_, eff_tpl_s, eff_tpl_s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
     const Image cg = to_gray8(frame.subview(roi));
     if (tpl.width() > cg.width() || tpl.height() > cg.height()) return std::nullopt;
 
@@ -807,10 +835,18 @@ void PickupDetector::remember_rejected(const Image& sig_36x10, double now_s) {
 Result<bool> YellowIconCatchDetector::load_from_resolver(const ResourceResolver& resolver) {
     int loaded = 0;
     if (auto p = resolver.resolve_image("exploration/tongs_catch_icon.png"); p) {
-        if (auto img = load_png_file(*p); img.ok()) { set_tongs_template(img.value); ++loaded; }
+        if (auto img = load_png_file(*p); img.ok()) {
+            set_tongs_template(img.value);
+            tongs_tpl_scale_ = resolver.resolve_image_scale_factor("exploration/tongs_catch_icon.png");
+            ++loaded;
+        }
     }
     if (auto p = resolver.resolve_image("exploration/bug_catch_icon.png"); p) {
-        if (auto img = load_png_file(*p); img.ok()) { set_bug_template(img.value); ++loaded; }
+        if (auto img = load_png_file(*p); img.ok()) {
+            set_bug_template(img.value);
+            bug_tpl_scale_ = resolver.resolve_image_scale_factor("exploration/bug_catch_icon.png");
+            ++loaded;
+        }
     }
     if (loaded == 0) {
         return Result<bool>::failure("未加载到 tongs_catch_icon.png / bug_catch_icon.png");
@@ -819,6 +855,7 @@ Result<bool> YellowIconCatchDetector::load_from_resolver(const ResourceResolver&
 }
 
 void YellowIconCatchDetector::set_tongs_template(const Image& bgra) {
+    tongs_tpl_scale_ = 1.0;
     if (bgra.empty()) { tongs_bgr_ = {}; tongs_alpha_ = {}; return; }
     tongs_bgr_ = to_bgr24(bgra.view());
     tongs_alpha_ = (bgra.channels() == 4)
@@ -827,6 +864,7 @@ void YellowIconCatchDetector::set_tongs_template(const Image& bgra) {
 }
 
 void YellowIconCatchDetector::set_bug_template(const Image& bgra) {
+    bug_tpl_scale_ = 1.0;
     if (bgra.empty()) { bug_bgr_ = {}; bug_alpha_ = {}; return; }
     bug_bgr_ = to_bgr24(bgra.view());
     bug_alpha_ = (bgra.channels() == 4)
@@ -886,11 +924,16 @@ double YellowIconCatchDetector::max_score_in_crop(const ImageView& crop_bgr,
     constexpr double kScales[5] = {0.82, 0.90, 1.00, 1.10, 1.18};
     double best = -1.0;
     for (double sc : kScales) {
-        const int tw = std::max(4, static_cast<int>(std::lround(tpl_bgr.width() * sc * ui_scale)));
-        const int th = std::max(4, static_cast<int>(std::lround(tpl_bgr.height() * sc * ui_scale)));
+        const double eff = sc * ui_scale;
+        const int tw = std::max(4, static_cast<int>(std::lround(tpl_bgr.width() * eff)));
+        const int th = std::max(4, static_cast<int>(std::lround(tpl_bgr.height() * eff)));
         if (tw > crop_bgr.width() || th > crop_bgr.height()) continue;
-        const Image stpl = resize(tpl_bgr.view(), tw, th, InterpMode::Area);
-        const Image smask = resize(tpl_alpha.view(), tw, th, InterpMode::Nearest);
+        const Image stpl = (tw == tpl_bgr.width() && th == tpl_bgr.height())
+                               ? tpl_bgr.clone()
+                               : resize(tpl_bgr.view(), tw, th, eff < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+        const Image smask = (tw == tpl_alpha.width() && th == tpl_alpha.height())
+                                ? tpl_alpha.clone()
+                                : resize(tpl_alpha.view(), tw, th, InterpMode::Nearest);
         const MatchResult mr = match_template_best(crop_bgr, stpl.view(), MatchMethod::CCoeffNormed, smask.view());
         if (mr.valid && mr.score > best) {
             best = mr.score;
@@ -900,7 +943,8 @@ double YellowIconCatchDetector::max_score_in_crop(const ImageView& crop_bgr,
 }
 
 std::optional<YellowCatchHit> YellowIconCatchDetector::match_icon(const ImageView& frame_bgr,
-                                                                  double ui_scale,
+                                                                  double tpl_ui_scale,
+                                                                  double rival_ui_scale,
                                                                   const Image& tpl_bgr,
                                                                   const Image& tpl_alpha,
                                                                   const Image& rival_bgr,
@@ -913,11 +957,16 @@ std::optional<YellowCatchHit> YellowIconCatchDetector::match_icon(const ImageVie
         const Image crop = to_bgr24(frame_bgr.subview(cand));
         std::optional<YellowCatchHit> cand_best;
         for (double sc : kScales) {
-            const int tw = std::max(4, static_cast<int>(std::lround(tpl_bgr.width() * sc * ui_scale)));
-            const int th = std::max(4, static_cast<int>(std::lround(tpl_bgr.height() * sc * ui_scale)));
+            const double eff = sc * tpl_ui_scale;
+            const int tw = std::max(4, static_cast<int>(std::lround(tpl_bgr.width() * eff)));
+            const int th = std::max(4, static_cast<int>(std::lround(tpl_bgr.height() * eff)));
             if (tw > crop.width() || th > crop.height()) continue;
-            const Image stpl = resize(tpl_bgr.view(), tw, th, InterpMode::Area);
-            const Image smask = resize(tpl_alpha.view(), tw, th, InterpMode::Nearest);
+            const Image stpl = (tw == tpl_bgr.width() && th == tpl_bgr.height())
+                                   ? tpl_bgr.clone()
+                                   : resize(tpl_bgr.view(), tw, th, eff < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
+            const Image smask = (tw == tpl_alpha.width() && th == tpl_alpha.height())
+                                    ? tpl_alpha.clone()
+                                    : resize(tpl_alpha.view(), tw, th, InterpMode::Nearest);
             const MatchResult mr = match_template_best(crop.view(), stpl.view(), MatchMethod::CCoeffNormed, smask.view());
             if (mr.valid && mr.score >= kMatchThreshold &&
                 (!cand_best.has_value() || mr.score > cand_best->score)) {
@@ -928,7 +977,7 @@ std::optional<YellowCatchHit> YellowIconCatchDetector::match_icon(const ImageVie
         if (!cand_best.has_value()) continue;
         // 双模板同时加载时做同候选框互判：避免相似金黄水滴轮廓导致赶海钳与捕虫网串触发。
         if (!rival_bgr.empty()) {
-            const double rival_score = max_score_in_crop(crop.view(), ui_scale, rival_bgr, rival_alpha);
+            const double rival_score = max_score_in_crop(crop.view(), rival_ui_scale, rival_bgr, rival_alpha);
             if (rival_score >= kMatchThreshold && (cand_best->score - rival_score) < kRivalMargin) {
                 continue;
             }
@@ -947,7 +996,8 @@ std::optional<YellowCatchHit> YellowIconCatchDetector::detect_tongs(
     if (tongs_bgr_.empty() || frame_bgr.empty()) return std::nullopt;
     std::vector<Rect> owned;
     const auto& cands = shared_candidates ? *shared_candidates : (owned = find_yellow_candidates(frame_bgr, mapper));
-    return match_icon(frame_bgr, std::max(0.25, mapper.scale()),
+    const double base_s = std::max(0.25, mapper.scale());
+    return match_icon(frame_bgr, base_s * tongs_tpl_scale_, base_s * bug_tpl_scale_,
                       tongs_bgr_, tongs_alpha_, bug_bgr_, bug_alpha_, cands);
 }
 
@@ -958,7 +1008,8 @@ std::optional<YellowCatchHit> YellowIconCatchDetector::detect_bug(
     if (bug_bgr_.empty() || frame_bgr.empty()) return std::nullopt;
     std::vector<Rect> owned;
     const auto& cands = shared_candidates ? *shared_candidates : (owned = find_yellow_candidates(frame_bgr, mapper));
-    return match_icon(frame_bgr, std::max(0.25, mapper.scale()),
+    const double base_s = std::max(0.25, mapper.scale());
+    return match_icon(frame_bgr, base_s * bug_tpl_scale_, base_s * tongs_tpl_scale_,
                       bug_bgr_, bug_alpha_, tongs_bgr_, tongs_alpha_, cands);
 }
 

@@ -15,12 +15,12 @@ namespace nav {
 // 移动端 1280x720 已验证地图入口坐标（严禁发送 Android keyevent 4！）。
 inline constexpr double kMobilePhoneBtnX = 62.0;
 inline constexpr double kMobilePhoneBtnY = 34.0;
-inline constexpr double kMobileMapAppX = 306.0;
+inline constexpr double kMobileMapAppX = 410.0;
 inline constexpr double kMobileMapAppY = 405.0;
 inline constexpr double kMobileMapCloseX = 1212.0;
 inline constexpr double kMobileMapCloseY = 54.0;
 inline constexpr double kMobileMapZoomInX = 54.0;
-inline constexpr double kMobileMapZoomInY = 186.0;
+inline constexpr double kMobileMapZoomInY = 205.0;
 inline constexpr double kMobileMapZoomOutX = 54.0;
 inline constexpr double kMobileMapZoomOutY = 452.0;
 inline constexpr double kMobileMapRegionLoadX = 1118.0;
@@ -55,6 +55,7 @@ struct IslandMapInitConfig {
     int game_cache_scene = 2;
     int game_cache_map_id = 10000031;
     int game_cache_cell_px = 32;
+    bool save_debug_tiles = false; // Debug：将每次大地图扫描的原始分段图与清单落盘至 <island_dir>/debug_tiles/
 
     static IslandMapInitConfig from_json(std::string_view json_text);
 };
@@ -78,6 +79,7 @@ struct IslandMapUpdateConfig {
     int game_cache_scene = 2;
     int game_cache_map_id = 10000031;
     int game_cache_cell_px = 32;
+    bool save_debug_tiles = false; // Debug：保存增量扫描分段原图至 <island_dir>/debug_tiles/
 
     static IslandMapUpdateConfig from_json(std::string_view json_text);
 };

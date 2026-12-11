@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/nav/map_player_locator.hpp"
 #include "player_locator_detail.hpp"
 
 namespace petit::nav {
@@ -361,6 +362,77 @@ AdaptivePlayerLocateResult locate_player_adaptive(
 
     const HsvLabCache c = HsvLabCache::build(view);
     std::vector<OffscreenArrowHit> offscreens;
+
+    // PR #303 + PR #54 米白描边铭牌锚定 + 抗暗角/景深模糊橙三角 PCA 双轴三阶偏度 + 离屏白三角统一检测。
+    {
+        MapCropOcrReader crop_reader;
+        if (name_ocr_cb) {
+            crop_reader = [&](const ImageView& fr, const Rect& roi) -> std::string {
+                return name_ocr_cb(fr, roi);
+            };
+        }
+        const auto pr303 = locate_map_player(
+            view, target, crop_reader, /*enable_global_fallback=*/false, apply_ui_mask, planet_name);
+        const double merge_tol = std::max(34.0, 38.0 * scale);
+        for (const auto& det : pr303.all_detections) {
+            if (det.state == MapPlayerLocateState::InView && det.orange_arrow.has_value()) {
+                const auto& oa = *det.orange_arrow;
+                PlayerArrowHit ph{};
+                ph.centroid_px = oa.centroid;
+                ph.apex_px = oa.tip;
+                ph.foot_px = det.player_pos;
+                ph.yaw_deg = normalize_angle_deg(oa.compass_heading_deg);
+                ph.confidence = det.confidence;
+                ph.area_px = oa.area;
+                ph.bbox_px = oa.bbox;
+                ph.matched_name = det.name_text;
+                ph.tier = PlayerLocateTier::Arrow;
+                ph.yaw_known = true;
+
+                bool merged = false;
+                for (auto& old : cands) {
+                    const double d_foot = std::hypot(old.foot_px.x - ph.foot_px.x, old.foot_px.y - ph.foot_px.y);
+                    const double d_cent = std::hypot(old.centroid_px.x - ph.centroid_px.x,
+                                                     old.centroid_px.y - ph.centroid_px.y);
+                    if (std::min(d_foot, d_cent) <= merge_tol) {
+                        if (old.matched_name.empty() && !ph.matched_name.empty()) {
+                            old.matched_name = ph.matched_name;
+                        }
+                        if (det.has_character_cube || ph.confidence >= old.confidence - 0.05) {
+                            old.foot_px = ph.foot_px;
+                            old.yaw_deg = ph.yaw_deg;
+                            old.apex_px = ph.apex_px;
+                            old.yaw_known = true;
+                            old.confidence = std::max(old.confidence, ph.confidence);
+                        }
+                        merged = true;
+                        break;
+                    }
+                }
+                if (!merged) cands.push_back(std::move(ph));
+            } else if (det.state == MapPlayerLocateState::OffScreen && det.white_arrow.has_value()) {
+                const auto& wa = *det.white_arrow;
+                OffscreenArrowHit oh{};
+                const double ax = std::abs(wa.direction_vec.x);
+                const double ay = std::abs(wa.direction_vec.y);
+                if (ax >= 0.35 && ay >= 0.35) {
+                    oh.direction = OffscreenDirection::Corner;
+                } else if (ax >= ay) {
+                    oh.direction = (wa.direction_vec.x >= 0.0) ? OffscreenDirection::East : OffscreenDirection::West;
+                } else {
+                    oh.direction = (wa.direction_vec.y >= 0.0) ? OffscreenDirection::South : OffscreenDirection::North;
+                }
+                oh.edge_px = wa.centroid;
+                oh.dir_xy = unit_vec2(wa.direction_vec.x, wa.direction_vec.y);
+                oh.confidence = wa.confidence;
+                oh.arrow_bbox_px = wa.bbox;
+                oh.name_bbox_px = det.nameplate_bbox.value_or(wa.bbox);
+                oh.matched_name = det.name_text;
+                oh.from_ocr = !det.name_text.empty();
+                offscreens.push_back(std::move(oh));
+            }
+        }
+    }
 
     // OCR 联合扫描：边缘白色小箭头 -> 名字下棕色小方块 + 橙色朝向三角 -> 贴边名牌兜底。
     if (full_ocr_cb) {

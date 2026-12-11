@@ -42,6 +42,7 @@ import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.project.ResolvedWelcome
 import com.aliothmoon.maafw.project.WelcomeResolver
+import com.aliothmoon.maafw.runner.ResolutionPresets
 import com.aliothmoon.maafw.domain.ResolvedProjectSession
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.runner.FocusChannel
@@ -609,6 +610,21 @@ class SessionViewModel(
 
             is SessionIntent.SelectResource -> guarded {
                 configurationStore.update { it.copy(activeResourceName = intent.resourceName) }
+                // 切换 1080P / 720P 服务器资源基准时，自动联动后台虚拟屏分辨率档位，省去用户再进设置页手切一次
+                val resDef = (projectRepository.state.value as? ProjectState.Ready)
+                    ?.definition?.resources?.find { it.name == intent.resourceName }
+                val targetHeight = when {
+                    intent.resourceName.contains("1080", ignoreCase = true) ||
+                        resDef?.paths?.any { it.contains("1080", ignoreCase = true) } == true -> 1080
+                    intent.resourceName == "default" ||
+                        intent.resourceName.contains("720", ignoreCase = true) -> 720
+                    else -> null
+                }
+                if (targetHeight != null) {
+                    ResolutionPresets.available
+                        .find { it.resolution.height == targetHeight }
+                        ?.let { appSettings.setResolutionPreset(it) }
+                }
                 // 用户自己选过了，「已回退到 X」那句不再成立
                 staleResourceNotice.value = null
             }

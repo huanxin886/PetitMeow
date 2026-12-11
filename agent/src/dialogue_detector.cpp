@@ -51,16 +51,21 @@ Result<bool> DialogueDetector::load_from_resolver(const ResourceResolver& resolv
             return Result<bool>::failure("加载 bubble_quote.png 失败: " + img.error);
         }
         set_quote_template(img.value, "bubble_quote.png");
+        quote_template_.scale_factor = resolver.resolve_image_scale_factor("dialogue/bubble_quote.png");
         loaded_any = true;
     }
     arrow_templates_.clear();
     for (const char* name : {"continue_cream.png", "continue_gold.png"}) {
-        if (const auto p = resolver.resolve_image(std::string("dialogue/") + name); p.has_value()) {
+        const std::string rel = std::string("dialogue/") + name;
+        if (const auto p = resolver.resolve_image(rel); p.has_value()) {
             auto img = load_png_file(*p);
             if (!img.ok()) {
                 return Result<bool>::failure(std::string("加载 ") + name + " 失败: " + img.error);
             }
             add_arrow_template(img.value, name);
+            if (!arrow_templates_.empty()) {
+                arrow_templates_.back().scale_factor = resolver.resolve_image_scale_factor(rel);
+            }
             loaded_any = true;
         }
     }
@@ -71,6 +76,9 @@ Result<bool> DialogueDetector::load_from_resolver(const ResourceResolver& resolv
             return Result<bool>::failure("加载 continue_dots.png 失败: " + img.error);
         }
         add_dots_template(img.value, "continue_dots.png");
+        if (!dots_templates_.empty()) {
+            dots_templates_.back().scale_factor = resolver.resolve_image_scale_factor("dialogue/continue_dots.png");
+        }
         loaded_any = true;
     }
     return Result<bool>::success(loaded_any);
@@ -101,6 +109,7 @@ std::pair<double, double> DialogueDetector::match_masked_scaled(const ImageView&
     if (crop.empty() || tpl.bgr.empty()) {
         return {0.0, 0.0};
     }
+    const double eff_ui = ui_scale * (tpl.scale_factor > 0.05 ? tpl.scale_factor : 1.0);
     const double v_clamped = std::isfinite(vertical_scale)
                                  ? std::clamp(vertical_scale, 0.5, 1.5)
                                  : 1.0;
@@ -110,11 +119,11 @@ std::pair<double, double> DialogueDetector::match_masked_scaled(const ImageView&
     Image alpha_scaled;
     ImageView bgr_v = tpl.bgr.view();
     ImageView alpha_v = tpl.alpha.view();
-    if (std::abs(ui_scale - 1.0) >= 1e-3 || std::abs(v_eff - 1.0) >= 1e-4) {
+    if (std::abs(eff_ui - 1.0) >= 1e-3 || std::abs(v_eff - 1.0) >= 1e-4) {
         const int sw = tpl.bgr.width();
         const int sh = tpl.bgr.height();
-        const int tw = std::max(4, static_cast<int>(std::lround(static_cast<double>(sw) * ui_scale)));
-        const int th = std::max(2, static_cast<int>(std::lround(static_cast<double>(sh) * ui_scale * v_eff)));
+        const int tw = std::max(4, static_cast<int>(std::lround(static_cast<double>(sw) * eff_ui)));
+        const int th = std::max(2, static_cast<int>(std::lround(static_cast<double>(sh) * eff_ui * v_eff)));
         if (tw != sw || th != sh) {
             if (!tpl.alpha.empty() && tpl.alpha.channels() == 1 &&
                 tpl.alpha.width() == sw && tpl.alpha.height() == sh) {

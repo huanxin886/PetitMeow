@@ -1,9 +1,11 @@
 #pragma once
 
 #include <cmath>
+#include <optional>
 #include <string_view>
 
 #include "petit/coord_mapper.hpp"
+#include "petit/image.hpp"
 #include "petit/touch_guard.hpp"
 #include "petit/types.hpp"
 
@@ -39,6 +41,17 @@ public:
     double current_magnitude() const { return current_mag_; }
     Point center() const;
     double radius_px() const;
+
+    // 运行期左下 HUD 摇杆圆环视觉自校准与触点重按自愈：
+    // - detect_hud_joystick_center: 仅在空闲未推杆画面下检测半透明摇杆外环与内圆心对称梯度，杂乱自然背景返回 nullopt；
+    // - calibrate_from_frame: 未按住摇杆时尝试锁定真实摇杆圆心；
+    // - reseat: 强制抬起 contact 0 等待短暂消抖后重新发出 ACTION_DOWN -> ACTION_MOVE，修复 HUD 淡入吞掉首帧 DOWN 导致的原地罚站。
+    void set_calibrated_center(std::optional<Point> pt) noexcept;
+    std::optional<Point> calibrated_center() const noexcept { return calibrated_center_; }
+    static std::optional<Point> detect_hud_joystick_center(const ImageView& frame_bgr,
+                                                           const CoordMapper& mapper) noexcept;
+    bool calibrate_from_frame(const ImageView& frame_bgr) noexcept;
+    bool reseat(double angle_rad, double magnitude = 1.0, double settle_s = 0.06);
 
     // 推杆至任意屏幕角 (angle_rad: 0=右, +PI/2=下, -PI/2=上, PI=左; magnitude ∈ [0, 1])。
     // 已按住摇杆时：<=110° 做 2 步极短弧线过渡平滑转向；>110° 经由圆心平滑过渡，避免角色原地顿挫。
@@ -81,6 +94,7 @@ private:
     bool moving_ = false;
     double current_angle_ = -kPi * 0.5;
     double current_mag_ = 0.0;
+    std::optional<Point> calibrated_center_;
 };
 
 } // namespace petit

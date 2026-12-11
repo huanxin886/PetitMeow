@@ -139,6 +139,7 @@ struct BppTerrainProbe {
     bool available = false;
     std::string error;
     bpp::CacheFusion fusion;
+    std::vector<std::pair<bpp::MapKey, bpp::CacheFusion>> candidates;
     bpp::PanoGridMapping mapping;
 };
 
@@ -161,6 +162,92 @@ std::string bpp_source_summary(const BppTerrainProbe& probe) {
            " missing=" + join_layers(snap.missing_layers);
 }
 
+std::string try_ocr_screen_uid(TaskContext& ctx, const ImageView& frame) {
+    if (frame.empty() || frame.width() < 320 || frame.height() < 180) return {};
+    try {
+        auto ocr_cb = make_name_ocr_cb(ctx);
+        if (!ocr_cb) return {};
+        const int x0 = (frame.width() * 70) / 100;
+        const int y0 = (frame.height() * 90) / 100;
+        const Rect roi{x0, y0, frame.width() - x0, frame.height() - y0};
+        const std::string raw = ocr_cb(frame, roi);
+        if (raw.empty()) return {};
+        std::string best_digits;
+        std::string cur;
+        for (const char ch : raw) {
+            if (ch >= '0' && ch <= '9') {
+                cur.push_back(ch);
+            } else {
+                if (cur.size() > best_digits.size()) best_digits = cur;
+                cur.clear();
+            }
+        }
+        if (cur.size() > best_digits.size()) best_digits = cur;
+        if (best_digits.size() >= 6u && best_digits.size() <= 14u) return best_digits;
+    } catch (...) {
+    }
+    return {};
+}
+
+void save_scanned_debug_tiles(TaskContext& ctx,
+                              const std::filesystem::path& island_dir,
+                              const detail::SweepCaptureResult& sweep,
+                              std::string_view sweep_mode) {
+    try {
+        const std::filesystem::path dbg_dir = island_dir / "debug_tiles";
+        std::error_code ec;
+        std::filesystem::create_directories(dbg_dir, ec);
+        if (ec) {
+            petit::detail::emit_warn(ctx, "Debug 分段图目录创建失败：" + dbg_dir.string());
+            return;
+        }
+        for (const auto& entry : std::filesystem::directory_iterator(dbg_dir, ec)) {
+            if (ec) break;
+            if (!entry.is_regular_file(ec)) continue;
+            const std::string fn = entry.path().filename().string();
+            if (fn.rfind("tile_", 0) == 0 && fn.size() > 4 && fn.substr(fn.size() - 4) == ".png") {
+                std::filesystem::remove(entry.path(), ec);
+            }
+        }
+        if (!sweep.center_frame.empty()) {
+            (void)save_png_file(dbg_dir / "center_frame.png", sweep.center_frame.view());
+        }
+        JsonValue manifest = JsonValue::object();
+        manifest.set("sweep_mode", std::string(sweep_mode));
+        manifest.set("eff_rows", sweep.eff_rows);
+        manifest.set("eff_cols", sweep.eff_cols);
+        manifest.set("expanded_tiles", sweep.expanded_tiles);
+        manifest.set("south_stop_reason", sweep.south_stop_reason);
+        manifest.set("tile_count", static_cast<int>(sweep.tiles.size()));
+        JsonValue arr = JsonValue::array();
+        int saved_cnt = 0;
+        for (std::size_t i = 0; i < sweep.tiles.size(); ++i) {
+            const auto& t = sweep.tiles[i];
+            char fn[64];
+            std::snprintf(fn, sizeof(fn), "tile_%03zu_r%02d_c%02d.png", i, t.grid_row, t.grid_col);
+            if (!t.bgr.empty() && save_png_file(dbg_dir / fn, t.bgr.view()).ok()) {
+                ++saved_cnt;
+            }
+            JsonValue item = JsonValue::object();
+            item.set("index", static_cast<int>(i));
+            item.set("row", t.grid_row);
+            item.set("col", t.grid_col);
+            item.set("width", t.bgr.width());
+            item.set("height", t.bgr.height());
+            item.set("file", std::string(fn));
+            arr.push_back(std::move(item));
+        }
+        manifest.set("tiles", std::move(arr));
+        (void)atomic_write_text(dbg_dir / "tiles_manifest.json", manifest.dump());
+        petit::detail::emit_info(ctx, "Debug 已保存原始扫描分段图 " + std::to_string(saved_cnt) +
+                                          " 张至 debug_tiles/");
+    } catch (const std::exception& e) {
+        petit::detail::emit_warn(ctx, std::string("保存 Debug 分段图异常：") + e.what());
+    } catch (...) {
+        petit::detail::emit_warn(ctx, "保存 Debug 分段图未知异常");
+    }
+}
+
 // B 只负责 BTID/NVDB 地形；读取失败/权限拒绝/缺层/MapKey 不匹配一律静默降级，
 // 由调用方 emit 一条 warn 后继续走 A（视觉重建）。
 BppTerrainProbe probe_bpp_terrain(TaskContext& ctx,
@@ -169,29 +256,81 @@ BppTerrainProbe probe_bpp_terrain(TaskContext& ctx,
                                   int scene,
                                   int map_id,
                                   int cell_px,
-                                  bool enabled) {
+                                  bool enabled,
+                                  std::string_view ocr_uid = {}) {
     BppTerrainProbe probe{};
     probe.requested = enabled;
     if (!enabled) return probe;
     try {
-        bpp::MapKey key{};
-        key.scene = scene;
-        key.map_id = map_id;
-        auto fusion = bpp::build_fusion_from_game_cache(
-            pi_root / "cache" / "bpp_snapshot", key, game_cache_root, "com.miHoYo.Planet",
-            std::clamp(cell_px, 8, 128));
-        if (!fusion.ok()) {
-            probe.error = fusion.error;
-            return probe;
+        const int clamped_px = std::clamp(cell_px, 8, 128);
+        const std::filesystem::path snap_root = pi_root / "cache" / "bpp_snapshot";
+        std::string active_uid =
+            bpp::resolve_active_account_uid(snap_root, game_cache_root, "com.miHoYo.Planet");
+        if (active_uid.empty() && !ocr_uid.empty()) {
+            active_uid.assign(ocr_uid);
+            (void)bpp::save_active_account_uid(snap_root, active_uid);
         }
+        bpp::MapKey key{scene, map_id};
+
+        // 默认主岛探测模式 (scene=2, map_id=10000031)：单次同步并按当前登录 UID 动态枚举全部可用岛屿缓存，
+        // 自动剔除未烘焙矩形模板缓存（如 2_10000032），随后由 16x16 区块晶格对齐锁定 100% 匹配的那张岛屿缓存。
+        if (scene == 2 && map_id == 10000031) {
+            std::vector<bpp::MapKey> cand_keys = bpp::discover_scene_map_keys(
+                snap_root, scene, game_cache_root, "com.miHoYo.Planet", active_uid);
+            if (active_uid.empty()) {
+                // discover_scene_map_keys 内部单次 su 同步可能刚拉回 mihoyo_sdk_preference.xml
+                active_uid = bpp::resolve_active_account_uid(snap_root, game_cache_root, "com.miHoYo.Planet");
+            }
+            if (cand_keys.empty()) {
+                static constexpr std::array<int, 8> kFallbackIds = {
+                    10000031, 10000041, 10000011, 10000021, 10000051, 10000061, 10000032, 10000042};
+                for (int id : kFallbackIds) cand_keys.push_back(bpp::MapKey{scene, id});
+            }
+            std::string first_err;
+            std::vector<std::pair<bpp::MapKey, bpp::CacheFusion>> all_loaded;
+            std::vector<std::pair<bpp::MapKey, bpp::CacheFusion>> baked_loaded;
+            for (const auto& cand_key : cand_keys) {
+                auto cand_fusion = bpp::build_fusion_from_game_cache(
+                    snap_root, cand_key, game_cache_root, "com.miHoYo.Planet", clamped_px, active_uid);
+                if (cand_fusion.ok()) {
+                    const bool unbaked = bpp::is_unbaked_template_fusion(cand_fusion.value);
+                    if (!unbaked) {
+                        baked_loaded.emplace_back(cand_key, cand_fusion.value);
+                    }
+                    all_loaded.emplace_back(cand_key, std::move(cand_fusion.value));
+                } else if (first_err.empty()) {
+                    first_err = cand_fusion.error;
+                }
+            }
+            probe.candidates = !baked_loaded.empty() ? std::move(baked_loaded) : std::move(all_loaded);
+            if (probe.candidates.empty()) {
+                probe.error = first_err.empty() ? "未找到任何可用主岛 BPP 缓存" : first_err;
+                return probe;
+            }
+            key = probe.candidates.front().first;
+            probe.fusion = probe.candidates.front().second;
+        } else {
+            auto fusion = bpp::build_fusion_from_game_cache(
+                snap_root, key, game_cache_root, "com.miHoYo.Planet", clamped_px, active_uid);
+            if (!fusion.ok()) {
+                probe.error = fusion.error;
+                return probe;
+            }
+            probe.fusion = std::move(fusion.value);
+            probe.candidates.emplace_back(key, probe.fusion);
+        }
+
         probe.available = true;
-        probe.fusion = std::move(fusion.value);
-        char buf[320];
+        char buf[360];
         std::snprintf(buf, sizeof(buf),
-                      "BPP 缓存地形就绪：UID=%s poly=%d 208x144 beach=%d fishing=%d "
-                      "cliff=%d grass=%d missing=%s",
+                      "BPP 缓存地形就绪（候选=%d）：UID=%s map=%s poly=%d grid=%dx%d (gx>=%d,gz>=%d) "
+                      "beach=%d fishing=%d cliff=%d grass=%d missing=%s",
+                      std::max(1, static_cast<int>(probe.candidates.size())),
                       probe.fusion.snapshot.uid.c_str(),
+                      key.prefix().c_str(),
                       static_cast<int>(probe.fusion.polygons.size()),
+                      probe.fusion.model.cols, probe.fusion.model.rows,
+                      probe.fusion.grid.gx_min, probe.fusion.grid.gz_min,
                       probe.fusion.model.beach_cells, probe.fusion.model.fishing_cells,
                       probe.fusion.model.cliff_cells, probe.fusion.model.grass_cells,
                       join_layers(probe.fusion.snapshot.missing_layers).c_str());
@@ -215,38 +354,98 @@ void warn_bpp_unavailable(TaskContext& ctx,
                  "（视觉重建继续，B 不阻塞建图）：" + probe.error);
 }
 
-// 把 B 的 208x144 WorldGrid 对齐到当前 pano 坐标系；失败时回退全幅线性映射，
-// 但绝不因为配准失败丢掉 B 地形。
+// 把 B 的完整 WorldGrid (默认 208x144，超大岛按 16 格整区块无损扩展) 对齐到当前 pano 坐标系；
+// 若存在多张候选主岛缓存（如曾拜访好友岛留下 2_10000041），按干陆地剪影 IoU 自动锁定与当前全景匹配的那张缓存！
 bool apply_bpp_pano_mapping(TaskContext& ctx,
                             const ImageView& pano,
                             BppTerrainProbe& probe,
-                            IslandMeta& meta) {
+                            IslandMeta& meta,
+                            const ChunkGridRectifyResult* chunk_rect = nullptr) {
     if (!probe.available) return false;
     bpp::PanoGridMapping mapping{};
-    try {
-        auto mapped = bpp::estimate_pano_grid_mapping(pano, probe.fusion.model);
-        if (mapped.ok() && mapped.value.anisotropy <= 0.45 &&
-            mapped.value.tile_size_px >= 2.0) {
-            mapping = mapped.value;
-        } else {
-            mapping = bpp::full_frame_pano_grid_mapping(pano);
-            petit::detail::emit_warn(
-                ctx, "BPP 全景陆地包围盒配准失败，回退全幅线性映射（B 地形仍保留）");
+    bpp::ChunkLatticeHint hint{};
+    if (chunk_rect != nullptr && chunk_rect->grid_detected && chunk_rect->tile_size_px >= 2.0) {
+        hint.valid = true;
+        hint.tile_size_px = chunk_rect->tile_size_px;
+        hint.phase_x_px = chunk_rect->phase_x_px;
+        hint.phase_y_px = chunk_rect->phase_y_px;
+    }
+
+    bool matched_ok = false;
+    if (probe.candidates.size() > 1u) {
+        double best_score = -1.0;
+        std::size_t best_idx = 0;
+        bpp::PanoGridMapping best_map{};
+        for (std::size_t i = 0; i < probe.candidates.size(); ++i) {
+            try {
+                auto cand_map = bpp::estimate_pano_grid_mapping(
+                    pano, probe.candidates[i].second.model, hint);
+                if (!cand_map.ok() || cand_map.value.anisotropy > 0.45 ||
+                    cand_map.value.tile_size_px < 2.0) {
+                    continue;
+                }
+                const double sc = 0.85 * cand_map.value.iou_dry_land +
+                                  0.15 * cand_map.value.iou_non_deep;
+                if (sc > best_score) {
+                    best_score = sc;
+                    best_idx = i;
+                    best_map = cand_map.value;
+                    matched_ok = true;
+                }
+            } catch (...) {
+            }
         }
-    } catch (const std::exception& e) {
-        mapping = bpp::full_frame_pano_grid_mapping(pano);
-        petit::detail::emit_warn(ctx, std::string("BPP pano 配准异常，回退全幅线性映射：") +
-                                          e.what());
-    } catch (...) {
-        mapping = bpp::full_frame_pano_grid_mapping(pano);
-        petit::detail::emit_warn(ctx, "BPP pano 配准未知异常，回退全幅线性映射");
+        if (matched_ok) {
+            probe.fusion = probe.candidates[best_idx].second;
+            mapping = best_map;
+            char mbuf[240];
+            std::snprintf(mbuf, sizeof(mbuf),
+                          "BPP 缓存剪影配准锁定：map=%s DryIoU=%.3f NonDeepIoU=%.3f sx=%.2f sy=%.2f ox=%.1f oy=%.1f locked=%d",
+                          probe.candidates[best_idx].first.prefix().c_str(),
+                          mapping.iou_dry_land, mapping.iou_non_deep,
+                          mapping.scale_x, mapping.scale_y,
+                          mapping.origin_px_x, mapping.origin_px_y,
+                          mapping.chunk_locked ? 1 : 0);
+            petit::detail::emit_info(ctx, mbuf);
+        }
+    }
+
+    const int gw = (probe.fusion.model.cols > 0) ? probe.fusion.model.cols : bpp::kWorldGridWidth;
+    const int gh = (probe.fusion.model.rows > 0) ? probe.fusion.model.rows : bpp::kWorldGridHeight;
+    if (!matched_ok) {
+        try {
+            auto mapped = bpp::estimate_pano_grid_mapping(pano, probe.fusion.model, hint);
+            if (mapped.ok() && mapped.value.anisotropy <= 0.45 &&
+                mapped.value.tile_size_px >= 2.0) {
+                mapping = mapped.value;
+                char mbuf[220];
+                std::snprintf(mbuf, sizeof(mbuf),
+                              "BPP 缓存剪影配准完成：DryIoU=%.3f NonDeepIoU=%.3f sx=%.2f sy=%.2f ox=%.1f oy=%.1f locked=%d",
+                              mapping.iou_dry_land, mapping.iou_non_deep,
+                              mapping.scale_x, mapping.scale_y,
+                              mapping.origin_px_x, mapping.origin_px_y,
+                              mapping.chunk_locked ? 1 : 0);
+                petit::detail::emit_info(ctx, mbuf);
+            } else {
+                mapping = bpp::full_frame_pano_grid_mapping(pano, gw, gh);
+                petit::detail::emit_warn(
+                    ctx, "BPP 全景陆地包围盒配准失败，回退全幅线性映射（B 地形仍保留）");
+            }
+        } catch (const std::exception& e) {
+            mapping = bpp::full_frame_pano_grid_mapping(pano, gw, gh);
+            petit::detail::emit_warn(ctx, std::string("BPP pano 配准异常，回退全幅线性映射：") +
+                                              e.what());
+        } catch (...) {
+            mapping = bpp::full_frame_pano_grid_mapping(pano, gw, gh);
+            petit::detail::emit_warn(ctx, "BPP pano 配准未知异常，回退全幅线性映射");
+        }
     }
     probe.mapping = mapping;
     meta.tile_size_px = mapping.tile_size_px;
     meta.origin_px_x = mapping.origin_px_x;
     meta.origin_px_y = mapping.origin_px_y;
-    meta.grid_w = bpp::kWorldGridWidth;
-    meta.grid_h = bpp::kWorldGridHeight;
+    meta.grid_w = gw;
+    meta.grid_h = gh;
     return true;
 }
 
@@ -259,13 +458,20 @@ void frame_pano_to_grid_box(Image& pano_bgr,
     if (!probe.available || pano_bgr.empty() || pano_bgr.channels() < 3) return;
     if (meta.grid_w <= 0 || meta.grid_h <= 0 || !(meta.tile_size_px >= 2.0)) return;
 
-    const int target_w = std::clamp(static_cast<int>(std::lround(meta.grid_w * meta.tile_size_px)), 64, 8192);
-    const int target_h = std::clamp(static_cast<int>(std::lround(meta.grid_h * meta.tile_size_px)), 64, 8192);
-    const int shift_x = static_cast<int>(std::lround(meta.origin_px_x));
-    const int shift_y = static_cast<int>(std::lround(meta.origin_px_y));
+    const double cell_px = meta.tile_size_px;
+    const int target_w = std::clamp(static_cast<int>(std::lround(meta.grid_w * cell_px)), 64, 8192);
+    const int target_h = std::clamp(static_cast<int>(std::lround(meta.grid_h * cell_px)), 64, 8192);
+    const double src_sx = (probe.mapping.scale_x >= 1.0) ? probe.mapping.scale_x : cell_px;
+    const double src_sy = (probe.mapping.scale_y >= 1.0) ? probe.mapping.scale_y : cell_px;
+    const double src_ox = probe.mapping.origin_px_x;
+    const double src_oy = probe.mapping.origin_px_y;
     const int sw = pano_bgr.width();
     const int sh = pano_bgr.height();
-    if (shift_x == 0 && shift_y == 0 && sw == target_w && sh == target_h) return;
+    if (std::abs(src_ox) < 0.5 && std::abs(src_oy) < 0.5 &&
+        std::abs(src_sx - cell_px) < 1e-3 && std::abs(src_sy - cell_px) < 1e-3 &&
+        sw == target_w && sh == target_h) {
+        return;
+    }
 
     std::vector<int> oc_b, oc_g, oc_r, all_b, all_g, all_r;
     auto sample_px = [&](int x, int y) {
@@ -311,51 +517,59 @@ void frame_pano_to_grid_box(Image& pano_bgr,
         }
     }
 
-    const int dst_x0 = std::max(0, -shift_x);
-    const int dst_y0 = std::max(0, -shift_y);
-    const int dst_x1 = std::min(target_w, sw - shift_x);
-    const int dst_y1 = std::min(target_h, sh - shift_y);
-    const bool pad_left = (dst_x0 > 0);
-    const bool pad_right = (dst_x1 < target_w);
-    const bool pad_top = (dst_y0 > 0);
-    const bool pad_bottom = (dst_y1 < target_h);
+    // 按各向异性 (src_ox, src_oy, src_sx, src_sy) 双线性重采样到严格等轴 grid_w*cell_px x grid_h*cell_px 画布，
+    // 消除 M 图俯仰残留纵横比误差导致上下/左右半截错位，并对超出源图边界的外海补边区做 24px 平滑羽化。
+    const double ratio_x = src_sx / std::max(1e-6, cell_px);
+    const double ratio_y = src_sy / std::max(1e-6, cell_px);
     constexpr double kFeather = 24.0;
 
-    if (dst_x1 > dst_x0 && dst_y1 > dst_y0) {
-        for (int dy = dst_y0; dy < dst_y1; ++dy) {
-            const int sy = dy + shift_y;
-            const std::uint8_t* srow = pano_bgr.row(sy);
-            std::uint8_t* drow = framed.row(dy);
-            double ay = 1.0;
-            if (pad_top && (dy - dst_y0) < kFeather) {
-                const double t = static_cast<double>(dy - dst_y0) / kFeather;
-                ay = std::min(ay, t * t * (3.0 - 2.0 * t));
+    for (int dy = 0; dy < target_h; ++dy) {
+        const double sy = src_oy + (static_cast<double>(dy) + 0.5) * ratio_y - 0.5;
+        if (sy < 0.0 || sy > static_cast<double>(sh - 1)) continue;
+        double ay = 1.0;
+        if (src_oy < -0.5 && sy < kFeather) {
+            const double t = std::clamp(sy / kFeather, 0.0, 1.0);
+            ay = std::min(ay, t * t * (3.0 - 2.0 * t));
+        }
+        if ((src_oy + static_cast<double>(target_h) * ratio_y) > static_cast<double>(sh) + 0.5 &&
+            (static_cast<double>(sh - 1) - sy) < kFeather) {
+            const double t = std::clamp((static_cast<double>(sh - 1) - sy) / kFeather, 0.0, 1.0);
+            ay = std::min(ay, t * t * (3.0 - 2.0 * t));
+        }
+        const int y0 = std::clamp(static_cast<int>(std::floor(sy)), 0, sh - 1);
+        const int y1 = std::min(sh - 1, y0 + 1);
+        const double wy = sy - static_cast<double>(y0);
+        const std::uint8_t* r0 = pano_bgr.row(y0);
+        const std::uint8_t* r1 = pano_bgr.row(y1);
+        std::uint8_t* drow = framed.row(dy);
+
+        for (int dx = 0; dx < target_w; ++dx) {
+            const double sx = src_ox + (static_cast<double>(dx) + 0.5) * ratio_x - 0.5;
+            if (sx < 0.0 || sx > static_cast<double>(sw - 1)) continue;
+            double a = ay;
+            if (src_ox < -0.5 && sx < kFeather) {
+                const double t = std::clamp(sx / kFeather, 0.0, 1.0);
+                a = std::min(a, t * t * (3.0 - 2.0 * t));
             }
-            if (pad_bottom && (dst_y1 - 1 - dy) < kFeather) {
-                const double t = static_cast<double>(dst_y1 - 1 - dy) / kFeather;
-                ay = std::min(ay, t * t * (3.0 - 2.0 * t));
+            if ((src_ox + static_cast<double>(target_w) * ratio_x) > static_cast<double>(sw) + 0.5 &&
+                (static_cast<double>(sw - 1) - sx) < kFeather) {
+                const double t = std::clamp((static_cast<double>(sw - 1) - sx) / kFeather, 0.0, 1.0);
+                a = std::min(a, t * t * (3.0 - 2.0 * t));
             }
-            for (int dx = dst_x0; dx < dst_x1; ++dx) {
-                const int sx = dx + shift_x;
-                const std::uint8_t* sp = srow + static_cast<std::size_t>(sx) * 3u;
-                double a = ay;
-                if (pad_left && (dx - dst_x0) < kFeather) {
-                    const double t = static_cast<double>(dx - dst_x0) / kFeather;
-                    a = std::min(a, t * t * (3.0 - 2.0 * t));
-                }
-                if (pad_right && (dst_x1 - 1 - dx) < kFeather) {
-                    const double t = static_cast<double>(dst_x1 - 1 - dx) / kFeather;
-                    a = std::min(a, t * t * (3.0 - 2.0 * t));
-                }
-                if (a >= 0.999) {
-                    drow[dx * 3 + 0] = sp[0];
-                    drow[dx * 3 + 1] = sp[1];
-                    drow[dx * 3 + 2] = sp[2];
-                } else {
-                    drow[dx * 3 + 0] = static_cast<std::uint8_t>(std::clamp(std::lround(a * sp[0] + (1.0 - a) * fb), 0L, 255L));
-                    drow[dx * 3 + 1] = static_cast<std::uint8_t>(std::clamp(std::lround(a * sp[1] + (1.0 - a) * fg), 0L, 255L));
-                    drow[dx * 3 + 2] = static_cast<std::uint8_t>(std::clamp(std::lround(a * sp[2] + (1.0 - a) * fr), 0L, 255L));
-                }
+            const int x0 = std::clamp(static_cast<int>(std::floor(sx)), 0, sw - 1);
+            const int x1 = std::min(sw - 1, x0 + 1);
+            const double wx = sx - static_cast<double>(x0);
+            const std::uint8_t* p00 = r0 + static_cast<std::size_t>(x0) * 3u;
+            const std::uint8_t* p01 = r0 + static_cast<std::size_t>(x1) * 3u;
+            const std::uint8_t* p10 = r1 + static_cast<std::size_t>(x0) * 3u;
+            const std::uint8_t* p11 = r1 + static_cast<std::size_t>(x1) * 3u;
+            for (int c = 0; c < 3; ++c) {
+                const double v0 = (1.0 - wx) * p00[c] + wx * p01[c];
+                const double v1 = (1.0 - wx) * p10[c] + wx * p11[c];
+                const double v = (1.0 - wy) * v0 + wy * v1;
+                const std::uint8_t fbg = (c == 0) ? fb : ((c == 1) ? fg : fr);
+                const double blended = (a >= 0.999) ? v : (a * v + (1.0 - a) * static_cast<double>(fbg));
+                drow[dx * 3 + c] = static_cast<std::uint8_t>(std::clamp(std::lround(blended), 0L, 255L));
             }
         }
     }
@@ -363,11 +577,14 @@ void frame_pano_to_grid_box(Image& pano_bgr,
     if (grid_line_mask != nullptr && !grid_line_mask->empty() &&
         grid_line_mask->width() == sw && grid_line_mask->height() == sh) {
         Image new_mask(target_w, target_h, PixelFormat::Gray8, 0);
-        if (dst_x1 > dst_x0 && dst_y1 > dst_y0) {
-            for (int dy = dst_y0; dy < dst_y1; ++dy) {
-                const std::uint8_t* srow = grid_line_mask->row(dy + shift_y);
-                std::uint8_t* drow = new_mask.row(dy);
-                std::copy_n(srow + dst_x0 + shift_x, static_cast<std::size_t>(dst_x1 - dst_x0), drow + dst_x0);
+        for (int dy = 0; dy < target_h; ++dy) {
+            const int sy = static_cast<int>(std::lround(src_oy + (static_cast<double>(dy) + 0.5) * ratio_y - 0.5));
+            if (sy < 0 || sy >= sh) continue;
+            const std::uint8_t* srow = grid_line_mask->row(sy);
+            std::uint8_t* drow = new_mask.row(dy);
+            for (int dx = 0; dx < target_w; ++dx) {
+                const int sx = static_cast<int>(std::lround(src_ox + (static_cast<double>(dx) + 0.5) * ratio_x - 0.5));
+                if (sx >= 0 && sx < sw) drow[dx] = srow[sx];
             }
         }
         *grid_line_mask = std::move(new_mask);
@@ -376,10 +593,105 @@ void frame_pano_to_grid_box(Image& pano_bgr,
     pano_bgr = std::move(framed);
     meta.pano_w = target_w;
     meta.pano_h = target_h;
-    meta.origin_px_x -= static_cast<double>(shift_x);
-    meta.origin_px_y -= static_cast<double>(shift_y);
-    probe.mapping.origin_px_x = meta.origin_px_x;
-    probe.mapping.origin_px_y = meta.origin_px_y;
+    meta.origin_px_x = 0.0;
+    meta.origin_px_y = 0.0;
+    probe.mapping.scale_x = cell_px;
+    probe.mapping.scale_y = cell_px;
+    probe.mapping.anisotropy = 0.0;
+    probe.mapping.origin_px_x = 0.0;
+    probe.mapping.origin_px_y = 0.0;
+}
+
+// PR #54：当拥有未拉正平面全景图时，直接在 16x16 绿色区块晶格上与 BPP WorldGrid 做逐区块对齐 + ±4 格逐格核验 + 单次分段正方形重采样，
+// 一步产出 origin_px=(0,0)、尺寸精确等于 grid_w*cell_px x grid_h*cell_px 的 1:1 逐格锁定全景图！
+bool try_align_and_rectify_flat_pano_to_bpp(TaskContext& ctx,
+                                            const ImageView& unrect_pano,
+                                            const ImageView& unrect_valid,
+                                            BppTerrainProbe& probe,
+                                            IslandMeta& meta,
+                                            Image& io_pano,
+                                            ChunkGridRectifyResult& io_chunk_rect,
+                                            int target_cell_px = 0) {
+    if (!probe.available || unrect_pano.empty()) return false;
+
+    bpp::AlignedChunkRectifyResult best_aligned{};
+    std::size_t best_idx = 0;
+    bool any_ok = false;
+
+    if (!probe.candidates.empty()) {
+        for (std::size_t i = 0; i < probe.candidates.size(); ++i) {
+            auto res = bpp::align_and_rectify_pano_to_cache(
+                unrect_pano, probe.candidates[i].second, unrect_valid, target_cell_px);
+            if (!res.ok() || !res.value.aligned) continue;
+            if (!any_ok || res.value.alignment_score > best_aligned.alignment_score) {
+                best_aligned = std::move(res.value);
+                best_idx = i;
+                any_ok = true;
+            }
+        }
+        if (any_ok) {
+            probe.fusion = probe.candidates[best_idx].second;
+        }
+    } else {
+        auto res = bpp::align_and_rectify_pano_to_cache(
+            unrect_pano, probe.fusion, unrect_valid, target_cell_px);
+        if (res.ok() && res.value.aligned) {
+            best_aligned = std::move(res.value);
+            any_ok = true;
+        }
+    }
+    if (!any_ok) return false;
+
+    const std::string chosen_map =
+        (!probe.candidates.empty() && best_idx < probe.candidates.size())
+            ? probe.candidates[best_idx].first.prefix()
+            : "active";
+    io_pano = std::move(best_aligned.rectified_bgr);
+    meta.tile_size_px = best_aligned.tile_size_px;
+    meta.origin_px_x = 0.0;
+    meta.origin_px_y = 0.0;
+    meta.pano_w = io_pano.width();
+    meta.pano_h = io_pano.height();
+    meta.grid_w = probe.fusion.model.cols;
+    meta.grid_h = probe.fusion.model.rows;
+
+    probe.mapping = {};
+    probe.mapping.tile_size_px = best_aligned.tile_size_px;
+    probe.mapping.scale_x = best_aligned.tile_size_px;
+    probe.mapping.scale_y = best_aligned.tile_size_px;
+    probe.mapping.anisotropy = 0.0;
+    probe.mapping.origin_px_x = 0.0;
+    probe.mapping.origin_px_y = 0.0;
+    probe.mapping.used_land_bbox = true;
+    probe.mapping.chunk_locked = true;
+    probe.mapping.iou_dry_land = best_aligned.iou_island;
+    probe.mapping.iou_non_deep = best_aligned.iou_island;
+
+    io_chunk_rect.grid_detected = true;
+    io_chunk_rect.tile_size_px = best_aligned.tile_size_px;
+    io_chunk_rect.chunk_px = 16.0 * best_aligned.tile_size_px;
+    io_chunk_rect.phase_x_px = 0.0;
+    io_chunk_rect.phase_y_px = 0.0;
+    io_chunk_rect.grid_line_mask = build_chunk_grid_line_mask(
+        io_pano.view(), io_chunk_rect.chunk_px, 0.0, 0.0);
+
+    char mbuf[280];
+    std::snprintf(mbuf, sizeof(mbuf),
+                  "BPP 16x16 区块晶格逐格锁定完成：map=%s UID=%s score=%.4f IslandIoU=%.3f "
+                  "residual=(%d,%d)格 chunks=%dx%d cell_px=%.0f pano=%dx%d",
+                  chosen_map.c_str(),
+                  probe.fusion.snapshot.uid.c_str(),
+                  best_aligned.alignment_score,
+                  best_aligned.iou_island,
+                  best_aligned.residual_col_cells,
+                  best_aligned.residual_row_cells,
+                  best_aligned.chunks_x,
+                  best_aligned.chunks_y,
+                  best_aligned.tile_size_px,
+                  meta.pano_w,
+                  meta.pano_h);
+    petit::detail::emit_info(ctx, mbuf);
+    return true;
 }
 
 void fill_bpp_meta(IslandMeta& meta, const BppTerrainProbe& probe, bpp::RebuildTier tier) {
@@ -404,7 +716,8 @@ GridData choose_base_grid(const BppTerrainProbe& bpp,
                           bpp::RebuildTier tier) {
     if (!bpp.available || !bpp::tier_has_terrain(tier)) return visual;
     GridData base = bpp::terrain_model_to_grid_data(bpp.fusion.model);
-    if (bpp::tier_has_visual(tier)) bpp::overlay_visual_obstacles(base, visual);
+    bpp::apply_exact_cache_nav_fusion(base, bpp.fusion,
+                                      bpp::tier_has_visual(tier) ? &visual : nullptr);
     return base;
 }
 
@@ -414,9 +727,14 @@ void save_bpp_sidecar(const BppTerrainProbe& bpp,
                       TaskContext* ctx = nullptr) {
     if (!bpp.available) return;
     try {
+        bpp::PanoGridMapping m = bpp.mapping;
+        m.tile_size_px = meta.tile_size_px;
+        m.origin_px_x = meta.origin_px_x;
+        m.origin_px_y = meta.origin_px_y;
+        if (m.scale_x <= 0.0) m.scale_x = meta.tile_size_px;
+        if (m.scale_y <= 0.0) m.scale_y = meta.tile_size_px;
         auto saved = bpp::save_terrain_model_sidecar(
-            island_dir, bpp.fusion.model, &bpp.fusion, meta.tile_size_px, meta.origin_px_x,
-            meta.origin_px_y, meta.rebuild_tier, meta.terrain_only);
+            island_dir, bpp.fusion.model, &bpp.fusion, m, meta.rebuild_tier, meta.terrain_only);
         if (!saved.ok() && ctx != nullptr) {
             petit::detail::emit_warn(*ctx, "BPP sidecar 写入失败（不影响 grid/objects）：" +
                                                saved.error);
@@ -530,6 +848,9 @@ IslandMapInitConfig IslandMapInitConfig::from_json(std::string_view json_text) {
     if (const auto* f = o.find("game_cache_cell_px")) {
         c.game_cache_cell_px = std::clamp(f->as_int(c.game_cache_cell_px), 8, 128);
     }
+    if (const auto* f = o.find("save_debug_tiles")) {
+        c.save_debug_tiles = f->as_bool(c.save_debug_tiles);
+    }
     return c;
 }
 
@@ -586,6 +907,9 @@ IslandMapUpdateConfig IslandMapUpdateConfig::from_json(std::string_view json_tex
     }
     if (const auto* f = o.find("game_cache_cell_px")) {
         c.game_cache_cell_px = std::clamp(f->as_int(c.game_cache_cell_px), 8, 128);
+    }
+    if (const auto* f = o.find("save_debug_tiles")) {
+        c.save_debug_tiles = f->as_bool(c.save_debug_tiles);
     }
     return c;
 }
@@ -734,7 +1058,7 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     sanitize_calibration(calib);
     auto sweep_res = use_pr54_flat_grid
                          ? nav::detail::capture_flat_grid_serpentine_tiles(
-                               ctx, std::max(8, cfg.grid_cols), std::max(14, cfg.grid_rows),
+                               ctx, std::max(18, cfg.grid_cols), std::max(20, cfg.grid_rows),
                                calib.arrow_foot_offset_px, calib.self_player_name)
                          : ((sweep_mode == "fixed_grid")
                                 ? nav::detail::capture_fixed_serpentine_tiles(
@@ -770,6 +1094,12 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     }
     const std::filesystem::path island_dir = dir_res.value;
 
+    const std::string screen_ocr_uid = try_ocr_screen_uid(ctx, center_frame.view());
+    if (cfg.save_debug_tiles) {
+        save_scanned_debug_tiles(ctx, island_dir, sweep_res.value,
+                                 use_pr54_flat_grid ? "flat_grid" : sweep_mode);
+    }
+
     std::optional<PlayerArrowHit> center_arrow;
     {
         const auto loc = locate_player_adaptive(center_frame.view(), make_name_ocr_cb(ctx), make_full_ocr_cb(ctx),
@@ -789,10 +1119,12 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     // B 侧缓存先探测：即使后续 A（拼接/检测）失败，也能降级产出 terrain_only 缓存。
     BppTerrainProbe bpp_probe = probe_bpp_terrain(
         ctx, pi_root, cfg.game_cache_root, cfg.game_cache_scene, cfg.game_cache_map_id,
-        cfg.game_cache_cell_px, cfg.use_game_cache_terrain);
+        cfg.game_cache_cell_px, cfg.use_game_cache_terrain, screen_ocr_uid);
 
     bool used_spherical = false;
     ChunkGridRectifyResult chunk_rect{};
+    Image unrect_flat_pano;
+    Image unrect_flat_valid;
     Result<StitchResult> stitch_res = Result<StitchResult>::failure("未初始化拼接");
     if (use_pr54_flat_grid) {
         FlatGridStitchConfig fcfg{};
@@ -803,6 +1135,8 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
         auto flat_res = stitch_flat_grid_rows(sweep_res.value.tiles, fcfg);
         if (flat_res.ok()) {
             chunk_rect = std::move(flat_res.value.chunk_grid);
+            unrect_flat_pano = std::move(flat_res.value.unrectified_pano_bgr);
+            unrect_flat_valid = std::move(flat_res.value.unrectified_valid_mask);
             stitch_res = Result<StitchResult>::success(std::move(flat_res.value.stitch));
         } else {
             stitch_res = Result<StitchResult>::failure(flat_res.error);
@@ -837,8 +1171,15 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     meta.pano_h = stitch_res.value.panorama_bgr.height();
     meta.use_spherical_unwarp = use_pr54_flat_grid ? false : used_spherical;
     meta.flat_max_zoom = use_pr54_flat_grid;
-    if (apply_bpp_pano_mapping(ctx, stitch_res.value.panorama_bgr.view(), bpp_probe, meta)) {
-        frame_pano_to_grid_box(stitch_res.value.panorama_bgr, meta, bpp_probe, &chunk_rect.grid_line_mask);
+    const bool direct_chunk_aligned =
+        use_pr54_flat_grid && bpp_probe.available && !unrect_flat_pano.empty() &&
+        try_align_and_rectify_flat_pano_to_bpp(ctx, unrect_flat_pano.view(), unrect_flat_valid.view(),
+                                               bpp_probe, meta, stitch_res.value.panorama_bgr, chunk_rect);
+    if (!direct_chunk_aligned) {
+        if (apply_bpp_pano_mapping(ctx, stitch_res.value.panorama_bgr.view(), bpp_probe, meta,
+                                   use_pr54_flat_grid ? &chunk_rect : nullptr)) {
+            frame_pano_to_grid_box(stitch_res.value.panorama_bgr, meta, bpp_probe, &chunk_rect.grid_line_mask);
+        }
     }
     if (!bpp_probe.available) {
         meta.grid_w = std::max(1, static_cast<int>(std::ceil(meta.pano_w / meta.tile_size_px)));
@@ -1058,7 +1399,7 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
     CalibrationData calib{};
     auto sweep_res = use_pr54_update
                          ? nav::detail::capture_flat_grid_serpentine_tiles(
-                               ctx, std::max(8, cfg.grid_cols), std::max(14, cfg.grid_rows),
+                               ctx, std::max(18, cfg.grid_cols), std::max(20, cfg.grid_rows),
                                calib.arrow_foot_offset_px, calib.self_player_name)
                          : ((eff_update_mode == "fixed_grid")
                                 ? nav::detail::capture_fixed_serpentine_tiles(
@@ -1093,6 +1434,11 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
         return false;
     }
     const std::filesystem::path island_dir = dir_res.value;
+    const std::string upd_ocr_uid = try_ocr_screen_uid(ctx, center_frame.view());
+    if (cfg.save_debug_tiles) {
+        save_scanned_debug_tiles(ctx, island_dir, sweep_res.value,
+                                 use_pr54_update ? "flat_grid_update" : eff_update_mode);
+    }
 
     auto prev_meta_res = load_island_meta(island_dir / "pano_meta.json");
     auto prev_objs_res = load_map_objects(island_dir / "objects.json");
@@ -1100,10 +1446,16 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
 
     BppTerrainProbe bpp_probe = probe_bpp_terrain(
         ctx, pi_root, cfg.game_cache_root, cfg.game_cache_scene, cfg.game_cache_map_id,
-        cfg.game_cache_cell_px, cfg.use_game_cache_terrain);
+        cfg.game_cache_cell_px, cfg.use_game_cache_terrain, upd_ocr_uid);
+    const int target_bpp_w = (bpp_probe.available && bpp_probe.fusion.model.cols > 0)
+                                 ? bpp_probe.fusion.model.cols
+                                 : bpp::kWorldGridWidth;
+    const int target_bpp_h = (bpp_probe.available && bpp_probe.fusion.model.rows > 0)
+                                 ? bpp_probe.fusion.model.rows
+                                 : bpp::kWorldGridHeight;
     const bool prev_has_bpp_frame =
-        prev_meta_res.ok() && prev_meta_res.value.grid_w == bpp::kWorldGridWidth &&
-        prev_meta_res.value.grid_h == bpp::kWorldGridHeight;
+        prev_meta_res.ok() && prev_meta_res.value.grid_w == target_bpp_w &&
+        prev_meta_res.value.grid_h == target_bpp_h;
     if (bpp_probe.available && prev_meta_res.ok() && !prev_has_bpp_frame &&
         !prev_meta_res.value.terrain_only) {
         // 旧 A 缓存的 objects/user_overrides 都在旧网格坐标系里；增量更新直接切到 B
@@ -1178,13 +1530,14 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
     if (!aligned_to_prev) {
         meta.use_spherical_unwarp = used_spherical;
     }
-    const bool keep_prev_bpp_frame = (meta.grid_w == bpp::kWorldGridWidth &&
-                                      meta.grid_h == bpp::kWorldGridHeight &&
+    const bool keep_prev_bpp_frame = (meta.grid_w == target_bpp_w &&
+                                      meta.grid_h == target_bpp_h &&
                                       meta.tile_size_px > 1e-6);
     const double prev_tile_px = meta.tile_size_px;
     const double prev_origin_x = meta.origin_px_x;
     const double prev_origin_y = meta.origin_px_y;
-    if (apply_bpp_pano_mapping(ctx, aligned_pano.view(), bpp_probe, meta) &&
+    if (apply_bpp_pano_mapping(ctx, aligned_pano.view(), bpp_probe, meta,
+                               use_pr54_update ? &upd_chunk_rect : nullptr) &&
         keep_prev_bpp_frame) {
         // 增量更新必须保持旧画布坐标系，绝不能重算 pano->grid 映射导致 user_overrides 漂移。
         meta.tile_size_px = prev_tile_px;

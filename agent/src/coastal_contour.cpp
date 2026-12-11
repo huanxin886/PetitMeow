@@ -509,17 +509,23 @@ std::optional<Contour2DPlan> plan_coastal_contour_2d(
     }
 
     // 5. 选取距角色最近的等高线轨道及垂足点 i0。
+    //    在 L 型/折角海岸线处，对落在角色脚跟后方 (dy > 4.0) 的水平旧段施加温和后滞惩罚 (1.45x)，
+    //    使垂足平滑吸附到正前方出弯海岸段，避免被身后横岸拉住产生 ~85° 原地打转。
     std::size_t best_chain_idx = 0;
     int best_i0 = 0;
+    double best_score_d2 = std::numeric_limits<double>::infinity();
     double best_d2 = std::numeric_limits<double>::infinity();
     for (std::size_t ci = 0; ci < chains.size(); ++ci) {
         const auto& pts = chains[ci].pts;
         for (int i = 0; i < static_cast<int>(pts.size()); ++i) {
             const double dx = static_cast<double>(pts[static_cast<std::size_t>(i)].x) - px_s;
             const double dy = static_cast<double>(pts[static_cast<std::size_t>(i)].y) - py_s;
-            const double d2 = dx * dx + dy * dy;
-            if (d2 < best_d2) {
-                best_d2 = d2;
+            const double true_d2 = dx * dx + dy * dy;
+            const double eff_dy = (dy > 4.0) ? (4.0 + (dy - 4.0) * 1.45) : dy;
+            const double score_d2 = dx * dx + eff_dy * eff_dy;
+            if (score_d2 < best_score_d2) {
+                best_score_d2 = score_d2;
+                best_d2 = true_d2;
                 best_chain_idx = ci;
                 best_i0 = i;
             }

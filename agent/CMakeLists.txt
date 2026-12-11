@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(PETIT_BUILD_AGENT_BIN "Build libpetit_agent.so executable linked against MaaAgentServer" ON)
 option(PETIT_BUILD_TESTS "Build offline host unit tests" ON)
+option(PETIT_DEBUG_PACKAGE "Compile debug-only diagnostic fishing/patrol telemetry (enabled only for debug APK packaging)" OFF)
 set(MAA_SDK_INCLUDE_DIR "" CACHE PATH "Path to MaaFramework SDK include directory")
 set(MAA_SDK_LIB_DIR "" CACHE PATH "Path to directory containing libMaaAgentServer.so")
 
@@ -60,6 +61,7 @@ add_library(petit_core STATIC
     src/nav/bpp_map_rebuild.cpp
     src/nav/voxel_detector.cpp
     src/nav/pose_estimator.cpp
+    src/nav/map_player_locator.cpp
     src/nav/player_locator.cpp
     src/nav/player_locator_offscreen.cpp
     src/nav/player_locator_adaptive.cpp
@@ -80,7 +82,10 @@ target_include_directories(petit_core SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局时递增该宏，强制 Ninja 全量重编所有编译单元。
-target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121003)
+target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121102)
+if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
+    target_compile_definitions(petit_core PUBLIC PETIT_DEBUG_LOG=1)
+endif()
 
 if (MSVC)
     target_compile_options(petit_core PRIVATE /W4 /utf-8)

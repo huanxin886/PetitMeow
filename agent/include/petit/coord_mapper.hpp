@@ -79,6 +79,7 @@ public:
     Insets safe_insets() const { return safe_insets_; }
     Rect safe_rect() const { return safe_rect_; }
     double ref_height() const { return ref_height_; }
+    double profile_ref_height() const { return profile_ref_height_; }
     double scale() const { return scale_; }
     // 窄宽高比竖向缩放因子：16:9 及更宽屏（19.5:9 / 20:9 / 21:9）恒为 1.0，16:10 平板为 0.9。
     double vertical_scale() const;
@@ -109,6 +110,7 @@ private:
     Insets safe_insets_{};
     Rect safe_rect_{0, 0, 1280, 720};
     double ref_height_ = kDefaultRefHeight;
+    double profile_ref_height_ = kDefaultRefHeight;
     double scale_ = 1.0;
 
     std::map<std::string, PointSpec, std::less<>> points_;

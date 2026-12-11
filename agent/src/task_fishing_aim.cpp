@@ -391,13 +391,18 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     double prev_bobber_scale = 1.0;
     double last_sent_dx = 0.0;
     double last_sent_dy = 0.0;
-    int clamp_streak = 0;
-    // 实线偏心时只尝试一次收心：直接远抛实测空竿（dist>90px 的 4 竿里 2 竿空竿），
-    // 但反复收心会把已经亮起的圈拖脱，所以每竿只给一次机会，失败就按当前圈位抛。
-    bool solid_center_nudged = false;
+    int motion_clamp_streak = 0;
+    int edge_clamp_streak = 0;
+    int dist_stall_streak = 0;
+    double best_stall_dist_720 = 1e9;
+    // 实线偏心时最多两次柔和收心，防止 dist>60px 擦边早抛空竿。
+    int solid_center_nudges = 0;
     int hit_confirm_streak = 0;
     int miss_center_streak = 0;
+    int static_rock_miss_streak = 0;
     int near_miss_streak = 0;
+    bool last_ai_used = false;
+    double last_d_body_720 = 1e9;
     double hit_refine_started_s = -1.0;
     int hit_refine_ticks = 0;
     double best_hit_sx = 0.0;
@@ -478,13 +483,25 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         res.status = AimCastStatus::HitCast;
         res.final_bobber = bobber;
         res.last_frame = std::move(frame);
+        PETIT_DBG_LOG(ctx, "[AIM] HitCast ms=" +
+                               std::to_string(static_cast<int>(std::lround((ctx.clock->now_s() - started) * 1000.0))) +
+                               " bob=(" + std::to_string(bobber.x) + "," + std::to_string(bobber.y) +
+                               ") fish=(" + std::to_string(res.final_fish.x) + "," + std::to_string(res.final_fish.y) +
+                               ") stick=(" + std::to_string(static_cast<int>(std::lround(stick_x))) + "," +
+                               std::to_string(static_cast<int>(std::lround(stick_y))) +
+                               ") kx=" + std::to_string(static_cast<int>(std::lround(g_reticle_aim_calib.kx * 100.0))) +
+                               "% ky=" + std::to_string(static_cast<int>(std::lround(g_reticle_aim_calib.ky * 100.0))) + "%");
         return res;
     };
 
+#ifdef PETIT_DEBUG_LOG
+    int dbg_aim_frames = 0;
+#endif
     bool capture_aborted = false;
     while ((ctx.clock->now_s() - started) < timeout_s && !ctx.should_stop()) {
         auto cap = ctx.frames->capture();
         if (!cap.ok()) { capture_aborted = true; break; }
+        PETIT_IF_DEBUG(++dbg_aim_frames;);
         const ImageView fv = cap.value.view();
         const double now = ctx.clock->now_s();
 
@@ -581,15 +598,29 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             const auto [c_fx, c_fy] = tracker.predict_position(now, s);
             const double approx_d_720 =
                 std::hypot(static_cast<double>(bh.center.x) - c_fx, static_cast<double>(bh.center.y) - c_fy) / s;
-            // 仅当圈已贴近鱼身 (<=38px) 亮圈精调时豁免限位中止；远距亮圈触限须立刻触发 clamped 让角色走近一步再瞄！
+            // 仅当圈已贴近鱼身 (<=38px) 亮圈精调时豁免限位中止；远距亮圈或 3D 躯干扇区限位须立刻触发 clamped 让角色转正靠岸重瞄！
             const bool allow_clamp_check = (bh.state != BobberState::Hit) || (approx_d_720 > 38.0);
-            if (allow_clamp_check && ((sent >= 12.0 && moved < 6.0) || pinned_on_edge)) {
-                if (++clamp_streak >= 3) {
+            if (allow_clamp_check && ((sent >= 10.0 && moved < 6.0) || pinned_on_edge)) {
+                if (++motion_clamp_streak >= 3) {
                     res.clamped = true;
                     break;
                 }
+            } else if (moved >= 7.0) {
+                motion_clamp_streak = 0;
+            }
+            if (allow_clamp_check && approx_d_720 > 46.0) {
+                if (approx_d_720 + 4.5 < best_stall_dist_720) {
+                    best_stall_dist_720 = approx_d_720;
+                    dist_stall_streak = 0;
+                } else if (sent >= 4.0 || std::hypot(stick_x, stick_y) >= 34.0) {
+                    if (++dist_stall_streak >= 4) {
+                        res.clamped = true;
+                        break;
+                    }
+                }
             } else {
-                clamp_streak = 0;
+                dist_stall_streak = 0;
+                best_stall_dist_720 = std::min(best_stall_dist_720, approx_d_720);
             }
         }
         prev_bobber = bh.center;
@@ -697,10 +728,28 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         constexpr double kRefineFallbackDist720 = 36.0;
         constexpr double kHitRefineBudgetS = 0.35;
         const double p_solid_now = bh.ai_probs[static_cast<std::size_t>(ReticleClass::Solid)];
-        // 深色鱼身上分类器会持续输出 miss，几何已居中时再等 5.5s 超时只会白丢一竿；无 AI 时保留连续 Hit 的多帧确认，防虚线误抛。
+        last_ai_used = bh.ai_used;
+        last_d_body_720 = d_body_720;
+
+        // 静止假鱼影（海底礁石/珊瑚/水草暗斑）快速甄别：圈已压正中心 <=22px 但连续 6 帧全虚线 (solid<8%) 且目标静止 (<14px/s)，
+        // 说明游戏客户端根本不认可此处有鱼，0.7s 内直接取消抛竿，省下 18s 空等咬钩超时！
+        const bool static_rock_miss =
+            (bh.state == BobberState::Miss) && bh.ai_used && (d_body_720 <= 22.0) &&
+            (fish_sp_720 < 14.0) && (p_solid_now < 0.08);
+        static_rock_miss_streak = static_rock_miss ? (static_rock_miss_streak + 1) : 0;
+        if (static_rock_miss_streak >= 6) {
+            detail::emit_info(ctx, "静止阴影中心持续无亮圈（dist=" +
+                                       std::to_string(static_cast<int>(std::lround(d_body_720))) +
+                                       "px solid=" + std::to_string(static_cast<int>(std::lround(p_solid_now * 100.0))) +
+                                       "%），判定海底礁石/水草误报并取消抛竿");
+            break;
+        }
+
+        // 深色游动鱼身上分类器偶发输出 miss：仅当具备一定实线概率 (>=35%) 或确为真实游动鱼影 (sp>=18px/s 且压心 <=16px) 时放行几何直抛，
+        // 严禁把模板匹配虚线高分 (bh.score>=0.6) 当作放行条件误抛静止礁石。
         const bool geometric_candidate =
-            (bh.state == BobberState::Miss) && (d_body_720 <= 20.0) && bh.ai_used &&
-            (p_solid_now >= 0.5 || bh.score >= 0.6);
+            (bh.state == BobberState::Miss) && (d_body_720 <= 18.0) && bh.ai_used &&
+            (p_solid_now >= 0.35 || (fish_sp_720 >= 18.0 && d_body_720 <= 16.0));
         miss_center_streak = geometric_candidate ? (miss_center_streak + 1) : 0;
         const bool geometric_hit = geometric_candidate && (miss_center_streak >= 2);
         if (geometric_hit) {
@@ -723,20 +772,18 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 (live_fish_detect_fn && (fish_miss_ticks >= 4) && (d_body_720 > 130.0)) || stale_fish_obs;
             if (!mirage_far_empty) {
                 lost_hit_recover_tries = 0;
-                // 已亮但偏心 14~110px：先向鱼心滑动一次把圈收进去再抛。
-                // 此前只有“追到 24px”和“直接抛”两种选择：前者追不上游动的鱼，
-                // 后者在 dist>90px 时实测 2/4 空竿。收心失败就继续走原有抛杆路径，不阻塞。
-                if (!solid_center_nudged && bh.ai_used && g_reticle_aim_calib.n >= 2) {
+                // 已亮但偏心 32~125px：最多两次向鱼心推进把圈收进核心区再抛，防止 dist=78..116px 鱼尾擦边早抛空竿。
+                if (solid_center_nudges < 2 && bh.ai_used && g_reticle_aim_calib.n >= 2) {
                     const double edge_dx = (cur_fx - bh.center.x) / s;
                     const double edge_dy = (cur_fy - bh.center.y) / s;
                     const double edge_dist = std::hypot(edge_dx, edge_dy);
-                    if (edge_dist > 14.0 && edge_dist <= 110.0) {
-                        solid_center_nudged = true;
-                        const double frac = std::min(45.0, edge_dist * 0.80) / edge_dist;
+                    if (edge_dist > 34.0 && edge_dist <= 125.0) {
+                        ++solid_center_nudges;
+                        const double frac = std::min(58.0, edge_dist * 0.85) / edge_dist;
                         const double fdx = std::clamp(
-                            edge_dx * frac / std::max(1.0, g_reticle_aim_calib.kx), -18.0, 18.0);
+                            edge_dx * frac / std::max(1.0, g_reticle_aim_calib.kx), -26.0, 26.0);
                         const double fdy = std::clamp(
-                            edge_dy * frac / std::max(1.0, g_reticle_aim_calib.ky), -18.0, 18.0);
+                            edge_dy * frac / std::max(1.0, g_reticle_aim_calib.ky), -26.0, 26.0);
                         const double nx = std::clamp(stick_x + fdx, -kMaxStickRadius720, kMaxStickRadius720);
                         const double ny = std::clamp(stick_y + fdy, -kMaxStickRadius720, kMaxStickRadius720);
                         if (std::abs(nx - stick_x) >= 2.0 || std::abs(ny - stick_y) >= 2.0) {
@@ -754,7 +801,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                             detail::emit_info(ctx, "抛竿圈已实线但偏心 " +
                                                        std::to_string(static_cast<int>(std::lround(edge_dist))) +
                                                        "px，向鱼心滑动收心一次");
-                            ctx.clock->sleep_s(0.10);
+                            ctx.clock->sleep_s(0.09);
                             continue;
                         }
                     }
@@ -781,15 +828,14 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             const bool refined_close_enough =
                 (d_center_720 <= kRefineFallbackDist720) &&
                 (hit_refine_elapsed >= kHitRefineBudgetS && hit_refine_ticks >= 3);
-            // ONNX 实线就是游戏已经认可锁定，必须提到距离门槛外面判：
-            // 游动的鱼（v 常 60px/s）永远追不到 24px 中心，硬追只会一步跳过头变 miss，
-            // 白丢一竿后再重新找鱼。
-            // 判定放宽到三选一：solid 类概率高、或分类器直接标了 Solid 且置信度高
-            // （日志里的 conf=98% 是分类器整体置信，p_solid_now 未必有 0.85）。
-            // 同步电脑端 MaaPetit #229：高亮实心白圈正盖住鱼影时鱼影分类器会被白圈自身遮挡导致 fish_miss_ticks>2，
-            // 只要 should_exempt_solid_occlusion 成立即允许实线确认松手抛竿。
+            // ONNX 实线放行须满足鱼心距离护栏 (<=56px，或精调 4 拍后 <=72px，或白圈正盖遮挡)，
+            // 防止 dist=78..116px 鱼尾擦边提前松手导致空竿等满超时，若够不着则落入下方摇杆触限触发重新转屏靠岸。
+            const bool close_enough_for_ai_solid =
+                (d_body_720 <= 56.0) || solid_occluding_fish ||
+                (hit_refine_ticks >= 4 && d_body_720 <= 72.0);
             const bool ai_solid_confirmed =
-                bh.ai_used && (!live_fish_detect_fn || fish_miss_ticks <= 2 || solid_occluding_fish) &&
+                bh.ai_used && close_enough_for_ai_solid &&
+                (!live_fish_detect_fn || fish_miss_ticks <= 2 || solid_occluding_fish) &&
                 (p_solid_now >= 0.85 ||
                  (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.90));
 
@@ -893,14 +939,14 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             const double k = kMaxStickRadius720 / std::max(1e-6, next_len);
             next_sx *= k;
             next_sy *= k;
-            ++clamp_streak;
+            ++edge_clamp_streak;
             // 连续两轮都顶到边界且没能拉近就判定够不着：找鱼很贵，不能把时间花在反复顶边界上
-            if (clamp_streak >= 2) {
+            if (edge_clamp_streak >= 2) {
                 res.clamped = true;
                 break;
             }
         } else {
-            clamp_streak = 0;
+            edge_clamp_streak = 0;
         }
         const double actual_dx = next_sx - stick_x;
         const double actual_dy = next_sy - stick_y;
@@ -915,7 +961,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         (void)ctx.touch->move(0, ax, ay);
         cur_ax = ax;
         cur_ay = ay;
-        ctx.clock->sleep_s(0.12);
+        ctx.clock->sleep_s(0.085);
     }
 
     if (ctx.should_stop()) {
@@ -953,6 +999,14 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             detail::emit_shot(ctx, "cast", "released", "cast_released");
         }
     }
+    PETIT_DBG_LOG(ctx, "[AIM] Exit status=" + std::to_string(static_cast<int>(res.status)) +
+                           " ms=" + std::to_string(static_cast<int>(std::lround((ctx.clock->now_s() - started) * 1000.0))) +
+                           " frames=" + std::to_string(dbg_aim_frames) +
+                           " d_body=" + std::to_string(static_cast<int>(std::lround(last_d_body_720))) +
+                           "px clamps(edge=" + std::to_string(edge_clamp_streak) +
+                           ",mot=" + std::to_string(motion_clamp_streak) +
+                           ",dist=" + std::to_string(dist_stall_streak) +
+                           ") miss_ticks=" + std::to_string(fish_miss_ticks));
     return res;
 }
 
@@ -1393,6 +1447,7 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
     if (const auto* v = obj.find("ocr_catch_name"); v && v->is_bool()) cfg.ocr_catch_name = v->as_bool();
     if (const auto* v = obj.find("gentle_redline"); v && v->is_bool()) cfg.gentle_redline = v->as_bool();
     if (const auto* v = obj.find("use_onnx"); v && v->is_bool()) cfg.use_onnx = v->as_bool();
+    if (const auto* v = obj.find("patrol_only"); v && v->is_bool()) cfg.patrol_only = v->as_bool();
     if (const auto* v = obj.find("use_cached_map"); v && v->is_bool()) cfg.use_cached_map = v->as_bool();
     if (const auto* v = obj.find("island_id"); v && v->is_string()) cfg.island_id = v->as_string();
     if (const auto* v = obj.find("auto_nav_to_coast"); v && v->is_bool()) cfg.auto_nav_to_coast = v->as_bool();

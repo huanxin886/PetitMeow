@@ -128,6 +128,7 @@ bool BiteDetector::set_template(const Image& template_bgr, double ui_scale) {
         return false;
     }
     base_template_ = to_bgr24(template_bgr.view());
+    tpl_scale_ = 1.0;
     if (ellipse_kernel_15_.empty()) {
         ellipse_kernel_15_ = make_ellipse_kernel(15, 15);
     }
@@ -144,9 +145,15 @@ Result<bool> BiteDetector::load_from_resolver(const ResourceResolver& resolver, 
     if (!img.ok()) {
         return Result<bool>::failure("加载咬钩模板失败: " + img.error);
     }
-    if (!set_template(img.value, ui_scale)) {
+    base_template_ = to_bgr24(img.value.view());
+    if (base_template_.empty()) {
         return Result<bool>::failure("咬钩模板格式非法（需要 BGR/BGRA）: " + path->string());
     }
+    tpl_scale_ = resolver.resolve_image_scale_factor("fishing/bite_icon.png");
+    if (ellipse_kernel_15_.empty()) {
+        ellipse_kernel_15_ = make_ellipse_kernel(15, 15);
+    }
+    rebuild_pyramid((ui_scale > 0.05 ? ui_scale : 1.0) * tpl_scale_);
     return Result<bool>::success(true);
 }
 
@@ -154,8 +161,9 @@ void BiteDetector::ensure_ui_scale(double ui_scale) {
     if (base_template_.empty() || ui_scale <= 0.05) {
         return;
     }
-    if (std::abs(ui_scale - built_ui_scale_) > 1e-3) {
-        rebuild_pyramid(ui_scale);
+    const double eff_ui = ui_scale * tpl_scale_;
+    if (std::abs(eff_ui - built_ui_scale_) > 1e-3) {
+        rebuild_pyramid(eff_ui);
     }
 }
 

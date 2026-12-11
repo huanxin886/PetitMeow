@@ -13,7 +13,7 @@
 namespace petit {
 
 inline constexpr int kMaxEatAttempts = 2;
-inline constexpr double kEatSettleTimeoutS = 3.6;
+inline constexpr double kEatSettleTimeoutS = 5.5;
 inline constexpr double kEatPollIntervalS = 0.45;
 inline constexpr double kOvereatToastCooldownS = 1.2;
 
@@ -128,6 +128,9 @@ private:
     Image zero_mask_;
     Image empty_gray_;
     Image no_stamina_gray_;
+    double zero_tpl_scale_ = 1.0;
+    double empty_tpl_scale_ = 1.0;
+    double no_stamina_tpl_scale_ = 1.0;
 };
 
 } // namespace petit

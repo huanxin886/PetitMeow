@@ -313,18 +313,26 @@ struct SurfAwareOceanCheck {
     double horizon_ratio = 0.0;
     double ahead_corridor_water = 0.0;
     double lower_ocean_ratio = 0.0;
+    double tidal_ratio = 0.0;
+    bool on_tidal_flat = false;
     bool is_sky_only = false;
 
     ImageView mask_view() const noexcept {
         return effective_mask.empty() ? raw.mask_small.view() : effective_mask.view();
     }
 
-    // 要求存在真实深海锚点（纯深海 >=0.055，或近岸为大片青绿浅海 effective>=0.18 且远角可见深海 >=0.025）。
+    // 要求存在真实深海或连通翠绿赶海浅滩锚点，避免把有效青绿浅滩岸格误判为无海并拉黑。
     bool arrived_at_coast() const noexcept {
-        return !is_sky_only &&
-               (raw_deep_ratio >= 0.055 || (raw_deep_ratio >= 0.025 && effective_ratio >= 0.18)) &&
+        if (is_sky_only) return false;
+        const bool deep_anchor =
+            raw_deep_ratio >= 0.055 || (raw_deep_ratio >= 0.020 && effective_ratio >= 0.16);
+        const bool tidal_anchor =
+            (on_tidal_flat && (effective_ratio >= 0.08 || tidal_ratio >= 0.12)) ||
+            (tidal_ratio >= 0.20 && (lower_ocean_ratio >= 0.03 || effective_ratio >= 0.10));
+        return (deep_anchor || tidal_anchor) &&
                (effective_ratio >= kCoastArrivedOceanRatio ||
-                ahead_corridor_water >= kAheadCorridorWaterStopThresh);
+                ahead_corridor_water >= kAheadCorridorWaterStopThresh ||
+                tidal_ratio >= 0.18);
     }
 };
 
@@ -335,6 +343,8 @@ SurfAwareOceanCheck evaluate_ocean_with_surf(const ImageView& frame_bgr,
     const CoastalSceneSegment scene = segment_coastal_scene(frame_bgr, seg_ai, mapper);
     out.raw = scene.ocean;
     out.raw_deep_ratio = scene.raw_deep_ocean_ratio;
+    out.tidal_ratio = scene.tidal_ratio;
+    out.on_tidal_flat = scene.on_tidal_flat;
     out.effective_ratio = out.raw.ocean_ratio;
     if (out.raw.ocean_ratio >= kSurfExtendMinOceanRatio && !out.raw.mask_small.empty()) {
         out.effective_mask = extend_ocean_with_surf(
@@ -430,10 +440,16 @@ bool guarded_walk_to_ocean(TaskContext& ctx,
         // 对话弹窗/奶油气泡在场时镜头会被抬起露夜空，严禁误判到位，立刻标卡滞交由外层自愈。
         if (ctx.mapper != nullptr) {
             const ImageView cv = cap.value.view();
-            const bool in_dialogue =
-                DialogueDetector::has_cream_bubble_body(cv, *ctx.mapper) ||
-                (ctx.dialogue != nullptr && ctx.dialogue->detect(cv, *ctx.mapper).has_value());
-            if (in_dialogue) {
+            const bool dlg_hit = (ctx.dialogue != nullptr && ctx.dialogue->detect(cv, *ctx.mapper).has_value());
+            bool cream_hit = DialogueDetector::has_cream_bubble_body(cv, *ctx.mapper);
+            if (cream_hit && !dlg_hit) {
+                const bool on_hud = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(cv, *ctx.mapper)) ||
+                                    petit::detail::is_main_world_hud(ctx, cv);
+                if (on_hud) {
+                    cream_hit = false;
+                }
+            }
+            if (cream_hit || dlg_hit) {
                 out_stalled = true;
                 io_last_frame = std::move(cap.value);
                 return false;
@@ -1005,13 +1021,26 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
                 if (auto verify_cap = ctx.frames->capture(); verify_cap.ok() && !verify_cap.value.empty()) {
                     last_frame = std::move(verify_cap.value);
                 }
-                const auto ocheck = last_frame.empty()
-                                        ? SurfAwareOceanCheck{}
-                                        : evaluate_ocean_with_surf(
-                                              last_frame.view(), active_coastal_segmenter(ctx), ctx.mapper);
-                if (!ocheck.is_sky_only &&
-                    (ocheck.raw_deep_ratio >= 0.06 ||
-                     (ocheck.horizon_ratio >= 0.08 && ocheck.raw_deep_ratio >= 0.03))) {
+                auto ocheck = last_frame.empty()
+                                  ? SurfAwareOceanCheck{}
+                                  : evaluate_ocean_with_surf(
+                                        last_frame.view(), active_coastal_segmenter(ctx), ctx.mapper);
+                // 刚抵沙滩干沙边或崖边草地时海面可能尚未进入俯视视野（或仅露在画面上缘），
+                // 先朝外海方向带自动跳跃直走最多 3.5s 贴近浪线再复测，绝不未迈最后两步就拉黑真岸格重开大地图。
+                if (!ocheck.arrived_at_coast() && !ctx.should_stop()) {
+                    bool st_near = false;
+                    (void)guarded_walk_to_ocean(
+                        ctx, joy, this, std::min(3.5, std::max(0.35, deadline - ctx.clock->now_s())),
+                        st_near, last_frame);
+                    if (!last_frame.empty()) {
+                        ocheck = evaluate_ocean_with_surf(
+                            last_frame.view(), active_coastal_segmenter(ctx), ctx.mapper);
+                    }
+                }
+                if (ocheck.effective_ratio >= 0.045 ||
+                    (!ocheck.is_sky_only &&
+                     (ocheck.raw_deep_ratio >= 0.030 || ocheck.tidal_ratio >= 0.08 ||
+                      (ocheck.horizon_ratio >= 0.06 && ocheck.raw_deep_ratio >= 0.02)))) {
                     return finish(true, true, "已通过缓存岛图抵达并实拍确认海边");
                 }
 
@@ -1110,12 +1139,13 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
                 }
             } else {
                 stall_streak = 0;
-                // 仅当确实到期需开图时再松杆，避免常规循环无谓中断连续推杆。
+                // 仅当确实到期需开图时再松杆，避免常规循环无谓中断连续推杆；
+                // 返海寻路期间将周期性非卡滞开图间隔下限提高到 25s，避免每走几秒就开一次大地图。
                 const double now_s = ctx.clock->now_s();
+                const double coast_reprobe_gap_s = std::max(25.0, options_.min_reprobe_interval_s);
                 const bool reprobe_due =
                     (now_s + 3.0 < tier2_deadline) &&
-                    (options_.min_reprobe_interval_s <= 0.0 ||
-                     (now_s - last_reprobe_s_) + 1e-9 >= options_.min_reprobe_interval_s) &&
+                    ((now_s - last_reprobe_s_) + 1e-9 >= coast_reprobe_gap_s) &&
                     reprobe_policy_.should_reprobe({pose_.pose().sigma_xy, events_since_reprobe_,
                                                     consecutive_jump_fails_, false, false});
                 if (reprobe_due) {

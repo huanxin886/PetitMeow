@@ -44,29 +44,49 @@ Image scale_image_if_needed(const Image& src, double ui_scale, InterpMode mode) 
 Result<bool> ClaimVision::load_from_resolver(const ResourceResolver& resolver) {
     int loaded = 0;
     if (auto p = resolver.resolve_image("ui/gift_badge.png"); p) {
-        if (auto img = load_png_file(*p); img.ok()) { set_gift_badge(img.value); ++loaded; }
+        if (auto img = load_png_file(*p); img.ok()) {
+            set_gift_badge(img.value);
+            gift_badge_scale_ = resolver.resolve_image_scale_factor("ui/gift_badge.png");
+            ++loaded;
+        }
     }
     if (auto p = resolver.resolve_image("ui/close_x.png"); p) {
-        if (auto img = load_png_file(*p); img.ok()) { set_close_x(img.value); ++loaded; }
+        if (auto img = load_png_file(*p); img.ok()) {
+            set_close_x(img.value);
+            close_x_scale_ = resolver.resolve_image_scale_factor("ui/close_x.png");
+            ++loaded;
+        }
     }
     if (auto p = resolver.resolve_image("ui/phone_mail.png"); p) {
-        if (auto img = load_png_file(*p); img.ok()) { set_phone_mail(img.value); ++loaded; }
+        if (auto img = load_png_file(*p); img.ok()) {
+            set_phone_mail(img.value);
+            phone_mail_scale_ = resolver.resolve_image_scale_factor("ui/phone_mail.png");
+            ++loaded;
+        }
     }
     if (auto p = resolver.resolve_image("ui/phone_settings.png"); p) {
-        if (auto img = load_png_file(*p); img.ok()) { set_phone_settings(img.value); ++loaded; }
+        if (auto img = load_png_file(*p); img.ok()) {
+            set_phone_settings(img.value);
+            phone_settings_scale_ = resolver.resolve_image_scale_factor("ui/phone_settings.png");
+            ++loaded;
+        }
     }
     if (auto p = resolver.resolve_image("ui/settings_account.png"); p) {
-        if (auto img = load_png_file(*p); img.ok()) { set_settings_account(img.value); ++loaded; }
+        if (auto img = load_png_file(*p); img.ok()) {
+            set_settings_account(img.value);
+            settings_account_scale_ = resolver.resolve_image_scale_factor("ui/settings_account.png");
+            ++loaded;
+        }
     }
     if (loaded == 0) return Result<bool>::failure("未加载到 UI 领奖模板");
     return Result<bool>::success(true);
 }
 
-void ClaimVision::set_gift_badge(const Image& img) { gift_badge_gray_ = img.empty() ? Image{} : to_gray8(img.view()); }
-void ClaimVision::set_close_x(const Image& img) { close_x_gray_ = img.empty() ? Image{} : to_gray8(img.view()); }
-void ClaimVision::set_phone_mail(const Image& img) { phone_mail_gray_ = img.empty() ? Image{} : to_gray8(img.view()); }
-void ClaimVision::set_phone_settings(const Image& img) { phone_settings_gray_ = img.empty() ? Image{} : to_gray8(img.view()); }
-void ClaimVision::set_settings_account(const Image& img) { settings_account_gray_ = img.empty() ? Image{} : to_gray8(img.view()); }
+void ClaimVision::set_gift_badge(const Image& img) { gift_badge_gray_ = img.empty() ? Image{} : to_gray8(img.view()); gift_badge_scale_ = 1.0; }
+void ClaimVision::set_close_x(const Image& img) { close_x_gray_ = img.empty() ? Image{} : to_gray8(img.view()); close_x_scale_ = 1.0; }
+void ClaimVision::set_phone_mail(const Image& img) { phone_mail_gray_ = img.empty() ? Image{} : to_gray8(img.view()); phone_mail_scale_ = 1.0; }
+void ClaimVision::set_phone_settings(const Image& img) { phone_settings_gray_ = img.empty() ? Image{} : to_gray8(img.view()); phone_settings_scale_ = 1.0; }
+void ClaimVision::set_settings_account(const Image& img) { settings_account_gray_ = img.empty() ? Image{} : to_gray8(img.view()); settings_account_scale_ = 1.0; }
 
 bool ClaimVision::has_red_dot(const ImageView& frame_bgr, const Rect& pill_box, double ui_scale) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3 || pill_box.empty()) return false;
@@ -248,7 +268,9 @@ std::vector<BadgeHit> ClaimVision::find_gift_badges(const ImageView& frame_bgr,
         return m;
     };
 
-    const Image tpl_base = scale_image_if_needed(gift_badge_gray_, s, s > 1.0 ? InterpMode::Bilinear : InterpMode::Area);
+    const double tpl_s = s * gift_badge_scale_;
+    const Image tpl_base = scale_image_if_needed(
+        gift_badge_gray_, tpl_s, tpl_s > 1.0 ? InterpMode::Bilinear : InterpMode::Area);
     const Image mask_base = make_badge_circle_mask(tpl_base.width(), tpl_base.height());
     static constexpr std::array<double, 6> kBadgeFallbackMults = {1.15, 1.22, 1.08, 0.90, 0.82, 1.30};
     std::vector<std::pair<Image, Image>> fallback_tpls;
@@ -269,7 +291,7 @@ std::vector<BadgeHit> ClaimVision::find_gift_badges(const ImageView& frame_bgr,
             if (fallback_tpls.empty()) {
                 fallback_tpls.reserve(kBadgeFallbackMults.size());
                 for (double m : kBadgeFallbackMults) {
-                    const double eff = s * m;
+                    const double eff = tpl_s * m;
                     Image ft = scale_image_if_needed(
                         gift_badge_gray_, eff, eff > 1.0 ? InterpMode::Bilinear : InterpMode::Area);
                     Image fm = make_badge_circle_mask(ft.width(), ft.height());
@@ -439,19 +461,19 @@ std::optional<Point> ClaimVision::match_gray_center(const ImageView& frame_bgr,
 }
 
 std::optional<Point> ClaimVision::find_close_x(const ImageView& frame_bgr, const CoordMapper& mapper, double threshold) const {
-    return match_gray_center(frame_bgr, mapper.roi("close_x"), close_x_gray_, mapper.scale(), threshold);
+    return match_gray_center(frame_bgr, mapper.roi("close_x"), close_x_gray_, mapper.scale() * close_x_scale_, threshold);
 }
 
 std::optional<Point> ClaimVision::find_phone_mail(const ImageView& frame_bgr, const CoordMapper& mapper, double thr) const {
-    return match_gray_center(frame_bgr, mapper.roi("phone_dock"), phone_mail_gray_, mapper.scale(), thr);
+    return match_gray_center(frame_bgr, mapper.roi("phone_dock"), phone_mail_gray_, mapper.scale() * phone_mail_scale_, thr);
 }
 
 std::optional<Point> ClaimVision::find_phone_settings(const ImageView& frame_bgr, const CoordMapper& mapper, double thr) const {
-    return match_gray_center(frame_bgr, mapper.roi("phone_dock"), phone_settings_gray_, mapper.scale(), thr);
+    return match_gray_center(frame_bgr, mapper.roi("phone_dock"), phone_settings_gray_, mapper.scale() * phone_settings_scale_, thr);
 }
 
 std::optional<Point> ClaimVision::find_settings_account(const ImageView& frame_bgr, const Rect& roi, double ui_scale, double thr) const {
-    return match_gray_center(frame_bgr, roi, settings_account_gray_, ui_scale, thr);
+    return match_gray_center(frame_bgr, roi, settings_account_gray_, ui_scale * settings_account_scale_, thr);
 }
 
 Image ClaimVision::header_signature(const ImageView& frame_bgr, const Rect& header_roi) {
@@ -552,6 +574,7 @@ std::array<Point, 7> ClaimVision::seven_day_card_points_720() {
 void BeaconDetector::set_template(const Image& img) {
     tpl_bgr_ = {};
     circle_mask_ = {};
+    tpl_scale_ = 1.0;
     if (img.empty()) return;
     tpl_bgr_ = to_bgr24(img.view());
     circle_mask_ = make_ellipse_kernel(tpl_bgr_.width(), tpl_bgr_.height());
@@ -571,14 +594,15 @@ Result<bool> BeaconDetector::load_from_resolver(const ResourceResolver& resolver
     auto img = load_png_file(*p);
     if (!img.ok()) return Result<bool>::failure(img.error);
     set_template(img.value);
+    tpl_scale_ = resolver.resolve_image_scale_factor("nav/beacon_bullseye.png");
     return Result<bool>::success(true);
 }
 
 std::optional<BeaconHit> BeaconDetector::detect(const ImageView& frame_bgr, const CoordMapper& mapper) const {
     if (tpl_bgr_.empty() || frame_bgr.empty() || frame_bgr.channels() < 3) return std::nullopt;
     const Rect roi = mapper.roi("beacon_search").clamped(frame_bgr.width(), frame_bgr.height());
-    const double s = std::max(0.25, mapper.scale());
-    const Image tpl = scale_image_if_needed(tpl_bgr_, s, InterpMode::Area);
+    const double s = std::max(0.25, mapper.scale() * tpl_scale_);
+    const Image tpl = scale_image_if_needed(tpl_bgr_, s, s < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
     const Image mask = scale_image_if_needed(circle_mask_, s, InterpMode::Nearest);
     if (tpl.width() > roi.w || tpl.height() > roi.h) return std::nullopt;
 

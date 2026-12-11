@@ -24,6 +24,8 @@ param(
     [string]$OutDir = "dist",
     [bool]$IncludeModels = $true,
     [switch]$NoModels,
+    [ValidateSet("all", "720p", "1080p")]
+    [string]$Baseline = "all",
     [switch]$VerifyOnly
 )
 
@@ -54,19 +56,43 @@ if ([string]::IsNullOrWhiteSpace($version)) {
     throw "manifest.json 缺少有效的 version 字段。"
 }
 
-# 1. 双重防线：禁止 PC 键帽图与无效 1B empty.png 混入资源包
+# 1. 双重防线：禁止 PC 键帽图与无效 1B empty.png 混入资源包（同时校验 720P 与 1080P 资源层）
 $forbiddenImages = @(
     "resource/image/fishing/tool_tab.png",
     "resource/image/exploration/food_z_key.png",
     "resource/image/exploration/interact_f.png",
     "resource/image/exploration/cook_skip_esc.png",
-    "resource/image/empty.png"
+    "resource/image/empty.png",
+    "resource_1080p/image/fishing/tool_tab.png",
+    "resource_1080p/image/exploration/food_z_key.png",
+    "resource_1080p/image/exploration/interact_f.png",
+    "resource_1080p/image/exploration/cook_skip_esc.png",
+    "resource_1080p/image/empty.png"
 )
 foreach ($rel in $forbiddenImages) {
     $full = Join-Path $piRoot ($rel -replace '/', [IO.Path]::DirectorySeparatorChar)
     if (Test-Path -LiteralPath $full) {
         throw "检测到禁止打包的 PC 键帽或无效占位图：$rel"
     }
+}
+
+# 1b. 校验 1080P 叠加层（resource_1080p）37 张模板与 1920x1080 锚点预设完整性
+$hdDir = Join-Path $piRoot "resource_1080p"
+if (-not (Test-Path -LiteralPath $hdDir -PathType Container)) {
+    throw "缺少 1080P 资源目录：$hdDir"
+}
+$hdAnchorPath = Join-Path $hdDir "presets" "default_anchors.json"
+if (-not (Test-Path -LiteralPath $hdAnchorPath -PathType Leaf)) {
+    throw "缺少 1080P 锚点预设文件：$hdAnchorPath"
+}
+$hdAnchorObj = Get-Content -LiteralPath $hdAnchorPath -Raw -Encoding utf8 | ConvertFrom-Json
+if ([double]$hdAnchorObj.ref_height -ne 1080.0 -or [int]$hdAnchorObj.ref_width -ne 1920) {
+    throw "resource_1080p/presets/default_anchors.json 的基准分辨率必须为 1920x1080。"
+}
+$hdPngCount = @(Get-ChildItem -LiteralPath (Join-Path $hdDir "image") -Recurse -Filter "*.png" -File).Count
+$expectedTplCount = [int]$manifest.templates.count
+if ($hdPngCount -ne $expectedTplCount) {
+    throw "resource_1080p/image PNG 模板数不匹配：期望 $expectedTplCount，实测 $hdPngCount"
 }
 
 # 2. 校验 interface.json 合法性及外链白名单红线（仅放行顶层 github 仓库地址与 telemetry.sentry.dsn，并强制零截图采样率）
@@ -222,6 +248,11 @@ foreach ($file in $piFiles) {
         continue
     }
 
+    # 按 -Baseline 过滤可选单基准包（默认 all 同时包含 720P 与 1080P 双基准资源层）
+    if ($Baseline -eq "720p" -and $relPath.StartsWith("resource_1080p/", [StringComparison]::OrdinalIgnoreCase)) {
+        continue
+    }
+
     # 精简版排除 resource/model/**/*.onnx，但保留 keys.txt 与全部模板/Pipeline/锚点
     if ((-not $withModels) -and ($relPath -like "resource/model/*.onnx" -or $relPath -like "resource/model/*/*.onnx" -or ($relPath.StartsWith("resource/model/") -and $relPath.EndsWith(".onnx", [StringComparison]::OrdinalIgnoreCase)))) {
         continue
@@ -302,7 +333,8 @@ if ($VerifyOnly.IsPresent) {
 $resolvedOutDir = if ([IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $repoRoot $OutDir }
 New-Item -ItemType Directory -Path $resolvedOutDir -Force | Out-Null
 
-$suffix = if ($withModels) { "" } else { "-lite" }
+$baseTag = if ($Baseline -eq "all") { "" } else { "-$Baseline" }
+$suffix = "$baseTag$(if ($withModels) { '' } else { '-lite' })"
 $zipName = "petitmeow-resource-v$version$suffix.zip"
 $zipPath = Join-Path $resolvedOutDir $zipName
 $shaPath = "$zipPath.sha256"

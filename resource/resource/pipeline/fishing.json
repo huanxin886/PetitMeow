@@ -37,7 +37,8 @@
       "custom_max_duration_minutes": 0,
       "ocr_catch_name": true,
       "gentle_redline": true,
-      "use_onnx": true
+      "use_onnx": true,
+      "patrol_only": false
     },
     "timeout": 14400000
   },

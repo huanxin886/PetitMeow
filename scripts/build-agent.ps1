@@ -20,6 +20,8 @@ param(
     [switch]$Clean,
     # 跳过 ctest：用于改一个常量就想装机验证的快速迭代，推送前必须带测试跑一遍
     [switch]$SkipTests,
+    # 仅在打 Debug 包时开启详细调试诊断日志宏 PETIT_DEBUG_LOG（Release 打包默认关闭，零体积/零开销）
+    [switch]$DebugPackage,
     [ValidateSet("Release", "RelWithDebInfo", "Debug")]
     [string]$BuildType = "Release",
     [string]$NdkDir = "",
@@ -146,16 +148,18 @@ function Ensure-MaaSdk([string]$Root, [string]$Version, [string]$TargetAbi) {
 
 $cmake = Assert-Tool "cmake"
 $ninja = Assert-Tool "ninja"
+$debugPkgFlag = if ($DebugPackage -or $BuildType -eq "Debug") { "ON" } else { "OFF" }
 
 if (-not $AndroidOnly) {
     $null = Assert-Tool "g++"
     if ($Clean -and (Test-Path $HostBuildDir)) {
         Remove-Item -Recurse -Force $HostBuildDir
     }
-    Write-Host "[petit-agent] 配置宿主机 C++20 构建 ($HostBuildDir) ..."
+    Write-Host "[petit-agent] 配置宿主机 C++20 构建 ($HostBuildDir, PETIT_DEBUG_PACKAGE=$debugPkgFlag) ..."
     & $cmake -S $AgentSrc -B $HostBuildDir -G Ninja `
         "-DCMAKE_MAKE_PROGRAM=$ninja" `
         "-DCMAKE_BUILD_TYPE=$BuildType" `
+        "-DPETIT_DEBUG_PACKAGE=$debugPkgFlag" `
         "-DPETIT_BUILD_AGENT_BIN=OFF" `
         "-DPETIT_BUILD_TESTS=ON"
     if ($LASTEXITCODE -ne 0) { throw "宿主机 CMake 配置失败。" }
@@ -194,7 +198,7 @@ if (-not $HostOnly) {
             Remove-Item -Recurse -Force $androidBuildDir
         }
 
-        Write-Host "[petit-agent] 配置 Android $targetAbi 交叉编译 (NDK=$resolvedNdk, API=$ApiLevel) ..."
+        Write-Host "[petit-agent] 配置 Android $targetAbi 交叉编译 (NDK=$resolvedNdk, API=$ApiLevel, PETIT_DEBUG_PACKAGE=$debugPkgFlag) ..."
         & $cmake -S $AgentSrc -B $androidBuildDir -G Ninja `
             "-DCMAKE_MAKE_PROGRAM=$ninja" `
             "-DCMAKE_TOOLCHAIN_FILE=$toolchain" `
@@ -202,6 +206,7 @@ if (-not $HostOnly) {
             "-DANDROID_PLATFORM=android-$ApiLevel" `
             "-DANDROID_STL=c++_shared" `
             "-DCMAKE_BUILD_TYPE=$BuildType" `
+            "-DPETIT_DEBUG_PACKAGE=$debugPkgFlag" `
             "-DPETIT_BUILD_AGENT_BIN=ON" `
             "-DPETIT_BUILD_TESTS=OFF" `
             "-DMAA_SDK_INCLUDE_DIR=$($maa.IncludeDir)" `

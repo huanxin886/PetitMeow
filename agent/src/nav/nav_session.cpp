@@ -978,6 +978,13 @@ bool NavSession::step_along_path(TaskContext& ctx,
 
                 move_t0 = ctx.clock->now_s();
                 (void)joy.push(mid_stick, 1.0);
+                const Image& pre_jump_f_mid = have_ref_in_prev_buf ? prev_buf : (step > 0 ? out_cur_frame : prev_frame);
+                if (!pre_jump_f_mid.empty() && ::petit::JumpPromptDetector::is_visible(pre_jump_f_mid.view(), *ctx.mapper) &&
+                    (ctx.clock->now_s() - last_jump_s) >= 0.55) {
+                    (void)joy.tap_slot("jump_button", 0.05, /*resume_move=*/true);
+                    last_jump_s = ctx.clock->now_s();
+                    flat_stall_steps_ = 0;
+                }
                 const double cam_t0 = ctx.clock->now_s();
                 (void)joy.drag_camera(applied_cam_dx, 0.0, 8, 0.025, /*resume_move=*/true);
                 if (ctx.should_stop()) break;
@@ -989,6 +996,14 @@ bool NavSession::step_along_path(TaskContext& ctx,
                 move_rel_deg = angle_diff_deg(desired_yaw, p.yaw_deg);
                 const double stick_angle = (-kNavPi * 0.5) + move_rel_deg * kDegToRad;
                 move_t0 = ctx.clock->now_s();
+                const Image& pre_jump_f = have_ref_in_prev_buf ? prev_buf : (step > 0 ? out_cur_frame : prev_frame);
+                if (!pre_jump_f.empty() && ::petit::JumpPromptDetector::is_visible(pre_jump_f.view(), *ctx.mapper) &&
+                    (ctx.clock->now_s() - last_jump_s) >= 0.55) {
+                    (void)joy.push(stick_angle, 1.0);
+                    (void)joy.tap_slot("jump_button", 0.05, /*resume_move=*/true);
+                    last_jump_s = ctx.clock->now_s();
+                    flat_stall_steps_ = 0;
+                }
                 (void)joy.step_move(stick_angle, 1.0, step_dt, release_after);
             }
         } else {

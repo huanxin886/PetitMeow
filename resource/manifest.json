@@ -6,13 +6,14 @@
   "pi_root_layout": {
     "interface": "interface.json",
     "bundle": "resource",
+    "bundle_1080p": "resource_1080p",
     "overrides_dir": "overrides"
   },
   "tasks": {
     "count": 28,
     "groups": 6,
     "presets": 6,
-    "options": 148
+    "options": 149
   },
   "anchors": {
     "path": "resource/presets/default_anchors.json",
@@ -90,10 +91,10 @@
       "path": "resource/model/detect/fishing/fish_det.onnx",
       "role": "fish_shadow_detector",
       "required": false,
-      "size": 6373257,
-      "sha256": "5a36f67c3aa35ce8feddf5f85145c6d6e98c8e33791a30d53b4fca0b9add085a",
+      "size": 6373268,
+      "sha256": "597e6b544ab5108416543a92cbc3ea871a8e3761e54aff810d1fbc83fb9719c2",
       "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit resource/model/fish/fish_det.onnx (v0.2.1; fp16-weights)"
+      "source": "architect9331/MaaPetit@a4efe13 resource/model/fish/fish_det.onnx (PR #308 v4_final_best; fp16-weights)"
     },
     {
       "path": "resource/model/coastal/reticle_cls.onnx",
@@ -109,9 +110,9 @@
       "role": "coastal_pier_segmenter",
       "required": false,
       "size": 3855573,
-      "sha256": "d69fd199bfed968868827d2038109cb21c3b043e7a7d692e55765bd9ce28c20a",
+      "sha256": "0a6b0ab4217a2b4c2cdaf13b5d8453b5e9a2de1541c75d7edd1d99a48569e84b",
       "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit resource/model/coastal/coastal_seg.onnx (v0.2.1; fp16-weights)"
+      "source": "architect9331/MaaPetit@11db363 resource/model/coastal/coastal_seg.onnx (PR #200 coastal_seg v8; fp16-weights)"
     }
   ]
 }

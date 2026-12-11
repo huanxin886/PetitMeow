@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/nav/map_player_locator.hpp"
 #include "player_locator_detail.hpp"
 
 namespace petit::nav {
@@ -474,6 +475,39 @@ std::vector<OffscreenArrowHit> detect_offscreen_arrows(
             }
         }
         if (!dup) results.push_back(std::move(vis));
+    }
+
+    // PR #303 + PR #54 米白描边铭牌 + 抗暗角离屏小三角纯视觉补充（覆盖边缘 V≈168..190 暗角衰减铭牌）。
+    const auto pr303 = locate_map_player(view, target, {}, /*enable_global_fallback=*/false, apply_ui_mask, planet_name);
+    for (const auto& det : pr303.all_detections) {
+        if (det.state != MapPlayerLocateState::OffScreen || !det.white_arrow.has_value()) continue;
+        const auto& wa = *det.white_arrow;
+        OffscreenArrowHit oh{};
+        const double ax = std::abs(wa.direction_vec.x);
+        const double ay = std::abs(wa.direction_vec.y);
+        if (ax >= 0.35 && ay >= 0.35) {
+            oh.direction = OffscreenDirection::Corner;
+        } else if (ax >= ay) {
+            oh.direction = (wa.direction_vec.x >= 0.0) ? OffscreenDirection::East : OffscreenDirection::West;
+        } else {
+            oh.direction = (wa.direction_vec.y >= 0.0) ? OffscreenDirection::South : OffscreenDirection::North;
+        }
+        oh.edge_px = wa.centroid;
+        oh.dir_xy = unit_vec2(wa.direction_vec.x, wa.direction_vec.y);
+        oh.confidence = wa.confidence;
+        oh.arrow_bbox_px = wa.bbox;
+        oh.name_bbox_px = det.nameplate_bbox.value_or(wa.bbox);
+        oh.matched_name = det.name_text;
+        oh.from_ocr = false;
+        bool dup = false;
+        for (const auto& r : results) {
+            if (rects_close_px(oh.arrow_bbox_px, r.arrow_bbox_px, 28.0 * scale) ||
+                rects_close_px(oh.name_bbox_px, r.name_bbox_px, 42.0 * scale)) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) results.push_back(std::move(oh));
     }
 
     std::sort(results.begin(), results.end(), [](const OffscreenArrowHit& a, const OffscreenArrowHit& b) {

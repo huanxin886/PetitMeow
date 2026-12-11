@@ -1185,3 +1185,94 @@ PETIT_TEST(TaskRecoveryConsumableBagPanelPixelRescue) {
         EXPECT_TRUE(tb.clicked_points.empty());
     }
 }
+
+PETIT_TEST(OrdinaryYellowRippleRapidClickVsSpoolHoldReelMode) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::IlluminantCache illum(1.0);
+    petit::FixedFishingConfig cfg{};
+    cfg.reel_timeout_s = 12.0;
+    cfg.ocr_catch_name = false;
+    cfg.gentle_redline = true;
+
+    // 1. 普通鱼：右下按钮周围持续出现亮黄波动环 (BGR=(60,210,245), H≈25) 且无白色圆渔轮 -> 必须高频连续点击而非死按！
+    {
+        FakeClock clock;
+        ScriptedTouchBackend backend;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        TagHudProbe hud;
+        int frame_idx = 0;
+        LambdaFrameSource frames([&]() {
+            ++frame_idx;
+            if (frame_idx >= 8 && clock.now_s() >= 0.90) {
+                return petit::Result<petit::Image>::success(make_tagged_sea(true));
+            }
+            auto img = make_tagged_sea(false);
+            // 在 cast_button (1136,546) 外围绘制黄色波动环
+            for (int y = 470; y <= 615; ++y) {
+                for (int x = 1060; x <= 1210; ++x) {
+                    const int dx = x - 1136;
+                    const int dy = y - 546;
+                    const int d2 = dx * dx + dy * dy;
+                    if (d2 >= 56 * 56 && d2 <= 74 * 74) {
+                        img.set_bgr(x, y, 60, 210, 245);
+                    }
+                }
+            }
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        const auto rr = petit::run_reel_loop(ctx, cfg, illum);
+        EXPECT_EQ(rr.outcome, petit::ReelOutcome::Caught);
+        EXPECT_TRUE(rr.pulse_taps >= 5);
+        EXPECT_EQ(rr.red_events, 0);
+        EXPECT_FALSE(backend.pressed[0]);
+    }
+
+    // 2. 需要拉线的鱼：右下按钮切换为白色圆形渔轮图标且无黄色波动 + 夕阳粉沙滩背景 (H=162,S=73,V=209) 白线 -> 必须常按拉线、0 假红线！
+    {
+        FakeClock clock;
+        ScriptedTouchBackend backend;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        TagHudProbe hud;
+        int frame_idx = 0;
+        LambdaFrameSource frames([&]() {
+            ++frame_idx;
+            if (frame_idx >= 12 && clock.now_s() >= 1.60) {
+                return petit::Result<petit::Image>::success(make_tagged_sea(true));
+            }
+            auto img = make_tagged_sea(false);
+            // 夕阳粉红沙滩斜带 (BGR=(160,147,206) -> H≈163, S≈73, V=206) + 白色鱼线，绝不能误触发红线松手！
+            img.fill_rect_bgr({700, 180, 420, 220}, 160, 147, 206);
+            for (int i = 0; i < 200; ++i) {
+                img.set_bgr(460 + i * 2, 320 - i / 2, 238, 242, 244);
+            }
+            // 白色圆形渔轮图标 (r<=24 around (1136,546))
+            for (int dy = -24; dy <= 24; ++dy) {
+                for (int dx = -24; dx <= 24; ++dx) {
+                    if (dx * dx + dy * dy <= 24 * 24) {
+                        img.set_bgr(1136 + dx, 546 + dy, 230, 232, 235);
+                    }
+                }
+            }
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        const auto rr = petit::run_reel_loop(ctx, cfg, illum);
+        EXPECT_EQ(rr.outcome, petit::ReelOutcome::Caught);
+        EXPECT_EQ(rr.red_events, 0);
+        EXPECT_EQ(rr.pulse_taps, 0);
+        EXPECT_FALSE(backend.pressed[0]);
+    }
+}

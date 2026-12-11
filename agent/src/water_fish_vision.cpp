@@ -100,12 +100,12 @@ std::vector<FishShadow> detect_fish_via_onnx_primary(const ImageView& frame_bgr,
     if (water_mask_small.empty() || water_mask_small.channels() != 1) {
         return out;
     }
-    const int min_water_small = bazaar_layout ? 150 : area_from_720(8000);
+    const int min_water_small = bazaar_layout ? 150 : area_from_720(3500);
     if (count_nonzero(water_mask_small) < min_water_small) {
         return out;
     }
 
-    const auto boxes = fish_onnx.detect(frame_bgr, /*conf_fish=*/0.20, /*conf_gold=*/0.26, /*nms_iou=*/0.45);
+    const auto boxes = fish_onnx.detect(frame_bgr, /*conf_fish=*/0.18, /*conf_gold=*/0.24, /*nms_iou=*/0.45);
     if (boxes.empty()) {
         return out;
     }
@@ -202,8 +202,9 @@ std::vector<FishShadow> detect_fish_via_onnx_primary(const ImageView& frame_bgr,
                 }
             }
         }
-        // 外环 8 点 >=5 在水中时放行移动端白/青描边造成的内部掩膜空洞鱼影，同时严格拒掉岸上石头/贝壳。
-        const bool rescued_by_outer_ring = (!bazaar_layout && ring_hits >= 5);
+        // 外环支持或高置信鱼框紧邻水线时放行移动端白/青描边与浅蓝海缘过渡带的真鱼影，同时严格拒掉岸上石头/贝壳。
+        const bool rescued_by_outer_ring =
+            (!bazaar_layout && (ring_hits >= 4 || (b.score >= 0.44 && (ring_hits >= 2 || interior_hits >= 2))));
         if (strict_water_inside) {
             if (!center_in_water && !rescued_by_outer_ring) {
                 continue;
@@ -214,7 +215,8 @@ std::vector<FishShadow> detect_fish_via_onnx_primary(const ImageView& frame_bgr,
                 continue;
             }
         }
-        if (!bazaar_layout && interior_hits < 4 && ring_hits < 4) {
+        if (!bazaar_layout && interior_hits < 3 && ring_hits < 3 &&
+            !(b.score >= 0.48 && (interior_hits >= 1 || ring_hits >= 2))) {
             continue;
         }
 
@@ -350,8 +352,8 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
         }
         return detect_fish_via_onnx_primary(frame_bgr, mapper, *fish_onnx, water_gate, pier_mask_small,
                                             exclude_xy, target_quality,
-                                            /*min_y_720=*/65.0, /*max_y_720=*/575.0,
-                                            /*water_tol_px_720=*/6.0, /*strict_water_inside=*/false,
+                                            /*min_y_720=*/55.0, /*max_y_720=*/585.0,
+                                            /*water_tol_px_720=*/28.0, /*strict_water_inside=*/false,
                                             /*bazaar_layout=*/false, /*player_y_720=*/410.0);
     }
 

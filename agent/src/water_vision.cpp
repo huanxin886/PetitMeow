@@ -144,8 +144,13 @@ OceanSegmentResult segment_open_ocean(const ImageView& frame_bgr,
             // 高亮度低饱和冷灰蓝/冷紫雪地统计（用于无 ONNX 时防止雪夜/清晨冷雪地误触发黄昏暗蓝分支）。
             if (v >= 150 && s < 60 && b >= r - 6 && b >= g - 6) ++cool_snow_cnt;
 
-            // 严格深海种子：只用高置信深海像素，避免岸边浅水混入。
-            if (h >= 93 && h <= 122 && s >= 165 && v >= 32 && rb <= 0.27 && (b - g) >= 14) {
+            // 严格深海种子：只用高置信深海像素，避免岸边浅水混入；
+            // 同时兼容日间热带高饱和青蓝深海（如 1000142997 实测 BGR=(156,144,19), H=92, S=224, R/B=0.12, B-G=12）。
+            const bool std_deep_seed =
+                (h >= 93 && h <= 122 && s >= 165 && v >= 32 && rb <= 0.27 && (b - g) >= 14);
+            const bool tropical_deep_seed =
+                (h >= 91 && h <= 122 && s >= 195 && v >= 48 && rb <= 0.24 && (b - g) >= 10);
+            if (std_deep_seed || tropical_deep_seed) {
                 sr[x] = 255;
             }
         }
@@ -193,7 +198,10 @@ OceanSegmentResult segment_open_ocean(const ImageView& frame_bgr,
                 const int s = hr[x * 3 + 1];
                 const int v = hr[x * 3 + 2];
                 const double rb = static_cast<double>(r) / std::max(b, 1);
-                if (h < 93 || h > 122 || s < s_min || v < v_floor || rb > r_cap || (b - g) < 12) {
+                const bool tropical_deep_px =
+                    (h >= 91 && h <= 122 && s >= 190 && v >= std::max(45.0, v_floor) && rb <= 0.25 && (b - g) >= 10);
+                if (!tropical_deep_px &&
+                    (h < 93 || h > 122 || s < s_min || v < v_floor || rb > r_cap || (b - g) < 12)) {
                     continue;
                 }
                 // 剔除夜间荧光蓝浪花 (glow_surf)。
@@ -710,10 +718,11 @@ void refine_nearshore_and_tidal_masks(const ImageView& frame_bgr,
                     const double rb = static_cast<double>(r) / std::max(b, 1);
                     const double rg = static_cast<double>(r) / std::max(g, 1);
                     const int bg = b - g;
-                    // 1) 日间/夜间紧贴深海的青绿浅海焦散带 (H=74..98, G>=B>R, R/G<=0.45)
+                    // 1) 日间/夜间紧贴深海的青蓝浅海焦散带 (H=85..99, B>=G-22, R/G<=0.45)，
+                    //    严禁放宽至 H<85 / B-G<-22 以免吞入可涉水行走的亮翠绿赶海浅滩导致 L 型折角原地打转。
                     const bool pure_cyan_shelf =
-                        (h >= 74 && h <= 98 && s >= 105 && v >= 56 && v <= 228 &&
-                         rb <= 0.48 && rg <= 0.45 && bg >= -55);
+                        (h >= 85 && h <= 99 && s >= 105 && v >= 56 && v <= 228 &&
+                         rb <= 0.48 && rg <= 0.45 && bg >= -22);
                     // 2) 夜间暗色涉水槽（仍严格限制在冷夜场景）
                     const bool dark_trough =
                         allow_night_trough &&
@@ -745,9 +754,10 @@ void refine_nearshore_and_tidal_masks(const ImageView& frame_bgr,
         }
     }
 
-    // B. 连通翠绿/暗斑赶海浅滩独立识别（含 20-27-51 / 20-28-01 / 20-28-20 实测翡翠绿与礁斑暗绿区，
+    // B. 连通翠绿/暗斑赶海浅滩独立识别（含 20-27-51 / 20-28-01 / 20-28-20 / 1000142997 实测翡翠绿与礁斑暗绿区，
     //    强制要求与海面距离 <=5px 连通，100% 剔除 20-27-40 中隔着干沙滩的左下星纹草地）。
-    if (grass_r < 0.24 && cool_snow_r < 0.35) {
+    const bool has_ocean_already = (count_nonzero(out.ocean.mask_small.view()) >= area_from_720(6000));
+    if ((grass_r < 0.24 || has_ocean_already) && cool_snow_r < 0.35) {
         Image tidal_raw(kWorkW, kWorkH, 1, 0);
         for (int y = 0; y < kWorkH; ++y) {
             const std::uint8_t* vr = valid.row(y);
@@ -762,30 +772,34 @@ void refine_nearshore_and_tidal_masks(const ImageView& frame_bgr,
                 const int h = hr[x * 3 + 0];
                 const int s = hr[x * 3 + 1];
                 const int v = hr[x * 3 + 2];
-                if (h < 75 || h > 96 || s < 100 || v < 64) continue;
+                if (h < 72 || h > 98 || s < 80 || v < 64) continue;
                 const double rg = static_cast<double>(r) / std::max(g, 1);
                 const double rb = static_cast<double>(r) / std::max(b, 1);
                 const bool bright_emerald =
-                    (v >= 78 && (g - r) >= 34 && (b - r) >= 24 && rg <= 0.54 && rb <= 0.66);
+                    (h >= 75 && h <= 96 && s >= 100 && v >= 78 &&
+                     (g - r) >= 34 && (b - r) >= 24 && rg <= 0.54 && rb <= 0.66);
                 const bool mottled_tidal =
                     (h >= 78 && h <= 96 && s >= 105 && v >= 64 && v <= 138 &&
                      (g - r) >= 26 && (b - r) >= 24 && rg <= 0.56 && rb <= 0.65 && (b - g) <= 12);
-                if (bright_emerald || mottled_tidal) {
+                const bool wet_emerald =
+                    (v >= 95 && s >= 80 && (g - r) >= 22 && (b - r) >= 18 &&
+                     rg <= 0.68 && rb <= 0.74 && g >= (b - 8));
+                if (bright_emerald || mottled_tidal || wet_emerald) {
                     dst[x] = 255;
                 }
             }
         }
-        if (count_nonzero(tidal_raw.view()) >= area_from_720(10000)) {
-            Image tidal_clean = clean_water_mask(tidal_raw.view(), 5, 10000, 19, 24000);
+        if (count_nonzero(tidal_raw.view()) >= area_from_720(7500)) {
+            Image tidal_clean = clean_water_mask(tidal_raw.view(), 5, 7500, 19, 24000);
             const std::vector<float> dist_to_ocean =
-                (count_nonzero(out.ocean.mask_small.view()) > 0)
+                (!out.ocean.mask_small.empty() && count_nonzero(out.ocean.mask_small.view()) > 0)
                     ? compute_edt_l2(out.ocean.mask_small.view())
                     : std::vector<float>{};
             const bool has_ocean_edt =
                 (dist_to_ocean.size() == static_cast<std::size_t>(kWorkW * kWorkH));
             tidal_clean = filter_components_custom(
                 tidal_clean.view(), [&](const ComponentStat& st, const std::vector<int>& pts) {
-                    if (st.area < area_from_720(10000)) return false;
+                    if (st.area < area_from_720(7500)) return false;
                     if (has_ocean_edt) {
                         for (int idx : pts) {
                             if (dist_to_ocean[static_cast<std::size_t>(idx)] <= 5.0f) {
@@ -795,8 +809,8 @@ void refine_nearshore_and_tidal_masks(const ImageView& frame_bgr,
                         return false;
                     }
                     return out.raw_deep_ocean_ratio < 0.12 &&
-                           st.area >= area_from_720(18000) &&
-                           component_touches_border(st, kWorkW, kWorkH, 4);
+                           st.area >= area_from_720(10000) &&
+                           component_touches_border(st, kWorkW, kWorkH, 5);
                 });
             const int tidal_px = count_nonzero(tidal_clean.view());
             if (tidal_px > 0) {
@@ -824,15 +838,27 @@ void refine_nearshore_and_tidal_masks(const ImageView& frame_bgr,
                 out.on_tidal_flat =
                     (feet_tidal_ratio >= 0.15) || (out.tidal_ratio >= 0.20 && feet_tidal_ratio >= 0.06);
 
-                // 将与外海连通 (<=5px) 的青绿浅海水域同步并入导航用 out.ocean.mask_small（保持 raw_deep_mask_small 仍为纯深海），
-                // 使 2D 海岸等高线与沙滩守护紧贴真实青绿水边，不再误把焦散浅海当干沙滩冲进水里或误触发离岸回切。
-                if (has_ocean_edt) {
-                    Image merged_nav = or_binary(out.ocean.mask_small.view(), out.tidal_mask_small.view());
+                // 翠绿赶海浅滩 (tidal_mask_small) 本身是角色可自由涉水行走的滩涂（如 L 型折角浅滩 1000142997）：
+                // - 当视野内已有明确深海落差线 (raw_deep_ocean_ratio >= 0.03) 或角色已站在浅滩上 (on_tidal_flat) 时，
+                //   导航水掩膜必须严格保持在真实不可通行深海水线，绝不能把前方可走浅滩并入障碍海面导致 >80° 急转原地打转与误掉头；
+                // - 仅当干沙滩远眺且视野几乎无深海 (<0.03，包含深海已退至画外 has_ocean_edt==false 的干沙滩场景) 时，
+                //   将浅滩水边并入导航水掩膜主动把角色从干沙滩拉进浅滩，一旦踏上浅滩 (on_tidal_flat) 立即解除障碍合并自由涉水。
+                if (out.raw_deep_ocean_ratio < 0.03 && !out.on_tidal_flat) {
+                    const int prev_px = out.ocean.mask_small.empty() ? 0 : count_nonzero(out.ocean.mask_small.view());
+                    Image merged_nav = out.ocean.mask_small.empty()
+                                           ? out.tidal_mask_small.clone()
+                                           : or_binary(out.ocean.mask_small.view(), out.tidal_mask_small.view());
                     const int nav_px = count_nonzero(merged_nav.view());
-                    if (nav_px > count_nonzero(out.ocean.mask_small.view())) {
+                    if (nav_px > prev_px) {
                         out.ocean.mask_small = std::move(merged_nav);
                         out.ocean.ocean_area_720 = static_cast<int>(std::lround(nav_px * kAreaTo720));
                         out.ocean.ocean_ratio = static_cast<double>(nav_px) / static_cast<double>(total_valid);
+                        if (out.ocean.mode == OceanLightingMode::None) {
+                            out.ocean.mode = OceanLightingMode::WarmCyanEmerald;
+                        }
+                        if (out.raw_deep_ocean_ratio < 0.015) {
+                            out.used_tidal_fallback = true;
+                        }
                     }
                 }
             }
@@ -889,23 +915,34 @@ CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
             out.pier_mask_small = std::move(pier_m);
             out.pier_ratio = static_cast<double>(pier_px) / static_cast<double>(total_valid);
 
-            // 夜间/低潮亮青绿赶海浅滩场景下 coastal_seg.onnx 可能仅召回远端深蓝海角（ocean_ratio<0.12），
-            // 此时仅将浅滩海面补入转向辅助掩膜并标记 used_tidal_fallback=true，严格保留原始 raw_deep_ocean_ratio
-            // 与 raw_deep_mask_small，防止浅滩被误判为已抵深海海岸或屏蔽浅滩脱困逻辑。
-            if (out.ocean.ocean_ratio < 0.12) {
+            // 对齐电脑端 coastal_vision.py:1286-1294：
+            // 1) 先在纯净 ONNX 海面基础上识别脚下与旁侧赶海浅滩 (on_tidal_flat / tidal_mask_small)；
+            // 2) 仅在平视远海漏检真深海 (DeepOcean)，或角色仍在干沙滩 (!on_tidal_flat) 且视野几乎无真深海 (<0.025) 时才允许传统颜色兜底，
+            //    严禁在已有深海水线 (>=0.025) 或已踏上浅滩 (on_tidal_flat) 时把可走青绿浅滩并入障碍海面把角色挤上干沙滩！
+            refine_nearshore_and_tidal_masks(frame_bgr, mapper, out);
+            if (out.raw_deep_ocean_ratio < 0.08) {
                 const OceanSegmentResult fb = segment_open_ocean(frame_bgr, mapper);
-                if ((fb.mode == OceanLightingMode::WarmCyanEmerald || fb.mode == OceanLightingMode::TropicalTeal) &&
-                    fb.ocean_ratio >= 0.12 &&
+                const bool fb_deep_ok =
+                    (fb.mode == OceanLightingMode::DeepOcean && fb.ocean_ratio >= 0.08 && fb.ocean_area_720 >= 8000);
+                const bool fb_tidal_ok =
+                    (!out.on_tidal_flat && out.raw_deep_ocean_ratio < 0.025 &&
+                     (fb.mode == OceanLightingMode::WarmCyanEmerald || fb.mode == OceanLightingMode::TropicalTeal) &&
+                     fb.ocean_ratio >= 0.12);
+                if ((fb_deep_ok || fb_tidal_ok) &&
                     !fb.mask_small.empty() && fb.mask_small.width() == kWorkW && fb.mask_small.height() == kWorkH) {
                     out.ocean.mask_small = or_binary(out.ocean.mask_small.view(), fb.mask_small.view());
                     const int merged_px = count_nonzero(out.ocean.mask_small.view());
                     out.ocean.ocean_area_720 = static_cast<int>(std::lround(merged_px * kAreaTo720));
                     out.ocean.ocean_ratio = static_cast<double>(merged_px) / static_cast<double>(total_valid);
                     out.ocean.mode = fb.mode;
-                    out.used_tidal_fallback = true;
+                    if (fb_deep_ok) {
+                        out.raw_deep_ocean_ratio = std::max(out.raw_deep_ocean_ratio, fb.ocean_ratio);
+                        out.raw_deep_mask_small = out.ocean.mask_small.clone();
+                    } else {
+                        out.used_tidal_fallback = true;
+                    }
                 }
             }
-            refine_nearshore_and_tidal_masks(frame_bgr, mapper, out);
             if (out.pier_ratio < 0.005 && out.ocean.ocean_ratio >= 0.03) {
                 const Image fb_pier = segment_wooden_pier(frame_bgr, out.ocean.mask_small.view());
                 const int fb_pier_px = count_nonzero(fb_pier.view());
