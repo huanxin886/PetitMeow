@@ -291,14 +291,48 @@ fun CalibrationScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        IconButton(onClick = { resetZoomToken++ }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Outlined.CenterFocusWeak, contentDescription = stringResource(R.string.cal_reset_zoom), tint = Color.White)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .clickable { resetZoomToken++ }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.CenterFocusWeak,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.cal_reset_zoom),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                            )
                         }
-                        IconButton(onClick = { panelVisible = !panelVisible }, modifier = Modifier.size(34.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .clickable { panelVisible = !panelVisible }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                        ) {
                             Icon(
                                 if (panelVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = stringResource(R.string.cal_toggle_panel),
+                                contentDescription = null,
                                 tint = Color.White,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.cal_toggle_panel),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
                             )
                         }
                     }

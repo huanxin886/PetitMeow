@@ -912,6 +912,19 @@
     <string name="live_style_hint">Live Updates need Android 16 or later with system support; long text may be truncated by the system. \"Latest log\" shows the current run\'s latest log line</string>
     <string name="live_style_hint_island">This device shows the run as a HyperIsland; the content and icon above apply to the island and the status bar, and long island text may be truncated by the system. \"Latest log\" shows the current run\'s latest log line</string>
     <string name="live_style_hint_plain">Standard notifications have no status bar text, so only the options that take effect are listed</string>
+    <string name="live_style_preview_title">Live preview</string>
+    <string name="live_style_preview_active_tag">Active</string>
+    <string name="live_style_preview_capsule_label">Status bar capsule</string>
+    <string name="live_style_preview_island_label">Fluid Cloud / HyperIsland</string>
+    <string name="live_style_preview_plain_label">Task notification</string>
+    <string name="live_style_preview_sample_task">Auto Fishing</string>
+    <string name="live_style_preview_sample_progress">3/5</string>
+    <string name="live_style_preview_sample_percent">68%</string>
+    <string name="live_style_preview_sample_log">Waiting for bite</string>
+    <string name="live_style_preview_sample_eta">Progress 68% · 3/5</string>
+    <string name="live_style_preview_chip_hidden">Capsule text hidden</string>
+    <string name="live_style_preview_stop">Stop</string>
+    <string name="live_style_preview_now">Now</string>
     <string name="notification_section_internal">On this device</string>
     <string name="notification_enable">Notify when a run ends</string>
     <string name="notification_popup">Show as a banner</string>
@@ -1766,7 +1779,7 @@
     <string name="ui_style_picker_hint">Instantly switch palette, corners, border depth, bottom bar, and motion</string>
     <string name="ui_style_drawer_expanded">Expanded</string>
     <string name="ui_style_drawer_collapsed">Collapsed</string>
-    <string name="ui_style_search_keywords">Classic Semi Design Cupertino Minimal Apple Material Expressive Precision Linear Studio theme style appearance</string>
+    <string name="ui_style_search_keywords">Classic Semi Design Cupertino Minimal Apple Material Expressive Precision Linear Studio Warm Paper theme style appearance</string>
     <string name="ui_style_active_badge">Active</string>
     <string name="ui_style_default_name">Classic</string>
     <string name="ui_style_default_desc">Warm stone canvas with balanced cobalt accents</string>
@@ -1778,6 +1791,8 @@
     <string name="ui_style_material_expressive_desc">Borderless emerald tonal layers with expressive pills</string>
     <string name="ui_style_linear_studio_name">Precision Studio</string>
     <string name="ui_style_linear_studio_desc">High-density hairlines, indigo accent, tabular figures</string>
+    <string name="ui_style_warm_paper_name">Warm Paper</string>
+    <string name="ui_style_warm_paper_desc">Layered warm paper depth, teal &amp; amber accents, tabular figures</string>
     <!-- Debug Log Console -->
     <string name="log_console_severity_all">All</string>
     <string name="log_console_severity_info">Info %1$d</string>

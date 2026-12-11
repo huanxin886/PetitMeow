@@ -76,6 +76,7 @@ fun themeStyleNameRes(style: ThemeStyle): Int = when (style) {
     ThemeStyle.APPLE_HIG -> R.string.ui_style_apple_hig_name
     ThemeStyle.MATERIAL_EXPRESSIVE -> R.string.ui_style_material_expressive_name
     ThemeStyle.LINEAR_STUDIO -> R.string.ui_style_linear_studio_name
+    ThemeStyle.WARM_PAPER -> R.string.ui_style_warm_paper_name
 }
 
 @StringRes
@@ -85,6 +86,7 @@ fun themeStyleDescRes(style: ThemeStyle): Int = when (style) {
     ThemeStyle.APPLE_HIG -> R.string.ui_style_apple_hig_desc
     ThemeStyle.MATERIAL_EXPRESSIVE -> R.string.ui_style_material_expressive_desc
     ThemeStyle.LINEAR_STUDIO -> R.string.ui_style_linear_studio_desc
+    ThemeStyle.WARM_PAPER -> R.string.ui_style_warm_paper_desc
 }
 
 /**
@@ -470,31 +472,34 @@ private fun MiniatureStyleWireframe(
                                     .height(3.dp)
                                     .clip(RoundedCornerShape(2.dp))
                                     .background(
-                                        if (preset == ThemeStyle.MATERIAL_EXPRESSIVE) {
-                                            scheme.tertiary.copy(alpha = 0.75f)
-                                        } else {
-                                            palette.info.content.copy(alpha = 0.7f)
+                                        when (preset) {
+                                            ThemeStyle.MATERIAL_EXPRESSIVE,
+                                            ThemeStyle.WARM_PAPER,
+                                            -> scheme.tertiary.copy(alpha = 0.85f)
+                                            else -> palette.info.content.copy(alpha = 0.7f)
                                         },
                                     ),
                             )
                         }
                     }
                     Spacer(Modifier.width(6.dp))
-                    // 主色按钮
+                    // 主色按钮（暖纸风用星光琥珀点缀主操作，其余取 scheme.primary）
+                    val ctaBg = if (preset == ThemeStyle.WARM_PAPER) scheme.tertiary else scheme.primary
+                    val ctaFg = if (preset == ThemeStyle.WARM_PAPER) scheme.onTertiary else scheme.onPrimary
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .width(24.dp)
                             .height(12.dp)
                             .clip(RoundedCornerShape(miniButtonRadius))
-                            .background(scheme.primary),
+                            .background(ctaBg),
                     ) {
                         Box(
                             modifier = Modifier
                                 .width(10.dp)
                                 .height(2.5.dp)
                                 .clip(CircleShape)
-                                .background(scheme.onPrimary.copy(alpha = 0.9f)),
+                                .background(ctaFg.copy(alpha = 0.9f)),
                         )
                     }
                 }

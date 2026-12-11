@@ -899,6 +899,19 @@
     <string name="live_style_hint">实时更新需要 Android 16 及以上且系统支持，内容过长时系统会按空间截断；「最新日志」显示当前执行的最新日志行</string>
     <string name="live_style_hint_island">本机以超级岛展示，上面的内容与图标会用在超级岛与状态栏，岛内文本过长时系统会按空间截断；「最新日志」显示当前执行的最新日志行</string>
     <string name="live_style_hint_plain">标准通知栏不显示状态栏短文本，这里只列出会生效的项</string>
+    <string name="live_style_preview_title">实时效果预览</string>
+    <string name="live_style_preview_active_tag">当前生效</string>
+    <string name="live_style_preview_capsule_label">状态栏胶囊</string>
+    <string name="live_style_preview_island_label">流体云 / 超级岛</string>
+    <string name="live_style_preview_plain_label">系统任务通知</string>
+    <string name="live_style_preview_sample_task">海滩自动钓鱼</string>
+    <string name="live_style_preview_sample_progress">3/5</string>
+    <string name="live_style_preview_sample_percent">68%</string>
+    <string name="live_style_preview_sample_log">抛竿等待咬钩</string>
+    <string name="live_style_preview_sample_eta">当前进度 68% · 3/5</string>
+    <string name="live_style_preview_chip_hidden">胶囊文本已隐藏</string>
+    <string name="live_style_preview_stop">停止</string>
+    <string name="live_style_preview_now">刚刚</string>
     <string name="notification_section_internal">本机通知</string>
     <string name="notification_enable">任务结束时提醒</string>
     <string name="notification_popup">弹出横幅</string>
@@ -1752,7 +1765,7 @@
     <string name="ui_style_picker_hint">即时切换全应用配色、圆角、描边层级、底栏形态与按压动效</string>
     <string name="ui_style_drawer_expanded">已展开</string>
     <string name="ui_style_drawer_collapsed">已收起</string>
-    <string name="ui_style_search_keywords">原生星布 飞书简约 极简液态 苹果风 质感跃动 谷歌风 精密工坊 控制台 主题 样式 Semi Cupertino Apple Material Expressive Linear Studio</string>
+    <string name="ui_style_search_keywords">原生星布 飞书简约 极简液态 苹果风 质感跃动 谷歌风 精密工坊 控制台 暖纸星屿 暖纸 星布谷地 主题 样式 Semi Cupertino Apple Material Expressive Linear Studio Warm Paper</string>
     <string name="ui_style_active_badge">当前</string>
     <string name="ui_style_default_name">原生星布</string>
     <string name="ui_style_default_desc">暖石纸感底色与钴蓝强调，轻盈均衡</string>
@@ -1764,6 +1777,8 @@
     <string name="ui_style_material_expressive_desc">谷歌风青翠色阶分层，无框胶囊与弹性反馈</string>
     <string name="ui_style_linear_studio_name">精密工坊</string>
     <string name="ui_style_linear_studio_desc">控制台高密度锐利框线、靛蓝高光与等宽数字</string>
+    <string name="ui_style_warm_paper_name">暖纸星屿</string>
+    <string name="ui_style_warm_paper_desc">三层暖纸微立体、露卡青与暖琥珀点缀及等宽数字</string>
     <!-- Debug Log Console -->
     <string name="log_console_severity_all">全部</string>
     <string name="log_console_severity_info">信息 %1$d</string>

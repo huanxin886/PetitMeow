@@ -13,7 +13,7 @@ import org.junit.Test
 class ThemeStyleTokensTest {
 
     @Test
-    fun `all five flagship ThemeStyle entries exist with legacy names preserved`() {
+    fun `all six ThemeStyle entries exist with legacy names preserved`() {
         assertEquals(
             listOf(
                 ThemeStyle.DEFAULT,
@@ -21,6 +21,7 @@ class ThemeStyleTokensTest {
                 ThemeStyle.APPLE_HIG,
                 ThemeStyle.MATERIAL_EXPRESSIVE,
                 ThemeStyle.LINEAR_STUDIO,
+                ThemeStyle.WARM_PAPER,
             ),
             ThemeStyle.entries,
         )
@@ -157,11 +158,13 @@ class ThemeStyleTokensTest {
         assertEquals(MaaNavBarStyle.FLOATING_CAPSULE, styleTokensOf(ThemeStyle.APPLE_HIG).navBarStyle)
         assertEquals(MaaNavBarStyle.EXPRESSIVE_PILL, styleTokensOf(ThemeStyle.MATERIAL_EXPRESSIVE).navBarStyle)
         assertEquals(MaaNavBarStyle.HAIRLINE_CONSOLE, styleTokensOf(ThemeStyle.LINEAR_STUDIO).navBarStyle)
+        assertEquals(MaaNavBarStyle.FLOATING_CAPSULE, styleTokensOf(ThemeStyle.WARM_PAPER).navBarStyle)
 
         assertTrue(styleTokensOf(ThemeStyle.MATERIAL_EXPRESSIVE).useTonalElevationOnly)
         assertEquals(0.dp, styleTokensOf(ThemeStyle.MATERIAL_EXPRESSIVE).cardBorderWidth)
         assertFalse(styleTokensOf(ThemeStyle.DEFAULT).useTonalElevationOnly)
         assertTrue(styleTokensOf(ThemeStyle.LINEAR_STUDIO).useTabularFigures)
+        assertTrue(styleTokensOf(ThemeStyle.WARM_PAPER).useTabularFigures)
     }
 
     @Test
@@ -171,6 +174,7 @@ class ThemeStyleTokensTest {
         assertEquals(ThemeStyle.APPLE_HIG, parseThemeStyle("APPLE_HIG"))
         assertEquals(ThemeStyle.MATERIAL_EXPRESSIVE, parseThemeStyle("MATERIAL_EXPRESSIVE"))
         assertEquals(ThemeStyle.LINEAR_STUDIO, parseThemeStyle("LINEAR_STUDIO"))
+        assertEquals(ThemeStyle.WARM_PAPER, parseThemeStyle("WARM_PAPER"))
         assertEquals(ThemeStyle.APPLE_HIG, parseThemeStyle("  APPLE_HIG  "))
 
         assertEquals(ThemeStyle.DEFAULT, parseThemeStyle(""))

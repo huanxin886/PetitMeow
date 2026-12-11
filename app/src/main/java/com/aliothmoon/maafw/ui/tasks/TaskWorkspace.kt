@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -501,6 +502,25 @@ internal fun LiveProgressStrip(
                 )
             }
 
+            if (running && totalCount > 0) {
+                val progressFraction = (completedCount.toFloat() / totalCount.toFloat()).coerceIn(0.06f, 1f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(scheme.surfaceVariant),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progressFraction)
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(if (hasErrorHighlight || metrics.errorCode != null) scheme.error else scheme.primary),
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -793,10 +813,10 @@ private fun CollapsedLogBar(
             .fillMaxWidth()
             .clickable(onClick = onOpen),
         shape = RoundedCornerShape(MaaTheme.style.radii.card),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = BorderStroke(
             MaaDesignTokens.Separator.thickness,
-            if (logHasError) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
+            if (logHasError) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
         ),
     ) {
         Row(
@@ -809,12 +829,12 @@ private fun CollapsedLogBar(
             Text(
                 text = stringResource(R.string.tasks_log_panel_title),
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.primary,
             )
             Text(
                 text = pluralStringResource(R.plurals.run_log_count, count, count),
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

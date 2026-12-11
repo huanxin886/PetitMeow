@@ -243,9 +243,10 @@ fun IslandMapEditorScreen(
                             )
                         }
                     }
-                    IconButton(
+                    TextButton(
                         onClick = { viewModel.undo() },
                         enabled = state.canUndo,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.Undo,
@@ -254,7 +255,16 @@ fun IslandMapEditorScreen(
                             } else {
                                 stringResource(R.string.map_action_undo)
                             },
+                            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
                         )
+                        if (state.canUndo) {
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = state.undoDepth.toString(),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                            )
+                        }
                     }
                     Box {
                         IconButton(onClick = { moreMenuExpanded = true }) {

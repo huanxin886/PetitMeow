@@ -365,10 +365,38 @@ val LinearStudioStyleTokens = MaaStyleTokens(
     showSheetHandle = true,
 )
 
+/** Warm Paper 星屿暖纸风：三层暖纸微立体层级、0.75dp 细腻描边、悬浮胶囊底栏与等宽数字 */
+val WarmPaperStyleTokens = MaaStyleTokens(
+    radii = MaaRadii(
+        card = 16.dp,
+        button = 12.dp,
+        inner = 10.dp,
+        segment = 8.dp,
+        large = 20.dp,
+        navPill = 999.dp,
+    ),
+    cardElevation = 0.5.dp,
+    dragElevation = 6.dp,
+    cardInnerPadding = 16.dp,
+    navBarStyle = MaaNavBarStyle.FLOATING_CAPSULE,
+    cardBorderWidth = 0.75.dp,
+    cardBorderAlpha = 0.78f,
+    useTonalElevationOnly = false,
+    cardPaddingHorizontal = 16.dp,
+    cardPaddingVertical = 14.dp,
+    sectionSpacing = 12.dp,
+    pressScale = 0.976f,
+    springDamping = 1.0f,
+    springStiffness = 460f,
+    useTabularFigures = true,
+    showSheetHandle = true,
+)
+
 fun styleTokensOf(style: ThemeStyle): MaaStyleTokens = when (style) {
     ThemeStyle.DEFAULT -> DefaultStyleTokens
     ThemeStyle.SEMI_DESIGN -> SemiStyleTokens
     ThemeStyle.APPLE_HIG -> AppleHigStyleTokens
     ThemeStyle.MATERIAL_EXPRESSIVE -> MaterialExpressiveStyleTokens
     ThemeStyle.LINEAR_STUDIO -> LinearStudioStyleTokens
+    ThemeStyle.WARM_PAPER -> WarmPaperStyleTokens
 }

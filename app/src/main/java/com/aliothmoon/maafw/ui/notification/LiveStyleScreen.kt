@@ -88,6 +88,13 @@ fun LiveStyleScreen(
             verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.md),
         ) {
             if (live == null) return@LazyColumn
+            item(key = "preview") {
+                LiveStylePreviewTray(
+                    style = style,
+                    icon = icon,
+                    activeBackend = live.backend,
+                )
+            }
             val island = live.backend == LiveBackend.HYPER_ISLAND
             if (live.backend != LiveBackend.PLAIN) {
                 item(key = "chip") {

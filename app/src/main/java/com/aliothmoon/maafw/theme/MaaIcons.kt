@@ -329,6 +329,7 @@ object MaaIcons {
             ThemeStyle.APPLE_HIG,
             ThemeStyle.MATERIAL_EXPRESSIVE,
             ThemeStyle.LINEAR_STUDIO,
+            ThemeStyle.WARM_PAPER,
             -> material
         }
 }
