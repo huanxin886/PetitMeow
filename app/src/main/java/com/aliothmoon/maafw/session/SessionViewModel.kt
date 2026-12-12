@@ -471,6 +471,7 @@ class SessionViewModel(
                         templateName = intent.templateName,
                         configurationName = intent.configurationName,
                         taskNames = intent.taskNames,
+                        rememberedTaskOptions = config.rememberedTaskOptions,
                     )
                 }
                 if (created == null) {
@@ -523,9 +524,18 @@ class SessionViewModel(
             }
 
             is SessionIntent.ConfirmAddTasks -> guarded {
-                mutateConfiguration(intent.configurationId) { configuration ->
-                    val added = intent.orderedTaskNames.filter(::isTaskSupported).map { ConfiguredTask(taskName = it) }
-                    configuration.copy(tasks = configuration.tasks + added)
+                configurationStore.update { config ->
+                    val added = intent.orderedTaskNames.filter(::isTaskSupported).map { taskName ->
+                        ConfiguredTask(
+                            taskName = taskName,
+                            optionValues = config.rememberedTaskOptions[taskName].orEmpty(),
+                        )
+                    }
+                    config.copy(
+                        configurations = config.configurations.map { rc ->
+                            if (rc.id == intent.configurationId) rc.copy(tasks = rc.tasks + added) else rc
+                        },
+                    )
                 }
             }
 
@@ -567,8 +577,39 @@ class SessionViewModel(
 
             is SessionIntent.SetTaskOption -> guarded {
                 val value = intent.value.secured(intent.optionName)
-                mutateTask(intent.configurationId, intent.taskInstanceId) { task ->
-                    task.copy(optionValues = task.optionValues + (intent.optionName to value))
+                configurationStore.update { config ->
+                    var rememberedOwnerTaskName: String? = null
+                    var rememberedMergedOptions: Map<String, OptionValue>? = null
+                    val nextConfigs = config.configurations.map { rc ->
+                        if (rc.id != intent.configurationId) {
+                            rc
+                        } else {
+                            rc.copy(
+                                tasks = rc.tasks.map { task ->
+                                    if (task.instanceId == intent.taskInstanceId) {
+                                        val nextOptions = task.optionValues + (intent.optionName to value)
+                                        rememberedOwnerTaskName = task.taskName
+                                        rememberedMergedOptions = nextOptions
+                                        task.copy(optionValues = nextOptions)
+                                    } else {
+                                        task
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    val ownerName = rememberedOwnerTaskName
+                    val mergedOpts = rememberedMergedOptions
+                    val nextRemembered = if (ownerName != null && mergedOpts != null) {
+                        val prev = config.rememberedTaskOptions[ownerName].orEmpty()
+                        config.rememberedTaskOptions + (ownerName to (prev + mergedOpts))
+                    } else {
+                        config.rememberedTaskOptions
+                    }
+                    config.copy(
+                        configurations = nextConfigs,
+                        rememberedTaskOptions = nextRemembered,
+                    )
                 }
             }
 

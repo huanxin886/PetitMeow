@@ -16,6 +16,8 @@ import com.aliothmoon.maafw.log.ProcessExitRecorder
 import com.aliothmoon.maafw.log.ProcessForensics
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.settings.AppSettingsManager
+import io.github.huanxin886.petitmeow.core.logging.AndroidSqliteLogBackend
+import io.github.huanxin886.petitmeow.core.logging.SingleWriterLogStore
 import org.koin.android.ext.koin.androidContext
 import kotlinx.coroutines.flow.first
 import org.koin.dsl.module
@@ -23,6 +25,12 @@ import java.io.File
 
 val logModule = module {
     single { AppLogWriter() }
+    single {
+        SingleWriterLogStore(
+            backend = AndroidSqliteLogBackend(File(AppPaths.LOG_DIR, "petit_runs.db")),
+            baseDispatcher = MaaDispatchers.IO,
+        )
+    }
     single { ProcessExitRecorder(androidContext(), get<PrivilegedServicePort>()) }
     single {
         ProcessForensics(

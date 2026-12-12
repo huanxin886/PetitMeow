@@ -28,6 +28,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "PetitMeow"
 include(":app")
+include(":core")
 
 // 内部 Gradle 辅助子模块统一收拢于 modules/（保持模块路径坐标不变）
 include(":hidden-api")

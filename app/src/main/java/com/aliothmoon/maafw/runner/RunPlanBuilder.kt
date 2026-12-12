@@ -15,6 +15,7 @@ import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.domain.validateInputCandidate
 import com.aliothmoon.maafw.telemetry.TelemetrySummary
+import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -51,6 +52,7 @@ object RunPlanBuilder {
         clientLanguage: String? = null,
         userDataDir: String? = null,
         startFromInstanceId: String? = null,
+        basePipelineNodes: Map<String, JsonObject> = emptyMap(),
     ): RunPlanResult {
         val diagnostics = mutableListOf<Diagnostic>()
 
@@ -149,7 +151,11 @@ object RunPlanBuilder {
                 patches = patches,
                 diagnostics = diagnostics,
             )
-            val mergedPatches = mergePatches(patches)
+            val mergedPatches = if (basePipelineNodes.isNotEmpty()) {
+                PiPipelineDeepMerger.mergeWithBaseParams(basePipelineNodes, patches)
+            } else {
+                mergePatches(patches)
+            }
             // 配置到 agent 的中间态只有这里能看到：MaaFramework 侧的日志在 release 包里读不到
             Timber.tag("RunPlan").d(
                 "task=%s optionKeys=%s patchCount=%d patches=%s",

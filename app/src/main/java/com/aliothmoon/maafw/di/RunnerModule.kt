@@ -53,9 +53,11 @@ import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.RunScreenSaver
 import com.aliothmoon.maafw.runner.ScreenSaverShow
 import com.aliothmoon.maafw.runner.RunSessionLogStore
+import com.aliothmoon.maafw.project.PiInstaller
 import com.aliothmoon.maafw.runner.ScreenPowerOffHook
 import com.aliothmoon.maafw.runner.ScreenSaverHook
 import com.aliothmoon.maafw.runner.SessionLogHook
+import com.aliothmoon.maafw.runner.SqliteRunTelemetryHook
 import com.aliothmoon.maafw.runner.SystemDisplayHazardProbe
 import com.aliothmoon.maafw.schedule.UnlockGestureStore
 import com.aliothmoon.maafw.privileged.PermissionGateway
@@ -203,6 +205,7 @@ val runnerModule = module {
             configurationStore = get(),
             runnerPort = get(),
             datasetCaptureEnabled = { get<AppSettingsManager>().datasetCaptureEnabled.value },
+            piRootProvider = { runCatching { get<PiInstaller>().installedDir() }.getOrNull() },
             prechecks = listOf(
                 PrivilegedAccessPrecheck(get(), get()),
                 AppBlacklistPrecheck(blacklist, get()),
@@ -223,6 +226,7 @@ val runnerModule = module {
                     },
                 ),
                 SessionLogHook(get()),
+                SqliteRunTelemetryHook(get()),
                 TelemetryHook(get()),
                 NotificationHook(get()),
                 PrivilegedConnectHook(

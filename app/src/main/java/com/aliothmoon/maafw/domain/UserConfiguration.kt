@@ -25,6 +25,8 @@ data class UserConfiguration(
     val configurations: List<RunConfiguration> = emptyList(),
     val activeConfigurationId: RunConfigurationId? = null,
     val welcomeFingerprint: String? = null,
+    /** Remembers user-tuned PI V2 option values per taskName across task removal/re-add and preset creation. */
+    val rememberedTaskOptions: Map<String, Map<String, OptionValue>> = emptyMap(),
 ) {
     fun configuration(id: RunConfigurationId?): RunConfiguration? =
         id?.let { target -> configurations.firstOrNull { it.id == target } }

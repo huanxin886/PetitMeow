@@ -9,8 +9,10 @@ import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.SystemApkInstaller
 import com.aliothmoon.maafw.config.DataStoreUserConfigurationStore
+import com.aliothmoon.maafw.config.MirroringUserConfigurationSerializer
 import com.aliothmoon.maafw.config.UserConfigurationSerializer
 import com.aliothmoon.maafw.config.UserConfigurationStore
+import io.github.huanxin886.petitmeow.core.pi.PiBackupMirror
 import com.aliothmoon.maafw.constant.DataStoreFile
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
@@ -52,12 +54,24 @@ val coreModule = module {
     }
 
     single<DataStore<UserConfiguration>> {
+        val context = androidContext()
+        val fileProvider = { context.dataStoreFile(DataStoreFile.USER_CONFIGRATION) }
         DataStoreFactory.create(
-            serializer = UserConfigurationSerializer,
-            corruptionHandler = ReplaceFileCorruptionHandler { UserConfiguration() },
-            produceFile = {
-                androidContext().dataStoreFile(DataStoreFile.USER_CONFIGRATION)
+            serializer = MirroringUserConfigurationSerializer(fileProvider),
+            corruptionHandler = ReplaceFileCorruptionHandler { corruption ->
+                val recovered = PiBackupMirror.recoverFromMirrorOrNull(
+                    primaryFile = fileProvider(),
+                    decoder = UserConfigurationSerializer::decodeEnvelopeText,
+                )
+                if (recovered != null) {
+                    Timber.w(corruption, "UserConfiguration primary corrupted; restored intact PI V2 state from .bak mirror")
+                    recovered
+                } else {
+                    Timber.e(corruption, "UserConfiguration primary and .bak mirror unreadable; falling back to empty config")
+                    UserConfiguration()
+                }
             },
+            produceFile = fileProvider,
         )
     }
     single<UserConfigurationStore> { DataStoreUserConfigurationStore(get()) }

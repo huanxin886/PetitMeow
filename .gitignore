@@ -98,7 +98,11 @@ compile_commands.json
 htmlcov/
 
 # Personal AI coding-assistant instructions & local dev state
-# 本地审查产物（audit / review / verification 报告）不入库，只存本机
+# Local architecture design, dialogue logs, and code-review/audit reports stay local-only
+/docs/arch/
+/docs/audit/
+/docs/adr/
+/docs/**/audit/
 /docs/zh/dev/audit/
 AGENTS*.md
 CLAUDE*.md

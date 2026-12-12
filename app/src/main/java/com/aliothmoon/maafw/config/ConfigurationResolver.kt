@@ -128,7 +128,7 @@ object ConfigurationResolver {
         // 与「从模板创建」同路径，避免两条入口语义漂移
         val configurations = definition.templates
             .filter { it.runsOn(controller) }
-            .mapNotNull { createFromTemplate(definition, it.name) }
+            .mapNotNull { createFromTemplate(definition, it.name, rememberedTaskOptions = config.rememberedTaskOptions) }
         val availableResources = definition.resourcesFor(controller)
         val activeResource = config.activeResourceName
             ?.takeIf { name -> availableResources.any { it.name == name } }
@@ -150,6 +150,7 @@ object ConfigurationResolver {
         templateName: String,
         configurationName: String? = null,
         taskNames: List<String>? = null,
+        rememberedTaskOptions: Map<String, Map<String, OptionValue>> = emptyMap(),
     ): RunConfiguration? {
         val template = definition.templates.firstOrNull { it.name == templateName } ?: return null
         val included = taskNames?.toSet()
@@ -162,7 +163,8 @@ object ConfigurationResolver {
                     // Android 跑不了的任务照样收进来（与模板一致），但默认不勾
                     val supported = definition.task(it.taskName)
                         ?.let { task -> isControllerSupported(definition, task) } ?: true
-                    ConfiguredTask(it.taskName, it.enabled && supported, it.optionValues)
+                    val mergedOptions = rememberedTaskOptions[it.taskName].orEmpty() + it.optionValues
+                    ConfiguredTask(it.taskName, it.enabled && supported, mergedOptions)
                 },
         )
     }

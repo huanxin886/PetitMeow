@@ -14,6 +14,8 @@ import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
+import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -134,6 +136,8 @@ class RunLauncher(
 
     /** 训练数据采集开关：关着就不开采集会话，`@@PETIT:SHOT@@` 行直接吞掉 */
     private val datasetCaptureEnabled: () -> Boolean = { false },
+    /** Installed PI root provider so RunPlanBuilder can seed base pipeline `custom_action_param` fields before deep-merging. */
+    private val piRootProvider: (() -> File?)? = null,
     /** 单次 release 的硬期限；测试可缩小，生产用 [RELEASE_TIMEOUT_MS] */
     private val releaseTimeoutMs: Long = RELEASE_TIMEOUT_MS,
     /** 等上一轮收尾 / 回落 Idle 的硬期限；测试可缩小，生产用 [SETTLE_TIMEOUT_MS] */
@@ -245,6 +249,21 @@ class RunLauncher(
             } else {
                 rawConfig
             }
+            val basePipelineNodes = runCatching {
+                val piRoot = piRootProvider?.invoke()
+                if (piRoot != null && piRoot.isDirectory) {
+                    val controller = project.definition.controller(config.activeControllerName)
+                    val availableResources = project.definition.resourcesFor(controller)
+                    val resource = availableResources.firstOrNull { it.name == config.activeResourceName }
+                        ?: availableResources.firstOrNull()
+                    val relPaths = resource?.paths.orEmpty() + controller.attachResourcePaths
+                    val dirs = relPaths.map { File(piRoot, it) }
+                    PiPipelineDeepMerger.loadBasePipelineNodes(dirs)
+                } else {
+                    emptyMap()
+                }
+            }.getOrDefault(emptyMap())
+
             val built = RunPlanBuilder.build(
                 project.definition,
                 config,
@@ -252,6 +271,7 @@ class RunLauncher(
                 clientVersion = BuildConfig.VERSION_NAME,
                 clientLanguage = AppLocales.currentProjectTag(),
                 startFromInstanceId = startFromInstanceId,
+                basePipelineNodes = basePipelineNodes,
             )
             val plan = when (built) {
                 RunPlanResult.NoExecutableTasks -> return RunLaunchResult.NoExecutableTasks
