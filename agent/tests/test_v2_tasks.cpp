@@ -1795,7 +1795,7 @@ PETIT_TEST(CoastalFishingPierBypassDeadEndBudgetAndStopSafety) {
     }
 }
 
-PETIT_TEST(CoastalFishingTurnaroundNetYawGateRejectsShortTurn) {
+static void check_interrupted_coastal_turn(double stop_after_px) {
     constexpr double kPi = 3.14159265358979323846;
     FakeClock clock;
     PatrolSimTouch tb;
@@ -1824,7 +1824,7 @@ PETIT_TEST(CoastalFishingTurnaroundNetYawGateRejectsShortTurn) {
     ctx.clock = &clock;
     ctx.mapper = &mapper;
     ctx.is_stopping = [&]() {
-        return !std::isnan(turn_start_yaw) && (tb.cam_yaw_px - turn_start_yaw) <= -400.0;
+        return !std::isnan(turn_start_yaw) && (tb.cam_yaw_px - turn_start_yaw) <= -stop_after_px;
     };
     ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
 
@@ -1857,6 +1857,14 @@ PETIT_TEST(CoastalFishingTurnaroundNetYawGateRejectsShortTurn) {
     EXPECT_EQ(guard.active_count(), 0);
 }
 
+PETIT_TEST(CoastalFishingTurnaroundNetYawGateRejectsShortTurn) {
+    check_interrupted_coastal_turn(400.0);
+}
+
+PETIT_TEST(CoastalFishingTurnaroundNetYawGateRejectsInterruptedHalfTurn) {
+    check_interrupted_coastal_turn(700.0);
+}
+
 PETIT_TEST(CoastalFishingTurnaroundNetYawGateAcceptsFullTurn) {
     constexpr double kPi = 3.14159265358979323846;
     FakeClock clock;
@@ -1868,6 +1876,12 @@ PETIT_TEST(CoastalFishingTurnaroundNetYawGateAcceptsFullTurn) {
     dead_end_frame.fill_bgr(185, 205, 215);
     dead_end_frame.fill_rect_bgr({0, 0, 120, 180}, 195, 125, 18);
 
+    // At 0.112 degrees per pixel, the old 700 px stop interrupted the
+    // maneuver at about 78 degrees with the sea still on its original side.
+    petit::Image turned(320, 180, 3);
+    turned.fill_bgr(185, 205, 215);
+    turned.fill_rect_bgr({200, 0, 120, 180}, 195, 125, 18);
+    bool observed_opposite = false;
     double turn_start_yaw = std::numeric_limits<double>::quiet_NaN();
     ScriptFrameSource frames{[&](int) {
         for (double a : tb.move_angles) {
@@ -1875,6 +1889,10 @@ PETIT_TEST(CoastalFishingTurnaroundNetYawGateAcceptsFullTurn) {
                 turn_start_yaw = tb.cam_yaw_px;
                 break;
             }
+        }
+        if (turn_start_yaw - tb.cam_yaw_px >= 1500.0) {
+            observed_opposite = true;
+            return turned;
         }
         return dead_end_frame;
     }};
@@ -1886,7 +1904,7 @@ PETIT_TEST(CoastalFishingTurnaroundNetYawGateAcceptsFullTurn) {
     ctx.clock = &clock;
     ctx.mapper = &mapper;
     ctx.is_stopping = [&]() {
-        return !std::isnan(turn_start_yaw) && (tb.cam_yaw_px - turn_start_yaw) <= -700.0;
+        return observed_opposite && turn_start_yaw - tb.cam_yaw_px >= 2150.0;
     };
     ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
 
@@ -1899,6 +1917,7 @@ PETIT_TEST(CoastalFishingTurnaroundNetYawGateAcceptsFullTurn) {
     cfg.auto_claim_footprints = false;
     const auto res = petit::run_coastal_fishing(ctx, cfg);
 
+    EXPECT_TRUE(observed_opposite);
     EXPECT_EQ(res.turnarounds, 1);
     bool logged_done = false;
     bool logged_flip = false;
@@ -2793,4 +2812,146 @@ PETIT_TEST(CoastalFishingPostCastStowClearsEquipCooldownAndGuardsStarbay) {
     EXPECT_TRUE(res.casts_attempted >= 2);
     EXPECT_EQ(cast_presses_while_unequipped, 0);
     EXPECT_EQ(guard.active_count(), 0);
+}
+
+// RUN-01 回归 A：PetitStartGame 超时/进服/取消的结构化业务结果 JSON、原子落盘与路径穿越防护。
+PETIT_TEST(StartGameStructuredResultJsonAndAtomicWrite) {
+    TempDir dir("run01_result");
+    petit::ActiveTaskContext active{};
+    active.execution_id = "exec-hbn-01";
+    active.task_instance_id = "start-inst-1";
+    active.task_attempt = 1;
+    active.display_generation = 4;
+    active.task_name = "PetitStartApp";
+    active.entry = "PetitStartApp";
+    active.result_file = "res_exec-hbn-01__start-inst-1__a1.json";
+
+    // 写入 active_task.json 并验证读取还原
+    {
+        petit::JsonValue j = petit::JsonValue::object();
+        j.set("executionId", active.execution_id);
+        j.set("taskInstanceId", active.task_instance_id);
+        j.set("taskAttempt", active.task_attempt);
+        j.set("displayGeneration", active.display_generation);
+        j.set("taskName", active.task_name);
+        j.set("entry", active.entry);
+        j.set("resultFile", active.result_file);
+        std::ofstream ofs(dir.p / "active_task.json", std::ios::binary | std::ios::trunc);
+        ofs << j.dump();
+    }
+    const auto read_ctx = petit::read_active_task_context(dir.p);
+    EXPECT_TRUE(read_ctx.has_value());
+    EXPECT_EQ(read_ctx->execution_id, active.execution_id);
+    EXPECT_EQ(read_ctx->task_instance_id, active.task_instance_id);
+    EXPECT_EQ(read_ctx->task_attempt, 1);
+    EXPECT_EQ(read_ctx->display_generation, std::int64_t{4});
+    EXPECT_EQ(read_ctx->result_file, active.result_file);
+
+    // 1. HUD 超时场景：error_code=WORLD_HUD_TIMEOUT, world_ready=false, hud_confirmed=false, stop_requested=true
+    FakeClock clock;
+    MockTouch touch_be;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    bool stop_posted = false;
+    ScriptFrameSource frames{[](int) { return blank_frame(255, 255, 255); }};
+    ScriptOcr ocr{[](const petit::Rect&) { return std::vector<petit::OcrHit>{}; }};
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.request_task_stop = [&]() { stop_posted = true; };
+
+    petit::StartGameConfig cfg{};
+    cfg.timeout_s = 60.0;
+    const auto timeout_res = petit::run_start_game(ctx, cfg);
+    EXPECT_FALSE(timeout_res.success);
+    EXPECT_FALSE(timeout_res.world_ready);
+    EXPECT_FALSE(timeout_res.hud_confirmed);
+    EXPECT_EQ(timeout_res.error_code, std::string("WORLD_HUD_TIMEOUT"));
+    EXPECT_TRUE(timeout_res.stop_requested);
+    EXPECT_TRUE(stop_posted);
+
+    const std::string payload = petit::format_start_game_result_json(timeout_res, *read_ctx, "PetitStartGame");
+    EXPECT_TRUE(petit::write_task_result_atomic(dir.p, *read_ctx, payload));
+
+    std::ifstream ifs(dir.p / active.result_file, std::ios::binary);
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    const auto parsed = petit::parse_json(oss.str());
+    EXPECT_TRUE(parsed.ok());
+    EXPECT_EQ(parsed.value.find("executionId")->as_string(), std::string("exec-hbn-01"));
+    EXPECT_EQ(parsed.value.find("taskInstanceId")->as_string(), std::string("start-inst-1"));
+    EXPECT_EQ(parsed.value.find("displayGeneration")->as_int64(), std::int64_t{4});
+    EXPECT_FALSE(parsed.value.find("success")->as_bool(true));
+    EXPECT_FALSE(parsed.value.find("worldReady")->as_bool(true));
+    EXPECT_EQ(parsed.value.find("outcome")->as_string(), std::string("FAILED"));
+    EXPECT_EQ(parsed.value.find("errorCode")->as_string(), std::string("WORLD_HUD_TIMEOUT"));
+    EXPECT_EQ(parsed.value.find("lastStage")->as_string(), std::string("waiting_launch"));
+
+    // 2. 路径穿越文件名必须被拒绝
+    petit::ActiveTaskContext bad_ctx = *read_ctx;
+    bad_ctx.result_file = "../escape.json";
+    EXPECT_FALSE(petit::write_task_result_atomic(dir.p, bad_ctx, payload));
+}
+
+// RUN-01 回归 B：无启动任务计划的实景就绪探针（probe_only=true）必须零触控、零重拉起，
+// 纯白屏返回 WORLD_NOT_READY，确认主世界 HUD 返回 world_ready=true。
+PETIT_TEST(StartGameProbeWorldReadyZeroTouchesAndNoRelaunch) {
+    FakeClock clock;
+    MockTouch touch_be;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    RecordingLauncher launcher;
+
+    // 1. 纯白加载页：返回 WORLD_NOT_READY 且零触控、零重拉起
+    {
+        ScriptFrameSource frames{[](int) { return blank_frame(255, 255, 255); }};
+        ScriptOcr ocr{[](const petit::Rect&) { return std::vector<petit::OcrHit>{}; }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.app_launcher = &launcher;
+
+        const auto cfg = petit::StartGameConfig::from_json(R"({"probe_only":true,"timeout_s":2.0,"hud_confirm_frames":1})");
+        EXPECT_TRUE(cfg.probe_only);
+        const auto r = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(r.success);
+        EXPECT_FALSE(r.world_ready);
+        EXPECT_FALSE(r.hud_confirmed);
+        EXPECT_EQ(r.error_code, std::string("WORLD_NOT_READY"));
+        EXPECT_EQ(touch_be.total_ops, 0);
+        EXPECT_EQ(launcher.launched.size(), std::size_t{0});
+    }
+
+    // 2. 确认主世界 HUD：返回 world_ready=true 且零触控
+    {
+        ScriptFrameSource frames{[](int) { return blank_frame(90, 120, 150); }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("top_right_hud")) {
+                return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
+            }
+            return {};
+        }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.app_launcher = &launcher;
+
+        const auto cfg = petit::StartGameConfig::from_json(R"({"probe_only":true,"timeout_s":2.0,"hud_confirm_frames":1})");
+        const auto r = petit::run_start_game(ctx, cfg);
+        EXPECT_TRUE(r.success);
+        EXPECT_TRUE(r.world_ready);
+        EXPECT_TRUE(r.hud_confirmed);
+        EXPECT_TRUE(r.error_code.empty());
+        EXPECT_EQ(touch_be.total_ops, 0);
+        EXPECT_EQ(launcher.launched.size(), std::size_t{0});
+    }
 }

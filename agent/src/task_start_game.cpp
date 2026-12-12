@@ -3,8 +3,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <fstream>
+#include <sstream>
 #include <string>
+#include <system_error>
 
 #include "petit/dialogue_detector.hpp"
 #include "petit/json_lite.hpp"
@@ -271,13 +275,26 @@ StartGameConfig StartGameConfig::from_json(std::string_view json_text) {
     auto parsed = parse_json(json_text);
     if (!parsed.ok() || !parsed.value.is_object()) return cfg;
     const auto& obj = parsed.value;
+    if (const auto* v = obj.find("probe_only"); v && v->is_bool()) {
+        cfg.probe_only = v->as_bool();
+    }
     if (const auto* v = obj.find("package"); v && v->is_string() && !v->as_string().empty()) {
         cfg.package = v->as_string();
     }
+    const double min_timeout = cfg.probe_only ? 0.5 : 60.0;
+    const double max_timeout = cfg.probe_only ? 30.0 : 900.0;
+    const double default_timeout = cfg.probe_only ? 3.0 : 300.0;
     if (const auto* v = obj.find("timeout_s"); v && v->is_number()) {
-        cfg.timeout_s = std::clamp(v->as_double(300.0), 60.0, 900.0);
+        cfg.timeout_s = std::clamp(v->as_double(default_timeout), min_timeout, max_timeout);
     } else if (const auto* v2 = obj.find("timeout"); v2 && v2->is_number()) {
-        cfg.timeout_s = std::clamp(v2->as_double(300.0), 60.0, 900.0);
+        cfg.timeout_s = std::clamp(v2->as_double(default_timeout), min_timeout, max_timeout);
+    } else if (cfg.probe_only) {
+        cfg.timeout_s = default_timeout;
+    }
+    if (const auto* v = obj.find("hud_confirm_frames"); v && v->is_number()) {
+        cfg.hud_confirm_frames = std::clamp(v->as_int(cfg.probe_only ? 1 : 2), 1, 5);
+    } else if (cfg.probe_only) {
+        cfg.hud_confirm_frames = 1;
     }
     if (const auto* v = obj.find("auto_relaunch"); v && v->is_bool()) {
         cfg.auto_relaunch = v->as_bool();
@@ -285,11 +302,128 @@ StartGameConfig StartGameConfig::from_json(std::string_view json_text) {
     return cfg;
 }
 
+StartGameResult probe_world_ready(TaskContext& ctx, const StartGameConfig& cfg) {
+    StartGameResult res{};
+    if (!ctx.frames || !ctx.clock || !ctx.mapper) {
+        res.success = false;
+        res.world_ready = false;
+        res.hud_confirmed = false;
+        res.last_stage = StartGameStage::CaptureFailed;
+        res.last_observed_stage = StartGameStage::CaptureFailed;
+        res.error_code = "CAPTURE_FAILED";
+        res.message = "主世界实景就绪检查缺少必要依赖";
+        return res;
+    }
+
+    const double started = ctx.clock->now_s();
+    const double timeout_s = std::clamp(cfg.timeout_s, 0.5, 30.0);
+    const double deadline = started + timeout_s;
+    const int needed_hud = std::max(1, cfg.hud_confirm_frames);
+    const double poll_s = std::clamp(cfg.poll_interval_s, 0.05, 1.0);
+
+    int hud_streak = 0;
+    int consecutive_cap_err = 0;
+    int attempts = 0;
+
+    // 实景就绪检查严禁点击、拖拽或重拉起应用，仅基于当前帧判断主世界 HUD。
+    while (attempts == 0 || ctx.clock->now_s() < deadline) {
+        ++attempts;
+        if (ctx.should_stop()) {
+            res.success = false;
+            res.world_ready = false;
+            res.hud_confirmed = false;
+            res.last_stage = StartGameStage::Stopped;
+            res.last_observed_stage = StartGameStage::Stopped;
+            res.elapsed_s = ctx.clock->now_s() - started;
+            res.error_code = "TASK_CANCELLED";
+            res.message = "主世界就绪检查被停止";
+            return res;
+        }
+
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) {
+            ++consecutive_cap_err;
+            hud_streak = 0;
+            if (consecutive_cap_err >= 3) {
+                res.success = false;
+                res.world_ready = false;
+                res.hud_confirmed = false;
+                res.last_stage = StartGameStage::CaptureFailed;
+                res.last_observed_stage = StartGameStage::CaptureFailed;
+                res.elapsed_s = ctx.clock->now_s() - started;
+                res.error_code = "CAPTURE_FAILED";
+                res.message = "主世界就绪检查截屏失败: " + cap.error;
+                return res;
+            }
+            ctx.clock->sleep_s(poll_s);
+            continue;
+        }
+        consecutive_cap_err = 0;
+        const ImageView fv = cap.value.view();
+        const SplashFrameStats stats = sample_splash_stats(fv);
+        const bool is_blank_splash = (stats.white_ratio >= 0.72 || stats.black_ratio >= 0.72);
+
+        if (const auto hud_reason = detect_ocr_main_hud(ctx, fv); hud_reason.has_value()) {
+            ++hud_streak;
+            if (hud_streak >= needed_hud) {
+                res.success = true;
+                res.world_ready = true;
+                res.hud_confirmed = true;
+                res.last_stage = StartGameStage::ReadyHud;
+                res.last_observed_stage = StartGameStage::ReadyHud;
+                res.elapsed_s = ctx.clock->now_s() - started;
+                res.message = "实景检查已确认主世界 HUD（" + *hud_reason + "）";
+                return res;
+            }
+            ctx.clock->sleep_s(std::min(0.4, poll_s));
+            continue;
+        }
+
+        if (!is_blank_splash && stats.center_std >= 18.0 &&
+            ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper)) {
+            ++hud_streak;
+            if (hud_streak >= needed_hud) {
+                res.success = true;
+                res.world_ready = true;
+                res.hud_confirmed = true;
+                res.last_stage = StartGameStage::ReadyHud;
+                res.last_observed_stage = StartGameStage::ReadyHud;
+                res.elapsed_s = ctx.clock->now_s() - started;
+                res.message = "实景检查已确认移动端主世界 HUD 图标";
+                return res;
+            }
+            ctx.clock->sleep_s(std::min(0.4, poll_s));
+            continue;
+        }
+
+        hud_streak = 0;
+        if (ctx.clock->now_s() >= deadline) break;
+        ctx.clock->sleep_s(poll_s);
+    }
+
+    res.success = false;
+    res.world_ready = false;
+    res.hud_confirmed = false;
+    res.last_observed_stage = res.last_stage;
+    res.last_stage = StartGameStage::TimedOut;
+    res.elapsed_s = ctx.clock->now_s() - started;
+    res.error_code = "WORLD_NOT_READY";
+    res.message = "当前画面未确认处于游戏主世界 HUD，禁止执行依赖主世界的任务";
+    return res;
+}
+
 StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
+    if (cfg.probe_only) {
+        return probe_world_ready(ctx, cfg);
+    }
     StartGameResult res{};
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
         res.success = false;
+        res.world_ready = false;
+        res.hud_confirmed = false;
         res.last_stage = StartGameStage::CaptureFailed;
+        res.last_observed_stage = StartGameStage::CaptureFailed;
+        res.error_code = "CAPTURE_FAILED";
         res.message = "PetitStartGame 缺少必要依赖";
         ctx.post_stop();
         res.stop_requested = true;
@@ -318,8 +452,12 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
     while (ctx.clock->now_s() < deadline) {
         if (ctx.should_stop()) {
             res.success = false;
+            res.world_ready = false;
+            res.hud_confirmed = false;
+            res.last_observed_stage = res.last_stage;
             res.last_stage = StartGameStage::Stopped;
             res.elapsed_s = ctx.clock->now_s() - started;
+            res.error_code = "TASK_CANCELLED";
             res.message = "启动等待被用户停止";
             ctx.post_stop();
             res.stop_requested = true;
@@ -332,8 +470,12 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             hud_streak = 0;
             if (consecutive_cap_err >= 20) {
                 res.success = false;
+                res.world_ready = false;
+                res.hud_confirmed = false;
+                res.last_observed_stage = res.last_stage;
                 res.last_stage = StartGameStage::CaptureFailed;
                 res.elapsed_s = ctx.clock->now_s() - started;
+                res.error_code = "CAPTURE_FAILED";
                 res.message = "连续截屏失败: " + cap.error;
                 ctx.post_stop();
                 res.stop_requested = true;
@@ -384,8 +526,12 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             }
             if (hud_streak >= needed_hud) {
                 res.success = true;
+                res.world_ready = true;
+                res.hud_confirmed = true;
                 res.last_stage = StartGameStage::ReadyHud;
+                res.last_observed_stage = StartGameStage::ReadyHud;
                 res.elapsed_s = now - started;
+                res.error_code.clear();
                 res.message = "已连续确认主世界 HUD（" + *hud_reason + "），进服完成";
                 ctx.emit_log(res.message);
                 return res;
@@ -461,8 +607,12 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             ++hud_streak;
             if (hud_streak >= needed_hud) {
                 res.success = true;
+                res.world_ready = true;
+                res.hud_confirmed = true;
                 res.last_stage = StartGameStage::ReadyHud;
+                res.last_observed_stage = StartGameStage::ReadyHud;
                 res.elapsed_s = now - started;
+                res.error_code.clear();
                 res.message = "已连续确认移动端主世界 HUD 图标，进服完成";
                 ctx.emit_log(res.message);
                 return res;
@@ -634,8 +784,12 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
 
     if (ctx.should_stop()) {
         res.success = false;
+        res.world_ready = false;
+        res.hud_confirmed = false;
+        res.last_observed_stage = res.last_stage;
         res.last_stage = StartGameStage::Stopped;
         res.elapsed_s = ctx.clock->now_s() - started;
+        res.error_code = "TASK_CANCELLED";
         res.message = "已手动停止等待进游";
         return res;
     }
@@ -643,13 +797,136 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
     // 超时未见到主世界 HUD：必须返回失败并 post_stop，阻止后续日常任务在标题/登录页误跑。
     const StartGameStage final_stage = res.last_stage;
     res.success = false;
+    res.world_ready = false;
+    res.hud_confirmed = false;
+    res.last_observed_stage = final_stage;
     res.elapsed_s = ctx.clock->now_s() - started;
+    res.error_code = "WORLD_HUD_TIMEOUT";
     res.message = std::string("等待进入主世界 HUD 超时，最后阶段=") + start_game_stage_to_string(final_stage);
     ctx.emit_log(res.message);
     res.last_stage = StartGameStage::TimedOut;
     ctx.post_stop();
     res.stop_requested = true;
     return res;
+}
+
+namespace {
+
+bool is_safe_result_filename(std::string_view name) {
+    if (name.empty() || name.size() > 160) return false;
+    if (name.find("..") != std::string_view::npos) return false;
+    for (char c : name) {
+        if (c == '/' || c == '\\' || c == '\0') return false;
+    }
+    return true;
+}
+
+} // namespace
+
+std::optional<ActiveTaskContext> read_active_task_context(const std::filesystem::path& result_dir) {
+    if (result_dir.empty()) return std::nullopt;
+    std::error_code ec;
+    const auto active_path = result_dir / "active_task.json";
+    if (!std::filesystem::is_regular_file(active_path, ec) || ec) {
+        return std::nullopt;
+    }
+    std::ifstream ifs(active_path, std::ios::binary);
+    if (!ifs.is_open()) return std::nullopt;
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    auto parsed = parse_json(oss.str());
+    if (!parsed.ok() || !parsed.value.is_object()) return std::nullopt;
+    const auto& obj = parsed.value;
+    ActiveTaskContext ctx{};
+    if (const auto* v = obj.find("executionId"); v && v->is_string()) ctx.execution_id = v->as_string();
+    if (const auto* v = obj.find("taskInstanceId"); v && v->is_string()) ctx.task_instance_id = v->as_string();
+    if (const auto* v = obj.find("taskAttempt"); v && v->is_number()) ctx.task_attempt = v->as_int(1);
+    if (const auto* v = obj.find("displayGeneration"); v && v->is_number()) {
+        ctx.display_generation = v->as_int64(0);
+    }
+    if (const auto* v = obj.find("taskName"); v && v->is_string()) ctx.task_name = v->as_string();
+    if (const auto* v = obj.find("entry"); v && v->is_string()) ctx.entry = v->as_string();
+    if (const auto* v = obj.find("resultFile"); v && v->is_string()) ctx.result_file = v->as_string();
+    if (ctx.execution_id.empty() || ctx.task_instance_id.empty()) return std::nullopt;
+    return ctx;
+}
+
+std::string format_start_game_result_json(const StartGameResult& r,
+                                          const ActiveTaskContext& task_ctx,
+                                          std::string_view action_name) {
+    JsonValue obj = JsonValue::object();
+    obj.set("schemaVersion", 1);
+    obj.set("executionId", task_ctx.execution_id);
+    obj.set("taskInstanceId", task_ctx.task_instance_id);
+    obj.set("taskAttempt", task_ctx.task_attempt);
+    obj.set("displayGeneration", task_ctx.display_generation);
+    obj.set("action", std::string(action_name));
+    obj.set("success", r.success);
+    obj.set("worldReady", r.world_ready);
+    const std::string outcome = r.success
+                                    ? std::string("SUCCEEDED")
+                                    : (r.last_stage == StartGameStage::Stopped ? std::string("CANCELLED")
+                                                                               : std::string("FAILED"));
+    obj.set("outcome", outcome);
+    if (!r.error_code.empty()) {
+        obj.set("errorCode", r.error_code);
+    } else if (!r.success) {
+        obj.set("errorCode", r.last_stage == StartGameStage::Stopped ? "TASK_CANCELLED" : "WORLD_HUD_TIMEOUT");
+    } else {
+        obj.set("errorCode", nullptr);
+    }
+    const StartGameStage reported_stage =
+        (r.last_stage == StartGameStage::TimedOut) ? r.last_observed_stage : r.last_stage;
+    obj.set("lastStage", std::string(start_game_stage_to_string(reported_stage)));
+    obj.set("stopRequested", r.stop_requested);
+    obj.set("elapsedMs", static_cast<std::int64_t>(std::llround(std::max(0.0, r.elapsed_s) * 1000.0)));
+    obj.set("hudConfirmed", r.hud_confirmed);
+    obj.set("startClicks", r.start_clicks);
+    obj.set("enterClicks", r.enter_clicks);
+    obj.set("popupsDismissed", r.popups_dismissed);
+    obj.set("message", r.message);
+    return obj.dump();
+}
+
+bool write_task_result_atomic(const std::filesystem::path& result_dir,
+                              const ActiveTaskContext& task_ctx,
+                              std::string_view json_payload) {
+    if (result_dir.empty() || !is_safe_result_filename(task_ctx.result_file)) {
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(result_dir, ec);
+    if (ec) return false;
+    const auto canonical_root = std::filesystem::weakly_canonical(result_dir, ec);
+    if (ec) return false;
+    const auto target_path = std::filesystem::weakly_canonical(canonical_root / task_ctx.result_file, ec);
+    if (ec) return false;
+    if (target_path.parent_path() != canonical_root) {
+        return false;
+    }
+    if (std::filesystem::is_symlink(target_path, ec)) {
+        return false;
+    }
+
+    const auto tmp_path = canonical_root / (task_ctx.result_file + ".tmp");
+    {
+        std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) return false;
+        ofs.write(json_payload.data(), static_cast<std::streamsize>(json_payload.size()));
+        ofs.flush();
+        if (!ofs.good()) {
+            ofs.close();
+            std::filesystem::remove(tmp_path, ec);
+            return false;
+        }
+    }
+    // 原子重命名发生在 CustomAction 返回 MaaBool 之前，确保 MaaTaskerWait 返回瞬间结果已落盘可读。
+    std::filesystem::rename(tmp_path, target_path, ec);
+    if (ec) {
+        std::filesystem::remove(tmp_path, ec);
+        return false;
+    }
+    return true;
 }
 
 } // namespace petit

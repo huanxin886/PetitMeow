@@ -69,6 +69,7 @@ void log_from_ctx(std::string_view msg) {
     if (msg.rfind("@@PETIT:METRIC@@ ", 0) == 0 ||
         msg.rfind("@@PETIT:SHOT@@ ", 0) == 0 ||
         msg.rfind("@@PETIT:CONFIG_ACK@@ ", 0) == 0 ||
+        msg.rfind("@@PETIT:TASK_RESULT@@ ", 0) == 0 ||
         msg.rfind("@@PETIT:RISK@@ ", 0) == 0) {
         std::fwrite(msg.data(), 1, msg.size(), stdout);
         std::fputc('\n', stdout);
@@ -545,11 +546,17 @@ struct AgentRuntime {
     std::string fish_model_rel_path;
     petit::InferenceEp inference_ep = petit::InferenceEp::Auto;
     petit::CoastalAiBundle coastal_ai;
+    std::filesystem::path result_dir;
 
     void init_from_env() {
         std::error_code ec;
         const auto cwd = std::filesystem::current_path(ec);
         resolver = petit::ResourceResolver::from_environment(ec ? std::filesystem::path(".") : cwd);
+
+        const auto result_dir_env = get_env_str("PETIT_RESULT_DIR", "");
+        if (!result_dir_env.empty()) {
+            result_dir = std::filesystem::path(result_dir_env);
+        }
 
         const auto mode_str = get_env_str("PETIT_BACKEND_MODE", "shizuku");
         capability = petit::capability_for_backend(petit::parse_backend_mode(mode_str));
@@ -734,15 +741,73 @@ MaaBool run_guarded(MaaContext* context,
                            [](petit::TaskContext& ctx, std::string_view p) -> bool { body });          \
     }
 
-DEFINE_ACTION(act_start_game, "PetitStartGame", true, {
-    const auto r = petit::run_start_game(ctx, petit::StartGameConfig::from_json(p));
-    const std::string line = "启动进游" + std::string(r.success ? "成功" : "未完成") +
-                             "（耗时 " + std::to_string(static_cast<int>(r.elapsed_s)) + "s，点击开始 " +
-                             std::to_string(r.start_clicks) + " / 进入 " + std::to_string(r.enter_clicks) +
-                             " / 关弹窗 " + std::to_string(r.popups_dismissed) + "）：" + r.message;
-    log_user(r.success ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), line);
-    return r.success;
-})
+void emit_structured_task_result(const AgentRuntime& rt,
+                                 const petit::StartGameResult& r,
+                                 std::string_view action_name) {
+    const auto active = petit::read_active_task_context(rt.result_dir);
+    if (!active.has_value()) return;
+    const std::string json_payload = petit::format_start_game_result_json(r, *active, action_name);
+    (void)petit::write_task_result_atomic(rt.result_dir, *active, json_payload);
+    // 兜底输出：磁盘不可写时 Runner 直接泵线程可截获该结构化行（绝不经 DROP_OLDEST 流）。
+    std::fprintf(stdout, "@@PETIT:TASK_RESULT@@ %s\n", json_payload.c_str());
+    std::fflush(stdout);
+}
+
+MaaBool MAA_CALL act_start_game(MaaContext* context, MaaTaskId, const char*, const char*,
+                                const char* param, MaaRecoId, const MaaRect*, void* trans_arg) {
+    const auto* rt = static_cast<const AgentRuntime*>(trans_arg);
+    if (!context || !rt) return 0;
+    try {
+        ActionSession session(context, *rt, true);
+        if (!session.ctrl) {
+            petit::StartGameResult fail{};
+            fail.success = false;
+            fail.world_ready = false;
+            fail.last_stage = petit::StartGameStage::CaptureFailed;
+            fail.last_observed_stage = petit::StartGameStage::CaptureFailed;
+            fail.error_code = "CAPTURE_FAILED";
+            fail.message = "PetitStartGame: 无法获取 MaaController";
+            emit_structured_task_result(*rt, fail, "PetitStartGame");
+            log_stderr(fail.message);
+            return 0;
+        }
+        const std::string_view param_sv = safe_sv(param);
+        (void)petit::coastal::emit_pi_config_ack_if_present(session.task_ctx, "PetitStartGame", param_sv);
+        const auto cfg = petit::StartGameConfig::from_json(param_sv);
+        const auto r = petit::run_start_game(session.task_ctx, cfg);
+        emit_structured_task_result(*rt, r, "PetitStartGame");
+        if (!cfg.probe_only) {
+            const std::string line = "启动进游" + std::string(r.success ? "成功" : "未完成") +
+                                     "（耗时 " + std::to_string(static_cast<int>(r.elapsed_s)) + "s，点击开始 " +
+                                     std::to_string(r.start_clicks) + " / 进入 " + std::to_string(r.enter_clicks) +
+                                     " / 关弹窗 " + std::to_string(r.popups_dismissed) + "）：" + r.message;
+            log_user(r.success ? "OK" : (session.task_ctx.should_stop() ? "WARN" : "ERR"), line);
+        }
+        return r.success ? 1 : 0;
+    } catch (const std::exception& e) {
+        petit::StartGameResult fail{};
+        fail.success = false;
+        fail.world_ready = false;
+        fail.last_stage = petit::StartGameStage::CaptureFailed;
+        fail.last_observed_stage = petit::StartGameStage::CaptureFailed;
+        fail.error_code = "AGENT_EXCEPTION";
+        fail.message = std::string("PetitStartGame 异常: ") + e.what();
+        emit_structured_task_result(*rt, fail, "PetitStartGame");
+        log_stderr(fail.message);
+        return 0;
+    } catch (...) {
+        petit::StartGameResult fail{};
+        fail.success = false;
+        fail.world_ready = false;
+        fail.last_stage = petit::StartGameStage::CaptureFailed;
+        fail.last_observed_stage = petit::StartGameStage::CaptureFailed;
+        fail.error_code = "AGENT_EXCEPTION";
+        fail.message = "PetitStartGame 未知异常";
+        emit_structured_task_result(*rt, fail, "PetitStartGame");
+        log_stderr(fail.message);
+        return 0;
+    }
+}
 DEFINE_ACTION(act_claim_mail, "PetitClaimMail", true, {
     const auto r = petit::run_claim_mail(ctx, petit::ClaimMailConfig::from_json(p));
     log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), format_claim_summary_cn("飞件箱", r));

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -22,10 +23,11 @@ class NavSession;
 // ---- 1. PetitStartGame（完整进服状态机：连续 2 帧主世界 HUD 才返回成功） ----
 struct StartGameConfig {
     std::string package = "com.miHoYo.Planet";
-    double timeout_s = 300.0;      // [60, 900]
+    double timeout_s = 300.0;      // [60, 900]；probe_only 模式支持 [1, 30]
     bool auto_relaunch = true;
     int hud_confirm_frames = 2;    // 连续确认帧数，默认 2
     double poll_interval_s = 1.0;
+    bool probe_only = false;       // 仅核验当前实景是否处于主世界 HUD（零点击、零重拉起）
 
     static StartGameConfig from_json(std::string_view json_text);
 };
@@ -48,7 +50,10 @@ const char* start_game_stage_to_string(StartGameStage stage);
 
 struct StartGameResult {
     bool success = false;
+    bool world_ready = false;
+    bool hud_confirmed = false;
     StartGameStage last_stage = StartGameStage::WaitingLaunch;
+    StartGameStage last_observed_stage = StartGameStage::WaitingLaunch;
     int start_clicks = 0;
     int enter_clicks = 0;
     int update_confirms = 0;
@@ -58,10 +63,30 @@ struct StartGameResult {
     bool login_guard_triggered = false;
     bool stop_requested = false;
     double elapsed_s = 0.0;
+    std::string error_code;
     std::string message;
 };
 
+struct ActiveTaskContext {
+    std::string execution_id;
+    std::string task_instance_id;
+    int task_attempt = 1;
+    std::int64_t display_generation = 0;
+    std::string task_name;
+    std::string entry;
+    std::string result_file;
+};
+
 StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg);
+StartGameResult probe_world_ready(TaskContext& ctx, const StartGameConfig& cfg);
+
+std::optional<ActiveTaskContext> read_active_task_context(const std::filesystem::path& result_dir);
+std::string format_start_game_result_json(const StartGameResult& r,
+                                          const ActiveTaskContext& task_ctx,
+                                          std::string_view action_name = "PetitStartGame");
+bool write_task_result_atomic(const std::filesystem::path& result_dir,
+                              const ActiveTaskContext& task_ctx,
+                              std::string_view json_payload);
 
 // ---- 2. 日常领奖 / 兑换码 / NPC 聊天 ----
 struct ClaimMailConfig {
