@@ -701,12 +701,12 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
                 continue;
             }
 
-            // 立体海岸礁石/岩崖色域：同时覆盖中性灰岩与海边环境光冷蓝灰礁石（实测 H∈[96,140], S∈[28,125], V∈[35,192], B>R），
+            // 立体海岸礁石/岩崖色域：同时覆盖中性灰岩、深色岩缝暗影 (V>=18) 与海边环境光冷蓝灰礁石（实测 H∈[96,142], S∈[24,126], V∈[18,192], B>R），
             // 严格排暖色沙滩 (R>B+10)、绿草 (H∈[34,70]) 与纯白干雪 (V>192, S<30)。
             const bool neutral_rock =
-                (sat <= 72 && v >= 35 && v <= 186 && std::abs(r - b) <= 36 && (r - b) <= 22 && (g - r) <= 20);
+                (sat <= 72 && v >= 18 && v <= 186 && std::abs(r - b) <= 36 && (r - b) <= 22 && (g - r) <= 20);
             const bool slate_blue_rock =
-                (h >= 96 && h <= 142 && sat >= 24 && sat <= 126 && v >= 35 && v <= 192 &&
+                (h >= 96 && h <= 142 && sat >= 24 && sat <= 126 && v >= 18 && v <= 192 &&
                  (b - r) >= 8 && (b - r) <= 78 && (g - r) <= 46);
             const bool is_rock = neutral_rock || slate_blue_rock;
             if (is_rock) {
@@ -716,11 +716,11 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
                 if (v <= 132) ++dark_rock;
                 if (in_center_lane) ++center_rock_hits;
             } else {
-                // 仅把真实暖色干沙滩、绿草地或平坦高明度干陆计为可绕行干滩走廊，防止礁石暗缝稀释阻挡率。
+                // 海岸礁石尽头旁侧常紧邻陡峭绿草岩坡（如海岸两端草崖），不可当作平坦干沙滩绕行走廊；
+                // 仅将真实暖色干沙滩或平坦高明度干滩计为可通行旁路，防止草坡稀释礁石死角阻挡率导致卡在巨石与草崖夹角。
                 const bool walkable_sand = (h >= 8 && h <= 34 && r >= b + 8 && v >= 65);
-                const bool walkable_grass = (h >= 34 && h <= 70 && sat >= 45 && g >= b + 6 && v >= 50);
                 const bool walkable_dry = (sat < 42 && v > 186 && r >= b - 8);
-                if (walkable_sand || walkable_grass || walkable_dry) {
+                if (walkable_sand || walkable_dry) {
                     if (in_left_lane) ++left_walk_hits;
                     if (in_right_lane) ++right_walk_hits;
                 }
@@ -734,9 +734,52 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
     out.left_walkable = static_cast<double>(left_walk_hits) / static_cast<double>(left_total);
     out.right_walkable = static_cast<double>(right_walk_hits) / static_cast<double>(right_total);
 
+    // 3x3 形态学闭运算（先膨胀再腐蚀 1px）：弥合立体礁石表面细暗裂隙，防止同一块大巨石被岩缝切成两半导致最大连通域面积在阈值附近抖动，
+    // 同时保持孤立小礁石（如 140x85px 矮礁）外轮廓尺寸零膨胀。
+    Image dilated(kSubW, kSubH, 1, 0);
+    for (int y = 0; y < kSubH; ++y) {
+        std::uint8_t* drow = dilated.row(y);
+        const int y0 = std::max(0, y - 1);
+        const int y1 = std::min(kSubH - 1, y + 1);
+        for (int x = 0; x < kSubW; ++x) {
+            const int x0 = std::max(0, x - 1);
+            const int x1 = std::min(kSubW - 1, x + 1);
+            std::uint8_t mv = 0;
+            for (int yy = y0; yy <= y1 && !mv; ++yy) {
+                const std::uint8_t* srow = rock_mask.row(yy);
+                for (int xx = x0; xx <= x1; ++xx) {
+                    if (srow[xx] != 0) { mv = 255; break; }
+                }
+            }
+            drow[x] = mv;
+        }
+    }
+    Image closed_rock(kSubW, kSubH, 1, 0);
+    for (int y = 0; y < kSubH; ++y) {
+        std::uint8_t* crow = closed_rock.row(y);
+        const int y0 = std::max(0, y - 1);
+        const int y1 = std::min(kSubH - 1, y + 1);
+        for (int x = 0; x < kSubW; ++x) {
+            if (y == 0 || y == kSubH - 1 || x == 0 || x == kSubW - 1) {
+                crow[x] = dilated.row(y)[x];
+                continue;
+            }
+            const int x0 = x - 1;
+            const int x1 = x + 1;
+            std::uint8_t mv = 255;
+            for (int yy = y0; yy <= y1 && mv; ++yy) {
+                const std::uint8_t* srow = dilated.row(yy);
+                for (int xx = x0; xx <= x1; ++xx) {
+                    if (srow[xx] == 0) { mv = 0; break; }
+                }
+            }
+            crow[x] = mv;
+        }
+    }
+
     int best_area = 0;
     int best_x = 0, best_y = 0, best_w = 0, best_h = 0;
-    for (const auto& st : connected_components(rock_mask.view())) {
+    for (const auto& st : connected_components(closed_rock.view())) {
         if (st.area > best_area) {
             best_area = st.area;
             best_x = st.x;
@@ -765,21 +808,21 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
     };
     out.v_span = static_cast<double>(pct_v(0.92) - pct_v(0.12));
 
-    // 七重立体巨石死角门槛（46 帧实机验证）：
+    // 七重立体巨石死角门槛（实机海岸尽头巨石堆 + 单测验证）：
     // 1..5 同前（排沙滩/雪地/低矮小礁石/海面/木码头）；
-    // 6. 正前居中走廊 x=520..760 岩石遮挡 >= 25%；
+    // 6. 正前居中走廊 x=520..760 岩石遮挡 >= 24%；
     // 7. 关键防误掉头守卫：左右两侧近前走廊 (440..640 与 640..840) 均无宽阔可通行干滩 (<18%)！
     //    若右边或左边明明还能走 (walkable >= 18%)，绝不误判为死角掉头！
     (void)best_x;
-    out.detected = (out.area_px_720 >= 42000) &&
-                   (out.bbox_w_720 >= 220) &&
-                   (out.bbox_h_720 >= 160) &&
-                   (bot_y_720 >= 300) &&
+    out.detected = (out.area_px_720 >= 32000) &&
+                   (out.bbox_w_720 >= 210) &&
+                   (out.bbox_h_720 >= 152) &&
+                   (bot_y_720 >= 276) &&
                    (top_y_720 <= 252) &&
-                   (out.center_rock >= 0.25) &&
+                   (out.center_rock >= 0.24) &&
                    (out.left_walkable < 0.18 && out.right_walkable < 0.18) &&
                    (out.v_span >= 24.0) &&
-                   (out.dark_share >= 0.15 && out.dark_share <= 0.90);
+                   (out.dark_share >= 0.15 && out.dark_share <= 0.94);
     return out;
 }
 

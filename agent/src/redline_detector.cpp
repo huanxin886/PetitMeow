@@ -14,34 +14,37 @@ constexpr double kPi = 3.14159265358979323846;
 
 inline bool is_red_pixel_hsv(std::uint8_t h, std::uint8_t s, std::uint8_t v, bool is_sunset) {
     if (is_sunset) {
-        // 强日落收紧阈值：抑制橘红海面反光同时保留偏暗冷混红线。
-        const bool high = (h >= 165 && h <= 179 && s >= 120 && v >= 165);
-        const bool pure = (h <= 2 && s >= 130 && v >= 165);
-        const bool warm = (h >= 3 && h <= 6 && s >= 185 && v >= 155);
-        return high || pure || warm;
+        // 强日落收紧阈值：抑制橘红海面与粉紫夕阳沙滩反光，同时保留高饱和红线。
+        const bool high_vivid = (h >= 166 && h <= 179 && s >= 115 && v >= 150);
+        const bool pure_vivid = (h <= 2 && s >= 130 && v >= 155);
+        const bool warm_vivid = (h >= 3 && h <= 8 && s >= 185 && v >= 175);
+        return high_vivid || pure_vivid || warm_vivid;
     }
-    // 非日落必须保留 H∈[150,179], S>=65, V>=105，防止青水抗锯齿混色偏粉导致漏检。
-    const bool high = (h >= 150 && h <= 179 && s >= 65 && v >= 105);
-    const bool pure = (h <= 2 && s >= 125 && v >= 155);
-    const bool warm = (h >= 3 && h <= 8 && s >= 180 && v >= 150);
-    return high || pure || warm;
+    // 同步电脑端 MaaPetit 双层红线掩膜 + 冷水抗锯齿粉红兼容（S>=85, V>=150 拦截夕阳粉沙滩 S≈73）。
+    const bool high_vivid = (h >= 166 && h <= 179 && s >= 110 && v >= 140);
+    const bool pure_vivid = (h <= 2 && s >= 130 && v >= 150);
+    const bool warm_vivid = (h >= 3 && h <= 8 && s >= 185 && v >= 180);
+    const bool high_aa = (h >= 170 && h <= 179 && s >= 75 && v >= 165);
+    const bool pure_aa = (h <= 2 && s >= 95 && v >= 180);
+    const bool cool_pink = (h >= 150 && h <= 165 && s >= 85 && v >= 150);
+    return high_vivid || pure_vivid || warm_vivid || high_aa || pure_aa || cool_pink;
 }
 
-// O(W*H) 可分离 1D 滑动单调队列灰度腐蚀/膨胀（对齐 MaaPetit v0.2.5 #200 11x11 连续红度 Top-Hat，
-// 在二值化前将大块夕阳红沙滩/红礁石背景红度扣除，仅保留 2..6px 紧绷红线峰值）。
-void morph_1d_rows_u8(const std::uint8_t* src, std::uint8_t* dst, int w, int h, int k, bool is_max) {
+// O(W*H) 可分离 1D 滑动单调队列有符号红度腐蚀/膨胀（对齐 MaaPetit 11x11 连续有符号红度 Top-Hat，
+// 使用 int16 避免正红度+128 截断，彻底扣除夕阳粉沙滩/红礁石大块背景红度，仅保留细红线峰值）。
+void morph_1d_rows_i16(const std::int16_t* src, std::int16_t* dst, int w, int h, int k, bool is_max) {
     const int r = k / 2;
     std::vector<int> q(static_cast<std::size_t>(w + k + 2));
     for (int y = 0; y < h; ++y) {
-        const std::uint8_t* srow = src + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
-        std::uint8_t* drow = dst + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        const std::int16_t* srow = src + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        std::int16_t* drow = dst + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
         int head = 0;
         int tail = 0;
         auto push_idx = [&](int idx) {
             const int clamped = std::clamp(idx, 0, w - 1);
-            const std::uint8_t val = srow[clamped];
+            const std::int16_t val = srow[clamped];
             while (tail > head) {
-                const std::uint8_t back_v = srow[std::clamp(q[static_cast<std::size_t>(tail - 1)], 0, w - 1)];
+                const std::int16_t back_v = srow[std::clamp(q[static_cast<std::size_t>(tail - 1)], 0, w - 1)];
                 if (is_max ? (back_v <= val) : (back_v >= val)) {
                     --tail;
                 } else {
@@ -63,20 +66,20 @@ void morph_1d_rows_u8(const std::uint8_t* src, std::uint8_t* dst, int w, int h, 
     }
 }
 
-void morph_1d_cols_u8(const std::uint8_t* src, std::uint8_t* dst, int w, int h, int k, bool is_max) {
+void morph_1d_cols_i16(const std::int16_t* src, std::int16_t* dst, int w, int h, int k, bool is_max) {
     const int r = k / 2;
     std::vector<int> q(static_cast<std::size_t>(h + k + 2));
     for (int x = 0; x < w; ++x) {
         int head = 0;
         int tail = 0;
-        auto val_at = [&](int y) -> std::uint8_t {
+        auto val_at = [&](int y) -> std::int16_t {
             const int cy = std::clamp(y, 0, h - 1);
             return src[static_cast<std::size_t>(cy) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)];
         };
         auto push_idx = [&](int idx) {
-            const std::uint8_t val = val_at(idx);
+            const std::int16_t val = val_at(idx);
             while (tail > head) {
-                const std::uint8_t back_v = val_at(q[static_cast<std::size_t>(tail - 1)]);
+                const std::int16_t back_v = val_at(q[static_cast<std::size_t>(tail - 1)]);
                 if (is_max ? (back_v <= val) : (back_v >= val)) {
                     --tail;
                 } else {
@@ -99,33 +102,40 @@ void morph_1d_cols_u8(const std::uint8_t* src, std::uint8_t* dst, int w, int h, 
     }
 }
 
-std::vector<std::uint8_t> compute_redness_tophat_u8(const ImageView& crop, int ksize) {
+struct RednessMaps {
+    std::vector<std::int16_t> redness;
+    std::vector<std::int16_t> tophat;
+};
+
+RednessMaps compute_signed_redness_tophat(const ImageView& crop, int ksize) {
     const int rw = crop.width();
     const int rh = crop.height();
     const int sc = crop.channels();
     const std::size_t n = static_cast<std::size_t>(rw) * static_cast<std::size_t>(rh);
-    std::vector<std::uint8_t> redness(n, 0);
+    RednessMaps out;
+    out.redness.resize(n, 0);
+    out.tophat.resize(n, 0);
     for (int y = 0; y < rh; ++y) {
         const std::uint8_t* srow = crop.row(y);
-        std::uint8_t* rrow = redness.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
+        std::int16_t* rrow = out.redness.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
         for (int x = 0; x < rw; ++x) {
             const std::uint8_t* p = srow + x * sc;
             const int diff = static_cast<int>(p[2]) - std::max(static_cast<int>(p[0]), static_cast<int>(p[1]));
-            rrow[x] = (diff > 0) ? static_cast<std::uint8_t>(std::min(255, diff)) : 0u;
+            rrow[x] = static_cast<std::int16_t>(diff);
         }
     }
-    std::vector<std::uint8_t> tmp(n, 0);
-    std::vector<std::uint8_t> eroded(n, 0);
-    std::vector<std::uint8_t> opened(n, 0);
-    morph_1d_rows_u8(redness.data(), tmp.data(), rw, rh, ksize, /*is_max=*/false);
-    morph_1d_cols_u8(tmp.data(), eroded.data(), rw, rh, ksize, /*is_max=*/false);
-    morph_1d_rows_u8(eroded.data(), tmp.data(), rw, rh, ksize, /*is_max=*/true);
-    morph_1d_cols_u8(tmp.data(), opened.data(), rw, rh, ksize, /*is_max=*/true);
+    std::vector<std::int16_t> tmp(n, 0);
+    std::vector<std::int16_t> eroded(n, 0);
+    std::vector<std::int16_t> opened(n, 0);
+    morph_1d_rows_i16(out.redness.data(), tmp.data(), rw, rh, ksize, /*is_max=*/false);
+    morph_1d_cols_i16(tmp.data(), eroded.data(), rw, rh, ksize, /*is_max=*/false);
+    morph_1d_rows_i16(eroded.data(), tmp.data(), rw, rh, ksize, /*is_max=*/true);
+    morph_1d_cols_i16(tmp.data(), opened.data(), rw, rh, ksize, /*is_max=*/true);
     for (std::size_t i = 0; i < n; ++i) {
-        const int th = static_cast<int>(redness[i]) - static_cast<int>(opened[i]);
-        redness[i] = (th > 0) ? static_cast<std::uint8_t>(th) : 0u;
+        const int th = static_cast<int>(out.redness[i]) - static_cast<int>(opened[i]);
+        out.tophat[i] = static_cast<std::int16_t>(std::max(0, th));
     }
-    return redness;
+    return out;
 }
 
 } // namespace
@@ -252,28 +262,27 @@ std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
     const int rh = crop.height();
     const int sc = crop.channels();
 
-    // 同步电脑端 MaaPetit v0.2.5 (#200)：11x11 连续红度形态学开运算 Top-Hat 抑制大块夕阳红沙滩/红礁石反光，
-    // 仅允许比局部邻域红度高出 >=18（强日落 >=24）的 2..6px 细红线进入红掩膜，彻底根治夕阳红海面假红线松手。
+    // 同步电脑端 MaaPetit：11x11 有符号红度 Top-Hat (>=28) + 双侧连续红度脊对比度 (>=45) + Top-12 候选校验，
+    // 彻底杜绝夕阳粉红沙滩白线被误判为红线脉冲连点，同时满检真实紧绷细红线。
     const int tophat_k = std::max(9, static_cast<int>(std::lround(11.0 * s)) | 1);
-    const std::vector<std::uint8_t> tophat = compute_redness_tophat_u8(crop, tophat_k);
-    const int min_tophat = illum.is_strong_sunset ? 24 : 18;
+    const RednessMaps rmaps = compute_signed_redness_tophat(crop, tophat_k);
+    constexpr int kMinTophat = 28;
 
     Image red_mask(rw, rh, 1, 0);
     int red_count = 0;
     std::vector<Point> red_pts;
-    const int min_r_fast = illum.is_strong_sunset ? 155 : 105;
+    const int min_r_fast = illum.is_strong_sunset ? 150 : 140;
     for (int y = 0; y < rh; ++y) {
         const std::uint8_t* srow = crop.row(y);
-        const std::uint8_t* trow = tophat.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
+        const std::int16_t* trow = rmaps.tophat.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
         std::uint8_t* mrow = red_mask.row(y);
         for (int x = 0; x < rw; ++x) {
-            if (static_cast<int>(trow[x]) < min_tophat) {
+            if (static_cast<int>(trow[x]) < kMinTophat) {
                 continue;
             }
             const std::uint8_t* p = srow + x * sc;
             const int bv = p[0], gv = p[1], rv = p[2];
-            // 数学等价 RGB 早退：H∈[150,179]∪[0,8] 必有 R >= max(G,B) 且 R >= min_r_fast, S >= 65。
-            if (rv < min_r_fast || rv < gv || rv < bv || (rv - std::min(gv, bv)) < 24) {
+            if (rv < min_r_fast || rv < gv || rv < bv || (rv - std::min(gv, bv)) < 36) {
                 continue;
             }
             std::uint8_t hv = 0, sv = 0, vv = 0;
@@ -293,158 +302,193 @@ std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
 
     static const Image kKernel3x3 = make_rect_kernel(3, 3);
     const Image dilated = dilate_binary(red_mask.view(), kKernel3x3.view(), 1);
-    const int hough_thresh = std::max(12, static_cast<int>(std::lround(24.0 * s)));
-    const double min_line_len = 80.0 * s;
+    const int hough_thresh = std::max(12, static_cast<int>(std::lround(22.0 * s)));
+    const double hough_min_len = 55.0 * s;
+    const double min_euclid_len = 75.0 * s;
     const double max_line_gap = 16.0 * s;
-    const auto lines = hough_lines_p(dilated.view(), 1.0, kPi / 180.0,
-                                     hough_thresh, min_line_len, max_line_gap);
+    auto lines = hough_lines_p(dilated.view(), 1.0, kPi / 180.0,
+                               hough_thresh, hough_min_len, max_line_gap);
     if (lines.empty()) {
         return std::nullopt;
     }
 
-    Segment best_seg{};
-    double best_len = 0.0;
-    for (const Segment& seg : lines) {
-        const double len = seg.length();
-        if (len > best_len) {
-            best_len = len;
-            best_seg = seg;
-        }
-    }
-    if (best_len < min_line_len) {
-        return std::nullopt;
-    }
-
-    const double ux = static_cast<double>(best_seg.x2 - best_seg.x1) / best_len;
-    const double uy = static_cast<double>(best_seg.y2 - best_seg.y1) / best_len;
-    const double nx = -uy;
-    const double ny = ux;
-
-    // 40 点等距截面厚度 + 6 侧翼净空校验，拒绝红屋顶/旗帜/红衣等大块红色区域。
-    constexpr int kSampleCount = 40;
-    const int center_tol = std::max(1, static_cast<int>(std::lround(2.0 * s)));
-    const int max_walk = std::max(6, static_cast<int>(std::lround(10.0 * s)));
-    static constexpr double kFlankOffsets[6] = {-14.0, -11.0, -9.0, 9.0, 11.0, 14.0};
-
-    std::vector<double> thicknesses;
-    thicknesses.reserve(kSampleCount);
-    int hit_samples = 0;
-    int flank_red_hits = 0;
+    std::sort(lines.begin(), lines.end(),
+              [](const Segment& a, const Segment& b) { return a.length() > b.length(); });
 
     auto is_red_at = [&](int x, int y) -> bool {
         return x >= 0 && x < rw && y >= 0 && y < rh && red_mask.row(y)[x] != 0;
     };
+    auto redness_at = [&](int x, int y) -> int {
+        return static_cast<int>(rmaps.redness[static_cast<std::size_t>(y) * static_cast<std::size_t>(rw) +
+                                              static_cast<std::size_t>(x)]);
+    };
 
-    for (int i = 0; i < kSampleCount; ++i) {
-        const double t = (i + 0.5) / static_cast<double>(kSampleCount);
-        const double cx = best_seg.x1 + (best_seg.x2 - best_seg.x1) * t;
-        const double cy = best_seg.y1 + (best_seg.y2 - best_seg.y1) * t;
-        const int icx = static_cast<int>(std::lround(cx));
-        const int icy = static_cast<int>(std::lround(cy));
-        if (icx < 0 || icx >= rw || icy < 0 || icy >= rh) {
-            continue;
-        }
-
-        bool found_center = false;
-        for (int d = 0; d <= center_tol; ++d) {
-            if (is_red_at(static_cast<int>(std::lround(cx + nx * d)),
-                          static_cast<int>(std::lround(cy + ny * d))) ||
-                (d > 0 && is_red_at(static_cast<int>(std::lround(cx - nx * d)),
-                                    static_cast<int>(std::lround(cy - ny * d))))) {
-                found_center = true;
-                break;
-            }
-        }
-        if (!found_center) {
-            continue;
-        }
-        ++hit_samples;
-
-        int width = 1;
-        for (int step = 1; step <= max_walk; ++step) {
-            if (is_red_at(static_cast<int>(std::lround(cx + nx * step)),
-                          static_cast<int>(std::lround(cy + ny * step)))) {
-                ++width;
-            } else {
-                break;
-            }
-        }
-        for (int step = 1; step <= max_walk; ++step) {
-            if (is_red_at(static_cast<int>(std::lround(cx - nx * step)),
-                          static_cast<int>(std::lround(cy - ny * step)))) {
-                ++width;
-            } else {
-                break;
-            }
-        }
-        thicknesses.push_back(static_cast<double>(width));
-
-        for (double off : kFlankOffsets) {
-            const int fx = static_cast<int>(std::lround(cx + nx * (off * s)));
-            const int fy = static_cast<int>(std::lround(cy + ny * (off * s)));
-            if (is_red_at(fx, fy)) {
-                ++flank_red_hits;
-            }
-        }
-    }
-
-    if (hit_samples < 26 || thicknesses.empty()) {
-        return std::nullopt;
-    }
-    const double med_thick = median(std::move(thicknesses));
+    constexpr int kSampleCount = 40;
+    constexpr int kMaxCandidates = 12;
+    const int center_tol = std::max(1, static_cast<int>(std::lround(2.0 * s)));
+    const int max_walk = std::max(6, static_cast<int>(std::lround(10.0 * s)));
+    static constexpr double kFlankAbsOffsets[3] = {7.0, 9.0, 12.0};
     const double long_thresh = 130.0 * s;
-    const double max_thickness = (best_len < long_thresh ? 5.5 : 6.5) * s;
-    if (med_thick > max_thickness) {
-        return std::nullopt;
-    }
-    const double flank_ratio = static_cast<double>(flank_red_hits) /
-                               static_cast<double>(std::max(1, hit_samples * 6));
-    if (flank_ratio > 0.22) {
-        return std::nullopt;
-    }
 
-    // 9 桶轴向连续性检验，防止离散零碎红点被 HoughLinesP 强行连线。
-    constexpr int kBins = 9;
-    std::array<int, kBins> bin_counts{};
-    int near_count = 0;
-    const double max_perp = 6.0 * s;
-    for (const Point& pt : red_pts) {
-        const double dx = static_cast<double>(pt.x - best_seg.x1);
-        const double dy = static_cast<double>(pt.y - best_seg.y1);
-        const double proj = dx * ux + dy * uy;
-        const double perp = std::abs(dx * nx + dy * ny);
-        if (perp <= max_perp && proj >= 0.0 && proj <= best_len) {
-            ++near_count;
-            const int b = std::clamp(static_cast<int>(proj / best_len * kBins), 0, kBins - 1);
-            ++bin_counts[static_cast<std::size_t>(b)];
+    int checked = 0;
+    for (const Segment& cand_seg : lines) {
+        const double best_len = cand_seg.length();
+        if (best_len < min_euclid_len || checked >= kMaxCandidates) {
+            break;
         }
-    }
+        ++checked;
 
-    const int min_near = std::max(12, static_cast<int>(std::lround(25.0 * s)));
-    if (near_count < min_near) {
-        return std::nullopt;
-    }
-    const int min_bin_px = std::max(2, static_cast<int>(std::lround((best_len < long_thresh ? 4.0 : 5.0) * s)));
-    const int min_active_bins = (best_len < long_thresh) ? 6 : 4;
-    int active_bins = 0;
-    for (int cnt : bin_counts) {
-        if (cnt >= min_bin_px) {
-            ++active_bins;
+        const double ux = static_cast<double>(cand_seg.x2 - cand_seg.x1) / best_len;
+        const double uy = static_cast<double>(cand_seg.y2 - cand_seg.y1) / best_len;
+        const double nx = -uy;
+        const double ny = ux;
+
+        std::vector<double> thicknesses;
+        std::vector<double> ridges;
+        thicknesses.reserve(kSampleCount);
+        ridges.reserve(kSampleCount);
+        int hit_samples = 0;
+        int flank_red_hits = 0;
+
+        for (int i = 0; i < kSampleCount; ++i) {
+            const double t = (i + 0.5) / static_cast<double>(kSampleCount);
+            const double cx = cand_seg.x1 + (cand_seg.x2 - cand_seg.x1) * t;
+            const double cy = cand_seg.y1 + (cand_seg.y2 - cand_seg.y1) * t;
+            const int icx = static_cast<int>(std::lround(cx));
+            const int icy = static_cast<int>(std::lround(cy));
+            if (icx < 0 || icx >= rw || icy < 0 || icy >= rh) {
+                continue;
+            }
+
+            bool found_center = false;
+            int center_red = -999;
+            int peak_d = 0;
+            for (int d = -center_tol; d <= center_tol; ++d) {
+                const int px = static_cast<int>(std::lround(cx + nx * d));
+                const int py = static_cast<int>(std::lround(cy + ny * d));
+                if (px >= 0 && px < rw && py >= 0 && py < rh) {
+                    const int rv = redness_at(px, py);
+                    if (rv > center_red) {
+                        center_red = rv;
+                        peak_d = d;
+                    }
+                    if (red_mask.row(py)[px] != 0) {
+                        found_center = true;
+                    }
+                }
+            }
+            if (!found_center) {
+                continue;
+            }
+            ++hit_samples;
+
+            const double pcx = cx + nx * peak_d;
+            const double pcy = cy + ny * peak_d;
+            int width = 1;
+            for (int step = 1; step <= max_walk; ++step) {
+                if (is_red_at(static_cast<int>(std::lround(pcx + nx * step)),
+                              static_cast<int>(std::lround(pcy + ny * step)))) {
+                    ++width;
+                } else {
+                    break;
+                }
+            }
+            for (int step = 1; step <= max_walk; ++step) {
+                if (is_red_at(static_cast<int>(std::lround(pcx - nx * step)),
+                              static_cast<int>(std::lround(pcy - ny * step)))) {
+                    ++width;
+                } else {
+                    break;
+                }
+            }
+            thicknesses.push_back(static_cast<double>(width));
+
+            std::vector<double> pos_flank;
+            std::vector<double> neg_flank;
+            pos_flank.reserve(3);
+            neg_flank.reserve(3);
+            for (double off : kFlankAbsOffsets) {
+                const int px1 = static_cast<int>(std::lround(pcx + nx * (off * s)));
+                const int py1 = static_cast<int>(std::lround(pcy + ny * (off * s)));
+                if (px1 >= 0 && px1 < rw && py1 >= 0 && py1 < rh) {
+                    if (red_mask.row(py1)[px1] != 0) ++flank_red_hits;
+                    pos_flank.push_back(static_cast<double>(redness_at(px1, py1)));
+                }
+                const int px2 = static_cast<int>(std::lround(pcx - nx * (off * s)));
+                const int py2 = static_cast<int>(std::lround(pcy - ny * (off * s)));
+                if (px2 >= 0 && px2 < rw && py2 >= 0 && py2 < rh) {
+                    if (red_mask.row(py2)[px2] != 0) ++flank_red_hits;
+                    neg_flank.push_back(static_cast<double>(redness_at(px2, py2)));
+                }
+            }
+            if (!pos_flank.empty() && !neg_flank.empty()) {
+                const double med_pos = median(std::move(pos_flank));
+                const double med_neg = median(std::move(neg_flank));
+                ridges.push_back(std::min(static_cast<double>(center_red) - med_pos,
+                                          static_cast<double>(center_red) - med_neg));
+            }
         }
-    }
-    if (active_bins < min_active_bins) {
-        return std::nullopt;
-    }
 
-    RedLineHit hit{};
-    hit.segment = {rc.x + best_seg.x1, rc.y + best_seg.y1, rc.x + best_seg.x2, rc.y + best_seg.y2};
-    hit.length = best_len;
-    hit.median_thickness = med_thick;
-    hit.flank_ratio = flank_ratio;
-    hit.active_bins = active_bins;
-    hit.strong_sunset_mode = illum.is_strong_sunset;
-    hit.from_lock_region = from_lock;
-    return hit;
+        if (hit_samples < 26 || thicknesses.empty() || ridges.empty()) {
+            continue;
+        }
+        const double med_thick = median(std::move(thicknesses));
+        if (med_thick > 6.5 * s) {
+            continue;
+        }
+        const double flank_ratio = static_cast<double>(flank_red_hits) /
+                                   static_cast<double>(std::max(1, hit_samples * 6));
+        if (flank_ratio > 0.18) {
+            continue;
+        }
+        const double med_ridge = median(std::move(ridges));
+        if (med_ridge < 45.0) {
+            continue;
+        }
+
+        constexpr int kBins = 9;
+        std::array<int, kBins> bin_counts{};
+        int near_count = 0;
+        const double max_perp = 6.0 * s;
+        for (const Point& pt : red_pts) {
+            const double dx = static_cast<double>(pt.x - cand_seg.x1);
+            const double dy = static_cast<double>(pt.y - cand_seg.y1);
+            const double proj = dx * ux + dy * uy;
+            const double perp = std::abs(dx * nx + dy * ny);
+            if (perp <= max_perp && proj >= 0.0 && proj <= best_len) {
+                ++near_count;
+                const int b = std::clamp(static_cast<int>(proj / best_len * kBins), 0, kBins - 1);
+                ++bin_counts[static_cast<std::size_t>(b)];
+            }
+        }
+
+        const int min_near = std::max(12, static_cast<int>(std::lround(25.0 * s)));
+        if (near_count < min_near) {
+            continue;
+        }
+        const int min_bin_px = std::max(2, static_cast<int>(std::lround((best_len < long_thresh ? 4.0 : 5.0) * s)));
+        const int min_active_bins = (best_len < long_thresh) ? 6 : 4;
+        int active_bins = 0;
+        for (int cnt : bin_counts) {
+            if (cnt >= min_bin_px) {
+                ++active_bins;
+            }
+        }
+        if (active_bins < min_active_bins) {
+            continue;
+        }
+
+        RedLineHit hit{};
+        hit.segment = {rc.x + cand_seg.x1, rc.y + cand_seg.y1, rc.x + cand_seg.x2, rc.y + cand_seg.y2};
+        hit.length = best_len;
+        hit.median_thickness = med_thick;
+        hit.flank_ratio = flank_ratio;
+        hit.active_bins = active_bins;
+        hit.strong_sunset_mode = illum.is_strong_sunset;
+        hit.from_lock_region = from_lock;
+        return hit;
+    }
+    return std::nullopt;
 }
 
 std::optional<RedLineHit> RedLineDetector::detect(const ImageView& frame,

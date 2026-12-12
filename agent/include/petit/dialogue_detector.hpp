@@ -30,6 +30,7 @@ struct MaskedTemplate {
     std::string name;
     Image bgr;
     Image alpha;
+    double scale_factor = 1.0;
 };
 
 // 自动对话推进检测器。

@@ -13,10 +13,13 @@
 #include "petit/json_lite.hpp"
 #include "petit/nav/flat_grid_stitch.hpp"
 #include "petit/nav/homography_stitch.hpp"
+#include "petit/nav/map_player_locator.hpp"
 #include "petit/nav/spherical_stitch.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/task_recovery.hpp"
+#include "petit/virtual_joystick.hpp"
+#include "petit/water_vision.hpp"
 #include "player_locator_detail.hpp"
 #include "../task_internal.hpp"
 
@@ -190,10 +193,21 @@ bool open_mobile_map(TaskContext& ctx, double settle_s) {
                                            {"地图", "星球地图", "岛屿地图"});
     };
 
+    // 若当前已在大地图界面（像素预门控 + 顶栏 OCR 双重确认，绝不误把 3D 噪点/雪地当成大地图），直接复用零点击；
     // 若已在手机菜单内勿重复点击手机钮，防止将其意外关掉。
     bool phone_already_open = false;
     Image pre_frame;
     if (auto pre_cap = ctx.frames->capture(); pre_cap.ok() && !pre_cap.value.empty()) {
+        if (ctx.ocr != nullptr &&
+            detect_region_load_switch(pre_cap.value.view(), nullptr) != RegionLoadSwitchState::NotFound) {
+            const Rect top_r = petit::detail::map_720(*ctx.mapper, 880.0, 12.0, 310.0, 76.0);
+            if (petit::detail::find_ocr_roi(
+                    ctx, pre_cap.value.view(), top_r,
+                    {"区域负荷显示", "区域负荷", "区域负载显示", "区域负载"})
+                    .has_value()) {
+                return true;
+            }
+        }
         if (petit::detail::is_phone_menu_open(ctx, pre_cap.value.view())) {
             phone_already_open = true;
             pre_frame = std::move(pre_cap.value);
@@ -260,6 +274,28 @@ bool open_mobile_map(TaskContext& ctx, double settle_s) {
         if (ctx.ocr != nullptr) {
             const Rect modal_roi = petit::detail::map_720(*ctx.mapper, 180.0, 120.0, 920.0, 500.0);
             const auto modal_hits = petit::detail::ocr_roi(ctx, fv, modal_roi);
+            const bool is_service_unavailable =
+                petit::detail::find_ocr_any(modal_hits, {"暂不可用", "当前区域", "无法使用"}).has_value();
+            if (is_service_unavailable) {
+                petit::detail::emit_warn(ctx, "检测到「该服务在当前区域暂不可用」（疑似位于海洋馆/房屋等室内），先关手机并向门口方向寻路走出室内……");
+                dismiss_phone_menu_if_open(ctx, &fv);
+                if (!ctx.should_stop() && ctx.touch && ctx.mapper && ctx.clock) {
+                    petit::VirtualJoystick exit_joy(*ctx.touch, *ctx.mapper, *ctx.clock);
+                    // 室内（海洋馆/小屋）出口通常位于正南侧（摇杆下推 +pi/2），先向正南直走 3.5s，再左右微摆扫过门口触发传送。
+                    (void)exit_joy.step_move(petit::VirtualJoystick::kPi * 0.5, 1.0, 3.2, true);
+                    if (!ctx.should_stop()) {
+                        (void)exit_joy.step_move(petit::VirtualJoystick::kPi * 0.68, 0.9, 1.2, true);
+                    }
+                    if (!ctx.should_stop()) {
+                        (void)exit_joy.step_move(petit::VirtualJoystick::kPi * 0.32, 0.9, 1.2, true);
+                    }
+                    if (!ctx.should_stop()) {
+                        (void)exit_joy.step_move(petit::VirtualJoystick::kPi * 0.5, 1.0, 2.0, true);
+                    }
+                    sleep_interruptible(ctx, 2.0);
+                }
+                return false;
+            }
             const bool is_rescue_modal =
                 petit::detail::find_ocr_any(modal_hits, {"呼叫救援", "被困住了", "呼叫络米星联"}).has_value();
             if (is_rescue_modal) {
@@ -292,8 +328,40 @@ bool open_mobile_map(TaskContext& ctx, double settle_s) {
             return false;
         }
         if (petit::is_text_input_modal_open(fv, *ctx.mapper)) {
-            petit::detail::emit_warn(ctx, "打开大地图后检测到文本输入弹窗遮挡，中止开图");
-            return false;
+            // 冬季雪景/浅米白大地图底图暖白占比可达 0.75+，若已确认在大地图界面则绝非文本输入弹窗。
+            bool looks_like_map = (detect_region_load_switch(fv, nullptr) != RegionLoadSwitchState::NotFound);
+            if (!looks_like_map && ctx.ocr != nullptr) {
+                const Rect map_hint_roi = petit::detail::map_720(*ctx.mapper, 20.0, 580.0, 420.0, 130.0);
+                const Rect map_top_roi = petit::detail::map_720(*ctx.mapper, 880.0, 12.0, 320.0, 80.0);
+                looks_like_map =
+                    petit::detail::find_ocr_roi(ctx, fv, map_hint_roi, {"点击地图", "星海坐标", "前往"}).has_value() ||
+                    petit::detail::find_ocr_roi(ctx, fv, map_top_roi, {"区域负荷", "图例"}).has_value();
+            }
+            if (!looks_like_map) {
+                petit::detail::emit_warn(ctx, "打开大地图后检测到文本输入弹窗遮挡，中止开图");
+                return false;
+            }
+        }
+        // 真机防回落主世界 3D 画面误扫图：若点完地图图标后检出主世界闲置 HUD 且无大地图特征，再等最多 2x0.45s 复核，仍为主世界则显式返回 false。
+        if (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper) &&
+            detect_region_load_switch(fv, nullptr) == RegionLoadSwitchState::NotFound &&
+            !::petit::is_map_overlay_frame(fv)) {
+            bool entered_map = false;
+            for (int retry = 0; retry < 2 && !ctx.should_stop(); ++retry) {
+                sleep_interruptible(ctx, 0.45);
+                auto rcap = ctx.frames->capture();
+                if (!rcap.ok() || rcap.value.empty()) break;
+                const ImageView rfv = rcap.value.view();
+                if (detect_region_load_switch(rfv, nullptr) != RegionLoadSwitchState::NotFound ||
+                    ::petit::is_map_overlay_frame(rfv) || !ctx.hud_probe->is_idle_hud(rfv, *ctx.mapper)) {
+                    entered_map = true;
+                    break;
+                }
+            }
+            if (!entered_map) {
+                petit::detail::emit_warn(ctx, "点击地图图标后仍处于主世界 3D 画面（未进入大地图），中止开图");
+                return false;
+            }
         }
     }
     return true;
@@ -361,9 +429,13 @@ bool close_mobile_map(TaskContext& ctx, double settle_s) {
             }
             const double elapsed_now = ctx.clock->now_s() - t_start;
             if (allow_retry && elapsed_now >= 0.75 - 1e-6 && !petit::detail::is_main_world_hud(ctx, fv)) {
-                const auto arrows = detect_all_map_player_arrows(fv);
-                const bool still_on_map = std::any_of(
-                    arrows.begin(), arrows.end(), [](const PlayerArrowHit& h) { return h.confidence >= 0.70; });
+                bool still_on_map = ::petit::is_map_overlay_frame(fv) ||
+                                    detect_region_load_switch(fv, nullptr) != RegionLoadSwitchState::NotFound;
+                if (!still_on_map) {
+                    const auto arrows = detect_all_map_player_arrows(fv);
+                    still_on_map = std::any_of(
+                        arrows.begin(), arrows.end(), [](const PlayerArrowHit& h) { return h.confidence >= 0.70; });
+                }
                 if (still_on_map) {
                     out_still_on_map = true;
                     return;
@@ -404,11 +476,15 @@ bool ensure_min_map_zoom(TaskContext& ctx,
 bool ensure_max_map_zoom(TaskContext& ctx) {
     if (!ctx.touch || !ctx.clock || !ctx.mapper) return false;
     const Point zoom_in_pt = petit::detail::map_pt_720(*ctx.mapper, kMobileMapZoomInX, kMobileMapZoomInY);
-    constexpr int kZoomInClicks = 6;
+    // 对齐 BPP EnsureMapAndGridOpenAsync：连点 8 次 '+' (间隔 180ms + 末尾 250ms 稳定)，确保从最低缩放档也能 100% 推满最大倍率。
+    constexpr int kZoomInClicks = 8;
     constexpr double kZoomInGapS = 0.18;
     for (int i = 0; i < kZoomInClicks && !ctx.should_stop(); ++i) {
         (void)ctx.touch->click(zoom_in_pt.x, zoom_in_pt.y);
         sleep_interruptible(ctx, kZoomInGapS);
+    }
+    if (!ctx.should_stop()) {
+        sleep_interruptible(ctx, 0.25);
     }
     return !ctx.should_stop();
 }
@@ -419,36 +495,67 @@ bool set_mobile_region_load_grid(TaskContext& ctx, bool enable) {
     if (!cap.ok() || cap.value.empty()) return false;
 
     Point sw_pt = petit::detail::map_pt_720(*ctx.mapper, kMobileMapRegionLoadX, kMobileMapRegionLoadY);
+    auto probe_pill_green_at = [&](const ImageView& fv, Point center) -> RegionLoadSwitchState {
+        const double sc = std::max(0.25, ctx.mapper->scale());
+        const int hw = std::max(10, static_cast<int>(std::lround(34.0 * sc)));
+        const int hh = std::max(6, static_cast<int>(std::lround(14.0 * sc)));
+        const Rect pr = Rect{center.x - hw, center.y - hh, hw * 2, hh * 2}.clamped(fv.width(), fv.height());
+        if (pr.empty() || fv.channels() < 3) return RegionLoadSwitchState::Off;
+        int warm_g = 0, tot = 0;
+        const int ch = fv.channels();
+        for (int y = pr.y; y < pr.bottom(); ++y) {
+            const std::uint8_t* row = fv.row(y);
+            for (int x = pr.x; x < pr.right(); ++x) {
+                const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+                const int b = p[0], g = p[1], r = p[2];
+                ++tot;
+                if (g >= 132 && g >= b + 35 && r >= b + 15) ++warm_g;
+            }
+        }
+        return (tot > 0 && static_cast<double>(warm_g) / static_cast<double>(tot) >= 0.14)
+                   ? RegionLoadSwitchState::On
+                   : RegionLoadSwitchState::Off;
+    };
+
     RegionLoadSwitchState st = detect_region_load_switch(cap.value.view(), &sw_pt);
     if (st == RegionLoadSwitchState::NotFound && ctx.ocr != nullptr) {
         const Rect top_r = petit::detail::map_720(*ctx.mapper, 880.0, 12.0, 310.0, 76.0);
-        if (const auto hit = petit::detail::find_ocr_roi(ctx, cap.value.view(), top_r, {"区域负荷显示", "区域负荷"});
+        if (const auto hit = petit::detail::find_ocr_roi(
+                ctx, cap.value.view(), top_r,
+                {"区域负荷显示", "区域负荷", "区域负载显示", "区域负载"});
             hit.has_value()) {
             const double s = std::max(0.25, ctx.mapper->scale());
-            sw_pt = {std::min(cap.value.width() - 8, hit->box.right() + static_cast<int>(std::lround(42.0 * s))),
-                     hit->box.center().y};
-            st = has_green_chunk_grid_lines(cap.value.view()) ? RegionLoadSwitchState::On : RegionLoadSwitchState::Off;
+            sw_pt = Point{std::min(cap.value.width() - 8,
+                                   hit->box.right() + static_cast<int>(std::lround(42.0 * s))),
+                          static_cast<int>(std::lround(hit->box.center().y))};
+            st = probe_pill_green_at(cap.value.view(), sw_pt);
         }
     }
     if (st == RegionLoadSwitchState::NotFound) {
         return false;
     }
-    if ((enable && st == RegionLoadSwitchState::On) || (!enable && st == RegionLoadSwitchState::Off)) {
+    const RegionLoadSwitchState target_st = enable ? RegionLoadSwitchState::On : RegionLoadSwitchState::Off;
+    if (st == target_st) {
         return true;
     }
-    (void)ctx.touch->click(sw_pt.x, sw_pt.y);
-    sleep_interruptible(ctx, 0.38);
-    if (ctx.should_stop()) return false;
-    if (auto cap2 = ctx.frames->capture(); cap2.ok() && !cap2.value.empty()) {
-        const RegionLoadSwitchState st2 = detect_region_load_switch(cap2.value.view(), nullptr);
-        if (enable && (st2 == RegionLoadSwitchState::On || has_green_chunk_grid_lines(cap2.value.view()))) {
+    for (int attempt = 0; attempt < 3 && !ctx.should_stop(); ++attempt) {
+        (void)ctx.touch->click(sw_pt.x, sw_pt.y);
+        sleep_interruptible(ctx, 0.38);
+        if (ctx.should_stop()) return false;
+        auto cap2 = ctx.frames->capture();
+        if (!cap2.ok() || cap2.value.empty()) continue;
+        RegionLoadSwitchState st2 = detect_region_load_switch(cap2.value.view(), nullptr);
+        if (st2 == RegionLoadSwitchState::NotFound) {
+            st2 = probe_pill_green_at(cap2.value.view(), sw_pt);
+        }
+        if (st2 == target_st) {
             return true;
         }
-        if (!enable && st2 == RegionLoadSwitchState::Off) {
+        if (enable && has_green_chunk_grid_lines(cap2.value.view())) {
             return true;
         }
     }
-    return true;
+    return false;
 }
 
 std::string ocr_planet_name(TaskContext& ctx, const ImageView& map_frame, std::string_view fallback) {
@@ -935,16 +1042,47 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
     if (out_map_opened != nullptr) *out_map_opened = true;
     MapOverlayGuard close_guard(ctx);
 
+    const Vec2d pred_pano_px = meta.tile_to_px(predicted_pose.x, predicted_pose.y);
     if (meta.flat_max_zoom) {
+        // PR #54 (commit 43f43a5)：先在默认宽视野下找到并居中角色，再连点 8 次 '+' 放大至最大平面倍率做二次微调与配准，
+        // 彻底避免一开图先放大 8 档把视口缩成 1/12 全岛导致角色飞出屏幕盲搜超时！
+        const auto closed = locate_player_on_map_closed_loop(
+            ctx, calib.self_player_name, 14, /*ensure_map_open=*/false, /*close_on_finish=*/false,
+            /*enable_ocr=*/!calib.self_player_name.empty(), 0.24, /*zoom_max_after_found=*/true,
+            meta.display_name);
+        if (closed.succeeded && closed.detection.has_value() && !closed.frame.empty()) {
+            const auto& det = *closed.detection;
+            PlayerArrowHit ph{};
+            ph.foot_px = det.player_pos;
+            ph.centroid_px = det.orange_arrow.has_value() ? det.orange_arrow->centroid : det.player_pos;
+            ph.apex_px = det.orange_arrow.has_value() ? det.orange_arrow->tip : ph.centroid_px;
+            ph.yaw_deg = det.orange_arrow.has_value()
+                             ? normalize_angle_deg(det.orange_arrow->compass_heading_deg)
+                             : predicted_pose.yaw_deg;
+            ph.yaw_known = det.orange_arrow.has_value();
+            ph.confidence = det.confidence;
+            ph.area_px = det.orange_arrow.has_value() ? det.orange_arrow->area : 0;
+            ph.bbox_px = det.orange_arrow.has_value() ? det.orange_arrow->bbox : det.nameplate_bbox.value_or(Rect{});
+            ph.matched_name = det.name_text;
+            ph.tier = PlayerLocateTier::Arrow;
+            if (auto proj = project_map_hit_to_pano_px(closed.frame.view(), ph, pano_bgr, meta, pred_pano_px);
+                proj.has_value()) {
+                return proj;
+            }
+        }
         if (!ensure_max_map_zoom(ctx)) return std::nullopt;
     } else {
         if (!ensure_min_map_zoom(ctx, assume_min_zoom, grace_s)) return std::nullopt;
     }
     const auto name_cb = make_name_ocr_cb(ctx);
     const auto full_cb = make_full_ocr_cb(ctx);
-    const Vec2d pred_pano_px = meta.tile_to_px(predicted_pose.x, predicted_pose.y);
     const int fw = ctx.mapper->frame_width();
     const int fh = ctx.mapper->frame_height();
+    // 硬超时护栏（14s）：防止最大放大平面图下螺旋扫图+全屏OCR耗尽 150s 拖垮导航。
+    const double reprobe_deadline = ctx.clock ? (ctx.clock->now_s() + 14.0) : 1e18;
+    auto timed_out = [&]() -> bool {
+        return ctx.should_stop() || (ctx.clock != nullptr && ctx.clock->now_s() >= reprobe_deadline);
+    };
 
     auto drag_map_controlled = [&](int x0, int y0, int x1, int y1, int dur_ms) {
         if (!ctx.touch || !ctx.clock || ctx.should_stop()) return;
@@ -1029,7 +1167,7 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
         Vec2d cur_dir = init_dir;
         std::optional<Vec2d> prev_dir;
         std::vector<MapSwipeCmd> executed;
-        for (int step = 0; step < 14 && !ctx.should_stop(); ++step) {
+        for (int step = 0; step < 14 && !timed_out(); ++step) {
             if (prev_dir.has_value() && (prev_dir->x * cur_dir.x + prev_dir->y * cur_dir.y) <= -0.5) break;
             const MapSwipeCmd sw = compute_offscreen_follow_swipe(cur_dir, fw, fh);
             if (std::hypot(static_cast<double>(sw.to.x - sw.from.x),
@@ -1039,6 +1177,7 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
             drag_map_controlled(sw.from.x, sw.from.y, sw.to.x, sw.to.y, sw.duration_ms);
             executed.push_back(sw);
             sleep_interruptible(ctx, 0.24);
+            if (timed_out()) break;
             auto [res, fr] = inspect_frame(/*is_panned=*/true);
             if (res.found) {
                 if (auto hit = settle_into_inner_viewport_and_project(std::move(fr), std::move(res), true);
@@ -1050,7 +1189,7 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
             prev_dir = cur_dir;
             cur_dir = res.offscreen_hits.front().dir_xy;
         }
-        for (auto it = executed.rbegin(); it != executed.rend() && !ctx.should_stop(); ++it) {
+        for (auto it = executed.rbegin(); it != executed.rend() && !timed_out(); ++it) {
             drag_map_controlled(it->to.x, it->to.y, it->from.x, it->from.y, 260);
             sleep_interruptible(ctx, 0.18);
         }
@@ -1059,9 +1198,10 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
 
     auto sweep = [&](const std::vector<MapSwipeCmd>& swipes, double wait_s) -> std::optional<PlayerArrowHit> {
         for (const auto& sw : swipes) {
-            if (ctx.should_stop()) return std::nullopt;
+            if (timed_out()) return std::nullopt;
             drag_map_controlled(sw.from.x, sw.from.y, sw.to.x, sw.to.y, sw.duration_ms);
             sleep_interruptible(ctx, wait_s);
+            if (timed_out()) return std::nullopt;
             auto [res, fr] = inspect_frame(/*is_panned=*/true);
             if (res.found) {
                 if (auto hit = settle_into_inner_viewport_and_project(std::move(fr), std::move(res), true);
@@ -1069,7 +1209,7 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
                     return hit;
                 }
             }
-            if (res.offscreen && !res.offscreen_hits.empty()) {
+            if (res.offscreen && !res.offscreen_hits.empty() && !timed_out()) {
                 if (auto hit = follow_offscreen(res.offscreen_hits.front().dir_xy); hit.has_value()) {
                     return hit;
                 }
@@ -1095,7 +1235,7 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
     // 把边框附近的名字拖到 16:9 视口内侧中央，露出下方的棕色角色小方块与箭头方向。
     if (!calib.self_player_name.empty() && full_cb && fw > 0 && fh > 0) {
         const std::string want = pl_detail::clean_name_token(calib.self_player_name, {}, /*allow_single_char=*/true);
-        for (int step = 0; step < 8 && !want.empty() && !ctx.should_stop(); ++step) {
+        for (int step = 0; step < 8 && !want.empty() && !timed_out(); ++step) {
             auto cap = ctx.frames->capture();
             if (!cap.ok() || cap.value.empty()) break;
             bool is_full = false;

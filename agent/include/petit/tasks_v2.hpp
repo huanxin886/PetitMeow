@@ -321,6 +321,7 @@ struct PatrolFishingConfig {
     bool ocr_catch_name = true;
     bool gentle_redline = true;
     bool use_onnx = true;
+    bool patrol_only = false;          // 仅执行海岸来回巡逻绕障测试，不掏竿也不钓鱼
     double bite_timeout_s = 18.0;
     double reel_timeout_s = 45.0;
     double offset_px_720 = 165.0;

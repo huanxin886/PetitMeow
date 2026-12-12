@@ -1,6 +1,7 @@
 #include "petit/virtual_joystick.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include "petit/tasks.hpp"
@@ -26,7 +27,185 @@ bool VirtualJoystick::is_multitouch() const {
 }
 
 Point VirtualJoystick::center() const {
+    if (calibrated_center_.has_value()) {
+        const Rect safe = mapper_.safe_rect();
+        return {
+            std::clamp(calibrated_center_->x, safe.x + 24, std::max(safe.x + 24, safe.right() - 24)),
+            std::clamp(calibrated_center_->y, safe.y + 24, std::max(safe.y + 24, safe.bottom() - 24)),
+        };
+    }
     return mapper_.point("joystick_center");
+}
+
+void VirtualJoystick::set_calibrated_center(std::optional<Point> pt) noexcept {
+    calibrated_center_ = pt;
+}
+
+std::optional<Point> VirtualJoystick::detect_hud_joystick_center(const ImageView& frame_bgr,
+                                                                 const CoordMapper& mapper) noexcept {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 ||
+        frame_bgr.width() < 320 || frame_bgr.height() < 240) {
+        return std::nullopt;
+    }
+    const double s = std::max(0.25, mapper.scale());
+    const Point nominal = mapper.point("joystick_center");
+    const int fw = frame_bgr.width();
+    const int fh = frame_bgr.height();
+    const int sc = frame_bgr.channels();
+
+    static const std::array<double, 24> kCos24 = []() {
+        std::array<double, 24> a{};
+        for (int i = 0; i < 24; ++i) a[static_cast<std::size_t>(i)] = std::cos((2.0 * kPi * i) / 24.0);
+        return a;
+    }();
+    static const std::array<double, 24> kSin24 = []() {
+        std::array<double, 24> a{};
+        for (int i = 0; i < 24; ++i) a[static_cast<std::size_t>(i)] = std::sin((2.0 * kPi * i) / 24.0);
+        return a;
+    }();
+
+    auto hud_whiteness = [&](double fx, double fy) -> double {
+        const int ix = std::clamp(static_cast<int>(std::lround(fx)), 0, fw - 1);
+        const int iy = std::clamp(static_cast<int>(std::lround(fy)), 0, fh - 1);
+        const std::uint8_t* p = frame_bgr.row(iy) + static_cast<std::size_t>(ix) * static_cast<std::size_t>(sc);
+        const int b = p[0], g = p[1], r = p[2];
+        const int mx = std::max({b, g, r});
+        const int mn = std::min({b, g, r});
+        const int sat = (mx > 0) ? ((mx - mn) * 255 / mx) : 0;
+        return std::max(0.0, static_cast<double>(mx) - 0.55 * static_cast<double>(sat));
+    };
+
+    auto sample_luma = [&](double fx, double fy) -> double {
+        const int ix = std::clamp(static_cast<int>(std::lround(fx)), 0, fw - 1);
+        const int iy = std::clamp(static_cast<int>(std::lround(fy)), 0, fh - 1);
+        const std::uint8_t* p = frame_bgr.row(iy) + static_cast<std::size_t>(ix) * static_cast<std::size_t>(sc);
+        return 0.114 * static_cast<double>(p[0]) + 0.587 * static_cast<double>(p[1]) + 0.299 * static_cast<double>(p[2]);
+    };
+
+    // 摇杆闲置态兼容两种光学特征：
+    // 1) 暗/中性地面：外层半透明浅白圆环 (r≈92..104*s) + 中心圆钮环 (r≈26..36*s) 高于中环 (r≈62*s)；
+    // 2) 高亮绿草/翠绿浅滩（如 1000142997）：外层半透明暗底盘内侧 (r≈84*s) 亮度统一低于盘外背景 (r≈112*s)，且中心闲置圆钮清晰。
+    auto score_candidate = [&](int cx, int cy, int& out_outer_hits, int& out_inner_hits, int& out_quad_mask) -> double {
+        out_outer_hits = 0;
+        out_inner_hits = 0;
+        out_quad_mask = 0;
+        const double r_max = 114.0 * s;
+        if (cx - r_max < 4.0 || cx + r_max >= fw - 4.0 || cy - r_max < 4.0 || cy + r_max >= fh - 4.0) {
+            return -1.0;
+        }
+        double sum_contrast = 0.0;
+        for (int i = 0; i < 24; ++i) {
+            const double ca = kCos24[static_cast<std::size_t>(i)];
+            const double sa = kSin24[static_cast<std::size_t>(i)];
+            const double v_mid = hud_whiteness(cx + 62.0 * s * ca, cy + 62.0 * s * sa);
+
+            double v_out = 0.0;
+            for (double ro : {92.0, 98.0, 104.0}) {
+                v_out = std::max(v_out, hud_whiteness(cx + ro * s * ca, cy + ro * s * sa));
+            }
+            const double c_out_bright = v_out - v_mid;
+            const double l_disc_in = sample_luma(cx + 90.0 * s * ca, cy + 90.0 * s * sa);
+            const double l_disc_bg = sample_luma(cx + 105.0 * s * ca, cy + 105.0 * s * sa);
+            const double c_out_dark = (l_disc_bg >= 95.0) ? (l_disc_bg - l_disc_in) : 0.0;
+            const double c_out = std::max(
+                (v_out >= 118.0 && c_out_bright >= 9.5) ? c_out_bright : 0.0,
+                (c_out_dark >= 7.5) ? (c_out_dark * 1.15) : 0.0);
+            if (c_out > 0.0) {
+                ++out_outer_hits;
+                out_quad_mask |= (1 << (i / 6));
+                sum_contrast += std::min(c_out, 60.0);
+            }
+
+            double v_in = 0.0;
+            double l_in = 0.0;
+            for (double ri : {24.0, 30.0, 35.0}) {
+                v_in = std::max(v_in, hud_whiteness(cx + ri * s * ca, cy + ri * s * sa));
+                l_in = std::max(l_in, sample_luma(cx + ri * s * ca, cy + ri * s * sa));
+            }
+            const double l_mid = sample_luma(cx + 62.0 * s * ca, cy + 62.0 * s * sa);
+            const double c_in = std::max(
+                (v_in >= 110.0) ? (v_in - v_mid) : 0.0,
+                (l_in >= 118.0) ? (l_in - l_mid) : 0.0);
+            if (c_in >= 7.5) {
+                ++out_inner_hits;
+                sum_contrast += 0.65 * std::min(c_in, 60.0);
+            }
+        }
+        return sum_contrast;
+    };
+
+    const int max_off = std::max(12, static_cast<int>(std::lround(60.0 * s)));
+    const int coarse_step = std::max(2, static_cast<int>(std::lround(4.0 * s)));
+    double best_score = -1.0;
+    Point best_pt = nominal;
+    int best_out = 0, best_in = 0, best_q = 0;
+
+    for (int dy = -max_off; dy <= max_off; dy += coarse_step) {
+        for (int dx = -max_off; dx <= max_off; dx += coarse_step) {
+            int oh = 0, ih = 0, qm = 0;
+            const double sc_val = score_candidate(nominal.x + dx, nominal.y + dy, oh, ih, qm);
+            if (qm == 0x0F && oh >= 15 && ih >= 11 && sc_val > best_score) {
+                best_score = sc_val;
+                best_pt = {nominal.x + dx, nominal.y + dy};
+                best_out = oh;
+                best_in = ih;
+                best_q = qm;
+            }
+        }
+    }
+    if (best_score < 0.0 || best_q != 0x0F || best_out < 15 || best_in < 11) {
+        return std::nullopt;
+    }
+
+    // 亚步长 1px 局部精修锁定精确圆心。
+    const Point seed = best_pt;
+    const int fine_r = coarse_step;
+    for (int dy = -fine_r; dy <= fine_r; ++dy) {
+        for (int dx = -fine_r; dx <= fine_r; ++dx) {
+            int oh = 0, ih = 0, qm = 0;
+            const double sc_val = score_candidate(seed.x + dx, seed.y + dy, oh, ih, qm);
+            if (qm == 0x0F && oh >= 16 && ih >= 12 && sc_val > best_score) {
+                best_score = sc_val;
+                best_pt = {seed.x + dx, seed.y + dy};
+                best_out = oh;
+                best_in = ih;
+            }
+        }
+    }
+    if (best_out < 16 || best_in < 12) {
+        return std::nullopt;
+    }
+    return best_pt;
+}
+
+bool VirtualJoystick::calibrate_from_frame(const ImageView& frame_bgr) noexcept {
+    if (moving_ || touch_.is_pressed(kMoveContact)) {
+        return false;
+    }
+    const auto det = detect_hud_joystick_center(frame_bgr, mapper_);
+    if (!det.has_value()) {
+        return false;
+    }
+    if (calibrated_center_.has_value()) {
+        calibrated_center_ = Point{
+            static_cast<int>(std::lround(0.65 * det->x + 0.35 * calibrated_center_->x)),
+            static_cast<int>(std::lround(0.65 * det->y + 0.35 * calibrated_center_->y)),
+        };
+    } else {
+        calibrated_center_ = *det;
+    }
+    return true;
+}
+
+bool VirtualJoystick::reseat(double angle_rad, double magnitude, double settle_s) {
+    release_move();
+    if (settle_s > 0.0 && !touch_.is_stopped()) {
+        clock_.sleep_s(std::clamp(settle_s, 0.01, 0.35));
+    }
+    if (touch_.is_stopped()) {
+        return false;
+    }
+    return push(angle_rad, magnitude);
 }
 
 double VirtualJoystick::radius_px() const {

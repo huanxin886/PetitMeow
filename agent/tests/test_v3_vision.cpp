@@ -838,8 +838,16 @@ PETIT_TEST(V3BobberDashedNoHitShortCircuitWide20x9AndCoastalSceneAiFallback) {
                     }
                     const double fdx = static_cast<double>(x - 900) / 32.0;
                     const double fdy = static_cast<double>(y - 360) / 14.0;
-                    if (fdx * fdx + fdy * fdy <= 1.0) {
+                    const bool in_tail = (x >= 926 && x <= 944 &&
+                                          std::abs(static_cast<double>(y - 360)) <= 2.5 + (x - 926) * 0.55);
+                    if (fdx * fdx + fdy * fdy <= 1.0 || in_tail) {
                         b = 62; g = 40; r = 18;
+                    }
+                    const int rdx = x - 820;
+                    const int rdy = y - 400;
+                    const int r2 = rdx * rdx + rdy * rdy;
+                    if (r2 >= 16 * 16 && r2 <= 22 * 22) {
+                        b = 240; g = 240; r = 245;
                     }
                     row[x * 3 + 0] = b; row[x * 3 + 1] = g; row[x * 3 + 2] = r;
                 }

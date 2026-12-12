@@ -2,22 +2,29 @@
 
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <string>
 #include <vector>
 
+#include "petit/bite_detector.hpp"
+#include "petit/coastal_contour.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
+#include "petit/nav/bpp_map_rebuild.hpp"
 #include "petit/nav/flat_grid_stitch.hpp"
+#include "petit/nav/map_player_locator.hpp"
 #include "petit/nav/pose_estimator.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/nav/voxel_detector.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/redline_detector.hpp"
 #include "petit/resource_resolver.hpp"
+#include "petit/task_recovery.hpp"
 #include "petit/tasks.hpp"
+#include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
 #include "../src/task_internal.hpp"
 
@@ -424,4 +431,752 @@ PETIT_TEST(flat_grid_exterior_fill_no_sand_extrusion) {
             }
         }
     }
+}
+
+// 7. 复现用户实拍 1000142997.jpg：L 型折角深海 + 正前方可走亮翠绿赶海浅滩不误判撞海打转，且亮绿底盘左摇杆圆心校准与重按自愈生效。
+PETIT_TEST(LShapedEmeraldTidalFlatNoSpinAndJoystickCalibration) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::Image frame(1280, 720, 3);
+    // 脚下与右半部为苔绿浅滩陆地 BGR=(66, 163, 105)
+    frame.fill_bgr(66, 163, 105);
+    // 红线右侧正前方为可自由涉水行走的亮翡翠青绿浅滩水洼 BGR=(141, 189, 2)，H≈82, B-G=-48
+    frame.fill_rect_bgr({585, 36, 390, 396}, 141, 189, 2);
+    // 红线左侧为真实不可通行的 L 型深海落差线 BGR=(156, 144, 19)，H≈93, B-G=+12：
+    // 左下横臂 (x=0..585, y=0..432) + 左上纵臂向北延伸 (x=0..585, y=0..432)
+    frame.fill_rect_bgr({0, 0, 585, 432}, 156, 144, 19);
+
+    const petit::CoastalSceneSegment sc = petit::segment_coastal_scene(frame.view(), nullptr, &mapper);
+    EXPECT_TRUE(sc.raw_deep_ocean_ratio >= 0.12);
+    EXPECT_TRUE(sc.tidal_ratio >= 0.12);
+    // 正前方可走亮翠绿浅滩 (700, 220) -> 320x180 坐标 (175, 55) 严禁被并入导航障碍水掩膜！
+    EXPECT_EQ(sc.ocean.mask_small.row(55)[175], std::uint8_t{0});
+
+    const auto plan = petit::plan_coastal_contour_2d(
+        sc.ocean.mask_small.view(), petit::OceanSide::Left, sc.pier_mask_small.view(), 85.0);
+    EXPECT_TRUE(plan.has_value());
+    // 沿红线正北偏东平滑直行（偏角应落在 [-10°, +26°]，绝非旧逻辑 +85.7° 原地打转！）
+    EXPECT_TRUE(plan->bearing_deg >= -10.0 && plan->bearing_deg <= 26.0);
+    const auto st = petit::contour_2d_steer_step(petit::OceanSide::Left, plan->bearing_deg, 0.0);
+    EXPECT_FALSE(st.need_pivot);
+
+    // 在亮苔绿滩涂背景上绘制 1000142997 同款半透明暗底盘 + 居中浅白摇杆圆钮 (cx=248, cy=514)
+    const int jcx = 248, jcy = 514;
+    for (int dy = -104; dy <= 104; ++dy) {
+        for (int dx = -104; dx <= 104; ++dx) {
+            const double r = std::hypot(static_cast<double>(dx), static_cast<double>(dy));
+            if (r <= 98.0) {
+                // 半透明暗底盘混合 (0.80 * bg + 0.20 * dark)
+                frame.set_bgr(jcx + dx, jcy + dy, 54, 134, 86);
+            }
+            if (r >= 24.0 && r <= 35.0) {
+                // 中心闲置圆钮亮环
+                frame.set_bgr(jcx + dx, jcy + dy, 182, 206, 188);
+            }
+        }
+    }
+    const auto det_center = petit::VirtualJoystick::detect_hud_joystick_center(frame.view(), mapper);
+    EXPECT_TRUE(det_center.has_value());
+    EXPECT_NEAR(static_cast<double>(det_center->x), static_cast<double>(jcx), 6.0);
+    EXPECT_NEAR(static_cast<double>(det_center->y), static_cast<double>(jcy), 6.0);
+
+    V8Clock clk;
+    V8Touch tb;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::VirtualJoystick stick(guard, mapper, clk);
+    EXPECT_TRUE(stick.calibrate_from_frame(frame.view()));
+    EXPECT_TRUE(stick.walk_forward(1.0));
+    EXPECT_TRUE(stick.reseat(-petit::VirtualJoystick::kPi * 0.5, 1.0, 0.04));
+    EXPECT_TRUE(stick.is_moving());
+    stick.release_all();
+}
+
+// 8. 拍照模式识别与 (1228, 38) 自动退出（防误点左下相机图标后永久原地锁死）。
+PETIT_TEST(PhotoModeDetectionAndAutoExit1228x38) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::Image photo(1280, 720, 3);
+    photo.fill_bgr(135, 150, 65);
+    // 右侧深色竖向快门侧栏
+    photo.fill_rect_bgr({1196, 0, 84, 720}, 28, 30, 32);
+    // 居中白色圆形快门键 (1222, 360)
+    for (int dy = -26; dy <= 26; ++dy) {
+        for (int dx = -26; dx <= 26; ++dx) {
+            if (dx * dx + dy * dy <= 676) {
+                photo.set_bgr(1222 + dx, 360 + dy, 242, 244, 246);
+            }
+        }
+    }
+    // 右上白色退出门框图标 (1228, 38)
+    photo.fill_rect_bgr({1218, 28, 20, 20}, 238, 240, 242);
+    photo.fill_rect_bgr({1222, 32, 12, 12}, 28, 30, 32);
+
+    EXPECT_TRUE(petit::is_photo_mode_open(photo.view(), mapper));
+
+    V8Clock clk;
+    V8Touch tb;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::VirtualJoystick stick(guard, mapper, clk);
+    petit::Image world(1280, 720, 3);
+    world.fill_bgr(135, 150, 65);
+    int cap_idx = 0;
+    V8Frames frames([&]() {
+        return petit::Result<petit::Image>::success((cap_idx++ == 0) ? world.clone() : world.clone());
+    });
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    EXPECT_TRUE(petit::dismiss_photo_mode_if_open(ctx, photo.view(), &stick));
+    EXPECT_FALSE(tb.clicks.empty());
+    EXPECT_NEAR(static_cast<double>(tb.clicks.front().x), 1228.0, 4.0);
+    EXPECT_NEAR(static_cast<double>(tb.clicks.front().y), 38.0, 4.0);
+}
+
+// 9. 服务器资源 1080p 多层覆盖解析、1920x1080 锚点归一化与 1.5x 高清模板原尺寸直通测试。
+PETIT_TEST(ServerResource1080pMultiLayerOverlayAndTemplateParity) {
+    namespace fs = std::filesystem;
+    const fs::path base_res = fs::path(PETIT_REPO_RESOURCE_DIR);
+    const fs::path pi_root = base_res.parent_path();
+    const fs::path hd_res = pi_root / "resource_1080p";
+    EXPECT_TRUE(fs::is_directory(hd_res));
+
+    const auto resolver = petit::ResourceResolver::from_pi_resource_json(
+        pi_root, R"({"name":"hd_1080p","path":["./resource","./resource_1080p"]})");
+    EXPECT_EQ(resolver.overlay_resource_roots().size(), 1u);
+
+    // 图像与锚点优先命中顶层 resource_1080p，模型自动回退底层 resource！
+    const auto cast_img = resolver.resolve_image("fishing/rod_action_icon.png");
+    EXPECT_TRUE(cast_img.has_value());
+    EXPECT_NEAR(resolver.resolve_image_scale_factor("fishing/rod_action_icon.png"), 720.0 / 1080.0, 1e-6);
+    const auto loaded_cast = petit::load_png_file(*cast_img);
+    EXPECT_TRUE(loaded_cast.ok());
+    EXPECT_TRUE(loaded_cast.value.width() > 40 && loaded_cast.value.height() > 40);
+
+    const auto fish_onnx = resolver.resolve_model("detect/fishing/fish_det.onnx");
+    EXPECT_TRUE(fish_onnx.has_value());
+    EXPECT_TRUE(fs::is_regular_file(*fish_onnx));
+
+    const auto anchors_p = resolver.resolve_profile("default_anchors.json");
+    EXPECT_TRUE(anchors_p.has_value());
+    EXPECT_EQ(anchors_p->parent_path().parent_path().filename().string(), std::string("resource_1080p"));
+
+    petit::CoordMapper mapper1080(1920, 1080);
+    std::ifstream ifs(*anchors_p);
+    const std::string json_txt((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    EXPECT_TRUE(mapper1080.apply_profile_json(json_txt).ok());
+    EXPECT_NEAR(mapper1080.scale(), 1.5, 1e-6);
+    EXPECT_NEAR(mapper1080.scale() * resolver.resolve_image_scale_factor("fishing/rod_action_icon.png"), 1.0, 1e-6);
+    EXPECT_EQ(mapper1080.point("joystick_center").x, 399);
+    EXPECT_EQ(mapper1080.point("joystick_center").y, 785);
+    EXPECT_EQ(mapper1080.point("cast_button").x, 1704);
+    EXPECT_EQ(mapper1080.point("cast_button").y, 819);
+
+    petit::BiteDetector bite_hd;
+    EXPECT_TRUE(bite_hd.load_from_resolver(resolver).ok());
+}
+
+// 10. 区域负荷开关防假阳性开启（草地条纹不得使关闭态胶囊误判 On）+ 1080p 大周期绿网格检测 + BPP 黑边剔除剪影 IoU 配准。
+PETIT_TEST(RegionLoadSwitchNoFalseOnAndBppBlackBorderSilhouetteIoU) {
+    petit::Image map_off(1280, 720, 3);
+    map_off.fill_bgr(72, 148, 82);
+    // 叠加周期绿线模拟地面条纹：即便地面有绿线，只要右上胶囊处于灰暗左圆钮关闭态，必须返回 Off 以便点击开启！
+    for (int x = 120; x < 1180; x += 240) map_off.fill_rect_bgr({x, 90, 2, 560}, 55, 232, 165);
+    for (int y = 110; y < 650; y += 210) map_off.fill_rect_bgr({100, y, 1060, 2}, 55, 232, 165);
+
+    // 顶栏深色背景 + 「区域负荷显示」浅白文字笔画 (944,26,134,42)
+    map_off.fill_rect_bgr({920, 18, 255, 56}, 36, 40, 44);
+    for (int y = 34; y < 58; y += 3) {
+        for (int x = 954; x < 1068; x += 2) {
+            map_off.set_bgr(x, y, 232, 236, 238);
+        }
+    }
+    // 关闭态胶囊 (1082,26,74,42)：暗灰底轨 + 左侧白色圆钮
+    map_off.fill_rect_bgr({1084, 28, 70, 38}, 58, 62, 66);
+    map_off.fill_rect_bgr({1090, 33, 24, 28}, 235, 238, 240);
+
+    petit::Point sw_pt{};
+    EXPECT_EQ(petit::nav::detect_region_load_switch(map_off.view(), &sw_pt),
+              petit::nav::RegionLoadSwitchState::Off);
+
+    // 开启态胶囊：暖黄绿高亮底轨 + 右侧白色圆钮
+    petit::Image map_on = map_off.clone();
+    map_on.fill_rect_bgr({1084, 28, 70, 38}, 52, 212, 156);
+    map_on.fill_rect_bgr({1124, 33, 24, 28}, 242, 245, 246);
+    EXPECT_EQ(petit::nav::detect_region_load_switch(map_on.view(), nullptr),
+              petit::nav::RegionLoadSwitchState::On);
+
+    // 1080p 最大缩放绿网格 (Tx=360px, Ty=314px > 旧上限 280px) 必须稳定检出
+    petit::Image map_1080(1920, 1080, 3);
+    map_1080.fill_bgr(72, 148, 82);
+    for (int x = 220; x < 1760; x += 360) map_1080.fill_rect_bgr({x, 120, 2, 840}, 55, 232, 165);
+    for (int y = 160; y < 960; y += 314) map_1080.fill_rect_bgr({180, y, 1580, 2}, 55, 232, 165);
+    EXPECT_TRUE(petit::nav::has_green_chunk_grid_lines(map_1080.view()));
+
+    // BPP 208x144 配准：四周带未扫到的纯黑边 (0,0,0) + 内部海水与不对称半岛陆地，严禁把黑边当陆地撑爆包围盒
+    petit::nav::bpp::TerrainModel model{};
+    model.cols = 208;
+    model.rows = 144;
+    model.terrain.assign(208u * 144u, 0);
+    model.elevation.assign(208u * 144u, 0);
+    model.cliff_mask.assign(208u * 144u, 0);
+    model.walkable.assign(208u * 144u, 0);
+    for (int r = 24; r < 114; ++r) {
+        for (int c = 30; c < 150; ++c) {
+            if (r < 54 && c > 115) continue; // 东北角内凹海湾提供非对称剪影锚点
+            model.terrain[static_cast<std::size_t>(r) * 208u + static_cast<std::size_t>(c)] = 3;
+            model.walkable[static_cast<std::size_t>(r) * 208u + static_cast<std::size_t>(c)] = 1;
+        }
+    }
+    // 构造 scale=4.0, origin=(60, 40) 的全景图，并在四周留 50px 纯黑外框
+    petit::Image pano(1000, 700, 3, 0); // 默认全黑 (0,0,0)
+    pano.fill_rect_bgr({50, 35, 880, 610}, 150, 82, 28); // 有效扫描区深海蓝
+    for (int r = 24; r < 114; ++r) {
+        for (int c = 30; c < 150; ++c) {
+            if (r < 54 && c > 115) continue;
+            pano.fill_rect_bgr({60 + c * 4, 40 + r * 4, 4, 4}, 65, 162, 74);
+        }
+    }
+    const auto mapped = petit::nav::bpp::estimate_pano_grid_mapping(pano.view(), model);
+    EXPECT_TRUE(mapped.ok());
+    EXPECT_NEAR(mapped.value.scale_x, 4.0, 0.15);
+    EXPECT_NEAR(mapped.value.scale_y, 4.0, 0.15);
+    EXPECT_NEAR(mapped.value.origin_px_x, 60.0, 6.0);
+    EXPECT_NEAR(mapped.value.origin_px_y, 40.0, 6.0);
+}
+
+// 11. 13x9 (208x144) 全岛非均匀俯仰分段绿网格正方形拉正 + DryLand/SeaCatchingArea/DeepOcean 三类地物晶格锁定逐格 1:1 对齐（零 24 格南移）。
+PETIT_TEST(PiecewiseChunkMeshRectifyAnd3ClassFullCache1To1Alignment) {
+    // 复现 Uid_102863335 2_10000031 梨子星：DryLand row=[16..115], SeaCatchingArea (ShallowWater) row=[27..139] 向南多出 24 格！
+    petit::nav::bpp::TerrainModel model{};
+    model.cols = 208;
+    model.rows = 144;
+    model.terrain.assign(208u * 144u, static_cast<int>(petit::nav::bpp::TerrainClass::DeepOcean));
+    model.elevation.assign(208u * 144u, 0);
+    model.cliff_mask.assign(208u * 144u, 0);
+    model.walkable.assign(208u * 144u, 0);
+
+    for (int r = 27; r <= 139; ++r) {
+        for (int c = 9; c <= 194; ++c) {
+            if (r < 48 && c > 168) continue; // 东北角不对称海湾
+            model.terrain[static_cast<std::size_t>(r) * 208u + static_cast<std::size_t>(c)] =
+                static_cast<int>(petit::nav::bpp::TerrainClass::ShallowWater);
+        }
+    }
+    for (int r = 16; r <= 115; ++r) {
+        for (int c = 15; c <= 191; ++c) {
+            if (r < 44 && c > 162) continue;
+            model.terrain[static_cast<std::size_t>(r) * 208u + static_cast<std::size_t>(c)] =
+                static_cast<int>(petit::nav::bpp::TerrainClass::Grass);
+            model.walkable[static_cast<std::size_t>(r) * 208u + static_cast<std::size_t>(c)] = 1;
+        }
+    }
+
+    // 构造含非均匀俯仰压缩（北端 chunk 高 58px、南端 chunk 高 68px，水平 chunk 宽恒为 64px = 16*4px）且带外海余量的原始拼接图
+    constexpr int kCellPx = 4;
+    constexpr int kChunkX = 16 * kCellPx; // 64 px
+    const int margin_x = 28;
+    const int margin_y = 24;
+    std::vector<double> true_x_lines(14, 0.0);
+    for (int i = 0; i <= 13; ++i) true_x_lines[static_cast<std::size_t>(i)] = margin_x + i * kChunkX;
+    std::vector<double> true_y_lines(10, 0.0);
+    true_y_lines[0] = margin_y;
+    for (int j = 0; j < 9; ++j) {
+        // 北窄南宽（58..66 px），模拟 M 图透视残留非均匀行距
+        const double step_y = 58.0 + static_cast<double>(j) * 1.0;
+        true_y_lines[static_cast<std::size_t>(j + 1)] = true_y_lines[static_cast<std::size_t>(j)] + step_y;
+    }
+
+    const int raw_w = static_cast<int>(std::lround(true_x_lines.back())) + 24;
+    const int raw_h = static_cast<int>(std::lround(true_y_lines.back())) + 20;
+    petit::Image raw_pano(raw_w, raw_h, 3);
+    raw_pano.fill_bgr(148, 86, 24); // DeepOcean (H≈105)
+
+    for (int y = 0; y < raw_h; ++y) {
+        // 反查当前像素对应的真实世界格 row_f
+        double row_f = -1.0;
+        if (y >= true_y_lines.front() && y < true_y_lines.back()) {
+            for (int j = 0; j < 9; ++j) {
+                if (y >= true_y_lines[static_cast<std::size_t>(j)] &&
+                    y < true_y_lines[static_cast<std::size_t>(j + 1)]) {
+                    const double f = (static_cast<double>(y) - true_y_lines[static_cast<std::size_t>(j)]) /
+                                     (true_y_lines[static_cast<std::size_t>(j + 1)] - true_y_lines[static_cast<std::size_t>(j)]);
+                    row_f = j * 16.0 + f * 16.0;
+                    break;
+                }
+            }
+        }
+        const int r = static_cast<int>(std::floor(row_f));
+        if (r < 0 || r >= 144) continue;
+        for (int x = 0; x < raw_w; ++x) {
+            const double col_f = (static_cast<double>(x) - margin_x) / static_cast<double>(kCellPx);
+            const int c = static_cast<int>(std::floor(col_f));
+            if (c < 0 || c >= 208) continue;
+            const int cls = model.at(c, r);
+            if (cls == static_cast<int>(petit::nav::bpp::TerrainClass::Grass)) {
+                raw_pano.set_bgr(x, y, 64, 156, 82); // 干草坪 (R>B, H≈55)
+            } else if (cls == static_cast<int>(petit::nav::bpp::TerrainClass::ShallowWater)) {
+                raw_pano.set_bgr(x, y, 140, 188, 22); // SeaCatchingArea 翠绿浅滩水 (B>>R, H≈81)
+            }
+        }
+    }
+
+    // 绘制「区域负荷显示」16x16 绿色区块网格线（覆盖陆地与浅海/海面）
+    for (double xl : true_x_lines) {
+        const int ix = static_cast<int>(std::lround(xl));
+        raw_pano.fill_rect_bgr({ix, 8, 2, raw_h - 16}, 55, 232, 165);
+    }
+    for (double yl : true_y_lines) {
+        const int iy = static_cast<int>(std::lround(yl));
+        raw_pano.fill_rect_bgr({8, iy, raw_w - 16, 2}, 55, 232, 165);
+    }
+
+    const auto rect = petit::nav::rectify_pano_by_chunk_grid(raw_pano.view(), 32.0);
+    EXPECT_TRUE(rect.grid_detected);
+    EXPECT_NEAR(rect.tile_size_px, static_cast<double>(kCellPx), 0.12);
+    EXPECT_TRUE(rect.chunks_x >= 12);
+    EXPECT_TRUE(rect.chunks_y >= 8);
+
+    petit::nav::bpp::ChunkLatticeHint hint{};
+    hint.valid = rect.grid_detected;
+    hint.tile_size_px = rect.tile_size_px;
+    hint.phase_x_px = rect.phase_x_px;
+    hint.phase_y_px = rect.phase_y_px;
+
+    const auto mapped = petit::nav::bpp::estimate_pano_grid_mapping(rect.rectified_bgr.view(), model, hint);
+    EXPECT_TRUE(mapped.ok());
+    EXPECT_TRUE(mapped.value.chunk_locked);
+    EXPECT_NEAR(mapped.value.anisotropy, 0.0, 1e-6);
+    EXPECT_NEAR(mapped.value.tile_size_px, rect.tile_size_px, 1e-6);
+    // 干陆地与包含南端 24 格赶海浅滩的外轮廓 IoU 必须双双 >= 0.94，逐格对齐误差 < 0.6 格！
+    EXPECT_TRUE(mapped.value.iou_non_deep >= 0.94);
+    EXPECT_TRUE(mapped.value.iou_dry_land >= 0.94);
+    EXPECT_NEAR(mapped.value.origin_px_x, rect.phase_x_px, rect.tile_size_px * 0.6);
+    EXPECT_NEAR(mapped.value.origin_px_y, rect.phase_y_px, rect.tile_size_px * 0.6);
+}
+
+// 12. 3D 主世界左侧被 phone_apps (x=95) 截断的「查看备忘录 -> 备忘录」绝不误触发手机菜单开关死循环，且真实关手机等待滑出动画不二次反点。
+PETIT_TEST(MainWorldCroppedMemoAndSlideOutNeverTriggerPhoneMenuLoop) {
+    petit::CoordMapper mapper(1280, 720, petit::Insets{});
+
+    // 12a. 复现 maafw.log 16:32:52.175 实机帧：海面在左侧 + 左侧高亮反光/FPS 悬浮条 +
+    // OCR 读出 [{"box":[95,168,111,31],"text":"录暂无追踪"}, {"box":[95,211,71,32],"text":"备忘录"}]。
+    {
+        V8Clock clock;
+        V8Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+
+        V8Frames frames([&]() {
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(60, 145, 78);
+            // 故意让左侧面板区域带高亮沙滩反光，强制穿过像素预门控直达 is_phone_menu_open
+            img.fill_rect_bgr({126, 135, 455, 440}, 228, 232, 236);
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        int memo_case = 0;
+        V8Ocr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("phone_apps")) {
+                if (memo_case == 0) {
+                    return {{"录暂无追踪", {95, 168, 111, 31}, 0.9997},
+                            {"备忘录", {95, 211, 71, 32}, 0.9999}};
+                }
+                // 即使玩家正在追踪含 App 名的任务（无「暂无追踪」），左边界截断「备忘录」仍否决手机菜单
+                return {{"完成1次星订单", {95, 168, 132, 31}, 0.998},
+                        {"备忘录", {95, 211, 71, 32}, 0.999}};
+            }
+            if (roi == mapper.roi("top_right_hud")) {
+                return {{"活动中心", {920, 36, 72, 24}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        memo_case = 0;
+        const auto r0 = petit::recover_from_accidental_dialogue(ctx, &stick, 6.0, false);
+        EXPECT_FALSE(r0.was_blocked);
+        EXPECT_TRUE(r0.recovered);
+        EXPECT_TRUE(tb.clicks.empty());
+
+        memo_case = 1;
+        const auto r1 = petit::recover_from_accidental_dialogue(ctx, &stick, 6.0, false);
+        EXPECT_FALSE(r1.was_blocked);
+        EXPECT_TRUE(r1.recovered);
+        EXPECT_TRUE(tb.clicks.empty());
+    }
+
+    // 12b. 手机菜单真实打开且点击 (83,71) 后需 0.65s 滑出动画才完全消失 -> 仅点击 1 次，绝不在 +0.42s 二次点击重开！
+    {
+        V8Clock clock;
+        V8Touch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clock);
+
+        bool phone_open = true;
+        double close_finish_at = -1.0;
+        auto is_currently_open = [&]() {
+            if (!tb.clicks.empty() && tb.clicks.back() == (petit::Point{83, 71})) {
+                if (close_finish_at < 0.0) {
+                    close_finish_at = clock.now_s() + 0.65; // 模拟 650ms 滑出过渡动画
+                }
+                if (clock.now_s() >= close_finish_at) {
+                    phone_open = false;
+                }
+            }
+            return phone_open;
+        };
+
+        V8Frames frames([&]() {
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(60, 145, 78);
+            if (is_currently_open()) {
+                img.fill_rect_bgr({126, 135, 455, 440}, 235, 240, 245);
+            }
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        V8Ocr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("phone_apps") && is_currently_open()) {
+                return {{"星海唤舟", {271, 235, 68, 20}, 0.99},
+                        {"活动中心", {377, 234, 70, 20}, 0.99},
+                        {"络米足迹", {484, 235, 69, 20}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 8.0, false);
+        EXPECT_TRUE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_FALSE(phone_open);
+        EXPECT_EQ(tb.clicks.size(), std::size_t{1});
+        EXPECT_EQ(tb.clicks[0], (petit::Point{83, 71}));
+    }
+}
+
+// 13. 宽干沙滩 + 近岸斑驳青绿浅滩（深海已退至画外 has_ocean_edt=false，复现 s122 卡沙滩）：
+//     - 站在干沙滩 (!on_tidal_flat) 时，必须把旁侧浅滩并入 ocean.mask_small 产生向海侧切入浅滩的导航力；
+//     - 一旦角色踏入浅滩 (on_tidal_flat=true)，浅滩保持可通行不阻塞前方路线。
+PETIT_TEST(DryBeachMergesOffscreenDeepOceanShoalToGuideIntoTidalFlat) {
+    petit::CoordMapper mapper(1280, 720);
+
+    // 13a. 角色站在中右侧暖灰干沙滩 BGR=(138, 154, 168)，左侧 (x=0..320, y=0..400) 为触边湿润青绿浅滩 BGR=(122, 146, 86)，视野内 0 深海像素
+    {
+        petit::Image dry_beach(1280, 720, 3);
+        dry_beach.fill_bgr(138, 154, 168); // 干沙滩
+        dry_beach.fill_rect_bgr({0, 0, 320, 400}, 122, 146, 86); // 左侧近岸湿翠绿浅滩 (S≈105, B-R=36, G-R=60)
+
+        const petit::CoastalSceneSegment sc = petit::segment_coastal_scene(dry_beach.view(), nullptr, &mapper);
+        EXPECT_NEAR(sc.raw_deep_ocean_ratio, 0.0, 1e-6);
+        EXPECT_FALSE(sc.on_tidal_flat);
+        EXPECT_TRUE(sc.tidal_ratio >= 0.08);
+        // 即使深海在画外 (has_ocean_edt=false)，站在干沙滩上也必须借浅滩生成左海导航掩膜引导角色走入浅滩！
+        EXPECT_TRUE(sc.ocean.ocean_ratio >= 0.08);
+        EXPECT_TRUE(sc.used_tidal_fallback);
+        EXPECT_EQ(petit::detect_ocean_side(sc.ocean.mask_small.view()), petit::OceanSide::Left);
+        const auto plan = petit::plan_coastal_contour_2d(
+            sc.ocean.mask_small.view(), petit::OceanSide::Left, sc.pier_mask_small.view(), 52.0);
+        EXPECT_TRUE(plan.has_value());
+        // 目标等高线必须向左侧浅滩拉近（bearing < 0 向左偏海切入浅滩）
+        EXPECT_TRUE(plan->bearing_deg < 0.0);
+    }
+
+    // 13b. 角色已走入浅滩 (on_tidal_flat=true) 且外侧有深海：浅滩本身绝不并入障碍海面
+    {
+        petit::Image on_shoal(1280, 720, 3);
+        on_shoal.fill_bgr(122, 146, 86); // 全屏涉水浅滩
+        on_shoal.fill_rect_bgr({0, 0, 420, 440}, 156, 144, 19); // 外侧深海（避开左下摇杆 HUD 屏蔽区）
+
+        const petit::CoastalSceneSegment sc2 = petit::segment_coastal_scene(on_shoal.view(), nullptr, &mapper);
+        EXPECT_TRUE(sc2.on_tidal_flat);
+        EXPECT_TRUE(sc2.raw_deep_ocean_ratio >= 0.08);
+        // 脚下正前方浅滩 (640, 360) -> 320x180 (160, 90) 必须保持 0（非障碍水）
+        EXPECT_EQ(sc2.ocean.mask_small.row(90)[160], std::uint8_t{0});
+    }
+}
+
+// 14. PR #303 + PR #54 纯视觉 M 图角色定位与朝向解算（无 OCR 依赖：名牌白字黑边 + 角色立体小方块 + 三通道橙箭头朝向 + 离屏边缘白三角）。
+PETIT_TEST(Pr303PureCvMapPlayerLocatorInViewHeadingAndOffscreenArrow) {
+    auto draw_rotated_iso_arrow = [](petit::Image& img, double cx, double cy, double compass_deg) {
+        const double rad = (compass_deg - 90.0) * (3.14159265358979323846 / 180.0);
+        const double ux = std::cos(rad);
+        const double uy = std::sin(rad);
+        const double vx = -uy;
+        const double vy = ux;
+        for (int dy = -12; dy <= 12; ++dy) {
+            for (int dx = -12; dx <= 12; ++dx) {
+                const double t = dx * ux + dy * uy; // [-6..+10], tip at +10
+                const double s = dx * vx + dy * vy;
+                if (t >= -5.5 && t <= 10.0) {
+                    const double half_w = 0.36 * (10.5 - t);
+                    if (std::abs(s) <= half_w) {
+                        const int px = static_cast<int>(std::lround(cx + dx));
+                        const int py = static_cast<int>(std::lround(cy + dy));
+                        if (px >= 0 && py >= 0 && px < img.width() && py < img.height()) {
+                            img.set_bgr(px, py, 32, 134, 246);
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    for (const double target_yaw : {0.0, 90.0, -135.0}) {
+        petit::Image frame(1280, 720, 3);
+        frame.fill_bgr(76, 128, 54);
+        const petit::Rect plate{608, 300, 64, 18};
+        stamp_floating_name_badge(frame, plate);
+        // 棕褐色角色小方块位于名牌正下方 (640, 344)
+        frame.fill_rect_bgr({632, 335, 16, 18}, 68, 128, 184);
+        const double rad = (target_yaw - 90.0) * (3.14159265358979323846 / 180.0);
+        draw_rotated_iso_arrow(frame, 640.0 + 21.0 * std::cos(rad), 344.0 + 21.0 * std::sin(rad), target_yaw);
+
+        const auto loc = petit::nav::locate_map_player(frame.view());
+        EXPECT_EQ(loc.state, petit::nav::MapPlayerLocateState::InView);
+        EXPECT_TRUE(loc.primary.has_value());
+        EXPECT_NEAR(loc.primary->player_pos.x, 640.0, 5.0);
+        EXPECT_NEAR(loc.primary->player_pos.y, 344.0, 7.0);
+        EXPECT_TRUE(loc.primary->orange_arrow.has_value());
+        EXPECT_TRUE(std::abs(petit::nav::angle_diff_deg(
+                        loc.primary->orange_arrow->compass_heading_deg, target_yaw)) <= 16.0);
+    }
+
+    // 纯视觉离屏边缘白三角 + 名牌（无 OCR 回调）
+    petit::Image off_frame(1280, 720, 3);
+    off_frame.fill_bgr(96, 62, 22);
+    const petit::Rect edge_plate{1096, 340, 56, 18};
+    stamp_floating_name_badge(off_frame, edge_plate);
+    off_frame.fill_rect_bgr({1156, 341, 14, 16}, 26, 36, 28);
+    for (int dx = 0; dx < 7; ++dx) {
+        for (int dy = -(6 - dx); dy <= (6 - dx); ++dy) {
+            off_frame.set_bgr(1159 + dx, 349 + dy, 246, 248, 250);
+        }
+    }
+    const auto off_loc = petit::nav::locate_map_player(off_frame.view());
+    EXPECT_EQ(off_loc.state, petit::nav::MapPlayerLocateState::OffScreen);
+    EXPECT_TRUE(off_loc.primary.has_value());
+    EXPECT_TRUE(off_loc.primary->white_arrow.has_value());
+    EXPECT_TRUE(off_loc.primary->white_arrow->direction_vec.x > 0.7);
+    const auto plan = petit::nav::plan_pan_direction(off_loc);
+    EXPECT_EQ(plan.direction, std::string("east"));
+}
+
+// 15. 中央纯白广场无纹理扫图行 1D 绿色区块网格相位锁定：彻底消除半个区块 (+132px) 横向滑移与双绿线伪影。
+PETIT_TEST(WhitePlazaGreenGridPhaseLockEliminatesHalfChunkRowSlip) {
+    // 构造 640x360 世界画布：上下行有丰富地物纹理，中间带 (y=110..250) 中央大面积纯白广场无局部纹理，
+    // 仅靠周期 T=128px 的 16x16 绿色区块网格线约束真实水平步长 dx=180px。
+    petit::Image world(640, 360, 3);
+    world.fill_bgr(72, 148, 86);
+    // 中央无纹理纯白广场
+    world.fill_rect_bgr({110, 90, 420, 180}, 216, 218, 220);
+    // 东西两侧海岸特征块
+    world.fill_rect_bgr({30, 40, 65, 280}, 152, 202, 222);
+    world.fill_rect_bgr({545, 40, 65, 280}, 148, 198, 218);
+    world.fill_rect_bgr({220, 24, 95, 46}, 122, 168, 196);
+    world.fill_rect_bgr({260, 292, 110, 44}, 118, 162, 192);
+    // 绘制周期 T=128px 绿色区块网格线
+    for (int x = 64; x < 640; x += 128) {
+        world.fill_rect_bgr({x, 0, 2, 360}, 52, 234, 162);
+    }
+    for (int y = 48; y < 360; y += 128) {
+        world.fill_rect_bgr({0, y, 640, 2}, 52, 234, 162);
+    }
+
+    // 切出 3 列 x 2 行瓦片（每张 280x220，真实列步长恒为 180px，行步长 140px）
+    std::vector<petit::nav::StitchTileInput> tiles;
+    const int xs[3] = {0, 180, 360};
+    const int ys[2] = {0, 140};
+    for (int r = 0; r < 2; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            tiles.push_back({world.crop({xs[c], ys[r], 280, 220}), c, r, std::nullopt});
+        }
+    }
+
+    petit::nav::FlatGridStitchConfig cfg{};
+    cfg.apply_safe_crop = false;
+    cfg.rectify_chunk_grid = false;
+    cfg.repair_black_holes = false;
+    const auto res = petit::nav::stitch_flat_grid_rows(tiles, cfg);
+    EXPECT_TRUE(res.ok());
+    // 拼接总宽必须严丝合缝还原 640px（误差 <= 2px），绝不出现白广场滑移半个区块导致宽度缩水/膨胀！
+    EXPECT_NEAR(static_cast<double>(res.value.stitch.panorama_bgr.width()), 640.0, 2.5);
+    EXPECT_NEAR(static_cast<double>(res.value.stitch.panorama_bgr.height()), 360.0, 2.5);
+}
+
+// 16. PR #54 align_and_rectify_pano_to_cache 逐区块晶格锁定 + 0 格残差核验 + apply_exact_cache_nav_fusion 1:1 逐格融合。
+PETIT_TEST(AlignAndRectifyPanoToCacheZeroCellResidualAndExactNavFusion) {
+    using namespace petit::nav;
+    bpp::CacheFusion fusion{};
+    fusion.grid = bpp::WorldGrid{}; // 208x144 (13x9 chunks)
+    const int gw = fusion.grid.width;
+    const int gh = fusion.grid.height;
+    for (std::size_t i = 0; i < bpp::kLayerCount; ++i) {
+        fusion.layers.masks[i] = bpp::LayerMask::filled(gw, gh, false);
+        fusion.layers.present[i] = true;
+    }
+    fusion.nav.width = gw;
+    fusion.nav.height = gh;
+    const std::size_t total = static_cast<std::size_t>(gw * gh);
+    fusion.nav.heights.assign(total, std::numeric_limits<float>::quiet_NaN());
+    fusion.nav.coverage.assign(total, 0.0f);
+    fusion.nav.flags.assign(total, 0);
+
+    // 构造非对称岛屿轮廓：干陆地 c∈[32..172], r∈[24..116] + 东北凸出半岛 + 内陆池塘 + 内陆 3D 房屋碰撞孔洞 + 东侧赶海浅滩
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            const bool main_land = (c >= 32 && c < 168 && r >= 24 && r < 114);
+            const bool ne_peninsula = (c >= 168 && c < 184 && r >= 28 && r < 64);
+            const bool is_land = main_land || ne_peninsula;
+            const bool is_beach = is_land && (c < 40 || c >= 164 || r < 30 || r >= 108);
+            const bool is_pond = (c >= 84 && c < 98 && r >= 56 && r < 68);
+            const bool is_house_hole = (c >= 116 && c < 126 && r >= 70 && r < 80);
+            const bool is_shoal = (!is_land && c >= 168 && c < 188 && r >= 68 && r < 104);
+            const auto idx = static_cast<std::size_t>(r * gw + c);
+            if (is_land) {
+                if (is_beach) {
+                    fusion.layers.masks[static_cast<std::size_t>(bpp::Layer::Beach)].set(c, r, true);
+                } else {
+                    fusion.layers.masks[static_cast<std::size_t>(bpp::Layer::OpenArea)].set(c, r, true);
+                }
+                if (is_pond) {
+                    fusion.layers.masks[static_cast<std::size_t>(bpp::Layer::Fishing)].set(c, r, true);
+                } else if (!is_house_hole) {
+                    fusion.nav.heights[idx] = 0.6f;
+                    fusion.nav.coverage[idx] = 1.0f;
+                }
+            } else if (is_shoal) {
+                fusion.layers.masks[static_cast<std::size_t>(bpp::Layer::SeaCatchingArea)].set(c, r, true);
+                fusion.nav.heights[idx] = -0.30f;
+                fusion.nav.coverage[idx] = 0.85f;
+            }
+        }
+    }
+    auto model_res = bpp::fuse_to_terrain_model(fusion.nav, fusion.layers, 16);
+    EXPECT_TRUE(model_res.ok());
+    fusion.model = std::move(model_res.value);
+
+    // 渲染一张带 1 个外海偏置区块（左多 1 块、上多 1 块，共 15x11 块）且具有俯仰各向异性（cx_px=144, cy_px=128）的未拉正 M 图
+    const int pad_left_chunks = 1;
+    const int pad_top_chunks = 1;
+    const int raw_cx = 15;
+    const int raw_cy = 11;
+    const int chunk_w_px = 144; // 9 px/cell
+    const int chunk_h_px = 128; // 8 px/cell
+    petit::Image unrect(raw_cx * chunk_w_px, raw_cy * chunk_h_px, 3);
+    unrect.fill_bgr(96, 58, 18); // 外海深蓝
+
+    for (int r = 0; r < gh; ++r) {
+        const int py0 = ((r + pad_top_chunks * 16) * chunk_h_px) / 16;
+        const int py1 = ((r + 1 + pad_top_chunks * 16) * chunk_h_px) / 16;
+        for (int c = 0; c < gw; ++c) {
+            const int px0 = ((c + pad_left_chunks * 16) * chunk_w_px) / 16;
+            const int px1 = ((c + 1 + pad_left_chunks * 16) * chunk_w_px) / 16;
+            const petit::Rect cell_rc{px0, py0, std::max(1, px1 - px0), std::max(1, py1 - py0)};
+            if (fusion.layers.get(bpp::Layer::Fishing).at(c, r)) {
+                unrect.fill_rect_bgr(cell_rc, 148, 126, 62);
+            } else if (fusion.layers.get(bpp::Layer::Beach).at(c, r)) {
+                unrect.fill_rect_bgr(cell_rc, 146, 204, 224);
+            } else if (fusion.layers.get(bpp::Layer::OpenArea).at(c, r)) {
+                unrect.fill_rect_bgr(cell_rc, 68, 152, 92);
+            } else if (fusion.layers.get(bpp::Layer::SeaCatchingArea).at(c, r)) {
+                unrect.fill_rect_bgr(cell_rc, 172, 164, 74); // 翡翠青绿浅水（不得混淆干陆地配准！）
+            }
+        }
+    }
+    // 叠加 16x16 荧光绿区块网格线
+    for (int kx = 0; kx <= raw_cx; ++kx) {
+        const int x = std::clamp(kx * chunk_w_px, 0, unrect.width() - 2);
+        unrect.fill_rect_bgr({x, 0, 2, unrect.height()}, 45, 238, 158);
+    }
+    for (int ky = 0; ky <= raw_cy; ++ky) {
+        const int y = std::clamp(ky * chunk_h_px, 0, unrect.height() - 2);
+        unrect.fill_rect_bgr({0, y, unrect.width(), 2}, 45, 238, 158);
+    }
+
+    const auto aligned = bpp::align_and_rectify_pano_to_cache(unrect.view(), fusion, {}, /*target_cell_px=*/16);
+    EXPECT_TRUE(aligned.ok());
+    EXPECT_TRUE(aligned.value.aligned);
+    EXPECT_EQ(aligned.value.chunks_x, 13);
+    EXPECT_EQ(aligned.value.chunks_y, 9);
+    EXPECT_EQ(aligned.value.residual_col_cells, 0);
+    EXPECT_EQ(aligned.value.residual_row_cells, 0);
+    EXPECT_TRUE(aligned.value.iou_island >= 0.94);
+    EXPECT_EQ(aligned.value.rectified_bgr.width(), 208 * 16);
+    EXPECT_EQ(aligned.value.rectified_bgr.height(), 144 * 16);
+
+    // 验证 1:1 逐格融合：内陆 3D 房屋孔洞->Building，池塘->WaterDeep，可涉水浅滩->Walkable，且过滤可走草地上的 2D 伪建筑！
+    GridData visual{};
+    visual.width = gw;
+    visual.height = gh;
+    visual.tile_size_px = 16.0;
+    visual.cells.assign(total, static_cast<std::uint8_t>(GridCellKind::Walkable));
+    // 在完全可通行的草地 (60..66, 45..51) 注入一块 2D 误检伪建筑（NVDB coverage=1.0 -> 必须被过滤回 Walkable！）
+    for (int r = 45; r < 51; ++r) {
+        for (int c = 60; c < 66; ++c) {
+            visual.set(c, r, GridCellKind::Building);
+        }
+    }
+    visual.set(55, 55, GridCellKind::Trunk);
+
+    GridData fused_grid = bpp::terrain_model_to_grid_data(fusion.model);
+    bpp::apply_exact_cache_nav_fusion(fused_grid, fusion, &visual);
+    EXPECT_EQ(fused_grid.get(120, 75), GridCellKind::Building);  // 内陆 NVDB 房屋孔洞封禁为 Building
+    EXPECT_EQ(fused_grid.get(90, 60), GridCellKind::WaterDeep);  // Fishing 池塘封禁为 WaterDeep
+    EXPECT_EQ(fused_grid.get(176, 80), GridCellKind::Walkable);  // SeaCatchingArea 浅滩放行为 Walkable
+    EXPECT_EQ(fused_grid.get(62, 48), GridCellKind::Walkable);   // 无 NVDB 孔洞支撑的 2D 伪建筑被剔除
+    EXPECT_EQ(fused_grid.get(55, 55), GridCellKind::Trunk);      // 真实视觉树干保留
+}
+
+// 17. SDK shared_prefs 登录 UID 解析、未烘焙矩形模板缓存剔除与 save_debug_tiles 配置解析。
+PETIT_TEST(ActiveAccountUidXmlParsingUnbakedTemplateFilterAndSaveDebugTilesConfig) {
+    const std::string xml =
+        "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n"
+        "<map>\n"
+        "    <string name=\"other_key\">999</string>\n"
+        "    <string name=\"uid_for_jpush\">102863335</string>\n"
+        "</map>\n";
+    EXPECT_EQ(petit::nav::bpp::parse_uid_from_sdk_prefs_xml(xml), std::string("102863335"));
+
+    // 模拟 2_10000032 未烘焙模板（Beach 铺满 190x138=26220 格，但 Navmesh 仅覆盖 3400 格 < 22%）
+    petit::nav::bpp::CacheFusion unbaked{};
+    unbaked.grid = petit::nav::bpp::WorldGrid{};
+    for (std::size_t i = 0; i < petit::nav::bpp::kLayerCount; ++i) {
+        unbaked.layers.masks[i] = petit::nav::bpp::LayerMask::filled(208, 144, false);
+        unbaked.layers.present[i] = true;
+    }
+    unbaked.nav.width = 208;
+    unbaked.nav.height = 144;
+    unbaked.nav.heights.assign(208u * 144u, std::numeric_limits<float>::quiet_NaN());
+    unbaked.nav.coverage.assign(208u * 144u, 0.0f);
+    for (int r = 3; r < 141; ++r) {
+        for (int c = 9; c < 199; ++c) {
+            unbaked.layers.masks[static_cast<std::size_t>(petit::nav::bpp::Layer::Beach)].set(c, r, true);
+        }
+    }
+    for (int r = 50; r < 100; ++r) {
+        for (int c = 70; c < 138; ++c) {
+            const auto idx = static_cast<std::size_t>(r * 208 + c);
+            unbaked.nav.heights[idx] = 0.2f;
+            unbaked.nav.coverage[idx] = 1.0f;
+        }
+    }
+    EXPECT_TRUE(petit::nav::bpp::is_unbaked_template_fusion(unbaked));
+
+    const auto init_cfg = petit::nav::IslandMapInitConfig::from_json(
+        R"({"sweep_mode":"flat_grid","save_debug_tiles":true})");
+    EXPECT_TRUE(init_cfg.save_debug_tiles);
+    const auto upd_cfg = petit::nav::IslandMapUpdateConfig::from_json(
+        R"({"save_debug_tiles":true})");
+    EXPECT_TRUE(upd_cfg.save_debug_tiles);
 }

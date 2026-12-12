@@ -36,6 +36,18 @@ inline void emit_err(TaskContext& ctx, std::string_view msg) {
     ctx.emit_log(std::string("[err] ") + std::string(msg));
 }
 
+// 仅在 Debug 打包（PETIT_DEBUG_LOG=1）时编译进二进制的详细诊断日志宏；Release 打包在预处理阶段彻底剥离（零字符串/零分支开销）。
+#ifdef PETIT_DEBUG_LOG
+inline void emit_debug(TaskContext& ctx, std::string_view msg) {
+    ctx.emit_log(std::string("[DBG] ") + std::string(msg));
+}
+#define PETIT_DBG_LOG(ctx, msg_expr) ::petit::detail::emit_debug((ctx), (msg_expr))
+#define PETIT_IF_DEBUG(...) __VA_ARGS__
+#else
+#define PETIT_DBG_LOG(ctx, msg_expr) ((void)0)
+#define PETIT_IF_DEBUG(...)
+#endif
+
 /**
  * 训练数据采集请求：agent 只发事件与判决依据，截帧与落盘在 Kotlin 侧
  *
@@ -199,11 +211,32 @@ inline bool is_phone_menu_open(TaskContext& ctx, const ImageView& frame) {
             return true;
         }
     }
-    const auto apps = ocr_roi(ctx, frame, ctx.mapper->roi("phone_apps"));
+    const Rect apps_roi = ctx.mapper->roi("phone_apps");
+    const auto apps = ocr_roi(ctx, frame, apps_roi);
+    if (apps.empty()) return false;
+    // 主世界左侧常驻追踪栏（"· 备忘录暂无追踪" + "[→] 查看备忘录"）在手机菜单真正打开时会被面板完全遮挡；
+    // 而在 3D 主世界中，phone_apps (x=95..620) 左边界恰好把 "查看备忘录" 截断为 box.x≈95 的独立 "备忘录"，
+    // 一旦误判为手机菜单已打开，点击 (83,71) 反而会把主世界左上手机钮点开并陷入无限开关循环。
+    if (find_ocr_any(apps, {"暂无追踪", "查看备忘", "备忘录暂无"}, /*exact=*/false).has_value()) {
+        return false;
+    }
+    const double sc = std::max(0.25, ctx.mapper->scale());
+    const int left_clip_max_x = apps_roi.x + std::max(8, static_cast<int>(std::lround(18.0 * sc)));
+    const int min_app_icon_x = apps_roi.x + std::max(12, static_cast<int>(std::lround(28.0 * sc)));
+    std::vector<OcrHit> inner_apps;
+    inner_apps.reserve(apps.size());
+    for (const auto& h : apps) {
+        if (h.box.x <= left_clip_max_x && h.text.find("备忘录") != std::string::npos) {
+            return false;
+        }
+        if (h.box.x >= min_app_icon_x) {
+            inner_apps.push_back(h);
+        }
+    }
     return find_ocr_any(
-               apps,
-               {"奇物商城", "星海唤舟", "络米足迹", "万象收藏", "星订单", "小栖地", "活动中心", "备忘录", "穿搭", "友呼"},
-               /*exact=*/true)
+               inner_apps,
+               {"奇物商城", "星海唤舟", "络米足迹", "万象收藏", "星订单", "小栖地", "活动中心", "穿搭", "友呼"},
+               /*exact=*/false)
         .has_value();
 }
 

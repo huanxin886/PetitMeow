@@ -27,13 +27,13 @@ $agentBuild = Join-Path $PSScriptRoot "build-agent.ps1"
 $sw = [Diagnostics.Stopwatch]::StartNew()
 
 if ($HostOnly) {
-    Write-Host "[fast] 宿主机编译（不跑 ctest）..."
-    & pwsh -NoProfile -File $agentBuild -HostOnly -SkipTests
+    Write-Host "[fast] 宿主机编译（DebugPackage 启用详细诊断日志，不跑 ctest）..."
+    & pwsh -NoProfile -File $agentBuild -HostOnly -SkipTests -DebugPackage
     if ($LASTEXITCODE -ne 0) { throw "宿主机编译失败。" }
 } else {
-    Write-Host "[fast] 交叉编译 agent .so（arm64-v8a + x86_64，不跑 ctest）..."
-    # 两 ABI 都要有：profile 的 agent.abi 两个都列，缺一个打包阶段就会失败
-    & pwsh -NoProfile -File $agentBuild -AndroidOnly -SkipTests -Abi all
+    Write-Host "[fast] 交叉编译 debug agent .so（arm64-v8a + x86_64，启用 PETIT_DEBUG_LOG，不跑 ctest）..."
+    # 两 ABI 都要有：profile 的 agent.abi 两个都列，缺一个打包阶段就会失败；fast-build 仅用于 assembleDebug，开启 -DebugPackage
+    & pwsh -NoProfile -File $agentBuild -AndroidOnly -SkipTests -DebugPackage -Abi all
     if ($LASTEXITCODE -ne 0) { throw "agent 交叉编译失败。" }
 
     Write-Host "[fast] 打包 debug APK..."

@@ -511,18 +511,18 @@ PETIT_TEST(V7RealOrtModelsEndToEndAndParity) {
         }
     }
 
-    // ---- 3. FishDetectorOnnx 端到端与 Python ORT 1.32.0 基线对齐 ----
+    // ---- 3. FishDetectorOnnx (v4_final_best, MaaPetit PR #308) 端到端与 ORT 基线对齐 ----
     const auto t4 = std::chrono::steady_clock::now();
     const auto fish_boxes = bundle.fish.detect(frame.view(), 0.20, 0.26, 0.45);
     const auto t5 = std::chrono::steady_clock::now();
     EXPECT_TRUE(!fish_boxes.empty());
     EXPECT_EQ(fish_boxes[0].class_id, 0);
     EXPECT_FALSE(fish_boxes[0].is_gold);
-    EXPECT_NEAR(fish_boxes[0].score, 0.6340944766998291, 1e-3);
+    EXPECT_NEAR(fish_boxes[0].score, 0.742119, 1e-3);
     const double det_cx = 0.5 * (fish_boxes[0].x1 + fish_boxes[0].x2);
     const double det_cy = 0.5 * (fish_boxes[0].y1 + fish_boxes[0].y2);
-    EXPECT_NEAR(det_cx, 901.088, 1.0);
-    EXPECT_NEAR(det_cy, 361.978, 1.0);
+    EXPECT_NEAR(det_cx, 899.720, 1.0);
+    EXPECT_NEAR(det_cy, 361.781, 1.0);
 
     double fish_max_err = 0.0;
     {
@@ -535,11 +535,11 @@ PETIT_TEST(V7RealOrtModelsEndToEndAndParity) {
         EXPECT_TRUE(raw_fish.run_float("images", fish_in.data(), {1, 3, 384, 640}, "output0", out_data, out_shape));
         EXPECT_EQ(out_data.size(), std::size_t{6u * 5040u});
         constexpr std::array<double, 6> kPyTopF = {
-            450.5440368652344, 192.98924255371094, 46.82427978515625,
-            32.8916015625, 0.6340944766998291, 0.00010737776756286621};
+            449.60284423828125, 192.97601318359375, 40.509307861328125,
+            28.326217651367188, 0.6680713891983032, 9.715557098388672e-06};
         constexpr std::array<double, 6> kPyTopG = {
-            449.9718017578125, 192.74139404296875, 47.137115478515625,
-            33.441680908203125, 0.46009746193885803, 0.0008180141448974609};
+            449.80828857421875, 192.85992431640625, 40.61529541015625,
+            28.56292724609375, 0.6616329550743103, 6.884336471557617e-06};
         for (int a = 0; a < 6; ++a) {
             const double vf = static_cast<double>(out_data[static_cast<std::size_t>(a * 5040 + 1977)]);
             const double vg = static_cast<double>(out_data[static_cast<std::size_t>(a * 5040 + 2056)]);

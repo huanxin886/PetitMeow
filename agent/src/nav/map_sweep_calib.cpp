@@ -654,15 +654,18 @@ Result<SweepCaptureResult> capture_adaptive_ocean_tiles(TaskContext& ctx,
     return Result<SweepCaptureResult>::success(std::move(out));
 }
 
-// PR #54 Tier-A 最大放大 '+' 网格逐格扫图：
-// 先抓中心帧 -> 推至西南角 (S -> W) -> 由南向北蛇形 (E / N / W / N) 无惯性逐格截取 _SAFE_CROP，确保覆盖完整岛屿。
+// PR #54 / BPP Tier-A 最大放大 '+' 网格全边界无残缺逐格扫图：
+// 严格对齐 BetterPetitPlanet MapScannerService::RunLiveScanAsync：
+// 1) 严禁凭单帧海湾水占比提前停扫（否则遇海湾/半岛凹陷会漏扫整片外侧区块，导致上下左右残缺）；
+// 2) 先向南持续拖动直至连续 2 次停滞确认触达 M 图南物理边界，再向西连续 2 次停滞确认西物理边界；
+// 3) 从真实西南角 (SW) 起步按偶数行向东、奇数行向西逐格拖动至东/西物理边界（连续 2 次停滞确认），行尾向北推进一行直至北物理边界。
 Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
                                                               int max_cols,
                                                               int max_rows,
                                                               double foot_offset_px,
                                                               std::string& io_self_name) {
-    max_cols = std::clamp(max_cols, 2, 12);
-    max_rows = std::clamp(max_rows, 2, 16);
+    max_cols = std::clamp(max_cols, 2, 26);
+    max_rows = std::clamp(max_rows, 2, 24);
 
     auto first = ctx.frames->capture();
     if (!first.ok() || first.value.empty()) {
@@ -671,7 +674,7 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
 
     SweepCaptureResult out{};
     out.center_frame = first.value;
-    out.south_stop_reason = "flat_grid_sw_serpentine";
+    out.south_stop_reason = "flat_grid_sw_full_boundary";
 
     const int fw = out.center_frame.width();
     const int fh = out.center_frame.height();
@@ -681,67 +684,97 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
     const auto name_cb = make_name_ocr_cb(ctx);
     const auto full_cb = make_full_ocr_cb(ctx);
 
-    // 保留 ~44% 安全裁剪区重叠度，确保相邻两格至少共享 1~2 条绿色 16x16 区域负荷网格线。
+    // 保留 >=50% 安全裁剪区高重叠度，确保相邻两格共享 1~2 条完整 16x16 绿色区域负荷网格线且不漏边。
     const int cx = safe_crop.x + safe_crop.w / 2;
     const int cy = safe_crop.y + safe_crop.h / 2;
-    const int half_h = std::max(28, static_cast<int>(std::lround(safe_crop.w * 0.26)));
-    const int half_v = std::max(24, static_cast<int>(std::lround(safe_crop.h * 0.25)));
+    const int half_h = std::max(28, static_cast<int>(std::lround(safe_crop.w * 0.24)));
+    const int half_v = std::max(24, static_cast<int>(std::lround(safe_crop.h * 0.26)));
 
-    // 视角向 dr(+1=南/-1=北), dc(+1=东/-1=西) 移动一步：手指反向拖动。
-    auto pan_cell = [&](int dr, int dc) {
-        const int x0 = cx + dc * half_h;
-        const int x1 = cx - dc * half_h;
-        const int y0 = cy + dr * half_v;
-        const int y1 = cy - dr * half_v;
-        swipe_map_no_inertia(ctx, x0, y0, x1, y1, 320);
-        sleep_interruptible(ctx, 0.25);
+    // 对齐 BPP MapUiInspector::IsStalled：1/8 面积下采样压制海浪/雪花粒子，mean <= 3.0 且 P75 <= 2.0 判为相机触界停滞。
+    auto is_flat_stalled = [&](const ImageView& a, const ImageView& b) -> bool {
+        if (a.empty() || b.empty() || a.width() != b.width() || a.height() != b.height()) return false;
+        const Rect rc = safe_crop.clamped(a.width(), a.height());
+        if (rc.w < 16 || rc.h < 16) return is_strip_unchanged(a, b, rc);
+        const Image sa = resize(a.subview(rc), std::max(4, rc.w / 8), std::max(4, rc.h / 8), InterpMode::Area);
+        const Image sb = resize(b.subview(rc), sa.width(), sa.height(), InterpMode::Area);
+        const int ch = std::min(sa.channels(), sb.channels());
+        std::vector<int> diffs;
+        diffs.reserve(static_cast<std::size_t>(sa.width() * sa.height() * ch));
+        long long sum = 0;
+        for (int y = 0; y < sa.height(); ++y) {
+            const std::uint8_t* ra = sa.row(y);
+            const std::uint8_t* rb = sb.row(y);
+            for (int x = 0; x < sa.width() * ch; ++x) {
+                const int d = std::abs(static_cast<int>(ra[x]) - static_cast<int>(rb[x]));
+                diffs.push_back(d);
+                sum += d;
+            }
+        }
+        if (diffs.empty()) return false;
+        const double mean_d = static_cast<double>(sum) / static_cast<double>(diffs.size());
+        if (mean_d > 3.0) return false;
+        const std::size_t p75_idx = (diffs.size() * 3u) / 4u;
+        std::nth_element(diffs.begin(), diffs.begin() + static_cast<std::ptrdiff_t>(p75_idx), diffs.end());
+        return diffs[p75_idx] <= 2;
     };
 
-    auto side_land_ratio = [&](const Image& img, int side) -> double {
-        const auto br = compute_outer_border_land_ratios({{img, 0, 0, std::nullopt}}, band_px, safe_crop);
-        if (side == 0) return br.north;
-        if (side == 1) return br.south;
-        if (side == 2) return br.west;
-        return br.east;
+    // 视角向 dr(+1=南/-1=北), dc(+1=东/-1=西) 移动一步：手指反向无惯性拖动（终点已含 80ms 驻留消惯性）。
+    auto pan_cell = [&](int dr, int dc, double scale_mult = 1.0) {
+        const int hh = std::max(20, static_cast<int>(std::lround(half_h * scale_mult)));
+        const int hv = std::max(18, static_cast<int>(std::lround(half_v * scale_mult)));
+        const int x0 = std::clamp(cx + dc * hh, safe_crop.x + 8, safe_crop.right() - 8);
+        const int x1 = std::clamp(cx - dc * hh, safe_crop.x + 8, safe_crop.right() - 8);
+        const int y0 = std::clamp(cy + dr * hv, safe_crop.y + 8, safe_crop.bottom() - 8);
+        const int y1 = std::clamp(cy - dr * hv, safe_crop.y + 8, safe_crop.bottom() - 8);
+        swipe_map_no_inertia(ctx, x0, y0, x1, y1, 210);
+        sleep_interruptible(ctx, 0.14);
     };
 
-    // 1. 先推到西南角（先向南触海/触底，再向西触海/触边）。
+    // 1. 归位西南角 (SW)：大步幅 (1.45x) 连续推至南物理边界与西物理边界（连续 2 次停滞确认触底，绝不半途停在海湾）。
     Image cur = out.center_frame;
-    for (int i = 0; i < max_rows && !ctx.should_stop(); ++i) {
-        if (side_land_ratio(cur, /*S=*/1) < 0.04 && side_land_ratio(cur, /*N=*/0) < 0.10 && i >= 2) break;
-        const Image prev = cur;
-        pan_cell(+1, 0);
-        auto cap = ctx.frames->capture();
-        if (!cap.ok() || cap.value.empty()) break;
-        cur = std::move(cap.value);
-        if (is_strip_unchanged(prev.view(), cur.view(), safe_crop)) break;
-    }
-    for (int i = 0; i < max_cols && !ctx.should_stop(); ++i) {
-        if (side_land_ratio(cur, /*W=*/2) < 0.04 && side_land_ratio(cur, /*E=*/3) < 0.10 && i >= 2) break;
-        const Image prev = cur;
-        pan_cell(0, -1);
-        auto cap = ctx.frames->capture();
-        if (!cap.ok() || cap.value.empty()) break;
-        cur = std::move(cap.value);
-        if (is_strip_unchanged(prev.view(), cur.view(), safe_crop)) break;
+    {
+        int south_stalls = 0;
+        for (int i = 0; i < std::max(14, max_rows) && !ctx.should_stop(); ++i) {
+            const Image prev = cur;
+            pan_cell(+1, 0, 1.45);
+            auto cap = ctx.frames->capture();
+            if (!cap.ok() || cap.value.empty()) break;
+            cur = std::move(cap.value);
+            if (is_flat_stalled(prev.view(), cur.view())) {
+                if (++south_stalls >= 2) break;
+            } else {
+                south_stalls = 0;
+            }
+        }
+        int west_stalls = 0;
+        for (int i = 0; i < std::max(14, max_cols) && !ctx.should_stop(); ++i) {
+            const Image prev = cur;
+            pan_cell(0, -1, 1.45);
+            auto cap = ctx.frames->capture();
+            if (!cap.ok() || cap.value.empty()) break;
+            cur = std::move(cap.value);
+            if (is_flat_stalled(prev.view(), cur.view())) {
+                if (++west_stalls >= 2) break;
+            } else {
+                west_stalls = 0;
+            }
+        }
     }
 
-    // 2. 从西南角开始蛇形逐行向北逐格拍摄。
+    // 2. 从真实西南角锚点起步蛇形逐行向北逐格拍摄，每行均扫至东/西物理止点，直至北物理止点（连续 2 次停滞确认）。
     int cur_c = 0;
     int min_c = 0, max_c = 0;
     int max_south_r = 0;
-    bool seen_any_island_land = false;
+    const FullOcrCallback empty_full_cb{};
 
     auto record_cell = [&](int r_from_south, int c, const Image& img) {
-        const auto ahit = detect_player_for_mask(img.view(), name_cb, full_cb, io_self_name, foot_offset_px);
+        // 逐瓦片扫图禁用全屏兜底 OCR（避免在 ~100 张纯海瓦片上各跑一次 1.5s 全屏 PP-OCR 导致扫图耗时 400s+）；
+        // 仅在检出橙白箭头候选时局部跑名牌 name_cb，既精准抹除玩家图标又保持毫秒级帧率。
+        const auto ahit = detect_player_for_mask(img.view(), name_cb, empty_full_cb, io_self_name, foot_offset_px);
         if (ahit.has_value() &&
             (!out.player_tile_hit.has_value() || ahit->confidence > out.player_tile_hit->confidence)) {
             out.player_tile_idx = out.tiles.size();
             out.player_tile_hit = ahit;
-        }
-        const auto br = compute_outer_border_land_ratios({{img, 0, 0, std::nullopt}}, band_px, safe_crop);
-        if (std::max({br.north, br.south, br.west, br.east}) >= 0.08) {
-            seen_any_island_land = true;
         }
         min_c = std::min(min_c, c);
         max_c = std::max(max_c, c);
@@ -749,42 +782,36 @@ Result<SweepCaptureResult> capture_flat_grid_serpentine_tiles(TaskContext& ctx,
         out.tiles.push_back({img, c, r_from_south, player_mask_from_hit(ahit, fw, fh)});
     };
 
+    auto advance_checked = [&](int dr, int dc, Image& io_cur) -> bool {
+        const Image ref = io_cur;
+        for (int attempt = 0; attempt < 2 && !ctx.should_stop(); ++attempt) {
+            pan_cell(dr, dc, 1.0);
+            auto cap = ctx.frames->capture();
+            if (!cap.ok() || cap.value.empty()) return false;
+            io_cur = std::move(cap.value);
+            if (!is_flat_stalled(ref.view(), io_cur.view())) {
+                return true;
+            }
+        }
+        return false;
+    };
+
     for (int r_s = 0; r_s < max_rows && !ctx.should_stop(); ++r_s) {
         const int dc = ((r_s % 2) == 0) ? +1 : -1;
-        bool row_has_north_land = false;
         record_cell(r_s, cur_c, cur);
-        if (side_land_ratio(cur, /*N=*/0) >= 0.025) row_has_north_land = true;
 
         for (int step = 1; step < max_cols && !ctx.should_stop(); ++step) {
-            const int lead_side = (dc > 0) ? /*E=*/3 : /*W=*/2;
-            if (seen_any_island_land && step >= 3 && side_land_ratio(cur, lead_side) < 0.03 &&
-                side_land_ratio(cur, /*N=*/0) < 0.05 && side_land_ratio(cur, /*S=*/1) < 0.05) {
-                break;
+            if (!advance_checked(0, dc, cur)) {
+                break; // 连续 2 次确认抵达东/西物理边界
             }
-            const Image prev = cur;
-            pan_cell(0, dc);
-            auto cap = ctx.frames->capture();
-            if (!cap.ok() || cap.value.empty()) break;
-            cur = std::move(cap.value);
-            if (is_strip_unchanged(prev.view(), cur.view(), safe_crop)) break;
             cur_c += dc;
             record_cell(r_s, cur_c, cur);
-            if (side_land_ratio(cur, /*N=*/0) >= 0.025) row_has_north_land = true;
         }
 
-        if (seen_any_island_land && r_s >= 4 && !row_has_north_land) {
-            out.south_stop_reason = "north_ocean_reached";
-            break;
-        }
         if (r_s + 1 >= max_rows || ctx.should_stop()) break;
-        const Image prev_row = cur;
-        pan_cell(-1, 0); // 向北推进一行
-        auto cap_n = ctx.frames->capture();
-        if (!cap_n.ok() || cap_n.value.empty()) break;
-        cur = std::move(cap_n.value);
-        if (is_strip_unchanged(prev_row.view(), cur.view(), safe_crop)) {
+        if (!advance_checked(-1, 0, cur)) {
             out.south_stop_reason = "north_physical_edge";
-            break;
+            break; // 连续 2 次确认抵达北物理边界，全岛 13x9 区块完整采集完毕
         }
     }
 

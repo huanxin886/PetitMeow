@@ -233,13 +233,15 @@ std::vector<CacheSnapshot> enumerate_valid_sets(
 CacheDiscovery discover_cache_snapshots(
     const MapKey& key = {},
     const std::filesystem::path& game_path = {},
-    std::string_view android_package = "com.miHoYo.Planet");
+    std::string_view android_package = "com.miHoYo.Planet",
+    std::string_view preferred_uid = {});
 
 Result<CacheSnapshot> sync_read_only_snapshot(
     const std::filesystem::path& destination_root,
     const MapKey& key = {},
     const std::filesystem::path& game_path = {},
-    std::string_view android_package = "com.miHoYo.Planet");
+    std::string_view android_package = "com.miHoYo.Planet",
+    std::string_view preferred_uid = {});
 
 // 权限不足时通过 root（su）把源缓存复制到 app 可读目录；agent 本身以 shell 身份运行时
 // 直接读即可。复制按 (size, mtime) 增量判断，未变化文件不会重复拷贝。
@@ -248,7 +250,23 @@ Result<bool> privileged_copy_file(const std::filesystem::path& source,
 
 // 从已同步快照目录加载最近一次可用快照（游戏缓存被拒/卸载后的 B 侧兜底）。
 Result<CacheSnapshot> load_synced_snapshot(const std::filesystem::path& destination_root,
-                                           const MapKey& key = {});
+                                           const MapKey& key = {},
+                                           std::string_view preferred_uid = {});
+
+// 解析当前游戏内实际登录账号 UID（Android shared_prefs mihoyo_sdk_preference.xml uid_for_jpush / active_uid.txt / OCR 兜底）。
+std::string parse_uid_from_sdk_prefs_xml(std::string_view xml_text);
+std::string resolve_active_account_uid(const std::filesystem::path& snapshot_root = {},
+                                       const std::filesystem::path& game_path = {},
+                                       std::string_view android_package = "com.miHoYo.Planet");
+Result<bool> save_active_account_uid(const std::filesystem::path& snapshot_root,
+                                     std::string_view uid);
+
+// 单次同步并动态枚举指定 scene 下的所有完整地图缓存键（优先当前活跃 UID 与最新修改时间戳）。
+std::vector<MapKey> discover_scene_map_keys(const std::filesystem::path& snapshot_root,
+                                            int scene = 2,
+                                            const std::filesystem::path& game_path = {},
+                                            std::string_view android_package = "com.miHoYo.Planet",
+                                            std::string_view preferred_uid = {});
 
 Result<LayerMasks> load_btid_masks(const CacheSnapshot& snapshot,
                                    const MapKey& key,
@@ -281,12 +299,46 @@ Result<CacheFusion> build_fusion_from_game_cache(
     const MapKey& key = {},
     const std::filesystem::path& game_path = {},
     std::string_view android_package = "com.miHoYo.Planet",
-    int cell_px = 32);
+    int cell_px = 32,
+    std::string_view preferred_uid = {});
+
+// 识别未烘焙的整块矩形模板缓存（如 2_10000032 Beach=26403 但 Navmesh 覆盖率 < 22%）。
+bool is_unbaked_template_fusion(const CacheFusion& fusion) noexcept;
 
 GridData terrain_model_to_grid_data(const TerrainModel& model);
 
 // A+B 时保留 A 侧视觉障碍（树干/建筑），B 侧只提供地形/高程/水陆。
 void overlay_visual_obstacles(GridData& base, const GridData& visual);
+
+// PR #54 commit 5abb3f3：1:1 逐格融合 NVDB + BTID（封禁真实内陆 3D 障碍孔洞与池塘/无桥河道，放行可涉水浅滩，并用 NVDB 过滤 2D 伪建筑）。
+void apply_exact_cache_nav_fusion(GridData& base,
+                                  const CacheFusion& fusion,
+                                  const GridData* visual = nullptr);
+
+// PR #54 align_chunk_grid_to_world + rectify_to_square_chunks：
+// 基于未拉正拼接全景图中的 16x16 绿色区块网格线，直接与完整 WorldGrid 做逐区块晶格锁定 + ±4 格逐格核验 + 单次分段正方形重采样。
+struct AlignedChunkRectifyResult {
+    bool aligned = false;
+    Image rectified_bgr;
+    Image valid_mask;
+    double tile_size_px = 0.0;
+    double raw_chunk_dx = 0.0;
+    double raw_chunk_dy = 0.0;
+    int chunks_x = 0;
+    int chunks_y = 0;
+    int residual_col_cells = 0;
+    int residual_row_cells = 0;
+    double alignment_score = 0.0;
+    double iou_island = 0.0;
+    std::vector<double> x_lines;
+    std::vector<double> y_lines;
+};
+
+Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
+    const ImageView& unrectified_pano_bgr,
+    const CacheFusion& fusion,
+    const ImageView& unrectified_valid_mask = {},
+    int target_cell_px = 0);
 
 Result<bool> save_terrain_model_sidecar(const std::filesystem::path& island_dir,
                                         const TerrainModel& model,
@@ -314,13 +366,33 @@ struct PanoGridMapping {
     double scale_y = 0.0;
     double anisotropy = 0.0;
     bool used_land_bbox = false;
+    bool chunk_locked = false;
+    double iou_non_deep = 0.0;
+    double iou_dry_land = 0.0;
     Rect world_land_bbox{};
     Rect pano_land_bbox{};
 };
 
+struct ChunkLatticeHint {
+    bool valid = false;
+    double tile_size_px = 0.0;
+    double phase_x_px = 0.0;
+    double phase_y_px = 0.0;
+};
+
+Result<bool> save_terrain_model_sidecar(const std::filesystem::path& island_dir,
+                                        const TerrainModel& model,
+                                        const CacheFusion* fusion,
+                                        const PanoGridMapping& mapping,
+                                        std::string_view rebuild_tier = {},
+                                        bool terrain_only = false);
+
 Result<PanoGridMapping> estimate_pano_grid_mapping(const ImageView& pano_bgr,
-                                                   const TerrainModel& model);
-PanoGridMapping full_frame_pano_grid_mapping(const ImageView& pano_bgr);
+                                                   const TerrainModel& model,
+                                                   const ChunkLatticeHint& chunk_hint = {});
+PanoGridMapping full_frame_pano_grid_mapping(const ImageView& pano_bgr,
+                                             int grid_w = kWorldGridWidth,
+                                             int grid_h = kWorldGridHeight);
 std::string terrain_stats_json(const TerrainModel& model,
                                const CacheFusion* fusion,
                                const PanoGridMapping* mapping,

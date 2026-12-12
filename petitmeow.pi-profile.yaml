@@ -13,6 +13,7 @@ include:
   - LICENSE
   - THIRD_PARTY_NOTICES.md
   - resource/**
+  - resource_1080p/**
 
 # 额外排除项；精简无模型包由 Gradle -PbundleModels=false 或 scripts/build-resource-pack.ps1 -NoModels 控制
 exclude: []

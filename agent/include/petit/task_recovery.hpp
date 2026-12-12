@@ -36,6 +36,13 @@ struct DialogueRecoveryResult {
 // 检测暖米白居中模态弹窗（文本输入弹窗 / 确认弹窗），排除全屏纯白/浅灰底色误报。
 bool is_text_input_modal_open(const ImageView& frame_bgr, const CoordMapper& mapper);
 
+// 零 OCR 极速检测是否误入「拍照模式」（右侧深炭底条 x∈[1196,1280] + 中部纯白圆形快门钮 (1222,360)），
+// 命中时点击右上角退出门钮 (1228,38) 即可退回主世界，防止巡海在拍照界面空手死循环。
+bool is_photo_mode_open(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept;
+bool dismiss_photo_mode_if_open(TaskContext& ctx,
+                                const ImageView& frame_bgr,
+                                VirtualJoystick* stick = nullptr);
+
 // 检查底部播报区域 OCR 是否命中「每日星光播报 / 星光播报 / 每日播报 / 嗒啦」等播报关键词（同时排除付费禁词）。
 bool has_broadcast_ocr_keyword(TaskContext& ctx, const ImageView& frame);
 
@@ -44,6 +51,9 @@ int count_water_deep_cells(const nav::WeightedTraversableGrid& grid) noexcept;
 
 // 自动将镜头压至顶部全俯视角（真机实测极性：+dy 压向全俯视，-dy 抬向天空）。
 bool lock_top_down_pitch(TaskContext& ctx, VirtualJoystick& stick, int passes = 5);
+
+// 检测右下角或右上角的引导/赛季遮罩「跳过」按钮（如沐雪季引导页 (1155,650)），命中返回点击坐标。
+std::optional<Point> find_corner_skip_button(TaskContext& ctx, const ImageView& fv);
 
 // 全局误触发对话 / 呼叫救援 / 来电 / 每日星光播报自愈引擎：
 // - 未触发任何异常交互态时零额外耗时极速返回 {was_blocked=false, recovered=true}；

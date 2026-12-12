@@ -15,7 +15,8 @@
       "run_auto_calibration": false,
       "assume_min_zoom": false,
       "manual_zoom_grace_s": 8,
-      "fallback_island_name": "island"
+      "fallback_island_name": "island",
+      "save_debug_tiles": false
     },
     "timeout": 600000
   },
@@ -34,7 +35,8 @@
       "tile_size_px": 32.0,
       "fruit_match_radius_tiles": 0.45,
       "assume_min_zoom": false,
-      "manual_zoom_grace_s": 8
+      "manual_zoom_grace_s": 8,
+      "save_debug_tiles": false
     },
     "timeout": 600000
   },

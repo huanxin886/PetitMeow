@@ -116,6 +116,7 @@ Result<bool> BobberDetector::load_from_resolver(const ResourceResolver& resolver
         auto img = load_png_file(*p);
         if (img.ok()) {
             hit_hp_ = make_whiteness_highpass(to_bgr24(img.value.view()).view());
+            hit_tpl_scale_ = resolver.resolve_image_scale_factor("fishing/cast_bobber_hit.png");
             ++loaded;
         }
     }
@@ -123,6 +124,7 @@ Result<bool> BobberDetector::load_from_resolver(const ResourceResolver& resolver
         auto img = load_png_file(*p);
         if (img.ok()) {
             miss_hp_ = make_whiteness_highpass(to_bgr24(img.value.view()).view());
+            miss_tpl_scale_ = resolver.resolve_image_scale_factor("fishing/cast_bobber_miss.png");
             ++loaded;
         }
     }
@@ -135,6 +137,8 @@ Result<bool> BobberDetector::load_from_resolver(const ResourceResolver& resolver
 void BobberDetector::set_templates(const Image& hit_tpl, const Image& miss_tpl) {
     hit_hp_ = hit_tpl.empty() ? Image{} : make_whiteness_highpass(to_bgr24(hit_tpl.view()).view());
     miss_hp_ = miss_tpl.empty() ? Image{} : make_whiteness_highpass(to_bgr24(miss_tpl.view()).view());
+    hit_tpl_scale_ = 1.0;
+    miss_tpl_scale_ = 1.0;
 }
 
 BobberState BobberDetector::classify_ring(const ImageView& bgr,
@@ -620,14 +624,24 @@ BobberHit BobberDetector::detect(const ImageView& frame_bgr,
 
     constexpr double kScales[6] = {0.80, 0.88, 0.96, 1.00, 1.08, 1.16};
 
+    const std::array<std::pair<const Image*, double>, 2> tpl_entries = {{
+        {&hit_hp_, hit_tpl_scale_},
+        {&miss_hp_, miss_tpl_scale_},
+    }};
+
     auto match_fullres_in_crop = [&](const ImageView& hp_view, int ox, int oy, BobberHit& out_best) {
-        for (const Image* tpl : {&hit_hp_, &miss_hp_}) {
+        for (const auto& [tpl, tpl_sc] : tpl_entries) {
             if (tpl->empty()) continue;
+            const double eff_ui = ui_s * tpl_sc;
             for (double sc : kScales) {
-                const int tw = std::max(6, static_cast<int>(std::lround(tpl->width() * sc * ui_s)));
-                const int th = std::max(6, static_cast<int>(std::lround(tpl->height() * sc * ui_s * v_scale)));
+                const double ratio_x = sc * eff_ui;
+                const int tw = std::max(6, static_cast<int>(std::lround(tpl->width() * ratio_x)));
+                const int th = std::max(6, static_cast<int>(std::lround(tpl->height() * ratio_x * v_scale)));
                 if (tw > hp_view.width() || th > hp_view.height()) continue;
-                const Image stpl = resize(tpl->view(), tw, th, InterpMode::Area);
+                const Image stpl = (tw == tpl->width() && th == tpl->height())
+                                       ? tpl->clone()
+                                       : resize(tpl->view(), tw, th,
+                                                ratio_x < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
                 const MatchResult mr = match_template_best(hp_view, stpl.view(), MatchMethod::CCoeffNormed);
                 if (mr.valid && mr.score > out_best.score) {
                     out_best.score = mr.score;
@@ -653,13 +667,16 @@ BobberHit BobberDetector::detect(const ImageView& frame_bgr,
             struct Peak { double score; int lx; int ly; };
             std::vector<Peak> peaks;
             constexpr double kCoarseFloor = kMatchThreshold - 0.16;
-            for (const Image* tpl : {&hit_hp_, &miss_hp_}) {
+            for (const auto& [tpl, tpl_sc] : tpl_entries) {
                 if (tpl->empty()) continue;
+                const double eff_ui = ui_s * tpl_sc;
                 for (double sc : kScales) {
-                    const int tw = std::max(6, static_cast<int>(std::lround(tpl->width() * sc * ui_s * 0.5)));
-                    const int th = std::max(6, static_cast<int>(std::lround(tpl->height() * sc * ui_s * v_scale * 0.5)));
+                    const double ratio_half = sc * eff_ui * 0.5;
+                    const int tw = std::max(6, static_cast<int>(std::lround(tpl->width() * ratio_half)));
+                    const int th = std::max(6, static_cast<int>(std::lround(tpl->height() * ratio_half * v_scale)));
                     if (tw > work_hp.width() || th > work_hp.height()) continue;
-                    const Image stpl = resize(tpl->view(), tw, th, InterpMode::Area);
+                    const Image stpl = resize(tpl->view(), tw, th,
+                                              ratio_half < 1.0 ? InterpMode::Area : InterpMode::Bilinear);
                     const MatchResult mr = match_template_best(work_hp.view(), stpl.view(), MatchMethod::CCoeffNormed);
                     if (mr.valid && mr.score >= kCoarseFloor) {
                         const int lx = static_cast<int>(std::lround((mr.location.x + tw * 0.5) * 2.0));

@@ -339,6 +339,8 @@ private:
 
     Image hit_hp_;
     Image miss_hp_;
+    double hit_tpl_scale_ = 1.0;
+    double miss_tpl_scale_ = 1.0;
     const ReticleClassifierAI* reticle_ai_ = nullptr;
 };
 

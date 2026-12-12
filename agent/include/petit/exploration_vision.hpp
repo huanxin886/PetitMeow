@@ -112,6 +112,10 @@ private:
     Image reward_cont_gray_;
     Image reward_title_gray_;
     Image showcase_gray_;
+    double skip_tpl_scale_ = 1.0;
+    double reward_cont_tpl_scale_ = 1.0;
+    double reward_title_tpl_scale_ = 1.0;
+    double showcase_tpl_scale_ = 1.0;
 };
 
 // ---- 2. 自动拾取检测器 & 赶海物品分类（雪球屏蔽 + 黑白名单 + 签名缓存） ----
@@ -177,6 +181,7 @@ private:
     };
 
     Image tpl_gray_;
+    double tpl_scale_ = 1.0;
     std::vector<RejectedEntry> rejected_;
 };
 
@@ -216,7 +221,8 @@ private:
                                     const Image& tpl_bgr,
                                     const Image& tpl_alpha);
     static std::optional<YellowCatchHit> match_icon(const ImageView& frame_bgr,
-                                                    double ui_scale,
+                                                    double tpl_ui_scale,
+                                                    double rival_ui_scale,
                                                     const Image& tpl_bgr,
                                                     const Image& tpl_alpha,
                                                     const Image& rival_bgr,
@@ -227,6 +233,8 @@ private:
     Image tongs_alpha_;
     Image bug_bgr_;
     Image bug_alpha_;
+    double tongs_tpl_scale_ = 1.0;
+    double bug_tpl_scale_ = 1.0;
 };
 
 // ---- 4. 自动跳跃提示检测器（HSV 黄色占比 [0.15, 0.72]） ----
@@ -321,6 +329,11 @@ private:
     Image phone_mail_gray_;
     Image phone_settings_gray_;
     Image settings_account_gray_;
+    double gift_badge_scale_ = 1.0;
+    double close_x_scale_ = 1.0;
+    double phone_mail_scale_ = 1.0;
+    double phone_settings_scale_ = 1.0;
+    double settings_account_scale_ = 1.0;
 };
 
 // ---- 6. 信标靶心检测器（圆形掩膜 >= 0.82 + min_patch_std >= 32.0） ----
@@ -345,6 +358,7 @@ public:
 private:
     Image tpl_bgr_;
     Image circle_mask_;
+    double tpl_scale_ = 1.0;
 };
 
 // ---- 7. 自动节拍演奏检测与 30FPS 音符解析器 ----
@@ -422,12 +436,15 @@ private:
     struct HostTpl {
         RhythmPose pose = RhythmPose::Idle;
         Image bgr;
+        double scale_factor = 1.0;
     };
 
     Image listen_bgr_;
     Image listen_alpha_;
     Image play_bgr_;
     Image play_alpha_;
+    double listen_scale_ = 1.0;
+    double play_scale_ = 1.0;
     std::vector<HostTpl> host_templates_;
 };
 

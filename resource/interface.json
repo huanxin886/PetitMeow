@@ -37,9 +37,21 @@
     {
       "name": "default",
       "label": "默认资源（简体中文 · 720P 基准）",
-      "description": "包含 37 张触屏视觉模板、18 点位与 33 识别框默认安全区锚点、内置公测兑换码清单、PP-OCRv6 small 模型与可选鱼影检测 ONNX 模型。",
+      "description": "包含 37 张 720P 触屏视觉模板、18 点位与 33 识别框默认安全区锚点（1280×720）、内置公测兑换码清单、PP-OCRv6 small 模型与鱼影检测 ONNX v4 模型。",
       "path": [
         "./resource"
+      ],
+      "controller": [
+        "petit_android"
+      ]
+    },
+    {
+      "name": "hd_1080p",
+      "label": "高清资源（简体中文 · 1080P 基准）",
+      "description": "面向 1920×1080 后台虚拟屏与高分前台实机优化：叠加 37 张 1080P 高清触屏视觉模板与 1920×1080 原生安全区锚点预设，实现 1:1 无损视觉匹配，并自动联动虚拟屏 1080P 分辨率档位。",
+      "path": [
+        "./resource",
+        "./resource_1080p"
       ],
       "controller": [
         "petit_android"
@@ -287,6 +299,7 @@
         "CoastalFish_PatrolMinutes",
         "CoastalFish_CustomStop",
         "CoastalFish_PatrolMode",
+        "CoastalFish_PatrolOnly",
         "CoastalFish_ShoreMode",
         "CoastalFish_AutoNavToCoast",
         "CoastalFish_UseCachedMap",
@@ -589,7 +602,8 @@
         "MapInit_PreserveOverrides",
         "MapInit_AssumeMinZoom",
         "MapInit_ManualZoomGraceS",
-        "MapInit_FallbackName"
+        "MapInit_FallbackName",
+        "MapInit_SaveDebugTiles"
       ]
     },
     {
@@ -609,7 +623,8 @@
         "MapUpdate_IslandId",
         "MapUpdate_SweepMode",
         "MapUpdate_AssumeMinZoom",
-        "MapUpdate_ManualZoomGraceS"
+        "MapUpdate_ManualZoomGraceS",
+        "MapUpdate_SaveDebugTiles"
       ]
     },
     {
@@ -1725,6 +1740,36 @@
             "PetitCoastalFishing": {
               "custom_action_param": {
                 "patrol_mode": "one_way"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFish_PatrolOnly": {
+      "type": "switch",
+      "label": "仅来回巡海（不钓鱼测试）",
+      "description": "开启后仅沿岸线执行往返巡逻、绕障与掉头测试，不掏竿也不停步钓鱼。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（正常巡海钓鱼）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "patrol_only": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（只巡逻不钓鱼）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "patrol_only": true
               }
             }
           }
@@ -4356,6 +4401,66 @@
           }
         }
       }
+    },
+    "MapInit_SaveDebugTiles": {
+      "type": "switch",
+      "label": "保存扫描分段原图（Debug）",
+      "description": "开启后将大地图逐格扫描捕获的每张原始分段截图及行列清单保存至岛屿缓存目录下的 debug_tiles 子目录，便于拉取到电脑端离线复现拼接与缓存逐格校准。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitIslandMapInit": {
+              "custom_action_param": {
+                "save_debug_tiles": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（保存分段原图）",
+          "pipeline_override": {
+            "PetitIslandMapInit": {
+              "custom_action_param": {
+                "save_debug_tiles": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "MapUpdate_SaveDebugTiles": {
+      "type": "switch",
+      "label": "保存扫描分段原图（Debug）",
+      "description": "开启后将增量扫图捕获的每张原始分段截图及行列清单保存至岛屿缓存目录下的 debug_tiles 子目录。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitIslandMapUpdate": {
+              "custom_action_param": {
+                "save_debug_tiles": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（保存分段原图）",
+          "pipeline_override": {
+            "PetitIslandMapUpdate": {
+              "custom_action_param": {
+                "save_debug_tiles": true
+              }
+            }
+          }
+        }
+      ]
     },
     "MapUpdate_IslandId": {
       "type": "input",

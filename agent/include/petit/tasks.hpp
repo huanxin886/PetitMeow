@@ -110,6 +110,7 @@ public:
 
 private:
     Image rod_gray_;
+    double rod_tpl_scale_ = 1.0;
 };
 
 struct TaskContext {

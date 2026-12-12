@@ -1156,7 +1156,7 @@ PETIT_TEST(V6MobileMapOpenCloseZoomAndRescueGuard) {
         ScriptFrames frames([&](int) { return blank; });
         ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
             for (const auto& op : tb.ops) {
-                if (op.kind == "click" && op.x1 == 306 && op.y1 == 405) clicked_map_fallback = true;
+                if (op.kind == "click" && op.x1 == 410 && op.y1 == 405) clicked_map_fallback = true;
             }
             if (clicked_map_fallback) {
                 return {{"被困住了，呼叫救援", {340, 260, 400, 60}, 0.99},
@@ -1188,7 +1188,7 @@ PETIT_TEST(V6MobileMapOpenCloseZoomAndRescueGuard) {
         ScriptFrames frames([&](int) { return blank; });
         ScriptOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
             for (const auto& op : tb.ops) {
-                if (op.kind == "click" && op.x1 == 306 && op.y1 == 405) clicked_map_fallback = true;
+                if (op.kind == "click" && op.x1 == 410 && op.y1 == 405) clicked_map_fallback = true;
             }
             if (clicked_map_fallback) {
                 return {{"被困住了，要呼叫络米星联的救援吗？", {320, 240, 480, 60}, 0.99}};
