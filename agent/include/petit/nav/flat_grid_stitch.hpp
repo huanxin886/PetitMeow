@@ -12,7 +12,7 @@ namespace petit::nav {
 
 // 对齐 BetterPetitPlanet / MaaPetit PR #54 (commits 308127e & 5abb3f3) 平面最大放大网格建图安全裁剪区（相对于去黑边后的 16:9 活跃游戏视口）：
 // 左侧 0..0.065 为缩放条故裁 0.08；右侧扩至 0.96 完整保留东界第 13 列区块；
-// 顶边扩至 0.096、底边下扩至 0.792（配合左下角「友邻/设施/房屋」胶囊掩膜 x<0.390, y>0.675）使南侧浅滩与码头零截断。
+// 顶边扩至 0.096、底边下扩至 0.792（配合左下角「友邻/设施/房屋」胶囊掩膜 x<=0.442, y>=0.634 与右上角「梨子星」标题掩膜 x>=0.882, y<=0.268）使南侧浅滩与码头零截断。
 struct FlatGridCropSpec {
     double x0_ratio = 0.08;
     double y0_ratio = 0.096;
@@ -87,12 +87,13 @@ struct FlatGridStitchConfig {
 
 struct FlatGridStitchOutput {
     StitchResult stitch;
+    MapGridProjection grid_projection{};
     ChunkGridRectifyResult chunk_grid;
     Image unrectified_pano_bgr;   // 拉正前原始拼接画布（供 BPP align_chunk_grid_to_world 单次无损逐格对齐）
     Image unrectified_valid_mask; // Gray8，255 表示拉正前真实有效地图覆盖区
 };
 
-// PR #54 Tier-A 行优先 + 全局 Huber IRLS 束平差平面网格拼接器（最大放大 '+' 档位无球面畸变，逐格高重叠拼接）。
+// PR #54 Tier-A 行优先 + 全局 Huber IRLS 束平差平面网格拼接器（最大倍率下先估计梯形投影，再用负荷网格约束拼接，逐格高重叠拼接）。
 Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileInput>& tiles,
                                                    const FlatGridStitchConfig& cfg = {});
 

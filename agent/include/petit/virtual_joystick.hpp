@@ -13,6 +13,8 @@ namespace petit {
 
 class IClock;
 
+bool detect_is_sprinting(const ImageView& frame_bgr, const CoordMapper& mapper);
+
 // 多指并发虚拟摇杆与视角控制器（基于 TouchGuard RAII 安全守卫）：
 // - Native (Shizuku / Root): contact 0 左手摇杆持续推杆、contact 1 右手视角平滑滑动、contact 2 动作点击并发。
 // - Accessibility (无障碍): 自动降级为分段单指短步走 / 停步转视角，绝不发出冲突的 contact >= 1。

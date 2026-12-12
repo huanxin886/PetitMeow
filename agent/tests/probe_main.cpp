@@ -15,6 +15,7 @@
 #include "petit/nav/flat_grid_stitch.hpp"
 #include "petit/nav/island_cache.hpp"
 #include "petit/nav/map_player_locator.hpp"
+#include "petit/nav/nav_session.hpp"
 #include "petit/nav/voxel_detector.hpp"
 #include "petit/png_loader.hpp"
 
@@ -134,43 +135,122 @@ int run_verify_debug_tiles(const std::filesystem::path& tiles_dir,
     meta.grid_w = gw;
     meta.grid_h = gh;
     meta.flat_max_zoom = true;
+    meta.grid_projection = stitched.value.grid_projection;
+    meta.grid_projection.pitch_x = best_align.raw_chunk_dx;
+    meta.grid_projection.pitch_y = best_align.raw_chunk_dy;
 
-    ClassicalDetectorConfig dcfg{};
-    dcfg.grid_line_exclusion = build_chunk_grid_line_mask(
+    // Reuse the same real screen detections that masked players during stitching.
+    JsonValue positions = JsonValue::array();
+    for (std::size_t i = 0; i < tiles.size(); ++i) {
+        if (!tiles[i].player_mask_rect) continue;
+        const auto frame = tiles[i].bgr.view();
+        const auto loc = locate_map_player(frame);
+        if (!loc.primary || loc.state != MapPlayerLocateState::InView) continue;
+        PlayerArrowHit player{};
+        player.foot_px = loc.primary->player_pos;
+        double score = 0;
+        const auto hit = project_map_hit_to_pano_px(frame, player, best_align.rectified_bgr.view(),
+                                                      meta, std::nullopt, &score);
+        JsonValue row = JsonValue::object();
+        row.set("tile_index", static_cast<int>(i));
+        row.set("accepted", hit.has_value());
+        if (hit) {
+            const auto pt = meta.px_to_tile(hit->foot_px.x, hit->foot_px.y);
+            row.set("x", pt.x);
+            row.set("y", pt.y);
+            row.set("ncc", score);
+        }
+        positions.push_back(std::move(row));
+    }
+
+    const Image grid_line_mask = build_chunk_grid_line_mask(
         best_align.rectified_bgr.view(), 16.0 * meta.tile_size_px, 0.0, 0.0);
+    ClassicalDetectorConfig dcfg{};
+    dcfg.grid_line_exclusion = grid_line_mask.clone();
     ClassicalVoxelObjectDetector det(std::move(dcfg));
     auto det_res = det.detect(best_align.rectified_bgr.view(), meta);
     GridData fused_grid = bpp::terrain_model_to_grid_data(best_fusion.model);
     bpp::apply_exact_cache_nav_fusion(
         fused_grid, best_fusion, det_res.ok() ? &det_res.value.grid : nullptr);
 
-    // 逐行测量北段 (24..52)、中段白广场行 (58..78)、南段 (82..114) 干陆地东西海岸边缘格偏差（单位：格 = 0.6m）。
-    auto row_vis_dry = [&](int r, int c) -> bool {
-        int dry_votes = 0;
-        for (int dy = 2; dy < cell_px - 2; dy += 3) {
-            const std::uint8_t* rowp = best_align.rectified_bgr.row(r * cell_px + dy);
-            for (int dx = 2; dx < cell_px - 2; dx += 3) {
-                const std::uint8_t b = rowp[(c * cell_px + dx) * 3 + 0];
-                const std::uint8_t g = rowp[(c * cell_px + dx) * 3 + 1];
-                const std::uint8_t rr = rowp[(c * cell_px + dx) * 3 + 2];
-                const int max_c = std::max({b, g, rr});
-                const int min_c = std::min({b, g, rr});
-                const int delta = max_c - min_c;
-                const int s = (max_c <= 0) ? 0 : (delta * 255 / max_c);
-                double hue = 0.0;
-                if (delta > 0) {
-                    if (max_c == rr) hue = 60.0 * static_cast<double>(g - b) / delta;
-                    else if (max_c == g) hue = 60.0 * (2.0 + static_cast<double>(b - rr) / delta);
-                    else hue = 60.0 * (4.0 + static_cast<double>(rr - g) / delta);
-                    if (hue < 0.0) hue += 360.0;
+    // 逐行测量北段 (24..52)、中段白广场行 (58..78)、南段 (82..114) 主岛干陆地东西海岸边缘格偏差（排除海面 16x16 绿网格线与孤立外海礁石浮标）。
+    std::vector<std::uint8_t> vis_dry(static_cast<std::size_t>(gw * gh), 0u);
+    for (int r = 0; r < gh; ++r) {
+        for (int c = 0; c < gw; ++c) {
+            int dry_votes = 0, valid_votes = 0;
+            for (int dy = 3; dy < cell_px - 3; dy += 3) {
+                const int py = r * cell_px + dy;
+                const std::uint8_t* rowp = best_align.rectified_bgr.row(py);
+                const std::uint8_t* mrow = grid_line_mask.empty() ? nullptr : grid_line_mask.row(py);
+                for (int dx = 3; dx < cell_px - 3; dx += 3) {
+                    const int px = c * cell_px + dx;
+                    if (mrow != nullptr && mrow[px] != 0) continue;
+                    ++valid_votes;
+                    const std::uint8_t b = rowp[px * 3 + 0];
+                    const std::uint8_t g = rowp[px * 3 + 1];
+                    const std::uint8_t rr = rowp[px * 3 + 2];
+                    const int max_c = std::max({b, g, rr});
+                    const int min_c = std::min({b, g, rr});
+                    const int delta = max_c - min_c;
+                    const int s = (max_c <= 0) ? 0 : (delta * 255 / max_c);
+                    double hue = 0.0;
+                    if (delta > 0) {
+                        if (max_c == rr) hue = 60.0 * static_cast<double>(g - b) / delta;
+                        else if (max_c == g) hue = 60.0 * (2.0 + static_cast<double>(b - rr) / delta);
+                        else hue = 60.0 * (4.0 + static_cast<double>(rr - g) / delta);
+                        if (hue < 0.0) hue += 360.0;
+                    }
+                    const int h = static_cast<int>(hue / 2.0);
+                    const bool water = (h >= 72 && h <= 136 && s >= 44 && max_c >= 20 &&
+                                        static_cast<int>(b) >= static_cast<int>(rr) + 14);
+                    if (!water && max_c > 12) ++dry_votes;
                 }
-                const int h = static_cast<int>(hue / 2.0);
-                const bool water = (h >= 72 && h <= 136 && s >= 44 && max_c >= 20 &&
-                                    static_cast<int>(b) >= static_cast<int>(rr) + 14);
-                if (!water && max_c > 12) ++dry_votes;
+            }
+            if (valid_votes > 0 && dry_votes * 2 >= valid_votes) {
+                vis_dry[static_cast<std::size_t>(r * gw + c)] = 1u;
             }
         }
-        return dry_votes >= 8;
+    }
+    // 剔除海面孤立 1~2 格浮标/礁石噪点，仅保留连通主岛陆块测量真实海岸线偏差。
+    {
+        std::vector<int> cid(static_cast<std::size_t>(gw * gh), -1);
+        std::vector<std::size_t> csz;
+        std::vector<int> q;
+        int cur_id = 0;
+        for (int i = 0; i < gw * gh; ++i) {
+            if (!vis_dry[static_cast<std::size_t>(i)] || cid[static_cast<std::size_t>(i)] >= 0) continue;
+            cid[static_cast<std::size_t>(i)] = cur_id;
+            q.assign(1, i);
+            std::size_t sz = 0;
+            while (!q.empty()) {
+                const int u = q.back();
+                q.pop_back();
+                ++sz;
+                const int ur = u / gw, uc = u % gw;
+                const int d4[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+                for (const auto& d : d4) {
+                    const int nr = ur + d[0], nc = uc + d[1];
+                    if (nr < 0 || nc < 0 || nr >= gh || nc >= gw) continue;
+                    const int v = nr * gw + nc;
+                    if (vis_dry[static_cast<std::size_t>(v)] && cid[static_cast<std::size_t>(v)] < 0) {
+                        cid[static_cast<std::size_t>(v)] = cur_id;
+                        q.push_back(v);
+                    }
+                }
+            }
+            csz.push_back(sz);
+            ++cur_id;
+        }
+        if (!csz.empty()) {
+            const int best_id = static_cast<int>(
+                std::max_element(csz.begin(), csz.end()) - csz.begin());
+            for (int i = 0; i < gw * gh; ++i) {
+                if (cid[static_cast<std::size_t>(i)] != best_id) vis_dry[static_cast<std::size_t>(i)] = 0u;
+            }
+        }
+    }
+    auto row_vis_dry = [&](int r, int c) -> bool {
+        return vis_dry[static_cast<std::size_t>(r * gw + c)] != 0u;
     };
 
     auto band_east_drift = [&](int r0, int r1) -> double {
@@ -285,6 +365,11 @@ int run_verify_debug_tiles(const std::filesystem::path& tiles_dir,
 
     JsonValue rep = JsonValue::object();
     rep.set("ok", true);
+    rep.set("player_positions", std::move(positions));
+    rep.set("projection_cx", meta.grid_projection.cx);
+    rep.set("projection_k", meta.grid_projection.k);
+    rep.set("crop_width", meta.grid_projection.crop_w);
+    rep.set("crop_height", meta.grid_projection.crop_h);
     rep.set("tiles_loaded", static_cast<int>(tiles.size()));
     rep.set("tiles_stitched", stitched.value.stitch.stitched_count);
     rep.set("mean_pair_ncc", stitched.value.stitch.mean_pair_ncc);

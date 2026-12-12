@@ -292,9 +292,12 @@ struct PreparedFlatTile {
     FeaturePlane p8;
     std::vector<std::uint8_t> player_mask;
     std::vector<std::uint8_t> dyn_mask;
-    std::vector<std::uint8_t> hud_mask; // 左下角友邻/设施/房屋固定 HUD 排除区
-    std::vector<double> gcol_prof;      // 单瓦片 16x16 绿色网格线 1D 列投影（用于跨无纹理广场相位锁）
-    std::vector<double> grow_prof;      // 单瓦片 16x16 绿色网格线 1D 行投影
+    std::vector<std::uint8_t> hud_mask;      // 固定静态 HUD 排除区（友邻胶囊、右上角标题、顶底 UI 唇边）
+    std::vector<std::uint8_t> compose_valid; // 255 表示参与明暗场拟合与多频段接缝合成的有效地图像素
+    std::vector<double> gcol_prof;           // 单瓦片 16x16 绿色网格线 1D 列投影（用于跨无纹理广场相位锁）
+    std::vector<double> grow_prof;           // 单瓦片 16x16 绿色网格线 1D 行投影
+    double ocean_ratio = 0.0;
+    bool is_pure_ocean = false;
     bool has_phi_x = false;
     double phi_x = 0.0;
     bool has_phi_y = false;
@@ -694,7 +697,9 @@ bool match_row_strips(const RowStrip& a,
     const int tpl_h = std::clamp(static_cast<int>(std::lround(th * 0.30)), 24, std::min({ah, bh, th / 2}));
     const int inset_y = std::min(12, std::max(4, (th - tpl_h) / 10));
     const int min_w = std::min(aw, bw);
-    const int patch_w = std::clamp(static_cast<int>(std::lround(min_w * 0.45)), 48, std::max(48, min_w - 24));
+    const int patch_w = std::clamp(static_cast<int>(std::lround(min_w * 0.35)), 48, std::max(48, min_w - 24));
+    // 相邻两扫图行之间必然存在真实纵向步幅（>= th/8），严禁在 dy≈0 处与周期性水平绿网格线自锁折叠！
+    const int min_row_dy = std::max(16, th / 8);
 
     struct Vote {
         double dx = 0.0;
@@ -710,16 +715,17 @@ bool match_row_strips(const RowStrip& a,
         const bool has_p8 = (src_s.p8.w > 0 && tpl_s.p8.w > 0);
 
         auto make_v_src = [&](int pw, int ph, const Rect& tr, int scale) -> Rect {
-            const int max_dy = std::max(4, (th - 16) / scale);
+            const int min_dy_s = std::max(1, min_row_dy / scale - 2);
+            const int max_dy = std::max(min_dy_s + 2, (th - 16) / scale);
             int sy0 = 0, sy1 = ph;
             if (!reverse_dir) {
-                // tpl 来自 B 顶部，在 A 中搜：match_y - tr.y = dy ∈ [-4/scale, max_dy]
-                sy0 = std::max(0, tr.y - std::max(2, 4 / scale));
+                // tpl 来自 B 顶部，在 A 中搜：match_y - tr.y = dy ∈ [min_dy_s, max_dy]
+                sy0 = std::clamp(tr.y + min_dy_s, 0, ph);
                 sy1 = std::min(ph, tr.y + max_dy + tr.h);
             } else {
-                // tpl 来自 A 底部，在 B 中搜：tr.y - match_y = dy ∈ [-4/scale, max_dy]
+                // tpl 来自 A 底部，在 B 中搜：tr.y - match_y = dy ∈ [min_dy_s, max_dy]
                 sy0 = std::max(0, tr.y - max_dy);
-                sy1 = std::min(ph, tr.y + tr.h + std::max(2, 4 / scale));
+                sy1 = std::clamp(tr.y - min_dy_s + tr.h, 0, ph);
             }
             if (sy1 - sy0 < tr.h) return {};
             return {0, sy0, pw, sy1 - sy0};
@@ -781,12 +787,12 @@ bool match_row_strips(const RowStrip& a,
         const double raw_dy = my1 - static_cast<double>(tpl1.y);
         const double cand_dx = reverse_dir ? -raw_dx : raw_dx;
         const double cand_dy = reverse_dir ? -raw_dy : raw_dy;
-        if (cand_dy < -4.0 || cand_dy > static_cast<double>(th - 16)) return;
+        if (cand_dy < static_cast<double>(min_row_dy) || cand_dy > static_cast<double>(th - 16)) return;
         votes.push_back({cand_dx, cand_dy, ncc1, reverse_dir});
     };
 
-    // 分别在 B 顶带左/中/右（在 A 中搜）与 A 底带左/中/右（在 B 中搜）取 3 个宽重叠窗，保证即使行偏移达 50% 仍有完整落入窗口。
-    const std::array<double, 3> fracs = {0.06, 0.50, 0.94};
+    // 在 B 顶带与 A 底带均匀取 5 个重叠窗，确保跨越中央白色广场时左右两侧海岸/树林纹理高票主导行间配准。
+    const std::array<double, 5> fracs = {0.06, 0.28, 0.50, 0.72, 0.94};
     for (double f : fracs) {
         const int bx = std::clamp(static_cast<int>(std::lround(f * (bw - patch_w))), 0, std::max(0, bw - patch_w));
         const int by = std::clamp(inset_y, 0, std::max(0, bh - tpl_h));
@@ -857,7 +863,7 @@ bool refine_overlapping_tile_pair(const PreparedFlatTile& a,
                                   double& out_ncc) {
     const int tw = a.p1.w;
     const int th = a.p1.h;
-    constexpr int kRad = 52;
+    constexpr int kRad = 96;
     constexpr int kMargin = 16;
 
     const int ox0 = std::max(0, static_cast<int>(std::ceil(pred_dx)));
@@ -956,10 +962,10 @@ Rect FlatGridCropSpec::resolve_bottom_left_hud_in_crop(const ImageView& frame_bg
     if (frame_bgr.empty() || crop.empty()) return {};
     const Rect act = active_16_9_rect(frame_bgr);
     if (act.w < 640 || act.h < 360) return {};
-    // 左下角「友邻/设施/房屋」固定胶囊页签条位于活跃 16:9 视口 x ∈ [0, 0.392], y ∈ [0.672, 1.0]。
+    // 47 帧真机时域标准差实测：左下角「友邻/设施/房屋」固定胶囊页签及底阴影覆盖活跃 16:9 视口 x ∈ [0, 0.442], y ∈ [0.634, 1.0]。
     const int hx0 = act.x;
-    const int hy0 = act.y + static_cast<int>(std::lround(act.h * 0.672));
-    const int hx1 = act.x + static_cast<int>(std::lround(act.w * 0.392));
+    const int hy0 = act.y + static_cast<int>(std::lround(act.h * 0.634));
+    const int hx1 = act.x + static_cast<int>(std::lround(act.w * 0.442));
     const int hy1 = act.bottom();
     const int ix0 = std::max(crop.x, hx0) - crop.x;
     const int iy0 = std::max(crop.y, hy0) - crop.y;
@@ -1599,14 +1605,115 @@ Image remap_separable_bilinear_replicate(const ImageView& src,
     return dst;
 }
 
+// 构造真机 M 大地图裁剪框内的完整静态 HUD 掩膜（1=屏蔽静态 UI）：
+// 1) 左下角「友邻/设施/房屋」页签胶囊与阴影：x <= 0.442, y >= 0.634
+// 2) 右上角「梨子星」半透明星球名与关闭钮下沿：x >= 0.882, y <= 0.268
+// 3) 顶栏/底栏残留 6px 图标唇边：y < 0.104 或 y > 0.782
+std::vector<std::uint8_t> build_real_map_hud_mask_in_crop(const ImageView& frame_bgr, const Rect& crop) {
+    if (frame_bgr.empty() || crop.empty()) return {};
+    const Rect act = active_16_9_rect(frame_bgr);
+    if (act.w < 640 || act.h < 360) return {};
+    std::vector<std::uint8_t> mask(static_cast<std::size_t>(crop.w) * static_cast<std::size_t>(crop.h), 0);
+
+    auto mark_global_rect = [&](int gx0, int gy0, int gx1, int gy1) {
+        const int ix0 = std::max(crop.x, gx0) - crop.x;
+        const int iy0 = std::max(crop.y, gy0) - crop.y;
+        const int ix1 = std::min(crop.right(), gx1) - crop.x;
+        const int iy1 = std::min(crop.bottom(), gy1) - crop.y;
+        if (ix1 <= ix0 || iy1 <= iy0) return;
+        for (int y = iy0; y < iy1; ++y) {
+            std::uint8_t* mr = mask.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(crop.w);
+            for (int x = ix0; x < ix1; ++x) mr[x] = 1;
+        }
+    };
+
+    // 1. 左下角「友邻/设施/房屋」胶囊
+    mark_global_rect(act.x,
+                     act.y + static_cast<int>(std::lround(act.h * 0.634)),
+                     act.x + static_cast<int>(std::lround(act.w * 0.442)),
+                     act.bottom());
+    // 2. 右上角「梨子星」标题及右上关闭按钮下唇
+    mark_global_rect(act.x + static_cast<int>(std::lround(act.w * 0.882)),
+                     act.y,
+                     act.right(),
+                     act.y + static_cast<int>(std::lround(act.h * 0.268)));
+    // 3. 顶/底 6px UI 唇边
+    mark_global_rect(act.x, act.y, act.right(), act.y + static_cast<int>(std::lround(act.h * 0.104)));
+    mark_global_rect(act.x, act.y + static_cast<int>(std::lround(act.h * 0.782)), act.right(), act.bottom());
+    return mask;
+}
+
+std::vector<std::uint8_t> erode_binary_box_u8(const std::vector<std::uint8_t>& src_nonzero,
+                                              int w,
+                                              int h,
+                                              int radius) {
+    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    if (w <= 0 || h <= 0 || src_nonzero.size() != n) return {};
+    if (radius <= 0) {
+        std::vector<std::uint8_t> out(n, 0);
+        for (std::size_t i = 0; i < n; ++i) out[i] = (src_nonzero[i] != 0) ? 255 : 0;
+        return out;
+    }
+    std::vector<std::uint8_t> tmp(n, 0);
+    for (int y = 0; y < h; ++y) {
+        const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        std::vector<int> pref(static_cast<std::size_t>(w + 1), 0);
+        for (int x = 0; x < w; ++x) {
+            pref[static_cast<std::size_t>(x + 1)] =
+                pref[static_cast<std::size_t>(x)] + ((src_nonzero[roff + static_cast<std::size_t>(x)] == 0) ? 1 : 0);
+        }
+        for (int x = 0; x < w; ++x) {
+            const int x0 = std::max(0, x - radius);
+            const int x1 = std::min(w - 1, x + radius);
+            if (pref[static_cast<std::size_t>(x1 + 1)] - pref[static_cast<std::size_t>(x0)] == 0) {
+                tmp[roff + static_cast<std::size_t>(x)] = 1;
+            }
+        }
+    }
+    std::vector<std::uint8_t> out(n, 0);
+    std::vector<int> col_pref(static_cast<std::size_t>(h + 1), 0);
+    for (int x = 0; x < w; ++x) {
+        col_pref[0] = 0;
+        for (int y = 0; y < h; ++y) {
+            col_pref[static_cast<std::size_t>(y + 1)] =
+                col_pref[static_cast<std::size_t>(y)] +
+                ((tmp[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)] == 0)
+                     ? 1
+                     : 0);
+        }
+        for (int y = 0; y < h; ++y) {
+            const int y0 = std::max(0, y - radius);
+            const int y1 = std::min(h - 1, y + radius);
+            if (col_pref[static_cast<std::size_t>(y1 + 1)] - col_pref[static_cast<std::size_t>(y0)] == 0) {
+                out[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)] = 255;
+            }
+        }
+    }
+    return out;
+}
+
+inline void catmull_rom_weights(float t, float out_w[4]) noexcept {
+    constexpr float a = -0.5f;
+    const float t2 = t * t;
+    const float t3 = t2 * t;
+    out_w[0] = a * (t3 - 2.0f * t2 + t);
+    out_w[1] = (a + 2.0f) * t3 - (a + 3.0f) * t2 + 1.0f;
+    out_w[2] = -(a + 2.0f) * t3 + (2.0f * a + 3.0f) * t2 - a * t;
+    out_w[3] = -a * (t3 - t2);
+}
+
 // 对齐 BPP / MaaPetit bundle_stitcher.py (estimate_grid_projection + rectify_tiles)：
 // 按绿色网格线能量降序选取前 24 张含陆地瓦片（避免西南角起始的前 12 张纯海瓦片无显著绿线导致 k=0 失效！），
 // 利用纵向绿色区域负荷网格线拟合相机俯仰消失点斜率 k，在平移拼接前统一消除单瓦片上窄下宽梯形收缩。
-std::pair<double, double> estimate_tiles_keystone_projection(const std::vector<Image>& cropped_tiles) {
+std::pair<double, double> estimate_tiles_keystone_projection(
+    const std::vector<Image>& cropped_tiles,
+    const std::vector<std::uint8_t>* shared_hud_mask = nullptr) {
     if (cropped_tiles.empty()) return {0.0, 0.0};
     const int w = cropped_tiles[0].width();
     const int h = cropped_tiles[0].height();
     if (w < 256 || h < 160) return {0.5 * static_cast<double>(w - 1), 0.0};
+    const bool use_hud = (shared_hud_mask != nullptr &&
+                          shared_hud_mask->size() == static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
 
     // 轻量 8px 步长预评估每张瓦片的陆地/绿线丰富度，优先抽样绿线最清晰的中央陆地瓦片
     std::vector<std::pair<double, std::size_t>> ranked;
@@ -1618,7 +1725,9 @@ std::pair<double, double> estimate_tiles_keystone_projection(const std::vector<I
         const int ch = tv.channels();
         for (int y = 4; y < h; y += 8) {
             const std::uint8_t* row = tv.row(y);
+            const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
             for (int x = 4; x < w; x += 8) {
+                if (use_hud && (*shared_hud_mask)[roff + static_cast<std::size_t>(x)] != 0) continue;
                 const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
                 if (p[1] > p[0] + 12 && p[1] >= 85) {
                     g_energy += static_cast<double>(p[1] - p[0]);
@@ -1637,7 +1746,12 @@ std::pair<double, double> estimate_tiles_keystone_projection(const std::vector<I
 
     for (std::size_t ri = 0; ri < max_sample; ++ri) {
         const ImageView tv = cropped_tiles[ranked[ri].second].view();
-        const std::vector<float> sig = extract_green_grid_signal(tv);
+        std::vector<float> sig = extract_green_grid_signal(tv);
+        if (use_hud) {
+            for (std::size_t idx = 0; idx < sig.size(); ++idx) {
+                if ((*shared_hud_mask)[idx] != 0) sig[idx] = 0.0f;
+            }
+        }
 
         std::array<std::vector<double>, kSlices> slice_peaks;
         std::array<double, kSlices> slice_yc{};
@@ -1781,11 +1895,14 @@ std::pair<double, double> estimate_tiles_keystone_projection(const std::vector<I
     return {cx, slope};
 }
 
-void unwarp_cropped_tiles_keystone(std::vector<Image>& io_bgrs,
-                                   std::vector<std::optional<Rect>>& io_local_pmasks,
-                                   std::vector<std::optional<Rect>>& io_local_hud_masks) {
+// Catmull-Rom 双三次插值单瓦片梯形拉正 + 2D 逐像素掩膜同步最近邻逆映射（越界梯形边缘自动标记为屏蔽）。
+void unwarp_cropped_tiles_keystone(MapGridProjection& projection, std::vector<Image>& io_bgrs,
+                                   std::vector<std::vector<std::uint8_t>>& io_pmasks,
+                                   std::vector<std::vector<std::uint8_t>>& io_hud_masks) {
     if (io_bgrs.size() < 2u) return;
-    const auto [cx, k] = estimate_tiles_keystone_projection(io_bgrs);
+    const std::vector<std::uint8_t>* hud_ptr =
+        (!io_hud_masks.empty() && !io_hud_masks[0].empty()) ? &io_hud_masks[0] : nullptr;
+    const auto [cx, k] = estimate_tiles_keystone_projection(io_bgrs, hud_ptr);
     if (k <= 0.0) return;
 
     const int w = io_bgrs[0].width();
@@ -1796,69 +1913,100 @@ void unwarp_cropped_tiles_keystone(std::vector<Image>& io_bgrs,
     const int out_w = ((w - 2 * margin_x) / 2) * 2;
     const int out_h = ((h - 2 * margin_y) / 2) * 2;
     if (out_w < 96 || out_h < 80) return;
+    projection.cx = cx;
+    projection.k = k;
 
     std::vector<float> inv_scales(static_cast<std::size_t>(out_h));
-    std::vector<float> map_y(static_cast<std::size_t>(out_h));
+    std::vector<float> raw_map_y(static_cast<std::size_t>(out_h));
+    std::vector<std::array<int, 4>> iy_lut(static_cast<std::size_t>(out_h));
+    std::vector<std::array<float, 4>> wy_lut(static_cast<std::size_t>(out_h));
     for (int oy = 0; oy < out_h; ++oy) {
         const double yy = static_cast<double>(oy + margin_y);
         const double inv_s = 1.0 / (1.0 - k * (yy - cy));
         inv_scales[static_cast<std::size_t>(oy)] = static_cast<float>(inv_s);
-        map_y[static_cast<std::size_t>(oy)] =
-            static_cast<float>(std::clamp(cy + (yy - cy) * inv_s, 0.0, static_cast<double>(h - 1)));
+        const float sy = static_cast<float>(cy + (yy - cy) * inv_s);
+        raw_map_y[static_cast<std::size_t>(oy)] = sy;
+        const int y_base = static_cast<int>(std::floor(sy));
+        float wy[4];
+        catmull_rom_weights(sy - static_cast<float>(y_base), wy);
+        for (int m = 0; m < 4; ++m) {
+            iy_lut[static_cast<std::size_t>(oy)][static_cast<std::size_t>(m)] =
+                std::clamp(y_base - 1 + m, 0, h - 1);
+            wy_lut[static_cast<std::size_t>(oy)][static_cast<std::size_t>(m)] = wy[m];
+        }
     }
+
+    const std::size_t src_n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    const std::size_t dst_n = static_cast<std::size_t>(out_w) * static_cast<std::size_t>(out_h);
+    const float cx_f = static_cast<float>(cx);
 
     for (std::size_t ti = 0; ti < io_bgrs.size(); ++ti) {
         const ImageView src = io_bgrs[ti].view();
+        const bool has_pm = (ti < io_pmasks.size() && io_pmasks[ti].size() == src_n);
+        const bool has_hm = (ti < io_hud_masks.size() && io_hud_masks[ti].size() == src_n);
         Image dst(out_w, out_h, PixelFormat::BGR24, 0);
+        std::vector<std::uint8_t> dst_pm(dst_n, 0);
+        std::vector<std::uint8_t> dst_hm(dst_n, 0);
+
         for (int oy = 0; oy < out_h; ++oy) {
-            const float sy = map_y[static_cast<std::size_t>(oy)];
-            const int y0 = std::clamp(static_cast<int>(std::floor(sy)), 0, h - 1);
-            const int y1 = std::min(h - 1, y0 + 1);
-            const float wy = sy - static_cast<float>(y0);
-            const float wy0 = 1.0f - wy;
+            const float sy = raw_map_y[static_cast<std::size_t>(oy)];
             const float inv_s = inv_scales[static_cast<std::size_t>(oy)];
-            const std::uint8_t* r0 = src.row(y0);
-            const std::uint8_t* r1 = src.row(y1);
+            const auto& iys = iy_lut[static_cast<std::size_t>(oy)];
+            const auto& wys = wy_lut[static_cast<std::size_t>(oy)];
+            const std::uint8_t* r_ptrs[4] = {
+                src.row(iys[0]), src.row(iys[1]), src.row(iys[2]), src.row(iys[3])};
             std::uint8_t* drow = dst.row(oy);
+            const std::size_t droff = static_cast<std::size_t>(oy) * static_cast<std::size_t>(out_w);
+
             for (int ox = 0; ox < out_w; ++ox) {
-                const float sx = std::clamp(
-                    static_cast<float>(cx) + (static_cast<float>(ox + margin_x) - static_cast<float>(cx)) * inv_s,
-                    0.0f, static_cast<float>(w - 1));
-                const int x0 = std::clamp(static_cast<int>(std::floor(sx)), 0, w - 1);
-                const int x1 = std::min(w - 1, x0 + 1);
-                const float wx = sx - static_cast<float>(x0);
-                const float wx0 = 1.0f - wx;
-                const std::uint8_t* p00 = r0 + static_cast<std::size_t>(x0) * 3u;
-                const std::uint8_t* p01 = r0 + static_cast<std::size_t>(x1) * 3u;
-                const std::uint8_t* p10 = r1 + static_cast<std::size_t>(x0) * 3u;
-                const std::uint8_t* p11 = r1 + static_cast<std::size_t>(x1) * 3u;
+                const float sx = cx_f + (static_cast<float>(ox + margin_x) - cx_f) * inv_s;
+                const std::size_t didx = droff + static_cast<std::size_t>(ox);
+                if (sx < 0.0f || sx > static_cast<float>(w - 1) ||
+                    sy < 0.0f || sy > static_cast<float>(h - 1)) {
+                    dst_hm[didx] = 1;
+                    continue;
+                }
+                const int nx = std::clamp(static_cast<int>(std::lround(sx)), 0, w - 1);
+                const int ny = std::clamp(static_cast<int>(std::lround(sy)), 0, h - 1);
+                const std::size_t sidx = static_cast<std::size_t>(ny) * static_cast<std::size_t>(w) +
+                                         static_cast<std::size_t>(nx);
+                if (has_hm && io_hud_masks[ti][sidx] != 0) dst_hm[didx] = 1;
+                if (has_pm && io_pmasks[ti][sidx] != 0) dst_pm[didx] = 1;
+
+                const int x_base = static_cast<int>(std::floor(sx));
+                float wx[4];
+                catmull_rom_weights(sx - static_cast<float>(x_base), wx);
+                const int ix0 = std::clamp(x_base - 1, 0, w - 1) * 3;
+                const int ix1 = std::clamp(x_base + 0, 0, w - 1) * 3;
+                const int ix2 = std::clamp(x_base + 1, 0, w - 1) * 3;
+                const int ix3 = std::clamp(x_base + 2, 0, w - 1) * 3;
+
                 for (int c = 0; c < 3; ++c) {
-                    const float v0 = wx0 * static_cast<float>(p00[c]) + wx * static_cast<float>(p01[c]);
-                    const float v1 = wx0 * static_cast<float>(p10[c]) + wx * static_cast<float>(p11[c]);
+                    float acc = 0.0f;
+                    for (int m = 0; m < 4; ++m) {
+                        const std::uint8_t* rp = r_ptrs[m];
+                        const float row_v = wx[0] * static_cast<float>(rp[ix0 + c]) +
+                                            wx[1] * static_cast<float>(rp[ix1 + c]) +
+                                            wx[2] * static_cast<float>(rp[ix2 + c]) +
+                                            wx[3] * static_cast<float>(rp[ix3 + c]);
+                        acc += wys[static_cast<std::size_t>(m)] * row_v;
+                    }
                     drow[static_cast<std::size_t>(ox) * 3u + static_cast<std::size_t>(c)] =
-                        static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(wy0 * v0 + wy * v1)), 0, 255));
+                        static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(acc)), 0, 255));
                 }
             }
         }
         io_bgrs[ti] = std::move(dst);
-        auto shift_opt_rect = [&](std::optional<Rect>& r_opt, int pad) {
-            if (!r_opt.has_value()) return;
-            const Rect r = *r_opt;
-            const Rect shifted = Rect{r.x - margin_x - pad, r.y - margin_y - pad, r.w + 2 * pad, r.h + 2 * pad}
-                                     .clamped(out_w, out_h);
-            if (shifted.w > 0 && shifted.h > 0) r_opt = shifted;
-            else r_opt.reset();
-        };
-        if (ti < io_local_pmasks.size()) shift_opt_rect(io_local_pmasks[ti], 4);
-        if (ti < io_local_hud_masks.size()) shift_opt_rect(io_local_hud_masks[ti], 2);
+        if (ti < io_pmasks.size()) io_pmasks[ti] = std::move(dst_pm);
+        if (ti < io_hud_masks.size()) io_hud_masks[ti] = std::move(dst_hm);
     }
 }
 
 PreparedFlatTile build_prepared_tile_from_cropped(Image&& cropped_bgr,
                                                   int grid_row,
                                                   int grid_col,
-                                                  const std::optional<Rect>& local_pmask,
-                                                  const std::optional<Rect>& local_hud_mask) {
+                                                  std::vector<std::uint8_t>&& pmask_u8,
+                                                  std::vector<std::uint8_t>&& hud_u8) {
     PreparedFlatTile out{};
     out.bgr = std::move(cropped_bgr);
     out.grid_row = grid_row;
@@ -1867,39 +2015,20 @@ PreparedFlatTile build_prepared_tile_from_cropped(Image&& cropped_bgr,
     const int cw = out.bgr.width();
     const int ch = out.bgr.height();
     const std::size_t n = static_cast<std::size_t>(cw) * static_cast<std::size_t>(ch);
-    out.player_mask.assign(n, 0);
+    out.player_mask = (pmask_u8.size() == n) ? std::move(pmask_u8) : std::vector<std::uint8_t>(n, 0);
+    out.hud_mask = (hud_u8.size() == n) ? std::move(hud_u8) : std::vector<std::uint8_t>(n, 0);
     out.dyn_mask.assign(n, 0);
-    out.hud_mask.assign(n, 0);
-    if (local_pmask.has_value()) {
-        const Rect pm = local_pmask->clamped(cw, ch);
-        for (int y = pm.y; y < pm.bottom(); ++y) {
-            std::uint8_t* mr = out.player_mask.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(cw);
-            for (int x = pm.x; x < pm.right(); ++x) mr[x] = 1;
-        }
-    }
-    Rect hud_feat_guard{};
-    if (local_hud_mask.has_value()) {
-        const Rect hm = local_hud_mask->clamped(cw, ch);
-        for (int y = hm.y; y < hm.bottom(); ++y) {
-            std::uint8_t* mr = out.hud_mask.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(cw);
-            for (int x = hm.x; x < hm.right(); ++x) mr[x] = 1;
-        }
-        // 外扩 12px 特征排除带，避开同态高通高斯模糊在左下角胶囊条边缘产生的振铃。
-        hud_feat_guard = Rect{hm.x - 12, hm.y - 12, hm.w + 24, hm.h + 24}.clamped(cw, ch);
-    }
 
-    out.p1.w = cw;
-    out.p1.h = ch;
-    out.p1.feat = compute_homomorphic_highpass(out.bgr.view());
-    const std::vector<float> gsig = extract_green_grid_signal(out.bgr.view());
-    out.gcol_prof.assign(static_cast<std::size_t>(cw), 0.0);
-    out.grow_prof.assign(static_cast<std::size_t>(ch), 0.0);
     Image dyn = build_dynamic_label_mask(out.bgr.view());
     if (!dyn.empty()) {
         const Image k5 = make_rect_kernel(5, 5);
         dyn = dilate_binary(dyn.view(), k5.view(), 1);
     }
-    out.p1.valid.assign(n, 0.0f);
+
+    out.compose_valid.assign(n, 0);
+    std::size_t valid_cnt = 0;
+    std::size_t ocean_cnt = 0;
+    std::uint64_t sum_b = 0, sum_g = 0, sum_r = 0;
 
     for (int y = 0; y < ch; ++y) {
         const std::uint8_t* brow = out.bgr.row(y);
@@ -1908,22 +2037,83 @@ PreparedFlatTile build_prepared_tile_from_cropped(Image&& cropped_bgr,
         for (int x = 0; x < cw; ++x) {
             const std::size_t idx = roff + static_cast<std::size_t>(x);
             const std::uint8_t* p = brow + static_cast<std::size_t>(x) * 3u;
-            const bool non_black = std::max({p[0], p[1], p[2]}) > 6u;
+            const bool non_black = std::max({p[0], p[1], p[2]}) > 4u;
             const bool is_dyn = (drow != nullptr && drow[x] != 0);
             if (is_dyn) out.dyn_mask[idx] = 1;
-            const bool in_hud_feat = !hud_feat_guard.empty() &&
-                                     x >= hud_feat_guard.x && x < hud_feat_guard.right() &&
-                                     y >= hud_feat_guard.y && y < hud_feat_guard.bottom();
-            const bool masked = (out.player_mask[idx] != 0) || is_dyn || (out.hud_mask[idx] != 0) || in_hud_feat;
-            if (non_black && !masked) {
+            if (non_black && out.hud_mask[idx] == 0 && out.player_mask[idx] == 0 && !is_dyn) {
+                out.compose_valid[idx] = 255;
+                ++valid_cnt;
+                sum_b += p[0];
+                sum_g += p[1];
+                sum_r += p[2];
+                std::uint8_t hh = 0, ss = 0, vv = 0;
+                bgr_to_hsv_pixel(p[0], p[1], p[2], hh, ss, vv);
+                if (hh >= 92 && hh <= 136 && ss >= 85 &&
+                    static_cast<int>(p[0]) > static_cast<int>(p[1]) + std::max(3, static_cast<int>(p[0]) / 7)) {
+                    ++ocean_cnt;
+                }
+            }
+        }
+    }
+    if (valid_cnt > 0) {
+        out.ocean_ratio = static_cast<double>(ocean_cnt) / static_cast<double>(valid_cnt);
+        out.is_pure_ocean = (out.ocean_ratio >= 0.80);
+    }
+
+    // 在计算线性高通前用有效区域均色预填屏蔽像素，彻底消除 UI 胶囊条和亮橙角色标在高斯模糊下的边缘振铃光晕！
+    Image feat_src = out.bgr.clone();
+    const std::uint8_t fb = (valid_cnt > 0) ? static_cast<std::uint8_t>(sum_b / valid_cnt) : 64;
+    const std::uint8_t fg = (valid_cnt > 0) ? static_cast<std::uint8_t>(sum_g / valid_cnt) : 96;
+    const std::uint8_t fr = (valid_cnt > 0) ? static_cast<std::uint8_t>(sum_r / valid_cnt) : 64;
+    for (int y = 0; y < ch; ++y) {
+        std::uint8_t* frow = feat_src.row(y);
+        const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(cw);
+        for (int x = 0; x < cw; ++x) {
+            if (out.compose_valid[roff + static_cast<std::size_t>(x)] == 0) {
+                frow[static_cast<std::size_t>(x) * 3u + 0u] = fb;
+                frow[static_cast<std::size_t>(x) * 3u + 1u] = fg;
+                frow[static_cast<std::size_t>(x) * 3u + 2u] = fr;
+            }
+        }
+    }
+
+    const int er_rad = (std::min(cw, ch) >= 240) ? 10 : 3;
+    const std::vector<std::uint8_t> feat_valid_u8 = erode_binary_box_u8(out.compose_valid, cw, ch, er_rad);
+
+    // 对齐 BPP / MaaPetit bundle_stitcher.py::extract_features：
+    // 线性绿红高通 0.60*G + 0.60*R - 0.20*B - GaussianBlur(sigma=11.0)，保持亮白中央广场与亮黄东岸沙滩完整边缘对比度！
+    std::vector<float> lin_sig(n, 0.0f);
+    for (int y = 0; y < ch; ++y) {
+        const std::uint8_t* frow = feat_src.row(y);
+        const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(cw);
+        for (int x = 0; x < cw; ++x) {
+            const std::uint8_t* p = frow + static_cast<std::size_t>(x) * 3u;
+            lin_sig[roff + static_cast<std::size_t>(x)] =
+                0.60f * static_cast<float>(p[1]) + 0.60f * static_cast<float>(p[2]) -
+                0.20f * static_cast<float>(p[0]);
+        }
+    }
+    const std::vector<float> lin_low = detail::gaussian_blur_f32_reflect(lin_sig, cw, ch, 11.0);
+
+    out.p1.w = cw;
+    out.p1.h = ch;
+    out.p1.feat.assign(n, 0.0f);
+    const std::vector<float> gsig = extract_green_grid_signal(feat_src.view());
+    out.gcol_prof.assign(static_cast<std::size_t>(cw), 0.0);
+    out.grow_prof.assign(static_cast<std::size_t>(ch), 0.0);
+    out.p1.valid.assign(n, 0.0f);
+
+    for (int y = 0; y < ch; ++y) {
+        const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(cw);
+        for (int x = 0; x < cw; ++x) {
+            const std::size_t idx = roff + static_cast<std::size_t>(x);
+            if (feat_valid_u8[idx] != 0) {
                 out.p1.valid[idx] = 1.0f;
-                if (idx < out.p1.feat.size() && idx < gsig.size()) {
-                    out.p1.feat[idx] += 0.042f * gsig[idx];
+                out.p1.feat[idx] = lin_sig[idx] - lin_low[idx];
+                if (idx < gsig.size()) {
                     out.gcol_prof[static_cast<std::size_t>(x)] += static_cast<double>(gsig[idx]);
                     out.grow_prof[static_cast<std::size_t>(y)] += static_cast<double>(gsig[idx]);
                 }
-            } else if (idx < out.p1.feat.size()) {
-                out.p1.feat[idx] = 0.0f;
             }
         }
     }
@@ -2003,8 +2193,8 @@ bool match_overlap_9patch(const FeaturePlane& prev,
                 for (int c = 0; c < patch_w; ++c) v_cnt += curr.valid[off + static_cast<std::size_t>(c)];
             }
             if (v_cnt < 0.92 * static_cast<double>(patch_w * patch_h)) continue;
-            // 同态对数高通特征约在 [-0.5, +0.5]（乘 180 对应线性灰度波动），跳过平坦纯白广场块 (std_lin < 0.85)。
-            const double tex_lin = detail::buf_std_f32(patch.data(), patch.size()) * 180.0;
+            // 线性高通特征已在 [0..255] 灰度尺度，直接跳过平坦纯白广场/纯海子块 (std < 0.85)。
+            const double tex_lin = detail::buf_std_f32(patch.data(), patch.size());
             if (tex_lin < 0.85) continue;
 
             const int roi_x = px + min_x;
@@ -2123,7 +2313,7 @@ bool measure_9patch_coarse_to_fine(const PreparedFlatTile& prev,
 }
 
 // 对齐 PC PR #54 bundle_stitcher.py::infer_camera_increment：从高置信水平步幅集合反推单步相机平移增量。
-std::optional<double> infer_camera_increment_1d(const std::vector<std::pair<double, double>>& dx_scores) {
+[[maybe_unused]] std::optional<double> infer_camera_increment_1d(const std::vector<std::pair<double, double>>& dx_scores) {
     std::vector<double> shifts;
     for (const auto& [dx, sc] : dx_scores) {
         if (sc >= 0.60 && std::abs(dx) > 12.0) shifts.push_back(std::abs(dx));
@@ -2417,6 +2607,1138 @@ ChunkGridRectifyResult rectify_pano_by_chunk_grid(const ImageView& pano_bgr,
     return res;
 }
 
+namespace {
+
+inline int reflect101_index(int idx, int len) noexcept {
+    if (len <= 1) return 0;
+    while (idx < 0 || idx >= len) {
+        if (idx < 0) idx = -idx;
+        if (idx >= len) idx = 2 * len - 2 - idx;
+    }
+    return idx;
+}
+
+std::vector<float> box_blur_bgr_f32(const ImageView& bgr, int radius) {
+    const int w = bgr.width();
+    const int h = bgr.height();
+    const std::size_t n3 = static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 3u;
+    if (w <= 0 || h <= 0 || bgr.channels() < 3) return {};
+    std::vector<float> tmp(n3, 0.0f);
+    std::vector<float> out(n3, 0.0f);
+
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* srow = bgr.row(y);
+        float* trow = tmp.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 3u;
+        for (int x = 0; x < w; ++x) {
+            const int x0 = std::max(0, x - radius);
+            const int x1 = std::min(w - 1, x + radius);
+            const float inv = 1.0f / static_cast<float>(x1 - x0 + 1);
+            int sb = 0, sg = 0, sr = 0;
+            for (int xx = x0; xx <= x1; ++xx) {
+                const std::uint8_t* p = srow + static_cast<std::size_t>(xx) * 3u;
+                sb += p[0];
+                sg += p[1];
+                sr += p[2];
+            }
+            trow[static_cast<std::size_t>(x) * 3u + 0u] = static_cast<float>(sb) * inv;
+            trow[static_cast<std::size_t>(x) * 3u + 1u] = static_cast<float>(sg) * inv;
+            trow[static_cast<std::size_t>(x) * 3u + 2u] = static_cast<float>(sr) * inv;
+        }
+    }
+    for (int y = 0; y < h; ++y) {
+        const int y0 = std::max(0, y - radius);
+        const int y1 = std::min(h - 1, y + radius);
+        const float inv = 1.0f / static_cast<float>(y1 - y0 + 1);
+        float* orow = out.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 3u;
+        for (int x = 0; x < w; ++x) {
+            float sb = 0.0f, sg = 0.0f, sr = 0.0f;
+            for (int yy = y0; yy <= y1; ++yy) {
+                const float* tp = tmp.data() + (static_cast<std::size_t>(yy) * static_cast<std::size_t>(w) +
+                                                static_cast<std::size_t>(x)) *
+                                                   3u;
+                sb += tp[0];
+                sg += tp[1];
+                sr += tp[2];
+            }
+            orow[static_cast<std::size_t>(x) * 3u + 0u] = sb * inv;
+            orow[static_cast<std::size_t>(x) * 3u + 1u] = sg * inv;
+            orow[static_cast<std::size_t>(x) * 3u + 2u] = sr * inv;
+        }
+    }
+    return out;
+}
+
+// 22x12 二阶拉普拉斯正则化 2D 控制网格中性标量明暗场拟合（6 轮 Huber IRLS）：
+// 同时精确反演径向镜头暗角与真机右侧「梨子星」下方 ~3.8x 非对称半透明黑底渐变遮罩，且 100% 保持沙滩/浅滩/深海 B:G:R 色相。
+std::vector<float> fit_viewport_shading_mesh(const std::vector<PreparedFlatTile>& prep,
+                                             const std::vector<Vec2d>& pos,
+                                             const std::vector<PairShiftConstraint>& edges,
+                                             const std::vector<bool>& active_mask,
+                                             int tw,
+                                             int th) {
+    if (tw < 96 || th < 80 || prep.size() < 2u) return {};
+    constexpr int kGx = 22;
+    constexpr int kGy = 12;
+    constexpr int kNodes = kGx * kGy;
+
+    std::vector<std::vector<float>> smoothed(prep.size());
+    std::vector<std::vector<std::uint8_t>> eroded_valid(prep.size());
+    for (std::size_t i = 0; i < prep.size(); ++i) {
+        if (i >= active_mask.size() || !active_mask[i]) continue;
+        smoothed[i] = box_blur_bgr_f32(prep[i].bgr.view(), 4);
+        eroded_valid[i] = erode_binary_box_u8(prep[i].compose_valid, tw, th, 6);
+    }
+
+    struct ShadingSample {
+        std::array<int, 8> idx{};
+        std::array<double, 8> w{};
+        double y_resp = 0.0;
+    };
+    std::vector<ShadingSample> samples;
+    samples.reserve(24000);
+
+    auto bilinear_node_weights = [&](double x, double y, int out_idx[4], double out_w[4]) {
+        const double fx = std::clamp(x / static_cast<double>(std::max(1, tw - 1)) * (kGx - 1),
+                                     0.0, static_cast<double>(kGx - 1) - 1e-6);
+        const double fy = std::clamp(y / static_cast<double>(std::max(1, th - 1)) * (kGy - 1),
+                                     0.0, static_cast<double>(kGy - 1) - 1e-6);
+        const int ix = static_cast<int>(std::floor(fx));
+        const int iy = static_cast<int>(std::floor(fy));
+        const double tx = fx - static_cast<double>(ix);
+        const double ty = fy - static_cast<double>(iy);
+        out_idx[0] = iy * kGx + ix;
+        out_idx[1] = iy * kGx + (ix + 1);
+        out_idx[2] = (iy + 1) * kGx + ix;
+        out_idx[3] = (iy + 1) * kGx + (ix + 1);
+        out_w[0] = (1.0 - tx) * (1.0 - ty);
+        out_w[1] = tx * (1.0 - ty);
+        out_w[2] = (1.0 - tx) * ty;
+        out_w[3] = tx * ty;
+    };
+
+    const int stride = std::max(6, std::min(tw, th) / 55);
+    for (const auto& e : edges) {
+        if (e.is_prior) continue;
+        if (e.i < 0 || e.j < 0 ||
+            static_cast<std::size_t>(e.i) >= prep.size() ||
+            static_cast<std::size_t>(e.j) >= prep.size()) {
+            continue;
+        }
+        if (!active_mask[static_cast<std::size_t>(e.i)] || !active_mask[static_cast<std::size_t>(e.j)]) continue;
+        const double err = std::hypot((pos[static_cast<std::size_t>(e.j)].x - pos[static_cast<std::size_t>(e.i)].x) - e.dx,
+                                      (pos[static_cast<std::size_t>(e.j)].y - pos[static_cast<std::size_t>(e.i)].y) - e.dy);
+        if (err >= 7.0) continue;
+
+        const int dx = static_cast<int>(std::lround(pos[static_cast<std::size_t>(e.j)].x - pos[static_cast<std::size_t>(e.i)].x));
+        const int dy = static_cast<int>(std::lround(pos[static_cast<std::size_t>(e.j)].y - pos[static_cast<std::size_t>(e.i)].y));
+        const int x1 = std::max(5, dx + 5);
+        const int x2 = std::min(tw - 5, tw + dx - 5);
+        const int y1 = std::max(5, dy + 5);
+        const int y2 = std::min(th - 5, th + dy - 5);
+        if (x1 >= x2 || y1 >= y2) continue;
+
+        const auto& sm_a = smoothed[static_cast<std::size_t>(e.i)];
+        const auto& sm_b = smoothed[static_cast<std::size_t>(e.j)];
+        const auto& er_a = eroded_valid[static_cast<std::size_t>(e.i)];
+        const auto& er_b = eroded_valid[static_cast<std::size_t>(e.j)];
+        const ImageView raw_a = prep[static_cast<std::size_t>(e.i)].bgr.view();
+        const ImageView raw_b = prep[static_cast<std::size_t>(e.j)].bgr.view();
+
+        for (int ya = y1; ya < y2; ya += stride) {
+            const int yb = ya - dy;
+            if (yb < 0 || yb >= th) continue;
+            const std::uint8_t* r_ra = raw_a.row(ya);
+            const std::uint8_t* r_rb = raw_b.row(yb);
+            const std::size_t off_a = static_cast<std::size_t>(ya) * static_cast<std::size_t>(tw);
+            const std::size_t off_b = static_cast<std::size_t>(yb) * static_cast<std::size_t>(tw);
+
+            for (int xa = x1; xa < x2; xa += stride) {
+                const int xb = xa - dx;
+                if (xb < 0 || xb >= tw) continue;
+                const std::size_t ia = off_a + static_cast<std::size_t>(xa);
+                const std::size_t ib = off_b + static_cast<std::size_t>(xb);
+                if (er_a[ia] == 0 || er_b[ib] == 0) continue;
+
+                const float* pa = sm_a.data() + ia * 3u;
+                const float* pb = sm_b.data() + ib * 3u;
+                const double a0 = pa[0], a1 = pa[1], a2 = pa[2];
+                const double b0 = pb[0], b1 = pb[1], b2 = pb[2];
+                const double al = a0 + a1 + a2;
+                const double bl = b0 + b1 + b2;
+                if (al <= 35.0 || bl <= 35.0) continue;
+                if (std::max({a0, a1, a2}) >= 251.0 || std::max({b0, b1, b2}) >= 251.0) continue;
+
+                const double cd = std::max({std::abs(a0 * bl - b0 * al),
+                                            std::abs(a1 * bl - b1 * al),
+                                            std::abs(a2 * bl - b2 * al)});
+                if (cd > 0.028 * al * bl) continue;
+
+                const std::uint8_t* pra = r_ra + static_cast<std::size_t>(xa) * 3u;
+                const std::uint8_t* prb = r_rb + static_cast<std::size_t>(xb) * 3u;
+                if (std::max({std::abs(a0 - pra[0]), std::abs(a1 - pra[1]), std::abs(a2 - pra[2])}) >= 6.5) continue;
+                if (std::max({std::abs(b0 - prb[0]), std::abs(b1 - prb[1]), std::abs(b2 - prb[2])}) >= 6.5) continue;
+
+                ShadingSample s{};
+                int idxa[4], idxb[4];
+                double wa[4], wb[4];
+                bilinear_node_weights(static_cast<double>(xa), static_cast<double>(ya), idxa, wa);
+                bilinear_node_weights(static_cast<double>(xb), static_cast<double>(yb), idxb, wb);
+                for (int m = 0; m < 4; ++m) {
+                    s.idx[static_cast<std::size_t>(m)] = idxa[m];
+                    s.w[static_cast<std::size_t>(m)] = wa[m];
+                    s.idx[static_cast<std::size_t>(m + 4)] = idxb[m];
+                    s.w[static_cast<std::size_t>(m + 4)] = -wb[m];
+                }
+                s.y_resp = std::log(al / bl);
+                samples.push_back(s);
+            }
+        }
+    }
+
+    if (samples.size() < 160u) return {};
+
+    // 预组装 L^T L（内部二阶拉普拉斯平滑 + 0.15 一阶边角外推阻尼）
+    std::vector<double> ltl(static_cast<std::size_t>(kNodes * kNodes), 0.0);
+    auto add_reg_row = [&](std::initializer_list<std::pair<int, double>> terms) {
+        for (const auto& [i, wi] : terms) {
+            for (const auto& [j, wj] : terms) {
+                ltl[static_cast<std::size_t>(i * kNodes + j)] += wi * wj;
+            }
+        }
+    };
+    for (int gy = 0; gy < kGy; ++gy) {
+        for (int gx = 0; gx < kGx; ++gx) {
+            const int c = gy * kGx + gx;
+            if (gx > 0 && gx + 1 < kGx) add_reg_row({{c - 1, 1.0}, {c, -2.0}, {c + 1, 1.0}});
+            if (gy > 0 && gy + 1 < kGy) add_reg_row({{c - kGx, 1.0}, {c, -2.0}, {c + kGx, 1.0}});
+            if (gx > 0 && gx + 1 < kGx && gy > 0 && gy + 1 < kGy) {
+                add_reg_row({{c - kGx - 1, 0.5}, {c - kGx + 1, -0.5}, {c + kGx - 1, -0.5}, {c + kGx + 1, 0.5}});
+            }
+            if (gx + 1 < kGx) add_reg_row({{c, -0.025}, {c + 1, 0.025}});
+            if (gy + 1 < kGy) add_reg_row({{c, -0.025}, {c + kGx, 0.025}});
+        }
+    }
+
+    const int anchor_node = static_cast<int>(std::lround(0.50 * (kGy - 1))) * kGx +
+                            static_cast<int>(std::lround(0.38 * (kGx - 1)));
+    const double lam = std::max(12.0, static_cast<double>(samples.size()) * 1.6e-2);
+    std::vector<double> wts(samples.size(), 1.0);
+    std::vector<double> u(static_cast<std::size_t>(kNodes), 0.0);
+
+    for (int iter = 0; iter < 6; ++iter) {
+        std::vector<double> h_mat(static_cast<std::size_t>(kNodes * kNodes), 0.0);
+        for (std::size_t i = 0; i < ltl.size(); ++i) h_mat[i] = lam * ltl[i];
+        h_mat[static_cast<std::size_t>(anchor_node * kNodes + anchor_node)] += 1e4;
+        std::vector<double> rhs(static_cast<std::size_t>(kNodes), 0.0);
+
+        for (std::size_t si = 0; si < samples.size(); ++si) {
+            const auto& s = samples[si];
+            const double ws = wts[si];
+            for (int c1 = 0; c1 < 8; ++c1) {
+                const int i1 = s.idx[static_cast<std::size_t>(c1)];
+                const double w1 = s.w[static_cast<std::size_t>(c1)] * ws;
+                rhs[static_cast<std::size_t>(i1)] += w1 * s.y_resp;
+                for (int c2 = c1; c2 < 8; ++c2) {
+                    const int i2 = s.idx[static_cast<std::size_t>(c2)];
+                    const double val = w1 * s.w[static_cast<std::size_t>(c2)];
+                    h_mat[static_cast<std::size_t>(i1 * kNodes + i2)] += val;
+                    if (c1 != c2) h_mat[static_cast<std::size_t>(i2 * kNodes + i1)] += val;
+                }
+            }
+        }
+        std::vector<double> sol;
+        if (!detail::solve_linear_system(kNodes, h_mat, rhs, 1, sol) ||
+            sol.size() < static_cast<std::size_t>(kNodes)) {
+            return {};
+        }
+        u = std::move(sol);
+        for (std::size_t si = 0; si < samples.size(); ++si) {
+            const auto& s = samples[si];
+            double pred = 0.0;
+            for (int c = 0; c < 8; ++c) {
+                pred += u[static_cast<std::size_t>(s.idx[static_cast<std::size_t>(c)])] *
+                        s.w[static_cast<std::size_t>(c)];
+            }
+            const double res = std::abs(s.y_resp - pred);
+            wts[si] = std::min(1.0, 0.018 / std::max(res, 1e-6));
+        }
+    }
+
+    // 以无遮罩亮敞内区 [3..kGy-3, 3..kGx-8]（x_ratio ∈ [0.14, 0.62]）的 80 分位锚定 gain = 1.0，使光学中心零高光过曝且全局曝光精准。
+    std::vector<double> clean_vals;
+    for (int gy = 3; gy < kGy - 3; ++gy) {
+        for (int gx = 3; gx < kGx - 8; ++gx) {
+            clean_vals.push_back(u[static_cast<std::size_t>(gy * kGx + gx)]);
+        }
+    }
+    if (!clean_vals.empty()) {
+        std::sort(clean_vals.begin(), clean_vals.end());
+        const std::size_t idx80 = std::min(
+            clean_vals.size() - 1u,
+            static_cast<std::size_t>(std::floor(0.80 * static_cast<double>(clean_vals.size() - 1u))));
+        const double u_ref = clean_vals[idx80];
+        for (double& val : u) val -= u_ref;
+    }
+
+    std::array<float, kNodes> g_mesh{};
+    float g_min = 10.0f, g_max = 0.0f;
+    for (int i = 0; i < kNodes; ++i) {
+        const float gv = static_cast<float>(std::clamp(std::exp(-u[static_cast<std::size_t>(i)]), 0.85, 4.60));
+        g_mesh[static_cast<std::size_t>(i)] = gv;
+        g_min = std::min(g_min, gv);
+        g_max = std::max(g_max, gv);
+    }
+    if (g_max - g_min < 0.015f) return {};
+
+    // Catmull-Rom 双三次上采样至 (tw, th)（与拟合节点坐标系 [0..kGx-1] <-> [0..tw-1] 严格一致）
+    std::vector<std::array<int, 4>> ix_lut(static_cast<std::size_t>(tw));
+    std::vector<std::array<float, 4>> wx_lut(static_cast<std::size_t>(tw));
+    for (int x = 0; x < tw; ++x) {
+        const float fx =
+            static_cast<float>(x) * static_cast<float>(kGx - 1) / static_cast<float>(std::max(1, tw - 1));
+        const int xb = static_cast<int>(std::floor(fx));
+        float wx[4];
+        catmull_rom_weights(fx - static_cast<float>(xb), wx);
+        for (int m = 0; m < 4; ++m) {
+            ix_lut[static_cast<std::size_t>(x)][static_cast<std::size_t>(m)] = std::clamp(xb - 1 + m, 0, kGx - 1);
+            wx_lut[static_cast<std::size_t>(x)][static_cast<std::size_t>(m)] = wx[m];
+        }
+    }
+
+    std::vector<float> gain(static_cast<std::size_t>(tw) * static_cast<std::size_t>(th), 1.0f);
+    for (int y = 0; y < th; ++y) {
+        const float fy =
+            static_cast<float>(y) * static_cast<float>(kGy - 1) / static_cast<float>(std::max(1, th - 1));
+        const int yb = static_cast<int>(std::floor(fy));
+        float wy[4];
+        catmull_rom_weights(fy - static_cast<float>(yb), wy);
+        int iys[4];
+        for (int m = 0; m < 4; ++m) iys[m] = std::clamp(yb - 1 + m, 0, kGy - 1);
+
+        float* grow = gain.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(tw);
+        for (int x = 0; x < tw; ++x) {
+            const auto& ixs = ix_lut[static_cast<std::size_t>(x)];
+            const auto& wxs = wx_lut[static_cast<std::size_t>(x)];
+            float val = 0.0f;
+            for (int my = 0; my < 4; ++my) {
+                const float* mrow = g_mesh.data() + iys[my] * kGx;
+                const float rv = wxs[0] * mrow[ixs[0]] + wxs[1] * mrow[ixs[1]] +
+                                 wxs[2] * mrow[ixs[2]] + wxs[3] * mrow[ixs[3]];
+                val += wy[my] * rv;
+            }
+            grow[x] = std::clamp(val, 0.85f, 4.60f);
+        }
+    }
+    return gain;
+}
+
+Image apply_scalar_gain_bgr(const ImageView& src, const std::vector<float>& gain) {
+    if (src.empty()) return {};
+    const int w = src.width();
+    const int h = src.height();
+    if (gain.size() != static_cast<std::size_t>(w) * static_cast<std::size_t>(h)) {
+        return Image::from_view(src);
+    }
+    Image out(w, h, PixelFormat::BGR24, 0);
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* srow = src.row(y);
+        std::uint8_t* drow = out.row(y);
+        const float* grow = gain.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+        for (int x = 0; x < w; ++x) {
+            const float g = grow[x];
+            const std::uint8_t* sp = srow + static_cast<std::size_t>(x) * 3u;
+            std::uint8_t* dp = drow + static_cast<std::size_t>(x) * 3u;
+            dp[0] = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(sp[0] * g)), 0, 255));
+            dp[1] = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(sp[1] * g)), 0, 255));
+            dp[2] = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(sp[2] * g)), 0, 255));
+        }
+    }
+    return out;
+}
+
+inline bool is_tree_canopy_bgr(std::uint8_t b, std::uint8_t g, std::uint8_t r) noexcept {
+    std::uint8_t h = 0, s = 0, v = 0;
+    bgr_to_hsv_pixel(b, g, r, h, s, v);
+    return (h >= 26 && h <= 46 && s >= 97 && v >= 80);
+}
+
+// 半分辨率避树冠 + 避空洞动态规划最小代价接缝搜索（对齐 seam_compositor.py::_find_seam）。
+std::vector<float> find_dp_seam(const ImageView& a_bgr, const ImageView& b_bgr) {
+    const int w = a_bgr.width();
+    const int h = a_bgr.height();
+    if (h <= 0) return {};
+    if (w <= 2 || h <= 1) {
+        return std::vector<float>(static_cast<std::size_t>(h), static_cast<float>(std::max(0, w - 1)) * 0.5f);
+    }
+
+    const int sw = std::max(2, (w + 1) / 2);
+    const int sh = std::max(2, (h + 1) / 2);
+    const Image a_small = resize(a_bgr, sw, sh, InterpMode::Area);
+    const Image b_small = resize(b_bgr, sw, sh, InterpMode::Area);
+    const std::size_t sn = static_cast<std::size_t>(sw) * static_cast<std::size_t>(sh);
+
+    std::vector<float> raw_cost(sn, 0.0f);
+    std::vector<std::uint8_t> canopy(sn, 0);
+
+    for (int y = 0; y < sh; ++y) {
+        const std::uint8_t* ra = a_small.row(y);
+        const std::uint8_t* rb = b_small.row(y);
+        for (int x = 0; x < sw; ++x) {
+            const std::size_t idx = static_cast<std::size_t>(y * sw + x);
+            const std::uint8_t* pa = ra + static_cast<std::size_t>(x) * 3u;
+            const std::uint8_t* pb = rb + static_cast<std::size_t>(x) * 3u;
+            const int diff = std::max({std::abs(static_cast<int>(pa[0]) - static_cast<int>(pb[0])),
+                                       std::abs(static_cast<int>(pa[1]) - static_cast<int>(pb[1])),
+                                       std::abs(static_cast<int>(pa[2]) - static_cast<int>(pb[2]))});
+
+            int ga_max[3] = {0, 0, 0}, ga_min[3] = {255, 255, 255};
+            int gb_max[3] = {0, 0, 0}, gb_min[3] = {255, 255, 255};
+            for (int dy = -1; dy <= 1; ++dy) {
+                const int yy = std::clamp(y + dy, 0, sh - 1);
+                const std::uint8_t* rya = a_small.row(yy);
+                const std::uint8_t* ryb = b_small.row(yy);
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int xx = std::clamp(x + dx, 0, sw - 1);
+                    const std::uint8_t* qa = rya + static_cast<std::size_t>(xx) * 3u;
+                    const std::uint8_t* qb = ryb + static_cast<std::size_t>(xx) * 3u;
+                    for (int c = 0; c < 3; ++c) {
+                        ga_max[c] = std::max(ga_max[c], static_cast<int>(qa[c]));
+                        ga_min[c] = std::min(ga_min[c], static_cast<int>(qa[c]));
+                        gb_max[c] = std::max(gb_max[c], static_cast<int>(qb[c]));
+                        gb_min[c] = std::min(gb_min[c], static_cast<int>(qb[c]));
+                    }
+                }
+            }
+            const int grad_a = std::max({ga_max[0] - ga_min[0], ga_max[1] - ga_min[1], ga_max[2] - ga_min[2]});
+            const int grad_b = std::max({gb_max[0] - gb_min[0], gb_max[1] - gb_min[1], gb_max[2] - gb_min[2]});
+            raw_cost[idx] = static_cast<float>(diff) + 0.6f * static_cast<float>(std::max(grad_a, grad_b));
+
+            if (is_tree_canopy_bgr(pa[0], pa[1], pa[2]) || is_tree_canopy_bgr(pb[0], pb[1], pb[2])) {
+                canopy[idx] = 255;
+            }
+        }
+    }
+
+    const std::vector<float> obj_cost = detail::gaussian_blur_f32_reflect(raw_cost, sw, sh, 1.4);
+    std::vector<std::uint8_t> crowns(sn, 0);
+    for (int y = 0; y < sh; ++y) {
+        for (int x = 0; x < sw; ++x) {
+            bool any_c = false;
+            for (int dy = -2; dy <= 2 && !any_c; ++dy) {
+                const int yy = std::clamp(y + dy, 0, sh - 1);
+                for (int dx = -2; dx <= 2; ++dx) {
+                    const int xx = std::clamp(x + dx, 0, sw - 1);
+                    if (canopy[static_cast<std::size_t>(yy * sw + xx)] != 0) {
+                        any_c = true;
+                        break;
+                    }
+                }
+            }
+            if (any_c) crowns[static_cast<std::size_t>(y * sw + x)] = 1;
+        }
+    }
+
+    std::vector<float> center_cost(static_cast<std::size_t>(sw), 0.0f);
+    if (sw > 1) {
+        for (int x = 0; x < sw; ++x) {
+            const float t = -1.0f + 2.0f * static_cast<float>(x) / static_cast<float>(sw - 1);
+            center_cost[static_cast<std::size_t>(x)] = 22.0f * t * t;
+        }
+    }
+
+    std::vector<float> prev(static_cast<std::size_t>(sw), 0.0f);
+    for (int x = 0; x < sw; ++x) {
+        prev[static_cast<std::size_t>(x)] =
+            obj_cost[static_cast<std::size_t>(x)] + center_cost[static_cast<std::size_t>(x)] +
+            (crowns[static_cast<std::size_t>(x)] != 0 ? 95.0f : 0.0f);
+    }
+
+    std::vector<std::int8_t> parents(sn, 0);
+    static constexpr int kOffsets[5] = {0, -1, 1, -2, 2};
+    for (int y = 1; y < sh; ++y) {
+        std::vector<float> best(static_cast<std::size_t>(sw), std::numeric_limits<float>::infinity());
+        std::vector<std::int8_t> best_step(static_cast<std::size_t>(sw), 0);
+        for (int d : kOffsets) {
+            const float step_pen = static_cast<float>(std::abs(d)) * 0.8f;
+            for (int x = 0; x < sw; ++x) {
+                const int px = x + d;
+                if (px < 0 || px >= sw) continue;
+                const float cand = prev[static_cast<std::size_t>(px)] + step_pen;
+                if (cand < best[static_cast<std::size_t>(x)]) {
+                    best[static_cast<std::size_t>(x)] = cand;
+                    best_step[static_cast<std::size_t>(x)] = static_cast<std::int8_t>(d);
+                }
+            }
+        }
+        const std::size_t roff = static_cast<std::size_t>(y * sw);
+        for (int x = 0; x < sw; ++x) {
+            const std::size_t idx = roff + static_cast<std::size_t>(x);
+            prev[static_cast<std::size_t>(x)] =
+                obj_cost[idx] + center_cost[static_cast<std::size_t>(x)] +
+                (crowns[idx] != 0 ? 95.0f : 0.0f) + best[static_cast<std::size_t>(x)];
+            parents[idx] = best_step[static_cast<std::size_t>(x)];
+        }
+    }
+
+    std::vector<int> seam_small(static_cast<std::size_t>(sh), 0);
+    int best_end = 0;
+    for (int x = 1; x < sw; ++x) {
+        if (prev[static_cast<std::size_t>(x)] < prev[static_cast<std::size_t>(best_end)]) best_end = x;
+    }
+    seam_small[static_cast<std::size_t>(sh - 1)] = best_end;
+    for (int y = sh - 1; y > 0; --y) {
+        const int cur = seam_small[static_cast<std::size_t>(y)];
+        const int step = static_cast<int>(parents[static_cast<std::size_t>(y * sw + cur)]);
+        seam_small[static_cast<std::size_t>(y - 1)] = std::clamp(cur + step, 0, sw - 1);
+    }
+
+    std::vector<float> seam(static_cast<std::size_t>(h), 0.0f);
+    for (int y = 0; y < h; ++y) {
+        const float fy = (static_cast<float>(y) + 0.5f) * static_cast<float>(sh) / static_cast<float>(h) - 0.5f;
+        const int i0 = std::clamp(static_cast<int>(std::floor(fy)), 0, sh - 1);
+        const int i1 = std::min(sh - 1, i0 + 1);
+        const float f = std::clamp(fy - std::floor(fy), 0.0f, 1.0f);
+        const float val = (1.0f - f) * static_cast<float>(seam_small[static_cast<std::size_t>(i0)]) +
+                          f * static_cast<float>(seam_small[static_cast<std::size_t>(i1)]);
+        seam[static_cast<std::size_t>(y)] =
+            (val + 0.5f) * static_cast<float>(w) / static_cast<float>(sw) - 0.5f;
+    }
+    return seam;
+}
+
+struct PyrLevelF32 {
+    int w = 0;
+    int h = 0;
+    int ch = 1;
+    std::vector<float> data;
+};
+
+PyrLevelF32 pyr_down_f32(const PyrLevelF32& src) {
+    const int sw = src.w, sh = src.h, ch = src.ch;
+    const int dw = (sw + 1) / 2;
+    const int dh = (sh + 1) / 2;
+    PyrLevelF32 dst{dw, dh, ch, std::vector<float>(static_cast<std::size_t>(dw * dh * ch), 0.0f)};
+    if (sw <= 0 || sh <= 0) return dst;
+
+    static constexpr float kW[5] = {1.0f / 16.0f, 4.0f / 16.0f, 6.0f / 16.0f, 4.0f / 16.0f, 1.0f / 16.0f};
+    std::vector<float> tmp(static_cast<std::size_t>(dw * sh * ch), 0.0f);
+
+    for (int y = 0; y < sh; ++y) {
+        const float* srow = src.data.data() + static_cast<std::size_t>(y * sw * ch);
+        float* trow = tmp.data() + static_cast<std::size_t>(y * dw * ch);
+        for (int dx = 0; dx < dw; ++dx) {
+            const int sx = dx * 2;
+            const int i0 = reflect101_index(sx - 2, sw) * ch;
+            const int i1 = reflect101_index(sx - 1, sw) * ch;
+            const int i2 = reflect101_index(sx + 0, sw) * ch;
+            const int i3 = reflect101_index(sx + 1, sw) * ch;
+            const int i4 = reflect101_index(sx + 2, sw) * ch;
+            for (int c = 0; c < ch; ++c) {
+                trow[dx * ch + c] = kW[0] * srow[i0 + c] + kW[1] * srow[i1 + c] + kW[2] * srow[i2 + c] +
+                                    kW[3] * srow[i3 + c] + kW[4] * srow[i4 + c];
+            }
+        }
+    }
+    for (int dy = 0; dy < dh; ++dy) {
+        const int sy = dy * 2;
+        const float* r0 = tmp.data() + static_cast<std::size_t>(reflect101_index(sy - 2, sh) * dw * ch);
+        const float* r1 = tmp.data() + static_cast<std::size_t>(reflect101_index(sy - 1, sh) * dw * ch);
+        const float* r2 = tmp.data() + static_cast<std::size_t>(reflect101_index(sy + 0, sh) * dw * ch);
+        const float* r3 = tmp.data() + static_cast<std::size_t>(reflect101_index(sy + 1, sh) * dw * ch);
+        const float* r4 = tmp.data() + static_cast<std::size_t>(reflect101_index(sy + 2, sh) * dw * ch);
+        float* drow = dst.data.data() + static_cast<std::size_t>(dy * dw * ch);
+        const int row_elems = dw * ch;
+        for (int i = 0; i < row_elems; ++i) {
+            drow[i] = kW[0] * r0[i] + kW[1] * r1[i] + kW[2] * r2[i] + kW[3] * r3[i] + kW[4] * r4[i];
+        }
+    }
+    return dst;
+}
+
+PyrLevelF32 pyr_up_f32(const PyrLevelF32& src, int dst_w, int dst_h) {
+    const int sw = src.w, sh = src.h, ch = src.ch;
+    PyrLevelF32 dst{dst_w, dst_h, ch, std::vector<float>(static_cast<std::size_t>(dst_w * dst_h * ch), 0.0f)};
+    if (sw <= 0 || sh <= 0 || dst_w <= 0 || dst_h <= 0) return dst;
+
+    std::vector<float> tmp(static_cast<std::size_t>(dst_w * sh * ch), 0.0f);
+    for (int y = 0; y < sh; ++y) {
+        const float* srow = src.data.data() + static_cast<std::size_t>(y * sw * ch);
+        float* trow = tmp.data() + static_cast<std::size_t>(y * dst_w * ch);
+        for (int dx = 0; dx < dst_w; ++dx) {
+            const int k = dx / 2;
+            if ((dx & 1) == 0) {
+                const int i0 = reflect101_index(k - 1, sw) * ch;
+                const int i1 = reflect101_index(k, sw) * ch;
+                const int i2 = reflect101_index(k + 1, sw) * ch;
+                for (int c = 0; c < ch; ++c) {
+                    trow[dx * ch + c] = 0.125f * (srow[i0 + c] + 6.0f * srow[i1 + c] + srow[i2 + c]);
+                }
+            } else {
+                const int i1 = reflect101_index(k, sw) * ch;
+                const int i2 = reflect101_index(k + 1, sw) * ch;
+                for (int c = 0; c < ch; ++c) {
+                    trow[dx * ch + c] = 0.5f * (srow[i1 + c] + srow[i2 + c]);
+                }
+            }
+        }
+    }
+    for (int dy = 0; dy < dst_h; ++dy) {
+        const int k = dy / 2;
+        float* drow = dst.data.data() + static_cast<std::size_t>(dy * dst_w * ch);
+        const int row_elems = dst_w * ch;
+        if ((dy & 1) == 0) {
+            const float* r0 = tmp.data() + static_cast<std::size_t>(reflect101_index(k - 1, sh) * row_elems);
+            const float* r1 = tmp.data() + static_cast<std::size_t>(reflect101_index(k, sh) * row_elems);
+            const float* r2 = tmp.data() + static_cast<std::size_t>(reflect101_index(k + 1, sh) * row_elems);
+            for (int i = 0; i < row_elems; ++i) {
+                drow[i] = 0.125f * (r0[i] + 6.0f * r1[i] + r2[i]);
+            }
+        } else {
+            const float* r1 = tmp.data() + static_cast<std::size_t>(reflect101_index(k, sh) * row_elems);
+            const float* r2 = tmp.data() + static_cast<std::size_t>(reflect101_index(k + 1, sh) * row_elems);
+            for (int i = 0; i < row_elems; ++i) {
+                drow[i] = 0.5f * (r1[i] + r2[i]);
+            }
+        }
+    }
+    return dst;
+}
+
+// 4 层拉普拉斯金字塔多频段重叠带融合：
+// 高频第 0 层在避树冠 DP 接缝处保持锐利切换（绿网格线/树冠/海岸线零重影），
+// 低频第 1..4 层跨整个重叠带大半径平滑过渡（沙滩/浅滩/白色广场亮度与色温过渡 100% 隐形），且单侧 HUD/角色空洞预填防渗黑。
+Image multiband_blend_roi(const ImageView& aa_bgr,
+                          const ImageView& bb_bgr,
+                          const std::vector<float>& hard_mask_b,
+                          const std::vector<std::uint8_t>& valid_a,
+                          const std::vector<std::uint8_t>& valid_b,
+                          int levels = 4) {
+    const int fw = aa_bgr.width();
+    const int fh = aa_bgr.height();
+    const std::size_t n = static_cast<std::size_t>(fw) * static_cast<std::size_t>(fh);
+    if (fw <= 0 || fh <= 0 || bb_bgr.width() != fw || bb_bgr.height() != fh) return {};
+
+    PyrLevelF32 a0{fw, fh, 3, std::vector<float>(n * 3u, 0.0f)};
+    PyrLevelF32 b0{fw, fh, 3, std::vector<float>(n * 3u, 0.0f)};
+    std::vector<float> m0_raw(n, 0.0f);
+    std::vector<std::uint8_t> only_a(n, 0), only_b(n, 0), canopy(n, 0);
+
+    for (int y = 0; y < fh; ++y) {
+        const std::uint8_t* ra = aa_bgr.row(y);
+        const std::uint8_t* rb = bb_bgr.row(y);
+        const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(fw);
+        for (int x = 0; x < fw; ++x) {
+            const std::size_t idx = roff + static_cast<std::size_t>(x);
+            const bool va = valid_a[idx] != 0;
+            const bool vb = valid_b[idx] != 0;
+            const std::uint8_t* pa = ra + static_cast<std::size_t>(x) * 3u;
+            const std::uint8_t* pb = rb + static_cast<std::size_t>(x) * 3u;
+
+            if (!va && vb) {
+                only_b[idx] = 1;
+                for (int c = 0; c < 3; ++c) {
+                    a0.data[idx * 3u + static_cast<std::size_t>(c)] = static_cast<float>(pb[c]);
+                    b0.data[idx * 3u + static_cast<std::size_t>(c)] = static_cast<float>(pb[c]);
+                }
+                m0_raw[idx] = 1.0f;
+            } else if (va && !vb) {
+                only_a[idx] = 1;
+                for (int c = 0; c < 3; ++c) {
+                    a0.data[idx * 3u + static_cast<std::size_t>(c)] = static_cast<float>(pa[c]);
+                    b0.data[idx * 3u + static_cast<std::size_t>(c)] = static_cast<float>(pa[c]);
+                }
+                m0_raw[idx] = 0.0f;
+            } else {
+                for (int c = 0; c < 3; ++c) {
+                    a0.data[idx * 3u + static_cast<std::size_t>(c)] = static_cast<float>(pa[c]);
+                    b0.data[idx * 3u + static_cast<std::size_t>(c)] = static_cast<float>(pb[c]);
+                }
+                m0_raw[idx] = hard_mask_b[idx];
+            }
+
+            const std::uint8_t ca0 = static_cast<std::uint8_t>(a0.data[idx * 3u + 0u]);
+            const std::uint8_t ca1 = static_cast<std::uint8_t>(a0.data[idx * 3u + 1u]);
+            const std::uint8_t ca2 = static_cast<std::uint8_t>(a0.data[idx * 3u + 2u]);
+            const std::uint8_t cb0 = static_cast<std::uint8_t>(b0.data[idx * 3u + 0u]);
+            const std::uint8_t cb1 = static_cast<std::uint8_t>(b0.data[idx * 3u + 1u]);
+            const std::uint8_t cb2 = static_cast<std::uint8_t>(b0.data[idx * 3u + 2u]);
+            if (is_tree_canopy_bgr(ca0, ca1, ca2) || is_tree_canopy_bgr(cb0, cb1, cb2)) {
+                canopy[idx] = 1;
+            }
+        }
+    }
+
+    std::vector<PyrLevelF32> gp_a, gp_b, gp_m;
+    gp_a.reserve(static_cast<std::size_t>(levels + 1));
+    gp_b.reserve(static_cast<std::size_t>(levels + 1));
+    gp_m.reserve(static_cast<std::size_t>(levels + 1));
+
+    gp_a.push_back(std::move(a0));
+    gp_b.push_back(std::move(b0));
+
+    std::vector<float> m0_blur = detail::gaussian_blur_f32_reflect(m0_raw, fw, fh, 1.2);
+    for (std::size_t idx = 0; idx < n; ++idx) {
+        if (canopy[idx] != 0) m0_blur[idx] = hard_mask_b[idx];
+        if (only_b[idx] != 0) m0_blur[idx] = 1.0f;
+        else if (only_a[idx] != 0) m0_blur[idx] = 0.0f;
+    }
+    gp_m.push_back(PyrLevelF32{fw, fh, 1, std::move(m0_blur)});
+
+    for (int lvl = 0; lvl < levels; ++lvl) {
+        if (std::min(gp_a.back().w, gp_a.back().h) < 8) break;
+        gp_a.push_back(pyr_down_f32(gp_a.back()));
+        gp_b.push_back(pyr_down_f32(gp_b.back()));
+        PyrLevelF32 md = pyr_down_f32(gp_m.back());
+        md.data = detail::gaussian_blur_f32_reflect(md.data, md.w, md.h, 1.6);
+        gp_m.push_back(std::move(md));
+    }
+
+    const int n_lvl = static_cast<int>(gp_a.size()) - 1;
+    PyrLevelF32 cur{gp_a[static_cast<std::size_t>(n_lvl)].w,
+                    gp_a[static_cast<std::size_t>(n_lvl)].h,
+                    3,
+                    std::vector<float>(gp_a[static_cast<std::size_t>(n_lvl)].data.size(), 0.0f)};
+    {
+        const auto& top_a = gp_a[static_cast<std::size_t>(n_lvl)];
+        const auto& top_b = gp_b[static_cast<std::size_t>(n_lvl)];
+        const auto& top_m = gp_m[static_cast<std::size_t>(n_lvl)];
+        const std::size_t tn = static_cast<std::size_t>(cur.w * cur.h);
+        for (std::size_t i = 0; i < tn; ++i) {
+            const float wb = std::clamp(top_m.data[i], 0.0f, 1.0f);
+            const float wa = 1.0f - wb;
+            cur.data[i * 3u + 0u] = top_a.data[i * 3u + 0u] * wa + top_b.data[i * 3u + 0u] * wb;
+            cur.data[i * 3u + 1u] = top_a.data[i * 3u + 1u] * wa + top_b.data[i * 3u + 1u] * wb;
+            cur.data[i * 3u + 2u] = top_a.data[i * 3u + 2u] * wa + top_b.data[i * 3u + 2u] * wb;
+        }
+    }
+
+    for (int lvl = n_lvl - 1; lvl >= 0; --lvl) {
+        const auto& la = gp_a[static_cast<std::size_t>(lvl)];
+        const auto& lb = gp_b[static_cast<std::size_t>(lvl)];
+        const auto& lm = gp_m[static_cast<std::size_t>(lvl)];
+        const PyrLevelF32 up_a = pyr_up_f32(gp_a[static_cast<std::size_t>(lvl + 1)], la.w, la.h);
+        const PyrLevelF32 up_b = pyr_up_f32(gp_b[static_cast<std::size_t>(lvl + 1)], lb.w, lb.h);
+        PyrLevelF32 up_cur = pyr_up_f32(cur, la.w, la.h);
+        const std::size_t ln = static_cast<std::size_t>(la.w * la.h);
+        for (std::size_t i = 0; i < ln; ++i) {
+            const float wb = std::clamp(lm.data[i], 0.0f, 1.0f);
+            const float wa = 1.0f - wb;
+            for (int c = 0; c < 3; ++c) {
+                const float lap_a = la.data[i * 3u + static_cast<std::size_t>(c)] -
+                                    up_a.data[i * 3u + static_cast<std::size_t>(c)];
+                const float lap_b = lb.data[i * 3u + static_cast<std::size_t>(c)] -
+                                    up_b.data[i * 3u + static_cast<std::size_t>(c)];
+                up_cur.data[i * 3u + static_cast<std::size_t>(c)] += lap_a * wa + lap_b * wb;
+            }
+        }
+        cur = std::move(up_cur);
+    }
+
+    Image out(fw, fh, PixelFormat::BGR24, 0);
+    for (int y = 0; y < fh; ++y) {
+        const std::uint8_t* ra = aa_bgr.row(y);
+        const std::uint8_t* rb = bb_bgr.row(y);
+        std::uint8_t* drow = out.row(y);
+        const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(fw);
+        for (int x = 0; x < fw; ++x) {
+            const std::size_t idx = roff + static_cast<std::size_t>(x);
+            std::uint8_t* dp = drow + static_cast<std::size_t>(x) * 3u;
+            if (only_b[idx] != 0) {
+                const std::uint8_t* pb = rb + static_cast<std::size_t>(x) * 3u;
+                dp[0] = pb[0];
+                dp[1] = pb[1];
+                dp[2] = pb[2];
+            } else if (only_a[idx] != 0) {
+                const std::uint8_t* pa = ra + static_cast<std::size_t>(x) * 3u;
+                dp[0] = pa[0];
+                dp[1] = pa[1];
+                dp[2] = pa[2];
+            } else {
+                for (int c = 0; c < 3; ++c) {
+                    dp[c] = static_cast<std::uint8_t>(
+                        std::clamp(static_cast<int>(std::lround(cur.data[idx * 3u + static_cast<std::size_t>(c)])),
+                                   0, 255));
+                }
+            }
+        }
+    }
+    return out;
+}
+
+std::pair<Image, Image> join_strips_multiband(const std::vector<Image>& strips,
+                                              const std::vector<int>& starts,
+                                              const std::vector<std::pair<int, int>>& spans,
+                                              const std::vector<Image>& strip_masks) {
+    if (strips.empty()) return {};
+    const int tile_w = strips[0].width();
+    const int hh = strips[0].height();
+    int max_start = starts[0];
+    for (int st : starts) max_start = std::max(max_start, st);
+    const int ww = std::max(tile_w, max_start + tile_w);
+
+    Image canvas(ww, hh, PixelFormat::BGR24, 0);
+    Image coverage(ww, hh, PixelFormat::Gray8, 0);
+
+    {
+        const int y1 = std::clamp(spans[0].first, 0, hh);
+        const int y2 = std::clamp(spans[0].second, y1, hh);
+        const int st0 = std::max(0, starts[0]);
+        for (int y = y1; y < y2; ++y) {
+            const std::uint8_t* srow = strips[0].row(y);
+            const std::uint8_t* mrow = strip_masks[0].row(y);
+            std::uint8_t* crow = canvas.row(y);
+            std::uint8_t* vrow = coverage.row(y);
+            for (int x = 0; x < tile_w && st0 + x < ww; ++x) {
+                if (mrow[x] != 0) {
+                    const std::uint8_t* sp = srow + static_cast<std::size_t>(x) * 3u;
+                    std::uint8_t* cp = crow + static_cast<std::size_t>(st0 + x) * 3u;
+                    cp[0] = sp[0];
+                    cp[1] = sp[1];
+                    cp[2] = sp[2];
+                    vrow[st0 + x] = 255;
+                }
+            }
+        }
+    }
+
+    int prev_max_right = starts[0] + tile_w;
+    for (std::size_t i = 1; i < strips.size(); ++i) {
+        const Image& b = strips[i];
+        const Image& mb_img = strip_masks[i];
+        const int start_a = starts[i - 1];
+        const int start_b = starts[i];
+        const int y1 = std::clamp(spans[i].first, 0, hh);
+        const int y2 = std::clamp(spans[i].second, y1, hh);
+        if (y1 >= y2) {
+            prev_max_right = std::max(prev_max_right, start_b + tile_w);
+            continue;
+        }
+
+        const int ov_left = std::max(start_b, start_a);
+        const int ov_right = std::min(prev_max_right, start_b + tile_w);
+        int common_y1 = hh, common_y2 = 0;
+        if (ov_left < ov_right) {
+            for (int y = y1; y < y2; ++y) {
+                const std::uint8_t* vrow = coverage.row(y);
+                const std::uint8_t* mrow = mb_img.row(y);
+                bool has_both = false;
+                for (int gx = ov_left; gx < ov_right; ++gx) {
+                    if (vrow[gx] != 0 && mrow[gx - start_b] != 0) {
+                        has_both = true;
+                        break;
+                    }
+                }
+                if (has_both) {
+                    common_y1 = std::min(common_y1, y);
+                    common_y2 = std::max(common_y2, y + 1);
+                }
+            }
+        }
+        if (common_y1 >= common_y2) {
+            common_y1 = std::max(y1, std::clamp(spans[i - 1].first, 0, hh));
+            common_y2 = std::min(y2, std::clamp(spans[i - 1].second, 0, hh));
+        }
+
+        const int ov_w = std::max(0, ov_right - ov_left);
+        int s_left = std::max(start_b + 6, ov_left + ov_w / 5);
+        int s_right = std::min(ov_right - 6, ov_right - ov_w / 5);
+        if (s_left >= s_right) {
+            s_left = ov_left;
+            s_right = ov_right;
+        }
+        std::vector<float> seam(static_cast<std::size_t>(y2 - y1),
+                                static_cast<float>(s_left + s_right) * 0.5f);
+
+        if (s_left < s_right && common_y1 < common_y2) {
+            const int sw = s_right - s_left;
+            const int sh = common_y2 - common_y1;
+            Image sa_clean(sw, sh, PixelFormat::BGR24, 0);
+            Image sb_clean(sw, sh, PixelFormat::BGR24, 0);
+            for (int y = 0; y < sh; ++y) {
+                const std::uint8_t* carow = canvas.row(common_y1 + y);
+                const std::uint8_t* varow = coverage.row(common_y1 + y);
+                const std::uint8_t* brow = b.row(common_y1 + y);
+                const std::uint8_t* vbrow = mb_img.row(common_y1 + y);
+                std::uint8_t* darow = sa_clean.row(y);
+                std::uint8_t* dbrow = sb_clean.row(y);
+                for (int x = 0; x < sw; ++x) {
+                    const int gx = s_left + x;
+                    const int bx = gx - start_b;
+                    const bool ca = (varow[gx] != 0);
+                    const bool cb = (vbrow[bx] != 0);
+                    const std::uint8_t* pa = carow + static_cast<std::size_t>(gx) * 3u;
+                    const std::uint8_t* pb = brow + static_cast<std::size_t>(bx) * 3u;
+                    std::uint8_t* da = darow + static_cast<std::size_t>(x) * 3u;
+                    std::uint8_t* db = dbrow + static_cast<std::size_t>(x) * 3u;
+                    if (ca && cb) {
+                        da[0] = pa[0]; da[1] = pa[1]; da[2] = pa[2];
+                        db[0] = pb[0]; db[1] = pb[1]; db[2] = pb[2];
+                    } else if (!ca && cb) {
+                        // 重罚单侧空洞，使 DP 接缝自动绕开前序 HUD/角色掩膜区！
+                        da[0] = static_cast<std::uint8_t>(255 - pb[0]);
+                        da[1] = static_cast<std::uint8_t>(255 - pb[1]);
+                        da[2] = static_cast<std::uint8_t>(255 - pb[2]);
+                        db[0] = pb[0]; db[1] = pb[1]; db[2] = pb[2];
+                    } else if (ca && !cb) {
+                        da[0] = pa[0]; da[1] = pa[1]; da[2] = pa[2];
+                        db[0] = static_cast<std::uint8_t>(255 - pa[0]);
+                        db[1] = static_cast<std::uint8_t>(255 - pa[1]);
+                        db[2] = static_cast<std::uint8_t>(255 - pa[2]);
+                    }
+                }
+            }
+            const std::vector<float> local = find_dp_seam(sa_clean.view(), sb_clean.view());
+            for (int y = 0; y < sh && static_cast<std::size_t>(y) < local.size(); ++y) {
+                seam[static_cast<std::size_t>(common_y1 - y1 + y)] = static_cast<float>(s_left) + local[static_cast<std::size_t>(y)];
+            }
+        }
+
+        // 备份重叠切片用于拉普拉斯多频段融合，同时写入硬接缝初值并填补空洞
+        const int slice_h = y2 - y1;
+        Image prev_canvas(tile_w, slice_h, PixelFormat::BGR24, 0);
+        Image prev_cov(tile_w, slice_h, PixelFormat::Gray8, 0);
+        for (int y = y1; y < y2; ++y) {
+            std::uint8_t* crow = canvas.row(y);
+            std::uint8_t* vrow = coverage.row(y);
+            std::uint8_t* pcrow = prev_canvas.row(y - y1);
+            std::uint8_t* pvrow = prev_cov.row(y - y1);
+            const std::uint8_t* brow = b.row(y);
+            const std::uint8_t* mbrow = mb_img.row(y);
+            const float sy = seam[static_cast<std::size_t>(y - y1)];
+
+            for (int x = 0; x < tile_w && start_b + x < ww; ++x) {
+                const int gx = start_b + x;
+                const std::uint8_t* cp = crow + static_cast<std::size_t>(gx) * 3u;
+                pcrow[x * 3 + 0] = cp[0];
+                pcrow[x * 3 + 1] = cp[1];
+                pcrow[x * 3 + 2] = cp[2];
+                pvrow[x] = vrow[gx];
+
+                const bool vb = (mbrow[x] != 0);
+                if (vb && (static_cast<float>(gx) >= sy || vrow[gx] == 0)) {
+                    const std::uint8_t* bp = brow + static_cast<std::size_t>(x) * 3u;
+                    crow[gx * 3 + 0] = bp[0];
+                    crow[gx * 3 + 1] = bp[1];
+                    crow[gx * 3 + 2] = bp[2];
+                    vrow[gx] = 255;
+                }
+            }
+        }
+
+        const int radius = std::min(130, std::max(6, ov_w / 2 - 3));
+        if (radius >= 6 && ov_left < ov_right && common_y1 < common_y2) {
+            float min_s = seam[static_cast<std::size_t>(common_y1 - y1)];
+            float max_s = min_s;
+            for (int y = common_y1; y < common_y2; ++y) {
+                const float sv = seam[static_cast<std::size_t>(y - y1)];
+                min_s = std::min(min_s, sv);
+                max_s = std::max(max_s, sv);
+            }
+            const int lo_x = std::max(ov_left, static_cast<int>(std::floor(min_s)) - radius);
+            const int hi_x = std::min(ov_right, static_cast<int>(std::ceil(max_s)) + radius + 1);
+            const int fw = hi_x - lo_x;
+            const int fh = common_y2 - common_y1;
+
+            if (fw >= 10 && fh >= 8) {
+                Image aa_roi = prev_canvas.crop({lo_x - start_b, common_y1 - y1, fw, fh});
+                Image bb_roi = b.crop({lo_x - start_b, common_y1, fw, fh});
+                const std::size_t rn = static_cast<std::size_t>(fw) * static_cast<std::size_t>(fh);
+                std::vector<std::uint8_t> va(rn, 0), vb(rn, 0);
+                std::vector<float> hard_b(rn, 0.0f);
+
+                for (int y = 0; y < fh; ++y) {
+                    const std::uint8_t* pvr = prev_cov.row(common_y1 - y1 + y);
+                    const std::uint8_t* mbr = mb_img.row(common_y1 + y);
+                    const float sv = seam[static_cast<std::size_t>(common_y1 - y1 + y)];
+                    const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(fw);
+                    for (int x = 0; x < fw; ++x) {
+                        const int gx = lo_x + x;
+                        const int bx = gx - start_b;
+                        va[roff + static_cast<std::size_t>(x)] = pvr[bx];
+                        vb[roff + static_cast<std::size_t>(x)] = mbr[bx];
+                        hard_b[roff + static_cast<std::size_t>(x)] = (static_cast<float>(gx) >= sv) ? 1.0f : 0.0f;
+                    }
+                }
+
+                const Image blended = multiband_blend_roi(aa_roi.view(), bb_roi.view(), hard_b, va, vb, 4);
+                if (!blended.empty()) {
+                    for (int y = 0; y < fh; ++y) {
+                        std::uint8_t* crow = canvas.row(common_y1 + y);
+                        const std::uint8_t* blr = blended.row(y);
+                        const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(fw);
+                        for (int x = 0; x < fw; ++x) {
+                            if (va[roff + static_cast<std::size_t>(x)] != 0 ||
+                                vb[roff + static_cast<std::size_t>(x)] != 0) {
+                                const int gx = lo_x + x;
+                                crow[gx * 3 + 0] = blr[x * 3 + 0];
+                                crow[gx * 3 + 1] = blr[x * 3 + 1];
+                                crow[gx * 3 + 2] = blr[x * 3 + 2];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        prev_max_right = std::max(prev_max_right, start_b + tile_w);
+    }
+    return {std::move(canvas), std::move(coverage)};
+}
+
+Image transpose_bgr(const ImageView& src) {
+    const int w = src.width(), h = src.height();
+    Image dst(h, w, PixelFormat::BGR24, 0);
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* srow = src.row(y);
+        for (int x = 0; x < w; ++x) {
+            const std::uint8_t* sp = srow + static_cast<std::size_t>(x) * 3u;
+            std::uint8_t* dp = dst.row(x) + static_cast<std::size_t>(y) * 3u;
+            dp[0] = sp[0];
+            dp[1] = sp[1];
+            dp[2] = sp[2];
+        }
+    }
+    return dst;
+}
+
+Image transpose_gray8(const ImageView& src) {
+    const int w = src.width(), h = src.height();
+    Image dst(h, w, PixelFormat::Gray8, 0);
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* srow = src.row(y);
+        for (int x = 0; x < w; ++x) {
+            dst.row(x)[y] = srow[x];
+        }
+    }
+    return dst;
+}
+
+// 两趟多频段 DP 接缝条带合成（先按行从左到右合成水平条带，精确保留行内各瓦片 dy 微偏移，再转置从上到下合成整张全景图）。
+std::pair<Image, Image> composite_rows_multiband(const std::vector<PreparedFlatTile>& prep,
+                                                 const std::vector<Vec2d>& pos,
+                                                 const std::vector<std::vector<int>>& active_rows,
+                                                 const std::vector<float>& gain_field,
+                                                 int tw,
+                                                 int th,
+                                                 int canvas_w,
+                                                 int canvas_h) {
+    struct RowBuildSpec {
+        std::vector<int> ordered;
+        int min_oy = 0;
+        int max_oy = 0;
+    };
+    std::vector<RowBuildSpec> row_specs;
+    row_specs.reserve(active_rows.size());
+    int max_row_dy_span = 0;
+
+    for (const auto& r_ids : active_rows) {
+        if (r_ids.empty()) continue;
+        RowBuildSpec spec{};
+        spec.ordered = r_ids;
+        std::sort(spec.ordered.begin(), spec.ordered.end(), [&](int a, int b) {
+            return pos[static_cast<std::size_t>(a)].x < pos[static_cast<std::size_t>(b)].x;
+        });
+        int min_y = static_cast<int>(std::lround(pos[static_cast<std::size_t>(spec.ordered[0])].y));
+        int max_y = min_y;
+        for (int idx : spec.ordered) {
+            const int oy = static_cast<int>(std::lround(pos[static_cast<std::size_t>(idx)].y));
+            min_y = std::min(min_y, oy);
+            max_y = std::max(max_y, oy);
+        }
+        spec.min_oy = min_y;
+        spec.max_oy = max_y;
+        max_row_dy_span = std::max(max_row_dy_span, max_y - min_y);
+        row_specs.push_back(std::move(spec));
+    }
+    std::sort(row_specs.begin(), row_specs.end(),
+              [](const RowBuildSpec& a, const RowBuildSpec& b) { return a.min_oy < b.min_oy; });
+
+    const int row_buf_h = th + max_row_dy_span;
+    std::vector<Image> v_strips;
+    std::vector<Image> v_masks;
+    std::vector<int> v_starts;
+    std::vector<std::pair<int, int>> v_spans;
+    v_strips.reserve(row_specs.size());
+    v_masks.reserve(row_specs.size());
+    v_starts.reserve(row_specs.size());
+    v_spans.reserve(row_specs.size());
+
+    for (const auto& rs : row_specs) {
+        const int left = std::max(0, static_cast<int>(std::lround(pos[static_cast<std::size_t>(rs.ordered.front())].x)));
+        std::vector<Image> r_tiles;
+        std::vector<Image> r_masks;
+        std::vector<int> r_starts;
+        std::vector<std::pair<int, int>> r_spans;
+        r_tiles.reserve(rs.ordered.size());
+        r_masks.reserve(rs.ordered.size());
+        r_starts.reserve(rs.ordered.size());
+        r_spans.reserve(rs.ordered.size());
+
+        for (int idx : rs.ordered) {
+            const auto& tile = prep[static_cast<std::size_t>(idx)];
+            const int ox = std::max(0, static_cast<int>(std::lround(pos[static_cast<std::size_t>(idx)].x)));
+            const int oy = static_cast<int>(std::lround(pos[static_cast<std::size_t>(idx)].y));
+            const int dy_loc = std::clamp(oy - rs.min_oy, 0, max_row_dy_span);
+
+            const Image gained = gain_field.empty()
+                                     ? tile.bgr
+                                     : apply_scalar_gain_bgr(tile.bgr.view(), gain_field);
+            Image padded_t(tw, row_buf_h, PixelFormat::BGR24, 0);
+            Image padded_m(tw, row_buf_h, PixelFormat::Gray8, 0);
+            for (int y = 0; y < th; ++y) {
+                std::copy_n(gained.row(y), static_cast<std::size_t>(tw * 3), padded_t.row(dy_loc + y));
+                std::copy_n(tile.compose_valid.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(tw),
+                            static_cast<std::size_t>(tw), padded_m.row(dy_loc + y));
+            }
+            r_tiles.push_back(std::move(padded_t));
+            r_masks.push_back(std::move(padded_m));
+            r_starts.push_back(std::max(0, ox - left));
+            r_spans.emplace_back(dy_loc, dy_loc + th);
+        }
+
+        auto [h_strip, h_cov] = join_strips_multiband(r_tiles, r_starts, r_spans, r_masks);
+        const Image h_strip_t = transpose_bgr(h_strip.view());
+        const Image h_cov_t = transpose_gray8(h_cov.view());
+        const int copy_len = std::min(h_strip_t.height(), std::max(0, canvas_w - left));
+
+        Image v_pad(row_buf_h, canvas_w, PixelFormat::BGR24, 0);
+        Image vm_pad(row_buf_h, canvas_w, PixelFormat::Gray8, 0);
+        for (int y = 0; y < copy_len; ++y) {
+            std::copy_n(h_strip_t.row(y), static_cast<std::size_t>(row_buf_h * 3), v_pad.row(left + y));
+            std::copy_n(h_cov_t.row(y), static_cast<std::size_t>(row_buf_h), vm_pad.row(left + y));
+        }
+        v_strips.push_back(std::move(v_pad));
+        v_masks.push_back(std::move(vm_pad));
+        v_starts.push_back(std::max(0, rs.min_oy));
+        v_spans.emplace_back(left, left + copy_len);
+    }
+
+    if (v_strips.size() == 1u) {
+        Image full_bgr = transpose_bgr(v_strips[0].view());
+        Image full_cov = transpose_gray8(v_masks[0].view());
+        const int cw = std::min(canvas_w, full_bgr.width());
+        const int ch = std::min(canvas_h, full_bgr.height());
+        return {full_bgr.crop({0, 0, cw, ch}), full_cov.crop({0, 0, cw, ch})};
+    }
+
+    auto [v_canvas_t, v_cov_t] = join_strips_multiband(v_strips, v_starts, v_spans, v_masks);
+    Image full_bgr = transpose_bgr(v_canvas_t.view());
+    Image full_cov = transpose_gray8(v_cov_t.view());
+    if (full_bgr.width() == canvas_w && full_bgr.height() == canvas_h) {
+        return {std::move(full_bgr), std::move(full_cov)};
+    }
+    Image out_bgr(canvas_w, canvas_h, PixelFormat::BGR24, 0);
+    Image out_cov(canvas_w, canvas_h, PixelFormat::Gray8, 0);
+    const int copy_w = std::min(canvas_w, full_bgr.width());
+    const int copy_h = std::min(canvas_h, full_bgr.height());
+    for (int y = 0; y < copy_h; ++y) {
+        std::copy_n(full_bgr.row(y), static_cast<std::size_t>(copy_w * 3), out_bgr.row(y));
+        std::copy_n(full_cov.row(y), static_cast<std::size_t>(copy_w), out_cov.row(y));
+    }
+    return {std::move(out_bgr), std::move(out_cov)};
+}
+
+} // namespace
+
 Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileInput>& tiles,
                                                    const FlatGridStitchConfig& cfg) {
     if (tiles.empty()) {
@@ -2430,11 +3752,12 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
 
     bool has_real_map_ui = false;
     std::vector<Image> cropped_bgrs;
-    std::vector<std::optional<Rect>> local_pmasks;
-    std::vector<std::optional<Rect>> local_hud_masks;
+    std::vector<std::vector<std::uint8_t>> local_pmasks;
+    std::vector<std::vector<std::uint8_t>> local_hud_masks;
     cropped_bgrs.reserve(tiles.size());
     local_pmasks.reserve(tiles.size());
     local_hud_masks.reserve(tiles.size());
+
     for (std::size_t ti = 0; ti < tiles.size(); ++ti) {
         const auto& t = tiles[ti];
         Image bgr_full = (t.bgr.channels() == 3) ? t.bgr : to_bgr24(t.bgr.view());
@@ -2445,22 +3768,27 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
                               ? cfg.crop_spec.resolve_crop(bgr_full.view())
                               : Rect{0, 0, bgr_full.width(), bgr_full.height()};
         cropped_bgrs.push_back(bgr_full.crop(crop));
-        std::optional<Rect> lpm;
+
+        const std::size_t cn = static_cast<std::size_t>(crop.w) * static_cast<std::size_t>(crop.h);
+        std::vector<std::uint8_t> pmask_u8(cn, 0);
         if (t.player_mask_rect.has_value()) {
             const Rect pm_global = t.player_mask_rect->clamped(bgr_full.width(), bgr_full.height());
             const int ix0 = std::max(crop.x, pm_global.x) - crop.x;
             const int iy0 = std::max(crop.y, pm_global.y) - crop.y;
             const int ix1 = std::min(crop.right(), pm_global.right()) - crop.x;
             const int iy1 = std::min(crop.bottom(), pm_global.bottom()) - crop.y;
-            if (ix1 > ix0 && iy1 > iy0) lpm = Rect{ix0, iy0, ix1 - ix0, iy1 - iy0};
+            for (int y = iy0; y < iy1; ++y) {
+                std::uint8_t* mr = pmask_u8.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(crop.w);
+                for (int x = ix0; x < ix1; ++x) mr[x] = 1;
+            }
         }
-        local_pmasks.push_back(lpm);
-        std::optional<Rect> lhm;
+        local_pmasks.push_back(std::move(pmask_u8));
+
         if (cfg.apply_safe_crop && has_real_map_ui) {
-            const Rect hm = cfg.crop_spec.resolve_bottom_left_hud_in_crop(bgr_full.view(), crop);
-            if (!hm.empty()) lhm = hm;
+            local_hud_masks.push_back(build_real_map_hud_mask_in_crop(bgr_full.view(), crop));
+        } else {
+            local_hud_masks.emplace_back();
         }
-        local_hud_masks.push_back(lhm);
     }
 
     const int raw_tw = cropped_bgrs[0].width();
@@ -2471,15 +3799,17 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
         }
     }
 
+    MapGridProjection projection{raw_tw, raw_th, 0.5 * (raw_tw - 1)};
     if (cfg.rectify_chunk_grid && cropped_bgrs.size() >= 2u) {
-        unwarp_cropped_tiles_keystone(cropped_bgrs, local_pmasks, local_hud_masks);
+        unwarp_cropped_tiles_keystone(projection, cropped_bgrs, local_pmasks, local_hud_masks);
     }
 
     std::vector<PreparedFlatTile> prep;
     prep.reserve(tiles.size());
     for (std::size_t i = 0; i < tiles.size(); ++i) {
         prep.push_back(build_prepared_tile_from_cropped(
-            std::move(cropped_bgrs[i]), tiles[i].grid_row, tiles[i].grid_col, local_pmasks[i], local_hud_masks[i]));
+            std::move(cropped_bgrs[i]), tiles[i].grid_row, tiles[i].grid_col,
+            std::move(local_pmasks[i]), std::move(local_hud_masks[i])));
     }
 
     const int tw = prep[0].p1.w;
@@ -2488,12 +3818,27 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
     if (prep.size() == 1u) {
         FlatGridStitchOutput out{};
         Image pano = prep[0].bgr.clone();
+        Image raw_valid(tw, th, PixelFormat::Gray8, 0);
+        for (int y = 0; y < th; ++y) {
+            std::uint8_t* pr = pano.row(y);
+            std::uint8_t* vr = raw_valid.row(y);
+            const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(tw);
+            for (int x = 0; x < tw; ++x) {
+                if (prep[0].compose_valid[roff + static_cast<std::size_t>(x)] != 0) {
+                    vr[x] = 255;
+                } else {
+                    pr[x * 3 + 0] = 0;
+                    pr[x * 3 + 1] = 0;
+                    pr[x * 3 + 2] = 0;
+                }
+            }
+        }
         if (cfg.repair_black_holes) {
             pano = repair_pano_black_holes(pano.view());
             pano = fill_pano_exterior_black_margins(pano.view());
         }
         out.unrectified_pano_bgr = pano.clone();
-        out.unrectified_valid_mask = Image(pano.width(), pano.height(), PixelFormat::Gray8, 255);
+        out.unrectified_valid_mask = std::move(raw_valid);
         if (cfg.rectify_chunk_grid) {
             out.chunk_grid = rectify_pano_by_chunk_grid(pano.view(), cfg.default_tile_size_px);
             pano = std::move(out.chunk_grid.rectified_bgr);
@@ -2506,11 +3851,10 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
         return Result<FlatGridStitchOutput>::success(std::move(out));
     }
 
-    // 估计全套瓦片共享的 16x16 绿色网格线周期 (tile_tx, tile_ty) 与单瓦片 1D 绿线相位 (phi_x, phi_y)。
+    // 始终估计 16x16 绿色区块网格线周期 (tile_tx, tile_ty) 与单瓦片 1D 绿线相位 (phi_x, phi_y)，
+    // 使无纹理中央白色广场在 cfg.rectify_chunk_grid=false/true 下均获亚像素相位锁。
     double tile_tx = 0.0, tile_ty = 0.0;
-    if (cfg.rectify_chunk_grid) {
-        estimate_tiles_green_grid_phases(prep, tile_tx, tile_ty);
-    }
+    estimate_tiles_green_grid_phases(prep, tile_tx, tile_ty);
 
     // 按 grid_row 分组，每行内部按 grid_col 升序排列（同格重复抓拍保留最新一帧）。
     std::map<int, std::map<int, int>> row_col_map;
@@ -2519,7 +3863,7 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
     }
 
     // =========================================================================
-    // Phase 1：9 补丁纹理加权投票 + infer_camera_increment 步幅对齐 + 16x16 绿网格 1D 相位硬锁！
+    // Phase 1：9 补丁纹理加权投票 + 16x16 绿网格 1D 相位一致性评估（覆盖 0.68*tw 搜索域）。
     // =========================================================================
     struct HEdgeInfo {
         int ia = 0;
@@ -2533,8 +3877,7 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
     };
     std::map<std::pair<int, int>, HEdgeInfo> h_edges;
     std::vector<double> h_dxs_hi, h_dxs_all;
-    std::vector<std::pair<double, double>> h_dx_scores;
-    const int max_h_search = std::max(48, static_cast<int>(std::lround(tw * 0.58)));
+    const int max_h_search = std::max(48, static_cast<int>(std::lround(tw * 0.68)));
 
     for (const auto& [r, cols] : row_col_map) {
         std::vector<int> idxs;
@@ -2550,7 +3893,6 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
             bool bidir_ok = false;
             bool got = false;
 
-            // 优先使用 9 补丁纹理加权投票（自动忽略纯白中央广场平坦子块），小尺寸瓦片兼容回退经典多尺度条带。
             double dx9 = 0.0, dy9 = 0.0, sc9 = 0.0;
             const bool ok9 = measure_9patch_coarse_to_fine(
                 ta, tb, -3, max_h_search, -cfg.max_perp_drift_px, cfg.max_perp_drift_px,
@@ -2569,7 +3911,8 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
                     ncc = std::max(sc9, scb);
                     bidir_ok = true;
                     got = true;
-                } else if (tile_tx > 16.0 && ta.has_phi_x && tb.has_phi_x) {
+                } else if (tile_tx > 16.0 && ta.has_phi_x && tb.has_phi_x &&
+                           !(ta.is_pure_ocean && tb.is_pure_ocean)) {
                     const double target_mod = ta.phi_x - tb.phi_x;
                     const double err9 = std::abs(wrap_signed_period(dx9 - target_mod, tile_tx));
                     const double errb = std::abs(wrap_signed_period(dxb - target_mod, tile_tx));
@@ -2577,6 +3920,7 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
                         dx = dx9;
                         dy = dy9;
                         ncc = sc9;
+                        bidir_ok = (sc9 >= 0.48);
                         got = true;
                     } else if (errb + 4.0 < err9) {
                         dx = dxb;
@@ -2588,6 +3932,7 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
                         dx = dx9;
                         dy = dy9;
                         ncc = sc9;
+                        bidir_ok = (sc9 >= 0.48);
                         got = true;
                     } else {
                         dx = dxb;
@@ -2600,6 +3945,7 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
                     dx = dx9;
                     dy = dy9;
                     ncc = sc9;
+                    bidir_ok = (sc9 >= 0.48);
                     got = true;
                 } else {
                     dx = dxb;
@@ -2612,6 +3958,7 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
                 dx = dx9;
                 dy = dy9;
                 ncc = sc9;
+                bidir_ok = (sc9 >= 0.48);
                 got = true;
             } else if (okb) {
                 dx = dxb;
@@ -2622,24 +3969,51 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
             }
 
             if (got) {
-                const bool phase_ok = !(tile_tx > 16.0 && ta.has_phi_x && tb.has_phi_x) ||
+                const bool both_ocean = ta.is_pure_ocean && tb.is_pure_ocean;
+                const bool phase_ok = both_ocean ||
+                                      !(tile_tx > 16.0 && ta.has_phi_x && tb.has_phi_x) ||
                                       std::abs(wrap_signed_period(dx - (ta.phi_x - tb.phi_x), tile_tx)) <=
                                           std::max(10.0, tile_tx * 0.055);
                 h_edges[{ia, ib}] = {ia, ib, dx, dy, ncc, bidir_ok, phase_ok, true};
-                if (dx > 20.0 && phase_ok) {
+                if (dx > 20.0 && phase_ok && !both_ocean) {
                     h_dxs_all.push_back(dx);
-                    h_dx_scores.emplace_back(dx, ncc);
-                    if ((bidir_ok || sc9 >= 0.55) && ncc >= 0.48) h_dxs_hi.push_back(dx);
+                    const bool is_interior = (k > 0) && (k + 2 < idxs.size());
+                    if ((bidir_ok || sc9 >= 0.52) && ncc >= 0.48 && (is_interior || idxs.size() <= 3u)) {
+                        h_dxs_hi.push_back(dx);
+                    }
                 }
             }
         }
     }
-    const double med_dx = median_double(h_dxs_hi.size() >= 2u ? h_dxs_hi : h_dxs_all, tw * 0.48);
-    const std::optional<double> cam_inc = infer_camera_increment_1d(h_dx_scores);
 
-    // Phase 1b：对所有违反 16x16 绿网格线周期相位（如中央白色广场 +131px 半区块错配或 +17px 墙线漂移）
-    // 或低置信步幅的水平边，用「相机步幅 + 绿网格 1D 精确相位」在 ±8px 窄窗重新精修锁定！
-    const double phase_tol_x = (tile_tx > 16.0) ? std::max(9.0, tile_tx * 0.052) : 1e9;
+    // 过滤最北/最南端纯外海无陆地边缘行（对齐 bundle_stitcher.py：整行全为纯深海瓦片时如 r=0 #42..#46 直接剔除，避免纯海伪绿线扭曲画布）。
+    auto is_unanchored_pure_ocean_row = [&](const std::map<int, int>& cols) -> bool {
+        if (cols.empty()) return true;
+        for (const auto& [c, idx] : cols) {
+            if (!prep[static_cast<std::size_t>(idx)].is_pure_ocean) return false;
+        }
+        return true;
+    };
+    std::vector<std::pair<int, std::vector<int>>> dropped_ocean_rows;
+    while (row_col_map.size() >= 3u && is_unanchored_pure_ocean_row(row_col_map.begin()->second)) {
+        std::vector<int> idxs;
+        for (const auto& [c, idx] : row_col_map.begin()->second) idxs.push_back(idx);
+        dropped_ocean_rows.emplace_back(-1, std::move(idxs));
+        row_col_map.erase(row_col_map.begin());
+    }
+    while (row_col_map.size() >= 3u && is_unanchored_pure_ocean_row(std::prev(row_col_map.end())->second)) {
+        auto last_it = std::prev(row_col_map.end());
+        std::vector<int> idxs;
+        for (const auto& [c, idx] : last_it->second) idxs.push_back(idx);
+        dropped_ocean_rows.emplace_back(+1, std::move(idxs));
+        row_col_map.erase(last_it);
+    }
+
+    const double med_dx = median_double(h_dxs_hi.size() >= 2u ? h_dxs_hi : h_dxs_all, tw * 0.48);
+
+    // Phase 1b：仅对违反 16x16 绿网格相位的非纯海边（如中央白色广场）做 1D 绿网格相位重锁，
+    // 严格保留真机东西物理边界被截断的合法短步幅（如 174px / 276px）且不在纯外海强行幻觉硬锁！
+    const double phase_tol_x = (tile_tx > 16.0) ? std::max(9.0, tile_tx * 0.055) : 1e9;
     const double phase_tol_y = (tile_ty > 16.0) ? std::max(8.0, tile_ty * 0.055) : 1e9;
 
     for (const auto& [r, cols] : row_col_map) {
@@ -2651,7 +4025,17 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
             const int ib = idxs[k + 1];
             const auto& ta = prep[static_cast<std::size_t>(ia)];
             const auto& tb = prep[static_cast<std::size_t>(ib)];
+            const bool both_ocean = ta.is_pure_ocean && tb.is_pure_ocean;
+            const bool is_boundary_col = (k == 0) || (k + 2 == idxs.size());
             auto it = h_edges.find({ia, ib});
+
+            // 纯外海对若匹配相关度低，交由 Phase 3a 弱步幅先验 + Phase 3b 跨行锚定解算，严禁硬锁错误步幅！
+            if (both_ocean) {
+                if (it != h_edges.end()) {
+                    h_edges.erase(it);
+                }
+                continue;
+            }
 
             const bool has_pair_phi_x = (tile_tx > 16.0 && ta.has_phi_x && tb.has_phi_x);
             const double target_mod_x = has_pair_phi_x ? (ta.phi_x - tb.phi_x) : 0.0;
@@ -2663,30 +4047,28 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
                 const auto& e = it->second;
                 const bool bad_phase = has_pair_phi_x &&
                                        std::abs(wrap_signed_period(e.dx - target_mod_x, tile_tx)) > phase_tol_x;
-                const bool too_big = e.dx > std::min(static_cast<double>(tw - 16), med_dx * 1.42 + 36.0);
-                const bool small_unreliable = (e.dx < med_dx * 0.65 - 30.0) && !(e.bidir_ok && e.ncc >= 0.52 && !bad_phase);
-                const bool inc_drift = cam_inc.has_value() && e.ncc < 0.72 &&
-                                       std::abs(e.dx - std::round(e.dx / *cam_inc) * (*cam_inc)) > 6.5;
-                need_relock = bad_phase || too_big || small_unreliable || inc_drift;
+                const bool too_big = e.dx > std::min(static_cast<double>(tw - 16), med_dx * 1.45 + 36.0);
+                const bool interior_chunk_slip =
+                    (!is_boundary_col && idxs.size() >= 4u &&
+                     std::abs(e.dx - med_dx) >
+                         std::max(75.0, (tile_tx > 16.0) ? (0.48 * tile_tx) : (med_dx * 0.38)));
+                const bool bogus_tiny = (is_boundary_col ? (e.dx < 14.0 && e.ncc < 0.45)
+                                                         : (interior_chunk_slip ||
+                                                            (e.dx < med_dx * 0.52 - 30.0 && e.ncc < 0.46)));
+                need_relock = bad_phase || too_big || bogus_tiny;
             }
             if (!need_relock) continue;
 
-            double nom_dx = med_dx;
-            if (it != h_edges.end() && cam_inc.has_value()) {
-                const double snapped = std::round(it->second.dx / *cam_inc) * (*cam_inc);
-                if (snapped >= 8.0 && snapped <= max_h_search &&
-                    std::abs(it->second.dx - snapped) <= (*cam_inc) * 0.30) {
-                    nom_dx = snapped;
-                }
-            }
+            const double nom_dx = is_boundary_col ? (med_dx * 0.55) : med_dx;
             if (has_pair_phi_x) {
-                // 生成满足 dx ≡ phi_x[a] - phi_x[b] (mod Tx) 的全部候选步幅（含边界截断短步与标准步），取模板得分最高者！
                 std::vector<double> cand_dxs;
-                const double base_locked = nom_dx - wrap_signed_period(nom_dx - target_mod_x, tile_tx);
-                for (int m = -2; m <= 2; ++m) {
+                const double base_locked = med_dx - wrap_signed_period(med_dx - target_mod_x, tile_tx);
+                const int m_lim = (!is_boundary_col && idxs.size() >= 4u) ? 0 : 2;
+                for (int m = -m_lim; m <= m_lim; ++m) {
                     const double cdx = base_locked + static_cast<double>(m) * tile_tx;
-                    if (cdx >= -2.0 && cdx <= static_cast<double>(max_h_search)) cand_dxs.push_back(cdx);
+                    if (cdx >= 8.0 && cdx <= static_cast<double>(max_h_search)) cand_dxs.push_back(cdx);
                 }
+                const double dist_pen = is_boundary_col ? 0.05 : 0.22;
                 double best_cdx = base_locked;
                 double best_cdy = (std::abs(lock_dy) <= cfg.max_perp_drift_px) ? lock_dy : 0.0;
                 double best_csc = -1.0;
@@ -2696,8 +4078,7 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
                     double fdx = 0.0, fdy = 0.0, fsc = 0.0;
                     if (match_overlap_9patch(ta.p1, tb.p1, rx - 6, rx + 6, ry - 4, ry + 4, 1,
                                              /*prefer_consistent=*/true, 0.16, fdx, fdy, fsc)) {
-                        // 微幅向标准步幅 med_dx 加先验偏置，避免纯海/纯白区误选 0 步或 2 倍步
-                        const double adj = fsc - 0.08 * std::abs(fdx - nom_dx) / std::max(40.0, tile_tx);
+                        const double adj = fsc - dist_pen * std::abs(fdx - nom_dx) / std::max(40.0, tile_tx);
                         if (adj > best_csc) {
                             best_csc = adj;
                             best_cdx = fdx;
@@ -2707,18 +4088,9 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
                 }
                 if (best_csc >= cfg.min_pair_ncc - 0.06) {
                     h_edges[{ia, ib}] = {ia, ib, best_cdx, best_cdy, std::max(0.38, best_csc), true, true, true};
-                } else if (base_locked >= -2.0 && base_locked <= static_cast<double>(max_h_search)) {
+                } else if (!is_boundary_col && base_locked >= 8.0 && base_locked <= static_cast<double>(max_h_search)) {
                     // 纯白中央广场内部零纹理时直接由 16x16 绿网格亚像素相位精确锚定！
                     h_edges[{ia, ib}] = {ia, ib, base_locked, best_cdy, 0.42, true, true, true};
-                } else if (it != h_edges.end()) {
-                    h_edges.erase(it);
-                }
-            } else if (cam_inc.has_value()) {
-                const int rx = static_cast<int>(std::lround(nom_dx));
-                double fdx = 0.0, fdy = 0.0, fsc = 0.0;
-                if (match_overlap_9patch(ta.p1, tb.p1, rx - 5, rx + 5, -4, 4, 1,
-                                         /*prefer_consistent=*/true, cfg.min_pair_ncc, fdx, fdy, fsc)) {
-                    h_edges[{ia, ib}] = {ia, ib, fdx, fdy, fsc, true, false, true};
                 } else if (it != h_edges.end()) {
                     h_edges.erase(it);
                 }
@@ -2728,30 +4100,32 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
         }
     }
 
-    // 组装每一行的全宽特征条带 RowStrip 并记录行总宽度。
+    // 组装每一活动行的全宽特征条带 RowStrip。
     std::vector<RowStrip> strips;
-    std::vector<double> row_widths;
+    std::vector<std::vector<int>> active_rows;
+    std::vector<bool> active_mask(prep.size(), false);
     strips.reserve(row_col_map.size());
-    row_widths.reserve(row_col_map.size());
+    active_rows.reserve(row_col_map.size());
     for (const auto& [r, cols] : row_col_map) {
         std::vector<int> idxs;
         idxs.reserve(cols.size());
-        for (const auto& [c, idx] : cols) idxs.push_back(idx);
+        for (const auto& [c, idx] : cols) {
+            idxs.push_back(idx);
+            active_mask[static_cast<std::size_t>(idx)] = true;
+        }
         std::vector<Vec2d> lpos(idxs.size(), {0.0, 0.0});
-        double min_lx = 0.0, max_lx = 0.0;
         for (std::size_t k = 0; k + 1 < idxs.size(); ++k) {
             const auto it = h_edges.find({idxs[k], idxs[k + 1]});
             if (it != h_edges.end()) {
                 lpos[k + 1].x = lpos[k].x + it->second.dx;
                 lpos[k + 1].y = lpos[k].y + it->second.dy;
             } else {
-                lpos[k + 1].x = lpos[k].x + med_dx;
+                const bool is_end = (k == 0) || (k + 2 == idxs.size());
+                lpos[k + 1].x = lpos[k].x + (is_end ? med_dx * 0.50 : med_dx);
                 lpos[k + 1].y = lpos[k].y;
             }
-            min_lx = std::min(min_lx, lpos[k + 1].x);
-            max_lx = std::max(max_lx, lpos[k + 1].x);
         }
-        row_widths.push_back(max_lx - min_lx);
+        active_rows.push_back(idxs);
         strips.push_back(build_row_strip(r, idxs, lpos, prep, tw, th));
     }
 
@@ -2800,14 +4174,14 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
     }
 
     // =========================================================================
-    // Phase 3：跨行重叠精修（带 16x16 绿线相位一致性校验 + 行间垂直一致性过滤）+ 边界等宽锁 + Huber IRLS。
+    // Phase 3：跨行重叠精修（带 16x16 绿线相位一致性校验 + 行间垂直一致性过滤）+ Huber IRLS。
     // =========================================================================
     std::vector<PairShiftConstraint> edges;
     double ncc_sum = 0.0;
     double min_ncc = 1.0;
     int ncc_cnt = 0;
 
-    // 3a. 行内水平边
+    // 3a. 行内水平边（对纯外海缺失边仅赋予 w=0.025 弱步幅先验，由跨行匹配主导真实列坐标）
     for (const auto& s : strips) {
         for (std::size_t k = 0; k + 1 < s.tile_indices.size(); ++k) {
             const int ia = s.tile_indices[k];
@@ -2822,12 +4196,13 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
                 min_ncc = std::min(min_ncc, e.ncc);
                 ++ncc_cnt;
             } else {
-                edges.push_back({ia, ib, med_dx, 0.0, 0.04, 0.0, true, true, false});
+                const bool is_end = (k == 0) || (k + 2 == s.tile_indices.size());
+                edges.push_back({ia, ib, is_end ? (med_dx * 0.50) : med_dx, 0.0, 0.025, 0.0, true, true, false});
             }
         }
     }
 
-    // 3b. 跨行实际重叠瓦片局部精修 + 整行条带锚定边 + 物理止点行宽一致性约束
+    // 3b. 跨行实际重叠瓦片局部精修 + 整行条带锚定边（不再强加 dx=0 首尾硬约束，彻底消除相邻行 15~25px 横向剪切！）
     for (std::size_t r = 0; r + 1 < strips.size(); ++r) {
         const auto& sa = strips[r];
         const auto& sb = strips[r + 1];
@@ -2857,15 +4232,15 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
                 if (refine_overlapping_tile_pair(ta, tb, pdx, pdy,
                                                  std::max(cfg.min_pair_ncc, 0.36),
                                                  rdx, rdy, rncc)) {
-                    // 校验跨行匹配与行间 dy 及 16x16 绿网格相位严格一致，防止无纹理区伪相关拉歪相邻行。
                     if (strip_pairs[r].ok && std::abs(rdy - expected_row_dy) > 9.5) {
                         continue;
                     }
-                    if (tile_tx > 16.0 && ta.has_phi_x && tb.has_phi_x &&
+                    const bool both_ocean = ta.is_pure_ocean && tb.is_pure_ocean;
+                    if (!both_ocean && tile_tx > 16.0 && ta.has_phi_x && tb.has_phi_x &&
                         std::abs(wrap_signed_period(rdx - (ta.phi_x - tb.phi_x), tile_tx)) > phase_tol_x) {
                         continue;
                     }
-                    if (tile_ty > 16.0 && ta.has_phi_y && tb.has_phi_y &&
+                    if (!both_ocean && tile_ty > 16.0 && ta.has_phi_y && tb.has_phi_y &&
                         std::abs(wrap_signed_period(rdy - (ta.phi_y - tb.phi_y), tile_ty)) > phase_tol_y) {
                         continue;
                     }
@@ -2878,7 +4253,6 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
             }
         }
 
-        // 保留整行条带级锚定边（对齐 bundle_stitcher.py turn/boundary），确保行间刚性连通。
         const double adx = pos_init[static_cast<std::size_t>(best_anchor_j)].x -
                            pos_init[static_cast<std::size_t>(best_anchor_i)].x;
         const double ady = pos_init[static_cast<std::size_t>(best_anchor_j)].y -
@@ -2886,32 +4260,24 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
         if (strip_pairs[r].ok) {
             const double aw = (cross_ok_cnt == 0)
                                   ? std::max(0.60, 2.0 * strip_pairs[r].ncc * strip_pairs[r].ncc)
-                                  : 0.40;
+                                  : 0.35;
             edges.push_back({best_anchor_i, best_anchor_j, adx, ady, aw, strip_pairs[r].ncc, false, false, true});
             if (cross_ok_cnt == 0) {
                 ncc_sum += strip_pairs[r].ncc;
                 min_ncc = std::min(min_ncc, strip_pairs[r].ncc);
                 ++ncc_cnt;
             }
-            // 对齐 BPP / bundle_stitcher.py:550：若相邻两行扫至相同的东西物理边界（宽度差 <= 28px），给首尾两端施加软等宽约束防止中间行单侧拉伸！
-            if (sa.tile_indices.size() >= 3u && sb.tile_indices.size() >= 3u &&
-                std::abs(row_widths[r] - row_widths[r + 1]) <= 28.0 &&
-                std::abs(strip_pairs[r].dx) <= 28.0) {
-                edges.push_back({sa.tile_indices.front(), sb.tile_indices.front(),
-                                 0.0, strip_pairs[r].dy, 0.50, 1.0, false, false, true});
-                edges.push_back({sa.tile_indices.back(), sb.tile_indices.back(),
-                                 0.0, strip_pairs[r].dy, 0.50, 1.0, false, false, true});
-            }
         } else if (cross_ok_cnt == 0) {
             edges.push_back({best_anchor_i, best_anchor_j, adx, ady, 0.04, 0.0, true, false, true});
         }
     }
 
-    if (ncc_cnt == 0) {
+    if (ncc_cnt == 0 || strips.empty()) {
         return Result<FlatGridStitchOutput>::failure("平面网格拼接失败：行优先配准后无可靠纹理匹配");
     }
 
-    // 全局 2D 平移束平差（对齐 bundle_stitcher.py solve_positions：Huber delta=2.5，仅剔除 cross-row 离群边 > 8.5px，绝不切断行内/行间连通图！）。
+    // 全局 2D 平移束平差（仅在活动瓦片子图上求解，Huber delta=2.5，剔除 cross-row 离群边 > 7.5px）。
+    const int anchor_tile = strips[0].tile_indices[0];
     std::vector<Vec2d> pos = pos_init;
     std::vector<double> huber_w(edges.size(), 1.0);
     constexpr double kHuberDelta = 2.5;
@@ -2920,10 +4286,10 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
         const int dim = nt;
         std::vector<double> a_mat(static_cast<std::size_t>(dim * dim), 0.0);
         std::vector<double> b_rhs(static_cast<std::size_t>(dim * 2), 0.0);
-        a_mat[0] = 1e6; // 锚定 tile 0
         for (int i = 0; i < dim; ++i) {
-            a_mat[static_cast<std::size_t>(i * dim + i)] += 1e-6;
+            a_mat[static_cast<std::size_t>(i * dim + i)] += active_mask[static_cast<std::size_t>(i)] ? 1e-6 : 1.0;
         }
+        a_mat[static_cast<std::size_t>(anchor_tile * dim + anchor_tile)] += 1e6;
         for (std::size_t ei = 0; ei < edges.size(); ++ei) {
             const auto& e = edges[ei];
             const double w = e.weight * huber_w[ei];
@@ -2945,6 +4311,7 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
             break;
         }
         for (int i = 0; i < nt; ++i) {
+            if (!active_mask[static_cast<std::size_t>(i)]) continue;
             pos[static_cast<std::size_t>(i)].x = sol[static_cast<std::size_t>(i * 2 + 0)];
             pos[static_cast<std::size_t>(i)].y = sol[static_cast<std::size_t>(i * 2 + 1)];
         }
@@ -2957,7 +4324,7 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
             const double rx = (pos[static_cast<std::size_t>(e.j)].x - pos[static_cast<std::size_t>(e.i)].x) - e.dx;
             const double ry = (pos[static_cast<std::size_t>(e.j)].y - pos[static_cast<std::size_t>(e.i)].y) - e.dy;
             const double err = std::hypot(rx, ry);
-            if (iter >= 4 && !e.horizontal && !e.is_row_anchor && err > 8.5) {
+            if (iter >= 4 && !e.horizontal && !e.is_row_anchor && err > 7.5) {
                 huber_w[ei] = 0.0;
             } else {
                 huber_w[ei] = (err <= kHuberDelta) ? 1.0 : (kHuberDelta / err);
@@ -2965,119 +4332,40 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
         }
     }
 
-    double min_x = pos[0].x, min_y = pos[0].y;
-    double max_x = pos[0].x + tw, max_y = pos[0].y + th;
-    for (int i = 1; i < nt; ++i) {
+    int active_count = 0;
+    double min_x = std::numeric_limits<double>::infinity();
+    double min_y = std::numeric_limits<double>::infinity();
+    double max_x = -std::numeric_limits<double>::infinity();
+    double max_y = -std::numeric_limits<double>::infinity();
+    for (int i = 0; i < nt; ++i) {
+        if (!active_mask[static_cast<std::size_t>(i)]) continue;
+        ++active_count;
         min_x = std::min(min_x, pos[static_cast<std::size_t>(i)].x);
         min_y = std::min(min_y, pos[static_cast<std::size_t>(i)].y);
         max_x = std::max(max_x, pos[static_cast<std::size_t>(i)].x + tw);
         max_y = std::max(max_y, pos[static_cast<std::size_t>(i)].y + th);
     }
-    for (auto& p : pos) {
-        p.x -= min_x;
-        p.y -= min_y;
+    for (int i = 0; i < nt; ++i) {
+        if (!active_mask[static_cast<std::size_t>(i)]) continue;
+        pos[static_cast<std::size_t>(i)].x -= min_x;
+        pos[static_cast<std::size_t>(i)].y -= min_y;
+    }
+    // 为被剔除的外海边缘行赋予合理外推坐标，保持 tile_origins_px 与输入瓦片 1:1 索引对齐。
+    for (const auto& [dir, idxs] : dropped_ocean_rows) {
+        const double base_y = (dir < 0) ? -med_dy : (max_y - min_y - th + med_dy);
+        for (std::size_t k = 0; k < idxs.size(); ++k) {
+            pos[static_cast<std::size_t>(idxs[k])] = {static_cast<double>(k) * med_dx, base_y};
+        }
     }
 
     const int canvas_w = std::clamp(static_cast<int>(std::ceil(max_x - min_x)), tw, 12288);
     const int canvas_h = std::clamp(static_cast<int>(std::ceil(max_y - min_y)), th, 12288);
-    const std::size_t cn = static_cast<std::size_t>(canvas_w) * static_cast<std::size_t>(canvas_h);
-    std::vector<float> acc_b(cn, 0.0f), acc_g(cn, 0.0f), acc_r(cn, 0.0f), acc_w(cn, 0.0f);
 
-    // 中心优先 Voronoi + 窄接缝平滑羽化融合（严格排除左下角 hud_mask 页签像素，由相邻瓦片或海面平滑填补，绝不残留 UI 胶囊！）。
-    std::vector<float> best_score(cn, 0.0f);
-    const float inv_half_w = 2.0f / static_cast<float>(std::max(1, tw));
-    const float inv_half_h = 2.0f / static_cast<float>(std::max(1, th));
-    const float half_w_c = 0.5f * static_cast<float>(tw - 1);
-    const float half_h_c = 0.5f * static_cast<float>(th - 1);
-
-    for (int i = 0; i < nt; ++i) {
-        const auto& tile = prep[static_cast<std::size_t>(i)];
-        const int ox = static_cast<int>(std::lround(pos[static_cast<std::size_t>(i)].x));
-        const int oy = static_cast<int>(std::lround(pos[static_cast<std::size_t>(i)].y));
-        for (int y = 0; y < th; ++y) {
-            const int cy = oy + y;
-            if (cy < 0 || cy >= canvas_h) continue;
-            const float dy_edge = std::max(1e-3f, 1.0f - std::abs(static_cast<float>(y) - half_h_c) * inv_half_h);
-            const std::uint8_t* srow = tile.bgr.row(y);
-            const std::size_t troff = static_cast<std::size_t>(y) * static_cast<std::size_t>(tw);
-            const std::size_t croff = static_cast<std::size_t>(cy) * static_cast<std::size_t>(canvas_w);
-            for (int x = 0; x < tw; ++x) {
-                const int cx = ox + x;
-                if (cx < 0 || cx >= canvas_w) continue;
-                const std::uint8_t* p = srow + static_cast<std::size_t>(x) * 3u;
-                if (std::max({p[0], p[1], p[2]}) <= 3u) continue;
-                const std::size_t tidx = troff + static_cast<std::size_t>(x);
-                if (tile.hud_mask[tidx] != 0) continue;
-                const bool masked = (tile.player_mask[tidx] != 0) || (tile.dyn_mask[tidx] != 0);
-                const float dx_edge = std::max(1e-3f, 1.0f - std::abs(static_cast<float>(x) - half_w_c) * inv_half_w);
-                const float sc = masked ? 1e-4f : std::min(dx_edge, dy_edge);
-                const std::size_t cidx = croff + static_cast<std::size_t>(cx);
-                if (sc > best_score[cidx]) {
-                    best_score[cidx] = sc;
-                }
-            }
-        }
-    }
-
-    constexpr float kSeamBand = 0.08f;
-    for (int i = 0; i < nt; ++i) {
-        const auto& tile = prep[static_cast<std::size_t>(i)];
-        const int ox = static_cast<int>(std::lround(pos[static_cast<std::size_t>(i)].x));
-        const int oy = static_cast<int>(std::lround(pos[static_cast<std::size_t>(i)].y));
-        for (int y = 0; y < th; ++y) {
-            const int cy = oy + y;
-            if (cy < 0 || cy >= canvas_h) continue;
-            const float dy_edge = std::max(1e-3f, 1.0f - std::abs(static_cast<float>(y) - half_h_c) * inv_half_h);
-            const std::uint8_t* srow = tile.bgr.row(y);
-            const std::size_t troff = static_cast<std::size_t>(y) * static_cast<std::size_t>(tw);
-            const std::size_t croff = static_cast<std::size_t>(cy) * static_cast<std::size_t>(canvas_w);
-            for (int x = 0; x < tw; ++x) {
-                const int cx = ox + x;
-                if (cx < 0 || cx >= canvas_w) continue;
-                const std::uint8_t* p = srow + static_cast<std::size_t>(x) * 3u;
-                if (std::max({p[0], p[1], p[2]}) <= 3u) continue;
-                const std::size_t tidx = troff + static_cast<std::size_t>(x);
-                if (tile.hud_mask[tidx] != 0) continue;
-                const bool masked = (tile.player_mask[tidx] != 0) || (tile.dyn_mask[tidx] != 0);
-                const float dx_edge = std::max(1e-3f, 1.0f - std::abs(static_cast<float>(x) - half_w_c) * inv_half_w);
-                const float sc = masked ? 1e-4f : std::min(dx_edge, dy_edge);
-                const std::size_t cidx = croff + static_cast<std::size_t>(cx);
-                const float bsc = best_score[cidx];
-                float w = 0.0f;
-                if (bsc <= 0.01f) {
-                    w = 1e-4f;
-                } else {
-                    const float gap = bsc - sc;
-                    if (gap >= kSeamBand) continue;
-                    const float t = 1.0f - gap / kSeamBand;
-                    w = t * t * (3.0f - 2.0f * t);
-                }
-                acc_b[cidx] += w * static_cast<float>(p[0]);
-                acc_g[cidx] += w * static_cast<float>(p[1]);
-                acc_r[cidx] += w * static_cast<float>(p[2]);
-                acc_w[cidx] += w;
-            }
-        }
-    }
-
-    Image pano(canvas_w, canvas_h, PixelFormat::BGR24, 0);
-    Image raw_valid(canvas_w, canvas_h, PixelFormat::Gray8, 0);
-    for (int y = 0; y < canvas_h; ++y) {
-        std::uint8_t* drow = pano.row(y);
-        std::uint8_t* vrow = raw_valid.row(y);
-        const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(canvas_w);
-        for (int x = 0; x < canvas_w; ++x) {
-            const std::size_t idx = roff + static_cast<std::size_t>(x);
-            const float w = acc_w[idx];
-            if (w > 1e-6f) {
-                const float inv = 1.0f / w;
-                drow[x * 3 + 0] = static_cast<std::uint8_t>(std::clamp(std::lround(acc_b[idx] * inv), 0L, 255L));
-                drow[x * 3 + 1] = static_cast<std::uint8_t>(std::clamp(std::lround(acc_g[idx] * inv), 0L, 255L));
-                drow[x * 3 + 2] = static_cast<std::uint8_t>(std::clamp(std::lround(acc_r[idx] * inv), 0L, 255L));
-                vrow[x] = 255;
-            }
-        }
-    }
+    // 拟合 22x12 平滑网格中性标量视口明暗场，并用两趟 4 层拉普拉斯多频段 DP 接缝合成无阴影全景画布！
+    const std::vector<float> gain_field =
+        fit_viewport_shading_mesh(prep, pos, edges, active_mask, tw, th);
+    auto [pano, raw_valid] =
+        composite_rows_multiband(prep, pos, active_rows, gain_field, tw, th, canvas_w, canvas_h);
 
     if (cfg.repair_black_holes) {
         pano = repair_pano_black_holes(pano.view());
@@ -3085,6 +4373,7 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
     }
 
     FlatGridStitchOutput out{};
+    out.grid_projection = projection;
     out.unrectified_pano_bgr = pano.clone();
     out.unrectified_valid_mask = std::move(raw_valid);
     if (cfg.rectify_chunk_grid) {
@@ -3102,7 +4391,7 @@ Result<FlatGridStitchOutput> stitch_flat_grid_rows(const std::vector<StitchTileI
     out.stitch.tile_origins_px = std::move(pos);
     out.stitch.mean_pair_ncc = ncc_sum / static_cast<double>(std::max(1, ncc_cnt));
     out.stitch.min_pair_ncc = min_ncc;
-    out.stitch.stitched_count = nt;
+    out.stitch.stitched_count = active_count;
     return Result<FlatGridStitchOutput>::success(std::move(out));
 }
 

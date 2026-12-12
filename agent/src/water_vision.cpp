@@ -915,34 +915,11 @@ CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
             out.pier_mask_small = std::move(pier_m);
             out.pier_ratio = static_cast<double>(pier_px) / static_cast<double>(total_valid);
 
-            // 对齐电脑端 coastal_vision.py:1286-1294：
-            // 1) 先在纯净 ONNX 海面基础上识别脚下与旁侧赶海浅滩 (on_tidal_flat / tidal_mask_small)；
-            // 2) 仅在平视远海漏检真深海 (DeepOcean)，或角色仍在干沙滩 (!on_tidal_flat) 且视野几乎无真深海 (<0.025) 时才允许传统颜色兜底，
-            //    严禁在已有深海水线 (>=0.025) 或已踏上浅滩 (on_tidal_flat) 时把可走青绿浅滩并入障碍海面把角色挤上干沙滩！
-            refine_nearshore_and_tidal_masks(frame_bgr, mapper, out);
-            if (out.raw_deep_ocean_ratio < 0.08) {
-                const OceanSegmentResult fb = segment_open_ocean(frame_bgr, mapper);
-                const bool fb_deep_ok =
-                    (fb.mode == OceanLightingMode::DeepOcean && fb.ocean_ratio >= 0.08 && fb.ocean_area_720 >= 8000);
-                const bool fb_tidal_ok =
-                    (!out.on_tidal_flat && out.raw_deep_ocean_ratio < 0.025 &&
-                     (fb.mode == OceanLightingMode::WarmCyanEmerald || fb.mode == OceanLightingMode::TropicalTeal) &&
-                     fb.ocean_ratio >= 0.12);
-                if ((fb_deep_ok || fb_tidal_ok) &&
-                    !fb.mask_small.empty() && fb.mask_small.width() == kWorkW && fb.mask_small.height() == kWorkH) {
-                    out.ocean.mask_small = or_binary(out.ocean.mask_small.view(), fb.mask_small.view());
-                    const int merged_px = count_nonzero(out.ocean.mask_small.view());
-                    out.ocean.ocean_area_720 = static_cast<int>(std::lround(merged_px * kAreaTo720));
-                    out.ocean.ocean_ratio = static_cast<double>(merged_px) / static_cast<double>(total_valid);
-                    out.ocean.mode = fb.mode;
-                    if (fb_deep_ok) {
-                        out.raw_deep_ocean_ratio = std::max(out.raw_deep_ocean_ratio, fb.ocean_ratio);
-                        out.raw_deep_mask_small = out.ocean.mask_small.clone();
-                    } else {
-                        out.used_tidal_fallback = true;
-                    }
-                }
-            }
+            // 严格对齐电脑端 coastal_vision.py:1295-1301：
+            // 当 coastal_seg.onnx (v8) 推理成功时，100% 信任模型自身的光照不变分割结果（已覆盖晨光/夜景/雪地并排除草地树林），
+            // 严禁再用 HSV 颜色规则 (refine_nearshore_and_tidal_masks / segment_open_ocean) 兜底覆盖：
+            // 否则在游戏夜晚冷蓝月光下，内陆草地 (H=72..98) 会被误判为 80%+ tidal 浅滩从而关闭 beach_guard，
+            // 且松树林阴影会被误判为 11% DeepOcean，导致角色卡在树林边上永不触发返海！
             if (out.pier_ratio < 0.005 && out.ocean.ocean_ratio >= 0.03) {
                 const Image fb_pier = segment_wooden_pier(frame_bgr, out.ocean.mask_small.view());
                 const int fb_pier_px = count_nonzero(fb_pier.view());

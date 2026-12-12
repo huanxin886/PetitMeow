@@ -8,6 +8,30 @@
 
 namespace petit {
 
+// 冲刺光晕检测：围绕手机端 sprint_button (962,587, 84x84) 采样金色径向光晕占比 >= 0.08。
+bool detect_is_sprinting(const ImageView& frame_bgr, const CoordMapper& mapper) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
+    const Point center = mapper.point("sprint_button");
+    const int half = std::max(8, static_cast<int>(std::lround(42.0 * std::max(0.25, mapper.scale()))));
+    const Rect roi = Rect{center.x - half, center.y - half, half * 2, half * 2}
+                         .clamped(frame_bgr.width(), frame_bgr.height());
+    if (roi.empty()) return false;
+    int total = 0;
+    int glow = 0;
+    const int sc = frame_bgr.channels();
+    for (int y = roi.y; y < roi.bottom(); ++y) {
+        const std::uint8_t* row = frame_bgr.row(y);
+        for (int x = roi.x; x < roi.right(); ++x) {
+            const std::uint8_t* p = row + x * sc;
+            std::uint8_t hh = 0, ss = 0, vv = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], hh, ss, vv);
+            ++total;
+            if (hh >= 15 && hh <= 38 && ss >= 60 && vv >= 140) ++glow;
+        }
+    }
+    return total > 0 && (static_cast<double>(glow) / static_cast<double>(total) >= 0.08);
+}
+
 VirtualJoystick::VirtualJoystick(TouchGuard& touch,
                                  const CoordMapper& mapper,
                                  IClock& clock,

@@ -312,35 +312,45 @@ std::vector<Rect> detect_nameplate_candidates(const ImageView& frame_bgr,
 
     const int mw = std::max(3, static_cast<int>(std::lround(5.5 * scale)));
     const int mh = std::max(1, static_cast<int>(std::lround(3.5 * scale)));
-    const Image merged = morph_close_rect(glyph_mask.view(), mw, mh);
+    // Some scaled fonts split every stroke into components too small for
+    // the glyph filter. Retry those pixels only if no regular plate survived.
+    auto collect_plates = [&](const Image& glyphs, int close_h) {
+        const Image merged = morph_close_rect(glyphs.view(), mw, close_h);
 
-    // 放宽单字中文昵称宽度下限至 max(8, round(13.0*scale))，兼容 Issue #5 单字昵称如「月」。
-    const int min_pw = std::max(8, static_cast<int>(std::lround(13.0 * scale)));
-    const int max_pw = std::max(40, static_cast<int>(std::lround(320.0 * scale)));
-    const int min_ph = std::max(6, static_cast<int>(std::lround(10.0 * scale)));
-    const int max_ph = std::max(14, static_cast<int>(std::lround(38.0 * scale)));
-    const int min_raw_px = std::max(10, static_cast<int>(std::lround(32.0 * scale * scale)));
+        // 放宽单字中文昵称宽度下限至 max(8, round(13.0*scale))，兼容 Issue #5 单字昵称如「月」。
+        const int min_pw = std::max(8, static_cast<int>(std::lround(13.0 * scale)));
+        const int max_pw = std::max(40, static_cast<int>(std::lround(320.0 * scale)));
+        const int min_ph = std::max(6, static_cast<int>(std::lround(10.0 * scale)));
+        const int max_ph = std::max(14, static_cast<int>(std::lround(38.0 * scale)));
+        const int min_raw_px = std::max(10, static_cast<int>(std::lround(32.0 * scale * scale)));
 
-    std::vector<Rect> plates;
-    for (const auto& st : connected_components(merged.view())) {
-        if (st.w < min_pw || st.w > max_pw || st.h < min_ph || st.h > max_ph) continue;
-        if (st.w <= 1) continue;
-        int raw_px = 0;
-        int h_trans_cnt = 0;
-        for (int yy = st.y; yy < st.y + st.h; ++yy) {
-            const std::uint8_t* gr = glyph_mask.row(yy);
-            for (int xx = st.x; xx < st.x + st.w; ++xx) {
-                const bool cur_on = (gr[xx] != 0);
-                if (cur_on) ++raw_px;
-                if (xx > st.x && cur_on != (gr[xx - 1] != 0)) ++h_trans_cnt;
+        std::vector<Rect> plates;
+        for (const auto& st : connected_components(merged.view())) {
+            if (st.w < min_pw || st.w > max_pw || st.h < min_ph || st.h > max_ph) continue;
+            if (st.w <= 1) continue;
+            int raw_px = 0;
+            int h_trans_cnt = 0;
+            for (int yy = st.y; yy < st.y + st.h; ++yy) {
+                const std::uint8_t* gr = glyphs.row(yy);
+                for (int xx = st.x; xx < st.x + st.w; ++xx) {
+                    const bool cur_on = (gr[xx] != 0);
+                    if (cur_on) ++raw_px;
+                    if (xx > st.x && cur_on != (gr[xx - 1] != 0)) ++h_trans_cnt;
+                }
             }
+            if (raw_px < min_raw_px) continue;
+            const double fill_density = static_cast<double>(raw_px) / static_cast<double>(st.w * st.h);
+            if (fill_density < 0.14 || fill_density > 0.78) continue;
+            const double h_trans = static_cast<double>(h_trans_cnt) / static_cast<double>(st.h);
+            if (h_trans < 2.0) continue;
+            plates.push_back({st.x, st.y, st.w, st.h});
         }
-        if (raw_px < min_raw_px) continue;
-        const double fill_density = static_cast<double>(raw_px) / static_cast<double>(st.w * st.h);
-        if (fill_density < 0.14 || fill_density > 0.78) continue;
-        const double h_trans = static_cast<double>(h_trans_cnt) / static_cast<double>(st.h);
-        if (h_trans < 2.0) continue;
-        plates.push_back({st.x, st.y, st.w, st.h});
+
+        return plates;
+    };
+    auto plates = collect_plates(glyph_mask, mh);
+    if (plates.empty()) {
+        plates = collect_plates(stroked_cream, std::max(3, mh));
     }
 
     std::sort(plates.begin(), plates.end(), [](const Rect& a, const Rect& b) {

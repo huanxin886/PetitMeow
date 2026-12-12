@@ -252,9 +252,15 @@ CoastalMicroConfig CoastalMicroConfig::from_json(std::string_view json_text) {
         const std::string& ms = m->as_string();
         if (ms == "beachcombing" || ms == "tongs" || ms == "pickup") {
             cfg.mode = CoastalMicroMode::BeachcombingSlice;
+        } else if (ms == "patrol_only") {
+            cfg.mode = CoastalMicroMode::FishingSlice;
+            cfg.patrol_only = true;
         } else {
             cfg.mode = CoastalMicroMode::FishingSlice;
         }
+    }
+    if (const auto* v = obj.find("patrol_only"); v != nullptr && v->is_bool()) {
+        cfg.patrol_only = v->as_bool(false);
     }
     if (const auto* v = obj.find("max_slice_s"); v != nullptr && v->is_number()) {
         cfg.max_slice_s = std::clamp(v->as_double(18.0), 1.0, 30.0);
@@ -416,8 +422,9 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx, const CoastalMicroC
         const PierObstacleState pier_state = analyze_pier_obstacle(pier_small.view());
 
         // 3. Fishing mode: detect fish shadows, run 2-angle glare verification, align & charge-cast.
+        // Skipped completely when patrol_only=true so pure coastal patrol runs uninterrupted.
         std::vector<FishShadow> fish_720;
-        if (cfg.mode == CoastalMicroMode::FishingSlice && ocean_seg.ocean_ratio >= 0.08) {
+        if (!cfg.patrol_only && cfg.mode == CoastalMicroMode::FishingSlice && ocean_seg.ocean_ratio >= 0.08) {
             const FishDetectorOnnx* fish_ai =
                 (allow_onnx_this_tick && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
                     ? &ctx.coastal_ai->fish

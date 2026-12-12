@@ -41,6 +41,7 @@ struct CoastalMicroConfig {
     double desired_offset_px_720 = 55.0;
     bool use_contour_2d = true;
     bool enable_tongs = true;
+    bool patrol_only = false; // When true, skips fish shadow detection & casting for pure coastal patrol testing.
     bool use_onnx = false; // Mobile default: Tier-0 static multi-illuminant CV primary, on-demand ONNX optional.
     int thermal_infer_stride = 1; // [1, 6]: >1 throttles optional ONNX calls at >=42C while keeping 30FPS static CV.
     std::string target_quality = "all";

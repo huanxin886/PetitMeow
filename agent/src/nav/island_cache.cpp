@@ -655,6 +655,17 @@ Result<bool> save_island_meta(const fs::path& path, const IslandMeta& meta) {
     obj.set("pano_h", meta.pano_h);
     obj.set("use_spherical_unwarp", meta.use_spherical_unwarp);
     obj.set("flat_max_zoom", meta.flat_max_zoom);
+    const auto& gp = meta.grid_projection;
+    if (gp.valid() && meta.flat_max_zoom) {
+        JsonValue fit = JsonValue::object();
+        fit.set("width", gp.crop_w);
+        fit.set("height", gp.crop_h);
+        fit.set("cx", gp.cx);
+        fit.set("k", gp.k);
+        fit.set("pitch_x", gp.pitch_x);
+        fit.set("pitch_y", gp.pitch_y);
+        obj.set("grid_projection_v1", std::move(fit));
+    }
     obj.set("rebuild_tier", meta.rebuild_tier);
     obj.set("terrain_only", meta.terrain_only);
     obj.set("bpp_used", meta.bpp_used);
@@ -728,6 +739,18 @@ Result<IslandMeta> load_island_meta(const fs::path& path) {
     }
     if (const auto* f = o.find("flat_max_zoom"); f != nullptr && f->is_bool()) {
         m.flat_max_zoom = f->as_bool(false);
+    }
+    if (const auto* f = o.find("grid_projection_v1"); m.flat_max_zoom && f && f->is_object()) {
+        auto number = [f](const char* key) {
+            const auto* v = f->find(key);
+            return v && v->is_number() ? v->as_double() : -1.0;
+        };
+        const double w = number("width"), h = number("height");
+        if (w > 0 && w <= 16384 && h > 0 && h <= 16384) {
+            MapGridProjection gp{static_cast<int>(w), static_cast<int>(h), number("cx"),
+                                 number("k"), number("pitch_x"), number("pitch_y")};
+            if (gp.valid()) m.grid_projection = gp;
+        }
     }
     if (const auto* f = o.find("rebuild_tier"); f != nullptr && f->is_string()) {
         m.rebuild_tier = f->as_string_or("original");

@@ -432,14 +432,15 @@ PETIT_TEST(V7RealOrtModelsEndToEndAndParity) {
     const char* dump_env = std::getenv("PETIT_ORT_DUMP_DIR");
     const fs::path dump_dir = (dump_env != nullptr && dump_env[0] != '\0') ? fs::path(dump_env) : fs::path{};
 
-    // ---- 1. ReticleClassifierAI 端到端与 Python ORT 1.32.0 基线对齐 ----
+    // Golden outputs use unmodified MaaPetit a326d64 models and Python ORT 1.25.1 CPU.
+    // ---- 1. ReticleClassifierAI ----
     const auto t0 = std::chrono::steady_clock::now();
     const auto ret_res = bundle.reticle.classify(frame.view(), 820, 400, 1.0, 1.0);
     const auto t1 = std::chrono::steady_clock::now();
     EXPECT_TRUE(ret_res.has_value());
     EXPECT_EQ(ret_res->label, petit::ReticleClass::None);
     constexpr std::array<double, 4> kPyRetProbs = {
-        0.9907558731458508, 0.002030847463649645, 0.004164362700836252, 0.003048916689663237};
+        0.9907763004302979, 0.0020255022682249546, 0.004155222792178392, 0.003042965428903699};
     double ret_max_err = 0.0;
     for (std::size_t i = 0; i < 4; ++i) {
         ret_max_err = std::max(ret_max_err, std::abs(ret_res->probs[i] - kPyRetProbs[i]));
@@ -456,7 +457,7 @@ PETIT_TEST(V7RealOrtModelsEndToEndAndParity) {
         EXPECT_TRUE(raw_ret.run_float("input", ret_in.data(), {1, 3, 96, 96}, "logits", out_data, out_shape));
         EXPECT_EQ(out_data.size(), std::size_t{4});
         constexpr std::array<double, 4> kPyRetLogits = {
-            3.702636957168579, -2.487377643585205, -1.7692677974700928, -2.0815746784210205};
+            3.7041068077087402, -2.4885642528533936, -1.7700159549713135, -2.0815494060516357};
         maybe_dump_floats(dump_dir, "cpp_reticle_in.bin", ret_in);
         maybe_dump_floats(dump_dir, "cpp_reticle_logits.bin", out_data);
         for (std::size_t i = 0; i < 4; ++i) {
@@ -469,7 +470,7 @@ PETIT_TEST(V7RealOrtModelsEndToEndAndParity) {
         EXPECT_NEAR(mob_res->probs[0] + mob_res->probs[1] + mob_res->probs[2] + mob_res->probs[3], 1.0, 1e-6);
     }
 
-    // ---- 2. CoastalSegmenterAI 端到端与 Python ORT 1.32.0 基线对齐 ----
+    // ---- 2. CoastalSegmenterAI ----
     const auto t2 = std::chrono::steady_clock::now();
     const auto seg_res = bundle.segmenter.segment(frame.view(), 320, 180, 0.50, 0.50);
     const auto t3 = std::chrono::steady_clock::now();
@@ -493,9 +494,9 @@ PETIT_TEST(V7RealOrtModelsEndToEndAndParity) {
         EXPECT_EQ(out_data.size(), std::size_t{3u * 192u * 320u});
         constexpr std::array<std::pair<int, int>, 3> kCoords = {{{96, 160}, {120, 240}, {120, 60}}};
         constexpr std::array<double, 9> kPySegSamples = {
-            6.342798233032227, 2.407639741897583, 6.377196311950684,
-            -5.374759674072266, 0.03739988058805466, -6.733148574829102,
-            -6.352970123291016, -5.142937660217285, -6.965402603149414};
+            6.086619853973389, 2.1055498123168945, 5.708870887756348,
+            -4.67041015625, 0.2001199722290039, -5.649452209472656,
+            -6.484137535095215, -4.997671604156494, -6.425494194030762};
         maybe_dump_floats(dump_dir, "cpp_seg_in.bin", seg_in);
         maybe_dump_floats(dump_dir, "cpp_seg_logits.bin", out_data);
         std::size_t k = 0;

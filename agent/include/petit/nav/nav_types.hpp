@@ -166,6 +166,23 @@ struct GridData {
     }
 };
 
+// Max-zoom camera fit in source crop coordinates. The two pitches belong
+// to the pre-rectification canvas, not to the square output texture.
+struct MapGridProjection {
+    int crop_w = 0;
+    int crop_h = 0;
+    double cx = 0.0;
+    double k = 0.0;
+    double pitch_x = 0.0;
+    double pitch_y = 0.0;
+
+    bool valid() const noexcept {
+        return crop_w >= 96 && crop_h >= 80 && crop_w <= 16384 && crop_h <= 16384 &&
+               cx >= 0.0 && cx <= crop_w && std::abs(k * crop_h) < 0.25 &&
+               pitch_x >= 16.0 && pitch_x <= crop_w && pitch_y >= 16.0 && pitch_y <= crop_h;
+    }
+};
+
 // pano_meta.json（字段与 Android Kotlin IslandMeta 严格对齐）。
 struct IslandMeta {
     std::string island_id;
@@ -181,6 +198,7 @@ struct IslandMeta {
     bool use_spherical_unwarp = false;
     // PR #54 Tier-A 最大放大网格拼接标记：为 true 时 reprobe_player_on_map 同样切最大放大 '+' 进行同尺度配准。
     bool flat_max_zoom = false;
+    MapGridProjection grid_projection{};
     // 地图重建档位与 B（游戏缓存地形）溯源；terrain_only=true 时只有 grid.bin，
     // 没有 pano_rect/objects，寻路可用但砍树必须显式拒绝。
     std::string rebuild_tier = "original";

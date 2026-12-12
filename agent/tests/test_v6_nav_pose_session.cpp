@@ -2180,3 +2180,24 @@ PETIT_TEST(CoastSkyBandRejectAndIdleHudWorldInteractPillsSafe) {
         EXPECT_TRUE(std::abs(nav::angle_diff_deg(pe.pose().yaw_deg, 165.0)) < 1e-6);
     }
 }
+
+PETIT_TEST(MaxZoomProjectionCacheRoundTripAndLegacy) {
+    V6PoseTempDir tmp("projection");
+    const auto file = tmp.path / "pano_meta.json";
+    petit::nav::IslandMeta meta{};
+    meta.flat_max_zoom = true;
+    EXPECT_TRUE(petit::nav::save_island_meta(file, meta).ok());
+    const auto legacy = petit::nav::load_island_meta(file);
+    EXPECT_TRUE(legacy.ok());
+    EXPECT_FALSE(legacy.value.grid_projection.valid());
+    meta.grid_projection = {1127,501,530.5,0.0001786,260.93,233.44};
+    EXPECT_TRUE(petit::nav::save_island_meta(file, meta).ok());
+    const auto loaded = petit::nav::load_island_meta(file);
+    EXPECT_TRUE(loaded.ok());
+    const auto& p = loaded.value.grid_projection;
+    EXPECT_TRUE(p.valid());
+    EXPECT_NEAR(p.pitch_y, 233.44, 1e-6);
+    EXPECT_NEAR(p.k, 0.0001786, 1e-9);
+    meta.grid_projection.k = 1.0;
+    EXPECT_FALSE(meta.grid_projection.valid());
+}

@@ -105,7 +105,7 @@ std::optional<std::pair<std::string, double>> locate_cached_island(
     double match_ncc_thresh = 0.78,
     std::string_view planet_name = {});
 
-// 将当前大地图视口帧检出的屏幕像素 PlayerArrowHit 统一球面反投影并配准到 pano_rect.png 全景画布坐标系；
+// Project a player hit through the fitted grid camera, or the legacy spherical/translation path.
 // 未启用球面展平且尺寸与全景一致（或无全景图）时零偏移直通兼容；落点须通过 is_projected_pt_in_valid_pano 校验。
 std::optional<PlayerArrowHit> project_map_hit_to_pano_px(
     const ImageView& frame_bgr,
@@ -187,6 +187,7 @@ public:
                     const NavSessionOptions& opt = {});
 
     bool active() const noexcept { return active_; }
+    bool has_map_anchor() const noexcept { return active_ && reprobe_has_anchor_; }
     NavTaskProfile profile() const noexcept { return profile_; }
     const std::string& island_id() const noexcept { return island_id_; }
     const std::string& opaque_island_key() const noexcept { return opaque_island_key_; }

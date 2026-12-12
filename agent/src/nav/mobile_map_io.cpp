@@ -1,6 +1,7 @@
 #include "petit/nav/nav_session.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -790,6 +791,306 @@ std::vector<float> build_nonblack_valid_f32(const ImageView& bgr) {
     return vf;
 }
 
+// Match a max-zoom view in the rectified grid's coordinate system. Cache
+// geometry is measured when stitching, so the green overlay can be off now.
+struct GridCamera {
+    const MapGridProjection& fit;
+    Rect crop;
+    double scale;
+    double cy;
+
+    Vec2d from_screen(Vec2d p) const {
+        const double dy = (p.y - crop.y) / scale - cy;
+        const double s = 16.0 / (1.0 + fit.k * dy);
+        return {((p.x - crop.x) / scale - fit.cx) * s / fit.pitch_x, dy * s / fit.pitch_y};
+    }
+
+    Vec2d to_screen(double x, double y) const {
+        const double dy = y * fit.pitch_y / 16.0;
+        const double s = scale / (1.0 - fit.k * dy);
+        return {crop.x + scale * fit.cx + s * x * fit.pitch_x / 16.0, crop.y + scale * cy + s * dy};
+    }
+};
+
+// Chroma is stable under the map's dark edge overlay. Pool over a small
+// footprint to suppress dashed grid lines and differences in resampling.
+struct MapColor {
+    float u, v;
+};
+
+MapColor map_color(const ImageView& view, int x, int y, int r) {
+    int b = 0, g = 0, red = 0;
+    for (int dy : {-r, 0, r}) {
+        const auto* row = view.row(y + dy);
+        for (int dx : {-r, 0, r}) {
+            const auto* p = row + (x + dx) * view.channels();
+            b += p[0];
+            g += p[1];
+            red += p[2];
+        }
+    }
+    const float norm = 1.f / static_cast<float>(std::max(1, b + g + red));
+    return {static_cast<float>(b - g) * norm, static_cast<float>(red - g) * norm};
+}
+
+// A 16-cell lattice identifies only a phase. Fold ridges into one
+// period, and require multiple distinct lines before trusting a phase.
+struct GridVotes {
+    static constexpr int bins = 256;
+    std::array<double, bins> count{};
+    std::array<double, bins> lo{}, hi{};
+
+    void vote(double tile, double strength) {
+        if (strength < 10.0)
+            return;
+        const int i = static_cast<int>(std::lround(tile * bins / 16.0)) & (bins - 1);
+        if (count[i] == 0)
+            lo[i] = hi[i] = tile;
+        lo[i] = std::min(lo[i], tile);
+        hi[i] = std::max(hi[i], tile);
+        count[i] += std::min(strength, 45.0);
+    }
+
+    std::optional<double> phase() const {
+        double total = 0, peak = 0;
+        int idx = 0;
+        for (int i = 0; i < bins; ++i) {
+            total += count[i];
+            const double v = count[(i + bins - 1) % bins] + count[i] + count[(i + 1) % bins];
+            if (v > peak) {
+                peak = v;
+                idx = i;
+            }
+        }
+        if (peak < 800 || peak < 6.0 * total * 3 / bins)
+            return std::nullopt;
+        double first = kInfCost, last = -kInfCost;
+        for (int j = -1; j <= 1; ++j) {
+            const int i = (idx + bins + j) % bins;
+            if (count[i] < 100)
+                continue;
+            first = std::min(first, lo[i]);
+            last = std::max(last, hi[i]);
+        }
+        if (last - first < 15.5)
+            return std::nullopt;
+        return idx * (16.0 / bins);
+    }
+};
+
+std::pair<std::optional<double>, std::optional<double>> grid_phases(const ImageView& frame,
+                                                                    const GridCamera& camera) {
+    // The region overlay is normally turned off after stitching. Repeated
+    // buildings can otherwise cast a stronger phase vote than the true grid.
+    if (detect_region_load_switch(frame, nullptr) != RegionLoadSwitchState::On)
+        return {};
+    GridVotes vx, vy;
+    const Rect rc = camera.crop;
+    const int r = std::max(2, static_cast<int>(std::lround(8 * camera.scale)));
+    const int step = std::max(1, r / 4);
+    for (int y = rc.y + r; y < rc.bottom() - r; y += step) {
+        for (int x = rc.x + r; x < rc.right() - r; x += step) {
+            const auto green = [&](int dx, int dy) {
+                const auto* p = frame.row(y + dy) + (x + dx) * frame.channels();
+                return 0.7 * p[1] + 0.4 * p[2] - p[0];
+            };
+            const double v = green(0, 0);
+            const double ax = v - std::max(green(-r, 0), green(r, 0));
+            const double ay = v - std::max(green(0, -r), green(0, r));
+            if (ax < 10 && ay < 10)
+                continue;
+            const auto loc = camera.from_screen({double(x), double(y)});
+            vx.vote(loc.x, ax);
+            vy.vote(loc.y, ay);
+        }
+    }
+    return {vx.phase(), vy.phase()};
+}
+
+struct MapCorrelation {
+    double u = 0, v = 0, p = 0, q = 0, aa = 0, bb = 0, ab = 0;
+    int n = 0;
+    void add(MapColor a, MapColor b) {
+        ++n;
+        u += a.u;
+        v += a.v;
+        p += b.u;
+        q += b.v;
+        aa += a.u * a.u + a.v * a.v;
+        bb += b.u * b.u + b.v * b.v;
+        ab += a.u * b.u + a.v * b.v;
+    }
+    double score(int minimum) const {
+        if (n < minimum)
+            return -1;
+        const double va = aa - (u * u + v * v) / n;
+        const double vb = bb - (p * p + q * q) / n;
+        if (std::min(va, vb) < 0.001 * n)
+            return -1;
+        return (ab - (u * p + v * q) / n) / std::sqrt(va * vb);
+    }
+};
+
+std::optional<PlayerArrowHit> register_grid_player(const ImageView& frame,
+                                                   const PlayerArrowHit& player,
+                                                   const ImageView& pano,
+                                                   const IslandMeta& meta,
+                                                   double* score_out) {
+    const auto& fit = meta.grid_projection;
+    const int w = meta.grid_w, h = meta.grid_h;
+    const double cell = meta.tile_size_px;
+    if (pano.empty() || pano.channels() < 3 || w <= 0 || h <= 0 || w > 512 || h > 512 ||
+        !(cell >= 4 && cell <= 64) || std::abs(pano.width() - w * cell) > 0.5 ||
+        std::abs(pano.height() - h * cell) > 0.5 || meta.origin_px_x != 0 || meta.origin_px_y != 0)
+        return std::nullopt;
+    const Rect crop = FlatGridCropSpec{}.resolve_crop(frame);
+    const double scale = static_cast<double>(crop.h) / fit.crop_h;
+    if (scale < 0.35 || std::abs(crop.w - fit.crop_w * scale) > 4.0)
+        return std::nullopt;
+    const GridCamera camera{fit, crop, scale, (fit.crop_h - 1) * 0.5};
+    if (player.foot_px.x < 0 || player.foot_px.y < 0 || player.foot_px.x >= frame.width() ||
+        player.foot_px.y >= frame.height())
+        return std::nullopt;
+    const Vec2d foot = camera.from_screen(player.foot_px);
+    if (!std::isfinite(foot.x) || !std::isfinite(foot.y) || std::abs(foot.x) > w ||
+        std::abs(foot.y) > h)
+        return std::nullopt;
+    const int radius = std::max(1, static_cast<int>(std::lround(0.22 * cell)));
+    const int sr = std::max(1, static_cast<int>(std::lround(0.22 * scale * fit.pitch_y / 16.0)));
+    struct Sample {
+        int x, y;
+        MapColor color;
+    };
+    std::vector<Sample> coarse, fine;
+    const int nx = std::min(48, static_cast<int>(fit.crop_w * 8.0 / fit.pitch_x));
+    const int ny = std::min(32, static_cast<int>(fit.crop_h * 8.0 / fit.pitch_y));
+    for (int y = -ny; y <= ny; ++y) {
+        for (int x = -nx; x <= nx; ++x) {
+            const auto src = camera.to_screen(x + 0.5, y + 0.5);
+            const int sx = static_cast<int>(std::lround(src.x)),
+                      sy = static_cast<int>(std::lround(src.y));
+            if (sx < crop.x + sr || sy < crop.y + sr || sx >= crop.right() - sr ||
+                sy >= crop.bottom() - sr)
+                continue;
+            const double u = (src.x - crop.x) / crop.w, v = (src.y - crop.y) / crop.h;
+            if (u < 0.045 || u > 0.93 || v < 0.04 || v > 0.96 || (u < 0.42 && v > 0.76) ||
+                (u > 0.88 && v < 0.27))
+                continue;
+            if (std::abs(src.x - player.foot_px.x) < 65 * scale &&
+                std::abs(src.y - player.foot_px.y) < 70 * scale)
+                continue;
+            const Sample s{x, y, map_color(frame, sx, sy, sr)};
+            fine.push_back(s);
+            if (x % 2 == 0 && y % 2 == 0)
+                coarse.push_back(s);
+        }
+    }
+    if (coarse.size() < 36)
+        return std::nullopt;
+
+    // Search all possible chunk identities, not just the nearest repeat of a
+    // green grid line. A flat sea or two equally good coasts cannot be an anchor.
+    std::vector<MapColor> atlas(static_cast<std::size_t>(w) * h);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            atlas[y * w + x] = map_color(pano,
+                                         static_cast<int>((x + 0.5) * cell),
+                                         static_cast<int>((y + 0.5) * cell),
+                                         radius);
+    struct Peak {
+        int x, y;
+        double score;
+    };
+    std::vector<Peak> peaks;
+    const auto [phase_x, phase_y] = grid_phases(frame, camera);
+    const int min_coarse = static_cast<int>(coarse.size() * 0.60);
+    auto search = [&](bool constrain_grid) {
+        peaks.clear();
+        for (int y = 0; y < h; ++y) {
+            if (constrain_grid && phase_y && std::abs(std::remainder(y + *phase_y, 16.0)) > 1.5)
+                continue;
+            for (int x = 0; x < w; ++x) {
+                if (constrain_grid && phase_x && std::abs(std::remainder(x + *phase_x, 16.0)) > 1.5)
+                    continue;
+                MapCorrelation c;
+                for (const auto& s : coarse) {
+                    const int xx = x + s.x, yy = y + s.y;
+                    if (xx >= 0 && xx < w && yy >= 0 && yy < h)
+                        c.add(s.color, atlas[yy * w + xx]);
+                }
+                const double score = c.score(min_coarse);
+                if (score >= 0.55)
+                    peaks.push_back({x, y, score});
+            }
+        }
+    };
+    search(true);
+    // If the overlay is weak or partially covered, let the map texture
+    // recover the match. Do not relax the usual ambiguity or quality gates.
+    if ((phase_x || phase_y) &&
+        std::none_of(peaks.begin(), peaks.end(), [](const Peak& p) { return p.score >= 0.80; }))
+        search(false);
+    if (peaks.empty())
+        return std::nullopt;
+    const Peak best = *std::max_element(
+        peaks.begin(), peaks.end(), [](const Peak& a, const Peak& b) { return a.score < b.score; });
+    for (const auto& p : peaks) {
+        if (std::hypot(p.x - best.x, p.y - best.y) > 3.0 && p.score > best.score - 0.045)
+            return std::nullopt;
+    }
+
+    Vec2d origin{static_cast<double>(best.x), static_cast<double>(best.y)};
+    double best_score = -1;
+    for (double step : {0.5, 0.125}) {
+        const auto base = origin;
+        for (int j = -2; j <= 2; ++j)
+            for (int i = -2; i <= 2; ++i) {
+                const Vec2d pos{base.x + i * step, base.y + j * step};
+                MapCorrelation c;
+                for (const auto& s : fine) {
+                    const int xx = static_cast<int>((pos.x + s.x + 0.5) * cell);
+                    const int yy = static_cast<int>((pos.y + s.y + 0.5) * cell);
+                    if (xx >= radius && xx < pano.width() - radius && yy >= radius &&
+                        yy < pano.height() - radius)
+                        c.add(s.color, map_color(pano, xx, yy, radius));
+                }
+                const double score = c.score(static_cast<int>(fine.size() * 0.60));
+                if (score > best_score) {
+                    best_score = score;
+                    origin = pos;
+                }
+            }
+    }
+    if (best_score < 0.72)
+        return std::nullopt;
+    auto project = [&](Vec2d src) {
+        const auto q = camera.from_screen(src);
+        return meta.tile_to_px(origin.x + q.x, origin.y + q.y);
+    };
+    PlayerArrowHit out = player;
+    out.foot_px = project(player.foot_px);
+    if (!is_projected_pt_in_valid_pano(pano, out.foot_px))
+        return std::nullopt;
+    out.centroid_px = project(player.centroid_px);
+    out.apex_px = project(player.apex_px);
+    if (!player.bbox_px.empty()) {
+        const auto& b = player.bbox_px;
+        // Perspective varies with y. Either top or bottom may be wider.
+        const auto tl = project({double(b.x), double(b.y)});
+        const auto tr = project({double(b.right()), double(b.y)});
+        const auto bl = project({double(b.x), double(b.bottom())});
+        const auto br = project({double(b.right()), double(b.bottom())});
+        const int x0 = static_cast<int>(std::floor(std::min(tl.x, bl.x)));
+        const int x1 = static_cast<int>(std::ceil(std::max(tr.x, br.x)));
+        const int y0 = static_cast<int>(std::floor(tl.y));
+        const int y1 = static_cast<int>(std::ceil(br.y));
+        out.bbox_px = Rect{x0, y0, x1 - x0, y1 - y0}.clamped(pano.width(), pano.height());
+    }
+    if (score_out)
+        *score_out = best_score;
+    return out;
+}
+
 } // namespace
 
 std::optional<PlayerArrowHit> project_map_hit_to_pano_px(const ImageView& frame_bgr,
@@ -808,6 +1109,9 @@ std::optional<PlayerArrowHit> project_map_hit_to_pano_px(const ImageView& frame_
     if (frame_bgr.channels() != 3) {
         frame_owned = to_bgr24(frame_bgr);
         frame_view = frame_owned.view();
+    }
+    if (meta.flat_max_zoom && meta.grid_projection.valid() && !meta.use_spherical_unwarp) {
+        return register_grid_player(frame_view, screen_hit, pano_bgr, meta, out_reg_ncc);
     }
     const int fw = frame_view.width();
     const int fh = frame_view.height();

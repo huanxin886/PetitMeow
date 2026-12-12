@@ -648,6 +648,8 @@ bool try_align_and_rectify_flat_pano_to_bpp(TaskContext& ctx,
             : "active";
     io_pano = std::move(best_aligned.rectified_bgr);
     meta.tile_size_px = best_aligned.tile_size_px;
+    meta.grid_projection.pitch_x = best_aligned.raw_chunk_dx;
+    meta.grid_projection.pitch_y = best_aligned.raw_chunk_dy;
     meta.origin_px_x = 0.0;
     meta.origin_px_y = 0.0;
     meta.pano_w = io_pano.width();
@@ -1122,6 +1124,7 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
         cfg.game_cache_cell_px, cfg.use_game_cache_terrain, screen_ocr_uid);
 
     bool used_spherical = false;
+    MapGridProjection grid_projection{};
     ChunkGridRectifyResult chunk_rect{};
     Image unrect_flat_pano;
     Image unrect_flat_valid;
@@ -1134,6 +1137,7 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
         fcfg.default_tile_size_px = cfg.tile_size_px;
         auto flat_res = stitch_flat_grid_rows(sweep_res.value.tiles, fcfg);
         if (flat_res.ok()) {
+            grid_projection = flat_res.value.grid_projection;
             chunk_rect = std::move(flat_res.value.chunk_grid);
             unrect_flat_pano = std::move(flat_res.value.unrectified_pano_bgr);
             unrect_flat_valid = std::move(flat_res.value.unrectified_valid_mask);
@@ -1171,10 +1175,11 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     meta.pano_h = stitch_res.value.panorama_bgr.height();
     meta.use_spherical_unwarp = use_pr54_flat_grid ? false : used_spherical;
     meta.flat_max_zoom = use_pr54_flat_grid;
+    meta.grid_projection = grid_projection;
     const bool direct_chunk_aligned =
         use_pr54_flat_grid && bpp_probe.available && !unrect_flat_pano.empty() &&
         try_align_and_rectify_flat_pano_to_bpp(ctx, unrect_flat_pano.view(), unrect_flat_valid.view(),
-                                               bpp_probe, meta, stitch_res.value.panorama_bgr, chunk_rect);
+                                               bpp_probe, meta, stitch_res.value.panorama_bgr, chunk_rect, 16);
     if (!direct_chunk_aligned) {
         if (apply_bpp_pano_mapping(ctx, stitch_res.value.panorama_bgr.view(), bpp_probe, meta,
                                    use_pr54_flat_grid ? &chunk_rect : nullptr)) {
@@ -1193,8 +1198,9 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     if (center_arrow.has_value()) {
         center_arrow = project_map_hit_to_pano_px(
             center_frame.view(), *center_arrow, stitch_res.value.panorama_bgr.view(), meta);
-    } else if (sweep_res.value.player_tile_idx.has_value() && sweep_res.value.player_tile_hit.has_value() &&
-               *sweep_res.value.player_tile_idx < sweep_res.value.tiles.size()) {
+    }
+    if (!center_arrow && sweep_res.value.player_tile_idx.has_value() && sweep_res.value.player_tile_hit.has_value() &&
+        *sweep_res.value.player_tile_idx < sweep_res.value.tiles.size()) {
         const Image& pframe = sweep_res.value.tiles[*sweep_res.value.player_tile_idx].bgr;
         PlayerArrowHit phit = *sweep_res.value.player_tile_hit;
         phit.matched_name.clear();
@@ -1470,6 +1476,8 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
 
     bool used_spherical = false;
     ChunkGridRectifyResult upd_chunk_rect{};
+    IslandMeta updated_grid{};
+    bool grid_aligned = false;
     Result<StitchResult> stitch_res = Result<StitchResult>::failure("未初始化增量拼接");
     if (use_pr54_update) {
         FlatGridStitchConfig fcfg{};
@@ -1480,6 +1488,16 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
         auto flat_res = stitch_flat_grid_rows(sweep_res.value.tiles, fcfg);
         if (flat_res.ok()) {
             upd_chunk_rect = std::move(flat_res.value.chunk_grid);
+            // Keep legacy square caches at their original pitch (including
+            // 15 px). Rebuilding at a different scale shifts saved regions.
+            if (prev_has_bpp_frame && bpp_probe.available && prev_meta_res.value.flat_max_zoom &&
+                prev_meta_res.value.origin_px_x == 0 && prev_meta_res.value.origin_px_y == 0 &&
+                tile_px >= 4 && tile_px <= 64 && tile_px == std::round(tile_px)) {
+                updated_grid.grid_projection = flat_res.value.grid_projection;
+                grid_aligned = try_align_and_rectify_flat_pano_to_bpp(
+                    ctx, flat_res.value.unrectified_pano_bgr.view(), flat_res.value.unrectified_valid_mask.view(),
+                    bpp_probe, updated_grid, flat_res.value.stitch.panorama_bgr, upd_chunk_rect, static_cast<int>(tile_px));
+            }
             stitch_res = Result<StitchResult>::success(std::move(flat_res.value.stitch));
         } else {
             stitch_res = Result<StitchResult>::failure(flat_res.error);
@@ -1510,14 +1528,19 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
                 reg = register_tile_pair(prev_pano.value.view(), aligned_pano.view(), *coarse, search_rad);
             }
         }
-        if (!reg.ok || reg.ncc < 0.35 || tile_px <= 1e-6) {
+        if (!reg.ok || reg.ncc < 0.35 || tile_px <= 1e-6 ||
+            (grid_aligned && (prev_pano.value.width() != aligned_pano.width() ||
+                              prev_pano.value.height() != aligned_pano.height() ||
+                              std::hypot(reg.dx, reg.dy) > tile_px))) {
             petit::detail::emit_err(
                 ctx, "增量更新与旧全景配准失败（NCC=" + std::to_string(reg.ncc) +
                          "，已拒绝覆盖旧缓存以保护既有 user_overrides 坐标系）");
             return false;
         }
-        aligned_pano = nav::detail::align_panorama_to_prev_frame(
-            prev_pano.value.view(), aligned_pano.view(), reg.dx, reg.dy);
+        if (!grid_aligned) {
+            aligned_pano = nav::detail::align_panorama_to_prev_frame(
+                prev_pano.value.view(), aligned_pano.view(), reg.dx, reg.dy);
+        }
         aligned_to_prev = true;
     }
 
@@ -1527,7 +1550,12 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
     meta.tile_size_px = tile_px;
     meta.pano_w = aligned_pano.width();
     meta.pano_h = aligned_pano.height();
-    if (!aligned_to_prev) {
+    if (grid_aligned) {
+        meta.grid_projection = updated_grid.grid_projection;
+        meta.use_spherical_unwarp = false;
+    } else if (!aligned_to_prev) {
+        meta.grid_projection = {};
+        meta.flat_max_zoom = use_pr54_update;
         meta.use_spherical_unwarp = used_spherical;
     }
     const bool keep_prev_bpp_frame = (meta.grid_w == target_bpp_w &&
@@ -1536,7 +1564,7 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
     const double prev_tile_px = meta.tile_size_px;
     const double prev_origin_x = meta.origin_px_x;
     const double prev_origin_y = meta.origin_px_y;
-    if (apply_bpp_pano_mapping(ctx, aligned_pano.view(), bpp_probe, meta,
+    if (!grid_aligned && apply_bpp_pano_mapping(ctx, aligned_pano.view(), bpp_probe, meta,
                                use_pr54_update ? &upd_chunk_rect : nullptr) &&
         keep_prev_bpp_frame) {
         // 增量更新必须保持旧画布坐标系，绝不能重算 pano->grid 映射导致 user_overrides 漂移。

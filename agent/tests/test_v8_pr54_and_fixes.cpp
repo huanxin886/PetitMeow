@@ -16,6 +16,7 @@
 #include "petit/nav/bpp_map_rebuild.hpp"
 #include "petit/nav/flat_grid_stitch.hpp"
 #include "petit/nav/map_player_locator.hpp"
+#include "petit/nav/nav_session.hpp"
 #include "petit/nav/pose_estimator.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/nav/voxel_detector.hpp"
@@ -1179,4 +1180,188 @@ PETIT_TEST(ActiveAccountUidXmlParsingUnbakedTemplateFilterAndSaveDebugTilesConfi
     const auto upd_cfg = petit::nav::IslandMapUpdateConfig::from_json(
         R"({"save_debug_tiles":true})");
     EXPECT_TRUE(upd_cfg.save_debug_tiles);
+}
+
+// 18. 手机端非对称右侧 3.5x 半透明黑底渐变遮罩 + 径向暗角：22x12 控制网格中性明暗场反演 + 4 层拉普拉斯多频段无痕沙滩/浅滩融合。
+PETIT_TEST(AsymmetricScrimVignetteMeshShadingAndMultibandSeamlessBeachStitch) {
+    // 构造 930x470 连续自然纹理海岛画布：上半区黄沙滩，下半区翡翠浅滩，模拟真机 ~53% 水平/垂直重叠率。
+    petit::Image world(930, 470, 3);
+    for (int y = 0; y < 470; ++y) {
+        std::uint8_t* row = world.row(y);
+        const bool is_shoal = (y >= 310);
+        const double base_b = is_shoal ? 172.0 : 148.0;
+        const double base_g = is_shoal ? 168.0 : 204.0;
+        const double base_r = is_shoal ? 78.0 : 224.0;
+        for (int x = 0; x < 930; ++x) {
+            const double ripple = 2.4 * std::sin(0.061 * x + 0.043 * y) +
+                                  1.8 * std::cos(0.027 * x - 0.053 * y + 0.00018 * x * y);
+            row[x * 3 + 0] = static_cast<std::uint8_t>(std::clamp(std::lround(base_b + ripple), 0L, 255L));
+            row[x * 3 + 1] = static_cast<std::uint8_t>(std::clamp(std::lround(base_g + ripple), 0L, 255L));
+            row[x * 3 + 2] = static_cast<std::uint8_t>(std::clamp(std::lround(base_r + ripple), 0L, 255L));
+        }
+    }
+    for (int k = 0; k < 36; ++k) {
+        const int rx = 24 + (k * 79 + k * k * 13) % 850;
+        const int ry = (k % 4 == 0)   ? (20 + (k * 31) % 125)
+                     : (k % 4 == 1)   ? (225 + (k * 23) % 52)
+                     : (k % 4 == 2)   ? (318 + (k * 29) % 34)
+                                      : (405 + (k * 19) % 36);
+        world.fill_rect_bgr({rx, ry, 28 + (k % 3) * 8, 20 + (k % 2) * 8},
+                            static_cast<std::uint8_t>(58 + (k * 11) % 55),
+                            static_cast<std::uint8_t>(128 + (k * 7) % 48),
+                            static_cast<std::uint8_t>(72 + (k * 13) % 58));
+    }
+    for (int x = 80; x < 930; x += 160) {
+        world.fill_rect_bgr({x, 0, 2, 470}, 50, 232, 160);
+    }
+    for (int y = 64; y < 470; y += 160) {
+        world.fill_rect_bgr({0, y, 930, 2}, 50, 232, 160);
+    }
+
+    // 切为 3 列 x 2 行瓦片（tw=480, th=320, dx=225, dy=150 -> ~53% 真机重叠率），施加径向暗角 + 右侧 x>=0.60 3.45x 黑底渐变遮罩！
+    const int tw = 480, th = 320;
+    const int xs[3] = {0, 225, 450};
+    const int ys[2] = {0, 150};
+    std::vector<petit::nav::StitchTileInput> tiles;
+    for (int r = 0; r < 2; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            petit::Image sub = world.crop({xs[c], ys[r], tw, th});
+            for (int y = 0; y < th; ++y) {
+                const double ny = (static_cast<double>(y) / (th - 1) - 0.5) * 2.0;
+                std::uint8_t* row = sub.row(y);
+                for (int x = 0; x < tw; ++x) {
+                    const double xr = static_cast<double>(x) / (tw - 1);
+                    const double nx = (xr - 0.42) * 1.6;
+                    double atten = std::clamp(1.0 - 0.14 * (nx * nx + ny * ny), 0.55, 1.0);
+                    if (xr > 0.60) {
+                        const double t = std::clamp((xr - 0.60) / 0.40, 0.0, 1.0);
+                        const double scrim = 1.0 - 0.71 * (t * t * (3.0 - 2.0 * t));
+                        atten *= scrim;
+                    }
+                    for (int ch = 0; ch < 3; ++ch) {
+                        row[x * 3 + ch] = static_cast<std::uint8_t>(
+                            std::clamp(static_cast<int>(std::lround(row[x * 3 + ch] * atten)), 0, 255));
+                    }
+                }
+            }
+            tiles.push_back({std::move(sub), c, r, std::nullopt});
+        }
+    }
+
+    petit::nav::FlatGridStitchConfig cfg{};
+    cfg.apply_safe_crop = false;
+    cfg.rectify_chunk_grid = false;
+    cfg.repair_black_holes = true;
+    const auto res = petit::nav::stitch_flat_grid_rows(tiles, cfg);
+    EXPECT_TRUE(res.ok());
+    const petit::Image& pano = res.value.stitch.panorama_bgr;
+    EXPECT_NEAR(static_cast<double>(pano.width()), 930.0, 3.0);
+    EXPECT_NEAR(static_cast<double>(pano.height()), 470.0, 3.0);
+
+    // 检验沙滩带 (y=195) 与浅滩带 (y=380) 对比无暗角真值 world：跨水平/垂直重叠接缝无阶跃伪影，且右侧 3.45x 深遮罩区亮度完整反演恢复！
+    auto check_row_seamless = [&](int y_check, double expected_sum) {
+        double max_err_step = 0.0;
+        double mean_abs_err = 0.0;
+        int cnt = 0;
+        double min_sum = 1e9;
+        const std::uint8_t* row = pano.row(y_check);
+        const std::uint8_t* wrow = world.row(y_check);
+        const int max_x = std::min(pano.width(), world.width()) - 20;
+        for (int x = 40; x + 4 < max_x; ++x) {
+            const int d0 = ((x - 80) % 160 + 160) % 160;
+            const int d1 = ((x + 4 - 80) % 160 + 160) % 160;
+            if (d0 <= 6 || d0 >= 154 || d1 <= 6 || d1 >= 154) continue;
+            const double s0 = row[x * 3 + 0] + row[x * 3 + 1] + row[x * 3 + 2];
+            const double s1 = row[(x + 4) * 3 + 0] + row[(x + 4) * 3 + 1] + row[(x + 4) * 3 + 2];
+            const double w0 = wrow[x * 3 + 0] + wrow[x * 3 + 1] + wrow[x * 3 + 2];
+            const double w1 = wrow[(x + 4) * 3 + 0] + wrow[(x + 4) * 3 + 1] + wrow[(x + 4) * 3 + 2];
+            const double e0 = (s0 - w0) / 3.0;
+            const double e1 = (s1 - w1) / 3.0;
+            max_err_step = std::max(max_err_step, std::abs(e1 - e0));
+            mean_abs_err += std::abs(e0);
+            min_sum = std::min(min_sum, s0);
+            ++cnt;
+        }
+        mean_abs_err /= std::max(1, cnt);
+        EXPECT_NEAR(max_err_step, 0.0, 8.0);
+        EXPECT_NEAR(mean_abs_err, 0.0, 8.5);
+        EXPECT_TRUE(min_sum >= expected_sum * 0.88);
+    };
+    check_row_seamless(195, 148.0 + 204.0 + 224.0);
+    check_row_seamless(380, 172.0 + 168.0 + 78.0);
+}
+
+// Known tile coordinates, independent of the map stitcher. Render a sloped
+// camera with unequal horizontal/vertical scale and a displaced player.
+PETIT_TEST(MaxZoomGridProjectionOffCenterAndAmbiguity) {
+    using namespace petit;
+    using namespace petit::nav;
+    IslandMeta m{};
+    m.grid_w = 96;
+    m.grid_h = 72;
+    m.tile_size_px = 8;
+    m.flat_max_zoom = true;
+    Image pano(768, 576, 3);
+    for (int y = 0; y < pano.height(); ++y) {
+        for (int x = 0; x < pano.width(); ++x) {
+            const int a = x / 29, b = y / 31;
+            pano.set_bgr(x,
+                         y,
+                         40 + (a * 17 + b * 53 + a * b * 7) % 160,
+                         70 + (a * 13 + b * 37 + a * b * 11) % 135,
+                         44 + (a * 83 + b * 29) % 165);
+        }
+    }
+    Image frame(640, 360, 3);
+    frame.fill_bgr(75, 125, 90);
+    const Rect rc = FlatGridCropSpec{}.resolve_crop(frame.view());
+    m.grid_projection = {rc.w, rc.h, 260.0, 0.00036, 144.0, 112.0};
+    const double cx = rc.x + 260, cy = rc.y + (rc.h - 1) * 0.5;
+    PlayerArrowHit hit{};
+    hit.foot_px = {cx + 90, cy - 35};
+    hit.centroid_px = hit.apex_px = hit.foot_px;
+    const auto render = [&] {
+        for (int y = rc.y; y < rc.bottom(); ++y) {
+            for (int x = rc.x; x < rc.right(); ++x) {
+                const double d = 1 + (y - cy) * 0.00036;
+                const int u = static_cast<int>(8 * (48 + (x - cx) / 9.0 / d));
+                const int v = static_cast<int>(8 * (36 + (y - cy) / 7.0 / d));
+                auto p = pano.row(v) + u * 3;
+                frame.set_bgr(x, y, p[0], p[1], p[2]);
+            }
+        }
+    };
+    render();
+    const auto pos = project_map_hit_to_pano_px(frame.view(), hit, pano.view(), m);
+    EXPECT_TRUE(pos.has_value());
+    EXPECT_NEAR(pos->foot_px.x / 8, 48 + 10.0 / (1 - 35 * 0.00036), 0.3);
+    EXPECT_NEAR(pos->foot_px.y / 8, 36 - 5.0 / (1 - 35 * 0.00036), 0.3);
+
+    // Same 16:9 view at 1080p must land on the same grid cell. A previous
+    // off-screen prediction may not force a match at a different location.
+    const auto hd = resize(frame.view(), 1920, 1080, InterpMode::Bilinear);
+    PlayerArrowHit hd_hit = hit;
+    hd_hit.foot_px = {3 * hit.foot_px.x, 3 * hit.foot_px.y};
+    hd_hit.centroid_px = hd_hit.apex_px = hd_hit.foot_px;
+    const auto hd_pos =
+        project_map_hit_to_pano_px(hd.view(), hd_hit, pano.view(), m, Vec2d{15, 15});
+    EXPECT_TRUE(hd_pos.has_value());
+    EXPECT_NEAR(hd_pos->foot_px.x, pos->foot_px.x, 2.5);
+    EXPECT_NEAR(hd_pos->foot_px.y, pos->foot_px.y, 2.5);
+
+    auto bad_hit = hit;
+    bad_hit.foot_px.x = -8;
+    EXPECT_FALSE(project_map_hit_to_pano_px(frame.view(), bad_hit, pano.view(), m).has_value());
+
+    for (int y = 0; y < pano.height(); ++y) {
+        for (int x = 0; x < pano.width(); ++x) {
+            const int dx = x % 128, dy = y % 128;
+            pano.set_bgr(x, y, 50 + dx, 70 + dy, dx < dy ? 170 : 55);
+        }
+    }
+    render();
+    EXPECT_FALSE(project_map_hit_to_pano_px(frame.view(), hit, pano.view(), m).has_value());
+    frame.fill_bgr(145, 85, 38);
+    EXPECT_FALSE(project_map_hit_to_pano_px(frame.view(), hit, pano.view(), m).has_value());
+    EXPECT_FALSE(project_map_hit_to_pano_px(frame.view(), hit, ImageView{}, m).has_value());
 }

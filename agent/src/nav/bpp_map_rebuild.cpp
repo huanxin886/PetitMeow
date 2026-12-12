@@ -250,7 +250,7 @@ private:
     std::uint64_t total_len_ = 0;
 };
 
-std::string sha256_hex24(std::string_view text) {
+[[maybe_unused]] std::string sha256_hex24(std::string_view text) {
     Sha256 sha;
     sha.update(text.data(), text.size());
     const auto digest = sha.finish();
@@ -859,26 +859,31 @@ std::vector<fs::path> collect_candidate_cache_roots(const fs::path& game_path,
         }
     };
 
-    if (const char* local = std::getenv("LOCALAPPDATA"); local != nullptr && local[0] != '\0') {
-        const fs::path mihoyo = fs::path(local).parent_path() / "LocalLow" / "miHoYo";
-        std::error_code ec;
-        if (fs::is_directory(mihoyo, ec)) {
-            for (const auto& entry : fs::directory_iterator(mihoyo, ec)) {
-                if (ec) break;
-                if (entry.is_directory(ec)) add_if_has_navmesh(entry.path());
+#if !defined(__ANDROID__)
+    const char* allow_host_locallow = std::getenv("PETIT_ALLOW_HOST_LOCALLOW_CACHE");
+    if (allow_host_locallow != nullptr && std::string_view(allow_host_locallow) == "1") {
+        if (const char* local = std::getenv("LOCALAPPDATA"); local != nullptr && local[0] != '\0') {
+            const fs::path mihoyo = fs::path(local).parent_path() / "LocalLow" / "miHoYo";
+            std::error_code ec;
+            if (fs::is_directory(mihoyo, ec)) {
+                for (const auto& entry : fs::directory_iterator(mihoyo, ec)) {
+                    if (ec) break;
+                    if (entry.is_directory(ec)) add_if_has_navmesh(entry.path());
+                }
+            }
+        }
+        if (const char* profile = std::getenv("USERPROFILE"); profile != nullptr && profile[0] != '\0') {
+            const fs::path mihoyo = fs::path(profile) / "AppData" / "LocalLow" / "miHoYo";
+            std::error_code ec;
+            if (fs::is_directory(mihoyo, ec)) {
+                for (const auto& entry : fs::directory_iterator(mihoyo, ec)) {
+                    if (ec) break;
+                    if (entry.is_directory(ec)) add_if_has_navmesh(entry.path());
+                }
             }
         }
     }
-    if (const char* profile = std::getenv("USERPROFILE"); profile != nullptr && profile[0] != '\0') {
-        const fs::path mihoyo = fs::path(profile) / "AppData" / "LocalLow" / "miHoYo";
-        std::error_code ec;
-        if (fs::is_directory(mihoyo, ec)) {
-            for (const auto& entry : fs::directory_iterator(mihoyo, ec)) {
-                if (ec) break;
-                if (entry.is_directory(ec)) add_if_has_navmesh(entry.path());
-            }
-        }
-    }
+#endif
     if (const char* env_p = std::getenv("PETIT_BPP_CACHE_ROOT");
         env_p != nullptr && env_p[0] != '\0') {
         add_if_has_navmesh(fs::path(env_p));
@@ -1398,7 +1403,7 @@ bool write_snapshot_manifests_for_sets(const fs::path& destination_root,
 
 // 无权限列出游戏缓存时，用 root 只拷贝当前 map 的 Navmesh + BTID 文件（并同步 SDK 登录 UID）；
 // cp -p -u 按源 mtime 增量，未更新的文件不会重拷。
-Result<bool> privileged_sync_tree(const fs::path& destination_root,
+[[maybe_unused]] Result<bool> privileged_sync_tree(const fs::path& destination_root,
                                   const MapKey& key,
                                   const fs::path& game_path,
                                   std::string_view android_package) {
@@ -1465,7 +1470,7 @@ Result<bool> privileged_sync_tree(const fs::path& destination_root,
 }
 
 // 单次 su 批量增量同步指定 scene 下全部地图模板的 Navmesh + BTID + 活跃账号 XML，避免多次调用 su。
-Result<bool> privileged_sync_scene_caches(const fs::path& destination_root,
+[[maybe_unused]] Result<bool> privileged_sync_scene_caches(const fs::path& destination_root,
                                           int scene,
                                           const fs::path& game_path,
                                           std::string_view android_package) {
@@ -3699,9 +3704,8 @@ Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
             bgr_to_hsv_u8(cell_bgr[i][0], cell_bgr[i][1], cell_bgr[i][2], hh, ss, vv);
             const bool is_water =
                 ((dist <= sea_thr) && (grad_norm[i] <= 0.35f)) ||
-                (hh >= 72 && hh <= 135 && ss >= 44 && vv >= 22 &&
-                 static_cast<int>(cell_bgr[i][0]) >= static_cast<int>(cell_bgr[i][2]) + 14 &&
-                 grad_norm[i] <= 0.42f);
+                (hh >= 74 && hh <= 136 && ss >= 44 && vv >= 22 &&
+                 static_cast<int>(cell_bgr[i][0]) >= static_cast<int>(cell_bgr[i][2]) + 14);
             vis_land[i] = !is_water ? 1u : 0u;
         }
     } else {
@@ -3709,8 +3713,119 @@ Result<AlignedChunkRectifyResult> align_and_rectify_pano_to_cache(
             if (!cell_val[i]) continue;
             int hh = 0, ss = 0, vv = 0;
             bgr_to_hsv_u8(cell_bgr[i][0], cell_bgr[i][1], cell_bgr[i][2], hh, ss, vv);
-            const bool is_water = (hh >= 68 && hh <= 135 && ss >= 40 && grad_norm[i] <= 0.38f);
+            const bool is_water = (hh >= 74 && hh <= 136 && ss >= 40 &&
+                                   static_cast<int>(cell_bgr[i][0]) >= static_cast<int>(cell_bgr[i][2]) + 14);
             vis_land[i] = !is_water ? 1u : 0u;
+        }
+    }
+
+    // 先剥离海面上 1 格宽的 16x16 绿色区块网格线细丝与孤立礁石噪点（保留 >=32 格连通主岛陆块），
+    // 防止海面十字绿网格线围成闭合框阻挡外海漫水填充！
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<std::uint8_t> next_vis = vis_land;
+        for (int r = 0; r < wide_cells_y; ++r) {
+            for (int c = 0; c < wide_cells_x; ++c) {
+                const auto idx = static_cast<std::size_t>(r * wide_cells_x + c);
+                if (!next_vis[idx]) continue;
+                int nb4 = 0, nb8 = 0;
+                for (int dr = -1; dr <= 1; ++dr) {
+                    const int nr = r + dr;
+                    if (nr < 0 || nr >= wide_cells_y) continue;
+                    for (int dc = -1; dc <= 1; ++dc) {
+                        if (dr == 0 && dc == 0) continue;
+                        const int nc = c + dc;
+                        if (nc < 0 || nc >= wide_cells_x) continue;
+                        if (vis_land[static_cast<std::size_t>(nr * wide_cells_x + nc)]) {
+                            ++nb8;
+                            if (dr == 0 || dc == 0) ++nb4;
+                        }
+                    }
+                }
+                if (nb4 <= 1 || nb8 <= 2) next_vis[idx] = 0u;
+            }
+        }
+        vis_land = std::move(next_vis);
+    }
+    {
+        std::vector<int> comp_id(wtotal, -1);
+        std::vector<int> q;
+        int cid = 0;
+        std::vector<std::size_t> comp_sizes;
+        for (int r = 0; r < wide_cells_y; ++r) {
+            for (int c = 0; c < wide_cells_x; ++c) {
+                const auto sidx = static_cast<std::size_t>(r * wide_cells_x + c);
+                if (!vis_land[sidx] || comp_id[sidx] >= 0) continue;
+                comp_id[sidx] = cid;
+                q.clear();
+                q.push_back(static_cast<int>(sidx));
+                std::size_t sz = 0;
+                while (!q.empty()) {
+                    const int cur = q.back();
+                    q.pop_back();
+                    ++sz;
+                    const int cr = cur / wide_cells_x;
+                    const int cc = cur % wide_cells_x;
+                    constexpr int kD4[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+                    for (const auto& d : kD4) {
+                        const int nr = cr + d[0], nc = cc + d[1];
+                        if (nr < 0 || nc < 0 || nr >= wide_cells_y || nc >= wide_cells_x) continue;
+                        const auto nidx = static_cast<std::size_t>(nr * wide_cells_x + nc);
+                        if (!vis_land[nidx] || comp_id[nidx] >= 0) continue;
+                        comp_id[nidx] = cid;
+                        q.push_back(static_cast<int>(nidx));
+                    }
+                }
+                comp_sizes.push_back(sz);
+                ++cid;
+            }
+        }
+        std::size_t max_comp = 0;
+        for (const auto sz : comp_sizes) max_comp = std::max(max_comp, sz);
+        const std::size_t min_keep = std::min<std::size_t>(32u, max_comp);
+        for (std::size_t i = 0; i < wtotal; ++i) {
+            if (vis_land[i] && (comp_id[i] < 0 || comp_sizes[static_cast<std::size_t>(comp_id[i])] < min_keep)) {
+                vis_land[i] = 0u;
+            }
+        }
+    }
+
+    // 与下方 gt_island 完全对称：从外边界连通外海做漫水填充，闭合岛内蓝水池塘/河道内湖孔洞，消除波纹/焦散与内湖的不对称偏差。
+    {
+        const int vpw = wide_cells_x + 2;
+        const int vph = wide_cells_y + 2;
+        std::vector<std::uint8_t> pad_vis(static_cast<std::size_t>(vpw * vph), 1u);
+        for (int r = 0; r < wide_cells_y; ++r) {
+            for (int c = 0; c < wide_cells_x; ++c) {
+                pad_vis[static_cast<std::size_t>((r + 1) * vpw + (c + 1))] =
+                    vis_land[static_cast<std::size_t>(r * wide_cells_x + c)] ? 0u : 1u;
+            }
+        }
+        std::vector<int> vq;
+        pad_vis[0] = 2u;
+        vq.push_back(0);
+        while (!vq.empty()) {
+            const int cur = vq.back();
+            vq.pop_back();
+            const int cr = cur / vpw;
+            const int cc = cur % vpw;
+            constexpr int kD4[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+            for (const auto& d : kD4) {
+                const int nr = cr + d[0];
+                const int nc = cc + d[1];
+                if (nr < 0 || nc < 0 || nr >= vph || nc >= vpw) continue;
+                const auto nidx = static_cast<std::size_t>(nr * vpw + nc);
+                if (pad_vis[nidx] != 1u) continue;
+                pad_vis[nidx] = 2u;
+                vq.push_back(static_cast<int>(nidx));
+            }
+        }
+        for (int r = 0; r < wide_cells_y; ++r) {
+            for (int c = 0; c < wide_cells_x; ++c) {
+                const auto idx = static_cast<std::size_t>(r * wide_cells_x + c);
+                if (cell_val[idx]) {
+                    vis_land[idx] = (pad_vis[static_cast<std::size_t>((r + 1) * vpw + (c + 1))] != 2u) ? 1u : 0u;
+                }
+            }
         }
     }
 
