@@ -474,6 +474,7 @@ private fun FooterBlock(footer: RunSessionRecord.Footer) {
                     RunSessionOutcome.COMPLETED_WITH_FAILURES,
                     RunSessionOutcome.CANCELLED,
                     RunSessionOutcome.NOT_RUN,
+                    RunSessionOutcome.INTERRUPTED,
                     -> MaaTheme.palette.warning
 
                     // 调色板没有 danger 一档，就地拿 M3 的 error 对：整轮失败要与「部分失败」分得开
@@ -495,4 +496,5 @@ private fun RunSessionOutcome.labelRes(): Int = when (this) {
     RunSessionOutcome.CANCELLED -> R.string.log_outcome_cancelled
     RunSessionOutcome.FAILED -> R.string.log_outcome_failed
     RunSessionOutcome.NOT_RUN -> R.string.log_outcome_not_run
+    RunSessionOutcome.INTERRUPTED -> R.string.log_outcome_interrupted
 }

@@ -2,6 +2,20 @@ package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.i18n.UiText
+import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
+import io.github.huanxin886.petitmeow.core.logging.CurrentTaskProgress
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticsHealth
+import io.github.huanxin886.petitmeow.core.logging.DisplaySnapshotSummary
+import io.github.huanxin886.petitmeow.core.logging.EventOutcome
+import io.github.huanxin886.petitmeow.core.logging.OBSERVABILITY_SCHEMA_VERSION
+import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
+import io.github.huanxin886.petitmeow.core.logging.PlannedTaskSpec
+import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
+import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
+import io.github.huanxin886.petitmeow.core.logging.SingleWriterLogStore
+import io.github.huanxin886.petitmeow.core.logging.StopSource
+import io.github.huanxin886.petitmeow.core.logging.StructuredLogEvent
+import io.github.huanxin886.petitmeow.core.logging.TaskLifecycleStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -18,20 +32,20 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * 运行日志的唯一产地：合成、留在内存、落盘
+ * 运行日志的唯一产地：合成展示行、归并权威进度快照、落盘 JSONL/SQLite。
  *
- * 进程级而非 Activity 级。原先合成在 `SessionViewModel` 里，切语言 Activity 一重建
- * 跑到一半的日志就没了；定时触发时更是压根没有 VM。屏保与前台服务也要读同一份
- *
- * 合成只在一条协程上跑（只收 [FocusDispatcher.recording] 这一条流）：[RunLogComposer] 的
- * 去重与洪泛滑窗都是可变状态，两个收集器并发进去会把窗口算乱
- *
- * 会话按 executionId 分开：上一轮收尾等终局 marker 的那几秒里，下一轮可能已经开了文件
+ * 架构红线（RUN_OBSERVABILITY.md §2）：
+ * 1. 只接收控制端已判定的事实，绝不从外层框架日志回调或已渲染文本反推业务成功；
+ * 2. 所有展示面（任务页/悬浮窗/通知/诊断报告/导出）共享同一 [authoritativeSnapshot] 的 `snapshotRevision`；
+ * 3. 会话文件或 SQLite 写盘异常时降级到有界内存摘要并标“诊断记录不完整”，绝不抛出或阻塞停机。
  */
 class RunLogRecorder(
     focusDispatcher: FocusDispatcher,
@@ -47,10 +61,22 @@ class RunLogRecorder(
     private val maxCapacity: Int = RUN_LOG_CAPACITY,
     /** 调试模式（[includeDetails] 为真）下的单档缓冲上限；未改 DI 接线即可自动扩容 */
     private val debugMaxCapacity: Int = DEBUG_RUN_LOG_CAPACITY,
+    /** 跨展示面共享的权威进度归并器；未注入时按进程会话默认创建 */
+    private val progressAggregator: RunProgressAggregator = RunProgressAggregator(
+        appSessionId = "app-${clock()}",
+        clock = clock,
+    ),
+    /** 可选单写者 SQLite 结构化存储；未注入或故障时安全降级内存摘要 */
+    private val structuredStore: SingleWriterLogStore? = null,
 ) : RunJournal {
 
     private val _runLog = MutableStateFlow(RunLogSnapshot.EMPTY)
     val runLog: StateFlow<RunLogSnapshot> = _runLog.asStateFlow()
+
+    /** 全展示面订阅的唯一不可变权威进度与终态快照（带单调 snapshotRevision）。 */
+    val authoritativeSnapshot: StateFlow<AuthoritativeRunSnapshot> = progressAggregator.snapshot
+
+    val aggregator: RunProgressAggregator get() = progressAggregator
 
     /**
      * 最近一条用户可见正文；合成当下就更新，不等屏上那份攒批
@@ -67,11 +93,13 @@ class RunLogRecorder(
 
     private val composer = RunLogComposer()
     private val nextId = AtomicLong(0L)
+    private val sourceSeq = AtomicLong(0L)
 
     private class Session(
         /** 开会话时从 [RunPlan] 冻下来——运行中用户改了资源不该影响这一轮的正文 */
         val resourceLabel: String?,
         val resourceBundleCount: Int,
+        val taskInstanceIds: List<String>,
         val writer: RunSessionWriter?,
     ) {
         val pending = ConcurrentLinkedQueue<RunSessionRecord.Line>()
@@ -122,6 +150,15 @@ class RunLogRecorder(
                 delay(FLUSH_INTERVAL_MS)
             }
         }
+        structuredStore?.let { store ->
+            scope.launch {
+                store.health.collect { storeHealth ->
+                    if (storeHealth.degraded) {
+                        progressAggregator.updateDiagnosticsHealth(storeHealth)
+                    }
+                }
+            }
+        }
     }
 
     /** 只清屏上这份，不动已落盘的历史——用户按的是「清空」不是「删记录」 */
@@ -137,20 +174,75 @@ class RunLogRecorder(
     }
 
     /**
-     * 开一轮的会话文件
-     *
-     * 屏上那份跟着换成这一轮的：几轮叠在一起分不清哪句是哪轮的，历史在会话文件里。
-     * 顺带 [RunLogComposer.reset]：去重与洪泛滑窗是按轮的状态，跨轮留着会让新一轮
-     * 的第一条被上一轮的末条去重掉
+     * 开一轮的会话文件并初始化权威进度快照（按稳定 `taskInstanceId` 隔离同名多实例）。
      */
     override suspend fun begin(plan: RunPlan, executionId: String) {
         // 先换 latestExecutionId 再清：上一轮晚到的事件从此不算当前轮，不会再上屏
         latestExecutionId = executionId
         clear()
         resetLiveStatus()
-        val writer = store.open(clock(), plan.tasks.map { it.taskName })
-        val session = Session(plan.resource.label, plan.resourceBundlePaths().size, writer)
+
+        val nowMs = clock()
+        val plannedSpecs = plan.tasks.mapIndexed { idx, task ->
+            val instanceId = task.taskInstanceId.trim().ifEmpty { "${task.taskName}#${idx + 1}" }
+            PlannedTaskSpec(
+                taskInstanceId = instanceId,
+                taskName = task.taskName,
+                label = task.label.ifBlank { task.taskName },
+                requiresWorldReady = task.requiresWorldReady,
+                providesWorldReady = task.providesWorldReady,
+            )
+        }
+        val skippedSpecs = plan.skippedTasks.mapIndexed { idx, skipped ->
+            PlannedTaskSpec(
+                taskInstanceId = "skipped-${idx + 1}",
+                taskName = skipped.label,
+                label = skipped.label,
+            )
+        }
+        val snapshot = progressAggregator.beginRun(
+            executionId = executionId,
+            plannedTasks = plannedSpecs,
+            skippedTasks = skippedSpecs,
+            startedAtEpochMs = nowMs,
+        )
+        val instanceIds = snapshot.tasks.take(plan.tasks.size).map { it.taskInstanceId }
+
+        val writer = store.open(
+            startedAt = nowMs,
+            tasks = plan.tasks.map { it.taskName },
+            schemaVersion = OBSERVABILITY_SCHEMA_VERSION,
+            appSessionId = progressAggregator.appSessionId,
+            executionId = executionId,
+            taskInstanceIds = instanceIds,
+        )
+        if (writer == null) {
+            markLocalStorageDegraded("session_log_open_failed")
+        }
+        val session = Session(plan.resource.label, plan.resourceBundlePaths().size, instanceIds, writer)
         sessions[executionId] = session
+
+        persistSnapshotAsync(snapshot)
+        recordStructuredFact(
+            StructuredLogEvent(
+                appSessionId = progressAggregator.appSessionId,
+                executionId = executionId,
+                eventId = "rec-begin-$executionId-$nowMs",
+                source = "recorder",
+                sourceSeq = sourceSeq.incrementAndGet(),
+                wallTime = formatWallTime(nowMs),
+                wallTimeEpochMs = nowMs,
+                stage = "session",
+                event = "session_started",
+                outcome = EventOutcome.STARTED,
+                evidence = mapOf(
+                    "plannedTaskCount" to plannedSpecs.size.toString(),
+                    "skippedTaskCount" to skippedSpecs.size.toString(),
+                ),
+                critical = true,
+            ),
+        )
+
         if (writer == null) return
         session.flushLoop = scope.launch(MaaDispatchers.IO) {
             while (isActive) {
@@ -160,7 +252,7 @@ class RunLogRecorder(
         }
     }
 
-    /** 看到 Idle 时事件可能还没消费完，等本轮 marker 过了合成协程再写 Footer */
+    /** 看到 Idle 时事件可能还没消费完，等本轮 marker 过了合成协程再写 Footer；落盘失败绝不阻塞停机。 */
     override suspend fun end(executionId: String, reason: RunEndReason) {
         val session = sessions[executionId] ?: return
         if (reason is RunEndReason.NotRun) noteNotRun(executionId, session, reason)
@@ -174,22 +266,212 @@ class RunLogRecorder(
         ((reason as? RunEndReason.Ran)?.result as? ExecutionResult.Failed)?.let {
             noteFailed(executionId, session, it)
         }
+
+        val endedMs = clock()
+        val finalSnapshot = settleSessionEndInAggregator(executionId, reason, endedMs)
+        persistSnapshotAsync(finalSnapshot)
+        recordStructuredFact(
+            StructuredLogEvent(
+                appSessionId = progressAggregator.appSessionId,
+                executionId = executionId,
+                eventId = "rec-end-$executionId-$endedMs",
+                source = "recorder",
+                sourceSeq = sourceSeq.incrementAndGet(),
+                wallTime = formatWallTime(endedMs),
+                wallTimeEpochMs = endedMs,
+                stage = "session",
+                event = "session_ended",
+                outcome = finalSnapshot.sessionOutcome.toEventOutcome(),
+                errorCode = finalSnapshot.primaryFailure?.errorCode,
+                causeEventId = finalSnapshot.primaryFailure?.eventId,
+                evidence = mapOf(
+                    "snapshotRevision" to finalSnapshot.snapshotRevision.toString(),
+                    "stopSource" to finalSnapshot.stopSource.name,
+                    "settledCount" to finalSnapshot.queueSummary.settledCount.toString(),
+                    "plannedCount" to finalSnapshot.queueSummary.planned.toString(),
+                ),
+                critical = true,
+            ),
+        )
+
         sessions.remove(executionId)
         session.flushLoop?.cancel()
         val writer = session.writer ?: return
-        fileLock.withLock {
-            val records = buildList<RunSessionRecord> {
-                while (true) add(session.pending.poll() ?: break)
-                add(
-                    RunSessionRecord.Footer(
-                        endedAt = clock(),
-                        outcome = reason.toSessionOutcome(),
-                    ),
-                )
+        runCatching {
+            fileLock.withLock {
+                val records = buildList<RunSessionRecord> {
+                    while (true) add(session.pending.poll() ?: break)
+                    add(
+                        RunSessionRecord.Footer(
+                            endedAt = endedMs,
+                            outcome = finalSnapshot.sessionOutcome.toSessionOutcome(reason),
+                            errorCode = finalSnapshot.primaryFailure?.errorCode,
+                            causeEventId = finalSnapshot.primaryFailure?.eventId,
+                            snapshotRevision = finalSnapshot.snapshotRevision,
+                            stopSource = finalSnapshot.stopSource.takeIf { it != StopSource.NONE }?.name,
+                            degraded = finalSnapshot.diagnosticsHealth.degraded.takeIf { it },
+                        ),
+                    )
+                }
+                if (!writer.writeChecked(records)) {
+                    markLocalStorageDegraded("session_log_footer_write_failed")
+                }
+                writer.close()
             }
-            writer.write(records)
-            writer.close()
+        }.onFailure { err ->
+            Timber.w(err, "failed to finalize session log safely: %s", executionId)
+            markLocalStorageDegraded("session_log_finalize_error")
         }
+    }
+
+    override fun recordStructuredFact(event: StructuredLogEvent, isMetric: Boolean) {
+        val targetStore = structuredStore ?: return
+        scope.launch {
+            runCatching {
+                targetStore.appendStructured(event, isMetric = isMetric)
+            }.onFailure { err ->
+                Timber.w(err, "structured log append failed")
+                markLocalStorageDegraded("structured_append_error")
+            }
+        }
+    }
+
+    override fun recordTaskStarted(
+        executionId: String,
+        taskInstanceId: String,
+        taskAttempt: Int,
+        configHash: String?,
+    ) {
+        val snap = progressAggregator.onTaskStarted(
+            executionId = executionId,
+            taskInstanceId = taskInstanceId,
+            taskAttempt = taskAttempt,
+            configHash = configHash,
+            receivedAtEpochMs = clock(),
+        )
+        persistSnapshotAsync(snap)
+    }
+
+    override fun recordTaskSettled(
+        executionId: String,
+        result: TaskResult,
+        stage: String,
+        elapsedMs: Long?,
+        durationMs: Long?,
+        postTimeoutInputEvidenceCount: Int?,
+    ) {
+        val nowMs = clock()
+        val instanceId = result.taskInstanceId.ifBlank { result.taskName }
+        val status = result.outcome.toTaskLifecycleStatus()
+        val eventId = result.eventId?.takeIf(String::isNotBlank)
+            ?: "task-settled-$executionId-$instanceId-${result.taskAttempt}-$nowMs"
+        val effectiveErrorCode = when {
+            !result.errorCode.isNullOrBlank() -> result.errorCode
+            result.outcome == TaskOutcome.RESULT_MISSING -> ObservabilityErrorCode.RESULT_MISSING
+            result.outcome == TaskOutcome.BLOCKED -> ObservabilityErrorCode.DEPENDENCY_NOT_READY
+            else -> null
+        }
+        val snap = progressAggregator.onTaskSettled(
+            executionId = executionId,
+            taskInstanceId = instanceId,
+            taskAttempt = result.taskAttempt,
+            status = status,
+            eventId = eventId,
+            stage = result.lastStage?.takeIf(String::isNotBlank) ?: stage,
+            errorCode = effectiveErrorCode,
+            causeEventId = result.causeEventId,
+            elapsedMs = elapsedMs,
+            durationMs = durationMs,
+            evidence = result.evidence,
+            wallTime = formatWallTime(nowMs),
+            postTimeoutInputEvidenceCount = postTimeoutInputEvidenceCount,
+            receivedAtEpochMs = nowMs,
+        )
+        persistSnapshotAsync(snap)
+        recordStructuredFact(
+            StructuredLogEvent(
+                appSessionId = progressAggregator.appSessionId,
+                executionId = executionId,
+                taskInstanceId = instanceId,
+                taskAttempt = result.taskAttempt,
+                eventId = eventId,
+                source = "runner",
+                sourceSeq = sourceSeq.incrementAndGet(),
+                wallTime = formatWallTime(nowMs),
+                wallTimeEpochMs = nowMs,
+                elapsedMs = elapsedMs,
+                durationMs = durationMs,
+                stage = result.lastStage?.takeIf(String::isNotBlank) ?: stage,
+                event = if (status == TaskLifecycleStatus.BLOCKED) "task_blocked" else "task_ended",
+                outcome = status.toEventOutcome(),
+                errorCode = effectiveErrorCode,
+                causeEventId = result.causeEventId,
+                displayGeneration = StructuredLogEvent.positiveOrNull(result.displayGeneration),
+                evidence = result.evidence,
+                critical = status != TaskLifecycleStatus.SUCCEEDED,
+            ),
+        )
+    }
+
+    override fun recordStopRequested(executionId: String, origin: StopOrigin) {
+        val snap = progressAggregator.onStopRequested(executionId, origin.toStopSource())
+        persistSnapshotAsync(snap)
+    }
+
+    override fun updateCurrentTaskProgress(
+        executionId: String,
+        taskInstanceId: String?,
+        progress: CurrentTaskProgress?,
+    ) {
+        progressAggregator.updateCurrentTaskProgress(executionId, taskInstanceId, progress)
+    }
+
+    override fun updateDisplaySummary(summary: DisplaySnapshotSummary) {
+        val snap = progressAggregator.updateDisplaySummary(summary)
+        persistSnapshotAsync(snap)
+    }
+
+    override fun recordAuthFact(
+        attemptId: String?,
+        stage: String,
+        outcome: EventOutcome,
+        errorCode: String?,
+        nextAction: String?,
+        evidence: Map<String, String>,
+        eventId: String?,
+    ) {
+        val nowMs = clock()
+        val wall = formatWallTime(nowMs)
+        val snap = progressAggregator.recordAuthAttempt(
+            attemptId = attemptId,
+            stage = stage,
+            outcome = outcome,
+            errorCode = errorCode,
+            nextAction = nextAction,
+            evidence = evidence,
+            wallTime = wall,
+            eventId = eventId,
+        )
+        persistSnapshotAsync(snap)
+        recordStructuredFact(
+            StructuredLogEvent(
+                appSessionId = progressAggregator.appSessionId,
+                attemptId = attemptId,
+                executionId = null,
+                eventId = eventId ?: "auth-$stage-${sourceSeq.incrementAndGet()}-$nowMs",
+                source = "auth",
+                sourceSeq = sourceSeq.incrementAndGet(),
+                wallTime = wall,
+                wallTimeEpochMs = nowMs,
+                stage = stage,
+                event = "auth_state_changed",
+                outcome = outcome,
+                errorCode = errorCode,
+                evidence = evidence,
+                nextAction = nextAction,
+                critical = outcome == EventOutcome.FAILED || outcome == EventOutcome.RECOVERED,
+            ),
+        )
     }
 
     /**
@@ -253,6 +535,9 @@ class RunLogRecorder(
             }
         }
         val session = sessions[envelope.executionId]
+        // 先归并已判定的权威事实；外层框架 Callback 绝不参与任务成败判定
+        syncAuthoritativeFactFromEvent(envelope, session)
+
         if (event is RunnerEvent.ExecutionFinished) {
             session?.drained?.complete(Unit)
             return
@@ -311,6 +596,181 @@ class RunLogRecorder(
         )
     }
 
+    /** 仅从控制端产出的结构化事实更新权威快照（Progress/TaskFinished/ExecutionFinished），绝不解析外层 Callback 文本。 */
+    private fun syncAuthoritativeFactFromEvent(envelope: RunnerEventEnvelope, session: Session?) {
+        val nowMs = clock()
+        when (val event = envelope.event) {
+            is RunnerEvent.Progress -> {
+                val instanceId = event.taskInstanceId.trim().ifEmpty {
+                    session?.taskInstanceIds?.getOrNull(event.completed)
+                        ?: "${event.taskName}#${event.completed + 1}"
+                }
+                val snap = progressAggregator.onTaskStarted(
+                    executionId = envelope.executionId,
+                    taskInstanceId = instanceId,
+                    taskAttempt = event.taskAttempt,
+                    receivedAtEpochMs = nowMs,
+                )
+                persistSnapshotAsync(snap)
+            }
+
+            is RunnerEvent.TaskFinished -> {
+                val instanceId = event.taskInstanceId.trim().ifEmpty {
+                    session?.taskInstanceIds?.getOrNull(event.index)
+                        ?: "task#${event.index + 1}"
+                }
+                val status = when {
+                    event.outcome != null -> event.outcome.toTaskLifecycleStatus()
+                    event.cancelled -> TaskLifecycleStatus.CANCELLED
+                    event.success -> TaskLifecycleStatus.SUCCEEDED
+                    else -> TaskLifecycleStatus.FAILED
+                }
+                val effectiveErrorCode = when {
+                    !event.errorCode.isNullOrBlank() -> event.errorCode
+                    event.outcome == TaskOutcome.RESULT_MISSING -> ObservabilityErrorCode.RESULT_MISSING
+                    event.outcome == TaskOutcome.BLOCKED -> ObservabilityErrorCode.DEPENDENCY_NOT_READY
+                    else -> null
+                }
+                val eventId = event.eventId?.takeIf(String::isNotBlank)
+                    ?: "tf-${envelope.executionId}-$instanceId-${event.taskAttempt}-$nowMs"
+                val snap = progressAggregator.onTaskSettled(
+                    executionId = envelope.executionId,
+                    taskInstanceId = instanceId,
+                    taskAttempt = event.taskAttempt,
+                    status = status,
+                    eventId = eventId,
+                    errorCode = effectiveErrorCode,
+                    causeEventId = event.causeEventId,
+                    wallTime = formatWallTime(nowMs),
+                    receivedAtEpochMs = nowMs,
+                    isLate = event.late,
+                )
+                persistSnapshotAsync(snap)
+                recordStructuredFact(
+                    StructuredLogEvent(
+                        appSessionId = progressAggregator.appSessionId,
+                        executionId = envelope.executionId,
+                        taskInstanceId = instanceId,
+                        taskAttempt = event.taskAttempt,
+                        eventId = eventId,
+                        source = "runner",
+                        sourceSeq = StructuredLogEvent.positiveOrNull(event.sourceSeq),
+                        wallTime = formatWallTime(nowMs),
+                        wallTimeEpochMs = nowMs,
+                        stage = if (status == TaskLifecycleStatus.BLOCKED) "dispatch" else "task",
+                        event = when {
+                            event.late -> "late_callback"
+                            status == TaskLifecycleStatus.BLOCKED -> "task_blocked"
+                            else -> "task_ended"
+                        },
+                        outcome = status.toEventOutcome(),
+                        errorCode = effectiveErrorCode,
+                        causeEventId = event.causeEventId,
+                        critical = status != TaskLifecycleStatus.SUCCEEDED,
+                        late = event.late,
+                    ),
+                )
+            }
+
+            is RunnerEvent.ExecutionFinished -> {
+                reconcileExecutionResult(envelope.executionId, event.result, session, nowMs)
+            }
+
+            else -> Unit
+        }
+    }
+
+    private fun reconcileExecutionResult(
+        executionId: String,
+        result: ExecutionResult,
+        session: Session?,
+        nowMs: Long,
+    ) {
+        if (result.stopOrigin != StopOrigin.NONE) {
+            progressAggregator.onStopRequested(executionId, result.stopOrigin.toStopSource())
+        }
+        result.taskResults.forEachIndexed { idx, taskResult ->
+            val instanceId = taskResult.taskInstanceId.trim().ifEmpty {
+                session?.taskInstanceIds?.getOrNull(idx) ?: "${taskResult.taskName}#${idx + 1}"
+            }
+            val currentTask = progressAggregator.currentSnapshot().tasks.firstOrNull { it.taskInstanceId == instanceId }
+            if (currentTask == null || currentTask.status == TaskLifecycleStatus.PLANNED ||
+                currentTask.status == TaskLifecycleStatus.RUNNING
+            ) {
+                val status = taskResult.outcome.toTaskLifecycleStatus()
+                val effectiveErrorCode = when {
+                    !taskResult.errorCode.isNullOrBlank() -> taskResult.errorCode
+                    taskResult.outcome == TaskOutcome.RESULT_MISSING -> ObservabilityErrorCode.RESULT_MISSING
+                    taskResult.outcome == TaskOutcome.BLOCKED -> ObservabilityErrorCode.DEPENDENCY_NOT_READY
+                    else -> null
+                }
+                progressAggregator.onTaskSettled(
+                    executionId = executionId,
+                    taskInstanceId = instanceId,
+                    taskAttempt = taskResult.taskAttempt,
+                    status = status,
+                    eventId = taskResult.eventId ?: "res-$executionId-$instanceId-${taskResult.taskAttempt}",
+                    stage = taskResult.lastStage?.takeIf(String::isNotBlank) ?: "dispatch",
+                    errorCode = effectiveErrorCode,
+                    causeEventId = taskResult.causeEventId,
+                    evidence = taskResult.evidence,
+                    wallTime = formatWallTime(nowMs),
+                    receivedAtEpochMs = nowMs,
+                )
+            }
+        }
+    }
+
+    private fun settleSessionEndInAggregator(
+        executionId: String,
+        reason: RunEndReason,
+        endedMs: Long,
+    ): AuthoritativeRunSnapshot {
+        val wall = formatWallTime(endedMs)
+        return when (reason) {
+            is RunEndReason.NotRun -> {
+                val stop = if (reason.cause == NotRunCause.Cancelled) {
+                    StopSource.USER_CANCEL
+                } else {
+                    StopSource.BUSINESS_FAILURE
+                }
+                progressAggregator.onStopRequested(executionId, stop)
+                progressAggregator.endRun(
+                    executionId = executionId,
+                    requestedOutcome = SessionOutcome.NOT_RUN,
+                    stage = "setup",
+                    errorCode = if (reason.cause == NotRunCause.Cancelled) {
+                        ObservabilityErrorCode.USER_CANCELLED
+                    } else {
+                        null
+                    },
+                    wallTime = wall,
+                    endedAtEpochMs = endedMs,
+                )
+            }
+
+            is RunEndReason.Ran -> {
+                val result = reason.result
+                reconcileExecutionResult(executionId, result, sessions[executionId], endedMs)
+                val requested = when (result) {
+                    is ExecutionResult.Completed -> SessionOutcome.COMPLETED
+                    is ExecutionResult.CompletedWithFailures -> SessionOutcome.COMPLETED_WITH_FAILURES
+                    is ExecutionResult.Cancelled -> SessionOutcome.CANCELLED
+                    is ExecutionResult.Failed -> SessionOutcome.FAILED
+                }
+                progressAggregator.endRun(
+                    executionId = executionId,
+                    requestedOutcome = requested,
+                    eventId = result.causeEventId,
+                    stage = "session",
+                    errorCode = result.errorCode,
+                    wallTime = wall,
+                    endedAtEpochMs = endedMs,
+                )
+            }
+        }
+    }
+
     private fun publish(
         entry: RunLogEntry,
         session: Session?,
@@ -360,6 +820,27 @@ class RunLogRecorder(
         )
     }
 
+    private fun markLocalStorageDegraded(reason: String) {
+        val current = progressAggregator.currentSnapshot().diagnosticsHealth
+        progressAggregator.updateDiagnosticsHealth(
+            DiagnosticsHealth(
+                degraded = true,
+                incompleteNoticeKey = "obs_warn_diagnostics_incomplete",
+                droppedMetricsCount = current.droppedMetricsCount,
+                droppedNonCriticalCount = current.droppedNonCriticalCount,
+                degradeReason = current.degradeReason ?: reason,
+            ),
+        )
+    }
+
+    private fun persistSnapshotAsync(snapshot: AuthoritativeRunSnapshot) {
+        val targetStore = structuredStore ?: return
+        scope.launch {
+            runCatching { targetStore.saveSnapshot(snapshot) }
+                .onFailure { Timber.w(it, "persist authoritative snapshot failed") }
+        }
+    }
+
     private fun isCurrent(executionId: String): Boolean =
         latestExecutionId.let { it == null || it == executionId }
 
@@ -391,7 +872,7 @@ class RunLogRecorder(
         }
     }
 
-    /** 攒批落盘；整批只 flush 一次 */
+    /** 攒批落盘；整批只 flush 一次，写盘失败降级不抛异常 */
     private suspend fun flushPending(session: Session) {
         if (session.pending.isEmpty()) return
         withContext(MaaDispatchers.IO) {
@@ -403,10 +884,15 @@ class RunLogRecorder(
                 val batch = buildList {
                     while (true) add(session.pending.poll() ?: break)
                 }
-                writer.write(batch)
+                if (!writer.writeChecked(batch)) {
+                    markLocalStorageDegraded("session_log_flush_failed")
+                }
             }
         }
     }
+
+    private fun formatWallTime(epochMs: Long): String =
+        OffsetDateTime.ofInstant(Instant.ofEpochMilli(epochMs), ZoneId.systemDefault()).toString()
 
     private companion object {
         /** 与 MaaMeow 的 `LOG_FLUSH_INTERVAL_MS` 同值：够把一串突发攒成一次写 */
@@ -439,4 +925,52 @@ private fun RunNote.asRunLogKind(): RunLogKind = when (this) {
     RunNote.Info -> RunLogKind.Info
     RunNote.Warning -> RunLogKind.Warning
     RunNote.Error -> RunLogKind.Error
+}
+
+private fun TaskOutcome.toTaskLifecycleStatus(): TaskLifecycleStatus = when (this) {
+    TaskOutcome.SUCCEEDED -> TaskLifecycleStatus.SUCCEEDED
+    TaskOutcome.FAILED, TaskOutcome.RESULT_MISSING -> TaskLifecycleStatus.FAILED
+    TaskOutcome.CANCELLED -> TaskLifecycleStatus.CANCELLED
+    TaskOutcome.BLOCKED -> TaskLifecycleStatus.BLOCKED
+    TaskOutcome.SKIPPED -> TaskLifecycleStatus.SKIPPED
+}
+
+private fun TaskLifecycleStatus.toEventOutcome(): EventOutcome = when (this) {
+    TaskLifecycleStatus.PLANNED -> EventOutcome.PLANNED
+    TaskLifecycleStatus.RUNNING -> EventOutcome.RUNNING
+    TaskLifecycleStatus.SUCCEEDED -> EventOutcome.SUCCEEDED
+    TaskLifecycleStatus.FAILED -> EventOutcome.FAILED
+    TaskLifecycleStatus.CANCELLED -> EventOutcome.CANCELLED
+    TaskLifecycleStatus.BLOCKED -> EventOutcome.BLOCKED
+    TaskLifecycleStatus.SKIPPED -> EventOutcome.SKIPPED
+}
+
+private fun StopOrigin.toStopSource(): StopSource = when (this) {
+    StopOrigin.NONE -> StopSource.NONE
+    StopOrigin.USER_CANCEL -> StopSource.USER_CANCEL
+    StopOrigin.BUSINESS_FAILURE -> StopSource.BUSINESS_FAILURE
+    StopOrigin.DISPLAY_INVALID -> StopSource.DISPLAY_INVALID
+    StopOrigin.TIMEOUT -> StopSource.TIMEOUT
+    StopOrigin.WATCHDOG -> StopSource.WATCHDOG
+    StopOrigin.REMOTE_GONE -> StopSource.REMOTE_GONE
+}
+
+private fun SessionOutcome.toEventOutcome(): EventOutcome = when (this) {
+    SessionOutcome.PENDING -> EventOutcome.UNKNOWN
+    SessionOutcome.NOT_RUN -> EventOutcome.NOT_RUN
+    SessionOutcome.COMPLETED -> EventOutcome.SUCCEEDED
+    SessionOutcome.COMPLETED_WITH_FAILURES -> EventOutcome.FAILED
+    SessionOutcome.FAILED -> EventOutcome.FAILED
+    SessionOutcome.CANCELLED -> EventOutcome.CANCELLED
+    SessionOutcome.INTERRUPTED -> EventOutcome.INTERRUPTED
+}
+
+private fun SessionOutcome.toSessionOutcome(fallback: RunEndReason): RunSessionOutcome = when (this) {
+    SessionOutcome.COMPLETED -> RunSessionOutcome.COMPLETED
+    SessionOutcome.COMPLETED_WITH_FAILURES -> RunSessionOutcome.COMPLETED_WITH_FAILURES
+    SessionOutcome.CANCELLED -> RunSessionOutcome.CANCELLED
+    SessionOutcome.FAILED -> RunSessionOutcome.FAILED
+    SessionOutcome.NOT_RUN -> RunSessionOutcome.NOT_RUN
+    SessionOutcome.INTERRUPTED -> RunSessionOutcome.INTERRUPTED
+    SessionOutcome.PENDING -> fallback.toSessionOutcome()
 }

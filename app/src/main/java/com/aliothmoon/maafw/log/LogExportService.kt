@@ -5,7 +5,30 @@ import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
 import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.privileged.BootDiagnosticEvent
+import com.aliothmoon.maafw.privileged.ServiceBootLogger
+import com.aliothmoon.maafw.telemetry.RunDiagnosticsStore
 import com.aliothmoon.maafw.util.displayName
+import io.github.huanxin886.petitmeow.core.logging.AuthSnapshotSummary
+import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportFormatter
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportManifest
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticsHealth
+import io.github.huanxin886.petitmeow.core.logging.EventOutcome
+import io.github.huanxin886.petitmeow.core.logging.ExportManifestDropCounts
+import io.github.huanxin886.petitmeow.core.logging.ExportManifestFileEntry
+import io.github.huanxin886.petitmeow.core.logging.ExportManifestMissingEntry
+import io.github.huanxin886.petitmeow.core.logging.OBSERVABILITY_SCHEMA_VERSION
+import io.github.huanxin886.petitmeow.core.logging.OBSERVABILITY_UNKNOWN
+import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
+import io.github.huanxin886.petitmeow.core.logging.ObservabilityRedactor
+import io.github.huanxin886.petitmeow.core.logging.PrimaryFailureCause
+import io.github.huanxin886.petitmeow.core.logging.SessionLifecyclePhase
+import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
+import io.github.huanxin886.petitmeow.core.logging.SingleWriterLogStore
+import io.github.huanxin886.petitmeow.core.logging.StructuredEventFilter
+import io.github.huanxin886.petitmeow.core.logging.StructuredLogEvent
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
@@ -28,12 +51,11 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
- * 把日志打成 zip 交出去
- *
- * 反馈问题时最费劲的一步是「把日志弄出来」——设备上没有文件管理入口，adb 又不是人人都有。
- * 打一个包直接分享出去，这一步就没了
- *
- * 不删源：导完还留在设备上，用户可以再导一次
+ * 统一诊断导出服务（单一导出入口）：
+ * - 保留既有 `exportZip()` 与构造签名兼容；
+ * - 新增 [exportDiagnosticBundle] 支持「本次、最近失败、指定会话、授权/启动诊断」，即使从未启动任务（`executionId == null`）
+ *   也能导出完整 `summary.txt`、`events.jsonl`、`progress.json`、`display.json`、`config.redacted.json`、`manifest.json`；
+ * - 严守隐私白名单：截图脱敏失败则拒绝导出并在 manifest 记 `SCREENSHOT_REDACTION_FAILED`，绝不导出凭据/令牌/原始 OCR/原始 UID/设备地址。
  */
 class LogExportService(
     private val context: Context,
@@ -50,39 +72,574 @@ class LogExportService(
     private val secrets: suspend () -> Collection<String> = { emptyList() },
     /** 压缩后的包体积预算 */
     private val maxZipBytes: Long = MAX_ZIP_BYTES,
+    /** 可选单写者 SQLite 结构化日志存储；未注入时仅使用内存与文件源 */
+    private val structuredLogStore: () -> SingleWriterLogStore? = { null },
+    /** 可选权威进度快照提供器；导出 `progress.json` 直接使用同一 revision 快照 */
+    private val authoritativeSnapshotProvider: () -> AuthoritativeRunSnapshot? = { null },
+    /** 主应用授权与启动事件提供器（默认直连 [ServiceBootLogger]），无任务时同样可用 */
+    private val bootEventsProvider: () -> List<StructuredLogEvent> = {
+        runCatching { ServiceBootLogger.snapshotEvents().map(::bootDiagnosticEventToStructured) }
+            .getOrDefault(emptyList())
+    },
+    /** 主应用授权日志存储健康状态 */
+    private val bootHealthProvider: () -> DiagnosticsHealth? = {
+        runCatching {
+            val st = ServiceBootLogger.diagnosticStatus()
+            DiagnosticsHealth(
+                degraded = st.storageDegraded,
+                incompleteNoticeKey = if (st.storageDegraded) "obs_warn_diagnostics_incomplete" else null,
+                droppedNonCriticalCount = st.droppedCount.toLong(),
+                degradeReason = st.degradedReason,
+            )
+        }.getOrNull()
+    },
+    /** 主应用授权/启动落盘文件（外部优先，降级含内部 filesDir/debug） */
+    private val bootFilesProvider: () -> List<File> = {
+        runCatching { ServiceBootLogger.diagnosticFiles() }.getOrDefault(emptyList())
+    },
+    /** 可选显示与帧健康 JSON 提供器（来自 D-01 `getDisplayDiagnosticsJson`）；缺失时自动输出全 null + unknownReason 兜底结构 */
+    private val displayJsonProvider: suspend (executionId: String?) -> String? = { null },
+    /** 可选原始配置键值表，导出前强制经过 [ObservabilityRedactor.filterConfigWhitelist] 白名单过滤 */
+    private val rawConfigProvider: suspend () -> Map<String, String> = { emptyMap() },
+    /** 可选配置哈希 */
+    private val configHashProvider: () -> String? = { null },
+    /** 截图强制脱敏器：返回 null 表示脱敏失败，此时绝不导出原始截图并在 manifest 记缺失原因 */
+    private val screenshotRedactor: (File) -> ByteArray? = { file ->
+        RunDiagnosticsStore.decodeMaskedBitmap(file)?.let { bmp ->
+            try {
+                RunDiagnosticsStore.maskAndCompressToJpegBytes(bmp)
+            } finally {
+                bmp.recycle()
+            }
+        }
+    },
+    private val nowProvider: () -> Long = System::currentTimeMillis,
 ) {
 
-    /** 返回 null = 打包失败；没有日志时也保留设备信息快照 */
+    /** 返回 null = 打包失败；没有日志时也保留设备信息快照（保留旧导出行为兼容既有测试） */
     suspend fun exportZip(): File? = withContext(MaaDispatchers.IO) {
-        val files = LogExportCollector.collect(roots(), System.currentTimeMillis(), piLogs())
+        val files = LogExportCollector.collect(roots(), nowProvider(), piLogs())
         if (files.isEmpty()) {
             Timber.w("no log files to export, packing device info only")
         }
         runCatching {
-            val dir = File(baseDir(), "${LOG_DIR_NAME}/${LogExportCollector.EXPORT_DIR_NAME}")
+            val dir = File(baseDir(), "$LOG_DIR_NAME/${LogExportCollector.EXPORT_DIR_NAME}")
                 .apply { mkdirs() }
             // 只留最新一份：旧包对用户没用，留着纯占空间
             dir.listFiles()?.forEach { it.delete() }
-            val zip = File(dir, "maafw_logs_${STAMP.format(Date())}.zip")
+            val zip = File(dir, "maafw_logs_${STAMP.format(Date(nowProvider()))}.zip")
             writeZip(zip, files, SecretRedaction.redactable(secrets()))
             zip
         }.onFailure { Timber.w(it, "export logs failed") }.getOrNull()
     }
 
-    suspend fun shareIntent(): Intent? = exportZip()?.let(::createShareIntent)
+    /**
+     * 单一结构化诊断导出入口（对齐 RUN_OBSERVABILITY.md §5.4）。
+     *
+     * 支持：本次（[DiagnosticExportScope.CurrentRun]）、最近失败（[DiagnosticExportScope.LatestFailure]）、
+     * 指定会话（[DiagnosticExportScope.Session]）、授权/启动诊断（[DiagnosticExportScope.AuthAndBoot]）。
+     * 即使从未启动任务（`executionId == null`）也能产出完整可验证的 ZIP 包。
+     */
+    suspend fun exportDiagnosticBundle(
+        scope: DiagnosticExportScope = DiagnosticExportScope.CurrentRun,
+        includeEvidence: Boolean = true,
+        includeFrameworkLogs: Boolean = true,
+    ): File? = withContext(MaaDispatchers.IO) {
+        runCatching {
+            val nowMs = nowProvider()
+            val dynamicSecrets = SecretRedaction.redactable(secrets())
+            val resolved = resolveBundleContext(scope, nowMs)
+            val rawConfig = runCatching { rawConfigProvider() }.getOrDefault(emptyMap())
+            val redactedConfig = ObservabilityRedactor.filterConfigWhitelist(
+                rawConfig = rawConfig,
+                configHash = configHashProvider() ?: resolved.snapshot.tasks.firstOrNull()?.configHash,
+                dynamicSecrets = dynamicSecrets,
+            )
 
-    /** 写进用户经 SAF 选的位置；成功返回显示名 */
-    suspend fun exportTo(target: Uri): String? = withContext(MaaDispatchers.IO) {
-        val zip = exportZip() ?: return@withContext null
+            val missingFiles = mutableListOf<ExportManifestMissingEntry>()
+            val liveDisplayJson = runCatching { displayJsonProvider(resolved.snapshot.executionId) }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
+            val displayJsonText = if (liveDisplayJson != null) {
+                ObservabilityRedactor.redactText(liveDisplayJson, dynamicSecrets)
+            } else {
+                missingFiles += ExportManifestMissingEntry(
+                    path = "display.json",
+                    reason = "live_display_diagnostics_unavailable_fallback_written",
+                )
+                DiagnosticExportFormatter.encodeFallbackDisplayJson(
+                    executionId = resolved.snapshot.executionId,
+                    displaySummary = resolved.snapshot.displaySummary,
+                )
+            }
+
+            val summaryText = DiagnosticExportFormatter.renderSummaryText(
+                scope = scope,
+                snapshot = resolved.snapshot,
+                events = resolved.events,
+                health = resolved.health,
+                dynamicSecrets = dynamicSecrets,
+            )
+            val eventsJsonl = DiagnosticExportFormatter.encodeEventsJsonl(resolved.events, dynamicSecrets)
+            val progressJson = DiagnosticExportFormatter.encodeProgressJson(resolved.snapshot)
+            val configJson = DiagnosticExportFormatter.encodeConfigJson(redactedConfig)
+
+            val dir = File(baseDir(), "$LOG_DIR_NAME/${LogExportCollector.EXPORT_DIR_NAME}")
+                .apply { mkdirs() }
+            val zip = File(dir, "petit_diag_${scope.label}_${STAMP.format(Date(nowMs))}.zip")
+
+            writeUnifiedZip(
+                zip = zip,
+                scope = scope,
+                nowMs = nowMs,
+                snapshot = resolved.snapshot,
+                eventsCount = resolved.events.size,
+                health = resolved.health,
+                summaryText = summaryText,
+                eventsJsonl = eventsJsonl,
+                progressJson = progressJson,
+                displayJson = displayJsonText,
+                configJson = configJson,
+                omittedConfigKeys = redactedConfig.omittedKeyCount,
+                dynamicSecrets = dynamicSecrets,
+                includeEvidence = includeEvidence,
+                includeFrameworkLogs = includeFrameworkLogs,
+                initialMissing = missingFiles,
+            )
+            zip
+        }.onFailure { Timber.w(it, "export diagnostic bundle failed: scope=%s", scope.label) }.getOrNull()
+    }
+
+    /**
+     * 按当前运行与持久化状态自动选择默认导出范围：
+     * 有活跃轮次 -> [DiagnosticExportScope.CurrentRun]；
+     * 无活跃轮次但存在最近失败记录 -> [DiagnosticExportScope.LatestFailure]；
+     * 仅存在历史成功记录 -> [DiagnosticExportScope.CurrentRun]；
+     * 从未启动任务（`executionId == null`）-> [DiagnosticExportScope.AuthAndBoot]，确保授权失败同样可一键导出。
+     */
+    suspend fun resolveDefaultScope(): DiagnosticExportScope {
+        val live = authoritativeSnapshotProvider()
+        if (live != null && !live.executionId.isNullOrBlank()) {
+            return DiagnosticExportScope.CurrentRun
+        }
+        val store = structuredLogStore()
+        if (store != null) {
+            if (store.queryLatestSnapshot(onlyFailed = true) != null) {
+                return DiagnosticExportScope.LatestFailure
+            }
+            if (store.queryLatestSnapshot() != null) {
+                return DiagnosticExportScope.CurrentRun
+            }
+        }
+        return DiagnosticExportScope.AuthAndBoot
+    }
+
+    /** 真实 UI 分享入口默认走统一诊断导出包（无任务自动切 [DiagnosticExportScope.AuthAndBoot]）；旧 [exportZip] 保留兼容。 */
+    suspend fun shareIntent(): Intent? = shareDiagnosticIntent(resolveDefaultScope())
+
+    suspend fun shareDiagnosticIntent(scope: DiagnosticExportScope): Intent? =
+        exportDiagnosticBundle(scope)?.let(::createShareIntent)
+
+    /** 真实 UI SAF 导出入口默认走统一诊断导出包；成功返回显示名 */
+    suspend fun exportTo(target: Uri): String? = exportDiagnosticTo(target, resolveDefaultScope())
+
+    suspend fun exportDiagnosticTo(target: Uri, scope: DiagnosticExportScope): String? =
+        exportFileToUri(exportDiagnosticBundle(scope), target)
+
+    fun suggestedFileName(): String = "maafw_logs_${STAMP.format(Date(nowProvider()))}.zip"
+
+    fun suggestedDiagnosticFileName(scope: DiagnosticExportScope): String =
+        "petit_diag_${scope.label}_${STAMP.format(Date(nowProvider()))}.zip"
+
+    private suspend fun exportFileToUri(zip: File?, target: Uri): String? = withContext(MaaDispatchers.IO) {
+        val archive = zip ?: return@withContext null
         runCatching {
             context.contentResolver.openOutputStream(target)?.use { out ->
-                zip.inputStream().use { it.copyTo(out) }
+                archive.inputStream().use { it.copyTo(out) }
             } ?: return@runCatching null
-            context.contentResolver.displayName(target) ?: zip.name
+            context.contentResolver.displayName(target) ?: archive.name
         }.onFailure { Timber.w(it, "write to export target failed: %s", target) }.getOrNull()
     }
 
-    fun suggestedFileName(): String = "maafw_logs_${STAMP.format(Date())}.zip"
+    private data class ResolvedBundleContext(
+        val snapshot: AuthoritativeRunSnapshot,
+        val events: List<StructuredLogEvent>,
+        val health: DiagnosticsHealth,
+    )
+
+    private suspend fun resolveBundleContext(
+        scope: DiagnosticExportScope,
+        nowMs: Long,
+    ): ResolvedBundleContext {
+        val store = structuredLogStore()
+        val liveSnapshot = authoritativeSnapshotProvider()
+        val bootEvents = bootEventsProvider()
+        val storeHealth = store?.currentHealth()
+        val bootHealth = bootHealthProvider()
+        val combinedHealth = mergeHealth(liveSnapshot?.diagnosticsHealth, storeHealth, bootHealth)
+
+        val targetSnapshot: AuthoritativeRunSnapshot = when (scope) {
+            DiagnosticExportScope.CurrentRun -> {
+                liveSnapshot
+                    ?: store?.queryLatestSnapshot()
+                    ?: buildAuthOnlySnapshot(bootEvents, combinedHealth, nowMs)
+            }
+
+            DiagnosticExportScope.LatestFailure -> {
+                val liveFailed = liveSnapshot?.takeIf {
+                    it.primaryFailure != null || it.sessionOutcome in FAILED_OUTCOMES
+                }
+                liveFailed
+                    ?: store?.queryLatestSnapshot(onlyFailed = true)
+                    ?: buildAuthOnlySnapshot(bootEvents, combinedHealth, nowMs)
+            }
+
+            is DiagnosticExportScope.Session -> {
+                val id = scope.sessionOrExecutionId
+                val liveMatch = liveSnapshot?.takeIf { it.executionId == id || it.appSessionId == id }
+                liveMatch
+                    ?: store?.queryLatestSnapshot(executionId = id)
+                    ?: AuthoritativeRunSnapshot(
+                        appSessionId = liveSnapshot?.appSessionId
+                            ?: store?.appSessionId
+                            ?: OBSERVABILITY_UNKNOWN,
+                        executionId = id,
+                        sessionPhase = SessionLifecyclePhase.ENDED,
+                        sessionOutcome = SessionOutcome.PENDING,
+                        diagnosticsHealth = combinedHealth,
+                        updatedAtEpochMs = nowMs,
+                    )
+            }
+
+            DiagnosticExportScope.AuthAndBoot -> {
+                buildAuthOnlySnapshot(bootEvents, combinedHealth, nowMs, base = liveSnapshot)
+            }
+        }
+
+        val storeEvents = when (scope) {
+            DiagnosticExportScope.AuthAndBoot -> {
+                val appId = targetSnapshot.appSessionId.takeIf { it != OBSERVABILITY_UNKNOWN }
+                store?.queryStructured(
+                    StructuredEventFilter(appSessionId = appId, limit = 2_000),
+                    includeLegacyFallback = false,
+                ).orEmpty().filter { it.executionId == null || it.stage in AUTH_BOOT_STAGES }
+            }
+
+            is DiagnosticExportScope.Session -> {
+                val id = scope.sessionOrExecutionId
+                val byExec = store?.queryStructured(
+                    StructuredEventFilter(executionId = id, limit = 5_000),
+                    includeLegacyFallback = true,
+                ).orEmpty()
+                if (byExec.isNotEmpty()) {
+                    byExec
+                } else {
+                    store?.queryStructured(
+                        StructuredEventFilter(appSessionId = id, limit = 5_000),
+                        includeLegacyFallback = true,
+                    ).orEmpty()
+                }
+            }
+
+            DiagnosticExportScope.CurrentRun, DiagnosticExportScope.LatestFailure -> {
+                val execId = targetSnapshot.executionId
+                if (!execId.isNullOrBlank()) {
+                    store?.queryStructured(
+                        StructuredEventFilter(executionId = execId, limit = 5_000),
+                        includeLegacyFallback = true,
+                    ).orEmpty()
+                } else {
+                    store?.queryStructured(
+                        StructuredEventFilter(limit = 2_000),
+                        includeLegacyFallback = false,
+                    ).orEmpty()
+                }
+            }
+        }
+
+        // 合并主应用授权/启动事件与 SQLite 事件，按 eventId 去重并按单调序排列
+        val mergedById = LinkedHashMap<String, StructuredLogEvent>()
+        val relevantBoot = if (scope == DiagnosticExportScope.AuthAndBoot || targetSnapshot.executionId == null) {
+            bootEvents
+        } else {
+            bootEvents.filter { it.executionId == null || it.executionId == targetSnapshot.executionId }
+        }
+        for (e in relevantBoot) mergedById[e.eventId] = e
+        for (e in storeEvents) mergedById.putIfAbsent(e.eventId, e)
+        val mergedEvents = mergedById.values.sortedWith(
+            compareBy<StructuredLogEvent> { it.wallTimeEpochMs ?: Long.MAX_VALUE }
+                .thenBy { it.seq ?: Long.MAX_VALUE }
+                .thenBy { it.sourceSeq ?: Long.MAX_VALUE },
+        )
+
+        val finalSnapshot = targetSnapshot.copy(diagnosticsHealth = combinedHealth)
+        return ResolvedBundleContext(
+            snapshot = finalSnapshot,
+            events = mergedEvents,
+            health = combinedHealth,
+        )
+    }
+
+    private fun buildAuthOnlySnapshot(
+        bootEvents: List<StructuredLogEvent>,
+        health: DiagnosticsHealth,
+        nowMs: Long,
+        base: AuthoritativeRunSnapshot? = null,
+    ): AuthoritativeRunSnapshot {
+        val latestEvent = bootEvents.lastOrNull()
+        val appId = latestEvent?.appSessionId
+            ?: base?.appSessionId
+            ?: runCatching { ServiceBootLogger.appSessionId }.getOrDefault(OBSERVABILITY_UNKNOWN)
+        val failedEvent = bootEvents.firstOrNull {
+            it.outcome == EventOutcome.FAILED &&
+                !it.errorCode.isNullOrBlank() &&
+                !ObservabilityErrorCode.isDegradableOnly(it.errorCode)
+        }
+        val authSummary = base?.authSummary ?: latestEvent?.let { ev ->
+            AuthSnapshotSummary(
+                appSessionId = appId,
+                attemptId = ev.attemptId,
+                stage = ev.stage,
+                outcome = ev.outcome ?: EventOutcome.UNKNOWN,
+                errorCode = ev.errorCode,
+                nextAction = ev.nextAction,
+                evidence = ev.evidence,
+                wallTime = ev.wallTime,
+            )
+        }
+        val primaryFailure = if (base != null && base.executionId == null && base.primaryFailure != null) {
+            base.primaryFailure
+        } else {
+            failedEvent?.let { ev ->
+                val desc = ObservabilityErrorCode.describe(ev.errorCode, moduleHint = "access", stageHint = ev.stage, evidence = ev.evidence)
+                PrimaryFailureCause(
+                    eventId = ev.eventId,
+                    stage = ev.stage,
+                    errorCode = desc.code,
+                    module = desc.module,
+                    userHintKey = desc.userHintKey,
+                    nextActionKey = ev.nextAction ?: desc.nextActionKey,
+                    evidence = ev.evidence,
+                    wallTime = ev.wallTime,
+                    elapsedMs = ev.elapsedMs,
+                )
+            }
+        }
+        return AuthoritativeRunSnapshot(
+            schemaVersion = OBSERVABILITY_SCHEMA_VERSION,
+            snapshotRevision = base?.snapshotRevision ?: 0L,
+            appSessionId = appId,
+            attemptId = authSummary?.attemptId ?: base?.attemptId,
+            executionId = null,
+            sessionPhase = SessionLifecyclePhase.IDLE,
+            sessionOutcome = if (primaryFailure != null) SessionOutcome.NOT_RUN else SessionOutcome.PENDING,
+            primaryFailure = primaryFailure,
+            diagnosticsHealth = health,
+            displaySummary = base?.displaySummary,
+            authSummary = authSummary,
+            updatedAtEpochMs = nowMs,
+        )
+    }
+
+    private fun mergeHealth(vararg sources: DiagnosticsHealth?): DiagnosticsHealth {
+        var degraded = false
+        var droppedMetrics = 0L
+        var droppedNonCrit = 0L
+        var reason: String? = null
+        for (h in sources) {
+            if (h == null) continue
+            if (h.degraded) degraded = true
+            droppedMetrics = maxOf(droppedMetrics, h.droppedMetricsCount)
+            droppedNonCrit += h.droppedNonCriticalCount
+            if (reason == null && !h.degradeReason.isNullOrBlank()) reason = h.degradeReason
+        }
+        return DiagnosticsHealth(
+            degraded = degraded,
+            incompleteNoticeKey = if (degraded) "obs_warn_diagnostics_incomplete" else null,
+            droppedMetricsCount = droppedMetrics,
+            droppedNonCriticalCount = droppedNonCrit,
+            degradeReason = reason,
+        )
+    }
+
+    private fun writeUnifiedZip(
+        zip: File,
+        scope: DiagnosticExportScope,
+        nowMs: Long,
+        snapshot: AuthoritativeRunSnapshot,
+        eventsCount: Int,
+        health: DiagnosticsHealth,
+        summaryText: String,
+        eventsJsonl: String,
+        progressJson: String,
+        displayJson: String,
+        configJson: String,
+        omittedConfigKeys: Int,
+        dynamicSecrets: List<String>,
+        includeEvidence: Boolean,
+        includeFrameworkLogs: Boolean,
+        initialMissing: List<ExportManifestMissingEntry>,
+    ) {
+        val packedEntries = mutableListOf<ExportManifestFileEntry>()
+        val missingEntries = initialMissing.toMutableList()
+        var overBudgetCount = 0
+        var skippedUnreadableCount = 0
+        var rejectedUnredactedScreenshots = 0
+
+        val counter = CountingOutputStream(BufferedOutputStream(FileOutputStream(zip)))
+        ZipOutputStream(counter).use { out ->
+            fun putTextEntry(path: String, text: String, category: String) {
+                val bytes = text.toByteArray(Charsets.UTF_8)
+                out.putNextEntry(ZipEntry(path).apply { time = nowMs })
+                out.write(bytes)
+                out.closeEntry()
+                packedEntries += ExportManifestFileEntry(
+                    path = path,
+                    sizeBytes = bytes.size.toLong(),
+                    sha256 = DiagnosticExportFormatter.sha256Hex(bytes),
+                    category = category,
+                )
+            }
+
+            fun putBytesEntry(path: String, bytes: ByteArray, category: String) {
+                out.putNextEntry(ZipEntry(path).apply { time = nowMs })
+                out.write(bytes)
+                out.closeEntry()
+                packedEntries += ExportManifestFileEntry(
+                    path = path,
+                    sizeBytes = bytes.size.toLong(),
+                    sha256 = DiagnosticExportFormatter.sha256Hex(bytes),
+                    category = category,
+                )
+            }
+
+            // 必需的 5 份核心工件（manifest.json 在末尾汇总校验值后写入）
+            putTextEntry("summary.txt", summaryText, "core")
+            putTextEntry("events.jsonl", eventsJsonl, "core")
+            putTextEntry("progress.json", progressJson, "core")
+            putTextEntry("display.json", displayJson, "core")
+            putTextEntry("config.redacted.json", configJson, "core")
+
+            // 设备信息（经统一脱敏）
+            runCatching {
+                val info = ObservabilityRedactor.redactText(
+                    SecretRedaction.redact(deviceInfo(), dynamicSecrets),
+                    dynamicSecrets,
+                )
+                putTextEntry(DEVICE_INFO_ENTRY, info, "device")
+            }.onFailure {
+                missingEntries += ExportManifestMissingEntry(DEVICE_INFO_ENTRY, "device_info_collection_failed")
+            }
+
+            // 主应用授权与启动本地日志文件（即使无任务也附带）
+            val bootFiles = bootFilesProvider()
+            for (file in bootFiles) {
+                val entryName = "auth/${file.name}"
+                if (counter.count + file.length() > maxZipBytes) {
+                    overBudgetCount++
+                    missingEntries += ExportManifestMissingEntry(entryName, OVER_BUDGET)
+                    continue
+                }
+                runCatching {
+                    val raw = file.readText(Charsets.UTF_8)
+                    val clean = ObservabilityRedactor.redactText(
+                        SecretRedaction.redact(raw, dynamicSecrets),
+                        dynamicSecrets,
+                    )
+                    putTextEntry(entryName, clean, "auth_boot")
+                }.onFailure {
+                    skippedUnreadableCount++
+                    missingEntries += ExportManifestMissingEntry(entryName, "unreadable:${it::class.simpleName}")
+                }
+            }
+
+            // 可选时间窗框架日志（maafw.log 与轮转 maafw.bak.*.log）
+            if (includeFrameworkLogs) {
+                val frameworkFiles = LogExportCollector.collectTimeWindowedFrameworkLogs(
+                    roots = roots(),
+                    piLogs = piLogs(),
+                    windowStartMs = snapshot.startedAtEpochMs,
+                    windowEndMs = snapshot.endedAtEpochMs,
+                )
+                for (file in frameworkFiles) {
+                    val entryName = "framework/${file.name}"
+                    val estimated = (file.length() * DEFAULT_TEXT_RATIO * RATIO_MARGIN).toLong()
+                    if (counter.count + estimated > maxZipBytes) {
+                        overBudgetCount++
+                        missingEntries += ExportManifestMissingEntry(entryName, OVER_BUDGET)
+                        continue
+                    }
+                    runCatching {
+                        val raw = file.readText(Charsets.UTF_8)
+                        val clean = ObservabilityRedactor.redactText(
+                            SecretRedaction.redact(raw, dynamicSecrets),
+                            dynamicSecrets,
+                        )
+                        putTextEntry(entryName, clean, "framework_logs")
+                    }.onFailure {
+                        skippedUnreadableCount++
+                        missingEntries += ExportManifestMissingEntry(entryName, "unreadable:${it::class.simpleName}")
+                    }
+                }
+            }
+
+            // 可选脱敏截图：严格遵守隐私红线——脱敏失败绝不导出原图，并在 manifest 记录 SCREENSHOT_REDACTION_FAILED
+            if (includeEvidence) {
+                val candidates = LogExportCollector.collectEvidenceScreenshots(
+                    roots = roots(),
+                    runId = snapshot.executionId,
+                    windowStartMs = snapshot.startedAtEpochMs,
+                    windowEndMs = snapshot.endedAtEpochMs,
+                )
+                for (shot in candidates) {
+                    val safeName = shot.name.substringBeforeLast('.') + ".jpg"
+                    val entryName = "evidence/$safeName"
+                    val redactedBytes = runCatching { screenshotRedactor(shot) }.getOrNull()
+                    if (redactedBytes == null || redactedBytes.isEmpty()) {
+                        rejectedUnredactedScreenshots++
+                        missingEntries += ExportManifestMissingEntry(
+                            path = entryName,
+                            reason = "screenshot_redaction_failed",
+                            errorCode = ObservabilityErrorCode.SCREENSHOT_REDACTION_FAILED,
+                        )
+                        continue
+                    }
+                    if (counter.count + redactedBytes.size > maxZipBytes) {
+                        overBudgetCount++
+                        missingEntries += ExportManifestMissingEntry(entryName, OVER_BUDGET)
+                        continue
+                    }
+                    putBytesEntry(entryName, redactedBytes, "evidence")
+                }
+            }
+
+            val manifest = DiagnosticExportManifest(
+                schemaVersion = OBSERVABILITY_SCHEMA_VERSION,
+                exportScope = scope.label,
+                exportedAtUtc = Instant.ofEpochMilli(nowMs).toString(),
+                appSessionId = snapshot.appSessionId,
+                executionId = snapshot.executionId,
+                snapshotRevision = snapshot.snapshotRevision,
+                degraded = health.degraded,
+                incompleteNoticeKey = health.incompleteNoticeKey,
+                degradeReason = health.degradeReason,
+                eventCount = eventsCount,
+                files = packedEntries,
+                missingFiles = missingEntries,
+                droppedCounts = ExportManifestDropCounts(
+                    droppedMetrics = health.droppedMetricsCount,
+                    droppedNonCritical = health.droppedNonCriticalCount,
+                    overBudgetFiles = overBudgetCount,
+                    skippedUnreadableFiles = skippedUnreadableCount,
+                    omittedConfigKeys = omittedConfigKeys,
+                    rejectedUnredactedScreenshots = rejectedUnredactedScreenshots,
+                ),
+            )
+            val manifestBytes = DiagnosticExportFormatter.encodeManifestJson(manifest).toByteArray(Charsets.UTF_8)
+            out.putNextEntry(ZipEntry("manifest.json").apply { time = nowMs })
+            out.write(manifestBytes)
+            out.closeEntry()
+        }
+    }
 
     private fun writeZip(zip: File, files: List<File>, secrets: List<String>) {
         val base = baseDir()
@@ -132,7 +689,7 @@ class LogExportService(
             if (includeDebugArtifacts) {
                 appendDiagnosticsIndex(
                     out = out,
-                    exportedAtMillis = System.currentTimeMillis(),
+                    exportedAtMillis = nowProvider(),
                     fileCount = packedCount,
                     totalRawBytes = packedRawBytes,
                     skippedCount = skipped.size,
@@ -291,6 +848,13 @@ class LogExportService(
         const val BUFFER_SIZE = 8 * 1024
         val TEXT_EXTENSIONS = setOf("log", "txt", "json", "jsonl")
         val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp")
+        val AUTH_BOOT_STAGES = setOf("auth", "service_bind", "pi_setup", "session")
+        val FAILED_OUTCOMES = setOf(
+            SessionOutcome.FAILED,
+            SessionOutcome.COMPLETED_WITH_FAILURES,
+            SessionOutcome.NOT_RUN,
+            SessionOutcome.INTERRUPTED,
+        )
 
         val STAMP = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
 
@@ -298,6 +862,34 @@ class LogExportService(
         private val INDEX_JSON = Json {
             prettyPrint = true
             prettyPrintIndent = "  "
+        }
+
+        internal fun bootDiagnosticEventToStructured(raw: BootDiagnosticEvent): StructuredLogEvent {
+            val parsedOutcome = raw.outcome?.let { text ->
+                runCatching { EventOutcome.valueOf(text.uppercase(Locale.US)) }
+                    .getOrDefault(EventOutcome.UNKNOWN)
+            }
+            return StructuredLogEvent(
+                schemaVersion = raw.schemaVersion,
+                appSessionId = raw.appSessionId,
+                attemptId = raw.attemptId,
+                executionId = raw.executionId,
+                eventId = raw.eventId,
+                source = raw.source,
+                sourceSeq = raw.sourceSeq,
+                wallTime = raw.wallTime,
+                wallTimeEpochMs = raw.wallTimeEpochMs,
+                elapsedMs = raw.elapsedMs,
+                durationMs = raw.durationMs,
+                stage = raw.stage,
+                event = raw.event,
+                outcome = parsedOutcome,
+                errorCode = raw.errorCode,
+                causeEventId = raw.causeEventId,
+                evidence = ObservabilityRedactor.sanitizeEvidence(raw.evidence),
+                nextAction = raw.nextAction,
+                critical = raw.critical,
+            )
         }
 
         internal fun categorizeExportFile(relativePath: String, extension: String): String {

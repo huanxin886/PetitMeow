@@ -5,6 +5,12 @@ import android.graphics.BitmapFactory
 import com.aliothmoon.maafw.capability.UidMasker
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.log.LogExportCollector
+import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
+import io.github.huanxin886.petitmeow.core.logging.OBSERVABILITY_SCHEMA_VERSION
+import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
+import io.github.huanxin886.petitmeow.core.logging.TaskLifecycleStatus
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -17,6 +23,7 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /** Per-task structured execution diagnostics stored inside `debug/runs/<run_id>/report.json`. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class RunTaskDiagnostic(
     @SerialName("task_id") val taskId: String,
@@ -31,16 +38,29 @@ data class RunTaskDiagnostic(
     @SerialName("error_message") val errorMessage: String? = null,
     @SerialName("failure_node") val failureNode: String? = null,
     @SerialName("failure_stage") val failureStage: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("task_instance_id") val taskInstanceId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("task_attempt") val taskAttempt: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("retry_count") val retryCount: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("cause_event_id") val causeEventId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("late_callback_count") val lateCallbackCount: Int? = null,
 ) {
     companion object {
         const val STATUS_OK = "ok"
         const val STATUS_FAILED = "failed"
         const val STATUS_CANCELLED = "cancelled"
         const val STATUS_RUNNING = "running"
+        const val STATUS_BLOCKED = "blocked"
+        const val STATUS_SKIPPED = "skipped"
     }
 }
 
 /** Structured per-run diagnostic snapshot persisted under `<filesDir>/debug/runs/<run_id>/report.json`. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class RunDiagnosticReport(
     @SerialName("run_id") val runId: String,
@@ -58,11 +78,164 @@ data class RunDiagnosticReport(
     @SerialName("recent_logs") val recentLogs: List<String> = emptyList(),
     @SerialName("stderr_tail") val stderrTail: List<String> = emptyList(),
     val screenshots: List<String> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("schema_version") val schemaVersion: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("snapshot_revision") val snapshotRevision: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("app_session_id") val appSessionId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("attempt_id") val attemptId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("session_phase") val sessionPhase: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("stop_source") val stopSource: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("primary_error_code") val primaryErrorCode: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("primary_cause_event_id") val primaryCauseEventId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("diagnostics_incomplete") val diagnosticsIncomplete: Boolean? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("display_generation") val displayGeneration: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("post_timeout_inputs") val postTimeoutInputs: Int? = null,
 ) {
     companion object {
         const val OUTCOME_OK = "ok"
         const val OUTCOME_FAILED = "failed"
         const val OUTCOME_CANCELLED = "cancelled"
+        const val OUTCOME_NOT_RUN = "not_run"
+        const val OUTCOME_INTERRUPTED = "interrupted"
+        const val OUTCOME_PARTIAL = "completed_with_failures"
+
+        /**
+         * 直接由权威不可变快照投影 `RunDiagnosticReport`，严格继承同一 [AuthoritativeRunSnapshot.snapshotRevision]，
+         * 杜绝报告层独立重算任务成败导致与任务卡/通知/悬浮窗矛盾。
+         */
+        fun fromAuthoritativeSnapshot(
+            snapshot: AuthoritativeRunSnapshot,
+            backend: String = "",
+            displayMode: String = "",
+            resolution: String = snapshot.displaySummary?.actualSize
+                ?: snapshot.displaySummary?.requestedSize.orEmpty(),
+            safeInsets: String = "0,0,0,0",
+            recentLogs: List<String> = emptyList(),
+            stderrTail: List<String> = emptyList(),
+            screenshots: List<String> = emptyList(),
+        ): RunDiagnosticReport {
+            val started = snapshot.startedAtEpochMs ?: snapshot.updatedAtEpochMs
+            val duration = snapshot.endedAtEpochMs?.let { (it - started).coerceAtLeast(0L) } ?: 0L
+            val reportOutcome = when (snapshot.sessionOutcome) {
+                SessionOutcome.COMPLETED -> OUTCOME_OK
+                SessionOutcome.COMPLETED_WITH_FAILURES -> OUTCOME_PARTIAL
+                SessionOutcome.CANCELLED -> OUTCOME_CANCELLED
+                SessionOutcome.NOT_RUN -> OUTCOME_NOT_RUN
+                SessionOutcome.INTERRUPTED -> OUTCOME_INTERRUPTED
+                SessionOutcome.FAILED, SessionOutcome.PENDING -> OUTCOME_FAILED
+            }
+            val mappedTasks = snapshot.tasks.map { t ->
+                val status = when (t.status) {
+                    TaskLifecycleStatus.SUCCEEDED -> RunTaskDiagnostic.STATUS_OK
+                    TaskLifecycleStatus.FAILED -> RunTaskDiagnostic.STATUS_FAILED
+                    TaskLifecycleStatus.CANCELLED -> RunTaskDiagnostic.STATUS_CANCELLED
+                    TaskLifecycleStatus.BLOCKED -> RunTaskDiagnostic.STATUS_BLOCKED
+                    TaskLifecycleStatus.SKIPPED -> RunTaskDiagnostic.STATUS_SKIPPED
+                    TaskLifecycleStatus.RUNNING, TaskLifecycleStatus.PLANNED -> RunTaskDiagnostic.STATUS_RUNNING
+                }
+                RunTaskDiagnostic(
+                    taskId = t.taskName,
+                    label = t.label,
+                    status = status,
+                    durationMs = t.durationMs ?: 0L,
+                    errorCode = t.errorCode,
+                    taskInstanceId = t.taskInstanceId,
+                    taskAttempt = t.currentAttempt,
+                    retryCount = t.retryCount,
+                    causeEventId = t.causeEventId,
+                    lateCallbackCount = t.lateCallbacks.size.takeIf { it > 0 },
+                )
+            }
+            return RunDiagnosticReport(
+                runId = snapshot.executionId ?: snapshot.appSessionId,
+                startedAtMs = started,
+                durationMs = duration,
+                outcome = reportOutcome,
+                backend = backend,
+                displayMode = displayMode,
+                resolution = resolution,
+                safeInsets = safeInsets,
+                tasks = mappedTasks,
+                recentLogs = recentLogs,
+                stderrTail = stderrTail,
+                screenshots = screenshots,
+                schemaVersion = OBSERVABILITY_SCHEMA_VERSION,
+                snapshotRevision = snapshot.snapshotRevision,
+                appSessionId = snapshot.appSessionId,
+                attemptId = snapshot.attemptId,
+                sessionPhase = snapshot.sessionPhase.name,
+                stopSource = snapshot.stopSource.name,
+                primaryErrorCode = snapshot.primaryFailure?.errorCode,
+                primaryCauseEventId = snapshot.primaryFailure?.eventId,
+                diagnosticsIncomplete = snapshot.diagnosticsHealth.degraded.takeIf { it },
+                displayGeneration = snapshot.displaySummary?.displayGeneration,
+                postTimeoutInputs = snapshot.postTimeoutInputEvidenceCount,
+            )
+        }
+    }
+
+    /**
+     * 用同一 `snapshotRevision` 的权威快照覆写本地遥测报告的结局、首因与任务状态，
+     * 同时保留本地采集的 FPS、步数、匹配分数、日志尾与截图作为辅助证据，杜绝报告与任务卡/通知口径矛盾。
+     */
+    fun reconciledWithAuthoritativeSnapshot(
+        snapshot: AuthoritativeRunSnapshot,
+    ): RunDiagnosticReport {
+        val projected = fromAuthoritativeSnapshot(
+            snapshot = snapshot,
+            backend = backend,
+            displayMode = displayMode,
+            resolution = resolution.ifBlank {
+                snapshot.displaySummary?.actualSize ?: snapshot.displaySummary?.requestedSize.orEmpty()
+            },
+            safeInsets = safeInsets,
+            recentLogs = recentLogs,
+            stderrTail = stderrTail,
+            screenshots = screenshots,
+        )
+        val localByInstance = tasks
+            .filter { !it.taskInstanceId.isNullOrBlank() }
+            .associateBy { it.taskInstanceId!! }
+        val mergedTasks = if (projected.tasks.isEmpty()) {
+            tasks
+        } else {
+            projected.tasks.mapIndexed { idx, authTask ->
+                val local = authTask.taskInstanceId?.let { localByInstance[it] }
+                    ?: tasks.getOrNull(idx)?.takeIf { it.taskId == authTask.taskId }
+                if (local == null) {
+                    authTask
+                } else {
+                    authTask.copy(
+                        group = local.group,
+                        durationMs = if (authTask.durationMs > 0L) authTask.durationMs else local.durationMs,
+                        stepCount = local.stepCount,
+                        counters = local.counters,
+                        matchScores = local.matchScores,
+                        errorCode = authTask.errorCode ?: local.errorCode,
+                        errorMessage = local.errorMessage,
+                        failureNode = local.failureNode,
+                        failureStage = local.failureStage,
+                    )
+                }
+            }
+        }
+        return projected.copy(
+            durationMs = if (projected.durationMs > 0L) projected.durationMs else durationMs,
+            fpsAvg = fpsAvg,
+            fpsP50 = fpsP50,
+            fpsP95 = fpsP95,
+            tasks = mergedTasks,
+        )
     }
 }
 
@@ -140,6 +313,27 @@ class RunDiagnosticsStore(
         pruneOldRuns(safeMaxRuns)
         return target
     }
+
+    /** 容错写入权威快照投影报告；磁盘满或权限异常时返回 null 而不抛异常阻塞停机。 */
+    fun saveFromAuthoritativeSnapshot(
+        snapshot: AuthoritativeRunSnapshot,
+        backend: String = "",
+        displayMode: String = "",
+        recentLogs: List<String> = emptyList(),
+        stderrTail: List<String> = emptyList(),
+        dynamicSecrets: Collection<String> = emptyList(),
+    ): File? = runCatching {
+        val report = RunDiagnosticReport.fromAuthoritativeSnapshot(
+            snapshot = snapshot,
+            backend = backend,
+            displayMode = displayMode,
+            recentLogs = recentLogs,
+            stderrTail = stderrTail,
+        )
+        saveReport(report, dynamicSecrets)
+    }.onFailure {
+        Timber.w(it, "Failed to persist authoritative diagnostic report for %s", snapshot.executionId ?: snapshot.appSessionId)
+    }.getOrNull()
 
     fun loadReport(runId: String): RunDiagnosticReport? {
         if (!isSafeRunId(runId)) return null
@@ -541,10 +735,14 @@ class RunDiagnosticsStore(
             if (haystack.isBlank()) return ErrorHintKind.UNKNOWN
             return when {
                 "virtual_display" in haystack || "display_disconnected" in haystack ||
-                    "left_display" in haystack || "vd_lost" in haystack || "surface" in haystack ->
+                    "left_display" in haystack || "vd_lost" in haystack || "surface" in haystack ||
+                    "display_target_mismatch" in haystack || "display_create_failed" in haystack ||
+                    "display_generation_stale" in haystack ->
                     ErrorHintKind.VIRTUAL_DISPLAY_DISCONNECTED
                 "splash" in haystack || "white_screen" in haystack || "boot_timeout" in haystack ||
-                    "startgame" in haystack || "launch_timeout" in haystack ->
+                    "startgame" in haystack || "launch_timeout" in haystack ||
+                    "world_hud_timeout" in haystack || "frame_white_persistent" in haystack ||
+                    "capture_stale" in haystack ->
                     ErrorHintKind.WHITE_SPLASH_TIMEOUT
                 "stamina" in haystack || "energy" in haystack || "tired" in haystack ->
                     ErrorHintKind.LOW_STAMINA
@@ -557,6 +755,7 @@ class RunDiagnosticsStore(
                     "sigkill" in haystack || "agent crashed" in haystack ->
                     ErrorHintKind.AGENT_CRASH
                 "template" in haystack || "recognition" in haystack || "not_found" in haystack ||
+                    "ocr_not_found" in haystack || "ocr_ambiguous" in haystack ||
                     "match_timeout" in haystack || "timeout" in haystack ->
                     ErrorHintKind.TEMPLATE_NOT_FOUND
                 else -> ErrorHintKind.UNKNOWN
@@ -572,7 +771,16 @@ class RunDiagnosticsStore(
             val sb = StringBuilder()
             sb.append("PetitMeow Run Diagnostics (Redacted)\n")
             sb.append("run_id: ").append(scrubbed.runId).append('\n')
+            scrubbed.snapshotRevision?.let { sb.append("snapshot_revision: ").append(it).append('\n') }
             sb.append("outcome: ").append(scrubbed.outcome).append('\n')
+            scrubbed.primaryErrorCode?.let { sb.append("primary_error_code: ").append(it).append('\n') }
+            scrubbed.primaryCauseEventId?.let { sb.append("primary_cause_event_id: ").append(it).append('\n') }
+            if (scrubbed.diagnosticsIncomplete == true) {
+                sb.append("diagnostics_incomplete: true\n")
+            }
+            scrubbed.postTimeoutInputs?.let { count ->
+                sb.append("post_timeout_inputs: ").append(count).append('\n')
+            }
             sb.append("duration_ms: ").append(scrubbed.durationMs).append('\n')
             if (scrubbed.backend.isNotBlank()) sb.append("backend: ").append(scrubbed.backend).append('\n')
             if (scrubbed.displayMode.isNotBlank()) sb.append("display_mode: ").append(scrubbed.displayMode).append('\n')

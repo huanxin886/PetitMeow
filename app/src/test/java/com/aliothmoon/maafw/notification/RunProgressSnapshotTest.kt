@@ -39,7 +39,7 @@ class RunProgressSnapshotTest {
     }
 
     @Test
-    fun `running with a current task sits halfway through the next slot`() {
+    fun `running with a current task stays on exact settled slots without half-slot padding`() {
         val snapshot = RunProgressSnapshots.from(
             phase = RunnerPhase.Running,
             execution = execution(
@@ -52,8 +52,8 @@ class RunProgressSnapshotTest {
         )
         assertEquals(RunProgressTitle.Running, snapshot.title)
         assertFalse(snapshot.indeterminate)
-        // (2 + 0.5) / 5 * 1000
-        assertEquals(500, snapshot.progress)
+        // 按 H.4 移除运行中加半格：2 / 5 * 1000 = 400
+        assertEquals(400, snapshot.progress)
         assertEquals("2/5", snapshot.shortCriticalText)
         assertEquals("2/5 · 作战 · 正在刷关", snapshot.contentText)
     }
@@ -63,7 +63,7 @@ class RunProgressSnapshotTest {
         assertEquals(400, RunProgressSnapshots.progressValue(done = 2, total = 5, hasCurrentTask = false))
         assertEquals(0, RunProgressSnapshots.progressValue(done = 0, total = 5, hasCurrentTask = false))
         assertEquals(1000, RunProgressSnapshots.progressValue(done = 5, total = 5, hasCurrentTask = true))
-        assertEquals(100, RunProgressSnapshots.progressValue(done = 0, total = 5, hasCurrentTask = true))
+        assertEquals(0, RunProgressSnapshots.progressValue(done = 0, total = 5, hasCurrentTask = true))
     }
 
     @Test
@@ -85,8 +85,8 @@ class RunProgressSnapshotTest {
         )
         assertEquals(RunProgressTitle.Stopping, snapshot.title)
         assertFalse(snapshot.indeterminate)
-        // (3 + 0.5) / 4 * 1000
-        assertEquals(875, snapshot.progress)
+        // 按 H.4 移除运行中加半格：3 / 4 * 1000 = 750
+        assertEquals(750, snapshot.progress)
         assertEquals("3/4 · Mall", snapshot.contentText)
     }
 

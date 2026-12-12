@@ -2,6 +2,13 @@ package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.constant.AppPaths
+import io.github.huanxin886.petitmeow.core.logging.EventOutcome
+import io.github.huanxin886.petitmeow.core.logging.LEGACY_SCHEMA_VERSION
+import io.github.huanxin886.petitmeow.core.logging.OBSERVABILITY_SCHEMA_VERSION
+import io.github.huanxin886.petitmeow.core.logging.OBSERVABILITY_UNKNOWN
+import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
+import io.github.huanxin886.petitmeow.core.logging.ObservabilityRedactor
+import io.github.huanxin886.petitmeow.core.logging.StructuredLogEvent
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -20,26 +27,32 @@ import java.time.format.DateTimeFormatter
 /**
  * 一次运行落盘成一个文件，一行一条 JSON
  *
- * 这是**诊断产物**不是领域状态：只写不读回，除了给人看与打包导出，没有任何代码路径
- * 拿它当输入（docs/persistence-diagnostics.md §2）。执行结果仍旧不进 `UserConfiguration`
- *
- * 一行一条而不是整个数组：跑到一半被系统杀掉时，已经落下的行照样解得出来
+ * 这是**诊断产物**不是领域状态：历史 JSONL 保持可读，缺失字段一律映射为 `null`/`"unknown"`，
+ * 绝不补写 `0` 或从已渲染文本反推业务成功。
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 sealed interface RunSessionRecord {
 
     @Serializable
     @SerialName("header")
-    data class Header(val startedAt: Long, val tasks: List<String>) : RunSessionRecord
+    data class Header(
+        val startedAt: Long,
+        val tasks: List<String>,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val schemaVersion: Int? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val appSessionId: String? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val executionId: String? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val taskInstanceIds: List<String>? = null,
+    ) : RunSessionRecord
 
     /**
-     * [text] 是**已渲染的成品文本**，写入那一刻的语言被冻进文件
-     *
-     * 与 `TriggerLogEntry` 存稳定枚举的做法相反，是有意的：运行日志的正文有相当一部分
-     * 本来就是 MaaFramework 与 agent 的原文（不参与本地化），只有合成过的那几句能翻译，
-     * 为这几句建一张跨版本稳定的 key 表不划算。同一取舍见 `UiText` 的「或原文」
+     * [text] 是**已渲染的成品文本**，写入那一刻的语言被冻进文件。
+     * 新增 v2 关联字段均默认省略（`@EncodeDefault(NEVER)`），不增大非结构化行体积且兼容旧版 JSONL 读取。
      */
-    @OptIn(ExperimentalSerializationApi::class)
     @Serializable
     @SerialName("line")
     data class Line(
@@ -48,21 +61,40 @@ sealed interface RunSessionRecord {
         val text: String,
         /** 原样 details_json；只有调试模式下才写，平时它占掉文件的绝大部分体积 */
         val detail: String? = null,
-        /**
-         * 任务起止标记，历史详情页靠它分组；旧版本写的文件没有这个字段，读出来是 null，详情页退回平铺
-         *
-         * 空值不写：一份文件上千行里只有任务起止那几行有它，写死 `null` 白占体积
-         */
+        /** 任务起止标记，历史详情页靠它分组；旧版本写的文件没有这个字段，读出来是 null，详情页退回平铺 */
         @EncodeDefault(EncodeDefault.Mode.NEVER)
         override val task: RunLogTaskMark? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val taskInstanceId: String? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val taskAttempt: Int? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val errorCode: String? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val causeEventId: String? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val outcome: String? = null,
     ) : RunSessionRecord, RunLogLine
 
     @Serializable
     @SerialName("footer")
-    data class Footer(val endedAt: Long, val outcome: RunSessionOutcome) : RunSessionRecord
+    data class Footer(
+        val endedAt: Long,
+        val outcome: RunSessionOutcome,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val errorCode: String? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val causeEventId: String? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val snapshotRevision: Long? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val stopSource: String? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val degraded: Boolean? = null,
+    ) : RunSessionRecord
 }
 
-/** 收尾时写进 Footer 的结局；[NOT_RUN] 表示没投出去就结束了 */
+/** 收尾时写进 Footer 的结局；[NOT_RUN] 表示没投出去就结束了；[INTERRUPTED] 表示异常退出未闭合恢复。 */
 @Serializable
 enum class RunSessionOutcome {
     COMPLETED,
@@ -70,6 +102,7 @@ enum class RunSessionOutcome {
     CANCELLED,
     FAILED,
     NOT_RUN,
+    INTERRUPTED,
 }
 
 fun RunEndReason.toSessionOutcome(): RunSessionOutcome = when (this) {
@@ -82,11 +115,15 @@ fun RunEndReason.toSessionOutcome(): RunSessionOutcome = when (this) {
     }
 }
 
-/**
- * 列表页要显示的那几项，全部从文件名与 stat 得来
- *
- * 不读文件内容：列表可能有上百个文件，为了显示一行摘要去解析每个文件的头是纯浪费
- */
+/** 带健康信息的 JSONL 读取结果，可识别截断坏行与进程异常退出导致的未闭合会话。 */
+data class DecodedSessionLog(
+    val records: List<RunSessionRecord>,
+    val skippedMalformedLines: Int,
+    val unclosedSession: Boolean,
+    val schemaVersion: Int,
+)
+
+/** 列表页要显示的那几项，全部从文件名与 stat 得来。 */
 data class RunSessionLogFile(
     val fileName: String,
     val startedAt: Long,
@@ -96,8 +133,26 @@ data class RunSessionLogFile(
 
 class RunSessionLogStore {
 
-    /** 打开一个新会话；返回 null 表示建不出文件，调用方照常跑，只是这轮没有历史记录 */
+    /** 打开一个新会话（兼容既有签名）；返回 null 表示建不出文件，调用方照常跑。 */
     suspend fun open(startedAt: Long, tasks: List<String>): RunSessionWriter? =
+        open(
+            startedAt = startedAt,
+            tasks = tasks,
+            schemaVersion = null,
+            appSessionId = null,
+            executionId = null,
+            taskInstanceIds = null,
+        )
+
+    /** 打开带可选 v2 关联元数据的会话文件；磁盘不可写时安全返回 null 不阻塞执行与停机。 */
+    suspend fun open(
+        startedAt: Long,
+        tasks: List<String>,
+        schemaVersion: Int?,
+        appSessionId: String?,
+        executionId: String?,
+        taskInstanceIds: List<String>?,
+    ): RunSessionWriter? =
         withContext(MaaDispatchers.IO) {
             runCatching {
                 val stamp = Instant.ofEpochMilli(startedAt)
@@ -115,7 +170,18 @@ class RunSessionLogStore {
                     )
                 }
                 val writer = RunSessionWriter(BufferedWriter(FileWriter(file, true)))
-                writer.write(listOf(RunSessionRecord.Header(startedAt, tasks)))
+                writer.write(
+                    listOf(
+                        RunSessionRecord.Header(
+                            startedAt = startedAt,
+                            tasks = tasks,
+                            schemaVersion = schemaVersion,
+                            appSessionId = appSessionId,
+                            executionId = executionId,
+                            taskInstanceIds = taskInstanceIds,
+                        ),
+                    ),
+                )
                 writer
             }.onFailure { Timber.w(it, "open session log file failed") }.getOrNull()
         }
@@ -134,19 +200,174 @@ class RunSessionLogStore {
     }
 
     /** 解不出的行跳过而不是整份作废：被杀进程留下的半行不该毁掉前面几百条 */
-    suspend fun read(fileName: String): List<RunSessionRecord> = withContext(MaaDispatchers.IO) {
+    suspend fun read(fileName: String): List<RunSessionRecord> =
+        readWithHealth(fileName).records
+
+    /** 读取会话记录并附带坏行数、schemaVersion 与未闭合会话检测（Header 无 Footer 视为未闭合）。 */
+    suspend fun readWithHealth(fileName: String): DecodedSessionLog = withContext(MaaDispatchers.IO) {
         val file = File(sessionDir(), fileName)
-        if (!file.exists()) return@withContext emptyList()
+        if (!file.exists()) {
+            return@withContext DecodedSessionLog(emptyList(), 0, false, LEGACY_SCHEMA_VERSION)
+        }
         runCatching {
+            val records = mutableListOf<RunSessionRecord>()
+            var malformed = 0
             file.readLines()
                 .filter { it.isNotBlank() }
-                .mapNotNull { line ->
-                    runCatching { JSON.decodeFromString<RunSessionRecord>(line) }.getOrNull()
+                .forEach { line ->
+                    val decoded = runCatching { JSON.decodeFromString<RunSessionRecord>(line) }.getOrNull()
+                    if (decoded != null) {
+                        records += decoded
+                    } else {
+                        malformed++
+                    }
                 }
+            val header = records.firstOrNull() as? RunSessionRecord.Header
+            val hasFooter = records.any { it is RunSessionRecord.Footer }
+            val schemaVersion = header?.schemaVersion ?: LEGACY_SCHEMA_VERSION
+            DecodedSessionLog(
+                records = records,
+                skippedMalformedLines = malformed,
+                unclosedSession = header != null && !hasFooter,
+                schemaVersion = schemaVersion,
+            )
         }.getOrElse {
             Timber.w(it, "read session log failed: %s", fileName)
-            emptyList()
+            DecodedSessionLog(emptyList(), 0, false, LEGACY_SCHEMA_VERSION)
         }
+    }
+
+    /**
+     * 将历史 v1 或新版 v2 会话 JSONL 投影为 [StructuredLogEvent] 列表。
+     *
+     * 兼容铁律：
+     * - 旧 JSONL 缺失的 `appSessionId` 记 `"unknown"`，缺失的 `executionId`/`taskInstanceId`/`taskAttempt`/`displayId`/`elapsedMs`
+     *   一律记 `null`，绝不填 `0`；
+     * - 绝不根据渲染后的 `Line.text` 反推业务成功，旧行 `outcome` 记 [EventOutcome.UNKNOWN]；
+     * - 若存在 Header 但缺失 Footer，自动追加一条 `INTERRUPTED` 观察事件标记异常未闭合。
+     */
+    suspend fun readAsStructuredEvents(fileName: String): List<StructuredLogEvent> {
+        val decoded = readWithHealth(fileName)
+        if (decoded.records.isEmpty()) return emptyList()
+        val header = decoded.records.firstOrNull() as? RunSessionRecord.Header
+        val schemaVer = header?.schemaVersion ?: LEGACY_SCHEMA_VERSION
+        val appSession = header?.appSessionId?.takeIf(String::isNotBlank) ?: OBSERVABILITY_UNKNOWN
+        val executionId = header?.executionId?.takeIf(String::isNotBlank)
+        val out = mutableListOf<StructuredLogEvent>()
+        var seq = 0L
+        for (record in decoded.records) {
+            seq++
+            when (record) {
+                is RunSessionRecord.Header -> {
+                    out += StructuredLogEvent(
+                        schemaVersion = schemaVer,
+                        appSessionId = appSession,
+                        executionId = executionId,
+                        eventId = "jsonl-$fileName-header-$seq",
+                        seq = seq,
+                        source = "session_jsonl",
+                        sourceSeq = seq,
+                        wallTime = Instant.ofEpochMilli(record.startedAt).toString(),
+                        wallTimeEpochMs = record.startedAt,
+                        stage = "session",
+                        event = "session_header",
+                        outcome = EventOutcome.STARTED,
+                        evidence = mapOf("plannedTaskCount" to record.tasks.size.toString()),
+                        critical = true,
+                    )
+                }
+
+                is RunSessionRecord.Line -> {
+                    val explicitOutcome = record.outcome?.let { raw ->
+                        runCatching { EventOutcome.valueOf(raw) }.getOrDefault(EventOutcome.UNKNOWN)
+                    } ?: EventOutcome.UNKNOWN
+                    val evidence = linkedMapOf<String, String>()
+                    evidence["kind"] = record.kind.name
+                    evidence["text"] = ObservabilityRedactor.redactText(record.text)
+                    record.task?.let { mark ->
+                        evidence["taskMarkEdge"] = mark.edge.name
+                        evidence["taskMarkLabel"] = ObservabilityRedactor.redactText(mark.name)
+                    }
+                    out += StructuredLogEvent(
+                        schemaVersion = schemaVer,
+                        appSessionId = appSession,
+                        executionId = executionId,
+                        taskInstanceId = record.taskInstanceId,
+                        taskAttempt = record.taskAttempt,
+                        eventId = "jsonl-$fileName-line-$seq",
+                        seq = seq,
+                        source = "session_jsonl",
+                        sourceSeq = seq,
+                        wallTime = Instant.ofEpochMilli(record.atMillis).toString(),
+                        wallTimeEpochMs = record.atMillis,
+                        stage = if (record.task != null) "task" else "log",
+                        event = "session_line",
+                        outcome = explicitOutcome,
+                        errorCode = record.errorCode,
+                        causeEventId = record.causeEventId,
+                        evidence = evidence,
+                        critical = record.kind == RunLogKind.Error || record.errorCode != null,
+                    )
+                }
+
+                is RunSessionRecord.Footer -> {
+                    val outcome = when (record.outcome) {
+                        RunSessionOutcome.COMPLETED -> EventOutcome.SUCCEEDED
+                        RunSessionOutcome.COMPLETED_WITH_FAILURES -> EventOutcome.FAILED
+                        RunSessionOutcome.CANCELLED -> EventOutcome.CANCELLED
+                        RunSessionOutcome.FAILED -> EventOutcome.FAILED
+                        RunSessionOutcome.NOT_RUN -> EventOutcome.NOT_RUN
+                        RunSessionOutcome.INTERRUPTED -> EventOutcome.INTERRUPTED
+                    }
+                    val evidence = linkedMapOf("footerOutcome" to record.outcome.name)
+                    record.snapshotRevision?.let { evidence["snapshotRevision"] = it.toString() }
+                    record.stopSource?.let { evidence["stopSource"] = it }
+                    record.degraded?.let { evidence["degraded"] = it.toString() }
+                    out += StructuredLogEvent(
+                        schemaVersion = schemaVer,
+                        appSessionId = appSession,
+                        executionId = executionId,
+                        eventId = "jsonl-$fileName-footer-$seq",
+                        seq = seq,
+                        source = "session_jsonl",
+                        sourceSeq = seq,
+                        wallTime = Instant.ofEpochMilli(record.endedAt).toString(),
+                        wallTimeEpochMs = record.endedAt,
+                        stage = "session",
+                        event = "session_footer",
+                        outcome = outcome,
+                        errorCode = record.errorCode,
+                        causeEventId = record.causeEventId,
+                        evidence = evidence,
+                        critical = true,
+                    )
+                }
+            }
+        }
+        if (decoded.unclosedSession) {
+            seq++
+            val lastTs = (decoded.records.lastOrNull() as? RunSessionRecord.Line)?.atMillis
+                ?: header?.startedAt
+                ?: 0L
+            out += StructuredLogEvent(
+                schemaVersion = schemaVer,
+                appSessionId = appSession,
+                executionId = executionId,
+                eventId = "jsonl-$fileName-unclosed-$seq",
+                seq = seq,
+                source = "session_jsonl",
+                sourceSeq = seq,
+                wallTime = if (lastTs > 0L) Instant.ofEpochMilli(lastTs).toString() else OBSERVABILITY_UNKNOWN,
+                wallTimeEpochMs = lastTs.takeIf { it > 0L },
+                stage = "session",
+                event = "session_unclosed_interrupted",
+                outcome = EventOutcome.INTERRUPTED,
+                errorCode = ObservabilityErrorCode.PROCESS_INTERRUPTED,
+                evidence = mapOf("skippedMalformedLines" to decoded.skippedMalformedLines.toString()),
+                critical = true,
+            )
+        }
+        return out
     }
 
     suspend fun delete(fileName: String): Boolean = withContext(MaaDispatchers.IO) {
@@ -200,21 +421,27 @@ class RunSessionLogStore {
  * 一个已打开的会话文件
  *
  * 不自带节流：攒批与冲洗周期归 [RunLogRecorder] 管，这里只管把给的东西写下去。
- * 整批只 flush 一次——逐条 flush 会让 [BufferedWriter] 完全失去意义
+ * 写盘失败绝不抛出阻塞停机，通过 [writeChecked] 向调用方反馈降级状态。
  */
 class RunSessionWriter internal constructor(private val writer: BufferedWriter) {
 
     private val json = Json { encodeDefaults = true }
 
     fun write(records: List<RunSessionRecord>) {
-        if (records.isEmpty()) return
-        runCatching {
+        writeChecked(records)
+    }
+
+    /** 返回是否成功刷盘；磁盘满或 IO 异常时返回 false 供录制器标记“诊断记录不完整”。 */
+    fun writeChecked(records: List<RunSessionRecord>): Boolean {
+        if (records.isEmpty()) return true
+        return runCatching {
             records.forEach { record ->
                 writer.write(json.encodeToString(RunSessionRecord.serializer(), record))
                 writer.newLine()
             }
             writer.flush()
-        }.onFailure { Timber.w(it, "write session log failed") }
+            true
+        }.onFailure { Timber.w(it, "write session log failed") }.getOrDefault(false)
     }
 
     fun close() {

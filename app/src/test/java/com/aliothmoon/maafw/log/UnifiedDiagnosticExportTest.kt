@@ -1,0 +1,293 @@
+package com.aliothmoon.maafw.log
+
+import android.content.ContentResolver
+import android.content.Context
+import android.net.Uri
+import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.privileged.ServiceBootLogger
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipInputStream
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportManifest
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
+import io.github.huanxin886.petitmeow.core.logging.EventOutcome
+import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
+import io.github.huanxin886.petitmeow.core.logging.PlannedTaskSpec
+import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
+import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
+import io.github.huanxin886.petitmeow.core.logging.TaskLifecycleStatus
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.util.zip.ZipFile
+import kotlin.io.path.createTempDirectory
+
+/**
+ * 统一诊断导出入口（LOG-01）回归测试：
+ * 1. 无任何任务启动（`executionId == null`）时导出授权/启动诊断，含全部 6 个核心工件与完整授权时间线；
+ * 2. 严格白名单脱敏：禁导锁屏 PIN、Shizuku token、API 密钥、原始 OCR 文本、原始 UID、设备连接地址；
+ * 3. 截图脱敏失败绝不导出原图，并在 `manifest.json` 记 `SCREENSHOT_REDACTION_FAILED` 与拒导计数；
+ * 4. 校验 `manifest.json` 含 SHA-256、缺失说明、dropped 计数与与权威快照一致的 `snapshotRevision`。
+ */
+class UnifiedDiagnosticExportTest {
+
+    private lateinit var base: File
+    private val json = Json { ignoreUnknownKeys = true }
+
+    @Before
+    fun setUp() {
+        base = createTempDirectory("unified-diag-export").toFile()
+        mockkObject(MaaDispatchers)
+        every { MaaDispatchers.IO } returns Dispatchers.Unconfined
+    }
+
+    @After
+    fun tearDown() {
+        unmockkObject(MaaDispatchers)
+        base.deleteRecursively()
+    }
+
+    @Test
+    fun `auth and boot export succeeds with null executionId and contains all required artifacts and timeline`() =
+        runTest {
+            val extDebug = File(base, "debug").apply { mkdirs() }
+            val internalDebug = File(base, "internal_debug").apply { mkdirs() }
+            ServiceBootLogger.resetForTest(externalDebugDir = extDebug, internalFallbackDir = internalDebug)
+            val attemptId = ServiceBootLogger.nextAttemptId("auth")
+            ServiceBootLogger.record(
+                source = "auth",
+                stage = "auth",
+                event = "auth_binder_pending",
+                attemptId = attemptId,
+                executionId = null,
+                outcome = "FAILED",
+                errorCode = ObservabilityErrorCode.AUTH_BINDER_PENDING,
+                evidence = mapOf(
+                    "backend" to "SHIZUKU",
+                    "binderPing" to "false",
+                    "shizuku_token" to "shz_live_secret_987654321",
+                ),
+                nextAction = "obs_action_open_shizuku_manager",
+                critical = true,
+            )
+
+            val service = LogExportService(
+                context = mockk<Context>(relaxed = true),
+                baseDir = { base },
+                roots = { listOf(File(base, "log"), extDebug) },
+                debugMode = { false },
+                deviceInfo = { "model=TestPhone device_address=192.168.1.99:5555" },
+                rawConfigProvider = {
+                    mapOf(
+                        "backend" to "SHIZUKU",
+                        "patrolOnly" to "true",
+                        "lock_pin" to "654321",
+                        "api_key" to "sk-secret-key-1234567890",
+                        "raw_ocr" to "Sensitive Screen OCR Content",
+                        "player_uid" to "102863335",
+                        "adb_address" to "10.0.0.5:5555",
+                    )
+                },
+            )
+
+            val zip = service.exportDiagnosticBundle(scope = DiagnosticExportScope.AuthAndBoot)
+            assertNotNull(zip)
+
+            ZipFile(zip!!).use { archive ->
+                val names = archive.entries().toList().map { it.name }.toSet()
+                listOf(
+                    "summary.txt",
+                    "events.jsonl",
+                    "progress.json",
+                    "display.json",
+                    "config.redacted.json",
+                    "manifest.json",
+                ).forEach { required ->
+                    assertTrue("Missing required entry $required in $names", required in names)
+                }
+
+                val summary = archive.readUtf8("summary.txt")
+                assertTrue(summary.contains("execution_id: null"))
+                assertTrue(summary.contains("AUTH_BINDER_PENDING"))
+
+                val eventsJsonl = archive.readUtf8("events.jsonl")
+                assertTrue(eventsJsonl.contains("AUTH_BINDER_PENDING"))
+                assertFalse(eventsJsonl.contains("shz_live_secret_987654321"))
+
+                val configJson = archive.readUtf8("config.redacted.json")
+                assertTrue(configJson.contains("SHIZUKU"))
+                assertTrue(configJson.contains("patrolOnly"))
+                listOf(
+                    "654321",
+                    "sk-secret-key-1234567890",
+                    "Sensitive Screen OCR Content",
+                    "102863335",
+                    "10.0.0.5",
+                ).forEach { leaked ->
+                    assertFalse("config.redacted.json leaked $leaked", configJson.contains(leaked))
+                }
+
+                val deviceInfoText = archive.readUtf8("device_info.txt")
+                assertFalse("device_info.txt must redact IP:port", deviceInfoText.contains("192.168.1.99"))
+
+                val displayJson = archive.readUtf8("display.json")
+                assertTrue(displayJson.contains(""""displayGeneration": null"""))
+                assertTrue(displayJson.contains("DISPLAY_DIAGNOSTICS_UNAVAILABLE"))
+
+                val manifest = json.decodeFromString(DiagnosticExportManifest.serializer(), archive.readUtf8("manifest.json"))
+                assertEquals("auth_and_boot", manifest.exportScope)
+                assertNull(manifest.executionId)
+                assertTrue(manifest.eventCount >= 1)
+                assertEquals(5, manifest.droppedCounts.omittedConfigKeys)
+                assertTrue(manifest.files.all { it.sha256.length == 64 })
+            }
+        }
+
+    @Test
+    fun `failed screenshot redaction omits raw image and records SCREENSHOT_REDACTION_FAILED in manifest`() =
+        runTest {
+            val agg = RunProgressAggregator("app-shot-test", clock = { 1_765_526_500_000L })
+            agg.beginRun(
+                executionId = "run-shot-1",
+                plannedTasks = listOf(PlannedTaskSpec("start-1", "PetitStartApp", "Start Game")),
+                startedAtEpochMs = 1_765_526_500_000L,
+            )
+            agg.onTaskStarted("run-shot-1", "start-1", taskAttempt = 1)
+            agg.onTaskSettled(
+                executionId = "run-shot-1",
+                taskInstanceId = "start-1",
+                taskAttempt = 1,
+                status = TaskLifecycleStatus.FAILED,
+                eventId = "ev-timeout-1",
+                errorCode = ObservabilityErrorCode.WORLD_HUD_TIMEOUT,
+                postTimeoutInputEvidenceCount = 0,
+            )
+            val ended = agg.endRun("run-shot-1", SessionOutcome.FAILED, endedAtEpochMs = 1_765_526_800_000L)
+
+            val rawShot = File(base, "debug/runs/run-shot-1/raw_uid_shot.png").apply {
+                parentFile!!.mkdirs()
+                writeBytes(byteArrayOf(0x01, 0x02, 0x03, 0x04))
+                setLastModified(1_765_526_700_000L)
+            }
+            val maskedShot = File(base, "debug/runs/run-shot-1/ok_shot.png").apply {
+                parentFile!!.mkdirs()
+                writeBytes(byteArrayOf(0x05, 0x06, 0x07, 0x08))
+                setLastModified(1_765_526_750_000L)
+            }
+            File(base, "log/maafw.bak.2026.12.12-16.18.12.913.log").apply {
+                parentFile!!.mkdirs()
+                writeText("rotated framework log uid: 102863335 tcp:18421")
+                setLastModified(1_765_526_760_000L)
+            }
+
+            val service = LogExportService(
+                context = mockk<Context>(relaxed = true),
+                baseDir = { base },
+                roots = { listOf(File(base, "log"), File(base, "debug")) },
+                debugMode = { false },
+                deviceInfo = { "model=HBN" },
+                authoritativeSnapshotProvider = { ended },
+                bootEventsProvider = { emptyList() },
+                bootFilesProvider = { emptyList() },
+                screenshotRedactor = { file ->
+                    if (file.name == rawShot.name) null else byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01)
+                },
+                nowProvider = { 1_765_526_850_000L },
+            )
+
+            val zip = service.exportDiagnosticBundle(scope = DiagnosticExportScope.CurrentRun)
+            assertNotNull(zip)
+
+            ZipFile(zip!!).use { archive ->
+                val names = archive.entries().toList().map { it.name }.toSet()
+                assertFalse("Unredacted screenshot MUST NOT be exported", "evidence/raw_uid_shot.jpg" in names)
+                assertTrue("Redacted screenshot should be exported", "evidence/ok_shot.jpg" in names)
+                assertTrue("Rotated framework log in time window should be exported", "framework/maafw.bak.2026.12.12-16.18.12.913.log" in names)
+
+                val fwLog = archive.readUtf8("framework/maafw.bak.2026.12.12-16.18.12.913.log")
+                assertFalse(fwLog.contains("102863335"))
+                assertFalse(fwLog.contains("tcp:18421"))
+
+                val manifest = json.decodeFromString(DiagnosticExportManifest.serializer(), archive.readUtf8("manifest.json"))
+                assertEquals(ended.snapshotRevision, manifest.snapshotRevision)
+                assertEquals(1, manifest.droppedCounts.rejectedUnredactedScreenshots)
+                assertTrue(
+                    manifest.missingFiles.any {
+                        it.errorCode == ObservabilityErrorCode.SCREENSHOT_REDACTION_FAILED &&
+                            it.path == "evidence/raw_uid_shot.jpg"
+                    },
+                )
+            }
+            assertTrue(rawShot.exists())
+            assertTrue(maskedShot.exists())
+        }
+
+    @Test
+    fun `real UI exportTo entry auto-selects AuthAndBoot when executionId is null and writes unified diagnostic zip`() =
+        runTest {
+            val extDebug = File(base, "debug").apply { mkdirs() }
+            ServiceBootLogger.resetForTest(externalDebugDir = extDebug, internalFallbackDir = null)
+            ServiceBootLogger.record(
+                source = "auth",
+                stage = "auth",
+                event = "auth_denied",
+                attemptId = "att-ui-1",
+                executionId = null,
+                outcome = "FAILED",
+                errorCode = ObservabilityErrorCode.AUTH_DENIED,
+                evidence = mapOf("backend" to "SHIZUKU"),
+                critical = true,
+            )
+
+            val outputBytes = ByteArrayOutputStream()
+            val resolver = mockk<ContentResolver>(relaxed = true)
+            val uri = mockk<Uri>(relaxed = true)
+            every { resolver.openOutputStream(uri) } returns outputBytes
+            val context = mockk<Context>(relaxed = true)
+            every { context.contentResolver } returns resolver
+
+            val service = LogExportService(
+                context = context,
+                baseDir = { base },
+                roots = { listOf(File(base, "log"), extDebug) },
+                debugMode = { false },
+                deviceInfo = { "model=OnePlus" },
+            )
+
+            assertEquals(DiagnosticExportScope.AuthAndBoot, service.resolveDefaultScope())
+            val savedName = service.exportTo(uri)
+            assertNotNull(savedName)
+
+            val entries = linkedMapOf<String, String>()
+            ZipInputStream(ByteArrayInputStream(outputBytes.toByteArray())).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    entries[entry.name] = zis.readBytes().decodeToString()
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+            listOf("summary.txt", "events.jsonl", "progress.json", "display.json", "config.redacted.json", "manifest.json")
+                .forEach { required ->
+                    assertTrue("exportTo(uri) missing $required, got ${entries.keys}", required in entries)
+                }
+            assertTrue(entries.getValue("summary.txt").contains("AUTH_DENIED"))
+            assertTrue(entries.getValue("summary.txt").contains("execution_id: null"))
+        }
+
+    private fun ZipFile.readUtf8(entryName: String): String =
+        getInputStream(getEntry(entryName)).readBytes().decodeToString()
+}

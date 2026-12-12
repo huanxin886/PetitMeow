@@ -89,6 +89,90 @@ object LogExportCollector {
         return (own + agents).toList()
     }
 
+    /**
+     * 按会话时间窗筛选框架主日志与轮转备份（`maafw.log`、`maa.log`、`maafw.bak.*.log`），
+     * 避免单看最新日志而漏掉启动或前一轮失败现场（例如 163851 中的 `maafw.bak.*`）。
+     */
+    fun collectTimeWindowedFrameworkLogs(
+        roots: List<File>,
+        piLogs: PiLogs? = null,
+        windowStartMs: Long? = null,
+        windowEndMs: Long? = null,
+        slackMs: Long = DEFAULT_FRAMEWORK_WINDOW_SLACK_MS,
+    ): List<File> {
+        val minTs = windowStartMs?.let { (it - slackMs).coerceAtLeast(0L) }
+        val maxTs = windowEndMs?.let { it + slackMs }
+        val seen = HashSet<String>()
+        val candidates = buildList {
+            roots.asSequence()
+                .filter { it.isDirectory }
+                .flatMap { it.walkTopDown() }
+                .filter { it.isFile && isFrameworkLogFile(it) }
+                .filter { !it.invariantSeparatorsPath.contains("/$EXPORT_DIR_NAME/") }
+                .forEach { file ->
+                    val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+                    if (seen.add(key)) add(file)
+                }
+            piLogs?.let(::piLogFiles).orEmpty()
+                .filter { isFrameworkLogFile(it) }
+                .forEach { file ->
+                    val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+                    if (seen.add(key)) add(file)
+                }
+        }
+        return candidates
+            .filter { file ->
+                val mtime = file.lastModified()
+                val afterStart = minTs == null || mtime >= minTs || file.name.equals("maafw.log", ignoreCase = true)
+                val beforeEnd = maxTs == null || mtime <= maxTs || file.name.equals("maafw.log", ignoreCase = true)
+                afterStart && beforeEnd
+            }
+            .sortedByDescending { it.lastModified() }
+    }
+
+    /** 收集候选证据截图（`debug/runs/<runId>/` 优先，其次时间窗内的 `on_error/`）；调用方必须逐张脱敏后才可打包。 */
+    fun collectEvidenceScreenshots(
+        roots: List<File>,
+        runId: String? = null,
+        windowStartMs: Long? = null,
+        windowEndMs: Long? = null,
+        limit: Int = DEFAULT_EVIDENCE_LIMIT,
+    ): List<File> {
+        val minTs = windowStartMs?.let { (it - DEFAULT_EVIDENCE_SLACK_MS).coerceAtLeast(0L) }
+        val maxTs = windowEndMs?.let { it + DEFAULT_EVIDENCE_SLACK_MS }
+        val seen = HashSet<String>()
+        val out = mutableListOf<File>()
+        for (root in roots) {
+            if (!root.isDirectory) continue
+            root.walkTopDown()
+                .filter { it.isFile && it.extension.lowercase() in IMAGE_EXTENSIONS }
+                .filter { file ->
+                    val p = file.invariantSeparatorsPath
+                    if (p.contains("/$EXPORT_DIR_NAME/")) return@filter false
+                    val isRunMatch = !runId.isNullOrBlank() && p.contains("/$RUN_DIAGNOSTICS_DIR_NAME/$runId/")
+                    val isOnError = p.contains("/on_error/")
+                    if (!isRunMatch && !isOnError) return@filter false
+                    if (isRunMatch) return@filter true
+                    val mtime = file.lastModified()
+                    (minTs == null || mtime >= minTs) && (maxTs == null || mtime <= maxTs)
+                }
+                .forEach { file ->
+                    val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+                    if (seen.add(key)) out += file
+                }
+        }
+        return out.sortedByDescending { it.lastModified() }.take(limit.coerceAtLeast(1))
+    }
+
+    private fun isFrameworkLogFile(file: File): Boolean {
+        val name = file.name.lowercase()
+        return name == "maafw.log" || name == "maa.log" || MAAFW_BACKUP.matches(file.name)
+    }
+
+    private const val DEFAULT_FRAMEWORK_WINDOW_SLACK_MS = 5L * 60L * 1_000L
+    private const val DEFAULT_EVIDENCE_SLACK_MS = 2L * 60L * 1_000L
+    private const val DEFAULT_EVIDENCE_LIMIT = 8
+
     private fun shouldExport(file: File, rollingCutoff: Long): Boolean {
         val path = file.invariantSeparatorsPath
         // 上一次导出的 zip 不能再打进这一次，否则每导一次体积翻一倍

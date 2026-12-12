@@ -684,6 +684,11 @@
     <string name="log_outcome_cancelled">Cancelled</string>
     <string name="log_outcome_failed">Failed</string>
     <string name="log_outcome_not_run">Never started</string>
+    <string name="log_outcome_interrupted">Interrupted</string>
+    <string name="auth_error_binder_pending">No Shizuku service binder received. Open Shizuku and ensure the service is running.</string>
+    <string name="auth_error_denied">Permission request was denied. Grant access and try again.</string>
+    <string name="auth_error_callback_timeout">Permission callback timed out and recheck found access not granted. Check Shizuku and retry.</string>
+    <string name="auth_error_request_failed">Failed to request permission. Check Shizuku status or export boot diagnostics.</string>
 
     <!-- Error log: the app's own warnings and errors, written by AppLogWriter -->
     <string name="app_log_title">Error log</string>

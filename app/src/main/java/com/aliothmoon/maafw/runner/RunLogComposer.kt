@@ -118,7 +118,9 @@ class RunLogComposer(
         // 原生 agent 结构化进度行（@@PETIT:INFO|OK|WARN|ERR@@）与指标行（@@PETIT:METRIC@@）
         // 指标行仅更新实时遥测快照，不刷入用户日志行也不计入原始日志洪泛滑窗
         if (!event.fromStderr) {
-            // 训练数据采集请求、配置生效回执与风控硬熔断：与指标行一样先过机器协议检查
+            // 训练数据采集请求、配置生效回执、结构化任务结果兜底行与风控硬熔断：与指标行一样先过机器协议检查
+            // 注意：TASK_RESULT 协议行由执行端直接通道消费，Composer 仅屏蔽原始 JSON，绝不借此推断业务成功
+            if (event.line.trimStart().startsWith(AgentResultChannel.TASK_RESULT_PREFIX)) return null
             if (DatasetCaptureBus.onShotLine(event.line)) return null
             if (PiConfigAckBus.onAckLine(event.line)) return null
             if (AutoOpsRiskBus.inspectAgentLine(event.line)) {
