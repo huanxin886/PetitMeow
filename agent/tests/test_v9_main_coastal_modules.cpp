@@ -490,3 +490,29 @@ PETIT_TEST(v9_pi_config_ack_and_short_cycle_micro_runner) {
     EXPECT_EQ(lost_res.outcome, CoastalMicroOutcome::OceanLostNeedNav);
     EXPECT_EQ(lost_res.ticks_executed, 3);
 }
+
+
+PETIT_TEST(v9_auto_ops_risk_circuit_breaker_and_thermal_stride) {
+    RecordingTouchBackend touch_hw;
+    TouchGuard guard(touch_hw, capability_for_backend(BackendMode::Shizuku));
+    EXPECT_TRUE(guard.down(0, 260, 560));
+    EXPECT_TRUE(guard.is_pressed(0));
+
+    bool stop_posted = false;
+    std::vector<std::string> logs;
+    TaskContext ctx{};
+    ctx.touch = &guard;
+    ctx.request_task_stop = [&]() { stop_posted = true; };
+    ctx.log = [&](std::string_view msg) { logs.emplace_back(msg); };
+
+    emit_risk_circuit_breaker(ctx, "security_captcha", "安全验证弹窗触发硬熔断");
+    EXPECT_FALSE(guard.is_pressed(0)); // Immediately releases all active touches!
+    EXPECT_TRUE(stop_posted);
+    EXPECT_EQ(static_cast<int>(logs.size()), 1);
+    EXPECT_EQ(logs[0].rfind("@@PETIT:RISK@@ security_captcha: ", 0), std::size_t{0});
+
+    const CoastalMicroConfig throttled =
+        CoastalMicroConfig::from_json(R"({"use_onnx":true,"thermal_infer_stride":3})");
+    EXPECT_TRUE(throttled.use_onnx);
+    EXPECT_EQ(throttled.thermal_infer_stride, 3);
+}

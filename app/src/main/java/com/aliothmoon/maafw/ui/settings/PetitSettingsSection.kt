@@ -6,6 +6,7 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,12 +17,14 @@ import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Thermostat
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -29,30 +32,46 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.accessibility.ScreenCaptureSession
-import com.aliothmoon.maafw.ui.calibration.CalibrationActivity
 import com.aliothmoon.maafw.privileged.RemoteAccessCoordinator
 import com.aliothmoon.maafw.project.PiInstallCoordinator
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ResourcePackManager
+import com.aliothmoon.maafw.runner.LiveThermalStatusBus
+import com.aliothmoon.maafw.runner.ResolutionPresets
 import com.aliothmoon.maafw.service.AccessibilityHelperService
+import com.aliothmoon.maafw.session.SessionIntent
+import com.aliothmoon.maafw.session.SessionUiState
+import com.aliothmoon.maafw.settings.SettingsIntent
+import com.aliothmoon.maafw.settings.SettingsUiState
+import com.aliothmoon.maafw.settings.search.SettingAnchors
+import com.aliothmoon.maafw.settings.search.SettingsSections
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.stats.serverGameDayKey
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
+import com.aliothmoon.maafw.theme.OpaqueTheme
+import com.aliothmoon.maafw.ui.calibration.CalibrationActivity
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
-import java.util.Locale
 import com.aliothmoon.maafw.ui.components.MaaSettingNavRow
 import com.aliothmoon.maafw.ui.components.MaaSettingRow
+import com.aliothmoon.maafw.ui.components.MaaSettingSwitchRow
 import com.aliothmoon.maafw.ui.components.MaaSettingsSection
+import com.aliothmoon.maafw.ui.components.MaaSingleChoiceFlow
+import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
+import com.aliothmoon.maafw.ui.settings.search.anchorRevealToken
+import com.aliothmoon.maafw.ui.settings.search.sectionRevealToken
+import io.github.huanxin886.petitmeow.core.ops.ThermalTier
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
-/** 无障碍模式说明与 MediaProjection / 系统无障碍快捷授权条（供设置页复用） */
+/** Accessibility mode quick authorization bar for AccessibilityService + MediaProjection. */
 @Composable
 internal fun AccessibilityBackendFooter() {
     val context = LocalContext.current
@@ -125,31 +144,143 @@ internal fun AccessibilityBackendFooter() {
 }
 
 /**
- * PetitMeow 专属设置分区：
- * - 本地资源包 `resource.zip` 热导入 / 恢复内置资源包（严格保留 `overrides/`）
- * - 实机框选 / 采图校准模式
+ * Group 1: Performance, Thermal Protection & Smart Assistants.
+ * Surfaces 42C/45C thermal + risk circuit-breaker guard, background virtual display resolution,
+ * fishing statistics, and built-in BYOK AI assistant in one clean card.
  */
 @Composable
-internal fun PetitToolsSection(
-    locked: Boolean,
-    onRestoreBundled: () -> Unit,
-    onOpenFishingStats: () -> Unit = {},
+internal fun PerformanceAndOpsSection(
+    state: SessionUiState,
+    settingsState: SettingsUiState,
+    onIntent: (SessionIntent) -> Unit,
+    onSettingsIntent: (SettingsIntent) -> Unit,
+    onOpenFishingStats: () -> Unit,
+    onOpenAiSettings: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val piCoordinator: PiInstallCoordinator = koinInject()
-    val projectRepository: ProjectRepository = koinInject()
+    val locked = state.configurationLocked
+    val thermalSnap by LiveThermalStatusBus.state.collectAsStateWithLifecycle()
     val fishingStats by FishingStatsBus.state.collectAsStateWithLifecycle()
     val todayCatches = remember(fishingStats) {
         fishingStats.days[serverGameDayKey(System.currentTimeMillis())]?.catches ?: 0
     }
 
-    // 避免切到设置页首帧在主线程同步读外部存储
+    val thermalDesc = remember(thermalSnap, settingsState.thermalGuardEnabled) {
+        val base = "42°C 自动抽帧控温 · 45°C 暂停降温 · 顶号/验证码立即停机熔断"
+        val temp = thermalSnap.temperatureCelsius
+        if (!settingsState.thermalGuardEnabled || temp == null) {
+            base
+        } else {
+            val tierLabel = when (thermalSnap.tier) {
+                ThermalTier.NORMAL -> "温度正常"
+                ThermalTier.THROTTLE -> "3x 降载控温中"
+                ThermalTier.CRITICAL_PAUSE -> "高温冷却保护中"
+            }
+            String.format(Locale.US, "当前 %.1f°C（%s）｜%s", temp, tierLabel, base)
+        }
+    }
+
+    MaaSettingsSection(
+        title = "性能与温控守卫",
+        revealToken = sectionRevealToken(SettingsSections.AI),
+    ) {
+        MaaSettingSwitchRow(
+            title = "智能温控与风控硬熔断",
+            icon = Icons.Outlined.Thermostat,
+            description = thermalDesc,
+            checked = settingsState.thermalGuardEnabled,
+            onCheckedChange = { onSettingsIntent(SettingsIntent.SetThermalGuardEnabled(it)) },
+        )
+        SettingSearchTarget(SettingAnchors.RESOLUTION) {
+            MaaSettingRow(
+                title = stringResource(R.string.settings_resolution),
+                icon = MaaIcons.Resolution,
+                value = stringResource(
+                    R.string.settings_resolution_detail,
+                    state.resolutionPreset.resolution.width,
+                    state.resolutionPreset.resolution.height,
+                    state.resolutionPreset.dpi,
+                ),
+                enabled = !locked,
+                footer = {
+                    MaaSingleChoiceFlow(
+                        options = ResolutionPresets.available.map { it to it.label },
+                        selected = state.resolutionPreset,
+                        enabled = !locked,
+                        onSelect = { onIntent(SessionIntent.SetResolutionPreset(it)) },
+                    )
+                },
+            )
+        }
+        MaaSettingNavRow(
+            title = stringResource(R.string.fishing_stats_entry_title),
+            icon = MaaIcons.Telemetry,
+            description = if (fishingStats.totalCatches > 0) {
+                stringResource(
+                    R.string.fishing_stats_settings_summary,
+                    todayCatches,
+                    fishingStats.totalCatches,
+                    String.format(Locale.US, "%.1f", fishingStats.estimatedCatchesPerHour),
+                )
+            } else {
+                stringResource(R.string.fishing_stats_entry_desc)
+            },
+            onClick = onOpenFishingStats,
+        )
+        SettingSearchTarget(SettingAnchors.AI_SETTINGS) {
+            MaaSettingNavRow(
+                title = stringResource(R.string.ai_settings_entry_title),
+                icon = MaaIcons.Contact,
+                description = stringResource(R.string.ai_settings_entry_desc),
+                onClick = onOpenAiSettings,
+            )
+        }
+        MaaSettingRow(
+            title = stringResource(R.string.settings_volume_estop),
+            icon = Icons.AutoMirrored.Outlined.ScreenShare,
+            info = stringResource(R.string.settings_volume_estop_desc),
+        )
+    }
+}
+
+/**
+ * Collapsed Developer Mode drawer: hides the 51-slot manual anchor calibration override,
+ * custom `resource.zip` hot-import, PI reinstall, dataset capture, verbose debug mode, and local MCP bridge
+ * from regular users so zero manual calibration or tutorial is ever needed out of the box.
+ */
+@Composable
+internal fun DeveloperModeSection(
+    state: SessionUiState,
+    settingsState: SettingsUiState,
+    onIntent: (SessionIntent) -> Unit,
+    onSettingsIntent: (SettingsIntent) -> Unit,
+    onOpenMcpSettings: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val locked = state.configurationLocked
+    val piCoordinator: PiInstallCoordinator = koinInject()
+    val projectRepository: ProjectRepository = koinInject()
+
     var isCustomPack by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        isCustomPack = withContext(Dispatchers.IO) {
-            ResourcePackManager.isCustomPackInstalled()
+    var showReinstallConfirm by remember { mutableStateOf(false) }
+    var showDebugConfirm by remember { mutableStateOf(false) }
+
+    // Auto-expand developer drawer if user explicitly searches for a developer anchor.
+    val devSearchReveal = anchorRevealToken(SettingAnchors.REINSTALL_PI)
+        ?: anchorRevealToken(SettingAnchors.MCP_SETTINGS)
+        ?: anchorRevealToken(SettingAnchors.DEBUG_MODE)
+    LaunchedEffect(devSearchReveal) {
+        if (devSearchReveal != null && !settingsState.developerModeEnabled) {
+            onSettingsIntent(SettingsIntent.SetDeveloperModeEnabled(true))
+        }
+    }
+
+    LaunchedEffect(settingsState.developerModeEnabled) {
+        if (settingsState.developerModeEnabled) {
+            isCustomPack = withContext(Dispatchers.IO) {
+                ResourcePackManager.isCustomPackInstalled()
+            }
         }
     }
 
@@ -187,52 +318,118 @@ internal fun PetitToolsSection(
         }
     }
 
-    MaaSettingsSection(title = stringResource(R.string.settings_petit_section)) {
-        MaaSettingNavRow(
-            title = stringResource(R.string.fishing_stats_entry_title),
-            icon = MaaIcons.Telemetry,
-            description = if (fishingStats.totalCatches > 0) {
-                stringResource(
-                    R.string.fishing_stats_settings_summary,
-                    todayCatches,
-                    fishingStats.totalCatches,
-                    String.format(Locale.US, "%.1f", fishingStats.estimatedCatchesPerHour),
+    MaaSettingsSection(
+        title = "开发者模式",
+        revealToken = sectionRevealToken(SettingsSections.MCP) ?: sectionRevealToken(SettingsSections.PI),
+    ) {
+        MaaSettingSwitchRow(
+            title = "启用开发者与高级调优工具",
+            icon = MaaIcons.Debug,
+            description = "常规挂机自动适配全面屏与安全区，无需开启；仅调试 MCP、热换资源包或手动覆写锚点时展开",
+            checked = settingsState.developerModeEnabled,
+            onCheckedChange = { onSettingsIntent(SettingsIntent.SetDeveloperModeEnabled(it)) },
+        )
+
+        AnimatedVisibility(visible = settingsState.developerModeEnabled) {
+            Column {
+                SettingSearchTarget(SettingAnchors.MCP_SETTINGS) {
+                    MaaSettingNavRow(
+                        title = stringResource(R.string.mcp_settings_entry_title),
+                        icon = MaaIcons.FrameworkVersion,
+                        description = stringResource(R.string.mcp_settings_entry_desc),
+                        onClick = onOpenMcpSettings,
+                    )
+                }
+                SettingSearchTarget(SettingAnchors.DEBUG_MODE) {
+                    MaaSettingSwitchRow(
+                        title = stringResource(R.string.settings_debug_mode),
+                        icon = MaaIcons.Debug,
+                        info = stringResource(R.string.settings_debug_mode_desc),
+                        checked = state.debugMode,
+                        onCheckedChange = { enabled ->
+                            if (enabled) showDebugConfirm = true
+                            else onIntent(SessionIntent.SetDebugMode(false))
+                        },
+                    )
+                }
+                DatasetCaptureSection(state = state, onIntent = onIntent)
+                MaaSettingNavRow(
+                    title = stringResource(R.string.settings_calibration_mode),
+                    icon = Icons.Outlined.CropFree,
+                    description = "仅异形屏自动适配异常时手动覆写（默认运行时自动探测安全区与黑边）",
+                    onClick = { CalibrationActivity.launch(context) },
                 )
-            } else {
-                stringResource(R.string.fishing_stats_entry_desc)
-            },
-            onClick = onOpenFishingStats,
-        )
-        MaaSettingNavRow(
-            title = stringResource(R.string.settings_calibration_mode),
-            icon = Icons.Outlined.CropFree,
-            info = stringResource(R.string.settings_calibration_mode_desc),
-            onClick = { CalibrationActivity.launch(context) },
-        )
-        MaaSettingNavRow(
-            title = stringResource(R.string.settings_respack_import),
-            icon = Icons.Outlined.FolderZip,
-            info = stringResource(
-                if (isCustomPack) R.string.settings_respack_source_custom
-                else R.string.settings_respack_source_bundled,
-            ),
-            enabled = !locked && !importing,
-            onClick = { importPackLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
-        )
-        MaaSettingNavRow(
-            title = stringResource(R.string.settings_respack_restore),
-            icon = Icons.Outlined.Restore,
-            info = stringResource(R.string.settings_respack_restore_desc),
-            enabled = !locked && !importing,
-            onClick = {
-                isCustomPack = false
-                onRestoreBundled()
-            },
-        )
-        MaaSettingRow(
-            title = stringResource(R.string.settings_volume_estop),
-            icon = Icons.AutoMirrored.Outlined.ScreenShare,
-            info = stringResource(R.string.settings_volume_estop_desc),
-        )
+                MaaSettingNavRow(
+                    title = stringResource(R.string.settings_respack_import),
+                    icon = Icons.Outlined.FolderZip,
+                    info = stringResource(
+                        if (isCustomPack) R.string.settings_respack_source_custom
+                        else R.string.settings_respack_source_bundled,
+                    ),
+                    enabled = !locked && !importing,
+                    onClick = { importPackLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
+                )
+                MaaSettingNavRow(
+                    title = stringResource(R.string.settings_respack_restore),
+                    icon = Icons.Outlined.Restore,
+                    info = stringResource(R.string.settings_respack_restore_desc),
+                    enabled = !locked && !importing,
+                    onClick = {
+                        isCustomPack = false
+                        onIntent(SessionIntent.ReinstallPi)
+                    },
+                )
+                SettingSearchTarget(SettingAnchors.REINSTALL_PI) {
+                    MaaSettingNavRow(
+                        title = stringResource(R.string.pi_reinstall_title),
+                        icon = MaaIcons.Reinstall,
+                        info = stringResource(R.string.pi_reinstall_desc),
+                        onClick = { showReinstallConfirm = true },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showReinstallConfirm) {
+        OpaqueTheme {
+            AlertDialog(
+                onDismissRequest = { showReinstallConfirm = false },
+                title = { Text(stringResource(R.string.dialog_reinstall_pi_title)) },
+                text = { Text(stringResource(R.string.dialog_reinstall_pi_message)) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showReinstallConfirm = false
+                        onIntent(SessionIntent.ReinstallPi)
+                    }) { Text(stringResource(R.string.dialog_confirm)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showReinstallConfirm = false }) {
+                        Text(stringResource(R.string.dialog_cancel))
+                    }
+                },
+            )
+        }
+    }
+
+    if (showDebugConfirm) {
+        OpaqueTheme {
+            AlertDialog(
+                onDismissRequest = { showDebugConfirm = false },
+                title = { Text(stringResource(R.string.dialog_enable_debug_title)) },
+                text = { Text(stringResource(R.string.dialog_enable_debug_message)) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showDebugConfirm = false
+                        onIntent(SessionIntent.SetDebugMode(true))
+                    }) { Text(stringResource(R.string.common_restart)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDebugConfirm = false }) {
+                        Text(stringResource(R.string.dialog_cancel))
+                    }
+                },
+            )
+        }
     }
 }

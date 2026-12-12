@@ -212,4 +212,12 @@ data class AppSettings(
     /** 定时的应用黑名单：逗号分隔的包名，见 [com.aliothmoon.maafw.runner.AppBlacklist] */
     @PrefKey(default = "")
     val scheduleAppBlacklist: String = "",
+
+    /** 42°C 降频 / 45°C 暂停的智能温控与风控硬熔断守卫开关 */
+    @PrefKey(default = "true")
+    val thermalGuardEnabled: String = "true",
+
+    /** 开发者模式：开启后在设置页底部显示 51 槽手动校准覆写、资源包热替换、数据采集与本地 MCP 调试 */
+    @PrefKey(default = "false")
+    val developerModeEnabled: String = "false",
 )

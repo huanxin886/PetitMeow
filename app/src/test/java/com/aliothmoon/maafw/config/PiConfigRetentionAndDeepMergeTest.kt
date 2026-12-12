@@ -246,15 +246,15 @@ class PiConfigRetentionAndDeepMergeTest {
         val stampJson = finalParam["_petit_stamp"]!!.jsonObject
         assertEquals(stamp.configHash, stampJson["configHash"]!!.jsonPrimitive.content)
 
-        val memRows = mutableListOf<LogEvent>()
+        val memRows = java.util.Collections.synchronizedList(mutableListOf<LogEvent>())
         val fakeBackend = object : SqliteLogBackend {
             override fun initializeSchema() = Unit
             override fun insertBatch(events: List<LogEvent>) {
-                memRows += events
+                synchronized(memRows) { memRows += events }
             }
-            override fun query(filter: LogQueryFilter): List<LogEvent> = memRows.toList()
+            override fun query(filter: LogQueryFilter): List<LogEvent> = synchronized(memRows) { memRows.toList() }
             override fun pruneOldestBeyond(maxRows: Int): Int = 0
-            override fun countAll(): Int = memRows.size
+            override fun countAll(): Int = synchronized(memRows) { memRows.size }
             override fun close() = Unit
         }
         val logStore = SingleWriterLogStore(backend = fakeBackend)
@@ -287,15 +287,17 @@ class PiConfigRetentionAndDeepMergeTest {
         val userEntry = composer.compose(splitEvents[1], id = 2L, atMillis = 101L, context = RunLogContext())
         assertNotNull(userEntry)
 
-        for (attempt in 0 until 20) {
-            if (memRows.any { it.module == MODULE_CONFIG_ACK }) break
-            delay(10)
+        for (attempt in 0 until 40) {
+            val hasAck = synchronized(memRows) { memRows.any { it.module == MODULE_CONFIG_ACK } }
+            if (hasAck) break
+            delay(15)
         }
         engaged.release.invoke(RunEndReason.Ran(ExecutionResult.Completed(emptyList())))
 
-        assertTrue(memRows.any { it.module == MODULE_CONFIG_DISPATCH && it.configHash == stamp.configHash })
+        val snapshot = logStore.query(LogQueryFilter())
+        assertTrue(snapshot.any { it.module == MODULE_CONFIG_DISPATCH && it.configHash == stamp.configHash })
         assertTrue(
-            memRows.any {
+            snapshot.any {
                 it.module == MODULE_CONFIG_ACK &&
                     it.level == LogLevel.INFO &&
                     it.configHash == stamp.configHash

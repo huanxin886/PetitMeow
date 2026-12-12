@@ -118,9 +118,15 @@ class RunLogComposer(
         // 原生 agent 结构化进度行（@@PETIT:INFO|OK|WARN|ERR@@）与指标行（@@PETIT:METRIC@@）
         // 指标行仅更新实时遥测快照，不刷入用户日志行也不计入原始日志洪泛滑窗
         if (!event.fromStderr) {
-            // 训练数据采集请求与配置生效回执：与指标行一样是机器协议，不进用户日志也不计入洪泛滑窗
+            // 训练数据采集请求、配置生效回执与风控硬熔断：与指标行一样先过机器协议检查
             if (DatasetCaptureBus.onShotLine(event.line)) return null
             if (PiConfigAckBus.onAckLine(event.line)) return null
+            if (AutoOpsRiskBus.inspectAgentLine(event.line)) {
+                val payload = event.line.trim().removePrefix(
+                    io.github.huanxin886.petitmeow.core.ops.RiskPopupCircuitBreaker.PETIT_RISK_PREFIX,
+                ).trim()
+                return Composed(RunLogKind.Error, uiTextFromProject("风控硬熔断：$payload"))
+            }
             if (isPetitMetricLine(event.line)) {
                 parsePetitMetricLine(event.line)?.let { payload -> onMetric?.invoke(payload) }
                 return null

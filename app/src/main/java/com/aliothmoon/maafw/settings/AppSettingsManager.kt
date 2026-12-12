@@ -101,6 +101,8 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                     updateChannel to AppSettings::updateChannel,
                     updateSource to AppSettings::updateSource,
                     pipOnHome to AppSettings::pipOnHome,
+                    thermalGuardEnabled to AppSettings::thermalGuardEnabled,
+                    developerModeEnabled to AppSettings::developerModeEnabled,
                 )
             }
 
@@ -222,6 +224,12 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     private val _scheduleAppBlacklist = MutableStateFlow(parsePackageList(defaults.scheduleAppBlacklist))
     override val scheduleAppBlacklist: StateFlow<Set<String>> = _scheduleAppBlacklist.asStateFlow()
 
+    private val _thermalGuardEnabled = MutableStateFlow(defaults.thermalGuardEnabled.toBoolean())
+    override val thermalGuardEnabled: StateFlow<Boolean> = _thermalGuardEnabled.asStateFlow()
+
+    private val _developerModeEnabled = MutableStateFlow(defaults.developerModeEnabled.toBoolean())
+    override val developerModeEnabled: StateFlow<Boolean> = _developerModeEnabled.asStateFlow()
+
     init {
         // 一处 collect 铺开到各字段，而不是每个字段各起一条 stateIn：
         // 那样 loaded 置位与各字段拿到首值是两件并发的事，早读的人仍可能读到默认值
@@ -258,6 +266,8 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _pipOnHome.value = s.pipOnHome.toBoolean()
                 _mirrorchyanCdk.value = s.mirrorchyanCdk
                 _scheduleAppBlacklist.value = parsePackageList(s.scheduleAppBlacklist)
+                _thermalGuardEnabled.value = s.thermalGuardEnabled.toBoolean()
+                _developerModeEnabled.value = s.developerModeEnabled.toBoolean()
                 // 必须是最后一行：置位即宣告上面全部就位
                 _loaded.value = true
             }
@@ -440,6 +450,14 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 prefs[scheduleAppBlacklist] = next.joinToString(",")
             }
         }
+    }
+
+    override suspend fun setThermalGuardEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[thermalGuardEnabled] = enabled.toString() }
+    }
+
+    override suspend fun setDeveloperModeEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[developerModeEnabled] = enabled.toString() }
     }
 
     /** 导出配置带走的那几项，键是 DataStore 里的键名；没写过的项按默认值导出，文件里一眼看得全 */

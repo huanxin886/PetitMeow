@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <vector>
 
 #include "petit/coastal/coastal_obstacle_avoidance.hpp"
@@ -211,8 +212,34 @@ bool emit_pi_config_ack_if_present(const TaskContext& ctx,
     return true;
 }
 
+void emit_risk_circuit_breaker(const TaskContext& ctx,
+                               std::string_view category,
+                               std::string_view detail) {
+    if (ctx.touch != nullptr) {
+        ctx.touch->release_all();
+    }
+    std::string clean;
+    clean.reserve(category.size() + detail.size() + 4);
+    clean.append(category.empty() ? std::string_view("explicit_risk") : category);
+    if (!detail.empty()) {
+        clean.append(": ");
+        for (char c : detail) {
+            if (c == '\r') continue;
+            clean.push_back((c == '\n') ? ' ' : c);
+        }
+    }
+    ctx.emit_log(std::string(kPetitRiskPrefix) + clean);
+    ctx.post_stop();
+}
+
 CoastalMicroConfig CoastalMicroConfig::from_json(std::string_view json_text) {
     CoastalMicroConfig cfg{};
+    if (const char* env_stride = std::getenv("PETIT_THERMAL_STRIDE"); env_stride != nullptr) {
+        const int parsed_stride = std::atoi(env_stride);
+        if (parsed_stride >= 1) {
+            cfg.thermal_infer_stride = std::clamp(parsed_stride, 1, 6);
+        }
+    }
     if (json_text.empty()) {
         return cfg;
     }
@@ -251,6 +278,9 @@ CoastalMicroConfig CoastalMicroConfig::from_json(std::string_view json_text) {
     }
     if (const auto* v = obj.find("use_onnx"); v != nullptr && v->is_bool()) {
         cfg.use_onnx = v->as_bool(false);
+    }
+    if (const auto* v = obj.find("thermal_infer_stride"); v != nullptr && v->is_number()) {
+        cfg.thermal_infer_stride = std::clamp(v->as_int(1), 1, 6);
     }
     if (const auto* v = obj.find("target_quality"); v != nullptr && v->is_string()) {
         cfg.target_quality = v->as_string();
@@ -363,9 +393,11 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx, const CoastalMicroC
             }
         }
 
-        // 2. Ocean + wooden pier segmentation (Tier-0 static CV primary, optional ONNX when enabled).
+        // 2. Ocean + wooden pier segmentation (Tier-0 static CV primary, optional ONNX gated by thermal stride).
+        const int eff_stride = std::clamp(cfg.thermal_infer_stride, 1, 6);
+        const bool allow_onnx_this_tick = cfg.use_onnx && (((res.ticks_executed - 1) % eff_stride) == 0);
         const CoastalSegmenterAI* seg_ai =
-            (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->segmenter.ready())
+            (allow_onnx_this_tick && ctx.coastal_ai != nullptr && ctx.coastal_ai->segmenter.ready())
                 ? &ctx.coastal_ai->segmenter
                 : nullptr;
         OceanSegmentResult ocean_seg;
@@ -387,7 +419,7 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx, const CoastalMicroC
         std::vector<FishShadow> fish_720;
         if (cfg.mode == CoastalMicroMode::FishingSlice && ocean_seg.ocean_ratio >= 0.08) {
             const FishDetectorOnnx* fish_ai =
-                (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
+                (allow_onnx_this_tick && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
                     ? &ctx.coastal_ai->fish
                     : nullptr;
             const auto raw_fish = detect_fish_shadows(frame.view(),
@@ -395,7 +427,7 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx, const CoastalMicroC
                                                       &ocean_seg,
                                                       ctx.nn_detect,
                                                       ctx.fish_detector,
-                                                      cfg.use_onnx,
+                                                      allow_onnx_this_tick,
                                                       std::nullopt,
                                                       cfg.target_quality,
                                                       fish_ai,

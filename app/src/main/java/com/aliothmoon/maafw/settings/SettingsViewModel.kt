@@ -132,6 +132,10 @@ class SettingsViewModel(
         )
     }.combine(appSettings.uiScale) { base, uiScale ->
         base.copy(uiScale = uiScale)
+    }.combine(appSettings.thermalGuardEnabled) { base, thermalGuard ->
+        base.copy(thermalGuardEnabled = thermalGuard)
+    }.combine(appSettings.developerModeEnabled) { base, devMode ->
+        base.copy(developerModeEnabled = devMode)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -201,6 +205,14 @@ class SettingsViewModel(
 
             is SettingsIntent.SetUiScale -> viewModelScope.launch {
                 appSettings.setUiScale(intent.scale)
+            }
+
+            is SettingsIntent.SetThermalGuardEnabled -> viewModelScope.launch {
+                appSettings.setThermalGuardEnabled(intent.enabled)
+            }
+
+            is SettingsIntent.SetDeveloperModeEnabled -> viewModelScope.launch {
+                appSettings.setDeveloperModeEnabled(intent.enabled)
             }
 
             SettingsIntent.CheckUpdate -> viewModelScope.launch { checkUpdate() }

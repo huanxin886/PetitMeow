@@ -272,6 +272,14 @@ val runnerModule = module {
                     runnerPort = get(),
                     scope = get(named<AppCoroutineScope>()),
                 ),
+                com.aliothmoon.maafw.runner.AutoOpsGuardHook(
+                    settings = get<AppSettingsManager>(),
+                    runnerPort = get(),
+                    logStore = get(),
+                    notifications = get(),
+                    thermalReader = com.aliothmoon.maafw.runner.AndroidBatteryThermalReader(androidContext()),
+                    scope = get(named<AppCoroutineScope>()),
+                ),
             ),
             runMode = {
                 val settings = get<AppSettingsManager>()

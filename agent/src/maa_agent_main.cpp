@@ -65,10 +65,11 @@ void log_user(const char* level, std::string_view msg) {
 }
 
 void log_from_ctx(std::string_view msg) {
-    // 采集请求、配置回执与指标行同属机器协议，原样输出，不要包成 @@PETIT:INFO@@ 污染结构化行
+    // 采集请求、配置回执、风控硬熔断与指标行同属机器协议，原样输出，不要包成 @@PETIT:INFO@@ 污染结构化行
     if (msg.rfind("@@PETIT:METRIC@@ ", 0) == 0 ||
         msg.rfind("@@PETIT:SHOT@@ ", 0) == 0 ||
-        msg.rfind("@@PETIT:CONFIG_ACK@@ ", 0) == 0) {
+        msg.rfind("@@PETIT:CONFIG_ACK@@ ", 0) == 0 ||
+        msg.rfind("@@PETIT:RISK@@ ", 0) == 0) {
         std::fwrite(msg.data(), 1, msg.size(), stdout);
         std::fputc('\n', stdout);
         std::fflush(stdout);

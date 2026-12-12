@@ -173,6 +173,19 @@ internal fun TaskWorkspace(
             showLogToggle = showLogToggle,
         )
 
+        SilentReadinessAndThermalStrip(
+            state = state,
+            onIntent = onIntent,
+        )
+
+        if (!locked && (!logOpen || !logExpandedFull)) {
+            QuickScenarioPresetStrip(
+                state = state,
+                locked = locked,
+                onIntent = onIntent,
+            )
+        }
+
         LiveProgressStrip(
             metricsFlow = liveMetricsState,
             running = locked,

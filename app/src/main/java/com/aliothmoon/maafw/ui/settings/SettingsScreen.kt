@@ -219,23 +219,45 @@ fun SettingsScreen(
                 },
                 verticalArrangement = Arrangement.spacedBy(MaaTheme.style.sectionSpacing),
             ) {
-                UpdateSection(settingsState, onSettingsIntent)
-                LogSection(state, onIntent, onOpenRunLogArchive, onOpenAppLog, onExportLogs)
-                TaskSettingsGroup(state, onIntent)
-                DisplaySection(state, settingsState, onIntent, onSettingsIntent, onOpenWallpaper)
-                RunDurationSection(settingsState, onSettingsIntent)
-                NotificationSection(onOpenNotificationSettings)
-                BackupSection(onConfigBackup)
-                PiSection(onIntent)
-                PetitToolsSection(
-                    locked = state.configurationLocked,
-                    onRestoreBundled = { onIntent(SessionIntent.ReinstallPi) },
+                // 1. 性能与温控守卫（温控/风控硬熔断、虚拟屏分辨率、时长上限、钓鱼统计、内置 AI）
+                PerformanceAndOpsSection(
+                    state = state,
+                    settingsState = settingsState,
+                    onIntent = onIntent,
+                    onSettingsIntent = onSettingsIntent,
                     onOpenFishingStats = onOpenFishingStats,
+                    onOpenAiSettings = onOpenAiSettings,
                 )
-                McpSection(onOpenMcpSettings)
-                AiSection(onOpenAiSettings)
+                RunDurationSection(settingsState, onSettingsIntent)
+
+                // 2. 运行方式与权限（后端选择 + 就地授权条 + 后台/前台运行行为）
                 OtherSection(state, settingsState, onIntent, onSettingsIntent)
+                TaskSettingsGroup(state, onIntent)
+
+                // 3. 外观与通知提醒（暖纸主题抽屉、字号缩放、壁纸、画中画与推送提醒）
+                DisplaySection(
+                    state = state,
+                    settingsState = settingsState,
+                    onIntent = onIntent,
+                    onSettingsIntent = onSettingsIntent,
+                    onOpenWallpaper = onOpenWallpaper,
+                    onOpenNotificationSettings = onOpenNotificationSettings,
+                )
+
+                // 4. 备份、诊断日志与关于（配置导入导出、脱敏日志归档导出、更新与版本信息）
+                BackupSection(onConfigBackup)
+                LogSection(state, onIntent, onOpenRunLogArchive, onOpenAppLog, onExportLogs)
+                UpdateSection(settingsState, onSettingsIntent)
                 AboutSection(state)
+
+                // 默认收起的开发者模式（51 槽手动校准覆写、资源包热替换、重解 PI、数据集采集、MCP 调试）
+                DeveloperModeSection(
+                    state = state,
+                    settingsState = settingsState,
+                    onIntent = onIntent,
+                    onSettingsIntent = onSettingsIntent,
+                    onOpenMcpSettings = onOpenMcpSettings,
+                )
                 PoweredByFooter()
             }
         }
@@ -250,10 +272,12 @@ private fun DisplaySection(
     onIntent: (SessionIntent) -> Unit,
     onSettingsIntent: (SettingsIntent) -> Unit,
     onOpenWallpaper: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
 ) {
     MaaSettingsSection(
-        title = stringResource(R.string.settings_section_display),
-        revealToken = sectionRevealToken(SettingsSections.DISPLAY),
+        title = "外观与通知提醒",
+        revealToken = sectionRevealToken(SettingsSections.DISPLAY)
+            ?: sectionRevealToken(SettingsSections.NOTIFICATION),
     ) {
         SettingSearchTarget(SettingAnchors.THEME) {
             val modes = listOf(
@@ -293,6 +317,24 @@ private fun DisplaySection(
                 title = stringResource(R.string.wallpaper_title),
                 icon = MaaIcons.Wallpaper,
                 onClick = onOpenWallpaper,
+            )
+        }
+        if (PipController.isSupported(LocalContext.current)) {
+            SettingSearchTarget(SettingAnchors.PIP_ON_HOME) {
+                MaaSettingSwitchRow(
+                    title = stringResource(R.string.settings_pip_on_home),
+                    icon = MaaIcons.PictureInPicture,
+                    info = stringResource(R.string.settings_pip_on_home_desc),
+                    checked = settingsState.pipOnHome,
+                    onCheckedChange = { onSettingsIntent(SettingsIntent.SetPipOnHome(it)) },
+                )
+            }
+        }
+        SettingSearchTarget(SettingAnchors.NOTIFICATION_SETTINGS) {
+            MaaSettingNavRow(
+                title = stringResource(R.string.notification_settings_title),
+                icon = MaaIcons.Notification,
+                onClick = onOpenNotificationSettings,
             )
         }
         SettingSearchTarget(SettingAnchors.LANGUAGE) {
@@ -605,64 +647,6 @@ private fun LanguageChoice(state: SessionUiState, onIntent: (SessionIntent) -> U
     )
 }
 
-/** 只是入口；档位与渠道都在二级页面里改，不参与运行锁定 */
-@Composable
-private fun NotificationSection(onOpen: () -> Unit) {
-    MaaSettingsSection(
-        title = stringResource(R.string.settings_section_notification),
-        revealToken = sectionRevealToken(SettingsSections.NOTIFICATION),
-    ) {
-        SettingSearchTarget(SettingAnchors.NOTIFICATION_SETTINGS) {
-            MaaSettingNavRow(
-                title = stringResource(R.string.notification_settings_title),
-                icon = MaaIcons.Notification,
-                onClick = onOpen,
-            )
-        }
-    }
-}
-
-/** 独立外部 MCP 本地控制桥入口（与内置 BYOK AI 助手完全独立） */
-@Composable
-private fun McpSection(onOpen: () -> Unit) {
-    MaaSettingsSection(
-        title = stringResource(R.string.mcp_settings_title),
-        revealToken = sectionRevealToken(SettingsSections.MCP),
-    ) {
-        SettingSearchTarget(SettingAnchors.MCP_SETTINGS) {
-            MaaSettingNavRow(
-                title = stringResource(R.string.mcp_settings_entry_title),
-                icon = MaaIcons.FrameworkVersion,
-                description = stringResource(R.string.mcp_settings_entry_desc),
-                onClick = onOpen,
-            )
-        }
-    }
-}
-
-/** 独立 BYOK AI 助手入口（与外部 MCP 服务零耦合） */
-@Composable
-private fun AiSection(onOpen: () -> Unit) {
-    MaaSettingsSection(
-        title = stringResource(R.string.ai_settings_title),
-        revealToken = sectionRevealToken(SettingsSections.AI),
-    ) {
-        SettingSearchTarget(SettingAnchors.AI_SETTINGS) {
-            MaaSettingNavRow(
-                title = stringResource(R.string.ai_settings_entry_title),
-                icon = MaaIcons.Contact,
-                description = stringResource(R.string.ai_settings_entry_desc),
-                onClick = onOpen,
-            )
-        }
-    }
-}
-
-/**
- * 三个入口都是「离开这一页」，不带任何开关，因此不参与运行锁定
- *
- * 调试模式并在这里（对齐 MaaMeow）：它管的就是日志详略，跟运行行为无关
- */
 @Composable
 private fun LogSection(
     state: SessionUiState,
@@ -671,7 +655,6 @@ private fun LogSection(
     onOpenAppLog: () -> Unit,
     onExportLogs: () -> Unit,
 ) {
-    var showEnableConfirm by remember { mutableStateOf(false) }
     MaaSettingsSection(
         title = stringResource(R.string.settings_section_log),
         revealToken = sectionRevealToken(SettingsSections.LOG),
@@ -697,45 +680,12 @@ private fun LogSection(
                 onClick = onExportLogs,
             )
         }
-        // 启用走确认弹窗，确认即落盘 + 重启 App（对齐 MaaMeow）；关闭直接关
-        SettingSearchTarget(SettingAnchors.DEBUG_MODE) {
-            MaaSettingSwitchRow(
-                title = stringResource(R.string.settings_debug_mode),
-                icon = MaaIcons.Debug,
-                info = stringResource(R.string.settings_debug_mode_desc),
-                checked = state.debugMode,
-                onCheckedChange = { enabled ->
-                    if (enabled) showEnableConfirm = true
-                    else onIntent(SessionIntent.SetDebugMode(false))
-                },
-            )
-        }
         SettingSearchTarget(SettingAnchors.SAVE_ON_ERROR) {
             MaaSettingSwitchRow(
                 title = stringResource(R.string.settings_save_on_error),
                 icon = MaaIcons.DebugImage,
                 checked = state.saveOnError,
                 onCheckedChange = { enabled -> onIntent(SessionIntent.SetSaveOnError(enabled)) },
-            )
-        }
-    }
-    if (showEnableConfirm) {
-        OpaqueTheme {
-            AlertDialog(
-                onDismissRequest = { showEnableConfirm = false },
-                title = { Text(stringResource(R.string.dialog_enable_debug_title)) },
-                text = { Text(stringResource(R.string.dialog_enable_debug_message)) },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showEnableConfirm = false
-                        onIntent(SessionIntent.SetDebugMode(true))
-                    }) { Text(stringResource(R.string.common_restart)) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showEnableConfirm = false }) {
-                        Text(stringResource(R.string.dialog_cancel))
-                    }
-                },
             )
         }
     }
@@ -769,50 +719,6 @@ private fun BackupSection(onConfigBackup: (ConfigBackupAction) -> Unit) {
                 title = stringResource(R.string.config_import_share_code_title),
                 icon = MaaIcons.ShareCode,
                 onClick = { onConfigBackup(ConfigBackupAction.PasteShareCode) },
-            )
-        }
-    }
-}
-
-/**
- * 重解 PI 的手动出口
- *
- * 平时只有 versionCode 变了才重解；PI 在仓库外，「只换 PI 没换版本号」就得从这里手动来一次
- * （docs/privileged-runtime.md §9 的已知空档）。运行中由 ViewModel 的 guarded 挡下并给提示
- */
-@Composable
-private fun PiSection(onIntent: (SessionIntent) -> Unit) {
-    var showConfirm by remember { mutableStateOf(false) }
-    MaaSettingsSection(
-        title = stringResource(R.string.settings_section_pi),
-        revealToken = sectionRevealToken(SettingsSections.PI),
-    ) {
-        SettingSearchTarget(SettingAnchors.REINSTALL_PI) {
-            MaaSettingNavRow(
-                title = stringResource(R.string.pi_reinstall_title),
-                icon = MaaIcons.Reinstall,
-                info = stringResource(R.string.pi_reinstall_desc),
-                onClick = { showConfirm = true },
-            )
-        }
-    }
-    if (showConfirm) {
-        OpaqueTheme {
-            AlertDialog(
-                onDismissRequest = { showConfirm = false },
-                title = { Text(stringResource(R.string.dialog_reinstall_pi_title)) },
-                text = { Text(stringResource(R.string.dialog_reinstall_pi_message)) },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showConfirm = false
-                        onIntent(SessionIntent.ReinstallPi)
-                    }) { Text(stringResource(R.string.dialog_confirm)) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showConfirm = false }) {
-                        Text(stringResource(R.string.dialog_cancel))
-                    }
-                },
             )
         }
     }
@@ -871,7 +777,7 @@ private fun OtherSection(
     // 同意后只弹一次；二次开启（开关直接拉）不重复打扰
     var telemetryThanksVisible by remember { mutableStateOf(false) }
     MaaSettingsSection(
-        title = stringResource(R.string.settings_section_other),
+        title = "运行后端与权限",
         revealToken = sectionRevealToken(SettingsSections.OTHER),
     ) {
         SettingSearchTarget(SettingAnchors.BACKEND) {
@@ -894,39 +800,6 @@ private fun OtherSection(
                     }
                 },
             )
-        }
-        SettingSearchTarget(SettingAnchors.RESOLUTION) {
-            MaaSettingRow(
-                title = stringResource(R.string.settings_resolution),
-                icon = MaaIcons.Resolution,
-                // 预设来自打包配方，label 语言无关；具体尺寸与 dpi 放同行右侧，同页面缩放
-                value = stringResource(
-                    R.string.settings_resolution_detail,
-                    state.resolutionPreset.resolution.width,
-                    state.resolutionPreset.resolution.height,
-                    state.resolutionPreset.dpi,
-                ),
-                enabled = !locked,
-                footer = {
-                    MaaSingleChoiceFlow(
-                        options = ResolutionPresets.available.map { it to it.label },
-                        selected = state.resolutionPreset,
-                        enabled = !locked,
-                        onSelect = { onIntent(SessionIntent.SetResolutionPreset(it)) },
-                    )
-                },
-            )
-        }
-        if (PipController.isSupported(LocalContext.current)) {
-            SettingSearchTarget(SettingAnchors.PIP_ON_HOME) {
-                MaaSettingSwitchRow(
-                    title = stringResource(R.string.settings_pip_on_home),
-                    icon = MaaIcons.PictureInPicture,
-                    info = stringResource(R.string.settings_pip_on_home_desc),
-                    checked = settingsState.pipOnHome,
-                    onCheckedChange = { onSettingsIntent(SettingsIntent.SetPipOnHome(it)) },
-                )
-            }
         }
         SettingSearchTarget(SettingAnchors.TELEMETRY) {
             val telemetryContext = LocalContext.current
@@ -998,8 +871,6 @@ private fun OtherSection(
             description = stringResource(R.string.settings_telemetry_privacy_entry_desc),
             onClick = { telemetryInfoVisible = true },
         )
-        // 训练数据采集：与遥测完全独立的一条链路，只写本机
-        DatasetCaptureSection(state = state, onIntent = onIntent)
     }
 
     if (telemetryConsentVisible) {

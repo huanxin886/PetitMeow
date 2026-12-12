@@ -155,4 +155,16 @@ class FakeAppSettingsGateway : AppSettingsGateway {
     override suspend fun setPipOnHome(enabled: Boolean) {
         pipOnHome.value = enabled
     }
+
+    override val thermalGuardEnabled = MutableStateFlow(true)
+
+    override suspend fun setThermalGuardEnabled(enabled: Boolean) {
+        thermalGuardEnabled.value = enabled
+    }
+
+    override val developerModeEnabled = MutableStateFlow(false)
+
+    override suspend fun setDeveloperModeEnabled(enabled: Boolean) {
+        developerModeEnabled.value = enabled
+    }
 }

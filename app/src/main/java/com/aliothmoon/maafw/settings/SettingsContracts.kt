@@ -27,6 +27,8 @@ data class SettingsUiState(
     val runDurationLimitMinutes: Int = RunDurationLimit.DEFAULT_MINUTES,
     /** 页面缩放的存储值；[com.aliothmoon.maafw.theme.UiScale.AUTO] 为自动 */
     val uiScale: Int = UiScale.AUTO,
+    val thermalGuardEnabled: Boolean = true,
+    val developerModeEnabled: Boolean = false,
 )
 
 data class UpdatePanelState(
@@ -105,6 +107,8 @@ sealed interface SettingsIntent {
     data class SetRunDurationLimitEnabled(val enabled: Boolean) : SettingsIntent
     data class SetRunDurationLimitMinutes(val minutes: Int) : SettingsIntent
     data class SetUiScale(val scale: Int) : SettingsIntent
+    data class SetThermalGuardEnabled(val enabled: Boolean) : SettingsIntent
+    data class SetDeveloperModeEnabled(val enabled: Boolean) : SettingsIntent
     data object CheckUpdate : SettingsIntent
     data object DownloadUpdate : SettingsIntent
     data object CancelDownload : SettingsIntent

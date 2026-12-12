@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.ops.RiskPopupCircuitBreaker
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
 
 /**
@@ -52,7 +53,8 @@ internal fun parseStructuredAgentLine(line: String): ParsedAgentLine? {
 private fun isStructuredLine(line: String): Boolean =
     parseStructuredAgentLine(line) != null ||
         isPetitMetricLine(line) ||
-        PiPipelineDeepMerger.isConfigAckLine(line)
+        PiPipelineDeepMerger.isConfigAckLine(line) ||
+        RiskPopupCircuitBreaker.isExplicitRiskLine(line)
 
 /**
  * 特权进程按窗口攒批，一批里可能前一行是终端日志、后一行就是写给用户看的 HTML 或结构化进度行，

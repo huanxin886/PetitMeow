@@ -6,6 +6,7 @@ import com.aliothmoon.maafw.runner.ResolutionPreset
 import com.aliothmoon.maafw.theme.ThemeStyle
 import com.aliothmoon.maafw.update.UpdateChannel
 import com.aliothmoon.maafw.update.UpdateSource
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -100,4 +101,16 @@ interface AppSettingsGateway {
     val scheduleAppBlacklist: StateFlow<Set<String>>
     suspend fun setScheduleAppBlacklisted(packageName: String, blacklisted: Boolean)
 
+    val thermalGuardEnabled: StateFlow<Boolean>
+        get() = DEFAULT_THERMAL_GUARD_FLOW
+    suspend fun setThermalGuardEnabled(enabled: Boolean) = Unit
+
+    val developerModeEnabled: StateFlow<Boolean>
+        get() = DEFAULT_DEV_MODE_FLOW
+    suspend fun setDeveloperModeEnabled(enabled: Boolean) = Unit
+
+    companion object {
+        private val DEFAULT_THERMAL_GUARD_FLOW = MutableStateFlow(true)
+        private val DEFAULT_DEV_MODE_FLOW = MutableStateFlow(false)
+    }
 }
