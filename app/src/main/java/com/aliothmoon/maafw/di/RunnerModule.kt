@@ -226,7 +226,10 @@ val runnerModule = module {
                     },
                 ),
                 SessionLogHook(get()),
-                SqliteRunTelemetryHook(get()),
+                SqliteRunTelemetryHook(
+                    logStore = get(),
+                    scope = get(named<AppCoroutineScope>()),
+                ),
                 TelemetryHook(get()),
                 NotificationHook(get()),
                 PrivilegedConnectHook(

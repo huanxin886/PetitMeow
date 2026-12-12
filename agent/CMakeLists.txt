@@ -38,6 +38,7 @@ add_library(petit_core STATIC
     src/coastal/coastal_obstacle_avoidance.cpp
     src/coastal/smooth_turn_servo.cpp
     src/coastal/mobile_cast_controller.cpp
+    src/coastal/coastal_micro_runner.cpp
     src/bobber_vision.cpp
     src/exploration_vision.cpp
     src/claim_vision.cpp

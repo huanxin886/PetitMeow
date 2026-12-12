@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "petit/bite_detector.hpp"
+#include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/dialogue_detector.hpp"
@@ -64,8 +65,10 @@ void log_user(const char* level, std::string_view msg) {
 }
 
 void log_from_ctx(std::string_view msg) {
-    // 采集请求与指标行同属机器协议，原样输出，不要包成 @@PETIT:INFO@@ 污染结构化行
-    if (msg.rfind("@@PETIT:METRIC@@ ", 0) == 0 || msg.rfind("@@PETIT:SHOT@@ ", 0) == 0) {
+    // 采集请求、配置回执与指标行同属机器协议，原样输出，不要包成 @@PETIT:INFO@@ 污染结构化行
+    if (msg.rfind("@@PETIT:METRIC@@ ", 0) == 0 ||
+        msg.rfind("@@PETIT:SHOT@@ ", 0) == 0 ||
+        msg.rfind("@@PETIT:CONFIG_ACK@@ ", 0) == 0) {
         std::fwrite(msg.data(), 1, msg.size(), stdout);
         std::fputc('\n', stdout);
         std::fflush(stdout);
@@ -706,7 +709,9 @@ MaaBool run_guarded(MaaContext* context,
             log_stderr(std::string(name) + ": 无法获取 MaaController");
             return 0;
         }
-        return fn(session.task_ctx, safe_sv(custom_action_param)) ? 1 : 0;
+        const std::string_view param_sv = safe_sv(custom_action_param);
+        (void)petit::coastal::emit_pi_config_ack_if_present(session.task_ctx, name, param_sv);
+        return fn(session.task_ctx, param_sv) ? 1 : 0;
     } catch (const std::exception& e) {
         log_stderr(std::string(name) + " 异常: " + e.what());
         return 0;
@@ -891,6 +896,19 @@ DEFINE_ACTION(act_island_map_update, "PetitIslandMapUpdate", true, {
 DEFINE_ACTION(act_auto_woodcutting, "PetitAutoWoodcutting", true, {
     return petit::run_auto_woodcutting(ctx, petit::nav::AutoWoodcuttingConfig::from_json(p));
 })
+DEFINE_ACTION(act_coastal_micro_step, "PetitCoastalMicroStep", true, {
+    const auto r = petit::coastal::run_coastal_micro_slice(
+        ctx, petit::coastal::CoastalMicroConfig::from_json(p));
+    const std::string line = std::string("海岸短周期步进 [") +
+                             petit::coastal::coastal_micro_outcome_to_string(r.outcome) + "]：" +
+                             r.message + "（ticks=" + std::to_string(r.ticks_executed) +
+                             "，钳子=" + std::to_string(r.tongs_caught) +
+                             "，抛竿=" + std::to_string(r.casts_released) +
+                             "，绕障=" + std::to_string(r.obstacle_bypasses) +
+                             "，掉头=" + std::to_string(r.turnarounds) + "）";
+    log_user(r.ok ? "INFO" : (ctx.should_stop() ? "WARN" : "ERR"), line);
+    return r.ok;
+})
 
 #undef DEFINE_ACTION
 
@@ -944,6 +962,7 @@ int main(int argc, char** argv) {
         {"PetitIslandMapInit", act_island_map_init},
         {"PetitIslandMapUpdate", act_island_map_update},
         {"PetitAutoWoodcutting", act_auto_woodcutting},
+        {"PetitCoastalMicroStep", act_coastal_micro_step},
     };
     for (const auto& reg : kActions) {
         if (!MaaAgentServerRegisterCustomAction(reg.name, reg.cb, &runtime)) {
@@ -952,7 +971,8 @@ int main(int argc, char** argv) {
         }
     }
 
-    log_diag(std::string("已注册 27 个自定义 Action，连接 MaaAgentClient identifier=") + identifier);
+    log_diag("已注册 " + std::to_string(std::size(kActions)) +
+             " 个自定义 Action，连接 MaaAgentClient identifier=" + identifier);
     if (!MaaAgentServerStartUp(identifier)) {
         log_stderr("MaaAgentServerStartUp 失败");
         return 1;

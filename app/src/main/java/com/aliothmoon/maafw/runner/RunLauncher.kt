@@ -295,7 +295,30 @@ class RunLauncher(
                 return halt.toBlocked()
             }
 
-            when (val command = runnerPort.start(plan, ctx.executionId)) {
+            val dispatchPlan = if (basePipelineNodes.isEmpty()) {
+                plan
+            } else {
+                plan.copy(
+                    tasks = plan.tasks.map { task ->
+                        val stamp = PiPipelineDeepMerger.stampTaskOverride(
+                            sessionId = ctx.executionId,
+                            taskName = task.taskName,
+                            entryNode = task.entry,
+                            mergedOverrides = task.pipelineOverrides,
+                        )
+                        task.copy(
+                            pipelineOverrides = PiPipelineDeepMerger.injectStampIntoOverrides(
+                                baseNodes = basePipelineNodes,
+                                entryNode = task.entry,
+                                mergedOverrides = task.pipelineOverrides,
+                                stamp = stamp,
+                            ),
+                        )
+                    },
+                )
+            }
+
+            when (val command = runnerPort.start(dispatchPlan, ctx.executionId)) {
                 RunnerCommandResult.Accepted -> accepted = true
                 is RunnerCommandResult.Rejected -> {
                     finalize(engaged, RunEndReason.NotRun(NotRunCause.Rejected, command.reason, command.error))

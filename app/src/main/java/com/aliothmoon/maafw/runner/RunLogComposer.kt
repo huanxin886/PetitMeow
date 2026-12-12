@@ -118,8 +118,9 @@ class RunLogComposer(
         // 原生 agent 结构化进度行（@@PETIT:INFO|OK|WARN|ERR@@）与指标行（@@PETIT:METRIC@@）
         // 指标行仅更新实时遥测快照，不刷入用户日志行也不计入原始日志洪泛滑窗
         if (!event.fromStderr) {
-            // 训练数据采集请求：与指标行一样是机器协议，不进用户日志也不计入洪泛滑窗
+            // 训练数据采集请求与配置生效回执：与指标行一样是机器协议，不进用户日志也不计入洪泛滑窗
             if (DatasetCaptureBus.onShotLine(event.line)) return null
+            if (PiConfigAckBus.onAckLine(event.line)) return null
             if (isPetitMetricLine(event.line)) {
                 parsePetitMetricLine(event.line)?.let { payload -> onMetric?.invoke(payload) }
                 return null

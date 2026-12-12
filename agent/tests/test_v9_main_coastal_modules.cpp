@@ -6,10 +6,13 @@
 #include <vector>
 
 #include "petit/coastal/coastal_contour_tracker.hpp"
+#include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/coastal/coastal_obstacle_avoidance.hpp"
 #include "petit/coastal/mobile_cast_controller.hpp"
 #include "petit/coastal/smooth_turn_servo.hpp"
 #include "petit/coastal/tongs_catch_detector.hpp"
+#include "petit/exploration_vision.hpp"
+#include "petit/json_lite.hpp"
 #include "petit/ort_session.hpp"
 
 namespace {
@@ -360,4 +363,130 @@ PETIT_TEST(v9_mobile_cast_controller_verify_escape_and_charge_loop) {
 
     // Ensure OrtRuntime symbol query remains linked cleanly alongside XNNPACK config upgrades.
     (void)OrtRuntime::instance().available();
+}
+
+
+namespace {
+
+class SequenceFrameSource final : public IFrameSource {
+public:
+    explicit SequenceFrameSource(std::vector<Image> frames) : frames_(std::move(frames)) {}
+
+    Result<Image> capture() override {
+        if (frames_.empty()) {
+            return Result<Image>::failure("no frames");
+        }
+        const std::size_t idx = std::min(cursor_, frames_.size() - 1);
+        ++cursor_;
+        return Result<Image>::success(frames_[idx].clone());
+    }
+
+private:
+    std::vector<Image> frames_;
+    std::size_t cursor_ = 0;
+};
+
+class RecordingTouchBackend final : public ITouchBackend {
+public:
+    int action_downs = 0;
+    int move_downs = 0;
+
+    bool touch_down(int contact, int, int, int) override {
+        if (contact == 2) ++action_downs;
+        if (contact == 0) ++move_downs;
+        return true;
+    }
+    bool touch_move(int, int, int, int) override { return true; }
+    bool touch_up(int) override { return true; }
+    bool click(int, int, int contact, int) override {
+        if (contact == 2) ++action_downs;
+        return true;
+    }
+    bool swipe(int, int, int, int, int, int, int) override { return true; }
+};
+
+class FakeClock final : public IClock {
+public:
+    double now_s() const override { return t_s_; }
+    void sleep_s(double seconds) override { t_s_ += std::max(0.0, seconds); }
+
+private:
+    double t_s_ = 100.0;
+};
+
+} // namespace
+
+PETIT_TEST(v9_pi_config_ack_and_short_cycle_micro_runner) {
+    // 1. Verify PiConfigAck formatting & emission from stamped custom_action_param JSON.
+    const std::string param_json = R"({
+        "max_catches": 15,
+        "target_quality": "gold",
+        "use_onnx": false,
+        "_petit_stamp": {
+            "sessionId": "exec-20261211-01",
+            "taskName": "CoastalFishing",
+            "configHash": "a1b2c3d4e5f6"
+        }
+    })";
+    const auto ack_line = format_pi_config_ack_line("PetitCoastalFishing", param_json);
+    EXPECT_TRUE(ack_line.has_value());
+    EXPECT_EQ(ack_line->rfind(std::string(kPetitConfigAckPrefix), 0), std::size_t{0});
+
+    const auto ack_obj = parse_json(ack_line->substr(kPetitConfigAckPrefix.size()));
+    EXPECT_TRUE(ack_obj.ok());
+    EXPECT_EQ(ack_obj.value.find("sessionId")->as_string(), std::string("exec-20261211-01"));
+    EXPECT_EQ(ack_obj.value.find("taskName")->as_string(), std::string("CoastalFishing"));
+    EXPECT_EQ(ack_obj.value.find("appliedConfigHash")->as_string(), std::string("a1b2c3d4e5f6"));
+    EXPECT_TRUE(ack_obj.value.find("ortAllowSpinningDisabled")->as_bool());
+    EXPECT_TRUE(ack_obj.value.find("appliedSummary")->as_string().find("target_quality=gold") !=
+                std::string::npos);
+
+    // Unstamped parameters must produce no machine ack noise.
+    EXPECT_FALSE(format_pi_config_ack_line("PetitCoastalFishing", R"({"max_catches":20})").has_value());
+
+    // 2. Short-cycle micro-runner: beachcombing slice catches yellow tongs prompt and returns immediately.
+    const Image tongs_tpl = make_synthetic_yellow_teardrop_icon(/*tongs_pattern=*/true);
+    Image beach_frame(1280, 720, PixelFormat::BGR24, 0);
+    beach_frame.fill_bgr(120, 142, 158);
+    composite_bgra_onto_bgr(beach_frame, tongs_tpl, 616, 285);
+
+    SequenceFrameSource tongs_frames({beach_frame});
+    RecordingTouchBackend touch_hw;
+    TouchGuard touch_guard(touch_hw, capability_for_backend(BackendMode::Shizuku));
+    FakeClock clock;
+    CoordMapper mapper(1280, 720);
+    VisionBundle vision;
+    vision.yellow_catch.set_tongs_template(tongs_tpl);
+
+    std::vector<std::string> emitted_logs;
+    TaskContext ctx{};
+    ctx.frames = &tongs_frames;
+    ctx.touch = &touch_guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.vision = &vision;
+    ctx.log = [&](std::string_view line) { emitted_logs.emplace_back(line); };
+
+    EXPECT_TRUE(emit_pi_config_ack_if_present(ctx, "PetitCoastalMicroStep", param_json));
+    EXPECT_EQ(static_cast<int>(emitted_logs.size()), 1);
+
+    const CoastalMicroConfig tongs_cfg = CoastalMicroConfig::from_json(
+        R"({"mode":"beachcombing","max_slice_s":8.0,"max_ticks":5,"enable_tongs":true})");
+    const CoastalMicroResult tongs_res = run_coastal_micro_slice(ctx, tongs_cfg);
+    EXPECT_TRUE(tongs_res.ok);
+    EXPECT_EQ(tongs_res.outcome, CoastalMicroOutcome::TongsCaught);
+    EXPECT_EQ(tongs_res.tongs_caught, 1);
+    EXPECT_TRUE(touch_hw.action_downs >= 1);
+
+    // 3. Lost-ocean frame hands off to macro coast navigation after 3 bounded ticks instead of looping forever.
+    Image inland_frame(1280, 720, PixelFormat::BGR24, 0);
+    inland_frame.fill_bgr(90, 125, 110);
+    SequenceFrameSource inland_frames({inland_frame});
+    ctx.frames = &inland_frames;
+    const CoastalMicroConfig lost_cfg = CoastalMicroConfig::from_json(
+        R"({"mode":"fishing","max_slice_s":5.0,"max_ticks":6,"enable_tongs":false})");
+    const CoastalMicroResult lost_res = run_coastal_micro_slice(ctx, lost_cfg);
+    EXPECT_TRUE(lost_res.ok);
+    EXPECT_EQ(lost_res.outcome, CoastalMicroOutcome::OceanLostNeedNav);
+    EXPECT_EQ(lost_res.ticks_executed, 3);
 }

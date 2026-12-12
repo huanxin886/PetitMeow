@@ -38,9 +38,13 @@ data class PiConfigAck(
  */
 object PiPipelineDeepMerger {
 
+    const val PETIT_CONFIG_ACK_PREFIX = "@@PETIT:CONFIG_ACK@@"
+    const val PETIT_STAMP_PARAM_KEY = "_petit_stamp"
+
     private val canonicalJson = Json {
         encodeDefaults = true
         explicitNulls = false
+        ignoreUnknownKeys = true
         prettyPrint = false
     }
 
@@ -140,6 +144,75 @@ object PiPipelineDeepMerger {
                 "Agent violated ORT no-double-spin invariant (session.intra_op.allow_spinning must be 0)",
             )
         }
+    }
+
+    /**
+     * Injects `_petit_stamp` into [entryNode]'s `custom_action_param` after [stamp] has been computed,
+     * allowing the C++ agent to echo a verifiable `@@PETIT:CONFIG_ACK@@` line without altering [stamp.configHash].
+     */
+    fun injectStampIntoOverrides(
+        baseNodes: Map<String, JsonObject>,
+        entryNode: String,
+        mergedOverrides: List<JsonObject>,
+        stamp: PiRunConfigStamp,
+    ): List<JsonObject> {
+        val baseEntry = baseNodes[entryNode]
+        val baseIsCustom = (baseEntry?.get("action") as? JsonPrimitive)?.content == "Custom" ||
+            baseEntry?.containsKey("custom_action_param") == true
+        val overrideHasCustomParam = mergedOverrides.any { patch ->
+            (patch[entryNode] as? JsonObject)?.containsKey("custom_action_param") == true
+        }
+        if (!baseIsCustom && !overrideHasCustomParam) {
+            return mergedOverrides
+        }
+
+        val stampObj = JsonObject(
+            mapOf(
+                "sessionId" to JsonPrimitive(stamp.sessionId),
+                "taskName" to JsonPrimitive(stamp.taskName),
+                "entryNode" to JsonPrimitive(stamp.entryNode),
+                "configHash" to JsonPrimitive(stamp.configHash),
+            ),
+        )
+        val baseCustomParam = (baseEntry?.get("custom_action_param") as? JsonObject) ?: JsonObject(emptyMap())
+        var combined = if (baseCustomParam.isNotEmpty()) {
+            JsonObject(
+                mapOf(
+                    entryNode to JsonObject(mapOf("custom_action_param" to baseCustomParam)),
+                ),
+            )
+        } else {
+            JsonObject(emptyMap())
+        }
+        for (patch in mergedOverrides) {
+            combined = deepMergeObjects(combined, patch)
+        }
+        val stampOnlyPatch = JsonObject(
+            mapOf(
+                entryNode to JsonObject(
+                    mapOf(
+                        "custom_action_param" to JsonObject(mapOf(PETIT_STAMP_PARAM_KEY to stampObj)),
+                    ),
+                ),
+            ),
+        )
+        combined = deepMergeObjects(combined, stampOnlyPatch)
+        return listOf(canonicalizeObject(combined))
+    }
+
+    fun isConfigAckLine(line: String): Boolean {
+        val trimmed = line.trimStart()
+        return trimmed.startsWith(PETIT_CONFIG_ACK_PREFIX) &&
+            trimmed.length > PETIT_CONFIG_ACK_PREFIX.length &&
+            trimmed[PETIT_CONFIG_ACK_PREFIX.length].isWhitespace()
+    }
+
+    fun parseConfigAckLine(line: String): PiConfigAck? {
+        val trimmed = line.trim()
+        if (!isConfigAckLine(trimmed)) return null
+        val payload = trimmed.substring(PETIT_CONFIG_ACK_PREFIX.length).trim()
+        if (payload.isEmpty()) return null
+        return runCatching { canonicalJson.decodeFromString(PiConfigAck.serializer(), payload) }.getOrNull()
     }
 
     fun deepMergeObjects(base: JsonObject, overlay: JsonObject): JsonObject {

@@ -1,5 +1,7 @@
 package com.aliothmoon.maafw.runner
 
+import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
+
 /**
  * agent 写给用户看的一行：有的 agent 拿不到 Context 发 focus，就直接往 stdout 打 HTML
  * （MaaEnd go-service 的分辨率警告、任务失败提示都是这样）。MXU 对 agent 输出同样按富文本渲染
@@ -48,7 +50,9 @@ internal fun parseStructuredAgentLine(line: String): ParsedAgentLine? {
 }
 
 private fun isStructuredLine(line: String): Boolean =
-    parseStructuredAgentLine(line) != null || isPetitMetricLine(line)
+    parseStructuredAgentLine(line) != null ||
+        isPetitMetricLine(line) ||
+        PiPipelineDeepMerger.isConfigAckLine(line)
 
 /**
  * 特权进程按窗口攒批，一批里可能前一行是终端日志、后一行就是写给用户看的 HTML 或结构化进度行，
