@@ -25,6 +25,20 @@ data class RunPlan(
 
 data class SkippedTask(val label: String, val reason: UiText)
 
+/** 任务类别：区分主世界业务任务、进游提供者、诊断与纯系统清理，避免一刀切阻断。 */
+enum class TaskCategory(val wireName: String) {
+    BUSINESS("business"),
+    WORLD_PROVIDER("world_provider"),
+    DIAGNOSTIC("diagnostic"),
+    SYSTEM_CLEANUP("system_cleanup"),
+    ;
+
+    companion object {
+        fun fromWire(value: String?): TaskCategory =
+            entries.firstOrNull { it.wireName.equals(value, ignoreCase = true) } ?: BUSINESS
+    }
+}
+
 data class RuntimeTask(
     val taskName: String,
     val entry: String,
@@ -34,6 +48,16 @@ data class RuntimeTask(
     val label: String = taskName,
     /** 任务级选项的遥测摘要（[com.aliothmoon.maafw.telemetry.TelemetrySummary]），只进 Span，不下发特权进程 */
     val telemetryOptions: Map<String, String> = emptyMap(),
+    /** 配置实例稳定标识（来自 ConfiguredTask.instanceId）；不以 taskName 判重 */
+    val taskInstanceId: String = "",
+    /** 同一实例的重试代次（首次执行为 1，未启动阻断为 0） */
+    val taskAttempt: Int = 1,
+    /** 是否产出本轮同显示代次的主世界就绪证据（如 PetitStartApp） */
+    val providesWorldReady: Boolean = false,
+    /** 是否依赖同轮同显示代次的主世界就绪证据；未就绪时在派发端直接阻断标 BLOCKED */
+    val requiresWorldReady: Boolean = false,
+    /** 任务类别：诊断与纯系统清理不因主世界未就绪一刀切阻断 */
+    val taskCategory: TaskCategory = TaskCategory.BUSINESS,
 )
 
 /** 交给 MaaResourcePostBundle 的顺序：先 `resource.path[]`，再当前 controller 的 `attach_resource_path` */
@@ -41,3 +65,10 @@ fun RunPlan.resourceBundlePaths(): List<String> = resource.paths + controller.at
 
 fun RunPlan.taskLabelMap(): Map<String, String> =
     tasks.associate { it.taskName to it.label.ifBlank { it.taskName } }
+
+/** 按稳定 taskInstanceId 索引展示名，避免同名多任务实例互相覆盖。 */
+fun RunPlan.taskInstanceLabelMap(): Map<String, String> =
+    tasks.mapNotNull { task ->
+        val id = task.taskInstanceId.takeIf(String::isNotBlank) ?: return@mapNotNull null
+        id to task.label.ifBlank { task.taskName }
+    }.toMap()

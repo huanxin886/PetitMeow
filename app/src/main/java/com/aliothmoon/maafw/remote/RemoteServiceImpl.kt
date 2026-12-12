@@ -36,6 +36,9 @@ import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager
 import com.aliothmoon.maafw.remote.internal.WakeUnlockController
 import com.aliothmoon.maafw.remote.internal.XmsfFirewall
 import com.aliothmoon.maafw.root.ProcessExit
+import com.aliothmoon.maafw.runner.DisplayDiagnosticsBuilder
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import com.aliothmoon.maafw.third.FakeContext
 import com.aliothmoon.maafw.third.Ln
 import com.aliothmoon.maafw.third.wrappers.ServiceManager
@@ -64,7 +67,14 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     // 两者互相引用：host 要把 child 的输出交回 runner 的回调。用 lazy 打破初始化顺序——
     // host 的 lambda 到真正有输出时才读 runner，那会儿它早已建好
-    private val runnerDelegate = lazy { MaaRunner(agentHost, onRunFinished = ::syncUserActivityKeepAlive) }
+    private val runnerDelegate = lazy {
+        MaaRunner(
+            agentHost = agentHost,
+            onRunFinished = ::syncUserActivityKeepAlive,
+            onReleaseTouches = { runCatching { cancelTouches() } },
+            currentDisplayGeneration = { VirtualDisplayManager.getDisplayGeneration() },
+        )
+    }
     private val runner: MaaRunner by runnerDelegate
     private val agentHost: ExecAgentHost by lazy {
         ExecAgentHost(
@@ -80,6 +90,11 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     @Volatile
     private var logDir: String? = null
+
+    @Volatile
+    private var lastSetupDiagnosisJson: String = ""
+
+    private val setupAttemptSeq = AtomicInteger(0)
 
     init {
         RemoteBootTrace.mark("CTOR_START")
@@ -191,10 +206,31 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun setup(piRoot: String?, logDir: String?, isDebug: Boolean): Boolean {
-        if (piRoot.isNullOrBlank() || !File(piRoot).isDirectory) {
-            // 属主与挂载点能分清是 root 建坏的目录，还是存储栈不让 shell 进 Android/data
-            val diagnosis = piRoot?.takeIf { it.isNotBlank() }?.let { PathDiagnosis.diagnose(File(it)) } ?: "no path"
-            Ln.e("$TAG: setup failed - PI root not readable: $piRoot ($diagnosis)")
+        // 每次入口原子清空/覆写缓存，杜绝跨 Binder 读到上一轮陈旧诊断（A-01）
+        lastSetupDiagnosisJson = ""
+        val piDebugDir = piRoot?.takeIf { it.isNotBlank() }?.let { File(it, AppFiles.DEBUG_DIR).absolutePath }
+        val report = runCatching {
+            PathDiagnosis.diagnoseSetup(
+                piRoot = piRoot,
+                logDir = logDir,
+                piDebugDir = piDebugDir,
+                side = "remote",
+            )
+        }.getOrElse { err ->
+            Ln.e("$TAG: setup diagnosis exception: ${err.message}")
+            PathDiagnosis.SetupDiagnosisReport(
+                setupAttemptSeq = setupAttemptSeq.incrementAndGet().toLong(),
+                side = "remote",
+                outcome = "FAILED",
+                errorCode = PathDiagnosis.ERROR_PI_ROOT_UNAVAILABLE,
+                piReady = false,
+                unknownReason = "DIAGNOSIS_EXCEPTION:${err.javaClass.simpleName}",
+            )
+        }
+        lastSetupDiagnosisJson = runCatching { report.toJson() }.getOrDefault("")
+
+        if (!report.piReady || piRoot.isNullOrBlank()) {
+            Ln.e("$TAG: setup failed (${report.errorCode}): piRoot category=${report.piRootProbe.pathCategory}, errno=${report.piRootProbe.errnoName}")
             return false
         }
         this.piRoot = piRoot
@@ -204,24 +240,20 @@ class RemoteServiceImpl : RemoteService.Stub() {
         // agent child 同样吃这条：它是特权进程 fork 出来的，不关就会被一起收走
         PermissionGrantHelper.disablePhantomProcessKiller()
         runCatching(StaleAgentReaper::reapOnce).onFailure { Ln.w("$TAG: reap stale agents failed: ${it.message}") }
-        // 特权进程是 shell/root 身份，app 建的目录未必可写，这里自己建一遍
-        if (!logDir.isNullOrBlank() && ensureWritableDir(logDir)) {
+        // 仅当日志目录可写时才配置 LOG_DIR；仅日志目录不可写只记降级，绝不令 setup 返回 false 误报 PI 失败
+        if (report.logDirWritable && !logDir.isNullOrBlank()) {
             this.logDir = logDir
             runner.applyGlobalOptions(logDir, isDebug)
         } else {
-            val diagnosis = logDir?.takeIf { it.isNotBlank() }?.let { PathDiagnosis.diagnose(File(it)) } ?: "no path"
-            Ln.w("$TAG: log dir unusable, MaaFramework will write to process CWD: $logDir ($diagnosis)")
+            this.logDir = null
+            Ln.w("$TAG: log dir degraded (${report.degradedReason}), continuing without external MaaFramework LOG_DIR")
         }
-        val piDebugDir = File(piRoot, AppFiles.DEBUG_DIR)
-        if (!ensureWritableDir(piDebugDir.absolutePath)) {
-            Ln.w(
-                "$TAG: PI debug dir not writable, agent file logs may fail: " +
-                    "$piDebugDir (${PathDiagnosis.diagnose(piDebugDir)})",
-            )
+        if (!report.piDebugDirWritable) {
+            Ln.w("$TAG: PI debug dir not writable, agent file logs degraded")
         }
         pruneMaafwBackups()
-        logDir?.let { pruneLogcatCaptures(File(it).parentFile) }
-        Ln.i("$TAG: setup ok, piRoot=$piRoot")
+        this.logDir?.let { pruneLogcatCaptures(File(it).parentFile) }
+        Ln.i("$TAG: setup ok (logDirDegraded=${report.logDirDegraded})")
         return true
     }
 
@@ -434,7 +466,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     private inline fun withVirtualDisplay(action: (Int) -> Unit) {
         if (virtualDisplayMode.get() == DisplayMode.PRIMARY) return
         val displayId = VirtualDisplayManager.getDisplayId()
-        if (displayId != DefaultDisplayConfig.DISPLAY_NONE) action(displayId)
+        if (displayId > 0 && VirtualDisplayManager.getDisplayGeneration() > 0L) action(displayId)
     }
 
     // ── 执行 ──
@@ -598,7 +630,32 @@ class RemoteServiceImpl : RemoteService.Stub() {
         val cfg = VirtualDisplayManager.getConfig()
         val tier = if (id > 0) VirtualDisplayManager.getFlagTier() else DefaultDisplayConfig.DISPLAY_NONE
         val mode = virtualDisplayMode.get()
-        return """{"displayId":$id,"width":${cfg.width},"height":${cfg.height},"dpi":${cfg.dpi},"flagTier":$tier,"mode":$mode}"""
+        val gen = VirtualDisplayManager.getDisplayGeneration()
+        val confirm = VirtualDisplayManager.getLastConfirmation()
+        val metrics = StaleFrameGuard.readNativeHealthMetrics()
+        val snapshot = VirtualDisplayManager.buildDiagnosticsSnapshot(
+            executionId = null,
+            targetPackage = AppWatchdog.targetPackage,
+            mode = if (mode == DisplayMode.PRIMARY) "foreground" else "background",
+        )
+        return buildJsonObject {
+            put("displayId", id)
+            put("width", cfg.width)
+            put("height", cfg.height)
+            put("dpi", cfg.dpi)
+            put("flagTier", tier)
+            put("mode", mode)
+            put("displayGeneration", gen)
+            put("actualWidth", confirm?.actualWidth ?: 0)
+            put("actualHeight", confirm?.actualHeight ?: 0)
+            put("actualDpi", confirm?.actualDpi ?: 0)
+            put("rotation", confirm?.rotation ?: 0)
+            put("readyForBusinessInput", snapshot.readyForBusinessInput)
+            confirm?.failureCode?.let { put("failureReason", it) }
+            confirm?.imePolicyWarning?.let { put("imePolicyWarning", it) }
+            put("producedFrameSeq", metrics.producedFrameSeq)
+            put("frameAgeMs", metrics.frameAgeMs ?: -1L)
+        }.toString()
     }
 
     override fun launchAppOnVirtualDisplay(packageName: String?, forceStop: Boolean): Boolean {
@@ -834,6 +891,22 @@ class RemoteServiceImpl : RemoteService.Stub() {
             if (down0) InputControlUtils.up(last0x, sy, 0, displayId)
         }
     }
+
+    override fun getLastSetupDiagnosis(): String = lastSetupDiagnosisJson
+
+    override fun getDisplayDiagnosticsJson(executionId: String?, targetPackage: String?): String {
+        val modeName = if (virtualDisplayMode.get() == DisplayMode.PRIMARY) "foreground" else "background"
+        val resolvedPkg = targetPackage?.takeIf { it.isNotBlank() } ?: AppWatchdog.targetPackage
+        val snapshot = VirtualDisplayManager.buildDiagnosticsSnapshot(
+            executionId = executionId?.takeIf { it.isNotBlank() },
+            targetPackage = resolvedPkg,
+            mode = modeName,
+        )
+        return DisplayDiagnosticsBuilder.encodeToJson(snapshot)
+    }
+
+    override fun getLastRunResultJson(executionId: String?): String =
+        if (runnerDelegate.isInitialized()) runner.getLastRunResultJson(executionId.orEmpty()) else ""
 
     override fun maaVersion(): String? = MaaFrameworkLoader.library?.MaaVersion()
 

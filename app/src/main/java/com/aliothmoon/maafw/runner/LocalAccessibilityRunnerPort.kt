@@ -99,6 +99,8 @@ class LocalAccessibilityRunnerPort(
 
     private val lifecycleLock = Any()
     private var activeTasker: Pointer? = null
+    private var activeCoordinator: RunDispatchCoordinator? = null
+    private val activeResultChannel = AtomicReference<AgentResultChannel?>()
 
     /** 采集截帧用：worker 建好 controller 后挂上，收尾时清掉；不参与生命周期决策 */
     @Volatile
@@ -107,6 +109,7 @@ class LocalAccessibilityRunnerPort(
 
     private val currentExecutionId = AtomicReference<String?>(null)
     private val currentTaskLabel = AtomicReference<String?>(null)
+    private val terminalCommittedExecutionId = AtomicReference<String?>(null)
 
     private val agentRuntimes: List<AgentRuntimeEntry> by lazy {
         runCatching { AgentRuntimeDescriptor.readFromApk(apkPath)?.runtimes }
@@ -136,6 +139,7 @@ class LocalAccessibilityRunnerPort(
         stopRequested.set(false)
         currentExecutionId.set(executionId)
         currentTaskLabel.set(null)
+        terminalCommittedExecutionId.set(null)
         _state.value = RunnerState(
             phase = RunnerPhase.Preparing,
             activeExecution = ActiveExecution(
@@ -146,6 +150,7 @@ class LocalAccessibilityRunnerPort(
                 totalTaskCount = plan.tasks.size,
                 taskResults = emptyList(),
                 taskLabels = plan.taskLabelMap(),
+                taskInstanceLabels = plan.taskInstanceLabelMap(),
             ),
             latestResult = null,
         )
@@ -218,6 +223,9 @@ class LocalAccessibilityRunnerPort(
             return RunnerCommandResult.Accepted
         }
         stopRequested.set(true)
+        synchronized(lifecycleLock) {
+            activeCoordinator?.markUserStopRequested()
+        }
         _state.update { it.copy(phase = RunnerPhase.Stopping) }
         // 立刻抬起并取消所有活跃无障碍笔画，防止卡死长按
         AccessibilityHelperService.cancelActiveGestures()
@@ -254,8 +262,20 @@ class LocalAccessibilityRunnerPort(
         var controllerAddr = 0L
         var tasker: Pointer? = null
         val activeAgents = mutableListOf<Pair<Pointer, AgentSession>>()
-        val taskLabels = plan.taskLabelMap()
         val taskResults = mutableListOf<TaskResult>()
+        val resultChannel = AgentResultChannel(File(appContext.cacheDir, "petit-run-results")).also {
+            it.ensureReadyAndPrune()
+        }
+        activeResultChannel.set(resultChannel)
+        val coordinator = RunDispatchCoordinator(
+            executionId = executionId,
+            frozenDisplayGeneration = 0L,
+            strictDisplayGeneration = false,
+        )
+        synchronized(lifecycleLock) {
+            activeCoordinator = coordinator
+            if (stopRequested.get()) coordinator.markUserStopRequested()
+        }
 
         val sink = MaaFrameworkLibrary.MaaEventCallback { _, message, details, _ ->
             val msg = message.orEmpty()
@@ -316,11 +336,15 @@ class LocalAccessibilityRunnerPort(
                 )
                 val mergedEnv = buildMap {
                     put(PiAgentEnv.USER_DATA_DIR_KEY, piRoot.absolutePath)
+                    put(AgentResultChannel.ENV_RESULT_DIR, resultChannel.directoryPath())
                     putAll(plan.piEnv)
                     putAll(petitEnv)
                 }
                 val host = ExecAgentHost(
                     onOutput = { line, fromStderr ->
+                        if (!fromStderr) {
+                            resultChannel.onDirectAgentOutput(line)
+                        }
                         emit(executionId, currentTaskLabel.get(), RunnerEvent.AgentOutput(line, fromStderr))
                     },
                     onExit = { exit ->
@@ -445,66 +469,17 @@ class LocalAccessibilityRunnerPort(
                 }
             }
 
-            var anyFailed = false
-            var cancelled = false
-            for ((index, task) in plan.tasks.withIndex()) {
-                if (stopRequested.get()) {
-                    lib.MaaTaskerPostStop(tasker)
-                    cancelled = true
-                    break
-                }
-                val label = taskLabels[task.taskName]?.takeIf(String::isNotBlank) ?: task.taskName
-                currentTaskLabel.set(label)
-                updateExecution(executionId) {
-                    it.copy(currentTaskName = task.taskName, totalTaskCount = plan.tasks.size)
-                }
-                emit(executionId, label, RunnerEvent.Progress(task.taskName, index, plan.tasks.size))
-
-                val overrides = JsonArray(task.pipelineOverrides).toString()
-                val taskId = lib.MaaTaskerPostTask(tasker, task.entry, overrides)
-                if (taskId == INVALID_ID) {
-                    anyFailed = true
-                    val stopped = stopRequested.get()
-                    val result = TaskResult(task.taskName, false, "PostTask rejected")
-                    taskResults += result
-                    updateExecution(executionId) { it.copy(completedTaskCount = taskResults.size, taskResults = taskResults.toList()) }
-                    emit(executionId, label, RunnerEvent.TaskFinished(index, success = false, cancelled = stopped))
-                    if (stopped) {
-                        cancelled = true
-                        break
-                    }
-                    continue
-                }
-
-                val status = lib.MaaTaskerWait(tasker, taskId)
-                if (activeAgents.isNotEmpty()) {
-                    runCatching { Thread.sleep(15L) }
-                    activeAgents.forEach { (_, session) -> runCatching { session.flushOutput() } }
-                }
-                val success = status == MaaStatus.SUCCEEDED
-                if (!success) anyFailed = true
-                val stopped = !success && stopRequested.get()
-                val statusMsg = when (status) {
-                    MaaStatus.SUCCEEDED -> "succeeded"
-                    MaaStatus.FAILED -> "failed"
-                    else -> "status=$status"
-                }
-                val result = TaskResult(task.taskName, success, statusMsg)
-                taskResults += result
-                updateExecution(executionId) { it.copy(completedTaskCount = taskResults.size, taskResults = taskResults.toList()) }
-                emit(executionId, label, RunnerEvent.TaskFinished(index, success = success, cancelled = stopped))
-
-                if (stopRequested.get() || lib.MaaTaskerStopping(tasker).toInt() != 0) {
-                    cancelled = true
-                    break
-                }
-            }
-
-            finalResult = when {
-                cancelled -> ExecutionResult.Cancelled(taskResults.toList())
-                anyFailed -> ExecutionResult.CompletedWithFailures(taskResults.toList())
-                else -> ExecutionResult.Completed(taskResults.toList())
-            }
+            finalResult = executeTaskLoop(
+                lib = lib,
+                tasker = tasker,
+                plan = plan,
+                coordinator = coordinator,
+                resultChannel = resultChannel,
+                hasAgents = activeAgents.isNotEmpty(),
+                flushAgents = { activeAgents.forEach { (_, session) -> runCatching { session.flushOutput() } } },
+                releaseTouches = { AccessibilityHelperService.cancelActiveGestures() },
+                taskResultsOut = taskResults,
+            )
         } catch (t: Throwable) {
             Timber.e(t, "LocalAccessibilityRunnerPort: execution error")
             finalResult = ExecutionResult.Failed(
@@ -516,7 +491,11 @@ class LocalAccessibilityRunnerPort(
             val lib = MaaFrameworkLoader.library
             val agentLib = MaaAgentClientLoader.library
 
-            synchronized(lifecycleLock) { activeTasker = null }
+            synchronized(lifecycleLock) {
+                activeTasker = null
+                activeCoordinator = null
+            }
+            activeResultChannel.set(null)
             activeController = null
             activeAgents.forEach { (_, session) -> runCatching { session.flushOutput() } }
             // 必须先断开并销毁 agent（它们会对已登记的 resource/controller/tasker 执行 remove_sink）
@@ -631,10 +610,246 @@ class LocalAccessibilityRunnerPort(
     }
 
     private fun finishRun(executionId: String, result: ExecutionResult) {
+        if (!terminalCommittedExecutionId.compareAndSet(null, executionId)) return
         emit(executionId, currentTaskLabel.get(), RunnerEvent.ExecutionFinished(result))
         _state.update { current ->
             if (current.activeExecution?.executionId != executionId) return@update current
             RunnerState(phase = RunnerPhase.Idle, latestResult = result)
+        }
+    }
+
+    /**
+     * 无障碍执行端的权威任务派发循环（与特权路径共用 [RunDispatchCoordinator] 与 [AgentResultChannel]），
+     * 供 [executeOnWorker] 直接调用，亦供 JVM 回归单测在无 Android 框架依赖下覆盖真实无障碍派发路径。
+     */
+    internal fun executeTaskLoop(
+        lib: MaaFrameworkLibrary,
+        tasker: Pointer,
+        plan: RunPlan,
+        coordinator: RunDispatchCoordinator,
+        resultChannel: AgentResultChannel,
+        hasAgents: Boolean,
+        flushAgents: () -> Unit = {},
+        releaseTouches: () -> Unit = {},
+        taskResultsOut: MutableList<TaskResult> = mutableListOf(),
+        receiptWaitMs: Long = AgentResultChannel.DEFAULT_RECEIPT_WAIT_MS,
+    ): ExecutionResult {
+        val executionId = coordinator.executionId
+        val taskLabels = plan.taskLabelMap()
+        val instanceLabels = plan.taskInstanceLabelMap()
+
+        fun releaseTouchesSafely() {
+            runCatching(releaseTouches).onFailure { err ->
+                Timber.w(err, "LocalAccessibilityRunnerPort: touch cleanup failed")
+                coordinator.recordCleanupError("touchCleanup: ${err.message ?: err.javaClass.simpleName}")
+            }
+        }
+
+        fun recordOutcome(outcome: TaskOutcomeWire, label: String) {
+            val taskResult = outcome.toTaskResult()
+            taskResultsOut += taskResult
+            updateExecution(executionId) {
+                it.copy(
+                    currentTaskName = outcome.taskName,
+                    currentTaskInstanceId = outcome.taskInstanceId,
+                    completedTaskCount = taskResultsOut.size,
+                    taskResults = taskResultsOut.toList(),
+                    stopOrigin = coordinator.stopOrigin,
+                    primaryErrorCode = coordinator.primaryErrorCode,
+                    primaryCauseEventId = coordinator.primaryCauseEventId,
+                )
+            }
+            emit(
+                executionId,
+                label,
+                RunnerEvent.TaskFinished(
+                    index = outcome.index,
+                    success = outcome.success,
+                    cancelled = outcome.cancelled,
+                    taskInstanceId = outcome.taskInstanceId,
+                    taskAttempt = outcome.taskAttempt,
+                    outcome = TaskOutcome.fromWire(outcome.outcome),
+                    errorCode = outcome.errorCode,
+                    causeEventId = outcome.causeEventId,
+                    eventId = outcome.eventId,
+                    sourceSeq = outcome.sourceSeq,
+                ),
+            )
+        }
+
+        for ((index, task) in plan.tasks.withIndex()) {
+            if (stopRequested.get()) {
+                coordinator.markUserStopRequested()
+            }
+            val fallbackDep = PetitTaskDependencyRegistry.resolve(task.taskName, task.entry)
+            val resolvedInstanceId = coordinator.resolveTaskInstanceId(index, task.taskInstanceId, task.taskName)
+            val spec = DispatchTaskSpec(
+                index = index,
+                taskName = task.taskName,
+                entry = task.entry,
+                taskInstanceId = resolvedInstanceId,
+                taskAttempt = task.taskAttempt.coerceAtLeast(1),
+                providesWorldReady = task.providesWorldReady || fallbackDep.providesWorldReady,
+                requiresWorldReady = task.requiresWorldReady || fallbackDep.requiresWorldReady,
+                taskCategory = if (task.taskCategory != TaskCategory.BUSINESS) {
+                    task.taskCategory
+                } else {
+                    fallbackDep.category
+                },
+            )
+            val label = instanceLabels[resolvedInstanceId]?.takeIf(String::isNotBlank)
+                ?: task.label.takeIf(String::isNotBlank)
+                ?: taskLabels[task.taskName]?.takeIf(String::isNotBlank)
+                ?: task.taskName
+
+            var decision = coordinator.evaluateBeforeDispatch(spec, 0L)
+            if (decision is DispatchDecision.RequireLiveWorldProbe) {
+                val probeInstanceId = "$executionId:world_probe:${spec.index}"
+                val probeFile = resultChannel.prepareForTask(
+                    executionId = executionId,
+                    taskInstanceId = probeInstanceId,
+                    taskAttempt = 1,
+                    displayGeneration = 0L,
+                    taskName = WORLD_PROBE_ENTRY,
+                    entry = WORLD_PROBE_ENTRY,
+                )
+                val probeId = lib.MaaTaskerPostTask(tasker, WORLD_PROBE_ENTRY, WORLD_PROBE_OVERRIDE_JSON)
+                val probeStatus = if (probeId == INVALID_ID) MaaStatus.FAILED else lib.MaaTaskerWait(tasker, probeId)
+                flushAgents()
+                val probeReceipt = if (probeId == INVALID_ID) {
+                    null
+                } else {
+                    resultChannel.readReceipt(
+                        executionId = executionId,
+                        taskInstanceId = probeInstanceId,
+                        taskAttempt = 1,
+                        resultFile = probeFile,
+                        awaitIfMissing = hasAgents,
+                        maxWaitMs = receiptWaitMs,
+                    )
+                }
+                decision = coordinator.recordLiveWorldProbeResult(
+                    task = spec,
+                    probeTaskInstanceId = probeInstanceId,
+                    frameworkStatus = probeStatus,
+                    receipt = probeReceipt,
+                    currentDisplayGeneration = 0L,
+                )
+            }
+
+            when (decision) {
+                DispatchDecision.CancelRun -> {
+                    releaseTouchesSafely()
+                    lib.MaaTaskerPostStop(tasker)
+                    break
+                }
+
+                is DispatchDecision.BlockTask -> {
+                    if (decision.needTouchCleanup) releaseTouchesSafely()
+                    currentTaskLabel.set(label)
+                    recordOutcome(decision.outcome, label)
+                    continue
+                }
+
+                DispatchDecision.ExecuteTask -> Unit
+                DispatchDecision.RequireLiveWorldProbe -> Unit
+            }
+
+            currentTaskLabel.set(label)
+            updateExecution(executionId) {
+                it.copy(
+                    currentTaskName = task.taskName,
+                    currentTaskInstanceId = resolvedInstanceId,
+                    totalTaskCount = plan.tasks.size,
+                )
+            }
+            emit(
+                executionId,
+                label,
+                RunnerEvent.Progress(
+                    taskName = task.taskName,
+                    completed = index,
+                    total = plan.tasks.size,
+                    taskInstanceId = resolvedInstanceId,
+                    taskAttempt = spec.taskAttempt,
+                ),
+            )
+
+            val resultFile = resultChannel.prepareForTask(
+                executionId = executionId,
+                taskInstanceId = resolvedInstanceId,
+                taskAttempt = spec.taskAttempt,
+                displayGeneration = 0L,
+                taskName = spec.taskName,
+                entry = spec.entry,
+            )
+
+            val overrides = JsonArray(task.pipelineOverrides).toString()
+            val taskId = lib.MaaTaskerPostTask(tasker, task.entry, overrides)
+            if (taskId == INVALID_ID) {
+                if (stopRequested.get()) coordinator.markUserStopRequested()
+                val settled = coordinator.settlePostTaskRejected(spec, 0L)
+                if (settled.needTouchCleanup) releaseTouchesSafely()
+                recordOutcome(settled.outcome, label)
+                if (settled.haltRemainingTasks) break
+                continue
+            }
+
+            val status = lib.MaaTaskerWait(tasker, taskId)
+            flushAgents()
+            val receipt = resultChannel.readReceipt(
+                executionId = executionId,
+                taskInstanceId = resolvedInstanceId,
+                taskAttempt = spec.taskAttempt,
+                resultFile = resultFile,
+                awaitIfMissing = spec.providesWorldReady && hasAgents,
+                maxWaitMs = receiptWaitMs,
+            )
+
+            val settled = coordinator.settleExecutedTask(
+                task = spec,
+                frameworkStatus = status,
+                receipt = receipt,
+                currentDisplayGeneration = 0L,
+            )
+            if (settled.needTouchCleanup) releaseTouchesSafely()
+            recordOutcome(settled.outcome, label)
+
+            if (settled.haltRemainingTasks) break
+
+            if (lib.MaaTaskerStopping(tasker).toInt() != 0) {
+                while (lib.MaaTaskerStopping(tasker).toInt() != 0) {
+                    runCatching { Thread.sleep(20L) }
+                }
+                if (coordinator.isUserStopRequested() && coordinator.primaryCauseEventId == null) {
+                    break
+                }
+            }
+        }
+
+        val summary = coordinator.buildRunSummary(currentDisplayGeneration = 0L)
+        val stopOrigin = StopOrigin.fromWire(summary.stopOrigin)
+        return when (summary.runOutcome) {
+            RunOutcome.CANCELLED -> ExecutionResult.Cancelled(
+                taskResults = taskResultsOut.toList(),
+                errorCode = summary.primaryErrorCode ?: RunErrorCode.TASK_CANCELLED,
+                causeEventId = summary.primaryCauseEventId,
+                stopOrigin = stopOrigin,
+            )
+
+            RunOutcome.COMPLETED_WITH_FAILURES -> ExecutionResult.CompletedWithFailures(
+                taskResults = taskResultsOut.toList(),
+                errorCode = summary.primaryErrorCode,
+                causeEventId = summary.primaryCauseEventId,
+                stopOrigin = stopOrigin,
+            )
+
+            else -> ExecutionResult.Completed(
+                taskResults = taskResultsOut.toList(),
+                errorCode = summary.primaryErrorCode,
+                causeEventId = summary.primaryCauseEventId,
+                stopOrigin = stopOrigin,
+            )
         }
     }
 
@@ -739,5 +954,8 @@ class LocalAccessibilityRunnerPort(
 
         /** 连续几次探针超时才判死；比 false 多一拍，避免一次 binder 抖动就回收 */
         private const val WATCHDOG_UNRESPONSIVE_STREAK = 3
+        private const val WORLD_PROBE_ENTRY = "PetitStartGame"
+        private const val WORLD_PROBE_OVERRIDE_JSON =
+            """[{"PetitStartGame":{"custom_action_param":{"probe_only":true,"timeout_s":3.0,"hud_confirm_frames":1}}}]"""
     }
 }

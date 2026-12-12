@@ -49,34 +49,136 @@ sealed interface RunnerPhase {
 val RunnerPhase.isBusy: Boolean
     get() = this == RunnerPhase.Preparing || this == RunnerPhase.Running || this == RunnerPhase.Stopping
 
+/** 单任务的权威业务终态（独立于本地化文案，所有展示面与日志统一消费）。 */
+enum class TaskOutcome {
+    SUCCEEDED,
+    FAILED,
+    CANCELLED,
+    BLOCKED,
+    SKIPPED,
+    RESULT_MISSING,
+    ;
+
+    val isSuccess: Boolean get() = this == SUCCEEDED
+
+    companion object {
+        fun fromWire(value: String?): TaskOutcome? =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) }
+    }
+}
+
+/** 停止来源：严格区分用户主动取消与业务失败触发的 PostStop，已提交业务首因不被后到取消覆盖。 */
+enum class StopOrigin {
+    NONE,
+    USER_CANCEL,
+    BUSINESS_FAILURE,
+    DISPLAY_INVALID,
+    TIMEOUT,
+    WATCHDOG,
+    REMOTE_GONE,
+    ;
+
+    companion object {
+        fun fromWire(value: String?): StopOrigin =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: NONE
+    }
+}
+
+/** 运行执行端稳定错误码（语言无关；与 core/logging 错误码表对齐）。 */
+object RunErrorCode {
+    const val WORLD_HUD_TIMEOUT = "WORLD_HUD_TIMEOUT"
+    const val WORLD_NOT_READY = "WORLD_NOT_READY"
+    const val DEPENDENCY_NOT_READY = "DEPENDENCY_NOT_READY"
+    const val RESULT_MISSING = "RESULT_MISSING"
+    const val FRAMEWORK_TASK_FAILED = "FRAMEWORK_TASK_FAILED"
+    const val TASK_CANCELLED = "TASK_CANCELLED"
+    const val CAPTURE_FAILED = "CAPTURE_FAILED"
+    const val POST_TASK_REJECTED = "POST_TASK_REJECTED"
+    const val DISPLAY_GENERATION_STALE = "DISPLAY_GENERATION_STALE"
+    const val DISPLAY_NOT_READY = "DISPLAY_NOT_READY"
+    const val REMOTE_GONE = "REMOTE_GONE"
+    const val RUN_RESULT_MISSING = "RUN_RESULT_MISSING"
+}
+
 data class ActiveExecution(
     val executionId: String,
     val runConfigurationId: RunConfigurationId,
     val currentTaskName: String?,
-    /** 恒等于 [taskResults] 的条数：已结束的才算完成，正在跑的那条不算 */
+    /** 恒等于 [taskResults] 的条数：已结束（含成功/失败/阻断）才算已结算，正在跑的那条不算 */
     val completedTaskCount: Int,
     val totalTaskCount: Int,
     val taskResults: List<TaskResult>,
     /** 本轮冻住的 name → 展示名；缺的回落 [currentTaskName] */
     val taskLabels: Map<String, String> = emptyMap(),
+    /** 按 taskInstanceId 索引的展示名，优先于 [taskLabels] 以隔离同名多实例 */
+    val taskInstanceLabels: Map<String, String> = emptyMap(),
+    val currentTaskInstanceId: String? = null,
+    val stopOrigin: StopOrigin = StopOrigin.NONE,
+    val primaryErrorCode: String? = null,
+    val primaryCauseEventId: String? = null,
+    val displayGeneration: Long? = null,
 ) {
     val currentTaskLabel: String?
-        get() = currentTaskName?.let { taskLabels[it]?.takeIf(String::isNotBlank) ?: it }
+        get() = labelFor(currentTaskInstanceId, currentTaskName)
+
+    fun labelFor(taskInstanceId: String?, taskName: String?): String? {
+        val byInstance = taskInstanceId?.takeIf(String::isNotBlank)?.let { taskInstanceLabels[it] }
+        if (!byInstance.isNullOrBlank()) return byInstance
+        return taskName?.let { taskLabels[it]?.takeIf(String::isNotBlank) ?: it }
+    }
 }
 
 data class TaskResult(
     val taskName: String,
     val success: Boolean,
     val message: String? = null,
+    val taskInstanceId: String = "",
+    val taskAttempt: Int = 1,
+    val outcome: TaskOutcome = if (success) TaskOutcome.SUCCEEDED else TaskOutcome.FAILED,
+    val errorCode: String? = null,
+    val causeEventId: String? = null,
+    val eventId: String? = null,
+    val frameworkStatus: String? = null,
+    val businessConfirmed: Boolean? = null,
+    val displayGeneration: Long? = null,
+    val lastStage: String? = null,
+    val evidence: Map<String, String> = emptyMap(),
 )
 
 sealed interface ExecutionResult {
     val taskResults: List<TaskResult>
+    val errorCode: String?
+    val causeEventId: String?
+    val stopOrigin: StopOrigin
 
-    data class Completed(override val taskResults: List<TaskResult>) : ExecutionResult
-    data class CompletedWithFailures(override val taskResults: List<TaskResult>) : ExecutionResult
-    data class Cancelled(override val taskResults: List<TaskResult>) : ExecutionResult
-    data class Failed(val reason: UiText, override val taskResults: List<TaskResult> = emptyList()) : ExecutionResult
+    data class Completed(
+        override val taskResults: List<TaskResult>,
+        override val errorCode: String? = null,
+        override val causeEventId: String? = null,
+        override val stopOrigin: StopOrigin = StopOrigin.NONE,
+    ) : ExecutionResult
+
+    data class CompletedWithFailures(
+        override val taskResults: List<TaskResult>,
+        override val errorCode: String? = null,
+        override val causeEventId: String? = null,
+        override val stopOrigin: StopOrigin = StopOrigin.BUSINESS_FAILURE,
+    ) : ExecutionResult
+
+    data class Cancelled(
+        override val taskResults: List<TaskResult>,
+        override val errorCode: String? = RunErrorCode.TASK_CANCELLED,
+        override val causeEventId: String? = null,
+        override val stopOrigin: StopOrigin = StopOrigin.USER_CANCEL,
+    ) : ExecutionResult
+
+    data class Failed(
+        val reason: UiText,
+        override val taskResults: List<TaskResult> = emptyList(),
+        override val errorCode: String? = null,
+        override val causeEventId: String? = null,
+        override val stopOrigin: StopOrigin = StopOrigin.BUSINESS_FAILURE,
+    ) : ExecutionResult
 }
 
 /** 旁路观测（日志/进度）；不参与状态机判定 */
@@ -95,17 +197,36 @@ sealed interface RunnerEvent {
     /** 外壳自产的一句话，不是 MaaFramework 的原话 */
     data class Log(val message: String) : RunnerEvent
 
-    data class Progress(val taskName: String, val completed: Int, val total: Int) : RunnerEvent
+    data class Progress(
+        val taskName: String,
+        val completed: Int,
+        val total: Int,
+        val taskInstanceId: String = "",
+        val taskAttempt: Int = 1,
+        val sourceSeq: Long = 0L,
+    ) : RunnerEvent
 
     /**
-     * 一个任务跑完，[index] 与开跑时那条 [Progress.completed] 相同
+     * 一个任务跑完（或被依赖阻断），[index] 与开跑时那条 [Progress.completed] 相同
      *
      * 与 [Progress]、[ExecutionFinished] 同走这一条有序流：遥测按它收任务 Span，
      * 看 state 里的 taskResults 会与事件乱序，看框架的 `Tasker.Task.*` 又可能晚于整轮终局
      *
      * [cancelled] 为真时任务没成功是因为外壳叫停了这一轮（手动停、抢占、时长上限），不是它自己失败
      */
-    data class TaskFinished(val index: Int, val success: Boolean, val cancelled: Boolean = false) : Marker
+    data class TaskFinished(
+        val index: Int,
+        val success: Boolean,
+        val cancelled: Boolean = false,
+        val taskInstanceId: String = "",
+        val taskAttempt: Int = 1,
+        val outcome: TaskOutcome? = null,
+        val errorCode: String? = null,
+        val causeEventId: String? = null,
+        val eventId: String? = null,
+        val sourceSeq: Long = 0L,
+        val late: Boolean = false,
+    ) : Marker
 
     /**
      * MaaFramework 的一条原样通知

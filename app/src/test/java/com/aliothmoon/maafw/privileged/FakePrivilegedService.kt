@@ -243,6 +243,17 @@ open class FakePrivilegedService : RemoteService {
         durationMs: Int,
         steps: Int,
     ): Boolean = false
+
+    var lastSetupDiagnosisJson: String = ""
+    override fun getLastSetupDiagnosis(): String = lastSetupDiagnosisJson
+
+    var displayDiagnosticsJson: String = ""
+    override fun getDisplayDiagnosticsJson(executionId: String?, targetPackage: String?): String =
+        displayDiagnosticsJson
+
+    var lastRunResultJsonByExecution: MutableMap<String, String> = mutableMapOf()
+    override fun getLastRunResultJson(executionId: String?): String =
+        executionId?.let { lastRunResultJsonByExecution[it] }.orEmpty()
 }
 
 /** [service] 为 null 即「特权进程没连上」，收尾路径要走这条 */

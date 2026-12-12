@@ -14,10 +14,19 @@ import com.aliothmoon.maafw.maa.MaaStatus
 import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager
 import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager
 import com.aliothmoon.maafw.runner.AgentPayload
+import com.aliothmoon.maafw.runner.AgentResultChannel
+import com.aliothmoon.maafw.runner.DispatchDecision
+import com.aliothmoon.maafw.runner.DispatchTaskSpec
 import com.aliothmoon.maafw.runner.PetitAgentEnv
+import com.aliothmoon.maafw.runner.PetitTaskDependencyRegistry
 import com.aliothmoon.maafw.runner.PrepareFailureCode
+import com.aliothmoon.maafw.runner.RunDispatchCoordinator
 import com.aliothmoon.maafw.runner.RunOutcome
 import com.aliothmoon.maafw.runner.RunPlanPayload
+import com.aliothmoon.maafw.runner.RunSummaryWire
+import com.aliothmoon.maafw.runner.StopOrigin
+import com.aliothmoon.maafw.runner.TaskCategory
+import com.aliothmoon.maafw.runner.TaskOutcomeWire
 import com.aliothmoon.maafw.runner.runPlanWireJson
 import com.aliothmoon.maafw.third.Ln
 import com.sun.jna.Memory
@@ -26,6 +35,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -39,6 +49,8 @@ import java.util.concurrent.atomic.AtomicReference
 class MaaRunner(
     private val agentHost: AgentHost,
     private val onRunFinished: () -> Unit = {},
+    private val onReleaseTouches: () -> Unit = {},
+    private val currentDisplayGeneration: () -> Long = { 0L },
 ) {
 
     // agent child 由这条线程 fork，PDEATHSIG 认线程：线程被换掉时 child 一并收走，下一轮判不可复用重拉
@@ -50,7 +62,21 @@ class MaaRunner(
     private val lifecycleLock = Any()
     private var running = false
     private var stopRequested = false
+    private var activeCoordinator: RunDispatchCoordinator? = null
     private val callbackRef = AtomicReference<IMaaRunnerCallback?>()
+
+    /**
+     * 当前运行轮与在线 Agent 共享的原子结果目录；复用 live agent 时严格校验与启动目录一致，
+     * 防止写到新目录而旧进程仍写旧目录导致误判 RESULT_MISSING。
+     */
+    @Volatile
+    private var preferredResultDir: File = File(DEFAULT_RESULT_DIR)
+    private var loadedResultDir: File? = null
+    private val activeResultChannel = AtomicReference<AgentResultChannel?>()
+
+    /** 按 executionId 保留最近数轮权威终态摘要 JSON，供 AIDL 107 兜底 oneway 回调丢失。 */
+    private val lastRunSummaries = ConcurrentHashMap<String, String>()
+    private val summaryOrder = ArrayDeque<String>()
 
     // native handle
     private var resource: Pointer? = null
@@ -122,6 +148,10 @@ class MaaRunner(
 
     /** agent child 的一行输出；由 [AgentHost] 的泵线程调用，app 侧不在时静默丢弃 */
     fun onAgentLine(line: String, fromStderr: Boolean) {
+        if (!fromStderr) {
+            // 直接在输出泵线程截获 @@PETIT:TASK_RESULT@@ 兜底回执，绝不经 DROP_OLDEST 事件流
+            activeResultChannel.get()?.onDirectAgentOutput(line)
+        }
         notify { onAgentOutput(line, fromStderr) }
     }
 
@@ -177,6 +207,11 @@ class MaaRunner(
         )
         // 节点出错时自动存一张现场图，比事后复现便宜；SAVE_DRAW 会每次识别都写盘，暂不开
         setBoolOption(lib, MaaGlobalOption.SAVE_ON_ERROR, saveOnError)
+        // 日志目录确认可写时，将原子结果目录就近落于其子目录，避开部分设备 /data/local/tmp 清理策略
+        val candidate = File(logDir, ".run-results")
+        if ((candidate.isDirectory || candidate.mkdirs()) && candidate.canWrite()) {
+            preferredResultDir = candidate
+        }
         Ln.i("MaaRunner: global options applied, logDir=$logDir debug=$debug")
     }
 
@@ -209,6 +244,25 @@ class MaaRunner(
 
     fun isRunning(): Boolean = synchronized(lifecycleLock) { running }
 
+    /** 供 RemoteService.getLastRunResultJson(107) 同步拉取权威收口结果，兜底 oneway 回调丢失。 */
+    fun getLastRunResultJson(executionId: String): String {
+        if (executionId.isBlank()) return ""
+        return lastRunSummaries[executionId].orEmpty()
+    }
+
+    private fun storeRunSummary(executionId: String, summaryJson: String) {
+        if (executionId.isBlank()) return
+        synchronized(summaryOrder) {
+            lastRunSummaries[executionId] = summaryJson
+            summaryOrder.remove(executionId)
+            summaryOrder.addLast(executionId)
+            while (summaryOrder.size > MAX_CACHED_SUMMARIES) {
+                val evicted = summaryOrder.removeFirst()
+                lastRunSummaries.remove(evicted)
+            }
+        }
+    }
+
     /** 立即返回；执行进度与结果走 [IMaaRunnerCallback] */
     fun start(payloadJson: String): Boolean {
         synchronized(lifecycleLock) {
@@ -235,6 +289,7 @@ class MaaRunner(
         synchronized(lifecycleLock) {
             if (!running) return true
             stopRequested = true
+            activeCoordinator?.markUserStopRequested()
             tasker?.let(lib::MaaTaskerPostStop)
         }
         return true
@@ -254,94 +309,332 @@ class MaaRunner(
     }
 
     private fun runPlan(payload: RunPlanPayload) {
-        var outcome = RunOutcome.FAILED
-        var reason = ""
+        val executionId = payload.executionId.ifBlank { "remote-${System.nanoTime()}" }
+        val strictDisplay = payload.displayMode == DisplayMode.BACKGROUND &&
+            payload.strictDisplayVerification &&
+            payload.displayGeneration > 0L
+        val coordinator = RunDispatchCoordinator(
+            executionId = executionId,
+            frozenDisplayGeneration = payload.displayGeneration,
+            strictDisplayGeneration = strictDisplay,
+        )
+        synchronized(lifecycleLock) {
+            activeCoordinator = coordinator
+            if (stopRequested) coordinator.markUserStopRequested()
+        }
+
+        var summary: RunSummaryWire? = null
         try {
             val lib = MaaFrameworkLoader.library
             if (lib == null) {
                 Ln.e("MaaRunner: libMaaFramework.so not loaded")
-                outcome = RunOutcome.PREPARE_FAILED
-                reason = PrepareFailureCode.FRAMEWORK_NOT_LOADED
+                summary = coordinator.buildRunSummary(
+                    fatalOutcome = RunOutcome.PREPARE_FAILED,
+                    fatalReason = PrepareFailureCode.FRAMEWORK_NOT_LOADED,
+                    currentDisplayGeneration = currentDisplayGeneration(),
+                )
                 return
             }
             val prepared = prepare(lib, payload)
             if (prepared != null) {
-                if (isStopRequested()) {
-                    outcome = RunOutcome.CANCELLED
+                summary = if (isStopRequested()) {
+                    coordinator.markUserStopRequested()
+                    coordinator.buildRunSummary(
+                        fatalOutcome = RunOutcome.CANCELLED,
+                        fatalReason = "",
+                        currentDisplayGeneration = currentDisplayGeneration(),
+                    )
                 } else {
                     Ln.e("MaaRunner: prepare failed: ${prepared.detail}")
-                    outcome = prepared.outcome
-                    reason = prepared.reason
+                    coordinator.buildRunSummary(
+                        fatalOutcome = prepared.outcome,
+                        fatalReason = prepared.reason,
+                        currentDisplayGeneration = currentDisplayGeneration(),
+                    )
                 }
                 return
             }
 
-            var anyFailed = false
-            var cancelled = false
-            payload.tasks.forEachIndexed { index, task ->
-                if (cancelled) return@forEachIndexed
-                if (stopRequested(lib)) {
-                    cancelled = true
-                    return@forEachIndexed
+            val currentTasker = synchronized(lifecycleLock) { tasker }
+                ?: run {
+                    summary = coordinator.buildRunSummary(
+                        fatalOutcome = RunOutcome.PREPARE_FAILED,
+                        fatalReason = PrepareFailureCode.TASKER_CREATE,
+                        currentDisplayGeneration = currentDisplayGeneration(),
+                    )
+                    return
                 }
-                notify { onTaskStarted(task.taskName, index, payload.tasks.size) }
+            val resultDir = loadedResultDir ?: resolveWritableResultDir()
+            val channel = AgentResultChannel(resultDir).also { it.ensureReadyAndPrune() }
+            activeResultChannel.set(channel)
 
-                val overrides = JsonArray(task.pipelineOverrides).toString()
-                val currentTasker = synchronized(lifecycleLock) { tasker }
-                val taskId = lib.MaaTaskerPostTask(currentTasker, task.entry, overrides)
-                if (taskId == INVALID_ID) {
-                    anyFailed = true
-                    // 上面查过之后才叫停的，Tasker 正在停，新任务投不进去
-                    val stopped = isStopRequested()
-                    notify { onTaskFinished(task.taskName, false, "PostTask rejected", stopped) }
-                    return@forEachIndexed
-                }
-                val status = lib.MaaTaskerWait(currentTasker, taskId)
-                // 等待 stdout/stderr 泵线程读走动作返回前 flush 的收尾汇总行，再关当前任务卡片
-                if (agents.isNotEmpty()) {
-                    runCatching { Thread.sleep(15L) }
-                    agents.forEach { runCatching { it.session.flushOutput() } }
-                }
-                val success = status == MaaStatus.SUCCEEDED
-                if (!success) anyFailed = true
-                // PostStop 一发，在跑的任务就带着失败从 Wait 返回：外壳叫停的不算任务自己失败。
-                // 只认外壳的 stop，pipeline 经 agent 自己 PostStop 的照旧算失败
-                val stopped = !success && isStopRequested()
-                notify { onTaskFinished(task.taskName, success, statusText(status), stopped) }
-
-                // Stop 之后 Tasker 会把剩余任务直接判失败，这里提前收尾避免刷一串假失败
-                if (lib.MaaTaskerStopping(currentTasker).toInt() != 0) {
-                    cancelled = true
-                }
-            }
-
-            outcome = when {
-                cancelled -> RunOutcome.CANCELLED
-                anyFailed -> RunOutcome.COMPLETED_WITH_FAILURES
-                else -> RunOutcome.COMPLETED
-            }
+            summary = executeTaskQueue(
+                lib = lib,
+                currentTasker = currentTasker,
+                payload = payload,
+                coordinator = coordinator,
+                resultChannel = channel,
+                hasAgents = agents.isNotEmpty(),
+                flushAgents = { agents.forEach { runCatching { it.session.flushOutput() } } },
+            )
         } catch (e: Throwable) {
-            reason = "${e.javaClass.simpleName}: ${e.message}"
+            val reason = "${e.javaClass.simpleName}: ${e.message}"
             Ln.e("MaaRunner: run failed: $reason")
+            summary = coordinator.buildRunSummary(
+                fatalOutcome = RunOutcome.FAILED,
+                fatalReason = reason,
+                currentDisplayGeneration = currentDisplayGeneration(),
+            )
         } finally {
             runCatching { awaitTaskerStopped() }
                 .onFailure { Ln.w("MaaRunner: waiting for tasker to stop aborted: $it") }
+            val finalSummary = summary ?: coordinator.buildRunSummary(
+                fatalOutcome = RunOutcome.FAILED,
+                fatalReason = "run-summary-missing",
+                currentDisplayGeneration = currentDisplayGeneration(),
+            )
+            val summaryJson = runPlanWireJson.encodeToString(finalSummary)
+            storeRunSummary(executionId, summaryJson)
+            activeResultChannel.set(null)
             synchronized(lifecycleLock) {
                 running = false
                 stopRequested = false
+                activeCoordinator = null
             }
             runCatching(onRunFinished)
                 .onFailure { Ln.w("MaaRunner: onRunFinished failed: ${it.message}") }
-            // agent 输出按窗口攒批，晚于终局到 app 就进不了这一轮的日志。比如 go-service 在任务开始时
-            // 查出分辨率不对，先打警告再 PostStop，警告还攒在批里这一轮就收尾了。同一线程先交，顺序不会乱
+            // agent 输出按窗口攒批，晚于终局到 app 就进不了这一轮的日志；同一线程先交，顺序不会乱
             agents.forEach { runCatching { it.session.flushOutput() } }
-            notify { onFinished(outcome, reason) }
+            notify { onRunSummaryJson(executionId, summaryJson) }
+            notify { onFinished(finalSummary.runOutcome, finalSummary.reason) }
         }
+    }
+
+    /**
+     * 特权执行端的权威任务派发循环（由 [runPlan] 直接调用，亦供 JVM 回归单测注入伪 [MaaFrameworkLibrary] 验证）。
+     *
+     * 所有依赖放行、业务终态、缺回执 `RESULT_MISSING`、迟到/取消区分均在派发下一任务之前同步完成，
+     * 严禁依赖 stdout 文本、静默 sleep 或瞬时 `MaaTaskerStopping`。
+     */
+    internal fun executeTaskQueue(
+        lib: MaaFrameworkLibrary,
+        currentTasker: Pointer,
+        payload: RunPlanPayload,
+        coordinator: RunDispatchCoordinator,
+        resultChannel: AgentResultChannel,
+        hasAgents: Boolean,
+        flushAgents: () -> Unit = {},
+        receiptWaitMs: Long = AgentResultChannel.DEFAULT_RECEIPT_WAIT_MS,
+    ): RunSummaryWire {
+        val executionId = coordinator.executionId
+        var userCancelledLoop = false
+
+        for ((index, task) in payload.tasks.withIndex()) {
+            if (userCancelledLoop) break
+            if (isStopRequested()) {
+                coordinator.markUserStopRequested()
+            }
+            val fallbackDep = PetitTaskDependencyRegistry.resolve(task.taskName, task.entry)
+            val spec = DispatchTaskSpec(
+                index = index,
+                taskName = task.taskName,
+                entry = task.entry,
+                taskInstanceId = coordinator.resolveTaskInstanceId(index, task.taskInstanceId, task.taskName),
+                taskAttempt = task.taskAttempt.coerceAtLeast(1),
+                providesWorldReady = task.providesWorldReady || fallbackDep.providesWorldReady,
+                requiresWorldReady = task.requiresWorldReady || fallbackDep.requiresWorldReady,
+                taskCategory = if (task.taskCategory != "business") {
+                    TaskCategory.fromWire(task.taskCategory)
+                } else {
+                    fallbackDep.category
+                },
+            )
+
+            val activeGen = effectiveDisplayGeneration(payload)
+            var decision = coordinator.evaluateBeforeDispatch(spec, activeGen)
+            if (decision is DispatchDecision.RequireLiveWorldProbe) {
+                decision = runLiveWorldProbe(
+                    lib = lib,
+                    currentTasker = currentTasker,
+                    spec = spec,
+                    coordinator = coordinator,
+                    resultChannel = resultChannel,
+                    activeDisplayGeneration = activeGen,
+                    hasAgents = hasAgents,
+                    flushAgents = flushAgents,
+                    receiptWaitMs = receiptWaitMs,
+                )
+            }
+
+            when (decision) {
+                DispatchDecision.CancelRun -> {
+                    releaseTouchesSafely(coordinator)
+                    lib.MaaTaskerPostStop(currentTasker)
+                    userCancelledLoop = true
+                    break
+                }
+
+                is DispatchDecision.BlockTask -> {
+                    if (decision.needTouchCleanup) {
+                        releaseTouchesSafely(coordinator)
+                    }
+                    // 零 MaaTaskerPostTask、零业务触控：直接回报 BLOCKED 与首因 causeEventId
+                    emitTaskOutcome(executionId, decision.outcome)
+                    continue
+                }
+
+                DispatchDecision.ExecuteTask -> Unit
+                DispatchDecision.RequireLiveWorldProbe -> Unit
+            }
+
+            notify { onTaskStarted(task.taskName, index, payload.tasks.size) }
+
+            val resultFile = resultChannel.prepareForTask(
+                executionId = executionId,
+                taskInstanceId = spec.taskInstanceId,
+                taskAttempt = spec.taskAttempt,
+                displayGeneration = activeGen,
+                taskName = spec.taskName,
+                entry = spec.entry,
+            )
+
+            val overrides = JsonArray(task.pipelineOverrides).toString()
+            val taskId = lib.MaaTaskerPostTask(currentTasker, task.entry, overrides)
+            if (taskId == INVALID_ID) {
+                if (isStopRequested()) coordinator.markUserStopRequested()
+                val settled = coordinator.settlePostTaskRejected(spec, effectiveDisplayGeneration(payload))
+                if (settled.needTouchCleanup) releaseTouchesSafely(coordinator)
+                emitTaskOutcome(executionId, settled.outcome)
+                if (settled.haltRemainingTasks) {
+                    userCancelledLoop = true
+                    break
+                }
+                continue
+            }
+
+            val status = lib.MaaTaskerWait(currentTasker, taskId)
+            flushAgents()
+            val receipt = resultChannel.readReceipt(
+                executionId = executionId,
+                taskInstanceId = spec.taskInstanceId,
+                taskAttempt = spec.taskAttempt,
+                resultFile = resultFile,
+                awaitIfMissing = spec.providesWorldReady && hasAgents,
+                maxWaitMs = receiptWaitMs,
+            )
+
+            val settled = coordinator.settleExecutedTask(
+                task = spec,
+                frameworkStatus = status,
+                receipt = receipt,
+                currentDisplayGeneration = effectiveDisplayGeneration(payload),
+            )
+            if (settled.needTouchCleanup) {
+                releaseTouchesSafely(coordinator)
+            }
+            emitTaskOutcome(executionId, settled.outcome)
+
+            if (settled.haltRemainingTasks) {
+                userCancelledLoop = true
+                break
+            }
+
+            // 业务失败引起的 PostStop（如 PetitStartGame 超时）不改记为用户取消：
+            // 等待本次 Tasker 退出停止态后继续遍历，让所有后继 requiresWorldReady 任务明确标 BLOCKED 并引用首因。
+            if (lib.MaaTaskerStopping(currentTasker).toInt() != 0) {
+                awaitTaskerStoppedHandle(lib, currentTasker)
+                if (coordinator.isUserStopRequested() && coordinator.primaryCauseEventId == null) {
+                    userCancelledLoop = true
+                    break
+                }
+            }
+        }
+
+        return coordinator.buildRunSummary(currentDisplayGeneration = effectiveDisplayGeneration(payload))
+    }
+
+    private fun runLiveWorldProbe(
+        lib: MaaFrameworkLibrary,
+        currentTasker: Pointer,
+        spec: DispatchTaskSpec,
+        coordinator: RunDispatchCoordinator,
+        resultChannel: AgentResultChannel,
+        activeDisplayGeneration: Long,
+        hasAgents: Boolean,
+        flushAgents: () -> Unit,
+        receiptWaitMs: Long,
+    ): DispatchDecision {
+        val probeInstanceId = "${coordinator.executionId}:world_probe:${spec.index}"
+        val resultFile = resultChannel.prepareForTask(
+            executionId = coordinator.executionId,
+            taskInstanceId = probeInstanceId,
+            taskAttempt = 1,
+            displayGeneration = activeDisplayGeneration,
+            taskName = WORLD_PROBE_ENTRY,
+            entry = WORLD_PROBE_ENTRY,
+        )
+        val taskId = lib.MaaTaskerPostTask(currentTasker, WORLD_PROBE_ENTRY, WORLD_PROBE_OVERRIDE_JSON)
+        if (taskId == INVALID_ID) {
+            return coordinator.recordLiveWorldProbeResult(
+                task = spec,
+                probeTaskInstanceId = probeInstanceId,
+                frameworkStatus = MaaStatus.FAILED,
+                receipt = null,
+                currentDisplayGeneration = activeDisplayGeneration,
+            )
+        }
+        val status = lib.MaaTaskerWait(currentTasker, taskId)
+        flushAgents()
+        val receipt = resultChannel.readReceipt(
+            executionId = coordinator.executionId,
+            taskInstanceId = probeInstanceId,
+            taskAttempt = 1,
+            resultFile = resultFile,
+            awaitIfMissing = hasAgents,
+            maxWaitMs = receiptWaitMs,
+        )
+        return coordinator.recordLiveWorldProbeResult(
+            task = spec,
+            probeTaskInstanceId = probeInstanceId,
+            frameworkStatus = status,
+            receipt = receipt,
+            currentDisplayGeneration = activeDisplayGeneration,
+        )
+    }
+
+    private fun emitTaskOutcome(executionId: String, outcome: TaskOutcomeWire) {
+        val json = runPlanWireJson.encodeToString(outcome)
+        notify { onTaskOutcomeJson(executionId, json) }
+        notify { onTaskFinished(outcome.taskName, outcome.success, outcome.message, outcome.cancelled) }
+    }
+
+    private fun releaseTouchesSafely(coordinator: RunDispatchCoordinator) {
+        runCatching(onReleaseTouches).onFailure { err ->
+            Ln.w("MaaRunner: touch cleanup failed: ${err.message}")
+            coordinator.recordCleanupError("touchCleanup: ${err.message ?: err.javaClass.simpleName}")
+        }
+    }
+
+    private fun effectiveDisplayGeneration(payload: RunPlanPayload): Long {
+        val live = currentDisplayGeneration()
+        return if (live > 0L) live else payload.displayGeneration
+    }
+
+    private fun resolveWritableResultDir(): File {
+        val preferred = preferredResultDir
+        if (runCatching { (preferred.isDirectory || preferred.mkdirs()) && preferred.canWrite() }.getOrDefault(false)) {
+            return preferred
+        }
+        return File(DEFAULT_RESULT_DIR).also { runCatching { it.mkdirs() } }
     }
 
     private fun awaitTaskerStopped() {
         val lib = MaaFrameworkLoader.library ?: return
         val handle = synchronized(lifecycleLock) { tasker } ?: return
+        awaitTaskerStoppedHandle(lib, handle)
+    }
+
+    private fun awaitTaskerStoppedHandle(lib: MaaFrameworkLibrary, handle: Pointer) {
         if (lib.MaaTaskerStopping(handle).toInt() == 0) return
         val since = System.currentTimeMillis()
         Ln.i("MaaRunner: tasker still stopping, waiting for the running task to exit")
@@ -508,7 +801,9 @@ class MaaRunner(
         val agentLib = MaaAgentClientLoader.library
             ?: return agentLaunchFailed("libMaaAgentClient.so not loaded, cannot launch agents")
 
+        val resultDir = resolveWritableResultDir()
         val reusable = loadedAgents == payload.agents &&
+            loadedResultDir == resultDir &&
             agents.size == payload.agents.size &&
             agents.all { it.session.isAlive() && agentLib.MaaAgentClientAlive(it.client).toInt() != 0 }
         if (reusable) {
@@ -521,6 +816,7 @@ class MaaRunner(
         releaseAgents()
 
         val workingDir = projectRoot ?: return agentLaunchFailed("PI root not ready, agent has no working directory")
+        val agentPiEnv = payload.piEnv + (AgentResultChannel.ENV_RESULT_DIR to resultDir.absolutePath)
         val started = mutableListOf<ActiveAgent>()
         payload.agents.forEachIndexed { index, agent ->
             val client = agentLib.MaaAgentClientCreateTcp(AUTO_PORT)
@@ -543,7 +839,7 @@ class MaaRunner(
                         apkPath = payload.apkPath,
                         nativeLibraryDir = payload.nativeLibraryDir,
                         workingDir = workingDir,
-                        piEnv = payload.piEnv,
+                        piEnv = agentPiEnv,
                     ),
                 )
             } catch (e: AgentLaunchException) {
@@ -580,6 +876,7 @@ class MaaRunner(
 
         agents = started
         loadedAgents = payload.agents
+        loadedResultDir = resultDir
         return null
     }
 
@@ -619,6 +916,7 @@ class MaaRunner(
         agents.forEach { releaseAgent(it) }
         agents = emptyList()
         loadedAgents = emptyList()
+        loadedResultDir = null
     }
 
     private fun releaseAgent(agent: ActiveAgent) {
@@ -773,6 +1071,11 @@ class MaaRunner(
          * 但 unix socket 那条在 shell 域下建不出 sock_file，没有别的选择
          */
         const val AUTO_PORT: Short = 0
+        const val DEFAULT_RESULT_DIR = "/data/local/tmp/petit-run-results"
+        const val MAX_CACHED_SUMMARIES = 8
+        const val WORLD_PROBE_ENTRY = "PetitStartGame"
+        const val WORLD_PROBE_OVERRIDE_JSON =
+            """[{"PetitStartGame":{"custom_action_param":{"probe_only":true,"timeout_s":3.0,"hud_confirm_frames":1}}}]"""
     }
 }
 

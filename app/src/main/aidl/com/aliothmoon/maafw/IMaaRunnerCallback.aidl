@@ -30,4 +30,16 @@ oneway interface IMaaRunnerCallback {
      * crashReport 是 log/crash/ 下的现场文件名，没捞到为 null
      */
     void onAgentExited(int index, String exec, int exitCode, String crashReport) = 7;
+
+    /**
+     * 派发端完成业务终态/依赖判定后的结构化单任务结果（TaskOutcomeWire JSON）；
+     * 与 onTaskFinished 兼容共存，executionId 用于 App 侧严格隔离旧轮迟到回调。
+     */
+    void onTaskOutcomeJson(String executionId, String outcomeJson) = 8;
+
+    /**
+     * 整轮执行收口时的权威结果摘要（RunSummaryWire JSON），包含首因 errorCode/causeEventId、
+     * stopOrigin 与完整逐任务结果；与 onFinished 兼容共存，防止 oneway 丢失或迟到覆盖。
+     */
+    void onRunSummaryJson(String executionId, String summaryJson) = 9;
 }

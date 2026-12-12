@@ -164,6 +164,7 @@ object RunPlanBuilder {
                 mergedPatches.size,
                 mergedPatches.joinToString(" | "),
             )
+            val dependency = PetitTaskDependencyRegistry.resolve(task.name, task.entry)
             runtimeTasks += RuntimeTask(
                 taskName = task.name,
                 entry = task.entry,
@@ -171,8 +172,13 @@ object RunPlanBuilder {
                 // 不是递归合并。拆成多个 patch 时后一个只有自己的 key，会把前面所有字段盖掉，
                 // 实测「时长=15分钟 + 自动领足迹=开」就是这么来的（用户改了也不生效）
                 pipelineOverrides = mergedPatches,
-                label = task.label.ifBlank { task.name },
+                label = configured.customLabel?.takeIf(String::isNotBlank) ?: task.label.ifBlank { task.name },
                 telemetryOptions = TelemetrySummary.summarize(definition, task.optionNames, configured.optionValues),
+                taskInstanceId = configured.instanceId,
+                taskAttempt = 1,
+                providesWorldReady = dependency.providesWorldReady,
+                requiresWorldReady = dependency.requiresWorldReady,
+                taskCategory = dependency.category,
             )
         }
 

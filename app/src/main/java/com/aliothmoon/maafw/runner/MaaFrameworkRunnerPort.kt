@@ -18,6 +18,7 @@ import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.privileged.PrivilegedServiceState
 import com.aliothmoon.maafw.privileged.RemoteCallStuckException
 import com.aliothmoon.maafw.privileged.START_DISPLAY_TIMEOUT_MS
+import com.aliothmoon.maafw.privileged.ServiceBootLogger
 import com.aliothmoon.maafw.privileged.ServiceConnectResult
 import com.aliothmoon.maafw.privileged.callWithTimeout
 import com.aliothmoon.maafw.privileged.message
@@ -26,6 +27,7 @@ import com.aliothmoon.maafw.privileged.remoteAccessMessageOrNull
 import com.aliothmoon.maafw.project.PiInstaller
 import com.aliothmoon.maafw.remote.AgentRuntimeDescriptor
 import com.aliothmoon.maafw.remote.AgentRuntimeEntry
+import com.aliothmoon.maafw.remote.internal.PathDiagnosis
 import com.aliothmoon.maafw.MaaDispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -46,8 +48,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import timber.log.Timber
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * RunnerPort 的真实实现：本对象跑在 app 进程，MaaFramework 实例在特权进程里，两者经 binder 通信
@@ -152,7 +160,16 @@ class MaaFrameworkRunnerPort(
                 // onFinished 在宽限期内落地了，一切正常
                 if (!_state.value.phase.isBusy) return@collectLatest
                 if (remoteRunning() != false) continue
-                abortRun(uiTextOf(R.string.msg_fail_privileged_reported_finished), "reconciliation found run already finished but result missing, forcing abort")
+                val execId = _state.value.activeExecution?.executionId
+                if (execId != null && tryRecoverAuthoritativeSummary(execId)) {
+                    return@collectLatest
+                }
+                abortRun(
+                    uiTextOf(R.string.msg_fail_privileged_reported_finished),
+                    "reconciliation found run already finished but result missing, forcing abort",
+                    errorCode = RunErrorCode.RUN_RESULT_MISSING,
+                    stopOrigin = StopOrigin.REMOTE_GONE,
+                )
                 return@collectLatest
             }
         }
@@ -171,11 +188,106 @@ class MaaFrameworkRunnerPort(
         runCatching { servicePort.serviceOrNull()?.isRunning() }.getOrNull()
     }
 
+    private suspend fun tryRecoverAuthoritativeSummary(executionId: String): Boolean {
+        val summaryJson = withContext(MaaDispatchers.IO) {
+            runCatching { servicePort.serviceOrNull()?.getLastRunResultJson(executionId) }.getOrNull()
+        }?.takeIf(String::isNotBlank) ?: return false
+        val summary = runCatching {
+            runPlanWireJson.decodeFromString<RunSummaryWire>(summaryJson)
+        }.getOrNull() ?: return false
+        if (summary.executionId != executionId) return false
+
+        val execution = _state.value.activeExecution?.takeIf { it.executionId == executionId } ?: return false
+        val result = buildExecutionResultFromSummary(summary, execution.taskResults)
+        val committed = _state.getAndUpdate { current ->
+            if (current.activeExecution?.executionId != executionId || !current.phase.isBusy) {
+                current
+            } else {
+                RunnerState(phase = RunnerPhase.Idle, latestResult = result)
+            }
+        }
+        if (committed.activeExecution?.executionId == executionId && committed.phase.isBusy) {
+            _events.tryEmit(
+                RunnerEventEnvelope(
+                    executionId,
+                    execution.currentTaskLabel,
+                    RunnerEvent.ExecutionFinished(result),
+                ),
+            )
+            Timber.i("Recovered authoritative run summary via getLastRunResultJson for %s", executionId)
+            return true
+        }
+        return false
+    }
+
+    private fun buildExecutionResultFromSummary(
+        summary: RunSummaryWire,
+        fallbackResults: List<TaskResult>,
+    ): ExecutionResult {
+        val results = if (summary.taskOutcomes.isNotEmpty()) {
+            summary.taskOutcomes.map { it.toTaskResult() }
+        } else {
+            fallbackResults
+        }
+        val stopOrigin = StopOrigin.fromWire(summary.stopOrigin)
+        return when (summary.runOutcome) {
+            RunOutcome.COMPLETED -> ExecutionResult.Completed(
+                taskResults = results,
+                errorCode = summary.primaryErrorCode,
+                causeEventId = summary.primaryCauseEventId,
+                stopOrigin = stopOrigin,
+            )
+
+            RunOutcome.COMPLETED_WITH_FAILURES -> ExecutionResult.CompletedWithFailures(
+                taskResults = results,
+                errorCode = summary.primaryErrorCode,
+                causeEventId = summary.primaryCauseEventId,
+                stopOrigin = stopOrigin,
+            )
+
+            RunOutcome.CANCELLED -> ExecutionResult.Cancelled(
+                taskResults = results,
+                errorCode = summary.primaryErrorCode ?: RunErrorCode.TASK_CANCELLED,
+                causeEventId = summary.primaryCauseEventId,
+                stopOrigin = stopOrigin,
+            )
+
+            RunOutcome.AGENT_LAUNCH_FAILED -> ExecutionResult.Failed(
+                reason = agentLaunchFailure(summary.reason.toIntOrNull()),
+                taskResults = results,
+                errorCode = summary.primaryErrorCode ?: "AGENT_LAUNCH_FAILED",
+                causeEventId = summary.primaryCauseEventId,
+                stopOrigin = stopOrigin,
+            )
+
+            RunOutcome.PREPARE_FAILED -> ExecutionResult.Failed(
+                reason = withDebugHint(prepareFailureText(summary.reason)),
+                taskResults = results,
+                errorCode = summary.primaryErrorCode ?: summary.reason.ifBlank { "PREPARE_FAILED" },
+                causeEventId = summary.primaryCauseEventId,
+                stopOrigin = stopOrigin,
+            )
+
+            else -> ExecutionResult.Failed(
+                reason = if (summary.reason.isBlank()) uiTextOf(R.string.msg_fail_default) else uiTextFromFramework(summary.reason),
+                taskResults = results,
+                errorCode = summary.primaryErrorCode,
+                causeEventId = summary.primaryCauseEventId,
+                stopOrigin = stopOrigin,
+            )
+        }
+    }
+
     /**
      * 用 getAndUpdate 原子判并换：真正的 onFinished 可能刚好抢在前头落地，
      * 那一份结果比这里编的准，不能覆盖
      */
-    private fun abortRun(resultReason: UiText, logMessage: String) {
+    private fun abortRun(
+        resultReason: UiText,
+        logMessage: String,
+        errorCode: String = RunErrorCode.REMOTE_GONE,
+        stopOrigin: StopOrigin = StopOrigin.REMOTE_GONE,
+    ) {
         val previous = _state.getAndUpdate { current ->
             if (!current.phase.isBusy) {
                 current
@@ -183,15 +295,24 @@ class MaaFrameworkRunnerPort(
                 RunnerState(
                     phase = RunnerPhase.Idle,
                     latestResult = ExecutionResult.Failed(
-                        resultReason,
-                        current.activeExecution?.taskResults.orEmpty(),
+                        reason = resultReason,
+                        taskResults = current.activeExecution?.taskResults.orEmpty(),
+                        errorCode = current.activeExecution?.primaryErrorCode ?: errorCode,
+                        causeEventId = current.activeExecution?.primaryCauseEventId,
+                        stopOrigin = stopOrigin,
                     ),
                 )
             }
         }
         if (previous.phase.isBusy) {
             previous.activeExecution?.let {
-                val result = ExecutionResult.Failed(resultReason, it.taskResults)
+                val result = ExecutionResult.Failed(
+                    reason = resultReason,
+                    taskResults = it.taskResults,
+                    errorCode = it.primaryErrorCode ?: errorCode,
+                    causeEventId = it.primaryCauseEventId,
+                    stopOrigin = stopOrigin,
+                )
                 _events.tryEmit(RunnerEventEnvelope(it.executionId, it.currentTaskLabel, RunnerEvent.ExecutionFinished(result)))
             }
             Timber.w(logMessage)
@@ -225,6 +346,12 @@ class MaaFrameworkRunnerPort(
 
                 override fun onFinished(outcome: Int, reason: String?) =
                     callback.onFinished(outcome, reason)
+
+                override fun onTaskOutcomeJson(executionId: String?, outcomeJson: String?) =
+                    callback.onTaskOutcomeJson(executionId, outcomeJson)
+
+                override fun onRunSummaryJson(executionId: String?, summaryJson: String?) =
+                    callback.onRunSummaryJson(executionId, summaryJson)
             },
         )
     }
@@ -233,6 +360,8 @@ class MaaFrameworkRunnerPort(
     internal inner class ExecutionCallback(
         private val executionId: String,
         private val taskLabels: Map<String, String>,
+        private val taskInstanceLabels: Map<String, String> = emptyMap(),
+        private val taskInstanceIdsByIndex: List<String> = emptyList(),
     ) {
         @Volatile
         private var taskLabel: String? = null
@@ -240,53 +369,201 @@ class MaaFrameworkRunnerPort(
         @Volatile
         private var taskIndex: Int = -1
 
+        @Volatile
+        private var taskInstanceId: String = ""
+
+        /** 终态一旦提交（来自 onRunSummaryJson 或 onFinished），任何迟到回调均不得覆写状态。 */
+        private val terminalCommitted = AtomicBoolean(false)
+
+        /** 已由权威 onTaskOutcomeJson 结算的任务索引集合，避免随后的兼容 onTaskFinished 重复计入。 */
+        private val structuredSettledIndices = ConcurrentHashMap.newKeySet<Int>()
+
         fun onEvent(message: String?, detailsJson: String?) {
+            if (terminalCommitted.get()) return
             emit(toRunnerEvent(message.orEmpty(), detailsJson.orEmpty()))
         }
 
         fun onAgentOutput(line: String?, fromStderr: Boolean) {
+            if (terminalCommitted.get()) return
             emit(RunnerEvent.AgentOutput(line.orEmpty(), fromStderr))
         }
 
         fun onAgentConnected(index: Int, total: Int, exec: String?) {
+            if (terminalCommitted.get()) return
             emit(RunnerEvent.AgentConnected(index, total, exec.orEmpty(), agentName(index)))
         }
 
         fun onAgentExited(index: Int, exec: String?, exitCode: Int, crashReport: String?) {
+            if (terminalCommitted.get()) return
             emit(RunnerEvent.AgentExited(index, exec.orEmpty(), exitCode, crashReport, agentName(index)))
         }
 
-        // 不碰 completedTaskCount：那是 onTaskFinished 的账，两边各记一套会在丢事件时永久漂
+        // 不碰 completedTaskCount：那是权威结算的账，两边各记一套会在丢事件时永久漂
         fun onTaskStarted(taskName: String?, index: Int, total: Int) {
+            if (terminalCommitted.get()) return
             val name = taskName.orEmpty()
-            taskLabel = taskLabels[name]?.takeIf(String::isNotBlank) ?: name
+            val instId = taskInstanceIdsByIndex.getOrNull(index).orEmpty()
+            taskInstanceId = instId
+            taskLabel = instId.takeIf(String::isNotBlank)?.let { taskInstanceLabels[it] }?.takeIf(String::isNotBlank)
+                ?: taskLabels[name]?.takeIf(String::isNotBlank)
+                ?: name
             taskIndex = index
-            updateOwn { it.copy(currentTaskName = name, totalTaskCount = total) }
-            emit(RunnerEvent.Progress(name, index, total))
+            updateOwn {
+                it.copy(
+                    currentTaskName = name,
+                    currentTaskInstanceId = instId.ifBlank { null },
+                    totalTaskCount = total,
+                )
+            }
+            emit(RunnerEvent.Progress(name, index, total, taskInstanceId = instId))
         }
 
         fun onTaskFinished(taskName: String?, success: Boolean, message: String?, cancelled: Boolean) {
-            val result = TaskResult(taskName.orEmpty(), success, message)
+            if (terminalCommitted.get()) {
+                emit(RunnerEvent.TaskFinished(taskIndex, success, cancelled, taskInstanceId = taskInstanceId, late = true))
+                return
+            }
+            // 同索引已由权威 onTaskOutcomeJson 结算时，忽略紧随其后的旧兼容回调以免重复计账
+            if (taskIndex >= 0 && structuredSettledIndices.contains(taskIndex)) {
+                return
+            }
+            val result = TaskResult(
+                taskName = taskName.orEmpty(),
+                success = success,
+                message = message,
+                taskInstanceId = taskInstanceId,
+                outcome = when {
+                    cancelled -> TaskOutcome.CANCELLED
+                    success -> TaskOutcome.SUCCEEDED
+                    else -> TaskOutcome.FAILED
+                },
+            )
             updateOwn { execution ->
                 val results = execution.taskResults + result
                 execution.copy(completedTaskCount = results.size, taskResults = results)
             }
-            emit(RunnerEvent.TaskFinished(taskIndex, success, cancelled))
+            emit(
+                RunnerEvent.TaskFinished(
+                    index = taskIndex,
+                    success = success,
+                    cancelled = cancelled,
+                    taskInstanceId = taskInstanceId,
+                ),
+            )
         }
 
         fun onFinished(outcome: Int, reason: String?) {
+            if (!terminalCommitted.compareAndSet(false, true)) return
             // 已被对账或死亡通知收回的那轮，终局 marker 在 abortRun 里发过了
             val execution = _state.value.activeExecution?.takeIf { it.executionId == executionId } ?: return
             // 同一 Stub 的回调按序到达，此刻 taskResults 已是全量，marker 与 state 用同一份结局
             val results = execution.taskResults
             val result = when (outcome) {
                 RunOutcome.COMPLETED -> ExecutionResult.Completed(results)
-                RunOutcome.COMPLETED_WITH_FAILURES -> ExecutionResult.CompletedWithFailures(results)
+                RunOutcome.COMPLETED_WITH_FAILURES -> ExecutionResult.CompletedWithFailures(
+                    results,
+                    errorCode = execution.primaryErrorCode,
+                    causeEventId = execution.primaryCauseEventId,
+                    stopOrigin = execution.stopOrigin.takeIf { it != StopOrigin.NONE } ?: StopOrigin.BUSINESS_FAILURE,
+                )
+
                 RunOutcome.CANCELLED -> ExecutionResult.Cancelled(results)
                 RunOutcome.AGENT_LAUNCH_FAILED -> ExecutionResult.Failed(agentLaunchFailure(reason?.toIntOrNull()), results)
                 RunOutcome.PREPARE_FAILED -> ExecutionResult.Failed(withDebugHint(prepareFailureText(reason)), results)
                 else -> ExecutionResult.Failed(if (reason.isNullOrBlank()) uiTextOf(R.string.msg_fail_default) else uiTextFromFramework(reason), results)
             }
+            emit(RunnerEvent.ExecutionFinished(result))
+            _state.update { current ->
+                if (current.activeExecution?.executionId != executionId) return@update current
+                RunnerState(phase = RunnerPhase.Idle, latestResult = result)
+            }
+        }
+
+        fun onTaskOutcomeJson(callbackExecutionId: String?, outcomeJson: String?) {
+            if (callbackExecutionId != executionId || outcomeJson.isNullOrBlank()) return
+            val wire = runCatching {
+                runPlanWireJson.decodeFromString<TaskOutcomeWire>(outcomeJson)
+            }.getOrNull() ?: return
+            if (wire.executionId.isNotBlank() && wire.executionId != executionId) return
+
+            val outcomeEnum = TaskOutcome.fromWire(wire.outcome)
+            if (terminalCommitted.get()) {
+                // 已提交终态后到达的回调只标迟到事件，绝不修改状态机
+                emit(
+                    RunnerEvent.TaskFinished(
+                        index = wire.index,
+                        success = wire.success,
+                        cancelled = wire.cancelled,
+                        taskInstanceId = wire.taskInstanceId,
+                        taskAttempt = wire.taskAttempt,
+                        outcome = outcomeEnum,
+                        errorCode = wire.errorCode,
+                        causeEventId = wire.causeEventId,
+                        eventId = wire.eventId,
+                        sourceSeq = wire.sourceSeq,
+                        late = true,
+                    ),
+                )
+                return
+            }
+
+            if (!structuredSettledIndices.add(wire.index)) {
+                // 同一任务索引重复回调幂等丢弃
+                return
+            }
+            val resolvedLabel = wire.taskInstanceId.takeIf(String::isNotBlank)?.let { taskInstanceLabels[it] }
+                ?.takeIf(String::isNotBlank)
+                ?: taskLabels[wire.taskName]?.takeIf(String::isNotBlank)
+                ?: wire.taskName
+            taskLabel = resolvedLabel
+            taskIndex = wire.index
+            taskInstanceId = wire.taskInstanceId
+
+            val result = wire.toTaskResult()
+            val wireStopOrigin = StopOrigin.fromWire(wire.stopOrigin)
+            updateOwn { execution ->
+                val results = execution.taskResults + result
+                execution.copy(
+                    currentTaskName = wire.taskName,
+                    currentTaskInstanceId = wire.taskInstanceId.ifBlank { execution.currentTaskInstanceId },
+                    completedTaskCount = results.size,
+                    taskResults = results,
+                    stopOrigin = if (execution.primaryCauseEventId == null && wireStopOrigin != StopOrigin.NONE) {
+                        wireStopOrigin
+                    } else {
+                        execution.stopOrigin
+                    },
+                    primaryErrorCode = execution.primaryErrorCode ?: wire.errorCode?.takeIf { !wire.success && !wire.cancelled },
+                    primaryCauseEventId = execution.primaryCauseEventId ?: wire.causeEventId?.takeIf { !wire.success && !wire.cancelled },
+                )
+            }
+            emit(
+                RunnerEvent.TaskFinished(
+                    index = wire.index,
+                    success = wire.success,
+                    cancelled = wire.cancelled,
+                    taskInstanceId = wire.taskInstanceId,
+                    taskAttempt = wire.taskAttempt,
+                    outcome = outcomeEnum,
+                    errorCode = wire.errorCode,
+                    causeEventId = wire.causeEventId,
+                    eventId = wire.eventId,
+                    sourceSeq = wire.sourceSeq,
+                    late = false,
+                ),
+            )
+        }
+
+        fun onRunSummaryJson(callbackExecutionId: String?, summaryJson: String?) {
+            if (callbackExecutionId != executionId || summaryJson.isNullOrBlank()) return
+            val summary = runCatching {
+                runPlanWireJson.decodeFromString<RunSummaryWire>(summaryJson)
+            }.getOrNull() ?: return
+            if (summary.executionId.isNotBlank() && summary.executionId != executionId) return
+            if (!terminalCommitted.compareAndSet(false, true)) return
+
+            val execution = _state.value.activeExecution?.takeIf { it.executionId == executionId } ?: return
+            val result = buildExecutionResultFromSummary(summary, execution.taskResults)
             emit(RunnerEvent.ExecutionFinished(result))
             _state.update { current ->
                 if (current.activeExecution?.executionId != executionId) return@update current
@@ -321,6 +598,7 @@ class MaaFrameworkRunnerPort(
                 totalTaskCount = plan.tasks.size,
                 taskResults = emptyList(),
                 taskLabels = plan.taskLabelMap(),
+                taskInstanceLabels = plan.taskInstanceLabelMap(),
             ),
             latestResult = null,
         )
@@ -429,7 +707,16 @@ class MaaFrameworkRunnerPort(
                 }.onFailure { Timber.w(it, "LogcatService startCapture failed") }
             }
         }
-        if (!service.setup(piRoot.absolutePath, AppPaths.LOG_DIR.absolutePath, debugMode())) {
+        val setupOk = service.setup(piRoot.absolutePath, AppPaths.LOG_DIR.absolutePath, debugMode())
+        // A-01 / PI-01：拉取远端脱敏 stat 诊断并与主应用本地视图对照记录；旧远端不支持时安全降级
+        runCatching {
+            val remoteRaw = runCatching { service.getLastSetupDiagnosis() }.getOrNull()
+            val remoteReport = PathDiagnosis.parseSetupDiagnosis(remoteRaw)
+            val appReport = PathDiagnosis.probeLocal(piRoot, AppPaths.LOG_DIR)
+            val comparison = PathDiagnosis.compare(appReport, remoteReport)
+            ServiceBootLogger.recordPiSetupComparison(comparison, executionId = executionId)
+        }.onFailure { Timber.w(it, "PI setup diagnosis comparison failed") }
+        if (!setupOk) {
             return uiTextOf(R.string.msg_reject_setup_failed)
         }
         // 环境性开关，不作为拒跑理由：设不上只是不存图，下一轮再试
@@ -442,8 +729,10 @@ class MaaFrameworkRunnerPort(
             return uiTextOf(R.string.msg_reject_switch_display_mode, mode)
         }
         // 主屏模式不建屏也不设分辨率：尺寸是设备当下的物理尺寸，由特权进程侧的采集器供数
+        var requestedDpi = 0
         val (width, height) = if (mode == RunMode.BACKGROUND) {
             val preset = resolutionPreset()
+            requestedDpi = preset.dpi
             preset.resolution.also { (w, h) ->
                 // 屏还在时改分辨率会重建采集，同样可能卡在 native 收尾
                 service.bounded("setVirtualDisplayResolution") { it.setVirtualDisplayResolution(w, h, preset.dpi) }
@@ -455,7 +744,32 @@ class MaaFrameworkRunnerPort(
             return if (mode == RunMode.FOREGROUND) uiTextOf(R.string.msg_reject_primary_capture) else uiTextOf(R.string.msg_reject_virtual_display)
         }
 
-        bindRunnerCallback(service, ExecutionCallback(executionId, plan.taskLabelMap()))
+        // 后台模式在建屏确认后立即冻结本轮 displayGeneration，后续派发与触控均校验代次一致
+        val frozenDisplayGeneration = if (mode == RunMode.BACKGROUND) {
+            runCatching { parseDisplayGeneration(service.getVirtualDisplayInfo()) }.getOrDefault(0L)
+        } else {
+            0L
+        }
+        if (frozenDisplayGeneration > 0L) {
+            _state.update { current ->
+                val exec = current.activeExecution
+                if (exec?.executionId == executionId) {
+                    current.copy(activeExecution = exec.copy(displayGeneration = frozenDisplayGeneration))
+                } else {
+                    current
+                }
+            }
+        }
+
+        bindRunnerCallback(
+            service,
+            ExecutionCallback(
+                executionId = executionId,
+                taskLabels = plan.taskLabelMap(),
+                taskInstanceLabels = plan.taskInstanceLabelMap(),
+                taskInstanceIdsByIndex = plan.tasks.map { it.taskInstanceId },
+            ),
+        )
 
         val baseResourcePaths = plan.resourceBundlePaths().map { File(piRoot, it).absolutePath }
         val payload = RunPlanPayload(
@@ -463,11 +777,16 @@ class MaaFrameworkRunnerPort(
             screenWidth = width,
             screenHeight = height,
             displayMode = mode.displayMode,
-            tasks = plan.tasks.map {
+            tasks = plan.tasks.mapIndexed { idx, it ->
                 RuntimeTaskPayload(
                     taskName = it.taskName,
                     entry = it.entry,
                     pipelineOverrides = it.pipelineOverrides,
+                    taskInstanceId = it.taskInstanceId.ifBlank { "$executionId:$idx:${it.taskName}" },
+                    taskAttempt = it.taskAttempt.coerceAtLeast(1),
+                    providesWorldReady = it.providesWorldReady,
+                    requiresWorldReady = it.requiresWorldReady,
+                    taskCategory = it.taskCategory.wireName,
                 )
             },
             agents = plan.agents.map { AgentPayload(it.childExec, it.childArgs) },
@@ -489,6 +808,9 @@ class MaaFrameworkRunnerPort(
                     putAll(petitEnv)
                 }
             },
+            executionId = executionId,
+            displayGeneration = frozenDisplayGeneration,
+            requestedDpi = requestedDpi,
         )
         if (!service.startRun(runPlanWireJson.encodeToString(payload))) {
             return uiTextOf(R.string.msg_reject_service_rejected)
@@ -540,6 +862,14 @@ class MaaFrameworkRunnerPort(
         if (message.isEmpty()) return RunnerEvent.MalformedCallback(detailsJson)
         FocusParser.parse(message, detailsJson)?.let { return RunnerEvent.Focus(it, detailsJson) }
         return RunnerEvent.Callback(message, detailsJson)
+    }
+
+    private fun parseDisplayGeneration(infoJson: String?): Long {
+        if (infoJson.isNullOrBlank()) return 0L
+        return runCatching {
+            val obj = Json.parseToJsonElement(infoJson).jsonObject
+            obj["displayGeneration"]?.jsonPrimitive?.longOrNull ?: 0L
+        }.getOrDefault(0L)
     }
 
     private companion object {

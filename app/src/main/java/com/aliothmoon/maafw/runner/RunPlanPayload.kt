@@ -33,6 +33,20 @@ data class RunPlanPayload(
      * 特权进程侧还会补 `PI_CLIENT_MAAFW_VERSION`
      */
     val piEnv: Map<String, String> = emptyMap(),
+    /** 本轮执行唯一 ID，供特权侧隔离迟到回调与关联原子结果文件 */
+    val executionId: String = "",
+    /** 启动意图 ID（与主进程授权/启动会话串联） */
+    val attemptId: String = "",
+    /** 冻结的显示代次；0 表示旧端未传或无活跃虚拟屏（后台严格模式拦截 0） */
+    val displayGeneration: Long = 0L,
+    /** 本轮冻结请求的 DPI；0 表示未指定 */
+    val requestedDpi: Int = 0,
+    /** 显示分辨率来源：follow_resource | manual */
+    val displayPolicySource: String = "follow_resource",
+    /** 后台模式下是否严格校验显示代次与有效非零 displayId */
+    val strictDisplayVerification: Boolean = true,
+    /** 本轮冻结配置摘要哈希 */
+    val configHash: String = "",
 )
 
 @Serializable
@@ -52,6 +66,91 @@ data class RuntimeTaskPayload(
      * MaaFramework 侧按数组顺序合并（Task/Context.cpp 的 is_array 分支），不能在这里提前合并成一个对象
      */
     val pipelineOverrides: List<JsonObject>,
+    /** 稳定任务实例 ID，允许同配置内同名多任务隔离 */
+    val taskInstanceId: String = "",
+    /** 尝试代次（首次执行为 1） */
+    val taskAttempt: Int = 1,
+    /** 是否产出同轮主世界就绪证据（如 PetitStartApp） */
+    val providesWorldReady: Boolean = false,
+    /** 是否要求主世界已就绪；未就绪时在派发端直接阻断，零业务触控 */
+    val requiresWorldReady: Boolean = false,
+    /** 任务类别 wire 名（business | world_provider | diagnostic | system_cleanup） */
+    val taskCategory: String = "business",
+)
+
+/** Runner 写给 C++ Agent 的当前任务上下文（$PETIT_RESULT_DIR/active_task.json），保证单轮同步关联。 */
+@Serializable
+data class ActiveTaskDescriptorWire(
+    val schemaVersion: Int = 1,
+    val executionId: String,
+    val taskInstanceId: String,
+    val taskAttempt: Int,
+    val displayGeneration: Long,
+    val taskName: String,
+    val entry: String,
+    val resultFile: String,
+)
+
+/** C++ Agent 在返回 MaaBool 前原子落盘（及 stdout 兜底）的结构化业务结果。 */
+@Serializable
+data class AgentTaskResultWire(
+    val schemaVersion: Int = 1,
+    val executionId: String = "",
+    val taskInstanceId: String = "",
+    val taskAttempt: Int = 0,
+    val displayGeneration: Long = 0L,
+    val action: String = "",
+    val success: Boolean = false,
+    val worldReady: Boolean = false,
+    val outcome: String = "",
+    val errorCode: String? = null,
+    val lastStage: String? = null,
+    val stopRequested: Boolean = false,
+    val elapsedMs: Long? = null,
+    val hudConfirmed: Boolean = false,
+    val startClicks: Int = 0,
+    val enterClicks: Int = 0,
+    val popupsDismissed: Int = 0,
+    val message: String = "",
+)
+
+/** 派发端发往 App 侧的单任务权威终态 JSON（IMaaRunnerCallback.onTaskOutcomeJson）。 */
+@Serializable
+data class TaskOutcomeWire(
+    val schemaVersion: Int = 2,
+    val executionId: String = "",
+    val taskInstanceId: String = "",
+    val taskAttempt: Int = 1,
+    val index: Int = 0,
+    val taskName: String = "",
+    val outcome: String = "FAILED",
+    val success: Boolean = false,
+    val cancelled: Boolean = false,
+    val errorCode: String? = null,
+    val causeEventId: String? = null,
+    val eventId: String? = null,
+    val sourceSeq: Long = 0L,
+    val frameworkStatus: String? = null,
+    val businessConfirmed: Boolean? = null,
+    val displayGeneration: Long? = null,
+    val lastStage: String? = null,
+    val stopOrigin: String = "NONE",
+    val message: String? = null,
+    val evidence: Map<String, String> = emptyMap(),
+)
+
+/** 整轮收口权威摘要 JSON（IMaaRunnerCallback.onRunSummaryJson & RemoteService.getLastRunResultJson）。 */
+@Serializable
+data class RunSummaryWire(
+    val schemaVersion: Int = 2,
+    val executionId: String = "",
+    val runOutcome: Int = RunOutcome.FAILED,
+    val reason: String = "",
+    val stopOrigin: String = "NONE",
+    val primaryErrorCode: String? = null,
+    val primaryCauseEventId: String? = null,
+    val displayGeneration: Long? = null,
+    val taskOutcomes: List<TaskOutcomeWire> = emptyList(),
 )
 
 /** 整轮执行的结果，取值随 IMaaRunnerCallback.onFinished 过 binder */

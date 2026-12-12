@@ -249,4 +249,15 @@ interface RemoteService {
 
     /** 受限双指捏合手势（contact 0/1，durationMs <= 2000，try/finally 双指抬手） */
     boolean pinchVirtualDisplay(int cx, int cy, int startRadius, int endRadius, int durationMs, int steps) = 104;
+
+    // ── S0.5 结构化诊断与权威运行结果（105..107，严格只增不改） ──
+
+    /** 返回最近一次 setup 的脱敏结构化诊断 JSON（SetupDiagnosisReport）；未执行或旧远端不支持时返回空串 */
+    String getLastSetupDiagnosis() = 105;
+
+    /** 返回标准 display.json（schemaVersion=1）结构化诊断快照；未观测字段为 null 并附 unknownReason */
+    String getDisplayDiagnosticsJson(String executionId, String targetPackage) = 106;
+
+    /** 按 executionId 同步查询权威运行终态与逐任务业务结果 JSON（RunSummaryWire），兜底 oneway 回调丢失 */
+    String getLastRunResultJson(String executionId) = 107;
 }
