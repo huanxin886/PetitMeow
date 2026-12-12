@@ -31,6 +31,9 @@ import io.sentry.SentryLevel
 import io.sentry.protocol.Message
 import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.dataset.DatasetCaptureStore
+import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
+import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
+import io.github.huanxin886.petitmeow.core.logging.SessionLifecyclePhase
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -39,6 +42,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import timber.log.Timber
 import java.io.File
@@ -76,8 +81,9 @@ class TelemetryController internal constructor(
     private val maskedScreenshotProvider: suspend (TaskFailure) -> ByteArray? = { null },
     private val clock: () -> Long = System::currentTimeMillis,
     private val ioDispatcher: CoroutineDispatcher = MaaDispatchers.IO,
+    private val authoritativeSnapshotFlow: StateFlow<AuthoritativeRunSnapshot>? = null,
 ) {
-    /** 保持与 Koin `RunnerModule` 既有接线一致的公开构造函数 */
+    /** 保持与 Koin `RunnerModule` 既有接线一致的公开构造函数，支持注入 [RunProgressAggregator] 权威快照源 */
     constructor(
         context: Context,
         projectRepository: ProjectRepository,
@@ -86,6 +92,7 @@ class TelemetryController internal constructor(
         servicePort: PrivilegedServicePort,
         scope: CoroutineScope,
         secrets: suspend () -> Collection<String>,
+        progressAggregator: RunProgressAggregator? = null,
     ) : this(
         projectState = projectRepository.state,
         settings = settings,
@@ -113,6 +120,7 @@ class TelemetryController internal constructor(
                 minTimestampMs = failure.startedAtMs,
             )
         },
+        authoritativeSnapshotFlow = progressAggregator?.snapshot,
     )
 
     private val lock = Any()
@@ -190,6 +198,11 @@ class TelemetryController internal constructor(
 
     private val pendingPlans = mutableMapOf<String, RunPlan>()
     private var localRun: LocalRunState? = null
+    // 缓存最近已结束轮次的本地证据底稿与已落盘权威 revision，消除 TelemetryController 与 RunLogRecorder
+    // 并发消费 ExecutionFinished 时的到达先后竞态。
+    private val finishedLocalReports = LinkedHashMap<String, RunDiagnosticReport>()
+    private val persistedSnapshotRevisions = mutableMapOf<String, Long>()
+    private val reportPersistMutex = Mutex()
 
     private val tracer = RunTracer(
         startTransaction = { name, op ->
@@ -266,6 +279,16 @@ class TelemetryController internal constructor(
                 }
                 reportToPersist?.let { report ->
                     persistLocalReportAsync(report)
+                }
+            }
+        }
+        authoritativeSnapshotFlow?.let { snapshotFlow ->
+            scope.launch {
+                snapshotFlow.collect { snapshot ->
+                    val reconciled = synchronized(lock) {
+                        reconcileCachedFinishedReportLocked(snapshot)
+                    }
+                    reconciled?.let { persistLocalReportAsync(it) }
                 }
             }
         }
@@ -510,7 +533,7 @@ class TelemetryController internal constructor(
             is ExecutionResult.Failed,
             -> RunDiagnosticReport.OUTCOME_FAILED
         }
-        return RunDiagnosticReport(
+        val rawReport = RunDiagnosticReport(
             runId = run.runId,
             startedAtMs = run.startedAtMs,
             durationMs = (clock() - run.startedAtMs).coerceAtLeast(0L),
@@ -526,14 +549,52 @@ class TelemetryController internal constructor(
             recentLogs = run.recentLogs.toList(),
             stderrTail = run.stderrTail.toList(),
         )
+        cacheFinishedLocalReportLocked(rawReport)
+        val auth = authoritativeSnapshotFlow?.value
+        return if (auth != null &&
+            auth.executionId == run.runId &&
+            auth.sessionPhase == SessionLifecyclePhase.ENDED
+        ) {
+            persistedSnapshotRevisions[run.runId] = auth.snapshotRevision
+            rawReport.reconciledWithAuthoritativeSnapshot(auth)
+        } else {
+            rawReport
+        }
+    }
+
+    private fun cacheFinishedLocalReportLocked(report: RunDiagnosticReport) {
+        finishedLocalReports[report.runId] = report
+        while (finishedLocalReports.size > MAX_CACHED_FINISHED_REPORTS) {
+            val oldestKey = finishedLocalReports.entries.firstOrNull()?.key ?: break
+            finishedLocalReports.remove(oldestKey)
+            persistedSnapshotRevisions.remove(oldestKey)
+        }
+    }
+
+    private fun reconcileCachedFinishedReportLocked(snapshot: AuthoritativeRunSnapshot): RunDiagnosticReport? {
+        if (snapshot.sessionPhase != SessionLifecyclePhase.ENDED) return null
+        val runId = snapshot.executionId?.takeIf(String::isNotBlank) ?: return null
+        val rawReport = finishedLocalReports[runId] ?: return null
+        val prevRev = persistedSnapshotRevisions[runId]
+        if (prevRev != null && prevRev >= snapshot.snapshotRevision) return null
+        persistedSnapshotRevisions[runId] = snapshot.snapshotRevision
+        return rawReport.reconciledWithAuthoritativeSnapshot(snapshot)
     }
 
     private fun persistLocalReportAsync(report: RunDiagnosticReport) {
         val store = diagnosticsStoreProvider() ?: return
         scope.launch(ioDispatcher) {
-            val dynamicSecrets = runCatching { SecretRedaction.redactable(secrets()) }.getOrDefault(emptyList())
-            runCatching { store.saveReport(report, dynamicSecrets) }
-                .onFailure { Timber.w(it, "Failed to persist local run diagnostics for %s", report.runId) }
+            reportPersistMutex.withLock {
+                val superseded = synchronized(lock) {
+                    val latestRev = persistedSnapshotRevisions[report.runId]
+                    val currentRev = report.snapshotRevision
+                    latestRev != null && (currentRev == null || currentRev < latestRev)
+                }
+                if (superseded) return@withLock
+                val dynamicSecrets = runCatching { SecretRedaction.redactable(secrets()) }.getOrDefault(emptyList())
+                runCatching { store.saveReport(report, dynamicSecrets) }
+                    .onFailure { Timber.w(it, "Failed to persist local run diagnostics for %s", report.runId) }
+            }
         }
     }
 
@@ -663,6 +724,7 @@ class TelemetryController internal constructor(
         const val CLIENT_NAME = "PetitMeow"
         const val MAX_RECENT_LOGS = 80
         const val MAX_STDERR_LINES = 60
+        const val MAX_CACHED_FINISHED_REPORTS = 4
 
         /** 单个 Sentry 事件最多带多少张训练样本：一张 JPEG 约 300KB，20 张 ≈ 6MB，留足余量 */
         const val DATASET_ATTACHMENTS_PER_EVENT = 20

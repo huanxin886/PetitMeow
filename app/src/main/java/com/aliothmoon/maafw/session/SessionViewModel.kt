@@ -22,6 +22,7 @@ import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.domain.duplicate
+import com.aliothmoon.maafw.privileged.AuthAndPiErrorCodes
 import com.aliothmoon.maafw.privileged.DISPLAY_CALL_TIMEOUT_MS
 import com.aliothmoon.maafw.privileged.DisplaySizeGateway
 import com.aliothmoon.maafw.privileged.DisplaySizeResult
@@ -32,6 +33,7 @@ import com.aliothmoon.maafw.privileged.remoteAccessMessage
 import com.aliothmoon.maafw.privileged.PrivilegedServiceState
 import com.aliothmoon.maafw.privileged.RemoteAccessState
 import com.aliothmoon.maafw.privileged.ServiceBindResult
+import com.aliothmoon.maafw.privileged.ServiceBootLogger
 import com.aliothmoon.maafw.privileged.ShizukuReadiness
 import com.aliothmoon.maafw.privileged.SystemPermission
 import com.aliothmoon.maafw.privileged.SystemPermissionState
@@ -42,6 +44,9 @@ import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.project.ResolvedWelcome
 import com.aliothmoon.maafw.project.WelcomeResolver
+import com.aliothmoon.maafw.runner.DisplayResolutionConfigState
+import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
+import com.aliothmoon.maafw.runner.DisplayResolutionResolver
 import com.aliothmoon.maafw.runner.ResolutionPresets
 import com.aliothmoon.maafw.domain.ResolvedProjectSession
 import com.aliothmoon.maafw.domain.RemoteBackend
@@ -651,20 +656,23 @@ class SessionViewModel(
 
             is SessionIntent.SelectResource -> guarded {
                 configurationStore.update { it.copy(activeResourceName = intent.resourceName) }
-                // 切换 1080P / 720P 服务器资源基准时，自动联动后台虚拟屏分辨率档位，省去用户再进设置页手切一次
+                // 经 DisplayResolutionResolver 统一仲裁：MANUAL_FIXED 下禁止静默覆盖手动分辨率档位，
+                // 仅 FOLLOW_RESOURCE 模式才联动 1080P/720P 资源基准。
                 val resDef = (projectRepository.state.value as? ProjectState.Ready)
                     ?.definition?.resources?.find { it.name == intent.resourceName }
-                val targetHeight = when {
-                    intent.resourceName.contains("1080", ignoreCase = true) ||
-                        resDef?.paths?.any { it.contains("1080", ignoreCase = true) } == true -> 1080
-                    intent.resourceName == "default" ||
-                        intent.resourceName.contains("720", ignoreCase = true) -> 720
-                    else -> null
-                }
-                if (targetHeight != null) {
-                    ResolutionPresets.available
-                        .find { it.resolution.height == targetHeight }
-                        ?.let { appSettings.setResolutionPreset(it) }
+                val currentState = DisplayResolutionConfigState(
+                    policy = appSettings.resolutionPolicy.value,
+                    selected = appSettings.resolutionPreset.value,
+                    lastVerified = appSettings.lastVerifiedResolutionPreset.value,
+                )
+                val outcome = DisplayResolutionResolver.onResourceSelected(
+                    state = currentState,
+                    resourceName = intent.resourceName,
+                    resourcePaths = resDef?.paths.orEmpty(),
+                    availablePresets = ResolutionPresets.available,
+                )
+                if (outcome.state.selected.id != currentState.selected.id) {
+                    appSettings.setResolutionPreset(outcome.state.selected)
                 }
                 // 用户自己选过了，「已回退到 X」那句不再成立
                 staleResourceNotice.value = null
@@ -703,6 +711,8 @@ class SessionViewModel(
             }
 
             is SessionIntent.SetResolutionPreset -> guarded {
+                // 用户显式选择分辨率即固定为 MANUAL_FIXED，后续切换资源模板不得覆盖
+                appSettings.setResolutionPolicy(DisplayResolutionPolicy.MANUAL_FIXED)
                 appSettings.setResolutionPreset(intent.preset)
             }
 
@@ -1050,15 +1060,53 @@ class SessionViewModel(
      * Root 各家管理器不同，引导不了，照旧直接请求
      */
     private suspend fun requestRemoteAccess() {
-        if (permissionGateway.state.value.configuredBackend == RemoteBackend.SHIZUKU) {
+        val backend = permissionGateway.state.value.configuredBackend
+        if (backend == RemoteBackend.SHIZUKU) {
             val stage = permissionGateway.resolveReadinessIgnoringSkip().stage
             if (stage == ShizukuReadinessStage.NotInstalled || stage == ShizukuReadinessStage.NotRunning) {
                 shizukuGuideForced.value = true
+                // AUTH-01：Shizuku 未安装/未运行时仍在主应用本地落地可导出的诊断事件
+                ServiceBootLogger.record(
+                    source = "auth",
+                    stage = "auth",
+                    event = "auth_guide_shown",
+                    outcome = "GUIDE_SHOWN",
+                    errorCode = AuthAndPiErrorCodes.AUTH_BINDER_PENDING,
+                    evidence = mapOf(
+                        "backend" to backend.name,
+                        "readinessStage" to stage.name,
+                    ),
+                    nextAction = "install_or_start_shizuku",
+                    critical = true,
+                )
                 return
             }
         }
         shizukuGuideForced.value = false
-        permissionGateway.requestRemoteAccess()
+        val beforeAttempt = ServiceBootLogger.lastAuthAttempt.value
+        val granted = permissionGateway.requestRemoteAccess()
+        if (!granted) {
+            val attempt = ServiceBootLogger.lastAuthAttempt.value
+            val isFreshAttempt = attempt != null && (
+                beforeAttempt == null ||
+                    attempt.attemptId != beforeAttempt.attemptId ||
+                    attempt.eventId != beforeAttempt.eventId
+                )
+            if (attempt != null && isFreshAttempt && !attempt.granted) {
+                val messageRes = when (attempt.errorCode) {
+                    AuthAndPiErrorCodes.AUTH_BINDER_PENDING -> R.string.auth_error_binder_pending
+                    AuthAndPiErrorCodes.AUTH_DENIED -> R.string.auth_error_denied
+                    AuthAndPiErrorCodes.AUTH_CALLBACK_TIMEOUT -> R.string.auth_error_callback_timeout
+                    AuthAndPiErrorCodes.AUTH_REQUEST_ERROR,
+                    AuthAndPiErrorCodes.AUTH_BACKEND_UNAVAILABLE,
+                    -> R.string.auth_error_request_failed
+                    else -> null
+                }
+                if (messageRes != null) {
+                    emitEffect(SessionEffect.ShowMessage(uiTextOf(messageRes)))
+                }
+            }
+        }
     }
 
     private suspend fun stop() {

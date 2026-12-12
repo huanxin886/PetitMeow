@@ -61,6 +61,8 @@ import com.aliothmoon.maafw.runner.SqliteRunTelemetryHook
 import com.aliothmoon.maafw.runner.SystemDisplayHazardProbe
 import com.aliothmoon.maafw.schedule.UnlockGestureStore
 import com.aliothmoon.maafw.privileged.PermissionGateway
+import com.aliothmoon.maafw.privileged.ServiceBootLogger
+import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
 import com.aliothmoon.maafw.runner.WakeUnlockHook
 import com.aliothmoon.maafw.runner.WatchdogNoticeHook
 import com.aliothmoon.maafw.service.AccessibilityTextInputSink
@@ -144,8 +146,11 @@ val runnerModule = module {
             servicePort = get(),
             scope = get(named<AppCoroutineScope>()),
             secrets = { configurationStore.data.first().passwordPlaintexts() },
+            progressAggregator = get(),
         )
     }
+
+    single { RunProgressAggregator(appSessionId = ServiceBootLogger.appSessionId) }
 
     single { RunSessionLogStore() }
 
@@ -156,6 +161,8 @@ val runnerModule = module {
             renderText = get<LocalizedTextRenderer>()::render,
             includeDetails = get<AppSettingsManager>().debugMode::value,
             scope = get(named<AppCoroutineScope>()),
+            progressAggregator = get(),
+            structuredStore = get(),
         )
     }
     single<RunJournal> { get<RunLogRecorder>() }

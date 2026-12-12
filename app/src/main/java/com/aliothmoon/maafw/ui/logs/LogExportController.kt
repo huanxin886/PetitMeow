@@ -32,8 +32,35 @@ import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.ui.components.MaaModalSheet
 import com.aliothmoon.maafw.ui.components.MaaSheetHeader
 import com.aliothmoon.maafw.ui.components.maaClickable
+import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
+import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
+import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+
+/**
+ * 根据当前权威快照解析默认导出范围：
+ * - 尚未发起任何运行会话（`executionId == null`）时选择 [DiagnosticExportScope.AuthAndBoot]，
+ *   确保未点过“开始任务”也能导出授权与启动诊断包；
+ * - 最近一次会话存在失败/中断时优先导出 [DiagnosticExportScope.LatestFailure]；
+ * - 其余场景导出 [DiagnosticExportScope.CurrentRun]。
+ */
+internal fun resolveDefaultDiagnosticExportScope(
+    snapshot: AuthoritativeRunSnapshot?,
+): DiagnosticExportScope {
+    if (snapshot == null || snapshot.executionId.isNullOrBlank()) {
+        return DiagnosticExportScope.AuthAndBoot
+    }
+    return when (snapshot.sessionOutcome) {
+        SessionOutcome.FAILED,
+        SessionOutcome.COMPLETED_WITH_FAILURES,
+        SessionOutcome.INTERRUPTED,
+        -> DiagnosticExportScope.LatestFailure
+
+        else -> DiagnosticExportScope.CurrentRun
+    }
+}
 
 /**
  * 导出日志：sheet 显隐、SAF 选位置、分享 Intent、重复点击保护
@@ -49,6 +76,7 @@ fun LogExportController(
     onDismiss: () -> Unit,
     onMessage: (String) -> Unit,
     service: LogExportService = koinInject(),
+    progressAggregator: RunProgressAggregator = koinInject(),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -68,7 +96,8 @@ fun LogExportController(
             return@rememberLauncherForActivityResult
         }
         scope.launch {
-            val name = service.exportTo(uri)
+            val exportScope = resolveDefaultDiagnosticExportScope(progressAggregator.currentSnapshot())
+            val name = service.exportDiagnosticTo(uri, exportScope)
             busy = false
             onMessage(name?.let { savedFormat.format(it) } ?: failedText)
         }
@@ -88,7 +117,8 @@ fun LogExportController(
                     busy = true
                     onMessage(runningText)
                     scope.launch {
-                        val intent = service.shareIntent()
+                        val exportScope = resolveDefaultDiagnosticExportScope(progressAggregator.currentSnapshot())
+                        val intent = service.shareDiagnosticIntent(exportScope)
                         busy = false
                         if (intent == null) onMessage(failedText)
                         else context.startActivity(Intent.createChooser(intent, chooserTitle))
@@ -103,8 +133,9 @@ fun LogExportController(
                     if (busy) return@ExportAction
                     busy = true
                     onMessage(runningText)
+                    val exportScope = resolveDefaultDiagnosticExportScope(progressAggregator.currentSnapshot())
                     // 打包推迟到用户选完位置：选一半退出去就白打了
-                    saveLauncher.launch(service.suggestedFileName())
+                    saveLauncher.launch(service.suggestedDiagnosticFileName(exportScope))
                 },
             )
         }

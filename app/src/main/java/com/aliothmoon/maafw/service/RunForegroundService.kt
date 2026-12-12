@@ -16,8 +16,10 @@ import com.aliothmoon.maafw.accessibility.ScreenCaptureSession
 import com.aliothmoon.maafw.di.AppCoroutineScope
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.notification.RunProgressSnapshot
 import com.aliothmoon.maafw.notification.RunProgressSnapshots
 import com.aliothmoon.maafw.notification.live.LiveBackend
+import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
 import com.aliothmoon.maafw.notification.live.LiveCapabilityProbe
 import com.aliothmoon.maafw.notification.live.RunNotificationContent
 import com.aliothmoon.maafw.notification.live.RunNotificationFactory
@@ -100,7 +102,7 @@ class RunForegroundService : Service() {
         notificationFactory.ensureChannels()
         // 必须先 startForeground 再判终态：慢一步就是 ForegroundServiceDidNotStartInTimeException
         val initial = runnerPort.state.value
-        if (!startAsForeground(buildNotification(initial, recorder.liveUpdateStatus.value))) return
+        if (!startAsForeground(buildNotification(initial, recorder.liveUpdateStatus.value, recorder.authoritativeSnapshot.value))) return
         if (!initial.phase.isBusy) {
             stopNow()
             return
@@ -112,7 +114,7 @@ class RunForegroundService : Service() {
         if (foregroundDenied) return START_NOT_STICKY
         // 系统可能只走 onStartCommand；FGS 提升要在这里再保一次
         val snapshot = runnerPort.state.value
-        if (!startAsForeground(buildNotification(snapshot, recorder.liveUpdateStatus.value))) {
+        if (!startAsForeground(buildNotification(snapshot, recorder.liveUpdateStatus.value, recorder.authoritativeSnapshot.value))) {
             return START_NOT_STICKY
         }
         if (!snapshot.phase.isBusy) {
@@ -187,14 +189,17 @@ class RunForegroundService : Service() {
 
     private suspend fun observeProgress() {
         var lastPostedPhase: RunnerPhase? = null
-        // 展示方式、样式与闸门也算输入：设置里换了方式或样式、闸门拿到了，都要立刻重发一帧
+        // 展示方式、样式、权威快照 revision 与闸门也算输入：设置变化或快照推进都立刻重发一帧
         combine(
-            runnerPort.state,
-            recorder.liveUpdateStatus,
+            combine(
+                runnerPort.state,
+                recorder.liveUpdateStatus,
+                recorder.authoritativeSnapshot,
+            ) { state, status, authSnapshot -> Triple(state, status, authSnapshot) },
             appSettings.liveBackend,
             islandReady,
             notificationFactory.styleChanges,
-        ) { state, status, _, _, _ -> state to status }.collectLatest { (state, status) ->
+        ) { runTriple, _, _, _ -> runTriple }.collectLatest { (state, status, authSnapshot) ->
             if (!state.phase.isBusy) {
                 lastPostedPhase = null
                 stopNow()
@@ -210,7 +215,7 @@ class RunForegroundService : Service() {
             }
             lastUpdateAt = SystemClock.elapsedRealtime()
             lastPostedPhase = state.phase
-            notify(buildNotification(state, status))
+            notify(buildNotification(state, status, authSnapshot))
         }
     }
 
@@ -334,8 +339,12 @@ class RunForegroundService : Service() {
         }
     }
 
-    private fun buildNotification(state: RunnerState, statusText: String?): Notification {
-        val snapshot = RunProgressSnapshots.from(state.phase, state.activeExecution, statusText)
+    private fun buildNotification(
+        state: RunnerState,
+        statusText: String?,
+        authoritativeSnapshot: AuthoritativeRunSnapshot? = recorder.authoritativeSnapshot.value,
+    ): Notification {
+        val snapshot = resolveForegroundNotificationSnapshot(state, statusText, authoritativeSnapshot)
         val content = RunNotificationContent(
             title = getString(snapshot.title.stringRes),
             text = snapshot.contentText,
@@ -400,4 +409,22 @@ class RunForegroundService : Service() {
             }.onFailure { Timber.w(it, "Failed to start foreground service") }
         }
     }
+}
+
+/**
+ * 运行通知统一消费 [AuthoritativeRunSnapshot] 同 revision 投影；仅当权威快照尚未绑定本轮 executionId 时
+ * 回退 [RunProgressSnapshots.from] 避免启动首帧空白。
+ */
+internal fun resolveForegroundNotificationSnapshot(
+    state: RunnerState,
+    statusText: String?,
+    authoritative: AuthoritativeRunSnapshot?,
+): RunProgressSnapshot {
+    val activeExecId = state.activeExecution?.executionId
+    if (authoritative != null && !authoritative.executionId.isNullOrBlank() &&
+        (activeExecId == null || authoritative.executionId == activeExecId)
+    ) {
+        return RunProgressSnapshots.fromAuthoritative(authoritative, statusText)
+    }
+    return RunProgressSnapshots.from(state.phase, state.activeExecution, statusText)
 }
