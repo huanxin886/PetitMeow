@@ -1,67 +1,88 @@
 package com.aliothmoon.maafw.privileged
-import com.aliothmoon.maafw.MaaDispatchers
 
 import android.content.Context
 import android.os.SystemClock
-import com.aliothmoon.maafw.util.AbiCompatibility
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.constant.PrivilegedGrant
-import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.i18n.uiTextFromFramework
+import com.aliothmoon.maafw.runner.XiaomiAdbInput
+import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.settings.AppSettingsManager
+import com.aliothmoon.maafw.util.AbiCompatibility
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.aliothmoon.maafw.runner.XiaomiAdbInput
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
- * 提权授权的唯一入口：状态汇总、发起授权、切后端
+ * 提权授权的唯一入口：状态汇总、发起授权、切后端（AUTH-01）。
  *
  * 代授集合固定为 [PrivilegedGrant.ALL] 全集，不按运行模式挑：用不上的位代授是空操作，
- * 少授反而会在用户切模式时漏掉某一项
+ * 少授反而会在用户切模式时漏掉某一项。
  *
- * [RemoteAccessPort] 只汇总两个后端的可用性，不感知持久化；
- * 后端存在哪、什么时候刷新、授权后要不要绑定，都由这一层决定
- *
- * 两个 Port 由构造注入而不是直接点名 object：进程级单例该在 Koin 里装配，
- * 而不是让每个调用点各自去 import 一个全局
+ * [RemoteAccessPort] 只汇总后端可用性与授权，不感知持久化；
+ * 后端存在哪、什么时候刷新、授权后要不要绑定，以及并发点击去重与单次绑定守卫，都由这一层统一协调。
  */
-class PermissionManager(
+class PermissionManager internal constructor(
     context: Context,
     private val appSettings: AppSettingsManager,
     private val servicePort: PrivilegedServicePort,
     private val accessPort: RemoteAccessPort,
+    coroutineScope: CoroutineScope,
+    observeProcessLifecycle: Boolean,
+    private val clockMs: () -> Long,
+    private val readSystemPermissionsFn: () -> SystemPermissionState,
+    private val abiBlockedFn: () -> Boolean,
 ) : PermissionGateway, DefaultLifecycleObserver {
 
+    constructor(
+        context: Context,
+        appSettings: AppSettingsManager,
+        servicePort: PrivilegedServicePort,
+        accessPort: RemoteAccessPort,
+    ) : this(
+        context = context,
+        appSettings = appSettings,
+        servicePort = servicePort,
+        accessPort = accessPort,
+        coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+        observeProcessLifecycle = true,
+        clockMs = { SystemClock.elapsedRealtime() },
+        readSystemPermissionsFn = { readSystemPermissionsFrom(context.applicationContext) },
+        abiBlockedFn = { AbiCompatibility.detectMissingX8664ForIoApp(context.applicationContext) != null },
+    )
+
     private val appContext = context.applicationContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = coroutineScope
 
     private val _isGranting = MutableStateFlow(false)
     override val isGranting: StateFlow<Boolean> = _isGranting.asStateFlow()
@@ -72,10 +93,10 @@ class PermissionManager(
 
     /**
      * 看门狗状态：service 连上时 2s 轮询 RemoteService.watchdogState()，断开回 IDLE。
-     * flatMapLatest 随连接态切换——断开即停轮询，避免空转
+     * flatMapLatest 随连接态切换——断开即停轮询，避免空转。
      *
      * 每轮现取服务面而不是扣住连上那一刻的 binder：binder 死了 serviceOrNull 即 null，
-     * 轮询当场收摊，不必等连接态那条流转过来
+     * 轮询当场收摊，不必等连接态那条流转过来。
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     override val watchdogState: StateFlow<WatchdogState> = servicePort.serviceState
@@ -105,12 +126,26 @@ class PermissionManager(
         .map { it == PrivilegedServiceState.Connected }
         .stateIn(scope, SharingStarted.Eagerly, false)
 
-    private val _systemPermissions = MutableStateFlow(readSystemPermissions())
+    private val _systemPermissions = MutableStateFlow(readSystemPermissionsFn())
     override val systemPermissions: StateFlow<SystemPermissionState> = _systemPermissions.asStateFlow()
 
     private val refreshTrigger = MutableStateFlow(0)
+
+    // 单飞授权锁：保证并发重复点击合并为同一 attempt，且仅在活跃请求真正结束后才复位 isGranting
+    private val grantLock = Any()
+    private var inFlightGrant: CompletableDeferred<Boolean>? = null
+    private var inFlightAttemptId: String? = null
+    private var pendingRecoveryAttemptId: String? = null
+    private var pendingRecoveryBackend: RemoteBackend? = null
+
+    // 单次绑定守卫：消除「accessPort.state 收集器」与「onResume 前台复查 / 迟到回调」之间的双 bind() 竞态
+    private val bindDispatchLock = Any()
+    private var bindDispatchedForCurrentGrant: Boolean = false
+    private var lastDispatchedBackend: RemoteBackend? = null
+
     @Volatile
     private var lastAutoRebindAtMs: Long = 0L
+
     @Volatile
     private var autoRebindStreak: Int = 0
 
@@ -143,22 +178,30 @@ class PermissionManager(
         resolveReadiness(accessPort.refresh(), skipCheck = false, appSettings.shizukuLaunchPackage.value)
 
     init {
-        ProcessLifecycleOwner.get().lifecycle.addObserver(this)
+        if (observeProcessLifecycle) {
+            ProcessLifecycleOwner.get().lifecycle.addObserver(this)
+        }
         // drop(1)：首值是启动时的当前后端，不该被当成"用户切了后端"而去解绑
         scope.launch {
             appSettings.startupBackend.drop(1).distinctUntilChanged().collect {
+                resetBindDispatchGuard()
                 // 绑定是按后端建的，换了后端不断开会连着错的特权进程
                 servicePort.unbind()
                 refresh()
             }
         }
-        // 授权到手就把特权进程连上（无障碍模式在 App 进程内运行，不绑定特权进程）
+        // 授权状态变化：撤权/换后端时重置绑定守卫；获权时通过统一单次守卫触发绑定，避免与 onResume 重复 bind
         scope.launch {
             accessPort.state
                 .map { it.configuredBackend to it.isGranted(it.configuredBackend) }
                 .distinctUntilChanged()
-                .filter { (backend, granted) -> backend != RemoteBackend.ACCESSIBILITY && granted }
-                .collect { servicePort.bind() }
+                .collect { (backend, granted) ->
+                    if (!granted || backend == RemoteBackend.ACCESSIBILITY) {
+                        resetBindDispatchGuard(onlyIfBackendChangedTo = if (!granted) null else backend)
+                    } else {
+                        dispatchBindOnce(backend = backend, reason = "auth_state_granted")
+                    }
+                }
         }
         // 特权进程一上线就代授，省掉用户逐个点系统页；存活稳定后清零自动重连计数
         scope.launch {
@@ -177,7 +220,8 @@ class PermissionManager(
             serviceState
                 .filter { it == PrivilegedServiceState.Died }
                 .collect {
-                    if (AbiCompatibility.detectMissingX8664ForIoApp(appContext) != null) return@collect
+                    resetBindDispatchGuard()
+                    if (abiBlockedFn()) return@collect
                     if (autoRebindStreak >= MAX_AUTO_REBIND_STREAK) return@collect
                     delay(AUTO_REBIND_DELAY_MS)
                     if (serviceState.value != PrivilegedServiceState.Died) return@collect
@@ -185,10 +229,9 @@ class PermissionManager(
                     val backend = latest.configuredBackend
                     if (backend != RemoteBackend.ACCESSIBILITY && latest.isGranted(backend)) {
                         autoRebindStreak += 1
-                        lastAutoRebindAtMs = SystemClock.elapsedRealtime()
+                        lastAutoRebindAtMs = clockMs()
                         Timber.i("Privileged service died while %s still granted; auto-rebinding (#%d)", backend, autoRebindStreak)
-                        runCatching { servicePort.bind() }
-                            .onFailure { Timber.w(it, "Auto-rebind after Died failed") }
+                        dispatchBindOnce(backend = backend, reason = "died_auto_rebind")
                     }
                 }
         }
@@ -217,36 +260,112 @@ class PermissionManager(
         Timber.w("Xiaomi USB debugging (Security settings) is off and blocks shell input; enabled with root: %s", enabled)
     }
 
-    /** 从 Shizuku 界面切回或模拟器后台恢复时主动刷新；若已授权却停留在 Died/Disconnected 则自动重连 */
+    /**
+     * 从 Shizuku 界面切回或后台恢复时主动复查授权与连接态（AUTH-01）。
+     * 若先前授权回调丢失但前台复查已获权：保留恢复事件，并与 state 流收集器共享单次绑定守卫，确保仅绑定一次。
+     */
     override fun onResume(owner: LifecycleOwner) {
-        refresh()
-        val cur = accessPort.state.value
+        val prevState = accessPort.state.value
+        val prevBackend = prevState.configuredBackend
+        val wasGranted = prevState.isGranted(prevBackend)
+
+        val cur = accessPort.refresh()
+        _systemPermissions.value = readSystemPermissionsFn()
+        refreshTrigger.update { it + 1 }
+
         val backend = cur.configuredBackend
+        val nowGranted = cur.isGranted(backend)
         val svc = serviceState.value
-        val nowMs = SystemClock.elapsedRealtime()
-        if (backend != RemoteBackend.ACCESSIBILITY &&
-            cur.isGranted(backend) &&
-            (svc == PrivilegedServiceState.Died || svc == PrivilegedServiceState.Disconnected) &&
-            AbiCompatibility.detectMissingX8664ForIoApp(appContext) == null &&
+        val (trackedAttemptId, hadPendingRecovery) = synchronized(grantLock) {
+            val activeOrPending = inFlightAttemptId ?: pendingRecoveryAttemptId
+            val pendingMatches = (inFlightAttemptId != null) ||
+                (pendingRecoveryAttemptId != null && (pendingRecoveryBackend == null || pendingRecoveryBackend == backend))
+            activeOrPending to pendingMatches
+        }
+
+        val recheckEvent = ServiceBootLogger.record(
+            source = "auth",
+            stage = "auth",
+            event = "auth_foreground_recheck",
+            attemptId = trackedAttemptId,
+            outcome = if (nowGranted) "SUCCEEDED" else "FAILED",
+            evidence = mapOf(
+                "backend" to backend.name,
+                "wasGranted" to wasGranted.toString(),
+                "nowGranted" to nowGranted.toString(),
+                "available" to cur.isAvailable(backend).toString(),
+                "serviceState" to svc.name,
+            ),
+        )
+
+        if (backend == RemoteBackend.ACCESSIBILITY || !nowGranted) {
+            return
+        }
+
+        if (!wasGranted || hadPendingRecovery) {
+            val previousAttemptId = synchronized(grantLock) {
+                val prev = pendingRecoveryAttemptId ?: inFlightAttemptId
+                pendingRecoveryAttemptId = null
+                pendingRecoveryBackend = null
+                prev
+            }
+            val recoveryAttemptId = previousAttemptId ?: ServiceBootLogger.nextAttemptId("auth")
+            val recoveryEvent = ServiceBootLogger.record(
+                source = "auth",
+                stage = "auth",
+                event = "auth_recovered",
+                attemptId = recoveryAttemptId,
+                outcome = "RECOVERED",
+                errorCode = if (previousAttemptId != null) AuthAndPiErrorCodes.AUTH_CALLBACK_TIMEOUT else null,
+                causeEventId = recheckEvent.eventId,
+                evidence = buildMap {
+                    put("backend", backend.name)
+                    put("recoveryTrigger", "foreground_recheck")
+                    put("wasGranted", wasGranted.toString())
+                    if (previousAttemptId != null) put("previousAttemptId", previousAttemptId)
+                },
+                critical = true,
+            )
+            ServiceBootLogger.publishAuthAttempt(
+                AuthAttemptResult(
+                    attemptId = recoveryAttemptId,
+                    backend = backend,
+                    granted = true,
+                    outcome = AuthAttemptOutcome.RECOVERED_ON_FOREGROUND,
+                    errorCode = if (previousAttemptId != null) AuthAndPiErrorCodes.AUTH_CALLBACK_TIMEOUT else null,
+                    recovered = true,
+                    eventId = recoveryEvent.eventId,
+                ),
+            )
+            if (!abiBlockedFn()) {
+                dispatchBindOnce(
+                    backend = backend,
+                    reason = "foreground_recheck_recovery",
+                    attemptId = recoveryAttemptId,
+                )
+            }
+            return
+        }
+
+        val nowMs = clockMs()
+        if ((svc == PrivilegedServiceState.Died || svc == PrivilegedServiceState.Disconnected) &&
+            !abiBlockedFn() &&
             (nowMs - lastAutoRebindAtMs) >= RESUME_REBIND_COOLDOWN_MS
         ) {
-            lastAutoRebindAtMs = nowMs
             Timber.i("onResume detected %s granted while service=%s; rebinding privileged service", backend, svc)
-            runCatching { servicePort.bind() }
-                .onFailure { Timber.w(it, "onResume rebind failed") }
+            dispatchBindOnce(backend = backend, reason = "foreground_resume_rebind")
         }
     }
 
     override fun refresh() {
         accessPort.refresh()
-        _systemPermissions.value = readSystemPermissions()
+        _systemPermissions.value = readSystemPermissionsFn()
         refreshTrigger.update { it + 1 }
     }
 
     /**
-     * 权限卡上那行按钮的快路径：特权进程在线就地代授，不跳系统页
-     *
-     * 只认那一位授没授成——全集代授里别的位失败与这次点击无关
+     * 权限卡上那行按钮的快路径：特权进程在线就地代授，不跳系统页。
+     * 只认那一位授没授成——全集代授里别的位失败与这次点击无关。
      */
     override suspend fun quickGrant(permission: SystemPermission): Boolean {
         val bit = permission.grantBit
@@ -255,13 +374,7 @@ class PermissionManager(
     }
 
     /**
-     * 用特权身份给自己授权，返回特权进程报回的已授位；特权进程不在线返回 null
-     *
-     * 这是保活权限的主路径，首页那几个手点入口只是特权进程没起来时的兜底。
-     * 走 shell/root 身份直接改 AppOps 与 deviceidle 白名单，用户看不到任何系统弹窗
-     *
-     * [requested] 上线那次是 [PrivilegedGrant.ALL] 全集（对齐 MaaMeow，不按运行模式挑），
-     * [quickGrant] 传单个位
+     * 用特权身份给自己授权，返回特权进程报回的已授位；特权进程不在线返回 null。
      */
     private suspend fun grantViaPrivileged(requested: Int): Int? {
         val granted = withContext(MaaDispatchers.IO) {
@@ -284,35 +397,162 @@ class PermissionManager(
         return granted
     }
 
-    /** 这两项没有变更回调，只能在 onResume 与手动 refresh 时重读 */
-    private fun readSystemPermissions() = SystemPermissionState(
-        notification = SystemPermissionRequester.isGranted(appContext, SystemPermission.Notification),
-        batteryWhitelist = SystemPermissionRequester.isGranted(
-            appContext,
-            SystemPermission.BatteryWhitelist,
-        ),
-        overlay = SystemPermissionRequester.isGranted(appContext, SystemPermission.Overlay),
-        storage = SystemPermissionRequester.isGranted(appContext, SystemPermission.Storage),
-        accessibility = SystemPermissionRequester.isGranted(appContext, SystemPermission.Accessibility),
-    )
-
     override suspend fun requestRemoteAccess(): Boolean {
         val current = accessPort.refresh()
-        if (current.isGranted(current.configuredBackend)) return true
-        _isGranting.value = true
-        return try {
-            accessPort.request(current.configuredBackend)
+        val backend = current.configuredBackend
+        if (current.isGranted(backend)) {
+            synchronized(grantLock) {
+                pendingRecoveryAttemptId = null
+                pendingRecoveryBackend = null
+            }
+            return true
+        }
+
+        val existingDeferred: CompletableDeferred<Boolean>?
+        val existingAttemptId: String?
+        val myDeferred: CompletableDeferred<Boolean>?
+        val myAttemptId: String?
+        synchronized(grantLock) {
+            val active = inFlightGrant
+            if (active != null && !active.isCompleted) {
+                existingDeferred = active
+                existingAttemptId = inFlightAttemptId
+                myDeferred = null
+                myAttemptId = null
+            } else {
+                val created = CompletableDeferred<Boolean>()
+                val attemptId = ServiceBootLogger.nextAttemptId("auth")
+                inFlightGrant = created
+                inFlightAttemptId = attemptId
+                existingDeferred = null
+                existingAttemptId = null
+                myDeferred = created
+                myAttemptId = attemptId
+                _isGranting.value = true
+            }
+        }
+
+        if (existingDeferred != null) {
+            ServiceBootLogger.record(
+                source = "auth",
+                stage = "auth",
+                event = "auth_deduped",
+                attemptId = existingAttemptId,
+                outcome = "SKIPPED",
+                evidence = mapOf(
+                    "backend" to backend.name,
+                    "layer" to "permission_manager",
+                ),
+            )
+            return existingDeferred.await()
+        }
+
+        val activeDeferred = myDeferred!!
+        val attemptId = myAttemptId!!
+        var grantedResult = false
+        try {
+            val detailedResult: AuthAttemptResult? = if (accessPort === RemoteAccessCoordinator) {
+                RemoteAccessCoordinator.requestDetailed(backend, attemptId = attemptId)
+            } else {
+                val ok = accessPort.request(backend)
+                val refreshed = accessPort.refresh()
+                val effectiveOk = ok && refreshed.isGranted(backend)
+                val errCode = when {
+                    effectiveOk -> null
+                    !refreshed.isAvailable(backend) && backend == RemoteBackend.SHIZUKU ->
+                        AuthAndPiErrorCodes.AUTH_BINDER_PENDING
+                    !refreshed.isAvailable(backend) -> AuthAndPiErrorCodes.AUTH_BACKEND_UNAVAILABLE
+                    else -> AuthAndPiErrorCodes.AUTH_DENIED
+                }
+                val endEvent = ServiceBootLogger.record(
+                    source = "auth",
+                    stage = "auth",
+                    event = "auth_ended",
+                    attemptId = attemptId,
+                    outcome = if (effectiveOk) "SUCCEEDED" else "FAILED",
+                    errorCode = errCode,
+                    evidence = mapOf("backend" to backend.name),
+                    critical = true,
+                )
+                AuthAttemptResult(
+                    attemptId = attemptId,
+                    backend = backend,
+                    granted = effectiveOk,
+                    outcome = when {
+                        effectiveOk -> AuthAttemptOutcome.GRANTED
+                        errCode == AuthAndPiErrorCodes.AUTH_BINDER_PENDING -> AuthAttemptOutcome.BINDER_PENDING
+                        errCode == AuthAndPiErrorCodes.AUTH_BACKEND_UNAVAILABLE -> AuthAttemptOutcome.BACKEND_UNAVAILABLE
+                        else -> AuthAttemptOutcome.DENIED
+                    },
+                    errorCode = errCode,
+                    eventId = endEvent.eventId,
+                ).also(ServiceBootLogger::publishAuthAttempt)
+            }
+
+            grantedResult = detailedResult?.granted == true
+            val effectiveAttemptId = detailedResult?.attemptId ?: attemptId
+            synchronized(grantLock) {
+                if (grantedResult) {
+                    pendingRecoveryAttemptId = null
+                    pendingRecoveryBackend = null
+                } else {
+                    pendingRecoveryAttemptId = effectiveAttemptId
+                    pendingRecoveryBackend = backend
+                }
+            }
+            activeDeferred.complete(grantedResult)
+            return grantedResult
+        } catch (e: CancellationException) {
+            activeDeferred.complete(false)
+            throw e
+        } catch (e: Throwable) {
+            Timber.e(e, "requestRemoteAccess failed unexpectedly")
+            val errEvent = ServiceBootLogger.record(
+                source = "auth",
+                stage = "auth",
+                event = "auth_ended",
+                attemptId = attemptId,
+                outcome = "FAILED",
+                errorCode = AuthAndPiErrorCodes.AUTH_REQUEST_ERROR,
+                evidence = mapOf(
+                    "backend" to backend.name,
+                    "exception" to e.javaClass.simpleName,
+                ),
+                critical = true,
+            )
+            ServiceBootLogger.publishAuthAttempt(
+                AuthAttemptResult(
+                    attemptId = attemptId,
+                    backend = backend,
+                    granted = false,
+                    outcome = AuthAttemptOutcome.REQUEST_ERROR,
+                    errorCode = AuthAndPiErrorCodes.AUTH_REQUEST_ERROR,
+                    eventId = errEvent.eventId,
+                ),
+            )
+            synchronized(grantLock) {
+                pendingRecoveryAttemptId = attemptId
+                pendingRecoveryBackend = backend
+            }
+            activeDeferred.complete(false)
+            return false
         } finally {
-            _isGranting.value = false
+            synchronized(grantLock) {
+                if (inFlightGrant === activeDeferred) {
+                    inFlightGrant = null
+                    inFlightAttemptId = null
+                    _isGranting.value = false
+                }
+            }
             refresh()
         }
     }
 
     /**
-     * 手动拉起特权进程
+     * 手动拉起特权进程。
      *
      * 自动路径（授权到手即 bind）覆盖不了两种情况：特权进程崩过一次，或用户在系统里
-     * 撤掉又重新给了授权。那时状态卡在 Died/Disconnected，没有这个入口就只能重启 app
+     * 撤掉又重新给了授权。那时状态卡在 Died/Disconnected，没有这个入口就只能重启 app。
      */
     override suspend fun bindService(): ServiceBindResult {
         if (serviceState.value == PrivilegedServiceState.Connected) return ServiceBindResult.AlreadyConnected
@@ -322,17 +562,24 @@ class PermissionManager(
         if (!current.isGranted(backend) && !requestRemoteAccess()) {
             return ServiceBindResult.AuthRejected(backend)
         }
-        return runCatching { servicePort.bind() }
-            .fold(
-                onSuccess = { ServiceBindResult.Started },
-                onFailure = {
-                    Timber.e(it, "Failed to bind privileged process manually")
-                    ServiceBindResult.Failed(uiTextFromFramework(it.message))
-                },
-            )
+        return runCatching {
+            val dispatched = dispatchBindOnce(backend = backend, reason = "manual_bind")
+            if (!dispatched && serviceState.value == PrivilegedServiceState.Connected) {
+                return ServiceBindResult.AlreadyConnected
+            }
+        }.fold(
+            onSuccess = { ServiceBindResult.Started },
+            onFailure = {
+                Timber.e(it, "Failed to bind privileged process manually")
+                ServiceBindResult.Failed(uiTextFromFramework(it.message))
+            },
+        )
     }
 
-    override fun unbindService() = servicePort.unbind()
+    override fun unbindService() {
+        resetBindDispatchGuard()
+        servicePort.unbind()
+    }
 
     override suspend fun setBackend(backend: RemoteBackend) {
         if (appSettings.startupBackend.value == backend) return
@@ -345,6 +592,92 @@ class PermissionManager(
 
     override suspend fun skipShizukuCheck() {
         appSettings.setSkipShizukuCheck(true)
+    }
+
+    private fun dispatchBindOnce(
+        backend: RemoteBackend,
+        reason: String,
+        attemptId: String? = null,
+    ): Boolean {
+        if (backend == RemoteBackend.ACCESSIBILITY) return false
+
+        val skipCause: String? = synchronized(bindDispatchLock) {
+            val svc = serviceState.value
+            when {
+                svc == PrivilegedServiceState.Connected || svc == PrivilegedServiceState.Connecting ->
+                    "service_${svc.name.lowercase()}"
+                bindDispatchedForCurrentGrant &&
+                    lastDispatchedBackend == backend &&
+                    reason != "manual_bind" &&
+                    reason != "died_auto_rebind" ->
+                    "already_dispatched_for_grant"
+                else -> {
+                    bindDispatchedForCurrentGrant = true
+                    lastDispatchedBackend = backend
+                    lastAutoRebindAtMs = clockMs()
+                    null
+                }
+            }
+        }
+
+        if (skipCause != null) {
+            ServiceBootLogger.record(
+                source = "service_bind",
+                stage = "service_bind",
+                event = "bind_skipped",
+                attemptId = attemptId,
+                outcome = "SKIPPED",
+                evidence = mapOf(
+                    "backend" to backend.name,
+                    "reason" to reason,
+                    "skipCause" to skipCause,
+                ),
+            )
+            return false
+        }
+
+        ServiceBootLogger.record(
+            source = "service_bind",
+            stage = "service_bind",
+            event = "bind_requested",
+            attemptId = attemptId,
+            outcome = "STARTED",
+            evidence = mapOf(
+                "backend" to backend.name,
+                "reason" to reason,
+            ),
+            critical = true,
+        )
+        return try {
+            servicePort.bind()
+            true
+        } catch (e: Throwable) {
+            resetBindDispatchGuard()
+            ServiceBootLogger.record(
+                source = "service_bind",
+                stage = "service_bind",
+                event = "bind_dispatch_failed",
+                attemptId = attemptId,
+                outcome = "FAILED",
+                errorCode = AuthAndPiErrorCodes.SERVICE_BIND_ERROR,
+                evidence = mapOf(
+                    "backend" to backend.name,
+                    "reason" to reason,
+                    "exception" to e.javaClass.simpleName,
+                ),
+                critical = true,
+            )
+            throw e
+        }
+    }
+
+    private fun resetBindDispatchGuard(onlyIfBackendChangedTo: RemoteBackend? = null) {
+        synchronized(bindDispatchLock) {
+            if (onlyIfBackendChangedTo == null || lastDispatchedBackend != onlyIfBackendChangedTo) {
+                bindDispatchedForCurrentGrant = false
+                lastDispatchedBackend = null
+            }
+        }
     }
 
     private suspend fun resolveReadiness(
@@ -382,6 +715,17 @@ class PermissionManager(
         const val AUTO_REBIND_DELAY_MS = 1_500L
         const val RESUME_REBIND_COOLDOWN_MS = 3_000L
         const val MAX_AUTO_REBIND_STREAK = 2
+
+        /** 这两项没有变更回调，只能在 onResume 与手动 refresh 时重读 */
+        fun readSystemPermissionsFrom(appContext: Context) = SystemPermissionState(
+            notification = SystemPermissionRequester.isGranted(appContext, SystemPermission.Notification),
+            batteryWhitelist = SystemPermissionRequester.isGranted(
+                appContext,
+                SystemPermission.BatteryWhitelist,
+            ),
+            overlay = SystemPermissionRequester.isGranted(appContext, SystemPermission.Overlay),
+            storage = SystemPermissionRequester.isGranted(appContext, SystemPermission.Storage),
+            accessibility = SystemPermissionRequester.isGranted(appContext, SystemPermission.Accessibility),
+        )
     }
 }
-

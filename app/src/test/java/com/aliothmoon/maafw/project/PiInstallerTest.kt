@@ -71,6 +71,27 @@ class PiInstallerTest {
     }
 
     @Test
+    fun sameVersionRefreshesBundledModelsOnArchiveChange() {
+        val base = temp.newFolder("external")
+        val path = "resource/model/coastal/coastal_seg.onnx"
+        fun packageWith(model: String): PiPackage {
+            val bytes = zipBytes(files + (path to model))
+            return ZipPiPackage(bytes, archiveCrc = crc32Of(bytes))
+        }
+        val root = installer(base, MapPiPackage(files + (path to "legacy")), 11).ensureInstalled()
+        val modelFile = File(root, path)
+        val first = packageWith("first")
+        installer(base, first, 11).ensureInstalled()
+        assertEquals("first", modelFile.readText())
+        assertEquals(root, installer(base, first, 11).installedDir())
+
+        val updated = installer(base, packageWith("updated"), 11)
+        assertThrows(PiNotInstalledException::class.java) { updated.installedDir() }
+        updated.ensureInstalled()
+        assertEquals("updated", modelFile.readText())
+    }
+
+    @Test
     fun `versionCode 变化时整体重解并清掉旧内容`() {
         val base = temp.newFolder("external")
         installer(base, MapPiPackage(files), 11).ensureInstalled()

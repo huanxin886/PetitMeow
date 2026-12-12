@@ -87,7 +87,7 @@ typealias PiUnpackProgress = (done: Int, total: Int, path: String) -> Unit
  * native MaaFramework 只认文件系统路径，而 APK 内的 assets 条目不是文件；落点不能用 filesDir——
  * 特权进程是 shell 身份，进不去 0700 的 app 私有目录（docs/privileged-runtime.md §9）
  *
- * 标记文件记 versionCode，与本次运行的不符即重解
+ * 内置包标记包含 versionCode 和可用的归档 CRC，同版本替换模型也会重解。
  * 解包只由 [PiInstallCoordinator] 发起；取路径的地方一律用 [installedDir]，别在读一个文件时
  * 顺带搬几十 MB
  *
@@ -103,9 +103,14 @@ class PiInstaller(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
 
+    // Local APK builds can replace bundled models without advancing the Git-derived versionCode.
+    private val bundledMarker: String by lazy {
+        pkg.archiveCrc()?.let { "$versionCode:$it" } ?: versionCode.toString()
+    }
+
     /**
      * 已解包的 PI 根目录，本身不解包
-     * 就绪定义与 [ensureInstalled] 相同：目录在、标记与本次 versionCode 一致
+     * 就绪定义与 [ensureInstalled] 相同，内置包要求标记匹配。
      */
     fun installedDir(): File {
         val target = File(AppPaths.ROOT, AppFiles.PI_DIR)
@@ -116,7 +121,7 @@ class PiInstaller(
     }
 
     /**
-     * 标记与本次运行的 versionCode 一致就直接返回，否则重解；包外的根级条目留着
+     * 内置包标记匹配时复用，否则重解并保留包外的根级条目。
      * 阻塞 IO：调用方须在 IO 线程
      */
     @Synchronized
@@ -154,7 +159,7 @@ class PiInstaller(
             return File(target, INTERFACE_JSON).isFile
         }
         val marker = File(base, PI_MARKER_NAME)
-        return marker.isFile && marker.readText().trim() == versionCode.toString()
+        return marker.isFile && marker.readText().trim() == bundledMarker
     }
 
     private fun install(base: File, onProgress: PiUnpackProgress, wipe: Boolean): File {
@@ -183,7 +188,7 @@ class PiInstaller(
         ensureNoMedia(base)
         rootsFile.writeText(roots.joinToString("\n"))
         sourceFile.writeText(SOURCE_BUNDLED)
-        marker.writeText(versionCode.toString())
+        marker.writeText(bundledMarker)
         return target
     }
 
@@ -346,7 +351,7 @@ class PiInstaller(
     }
 
     companion object {
-        /** 提交标记：解包全部成功后才写，内容是出这个包时的 versionCode */
+        /** 解包全部成功后才提交安装标记。 */
         const val PI_MARKER_NAME = "pi.version"
 
         /** 上一次解包带来的根级条目名，一行一个；下次重解靠它认出哪些是包的、哪些是 agent 写的 */

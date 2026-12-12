@@ -115,6 +115,7 @@ object RemoteServiceManager : PrivilegedServicePort {
     private val connectorCallbacks = object : RemoteServiceConnectorBackend.Callbacks {
         override fun onConnected(backend: RemoteBackend, binder: IBinder) {
             val service: RemoteService
+            val activeAttemptId = ServiceBootLogger.lastAuthAttempt.value?.attemptId
             synchronized(lock) {
                 if (boundBackend != backend) {
                     ServiceBootLogger.event("CB_ON_CONNECTED_STALE", "backend=$backend bound=$boundBackend")
@@ -131,6 +132,19 @@ object RemoteServiceManager : PrivilegedServicePort {
                 } catch (e: Exception) {
                     // binder 送达时已死亡
                     ServiceBootLogger.event("CB_ON_CONNECTED_DEAD", "backend=$backend ${e.message}")
+                    ServiceBootLogger.record(
+                        source = "service_bind",
+                        stage = "service_bind",
+                        event = "binder_dead_on_arrival",
+                        attemptId = activeAttemptId,
+                        outcome = "FAILED",
+                        errorCode = AuthAndPiErrorCodes.SERVICE_BIND_ERROR,
+                        evidence = mapOf(
+                            "backend" to backend.name,
+                            "exception" to e.javaClass.simpleName,
+                        ),
+                        critical = true,
+                    )
                     Timber.e(e, "RemoteService binder dead on arrival: %s", backend)
                     boundBackend = null
                     _state.value = ServiceState.Error(e)
@@ -141,12 +155,25 @@ object RemoteServiceManager : PrivilegedServicePort {
                 service = RemoteService.Stub.asInterface(binder)
                 _state.value = ServiceState.Connected(service)
                 ServiceBootLogger.event("BINDER_CONNECTED", "backend=$backend linkToDeath ok")
+                ServiceBootLogger.record(
+                    source = "service_bind",
+                    stage = "service_bind",
+                    event = "binder_connected",
+                    attemptId = activeAttemptId,
+                    outcome = "SUCCEEDED",
+                    evidence = mapOf(
+                        "backend" to backend.name,
+                        "role" to ServiceBootLogger.uidRoleOf(boundIdentity),
+                    ),
+                    critical = true,
+                )
             }
             runCatching { service.heartbeat(Process.myPid()) }
                 .onFailure { Timber.w(it, "heartbeat failed") }
         }
 
         override fun onDisconnected(backend: RemoteBackend) {
+            val activeAttemptId = ServiceBootLogger.lastAuthAttempt.value?.attemptId
             synchronized(lock) {
                 if (boundBackend != backend) {
                     return
@@ -159,6 +186,16 @@ object RemoteServiceManager : PrivilegedServicePort {
                 boundBackend = null
                 if (wasConnected) {
                     ServiceBootLogger.event("STATE_DIED")
+                    ServiceBootLogger.record(
+                        source = "service_bind",
+                        stage = "service_bind",
+                        event = "service_died",
+                        attemptId = activeAttemptId,
+                        outcome = "FAILED",
+                        errorCode = AuthAndPiErrorCodes.SERVICE_BINDER_DIED,
+                        evidence = mapOf("backend" to backend.name, "trigger" to "onDisconnected"),
+                        critical = true,
+                    )
                     _state.value = ServiceState.Died
                 } else {
                     ServiceBootLogger.event("STATE_DISCONNECTED")
@@ -168,11 +205,25 @@ object RemoteServiceManager : PrivilegedServicePort {
         }
 
         override fun onError(backend: RemoteBackend, throwable: Throwable) {
+            val activeAttemptId = ServiceBootLogger.lastAuthAttempt.value?.attemptId
             synchronized(lock) {
                 if (boundBackend != backend) {
                     return
                 }
                 ServiceBootLogger.event("CB_ON_ERROR", "backend=$backend ${throwable.javaClass.simpleName}: ${throwable.message}")
+                ServiceBootLogger.record(
+                    source = "service_bind",
+                    stage = "service_bind",
+                    event = "bind_error",
+                    attemptId = activeAttemptId,
+                    outcome = "FAILED",
+                    errorCode = AuthAndPiErrorCodes.SERVICE_BIND_ERROR,
+                    evidence = mapOf(
+                        "backend" to backend.name,
+                        "exception" to throwable.javaClass.simpleName,
+                    ),
+                    critical = true,
+                )
                 Timber.e(throwable, "RemoteService connection failed: %s", backend)
                 clearCurrentBinderLocked()
                 boundBackend = null
@@ -185,7 +236,8 @@ object RemoteServiceManager : PrivilegedServicePort {
         context: Context,
         backendProvider: () -> RemoteBackend,
     ) {
-        ServiceBootLogger.init()
+        // 传入 Context 以启用外部不可写时的内部目录降级，确保无特权进程时仍有可导出日志
+        ServiceBootLogger.init(context)
         ShizukuManager.initSui(context.packageName)
         RemoteAccessCoordinator.initialize(backendProvider)
         initializeConnectors(context)
@@ -199,16 +251,31 @@ object RemoteServiceManager : PrivilegedServicePort {
     }
 
     private fun onBinderDied(recipient: BindingDeathRecipient) {
+        val activeAttemptId = ServiceBootLogger.lastAuthAttempt.value?.attemptId
         synchronized(lock) {
             if (currentBinder.get() !== recipient.binder) {
                 ServiceBootLogger.event("BINDER_DIED_STALE")
                 return
             }
+            val prevBackend = boundBackend
             ServiceBootLogger.event("BINDER_DIED")
             Timber.w("RemoteService binder died")
             clearCurrentBinderLocked()
             boundBackend = null
             ServiceBootLogger.event("STATE_DIED")
+            ServiceBootLogger.record(
+                source = "service_bind",
+                stage = "service_bind",
+                event = "service_died",
+                attemptId = activeAttemptId,
+                outcome = "FAILED",
+                errorCode = AuthAndPiErrorCodes.SERVICE_BINDER_DIED,
+                evidence = mapOf(
+                    "backend" to (prevBackend?.name ?: "unknown"),
+                    "trigger" to "binderDied",
+                ),
+                critical = true,
+            )
             _state.value = ServiceState.Died
         }
     }
@@ -234,9 +301,23 @@ object RemoteServiceManager : PrivilegedServicePort {
             unbind()
             return
         }
+        val activeAttemptId = ServiceBootLogger.lastAuthAttempt.value?.attemptId
         if (!access.isGranted(backend)) {
             val exception = RemoteAccessException(backend, access.failureOf(backend))
             ServiceBootLogger.event("BIND_DENIED", "backend=$backend ${exception.failure}")
+            ServiceBootLogger.record(
+                source = "service_bind",
+                stage = "service_bind",
+                event = "bind_denied",
+                attemptId = activeAttemptId,
+                outcome = "FAILED",
+                errorCode = AuthAndPiErrorCodes.SERVICE_BIND_DENIED,
+                evidence = mapOf(
+                    "backend" to backend.name,
+                    "failure" to exception.failure.name,
+                ),
+                critical = true,
+            )
             Timber.w(exception)
             synchronized(lock) {
                 boundBackend = null
@@ -246,10 +327,19 @@ object RemoteServiceManager : PrivilegedServicePort {
         }
 
         val identity = spawnIdentity(backend)
+        val identityRole = ServiceBootLogger.uidRoleOf(identity)
         val attempt: Int
         synchronized(lock) {
             if (_state.value is ServiceState.Connecting && boundBackend == backend) {
                 ServiceBootLogger.event("BIND_SKIP", "already connecting backend=$backend")
+                ServiceBootLogger.record(
+                    source = "service_bind",
+                    stage = "service_bind",
+                    event = "bind_skipped",
+                    attemptId = activeAttemptId,
+                    outcome = "SKIPPED",
+                    evidence = mapOf("backend" to backend.name, "skipCause" to "already_connecting"),
+                )
                 return
             }
             // Shizuku / su 重启不影响已经拉起的进程；授权一恢复就重绑会把在跑的那一轮打断。
@@ -258,8 +348,20 @@ object RemoteServiceManager : PrivilegedServicePort {
                 currentBinder.get()?.isBinderAlive == true &&
                 identity != null && identity == boundIdentity
             ) {
-                ServiceBootLogger.event("BIND_SKIP", "already connected backend=$backend uid=$identity")
-                Timber.i("Keep connected %s service (uid=%d)", backend, identity)
+                ServiceBootLogger.event("BIND_SKIP", "already connected backend=$backend role=$identityRole")
+                ServiceBootLogger.record(
+                    source = "service_bind",
+                    stage = "service_bind",
+                    event = "bind_skipped",
+                    attemptId = activeAttemptId,
+                    outcome = "SKIPPED",
+                    evidence = mapOf(
+                        "backend" to backend.name,
+                        "skipCause" to "already_connected",
+                        "role" to identityRole,
+                    ),
+                )
+                Timber.i("Keep connected %s service (role=%s)", backend, identityRole)
                 return
             }
 
@@ -271,7 +373,20 @@ object RemoteServiceManager : PrivilegedServicePort {
             boundBackend = backend
             boundIdentity = identity
             attempt = connectAttempt.incrementAndGet()
-            ServiceBootLogger.event("BIND", "backend=$backend attempt=$attempt")
+            ServiceBootLogger.event("BIND", "backend=$backend attempt=$attempt role=$identityRole")
+            ServiceBootLogger.record(
+                source = "service_bind",
+                stage = "service_bind",
+                event = "bind_connecting",
+                attemptId = activeAttemptId ?: "bind-$attempt",
+                outcome = "STARTED",
+                evidence = mapOf(
+                    "backend" to backend.name,
+                    "connectAttempt" to attempt.toString(),
+                    "role" to identityRole,
+                ),
+                critical = true,
+            )
             _state.value = ServiceState.Connecting
             ServiceBootLogger.event("CONNECTING", "backend=$backend attempt=$attempt")
             connectors.getValue(backend).connect(connectorCallbacks)
@@ -299,6 +414,21 @@ object RemoteServiceManager : PrivilegedServicePort {
                 ServiceBootLogger.event(
                     "CONNECT_TIMEOUT",
                     "still CONNECTING after ${timeoutMs}ms (backend=$backend attempt=$attempt) — service process likely failed to start or did not return binder, see service_boot_debug.log"
+                )
+                ServiceBootLogger.record(
+                    source = "service_bind",
+                    stage = "service_bind",
+                    event = "bind_timeout",
+                    attemptId = ServiceBootLogger.lastAuthAttempt.value?.attemptId ?: "bind-$attempt",
+                    outcome = "FAILED",
+                    errorCode = AuthAndPiErrorCodes.SERVICE_BIND_TIMEOUT,
+                    durationMs = timeoutMs,
+                    evidence = mapOf(
+                        "backend" to backend.name,
+                        "connectAttempt" to attempt.toString(),
+                    ),
+                    nextAction = "CHECK_SHIZUKU_AND_RETRY_BIND",
+                    critical = true,
                 )
                 runCatching {
                     connectors.getValue(backend).disconnect(currentBinder.get())
@@ -432,10 +562,10 @@ object RemoteServiceManager : PrivilegedServicePort {
         var accessState = RemoteAccessCoordinator.refresh()
         var backend = accessState.configuredBackend
         if (!accessState.isGranted(backend)) {
-            val granted = RemoteAccessCoordinator.request(backend)
+            val authResult = RemoteAccessCoordinator.requestDetailed(backend)
             accessState = RemoteAccessCoordinator.refresh()
             backend = accessState.configuredBackend
-            if (!granted || !accessState.isGranted(backend)) {
+            if (!authResult.granted || !accessState.isGranted(backend)) {
                 return ServiceConnectResult.NotReady(backend, accessState.failureOf(backend))
             }
         }
