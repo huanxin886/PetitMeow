@@ -57,18 +57,15 @@ data class LogQueryFilter(
 )
 
 /**
- * Scrubs player UIDs, bearer tokens, and secret keys before diagnostic bundle export.
+ * 统一文本与事件脱敏入口（向后兼容 v1 调用方，底层委托 [ObservabilityRedactor] 覆盖 UID、密钥、锁屏凭据、
+ * Shizuku token、原始 OCR 字段与设备连接地址）。
  */
 object LogRedactor {
-    private val uidLabeledRegex = Regex("""(?i)\b(uid\s*[:=]\s*)(\d{6,12})\b""")
-    private val secretRegex = Regex("""(?i)\b(sk-[a-z0-9_-]{12,}|bearer\s+[a-z0-9._-]{12,})\b""")
+    fun redactText(input: String, dynamicSecrets: Collection<String> = emptyList()): String =
+        ObservabilityRedactor.redactText(input, dynamicSecrets)
 
-    fun redactText(input: String): String = input
-        .replace(uidLabeledRegex) { "${it.groupValues[1]}[REDACTED_UID]" }
-        .replace(secretRegex, "[REDACTED_SECRET]")
-
-    fun redactEvent(event: LogEvent): LogEvent = event.copy(
-        message = redactText(event.message),
-        extraJson = redactText(event.extraJson),
+    fun redactEvent(event: LogEvent, dynamicSecrets: Collection<String> = emptyList()): LogEvent = event.copy(
+        message = redactText(event.message, dynamicSecrets),
+        extraJson = redactText(event.extraJson, dynamicSecrets),
     )
 }

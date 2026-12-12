@@ -1,0 +1,710 @@
+package io.github.huanxin886.petitmeow.core
+
+import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
+import io.github.huanxin886.petitmeow.core.logging.CurrentTaskProgress
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportFormatter
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
+import io.github.huanxin886.petitmeow.core.logging.DisplaySnapshotSummary
+import io.github.huanxin886.petitmeow.core.logging.ErrorRetryPolicy
+import io.github.huanxin886.petitmeow.core.logging.EventOutcome
+import io.github.huanxin886.petitmeow.core.logging.LogEvent
+import io.github.huanxin886.petitmeow.core.logging.LogLevel
+import io.github.huanxin886.petitmeow.core.logging.LogQueryFilter
+import io.github.huanxin886.petitmeow.core.logging.LogSqlSchema
+import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
+import io.github.huanxin886.petitmeow.core.logging.ObservabilityRedactor
+import io.github.huanxin886.petitmeow.core.logging.PatrolLapStateMachine
+import io.github.huanxin886.petitmeow.core.logging.PlannedTaskSpec
+import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
+import io.github.huanxin886.petitmeow.core.logging.SessionLifecyclePhase
+import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
+import io.github.huanxin886.petitmeow.core.logging.SingleWriterLogStore
+import io.github.huanxin886.petitmeow.core.logging.StopSource
+import io.github.huanxin886.petitmeow.core.logging.StructuredEventFilter
+import io.github.huanxin886.petitmeow.core.logging.StructuredLogEvent
+import io.github.huanxin886.petitmeow.core.logging.StructuredSqliteLogBackend
+import io.github.huanxin886.petitmeow.core.logging.TaskLifecycleStatus
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private class InMemoryStructuredBackend(
+    private val failOnInit: Boolean = false,
+    private val failOnStructuredWrite: Boolean = false,
+    private val blockFirstNonCriticalWrite: CountDownLatch? = null,
+    private val releaseBlockedWrite: CountDownLatch? = null,
+) : StructuredSqliteLogBackend {
+    val legacyRows = mutableListOf<LogEvent>()
+    val structuredRows = linkedMapOf<String, StructuredLogEvent>()
+    val snapshots = linkedMapOf<String, AuthoritativeRunSnapshot>()
+    private var nextLegacyId = 1L
+    private var version = 1
+    private var blockedOnce = false
+
+    override fun initializeSchema() {
+        if (failOnInit) throw IOException("simulated sqlite init failure: disk full")
+        version = LogSqlSchema.SCHEMA_VERSION_V2
+    }
+
+    override fun schemaVersion(): Int = version
+
+    override fun insertBatch(events: List<LogEvent>) {
+        if (failOnStructuredWrite) throw IOException("ENOSPC: disk full")
+        for (e in events) legacyRows += e.copy(id = nextLegacyId++)
+    }
+
+    override fun insertStructuredBatch(events: List<StructuredLogEvent>) {
+        if (failOnStructuredWrite) throw IOException("ENOSPC: disk full")
+        for (e in events) {
+            if (!e.critical && !blockedOnce && blockFirstNonCriticalWrite != null && releaseBlockedWrite != null) {
+                blockedOnce = true
+                blockFirstNonCriticalWrite.countDown()
+                releaseBlockedWrite.await(5, TimeUnit.SECONDS)
+            }
+            structuredRows.putIfAbsent(e.eventId, e)
+        }
+    }
+
+    override fun query(filter: LogQueryFilter): List<LogEvent> = legacyRows
+        .filter { filter.sessionId == null || it.sessionId == filter.sessionId }
+        .filter { it.level.severity >= filter.minLevel.severity }
+        .drop(filter.offset)
+        .take(filter.limit)
+
+    override fun queryStructured(filter: StructuredEventFilter): List<StructuredLogEvent> = structuredRows.values
+        .asSequence()
+        .filter { filter.appSessionId == null || it.appSessionId == filter.appSessionId }
+        .filter { filter.executionId == null || it.executionId == filter.executionId }
+        .filter { filter.taskInstanceId == null || it.taskInstanceId == filter.taskInstanceId }
+        .filter { filter.stage == null || it.stage == filter.stage }
+        .filter { filter.errorCode == null || it.errorCode == filter.errorCode }
+        .filter { !filter.onlyCritical || it.critical }
+        .sortedWith(compareBy<StructuredLogEvent> { it.seq ?: Long.MAX_VALUE })
+        .drop(filter.offset)
+        .take(filter.limit)
+        .toList()
+
+    override fun pruneOldestBeyond(maxRows: Int): Int {
+        if (legacyRows.size <= maxRows) return 0
+        val dropCount = legacyRows.size - maxRows
+        repeat(dropCount) { legacyRows.removeAt(0) }
+        return dropCount
+    }
+
+    override fun pruneStructuredBeyond(maxRows: Int): Int {
+        if (structuredRows.size <= maxRows) return 0
+        val kept = structuredRows.values.sortedWith(
+            compareByDescending<StructuredLogEvent> { it.critical }.thenByDescending { it.seq ?: 0L },
+        ).take(maxRows).map { it.eventId }.toSet()
+        val before = structuredRows.size
+        structuredRows.keys.retainAll(kept)
+        return before - structuredRows.size
+    }
+
+    override fun countAll(): Int = legacyRows.size
+    override fun countStructured(): Int = structuredRows.size
+
+    override fun upsertSessionSnapshot(snapshot: AuthoritativeRunSnapshot) {
+        if (failOnStructuredWrite) throw IOException("ENOSPC: snapshot write failed")
+        val key = snapshot.executionId ?: "app:${snapshot.appSessionId}"
+        val existing = snapshots[key]
+        if (existing == null || snapshot.snapshotRevision >= existing.snapshotRevision) {
+            snapshots[key] = snapshot
+        }
+    }
+
+    override fun queryUnclosedSessionSnapshots(excludeAppSessionId: String): List<AuthoritativeRunSnapshot> =
+        snapshots.values.filter {
+            it.appSessionId != excludeAppSessionId && it.sessionPhase != SessionLifecyclePhase.ENDED
+        }
+
+    override fun queryLatestSnapshot(executionId: String?, onlyFailed: Boolean): AuthoritativeRunSnapshot? =
+        snapshots.values
+            .filter { executionId == null || it.executionId == executionId }
+            .filter {
+                !onlyFailed || it.sessionOutcome in setOf(
+                    SessionOutcome.FAILED,
+                    SessionOutcome.COMPLETED_WITH_FAILURES,
+                    SessionOutcome.NOT_RUN,
+                    SessionOutcome.INTERRUPTED,
+                )
+            }
+            .maxByOrNull { it.updatedAtEpochMs }
+
+    override fun close() = Unit
+}
+
+class RunObservabilityCoreTest {
+
+    @Test
+    fun `duplicate task names with distinct instance ids stay isolated and settle once`() {
+        var now = 1_000L
+        val agg = RunProgressAggregator(appSessionId = "app-s1", clock = { now++ })
+        agg.beginRun(
+            executionId = "run-1",
+            attemptId = "att-1",
+            plannedTasks = listOf(
+                PlannedTaskSpec("patrol-a", "PetitCoastalFishing", "Coastal Patrol #1"),
+                PlannedTaskSpec("patrol-b", "PetitCoastalFishing", "Coastal Patrol #2"),
+            ),
+        )
+
+        agg.onTaskStarted("run-1", "patrol-a", taskAttempt = 1)
+        val mid = agg.currentSnapshot()
+        assertEquals(1, mid.queueSummary.currentTaskOneBasedIndex)
+        assertEquals("patrol-a", mid.queueSummary.currentTaskInstanceId)
+        assertEquals(0, mid.queueSummary.settledCount)
+        // 无“加半格”：运行中但未结算时千分比为 0
+        assertEquals(0, mid.queueSummary.settledPermille())
+
+        agg.onTaskSettled(
+            executionId = "run-1",
+            taskInstanceId = "patrol-a",
+            taskAttempt = 1,
+            status = TaskLifecycleStatus.SUCCEEDED,
+            eventId = "e-1",
+        )
+        agg.onTaskStarted("run-1", "patrol-b", taskAttempt = 1)
+        agg.onTaskSettled(
+            executionId = "run-1",
+            taskInstanceId = "patrol-b",
+            taskAttempt = 1,
+            status = TaskLifecycleStatus.FAILED,
+            eventId = "e-2",
+            errorCode = ObservabilityErrorCode.PATROL_PIER_ENTRY,
+            evidence = mapOf("lap" to "1"),
+        )
+
+        val snap = agg.currentSnapshot()
+        assertEquals(2, snap.queueSummary.planned)
+        assertEquals(2, snap.queueSummary.started)
+        assertEquals(1, snap.queueSummary.succeeded)
+        assertEquals(1, snap.queueSummary.failed)
+        assertEquals(2, snap.queueSummary.settledCount)
+        assertEquals(1000, snap.queueSummary.settledPermille())
+        assertEquals(TaskLifecycleStatus.SUCCEEDED, snap.tasks[0].status)
+        assertEquals(TaskLifecycleStatus.FAILED, snap.tasks[1].status)
+        assertEquals(ObservabilityErrorCode.PATROL_PIER_ENTRY, snap.primaryFailure?.errorCode)
+    }
+
+    @Test
+    fun `retry does not inflate planned total and late stale callbacks do not overwrite terminal state`() {
+        var now = 2_000L
+        val agg = RunProgressAggregator(appSessionId = "app-s2", clock = { now++ })
+        agg.beginRun(
+            executionId = "run-1",
+            plannedTasks = listOf(
+                PlannedTaskSpec("start-1", "PetitStartApp", "Start Game"),
+                PlannedTaskSpec("patrol-1", "PetitCoastalFishing", "Coastal Patrol"),
+            ),
+        )
+
+        // attempt 1 失败
+        agg.onTaskStarted("run-1", "start-1", taskAttempt = 1)
+        agg.onTaskSettled(
+            executionId = "run-1",
+            taskInstanceId = "start-1",
+            taskAttempt = 1,
+            status = TaskLifecycleStatus.FAILED,
+            eventId = "e-fail-1",
+            errorCode = ObservabilityErrorCode.CAPTURE_STALE,
+            evidence = mapOf("frameId" to "12", "ageMs" to "8500"),
+        )
+        // attempt 2 重试同一实例：不增加总数
+        agg.onTaskStarted("run-1", "start-1", taskAttempt = 2)
+        // attempt 1 的迟到回调到达：必须标为迟到且不覆盖 attempt 2
+        agg.onTaskSettled(
+            executionId = "run-1",
+            taskInstanceId = "start-1",
+            taskAttempt = 1,
+            status = TaskLifecycleStatus.CANCELLED,
+            eventId = "e-late-1",
+        )
+        assertEquals(TaskLifecycleStatus.RUNNING, agg.currentSnapshot().tasks[0].status)
+        assertEquals(1, agg.currentSnapshot().tasks[0].lateCallbacks.size)
+        assertEquals("stale_attempt_result", agg.currentSnapshot().tasks[0].lateCallbacks.single().reason)
+
+        // attempt 2 成功结算；之后再收到重复结算回调不可篡改终态
+        agg.onTaskSettled(
+            executionId = "run-1",
+            taskInstanceId = "start-1",
+            taskAttempt = 2,
+            status = TaskLifecycleStatus.SUCCEEDED,
+            eventId = "e-ok-2",
+        )
+        agg.onTaskSettled(
+            executionId = "run-1",
+            taskInstanceId = "start-1",
+            taskAttempt = 2,
+            status = TaskLifecycleStatus.FAILED,
+            eventId = "e-dup-2",
+        )
+
+        val snap = agg.currentSnapshot()
+        assertEquals(2, snap.queueSummary.planned)
+        assertEquals(1, snap.queueSummary.started)
+        assertEquals(1, snap.queueSummary.succeeded)
+        assertEquals(0, snap.queueSummary.failed)
+        assertEquals(TaskLifecycleStatus.SUCCEEDED, snap.tasks[0].status)
+        assertEquals(2, snap.tasks[0].currentAttempt)
+        assertEquals(1, snap.tasks[0].retryCount)
+        assertEquals(2, snap.tasks[0].lateCallbacks.size)
+
+        // 开启下一轮 run-2 后，run-1 的迟到结果落入 run-1 归档记录，绝不污染 run-2
+        agg.endRun("run-1", SessionOutcome.COMPLETED_WITH_FAILURES)
+        agg.beginRun(
+            executionId = "run-2",
+            plannedTasks = listOf(PlannedTaskSpec("start-1", "PetitStartApp", "Start Game")),
+        )
+        agg.onTaskStarted("run-2", "start-1", taskAttempt = 1)
+        agg.onTaskSettled(
+            executionId = "run-1",
+            taskInstanceId = "start-1",
+            taskAttempt = 2,
+            status = TaskLifecycleStatus.FAILED,
+            eventId = "e-old-run-late",
+        )
+
+        assertEquals("run-2", agg.currentSnapshot().executionId)
+        assertEquals(TaskLifecycleStatus.RUNNING, agg.currentSnapshot().tasks[0].status)
+        assertTrue(agg.currentSnapshot().tasks[0].lateCallbacks.isEmpty())
+        val run1Archive = agg.snapshotForExecution("run-1")
+        assertNotNull(run1Archive)
+        assertEquals(3, run1Archive!!.tasks[0].lateCallbacks.size)
+        assertEquals("stale_execution", run1Archive.tasks[0].lateCallbacks.last().reason)
+    }
+
+    @Test
+    fun `bounded wait and unbounded progress never emit fake percentage and patrol counts ordered closure only`() {
+        val waitHud = CurrentTaskProgress.BoundedWait(
+            stage = "world_ready",
+            waitedMs = 150_000L,
+            timeoutMs = 300_000L,
+            lastValidStage = "title_enter",
+        )
+        assertNull("150s/300s HUD wait must never be reported as 50%", waitHud.percent)
+
+        val unbounded = CurrentTaskProgress.Unbounded(
+            status = "patrolling",
+            elapsedMs = 45_000L,
+            lastValidProgress = "pier_checkpoint",
+        )
+        assertNull(unbounded.percent)
+
+        val determinate = CurrentTaskProgress.Determinate(completedUnits = 2, totalUnits = 5)
+        assertEquals(40, determinate.percent)
+
+        val patrol = PatrolLapStateMachine(orderedCheckpoints = listOf("north", "pier", "south"), targetLaps = 3)
+        // 乱序经过不会计圈
+        assertEquals(0, patrol.recordCheckpoint("south").completedLaps)
+        assertEquals(0, patrol.recordCheckpoint("north").completedLaps)
+        assertEquals(0, patrol.recordCheckpoint("pier").completedLaps)
+        assertEquals(1, patrol.recordCheckpoint("south", lastValidMoveAgeMs = 1_200L).completedLaps)
+        // 完整往返与整圈分开统计
+        assertEquals(1, patrol.recordFullRoundTrip().fullRoundTrips)
+        assertEquals(1, patrol.snapshot().completedLaps)
+        // 中断保留最长连续合格圈数，新一轮重计
+        patrol.onInterrupted()
+        val reset = patrol.resetForNewAcceptance()
+        assertEquals(0, reset.completedLaps)
+        assertEquals(1, reset.longestQualifiedStreak)
+
+        // OCR 未命中跳过不计为点击成功
+        val custom = CurrentTaskProgress.CustomAction(
+            currentStepOneBased = 4,
+            totalSteps = 5,
+            stepKind = "wait_unique_ocr",
+            waitedMs = 1_100L,
+            timeoutMs = 3_000L,
+            actualInjections = 0,
+            confirmedInjections = 0,
+            ocrSkippedCount = 1,
+        )
+        assertEquals(0, custom.actualInjections)
+        assertEquals(0, custom.confirmedInjections)
+        assertEquals(1, custom.ocrSkippedCount)
+    }
+
+    @Test
+    fun `primary business failure cannot be overwritten by user cancel or display rebuild`() {
+        val agg = RunProgressAggregator(appSessionId = "app-s3", clock = { 5_000L })
+        agg.beginRun(
+            executionId = "run-fail",
+            plannedTasks = listOf(
+                PlannedTaskSpec("start-1", "PetitStartApp", "Start Game", providesWorldReady = true),
+                PlannedTaskSpec("patrol-1", "PetitCoastalFishing", "Patrol", requiresWorldReady = true),
+            ),
+        )
+        agg.onTaskStarted("run-fail", "start-1", taskAttempt = 1)
+        agg.onTaskSettled(
+            executionId = "run-fail",
+            taskInstanceId = "start-1",
+            taskAttempt = 1,
+            status = TaskLifecycleStatus.FAILED,
+            eventId = "e-hud-timeout",
+            stage = "world_ready",
+            errorCode = ObservabilityErrorCode.WORLD_HUD_TIMEOUT,
+            evidence = mapOf("framework" to "SUCCEEDED", "hudConfirmed" to "false", "timeoutMs" to "300000"),
+            postTimeoutInputEvidenceCount = 0,
+        )
+        agg.onTaskSettled(
+            executionId = "run-fail",
+            taskInstanceId = "patrol-1",
+            taskAttempt = 0,
+            status = TaskLifecycleStatus.BLOCKED,
+            eventId = "e-patrol-blocked",
+            stage = "dispatch",
+            errorCode = ObservabilityErrorCode.DEPENDENCY_NOT_READY,
+            causeEventId = "e-hud-timeout",
+        )
+        // 后续触发停止/取消与屏幕重建，均不能把失败轮次改写成 CANCELLED 或 COMPLETED
+        agg.onStopRequested("run-fail", StopSource.USER_CANCEL)
+        agg.updateDisplaySummary(DisplaySnapshotSummary(displayId = 3, displayGeneration = 2L))
+        val ended = agg.endRun("run-fail", SessionOutcome.CANCELLED)
+
+        assertEquals(SessionLifecyclePhase.ENDED, ended.sessionPhase)
+        assertEquals(SessionOutcome.FAILED, ended.sessionOutcome)
+        assertEquals(StopSource.BUSINESS_FAILURE, ended.stopSource)
+        assertEquals(ObservabilityErrorCode.WORLD_HUD_TIMEOUT, ended.primaryFailure?.errorCode)
+        assertEquals("e-hud-timeout", ended.tasks[1].causeEventId)
+        assertEquals(0, ended.tasks[1].currentAttempt)
+    }
+
+    @Test
+    fun `sqlite store degrades safely on init failure and disk full without throwing`() = runBlocking {
+        val brokenInitStore = SingleWriterLogStore(
+            backend = InMemoryStructuredBackend(failOnInit = true),
+            baseDispatcher = Dispatchers.Default,
+            appSessionId = "app-broken",
+        )
+        brokenInitStore.use { store ->
+            val res = store.appendStructured(
+                StructuredLogEvent(
+                    appSessionId = "app-broken",
+                    executionId = "run-err",
+                    eventId = "e-crit-1",
+                    source = "runner",
+                    sourceSeq = 1L,
+                    wallTime = "2026-12-12T10:05:00+08:00",
+                    wallTimeEpochMs = 1_700_000_000_000L,
+                    stage = "world_ready",
+                    event = "task_ended",
+                    outcome = EventOutcome.FAILED,
+                    errorCode = ObservabilityErrorCode.WORLD_HUD_TIMEOUT,
+                    critical = true,
+                ),
+            )
+            assertTrue(res.accepted)
+            assertTrue(res.degradedToMemory)
+            assertTrue(store.currentHealth().degraded)
+            assertEquals("obs_warn_diagnostics_incomplete", store.currentHealth().incompleteNoticeKey)
+            val fallbackEvents = store.queryStructured(StructuredEventFilter(executionId = "run-err"))
+            assertEquals(1, fallbackEvents.size)
+            assertEquals("e-crit-1", fallbackEvents.single().eventId)
+        }
+
+        val diskFullStore = SingleWriterLogStore(
+            backend = InMemoryStructuredBackend(failOnStructuredWrite = true),
+            baseDispatcher = Dispatchers.Default,
+            appSessionId = "app-full",
+        )
+        diskFullStore.use { store ->
+            val res = store.appendStructured(
+                StructuredLogEvent(
+                    appSessionId = "app-full",
+                    executionId = null,
+                    eventId = "e-auth-1",
+                    source = "auth",
+                    sourceSeq = 1L,
+                    wallTime = "2026-12-12T10:05:00+08:00",
+                    wallTimeEpochMs = 1_700_000_000_000L,
+                    stage = "auth",
+                    event = "auth_failed",
+                    outcome = EventOutcome.FAILED,
+                    errorCode = ObservabilityErrorCode.AUTH_BINDER_PENDING,
+                    critical = true,
+                ),
+            )
+            assertTrue(res.accepted)
+            assertTrue(res.degradedToMemory)
+            assertTrue(store.currentHealth().degraded)
+            assertEquals(1, store.recentStructuredInMemorySnapshot().size)
+        }
+    }
+
+    @Test
+    fun `queue overload drops non-critical metrics with counter while critical terminal events always pass`() = runBlocking {
+        val writeEntered = CountDownLatch(1)
+        val releaseWrite = CountDownLatch(1)
+        val backend = InMemoryStructuredBackend(
+            blockFirstNonCriticalWrite = writeEntered,
+            releaseBlockedWrite = releaseWrite,
+        )
+        val store = SingleWriterLogStore(
+            backend = backend,
+            baseDispatcher = Dispatchers.IO,
+            maxPendingNonCritical = 1,
+            appSessionId = "app-overload",
+        )
+        store.use {
+            val firstMetric = async(Dispatchers.IO) {
+                store.appendStructured(
+                    StructuredLogEvent(
+                        appSessionId = "app-overload",
+                        executionId = "run-q",
+                        eventId = "m-1",
+                        source = "metrics",
+                        sourceSeq = 1L,
+                        wallTime = "2026-12-12T10:05:00+08:00",
+                        stage = "capture",
+                        event = "fps_sample",
+                        critical = false,
+                    ),
+                    isMetric = true,
+                )
+            }
+            assertTrue("First metric should enter backend write", writeEntered.await(3, TimeUnit.SECONDS))
+
+            // 队列已达上限 1：第二条普通指标应被立刻丢弃并记 droppedMetricsCount，不阻塞
+            val dropped = store.appendStructured(
+                StructuredLogEvent(
+                    appSessionId = "app-overload",
+                    executionId = "run-q",
+                    eventId = "m-2",
+                    source = "metrics",
+                    sourceSeq = 2L,
+                    wallTime = "2026-12-12T10:05:01+08:00",
+                    stage = "capture",
+                    event = "fps_sample",
+                    critical = false,
+                ),
+                isMetric = true,
+            )
+            assertTrue(dropped.droppedByOverload)
+            assertFalse(dropped.accepted)
+            assertEquals(1L, store.currentHealth().droppedMetricsCount)
+            assertTrue(store.currentHealth().degraded)
+
+            // 关键终态事件走可靠通路，绝不因过载被丢弃
+            val criticalJob = async(Dispatchers.IO) {
+                store.appendStructured(
+                    StructuredLogEvent(
+                        appSessionId = "app-overload",
+                        executionId = "run-q",
+                        eventId = "crit-stop",
+                        source = "runner",
+                        sourceSeq = 1L,
+                        wallTime = "2026-12-12T10:05:02+08:00",
+                        stage = "session",
+                        event = "stop_requested",
+                        outcome = EventOutcome.FAILED,
+                        errorCode = ObservabilityErrorCode.WORLD_HUD_TIMEOUT,
+                        critical = true,
+                    ),
+                )
+            }
+
+            releaseWrite.countDown()
+            assertTrue(firstMetric.await().accepted)
+            val critResult = criticalJob.await()
+            assertTrue(critResult.accepted)
+            assertFalse(critResult.droppedByOverload)
+            assertTrue(backend.structuredRows.containsKey("crit-stop"))
+            assertFalse(backend.structuredRows.containsKey("m-2"))
+        }
+    }
+
+    @Test
+    fun `idempotent dedup, sourceSeq gap detection, cold-start interrupted recovery, and legacy v1 fallback work`() = runBlocking {
+        val backend = InMemoryStructuredBackend()
+        // 预先植入旧版 v1 `run_logs` 记录与一条上一进程未闭合会话
+        backend.legacyRows += LogEvent(
+            id = 7L,
+            timestampEpochMs = 1_700_000_000_000L,
+            sessionId = "legacy-run-1",
+            taskId = "PetitStartApp",
+            module = "runner.lifecycle",
+            level = LogLevel.WARN,
+            message = "Legacy run note without structured columns",
+        )
+        backend.snapshots["prev-run-9"] = AuthoritativeRunSnapshot(
+            snapshotRevision = 4L,
+            appSessionId = "prev-app-session",
+            executionId = "prev-run-9",
+            sessionPhase = SessionLifecyclePhase.RUNNING,
+            sessionOutcome = SessionOutcome.PENDING,
+            updatedAtEpochMs = 1_700_000_000_000L,
+        )
+
+        val store = SingleWriterLogStore(
+            backend = backend,
+            baseDispatcher = Dispatchers.Default,
+            appSessionId = "new-app-session",
+        )
+        store.use {
+            // 1. 幂等去重与 sourceSeq 缺口检测
+            val r1 = store.appendStructured(
+                StructuredLogEvent(
+                    appSessionId = "new-app-session",
+                    eventId = "ev-1",
+                    source = "auth",
+                    sourceSeq = 1L,
+                    wallTime = "2026-12-12T10:00:00+08:00",
+                    stage = "auth",
+                    event = "auth_check",
+                ),
+            )
+            val dup = store.appendStructured(
+                StructuredLogEvent(
+                    appSessionId = "new-app-session",
+                    eventId = "ev-1",
+                    source = "auth",
+                    sourceSeq = 1L,
+                    wallTime = "2026-12-12T10:00:00+08:00",
+                    stage = "auth",
+                    event = "auth_check",
+                ),
+            )
+            val gap = store.appendStructured(
+                StructuredLogEvent(
+                    appSessionId = "new-app-session",
+                    eventId = "ev-3",
+                    source = "auth",
+                    sourceSeq = 3L,
+                    wallTime = "2026-12-12T10:00:02+08:00",
+                    stage = "auth",
+                    event = "auth_callback",
+                ),
+            )
+            assertTrue(r1.accepted)
+            assertTrue(dup.deduplicated)
+            assertTrue(gap.accepted)
+            assertTrue(gap.sourceSeqGapDetected)
+            assertEquals(2L, gap.expectedSourceSeq)
+
+            // 2. 冷启未闭合会话标 INTERRUPTED
+            val recovered = store.markUnclosedSessionsInterrupted(nowEpochMs = 1_700_000_050_000L)
+            assertEquals(1, recovered.size)
+            assertEquals(SessionLifecyclePhase.ENDED, recovered.single().sessionPhase)
+            assertEquals(SessionOutcome.INTERRUPTED, recovered.single().sessionOutcome)
+            assertTrue(recovered.single().unclosedFromPreviousProcess)
+
+            // 3. 兼容读取旧版 v1 `run_logs`：缺失字段严格为 null / unknown，绝不写 0
+            val legacyEvents = store.queryStructured(
+                StructuredEventFilter(executionId = "legacy-run-1"),
+                includeLegacyFallback = true,
+            )
+            assertEquals(1, legacyEvents.size)
+            val legacy = legacyEvents.single()
+            assertEquals(1, legacy.schemaVersion)
+            assertEquals("unknown", legacy.appSessionId)
+            assertNull(legacy.taskAttempt)
+            assertNull(legacy.displayId)
+            assertNull(legacy.displayGeneration)
+            assertNull(legacy.frameId)
+            assertNull(legacy.elapsedMs)
+            assertEquals(EventOutcome.UNKNOWN, legacy.outcome)
+        }
+    }
+
+    @Test
+    fun `privacy redactor and config whitelist strip credentials, tokens, raw ocr, uid, and device addresses`() {
+        val rawConfig = mapOf(
+            "backend" to "SHIZUKU",
+            "resolutionPreset" to "1080P",
+            "patrolOnly" to "true",
+            "lock_pin" to "123456",
+            "shizuku_token" to "shz_secret_token_9999",
+            "api_key" to "sk-live-abcdef1234567890",
+            "raw_ocr" to "PlayerName Lv.99 Coin 99999",
+            "player_uid" to "102863335",
+            "device_address" to "192.168.1.42:5555",
+            "custom_unlisted_dump" to "do_not_export_me",
+        )
+        val filtered = ObservabilityRedactor.filterConfigWhitelist(rawConfig, configHash = "abc123")
+        assertEquals(setOf("backend", "resolutionPreset", "patrolOnly"), filtered.fields.keys)
+        assertEquals(7, filtered.omittedKeyCount)
+        val configJson = DiagnosticExportFormatter.encodeConfigJson(filtered)
+        listOf("123456", "shz_secret_token_9999", "sk-live-abcdef1234567890", "PlayerName", "102863335", "192.168.1.42", "do_not_export_me")
+            .forEach { secret ->
+                assertFalse("Config export leaked $secret", configJson.contains(secret))
+            }
+
+        val rawEvidence = mapOf(
+            "framework" to "SUCCEEDED",
+            "raw_ocr" to "Sensitive Full Screen Text",
+            "ocr_text" to "Also Sensitive",
+            "shizuku_token" to "tok_1234567890",
+            "unlock_pin" to "987654",
+            "device_address" to "10.0.0.8:5555",
+            "note" to "connected adb://192.168.1.8:5555 uid: 102863335 pin=246810 api_key=sk-1234567890abcdef",
+        )
+        val sanitized = ObservabilityRedactor.sanitizeEvidence(rawEvidence)
+        assertEquals(setOf("framework", "note"), sanitized.keys)
+        val note = sanitized["note"]!!
+        listOf("192.168.1.8", "5555", "102863335", "246810", "sk-1234567890abcdef").forEach { leaked ->
+            assertFalse("Sanitized note leaked $leaked: $note", note.contains(leaked))
+        }
+    }
+
+    @Test
+    fun `error code catalog resolves all core codes, marks LOG_DIR_UNWRITABLE degradable, and preserves unknown codes`() {
+        val required = listOf(
+            ObservabilityErrorCode.AUTH_BINDER_PENDING,
+            ObservabilityErrorCode.AUTH_CALLBACK_TIMEOUT,
+            ObservabilityErrorCode.PI_ROOT_UNAVAILABLE,
+            ObservabilityErrorCode.PI_ENTRY_UNREADABLE,
+            ObservabilityErrorCode.LOG_DIR_UNWRITABLE,
+            ObservabilityErrorCode.DISPLAY_TARGET_MISMATCH,
+            ObservabilityErrorCode.CAPTURE_STALE,
+            ObservabilityErrorCode.FRAME_WHITE_PERSISTENT,
+            ObservabilityErrorCode.WORLD_HUD_TIMEOUT,
+            ObservabilityErrorCode.DEPENDENCY_NOT_READY,
+            ObservabilityErrorCode.RESULT_MISSING,
+            ObservabilityErrorCode.PATROL_INLAND_EXIT,
+            ObservabilityErrorCode.PATROL_PIER_ENTRY,
+            ObservabilityErrorCode.OCR_NOT_FOUND,
+            ObservabilityErrorCode.OCR_AMBIGUOUS,
+        )
+        required.forEach { code ->
+            assertNotNull("Missing error code $code", ObservabilityErrorCode.lookup(code))
+        }
+        assertTrue(ObservabilityErrorCode.isDegradableOnly(ObservabilityErrorCode.LOG_DIR_UNWRITABLE))
+        assertEquals(ErrorRetryPolicy.DEGRADE_AND_CONTINUE, ObservabilityErrorCode.lookup(ObservabilityErrorCode.IME_POLICY_UNTRUSTED_SKIPPED)?.retryPolicy)
+        assertFalse(ObservabilityErrorCode.isDegradableOnly(ObservabilityErrorCode.PI_ROOT_UNAVAILABLE))
+
+        val unknown = ObservabilityErrorCode.describe("FUTURE_AGENT_CODE_99", moduleHint = "patrol", evidence = mapOf("k" to "v"))
+        assertFalse(unknown.known)
+        assertEquals("FUTURE_AGENT_CODE_99", unknown.code)
+        assertEquals("patrol", unknown.module)
+        assertEquals("v", unknown.evidence["k"])
+
+        // 验证无任务（executionId=null）仍能渲染授权诊断摘要
+        val agg = RunProgressAggregator("app-auth-only", clock = { 9_000L })
+        agg.recordAuthAttempt(
+            attemptId = "att-1",
+            stage = "auth",
+            outcome = EventOutcome.FAILED,
+            errorCode = ObservabilityErrorCode.AUTH_BINDER_PENDING,
+            evidence = mapOf("backend" to "SHIZUKU", "binderPing" to "false"),
+            wallTime = "2026-12-12T16:41:48+08:00",
+        )
+        val summary = DiagnosticExportFormatter.renderSummaryText(
+            scope = DiagnosticExportScope.AuthAndBoot,
+            snapshot = agg.currentSnapshot(),
+            events = emptyList(),
+            health = agg.currentSnapshot().diagnosticsHealth,
+        )
+        assertTrue(summary.contains("execution_id: null"))
+        assertTrue(summary.contains("AUTH_BINDER_PENDING"))
+    }
+}

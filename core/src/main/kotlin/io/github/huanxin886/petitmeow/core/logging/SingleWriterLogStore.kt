@@ -7,6 +7,9 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
+import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.CoroutineDispatcher
@@ -14,14 +17,32 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
+/** 结构化事件写入结果：记录幂等去重、源内序号缺口检测、过载丢弃与写盘降级状态。 */
+data class StructuredAppendResult(
+    val accepted: Boolean,
+    val deduplicated: Boolean = false,
+    val droppedByOverload: Boolean = false,
+    val degradedToMemory: Boolean = false,
+    val sourceSeqGapDetected: Boolean = false,
+    val expectedSourceSeq: Long? = null,
+    val assignedSeq: Long? = null,
+)
+
 /**
- * Single-writer structured log engine owned exclusively by `:app` (`MaaFwApp` main process).
- * Serializes all SQLite mutations onto a parallelism-1 dispatcher while serving live UI tail reads from RAM.
+ * 仅由 `:app` 主进程持有的单写者结构化日志引擎。
+ *
+ * 容错与分离红线：
+ * 1. 所有 SQLite 变更串行在 parallelism=1 的写入通道，绝不允许多进程直接开库；
+ * 2. 队列过载仅丢弃非关键采样指标并累计 dropped 计数，`critical = true`（终态/首因/停止/授权失败）走独立可靠通道与内存环；
+ * 3. SQLite 初始化失败、磁盘满或写盘异常自动降级到有界内存摘要并标“诊断记录不完整”，绝不抛异常阻塞停机或触控释放。
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SingleWriterLogStore(
@@ -29,11 +50,26 @@ class SingleWriterLogStore(
     baseDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val inMemoryRingCapacity: Int = 512,
     private val maxPersistedRows: Int = 50_000,
+    private val criticalRingCapacity: Int = 256,
+    private val maxPendingNonCritical: Int = 512,
+    val appSessionId: String = "app-${System.currentTimeMillis()}",
 ) : AutoCloseable {
 
     private val writerLane: CoroutineDispatcher = baseDispatcher.limitedParallelism(1)
     private val ringLock = Any()
     private val recentRing = ArrayDeque<LogEvent>(inMemoryRingCapacity)
+    private val structuredRing = ArrayDeque<StructuredLogEvent>(inMemoryRingCapacity)
+    /** 关键事件（终态/首因/停止/授权失败）独立有界内存环，避免被高频非关键指标冲刷淘汰。 */
+    private val criticalRing = ArrayDeque<StructuredLogEvent>(criticalRingCapacity)
+    private val seenEventIds = LinkedHashSet<String>()
+    private val lastSourceSeqBySource = HashMap<String, Long>()
+    private val memorySnapshots = LinkedHashMap<String, AuthoritativeRunSnapshot>()
+
+    private val nextSeq = AtomicLong(0L)
+    private val pendingNonCritical = AtomicInteger(0)
+    private val droppedMetricsCount = AtomicLong(0L)
+    private val droppedNonCriticalCount = AtomicLong(0L)
+
     private val jsonLineCodec = Json {
         encodeDefaults = true
         explicitNulls = false
@@ -45,16 +81,43 @@ class SingleWriterLogStore(
     )
     val liveEvents: SharedFlow<LogEvent> = _liveEvents.asSharedFlow()
 
+    private val _liveStructuredEvents = MutableSharedFlow<StructuredLogEvent>(
+        extraBufferCapacity = 256,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val liveStructuredEvents: SharedFlow<StructuredLogEvent> = _liveStructuredEvents.asSharedFlow()
+
+    private val _health = MutableStateFlow(DiagnosticsHealth())
+    val health: StateFlow<DiagnosticsHealth> = _health.asStateFlow()
+
     @Volatile
     private var schemaReady = false
 
+    @Volatile
+    private var backendDegraded = false
+
+    @Volatile
+    private var degradeReason: String? = null
+
+    fun currentHealth(): DiagnosticsHealth = _health.value
+
     suspend fun ensureInitialized() {
-        if (schemaReady) return
+        if (schemaReady || backendDegraded) return
         withContext(writerLane) {
-            if (!schemaReady) {
-                backend.initializeSchema()
-                schemaReady = true
-            }
+            ensureInitializedLocked()
+        }
+    }
+
+    private fun ensureInitializedLocked(): Boolean {
+        if (schemaReady) return true
+        if (backendDegraded) return false
+        return try {
+            backend.initializeSchema()
+            schemaReady = true
+            true
+        } catch (t: Throwable) {
+            markDegraded("sqlite_init_failed:${t::class.simpleName}:${t.message.orEmpty()}")
+            false
         }
     }
 
@@ -64,7 +127,6 @@ class SingleWriterLogStore(
 
     suspend fun appendBatch(events: List<LogEvent>) {
         if (events.isEmpty()) return
-        ensureInitialized()
         synchronized(ringLock) {
             for (event in events) {
                 if (recentRing.size >= inMemoryRingCapacity) {
@@ -77,28 +139,250 @@ class SingleWriterLogStore(
             _liveEvents.tryEmit(event)
         }
         withContext(writerLane) {
-            backend.insertBatch(events)
-            if (backend.countAll() > maxPersistedRows) {
-                backend.pruneOldestBeyond(maxPersistedRows)
+            if (!ensureInitializedLocked()) return@withContext
+            try {
+                backend.insertBatch(events)
+                if (backend.countAll() > maxPersistedRows) {
+                    backend.pruneOldestBeyond(maxPersistedRows)
+                }
+            } catch (t: Throwable) {
+                markDegraded("sqlite_write_failed:${t::class.simpleName}:${t.message.orEmpty()}")
             }
         }
     }
 
+    /**
+     * 写入统一 v2 结构化事件。
+     *
+     * - `eventId` 幂等去重；
+     * - 同 `source` 下 `sourceSeq` 去重并检测序号缺口；
+     * - 非关键事件在写队列积压超限时丢弃并计 dropped；`critical = true` 永不因过载丢弃；
+     * - SQLite 不可用/磁盘满时安全降级到内存环，绝不抛异常阻断调用方。
+     */
+    suspend fun appendStructured(
+        event: StructuredLogEvent,
+        isMetric: Boolean = false,
+        dynamicSecrets: Collection<String> = emptyList(),
+    ): StructuredAppendResult {
+        val clean = ObservabilityRedactor.redactStructuredEvent(event, dynamicSecrets)
+
+        var gapDetected = false
+        var expectedSeq: Long? = null
+        val stamped: StructuredLogEvent
+
+        synchronized(ringLock) {
+            if (clean.eventId.isNotBlank() && !seenEventIds.add(clean.eventId)) {
+                return StructuredAppendResult(accepted = false, deduplicated = true)
+            }
+            while (seenEventIds.size > MAX_SEEN_EVENT_IDS) {
+                val first = seenEventIds.firstOrNull() ?: break
+                seenEventIds.remove(first)
+            }
+
+            if (clean.sourceSeq != null) {
+                val prev = lastSourceSeqBySource[clean.source]
+                if (prev != null) {
+                    if (clean.sourceSeq <= prev) {
+                        return StructuredAppendResult(accepted = false, deduplicated = true)
+                    }
+                    if (clean.sourceSeq > prev + 1L) {
+                        gapDetected = true
+                        expectedSeq = prev + 1L
+                    }
+                }
+                lastSourceSeqBySource[clean.source] = clean.sourceSeq
+            }
+
+            if (!clean.critical) {
+                val queued = pendingNonCritical.get()
+                if (queued >= maxPendingNonCritical) {
+                    if (isMetric) {
+                        droppedMetricsCount.incrementAndGet()
+                    } else {
+                        droppedNonCriticalCount.incrementAndGet()
+                    }
+                    publishHealthLocked(
+                        degradedOverride = true,
+                        reasonOverride = degradeReason ?: "queue_overload",
+                    )
+                    return StructuredAppendResult(
+                        accepted = false,
+                        droppedByOverload = true,
+                        sourceSeqGapDetected = gapDetected,
+                        expectedSourceSeq = expectedSeq,
+                    )
+                }
+            }
+
+            val assigned = clean.seq ?: nextSeq.incrementAndGet()
+            if (assigned > nextSeq.get()) {
+                nextSeq.set(assigned)
+            }
+            stamped = clean.copy(seq = assigned)
+
+            if (stamped.critical) {
+                if (criticalRing.size >= criticalRingCapacity) {
+                    criticalRing.removeFirst()
+                }
+                criticalRing.addLast(stamped)
+            }
+            if (structuredRing.size >= inMemoryRingCapacity) {
+                structuredRing.removeFirst()
+            }
+            structuredRing.addLast(stamped)
+        }
+
+        _liveStructuredEvents.tryEmit(stamped)
+
+        if (!stamped.critical) {
+            pendingNonCritical.incrementAndGet()
+        }
+        val persistedToDb = withContext(writerLane) {
+            try {
+                if (!ensureInitializedLocked()) return@withContext false
+                val structuredBackend = backend as? StructuredSqliteLogBackend ?: return@withContext false
+                structuredBackend.insertStructuredBatch(listOf(stamped))
+                if (structuredBackend.countStructured() > maxPersistedRows) {
+                    structuredBackend.pruneStructuredBeyond(maxPersistedRows)
+                }
+                true
+            } catch (t: Throwable) {
+                markDegraded("sqlite_structured_write_failed:${t::class.simpleName}:${t.message.orEmpty()}")
+                false
+            } finally {
+                if (!stamped.critical) {
+                    pendingNonCritical.updateAndGet { (it - 1).coerceAtLeast(0) }
+                }
+            }
+        }
+
+        return StructuredAppendResult(
+            accepted = true,
+            degradedToMemory = !persistedToDb && backendDegraded,
+            sourceSeqGapDetected = gapDetected,
+            expectedSourceSeq = expectedSeq,
+            assignedSeq = stamped.seq,
+        )
+    }
+
+    /** 持久化最新权威快照；写盘失败安全降级至内存表，绝不阻塞主流程。 */
+    suspend fun saveSnapshot(snapshot: AuthoritativeRunSnapshot) {
+        val key = snapshot.executionId?.takeIf { it.isNotBlank() } ?: "app:${snapshot.appSessionId}"
+        synchronized(ringLock) {
+            memorySnapshots[key] = snapshot
+            while (memorySnapshots.size > MAX_MEMORY_SNAPSHOTS) {
+                val eldest = memorySnapshots.keys.firstOrNull() ?: break
+                memorySnapshots.remove(eldest)
+            }
+        }
+        withContext(writerLane) {
+            if (!ensureInitializedLocked()) return@withContext
+            val structuredBackend = backend as? StructuredSqliteLogBackend ?: return@withContext
+            try {
+                structuredBackend.upsertSessionSnapshot(snapshot)
+            } catch (t: Throwable) {
+                markDegraded("sqlite_snapshot_write_failed:${t::class.simpleName}:${t.message.orEmpty()}")
+            }
+        }
+    }
+
+    /**
+     * 冷启恢复：扫描上一进程遗留的未闭合会话并写入 `INTERRUPTED`（保留最后可靠状态，绝不自动续跑）。
+     */
+    suspend fun markUnclosedSessionsInterrupted(
+        currentAppSessionId: String = this.appSessionId,
+        aggregator: RunProgressAggregator = RunProgressAggregator(currentAppSessionId),
+        nowEpochMs: Long = System.currentTimeMillis(),
+        wallTime: String = Instant.ofEpochMilli(nowEpochMs).toString(),
+    ): List<AuthoritativeRunSnapshot> = withContext(writerLane) {
+        if (!ensureInitializedLocked()) return@withContext emptyList()
+        val structuredBackend = backend as? StructuredSqliteLogBackend ?: return@withContext emptyList()
+        val unclosed = try {
+            structuredBackend.queryUnclosedSessionSnapshots(excludeAppSessionId = currentAppSessionId)
+        } catch (t: Throwable) {
+            markDegraded("sqlite_recovery_query_failed:${t::class.simpleName}:${t.message.orEmpty()}")
+            return@withContext emptyList()
+        }
+        val marked = mutableListOf<AuthoritativeRunSnapshot>()
+        for (stale in unclosed) {
+            val interrupted = aggregator.markInterrupted(
+                previousSnapshot = stale,
+                detectedAtEpochMs = nowEpochMs,
+                wallTime = wallTime,
+            )
+            marked += interrupted
+            val event = StructuredLogEvent(
+                appSessionId = interrupted.appSessionId,
+                attemptId = interrupted.attemptId,
+                executionId = interrupted.executionId,
+                eventId = "interrupted-${interrupted.executionId ?: interrupted.appSessionId}-$nowEpochMs",
+                source = "logging",
+                wallTime = wallTime,
+                wallTimeEpochMs = nowEpochMs,
+                stage = "session",
+                event = "session_interrupted",
+                outcome = EventOutcome.INTERRUPTED,
+                errorCode = ObservabilityErrorCode.PROCESS_INTERRUPTED,
+                evidence = mapOf(
+                    "previousPhase" to stale.sessionPhase.name,
+                    "settledCount" to stale.queueSummary.settledCount.toString(),
+                    "plannedCount" to stale.queueSummary.planned.toString(),
+                ),
+                critical = true,
+            )
+            try {
+                structuredBackend.upsertSessionSnapshot(interrupted)
+                structuredBackend.insertStructuredBatch(listOf(event))
+            } catch (t: Throwable) {
+                markDegraded("sqlite_recovery_write_failed:${t::class.simpleName}:${t.message.orEmpty()}")
+            }
+            synchronized(ringLock) {
+                val key = interrupted.executionId ?: "app:${interrupted.appSessionId}"
+                memorySnapshots[key] = interrupted
+                if (criticalRing.size >= criticalRingCapacity) criticalRing.removeFirst()
+                criticalRing.addLast(event)
+            }
+        }
+        marked
+    }
+
+    /** 派发配置快照时支持传入稳定 `taskInstanceId`，不再强制按 `taskName` 覆盖同名多实例。 */
     suspend fun recordDispatchedStamp(
         stamp: PiRunConfigStamp,
         timestampEpochMs: Long = System.currentTimeMillis(),
+        taskInstanceId: String? = null,
     ): LogEvent {
+        val effectiveTaskId = taskInstanceId?.takeIf { it.isNotBlank() } ?: stamp.taskName
         val event = LogEvent(
             timestampEpochMs = timestampEpochMs,
             sessionId = stamp.sessionId,
-            taskId = stamp.taskName,
+            taskId = effectiveTaskId,
             module = MODULE_CONFIG_DISPATCH,
             level = LogLevel.INFO,
             message = "Dispatched PI V2 override entry=${stamp.entryNode} hash=${stamp.configHash}",
             configHash = stamp.configHash,
-            extraJson = stamp.canonicalOverrideJson,
+            extraJson = LogRedactor.redactText(stamp.canonicalOverrideJson),
         )
         append(event)
+        appendStructured(
+            StructuredLogEvent(
+                appSessionId = appSessionId,
+                executionId = stamp.sessionId.takeIf { it.isNotBlank() },
+                taskInstanceId = effectiveTaskId,
+                eventId = "cfg-dispatch-${stamp.sessionId}-$effectiveTaskId-${stamp.configHash}-$timestampEpochMs",
+                source = MODULE_CONFIG_DISPATCH,
+                wallTime = Instant.ofEpochMilli(timestampEpochMs).toString(),
+                wallTimeEpochMs = timestampEpochMs,
+                stage = "config",
+                event = "config_dispatched",
+                outcome = EventOutcome.STARTED,
+                configHash = stamp.configHash,
+                evidence = mapOf(
+                    "entryNode" to stamp.entryNode,
+                    "taskName" to stamp.taskName,
+                ),
+            ),
+        )
         return event
     }
 
@@ -106,18 +390,39 @@ class SingleWriterLogStore(
         stamp: PiRunConfigStamp,
         ack: PiConfigAck,
         timestampEpochMs: Long = System.currentTimeMillis(),
+        taskInstanceId: String? = null,
     ): LogEvent {
         PiPipelineDeepMerger.verifyAckOrThrow(stamp, ack)
+        val effectiveTaskId = taskInstanceId?.takeIf { it.isNotBlank() } ?: stamp.taskName
         val ackEvent = LogEvent(
             timestampEpochMs = timestampEpochMs,
             sessionId = stamp.sessionId,
-            taskId = stamp.taskName,
+            taskId = effectiveTaskId,
             module = MODULE_CONFIG_ACK,
             level = LogLevel.INFO,
             message = "Verified PI V2 ConfigAck hash=${ack.appliedConfigHash} summary=${ack.appliedSummary}",
             configHash = ack.appliedConfigHash,
         )
         append(ackEvent)
+        appendStructured(
+            StructuredLogEvent(
+                appSessionId = appSessionId,
+                executionId = stamp.sessionId.takeIf { it.isNotBlank() },
+                taskInstanceId = effectiveTaskId,
+                eventId = "cfg-ack-${stamp.sessionId}-$effectiveTaskId-${ack.appliedConfigHash}-$timestampEpochMs",
+                source = MODULE_CONFIG_ACK,
+                wallTime = Instant.ofEpochMilli(timestampEpochMs).toString(),
+                wallTimeEpochMs = timestampEpochMs,
+                stage = "config",
+                event = "config_ack_verified",
+                outcome = EventOutcome.SUCCEEDED,
+                configHash = ack.appliedConfigHash,
+                evidence = mapOf(
+                    "taskName" to ack.taskName,
+                    "appliedSummary" to ack.appliedSummary,
+                ),
+            ),
+        )
         return ackEvent
     }
 
@@ -125,20 +430,111 @@ class SingleWriterLogStore(
         recentRing.toList()
     }
 
+    /** 返回内存中的关键事件与近期结构化事件并集（按 seq 排序，供降级状态下的时间线与导出兜底）。 */
+    fun recentStructuredInMemorySnapshot(): List<StructuredLogEvent> = synchronized(ringLock) {
+        val merged = LinkedHashMap<String, StructuredLogEvent>()
+        for (e in criticalRing) merged[e.eventId] = e
+        for (e in structuredRing) merged[e.eventId] = e
+        merged.values.sortedWith(compareBy<StructuredLogEvent> { it.seq ?: Long.MAX_VALUE }.thenBy { it.wallTimeEpochMs ?: 0L })
+    }
+
     suspend fun query(filter: LogQueryFilter): List<LogEvent> = withContext(writerLane) {
-        if (!schemaReady) {
-            backend.initializeSchema()
-            schemaReady = true
+        if (!ensureInitializedLocked()) {
+            return@withContext recentInMemorySnapshot()
+                .filter { filter.sessionId == null || it.sessionId == filter.sessionId }
+                .filter { filter.taskId == null || it.taskId == filter.taskId }
+                .filter { it.level.severity >= filter.minLevel.severity }
+                .take(filter.limit.coerceIn(1, 5_000))
         }
-        backend.query(filter)
+        try {
+            backend.query(filter)
+        } catch (t: Throwable) {
+            markDegraded("sqlite_query_failed:${t::class.simpleName}:${t.message.orEmpty()}")
+            recentInMemorySnapshot()
+        }
+    }
+
+    /**
+     * 查询统一结构化事件；DB 降级时回落有界内存环（保关键事件）；
+     * `includeLegacyFallback = true` 时兼容读取旧版 v1 `run_logs` 并转为 `schemaVersion = 1` 投影。
+     */
+    suspend fun queryStructured(
+        filter: StructuredEventFilter = StructuredEventFilter(),
+        includeLegacyFallback: Boolean = true,
+    ): List<StructuredLogEvent> = withContext(writerLane) {
+        val dbReady = ensureInitializedLocked()
+        val structuredBackend = backend as? StructuredSqliteLogBackend
+        val primary = if (dbReady && structuredBackend != null) {
+            try {
+                structuredBackend.queryStructured(filter)
+            } catch (t: Throwable) {
+                markDegraded("sqlite_structured_query_failed:${t::class.simpleName}:${t.message.orEmpty()}")
+                filterInMemoryStructured(filter)
+            }
+        } else {
+            filterInMemoryStructured(filter)
+        }
+
+        if (primary.isNotEmpty() || !includeLegacyFallback || !dbReady) {
+            return@withContext primary
+        }
+        // 兼容旧版 petit_runs.db（仅有 v1 `run_logs` 记录而无 v2 `structured_events`）
+        val legacyRows = try {
+            backend.query(
+                LogQueryFilter(
+                    sessionId = filter.executionId,
+                    fromEpochMs = filter.fromEpochMs,
+                    toEpochMs = filter.toEpochMs,
+                    limit = filter.limit,
+                    offset = filter.offset,
+                ),
+            )
+        } catch (t: Throwable) {
+            markDegraded("sqlite_legacy_query_failed:${t::class.simpleName}:${t.message.orEmpty()}")
+            emptyList()
+        }
+        legacyRows.map(LogSqlSchema::legacyLogEventToStructured)
+    }
+
+    suspend fun queryLatestSnapshot(
+        executionId: String? = null,
+        onlyFailed: Boolean = false,
+    ): AuthoritativeRunSnapshot? = withContext(writerLane) {
+        if (ensureInitializedLocked()) {
+            val structuredBackend = backend as? StructuredSqliteLogBackend
+            if (structuredBackend != null) {
+                try {
+                    structuredBackend.queryLatestSnapshot(executionId = executionId, onlyFailed = onlyFailed)
+                        ?.let { return@withContext it }
+                } catch (t: Throwable) {
+                    markDegraded("sqlite_snapshot_query_failed:${t::class.simpleName}:${t.message.orEmpty()}")
+                }
+            }
+        }
+        synchronized(ringLock) {
+            memorySnapshots.values
+                .asSequence()
+                .filter { executionId.isNullOrBlank() || it.executionId == executionId }
+                .filter {
+                    !onlyFailed || it.sessionOutcome in setOf(
+                        SessionOutcome.FAILED,
+                        SessionOutcome.COMPLETED_WITH_FAILURES,
+                        SessionOutcome.NOT_RUN,
+                        SessionOutcome.INTERRUPTED,
+                    )
+                }
+                .maxByOrNull { it.updatedAtEpochMs }
+        }
     }
 
     suspend fun totalPersistedCount(): Int = withContext(writerLane) {
-        if (!schemaReady) {
-            backend.initializeSchema()
-            schemaReady = true
+        if (!ensureInitializedLocked()) return@withContext 0
+        try {
+            backend.countAll()
+        } catch (t: Throwable) {
+            markDegraded("sqlite_count_failed:${t::class.simpleName}:${t.message.orEmpty()}")
+            0
         }
-        backend.countAll()
     }
 
     suspend fun exportDiagnosticZip(
@@ -146,16 +542,16 @@ class SingleWriterLogStore(
         stamps: List<PiRunConfigStamp>,
         outputZipFile: File,
     ): File = withContext(writerLane) {
-        if (!schemaReady) {
-            backend.initializeSchema()
-            schemaReady = true
+        val events = if (ensureInitializedLocked()) {
+            runCatching {
+                backend.query(LogQueryFilter(sessionId = sessionId, limit = 5_000))
+            }.getOrElse {
+                markDegraded("sqlite_export_query_failed:${it::class.simpleName}")
+                recentInMemorySnapshot().filter { e -> e.sessionId == sessionId }
+            }
+        } else {
+            recentInMemorySnapshot().filter { it.sessionId == sessionId }
         }
-        val events = backend.query(
-            LogQueryFilter(
-                sessionId = sessionId,
-                limit = 5_000,
-            ),
-        )
         outputZipFile.parentFile?.mkdirs()
         ZipOutputStream(BufferedOutputStream(FileOutputStream(outputZipFile))).use { zos ->
             zos.putNextEntry(ZipEntry("active_pi_overrides.json"))
@@ -177,12 +573,52 @@ class SingleWriterLogStore(
         outputZipFile
     }
 
+    private fun filterInMemoryStructured(filter: StructuredEventFilter): List<StructuredLogEvent> =
+        recentStructuredInMemorySnapshot()
+            .asSequence()
+            .filter { filter.appSessionId.isNullOrBlank() || it.appSessionId == filter.appSessionId }
+            .filter { filter.executionId.isNullOrBlank() || it.executionId == filter.executionId }
+            .filter { filter.taskInstanceId.isNullOrBlank() || it.taskInstanceId == filter.taskInstanceId }
+            .filter { filter.stage.isNullOrBlank() || it.stage == filter.stage }
+            .filter { filter.errorCode.isNullOrBlank() || it.errorCode == filter.errorCode }
+            .filter { !filter.onlyCritical || it.critical }
+            .filter { filter.fromEpochMs == null || (it.wallTimeEpochMs ?: Long.MIN_VALUE) >= filter.fromEpochMs }
+            .filter { filter.toEpochMs == null || (it.wallTimeEpochMs ?: Long.MAX_VALUE) <= filter.toEpochMs }
+            .drop(filter.offset.coerceAtLeast(0))
+            .take(filter.limit.coerceIn(1, 5_000))
+            .toList()
+
+    private fun markDegraded(reason: String) {
+        backendDegraded = true
+        if (degradeReason == null) {
+            degradeReason = reason
+        }
+        synchronized(ringLock) {
+            publishHealthLocked(degradedOverride = true, reasonOverride = degradeReason)
+        }
+    }
+
+    private fun publishHealthLocked(degradedOverride: Boolean, reasonOverride: String?) {
+        val metricsDropped = droppedMetricsCount.get()
+        val nonCritDropped = droppedNonCriticalCount.get()
+        val isDegraded = degradedOverride || backendDegraded || metricsDropped > 0L || nonCritDropped > 0L
+        _health.value = DiagnosticsHealth(
+            degraded = isDegraded,
+            incompleteNoticeKey = if (isDegraded) "obs_warn_diagnostics_incomplete" else null,
+            droppedMetricsCount = metricsDropped,
+            droppedNonCriticalCount = nonCritDropped,
+            degradeReason = reasonOverride ?: degradeReason,
+        )
+    }
+
     override fun close() {
-        backend.close()
+        runCatching { backend.close() }
     }
 
     companion object {
         const val MODULE_CONFIG_DISPATCH: String = "pi.config.dispatch"
         const val MODULE_CONFIG_ACK: String = "pi.config.ack"
+        private const val MAX_SEEN_EVENT_IDS: Int = 4_096
+        private const val MAX_MEMORY_SNAPSHOTS: Int = 64
     }
 }
