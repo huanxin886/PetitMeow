@@ -1,0 +1,332 @@
+{
+  "schema_version": 1,
+  "name": "default_1920x1080",
+  "ref_width": 1920,
+  "ref_height": 1080.0,
+  "scaling_mode": "MatchHeight",
+  "points": {
+    "cast_button": {
+      "anchor": "bottom_right",
+      "dx": -216.0,
+      "dy": -261.0
+    },
+    "eat_button": {
+      "anchor": "bottom_right",
+      "dx": -172.5,
+      "dy": -694.5
+    },
+    "dialogue_continue": {
+      "anchor": "bottom_center",
+      "dx": 0.0,
+      "dy": -150.0
+    },
+    "tool_wheel": {
+      "anchor": "bottom_right",
+      "dx": -172.5,
+      "dy": -540.0
+    },
+    "wheel_rod": {
+      "anchor": "top_right",
+      "dx": -363.0,
+      "dy": 94.5
+    },
+    "overeat_cancel": {
+      "anchor": "center_right",
+      "dx": -723.0,
+      "dy": 195.0
+    },
+    "joystick_center": {
+      "anchor": "bottom_left",
+      "dx": 399.0,
+      "dy": -295.5
+    },
+    "camera_drag_center": {
+      "anchor": "center_right",
+      "dx": -930.0,
+      "dy": -105.0
+    },
+    "interact_button": {
+      "anchor": "center_right",
+      "dx": -723.0,
+      "dy": 90.0
+    },
+    "jump_button": {
+      "anchor": "bottom_right",
+      "dx": -432.0,
+      "dy": -463.5
+    },
+    "sprint_button": {
+      "anchor": "bottom_right",
+      "dx": -477.0,
+      "dy": -199.5
+    },
+    "phone_button": {
+      "anchor": "top_left",
+      "dx": 93.0,
+      "dy": 51.0
+    },
+    "close_button": {
+      "anchor": "top_right",
+      "dx": -102.0,
+      "dy": 69.0
+    },
+    "title_start_button": {
+      "anchor": "bottom_center",
+      "dx": 0.0,
+      "dy": -195.0
+    },
+    "reward_dismiss": {
+      "anchor": "bottom_center",
+      "dx": 0.0,
+      "dy": -67.5
+    },
+    "rhythm_key_a": {
+      "anchor": "bottom_center",
+      "dx": -270.0,
+      "dy": -165.0
+    },
+    "rhythm_key_w": {
+      "anchor": "bottom_center",
+      "dx": 0.0,
+      "dy": -165.0
+    },
+    "rhythm_key_d": {
+      "anchor": "bottom_center",
+      "dx": 270.0,
+      "dy": -165.0
+    }
+  },
+  "rois": {
+    "bite_search": {
+      "anchor": "center",
+      "x": -840.0,
+      "y": -480.0,
+      "w": 1680.0,
+      "h": 930.0
+    },
+    "red_line": {
+      "anchor": "center",
+      "x": -840.0,
+      "y": -390.0,
+      "w": 1680.0,
+      "h": 720.0
+    },
+    "fish_detect": {
+      "anchor": "center",
+      "x": -912.0,
+      "y": -402.0,
+      "w": 1824.0,
+      "h": 739.5
+    },
+    "rod_action": {
+      "anchor": "bottom_right",
+      "x": -258.0,
+      "y": -624.0,
+      "w": 171.0,
+      "h": 168.0
+    },
+    "hunger_zero": {
+      "anchor": "bottom_right",
+      "x": -303.0,
+      "y": -729.0,
+      "w": 69.0,
+      "h": 69.0
+    },
+    "food_slot": {
+      "anchor": "bottom_right",
+      "x": -243.0,
+      "y": -765.0,
+      "w": 141.0,
+      "h": 141.0
+    },
+    "low_stamina_strip": {
+      "anchor": "top_center",
+      "x": -82.5,
+      "y": 252.0,
+      "w": 165.0,
+      "h": 51.0
+    },
+    "low_stamina_toast": {
+      "anchor": "top_center",
+      "x": -390.0,
+      "y": 222.0,
+      "w": 780.0,
+      "h": 111.0
+    },
+    "center_toast": {
+      "anchor": "top_center",
+      "x": -570.0,
+      "y": 165.0,
+      "w": 1140.0,
+      "h": 375.0
+    },
+    "bubble_interior": {
+      "anchor": "bottom_center",
+      "x": -420.0,
+      "y": -277.5,
+      "w": 840.0,
+      "h": 217.5
+    },
+    "bubble_quote": {
+      "anchor": "bottom_center",
+      "x": 429.0,
+      "y": -360.0,
+      "w": 102.0,
+      "h": 75.0
+    },
+    "dialogue_choice": {
+      "anchor": "center_right",
+      "x": -945.0,
+      "y": -420.0,
+      "w": 840.0,
+      "h": 750.0
+    },
+    "dialogue_dots": {
+      "anchor": "bottom_center",
+      "x": -52.5,
+      "y": -87.0,
+      "w": 105.0,
+      "h": 49.5
+    },
+    "dialogue_arrow": {
+      "anchor": "bottom_center",
+      "x": -37.5,
+      "y": -57.0,
+      "w": 75.0,
+      "h": 54.0
+    },
+    "dialogue_text": {
+      "anchor": "bottom_center",
+      "x": -472.5,
+      "y": -300.0,
+      "w": 937.5,
+      "h": 217.5
+    },
+    "catch_toast": {
+      "anchor": "center_left",
+      "x": 82.5,
+      "y": 30.0,
+      "w": 330.0,
+      "h": 102.0
+    },
+    "overeat_choice": {
+      "anchor": "center_right",
+      "x": -945.0,
+      "y": -150.0,
+      "w": 840.0,
+      "h": 420.0
+    },
+    "title_btn": {
+      "anchor": "bottom_center",
+      "x": -240.0,
+      "y": -262.5,
+      "w": 480.0,
+      "h": 142.5
+    },
+    "top_right_hud": {
+      "anchor": "top_right",
+      "x": -630.0,
+      "y": 0.0,
+      "w": 630.0,
+      "h": 180.0
+    },
+    "phone_dock": {
+      "anchor": "bottom_left",
+      "x": 150.0,
+      "y": -232.5,
+      "w": 705.0,
+      "h": 210.0
+    },
+    "phone_apps": {
+      "anchor": "top_left",
+      "x": 135.0,
+      "y": 210.0,
+      "w": 757.5,
+      "h": 675.0
+    },
+    "center_dialog": {
+      "anchor": "center",
+      "x": -480.0,
+      "y": -270.0,
+      "w": 960.0,
+      "h": 570.0
+    },
+    "reward_prompt": {
+      "anchor": "bottom_center",
+      "x": -330.0,
+      "y": -240.0,
+      "w": 660.0,
+      "h": 225.0
+    },
+    "reward_title": {
+      "anchor": "top_center",
+      "x": -240.0,
+      "y": 165.0,
+      "w": 480.0,
+      "h": 142.5
+    },
+    "close_x": {
+      "anchor": "top_right",
+      "x": -195.0,
+      "y": 0.0,
+      "w": 195.0,
+      "h": 150.0
+    },
+    "catch_search": {
+      "anchor": "center",
+      "x": -600.0,
+      "y": -390.0,
+      "w": 1200.0,
+      "h": 690.0
+    },
+    "pickup_prompt": {
+      "anchor": "center_right",
+      "x": -945.0,
+      "y": -180.0,
+      "w": 750.0,
+      "h": 480.0
+    },
+    "item_tag": {
+      "anchor": "center",
+      "x": -480.0,
+      "y": -315.0,
+      "w": 960.0,
+      "h": 615.0
+    },
+    "jump_prompt": {
+      "anchor": "bottom_right",
+      "x": -534.0,
+      "y": -565.5,
+      "w": 204.0,
+      "h": 204.0
+    },
+    "cook_skip": {
+      "anchor": "top_right",
+      "x": -300.0,
+      "y": 15.0,
+      "w": 270.0,
+      "h": 120.0
+    },
+    "rhythm_banner": {
+      "anchor": "top_center",
+      "x": -210.0,
+      "y": 264.0,
+      "w": 420.0,
+      "h": 87.0
+    },
+    "rhythm_host": {
+      "anchor": "center",
+      "x": -105.0,
+      "y": -45.0,
+      "w": 210.0,
+      "h": 270.0
+    },
+    "beacon_search": {
+      "anchor": "center",
+      "x": -930.0,
+      "y": -480.0,
+      "w": 1860.0,
+      "h": 915.0
+    }
+  }
+}

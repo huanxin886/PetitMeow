@@ -1750,7 +1750,7 @@
       "type": "switch",
       "label": "仅来回巡海（不钓鱼测试）",
       "description": "开启后仅沿岸线执行往返巡逻、绕障与掉头测试，不掏竿也不停步钓鱼。",
-      "default_case": "off",
+      "default_case": "on",
       "cases": [
         {
           "name": "off",

@@ -91,28 +91,28 @@
       "path": "resource/model/detect/fishing/fish_det.onnx",
       "role": "fish_shadow_detector",
       "required": false,
-      "size": 6373268,
-      "sha256": "597e6b544ab5108416543a92cbc3ea871a8e3761e54aff810d1fbc83fb9719c2",
+      "size": 12706984,
+      "sha256": "14ffeb24bb656d953a3f1a4af5c78c7fd22c2ec3bb9aeb337687e15b6c96ff96",
       "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit@a4efe13 resource/model/fish/fish_det.onnx (PR #308 v4_final_best; fp16-weights)"
+      "source": "architect9331/MaaPetit@a326d64 resource/model/fish/fish_det.onnx (original ONNX)"
     },
     {
       "path": "resource/model/coastal/reticle_cls.onnx",
       "role": "reticle_classifier",
       "required": false,
-      "size": 114669,
-      "sha256": "53592c4272f6b5c42d63ef86dda6a02de44f9d9c92d3c3c3894f2e7d77a991d0",
+      "size": 224536,
+      "sha256": "e7160369df2fa05b7ab35d74a36c7e89321011c8842ce7de990cca0caf87911a",
       "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit resource/model/coastal/reticle_cls.onnx (v0.2.1; fp16-weights)"
+      "source": "architect9331/MaaPetit@a326d64 resource/model/coastal/reticle_cls.onnx (original ONNX)"
     },
     {
       "path": "resource/model/coastal/coastal_seg.onnx",
       "role": "coastal_pier_segmenter",
       "required": false,
-      "size": 3855573,
-      "sha256": "0a6b0ab4217a2b4c2cdaf13b5d8453b5e9a2de1541c75d7edd1d99a48569e84b",
+      "size": 7650710,
+      "sha256": "f67a05f0ceab1f33c9d43748d23bb07e0c40fa2c0c464321b09395c374015556",
       "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit@11db363 resource/model/coastal/coastal_seg.onnx (PR #200 coastal_seg v8; fp16-weights)"
+      "source": "architect9331/MaaPetit@a326d64 resource/model/coastal/coastal_seg.onnx (original ONNX)"
     }
   ]
 }
