@@ -300,6 +300,7 @@
         "CoastalFish_CustomStop",
         "CoastalFish_PatrolMode",
         "CoastalFish_PatrolOnly",
+        "CoastalFish_UseMap",
         "CoastalFish_ShoreMode",
         "CoastalFish_AutoNavToCoast",
         "CoastalFish_UseCachedMap",
@@ -1770,6 +1771,36 @@
             "PetitCoastalFishing": {
               "custom_action_param": {
                 "patrol_only": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFish_UseMap": {
+      "type": "switch",
+      "label": "使用地图定位导航",
+      "description": "开启时使用离线地图缓存与大地图辅助返海和校位；关闭后全程采用纯海岸视觉识别巡逻，绝不打开大地图。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（地图辅助定位）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "use_map": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（纯海岸视觉识别，零开图）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "use_map": false
               }
             }
           }
@@ -5307,6 +5338,8 @@
               "patrol_minutes": "180"
             },
             "CoastalFish_PatrolMode": "loop",
+            "CoastalFish_PatrolOnly": "on",
+            "CoastalFish_UseMap": "on",
             "CoastalFish_ShoreMode": "contour_2d",
             "CoastalFish_AutoNavToCoast": "on",
             "CoastalFish_UseCachedMap": "on",
@@ -5314,6 +5347,56 @@
             "CoastalFish_AutoEat": "on",
             "CoastalFish_OcrCatchName": "on",
             "CoastalFish_GentleRedline": "on",
+            "CoastalFish_UseOnnx": "on"
+          }
+        },
+        {
+          "name": "PetitStopApp",
+          "enabled": false,
+          "option": {
+            "StopApp_Package": {
+              "package": "com.miHoYo.Planet"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "CoastalPatrolAcceptance",
+      "label": "纯海岸巡逻验收（零开图不钓鱼）",
+      "description": "纯巡逻验收专用方案：强制开启仅巡海不钓鱼、关闭大地图定位与自动领奖补食，采用海岸语义分割紧贴海边往返巡逻，便于零干扰验证连续巡逻与绕障。",
+      "controller": [
+        "petit_android"
+      ],
+      "task": [
+        {
+          "name": "PetitStartApp",
+          "enabled": true,
+          "option": {
+            "StartApp_Package": {
+              "package": "com.miHoYo.Planet"
+            },
+            "StartApp_TimeoutS": {
+              "timeout_s": "300"
+            },
+            "StartApp_AutoRelaunch": "on"
+          }
+        },
+        {
+          "name": "PetitCoastalFishing",
+          "enabled": true,
+          "option": {
+            "CoastalFish_PatrolMinutes": {
+              "patrol_minutes": "15"
+            },
+            "CoastalFish_PatrolMode": "loop",
+            "CoastalFish_PatrolOnly": "on",
+            "CoastalFish_UseMap": "off",
+            "CoastalFish_ShoreMode": "contour_2d",
+            "CoastalFish_AutoNavToCoast": "off",
+            "CoastalFish_UseCachedMap": "off",
+            "CoastalFish_AutoEat": "off",
+            "CoastalFish_AutoClaimFootprints": "off",
             "CoastalFish_UseOnnx": "on"
           }
         },

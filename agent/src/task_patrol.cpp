@@ -2432,14 +2432,20 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     }
 
     VirtualJoystick stick(*ctx.touch, *ctx.mapper, *ctx.clock);
+    const bool use_map_enabled = cfg.effective_use_map();
+    const bool eff_use_cached_map = cfg.effective_use_cached_map();
+    const bool eff_auto_nav_to_coast = cfg.effective_auto_nav_to_coast();
     nav::NavSession nav;
     nav::NavSessionOptions nav_opt{};
-    nav_opt.use_cached_map = cfg.use_cached_map;
+    nav_opt.use_cached_map = eff_use_cached_map;
     nav_opt.island_id = cfg.island_id;
     nav_opt.unstuck.enable_menu_unstuck = cfg.enable_menu_unstuck;
     nav_opt.unstuck.enable_visit_unstuck = cfg.enable_visit_unstuck;
     nav_opt.unstuck.visit_star_code = cfg.visit_star_code;
-    (void)nav.try_attach(ctx, "coastal_fishing", nav_opt);
+    // 纯海岸视觉模式（use_map=false）严禁接入大地图/缓存定位，保证全过程零开图。
+    if (use_map_enabled) {
+        (void)nav.try_attach(ctx, "coastal_fishing", nav_opt);
+    }
     nav::NavIdleGuard nav_idle_guard{&nav};
     // 开局加深俯视角锁定，避免手机低灵敏度压不到最俯视（摇杆圆心校准复用主循环首帧 fv，零额外截屏开销）。
     (void)lock_top_down_pitch(ctx, stick, 6);
@@ -2448,7 +2454,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     detail::HudFootprintsClaimState fp_state{};
     const double start_t = ctx.clock->now_s();
     const bool use_custom_stop = cfg.custom_stop;
-    const int eff_max_catches = use_custom_stop ? cfg.custom_target_catches : cfg.max_catches;
+    const int eff_max_catches = cfg.effective_max_catches();
     const double eff_patrol_minutes =
         use_custom_stop
             ? ((cfg.custom_max_duration_minutes > 0.0) ? cfg.custom_max_duration_minutes : kUnboundedStopMinutes)
@@ -2459,8 +2465,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     const double base_contour_offset = std::clamp(cfg.contour_offset_px_720, 45.0, 220.0);
     // 1D 扫描线兜底也必须用同一条轨道偏移，否则 55/165 两套目标会在等高线与 1D 之间来回拉扯。
     const double coast_track_offset = use_contour_2d ? base_contour_offset : std::clamp(cfg.offset_px_720, 45.0, 220.0);
-    // 地图寻路仅用于开局从内陆走到海边；一旦抵达海岸立即停用地图干预，全程交给电脑端纯视觉+ONNX 算法巡海。
-    bool coast_patrol_use_map_nav = nav.active();
+    // use_map=false 时强制关闭地图干预；use_map=true 时地图仅用于开局内陆返海，抵岸后交回纯视觉+ONNX 巡海。
+    bool coast_patrol_use_map_nav = use_map_enabled && nav.active();
     double last_hb_t = start_t;
     double last_water_log_t = -1e9;
     double last_call_check_t = -1e9;
@@ -2502,13 +2508,14 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                                 ? std::string("纯巡逻")
                                                 : (eff_max_catches > 0 ? (std::to_string(eff_max_catches) + "条")
                                                                        : std::string("不限"))) +
+                               "，地图=" + std::string(use_map_enabled ? "开" : "关(纯海岸视觉)") +
                                "，ONNX=" + std::string(has_any_onnx ? "就绪" : "纯视觉") +
                                (has_any_onnx
                                     ? ("(seg=" + std::string(seg_ai ? "1" : "0") +
                                        ",fish=" + std::string(fish_ai ? "1" : "0") +
                                        ",reticle=" + std::string(has_reticle_ai ? "1" : "0") + ")")
                                     : std::string()) +
-                               (cfg.auto_claim_footprints ? " + 自动领足迹=开" : " + 自动领足迹=关"));
+                               (cfg.effective_auto_claim_footprints() ? " + 自动领足迹=开" : " + 自动领足迹=关"));
 
     PatrolSessionStats session_stats{"coastal_fishing", "coastal", {}, start_t, 0, 0};
     bool session_interrupted = false;
@@ -2599,7 +2606,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     double last_map_nav_coast_t = -1e9;
     // 地图返海连续失败是重启/掉线的硬信号；单次失败仍保留 20s 冷却恢复机会。
     int map_nav_fail_streak = 0;
-    bool map_nav_disabled = false;
+    bool map_nav_disabled = !use_map_enabled;
     bool map_nav_fatal = false;
     double hud_missing_since = -1.0;
 
@@ -2632,8 +2639,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
 
     auto run_map_nav_to_coast = [&](const char* reason_msg, bool ignore_cooldown = false) -> MapCoastNavOutcome {
         const double now_nav = ctx.clock->now_s();
-        if (map_nav_disabled) return MapCoastNavOutcome::NotRun;
-        if (!cfg.auto_nav_to_coast || cfg.patrol_minutes < 0.10 || ctx.should_stop()) {
+        if (!use_map_enabled || map_nav_disabled) return MapCoastNavOutcome::NotRun;
+        if (!eff_auto_nav_to_coast || cfg.patrol_minutes < 0.10 || ctx.should_stop()) {
             return MapCoastNavOutcome::NotRun;
         }
         if (!ignore_cooldown && (now_nav - last_map_nav_coast_t) < 45.0) {
@@ -2647,7 +2654,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         stick.release_move();
         nav_trk.flush_yaw();
         bool touched_world = false;
-        if (cfg.use_cached_map && !nav.active()) {
+        if (eff_use_cached_map && !nav.active()) {
             touched_world = true;
             (void)ensure_island_map_ready(
                 ctx, nav, "coastal_fishing", nav_opt, /*require_valid_ocean=*/true, &auto_map_init_tried);
@@ -3033,7 +3040,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
 #endif
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
         if (map_nav_fatal) break;
-        if (eff_max_catches > 0 && res.total_catches >= eff_max_catches) {
+        // 纯巡逻模式下绝不按渔获条数或无渔获计时提前终止，只遵循巡逻时长与手动停止。
+        if (!cfg.patrol_only && eff_max_catches > 0 && res.total_catches >= eff_max_catches) {
             res.message = "已达目标上鱼数（" + std::to_string(res.total_catches) + " 条）";
             detail::emit_info(ctx, "已满足停止条件（" + res.message + "），海岸巡海钓鱼安全收尾");
             break;
@@ -3101,14 +3109,14 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             (void)stick.drag_camera(0.0, 110.0, 3, 0.012, /*resume_move=*/true);
             last_pitch_t = now;
         }
-        if (check_bag_full(ctx, fv)) {
+        if (!cfg.patrol_only && check_bag_full(ctx, fv)) {
             res.message = "背包已满或工具损坏，停止海岸巡海钓鱼";
             session_interrupted = true;
             detail::emit_warn(ctx, res.message);
             break;
         }
         bool ate_now = false;
-        if (!ensure_stamina_ok(ctx, stick, fv, cfg.auto_eat, res.eat_attempts, &ate_now)) {
+        if (!cfg.patrol_only && !ensure_stamina_ok(ctx, stick, fv, cfg.auto_eat, res.eat_attempts, &ate_now)) {
             res.message = "体力不足且无法自动补食，停止海岸巡海";
             session_interrupted = true;
             detail::emit_warn(ctx, res.message);
@@ -3146,7 +3154,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 continue;
             }
         }
-        if (cfg.auto_claim_footprints && !ctx.should_stop() && ctx.clock->now_s() < deadline &&
+        if (cfg.effective_auto_claim_footprints() && !ctx.should_stop() && ctx.clock->now_s() < deadline &&
             (!startup_fp_checked || (now - last_fp_poll_t) >= 3.0)) {
             startup_fp_checked = true;
             last_fp_poll_t = now;
@@ -3227,7 +3235,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             double startup_ocean_ratio = ocean.ocean_ratio;
             bool ran_auto_nav = false;
             bool arrived_via_nav = false;
-            if (cfg.auto_nav_to_coast && startup_ocean_ratio < 0.06 && !ctx.should_stop() &&
+            if (eff_auto_nav_to_coast && startup_ocean_ratio < 0.06 && !ctx.should_stop() &&
                 (deadline - ctx.clock->now_s()) >= 20.0) {
                 detail::emit_info(ctx, "开局当前朝向未见海面，先快速原地 360°（含平视）扫海确认是否已在海边……");
                 if (scan_360_in_place(ctx, stick, nav, deadline, /*raised=*/false, side, cfg.offset_px_720, seg_ai) ||
@@ -3242,10 +3250,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     continue;
                 }
             }
-            if (!arrived_via_nav && cfg.auto_nav_to_coast && startup_ocean_ratio < 0.06) {
+            if (!arrived_via_nav && use_map_enabled && eff_auto_nav_to_coast && startup_ocean_ratio < 0.06) {
                 const double rem_s = std::max(0.0, deadline - ctx.clock->now_s());
                 const double coast_timeout_s = std::min(80.0, std::max(1.5, rem_s * 0.55));
-                if (cfg.use_cached_map && cfg.patrol_minutes >= 0.10) {
+                if (eff_use_cached_map && cfg.patrol_minutes >= 0.10) {
                     (void)ensure_island_map_ready(
                         ctx, nav, "coastal_fishing", nav_opt, /*require_valid_ocean=*/true, &auto_map_init_tried);
                 }
@@ -3293,7 +3301,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 coast_patrol_use_map_nav = false;
             }
             const bool skip_short_nav_startup =
-                nav.active() && cfg.auto_nav_to_coast && (cfg.patrol_minutes < 0.10);
+                use_map_enabled && nav.active() && eff_auto_nav_to_coast && (cfg.patrol_minutes < 0.10);
             if (!ctx.should_stop() && !skip_short_nav_startup &&
                 startup_ocean_ratio < 0.06 && (deadline - ctx.clock->now_s() >= 3.5)) {
                 bool locked = false;
@@ -3425,7 +3433,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         // 但「深海占比低」不等于「钓不到鱼」：鱼影门控实测 0.6% 深海就能工作，
         // 旧的 0.06 门槛会把整条可钓浅滩判成死水，每 14s 赶一次人，
         // 表现为「明明能沿着浅滩钓，却一直在莫名其妙掉头」。
-        {
+        if (!cfg.patrol_only) {
             const double dt_shallow = std::clamp(now - last_shallow_eval_t, 0.0, 1.5);
             last_shallow_eval_t = now;
             // 当日间焦散青绿浅海 (scene.ocean.ocean_ratio >= 0.08 且非纯潮滩补洞) 清晰可见时属于正常可钓浅湾，
@@ -4299,7 +4307,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     if (ctx.should_stop()) break;
                     // 回头 + 平视扫海都没找到海岸，才交地图。这条兜底不能删：
                     // 它连着“连续 2 次地图返海失败 → ok=false → 队列重跑启动任务”的安全网。
-                    if (!found && cfg.auto_nav_to_coast && cfg.patrol_minutes >= 0.50 &&
+                    if (!found && use_map_enabled && eff_auto_nav_to_coast && cfg.patrol_minutes >= 0.50 &&
                         run_map_nav_to_coast("掉头折返与平视扫海仍未见海，切换地图寻路返回海边……") !=
                             MapCoastNavOutcome::NotRun) {
                         continue;
@@ -4316,7 +4324,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     prev_ahead_x.reset();
                     continue;
                 }
-                if (completely_inland && cfg.auto_nav_to_coast && cfg.patrol_minutes >= 0.50 &&
+                if (completely_inland && use_map_enabled && eff_auto_nav_to_coast && cfg.patrol_minutes >= 0.50 &&
                     run_map_nav_to_coast("周围视野找不到海面，切换地图寻路直接返回海边……") != MapCoastNavOutcome::NotRun) {
                     continue;
                 }
@@ -5105,6 +5113,29 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     }
     session_guard.finish(ctx.should_stop() ? "stopped" : ((!res.ok || session_interrupted) ? "interrupted" : "completed"));
     return res;
+}
+
+PatrolFishingResult run_coastal_fishing_from_json(TaskContext& ctx,
+                                                  std::string_view json_text,
+                                                  double default_offset,
+                                                  std::string_view action_name,
+                                                  const PatrolConfigRuntimeMeta* runtime_meta) {
+    // S1 首次触控前本地校验：必须在任何截屏跳过点击、锁俯视角或摇杆推杆前完成并即时回执（零阻塞）。
+    const PatrolConfigValidationResult validation =
+        parse_and_validate_patrol_fishing_config(json_text, default_offset, action_name);
+    (void)emit_patrol_config_ack_v2(ctx, validation, action_name, runtime_meta);
+    if (!validation.ok) {
+        if (ctx.touch != nullptr) {
+            ctx.touch->release_all();
+        }
+        PatrolFishingResult rejected{};
+        rejected.ok = false;
+        rejected.error_code = validation.reject_code;
+        rejected.message = validation.reject_reason;
+        detail::emit_warn(ctx, "配置校验拒绝运行 [" + rejected.error_code + "]：" + rejected.message);
+        return rejected;
+    }
+    return run_coastal_fishing(ctx, validation.config);
 }
 
 // ---- PetitRiverFishing（河流巡逻钓鱼，统一接入 NavSession + 全程步行禁疾跑） ----

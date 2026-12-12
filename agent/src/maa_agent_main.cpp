@@ -707,13 +707,74 @@ struct ActionSession {
     }
 };
 
+// 通用非巡逻 Action 的 v2 兼容配置回执：透传 taskInstanceId/action/sequence，同时保留 v1 字段兼容。
+void emit_generic_config_ack_v2_if_present(const petit::TaskContext& ctx,
+                                           std::string_view action_name,
+                                           std::string_view param_sv) {
+    if (param_sv.empty()) return;
+    const auto parsed = petit::parse_json(param_sv);
+    if (!parsed.ok() || !parsed.value.is_object()) return;
+    const petit::JsonValue* stamp = parsed.value.find("_petit_stamp");
+    if (!stamp || !stamp->is_object()) return;
+    auto read_str = [&](std::string_view camel, std::string_view snake) -> std::string {
+        if (const auto* v = stamp->find(camel); v && v->is_string()) return v->as_string();
+        if (const auto* v = stamp->find(snake); v && v->is_string()) return v->as_string();
+        return {};
+    };
+    const std::string session_id = read_str("sessionId", "session_id");
+    const std::string task_name = read_str("taskName", "task_name");
+    const std::string config_hash = read_str("configHash", "config_hash");
+    if (session_id.empty() || task_name.empty() || config_hash.empty()) return;
+    const std::string task_instance_id = read_str("taskInstanceId", "task_instance_id");
+    const std::string stamp_action = read_str("action", "action");
+    const std::string eff_action = stamp_action.empty() ? std::string(action_name) : stamp_action;
+    int sequence = 0;
+    if (const auto* seq_v = stamp->find("sequence"); seq_v && seq_v->is_number()) {
+        sequence = seq_v->as_int(0);
+    }
+
+    petit::JsonValue actual = petit::JsonValue::object();
+    actual.set("action", eff_action);
+    actual.set("schema_version", 2);
+    std::string summary = eff_action;
+    bool first = true;
+    for (const auto& [k, v] : parsed.value.as_object()) {
+        if (k == "_petit_stamp" || k == "timestamp" || k == "timestamp_ms" || k == "configHash" || k == "semanticHash") {
+            continue;
+        }
+        actual.set(k, v);
+        summary += first ? ":" : ",";
+        first = false;
+        summary += k + "=" + (v.is_string() ? v.as_string() : v.dump());
+    }
+    const std::string sem_hash = petit::sha256_hex_lower(actual.dump());
+
+    petit::JsonValue ack = petit::JsonValue::object();
+    ack.set("schemaVersion", 2);
+    ack.set("sessionId", session_id);
+    ack.set("taskInstanceId", task_instance_id);
+    ack.set("taskName", task_name);
+    ack.set("action", eff_action);
+    ack.set("sequence", sequence);
+    ack.set("appliedConfigHash", config_hash);
+    ack.set("semanticHash", sem_hash);
+    ack.set("ortAllowSpinningDisabled", true);
+    ack.set("accepted", true);
+    ack.set("rejectCode", "");
+    ack.set("rejectReason", "");
+    ack.set("actualValues", std::move(actual));
+    ack.set("appliedSummary", std::move(summary));
+    ctx.emit_log(std::string("@@PETIT:CONFIG_ACK@@ ") + ack.dump());
+}
+
 template <typename Fn>
 MaaBool run_guarded(MaaContext* context,
                     const char* custom_action_param,
                     void* trans_arg,
                     const char* name,
                     bool load_v2_vision,
-                    Fn&& fn) {
+                    Fn&& fn,
+                    bool emit_generic_ack = true) {
     const auto* rt = static_cast<const AgentRuntime*>(trans_arg);
     if (!context || !rt) return 0;
     try {
@@ -723,7 +784,9 @@ MaaBool run_guarded(MaaContext* context,
             return 0;
         }
         const std::string_view param_sv = safe_sv(custom_action_param);
-        (void)petit::coastal::emit_pi_config_ack_if_present(session.task_ctx, name, param_sv);
+        if (emit_generic_ack) {
+            emit_generic_config_ack_v2_if_present(session.task_ctx, name, param_sv);
+        }
         return fn(session.task_ctx, param_sv) ? 1 : 0;
     } catch (const std::exception& e) {
         log_stderr(std::string(name) + " 异常: " + e.what());
@@ -855,11 +918,29 @@ DEFINE_ACTION(act_fixed_fishing, "PetitFixedFishing", true, {
     log_user(failed ? "ERR" : (stopped ? "WARN" : "OK"), format_fishing_summary_cn("定点钓鱼", r));
     return !failed && !ctx.should_stop();
 })
-DEFINE_ACTION(act_coastal_fishing, "PetitCoastalFishing", true, {
-    const auto r = petit::run_coastal_fishing(ctx, petit::PatrolFishingConfig::from_json(p, 165.0));
-    log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), format_patrol_summary_cn("海岸巡海钓鱼", r));
-    return r.ok;
-})
+MaaBool MAA_CALL act_coastal_fishing(MaaContext* context,
+                                     MaaTaskId,
+                                     const char*,
+                                     const char*,
+                                     const char* param,
+                                     MaaRecoId,
+                                     const MaaRect*,
+                                     void* trans_arg) {
+    const auto* rt = static_cast<const AgentRuntime*>(trans_arg);
+    return run_guarded(
+        context, param, trans_arg, "PetitCoastalFishing", true,
+        [rt](petit::TaskContext& ctx, std::string_view p) -> bool {
+            petit::PatrolConfigRuntimeMeta meta{};
+            meta.coastal_seg_ready = (rt != nullptr && rt->coastal_ai.segmenter.ready());
+            meta.contour_offset_px_720 = 55;
+            meta.touch_backend =
+                (rt != nullptr) ? petit::backend_mode_to_string(rt->capability.mode) : std::string("unknown");
+            const auto r = petit::run_coastal_fishing_from_json(ctx, p, 165.0, "PetitCoastalFishing", &meta);
+            log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), format_patrol_summary_cn("海岸巡海钓鱼", r));
+            return r.ok;
+        },
+        /*emit_generic_ack=*/false);
+}
 DEFINE_ACTION(act_river_fishing, "PetitRiverFishing", true, {
     const auto r = petit::run_river_fishing(ctx, petit::PatrolFishingConfig::from_json(p, 120.0));
     log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), format_patrol_summary_cn("河流巡逻钓鱼", r));

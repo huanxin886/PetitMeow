@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <optional>
 #include <string>
 
@@ -1388,7 +1389,196 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
     return res;
 }
 
-// ---- PatrolFishingConfig ----
+// ---- PatrolFishingConfig & S1 首次触控前校验 / PiConfigAck v2 ----
+
+namespace {
+
+constexpr std::array<std::uint32_t, 64> kPatrolSha256K = {
+    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
+};
+
+inline std::uint32_t patrol_rotr32(std::uint32_t x, unsigned n) {
+    return (x >> n) | (x << (32u - n));
+}
+
+class PatrolSha256 {
+public:
+    PatrolSha256() {
+        h_ = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+              0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
+    }
+
+    void update(const void* data, std::size_t len) {
+        const auto* p = static_cast<const std::uint8_t*>(data);
+        total_len_ += len;
+        while (len > 0) {
+            const std::size_t take = std::min(len, buffer_.size() - buffer_len_);
+            std::memcpy(buffer_.data() + buffer_len_, p, take);
+            buffer_len_ += take;
+            p += take;
+            len -= take;
+            if (buffer_len_ == buffer_.size()) {
+                compress(buffer_.data());
+                buffer_len_ = 0;
+            }
+        }
+    }
+
+    std::array<std::uint8_t, 32> finish() {
+        const std::uint64_t bit_len = total_len_ * 8u;
+        buffer_[buffer_len_++] = 0x80u;
+        if (buffer_len_ > 56u) {
+            while (buffer_len_ < 64u) buffer_[buffer_len_++] = 0;
+            compress(buffer_.data());
+            buffer_len_ = 0;
+        }
+        while (buffer_len_ < 56u) buffer_[buffer_len_++] = 0;
+        for (int i = 7; i >= 0; --i) {
+            buffer_[buffer_len_++] = static_cast<std::uint8_t>((bit_len >> (i * 8)) & 0xFFu);
+        }
+        compress(buffer_.data());
+        std::array<std::uint8_t, 32> out{};
+        for (std::size_t i = 0; i < 8; ++i) {
+            const std::uint32_t v = h_[i];
+            out[i * 4 + 0] = static_cast<std::uint8_t>((v >> 24) & 0xFFu);
+            out[i * 4 + 1] = static_cast<std::uint8_t>((v >> 16) & 0xFFu);
+            out[i * 4 + 2] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
+            out[i * 4 + 3] = static_cast<std::uint8_t>(v & 0xFFu);
+        }
+        return out;
+    }
+
+private:
+    void compress(const std::uint8_t* block) {
+        std::array<std::uint32_t, 64> w{};
+        for (int i = 0; i < 16; ++i) {
+            w[static_cast<std::size_t>(i)] =
+                (static_cast<std::uint32_t>(block[i * 4]) << 24) |
+                (static_cast<std::uint32_t>(block[i * 4 + 1]) << 16) |
+                (static_cast<std::uint32_t>(block[i * 4 + 2]) << 8) |
+                static_cast<std::uint32_t>(block[i * 4 + 3]);
+        }
+        for (int i = 16; i < 64; ++i) {
+            const std::uint32_t s0 = patrol_rotr32(w[static_cast<std::size_t>(i - 15)], 7) ^
+                                     patrol_rotr32(w[static_cast<std::size_t>(i - 15)], 18) ^
+                                     (w[static_cast<std::size_t>(i - 15)] >> 3);
+            const std::uint32_t s1 = patrol_rotr32(w[static_cast<std::size_t>(i - 2)], 17) ^
+                                     patrol_rotr32(w[static_cast<std::size_t>(i - 2)], 19) ^
+                                     (w[static_cast<std::size_t>(i - 2)] >> 10);
+            w[static_cast<std::size_t>(i)] =
+                w[static_cast<std::size_t>(i - 16)] + s0 + w[static_cast<std::size_t>(i - 7)] + s1;
+        }
+        std::uint32_t a = h_[0], b = h_[1], c = h_[2], d = h_[3];
+        std::uint32_t e = h_[4], f = h_[5], g = h_[6], h = h_[7];
+        for (int i = 0; i < 64; ++i) {
+            const std::uint32_t S1 = patrol_rotr32(e, 6) ^ patrol_rotr32(e, 11) ^ patrol_rotr32(e, 25);
+            const std::uint32_t ch = (e & f) ^ (~e & g);
+            const std::uint32_t temp1 = h + S1 + ch + kPatrolSha256K[static_cast<std::size_t>(i)] +
+                                        w[static_cast<std::size_t>(i)];
+            const std::uint32_t S0 = patrol_rotr32(a, 2) ^ patrol_rotr32(a, 13) ^ patrol_rotr32(a, 22);
+            const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            const std::uint32_t temp2 = S0 + maj;
+            h = g;
+            g = f;
+            f = e;
+            e = d + temp1;
+            d = c;
+            c = b;
+            b = a;
+            a = temp1 + temp2;
+        }
+        h_[0] += a;
+        h_[1] += b;
+        h_[2] += c;
+        h_[3] += d;
+        h_[4] += e;
+        h_[5] += f;
+        h_[6] += g;
+        h_[7] += h;
+    }
+
+    std::array<std::uint32_t, 8> h_{};
+    std::array<std::uint8_t, 64> buffer_{};
+    std::size_t buffer_len_ = 0;
+    std::uint64_t total_len_ = 0;
+};
+
+std::string read_stamp_str_field(const JsonValue& stamp, std::string_view camel, std::string_view snake) {
+    if (const auto* v = stamp.find(camel); v && v->is_string()) return v->as_string();
+    if (const auto* v = stamp.find(snake); v && v->is_string()) return v->as_string();
+    return {};
+}
+
+std::optional<int> read_stamp_int_field(const JsonValue& stamp, std::string_view camel, std::string_view snake) {
+    const JsonValue* v = stamp.find(camel);
+    if (!v) v = stamp.find(snake);
+    if (!v || !v->is_number()) return std::nullopt;
+    const double d = v->as_double(0.0);
+    if (!std::isfinite(d) || std::abs(d - std::round(d)) > 1e-9) return std::nullopt;
+    return static_cast<int>(std::llround(d));
+}
+
+JsonValue build_patrol_semantic_values_obj(const PatrolFishingConfig& cfg, std::string_view action_name) {
+    const std::string eff_action =
+        action_name.empty() ? std::string("PetitCoastalFishing") : std::string(action_name);
+    const std::string norm_patrol_mode =
+        (cfg.patrol_mode == "one_way" || cfg.patrol_mode == "single_pass") ? "one_way" : "loop";
+    const std::string norm_shore_mode = (cfg.shore_mode == "legacy_1d") ? "legacy_1d" : "contour_2d";
+    const int eff_max_catches = cfg.effective_max_catches();
+
+    // 15 键严格对齐 S1 跨端语义子集契约：仅 string/bool/int、零浮点，JsonValue::Object 自动按 ASCII 升序序列化。
+    JsonValue obj = JsonValue::object();
+    obj.set("action", eff_action);
+    obj.set("auto_claim_footprints", cfg.effective_auto_claim_footprints());
+    obj.set("catch_limit_active", !cfg.patrol_only && (eff_max_catches > 0));
+    obj.set("custom_stop", cfg.custom_stop);
+    obj.set("effective_auto_nav_to_coast", cfg.effective_auto_nav_to_coast());
+    obj.set("effective_max_catches", eff_max_catches);
+    obj.set("effective_patrol_seconds", cfg.effective_patrol_seconds());
+    obj.set("effective_use_cached_map", cfg.effective_use_cached_map());
+    obj.set("effective_use_map", cfg.effective_use_map());
+    obj.set("patrol_mode", norm_patrol_mode);
+    obj.set("patrol_only", cfg.patrol_only);
+    obj.set("schema_version", 2);
+    obj.set("shore_mode", norm_shore_mode);
+    obj.set("use_map", cfg.use_map);
+    obj.set("use_onnx", cfg.use_onnx);
+    return obj;
+}
+
+bool is_whitespace_only(std::string_view sv) {
+    for (unsigned char ch : sv) {
+        if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') return false;
+    }
+    return true;
+}
+
+} // namespace
+
+std::string sha256_hex_lower(std::string_view data) {
+    PatrolSha256 sha;
+    sha.update(data.data(), data.size());
+    const auto digest = sha.finish();
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(64);
+    for (std::uint8_t byte : digest) {
+        out.push_back(kHex[(byte >> 4) & 0x0Fu]);
+        out.push_back(kHex[byte & 0x0Fu]);
+    }
+    return out;
+}
+
+std::string format_patrol_semantic_values_json(const PatrolFishingConfig& cfg, std::string_view action_name) {
+    return build_patrol_semantic_values_obj(cfg, action_name).dump();
+}
 
 PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, double default_offset) {
     PatrolFishingConfig cfg{};
@@ -1448,6 +1638,7 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
     if (const auto* v = obj.find("gentle_redline"); v && v->is_bool()) cfg.gentle_redline = v->as_bool();
     if (const auto* v = obj.find("use_onnx"); v && v->is_bool()) cfg.use_onnx = v->as_bool();
     if (const auto* v = obj.find("patrol_only"); v && v->is_bool()) cfg.patrol_only = v->as_bool();
+    if (const auto* v = obj.find("use_map"); v && v->is_bool()) cfg.use_map = v->as_bool();
     if (const auto* v = obj.find("use_cached_map"); v && v->is_bool()) cfg.use_cached_map = v->as_bool();
     if (const auto* v = obj.find("island_id"); v && v->is_string()) cfg.island_id = v->as_string();
     if (const auto* v = obj.find("auto_nav_to_coast"); v && v->is_bool()) cfg.auto_nav_to_coast = v->as_bool();
@@ -1455,6 +1646,277 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
     if (const auto* v = obj.find("enable_visit_unstuck"); v && v->is_bool()) cfg.enable_visit_unstuck = v->as_bool();
     if (const auto* v = obj.find("visit_star_code"); v && v->is_string()) cfg.visit_star_code = v->as_string();
     return cfg;
+}
+
+PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(std::string_view json_text,
+                                                                      double default_offset,
+                                                                      std::string_view action_name) {
+    PatrolConfigValidationResult res{};
+    res.config.offset_px_720 = default_offset;
+
+    auto reject = [&](std::string code, std::string reason) -> PatrolConfigValidationResult {
+        res.ok = false;
+        res.reject_code = std::move(code);
+        res.reject_reason = std::move(reason);
+        res.canonical_actual_values_json = format_patrol_semantic_values_json(res.config, action_name);
+        res.semantic_hash = sha256_hex_lower(res.canonical_actual_values_json);
+        return res;
+    };
+
+    if (is_whitespace_only(json_text)) {
+        res.canonical_actual_values_json = format_patrol_semantic_values_json(res.config, action_name);
+        res.semantic_hash = sha256_hex_lower(res.canonical_actual_values_json);
+        return res;
+    }
+
+    auto parsed = parse_json(json_text);
+    if (!parsed.ok() || !parsed.value.is_object()) {
+        return reject("CONFIG_INVALID_JSON",
+                      parsed.ok() ? "custom_action_param 必须为 JSON 对象" : ("JSON 解析失败: " + parsed.error));
+    }
+    const JsonValue& obj = parsed.value;
+
+    // 先解析 _petit_stamp，确保即便后续字段校验拒收也能把 sessionId/taskInstanceId/sequence 回传给 Kotlin。
+    if (const JsonValue* stamp_v = obj.find("_petit_stamp"); stamp_v != nullptr) {
+        if (!stamp_v->is_object()) {
+            return reject("CONFIG_TYPE_MISMATCH", "_petit_stamp 必须为 JSON 对象");
+        }
+        res.stamp.present = true;
+        if (const auto sv = read_stamp_int_field(*stamp_v, "schemaVersion", "schema_version"); sv.has_value()) {
+            res.stamp.schema_version = *sv;
+        }
+        res.stamp.session_id = read_stamp_str_field(*stamp_v, "sessionId", "session_id");
+        res.stamp.task_instance_id = read_stamp_str_field(*stamp_v, "taskInstanceId", "task_instance_id");
+        res.stamp.task_name = read_stamp_str_field(*stamp_v, "taskName", "task_name");
+        res.stamp.entry_node = read_stamp_str_field(*stamp_v, "entryNode", "entry_node");
+        res.stamp.action = read_stamp_str_field(*stamp_v, "action", "action");
+        if (const auto seq = read_stamp_int_field(*stamp_v, "sequence", "sequence"); seq.has_value()) {
+            res.stamp.sequence = *seq;
+        }
+        res.stamp.config_hash = read_stamp_str_field(*stamp_v, "configHash", "config_hash");
+        res.stamp.semantic_hash = read_stamp_str_field(*stamp_v, "semanticHash", "semantic_hash");
+        const JsonValue* req_po = stamp_v->find("requirePatrolOnly");
+        if (!req_po) req_po = stamp_v->find("require_patrol_only");
+        if (req_po != nullptr) {
+            if (!req_po->is_bool()) {
+                return reject("CONFIG_TYPE_MISMATCH", "_petit_stamp.requirePatrolOnly 必须为布尔值");
+            }
+            res.stamp.require_patrol_only = req_po->as_bool();
+        }
+    }
+
+    auto read_strict_bool = [&](std::string_view key, bool& dst) -> bool {
+        const JsonValue* v = obj.find(key);
+        if (!v) return true;
+        if (!v->is_bool()) {
+            res.reject_code = "CONFIG_TYPE_MISMATCH";
+            res.reject_reason = "字段 " + std::string(key) + " 必须为布尔类型";
+            return false;
+        }
+        dst = v->as_bool();
+        return true;
+    };
+
+    auto read_strict_int = [&](std::string_view key, int min_v, int max_v, int& dst) -> bool {
+        const JsonValue* v = obj.find(key);
+        if (!v) return true;
+        if (!v->is_number()) {
+            res.reject_code = "CONFIG_TYPE_MISMATCH";
+            res.reject_reason = "字段 " + std::string(key) + " 必须为整数";
+            return false;
+        }
+        const double d = v->as_double(0.0);
+        if (!std::isfinite(d) || std::abs(d - std::round(d)) > 1e-9) {
+            res.reject_code = "CONFIG_TYPE_MISMATCH";
+            res.reject_reason = "字段 " + std::string(key) + " 必须为有限整数";
+            return false;
+        }
+        const long long iv = std::llround(d);
+        if (iv < min_v || iv > max_v) {
+            res.reject_code = "CONFIG_OUT_OF_RANGE";
+            res.reject_reason = "字段 " + std::string(key) + "=" + std::to_string(iv) +
+                                " 超出允许范围 [" + std::to_string(min_v) + ", " + std::to_string(max_v) + "]";
+            return false;
+        }
+        dst = static_cast<int>(iv);
+        return true;
+    };
+
+    auto read_strict_double = [&](std::string_view key, double min_v, double max_v, double& dst) -> bool {
+        const JsonValue* v = obj.find(key);
+        if (!v) return true;
+        if (!v->is_number()) {
+            res.reject_code = "CONFIG_TYPE_MISMATCH";
+            res.reject_reason = "字段 " + std::string(key) + " 必须为数值";
+            return false;
+        }
+        const double d = v->as_double(0.0);
+        if (!std::isfinite(d)) {
+            res.reject_code = "CONFIG_TYPE_MISMATCH";
+            res.reject_reason = "字段 " + std::string(key) + " 必须为有限数值";
+            return false;
+        }
+        if (d < min_v || d > max_v) {
+            res.reject_code = "CONFIG_OUT_OF_RANGE";
+            res.reject_reason = "字段 " + std::string(key) + " 超出允许范围";
+            return false;
+        }
+        dst = d;
+        return true;
+    };
+
+    if (!read_strict_int("max_catches", 0, 200, res.config.max_catches) ||
+        !read_strict_double("patrol_minutes", 0.1, 180.0, res.config.patrol_minutes) ||
+        !read_strict_int("custom_target_catches", 0, 999, res.config.custom_target_catches) ||
+        !read_strict_double("custom_max_duration_minutes", 0.0, 1440.0, res.config.custom_max_duration_minutes) ||
+        !read_strict_double("contour_offset_px", 45.0, 220.0, res.config.contour_offset_px_720) ||
+        !read_strict_bool("avoid_competition", res.config.avoid_competition) ||
+        !read_strict_bool("auto_eat", res.config.auto_eat) ||
+        !read_strict_bool("auto_claim_footprints", res.config.auto_claim_footprints) ||
+        !read_strict_bool("custom_stop", res.config.custom_stop) ||
+        !read_strict_bool("ocr_catch_name", res.config.ocr_catch_name) ||
+        !read_strict_bool("gentle_redline", res.config.gentle_redline) ||
+        !read_strict_bool("use_onnx", res.config.use_onnx) ||
+        !read_strict_bool("patrol_only", res.config.patrol_only) ||
+        !read_strict_bool("use_map", res.config.use_map) ||
+        !read_strict_bool("use_cached_map", res.config.use_cached_map) ||
+        !read_strict_bool("auto_nav_to_coast", res.config.auto_nav_to_coast) ||
+        !read_strict_bool("enable_menu_unstuck", res.config.enable_menu_unstuck) ||
+        !read_strict_bool("enable_visit_unstuck", res.config.enable_visit_unstuck)) {
+        return reject(res.reject_code, res.reject_reason);
+    }
+
+    if (const JsonValue* v = obj.find("patrol_mode"); v != nullptr) {
+        if (!v->is_string()) {
+            return reject("CONFIG_TYPE_MISMATCH", "字段 patrol_mode 必须为字符串");
+        }
+        const std::string& m = v->as_string();
+        if (m == "loop") {
+            res.config.patrol_mode = "loop";
+        } else if (m == "one_way" || m == "single_pass") {
+            res.config.patrol_mode = "one_way";
+        } else {
+            return reject("CONFIG_INVALID_ENUM", "未知 patrol_mode=" + m);
+        }
+    }
+
+    auto parse_shore_enum = [&](std::string_view key, const JsonValue* v) -> bool {
+        if (!v->is_string()) {
+            res.reject_code = "CONFIG_TYPE_MISMATCH";
+            res.reject_reason = "字段 " + std::string(key) + " 必须为字符串";
+            return false;
+        }
+        const std::string& raw = v->as_string();
+        if (raw == "contour_2d" || raw == "contour_2d_walk") {
+            res.config.shore_mode = "contour_2d";
+            return true;
+        }
+        if (raw == "legacy_1d" || raw == "current" || raw == "no_sprint" || raw == "v0118" || raw == "v0117") {
+            res.config.shore_mode = "legacy_1d";
+            return true;
+        }
+        res.reject_code = "CONFIG_INVALID_ENUM";
+        res.reject_reason = "未知 " + std::string(key) + "=" + raw;
+        return false;
+    };
+    if (const JsonValue* v = obj.find("shore_mode"); v != nullptr) {
+        if (!parse_shore_enum("shore_mode", v)) return reject(res.reject_code, res.reject_reason);
+    } else if (const JsonValue* v2 = obj.find("contour_mode"); v2 != nullptr) {
+        if (!parse_shore_enum("contour_mode", v2)) return reject(res.reject_code, res.reject_reason);
+    } else if (const JsonValue* v3 = obj.find("patrol_profile"); v3 != nullptr) {
+        if (!parse_shore_enum("patrol_profile", v3)) return reject(res.reject_code, res.reject_reason);
+    }
+
+    if (const JsonValue* v = obj.find("target_quality"); v != nullptr) {
+        if (!v->is_string()) {
+            return reject("CONFIG_TYPE_MISMATCH", "字段 target_quality 必须为字符串");
+        }
+        const std::string& q = v->as_string();
+        if (q != "all" && q != "small" && q != "medium" && q != "large" && q != "golden") {
+            return reject("CONFIG_INVALID_ENUM", "未知 target_quality=" + q);
+        }
+        res.config.target_quality = q;
+    }
+
+    if (const JsonValue* v = obj.find("island_id"); v != nullptr) {
+        if (!v->is_string()) return reject("CONFIG_TYPE_MISMATCH", "字段 island_id 必须为字符串");
+        res.config.island_id = v->as_string();
+    }
+    if (const JsonValue* v = obj.find("visit_star_code"); v != nullptr) {
+        if (!v->is_string()) return reject("CONFIG_TYPE_MISMATCH", "字段 visit_star_code 必须为字符串");
+        res.config.visit_star_code = v->as_string();
+    }
+
+    res.canonical_actual_values_json = format_patrol_semantic_values_json(res.config, action_name);
+    res.semantic_hash = sha256_hex_lower(res.canonical_actual_values_json);
+
+    if (res.stamp.require_patrol_only.value_or(false) && !res.config.patrol_only) {
+        return reject("CONFIG_PATROL_ONLY_VIOLATION",
+                      "当前任务要求纯巡逻模式（patrol_only=true），拒绝在首次触控前运行 patrol_only=false");
+    }
+    if (!res.stamp.semantic_hash.empty() && res.stamp.semantic_hash != res.semantic_hash) {
+        return reject("CONFIG_SEMANTIC_HASH_MISMATCH",
+                      "C++ 实际解析语义哈希与下发期望不一致: expected=" + res.stamp.semantic_hash +
+                          ", actual=" + res.semantic_hash);
+    }
+    return res;
+}
+
+std::optional<std::string> format_patrol_config_ack_v2_line(const PatrolConfigValidationResult& validation,
+                                                            std::string_view action_name,
+                                                            const PatrolConfigRuntimeMeta* runtime_meta) {
+    if (!validation.stamp.present || validation.stamp.session_id.empty()) {
+        return std::nullopt;
+    }
+    const std::string eff_action = !validation.stamp.action.empty()
+                                       ? validation.stamp.action
+                                       : (action_name.empty() ? std::string("PetitCoastalFishing")
+                                                              : std::string(action_name));
+    const std::string task_name = !validation.stamp.task_name.empty() ? validation.stamp.task_name : eff_action;
+
+    JsonValue ack = JsonValue::object();
+    ack.set("schemaVersion", 2);
+    ack.set("sessionId", validation.stamp.session_id);
+    ack.set("taskInstanceId", validation.stamp.task_instance_id);
+    ack.set("taskName", task_name);
+    ack.set("action", eff_action);
+    ack.set("sequence", validation.stamp.sequence);
+    ack.set("appliedConfigHash", validation.stamp.config_hash);
+    ack.set("semanticHash", validation.semantic_hash);
+    ack.set("ortAllowSpinningDisabled", true);
+    ack.set("accepted", validation.ok);
+    ack.set("rejectCode", validation.reject_code);
+    ack.set("rejectReason", validation.reject_reason);
+    ack.set("actualValues", build_patrol_semantic_values_obj(validation.config, eff_action));
+
+    std::string summary = eff_action + ":patrol_only=" + (validation.config.patrol_only ? "true" : "false") +
+                          ",use_map=" + (validation.config.use_map ? "true" : "false") +
+                          ",patrol_mode=" + validation.config.patrol_mode +
+                          ",patrol_s=" + std::to_string(validation.config.effective_patrol_seconds()) +
+                          ",use_onnx=" + (validation.config.use_onnx ? "true" : "false");
+    if (runtime_meta != nullptr) {
+        JsonValue rt = JsonValue::object();
+        rt.set("coastal_seg_ready", runtime_meta->coastal_seg_ready);
+        rt.set("contour_offset_px_720", runtime_meta->contour_offset_px_720);
+        rt.set("touch_backend", runtime_meta->touch_backend);
+        ack.set("runtimeMeta", std::move(rt));
+        summary += ",coastal_seg_ready=" + std::string(runtime_meta->coastal_seg_ready ? "true" : "false") +
+                   ",backend=" + runtime_meta->touch_backend;
+    }
+    ack.set("appliedSummary", summary);
+    return std::string("@@PETIT:CONFIG_ACK@@ ") + ack.dump();
+}
+
+bool emit_patrol_config_ack_v2(const TaskContext& ctx,
+                               const PatrolConfigValidationResult& validation,
+                               std::string_view action_name,
+                               const PatrolConfigRuntimeMeta* runtime_meta) {
+    const auto line = format_patrol_config_ack_v2_line(validation, action_name, runtime_meta);
+    if (!line.has_value()) {
+        return false;
+    }
+    ctx.emit_log(*line);
+    return true;
 }
 
 } // namespace petit

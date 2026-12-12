@@ -351,12 +351,33 @@ struct PatrolFishingConfig {
     double reel_timeout_s = 45.0;
     double offset_px_720 = 165.0;
     double contour_offset_px_720 = 55.0; // 2D 等高线模式基准离岸距离（默认 55px，障碍撞击后 +65px）
+    // false 时强制纯海岸视觉模式（全过程零开图，覆盖 use_cached_map 与 auto_nav_to_coast）；true 保留 S2 地图定位。
+    bool use_map = true;
     bool use_cached_map = true;
     std::string island_id;
     bool auto_nav_to_coast = true; // 非海边开局时先自动寻路前往海边再开始巡海
     bool enable_menu_unstuck = true;
     bool enable_visit_unstuck = false;
     std::string visit_star_code;
+
+    bool effective_use_map() const { return use_map; }
+    bool effective_use_cached_map() const { return use_map && use_cached_map; }
+    bool effective_auto_nav_to_coast() const { return use_map && auto_nav_to_coast; }
+    bool effective_auto_claim_footprints() const { return patrol_only ? false : auto_claim_footprints; }
+    int effective_max_catches() const {
+        if (patrol_only) return 0;
+        return custom_stop ? custom_target_catches : max_catches;
+    }
+    int effective_patrol_seconds() const {
+        const double eff_min =
+            custom_stop
+                ? ((custom_max_duration_minutes > 0.0) ? custom_max_duration_minutes : kUnboundedStopMinutes)
+                : patrol_minutes;
+        const long long sec = std::llround(eff_min * 60.0);
+        if (sec < 6) return 6;
+        if (sec > 86400) return 86400;
+        return static_cast<int>(sec);
+    }
 
     static PatrolFishingConfig from_json(std::string_view json_text, double default_offset = 165.0);
 };
@@ -376,9 +397,63 @@ struct PatrolFishingResult {
     int footprints_claimed = 0;
     std::map<std::string, int> harvest_counts;
     std::string summary;
+    std::string error_code;
     std::string message;
     int radiant_catches = 0;
 };
+
+struct PiConfigStampInfo {
+    bool present = false;
+    int schema_version = 1;
+    std::string session_id;
+    std::string task_instance_id;
+    std::string task_name;
+    std::string entry_node;
+    std::string action;
+    int sequence = 0;
+    std::string config_hash;
+    std::string semantic_hash;
+    std::optional<bool> require_patrol_only;
+};
+
+struct PatrolConfigValidationResult {
+    bool ok = true;
+    PatrolFishingConfig config{};
+    PiConfigStampInfo stamp{};
+    std::string reject_code;
+    std::string reject_reason;
+    std::string canonical_actual_values_json;
+    std::string semantic_hash;
+};
+
+struct PatrolConfigRuntimeMeta {
+    bool coastal_seg_ready = false;
+    int contour_offset_px_720 = 55;
+    std::string touch_backend;
+};
+
+// S1 规范化语义子集（15 键 ASCII 升序紧凑 JSON，零浮点）与 UTF-8 小写 SHA-256。
+std::string sha256_hex_lower(std::string_view data);
+std::string format_patrol_semantic_values_json(const PatrolFishingConfig& cfg,
+                                               std::string_view action_name = "PetitCoastalFishing");
+PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(
+    std::string_view json_text,
+    double default_offset = 165.0,
+    std::string_view action_name = "PetitCoastalFishing");
+std::optional<std::string> format_patrol_config_ack_v2_line(
+    const PatrolConfigValidationResult& validation,
+    std::string_view action_name = "PetitCoastalFishing",
+    const PatrolConfigRuntimeMeta* runtime_meta = nullptr);
+bool emit_patrol_config_ack_v2(const TaskContext& ctx,
+                               const PatrolConfigValidationResult& validation,
+                               std::string_view action_name = "PetitCoastalFishing",
+                               const PatrolConfigRuntimeMeta* runtime_meta = nullptr);
+PatrolFishingResult run_coastal_fishing_from_json(
+    TaskContext& ctx,
+    std::string_view json_text,
+    double default_offset = 165.0,
+    std::string_view action_name = "PetitCoastalFishing",
+    const PatrolConfigRuntimeMeta* runtime_meta = nullptr);
 
 namespace detail {
 // 掉头 fallback 若没转够 3 个 220px 水平步（≈160°），锁到的仍是原侧海面；

@@ -38,7 +38,8 @@
       "ocr_catch_name": true,
       "gentle_redline": true,
       "use_onnx": true,
-      "patrol_only": true
+      "patrol_only": true,
+      "use_map": true
     },
     "timeout": 14400000
   },
