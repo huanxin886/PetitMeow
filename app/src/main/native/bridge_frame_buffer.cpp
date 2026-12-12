@@ -2,11 +2,14 @@
 
 #include <android/bitmap.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <mutex>
 #include <thread>
 
@@ -26,9 +29,124 @@ static std::atomic<int64_t> g_frame_count{0};
 static std::atomic<bool> g_frame_buffers_initialized{false};
 // ReleaseFrameBuffers 正在等的槽位，-1 为没在等
 static std::atomic<int> g_release_slot{-1};
-// 写者有两个：采集线程与 BlankFrame。CommitWriteBuffer 先放开状态再发布，两步之间
-// 另一个写者能把这块刚写好的缓冲抢去改写，所以写者之间串行；读者不拿这把锁
+// 写者有两个：采集线程与 BlankFrame/SetFrameBufferDisplayGeneration。
+// CommitWriteBuffer 先放开状态再发布，写者之间必须串行；读者不拿这把锁
 static std::mutex g_write_mutex;
+
+// 帧健康状态独立轻锁：仅拷贝 12 个标量，避免与写入锁/图像转换互相拖累，且保证快照无撕裂读
+static std::mutex g_health_mutex;
+static NativeFrameHealthSnapshot g_health_state{};
+static std::atomic<int64_t> g_buffer_read_count{0};
+static std::atomic<int64_t> g_display_generation{0};
+
+static int64_t MonotonicNowMs() {
+    struct timespec ts{};
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return static_cast<int64_t>(ts.tv_sec) * 1000LL + static_cast<int64_t>(ts.tv_nsec) / 1000000LL;
+    }
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+struct SampledContentStats {
+    uint8_t luma_min = 0;
+    uint8_t luma_max = 0;
+    uint8_t luma_mean = 0;
+    bool is_solid_white = false;
+    bool is_solid_black = false;
+    uint64_t content_hash = 0;
+};
+
+// 仅在真实生产帧写入时做 32×18 网格轻量采样（<5us），区分纯白/纯黑/静态加载页，绝不在读缓存时计新帧
+static SampledContentStats SampleBgrContentStats(const uint8_t *bgr, int width, int height) {
+    SampledContentStats stats{};
+    if (!bgr || width <= 0 || height <= 0) {
+        return stats;
+    }
+
+    constexpr int kGridX = 32;
+    constexpr int kGridY = 18;
+    const int cols = std::min(width, kGridX);
+    const int rows = std::min(height, kGridY);
+
+    uint8_t minLuma = 255;
+    uint8_t maxLuma = 0;
+    uint64_t sumLuma = 0;
+    uint64_t sampleCount = 0;
+    bool allWhite = true;
+    bool allBlack = true;
+    uint64_t fnvHash = 14695981039346656037ULL;
+
+    for (int gy = 0; gy < rows; ++gy) {
+        const int y = (rows == 1) ? 0 : static_cast<int>((static_cast<int64_t>(gy) * (height - 1)) / (rows - 1));
+        const uint8_t *rowPtr = bgr + static_cast<size_t>(y) * static_cast<size_t>(width) * 3;
+        for (int gx = 0; gx < cols; ++gx) {
+            const int x = (cols == 1) ? 0 : static_cast<int>((static_cast<int64_t>(gx) * (width - 1)) / (cols - 1));
+            const uint8_t *px = rowPtr + static_cast<size_t>(x) * 3;
+            const uint8_t b = px[0];
+            const uint8_t g = px[1];
+            const uint8_t r = px[2];
+
+            const uint8_t luma = static_cast<uint8_t>((77u * r + 150u * g + 29u * b) >> 8);
+            if (luma < minLuma) minLuma = luma;
+            if (luma > maxLuma) maxLuma = luma;
+            sumLuma += luma;
+            ++sampleCount;
+
+            if (b < 250 || g < 250 || r < 250) {
+                allWhite = false;
+            }
+            if (b > 5 || g > 5 || r > 5) {
+                allBlack = false;
+            }
+
+            // 量化高 5 位进内容摘要，容忍编码抖动同时区分画面变化与静态页
+            const uint8_t qb = static_cast<uint8_t>(b & 0xF8);
+            const uint8_t qg = static_cast<uint8_t>(g & 0xF8);
+            const uint8_t qr = static_cast<uint8_t>(r & 0xF8);
+            fnvHash = (fnvHash ^ qb) * 1099511628211ULL;
+            fnvHash = (fnvHash ^ qg) * 1099511628211ULL;
+            fnvHash = (fnvHash ^ qr) * 1099511628211ULL;
+        }
+    }
+
+    stats.luma_min = sampleCount > 0 ? minLuma : 0;
+    stats.luma_max = sampleCount > 0 ? maxLuma : 0;
+    stats.luma_mean = sampleCount > 0 ? static_cast<uint8_t>(sumLuma / sampleCount) : 0;
+    stats.is_solid_white = sampleCount > 0 && allWhite;
+    stats.is_solid_black = sampleCount > 0 && allBlack;
+    stats.content_hash = fnvHash;
+    return stats;
+}
+
+static void ResetHealthStateLocked(int width, int height, int64_t generation) {
+    g_health_state = NativeFrameHealthSnapshot{};
+    g_health_state.produced_frame_seq = 0;
+    g_health_state.last_new_frame_monotonic_ms = 0;
+    g_health_state.frame_age_ms = -1;
+    g_health_state.buffer_read_count = 0;
+    g_health_state.display_generation = generation;
+    g_health_state.width = width;
+    g_health_state.height = height;
+    g_health_state.is_blank_seeded = true;
+}
+
+bool IsValidFrameDimensions(int width, int height) {
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
+    const uint64_t w = static_cast<uint64_t>(width);
+    const uint64_t h = static_cast<uint64_t>(height);
+    // 防止 FrameInfo.length (uint32_t) 或 RGBA8888 缓冲计算溢出
+    if (w > static_cast<uint64_t>(INT_MAX) / 4ULL || h > static_cast<uint64_t>(INT_MAX) / 4ULL) {
+        return false;
+    }
+    const uint64_t pixels = w * h;
+    if (pixels > static_cast<uint64_t>(INT_MAX) / 4ULL) {
+        return false;
+    }
+    return true;
+}
 
 static void ProcessFrameDataV2(
         const uint8_t *__restrict src,
@@ -38,7 +156,7 @@ static void ProcessFrameDataV2(
         int src_stride) {
     for (int y = 0; y < height; ++y) {
         const uint8_t *s = src + static_cast<size_t>(y) * src_stride;
-        uint8_t *d3 = dst_bgr + y * width * 3;
+        uint8_t *d3 = dst_bgr + static_cast<size_t>(y) * static_cast<size_t>(width) * 3;
         int x = 0;
 
 #if defined(__ARM_NEON)
@@ -225,7 +343,12 @@ void InitFrameBuffers(int width, int height) {
         ReleaseFrameBuffers();
     }
 
-    const size_t bgrSize = static_cast<size_t>(width) * height * 3;
+    if (!IsValidFrameDimensions(width, height)) {
+        LOGE("InitFrameBuffers: invalid dimensions %dx%d", width, height);
+        return;
+    }
+
+    const size_t bgrSize = static_cast<size_t>(width) * static_cast<size_t>(height) * 3;
     for (int i = 0; i < FRAME_BUFFER_COUNT; ++i) {
         FrameBuffer &buf = g_buffers[i];
         ReleaseBuffer(&buf);
@@ -250,11 +373,15 @@ void InitFrameBuffers(int width, int height) {
         g_reader_counts[i].store(0, std::memory_order_release);
     }
 
-
     FrameBuffer &seed = g_buffers[0];
     FillBlankFrame(&seed);
     g_read_buffer.store(&seed, std::memory_order_release);
     g_frame_count.store(0, std::memory_order_release);
+    g_buffer_read_count.store(0, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> hlock(g_health_mutex);
+        ResetHealthStateLocked(width, height, g_display_generation.load(std::memory_order_acquire));
+    }
     g_frame_buffers_initialized.store(true, std::memory_order_release);
     LOGI("InitFrameBuffers: Success %dx%d, seeded a blank frame", width, height);
 }
@@ -278,6 +405,46 @@ void ReleaseFrameBuffers() {
 
     g_read_buffer.store(nullptr, std::memory_order_release);
     g_frame_count.store(0, std::memory_order_release);
+    g_buffer_read_count.store(0, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> hlock(g_health_mutex);
+        ResetHealthStateLocked(0, 0, g_display_generation.load(std::memory_order_acquire));
+    }
+}
+
+void SetFrameBufferDisplayGeneration(int64_t generation) {
+    const int64_t normalized = generation > 0 ? generation : 0;
+    std::lock_guard<std::mutex> wlock(g_write_mutex);
+    const int64_t prev = g_display_generation.exchange(normalized, std::memory_order_acq_rel);
+    if (prev == normalized) {
+        return;
+    }
+
+    // 切换显示代次时必须作废旧代次缓存帧，避免新代次读到上一块屏的残留像素
+    int activeW = 0;
+    int activeH = 0;
+    if (g_frame_buffers_initialized.load(std::memory_order_acquire)) {
+        if (FrameBuffer *blank = AcquireWriteBufferPatiently()) {
+            activeW = blank->width;
+            activeH = blank->height;
+            FillBlankFrame(blank);
+            CommitWriteBuffer(blank);
+        }
+    }
+    g_frame_count.store(0, std::memory_order_release);
+    g_buffer_read_count.store(0, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> hlock(g_health_mutex);
+        if (activeW == 0 && activeH == 0) {
+            activeW = g_health_state.width;
+            activeH = g_health_state.height;
+        }
+        ResetHealthStateLocked(activeW, activeH, normalized);
+    }
+}
+
+int64_t GetFrameBufferDisplayGeneration() {
+    return g_display_generation.load(std::memory_order_acquire);
 }
 
 std::string DescribeFrameBufferRelease() {
@@ -316,12 +483,70 @@ bool WriteHardwareBufferToFrame(AHardwareBuffer *buffer) {
                        target->height, static_cast<int>(desc.stride) * 4);
     AHardwareBuffer_unlock(buffer, nullptr);
 
-    target->frame_count = g_frame_count.fetch_add(1, std::memory_order_acq_rel) + 1;
-    return CommitWriteBuffer(target);
+    const SampledContentStats stats = SampleBgrContentStats(target->bgr_data, target->width, target->height);
+    const int64_t seq = g_frame_count.fetch_add(1, std::memory_order_acq_rel) + 1;
+    const int64_t nowMs = MonotonicNowMs();
+    target->frame_count = seq;
+
+    if (!CommitWriteBuffer(target)) {
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> hlock(g_health_mutex);
+        g_health_state.produced_frame_seq = seq;
+        g_health_state.last_new_frame_monotonic_ms = nowMs;
+        g_health_state.width = target->width;
+        g_health_state.height = target->height;
+        g_health_state.display_generation = g_display_generation.load(std::memory_order_acquire);
+        g_health_state.luma_min = stats.luma_min;
+        g_health_state.luma_max = stats.luma_max;
+        g_health_state.luma_mean = stats.luma_mean;
+        g_health_state.is_solid_white = stats.is_solid_white;
+        g_health_state.is_solid_black = stats.is_solid_black;
+        g_health_state.is_blank_seeded = false;
+        g_health_state.content_hash = stats.content_hash;
+    }
+    return true;
 }
 
 int64_t GetFrameCount() {
     return g_frame_count.load(std::memory_order_acquire);
+}
+
+BRIDGE_API NativeFrameHealthSnapshot GetFrameHealthSnapshot() {
+    std::lock_guard<std::mutex> hlock(g_health_mutex);
+    NativeFrameHealthSnapshot snap = g_health_state;
+    snap.buffer_read_count = g_buffer_read_count.load(std::memory_order_acquire);
+    snap.display_generation = g_display_generation.load(std::memory_order_acquire);
+    if (snap.produced_frame_seq <= 0 || snap.last_new_frame_monotonic_ms <= 0 || snap.is_blank_seeded) {
+        snap.frame_age_ms = -1;
+    } else {
+        const int64_t delta = MonotonicNowMs() - snap.last_new_frame_monotonic_ms;
+        snap.frame_age_ms = delta >= 0 ? delta : 0;
+    }
+    return snap;
+}
+
+void FillFrameHealthMetrics12(int64_t out12[12]) {
+    const NativeFrameHealthSnapshot snap = GetFrameHealthSnapshot();
+    int64_t flags = 0;
+    if (snap.is_solid_white) flags |= FRAME_HEALTH_FLAG_SOLID_WHITE;
+    if (snap.is_solid_black) flags |= FRAME_HEALTH_FLAG_SOLID_BLACK;
+    if (snap.is_blank_seeded) flags |= FRAME_HEALTH_FLAG_BLANK_SEEDED;
+
+    out12[0] = snap.produced_frame_seq;
+    out12[1] = snap.last_new_frame_monotonic_ms;
+    out12[2] = snap.frame_age_ms;
+    out12[3] = snap.buffer_read_count;
+    out12[4] = snap.display_generation;
+    out12[5] = static_cast<int64_t>(snap.width);
+    out12[6] = static_cast<int64_t>(snap.height);
+    out12[7] = static_cast<int64_t>(snap.luma_min);
+    out12[8] = static_cast<int64_t>(snap.luma_max);
+    out12[9] = static_cast<int64_t>(snap.luma_mean);
+    out12[10] = flags;
+    out12[11] = static_cast<int64_t>(snap.content_hash);
 }
 
 bool BlankFrame(int64_t expectedFrameCount) {
@@ -349,9 +574,16 @@ bool BlankFrame(int64_t expectedFrameCount) {
     if (!blank) {
         return false;
     }
-    // 不动 g_frame_count：awaitFirstFrame 与帧率估算都拿它当「来过真帧」
+    // 不动 g_frame_count：awaitFirstFrame 与帧健康都拿它当「来过真帧」
     FillBlankFrame(blank);
-    return CommitWriteBuffer(blank);
+    if (!CommitWriteBuffer(blank)) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> hlock(g_health_mutex);
+        g_health_state.is_blank_seeded = true;
+    }
+    return true;
 }
 
 BRIDGE_API FrameInfo GetLockedPixels() {
@@ -365,6 +597,9 @@ BRIDGE_API FrameInfo GetLockedPixels() {
         UnlockFrame(frame);
         return result;
     }
+
+    // 仅增加读缓存计数，绝不递增 g_frame_count（区分重复读缓存与真实新帧）
+    g_buffer_read_count.fetch_add(1, std::memory_order_relaxed);
 
     result.width = frame->width;
     result.height = frame->height;

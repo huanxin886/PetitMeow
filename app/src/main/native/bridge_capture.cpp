@@ -91,8 +91,20 @@ static void onImageAvailable(void *context, AImageReader *reader) {
     g_callbacks_in_flight.fetch_sub(1);
 }
 
+void SetCaptureDisplayGeneration(int64_t generation) {
+    SetFrameBufferDisplayGeneration(generation);
+}
+
+int64_t GetCaptureDisplayGeneration() {
+    return GetFrameBufferDisplayGeneration();
+}
+
 jobject SetupNativeCapturer(JNIEnv *env, int width, int height) {
     ReleaseNativeCapturer();
+    if (!IsValidFrameDimensions(width, height)) {
+        LOGE("SetupNativeCapturer: invalid dimensions %dx%d", width, height);
+        return nullptr;
+    }
     InitFrameBuffers(width, height);
 
     g_capturer = new NativeCapturer();
@@ -172,6 +184,7 @@ void ReleaseNativeCapturer() {
     EnterReleaseStage(RELEASE_BLANK_PREVIEW);
     BlankPreview(GetFrameCount());
     EnterReleaseStage(RELEASE_FRAME_BUFFERS);
+    SetFrameBufferDisplayGeneration(0);
     ReleaseFrameBuffers();
     EnterReleaseStage(RELEASE_IDLE);
 }

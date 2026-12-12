@@ -15,8 +15,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * 虚拟屏上没人画了，就把帧缓冲里那张残影换成黑帧，免得识别对着它空转
- * 规范见 docs/privileged-runtime.md §7「残影」；只管后台虚拟屏
+ * 后台虚拟屏帧健康看门与残影清理（VD-01）：
+ * 1. 保留原有「屏上无人画时换黑帧」残影清理能力；
+ * 2. 结合原生生产帧号、单调帧龄、亮度统计与目标窗口归属分诊旧缓存 / 持续白帧 / 静态加载页 / 错屏；
+ * 3. 提供有上限的受控恢复决策（首版最多 1 次，超限即停止，不循环杀进程）。
  */
 object StaleFrameGuard {
 
@@ -35,16 +37,83 @@ object StaleFrameGuard {
     private var job: Job? = null
     private var livenessCheckedMs = 0L
 
+    @Volatile
+    private var lastVerdict: FrameHealthVerdict? = null
+
+    @Volatile
+    private var lastMetrics: NativeFrameHealthMetrics? = null
+
+    /** 读取原生帧健康快照；原生库未加载或异常时退回最小帧号视图 */
+    fun readNativeHealthMetrics(): NativeFrameHealthMetrics {
+        val raw = if (NativeBridgeLib.LOADED) {
+            runCatching { NativeBridgeLib.getFrameHealthMetrics() }.getOrNull()
+        } else {
+            null
+        }
+        if (raw != null && raw.size >= NativeFrameHealthMetrics.METRICS_LENGTH) {
+            return NativeFrameHealthMetrics.fromRawArray(raw).also { lastMetrics = it }
+        }
+        val count = if (NativeBridgeLib.LOADED) {
+            runCatching { NativeBridgeLib.getFrameCount() }.getOrDefault(0L)
+        } else {
+            0L
+        }
+        val gen = VirtualDisplayManager.getDisplayGeneration()
+        val cfg = VirtualDisplayManager.getConfig()
+        return NativeFrameHealthMetrics(
+            producedFrameSeq = count,
+            lastNewFrameMonotonicMs = 0L,
+            frameAgeMs = null,
+            bufferReadCount = 0L,
+            displayGeneration = gen,
+            width = cfg.width,
+            height = cfg.height,
+            lumaMin = 0,
+            lumaMax = 0,
+            lumaMean = 0,
+            isSolidWhite = false,
+            isSolidBlack = false,
+            isBlankSeeded = count <= 0L,
+            contentHash = 0L,
+        ).also { lastMetrics = it }
+    }
+
+    fun latestVerdict(): FrameHealthVerdict? = lastVerdict
+
+    fun latestMetrics(): NativeFrameHealthMetrics? = lastMetrics
+
+    /** 最近一次分诊是否允许后台业务输入；尚未产生异常裁决时不额外拦截 */
+    fun isBusinessInputAllowed(): Boolean = lastVerdict?.allowBusinessInput ?: true
+
     /** [isRunActive] 返回 false 后自己收摊：一轮自然跑完没有人来调 [stop] */
     @Synchronized
     fun start(isRunActive: () -> Boolean) {
+        start(
+            isRunActive = isRunActive,
+            expectedDisplayGeneration = { VirtualDisplayManager.getDisplayGeneration() },
+            targetPackageProvider = { AppWatchdog.targetPackage },
+            policy = FrameHealthPolicy(),
+            onVerdict = null,
+        )
+    }
+
+    @Synchronized
+    fun start(
+        isRunActive: () -> Boolean,
+        expectedDisplayGeneration: () -> Long,
+        targetPackageProvider: () -> String?,
+        policy: FrameHealthPolicy = FrameHealthPolicy(),
+        onVerdict: ((FrameHealthVerdict) -> Unit)? = null,
+    ) {
         job?.cancel()
+        lastVerdict = null
         job = scope.launch {
             val detector = StaleFrameDetector()
+            val triage = FrameHealthTriage(policy)
             livenessCheckedMs = 0L
             while (isActive && isRunActive()) {
                 delay(TICK_MS)
-                tick(detector)
+                tick(detector, triage, expectedDisplayGeneration, targetPackageProvider, onVerdict)
             }
         }
     }
@@ -55,14 +124,77 @@ object StaleFrameGuard {
         job = null
     }
 
-    private fun tick(detector: StaleFrameDetector) {
+    private fun tick(
+        detector: StaleFrameDetector,
+        triage: FrameHealthTriage,
+        expectedDisplayGeneration: () -> Long,
+        targetPackageProvider: () -> String?,
+        onVerdict: ((FrameHealthVerdict) -> Unit)?,
+    ) {
         val displayId = VirtualDisplayManager.getDisplayId()
         if (displayId == DefaultDisplayConfig.DISPLAY_NONE) return
-        // 还在出帧就不会去查：游戏运行期间这里不发任何 binder 调用
-        val frameCount = NativeBridgeLib.getFrameCount()
+
+        val metrics = readNativeHealthMetrics()
+        val frameCount = metrics.producedFrameSeq
+
+        // 1. 保留既有残影清理：游戏运行出帧期间不发任何 binder 进程探测
         if (detector.onTick(frameCount) { observe(displayId) } && NativeBridgeLib.blankFrame(frameCount)) {
             Ln.w("StaleFrameGuard: nothing draws display $displayId anymore, frame buffer blanked")
         }
+
+        // 2. VD-01 帧健康分诊：仅在具备原生时间戳或发生归属异常时记录完整分诊
+        val expectedGen = expectedDisplayGeneration()
+        val observedGen = VirtualDisplayManager.getDisplayGeneration()
+        val targetPkg = targetPackageProvider()
+        val windowCheck = if (!targetPkg.isNullOrBlank()) {
+            ActivityUtils.verifyTargetWindow(targetPkg, displayId, includeDumpsysFallback = false)
+        } else {
+            null
+        }
+        val alive = if (!targetPkg.isNullOrBlank() && metrics.producedFrameSeq == 0L) {
+            observeProcessAlive(targetPkg)
+        } else {
+            null
+        }
+        val nowMs = SystemClock.elapsedRealtime()
+        val lastFrameMs = when {
+            metrics.frameAgeMs != null -> (nowMs - metrics.frameAgeMs).coerceAtLeast(1L)
+            metrics.lastNewFrameMonotonicMs > 0L -> metrics.lastNewFrameMonotonicMs
+            else -> 0L
+        }
+
+        val verdict = triage.evaluate(
+            FrameHealthSample(
+                nowElapsedMs = nowMs,
+                displayModeBackground = true,
+                displayId = displayId,
+                expectedDisplayGeneration = expectedGen,
+                observedDisplayGeneration = observedGen,
+                targetOnExpectedDisplay = windowCheck?.matched,
+                targetObservedDisplayId = windowCheck?.observedDisplayId,
+                producedFrameSeq = metrics.producedFrameSeq,
+                lastNewFrameElapsedMs = lastFrameMs,
+                bufferReadCount = metrics.bufferReadCount,
+                isSolidWhite = metrics.isSolidWhite,
+                isSolidBlack = metrics.isSolidBlack,
+                isBlankSeeded = metrics.isBlankSeeded,
+                lumaMin = metrics.lumaMin,
+                lumaMax = metrics.lumaMax,
+                lumaMean = metrics.lumaMean,
+                contentHash = metrics.contentHash,
+                targetProcessAlive = alive,
+            ),
+        )
+        val prevStatus = lastVerdict?.status
+        lastVerdict = verdict
+        if (verdict.status != prevStatus && verdict.status != FrameHealthStatus.OK) {
+            Ln.w(
+                "StaleFrameGuard triage: status=${verdict.status}, code=${verdict.errorCode}, " +
+                    "action=${verdict.recoveryAction}, attempts=${verdict.recoveryAttempts}/${verdict.recoveryBudget}, " +
+                    "detail=${verdict.detail}",
+            )
+        }
+        onVerdict?.invoke(verdict)
     }
 
     private fun observe(displayId: Int): Observation? =
@@ -77,11 +209,15 @@ object StaleFrameGuard {
         }
 
     private fun observeProcess(packageName: String): Observation? {
+        val alive = observeProcessAlive(packageName) ?: return null
+        return if (!alive) Observation.GONE else Observation.STILL_THERE
+    }
+
+    private fun observeProcessAlive(packageName: String): Boolean? {
         val now = SystemClock.elapsedRealtime()
         if (now - livenessCheckedMs < LIVENESS_INTERVAL_MS) return null
         livenessCheckedMs = now
-        return if (ProcessLiveness.probe(packageName) == ProcessLiveness.DEAD) Observation.GONE
-        else Observation.STILL_THERE
+        return ProcessLiveness.probe(packageName) != ProcessLiveness.DEAD
     }
 
     /** 一轮开始时屏上已经空着就直接换：上一轮收尾后退出的应用，轮询要 1.5s 才认得出来 */

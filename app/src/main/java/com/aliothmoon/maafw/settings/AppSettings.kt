@@ -67,6 +67,14 @@ data class AppSettings(
     @PrefKey(default = "")
     val resolutionPreset: String = "",
 
+    /** 后台虚拟屏分辨率策略：follow_resource（跟随资源建议）或 manual（手动固定，切资源不覆盖） */
+    @PrefKey(default = "follow_resource")
+    val resolutionPolicy: String = "follow_resource",
+
+    /** 最近一次验证通过的后台虚拟屏分辨率 ID（WIDTHxHEIGHT@DPI），用于一键恢复 */
+    @PrefKey(default = "")
+    val lastVerifiedResolutionPreset: String = "",
+
     /** 调试模式：开启后给特权进程传 isDebug，记录 MaaFramework 详细日志 */
     @PrefKey(default = "false")
     val debugMode: String = "false",

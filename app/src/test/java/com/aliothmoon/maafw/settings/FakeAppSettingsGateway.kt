@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.settings
 import com.aliothmoon.maafw.domain.OverlayControlMode
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.UnlockCredential
+import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.runner.ResolutionPreset
 import com.aliothmoon.maafw.runner.ResolutionPresets
 import com.aliothmoon.maafw.runner.RunDurationLimit
@@ -63,6 +64,18 @@ class FakeAppSettingsGateway : AppSettingsGateway {
 
     override suspend fun setResolutionPreset(preset: ResolutionPreset) {
         resolutionPreset.value = preset
+    }
+
+    override val resolutionPolicy = MutableStateFlow(DisplayResolutionPolicy.FOLLOW_RESOURCE)
+
+    override suspend fun setResolutionPolicy(policy: DisplayResolutionPolicy) {
+        resolutionPolicy.value = policy
+    }
+
+    override val lastVerifiedResolutionPreset = MutableStateFlow<ResolutionPreset?>(null)
+
+    override suspend fun setLastVerifiedResolutionPreset(preset: ResolutionPreset?) {
+        lastVerifiedResolutionPreset.value = preset
     }
 
     override val debugMode = MutableStateFlow(false)

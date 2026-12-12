@@ -3,17 +3,74 @@ package com.aliothmoon.maafw.remote.internal
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.os.Build
+import android.view.Display
 import android.view.Surface
 import com.aliothmoon.maafw.bridge.NativeBridgeLib
 import com.aliothmoon.maafw.constant.AndroidVersions
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig.VD_NAME
+import com.aliothmoon.maafw.runner.DisplayActualInfo
+import com.aliothmoon.maafw.runner.DisplayCaptureInfo
+import com.aliothmoon.maafw.runner.DisplayDiagnosticsBuilder
+import com.aliothmoon.maafw.runner.DisplayDiagnosticsSnapshot
+import com.aliothmoon.maafw.runner.DisplayErrorCodes
+import com.aliothmoon.maafw.runner.DisplayFrameHealthInfo
+import com.aliothmoon.maafw.runner.DisplayRequestedSpec
+import com.aliothmoon.maafw.runner.DisplayResolutionValidationResult
+import com.aliothmoon.maafw.runner.DisplayResolutionValidator
+import com.aliothmoon.maafw.runner.DisplaySizeInfo
+import com.aliothmoon.maafw.runner.DisplayWindowInfo
 import com.aliothmoon.maafw.third.Ln
 import com.aliothmoon.maafw.third.wrappers.ServiceManager
 import com.aliothmoon.maafw.third.wrappers.WindowManager
+import java.lang.reflect.InvocationTargetException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
+/**
+ * 进程内单调递增的虚拟屏代次追踪器：
+ * `stop()` / 重建绝不把全局计数器归零，确保新旧屏永不复用同一 `displayGeneration`。
+ * 无活跃虚拟屏时 [activeGeneration] 返回线格式哨兵 `0L`（`display.json` 输出 `null`）。
+ */
+internal class DisplayGenerationTracker {
+    private val monotonicCounter = AtomicLong(0L)
+    private val currentActiveGen = AtomicLong(0L)
+    private val currentDisplayId = AtomicInteger(VirtualDisplayManager.DISPLAY_NONE)
+
+    val activeGeneration: Long get() = currentActiveGen.get()
+    val activeDisplayId: Int get() = currentDisplayId.get()
+
+    fun reserveNext(): Long = monotonicCounter.incrementAndGet()
+
+    fun commitActive(generation: Long, displayId: Int) {
+        if (generation <= 0L || displayId <= 0) {
+            deactivate()
+            return
+        }
+        currentDisplayId.set(displayId)
+        currentActiveGen.set(generation)
+    }
+
+    fun activateNext(displayId: Int): Long {
+        if (displayId <= 0) {
+            deactivate()
+            return 0L
+        }
+        val next = reserveNext()
+        commitActive(next, displayId)
+        return next
+    }
+
+    fun deactivate() {
+        currentActiveGen.set(0L)
+        currentDisplayId.set(VirtualDisplayManager.DISPLAY_NONE)
+    }
+
+    fun isActive(generation: Long): Boolean =
+        generation > 0L && currentActiveGen.get() == generation && currentDisplayId.get() > 0
+}
 
 object VirtualDisplayManager {
 
@@ -35,16 +92,50 @@ object VirtualDisplayManager {
     private const val VIRTUAL_DISPLAY_FLAG_DEVICE_DISPLAY_GROUP: Int = 1 shl 15
     private const val VIRTUAL_DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED: Int = 1 shl 16
 
+    // android.view.Display.FLAG_TRUSTED（隐藏位，13～17 未变）
+    private const val DISPLAY_FLAG_TRUSTED: Int = 1 shl 7
+
     private const val VD_SYSTEM_DECORATIONS = false
     private const val VD_DESTROY_CONTENT = true
 
     const val DISPLAY_NONE = -1
     const val FLAG_TIER_NONE = -1
+    const val IME_WARNING_UNTRUSTED_SKIPPED = DisplayErrorCodes.IME_POLICY_UNTRUSTED_SKIPPED
 
     data class DisplayConfig(
         val width: Int = DefaultDisplayConfig.WIDTH,
         val height: Int = DefaultDisplayConfig.HEIGHT,
-        val dpi: Int = DefaultDisplayConfig.DPI
+        val dpi: Int = DefaultDisplayConfig.DPI,
+    )
+
+    /** VD-02 IME 隐藏策略执行结果：独立记录单次降级警告，绝不归因白屏或掩盖建屏错误 */
+    data class ImePolicyResult(
+        val applied: Boolean,
+        val skipped: Boolean,
+        val warningCode: String?,
+        val detail: String,
+    )
+
+    /** 建屏/切档/复用后的实测确认结果（含代次、实测尺寸/DPI/旋转、失败原因与 IME 警告） */
+    data class DisplayConfirmationResult(
+        val ok: Boolean,
+        val displayGeneration: Long,
+        val displayId: Int,
+        val requestedWidth: Int,
+        val requestedHeight: Int,
+        val requestedDpi: Int,
+        val actualWidth: Int,
+        val actualHeight: Int,
+        val actualDpi: Int,
+        val rotation: Int,
+        val flagTier: Int,
+        val effectiveFlags: Int,
+        val effectiveFlagsDesc: String,
+        val configMatched: Boolean,
+        val failureCode: String? = null,
+        val failureDetail: String? = null,
+        val imePolicyWarning: String? = null,
+        val reused: Boolean = false,
     )
 
     private val state = AtomicInteger(STATE_IDLE)
@@ -52,17 +143,28 @@ object VirtualDisplayManager {
     private val displayId = AtomicInteger(DISPLAY_NONE)
     private val flagTier = AtomicInteger(FLAG_TIER_NONE)
     private val virtualDisplay = AtomicReference<VirtualDisplay?>()
+    private val generationTracker = DisplayGenerationTracker()
+    private val lastConfirmation = AtomicReference<DisplayConfirmationResult?>()
+    private val imeUntrustedWarnedOnce = AtomicBoolean(false)
+
+    private fun notifyNativeGeneration(generation: Long) {
+        if (!NativeBridgeLib.LOADED) return
+        runCatching {
+            NativeBridgeLib.setCaptureDisplayGeneration(generation)
+        }.onFailure { Ln.w("setCaptureDisplayGeneration($generation) failed: ${it.message}") }
+    }
 
     fun start(): Int = synchronized(DisplayLifecycle.lock) {
         if (!state.compareAndSet(STATE_IDLE, STATE_CAPTURING)) {
             Ln.w("start: already capturing")
             return displayId.get()
         }
-        startInternal()
+        startInternal(strictMatch = false).displayId
     }
 
     fun stop(): Unit = synchronized(DisplayLifecycle.lock) {
         if (!state.compareAndSet(STATE_CAPTURING, STATE_IDLE)) {
+            generationTracker.deactivate()
             return
         }
         releaseResources()
@@ -74,51 +176,345 @@ object VirtualDisplayManager {
             return
         }
         releaseResources()
-        startInternal()
+        startInternal(strictMatch = false)
     }
 
     fun setResolution(width: Int, height: Int, dpi: Int = config.get().dpi): Unit = synchronized(DisplayLifecycle.lock) {
+        val validation = DisplayResolutionValidator.validate(width, height, dpi)
+        if (validation is DisplayResolutionValidationResult.Invalid) {
+            Ln.e("setResolution rejected (${validation.code}): ${validation.message}")
+            lastConfirmation.set(
+                DisplayConfirmationResult(
+                    ok = false,
+                    displayGeneration = 0L,
+                    displayId = DISPLAY_NONE,
+                    requestedWidth = width,
+                    requestedHeight = height,
+                    requestedDpi = dpi,
+                    actualWidth = 0,
+                    actualHeight = 0,
+                    actualDpi = 0,
+                    rotation = Surface.ROTATION_0,
+                    flagTier = FLAG_TIER_NONE,
+                    effectiveFlags = 0,
+                    effectiveFlagsDesc = "[]",
+                    configMatched = false,
+                    failureCode = DisplayErrorCodes.DISPLAY_CONFIG_MISMATCH,
+                    failureDetail = "${validation.code.name}: ${validation.message}",
+                ),
+            )
+            return
+        }
         val newConfig = DisplayConfig(width, height, dpi)
         val oldConfig = config.getAndSet(newConfig)
         if (state.get() == STATE_CAPTURING && oldConfig != newConfig) {
-            Ln.i("Resolution changed: ${oldConfig.width}x${oldConfig.height} -> ${width}x${height}, restart")
+            Ln.i("Resolution changed: ${oldConfig.width}x${oldConfig.height}@${oldConfig.dpi} -> ${width}x${height}@${dpi}, restart")
             restart()
         }
     }
 
+    /**
+     * 建屏并回读实测确认结果：
+     * - 仅当已有虚拟屏存活、displayId > 0、尺寸/DPI/旋转与请求一致时复用且保持当前 `displayGeneration`；
+     * - 否则先作废旧代次并释放旧引用，再创建新屏、递增 `displayGeneration` 并回读实测参数；
+     * - 失败或后台返回非正 displayId 时绝不自动改为主屏。
+     */
+    fun ensureConfiguredDisplay(
+        width: Int,
+        height: Int,
+        dpi: Int,
+        strictMatch: Boolean = true,
+    ): DisplayConfirmationResult = synchronized(DisplayLifecycle.lock) {
+        val validation = DisplayResolutionValidator.validate(width, height, dpi)
+        if (validation is DisplayResolutionValidationResult.Invalid) {
+            val failed = DisplayConfirmationResult(
+                ok = false,
+                displayGeneration = 0L,
+                displayId = DISPLAY_NONE,
+                requestedWidth = width,
+                requestedHeight = height,
+                requestedDpi = dpi,
+                actualWidth = 0,
+                actualHeight = 0,
+                actualDpi = 0,
+                rotation = Surface.ROTATION_0,
+                flagTier = FLAG_TIER_NONE,
+                effectiveFlags = 0,
+                effectiveFlagsDesc = "[]",
+                configMatched = false,
+                failureCode = DisplayErrorCodes.DISPLAY_CONFIG_MISMATCH,
+                failureDetail = "${validation.code.name}: ${validation.message}",
+            )
+            lastConfirmation.set(failed)
+            return failed
+        }
+
+        val targetConfig = DisplayConfig(width, height, dpi)
+        if (state.get() == STATE_CAPTURING) {
+            val currentVd = virtualDisplay.get()
+            val currentId = displayId.get()
+            val currentGen = generationTracker.activeGeneration
+            if (currentVd != null && currentId > 0 && currentGen > 0L && config.get() == targetConfig) {
+                val readback = readbackExistingDisplay(currentVd, currentGen, targetConfig, strictMatch)
+                if (readback != null && readback.ok && readback.rotation == Surface.ROTATION_0) {
+                    val reused = readback.copy(reused = true)
+                    lastConfirmation.set(reused)
+                    return reused
+                }
+            }
+            // 配置、方向或存活不一致：安全释放并重建新代次
+            releaseResources()
+            state.set(STATE_IDLE)
+        }
+
+        config.set(targetConfig)
+        if (!state.compareAndSet(STATE_IDLE, STATE_CAPTURING)) {
+            return lastConfirmation.get() ?: evaluateConfirmation(
+                requested = targetConfig,
+                displayGeneration = 0L,
+                displayId = DISPLAY_NONE,
+                actualWidth = 0,
+                actualHeight = 0,
+                actualDpi = 0,
+                rotation = Surface.ROTATION_0,
+                flagTier = FLAG_TIER_NONE,
+                effectiveFlags = 0,
+                strictMatch = strictMatch,
+                imePolicyWarning = null,
+            )
+        }
+        startInternal(strictMatch = strictMatch)
+    }
+
+    /** 旋转或状态变更后重新回读当前虚拟屏实测尺寸、DPI 与方向；若几何发生漂移立即递增代次作废旧帧与旧点击 */
+    fun refreshReadback(strictMatch: Boolean = true): DisplayConfirmationResult? = synchronized(DisplayLifecycle.lock) {
+        val vd = virtualDisplay.get() ?: return null
+        val currentGen = generationTracker.activeGeneration
+        if (state.get() != STATE_CAPTURING || currentGen <= 0L) return null
+        val prev = lastConfirmation.get()
+        val probe = readbackExistingDisplay(vd, currentGen, config.get(), strictMatch) ?: return null
+        val finalResult = if (shouldBumpGenerationOnGeometryChange(prev, probe.actualWidth, probe.actualHeight, probe.rotation)) {
+            val bumpedGen = generationTracker.activateNext(probe.displayId)
+            notifyNativeGeneration(bumpedGen)
+            Ln.w(
+                "VD geometry changed (${prev?.actualWidth}x${prev?.actualHeight} rot=${prev?.rotation} -> " +
+                    "${probe.actualWidth}x${probe.actualHeight} rot=${probe.rotation}), bumped generation $currentGen -> $bumpedGen",
+            )
+            probe.copy(displayGeneration = bumpedGen)
+        } else {
+            probe
+        }
+        lastConfirmation.set(finalResult)
+        return finalResult
+    }
+
+    /** 既有屏幕尺寸或旋转角发生变化时必须递增 displayGeneration，使旧帧、旧 OCR 与排队点击失效 */
+    internal fun shouldBumpGenerationOnGeometryChange(
+        previous: DisplayConfirmationResult?,
+        actualWidth: Int,
+        actualHeight: Int,
+        rotation: Int,
+    ): Boolean {
+        if (previous == null || !previous.ok) return false
+        return previous.actualWidth != actualWidth ||
+            previous.actualHeight != actualHeight ||
+            previous.rotation != rotation
+    }
+
     fun getDisplayId(): Int = displayId.get()
+
+    /** 当前活跃虚拟屏代次；未建屏/已停止返回线格式哨兵 `0L` */
+    fun getDisplayGeneration(): Long = generationTracker.activeGeneration
+
+    /** 校验传入代次是否为当前活跃有效后台虚拟屏代次（拦截过期帧/迟到点击） */
+    fun isGenerationActive(generation: Long): Boolean = generationTracker.isActive(generation)
 
     /** 帧缓冲与触摸坐标空间都按它算，交给 native controller 的 screen_resolution 必须与之一致 */
     fun getConfig(): DisplayConfig = config.get()
 
-    private fun startInternal(): Int {
-        try {
-            val cfg = config.get()
-            val surface = NativeBridgeLib.setupNativeCapturer(cfg.width, cfg.height)
-            createVirtualDisplay(surface, cfg)
+    fun getLastConfirmation(): DisplayConfirmationResult? = lastConfirmation.get()
 
-            Ln.i("VirtualDisplayManager started, displayId=${displayId.get()}")
-            return displayId.get()
+    fun getLastImePolicyWarning(): String? = lastConfirmation.get()?.imePolicyWarning
+
+    /** 0 为完整权限，大于 0 是兼容档；没建屏返回 [FLAG_TIER_NONE] */
+    fun getFlagTier(): Int = flagTier.get()
+
+    /**
+     * 汇总虚拟屏实测信息、目标窗口核验与原生帧健康，构造标准 `display.json` 快照。
+     * 供 `RemoteServiceImpl.getDisplayDiagnosticsJson(executionId, targetPackage)` 直接调用。
+     */
+    fun buildDiagnosticsSnapshot(
+        executionId: String?,
+        targetPackage: String?,
+        mode: String = "background",
+        policySource: String = "follow_resource",
+        expectedGeneration: Long? = null,
+        cachedWidth: Int? = null,
+        cachedHeight: Int? = null,
+        strictMatchRequested: Boolean = true,
+        touchMappingVerifiedOverride: Boolean? = null,
+    ): DisplayDiagnosticsSnapshot {
+        val cfg = getConfig()
+        val confirm = refreshReadback(strictMatch = strictMatchRequested) ?: lastConfirmation.get()
+        val activeGen = getDisplayGeneration()
+        val activeId = getDisplayId()
+        val metrics = StaleFrameGuard.readNativeHealthMetrics()
+        val verdict = StaleFrameGuard.latestVerdict()
+
+        val displayActual = if (activeId > 0 && confirm != null && confirm.actualWidth > 0 && confirm.actualHeight > 0) {
+            DisplayActualInfo(
+                id = activeId,
+                width = confirm.actualWidth,
+                height = confirm.actualHeight,
+                dpi = confirm.actualDpi,
+                rotation = confirm.rotation,
+                flagTier = confirm.flagTier.takeIf { it >= 0 },
+                flags = confirm.effectiveFlagsDesc,
+            )
+        } else {
+            null
+        }
+
+        val windowInfo = if (mode == "background" && activeId > 0 && !targetPackage.isNullOrBlank()) {
+            val v = ActivityUtils.verifyTargetWindow(targetPackage, activeId, includeDumpsysFallback = true)
+            DisplayWindowInfo(
+                displayId = v.observedDisplayId,
+                targetPackage = v.targetPackage,
+                targetVisible = v.targetVisible,
+                bounds = v.bounds?.toList(),
+                source = v.boundsSource.wire,
+                confidence = v.confidence.wire,
+                unknownReason = v.unknownReason,
+                mismatchReason = v.mismatchReason,
+            )
+        } else {
+            DisplayWindowInfo(
+                displayId = null,
+                targetPackage = targetPackage?.takeIf { it.isNotBlank() },
+                targetVisible = null,
+                bounds = null,
+                source = ActivityUtils.WindowBoundsSource.UNAVAILABLE.wire,
+                confidence = ActivityUtils.ObservationConfidence.NONE.wire,
+                unknownReason = if (targetPackage.isNullOrBlank()) "TARGET_PACKAGE_UNSPECIFIED" else ActivityUtils.UNKNOWN_BOUNDS_UNOBSERVABLE,
+            )
+        }
+
+        val captureInfo = if (metrics.width > 0 && metrics.height > 0) {
+            DisplayCaptureInfo(
+                width = metrics.width,
+                height = metrics.height,
+                frameId = metrics.producedFrameSeq,
+                ageMs = metrics.frameAgeMs,
+                readCount = metrics.bufferReadCount,
+                lumaMin = metrics.lumaMin,
+                lumaMax = metrics.lumaMax,
+                lumaMean = metrics.lumaMean,
+                solidState = metrics.solidStateWire,
+                contentHash = if (metrics.producedFrameSeq > 0L) java.lang.Long.toUnsignedString(metrics.contentHash, 16) else null,
+            )
+        } else {
+            null
+        }
+
+        val controllerRaw = if (activeId > 0 && cfg.width > 0 && cfg.height > 0) {
+            DisplaySizeInfo(cfg.width, cfg.height)
+        } else {
+            null
+        }
+        val cachedInfo = if (cachedWidth != null && cachedHeight != null && cachedWidth > 0 && cachedHeight > 0) {
+            DisplaySizeInfo(cachedWidth, cachedHeight)
+        } else {
+            null
+        }
+
+        val frameHealthInfo = DisplayFrameHealthInfo(
+            status = verdict?.status?.name ?: if (metrics.producedFrameSeq > 0L && !metrics.isBlankSeeded) "OK" else "SINGLE_SOLID_TOLERATED",
+            errorCode = verdict?.errorCode ?: confirm?.failureCode,
+            recoveryAttempts = verdict?.recoveryAttempts ?: 0,
+            recoveryBudget = verdict?.recoveryBudget ?: 1,
+            imePolicyWarning = confirm?.imePolicyWarning,
+        )
+
+        return DisplayDiagnosticsBuilder.build(
+            executionId = executionId,
+            mode = mode,
+            requested = DisplayRequestedSpec(cfg.width, cfg.height, cfg.dpi, policySource),
+            displayGeneration = activeGen.takeIf { it > 0L },
+            expectedGeneration = expectedGeneration ?: activeGen.takeIf { it > 0L },
+            display = displayActual,
+            window = windowInfo,
+            capture = captureInfo,
+            controllerRaw = controllerRaw,
+            cachedImage = cachedInfo,
+            frameHealth = frameHealthInfo,
+            strictMatchRequested = strictMatchRequested,
+            touchMappingVerifiedOverride = touchMappingVerifiedOverride,
+        )
+    }
+
+    private fun startInternal(strictMatch: Boolean): DisplayConfirmationResult {
+        val cfg = config.get()
+        val reservedGen = generationTracker.reserveNext()
+        try {
+            val surface = NativeBridgeLib.setupNativeCapturer(cfg.width, cfg.height)
+                ?: throw IllegalStateException("setupNativeCapturer returned null for ${cfg.width}x${cfg.height}")
+            // 在建屏前把新代次写入原生采集缓冲，作废任何历史旧帧
+            notifyNativeGeneration(reservedGen)
+            val confirmed = createVirtualDisplay(surface, cfg, reservedGen, strictMatch)
+            if (!confirmed.ok) {
+                Ln.e("VirtualDisplayManager confirmation failed: code=${confirmed.failureCode}, detail=${confirmed.failureDetail}")
+                // 严格模式尺寸不符或非法 displayId（含主屏 0）均立即释放，绝不残留未确认屏供盲点
+                runCatching { releaseResources() }.onFailure { Ln.e("release after failed confirmation failed", it) }
+                state.set(STATE_IDLE)
+            } else {
+                Ln.i("VirtualDisplayManager started, displayId=${confirmed.displayId}, generation=${confirmed.displayGeneration}")
+            }
+            lastConfirmation.set(confirmed)
+            return confirmed
         } catch (e: Exception) {
             Ln.e("VirtualDisplayManager start failed", e)
             // capturer 的 AImageReader 与帧缓冲在建屏之前就已分配，建屏失败不撤就漏到进程退出
             runCatching { releaseResources() }.onFailure { Ln.e("release after failed start failed", it) }
             state.set(STATE_IDLE)
-            return DISPLAY_NONE
+            val failed = DisplayConfirmationResult(
+                ok = false,
+                displayGeneration = 0L,
+                displayId = DISPLAY_NONE,
+                requestedWidth = cfg.width,
+                requestedHeight = cfg.height,
+                requestedDpi = cfg.dpi,
+                actualWidth = 0,
+                actualHeight = 0,
+                actualDpi = 0,
+                rotation = Surface.ROTATION_0,
+                flagTier = FLAG_TIER_NONE,
+                effectiveFlags = 0,
+                effectiveFlagsDesc = "[]",
+                configMatched = false,
+                failureCode = DisplayErrorCodes.DISPLAY_CREATE_FAILED,
+                failureDetail = e.message ?: e.javaClass.simpleName,
+            )
+            lastConfirmation.set(failed)
+            return failed
         }
     }
 
     private fun releaseResources() {
+        // 先让代次失效，拦截并发到达的过期触控与帧读数
+        generationTracker.deactivate()
+        notifyNativeGeneration(0L)
         virtualDisplay.getAndSet(null)?.release()
         NativeBridgeLib.releaseNativeCapturer()
         displayId.set(DISPLAY_NONE)
         flagTier.set(FLAG_TIER_NONE)
     }
 
-    /** 0 为完整权限，大于 0 是兼容档；没建屏返回 [FLAG_TIER_NONE] */
-    fun getFlagTier(): Int = flagTier.get()
-
-    private fun createVirtualDisplay(surface: Surface, cfg: DisplayConfig) {
+    private fun createVirtualDisplay(
+        surface: Surface,
+        cfg: DisplayConfig,
+        generation: Long,
+        strictMatch: Boolean,
+    ): DisplayConfirmationResult {
         val wm = ServiceManager.getWindowManager()
         val physicalRotation = runCatching { wm.rotation }.getOrDefault(-1)
         Ln.i("Physical display rotation: $physicalRotation")
@@ -130,28 +526,47 @@ object VirtualDisplayManager {
                 .createNewVirtualDisplay(VD_NAME, cfg.width, cfg.height, cfg.dpi, surface, flags)
         }
         val flags = tiers[tier]
-        flagTier.set(tier)
-        virtualDisplay.set(vd)
-        val vdId = vd.display.displayId
-        displayId.set(vdId)
-
         val d = vd.display
-        Ln.i(
-            "VD created: id=$vdId" +
-            ", configured=${cfg.width}x${cfg.height}" +
-            ", actual=${d.width}x${d.height}" +
-            ", rotation=${d.rotation}" +
-            ", flags=0x${flags.toString(16)}, tier=$tier"
-        )
-        logEffective(vdId, flags, d.flags)
-
-        // 不设的话虚拟屏上的输入框一拿焦点，用户的输入法就弹到主屏且收不回去；HIDE 这一档 Android 12 起才有
-        if (Build.VERSION.SDK_INT >= AndroidVersions.API_31_ANDROID_12) {
-            runCatching { wm.setDisplayImePolicy(vdId, WindowManager.DISPLAY_IME_POLICY_HIDE) }
-                .onFailure { e -> Ln.w("setDisplayImePolicy(HIDE) failed: ${e.message}") }
+        val vdId = d.displayId
+        if (vdId <= Display.DEFAULT_DISPLAY) {
+            // 后台虚拟屏严禁落到主屏 0 或非法屏号
+            runCatching { vd.release() }
+            throw IllegalStateException("background virtual display returned invalid displayId=$vdId")
         }
 
-        if (d.rotation != Surface.ROTATION_0) {
+        flagTier.set(tier)
+        virtualDisplay.set(vd)
+        displayId.set(vdId)
+        generationTracker.commitActive(generation, vdId)
+
+        val displayInfo = runCatching { ServiceManager.getDisplayManager().getDisplayInfo(vdId) }.getOrNull()
+        val initialActualW = displayInfo?.size()?.width()?.takeIf { it > 0 } ?: d.width
+        val initialActualH = displayInfo?.size()?.height()?.takeIf { it > 0 } ?: d.height
+        val initialActualDpi = displayInfo?.dpi()?.takeIf { it > 0 } ?: cfg.dpi
+        val effectiveFlags = displayInfo?.flags() ?: d.flags
+        val initialRotation = displayInfo?.rotation() ?: d.rotation
+
+        Ln.i(
+            "VD created: id=$vdId, gen=$generation" +
+                ", configured=${cfg.width}x${cfg.height}@${cfg.dpi}" +
+                ", actual=${initialActualW}x${initialActualH}@${initialActualDpi}" +
+                ", rotation=$initialRotation" +
+                ", flags=0x${flags.toString(16)}, tier=$tier",
+        )
+        logEffective(vdId, flags, effectiveFlags)
+
+        // VD-02：非受信任虚拟屏按能力跳过或单次降级警告 IME 策略，不触发反射包装错误日志，也不掩盖后续建屏错误
+        val imeOutcome = applyImeHidePolicy(
+            sdkInt = Build.VERSION.SDK_INT,
+            displayId = vdId,
+            requestedFlags = flags,
+            effectiveDisplayFlags = effectiveFlags,
+            warnedOnce = imeUntrustedWarnedOnce,
+            logWarn = { Ln.w(it) },
+            invokeSetHide = { wm.setDisplayImePolicy(vdId, WindowManager.DISPLAY_IME_POLICY_HIDE) },
+        )
+
+        if (initialRotation != Surface.ROTATION_0) {
             // 所有旋转非零的情况都先尝试 freezeRotation
             runCatching {
                 wm.freezeRotation(vdId, Surface.ROTATION_0)
@@ -159,19 +574,206 @@ object VirtualDisplayManager {
             }.onFailure { e -> Ln.w("freezeRotation failed: ${e.message}") }
 
             if (physicalRotation == Surface.ROTATION_0) {
-                // 物理屏处于自然方向（rotation=0）而 VD 却有旋转角，
-                // 这是横屏原生设备如AYN Odin2的典型特征：
-                // 此类设备的定制 ROM 对二级显示调 freezeRotation 无效，
-                // 额外调 setForcedDisplaySize 强制 VD 向内部 app 上报横屏尺寸。
+                // 物理屏处于自然方向（rotation=0）而 VD 却有旋转角（横屏原生设备典型特征）：
+                // 仅对当前独立虚拟屏 vdId 调 setForcedDisplaySize，绝不触碰主屏 0
                 Ln.w(
-                    "Landscape-native device detected (physRot=0, vdRot=${d.rotation}), " +
-                    "applying setForcedDisplaySize"
+                    "Landscape-native device detected (physRot=0, vdRot=$initialRotation), " +
+                        "applying setForcedDisplaySize on virtual display $vdId",
                 )
                 runCatching {
                     wm.setForcedDisplaySize(vdId, cfg.width, cfg.height)
-                    Ln.i("setForcedDisplaySize(${cfg.width}x${cfg.height}) applied")
+                    Ln.i("setForcedDisplaySize(${cfg.width}x${cfg.height}) applied on display $vdId")
                 }.onFailure { e -> Ln.w("setForcedDisplaySize failed: ${e.message}") }
             }
+        }
+
+        // 旋转/强制尺寸处理后再回读一次最终实测尺寸与方向
+        val postInfo = runCatching { ServiceManager.getDisplayManager().getDisplayInfo(vdId) }.getOrNull()
+        val finalW = postInfo?.size()?.width()?.takeIf { it > 0 } ?: vd.display.width
+        val finalH = postInfo?.size()?.height()?.takeIf { it > 0 } ?: vd.display.height
+        val finalDpi = postInfo?.dpi()?.takeIf { it > 0 } ?: initialActualDpi
+        val finalRot = postInfo?.rotation() ?: vd.display.rotation
+        val finalFlags = postInfo?.flags() ?: effectiveFlags
+
+        return evaluateConfirmation(
+            requested = cfg,
+            displayGeneration = generation,
+            displayId = vdId,
+            actualWidth = finalW,
+            actualHeight = finalH,
+            actualDpi = finalDpi,
+            rotation = finalRot,
+            flagTier = tier,
+            effectiveFlags = finalFlags,
+            strictMatch = strictMatch,
+            imePolicyWarning = imeOutcome.warningCode,
+        )
+    }
+
+    private fun readbackExistingDisplay(
+        vd: VirtualDisplay,
+        generation: Long,
+        requested: DisplayConfig,
+        strictMatch: Boolean,
+    ): DisplayConfirmationResult? {
+        val d = runCatching { vd.display }.getOrNull() ?: return null
+        val vdId = d.displayId
+        if (vdId <= Display.DEFAULT_DISPLAY) return null
+        val info = runCatching { ServiceManager.getDisplayManager().getDisplayInfo(vdId) }.getOrNull()
+        val w = info?.size()?.width()?.takeIf { it > 0 } ?: d.width
+        val h = info?.size()?.height()?.takeIf { it > 0 } ?: d.height
+        val dpi = info?.dpi()?.takeIf { it > 0 } ?: requested.dpi
+        val rot = info?.rotation() ?: d.rotation
+        val flags = info?.flags() ?: d.flags
+        return evaluateConfirmation(
+            requested = requested,
+            displayGeneration = generation,
+            displayId = vdId,
+            actualWidth = w,
+            actualHeight = h,
+            actualDpi = dpi,
+            rotation = rot,
+            flagTier = flagTier.get(),
+            effectiveFlags = flags,
+            strictMatch = strictMatch,
+            imePolicyWarning = lastConfirmation.get()?.imePolicyWarning,
+        )
+    }
+
+    /** 纯逻辑建屏确认判定，供 JVM 单测覆盖 displayId<=0、尺寸不匹配与 IME 警告独立性 */
+    internal fun evaluateConfirmation(
+        requested: DisplayConfig,
+        displayGeneration: Long,
+        displayId: Int,
+        actualWidth: Int,
+        actualHeight: Int,
+        actualDpi: Int,
+        rotation: Int,
+        flagTier: Int,
+        effectiveFlags: Int,
+        strictMatch: Boolean,
+        imePolicyWarning: String?,
+    ): DisplayConfirmationResult {
+        val flagsDesc = describeDisplayFlags(effectiveFlags)
+        if (displayId <= Display.DEFAULT_DISPLAY || displayGeneration <= 0L) {
+            return DisplayConfirmationResult(
+                ok = false,
+                displayGeneration = 0L,
+                displayId = DISPLAY_NONE,
+                requestedWidth = requested.width,
+                requestedHeight = requested.height,
+                requestedDpi = requested.dpi,
+                actualWidth = actualWidth,
+                actualHeight = actualHeight,
+                actualDpi = actualDpi,
+                rotation = rotation,
+                flagTier = flagTier,
+                effectiveFlags = effectiveFlags,
+                effectiveFlagsDesc = flagsDesc,
+                configMatched = false,
+                failureCode = DisplayErrorCodes.DISPLAY_CREATE_FAILED,
+                failureDetail = "invalid background displayId=$displayId or generation=$displayGeneration",
+                imePolicyWarning = imePolicyWarning,
+            )
+        }
+        val matched = actualWidth == requested.width && actualHeight == requested.height
+        if (strictMatch && !matched) {
+            return DisplayConfirmationResult(
+                ok = false,
+                displayGeneration = displayGeneration,
+                displayId = displayId,
+                requestedWidth = requested.width,
+                requestedHeight = requested.height,
+                requestedDpi = requested.dpi,
+                actualWidth = actualWidth,
+                actualHeight = actualHeight,
+                actualDpi = actualDpi,
+                rotation = rotation,
+                flagTier = flagTier,
+                effectiveFlags = effectiveFlags,
+                effectiveFlagsDesc = flagsDesc,
+                configMatched = false,
+                failureCode = DisplayErrorCodes.DISPLAY_CONFIG_MISMATCH,
+                failureDetail = "requested=${requested.width}x${requested.height}@${requested.dpi}, actual=${actualWidth}x${actualHeight}@${actualDpi}",
+                imePolicyWarning = imePolicyWarning,
+            )
+        }
+        return DisplayConfirmationResult(
+            ok = true,
+            displayGeneration = displayGeneration,
+            displayId = displayId,
+            requestedWidth = requested.width,
+            requestedHeight = requested.height,
+            requestedDpi = requested.dpi,
+            actualWidth = actualWidth,
+            actualHeight = actualHeight,
+            actualDpi = actualDpi,
+            rotation = rotation,
+            flagTier = flagTier,
+            effectiveFlags = effectiveFlags,
+            effectiveFlagsDesc = flagsDesc,
+            configMatched = matched,
+            failureCode = null,
+            failureDetail = null,
+            imePolicyWarning = imePolicyWarning,
+        )
+    }
+
+    /**
+     * VD-02：非受信任虚拟屏 IME 隐藏策略兼容处理器。
+     * 1. API < 31 无 HIDE 档，静默跳过；
+     * 2. 请求或实际 display flags 不含 TRUSTED 时直接按能力跳过并仅记录单次显式警告，
+     *    避免进入反射包装触发 SecurityException 错误刷屏；
+     * 3. 即便带 TRUSTED 仍被 ROM 抛出 SecurityException，也降级为单次显式警告，不掩盖后续建屏/窗口/出帧错误。
+     */
+    internal fun applyImeHidePolicy(
+        sdkInt: Int,
+        displayId: Int,
+        requestedFlags: Int,
+        effectiveDisplayFlags: Int?,
+        warnedOnce: AtomicBoolean = imeUntrustedWarnedOnce,
+        logWarn: (String) -> Unit = { Ln.w(it) },
+        invokeSetHide: () -> Unit,
+    ): ImePolicyResult {
+        if (sdkInt < AndroidVersions.API_31_ANDROID_12) {
+            return ImePolicyResult(applied = false, skipped = true, warningCode = null, detail = "api_below_31")
+        }
+        val trustedRequested = (requestedFlags and VIRTUAL_DISPLAY_FLAG_TRUSTED) != 0
+        val trustedEffective = effectiveDisplayFlags == null || (effectiveDisplayFlags and DISPLAY_FLAG_TRUSTED) != 0
+        if (!trustedRequested || !trustedEffective) {
+            if (warnedOnce.compareAndSet(false, true)) {
+                logWarn(
+                    "VD-02 [$IME_WARNING_UNTRUSTED_SKIPPED]: display $displayId is untrusted " +
+                        "(sdk=$sdkInt, reqTrusted=$trustedRequested, effTrusted=$trustedEffective), " +
+                        "skipping setDisplayImePolicy(HIDE); non-fatal and unrelated to white-screen rendering",
+                )
+            }
+            return ImePolicyResult(
+                applied = false,
+                skipped = true,
+                warningCode = IME_WARNING_UNTRUSTED_SKIPPED,
+                detail = "untrusted_display_skipped",
+            )
+        }
+        return try {
+            invokeSetHide()
+            ImePolicyResult(applied = true, skipped = false, warningCode = null, detail = "applied")
+        } catch (t: Throwable) {
+            val root = if (t is InvocationTargetException && t.targetException != null) t.targetException else t
+            val isSecurity = root is SecurityException
+            val code = if (isSecurity) IME_WARNING_UNTRUSTED_SKIPPED else null
+            if (!isSecurity || warnedOnce.compareAndSet(false, true)) {
+                logWarn(
+                    "VD-02 [${code ?: "IME_POLICY_FAILED"}]: setDisplayImePolicy(HIDE) on display $displayId " +
+                        "downgraded: ${root.message}",
+                )
+            }
+            ImePolicyResult(
+                applied = false,
+                skipped = false,
+                warningCode = code,
+                detail = root.message ?: root.javaClass.simpleName,
+            )
         }
     }
 

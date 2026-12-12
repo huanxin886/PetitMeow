@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.settings
 
 import com.aliothmoon.maafw.domain.OverlayControlMode
 import com.aliothmoon.maafw.domain.RunMode
+import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.runner.ResolutionPreset
 import com.aliothmoon.maafw.theme.ThemeStyle
 import com.aliothmoon.maafw.update.UpdateChannel
@@ -36,6 +37,14 @@ interface AppSettingsGateway {
 
     val resolutionPreset: StateFlow<ResolutionPreset>
     suspend fun setResolutionPreset(preset: ResolutionPreset)
+
+    val resolutionPolicy: StateFlow<DisplayResolutionPolicy>
+        get() = DEFAULT_RESOLUTION_POLICY_FLOW
+    suspend fun setResolutionPolicy(policy: DisplayResolutionPolicy) = Unit
+
+    val lastVerifiedResolutionPreset: StateFlow<ResolutionPreset?>
+        get() = DEFAULT_LAST_VERIFIED_RESOLUTION_FLOW
+    suspend fun setLastVerifiedResolutionPreset(preset: ResolutionPreset?) = Unit
 
     val debugMode: StateFlow<Boolean>
     suspend fun setDebugMode(enabled: Boolean)
@@ -112,5 +121,7 @@ interface AppSettingsGateway {
     companion object {
         private val DEFAULT_THERMAL_GUARD_FLOW = MutableStateFlow(true)
         private val DEFAULT_DEV_MODE_FLOW = MutableStateFlow(false)
+        private val DEFAULT_RESOLUTION_POLICY_FLOW = MutableStateFlow(DisplayResolutionPolicy.FOLLOW_RESOURCE)
+        private val DEFAULT_LAST_VERIFIED_RESOLUTION_FLOW = MutableStateFlow<ResolutionPreset?>(null)
     }
 }

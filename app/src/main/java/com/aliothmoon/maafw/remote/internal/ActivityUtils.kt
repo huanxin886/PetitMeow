@@ -5,11 +5,14 @@ import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.view.Display
 import com.aliothmoon.maafw.constant.AndroidVersions
+import com.aliothmoon.maafw.runner.WindowBoundsRect
+import com.aliothmoon.maafw.third.Command
 import com.aliothmoon.maafw.third.FakeContext
 import com.aliothmoon.maafw.third.Ln
 import com.aliothmoon.maafw.third.wrappers.ServiceManager
@@ -485,4 +488,292 @@ object ActivityUtils {
             return false
         }
     }
+
+    // ── RES-01 目标窗口归属与可得边界核验（绝不用 App WindowMetrics 或请求宽高冒充游戏窗口） ──
+
+    const val MISMATCH_INVALID_TARGET_DISPLAY = "INVALID_TARGET_DISPLAY_ID"
+    const val MISMATCH_TARGET_ON_MAIN_DISPLAY = "TARGET_ON_MAIN_DISPLAY"
+    const val MISMATCH_TARGET_ON_OTHER_DISPLAY = "TARGET_ON_OTHER_DISPLAY"
+    const val MISMATCH_TARGET_NOT_FOUND = "TARGET_NOT_FOUND"
+    const val MISMATCH_TARGET_NOT_VISIBLE = "TARGET_NOT_VISIBLE"
+
+    const val UNKNOWN_API_BELOW_Q = "API_BELOW_Q"
+    const val UNKNOWN_TASK_INFO_UNAVAILABLE = "TASK_INFO_UNAVAILABLE"
+    const val UNKNOWN_BOUNDS_UNOBSERVABLE = "TARGET_WINDOW_BOUNDS_UNOBSERVABLE"
+
+    enum class WindowBoundsSource(val wire: String) {
+        TASK_CONFIGURATION("task_configuration"),
+        DUMPSYS_WINDOW("dumpsys_window"),
+        UNAVAILABLE("unavailable"),
+    }
+
+    enum class ObservationConfidence(val wire: String) {
+        HIGH("high"),
+        MEDIUM("medium"),
+        LOW("low"),
+        NONE("none"),
+    }
+
+    data class RawTargetWindowObservation(
+        val observedDisplayId: Int?,
+        val taskId: Int?,
+        val targetVisible: Boolean?,
+        val bounds: WindowBoundsRect?,
+        val boundsSource: WindowBoundsSource,
+        val taskNotFound: Boolean = false,
+        val unknownReason: String? = null,
+    )
+
+    data class TargetWindowVerification(
+        val targetPackage: String,
+        val expectedDisplayId: Int,
+        val observedDisplayId: Int?,
+        val taskId: Int?,
+        val targetVisible: Boolean?,
+        val bounds: WindowBoundsRect?,
+        val boundsSource: WindowBoundsSource,
+        val confidence: ObservationConfidence,
+        val matched: Boolean,
+        val mismatchReason: String?,
+        val unknownReason: String?,
+    )
+
+    /** 严格核验目标应用是否在指定后台虚拟屏上（不允许主屏 0，也不宽松放行缺失屏号） */
+    @JvmStatic
+    fun isAppStrictlyOnVirtualDisplay(packageName: String, targetDisplayId: Int): Boolean =
+        verifyTargetWindow(packageName, targetDisplayId, includeDumpsysFallback = false).matched
+
+    /**
+     * 核验目标包/任务/可见窗口所在的 displayId 与可得窗口 bounds。
+     * 获取不到目标窗口边界时如实返回 `bounds = null` + `unknownReason`，绝不用 App 自身 WindowMetrics 或请求尺寸冒充。
+     */
+    @JvmStatic
+    fun verifyTargetWindow(
+        packageName: String,
+        expectedDisplayId: Int,
+        includeDumpsysFallback: Boolean = false,
+    ): TargetWindowVerification {
+        val targetPackage = packageNameOf(packageName)
+        if (expectedDisplayId <= Display.DEFAULT_DISPLAY) {
+            return verifyTargetWindowSnapshot(
+                targetPackage = targetPackage,
+                expectedDisplayId = expectedDisplayId,
+                observation = RawTargetWindowObservation(
+                    observedDisplayId = null,
+                    taskId = null,
+                    targetVisible = null,
+                    bounds = null,
+                    boundsSource = WindowBoundsSource.UNAVAILABLE,
+                ),
+            )
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || taskDisplayIdField == null) {
+            val dumpsysBounds = if (includeDumpsysFallback) {
+                queryDumpsysWindowBounds(targetPackage, expectedDisplayId)
+            } else {
+                null
+            }
+            return verifyTargetWindowSnapshot(
+                targetPackage = targetPackage,
+                expectedDisplayId = expectedDisplayId,
+                observation = RawTargetWindowObservation(
+                    observedDisplayId = null,
+                    taskId = null,
+                    targetVisible = null,
+                    bounds = dumpsysBounds,
+                    boundsSource = if (dumpsysBounds != null) WindowBoundsSource.DUMPSYS_WINDOW else WindowBoundsSource.UNAVAILABLE,
+                    unknownReason = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) UNKNOWN_API_BELOW_Q else UNKNOWN_TASK_INFO_UNAVAILABLE,
+                ),
+            )
+        }
+
+        val observation = runCatching {
+            val task = findRecentTask(targetPackage)
+            if (task == null) {
+                RawTargetWindowObservation(
+                    observedDisplayId = null,
+                    taskId = null,
+                    targetVisible = null,
+                    bounds = null,
+                    boundsSource = WindowBoundsSource.UNAVAILABLE,
+                    taskNotFound = true,
+                )
+            } else {
+                val obsDisplayId = getTaskDisplayId(task).takeIf { it >= 0 }
+                @Suppress("DEPRECATION")
+                val tid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) task.taskId else task.id
+                val visible = if (visibilityReadable) isTaskVisible(task) else null
+                var bounds = extractTaskWindowBounds(task)
+                var source = if (bounds != null) WindowBoundsSource.TASK_CONFIGURATION else WindowBoundsSource.UNAVAILABLE
+                if (bounds == null && includeDumpsysFallback && obsDisplayId == expectedDisplayId) {
+                    bounds = queryDumpsysWindowBounds(targetPackage, expectedDisplayId)
+                    if (bounds != null) source = WindowBoundsSource.DUMPSYS_WINDOW
+                }
+                RawTargetWindowObservation(
+                    observedDisplayId = obsDisplayId,
+                    taskId = tid,
+                    targetVisible = visible,
+                    bounds = bounds,
+                    boundsSource = source,
+                    unknownReason = if (bounds == null) UNKNOWN_BOUNDS_UNOBSERVABLE else null,
+                )
+            }
+        }.onFailure {
+            Ln.w("verifyTargetWindow($targetPackage) failed", it)
+        }.getOrElse {
+            RawTargetWindowObservation(
+                observedDisplayId = null,
+                taskId = null,
+                targetVisible = null,
+                bounds = null,
+                boundsSource = WindowBoundsSource.UNAVAILABLE,
+                unknownReason = UNKNOWN_TASK_INFO_UNAVAILABLE,
+            )
+        }
+
+        return verifyTargetWindowSnapshot(targetPackage, expectedDisplayId, observation)
+    }
+
+    /** 纯逻辑目标窗口归属与边界核验，供 JVM 单测直接覆盖错屏、主屏 0 与缺失边界场景 */
+    internal fun verifyTargetWindowSnapshot(
+        targetPackage: String,
+        expectedDisplayId: Int,
+        observation: RawTargetWindowObservation,
+    ): TargetWindowVerification {
+        fun result(
+            observedDisplayId: Int? = observation.observedDisplayId,
+            taskId: Int? = observation.taskId,
+            targetVisible: Boolean? = observation.targetVisible,
+            bounds: WindowBoundsRect? = null,
+            boundsSource: WindowBoundsSource = WindowBoundsSource.UNAVAILABLE,
+            confidence: ObservationConfidence = ObservationConfidence.NONE,
+            matched: Boolean = false,
+            mismatchReason: String? = null,
+            unknownReason: String? = null,
+        ) = TargetWindowVerification(
+            targetPackage = targetPackage,
+            expectedDisplayId = expectedDisplayId,
+            observedDisplayId = observedDisplayId,
+            taskId = taskId,
+            targetVisible = targetVisible,
+            bounds = bounds,
+            boundsSource = boundsSource,
+            confidence = confidence,
+            matched = matched,
+            mismatchReason = mismatchReason,
+            unknownReason = unknownReason,
+        )
+
+        if (expectedDisplayId <= Display.DEFAULT_DISPLAY) {
+            return result(mismatchReason = MISMATCH_INVALID_TARGET_DISPLAY)
+        }
+        if (observation.taskNotFound) {
+            return result(
+                observedDisplayId = null,
+                taskId = null,
+                targetVisible = null,
+                mismatchReason = MISMATCH_TARGET_NOT_FOUND,
+                unknownReason = observation.unknownReason,
+            )
+        }
+        val obsDisplayId = observation.observedDisplayId ?: return result(
+            observedDisplayId = null,
+            unknownReason = observation.unknownReason ?: UNKNOWN_TASK_INFO_UNAVAILABLE,
+        )
+        val validBounds = observation.bounds?.takeIf { it.isValid() }
+        val source = if (validBounds != null) observation.boundsSource else WindowBoundsSource.UNAVAILABLE
+
+        return when {
+            obsDisplayId == Display.DEFAULT_DISPLAY -> result(
+                bounds = validBounds,
+                boundsSource = source,
+                confidence = ObservationConfidence.HIGH,
+                mismatchReason = MISMATCH_TARGET_ON_MAIN_DISPLAY,
+            )
+            obsDisplayId != expectedDisplayId -> result(
+                bounds = validBounds,
+                boundsSource = source,
+                confidence = ObservationConfidence.HIGH,
+                mismatchReason = MISMATCH_TARGET_ON_OTHER_DISPLAY,
+            )
+            observation.targetVisible == false -> result(
+                targetVisible = false,
+                bounds = validBounds,
+                boundsSource = source,
+                confidence = ObservationConfidence.HIGH,
+                mismatchReason = MISMATCH_TARGET_NOT_VISIBLE,
+            )
+            else -> result(
+                bounds = validBounds,
+                boundsSource = source,
+                confidence = if (validBounds != null && observation.targetVisible == true) {
+                    ObservationConfidence.HIGH
+                } else {
+                    ObservationConfidence.MEDIUM
+                },
+                matched = true,
+                unknownReason = if (validBounds == null) observation.unknownReason ?: UNKNOWN_BOUNDS_UNOBSERVABLE else null,
+            )
+        }
+    }
+
+    private val taskConfigurationField by lazy { taskInfoField("configuration") }
+
+    /** 从 RunningTaskInfo.configuration.windowConfiguration 读取目标任务可得窗口边界（非 App 自身 WindowMetrics） */
+    private fun extractTaskWindowBounds(task: ActivityManager.RunningTaskInfo): WindowBoundsRect? = runCatching {
+        val cfg = taskConfigurationField?.get(task) ?: return null
+        val wcField = cfg.javaClass.getDeclaredField("windowConfiguration").apply { isAccessible = true }
+        val wc = wcField.get(cfg) ?: return null
+        val rect = runCatching { wc.javaClass.getMethod("getBounds").invoke(wc) as? Rect }.getOrNull()
+            ?: runCatching { wc.javaClass.getMethod("getAppBounds").invoke(wc) as? Rect }.getOrNull()
+            ?: return null
+        WindowBoundsRect(rect.left, rect.top, rect.right, rect.bottom).takeIf { it.isValid() }
+    }.getOrNull()
+
+    private fun queryDumpsysWindowBounds(targetPackage: String, targetDisplayId: Int): WindowBoundsRect? = runCatching {
+        val out = Command.execReadOutput("dumpsys", "window", "windows")
+        parseDumpsysWindowBounds(out, targetPackage, targetDisplayId)
+    }.onFailure { Ln.w("queryDumpsysWindowBounds failed: ${it.message}") }.getOrNull()
+
+    /**
+     * 解析 `dumpsys window windows` 输出，仅匹配属于 [targetPackage] 且位于 [targetDisplayId] 的窗口 frame。
+     * 忽略主屏 0 及其他应用窗口；匹配不到返回 null，绝不拼凑默认值。
+     */
+    internal fun parseDumpsysWindowBounds(
+        dumpsysOutput: String,
+        targetPackage: String,
+        targetDisplayId: Int,
+    ): WindowBoundsRect? {
+        if (dumpsysOutput.isBlank() || targetPackage.isBlank() || targetDisplayId <= Display.DEFAULT_DISPLAY) return null
+        val blocks = dumpsysOutput.split(WINDOW_BLOCK_SPLIT_REGEX)
+        val escapedPkg = Regex.escape(targetPackage)
+        val pkgRegex = Regex("""(?<![\w.])$escapedPkg(?=[/:\s}])""")
+        val displayRegex = Regex("""\bmDisplayId=$targetDisplayId\b""")
+        var fallbackCandidate: WindowBoundsRect? = null
+
+        for (block in blocks) {
+            val headerEnd = block.indexOf('\n').let { if (it < 0) block.length else it }
+            val header = block.substring(0, headerEnd)
+            if (!pkgRegex.containsMatchIn(header)) continue
+            if (!displayRegex.containsMatchIn(block)) continue
+
+            val rectMatch = FRAME_RECT_REGEX.find(block) ?: CONTAINING_RECT_REGEX.find(block) ?: continue
+            val rect = WindowBoundsRect(
+                left = rectMatch.groupValues[1].toIntOrNull() ?: continue,
+                top = rectMatch.groupValues[2].toIntOrNull() ?: continue,
+                right = rectMatch.groupValues[3].toIntOrNull() ?: continue,
+                bottom = rectMatch.groupValues[4].toIntOrNull() ?: continue,
+            )
+            if (!rect.isValid()) continue
+
+            val explicitlyHidden = block.contains("mViewVisibility=0x8") || block.contains("isOnScreen=false")
+            if (!explicitlyHidden) return rect
+            if (fallbackCandidate == null) fallbackCandidate = rect
+        }
+        return fallbackCandidate
+    }
+
+    private val WINDOW_BLOCK_SPLIT_REGEX = Regex("""(?m)(?=^\s*Window #\d+\s)""")
+    private val FRAME_RECT_REGEX = Regex("""\b(?:mFrame|frame)=\[(\d+),(\d+)]\[(\d+),(\d+)]""")
+    private val CONTAINING_RECT_REGEX = Regex("""\bcontaining=\[(\d+),(\d+)]\[(\d+),(\d+)]""")
 }

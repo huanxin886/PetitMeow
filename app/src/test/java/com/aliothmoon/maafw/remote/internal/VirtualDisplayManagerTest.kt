@@ -102,4 +102,155 @@ class VirtualDisplayManagerTest {
         assertTrue(error is IllegalStateException)
         assertEquals(listOf(1), tried)
     }
+
+    @Test
+    fun `displayGeneration 单调递增永不归零，重建后旧代次失效`() {
+        val tracker = DisplayGenerationTracker()
+        assertEquals(0L, tracker.activeGeneration)
+        assertFalse(tracker.isActive(0L))
+
+        val g1 = tracker.activateNext(displayId = 2)
+        assertEquals(1L, g1)
+        assertTrue(tracker.isActive(g1))
+        assertEquals(2, tracker.activeDisplayId)
+
+        // stop 后代次归位非活跃，但全局单调计数不归零
+        tracker.deactivate()
+        assertEquals(0L, tracker.activeGeneration)
+        assertFalse(tracker.isActive(g1))
+
+        val g2 = tracker.activateNext(displayId = 2)
+        assertEquals(2L, g2)
+        assertFalse("旧代次即使 displayId 相同也必须作废", tracker.isActive(g1))
+        assertTrue(tracker.isActive(g2))
+    }
+
+    @Test
+    fun `后台模式 displayId 非正或实测尺寸与请求不符时拒绝确认，绝不回落主屏`() {
+        val requested = VirtualDisplayManager.DisplayConfig(width = 1920, height = 1080, dpi = 280)
+
+        val mainScreen = VirtualDisplayManager.evaluateConfirmation(
+            requested = requested,
+            displayGeneration = 1L,
+            displayId = 0,
+            actualWidth = 1920,
+            actualHeight = 1080,
+            actualDpi = 280,
+            rotation = 0,
+            flagTier = 0,
+            effectiveFlags = 0,
+            strictMatch = true,
+            imePolicyWarning = null,
+        )
+        assertFalse(mainScreen.ok)
+        assertEquals("DISPLAY_CREATE_FAILED", mainScreen.failureCode)
+
+        val mismatched = VirtualDisplayManager.evaluateConfirmation(
+            requested = requested,
+            displayGeneration = 2L,
+            displayId = 2,
+            actualWidth = 1280,
+            actualHeight = 720,
+            actualDpi = 240,
+            rotation = 0,
+            flagTier = 0,
+            effectiveFlags = 0,
+            strictMatch = true,
+            imePolicyWarning = null,
+        )
+        assertFalse(mismatched.ok)
+        assertFalse(mismatched.configMatched)
+        assertEquals("DISPLAY_CONFIG_MISMATCH", mismatched.failureCode)
+        assertEquals(1280, mismatched.actualWidth)
+        assertEquals(720, mismatched.actualHeight)
+    }
+
+    @Test
+    fun `VD-02 非受信任虚拟屏跳过或单次降级警告 IME 策略，不掩盖后续错误`() {
+        val warnings = mutableListOf<String>()
+        var invoked = 0
+        val dedup = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        // API 32 无 TRUSTED flag：按能力跳过，只记一次警告，不调用系统方法
+        val skipped1 = VirtualDisplayManager.applyImeHidePolicy(
+            sdkInt = 32,
+            displayId = 2,
+            requestedFlags = 0,
+            effectiveDisplayFlags = 0,
+            warnedOnce = dedup,
+            logWarn = { warnings += it },
+            invokeSetHide = { invoked++ },
+        )
+        val skipped2 = VirtualDisplayManager.applyImeHidePolicy(
+            sdkInt = 32,
+            displayId = 3,
+            requestedFlags = 0,
+            effectiveDisplayFlags = 0,
+            warnedOnce = dedup,
+            logWarn = { warnings += it },
+            invokeSetHide = { invoked++ },
+        )
+        assertEquals(0, invoked)
+        assertEquals(VirtualDisplayManager.IME_WARNING_UNTRUSTED_SKIPPED, skipped1.warningCode)
+        assertEquals(VirtualDisplayManager.IME_WARNING_UNTRUSTED_SKIPPED, skipped2.warningCode)
+        assertEquals("重复触发只记单次警告", 1, warnings.size)
+
+        // 受信任档但系统仍抛 SecurityException：降级为单次警告，不抛异常中断后续建屏核验
+        val secWarnings = mutableListOf<String>()
+        val secDedup = java.util.concurrent.atomic.AtomicBoolean(false)
+        val trustedBit = 1 shl 10
+        val displayTrustedBit = 1 shl 7
+        val downgraded = VirtualDisplayManager.applyImeHidePolicy(
+            sdkInt = 34,
+            displayId = 2,
+            requestedFlags = trustedBit,
+            effectiveDisplayFlags = displayTrustedBit,
+            warnedOnce = secDedup,
+            logWarn = { secWarnings += it },
+            invokeSetHide = {
+                throw java.lang.reflect.InvocationTargetException(
+                    SecurityException("Attempted to set IME policy to an untrusted virtual display: 2"),
+                )
+            },
+        )
+        assertEquals(VirtualDisplayManager.IME_WARNING_UNTRUSTED_SKIPPED, downgraded.warningCode)
+        assertEquals(1, secWarnings.size)
+        // IME 警告绝不影响正常确认结果，也不会被归类为白屏错误
+        val confirmation = VirtualDisplayManager.evaluateConfirmation(
+            requested = VirtualDisplayManager.DisplayConfig(1280, 720, 240),
+            displayGeneration = 3L,
+            displayId = 2,
+            actualWidth = 1280,
+            actualHeight = 720,
+            actualDpi = 240,
+            rotation = 0,
+            flagTier = 0,
+            effectiveFlags = 0,
+            strictMatch = true,
+            imePolicyWarning = downgraded.warningCode,
+        )
+        assertTrue(confirmation.ok)
+        assertEquals(VirtualDisplayManager.IME_WARNING_UNTRUSTED_SKIPPED, confirmation.imePolicyWarning)
+        assertEquals(null, confirmation.failureCode)
+    }
+
+    @Test
+    fun `运行中屏幕尺寸或旋转角变化时判定需要递增 displayGeneration`() {
+        val confirmed = VirtualDisplayManager.evaluateConfirmation(
+            requested = VirtualDisplayManager.DisplayConfig(1920, 1080, 280),
+            displayGeneration = 3L,
+            displayId = 2,
+            actualWidth = 1920,
+            actualHeight = 1080,
+            actualDpi = 280,
+            rotation = 0,
+            flagTier = 0,
+            effectiveFlags = 0,
+            strictMatch = true,
+            imePolicyWarning = null,
+        )
+        assertFalse(VirtualDisplayManager.shouldBumpGenerationOnGeometryChange(confirmed, 1920, 1080, 0))
+        assertTrue(VirtualDisplayManager.shouldBumpGenerationOnGeometryChange(confirmed, 1920, 1080, 1))
+        assertTrue(VirtualDisplayManager.shouldBumpGenerationOnGeometryChange(confirmed, 1280, 720, 0))
+    }
 }

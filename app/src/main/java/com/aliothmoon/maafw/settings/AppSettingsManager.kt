@@ -19,6 +19,7 @@ import com.aliothmoon.maafw.notification.live.LiveChipContent
 import com.aliothmoon.maafw.notification.live.LiveColorScheme
 import com.aliothmoon.maafw.notification.live.LiveStyle
 import com.aliothmoon.maafw.notification.live.LiveTrackerIcon
+import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.runner.ResolutionPreset
 import com.aliothmoon.maafw.runner.ResolutionPresets
 import com.aliothmoon.maafw.runner.RunDurationLimit
@@ -165,8 +166,21 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     /** 运行通知样式：胶囊内容、进度条配色、图标 */
     val liveStyle: StateFlow<LiveStyle> = _liveStyle.asStateFlow()
 
-    private val _resolutionPreset = MutableStateFlow(ResolutionPresets.resolve(defaults.resolutionPreset))
+    private val _resolutionPreset = MutableStateFlow(
+        ResolutionPresets.resolveDetailed(defaults.resolutionPreset).effectivePreset,
+    )
     override val resolutionPreset: StateFlow<ResolutionPreset> = _resolutionPreset.asStateFlow()
+
+    private val _resolutionPolicy = MutableStateFlow(
+        DisplayResolutionPolicy.fromWire(defaults.resolutionPolicy),
+    )
+    override val resolutionPolicy: StateFlow<DisplayResolutionPolicy> = _resolutionPolicy.asStateFlow()
+
+    private val _lastVerifiedResolutionPreset = MutableStateFlow(
+        parseOptionalResolutionPreset(defaults.lastVerifiedResolutionPreset),
+    )
+    override val lastVerifiedResolutionPreset: StateFlow<ResolutionPreset?> =
+        _lastVerifiedResolutionPreset.asStateFlow()
 
     private val _debugMode = MutableStateFlow(defaults.debugMode.toBoolean())
     override val debugMode: StateFlow<Boolean> = _debugMode.asStateFlow()
@@ -244,7 +258,9 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _screenSaverEnabled.value = s.screenSaverEnabled.toBoolean()
                 _closeAppAfterTask.value = s.closeAppAfterTask.toBoolean()
                 _touchPreviewEnabled.value = s.touchPreviewEnabled.toBoolean()
-                _resolutionPreset.value = ResolutionPresets.resolve(s.resolutionPreset)
+                _resolutionPreset.value = ResolutionPresets.resolveDetailed(s.resolutionPreset).effectivePreset
+                _resolutionPolicy.value = DisplayResolutionPolicy.fromWire(s.resolutionPolicy)
+                _lastVerifiedResolutionPreset.value = parseOptionalResolutionPreset(s.lastVerifiedResolutionPreset)
                 _debugMode.value = s.debugMode.toBoolean()
                 _saveOnError.value = s.saveOnError.toBoolean()
                 _themeStyle.value = parseThemeStyle(s.themeStyle)
@@ -312,6 +328,24 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
 
     override suspend fun setResolutionPreset(preset: ResolutionPreset): Unit = with(AppSettingsSchema) {
         context.dataStore.edit { it[resolutionPreset] = preset.id }
+    }
+
+    override suspend fun setResolutionPolicy(policy: DisplayResolutionPolicy): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[resolutionPolicy] = policy.wire }
+    }
+
+    override suspend fun setLastVerifiedResolutionPreset(preset: ResolutionPreset?): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[lastVerifiedResolutionPreset] = preset?.id.orEmpty() }
+    }
+
+    private fun parseOptionalResolutionPreset(rawId: String): ResolutionPreset? {
+        if (rawId.isBlank()) return null
+        val lookup = ResolutionPresets.resolveDetailed(rawId)
+        return when (lookup) {
+            is com.aliothmoon.maafw.runner.ResolutionLookupResult.PresetMatched -> lookup.preset
+            is com.aliothmoon.maafw.runner.ResolutionLookupResult.CustomValid -> lookup.preset
+            else -> null
+        }
     }
 
     override suspend fun setDebugMode(enabled: Boolean): Unit = with(AppSettingsSchema) {

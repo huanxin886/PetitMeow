@@ -57,16 +57,37 @@ static jstring nativeDescribeReleaseStage(JNIEnv *env, jclass clazz) {
     return env->NewStringUTF(DescribeReleaseStage().c_str());
 }
 
+static jlongArray nativeGetFrameHealthMetrics(JNIEnv *env, jclass clazz) {
+    (void) clazz;
+    int64_t metrics[12] = {0};
+    FillFrameHealthMetrics12(metrics);
+    jlongArray arr = env->NewLongArray(12);
+    if (!arr) {
+        return nullptr;
+    }
+    static_assert(sizeof(jlong) == sizeof(int64_t), "jlong must match int64_t");
+    env->SetLongArrayRegion(arr, 0, 12, reinterpret_cast<const jlong *>(metrics));
+    return arr;
+}
+
+static void nativeSetCaptureDisplayGeneration(JNIEnv *env, jclass clazz, jlong generation) {
+    (void) env;
+    (void) clazz;
+    SetCaptureDisplayGeneration(static_cast<int64_t>(generation));
+}
+
 static JNINativeMethod gMethods[] = {
-        {"ping",                  "()Ljava/lang/String;",        reinterpret_cast<void *>(ping)},
-        {"setupNativeCapturer",   "(II)Landroid/view/Surface;",  reinterpret_cast<void *>(nativeSetupNativeCapturer)},
-        {"releaseNativeCapturer", "()V",                         reinterpret_cast<void *>(nativeReleaseNativeCapturer)},
-        {"setPreviewSurface",     "(Ljava/lang/Object;)V",       reinterpret_cast<void *>(nativeSetPreviewSurface)},
-        {"shutdownPreview",       "()V",                         reinterpret_cast<void *>(nativeShutdownPreview)},
-        {"getFrameBufferBitmap",  "()Landroid/graphics/Bitmap;", reinterpret_cast<void *>(nativeGetFrameBufferBitmap)},
-        {"getFrameCount",         "()J",                         reinterpret_cast<void *>(nativeGetFrameCount)},
-        {"blankFrame",            "(J)Z",                        reinterpret_cast<void *>(nativeBlankFrame)},
-        {"describeReleaseStage",  "()Ljava/lang/String;",        reinterpret_cast<void *>(nativeDescribeReleaseStage)},
+        {"ping",                        "()Ljava/lang/String;",        reinterpret_cast<void *>(ping)},
+        {"setupNativeCapturer",         "(II)Landroid/view/Surface;",  reinterpret_cast<void *>(nativeSetupNativeCapturer)},
+        {"releaseNativeCapturer",       "()V",                         reinterpret_cast<void *>(nativeReleaseNativeCapturer)},
+        {"setPreviewSurface",           "(Ljava/lang/Object;)V",       reinterpret_cast<void *>(nativeSetPreviewSurface)},
+        {"shutdownPreview",             "()V",                         reinterpret_cast<void *>(nativeShutdownPreview)},
+        {"getFrameBufferBitmap",        "()Landroid/graphics/Bitmap;", reinterpret_cast<void *>(nativeGetFrameBufferBitmap)},
+        {"getFrameCount",               "()J",                         reinterpret_cast<void *>(nativeGetFrameCount)},
+        {"blankFrame",                  "(J)Z",                        reinterpret_cast<void *>(nativeBlankFrame)},
+        {"describeReleaseStage",        "()Ljava/lang/String;",        reinterpret_cast<void *>(nativeDescribeReleaseStage)},
+        {"getFrameHealthMetrics",       "()[J",                        reinterpret_cast<void *>(nativeGetFrameHealthMetrics)},
+        {"setCaptureDisplayGeneration", "(J)V",                        reinterpret_cast<void *>(nativeSetCaptureDisplayGeneration)},
 };
 
 static constexpr char kNativeBridgeClass[] = "com/aliothmoon/maafw/bridge/NativeBridgeLib";
