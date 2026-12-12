@@ -29,6 +29,16 @@ const char* ocean_lighting_mode_to_string(OceanLightingMode mode) {
     return "none";
 }
 
+const char* coastal_seg_fallback_reason_to_string(CoastalSegFallbackReason reason) noexcept {
+    switch (reason) {
+    case CoastalSegFallbackReason::None: return "none";
+    case CoastalSegFallbackReason::OnnxDisabled: return "onnx_disabled";
+    case CoastalSegFallbackReason::ModelNotReady: return "model_not_ready";
+    case CoastalSegFallbackReason::InferenceFailed: return "inference_failed";
+    }
+    return "model_not_ready";
+}
+
 const char* fish_quality_to_string(FishQuality q) {
     switch (q) {
     case FishQuality::Small: return "small";
@@ -866,17 +876,105 @@ void refine_nearshore_and_tidal_masks(const ImageView& frame_bgr,
     }
 }
 
+// 统计 HUD 有效陆地区（非海面且非木码头）的绿草/雪地/沙滩比例，仅用于内陆防越界与宽沙滩区分，
+// 严禁反向修改或覆盖 coastal_seg.onnx 产出的海面与木码头掩膜。
+void populate_inland_surface_ratios(const ImageView& frame_bgr,
+                                    const CoordMapper* mapper,
+                                    CoastalSceneSegment& out) {
+    out.inland_grass_ratio = 0.0;
+    out.inland_snow_ratio = 0.0;
+    out.beach_sand_ratio = 0.0;
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return;
+    }
+
+    const Image small = downsample_work(frame_bgr);
+    if (small.empty()) {
+        return;
+    }
+    const Image hsv = bgr_to_hsv(small.view());
+    const Image hud_valid = build_hud_valid_mask_small(kWorkW, kWorkH, /*bazaar_layout=*/false, mapper);
+    const bool has_ocean = (!out.ocean.mask_small.empty() &&
+                            out.ocean.mask_small.width() == kWorkW &&
+                            out.ocean.mask_small.height() == kWorkH);
+    const bool has_pier = (!out.pier_mask_small.empty() &&
+                           out.pier_mask_small.width() == kWorkW &&
+                           out.pier_mask_small.height() == kWorkH);
+
+    const int sand_y0 = kWorkH * 35 / 100;
+    const int sand_y1 = kWorkH * 85 / 100;
+    int land_total = 0;
+    int grass_cnt = 0;
+    int snow_cnt = 0;
+    int sand_band_total = 0;
+    int sand_cnt = 0;
+
+    for (int y = 0; y < kWorkH; ++y) {
+        const std::uint8_t* vr = hud_valid.row(y);
+        const std::uint8_t* br = small.row(y);
+        const std::uint8_t* hr = hsv.row(y);
+        const std::uint8_t* orow = has_ocean ? out.ocean.mask_small.row(y) : nullptr;
+        const std::uint8_t* prow = has_pier ? out.pier_mask_small.row(y) : nullptr;
+        const bool in_sand_band = (y >= sand_y0 && y < sand_y1);
+        for (int x = 0; x < kWorkW; ++x) {
+            if (vr[x] == 0) continue;
+            if (orow != nullptr && orow[x] != 0) continue;
+            if (prow != nullptr && prow[x] != 0) continue;
+
+            ++land_total;
+            const int b = br[x * 3 + 0];
+            const int g = br[x * 3 + 1];
+            const int r = br[x * 3 + 2];
+            const int h = hr[x * 3 + 0];
+            const int s = hr[x * 3 + 1];
+            const int v = hr[x * 3 + 2];
+
+            const bool is_grass =
+                (h >= 34 && h <= 82 && s >= 65 && v >= 45 && g >= r + 8 && g >= b + 10);
+            const bool is_snow =
+                (v >= 165 && s <= 55 && b >= r - 8 && b >= g - 8);
+            if (is_grass) {
+                ++grass_cnt;
+            } else if (is_snow) {
+                ++snow_cnt;
+            }
+            if (in_sand_band) {
+                ++sand_band_total;
+                if (!is_grass && !is_snow &&
+                    r >= 85 && g >= 75 && r >= g - 12 && g >= b - 16 &&
+                    (r - b) >= -16 && (r - b) <= 88) {
+                    ++sand_cnt;
+                }
+            }
+        }
+    }
+
+    if (land_total >= 60) {
+        out.inland_grass_ratio = static_cast<double>(grass_cnt) / static_cast<double>(land_total);
+        out.inland_snow_ratio = static_cast<double>(snow_cnt) / static_cast<double>(land_total);
+    }
+    if (sand_band_total >= 40) {
+        out.beach_sand_ratio = static_cast<double>(sand_cnt) / static_cast<double>(sand_band_total);
+    }
+}
+
 } // namespace
 
 CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
                                           const CoastalSegmenterAI* seg_ai,
-                                          const CoordMapper* mapper) {
+                                          const CoordMapper* mapper,
+                                          bool allow_onnx) {
     CoastalSceneSegment out{};
     if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        out.fallback_reason = allow_onnx ? CoastalSegFallbackReason::ModelNotReady
+                                         : CoastalSegFallbackReason::OnnxDisabled;
         return out;
     }
 
-    if (seg_ai != nullptr && seg_ai->ready()) {
+    CoastalSegFallbackReason fb_reason = CoastalSegFallbackReason::ModelNotReady;
+    if (!allow_onnx) {
+        fb_reason = CoastalSegFallbackReason::OnnxDisabled;
+    } else if (seg_ai != nullptr && seg_ai->ready()) {
         if (const auto seg = seg_ai->segment(frame_bgr, kWorkW, kWorkH, 0.50, 0.50);
             seg.has_value() && !seg->ocean_mask.empty() && !seg->pier_mask.empty()) {
             const Image hud_valid = build_hud_valid_mask_small(kWorkW, kWorkH, /*bazaar_layout=*/false, mapper);
@@ -902,6 +1000,8 @@ CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
             }
 
             out.from_onnx = true;
+            out.used_coastal_seg_onnx = true;
+            out.fallback_reason = CoastalSegFallbackReason::None;
             out.ocean.from_onnx = true;
             out.ocean.mask_small = std::move(ocean_m);
             out.ocean.ocean_area_720 = static_cast<int>(std::lround(ocean_px * kAreaTo720));
@@ -915,25 +1015,16 @@ CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
             out.pier_mask_small = std::move(pier_m);
             out.pier_ratio = static_cast<double>(pier_px) / static_cast<double>(total_valid);
 
-            // 严格对齐电脑端 coastal_vision.py:1295-1301：
-            // 当 coastal_seg.onnx (v8) 推理成功时，100% 信任模型自身的光照不变分割结果（已覆盖晨光/夜景/雪地并排除草地树林），
-            // 严禁再用 HSV 颜色规则 (refine_nearshore_and_tidal_masks / segment_open_ocean) 兜底覆盖：
-            // 否则在游戏夜晚冷蓝月光下，内陆草地 (H=72..98) 会被误判为 80%+ tidal 浅滩从而关闭 beach_guard，
-            // 且松树林阴影会被误判为 11% DeepOcean，导致角色卡在树林边上永不触发返海！
-            if (out.pier_ratio < 0.005 && out.ocean.ocean_ratio >= 0.03) {
-                const Image fb_pier = segment_wooden_pier(frame_bgr, out.ocean.mask_small.view());
-                const int fb_pier_px = count_nonzero(fb_pier.view());
-                if (fb_pier_px > pier_px) {
-                    out.pier_mask_small = or_binary(out.pier_mask_small.view(), fb_pier.view());
-                    out.pier_ratio = static_cast<double>(count_nonzero(out.pier_mask_small.view())) /
-                                     static_cast<double>(total_valid);
-                }
-            }
+            // 严格对齐 MaaPetit coastal_vision.py:1295-1301：
+            // 当 coastal_seg.onnx 推理成功时 100% 信任模型输出的海面与木码头掩膜（仅施加手机 HUD 遮罩），
+            // 严禁再以 HSV segment_open_ocean / segment_wooden_pier / refine_nearshore_and_tidal_masks 覆写模型掩膜。
+            populate_inland_surface_ratios(frame_bgr, mapper, out);
             return out;
         }
+        fb_reason = CoastalSegFallbackReason::InferenceFailed;
     }
 
-    // 无 coastal_seg.onnx 或推理失败时无缝回退纯 C++ 海面与木码头分割。
+    // 显式关闭 ONNX、模型未就绪或推理失败时无缝回退纯 C++ 海面与木码头分割，并记录可观测回退原因。
     out.ocean = segment_open_ocean(frame_bgr, mapper);
     if (out.ocean.used_tidal_branch) {
         out.raw_deep_mask_small = out.ocean.pre_tidal_mask_small.clone();
@@ -952,6 +1043,10 @@ CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
     const int pier_px = count_nonzero(out.pier_mask_small.view());
     out.pier_ratio = static_cast<double>(pier_px) / static_cast<double>(kWorkW * kWorkH);
     out.from_onnx = false;
+    out.used_coastal_seg_onnx = false;
+    out.ocean.from_onnx = false;
+    out.fallback_reason = fb_reason;
+    populate_inland_surface_ratios(frame_bgr, mapper, out);
     return out;
 }
 

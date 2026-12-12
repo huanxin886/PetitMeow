@@ -932,7 +932,7 @@ MaaBool MAA_CALL act_coastal_fishing(MaaContext* context,
         [rt](petit::TaskContext& ctx, std::string_view p) -> bool {
             petit::PatrolConfigRuntimeMeta meta{};
             meta.coastal_seg_ready = (rt != nullptr && rt->coastal_ai.segmenter.ready());
-            meta.contour_offset_px_720 = 55;
+            meta.contour_offset_px_720 = 50;
             meta.touch_backend =
                 (rt != nullptr) ? petit::backend_mode_to_string(rt->capability.mode) : std::string("unknown");
             const auto r = petit::run_coastal_fishing_from_json(ctx, p, 165.0, "PetitCoastalFishing", &meta);

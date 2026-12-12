@@ -24,6 +24,13 @@ struct Contour2DPlan {
     double preview_x_720 = 640.0;
     double preview_y_720 = 420.0;
     double arc_ahead_px = 0.0;
+    // 复用同一精确 L2 距离场派生的紧贴海边几何指标（720p 基准）。
+    double desired_offset_px_720 = 55.0;
+    double signed_offset_err_px_720 = 0.0;     // player_ocean_dist_px - desired_offset_px_720（>0 偏内陆，<0 偏近水）
+    double ahead_walkable_width_px_720 = 0.0;  // 脚前直行走廊中心线距最近水域/码头的安全宽度
+    bool too_close_to_water = false;           // 距最近水线/码头 < 26px，防踩水
+    bool drifted_inland = false;               // 距海面过远（> max(95px, desired+40px)），需向海收敛
+    bool used_fallback_offset = false;         // 原偏移等高线为空时降级至 0.55*d_target
 };
 
 struct Contour2DSteerStep {
@@ -199,6 +206,10 @@ struct PierObstacleState {
     std::optional<double> pier_top_y_720;
     std::optional<double> pier_bottom_y_720;
     bool blocking_center = false;
+    // y < 0.64h 区域的归一化 720p 码头像素（-1 表示未统计；>=0 由 analyze_pier_obstacle 精确计算，防后方残片误锁）。
+    int side_front_px = -1;
+    // 严格码头禁区信号：detected || blocking_center || near_feet_px >= 2500（不放宽任何现有阈值）。
+    bool in_no_go_zone = false;
 };
 
 // 输出 320x180 二值掩膜（255=探入/紧贴海面的木码头结构）；保守零误报，拒绝夕阳暖滩与内陆木屋。

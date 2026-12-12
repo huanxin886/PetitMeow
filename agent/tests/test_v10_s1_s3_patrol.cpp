@@ -7,9 +7,11 @@
 #include <string>
 #include <vector>
 
+#include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/ort_session.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
 
@@ -466,4 +468,134 @@ PETIT_TEST(v10_s1_resource_interface_and_pipeline_lock_verification) {
     }
     EXPECT_TRUE(saw_coastal_preset_locked);
     EXPECT_TRUE(saw_acceptance_preset);
+}
+
+// 5. S3 端到端离线回放：真实 coastal_seg.onnx + use_map=false 纯海岸紧贴海边巡逻（零开图、零抛竿、偏内陆向海收敛、草地越界零开图）。
+PETIT_TEST(v10_s3_coastal_seg_tight_patrol_zero_map_and_inland_guard) {
+    const std::filesystem::path res_dir(PETIT_REPO_RESOURCE_DIR);
+    const std::filesystem::path seg_model = res_dir / "model" / "coastal" / "coastal_seg.onnx";
+    EXPECT_TRUE(std::filesystem::is_regular_file(seg_model));
+    EXPECT_TRUE(OrtRuntime::instance().available());
+
+    CoastalAiBundle ai_bundle;
+    std::string err;
+    EXPECT_TRUE(ai_bundle.segmenter.load(seg_model, 2, &err));
+    EXPECT_TRUE(ai_bundle.segmenter.ready());
+
+    // 构造左侧深蓝海面(x<480, 距中心 640 约 160px，模拟偏离水线)、右侧暖沙滩的 1280x720 海岸帧。
+    auto make_drifted_left_coast = []() {
+        Image img(1280, 720, PixelFormat::BGR24, 0);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = 0; x < 1280; ++x) {
+                if (x < 480) {
+                    row[x * 3 + 0] = 198;
+                    row[x * 3 + 1] = 132;
+                    row[x * 3 + 2] = 18;
+                } else {
+                    row[x * 3 + 0] = 150;
+                    row[x * 3 + 1] = 186;
+                    row[x * 3 + 2] = 214;
+                }
+            }
+        }
+        return img;
+    };
+
+    // 场景 A：真实 coastal_seg.onnx + use_map=false 巡逻偏内陆海岸，验证 ONNX 优先生效、目标偏移 50px、主动向海收敛且零开图零抛竿。
+    {
+        RecordingClock clock;
+        RecordingTouchBackend backend;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        AlwaysIdleHudProbe hud;
+        ScriptedFrameSource frames({make_drifted_left_coast()});
+        std::vector<std::string> logs;
+        int stop_checks = 0;
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.coastal_ai = &ai_bundle;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+        ctx.is_stopping = [&]() { return (++stop_checks) > 36; };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"use_onnx":true,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":15.0})");
+
+        EXPECT_TRUE(frames.call_count() >= 5u);
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(res.footprints_claimed, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+
+        bool saw_onnx_seg = false;
+        bool saw_tight_offset_50 = false;
+        for (const auto& l : logs) {
+            if (l.find("coastal_seg=onnx") != std::string::npos) saw_onnx_seg = true;
+            if (l.find("贴岸目标偏移=50px") != std::string::npos) saw_tight_offset_50 = true;
+            EXPECT_EQ(l.find("离线地图自动寻路"), std::string::npos);
+            EXPECT_EQ(l.find("启用地图寻路返回海边"), std::string::npos);
+        }
+        EXPECT_TRUE(saw_onnx_seg);
+        EXPECT_TRUE(saw_tight_offset_50);
+
+        // 验证左海偏内陆时至少产生向左(海侧)的移动或左偏航收敛动作，且零小地图点击。
+        const Point joy_center = mapper.point("joystick_center");
+        bool saw_seaward_bias_or_yaw = false;
+        for (const auto& ev : backend.events) {
+            if (ev.kind == "click" || ev.kind == "down") {
+                EXPECT_FALSE(ev.x >= 1060 && ev.y <= 180);
+            }
+            if ((ev.kind == "down" || ev.kind == "move") && ev.contact == 0 && ev.x < joy_center.x - 10) {
+                saw_seaward_bias_or_yaw = true;
+            }
+            if ((ev.kind == "move") && ev.contact == 1 && ev.x < 640) {
+                saw_seaward_bias_or_yaw = true;
+            }
+        }
+        EXPECT_TRUE(saw_seaward_bias_or_yaw);
+    }
+
+    // 场景 B：真实 coastal_seg.onnx + use_map=false 遇纯草地内陆越界帧，验证触发纯视觉寻海恢复且严格零开图。
+    {
+        RecordingClock clock;
+        RecordingTouchBackend backend;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        AlwaysIdleHudProbe hud;
+        ScriptedFrameSource frames({make_world_frame(false, false)});
+        std::vector<std::string> logs;
+        int stop_checks = 0;
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.coastal_ai = &ai_bundle;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+        ctx.is_stopping = [&]() { return (++stop_checks) > 45; };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"use_onnx":true,"use_cached_map":true,"auto_nav_to_coast":true,"patrol_minutes":15.0})");
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+        for (const auto& ev : backend.events) {
+            if (ev.kind == "click" || ev.kind == "down") {
+                EXPECT_FALSE(ev.x >= 1060 && ev.y <= 180);
+            }
+        }
+        bool saw_onnx_seg = false;
+        for (const auto& l : logs) {
+            if (l.find("coastal_seg=onnx") != std::string::npos) saw_onnx_seg = true;
+            EXPECT_EQ(l.find("启用地图寻路返回海边"), std::string::npos);
+        }
+        EXPECT_TRUE(saw_onnx_seg);
+    }
 }

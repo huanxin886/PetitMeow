@@ -5,6 +5,30 @@
 
 namespace petit::coastal {
 
+const char* coastal_ocean_lost_reason_to_string(CoastalOceanLostReason reason) noexcept {
+    switch (reason) {
+    case CoastalOceanLostReason::None: return "none";
+    case CoastalOceanLostReason::EmptyMask: return "empty_mask";
+    case CoastalOceanLostReason::SideUnknown: return "side_unknown";
+    case CoastalOceanLostReason::LowOceanRatio: return "low_ocean_ratio";
+    case CoastalOceanLostReason::HorizonOnlyInlandDrift: return "horizon_only_inland_drift";
+    case CoastalOceanLostReason::InlandNoWater: return "inland_no_water";
+    }
+    return "none";
+}
+
+const char* coastal_boundary_alert_to_string(CoastalBoundaryAlert alert) noexcept {
+    switch (alert) {
+    case CoastalBoundaryAlert::None: return "none";
+    case CoastalBoundaryAlert::TooCloseToWater: return "too_close_to_water";
+    case CoastalBoundaryAlert::DriftedInland: return "drifted_inland";
+    case CoastalBoundaryAlert::PierNoGoZone: return "pier_no_go_zone";
+    case CoastalBoundaryAlert::InlandGrassOrSnow: return "inland_grass_or_snow";
+    case CoastalBoundaryAlert::OceanLost: return "ocean_lost";
+    }
+    return "none";
+}
+
 bool should_contour_2d_sprint(const PatrolSprintInput& in,
                               const std::optional<Contour2DPlan>& plan) {
     if (!in.walking || !plan.has_value() || in.has_fish_candidate ||
@@ -61,6 +85,7 @@ void CoastalContourTracker::reset(OceanSide active_side) noexcept {
     last_bearing_deg_ = 0.0;
     last_err_x_720_ = 0.0;
     straight_ticks_ = 0;
+    ocean_lost_streak_ = 0;
     sprinting_ = false;
 }
 
@@ -87,51 +112,106 @@ Image CoastalContourTracker::apply_mobile_hud_mask(const ImageView& raw_mask_sma
     return out;
 }
 
-CoastalPatrolDecision CoastalContourTracker::step_from_masks(
+CoastalPatrolDecision CoastalContourTracker::evaluate_masks_core(
     const ImageView& steer_ocean_mask_small,
     const ImageView& pier_mask_small,
-    const CoastalPatrolContext& ctx) {
+    const CoastalPatrolContext& ctx,
+    bool used_onnx,
+    CoastalSegFallbackReason fb_reason,
+    double inland_grass_ratio,
+    double inland_snow_ratio,
+    double beach_sand_ratio) {
     CoastalPatrolDecision out{};
+    out.used_coastal_seg_onnx = used_onnx;
+    out.seg_fallback_reason = fb_reason;
+    out.inland_grass_ratio = inland_grass_ratio;
+    out.inland_snow_ratio = inland_snow_ratio;
+    out.beach_sand_ratio = beach_sand_ratio;
+
+    const double effective_offset_px =
+        cfg_.prefer_tight_shore_1d
+            ? std::clamp(cfg_.desired_offset_px_720, 40.0, 75.0)
+            : cfg_.desired_offset_px_720;
+    const double analyze_1d_offset_px =
+        cfg_.prefer_tight_shore_1d ? effective_offset_px : cfg_.legacy_offset_px_720;
+    out.recommended_offset_px_720 = effective_offset_px;
+
     if (steer_ocean_mask_small.empty() || steer_ocean_mask_small.channels() != 1) {
         sprinting_ = false;
         straight_ticks_ = 0;
+        ++ocean_lost_streak_;
+        out.ocean_lost = true;
+        out.ocean_lost_streak = ocean_lost_streak_;
+        out.ocean_lost_confirmed = (ocean_lost_streak_ >= std::max(1, cfg_.ocean_lost_confirm_ticks));
+        out.ocean_lost_reason = CoastalOceanLostReason::EmptyMask;
+        out.inland_boundary_risk = (inland_grass_ratio >= 0.22 || inland_snow_ratio >= 0.28);
+        out.boundary_alert = CoastalBoundaryAlert::OceanLost;
         return out;
     }
 
     if (active_side_ == OceanSide::None) {
         active_side_ = detect_ocean_side(steer_ocean_mask_small);
     }
-    out.coast = analyze_coastline(steer_ocean_mask_small, active_side_, cfg_.legacy_offset_px_720);
+    out.coast = analyze_coastline(steer_ocean_mask_small, active_side_, analyze_1d_offset_px);
     if (active_side_ == OceanSide::None && out.coast.side != OceanSide::None) {
         active_side_ = out.coast.side;
     }
     out.ocean_side = active_side_;
     out.ocean_ratio = out.coast.ocean_ratio;
-    out.ocean_lost = (active_side_ == OceanSide::None || out.ocean_ratio < 0.03);
+    out.ahead_corridor_water_ratio = out.coast.ahead_corridor_water_ratio;
+    out.horizon_ocean_visible = (out.coast.horizon_ocean_ratio >= 0.08);
+    out.pier = analyze_pier_obstacle(pier_mask_small);
+    out.pier_in_no_go_zone = out.pier.in_no_go_zone;
+
+    const double min_ocean_ratio = std::max(0.005, cfg_.min_ocean_ratio);
+    out.ocean_lost = (active_side_ == OceanSide::None || out.ocean_ratio < min_ocean_ratio);
     if (out.ocean_lost) {
         sprinting_ = false;
         straight_ticks_ = 0;
+        ++ocean_lost_streak_;
+        out.ocean_lost_streak = ocean_lost_streak_;
+        out.ocean_lost_confirmed = (ocean_lost_streak_ >= std::max(1, cfg_.ocean_lost_confirm_ticks));
+        out.inland_boundary_risk = (inland_grass_ratio >= 0.22 || inland_snow_ratio >= 0.28);
+        if (out.horizon_ocean_visible) {
+            out.ocean_lost_reason = CoastalOceanLostReason::HorizonOnlyInlandDrift;
+        } else if (active_side_ == OceanSide::None && out.ocean_ratio >= min_ocean_ratio) {
+            out.ocean_lost_reason = CoastalOceanLostReason::SideUnknown;
+        } else if (out.ocean_ratio < 0.005 ||
+                   (out.ocean_ratio < 0.015 &&
+                    (inland_grass_ratio >= 0.20 || inland_snow_ratio >= 0.25 || beach_sand_ratio < 0.25))) {
+            out.ocean_lost_reason = CoastalOceanLostReason::InlandNoWater;
+        } else {
+            out.ocean_lost_reason = CoastalOceanLostReason::LowOceanRatio;
+        }
+        out.boundary_alert = CoastalBoundaryAlert::OceanLost;
         return out;
     }
 
-    // Concave-bay override takes precedence only when the immediate forward corridor is blocked
-    // by 90-degree deep water, forcing an inland pivot before the player walks into surf.
+    ocean_lost_streak_ = 0;
+    out.ocean_lost_streak = 0;
+    out.ocean_lost_confirmed = false;
+    out.ocean_lost_reason = CoastalOceanLostReason::None;
+
+    // 凹湾门控：仅在脚前直行走廊与前方海面同时被深水封死时强制退回内陆原地过弯，防止直冲入海。
     const bool concave_corridor_blocked =
         (out.coast.ahead_corridor_water_ratio >= 0.45 && out.coast.front_ocean_ratio >= 0.58) ||
         (out.coast.ahead_corridor_water_ratio >= 0.35 && out.coast.front_ocean_ratio >= 0.58 &&
          out.coast.inward_bend_px >= 240.0);
+    out.corridor_blocked_by_water =
+        concave_corridor_blocked || (out.coast.ahead_corridor_water_ratio >= 0.45);
 
     if (cfg_.use_contour_2d && !concave_corridor_blocked) {
         out.plan_2d = plan_coastal_contour_2d(steer_ocean_mask_small,
                                               active_side_,
                                               pier_mask_small,
-                                              cfg_.desired_offset_px_720,
+                                              effective_offset_px,
                                               cfg_.lookahead_px_720,
                                               cfg_.preview_px_720,
                                               cfg_.player_x_720,
                                               cfg_.player_y_720);
     }
 
+    const int eff_pier_ticks = std::max(ctx.pier_seen_ticks, out.pier_in_no_go_zone ? 1 : 0);
     if (out.plan_2d.has_value()) {
         out.used_contour_2d = true;
         const Contour2DSteerStep st =
@@ -141,7 +221,18 @@ CoastalPatrolDecision CoastalContourTracker::step_from_masks(
         out.turning_seaward = st.turning_seaward;
         out.camera_yaw_dx = st.dx;
 
+        out.target_heading_deg = out.plan_2d->bearing_deg;
+        out.inland_drift_px_720 = out.plan_2d->signed_offset_err_px_720;
+        out.walkable_corridor_width_px_720 = out.plan_2d->ahead_walkable_width_px_720;
+        out.too_close_to_water =
+            (out.plan_2d->player_ocean_dist_px < cfg_.min_safe_water_dist_px_720) ||
+            (out.coast.feet_water_ratio >= 0.35);
+        out.should_converge_seaward =
+            !out.pier_in_no_go_zone && !out.too_close_to_water &&
+            (out.plan_2d->player_ocean_dist_px > cfg_.inland_converge_dist_px_720);
+
         const bool straight_now = !st.need_pivot && ctx.stall_ticks == 0 &&
+                                  !out.pier_in_no_go_zone &&
                                   std::abs(out.plan_2d->bearing_deg) <= 14.0 &&
                                   std::abs(out.plan_2d->preview_bearing_deg) <= 20.0;
         straight_ticks_ = straight_now ? (straight_ticks_ + 1) : 0;
@@ -152,7 +243,7 @@ CoastalPatrolDecision CoastalContourTracker::step_from_masks(
         sp_in.ahead_corridor_ratio = out.coast.ahead_corridor_water_ratio;
         sp_in.has_fish_candidate = ctx.has_fish_candidate;
         sp_in.fish_confirm_streak = ctx.fish_confirm_streak;
-        sp_in.pier_seen_ticks = ctx.pier_seen_ticks;
+        sp_in.pier_seen_ticks = eff_pier_ticks;
         sp_in.turn_in_place = st.need_pivot;
         sp_in.stall_ticks = ctx.stall_ticks;
         sp_in.currently_sprinting = sprinting_;
@@ -171,7 +262,27 @@ CoastalPatrolDecision CoastalContourTracker::step_from_masks(
         out.turning_seaward = st.turning_seaward;
         out.camera_yaw_dx = st.dx;
 
-        const bool straight_now = !st.need_pivot && ctx.stall_ticks == 0 && std::abs(adj_err) <= 95.0;
+        // analyze_coastline 约定：左海偏内陆时 err<0，右海偏内陆时 err>0，乘以 seaward_sign 后 >0 恒表示偏离内陆。
+        const double seaward_sign = (active_side_ == OceanSide::Left) ? -1.0 : 1.0;
+        out.inland_drift_px_720 = adj_err * seaward_sign;
+        out.target_heading_deg = std::clamp(
+            std::atan2(adj_err, std::max(40.0, cfg_.lookahead_px_720)) * (180.0 / VirtualJoystick::kPi),
+            -90.0,
+            90.0);
+        out.walkable_corridor_width_px_720 =
+            out.corridor_blocked_by_water
+                ? 0.0
+                : std::max(0.0, analyze_1d_offset_px + out.inland_drift_px_720);
+        out.too_close_to_water =
+            (out.coast.feet_water_ratio >= 0.35) ||
+            (out.coast.ahead_corridor_water_ratio >= 0.35) ||
+            (out.inland_drift_px_720 < -(analyze_1d_offset_px - cfg_.min_safe_water_dist_px_720));
+        out.should_converge_seaward =
+            !out.pier_in_no_go_zone && !out.too_close_to_water && !out.corridor_blocked_by_water &&
+            (out.inland_drift_px_720 > std::max(35.0, cfg_.inland_converge_dist_px_720 - analyze_1d_offset_px));
+
+        const bool straight_now =
+            !st.need_pivot && ctx.stall_ticks == 0 && !out.pier_in_no_go_zone && std::abs(adj_err) <= 95.0;
         straight_ticks_ = straight_now ? (straight_ticks_ + 1) : 0;
 
         PatrolSprintInput sp_in{};
@@ -180,7 +291,7 @@ CoastalPatrolDecision CoastalContourTracker::step_from_masks(
         sp_in.ahead_corridor_ratio = out.coast.ahead_corridor_water_ratio;
         sp_in.has_fish_candidate = ctx.has_fish_candidate;
         sp_in.fish_confirm_streak = ctx.fish_confirm_streak;
-        sp_in.pier_seen_ticks = ctx.pier_seen_ticks;
+        sp_in.pier_seen_ticks = eff_pier_ticks;
         sp_in.turn_in_place = st.need_pivot;
         sp_in.stall_ticks = ctx.stall_ticks;
         sp_in.currently_sprinting = sprinting_;
@@ -188,9 +299,57 @@ CoastalPatrolDecision CoastalContourTracker::step_from_masks(
         sprinting_ = should_legacy_patrol_sprint(sp_in, adj_err);
     }
 
+    // 推荐贴岸移动方向角（保留 joystick_angle_rad=-PI/2 兼容旧测，推荐角供主巡逻闭环平滑收海/避水/绕码头）。
+    constexpr double kFwdAngle = -VirtualJoystick::kPi * 0.5;
+    out.recommended_move_angle_rad = kFwdAngle;
+    if (out.pier_in_no_go_zone) {
+        const bool hard_pier = out.pier.blocking_center || out.pier.near_feet_px >= 2500;
+        if (active_side_ == OceanSide::Left) {
+            out.recommended_move_angle_rad = hard_pier ? 0.0 : (-VirtualJoystick::kPi * 0.25);
+        } else {
+            out.recommended_move_angle_rad = hard_pier ? VirtualJoystick::kPi : (-VirtualJoystick::kPi * 0.75);
+        }
+    } else if (out.too_close_to_water) {
+        constexpr double kAvoidWaterRad = 0.4363323129985824; // 25° 温和向陆避踩水
+        out.recommended_move_angle_rad =
+            (active_side_ == OceanSide::Left) ? (kFwdAngle + kAvoidWaterRad) : (kFwdAngle - kAvoidWaterRad);
+    } else if (out.should_converge_seaward) {
+        const double pull_rad = std::clamp(out.inland_drift_px_720 / 260.0, 0.3141592653589793, 0.6108652381980153);
+        out.recommended_move_angle_rad =
+            (active_side_ == OceanSide::Left) ? (kFwdAngle - pull_rad) : (kFwdAngle + pull_rad);
+    }
+
+    const double est_ocean_dist_px =
+        out.plan_2d.has_value() ? out.plan_2d->player_ocean_dist_px
+                                : std::max(0.0, analyze_1d_offset_px + out.inland_drift_px_720);
+    const bool grass_risk =
+        (inland_grass_ratio >= 0.25) &&
+        (out.inland_drift_px_720 > 25.0 || out.ocean_ratio < 0.14 ||
+         est_ocean_dist_px > cfg_.inland_converge_dist_px_720);
+    const bool snow_risk =
+        (inland_snow_ratio >= 0.32) &&
+        (out.inland_drift_px_720 > 25.0 || out.ocean_ratio < 0.14 ||
+         est_ocean_dist_px > cfg_.inland_converge_dist_px_720);
+    const bool deep_inland_risk =
+        (est_ocean_dist_px > cfg_.max_inland_drift_px_720) && (beach_sand_ratio < 0.25) &&
+        (inland_grass_ratio >= 0.15 || inland_snow_ratio >= 0.20);
+    out.inland_boundary_risk = grass_risk || snow_risk || deep_inland_risk;
+
+    if (out.pier_in_no_go_zone) {
+        out.boundary_alert = CoastalBoundaryAlert::PierNoGoZone;
+    } else if (out.too_close_to_water) {
+        out.boundary_alert = CoastalBoundaryAlert::TooCloseToWater;
+    } else if (out.inland_boundary_risk) {
+        out.boundary_alert = CoastalBoundaryAlert::InlandGrassOrSnow;
+    } else if (out.should_converge_seaward) {
+        out.boundary_alert = CoastalBoundaryAlert::DriftedInland;
+    } else {
+        out.boundary_alert = CoastalBoundaryAlert::None;
+    }
+
     out.sprinting = sprinting_;
     out.straight_patrol_ticks = straight_ticks_;
-    out.joystick_angle_rad = -VirtualJoystick::kPi * 0.5;
+    out.joystick_angle_rad = kFwdAngle;
     if (!ctx.walking || out.need_pivot) {
         out.joystick_magnitude = 0.0;
     } else {
@@ -199,31 +358,80 @@ CoastalPatrolDecision CoastalContourTracker::step_from_masks(
     return out;
 }
 
+CoastalPatrolDecision CoastalContourTracker::step_from_masks(
+    const ImageView& steer_ocean_mask_small,
+    const ImageView& pier_mask_small,
+    const CoastalPatrolContext& ctx) {
+    return evaluate_masks_core(steer_ocean_mask_small,
+                               pier_mask_small,
+                               ctx,
+                               /*used_onnx=*/false,
+                               CoastalSegFallbackReason::ModelNotReady,
+                               /*inland_grass_ratio=*/0.0,
+                               /*inland_snow_ratio=*/0.0,
+                               /*beach_sand_ratio=*/0.0);
+}
+
+CoastalPatrolDecision CoastalContourTracker::step_from_scene(
+    const CoastalSceneSegment& scene,
+    const ImageView& steer_mask_small,
+    const CoastalPatrolContext& ctx,
+    const CoordMapper* mapper) {
+    Image masked_ocean_owned;
+    Image masked_pier_owned;
+    ImageView steer_v = steer_mask_small;
+    ImageView pier_v = scene.pier_mask_small.view();
+
+    if (steer_v.empty()) {
+        masked_ocean_owned = apply_mobile_hud_mask(scene.ocean.mask_small.view(), mapper);
+        steer_v = masked_ocean_owned.view();
+        if (!pier_v.empty() && mapper != nullptr) {
+            masked_pier_owned = apply_mobile_hud_mask(pier_v, mapper);
+            pier_v = masked_pier_owned.view();
+        }
+    }
+
+    const bool used_onnx = scene.used_coastal_seg_onnx || scene.from_onnx;
+    const CoastalSegFallbackReason fb_reason =
+        used_onnx ? CoastalSegFallbackReason::None : scene.fallback_reason;
+    return evaluate_masks_core(steer_v,
+                               pier_v,
+                               ctx,
+                               used_onnx,
+                               fb_reason,
+                               scene.inland_grass_ratio,
+                               scene.inland_snow_ratio,
+                               scene.beach_sand_ratio);
+}
+
 CoastalPatrolDecision CoastalContourTracker::step_from_frame(
     const ImageView& frame_bgr,
     const CoordMapper* mapper,
     const CoastalPatrolContext& ctx,
-    const CoastalSegmenterAI* optional_seg_ai) {
+    const CoastalSegmenterAI* optional_seg_ai,
+    bool allow_onnx) {
     if (frame_bgr.empty()) {
         sprinting_ = false;
         straight_ticks_ = 0;
-        return {};
+        CoastalPatrolDecision empty_out{};
+        empty_out.seg_fallback_reason = allow_onnx ? CoastalSegFallbackReason::ModelNotReady
+                                                   : CoastalSegFallbackReason::OnnxDisabled;
+        empty_out.ocean_lost_reason = CoastalOceanLostReason::EmptyMask;
+        empty_out.boundary_alert = CoastalBoundaryAlert::OceanLost;
+        return empty_out;
     }
 
-    Image ocean_small;
-    Image pier_small;
-    if (optional_seg_ai != nullptr && optional_seg_ai->ready()) {
-        const CoastalSceneSegment seg = segment_coastal_scene(frame_bgr, optional_seg_ai, mapper);
-        ocean_small = apply_mobile_hud_mask(seg.ocean.mask_small.view(), mapper);
-        pier_small = seg.pier_mask_small;
+    // 统一经由 segment_coastal_scene，杜绝 ONNX 与无 ONNX 路径分叉；白浪扩展后再做一次 HUD 遮罩防边缘回渗。
+    const CoastalSceneSegment scene = segment_coastal_scene(frame_bgr, optional_seg_ai, mapper, allow_onnx);
+    Image steer_mask;
+    if (scene.ocean.ocean_ratio >= cfg_.min_ocean_ratio) {
+        const Image surf = extend_ocean_with_surf(
+            frame_bgr, scene.ocean.mask_small.view(), scene.pier_mask_small.view());
+        steer_mask = apply_mobile_hud_mask(surf.view(), mapper);
     } else {
-        const OceanSegmentResult static_ocean = segment_open_ocean(frame_bgr, mapper);
-        ocean_small = apply_mobile_hud_mask(static_ocean.mask_small.view(), mapper);
-        pier_small = segment_wooden_pier(frame_bgr, ocean_small.view());
+        steer_mask = apply_mobile_hud_mask(scene.ocean.mask_small.view(), mapper);
     }
-
-    const Image steer_mask = extend_ocean_with_surf(frame_bgr, ocean_small.view(), pier_small.view());
-    return step_from_masks(steer_mask.view(), pier_small.view(), ctx);
+    return step_from_scene(scene, steer_mask.view(), ctx, mapper);
 }
 
 } // namespace petit::coastal

@@ -170,4 +170,9 @@ MaskPierBypassStep compute_mask_pier_bypass_step(
     bool already_passed_apex,
     double walk_magnitude = 96.0 / VirtualJoystick::kDefaultRadius720) noexcept;
 
+// 内陆草地/雪地或丢海越界守卫：绕障期间一旦偏入非沙滩内陆或丢海立即返回 true 中止继续内切。
+bool is_inland_boundary_exceeded(const CoastalSceneSegment& scene,
+                                 double ocean_ratio,
+                                 double min_ocean_ratio = 0.12) noexcept;
+
 } // namespace petit::coastal

@@ -11,6 +11,7 @@
 #include "petit/image.hpp"
 #include "petit/ort_session.hpp"
 #include "petit/resource_resolver.hpp"
+#include "petit/types.hpp"
 
 namespace petit {
 
@@ -73,6 +74,11 @@ struct CoastalSegResult {
     Image pier_mask;
     double ocean_ratio = 0.0;
     double pier_ratio = 0.0;
+    double land_ratio = 0.0; // class 0 非海非栈桥陆地占比，用于核验 3 类语义互补完备性
+    int src_width = 0;       // 输入原图尺寸，便于掩膜坐标缩放回原图空间
+    int src_height = 0;
+    int grid_width = 0;      // 模型推理网格尺寸（默认 320x192）
+    int grid_height = 0;
     bool from_onnx = false;
 };
 
@@ -95,6 +101,12 @@ public:
 
     static std::vector<float> preprocess_frame(const ImageView& bgr_frame);
     static Image morph_open_cross3(const ImageView& mask);
+    static Point map_mask_point_to_source(double mask_x,
+                                          double mask_y,
+                                          int mask_w,
+                                          int mask_h,
+                                          int src_w,
+                                          int src_h) noexcept;
     static std::optional<CoastalSegResult> postprocess_logits(const float* logits,
                                                               int grid_w,
                                                               int grid_h,

@@ -270,6 +270,23 @@ Image CoastalSegmenterAI::morph_open_cross3(const ImageView& mask) {
     return opened;
 }
 
+Point CoastalSegmenterAI::map_mask_point_to_source(double mask_x,
+                                                   double mask_y,
+                                                   int mask_w,
+                                                   int mask_h,
+                                                   int src_w,
+                                                   int src_h) noexcept {
+    if (mask_w <= 0 || mask_h <= 0 || src_w <= 0 || src_h <= 0) {
+        return {0, 0};
+    }
+    const double sx = ((mask_x + 0.5) * static_cast<double>(src_w) / static_cast<double>(mask_w)) - 0.5;
+    const double sy = ((mask_y + 0.5) * static_cast<double>(src_h) / static_cast<double>(mask_h)) - 0.5;
+    return {
+        std::clamp(static_cast<int>(std::lround(sx)), 0, src_w - 1),
+        std::clamp(static_cast<int>(std::lround(sy)), 0, src_h - 1),
+    };
+}
+
 std::optional<CoastalSegResult> CoastalSegmenterAI::postprocess_logits(const float* logits,
                                                                        int grid_w,
                                                                        int grid_h,
@@ -320,9 +337,26 @@ std::optional<CoastalSegResult> CoastalSegmenterAI::postprocess_logits(const flo
     CoastalSegResult res{};
     res.ocean_mask = resize(ocean_clean.view(), out_w, out_h, InterpMode::Nearest);
     res.pier_mask = resize(pier_clean.view(), out_w, out_h, InterpMode::Nearest);
+    res.grid_width = grid_w;
+    res.grid_height = grid_h;
+    int ocean_px = 0;
+    int pier_px = 0;
+    int land_px = 0;
+    for (int y = 0; y < out_h; ++y) {
+        const std::uint8_t* orow = res.ocean_mask.row(y);
+        const std::uint8_t* prow = res.pier_mask.row(y);
+        for (int x = 0; x < out_w; ++x) {
+            const bool is_oc = (orow[x] != 0);
+            const bool is_pr = (prow[x] != 0);
+            if (is_oc) ++ocean_px;
+            if (is_pr) ++pier_px;
+            if (!is_oc && !is_pr) ++land_px;
+        }
+    }
     const double total = static_cast<double>(out_w) * static_cast<double>(out_h);
-    res.ocean_ratio = static_cast<double>(count_nonzero(res.ocean_mask.view())) / total;
-    res.pier_ratio = static_cast<double>(count_nonzero(res.pier_mask.view())) / total;
+    res.ocean_ratio = static_cast<double>(ocean_px) / total;
+    res.pier_ratio = static_cast<double>(pier_px) / total;
+    res.land_ratio = static_cast<double>(land_px) / total;
     res.from_onnx = true;
     return res;
 }
@@ -363,7 +397,12 @@ std::optional<CoastalSegResult> CoastalSegmenterAI::segment(const ImageView& bgr
     if (grid_h <= 0 || grid_w <= 0 || out_data.size() < expected) {
         return std::nullopt;
     }
-    return postprocess_logits(out_data.data(), grid_w, grid_h, out_w, out_h, ocean_thr, pier_thr);
+    auto res = postprocess_logits(out_data.data(), grid_w, grid_h, out_w, out_h, ocean_thr, pier_thr);
+    if (res.has_value()) {
+        res->src_width = bgr_frame.width();
+        res->src_height = bgr_frame.height();
+    }
+    return res;
 }
 
 // ============================================================================

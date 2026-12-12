@@ -418,12 +418,15 @@ MaskPierBypassStep compute_mask_pier_bypass_step(OceanSide ocean_side,
                                                  double walk_magnitude) noexcept {
     const double mag = std::clamp(walk_magnitude, 0.2, 1.0);
     const bool side_front = is_pier_in_side_front(pier);
-    if (already_passed_apex &&
+    const bool in_no_go =
+        pier.in_no_go_zone || pier.detected || pier.blocking_center || pier.near_feet_px >= 2500;
+    // 仍在码头栈桥禁区内时严禁提前交回常规贴岸巡逻，防止放宽边界导致踩上栈桥。
+    if (!in_no_go && already_passed_apex &&
         pier_return_shoreline_reacquired(coast, ocean_side, side_front, pier.total_px)) {
         return {MaskPierBypassStage::HandedOffToPatrol, {-kPi * 0.5, mag}};
     }
 
-    if (!already_passed_apex || side_front) {
+    if (in_no_go || !already_passed_apex || side_front) {
         // Drop forward component into pure inland strafe if the pier deck directly blocks center/feet.
         const bool hard_blocked = pier.blocking_center || pier.near_feet_px >= 2500;
         double angle = -kPi * 0.5;
@@ -437,6 +440,19 @@ MaskPierBypassStep compute_mask_pier_bypass_step(OceanSide ocean_side,
 
     const double return_angle = (ocean_side == OceanSide::Left) ? (-kPi * 0.75) : (-kPi * 0.25);
     return {MaskPierBypassStage::SeawardReturn, {return_angle, mag}};
+}
+
+bool is_inland_boundary_exceeded(const CoastalSceneSegment& scene,
+                                 double ocean_ratio,
+                                 double min_ocean_ratio) noexcept {
+    if (ocean_ratio < min_ocean_ratio) {
+        return true;
+    }
+    const bool grass_or_snow_wall =
+        (scene.inland_grass_ratio >= 0.30 || scene.inland_snow_ratio >= 0.35) &&
+        scene.beach_sand_ratio < 0.25 &&
+        ocean_ratio < 0.16;
+    return grass_or_snow_wall;
 }
 
 } // namespace petit::coastal

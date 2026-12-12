@@ -72,11 +72,23 @@ struct OceanSegmentResult {
     double pre_tidal_ocean_ratio = 0.0;
 };
 
+enum class CoastalSegFallbackReason {
+    None,
+    OnnxDisabled,
+    ModelNotReady,
+    InferenceFailed,
+};
+
+const char* coastal_seg_fallback_reason_to_string(CoastalSegFallbackReason reason) noexcept;
+
 struct CoastalSceneSegment {
     OceanSegmentResult ocean;
     Image pier_mask_small;
     double pier_ratio = 0.0;
     bool from_onnx = false;
+    // 语义分割来源显式标记与回退原因（供巡逻主链路日志/配置回执/离线回归断言使用）。
+    bool used_coastal_seg_onnx = false;
+    CoastalSegFallbackReason fallback_reason = CoastalSegFallbackReason::ModelNotReady;
     // 纯深海可钓掩膜与占比（ONNX 原始输出，不含 Branch 7b 赶海浅滩并入与白浪扩展），
     // 供浅滩滞留判定、地图返海到位校验与鱼影水域门控使用，杜绝浅滩假锁死循环。
     Image raw_deep_mask_small;
@@ -86,6 +98,10 @@ struct CoastalSceneSegment {
     Image tidal_mask_small;
     double tidal_ratio = 0.0;
     bool on_tidal_flat = false;
+    // 内陆防越界与宽沙滩辅助观测（仅在 HUD 有效陆地区统计，绝不反向修改 ONNX 海面或栈桥掩膜）。
+    double inland_grass_ratio = 0.0;
+    double inland_snow_ratio = 0.0;
+    double beach_sand_ratio = 0.0;
 };
 
 struct RiverSegmentResult {
@@ -183,11 +199,12 @@ Image upscale_water_mask(const ImageView& mask_small, int dst_w, int dst_h);
 OceanSegmentResult segment_open_ocean(const ImageView& frame_bgr,
                                       const CoordMapper* mapper = nullptr);
 
-// 统一海岸场景分割：优先运行 CoastalSegmenterAI（coastal_seg.onnx）输出高精度海面与木码头掩膜，
-// 缺失或未就绪时自动回退纯 C++ segment_open_ocean + segment_wooden_pier。
+// 统一海岸场景分割：allow_onnx=true 且 CoastalSegmenterAI 就绪时 100% 优先使用 coastal_seg.onnx
+// 产出海面与木码头掩膜（严禁再用 HSV 规则覆写模型掩膜）；禁用/未加载/推理失败时显式回退纯 C++ 并记录原因。
 CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
                                           const CoastalSegmenterAI* seg_ai = nullptr,
-                                          const CoordMapper* mapper = nullptr);
+                                          const CoordMapper* mapper = nullptr,
+                                          bool allow_onnx = true);
 
 // 鱼影专用双掩膜：合并 open_ocean 与平滑青绿/翡翠浅水（不污染巡逻导航掩膜）。
 Image segment_fish_water_candidates(const ImageView& frame_bgr,

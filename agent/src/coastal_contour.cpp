@@ -452,8 +452,10 @@ std::optional<Contour2DPlan> plan_coastal_contour_2d(
         static_cast<double>(dist[static_cast<std::size_t>(p_iy * sw + p_ix)]) / scale;
 
     const float d_target = static_cast<float>(std::max(6.0, desired_offset_px_720 * scale));
+    bool used_fallback_offset = false;
     std::vector<ContourChain> chains = extract_shore_chains(dist, sw, sh, d_target);
     if (chains.empty()) {
+        used_fallback_offset = true;
         chains = extract_shore_chains(dist, sw, sh, std::max(4.0f, d_target * 0.55f));
     }
     if (chains.empty()) {
@@ -577,10 +579,34 @@ std::optional<Contour2DPlan> plan_coastal_contour_2d(
         return acc / scale;
     };
 
+    // 复用同一精确距离场计算角色脚前走廊（y in [player_y-160, player_y-20]）的最近安全余量宽度（25% 分位，抗单点毛刺）。
+    const int corr_y0 = std::clamp(static_cast<int>(std::lround((player_y_720 - 160.0) * scale_y)), 0, sh - 1);
+    const int corr_y1 = std::clamp(static_cast<int>(std::lround((player_y_720 - 20.0) * scale_y)), 0, sh - 1);
+    std::vector<double> corr_dists;
+    if (corr_y1 >= corr_y0) {
+        corr_dists.reserve(static_cast<std::size_t>(corr_y1 - corr_y0 + 1));
+        for (int y = corr_y0; y <= corr_y1; ++y) {
+            const float d_px = dist[static_cast<std::size_t>(y * sw + p_ix)];
+            corr_dists.push_back((d_px >= kEdtInf * 0.5f) ? 0.0 : (static_cast<double>(d_px) / scale));
+        }
+    }
+    double ahead_walkable_width_px_720 = 0.0;
+    if (!corr_dists.empty()) {
+        std::sort(corr_dists.begin(), corr_dists.end());
+        const std::size_t q25 = corr_dists.size() / 4u;
+        ahead_walkable_width_px_720 = corr_dists[q25];
+    }
+
     Contour2DPlan plan{};
     plan.ocean_side = ocean_side;
     plan.dist_to_lane_px = dist_to_lane_px;
     plan.player_ocean_dist_px = player_ocean_dist_px;
+    plan.desired_offset_px_720 = desired_offset_px_720;
+    plan.signed_offset_err_px_720 = player_ocean_dist_px - desired_offset_px_720;
+    plan.ahead_walkable_width_px_720 = ahead_walkable_width_px_720;
+    plan.too_close_to_water = (player_ocean_dist_px < 26.0);
+    plan.drifted_inland = (player_ocean_dist_px > std::max(95.0, desired_offset_px_720 + 40.0));
+    plan.used_fallback_offset = used_fallback_offset;
     plan.nearest_x_720 = static_cast<double>(chosen.pts[static_cast<std::size_t>(best_i0)].x) / scale_x;
     plan.nearest_y_720 = static_cast<double>(chosen.pts[static_cast<std::size_t>(best_i0)].y) / scale_y;
     plan.arc_ahead_px = march_arc(eff_look_px, plan.target_x_720, plan.target_y_720);
@@ -1074,6 +1100,8 @@ PierObstacleState analyze_pier_obstacle(const ImageView& pier_mask, int ahead_mi
     const int raw_total = count_nonzero(pier_mask);
     st.total_px = static_cast<int>(std::lround(static_cast<double>(raw_total) * area_scale));
     if (raw_total <= 0 || st.total_px < 4000) {
+        st.side_front_px = 0;
+        st.in_no_go_zone = false;
         return st;
     }
 
@@ -1095,12 +1123,18 @@ PierObstacleState analyze_pier_obstacle(const ImageView& pier_mask, int ahead_mi
     const int cx1 = static_cast<int>(static_cast<double>(w) * 0.66);
     const Rect center_roi{cx0, cy0, std::max(0, cx1 - cx0), std::max(0, cy1 - cy0)};
 
+    // 对齐 MaaPetit coastal_ai.py:422：仅统计脚前/侧前方 (y < 0.64h) 码头像素，避免脚后残片误锁 side_front。
+    const int sf_y1 = std::clamp(static_cast<int>(static_cast<double>(h) * 0.64), 0, h);
+    const Rect side_front_roi{0, 0, w, sf_y1};
+
     const int ahead_raw = count_nonzero(pier_mask, ahead_roi);
     const int feet_raw = count_nonzero(pier_mask, feet_roi);
     const int center_raw = count_nonzero(pier_mask, center_roi);
+    const int side_front_raw = count_nonzero(pier_mask, side_front_roi);
 
     st.ahead_px = static_cast<int>(std::lround(static_cast<double>(ahead_raw) * area_scale));
     st.near_feet_px = static_cast<int>(std::lround(static_cast<double>(feet_raw) * area_scale));
+    st.side_front_px = static_cast<int>(std::lround(static_cast<double>(side_front_raw) * area_scale));
     const int center_px = static_cast<int>(std::lround(static_cast<double>(center_raw) * area_scale));
 
     std::vector<double> all_xs;
@@ -1140,6 +1174,7 @@ PierObstacleState analyze_pier_obstacle(const ImageView& pier_mask, int ahead_mi
 
     st.blocking_center = (center_px >= 6000) || (st.near_feet_px >= 2500);
     st.detected = (st.ahead_px >= ahead_min_px_720) && (st.blocking_center || st.ahead_px >= 32000);
+    st.in_no_go_zone = st.detected || st.blocking_center || (st.near_feet_px >= 2500);
     return st;
 }
 
@@ -1147,8 +1182,11 @@ bool is_pier_in_side_front(const PierObstacleState& pier, double player_feet_y_7
     if (pier.total_px < 3500) {
         return false;
     }
-    if (pier.blocking_center || pier.ahead_px >= 4000) {
+    if (pier.blocking_center || pier.ahead_px >= 4000 || pier.near_feet_px >= 2500) {
         return true;
+    }
+    if (pier.side_front_px >= 0) {
+        return pier.side_front_px >= 2000;
     }
     return pier.pier_top_y_720.has_value() && (*pier.pier_top_y_720 < player_feet_y_720 + 40.0);
 }
