@@ -390,6 +390,7 @@ const std::string& OrtRuntime::last_error() const noexcept {
 struct OrtSession::Impl {
     const ::OrtApi* api = nullptr;
     ::OrtSession* session = nullptr;
+    bool xnnpack_enabled = false;
 
     void release() noexcept {
         if (session != nullptr && api != nullptr && g_ort_runtime_alive.load(std::memory_order_acquire)) {
@@ -397,6 +398,7 @@ struct OrtSession::Impl {
         }
         session = nullptr;
         api = nullptr;
+        xnnpack_enabled = false;
     }
 
     ~Impl() { release(); }
@@ -437,6 +439,11 @@ bool OrtSession::loaded() const noexcept {
     return impl_ && impl_->session != nullptr;
 }
 
+bool OrtSession::using_xnnpack() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return impl_ && impl_->session != nullptr && impl_->xnnpack_enabled;
+}
+
 bool OrtSession::load(const std::filesystem::path& model_path,
                       int intra_threads,
                       std::string* err_out) {
@@ -469,7 +476,38 @@ bool OrtSession::load(const std::filesystem::path& model_path,
     }
 
     const int threads = std::max(1, intra_threads);
-    if (!consume_status(api, api->SetIntraOpNumThreads(opts.get(), threads), err_out) ||
+    // Disable ORT busy-wait thread spinning to avoid big.LITTLE thermal throttling on mobile SoCs.
+    if (api->AddSessionConfigEntry != nullptr) {
+        if (::OrtStatus* st = api->AddSessionConfigEntry(opts.get(), "session.intra_op.allow_spinning", "0");
+            st != nullptr) {
+            api->ReleaseStatus(st);
+        }
+        if (::OrtStatus* st = api->AddSessionConfigEntry(opts.get(), "session.inter_op.allow_spinning", "0");
+            st != nullptr) {
+            api->ReleaseStatus(st);
+        }
+    }
+
+    bool xnnpack_attached = false;
+    const char* disable_xnnpack_env = std::getenv("PETIT_ORT_DISABLE_XNNPACK");
+    const bool allow_xnnpack = (disable_xnnpack_env == nullptr || std::strcmp(disable_xnnpack_env, "1") != 0);
+    if (allow_xnnpack && api->SessionOptionsAppendExecutionProvider != nullptr) {
+        const std::string thread_str = std::to_string(threads);
+        const char* ep_keys[1] = {"intra_op_num_threads"};
+        const char* ep_vals[1] = {thread_str.c_str()};
+        ::OrtStatus* ep_status =
+            api->SessionOptionsAppendExecutionProvider(opts.get(), "XNNPACK", ep_keys, ep_vals, 1u);
+        if (ep_status == nullptr) {
+            xnnpack_attached = true;
+        } else {
+            api->ReleaseStatus(ep_status);
+        }
+    }
+
+    // When XNNPACK manages its own worker pool, keep ORT default intra-op pool at 1 thread
+    // so two separate thread pools never compete across mobile big.LITTLE cores.
+    const int ort_intra_threads = xnnpack_attached ? 1 : threads;
+    if (!consume_status(api, api->SetIntraOpNumThreads(opts.get(), ort_intra_threads), err_out) ||
         !consume_status(api, api->SetInterOpNumThreads(opts.get(), 1), err_out) ||
         !consume_status(api, api->SetSessionExecutionMode(opts.get(), ORT_SEQUENTIAL), err_out) ||
         !consume_status(api, api->SetSessionGraphOptimizationLevel(opts.get(), ORT_ENABLE_ALL), err_out)) {
@@ -498,6 +536,7 @@ bool OrtSession::load(const std::filesystem::path& model_path,
     impl_->release();
     impl_->api = api;
     impl_->session = new_session.release();
+    impl_->xnnpack_enabled = xnnpack_attached;
     return true;
 }
 

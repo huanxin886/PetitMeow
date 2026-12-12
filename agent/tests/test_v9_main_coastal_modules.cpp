@@ -1,0 +1,363 @@
+#include "test_framework.hpp"
+
+#include <cmath>
+#include <filesystem>
+#include <numeric>
+#include <vector>
+
+#include "petit/coastal/coastal_contour_tracker.hpp"
+#include "petit/coastal/coastal_obstacle_avoidance.hpp"
+#include "petit/coastal/mobile_cast_controller.hpp"
+#include "petit/coastal/smooth_turn_servo.hpp"
+#include "petit/coastal/tongs_catch_detector.hpp"
+#include "petit/ort_session.hpp"
+
+namespace {
+
+using namespace petit;
+using namespace petit::coastal;
+
+void composite_bgra_onto_bgr(Image& canvas_bgr, const Image& icon_bgra, int dst_x, int dst_y) {
+    for (int y = 0; y < icon_bgra.height(); ++y) {
+        const int cy = dst_y + y;
+        if (cy < 0 || cy >= canvas_bgr.height()) {
+            continue;
+        }
+        const std::uint8_t* src_row = icon_bgra.row(y);
+        std::uint8_t* dst_row = canvas_bgr.row(cy);
+        for (int x = 0; x < icon_bgra.width(); ++x) {
+            const int cx = dst_x + x;
+            if (cx < 0 || cx >= canvas_bgr.width()) {
+                continue;
+            }
+            const std::uint8_t* sp = src_row + static_cast<std::size_t>(x) * 4u;
+            std::uint8_t* dp = dst_row + static_cast<std::size_t>(cx) * 3u;
+            const double a = static_cast<double>(sp[3]) / 255.0;
+            dp[0] = static_cast<std::uint8_t>(std::lround(sp[0] * a + dp[0] * (1.0 - a)));
+            dp[1] = static_cast<std::uint8_t>(std::lround(sp[1] * a + dp[1] * (1.0 - a)));
+            dp[2] = static_cast<std::uint8_t>(std::lround(sp[2] * a + dp[2] * (1.0 - a)));
+        }
+    }
+}
+
+Image make_synthetic_yellow_teardrop_icon(bool tongs_pattern) {
+    Image icon(48, 50, PixelFormat::BGRA32, 0);
+    for (int y = 0; y < 50; ++y) {
+        for (int x = 0; x < 48; ++x) {
+            const double dx = (static_cast<double>(x) - 23.5) / 18.0;
+            const double dy = (static_cast<double>(y) - 24.5) / 19.0;
+            if (dx * dx + dy * dy > 1.0) {
+                continue;
+            }
+            // Bright yellow teardrop body matching HSV H~24, S~210, V~245 -> BGR(42, 205, 248).
+            icon.set_bgra(x, y, 42, 205, 248, 255);
+            if (tongs_pattern) {
+                // Dark V-shaped pincer silhouette inside teardrop.
+                if (y >= 14 && y <= 36 && (std::abs((x - 16) - (y - 14) / 3) <= 2 ||
+                                           std::abs((31 - x) - (y - 14) / 3) <= 2)) {
+                    icon.set_bgra(x, y, 35, 55, 75, 255);
+                }
+            } else {
+                // Bug-net circular hoop + diagonal handle silhouette.
+                const double hx = static_cast<double>(x) - 26.0;
+                const double hy = static_cast<double>(y) - 20.0;
+                const double r = std::hypot(hx, hy);
+                if ((r >= 6.5 && r <= 9.5) || (x >= 13 && x <= 21 && std::abs((x - 13) + (y - 35)) <= 2)) {
+                    icon.set_bgra(x, y, 30, 50, 70, 255);
+                }
+            }
+        }
+    }
+    return icon;
+}
+
+} // namespace
+
+PETIT_TEST(v9_tongs_catch_detector_synthetic_and_repo_templates) {
+    TongsCatchDetector detector;
+    const Image tongs_tpl = make_synthetic_yellow_teardrop_icon(/*tongs_pattern=*/true);
+    const Image bug_tpl = make_synthetic_yellow_teardrop_icon(/*tongs_pattern=*/false);
+    detector.set_tongs_template(tongs_tpl);
+    detector.set_bug_net_template(bug_tpl);
+    EXPECT_TRUE(detector.tongs_ready());
+    EXPECT_TRUE(detector.bug_net_ready());
+
+    // Wet sand background frame (1280x720) with tongs prompt near character center.
+    Image frame(1280, 720, PixelFormat::BGR24, 0);
+    frame.fill_bgr(118, 138, 152);
+    composite_bgra_onto_bgr(frame, tongs_tpl, 610, 280);
+
+    CoordMapper mapper_720(1280, 720);
+    const std::vector<Rect> cands = TongsCatchDetector::extract_yellow_candidates(frame.view(), &mapper_720);
+    EXPECT_EQ(static_cast<int>(cands.size()), 1);
+
+    const auto tongs_hit = detector.detect_tongs(frame.view(), &mapper_720, &cands);
+    const auto bug_hit = detector.detect_bug_net(frame.view(), &mapper_720, &cands);
+    EXPECT_TRUE(tongs_hit.has_value());
+    EXPECT_FALSE(bug_hit.has_value());
+    EXPECT_TRUE(tongs_hit->score >= 0.92);
+    EXPECT_NEAR(tongs_hit->center.x, 634.0, 4.0);
+    EXPECT_NEAR(tongs_hit->center.y, 305.0, 4.0);
+
+    // 20:9 mobile safe-area viewport (2400x1080 with 240px left/right pillarbox -> 1920x1080 1.5x viewport).
+    Image frame_1080(2400, 1080, PixelFormat::BGR24, 0);
+    frame_1080.fill_bgr(110, 132, 146);
+    const Image bug_15x = resize(bug_tpl.view(), 72, 75, InterpMode::Bicubic);
+    composite_bgra_onto_bgr(frame_1080, bug_15x, 1260, 430);
+    CoordMapper mapper_20_9(2400, 1080, Insets{240, 0, 240, 0});
+
+    const auto bug_1080_hit = detector.detect_bug_net(frame_1080.view(), &mapper_20_9);
+    const auto tongs_1080_hit = detector.detect_tongs(frame_1080.view(), &mapper_20_9);
+    EXPECT_TRUE(bug_1080_hit.has_value());
+    EXPECT_FALSE(tongs_1080_hit.has_value());
+
+#ifdef PETIT_REPO_RESOURCE_DIR
+    const std::filesystem::path repo_res(PETIT_REPO_RESOURCE_DIR);
+    if (std::filesystem::is_directory(repo_res)) {
+        ResourceResolver resolver(repo_res, repo_res / "__nonexistent_overrides__");
+        TongsCatchDetector real_det;
+        const auto loaded = real_det.load_from_resolver(resolver);
+        EXPECT_TRUE(loaded.ok());
+        EXPECT_TRUE(real_det.tongs_ready());
+    }
+#endif
+}
+
+PETIT_TEST(v9_coastal_contour_tracker_hud_mask_and_sprint_hysteresis) {
+    // Bottom-left virtual joystick noise must be masked out before ocean contour planning.
+    // Right-side shoreline at x_small=182 (x_720=728) places the 55px contour lane at x_720=673
+    // (bearing ~11.3 deg <= 12 deg, ahead_corridor ~0.06 < 0.18) for clean straight-shore patrol.
+    Image noisy_mask(320, 180, PixelFormat::Gray8, 0);
+    for (int y = 0; y < 180; ++y) {
+        for (int x = 182; x < 320; ++x) {
+            noisy_mask.row(y)[x] = 255;
+        }
+    }
+    for (int y = 135; y < 178; ++y) {
+        for (int x = 8; x < 70; ++x) {
+            noisy_mask.row(y)[x] = 255; // Bottom-left joystick artifact
+        }
+    }
+    CoordMapper mapper(1280, 720);
+    const Image cleaned = CoastalContourTracker::apply_mobile_hud_mask(noisy_mask.view(), &mapper);
+    EXPECT_EQ(static_cast<int>(cleaned.row(160)[30]), 0);
+    EXPECT_EQ(static_cast<int>(cleaned.row(90)[280]), 255);
+
+    CoastalContourTracker tracker;
+    CoastalPatrolContext ctx{};
+    ctx.walking = true;
+
+    CoastalPatrolDecision dec{};
+    for (int tick = 1; tick <= 5; ++tick) {
+        dec = tracker.step_from_masks(cleaned.view(), {}, ctx);
+        EXPECT_FALSE(dec.ocean_lost);
+        EXPECT_EQ(dec.ocean_side, OceanSide::Right);
+        EXPECT_FALSE(dec.need_pivot);
+        if (tick < 5) {
+            EXPECT_FALSE(dec.sprinting);
+            EXPECT_NEAR(dec.joystick_magnitude, 96.0 / VirtualJoystick::kDefaultRadius720, 1e-4);
+        } else {
+            EXPECT_TRUE(dec.sprinting);
+            EXPECT_NEAR(dec.joystick_magnitude, 1.0, 1e-4);
+        }
+    }
+
+    // Immediate sprint brake to inner walk ring when a fish shadow or pier appears.
+    CoastalPatrolContext fish_ctx = ctx;
+    fish_ctx.has_fish_candidate = true;
+    const CoastalPatrolDecision braked = tracker.step_from_masks(cleaned.view(), {}, fish_ctx);
+    EXPECT_FALSE(braked.sprinting);
+    EXPECT_NEAR(braked.joystick_magnitude, 96.0 / VirtualJoystick::kDefaultRadius720, 1e-4);
+
+    // Far-away shoreline (x_small=255 -> x_720=1020, bearing > 55 deg) triggers seaward pivot (mag=0).
+    Image far_ocean(320, 180, PixelFormat::Gray8, 0);
+    for (int y = 0; y < 180; ++y) {
+        for (int x = 255; x < 320; ++x) {
+            far_ocean.row(y)[x] = 255;
+        }
+    }
+    const Image cleaned_far = CoastalContourTracker::apply_mobile_hud_mask(far_ocean.view(), &mapper);
+    tracker.reset(OceanSide::Right);
+    const CoastalPatrolDecision pivot_dec = tracker.step_from_masks(cleaned_far.view(), {}, ctx);
+    EXPECT_TRUE(pivot_dec.need_pivot);
+    EXPECT_TRUE(pivot_dec.turning_seaward);
+    EXPECT_NEAR(pivot_dec.joystick_magnitude, 0.0, 1e-6);
+}
+
+PETIT_TEST(v9_coastal_obstacle_avoidance_inland_nudge_and_pier_bypass) {
+    // 1. Dead-end loop prevention in select_main_inland_nudge_budget.
+    const auto blocked_by_streak =
+        select_main_inland_nudge_budget(true, /*quick_stall_streak=*/1, 0.28, 50.0, 10.0, 0.05, 50.0);
+    EXPECT_EQ(blocked_by_streak.max_stages, 0);
+
+    const auto blocked_by_deadend =
+        select_main_inland_nudge_budget(true, 0, 0.25, 50.0, 10.0, /*ahead_corridor=*/0.05, /*dist=*/110.0);
+    EXPECT_EQ(blocked_by_deadend.max_stages, 0);
+
+    const auto contour_1stage =
+        select_main_inland_nudge_budget(true, 0, 0.25, 50.0, 10.0, 0.08, 48.0);
+    EXPECT_EQ(contour_1stage.max_stages, 1);
+    EXPECT_NEAR(contour_1stage.min_ocean_ratio, 0.14, 1e-6);
+
+    // 2. 3-stage InlandEdgeNudgeMachine escalation & ocean-lost recovery unwind.
+    InlandEdgeNudgeMachine nudge(OceanSide::Left, /*max_stages=*/3, 0.12);
+    NudgeCommand cmd = nudge.start();
+    EXPECT_EQ(cmd.kind, NudgeCommandKind::MoveJoystick);
+    EXPECT_NEAR(cmd.duration_s, 0.30, 1e-6);
+
+    cmd = nudge.on_step_finished(NudgeLegStatus::Done, 0.30); // Stage 1 inland (0.35s)
+    EXPECT_NEAR(cmd.duration_s, 0.35, 1e-6);
+    cmd = nudge.on_step_finished(NudgeLegStatus::Done, 0.35); // Stage 1 yaw (+55)
+    EXPECT_EQ(cmd.kind, NudgeCommandKind::CameraYaw);
+    EXPECT_EQ(cmd.camera_yaw_dx, 55);
+    cmd = nudge.on_step_finished(NudgeLegStatus::Done);       // Stage 1 forward (0.90s)
+    EXPECT_NEAR(cmd.duration_s, 0.90, 1e-6);
+
+    // Simulate Stage 1 forward still stalled -> escalates to Stage 2 peel-off -> OceanLost mid-stage!
+    cmd = nudge.on_step_finished(NudgeLegStatus::Stalled, 0.40);
+    EXPECT_NEAR(cmd.duration_s, 0.25, 1e-6);
+    cmd = nudge.on_step_finished(NudgeLegStatus::OceanLost, 0.15);
+    EXPECT_EQ(cmd.kind, NudgeCommandKind::CameraYaw);
+    EXPECT_EQ(cmd.camera_yaw_dx, -55); // Unwinds applied inland yaw first!
+    cmd = nudge.on_step_finished(NudgeLegStatus::Done);
+    EXPECT_EQ(cmd.kind, NudgeCommandKind::MoveJoystick);
+    EXPECT_NEAR(cmd.joystick_angle_rad, VirtualJoystick::kPi, 1e-6); // Walks back seaward (left)
+    cmd = nudge.on_step_finished(NudgeLegStatus::Done);
+    EXPECT_EQ(cmd.kind, NudgeCommandKind::AbortedFallbackToTurn);
+
+    // 3. Upgraded MaaPetit@main x = -52.0 beveled-trim pier waypoints & 360-deg analog joystick vector.
+    const auto wps_deck = plan_main_pier_bypass_waypoints(OceanSide::Right, PierPose2D{40.0, 5.0, 0.0, 24});
+    EXPECT_EQ(static_cast<int>(wps_deck.size()), 3);
+    EXPECT_NEAR(wps_deck[0].x, -50.0, 1e-6);
+    EXPECT_NEAR(wps_deck[1].x, -52.0, 1e-6);
+    EXPECT_NEAR(wps_deck[1].y, 115.0, 1e-6);
+    EXPECT_NEAR(wps_deck[2].x, 185.0, 1e-6);
+    EXPECT_NEAR(wps_deck[2].y, 245.0, 1e-6);
+
+    EXPECT_EQ(pier_yaw_align_main_dx(OceanSide::Right, -20.0), 104); // 20 * 8.0 * 0.65 = 104
+    EXPECT_EQ(pier_yaw_align_main_dx(OceanSide::Right, -3.0), 0);    // Inside 4.5 deg deadband
+
+    // Facing +Y (yaw=0): pure +Y movement -> joystick straight forward (-PI/2).
+    const auto joy_fwd = pier_world_delta_to_analog_joystick(0.0, 100.0, 0.0, /*keep_forward=*/true);
+    EXPECT_NEAR(joy_fwd.angle_rad, -VirtualJoystick::kPi * 0.5, 1e-5);
+    // Near-lateral 80-deg inland vector with keep_forward=true preserves forward component (< 0 screen Y).
+    const auto joy_clamped = pier_world_delta_to_analog_joystick(-98.5, 17.3, 0.0, /*keep_forward=*/true);
+    EXPECT_TRUE(std::sin(joy_clamped.angle_rad) < -0.35);
+}
+
+PETIT_TEST(v9_smooth_turn_servo_inland_gate_rollback_and_mobile_strokes) {
+    MainSmoothTurnServo servo(OceanSide::Left, {}, /*close_to_rock=*/true);
+    MainSmoothTurnObservation obs{};
+    obs.now_s = 10.0;
+
+    // Step 0: close_to_rock backoff (0.48s).
+    MainSmoothTurnStep st = servo.step(obs);
+    EXPECT_EQ(st.action, MainSmoothTurnAction::Backoff);
+    EXPECT_NEAR(st.backoff_s, 0.48, 1e-6);
+
+    // Sweep past min_turn_dx (580) across open ocean toward old left side (negative yaw_dx).
+    while (servo.progress_yaw_dx() < 640) {
+        obs.now_s += 0.12;
+        st = servo.step(obs);
+        EXPECT_EQ(st.action, MainSmoothTurnAction::Yaw);
+        EXPECT_TRUE(st.yaw_dx < 0);
+    }
+
+    // Residual inland_ocean_ratio >= 0.14 must block premature lock even if steer_err_x is small!
+    obs.now_s += 0.12;
+    obs.obs_side = OceanSide::Right;
+    obs.ocean_px_720 = 140000;
+    obs.has_ahead_coast = true;
+    obs.steer_err_x_720 = 42.0;
+    obs.ahead_water_ratio = 0.10;
+    obs.inland_ocean_ratio = 0.22; // Too much water still on inland side
+    st = servo.step(obs);
+    EXPECT_EQ(st.action, MainSmoothTurnAction::Yaw);
+
+    // Once inland_ocean_ratio clears (< 0.14), tight error locks immediately onto Right side.
+    obs.now_s += 0.12;
+    obs.inland_ocean_ratio = 0.03;
+    st = servo.step(obs);
+    EXPECT_EQ(st.action, MainSmoothTurnAction::Locked);
+    EXPECT_EQ(st.target_side, OceanSide::Right);
+    const int locked_yaw = servo.net_yaw_dx();
+    EXPECT_TRUE(locked_yaw <= -640);
+
+    // Post-pitch verification failure invalidates lock while preserving net_yaw_dx for unwind.
+    const MainSmoothTurnStep inv = servo.invalidate_lock();
+    EXPECT_EQ(inv.action, MainSmoothTurnAction::Fallback);
+    EXPECT_EQ(inv.net_yaw_dx(), locked_yaw);
+    EXPECT_EQ(servo.locked_side(), OceanSide::None);
+
+    // Mobile multi-stroke yaw splitter sums back to exact total_yaw_dx_720 with zero drift.
+    CoordMapper mapper(2400, 1080, Insets{240, 0, 240, 0});
+    const auto strokes = split_mobile_yaw_strokes(-1475, &mapper, 220);
+    EXPECT_EQ(static_cast<int>(strokes.size()), 7);
+    int sum_720 = 0;
+    for (const auto& s : strokes) {
+        EXPECT_TRUE(std::abs(s.yaw_dx_720) <= 220);
+        EXPECT_TRUE(s.start_px.x >= mapper.safe_rect().x && s.end_px.x >= mapper.safe_rect().x);
+        sum_720 += s.yaw_dx_720;
+    }
+    EXPECT_EQ(sum_720, -1475);
+    EXPECT_EQ(rewind_scan_steps(5, 18), 13);
+}
+
+PETIT_TEST(v9_mobile_cast_controller_verify_escape_and_charge_loop) {
+    FishShadow gold_fish{};
+    gold_fish.cx = 740;
+    gold_fish.cy = 250;
+    gold_fish.is_gold = true;
+    gold_fish.quality = FishQuality::Golden;
+
+    // 1. MultiAngleFishVerifier rejects wave glare that disappears at second angle and restores yaw.
+    MultiAngleFishVerifier glare_verifier(OceanSide::Right, gold_fish, "all");
+    FishVerifyAction va = glare_verifier.start();
+    EXPECT_EQ(va.kind, FishVerifyActionKind::WaitAndCaptureSettle);
+    va = glare_verifier.on_detections_720({gold_fish});
+    EXPECT_EQ(va.kind, FishVerifyActionKind::YawTowardOceanAndCapture);
+    EXPECT_EQ(va.camera_yaw_dx_720, 65);
+    va = glare_verifier.on_detections_720({}); // Attempt 1 occluded
+    EXPECT_EQ(va.kind, FishVerifyActionKind::WaitAndRetryShiftedCapture);
+    va = glare_verifier.on_detections_720({}); // Attempt 2 still missing -> wave glare!
+    EXPECT_EQ(va.kind, FishVerifyActionKind::RestoreYawAndReject);
+    EXPECT_EQ(va.camera_yaw_dx_720, -65);
+
+    // 2. Competitor guard & 7.5s bite-wait early escape monitor.
+    CompetitorHit rival{};
+    rival.detected = true;
+    rival.is_bobber = true;
+    rival.center = {705, 265};
+    EXPECT_TRUE(is_fish_contested_by_competitor(gold_fish, {rival}, 110.0));
+
+    CoastalBiteEscapeMonitor escape({640, 260});
+    EXPECT_FALSE(escape.record_sample(5.0, 0.0, {})); // Inside 7.5s grace window
+    EXPECT_FALSE(escape.record_sample(7.6, 0.0, {})); // Streak 1
+    EXPECT_FALSE(escape.record_sample(8.1, 0.0, {})); // Streak 2
+    EXPECT_TRUE(escape.record_sample(8.6, 0.0, {}));  // Streak 3 -> retract early!
+
+    // 3. MobileChargeCastController yaw-align + charge-hold + ReticleClassifierAI loop.
+    MobileChargeCastController cast_ctrl;
+    const ChargeCastDecision align_step = cast_ctrl.plan_alignment_or_start_charge(gold_fish, 0);
+    EXPECT_EQ(align_step.kind, ChargeCastDecisionKind::YawCameraToAlign);
+    EXPECT_TRUE(align_step.camera_yaw_dx_720 > 0);
+
+    FishShadow aligned_fish = gold_fish;
+    aligned_fish.cx = 646; // Inside +-16px horizontal deadband
+    const ChargeCastDecision start_charge = cast_ctrl.plan_alignment_or_start_charge(aligned_fish, 1);
+    EXPECT_EQ(start_charge.kind, ChargeCastDecisionKind::KeepHoldingCast);
+    EXPECT_TRUE(start_charge.planned_hold_ms > 180 && start_charge.planned_hold_ms < 900);
+
+    ReticleClassification ai_solid{ReticleClass::Solid, 0.91, {0.01, 0.05, 0.91, 0.03}};
+    const ChargeCastDecision hit_dec =
+        cast_ctrl.evaluate_live_charge(240, start_charge.planned_hold_ms, BobberState::Miss, ai_solid);
+    EXPECT_EQ(hit_dec.kind, ChargeCastDecisionKind::ReleaseToCast);
+
+    ReticleClassification ai_red{ReticleClass::Red, 0.88, {0.02, 0.04, 0.06, 0.88}};
+    const ChargeCastDecision red_dec =
+        cast_ctrl.evaluate_live_charge(200, start_charge.planned_hold_ms, BobberState::None, ai_red);
+    EXPECT_EQ(red_dec.kind, ChargeCastDecisionKind::SlideToCancel);
+
+    // Ensure OrtRuntime symbol query remains linked cleanly alongside XNNPACK config upgrades.
+    (void)OrtRuntime::instance().available();
+}

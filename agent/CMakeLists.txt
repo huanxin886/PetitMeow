@@ -33,6 +33,11 @@ add_library(petit_core STATIC
     src/water_river_vision.cpp
     src/water_fish_vision.cpp
     src/coastal_contour.cpp
+    src/coastal/tongs_catch_detector.cpp
+    src/coastal/coastal_contour_tracker.cpp
+    src/coastal/coastal_obstacle_avoidance.cpp
+    src/coastal/smooth_turn_servo.cpp
+    src/coastal/mobile_cast_controller.cpp
     src/bobber_vision.cpp
     src/exploration_vision.cpp
     src/claim_vision.cpp
@@ -80,7 +85,7 @@ target_include_directories(petit_core SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局时递增该宏，强制 Ninja 全量重编所有编译单元。
-target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121003)
+target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121103)
 
 if (MSVC)
     target_compile_options(petit_core PRIVATE /W4 /utf-8)
@@ -170,6 +175,7 @@ if (PETIT_BUILD_TESTS)
         tests/test_v7_ort_models.cpp
         tests/test_v7_bpp_map_rebuild.cpp
         tests/test_v8_pr54_and_fixes.cpp
+        tests/test_v9_main_coastal_modules.cpp
     )
     target_link_libraries(petit_agent_tests PRIVATE petit_core)
     target_include_directories(petit_agent_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
