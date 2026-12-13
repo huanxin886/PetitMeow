@@ -1,26 +1,35 @@
 package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.config.ConfigurationResolver
+import com.aliothmoon.maafw.domain.ConfiguredTask
 import com.aliothmoon.maafw.domain.Diagnostic
-import com.aliothmoon.maafw.domain.DiagnosticSeverity
 import com.aliothmoon.maafw.domain.DiagnosticMessages
-import com.aliothmoon.maafw.domain.UnavailableReasons
-import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.domain.DiagnosticSeverity
 import com.aliothmoon.maafw.domain.InputFieldDefinition
 import com.aliothmoon.maafw.domain.OptionDefinition
 import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.domain.PipelineType
 import com.aliothmoon.maafw.domain.ProjectDefinition
 import com.aliothmoon.maafw.domain.RunConfigurationId
+import com.aliothmoon.maafw.domain.TaskDefinition
+import com.aliothmoon.maafw.domain.UnavailableReasons
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.domain.validateInputCandidate
+import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.i18n.uiTextFromFramework
 import com.aliothmoon.maafw.telemetry.TelemetrySummary
+import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
+import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
+import io.github.huanxin886.petitmeow.core.pi.PiRunConfigStamp
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import timber.log.Timber
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import timber.log.Timber
 
 sealed interface RunPlanResult {
     data class Success(val plan: RunPlan) : RunPlanResult
@@ -30,11 +39,53 @@ sealed interface RunPlanResult {
     data object NoExecutableTasks : RunPlanResult
 }
 
+/** 面向运行状态卡、会话日志与验收核对的巡逻运行摘要，直接从冻结后的 [RunPlan] 派生。 */
+data class PatrolRunSummary(
+    val taskInstanceId: String,
+    val taskName: String,
+    val label: String,
+    val patrolOnly: Boolean,
+    val useMap: Boolean,
+    val mapDisabled: Boolean,
+    val patrolMode: String,
+    val patrolModeDisplay: String,
+    val effectivePatrolSeconds: Int,
+    val effectiveLimitDisplay: String,
+    val catchLimitActive: Boolean,
+    val useOnnx: Boolean,
+    val actualModelSummary: String,
+    val touchBackend: String,
+    val semanticHash: String,
+) {
+    fun toDisplayLine(): String = buildString {
+        append(if (patrolOnly) "patrol_only=on" else "patrol_only=off")
+        append(" | ")
+        append(if (mapDisabled) "map=disabled(coastal_vision)" else "map=enabled")
+        append(" | mode=").append(patrolModeDisplay)
+        append(" | limit=").append(effectiveLimitDisplay)
+        append(" | model=").append(actualModelSummary)
+        append(" | touch=").append(touchBackend)
+    }
+}
+
 /** ProjectDefinition + UserConfiguration → RunPlan；UI 不得绕过此模块拼 pipeline JSON */
 object RunPlanBuilder {
 
     // 闭括号必须转义：Android ICU 对孤立 } 抛 PatternSyntaxException（JVM 单测则宽容）
     private val PLACEHOLDER = Regex("""\{([^{}]+)\}""")
+
+    const val SUMMARY_KEY_PATROL_ONLY = "patrol_only"
+    const val SUMMARY_KEY_USE_MAP = "use_map"
+    const val SUMMARY_KEY_MAP_DISABLED = "map_disabled"
+    const val SUMMARY_KEY_PATROL_MODE = "patrol_mode"
+    const val SUMMARY_KEY_PATROL_MODE_LABEL = "patrol_mode_label"
+    const val SUMMARY_KEY_EFFECTIVE_PATROL_SECONDS = "effective_patrol_seconds"
+    const val SUMMARY_KEY_EFFECTIVE_PATROL_LIMIT = "effective_patrol_limit"
+    const val SUMMARY_KEY_CATCH_LIMIT_ACTIVE = "catch_limit_active"
+    const val SUMMARY_KEY_USE_ONNX = "use_onnx"
+    const val SUMMARY_KEY_ACTUAL_MODEL = "actual_model"
+    const val SUMMARY_KEY_TOUCH_BACKEND = "touch_backend"
+    const val SUMMARY_KEY_SEMANTIC_HASH = "semantic_hash"
 
     /** [configurationId] 为 null 时跑当前激活的那份；定时规则可以指定别的 */
     /**
@@ -112,6 +163,7 @@ object RunPlanBuilder {
 
         val runtimeTasks = mutableListOf<RuntimeTask>()
         val skippedTasks = mutableListOf<SkippedTask>()
+        val seenInstanceIds = HashSet<String>()
         val candidates = if (startFromInstanceId == null) {
             runConfiguration.tasks
         } else {
@@ -134,6 +186,15 @@ object RunPlanBuilder {
                 skippedTasks += SkippedTask(configured.customLabel ?: task.label.ifBlank { task.name }, unavailable)
                 continue
             }
+            if (configured.instanceId.isBlank() || !seenInstanceIds.add(configured.instanceId)) {
+                diagnostics += runtimeError(
+                    "task:${task.name}",
+                    uiTextFromFramework(
+                        "[${PiConfigErrorCode.CONFIG_ACK_WRONG_INSTANCE}] Duplicate or blank taskInstanceId '${configured.instanceId}' for task ${task.name}",
+                    ),
+                )
+                continue
+            }
 
             val patches = mutableListOf<JsonObject>()
             if (task.pipelineOverride.isNotEmpty()) patches += task.pipelineOverride
@@ -151,20 +212,28 @@ object RunPlanBuilder {
                 patches = patches,
                 diagnostics = diagnostics,
             )
-            val mergedPatches = if (basePipelineNodes.isNotEmpty()) {
-                PiPipelineDeepMerger.mergeWithBaseParams(basePipelineNodes, patches)
-            } else {
-                mergePatches(patches)
-            }
+            val mergedPatches = buildMergedPatches(basePipelineNodes, task.entry, patches)
+            val summaryExtras = validateAndBuildTaskSummaryExtras(
+                definition = definition,
+                task = task,
+                configured = configured,
+                controllerLabel = controller.label.ifBlank { controller.name },
+                basePipelineNodes = basePipelineNodes,
+                mergedPatches = mergedPatches,
+                diagnostics = diagnostics,
+            )
+
             // 配置到 agent 的中间态只有这里能看到：MaaFramework 侧的日志在 release 包里读不到
             Timber.tag("RunPlan").d(
-                "task=%s optionKeys=%s patchCount=%d patches=%s",
+                "task=%s instanceId=%s optionKeys=%s patchCount=%d patches=%s",
                 task.name,
+                configured.instanceId,
                 configured.optionValues.keys.joinToString(","),
                 mergedPatches.size,
                 mergedPatches.joinToString(" | "),
             )
             val dependency = PetitTaskDependencyRegistry.resolve(task.name, task.entry)
+            val baseTelemetry = TelemetrySummary.summarize(definition, task.optionNames, configured.optionValues)
             runtimeTasks += RuntimeTask(
                 taskName = task.name,
                 entry = task.entry,
@@ -173,7 +242,7 @@ object RunPlanBuilder {
                 // 实测「时长=15分钟 + 自动领足迹=开」就是这么来的（用户改了也不生效）
                 pipelineOverrides = mergedPatches,
                 label = configured.customLabel?.takeIf(String::isNotBlank) ?: task.label.ifBlank { task.name },
-                telemetryOptions = TelemetrySummary.summarize(definition, task.optionNames, configured.optionValues),
+                telemetryOptions = baseTelemetry + summaryExtras,
                 taskInstanceId = configured.instanceId,
                 taskAttempt = 1,
                 providesWorldReady = dependency.providesWorldReady,
@@ -221,6 +290,254 @@ object RunPlanBuilder {
             ),
         )
     }
+
+    /** 从冻结后的 [RunPlan] 生成纯巡逻/海钓任务的运行摘要列表，供运行状态展示与会话日志统一消费。 */
+    fun summarizePatrolRun(
+        plan: RunPlan,
+        touchBackendOverride: String? = null,
+        actualModelOverride: String? = null,
+    ): List<PatrolRunSummary> {
+        val resolvedTouch = touchBackendOverride?.takeIf(String::isNotBlank)
+            ?: plan.controller.label.ifBlank { plan.controller.name }
+        return plan.tasks.mapNotNull { task ->
+            val opts = task.telemetryOptions
+            val isCoastal = task.entry == PiPipelineDeepMerger.ACTION_COASTAL_FISHING ||
+                SUMMARY_KEY_PATROL_ONLY in opts
+            if (!isCoastal) return@mapNotNull null
+
+            val normalized = PiPipelineDeepMerger.extractEffectiveCustomActionParam(
+                baseNodes = emptyMap(),
+                entryNode = task.entry,
+                mergedOverrides = task.pipelineOverrides,
+            )?.let { param ->
+                PiPipelineDeepMerger.normalizeAndValidateActionParam(task.entry, param) as? PiNormalizedConfigResult.Valid
+            }
+            val expected = normalized?.normalizedExpected
+            val patrolOnly = expected?.get("patrol_only")?.jsonPrimitive?.booleanOrNull
+                ?: opts[SUMMARY_KEY_PATROL_ONLY]?.toBooleanStrictOrNull()
+                ?: false
+            val useMap = expected?.get("use_map")?.jsonPrimitive?.booleanOrNull
+                ?: opts[SUMMARY_KEY_USE_MAP]?.toBooleanStrictOrNull()
+                ?: true
+            val patrolMode = expected?.get("patrol_mode")?.jsonPrimitive?.content
+                ?: opts[SUMMARY_KEY_PATROL_MODE]
+                ?: "loop"
+            val customStop = expected?.get("custom_stop")?.jsonPrimitive?.booleanOrNull ?: false
+            val effectiveSeconds = expected?.get("effective_patrol_seconds")?.jsonPrimitive?.intOrNull
+                ?: opts[SUMMARY_KEY_EFFECTIVE_PATROL_SECONDS]?.toIntOrNull()
+                ?: 900
+            val catchLimitActive = expected?.get("catch_limit_active")?.jsonPrimitive?.booleanOrNull
+                ?: opts[SUMMARY_KEY_CATCH_LIMIT_ACTIVE]?.toBooleanStrictOrNull()
+                ?: !patrolOnly
+            val useOnnx = expected?.get("use_onnx")?.jsonPrimitive?.booleanOrNull
+                ?: opts[SUMMARY_KEY_USE_ONNX]?.toBooleanStrictOrNull()
+                ?: true
+            val actualModel = actualModelOverride?.takeIf(String::isNotBlank)
+                ?: opts[SUMMARY_KEY_ACTUAL_MODEL]
+                ?: defaultModelSummary(useOnnx)
+            val semanticHash = normalized?.semanticHash
+                ?: opts[SUMMARY_KEY_SEMANTIC_HASH].orEmpty()
+
+            PatrolRunSummary(
+                taskInstanceId = task.taskInstanceId,
+                taskName = task.taskName,
+                label = task.label,
+                patrolOnly = patrolOnly,
+                useMap = useMap,
+                mapDisabled = !useMap,
+                patrolMode = patrolMode,
+                patrolModeDisplay = patrolModeDisplay(patrolMode),
+                effectivePatrolSeconds = effectiveSeconds,
+                effectiveLimitDisplay = formatEffectiveLimitDisplay(customStop, effectiveSeconds),
+                catchLimitActive = catchLimitActive,
+                useOnnx = useOnnx,
+                actualModelSummary = actualModel,
+                touchBackend = resolvedTouch,
+                semanticHash = semanticHash,
+            )
+        }
+    }
+
+    /**
+     * 为整轮 [RunPlan] 生成确定性的 S1 v2 配置戳记列表（[RunLauncher] 注戳与 [SqliteRunTelemetryHook] 登记共用）。
+     * 同一任务序列在两端产出逐字节一致的 `sequence`、`configHash`、`semanticHash` 与 `requirePatrolOnly`。
+     */
+    fun buildTaskConfigStamps(
+        sessionId: String,
+        plan: RunPlan,
+        basePipelineNodes: Map<String, JsonObject> = emptyMap(),
+        requirePatrolOnlyResolver: (RuntimeTask) -> Boolean? = { task ->
+            if (task.entry == PiPipelineDeepMerger.ACTION_COASTAL_FISHING) {
+                task.telemetryOptions[SUMMARY_KEY_PATROL_ONLY]?.toBooleanStrictOrNull()
+            } else {
+                null
+            }
+        },
+    ): List<PiRunConfigStamp> = plan.tasks.mapIndexed { index, task ->
+        val seq = index + 1
+        val effectiveParam = PiPipelineDeepMerger.extractEffectiveCustomActionParam(
+            baseNodes = basePipelineNodes,
+            entryNode = task.entry,
+            mergedOverrides = task.pipelineOverrides,
+        )
+        val hasCustomParam = effectiveParam != null && (
+            effectiveParam.isNotEmpty() ||
+                task.entry == PiPipelineDeepMerger.ACTION_COASTAL_FISHING ||
+                basePipelineNodes[task.entry]?.containsKey("custom_action_param") == true
+            )
+        val requirePatrolOnly = requirePatrolOnlyResolver(task)
+        val normalized = if (hasCustomParam) {
+            PiPipelineDeepMerger.normalizeAndValidateActionParam(
+                action = task.entry,
+                customActionParam = effectiveParam,
+                requirePatrolOnly = requirePatrolOnly,
+            ) as? PiNormalizedConfigResult.Valid
+        } else {
+            null
+        }
+        val semanticHash = normalized?.semanticHash.orEmpty()
+        val expectsAck = PiPipelineDeepMerger.willInjectStamp(
+            baseNodes = basePipelineNodes,
+            entryNode = task.entry,
+            mergedOverrides = task.pipelineOverrides,
+            semanticHash = semanticHash,
+        )
+        PiPipelineDeepMerger.stampTaskOverride(
+            sessionId = sessionId,
+            taskName = task.taskName,
+            entryNode = task.entry,
+            mergedOverrides = task.pipelineOverrides,
+            taskInstanceId = task.taskInstanceId,
+            action = task.entry,
+            sequence = seq,
+            semanticHash = semanticHash,
+            requestedJson = normalized?.let { PiPipelineDeepMerger.encodeCanonicalObject(it.requestedValues) }.orEmpty(),
+            expectedSemanticJson = normalized?.canonicalSemanticJson.orEmpty(),
+            requirePatrolOnly = normalized?.requirePatrolOnly ?: requirePatrolOnly,
+            expectsAck = expectsAck,
+        )
+    }
+
+    private fun buildMergedPatches(
+        basePipelineNodes: Map<String, JsonObject>,
+        entryNode: String,
+        patches: List<JsonObject>,
+    ): List<JsonObject> {
+        if (basePipelineNodes.isEmpty()) return mergePatches(patches)
+        if (patches.isNotEmpty()) {
+            return PiPipelineDeepMerger.mergeWithBaseParams(basePipelineNodes, patches)
+        }
+        // 当基础 pipeline 声明了 custom_action_param 但本任务未选任何 option 时，也把基础参数冻结进 override，
+        // 确保 SqliteRunTelemetryHook 与 RunLauncher 看到同一份参数并算出同一语义哈希
+        val baseParam = basePipelineNodes[entryNode]?.get("custom_action_param") as? JsonObject
+        if (baseParam != null && baseParam.isNotEmpty() && entryNode == PiPipelineDeepMerger.ACTION_COASTAL_FISHING) {
+            return PiPipelineDeepMerger.mergeWithBaseParams(
+                basePipelineNodes,
+                listOf(JsonObject(mapOf(entryNode to JsonObject(mapOf("custom_action_param" to baseParam))))),
+            )
+        }
+        return emptyList()
+    }
+
+    private fun validateAndBuildTaskSummaryExtras(
+        definition: ProjectDefinition,
+        task: TaskDefinition,
+        configured: ConfiguredTask,
+        controllerLabel: String,
+        basePipelineNodes: Map<String, JsonObject>,
+        mergedPatches: List<JsonObject>,
+        diagnostics: MutableList<Diagnostic>,
+    ): Map<String, String> {
+        val effectiveParam = PiPipelineDeepMerger.extractEffectiveCustomActionParam(
+            baseNodes = basePipelineNodes,
+            entryNode = task.entry,
+            mergedOverrides = mergedPatches,
+        )
+        if (effectiveParam == null) {
+            diagnostics += runtimeError(
+                "task:${task.name}",
+                uiTextFromFramework(
+                    "[${PiConfigErrorCode.CONFIG_INVALID_JSON}] custom_action_param for ${task.entry} must be a JSON object",
+                ),
+            )
+            return emptyMap()
+        }
+        if (task.entry != PiPipelineDeepMerger.ACTION_COASTAL_FISHING) {
+            return emptyMap()
+        }
+
+        val patrolOption = definition.options[ConfigurationResolver.OPTION_COASTAL_PATROL_ONLY] as? OptionDefinition.Choice
+        val hasPatrolOption = ConfigurationResolver.OPTION_COASTAL_PATROL_ONLY in task.optionNames && patrolOption != null
+        val selectedPatrolCase = if (hasPatrolOption) {
+            patrolOption.selectedCase(configured.optionValues[ConfigurationResolver.OPTION_COASTAL_PATROL_ONLY])?.name
+        } else {
+            null
+        }
+        val basePatrolOnly = (basePipelineNodes[task.entry]?.get("custom_action_param") as? JsonObject)
+            ?.get("patrol_only")
+            ?.let { it as? JsonPrimitive }
+            ?.takeIf { !it.isString }
+            ?.booleanOrNull
+        val requirePatrolOnly: Boolean? = when {
+            selectedPatrolCase == "on" -> true
+            selectedPatrolCase == "off" -> false
+            basePatrolOnly == true -> true
+            else -> null
+        }
+
+        return when (
+            val normalized = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+                action = task.entry,
+                customActionParam = effectiveParam,
+                requirePatrolOnly = requirePatrolOnly,
+            )
+        ) {
+            is PiNormalizedConfigResult.Rejected -> {
+                diagnostics += runtimeError(
+                    "task:${task.name}",
+                    uiTextFromFramework("[${normalized.errorCode}] ${normalized.detail}"),
+                )
+                emptyMap()
+            }
+
+            is PiNormalizedConfigResult.Valid -> {
+                val expected = normalized.normalizedExpected
+                val patrolOnly = expected["patrol_only"]!!.jsonPrimitive.booleanOrNull == true
+                val useMap = expected["use_map"]!!.jsonPrimitive.booleanOrNull != false
+                val patrolMode = expected["patrol_mode"]!!.jsonPrimitive.content
+                val customStop = expected["custom_stop"]!!.jsonPrimitive.booleanOrNull == true
+                val effectiveSeconds = expected["effective_patrol_seconds"]!!.jsonPrimitive.intOrNull ?: 900
+                val catchLimitActive = expected["catch_limit_active"]!!.jsonPrimitive.booleanOrNull == true
+                val useOnnx = expected["use_onnx"]!!.jsonPrimitive.booleanOrNull != false
+                linkedMapOf(
+                    SUMMARY_KEY_PATROL_ONLY to patrolOnly.toString(),
+                    SUMMARY_KEY_USE_MAP to useMap.toString(),
+                    SUMMARY_KEY_MAP_DISABLED to (!useMap).toString(),
+                    SUMMARY_KEY_PATROL_MODE to patrolMode,
+                    SUMMARY_KEY_PATROL_MODE_LABEL to patrolModeDisplay(patrolMode),
+                    SUMMARY_KEY_EFFECTIVE_PATROL_SECONDS to effectiveSeconds.toString(),
+                    SUMMARY_KEY_EFFECTIVE_PATROL_LIMIT to formatEffectiveLimitDisplay(customStop, effectiveSeconds),
+                    SUMMARY_KEY_CATCH_LIMIT_ACTIVE to catchLimitActive.toString(),
+                    SUMMARY_KEY_USE_ONNX to useOnnx.toString(),
+                    SUMMARY_KEY_ACTUAL_MODEL to defaultModelSummary(useOnnx),
+                    SUMMARY_KEY_TOUCH_BACKEND to controllerLabel,
+                    SUMMARY_KEY_SEMANTIC_HASH to normalized.semanticHash,
+                )
+            }
+        }
+    }
+
+    private fun patrolModeDisplay(patrolMode: String): String =
+        if (patrolMode == "one_way") "one_way" else "loop"
+
+    private fun formatEffectiveLimitDisplay(customStop: Boolean, effectiveSeconds: Int): String = when {
+        customStop && effectiveSeconds >= 86_400 -> "unbounded(24h)"
+        effectiveSeconds % 60 == 0 -> "${effectiveSeconds / 60}m"
+        else -> "${effectiveSeconds}s"
+    }
+
+    private fun defaultModelSummary(useOnnx: Boolean): String =
+        if (useOnnx) "coastal_seg.onnx(ONNX)" else "hsv_fallback(no_onnx)"
 
     /** 每作用域独立 processed set；同名 option 至多处理一次 */
     private fun compileOptions(

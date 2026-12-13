@@ -1,0 +1,815 @@
+package com.aliothmoon.maafw.runner
+
+import com.aliothmoon.maafw.config.InMemoryUserConfigurationStore
+import com.aliothmoon.maafw.domain.ConfiguredTask
+import com.aliothmoon.maafw.domain.ControllerDefinition
+import com.aliothmoon.maafw.domain.OptionCaseDefinition
+import com.aliothmoon.maafw.domain.OptionDefinition
+import com.aliothmoon.maafw.domain.OptionValue
+import com.aliothmoon.maafw.domain.ProjectDefinition
+import com.aliothmoon.maafw.domain.ResourceDefinition
+import com.aliothmoon.maafw.domain.RunConfiguration
+import com.aliothmoon.maafw.domain.RunConfigurationId
+import com.aliothmoon.maafw.domain.RunMode
+import com.aliothmoon.maafw.domain.TaskDefinition
+import com.aliothmoon.maafw.domain.TaskGroupDefinition
+import com.aliothmoon.maafw.domain.UserConfiguration
+import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.project.FakeProjectRepository
+import com.aliothmoon.maafw.project.ProjectState
+import io.github.huanxin886.petitmeow.core.logging.LogEvent
+import io.github.huanxin886.petitmeow.core.logging.LogLevel
+import io.github.huanxin886.petitmeow.core.logging.LogQueryFilter
+import io.github.huanxin886.petitmeow.core.logging.SingleWriterLogStore
+import io.github.huanxin886.petitmeow.core.logging.SingleWriterLogStore.Companion.MODULE_CONFIG_ACK
+import io.github.huanxin886.petitmeow.core.logging.SqliteLogBackend
+import io.github.huanxin886.petitmeow.core.pi.PiConfigAck
+import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
+import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** S1 首次触控前硬拒绝、v2 配置回执关联与异常（重复/错实例/乱序/超时/回落）回归测试。 */
+@OptIn(ExperimentalCoroutinesApi::class)
+class S1ConfigAckAndPreTouchGateTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+
+    private class CapturingRunnerPort : RunnerPort {
+        private val _state = MutableStateFlow(RunnerState(phase = RunnerPhase.Idle))
+        override val state: StateFlow<RunnerState> = _state
+        private val _events = MutableSharedFlow<RunnerEventEnvelope>(extraBufferCapacity = 32)
+        override val events: Flow<RunnerEventEnvelope> = _events
+
+        val startedPlans = mutableListOf<Pair<String, RunPlan>>()
+        val stopCount = AtomicInteger(0)
+
+        override suspend fun start(plan: RunPlan, executionId: String): RunnerCommandResult {
+            startedPlans += executionId to plan
+            _state.value = RunnerState(phase = RunnerPhase.Running)
+            return RunnerCommandResult.Accepted
+        }
+
+        override suspend fun stop(): RunnerCommandResult {
+            stopCount.incrementAndGet()
+            _state.value = RunnerState(
+                phase = RunnerPhase.Idle,
+                latestResult = ExecutionResult.Cancelled(emptyList()),
+            )
+            return RunnerCommandResult.Accepted
+        }
+
+        fun finishNormally() {
+            _state.value = RunnerState(
+                phase = RunnerPhase.Idle,
+                latestResult = ExecutionResult.Completed(emptyList()),
+            )
+        }
+    }
+
+    private fun fakeLogStore(scheduler: TestCoroutineScheduler): Pair<SingleWriterLogStore, MutableList<LogEvent>> {
+        val rows = Collections.synchronizedList(mutableListOf<LogEvent>())
+        val backend = object : SqliteLogBackend {
+            override fun initializeSchema() = Unit
+            override fun insertBatch(events: List<LogEvent>) {
+                synchronized(rows) { rows += events }
+            }
+            override fun query(filter: LogQueryFilter): List<LogEvent> = synchronized(rows) { rows.toList() }
+            override fun pruneOldestBeyond(maxRows: Int): Int = 0
+            override fun countAll(): Int = synchronized(rows) { rows.size }
+            override fun close() = Unit
+        }
+        return SingleWriterLogStore(backend = backend, baseDispatcher = StandardTestDispatcher(scheduler)) to rows
+    }
+
+    private fun coastalDefinition(
+        patrolOnPatchOverride: JsonObject? = null,
+        useMapOffPatchOverride: JsonObject? = null,
+    ): ProjectDefinition {
+        val patrolOnPatch = patrolOnPatchOverride ?: (Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"patrol_only":true}}}""",
+        ) as JsonObject)
+        val patrolOffPatch = Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"patrol_only":false}}}""",
+        ) as JsonObject
+        val useMapOnPatch = Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"use_map":true}}}""",
+        ) as JsonObject
+        val useMapOffPatch = useMapOffPatchOverride ?: (Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"use_map":false}}}""",
+        ) as JsonObject)
+        val modeLoopPatch = Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"patrol_mode":"loop"}}}""",
+        ) as JsonObject
+        return ProjectDefinition(
+            name = "PetitMeow",
+            version = "0.4.0",
+            controllers = listOf(ControllerDefinition(name = "petit_android", label = "Shizuku")),
+            resources = listOf(ResourceDefinition(name = "default", paths = listOf("./resource"))),
+            tasks = listOf(
+                TaskDefinition(
+                    name = "PetitCoastalFishing",
+                    entry = "PetitCoastalFishing",
+                    label = "海岸巡逻海钓",
+                    description = null,
+                    groups = emptyList(),
+                    optionNames = listOf(
+                        "CoastalFish_PatrolOnly",
+                        "CoastalFish_UseMap",
+                        "CoastalFish_PatrolMode",
+                    ),
+                    pipelineOverride = JsonObject(emptyMap()),
+                    controllers = listOf("petit_android"),
+                    resources = emptyList(),
+                    defaultCheck = true,
+                ),
+            ),
+            groups = listOf(TaskGroupDefinition(name = "ungrouped", isUngrouped = true)),
+            options = mapOf(
+                "CoastalFish_PatrolOnly" to OptionDefinition.Switch(
+                    name = "CoastalFish_PatrolOnly",
+                    label = "仅巡逻",
+                    description = null,
+                    cases = listOf(
+                        OptionCaseDefinition("off", "关闭", null, patrolOffPatch, emptyList()),
+                        OptionCaseDefinition("on", "开启", null, patrolOnPatch, emptyList()),
+                    ),
+                    defaultCase = "on",
+                ),
+                "CoastalFish_UseMap" to OptionDefinition.Switch(
+                    name = "CoastalFish_UseMap",
+                    label = "使用地图",
+                    description = null,
+                    cases = listOf(
+                        OptionCaseDefinition("on", "开启", null, useMapOnPatch, emptyList()),
+                        OptionCaseDefinition("off", "关闭", null, useMapOffPatch, emptyList()),
+                    ),
+                    defaultCase = "on",
+                ),
+                "CoastalFish_PatrolMode" to OptionDefinition.Select(
+                    name = "CoastalFish_PatrolMode",
+                    label = "巡逻模式",
+                    description = null,
+                    cases = listOf(
+                        OptionCaseDefinition("loop", "往返", null, modeLoopPatch, emptyList()),
+                    ),
+                    defaultCase = "loop",
+                ),
+            ),
+            templates = emptyList(),
+        )
+    }
+
+    private fun buildAckLine(ack: PiConfigAck): String {
+        val json = Json { encodeDefaults = true; explicitNulls = false }
+        return "${PiPipelineDeepMerger.PETIT_CONFIG_ACK_PREFIX} ${json.encodeToString(PiConfigAck.serializer(), ack)}"
+    }
+
+    @Test
+    fun manualAndScheduledLaunchInjectV2StampAndPassUseMapAndPatrolOnly() = runTest(testDispatcher) {
+        val def = coastalDefinition()
+        val cfgId = RunConfigurationId("accept-cfg")
+        val store = InMemoryUserConfigurationStore(
+            UserConfiguration(
+                initialized = true,
+                activeResourceName = "default",
+                configurations = listOf(
+                    RunConfiguration(
+                        id = cfgId,
+                        name = "验收方案",
+                        tasks = listOf(
+                            ConfiguredTask(
+                                taskName = "PetitCoastalFishing",
+                                enabled = true,
+                                optionValues = mapOf(
+                                    "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
+                                    "CoastalFish_UseMap" to OptionValue.SingleCase("off"),
+                                ),
+                                instanceId = "accept-inst-1",
+                            ),
+                        ),
+                    ),
+                ),
+                activeConfigurationId = cfgId,
+            ),
+        )
+        val runner = CapturingRunnerPort()
+        val launcher = RunLauncher(
+            projectRepository = FakeProjectRepository(ProjectState.Ready(def, emptyList())),
+            configurationStore = store,
+            runnerPort = runner,
+            prechecks = emptyList(),
+            hooks = emptyList(),
+            runMode = { RunMode.BACKGROUND },
+            scope = backgroundScope,
+            journal = DiscardingRunJournal,
+            renderText = { (it as? UiText.Verbatim)?.value ?: "<res>" },
+            releaseDispatcher = testDispatcher,
+            requirePatrolOnlyLock = { true },
+        )
+
+        // 手动启动
+        assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Manual))
+        val (manualExecId, manualPlan) = runner.startedPlans.last()
+        val manualParam = manualPlan.tasks.single().pipelineOverrides.single()["PetitCoastalFishing"]!!
+            .jsonObject["custom_action_param"]!!.jsonObject
+        assertTrue(manualParam["patrol_only"]!!.jsonPrimitive.boolean)
+        assertFalse(manualParam["use_map"]!!.jsonPrimitive.boolean)
+        val stampObj = manualParam["_petit_stamp"]!!.jsonObject
+        assertEquals(2, stampObj["schemaVersion"]!!.jsonPrimitive.int)
+        assertEquals(manualExecId, stampObj["sessionId"]!!.jsonPrimitive.content)
+        assertEquals("accept-inst-1", stampObj["taskInstanceId"]!!.jsonPrimitive.content)
+        assertEquals("PetitCoastalFishing", stampObj["action"]!!.jsonPrimitive.content)
+        assertEquals(1, stampObj["sequence"]!!.jsonPrimitive.int)
+        assertTrue(stampObj["requirePatrolOnly"]!!.jsonPrimitive.boolean)
+        assertEquals(64, stampObj["semanticHash"]!!.jsonPrimitive.content.length)
+        runner.finishNormally()
+        runCurrent()
+
+        // 定时启动指定同一方案：同样完整透传与注戳
+        val schedTrigger = RunTrigger.Schedule(strategyId = "sched-1")
+        assertEquals(RunLaunchResult.Started, launcher.launch(schedTrigger, configurationId = cfgId))
+        assertEquals(2, runner.startedPlans.size)
+        val (_, schedPlan) = runner.startedPlans.last()
+        val schedStamp = schedPlan.tasks.single().pipelineOverrides.single()["PetitCoastalFishing"]!!
+            .jsonObject["custom_action_param"]!!.jsonObject["_petit_stamp"]!!.jsonObject
+        assertEquals("accept-inst-1", schedStamp["taskInstanceId"]!!.jsonPrimitive.content)
+        assertTrue(schedStamp["requirePatrolOnly"]!!.jsonPrimitive.boolean)
+        runner.finishNormally()
+        runCurrent()
+    }
+
+    @Test
+    fun preTouchHardRejectsPatrolOnlyFalseWrongTypeFallbackAndDuplicateInstanceBeforeRunnerStart() = runTest(testDispatcher) {
+        val cfgId = RunConfigurationId("cfg-reject")
+
+        // 1. 注入 patrol_only=false 且纯巡逻锁开启 -> 首次触控前硬拒绝，runnerPort.start 调用 0 次
+        run {
+            val runner = CapturingRunnerPort()
+            val launcher = RunLauncher(
+                projectRepository = FakeProjectRepository(ProjectState.Ready(coastalDefinition(), emptyList())),
+                configurationStore = InMemoryUserConfigurationStore(
+                    UserConfiguration(
+                        initialized = true,
+                        configurations = listOf(
+                            RunConfiguration(
+                                id = cfgId,
+                                name = "注入关闭纯巡逻",
+                                tasks = listOf(
+                                    ConfiguredTask(
+                                        taskName = "PetitCoastalFishing",
+                                        enabled = true,
+                                        optionValues = mapOf("CoastalFish_PatrolOnly" to OptionValue.SingleCase("off")),
+                                        instanceId = "inst-bad-patrol",
+                                    ),
+                                ),
+                            ),
+                        ),
+                        activeConfigurationId = cfgId,
+                    ),
+                ),
+                runnerPort = runner,
+                prechecks = emptyList(),
+                hooks = emptyList(),
+                runMode = { RunMode.BACKGROUND },
+                scope = backgroundScope,
+                journal = DiscardingRunJournal,
+                renderText = { (it as? UiText.Verbatim)?.value ?: "<res>" },
+                releaseDispatcher = testDispatcher,
+                requirePatrolOnlyLock = { true },
+            )
+            val outcome = launcher.launch(RunTrigger.Manual)
+            assertTrue("Expected Blocked, got $outcome", outcome is RunLaunchResult.Blocked)
+            val blocked = outcome as RunLaunchResult.Blocked
+            assertEquals(BlockSource.Precheck(RunLauncher.CONFIG_PREFLIGHT_PRECHECK_ID), blocked.source)
+            assertTrue((blocked.reason as UiText.Verbatim).value.contains(PiConfigErrorCode.CONFIG_PATROL_ONLY_VIOLATION))
+            assertEquals(0, runner.startedPlans.size)
+        }
+
+        // 2. 注入错误类型（字符串 "false"）-> 在编译阶段即硬拒绝，0 次启动
+        run {
+            val badTypePatch = Json.parseToJsonElement(
+                """{"PetitCoastalFishing":{"custom_action_param":{"patrol_only":"false"}}}""",
+            ) as JsonObject
+            val runner = CapturingRunnerPort()
+            val launcher = RunLauncher(
+                projectRepository = FakeProjectRepository(ProjectState.Ready(coastalDefinition(patrolOnPatchOverride = badTypePatch), emptyList())),
+                configurationStore = InMemoryUserConfigurationStore(
+                    UserConfiguration(
+                        initialized = true,
+                        configurations = listOf(
+                            RunConfiguration(
+                                id = cfgId,
+                                name = "错误类型",
+                                tasks = listOf(
+                                    ConfiguredTask(
+                                        taskName = "PetitCoastalFishing",
+                                        enabled = true,
+                                        optionValues = mapOf("CoastalFish_PatrolOnly" to OptionValue.SingleCase("on")),
+                                        instanceId = "inst-bad-type",
+                                    ),
+                                ),
+                            ),
+                        ),
+                        activeConfigurationId = cfgId,
+                    ),
+                ),
+                runnerPort = runner,
+                prechecks = emptyList(),
+                hooks = emptyList(),
+                runMode = { RunMode.BACKGROUND },
+                scope = backgroundScope,
+                journal = DiscardingRunJournal,
+                renderText = { (it as? UiText.Verbatim)?.value ?: "<res>" },
+                releaseDispatcher = testDispatcher,
+            )
+            val outcome = launcher.launch(RunTrigger.Manual)
+            assertTrue("Expected Invalid, got $outcome", outcome is RunLaunchResult.Invalid)
+            val msg = ((outcome as RunLaunchResult.Invalid).diagnostics.first().message as UiText.Verbatim).value
+            assertTrue(msg.contains(PiConfigErrorCode.CONFIG_TYPE_MISMATCH))
+            assertEquals(0, runner.startedPlans.size)
+        }
+
+        // 3. 显式 CoastalFish_UseMap=off 发生错误回落成 use_map=true -> 首次触控前硬拒绝
+        run {
+            val fallbackPatch = Json.parseToJsonElement(
+                """{"PetitCoastalFishing":{"custom_action_param":{"use_map":true}}}""",
+            ) as JsonObject
+            val runner = CapturingRunnerPort()
+            val launcher = RunLauncher(
+                projectRepository = FakeProjectRepository(ProjectState.Ready(coastalDefinition(useMapOffPatchOverride = fallbackPatch), emptyList())),
+                configurationStore = InMemoryUserConfigurationStore(
+                    UserConfiguration(
+                        initialized = true,
+                        configurations = listOf(
+                            RunConfiguration(
+                                id = cfgId,
+                                name = "无地图错误回落",
+                                tasks = listOf(
+                                    ConfiguredTask(
+                                        taskName = "PetitCoastalFishing",
+                                        enabled = true,
+                                        optionValues = mapOf(
+                                            "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
+                                            "CoastalFish_UseMap" to OptionValue.SingleCase("off"),
+                                        ),
+                                        instanceId = "inst-bad-fallback",
+                                    ),
+                                ),
+                            ),
+                        ),
+                        activeConfigurationId = cfgId,
+                    ),
+                ),
+                runnerPort = runner,
+                prechecks = emptyList(),
+                hooks = emptyList(),
+                runMode = { RunMode.BACKGROUND },
+                scope = backgroundScope,
+                journal = DiscardingRunJournal,
+                renderText = { (it as? UiText.Verbatim)?.value ?: "<res>" },
+                releaseDispatcher = testDispatcher,
+            )
+            val outcome = launcher.launch(RunTrigger.Manual)
+            assertTrue("Expected Blocked, got $outcome", outcome is RunLaunchResult.Blocked)
+            val reason = ((outcome as RunLaunchResult.Blocked).reason as UiText.Verbatim).value
+            assertTrue(reason.contains(PiConfigErrorCode.CONFIG_FALLBACK_REJECTED))
+            assertEquals(0, runner.startedPlans.size)
+        }
+
+        // 4. 重复 taskInstanceId（实例串用风险）-> 首次触控前硬拒绝
+        run {
+            val runner = CapturingRunnerPort()
+            val launcher = RunLauncher(
+                projectRepository = FakeProjectRepository(ProjectState.Ready(coastalDefinition(), emptyList())),
+                configurationStore = InMemoryUserConfigurationStore(
+                    UserConfiguration(
+                        initialized = true,
+                        configurations = listOf(
+                            RunConfiguration(
+                                id = cfgId,
+                                name = "重复实例ID",
+                                tasks = listOf(
+                                    ConfiguredTask("PetitCoastalFishing", enabled = true, instanceId = "dup-id"),
+                                    ConfiguredTask("PetitCoastalFishing", enabled = true, instanceId = "dup-id"),
+                                ),
+                            ),
+                        ),
+                        activeConfigurationId = cfgId,
+                    ),
+                ),
+                runnerPort = runner,
+                prechecks = emptyList(),
+                hooks = emptyList(),
+                runMode = { RunMode.BACKGROUND },
+                scope = backgroundScope,
+                journal = DiscardingRunJournal,
+                renderText = { (it as? UiText.Verbatim)?.value ?: "<res>" },
+                releaseDispatcher = testDispatcher,
+            )
+            val outcome = launcher.launch(RunTrigger.Manual)
+            assertTrue("Expected Invalid, got $outcome", outcome is RunLaunchResult.Invalid)
+            assertEquals(0, runner.startedPlans.size)
+        }
+    }
+
+    @Test
+    fun piConfigAckBusCorrelatesMultiInstanceAndHandlesDuplicateOutOfOrderWrongInstanceAndDrift() = runTest(testDispatcher) {
+        val def = coastalDefinition()
+        val cfgId = RunConfigurationId("multi-ack")
+        val plan = (RunPlanBuilder.build(
+            definition = def,
+            config = UserConfiguration(
+                initialized = true,
+                configurations = listOf(
+                    RunConfiguration(
+                        id = cfgId,
+                        name = "双实例",
+                        tasks = listOf(
+                            ConfiguredTask(
+                                taskName = "PetitCoastalFishing",
+                                enabled = true,
+                                optionValues = mapOf(
+                                    "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
+                                    "CoastalFish_UseMap" to OptionValue.SingleCase("off"),
+                                ),
+                                instanceId = "inst-1",
+                            ),
+                            ConfiguredTask(
+                                taskName = "PetitCoastalFishing",
+                                enabled = true,
+                                optionValues = mapOf(
+                                    "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
+                                    "CoastalFish_UseMap" to OptionValue.SingleCase("on"),
+                                ),
+                                instanceId = "inst-2",
+                            ),
+                        ),
+                    ),
+                ),
+                activeConfigurationId = cfgId,
+            ),
+        ) as RunPlanResult.Success).plan
+
+        val sessionId = "sess-multi-ack"
+        val stamps = RunPlanBuilder.buildTaskConfigStamps(sessionId, plan)
+        assertEquals(2, stamps.size)
+        assertEquals("inst-1", stamps[0].taskInstanceId)
+        assertEquals(1, stamps[0].sequence)
+        assertEquals("inst-2", stamps[1].taskInstanceId)
+        assertEquals(2, stamps[1].sequence)
+
+        val events = mutableListOf<PiConfigAckEvent>()
+        val hardRejects = mutableListOf<PiConfigAckEvent>()
+        val (logStore, logRows) = fakeLogStore(testScheduler)
+        val hook = SqliteRunTelemetryHook(
+            logStore = logStore,
+            scope = backgroundScope,
+            clock = { 1_700_000_000_000L },
+            onHardReject = { hardRejects += it },
+        )
+        val engaged = hook.engage(
+            RunContext(
+                trigger = RunTrigger.Manual,
+                runMode = RunMode.BACKGROUND,
+                plan = plan,
+                journal = DiscardingRunJournal,
+                executionId = sessionId,
+            ),
+        ) as EngageResult.Engaged
+
+        // 1. 乱序（seq=2 在 seq=1 之前到达）-> 触发 OutOfOrder 硬拒绝
+        val actual2 = Json.parseToJsonElement(stamps[1].expectedSemanticJson) as JsonObject
+        val outOfOrderAck = PiConfigAck(
+            schemaVersion = 2,
+            sessionId = sessionId,
+            taskInstanceId = "inst-2",
+            taskName = "PetitCoastalFishing",
+            action = "PetitCoastalFishing",
+            sequence = 2,
+            appliedConfigHash = stamps[1].configHash,
+            semanticHash = stamps[1].semanticHash,
+            accepted = true,
+            actualValues = actual2,
+        )
+        assertTrue(PiConfigAckBus.onAckLine(buildAckLine(outOfOrderAck)))
+        assertTrue(hardRejects.any { it is PiConfigAckEvent.OutOfOrder && it.errorCode == PiConfigErrorCode.CONFIG_ACK_OUT_OF_ORDER })
+
+        // 2. 正常顺序 seq=1 到达 -> Verified；随后完全一致的重复包 -> 幂等 Duplicate（不追加硬拒绝）
+        val actual1 = Json.parseToJsonElement(stamps[0].expectedSemanticJson) as JsonObject
+        val validAck1 = PiConfigAck(
+            schemaVersion = 2,
+            sessionId = sessionId,
+            taskInstanceId = "inst-1",
+            taskName = "PetitCoastalFishing",
+            action = "PetitCoastalFishing",
+            sequence = 1,
+            appliedConfigHash = stamps[0].configHash,
+            semanticHash = stamps[0].semanticHash,
+            accepted = true,
+            actualValues = actual1,
+            appliedSummary = "patrol_only=true,use_map=false",
+        )
+        val rejectsBeforeValid1 = hardRejects.size
+        assertTrue(PiConfigAckBus.onAckLine(buildAckLine(validAck1)))
+        assertTrue(PiConfigAckBus.onAckLine(buildAckLine(validAck1)))
+        assertEquals(rejectsBeforeValid1, hardRejects.size)
+
+        // 3. 冲突重复包（同 seq=1 但 actualValues 漂移为 patrol_only=false）-> 硬拒绝
+        val driftedActual = Json.parseToJsonElement(
+            stamps[0].expectedSemanticJson.replace("\"patrol_only\":true", "\"patrol_only\":false"),
+        ) as JsonObject
+        val conflictingDup = validAck1.copy(
+            semanticHash = PiPipelineDeepMerger.computeSemanticHash(driftedActual),
+            actualValues = driftedActual,
+        )
+        assertTrue(PiConfigAckBus.onAckLine(buildAckLine(conflictingDup)))
+        assertEquals(rejectsBeforeValid1 + 1, hardRejects.size)
+        assertTrue(hardRejects.last() is PiConfigAckEvent.Duplicate)
+
+        // 4. 错实例串用（未知 taskInstanceId）-> WrongInstance 硬拒绝
+        val wrongInstAck = validAck1.copy(taskInstanceId = "inst-foreign")
+        assertTrue(PiConfigAckBus.onAckLine(buildAckLine(wrongInstAck)))
+        assertTrue(hardRejects.last() is PiConfigAckEvent.WrongInstance)
+
+        // 5. C++ 实际解析值回落 patrol_only=false（即使伪造了合法 semanticHash 也会被独立重算抓出）-> Rejected 硬拒绝
+        val forgedHashAck2 = PiConfigAck(
+            schemaVersion = 2,
+            sessionId = sessionId,
+            taskInstanceId = "inst-2",
+            taskName = "PetitCoastalFishing",
+            action = "PetitCoastalFishing",
+            sequence = 2,
+            appliedConfigHash = stamps[1].configHash,
+            semanticHash = stamps[1].semanticHash,
+            accepted = true,
+            actualValues = driftedActual,
+        )
+        assertTrue(PiConfigAckBus.onAckLine(buildAckLine(forgedHashAck2)))
+        assertTrue(hardRejects.last() is PiConfigAckEvent.Rejected)
+        assertEquals(PiConfigErrorCode.CONFIG_SEMANTIC_HASH_MISMATCH, hardRejects.last().errorCode)
+
+        // 6. 日志与 RunLogComposer 屏蔽协议行
+        runCurrent()
+        val composer = RunLogComposer(onMetric = null)
+        assertNull(composer.compose(RunnerEvent.AgentOutput(buildAckLine(validAck1), fromStderr = false), 1L, 100L, RunLogContext()))
+        assertTrue("Expected INFO ack for inst-1, logRows=$logRows", logRows.any { it.module == MODULE_CONFIG_ACK && it.level == LogLevel.INFO && it.taskId == "inst-1" })
+        assertTrue("Expected ERROR semantic hash mismatch, logRows=$logRows", logRows.any { it.module == MODULE_CONFIG_ACK && it.level == LogLevel.ERROR && it.message.contains(PiConfigErrorCode.CONFIG_SEMANTIC_HASH_MISMATCH) })
+
+        engaged.release.invoke(RunEndReason.Ran(ExecutionResult.Completed(emptyList())))
+        assertFalse(PiConfigAckBus.hasSession(sessionId))
+        assertTrue(events.isEmpty())
+    }
+
+    @Test
+    fun ackTimeoutAndCppRejectTriggerAsyncStopWithoutBlockingEngage() = runTest(testDispatcher) {
+        val def = coastalDefinition()
+        val cfgId = RunConfigurationId("timeout-cfg")
+        val store = InMemoryUserConfigurationStore(
+            UserConfiguration(
+                initialized = true,
+                configurations = listOf(
+                    RunConfiguration(
+                        id = cfgId,
+                        name = "超时验收",
+                        tasks = listOf(
+                            ConfiguredTask(
+                                taskName = "PetitCoastalFishing",
+                                enabled = true,
+                                optionValues = mapOf(
+                                    "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
+                                    "CoastalFish_UseMap" to OptionValue.SingleCase("off"),
+                                ),
+                                instanceId = "inst-timeout",
+                            ),
+                        ),
+                    ),
+                ),
+                activeConfigurationId = cfgId,
+            ),
+        )
+        val runner = CapturingRunnerPort()
+        val (logStore, logRows) = fakeLogStore(testScheduler)
+        val hook = SqliteRunTelemetryHook(
+            logStore = logStore,
+            scope = backgroundScope,
+            clock = { 1_700_000_000_000L },
+            ackTimeoutMs = 50L,
+        )
+        val launcher = RunLauncher(
+            projectRepository = FakeProjectRepository(ProjectState.Ready(def, emptyList())),
+            configurationStore = store,
+            runnerPort = runner,
+            prechecks = emptyList(),
+            hooks = listOf(hook),
+            runMode = { RunMode.BACKGROUND },
+            scope = backgroundScope,
+            journal = DiscardingRunJournal,
+            renderText = { (it as? UiText.Verbatim)?.value ?: "<res>" },
+            releaseDispatcher = testDispatcher,
+            requirePatrolOnlyLock = { true },
+        )
+
+        // engage 与 launch 立即返回 Started（绝不阻塞同步 Action 等待回执日志）
+        assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Manual))
+        assertEquals(0, runner.stopCount.get())
+
+        // 推进虚拟时间 60ms 仍未收到回执 -> 异步超时触发硬熔断 stop() 并记录 CONFIG_ACK_TIMEOUT
+        advanceTimeBy(60L)
+        runCurrent()
+        assertEquals(1, runner.stopCount.get())
+        assertTrue(logRows.any { it.module == MODULE_CONFIG_ACK && it.level == LogLevel.ERROR && it.message.contains(PiConfigErrorCode.CONFIG_ACK_TIMEOUT) })
+
+        // 再验证 C++ 本地首触前拒收（accepted=false）同样触发异步 stop()
+        val runner2 = CapturingRunnerPort()
+        val (logStore2, logRows2) = fakeLogStore(testScheduler)
+        val hook2 = SqliteRunTelemetryHook(
+            logStore = logStore2,
+            scope = backgroundScope,
+            clock = { 1_700_000_000_000L },
+            ackTimeoutMs = 5_000L,
+        )
+        val launcher2 = RunLauncher(
+            projectRepository = FakeProjectRepository(ProjectState.Ready(def, emptyList())),
+            configurationStore = store,
+            runnerPort = runner2,
+            prechecks = emptyList(),
+            hooks = listOf(hook2),
+            runMode = { RunMode.BACKGROUND },
+            scope = backgroundScope,
+            journal = DiscardingRunJournal,
+            renderText = { (it as? UiText.Verbatim)?.value ?: "<res>" },
+            releaseDispatcher = testDispatcher,
+            requirePatrolOnlyLock = { true },
+        )
+        assertEquals(RunLaunchResult.Started, launcher2.launch(RunTrigger.Manual))
+        val (execId2, plan2) = runner2.startedPlans.single()
+        val stamp2 = plan2.tasks.single().pipelineOverrides.single()["PetitCoastalFishing"]!!
+            .jsonObject["custom_action_param"]!!.jsonObject["_petit_stamp"]!!.jsonObject
+        val cppRejectAck = PiConfigAck(
+            schemaVersion = 2,
+            sessionId = execId2,
+            taskInstanceId = "inst-timeout",
+            taskName = "PetitCoastalFishing",
+            action = "PetitCoastalFishing",
+            sequence = 1,
+            appliedConfigHash = stamp2["configHash"]!!.jsonPrimitive.content,
+            semanticHash = stamp2["semanticHash"]!!.jsonPrimitive.content,
+            accepted = false,
+            rejectCode = PiConfigErrorCode.CONFIG_PATROL_ONLY_VIOLATION,
+            rejectReason = "C++ pre-touch gate rejected patrol_only=false",
+        )
+        assertTrue(PiConfigAckBus.onAckLine(buildAckLine(cppRejectAck)))
+        runCurrent()
+        assertEquals(1, runner2.stopCount.get())
+        assertNotNull(
+            logRows2.firstOrNull {
+                it.module == MODULE_CONFIG_ACK &&
+                    it.level == LogLevel.ERROR &&
+                    it.message.contains(PiConfigErrorCode.CONFIG_PATROL_ONLY_VIOLATION)
+            },
+        )
+    }
+
+    @Test
+    fun precedingNonCustomTaskWithoutAckDoesNotFalseTriggerOutOfOrderOnCoastalFishingSeq2() = runTest(testDispatcher) {
+        val baseDef = coastalDefinition()
+        val defWithNonCustom = baseDef.copy(
+            tasks = listOf(
+                TaskDefinition(
+                    name = "NonCustomPrep",
+                    entry = "NonCustomPrepEntry",
+                    label = "普通前置任务",
+                    description = null,
+                    groups = emptyList(),
+                    optionNames = emptyList(),
+                    pipelineOverride = JsonObject(emptyMap()),
+                    controllers = listOf("petit_android"),
+                    resources = emptyList(),
+                    defaultCheck = true,
+                ),
+            ) + baseDef.tasks,
+        )
+        val cfgId = RunConfigurationId("mixed-seq-cfg")
+        val store = InMemoryUserConfigurationStore(
+            UserConfiguration(
+                initialized = true,
+                configurations = listOf(
+                    RunConfiguration(
+                        id = cfgId,
+                        name = "前置普通任务+纯巡逻",
+                        tasks = listOf(
+                            ConfiguredTask(
+                                taskName = "NonCustomPrep",
+                                enabled = true,
+                                instanceId = "inst-prep-1",
+                            ),
+                            ConfiguredTask(
+                                taskName = "PetitCoastalFishing",
+                                enabled = true,
+                                optionValues = mapOf(
+                                    "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
+                                    "CoastalFish_UseMap" to OptionValue.SingleCase("off"),
+                                ),
+                                instanceId = "inst-coastal-2",
+                            ),
+                        ),
+                    ),
+                ),
+                activeConfigurationId = cfgId,
+            ),
+        )
+        val runner = CapturingRunnerPort()
+        val (logStore, logRows) = fakeLogStore(testScheduler)
+        val hardRejects = mutableListOf<PiConfigAckEvent>()
+        val hook = SqliteRunTelemetryHook(
+            logStore = logStore,
+            scope = backgroundScope,
+            clock = { 1_700_000_000_000L },
+            ackTimeoutMs = 5_000L,
+            onHardReject = { hardRejects += it },
+        )
+        val launcher = RunLauncher(
+            projectRepository = FakeProjectRepository(ProjectState.Ready(defWithNonCustom, emptyList())),
+            configurationStore = store,
+            runnerPort = runner,
+            prechecks = emptyList(),
+            hooks = listOf(hook),
+            runMode = { RunMode.BACKGROUND },
+            scope = backgroundScope,
+            journal = DiscardingRunJournal,
+            renderText = { (it as? UiText.Verbatim)?.value ?: "<res>" },
+            releaseDispatcher = testDispatcher,
+            requirePatrolOnlyLock = { true },
+        )
+
+        assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Manual))
+        val (execId, dispatchedPlan) = runner.startedPlans.single()
+        val prepTask = dispatchedPlan.tasks[0]
+        val coastalTask = dispatchedPlan.tasks[1]
+
+        // 普通任务不注戳且 expectsAck=false，巡逻任务 seq=2 携带合法 _petit_stamp
+        assertTrue(prepTask.pipelineOverrides.isEmpty())
+        val coastalParam = coastalTask.pipelineOverrides.single()["PetitCoastalFishing"]!!
+            .jsonObject["custom_action_param"]!!.jsonObject
+        val stampObj = coastalParam["_petit_stamp"]!!.jsonObject
+        assertEquals(2, stampObj["sequence"]!!.jsonPrimitive.int)
+        assertEquals("inst-coastal-2", stampObj["taskInstanceId"]!!.jsonPrimitive.content)
+
+        val expectedStamps = RunPlanBuilder.buildTaskConfigStamps(execId, dispatchedPlan)
+        assertFalse(expectedStamps[0].expectsAck)
+        assertTrue(expectedStamps[1].expectsAck)
+
+        val actualValues = Json.parseToJsonElement(expectedStamps[1].expectedSemanticJson) as JsonObject
+        val ackSeq2 = PiConfigAck(
+            schemaVersion = 2,
+            sessionId = execId,
+            taskInstanceId = "inst-coastal-2",
+            taskName = "PetitCoastalFishing",
+            action = "PetitCoastalFishing",
+            sequence = 2,
+            appliedConfigHash = stampObj["configHash"]!!.jsonPrimitive.content,
+            semanticHash = stampObj["semanticHash"]!!.jsonPrimitive.content,
+            accepted = true,
+            actualValues = actualValues,
+            appliedSummary = "patrol_only=true,use_map=false",
+        )
+        assertTrue(PiConfigAckBus.onAckLine(buildAckLine(ackSeq2)))
+        runCurrent()
+
+        // 前置非自定义任务未发回执，seq=2 合法回执必须判 Verified，绝不误判 CONFIG_ACK_OUT_OF_ORDER 或触发 stop()
+        assertTrue("Expected zero hard rejects, got $hardRejects", hardRejects.isEmpty())
+        assertEquals(0, runner.stopCount.get())
+        assertTrue(
+            logRows.any {
+                it.module == MODULE_CONFIG_ACK &&
+                    it.level == LogLevel.INFO &&
+                    it.taskId == "inst-coastal-2"
+            },
+        )
+        runner.finishNormally()
+        runCurrent()
+    }
+}

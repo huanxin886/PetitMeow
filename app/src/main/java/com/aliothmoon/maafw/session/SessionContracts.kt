@@ -29,6 +29,7 @@ import com.aliothmoon.maafw.project.PiInstallState
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.ConfirmToken
 import com.aliothmoon.maafw.runner.DisplayResolution
+import com.aliothmoon.maafw.runner.PatrolRunSummary
 import com.aliothmoon.maafw.runner.ResolutionPreset
 import com.aliothmoon.maafw.runner.ResolutionPresets
 import com.aliothmoon.maafw.runner.RunnerPhase
@@ -64,6 +65,8 @@ data class SessionUiState(
     val welcomePrompt: List<String> = emptyList(),
     val environment: ResolvedEnvironment? = null,
     val sessionDiagnostics: List<Diagnostic> = emptyList(),
+    /** 当前激活方案中海岸巡逻任务的归一化运行摘要（纯巡逻/地图开关/模式/时限/模型/触控后端）。 */
+    val patrolRunSummaries: List<PatrolRunSummary> = emptyList(),
     val runner: RunnerState = RunnerState(),
     val themeMode: ThemeMode = ThemeMode.System,
     val themeStyle: ThemeStyle = ThemeStyle.DEFAULT,

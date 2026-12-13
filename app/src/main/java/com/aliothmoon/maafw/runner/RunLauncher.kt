@@ -2,20 +2,28 @@ package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.config.ConfigurationResolver
 import com.aliothmoon.maafw.config.UserConfigurationStore
+import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.domain.Diagnostic
 import com.aliothmoon.maafw.domain.OptionValue
-import com.aliothmoon.maafw.dataset.DatasetCaptureBus
+import com.aliothmoon.maafw.domain.RunConfiguration
 import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.i18n.AppLocales
 import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.i18n.uiTextFromFramework
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
+import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
+import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -30,9 +38,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import timber.log.Timber
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 执行期间把 app 进程钉住的手段
@@ -110,7 +119,7 @@ sealed interface WhenBusy {
 }
 
 /**
- * 发起一轮执行的编排：检查 → 改环境 → 投递 → 受理后补挂 → 等结束 → 逆序收尾
+ * 发起一轮执行的编排：检查 → 改环境 → S1 首触前预检与注戳 → 投递 → 受理后补挂 → 等结束 → 逆序收尾
  *
  * 落在进程级而不是 ViewModel 级：这几步没有一步需要 UI 状态，而定时触发落在 Service 里，
  * 那里既没有 ViewModelStoreOwner 也拿不到 Activity 作用域的 SessionViewModel
@@ -149,6 +158,12 @@ class RunLauncher(
      * 测试注入 testDispatcher，让虚拟时间能接管。
      */
     private val releaseDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** 验收模式纯巡逻硬锁开关：开启时任何 `patrol_only=false` 配置均在首次触控前硬拒绝。 */
+    private val requirePatrolOnlyLock: () -> Boolean = { false },
+    /** 可选触控后端显示文案（供运行摘要与诊断日志呈现）。 */
+    private val touchBackendLabel: (() -> String)? = null,
+    /** 可选实际模型显示文案（供运行摘要与诊断日志呈现）。 */
+    private val actualModelLabel: (() -> String)? = null,
 ) {
 
     /** 只护投递这一段，不护整轮；运行中的第二次 Start 由 RunnerPort 拒 */
@@ -279,6 +294,21 @@ class RunLauncher(
                 is RunPlanResult.Success -> built.plan
             }
 
+            // S1 L1 首触前硬校验：校验纯巡逻锁、无地图一致、类型范围与实例唯一，违约在 runnerPort.start 之前硬拒绝（0 触控）
+            val targetRunConfig = config.configuration(targetId)
+            val preflightFailure = verifyPreDispatchConfigGuard(
+                plan = plan,
+                runConfig = targetRunConfig,
+                basePipelineNodes = basePipelineNodes,
+                enforcePatrolOnlyLock = requirePatrolOnlyLock(),
+            )
+            if (preflightFailure != null) {
+                return RunLaunchResult.Blocked(
+                    reason = uiTextFromFramework("[${preflightFailure.errorCode}] ${preflightFailure.detail}"),
+                    source = BlockSource.Precheck(CONFIG_PREFLIGHT_PRECHECK_ID),
+                )
+            }
+
             val ctx = RunContext(trigger, runMode(), plan, acknowledged, signals, progress, journal)
             runPrechecks(ctx)?.let { return it }
 
@@ -295,32 +325,72 @@ class RunLauncher(
                 return halt.toBlocked()
             }
 
-            val dispatchPlan = if (basePipelineNodes.isEmpty()) {
-                plan
-            } else {
-                plan.copy(
-                    tasks = plan.tasks.map { task ->
-                        val stamp = PiPipelineDeepMerger.stampTaskOverride(
-                            sessionId = ctx.executionId,
-                            taskName = task.taskName,
+            val stamps = RunPlanBuilder.buildTaskConfigStamps(
+                sessionId = ctx.executionId,
+                plan = plan,
+                basePipelineNodes = basePipelineNodes,
+                requirePatrolOnlyResolver = { task ->
+                    resolveRequirePatrolOnly(
+                        task = task,
+                        runConfig = targetRunConfig,
+                        basePipelineNodes = basePipelineNodes,
+                        enforcePatrolOnlyLock = requirePatrolOnlyLock(),
+                    )
+                },
+            )
+            // 若已由 SqliteRunTelemetryHook 注册，则同步含 basePipelineNodes 的权威 expectsAck/戳记；
+            // 若未挂载 Hook（精简测试或无库降级），由编排层兜底注册回执会话以保 L3 熔断生效
+            if (PiConfigAckBus.hasSession(ctx.executionId)) {
+                PiConfigAckBus.syncSessionStamps(ctx.executionId, stamps)
+            } else if (stamps.isNotEmpty()) {
+                PiConfigAckBus.registerSessionV2(
+                    sessionId = ctx.executionId,
+                    stamps = stamps,
+                    onEvent = {},
+                )
+            }
+            // 挂接 L3 配置回执硬拒绝熔断：收到 C++ 拒收、错实例、乱序、语义漂移或超时立即异步停机，绝不阻塞同步 Action
+            val abortRequested = AtomicBoolean(false)
+            PiConfigAckBus.attachHardRejectHandler(ctx.executionId) { event ->
+                val code = event.errorCode ?: PiConfigErrorCode.CONFIG_ACK_REJECTED
+                Timber.e("Config ACK hard-reject [%s] on %s: %s", code, ctx.executionId, event.reason)
+                journal.warn(ctx.executionId, uiTextFromFramework("[$code] ${event.reason}"))
+                if (abortRequested.compareAndSet(false, true)) {
+                    scope.launch(releaseDispatcher) {
+                        runCatching { runnerPort.stop() }
+                            .onFailure { Timber.w(it, "stop after config ack hard-reject failed") }
+                    }
+                }
+            }
+            engaged.addLast(Release { PiConfigAckBus.unregisterSession(ctx.executionId) })
+            val dispatchPlan = plan.copy(
+                tasks = plan.tasks.mapIndexed { index, task ->
+                    val stamp = stamps[index]
+                    task.copy(
+                        pipelineOverrides = PiPipelineDeepMerger.injectStampIntoOverrides(
+                            baseNodes = basePipelineNodes,
                             entryNode = task.entry,
                             mergedOverrides = task.pipelineOverrides,
-                        )
-                        task.copy(
-                            pipelineOverrides = PiPipelineDeepMerger.injectStampIntoOverrides(
-                                baseNodes = basePipelineNodes,
-                                entryNode = task.entry,
-                                mergedOverrides = task.pipelineOverrides,
-                                stamp = stamp,
-                            ),
-                        )
-                    },
-                )
+                            stamp = stamp,
+                        ),
+                    )
+                },
+            )
+
+            // 记录本次巡逻运行摘要（纯巡逻开关 / 是否禁用地图 / 往返单程 / 有效时限 / 实际模型 / 触控后端）
+            val patrolSummaries = RunPlanBuilder.summarizePatrolRun(
+                plan = plan,
+                touchBackendOverride = touchBackendLabel?.invoke(),
+                actualModelOverride = actualModelLabel?.invoke(),
+            )
+            for (summary in patrolSummaries) {
+                Timber.i("Patrol run summary (%s): %s", summary.taskInstanceId, summary.toDisplayLine())
             }
 
             when (val command = runnerPort.start(dispatchPlan, ctx.executionId)) {
                 RunnerCommandResult.Accepted -> accepted = true
                 is RunnerCommandResult.Rejected -> {
+                    PiConfigAckBus.unregisterSession(ctx.executionId)
                     finalize(engaged, RunEndReason.NotRun(NotRunCause.Rejected, command.reason, command.error))
                     return RunLaunchResult.Rejected(command.reason, command.error)
                 }
@@ -341,7 +411,7 @@ class RunLauncher(
             val pending = engaged.toList()
             engaged.clear()
             val label = logLabel(trigger, configurationId)
-            settling.set(scope.launch { awaitSettledThenFinalize(pending, label) })
+            settling.set(scope.launch { awaitSettledThenFinalize(pending, label, ctx.executionId) })
             return RunLaunchResult.Started
         } catch (cancellation: CancellationException) {
             // Accepted 之后取消：远端已经在跑，只回滚 engage 会留下无日志、无收尾钩子的孤儿轮。
@@ -357,7 +427,7 @@ class RunLauncher(
                     scope.launch {
                         runCatching { runnerPort.stop() }
                             .onFailure { Timber.w(it, "stop after cancelled launch failed") }
-                        awaitSettledThenFinalize(pending, label)
+                        awaitSettledThenFinalize(pending, label, null)
                     },
                 )
             } else {
@@ -367,6 +437,98 @@ class RunLauncher(
         } finally {
             gate.unlock()
         }
+    }
+
+    private data class PreflightFailure(
+        val errorCode: String,
+        val detail: String,
+    )
+
+    private fun verifyPreDispatchConfigGuard(
+        plan: RunPlan,
+        runConfig: RunConfiguration?,
+        basePipelineNodes: Map<String, JsonObject>,
+        enforcePatrolOnlyLock: Boolean,
+    ): PreflightFailure? {
+        val seenInstances = HashSet<String>()
+        for (task in plan.tasks) {
+            if (task.taskInstanceId.isBlank() || !seenInstances.add(task.taskInstanceId)) {
+                return PreflightFailure(
+                    errorCode = PiConfigErrorCode.CONFIG_ACK_WRONG_INSTANCE,
+                    detail = "Duplicate or blank taskInstanceId '${task.taskInstanceId}' on ${task.taskName}",
+                )
+            }
+            val effectiveParam = PiPipelineDeepMerger.extractEffectiveCustomActionParam(
+                baseNodes = basePipelineNodes,
+                entryNode = task.entry,
+                mergedOverrides = task.pipelineOverrides,
+            ) ?: return PreflightFailure(
+                errorCode = PiConfigErrorCode.CONFIG_INVALID_JSON,
+                detail = "custom_action_param for ${task.entry} (${task.taskInstanceId}) is not a valid JSON object",
+            )
+            if (task.entry != PiPipelineDeepMerger.ACTION_COASTAL_FISHING) continue
+
+            val requirePatrolOnly = resolveRequirePatrolOnly(
+                task = task,
+                runConfig = runConfig,
+                basePipelineNodes = basePipelineNodes,
+                enforcePatrolOnlyLock = enforcePatrolOnlyLock,
+            )
+            when (
+                val normalized = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+                    action = task.entry,
+                    customActionParam = effectiveParam,
+                    requirePatrolOnly = requirePatrolOnly,
+                )
+            ) {
+                is PiNormalizedConfigResult.Rejected -> return PreflightFailure(
+                    errorCode = normalized.errorCode,
+                    detail = "${task.taskName} (${task.taskInstanceId}): ${normalized.detail}",
+                )
+
+                is PiNormalizedConfigResult.Valid -> {
+                    // 反向核对显式用户/验收选项未被错误回落覆盖（如 CoastalFish_UseMap=off 必须落成 use_map=false）
+                    val configuredTask = runConfig?.tasks?.firstOrNull { it.instanceId == task.taskInstanceId }
+                    val explicitUseMap = (configuredTask?.optionValues?.get(ConfigurationResolver.OPTION_COASTAL_USE_MAP) as? OptionValue.SingleCase)?.case
+                    val actualUseMap = (normalized.normalizedExpected["use_map"] as? JsonPrimitive)?.booleanOrNull
+                    if (explicitUseMap == "off" && actualUseMap != false) {
+                        return PreflightFailure(
+                            errorCode = PiConfigErrorCode.CONFIG_FALLBACK_REJECTED,
+                            detail = "${task.taskName} (${task.taskInstanceId}): CoastalFish_UseMap=off fell back to use_map=$actualUseMap",
+                        )
+                    }
+                    val explicitPatrol = (configuredTask?.optionValues?.get(ConfigurationResolver.OPTION_COASTAL_PATROL_ONLY) as? OptionValue.SingleCase)?.case
+                    val actualPatrol = (normalized.normalizedExpected["patrol_only"] as? JsonPrimitive)?.booleanOrNull
+                    if (explicitPatrol == "on" && actualPatrol != true) {
+                        return PreflightFailure(
+                            errorCode = PiConfigErrorCode.CONFIG_PATROL_ONLY_VIOLATION,
+                            detail = "${task.taskName} (${task.taskInstanceId}): CoastalFish_PatrolOnly=on fell back to patrol_only=$actualPatrol",
+                        )
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun resolveRequirePatrolOnly(
+        task: RuntimeTask,
+        runConfig: RunConfiguration?,
+        basePipelineNodes: Map<String, JsonObject>,
+        enforcePatrolOnlyLock: Boolean,
+    ): Boolean? {
+        if (task.entry != PiPipelineDeepMerger.ACTION_COASTAL_FISHING) return null
+        if (enforcePatrolOnlyLock) return true
+        val configuredTask = runConfig?.tasks?.firstOrNull { it.instanceId == task.taskInstanceId }
+        val explicitPatrol = (configuredTask?.optionValues?.get(ConfigurationResolver.OPTION_COASTAL_PATROL_ONLY) as? OptionValue.SingleCase)?.case
+        if (explicitPatrol == "on") return true
+        if (explicitPatrol == "off") return false
+        val basePatrol = (basePipelineNodes[task.entry]?.get("custom_action_param") as? JsonObject)
+            ?.get("patrol_only")
+            ?.let { it as? JsonPrimitive }
+            ?.takeIf { !it.isString }
+            ?.booleanOrNull
+        return if (basePatrol == true) true else null
     }
 
     /**
@@ -566,7 +728,11 @@ class RunLauncher(
         fun toBlocked() = RunLaunchResult.Blocked(reason, BlockSource.Hook(hookId, cause.cause), cause.error)
     }
 
-    private suspend fun awaitSettledThenFinalize(pending: List<Release>, label: String) {
+    private suspend fun awaitSettledThenFinalize(
+        pending: List<Release>,
+        label: String,
+        executionId: String?,
+    ) {
         // 任务正常跑 15 分钟还是 24 小时由它自己决定，这里绝不能套收尾期限。
         // 上一版直接拿 settleTimeoutMs 包住整个等待，Anyrun > 60s 的正常任务都会被判失败，
         // 再被 CloseTargetAppHook / AutoSleepHook 当成失败收尾——那是在 60 秒时把游戏杀掉。
@@ -591,6 +757,9 @@ class RunLauncher(
         }
         if (result is ExecutionResult.Failed) {
             Timber.e("run %s failed: %s", label, renderText(result.reason))
+        }
+        if (executionId != null) {
+            PiConfigAckBus.unregisterSession(executionId)
         }
         finalize(ArrayDeque(pending), RunEndReason.Ran(result))
     }
@@ -627,19 +796,21 @@ class RunLauncher(
         }
     }
 
-    private companion object {
-        const val RELEASE_TIMEOUT_MS = 10_000L
+    companion object {
+        const val CONFIG_PREFLIGHT_PRECHECK_ID = "s1-config-preflight"
+
+        private const val RELEASE_TIMEOUT_MS = 10_000L
 
         /** 一轮结束后等收尾 / 回落 Idle 的硬上限：超时按失败收尾，不能让 settling 永久悬着 */
-        const val SETTLE_TIMEOUT_MS = 60_000L
+        private const val SETTLE_TIMEOUT_MS = 60_000L
 
         /** 闹钟重投的间隔是秒级，记这么多足够，也不至于无限长 */
-        const val HANDLED_HISTORY = 32
+        private const val HANDLED_HISTORY = 32
 
-        const val REDEEM_TASK_NAME = "PetitRedeemCodes"
-        const val REDEEM_CUSTOM_OPTION = "Redeem_CustomCodes"
-        const val REDEEM_CUSTOM_FIELD = "custom_codes"
-        val REDEEM_SPLIT_REGEX = Regex("[,\uFF0C\uFF1B;\\s]+")
+        private const val REDEEM_TASK_NAME = "PetitRedeemCodes"
+        private const val REDEEM_CUSTOM_OPTION = "Redeem_CustomCodes"
+        private const val REDEEM_CUSTOM_FIELD = "custom_codes"
+        private val REDEEM_SPLIT_REGEX = Regex("[,\uFF0C\uFF1B;\\s]+")
 
         fun mergeExtraRedeemCodes(
             config: UserConfiguration,

@@ -37,6 +37,15 @@ object ConfigurationResolver {
 
     private const val MAX_OPTION_DEPTH = 8
 
+    /**
+     * 安全/模式锁类选项禁止从历史 `rememberedTaskOptions` 跨实例继承：
+     * 防止旧用户方案里残留的 `CoastalFish_PatrolOnly=off` 污染新建验收方案、预设创建或重新添加的任务，
+     * 同时绝不覆写已保存旧方案中的原始选择。
+     */
+    const val OPTION_COASTAL_PATROL_ONLY = "CoastalFish_PatrolOnly"
+    const val OPTION_COASTAL_USE_MAP = "CoastalFish_UseMap"
+    val NON_INHERITED_REMEMBERED_OPTIONS: Set<String> = setOf(OPTION_COASTAL_PATROL_ONLY)
+
     fun resolve(definition: ProjectDefinition, config: UserConfiguration): ResolvedProjectSession {
         val diagnostics = mutableListOf<Diagnostic>()
 
@@ -142,6 +151,34 @@ object ConfigurationResolver {
     }
 
     /**
+     * 计算新建/重加任务实例的初始选项：
+     * 1. 剥离 [NON_INHERITED_REMEMBERED_OPTIONS] 的历史记忆，防止旧 `off` 污染新实例；
+     * 2. 对任务声明的此类安全锁选项显式写入 PI `defaultCase`（如 `CoastalFish_PatrolOnly=on`），
+     *    确保存盘重启后值仍显式锁定；
+     * 3. 最后叠加模板显式声明的 [explicitOptions]，保证预设显式值最高优先级。
+     */
+    fun initialOptionsForNewTask(
+        definition: ProjectDefinition,
+        taskName: String,
+        rememberedTaskOptions: Map<String, Map<String, OptionValue>> = emptyMap(),
+        explicitOptions: Map<String, OptionValue> = emptyMap(),
+    ): Map<String, OptionValue> {
+        val sanitizedRemembered = rememberedTaskOptions[taskName]
+            .orEmpty()
+            .filterKeys { it !in NON_INHERITED_REMEMBERED_OPTIONS }
+        val explicitDefaults = buildMap<String, OptionValue> {
+            val task = definition.task(taskName) ?: return@buildMap
+            for (optionName in task.optionNames) {
+                if (optionName !in NON_INHERITED_REMEMBERED_OPTIONS || optionName in explicitOptions) continue
+                val choice = definition.options[optionName] as? OptionDefinition.Choice ?: continue
+                val defaultCase = choice.defaultCase?.takeIf(String::isNotBlank) ?: continue
+                put(optionName, OptionValue.SingleCase(defaultCase))
+            }
+        }
+        return sanitizedRemembered + explicitDefaults + explicitOptions
+    }
+
+    /**
      * 创建瞬间复制模板，不保存模板引用
      * configurationName 空白/null 沿用 label；taskNames null = 全部，非 null 按声明序过滤
      */
@@ -163,7 +200,12 @@ object ConfigurationResolver {
                     // Android 跑不了的任务照样收进来（与模板一致），但默认不勾
                     val supported = definition.task(it.taskName)
                         ?.let { task -> isControllerSupported(definition, task) } ?: true
-                    val mergedOptions = rememberedTaskOptions[it.taskName].orEmpty() + it.optionValues
+                    val mergedOptions = initialOptionsForNewTask(
+                        definition = definition,
+                        taskName = it.taskName,
+                        rememberedTaskOptions = rememberedTaskOptions,
+                        explicitOptions = it.optionValues,
+                    )
                     ConfiguredTask(it.taskName, it.enabled && supported, mergedOptions)
                 },
         )

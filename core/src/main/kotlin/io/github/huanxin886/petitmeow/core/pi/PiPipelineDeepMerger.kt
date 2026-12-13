@@ -3,16 +3,61 @@ package io.github.huanxin886.petitmeow.core.pi
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import kotlin.math.floor
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.longOrNull
+
+/** S1 配置预检与回执稳定错误码（与 C++ Agent 首次触控前本地校验逐字对齐）。 */
+object PiConfigErrorCode {
+    const val CONFIG_INVALID_JSON = "CONFIG_INVALID_JSON"
+    const val CONFIG_TYPE_MISMATCH = "CONFIG_TYPE_MISMATCH"
+    const val CONFIG_OUT_OF_RANGE = "CONFIG_OUT_OF_RANGE"
+    const val CONFIG_INVALID_ENUM = "CONFIG_INVALID_ENUM"
+    const val CONFIG_PATROL_ONLY_VIOLATION = "CONFIG_PATROL_ONLY_VIOLATION"
+    const val CONFIG_SEMANTIC_HASH_MISMATCH = "CONFIG_SEMANTIC_HASH_MISMATCH"
+    const val CONFIG_ACK_WRONG_INSTANCE = "CONFIG_ACK_WRONG_INSTANCE"
+    const val CONFIG_ACK_OUT_OF_ORDER = "CONFIG_ACK_OUT_OF_ORDER"
+    const val CONFIG_ACK_DUPLICATE = "CONFIG_ACK_DUPLICATE"
+    const val CONFIG_ACK_TIMEOUT = "CONFIG_ACK_TIMEOUT"
+    const val CONFIG_ACK_REJECTED = "CONFIG_ACK_REJECTED"
+    const val CONFIG_ACK_MALFORMED = "CONFIG_ACK_MALFORMED"
+    const val CONFIG_ORT_SPINNING_VIOLATION = "CONFIG_ORT_SPINNING_VIOLATION"
+    const val CONFIG_FALLBACK_REJECTED = "CONFIG_FALLBACK_REJECTED"
+}
 
 class PiConfigAckMismatchException(
     message: String,
+    val errorCode: String = PiConfigErrorCode.CONFIG_SEMANTIC_HASH_MISMATCH,
 ) : IllegalStateException(message)
+
+/** 配置语义子集预检与归一化结果：严格区分原始请求值与归一化期望值，非法输入先硬拒绝而不静默钳位放行。 */
+sealed interface PiNormalizedConfigResult {
+    val action: String
+    val requestedValues: JsonObject
+
+    data class Valid(
+        override val action: String,
+        override val requestedValues: JsonObject,
+        val normalizedExpected: JsonObject,
+        val canonicalSemanticJson: String,
+        val semanticHash: String,
+        val requirePatrolOnly: Boolean? = null,
+    ) : PiNormalizedConfigResult
+
+    data class Rejected(
+        override val action: String,
+        val errorCode: String,
+        val detail: String,
+        override val requestedValues: JsonObject,
+    ) : PiNormalizedConfigResult
+}
 
 @Serializable
 data class PiRunConfigStamp(
@@ -21,6 +66,16 @@ data class PiRunConfigStamp(
     val entryNode: String,
     val configHash: String,
     val canonicalOverrideJson: String,
+    val schemaVersion: Int = PiPipelineDeepMerger.CONFIG_ACK_SCHEMA_VERSION,
+    val taskInstanceId: String = "",
+    val action: String = entryNode,
+    val sequence: Int = 1,
+    val semanticHash: String = "",
+    val requestedJson: String = "",
+    val expectedSemanticJson: String = "",
+    val requirePatrolOnly: Boolean? = null,
+    /** 与 [PiPipelineDeepMerger.willInjectStamp] 同源：仅真正注戳的自定义动作才期待 C++ 回执。 */
+    val expectsAck: Boolean = true,
 )
 
 @Serializable
@@ -30,16 +85,41 @@ data class PiConfigAck(
     val appliedConfigHash: String,
     val ortAllowSpinningDisabled: Boolean = true,
     val appliedSummary: String = "",
+    val schemaVersion: Int = 1,
+    val taskInstanceId: String = "",
+    val action: String = "",
+    val sequence: Int = 0,
+    val semanticHash: String = "",
+    val accepted: Boolean = true,
+    val rejectCode: String = "",
+    val rejectReason: String = "",
+    val actualValues: JsonObject? = null,
+    val runtimeMeta: JsonObject? = null,
 )
 
 /**
- * Prevents MaaFramework's whole-object replacement of `custom_action_param` from wiping base pipeline JSON fields
- * when a PI V2 `option` `pipeline_override` only touches a subset of keys.
+ * 防止 MaaFramework 对 `custom_action_param` 的整对象替换覆盖基础 pipeline 字段，
+ * 同时提供 S1 语义子集版本化归一化、SHA-256 戳记注入与 `@@PETIT:CONFIG_ACK@@` 核验。
  */
 object PiPipelineDeepMerger {
 
     const val PETIT_CONFIG_ACK_PREFIX = "@@PETIT:CONFIG_ACK@@"
     const val PETIT_STAMP_PARAM_KEY = "_petit_stamp"
+    const val CONFIG_ACK_SCHEMA_VERSION = 2
+    const val ACTION_COASTAL_FISHING = "PetitCoastalFishing"
+
+    private const val MAX_CATCHES_MIN = 0
+    private const val MAX_CATCHES_MAX = 200
+    private const val CUSTOM_CATCHES_MIN = 0
+    private const val CUSTOM_CATCHES_MAX = 999
+    private const val PATROL_MINUTES_MIN = 0.1
+    private const val PATROL_MINUTES_MAX = 180.0
+    private const val CUSTOM_DURATION_MINUTES_MIN = 0.0
+    private const val CUSTOM_DURATION_MINUTES_MAX = 1440.0
+    private const val UNBOUNDED_PATROL_SECONDS = 86_400
+    private const val MIN_PATROL_SECONDS = 6
+    private const val CONTOUR_OFFSET_MIN = 45.0
+    private const val CONTOUR_OFFSET_MAX = 220.0
 
     private val canonicalJson = Json {
         encodeDefaults = true
@@ -48,9 +128,50 @@ object PiPipelineDeepMerger {
         prettyPrint = false
     }
 
-    /**
-     * Loads all node objects across `<resourceDir>/pipeline/` JSON files (supporting PI V2 multi-path bundles).
-     */
+    /** 排除时间戳、戳记与哈希字段本身，避免易变元信息破坏跨端语义哈希一致性。 */
+    private val EXCLUDED_SEMANTIC_KEYS = setOf(
+        PETIT_STAMP_PARAM_KEY,
+        "timestamp",
+        "timestampMs",
+        "timestampEpochMs",
+        "timestamp_ms",
+        "wallTime",
+        "wallTimeEpochMs",
+        "wall_time",
+        "exportedAt",
+        "createdAt",
+        "updatedAt",
+        "configHash",
+        "appliedConfigHash",
+        "semanticHash",
+        "semantic_hash",
+        "config_hash",
+        "hash",
+        "sha256",
+    )
+
+    private val COASTAL_BOOL_FIELDS = setOf(
+        "patrol_only",
+        "use_map",
+        "auto_nav_to_coast",
+        "use_cached_map",
+        "auto_claim_footprints",
+        "custom_stop",
+        "use_onnx",
+        "auto_eat",
+        "ocr_catch_name",
+        "gentle_redline",
+        "avoid_competition",
+        "enable_menu_unstuck",
+        "enable_visit_unstuck",
+    )
+
+    private val VALID_PATROL_MODES = setOf("loop", "one_way", "single_pass")
+    private val LEGACY_SHORE_MODES = setOf("legacy_1d", "current", "no_sprint", "v0118", "v0117")
+    private val VALID_SHORE_MODES = LEGACY_SHORE_MODES + setOf("contour_2d", "contour_2d_walk")
+    private val VALID_TARGET_QUALITIES = setOf("all", "small", "medium", "large", "golden")
+
+    /** 加载所有 `<resourceDir>/pipeline/` JSON 节点，支持 PI V2 多路径合并。 */
     fun loadBasePipelineNodes(resourceDirs: List<File>): Map<String, JsonObject> {
         val mergedNodes = linkedMapOf<String, JsonObject>()
         for (resDir in resourceDirs) {
@@ -73,10 +194,7 @@ object PiPipelineDeepMerger {
         return mergedNodes
     }
 
-    /**
-     * Seeds any overridden node's `custom_action_param` / `custom_recognition_param` with its base pipeline JSON
-     * object first, then overlays all PI V2 option patches recursively so untouched base parameters survive intact.
-     */
+    /** 先用基础 pipeline 的 `custom_action_param` 垫底，再递归合并全部 PI V2 option patch。 */
     fun mergeWithBaseParams(
         baseNodes: Map<String, JsonObject>,
         optionPatches: List<JsonObject>,
@@ -111,11 +229,294 @@ object PiPipelineDeepMerger {
         return listOf(canonicalizeObject(JsonObject(enriched)))
     }
 
+    /**
+     * 提取目标入口节点最终生效的 `custom_action_param`。
+     * 若节点声明的 `custom_action_param` 非合法 JSON 对象则返回 null，交由上层硬拒绝。
+     */
+    fun extractEffectiveCustomActionParam(
+        baseNodes: Map<String, JsonObject>,
+        entryNode: String,
+        mergedOverrides: List<JsonObject>,
+    ): JsonObject? {
+        val baseNode = baseNodes[entryNode]
+        var result: JsonObject = when (val baseParam = baseNode?.get("custom_action_param")) {
+            null -> JsonObject(emptyMap())
+            is JsonObject -> baseParam
+            else -> return null
+        }
+        for (patch in mergedOverrides) {
+            val nodeEl = patch[entryNode] ?: continue
+            val nodeObj = nodeEl as? JsonObject ?: return null
+            if ("custom_action_param" !in nodeObj) continue
+            val paramEl = nodeObj["custom_action_param"]
+            if (paramEl !is JsonObject) return null
+            result = deepMergeObjects(result, paramEl)
+        }
+        return result
+    }
+
+    /**
+     * 对 `custom_action_param` 执行 S1 严格类型/范围/枚举校验并归一化到跨端统一语义子集。
+     * 任何非法类型、越界值、未知枚举或纯巡逻违约都在此硬拒绝，严禁静默钳位或回落后继续算哈希放行。
+     */
+    fun normalizeAndValidateActionParam(
+        action: String,
+        customActionParam: JsonObject,
+        requirePatrolOnly: Boolean? = null,
+    ): PiNormalizedConfigResult {
+        val requestedClean = stripNonSemanticFields(customActionParam)
+        if (action != ACTION_COASTAL_FISHING) {
+            val semantic = buildGenericSemanticSubset(action, requestedClean)
+            val canonical = encodeCanonicalObject(semantic)
+            return PiNormalizedConfigResult.Valid(
+                action = action,
+                requestedValues = canonicalizeObject(requestedClean),
+                normalizedExpected = semantic,
+                canonicalSemanticJson = canonical,
+                semanticHash = sha256Hex(canonical),
+                requirePatrolOnly = requirePatrolOnly,
+            )
+        }
+
+        // 1. 严格布尔类型校验（拒绝字符串 "true"/"false"、数字 0/1、null 或复合对象）
+        for (field in COASTAL_BOOL_FIELDS) {
+            if (field in requestedClean) {
+                parseStrictBoolean(requestedClean[field])
+                    ?: return rejected(
+                        action,
+                        PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+                        "field '$field' must be strict JSON boolean, got ${requestedClean[field]}",
+                        requestedClean,
+                    )
+            }
+        }
+
+        // 2. 严格整型/数值范围校验（先拒后算，禁止静默 clamp 放行）
+        val maxCatches = if ("max_catches" in requestedClean) {
+            parseStrictIntInRange(
+                element = requestedClean["max_catches"],
+                field = "max_catches",
+                min = MAX_CATCHES_MIN,
+                max = MAX_CATCHES_MAX,
+                action = action,
+                requestedClean = requestedClean,
+            ) ?: return rejectedIntResult(requestedClean["max_catches"], "max_catches", MAX_CATCHES_MIN, MAX_CATCHES_MAX, action, requestedClean)
+        } else {
+            20
+        }
+
+        val customTargetCatches = if ("custom_target_catches" in requestedClean) {
+            parseStrictIntInRange(
+                element = requestedClean["custom_target_catches"],
+                field = "custom_target_catches",
+                min = CUSTOM_CATCHES_MIN,
+                max = CUSTOM_CATCHES_MAX,
+                action = action,
+                requestedClean = requestedClean,
+            ) ?: return rejectedIntResult(requestedClean["custom_target_catches"], "custom_target_catches", CUSTOM_CATCHES_MIN, CUSTOM_CATCHES_MAX, action, requestedClean)
+        } else {
+            0
+        }
+
+        val patrolMinutes = if ("patrol_minutes" in requestedClean) {
+            parseStrictDoubleInRange(
+                element = requestedClean["patrol_minutes"],
+                min = PATROL_MINUTES_MIN,
+                max = PATROL_MINUTES_MAX,
+            ) ?: return rejectedDoubleResult(requestedClean["patrol_minutes"], "patrol_minutes", PATROL_MINUTES_MIN, PATROL_MINUTES_MAX, action, requestedClean)
+        } else {
+            15.0
+        }
+
+        val customMaxDurationMinutes = if ("custom_max_duration_minutes" in requestedClean) {
+            parseStrictDoubleInRange(
+                element = requestedClean["custom_max_duration_minutes"],
+                min = CUSTOM_DURATION_MINUTES_MIN,
+                max = CUSTOM_DURATION_MINUTES_MAX,
+            ) ?: return rejectedDoubleResult(
+                requestedClean["custom_max_duration_minutes"],
+                "custom_max_duration_minutes",
+                CUSTOM_DURATION_MINUTES_MIN,
+                CUSTOM_DURATION_MINUTES_MAX,
+                action,
+                requestedClean,
+            )
+        } else {
+            0.0
+        }
+
+        if ("contour_offset_px" in requestedClean) {
+            parseStrictDoubleInRange(
+                element = requestedClean["contour_offset_px"],
+                min = CONTOUR_OFFSET_MIN,
+                max = CONTOUR_OFFSET_MAX,
+            ) ?: return rejectedDoubleResult(
+                requestedClean["contour_offset_px"],
+                "contour_offset_px",
+                CONTOUR_OFFSET_MIN,
+                CONTOUR_OFFSET_MAX,
+                action,
+                requestedClean,
+            )
+        }
+
+        // 3. 严格枚举与字符串校验
+        val patrolMode = if ("patrol_mode" in requestedClean) {
+            val raw = parseStrictString(requestedClean["patrol_mode"])
+                ?: return rejected(
+                    action,
+                    PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+                    "field 'patrol_mode' must be string, got ${requestedClean["patrol_mode"]}",
+                    requestedClean,
+                )
+            if (raw !in VALID_PATROL_MODES) {
+                return rejected(
+                    action,
+                    PiConfigErrorCode.CONFIG_INVALID_ENUM,
+                    "unsupported patrol_mode '$raw'",
+                    requestedClean,
+                )
+            }
+            if (raw == "single_pass") "one_way" else raw
+        } else {
+            "loop"
+        }
+
+        val shoreRawKey = when {
+            "shore_mode" in requestedClean -> "shore_mode"
+            "contour_mode" in requestedClean -> "contour_mode"
+            "patrol_profile" in requestedClean -> "patrol_profile"
+            else -> null
+        }
+        val shoreMode = if (shoreRawKey != null) {
+            val raw = parseStrictString(requestedClean[shoreRawKey])
+                ?: return rejected(
+                    action,
+                    PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+                    "field '$shoreRawKey' must be string, got ${requestedClean[shoreRawKey]}",
+                    requestedClean,
+                )
+            if (raw !in VALID_SHORE_MODES) {
+                return rejected(
+                    action,
+                    PiConfigErrorCode.CONFIG_INVALID_ENUM,
+                    "unsupported $shoreRawKey '$raw'",
+                    requestedClean,
+                )
+            }
+            if (raw in LEGACY_SHORE_MODES) "legacy_1d" else "contour_2d"
+        } else {
+            "contour_2d"
+        }
+
+        if ("target_quality" in requestedClean) {
+            val rawQuality = parseStrictString(requestedClean["target_quality"])
+                ?: return rejected(
+                    action,
+                    PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+                    "field 'target_quality' must be string, got ${requestedClean["target_quality"]}",
+                    requestedClean,
+                )
+            if (rawQuality !in VALID_TARGET_QUALITIES) {
+                return rejected(
+                    action,
+                    PiConfigErrorCode.CONFIG_INVALID_ENUM,
+                    "unsupported target_quality '$rawQuality'",
+                    requestedClean,
+                )
+            }
+        }
+
+        // 4. 按 C++ PatrolFishingConfig 缺省与 S1 语义归一（与 #91/#93 逐字节对齐）
+        val patrolOnly = parseStrictBoolean(requestedClean["patrol_only"]) ?: false
+        if (requirePatrolOnly == true && !patrolOnly) {
+            return rejected(
+                action,
+                PiConfigErrorCode.CONFIG_PATROL_ONLY_VIOLATION,
+                "pure patrol lock requires patrol_only=true, got false",
+                requestedClean,
+            )
+        }
+
+        val useMap = parseStrictBoolean(requestedClean["use_map"]) ?: true
+        val rawAutoNavToCoast = parseStrictBoolean(requestedClean["auto_nav_to_coast"]) ?: true
+        val rawUseCachedMap = parseStrictBoolean(requestedClean["use_cached_map"]) ?: true
+        // C++ PatrolFishingConfig 默认 auto_claim_footprints = true（fishing.json 显式写 false）；
+        // 纯巡逻模式下强制归一为 false，禁止足迹领取干扰巡逻。
+        val rawAutoClaimFootprints = parseStrictBoolean(requestedClean["auto_claim_footprints"]) ?: true
+        val customStop = parseStrictBoolean(requestedClean["custom_stop"]) ?: false
+        val useOnnx = parseStrictBoolean(requestedClean["use_onnx"]) ?: true
+
+        val effectiveAutoClaimFootprints = if (patrolOnly) false else rawAutoClaimFootprints
+        val effectiveMaxCatches = when {
+            patrolOnly -> 0
+            customStop -> customTargetCatches
+            else -> maxCatches
+        }
+        val catchLimitActive = !patrolOnly && effectiveMaxCatches > 0
+        val effectivePatrolMinutes = if (customStop) {
+            if (customMaxDurationMinutes > 0.0) customMaxDurationMinutes else CUSTOM_DURATION_MINUTES_MAX
+        } else {
+            patrolMinutes
+        }
+        val effectivePatrolSeconds = roundHalfAwayFromZero(effectivePatrolMinutes * 60.0)
+            .coerceIn(MIN_PATROL_SECONDS, UNBOUNDED_PATROL_SECONDS)
+        val effectiveAutoNavToCoast = if (useMap) rawAutoNavToCoast else false
+        val effectiveUseCachedMap = if (useMap) rawUseCachedMap else false
+
+        // 15 键严格 ASCII 升序、零浮点，跨 Kotlin/C++ 逐字节一致
+        val semanticSubset = JsonObject(
+            linkedMapOf(
+                "action" to JsonPrimitive(ACTION_COASTAL_FISHING),
+                "auto_claim_footprints" to JsonPrimitive(effectiveAutoClaimFootprints),
+                "catch_limit_active" to JsonPrimitive(catchLimitActive),
+                "custom_stop" to JsonPrimitive(customStop),
+                "effective_auto_nav_to_coast" to JsonPrimitive(effectiveAutoNavToCoast),
+                "effective_max_catches" to JsonPrimitive(effectiveMaxCatches),
+                "effective_patrol_seconds" to JsonPrimitive(effectivePatrolSeconds),
+                "effective_use_cached_map" to JsonPrimitive(effectiveUseCachedMap),
+                "effective_use_map" to JsonPrimitive(useMap),
+                "patrol_mode" to JsonPrimitive(patrolMode),
+                "patrol_only" to JsonPrimitive(patrolOnly),
+                "schema_version" to JsonPrimitive(CONFIG_ACK_SCHEMA_VERSION),
+                "shore_mode" to JsonPrimitive(shoreMode),
+                "use_map" to JsonPrimitive(useMap),
+                "use_onnx" to JsonPrimitive(useOnnx),
+            ),
+        )
+        val canonicalSemanticJson = encodeCanonicalObject(semanticSubset)
+        return PiNormalizedConfigResult.Valid(
+            action = ACTION_COASTAL_FISHING,
+            requestedValues = canonicalizeObject(requestedClean),
+            normalizedExpected = semanticSubset,
+            canonicalSemanticJson = canonicalSemanticJson,
+            semanticHash = sha256Hex(canonicalSemanticJson),
+            requirePatrolOnly = requirePatrolOnly,
+        )
+    }
+
+    /** 仅对规范化后的同一语义子集计算 SHA-256（防御性排除时间戳与哈希字段自身）。 */
+    fun computeSemanticHash(semanticSubset: JsonObject): String {
+        val cleaned = stripNonSemanticFields(semanticSubset)
+        return sha256Hex(encodeCanonicalObject(cleaned))
+    }
+
+    fun encodeCanonicalObject(obj: JsonObject): String =
+        canonicalJson.encodeToString(JsonObject.serializer(), canonicalizeObject(obj))
+
     fun stampTaskOverride(
         sessionId: String,
         taskName: String,
         entryNode: String,
         mergedOverrides: List<JsonObject>,
+        taskInstanceId: String = "",
+        action: String = entryNode,
+        sequence: Int = 1,
+        semanticHash: String = "",
+        requestedJson: String = "",
+        expectedSemanticJson: String = "",
+        requirePatrolOnly: Boolean? = null,
+        expectsAck: Boolean = true,
     ): PiRunConfigStamp {
         val canonicalArray = JsonArray(mergedOverrides.map(::canonicalizeElement))
         val encoded = canonicalJson.encodeToString(JsonArray.serializer(), canonicalArray)
@@ -125,30 +526,115 @@ object PiPipelineDeepMerger {
             entryNode = entryNode,
             configHash = sha256Hex("$taskName|$entryNode|$encoded"),
             canonicalOverrideJson = encoded,
+            schemaVersion = CONFIG_ACK_SCHEMA_VERSION,
+            taskInstanceId = taskInstanceId,
+            action = action,
+            sequence = sequence,
+            semanticHash = semanticHash,
+            requestedJson = requestedJson,
+            expectedSemanticJson = expectedSemanticJson,
+            requirePatrolOnly = requirePatrolOnly,
+            expectsAck = expectsAck,
         )
+    }
+
+    /** 判断某入口节点在派发时是否真的会注入 `_petit_stamp`，供注戳与回执期待表单一事实源共用。 */
+    fun willInjectStamp(
+        baseNodes: Map<String, JsonObject>,
+        entryNode: String,
+        mergedOverrides: List<JsonObject>,
+        semanticHash: String = "",
+    ): Boolean {
+        val baseEntry = baseNodes[entryNode]
+        val baseIsCustom = (baseEntry?.get("action") as? JsonPrimitive)?.content == "Custom" ||
+            baseEntry?.containsKey("custom_action_param") == true
+        val overrideHasCustomParam = mergedOverrides.any { patch ->
+            (patch[entryNode] as? JsonObject)?.containsKey("custom_action_param") == true
+        }
+        return baseIsCustom || overrideHasCustomParam || semanticHash.isNotBlank()
     }
 
     fun verifyAckOrThrow(stamp: PiRunConfigStamp, ack: PiConfigAck) {
         if (ack.sessionId != stamp.sessionId || ack.taskName != stamp.taskName) {
             throw PiConfigAckMismatchException(
-                "Ack target mismatch: expected ${stamp.sessionId}/${stamp.taskName}, got ${ack.sessionId}/${ack.taskName}",
+                message = "Ack target mismatch: expected ${stamp.sessionId}/${stamp.taskName}, got ${ack.sessionId}/${ack.taskName}",
+                errorCode = PiConfigErrorCode.CONFIG_ACK_WRONG_INSTANCE,
             )
+        }
+        if (stamp.taskInstanceId.isNotBlank() && (ack.schemaVersion >= 2 || ack.taskInstanceId.isNotBlank())) {
+            if (ack.taskInstanceId != stamp.taskInstanceId) {
+                throw PiConfigAckMismatchException(
+                    message = "Ack taskInstanceId mismatch on ${stamp.taskName}: expected ${stamp.taskInstanceId}, got ${ack.taskInstanceId}",
+                    errorCode = PiConfigErrorCode.CONFIG_ACK_WRONG_INSTANCE,
+                )
+            }
+        }
+        if (ack.schemaVersion >= 2) {
+            if (ack.action.isNotBlank() && stamp.action.isNotBlank() && ack.action != stamp.action) {
+                throw PiConfigAckMismatchException(
+                    message = "Ack action mismatch: expected ${stamp.action}, got ${ack.action}",
+                    errorCode = PiConfigErrorCode.CONFIG_ACK_WRONG_INSTANCE,
+                )
+            }
+            if (stamp.sequence > 0 && ack.sequence != stamp.sequence) {
+                throw PiConfigAckMismatchException(
+                    message = "Ack sequence mismatch on ${stamp.taskInstanceId.ifBlank { stamp.taskName }}: expected ${stamp.sequence}, got ${ack.sequence}",
+                    errorCode = PiConfigErrorCode.CONFIG_ACK_OUT_OF_ORDER,
+                )
+            }
+            if (!ack.accepted) {
+                val code = ack.rejectCode.ifBlank { PiConfigErrorCode.CONFIG_ACK_REJECTED }
+                val reason = ack.rejectReason.ifBlank { "agent rejected config before first touch" }
+                throw PiConfigAckMismatchException(
+                    message = "[$code] Agent rejected ${stamp.taskName} (${stamp.taskInstanceId}): $reason",
+                    errorCode = code,
+                )
+            }
         }
         if (ack.appliedConfigHash != stamp.configHash) {
             throw PiConfigAckMismatchException(
-                "PI V2 override hash mismatch on ${stamp.taskName}: expected ${stamp.configHash}, agent applied ${ack.appliedConfigHash}",
+                message = "PI V2 override hash mismatch on ${stamp.taskName}: expected ${stamp.configHash}, agent applied ${ack.appliedConfigHash}",
+                errorCode = PiConfigErrorCode.CONFIG_SEMANTIC_HASH_MISMATCH,
             )
+        }
+        if (ack.schemaVersion >= 2 && stamp.semanticHash.isNotBlank()) {
+            if (ack.semanticHash != stamp.semanticHash) {
+                throw PiConfigAckMismatchException(
+                    message = "Semantic hash mismatch on ${stamp.taskName} (${stamp.taskInstanceId}): expected ${stamp.semanticHash}, agent computed ${ack.semanticHash}",
+                    errorCode = PiConfigErrorCode.CONFIG_SEMANTIC_HASH_MISMATCH,
+                )
+            }
+            val actual = ack.actualValues
+            if (actual != null) {
+                val recomputed = computeSemanticHash(actual)
+                if (recomputed != ack.semanticHash || recomputed != stamp.semanticHash) {
+                    throw PiConfigAckMismatchException(
+                        message = "Agent actualValues semantic hash drift on ${stamp.taskName}: expected=${stamp.semanticHash}, ack=${ack.semanticHash}, recomputed=$recomputed, actual=${encodeCanonicalObject(actual)}",
+                        errorCode = PiConfigErrorCode.CONFIG_SEMANTIC_HASH_MISMATCH,
+                    )
+                }
+                if (stamp.requirePatrolOnly == true) {
+                    val actualPatrolOnly = parseStrictBoolean(actual["patrol_only"])
+                    if (actualPatrolOnly != true) {
+                        throw PiConfigAckMismatchException(
+                            message = "Pure patrol lock violated in agent actualValues on ${stamp.taskInstanceId}: patrol_only=${actual["patrol_only"]}",
+                            errorCode = PiConfigErrorCode.CONFIG_PATROL_ONLY_VIOLATION,
+                        )
+                    }
+                }
+            }
         }
         if (!ack.ortAllowSpinningDisabled) {
             throw PiConfigAckMismatchException(
-                "Agent violated ORT no-double-spin invariant (session.intra_op.allow_spinning must be 0)",
+                message = "Agent violated ORT no-double-spin invariant (session.intra_op.allow_spinning must be 0)",
+                errorCode = PiConfigErrorCode.CONFIG_ORT_SPINNING_VIOLATION,
             )
         }
     }
 
     /**
-     * Injects `_petit_stamp` into [entryNode]'s `custom_action_param` after [stamp] has been computed,
-     * allowing the C++ agent to echo a verifiable `@@PETIT:CONFIG_ACK@@` line without altering [stamp.configHash].
+     * 在计算完 [stamp] 之后将 `_petit_stamp` 注入 [entryNode] 的 `custom_action_param`；
+     * 即使 `baseNodes` 为空，只要覆写含 `custom_action_param` 或已携带 `semanticHash` 也会注入戳记。
      */
     fun injectStampIntoOverrides(
         baseNodes: Map<String, JsonObject>,
@@ -156,24 +642,28 @@ object PiPipelineDeepMerger {
         mergedOverrides: List<JsonObject>,
         stamp: PiRunConfigStamp,
     ): List<JsonObject> {
-        val baseEntry = baseNodes[entryNode]
-        val baseIsCustom = (baseEntry?.get("action") as? JsonPrimitive)?.content == "Custom" ||
-            baseEntry?.containsKey("custom_action_param") == true
-        val overrideHasCustomParam = mergedOverrides.any { patch ->
-            (patch[entryNode] as? JsonObject)?.containsKey("custom_action_param") == true
-        }
-        if (!baseIsCustom && !overrideHasCustomParam) {
+        if (!willInjectStamp(baseNodes, entryNode, mergedOverrides, stamp.semanticHash)) {
             return mergedOverrides
         }
+        val baseEntry = baseNodes[entryNode]
 
-        val stampObj = JsonObject(
-            mapOf(
-                "sessionId" to JsonPrimitive(stamp.sessionId),
-                "taskName" to JsonPrimitive(stamp.taskName),
-                "entryNode" to JsonPrimitive(stamp.entryNode),
-                "configHash" to JsonPrimitive(stamp.configHash),
-            ),
+        val stampFields = linkedMapOf<String, JsonElement>(
+            "schemaVersion" to JsonPrimitive(stamp.schemaVersion),
+            "sessionId" to JsonPrimitive(stamp.sessionId),
+            "taskInstanceId" to JsonPrimitive(stamp.taskInstanceId),
+            "taskName" to JsonPrimitive(stamp.taskName),
+            "entryNode" to JsonPrimitive(stamp.entryNode),
+            "action" to JsonPrimitive(stamp.action.ifBlank { stamp.entryNode }),
+            "sequence" to JsonPrimitive(stamp.sequence),
+            "configHash" to JsonPrimitive(stamp.configHash),
         )
+        if (stamp.semanticHash.isNotBlank()) {
+            stampFields["semanticHash"] = JsonPrimitive(stamp.semanticHash)
+        }
+        if (stamp.requirePatrolOnly != null) {
+            stampFields["requirePatrolOnly"] = JsonPrimitive(stamp.requirePatrolOnly)
+        }
+        val stampObj = JsonObject(stampFields)
         val baseCustomParam = (baseEntry?.get("custom_action_param") as? JsonObject) ?: JsonObject(emptyMap())
         var combined = if (baseCustomParam.isNotEmpty()) {
             JsonObject(
@@ -229,6 +719,135 @@ object PiPipelineDeepMerger {
         }
         return JsonObject(out)
     }
+
+    private fun stripNonSemanticFields(obj: JsonObject): JsonObject =
+        JsonObject(
+            obj.entries
+                .filterNot { (key, _) -> key in EXCLUDED_SEMANTIC_KEYS }
+                .associate { (k, v) -> k to v },
+        )
+
+    private fun buildGenericSemanticSubset(action: String, requestedClean: JsonObject): JsonObject {
+        val fields = linkedMapOf<String, JsonElement>()
+        for ((k, v) in requestedClean) {
+            fields[k] = canonicalizeElement(v)
+        }
+        fields["action"] = JsonPrimitive(action)
+        fields["schema_version"] = JsonPrimitive(CONFIG_ACK_SCHEMA_VERSION)
+        return canonicalizeObject(JsonObject(fields))
+    }
+
+    private fun parseStrictBoolean(element: JsonElement?): Boolean? {
+        val primitive = element as? JsonPrimitive ?: return null
+        if (primitive is JsonNull || primitive.isString) return null
+        return when (primitive.content) {
+            "true" -> true
+            "false" -> false
+            else -> null
+        }
+    }
+
+    private fun parseStrictString(element: JsonElement?): String? {
+        val primitive = element as? JsonPrimitive ?: return null
+        if (primitive is JsonNull || !primitive.isString) return null
+        return primitive.content
+    }
+
+    private fun isStrictJsonNumber(element: JsonElement?): Boolean {
+        val primitive = element as? JsonPrimitive ?: return false
+        if (primitive is JsonNull || primitive.isString) return false
+        if (primitive.content == "true" || primitive.content == "false") return false
+        return primitive.doubleOrNull?.isFinite() == true
+    }
+
+    private fun parseStrictIntInRange(
+        element: JsonElement?,
+        field: String,
+        min: Int,
+        max: Int,
+        action: String,
+        requestedClean: JsonObject,
+    ): Int? {
+        if (!isStrictJsonNumber(element)) return null
+        val primitive = element as JsonPrimitive
+        val asLong = primitive.longOrNull ?: return null
+        if (asLong < min || asLong > max) return null
+        return asLong.toInt()
+    }
+
+    private fun rejectedIntResult(
+        element: JsonElement?,
+        field: String,
+        min: Int,
+        max: Int,
+        action: String,
+        requestedClean: JsonObject,
+    ): PiNormalizedConfigResult.Rejected {
+        if (!isStrictJsonNumber(element) || (element as? JsonPrimitive)?.longOrNull == null) {
+            return rejected(
+                action,
+                PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+                "field '$field' must be integer JSON number, got $element",
+                requestedClean,
+            )
+        }
+        return rejected(
+            action,
+            PiConfigErrorCode.CONFIG_OUT_OF_RANGE,
+            "field '$field' value $element out of range [$min, $max]",
+            requestedClean,
+        )
+    }
+
+    private fun parseStrictDoubleInRange(
+        element: JsonElement?,
+        min: Double,
+        max: Double,
+    ): Double? {
+        if (!isStrictJsonNumber(element)) return null
+        val value = (element as JsonPrimitive).doubleOrNull ?: return null
+        if (value < min || value > max) return null
+        return value
+    }
+
+    private fun rejectedDoubleResult(
+        element: JsonElement?,
+        field: String,
+        min: Double,
+        max: Double,
+        action: String,
+        requestedClean: JsonObject,
+    ): PiNormalizedConfigResult.Rejected {
+        if (!isStrictJsonNumber(element)) {
+            return rejected(
+                action,
+                PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+                "field '$field' must be finite JSON number, got $element",
+                requestedClean,
+            )
+        }
+        return rejected(
+            action,
+            PiConfigErrorCode.CONFIG_OUT_OF_RANGE,
+            "field '$field' value $element out of range [$min, $max]",
+            requestedClean,
+        )
+    }
+
+    private fun rejected(
+        action: String,
+        errorCode: String,
+        detail: String,
+        requestedClean: JsonObject,
+    ): PiNormalizedConfigResult.Rejected = PiNormalizedConfigResult.Rejected(
+        action = action,
+        errorCode = errorCode,
+        detail = detail,
+        requestedValues = canonicalizeObject(requestedClean),
+    )
+
+    /** 对齐 C++ `std::lround` 对非负数的半值向上取整，消除跨端临界秒数偏差。 */
+    private fun roundHalfAwayFromZero(value: Double): Int = floor(value + 0.5).toInt()
 
     private fun canonicalizeObject(obj: JsonObject): JsonObject =
         JsonObject(obj.entries.sortedBy { it.key }.associate { it.key to canonicalizeElement(it.value) })

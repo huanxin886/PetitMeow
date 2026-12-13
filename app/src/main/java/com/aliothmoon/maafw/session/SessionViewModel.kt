@@ -58,6 +58,8 @@ import com.aliothmoon.maafw.runner.PreviewPort
 import com.aliothmoon.maafw.runner.PreviewTouchMarker
 import com.aliothmoon.maafw.runner.RunLogSnapshot
 import com.aliothmoon.maafw.runner.RunLaunchResult
+import com.aliothmoon.maafw.runner.RunPlanBuilder
+import com.aliothmoon.maafw.runner.RunPlanResult
 import com.aliothmoon.maafw.runner.RunLauncher
 import com.aliothmoon.maafw.runner.RunTrigger
 import com.aliothmoon.maafw.runner.ConfirmToken
@@ -437,6 +439,18 @@ class SessionViewModel(
         val session = resolveCached(project, config)
         val metadata = project.definition.metadata
         val telemetryDeclared = TelemetryPolicy.isDeclared(project.definition.telemetry)
+        val touchBackendTag = when (privileged.access.configuredBackend) {
+            RemoteBackend.ACCESSIBILITY -> "accessibility"
+            RemoteBackend.ROOT -> "root"
+            RemoteBackend.SHIZUKU -> "shizuku"
+        }
+        val patrolSummaries = when (val built = RunPlanBuilder.build(project.definition, config)) {
+            is RunPlanResult.Success -> RunPlanBuilder.summarizePatrolRun(
+                plan = built.plan,
+                touchBackendOverride = touchBackendTag,
+            )
+            else -> emptyList()
+        }
         return base.copy(
             projectMetadata = metadata,
             telemetryDeclared = telemetryDeclared,
@@ -453,6 +467,7 @@ class SessionViewModel(
             templates = session.templates,
             environment = session.environment,
             sessionDiagnostics = session.diagnostics,
+            patrolRunSummaries = patrolSummaries,
             previewResolution = settings.resolutionPreset.resolution,
         )
     }
@@ -530,11 +545,22 @@ class SessionViewModel(
             }
 
             is SessionIntent.ConfirmAddTasks -> guarded {
+                val definition = (projectRepository.state.value as? ProjectState.Ready)?.definition
                 configurationStore.update { config ->
                     val added = intent.orderedTaskNames.filter(::isTaskSupported).map { taskName ->
+                        // 新建/重加任务统一走 initialOptionsForNewTask，隔离历史 CoastalFish_PatrolOnly=off 污染，同时不改动既有旧实例。
+                        val initialOptions = if (definition != null) {
+                            ConfigurationResolver.initialOptionsForNewTask(
+                                definition = definition,
+                                taskName = taskName,
+                                rememberedTaskOptions = config.rememberedTaskOptions,
+                            )
+                        } else {
+                            config.rememberedTaskOptions[taskName].orEmpty()
+                        }
                         ConfiguredTask(
                             taskName = taskName,
-                            optionValues = config.rememberedTaskOptions[taskName].orEmpty(),
+                            optionValues = initialOptions,
                         )
                     }
                     config.copy(

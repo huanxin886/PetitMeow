@@ -4,10 +4,15 @@ import io.github.huanxin886.petitmeow.core.ipc.SharedRingBufferChannel
 import io.github.huanxin886.petitmeow.core.logging.FrameStageTimings
 import io.github.huanxin886.petitmeow.core.logging.LogEvent
 import io.github.huanxin886.petitmeow.core.logging.LogLevel
+import io.github.huanxin886.petitmeow.core.pi.ConfigMirrorWriteException
+import io.github.huanxin886.petitmeow.core.pi.MirrorRecoveryResult
 import io.github.huanxin886.petitmeow.core.pi.PiBackupMirror
 import io.github.huanxin886.petitmeow.core.pi.PiConfigAck
 import io.github.huanxin886.petitmeow.core.pi.PiConfigAckMismatchException
+import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
+import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import kotlinx.serialization.json.Json
@@ -17,6 +22,7 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -141,5 +147,177 @@ class PiConfigHardeningTest {
         assertEquals(24, collected.size)
         assertEquals("pkt-1", collected.first())
         assertEquals("pkt-24", collected.last())
+    }
+
+    @Test
+    fun `s1 golden 15-key semantic subset matches locked wire contract and excludes timestamps and hashes`() {
+        val rawParam = Json.parseToJsonElement(
+            """
+            {
+              "patrol_only": true,
+              "use_map": false,
+              "auto_nav_to_coast": true,
+              "use_cached_map": true,
+              "auto_claim_footprints": true,
+              "max_catches": 20,
+              "patrol_minutes": 15,
+              "patrol_mode": "loop",
+              "shore_mode": "contour_2d",
+              "use_onnx": true,
+              "timestamp": 1700000001234,
+              "semanticHash": "ignored_self_hash",
+              "appliedConfigHash": "ignored_old_hash"
+            }
+            """.trimIndent(),
+        ) as JsonObject
+
+        val result = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+            action = PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+            customActionParam = rawParam,
+            requirePatrolOnly = true,
+        )
+        assertTrue("Expected valid normalized result, got $result", result is PiNormalizedConfigResult.Valid)
+        val valid = result as PiNormalizedConfigResult.Valid
+
+        // 逐字节对齐 #93 黄金样本（15 键 ASCII 升序、紧凑无空格、零浮点、排除时间戳与哈希自身）
+        val golden =
+            """{"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":900,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true}"""
+        assertEquals(golden, valid.canonicalSemanticJson)
+        assertEquals(PiPipelineDeepMerger.computeSemanticHash(valid.normalizedExpected), valid.semanticHash)
+
+        // 变更时间戳与 hash 噪声不影响语义子集哈希
+        val noisyParam = Json.parseToJsonElement(
+            """
+            {
+              "patrol_only": true,
+              "use_map": false,
+              "patrol_minutes": 15.0,
+              "patrol_mode": "loop",
+              "shore_mode": "contour_2d",
+              "use_onnx": true,
+              "timestamp": 1799999999999,
+              "wallTime": "2026-12-13T00:00:00Z",
+              "configHash": "different_noise"
+            }
+            """.trimIndent(),
+        ) as JsonObject
+        val noisyResult = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+            action = PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+            customActionParam = noisyParam,
+            requirePatrolOnly = true,
+        ) as PiNormalizedConfigResult.Valid
+        assertEquals(valid.semanticHash, noisyResult.semanticHash)
+
+        // single_pass 归一化为 one_way；custom_stop 双零不限归一化为 86400s
+        val unboundedOneWay = Json.parseToJsonElement(
+            """
+            {
+              "patrol_only": true,
+              "use_map": false,
+              "patrol_mode": "single_pass",
+              "shore_mode": "legacy_1d",
+              "custom_stop": true,
+              "custom_target_catches": 0,
+              "custom_max_duration_minutes": 0
+            }
+            """.trimIndent(),
+        ) as JsonObject
+        val unboundedRes = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+            action = PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+            customActionParam = unboundedOneWay,
+            requirePatrolOnly = true,
+        ) as PiNormalizedConfigResult.Valid
+        assertEquals("one_way", unboundedRes.normalizedExpected["patrol_mode"]!!.jsonPrimitive.content)
+        assertEquals("legacy_1d", unboundedRes.normalizedExpected["shore_mode"]!!.jsonPrimitive.content)
+        assertEquals(86_400, unboundedRes.normalizedExpected["effective_patrol_seconds"]!!.jsonPrimitive.int)
+        assertEquals(0, unboundedRes.normalizedExpected["effective_max_catches"]!!.jsonPrimitive.int)
+        assertFalse(unboundedRes.normalizedExpected["catch_limit_active"]!!.jsonPrimitive.boolean)
+    }
+
+    @Test
+    fun `s1 strict validator hard-rejects wrong types, out-of-range values, invalid enums, and patrol_only violations`() {
+        val cases = listOf(
+            Triple("""{"patrol_only":"true"}""", null, PiConfigErrorCode.CONFIG_TYPE_MISMATCH),
+            Triple("""{"use_map":0}""", null, PiConfigErrorCode.CONFIG_TYPE_MISMATCH),
+            Triple("""{"patrol_minutes":181}""", null, PiConfigErrorCode.CONFIG_OUT_OF_RANGE),
+            Triple("""{"max_catches":-1}""", null, PiConfigErrorCode.CONFIG_OUT_OF_RANGE),
+            Triple("""{"patrol_mode":"zigzag"}""", null, PiConfigErrorCode.CONFIG_INVALID_ENUM),
+            Triple("""{"shore_mode":"bogus"}""", null, PiConfigErrorCode.CONFIG_INVALID_ENUM),
+            Triple("""{"target_quality":"rare"}""", null, PiConfigErrorCode.CONFIG_INVALID_ENUM),
+            Triple("""{"target_quality":"any"}""", null, PiConfigErrorCode.CONFIG_INVALID_ENUM),
+            Triple("""{"patrol_only":false,"use_map":false}""", true, PiConfigErrorCode.CONFIG_PATROL_ONLY_VIOLATION),
+        )
+        for ((jsonText, requirePatrol, expectedCode) in cases) {
+            val obj = Json.parseToJsonElement(jsonText) as JsonObject
+            val res = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+                action = PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+                customActionParam = obj,
+                requirePatrolOnly = requirePatrol,
+            )
+            assertTrue("Expected Rejected for $jsonText, got $res", res is PiNormalizedConfigResult.Rejected)
+            assertEquals("Wrong errorCode for $jsonText", expectedCode, (res as PiNormalizedConfigResult.Rejected).errorCode)
+        }
+
+        // 对齐 C++ task_fishing_aim.cpp#L1810,L1835：接受 contour_2d_walk 并归一为 contour_2d，允许 small/medium/large/golden/all
+        val walkAlias = Json.parseToJsonElement(
+            """{"patrol_only":true,"use_map":false,"shore_mode":"contour_2d_walk","target_quality":"medium"}""",
+        ) as JsonObject
+        val walkRes = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+            action = PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+            customActionParam = walkAlias,
+            requirePatrolOnly = true,
+        )
+        assertTrue("Expected Valid for contour_2d_walk + medium, got $walkRes", walkRes is PiNormalizedConfigResult.Valid)
+        assertEquals(
+            "contour_2d",
+            (walkRes as PiNormalizedConfigResult.Valid).normalizedExpected["shore_mode"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun `backup mirror surfaces write failures explicitly and quarantines dual corruption without silent overwrite`() {
+        val dir = Files.createTempDirectory("pi-bak-hardening").toFile()
+        try {
+            val primary = dir.resolve("user_configuration.pb")
+            val blockingBackupDir = PiBackupMirror.backupFileFor(primary).apply { mkdirs() }
+            assertTrue(blockingBackupDir.isDirectory)
+
+            // 1. 镜像写失败必须显式返回错误并抛异常，绝不静默吞掉
+            val writeResult = PiBackupMirror.writeVerifiedMirrorChecked(primary, """{"schemaVersion":1}""")
+            assertFalse(writeResult.ok)
+            assertEquals(PiBackupMirror.ERROR_WRITE_FAILED, writeResult.errorCode)
+            try {
+                PiBackupMirror.writeVerifiedMirror(primary, """{"schemaVersion":1}""")
+                fail("Expected ConfigMirrorWriteException when .bak target is a directory")
+            } catch (e: ConfigMirrorWriteException) {
+                assertEquals(PiBackupMirror.ERROR_WRITE_FAILED, e.errorCode)
+            }
+
+            // 2. 主文件与 .bak 双损坏时留存隔离现场且绝不覆盖原文件内容
+            blockingBackupDir.delete()
+            val damagedPrimary = "{primary-corrupt-bytes"
+            val damagedMirror = "{mirror-corrupt-bytes"
+            primary.writeText(damagedPrimary, Charsets.UTF_8)
+            PiBackupMirror.backupFileFor(primary).writeText(damagedMirror, Charsets.UTF_8)
+
+            val recovery = PiBackupMirror.recoverOrQuarantineDualCorruption(
+                primaryFile = primary,
+                primaryError = IOException("primary corrupt"),
+                nowEpochMs = 1_700_000_000_123L,
+            ) { raw ->
+                Json.parseToJsonElement(raw).jsonObject
+            }
+            assertTrue("Expected DualCorruption, got $recovery", recovery is MirrorRecoveryResult.DualCorruption)
+            val dual = recovery as MirrorRecoveryResult.DualCorruption
+            assertNotNull(dual.primaryQuarantineFile)
+            assertNotNull(dual.mirrorQuarantineFile)
+            assertEquals(damagedPrimary, dual.primaryQuarantineFile!!.readText(Charsets.UTF_8))
+            assertEquals(damagedMirror, dual.mirrorQuarantineFile!!.readText(Charsets.UTF_8))
+            // 磁盘原件必须完好保留，不能被静默覆写
+            assertEquals(damagedPrimary, primary.readText(Charsets.UTF_8))
+            assertEquals(damagedMirror, PiBackupMirror.backupFileFor(primary).readText(Charsets.UTF_8))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

@@ -10,9 +10,8 @@ import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.SystemApkInstaller
 import com.aliothmoon.maafw.config.DataStoreUserConfigurationStore
 import com.aliothmoon.maafw.config.MirroringUserConfigurationSerializer
-import com.aliothmoon.maafw.config.UserConfigurationSerializer
 import com.aliothmoon.maafw.config.UserConfigurationStore
-import io.github.huanxin886.petitmeow.core.pi.PiBackupMirror
+import com.aliothmoon.maafw.config.handleUserConfigurationCorruption
 import com.aliothmoon.maafw.constant.DataStoreFile
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
@@ -59,17 +58,8 @@ val coreModule = module {
         DataStoreFactory.create(
             serializer = MirroringUserConfigurationSerializer(fileProvider),
             corruptionHandler = ReplaceFileCorruptionHandler { corruption ->
-                val recovered = PiBackupMirror.recoverFromMirrorOrNull(
-                    primaryFile = fileProvider(),
-                    decoder = UserConfigurationSerializer::decodeEnvelopeText,
-                )
-                if (recovered != null) {
-                    Timber.w(corruption, "UserConfiguration primary corrupted; restored intact PI V2 state from .bak mirror")
-                    recovered
-                } else {
-                    Timber.e(corruption, "UserConfiguration primary and .bak mirror unreadable; falling back to empty config")
-                    UserConfiguration()
-                }
+                // 主文件与 `.bak` 双损坏时抛 ConfigDualCorruptionException，阻止 DataStore 静默覆写原配置
+                handleUserConfigurationCorruption(fileProvider(), corruption)
             },
             produceFile = fileProvider,
         )

@@ -14,16 +14,19 @@ import com.aliothmoon.maafw.schedule.ScheduleAlarmManager
 import com.aliothmoon.maafw.schedule.ScheduleStrategyStore
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.util.displayName
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import timber.log.Timber
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import timber.log.Timber
 
 sealed interface ConfigReadResult {
     data class Ready(val import: ConfigImport) : ConfigReadResult
@@ -37,6 +40,27 @@ sealed interface ConfigReadResult {
     data object ProjectNotReady : ConfigReadResult
 }
 
+/** 显式可观测的备份导出结果，区分未就绪、定时未加载与真实写盘失败。 */
+sealed interface ConfigExportResult {
+    data class Success(val displayName: String, val bytesWritten: Int) : ConfigExportResult
+    data object ProjectNotReady : ConfigExportResult
+    data object SchedulesNotLoaded : ConfigExportResult
+    data class WriteFailed(
+        val errorCode: String,
+        val message: String,
+        val cause: Throwable? = null,
+    ) : ConfigExportResult
+}
+
+/** 备份/恢复链路最近一次失败的可观测诊断记录，禁止静默吞掉写失败或导入回滚错误。 */
+data class ConfigBackupFailure(
+    val operation: String,
+    val errorCode: String,
+    val message: String,
+    val timestampEpochMs: Long,
+    val causeClass: String? = null,
+)
+
 enum class ConfigApplyResult { Applied, Locked, ProjectNotReady, Failed }
 
 /**
@@ -44,7 +68,8 @@ enum class ConfigApplyResult { Applied, Locked, ProjectNotReady, Failed }
  *
  * 运行配置平时只由 SessionViewModel 写；这里绕开它是因为导入要同时改配置、定时与设置三处，
  * 而 [UserConfigurationStore.update] 本身是原子的，不会和那边抢出半截状态。
- * 运行中不许导入，与 SessionViewModel 的 guarded 是同一条锁
+ * 运行中不许导入，与 SessionViewModel 的 guarded 是同一条锁。
+ * 任何写失败或恢复异常都必须显式暴露在返回结果与 [lastFailure] 状态流中，不得静默吞掉。
  */
 class ConfigBackupService(
     private val context: Context,
@@ -56,32 +81,69 @@ class ConfigBackupService(
     private val runnerPort: RunnerPort,
     /** 等定时读盘的上限；单测里调短 */
     private val storeReadyTimeoutMs: Long = STORE_READY_TIMEOUT_MS,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val onFailure: ((ConfigBackupFailure) -> Unit)? = null,
 ) {
+
+    private val _lastFailure = MutableStateFlow<ConfigBackupFailure?>(null)
+    val lastFailure: StateFlow<ConfigBackupFailure?> = _lastFailure.asStateFlow()
 
     fun suggestedFileName(): String {
         val project = definition()?.name ?: "maafw"
         return "${project}-config-${SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())}.json"
     }
 
-    /** 成功返回文件的显示名 */
-    suspend fun exportTo(target: Uri): String? = withContext(MaaDispatchers.IO) {
-        val definition = definition() ?: return@withContext null
+    /** 兼容既有 UI 调用：成功返回文件显示名；失败返回 null 且 [lastFailure] 留存明确错误码与原因。 */
+    suspend fun exportTo(target: Uri): String? =
+        (exportDetailed(target) as? ConfigExportResult.Success)?.displayName
+
+    /** 显式区分各类导出失败原因：SAF 流不可用、写盘/flush 异常、定时未就绪均显式上报。 */
+    suspend fun exportDetailed(target: Uri): ConfigExportResult = withContext(MaaDispatchers.IO) {
+        val definition = definition() ?: run {
+            recordFailure("export", ERROR_PROJECT_NOT_READY, "Project definition not ready for configuration export")
+            return@withContext ConfigExportResult.ProjectNotReady
+        }
         // 定时还没读出来就导，文件里是空列表，日后拿它恢复会把定时全清掉
-        if (!awaitSchedulesLoaded()) return@withContext null
-        runCatching {
+        if (!awaitSchedulesLoaded()) {
+            recordFailure("export", ERROR_SCHEDULES_NOT_LOADED, "Schedule rules not loaded before configuration export")
+            return@withContext ConfigExportResult.SchedulesNotLoaded
+        }
+        try {
             val backup = ConfigBackupCodec.export(
                 config = configurationStore.data.first(),
                 definition = definition,
                 schedules = scheduleStore.strategies.value,
                 appSettings = appSettings.portableSettings(),
                 app = BackupAppInfo(BuildConfig.APPLICATION_ID, BuildConfig.VERSION_NAME),
-                exportedAt = System.currentTimeMillis(),
+                exportedAt = clock(),
             )
             val text = ConfigBackupCodec.encode(backup)
-            context.contentResolver.openOutputStream(target, "wt")?.use { it.write(text.encodeToByteArray()) }
-                ?: return@runCatching null
-            context.contentResolver.displayName(target) ?: suggestedFileName()
-        }.onFailure { Timber.w(it, "Failed to export configuration to %s", target) }.getOrNull()
+            if (text.isBlank()) {
+                val msg = "Encoded backup payload is blank"
+                recordFailure("export", ERROR_EXPORT_EMPTY_PAYLOAD, msg)
+                return@withContext ConfigExportResult.WriteFailed(ERROR_EXPORT_EMPTY_PAYLOAD, msg)
+            }
+            val bytes = text.encodeToByteArray()
+            val stream = context.contentResolver.openOutputStream(target, "wt")
+                ?: run {
+                    val msg = "ContentResolver returned null OutputStream for $target"
+                    Timber.e("Failed to export configuration: %s", msg)
+                    recordFailure("export", ERROR_OUTPUT_STREAM_UNAVAILABLE, msg)
+                    return@withContext ConfigExportResult.WriteFailed(ERROR_OUTPUT_STREAM_UNAVAILABLE, msg)
+                }
+            stream.use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            _lastFailure.value = null
+            val displayName = context.contentResolver.displayName(target) ?: suggestedFileName()
+            ConfigExportResult.Success(displayName = displayName, bytesWritten = bytes.size)
+        } catch (t: Throwable) {
+            val msg = "Failed to export configuration to $target: ${t.message ?: t::class.simpleName}"
+            Timber.e(t, "%s", msg)
+            recordFailure("export", ERROR_EXPORT_WRITE_FAILED, msg, t)
+            ConfigExportResult.WriteFailed(ERROR_EXPORT_WRITE_FAILED, msg, t)
+        }
     }
 
     suspend fun read(source: Uri): ConfigReadResult = withContext(MaaDispatchers.IO) {
@@ -140,35 +202,80 @@ class ConfigBackupService(
 
     /**
      * 写配置、定时、设置是三笔，不随调用方的页面一起取消：写到一半停下，
-     * 留下的定时会指着已经换掉的配置
+     * 留下的定时会指着已经换掉的配置；任一步失败时尽力回滚用户配置并记录显式故障。
      */
     suspend fun apply(import: ConfigImport): ConfigApplyResult = withContext(MaaDispatchers.IO + NonCancellable) {
         if (runnerPort.state.value.phase.isBusy) return@withContext ConfigApplyResult.Locked
         val definition = definition() ?: return@withContext ConfigApplyResult.ProjectNotReady
-        runCatching {
+        try {
             when (import) {
                 is ConfigImport.Restore -> restore(import.backup, definition)
                 is ConfigImport.FromMxu -> {
-                    configurationStore.update { import.result.applyTo(it, definition) }
-                    // 导进来的定时都关着，不用挂闹钟
-                    scheduleStore.addAll(import.result.schedules)
+                    val previousConfig = configurationStore.data.first()
+                    var configUpdated = false
+                    try {
+                        configurationStore.update { import.result.applyTo(it, definition) }
+                        configUpdated = true
+                        // 导进来的定时都关着，不用挂闹钟
+                        scheduleStore.addAll(import.result.schedules)
+                    } catch (t: Throwable) {
+                        if (configUpdated) {
+                            runCatching { configurationStore.update { previousConfig } }
+                                .onFailure { rollbackErr -> Timber.e(rollbackErr, "Failed to rollback config after MXU import error") }
+                        }
+                        throw t
+                    }
                 }
             }
+            _lastFailure.value = null
             ConfigApplyResult.Applied
-        }.onFailure { Timber.e(it, "Failed to import configuration") }.getOrDefault(ConfigApplyResult.Failed)
+        } catch (t: Throwable) {
+            val msg = "Failed to apply imported configuration: ${t.message ?: t::class.simpleName}"
+            Timber.e(t, "%s", msg)
+            recordFailure("apply", ERROR_APPLY_FAILED, msg, t)
+            ConfigApplyResult.Failed
+        }
     }
 
     private suspend fun restore(backup: ConfigBackup, definition: ProjectDefinition) {
         // 读不出现有的定时就认不出哪些规则被删了、闹钟该撤哪些，宁可这次不导
         check(awaitSchedulesLoaded()) { "schedule rules not loaded" }
-        val restored = configurationStore.update { ConfigBackupCodec.restore(backup, it, definition) }
-        val schedules = ConfigBackupCodec.restoreSchedules(backup, restored.configurations.mapTo(HashSet()) { it.id })
-        val kept = schedules.mapTo(HashSet()) { it.id }
-        // rescheduleAll 只撤账本里认得出的孤儿；被删的规则按规则表直接撤，不依赖账本记全
-        scheduleStore.strategies.value.map { it.id }.filterNot { it in kept }.forEach(alarms::forget)
-        scheduleStore.replaceAll(schedules)
-        alarms.rescheduleAll(schedules)
-        appSettings.importPortableSettings(backup.appSettings)
+        val previousConfig = configurationStore.data.first()
+        var configUpdated = false
+        try {
+            val restored = configurationStore.update { ConfigBackupCodec.restore(backup, it, definition) }
+            configUpdated = true
+            val schedules = ConfigBackupCodec.restoreSchedules(backup, restored.configurations.mapTo(HashSet()) { it.id })
+            val kept = schedules.mapTo(HashSet()) { it.id }
+            // rescheduleAll 只撤账本里认得出的孤儿；被删的规则按规则表直接撤，不依赖账本记全
+            scheduleStore.strategies.value.map { it.id }.filterNot { it in kept }.forEach(alarms::forget)
+            scheduleStore.replaceAll(schedules)
+            alarms.rescheduleAll(schedules)
+            appSettings.importPortableSettings(backup.appSettings)
+        } catch (t: Throwable) {
+            if (configUpdated) {
+                runCatching { configurationStore.update { previousConfig } }
+                    .onFailure { rollbackErr -> Timber.e(rollbackErr, "Failed to rollback UserConfiguration after restore error") }
+            }
+            throw t
+        }
+    }
+
+    private fun recordFailure(
+        operation: String,
+        errorCode: String,
+        message: String,
+        cause: Throwable? = null,
+    ) {
+        val failure = ConfigBackupFailure(
+            operation = operation,
+            errorCode = errorCode,
+            message = message,
+            timestampEpochMs = clock(),
+            causeClass = cause?.let { it::class.simpleName },
+        )
+        _lastFailure.value = failure
+        onFailure?.invoke(failure)
     }
 
     private suspend fun awaitSchedulesLoaded(): Boolean =
@@ -180,6 +287,12 @@ class ConfigBackupService(
     companion object {
         /** MXU 的整份配置几十 KB；放宽到 8MB，再大就不是配置文件 */
         const val MAX_FILE_MB = 8
+        const val ERROR_PROJECT_NOT_READY = "BACKUP_PROJECT_NOT_READY"
+        const val ERROR_SCHEDULES_NOT_LOADED = "BACKUP_SCHEDULES_NOT_LOADED"
+        const val ERROR_EXPORT_EMPTY_PAYLOAD = "BACKUP_EXPORT_EMPTY_PAYLOAD"
+        const val ERROR_OUTPUT_STREAM_UNAVAILABLE = "BACKUP_OUTPUT_STREAM_UNAVAILABLE"
+        const val ERROR_EXPORT_WRITE_FAILED = "BACKUP_EXPORT_WRITE_FAILED"
+        const val ERROR_APPLY_FAILED = "BACKUP_APPLY_FAILED"
         private const val MAX_FILE_BYTES = MAX_FILE_MB * 1024 * 1024
         private const val STORE_READY_TIMEOUT_MS = 5_000L
     }
