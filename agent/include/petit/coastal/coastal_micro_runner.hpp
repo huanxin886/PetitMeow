@@ -156,7 +156,7 @@ public:
 
 private:
     TouchGuard& touch_;
-    IClock& clock_;
+    [[maybe_unused]] IClock& clock_;
     CoastalSessionIdentity identity_;
     VirtualJoystick joy_;
     CoastalContourTracker tracker_;

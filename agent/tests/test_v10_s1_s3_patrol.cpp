@@ -12,6 +12,7 @@
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/ort_session.hpp"
+#include "petit/png_loader.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
 
@@ -680,4 +681,438 @@ PETIT_TEST(v10_s4_patrol_loop_continuous_outer_ring_and_stop_lock_zero_move) {
     EXPECT_TRUE(move_downs >= 1);
     EXPECT_EQ(move_ups_before_stop, 0);
     EXPECT_TRUE(move_outer_samples >= 1);
+}
+
+// 7. 缺陷 #4 回归（纯合成自包含，CI 永可跑）：
+//    - 7a: 脚贴白浪浅滩（raw 深海距 ~190px 且内陆背景有草地）-> 0 次误触发沙滩守护、0 次无故松杆、保持外圈满推前行；
+//    - 7b: 安全暖沙滩走廊轻中度偏离（~155px、无草雪）-> 走 S4 连续外圈平滑向海偏航收敛，0 次 release_move 断触；
+//    - 7c: 真正误入内陆绿草地 -> 严格拦截并向海拉回（防越界零放宽）；
+//    - 7d: 真正误入内陆冷雪地且顶墙卡滞 -> 严格拦截且绝不清零 stall_ticks 掩盖卡死（必定掉头脱困）。
+PETIT_TEST(v10_s3_surf_zone_beach_guard_no_false_release_and_strict_inland_pullback) {
+    // 7a. 脚贴宽白浪水线（右侧 x>=830 深海，x=675..830 紧邻连片白浪，x=520..675 湿润沙滩，x<520 背景草坡）
+    {
+        RecordingClock clock;
+        RecordingTouchBackend backend;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        AlwaysIdleHudProbe hud;
+
+        std::vector<Image> seq;
+        for (int f = 0; f < 32; ++f) {
+            Image img(1280, 720, PixelFormat::BGR24, 0);
+            for (int y = 0; y < 720; ++y) {
+                std::uint8_t* row = img.row(y);
+                const int band = ((y + f * 24) / 36) % 2;
+                for (int x = 0; x < 1280; ++x) {
+                    // 远端背景草坡（确保 inland_grass_ratio >= 0.35，随前进同步纵向滚动）
+                    std::uint8_t b = static_cast<std::uint8_t>(band ? 42 : 52);
+                    std::uint8_t g = static_cast<std::uint8_t>(band ? 144 : 162);
+                    std::uint8_t r = static_cast<std::uint8_t>(band ? 56 : 68);
+                    if (x >= 830) {
+                        b = 198;
+                        g = 132;
+                        r = 18; // 右侧深海（raw dist ≈ 190px > 120px）
+                    } else if (x >= 675) {
+                        b = 228;
+                        g = 232;
+                        r = 224; // 连通近岸白浪带（距角色脚边仅 ~35px）
+                    } else if (x >= 520) {
+                        b = static_cast<std::uint8_t>(band ? 64 : 78);
+                        g = static_cast<std::uint8_t>(band ? 108 : 122);
+                        r = static_cast<std::uint8_t>(band ? 152 : 166); // 脚下湿沙滩（带滚动纹理避免静态卡死）
+                    }
+                    row[x * 3 + 0] = b;
+                    row[x * 3 + 1] = g;
+                    row[x * 3 + 2] = r;
+                }
+            }
+            seq.push_back(std::move(img));
+        }
+        ScriptedFrameSource frames(std::move(seq));
+        std::vector<std::string> logs;
+
+        bool stop_triggered = false;
+        std::size_t events_after_stop_idx = 0;
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+        ctx.is_stopping = [&]() {
+            if (!stop_triggered && frames.call_count() >= 24u) {
+                stop_triggered = true;
+                events_after_stop_idx = backend.events.size();
+            }
+            return stop_triggered;
+        };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+        EXPECT_TRUE(stop_triggered);
+
+        for (const auto& l : logs) {
+            EXPECT_EQ(l.find("已超出沙滩守护范围"), std::string::npos);
+            EXPECT_EQ(l.find("主动向海侧走入浅滩"), std::string::npos);
+            EXPECT_EQ(l.find("启用地图寻路返回海边"), std::string::npos);
+        }
+
+        const Point center = mapper.point("joystick_center");
+        const double outer_r = 152.0 * mapper.scale();
+        int move_ups_before_stop = 0;
+        int pure_seaward_pushes = 0;
+        int outer_samples = 0;
+        for (std::size_t i = 0; i < backend.events.size(); ++i) {
+            const auto& ev = backend.events[i];
+            if (ev.kind == "click" || ev.kind == "down") {
+                EXPECT_FALSE(ev.x >= 1060 && ev.y <= 180);
+            }
+            if (i < events_after_stop_idx && ev.contact == 0 && ev.kind == "up") {
+                ++move_ups_before_stop;
+            }
+            if (ev.contact == 0 && ev.kind == "move") {
+                const double dx = static_cast<double>(ev.x - center.x);
+                const double dy = static_cast<double>(ev.y - center.y);
+                const double dist = std::hypot(dx, dy);
+                EXPECT_TRUE(dist >= outer_r * 0.94);
+                ++outer_samples;
+                // 脚贴白浪时严禁出现纯向右 (3点钟) 推撞水线动作
+                if (dx > outer_r * 0.80 && std::abs(dy) < outer_r * 0.35) {
+                    ++pure_seaward_pushes;
+                }
+            }
+        }
+        EXPECT_EQ(move_ups_before_stop, 0);
+        EXPECT_EQ(pure_seaward_pushes, 0);
+        EXPECT_TRUE(outer_samples >= 1);
+    }
+
+    // 7b. 安全暖沙滩走廊轻中度偏离（距海 ~155px，无草地/雪地越界）：保持连续外圈满推平滑向海收敛，0 次 release_move。
+    {
+        RecordingClock clock;
+        RecordingTouchBackend backend;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        AlwaysIdleHudProbe hud;
+
+        std::vector<Image> seq;
+        for (int f = 0; f < 24; ++f) {
+            Image img(1280, 720, PixelFormat::BGR24, 0);
+            for (int y = 0; y < 720; ++y) {
+                std::uint8_t* row = img.row(y);
+                const int band = ((y + f * 24) / 36) % 2;
+                for (int x = 0; x < 1280; ++x) {
+                    if (x >= 795) {
+                        row[x * 3 + 0] = 198;
+                        row[x * 3 + 1] = 132;
+                        row[x * 3 + 2] = 18;
+                    } else {
+                        row[x * 3 + 0] = static_cast<std::uint8_t>(band ? 170 : 186);
+                        row[x * 3 + 1] = static_cast<std::uint8_t>(band ? 196 : 210);
+                        row[x * 3 + 2] = static_cast<std::uint8_t>(band ? 212 : 226);
+                    }
+                }
+            }
+            seq.push_back(std::move(img));
+        }
+        ScriptedFrameSource frames(std::move(seq));
+        std::vector<std::string> logs;
+
+        bool stop_triggered = false;
+        std::size_t events_after_stop_idx = 0;
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+        ctx.is_stopping = [&]() {
+            if (!stop_triggered && frames.call_count() >= 18u) {
+                stop_triggered = true;
+                events_after_stop_idx = backend.events.size();
+            }
+            return stop_triggered;
+        };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+        for (const auto& l : logs) {
+            EXPECT_EQ(l.find("已超出沙滩守护范围"), std::string::npos);
+        }
+
+        const Point center = mapper.point("joystick_center");
+        const double outer_r = 152.0 * mapper.scale();
+        int move_ups_before_stop = 0;
+        bool saw_smooth_seaward_converge = false;
+        for (std::size_t i = 0; i < backend.events.size(); ++i) {
+            const auto& ev = backend.events[i];
+            if (i < events_after_stop_idx && ev.contact == 0 && ev.kind == "up") {
+                ++move_ups_before_stop;
+            }
+            if (ev.contact == 0 && ev.kind == "move") {
+                const double dx = static_cast<double>(ev.x - center.x);
+                const double dy = static_cast<double>(ev.y - center.y);
+                EXPECT_TRUE(std::hypot(dx, dy) >= outer_r * 0.94);
+                // 向右海平滑斜前收敛（dx > 15 且保持前向分量 dy < -outer_r * 0.50）
+                if (dx > 15.0 && dy < -outer_r * 0.50) {
+                    saw_smooth_seaward_converge = true;
+                }
+            }
+        }
+        EXPECT_EQ(move_ups_before_stop, 0);
+        EXPECT_TRUE(saw_smooth_seaward_converge);
+    }
+
+    // 7c. 真正误入内陆绿草地（草地占比 >=70%，距右侧海面 240px 且无白浪/浅水）：必须严格拦截并向海拉回。
+    {
+        RecordingClock clock;
+        RecordingTouchBackend backend;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        AlwaysIdleHudProbe hud;
+
+        std::vector<Image> seq;
+        for (int f = 0; f < 16; ++f) {
+            Image img(1280, 720, PixelFormat::BGR24, 0);
+            for (int y = 0; y < 720; ++y) {
+                std::uint8_t* row = img.row(y);
+                const int band = ((y + f * 24) / 36) % 2;
+                for (int x = 0; x < 1280; ++x) {
+                    if (x >= 880) {
+                        row[x * 3 + 0] = 205;
+                        row[x * 3 + 1] = 130;
+                        row[x * 3 + 2] = 15; // 右侧海面（距角色 240px）
+                    } else {
+                        row[x * 3 + 0] = static_cast<std::uint8_t>(band ? 34 : 42);
+                        row[x * 3 + 1] = static_cast<std::uint8_t>(band ? 138 : 154);
+                        row[x * 3 + 2] = static_cast<std::uint8_t>(band ? 48 : 58); // 纯内陆绿草地
+                    }
+                }
+            }
+            seq.push_back(std::move(img));
+        }
+        ScriptedFrameSource frames(std::move(seq));
+        std::vector<std::string> logs;
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+        ctx.is_stopping = [&]() { return frames.call_count() >= 14u; };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+
+        bool saw_inland_guard_trigger = false;
+        for (const auto& l : logs) {
+            if (l.find("已超出沙滩守护范围") != std::string::npos) {
+                saw_inland_guard_trigger = true;
+            }
+            EXPECT_EQ(l.find("启用地图寻路返回海边"), std::string::npos);
+        }
+        EXPECT_TRUE(saw_inland_guard_trigger);
+
+        const Point center = mapper.point("joystick_center");
+        bool saw_seaward_pull = false;
+        for (const auto& ev : backend.events) {
+            if (ev.contact == 0 && (ev.kind == "down" || ev.kind == "move") && ev.x > center.x + 25) {
+                saw_seaward_pull = true;
+            }
+        }
+        EXPECT_TRUE(saw_seaward_pull);
+    }
+
+    // 7d. 真正误入内陆冷白雪地 + 陆地静止顶墙但海面波光抖动（复现旧版 return_seaward 误返 true + stall_ticks=0 死循环）：
+    //     雪地防泛洪保持 +0px 严格拦截，且守护绝不掩盖卡死（必定掉头脱困）。
+    {
+        RecordingClock clock;
+        RecordingTouchBackend backend;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        AlwaysIdleHudProbe hud;
+
+        std::vector<Image> seq;
+        for (int f = 0; f < 32; ++f) {
+            Image snow_wall(1280, 720, PixelFormat::BGR24, 0);
+            snow_wall.fill_bgr(232, 225, 220); // 静止冷白雪地（snowy_bg 禁白浪扩展）
+            const std::uint8_t wave_b = static_cast<std::uint8_t>((f % 2 == 0) ? 205 : 185);
+            const std::uint8_t wave_g = static_cast<std::uint8_t>((f % 2 == 0) ? 130 : 112);
+            snow_wall.fill_rect_bgr({880, 0, 400, 720}, wave_b, wave_g, 15); // 远右侧深海波光微闪
+            seq.push_back(std::move(snow_wall));
+        }
+
+        ScriptedFrameSource frames(std::move(seq));
+        std::vector<std::string> logs;
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":0.10})");
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+        EXPECT_TRUE(res.turnarounds >= 1);
+
+        bool saw_snow_guard_trigger = false;
+        for (const auto& l : logs) {
+            if (l.find("已超出沙滩守护范围") != std::string::npos) {
+                saw_snow_guard_trigger = true;
+            }
+            EXPECT_EQ(l.find("启用地图寻路返回海边"), std::string::npos);
+        }
+        EXPECT_TRUE(saw_snow_guard_trigger);
+    }
+}
+
+// 8. 缺陷 #4 真实 coastal_seg.onnx 离线回放验证：
+//    - 若本地存在真机脱敏证据 720p_patrol_t60_masked.png / t80_masked.png，直接加载原图跑真实 ONNX 验证 0 次沙滩守护误触发；
+//    - 始终同时运行不依赖本地 artifacts 的纯合成青绿浅水+白浪帧真实 ONNX 验证，确保干净 CI 永远覆盖 ONNX 路径。
+PETIT_TEST(v10_s3_real_surf_720p_onnx_replay_no_beach_guard_false_trigger) {
+    const std::filesystem::path res_dir(PETIT_REPO_RESOURCE_DIR);
+    const std::filesystem::path seg_model = res_dir / "model" / "coastal" / "coastal_seg.onnx";
+    EXPECT_TRUE(std::filesystem::is_regular_file(seg_model));
+    EXPECT_TRUE(OrtRuntime::instance().available());
+
+    CoastalAiBundle ai_bundle;
+    std::string err;
+    EXPECT_TRUE(ai_bundle.segmenter.load(seg_model, 2, &err));
+    EXPECT_TRUE(ai_bundle.segmenter.ready());
+
+    // 8a. 若本地留存实机 720p_patrol_t60_masked.png / t80_masked.png，直接离线回放真实 ONNX 验证零误触发。
+    const std::filesystem::path repo_root = res_dir.parent_path().parent_path();
+    const std::filesystem::path t60_path =
+        repo_root / "artifacts" / "Next-Live-20261213" / "720p" / "720p_patrol_t60_masked.png";
+    const std::filesystem::path t80_path =
+        repo_root / "artifacts" / "Next-Live-20261213" / "720p" / "720p_patrol_t80_masked.png";
+    if (std::filesystem::is_regular_file(t60_path) && std::filesystem::is_regular_file(t80_path)) {
+        auto t60 = load_png_file(t60_path);
+        auto t80 = load_png_file(t80_path);
+        EXPECT_TRUE(t60.ok() && !t60.value.empty());
+        EXPECT_TRUE(t80.ok() && !t80.value.empty());
+
+        // 交替回放实机 t60/t80 帧（微滚动 12 拍）覆盖连续多拍，验证 0 次沙滩守护误触发且 0 开图 0 抛竿。
+        std::vector<Image> seq;
+        for (int i = 0; i < 12; ++i) {
+            seq.push_back((i % 2 == 0) ? t60.value.clone() : t80.value.clone());
+        }
+        RecordingClock clock;
+        RecordingTouchBackend backend;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        AlwaysIdleHudProbe hud;
+        ScriptedFrameSource frames(std::move(seq));
+        std::vector<std::string> logs;
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.coastal_ai = &ai_bundle;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+        ctx.is_stopping = [&]() { return frames.call_count() >= 10u; };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"use_onnx":true,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+        EXPECT_TRUE(frames.call_count() >= 6u);
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+
+        bool saw_onnx = false;
+        for (const auto& l : logs) {
+            if (l.find("coastal_seg=onnx") != std::string::npos) saw_onnx = true;
+            EXPECT_EQ(l.find("已超出沙滩守护范围"), std::string::npos);
+            EXPECT_EQ(l.find("主动向海侧走入浅滩"), std::string::npos);
+            EXPECT_EQ(l.find("启用地图寻路返回海边"), std::string::npos);
+        }
+        EXPECT_TRUE(saw_onnx);
+        for (const auto& ev : backend.events) {
+            if (ev.kind == "click" || ev.kind == "down") {
+                EXPECT_FALSE(ev.x >= 1060 && ev.y <= 180);
+            }
+        }
+    }
+
+    // 8b. 纯合成青绿浅水 + 白浪 + 暖湿沙滩帧走真实 coastal_seg.onnx，保证无 artifacts 的 CI 仍全链路覆盖。
+    {
+        std::vector<Image> seq;
+        for (int f = 0; f < 14; ++f) {
+            Image img(1280, 720, PixelFormat::BGR24, 0);
+            for (int y = 0; y < 720; ++y) {
+                std::uint8_t* row = img.row(y);
+                const int band = ((y + f * 24) / 36) % 2;
+                for (int x = 0; x < 1280; ++x) {
+                    if (x >= 840) {
+                        row[x * 3 + 0] = 152;
+                        row[x * 3 + 1] = 148;
+                        row[x * 3 + 2] = 34; // 深海青蓝
+                    } else if (x >= 720) {
+                        row[x * 3 + 0] = 128;
+                        row[x * 3 + 1] = 182;
+                        row[x * 3 + 2] = 74; // 近岸青绿浅水带
+                    } else if (x >= 675) {
+                        row[x * 3 + 0] = 176;
+                        row[x * 3 + 1] = 198;
+                        row[x * 3 + 2] = 154; // 浅水边缘白浪泡沫
+                    } else {
+                        row[x * 3 + 0] = static_cast<std::uint8_t>(band ? 56 : 70);
+                        row[x * 3 + 1] = static_cast<std::uint8_t>(band ? 98 : 112);
+                        row[x * 3 + 2] = static_cast<std::uint8_t>(band ? 146 : 160); // 脚下湿润沙滩
+                    }
+                }
+            }
+            seq.push_back(std::move(img));
+        }
+
+        RecordingClock clock;
+        RecordingTouchBackend backend;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        AlwaysIdleHudProbe hud;
+        ScriptedFrameSource frames(std::move(seq));
+        std::vector<std::string> logs;
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.coastal_ai = &ai_bundle;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+        ctx.is_stopping = [&]() { return frames.call_count() >= 10u; };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"use_onnx":true,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+        EXPECT_TRUE(frames.call_count() >= 6u);
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+        for (const auto& l : logs) {
+            EXPECT_EQ(l.find("已超出沙滩守护范围"), std::string::npos);
+            EXPECT_EQ(l.find("启用地图寻路返回海边"), std::string::npos);
+        }
+    }
 }

@@ -2142,6 +2142,230 @@ bool bypass_pier_obstacle(TaskContext& ctx,
     return !ctx.should_stop() && (last_ocean_ratio >= 0.08);
 }
 
+// 计算包含连通近岸白浪与青绿浅水带的真实水岸距（仅用于沙滩守护与向海收敛判定，绝不改变 2D 巡逻等高线偏移）：
+// - 仅从面积达标的海面主连通域（与 plan_coastal_contour_2d 同门槛）出发做 8-连通扩张，屏蔽孤立噪点；
+// - 严格保留冬季雪地防泛洪（远地冷白 >=16% 禁用白浪扩展）、木码头屏蔽、角色剪影屏蔽与 HUD 屏蔽；
+// - 青绿浅水带限定冷青偏蓝水色（B-R>=6, G-R>=35, H∈[62..105], V>=115），对内陆草地/雪地/暖干沙滩扩张恒为 0px。
+double compute_surf_aware_shore_dist_px(const ImageView& frame_bgr,
+                                        const ImageView& ocean_mask,
+                                        const ImageView& pier_mask,
+                                        const CoordMapper* mapper,
+                                        double fallback_dist_px) {
+    if (ocean_mask.empty() || ocean_mask.channels() != 1 ||
+        frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return fallback_dist_px;
+    }
+    const int w = ocean_mask.width();
+    const int h = ocean_mask.height();
+    const double scale_x = static_cast<double>(w) / 1280.0;
+    const double scale_y = static_cast<double>(h) / 720.0;
+    const double scale = 0.5 * (scale_x + scale_y);
+    if (w < 16 || h < 16 || scale <= 1e-6) {
+        return fallback_dist_px;
+    }
+
+    // 仅保留有效海洋主连通域作为扩张种子，防止内陆零星误检点拉低水岸距。
+    const int min_oc_s = std::max(20, static_cast<int>(std::lround(4000.0 * scale * scale)));
+    const int n_px = w * h;
+    Image ocean_seed(w, h, 1, 0);
+    std::vector<std::uint8_t> vis(static_cast<std::size_t>(n_px), 0);
+    std::vector<int> comp_pts;
+    std::vector<int> bfs_q;
+    bfs_q.reserve(static_cast<std::size_t>(n_px / 4));
+    constexpr int kDx[8] = {-1, 0, 1, -1, 1, -1, 0, 1};
+    constexpr int kDy[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
+    int seed_nz = 0;
+
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* orow = ocean_mask.row(y);
+        for (int x = 0; x < w; ++x) {
+            const int s = y * w + x;
+            if (vis[static_cast<std::size_t>(s)] != 0 || orow[x] == 0) continue;
+            comp_pts.clear();
+            vis[static_cast<std::size_t>(s)] = 1;
+            comp_pts.push_back(s);
+            for (std::size_t qi = 0; qi < comp_pts.size(); ++qi) {
+                const int idx = comp_pts[qi];
+                const int cx = idx % w;
+                const int cy = idx / w;
+                for (int d = 0; d < 8; ++d) {
+                    const int nx = cx + kDx[d];
+                    const int ny = cy + kDy[d];
+                    if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+                    const int nidx = ny * w + nx;
+                    if (vis[static_cast<std::size_t>(nidx)] == 0 && ocean_mask.row(ny)[nx] != 0) {
+                        vis[static_cast<std::size_t>(nidx)] = 1;
+                        comp_pts.push_back(nidx);
+                    }
+                }
+            }
+            if (static_cast<int>(comp_pts.size()) >= min_oc_s) {
+                for (int idx : comp_pts) {
+                    ocean_seed.row(idx / w)[idx % w] = 255;
+                    bfs_q.push_back(idx);
+                }
+                seed_nz += static_cast<int>(comp_pts.size());
+            }
+        }
+    }
+
+    constexpr double kMinOceanRatio = 15000.0 / (1280.0 * 720.0);
+    if (seed_nz <= 0 || static_cast<double>(seed_nz) < kMinOceanRatio * static_cast<double>(n_px)) {
+        return fallback_dist_px;
+    }
+
+    const Image bgr24 = to_bgr24(frame_bgr);
+    if (bgr24.empty()) {
+        return fallback_dist_px;
+    }
+    const Image bgr_s = (bgr24.width() == w && bgr24.height() == h)
+                            ? bgr24.clone()
+                            : resize(bgr24.view(), w, h, InterpMode::Area);
+    const Image hsv_s = bgr_to_hsv(bgr_s.view());
+    const Image hud_valid = build_hud_valid_mask_small(w, h, /*bazaar_layout=*/false, mapper);
+    const std::vector<float> dist_to_seed = compute_edt_l2(ocean_seed.view());
+    if (dist_to_seed.size() != static_cast<std::size_t>(n_px)) {
+        return fallback_dist_px;
+    }
+
+    // 0.18*w（320x180 约 57.6px，等效 720p ~230px）覆盖晴天宽白浪与青绿浅水带，且严格要求与海面 8-连通。
+    const float max_near_dist = 0.18f * static_cast<float>(w);
+    const int ground_y0 = std::clamp(static_cast<int>(std::lround(h * 0.30)), 0, std::max(0, h - 1));
+    int far_ground_total = 0;
+    int far_ground_white = 0;
+
+    Image surf_white(w, h, 1, 0);
+    Image shallow_aqua(w, h, 1, 0);
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* vr = hud_valid.row(y);
+        const std::uint8_t* br = bgr_s.row(y);
+        const std::uint8_t* hr = hsv_s.row(y);
+        const float* dr = dist_to_seed.data() + static_cast<std::size_t>(y * w);
+        std::uint8_t* wr = surf_white.row(y);
+        std::uint8_t* ar = shallow_aqua.row(y);
+        for (int x = 0; x < w; ++x) {
+            if (vr[x] == 0) continue;
+            const int b = br[x * 3 + 0];
+            const int g = br[x * 3 + 1];
+            const int r = br[x * 3 + 2];
+            const int hh = hr[x * 3 + 0];
+            const int s = hr[x * 3 + 1];
+            const int v = hr[x * 3 + 2];
+            const bool bright_white_surf =
+                (v >= 175 && r >= 120 && (b - r) >= -10 && (g - r) >= -5 && (b - g) >= -18);
+            // 叠加在浅青水上的浪花（G 略高于 B，仍保持冷中性 B>=R+2、低饱和 S<=95，排除暖沙滩与草地）。
+            const bool aqua_foam_surf =
+                (v >= 165 && r >= 125 && (b - r) >= 2 && (g - r) >= 12 && s <= 95);
+            const bool night_cool_surf =
+                (v >= 132 && b >= 120 && r >= 55 && (b - r) >= 18 && (b - g) >= -4 && (g - r) >= -6);
+            const bool is_white_surf = bright_white_surf || aqua_foam_surf || night_cool_surf;
+            // 与深海相连的日间青绿/浅青水带：B-R>=6 彻底排除 R>B 的内陆草地与暖沙滩，V>=115 排除暗岩阴影。
+            const bool is_shallow_aqua =
+                (hh >= 62 && hh <= 105 && s >= 70 && v >= 115 &&
+                 (b - r) >= 6 && (g - r) >= 35 && r * 100 <= g * 65);
+            if (dr[x] <= max_near_dist) {
+                if (is_white_surf) wr[x] = 255;
+                if (is_shallow_aqua) ar[x] = 255;
+            } else if (y >= ground_y0) {
+                ++far_ground_total;
+                if (is_white_surf) ++far_ground_white;
+            }
+        }
+    }
+
+    const bool snowy_bg =
+        (far_ground_total > 0 &&
+         static_cast<double>(far_ground_white) >= 0.16 * static_cast<double>(far_ground_total));
+
+    Image cand(w, h, 1, 0);
+    int cand_cnt = 0;
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* wr = surf_white.row(y);
+        const std::uint8_t* ar = shallow_aqua.row(y);
+        std::uint8_t* cr = cand.row(y);
+        for (int x = 0; x < w; ++x) {
+            if ((!snowy_bg && wr[x] != 0) || ar[x] != 0) {
+                cr[x] = 255;
+                ++cand_cnt;
+            }
+        }
+    }
+    if (cand_cnt <= 0) {
+        return fallback_dist_px;
+    }
+
+    const bool has_pier = !pier_mask.empty() && pier_mask.channels() == 1;
+    Image pier_s;
+    if (has_pier) {
+        pier_s = (pier_mask.width() == w && pier_mask.height() == h)
+                     ? Image::from_view(pier_mask)
+                     : resize(pier_mask, w, h, InterpMode::Nearest);
+    }
+    const int avatar_cx = w / 2;
+    const int avatar_cy = static_cast<int>(static_cast<double>(h) * 0.58);
+    const int avatar_r = std::max(6, static_cast<int>(static_cast<double>(w) * 0.038));
+    const int avatar_r2 = avatar_r * avatar_r;
+    auto apply_exclusions = [&](Image& mask) {
+        for (int y = 0; y < h; ++y) {
+            const std::uint8_t* vr = hud_valid.row(y);
+            const std::uint8_t* pr = has_pier ? pier_s.row(y) : nullptr;
+            std::uint8_t* mr = mask.row(y);
+            for (int x = 0; x < w; ++x) {
+                if (vr[x] == 0 || (pr != nullptr && pr[x] != 0)) {
+                    mr[x] = 0;
+                }
+            }
+        }
+        const int y0 = std::max(0, avatar_cy - avatar_r);
+        const int y1 = std::min(h - 1, avatar_cy + avatar_r);
+        const int x0 = std::max(0, avatar_cx - avatar_r);
+        const int x1 = std::min(w - 1, avatar_cx + avatar_r);
+        for (int y = y0; y <= y1; ++y) {
+            const int dy = y - avatar_cy;
+            std::uint8_t* mr = mask.row(y);
+            for (int x = x0; x <= x1; ++x) {
+                const int dx = x - avatar_cx;
+                if (dx * dx + dy * dy <= avatar_r2) {
+                    mr[x] = 0;
+                }
+            }
+        }
+    };
+
+    apply_exclusions(cand);
+    const Image close_ker = make_ellipse_kernel(3, 3);
+    cand = dilate_binary(cand.view(), close_ker.view());
+    cand = erode_binary(cand.view(), close_ker.view());
+    apply_exclusions(cand);
+
+    // 从 ocean_seed 出发 8-连通扩张，确保仅并入与真实海面物理连通的近岸浪花与浅水带。
+    Image ext = std::move(ocean_seed);
+    for (std::size_t qi = 0; qi < bfs_q.size(); ++qi) {
+        const int idx = bfs_q[qi];
+        const int cx = idx % w;
+        const int cy = idx / w;
+        for (int d = 0; d < 8; ++d) {
+            const int nx = cx + kDx[d];
+            const int ny = cy + kDy[d];
+            if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+            if (ext.row(ny)[nx] == 0 && cand.row(ny)[nx] != 0) {
+                ext.row(ny)[nx] = 255;
+                bfs_q.push_back(ny * w + nx);
+            }
+        }
+    }
+
+    const std::vector<float> ext_dist = compute_edt_l2(ext.view());
+    if (ext_dist.size() != static_cast<std::size_t>(n_px)) {
+        return fallback_dist_px;
+    }
+    const int p_ix = std::clamp(static_cast<int>(std::lround(640.0 * scale_x)), 0, w - 1);
+    const int p_iy = std::clamp(static_cast<int>(std::lround(420.0 * scale_y)), 0, h - 1);
+    const double surf_dist_px =
+        static_cast<double>(ext_dist[static_cast<std::size_t>(p_iy * w + p_ix)]) / scale;
+    return std::min(fallback_dist_px, surf_dist_px);
+}
+
 // 绕障成功后斜向/纯向海贴回海岸线（零转镜避免回撞弯壁，深内陆短时丢海时切纯向海走回）。
 bool return_seaward_after_bypass(TaskContext& ctx,
                                  VirtualJoystick& stick,
@@ -2180,9 +2404,13 @@ bool return_seaward_after_bypass(TaskContext& ctx,
         if (target_max_ocean_dist_px > 0.0) {
             const auto cp = plan_coastal_contour_2d(mask_v, side, sc.pier_mask_small.view(), desired_offset_px);
             if (cp.has_value()) {
-                last_dist_px = cp->player_ocean_dist_px;
+                const double raw_d = cp->player_ocean_dist_px;
+                last_dist_px = (raw_d > target_max_ocean_dist_px)
+                                   ? compute_surf_aware_shore_dist_px(
+                                         fv, mask_v, sc.pier_mask_small.view(), ctx.mapper, raw_d)
+                                   : raw_d;
             }
-            if ((cp.has_value() && cp->player_ocean_dist_px <= target_max_ocean_dist_px) ||
+            if ((cp.has_value() && last_dist_px <= target_max_ocean_dist_px) ||
                 (sc.on_tidal_flat && ca.ocean_ratio >= 0.03) ||
                 ca.front_ocean_ratio >= 0.28 || ca.ahead_corridor_water_ratio >= 0.20) {
                 reached_lane = true;
@@ -2201,7 +2429,7 @@ bool return_seaward_after_bypass(TaskContext& ctx,
             const bool need_pure_seaward =
                 (ca.ocean_ratio < 0.06) ||
                 (!cp.has_value()) ||
-                (cp->player_ocean_dist_px > target_max_ocean_dist_px + 22.0);
+                (last_dist_px > target_max_ocean_dist_px + 22.0);
             const double move_ang = need_pure_seaward ? seaward_angle : diag_angle;
             (void)stick.step_move(move_ang, 1.0, 0.12, /*release_after=*/false);
             nav::record_kinematic_step(nav, move_ang, 1.0, 0.12);
@@ -2234,7 +2462,11 @@ bool return_seaward_after_bypass(TaskContext& ctx,
     stick.release_move();
     if (reached_lane) return true;
     if (saw_tidal_flat && last_ocean_r >= 0.03) return true;
-    return !stalled_out && (last_dist_px <= target_max_ocean_dist_px + 30.0 || last_ocean_r >= 0.045);
+    if (target_max_ocean_dist_px > 0.0) {
+        // 指定贴岸距离目标时必须校验真实水岸距确已收敛，严禁仅凭远海占比 >=4.5% 误报成功导致顶墙循环。
+        return !stalled_out && (last_dist_px <= target_max_ocean_dist_px + 30.0);
+    }
+    return !stalled_out && (last_ocean_r >= 0.045);
 }
 
 // 三阶内陆绕障 + 任意中止回退海侧恢复：
@@ -4611,22 +4843,35 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             } else {
                 turn_in_place_ticks = 0;
                 turn_in_place_yaw_accum_dx = 0.0;
-                // S3 紧贴海边沙滩守护：收紧内陆允许漂移上限（结合草地/雪地越界信号），回切目标压回 ~68px 贴岸走廊。
+                // S3 紧贴海边沙滩守护：基于含连通白浪与青绿浅水的真实水岸距区分「脚贴浪花」与「真漂入内陆草/雪禁区」。
+                // - 脚贴白浪/浅水 (guard_ocean_dist_px <= 80px)：0 误触发、不叠向海横偏角，保持 S4 外圈满推沿水线直行；
+                // - 安全沙滩走廊内轻中度偏离：禁调用 release_move() 断触，交由下方 S4 连续外圈平滑向海收敛；
+                // - 仅真正触发内陆草/雪越界风险、干沙滩远偏浅滩或深度失岸时才执行有预算的受控纠偏，且严禁清零 stall_ticks。
+                const double raw_ocean_dist_px = contour_plan->player_ocean_dist_px;
+                const double guard_ocean_dist_px =
+                    (raw_ocean_dist_px > 80.0)
+                        ? compute_surf_aware_shore_dist_px(
+                              fv, steer_mask_view, pier_mask.view(), ctx.mapper, raw_ocean_dist_px)
+                        : raw_ocean_dist_px;
                 const bool dry_sand_beside_shoal =
                     (!scene.on_tidal_flat &&
                      (scene.tidal_ratio >= 0.14 || (scene.tidal_ratio >= 0.05 && scene.raw_deep_ocean_ratio < 0.08)));
-                const double beach_guard_max_px =
-                    s3_dec.inland_boundary_risk
-                        ? 95.0
-                        : (dry_sand_beside_shoal ? 105.0 : ((now < contour_bump_boost_until) ? 145.0 : 120.0));
-                const int beach_guard_need_ticks = (s3_dec.inland_boundary_risk || dry_sand_beside_shoal) ? 2 : 3;
+                const bool hard_inland_risk =
+                    s3_dec.inland_boundary_risk && (guard_ocean_dist_px > 85.0);
+                const double deep_guard_max_px =
+                    (now < contour_bump_boost_until) ? 235.0 : 210.0;
+                const bool deep_shore_loss =
+                    (guard_ocean_dist_px > deep_guard_max_px) ||
+                    (guard_ocean_dist_px > 165.0 && coast.ocean_ratio < 0.10);
+                const bool shoal_far_drift =
+                    dry_sand_beside_shoal && (guard_ocean_dist_px > 105.0);
+                const int beach_guard_need_ticks = (hard_inland_risk || shoal_far_drift) ? 2 : 3;
                 const double beach_guard_target_px = dry_sand_beside_shoal ? 64.0 : 72.0;
                 const bool pier_ahead = s3_dec.pier_in_no_go_zone || pier_state.detected || pier_state.total_px >= 2500;
                 const bool boulder_ahead = (close_boulder_sec >= 0.35);
                 const bool on_connected_tidal = scene.on_tidal_flat;
                 if (!on_connected_tidal &&
-                    (contour_plan->player_ocean_dist_px > beach_guard_max_px ||
-                     (s3_dec.inland_boundary_risk && contour_plan->player_ocean_dist_px > 85.0)) &&
+                    (hard_inland_risk || deep_shore_loss || shoal_far_drift) &&
                     coast.ahead_corridor_water_ratio < 0.20 && !pier_ahead && !boulder_ahead) {
                     if (now >= beach_guard_cooldown_until && ++beach_guard_streak >= beach_guard_need_ticks) {
                         beach_guard_streak = 0;
@@ -4635,11 +4880,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         smoothed_bearing_deg.reset();
                         prev_raw_bearing_deg.reset();
                         beach_guard_cooldown_until = now + 8.5;
-                        const double pre_pull_dist_px = contour_plan->player_ocean_dist_px;
+                        const double pre_pull_dist_px = guard_ocean_dist_px;
                         if (side != OceanSide::None) {
                             detail::emit_info(
-                                ctx, dry_sand_beside_shoal
-                                         ? ("当前位于干沙滩（距深水线 " +
+                                ctx, shoal_far_drift
+                                         ? ("当前位于干沙滩（距水线 " +
                                             std::to_string(static_cast<int>(pre_pull_dist_px)) +
                                             "px），主动向海侧走入浅滩贴近钓线……")
                                          : ("离海岸 " +
@@ -4652,8 +4897,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                             (void)stick.drag_camera(yaw_sea_dx, 0.0, 4, 0.014, /*resume_move=*/false);
                             if (nav.active()) nav::record_cam_drag_yaw(nav, yaw_sea_dx);
                             if (seaward_ok) {
-                                // 绝不在斜向岩石擦滑或未真正脱困时清空 place_history，彻底杜绝顶巨石无限重置防卡计时器！
-                                stall_ticks = 0;
+                                // 严禁在沙滩守护分支清零 stall_ticks 或 place_history，确保卡死检测始终诚实生效。
                                 prev_frame = {};
                                 if (nav.active()) nav_trk.reset(ctx.clock->now_s());
                                 continue;
@@ -4676,9 +4920,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 }
                 // S4 单一执行者持续外圈满推 (>=95% 外圈半径，直行与弧线只更新方向不断触)，疾跑作为独立显式状态控制。
                 const double throttle = 1.0;
+                // 若脚边已紧贴白浪/浅水真实水岸线 (guard_ocean_dist_px <= 80px)，不再叠向海横偏角，避免斜磨水线碰撞体。
+                const bool surf_shore_close = (guard_ocean_dist_px <= 80.0);
                 const bool use_s3_shore_angle =
                     !pier_ahead && !boulder_ahead &&
-                    (s3_dec.should_converge_seaward || s3_dec.too_close_to_water);
+                    ((s3_dec.should_converge_seaward && !surf_shore_close) || s3_dec.too_close_to_water);
                 const double desired_walk_angle =
                     use_s3_shore_angle ? s3_dec.recommended_move_angle_rad : (-VirtualJoystick::kPi * 0.5);
                 const bool sprint_ocean_ok =
@@ -4719,7 +4965,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                                    " oc=" + std::to_string(static_cast<int>(std::lround(coast.ocean_ratio * 100.0))) +
                                                    "% deep=" + std::to_string(static_cast<int>(std::lround(scene.raw_deep_ocean_ratio * 100.0))) +
                                                    "% tr=" + std::to_string(static_cast<int>(std::lround(scene.tidal_ratio * 100.0))) +
-                                                   "% dist=" + std::to_string(static_cast<int>(std::lround(contour_plan->player_ocean_dist_px))) +
+                                                   "% dist=" + std::to_string(static_cast<int>(std::lround(raw_ocean_dist_px))) +
+                                                   "px gdist=" + std::to_string(static_cast<int>(std::lround(guard_ocean_dist_px))) +
                                                    "px lane=" + std::to_string(static_cast<int>(std::lround(contour_plan->dist_to_lane_px))) +
                                                    "px b=" + std::to_string(static_cast<int>(std::lround(eff_b))) +
                                                    "° pb=" + std::to_string(static_cast<int>(std::lround(contour_plan->preview_bearing_deg))) +
@@ -4985,7 +5232,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                             }
                             (void)stick.reseat(walk_angle, walk_mag > 0.0 ? walk_mag : 1.0, 0.04);
                             joy_reseated_since_move = true;
-                            stall_ticks = 0;
+                            joy_zero_shift_ticks = 1; // 若实为撞墙，再过 2 拍 (~0.8s) 立即确认卡死并绕障/掉头（与下方 stall_ticks=2 一致）
+                            stall_ticks = 2;
                             prev_frame = refreshed.empty() ? cap.value.clone() : std::move(refreshed);
                             last_motion_t = ctx.clock->now_s();
                         } else {
