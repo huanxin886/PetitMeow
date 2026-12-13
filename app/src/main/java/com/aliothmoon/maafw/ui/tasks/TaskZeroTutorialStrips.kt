@@ -1,19 +1,15 @@
 package com.aliothmoon.maafw.ui.tasks
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Thermostat
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -21,7 +17,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -125,70 +120,6 @@ internal fun SilentReadinessAndThermalStrip(
                     )
                 }
             }
-        }
-    }
-}
-
-/**
- * One-tap PI V2 preset scenario bar (`resource/interface.json` `preset[]`):
- * switches to an existing matching configuration or creates it immediately with remembered task options.
- */
-@Composable
-internal fun QuickScenarioPresetStrip(
-    state: SessionUiState,
-    locked: Boolean,
-    onIntent: (SessionIntent) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val applicableTemplates = remember(state.templates) {
-        state.templates.filter { it.applicable }
-    }
-    if (applicableTemplates.isEmpty()) return
-
-    val activeName = state.activeConfiguration?.name.orEmpty()
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
-    ) {
-        Icon(
-            imageVector = Icons.Outlined.AutoAwesome,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
-        )
-        for (resolved in applicableTemplates) {
-            val tpl = resolved.template
-            val label = tpl.label.ifBlank { tpl.name }
-            val existing = state.configurationList.firstOrNull { it.name == label || it.name == tpl.name }
-            val isSelected = activeName == label || activeName == tpl.name
-            FilterChip(
-                selected = isSelected,
-                enabled = !locked,
-                onClick = {
-                    if (existing != null) {
-                        if (!existing.isActive) {
-                            onIntent(SessionIntent.SelectConfiguration(existing.id))
-                        }
-                    } else {
-                        onIntent(
-                            SessionIntent.CreateFromTemplate(
-                                templateName = tpl.name,
-                                configurationName = label,
-                            ),
-                        )
-                    }
-                },
-                label = {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                    )
-                },
-            )
         }
     }
 }

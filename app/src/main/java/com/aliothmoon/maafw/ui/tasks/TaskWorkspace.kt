@@ -78,7 +78,7 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
- * 任务编辑内层：配置行、分类筛选、实时进度遥测条、任务列表、日志抽屉与诊断检查 sheet。
+ * 任务编辑内层：配置行、实时进度遥测条、任务列表、日志抽屉与诊断检查 sheet。
  *
  * [showLogToggle] 为 true 时日志停靠在底部可展开区域（任务页）；悬浮窗用 tab 承载日志，关掉这一颗。
  */
@@ -106,11 +106,6 @@ internal fun TaskWorkspace(
     var showRunLog by rememberSaveable { mutableStateOf(false) }
     var logExpandedFull by rememberSaveable { mutableStateOf(false) }
 
-    var selectedGroupKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var searchVisible by rememberSaveable { mutableStateOf(false) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    var groupedView by rememberSaveable { mutableStateOf(false) }
-
     var showDiagnosticsSheet by rememberSaveable { mutableStateOf(false) }
     var diagnosticsInitialTab by rememberSaveable { mutableIntStateOf(DIAG_TAB_SUMMARY) }
     var diagnosticsFocusTask by rememberSaveable { mutableStateOf<String?>(null) }
@@ -135,16 +130,10 @@ internal fun TaskWorkspace(
         }
     }
 
-    val (groupLookup, categoryChips) = buildTaskGroupIndex(
+    val groupLookup = buildTaskGroupLookup(
         catalog = state.taskCatalog,
         tasks = active?.tasks.orEmpty(),
     )
-    // 切换配置后若之前选中的分类在新配置里没有任务，自动回到「全部」
-    LaunchedEffect(active?.id, categoryChips) {
-        if (selectedGroupKey != null && categoryChips.none { it.key == selectedGroupKey }) {
-            selectedGroupKey = null
-        }
-    }
 
     val openDiagnostics: (Int, String?) -> Unit = { tab, focusTask ->
         diagnosticsInitialTab = tab
@@ -178,14 +167,6 @@ internal fun TaskWorkspace(
             onIntent = onIntent,
         )
 
-        if (!locked && (!logOpen || !logExpandedFull)) {
-            QuickScenarioPresetStrip(
-                state = state,
-                locked = locked,
-                onIntent = onIntent,
-            )
-        }
-
         LiveProgressStrip(
             metricsFlow = liveMetricsState,
             running = locked,
@@ -197,23 +178,6 @@ internal fun TaskWorkspace(
                 openDiagnostics(if (hasFailureResult) DIAG_TAB_ERRORS else DIAG_TAB_SUMMARY, null)
             },
         )
-
-        if (active != null && active.tasks.isNotEmpty() && (!logOpen || !logExpandedFull)) {
-            TaskCategoryFilterBar(
-                chips = categoryChips,
-                selectedGroupKey = selectedGroupKey,
-                onSelectGroup = { selectedGroupKey = it },
-                searchVisible = searchVisible,
-                searchQuery = searchQuery,
-                onToggleSearch = {
-                    searchVisible = !searchVisible
-                    if (!searchVisible) searchQuery = ""
-                },
-                onSearchQueryChange = { searchQuery = it },
-                groupedView = groupedView,
-                onToggleGroupedView = { groupedView = !groupedView },
-            )
-        }
 
         // 任务列表常驻上方，运行日志固定在下方分屏/抽屉区域（不再顶替任务列表）
         if (!logOpen || !logExpandedFull) {
@@ -242,17 +206,9 @@ internal fun TaskWorkspace(
                 onIntent = onIntent,
                 onRequestAddTasks = { showAddTasks = true },
                 onEditTask = { editingTaskInstanceId = it },
-                selectedGroupKey = selectedGroupKey,
-                searchQuery = searchQuery,
-                groupedView = groupedView,
                 groupLookup = groupLookup,
                 taskStatusLookup = taskStatusLookup,
                 onInspectTaskError = { taskName -> openDiagnostics(DIAG_TAB_ERRORS, taskName) },
-                onResetFilter = {
-                    selectedGroupKey = null
-                    searchQuery = ""
-                    searchVisible = false
-                },
                 modifier = Modifier.weight(if (logOpen) 0.44f else 1f),
             )
         }
@@ -649,13 +605,9 @@ private fun TaskWorkspaceBody(
     onIntent: (SessionIntent) -> Unit,
     onRequestAddTasks: () -> Unit,
     onEditTask: (String) -> Unit,
-    selectedGroupKey: String?,
-    searchQuery: String,
-    groupedView: Boolean,
     groupLookup: Map<String, TaskGroupMeta>,
     taskStatusLookup: Map<String, TaskLastRunInfo>,
     onInspectTaskError: (String) -> Unit,
-    onResetFilter: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     when {
@@ -682,13 +634,9 @@ private fun TaskWorkspaceBody(
             onIntent = onIntent,
             onRequestAddTasks = onRequestAddTasks,
             onEditTask = onEditTask,
-            selectedGroupKey = selectedGroupKey,
-            searchQuery = searchQuery,
-            groupedView = groupedView,
             groupLookup = groupLookup,
             taskStatusLookup = taskStatusLookup,
             onInspectTaskError = onInspectTaskError,
-            onResetFilter = onResetFilter,
             modifier = modifier.fillMaxSize(),
         )
     }
