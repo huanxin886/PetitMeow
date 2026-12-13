@@ -639,23 +639,22 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
     if (roi.w < 16 || roi.h < 16) return out;
 
     const Image crop = resize(to_bgr24(frame_bgr.subview(roi)).view(), kSubW, kSubH, InterpMode::Area);
-    Image rock_mask(kSubW, kSubH, 1, 0);
-    std::array<int, 256> v_hist{};
-    int total_rock = 0;
-    int dark_rock = 0;
-    int center_rock_hits = 0;
-    int center_total = 0;
-    int left_walk_hits = 0;
-    int left_total = 0;
-    int right_walk_hits = 0;
-    int right_total = 0;
+    Image gray(kSubW, kSubH, 1, 0);
+    Image raw_rock(kSubW, kSubH, 1, 0);
+    Image walkable_base(kSubW, kSubH, 1, 0);
+    Image cool_sand_cand(kSubW, kSubH, 1, 0);
+    std::array<std::uint8_t, kSubW * kSubH> v_grid{};
+    std::array<std::uint8_t, kSubW * kSubH> s_grid{};
 
     const bool has_ocean = (!ocean_mask_small.empty() && ocean_mask_small.channels() == 1);
     const bool has_pier = (!pier_mask_small.empty() && pier_mask_small.channels() == 1);
 
     for (int y = 0; y < kSubH; ++y) {
         const std::uint8_t* prow = crop.row(y);
-        std::uint8_t* mrow = rock_mask.row(y);
+        std::uint8_t* grow = gray.row(y);
+        std::uint8_t* rrow = raw_rock.row(y);
+        std::uint8_t* wrow = walkable_base.row(y);
+        std::uint8_t* crow = cool_sand_cand.row(y);
         const int oy = has_ocean ? std::clamp((ry0 + (y * rh) / kSubH) * ocean_mask_small.height() / fh,
                                               0, ocean_mask_small.height() - 1)
                                  : 0;
@@ -664,15 +663,19 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
                                 : 0;
         const std::uint8_t* orow = has_ocean ? ocean_mask_small.row(oy) : nullptr;
         const std::uint8_t* pirow = has_pier ? pier_mask_small.row(py) : nullptr;
-        const bool in_fwd_y = (y >= 25 && y < 78); // 720p y=160..372
 
         for (int x = 0; x < kSubW; ++x) {
-            const bool in_left_lane = in_fwd_y && (x >= 50 && x < 100);   // 720p x=440..640
-            const bool in_right_lane = in_fwd_y && (x >= 100 && x < 150); // 720p x=640..840
-            const bool in_center_lane = in_fwd_y && (x >= 70 && x < 130); // 720p x=520..760
-            if (in_left_lane) ++left_total;
-            if (in_right_lane) ++right_total;
-            if (in_center_lane) ++center_total;
+            const int b = prow[x * 3 + 0];
+            const int g = prow[x * 3 + 1];
+            const int r = prow[x * 3 + 2];
+            grow[x] = static_cast<std::uint8_t>(std::clamp((114 * b + 587 * g + 299 * r) / 1000, 0, 255));
+
+            std::uint8_t h = 0, sat = 0, v = 0;
+            bgr_to_hsv_pixel(static_cast<std::uint8_t>(b),
+                             static_cast<std::uint8_t>(g),
+                             static_cast<std::uint8_t>(r), h, sat, v);
+            v_grid[static_cast<std::size_t>(y * kSubW + x)] = v;
+            s_grid[static_cast<std::size_t>(y * kSubW + x)] = sat;
 
             const int fx = rx0 + (x * rw) / kSubW;
             bool is_water_or_pier = false;
@@ -685,13 +688,6 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
                 if (pirow[px] != 0) is_water_or_pier = true;
             }
 
-            const int b = prow[x * 3 + 0];
-            const int g = prow[x * 3 + 1];
-            const int r = prow[x * 3 + 2];
-            std::uint8_t h = 0, sat = 0, v = 0;
-            bgr_to_hsv_pixel(static_cast<std::uint8_t>(b),
-                             static_cast<std::uint8_t>(g),
-                             static_cast<std::uint8_t>(r), h, sat, v);
             // 同步以青绿浅海/蓝青深海及近岸白浪泡沫判不可通行水体，严防白浪带与焦散浅水被误计入 right_walkable 阻断礁石掉头！
             const bool hsv_water =
                 (h >= 70 && h <= 98 && sat >= 105 && v >= 48 && (g - r) >= 36) ||
@@ -708,31 +704,144 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
             const bool slate_blue_rock =
                 (h >= 96 && h <= 142 && sat >= 24 && sat <= 126 && v >= 18 && v <= 192 &&
                  (b - r) >= 8 && (b - r) <= 78 && (g - r) <= 46);
-            const bool is_rock = neutral_rock || slate_blue_rock;
-            if (is_rock) {
-                mrow[x] = 255;
-                ++total_rock;
-                ++v_hist[v];
-                if (v <= 132) ++dark_rock;
-                if (in_center_lane) ++center_rock_hits;
+            if (neutral_rock || slate_blue_rock) {
+                rrow[x] = 255;
+                // 夜间平坦冷蓝灰沙滩候选色域（实拍 R7/R6 夜间开阔平滩 S∈[35,54], B-R∈[9,23], V∈[56,118]）：
+                // 下界 S>=26 避开纯中性灰岩崖，上界 S<=74 & B-R<=34 避开 R6 高饱和蓝灰真礁石 (S≈112, B-R≈56)；
+                // 仅作后续局部低梯度平坦验证的候选集合，绝不单凭颜色剔除黄昏/夜间真岩壁。
+                if (v >= 35 && v <= 148 && sat >= 26 && sat <= 74 && h >= 94 && h <= 145 &&
+                    (b - r) >= 5 && (b - r) <= 34) {
+                    crow[x] = 255;
+                }
             } else {
                 // 海岸礁石尽头旁侧常紧邻陡峭绿草岩坡（如海岸两端草崖），不可当作平坦干沙滩绕行走廊；
                 // 仅将真实暖色干沙滩或平坦高明度干滩计为可通行旁路，防止草坡稀释礁石死角阻挡率导致卡在巨石与草崖夹角。
                 const bool walkable_sand = (h >= 8 && h <= 34 && r >= b + 8 && v >= 65);
                 const bool walkable_dry = (sat < 42 && v > 186 && r >= b - 8);
                 if (walkable_sand || walkable_dry) {
-                    if (in_left_lane) ++left_walk_hits;
-                    if (in_right_lane) ++right_walk_hits;
+                    wrow[x] = 255;
                 }
             }
         }
     }
 
+    // 3x3 对称 Sobel 局部灰度梯度幅值（/4 归一化），L/R 镜像严格不变，用于分离光滑夜滩与带陡峭棱面的 3D 礁石。
+    std::array<float, kSubW * kSubH> gmag{};
+    for (int y = 1; y < kSubH - 1; ++y) {
+        const std::uint8_t* r0 = gray.row(y - 1);
+        const std::uint8_t* r1 = gray.row(y);
+        const std::uint8_t* r2 = gray.row(y + 1);
+        for (int x = 1; x < kSubW - 1; ++x) {
+            const int gx = -static_cast<int>(r0[x - 1]) + static_cast<int>(r0[x + 1]) -
+                           2 * static_cast<int>(r1[x - 1]) + 2 * static_cast<int>(r1[x + 1]) -
+                           static_cast<int>(r2[x - 1]) + static_cast<int>(r2[x + 1]);
+            const int gy = -static_cast<int>(r0[x - 1]) - 2 * static_cast<int>(r0[x]) -
+                           static_cast<int>(r0[x + 1]) + static_cast<int>(r2[x - 1]) +
+                           2 * static_cast<int>(r2[x]) + static_cast<int>(r2[x + 1]);
+            gmag[static_cast<std::size_t>(y * kSubW + x)] =
+                static_cast<float>(std::hypot(static_cast<double>(gx) * 0.25, static_cast<double>(gy) * 0.25));
+        }
+    }
+
+    // 仅取 raw_rock 3x3 严格内部像素参与局部粗糙度统计，杜绝水岸线/草坡外轮廓把平滑沙滩误拉成高梯度。
+    Image raw_interior(kSubW, kSubH, 1, 0);
+    for (int y = 1; y < kSubH - 1; ++y) {
+        const std::uint8_t* s0 = raw_rock.row(y - 1);
+        const std::uint8_t* s1 = raw_rock.row(y);
+        const std::uint8_t* s2 = raw_rock.row(y + 1);
+        std::uint8_t* irow = raw_interior.row(y);
+        for (int x = 1; x < kSubW - 1; ++x) {
+            if (s1[x] != 0 && s0[x - 1] != 0 && s0[x] != 0 && s0[x + 1] != 0 &&
+                s1[x - 1] != 0 && s1[x + 1] != 0 &&
+                s2[x - 1] != 0 && s2[x] != 0 && s2[x + 1] != 0) {
+                irow[x] = 255;
+            }
+        }
+    }
+
+    Image rock_mask(kSubW, kSubH, 1, 0);
+    std::array<int, 256> v_hist{};
+    int total_rock = 0;
+    int total_raw_rock = 0;
+    int smooth_night_sand_px = 0;
+    int dark_rock = 0;
+    int center_rock_hits = 0;
+    int center_total = 0;
+    int left_walk_hits = 0;
+    int left_total = 0;
+    int right_walk_hits = 0;
+    int right_total = 0;
+
+    for (int y = 0; y < kSubH; ++y) {
+        const std::uint8_t* rrow = raw_rock.row(y);
+        const std::uint8_t* wrow = walkable_base.row(y);
+        const std::uint8_t* crow = cool_sand_cand.row(y);
+        std::uint8_t* mrow = rock_mask.row(y);
+        const bool in_fwd_y = (y >= 25 && y < 78); // 720p y=160..372
+
+        for (int x = 0; x < kSubW; ++x) {
+            const bool in_left_lane = in_fwd_y && (x >= 50 && x < 100);   // 720p x=440..640
+            const bool in_right_lane = in_fwd_y && (x >= 100 && x < 150); // 720p x=640..840
+            const bool in_center_lane = in_fwd_y && (x >= 70 && x < 130); // 720p x=520..760
+            if (in_left_lane) ++left_total;
+            if (in_right_lane) ++right_total;
+            if (in_center_lane) ++center_total;
+
+            if (rrow[x] != 0) {
+                ++total_raw_rock;
+                bool is_smooth_night_sand = false;
+                if (crow[x] != 0) {
+                    // 7x7（对应 720p 28x28px）对称窗口内全为低梯度光滑夜滩（实测 R7 平滩均值 1.1..2.1，
+                    // 真礁石 R6/R5 局部均值 4.2..5.5 且存在大量 >=6.5 棱面梯度），将其归还为可通行夜间平滩走廊。
+                    double sum_g = 0.0;
+                    float max_g = 0.0f;
+                    int cnt = 0;
+                    const int y0 = std::max(1, y - 3);
+                    const int y1 = std::min(kSubH - 2, y + 3);
+                    const int x0 = std::max(1, x - 3);
+                    const int x1 = std::min(kSubW - 2, x + 3);
+                    for (int yy = y0; yy <= y1; ++yy) {
+                        const std::uint8_t* irow = raw_interior.row(yy);
+                        const std::size_t row_off = static_cast<std::size_t>(yy * kSubW);
+                        for (int xx = x0; xx <= x1; ++xx) {
+                            if (irow[xx] != 0) {
+                                const float gv = gmag[row_off + static_cast<std::size_t>(xx)];
+                                sum_g += static_cast<double>(gv);
+                                if (gv > max_g) max_g = gv;
+                                ++cnt;
+                            }
+                        }
+                    }
+                    if (cnt >= 14 && (sum_g / static_cast<double>(cnt)) < 2.3 && max_g < 6.5f) {
+                        is_smooth_night_sand = true;
+                    }
+                }
+                if (is_smooth_night_sand) {
+                    ++smooth_night_sand_px;
+                    if (in_left_lane) ++left_walk_hits;
+                    if (in_right_lane) ++right_walk_hits;
+                } else {
+                    mrow[x] = 255;
+                    ++total_rock;
+                    const std::uint8_t v = v_grid[static_cast<std::size_t>(y * kSubW + x)];
+                    ++v_hist[v];
+                    if (v <= 132) ++dark_rock;
+                    if (in_center_lane) ++center_rock_hits;
+                }
+            } else if (wrow[x] != 0) {
+                if (in_left_lane) ++left_walk_hits;
+                if (in_right_lane) ++right_walk_hits;
+            }
+        }
+    }
+
+    if (center_total > 0 && left_total > 0 && right_total > 0) {
+        out.left_walkable = static_cast<double>(left_walk_hits) / static_cast<double>(left_total);
+        out.right_walkable = static_cast<double>(right_walk_hits) / static_cast<double>(right_total);
+    }
     if (total_rock < 200 || center_total <= 0 || left_total <= 0 || right_total <= 0) return out;
     out.center_rock = static_cast<double>(center_rock_hits) / static_cast<double>(center_total);
     out.fwd_coverage = out.center_rock;
-    out.left_walkable = static_cast<double>(left_walk_hits) / static_cast<double>(left_total);
-    out.right_walkable = static_cast<double>(right_walk_hits) / static_cast<double>(right_total);
 
     // 3x3 形态学闭运算（先膨胀再腐蚀 1px）：弥合立体礁石表面细暗裂隙，防止同一块大巨石被岩缝切成两半导致最大连通域面积在阈值附近抖动，
     // 同时保持孤立小礁石（如 140x85px 矮礁）外轮廓尺寸零膨胀。
@@ -790,12 +899,68 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
     }
     if (best_area <= 0) return out;
 
+    // 连通域内部 3D 岩石棱面粗糙度核验（排除角色站位对称框 x∈[88,111], y>=55 与外圈水/草边界）：
+    // 全天候实拍量化护城河：R7/R6 夜间平滑平滩 p75<=4.5, g>=6<=21%；R6 夜间真礁 & R5 黄昏真礁 p75∈[6.8,7.9], g>=6∈[31%,44%]。
+    // 同时保留纯中性灰明暗折面岩崖（如上下两面硬切阴影，S_med<28 且 g>=18 占 >=3%）。
+    std::vector<float> cc_grads;
+    std::vector<std::uint8_t> cc_sats;
+    cc_grads.reserve(static_cast<std::size_t>(best_w * best_h));
+    cc_sats.reserve(static_cast<std::size_t>(best_w * best_h));
+    int cc_g6 = 0;
+    int cc_g18 = 0;
+    const int cy0 = std::max(1, best_y);
+    const int cy1 = std::min(kSubH - 1, best_y + best_h);
+    const int cx0 = std::max(1, best_x);
+    const int cx1 = std::min(kSubW - 1, best_x + best_w);
+    for (int y = cy0; y < cy1; ++y) {
+        const std::uint8_t* crow = closed_rock.row(y);
+        const std::uint8_t* irow = raw_interior.row(y);
+        const std::size_t row_off = static_cast<std::size_t>(y * kSubW);
+        for (int x = cx0; x < cx1; ++x) {
+            if (x >= 88 && x < 112 && y >= 55) continue;
+            if (crow[x] == 0 || irow[x] == 0) continue;
+            const std::size_t idx = row_off + static_cast<std::size_t>(x);
+            const float gv = gmag[idx];
+            cc_grads.push_back(gv);
+            cc_sats.push_back(s_grid[idx]);
+            if (gv >= 6.0f) ++cc_g6;
+            if (gv >= 18.0f) ++cc_g18;
+        }
+    }
+    bool has_3d_rock_facets = false;
+    if (!cc_grads.empty()) {
+        std::sort(cc_grads.begin(), cc_grads.end());
+        std::sort(cc_sats.begin(), cc_sats.end());
+        const std::size_t n = cc_grads.size();
+        const float cc_gp75 = cc_grads[std::min(n - 1, static_cast<std::size_t>(std::lround(0.75 * static_cast<double>(n - 1))))];
+        const double cc_g6_ratio = static_cast<double>(cc_g6) / static_cast<double>(n);
+        const double cc_g18_ratio = static_cast<double>(cc_g18) / static_cast<double>(n);
+        const double cc_s_med = static_cast<double>(cc_sats[n / 2]);
+        const double smooth_share =
+            (total_raw_rock > 0) ? (static_cast<double>(smooth_night_sand_px) / static_cast<double>(total_raw_rock)) : 0.0;
+        const bool rich_3d_facets = (cc_gp75 >= 5.2f && cc_g6_ratio >= 0.24);
+        const bool sharp_cliff_crease = (cc_g18_ratio >= 0.03 && smooth_share < 0.20 && cc_s_med < 28.0);
+        has_3d_rock_facets = rich_3d_facets || sharp_cliff_crease;
+    }
+
+    out.dark_share = static_cast<double>(dark_rock) / static_cast<double>(total_rock);
+    if (!has_3d_rock_facets) {
+        // 无真实 3D 岩石棱面纹理（平坦暗沙/微渐变平滩）：清零巨石占比与跨度，从源头杜绝主循环误触发 mass=1 / hit=1。
+        out.area_px_720 = 0;
+        out.bbox_w_720 = 0;
+        out.bbox_h_720 = 0;
+        out.center_rock = 0.0;
+        out.fwd_coverage = 0.0;
+        out.v_span = 0.0;
+        out.detected = false;
+        return out;
+    }
+
     out.area_px_720 = best_area * 16;
     out.bbox_w_720 = best_w * 4;
     out.bbox_h_720 = best_h * 4;
     const int top_y_720 = 60 + best_y * 4;
     const int bot_y_720 = 60 + (best_y + best_h - 1) * 4;
-    out.dark_share = static_cast<double>(dark_rock) / static_cast<double>(total_rock);
 
     auto pct_v = [&](double p) -> int {
         const int target = std::clamp(static_cast<int>(std::lround(p * static_cast<double>(total_rock - 1))), 0, total_rock - 1);
@@ -808,12 +973,10 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
     };
     out.v_span = static_cast<double>(pct_v(0.92) - pct_v(0.12));
 
-    // 七重立体巨石死角门槛（实机海岸尽头巨石堆 + 单测验证）：
-    // 1..5 同前（排沙滩/雪地/低矮小礁石/海面/木码头）；
+    // 八重立体巨石死角门槛（全天候实拍海岸尽头巨石堆 + 单测验证）：
+    // 1..5 排沙滩/雪地/低矮小礁石/海面/木码头 + 平滑冷蓝灰夜间平滩与无局部棱面梯度平面；
     // 6. 正前居中走廊 x=520..760 岩石遮挡 >= 24%；
-    // 7. 关键防误掉头守卫：左右两侧近前走廊 (440..640 与 640..840) 均无宽阔可通行干滩 (<18%)！
-    //    若右边或左边明明还能走 (walkable >= 18%)，绝不误判为死角掉头！
-    (void)best_x;
+    // 7. 关键防误掉头守卫：左右两侧近前走廊 (440..640 与 640..840) 均无宽阔可通行干滩/平滩 (<18%)！
     out.detected = (out.area_px_720 >= 32000) &&
                    (out.bbox_w_720 >= 210) &&
                    (out.bbox_h_720 >= 152) &&
