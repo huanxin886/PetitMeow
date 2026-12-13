@@ -153,6 +153,7 @@ object PiPipelineDeepMerger {
     private val COASTAL_BOOL_FIELDS = setOf(
         "patrol_only",
         "use_map",
+        "continuous_sprint",
         "auto_nav_to_coast",
         "use_cached_map",
         "auto_claim_footprints",
@@ -439,6 +440,8 @@ object PiPipelineDeepMerger {
         }
 
         val useMap = parseStrictBoolean(requestedClean["use_map"]) ?: true
+        // 持续疾跑开关缺省为 true 以兼容旧配置；非布尔值已在上方步骤 1 硬拒绝
+        val continuousSprint = parseStrictBoolean(requestedClean["continuous_sprint"]) ?: true
         val rawAutoNavToCoast = parseStrictBoolean(requestedClean["auto_nav_to_coast"]) ?: true
         val rawUseCachedMap = parseStrictBoolean(requestedClean["use_cached_map"]) ?: true
         // C++ PatrolFishingConfig 默认 auto_claim_footprints = true（fishing.json 显式写 false）；
@@ -464,12 +467,13 @@ object PiPipelineDeepMerger {
         val effectiveAutoNavToCoast = if (useMap) rawAutoNavToCoast else false
         val effectiveUseCachedMap = if (useMap) rawUseCachedMap else false
 
-        // 15 键严格 ASCII 升序、零浮点，跨 Kotlin/C++ 逐字节一致
+        // 16 键严格 ASCII 升序、零浮点，跨 Kotlin/C++（[影响 SP-01]）逐字节一致
         val semanticSubset = JsonObject(
             linkedMapOf(
                 "action" to JsonPrimitive(ACTION_COASTAL_FISHING),
                 "auto_claim_footprints" to JsonPrimitive(effectiveAutoClaimFootprints),
                 "catch_limit_active" to JsonPrimitive(catchLimitActive),
+                "continuous_sprint" to JsonPrimitive(continuousSprint),
                 "custom_stop" to JsonPrimitive(customStop),
                 "effective_auto_nav_to_coast" to JsonPrimitive(effectiveAutoNavToCoast),
                 "effective_max_catches" to JsonPrimitive(effectiveMaxCatches),

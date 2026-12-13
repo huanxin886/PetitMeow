@@ -91,6 +91,12 @@ class S1PatrolConfigIsolationAndBackupTest {
         val useMapOffPatch = Json.parseToJsonElement(
             """{"PetitCoastalFishing":{"custom_action_param":{"use_map":false}}}""",
         ) as JsonObject
+        val sprintOnPatch = Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"continuous_sprint":true}}}""",
+        ) as JsonObject
+        val sprintOffPatch = Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"continuous_sprint":false}}}""",
+        ) as JsonObject
         val modeLoopPatch = Json.parseToJsonElement(
             """{"PetitCoastalFishing":{"custom_action_param":{"patrol_mode":"loop"}}}""",
         ) as JsonObject
@@ -134,6 +140,7 @@ class S1PatrolConfigIsolationAndBackupTest {
                         "CoastalFish_PatrolMinutes",
                         "CoastalFish_PatrolOnly",
                         "CoastalFish_UseMap",
+                        "CoastalFish_ContinuousSprint",
                         "CoastalFish_PatrolMode",
                         "CoastalFish_UseOnnx",
                     ),
@@ -199,6 +206,16 @@ class S1PatrolConfigIsolationAndBackupTest {
                     ),
                     defaultCase = "on",
                 ),
+                "CoastalFish_ContinuousSprint" to OptionDefinition.Switch(
+                    name = "CoastalFish_ContinuousSprint",
+                    label = "持续疾跑",
+                    description = null,
+                    cases = listOf(
+                        OptionCaseDefinition("on", "开启", null, sprintOnPatch, emptyList()),
+                        OptionCaseDefinition("off", "关闭", null, sprintOffPatch, emptyList()),
+                    ),
+                    defaultCase = "on",
+                ),
                 "CoastalFish_PatrolMode" to OptionDefinition.Select(
                     name = "CoastalFish_PatrolMode",
                     label = "巡逻模式",
@@ -244,6 +261,7 @@ class S1PatrolConfigIsolationAndBackupTest {
                             optionValues = mapOf(
                                 "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
                                 "CoastalFish_UseMap" to OptionValue.SingleCase("off"),
+                                "CoastalFish_ContinuousSprint" to OptionValue.SingleCase("on"),
                                 "CoastalFish_PatrolMode" to OptionValue.SingleCase("loop"),
                             ),
                         ),
@@ -260,6 +278,7 @@ class S1PatrolConfigIsolationAndBackupTest {
             "PetitCoastalFishing" to mapOf(
                 "CoastalFish_PatrolOnly" to OptionValue.SingleCase("off"),
                 "CoastalFish_UseMap" to OptionValue.SingleCase("off"),
+                "CoastalFish_ContinuousSprint" to OptionValue.SingleCase("off"),
             ),
         )
         val legacyExisting = RunConfiguration(
@@ -269,7 +288,10 @@ class S1PatrolConfigIsolationAndBackupTest {
                 ConfiguredTask(
                     taskName = "PetitCoastalFishing",
                     enabled = true,
-                    optionValues = mapOf("CoastalFish_PatrolOnly" to OptionValue.SingleCase("off")),
+                    optionValues = mapOf(
+                        "CoastalFish_PatrolOnly" to OptionValue.SingleCase("off"),
+                        "CoastalFish_ContinuousSprint" to OptionValue.SingleCase("off"),
+                    ),
                     instanceId = "legacy-inst-1",
                 ),
             ),
@@ -282,10 +304,14 @@ class S1PatrolConfigIsolationAndBackupTest {
             rememberedTaskOptions = remembered,
         )
         assertNotNull(created)
-        // 新建方案必须排除历史 remembered 的 patrol_only=off，显式锚定 PI 默认 on；其余无冲突记忆项照常继承
+        // 新建方案必须排除历史 remembered 的 patrol_only=off 与 continuous_sprint=off，显式锚定 PI 默认 on；其余记忆项照常继承
         assertEquals(
             OptionValue.SingleCase("on"),
             created!!.tasks.single().optionValues["CoastalFish_PatrolOnly"],
+        )
+        assertEquals(
+            OptionValue.SingleCase("on"),
+            created.tasks.single().optionValues["CoastalFish_ContinuousSprint"],
         )
         assertEquals(
             OptionValue.SingleCase("off"),
@@ -302,9 +328,13 @@ class S1PatrolConfigIsolationAndBackupTest {
                 rememberedTaskOptions = remembered,
             ),
         )
-        val legacyPatrolEditor = resolved.activeConfiguration!!.tasks.single()
+        val legacyActive = resolved.activeConfiguration!!
+        val legacyPatrolEditor = legacyActive.tasks.single()
             .options.first { it.name == "CoastalFish_PatrolOnly" }
         assertEquals(OptionValue.SingleCase("off"), legacyPatrolEditor.value)
+        val legacySprintEditor = legacyActive.tasks.single()
+            .options.first { it.name == "CoastalFish_ContinuousSprint" }
+        assertEquals(OptionValue.SingleCase("off"), legacySprintEditor.value)
     }
 
     @Test
@@ -314,19 +344,21 @@ class S1PatrolConfigIsolationAndBackupTest {
             "PetitCoastalFishing" to mapOf(
                 "CoastalFish_PatrolOnly" to OptionValue.SingleCase("off"),
                 "CoastalFish_UseMap" to OptionValue.SingleCase("off"),
+                "CoastalFish_ContinuousSprint" to OptionValue.SingleCase("off"),
             ),
         )
 
-        // 新建/重新添加任务不继承历史 patrol_only=off，显式锁定 default=on
+        // 新建/重新添加任务不继承历史 patrol_only=off / continuous_sprint=off，显式锁定 default=on
         val reAddedOptions = ConfigurationResolver.initialOptionsForNewTask(
             definition = definition,
             taskName = "PetitCoastalFishing",
             rememberedTaskOptions = remembered,
         )
         assertEquals(OptionValue.SingleCase("on"), reAddedOptions["CoastalFish_PatrolOnly"])
+        assertEquals(OptionValue.SingleCase("on"), reAddedOptions["CoastalFish_ContinuousSprint"])
         assertEquals(OptionValue.SingleCase("off"), reAddedOptions["CoastalFish_UseMap"])
 
-        // 同名多实例互不串扰：实例 A（纯巡逻+禁用地图+单程）、实例 B（纯巡逻+启用地图+往返）
+        // 同名多实例互不串扰：实例 A（纯巡逻+禁用地图+关闭疾跑+单程）、实例 B（纯巡逻+启用地图+开启疾跑+往返）
         val multiConfig = RunConfiguration(
             id = RunConfigurationId("multi-patrol"),
             name = "同名多实例验收",
@@ -337,6 +369,7 @@ class S1PatrolConfigIsolationAndBackupTest {
                     optionValues = mapOf(
                         "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
                         "CoastalFish_UseMap" to OptionValue.SingleCase("off"),
+                        "CoastalFish_ContinuousSprint" to OptionValue.SingleCase("off"),
                         "CoastalFish_PatrolMode" to OptionValue.SingleCase("one_way"),
                         "CoastalFish_PatrolMinutes" to OptionValue.Inputs(mapOf("patrol_minutes" to "25")),
                     ),
@@ -349,6 +382,7 @@ class S1PatrolConfigIsolationAndBackupTest {
                     optionValues = mapOf(
                         "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
                         "CoastalFish_UseMap" to OptionValue.SingleCase("on"),
+                        "CoastalFish_ContinuousSprint" to OptionValue.SingleCase("on"),
                         "CoastalFish_PatrolMode" to OptionValue.SingleCase("loop"),
                         "CoastalFish_PatrolMinutes" to OptionValue.Inputs(mapOf("patrol_minutes" to "40")),
                     ),
@@ -377,9 +411,11 @@ class S1PatrolConfigIsolationAndBackupTest {
             .jsonObject["custom_action_param"]!!.jsonObject
         assertTrue(paramA["patrol_only"]!!.jsonPrimitive.boolean)
         assertFalse(paramA["use_map"]!!.jsonPrimitive.boolean)
+        assertFalse(paramA["continuous_sprint"]!!.jsonPrimitive.boolean)
         assertEquals("one_way", paramA["patrol_mode"]!!.jsonPrimitive.content)
         assertTrue(paramB["patrol_only"]!!.jsonPrimitive.boolean)
         assertTrue(paramB["use_map"]!!.jsonPrimitive.boolean)
+        assertTrue(paramB["continuous_sprint"]!!.jsonPrimitive.boolean)
         assertEquals("loop", paramB["patrol_mode"]!!.jsonPrimitive.content)
     }
 
@@ -513,6 +549,7 @@ class S1PatrolConfigIsolationAndBackupTest {
         assertTrue(summary.patrolOnly)
         assertFalse(summary.useMap)
         assertTrue(summary.mapDisabled)
+        assertTrue(summary.continuousSprint)
         assertEquals("one_way", summary.patrolMode)
         assertEquals("one_way", summary.patrolModeDisplay)
         assertEquals(1200, summary.effectivePatrolSeconds)
@@ -523,12 +560,45 @@ class S1PatrolConfigIsolationAndBackupTest {
         assertTrue(summary.semanticHash.length == 64)
 
         val line = summary.toDisplayLine()
+        assertTrue(line.all { it.code < 128 })
         assertTrue(line.contains("patrol_only=on"))
         assertTrue(line.contains("map=disabled(coastal_vision)"))
+        assertTrue(line.contains("sprint=on"))
         assertTrue(line.contains("mode=one_way"))
         assertTrue(line.contains("limit=20m"))
         assertTrue(line.contains("coastal_seg.onnx"))
         assertTrue(line.contains("Shizuku MultiTouch"))
+
+        // 显式关闭持续疾跑时透传 continuous_sprint=false 并在语言无关摘要行输出 sprint=off
+        val sprintOffCfg = cfg.copy(
+            id = RunConfigurationId("accept-sprint-off"),
+            tasks = listOf(
+                cfg.tasks.single().copy(
+                    optionValues = cfg.tasks.single().optionValues +
+                        ("CoastalFish_ContinuousSprint" to OptionValue.SingleCase("off")),
+                    instanceId = "accept-inst-sprint-off",
+                ),
+            ),
+        )
+        val sprintOffPlan = (RunPlanBuilder.build(
+            definition = definition,
+            config = UserConfiguration(
+                initialized = true,
+                configurations = listOf(sprintOffCfg),
+                activeConfigurationId = sprintOffCfg.id,
+            ),
+        ) as RunPlanResult.Success).plan
+        val sprintOffParam = sprintOffPlan.tasks.single().pipelineOverrides.single()["PetitCoastalFishing"]!!
+            .jsonObject["custom_action_param"]!!.jsonObject
+        assertFalse(sprintOffParam["continuous_sprint"]!!.jsonPrimitive.boolean)
+        val sprintOffSummary = RunPlanBuilder.summarizePatrolRun(
+            plan = sprintOffPlan,
+            touchBackendOverride = "Shizuku MultiTouch",
+        ).single()
+        assertFalse(sprintOffSummary.continuousSprint)
+        val sprintOffLine = sprintOffSummary.toDisplayLine()
+        assertTrue(sprintOffLine.all { it.code < 128 })
+        assertTrue(sprintOffLine.contains("sprint=off"))
     }
 
     @Test
@@ -656,6 +726,7 @@ class S1PatrolConfigIsolationAndBackupTest {
         val poisonedRemembered = mapOf(
             "PetitCoastalFishing" to mapOf(
                 "CoastalFish_PatrolOnly" to OptionValue.SingleCase("off"),
+                "CoastalFish_ContinuousSprint" to OptionValue.SingleCase("off"),
             ),
         )
         val acceptance = ConfigurationResolver.createFromTemplate(
@@ -679,27 +750,67 @@ class S1PatrolConfigIsolationAndBackupTest {
         assertTrue("Expected RunPlanResult.Success, got $built", built is RunPlanResult.Success)
         val plan = (built as RunPlanResult.Success).plan
 
-        // 验收方案仅启用进游与纯海岸巡逻，无领奖/采集/补给等干扰任务
+        // 验收方案仅启用进游与纯海岸巡逻，无领奖/采集/补给等干扰任务，且持续疾跑默认开启
         assertEquals(listOf("PetitStartApp", "PetitCoastalFishing"), plan.tasks.map { it.taskName })
         val coastalTask = plan.tasks.last()
         val param = coastalTask.pipelineOverrides.single()["PetitCoastalFishing"]!!
             .jsonObject["custom_action_param"]!!.jsonObject
         assertTrue(param["patrol_only"]!!.jsonPrimitive.boolean)
         assertFalse(param["use_map"]!!.jsonPrimitive.boolean)
+        assertTrue(param["continuous_sprint"]!!.jsonPrimitive.boolean)
         assertFalse(param["auto_claim_footprints"]!!.jsonPrimitive.boolean)
         assertFalse(param["auto_eat"]!!.jsonPrimitive.boolean)
 
         val golden =
-            """{"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":900,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true}"""
+            """{"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"continuous_sprint":true,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":900,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true}"""
         val stamps = RunPlanBuilder.buildTaskConfigStamps("sess-real-pi", plan, baseNodes)
         val coastalStamp = stamps.last()
         assertEquals(golden, coastalStamp.expectedSemanticJson)
+        assertEquals("06e55a4655a42b4724c583efde8e68dc747c5d605abec04c2bcf418d8aa65679", coastalStamp.semanticHash)
         assertEquals(
             PiPipelineDeepMerger.computeSemanticHash(Json.parseToJsonElement(golden) as JsonObject),
             coastalStamp.semanticHash,
         )
+        val acceptanceSummary = RunPlanBuilder.summarizePatrolRun(plan).single()
+        assertTrue(acceptanceSummary.continuousSprint)
+        assertTrue(acceptanceSummary.toDisplayLine().contains("sprint=on"))
 
-        // 既有 CoastalFishing 预设在历史 remembered=off 下也保持 patrol_only=true, use_map=true
+        // 真实仓内 PI 显式关闭持续疾跑时准确输出 continuous_sprint=false、sprint=off 与黄金串 2 哈希
+        val sprintOffAcceptance = acceptance.copy(
+            id = RunConfigurationId("real-pi-sprint-off"),
+            tasks = acceptance.tasks.map { task ->
+                if (task.taskName == "PetitCoastalFishing") {
+                    task.copy(
+                        optionValues = task.optionValues +
+                            ("CoastalFish_ContinuousSprint" to OptionValue.SingleCase("off")),
+                    )
+                } else {
+                    task
+                }
+            },
+        )
+        val sprintOffPlan = (RunPlanBuilder.build(
+            definition = definition,
+            config = UserConfiguration(
+                initialized = true,
+                configurations = listOf(sprintOffAcceptance),
+                activeConfigurationId = sprintOffAcceptance.id,
+            ),
+            basePipelineNodes = baseNodes,
+        ) as RunPlanResult.Success).plan
+        val sprintOffParam = sprintOffPlan.tasks.last().pipelineOverrides.single()["PetitCoastalFishing"]!!
+            .jsonObject["custom_action_param"]!!.jsonObject
+        assertFalse(sprintOffParam["continuous_sprint"]!!.jsonPrimitive.boolean)
+        val goldenOff =
+            """{"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"continuous_sprint":false,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":900,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true}"""
+        val sprintOffStamp = RunPlanBuilder.buildTaskConfigStamps("sess-real-pi-off", sprintOffPlan, baseNodes).last()
+        assertEquals(goldenOff, sprintOffStamp.expectedSemanticJson)
+        assertEquals("bf08aa105b53e9ebf54143be5edb9ee2c069ed19b3fc479402b15e1914d563af", sprintOffStamp.semanticHash)
+        val sprintOffSummary = RunPlanBuilder.summarizePatrolRun(sprintOffPlan).single()
+        assertFalse(sprintOffSummary.continuousSprint)
+        assertTrue(sprintOffSummary.toDisplayLine().contains("sprint=off"))
+
+        // 既有 CoastalFishing 预设在历史 remembered=off 下也保持 patrol_only=true, use_map=true, continuous_sprint=true
         val coastalPreset = ConfigurationResolver.createFromTemplate(
             definition = definition,
             templateName = "CoastalFishing",
@@ -718,5 +829,6 @@ class S1PatrolConfigIsolationAndBackupTest {
             .pipelineOverrides.single()["PetitCoastalFishing"]!!.jsonObject["custom_action_param"]!!.jsonObject
         assertTrue(presetParam["patrol_only"]!!.jsonPrimitive.boolean)
         assertTrue(presetParam["use_map"]!!.jsonPrimitive.boolean)
+        assertTrue(presetParam["continuous_sprint"]!!.jsonPrimitive.boolean)
     }
 }

@@ -150,7 +150,7 @@ class PiConfigHardeningTest {
     }
 
     @Test
-    fun `s1 golden 15-key semantic subset matches locked wire contract and excludes timestamps and hashes`() {
+    fun `s1 golden 16-key semantic subset matches locked wire contract and excludes timestamps and hashes`() {
         val rawParam = Json.parseToJsonElement(
             """
             {
@@ -179,11 +179,38 @@ class PiConfigHardeningTest {
         assertTrue("Expected valid normalized result, got $result", result is PiNormalizedConfigResult.Valid)
         val valid = result as PiNormalizedConfigResult.Valid
 
-        // 逐字节对齐 #93 黄金样本（15 键 ASCII 升序、紧凑无空格、零浮点、排除时间戳与哈希自身）
-        val golden =
-            """{"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":900,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true}"""
-        assertEquals(golden, valid.canonicalSemanticJson)
+        // 逐字节对齐 [影响 SP-01] 16 键黄金样本（缺失 continuous_sprint 兼容旧配置默认 true，ASCII 升序、紧凑零浮点）
+        val goldenSprintOn =
+            """{"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"continuous_sprint":true,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":900,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true}"""
+        val goldenSprintOnHash = "06e55a4655a42b4724c583efde8e68dc747c5d605abec04c2bcf418d8aa65679"
+        assertEquals(goldenSprintOn, valid.canonicalSemanticJson)
+        assertEquals(goldenSprintOnHash, valid.semanticHash)
         assertEquals(PiPipelineDeepMerger.computeSemanticHash(valid.normalizedExpected), valid.semanticHash)
+
+        // 显式 continuous_sprint=true 与缺失默认一致；continuous_sprint=false 精确匹配黄金样本 2
+        val sprintOffParam = Json.parseToJsonElement(
+            """
+            {
+              "patrol_only": true,
+              "use_map": false,
+              "continuous_sprint": false,
+              "patrol_minutes": 15,
+              "patrol_mode": "loop",
+              "shore_mode": "contour_2d",
+              "use_onnx": true
+            }
+            """.trimIndent(),
+        ) as JsonObject
+        val sprintOffValid = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+            action = PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+            customActionParam = sprintOffParam,
+            requirePatrolOnly = true,
+        ) as PiNormalizedConfigResult.Valid
+        val goldenSprintOff =
+            """{"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"continuous_sprint":false,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":900,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true}"""
+        val goldenSprintOffHash = "bf08aa105b53e9ebf54143be5edb9ee2c069ed19b3fc479402b15e1914d563af"
+        assertEquals(goldenSprintOff, sprintOffValid.canonicalSemanticJson)
+        assertEquals(goldenSprintOffHash, sprintOffValid.semanticHash)
 
         // 变更时间戳与 hash 噪声不影响语义子集哈希
         val noisyParam = Json.parseToJsonElement(
@@ -191,6 +218,7 @@ class PiConfigHardeningTest {
             {
               "patrol_only": true,
               "use_map": false,
+              "continuous_sprint": true,
               "patrol_minutes": 15.0,
               "patrol_mode": "loop",
               "shore_mode": "contour_2d",
@@ -239,6 +267,11 @@ class PiConfigHardeningTest {
         val cases = listOf(
             Triple("""{"patrol_only":"true"}""", null, PiConfigErrorCode.CONFIG_TYPE_MISMATCH),
             Triple("""{"use_map":0}""", null, PiConfigErrorCode.CONFIG_TYPE_MISMATCH),
+            Triple("""{"continuous_sprint":"true"}""", null, PiConfigErrorCode.CONFIG_TYPE_MISMATCH),
+            Triple("""{"continuous_sprint":"on"}""", null, PiConfigErrorCode.CONFIG_TYPE_MISMATCH),
+            Triple("""{"continuous_sprint":1}""", null, PiConfigErrorCode.CONFIG_TYPE_MISMATCH),
+            Triple("""{"continuous_sprint":0}""", null, PiConfigErrorCode.CONFIG_TYPE_MISMATCH),
+            Triple("""{"continuous_sprint":null}""", null, PiConfigErrorCode.CONFIG_TYPE_MISMATCH),
             Triple("""{"patrol_minutes":181}""", null, PiConfigErrorCode.CONFIG_OUT_OF_RANGE),
             Triple("""{"max_catches":-1}""", null, PiConfigErrorCode.CONFIG_OUT_OF_RANGE),
             Triple("""{"patrol_mode":"zigzag"}""", null, PiConfigErrorCode.CONFIG_INVALID_ENUM),

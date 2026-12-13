@@ -38,13 +38,17 @@ object ConfigurationResolver {
     private const val MAX_OPTION_DEPTH = 8
 
     /**
-     * 安全/模式锁类选项禁止从历史 `rememberedTaskOptions` 跨实例继承：
-     * 防止旧用户方案里残留的 `CoastalFish_PatrolOnly=off` 污染新建验收方案、预设创建或重新添加的任务，
-     * 同时绝不覆写已保存旧方案中的原始选择。
+     * 安全/模式锁与默认巡逻行为开关禁止从历史 `rememberedTaskOptions` 跨实例继承：
+     * 防止旧用户方案里残留的 `CoastalFish_PatrolOnly=off` / `CoastalFish_ContinuousSprint=off`
+     * 污染新建验收方案、预设创建或重新添加的任务，同时绝不覆写已保存旧方案中的原始选择。
      */
     const val OPTION_COASTAL_PATROL_ONLY = "CoastalFish_PatrolOnly"
     const val OPTION_COASTAL_USE_MAP = "CoastalFish_UseMap"
-    val NON_INHERITED_REMEMBERED_OPTIONS: Set<String> = setOf(OPTION_COASTAL_PATROL_ONLY)
+    const val OPTION_COASTAL_CONTINUOUS_SPRINT = "CoastalFish_ContinuousSprint"
+    val NON_INHERITED_REMEMBERED_OPTIONS: Set<String> = setOf(
+        OPTION_COASTAL_PATROL_ONLY,
+        OPTION_COASTAL_CONTINUOUS_SPRINT,
+    )
 
     fun resolve(definition: ProjectDefinition, config: UserConfiguration): ResolvedProjectSession {
         val diagnostics = mutableListOf<Diagnostic>()

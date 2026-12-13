@@ -107,6 +107,7 @@ class S1ConfigAckAndPreTouchGateTest {
     private fun coastalDefinition(
         patrolOnPatchOverride: JsonObject? = null,
         useMapOffPatchOverride: JsonObject? = null,
+        continuousSprintOnPatchOverride: JsonObject? = null,
     ): ProjectDefinition {
         val patrolOnPatch = patrolOnPatchOverride ?: (Json.parseToJsonElement(
             """{"PetitCoastalFishing":{"custom_action_param":{"patrol_only":true}}}""",
@@ -120,6 +121,12 @@ class S1ConfigAckAndPreTouchGateTest {
         val useMapOffPatch = useMapOffPatchOverride ?: (Json.parseToJsonElement(
             """{"PetitCoastalFishing":{"custom_action_param":{"use_map":false}}}""",
         ) as JsonObject)
+        val sprintOnPatch = continuousSprintOnPatchOverride ?: (Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"continuous_sprint":true}}}""",
+        ) as JsonObject)
+        val sprintOffPatch = Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"continuous_sprint":false}}}""",
+        ) as JsonObject
         val modeLoopPatch = Json.parseToJsonElement(
             """{"PetitCoastalFishing":{"custom_action_param":{"patrol_mode":"loop"}}}""",
         ) as JsonObject
@@ -138,6 +145,7 @@ class S1ConfigAckAndPreTouchGateTest {
                     optionNames = listOf(
                         "CoastalFish_PatrolOnly",
                         "CoastalFish_UseMap",
+                        "CoastalFish_ContinuousSprint",
                         "CoastalFish_PatrolMode",
                     ),
                     pipelineOverride = JsonObject(emptyMap()),
@@ -165,6 +173,16 @@ class S1ConfigAckAndPreTouchGateTest {
                     cases = listOf(
                         OptionCaseDefinition("on", "开启", null, useMapOnPatch, emptyList()),
                         OptionCaseDefinition("off", "关闭", null, useMapOffPatch, emptyList()),
+                    ),
+                    defaultCase = "on",
+                ),
+                "CoastalFish_ContinuousSprint" to OptionDefinition.Switch(
+                    name = "CoastalFish_ContinuousSprint",
+                    label = "持续疾跑",
+                    description = null,
+                    cases = listOf(
+                        OptionCaseDefinition("on", "开启", null, sprintOnPatch, emptyList()),
+                        OptionCaseDefinition("off", "关闭", null, sprintOffPatch, emptyList()),
                     ),
                     defaultCase = "on",
                 ),
@@ -237,6 +255,7 @@ class S1ConfigAckAndPreTouchGateTest {
             .jsonObject["custom_action_param"]!!.jsonObject
         assertTrue(manualParam["patrol_only"]!!.jsonPrimitive.boolean)
         assertFalse(manualParam["use_map"]!!.jsonPrimitive.boolean)
+        assertTrue(manualParam["continuous_sprint"]!!.jsonPrimitive.boolean)
         val stampObj = manualParam["_petit_stamp"]!!.jsonObject
         assertEquals(2, stampObj["schemaVersion"]!!.jsonPrimitive.int)
         assertEquals(manualExecId, stampObj["sessionId"]!!.jsonPrimitive.content)
@@ -244,8 +263,64 @@ class S1ConfigAckAndPreTouchGateTest {
         assertEquals("PetitCoastalFishing", stampObj["action"]!!.jsonPrimitive.content)
         assertEquals(1, stampObj["sequence"]!!.jsonPrimitive.int)
         assertTrue(stampObj["requirePatrolOnly"]!!.jsonPrimitive.boolean)
-        assertEquals(64, stampObj["semanticHash"]!!.jsonPrimitive.content.length)
+        assertEquals(
+            "06e55a4655a42b4724c583efde8e68dc747c5d605abec04c2bcf418d8aa65679",
+            stampObj["semanticHash"]!!.jsonPrimitive.content,
+        )
         runner.finishNormally()
+        runCurrent()
+
+        // 显式关闭持续疾跑时透传 continuous_sprint=false 且 semanticHash 精确对齐 16 键黄金串 2
+        val sprintOffCfgId = RunConfigurationId("accept-cfg-sprint-off")
+        val sprintOffStore = InMemoryUserConfigurationStore(
+            UserConfiguration(
+                initialized = true,
+                activeResourceName = "default",
+                configurations = listOf(
+                    RunConfiguration(
+                        id = sprintOffCfgId,
+                        name = "验收方案关闭疾跑",
+                        tasks = listOf(
+                            ConfiguredTask(
+                                taskName = "PetitCoastalFishing",
+                                enabled = true,
+                                optionValues = mapOf(
+                                    "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
+                                    "CoastalFish_UseMap" to OptionValue.SingleCase("off"),
+                                    "CoastalFish_ContinuousSprint" to OptionValue.SingleCase("off"),
+                                ),
+                                instanceId = "accept-inst-sprint-off",
+                            ),
+                        ),
+                    ),
+                ),
+                activeConfigurationId = sprintOffCfgId,
+            ),
+        )
+        val sprintOffRunner = CapturingRunnerPort()
+        val sprintOffLauncher = RunLauncher(
+            projectRepository = FakeProjectRepository(ProjectState.Ready(def, emptyList())),
+            configurationStore = sprintOffStore,
+            runnerPort = sprintOffRunner,
+            prechecks = emptyList(),
+            hooks = emptyList(),
+            runMode = { RunMode.BACKGROUND },
+            scope = backgroundScope,
+            journal = DiscardingRunJournal,
+            renderText = { (it as? UiText.Verbatim)?.value ?: "<res>" },
+            releaseDispatcher = testDispatcher,
+            requirePatrolOnlyLock = { true },
+        )
+        assertEquals(RunLaunchResult.Started, sprintOffLauncher.launch(RunTrigger.Manual))
+        val (_, sprintOffPlan) = sprintOffRunner.startedPlans.single()
+        val sprintOffParam = sprintOffPlan.tasks.single().pipelineOverrides.single()["PetitCoastalFishing"]!!
+            .jsonObject["custom_action_param"]!!.jsonObject
+        assertFalse(sprintOffParam["continuous_sprint"]!!.jsonPrimitive.boolean)
+        assertEquals(
+            "bf08aa105b53e9ebf54143be5edb9ee2c069ed19b3fc479402b15e1914d563af",
+            sprintOffParam["_petit_stamp"]!!.jsonObject["semanticHash"]!!.jsonPrimitive.content,
+        )
+        sprintOffRunner.finishNormally()
         runCurrent()
 
         // 定时启动指定同一方案：同样完整透传与注戳
@@ -433,6 +508,55 @@ class S1ConfigAckAndPreTouchGateTest {
             assertTrue("Expected Invalid, got $outcome", outcome is RunLaunchResult.Invalid)
             assertEquals(0, runner.startedPlans.size)
         }
+
+        // 5. 注入非法非布尔 continuous_sprint（字符串 "on"）-> 编译预检阶段硬拒绝 CONFIG_TYPE_MISMATCH，0 次启动
+        run {
+            val badSprintPatch = Json.parseToJsonElement(
+                """{"PetitCoastalFishing":{"custom_action_param":{"continuous_sprint":"on"}}}""",
+            ) as JsonObject
+            val runner = CapturingRunnerPort()
+            val launcher = RunLauncher(
+                projectRepository = FakeProjectRepository(
+                    ProjectState.Ready(coastalDefinition(continuousSprintOnPatchOverride = badSprintPatch), emptyList()),
+                ),
+                configurationStore = InMemoryUserConfigurationStore(
+                    UserConfiguration(
+                        initialized = true,
+                        configurations = listOf(
+                            RunConfiguration(
+                                id = cfgId,
+                                name = "非法疾跑类型",
+                                tasks = listOf(
+                                    ConfiguredTask(
+                                        taskName = "PetitCoastalFishing",
+                                        enabled = true,
+                                        optionValues = mapOf(
+                                            "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
+                                            "CoastalFish_ContinuousSprint" to OptionValue.SingleCase("on"),
+                                        ),
+                                        instanceId = "inst-bad-sprint-type",
+                                    ),
+                                ),
+                            ),
+                        ),
+                        activeConfigurationId = cfgId,
+                    ),
+                ),
+                runnerPort = runner,
+                prechecks = emptyList(),
+                hooks = emptyList(),
+                runMode = { RunMode.BACKGROUND },
+                scope = backgroundScope,
+                journal = DiscardingRunJournal,
+                renderText = { (it as? UiText.Verbatim)?.value ?: "<res>" },
+                releaseDispatcher = testDispatcher,
+            )
+            val outcome = launcher.launch(RunTrigger.Manual)
+            assertTrue("Expected Invalid, got $outcome", outcome is RunLaunchResult.Invalid)
+            val msg = ((outcome as RunLaunchResult.Invalid).diagnostics.first().message as UiText.Verbatim).value
+            assertTrue(msg.contains(PiConfigErrorCode.CONFIG_TYPE_MISMATCH))
+            assertEquals(0, runner.startedPlans.size)
+        }
     }
 
     @Test
@@ -570,6 +694,21 @@ class S1ConfigAckAndPreTouchGateTest {
         assertTrue(PiConfigAckBus.onAckLine(buildAckLine(forgedHashAck2)))
         assertTrue(hardRejects.last() is PiConfigAckEvent.Rejected)
         assertEquals(PiConfigErrorCode.CONFIG_SEMANTIC_HASH_MISMATCH, hardRejects.last().errorCode)
+
+        // continuous_sprint 在 C++ 侧漂移（true -> false）同样在 verifyAckOrThrow 被独立重算抓出 CONFIG_SEMANTIC_HASH_MISMATCH
+        val sprintDriftedActual = Json.parseToJsonElement(
+            stamps[1].expectedSemanticJson.replace("\"continuous_sprint\":true", "\"continuous_sprint\":false"),
+        ) as JsonObject
+        val sprintDriftAck2 = forgedHashAck2.copy(
+            semanticHash = PiPipelineDeepMerger.computeSemanticHash(sprintDriftedActual),
+            actualValues = sprintDriftedActual,
+        )
+        val driftErr = runCatching { PiPipelineDeepMerger.verifyAckOrThrow(stamps[1], sprintDriftAck2) }.exceptionOrNull()
+        assertTrue(driftErr is io.github.huanxin886.petitmeow.core.pi.PiConfigAckMismatchException)
+        assertEquals(
+            PiConfigErrorCode.CONFIG_SEMANTIC_HASH_MISMATCH,
+            (driftErr as io.github.huanxin886.petitmeow.core.pi.PiConfigAckMismatchException).errorCode,
+        )
 
         // 6. 日志与 RunLogComposer 屏蔽协议行
         runCurrent()
