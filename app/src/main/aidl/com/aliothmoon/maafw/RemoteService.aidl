@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw;
 
+import android.os.ParcelFileDescriptor;
 import android.view.Surface;
 import com.aliothmoon.maafw.ITouchEventCallback;
 import com.aliothmoon.maafw.IMaaRunnerCallback;
@@ -270,4 +271,18 @@ interface RemoteService {
 
     /** 因系统或配置硬拒收熔断停机，锁定 BUSINESS_FAILURE 与首因错误码，绝不误记为 USER_CANCEL */
     boolean stopRunWithFailure(String errorCode, String reason) = 109;
+
+    // ── 受控 PI 隔离镜像兜底（110..111，严格只增不改） ──
+
+    /**
+     * 若特权侧受控镜像（/data/local/tmp/maafw-pi/<pkg>/pi）已完整落盘且指纹匹配，直接返回镜像根路径（0 拷贝复用）；
+     * 不匹配或不可用返回空串。仅在 REMOTE_ONLY_PI_UNAVAILABLE 场景下按需调用。
+     */
+    String getStagedPiRootIfMatches(String fingerprint) = 110;
+
+    /**
+     * 通过 Binder 管道流式接收主应用打包的 PI 无压缩归档并安全解包至受控镜像目录，
+     * 校验入口文件后原子替换生效目录并写入指纹；成功返回生效镜像根路径，失败清理暂存并返回空串。
+     */
+    String stagePiFromPipe(in ParcelFileDescriptor readFd, String fingerprint) = 111;
 }

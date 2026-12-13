@@ -11,6 +11,7 @@ import com.aliothmoon.maafw.bridge.TextInputDispatcher
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.constant.DisplayMode
+import com.aliothmoon.maafw.constant.ShellDirs
 import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.remote.internal.ActivityUtils
 import com.aliothmoon.maafw.remote.internal.DisplayLifecycle
@@ -29,6 +30,7 @@ import com.aliothmoon.maafw.log.toWireJson
 import com.aliothmoon.maafw.remote.internal.LogcatRetention
 import com.aliothmoon.maafw.remote.internal.MaafwLogRetention
 import com.aliothmoon.maafw.remote.internal.PathDiagnosis
+import com.aliothmoon.maafw.remote.internal.PiMirror
 import com.aliothmoon.maafw.remote.internal.ProcessExitQuery
 import com.aliothmoon.maafw.remote.internal.SystemLogDump
 import com.aliothmoon.maafw.remote.internal.ThreadDump
@@ -46,6 +48,7 @@ import com.aliothmoon.maafw.third.Workarounds
 import android.graphics.Bitmap
 import android.os.Environment
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.RemoteException
 import android.provider.Settings
@@ -257,20 +260,25 @@ class RemoteServiceImpl : RemoteService.Stub() {
         // agent child 同样吃这条：它是特权进程 fork 出来的，不关就会被一起收走
         PermissionGrantHelper.disablePhantomProcessKiller()
         runCatching(StaleAgentReaper::reapOnce).onFailure { Ln.w("$TAG: reap stale agents failed: ${it.message}") }
-        // 仅当日志目录可写时才配置 LOG_DIR；仅日志目录不可写只记降级，绝不令 setup 返回 false 误报 PI 失败
-        if (report.logDirWritable && !logDir.isNullOrBlank()) {
-            this.logDir = logDir
-            runner.applyGlobalOptions(logDir, isDebug)
-        } else {
-            this.logDir = null
-            Ln.w("$TAG: log dir degraded (${report.degradedReason}), continuing without external MaaFramework LOG_DIR")
-        }
+        // 主日志目录不可写时回退到受控可写目录 /data/local/tmp/maafw-log/<pkg>，绝不跳过 applyGlobalOptions
+        val resolvedLogDir = resolveAndApplyLogDir(
+            requestedLogDir = logDir,
+            requestedLogDirWritable = report.logDirWritable,
+            fallbackLogDir = ShellDirs.LOG_FALLBACK_DIR,
+            isDebug = isDebug,
+            ensureWritable = { dir -> ensureWritableDir(dir.absolutePath) },
+            applyGlobalOptions = runner::applyGlobalOptions,
+            degradedReason = report.degradedReason,
+        )
+        this.logDir = resolvedLogDir.effectiveLogDir
         if (!report.piDebugDirWritable) {
             Ln.w("$TAG: PI debug dir not writable, agent file logs degraded")
         }
         pruneMaafwBackups()
-        this.logDir?.let { pruneLogcatCaptures(File(it).parentFile) }
-        Ln.i("$TAG: setup ok (logDirDegraded=${report.logDirDegraded})")
+        if (!resolvedLogDir.usedFallback) {
+            this.logDir?.let { pruneLogcatCaptures(File(it).parentFile) }
+        }
+        Ln.i("$TAG: setup ok (logDirDegraded=${report.logDirDegraded}, logDirFallback=${resolvedLogDir.usedFallback})")
         return true
     }
 
@@ -940,6 +948,45 @@ class RemoteServiceImpl : RemoteService.Stub() {
         clientDeathLink.register(token)
     }
 
+    override fun getStagedPiRootIfMatches(fingerprint: String?): String {
+        if (destroyed.get()) return ""
+        return runCatching {
+            PiMirror.findMatchingMirror(
+                mirrorBaseDir = ShellDirs.PI_MIRROR_BASE_DIR,
+                fingerprint = fingerprint,
+                currentUid = Process.myUid(),
+            )?.absolutePath.orEmpty()
+        }.onFailure { err ->
+            Ln.w("$TAG: getStagedPiRootIfMatches failed: ${err.message}")
+        }.getOrDefault("")
+    }
+
+    override fun stagePiFromPipe(readFd: ParcelFileDescriptor?, fingerprint: String?): String {
+        if (readFd == null) {
+            Ln.e("$TAG: stagePiFromPipe rejected null pipe fd")
+            return ""
+        }
+        if (destroyed.get()) {
+            runCatching { readFd.close() }
+            return ""
+        }
+        return try {
+            ParcelFileDescriptor.AutoCloseInputStream(readFd).use { input ->
+                val staged = PiMirror.stageFromStream(
+                    input = input,
+                    mirrorBaseDir = ShellDirs.PI_MIRROR_BASE_DIR,
+                    fingerprint = fingerprint,
+                    currentUid = Process.myUid(),
+                )
+                Ln.i("$TAG: staged PI mirror ready (category=${PathDiagnosis.pathCategoryOf(staged.absolutePath)})")
+                staged.absolutePath
+            }
+        } catch (t: Throwable) {
+            Ln.e("$TAG: stagePiFromPipe failed: ${t.javaClass.simpleName}: ${t.message}")
+            ""
+        }
+    }
+
     override fun maaVersion(): String? = MaaFrameworkLoader.library?.MaaVersion()
 
     /**
@@ -1288,4 +1335,48 @@ internal fun executeRemoteDestroyCleanup(
     runStep("virtual display", stopVirtualDisplay)
     runStep("preview", shutdownPreview)
     runStep("runner", destroyRunner)
+}
+
+internal data class ResolvedLogDir(
+    val effectiveLogDir: String?,
+    val usedFallback: Boolean,
+)
+
+/**
+ * 解析特权端生效日志目录并应用 MaaFramework 全局选项：
+ * - 外部 [requestedLogDir] 可写时原样使用（零改动真机热路径）；
+ * - 不可写时自动回退到受控 [fallbackLogDir]（`/data/local/tmp/maafw-log/<pkg>`），继续调用 [applyGlobalOptions]，
+ *   避免跳过 `MaaGlobalOption.LOG_DIR` / `STDOUT_LEVEL` / `SAVE_ON_ERROR` 导致 Screencap 因不可写 CWD 失败。
+ */
+internal fun resolveAndApplyLogDir(
+    requestedLogDir: String?,
+    requestedLogDirWritable: Boolean,
+    fallbackLogDir: File,
+    isDebug: Boolean,
+    ensureWritable: (File) -> Boolean = { dir ->
+        (dir.isDirectory || dir.mkdirs()) && dir.canWrite()
+    },
+    applyGlobalOptions: (logDir: String, isDebug: Boolean) -> Unit,
+    degradedReason: String? = null,
+    logWarn: (String) -> Unit = Ln::w,
+    logInfo: (String) -> Unit = Ln::i,
+): ResolvedLogDir {
+    if (requestedLogDirWritable && !requestedLogDir.isNullOrBlank()) {
+        applyGlobalOptions(requestedLogDir, isDebug)
+        return ResolvedLogDir(effectiveLogDir = requestedLogDir, usedFallback = false)
+    }
+    if (ensureWritable(fallbackLogDir)) {
+        val fallbackPath = fallbackLogDir.absolutePath
+        logInfo(
+            "${RemoteServiceImpl.TAG}: external log dir degraded ($degradedReason), " +
+                "falling back to controlled tmp log dir (category=${PathDiagnosis.pathCategoryOf(fallbackPath)})",
+        )
+        applyGlobalOptions(fallbackPath, isDebug)
+        return ResolvedLogDir(effectiveLogDir = fallbackPath, usedFallback = true)
+    }
+    logWarn(
+        "${RemoteServiceImpl.TAG}: log dir degraded ($degradedReason) and fallback log dir unwritable, " +
+            "continuing without MaaFramework LOG_DIR",
+    )
+    return ResolvedLogDir(effectiveLogDir = null, usedFallback = false)
 }

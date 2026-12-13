@@ -45,6 +45,23 @@ class RootSpawnCommandTest {
     }
 
     @Test
+    fun shellDirs_exposeControlledPiMirrorAndLogFallbackRoots() {
+        assertEquals("/data/local/tmp/maafw-pi", com.aliothmoon.maafw.constant.ShellDirs.PI_MIRROR_ROOT.invariantSeparatorsPath)
+        assertTrue(
+            com.aliothmoon.maafw.constant.ShellDirs.PI_MIRROR_DIR.invariantSeparatorsPath
+                .startsWith("/data/local/tmp/maafw-pi/"),
+        )
+        assertTrue(
+            com.aliothmoon.maafw.constant.ShellDirs.PI_MIRROR_DIR.invariantSeparatorsPath.endsWith("/pi"),
+        )
+        assertEquals("/data/local/tmp/maafw-log", com.aliothmoon.maafw.constant.ShellDirs.LOG_FALLBACK_ROOT.invariantSeparatorsPath)
+        assertTrue(
+            com.aliothmoon.maafw.constant.ShellDirs.LOG_FALLBACK_DIR.invariantSeparatorsPath
+                .startsWith("/data/local/tmp/maafw-log/"),
+        )
+    }
+
+    @Test
     fun externalFilesRepair_prefersUnderlyingMediaDir_repairsRootOwnedWithGroupWrite_andSupportsMultiUser() {
         val mainUser = externalFilesRepairCommand(
             externalFilesDir = "/storage/emulated/0/Android/data/com.example.app/files",

@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.privileged
 
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.view.Surface
 import com.aliothmoon.maafw.IMaaRunnerCallback
 import com.aliothmoon.maafw.ITextInputSink
@@ -90,7 +91,13 @@ open class FakePrivilegedService : RemoteService {
     override fun version(): String = "fake"
     override fun pid(): Int = 0
     override fun heartbeat(appPid: Int) = Unit
-    override fun setup(piRoot: String?, logDir: String?, isDebug: Boolean): Boolean = setupResult
+    var setupCalls: MutableList<Triple<String?, String?, Boolean>> = mutableListOf()
+        private set
+    var setupHandler: ((piRoot: String?, logDir: String?, isDebug: Boolean) -> Boolean)? = null
+    override fun setup(piRoot: String?, logDir: String?, isDebug: Boolean): Boolean {
+        setupCalls += Triple(piRoot, logDir, isDebug)
+        return setupHandler?.invoke(piRoot, logDir, isDebug) ?: setupResult
+    }
 
     var saveOnError: Boolean = true
         private set
@@ -273,6 +280,23 @@ open class FakePrivilegedService : RemoteService {
     override fun registerClientDeathToken(token: IBinder?) {
         registerClientDeathTokenCount++
         registeredClientDeathToken = token
+    }
+
+    var stagedPiMatchHandler: ((fingerprint: String?) -> String)? = null
+    var stagePiFromPipeHandler: ((readFd: ParcelFileDescriptor?, fingerprint: String?) -> String)? = null
+    var getStagedPiCalls: MutableList<String?> = mutableListOf()
+        private set
+    var stagePiFromPipeCalls: MutableList<String?> = mutableListOf()
+        private set
+
+    override fun getStagedPiRootIfMatches(fingerprint: String?): String {
+        getStagedPiCalls += fingerprint
+        return stagedPiMatchHandler?.invoke(fingerprint).orEmpty()
+    }
+
+    override fun stagePiFromPipe(readFd: ParcelFileDescriptor?, fingerprint: String?): String {
+        stagePiFromPipeCalls += fingerprint
+        return stagePiFromPipeHandler?.invoke(readFd, fingerprint).orEmpty()
     }
 }
 

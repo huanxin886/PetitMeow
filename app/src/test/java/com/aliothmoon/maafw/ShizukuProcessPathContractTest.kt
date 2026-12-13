@@ -33,6 +33,37 @@ class ShizukuProcessPathContractTest {
     }
 
     @Test
+    fun shizukuSpawnerEntersInitMountNamespaceOnlyWhenRootWithFallback() {
+        val launcher = "/data/app/x/lib/arm64/liblauncher.so"
+        val invocation = "'$launcher' --token=t"
+        val command = ShizukuSpawner.wrapCommand(launcher, invocation)
+
+        assertTrue(
+            "仅当 uid=0 时探测并切入 init 挂载命名空间: $command",
+            command.contains("if [ \"\$(id -u)\" = 0 ] && nsenter -t 1 -m -- true 2>/dev/null; then "),
+        )
+        assertTrue(
+            "uid=0 且 nsenter 可用时必须前台 exec nsenter 保持进程追踪语义: $command",
+            command.contains("exec nsenter -t 1 -m -- $invocation </dev/null >/dev/null 2>&1; "),
+        )
+        assertTrue(
+            "普通 uid!=0 或 nsenter 不可用时必须走原快速前台 exec 路径: $command",
+            command.endsWith("else exec $invocation </dev/null >/dev/null 2>&1; fi"),
+        )
+    }
+
+    @Test
+    fun launcherIncludesStorageGidsAndDegradesSetgroupsSafely() {
+        val source = TestSources.resolve("src/main/native/launcher.c").readText()
+        assertTrue("kRequiredShellGids 须包含 1023 (media_rw)", source.contains("1023, /* media_rw"))
+        assertTrue("kRequiredShellGids 须包含 1077 (external_storage)", source.contains("1077, /* external_storage"))
+        assertTrue(
+            "setgroups 须支持单组探测降级以兼容不支持个别 GID 的内核",
+            source.contains("apply_shell_groups") && source.contains("setgroups(1, &candidate)"),
+        )
+    }
+
+    @Test
     fun launcherExecsDirectlyWhenAlreadyShell() {
         val source = TestSources.resolve("src/main/native/launcher.c").readText()
         val directExec = source.indexOf("getuid() == kShellUid")

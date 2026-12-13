@@ -31,6 +31,8 @@ internal object PathDiagnosis {
     const val ERROR_PI_ENTRY_UNREADABLE = "PI_ENTRY_UNREADABLE"
     const val ERROR_LOG_DIR_UNWRITABLE = "LOG_DIR_UNWRITABLE"
 
+    const val DIVERGENCE_REMOTE_ONLY_PI_UNAVAILABLE = "REMOTE_ONLY_PI_UNAVAILABLE"
+
     const val UNKNOWN_LEGACY_REMOTE = "LEGACY_REMOTE_NO_DIAGNOSIS"
     const val UNKNOWN_MALFORMED_REMOTE = "MALFORMED_REMOTE_DIAGNOSIS"
 
@@ -376,7 +378,7 @@ internal object PathDiagnosis {
     ): SetupDiagnosisComparison {
         val divergence = when {
             remoteSide.unknownReason != null -> "LEGACY_REMOTE_UNKNOWN"
-            appSide.piReady && !remoteSide.piReady -> "REMOTE_ONLY_PI_UNAVAILABLE"
+            appSide.piReady && !remoteSide.piReady -> DIVERGENCE_REMOTE_ONLY_PI_UNAVAILABLE
             !appSide.piReady && !remoteSide.piReady -> "APP_AND_REMOTE_PI_UNAVAILABLE"
             !appSide.piReady && remoteSide.piReady -> "APP_ONLY_PI_UNAVAILABLE"
             remoteSide.logDirDegraded || appSide.logDirDegraded -> "LOG_DIR_ONLY_DEGRADED"

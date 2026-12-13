@@ -28,11 +28,13 @@ static const gid_t kRequiredShellGids[] = {
         1007, /* log             */
         1011, /* adb             */
         1013, /* media           */
-        1015, /* sdcard_rw       */
-        1024, /* mtp             */
-        1028, /* sdcard_r        */
-        1065, /* reserved_disk   */
-        1078, /* ext_data_rw     */
+        1015, /* sdcard_rw        */
+        1023, /* media_rw         */
+        1024, /* mtp              */
+        1028, /* sdcard_r         */
+        1065, /* reserved_disk    */
+        1077, /* external_storage */
+        1078, /* ext_data_rw      */
         1079, /* ext_obb_rw      */
         1096, /* update_engine_log */
         3001, /* net_bt_admin    */
@@ -207,6 +209,45 @@ static void exec_app_process(const LauncherArgs *args) {
     exit(1);
 }
 
+/* 为降权后的 shell 子进程补齐补充组；若个别内核/容器拒绝某组，逐项过滤保住其余兼容组 */
+static void apply_shell_groups(void) {
+    static const size_t kGidCount =
+            sizeof(kRequiredShellGids) / sizeof(kRequiredShellGids[0]);
+
+    if (setgroups(kGidCount, kRequiredShellGids) == 0) {
+        LOGFI("setgroups(%zu gids): ok", kGidCount);
+        return;
+    }
+
+    int first_errno = errno;
+    LOGFW("setgroups(%zu gids) failed: %s — probing supported gids",
+          kGidCount, strerror(first_errno));
+
+    gid_t accepted[sizeof(kRequiredShellGids) / sizeof(kRequiredShellGids[0])];
+    size_t accepted_count = 0;
+    for (size_t i = 0; i < kGidCount; ++i) {
+        gid_t candidate = kRequiredShellGids[i];
+        if (setgroups(1, &candidate) == 0) {
+            accepted[accepted_count++] = candidate;
+        } else {
+            LOGFW("setgroups probe skipped gid=%u: %s",
+                  (unsigned) candidate, strerror(errno));
+        }
+    }
+
+    if (accepted_count == 0) {
+        LOGFW("setgroups fallback found 0 usable gids — continuing");
+        return;
+    }
+
+    if (setgroups(accepted_count, accepted) != 0) {
+        LOGFW("setgroups fallback(%zu/%zu gids) failed: %s — continuing",
+              accepted_count, kGidCount, strerror(errno));
+    } else {
+        LOGFI("setgroups fallback(%zu/%zu gids): ok", accepted_count, kGidCount);
+    }
+}
+
 /* ── main ── */
 
 int main(int argc, char **argv) {
@@ -247,15 +288,7 @@ int main(int argc, char **argv) {
 
     if (child == 0) {
         /* 两种后端一律降到 shell：root 身份的注入、建屏与 shell 走的是两套权限，留 root 只会让两边行为分叉 */
-        static const size_t kGidCount =
-                sizeof(kRequiredShellGids) / sizeof(kRequiredShellGids[0]);
-
-        int sg_ret = setgroups((int) kGidCount, kRequiredShellGids);
-        if (sg_ret != 0) {
-            LOGFW("setgroups(%zu gids) failed: %s — continuing", kGidCount, strerror(errno));
-        } else {
-            LOGFI("setgroups(%zu gids): ok", kGidCount);
-        }
+        apply_shell_groups();
 
         if (setresgid(kShellUid, kShellUid, kShellUid) != 0) {
             LOGFE("setresgid(%u) failed: %s", (unsigned) kShellUid, strerror(errno));

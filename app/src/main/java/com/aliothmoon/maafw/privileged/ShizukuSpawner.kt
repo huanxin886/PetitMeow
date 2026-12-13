@@ -16,9 +16,14 @@ import rikka.shizuku.Shizuku
 object ShizukuSpawner : ProcessSpawner {
 
     // test -x：DAC 层不可执行直接 126 退出，不白等超时
+    // uid=0（云手机/root 模式 Shizuku）可能继承孤立挂载命名空间，优先经 nsenter 切入 init 挂载视图，
+    // 不可用时平滑回退；普通 uid!=0（adb 模式）跳过 nsenter 走原快速路径，全程前台 exec 保持 IRemoteProcess 秒级探活
     // stdio 断开防止管道写满卡住服务进程，日志全走 --log-file
     override fun wrapCommand(launcherPath: String, invocation: String): String =
-        "test -x ${shellQuote(launcherPath)} || exit 126; exec $invocation </dev/null >/dev/null 2>&1"
+        "test -x ${shellQuote(launcherPath)} || exit 126; " +
+            "if [ \"\$(id -u)\" = 0 ] && nsenter -t 1 -m -- true 2>/dev/null; then " +
+            "exec nsenter -t 1 -m -- $invocation </dev/null >/dev/null 2>&1; " +
+            "else exec $invocation </dev/null >/dev/null 2>&1; fi"
 
     override fun spawn(command: String): SpawnHandle =
         RemoteProcessHandle(requireServer().newProcess(arrayOf("sh", "-c", command), null, null))

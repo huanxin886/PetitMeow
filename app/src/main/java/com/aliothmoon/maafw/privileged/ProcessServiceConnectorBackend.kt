@@ -161,6 +161,8 @@ abstract class ProcessServiceConnectorBackend(
         }
         // 两个后端都降到 shell；以前留 root 时在 /data/local/tmp 与外部私有目录写下的 uid 0 条目，每次拉起前修回
         return "${shellOwnershipRepairCommand(ShellDirs.AGENT_ROOT.absolutePath)}; " +
+            "${shellOwnershipRepairCommand(ShellDirs.PI_MIRROR_ROOT.absolutePath)}; " +
+            "${shellOwnershipRepairCommand(ShellDirs.LOG_FALLBACK_ROOT.absolutePath)}; " +
             "${externalFilesRepairCommand(AppPaths.ROOT.absolutePath, appContext.packageName, appUid)}; " +
             spawner.wrapCommand(launcher.absolutePath, invocation)
     }

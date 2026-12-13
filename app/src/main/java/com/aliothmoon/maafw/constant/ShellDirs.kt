@@ -19,6 +19,21 @@ object ShellDirs {
     /** agent 运行时解包根，其下按 ABI 分（maafw-agent/<applicationId>/<abi>） */
     val AGENT_DIR = File(AGENT_ROOT, PKG)
 
+    /** PI 受控隔离镜像共享父目录；不同包名共用，修 root 遗留属主时连这一层一起修 */
+    val PI_MIRROR_ROOT = File("$BASE/maafw-pi")
+
+    /** 本包 PI 镜像工作根（maafw-pi/<applicationId>），包含活动目录 pi/ 与指纹标记 */
+    val PI_MIRROR_BASE_DIR = File(PI_MIRROR_ROOT, PKG)
+
+    /** 本包生效的 PI 镜像目录（maafw-pi/<applicationId>/pi） */
+    val PI_MIRROR_DIR = File(PI_MIRROR_BASE_DIR, "pi")
+
+    /** 特权端回退日志共享父目录；外部 logDir 不可写时落这里，避免跳过 applyGlobalOptions */
+    val LOG_FALLBACK_ROOT = File("$BASE/maafw-log")
+
+    /** 本包特权端回退日志目录（maafw-log/<applicationId>） */
+    val LOG_FALLBACK_DIR = File(LOG_FALLBACK_ROOT, PKG)
+
     /** 强制分辨率状态标志，ScreenManager 跨进程读写 */
     val SCREEN_FLAG = File("$BASE/maa_screen_flag_$PKG")
 

@@ -83,6 +83,8 @@ class MaaFrameworkRunnerPort(
     private val foregroundSafeInsets: () -> PetitAgentEnv.SafeInsets = { PetitAgentEnv.SafeInsets.ZERO },
     /** 当前后端（用于注入 PETIT_BACKEND_MODE） */
     private val backendProvider: () -> RemoteBackend = { servicePort.currentBackend ?: RemoteBackend.SHIZUKU },
+    /** 受控 PI 镜像同步策略（仅 REMOTE_ONLY_PI_UNAVAILABLE 时按需触发；默认走 Binder 管道） */
+    private val piMirrorSyncer: PiMirrorSyncer = BinderPiMirrorSyncer,
 ) : RunnerPort {
 
     private val _state = MutableStateFlow(RunnerState())
@@ -790,15 +792,71 @@ class MaaFrameworkRunnerPort(
                 }.onFailure { Timber.w(it, "LogcatService startCapture failed") }
             }
         }
-        val setupOk = service.setup(piRoot.absolutePath, AppPaths.LOG_DIR.absolutePath, debugMode())
+        var effectivePiRoot = piRoot
+        val initialSetupOk = service.setup(piRoot.absolutePath, AppPaths.LOG_DIR.absolutePath, debugMode())
         // A-01 / PI-01：拉取远端脱敏 stat 诊断并与主应用本地视图对照记录；旧远端不支持时安全降级
-        runCatching {
+        val initialComparison = runCatching {
             val remoteRaw = runCatching { service.getLastSetupDiagnosis() }.getOrNull()
             val remoteReport = PathDiagnosis.parseSetupDiagnosis(remoteRaw)
             val appReport = PathDiagnosis.probeLocal(piRoot, AppPaths.LOG_DIR)
-            val comparison = PathDiagnosis.compare(appReport, remoteReport)
-            ServiceBootLogger.recordPiSetupComparison(comparison, executionId = executionId)
-        }.onFailure { Timber.w(it, "PI setup diagnosis comparison failed") }
+            PathDiagnosis.compare(appReport, remoteReport).also { comparison ->
+                ServiceBootLogger.recordPiSetupComparison(comparison, executionId = executionId)
+            }
+        }.onFailure { Timber.w(it, "PI setup diagnosis comparison failed") }.getOrNull()
+
+        val setupOk = if (initialSetupOk) {
+            true
+        } else if (initialComparison?.divergence == PathDiagnosis.DIVERGENCE_REMOTE_ONLY_PI_UNAVAILABLE) {
+            // 严格仅当本地 PI 就绪而远端不可达（如 sdcardfs EACCES）时触发受控镜像兜底，绝不影响真机热路径
+            when (val syncResult = withContext(MaaDispatchers.IO) { piMirrorSyncer.sync(piRoot, service) }) {
+                is PiMirrorSyncResult.Success -> {
+                    ServiceBootLogger.record(
+                        source = "pi_setup",
+                        stage = "pi_setup",
+                        event = "pi_mirror_staged",
+                        executionId = executionId,
+                        outcome = "SUCCEEDED",
+                        evidence = mapOf(
+                            "reused" to syncResult.reused.toString(),
+                            "mirrorPathCategory" to PathDiagnosis.pathCategoryOf(syncResult.effectivePiRoot.absolutePath),
+                        ),
+                    )
+                    val retryOk = service.setup(
+                        syncResult.effectivePiRoot.absolutePath,
+                        AppPaths.LOG_DIR.absolutePath,
+                        debugMode(),
+                    )
+                    runCatching {
+                        val retryRemoteRaw = runCatching { service.getLastSetupDiagnosis() }.getOrNull()
+                        val retryRemoteReport = PathDiagnosis.parseSetupDiagnosis(retryRemoteRaw)
+                        val retryAppReport = initialComparison.appSide
+                        val retryComparison = PathDiagnosis.compare(retryAppReport, retryRemoteReport)
+                        ServiceBootLogger.recordPiSetupComparison(retryComparison, executionId = executionId)
+                    }.onFailure { Timber.w(it, "PI mirror retry diagnosis comparison failed") }
+                    if (retryOk) {
+                        effectivePiRoot = syncResult.effectivePiRoot
+                    }
+                    retryOk
+                }
+
+                is PiMirrorSyncResult.Failed -> {
+                    Timber.w(syncResult.error, "PI mirror fallback failed: %s", syncResult.reason)
+                    ServiceBootLogger.record(
+                        source = "pi_setup",
+                        stage = "pi_setup",
+                        event = "pi_mirror_staged",
+                        executionId = executionId,
+                        outcome = "FAILED",
+                        errorCode = PathDiagnosis.ERROR_PI_ROOT_UNAVAILABLE,
+                        evidence = mapOf("reason" to syncResult.reason),
+                        critical = true,
+                    )
+                    false
+                }
+            }
+        } else {
+            false
+        }
         if (!setupOk) {
             return uiTextOf(R.string.msg_reject_setup_failed)
         }
@@ -854,9 +912,12 @@ class MaaFrameworkRunnerPort(
             ),
         )
 
-        val baseResourcePaths = plan.resourceBundlePaths().map { File(piRoot, it).absolutePath }
         val payload = RunPlanPayload(
-            resourcePaths = PetitAgentEnv.appendOverridesLayer(piRoot, baseResourcePaths),
+            resourcePaths = resolveEffectiveResourcePaths(
+                localPiRoot = piRoot,
+                effectivePiRoot = effectivePiRoot,
+                planBundlePaths = plan.resourceBundlePaths(),
+            ),
             screenWidth = width,
             screenHeight = height,
             displayMode = mode.displayMode,
@@ -875,22 +936,15 @@ class MaaFrameworkRunnerPort(
             agents = plan.agents.map { AgentPayload(it.childExec, it.childArgs) },
             apkPath = apkPath,
             nativeLibraryDir = nativeLibraryDir,
-            // 便携式布局下补齐 PI_USER_DATA_DIR 及 PetitMeow 5 个共享环境变量
-            piEnv = if (plan.agents.isEmpty()) {
-                plan.piEnv
-            } else {
-                val petitEnv = PetitAgentEnv.build(
-                    backend = backendProvider(),
-                    runMode = mode,
-                    piRoot = piRoot,
-                    foregroundSafeInsets = foregroundSafeInsets(),
-                )
-                buildMap {
-                    put(PiAgentEnv.USER_DATA_DIR_KEY, piRoot.absolutePath)
-                    putAll(plan.piEnv)
-                    putAll(petitEnv)
-                }
-            },
+            // 便携式布局下补齐 PI_USER_DATA_DIR 及 PetitMeow 5 个共享环境变量（镜像模式统一指向 effectivePiRoot）
+            piEnv = resolveEffectivePiEnv(
+                plan = plan,
+                backend = backendProvider(),
+                runMode = mode,
+                localPiRoot = piRoot,
+                effectivePiRoot = effectivePiRoot,
+                foregroundSafeInsets = foregroundSafeInsets(),
+            ),
             executionId = executionId,
             displayGeneration = frozenDisplayGeneration,
             requestedDpi = requestedDpi,
