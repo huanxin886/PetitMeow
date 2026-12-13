@@ -8457,3 +8457,164 @@ PETIT_TEST(v10_r11_stepped_recovery_aligns_ocean_before_walk_no_star_grass) {
         }
     }
 }
+
+// R12 回归：拂晓/月光淡紫灰平沙滩绝不误判为雪地或触发绕桥误早停（L/R 对称），
+// 同时真高亮冷白雪地、脚下冷白雪、真内陆绿草地/高草墙与高纹理灰石砖 0 放水。
+PETIT_TEST(v10_r12_dawn_lavender_sand_no_false_snow_abort_and_true_snow_grass_guard) {
+    const std::filesystem::path preset_720 =
+        std::filesystem::path(PETIT_REPO_RESOURCE_DIR) / "presets" / "default_anchors.json";
+    EXPECT_TRUE(std::filesystem::exists(preset_720));
+    CoordMapper mapper(1280, 720);
+    EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+    auto flip_h = [](const ImageView& src) {
+        Image out(src.width(), src.height(), PixelFormat::BGR24, 0);
+        for (int y = 0; y < src.height(); ++y) {
+            const std::uint8_t* sr = src.row(y);
+            std::uint8_t* dr = out.row(y);
+            for (int x = 0; x < src.width(); ++x) {
+                const int rx = src.width() - 1 - x;
+                dr[rx * 3 + 0] = sr[x * 3 + 0];
+                dr[rx * 3 + 1] = sr[x * 3 + 1];
+                dr[rx * 3 + 2] = sr[x * 3 + 2];
+            }
+        }
+        return out;
+    };
+
+    // 构造 R11 实测色域（BGR≈[152..188, 136..174, 141..178], V∈[165,188], S≈20..30）平滑淡紫灰平沙滩。
+    auto make_dawn_lavender_sand = []() {
+        Image img(1280, 720, PixelFormat::BGR24, 0);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = img.row(y);
+            const double t = static_cast<double>(y) / 719.0;
+            const std::uint8_t b = static_cast<std::uint8_t>(std::lround(188.0 - 24.0 * t));
+            const std::uint8_t g = static_cast<std::uint8_t>(std::lround(170.0 - 22.0 * t));
+            const std::uint8_t r = static_cast<std::uint8_t>(std::lround(174.0 - 22.0 * t));
+            for (int x = 0; x < 1280; ++x) {
+                row[x * 3 + 0] = b;
+                row[x * 3 + 1] = g;
+                row[x * 3 + 2] = r;
+            }
+        }
+        return img;
+    };
+
+    // (a1) 拂晓/月光淡紫灰平沙滩 + 木码头遮海（ocean_ratio < 0.08）+ 右上角少量远端草边 -> L/R 对称通过不误早停。
+    {
+        Image beach_pier = make_dawn_lavender_sand();
+        beach_pier.fill_rect_bgr({0, 140, 260, 420}, 52, 96, 152);   // 左侧宽木码头遮海
+        beach_pier.fill_rect_bgr({980, 95, 290, 125}, 44, 156, 56);  // 右上角少量远端草边
+        const Image beach_pier_flip = flip_h(beach_pier.view());
+
+        for (const Image* cur : std::array<const Image*, 2>{&beach_pier, &beach_pier_flip}) {
+            const CoastalSceneSegment sc = segment_coastal_scene(cur->view(), nullptr, &mapper, false);
+            EXPECT_TRUE(sc.ocean.ocean_ratio < 0.08);
+            EXPECT_TRUE(sc.inland_snow_ratio < 0.05);
+            EXPECT_TRUE(sc.beach_sand_ratio >= 0.35);
+            EXPECT_FALSE(coastal::is_inland_boundary_exceeded(sc, sc.ocean.ocean_ratio, 0.0));
+            EXPECT_FALSE(detail::should_abort_inland_bypass_for_terrain(
+                cur->view(), sc, sc.ocean.ocean_ratio, /*blind_bridge_mode=*/true));
+            EXPECT_FALSE(detail::should_abort_inland_bypass_for_terrain(
+                cur->view(), sc, 0.02, /*blind_bridge_mode=*/true));
+        }
+    }
+
+    // (a2) 开阔淡紫灰平沙滩（beach_sand_ratio >= 0.35）+ 上缘中低远端草带（gr∈[0.16,0.30)，脚下无草无雪）：
+    //      绕桥遮海窗口下经脚下复核豁免，不因远端草边误触发早停（L/R 对称）。
+    {
+        Image open_with_far_edge = make_dawn_lavender_sand();
+        open_with_far_edge.fill_rect_bgr({0, 90, 1280, 150}, 44, 156, 56);
+        const Image open_with_far_edge_flip = flip_h(open_with_far_edge.view());
+
+        for (const Image* cur : std::array<const Image*, 2>{&open_with_far_edge, &open_with_far_edge_flip}) {
+            const CoastalSceneSegment sc = segment_coastal_scene(cur->view(), nullptr, &mapper, false);
+            EXPECT_TRUE(sc.beach_sand_ratio >= 0.35);
+            EXPECT_TRUE(sc.inland_grass_ratio >= 0.16 && sc.inland_grass_ratio < 0.30);
+            EXPECT_TRUE(sc.inland_snow_ratio < 0.05);
+            EXPECT_FALSE(detail::should_abort_inland_bypass_for_terrain(
+                cur->view(), sc, 0.02, /*blind_bridge_mode=*/true));
+        }
+    }
+
+    // (b1) 真实高亮冷白雪地（V>=205, S<=25）-> 高 snow 识别、零沙滩误计、原图与镜像均严格拦截。
+    for (const std::array<std::uint8_t, 3> snow_bgr :
+         {std::array<std::uint8_t, 3>{226, 214, 208}, std::array<std::uint8_t, 3>{208, 198, 192}}) {
+        Image snow(1280, 720, PixelFormat::BGR24, 0);
+        snow.fill_bgr(snow_bgr[0], snow_bgr[1], snow_bgr[2]);
+        const Image snow_flip = flip_h(snow.view());
+
+        for (const Image* cur : std::array<const Image*, 2>{&snow, &snow_flip}) {
+            const CoastalSceneSegment sc = segment_coastal_scene(cur->view(), nullptr, &mapper, false);
+            EXPECT_TRUE(sc.inland_snow_ratio >= 0.65);
+            EXPECT_TRUE(sc.beach_sand_ratio < 0.05);
+            EXPECT_TRUE(coastal::is_inland_boundary_exceeded(sc, 0.0, 0.0));
+            EXPECT_TRUE(detail::should_abort_inland_bypass_for_terrain(
+                cur->view(), sc, 0.0, /*blind_bridge_mode=*/true));
+            EXPECT_TRUE(detail::should_abort_inland_bypass_for_terrain(
+                cur->view(), sc, 0.02, /*blind_bridge_mode=*/true));
+        }
+    }
+
+    // (b2) 脚下踩入高亮冷白雪地（即便外围平沙滩仍 >=0.35）-> 脚下对称冷白雪检测立即早停，绝不误豁免！
+    {
+        Image feet_snow = make_dawn_lavender_sand();
+        feet_snow.fill_rect_bgr({340, 320, 600, 240}, 218, 210, 206); // V=218, S=14 高亮冷白雪
+        const Image feet_snow_flip = flip_h(feet_snow.view());
+
+        for (const Image* cur : std::array<const Image*, 2>{&feet_snow, &feet_snow_flip}) {
+            const CoastalSceneSegment sc = segment_coastal_scene(cur->view(), nullptr, &mapper, false);
+            EXPECT_TRUE(sc.beach_sand_ratio >= 0.35);
+            EXPECT_TRUE(sc.inland_snow_ratio < 0.35);
+            EXPECT_TRUE(detail::should_abort_inland_bypass_for_terrain(
+                cur->view(), sc, 0.02, /*blind_bridge_mode=*/true));
+        }
+    }
+
+    // (b3) 脚下踩入真绿草地（即便外围平沙滩仍 >=0.35）与高草墙（半沙半草 gr>=0.35）-> 零放水严格早停！
+    {
+        Image feet_grass = make_dawn_lavender_sand();
+        feet_grass.fill_rect_bgr({340, 320, 600, 240}, 45, 162, 54);
+        const Image feet_grass_flip = flip_h(feet_grass.view());
+        for (const Image* cur : std::array<const Image*, 2>{&feet_grass, &feet_grass_flip}) {
+            const CoastalSceneSegment sc = segment_coastal_scene(cur->view(), nullptr, &mapper, false);
+            EXPECT_TRUE(sc.beach_sand_ratio >= 0.35);
+            EXPECT_TRUE(detail::should_abort_inland_bypass_for_terrain(
+                cur->view(), sc, 0.02, /*blind_bridge_mode=*/true));
+        }
+
+        Image half_grass_wall = make_dawn_lavender_sand();
+        half_grass_wall.fill_rect_bgr({0, 88, 1280, 280}, 45, 162, 54); // 远侧高草墙（远离脚底）
+        const Image half_grass_wall_flip = flip_h(half_grass_wall.view());
+        for (const Image* cur : std::array<const Image*, 2>{&half_grass_wall, &half_grass_wall_flip}) {
+            const CoastalSceneSegment sc = segment_coastal_scene(cur->view(), nullptr, &mapper, false);
+            EXPECT_TRUE(sc.inland_grass_ratio >= 0.35);
+            EXPECT_TRUE(detail::should_abort_inland_bypass_for_terrain(
+                cur->view(), sc, 0.02, /*blind_bridge_mode=*/true));
+        }
+    }
+
+    // (c) 护城河：高纹理冷灰石砖/岩壁被 smooth_px 挡在沙滩之外，中性灰平石被低饱和/蓝红差挡在沙滩之外，且均不误判雪地。
+    {
+        Image stone_wall(1280, 720, PixelFormat::BGR24, 0);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = stone_wall.row(y);
+            for (int x = 0; x < 1280; ++x) {
+                const bool bright_facet = (((x / 8) + (y / 8)) % 2) == 0;
+                const int d = bright_facet ? 16 : -16;
+                row[x * 3 + 0] = static_cast<std::uint8_t>(std::clamp(174 + d, 0, 255));
+                row[x * 3 + 1] = static_cast<std::uint8_t>(std::clamp(160 + d, 0, 255));
+                row[x * 3 + 2] = static_cast<std::uint8_t>(std::clamp(162 + d, 0, 255));
+            }
+        }
+        const CoastalSceneSegment sc_tex = segment_coastal_scene(stone_wall.view(), nullptr, &mapper, false);
+        EXPECT_TRUE(sc_tex.beach_sand_ratio < 0.15);
+        EXPECT_TRUE(sc_tex.inland_snow_ratio < 0.05);
+
+        Image neutral_stone(1280, 720, PixelFormat::BGR24, 0);
+        neutral_stone.fill_bgr(176, 175, 174);
+        const CoastalSceneSegment sc_gray = segment_coastal_scene(neutral_stone.view(), nullptr, &mapper, false);
+        EXPECT_TRUE(sc_gray.beach_sand_ratio < 0.05);
+        EXPECT_TRUE(sc_gray.inland_snow_ratio < 0.05);
+    }
+}

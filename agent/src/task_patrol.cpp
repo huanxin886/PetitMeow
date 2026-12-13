@@ -46,22 +46,31 @@ bool should_abort_inland_bypass_for_terrain(const ImageView& frame_bgr,
 
     const double grass_thr = blind_bridge_mode ? 0.16 : 0.22;
     const double snow_thr = blind_bridge_mode ? 0.24 : 0.30;
-    if (effective_ocean_ratio < 0.08 && scene.raw_deep_ocean_ratio < 0.05 &&
-        (scene.inland_grass_ratio >= grass_thr || scene.inland_snow_ratio >= snow_thr)) {
+    // 高草/高雪墙零豁免；若处于大面积开阔平沙滩（beach_sand_ratio >= 0.35）且非高草/高雪，
+    // 桥身短暂遮海（oc < 0.08）时先经脚下近地采样复核，确认脚底无真绿草与真冷白雪才免除误早停。
+    const bool high_inland_wall = (scene.inland_grass_ratio >= 0.30 || scene.inland_snow_ratio >= 0.35);
+    const bool has_frame = (!frame_bgr.empty() && frame_bgr.channels() >= 3);
+    const bool low_ocean_window = (effective_ocean_ratio < 0.08 && scene.raw_deep_ocean_ratio < 0.05);
+    const bool moderate_inland_hit =
+        low_ocean_window && (scene.inland_grass_ratio >= grass_thr || scene.inland_snow_ratio >= snow_thr);
+    if (low_ocean_window && high_inland_wall) {
+        return true;
+    }
+    if (moderate_inland_hit && !(scene.beach_sand_ratio >= 0.35 && has_frame)) {
         return true;
     }
 
-    if (frame_bgr.empty() || frame_bgr.channels() < 3 ||
-        effective_ocean_ratio >= 0.10 || scene.raw_deep_ocean_ratio >= 0.12) {
+    if (!has_frame || effective_ocean_ratio >= 0.10 || scene.raw_deep_ocean_ratio >= 0.12) {
         return false;
     }
 
-    // 采样角色脚下与近前地面（排除角色躯干剪影圆与已验证连通浅滩掩膜），一旦脚底踏入真绿草地立刻早停。
+    // 采样角色脚下与近前地面（严格左右对称，排除居中角色剪影圆与已验证连通浅滩掩膜），
+    // 一旦脚底踏入真绿草地或高亮冷白雪地立刻早停。
     constexpr int kW = 320;
     constexpr int kH = 180;
     const Image bgr24 = to_bgr24(frame_bgr);
     if (bgr24.empty()) {
-        return false;
+        return moderate_inland_hit;
     }
     const Image small = (bgr24.width() == kW && bgr24.height() == kH)
                             ? bgr24.clone()
@@ -73,6 +82,7 @@ bool should_abort_inland_bypass_for_terrain(const ImageView& frame_bgr,
 
     int sampled = 0;
     int grass_hits = 0;
+    int snow_hits = 0;
     constexpr int kAvatarCx = kW / 2;
     constexpr int kAvatarCy = 104;
     constexpr int kAvatarR2 = 14 * 14;
@@ -95,14 +105,19 @@ bool should_abort_inland_bypass_for_terrain(const ImageView& frame_bgr,
             const bool is_cool_shallow = (h >= 72 && b >= r + 14);
             if (!is_cool_shallow && h >= 34 && h <= 82 && s >= 65 && v >= 45 && g >= r + 8 && g >= b + 10) {
                 ++grass_hits;
+            } else if (v >= 198 && s <= 35 && r >= 175 && g >= 180 && b >= 190 &&
+                       b >= r - 8 && b >= g - 8) {
+                ++snow_hits;
             }
         }
     }
     if (sampled < 40) {
-        return false;
+        return moderate_inland_hit;
     }
     const double feet_grass_ratio = static_cast<double>(grass_hits) / static_cast<double>(sampled);
-    return feet_grass_ratio >= (blind_bridge_mode ? 0.24 : 0.30);
+    const double feet_snow_ratio = static_cast<double>(snow_hits) / static_cast<double>(sampled);
+    const double feet_thr = blind_bridge_mode ? 0.24 : 0.30;
+    return feet_grass_ratio >= feet_thr || feet_snow_ratio >= feet_thr;
 }
 
 // 阶梯退让转向后专用的前视区黄星草地/绿草占比检测（严格左右对称，排除海洋、码头、连通浅滩与居中角色圆）：

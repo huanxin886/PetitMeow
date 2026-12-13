@@ -1530,8 +1530,10 @@ void populate_inland_surface_ratios(const ImageView& frame_bgr,
             const bool is_grass =
                 (night_star_grass && is_night_teal_turf) ||
                 (!is_cool_shallow && h >= 34 && h <= 82 && s >= 65 && v >= 45 && g >= r + 8 && g >= b + 10);
+            // 仅将真实高亮冷白雪地计入 inland_snow_ratio，排除拂晓/月光淡紫灰平沙滩（实测 V∈[165,188], S≈20..33）。
             const bool is_snow =
-                (v >= 165 && s <= 55 && b >= r - 8 && b >= g - 8);
+                (v >= 198 && s <= 35 && r >= 175 && g >= 180 && b >= 190 &&
+                 b >= r - 8 && b >= g - 8);
             if (is_grass) {
                 ++grass_cnt;
             } else if (is_snow) {
@@ -1546,8 +1548,8 @@ void populate_inland_surface_ratios(const ImageView& frame_bgr,
                          r >= g - 10 && g >= b + 3 &&
                          (r - b) >= 8 && (r - b) <= 95 &&
                          h >= 3 && h <= 34 && s <= 178);
-                    // 2) 夜间低纹理冷蓝灰/冷紫灰干湿沙滩：要求局部梯度平滑且 B>R/B>G、低中饱和，
-                    //    兼容夜间冷色平滩同时排除青绿水草、高纹理石砖/岩壁与亮白雪地。
+                    // 2) 夜间与拂晓/月光低纹理冷蓝灰/冷紫灰干湿沙滩：要求局部梯度平滑且 B>R/B>G、低中饱和，
+                    //    覆盖 V<=192 平滑冷紫灰平滩，同时与高亮冷白雪地（V>=198, G>=180）及高纹理石砖/岩壁严格隔离。
                     const int xl = std::max(0, x - 1);
                     const int xr = std::min(kWorkW - 1, x + 1);
                     const int gx = std::abs(static_cast<int>(gr_cur[xr]) - static_cast<int>(gr_cur[xl]));
@@ -1555,11 +1557,11 @@ void populate_inland_surface_ratios(const ImageView& frame_bgr,
                     const bool smooth_px = (gx + gy <= 14);
                     const bool is_night_cool_sand =
                         smooth_px && !is_night_teal_turf &&
-                        (r >= 52 && r <= 135 && g >= 54 && g <= 135 && b >= 66 && b <= 150 &&
+                        (r >= 52 && r <= 182 && g >= 54 && g <= 178 && b >= 66 && b <= 192 &&
                          (b - r) >= 4 && (b - r) <= 36 &&
                          (b - g) >= 3 && (b - g) <= 30 &&
                          std::abs(r - g) <= 18 &&
-                         s >= 16 && s <= 95 && v >= 66 && v <= 152 &&
+                         s >= 16 && s <= 95 && v >= 66 && v <= 192 &&
                          h >= 98 && h <= 155);
                     if (is_warm_sand || is_night_cool_sand) {
                         ++sand_cnt;
