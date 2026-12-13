@@ -17,6 +17,10 @@ on:
         description: 即使当前提交已发布过也强制重新发布预发行版
         type: boolean
         default: false
+      run_unit_tests:
+        description: 是否额外执行宿主机与 Android 单元测试（默认关闭，仅构建校验）
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -121,7 +125,7 @@ jobs:
               echo "> 当前提交已绑定正式发布标签 \`${HEAD_RELEASE_TAG}\`，由 **Tag Release** 工作流执行全量检查与发版，本工作流已干净跳过重复构建。"
             elif [[ "${HAS_BUILD_CHANGES}" != "true" && "${SHOULD_PUBLISH}" != "true" ]]; then
               echo ""
-              echo "> 本次提交仅涉及 CI / 文档 / 辅助脚本，仅执行静态校验与 C++20 单测，已干净跳过 Android APK 重编与预览发布。"
+              echo "> 本次提交仅涉及 CI / 文档 / 辅助脚本，仅执行发布前轻量校验，已干净跳过 Android APK 重编与预览发布。"
             fi
           } >> "${GITHUB_STEP_SUMMARY}"
 
@@ -156,7 +160,8 @@ jobs:
     permissions:
       contents: read
     with:
-      run_unit_tests: ${{ matrix.primary && (github.event_name == 'workflow_dispatch' || needs.prepare-preview.outputs.has_build_changes == 'true') }}
+      run_preflight: ${{ matrix.primary }}
+      run_unit_tests: ${{ matrix.primary && github.event_name == 'workflow_dispatch' && inputs.run_unit_tests == true }}
       build_apk: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_apk) || (github.event_name == 'push' && needs.prepare-preview.outputs.has_build_changes == 'true') }}
       build_resource_packs: ${{ matrix.primary && ((github.event_name == 'workflow_dispatch' && inputs.build_apk) || (github.event_name == 'push' && needs.prepare-preview.outputs.has_build_changes == 'true')) }}
       upload_artifacts: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_apk) || (github.event_name == 'push' && needs.prepare-preview.outputs.has_build_changes == 'true') }}

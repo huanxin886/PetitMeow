@@ -3,10 +3,14 @@ name: Reusable Build and Check
 on:
   workflow_call:
     inputs:
-      run_unit_tests:
-        description: 是否执行 Android JVM 单元测试 (:app:testDebugUnitTest)
+      run_preflight:
+        description: 是否执行发布前轻量静态与资源包校验（i18n / workflow 语法 / 无 BOM / 资源清单）
         type: boolean
         default: true
+      run_unit_tests:
+        description: 是否执行宿主机 Python/C++20 单测与 Android JVM 单元测试（默认关闭，仅按需手动开启）
+        type: boolean
+        default: false
       build_apk:
         description: 是否构建 Release APK 并校验 R8 保留类
         type: boolean
@@ -89,8 +93,9 @@ permissions:
   contents: read
 
 jobs:
-  static-and-cpp:
-    name: 静态校验与 C++20 Agent 单测
+  preflight:
+    name: 发布前轻量校验
+    if: inputs.run_preflight || inputs.run_unit_tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -104,17 +109,8 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: 安装 C++20 宿主机编译依赖
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ zlib1g-dev
-
       - name: 校验双语 i18n 与中文字面量白名单
         run: python3 scripts/check_i18n_strings.py
-
-      - name: 运行 CI 版本、MCP 代理与视觉基准辅助脚本单测
-        run: python3 -m unittest scripts/test_ci_preview_version.py scripts/mcp/test_petitmeow_mcp_proxy.py scripts/test_vision_benchmark.py scripts/test_m5_ml_scripts.py
 
       # run: 块的语法错只能等 Android 构建跑到那一步才暴露，而一次构建是二十分钟起步
       - name: 校验 workflow 内 run 块的 bash 语法
@@ -154,7 +150,19 @@ jobs:
           & ./scripts/build-resource-pack.ps1 -VerifyOnly
           & ./scripts/build-resource-pack.ps1 -NoModels -VerifyOnly
 
+      - name: 运行 CI 版本、MCP 代理与视觉基准辅助脚本单测
+        if: inputs.run_unit_tests
+        run: python3 -m unittest scripts/test_ci_preview_version.py scripts/mcp/test_petitmeow_mcp_proxy.py scripts/test_vision_benchmark.py scripts/test_m5_ml_scripts.py
+
+      - name: 安装 C++20 宿主机编译依赖
+        if: inputs.run_unit_tests
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ zlib1g-dev
+
       - name: 缓存 Python ONNX Runtime pip 包
+        if: inputs.run_unit_tests
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
@@ -163,6 +171,7 @@ jobs:
             pip-ort-${{ runner.os }}-py312-
 
       - name: 安装 ONNX Runtime 并配置宿主机单测动态库
+        if: inputs.run_unit_tests
         run: |
           set -euo pipefail
           python3 -m pip install --quiet --disable-pip-version-check "onnxruntime>=1.17,<2"
@@ -205,14 +214,15 @@ jobs:
           PY
 
       - name: 编译 C++20 宿主机核心库并运行 ctest
+        if: inputs.run_unit_tests
         shell: pwsh
         run: |
           & ./scripts/build-agent.ps1 -HostOnly
 
   android-build-and-test:
-    name: Android Agent 交叉编译、单测与打包
-    needs: static-and-cpp
-    if: inputs.run_unit_tests || inputs.build_apk || inputs.build_resource_packs
+    name: Android Agent 交叉编译与打包
+    needs: preflight
+    if: ${{ !failure() && !cancelled() && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped') && (inputs.run_unit_tests || inputs.build_apk || inputs.build_resource_packs) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     outputs:

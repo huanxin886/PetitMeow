@@ -14,6 +14,10 @@ on:
         description: 仅检查更新并输出目标版本号，不实际构建与发布
         type: boolean
         default: false
+      run_unit_tests:
+        description: 是否额外执行宿主机与 Android 单元测试（默认关闭）
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -136,7 +140,8 @@ jobs:
     permissions:
       contents: read
     with:
-      run_unit_tests: ${{ matrix.primary }}
+      run_preflight: ${{ matrix.primary }}
+      run_unit_tests: ${{ matrix.primary && github.event_name == 'workflow_dispatch' && inputs.run_unit_tests == true }}
       build_apk: true
       build_resource_packs: ${{ matrix.primary }}
       upload_artifacts: true

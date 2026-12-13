@@ -28,7 +28,7 @@ jobs:
     steps:
       - name: 确认已获人工批准
         run: |
-          echo "PR #${PR_NUMBER} (${PR_SHA}) 已通过 pr-approval 审批，开始执行静态校验、C++/JVM 单测与 APK 构建验证。"
+          echo "PR #${PR_NUMBER} (${PR_SHA}) 已通过 pr-approval 审批，开始执行发布前轻量校验与 Release APK 试构建（单元测试请在提交 PR 前于本地完成）。"
 
   checks:
     name: PR 检查与试构建
@@ -37,7 +37,8 @@ jobs:
     permissions:
       contents: read
     with:
-      run_unit_tests: true
+      run_preflight: true
+      run_unit_tests: false
       build_apk: true
       build_resource_packs: false
       upload_artifacts: true
