@@ -2019,4 +2019,31 @@
     <string name="resmgr_toast_merge_done">已补齐 %1$d 个内置缺失文件，清理临时残留 %2$d 项（已保留自定义修改）</string>
     <string name="resmgr_toast_cleanup_done">清理完成：删除旧文件 %1$d 项、临时残留 %2$d 项、空目录 %3$d 个（释放 %4$s）</string>
     <string name="resmgr_toast_action_failed">资源操作失败：%1$s</string>
+
+    <!-- 开发者与贡献者名单 -->
+    <string name="settings_about_contributors">开发者与贡献者</string>
+    <string name="settings_about_contributors_desc">查看参与本项目与上游项目的开发者及贡献列表</string>
+    <string name="settings_about_contributors_desc_count">共 %1$d 位开发者与贡献者 · 点击查看头像墙与提交统计</string>
+    <string name="contributors_dialog_title">开发者与贡献者</string>
+    <string name="contributors_refresh">刷新贡献者名单</string>
+    <string name="contributors_refreshing">正在同步最新名单…</string>
+    <string name="contributors_updated_at">同步于 %1$s</string>
+    <string name="contributors_source_bundled">内置快照</string>
+    <string name="contributors_source_cache">本地缓存</string>
+    <string name="contributors_source_remote">刚已同步</string>
+    <string name="contributors_refresh_success">已同步最新贡献者名单（共 %1$d 位）</string>
+    <string name="contributors_refresh_failed">刷新失败，已显示本地缓存：%1$s</string>
+    <string name="contributors_filter_all">全部 (%1$d)</string>
+    <string name="contributors_filter_petitmeow">本项目 (%1$d)</string>
+    <string name="contributors_filter_upstream">上游项目 (%1$d)</string>
+    <string name="contributors_wall_title">头像墙（点击头像访问 GitHub 主页）</string>
+    <string name="contributors_list_title">贡献者列表</string>
+    <string name="contributors_badge_petitmeow">本项目</string>
+    <string name="contributors_badge_upstream">上游项目</string>
+    <string name="contributors_commits_both">合计 %1$d 次提交（本项目 %2$d · 上游 %3$d）</string>
+    <string name="contributors_commits_petitmeow">本项目 %1$d 次提交</string>
+    <string name="contributors_commits_upstream">上游项目 %1$d 次提交</string>
+    <string name="contributors_empty">暂无匹配的贡献者数据</string>
+    <string name="contributors_close">关闭</string>
+    <string name="contributors_open_profile_desc">打开 %1$s 的 GitHub 主页</string>
 </resources>

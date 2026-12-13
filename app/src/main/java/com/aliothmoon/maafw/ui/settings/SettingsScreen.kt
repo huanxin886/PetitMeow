@@ -112,7 +112,11 @@ import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaValueSlider
 import timber.log.Timber
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Groups
 import com.aliothmoon.maafw.theme.MaaIcons
+import okhttp3.OkHttpClient
+import org.koin.compose.koinInject
 import com.aliothmoon.maafw.ui.components.CardCollapse
 import com.aliothmoon.maafw.ui.components.CardExpand
 import com.aliothmoon.maafw.ui.components.LocalCardRowBleed
@@ -1002,6 +1006,15 @@ private fun AboutSection(state: SessionUiState) {
     val metadata = state.projectMetadata
     var licenseVisible by remember { mutableStateOf(false) }
     var welcomeVisible by remember { mutableStateOf(false) }
+    val okHttpClient: OkHttpClient = koinInject()
+    val contributorsRepository = remember(context, okHttpClient) {
+        ContributorsRepository(context, okHttpClient)
+    }
+    var contributorsVisible by remember { mutableStateOf(false) }
+    var contributorsTotalCount by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(contributorsRepository) {
+        contributorsTotalCount = contributorsRepository.loadOfflineSnapshot()?.payload?.stats?.total
+    }
     val appLabel = remember(context) {
         context.applicationInfo.loadLabel(context.packageManager).toString()
     }
@@ -1038,6 +1051,14 @@ private fun AboutSection(state: SessionUiState) {
             onOpenLicense = { licenseVisible = true },
             onOpenWelcome = { welcomeVisible = true },
         )
+        MaaSettingNavRow(
+            title = stringResource(R.string.settings_about_contributors),
+            icon = Icons.Outlined.Groups,
+            description = contributorsTotalCount?.let { count ->
+                stringResource(R.string.settings_about_contributors_desc_count, count)
+            } ?: stringResource(R.string.settings_about_contributors_desc),
+            onClick = { contributorsVisible = true },
+        )
         MaaSettingRow(
             title = stringResource(R.string.settings_about_independent_title),
             icon = MaaIcons.License,
@@ -1058,6 +1079,13 @@ private fun AboutSection(state: SessionUiState) {
             bodies = metadata.welcome,
             showDontShowAgain = false,
             onDismiss = { welcomeVisible = false },
+        )
+    }
+    if (contributorsVisible) {
+        ContributorsDialog(
+            repository = contributorsRepository,
+            onSnapshotUpdated = { contributorsTotalCount = it },
+            onDismiss = { contributorsVisible = false },
         )
     }
 }

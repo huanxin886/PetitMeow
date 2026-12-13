@@ -2033,4 +2033,31 @@
     <string name="resmgr_toast_merge_done">Filled %1$d missing bundled files and cleaned %2$d temp leftovers (custom edits preserved)</string>
     <string name="resmgr_toast_cleanup_done">Cleanup done: %1$d obsolete files, %2$d temp leftovers, %3$d empty dirs removed (%4$s freed)</string>
     <string name="resmgr_toast_action_failed">Resource operation failed: %1$s</string>
+
+    <!-- Developers & Contributors -->
+    <string name="settings_about_contributors">Developers &amp; Contributors</string>
+    <string name="settings_about_contributors_desc">View developers and contributors across this project and upstream</string>
+    <string name="settings_about_contributors_desc_count">%1$d contributors · Tap to view avatar wall &amp; commit stats</string>
+    <string name="contributors_dialog_title">Developers &amp; Contributors</string>
+    <string name="contributors_refresh">Refresh contributors</string>
+    <string name="contributors_refreshing">Syncing latest contributors…</string>
+    <string name="contributors_updated_at">Synced %1$s</string>
+    <string name="contributors_source_bundled">Bundled snapshot</string>
+    <string name="contributors_source_cache">Local cache</string>
+    <string name="contributors_source_remote">Synced live</string>
+    <string name="contributors_refresh_success">Synced latest contributors (%1$d total)</string>
+    <string name="contributors_refresh_failed">Refresh failed, showing local snapshot: %1$s</string>
+    <string name="contributors_filter_all">All (%1$d)</string>
+    <string name="contributors_filter_petitmeow">PetitMeow (%1$d)</string>
+    <string name="contributors_filter_upstream">Upstream (%1$d)</string>
+    <string name="contributors_wall_title">Avatar Wall (tap any avatar to open GitHub)</string>
+    <string name="contributors_list_title">Contributors List</string>
+    <string name="contributors_badge_petitmeow">PetitMeow</string>
+    <string name="contributors_badge_upstream">Upstream</string>
+    <string name="contributors_commits_both">%1$d total commits (%2$d PetitMeow · %3$d Upstream)</string>
+    <string name="contributors_commits_petitmeow">%1$d PetitMeow commits</string>
+    <string name="contributors_commits_upstream">%1$d Upstream commits</string>
+    <string name="contributors_empty">No matching contributors</string>
+    <string name="contributors_close">Close</string>
+    <string name="contributors_open_profile_desc">Open %1$s on GitHub</string>
 </resources>
