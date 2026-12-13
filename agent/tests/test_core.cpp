@@ -434,3 +434,34 @@ PETIT_TEST(CatchToastCropMatchesFullFrameRoi) {
     }
     EXPECT_TRUE(same);
 }
+
+PETIT_TEST(CoordMapperScaleSafeInsetsAndBottomAnchoredEatButton) {
+    // 1. 物理 1264p 安全区等比缩放到 720p / 1080p / 同分辨率及无参考短边兼容路径。
+    const petit::Insets phys{110, 0, 0, 0};
+    EXPECT_EQ(petit::CoordMapper::scale_safe_insets(phys, 1600, 720, 0), phys);
+    EXPECT_EQ(petit::CoordMapper::scale_safe_insets(phys, 2780, 1264, 1264), phys);
+    EXPECT_EQ(petit::CoordMapper::scale_safe_insets(phys, 1600, 720, 1264), (petit::Insets{63, 0, 0, 0}));
+    EXPECT_EQ(petit::CoordMapper::scale_safe_insets(phys, 2400, 1080, 1264), (petit::Insets{94, 0, 0, 0}));
+
+    // 2. 16:9 (720p/1080p) 与 20:9 宽屏下 bottom_anchored_point("eat_button") 与 point() 逐像素一致。
+    petit::CoordMapper m720(1280, 720);
+    EXPECT_EQ(m720.bottom_anchored_point("eat_button"), (petit::Point{1165, 257}));
+    EXPECT_EQ(m720.bottom_anchored_point("eat_button"), m720.point("eat_button"));
+
+    petit::CoordMapper m1080(1920, 1080);
+    EXPECT_EQ(m1080.bottom_anchored_point("eat_button"), (petit::Point{1748, 386}));
+    EXPECT_EQ(m1080.bottom_anchored_point("eat_button"), m1080.point("eat_button"));
+
+    const auto scaled_20_9 = petit::CoordMapper::scale_safe_insets(phys, 2400, 1080, 1264);
+    petit::CoordMapper m20_9(2400, 1080, scaled_20_9);
+    EXPECT_EQ(m20_9.safe_rect(), (petit::Rect{94, 0, 2306, 1080}));
+    EXPECT_EQ(m20_9.bottom_anchored_point("eat_button"), (petit::Point{2228, 386}));
+
+    // 3. 16:10 (1152x720, vertical_scale=0.9) 下 eat_button 跟随底部压缩并居中于 food_slot。
+    petit::CoordMapper m16_10(1152, 720);
+    const auto eat_16_10 = m16_10.bottom_anchored_point("eat_button");
+    const auto slot_16_10 = m16_10.bottom_anchored_roi("food_slot", 0);
+    EXPECT_EQ(eat_16_10, (petit::Point{1037, 303}));
+    EXPECT_TRUE(eat_16_10.x >= slot_16_10.x && eat_16_10.x < slot_16_10.right());
+    EXPECT_TRUE(eat_16_10.y >= slot_16_10.y && eat_16_10.y < slot_16_10.bottom());
+}

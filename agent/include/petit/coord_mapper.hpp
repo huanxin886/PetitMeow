@@ -53,6 +53,9 @@ public:
 
     // 解析环境变量 PETIT_SAFE_INSETS ("left,top,right,bottom")。
     static Result<Insets> parse_safe_insets(std::string_view text);
+    // 将物理主屏安全区按参考短边高度等比缩放到当前截屏帧短边，避免 1264p 物理安全区直接扣在 720p 帧上。
+    // ref_short_side <= 0 或与当前帧短边一致时原样返回。
+    static Insets scale_safe_insets(Insets raw, int frame_width, int frame_height, int ref_short_side);
     // 自动检测超宽屏（如 1600x720 / 2400x1080）两侧纯黑 pillarbox 边条并合并入 base insets，
     // 采样 y∈[14%..86%] 自动避开右上悬浮窗关闭 × 与底部手势条，使 16:9 游戏视口精确对齐 UI 锚点。
     static Insets detect_pillarbox_insets(const ImageView& frame_bgr, Insets base = {});
@@ -88,6 +91,8 @@ public:
     Rect map_roi(const RoiSpec& spec) const;
 
     Point point(std::string_view slot) const;
+    // 仅当 vertical_scale() < 1.0 且槽位为底部锚定时围绕安全区底边缩放 y；16:9 / 超宽屏原样返回 point(slot)。
+    Point bottom_anchored_point(std::string_view slot) const;
     Rect roi(std::string_view slot) const;
     // 仅当 vertical_scale() < 1.0 时按底边锚定缩放并施加 pad_y_720；16:9 / 超宽屏原样返回 roi(slot)。
     Rect bottom_anchored_roi(std::string_view slot, int pad_y_720 = 0) const;

@@ -1276,3 +1276,318 @@ PETIT_TEST(OrdinaryYellowRippleRapidClickVsSpoolHoldReelMode) {
         EXPECT_FALSE(backend.pressed[0]);
     }
 }
+
+PETIT_TEST(AutoEatReleasesLingeringContactsAndHandlesClickFailure) {
+    struct EatTraceTouch final : public petit::ITouchBackend {
+        FakeClock* clock = nullptr;
+        bool pressed[5] = {false, false, false, false, false};
+        int click_calls = 0;
+        int fail_first_n_clicks = 0;
+        bool fail_all_clicks = false;
+        double last_up_time = -1.0;
+        double first_click_time = -1.0;
+        bool any_contact_held_at_click = false;
+        std::vector<petit::Point> clicked_points;
+
+        bool touch_down(int contact, int /*x*/, int /*y*/, int /*pressure*/) override {
+            if (contact >= 0 && contact < 5) pressed[contact] = true;
+            return true;
+        }
+        bool touch_move(int /*contact*/, int /*x*/, int /*y*/, int /*pressure*/) override { return true; }
+        bool touch_up(int contact) override {
+            if (contact >= 0 && contact < 5) pressed[contact] = false;
+            if (clock) last_up_time = clock->now_s();
+            return true;
+        }
+        bool click(int x, int y, int /*contact*/, int /*pressure*/) override {
+            ++click_calls;
+            clicked_points.push_back({x, y});
+            if (first_click_time < 0.0 && clock) first_click_time = clock->now_s();
+            for (bool p : pressed) {
+                if (p) any_contact_held_at_click = true;
+            }
+            if (fail_all_clicks || click_calls <= fail_first_n_clicks) {
+                return false;
+            }
+            return true;
+        }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+
+    petit::CoordMapper mapper(1280, 720);
+    petit::FoodVision food;
+    LambdaOcrProvider empty_ocr(nullptr);
+
+    // 1. 点击前存在残留双指（contact 0 摇杆 + contact 1 视角）：必须先 release_all 并等待 >= 80ms 后再点 eat_button。
+    {
+        FakeClock clock;
+        EatTraceTouch tb;
+        tb.clock = &clock;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        EXPECT_TRUE(guard.down(0, 266, 523));
+        EXPECT_TRUE(guard.down(1, 660, 290));
+        EXPECT_EQ(guard.active_count(), 2);
+
+        LambdaFrameSource frames([&]() {
+            auto img = make_tagged_sea(true);
+            if (tb.click_calls == 0) {
+                stamp_zero_hunger(img, mapper);
+            }
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &empty_ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+
+        const auto res = petit::run_auto_eat(ctx, petit::AutoEatConfig{});
+        EXPECT_EQ(res.outcome, petit::EatOutcome::AteRestored);
+        EXPECT_EQ(res.attempts, 1);
+        EXPECT_FALSE(tb.any_contact_held_at_click);
+        EXPECT_EQ(guard.active_count(), 0);
+        EXPECT_TRUE(tb.last_up_time >= 0.0);
+        EXPECT_TRUE(tb.first_click_time - tb.last_up_time >= 0.079);
+        EXPECT_EQ(tb.clicked_points.size(), std::size_t{1});
+        EXPECT_EQ(tb.clicked_points[0], (petit::Point{1165, 257}));
+    }
+
+    // 2. 首次 click 返回 false：立即告警并短暂补点一次成功，绝不盲等 5.5s。
+    {
+        FakeClock clock;
+        EatTraceTouch tb;
+        tb.clock = &clock;
+        tb.fail_first_n_clicks = 1;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        std::vector<std::string> logs;
+
+        LambdaFrameSource frames([&]() {
+            auto img = make_tagged_sea(true);
+            // 仅在第 2 次点击（补点成功）后恢复饥饿 "0"。
+            if (tb.click_calls < 2) {
+                stamp_zero_hunger(img, mapper);
+            }
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &empty_ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        const auto res = petit::run_auto_eat(ctx, petit::AutoEatConfig{});
+        EXPECT_EQ(res.outcome, petit::EatOutcome::AteRestored);
+        EXPECT_EQ(res.attempts, 1);
+        EXPECT_EQ(tb.click_calls, 2);
+        EXPECT_TRUE(clock.now_s() < 1.5);
+        bool saw_warn = false;
+        for (const auto& line : logs) {
+            if (line.find("[warn]") != std::string::npos) saw_warn = true;
+        }
+        EXPECT_TRUE(saw_warn);
+    }
+
+    // 3. 所有点击均返回 false：快速跳过 5.5s 盲等并熔断，绝不假报 AteRestored。
+    {
+        FakeClock clock;
+        EatTraceTouch tb;
+        tb.clock = &clock;
+        tb.fail_all_clicks = true;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+        LambdaFrameSource frames([&]() {
+            auto img = make_tagged_sea(true);
+            stamp_zero_hunger(img, mapper);
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &empty_ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+
+        const auto res = petit::run_auto_eat(ctx, petit::AutoEatConfig{});
+        EXPECT_EQ(res.outcome, petit::EatOutcome::CircuitBroken);
+        EXPECT_EQ(res.attempts, petit::kMaxEatAttempts);
+        EXPECT_EQ(tb.click_calls, petit::kMaxEatAttempts * 2);
+        EXPECT_TRUE(clock.now_s() < 2.0);
+    }
+}
+
+PETIT_TEST(AutoEatRejectsToastFadeOrForceAttemptFalseSuccessWithoutHudFeedback) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::FoodVision food;
+
+    // 合成高对比度暗条「没有力气」吐司模板（深灰底 55 + 亮白字符 240，满足边距中位数<=115 与对比度>=65）。
+    petit::Image toast_tpl(48, 22, 3);
+    toast_tpl.fill_bgr(55, 55, 55);
+    toast_tpl.fill_rect_bgr({8, 6, 6, 10}, 240, 240, 240);
+    toast_tpl.fill_rect_bgr({20, 6, 8, 10}, 240, 240, 240);
+    toast_tpl.fill_rect_bgr({34, 6, 6, 10}, 240, 240, 240);
+    food.set_no_stamina_template(toast_tpl);
+
+    auto stamp_toast = [&](petit::Image& img) {
+        const auto strip = mapper.roi("low_stamina_strip");
+        img.fill_rect_bgr(strip, 55, 55, 55);
+        const auto troi = mapper.roi("low_stamina_toast");
+        const int ox = troi.x + 120;
+        const int oy = troi.y + 20;
+        for (int y = 0; y < toast_tpl.height(); ++y) {
+            for (int x = 0; x < toast_tpl.width(); ++x) {
+                const auto* p = toast_tpl.ptr(x, y);
+                img.set_bgr(ox + x, oy + y, p[0], p[1], p[2]);
+            }
+        }
+    };
+    auto stamp_food_icon = [&](petit::Image& img, bool pressed_or_changed) {
+        const auto slot = mapper.roi("food_slot");
+        if (!pressed_or_changed) {
+            img.fill_rect_bgr({slot.x + 16, slot.y + 16, 62, 62}, 70, 180, 230);
+        } else {
+            // 模拟点击进食后的按压变暗/进食动画 HUD 变化。
+            img.fill_rect_bgr({slot.x + 16, slot.y + 16, 62, 62}, 30, 60, 80);
+        }
+    };
+    LambdaOcrProvider empty_ocr(nullptr);
+
+    // 1. 仅靠短时低体力吐司触发：点击后吐司自然消退，但食槽与体力数字纹丝不动 -> 绝不能误判 AteRestored！
+    {
+        FakeClock clock;
+        ScriptedTouchBackend backend;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaFrameSource frames([&]() {
+            auto img = make_tagged_sea(true);
+            stamp_food_icon(img, /*pressed_or_changed=*/false);
+            if (backend.clicks == 0) {
+                stamp_toast(img);
+            }
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &empty_ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+
+        const auto res = petit::run_auto_eat(ctx, petit::AutoEatConfig{});
+        EXPECT_EQ(res.outcome, petit::EatOutcome::CircuitBroken);
+        EXPECT_EQ(res.attempts, petit::kMaxEatAttempts);
+    }
+
+    // 2. 仅靠低体力吐司触发：点击后食槽内切圆出现真实按压/动画变化且吐司消退 -> 确认 AteRestored！
+    {
+        FakeClock clock;
+        ScriptedTouchBackend backend;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaFrameSource frames([&]() {
+            auto img = make_tagged_sea(true);
+            stamp_food_icon(img, /*pressed_or_changed=*/backend.clicks > 0);
+            if (backend.clicks == 0) {
+                stamp_toast(img);
+            }
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &empty_ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+
+        const auto res = petit::run_auto_eat(ctx, petit::AutoEatConfig{});
+        EXPECT_EQ(res.outcome, petit::EatOutcome::AteRestored);
+        EXPECT_EQ(res.attempts, 1);
+    }
+
+    // 3. force_attempt=true（无 0 无吐司）：点击后食槽零变化 -> 熔断绝不伪造成功！
+    {
+        FakeClock clock;
+        ScriptedTouchBackend backend;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaFrameSource frames([&]() {
+            auto img = make_tagged_sea(true);
+            stamp_food_icon(img, /*pressed_or_changed=*/false);
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &empty_ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+
+        const auto res = petit::run_auto_eat(ctx, petit::AutoEatConfig{}, /*force_attempt=*/true);
+        EXPECT_EQ(res.outcome, petit::EatOutcome::CircuitBroken);
+        EXPECT_EQ(res.attempts, petit::kMaxEatAttempts);
+    }
+
+    // 4. force_attempt=true：点击后食槽出现真实视觉变化 -> 确认 AteRestored！
+    {
+        FakeClock clock;
+        ScriptedTouchBackend backend;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaFrameSource frames([&]() {
+            auto img = make_tagged_sea(true);
+            stamp_food_icon(img, /*pressed_or_changed=*/backend.clicks > 0);
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &empty_ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+
+        const auto res = petit::run_auto_eat(ctx, petit::AutoEatConfig{}, /*force_attempt=*/true);
+        EXPECT_EQ(res.outcome, petit::EatOutcome::AteRestored);
+        EXPECT_EQ(res.attempts, 1);
+    }
+}
+
+PETIT_TEST(SafeEatGuardedReleasesActiveContactsBeforePreCheck) {
+    petit::CoordMapper mapper(1280, 720);
+    FakeClock clock;
+    ScriptedTouchBackend backend;
+    petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::FoodVision food;
+    TagHudProbe hud;
+    LambdaOcrProvider empty_ocr(nullptr);
+
+    EXPECT_TRUE(guard.down(1, 660, 290));
+    EXPECT_EQ(guard.active_count(), 1);
+    bool contact_held_during_precheck = false;
+
+    LambdaFrameSource frames([&]() {
+        if (backend.pressed[1]) contact_held_during_precheck = true;
+        auto img = make_tagged_sea(true);
+        if (backend.clicks == 0) {
+            stamp_zero_hunger(img, mapper);
+        }
+        return petit::Result<petit::Image>::success(std::move(img));
+    });
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &empty_ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.food = &food;
+    ctx.hud_probe = &hud;
+
+    const auto res = petit::run_safe_eat_guarded(ctx, petit::AutoEatConfig{}, false, 1.0, 0.10, nullptr);
+    EXPECT_EQ(res.outcome, petit::EatOutcome::AteRestored);
+    EXPECT_FALSE(contact_held_during_precheck);
+    EXPECT_EQ(guard.active_count(), 0);
+}

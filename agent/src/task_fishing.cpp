@@ -481,6 +481,9 @@ AutoEatResult run_safe_eat_guarded(TaskContext& ctx,
         return res;
     }
 
+    // 进食前等待空闲主界面前先强制释放全部活跃触点，避免携带残指（如摇杆/视角手指）阻塞进食。
+    ctx.touch->release_all();
+
     const double deadline = ctx.clock->now_s() + std::max(0.0, pre_eat_timeout_s);
     const double poll_step = std::clamp(cfg.poll_interval_s, 0.10, 0.20);
     bool hud_ready = false;

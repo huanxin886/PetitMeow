@@ -181,6 +181,27 @@ Result<Insets> CoordMapper::parse_safe_insets(std::string_view text) {
     return Result<Insets>::success(Insets{vals[0], vals[1], vals[2], vals[3]});
 }
 
+Insets CoordMapper::scale_safe_insets(Insets raw, int frame_width, int frame_height, int ref_short_side) {
+    if (ref_short_side <= 0 || frame_width <= 0 || frame_height <= 0) {
+        return raw;
+    }
+    const int frame_short = std::min(frame_width, frame_height);
+    if (frame_short <= 0 || frame_short == ref_short_side) {
+        return raw;
+    }
+    const double ratio = static_cast<double>(frame_short) / static_cast<double>(ref_short_side);
+    auto scale_edge = [ratio](int edge) -> int {
+        if (edge <= 0) return 0;
+        return std::max(0, static_cast<int>(std::lround(static_cast<double>(edge) * ratio)));
+    };
+    return Insets{
+        scale_edge(raw.left),
+        scale_edge(raw.top),
+        scale_edge(raw.right),
+        scale_edge(raw.bottom),
+    };
+}
+
 Insets CoordMapper::detect_pillarbox_insets(const ImageView& frame_bgr, Insets base) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) {
         return base;
@@ -434,6 +455,31 @@ Point CoordMapper::point(std::string_view slot) const {
         return {};
     }
     return map_point(it->second);
+}
+
+Point CoordMapper::bottom_anchored_point(std::string_view slot) const {
+    const auto it = points_.find(slot);
+    if (it == points_.end()) {
+        return {};
+    }
+    const PointSpec& spec = it->second;
+    const Point base = map_point(spec);
+    const double v = vertical_scale();
+    if (std::abs(v - 1.0) < 1e-6) {
+        return base;
+    }
+    const bool is_bottom_anchor =
+        (spec.anchor == Anchor::BottomLeft || spec.anchor == Anchor::BottomCenter ||
+         spec.anchor == Anchor::BottomRight);
+    if (!is_bottom_anchor) {
+        return base;
+    }
+    const double by = static_cast<double>(safe_rect_.bottom());
+    const int scaled_y = static_cast<int>(std::lround(by - (by - static_cast<double>(base.y)) * v));
+    return {
+        base.x,
+        std::clamp(scaled_y, 0, frame_height_),
+    };
 }
 
 Rect CoordMapper::roi(std::string_view slot) const {

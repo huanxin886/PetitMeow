@@ -235,7 +235,7 @@ double FoodVision::match_hunger_zero(const ImageView& frame,
     if (frame.empty() || frame.channels() < 3) {
         return 0.0;
     }
-    const Rect roi = mapper.roi("hunger_zero").clamped(frame.width(), frame.height());
+    const Rect roi = mapper.bottom_anchored_roi("hunger_zero", 0).clamped(frame.width(), frame.height());
     if (roi.empty()) {
         return 0.0;
     }
@@ -388,7 +388,7 @@ double FoodVision::match_empty_slot(const ImageView& frame, const CoordMapper& m
     if (empty_gray_.empty() || frame.empty() || frame.channels() < 3) {
         return 0.0;
     }
-    const Rect slot_roi = mapper.roi("food_slot").clamped(frame.width(), frame.height());
+    const Rect slot_roi = mapper.bottom_anchored_roi("food_slot", 0).clamped(frame.width(), frame.height());
     if (slot_roi.empty()) {
         return 0.0;
     }

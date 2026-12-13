@@ -41,7 +41,37 @@ public final class InputControlUtils {
      */
     public enum TouchResult { DELIVERED, DROPPED, FAILED }
 
-    private static InputManager manager;
+    interface DisplayBridge {
+        boolean setDisplayId(InputEvent event, int displayId);
+        boolean isDisplayPresent(int displayId);
+        String displaySnapshot(int displayId);
+        String eventDisplayIdForLog(InputEvent event);
+    }
+
+    static final DisplayBridge DEFAULT_DISPLAY_BRIDGE = new DisplayBridge() {
+        @Override
+        public boolean setDisplayId(InputEvent event, int displayId) {
+            return InputControlUtils.setDisplayIdDefault(event, displayId);
+        }
+
+        @Override
+        public boolean isDisplayPresent(int displayId) {
+            return InputControlUtils.isDisplayPresentDefault(displayId);
+        }
+
+        @Override
+        public String displaySnapshot(int displayId) {
+            return InputControlUtils.displaySnapshotDefault(displayId);
+        }
+
+        @Override
+        public String eventDisplayIdForLog(InputEvent event) {
+            return InputManager.getDisplayIdForLog(event);
+        }
+    };
+
+    static InputManager manager;
+    static DisplayBridge displayBridge = DEFAULT_DISPLAY_BRIDGE;
     private static volatile ITouchEventCallback touchCallback;
     /**
      * 在场手指；只整体换引用，注入失败时保持与系统侧一致
@@ -105,17 +135,18 @@ public final class InputControlUtils {
     /**
      * reportIndex 为本次事件发生变化的手指，触控预览只上报这一根；pointers 是 event 的来源，只用于失败日志
      */
-    private static TouchResult inject(MotionEvent event, List<TouchPointerSequence.Pointer> pointers,
-                                      int displayId, int mode, int reportIndex) {
+    static TouchResult inject(MotionEvent event, List<TouchPointerSequence.Pointer> pointers,
+                              int displayId, int mode, int reportIndex) {
         try {
             if (!setDisplayId(event, displayId)) {
                 logTouchFailure(event, pointers, reportIndex, displayId, mode, STAGE_SET_DISPLAY_ID, -1,
                         TouchResult.FAILED);
                 return TouchResult.FAILED;
             }
-            notifyTouchCallback(event, reportIndex);
             long start = SystemClock.elapsedRealtimeNanos();
             if (getManager().injectInputEvent(event, mode)) {
+                // 仅在系统确认送达（DELIVERED）后再回调预览层，避免 DROPPED/FAILED 时画出“已点击”假圆点。
+                notifyTouchCallback(event, reportIndex);
                 return TouchResult.DELIVERED;
             }
             long injectNanos = SystemClock.elapsedRealtimeNanos() - start;
@@ -170,6 +201,10 @@ public final class InputControlUtils {
 
     @SuppressWarnings("BooleanMethodIsAlwaysInverted")
     private static boolean setDisplayId(InputEvent event, int displayId) {
+        return displayBridge.setDisplayId(event, displayId);
+    }
+
+    private static boolean setDisplayIdDefault(InputEvent event, int displayId) {
         // 只能用 hidden 的 InputManager.setDisplayId：公开的 MotionEvent.setDisplayId(int)
         // 不在 SDK 里（它只在 framework 内部对 input 命令可见），这也意味着 displayId
         // 已经是 App 侧能做到的最好状态。injectInputEvent 在本机被 DROPPED 的原因在
@@ -330,7 +365,7 @@ public final class InputControlUtils {
                 + " action=" + actionName(event.getActionMasked())
                 + " changingIndex=" + reportIndex
                 + " displayId=" + displayId
-                + " eventDisplayId=" + InputManager.getDisplayIdForLog(event)
+                + " eventDisplayId=" + displayBridge.eventDisplayIdForLog(event)
                 + " mode=" + injectModeName(mode)
                 + elapsedSuffix(injectNanos)
                 + " pointers=" + formatPointers(pointers)
@@ -344,7 +379,7 @@ public final class InputControlUtils {
                 + " action=" + (event.getAction() == KeyEvent.ACTION_DOWN ? "DOWN" : "UP")
                 + " keyCode=" + (isSensitiveInput() ? REDACTED : String.valueOf(event.getKeyCode()))
                 + " displayId=" + displayId
-                + " eventDisplayId=" + InputManager.getDisplayIdForLog(event)
+                + " eventDisplayId=" + displayBridge.eventDisplayIdForLog(event)
                 + " mode=" + injectModeName(mode)
                 + elapsedSuffix(injectNanos)
                 + displaySnapshot(displayId));
@@ -375,6 +410,10 @@ public final class InputControlUtils {
 
     /** 查不到 display 列表时按不在算，宁可报失败也不把通路故障当成点击被吞 */
     private static boolean isDisplayPresent(int displayId) {
+        return displayBridge.isDisplayPresent(displayId);
+    }
+
+    private static boolean isDisplayPresentDefault(int displayId) {
         if (displayId == 0) {
             return true;
         }
@@ -395,6 +434,10 @@ public final class InputControlUtils {
      * 免得 getDisplayInfo 拿到 null 后退到 dumpsys
      */
     private static String displaySnapshot(int displayId) {
+        return displayBridge.displaySnapshot(displayId);
+    }
+
+    private static String displaySnapshotDefault(int displayId) {
         int[] ids;
         try {
             ids = ServiceManager.getDisplayManager().getDisplayIds();

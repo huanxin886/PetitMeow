@@ -7,18 +7,20 @@ import android.view.WindowManager
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import java.io.File
+import kotlin.math.roundToInt
 
 /**
- * PetitMeow 共享接口契约（v0.1）：
- * - 启动 `libpetit_agent.so` 时注入的 4 个 `PETIT_*` 环境变量（Shizuku / Root / Accessibility 全生效）
+ * PetitMeow 共享接口契约（v0.1+）：
+ * - 启动 `libpetit_agent.so` 时注入的 `PETIT_*` 环境变量（Shizuku / Root / Accessibility 全生效）
  * - `overrides/` 三层资源包追加规则
- * - 前台模式物理像素 `DisplayCutout` + 手势条安全区读取
+ * - 前台模式物理像素 `DisplayCutout` 横屏安全区读取与参考短边缩放传递
  */
 object PetitAgentEnv {
 
     const val KEY_BACKEND_MODE = "PETIT_BACKEND_MODE"
     const val KEY_DISPLAY_MODE = "PETIT_DISPLAY_MODE"
     const val KEY_SAFE_INSETS = "PETIT_SAFE_INSETS"
+    const val KEY_SAFE_INSETS_REF_SHORT_SIDE = "PETIT_SAFE_INSETS_REF_SHORT_SIDE"
     const val KEY_OVERRIDES_DIR = "PETIT_OVERRIDES_DIR"
 
     const val OVERRIDES_DIR_NAME = "overrides"
@@ -29,11 +31,33 @@ object PetitAgentEnv {
         val top: Int = 0,
         val right: Int = 0,
         val bottom: Int = 0,
+        /** 读取该安全区时对应的物理屏幕短边像素；0 表示调用方已对齐目标帧坐标系，无需再缩放。 */
+        val refShortSide: Int = 0,
     ) {
         fun format(): String = "$left,$top,$right,$bottom"
 
+        /**
+         * 将安全区像素从 [refShortSide] 等比缩放到 [frameHeight]（帧短边高度），
+         * 避免物理 1264p 安全区直接扣在 720p 帧上造成双重偏移。
+         */
+        fun scaleToFrameHeight(frameHeight: Int): SafeInsets {
+            if (refShortSide <= 0 || frameHeight <= 0 || refShortSide == frameHeight) {
+                return this
+            }
+            val ratio = frameHeight.toDouble() / refShortSide.toDouble()
+            fun scaleEdge(value: Int): Int =
+                if (value <= 0) 0 else (value * ratio).roundToInt().coerceAtLeast(0)
+            return SafeInsets(
+                left = scaleEdge(left),
+                top = scaleEdge(top),
+                right = scaleEdge(right),
+                bottom = scaleEdge(bottom),
+                refShortSide = frameHeight,
+            )
+        }
+
         companion object {
-            val ZERO = SafeInsets(0, 0, 0, 0)
+            val ZERO = SafeInsets(0, 0, 0, 0, 0)
         }
     }
 
@@ -52,7 +76,7 @@ object PetitAgentEnv {
 
     fun overridesDir(piRoot: File): File = File(piRoot, OVERRIDES_DIR_NAME)
 
-    /** 构造 4 个 PetitMeow 共享环境变量 */
+    /** 构造 PetitMeow 共享环境变量；前台携带有效 [SafeInsets.refShortSide] 时附带参考短边供 C++ 按帧高缩放。 */
     fun build(
         backend: RemoteBackend,
         runMode: RunMode,
@@ -61,17 +85,59 @@ object PetitAgentEnv {
     ): Map<String, String> {
         val effectiveDisplay = displayModeValue(runMode, backend)
         val insets = if (effectiveDisplay == "virtual") SafeInsets.ZERO else foregroundSafeInsets
-        return mapOf(
-            KEY_BACKEND_MODE to backendModeValue(backend),
-            KEY_DISPLAY_MODE to effectiveDisplay,
-            KEY_SAFE_INSETS to insets.format(),
-            KEY_OVERRIDES_DIR to overridesDir(piRoot).absolutePath,
-        )
+        return buildMap {
+            put(KEY_BACKEND_MODE, backendModeValue(backend))
+            put(KEY_DISPLAY_MODE, effectiveDisplay)
+            put(KEY_SAFE_INSETS, insets.format())
+            put(KEY_OVERRIDES_DIR, overridesDir(piRoot).absolutePath)
+            if (effectiveDisplay == "foreground" && insets.refShortSide > 0) {
+                put(KEY_SAFE_INSETS_REF_SHORT_SIDE, insets.refShortSide.toString())
+            }
+        }
     }
 
     /**
-     * 读取前台主屏安全区物理像素（DisplayCutout + 导航/系统手势条取每边最大值）。
-     * API 30+ 直接从 WindowManager.currentWindowMetrics 读取；API 28-29 回退 0,0,0,0。
+     * 将当前窗口的挖孔安全区规范化到横屏游戏坐标系：
+     * - 窗口已为横屏（`boundsWidth >= boundsHeight`）：保留原始四边；
+     * - 竖屏 App 启动横屏游戏（`boundsWidth < boundsHeight`）：按标准横屏（逆时针 90°）映射四边，
+     *   避免将竖屏顶部挖孔误作横屏 `top` 压缩 `safe_rect.h` 与 `scale`。
+     */
+    internal fun normalizeCutoutForLandscape(
+        rawLeft: Int,
+        rawTop: Int,
+        rawRight: Int,
+        rawBottom: Int,
+        boundsWidth: Int,
+        boundsHeight: Int,
+    ): SafeInsets {
+        val l = rawLeft.coerceAtLeast(0)
+        val t = rawTop.coerceAtLeast(0)
+        val r = rawRight.coerceAtLeast(0)
+        val b = rawBottom.coerceAtLeast(0)
+        val shortSide = minOf(boundsWidth, boundsHeight).coerceAtLeast(0)
+        return if (boundsWidth in 1..<boundsHeight) {
+            SafeInsets(
+                left = t,
+                top = r,
+                right = b,
+                bottom = l,
+                refShortSide = shortSide,
+            )
+        } else {
+            SafeInsets(
+                left = l,
+                top = t,
+                right = r,
+                bottom = b,
+                refShortSide = shortSide,
+            )
+        }
+    }
+
+    /**
+     * 读取前台主屏安全区物理像素（仅避让 DisplayCutout 挖孔/刘海，并归一化到横屏坐标系与参考短边）。
+     * 全屏沉浸式 Unity 游戏不会按系统手势条/导航栏内缩 HUD，绝不混入 `systemGestures()` / `navigationBars()`。
+     * API 30+ 从 WindowManager.currentWindowMetrics 读取；API 28-29 回退 0,0,0,0。
      */
     fun readForegroundSafeInsets(context: Context): SafeInsets {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -79,18 +145,34 @@ object PetitAgentEnv {
         }
         return runCatching {
             val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            val windowInsets = wm.currentWindowMetrics.windowInsets
-            val mask = WindowInsets.Type.displayCutout() or
-                WindowInsets.Type.navigationBars() or
-                WindowInsets.Type.systemGestures()
-            val combined = windowInsets.getInsetsIgnoringVisibility(mask)
-            val cutout = windowInsets.displayCutout
-            val left = maxOf(combined.left, cutout?.safeInsetLeft ?: 0).coerceAtLeast(0)
-            val top = maxOf(combined.top, cutout?.safeInsetTop ?: 0).coerceAtLeast(0)
-            val right = maxOf(combined.right, cutout?.safeInsetRight ?: 0).coerceAtLeast(0)
-            val bottom = maxOf(combined.bottom, cutout?.safeInsetBottom ?: 0).coerceAtLeast(0)
-            SafeInsets(left, top, right, bottom)
+            val metrics = wm.currentWindowMetrics
+            extractForegroundCutoutInsets(
+                windowInsets = metrics.windowInsets,
+                boundsWidth = metrics.bounds.width(),
+                boundsHeight = metrics.bounds.height(),
+            )
         }.getOrDefault(SafeInsets.ZERO)
+    }
+
+    internal fun extractForegroundCutoutInsets(
+        windowInsets: WindowInsets,
+        boundsWidth: Int,
+        boundsHeight: Int,
+    ): SafeInsets {
+        val cutoutInsets = windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout())
+        val cutout = windowInsets.displayCutout
+        val left = maxOf(cutoutInsets.left, cutout?.safeInsetLeft ?: 0)
+        val top = maxOf(cutoutInsets.top, cutout?.safeInsetTop ?: 0)
+        val right = maxOf(cutoutInsets.right, cutout?.safeInsetRight ?: 0)
+        val bottom = maxOf(cutoutInsets.bottom, cutout?.safeInsetBottom ?: 0)
+        return normalizeCutoutForLandscape(
+            rawLeft = left,
+            rawTop = top,
+            rawRight = right,
+            rawBottom = bottom,
+            boundsWidth = boundsWidth,
+            boundsHeight = boundsHeight,
+        )
     }
 
     /**

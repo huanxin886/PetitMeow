@@ -6,6 +6,7 @@ import com.aliothmoon.maafw.calibration.SafeInsetsPx
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -42,6 +43,7 @@ class CalibrationActivity : ComponentActivity() {
     private val servicePort: PrivilegedServicePort by inject()
 
     private val frameFilesState = mutableStateOf<List<File>>(emptyList())
+    private val frameShortSideState = mutableIntStateOf(0)
     private val reloadProfileToken = mutableIntStateOf(0)
 
     private val piRoot: File
@@ -63,6 +65,7 @@ class CalibrationActivity : ComponentActivity() {
             }
             copied.fold(
                 onSuccess = { file ->
+                    frameShortSideState.intValue = readFrameShortSide(file)
                     frameFilesState.value = listOf(file)
                 },
                 onFailure = { e ->
@@ -122,26 +125,42 @@ class CalibrationActivity : ComponentActivity() {
             ?.map(::File)
             ?.filter { it.isFile }
             .orEmpty()
-        frameFilesState.value = passedPaths.ifEmpty { CalibrationCapturer.listCachedFrames(this) }
+        val initialFrames = passedPaths.ifEmpty { CalibrationCapturer.listCachedFrames(this) }
+        frameFilesState.value = initialFrames
+        frameShortSideState.intValue = readFrameShortSide(initialFrames.firstOrNull())
 
         val rawInsets = PetitAgentEnv.readForegroundSafeInsets(this)
-        val detectedInsets = SafeInsetsPx(rawInsets.left, rawInsets.top, rawInsets.right, rawInsets.bottom)
 
         setContent {
             val themeStyle by appSettings.themeStyle.collectAsState()
+            // 按当前校准帧短边等比缩放物理主屏挖孔安全区，避免 1264p 物理安全区直接扣在 720p 帧上。
+            val scaledInsets = rawInsets.scaleToFrameHeight(frameShortSideState.intValue)
+            val detectedInsets = SafeInsetsPx(
+                scaledInsets.left,
+                scaledInsets.top,
+                scaledInsets.right,
+                scaledInsets.bottom,
+            )
             MaaFwTheme(themeStyle = themeStyle) {
                 CalibrationScreen(
                     piRoot = piRoot,
                     initialFrames = frameFilesState.value,
                     detectedInsets = detectedInsets,
                     onCapture = { mode, onTick ->
-                        CalibrationCapturer.capture(
+                        val captured = CalibrationCapturer.capture(
                             context = this@CalibrationActivity,
                             mode = mode,
                             backend = appSettings.startupBackend.value,
                             servicePort = servicePort,
                             onCountdownTick = onTick,
                         )
+                        captured.firstOrNull()?.let { first ->
+                            val shortSide = withContext(Dispatchers.IO) { readFrameShortSide(first) }
+                            if (shortSide > 0) {
+                                frameShortSideState.intValue = shortSide
+                            }
+                        }
+                        captured
                     },
                     onPickImage = { pickImageLauncher.launch(arrayOf("image/png", "image/jpeg", "image/webp")) },
                     onExportZip = { exportZipLauncher.launch("petitmeow-calibration.zip") },
@@ -159,6 +178,15 @@ class CalibrationActivity : ComponentActivity() {
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    private fun readFrameShortSide(file: File?): Int {
+        if (file == null || !file.isFile) return 0
+        return runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+            if (opts.outWidth > 0 && opts.outHeight > 0) minOf(opts.outWidth, opts.outHeight) else 0
+        }.getOrDefault(0)
     }
 
     private fun showToast(text: String) {

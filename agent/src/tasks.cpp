@@ -672,11 +672,114 @@ bool dismiss_overeat_confirm(TaskContext& ctx, const ImageView& initial_frame) {
     }
 
     const Point target = cancel_pt.value_or(ctx.mapper->point("overeat_cancel"));
-    (void)ctx.touch->click(target.x, target.y);
+    bool cancel_clicked = ctx.touch->click(target.x, target.y);
+    if (!cancel_clicked) {
+        ctx.touch->release_all();
+        ctx.clock->sleep_s(0.10);
+        if (!ctx.should_stop()) {
+            cancel_clicked = ctx.touch->click(target.x, target.y);
+        }
+    }
+    if (!cancel_clicked) {
+        detail::emit_warn(ctx, "点击过饱确认弹窗取消按钮 (" + std::to_string(target.x) + "," +
+                                   std::to_string(target.y) + ") 失败");
+    }
     // 等待旧吐司消退，禁止紧接着连按二次吃食。
     ctx.clock->sleep_s(kOvereatToastCooldownS);
     return true;
 }
+
+namespace {
+
+// 对比点击进食前后食槽内切圆与饥饿数字中心区的像素变化，防止短时低体力吐司自然消退或 force_attempt 伪造成功。
+bool has_eat_hud_feedback(const ImageView& before, const ImageView& after, const CoordMapper& mapper) {
+    if (before.empty() || after.empty() ||
+        before.width() != after.width() || before.height() != after.height() ||
+        before.channels() < 3 || after.channels() < 3) {
+        return false;
+    }
+    const int fw = before.width();
+    const int fh = before.height();
+    const int bc = before.channels();
+    const int ac = after.channels();
+
+    // 1. food_slot 内切圆（半径 0.42 * min(w,h)），过滤四角 3D 场景水面/草地背景微动。
+    const Rect slot = mapper.bottom_anchored_roi("food_slot", 0).clamped(fw, fh);
+    if (slot.w >= 8 && slot.h >= 8) {
+        const double cx = static_cast<double>(slot.x) + static_cast<double>(slot.w) * 0.5;
+        const double cy = static_cast<double>(slot.y) + static_cast<double>(slot.h) * 0.5;
+        const double r = 0.42 * static_cast<double>(std::min(slot.w, slot.h));
+        const double r2 = r * r;
+        int count = 0;
+        int changed = 0;
+        double diff_sum = 0.0;
+        for (int y = slot.y; y < slot.bottom(); ++y) {
+            const double dy = (static_cast<double>(y) + 0.5) - cy;
+            const std::uint8_t* brow = before.row(y);
+            const std::uint8_t* arow = after.row(y);
+            for (int x = slot.x; x < slot.right(); ++x) {
+                const double dx = (static_cast<double>(x) + 0.5) - cx;
+                if (dx * dx + dy * dy > r2) continue;
+                const std::uint8_t* bp = brow + static_cast<std::size_t>(x) * static_cast<std::size_t>(bc);
+                const std::uint8_t* ap = arow + static_cast<std::size_t>(x) * static_cast<std::size_t>(ac);
+                const int db = std::abs(static_cast<int>(bp[0]) - static_cast<int>(ap[0]));
+                const int dg = std::abs(static_cast<int>(bp[1]) - static_cast<int>(ap[1]));
+                const int dr = std::abs(static_cast<int>(bp[2]) - static_cast<int>(ap[2]));
+                const int mx = std::max({db, dg, dr});
+                diff_sum += static_cast<double>(db + dg + dr) / 3.0;
+                if (mx >= 24) ++changed;
+                ++count;
+            }
+        }
+        if (count > 0) {
+            const double mean_diff = diff_sum / static_cast<double>(count);
+            const double changed_ratio = static_cast<double>(changed) / static_cast<double>(count);
+            if (mean_diff >= 6.0 || changed_ratio >= 0.025) {
+                return true;
+            }
+        }
+    }
+
+    // 2. hunger_zero 中心数字区（内缩 15% 避开边缘背景），捕捉非零体力数值或进度弧变化。
+    const Rect hroi = mapper.bottom_anchored_roi("hunger_zero", 0).clamped(fw, fh);
+    if (hroi.w >= 8 && hroi.h >= 8) {
+        const int pad_x = std::max(1, (hroi.w * 15) / 100);
+        const int pad_y = std::max(1, (hroi.h * 15) / 100);
+        const int x0 = hroi.x + pad_x;
+        const int y0 = hroi.y + pad_y;
+        const int x1 = std::max(x0 + 1, hroi.right() - pad_x);
+        const int y1 = std::max(y0 + 1, hroi.bottom() - pad_y);
+        int count = 0;
+        int changed = 0;
+        double diff_sum = 0.0;
+        for (int y = y0; y < y1; ++y) {
+            const std::uint8_t* brow = before.row(y);
+            const std::uint8_t* arow = after.row(y);
+            for (int x = x0; x < x1; ++x) {
+                const std::uint8_t* bp = brow + static_cast<std::size_t>(x) * static_cast<std::size_t>(bc);
+                const std::uint8_t* ap = arow + static_cast<std::size_t>(x) * static_cast<std::size_t>(ac);
+                const int db = std::abs(static_cast<int>(bp[0]) - static_cast<int>(ap[0]));
+                const int dg = std::abs(static_cast<int>(bp[1]) - static_cast<int>(ap[1]));
+                const int dr = std::abs(static_cast<int>(bp[2]) - static_cast<int>(ap[2]));
+                const int mx = std::max({db, dg, dr});
+                diff_sum += static_cast<double>(db + dg + dr) / 3.0;
+                if (mx >= 28) ++changed;
+                ++count;
+            }
+        }
+        if (count > 0) {
+            const double mean_diff = diff_sum / static_cast<double>(count);
+            const double changed_ratio = static_cast<double>(changed) / static_cast<double>(count);
+            if (mean_diff >= 8.0 || changed_ratio >= 0.04) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+} // namespace
 
 AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool force_attempt) {
     AutoEatResult res{};
@@ -687,7 +790,17 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
         return res;
     }
 
+    constexpr double kPreEatReleaseSettleS = 0.08;
+    constexpr double kClickRetryGapS = 0.15;
+    constexpr double kFailedAttemptGapS = 0.20;
+    constexpr double kFirstPollCapS = 0.25;
+    constexpr double kForceNoIndicatorSettleCapS = 2.5;
+
     const int max_attempts = std::clamp(cfg.max_eat_attempts, 1, 5);
+    bool prev_attempt_unverified = false;
+    bool any_verified_progress = false;
+    bool last_click_failed = false;
+
     for (int attempt = 0; attempt < max_attempts; ++attempt) {
         if (ctx.should_stop()) {
             res.outcome = EatOutcome::Stopped;
@@ -701,10 +814,20 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             return res;
         }
         const FoodStatus st = ctx.food->inspect(cap.value.view(), *ctx.mapper);
-        const bool need_eat = st.hunger_zero || st.low_stamina_toast || (force_attempt && attempt == 0);
+        const bool need_eat = st.hunger_zero || st.low_stamina_toast ||
+                              (force_attempt && attempt == 0) || prev_attempt_unverified;
         if (!need_eat) {
-            res.outcome = (res.attempts > 0) ? EatOutcome::AteRestored : EatOutcome::NotNeeded;
-            res.message = (res.attempts > 0) ? "体力已恢复" : "当前体力充足，无需补食";
+            if (res.attempts == 0) {
+                res.outcome = EatOutcome::NotNeeded;
+                res.message = "当前体力充足，无需补食";
+            } else if (any_verified_progress) {
+                res.outcome = EatOutcome::AteRestored;
+                res.message = "体力已恢复";
+            } else {
+                res.outcome = EatOutcome::CircuitBroken;
+                res.message = "自动补食未观测到生效证据，触发熔断";
+                detail::emit_warn(ctx, res.message);
+            }
             return res;
         }
         if ((st.hunger_zero || st.low_stamina_toast) && !st.food_configured) {
@@ -713,7 +836,8 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             detail::emit_warn(ctx, res.message);
             return res;
         }
-        if (force_attempt && !st.hunger_zero && !st.low_stamina_toast && ctx.food->has_empty_template()) {
+        if ((force_attempt || prev_attempt_unverified) && !st.hunger_zero && !st.low_stamina_toast &&
+            ctx.food->has_empty_template()) {
             if (ctx.food->match_empty_slot(cap.value.view(), *ctx.mapper) >=
                 FoodVision::kEmptySlotGrayCcThreshold) {
                 res.outcome = EatOutcome::NoFoodConfigured;
@@ -723,21 +847,70 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             }
         }
 
-        const Point eat_pt = ctx.mapper->point("eat_button");
-        (void)ctx.touch->click(eat_pt.x, eat_pt.y);
-        ++res.attempts;
-        detail::emit_info(ctx, "触发自动补食（第 " + std::to_string(res.attempts) + "/" +
-                                   std::to_string(max_attempts) + " 次）……");
+        // 点击进食前强制释放全部残指并短等 80ms，避免前序摇杆/视角触点未清或同帧抬手导致 Unity 吞点击。
+        const int active_before = ctx.touch->active_count();
+        ctx.touch->release_all();
+        if (active_before > 0) {
+            detail::emit_info(ctx, "补食前检测到 " + std::to_string(active_before) +
+                                       " 个残留触点，已强制释放并等待输入清零");
+        }
+        ctx.clock->sleep_s(kPreEatReleaseSettleS);
+        if (ctx.should_stop()) {
+            res.outcome = EatOutcome::Stopped;
+            res.message = "已手动停止补食";
+            return res;
+        }
 
-        const double deadline = ctx.clock->now_s() + cfg.settle_timeout_s;
+        const Point eat_pt = ctx.mapper->bottom_anchored_point("eat_button");
+        ++res.attempts;
+        const std::string pt_tag = "(" + std::to_string(eat_pt.x) + "," + std::to_string(eat_pt.y) + ")";
+        bool click_ok = ctx.touch->click(eat_pt.x, eat_pt.y);
+        if (!click_ok) {
+            detail::emit_warn(ctx, "自动补食第 " + std::to_string(res.attempts) + "/" +
+                                       std::to_string(max_attempts) + " 次点击 " + pt_tag +
+                                       " 失败，释放残指后短暂补点一次");
+            ctx.touch->release_all();
+            ctx.clock->sleep_s(kClickRetryGapS);
+            if (ctx.should_stop()) {
+                res.outcome = EatOutcome::Stopped;
+                res.message = "已手动停止补食";
+                return res;
+            }
+            click_ok = ctx.touch->click(eat_pt.x, eat_pt.y);
+        }
+        if (!click_ok) {
+            last_click_failed = true;
+            prev_attempt_unverified = true;
+            detail::emit_warn(ctx, "自动补食第 " + std::to_string(res.attempts) + "/" +
+                                       std::to_string(max_attempts) + " 次补点 " + pt_tag +
+                                       " 仍失败，跳过结算等待");
+            if (attempt + 1 < max_attempts) {
+                ctx.clock->sleep_s(kFailedAttemptGapS);
+            }
+            continue;
+        }
+        last_click_failed = false;
+        detail::emit_info(ctx, "触发自动补食（第 " + std::to_string(res.attempts) + "/" +
+                                   std::to_string(max_attempts) + " 次，eat_button=" + pt_tag + "）……");
+
+        const bool has_pre_indicator = st.hunger_zero || st.low_stamina_toast;
+        const double settle_window = has_pre_indicator
+                                         ? cfg.settle_timeout_s
+                                         : std::min(cfg.settle_timeout_s, kForceNoIndicatorSettleCapS);
+        const double deadline = ctx.clock->now_s() + settle_window;
         bool hunger_cleared_once = false;
+        bool hud_feedback_observed = false;
+        bool first_poll = true;
         while (ctx.clock->now_s() < deadline) {
             if (ctx.should_stop()) {
                 res.outcome = EatOutcome::Stopped;
                 res.message = "已手动停止补食";
                 return res;
             }
-            ctx.clock->sleep_s(cfg.poll_interval_s);
+            const double poll_step =
+                first_poll ? std::min(cfg.poll_interval_s, kFirstPollCapS) : cfg.poll_interval_s;
+            first_poll = false;
+            ctx.clock->sleep_s(poll_step);
             auto after = ctx.frames->capture();
             if (!after.ok()) {
                 res.outcome = EatOutcome::CaptureFailed;
@@ -754,8 +927,22 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             const FoodStatus after_st = ctx.food->inspect(after.value.view(), *ctx.mapper);
             if (st.hunger_zero && !after_st.hunger_zero) {
                 hunger_cleared_once = true;
+                any_verified_progress = true;
             }
-            if (!after_st.hunger_zero && !after_st.low_stamina_toast) {
+            if (!hud_feedback_observed) {
+                const bool slot_changed =
+                    has_eat_hud_feedback(cap.value.view(), after.value.view(), *ctx.mapper);
+                const bool became_empty =
+                    ctx.food->has_empty_template() &&
+                    ctx.food->match_empty_slot(after.value.view(), *ctx.mapper) >=
+                        FoodVision::kEmptySlotGrayCcThreshold;
+                if (slot_changed || became_empty) {
+                    hud_feedback_observed = true;
+                    any_verified_progress = true;
+                }
+            }
+            const bool verified_restored = hunger_cleared_once || hud_feedback_observed;
+            if (!after_st.hunger_zero && !after_st.low_stamina_toast && verified_restored) {
                 res.outcome = EatOutcome::AteRestored;
                 res.message = "自动补食成功，体力已恢复";
                 detail::emit_ok(ctx, res.message);
@@ -784,10 +971,18 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             detail::emit_ok(ctx, res.message);
             return res;
         }
+        prev_attempt_unverified = true;
+        if (!hud_feedback_observed) {
+            detail::emit_warn(ctx, "自动补食第 " + std::to_string(res.attempts) + "/" +
+                                       std::to_string(max_attempts) + " 次点击 " + pt_tag +
+                                       " 后未观测到食槽或体力变化，疑似点击未生效");
+        }
     }
 
     res.outcome = EatOutcome::CircuitBroken;
-    res.message = "连续尝试吃食达到上限仍未恢复体力，触发熔断";
+    res.message = last_click_failed
+                      ? "连续点击进食按钮均注入失败，触发熔断"
+                      : "连续尝试吃食达到上限仍未恢复体力或未观测到生效反馈，触发熔断";
     detail::emit_warn(ctx, res.message);
     return res;
 }

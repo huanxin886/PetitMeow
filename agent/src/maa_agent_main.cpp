@@ -540,6 +540,7 @@ struct AgentRuntime {
     petit::ResourceResolver resolver;
     petit::BackendCapability capability;
     petit::Insets safe_insets;
+    int safe_insets_ref_short_side = 0;
     std::string display_mode;
     bool fish_model_present = false;
     bool fish_model_is_multiclass = false;
@@ -570,6 +571,18 @@ struct AgentRuntime {
         } else {
             log_stderr("警告: " + parsed_insets.error + "，已回退 0,0,0,0");
             safe_insets = {};
+        }
+        safe_insets_ref_short_side = 0;
+        const auto ref_short_str = get_env_str("PETIT_SAFE_INSETS_REF_SHORT_SIDE", "");
+        if (!ref_short_str.empty()) {
+            try {
+                const int parsed_ref = std::stoi(ref_short_str);
+                if (parsed_ref > 0) {
+                    safe_insets_ref_short_side = parsed_ref;
+                }
+            } catch (...) {
+                log_stderr("警告: PETIT_SAFE_INSETS_REF_SHORT_SIDE 非法: " + ref_short_str);
+            }
         }
 
         // MaaFramework NeuralNetworkDetect 相对 model/detect/ 解析路径，同时兼容旧 overrides/model/fishing/。
@@ -608,6 +621,7 @@ struct AgentRuntime {
                  " display=" + display_mode +
                  " res=" + res_bundle_tag +
                  " insets=" + insets_str +
+                 " insets_ref_short=" + std::to_string(safe_insets_ref_short_side) +
                  " ep=" + std::string(petit::inference_ep_to_string(inference_ep)) +
                  " fish_onnx=" + fish_model_tag +
                  " ort=" + (ort.loaded ? (ort.version_string + "/api" + std::to_string(ort.negotiated_api_version))
@@ -654,17 +668,33 @@ struct ActionSession {
           nn_fish(ctx, tasker, rt.fish_model_rel_path, rt.fish_model_is_multiclass, rt.inference_ep, &mapper) {
         auto first = frame_source.capture();
         if (first.ok()) {
+            const auto scaled_insets = petit::CoordMapper::scale_safe_insets(
+                rt.safe_insets, first.value.width(), first.value.height(), rt.safe_insets_ref_short_side);
             const auto eff_insets =
-                petit::CoordMapper::detect_pillarbox_insets(first.value.view(), rt.safe_insets);
+                petit::CoordMapper::detect_pillarbox_insets(first.value.view(), scaled_insets);
             mapper.update_frame_geometry(first.value.width(), first.value.height(), eff_insets);
         } else if (ctrl) {
             int32_t rw = 0, rh = 0;
             if (MaaControllerGetResolution(ctrl, &rw, &rh) && rw > 0 && rh > 0) {
-                mapper.update_frame_geometry(rw, rh, rt.safe_insets);
+                const auto scaled_insets = petit::CoordMapper::scale_safe_insets(
+                    rt.safe_insets, rw, rh, rt.safe_insets_ref_short_side);
+                mapper.update_frame_geometry(rw, rh, scaled_insets);
             }
         }
         if (auto pr = mapper.load_profiles(rt.resolver); !pr.ok()) {
             log_stderr("警告: 加载校准 profile 失败: " + pr.error);
+        }
+        {
+            const auto eff = mapper.safe_insets();
+            const auto sr = mapper.safe_rect();
+            const auto ep = mapper.bottom_anchored_point("eat_button");
+            log_diag("视口映射: frame=" + std::to_string(mapper.frame_width()) + "x" +
+                     std::to_string(mapper.frame_height()) +
+                     " eff_insets=" + std::to_string(eff.left) + "," + std::to_string(eff.top) + "," +
+                     std::to_string(eff.right) + "," + std::to_string(eff.bottom) +
+                     " safe_rect=" + std::to_string(sr.x) + "," + std::to_string(sr.y) + "," +
+                     std::to_string(sr.w) + "x" + std::to_string(sr.h) +
+                     " eat_button=(" + std::to_string(ep.x) + "," + std::to_string(ep.y) + ")");
         }
         (void)bite.load_from_resolver(rt.resolver, mapper.scale());
         (void)food.load_from_resolver(rt.resolver);
