@@ -78,6 +78,7 @@ int round_csharp(double v) {
     return static_cast<int>(std::nearbyint(v));
 }
 
+#ifdef _WIN32
 std::string lower_ascii(std::string s) {
     for (char& ch : s) {
         const auto uc = static_cast<unsigned char>(ch);
@@ -85,6 +86,7 @@ std::string lower_ascii(std::string s) {
     }
     return s;
 }
+#endif
 
 std::string path_key(const fs::path& p) {
     std::error_code ec;

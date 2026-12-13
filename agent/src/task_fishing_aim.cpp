@@ -402,8 +402,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     int miss_center_streak = 0;
     int static_rock_miss_streak = 0;
     int near_miss_streak = 0;
-    bool last_ai_used = false;
-    double last_d_body_720 = 1e9;
+    [[maybe_unused]] double last_d_body_720 = 1e9;
     double hit_refine_started_s = -1.0;
     int hit_refine_ticks = 0;
     double best_hit_sx = 0.0;
@@ -729,7 +728,6 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         constexpr double kRefineFallbackDist720 = 36.0;
         constexpr double kHitRefineBudgetS = 0.35;
         const double p_solid_now = bh.ai_probs[static_cast<std::size_t>(ReticleClass::Solid)];
-        last_ai_used = bh.ai_used;
         last_d_body_720 = d_body_720;
 
         // 静止假鱼影（海底礁石/珊瑚/水草暗斑）快速甄别：圈已压正中心 <=22px 但连续 6 帧全虚线 (solid<8%) 且目标静止 (<14px/s)，
