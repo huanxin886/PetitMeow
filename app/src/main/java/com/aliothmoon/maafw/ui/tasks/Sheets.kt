@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Architecture
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Map
@@ -366,6 +367,7 @@ fun TaskOptionSheet(
     lastRunInfo: TaskLastRunInfo? = null,
     onInspectDiagnostics: (() -> Unit)? = null,
     onOpenMapEditor: (() -> Unit)? = null,
+    onOpenBlueprintManager: (() -> Unit)? = null,
 ) {
     MaaModalSheet(onDismiss = onDismiss) { sheetModifier ->
         Column(modifier = sheetModifier) {
@@ -380,6 +382,7 @@ fun TaskOptionSheet(
                 lastRunInfo = lastRunInfo,
                 onInspectDiagnostics = onInspectDiagnostics,
                 onOpenMapEditor = onOpenMapEditor,
+                onOpenBlueprintManager = onOpenBlueprintManager,
                 modifier = Modifier.weight(1f),
             )
             HorizontalDivider(
@@ -430,12 +433,14 @@ internal fun TaskOptionContent(
     lastRunInfo: TaskLastRunInfo? = null,
     onInspectDiagnostics: (() -> Unit)? = null,
     onOpenMapEditor: (() -> Unit)? = null,
+    onOpenBlueprintManager: (() -> Unit)? = null,
 ) {
     val scrollState = rememberScrollState()
     // MaaModalSheet 外层有 Spacing.lg 水平边距：外扩后再把内容 pad 回来，滚动条落在右侧留白槽里不压卡片描边
     val horizontalBleed = if (onClose != null) MaaDesignTokens.Spacing.lg else 0.dp
     val showHeaderBadges = groupLabel != null || executionModeBadge != null || lastRunInfo != null || task.hasOptions
     val supportsMapEditor = task.taskName in MAP_EDITOR_TASK_NAMES && onOpenMapEditor != null
+    val supportsBlueprintManager = task.taskName == BLUEPRINT_TASK_NAME && onOpenBlueprintManager != null
     val cfg = LocalConfiguration.current
     val compactHeight = cfg.screenHeightDp <= 540 || cfg.screenWidthDp > cfg.screenHeightDp
 
@@ -611,6 +616,48 @@ internal fun TaskOptionContent(
                         }
                         FilledTonalButton(onClick = { onOpenMapEditor() }) {
                             Text(stringResource(R.string.tasks_detail_open_map_editor))
+                        }
+                    }
+                }
+            }
+            if (supportsBlueprintManager) {
+                Surface(
+                    shape = RoundedCornerShape(MaaTheme.style.radii.card),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(
+                        MaaDesignTokens.Separator.thickness,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = MaaDesignTokens.Spacing.md, vertical = MaaDesignTokens.Spacing.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Architecture,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.tasks_detail_blueprint_title),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = stringResource(R.string.tasks_detail_blueprint_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        FilledTonalButton(onClick = { onOpenBlueprintManager() }) {
+                            Text(stringResource(R.string.ai_blueprint_manage_packs_action))
                         }
                     }
                 }

@@ -180,7 +180,7 @@ class CapabilityExecutionTracker {
 }
 
 /**
- * 抽象平台边界，隔离 Android Context / Binder / Bitmap 调用，保证 51 工具与 5 资源可在纯 JVM 单测（无 Robolectric）。
+ * 抽象平台边界，隔离 Android Context / Binder / Bitmap 调用，保证 62 工具与 6 资源可在纯 JVM 单测（无 Robolectric）。
  */
 interface CapabilityPlatform {
     val projectRepository: ProjectRepository
@@ -528,15 +528,16 @@ object CapabilityFactory {
         )
     }
 
-    /** 组装完整 54 个工具 + 5 个只读 Resource（生产与纯 JVM 单测共用） */
+    /** 组装完整 62 个工具 + 6 个只读 Resource（生产与纯 JVM 单测共用） */
     fun createRegistry(platform: CapabilityPlatform): CapabilityRegistry {
-        val tools = buildList(54) {
+        val tools = buildList(62) {
             addAll(buildReadOnlyTools(platform))
             addAll(buildConfigWriteTools(platform))
             addAll(buildVirtualDisplayTools(platform))
             addAll(buildVisionProbeTools(platform))
             addAll(buildIslandMapTools(platform))
             addAll(buildResourceManagementTools(platform))
+            addAll(buildBlueprintTools(platform))
         }
         val resources = buildCapabilityResources(platform)
         return CapabilityRegistry(tools = tools, resources = resources)

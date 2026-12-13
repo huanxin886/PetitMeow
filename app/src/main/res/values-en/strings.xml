@@ -2087,4 +2087,50 @@
     <string name="cal_reset_all_confirm">Reset All</string>
     <string name="cal_msg_reset_slot">Restored default position: %1$s</string>
     <string name="cal_msg_reset_all">Restored all slots to defaults; tap Save to apply</string>
+
+    <!-- Planet Blueprint Pack Manager, Task Entry, and AI Quick Prompts -->
+    <string name="blueprint_mgr_title">Planet Blueprint Packs</string>
+    <string name="blueprint_mgr_subtitle">Persisted under overrides/blueprints/ and preserved across resource updates</string>
+    <string name="blueprint_mgr_upload_action">Upload Blueprint Pack (JSON / ZIP)</string>
+    <string name="blueprint_mgr_importing">Validating and importing blueprint pack…</string>
+    <string name="blueprint_mgr_empty_title">No Planet Blueprint Packs Yet</string>
+    <string name="blueprint_mgr_empty_hint">Upload a JSON/ZIP blueprint pack above, or ask the built-in AI assistant / MCP to create one declaratively.</string>
+    <string name="blueprint_mgr_source_user">User Upload</string>
+    <string name="blueprint_mgr_source_ai">AI / MCP</string>
+    <string name="blueprint_mgr_badge_active">Active</string>
+    <string name="blueprint_mgr_badge_valid">Valid</string>
+    <string name="blueprint_mgr_badge_invalid">Invalid</string>
+    <string name="blueprint_mgr_meta_line">Island %1$s · Targets %2$d · Cells %3$d · KEEP %4$d</string>
+    <string name="blueprint_mgr_meta_rev_sha">Rev r%1$d · SHA %2$s</string>
+    <string name="blueprint_mgr_action_activate">Set Active</string>
+    <string name="blueprint_mgr_action_preview_diff">Diff Preview</string>
+    <string name="blueprint_mgr_action_hide_diff">Hide Diff</string>
+    <string name="blueprint_mgr_action_delete">Delete</string>
+    <string name="blueprint_mgr_delete_confirm_title">Delete Blueprint Pack</string>
+    <string name="blueprint_mgr_delete_confirm_msg">Delete blueprint pack \"%1$s\"? If it is active, the active slot will be cleared safely.</string>
+    <string name="blueprint_mgr_import_success">Imported blueprint pack \"%1$s\" (%2$d cells, %3$d KEEP protected)</string>
+    <string name="blueprint_mgr_import_failed">Blueprint import failed: %1$s</string>
+    <string name="blueprint_mgr_activate_success">Activated blueprint pack: \"%1$s\"</string>
+    <string name="blueprint_mgr_activate_failed">Failed to activate blueprint pack: %1$s</string>
+    <string name="blueprint_mgr_delete_success">Deleted blueprint pack \"%1$s\"</string>
+    <string name="blueprint_mgr_delete_failed">Failed to delete blueprint pack: %1$s</string>
+    <string name="blueprint_mgr_picker_unavailable">No system file picker available</string>
+    <string name="blueprint_mgr_diff_title">Read-Only 3-Way Diff Preview (8-State)</string>
+    <string name="blueprint_mgr_diff_counts_line">Total %1$d · Satisfied %2$d (Existing %3$d / Verified %4$d) · Pending %5$d · Unknown %6$d</string>
+    <string name="blueprint_mgr_diff_alerts_line">Waiting Sync %1$d · Blocked %2$d · Misplaced %3$d · Conflict %4$d</string>
+    <string name="blueprint_mgr_diff_snapshot_missing">No world-cell-v1 snapshot available; all targets remain honestly marked UNKNOWN</string>
+    <string name="blueprint_mgr_diff_snapshot_live">Verified against observed world-cell-v1 snapshot</string>
+    <string name="blueprint_mgr_diff_gate_blocked">B1/B3 calibration gate not passed: dry_run only, live writes blocked</string>
+    <string name="blueprint_mgr_diff_gate_passed">B1/B3 calibration gate passed</string>
+    <string name="blueprint_mgr_diff_batches_line">Planned safe batches: %1$d (&lt;= %2$d cells/batch)</string>
+    <string name="blueprint_mgr_diff_protected_ok">KEEP protected zones intact (%1$d zones / %2$d cells)</string>
+    <string name="blueprint_mgr_diff_protected_violation">KEEP protected zone conflict detected; execution paused</string>
+    <string name="ai_blueprint_card_title">Planet Blueprint Builder</string>
+    <string name="ai_blueprint_card_desc">Have AI inspect island caches, declaratively plan a world-cell-v1 blueprint with KEEP protection, and preview 8-state diffs—or manage uploaded packs directly.</string>
+    <string name="ai_blueprint_quick_plan_action">AI Plan Blueprint</string>
+    <string name="ai_blueprint_manage_packs_action">Manage / Upload Packs</string>
+    <string name="ai_blueprint_quick_prompt">Please first call list_cached_islands and blueprint_list_packs to inspect my cached islands and blueprint packs, then use blueprint_upsert_pack to design a safe world-cell-v1 planet blueprint (putting existing buildings and teleporters into keep_rects), and run blueprint_diff_and_plan for an 8-state dry_run preview before any dispatch.</string>
+    <string name="tasks_detail_blueprint_title">Manage / Upload Blueprint Packs</string>
+    <string name="tasks_detail_blueprint_desc">Upload JSON/ZIP blueprint packs, review AI/MCP plans, switch the active pack, and inspect 8-state diff previews.</string>
+    <string name="map_action_blueprint_packs">Manage / Upload Blueprint Packs</string>
 </resources>

@@ -101,6 +101,7 @@ fun TasksScreen(
     activeVirtualDisplayId: Int = DefaultDisplayConfig.DISPLAY_NONE,
     isFloatingMinimapActive: Boolean = false,
     onOpenMapEditor: () -> Unit = {},
+    onOpenBlueprintManager: () -> Unit = {},
     onToggleFloatingMinimap: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -149,6 +150,7 @@ fun TasksScreen(
                 activeVirtualDisplayId = activeVirtualDisplayId,
                 isFloatingMinimapActive = isFloatingMinimapActive,
                 onOpenMapEditor = onOpenMapEditor,
+                onOpenBlueprintManager = onOpenBlueprintManager,
                 onToggleFloatingMinimap = onToggleFloatingMinimap,
             )
         }
@@ -173,6 +175,7 @@ private fun TasksContent(
     activeVirtualDisplayId: Int,
     isFloatingMinimapActive: Boolean,
     onOpenMapEditor: () -> Unit,
+    onOpenBlueprintManager: () -> Unit,
     onToggleFloatingMinimap: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -283,6 +286,7 @@ private fun TasksContent(
                         showLogToggle = true,
                         backEnabled = backEnabled,
                         onOpenMapEditor = onOpenMapEditor,
+                        onOpenBlueprintManager = onOpenBlueprintManager,
                         modifier = Modifier.weight(7f),
                     )
                 }

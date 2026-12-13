@@ -219,7 +219,7 @@ internal fun buildReadOnlyTools(platform: CapabilityPlatform): List<CapabilityTo
 )
 
 /**
- * 5 个只读 MCP Resource（对齐冻结契约 §6.4）。
+ * 6 个只读 MCP Resource（对齐冻结契约 §6.4，并新增星球蓝图激活包只读资源）。
  */
 internal fun buildCapabilityResources(platform: CapabilityPlatform): List<CapabilityResource> = listOf(
     CapabilityResource(
@@ -261,6 +261,13 @@ internal fun buildCapabilityResources(platform: CapabilityPlatform): List<Capabi
         description = "Aggregated setup guide, backend instructions, and calibration anchor reference.",
         mimeType = "text/markdown",
         read = { _ -> runCatching { buildFullManualMarkdown(platform) } },
+    ),
+    CapabilityResource(
+        uri = "petitmeow://blueprints/active",
+        name = "Active Planet Blueprint",
+        description = "Currently active planet blueprint pack metadata, world-cell-v1 contract, KEEP protected zones, and stored pack inventory.",
+        mimeType = "application/json",
+        read = { _ -> runCatching { buildActiveBlueprintResourceJson(platform).toString() } },
     ),
 )
 

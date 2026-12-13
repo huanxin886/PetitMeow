@@ -326,10 +326,10 @@ class CapabilityRegistryAndToolsTest {
         DefaultCapabilityContext(platform, permissionChecker = { it in tiers })
 
     @Test
-    fun `registry exposes exact 54 tools across 3 permission tiers and 5 read-only resources`() {
+    fun `registry exposes exact 62 tools across 3 permission tiers and 6 read-only resources`() {
         val allTiers = PermissionTier.entries.toSet()
         val allTools = registry.listTools(allTiers)
-        assertEquals(54, allTools.size)
+        assertEquals(62, allTools.size)
 
         val expectedReadOnly = setOf(
             "get_setup_status",
@@ -348,6 +348,9 @@ class CapabilityRegistryAndToolsTest {
             "list_cached_islands",
             "get_island_map_summary",
             "inspect_resources",
+            "blueprint_list_packs",
+            "blueprint_inspect_pack",
+            "blueprint_diff_and_plan",
         )
         val expectedConfigWrite = setOf(
             "set_task_enabled",
@@ -365,6 +368,10 @@ class CapabilityRegistryAndToolsTest {
             "manage_redeem_codes",
             "set_map_overrides",
             "manage_resources",
+            "blueprint_upsert_pack",
+            "blueprint_import_pack_json",
+            "blueprint_set_active_pack",
+            "blueprint_delete_pack",
         )
         val expectedVdControl = setOf(
             "get_virtual_display_status",
@@ -390,11 +397,12 @@ class CapabilityRegistryAndToolsTest {
             "capture_burst_frames",
             "crop_and_test_template",
             "wait_for_ui_state",
+            "blueprint_dispatch_build",
         )
 
-        assertEquals(16, expectedReadOnly.size)
-        assertEquals(15, expectedConfigWrite.size)
-        assertEquals(23, expectedVdControl.size)
+        assertEquals(19, expectedReadOnly.size)
+        assertEquals(19, expectedConfigWrite.size)
+        assertEquals(24, expectedVdControl.size)
 
         assertEquals(expectedReadOnly, registry.listTools(setOf(PermissionTier.READ_ONLY)).map { it.name }.toSet())
         assertEquals(expectedConfigWrite, registry.listTools(setOf(PermissionTier.CONFIG_WRITE)).map { it.name }.toSet())
@@ -411,9 +419,10 @@ class CapabilityRegistryAndToolsTest {
             "petitmeow://anchors",
             "petitmeow://templates",
             "petitmeow://manual",
+            "petitmeow://blueprints/active",
         )
         val resources = registry.listResources()
-        assertEquals(5, resources.size)
+        assertEquals(6, resources.size)
         assertEquals(expectedResources, resources.map { it.uri })
     }
 

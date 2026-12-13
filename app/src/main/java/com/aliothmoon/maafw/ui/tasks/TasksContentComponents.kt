@@ -107,6 +107,8 @@ internal val MAP_EDITOR_TASK_NAMES = setOf(
     "PetitAutoWoodcutting",
 )
 
+internal const val BLUEPRINT_TASK_NAME = "PetitPlanetBlueprintBuild"
+
 internal fun resolveExecutionModeBadge(runMode: RunMode, backend: RemoteBackend): TaskExecutionModeBadge = when {
     backend == RemoteBackend.ACCESSIBILITY -> TaskExecutionModeBadge.ACCESSIBILITY_FALLBACK
     runMode == RunMode.FOREGROUND -> TaskExecutionModeBadge.FOREGROUND
@@ -166,7 +168,7 @@ internal fun resolveTaskGroupLookup(
         val mapped = taskToGroupKey[task.taskName]
         val key = when {
             mapped != null && mapped != GROUP_KEY_UNGROUPED -> mapped
-            task.taskName in MAP_EDITOR_TASK_NAMES -> GROUP_KEY_MAPPING
+            task.taskName in MAP_EDITOR_TASK_NAMES || task.taskName == BLUEPRINT_TASK_NAME -> GROUP_KEY_MAPPING
             else -> mapped ?: GROUP_KEY_UNGROUPED
         }
         val meta = groupByKey.getOrPut(key) {

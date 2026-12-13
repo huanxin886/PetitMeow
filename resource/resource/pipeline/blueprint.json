@@ -1,0 +1,15 @@
+{
+  "PetitPlanetBlueprintBuild": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitPlanetBlueprintBuild",
+    "custom_action_param": {
+      "blueprint_source": "active_pack",
+      "execution_mode": "dry_run",
+      "batch_limit": 3,
+      "conflict_policy": "pause_on_any",
+      "verify_island_match": true
+    },
+    "timeout": 3600000
+  }
+}

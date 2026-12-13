@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddLocationAlt
+import androidx.compose.material.icons.outlined.Architecture
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.CenterFocusStrong
@@ -116,6 +117,7 @@ fun IslandMapEditorScreen(
     onRequestExportZip: (islandId: String) -> Unit,
     onRequestImportZip: () -> Unit,
     onNavigateBack: () -> Unit,
+    onOpenBlueprintManager: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -243,6 +245,14 @@ fun IslandMapEditorScreen(
                             )
                         }
                     }
+                    if (onOpenBlueprintManager != null) {
+                        IconButton(onClick = onOpenBlueprintManager) {
+                            Icon(
+                                imageVector = Icons.Outlined.Architecture,
+                                contentDescription = stringResource(R.string.map_action_blueprint_packs),
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = { viewModel.undo() },
                         enabled = state.canUndo,
@@ -310,6 +320,16 @@ fun IslandMapEditorScreen(
                                     onRequestImportZip()
                                 },
                             )
+                            if (onOpenBlueprintManager != null) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Outlined.Architecture, contentDescription = null) },
+                                    text = { Text(stringResource(R.string.map_action_blueprint_packs)) },
+                                    onClick = {
+                                        moreMenuExpanded = false
+                                        onOpenBlueprintManager()
+                                    },
+                                )
+                            }
                             HorizontalDivider()
                             DropdownMenuItem(
                                 leadingIcon = { Icon(Icons.Outlined.DeleteSweep, contentDescription = null) },
@@ -349,6 +369,7 @@ fun IslandMapEditorScreen(
             EmptyIslandMapState(
                 onRunInitMap = onRunInitMap,
                 onRequestImportZip = onRequestImportZip,
+                onOpenBlueprintManager = onOpenBlueprintManager,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
@@ -572,6 +593,7 @@ fun IslandMapEditorScreen(
 private fun EmptyIslandMapState(
     onRunInitMap: () -> Unit,
     onRequestImportZip: () -> Unit,
+    onOpenBlueprintManager: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -609,6 +631,14 @@ private fun EmptyIslandMapState(
                 Icon(MaaIcons.Import, contentDescription = null, modifier = Modifier.size(MaaDesignTokens.IconSize.sm))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(stringResource(R.string.map_action_import_zip))
+            }
+        }
+        if (onOpenBlueprintManager != null) {
+            Spacer(modifier = Modifier.height(MaaDesignTokens.Spacing.sm))
+            MaaOutlinedButton(onClick = onOpenBlueprintManager) {
+                Icon(Icons.Outlined.Architecture, contentDescription = null, modifier = Modifier.size(MaaDesignTokens.IconSize.sm))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(stringResource(R.string.map_action_blueprint_packs))
             }
         }
     }

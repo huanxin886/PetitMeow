@@ -38,7 +38,7 @@ class GameServerSelectorAndWhitelistTest {
         val def = ready.definition
 
         assertEquals(listOf(GameServerPackageResolver.OPTION_GLOBAL_SERVER), def.globalOptionNames)
-        assertEquals(157, def.options.size)
+        assertEquals(162, def.options.size)
         assertTrue("Expected zero Error diagnostics on real interface.json, got ${ready.diagnostics}", ready.diagnostics.none { it.severity.name == "Error" })
 
         val baseNodes = PiPipelineDeepMerger.loadBasePipelineNodes(listOf(File(piRoot, "resource")))

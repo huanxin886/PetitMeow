@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Architecture
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,6 +60,7 @@ import com.aliothmoon.maafw.capability.PermissionTier
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.theme.MaaTheme
+import com.aliothmoon.maafw.ui.blueprint.BlueprintPackManagerSheet
 import com.aliothmoon.maafw.ui.components.MaaButton
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import kotlinx.coroutines.launch
@@ -81,6 +83,7 @@ private enum class AiWorkbenchTab(val index: Int) {
 fun AiAssistantScreen(
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenBlueprintManager: (() -> Unit)? = null,
     settingsStore: AiSettingsStore = koinInject(),
     chatOrchestrator: AiChatOrchestrator = koinInject(),
     logDiagnostics: AiLogDiagnostics = koinInject(),
@@ -91,7 +94,9 @@ fun AiAssistantScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(AiWorkbenchTab.CHAT.index) }
+    var showLocalBlueprintSheet by rememberSaveable { mutableStateOf(false) }
     val activeTab = AiWorkbenchTab.entries.getOrElse(selectedTabIndex) { AiWorkbenchTab.CHAT }
+    val openBlueprintSheet: () -> Unit = onOpenBlueprintManager ?: { showLocalBlueprintSheet = true }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -112,6 +117,14 @@ fun AiAssistantScreen(
                     }
                 },
                 actions = {
+                    if (activeTab == AiWorkbenchTab.CHAT) {
+                        IconButton(onClick = openBlueprintSheet) {
+                            Icon(
+                                imageVector = Icons.Outlined.Architecture,
+                                contentDescription = stringResource(R.string.ai_blueprint_manage_packs_action),
+                            )
+                        }
+                    }
                     if (activeTab == AiWorkbenchTab.CHAT && chatState.messages.isNotEmpty()) {
                         IconButton(
                             enabled = !chatState.isBusy,
@@ -167,6 +180,7 @@ fun AiAssistantScreen(
                     settings = settings,
                     state = chatState,
                     onOpenSettings = onOpenSettings,
+                    onOpenBlueprintManager = openBlueprintSheet,
                     onSend = { text -> scope.launch { chatOrchestrator.sendUserMessage(text) } },
                     onApprove = { id -> scope.launch { chatOrchestrator.approvePending(id) } },
                     onReject = { id -> scope.launch { chatOrchestrator.rejectPending(id) } },
@@ -186,6 +200,9 @@ fun AiAssistantScreen(
                 )
             }
         }
+    }
+    if (showLocalBlueprintSheet) {
+        BlueprintPackManagerSheet(onDismiss = { showLocalBlueprintSheet = false })
     }
 }
 
@@ -259,6 +276,7 @@ private fun ChatTabContent(
     settings: AiSettings,
     state: AiChatState,
     onOpenSettings: () -> Unit,
+    onOpenBlueprintManager: () -> Unit,
     onSend: (String) -> Unit,
     onApprove: (String) -> Unit,
     onReject: (String) -> Unit,
@@ -266,6 +284,11 @@ private fun ChatTabContent(
 ) {
     val listState = rememberLazyListState()
     var draft by rememberSaveable { mutableStateOf("") }
+    val blueprintQuickPrompt = stringResource(R.string.ai_blueprint_quick_prompt)
+    val canStartQuickPrompt = settings.isChatReady &&
+        settings.textModel.isNotBlank() &&
+        !state.isBusy &&
+        state.pendingApprovals.isEmpty()
 
     val totalItems = state.messages.size + state.pendingApprovals.size
     LaunchedEffect(totalItems) {
@@ -341,6 +364,70 @@ private fun ChatTabContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        }
+                    }
+                }
+                item(key = "blueprint_shortcut") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(MaaTheme.style.radii.card),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(
+                            MaaDesignTokens.Separator.thickness,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(MaaDesignTokens.Spacing.md),
+                            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Architecture,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                                )
+                                Text(
+                                    text = stringResource(R.string.ai_blueprint_card_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.ai_blueprint_card_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                            ) {
+                                MaaButton(
+                                    enabled = canStartQuickPrompt,
+                                    onClick = { onSend(blueprintQuickPrompt) },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.ai_blueprint_quick_plan_action),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                MaaOutlinedButton(
+                                    onClick = onOpenBlueprintManager,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.ai_blueprint_manage_packs_action),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

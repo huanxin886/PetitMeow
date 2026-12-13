@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.capability
 
+import com.aliothmoon.maafw.blueprint.BlueprintPackStore
 import com.aliothmoon.maafw.di.AppCoroutineScope
+import com.aliothmoon.maafw.project.PiInstaller
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
@@ -42,4 +44,8 @@ val capabilityModule = module {
     single { get<CapabilityBundle>().sessionOverrideStore }
     single { get<CapabilityBundle>().probeBridge }
     single { get<CapabilityBundle>().ocrEngine }
+    single {
+        val installer = get<PiInstaller>()
+        BlueprintPackStore(piRootProvider = { runCatching { installer.installedDir() }.getOrNull() })
+    }
 }

@@ -96,6 +96,7 @@ internal fun TaskWorkspace(
     modifier: Modifier = Modifier,
     liveMetricsState: StateFlow<LiveRunMetricsSnapshot> = LiveRunMetricsBus.state,
     onOpenMapEditor: (() -> Unit)? = null,
+    onOpenBlueprintManager: (() -> Unit)? = null,
 ) {
     val locked = state.configurationLocked
     val active = state.activeConfiguration
@@ -308,6 +309,12 @@ internal fun TaskWorkspace(
                 openDiagnostics(DIAG_TAB_ERRORS, targetName)
             },
             onOpenMapEditor = onOpenMapEditor?.let { callback ->
+                {
+                    editingTaskInstanceId = null
+                    callback()
+                }
+            },
+            onOpenBlueprintManager = onOpenBlueprintManager?.let { callback ->
                 {
                     editingTaskInstanceId = null
                     callback()

@@ -148,6 +148,7 @@ import com.aliothmoon.maafw.theme.WallpaperBackdrop
 import com.aliothmoon.maafw.theme.WallpaperHost
 import com.aliothmoon.maafw.theme.isPureBlackSurface
 import com.aliothmoon.maafw.wallpaper.WallpaperStore
+import com.aliothmoon.maafw.ui.blueprint.BlueprintPackManagerSheet
 import com.aliothmoon.maafw.ui.wallpaper.WallpaperScreen
 import com.aliothmoon.maafw.ui.components.MaaDiagnosticList
 import com.aliothmoon.maafw.ui.components.MaaAnnouncementDialog
@@ -349,6 +350,7 @@ fun AppRoot(
         // 递增即「打开任务页日志」；Saveable 免得转屏后 TaskWorkspace 把同一次当成新的
         var runLogRequest by rememberSaveable { mutableIntStateOf(0) }
         var exportSheetVisible by remember { mutableStateOf(false) }
+        var showBlueprintPackSheet by rememberSaveable { mutableStateOf(false) }
         var configBackupAction by remember { mutableStateOf<ConfigBackupAction?>(null) }
 
         // 从触发日志过来时栈上已有日志页，再推一层；单顶避免连点叠两页
@@ -750,6 +752,7 @@ fun AppRoot(
                         activeVirtualDisplayId = activeVirtualDisplayId,
                         isFloatingMinimapActive = isFloatingMinimapActive,
                         onOpenMapEditor = openMapEditor,
+                        onOpenBlueprintManager = { showBlueprintPackSheet = true },
                         onToggleFloatingMinimap = toggleFloatingMinimap,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -927,6 +930,7 @@ fun AppRoot(
                                 navController.navigate(Routes.AI_SETTINGS) { launchSingleTop = true }
                             }
                         },
+                        onOpenBlueprintManager = { showBlueprintPackSheet = true },
                     )
                 }
                 subPage(Routes.FISHING_STATS) {
@@ -1001,6 +1005,7 @@ fun AppRoot(
                             }
                         },
                         onNavigateBack = { navController.popBackStack() },
+                        onOpenBlueprintManager = { showBlueprintPackSheet = true },
                     )
                 }
                 subPage(
@@ -1042,6 +1047,9 @@ fun AppRoot(
             onActionConsumed = { configBackupAction = null },
             onMessage = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
         )
+        if (showBlueprintPackSheet) {
+            BlueprintPackManagerSheet(onDismiss = { showBlueprintPackSheet = false })
+        }
 
         // 挂在 Scaffold 之外，才盖得住底部 tab 栏与系统栏
         val fullscreenResolution = state.previewResolution
