@@ -154,6 +154,56 @@ jobs:
           & ./scripts/build-resource-pack.ps1 -VerifyOnly
           & ./scripts/build-resource-pack.ps1 -NoModels -VerifyOnly
 
+      - name: 缓存 Python ONNX Runtime pip 包
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-ort-${{ runner.os }}-py312-v1
+          restore-keys: |
+            pip-ort-${{ runner.os }}-py312-
+
+      - name: 安装 ONNX Runtime 并配置宿主机单测动态库
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --disable-pip-version-check "onnxruntime>=1.17,<2"
+          python3 - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+          import onnxruntime
+
+          capi_dir = Path(onnxruntime.__file__).resolve().parent / 'capi'
+          if not capi_dir.is_dir():
+              print(f'::error::未找到 onnxruntime capi 目录：{capi_dir}')
+              sys.exit(1)
+
+          # Linux wheel 通常仅提供带版本号的主动态库 libonnxruntime.so.*，需排除 providers 共享库
+          candidates = sorted(
+              p for p in capi_dir.glob('libonnxruntime.so.*')
+              if p.is_file() and 'providers' not in p.name
+          )
+          if not candidates:
+              fallback = capi_dir / 'libonnxruntime.so'
+              if fallback.is_file():
+                  candidates = [fallback]
+
+          if not candidates:
+              found = sorted(p.name for p in capi_dir.iterdir())
+              print(f'::error::未在 {capi_dir} 找到 libonnxruntime.so（现有文件：{found}）')
+              sys.exit(1)
+
+          ort_lib = candidates[0].resolve()
+          ort_dir = str(ort_lib.parent)
+          old_ld = os.environ.get('LD_LIBRARY_PATH', '')
+          new_ld = f'{ort_dir}:{old_ld}' if old_ld else ort_dir
+
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
+              f.write(f'PETIT_ORT_LIB={ort_lib}\n')
+              f.write(f'LD_LIBRARY_PATH={new_ld}\n')
+
+          print(f'[OK] PETIT_ORT_LIB={ort_lib}')
+          PY
+
       - name: 编译 C++20 宿主机核心库并运行 ctest
         shell: pwsh
         run: |

@@ -29,6 +29,8 @@ concurrency:
 jobs:
   prepare-preview:
     name: 检查版本并准备预发行版元数据
+    # 仅主分支 push 或手动 workflow_dispatch 执行，防止其他分支误触发
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

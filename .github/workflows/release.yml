@@ -30,25 +30,56 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      should_release: ${{ steps.meta.outputs.should_release }}
       tag: ${{ steps.meta.outputs.tag }}
       version_name: ${{ steps.meta.outputs.version_name }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       head_sha: ${{ steps.meta.outputs.head_sha }}
       head_short: ${{ steps.meta.outputs.head_short }}
     steps:
-      - name: 检出目标提交
+      - name: 完整检出目标提交（用于校验是否属于 main 分支）
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
-          fetch-depth: 1
+          fetch-depth: 0
 
-      - name: 解析 SemVer Tag
+      - name: 解析 SemVer Tag 并校验主分支归属
         id: meta
         env:
+          EVENT_NAME: ${{ github.event_name }}
           RAW_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           tag="${RAW_TAG}"
+          head_sha=$(git rev-parse HEAD)
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            # 仅对主分支提交发版；其他分支误打 Tag 时干净跳过，不浪费 CI 也不留红叉
+            git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+            if ! git merge-base --is-ancestor "${head_sha}" refs/remotes/origin/main; then
+              echo "::notice::Tag ${tag} (${head_sha:0:7}) 指向的提交不属于 main 分支，已干净跳过发版工作流。"
+              {
+                echo "## Tag Release 已跳过"
+                echo ""
+                echo "| 项目 | 值 |"
+                echo "| :--- | :--- |"
+                echo "| 目标 Tag | \`${tag}\` |"
+                echo "| 指向提交 | \`${head_sha:0:7}\` |"
+                echo "| 是否发版 | \`false\` |"
+                echo "| 跳过原因 | 非 \`main\` 分支提交默认不触发工作流（该提交不属于 \`origin/main\`） |"
+                echo ""
+                echo "> 请先将提交合入 \`main\` 分支后再打 Tag，或使用 \`workflow_dispatch\` 手动触发发版。"
+              } >> "${GITHUB_STEP_SUMMARY}"
+              {
+                echo "should_release=false"
+                echo "tag=${tag}"
+                echo "version_name="
+                echo "is_prerelease=false"
+                echo "head_sha=${head_sha}"
+                echo "head_short=${head_sha:0:7}"
+              } >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+          fi
           if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || [[ "${tag}" == *-preview.* ]] || [[ "${tag}" == *.preview.* ]]; then
             echo "::error::非法发布 Tag：${tag}（要求正式/Beta SemVer 2.0.0 格式，且禁止 preview 标签）"
             exit 1
@@ -58,8 +89,8 @@ jobs:
           if [[ "${version_name}" == *-* ]]; then
             is_pre="true"
           fi
-          head_sha=$(git rev-parse HEAD)
           {
+            echo "should_release=true"
             echo "tag=${tag}"
             echo "version_name=${version_name}"
             echo "is_prerelease=${is_pre}"
@@ -70,6 +101,7 @@ jobs:
   build:
     name: 构建发布版 APK（${{ matrix.label }}）与资源包
     needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -108,6 +140,7 @@ jobs:
   publish:
     name: 发布 GitHub Release
     needs: [prepare, build]
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -25,6 +25,8 @@ concurrency:
 jobs:
   check-updates:
     name: 检查距上次发布是否有新提交
+    # 仅主分支定时任务或手动 workflow_dispatch 执行，避免非 main 分支误触发
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
