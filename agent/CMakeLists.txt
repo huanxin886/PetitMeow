@@ -208,4 +208,44 @@ if (PETIT_BUILD_TESTS)
     if (MINGW)
         target_link_options(petit_probe PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
+
+    # 星球蓝图 B0 离线隔离验证库与独立 CTest（仅复用 src/json_lite.cpp，不链接 petit_core，零侵入生产导航路径）
+    add_library(petit_blueprint_b0 STATIC
+        src/blueprint/world_grid_transform.cpp
+        src/blueprint/blueprint_snapshot.cpp
+        src/json_lite.cpp
+    )
+    target_include_directories(petit_blueprint_b0 PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+    if (MSVC)
+        target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
+    else()
+        target_compile_options(petit_blueprint_b0 PRIVATE -Wall -Wextra -Wpedantic)
+        if (CMAKE_BUILD_TYPE STREQUAL "Release")
+            target_compile_options(petit_blueprint_b0 PRIVATE -O2 -ffunction-sections -fdata-sections)
+        endif()
+    endif()
+
+    add_executable(test_bp_b0_grid tests/test_bp_b0_grid.cpp)
+    target_link_libraries(test_bp_b0_grid PRIVATE petit_blueprint_b0)
+    target_include_directories(test_bp_b0_grid PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_bp_b0_grid PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_bp_b0_grid PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_bp_b0_grid COMMAND test_bp_b0_grid)
+
+    add_executable(test_bp_b0_snapshot tests/test_bp_b0_snapshot.cpp)
+    target_link_libraries(test_bp_b0_snapshot PRIVATE petit_blueprint_b0)
+    target_include_directories(test_bp_b0_snapshot PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_bp_b0_snapshot PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_bp_b0_snapshot PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_bp_b0_snapshot COMMAND test_bp_b0_snapshot)
 endif()
