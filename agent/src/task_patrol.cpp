@@ -469,25 +469,36 @@ std::pair<double, double> estimate_inland_shift_720(const ImageView& prev_bgr,
     const int y1 = 70;
     constexpr int kR = 6;
 
-    double best_sad = 1e18;
+    auto compute_sad = [&](int dx, int dy) -> double {
+        double sad = 0.0;
+        for (int y = y0; y < y1; y += 2) {
+            const std::uint8_t* rp = gp.data() + static_cast<std::size_t>(y * kW);
+            const std::uint8_t* rc = gc.data() + static_cast<std::size_t>((y + dy) * kW);
+            for (int x = x0; x < x1; x += 2) {
+                sad += std::abs(static_cast<int>(rc[x + dx]) - static_cast<int>(rp[x]));
+            }
+        }
+        return sad;
+    };
+    const double zero_sad = compute_sad(0, 0);
+    double best_sad = zero_sad;
     int best_dx = 0;
     int best_dy = 0;
     for (int dy = -kR; dy <= kR; ++dy) {
         for (int dx = -kR; dx <= kR; ++dx) {
-            double sad = 0.0;
-            for (int y = y0; y < y1; y += 2) {
-                const std::uint8_t* rp = gp.data() + static_cast<std::size_t>(y * kW);
-                const std::uint8_t* rc = gc.data() + static_cast<std::size_t>((y + dy) * kW);
-                for (int x = x0; x < x1; x += 2) {
-                    sad += std::abs(static_cast<int>(rc[x + dx]) - static_cast<int>(rp[x]));
-                }
-            }
-            if (sad < best_sad) {
+            if (dx == 0 && dy == 0) continue;
+            const double sad = compute_sad(dx, dy);
+            if (sad < best_sad ||
+                (sad == best_sad && (dx * dx + dy * dy) < (best_dx * best_dx + best_dy * best_dy))) {
                 best_sad = sad;
                 best_dx = dx;
                 best_dy = dy;
             }
         }
+    }
+    // 平坦/无纹理或纯整体亮暗闪动时，各偏移 SAD 基本一致，必须返回 (0,0) 而非首个角点 (-kR,-kR) 伪位移。
+    if ((best_dx != 0 || best_dy != 0) && best_sad >= zero_sad * 0.94) {
+        return {0.0, 0.0};
     }
     // 160x90 -> 1280x720 缩放倍率 8.0。
     return {static_cast<double>(best_dx) * 8.0, static_cast<double>(best_dy) * 8.0};
@@ -3518,11 +3529,17 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         double last_tap_s = -1e9;
         bool last_visual_sprinting = false;
         int tap_count = 0;
+        int same_gen_dark_taps = 0;
+        int consecutive_blind_reseats = 0;
+        double blind_reseat_cooldown_until = -1e9;
     };
     ContinuousSprintState sprint_state{};
     constexpr double kSprintMinOuterRatio = 0.96;
-    constexpr double kSprintFullHoldSettleS = 0.35;
+    constexpr double kSprintFullHoldSettleS = 0.45;
     constexpr double kSprintTapDebounceS = 1.60;
+    constexpr int kSprintMaxDarkTapsPerGen = 2;
+    constexpr int kSprintMaxConsecutiveBlindReseats = 2;
+    constexpr double kSprintBlindReseatCooldownS = 8.0;
     int pier_seen_ticks = 0;
     int coastal_fish_confirm_streak = 0;
     std::optional<Point> coastal_fish_confirm_pt;
@@ -3536,6 +3553,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     double last_land_shift = 99.0;
     int bypass_stage = 0;
     double last_motion_t = start_t;
+    double last_confirmed_fwd_progress_t = start_t;
     double last_turn_t = -1e9;
     double walk_yaw_accum_dx = 0.0;
     double walk_time_s = 0.0;
@@ -3986,6 +4004,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         place_warned = false;
         last_place_sample_walk = walk_time_s;
         stall_grace_until = ctx.clock->now_s() + 2.0;
+        last_confirmed_fwd_progress_t = ctx.clock->now_s();
         prev_ahead_x.reset();
         nav_trk.reset(ctx.clock->now_s());
     };
@@ -4002,9 +4021,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         if (!outer_held) {
             sprint_state.needs_rearm = true;
             sprint_state.last_visual_sprinting = false;
+            sprint_state.same_gen_dark_taps = 0;
             stick.set_sprinting_state(false);
         } else if (cur_gen != sprint_state.last_hold_gen) {
             sprint_state.needs_rearm = true;
+            sprint_state.same_gen_dark_taps = 0;
         }
     };
 
@@ -4017,6 +4038,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         if (!cfg.effective_continuous_sprint()) {
             sprint_state.needs_rearm = false;
             sprint_state.last_visual_sprinting = false;
+            sprint_state.same_gen_dark_taps = 0;
             stick.set_sprinting_state(false);
             return;
         }
@@ -4025,12 +4047,14 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         if (!outer_held) {
             sprint_state.needs_rearm = true;
             sprint_state.last_visual_sprinting = false;
+            sprint_state.same_gen_dark_taps = 0;
             stick.set_sprinting_state(false);
             return;
         }
         if (cur_gen != sprint_state.last_hold_gen) {
             sprint_state.last_hold_gen = cur_gen;
             sprint_state.needs_rearm = true;
+            sprint_state.same_gen_dark_taps = 0;
         }
         if (!stick.is_multitouch()) {
             stick.set_sprinting_state(false);
@@ -4043,6 +4067,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             // 已检测到黄色光波：确认处于疾跑中，绝不再点击 sprint_button 防止双击误关。
             sprint_state.needs_rearm = false;
             sprint_state.last_visual_sprinting = true;
+            sprint_state.same_gen_dark_taps = 0;
+            sprint_state.consecutive_blind_reseats = 0;
+            sprint_state.blind_reseat_cooldown_until = -1e9;
             stick.set_sprinting_state(true);
             return;
         }
@@ -4060,11 +4087,52 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         const double since_last_tap =
             (sprint_now >= sprint_state.last_tap_s) ? (sprint_now - sprint_state.last_tap_s) : kSprintTapDebounceS;
         if (allow_sprint_now && full_hold_s >= kSprintFullHoldSettleS && since_last_tap >= kSprintTapDebounceS) {
+            if (sprint_state.same_gen_dark_taps >= kSprintMaxDarkTapsPerGen) {
+                // 同一持杆代次连续点按疾跑 >=2 次仍未见黄光：立即停止继续盲点；
+                // 若同时已连续 >=1.2s 未观测到有效前向位移（覆盖原地静止与相机偏航伪运动），
+                // 则高度怀疑游戏侧左摇杆已断触丢失，主动抬起镜头指与左摇杆并校准重按外圈自愈，
+                // 而角色正常前进且仅疾跑图标未亮时保持不断触左摇杆。
+                const double no_fwd_s = std::max(0.0, sprint_now - last_confirmed_fwd_progress_t);
+                if (no_fwd_s >= 1.2 && sprint_now >= sprint_state.blind_reseat_cooldown_until) {
+                    detail::emit_warn(ctx, "同代次连续 " + std::to_string(sprint_state.same_gen_dark_taps) +
+                                               " 次点按疾跑仍未亮黄光（gen=" + std::to_string(cur_gen) +
+                                               "），停止盲点并主动松杆校准重按左摇杆自愈……");
+                    const double resume_angle = stick.current_angle_rad();
+                    stick.release_camera(TouchReleaseReason::Interact);
+                    stick.release_move(TouchReleaseReason::Interact);
+                    if (ctx.frames && !ctx.should_stop()) {
+                        if (auto rc = ctx.frames->capture(); rc.ok() && !rc.value.empty()) {
+                            (void)dismiss_photo_mode_if_open(ctx, rc.value.view(), &stick);
+                            (void)stick.calibrate_from_frame(rc.value.view());
+                        }
+                    }
+                    if (!ctx.should_stop()) {
+                        (void)stick.reseat(resume_angle, 1.0, 0.04);
+                    }
+                    sprint_state.last_hold_gen = stick.move_hold_generation();
+                    sprint_state.same_gen_dark_taps = 0;
+                    sprint_state.needs_rearm = true;
+                    sprint_state.last_tap_s = ctx.clock->now_s();
+                    last_confirmed_fwd_progress_t = sprint_state.last_tap_s;
+                    ++sprint_state.consecutive_blind_reseats;
+                    if (sprint_state.consecutive_blind_reseats >= kSprintMaxConsecutiveBlindReseats) {
+                        sprint_state.blind_reseat_cooldown_until =
+                            ctx.clock->now_s() + kSprintBlindReseatCooldownS;
+                        sprint_state.consecutive_blind_reseats = 0;
+                    }
+                    PETIT_DBG_LOG(ctx, "[SPRINT] blind_tap_recover old_gen=" + std::to_string(cur_gen) +
+                                           " new_gen=" + std::to_string(sprint_state.last_hold_gen) +
+                                           " hold_ms=" +
+                                           std::to_string(static_cast<int>(std::lround(full_hold_s * 1000.0))));
+                }
+                return;
+            }
             // 保持左指外圈满推不断触，用副触点（contact 2）点击一次右下角跑步按钮。
             [[maybe_unused]] const bool rearm_before_tap = sprint_state.needs_rearm;
             if (stick.tap_slot("sprint_button", 0.04, /*resume_move=*/true)) {
                 sprint_state.last_tap_s = ctx.clock->now_s();
                 ++sprint_state.tap_count;
+                ++sprint_state.same_gen_dark_taps;
                 out_fired = true;
                 stick.set_sprinting_state(true);
                 PETIT_DBG_LOG(ctx, "[SPRINT] cfg_spr=1 vis_spr=0 rearm=" +
@@ -4072,6 +4140,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                        " fired=1 hold_ms=" +
                                        std::to_string(static_cast<int>(std::lround(full_hold_s * 1000.0))) +
                                        " gen=" + std::to_string(cur_gen) +
+                                       " dark_taps=" + std::to_string(sprint_state.same_gen_dark_taps) +
                                        " taps=" + std::to_string(sprint_state.tap_count));
             }
         }
@@ -5970,10 +6039,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             place_reseated_since_progress = false;
             prev_frame = cap.value.clone();
             last_motion_t = now;
+            last_confirmed_fwd_progress_t = now;
         } else {
             if (commanded_walk &&
-                (place_history.empty() || (walk_time_s - last_place_sample_walk) >= 0.65 ||
-                 (now - place_history.back().wall_time) >= 1.10)) {
+                (place_history.empty() || (walk_time_s - last_place_sample_walk) >= 0.55 ||
+                 (now - place_history.back().wall_time) >= 0.85)) {
                 ShoreFeatures curr_feat = extract_shore_features(fv, steer_mask_view);
                 bool found_stagnant = false;
                 bool found_real_progress = false;
@@ -5982,7 +6052,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 for (const auto& old_s : place_history) {
                     const double dt_w = walk_time_s - old_s.walk_time;
                     const double dt_wall = now - old_s.wall_time;
-                    if (dt_w < 1.8 && dt_wall < 3.2) continue;
+                    if (dt_w < 1.5 && dt_wall < 2.2) continue;
                     const ShoreMatchResult sm = match_shore_progress(old_s.feat, curr_feat);
                     if (!sm.matched) continue;
                     const double fwd_px =
@@ -6004,9 +6074,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     b3d.detected || (b3d.area_px_720 >= 22000 && b3d.center_rock >= 0.20);
                 if (found_stagnant) {
                     const bool hard_pinned =
-                        (stag_m.inliers >= 14 && std::abs(stag_m.dy_1280) <= 16.0 && std::abs(stag_m.dx_1280) <= 24.0) ||
-                        (stag_dt >= 3.2 && stag_m.inliers >= 10 &&
-                         std::hypot(stag_m.dx_1280, stag_m.dy_1280) <= 52.0);
+                        (stag_m.inliers >= 10 && std::abs(stag_m.dy_1280) <= 14.0 && std::abs(stag_m.dx_1280) <= 20.0) ||
+                        (stag_dt >= 2.2 && stag_m.inliers >= 8 &&
+                         std::hypot(stag_m.dx_1280, stag_m.dy_1280) <= 44.0);
                     PETIT_DBG_LOG(ctx, "[STALL] place_stag dt=" +
                                            std::to_string(static_cast<int>(std::lround(stag_dt * 10.0))) +
                                            "ds dy=" + std::to_string(static_cast<int>(std::lround(stag_m.dy_1280))) +
@@ -6016,24 +6086,33 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                            " reseated=" + std::to_string(place_reseated_since_progress ? 1 : 0));
                     if (place_warned || hard_pinned) {
                         if (!place_reseated_since_progress && !boulder_blocking_front && stick.is_multitouch()) {
-                            // 首次检出开阔滩面原地零推进（且前方无巨石阻挡）时优先执行摇杆校准+重按自愈，避免仅因摇杆断触就白跑一次掉头。
+                            // 首次检出开阔滩面原地零推进（且前方无巨石阻挡）时优先抬镜头指+校准重按左摇杆自愈。
                             detail::emit_warn(ctx, "视觉地标检出原地零推进，先松开校准并重按左摇杆尝试恢复移动……");
-                            stick.release_move();
+                            stick.release_camera(TouchReleaseReason::Interact);
+                            stick.release_move(TouchReleaseReason::Interact);
+                            Image reseat_frame;
                             if (ctx.frames && !ctx.should_stop()) {
                                 if (auto rc = ctx.frames->capture(); rc.ok() && !rc.value.empty()) {
                                     (void)dismiss_photo_mode_if_open(ctx, rc.value.view(), &stick);
                                     (void)stick.calibrate_from_frame(rc.value.view());
+                                    reseat_frame = std::move(rc.value);
                                 }
                             }
                             (void)stick.reseat(walk_angle, walk_mag > 0.0 ? walk_mag : 1.0, 0.04);
+                            sync_sprint_rearm_on_stick_drop();
                             joy_reseated_since_move = true;
                             place_reseated_since_progress = true;
                             joy_zero_shift_ticks = 0;
                             place_history.clear();
-                            skip_place_push_this_tick = true;
+                            if (!reseat_frame.empty()) {
+                                curr_feat = extract_shore_features(reseat_frame.view(), steer_mask_view);
+                            }
+                            // 立即以重按后的基线帧入队，确保若二次断触可在 <=2.2~4.0s 内快速检出绝不逼近 10s 红线。
+                            skip_place_push_this_tick = false;
                             place_warned = false;
-                            prev_frame = {};
+                            prev_frame = reseat_frame.empty() ? Image{} : std::move(reseat_frame);
                             last_motion_t = ctx.clock->now_s();
+                            last_confirmed_fwd_progress_t = last_motion_t;
                         } else {
                             detail::emit_info(
                                 ctx, "视觉地标持续未前进（" +
@@ -6055,6 +6134,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     // 严防转屏过渡拍 ORB 未匹配 (!sm.matched) 把 place_warned 误清零导致巨石前无限免检！
                     place_warned = false;
                     place_reseated_since_progress = false;
+                    last_confirmed_fwd_progress_t = now;
                 }
                 // 修复死锁：此前 (!place_history.empty() || !joy_reseated_since_move) 在重按清空 place_history 后
                 // 永远不再 push 新采样点，导致斜顶巨石伴随转屏时 4-DOF 里程计永久瘫痪！仅跳过刚 clear 的当前拍。
@@ -6083,6 +6163,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 walk_yaw_accum_dx = 0.0;
                 const double thr = coast.has_ahead_coast ? 2.2 : 3.2;
                 const bool curved_moving = (mot >= 0.5 && curved_prog_px >= 6.0);
+                // 确认存在真实纵向推进（而非纯水平偏航或原地亮暗闪动），供疾跑盲点自愈门控区分「真断触」与「仅未亮黄光」。
+                if (commanded_walk &&
+                    (curved_moving ||
+                     (land_mad >= 2.2 && (std::abs(sdy) >= 16.0 || (!had_cam_yaw && std::abs(sdy) >= 8.0))))) {
+                    last_confirmed_fwd_progress_t = now;
+                }
 
                 // 闭环纯陆地摇杆断触自愈看门狗：
                 // 即便海面波浪使 mot>=thr，只要推杆期间纯陆地 MAD<1.85（或陆地平移=0 且 MAD<2.5），累计 3 拍 (~1.2s) 立即松杆校准并重按；
@@ -6097,7 +6183,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         if (!joy_reseated_since_move) {
                             detail::emit_warn(
                                 ctx, "检测到连续推杆 1.2s 陆地零位移，疑似左摇杆断触丢失，立即松开校准并重按摇杆……");
-                            stick.release_move();
+                            stick.release_camera(TouchReleaseReason::Interact);
+                            stick.release_move(TouchReleaseReason::Interact);
                             Image refreshed;
                             if (ctx.frames && !ctx.should_stop()) {
                                 if (auto rc = ctx.frames->capture(); rc.ok() && !rc.value.empty()) {
@@ -6107,11 +6194,13 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                 }
                             }
                             (void)stick.reseat(walk_angle, walk_mag > 0.0 ? walk_mag : 1.0, 0.04);
+                            sync_sprint_rearm_on_stick_drop();
                             joy_reseated_since_move = true;
                             joy_zero_shift_ticks = 1; // 若实为撞墙，再过 2 拍 (~0.8s) 立即确认卡死并绕障/掉头（与下方 stall_ticks=2 一致）
                             stall_ticks = 2;
                             prev_frame = refreshed.empty() ? cap.value.clone() : std::move(refreshed);
                             last_motion_t = ctx.clock->now_s();
+                            last_confirmed_fwd_progress_t = last_motion_t;
                         } else {
                             joy_reseated_since_move = false;
                             trigger_stall = true;
@@ -6127,11 +6216,14 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     if (++stall_ticks >= 4) {
                         if (commanded_walk && !joy_reseated_since_move && stick.is_multitouch()) {
                             detail::emit_warn(ctx, "检测到帧间运动停滞，先校准并重按左摇杆确认是否断触……");
-                            stick.release_move();
+                            stick.release_camera(TouchReleaseReason::Interact);
+                            stick.release_move(TouchReleaseReason::Interact);
                             (void)stick.calibrate_from_frame(fv);
                             (void)stick.reseat(walk_angle, walk_mag > 0.0 ? walk_mag : 1.0, 0.04);
+                            sync_sprint_rearm_on_stick_drop();
                             joy_reseated_since_move = true;
                             stall_ticks = 2; // 若实为撞墙，再过 2 拍 (0.8s) 立即触发绕障
+                            last_confirmed_fwd_progress_t = ctx.clock->now_s();
                         } else {
                             joy_reseated_since_move = false;
                             trigger_stall = true;

@@ -2572,3 +2572,353 @@ PETIT_TEST(v10_pier_bypass_strict_horizontal_mirror_symmetry) {
         EXPECT_TRUE(std::abs(left_m.max_inland_px - right_m.max_inland_px) <= 18.0);
     }
 }
+
+// 14. 疾跑点按三指防断触与原地零位移 <=4.5s 自愈回归：
+//     - 子测 A：contact 0 + contact 1 持握期间调用 tap_slot("sprint_button") 必须先释放 contact 1，
+//       全程并发手指 <= 2（0 次 0+1+2 三指并发），且 contact 0 保持满推不断触并补发保活 MOVE；
+//     - 子测 B：同 gen 连续 2 次点按疾跑仍 vis_spr=0 时必须停止盲点并主动松杆校准重按自愈（绝不连点 3~7 次）；
+//     - 子测 C：关闭疾跑下左摇杆静默断触原地零推进，必须在 <= 4.5s（远低于 10s A.4 红线）内自动重按自愈。
+PETIT_TEST(v10_sprint_tap_joystick_drop_recovery_and_no_three_finger) {
+    const std::filesystem::path preset_720 =
+        std::filesystem::path(PETIT_REPO_RESOURCE_DIR) / "presets" / "default_anchors.json";
+    EXPECT_TRUE(std::filesystem::is_regular_file(preset_720));
+
+    // 子测 A：VirtualJoystick::tap_slot("sprint_button") 零三指并发 + contact 0 零断触保活。
+    {
+        RecordingClock clock;
+        CoordMapper mapper(1280, 720);
+        EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+        struct ConcurrencyTracker final : public ITouchBackend {
+            bool active[TouchGuard::kMaxContacts]{};
+            int max_concurrent = 0;
+            bool saw_c2_down = false;
+            bool c1_down_during_c2 = false;
+            bool c0_down_during_c2 = false;
+            bool saw_c0_move_after_c2_up = false;
+            bool c2_has_lifted = false;
+
+            int active_cnt() const {
+                int n = 0;
+                for (bool a : active) {
+                    if (a) ++n;
+                }
+                return n;
+            }
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool touch_down(int contact, int, int, int) override {
+                if (contact >= 0 && contact < TouchGuard::kMaxContacts) {
+                    active[contact] = true;
+                }
+                max_concurrent = std::max(max_concurrent, active_cnt());
+                if (contact == VirtualJoystick::kActionContact) {
+                    saw_c2_down = true;
+                    c1_down_during_c2 = active[VirtualJoystick::kCameraContact];
+                    c0_down_during_c2 = active[VirtualJoystick::kMoveContact];
+                }
+                return true;
+            }
+            bool touch_move(int contact, int, int, int) override {
+                if (c2_has_lifted && contact == VirtualJoystick::kMoveContact) {
+                    saw_c0_move_after_c2_up = true;
+                }
+                return true;
+            }
+            bool touch_up(int contact) override {
+                if (contact >= 0 && contact < TouchGuard::kMaxContacts) {
+                    active[contact] = false;
+                }
+                if (contact == VirtualJoystick::kActionContact) {
+                    c2_has_lifted = true;
+                }
+                return true;
+            }
+        } hw;
+
+        TouchGuard touch(hw, capability_for_backend(BackendMode::Shizuku));
+        VirtualJoystick stick(touch, mapper, clock);
+
+        CruiseControlOptions opts{};
+        opts.enforce_outer_ring = true;
+        opts.min_outer_ratio = 0.96;
+        EXPECT_TRUE(stick.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0, opts));
+        const std::uint64_t gen0 = stick.move_hold_generation();
+        const double since0 = stick.move_full_outer_since_s();
+
+        // 先按住 contact 1 镜头指不放。
+        const auto slew = stick.slew_camera(45.0, 0.0, /*keep_contact_held=*/true);
+        EXPECT_TRUE(slew.ok);
+        EXPECT_TRUE(stick.is_camera_held());
+
+        // 再点击疾跑：必须先释放 contact 1，绝不产生 0+1+2 三指并发，同时 contact 0 零断触且补发保活 MOVE。
+        clock.advance(0.50);
+        EXPECT_TRUE(stick.tap_slot("sprint_button", 0.04, /*resume_move=*/true));
+        EXPECT_TRUE(hw.saw_c2_down);
+        EXPECT_TRUE(hw.c0_down_during_c2);
+        EXPECT_FALSE(hw.c1_down_during_c2);
+        EXPECT_TRUE(hw.max_concurrent <= 2);
+        EXPECT_TRUE(hw.saw_c0_move_after_c2_up);
+        EXPECT_FALSE(stick.is_camera_held());
+        EXPECT_TRUE(stick.is_move_outer_ring_held(0.96));
+        EXPECT_EQ(stick.move_hold_generation(), gen0);
+        EXPECT_NEAR(stick.move_full_outer_since_s(), since0, 1e-9);
+        stick.release_all();
+        EXPECT_EQ(touch.active_count(), 0);
+    }
+
+    // 子测 B：同 gen 连续 2 次点按疾跑仍 vis_spr=0 -> 停止盲点并主动松杆校准重按自愈，<=4.5s 恢复疾跑与推进。
+    {
+        RecordingClock clock;
+        CoordMapper mapper(1280, 720);
+        EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+        const Point sprint_pt = mapper.point("sprint_button");
+
+        struct BlindSprintSim {
+            bool move_down = false;
+            int move_down_gen = 0;
+            bool game_stick_dropped = false;
+            bool recovered_via_reseat = false;
+            bool yellow_lit = false;
+            bool saw_yellow_lit_after_reseat = false;
+            int taps_after_reseat = 0;
+            int taps_during_dropped_gen = 0;
+            int total_taps = 0;
+            double drop_start_t = -1.0;
+            double recover_t = -1.0;
+            int max_concurrent = 0;
+            int frames = 0;
+            bool active[TouchGuard::kMaxContacts]{};
+        } sim;
+
+        class DropOnSprintBackend final : public ITouchBackend {
+        public:
+            DropOnSprintBackend(BlindSprintSim& s, const RecordingClock& clk, Point sp)
+                : sim_(s), clock_(clk), sp_(sp) {}
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool touch_down(int contact, int x, int y, int) override {
+                if (contact >= 0 && contact < TouchGuard::kMaxContacts) {
+                    sim_.active[contact] = true;
+                }
+                int cnt = 0;
+                for (bool a : sim_.active) {
+                    if (a) ++cnt;
+                }
+                sim_.max_concurrent = std::max(sim_.max_concurrent, cnt);
+                if (contact == VirtualJoystick::kMoveContact) {
+                    sim_.move_down = true;
+                    ++sim_.move_down_gen;
+                    if (sim_.game_stick_dropped && !sim_.recovered_via_reseat) {
+                        // 主动松杆并重按左摇杆后，模拟游戏侧恢复接收左摇杆！
+                        sim_.game_stick_dropped = false;
+                        sim_.recovered_via_reseat = true;
+                        sim_.recover_t = clock_.now_s();
+                    }
+                } else if (contact == VirtualJoystick::kActionContact &&
+                           std::hypot(static_cast<double>(x - sp_.x), static_cast<double>(y - sp_.y)) <= 16.0) {
+                    ++sim_.total_taps;
+                    if (!sim_.recovered_via_reseat) {
+                        // 首次点按疾跑模拟游戏侧左摇杆瞬时断触（后续同 gen 疾跑始终无法亮黄光）。
+                        if (!sim_.game_stick_dropped) {
+                            sim_.game_stick_dropped = true;
+                            sim_.drop_start_t = clock_.now_s();
+                        }
+                        ++sim_.taps_during_dropped_gen;
+                        sim_.yellow_lit = false;
+                    } else {
+                        ++sim_.taps_after_reseat;
+                        sim_.yellow_lit = !sim_.yellow_lit;
+                        if (sim_.yellow_lit) {
+                            sim_.saw_yellow_lit_after_reseat = true;
+                        }
+                    }
+                }
+                return true;
+            }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int contact) override {
+                if (contact >= 0 && contact < TouchGuard::kMaxContacts) {
+                    sim_.active[contact] = false;
+                }
+                if (contact == VirtualJoystick::kMoveContact) {
+                    sim_.move_down = false;
+                    sim_.yellow_lit = false;
+                }
+                return true;
+            }
+
+        private:
+            BlindSprintSim& sim_;
+            const RecordingClock& clock_;
+            Point sp_;
+        } backend(sim, clock, sprint_pt);
+
+        class DropOnSprintFrames final : public IFrameSource {
+        public:
+            DropOnSprintFrames(const CoordMapper& m, BlindSprintSim& s) : mapper_(m), sim_(s) {}
+            Result<Image> capture() override {
+                const int f = sim_.frames++;
+                if (!sim_.game_stick_dropped) {
+                    return Result<Image>::success(
+                        make_scrolling_patrol_frame(scroll_idx_++, mapper_, true, sim_.yellow_lit));
+                }
+                // 断触期间画面停止纵向推进，仅在平滑滩面叠加高 MAD 亮暗微扰（模拟水波/镜头偏航伪运动且无 ORB 角点），
+                // 确保普通 land_stationary 与 ORB 不提前抢答，精准检验 update_continuous_sprint 盲点上限主动自愈！
+                Image img(mapper_.frame_width(), mapper_.frame_height(), PixelFormat::BGR24, 0);
+                const double s = std::max(0.25, mapper_.scale());
+                const int ocean_end_x = static_cast<int>(std::lround(570.0 * s));
+                constexpr int kShimmers[5] = {-18, 6, -6, 18, 0};
+                const int shimmer = kShimmers[f % 5];
+                for (int y = 0; y < img.height(); ++y) {
+                    std::uint8_t* row = img.row(y);
+                    for (int x = 0; x < img.width(); ++x) {
+                        if (x < ocean_end_x) {
+                            row[x * 3 + 0] = 192;
+                            row[x * 3 + 1] = 122;
+                            row[x * 3 + 2] = 22;
+                        } else {
+                            row[x * 3 + 0] = static_cast<std::uint8_t>(std::clamp(118 + shimmer, 0, 255));
+                            row[x * 3 + 1] = static_cast<std::uint8_t>(std::clamp(162 + shimmer, 0, 255));
+                            row[x * 3 + 2] = static_cast<std::uint8_t>(std::clamp(194 + shimmer, 0, 255));
+                        }
+                    }
+                }
+                draw_sprint_button_overlay(img, mapper_.point("sprint_button"), mapper_.scale(), sim_.yellow_lit);
+                return Result<Image>::success(std::move(img));
+            }
+
+        private:
+            const CoordMapper& mapper_;
+            BlindSprintSim& sim_;
+            int scroll_idx_ = 0;
+        } frames(mapper, sim);
+
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        AlwaysIdleHudProbe hud;
+        std::vector<std::string> logs;
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+        ctx.is_stopping = [&]() {
+            return sim.frames >= 220 || (sim.recovered_via_reseat && sim.yellow_lit && (clock.now_s() - sim.recover_t) >= 1.5);
+        };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"continuous_sprint":true,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(res.turnarounds, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+        EXPECT_TRUE(sim.max_concurrent <= 2);
+        // 核心断言：同 gen 在 vis_spr=0 下最多只允许点按 2 次即触发主动重按自愈，绝不盲点 3~7 次！
+        EXPECT_EQ(sim.taps_during_dropped_gen, 2);
+        EXPECT_TRUE(sim.recovered_via_reseat);
+        EXPECT_TRUE(sim.saw_yellow_lit_after_reseat);
+        EXPECT_EQ(sim.taps_after_reseat, 1);
+        EXPECT_TRUE(sim.drop_start_t > 0.0 && sim.recover_t > sim.drop_start_t);
+        EXPECT_TRUE((sim.recover_t - sim.drop_start_t) <= 4.5);
+
+        bool saw_blind_recover_log = false;
+        for (const auto& l : logs) {
+            if (l.find("停止盲点并主动松杆校准重按左摇杆自愈") != std::string::npos) {
+                saw_blind_recover_log = true;
+            }
+        }
+        EXPECT_TRUE(saw_blind_recover_log);
+    }
+
+    // 子测 C：关闭疾跑下的原地静默断触，必须在 <=4.5s 内（远低于 10s A.4 红线）检出并主动重按自愈且 0 掉头。
+    {
+        RecordingClock clock;
+        CoordMapper mapper(1280, 720);
+        EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+        struct SilentDropSim {
+            bool dropped = false;
+            bool reseated = false;
+            int move_downs = 0;
+            double drop_t = -1.0;
+            double recover_t = -1.0;
+            int scroll_idx = 0;
+            int frames = 0;
+        } sim;
+
+        class SilentDropBackend final : public ITouchBackend {
+        public:
+            SilentDropBackend(SilentDropSim& s, const RecordingClock& clk) : sim_(s), clock_(clk) {}
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool touch_down(int contact, int, int, int) override {
+                if (contact == VirtualJoystick::kMoveContact) {
+                    ++sim_.move_downs;
+                    if (sim_.dropped && !sim_.reseated) {
+                        sim_.dropped = false;
+                        sim_.reseated = true;
+                        sim_.recover_t = clock_.now_s();
+                    }
+                }
+                return true;
+            }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+
+        private:
+            SilentDropSim& sim_;
+            const RecordingClock& clock_;
+        } backend(sim, clock);
+
+        class SilentDropFrames final : public IFrameSource {
+        public:
+            SilentDropFrames(const CoordMapper& m, const RecordingClock& clk, SilentDropSim& s)
+                : mapper_(m), clock_(clk), sim_(s) {}
+            Result<Image> capture() override {
+                ++sim_.frames;
+                // 正常推进 5 帧后模拟游戏侧左摇杆静默断触（画面冻结在原地），直到主动重按左摇杆才恢复滚动。
+                if (!sim_.dropped && !sim_.reseated && sim_.move_downs >= 1 && sim_.frames >= 8) {
+                    sim_.dropped = true;
+                    sim_.drop_t = clock_.now_s();
+                }
+                if (!sim_.dropped) {
+                    ++sim_.scroll_idx;
+                }
+                return Result<Image>::success(make_scrolling_patrol_frame(sim_.scroll_idx, mapper_, true, false));
+            }
+
+        private:
+            const CoordMapper& mapper_;
+            const RecordingClock& clock_;
+            SilentDropSim& sim_;
+        } frames(mapper, clock, sim);
+
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        AlwaysIdleHudProbe hud;
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.is_stopping = [&]() {
+            return sim.frames >= 180 || (sim.reseated && (clock.now_s() - sim.recover_t) >= 1.5);
+        };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"continuous_sprint":false,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(res.turnarounds, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+        EXPECT_TRUE(sim.reseated);
+        EXPECT_TRUE(sim.drop_t > 0.0 && sim.recover_t > sim.drop_t);
+        // 严格低于 A.4 10s 红线，必须在 <=4.5s 内自愈！
+        EXPECT_TRUE((sim.recover_t - sim.drop_t) <= 4.5);
+    }
+}

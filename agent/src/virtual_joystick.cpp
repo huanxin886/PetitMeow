@@ -1578,6 +1578,13 @@ bool VirtualJoystick::tap_action(const Point& pt, double hold_s, bool resume_mov
         return ok && !check_stop_and_cleanup();
     }
 
+    // 多指点击动作键（如疾跑/跳跃）前先释放常驻镜头指 contact 1，杜绝 0+1+2 三指并发触发系统手势或左摇杆掉焦。
+    if (camera_held_ || touch_.is_pressed(kCameraContact)) {
+        release_camera(TouchReleaseReason::Interact);
+        if (!sleep_guarded(0.015)) {
+            return false;
+        }
+    }
     if (!tracked_down(kActionContact, pt.x, pt.y, 0.0, TouchReleaseReason::Interact)) {
         return false;
     }
@@ -1585,6 +1592,13 @@ bool VirtualJoystick::tap_action(const Point& pt, double hold_s, bool resume_mov
         return false;
     }
     tracked_up(kActionContact, TouchReleaseReason::Interact, hold * 1000.0);
+    // 副触点抬起后向仍在按住的左摇杆补发一次原位保活 MOVE（不抬指、不改代次），稳固左指持续输入焦点。
+    if (resume_move && moving_ && current_mag_ >= 0.02 && touch_.is_pressed(kMoveContact) &&
+        !check_stop_and_cleanup()) {
+        const Point move_pt = stick_target(current_angle_, current_mag_);
+        const double target_r = radius_px() * current_mag_;
+        (void)tracked_move(kMoveContact, move_pt.x, move_pt.y, target_r, TouchReleaseReason::NormalHold);
+    }
     return !check_stop_and_cleanup();
 }
 
