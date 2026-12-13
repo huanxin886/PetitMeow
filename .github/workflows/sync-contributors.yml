@@ -1,0 +1,60 @@
+name: Sync Contributors
+
+on:
+  schedule:
+    # 每周日 UTC 20:00（北京时间周一 04:00）自动同步贡献者名单
+    - cron: '0 20 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-contributors
+  cancel-in-progress: false
+
+jobs:
+  sync-contributors:
+    name: 同步本仓与上游源版贡献者名单
+    # 仅主分支定时任务或手动 workflow_dispatch 执行，防止其他分支误触发
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 配置 Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 运行贡献者同步脚本与离线单测
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -m unittest scripts/test_sync_contributors.py
+          python3 scripts/sync_contributors.py
+          python3 - <<'PY'
+          from pathlib import Path
+          for rel in ("app/src/main/assets/contributors.json", "CONTRIBUTORS.md"):
+              if Path(rel).read_bytes().startswith(b"\xef\xbb\xbf"):
+                  raise SystemExit(f"UTF-8 BOM detected in {rel}")
+          PY
+
+      - name: 检测实质变化并自动提交更新
+        run: |
+          set -euo pipefail
+          changed="$(git status --porcelain -- app/src/main/assets/contributors.json CONTRIBUTORS.md)"
+          if [[ -z "${changed}" ]]; then
+            echo "[INFO] 贡献者名单无实质变化，跳过提交。"
+            echo "贡献者名单无实质变化，跳过提交。" >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/assets/contributors.json CONTRIBUTORS.md
+          git commit -m "chore(contributors): sync contributors list [skip ci]"
+          git push
+          echo "已同步贡献者名单并推送更新（附 [skip ci]）。" >> "${GITHUB_STEP_SUMMARY}"
