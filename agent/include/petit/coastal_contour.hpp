@@ -208,8 +208,11 @@ struct PierObstacleState {
     bool blocking_center = false;
     // y < 0.64h 区域的归一化 720p 码头像素（-1 表示未统计；>=0 由 analyze_pier_obstacle 精确计算，防后方残片误锁）。
     int side_front_px = -1;
-    // 严格码头禁区信号：detected || blocking_center || near_feet_px >= 2500（不放宽任何现有阈值）。
+    // 严格码头禁区信号：detected || blocking_center || near_feet_px >= 2500 || under_feet_px >= 2500（不放宽任何现有阈值）。
     bool in_no_go_zone = false;
+    // 角色真实脚底中线区 (y ∈ [0.55h, 0.75h], x ∈ [0.40w, 0.60w]，覆盖 y=396..540@720p) 的归一化 720p 码头像素；
+    // 补齐原 feet_roi (y<=468) 下界盲区，严格左右对称，防踩上坡道中上部时提前放行交回主巡海。
+    int under_feet_px = 0;
 };
 
 // 输出 320x180 二值掩膜（255=探入/紧贴海面的木码头结构）；保守零误报，拒绝夕阳暖滩与内陆木屋。
@@ -257,6 +260,44 @@ bool is_pier_guarded_walk_blocked(const PierObstacleState& pier);
 
 // 绕桥失败准备掉头前的近距木码头坡道口判定：命中时禁止紧贴坡口原地 180° 掉头把脸转成正对上坡。
 bool is_pier_close_before_uturn(const PierObstacleState& pier);
+
+// ---- R15 绕码头 Phase 1 纯几何避障决策与防浪花浅滩误判 completely_inland 护栏 ----
+
+struct PierPhase1MoveDecision {
+    double clearance_px = 999.0;
+    bool pier_visibly_behind = false;
+    bool exited_after_pass = false;
+    bool cleared_pier = false;
+    bool shifting_inland = false;
+    bool wide_wall_ahead = false;
+    bool pure_inland_step = false;
+};
+
+// 绕木码头 Phase 1 步进判定（严格 L/R 镜像对称）：
+// - 坡道探过中线 (clearance <= -40) 或封锁中线且下缘逼近躯干/脚前 (bottom_y >= 290)，或宽墙横亘/脚底踩板时，
+//   强制纯 inland_angle 横移，待坡道尖端撤出中线侧前方后再切回斜前/直行；
+// - 脚底中线区 (under_feet_px >= 2500) 命中时绝对禁止 pier_visibly_behind / exited_after_pass 提前放行；
+// - 侧隙 >= 80px 且脚底干净时严格保持纯直行契约。
+PierPhase1MoveDecision evaluate_pier_phase1_step(
+    OceanSide ocean_side,
+    const PierObstacleState& pier,
+    bool prev_shifting_inland,
+    bool seen_pier_beside,
+    double forward_s,
+    int stall_cnt);
+
+// 丢海连续 >=6 拍时判断是否确属真内陆（草地/雪地或纯非滩无水地面）以直接触发 180° 折返；
+// 站在 0 草/0 雪的浅滩、浪花水线或湿暗沙滩上时返回 false，转交平视扫海重锁原海岸线。
+bool should_trigger_completely_inland_uturn(
+    bool s3_inland_no_water,
+    double raw_deep_ocean_ratio,
+    double ocean_ratio,
+    double horizon_ocean_ratio,
+    double beach_sand_ratio,
+    double inland_grass_ratio,
+    double inland_snow_ratio,
+    bool on_tidal_flat,
+    double tidal_ratio);
 
 // ---- R14 宽海葵滩空气墙上界、平视扫海锁侧校验与归岸早停纯几何判定 ----
 

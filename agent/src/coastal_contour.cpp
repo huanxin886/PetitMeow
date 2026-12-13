@@ -1328,6 +1328,7 @@ PierObstacleState analyze_pier_obstacle(const ImageView& pier_mask, int ahead_mi
     if (raw_total <= 0 || st.total_px < 4000) {
         st.side_front_px = 0;
         st.in_no_go_zone = false;
+        st.under_feet_px = 0;
         return st;
     }
 
@@ -1344,6 +1345,14 @@ PierObstacleState analyze_pier_obstacle(const ImageView& pier_mask, int ahead_mi
     const int fx1 = w - fx0;
     const Rect feet_roi{fx0, fy0, std::max(0, fx1 - fx0), std::max(0, fy1 - fy0)};
 
+    // 真实角色脚底中线区：覆盖 y ∈ [0.55h, 0.75h] (396..540@720p), x ∈ [0.40w, 0.60w] (512..768@720p)，
+    // 补齐原 feet_roi (y<=468) 下界盲区，且严格满足 ux0 + ux1 == w 左右镜像对称，不误拦屏底侧角桥尾。
+    const int uy0 = static_cast<int>(static_cast<double>(h) * 0.55);
+    const int uy1 = std::clamp(static_cast<int>(std::lround(static_cast<double>(h) * 0.75)), uy0, h);
+    const int ux0 = std::clamp(static_cast<int>(std::lround(static_cast<double>(w) * 0.40)), 0, w / 2);
+    const int ux1 = w - ux0;
+    const Rect under_feet_roi{ux0, uy0, std::max(0, ux1 - ux0), std::max(0, uy1 - uy0)};
+
     const int cy0 = static_cast<int>(static_cast<double>(h) * 0.16);
     const int cy1 = static_cast<int>(static_cast<double>(h) * 0.61);
     const int cx0 = std::clamp(static_cast<int>(std::lround(static_cast<double>(w) * 0.34)), 0, w / 2);
@@ -1358,12 +1367,15 @@ PierObstacleState analyze_pier_obstacle(const ImageView& pier_mask, int ahead_mi
 
     const int ahead_raw = count_nonzero(eff_mask, ahead_roi);
     const int feet_raw = count_nonzero(eff_mask, feet_roi);
+    const int under_feet_raw = count_nonzero(eff_mask, under_feet_roi);
     const int center_raw = count_nonzero(eff_mask, center_roi);
 
     std::vector<double> all_xs;
     std::vector<double> all_ys;
+    std::vector<double> front_xs;
     all_xs.reserve(static_cast<std::size_t>(raw_total));
     all_ys.reserve(static_cast<std::size_t>(raw_total));
+    front_xs.reserve(static_cast<std::size_t>(raw_total));
     double all_x_sum = 0.0;
     double ahead_x_sum = 0.0;
     int ahead_x_cnt = 0;
@@ -1387,32 +1399,47 @@ PierObstacleState analyze_pier_obstacle(const ImageView& pier_mask, int ahead_mi
                 ahead_x_sum += x_720;
                 ++ahead_x_cnt;
             }
-            if (in_sf && !(in_sf_corner_y && (x < sf_corner_w || x >= w - sf_corner_w))) {
-                ++side_front_raw;
+            if (in_sf) {
+                front_xs.push_back(x_720);
+                if (!(in_sf_corner_y && (x < sf_corner_w || x >= w - sf_corner_w))) {
+                    ++side_front_raw;
+                }
             }
         }
     }
 
     st.ahead_px = static_cast<int>(std::lround(static_cast<double>(ahead_raw) * area_scale));
     st.near_feet_px = static_cast<int>(std::lround(static_cast<double>(feet_raw) * area_scale));
+    st.under_feet_px = static_cast<int>(std::lround(static_cast<double>(under_feet_raw) * area_scale));
     st.side_front_px = static_cast<int>(std::lround(static_cast<double>(side_front_raw) * area_scale));
     const int center_px = static_cast<int>(std::lround(static_cast<double>(center_raw) * area_scale));
 
-    st.pier_left_x_720 = percentile(all_xs, 2.0);
-    st.pier_right_x_720 = percentile(all_xs, 98.0);
+    // 收紧至 0.5%/99.5% 并联合前半屏 (y < 0.64h) 1%/99% 包络，避免海侧巨型主甲板把细窄坡道尖端边界向海拉偏，
+    // 且在水平镜像下严格保持 pier_left(orig) + pier_right(mirror) == 1280.0。
+    double left_x = percentile(all_xs, 0.5);
+    double right_x = percentile(all_xs, 99.5);
+    if (front_xs.size() >= 16) {
+        left_x = std::min(left_x, percentile(front_xs, 1.0));
+        right_x = std::max(right_x, percentile(front_xs, 99.0));
+    }
+    st.pier_left_x_720 = left_x;
+    st.pier_right_x_720 = right_x;
     st.pier_top_y_720 = percentile(all_ys, 2.0);
     st.pier_bottom_y_720 = percentile(all_ys, 98.0);
     st.pier_cx_720 = (ahead_x_cnt > 0)
                          ? (ahead_x_sum / static_cast<double>(ahead_x_cnt))
                          : (all_x_sum / static_cast<double>(all_xs.size()));
 
-    st.blocking_center = (center_px >= 6000) || (st.near_feet_px >= 2500);
+    st.blocking_center = (center_px >= 6000) || (st.near_feet_px >= 2500) || (st.under_feet_px >= 2500);
     st.detected = (st.ahead_px >= ahead_min_px_720) && (st.blocking_center || st.ahead_px >= 32000);
-    st.in_no_go_zone = st.detected || st.blocking_center || (st.near_feet_px >= 2500);
+    st.in_no_go_zone = st.detected || st.blocking_center || (st.near_feet_px >= 2500) || (st.under_feet_px >= 2500);
     return st;
 }
 
 bool is_pier_in_side_front(const PierObstacleState& pier, double player_feet_y_720) {
+    if (pier.under_feet_px >= 2500) {
+        return true;
+    }
     if (pier.total_px < 3500) {
         return false;
     }
@@ -1452,6 +1479,9 @@ bool pier_return_shoreline_reacquired(const CoastlineAnalysis& coast,
 }
 
 bool pier_phase2_allow_surf_extension(const PierObstacleState& pier, bool pier_in_side_front) {
+    if (pier.under_feet_px >= 2500) {
+        return false;
+    }
     // analyze_pier_obstacle 在 total_px < 4000 时提前返回（pier_top_y_720 为空），此时无近前码头可直接扩展；
     // 当 total_px >= 4000 但码头主体已落至脚后屏底（top_y >= 380 且非禁区/非侧前）时同样允许扩展。
     if (pier.total_px < 4000) {
@@ -1468,7 +1498,8 @@ bool pier_phase2_should_handoff(const CoastlineAnalysis& coast,
                                 double seg_ocean_ratio,
                                 double beach_sand_ratio,
                                 bool allow_open_beach_handoff) {
-    if (pier_in_side_front || pier.in_no_go_zone || pier.near_feet_px >= 2000 || pier.ahead_px >= 4000) {
+    if (pier_in_side_front || pier.in_no_go_zone || pier.near_feet_px >= 2000 ||
+        pier.under_feet_px >= 2500 || pier.ahead_px >= 4000) {
         return false;
     }
     const bool real_ocean_visible = (raw_deep_ocean_ratio >= 0.030 || seg_ocean_ratio >= 0.075);
@@ -1496,7 +1527,8 @@ bool pier_phase2_should_handoff_on_exit(const PierObstacleState& pier,
                                         double coast_ocean_ratio,
                                         double seg_ocean_ratio,
                                         double raw_deep_ocean_ratio) {
-    if (pier_in_side_front || pier.in_no_go_zone || pier.near_feet_px >= 2000 || pier.ahead_px >= 4000) {
+    if (pier_in_side_front || pier.in_no_go_zone || pier.near_feet_px >= 2000 ||
+        pier.under_feet_px >= 2500 || pier.ahead_px >= 4000) {
         return false;
     }
     return (coast_ocean_ratio >= 0.04) || (seg_ocean_ratio >= 0.05) || (raw_deep_ocean_ratio >= 0.030);
@@ -1505,13 +1537,14 @@ bool pier_phase2_should_handoff_on_exit(const PierObstacleState& pier,
 bool is_pier_clear_for_inland_bypass_success(const PierObstacleState& pier) {
     return !pier.in_no_go_zone &&
            (pier.near_feet_px < 2000) &&
+           (pier.under_feet_px < 2500) &&
            !pier.blocking_center &&
            !is_pier_in_side_front(pier) &&
            (pier.ahead_px < 4000);
 }
 
 bool is_pier_guarded_walk_blocked(const PierObstacleState& pier) {
-    if (pier.in_no_go_zone || pier.near_feet_px >= 2000 || pier.blocking_center) {
+    if (pier.in_no_go_zone || pier.near_feet_px >= 2000 || pier.under_feet_px >= 2500 || pier.blocking_center) {
         return true;
     }
     // 甲板白绿遮阳伞可能遮蔽脚下木板使 near_feet_px < 2000，但左右/中前仍存在大片纵跨脚侧的木平台（实机 t0221s）。
@@ -1523,7 +1556,108 @@ bool is_pier_guarded_walk_blocked(const PierObstacleState& pier) {
 }
 
 bool is_pier_close_before_uturn(const PierObstacleState& pier) {
-    return pier.in_no_go_zone || (pier.total_px >= 3500) || (pier.ahead_px >= 3000) || (pier.near_feet_px >= 1500);
+    return pier.in_no_go_zone || (pier.total_px >= 3500) || (pier.ahead_px >= 3000) ||
+           (pier.near_feet_px >= 1500) || (pier.under_feet_px >= 2500);
+}
+
+PierPhase1MoveDecision evaluate_pier_phase1_step(
+    OceanSide ocean_side,
+    const PierObstacleState& p_st,
+    bool prev_shifting_inland,
+    bool seen_pier_beside,
+    double forward_s,
+    int stall_cnt) {
+    PierPhase1MoveDecision out{};
+    if (ocean_side == OceanSide::Left && p_st.pier_right_x_720.has_value()) {
+        out.clearance_px = 640.0 - *p_st.pier_right_x_720;
+    } else if (ocean_side == OceanSide::Right && p_st.pier_left_x_720.has_value()) {
+        out.clearance_px = *p_st.pier_left_x_720 - 640.0;
+    }
+
+    const bool under_feet_blocked = (p_st.under_feet_px >= 2500);
+    const bool pier_sf = is_pier_in_side_front(p_st);
+    const bool wide_side_cleared =
+        (!under_feet_blocked && p_st.total_px >= 3500 && out.clearance_px >= 140.0 &&
+         !p_st.blocking_center && p_st.ahead_px < 4000 && p_st.near_feet_px < 2000 &&
+         p_st.pier_top_y_720.value_or(0.0) >= 360.0);
+    out.pier_visibly_behind =
+        (!under_feet_blocked && p_st.total_px >= 3500 && !pier_sf &&
+         p_st.pier_top_y_720.value_or(0.0) >= 420.0) ||
+        wide_side_cleared;
+    out.exited_after_pass =
+        (!under_feet_blocked && !pier_sf &&
+         (seen_pier_beside || forward_s >= 0.22 || p_st.total_px < 3500));
+    out.cleared_pier = out.pier_visibly_behind || out.exited_after_pass;
+    if (out.cleared_pier) {
+        return out;
+    }
+
+    // 提前在侧隙 <70px（滞回 79px）启动内陆避让，兼容侧隙 >=80px 且脚底无板时的纯直行契约；
+    // 一旦脚底中线区踩板 (under_feet_px >= 2500) 强制保持内陆脱板。
+    out.shifting_inland =
+        (out.clearance_px < 70.0) ||
+        (prev_shifting_inland && out.clearance_px < 79.0) ||
+        under_feet_blocked;
+
+    // 坡道探过中线 (clearance <= -40) 或封锁中线且下缘逼近躯干/脚前 (bot_y >= 290，与 seen_pier_beside 同界)，
+    // 或远距极宽横墙 (clearance <= -220 && bot_y >= 240)，或脚前/脚底近板时，强制纯 inland_angle 横移，
+    // 彻底避免 45° 斜前走正面踩上木坡道；高远目标 (bot_y < 290 且 near_feet == 0) 保留斜前逼近兼容 8a 契约。
+    const double bot_y = p_st.pier_bottom_y_720.value_or(0.0);
+    out.wide_wall_ahead =
+        (out.clearance_px <= -220.0 && bot_y >= 240.0) ||
+        ((out.clearance_px <= -40.0 || p_st.blocking_center) && bot_y >= 290.0) ||
+        under_feet_blocked ||
+        (p_st.near_feet_px >= 600 && out.clearance_px < 40.0);
+    const bool stalled_against_pier = (stall_cnt >= 2 && out.clearance_px < 65.0);
+    out.pure_inland_step = out.shifting_inland && (out.wide_wall_ahead || stalled_against_pier);
+    return out;
+}
+
+bool should_trigger_completely_inland_uturn(
+    bool s3_inland_no_water,
+    double raw_deep_ocean_ratio,
+    double ocean_ratio,
+    double horizon_ocean_ratio,
+    double beach_sand_ratio,
+    double inland_grass_ratio,
+    double inland_snow_ratio,
+    bool on_tidal_flat,
+    double tidal_ratio) {
+    // 1) 0 草/0 雪的浅滩、浪花水线或湿暗沙滩（实机 720P R14 t0282s: gr=0, sn=0, sand=0.16..0.22, oc≈0.01）：
+    //    人仍在海岸水线上而非内陆草地村庄，禁止误判 completely_inland 触发无端中段 180° 折返，交给后续平视扫海重锁。
+    const bool near_tidal_or_surf_waterline =
+        (inland_grass_ratio < 0.05 && inland_snow_ratio < 0.05) &&
+        (on_tidal_flat || tidal_ratio >= 0.08 ||
+         (beach_sand_ratio >= 0.12 &&
+          (raw_deep_ocean_ratio >= 0.004 || ocean_ratio >= 0.004 || horizon_ocean_ratio >= 0.015)));
+    if (near_tidal_or_surf_waterline) {
+        return false;
+    }
+
+    // 2) 常规开阔昼/夜沙滩或连通赶海浅滩豁免。
+    const bool on_sandy_beach =
+        (beach_sand_ratio >= 0.28 && inland_grass_ratio < 0.16 && inland_snow_ratio < 0.25);
+    const bool on_coastal_surface =
+        on_sandy_beach ||
+        ((on_tidal_flat || tidal_ratio >= 0.05) &&
+         inland_grass_ratio < 0.20 && inland_snow_ratio < 0.25);
+    if (on_coastal_surface) {
+        return false;
+    }
+
+    // 3) 仅当确有真实内陆地面特征（草地/星草 >=8% 或雪地 >=12%），或彻底无水且无沙滩无浅滩（纯内陆硬质地面）
+    //    时才允许直接触发 completely_inland 180° 折返；湿暗沙滩瞬态交给平视扫海复核。
+    const bool has_inland_ground_feature =
+        (inland_grass_ratio >= 0.08 || inland_snow_ratio >= 0.12);
+    const bool pure_non_beach_inland =
+        !on_tidal_flat && (tidal_ratio < 0.05) && (beach_sand_ratio < 0.10) &&
+        (raw_deep_ocean_ratio < 0.005) && (ocean_ratio < 0.005) && (horizon_ocean_ratio < 0.015);
+    if (!has_inland_ground_feature && !pure_non_beach_inland) {
+        return false;
+    }
+
+    return s3_inland_no_water ||
+           (raw_deep_ocean_ratio < 0.015 && ocean_ratio < 0.015 && horizon_ocean_ratio < 0.03);
 }
 
 // ---- R14 宽海葵滩空气墙上界、平视扫海锁侧校验与归岸早停纯几何判定 ----
