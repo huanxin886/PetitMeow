@@ -8,6 +8,17 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
+/** 封装数据库初始化与迁移所需的最小原语，便于纯 JVM 单测校验 PRAGMA 走 rawQuery 与异常路径关闭句柄。 */
+internal interface SqliteDatabaseInitOps : AutoCloseable {
+    fun enableWriteAheadLogging(): Boolean
+    fun execSQL(sql: String)
+    fun executePragmaQuery(pragmaSql: String)
+    fun queryUserVersion(): Int
+    fun beginTransactionNonExclusive()
+    fun setTransactionSuccessful()
+    fun endTransaction()
+}
+
 /**
  * 仅由 `:app` 主进程独占持有的 Android SQLite 后端（WAL + `synchronous=NORMAL` + `busy_timeout=5000`）。
  *
@@ -26,26 +37,12 @@ class AndroidSqliteLogBackend(
     private val evidenceMapSerializer = MapSerializer(String.serializer(), String.serializer())
 
     override fun initializeSchema() {
+        if (db != null) return
         dbFile.parentFile?.mkdirs()
-        val opened = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
-        opened.enableWriteAheadLogging()
-        opened.execSQL("PRAGMA synchronous = NORMAL")
-        opened.execSQL("PRAGMA busy_timeout = ${LogSqlSchema.BUSY_TIMEOUT_MS}")
-
-        opened.beginTransactionNonExclusive()
-        try {
-            // 始终保证 v1 `run_logs` 存在以兼容旧查询与写入路径
-            LogSqlSchema.ddlStatements.forEach { opened.execSQL(it) }
-            val currentVersion = queryUserVersion(opened)
-            if (currentVersion < LogSqlSchema.SCHEMA_VERSION_V2) {
-                LogSqlSchema.migrationV2Statements.forEach { opened.execSQL(it) }
-                opened.execSQL("PRAGMA user_version = ${LogSqlSchema.SCHEMA_VERSION_V2}")
-            }
-            opened.setTransactionSuccessful()
-        } finally {
-            opened.endTransaction()
-        }
-        db = opened
+        db = openAndInitialize(
+            opener = { SQLiteDatabase.openOrCreateDatabase(dbFile, null) },
+            wrap = { AndroidSqliteDatabaseInitOps(it) },
+        )
     }
 
     override fun schemaVersion(): Int = queryUserVersion(requireDb())
@@ -334,4 +331,71 @@ class AndroidSqliteLogBackend(
 
     private fun Cursor.nullableInt(index: Int): Int? =
         if (isNull(index)) null else getInt(index)
+
+    private class AndroidSqliteDatabaseInitOps(
+        private val database: SQLiteDatabase,
+    ) : SqliteDatabaseInitOps {
+        override fun enableWriteAheadLogging(): Boolean = database.enableWriteAheadLogging()
+
+        override fun execSQL(sql: String) = database.execSQL(sql)
+
+        override fun executePragmaQuery(pragmaSql: String) {
+            database.rawQuery(pragmaSql, null).use { cursor ->
+                cursor.moveToFirst()
+            }
+        }
+
+        override fun queryUserVersion(): Int =
+            database.rawQuery("PRAGMA user_version", null).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getInt(0) else 0
+            }
+
+        override fun beginTransactionNonExclusive() = database.beginTransactionNonExclusive()
+
+        override fun setTransactionSuccessful() = database.setTransactionSuccessful()
+
+        override fun endTransaction() = database.endTransaction()
+
+        override fun close() = database.close()
+    }
+
+    internal companion object {
+        /**
+         * 打开并配置 SQLite 连接与 v2 表结构；任何阶段失败均确保关闭已打开句柄防泄漏。
+         *
+         * Android `SQLiteDatabase.execSQL()` 拒绝返回结果行的 PRAGMA（如 `PRAGMA busy_timeout = 5000`
+         * 必抛 `SQLiteException` 导致日志库退化为 12KB 空库），因此 WAL 走原生 `enableWriteAheadLogging()`，
+         * 其余运行时 PRAGMA 统一经 `rawQuery(...).use { it.moveToFirst() }` 执行。
+         */
+        fun <T> openAndInitialize(
+            opener: () -> T,
+            wrap: (T) -> SqliteDatabaseInitOps,
+        ): T {
+            val raw = opener()
+            val ops = wrap(raw)
+            try {
+                ops.enableWriteAheadLogging()
+                ops.executePragmaQuery("PRAGMA synchronous = NORMAL")
+                ops.executePragmaQuery("PRAGMA busy_timeout = ${LogSqlSchema.BUSY_TIMEOUT_MS}")
+
+                ops.beginTransactionNonExclusive()
+                try {
+                    // 始终保证 v1 `run_logs` 存在以兼容旧查询与写入路径
+                    LogSqlSchema.ddlStatements.forEach { ops.execSQL(it) }
+                    val currentVersion = ops.queryUserVersion()
+                    if (currentVersion < LogSqlSchema.SCHEMA_VERSION_V2) {
+                        LogSqlSchema.migrationV2Statements.forEach { ops.execSQL(it) }
+                        ops.execSQL("PRAGMA user_version = ${LogSqlSchema.SCHEMA_VERSION_V2}")
+                    }
+                    ops.setTransactionSuccessful()
+                } finally {
+                    ops.endTransaction()
+                }
+                return raw
+            } catch (t: Throwable) {
+                runCatching { ops.close() }
+                throw t
+            }
+        }
+    }
 }
