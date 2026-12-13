@@ -168,7 +168,13 @@ if ($HostOnly) {
     Write-Host "[fast] 打包 debug APK..."
     Push-Location $RepoRoot
     try {
-        & $GradleBin --console=plain --init-script (Join-Path $RepoRoot "pm-mirror.init.gradle") :app:assembleDebug
+        $gradleArgs = @("--console=plain")
+        $mirrorInit = Join-Path $RepoRoot "pm-mirror.init.gradle"
+        if (Test-Path $mirrorInit) {
+            $gradleArgs += @("--init-script", $mirrorInit)
+        }
+        $gradleArgs += ":app:assembleDebug"
+        & $GradleBin @gradleArgs
         if ($LASTEXITCODE -ne 0) { throw "Gradle 打包失败。" }
     } finally {
         Pop-Location
@@ -187,9 +193,19 @@ if ($Install) {
     # 安装与拉起前先核对端口归属，避免另一变体占着 18421 导致后续串测
     [void](Assert-McpPortOwnership -AdbExe $Adb -ExpectedAppId $appId -Port $McpPort)
 
-    Write-Host "[fast] 安装到设备（appId=$appId，来源=$($meta.Source)，只拉前台服务，不抢前台）..."
-    & $Adb install -r -g $apk | Select-Object -Last 1
-    if ($LASTEXITCODE -ne 0) { throw "adb install 失败（exit=$LASTEXITCODE）。" }
+    Write-Host "[fast] 通过 su 静默推送安装到设备（appId=$appId，来源=$($meta.Source)，零弹窗、只拉前台服务、不抢前台）..."
+    $remoteTmpApk = "/data/local/tmp/petit_silent_install.apk"
+    & $Adb push $apk $remoteTmpApk | Select-Object -Last 1
+    if ($LASTEXITCODE -ne 0) { throw "adb push 失败（exit=$LASTEXITCODE）。" }
+    $pmOut = (& $Adb shell "su -c 'pm install -r -g $remoteTmpApk; rc=`$?; rm -f $remoteTmpApk; exit `$rc'" 2>&1 | Out-String).Trim()
+    $pmExit = $LASTEXITCODE
+    if (-not [string]::IsNullOrWhiteSpace($pmOut)) { Write-Host $pmOut }
+    if ($pmOut -match 'INSTALL_FAILED_UPDATE_INCOMPATIBLE') {
+        throw "su pm install 遇到签名冲突（INSTALL_FAILED_UPDATE_INCOMPATIBLE），已中止安装且未执行卸载：$pmOut"
+    }
+    if ($pmExit -ne 0 -or $pmOut -notmatch '(?m)^Success\s*$') {
+        throw "su pm install 失败（exit=$pmExit, out=$pmOut）。"
+    }
     Start-Sleep -Seconds 2
     & $Adb shell "su -c 'am start-foreground-service -n $appId/com.aliothmoon.maafw.mcp.McpControlBridgeService'" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "拉起 MCP 前台服务失败（appId=$appId, exit=$LASTEXITCODE）。" }
