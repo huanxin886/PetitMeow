@@ -1526,6 +1526,205 @@ bool is_pier_close_before_uturn(const PierObstacleState& pier) {
     return pier.in_no_go_zone || (pier.total_px >= 3500) || (pier.ahead_px >= 3000) || (pier.near_feet_px >= 1500);
 }
 
+// ---- R14 宽海葵滩空气墙上界、平视扫海锁侧校验与归岸早停纯几何判定 ----
+
+TidalDeepWallGuardDecision evaluate_tidal_deep_wall_guard(
+    bool on_tidal_flat,
+    double raw_ocean_dist_px,
+    double guard_ocean_dist_px,
+    double ocean_ratio,
+    bool pier_any_nearby,
+    bool boulder_ahead,
+    OceanSide side) {
+    TidalDeepWallGuardDecision out{};
+    const double min_dist = std::min(raw_ocean_dist_px, guard_ocean_dist_px);
+    if (!on_tidal_flat) {
+        out.effective_water_dist_px = min_dist;
+        out.surf_shore_close = (min_dist <= 76.0);
+        return out;
+    }
+
+    // 宽海葵湾腹地远离真深水时，脚下浅滩使 gdist 恒贴角色圆 (~44..48px)，但深水线已快滚出视野，
+    // 必须立刻解除浅滩禁向海压制，避免把角色反推 5° 推离深海视野。
+    out.far_from_deep_ocean = (raw_ocean_dist_px >= 250.0) || (ocean_ratio < 0.12);
+    if (out.far_from_deep_ocean) {
+        out.effective_water_dist_px = raw_ocean_dist_px;
+        out.surf_shore_close = (raw_ocean_dist_px <= 76.0);
+        out.tidal_deep_wall_close = false;
+        return out;
+    }
+
+    // 真贴海葵浅滩深水空气墙（R10 实测 raw=114..214px, oc>=14%, gdist<=50px）：保持完整防撞保护。
+    const bool near_deep_wall = (raw_ocean_dist_px <= 230.0) && (ocean_ratio >= 0.14);
+    out.effective_water_dist_px = min_dist;
+    out.surf_shore_close = (min_dist <= 84.0);
+    out.tidal_deep_wall_close =
+        near_deep_wall && (min_dist <= 50.0) && !pier_any_nearby && !boulder_ahead && (side != OceanSide::None);
+    return out;
+}
+
+ScanLockOceanValidity evaluate_scan_lock_ocean_validity(
+    const ImageView& deep_mask_hud,
+    const ImageView& ext_mask_hud,
+    double raw_deep_ocean_ratio,
+    double seg_ocean_ratio,
+    bool on_tidal_flat,
+    double tidal_ratio,
+    double beach_sand_ratio,
+    double inland_grass_ratio,
+    double inland_snow_ratio,
+    double deep_confirm_min,
+    bool allow_seg_ratio_boost) {
+    ScanLockOceanValidity out{};
+    const bool strong_tidal = on_tidal_flat || (tidal_ratio >= 0.35);
+
+    if (strong_tidal) {
+        // 强浅滩下（如 tr=78%）拒绝仅凭 3%..8% 边角碎片海面误锁海岸方向。
+        const double min_deep = std::max(deep_confirm_min, 0.10);
+        const double min_seg = 0.09;
+        if (raw_deep_ocean_ratio < min_deep || seg_ocean_ratio < min_seg) {
+            out.rejected_weak_tidal_sliver = true;
+            return out;
+        }
+        if (beach_sand_ratio >= 0.35 && raw_deep_ocean_ratio < 0.12) {
+            out.rejected_weak_tidal_sliver = true;
+            return out;
+        }
+    } else {
+        const double confirm_r =
+            allow_seg_ratio_boost ? std::max(raw_deep_ocean_ratio, seg_ocean_ratio) : raw_deep_ocean_ratio;
+        if (confirm_r < deep_confirm_min) {
+            return out;
+        }
+    }
+
+    if ((inland_grass_ratio >= 0.30 || inland_snow_ratio >= 0.35) && raw_deep_ocean_ratio < 0.08) {
+        out.rejected_inland_facing = true;
+        return out;
+    }
+
+    const ImageView primary_v = !deep_mask_hud.empty() ? deep_mask_hud : ext_mask_hud;
+    if (!primary_v.empty() && primary_v.channels() == 1 && primary_v.width() > 2 && primary_v.height() > 2) {
+        const int w = primary_v.width();
+        const int h = primary_v.height();
+        const int upper_h = std::max(1, (h * 58) / 100);
+        int total_cnt = 0;
+        int upper_cnt = 0;
+        double sum_y = 0.0;
+        for (int y = 0; y < h; ++y) {
+            const std::uint8_t* r = primary_v.row(y);
+            for (int x = 0; x < w; ++x) {
+                if (r[x] > 127) {
+                    ++total_cnt;
+                    sum_y += static_cast<double>(y);
+                    if (y < upper_h) {
+                        ++upper_cnt;
+                    }
+                }
+            }
+        }
+        if (total_cnt > 0) {
+            out.ocean_cy_norm = (sum_y / static_cast<double>(total_cnt)) / static_cast<double>(h);
+            out.upper_ocean_ratio = static_cast<double>(upper_cnt) / static_cast<double>(w * upper_h);
+            // 海面完全落在画面底端（角色背后）而中上前方几乎无海时，角色实际面朝干沙滩/内陆，严禁锁侧。
+            if (out.ocean_cy_norm > 0.72 && out.upper_ocean_ratio < 0.025) {
+                out.rejected_ocean_behind_back = true;
+                return out;
+            }
+        }
+    }
+
+    if (strong_tidal) {
+        // 强浅滩下优先以纯深海掩膜判侧，防止白浪/浅水扩张扭曲海侧；双掩膜均无法定侧时严禁瞎猜。
+        OceanSide det = detect_ocean_side(deep_mask_hud);
+        if (det == OceanSide::None) {
+            det = detect_ocean_side(ext_mask_hud);
+        }
+        if (det == OceanSide::None) {
+            out.rejected_weak_tidal_sliver = true;
+            return out;
+        }
+        out.confirmed_side = det;
+    } else {
+        OceanSide det = detect_ocean_side(ext_mask_hud);
+        if (det == OceanSide::None) {
+            det = detect_ocean_side(deep_mask_hud);
+        }
+        out.confirmed_side = det;
+    }
+
+    out.valid = true;
+    return out;
+}
+
+SeawardReturnStepDecision evaluate_seaward_return_step(
+    bool on_tidal_flat,
+    double coast_ocean_ratio,
+    double raw_deep_ocean_ratio,
+    double front_ocean_ratio,
+    double ahead_corridor_water_ratio,
+    double beach_sand_ratio,
+    double effective_grass_ratio,
+    double inland_snow_ratio,
+    double initial_grass_ratio,
+    int step_idx,
+    bool has_contour_plan,
+    double raw_dist_px,
+    double surf_dist_px,
+    double target_max_ocean_dist_px,
+    bool has_steer_err,
+    bool on_1d_lane,
+    bool terrain_abort_hint) {
+    SeawardReturnStepDecision out{};
+    if (has_contour_plan) {
+        const bool tidal_far_or_weak =
+            on_tidal_flat &&
+            (raw_dist_px >= 250.0 || coast_ocean_ratio < 0.12 || raw_deep_ocean_ratio < 0.10);
+        out.effective_dist_px = tidal_far_or_weak ? raw_dist_px : std::min(raw_dist_px, surf_dist_px);
+    }
+
+    // 若向海归岸行走期间海面未现且草地/雪地持续高企或上升（如锁错侧冲入干沙滩/星草），立即止步防深入内陆；
+    // 从草地边缘正确向海回拉时草地会递减，不误触发早停。
+    const bool no_real_ocean = (raw_deep_ocean_ratio < 0.04 && coast_ocean_ratio < 0.05);
+    if (!on_tidal_flat && no_real_ocean) {
+        const bool grass_not_dropping = (effective_grass_ratio + 0.06 > initial_grass_ratio);
+        const bool grass_rising =
+            (effective_grass_ratio >= initial_grass_ratio + 0.06) && (effective_grass_ratio >= 0.16);
+        const bool deep_inland_stuck =
+            (step_idx >= 1) && (effective_grass_ratio >= 0.40 || inland_snow_ratio >= 0.35) && grass_not_dropping;
+        const bool sand_to_grass_drift =
+            (step_idx >= 2) && (beach_sand_ratio >= 0.40) && (effective_grass_ratio >= 0.18) &&
+            grass_not_dropping && (coast_ocean_ratio < 0.02);
+        const bool terrain_worsening =
+            (step_idx >= 1) && (grass_rising || (terrain_abort_hint && step_idx >= 2 && grass_not_dropping));
+        if (deep_inland_stuck || sand_to_grass_drift || terrain_worsening) {
+            out.abort_inland = true;
+            return out;
+        }
+    }
+
+    // 宽浅滩严禁仅凭 on_tidal_flat && oc>=3% 假判归岸，必须实测足够清晰的真实深海。
+    const bool tidal_real_ocean_ok = (coast_ocean_ratio >= 0.12 && raw_deep_ocean_ratio >= 0.10);
+    if (target_max_ocean_dist_px > 0.0) {
+        const bool dist_ok =
+            has_contour_plan && (out.effective_dist_px <= target_max_ocean_dist_px) &&
+            (!on_tidal_flat || tidal_real_ocean_ok);
+        const bool front_ok =
+            (front_ocean_ratio >= 0.28 || ahead_corridor_water_ratio >= 0.20) &&
+            (!on_tidal_flat || raw_deep_ocean_ratio >= 0.08);
+        out.reached_lane = dist_ok || front_ok;
+    } else {
+        const bool lane_ok =
+            has_steer_err && on_1d_lane && (coast_ocean_ratio >= 0.14) &&
+            (!on_tidal_flat || raw_deep_ocean_ratio >= 0.10);
+        const bool front_ok =
+            (front_ocean_ratio >= 0.28 || ahead_corridor_water_ratio >= 0.22) &&
+            (!on_tidal_flat || raw_deep_ocean_ratio >= 0.08);
+        out.reached_lane = lane_ok || front_ok;
+    }
+    return out;
+}
+
 // ---- 无依赖 3-DOF 码头几何控制数学 ----
 
 int pier_yaw_align_dx(double yaw_deg,

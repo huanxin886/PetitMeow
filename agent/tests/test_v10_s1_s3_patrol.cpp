@@ -9240,3 +9240,743 @@ PETIT_TEST(v10_r13_pier_phase2_no_reverse_deck_reject_and_ramp_uturn_guard) {
         }
     }
 }
+
+// ============================================================================
+// R14 回归 1（根因 1）：宽海葵滩腹地解除禁向海压制并正常向深海收敛，
+// 同时严格保留 R10 真贴深水空气墙保护（原+镜 L/R 对称）。
+// ============================================================================
+PETIT_TEST(v10_r14_wide_tidal_flat_unblocks_seaward_and_keeps_r10_wall_guard_lr) {
+    const std::filesystem::path preset_720 =
+        std::filesystem::path(PETIT_REPO_RESOURCE_DIR) / "presets" / "default_anchors.json";
+    EXPECT_TRUE(std::filesystem::exists(preset_720));
+    CoordMapper mapper(1280, 720);
+    EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+    // 1) 纯几何白盒矩阵（L/R 对称）：
+    for (const OceanSide side : {OceanSide::Left, OceanSide::Right}) {
+        // 1080P R1 L79 实测宽海葵湾腹地：tidal=1, raw=538px, gdist=45px, oc=6% -> 必须解除浅滩压制。
+        const auto far_l79 = evaluate_tidal_deep_wall_guard(true, 538.0, 45.0, 0.06, false, false, side);
+        EXPECT_TRUE(far_l79.far_from_deep_ocean);
+        EXPECT_FALSE(far_l79.surf_shore_close);
+        EXPECT_FALSE(far_l79.tidal_deep_wall_close);
+        EXPECT_NEAR(far_l79.effective_water_dist_px, 538.0, 1e-6);
+
+        // 边界：raw>=250px 或 oc<12% 均立即解除浅滩压制。
+        const auto far_raw = evaluate_tidal_deep_wall_guard(true, 250.0, 45.0, 0.20, false, false, side);
+        EXPECT_TRUE(far_raw.far_from_deep_ocean);
+        EXPECT_FALSE(far_raw.surf_shore_close);
+        EXPECT_FALSE(far_raw.tidal_deep_wall_close);
+
+        const auto far_oc = evaluate_tidal_deep_wall_guard(true, 180.0, 45.0, 0.11, false, false, side);
+        EXPECT_TRUE(far_oc.far_from_deep_ocean);
+        EXPECT_FALSE(far_oc.surf_shore_close);
+        EXPECT_FALSE(far_oc.tidal_deep_wall_close);
+
+        // R10 真贴深水空气墙：raw=150px (114..214px), gdist=44px, oc=25% (>=14%) -> 100% 保留保护。
+        const auto wall_r10 = evaluate_tidal_deep_wall_guard(true, 150.0, 44.0, 0.25, false, false, side);
+        EXPECT_FALSE(wall_r10.far_from_deep_ocean);
+        EXPECT_TRUE(wall_r10.surf_shore_close);
+        EXPECT_TRUE(wall_r10.tidal_deep_wall_close);
+        EXPECT_NEAR(wall_r10.effective_water_dist_px, 44.0, 1e-6);
+
+        const auto wall_edge = evaluate_tidal_deep_wall_guard(true, 214.0, 44.0, 0.14, false, false, side);
+        EXPECT_FALSE(wall_edge.far_from_deep_ocean);
+        EXPECT_TRUE(wall_edge.surf_shore_close);
+        EXPECT_TRUE(wall_edge.tidal_deep_wall_close);
+
+        // 过渡区 (230<raw<250, 0.12<=oc<0.14)：严禁 5° 反推内陆。
+        const auto trans = evaluate_tidal_deep_wall_guard(true, 240.0, 45.0, 0.13, false, false, side);
+        EXPECT_FALSE(trans.tidal_deep_wall_close);
+    }
+
+    auto make_tidal_scene = [](OceanSide side, double deep_dist_px, int frame_idx) {
+        Image img(1280, 720, PixelFormat::BGR24, 0);
+        const double deep_edge = (side == OceanSide::Left) ? (640.0 - deep_dist_px) : (640.0 + deep_dist_px);
+        const double aqua_edge = (side == OceanSide::Left) ? (640.0 - 44.0) : (640.0 + 44.0);
+        const double flat_far_edge = (side == OceanSide::Left) ? 1080.0 : 200.0;
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = 0; x < 1280; ++x) {
+                const bool is_deep = (side == OceanSide::Left) ? (static_cast<double>(x) < deep_edge)
+                                                               : (static_cast<double>(x) >= deep_edge);
+                const bool is_aqua = (side == OceanSide::Left)
+                                         ? (!is_deep && static_cast<double>(x) < aqua_edge)
+                                         : (!is_deep && static_cast<double>(x) >= aqua_edge);
+                const bool is_flat = (side == OceanSide::Left)
+                                         ? (!is_deep && !is_aqua && static_cast<double>(x) < flat_far_edge)
+                                         : (!is_deep && !is_aqua && static_cast<double>(x) >= flat_far_edge);
+                if (is_deep) {
+                    row[x * 3 + 0] = 192; row[x * 3 + 1] = 124; row[x * 3 + 2] = 20;
+                } else if (is_aqua) {
+                    row[x * 3 + 0] = 112; row[x * 3 + 1] = 178; row[x * 3 + 2] = 62;
+                } else if (is_flat) {
+                    row[x * 3 + 0] = 74;  row[x * 3 + 1] = 170; row[x * 3 + 2] = 84;
+                } else {
+                    row[x * 3 + 0] = 148; row[x * 3 + 1] = 186; row[x * 3 + 2] = 214;
+                }
+            }
+        }
+        const int dy_scroll = frame_idx * 24;
+        const int land_x0 = (side == OceanSide::Left) ? 660 : 320;
+        for (int i = 0; i < 16; ++i) {
+            const int raw_y = i * 42 + dy_scroll;
+            const int wrap_id = raw_y / 540;
+            const int mx = land_x0 + ((i * 67 + wrap_id * 31) % 300);
+            const int my = 70 + (raw_y % 540);
+            const int lum = 112 + ((i + wrap_id) * 11) % 44;
+            img.fill_rect_bgr({mx, my, 26, 20},
+                              static_cast<std::uint8_t>(lum + 4),
+                              static_cast<std::uint8_t>(lum),
+                              static_cast<std::uint8_t>(lum - 4));
+            img.fill_rect_bgr({mx + 6, my + 5, 10, 8}, 64, 62, 60);
+        }
+        return img;
+    };
+
+    auto run_closed_loop = [&](OceanSide side, double deep_dist_px) {
+        RecordingClock clock;
+        struct Sim {
+            int frames = 0;
+            int samples = 0;
+            int seaward_hits = 0;
+            int seaward_violations = 0;
+            double max_sea_deg = -999.0;
+            double sum_sea_deg = 0.0;
+        } sim;
+
+        const Point jc = mapper.point("joystick_center");
+        struct Backend final : public ITouchBackend {
+            Backend(Sim& s, Point jc_pt, OceanSide sd) : sim_(s), jc_(jc_pt), side_(sd) {}
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int ct, int x, int y, int) override {
+                if (ct == VirtualJoystick::kMoveContact) {
+                    const double dx = static_cast<double>(x - jc_.x);
+                    const double dy = static_cast<double>(y - jc_.y);
+                    if (std::hypot(dx, dy) >= 20.0) {
+                        const double ang = std::atan2(dy, dx);
+                        constexpr double kFwdA = -VirtualJoystick::kPi * 0.5;
+                        double sr = (side_ == OceanSide::Left) ? (kFwdA - ang) : (ang - kFwdA);
+                        while (sr > VirtualJoystick::kPi) sr -= 2.0 * VirtualJoystick::kPi;
+                        while (sr < -VirtualJoystick::kPi) sr += 2.0 * VirtualJoystick::kPi;
+                        const double sd = sr * 180.0 / VirtualJoystick::kPi;
+                        sim_.max_sea_deg = std::max(sim_.max_sea_deg, sd);
+                        sim_.sum_sea_deg += sd;
+                        ++sim_.samples;
+                        if (sd >= 8.0) ++sim_.seaward_hits;
+                        if (sd > 0.5) ++sim_.seaward_violations;
+                    }
+                }
+                return true;
+            }
+            bool touch_up(int) override { return true; }
+            Sim& sim_;
+            Point jc_;
+            OceanSide side_;
+        } backend(sim, jc, side);
+
+        struct Frames final : public IFrameSource {
+            Frames(Sim& s, OceanSide sd, double dist, std::function<Image(OceanSide, double, int)> fn)
+                : sim_(s), side_(sd), dist_(dist), fn_(std::move(fn)) {}
+            Result<Image> capture() override {
+                const int idx = sim_.frames++;
+                // 开局前 2 帧给出常规浅滩锁定侧别，随后切入目标海距（510px 宽滩腹地或 150px 真近深水墙）。
+                const double d = (idx < 2) ? 160.0 : dist_;
+                return Result<Image>::success(fn_(side_, d, idx));
+            }
+            Sim& sim_;
+            OceanSide side_;
+            double dist_;
+            std::function<Image(OceanSide, double, int)> fn_;
+        } frames(sim, side, deep_dist_px, make_tidal_scene);
+
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        AlwaysIdleHudProbe hud;
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.is_stopping = [&]() { return sim.frames >= 14; };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"sprint_mode":"smart","use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+        EXPECT_EQ(res.turnarounds, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+        return sim;
+    };
+
+    // 2) 全闭环宽海葵滩腹地（raw≈380px >= 250px, oc≈10..11% < 12%, gdist≈44px）：L/R 均解除浅滩压制并主动向深海收敛！
+    double far_mean_l = 0.0;
+    double far_mean_r = 0.0;
+    for (const OceanSide side : {OceanSide::Left, OceanSide::Right}) {
+        const auto sim = run_closed_loop(side, 380.0);
+        EXPECT_TRUE(sim.samples >= 6);
+        EXPECT_TRUE(sim.seaward_hits >= 4);
+        const double mean_deg = sim.sum_sea_deg / static_cast<double>(sim.samples);
+        EXPECT_TRUE(mean_deg >= 10.0);
+        if (side == OceanSide::Left) far_mean_l = mean_deg;
+        else far_mean_r = mean_deg;
+    }
+    EXPECT_NEAR(far_mean_l, far_mean_r, 3.0);
+
+    // 3) 全闭环 R10 真贴深水空气墙（raw=150px, oc≈25%, gdist≈44px）：L/R 均保持 0 向海压弯防撞！
+    double wall_mean_l = 0.0;
+    double wall_mean_r = 0.0;
+    for (const OceanSide side : {OceanSide::Left, OceanSide::Right}) {
+        const auto sim = run_closed_loop(side, 150.0);
+        EXPECT_TRUE(sim.samples >= 6);
+        EXPECT_EQ(sim.seaward_violations, 0);
+        EXPECT_TRUE(sim.max_sea_deg <= 0.5);
+        const double mean_deg = sim.sum_sea_deg / static_cast<double>(sim.samples);
+        EXPECT_TRUE(mean_deg >= -9.0 && mean_deg <= 0.5);
+        if (side == OceanSide::Left) wall_mean_l = mean_deg;
+        else wall_mean_r = mean_deg;
+    }
+    EXPECT_NEAR(wall_mean_l, wall_mean_r, 1.0);
+}
+
+// ============================================================================
+// R14 回归 2（根因 2）：平视扫海拒绝强浅滩弱碎片/背面海面误锁，
+// 且 return_seaward_after_bypass 严禁凭 saw_tidal_flat + oc=3% 假判归岸成功。
+// ============================================================================
+PETIT_TEST(v10_r14_scan_lock_and_return_seaward_reject_weak_tidal_and_inland_grass_lr) {
+    // 1) evaluate_scan_lock_ocean_validity 白盒正负例（L/R 对称）：
+    Image left_full(320, 180, 1, 0);
+    Image right_full(320, 180, 1, 0);
+    for (int y = 0; y < 180; ++y) {
+        for (int x = 0; x < 120; ++x) left_full.row(y)[x] = 255;
+        for (int x = 200; x < 320; ++x) right_full.row(y)[x] = 255;
+    }
+    Image bottom_only(320, 180, 1, 0);
+    for (int y = 142; y < 180; ++y) {
+        for (int x = 180; x < 320; ++x) bottom_only.row(y)[x] = 255;
+    }
+
+    // 负例 A：1080P R1 L85 (tidal=1, tr=78%, oc=3%, deep=5%) 与 L91 (oc=8%, deep=13%, tr=77%) 均拒锁。
+    const auto weak_l85 = evaluate_scan_lock_ocean_validity(
+        right_full.view(), right_full.view(), 0.05, 0.03, true, 0.78, 0.25, 0.0, 0.0, 0.025, true);
+    EXPECT_FALSE(weak_l85.valid);
+    EXPECT_TRUE(weak_l85.rejected_weak_tidal_sliver);
+
+    const auto weak_l91 = evaluate_scan_lock_ocean_validity(
+        right_full.view(), right_full.view(), 0.13, 0.08, true, 0.77, 0.30, 0.0, 0.0, 0.025, true);
+    EXPECT_FALSE(weak_l91.valid);
+    EXPECT_TRUE(weak_l91.rejected_weak_tidal_sliver);
+
+    // 负例 B：海面完全落在画面底端（角色背后，cy>0.72 且上半区几乎无海）-> 拒锁。
+    const auto back_sea = evaluate_scan_lock_ocean_validity(
+        bottom_only.view(), bottom_only.view(), 0.15, 0.15, false, 0.0, 0.50, 0.0, 0.0, 0.04, true);
+    EXPECT_FALSE(back_sea.valid);
+    EXPECT_TRUE(back_sea.rejected_ocean_behind_back);
+
+    // 负例 C：面朝内陆草地（gr=0.55, deep=0.02）-> 拒锁。
+    const auto grass_face = evaluate_scan_lock_ocean_validity(
+        right_full.view(), right_full.view(), 0.02, 0.05, false, 0.0, 0.10, 0.55, 0.0, 0.025, true);
+    EXPECT_FALSE(grass_face.valid);
+    EXPECT_TRUE(grass_face.rejected_inland_facing);
+
+    // 正例：真实开阔深海（L/R 镜像对称）-> 准确锁侧。
+    const auto ok_l = evaluate_scan_lock_ocean_validity(
+        left_full.view(), left_full.view(), 0.25, 0.25, true, 0.28, 0.05, 0.0, 0.0, 0.10, true);
+    EXPECT_TRUE(ok_l.valid);
+    EXPECT_EQ(ok_l.confirmed_side, OceanSide::Left);
+
+    const auto ok_r = evaluate_scan_lock_ocean_validity(
+        right_full.view(), right_full.view(), 0.25, 0.25, true, 0.28, 0.05, 0.0, 0.0, 0.10, true);
+    EXPECT_TRUE(ok_r.valid);
+    EXPECT_EQ(ok_r.confirmed_side, OceanSide::Right);
+
+    // 2) evaluate_seaward_return_step 白盒矩阵：
+    // 宽浅滩 oc=3%, deep=5%, raw=462px, surf=45px -> 严禁假判归岸成功！
+    const auto fake_tidal = evaluate_seaward_return_step(
+        true, 0.03, 0.05, 0.0, 0.0, 0.35, 0.0, 0.0, 0.0, 0, true, 462.0, 45.0, 80.0, false, false, false);
+    EXPECT_FALSE(fake_tidal.reached_lane);
+    EXPECT_NEAR(fake_tidal.effective_dist_px, 462.0, 1e-6);
+
+    // 走入干沙滩 + 星草上升 -> 立即止步！
+    const auto into_grass = evaluate_seaward_return_step(
+        false, 0.0, 0.0, 0.0, 0.0, 0.65, 0.22, 0.0, 0.0, 2, false, 1e9, 1e9, 80.0, false, false, false);
+    EXPECT_TRUE(into_grass.abort_inland);
+    EXPECT_FALSE(into_grass.reached_lane);
+
+    // 从草地边缘正确向海回拉（草地下降）-> 不误止步！
+    const auto out_of_grass = evaluate_seaward_return_step(
+        false, 0.02, 0.02, 0.0, 0.0, 0.40, 0.14, 0.0, 0.28, 1, false, 1e9, 1e9, 80.0, false, false, false);
+    EXPECT_FALSE(out_of_grass.abort_inland);
+
+    // 浅滩真正看到清晰深海并收敛至 <=80px -> 确认归岸。
+    const auto real_tidal = evaluate_seaward_return_step(
+        true, 0.18, 0.15, 0.05, 0.02, 0.10, 0.0, 0.0, 0.0, 1, true, 70.0, 44.0, 80.0, false, false, false);
+    EXPECT_TRUE(real_tidal.reached_lane);
+    EXPECT_FALSE(real_tidal.abort_inland);
+
+    // 3) 闭环验证：lost_coast_streak==3 在宽浅滩（on_tidal_flat=true, oc≈2.5%..3.5%）触发 return_seaward_after_bypass 时，
+    //    严禁凭 saw_tidal_flat && oc>=3% 立刻假判成功并连续循环叠加 align_dx 推入内陆！
+    const std::filesystem::path preset_720 =
+        std::filesystem::path(PETIT_REPO_RESOURCE_DIR) / "presets" / "default_anchors.json";
+    EXPECT_TRUE(std::filesystem::exists(preset_720));
+
+    auto make_clear_coast = [](OceanSide side) {
+        Image img(1280, 720, PixelFormat::BGR24, 0);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = 0; x < 1280; ++x) {
+                const bool is_oc = (side == OceanSide::Left) ? (x < 460) : (x >= 820);
+                if (is_oc) { row[x * 3 + 0] = 200; row[x * 3 + 1] = 128; row[x * 3 + 2] = 20; }
+                else { row[x * 3 + 0] = 150; row[x * 3 + 1] = 186; row[x * 3 + 2] = 212; }
+            }
+        }
+        return img;
+    };
+    auto make_dry_sand = []() {
+        Image img(1280, 720, PixelFormat::BGR24, 0);
+        img.fill_bgr(150, 186, 212);
+        return img;
+    };
+    auto make_weak_tidal_sliver = [](OceanSide side) {
+        // 构造晴天连通海葵浅滩（on_tidal_flat=true）+ 弱深海边角带 (oc∈[3%, 8%))：
+        // 旧版 return_seaward_after_bypass 会因 saw_tidal_flat && oc>=3% 立刻假判归岸成功，
+        // R14 必须拒绝假成功并升级至平视扫海且同样拒绝弱碎片误锁。
+        Image img(1280, 720, PixelFormat::BGR24, 0);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = 0; x < 1280; ++x) {
+                const bool tiny_deep =
+                    (y >= 190 && y < 410) &&
+                    ((side == OceanSide::Left) ? (x >= 140 && x < 260) : (x >= 1020 && x < 1140));
+                const bool aqua_bridge =
+                    !tiny_deep && ((side == OceanSide::Left) ? (x < 596) : (x >= 684));
+                if (tiny_deep) {
+                    row[x * 3 + 0] = 192; row[x * 3 + 1] = 124; row[x * 3 + 2] = 20;
+                } else if (aqua_bridge) {
+                    row[x * 3 + 0] = 112; row[x * 3 + 1] = 178; row[x * 3 + 2] = 62;
+                } else {
+                    row[x * 3 + 0] = 74;  row[x * 3 + 1] = 170; row[x * 3 + 2] = 84;
+                }
+            }
+        }
+        return img;
+    };
+
+    for (const OceanSide side : {OceanSide::Left, OceanSide::Right}) {
+        RecordingClock clock;
+        CoordMapper mapper(1280, 720);
+        EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+        const Image lost_sand = make_dry_sand();
+        const Image ret_tidal = make_weak_tidal_sliver(side);
+        const CoastalSceneSegment sc_ret = segment_coastal_scene(ret_tidal.view(), nullptr, &mapper, false);
+        EXPECT_TRUE(sc_ret.on_tidal_flat);
+        EXPECT_TRUE(sc_ret.ocean.ocean_ratio >= 0.03 && sc_ret.ocean.ocean_ratio < 0.08);
+
+        struct ReturnSim {
+            int frames = 0;
+            bool in_return_seaward = false;
+            int tidal_return_logs = 0;
+            int raised_scan_logs = 0;
+            int false_relock_logs = 0;
+        } sim;
+
+        RecordingTouchBackend backend;
+        struct Frames final : public IFrameSource {
+            Frames(ReturnSim& s, Image init_c, Image lost_s, Image ret_t)
+                : sim_(s), init_(std::move(init_c)), lost_(std::move(lost_s)), ret_(std::move(ret_t)) {}
+            Result<Image> capture() override {
+                const int f = sim_.frames++;
+                if (f < 2) return Result<Image>::success(init_.clone());
+                if (sim_.in_return_seaward) return Result<Image>::success(ret_.clone());
+                return Result<Image>::success(lost_.clone());
+            }
+            ReturnSim& sim_;
+            Image init_;
+            Image lost_;
+            Image ret_;
+        } frames(sim, make_clear_coast(side), lost_sand.clone(), ret_tidal.clone());
+
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        AlwaysIdleHudProbe hud;
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view l) {
+            if (l.find("向深水侧轻切重锁水线") != std::string::npos ||
+                l.find("主动向海侧/浅滩切入重锁海岸") != std::string::npos) {
+                ++sim.tidal_return_logs;
+                sim.in_return_seaward = true;
+            }
+            if (l.find("切平视视角") != std::string::npos) {
+                sim.in_return_seaward = false;
+                ++sim.raised_scan_logs;
+            }
+            if (l.find("丢海平视扫海重新锁定海岸") != std::string::npos) {
+                ++sim.false_relock_logs;
+            }
+        };
+        ctx.is_stopping = [&]() { return sim.frames >= 120 || sim.raised_scan_logs >= 1; };
+
+        (void)run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"continuous_sprint":false,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+        EXPECT_TRUE(sim.tidal_return_logs == 1);
+        EXPECT_TRUE(sim.raised_scan_logs >= 1);
+        EXPECT_EQ(sim.false_relock_logs, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+    }
+}
+
+// ============================================================================
+// R14 回归 3（根因 3）：completely_inland 180° 折返在纯无海草地帧序列下
+// 严禁 Rollback/回正清零成 0px，实打实转足 ~180° 并沿新正前方试探返岸（L/R 对称）。
+// ============================================================================
+PETIT_TEST(v10_r14_completely_inland_180_retreat_no_zero_px_rollback_and_probe_lr) {
+    const std::filesystem::path preset_720 =
+        std::filesystem::path(PETIT_REPO_RESOURCE_DIR) / "presets" / "default_anchors.json";
+    EXPECT_TRUE(std::filesystem::exists(preset_720));
+
+    auto make_coast = [](OceanSide side) {
+        Image img(1280, 720, PixelFormat::BGR24, 0);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = 0; x < 1280; ++x) {
+                const bool is_oc = (side == OceanSide::Left) ? (x < 460) : (x >= 820);
+                if (is_oc) { row[x * 3 + 0] = 202; row[x * 3 + 1] = 126; row[x * 3 + 2] = 20; }
+                else { row[x * 3 + 0] = 148; row[x * 3 + 1] = 184; row[x * 3 + 2] = 212; }
+            }
+        }
+        return img;
+    };
+    Image pure_grass(1280, 720, PixelFormat::BGR24, 0);
+    pure_grass.fill_bgr(44, 152, 64);
+
+    // 覆盖常规无海草地（force_servo_timeout=false）与慢帧伺服 5s 超时无海草地（force_servo_timeout=true）双场景。
+    for (const bool force_servo_timeout : {false, true}) {
+        double yaw_l = 0.0;
+        double yaw_r = 0.0;
+        for (const OceanSide start_side : {OceanSide::Left, OceanSide::Right}) {
+            const OceanSide opp_side = (start_side == OceanSide::Left) ? OceanSide::Right : OceanSide::Left;
+            RecordingClock clock;
+            CoordMapper mapper(1280, 720);
+            EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+            const Point jc = mapper.point("joystick_center");
+
+            struct InlandSim {
+                int frames = 0;
+                bool in_uturn = false;
+                bool uturn_done = false;
+                bool saw_zero_px_fail = false;
+                bool saw_probe_walk_log = false;
+                bool saw_relock_after_probe = false;
+                bool forced_timeout = false;
+                bool cam_down = false;
+                int cam_last_x = 0;
+                double uturn_net_dx = 0.0;
+                double yaw_at_turn_done = 0.0;
+                int reported_yaw_px = -1;
+                int fwd_probe_moves = 0;
+            } sim;
+
+            struct Backend final : public ITouchBackend {
+                Backend(InlandSim& s, RecordingClock& c, Point jc_pt, bool force_to)
+                    : sim_(s), clk_(c), jc_(jc_pt), force_to_(force_to) {}
+                bool click(int, int, int, int) override { return true; }
+                bool swipe(int, int, int, int, int, int, int) override { return true; }
+                bool touch_down(int ct, int x, int y, int) override {
+                    if (ct == VirtualJoystick::kCameraContact) {
+                        sim_.cam_down = true;
+                        sim_.cam_last_x = x;
+                    } else if (ct == VirtualJoystick::kMoveContact && sim_.uturn_done) {
+                        if ((y - jc_.y) < -20) ++sim_.fwd_probe_moves;
+                    }
+                    return true;
+                }
+                bool touch_move(int ct, int x, int y, int) override {
+                    if (ct == VirtualJoystick::kCameraContact && sim_.cam_down) {
+                        const double dx = static_cast<double>(x - sim_.cam_last_x);
+                        if (sim_.in_uturn) {
+                            sim_.uturn_net_dx += dx;
+                            if (force_to_ && !sim_.forced_timeout && std::abs(sim_.uturn_net_dx) >= 500.0) {
+                                sim_.forced_timeout = true;
+                                clk_.advance(5.2);
+                            }
+                        }
+                        sim_.cam_last_x = x;
+                    } else if (ct == VirtualJoystick::kMoveContact && sim_.uturn_done) {
+                        if ((y - jc_.y) < -20) ++sim_.fwd_probe_moves;
+                    }
+                    return true;
+                }
+                bool touch_up(int ct) override {
+                    if (ct == VirtualJoystick::kCameraContact) sim_.cam_down = false;
+                    return true;
+                }
+                InlandSim& sim_;
+                RecordingClock& clk_;
+                Point jc_;
+                bool force_to_;
+            } backend(sim, clock, jc, force_servo_timeout);
+
+            struct Frames final : public IFrameSource {
+                Frames(InlandSim& s, RecordingClock& c, bool slow_cap, Image init_c, Image opp_c, Image gr)
+                    : sim_(s), clk_(c), slow_cap_(slow_cap), init_(std::move(init_c)), opp_(std::move(opp_c)), gr_(std::move(gr)) {}
+                Result<Image> capture() override {
+                    const int f = sim_.frames++;
+                    if (slow_cap_ && sim_.in_uturn) {
+                        clk_.advance(0.35);
+                    }
+                    if (f < 2) return Result<Image>::success(init_.clone());
+                    // 180° 折返完成并向前试探走回 >=2 步后，走出星草重见对侧真实海岸线。
+                    if (sim_.uturn_done && sim_.fwd_probe_moves >= 2) {
+                        return Result<Image>::success(opp_.clone());
+                    }
+                    return Result<Image>::success(gr_.clone());
+                }
+                InlandSim& sim_;
+                RecordingClock& clk_;
+                bool slow_cap_;
+                Image init_;
+                Image opp_;
+                Image gr_;
+            } frames(sim, clock, force_servo_timeout, make_coast(start_side), make_coast(opp_side), pure_grass.clone());
+
+            TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+            AlwaysIdleHudProbe hud;
+            TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &touch;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.hud_probe = &hud;
+            ctx.log = [&](std::string_view l) {
+                if (l.find("视野内彻底无海面") != std::string::npos) {
+                    sim.in_uturn = true;
+                    sim.uturn_net_dx = 0.0;
+                }
+                if (l.find("掉头未完成") != std::string::npos) {
+                    sim.saw_zero_px_fail = true;
+                }
+                if (l.find("海岸掉头完成") != std::string::npos ||
+                    l.find("内陆彻底无海强制完成 180° 折返") != std::string::npos) {
+                    sim.in_uturn = false;
+                    sim.uturn_done = true;
+                    sim.yaw_at_turn_done = sim.uturn_net_dx;
+                    const std::string s(l);
+                    const auto p = s.find("净偏航 ");
+                    if (p != std::string::npos) {
+                        const auto a = p + std::string("净偏航 ").size();
+                        const auto b = s.find("px", a);
+                        if (b != std::string::npos) {
+                            sim.reported_yaw_px = std::stoi(s.substr(a, b - a));
+                        }
+                    }
+                }
+                if (l.find("180° 折返后沿新正前方试探走出内陆草地返岸") != std::string::npos) {
+                    sim.saw_probe_walk_log = true;
+                }
+                if (l.find("180° 折返走出内陆重锁海岸") != std::string::npos) {
+                    sim.saw_relock_after_probe = true;
+                }
+            };
+            ctx.is_stopping = [&]() { return sim.frames >= 260 || sim.saw_relock_after_probe; };
+
+            const auto res = run_coastal_fishing_from_json(
+                ctx,
+                R"({"patrol_only":true,"use_map":false,"continuous_sprint":false,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+            EXPECT_FALSE(sim.saw_zero_px_fail);
+            EXPECT_TRUE(sim.uturn_done);
+            EXPECT_TRUE(res.turnarounds >= 1);
+            EXPECT_TRUE(sim.saw_probe_walk_log);
+            EXPECT_TRUE(sim.saw_relock_after_probe);
+            EXPECT_TRUE(sim.reported_yaw_px >= 1500 && sim.reported_yaw_px <= 1700);
+            EXPECT_TRUE(std::abs(sim.yaw_at_turn_done) >= 1500.0 && std::abs(sim.yaw_at_turn_done) <= 1700.0);
+            EXPECT_EQ(touch.active_count(), 0);
+
+            if (start_side == OceanSide::Left) {
+                EXPECT_TRUE(sim.yaw_at_turn_done < 0.0);
+                yaw_l = sim.yaw_at_turn_done;
+            } else {
+                EXPECT_TRUE(sim.yaw_at_turn_done > 0.0);
+                yaw_r = sim.yaw_at_turn_done;
+            }
+        }
+        // L/R 净偏航严格反号且幅度镜像对称。
+        EXPECT_NEAR(std::abs(yaw_l), std::abs(yaw_r), 30.0);
+    }
+}
+
+// ============================================================================
+// R14 回归 4（根因 4）：use_map=false 连续纯草地彻底失海时，
+// 执行有界折返探海并在安全上限内优雅退出（绝不陷入 >200s 无限原地空转）。
+// ============================================================================
+PETIT_TEST(v10_r14_use_map_false_pure_grass_bounded_probe_and_graceful_exit) {
+    const std::filesystem::path preset_720 =
+        std::filesystem::path(PETIT_REPO_RESOURCE_DIR) / "presets" / "default_anchors.json";
+    EXPECT_TRUE(std::filesystem::exists(preset_720));
+
+    RecordingClock clock;
+    RecordingTouchBackend backend;
+    TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+    AlwaysIdleHudProbe hud;
+
+    Image pure_grass = make_world_frame(false, false);
+    int frame_cnt = 0;
+    struct PureGrassFrames final : public IFrameSource {
+        PureGrassFrames(Image img, int& cnt, RecordingClock& c) : img_(std::move(img)), cnt_(cnt), clk_(c) {}
+        Result<Image> capture() override {
+            ++cnt_;
+            clk_.advance(0.15); // 模拟真实推理帧间隔
+            return Result<Image>::success(img_.clone());
+        }
+        Image img_;
+        int& cnt_;
+        RecordingClock& clk_;
+    } frames(pure_grass.clone(), frame_cnt, clock);
+
+    std::vector<std::string> logs;
+    int probe_logs = 0;
+    int graceful_exit_logs = 0;
+    const double t_start = clock.now_s();
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.log = [&](std::string_view l) {
+        logs.emplace_back(l);
+        if (l.find("执行有界折返探海") != std::string::npos) ++probe_logs;
+        if (l.find("优雅停止巡海防无限空转") != std::string::npos) ++graceful_exit_logs;
+    };
+    // 绝不手动停止（仅设 2500 帧保险上限），验证任务自身在有界上限内优雅结束。
+    ctx.is_stopping = [&]() { return frame_cnt >= 2500; };
+
+    const auto res = run_coastal_fishing_from_json(
+        ctx,
+        R"({"patrol_only":true,"use_map":false,"continuous_sprint":false,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":25.0})");
+    const double elapsed_s = clock.now_s() - t_start;
+
+    EXPECT_FALSE(res.ok);
+    EXPECT_EQ(res.error_code, std::string("COAST_LOST_NO_MAP"));
+    EXPECT_TRUE(probe_logs >= 1 && probe_logs <= 2);
+    EXPECT_EQ(graceful_exit_logs, 1);
+    EXPECT_TRUE(frame_cnt < 1500);
+    EXPECT_TRUE(elapsed_s < 160.0); // 严禁 >200s 假活空转
+    EXPECT_EQ(touch.active_count(), 0);
+    for (const auto& ev : backend.events) {
+        if (ev.kind == "click" || ev.kind == "down") {
+            EXPECT_FALSE(ev.x >= 1060 && ev.y <= 180); // use_map=false 零地图点击
+        }
+    }
+    for (const auto& l : logs) {
+        EXPECT_EQ(l.find("启用地图寻路返回海边"), std::string::npos);
+    }
+}
+
+// ============================================================================
+// R14 回归 5（实帧 ONNX 验证）：真实 coastal_seg.onnx 跑 1080P R1 关键实帧
+// (t0130s/t0142s/t0157s/t0193s/t0206s/t0245s 原+镜)，本地无 artifacts 自动跳过。
+// ============================================================================
+PETIT_TEST(v10_r14_real_1080p_r1_frames_onnx_before_after_verification) {
+    const std::filesystem::path res_dir(PETIT_REPO_RESOURCE_DIR);
+    const std::filesystem::path seg_model = res_dir / "model" / "coastal" / "coastal_seg.onnx";
+    const std::filesystem::path preset_720 = res_dir / "presets" / "default_anchors.json";
+    const std::filesystem::path repo_root = res_dir.parent_path().parent_path();
+    const std::filesystem::path r1_frames =
+        repo_root / "artifacts" / "Next-Live-20261213" / "stage-g-1080p-r1" / "frames";
+
+    if (!std::filesystem::is_regular_file(seg_model) || !OrtRuntime::instance().available() ||
+        !std::filesystem::is_regular_file(r1_frames / "stage-g-1080p-r1_t0130s_masked.png") ||
+        !std::filesystem::is_regular_file(r1_frames / "stage-g-1080p-r1_t0245s_masked.png")) {
+        return;
+    }
+
+    CoastalAiBundle ai;
+    std::string err;
+    EXPECT_TRUE(ai.segmenter.load(seg_model, 2, &err));
+    EXPECT_TRUE(ai.segmenter.ready());
+
+    CoordMapper mapper(1280, 720);
+    EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+    auto flip_h = [](const ImageView& src) {
+        Image dst(src.width(), src.height(), src.channels(), 0);
+        const int ch = src.channels();
+        for (int y = 0; y < src.height(); ++y) {
+            const auto* sr = src.row(y);
+            auto* dr = dst.row(y);
+            for (int x = 0; x < src.width(); ++x) {
+                const int rx = src.width() - 1 - x;
+                for (int c = 0; c < ch; ++c) dr[rx * ch + c] = sr[x * ch + c];
+            }
+        }
+        return dst;
+    };
+
+    auto eval_frame = [&](const std::string& tag, bool mirror) {
+        auto loaded = load_png_file(r1_frames / ("stage-g-1080p-r1_" + tag + "_masked.png"));
+        EXPECT_TRUE(loaded.ok() && !loaded.value.empty());
+        Image f720 = resize(loaded.value.view(), 1280, 720, InterpMode::Area);
+        Image img = mirror ? flip_h(f720.view()) : std::move(f720);
+        const CoastalSceneSegment sc = segment_coastal_scene(img.view(), &ai.segmenter, &mapper, true);
+        EXPECT_TRUE(sc.used_coastal_seg_onnx);
+        const ImageView deep_v =
+            sc.raw_deep_mask_small.empty() ? sc.ocean.mask_small.view() : sc.raw_deep_mask_small.view();
+        const Image ext = extend_ocean_with_surf(img.view(), deep_v, sc.pier_mask_small.view());
+        const Image deep_hud = petit::coastal::CoastalContourTracker::apply_mobile_hud_mask(deep_v, &mapper);
+        const Image ext_hud = petit::coastal::CoastalContourTracker::apply_mobile_hud_mask(ext.view(), &mapper);
+        const ScanLockOceanValidity lock_val = evaluate_scan_lock_ocean_validity(
+            deep_hud.view(), ext_hud.view(),
+            sc.raw_deep_ocean_ratio, sc.ocean.ocean_ratio,
+            sc.on_tidal_flat, sc.tidal_ratio,
+            sc.beach_sand_ratio, sc.inland_grass_ratio, sc.inland_snow_ratio,
+            /*deep_confirm_min=*/0.045, /*allow_seg_ratio_boost=*/true);
+        const auto ca = analyze_coastline(ext_hud.view(), mirror ? OceanSide::Right : OceanSide::Left, 50.0);
+        const SeawardReturnStepDecision ret_step = evaluate_seaward_return_step(
+            sc.on_tidal_flat, ca.ocean_ratio, sc.raw_deep_ocean_ratio,
+            ca.front_ocean_ratio, ca.ahead_corridor_water_ratio,
+            sc.beach_sand_ratio, sc.inland_grass_ratio, sc.inland_snow_ratio,
+            /*initial_grass_ratio=*/0.0, /*step_idx=*/2, false, 1e9, 1e9, 80.0, false, false,
+            detail::should_abort_inland_bypass_for_terrain(img.view(), sc, ca.ocean_ratio, false));
+        return std::tuple{sc, lock_val, ret_step};
+    };
+
+    // t0130s（原+镜）：真海面清晰可见 -> 准确锁 L/R 镜像对称。
+    for (const bool mir : {false, true}) {
+        const auto [sc, lv, rs] = eval_frame("t0130s", mir);
+        (void)rs;
+        EXPECT_TRUE(sc.raw_deep_ocean_ratio >= 0.20);
+        EXPECT_TRUE(lv.valid);
+        EXPECT_EQ(lv.confirmed_side, mir ? OceanSide::Right : OceanSide::Left);
+    }
+
+    // t0142s / t0157s（原+镜）：宽绿海葵滩无真深海 -> 扫海 100% 拒锁，且 return_seaward 绝不假判归岸！
+    for (const std::string tag : {"t0142s", "t0157s"}) {
+        for (const bool mir : {false, true}) {
+            const auto [sc, lv, rs] = eval_frame(tag, mir);
+            EXPECT_TRUE(sc.on_tidal_flat);
+            EXPECT_FALSE(lv.valid);
+            EXPECT_TRUE(lv.rejected_weak_tidal_sliver);
+            EXPECT_FALSE(rs.reached_lane);
+        }
+    }
+
+    // t0193s / t0206s / t0245s（原+镜）：干沙滩向星草/深内陆草地 -> 扫海 100% 拒锁，且 return_seaward 立刻早停！
+    for (const std::string tag : {"t0193s", "t0206s", "t0245s"}) {
+        for (const bool mir : {false, true}) {
+            const auto [sc, lv, rs] = eval_frame(tag, mir);
+            (void)sc;
+            EXPECT_FALSE(lv.valid);
+            EXPECT_FALSE(rs.reached_lane);
+            EXPECT_TRUE(rs.abort_inland);
+        }
+    }
+}

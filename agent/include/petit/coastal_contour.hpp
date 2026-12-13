@@ -258,6 +258,75 @@ bool is_pier_guarded_walk_blocked(const PierObstacleState& pier);
 // 绕桥失败准备掉头前的近距木码头坡道口判定：命中时禁止紧贴坡口原地 180° 掉头把脸转成正对上坡。
 bool is_pier_close_before_uturn(const PierObstacleState& pier);
 
+// ---- R14 宽海葵滩空气墙上界、平视扫海锁侧校验与归岸早停纯几何判定 ----
+
+struct TidalDeepWallGuardDecision {
+    bool far_from_deep_ocean = false;   // 宽浅滩腹地已远离真深水 (raw>=250px 或 oc<12%)，解除禁向海压制
+    bool surf_shore_close = false;      // 近岸或真近深水保护区（禁止叠加向海收敛/压弯）
+    bool tidal_deep_wall_close = false; // 真贴浅滩深水空气墙（raw<=230px 且 oc>=14% 且 gdist<=50px）
+    double effective_water_dist_px = 0.0;
+};
+
+// 严格区分「真贴深水空气墙 (raw<=230px, oc>=14%, gdist<=50px)」与「宽海葵滩腹地远离深水 (raw>=250px || oc<12%)」。
+TidalDeepWallGuardDecision evaluate_tidal_deep_wall_guard(
+    bool on_tidal_flat,
+    double raw_ocean_dist_px,
+    double guard_ocean_dist_px,
+    double ocean_ratio,
+    bool pier_any_nearby,
+    bool boulder_ahead,
+    OceanSide side);
+
+struct ScanLockOceanValidity {
+    bool valid = false;
+    bool rejected_weak_tidal_sliver = false;
+    bool rejected_ocean_behind_back = false;
+    bool rejected_inland_facing = false;
+    OceanSide confirmed_side = OceanSide::None;
+    double ocean_cy_norm = 0.5;
+    double upper_ocean_ratio = 0.0;
+};
+
+// 平视扫海落锁前的真深海门槛、背面残片拦截与朝向校验（严格 L/R 对称）。
+ScanLockOceanValidity evaluate_scan_lock_ocean_validity(
+    const ImageView& deep_mask_hud,
+    const ImageView& ext_mask_hud,
+    double raw_deep_ocean_ratio,
+    double seg_ocean_ratio,
+    bool on_tidal_flat,
+    double tidal_ratio,
+    double beach_sand_ratio,
+    double inland_grass_ratio,
+    double inland_snow_ratio,
+    double deep_confirm_min,
+    bool allow_seg_ratio_boost);
+
+struct SeawardReturnStepDecision {
+    bool reached_lane = false;
+    bool abort_inland = false;
+    double effective_dist_px = 1e9;
+};
+
+// return_seaward_after_bypass 单拍归岸确认与内陆草地早停判定（拒绝宽浅滩 oc=3% 假归岸）。
+SeawardReturnStepDecision evaluate_seaward_return_step(
+    bool on_tidal_flat,
+    double coast_ocean_ratio,
+    double raw_deep_ocean_ratio,
+    double front_ocean_ratio,
+    double ahead_corridor_water_ratio,
+    double beach_sand_ratio,
+    double effective_grass_ratio,
+    double inland_snow_ratio,
+    double initial_grass_ratio,
+    int step_idx,
+    bool has_contour_plan,
+    double raw_dist_px,
+    double surf_dist_px,
+    double target_max_ocean_dist_px,
+    bool has_steer_err,
+    bool on_1d_lane,
+    bool terrain_abort_hint);
+
 // ---- 无依赖 3-DOF 码头几何控制数学 ----
 // 世界坐标系：原点在木坡道内陆端中心，+X 朝海，+Y 为 Right 巡逻前向 (yaw=0°)，-Y 为 Left 巡逻前向 (yaw=±180°)。
 
