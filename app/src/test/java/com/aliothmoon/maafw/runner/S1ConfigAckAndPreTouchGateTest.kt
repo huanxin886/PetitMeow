@@ -1116,4 +1116,155 @@ class S1ConfigAckAndPreTouchGateTest {
             com.aliothmoon.maafw.di.resolveDisplayTargetPackage("", null),
         )
     }
+
+    @Test
+    fun threeStateSprintModePassesThroughWithZeroDriftMapsLegacyOnAndHardRejectsInvalidEnumBeforeTouch() = runTest(testDispatcher) {
+        val baseDef = coastalDefinition()
+        val smartPatch = Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"sprint_mode":"smart","continuous_sprint":true}}}""",
+        ) as JsonObject
+        val alwaysPatch = Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"sprint_mode":"always","continuous_sprint":true}}}""",
+        ) as JsonObject
+        val offPatch = Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"sprint_mode":"off","continuous_sprint":false}}}""",
+        ) as JsonObject
+
+        val threeStateDef = baseDef.copy(
+            options = baseDef.options + (
+                "CoastalFish_ContinuousSprint" to OptionDefinition.Select(
+                    name = "CoastalFish_ContinuousSprint",
+                    label = "跑步设置",
+                    description = null,
+                    cases = listOf(
+                        OptionCaseDefinition("smart", "智能疾跑（推荐）", null, smartPatch, emptyList()),
+                        OptionCaseDefinition("always", "持续疾跑", null, alwaysPatch, emptyList()),
+                        OptionCaseDefinition("off", "不疾跑", null, offPatch, emptyList()),
+                    ),
+                    defaultCase = "smart",
+                )
+            ),
+        )
+
+        val expectedGoldenOn = "06e55a4655a42b4724c583efde8e68dc747c5d605abec04c2bcf418d8aa65679"
+        val expectedGoldenOff = "bf08aa105b53e9ebf54143be5edb9ee2c069ed19b3fc479402b15e1914d563af"
+        val scenarios = listOf(
+            Triple("smart", "smart", Pair(true, expectedGoldenOn)),
+            Triple("always", "always", Pair(true, expectedGoldenOn)),
+            Triple("on", "always", Pair(true, expectedGoldenOn)),
+            Triple("off", "off", Pair(false, expectedGoldenOff)),
+        )
+
+        for ((savedCase, expectedMode, expectedPair) in scenarios) {
+            val (expectedContinuous, expectedHash) = expectedPair
+            val cfgId = RunConfigurationId("cfg-sprint-$savedCase")
+            val runner = CapturingRunnerPort()
+            val launcher = RunLauncher(
+                projectRepository = FakeProjectRepository(ProjectState.Ready(threeStateDef, emptyList())),
+                configurationStore = InMemoryUserConfigurationStore(
+                    UserConfiguration(
+                        initialized = true,
+                        activeResourceName = "default",
+                        configurations = listOf(
+                            RunConfiguration(
+                                id = cfgId,
+                                name = "三态跑步-$savedCase",
+                                tasks = listOf(
+                                    ConfiguredTask(
+                                        taskName = "PetitCoastalFishing",
+                                        enabled = true,
+                                        optionValues = mapOf(
+                                            "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
+                                            "CoastalFish_UseMap" to OptionValue.SingleCase("off"),
+                                            "CoastalFish_ContinuousSprint" to OptionValue.SingleCase(savedCase),
+                                        ),
+                                        instanceId = "inst-sprint-$savedCase",
+                                    ),
+                                ),
+                            ),
+                        ),
+                        activeConfigurationId = cfgId,
+                    ),
+                ),
+                runnerPort = runner,
+                prechecks = emptyList(),
+                hooks = emptyList(),
+                runMode = { RunMode.BACKGROUND },
+                scope = backgroundScope,
+                journal = DiscardingRunJournal,
+                renderText = { (it as? UiText.Verbatim)?.value ?: "<res>" },
+                releaseDispatcher = testDispatcher,
+                requirePatrolOnlyLock = { true },
+            )
+            assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Manual))
+            val (_, plan) = runner.startedPlans.single()
+            val param = plan.tasks.single().pipelineOverrides.single()["PetitCoastalFishing"]!!
+                .jsonObject["custom_action_param"]!!.jsonObject
+            assertEquals(expectedMode, param["sprint_mode"]!!.jsonPrimitive.content)
+            assertEquals(expectedContinuous, param["continuous_sprint"]!!.jsonPrimitive.boolean)
+            assertEquals(expectedHash, param["_petit_stamp"]!!.jsonObject["semanticHash"]!!.jsonPrimitive.content)
+            runner.finishNormally()
+            runCurrent()
+        }
+
+        // 注入非法 sprint_mode 枚举（"turbo"）-> 首次触控前硬拒绝 CONFIG_INVALID_ENUM，0 次启动
+        val badSprintModePatch = Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"sprint_mode":"turbo","continuous_sprint":true}}}""",
+        ) as JsonObject
+        val badDef = threeStateDef.copy(
+            options = threeStateDef.options + (
+                "CoastalFish_ContinuousSprint" to OptionDefinition.Select(
+                    name = "CoastalFish_ContinuousSprint",
+                    label = "跑步设置",
+                    description = null,
+                    cases = listOf(
+                        OptionCaseDefinition("smart", "智能疾跑（推荐）", null, badSprintModePatch, emptyList()),
+                    ),
+                    defaultCase = "smart",
+                )
+            ),
+        )
+        val badCfgId = RunConfigurationId("cfg-bad-sprint-mode")
+        val badRunner = CapturingRunnerPort()
+        val badLauncher = RunLauncher(
+            projectRepository = FakeProjectRepository(ProjectState.Ready(badDef, emptyList())),
+            configurationStore = InMemoryUserConfigurationStore(
+                UserConfiguration(
+                    initialized = true,
+                    activeResourceName = "default",
+                    configurations = listOf(
+                        RunConfiguration(
+                            id = badCfgId,
+                            name = "非法跑步模式",
+                            tasks = listOf(
+                                ConfiguredTask(
+                                    taskName = "PetitCoastalFishing",
+                                    enabled = true,
+                                    optionValues = mapOf(
+                                        "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
+                                        "CoastalFish_ContinuousSprint" to OptionValue.SingleCase("smart"),
+                                    ),
+                                    instanceId = "inst-bad-sprint-mode",
+                                ),
+                            ),
+                        ),
+                    ),
+                    activeConfigurationId = badCfgId,
+                ),
+            ),
+            runnerPort = badRunner,
+            prechecks = emptyList(),
+            hooks = emptyList(),
+            runMode = { RunMode.BACKGROUND },
+            scope = backgroundScope,
+            journal = DiscardingRunJournal,
+            renderText = { (it as? UiText.Verbatim)?.value ?: "<res>" },
+            releaseDispatcher = testDispatcher,
+        )
+        val badOutcome = badLauncher.launch(RunTrigger.Manual)
+        assertTrue("Expected Invalid, got $badOutcome", badOutcome is RunLaunchResult.Invalid)
+        val badMsg = ((badOutcome as RunLaunchResult.Invalid).diagnostics.first().message as UiText.Verbatim).value
+        assertTrue(badMsg.contains(PiConfigErrorCode.CONFIG_INVALID_ENUM))
+        assertEquals(0, badRunner.startedPlans.size)
+    }
 }

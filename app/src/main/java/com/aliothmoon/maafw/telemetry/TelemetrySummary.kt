@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.telemetry
 
+import com.aliothmoon.maafw.config.ConfigurationResolver
 import com.aliothmoon.maafw.domain.InputFieldDefinition
 import com.aliothmoon.maafw.domain.OptionDefinition
 import com.aliothmoon.maafw.domain.OptionValue
@@ -42,7 +43,7 @@ object TelemetrySummary {
     ) {
         if (into.size >= MAX_ENTRIES || optionName in visited) return
         val option = definition.options[optionName] ?: return
-        val value = values[optionName]
+        val value = ConfigurationResolver.normalizeOptionValue(option, values[optionName])
 
         fun put(key: String, text: String) {
             if (into.size < MAX_ENTRIES) {

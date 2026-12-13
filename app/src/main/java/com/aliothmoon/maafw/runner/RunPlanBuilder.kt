@@ -22,6 +22,7 @@ import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
 import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
 import io.github.huanxin886.petitmeow.core.pi.PiRunConfigStamp
+import java.util.Locale
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -48,6 +49,7 @@ data class PatrolRunSummary(
     val useMap: Boolean,
     val mapDisabled: Boolean,
     val continuousSprint: Boolean = true,
+    val sprintMode: String = if (continuousSprint) ConfigurationResolver.SPRINT_CASE_ALWAYS else ConfigurationResolver.SPRINT_CASE_OFF,
     val patrolMode: String,
     val patrolModeDisplay: String,
     val effectivePatrolSeconds: Int,
@@ -64,6 +66,7 @@ data class PatrolRunSummary(
         append(if (mapDisabled) "map=disabled(coastal_vision)" else "map=enabled")
         append(" | ")
         append(if (continuousSprint) "sprint=on" else "sprint=off")
+        append(" | sprint_mode=").append(sprintMode)
         append(" | mode=").append(patrolModeDisplay)
         append(" | limit=").append(effectiveLimitDisplay)
         append(" | model=").append(actualModelSummary)
@@ -81,6 +84,7 @@ object RunPlanBuilder {
     const val SUMMARY_KEY_USE_MAP = "use_map"
     const val SUMMARY_KEY_MAP_DISABLED = "map_disabled"
     const val SUMMARY_KEY_CONTINUOUS_SPRINT = "continuous_sprint"
+    const val SUMMARY_KEY_SPRINT_MODE = "sprint_mode"
     const val SUMMARY_KEY_PATROL_MODE = "patrol_mode"
     const val SUMMARY_KEY_PATROL_MODE_LABEL = "patrol_mode_label"
     const val SUMMARY_KEY_EFFECTIVE_PATROL_SECONDS = "effective_patrol_seconds"
@@ -326,6 +330,10 @@ object RunPlanBuilder {
             val continuousSprint = expected?.get("continuous_sprint")?.jsonPrimitive?.booleanOrNull
                 ?: opts[SUMMARY_KEY_CONTINUOUS_SPRINT]?.toBooleanStrictOrNull()
                 ?: true
+            val sprintMode = normalized?.requestedValues?.get("sprint_mode")?.jsonPrimitive?.content
+                ?.lowercase(Locale.ROOT)
+                ?: opts[SUMMARY_KEY_SPRINT_MODE]?.lowercase(Locale.ROOT)
+                ?: if (continuousSprint) ConfigurationResolver.SPRINT_CASE_ALWAYS else ConfigurationResolver.SPRINT_CASE_OFF
             val patrolMode = expected?.get("patrol_mode")?.jsonPrimitive?.content
                 ?: opts[SUMMARY_KEY_PATROL_MODE]
                 ?: "loop"
@@ -353,6 +361,7 @@ object RunPlanBuilder {
                 useMap = useMap,
                 mapDisabled = !useMap,
                 continuousSprint = continuousSprint,
+                sprintMode = sprintMode,
                 patrolMode = patrolMode,
                 patrolModeDisplay = patrolModeDisplay(patrolMode),
                 effectivePatrolSeconds = effectiveSeconds,
@@ -513,6 +522,9 @@ object RunPlanBuilder {
                 val patrolOnly = expected["patrol_only"]!!.jsonPrimitive.booleanOrNull == true
                 val useMap = expected["use_map"]!!.jsonPrimitive.booleanOrNull != false
                 val continuousSprint = expected["continuous_sprint"]!!.jsonPrimitive.booleanOrNull != false
+                val sprintMode = normalized.requestedValues["sprint_mode"]?.jsonPrimitive?.content
+                    ?.lowercase(Locale.ROOT)
+                    ?: if (continuousSprint) ConfigurationResolver.SPRINT_CASE_ALWAYS else ConfigurationResolver.SPRINT_CASE_OFF
                 val patrolMode = expected["patrol_mode"]!!.jsonPrimitive.content
                 val customStop = expected["custom_stop"]!!.jsonPrimitive.booleanOrNull == true
                 val effectiveSeconds = expected["effective_patrol_seconds"]!!.jsonPrimitive.intOrNull ?: 900
@@ -523,6 +535,7 @@ object RunPlanBuilder {
                     SUMMARY_KEY_USE_MAP to useMap.toString(),
                     SUMMARY_KEY_MAP_DISABLED to (!useMap).toString(),
                     SUMMARY_KEY_CONTINUOUS_SPRINT to continuousSprint.toString(),
+                    SUMMARY_KEY_SPRINT_MODE to sprintMode,
                     SUMMARY_KEY_PATROL_MODE to patrolMode,
                     SUMMARY_KEY_PATROL_MODE_LABEL to patrolModeDisplay(patrolMode),
                     SUMMARY_KEY_EFFECTIVE_PATROL_SECONDS to effectiveSeconds.toString(),
@@ -576,8 +589,8 @@ object RunPlanBuilder {
             if (!option.applicability.matches(controllerName, resourceName)) return
             when (option) {
                 is OptionDefinition.Choice -> {
-                    // 存的 case 失效与未设值同样回落，与 Resolver 同源
-                    val case = option.selectedCase(values[name])
+                    // 存的 case 失效与未设值同样回落，与 Resolver 同源（先做历史选项值透明兼容归一）
+                    val case = option.selectedCase(ConfigurationResolver.normalizeOptionValue(option, values[name]))
                     if (case == null) {
                         diagnostics += runtimeError(
                             scopeLabel,

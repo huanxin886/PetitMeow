@@ -585,4 +585,103 @@ class PiConfigHardeningTest {
             classicStamp.configHash != flickStamp.configHash,
         )
     }
+
+    @Test
+    fun `s1 sprint_mode validates 3 allowed enums case-insensitively, aligns continuous_sprint semantics, rejects invalid inputs, and keeps 16-key golden sha256 zero-drift`() {
+        val goldenSprintOnHash = "06e55a4655a42b4724c583efde8e68dc747c5d605abec04c2bcf418d8aa65679"
+        val goldenSprintOnJson =
+            """{"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"continuous_sprint":true,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":900,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true}"""
+        val goldenSprintOffHash = "bf08aa105b53e9ebf54143be5edb9ee2c069ed19b3fc479402b15e1914d563af"
+        val goldenSprintOffJson =
+            """{"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"continuous_sprint":false,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":900,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true}"""
+
+        // 1. 三态枚举（含大小写变体）独立出现或与 continuous_sprint 同现：严格保持 16 键黄金哈希零漂移
+        val validCases = listOf(
+            Triple("""{"patrol_only":true,"use_map":false,"patrol_minutes":15,"patrol_mode":"loop","shore_mode":"contour_2d","use_onnx":true,"sprint_mode":"smart","continuous_sprint":true}""", goldenSprintOnJson, goldenSprintOnHash),
+            Triple("""{"patrol_only":true,"use_map":false,"patrol_minutes":15,"patrol_mode":"loop","shore_mode":"contour_2d","use_onnx":true,"sprint_mode":"always","continuous_sprint":true}""", goldenSprintOnJson, goldenSprintOnHash),
+            Triple("""{"patrol_only":true,"use_map":false,"patrol_minutes":15,"patrol_mode":"loop","shore_mode":"contour_2d","use_onnx":true,"sprint_mode":"off","continuous_sprint":false}""", goldenSprintOffJson, goldenSprintOffHash),
+            // 仅传 sprint_mode 推导 continuous_sprint
+            Triple("""{"patrol_only":true,"use_map":false,"patrol_minutes":15,"patrol_mode":"loop","shore_mode":"contour_2d","use_onnx":true,"sprint_mode":"smart"}""", goldenSprintOnJson, goldenSprintOnHash),
+            Triple("""{"patrol_only":true,"use_map":false,"patrol_minutes":15,"patrol_mode":"loop","shore_mode":"contour_2d","use_onnx":true,"sprint_mode":"always"}""", goldenSprintOnJson, goldenSprintOnHash),
+            Triple("""{"patrol_only":true,"use_map":false,"patrol_minutes":15,"patrol_mode":"loop","shore_mode":"contour_2d","use_onnx":true,"sprint_mode":"off"}""", goldenSprintOffJson, goldenSprintOffHash),
+            // 大小写不敏感归一
+            Triple("""{"patrol_only":true,"use_map":false,"patrol_minutes":15,"patrol_mode":"loop","shore_mode":"contour_2d","use_onnx":true,"sprint_mode":"SMART"}""", goldenSprintOnJson, goldenSprintOnHash),
+            Triple("""{"patrol_only":true,"use_map":false,"patrol_minutes":15,"patrol_mode":"loop","shore_mode":"contour_2d","use_onnx":true,"sprint_mode":"Always"}""", goldenSprintOnJson, goldenSprintOnHash),
+            Triple("""{"patrol_only":true,"use_map":false,"patrol_minutes":15,"patrol_mode":"loop","shore_mode":"contour_2d","use_onnx":true,"sprint_mode":"OfF"}""", goldenSprintOffJson, goldenSprintOffHash),
+            // sprint_mode 与基础 continuous_sprint 并存时，以 sprint_mode 语义为准（与 C++ PatrolSprintMode 一致）
+            Triple("""{"patrol_only":true,"use_map":false,"patrol_minutes":15,"patrol_mode":"loop","shore_mode":"contour_2d","use_onnx":true,"sprint_mode":"off","continuous_sprint":true}""", goldenSprintOffJson, goldenSprintOffHash),
+            Triple("""{"patrol_only":true,"use_map":false,"patrol_minutes":15,"patrol_mode":"loop","shore_mode":"contour_2d","use_onnx":true,"sprint_mode":"smart","continuous_sprint":false}""", goldenSprintOnJson, goldenSprintOnHash),
+            // 仅传旧布尔 continuous_sprint 保持 100% 向后兼容
+            Triple("""{"patrol_only":true,"use_map":false,"patrol_minutes":15,"patrol_mode":"loop","shore_mode":"contour_2d","use_onnx":true,"continuous_sprint":true}""", goldenSprintOnJson, goldenSprintOnHash),
+            Triple("""{"patrol_only":true,"use_map":false,"patrol_minutes":15,"patrol_mode":"loop","shore_mode":"contour_2d","use_onnx":true,"continuous_sprint":false}""", goldenSprintOffJson, goldenSprintOffHash),
+        )
+        for ((jsonText, expectedJson, expectedHash) in validCases) {
+            val res = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+                action = PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+                customActionParam = Json.parseToJsonElement(jsonText) as JsonObject,
+                requirePatrolOnly = true,
+            )
+            assertTrue("Expected Valid for $jsonText, got $res", res is PiNormalizedConfigResult.Valid)
+            res as PiNormalizedConfigResult.Valid
+            assertEquals("16-key semantic subset drifted for $jsonText", 16, res.normalizedExpected.size)
+            assertFalse("sprint_mode must not alter 16-key semanticSubset", "sprint_mode" in res.normalizedExpected)
+            assertEquals("canonical JSON mismatch for $jsonText", expectedJson, res.canonicalSemanticJson)
+            assertEquals("golden sha256 mismatch for $jsonText", expectedHash, res.semanticHash)
+        }
+
+        // 2. 非法类型返回 CONFIG_TYPE_MISMATCH，未知枚举/空白返回 CONFIG_INVALID_ENUM
+        val invalidCases = listOf(
+            """{"sprint_mode":123}""" to PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+            """{"sprint_mode":true}""" to PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+            """{"sprint_mode":false}""" to PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+            """{"sprint_mode":null}""" to PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+            """{"sprint_mode":["smart"]}""" to PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+            """{"sprint_mode":{"mode":"smart"}}""" to PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+            """{"sprint_mode":""}""" to PiConfigErrorCode.CONFIG_INVALID_ENUM,
+            """{"sprint_mode":"on"}""" to PiConfigErrorCode.CONFIG_INVALID_ENUM,
+            """{"sprint_mode":"fast"}""" to PiConfigErrorCode.CONFIG_INVALID_ENUM,
+            """{"sprint_mode":" smart "}""" to PiConfigErrorCode.CONFIG_INVALID_ENUM,
+            """{"sprint_mode":"invalid"}""" to PiConfigErrorCode.CONFIG_INVALID_ENUM,
+            """{"sprint_mode":"smart","continuous_sprint":"on"}""" to PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+        )
+        for ((jsonText, expectedCode) in invalidCases) {
+            val res = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+                action = PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+                customActionParam = Json.parseToJsonElement(jsonText) as JsonObject,
+            )
+            assertTrue("Expected Rejected for $jsonText, got $res", res is PiNormalizedConfigResult.Rejected)
+            assertEquals(
+                "Wrong errorCode for $jsonText",
+                expectedCode,
+                (res as PiNormalizedConfigResult.Rejected).errorCode,
+            )
+        }
+
+        // 3. smart 与 always 共享 16 键黄金 semanticHash，但整包 configHash 随 sprint_mode 变化以防篡改
+        val smartPatch = Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"sprint_mode":"smart","continuous_sprint":true}}}""",
+        ) as JsonObject
+        val alwaysPatch = Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"sprint_mode":"always","continuous_sprint":true}}}""",
+        ) as JsonObject
+        val smartStamp = PiPipelineDeepMerger.stampTaskOverride(
+            sessionId = "sess-sm",
+            taskName = "PetitCoastalFishing",
+            entryNode = "PetitCoastalFishing",
+            mergedOverrides = listOf(smartPatch),
+            semanticHash = goldenSprintOnHash,
+        )
+        val alwaysStamp = PiPipelineDeepMerger.stampTaskOverride(
+            sessionId = "sess-sm",
+            taskName = "PetitCoastalFishing",
+            entryNode = "PetitCoastalFishing",
+            mergedOverrides = listOf(alwaysPatch),
+            semanticHash = goldenSprintOnHash,
+        )
+        assertEquals(smartStamp.semanticHash, alwaysStamp.semanticHash)
+        assertTrue(
+            "configHash must change when sprint_mode switches between smart and always",
+            smartStamp.configHash != alwaysStamp.configHash,
+        )
+    }
 }

@@ -723,6 +723,15 @@ class S1PatrolConfigIsolationAndBackupTest {
         assertTrue("Expected ProjectLoadResult.Ready, got $loaded", loaded is ProjectLoadResult.Ready)
         val definition = (loaded as ProjectLoadResult.Ready).definition
 
+        // 核对真实仓内 PI 已将 CoastalFish_ContinuousSprint 升级为三选一「跑步设置」（默认 smart）
+        val sprintOption = definition.options[ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT] as? OptionDefinition.Select
+        assertNotNull("Expected CoastalFish_ContinuousSprint to be OptionDefinition.Select", sprintOption)
+        sprintOption!!
+        assertEquals("跑步设置", sprintOption.label)
+        assertEquals("smart", sprintOption.defaultCase)
+        assertEquals(listOf("smart", "always", "off"), sprintOption.cases.map { it.name })
+        assertEquals(listOf("智能疾跑（推荐）", "持续疾跑", "不疾跑"), sprintOption.cases.map { it.label })
+
         val poisonedRemembered = mapOf(
             "PetitCoastalFishing" to mapOf(
                 "CoastalFish_PatrolOnly" to OptionValue.SingleCase("off"),
@@ -737,6 +746,10 @@ class S1PatrolConfigIsolationAndBackupTest {
         assertNotNull("Expected CoastalPatrolAcceptance template in repo resource/interface.json", acceptance)
 
         val baseNodes = PiPipelineDeepMerger.loadBasePipelineNodes(listOf(File(piRoot, "resource")))
+        val baseCoastalParam = baseNodes["PetitCoastalFishing"]!!.jsonObject["custom_action_param"]!!.jsonObject
+        assertEquals("smart", baseCoastalParam["sprint_mode"]!!.jsonPrimitive.content)
+        assertTrue(baseCoastalParam["continuous_sprint"]!!.jsonPrimitive.boolean)
+
         val built = RunPlanBuilder.build(
             definition = definition,
             config = UserConfiguration(
@@ -750,13 +763,14 @@ class S1PatrolConfigIsolationAndBackupTest {
         assertTrue("Expected RunPlanResult.Success, got $built", built is RunPlanResult.Success)
         val plan = (built as RunPlanResult.Success).plan
 
-        // 验收方案仅启用进游与纯海岸巡逻，无领奖/采集/补给等干扰任务，且持续疾跑默认开启
+        // 验收方案仅启用进游与纯海岸巡逻，无领奖/采集/补给等干扰任务，跑步设置默认智能疾跑（smart）
         assertEquals(listOf("PetitStartApp", "PetitCoastalFishing"), plan.tasks.map { it.taskName })
         val coastalTask = plan.tasks.last()
         val param = coastalTask.pipelineOverrides.single()["PetitCoastalFishing"]!!
             .jsonObject["custom_action_param"]!!.jsonObject
         assertTrue(param["patrol_only"]!!.jsonPrimitive.boolean)
         assertFalse(param["use_map"]!!.jsonPrimitive.boolean)
+        assertEquals("smart", param["sprint_mode"]!!.jsonPrimitive.content)
         assertTrue(param["continuous_sprint"]!!.jsonPrimitive.boolean)
         assertFalse(param["auto_claim_footprints"]!!.jsonPrimitive.boolean)
         assertFalse(param["auto_eat"]!!.jsonPrimitive.boolean)
@@ -773,9 +787,52 @@ class S1PatrolConfigIsolationAndBackupTest {
         )
         val acceptanceSummary = RunPlanBuilder.summarizePatrolRun(plan).single()
         assertTrue(acceptanceSummary.continuousSprint)
+        assertEquals("smart", acceptanceSummary.sprintMode)
         assertTrue(acceptanceSummary.toDisplayLine().contains("sprint=on"))
+        assertTrue(acceptanceSummary.toDisplayLine().contains("sprint_mode=smart"))
 
-        // 真实仓内 PI 显式关闭持续疾跑时准确输出 continuous_sprint=false、sprint=off 与黄金串 2 哈希
+        // 真实仓内 PI 切换持续疾跑（always）或加载老配置历史值 "on" 时，均透传 sprint_mode=always + continuous_sprint=true 且 16 键黄金哈希零漂移
+        for ((caseName, cfgSuffix) in listOf("always" to "always", "on" to "legacy-on")) {
+            val sprintAlwaysAcceptance = acceptance.copy(
+                id = RunConfigurationId("real-pi-sprint-$cfgSuffix"),
+                tasks = acceptance.tasks.map { task ->
+                    if (task.taskName == "PetitCoastalFishing") {
+                        task.copy(
+                            optionValues = task.optionValues +
+                                ("CoastalFish_ContinuousSprint" to OptionValue.SingleCase(caseName)),
+                        )
+                    } else {
+                        task
+                    }
+                },
+            )
+            val sprintAlwaysPlan = (RunPlanBuilder.build(
+                definition = definition,
+                config = UserConfiguration(
+                    initialized = true,
+                    configurations = listOf(sprintAlwaysAcceptance),
+                    activeConfigurationId = sprintAlwaysAcceptance.id,
+                ),
+                basePipelineNodes = baseNodes,
+            ) as RunPlanResult.Success).plan
+            val sprintAlwaysParam = sprintAlwaysPlan.tasks.last().pipelineOverrides.single()["PetitCoastalFishing"]!!
+                .jsonObject["custom_action_param"]!!.jsonObject
+            assertEquals("always", sprintAlwaysParam["sprint_mode"]!!.jsonPrimitive.content)
+            assertTrue(sprintAlwaysParam["continuous_sprint"]!!.jsonPrimitive.boolean)
+            val sprintAlwaysStamp = RunPlanBuilder.buildTaskConfigStamps("sess-real-pi-$cfgSuffix", sprintAlwaysPlan, baseNodes).last()
+            assertEquals(golden, sprintAlwaysStamp.expectedSemanticJson)
+            assertEquals("06e55a4655a42b4724c583efde8e68dc747c5d605abec04c2bcf418d8aa65679", sprintAlwaysStamp.semanticHash)
+            assertTrue(
+                "configHash must distinguish smart vs always",
+                coastalStamp.configHash != sprintAlwaysStamp.configHash,
+            )
+            val sprintAlwaysSummary = RunPlanBuilder.summarizePatrolRun(sprintAlwaysPlan).single()
+            assertTrue(sprintAlwaysSummary.continuousSprint)
+            assertEquals("always", sprintAlwaysSummary.sprintMode)
+            assertTrue(sprintAlwaysSummary.toDisplayLine().contains("sprint_mode=always"))
+        }
+
+        // 真实仓内 PI 显式选择不疾跑（off）时准确输出 sprint_mode=off、continuous_sprint=false、sprint=off 与黄金串 2 哈希
         val sprintOffAcceptance = acceptance.copy(
             id = RunConfigurationId("real-pi-sprint-off"),
             tasks = acceptance.tasks.map { task ->
@@ -800,6 +857,7 @@ class S1PatrolConfigIsolationAndBackupTest {
         ) as RunPlanResult.Success).plan
         val sprintOffParam = sprintOffPlan.tasks.last().pipelineOverrides.single()["PetitCoastalFishing"]!!
             .jsonObject["custom_action_param"]!!.jsonObject
+        assertEquals("off", sprintOffParam["sprint_mode"]!!.jsonPrimitive.content)
         assertFalse(sprintOffParam["continuous_sprint"]!!.jsonPrimitive.boolean)
         val goldenOff =
             """{"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"continuous_sprint":false,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":900,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true}"""
@@ -808,9 +866,11 @@ class S1PatrolConfigIsolationAndBackupTest {
         assertEquals("bf08aa105b53e9ebf54143be5edb9ee2c069ed19b3fc479402b15e1914d563af", sprintOffStamp.semanticHash)
         val sprintOffSummary = RunPlanBuilder.summarizePatrolRun(sprintOffPlan).single()
         assertFalse(sprintOffSummary.continuousSprint)
+        assertEquals("off", sprintOffSummary.sprintMode)
         assertTrue(sprintOffSummary.toDisplayLine().contains("sprint=off"))
+        assertTrue(sprintOffSummary.toDisplayLine().contains("sprint_mode=off"))
 
-        // 常规 CoastalFishing 预设在历史 remembered=on 下仍保持 patrol_only=false, use_map=true, continuous_sprint=true
+        // 常规 CoastalFishing 预设在历史 remembered=on/off 下仍保持 patrol_only=false, use_map=true, sprint_mode=smart, continuous_sprint=true
         val poisonedRememberedForRegular = mapOf(
             "PetitCoastalFishing" to mapOf(
                 "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
@@ -835,6 +895,7 @@ class S1PatrolConfigIsolationAndBackupTest {
             .pipelineOverrides.single()["PetitCoastalFishing"]!!.jsonObject["custom_action_param"]!!.jsonObject
         assertFalse(presetParam["patrol_only"]!!.jsonPrimitive.boolean)
         assertTrue(presetParam["use_map"]!!.jsonPrimitive.boolean)
+        assertEquals("smart", presetParam["sprint_mode"]!!.jsonPrimitive.content)
         assertTrue(presetParam["continuous_sprint"]!!.jsonPrimitive.boolean)
     }
 }

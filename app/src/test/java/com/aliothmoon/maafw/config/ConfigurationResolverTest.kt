@@ -18,7 +18,14 @@ import com.aliothmoon.maafw.domain.TaskDefinition
 import com.aliothmoon.maafw.domain.TaskGroupDefinition
 import com.aliothmoon.maafw.domain.TemplateTask
 import com.aliothmoon.maafw.domain.UserConfiguration
+import com.aliothmoon.maafw.runner.RunPlanBuilder
+import com.aliothmoon.maafw.runner.RunPlanResult
+import com.aliothmoon.maafw.telemetry.TelemetrySummary
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -485,5 +492,134 @@ class ConfigurationResolverTest {
         assertEquals("Shared", localSession.environment.resource?.name)
         assertNull(ConfigurationResolver.staleResourceSelection(def, localConfig))
         assertTrue(localSession.diagnostics.isEmpty())
+    }
+
+    @Test
+    fun `coastal sprint option maps legacy on to always, preserves off, resolves three modes, and isolates remembered values`() {
+        val smartPatch = Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"sprint_mode":"smart","continuous_sprint":true}}}""",
+        ) as JsonObject
+        val alwaysPatch = Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"sprint_mode":"always","continuous_sprint":true}}}""",
+        ) as JsonObject
+        val offPatch = Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"sprint_mode":"off","continuous_sprint":false}}}""",
+        ) as JsonObject
+
+        val sprintOption = OptionDefinition.Select(
+            name = ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT,
+            label = "跑步设置",
+            description = null,
+            cases = listOf(
+                OptionCaseDefinition("smart", "智能疾跑（推荐）", null, smartPatch, emptyList()),
+                OptionCaseDefinition("always", "持续疾跑", null, alwaysPatch, emptyList()),
+                OptionCaseDefinition("off", "不疾跑", null, offPatch, emptyList()),
+            ),
+            defaultCase = "smart",
+        )
+        val coastalTask = TaskDefinition(
+            name = "PetitCoastalFishing",
+            entry = "PetitCoastalFishing",
+            label = "海岸巡逻海钓",
+            description = null,
+            groups = emptyList(),
+            optionNames = listOf(ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT),
+            pipelineOverride = emptyJson,
+            controllers = emptyList(),
+            resources = emptyList(),
+            defaultCheck = true,
+        )
+        val def = definition(
+            tasks = listOf(coastalTask),
+            options = mapOf(ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT to sprintOption),
+            templates = listOf(
+                ConfigurationTemplate(
+                    name = "CoastalFishing",
+                    label = "海岸巡逻海钓",
+                    description = null,
+                    tasks = listOf(TemplateTask("PetitCoastalFishing", true, emptyMap())),
+                ),
+            ),
+        )
+
+        fun verifyCase(
+            savedCase: String?,
+            expectedCase: String,
+            expectedSprintMode: String,
+            expectedContinuous: Boolean,
+        ) {
+            val cfgId = RunConfigurationId("cfg-${savedCase ?: "unset"}")
+            val taskOpts = if (savedCase != null) {
+                mapOf(ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT to OptionValue.SingleCase(savedCase))
+            } else {
+                emptyMap()
+            }
+            val userCfg = UserConfiguration(
+                initialized = true,
+                activeResourceName = "官服",
+                configurations = listOf(
+                    RunConfiguration(
+                        id = cfgId,
+                        name = "测试",
+                        tasks = listOf(ConfiguredTask("PetitCoastalFishing", optionValues = taskOpts, instanceId = "inst-1")),
+                    ),
+                ),
+                activeConfigurationId = cfgId,
+            )
+            val resolved = ConfigurationResolver.resolve(def, userCfg)
+            assertTrue("Expected zero diagnostics for savedCase=$savedCase", resolved.diagnostics.isEmpty())
+            val editor = resolved.activeConfiguration!!.tasks.single().options.single()
+            assertEquals(OptionKind.Select, editor.kind)
+            assertEquals(listOf(expectedCase), editor.activeCases.map { it.name })
+            if (savedCase == "on") {
+                assertEquals(OptionValue.SingleCase("always"), editor.value)
+            }
+
+            val built = RunPlanBuilder.build(def, userCfg)
+            assertTrue("Expected RunPlanResult.Success for savedCase=$savedCase, got $built", built is RunPlanResult.Success)
+            val param = (built as RunPlanResult.Success).plan.tasks.single()
+                .pipelineOverrides.single()["PetitCoastalFishing"]!!
+                .jsonObject["custom_action_param"]!!.jsonObject
+            assertEquals(expectedSprintMode, param["sprint_mode"]!!.jsonPrimitive.content)
+            assertEquals(expectedContinuous, param["continuous_sprint"]!!.jsonPrimitive.boolean)
+
+            val telemetry = TelemetrySummary.summarize(def, coastalTask.optionNames, taskOpts)
+            assertEquals(expectedCase, telemetry[ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT])
+        }
+
+        // 历史 "on" 透明映射为 "always"，"off" 保持 "off"，三态与未设值均准确对齐
+        verifyCase(savedCase = "on", expectedCase = "always", expectedSprintMode = "always", expectedContinuous = true)
+        verifyCase(savedCase = "off", expectedCase = "off", expectedSprintMode = "off", expectedContinuous = false)
+        verifyCase(savedCase = "smart", expectedCase = "smart", expectedSprintMode = "smart", expectedContinuous = true)
+        verifyCase(savedCase = "always", expectedCase = "always", expectedSprintMode = "always", expectedContinuous = true)
+        verifyCase(savedCase = null, expectedCase = "smart", expectedSprintMode = "smart", expectedContinuous = true)
+
+        // NON_INHERITED_REMEMBERED_OPTIONS 隔离历史记忆（含 "off" 与 "always"），新建任务显式锚定默认 "smart"
+        assertTrue(ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT in ConfigurationResolver.NON_INHERITED_REMEMBERED_OPTIONS)
+        val remembered = mapOf(
+            "PetitCoastalFishing" to mapOf(
+                ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT to OptionValue.SingleCase("off"),
+            ),
+        )
+        val created = ConfigurationResolver.createFromTemplate(
+            definition = def,
+            templateName = "CoastalFishing",
+            rememberedTaskOptions = remembered,
+        )!!
+        assertEquals(
+            OptionValue.SingleCase("smart"),
+            created.tasks.single().optionValues[ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT],
+        )
+        // 若模板显式携带旧值 "on"，也透明归一为 "always"
+        val explicitMigrated = ConfigurationResolver.initialOptionsForNewTask(
+            definition = def,
+            taskName = "PetitCoastalFishing",
+            rememberedTaskOptions = remembered,
+            explicitOptions = mapOf(ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT to OptionValue.SingleCase("on")),
+        )
+        assertEquals(
+            OptionValue.SingleCase("always"),
+            explicitMigrated[ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT],
+        )
     }
 }

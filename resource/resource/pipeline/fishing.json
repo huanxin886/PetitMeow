@@ -42,6 +42,7 @@
       "use_onnx": true,
       "patrol_only": false,
       "use_map": true,
+      "sprint_mode": "smart",
       "continuous_sprint": true
     },
     "timeout": 14400000

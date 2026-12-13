@@ -2175,17 +2175,30 @@
       ]
     },
     "CoastalFish_ContinuousSprint": {
-      "type": "switch",
-      "label": "持续疾跑",
-      "description": "开启后在海岸巡逻满推摇杆时自动保持疾跑状态（通过右下角跑步图标黄色光波闭环检测，松杆后重新拉满自动重开，已开启时不重复误关）；关闭后全程不点击疾跑按钮。",
-      "default_case": "on",
+      "type": "select",
+      "label": "跑步设置",
+      "description": "选择海岸巡逻时的跑步策略：智能疾跑（推荐）在直道与缓弯自动保持疾跑，遇急弯、障碍绕行或偏离岸线时稳步控速紧贴海边；持续疾跑全程维持疾跑状态；不疾跑全程步行，不点击疾跑按钮。",
+      "default_case": "smart",
       "cases": [
         {
-          "name": "on",
-          "label": "开启（推荐）",
+          "name": "smart",
+          "label": "智能疾跑（推荐）",
           "pipeline_override": {
             "PetitCoastalFishing": {
               "custom_action_param": {
+                "sprint_mode": "smart",
+                "continuous_sprint": true
+              }
+            }
+          }
+        },
+        {
+          "name": "always",
+          "label": "持续疾跑",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "sprint_mode": "always",
                 "continuous_sprint": true
               }
             }
@@ -2193,10 +2206,11 @@
         },
         {
           "name": "off",
-          "label": "关闭",
+          "label": "不疾跑",
           "pipeline_override": {
             "PetitCoastalFishing": {
               "custom_action_param": {
+                "sprint_mode": "off",
                 "continuous_sprint": false
               }
             }
@@ -6077,7 +6091,7 @@
             "CoastalFish_PatrolMode": "loop",
             "CoastalFish_PatrolOnly": "off",
             "CoastalFish_UseMap": "on",
-            "CoastalFish_ContinuousSprint": "on",
+            "CoastalFish_ContinuousSprint": "smart",
             "CoastalFish_ShoreMode": "contour_2d",
             "CoastalFish_AutoNavToCoast": "on",
             "CoastalFish_UseCachedMap": "on",
@@ -6131,7 +6145,7 @@
             "CoastalFish_PatrolMode": "loop",
             "CoastalFish_PatrolOnly": "on",
             "CoastalFish_UseMap": "off",
-            "CoastalFish_ContinuousSprint": "on",
+            "CoastalFish_ContinuousSprint": "smart",
             "CoastalFish_ShoreMode": "contour_2d",
             "CoastalFish_AutoNavToCoast": "off",
             "CoastalFish_UseCachedMap": "off",

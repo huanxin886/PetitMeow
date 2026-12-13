@@ -177,6 +177,7 @@ object PiPipelineDeepMerger {
     private val VALID_SHORE_MODES = LEGACY_SHORE_MODES + setOf("contour_2d", "contour_2d_walk")
     private val VALID_TARGET_QUALITIES = setOf("all", "small", "medium", "large", "golden")
     private val VALID_CAST_STRATEGIES = setOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast")
+    private val VALID_SPRINT_MODES = setOf("smart", "always", "off")
 
     /** 加载所有 `<resourceDir>/pipeline/` JSON 节点，支持 PI V2 多路径合并。 */
     fun loadBasePipelineNodes(resourceDirs: List<File>): Map<String, JsonObject> {
@@ -453,6 +454,30 @@ object PiPipelineDeepMerger {
             }
         }
 
+        // 跑步模式为增量可选键：存在时严格校验类型与白名单（大小写不敏感归一小写），
+        // 按 C++ PatrolSprintMode 规则投影到 16 键 semanticSubset.continuous_sprint，保证黄金哈希零漂移
+        val normalizedSprintMode = if ("sprint_mode" in requestedClean) {
+            val rawSprintMode = parseStrictString(requestedClean["sprint_mode"])
+                ?: return rejected(
+                    action,
+                    PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+                    "field 'sprint_mode' must be string, got ${requestedClean["sprint_mode"]}",
+                    requestedClean,
+                )
+            val lowered = rawSprintMode.lowercase(Locale.ROOT)
+            if (lowered !in VALID_SPRINT_MODES) {
+                return rejected(
+                    action,
+                    PiConfigErrorCode.CONFIG_INVALID_ENUM,
+                    "unsupported sprint_mode '$rawSprintMode'",
+                    requestedClean,
+                )
+            }
+            lowered
+        } else {
+            null
+        }
+
         // 4. 按 C++ PatrolFishingConfig 缺省与 S1 语义归一（与 #91/#93 逐字节对齐）
         val patrolOnly = parseStrictBoolean(requestedClean["patrol_only"]) ?: false
         if (requirePatrolOnly == true && !patrolOnly) {
@@ -465,8 +490,13 @@ object PiPipelineDeepMerger {
         }
 
         val useMap = parseStrictBoolean(requestedClean["use_map"]) ?: true
-        // 持续疾跑开关缺省为 true 以兼容旧配置；非布尔值已在上方步骤 1 硬拒绝
-        val continuousSprint = parseStrictBoolean(requestedClean["continuous_sprint"]) ?: true
+        // 显式提供 sprint_mode 时以之投影 continuous_sprint（off -> false，smart/always -> true）；
+        // 缺省 sprint_mode 时兼容旧配置按 continuous_sprint 布尔值（缺省 true），非布尔值已在步骤 1 硬拒绝
+        val continuousSprint = if (normalizedSprintMode != null) {
+            normalizedSprintMode != "off"
+        } else {
+            parseStrictBoolean(requestedClean["continuous_sprint"]) ?: true
+        }
         val rawAutoNavToCoast = parseStrictBoolean(requestedClean["auto_nav_to_coast"]) ?: true
         val rawUseCachedMap = parseStrictBoolean(requestedClean["use_cached_map"]) ?: true
         // C++ PatrolFishingConfig 默认 auto_claim_footprints = true（fishing.json 显式写 false）；
