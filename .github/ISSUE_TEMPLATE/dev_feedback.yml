@@ -1,0 +1,31 @@
+name: "开发与机型适配交流 / Dev & Calibration"
+description: "异形屏校准样本、文档/翻译纠错与开发协作交流 / Screen calibration samples, docs fixes, or dev discussion"
+title: "[Dev] "
+labels: ["dev"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        本模板统一用于 **异形屏/分辨率校准样本提交、文档或翻译纠错、以及开发协作讨论**。
+        > 普通用户反馈使用问题或提功能想法，请返回选择 **「反馈问题」** 或 **「功能建议」** 模板。
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "详细说明 / Description"
+      description: "请说明机型适配与校准数据、文档路径或开发议题（上传截图前请遮黑右下角 UID）/ Describe calibration details, docs issue, or dev topic"
+      placeholder: |
+        - 主题类型（异形屏校准 / 文档纠错 / 开发讨论）：
+        - 具体说明与复现/参考信息：
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "提交前确认 / Checklist"
+      options:
+        - label: "我已检索现有 Issue，未找到重复主题 / I searched existing issues for duplicates"
+          required: true
+        - label: "我已知晓本模板仅用于开发、机型适配或文档交流，且上传截图已遮黑右下角 UID / For dev, calibration, or docs only; screenshots mask UID"
+          required: true
