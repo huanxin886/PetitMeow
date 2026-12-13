@@ -1021,7 +1021,12 @@ SmoothTurnStep SmoothTurnServo::step(double now_s,
 
     if (prog >= cfg_.min_turn_dx || (max_progress_dx_ >= cfg_.min_turn_dx && reverse_adjusts_ > 0)) {
         if (ocean_ratio >= cfg_.min_ocean_ratio && obs_side == new_side_) {
-            const double sc = score_turn_candidate(ocean_ratio, ahead_water_ratio, has_ahead_coast, steer_err_x);
+            // 对明显越过 180° 的过转候选施加惩罚，使回拉优先锁定接近 180° 的对岸线而非 220°+ 过冲朝向。
+            const int soft_overshoot_dx = std::max(cfg_.min_turn_dx + 450, (cfg_.max_total_dx * 85) / 100);
+            const double overshoot_pen =
+                (prog > soft_overshoot_dx) ? (static_cast<double>(prog - soft_overshoot_dx) * 180.0) : 0.0;
+            const double sc = score_turn_candidate(ocean_ratio, ahead_water_ratio, has_ahead_coast, steer_err_x) -
+                              overshoot_pen;
             if (!has_best_target_ || sc > best_target_score_) {
                 has_best_target_ = true;
                 best_target_score_ = sc;

@@ -713,6 +713,101 @@ std::optional<Point> VirtualJoystick::detect_hud_joystick_center(const ImageView
     return best_pt;
 }
 
+bool VirtualJoystick::is_hud_joystick_idle(const ImageView& frame_bgr,
+                                           const CoordMapper& mapper,
+                                           std::optional<Point> center_hint) noexcept {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 ||
+        frame_bgr.width() < 320 || frame_bgr.height() < 240) {
+        return false;
+    }
+    const double s = std::max(0.25, mapper.scale());
+    const Point nominal = center_hint.value_or(mapper.point("joystick_center"));
+    const int fw = frame_bgr.width();
+    const int fh = frame_bgr.height();
+    const int sc = frame_bgr.channels();
+
+    static const std::array<double, 24> kCos24 = []() {
+        std::array<double, 24> a{};
+        for (int i = 0; i < 24; ++i) a[static_cast<std::size_t>(i)] = std::cos((2.0 * kPi * i) / 24.0);
+        return a;
+    }();
+    static const std::array<double, 24> kSin24 = []() {
+        std::array<double, 24> a{};
+        for (int i = 0; i < 24; ++i) a[static_cast<std::size_t>(i)] = std::sin((2.0 * kPi * i) / 24.0);
+        return a;
+    }();
+
+    auto hud_whiteness = [&](double fx, double fy) -> double {
+        const int ix = std::clamp(static_cast<int>(std::lround(fx)), 0, fw - 1);
+        const int iy = std::clamp(static_cast<int>(std::lround(fy)), 0, fh - 1);
+        const std::uint8_t* p = frame_bgr.row(iy) + static_cast<std::size_t>(ix) * static_cast<std::size_t>(sc);
+        const int b = p[0], g = p[1], r = p[2];
+        const int mx = std::max({b, g, r});
+        const int mn = std::min({b, g, r});
+        const int sat = (mx > 0) ? ((mx - mn) * 255 / mx) : 0;
+        return std::max(0.0, static_cast<double>(mx) - 0.55 * static_cast<double>(sat));
+    };
+
+    // 空闲态摇杆在标称中心处呈现完整 360° 均匀亮灰圆盘（720p 半径 ~30px）；推起后圆盘偏移至外圈，中心处无此阶跃。
+    const double r_outer_check = 48.0 * s;
+    const int search_r = std::max(4, static_cast<int>(std::lround(8.0 * s)));
+    const int step = std::max(1, static_cast<int>(std::lround(2.0 * s)));
+    for (int dy = -search_r; dy <= search_r; dy += step) {
+        for (int dx = -search_r; dx <= search_r; dx += step) {
+            const int cx = nominal.x + dx;
+            const int cy = nominal.y + dy;
+            if (cx - r_outer_check < 2.0 || cx + r_outer_check >= fw - 2.0 ||
+                cy - r_outer_check < 2.0 || cy + r_outer_check >= fh - 2.0) {
+                continue;
+            }
+            double sum_c = 0.0;
+            double sum_c2 = 0.0;
+            int c_cnt = 0;
+            for (int iy = -16; iy <= 16; iy += 4) {
+                for (int ix = -16; ix <= 16; ix += 4) {
+                    if (ix * ix + iy * iy <= 16 * 16) {
+                        const double w = hud_whiteness(cx + ix * s, cy + iy * s);
+                        sum_c += w;
+                        sum_c2 += w * w;
+                        ++c_cnt;
+                    }
+                }
+            }
+            if (c_cnt <= 0) continue;
+            const double mean_c = sum_c / static_cast<double>(c_cnt);
+            const double var_c = std::max(0.0, (sum_c2 / static_cast<double>(c_cnt)) - mean_c * mean_c);
+            if (std::sqrt(var_c) > 18.0) {
+                continue;
+            }
+            int ring_hits = 0;
+            int quad_mask = 0;
+            double sum_in = 0.0;
+            double sum_out = 0.0;
+            for (int i = 0; i < 24; ++i) {
+                const double ca = kCos24[static_cast<std::size_t>(i)];
+                const double sa = kSin24[static_cast<std::size_t>(i)];
+                const double wi = 0.5 * (hud_whiteness(cx + 22.0 * s * ca, cy + 22.0 * s * sa) +
+                                         hud_whiteness(cx + 27.0 * s * ca, cy + 27.0 * s * sa));
+                const double wo = 0.5 * (hud_whiteness(cx + 38.0 * s * ca, cy + 38.0 * s * sa) +
+                                         hud_whiteness(cx + 46.0 * s * ca, cy + 46.0 * s * sa));
+                sum_in += wi;
+                sum_out += wo;
+                if ((wi - wo) >= 14.0 && wi >= 85.0) {
+                    ++ring_hits;
+                    quad_mask |= (1 << (i / 6));
+                }
+            }
+            const double mean_out = sum_out / 24.0;
+            const double center_delta = mean_c - mean_out;
+            const double edge_drop = (sum_in - sum_out) / 24.0;
+            if (quad_mask == 0x0F && ring_hits >= 20 && center_delta >= 22.0 && edge_drop >= 18.0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool VirtualJoystick::calibrate_from_frame(const ImageView& frame_bgr) noexcept {
     if (moving_ || touch_.is_pressed(kMoveContact)) {
         return false;
@@ -837,6 +932,11 @@ bool VirtualJoystick::push(double angle_rad, double magnitude) {
             moving_ = false;
             return false;
         }
+        // 给输入分发与游戏摇杆捕获预留短驻留，避免 0ms down->move 跨帧合并导致左摇杆空圈未推起。
+        if (!sleep_guarded(kMoveStartDwellS)) {
+            release_move(TouchReleaseReason::UserStop);
+            return false;
+        }
         // 满推时跳过中点，避免起步先落入 50% 内圈慢走一拍；保留既有小幅度中点平滑语义。
         if (mag < 0.9) {
             const Point mid{(c.x + tgt.x) / 2, (c.y + tgt.y) / 2};
@@ -952,6 +1052,10 @@ bool VirtualJoystick::drive_cruise(double angle_rad, double magnitude, const Cru
             moving_ = false;
             return false;
         }
+        if (!sleep_guarded(kMoveStartDwellS)) {
+            release_move(TouchReleaseReason::UserStop);
+            return false;
+        }
         if (!tracked_move(kMoveContact, tgt.x, tgt.y, target_r, TouchReleaseReason::NormalHold)) {
             release_move(TouchReleaseReason::Risk);
             return false;
@@ -976,6 +1080,10 @@ bool VirtualJoystick::drive_cruise(double angle_rad, double magnitude, const Cru
         }
         if (!tracked_down(kMoveContact, c.x, c.y, target_r, TouchReleaseReason::NormalHold)) {
             moving_ = false;
+            return false;
+        }
+        if (!sleep_guarded(kMoveStartDwellS)) {
+            release_move(TouchReleaseReason::UserStop);
             return false;
         }
         if (!tracked_move(kMoveContact, tgt.x, tgt.y, target_r, TouchReleaseReason::NormalHold)) {

@@ -650,6 +650,277 @@ namespace {
 //    测地并入导航用 out.ocean.mask_small，使 2D 等高线贴合真实水边而非退后 160px；
 // 3. 独立于深海占比门限提取紧贴海面的翠绿/暗斑赶海浅滩 (tidal_mask_small) 与脚下涉滩状态 (on_tidal_flat)，
 //    彻底修复“左侧有 16%~52% 深海时浅滩分支被跳过，导致宽浅滩被误判为内陆触发沙滩守护/掉头”的缺陷。
+// 只读检测与海面连通的绿松石/海葵赶海浅滩（同时服务 ONNX 与纯 C++ 回退路径）：
+// - allow_nav_merge=false（ONNX 路径）严格只填充 tidal_mask_small / tidal_ratio / on_tidal_flat，
+//   绝不修改模型产出的 ocean.mask_small / raw_deep_mask_small / pier_mask_small；
+// - 阶段 1 提取与海面连通的冷青绿/绿松石潮间带浅水（B-R>=18, G-R>=22, H∈[72..98]，真内陆草地占比 <=3%）；
+// - 阶段 2 仅当存在宽绿松石浅水带 (>=7.5%) 且紧邻冷翡翠过渡带 (>=4.5%) 时，从浅水种子出发在连续绿色浅滩内做
+//   8-连通测地泛洪（暖干沙滩天然阻断泛洪），精准覆盖海葵/海藻浅滩同时对纯内陆草地与隔沙草坪保持 0 误豁免；
+// - 全部像素与 ROI 严格左右对称（L<->R 镜像等价）。
+void detect_connected_tidal_flat(const ImageView& small,
+                                 const ImageView& hsv,
+                                 const ImageView& valid,
+                                 double grass_r,
+                                 double cool_snow_r,
+                                 bool allow_nav_merge,
+                                 CoastalSceneSegment& out) {
+    const int total_valid = std::max(1, count_nonzero(valid));
+    const bool has_ocean_mask = (!out.ocean.mask_small.empty() &&
+                                 out.ocean.mask_small.width() == kWorkW &&
+                                 out.ocean.mask_small.height() == kWorkH);
+    const bool has_pier_mask = (!out.pier_mask_small.empty() &&
+                                out.pier_mask_small.width() == kWorkW &&
+                                out.pier_mask_small.height() == kWorkH);
+    const int ocean_px = has_ocean_mask ? count_nonzero(out.ocean.mask_small.view()) : 0;
+    const bool has_ocean_already = (ocean_px >= area_from_720(6000));
+    if ((!has_ocean_already && grass_r >= 0.24) || cool_snow_r >= 0.35) {
+        return;
+    }
+
+    // ONNX 只读路径使用严格左右对称的观测掩膜（仅屏蔽顶部 12% 顶栏），避免左侧非对称 HUD 挖空割裂左海与绿松石浅滩的连通性；
+    // 真实 UI 图标本身呈白/灰/暖棕色，不会落入冷绿松石浅水色域。
+    Image sym_valid;
+    if (!allow_nav_merge) {
+        sym_valid = Image(kWorkW, kWorkH, 1, 255);
+        const int top_cut = std::clamp(static_cast<int>(std::lround(kWorkH * 0.12)), 0, kWorkH);
+        for (int y = 0; y < top_cut; ++y) {
+            std::fill_n(sym_valid.row(y), kWorkW, std::uint8_t{0});
+        }
+    }
+    const ImageView obs_valid = (!allow_nav_merge && !sym_valid.empty()) ? sym_valid.view() : valid;
+    const int obs_total_valid = std::max(1, count_nonzero(obs_valid));
+
+    Image tidal_raw(kWorkW, kWorkH, 1, 0);
+    for (int y = 0; y < kWorkH; ++y) {
+        const std::uint8_t* vr = obs_valid.row(y);
+        const std::uint8_t* br = small.row(y);
+        const std::uint8_t* hr = hsv.row(y);
+        const std::uint8_t* prow = has_pier_mask ? out.pier_mask_small.row(y) : nullptr;
+        std::uint8_t* dst = tidal_raw.row(y);
+        for (int x = 0; x < kWorkW; ++x) {
+            if (vr[x] == 0) continue;
+            if (prow != nullptr && prow[x] != 0) continue;
+            const int b = br[x * 3 + 0];
+            const int g = br[x * 3 + 1];
+            const int r = br[x * 3 + 2];
+            const int h = hr[x * 3 + 0];
+            const int s = hr[x * 3 + 1];
+            const int v = hr[x * 3 + 2];
+            if (h < 72 || h > 98 || s < 78 || v < 64) continue;
+            const double rg = static_cast<double>(r) / std::max(g, 1);
+            const double rb = static_cast<double>(r) / std::max(b, 1);
+            const bool bright_emerald =
+                (h >= 75 && h <= 96 && s >= 100 && v >= 78 &&
+                 (g - r) >= 34 && (b - r) >= 24 && rg <= 0.54 && rb <= 0.66);
+            const bool mottled_tidal =
+                (h >= 78 && h <= 96 && s >= 105 && v >= 64 && v <= 138 &&
+                 (g - r) >= 26 && (b - r) >= 24 && rg <= 0.56 && rb <= 0.65 && (b - g) <= 12);
+            const bool wet_emerald =
+                (v >= 95 && s >= 78 && (g - r) >= 22 && (b - r) >= 18 &&
+                 rg <= 0.68 && rb <= 0.74 && g >= (b - 8));
+            if (bright_emerald || mottled_tidal || wet_emerald) {
+                dst[x] = 255;
+            }
+        }
+    }
+
+    const int min_turq_area_720 = allow_nav_merge ? 7500 : 6000;
+    if (count_nonzero(tidal_raw.view()) < area_from_720(min_turq_area_720)) {
+        return;
+    }
+
+    Image tidal_clean = clean_water_mask(tidal_raw.view(), 5, min_turq_area_720, 19, 24000);
+    const std::vector<float> dist_to_ocean =
+        (has_ocean_mask && ocean_px > 0) ? compute_edt_l2(out.ocean.mask_small.view()) : std::vector<float>{};
+    const bool has_ocean_edt = (dist_to_ocean.size() == static_cast<std::size_t>(kWorkW * kWorkH));
+    tidal_clean = filter_components_custom(
+        tidal_clean.view(), [&](const ComponentStat& st, const std::vector<int>& pts) {
+            if (st.area < area_from_720(min_turq_area_720)) return false;
+            if (has_ocean_edt) {
+                const float max_dist = allow_nav_merge ? 5.0f : 10.0f;
+                for (int idx : pts) {
+                    if (dist_to_ocean[static_cast<std::size_t>(idx)] <= max_dist) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            return out.raw_deep_ocean_ratio < 0.12 &&
+                   st.area >= area_from_720(10000) &&
+                   component_touches_border(st, kWorkW, kWorkH, 5);
+        });
+
+    const int turq_px = count_nonzero(tidal_clean.view());
+    if (turq_px <= 0) {
+        return;
+    }
+
+    const double turq_ratio = static_cast<double>(turq_px) / static_cast<double>(obs_total_valid);
+    int grown_flat_px = 0;
+
+    // 阶段 2：当存在与海面连通的宽绿松石浅水带 (>=8%) 且存在冷翡翠藻类过渡带 (>=3.2%，或超宽浅水带 >=16% 且 >=2.5%) 时，
+    // 从绿松石浅水种子向连续无干沙阻隔的亮翠绿/黄绿海葵浅滩做 8-连通测地泛洪。
+    if (turq_ratio >= 0.08) {
+        Image flat_cand(kWorkW, kWorkH, 1, 0);
+        int cool_emerald_px = 0;
+        for (int y = 0; y < kWorkH; ++y) {
+            const std::uint8_t* vr = obs_valid.row(y);
+            const std::uint8_t* br = small.row(y);
+            const std::uint8_t* hr = hsv.row(y);
+            const std::uint8_t* orow = has_ocean_mask ? out.ocean.mask_small.row(y) : nullptr;
+            const std::uint8_t* prow = has_pier_mask ? out.pier_mask_small.row(y) : nullptr;
+            const std::uint8_t* trow = tidal_clean.row(y);
+            std::uint8_t* crow = flat_cand.row(y);
+            for (int x = 0; x < kWorkW; ++x) {
+                if (vr[x] == 0) continue;
+                const bool in_ocean = (orow != nullptr && orow[x] != 0);
+                const bool in_pier = (prow != nullptr && prow[x] != 0);
+                const int b = br[x * 3 + 0];
+                const int g = br[x * 3 + 1];
+                const int r = br[x * 3 + 2];
+                const int h = hr[x * 3 + 0];
+                const int s = hr[x * 3 + 1];
+                const int v = hr[x * 3 + 2];
+                const bool is_cool_emerald =
+                    (!in_ocean && !in_pier &&
+                     h >= 60 && h <= 82 && s >= 62 && v >= 58 && (g - r) >= 18 && (b - r) >= 4 && g >= b + 4);
+                if (is_cool_emerald) {
+                    ++cool_emerald_px;
+                }
+                if (trow[x] != 0) {
+                    crow[x] = 255;
+                    continue;
+                }
+                if (in_ocean || in_pier) continue;
+                if (is_cool_emerald) {
+                    crow[x] = 255;
+                    continue;
+                }
+                // 与浅水无缝相连的亮翠绿/黄绿海藻浅滩：必须由暖干沙天然断路，绝不越过干沙滩蔓延至内陆草坪。
+                const bool is_seaweed_flat =
+                    (h >= 40 && h <= 72 && s >= 55 && v >= 68 && g >= r + 8 && g >= b + 8);
+                if (is_seaweed_flat) {
+                    crow[x] = 255;
+                }
+            }
+        }
+
+        const double cool_emerald_ratio = static_cast<double>(cool_emerald_px) / static_cast<double>(obs_total_valid);
+        if (cool_emerald_ratio >= 0.032 || (turq_ratio >= 0.16 && cool_emerald_ratio >= 0.025)) {
+            std::vector<int> queue;
+            queue.reserve(static_cast<std::size_t>(kWorkW * kWorkH / 4));
+            std::vector<std::uint8_t> visited(static_cast<std::size_t>(kWorkW * kWorkH), 0);
+            for (int y = 0; y < kWorkH; ++y) {
+                const std::uint8_t* trow = tidal_clean.row(y);
+                for (int x = 0; x < kWorkW; ++x) {
+                    if (trow[x] != 0) {
+                        const int idx = y * kWorkW + x;
+                        visited[static_cast<std::size_t>(idx)] = 1;
+                        queue.push_back(idx);
+                    }
+                }
+            }
+            for (std::size_t head = 0; head < queue.size(); ++head) {
+                const int idx = queue[head];
+                const int cx = idx % kWorkW;
+                const int cy = idx / kWorkW;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    const int ny = cy + dy;
+                    if (ny < 0 || ny >= kWorkH) continue;
+                    const std::uint8_t* crow = flat_cand.row(ny);
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        const int nx = cx + dx;
+                        if (nx < 0 || nx >= kWorkW) continue;
+                        const int nidx = ny * kWorkW + nx;
+                        if (visited[static_cast<std::size_t>(nidx)] != 0 || crow[nx] == 0) continue;
+                        visited[static_cast<std::size_t>(nidx)] = 1;
+                        queue.push_back(nidx);
+                    }
+                }
+            }
+            for (int y = 0; y < kWorkH; ++y) {
+                std::uint8_t* trow = tidal_clean.row(y);
+                for (int x = 0; x < kWorkW; ++x) {
+                    if (visited[static_cast<std::size_t>(y * kWorkW + x)] != 0 && trow[x] == 0) {
+                        trow[x] = 255;
+                        ++grown_flat_px;
+                    }
+                }
+            }
+        }
+    }
+
+    // ONNX 只读路径下从最终浅滩掩膜中扣除已属模型海面的像素，避免 ocean_ratio 与 tidal_ratio 重叠双计。
+    if (!allow_nav_merge && has_ocean_mask) {
+        for (int y = 0; y < kWorkH; ++y) {
+            const std::uint8_t* orow = out.ocean.mask_small.row(y);
+            const std::uint8_t* vr = valid.row(y);
+            std::uint8_t* trow = tidal_clean.row(y);
+            for (int x = 0; x < kWorkW; ++x) {
+                if (vr[x] == 0 || orow[x] != 0) {
+                    trow[x] = 0;
+                }
+            }
+        }
+    }
+
+    const int tidal_px = count_nonzero(tidal_clean.view());
+    if (tidal_px <= 0) {
+        return;
+    }
+
+    // 检测角色脚下及近身周围是否正涉水站在赶海浅滩上（严格左右居中对称 ROI）。
+    const int fx0 = std::clamp(static_cast<int>(std::lround(kWorkW * 0.36)), 0, kWorkW - 1);
+    const int fx1 = std::clamp(static_cast<int>(std::lround(kWorkW * 0.64)), fx0 + 1, kWorkW);
+    const int fy0 = std::clamp(static_cast<int>(std::lround(kWorkH * 0.44)), 0, kWorkH - 1);
+    const int fy1 = std::clamp(static_cast<int>(std::lround(kWorkH * 0.76)), fy0 + 1, kWorkH);
+    int feet_valid = 0;
+    int feet_tidal = 0;
+    for (int y = fy0; y < fy1; ++y) {
+        const std::uint8_t* vr = valid.row(y);
+        const std::uint8_t* tr = tidal_clean.row(y);
+        for (int x = fx0; x < fx1; ++x) {
+            if (vr[x] == 0) continue;
+            ++feet_valid;
+            if (tr[x] != 0) ++feet_tidal;
+        }
+    }
+    const double feet_tidal_ratio =
+        (feet_valid > 0) ? (static_cast<double>(feet_tidal) / static_cast<double>(feet_valid)) : 0.0;
+    const double full_tidal_ratio = static_cast<double>(tidal_px) / static_cast<double>(total_valid);
+    const double grown_flat_ratio = static_cast<double>(grown_flat_px) / static_cast<double>(total_valid);
+    const bool on_flat =
+        (feet_tidal_ratio >= 0.15) || (full_tidal_ratio >= 0.20 && feet_tidal_ratio >= 0.06);
+
+    out.tidal_mask_small = std::move(tidal_clean);
+    // ONNX 路径下若仅为普通干沙滩旁的一条窄青浪带（脚下未踏滩且无大片连通海藻浅滩），
+    // 保留 tidal_mask_small 供草地统计剔除浅水，但避免虚高 tidal_ratio 误触发干沙滩侧的浅滩拉回。
+    if (allow_nav_merge || on_flat || grown_flat_ratio >= 0.05) {
+        out.tidal_ratio = full_tidal_ratio;
+        out.on_tidal_flat = on_flat;
+    }
+
+    if (allow_nav_merge && out.raw_deep_ocean_ratio < 0.03 && !out.on_tidal_flat) {
+        const int prev_px = out.ocean.mask_small.empty() ? 0 : count_nonzero(out.ocean.mask_small.view());
+        Image merged_nav = out.ocean.mask_small.empty()
+                               ? out.tidal_mask_small.clone()
+                               : or_binary(out.ocean.mask_small.view(), out.tidal_mask_small.view());
+        const int nav_px = count_nonzero(merged_nav.view());
+        if (nav_px > prev_px) {
+            out.ocean.mask_small = std::move(merged_nav);
+            out.ocean.ocean_area_720 = static_cast<int>(std::lround(nav_px * kAreaTo720));
+            out.ocean.ocean_ratio = static_cast<double>(nav_px) / static_cast<double>(total_valid);
+            if (out.ocean.mode == OceanLightingMode::None) {
+                out.ocean.mode = OceanLightingMode::WarmCyanEmerald;
+            }
+            if (out.raw_deep_ocean_ratio < 0.015) {
+                out.used_tidal_fallback = true;
+            }
+        }
+    }
+}
+
 void refine_nearshore_and_tidal_masks(const ImageView& frame_bgr,
                                       const CoordMapper* mapper,
                                       CoastalSceneSegment& out) {
@@ -728,12 +999,9 @@ void refine_nearshore_and_tidal_masks(const ImageView& frame_bgr,
                     const double rb = static_cast<double>(r) / std::max(b, 1);
                     const double rg = static_cast<double>(r) / std::max(g, 1);
                     const int bg = b - g;
-                    // 1) 日间/夜间紧贴深海的青蓝浅海焦散带 (H=85..99, B>=G-22, R/G<=0.45)，
-                    //    严禁放宽至 H<85 / B-G<-22 以免吞入可涉水行走的亮翠绿赶海浅滩导致 L 型折角原地打转。
                     const bool pure_cyan_shelf =
                         (h >= 85 && h <= 99 && s >= 105 && v >= 56 && v <= 228 &&
                          rb <= 0.48 && rg <= 0.45 && bg >= -22);
-                    // 2) 夜间暗色涉水槽（仍严格限制在冷夜场景）
                     const bool dark_trough =
                         allow_night_trough &&
                         (h >= 93 && h <= 114 && s >= 68 && v >= 52 && v <= 124 &&
@@ -764,116 +1032,9 @@ void refine_nearshore_and_tidal_masks(const ImageView& frame_bgr,
         }
     }
 
-    // B. 连通翠绿/暗斑赶海浅滩独立识别（含 20-27-51 / 20-28-01 / 20-28-20 / 1000142997 实测翡翠绿与礁斑暗绿区，
-    //    强制要求与海面距离 <=5px 连通，100% 剔除 20-27-40 中隔着干沙滩的左下星纹草地）。
-    const bool has_ocean_already = (count_nonzero(out.ocean.mask_small.view()) >= area_from_720(6000));
-    if ((grass_r < 0.24 || has_ocean_already) && cool_snow_r < 0.35) {
-        Image tidal_raw(kWorkW, kWorkH, 1, 0);
-        for (int y = 0; y < kWorkH; ++y) {
-            const std::uint8_t* vr = valid.row(y);
-            const std::uint8_t* br = small.row(y);
-            const std::uint8_t* hr = hsv.row(y);
-            std::uint8_t* dst = tidal_raw.row(y);
-            for (int x = 0; x < kWorkW; ++x) {
-                if (vr[x] == 0) continue;
-                const int b = br[x * 3 + 0];
-                const int g = br[x * 3 + 1];
-                const int r = br[x * 3 + 2];
-                const int h = hr[x * 3 + 0];
-                const int s = hr[x * 3 + 1];
-                const int v = hr[x * 3 + 2];
-                if (h < 72 || h > 98 || s < 80 || v < 64) continue;
-                const double rg = static_cast<double>(r) / std::max(g, 1);
-                const double rb = static_cast<double>(r) / std::max(b, 1);
-                const bool bright_emerald =
-                    (h >= 75 && h <= 96 && s >= 100 && v >= 78 &&
-                     (g - r) >= 34 && (b - r) >= 24 && rg <= 0.54 && rb <= 0.66);
-                const bool mottled_tidal =
-                    (h >= 78 && h <= 96 && s >= 105 && v >= 64 && v <= 138 &&
-                     (g - r) >= 26 && (b - r) >= 24 && rg <= 0.56 && rb <= 0.65 && (b - g) <= 12);
-                const bool wet_emerald =
-                    (v >= 95 && s >= 80 && (g - r) >= 22 && (b - r) >= 18 &&
-                     rg <= 0.68 && rb <= 0.74 && g >= (b - 8));
-                if (bright_emerald || mottled_tidal || wet_emerald) {
-                    dst[x] = 255;
-                }
-            }
-        }
-        if (count_nonzero(tidal_raw.view()) >= area_from_720(7500)) {
-            Image tidal_clean = clean_water_mask(tidal_raw.view(), 5, 7500, 19, 24000);
-            const std::vector<float> dist_to_ocean =
-                (!out.ocean.mask_small.empty() && count_nonzero(out.ocean.mask_small.view()) > 0)
-                    ? compute_edt_l2(out.ocean.mask_small.view())
-                    : std::vector<float>{};
-            const bool has_ocean_edt =
-                (dist_to_ocean.size() == static_cast<std::size_t>(kWorkW * kWorkH));
-            tidal_clean = filter_components_custom(
-                tidal_clean.view(), [&](const ComponentStat& st, const std::vector<int>& pts) {
-                    if (st.area < area_from_720(7500)) return false;
-                    if (has_ocean_edt) {
-                        for (int idx : pts) {
-                            if (dist_to_ocean[static_cast<std::size_t>(idx)] <= 5.0f) {
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                    return out.raw_deep_ocean_ratio < 0.12 &&
-                           st.area >= area_from_720(10000) &&
-                           component_touches_border(st, kWorkW, kWorkH, 5);
-                });
-            const int tidal_px = count_nonzero(tidal_clean.view());
-            if (tidal_px > 0) {
-                out.tidal_mask_small = std::move(tidal_clean);
-                out.tidal_ratio = static_cast<double>(tidal_px) / static_cast<double>(total_valid);
-
-                // 检测角色脚下及近身周围是否正涉水站在赶海浅滩上。
-                const int fx0 = std::clamp(static_cast<int>(std::lround(kWorkW * 0.36)), 0, kWorkW - 1);
-                const int fx1 = std::clamp(static_cast<int>(std::lround(kWorkW * 0.64)), fx0 + 1, kWorkW);
-                const int fy0 = std::clamp(static_cast<int>(std::lround(kWorkH * 0.44)), 0, kWorkH - 1);
-                const int fy1 = std::clamp(static_cast<int>(std::lround(kWorkH * 0.76)), fy0 + 1, kWorkH);
-                int feet_valid = 0;
-                int feet_tidal = 0;
-                for (int y = fy0; y < fy1; ++y) {
-                    const std::uint8_t* vr = valid.row(y);
-                    const std::uint8_t* tr = out.tidal_mask_small.row(y);
-                    for (int x = fx0; x < fx1; ++x) {
-                        if (vr[x] == 0) continue;
-                        ++feet_valid;
-                        if (tr[x] != 0) ++feet_tidal;
-                    }
-                }
-                const double feet_tidal_ratio =
-                    (feet_valid > 0) ? (static_cast<double>(feet_tidal) / static_cast<double>(feet_valid)) : 0.0;
-                out.on_tidal_flat =
-                    (feet_tidal_ratio >= 0.15) || (out.tidal_ratio >= 0.20 && feet_tidal_ratio >= 0.06);
-
-                // 翠绿赶海浅滩 (tidal_mask_small) 本身是角色可自由涉水行走的滩涂（如 L 型折角浅滩 1000142997）：
-                // - 当视野内已有明确深海落差线 (raw_deep_ocean_ratio >= 0.03) 或角色已站在浅滩上 (on_tidal_flat) 时，
-                //   导航水掩膜必须严格保持在真实不可通行深海水线，绝不能把前方可走浅滩并入障碍海面导致 >80° 急转原地打转与误掉头；
-                // - 仅当干沙滩远眺且视野几乎无深海 (<0.03，包含深海已退至画外 has_ocean_edt==false 的干沙滩场景) 时，
-                //   将浅滩水边并入导航水掩膜主动把角色从干沙滩拉进浅滩，一旦踏上浅滩 (on_tidal_flat) 立即解除障碍合并自由涉水。
-                if (out.raw_deep_ocean_ratio < 0.03 && !out.on_tidal_flat) {
-                    const int prev_px = out.ocean.mask_small.empty() ? 0 : count_nonzero(out.ocean.mask_small.view());
-                    Image merged_nav = out.ocean.mask_small.empty()
-                                           ? out.tidal_mask_small.clone()
-                                           : or_binary(out.ocean.mask_small.view(), out.tidal_mask_small.view());
-                    const int nav_px = count_nonzero(merged_nav.view());
-                    if (nav_px > prev_px) {
-                        out.ocean.mask_small = std::move(merged_nav);
-                        out.ocean.ocean_area_720 = static_cast<int>(std::lround(nav_px * kAreaTo720));
-                        out.ocean.ocean_ratio = static_cast<double>(nav_px) / static_cast<double>(total_valid);
-                        if (out.ocean.mode == OceanLightingMode::None) {
-                            out.ocean.mode = OceanLightingMode::WarmCyanEmerald;
-                        }
-                        if (out.raw_deep_ocean_ratio < 0.015) {
-                            out.used_tidal_fallback = true;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // B. 连通绿松石/海葵赶海浅滩独立识别。
+    detect_connected_tidal_flat(small.view(), hsv.view(), valid.view(), grass_r, cool_snow_r,
+                                /*allow_nav_merge=*/true, out);
 }
 
 // 统计 HUD 有效陆地区（非海面且非木码头）的绿草/雪地/沙滩比例，仅用于内陆防越界与宽沙滩区分，
@@ -900,6 +1061,9 @@ void populate_inland_surface_ratios(const ImageView& frame_bgr,
     const bool has_pier = (!out.pier_mask_small.empty() &&
                            out.pier_mask_small.width() == kWorkW &&
                            out.pier_mask_small.height() == kWorkH);
+    const bool has_tidal = (!out.tidal_mask_small.empty() &&
+                            out.tidal_mask_small.width() == kWorkW &&
+                            out.tidal_mask_small.height() == kWorkH);
 
     const int sand_y0 = kWorkH * 35 / 100;
     const int sand_y1 = kWorkH * 85 / 100;
@@ -915,11 +1079,13 @@ void populate_inland_surface_ratios(const ImageView& frame_bgr,
         const std::uint8_t* hr = hsv.row(y);
         const std::uint8_t* orow = has_ocean ? out.ocean.mask_small.row(y) : nullptr;
         const std::uint8_t* prow = has_pier ? out.pier_mask_small.row(y) : nullptr;
+        const std::uint8_t* trow = has_tidal ? out.tidal_mask_small.row(y) : nullptr;
         const bool in_sand_band = (y >= sand_y0 && y < sand_y1);
         for (int x = 0; x < kWorkW; ++x) {
             if (vr[x] == 0) continue;
             if (orow != nullptr && orow[x] != 0) continue;
             if (prow != nullptr && prow[x] != 0) continue;
+            if (trow != nullptr && trow[x] != 0) continue;
 
             ++land_total;
             const int b = br[x * 3 + 0];
@@ -929,8 +1095,10 @@ void populate_inland_surface_ratios(const ImageView& frame_bgr,
             const int s = hr[x * 3 + 1];
             const int v = hr[x * 3 + 2];
 
+            // 剔除偏青偏蓝浅滩水色（H>=72 且 B>=R+14），避免潮间带青绿浅水被误计入内陆绿草。
+            const bool is_cool_shallow = (h >= 72 && b >= r + 14);
             const bool is_grass =
-                (h >= 34 && h <= 82 && s >= 65 && v >= 45 && g >= r + 8 && g >= b + 10);
+                (!is_cool_shallow && h >= 34 && h <= 82 && s >= 65 && v >= 45 && g >= r + 8 && g >= b + 10);
             const bool is_snow =
                 (v >= 165 && s <= 55 && b >= r - 8 && b >= g - 8);
             if (is_grass) {
@@ -1015,9 +1183,34 @@ CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
             out.pier_mask_small = std::move(pier_m);
             out.pier_ratio = static_cast<double>(pier_px) / static_cast<double>(total_valid);
 
-            // 严格对齐 MaaPetit coastal_vision.py:1295-1301：
-            // 当 coastal_seg.onnx 推理成功时 100% 信任模型输出的海面与木码头掩膜（仅施加手机 HUD 遮罩），
-            // 严禁再以 HSV segment_open_ocean / segment_wooden_pier / refine_nearshore_and_tidal_masks 覆写模型掩膜。
+            // ONNX 推理成功时 100% 信任模型输出的海面与木码头掩膜（仅施加 HUD 遮罩），
+            // 严禁覆写 ocean_mask / pier_mask；仅补充只读连通赶海浅滩观测供内陆草地早停区分绿松石海葵浅滩。
+            const Image small = downsample_work(frame_bgr);
+            if (!small.empty()) {
+                const Image hsv = bgr_to_hsv(small.view());
+                int grass_cnt = 0;
+                int snow_cnt = 0;
+                for (int y = 0; y < kWorkH; ++y) {
+                    const std::uint8_t* vr = hud_valid.row(y);
+                    const std::uint8_t* br = small.row(y);
+                    const std::uint8_t* hr = hsv.row(y);
+                    for (int x = 0; x < kWorkW; ++x) {
+                        if (vr[x] == 0) continue;
+                        const int b = br[x * 3 + 0];
+                        const int g = br[x * 3 + 1];
+                        const int r = br[x * 3 + 2];
+                        const int h = hr[x * 3 + 0];
+                        const int s = hr[x * 3 + 1];
+                        const int v = hr[x * 3 + 2];
+                        if (h >= 34 && h <= 74 && s >= 75 && v >= 55 && g >= r + 8 && g >= b + 12) ++grass_cnt;
+                        if (v >= 150 && s < 60 && b >= r - 6 && b >= g - 6) ++snow_cnt;
+                    }
+                }
+                const double grass_r = static_cast<double>(grass_cnt) / static_cast<double>(total_valid);
+                const double cool_snow_r = static_cast<double>(snow_cnt) / static_cast<double>(total_valid);
+                detect_connected_tidal_flat(small.view(), hsv.view(), hud_valid.view(), grass_r, cool_snow_r,
+                                            /*allow_nav_merge=*/false, out);
+            }
             populate_inland_surface_ratios(frame_bgr, mapper, out);
             return out;
         }

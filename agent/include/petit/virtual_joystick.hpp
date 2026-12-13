@@ -154,6 +154,7 @@ public:
     static constexpr double kCameraStartDwellS = 0.025; // 25ms 起手驻留
     static constexpr double kCameraEndDwellS = 0.020;   // 20ms 尾驻留
     static constexpr double kCameraSegmentGapS = 0.120; // 120ms 段间保护
+    static constexpr double kMoveStartDwellS = 0.018;   // 18ms 左摇杆落指驻留，避免 0ms down+move 被吞
     static constexpr double kCameraDegPerPx720 = 0.24;
     static constexpr double kMaxCameraSegDx720 = 220.0;
     static constexpr double kMaxCameraSegDy720 = 130.0;
@@ -208,6 +209,10 @@ public:
     std::optional<Point> calibrated_center() const noexcept { return calibrated_center_; }
     static std::optional<Point> detect_hud_joystick_center(const ImageView& frame_bgr,
                                                            const CoordMapper& mapper) noexcept;
+    // 检测左下虚拟摇杆是否仍呈静止空心圆盘（中心亮盘未偏移至外圈），用于识别左指断触/未推起自愈。
+    static bool is_hud_joystick_idle(const ImageView& frame_bgr,
+                                     const CoordMapper& mapper,
+                                     std::optional<Point> center_hint = std::nullopt) noexcept;
     bool calibrate_from_frame(const ImageView& frame_bgr) noexcept;
     bool reseat(double angle_rad, double magnitude = 1.0, double settle_s = 0.06);
 
