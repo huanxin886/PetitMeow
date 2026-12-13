@@ -333,6 +333,46 @@ struct AutoReelConfig {
 FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg);
 
 // ---- 4. 巡逻钓鱼 / 赶海 / 自动信标寻路 ----
+enum class PatrolSprintMode {
+    Off,
+    Smart,
+    Always,
+};
+
+inline const char* patrol_sprint_mode_name(PatrolSprintMode mode) {
+    switch (mode) {
+        case PatrolSprintMode::Off: return "off";
+        case PatrolSprintMode::Smart: return "smart";
+        case PatrolSprintMode::Always: return "always";
+    }
+    return "always";
+}
+
+inline bool try_parse_patrol_sprint_mode(std::string_view raw, PatrolSprintMode& out) {
+    std::string norm;
+    norm.reserve(raw.size());
+    for (unsigned char ch : raw) {
+        if (ch >= 'A' && ch <= 'Z') {
+            norm.push_back(static_cast<char>(ch - 'A' + 'a'));
+        } else {
+            norm.push_back(static_cast<char>(ch));
+        }
+    }
+    if (norm == "off") {
+        out = PatrolSprintMode::Off;
+        return true;
+    }
+    if (norm == "smart") {
+        out = PatrolSprintMode::Smart;
+        return true;
+    }
+    if (norm == "always") {
+        out = PatrolSprintMode::Always;
+        return true;
+    }
+    return false;
+}
+
 struct PatrolFishingConfig {
     int max_catches = 20;              // [1, 200] (0=不限)
     double patrol_minutes = 15.0;      // [1, 180] (单测允许小数)
@@ -358,6 +398,10 @@ struct PatrolFishingConfig {
     bool use_map = true;
     // true 时巡逻满推摇杆自动通过右下角跑步图标黄光闭环维持疾跑；false 时全程不点击疾跑按钮。
     bool continuous_sprint = true;
+    // SP-02 三态跑步设置："smart"（智能疾跑） / "always"（持续疾跑） / "off"（不疾跑）。
+    // 未显式指定 sprint_mode 时向后兼容按 continuous_sprint 推导（true->Always，false->Off）。
+    PatrolSprintMode sprint_mode = PatrolSprintMode::Always;
+    bool sprint_mode_explicit = false;
     bool use_cached_map = true;
     std::string island_id;
     bool auto_nav_to_coast = true; // 非海边开局时先自动寻路前往海边再开始巡海
@@ -366,7 +410,14 @@ struct PatrolFishingConfig {
     std::string visit_star_code;
 
     bool effective_use_map() const { return use_map; }
-    bool effective_continuous_sprint() const { return continuous_sprint; }
+    PatrolSprintMode effective_sprint_mode() const {
+        if (sprint_mode_explicit) return sprint_mode;
+        if (!continuous_sprint) return PatrolSprintMode::Off;
+        return (sprint_mode == PatrolSprintMode::Smart) ? PatrolSprintMode::Smart : PatrolSprintMode::Always;
+    }
+    bool effective_continuous_sprint() const { return effective_sprint_mode() != PatrolSprintMode::Off; }
+    bool effective_smart_sprint() const { return effective_sprint_mode() == PatrolSprintMode::Smart; }
+    bool effective_always_sprint() const { return effective_sprint_mode() == PatrolSprintMode::Always; }
     bool effective_use_cached_map() const { return use_map && use_cached_map; }
     bool effective_auto_nav_to_coast() const { return use_map && auto_nav_to_coast; }
     bool effective_auto_claim_footprints() const { return patrol_only ? false : auto_claim_footprints; }

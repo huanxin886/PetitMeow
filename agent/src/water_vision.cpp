@@ -949,10 +949,113 @@ void detect_cross_lighting_connected_tidal_flat(const ImageView& small,
     }
 }
 
+// 识别夜间青绿星草内陆（如林间/星草谷）：仅在无真实深海锚点时生效，
+// 依靠「大片青绿草坪底色 + 排除居中角色圆与对称底角 HUD 后的暖黄五角星斑连通块」与海葵浅滩严格分离。
+bool is_night_star_grass_inland(const ImageView& small,
+                                const ImageView& hsv,
+                                const ImageView& /*hud_valid*/,
+                                const ImageView& ocean_mask,
+                                const ImageView& pier_mask,
+                                double raw_deep_ocean_ratio) {
+    if (raw_deep_ocean_ratio >= 0.015 || small.empty() || hsv.empty()) {
+        return false;
+    }
+    const bool has_ocean = (!ocean_mask.empty() && ocean_mask.width() == kWorkW && ocean_mask.height() == kWorkH);
+    const bool has_pier = (!pier_mask.empty() && pier_mask.width() == kWorkW && pier_mask.height() == kWorkH);
+    constexpr int kAvatarCx = kWorkW / 2;
+    constexpr int kAvatarCy = 98;
+    constexpr int kAvatarR2 = 22 * 22;
+
+    std::vector<std::uint8_t> star_mask(static_cast<std::size_t>(kWorkW * kWorkH), 0);
+    int valid_non_water = 0;
+    int night_teal_cnt = 0;
+    int star_cnt = 0;
+    // 严格使用左右镜像对称的有效观测域（仅屏蔽顶部 24 行 HUD、对称底角摇杆/疾跑钮区与居中角色剪影），
+    // 避免左侧非对称备忘录挖空造成 L/R 镜像结果不一致。
+    for (int y = 24; y < kWorkH; ++y) {
+        const std::uint8_t* br = small.row(y);
+        const std::uint8_t* hr = hsv.row(y);
+        const std::uint8_t* orow = has_ocean ? ocean_mask.row(y) : nullptr;
+        const std::uint8_t* prow = has_pier ? pier_mask.row(y) : nullptr;
+        const int dy = y - kAvatarCy;
+        for (int x = 0; x < kWorkW; ++x) {
+            if ((x < 96 || x >= kWorkW - 96) && y >= 130) continue;
+            if (orow != nullptr && orow[x] != 0) continue;
+            if (prow != nullptr && prow[x] != 0) continue;
+            ++valid_non_water;
+            const int b = br[x * 3 + 0];
+            const int g = br[x * 3 + 1];
+            const int r = br[x * 3 + 2];
+            const int h = hr[x * 3 + 0];
+            const int s = hr[x * 3 + 1];
+            const int v = hr[x * 3 + 2];
+            if (h >= 72 && h <= 98 && s >= 78 && v >= 45 && v <= 150 && (g - r) >= 18 && (b - r) >= 18) {
+                ++night_teal_cnt;
+            }
+            const int dx = x - kAvatarCx;
+            if (dx * dx + dy * dy <= kAvatarR2) continue;
+            if (h >= 18 && h <= 40 && s >= 70 && v >= 105 &&
+                r >= 105 && g >= 95 && (r - b) >= 24 && (g - b) >= 22 &&
+                (r - g) >= -22 && (r - g) <= 36) {
+                star_mask[static_cast<std::size_t>(y * kWorkW + x)] = 255;
+                ++star_cnt;
+            }
+        }
+    }
+    if (valid_non_water < 60) {
+        return false;
+    }
+    const double night_teal_ratio = static_cast<double>(night_teal_cnt) / static_cast<double>(valid_non_water);
+    if (night_teal_ratio < 0.22) {
+        return false;
+    }
+    const double star_ratio = static_cast<double>(star_cnt) / static_cast<double>(valid_non_water);
+    if (star_ratio >= 0.008) {
+        return true;
+    }
+    if (star_cnt < 45) {
+        return false;
+    }
+    std::vector<std::uint8_t> vis(static_cast<std::size_t>(kWorkW * kWorkH), 0);
+    std::vector<int> q;
+    q.reserve(256);
+    for (int y = 24; y < kWorkH; ++y) {
+        for (int x = 0; x < kWorkW; ++x) {
+            const int start = y * kWorkW + x;
+            if (star_mask[static_cast<std::size_t>(start)] == 0 || vis[static_cast<std::size_t>(start)] != 0) continue;
+            q.clear();
+            q.push_back(start);
+            vis[static_cast<std::size_t>(start)] = 1;
+            for (std::size_t qi = 0; qi < q.size(); ++qi) {
+                const int cur = q[qi];
+                const int cx = cur % kWorkW;
+                const int cy = cur / kWorkW;
+                for (int ddy = -1; ddy <= 1; ++ddy) {
+                    const int ny = cy + ddy;
+                    if (ny < 24 || ny >= kWorkH) continue;
+                    for (int ddx = -1; ddx <= 1; ++ddx) {
+                        const int nx = cx + ddx;
+                        if (nx < 0 || nx >= kWorkW) continue;
+                        const int ni = ny * kWorkW + nx;
+                        if (vis[static_cast<std::size_t>(ni)] == 0 && star_mask[static_cast<std::size_t>(ni)] != 0) {
+                            vis[static_cast<std::size_t>(ni)] = 1;
+                            q.push_back(ni);
+                        }
+                    }
+                }
+            }
+            if (static_cast<int>(q.size()) >= 45) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // 检测与海面连通的赶海浅滩（同时服务 ONNX 与纯 C++ 回退路径）：
 // - allow_nav_merge=false（ONNX 路径）严格只填充 tidal_mask_small / tidal_ratio / on_tidal_flat，
 //   绝不修改模型产出的 ocean.mask_small / raw_deep_mask_small / pier_mask_small；
-// - 阶段 1/2 识别晴天冷青绿/绿松石浅水与连续翠绿海葵浅滩（暖干沙滩天然阻断，隔沙真草地 0 误豁免）；
+// - 阶段 1/2 识别晴天冷青绿/绿松石浅水与连续翠绿海葵浅滩（暖干沙滩天然阻断，隔沙真草地与夜间星草内陆 0 误豁免）；
 // - 阶段 1 未命中且处于黄昏/阴天/暗光海面时，自动转入跨光照连通浅滩补检；
 // - 全部像素与 ROI 严格左右对称（L<->R 镜像等价）。
 void detect_connected_tidal_flat(const ImageView& small,
@@ -972,6 +1075,13 @@ void detect_connected_tidal_flat(const ImageView& small,
     const int ocean_px = has_ocean_mask ? count_nonzero(out.ocean.mask_small.view()) : 0;
     const bool has_ocean_already = (ocean_px >= area_from_720(6000));
     if ((!has_ocean_already && grass_r >= 0.24) || cool_snow_r >= 0.35) {
+        return;
+    }
+    if (out.raw_deep_ocean_ratio < 0.015 &&
+        is_night_star_grass_inland(small, hsv, valid,
+                                   has_ocean_mask ? out.ocean.mask_small.view() : ImageView{},
+                                   has_pier_mask ? out.pier_mask_small.view() : ImageView{},
+                                   out.raw_deep_ocean_ratio)) {
         return;
     }
 
@@ -1032,8 +1142,9 @@ void detect_connected_tidal_flat(const ImageView& small,
     }
 
     Image tidal_clean = clean_water_mask(tidal_raw.view(), 5, min_turq_area_720, 19, 24000);
+    // 仅在存在真实大面积海面锚点 (>=6000px@720p) 时按海面 EDT 约束连通，避免 10~20px 零星噪点阻断海葵浅滩识别。
     const std::vector<float> dist_to_ocean =
-        (has_ocean_mask && ocean_px > 0) ? compute_edt_l2(out.ocean.mask_small.view()) : std::vector<float>{};
+        (has_ocean_mask && has_ocean_already) ? compute_edt_l2(out.ocean.mask_small.view()) : std::vector<float>{};
     const bool has_ocean_edt = (dist_to_ocean.size() == static_cast<std::size_t>(kWorkW * kWorkH));
     tidal_clean = filter_components_custom(
         tidal_clean.view(), [&](const ComponentStat& st, const std::vector<int>& pts) {
@@ -1360,6 +1471,7 @@ void populate_inland_surface_ratios(const ImageView& frame_bgr,
         return;
     }
     const Image hsv = bgr_to_hsv(small.view());
+    const Image gray = to_gray8(small.view());
     const Image hud_valid = build_hud_valid_mask_small(kWorkW, kWorkH, /*bazaar_layout=*/false, mapper);
     const bool has_ocean = (!out.ocean.mask_small.empty() &&
                             out.ocean.mask_small.width() == kWorkW &&
@@ -1370,9 +1482,15 @@ void populate_inland_surface_ratios(const ImageView& frame_bgr,
     const bool has_tidal = (!out.tidal_mask_small.empty() &&
                             out.tidal_mask_small.width() == kWorkW &&
                             out.tidal_mask_small.height() == kWorkH);
+    const bool night_star_grass = is_night_star_grass_inland(
+        small.view(), hsv.view(), hud_valid.view(),
+        has_ocean ? out.ocean.mask_small.view() : ImageView{},
+        has_pier ? out.pier_mask_small.view() : ImageView{},
+        out.raw_deep_ocean_ratio);
 
-    const int sand_y0 = kWorkH * 35 / 100;
-    const int sand_y1 = kWorkH * 85 / 100;
+    // 沙滩统计带覆盖 y∈[18%, 86%]（避开顶栏与底边），兼顾面海背沙/掉头后干沙滩位于上半屏的构图。
+    const int sand_y0 = kWorkH * 18 / 100;
+    const int sand_y1 = kWorkH * 86 / 100;
     int land_total = 0;
     int grass_cnt = 0;
     int snow_cnt = 0;
@@ -1383,9 +1501,12 @@ void populate_inland_surface_ratios(const ImageView& frame_bgr,
         const std::uint8_t* vr = hud_valid.row(y);
         const std::uint8_t* br = small.row(y);
         const std::uint8_t* hr = hsv.row(y);
+        const std::uint8_t* gr_cur = gray.row(y);
+        const std::uint8_t* gr_up = (y > 0) ? gray.row(y - 1) : gr_cur;
+        const std::uint8_t* gr_dn = (y + 1 < kWorkH) ? gray.row(y + 1) : gr_cur;
         const std::uint8_t* orow = has_ocean ? out.ocean.mask_small.row(y) : nullptr;
         const std::uint8_t* prow = has_pier ? out.pier_mask_small.row(y) : nullptr;
-        const std::uint8_t* trow = has_tidal ? out.tidal_mask_small.row(y) : nullptr;
+        const std::uint8_t* trow = (has_tidal && !night_star_grass) ? out.tidal_mask_small.row(y) : nullptr;
         const bool in_sand_band = (y >= sand_y0 && y < sand_y1);
         for (int x = 0; x < kWorkW; ++x) {
             if (vr[x] == 0) continue;
@@ -1401,9 +1522,13 @@ void populate_inland_surface_ratios(const ImageView& frame_bgr,
             const int s = hr[x * 3 + 1];
             const int v = hr[x * 3 + 2];
 
-            // 剔除偏青偏蓝浅滩水色（H>=72 且 B>=R+14），避免潮间带青绿浅水被误计入内陆绿草。
+            // 剔除偏青偏蓝浅滩水色（H>=72 且 B>=R+14），避免潮间带青绿浅水被误计入内陆绿草；
+            // 若已确认夜间青绿星草内陆（无深海+大片青绿草+地面暖黄星斑），将该青绿草地如实计入 inland_grass_ratio。
             const bool is_cool_shallow = (h >= 72 && b >= r + 14);
+            const bool is_night_teal_turf =
+                (h >= 70 && h <= 98 && s >= 75 && v >= 45 && v <= 150 && (g - r) >= 16 && (b - r) >= 16);
             const bool is_grass =
+                (night_star_grass && is_night_teal_turf) ||
                 (!is_cool_shallow && h >= 34 && h <= 82 && s >= 65 && v >= 45 && g >= r + 8 && g >= b + 10);
             const bool is_snow =
                 (v >= 165 && s <= 55 && b >= r - 8 && b >= g - 8);
@@ -1414,10 +1539,31 @@ void populate_inland_surface_ratios(const ImageView& frame_bgr,
             }
             if (in_sand_band) {
                 ++sand_band_total;
-                if (!is_grass && !is_snow &&
-                    r >= 85 && g >= 75 && r >= g - 12 && g >= b - 16 &&
-                    (r - b) >= -16 && (r - b) <= 88) {
-                    ++sand_cnt;
+                if (!is_grass && !is_snow) {
+                    // 1) 白天与黄昏暖暗沙滩：要求真实黄棕暖色 (G>=B+3, H∈[3,34])，严格排除洋红/暮色石砖 (G≈B, H=0)。
+                    const bool is_warm_sand =
+                        (r >= 78 && g >= 52 && b >= 36 &&
+                         r >= g - 10 && g >= b + 3 &&
+                         (r - b) >= 8 && (r - b) <= 95 &&
+                         h >= 3 && h <= 34 && s <= 178);
+                    // 2) 夜间低纹理冷蓝灰/冷紫灰干湿沙滩：要求局部梯度平滑且 B>R/B>G、低中饱和，
+                    //    兼容夜间冷色平滩同时排除青绿水草、高纹理石砖/岩壁与亮白雪地。
+                    const int xl = std::max(0, x - 1);
+                    const int xr = std::min(kWorkW - 1, x + 1);
+                    const int gx = std::abs(static_cast<int>(gr_cur[xr]) - static_cast<int>(gr_cur[xl]));
+                    const int gy = std::abs(static_cast<int>(gr_dn[x]) - static_cast<int>(gr_up[x]));
+                    const bool smooth_px = (gx + gy <= 14);
+                    const bool is_night_cool_sand =
+                        smooth_px && !is_night_teal_turf &&
+                        (r >= 52 && r <= 135 && g >= 54 && g <= 135 && b >= 66 && b <= 150 &&
+                         (b - r) >= 4 && (b - r) <= 36 &&
+                         (b - g) >= 3 && (b - g) <= 30 &&
+                         std::abs(r - g) <= 18 &&
+                         s >= 16 && s <= 95 && v >= 66 && v <= 152 &&
+                         h >= 98 && h <= 155);
+                    if (is_warm_sand || is_night_cool_sand) {
+                        ++sand_cnt;
+                    }
                 }
             }
         }

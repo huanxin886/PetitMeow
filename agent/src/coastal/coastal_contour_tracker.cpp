@@ -287,7 +287,8 @@ CoastalPatrolDecision CoastalContourTracker::evaluate_masks_core(
             out.ocean_lost_reason = CoastalOceanLostReason::HorizonOnlyInlandDrift;
         } else if (active_side_ == OceanSide::None && out.ocean_ratio >= min_ocean_ratio) {
             out.ocean_lost_reason = CoastalOceanLostReason::SideUnknown;
-        } else if (out.ocean_ratio < 0.005 ||
+        } else if ((out.ocean_ratio < 0.03 &&
+                    (inland_grass_ratio >= 0.25 || inland_snow_ratio >= 0.30)) ||
                    (out.ocean_ratio < 0.015 &&
                     (inland_grass_ratio >= 0.20 || inland_snow_ratio >= 0.25 || beach_sand_ratio < 0.25))) {
             out.ocean_lost_reason = CoastalOceanLostReason::InlandNoWater;
@@ -338,9 +339,11 @@ CoastalPatrolDecision CoastalContourTracker::evaluate_masks_core(
         out.too_close_to_water =
             (out.plan_2d->player_ocean_dist_px < cfg_.min_safe_water_dist_px_720) ||
             (out.coast.feet_water_ratio >= 0.35);
+        const double eff_converge_dist_px =
+            std::min(cfg_.inland_converge_dist_px_720, effective_offset_px + 28.0);
         out.should_converge_seaward =
             !out.pier_in_no_go_zone && !out.too_close_to_water &&
-            (out.plan_2d->player_ocean_dist_px > cfg_.inland_converge_dist_px_720);
+            (out.plan_2d->player_ocean_dist_px > eff_converge_dist_px);
 
         const bool straight_now = !st.need_pivot && ctx.stall_ticks == 0 &&
                                   !out.pier_in_no_go_zone &&
@@ -425,7 +428,14 @@ CoastalPatrolDecision CoastalContourTracker::evaluate_masks_core(
         out.recommended_move_angle_rad =
             (active_side_ == OceanSide::Left) ? (kFwdAngle + kAvoidWaterRad) : (kFwdAngle - kAvoidWaterRad);
     } else if (out.should_converge_seaward) {
-        const double pull_rad = std::clamp(out.inland_drift_px_720 / 260.0, 0.3141592653589793, 0.6108652381980153);
+        // 偏离贴海轨或遇向海侧外拐凸弯时同步加大向海收敛角（上限 44°），防止高速巡逻沿切线甩上干沙滩。
+        const double seaward_b =
+            (active_side_ == OceanSide::Left) ? (-out.target_heading_deg) : out.target_heading_deg;
+        const double bend_boost_rad =
+            (seaward_b > 16.0) ? std::clamp((seaward_b - 16.0) * 0.0085, 0.0, 0.24) : 0.0;
+        const double pull_rad = std::clamp(
+            0.22 + std::max(0.0, out.inland_drift_px_720) / 220.0 + bend_boost_rad,
+            0.24, 0.768);
         out.recommended_move_angle_rad =
             (active_side_ == OceanSide::Left) ? (kFwdAngle - pull_rad) : (kFwdAngle + pull_rad);
     }
@@ -505,14 +515,22 @@ CoastalPatrolDecision CoastalContourTracker::step_from_scene(
     const bool used_onnx = scene.used_coastal_seg_onnx || scene.from_onnx;
     const CoastalSegFallbackReason fb_reason =
         used_onnx ? CoastalSegFallbackReason::None : scene.fallback_reason;
-    return evaluate_masks_core(steer_v,
-                               pier_v,
-                               ctx,
-                               used_onnx,
-                               fb_reason,
-                               scene.inland_grass_ratio,
-                               scene.inland_snow_ratio,
-                               scene.beach_sand_ratio);
+    CoastalPatrolDecision dec = evaluate_masks_core(steer_v,
+                                                    pier_v,
+                                                    ctx,
+                                                    used_onnx,
+                                                    fb_reason,
+                                                    scene.inland_grass_ratio,
+                                                    scene.inland_snow_ratio,
+                                                    scene.beach_sand_ratio);
+    // 站在已确认的连通赶海浅滩上（且非高草/高雪内陆）时，深海暂出视野属低占比失海而非误入内陆。
+    if (dec.ocean_lost &&
+        dec.ocean_lost_reason == CoastalOceanLostReason::InlandNoWater &&
+        scene.inland_grass_ratio < 0.20 && scene.inland_snow_ratio < 0.25 &&
+        (scene.on_tidal_flat || scene.tidal_ratio >= 0.05)) {
+        dec.ocean_lost_reason = CoastalOceanLostReason::LowOceanRatio;
+    }
+    return dec;
 }
 
 CoastalPatrolDecision CoastalContourTracker::step_from_frame(

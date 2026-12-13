@@ -2012,7 +2012,18 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
     if (const auto* v = obj.find("use_onnx"); v && v->is_bool()) cfg.use_onnx = v->as_bool();
     if (const auto* v = obj.find("patrol_only"); v && v->is_bool()) cfg.patrol_only = v->as_bool();
     if (const auto* v = obj.find("use_map"); v && v->is_bool()) cfg.use_map = v->as_bool();
-    if (const auto* v = obj.find("continuous_sprint"); v && v->is_bool()) cfg.continuous_sprint = v->as_bool();
+    if (const auto* v = obj.find("continuous_sprint"); v && v->is_bool()) {
+        cfg.continuous_sprint = v->as_bool();
+        cfg.sprint_mode = cfg.continuous_sprint ? PatrolSprintMode::Always : PatrolSprintMode::Off;
+    }
+    if (const auto* v = obj.find("sprint_mode"); v && v->is_string() && !v->as_string().empty()) {
+        PatrolSprintMode parsed_sprint = cfg.sprint_mode;
+        if (try_parse_patrol_sprint_mode(v->as_string(), parsed_sprint)) {
+            cfg.sprint_mode = parsed_sprint;
+            cfg.sprint_mode_explicit = true;
+            cfg.continuous_sprint = (parsed_sprint != PatrolSprintMode::Off);
+        }
+    }
     if (const auto* v = obj.find("use_cached_map"); v && v->is_bool()) cfg.use_cached_map = v->as_bool();
     if (const auto* v = obj.find("island_id"); v && v->is_string()) cfg.island_id = v->as_string();
     if (const auto* v = obj.find("auto_nav_to_coast"); v && v->is_bool()) cfg.auto_nav_to_coast = v->as_bool();
@@ -2161,6 +2172,20 @@ PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(std::strin
         return reject(res.reject_code, res.reject_reason);
     }
 
+    res.config.sprint_mode = res.config.continuous_sprint ? PatrolSprintMode::Always : PatrolSprintMode::Off;
+    if (const JsonValue* v = obj.find("sprint_mode"); v != nullptr) {
+        if (!v->is_string()) {
+            return reject("CONFIG_TYPE_MISMATCH", "字段 sprint_mode 必须为字符串");
+        }
+        PatrolSprintMode parsed_sprint = PatrolSprintMode::Always;
+        if (!try_parse_patrol_sprint_mode(v->as_string(), parsed_sprint)) {
+            return reject("CONFIG_INVALID_ENUM", "未知 sprint_mode=" + v->as_string());
+        }
+        res.config.sprint_mode = parsed_sprint;
+        res.config.sprint_mode_explicit = true;
+        res.config.continuous_sprint = (parsed_sprint != PatrolSprintMode::Off);
+    }
+
     if (const JsonValue* v = obj.find("patrol_mode"); v != nullptr) {
         if (!v->is_string()) {
             return reject("CONFIG_TYPE_MISMATCH", "字段 patrol_mode 必须为字符串");
@@ -2278,6 +2303,7 @@ std::optional<std::string> format_patrol_config_ack_v2_line(const PatrolConfigVa
     std::string summary = eff_action + ":patrol_only=" + (validation.config.patrol_only ? "true" : "false") +
                           ",use_map=" + (validation.config.use_map ? "true" : "false") +
                           ",continuous_sprint=" + (validation.config.effective_continuous_sprint() ? "true" : "false") +
+                          ",sprint_mode=" + patrol_sprint_mode_name(validation.config.effective_sprint_mode()) +
                           ",patrol_mode=" + validation.config.patrol_mode +
                           ",patrol_s=" + std::to_string(validation.config.effective_patrol_seconds()) +
                           ",use_onnx=" + (validation.config.use_onnx ? "true" : "false");
