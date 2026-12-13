@@ -4268,3 +4268,418 @@ PETIT_TEST(v10_r5_r3_idle_circle_and_wall_pinned_landmark_stall_under_8s) {
         EXPECT_TRUE(sim.escape_t > sim.walk_start_t && (sim.escape_t - sim.walk_start_t) < 8.0);
     }
 }
+
+// 20. R6 根因 1 纯合成离线回归：黄昏暖红晚霞偏色连通浅滩识别 + 干沙阻隔黄星真草地严格拒识（严格 L/R 对称，0 本地截图依赖）。
+PETIT_TEST(v10_r6_dusk_connected_tidal_flat_and_yellow_star_grass_guard) {
+    CoordMapper mapper(1280, 720);
+    auto flip_h = [](const ImageView& src) {
+        Image out(src.width(), src.height(), PixelFormat::BGR24, 0);
+        for (int y = 0; y < src.height(); ++y) {
+            const std::uint8_t* sr = src.row(y);
+            std::uint8_t* dr = out.row(y);
+            for (int x = 0; x < src.width(); ++x) {
+                const int rx = src.width() - 1 - x;
+                dr[rx * 3 + 0] = sr[x * 3 + 0];
+                dr[rx * 3 + 1] = sr[x * 3 + 1];
+                dr[rx * 3 + 2] = sr[x * 3 + 2];
+            }
+        }
+        return out;
+    };
+
+    // 子测 A：黄昏暖红棕海面 -> 同色近岸浅水过渡带 -> 直接连通的暗橄榄绿海葵浅滩（含粉红海葵点与湿水洼），
+    // L/R 水平镜像双侧均必须稳定检出 on_tidal_flat=true、低草地占比且不误触发内陆草地早停。
+    {
+        Image dusk_shoal_l(1280, 720, PixelFormat::BGR24, 0);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = dusk_shoal_l.row(y);
+            for (int x = 0; x < 1280; ++x) {
+                std::uint8_t b = 48, g = 98, r = 92; // 暗橄榄绿海葵浅滩主体（H≈33, G>R>B, 与黄昏实拍一致）
+                if (x < 410) {
+                    b = 53; g = 67; r = 93;          // 黄昏暖红棕/咖啡棕深海（CoffeeMirror 色域）
+                } else if (x < 465) {
+                    b = 51; g = 65; r = 88;          // 紧贴海面的同色暗红棕近岸浅水过渡带
+                }
+                row[x * 3 + 0] = b;
+                row[x * 3 + 1] = g;
+                row[x * 3 + 2] = r;
+            }
+        }
+        // 在浅滩中点缀粉红海葵小点与暗红棕湿水洼，复现黄昏海葵浅滩真实质感。
+        for (int gy = 180; gy <= 600; gy += 95) {
+            for (int gx = 520; gx <= 1140; gx += 125) {
+                dusk_shoal_l.fill_rect_bgr({gx, gy, 16, 16}, 96, 108, 184);
+            }
+        }
+        dusk_shoal_l.fill_rect_bgr({720, 360, 76, 56}, 52, 66, 88);
+        const Image dusk_shoal_r = flip_h(dusk_shoal_l.view());
+
+        const CoastalSceneSegment sc_l = segment_coastal_scene(dusk_shoal_l.view(), nullptr, &mapper, false);
+        const CoastalSceneSegment sc_r = segment_coastal_scene(dusk_shoal_r.view(), nullptr, &mapper, false);
+
+        EXPECT_TRUE(sc_l.ocean.ocean_ratio >= 0.15);
+        EXPECT_TRUE(sc_r.ocean.ocean_ratio >= 0.15);
+        EXPECT_TRUE(sc_l.on_tidal_flat);
+        EXPECT_TRUE(sc_r.on_tidal_flat);
+        EXPECT_TRUE(sc_l.tidal_ratio >= 0.45);
+        EXPECT_TRUE(sc_r.tidal_ratio >= 0.45);
+        // 纯 C++ 回退路径中左侧 HUD 屏蔽略多导致 ocean_ratio L/R 有恒定偏移，但海面+浅滩总覆盖率严格镜像守恒。
+        EXPECT_TRUE(std::abs((sc_l.ocean.ocean_ratio + sc_l.tidal_ratio) -
+                             (sc_r.ocean.ocean_ratio + sc_r.tidal_ratio)) <= 0.05);
+        EXPECT_TRUE(sc_l.inland_grass_ratio < 0.18);
+        EXPECT_TRUE(sc_r.inland_grass_ratio < 0.18);
+        EXPECT_FALSE(detail::should_abort_inland_bypass_for_terrain(dusk_shoal_l.view(), sc_l, 0.08, true));
+        EXPECT_FALSE(detail::should_abort_inland_bypass_for_terrain(dusk_shoal_r.view(), sc_r, 0.08, true));
+        EXPECT_FALSE(coastal::is_inland_boundary_exceeded(sc_l, 0.08, 0.0));
+        EXPECT_FALSE(coastal::is_inland_boundary_exceeded(sc_r, 0.08, 0.0));
+    }
+
+    // 子测 B：黄昏端点 A 抗泄漏校验——暖红棕海面 + 贴海窄绿水边 + 宽暖红棕干沙滩隔离带 + 背后黄星真草地（L/R 对称）：
+    // 干沙滩隔离带必须彻底阻断测地泛洪，严禁将干沙背后的黄星真草地误判为潮间带浅滩！
+    {
+        Image end_a_grass_l(1280, 720, PixelFormat::BGR24, 0);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = end_a_grass_l.row(y);
+            for (int x = 0; x < 1280; ++x) {
+                std::uint8_t b = 46, g = 88, r = 52; // 干沙背后的黄昏真内陆草地（H≈55, G>R, G>B）
+                if (x < 440) {
+                    b = 53; g = 67; r = 93;          // 黄昏暖红棕深海（CoffeeMirror）
+                } else if (x < 490) {
+                    b = 54; g = 92; r = 74;          // 礁石脚下窄近岸绿水边（~4%，非宽浅滩）
+                } else if (x < 750) {
+                    b = 64; g = 78; r = 132;         // 宽暖红棕干沙滩隔离带（R-G=+54, V=132，天然断路器）
+                }
+                row[x * 3 + 0] = b;
+                row[x * 3 + 1] = g;
+                row[x * 3 + 2] = r;
+            }
+        }
+        // 在真草地区域绘制亮黄星标图案，复现端点 A 黄星草地外观。
+        end_a_grass_l.fill_rect_bgr({820, 210, 72, 72}, 68, 174, 224);
+        end_a_grass_l.fill_rect_bgr({960, 380, 84, 84}, 68, 174, 224);
+        end_a_grass_l.fill_rect_bgr({1100, 240, 64, 64}, 68, 174, 224);
+        const Image end_a_grass_r = flip_h(end_a_grass_l.view());
+
+        const CoastalSceneSegment sc_l = segment_coastal_scene(end_a_grass_l.view(), nullptr, &mapper, false);
+        const CoastalSceneSegment sc_r = segment_coastal_scene(end_a_grass_r.view(), nullptr, &mapper, false);
+
+        EXPECT_TRUE(sc_l.ocean.ocean_ratio >= 0.15);
+        EXPECT_TRUE(sc_r.ocean.ocean_ratio >= 0.15);
+        EXPECT_FALSE(sc_l.on_tidal_flat);
+        EXPECT_FALSE(sc_r.on_tidal_flat);
+        EXPECT_TRUE(sc_l.tidal_ratio < 0.02);
+        EXPECT_TRUE(sc_r.tidal_ratio < 0.02);
+        EXPECT_TRUE(sc_l.inland_grass_ratio >= 0.28);
+        EXPECT_TRUE(sc_r.inland_grass_ratio >= 0.28);
+        // 偏离水线 (200px) 时内陆草地边界守卫必须严格拦截，严禁被误当浅滩放行！
+        EXPECT_TRUE(coastal::is_inland_boundary_exceeded(sc_l, 0.0, 200.0));
+        EXPECT_TRUE(coastal::is_inland_boundary_exceeded(sc_r, 0.0, 200.0));
+        // 深处黄星草坪（视野失海）必须严格触发内陆绕障早停（L/R 对称）。
+        Image deep_star_grass(1280, 720, PixelFormat::BGR24, 0);
+        deep_star_grass.fill_bgr(46, 88, 52);
+        deep_star_grass.fill_rect_bgr({260, 200, 96, 96}, 68, 174, 224);
+        deep_star_grass.fill_rect_bgr({760, 340, 108, 108}, 68, 174, 224);
+        const CoastalSceneSegment sc_deep_l = segment_coastal_scene(deep_star_grass.view(), nullptr, &mapper, false);
+        const CoastalSceneSegment sc_deep_r =
+            segment_coastal_scene(flip_h(deep_star_grass.view()).view(), nullptr, &mapper, false);
+        EXPECT_FALSE(sc_deep_l.on_tidal_flat);
+        EXPECT_FALSE(sc_deep_r.on_tidal_flat);
+        EXPECT_TRUE(detail::should_abort_inland_bypass_for_terrain(deep_star_grass.view(), sc_deep_l, 0.0, true));
+        EXPECT_TRUE(detail::should_abort_inland_bypass_for_terrain(
+            flip_h(deep_star_grass.view()).view(), sc_deep_r, 0.0, true));
+    }
+}
+
+// 21. R6 根因 2 纯合成离线回归：端点 A 黄昏巨石端壁斜滑 + 沙滩守护高频回切循环死锁 <8.0s 破局（含 vis_spr=1 亮黄圈与 L/R 对称）。
+PETIT_TEST(v10_r6_endpoint_a_boulder_slide_and_beach_guard_loop_escape_under_8s) {
+    const std::filesystem::path preset_720 =
+        std::filesystem::path(PETIT_REPO_RESOURCE_DIR) / "presets" / "default_anchors.json";
+    EXPECT_TRUE(std::filesystem::is_regular_file(preset_720));
+
+    auto draw_pushed_joystick_hud = [](Image& img, Point center, double scale) {
+        const double s = std::max(0.25, scale);
+        const Point thumb{center.x, center.y - static_cast<int>(std::lround(120.0 * s))};
+        const int r_lim = static_cast<int>(std::ceil(32.0 * s));
+        for (int y = std::max(0, thumb.y - r_lim); y < std::min(img.height(), thumb.y + r_lim + 1); ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = std::max(0, thumb.x - r_lim); x < std::min(img.width(), thumb.x + r_lim + 1); ++x) {
+                const double d = std::hypot(static_cast<double>(x - thumb.x), static_cast<double>(y - thumb.y)) / s;
+                if (d <= 29.0) {
+                    row[x * 3 + 0] = 208;
+                    row[x * 3 + 1] = 208;
+                    row[x * 3 + 2] = 208;
+                }
+            }
+        }
+    };
+
+    // 子测 A：黄昏暖红海面 + 正前方超大面积暗紫灰立体巨石端壁（dark_share > 0.94 使原始 b3d.detected=false）
+    // + 沿岩壁斜滑动态（高 mot/shift）+ vis_spr=1 亮黄圈常亮，L/R 双侧均必须在 <8.0s 内优雅掉头脱困！
+    for (const OceanSide test_side : {OceanSide::Right, OceanSide::Left}) {
+        RecordingClock clock;
+        CoordMapper mapper(1280, 720);
+        EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+        struct DuskBoulderSim {
+            int frames = 0;
+            bool probe_boulder_only = false;
+            double walk_start_t = -1.0;
+            double escape_t = -1.0;
+            bool saw_boulder_uturn = false;
+        } sim;
+
+        struct DuskBoulderBackend final : public ITouchBackend {
+            DuskBoulderBackend(DuskBoulderSim& s, const RecordingClock& c) : sim_(s), clk_(c) {}
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool touch_down(int ct, int, int, int) override {
+                if (ct == VirtualJoystick::kMoveContact && sim_.walk_start_t < 0.0) {
+                    sim_.walk_start_t = clk_.now_s();
+                }
+                return true;
+            }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            DuskBoulderSim& sim_;
+            const RecordingClock& clk_;
+        } backend(sim, clock);
+
+        struct DuskBoulderFrames final : public IFrameSource {
+            DuskBoulderFrames(const CoordMapper& m, OceanSide side, DuskBoulderSim& s,
+                              std::function<void(Image&, Point, double)> draw_joy)
+                : mapper_(m), side_(side), sim_(s), draw_joy_(std::move(draw_joy)) {}
+            Result<Image> capture() override {
+                const int f = sim_.frames++;
+                Image img(1280, 720, PixelFormat::BGR24, 0);
+                // 沿斜岩壁左右横滑摆动（制造高 mot 与高 shift，严测斜滑不能压制巨石端壁计时）。
+                const int slide_dx = ((f % 4) - 1) * 26;
+                const int slide_dy = ((f % 3) - 1) * 14;
+                for (int y = 0; y < 720; ++y) {
+                    std::uint8_t* row = img.row(y);
+                    for (int x = 0; x < 1280; ++x) {
+                        const bool is_ocean = (side_ == OceanSide::Right) ? (x >= 800) : (x < 480);
+                        if (is_ocean) {
+                            // 暗光黄昏海面（低明度 V=92，避免触发强日落灰世界把灰紫大礁石反白成海面）
+                            row[x * 3 + 0] = 92;
+                            row[x * 3 + 1] = 62;
+                            row[x * 3 + 2] = 22;
+                        } else {
+                            // 中性低饱和干沙滩底色（避免纯 C++ 路径误判为木码头，聚焦压测黄昏大礁石端壁斜滑破锁）
+                            row[x * 3 + 0] = 138;
+                            row[x * 3 + 1] = 156;
+                            row[x * 3 + 2] = 174;
+                        }
+                    }
+                }
+                // 前 2 帧先正常巡海起步建立移动态，第 3 帧起压入正前方超大面积黄昏暗紫灰立体巨石端壁
+                // （全部像素 V <= 120 使 dark_share ≈ 1.00 > 0.94，含明暗岩面使 v_span >= 40 >= 24，area >= 120k，center >= 65%）。
+                if (f >= 2 || sim_.probe_boulder_only) {
+                    const int base_x0 = (side_ == OceanSide::Right) ? 260 : 410;
+                    const int base_x1 = (side_ == OceanSide::Right) ? 870 : 1020;
+                    const int rx0 = std::clamp(base_x0 + slide_dx, 240, 440);
+                    const int rx1 = std::clamp(base_x1 + slide_dx, 840, 1040);
+                    for (int y = 64; y < 382; ++y) {
+                        std::uint8_t* row = img.row(y);
+                        for (int x = rx0; x < rx1; ++x) {
+                            const int ridge = ((x + y + slide_dx + slide_dy) / 36) % 3;
+                            const std::uint8_t b = static_cast<std::uint8_t>(ridge == 0 ? 58 : (ridge == 1 ? 86 : 114));
+                            const std::uint8_t g = static_cast<std::uint8_t>(ridge == 0 ? 52 : (ridge == 1 ? 76 : 102));
+                            const std::uint8_t r = static_cast<std::uint8_t>(ridge == 0 ? 60 : (ridge == 1 ? 84 : 112));
+                            row[x * 3 + 0] = b;
+                            row[x * 3 + 1] = g;
+                            row[x * 3 + 2] = r;
+                        }
+                    }
+                }
+                draw_joy_(img, mapper_.point("joystick_center"), mapper_.scale());
+                draw_sprint_button_overlay(img, mapper_.point("sprint_button"), mapper_.scale(), true);
+                return Result<Image>::success(std::move(img));
+            }
+            const CoordMapper& mapper_;
+            OceanSide side_;
+            DuskBoulderSim& sim_;
+            std::function<void(Image&, Point, double)> draw_joy_;
+        } frames(mapper, test_side, sim, draw_pushed_joystick_hud);
+
+        // 先前置核验：该合成黄昏顶礁帧确实复现了 R5 实拍现象（dark_share > 0.94 致原始 b3d.detected=false，
+        // area >= 85k, center >= 45%, v_span >= 24, vis_spr=1 且非空圈）！
+        {
+            sim.probe_boulder_only = true;
+            auto pcap = frames.capture();
+            sim.probe_boulder_only = false;
+            EXPECT_TRUE(pcap.ok() && !pcap.value.empty());
+            const CoastalSceneSegment psc = segment_coastal_scene(pcap.value.view(), nullptr, &mapper, false);
+            EXPECT_TRUE(psc.ocean.ocean_ratio >= 0.15);
+            const Close3DBoulderHit pb =
+                detect_close_3d_boulder_block(pcap.value.view(), psc.ocean.mask_small.view(), psc.pier_mask_small.view());
+            EXPECT_FALSE(pb.detected);
+            EXPECT_TRUE(pb.dark_share > 0.94);
+            EXPECT_TRUE(pb.area_px_720 >= 85000);
+            EXPECT_TRUE(pb.center_rock >= 0.45);
+            EXPECT_TRUE(pb.v_span >= 24.0);
+            EXPECT_TRUE(detect_is_sprinting(pcap.value.view(), mapper));
+            EXPECT_FALSE(VirtualJoystick::is_hud_joystick_idle(pcap.value.view(), mapper));
+            sim.frames = 0;
+        }
+
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        AlwaysIdleHudProbe hud;
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view l) {
+            if (sim.escape_t < 0.0 &&
+                (l.find("近距离大面积立体巨石/岩崖") != std::string::npos ||
+                 l.find("自动退步转视角优雅掉头") != std::string::npos)) {
+                sim.escape_t = clock.now_s();
+                sim.saw_boulder_uturn = true;
+            }
+        };
+        ctx.is_stopping = [&]() {
+            return sim.frames >= 220 || (sim.escape_t > 0.0 && (clock.now_s() - sim.escape_t) >= 0.4) ||
+                   (sim.walk_start_t > 0.0 && (clock.now_s() - sim.walk_start_t) >= 12.0);
+        };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"continuous_sprint":true,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+        EXPECT_TRUE(sim.walk_start_t > 0.0);
+        EXPECT_TRUE(sim.saw_boulder_uturn);
+        EXPECT_TRUE(sim.escape_t > sim.walk_start_t && (sim.escape_t - sim.walk_start_t) < 8.0);
+    }
+
+    // 子测 B：独立于巨石检测的 beach_guard 滑动窗口高频回切死锁破除：
+    // 无前方巨石，仅模拟「被斜滑挤出沙滩守护范围 -> 向海回切成功返回水线 -> 紧接着原地再次被挤出」循环：
+    // 1) 第 1 次必须正常向海回切（绝不误杀正常单次回切）；
+    // 2) 短窗内原地复发时立刻触发高频循环死锁 S-curve 掉头，总耗时 <8.0s！
+    {
+        RecordingClock clock;
+        CoordMapper mapper(1280, 720);
+        EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+        struct BgLoopSim {
+            int frames = 0;
+            bool in_pullback = false;
+            int pullback_frames = 0;
+            int single_pullback_logs = 0;
+            bool saw_loop_escape = false;
+            double walk_start_t = -1.0;
+            double escape_t = -1.0;
+        } sim;
+
+        struct BgLoopBackend final : public ITouchBackend {
+            BgLoopBackend(BgLoopSim& s, const RecordingClock& c) : sim_(s), clk_(c) {}
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool touch_down(int ct, int, int, int) override {
+                if (ct == VirtualJoystick::kMoveContact && sim_.walk_start_t < 0.0) {
+                    sim_.walk_start_t = clk_.now_s();
+                }
+                return true;
+            }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            BgLoopSim& sim_;
+            const RecordingClock& clk_;
+        } backend(sim, clock);
+
+        struct BgLoopFrames final : public IFrameSource {
+            BgLoopFrames(const CoordMapper& m, BgLoopSim& s,
+                         std::function<void(Image&, Point, double)> draw_joy)
+                : mapper_(m), sim_(s), draw_joy_(std::move(draw_joy)) {}
+            Result<Image> capture() override {
+                const int f = sim_.frames++;
+                // 当 beach_guard 触发向海回切时，给 2 帧贴水线画面令 return_seaward_after_bypass 返回 true（成功退回水线），
+                // 随后立刻回到原地偏远内陆画面（shore_x=840 保持 bearing<54° 不触发 force_pivot，同时 dist≈200px + 高草地触发 beach_guard）
+                // 复现「向海退回两步 -> 紧接着又原地滑回内陆」循环死锁！
+                const bool near_shore_now = sim_.in_pullback;
+                if (sim_.in_pullback) {
+                    if (++sim_.pullback_frames >= 2) {
+                        sim_.in_pullback = false;
+                        sim_.pullback_frames = 0;
+                    }
+                }
+                Image img(1280, 720, PixelFormat::BGR24, 0);
+                const int shore_x = near_shore_now ? 685 : 840;
+                const int wave_dx = ((f % 3) - 1) * 6;
+                for (int y = 0; y < 720; ++y) {
+                    std::uint8_t* row = img.row(y);
+                    for (int x = 0; x < 1280; ++x) {
+                        if (x >= shore_x + wave_dx) {
+                            row[x * 3 + 0] = 202;
+                            row[x * 3 + 1] = 128;
+                            row[x * 3 + 2] = 18; // 右侧清晰深海
+                        } else if (x >= shore_x - 130) {
+                            row[x * 3 + 0] = 138;
+                            row[x * 3 + 1] = 176;
+                            row[x * 3 + 2] = 206; // 暖干沙滩带（无巨石色域）
+                        } else {
+                            row[x * 3 + 0] = 42;
+                            row[x * 3 + 1] = 148;
+                            row[x * 3 + 2] = 56; // 左侧内陆绿草地（触发 inland_boundary_risk）
+                        }
+                    }
+                }
+                // 固定陆地地标方块（随帧水平微晃保持高帧差不走静态看门狗，纵向 0 进展供 beach_guard_history 检出原地复发）。
+                const int lm_dx = ((f % 4) - 1) * 10;
+                struct LandMark { int x, y, w, h; std::uint8_t b, g, r; };
+                static constexpr LandMark kMarks[] = {
+                    {190, 170, 40, 32, 118, 168, 212}, {310, 215, 48, 30, 96, 152, 198},
+                    {430, 185, 36, 38, 128, 178, 218}, {240, 310, 44, 34, 104, 160, 204},
+                    {375, 325, 38, 28, 132, 182, 222}, {485, 295, 42, 36, 98, 154, 196},
+                    {210, 430, 46, 30, 124, 174, 214}, {350, 450, 40, 34, 108, 162, 202},
+                };
+                for (const auto& m : kMarks) {
+                    img.fill_rect_bgr({m.x + lm_dx, m.y, m.w, m.h}, m.b, m.g, m.r);
+                    img.fill_rect_bgr({m.x + lm_dx + 6, m.y + 5, m.w / 3, m.h / 3}, 168, 206, 236);
+                }
+                draw_joy_(img, mapper_.point("joystick_center"), mapper_.scale());
+                draw_sprint_button_overlay(img, mapper_.point("sprint_button"), mapper_.scale(), true);
+                return Result<Image>::success(std::move(img));
+            }
+            const CoordMapper& mapper_;
+            BgLoopSim& sim_;
+            std::function<void(Image&, Point, double)> draw_joy_;
+        } frames(mapper, sim, draw_pushed_joystick_hud);
+
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        AlwaysIdleHudProbe hud;
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view l) {
+            if (l.find("已超出沙滩守护范围") != std::string::npos) {
+                ++sim.single_pullback_logs;
+                sim.in_pullback = true;
+                sim.pullback_frames = 0;
+            }
+            if (sim.escape_t < 0.0 && l.find("沙滩守护短窗高频回切循环死锁") != std::string::npos) {
+                sim.escape_t = clock.now_s();
+                sim.saw_loop_escape = true;
+            }
+        };
+        ctx.is_stopping = [&]() {
+            return sim.frames >= 260 || (sim.escape_t > 0.0 && (clock.now_s() - sim.escape_t) >= 0.4) ||
+                   (sim.walk_start_t > 0.0 && (clock.now_s() - sim.walk_start_t) >= 12.0);
+        };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"continuous_sprint":true,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+        EXPECT_TRUE(sim.walk_start_t > 0.0);
+        // 第 1 次必须正常向海拉回（不误杀单次回切），紧接着第 2 次原地复发在 <8.0s 内果断破死锁掉头！
+        EXPECT_EQ(sim.single_pullback_logs, 1);
+        EXPECT_TRUE(sim.saw_loop_escape);
+        EXPECT_TRUE(sim.escape_t > sim.walk_start_t && (sim.escape_t - sim.walk_start_t) < 8.0);
+    }
+}

@@ -3141,6 +3141,31 @@ double compute_surf_aware_shore_dist_px(const ImageView& frame_bgr,
     return std::min(fallback_dist_px, surf_dist_px);
 }
 
+// 计算 320x180 水域掩膜在 720p 指定近前走廊矩形内的水域像素占比（供巨石端壁检测在黄昏/暗光下复用 ONNX 水侧封堵）。
+double compute_corridor_water_ratio(const ImageView& mask_small,
+                                    int x0_720,
+                                    int x1_720,
+                                    int y0_720,
+                                    int y1_720) {
+    if (mask_small.empty() || mask_small.channels() != 1) return 0.0;
+    const int mw = mask_small.width();
+    const int mh = mask_small.height();
+    const int sx0 = std::clamp(x0_720 * mw / 1280, 0, mw);
+    const int sx1 = std::clamp(x1_720 * mw / 1280, sx0, mw);
+    const int sy0 = std::clamp(y0_720 * mh / 720, 0, mh);
+    const int sy1 = std::clamp(y1_720 * mh / 720, sy0, mh);
+    int total = 0;
+    int hits = 0;
+    for (int y = sy0; y < sy1; ++y) {
+        const std::uint8_t* row = mask_small.row(y);
+        for (int x = sx0; x < sx1; ++x) {
+            ++total;
+            if (row[x] != 0) ++hits;
+        }
+    }
+    return (total > 0) ? (static_cast<double>(hits) / static_cast<double>(total)) : 0.0;
+}
+
 // 绕障成功后斜向/纯向海贴回海岸线（零转镜避免回撞弯壁，深内陆短时丢海时切纯向海走回；支持码头防踩保护）。
 bool return_seaward_after_bypass(TaskContext& ctx,
                                  VirtualJoystick& stick,
@@ -3685,6 +3710,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     int boulder_streak = 0;
     double close_boulder_sec = 0.0;
     double last_boulder_eval_t = start_t;
+    double last_boulder_pressure_t = -1e9;
+    bool last_step_had_fwd_scroll = false;
+    bool progress_since_last_bg = false;
     int shallow_reject_streak = 0;
     double shallow_patrol_sec = 0.0;
     // 进入浅滩时的抛竿计数基线：只要这期间抛出过竿就说明浅滩能钓，不赶人。
@@ -3748,6 +3776,15 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         ShoreFeatures feat;
     };
     std::vector<PlaceHistorySample> place_history;
+    // 沙滩守护滑动窗口回切历史：捕捉「顶斜岩壁滑向内陆 -> 向海回切成功 -> 再次冲回岩壁」高频原地死锁。
+    struct BeachGuardEvent {
+        double wall_time = 0.0;
+        double walk_time = 0.0;
+        double pre_dist_px = 0.0;
+        bool near_boulder = false;
+        ShoreFeatures anchor_feat;
+    };
+    std::vector<BeachGuardEvent> beach_guard_history;
     double last_place_sample_walk = -1e9;
     bool place_warned = false;
     double stall_grace_until = start_t;
@@ -3835,12 +3872,16 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         stall_ticks = 0;
         boulder_streak = 0;
         close_boulder_sec = 0.0;
+        last_boulder_pressure_t = -1e9;
+        last_step_had_fwd_scroll = false;
+        progress_since_last_bg = false;
         turn_in_place_ticks = 0;
         glide_until = -1e9;
         stall_grace_until = after_t + 2.0;
         prev_ahead_x.reset();
         smoothed_bearing_deg.reset();
         beach_guard_streak = 0;
+        beach_guard_history.clear();
         unknown_side_scan_fails = 0;
         side = OceanSide::None;
         if (auto post_cap = ctx.frames->capture(); post_cap.ok() && !post_cap.value.empty()) {
@@ -4154,6 +4195,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 stall_grace_until = ctx.clock->now_s() + 1.5;
                 place_history.clear();
                 place_warned = false;
+                beach_guard_history.clear();
+                last_boulder_pressure_t = -1e9;
+                last_step_had_fwd_scroll = false;
+                progress_since_last_bg = false;
                 return;
             }
             detail::emit_warn(ctx, "掉头未完成（" + yaw_note + "），转退让/地图");
@@ -4176,6 +4221,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         bypass_stage = 0;
         boulder_streak = 0;
         close_boulder_sec = 0.0;
+        last_boulder_pressure_t = -1e9;
+        last_step_had_fwd_scroll = false;
+        progress_since_last_bg = false;
+        beach_guard_streak = 0;
+        beach_guard_history.clear();
         turn_in_place_ticks = 0;
         pier_seen_ticks = 0;
         walk_yaw_accum_dx = 0.0;
@@ -5462,16 +5512,58 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         const double dt_boulder = std::clamp(now - last_boulder_eval_t, 0.0, 1.10);
         last_boulder_eval_t = now;
         Close3DBoulderHit b3d{};
+        bool massive_boulder_face = false;
         if (pier_state.total_px < 2500 && now >= stall_grace_until) {
             b3d = detect_close_3d_boulder_block(fv, steer_mask_view, pier_mask.view());
+            // 复用当前水域掩膜（含 ONNX 海岸分割）复核左右近前走廊的真实海面封堵，
+            // 避免黄昏纯 HSV 蓝绿水色失效时将海侧浪花/暖红浅水误计成可绕行干滩。
+            const double left_corridor_water = compute_corridor_water_ratio(steer_mask_view, 440, 640, 160, 372);
+            const double right_corridor_water = compute_corridor_water_ratio(steer_mask_view, 640, 840, 160, 372);
+            const bool both_corridors_blocked = (b3d.left_walkable < 0.18 && b3d.right_walkable < 0.18);
+            const bool sea_side_sealed_corridor =
+                ((side == OceanSide::Right) && (b3d.left_walkable < 0.18) &&
+                 (b3d.right_walkable < 0.26) && (right_corridor_water >= 0.10 || b3d.center_rock >= 0.42)) ||
+                ((side == OceanSide::Left) && (b3d.right_walkable < 0.18) &&
+                 (b3d.left_walkable < 0.26) && (left_corridor_water >= 0.10 || b3d.center_rock >= 0.42));
+            // 跨光照/黄昏大立体巨石端壁补判：黄昏暗光下整块大岩面 V<=132 使 dark_share 达 0.95~1.00，
+            // 依靠立体亮度跨度 v_span>=24、大面积高遮挡居中走廊与两侧无绕行干滩识别端壁，严防光滑低纹理沙滩误判。
+            const bool dusk_or_large_boulder =
+                (b3d.area_px_720 >= 55000) &&
+                (b3d.bbox_w_720 >= 320) &&
+                (b3d.bbox_h_720 >= 165) &&
+                (b3d.center_rock >= 0.28) &&
+                (b3d.v_span >= 24.0) &&
+                (b3d.dark_share >= 0.15) &&
+                (both_corridors_blocked || sea_side_sealed_corridor);
+            const bool boulder_wall_hit = b3d.detected || dusk_or_large_boulder;
+            massive_boulder_face =
+                dusk_or_large_boulder &&
+                (b3d.area_px_720 >= 85000) &&
+                (b3d.center_rock >= 0.45) &&
+                (b3d.bbox_w_720 >= 360) &&
+                (b3d.bbox_h_720 >= 200);
+            if (boulder_wall_hit) {
+                last_boulder_pressure_t = now;
+            }
+            std::erase_if(beach_guard_history, [&](const BeachGuardEvent& ev) {
+                return (now - ev.wall_time) > 32.0;
+            });
+            const bool recent_bg_ping_pong = !beach_guard_history.empty();
+
             const bool boulder_active_tick = (walked_prev_tick || turn_in_place_ticks > 0 || close_boulder_sec > 0.0);
-            // 仅当人物真正受阻停滞（画面几乎无前进运动且位移停滞，或已原地打转/原地滞留告警）时才累计巨石阻挡时间；
-            // 严禁在高速前进（last_scene_motion >= 4.5）时仅凭 center_rock 误判夜晚蓝灰平坦沙滩为巨石而原地反复掉头！
+            // 仅当人物真正受阻停滞、超大面积正脸巨石端壁持续压境，或近期已触发沙滩守护回切仍再撞大岩壁斜滑时才累计计时；
+            // 严禁在高速前进（last_scene_motion >= 4.5）时仅凭中小面积 center_rock 误判夜晚蓝灰平坦沙滩为巨石而原地反复掉头！
+            const bool boulder_sliding_pinned =
+                boulder_active_tick &&
+                (massive_boulder_face ||
+                 (dusk_or_large_boulder &&
+                  (!last_step_had_fwd_scroll || recent_bg_ping_pong || close_boulder_sec >= 0.40)));
             const bool boulder_pinned =
                 boulder_active_tick &&
-                ((last_scene_motion < 4.5 && last_land_shift < 10.0) || place_warned ||
-                 (turn_in_place_ticks >= 2));
-            if (b3d.detected && boulder_pinned) {
+                (((last_scene_motion < 4.5 && last_land_shift < 10.0) || place_warned ||
+                  (turn_in_place_ticks >= 2)) ||
+                 boulder_sliding_pinned);
+            if (boulder_wall_hit && boulder_pinned) {
                 close_boulder_sec += std::max(0.45, dt_boulder);
             } else {
                 close_boulder_sec = std::max(0.0, close_boulder_sec - dt_boulder * 0.65);
@@ -5479,16 +5571,22 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             PETIT_IF_DEBUG(
                 if (b3d.area_px_720 >= 22000 && b3d.center_rock >= 0.18) {
                     PETIT_DBG_LOG(ctx, "[BOULDER] det=" + std::to_string(b3d.detected ? 1 : 0) +
+                                           " hit=" + std::to_string(boulder_wall_hit ? 1 : 0) +
+                                           " mass=" + std::to_string(massive_boulder_face ? 1 : 0) +
                                            " area=" + std::to_string(b3d.area_px_720 / 1000) +
                                            "k center=" + std::to_string(static_cast<int>(std::lround(b3d.center_rock * 100.0))) +
                                            "% lw=" + std::to_string(static_cast<int>(std::lround(b3d.left_walkable * 100.0))) +
                                            "% rw=" + std::to_string(static_cast<int>(std::lround(b3d.right_walkable * 100.0))) +
+                                           "% lwc=" + std::to_string(static_cast<int>(std::lround(left_corridor_water * 100.0))) +
+                                           "% rwc=" + std::to_string(static_cast<int>(std::lround(right_corridor_water * 100.0))) +
+                                           "% dark=" + std::to_string(static_cast<int>(std::lround(b3d.dark_share * 100.0))) +
                                            "% mot=" + std::to_string(static_cast<int>(std::lround(last_scene_motion * 10.0))) +
                                            " shift=" + std::to_string(static_cast<int>(std::lround(last_land_shift))) +
+                                           " bg=" + std::to_string(beach_guard_history.size()) +
                                            " sec=" + std::to_string(static_cast<int>(std::lround(close_boulder_sec * 100.0))) + "cs");
                 }
             );
-            if (b3d.detected && boulder_pinned && close_boulder_sec >= 1.25) {
+            if (boulder_wall_hit && boulder_pinned && close_boulder_sec >= 1.25) {
                 close_boulder_sec = 0.0;
                 if (one_way) { res.message = "单程到达巨石崖壁尽头"; break; }
                 {
@@ -6002,51 +6100,102 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 const int beach_guard_need_ticks = (hard_inland_risk || shoal_far_drift) ? 2 : 3;
                 const double beach_guard_target_px = dry_sand_beside_shoal ? 64.0 : 72.0;
                 const bool pier_ahead = s3_dec.pier_in_no_go_zone || pier_state.detected || pier_state.total_px >= 2500;
-                const bool boulder_ahead = (close_boulder_sec >= 0.35);
+                const bool boulder_ahead = (close_boulder_sec >= 0.35) || massive_boulder_face;
                 const bool on_connected_tidal = scene.on_tidal_flat;
                 if (!on_connected_tidal &&
                     (hard_inland_risk || deep_shore_loss || shoal_far_drift) &&
                     coast.ahead_corridor_water_ratio < 0.20 && !pier_ahead && !boulder_ahead) {
-                    if (now >= beach_guard_cooldown_until && ++beach_guard_streak >= beach_guard_need_ticks) {
+                    std::erase_if(beach_guard_history, [&](const BeachGuardEvent& ev) {
+                        return (now - ev.wall_time) > 32.0;
+                    });
+                    const bool boulder_pressure_recent = (now - last_boulder_pressure_t) <= 3.5;
+                    const bool early_loop_recheck =
+                        !beach_guard_history.empty() &&
+                        ((now - beach_guard_history.back().wall_time) >= 2.8) &&
+                        (boulder_pressure_recent || guard_ocean_dist_px > 180.0 || hard_inland_risk);
+                    if ((now >= beach_guard_cooldown_until || early_loop_recheck) &&
+                        ++beach_guard_streak >= beach_guard_need_ticks) {
                         beach_guard_streak = 0;
-                        stick.release_move();
-                        commanded_walk = false;
-                        smoothed_bearing_deg.reset();
-                        prev_raw_bearing_deg.reset();
-                        beach_guard_cooldown_until = now + 8.5;
-                        const double pre_pull_dist_px = guard_ocean_dist_px;
-                        if (side != OceanSide::None) {
-                            detail::emit_info(
-                                ctx, shoal_far_drift
-                                         ? ("当前位于干沙滩（距水线 " +
-                                            std::to_string(static_cast<int>(pre_pull_dist_px)) +
-                                            "px），主动向海侧走入浅滩贴近钓线……")
-                                         : ("离海岸 " +
-                                            std::to_string(static_cast<int>(pre_pull_dist_px)) +
-                                            "px 已超出沙滩守护范围，先向海侧横移切回水线……"));
-                            const bool seaward_ok = return_seaward_after_bypass(
-                                ctx, stick, nav, side, eff_contour_offset, 2.4, seg_ai,
-                                /*target_max_ocean_dist_px=*/beach_guard_target_px);
-                            const double yaw_sea_dx = (side == OceanSide::Left) ? -95.0 : 95.0;
-                            (void)stick.drag_camera(yaw_sea_dx, 0.0, 4, 0.014, /*resume_move=*/false);
-                            if (nav.active()) nav::record_cam_drag_yaw(nav, yaw_sea_dx);
-                            if (seaward_ok) {
-                                // 严禁在沙滩守护分支清零 stall_ticks 或 place_history，确保卡死检测始终诚实生效。
-                                prev_frame = {};
-                                if (nav.active()) nav_trk.reset(ctx.clock->now_s());
-                                continue;
+                        const ShoreFeatures curr_bg_feat = extract_shore_features(fv, steer_mask_view);
+                        bool same_spot_revisit = false;
+                        for (const auto& ev : beach_guard_history) {
+                            const double dt_bg = std::max(1.0, now - ev.wall_time);
+                            const ShoreMatchResult sm = match_shore_progress(ev.anchor_feat, curr_bg_feat);
+                            if (!sm.matched) continue;
+                            const double fwd_px =
+                                use_contour_2d ? curved_forward_progress_px(sm.dx_1280, sm.dy_1280, sm.angle_deg)
+                                               : sm.dy_1280;
+                            if ((fwd_px / dt_bg) <= 28.0) {
+                                same_spot_revisit = true;
+                                break;
                             }
                         }
-                        if (run_map_nav_to_coast("沙滩守护：向海直切受阻，启用地图寻路返回海岸……") !=
-                            MapCoastNavOutcome::NotRun) {
-                            prev_frame = {};
-                            continue;
-                        }
-                        if (!one_way) {
-                            detail::emit_info(ctx, "沙滩守护向海回切受阻，执行 S-curve 掉头脱出死角");
-                            do_turn_around();
-                            prev_frame = {};
-                            continue;
+                        const bool had_boulder_bg_loop =
+                            !beach_guard_history.empty() &&
+                            (boulder_pressure_recent || beach_guard_history.back().near_boulder);
+                        const bool had_same_spot_bg_loop =
+                            !beach_guard_history.empty() && same_spot_revisit && !progress_since_last_bg;
+                        const bool had_high_freq_bg_loop =
+                            (beach_guard_history.size() >= 2) &&
+                            (same_spot_revisit || !progress_since_last_bg);
+                        const bool beach_guard_deadlock =
+                            had_boulder_bg_loop || had_same_spot_bg_loop || had_high_freq_bg_loop;
+
+                        // 仅当提前复检未确认死锁循环时继续遵守常规 8.5s 冷却，避免打扰正常巡海节奏。
+                        if (now < beach_guard_cooldown_until && !beach_guard_deadlock) {
+                            beach_guard_streak = beach_guard_need_ticks - 1;
+                        } else {
+                            stick.release_move();
+                            commanded_walk = false;
+                            smoothed_bearing_deg.reset();
+                            prev_raw_bearing_deg.reset();
+                            beach_guard_cooldown_until = now + 8.5;
+                            if (beach_guard_deadlock && !one_way) {
+                                detail::emit_warn(
+                                    ctx, "检测到沙滩守护短窗高频回切循环死锁（32s 内第 " +
+                                             std::to_string(beach_guard_history.size() + 1) +
+                                             " 次，岩壁压境或原地拉锯无净进展），放弃重复回切并执行 S-curve 掉头脱困……");
+                                do_turn_around();
+                                prev_frame = {};
+                                continue;
+                            }
+                            beach_guard_history.push_back(
+                                {now, walk_time_s, guard_ocean_dist_px, boulder_pressure_recent, curr_bg_feat});
+                            progress_since_last_bg = false;
+                            const double pre_pull_dist_px = guard_ocean_dist_px;
+                            if (side != OceanSide::None) {
+                                detail::emit_info(
+                                    ctx, shoal_far_drift
+                                             ? ("当前位于干沙滩（距水线 " +
+                                                std::to_string(static_cast<int>(pre_pull_dist_px)) +
+                                                "px），主动向海侧走入浅滩贴近钓线……")
+                                             : ("离海岸 " +
+                                                std::to_string(static_cast<int>(pre_pull_dist_px)) +
+                                                "px 已超出沙滩守护范围，先向海侧横移切回水线……"));
+                                const bool seaward_ok = return_seaward_after_bypass(
+                                    ctx, stick, nav, side, eff_contour_offset, 2.4, seg_ai,
+                                    /*target_max_ocean_dist_px=*/beach_guard_target_px);
+                                const double yaw_sea_dx = (side == OceanSide::Left) ? -95.0 : 95.0;
+                                (void)stick.drag_camera(yaw_sea_dx, 0.0, 4, 0.014, /*resume_move=*/false);
+                                if (nav.active()) nav::record_cam_drag_yaw(nav, yaw_sea_dx);
+                                if (seaward_ok) {
+                                    // 严禁在沙滩守护分支清零 stall_ticks 或 place_history，确保卡死检测始终诚实生效。
+                                    prev_frame = {};
+                                    if (nav.active()) nav_trk.reset(ctx.clock->now_s());
+                                    continue;
+                                }
+                            }
+                            if (run_map_nav_to_coast("沙滩守护：向海直切受阻，启用地图寻路返回海岸……") !=
+                                MapCoastNavOutcome::NotRun) {
+                                prev_frame = {};
+                                continue;
+                            }
+                            if (!one_way) {
+                                detail::emit_info(ctx, "沙滩守护向海回切受阻，执行 S-curve 掉头脱出死角");
+                                do_turn_around();
+                                prev_frame = {};
+                                continue;
+                            }
                         }
                     }
                 } else {
@@ -6275,6 +6424,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             unconfirmed_walk_s = 0.0;
             unconfirmed_post_reseat_s = 0.0;
             unconfirmed_reseated = false;
+            last_step_had_fwd_scroll = false;
             prev_frame = cap.value.clone();
             last_motion_t = now;
             last_confirmed_fwd_progress_t = now;
@@ -6358,7 +6508,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 }
                 bool skip_place_push_this_tick = false;
                 const bool boulder_blocking_front =
-                    b3d.detected || (b3d.area_px_720 >= 22000 && b3d.center_rock >= 0.20);
+                    b3d.detected || (b3d.area_px_720 >= 22000 && b3d.center_rock >= 0.20) ||
+                    ((now - last_boulder_pressure_t) <= 3.5);
                 if (found_stagnant) {
                     const bool hard_pinned =
                         (stag_m.inliers >= 10 && std::abs(stag_m.dy_1280) <= 14.0 && std::abs(stag_m.dx_1280) <= 20.0) ||
@@ -6427,6 +6578,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     // 严防转屏过渡拍 ORB 未匹配 (!sm.matched) 或顶礁黄圈把 place_warned 误清零导致巨石前无限免检！
                     place_warned = false;
                     place_reseated_since_progress = false;
+                    progress_since_last_bg = true;
                     last_confirmed_fwd_progress_t = now;
                     unconfirmed_walk_s = 0.0;
                     unconfirmed_post_reseat_s = 0.0;
@@ -6465,6 +6617,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 const double abs_sdy = std::abs(sdy);
                 const bool genuine_fwd_scroll =
                     (abs_sdy >= 8.0) && (!had_cam_yaw || (abs_sdy >= 0.25 * std::abs(sdx)));
+                last_step_had_fwd_scroll = genuine_fwd_scroll;
                 const bool curved_moving = (mot >= 0.5 && genuine_fwd_scroll && curved_prog_px >= 8.0);
                 // 确认存在真实纵向推进（而非纯水平偏航、浪花抖动或原地亮暗闪动），供疾跑盲点与无推进看门狗门控使用。
                 // 严禁把 vis_sprinting_now 视作前向推进实证（端点 B 顶礁原地踏步时黄圈仍常亮）。
