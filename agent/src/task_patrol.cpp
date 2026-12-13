@@ -4041,6 +4041,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     std::optional<double> prev_raw_bearing_deg;
     std::optional<double> prev_raw_ocean_dist_px;
     double last_smart_slowdown_t = -1e9;
+    double last_pier_brake_t = -1e9;
     int beach_guard_streak = 0;
     double last_steer_input = 0.0;
     double contour_bump_boost_until = -1e9;
@@ -6214,11 +6215,31 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             (void)stick.tap_slot("jump_button", 0.04);
         }
 
-        // 2b. 木码头禁区主动斜前绕障与浅水安全移交（常规连续 2 帧确认；近脚/脚底踩板或前方大面积明确木桥立即触发防疾跑踩坡）。
-        if ((s3_dec.pier_in_no_go_zone || pier_state.detected) && side != OceanSide::None &&
+        // 2b. 木码头禁区主动斜前绕障与浅水安全移交：
+        // - 步行态保持连续 2 帧去抖（近脚/脚底 >=2.5k 或前方 >=48k 立即触发）；
+        // - 疾跑态移速约步行 2x，收紧单帧触发门槛至 detected || ahead>=24k || side_front>=14k（L/R 严格对称），
+        //   彻底杜绝高速冲进左上 HUD 遮挡后的木码头坡道；
+        // - 前方初露端倪 (total>=12k || ahead>=12k || side_front>=8k) 时同步输出预警，主巡海即刻禁向海斜切并减速退跑。
+        const bool frame_sprint_ring_lit =
+            cfg.effective_continuous_sprint() && stick.is_multitouch() &&
+            ctx.mapper != nullptr && detect_is_sprinting(fv, *ctx.mapper);
+        const bool vis_sprinting_now_pier =
+            frame_sprint_ring_lit && stick.is_move_outer_ring_held(kSprintMinOuterRatio);
+        const bool sprint_active_for_pier =
+            cfg.effective_continuous_sprint() &&
+            (vis_sprinting_now_pier || sprint_state.last_visual_sprinting);
+        const bool pier_early_warning =
+            (pier_state.total_px >= 12000) ||
+            (pier_state.ahead_px >= 12000) ||
+            (pier_state.side_front_px >= 8000);
+        const bool pier_sprint_urgent =
+            sprint_active_for_pier &&
+            (pier_state.detected || pier_state.ahead_px >= 24000 || pier_state.side_front_px >= 14000);
+        if ((s3_dec.pier_in_no_go_zone || pier_state.detected || pier_sprint_urgent) && side != OceanSide::None &&
             now >= pier_bypass_cooldown_until) {
             const int eff_feet_px = std::max(pier_state.near_feet_px, pier_state.under_feet_px);
-            const bool urgent_pier = (eff_feet_px >= 2500) || (pier_state.ahead_px >= 48000);
+            const bool urgent_pier =
+                (eff_feet_px >= 2500) || (pier_state.ahead_px >= 48000) || pier_sprint_urgent;
             pier_seen_ticks = urgent_pier ? std::max(2, pier_seen_ticks + 1) : (pier_seen_ticks + 1);
             if (pier_seen_ticks >= 2) {
                 pier_seen_ticks = 0;
@@ -7228,7 +7249,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     dry_sand_beside_shoal && (guard_ocean_dist_px > 105.0);
                 const int beach_guard_need_ticks = (hard_inland_risk || shoal_far_drift) ? 2 : 3;
                 const double beach_guard_target_px = dry_sand_beside_shoal ? 64.0 : 72.0;
-                const bool pier_ahead = s3_dec.pier_in_no_go_zone || pier_state.detected || pier_state.total_px >= 2500;
+                const bool pier_ahead =
+                    s3_dec.pier_in_no_go_zone || pier_state.detected || pier_early_warning || pier_state.total_px >= 2500;
                 const bool boulder_ahead = (close_boulder_sec >= 0.35) || massive_boulder_face;
                 const bool on_connected_tidal = scene.on_tidal_flat;
                 if (!on_connected_tidal &&
@@ -7395,8 +7417,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     desired_walk_angle =
                         (side == OceanSide::Left) ? (kFwdAngle + inland_nudge_rad) : (kFwdAngle - inland_nudge_rad);
                 }
-                if (!pier_first_tick_evade && surf_shore_close && side != OceanSide::None) {
-                    // 硬不变量：近岸保护区内绝不允许任何残留向海侧偏角分量。
+                if (!pier_first_tick_evade && (surf_shore_close || pier_early_warning) && side != OceanSide::None) {
+                    // 硬不变量：近岸保护区或前方木码头初露端倪时，绝不允许任何残留向海侧偏角分量（L/R 严格对称）。
                     if (side == OceanSide::Left && desired_walk_angle < kFwdAngle) {
                         desired_walk_angle = kFwdAngle;
                     } else if (side == OceanSide::Right && desired_walk_angle > kFwdAngle) {
@@ -7406,13 +7428,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 // 实时读取当帧疾跑黄光态：避免依据上一帧陈旧状态对已步行态误执行松杆退跑重建摇杆。
                 constexpr double kReleaseRepressDwellS = 0.060; // >=55ms 物理抬起结算间隔，彻底消灭动态摇杆 0ms 重按空圈
                 const bool vis_sprinting_now_pre =
-                    cfg.effective_continuous_sprint() && stick.is_multitouch() &&
-                    stick.is_move_outer_ring_held(kSprintMinOuterRatio) &&
-                    ctx.mapper != nullptr && detect_is_sprinting(fv, *ctx.mapper);
+                    frame_sprint_ring_lit && stick.is_move_outer_ring_held(kSprintMinOuterRatio);
                 if (pier_first_tick_evade && vis_sprinting_now_pre && stick.is_move_held()) {
-                    // 首帧探测到前方木码头且正处于疾跑态时，先断开疾跑惯性并留足结算间隔再按对称避桥角切出，防止右海高移速冲上坡道。
+                    // 首帧探测到前方木码头且正处于疾跑态时，先断开疾跑惯性并留足结算间隔再按对称避桥角切出，防止高移速冲上坡道。
                     stick.release_move(TouchReleaseReason::Interact);
                     sync_sprint_rearm_on_stick_drop();
+                    last_pier_brake_t = now;
                     if (!ctx.should_stop()) {
                         ctx.clock->sleep_s(kReleaseRepressDwellS);
                     }
@@ -7425,7 +7446,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 // - Off：永不疾跑（由 effective_continuous_sprint() 在 update_continuous_sprint 中早退）；
                 // - Smart：统一按 eff_water_dist 放行直道/缓弯与畅通海葵浅滩疾跑；仅当前实测处于疾跑态且遇真急弯/真偏岸/近障时
                 //   按 >=2.5s 冷却退跑并留足 >=55ms 物理抬起间隔，绝不在步行态徒劳松杆刷高摇杆代次或制造空圈；
-                // - Always：全段维持疾跑黄光并叠加向海压弯与强镜头跟随，仅极端急弯由 sprint_curve_guard 护栏介入。
+                // - Always：全段维持疾跑黄光并叠加向海压弯与强镜头跟随，仅极端急弯由 sprint_curve_guard 护栏介入；
+                // - 木码头预警刹车 (pier_early_warning)：全疾跑模式生效、绕过 2.5s 弯道冷却（仅保留 0.45s 帧间防抖），
+                //   实测亮黄光时立刻受控退回步行（步行态绝不乱 release_move），并同步禁本拍续跑。
                 // 海葵宽浅滩上 raw=140..175px 即使岸线笔直也会因等高线平行偏移产生 25°..34° 近瞻角（远瞻 |pb|<=24°），
                 // 结合 eff_water_dist<=84px 放行此类直行浅滩疾跑，真正入弯 (|pb|>24°) 仍按缓弯窗口收紧。
                 const bool tidal_parallel_straight =
@@ -7442,6 +7465,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 const bool smart_outward_drift_bend =
                     drifting_outward && same_sign_curve && (abs_b >= 22.0) && (abs_pb >= 20.0) &&
                     (eff_water_dist >= 125.0);
+                const bool pier_early_brake =
+                    pier_early_warning && vis_sprinting_now_pre && stick.is_move_held() &&
+                    !pier_first_tick_evade && ((now - last_pier_brake_t) >= 0.45);
                 const bool smart_need_slowdown =
                     cfg.effective_smart_sprint() && vis_sprinting_now_pre && stick.is_move_held() &&
                     !pier_first_tick_evade && ((now - last_smart_slowdown_t) >= 2.50) &&
@@ -7450,10 +7476,13 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                        eff_water_dist >= 150.0 || s3_dec.inland_boundary_risk)) ||
                      tidal_wall_guard.far_from_deep_ocean ||
                      pier_any_nearby || boulder_ahead);
-                if (smart_need_slowdown) {
-                    // 仅在实测疾跑态下因真急弯/真偏岸/近障退回步行控速，并等待 60ms 物理抬起结算后再重推左摇杆防空圈。
-                    stick.release_move(TouchReleaseReason::SharpTurn);
+                if (pier_early_brake || smart_need_slowdown) {
+                    // 仅在实测疾跑态下因木码头预警或真急弯/真偏岸/近障退回步行控速，并等待 60ms 物理抬起结算后再重推左摇杆防空圈。
+                    stick.release_move(pier_early_brake ? TouchReleaseReason::Interact : TouchReleaseReason::SharpTurn);
                     sync_sprint_rearm_on_stick_drop();
+                    if (pier_early_brake) {
+                        last_pier_brake_t = now;
+                    }
                     last_smart_slowdown_t = now;
                     if (!ctx.should_stop()) {
                         ctx.clock->sleep_s(kReleaseRepressDwellS);
@@ -7465,7 +7494,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 const bool sprint_curve_ok =
                     cfg.effective_smart_sprint() ? smart_sprint_track_ok : always_sprint_curve_ok;
                 const bool allow_sprint_now =
-                    !pier_any_nearby && !boulder_ahead && stall_ticks == 0 &&
+                    !pier_any_nearby && !pier_early_warning && !boulder_ahead && stall_ticks == 0 &&
                     coastal_fish_confirm_streak == 0 && sprint_ocean_ok &&
                     coast.ahead_corridor_water_ratio < 0.22 && sprint_curve_ok;
                 CruiseControlOptions cruise_opts{};
@@ -7473,7 +7502,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 cruise_opts.min_outer_ratio =
                     cfg.effective_continuous_sprint() ? kSprintMinOuterRatio : VirtualJoystick::kMinOuterRingRatio;
                 cruise_opts.sprint_requested =
-                    cfg.effective_continuous_sprint() && sprint_state.last_visual_sprinting;
+                    cfg.effective_continuous_sprint() && sprint_state.last_visual_sprinting && !pier_early_warning;
                 stick.set_motion_intent(
                     (use_s3_shore_angle || need_curve_sea_carve) ? "shore_converge_cruise" : "coastal_cruise");
                 if (stick.drive_cruise(desired_walk_angle, throttle, cruise_opts)) {
@@ -7519,9 +7548,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     // 直岸常规跟线维持 1.20x / 185px 保高帧率且不画龙；仅在真正向海凸弯（近远端同向外拐）、
                     // 实测外扩漂移或疾跑入弯时抬升至 1.48x / 215px（<=220px 零分段停顿）迅速追上岸线。
                     const bool urgent_sea_track =
-                        (seaward_bearing >= 26.0 && seaward_preview >= 24.0) ||
-                        drifting_outward ||
-                        (sprint_state.last_visual_sprinting && same_sign_curve && abs_b >= 28.0 && abs_pb >= 24.0);
+                        !pier_early_warning &&
+                        ((seaward_bearing >= 26.0 && seaward_preview >= 24.0) ||
+                         drifting_outward ||
+                         (sprint_state.last_visual_sprinting && same_sign_curve && abs_b >= 28.0 && abs_pb >= 24.0));
                     const double mult_cap =
                         (abs_b > 36.0 || urgent_sea_track) ? 215.0 : ((abs_b > 18.0) ? 185.0 : 145.0);
                     const double mult_gain =
@@ -7574,16 +7604,23 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     if (nav.active()) nav_trk.pending_cam_dx += p_dx;
                 }
             } else {
-                const bool pier_ahead_1d = s3_dec.pier_in_no_go_zone || pier_state.detected || pier_state.total_px >= 2500;
+                const bool pier_ahead_1d =
+                    s3_dec.pier_in_no_go_zone || pier_state.detected || pier_early_warning || pier_state.total_px >= 2500;
                 const bool smart_1d_ok = !cfg.effective_smart_sprint() || (std::abs(eff_err) <= 95.0 && !s3_dec.inland_boundary_risk);
                 const bool vis_sprinting_now_1d =
-                    cfg.effective_continuous_sprint() && stick.is_multitouch() &&
-                    stick.is_move_outer_ring_held(kSprintMinOuterRatio) &&
-                    ctx.mapper != nullptr && detect_is_sprinting(fv, *ctx.mapper);
-                if (cfg.effective_smart_sprint() && vis_sprinting_now_1d && stick.is_move_held() &&
-                    ((now - last_smart_slowdown_t) >= 2.50) && (!smart_1d_ok || pier_ahead_1d)) {
-                    stick.release_move(TouchReleaseReason::SharpTurn);
+                    frame_sprint_ring_lit && stick.is_move_outer_ring_held(kSprintMinOuterRatio);
+                const bool pier_brake_1d =
+                    pier_early_warning && vis_sprinting_now_1d && stick.is_move_held() &&
+                    ((now - last_pier_brake_t) >= 0.45);
+                const bool smart_slowdown_1d =
+                    cfg.effective_smart_sprint() && vis_sprinting_now_1d && stick.is_move_held() &&
+                    ((now - last_smart_slowdown_t) >= 2.50) && (!smart_1d_ok || pier_ahead_1d);
+                if (pier_brake_1d || smart_slowdown_1d) {
+                    stick.release_move(pier_brake_1d ? TouchReleaseReason::Interact : TouchReleaseReason::SharpTurn);
                     sync_sprint_rearm_on_stick_drop();
+                    if (pier_brake_1d) {
+                        last_pier_brake_t = now;
+                    }
                     last_smart_slowdown_t = now;
                     if (!ctx.should_stop()) {
                         ctx.clock->sleep_s(0.060);
@@ -7597,7 +7634,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 cruise_opts.min_outer_ratio =
                     cfg.effective_continuous_sprint() ? kSprintMinOuterRatio : VirtualJoystick::kMinOuterRingRatio;
                 cruise_opts.sprint_requested =
-                    cfg.effective_continuous_sprint() && sprint_state.last_visual_sprinting;
+                    cfg.effective_continuous_sprint() && sprint_state.last_visual_sprinting && !pier_early_warning;
                 stick.set_motion_intent("legacy_1d_cruise");
                 if (stick.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0, cruise_opts)) {
                     commanded_walk = true;
@@ -7636,7 +7673,20 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             last_steer_input = eff_err;
         } else if (coast.ocean_ratio >= 0.03 || now < glide_until || (coast_patrol_use_map_nav && nav.active())) {
             turn_in_place_ticks = 0;
-            const bool pier_ahead_st = s3_dec.pier_in_no_go_zone || pier_state.detected || pier_state.total_px >= 2500;
+            const bool pier_ahead_st =
+                s3_dec.pier_in_no_go_zone || pier_state.detected || pier_early_warning || pier_state.total_px >= 2500;
+            const bool vis_sprinting_now_st =
+                frame_sprint_ring_lit && stick.is_move_outer_ring_held(kSprintMinOuterRatio);
+            if (pier_early_warning && vis_sprinting_now_st && stick.is_move_held() &&
+                ((now - last_pier_brake_t) >= 0.45)) {
+                stick.release_move(TouchReleaseReason::Interact);
+                sync_sprint_rearm_on_stick_drop();
+                last_pier_brake_t = now;
+                last_smart_slowdown_t = now;
+                if (!ctx.should_stop()) {
+                    ctx.clock->sleep_s(0.060);
+                }
+            }
             const bool smart_st_ok = !cfg.effective_smart_sprint() || (s3_dec.sprinting && !s3_dec.inland_boundary_risk);
             const bool allow_sprint_st =
                 !pier_ahead_st && stall_ticks == 0 && coastal_fish_confirm_streak == 0 &&
@@ -7646,7 +7696,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             cruise_opts.min_outer_ratio =
                 cfg.effective_continuous_sprint() ? kSprintMinOuterRatio : VirtualJoystick::kMinOuterRingRatio;
             cruise_opts.sprint_requested =
-                cfg.effective_continuous_sprint() && sprint_state.last_visual_sprinting;
+                cfg.effective_continuous_sprint() && sprint_state.last_visual_sprinting && !pier_early_warning;
             stick.set_motion_intent("straight_cruise");
             if (stick.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0, cruise_opts)) {
                 commanded_walk = true;

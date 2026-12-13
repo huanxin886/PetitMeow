@@ -1563,7 +1563,20 @@ void populate_inland_surface_ratios(const ImageView& frame_bgr,
                          std::abs(r - g) <= 18 &&
                          s >= 16 && s <= 95 && v >= 66 && v <= 192 &&
                          h >= 98 && h <= 155);
-                    if (is_warm_sand || is_night_cool_sand) {
+                    // 3) 晨昏低纹理玫瑰灰棕干湿沙滩（如 R15 t0804s 实测 R=121..147, G=108..140, B=107..142, S≈12..36）：
+                    //    严格受 smooth_px (gx+gy<=14) 与 !is_night_teal_turf 门控，要求轻微偏暖/玫瑰红 (R>=G+1, R>=B+2)
+                    //    且 |G-B|<=8、R-B<=28、S∈[5,52]、V∈[74,188]，填平 is_warm_sand (G>=B+3) 与 is_night_cool_sand
+                    //    (B-R>=4) 之间的色度夹缝，同时隔离中性灰平石 (R<=B, S<5)、暮色洋红石砖 (S≈70, R-B=32)、
+                    //    高纹理岩壁/村庄石砖 (gx+gy>14) 与高亮冷白雪 (V>=198)。
+                    const bool is_dusk_neutral_sand =
+                        smooth_px && !is_night_teal_turf &&
+                        (r >= 74 && r <= 188 && g >= 60 && g <= 184 && b >= 60 && b <= 184 &&
+                         r >= g + 1 && r >= b + 2 &&
+                         std::abs(g - b) <= 8 &&
+                         (r - b) <= 28 &&
+                         s >= 5 && s <= 52 &&
+                         v >= 74 && v <= 188);
+                    if (is_warm_sand || is_night_cool_sand || is_dusk_neutral_sand) {
                         ++sand_cnt;
                     }
                 }

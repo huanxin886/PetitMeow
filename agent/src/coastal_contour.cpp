@@ -376,6 +376,12 @@ Image complete_hud_occluded_pier_mask(const ImageView& pier_mask) {
     if (count_nonzero(pier_mask, Rect{0, top_y, tl_x, tl_y - top_y}) > 0) {
         return {};
     }
+    const int raw_total = count_nonzero(pier_mask);
+    if (raw_total <= 0) {
+        return {};
+    }
+    const double area_scale = (1280.0 * 720.0) / static_cast<double>(w * h);
+    const int raw_total_720 = static_cast<int>(std::lround(static_cast<double>(raw_total) * area_scale));
 
     int right_hits = 0;
     int ry_min = tl_y;
@@ -418,7 +424,10 @@ Image complete_hud_occluded_pier_mask(const ImageView& pier_mask) {
 
     const int min_corner_r = std::max(4, h / 36);
     const int min_corner_b = std::max(4, w / 40);
-    const int min_edge_only = std::max(8, h / 18);
+    // R16-A：放宽右沿单边截断门槛至 >=5 行 (20px @720p) 并补充下沿单边截断分支，
+    // 且强制 raw_total_720 >= 4000 防零星噪点误补，消除木码头刚探出左上 HUD 右/下沿时漏补导致的延迟触发。
+    const int min_edge_only = std::max(5, h / 36);
+    const int min_bottom_only = std::max(10, w / 26);
 
     int fill_x0 = 0;
     int fill_x1 = 0;
@@ -430,13 +439,20 @@ Image complete_hud_occluded_pier_mask(const ImageView& pier_mask) {
         fill_x1 = tl_x;
         fill_y0 = ry_min;
         fill_y1 = tl_y;
-    } else if (right_hits >= min_edge_only) {
-        // 远距接近阶段坡道上半段尚未到达 y=245，仅紧贴 x=335 右边界截断：向左保守延伸坡道体。
-        const int ext_w = std::min(tl_x, right_hits * 2);
+    } else if (right_hits >= min_edge_only && raw_total_720 >= 4000) {
+        // 远距接近阶段坡道/甲板刚探出 x=335 右边界截断：向左保守延伸被 HUD 遮挡部分。
+        const int ext_w = std::min(tl_x, std::max(right_hits * 3, tl_x / 2));
         fill_x0 = std::max(0, tl_x - ext_w);
         fill_x1 = tl_x;
         fill_y0 = ry_min;
         fill_y1 = std::min(tl_y, ry_max + 1);
+    } else if (bottom_hits >= min_bottom_only && raw_total_720 >= 4000) {
+        // 码头主体从左上 HUD 下边界 (y=245) 先行探出、尚未越过 x=335 右边界时，向上保守延伸坡道/甲板体。
+        const int ext_h = std::min(tl_y - top_y, std::max(bottom_hits / 2, (tl_y - top_y) / 2));
+        fill_x0 = (bx_min <= 2) ? 0 : bx_min;
+        fill_x1 = std::min(tl_x, bx_max + 1);
+        fill_y0 = std::max(top_y, tl_y - ext_h);
+        fill_y1 = tl_y;
     } else {
         return {};
     }
