@@ -80,4 +80,12 @@ data class SystemPermissionState(
     val overlay: Boolean = false,
     val storage: Boolean = false,
     val accessibility: Boolean = false,
-)
+) {
+    fun isGranted(permission: SystemPermission): Boolean = when (permission) {
+        SystemPermission.Notification -> notification
+        SystemPermission.BatteryWhitelist -> batteryWhitelist
+        SystemPermission.Overlay -> overlay
+        SystemPermission.Storage -> storage
+        SystemPermission.Accessibility -> accessibility
+    }
+}

@@ -365,12 +365,13 @@ class PermissionManager internal constructor(
 
     /**
      * 权限卡上那行按钮的快路径：特权进程在线就地代授，不跳系统页。
-     * 只认那一位授没授成——全集代授里别的位失败与这次点击无关。
+     * 仅当特权进程回报该位成功且刷新后的系统权限实测生效时返回 true；
+     * 特权未就绪或代授未真生效时返回 false，由调用方安全回退至系统权限页。
      */
     override suspend fun quickGrant(permission: SystemPermission): Boolean {
         val bit = permission.grantBit
         val granted = grantViaPrivileged(bit) ?: return false
-        return granted and bit != 0
+        return (granted and bit != 0) && _systemPermissions.value.isGranted(permission)
     }
 
     /**

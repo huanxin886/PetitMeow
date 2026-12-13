@@ -33,10 +33,26 @@ object RemoteUtils {
         -1
     }
 
+    data class ShellExecResult(
+        val exitCode: Int,
+        val output: String,
+    )
+
     fun shellExec(command: String): Int {
         val process = Runtime.getRuntime().exec(arrayOf("sh", "-c", command))
         val exitCode = process.waitFor()
         Ln.i("$TAG: $command -> exitCode=$exitCode")
         return exitCode
+    }
+
+    /** 执行 shell 命令并合并捕获标准输出与标准错误，避免输出管道写满阻塞，供 appops get 核验结果使用。 */
+    fun shellExecOutput(command: String): ShellExecResult {
+        val process = ProcessBuilder("sh", "-c", command)
+            .redirectErrorStream(true)
+            .start()
+        val output = process.inputStream.bufferedReader().use { it.readText() }
+        val exitCode = process.waitFor()
+        Ln.i("$TAG: $command -> exitCode=$exitCode")
+        return ShellExecResult(exitCode = exitCode, output = output)
     }
 }

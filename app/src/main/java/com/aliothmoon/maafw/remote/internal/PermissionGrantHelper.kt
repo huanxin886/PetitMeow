@@ -10,6 +10,10 @@ import com.aliothmoon.maafw.util.userIdOf
 
 object PermissionGrantHelper {
     private const val TAG = "PermissionGrantHelper"
+    private const val MANAGE_STORAGE_OP_NAME = "MANAGE_EXTERNAL_STORAGE"
+    private val PACKAGE_NAME_REGEX = Regex("^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+$")
+    private val APPOPS_ALLOW_REGEX =
+        Regex("""(?im)(?:^|:\s*)MANAGE_EXTERNAL_STORAGE\s*:\s*allow\b""")
 
 
     fun grantAccessibilityService(serviceId: String): Boolean {
@@ -148,15 +152,90 @@ object PermissionGrantHelper {
         }
     }
 
-    fun grantStoragePermission(packageName: String, uid: Int): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return allow(packageName, uid, AppOps.MANAGE_EXTERNAL_STORAGE)
+    fun grantStoragePermission(packageName: String, uid: Int): Boolean =
+        grantStoragePermission(
+            packageName = packageName,
+            uid = uid,
+            sdkInt = Build.VERSION.SDK_INT,
+            allowBinderOp = { pkg, targetUid -> allow(pkg, targetUid, AppOps.MANAGE_EXTERNAL_STORAGE) },
+            shellExec = RemoteUtils::shellExec,
+            shellExecOutput = RemoteUtils::shellExecOutput,
+            grantRuntime = ::grantRuntimePermission,
+        )
+
+    /**
+     * Android 11+ 优先通过 binder AppOps 静默授予 `MANAGE_EXTERNAL_STORAGE`；
+     * 在 Android 16 / Shizuku `uid=2000` 等 binder 反射受限场景下，自动回退 `appops set`
+     * （兼容 `--uid` 与包级命令）并以 `appops get` 读回核验，避免误报成功。
+     */
+    internal fun grantStoragePermission(
+        packageName: String,
+        uid: Int,
+        sdkInt: Int,
+        allowBinderOp: (String, Int) -> Boolean,
+        shellExec: (String) -> Int,
+        shellExecOutput: (String) -> RemoteUtils.ShellExecResult,
+        grantRuntime: (String, String, Int) -> Boolean,
+    ): Boolean {
+        if (sdkInt >= Build.VERSION_CODES.R) {
+            if (allowBinderOp(packageName, uid)) {
+                Ln.i("$TAG: Storage permission granted via binder AppOps for $packageName")
+                return true
+            }
+            if (!isSafePackageName(packageName)) {
+                Ln.w("$TAG: Rejecting unsafe packageName for appops fallback: $packageName")
+                return false
+            }
+            val userId = userIdOf(uid)
+            val userFlag = if (userId > 0) "--user $userId " else ""
+            // 分开执行 --uid 与包级 appops set：不同 Android 版本/ROM 对 --uid 支持存在差异，互不连累
+            runCatching {
+                shellExec("appops set ${userFlag}--uid $packageName $MANAGE_STORAGE_OP_NAME allow")
+            }.onFailure { Ln.w("$TAG: appops set --uid fallback failed for $packageName: $it") }
+            runCatching {
+                shellExec("appops set ${userFlag}$packageName $MANAGE_STORAGE_OP_NAME allow")
+            }.onFailure { Ln.w("$TAG: appops set fallback failed for $packageName: $it") }
+
+            val verified = verifyStorageAppOpAllowed(packageName, userFlag, shellExecOutput)
+            if (verified) {
+                Ln.i("$TAG: Storage permission granted via appops fallback for $packageName")
+            } else {
+                Ln.w("$TAG: Storage permission appops fallback did not take effect for $packageName")
+            }
+            return verified
         }
         val granted = listOf(
             "android.permission.READ_EXTERNAL_STORAGE",
             "android.permission.WRITE_EXTERNAL_STORAGE",
-        ).map { grantRuntimePermission(packageName, it, uid) }.all { it }
+        ).map { grantRuntime(packageName, it, uid) }.all { it }
         if (granted) Ln.i("$TAG: Storage permission granted for $packageName")
         return granted
     }
+
+    private fun verifyStorageAppOpAllowed(
+        packageName: String,
+        userFlag: String,
+        shellExecOutput: (String) -> RemoteUtils.ShellExecResult,
+    ): Boolean {
+        val queries = listOf(
+            "appops get ${userFlag}--uid $packageName $MANAGE_STORAGE_OP_NAME",
+            "appops get ${userFlag}$packageName $MANAGE_STORAGE_OP_NAME",
+        )
+        for (query in queries) {
+            val result = runCatching { shellExecOutput(query) }
+                .onFailure { Ln.w("$TAG: appops get check failed ($query): $it") }
+                .getOrNull()
+                ?: continue
+            if (result.exitCode == 0 && isStorageAppOpAllowed(result.output)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    internal fun isSafePackageName(packageName: String): Boolean =
+        PACKAGE_NAME_REGEX.matches(packageName)
+
+    internal fun isStorageAppOpAllowed(output: String): Boolean =
+        APPOPS_ALLOW_REGEX.containsMatchIn(output)
 }

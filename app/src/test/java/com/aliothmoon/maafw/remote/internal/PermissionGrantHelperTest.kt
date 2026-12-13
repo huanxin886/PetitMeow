@@ -1,0 +1,194 @@
+package com.aliothmoon.maafw.remote.internal
+
+import android.os.Build
+import com.aliothmoon.maafw.third.Ln
+import io.mockk.every
+import io.mockk.just
+import io.mockk.mockkStatic
+import io.mockk.runs
+import io.mockk.unmockkStatic
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/** 验证 [PermissionGrantHelper.grantStoragePermission] 的 binder 快路径与 `appops` shell 回退核验。 */
+class PermissionGrantHelperTest {
+
+    private val pkg = "io.github.huanxin886.petitmeow"
+    private val uid = 10_345
+
+    @Before
+    fun setUp() {
+        mockkStatic(Ln::class)
+        every { Ln.i(any()) } just runs
+        every { Ln.w(any()) } just runs
+        every { Ln.e(any()) } just runs
+    }
+
+    @After
+    fun tearDown() = unmockkStatic(Ln::class)
+
+    @Test
+    fun android11Plus_binderSuccess_skipsShellFallback() {
+        val commands = mutableListOf<String>()
+
+        val granted = PermissionGrantHelper.grantStoragePermission(
+            packageName = pkg,
+            uid = uid,
+            sdkInt = Build.VERSION_CODES.R,
+            allowBinderOp = { _, _ -> true },
+            shellExec = { cmd ->
+                commands += cmd
+                0
+            },
+            shellExecOutput = { cmd ->
+                commands += cmd
+                RemoteUtils.ShellExecResult(0, "")
+            },
+            grantRuntime = { _, _, _ -> false },
+        )
+
+        assertTrue(granted)
+        assertTrue("binder 成功后不应执行 shell appops 回退", commands.isEmpty())
+    }
+
+    @Test
+    fun android11Plus_binderFails_fallsBackToAppopsAndVerifiesWithAppopsGet() {
+        val execCommands = mutableListOf<String>()
+        val queryCommands = mutableListOf<String>()
+
+        val granted = PermissionGrantHelper.grantStoragePermission(
+            packageName = pkg,
+            uid = uid,
+            sdkInt = 36,
+            allowBinderOp = { _, _ -> false },
+            shellExec = { cmd ->
+                execCommands += cmd
+                0
+            },
+            shellExecOutput = { cmd ->
+                queryCommands += cmd
+                RemoteUtils.ShellExecResult(0, "Uid mode: MANAGE_EXTERNAL_STORAGE: allow\n")
+            },
+            grantRuntime = { _, _, _ -> false },
+        )
+
+        assertTrue(granted)
+        assertEquals(
+            listOf(
+                "appops set --uid $pkg MANAGE_EXTERNAL_STORAGE allow",
+                "appops set $pkg MANAGE_EXTERNAL_STORAGE allow",
+            ),
+            execCommands,
+        )
+        assertEquals(
+            listOf("appops get --uid $pkg MANAGE_EXTERNAL_STORAGE"),
+            queryCommands,
+        )
+    }
+
+    @Test
+    fun android11Plus_uidModeUnavailable_fallsBackToPackageAppopsGetVerification() {
+        val queryCommands = mutableListOf<String>()
+
+        val granted = PermissionGrantHelper.grantStoragePermission(
+            packageName = pkg,
+            uid = uid,
+            sdkInt = 36,
+            allowBinderOp = { _, _ -> false },
+            shellExec = { cmd -> if (cmd.contains("--uid")) 1 else 0 },
+            shellExecOutput = { cmd ->
+                queryCommands += cmd
+                if (cmd.contains("--uid")) {
+                    RemoteUtils.ShellExecResult(1, "Unknown option: --uid")
+                } else {
+                    RemoteUtils.ShellExecResult(0, "MANAGE_EXTERNAL_STORAGE: allow; time=+5ms ago")
+                }
+            },
+            grantRuntime = { _, _, _ -> false },
+        )
+
+        assertTrue(granted)
+        assertEquals(
+            listOf(
+                "appops get --uid $pkg MANAGE_EXTERNAL_STORAGE",
+                "appops get $pkg MANAGE_EXTERNAL_STORAGE",
+            ),
+            queryCommands,
+        )
+    }
+
+    @Test
+    fun android11Plus_appopsGetStillDenied_returnsFalse() {
+        val granted = PermissionGrantHelper.grantStoragePermission(
+            packageName = pkg,
+            uid = uid,
+            sdkInt = 36,
+            allowBinderOp = { _, _ -> false },
+            shellExec = { 0 },
+            shellExecOutput = { RemoteUtils.ShellExecResult(0, "Uid mode: MANAGE_EXTERNAL_STORAGE: default") },
+            grantRuntime = { _, _, _ -> false },
+        )
+
+        assertFalse(granted)
+    }
+
+    @Test
+    fun android11Plus_rejectsUnsafePackageNameBeforeShellFallback() {
+        val commands = mutableListOf<String>()
+
+        val granted = PermissionGrantHelper.grantStoragePermission(
+            packageName = "com.example; rm -rf /",
+            uid = uid,
+            sdkInt = 36,
+            allowBinderOp = { _, _ -> false },
+            shellExec = { cmd ->
+                commands += cmd
+                0
+            },
+            shellExecOutput = { RemoteUtils.ShellExecResult(0, "MANAGE_EXTERNAL_STORAGE: allow") },
+            grantRuntime = { _, _, _ -> false },
+        )
+
+        assertFalse(granted)
+        assertTrue("非法包名不得拼入 shell 命令", commands.isEmpty())
+    }
+
+    @Test
+    fun isStorageAppOpAllowed_parsesAospOutputsAccurately() {
+        assertTrue(PermissionGrantHelper.isStorageAppOpAllowed("Uid mode: MANAGE_EXTERNAL_STORAGE: allow"))
+        assertTrue(PermissionGrantHelper.isStorageAppOpAllowed("MANAGE_EXTERNAL_STORAGE: allow; time=+1s ago"))
+        assertFalse(PermissionGrantHelper.isStorageAppOpAllowed("Uid mode: MANAGE_EXTERNAL_STORAGE: default"))
+        assertFalse(PermissionGrantHelper.isStorageAppOpAllowed("MANAGE_EXTERNAL_STORAGE: ignore"))
+        assertFalse(PermissionGrantHelper.isStorageAppOpAllowed("No operations."))
+    }
+
+    @Test
+    fun belowAndroid11_usesLegacyRuntimeStoragePermissions() {
+        val requested = mutableListOf<String>()
+        val granted = PermissionGrantHelper.grantStoragePermission(
+            packageName = pkg,
+            uid = uid,
+            sdkInt = Build.VERSION_CODES.Q,
+            allowBinderOp = { _, _ -> false },
+            shellExec = { 1 },
+            shellExecOutput = { RemoteUtils.ShellExecResult(1, "") },
+            grantRuntime = { _, perm, _ ->
+                requested += perm
+                true
+            },
+        )
+
+        assertTrue(granted)
+        assertEquals(
+            listOf(
+                "android.permission.READ_EXTERNAL_STORAGE",
+                "android.permission.WRITE_EXTERNAL_STORAGE",
+            ),
+            requested,
+        )
+    }
+}
