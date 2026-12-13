@@ -64,6 +64,9 @@
       "child_args": []
     }
   ],
+  "global_option": [
+    "Game_ClientServer"
+  ],
   "group": [
     {
       "name": "game_control",
@@ -116,7 +119,7 @@
       ],
       "default_check": false,
       "option": [
-        "StartApp_Package",
+        "StartApp_Server",
         "StartApp_TimeoutS",
         "StartApp_AutoRelaunch"
       ]
@@ -134,7 +137,7 @@
       ],
       "default_check": false,
       "option": [
-        "StopApp_Package"
+        "StopApp_Server"
       ]
     },
     {
@@ -675,6 +678,225 @@
     }
   ],
   "option": {
+    "Game_ClientServer": {
+      "type": "select",
+      "label": "游戏服务器 / 客户端",
+      "description": "全局选择《星布谷地》客户端渠道，自动同步应用于启动游戏、关闭游戏与岛屿地形缓存读取；单任务仍可按需覆盖。",
+      "default_case": "official",
+      "cases": [
+        {
+          "name": "official",
+          "label": "官服（默认 · com.miHoYo.Planet）",
+          "pipeline_override": {
+            "PetitStartApp": {
+              "package": "com.miHoYo.Planet"
+            },
+            "PetitStartGame": {
+              "custom_action_param": {
+                "package": "com.miHoYo.Planet"
+              }
+            },
+            "PetitStopApp": {
+              "package": "com.miHoYo.Planet"
+            },
+            "PetitIslandMapInit": {
+              "custom_action_param": {
+                "package": "com.miHoYo.Planet"
+              }
+            },
+            "PetitIslandMapUpdate": {
+              "custom_action_param": {
+                "package": "com.miHoYo.Planet"
+              }
+            },
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "package": "com.miHoYo.Planet"
+              }
+            }
+          }
+        },
+        {
+          "name": "bilibili",
+          "label": "B服 / 哔哩哔哩（com.miHoYo.Planet.bilibili）",
+          "pipeline_override": {
+            "PetitStartApp": {
+              "package": "com.miHoYo.Planet.bilibili"
+            },
+            "PetitStartGame": {
+              "custom_action_param": {
+                "package": "com.miHoYo.Planet.bilibili"
+              }
+            },
+            "PetitStopApp": {
+              "package": "com.miHoYo.Planet.bilibili"
+            },
+            "PetitIslandMapInit": {
+              "custom_action_param": {
+                "package": "com.miHoYo.Planet.bilibili"
+              }
+            },
+            "PetitIslandMapUpdate": {
+              "custom_action_param": {
+                "package": "com.miHoYo.Planet.bilibili"
+              }
+            },
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "package": "com.miHoYo.Planet.bilibili"
+              }
+            }
+          }
+        },
+        {
+          "name": "global",
+          "label": "国际服（com.HoYoverse.Planet）",
+          "pipeline_override": {
+            "PetitStartApp": {
+              "package": "com.HoYoverse.Planet"
+            },
+            "PetitStartGame": {
+              "custom_action_param": {
+                "package": "com.HoYoverse.Planet"
+              }
+            },
+            "PetitStopApp": {
+              "package": "com.HoYoverse.Planet"
+            },
+            "PetitIslandMapInit": {
+              "custom_action_param": {
+                "package": "com.HoYoverse.Planet"
+              }
+            },
+            "PetitIslandMapUpdate": {
+              "custom_action_param": {
+                "package": "com.HoYoverse.Planet"
+              }
+            },
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "package": "com.HoYoverse.Planet"
+              }
+            }
+          }
+        },
+        {
+          "name": "custom",
+          "label": "自定义包名",
+          "option": [
+            "Game_CustomPackage"
+          ],
+          "pipeline_override": {}
+        }
+      ]
+    },
+    "Game_CustomPackage": {
+      "type": "input",
+      "label": "自定义游戏包名",
+      "description": "填写自定义渠道包名或 package/Activity（例如 com.miHoYo.Planet.bilibili），自动同步应用于游戏启停与地形缓存读取。",
+      "inputs": [
+        {
+          "name": "package",
+          "label": "包名",
+          "description": "支持合法 Android 包名或包名与主 Activity 全名。",
+          "pipeline_type": "string",
+          "default": "com.miHoYo.Planet",
+          "verify": "^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+(/[a-zA-Z0-9_.$]+)?$",
+          "pattern_msg": "请填写合法的 Android 包名（例如 com.miHoYo.Planet 或 com.miHoYo.Planet.bilibili）"
+        }
+      ],
+      "pipeline_override": {
+        "PetitStartApp": {
+          "package": "{package}"
+        },
+        "PetitStartGame": {
+          "custom_action_param": {
+            "package": "{package}"
+          }
+        },
+        "PetitStopApp": {
+          "package": "{package}"
+        },
+        "PetitIslandMapInit": {
+          "custom_action_param": {
+            "package": "{package}"
+          }
+        },
+        "PetitIslandMapUpdate": {
+          "custom_action_param": {
+            "package": "{package}"
+          }
+        },
+        "PetitAutoWoodcutting": {
+          "custom_action_param": {
+            "package": "{package}"
+          }
+        }
+      }
+    },
+    "StartApp_Server": {
+      "type": "select",
+      "label": "启动服务器 / 客户端",
+      "description": "默认跟随全局服务器设置；如需仅对当前启动任务单独指定官服、B服、国际服或自定义包名，可在此覆写。",
+      "default_case": "follow_global",
+      "cases": [
+        {
+          "name": "follow_global",
+          "label": "跟随全局设置（推荐）",
+          "pipeline_override": {}
+        },
+        {
+          "name": "official",
+          "label": "官服（com.miHoYo.Planet）",
+          "pipeline_override": {
+            "PetitStartApp": {
+              "package": "com.miHoYo.Planet"
+            },
+            "PetitStartGame": {
+              "custom_action_param": {
+                "package": "com.miHoYo.Planet"
+              }
+            }
+          }
+        },
+        {
+          "name": "bilibili",
+          "label": "B服 / 哔哩哔哩（com.miHoYo.Planet.bilibili）",
+          "pipeline_override": {
+            "PetitStartApp": {
+              "package": "com.miHoYo.Planet.bilibili"
+            },
+            "PetitStartGame": {
+              "custom_action_param": {
+                "package": "com.miHoYo.Planet.bilibili"
+              }
+            }
+          }
+        },
+        {
+          "name": "global",
+          "label": "国际服（com.HoYoverse.Planet）",
+          "pipeline_override": {
+            "PetitStartApp": {
+              "package": "com.HoYoverse.Planet"
+            },
+            "PetitStartGame": {
+              "custom_action_param": {
+                "package": "com.HoYoverse.Planet"
+              }
+            }
+          }
+        },
+        {
+          "name": "custom",
+          "label": "自定义包名",
+          "option": [
+            "StartApp_Package"
+          ],
+          "pipeline_override": {}
+        }
+      ]
+    },
     "StartApp_Package": {
       "type": "input",
       "label": "目标应用包名",
@@ -750,6 +972,54 @@
               }
             }
           }
+        }
+      ]
+    },
+    "StopApp_Server": {
+      "type": "select",
+      "label": "关闭服务器 / 客户端",
+      "description": "默认跟随全局服务器设置；如需仅对当前关闭任务单独指定官服、B服、国际服或自定义包名，可在此覆写。",
+      "default_case": "follow_global",
+      "cases": [
+        {
+          "name": "follow_global",
+          "label": "跟随全局设置（推荐）",
+          "pipeline_override": {}
+        },
+        {
+          "name": "official",
+          "label": "官服（com.miHoYo.Planet）",
+          "pipeline_override": {
+            "PetitStopApp": {
+              "package": "com.miHoYo.Planet"
+            }
+          }
+        },
+        {
+          "name": "bilibili",
+          "label": "B服 / 哔哩哔哩（com.miHoYo.Planet.bilibili）",
+          "pipeline_override": {
+            "PetitStopApp": {
+              "package": "com.miHoYo.Planet.bilibili"
+            }
+          }
+        },
+        {
+          "name": "global",
+          "label": "国际服（com.HoYoverse.Planet）",
+          "pipeline_override": {
+            "PetitStopApp": {
+              "package": "com.HoYoverse.Planet"
+            }
+          }
+        },
+        {
+          "name": "custom",
+          "label": "自定义包名",
+          "option": [
+            "StopApp_Package"
+          ],
+          "pipeline_override": {}
         }
       ]
     },
@@ -4802,7 +5072,7 @@
           "pipeline_override": {
             "PetitAutoWoodcutting": {
               "custom_action_param": {
-                "sigma_reprobe_thresh": 1.0
+                "sigma_reprobe_thresh": 1
               }
             }
           }
@@ -4835,7 +5105,7 @@
           "pipeline_override": {
             "PetitAutoWoodcutting": {
               "custom_action_param": {
-                "sigma_reprobe_thresh": 2.0
+                "sigma_reprobe_thresh": 2
               }
             }
           }

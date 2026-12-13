@@ -47,6 +47,7 @@ import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -292,6 +293,13 @@ interface CapabilityPlatform {
         includeEvidence: Boolean = true,
         includeFrameworkLogs: Boolean = true,
     ): Result<File> = Result.failure(UnsupportedOperationException("Diagnostic bundle export is unavailable"))
+
+    /** 当前活跃（看门狗盯住）或用户配置选定的目标游戏包名；未指定时回落 [DEFAULT_GAME_PACKAGE]。 */
+    suspend fun activeTargetGamePackage(): String =
+        resolveDefaultGamePackage(
+            watchdogPackage = null,
+            userConfig = runCatching { configurationStore.data.first() }.getOrNull(),
+        )
 
     /** 资源文件管理引擎（供 MCP `inspect_resources` / `manage_resources` 调用）；未接线时返回 null。 */
     fun resourceFileManagerOrNull(): ResourceFileManager? = null

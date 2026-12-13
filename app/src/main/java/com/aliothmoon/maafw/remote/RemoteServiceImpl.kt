@@ -579,11 +579,12 @@ class RemoteServiceImpl : RemoteService.Stub() {
         return if (id > 0) id else DefaultDisplayConfig.DISPLAY_NONE
     }
 
-    private fun isAllowedControlPackage(packageName: String?): Boolean {
-        if (packageName.isNullOrBlank()) return false
-        val pkg = ActivityUtils.packageNameOf(packageName.trim())
-        return pkg in ALLOWED_CONTROL_PACKAGES
-    }
+    private fun isAllowedControlPackage(packageName: String?): Boolean =
+        isAllowedControlPackageName(
+            packageName = packageName,
+            watchdogTargetPackage = AppWatchdog.targetPackage,
+            selfPackage = BuildConfig.APPLICATION_ID,
+        )
 
     /** 校验截帧落盘路径 canonical 严格位于 App 外部私有目录 `mcp_captures/` 下，防止目录穿越 */
     @Suppress("DEPRECATION")
@@ -692,7 +693,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     override fun stopPackage(packageName: String?): Boolean {
         if (!isAllowedControlPackage(packageName)) {
-            Ln.w("$TAG: stopPackage rejected non-whitelisted package")
+            Ln.w("$TAG: stopPackage rejected disallowed package")
             return false
         }
         val pkg = ActivityUtils.packageNameOf(packageName!!.trim())
@@ -755,7 +756,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
         val displayId = activeVirtualDisplayId()
         if (displayId <= 0 || text == null) return false
         // 严禁记录文本明文（可能含礼包码或敏感输入）
-        val target = AppWatchdog.targetPackage ?: DEFAULT_CONTROL_PACKAGE
+        val target = AppWatchdog.targetPackage?.takeIf(String::isNotBlank) ?: DEFAULT_CONTROL_PACKAGE
         return TextInputDispatcher.input(text, displayId, target)
     }
 
@@ -1075,11 +1076,92 @@ class RemoteServiceImpl : RemoteService.Stub() {
         private const val MAX_PINCH_DURATION_MS = 2_000
         private const val MAX_GESTURE_STEPS = 120
         private const val DEFAULT_CONTROL_PACKAGE = "com.miHoYo.Planet"
-        private val ALLOWED_CONTROL_PACKAGES = setOf(
+        private const val MAX_PACKAGE_NAME_LENGTH = 128
+        private val VALID_ANDROID_PACKAGE_REGEX =
+            Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
+        private val VALID_COMPONENT_ACTIVITY_REGEX =
+            Regex("^[a-zA-Z0-9_.$]+$")
+        internal val ALLOWED_CONTROL_PACKAGES = setOf(
             "com.miHoYo.Planet",
             "com.miHoYo.Planet.bilibili",
+            "com.HoYoverse.Planet",
             "com.hoyoverse.Planet",
         )
+        /** 系统高危与基础设施包黑名单：无论是否自定义包名均禁止受控启停或强杀。 */
+        internal val BLOCKED_SYSTEM_PACKAGES = setOf(
+            "android",
+            "system",
+            "com.android.systemui",
+            "com.android.settings",
+            "com.android.phone",
+            "com.android.shell",
+            "com.android.nfc",
+            "com.android.bluetooth",
+            "com.android.launcher",
+            "com.android.launcher3",
+            "com.android.providers.settings",
+            "com.android.providers.telephony",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
+            "com.android.vending",
+            "com.google.android.gms",
+            "com.google.android.gsf",
+            "com.miui.home",
+            "com.oppo.launcher",
+            "com.oplus.launcher",
+            "com.huawei.android.launcher",
+            "com.sec.android.app.launcher",
+            "moe.shizuku.privileged.api",
+        )
+        private val BLOCKED_SYSTEM_PREFIXES = listOf(
+            "android.",
+            "com.android.internal.",
+        )
+
+        /**
+         * 校验虚拟屏/特权服务受控启停包名：
+         * 1. 放行官服 / B服 / 国际服（含大小写兼容）；
+         * 2. 安全放开合法 Android 包名（支持可选 `/Activity` 后缀）及看门狗已登记目标包名；
+         * 3. 强拦截系统高危黑名单、宿主自身包名、空白及非法注入字符。
+         */
+        internal fun isAllowedControlPackageName(
+            packageName: String?,
+            watchdogTargetPackage: String? = null,
+            selfPackage: String = BuildConfig.APPLICATION_ID,
+        ): Boolean {
+            if (packageName.isNullOrBlank()) return false
+            val trimmed = packageName.trim()
+            if (trimmed.length > MAX_PACKAGE_NAME_LENGTH * 2) return false
+            if (trimmed.any { it.isISOControl() || it.isWhitespace() }) return false
+
+            val slashIdx = trimmed.indexOf('/')
+            val pkg: String
+            if (slashIdx >= 0) {
+                // 仅允许单个 "/Component" 后缀，严禁多斜杠或空组件名
+                if (trimmed.indexOf('/', slashIdx + 1) >= 0) return false
+                pkg = trimmed.substring(0, slashIdx)
+                val component = trimmed.substring(slashIdx + 1)
+                if (component.isEmpty() || !VALID_COMPONENT_ACTIVITY_REGEX.matches(component)) return false
+            } else {
+                pkg = trimmed
+            }
+
+            if (pkg.isEmpty() || pkg.length > MAX_PACKAGE_NAME_LENGTH) return false
+            val lowerPkg = pkg.lowercase()
+            if (lowerPkg == selfPackage.lowercase()) return false
+            if (lowerPkg in BLOCKED_SYSTEM_PACKAGES) return false
+            if (BLOCKED_SYSTEM_PREFIXES.any { lowerPkg.startsWith(it) }) return false
+
+            if (pkg in ALLOWED_CONTROL_PACKAGES) return true
+            if (!VALID_ANDROID_PACKAGE_REGEX.matches(pkg)) return false
+
+            // 看门狗当前盯住的目标包名与合法非系统高危自定义包名均放行
+            val normalizedWatchdog = watchdogTargetPackage?.trim()?.substringBefore('/')
+            if (!normalizedWatchdog.isNullOrEmpty() && pkg == normalizedWatchdog) return true
+            return true
+        }
         const val TAG = "RemoteService"
         /** /proc/$pid 心跳兜底轮询周期（1s），配合 client death token 形成双保险。 */
         const val HEARTBEAT_INTERVAL_MS = 1_000L

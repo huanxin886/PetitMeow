@@ -3,8 +3,10 @@ package com.aliothmoon.maafw.capability
 import android.graphics.Bitmap
 import android.graphics.Color
 import com.aliothmoon.maafw.calibration.CalibrationStorage
+import com.aliothmoon.maafw.config.GameServerPackageResolver
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.domain.TaskDefinition
+import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.project.ZipSafety
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -29,7 +31,17 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-internal const val DEFAULT_GAME_PACKAGE = "com.miHoYo.Planet"
+internal const val DEFAULT_GAME_PACKAGE = GameServerPackageResolver.OFFICIAL_GAME_PACKAGE
+
+/** 虚拟屏/MCP 工具默认目标游戏包名解析：优先看门狗活跃包名，其次用户配置，最后回落默认官服包名。 */
+internal fun resolveDefaultGamePackage(
+    watchdogPackage: String? = null,
+    userConfig: UserConfiguration? = null,
+): String = GameServerPackageResolver.resolveActiveTargetPackage(
+    watchdogPackage = watchdogPackage,
+    userConfig = userConfig,
+    defaultPackage = DEFAULT_GAME_PACKAGE,
+)
 internal const val MCP_CAPTURES_DIR_NAME = "mcp_captures"
 internal const val AI_BACKUPS_DIR_NAME = "ai-backups"
 internal const val CAMERA_DRAG_CENTER_X = 660

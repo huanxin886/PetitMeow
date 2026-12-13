@@ -1,6 +1,8 @@
 #include "petit/nav/task_nav_actions.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -257,77 +259,97 @@ BppTerrainProbe probe_bpp_terrain(TaskContext& ctx,
                                   int map_id,
                                   int cell_px,
                                   bool enabled,
-                                  std::string_view ocr_uid = {}) {
+                                  std::string_view ocr_uid = {},
+                                  std::string_view configured_package = {}) {
     BppTerrainProbe probe{};
     probe.requested = enabled;
     if (!enabled) return probe;
     try {
         const int clamped_px = std::clamp(cell_px, 8, 128);
         const std::filesystem::path snap_root = pi_root / "cache" / "bpp_snapshot";
-        std::string active_uid =
-            bpp::resolve_active_account_uid(snap_root, game_cache_root, "com.miHoYo.Planet");
-        if (active_uid.empty() && !ocr_uid.empty()) {
-            active_uid.assign(ocr_uid);
-            (void)bpp::save_active_account_uid(snap_root, active_uid);
-        }
-        bpp::MapKey key{scene, map_id};
+        const std::vector<std::string> candidate_packages =
+            build_bpp_candidate_packages(configured_package, game_cache_root);
 
-        // 默认主岛探测模式 (scene=2, map_id=10000031)：单次同步并按当前登录 UID 动态枚举全部可用岛屿缓存，
-        // 自动剔除未烘焙矩形模板缓存（如 2_10000032），随后由 16x16 区块晶格对齐锁定 100% 匹配的那张岛屿缓存。
-        if (scene == 2 && map_id == 10000031) {
-            std::vector<bpp::MapKey> cand_keys = bpp::discover_scene_map_keys(
-                snap_root, scene, game_cache_root, "com.miHoYo.Planet", active_uid);
-            if (active_uid.empty()) {
-                // discover_scene_map_keys 内部单次 su 同步可能刚拉回 mihoyo_sdk_preference.xml
-                active_uid = bpp::resolve_active_account_uid(snap_root, game_cache_root, "com.miHoYo.Planet");
+        std::string first_err;
+        std::string matched_pkg;
+        bpp::MapKey matched_key{scene, map_id};
+
+        for (const std::string& pkg : candidate_packages) {
+            std::string active_uid =
+                bpp::resolve_active_account_uid(snap_root, game_cache_root, pkg);
+            if (active_uid.empty() && !ocr_uid.empty()) {
+                active_uid.assign(ocr_uid);
+                (void)bpp::save_active_account_uid(snap_root, active_uid);
             }
-            if (cand_keys.empty()) {
-                static constexpr std::array<int, 8> kFallbackIds = {
-                    10000031, 10000041, 10000011, 10000021, 10000051, 10000061, 10000032, 10000042};
-                for (int id : kFallbackIds) cand_keys.push_back(bpp::MapKey{scene, id});
-            }
-            std::string first_err;
-            std::vector<std::pair<bpp::MapKey, bpp::CacheFusion>> all_loaded;
-            std::vector<std::pair<bpp::MapKey, bpp::CacheFusion>> baked_loaded;
-            for (const auto& cand_key : cand_keys) {
-                auto cand_fusion = bpp::build_fusion_from_game_cache(
-                    snap_root, cand_key, game_cache_root, "com.miHoYo.Planet", clamped_px, active_uid);
-                if (cand_fusion.ok()) {
-                    const bool unbaked = bpp::is_unbaked_template_fusion(cand_fusion.value);
-                    if (!unbaked) {
-                        baked_loaded.emplace_back(cand_key, cand_fusion.value);
+            bpp::MapKey key{scene, map_id};
+
+            // 默认主岛探测模式 (scene=2, map_id=10000031)：单次同步并按当前登录 UID 动态枚举全部可用岛屿缓存，
+            // 自动剔除未烘焙矩形模板缓存（如 2_10000032），随后由 16x16 区块晶格对齐锁定 100% 匹配的那张岛屿缓存。
+            if (scene == 2 && map_id == 10000031) {
+                std::vector<bpp::MapKey> cand_keys = bpp::discover_scene_map_keys(
+                    snap_root, scene, game_cache_root, pkg, active_uid);
+                if (active_uid.empty()) {
+                    // discover_scene_map_keys 内部单次 su 同步可能刚拉回 mihoyo_sdk_preference.xml
+                    active_uid = bpp::resolve_active_account_uid(snap_root, game_cache_root, pkg);
+                }
+                if (cand_keys.empty()) {
+                    static constexpr std::array<int, 8> kFallbackIds = {
+                        10000031, 10000041, 10000011, 10000021, 10000051, 10000061, 10000032, 10000042};
+                    for (int id : kFallbackIds) cand_keys.push_back(bpp::MapKey{scene, id});
+                }
+                std::vector<std::pair<bpp::MapKey, bpp::CacheFusion>> all_loaded;
+                std::vector<std::pair<bpp::MapKey, bpp::CacheFusion>> baked_loaded;
+                for (const auto& cand_key : cand_keys) {
+                    auto cand_fusion = bpp::build_fusion_from_game_cache(
+                        snap_root, cand_key, game_cache_root, pkg, clamped_px, active_uid);
+                    if (cand_fusion.ok()) {
+                        const bool unbaked = bpp::is_unbaked_template_fusion(cand_fusion.value);
+                        if (!unbaked) {
+                            baked_loaded.emplace_back(cand_key, cand_fusion.value);
+                        }
+                        all_loaded.emplace_back(cand_key, std::move(cand_fusion.value));
+                    } else if (first_err.empty()) {
+                        first_err = cand_fusion.error;
                     }
-                    all_loaded.emplace_back(cand_key, std::move(cand_fusion.value));
-                } else if (first_err.empty()) {
-                    first_err = cand_fusion.error;
+                }
+                auto chosen = !baked_loaded.empty() ? std::move(baked_loaded) : std::move(all_loaded);
+                if (!chosen.empty()) {
+                    probe.candidates = std::move(chosen);
+                    matched_key = probe.candidates.front().first;
+                    probe.fusion = probe.candidates.front().second;
+                    matched_pkg = pkg;
+                    break;
+                }
+            } else {
+                auto fusion = bpp::build_fusion_from_game_cache(
+                    snap_root, key, game_cache_root, pkg, clamped_px, active_uid);
+                if (fusion.ok()) {
+                    probe.fusion = std::move(fusion.value);
+                    probe.candidates.emplace_back(key, probe.fusion);
+                    matched_key = key;
+                    matched_pkg = pkg;
+                    break;
+                }
+                if (first_err.empty()) {
+                    first_err = fusion.error;
                 }
             }
-            probe.candidates = !baked_loaded.empty() ? std::move(baked_loaded) : std::move(all_loaded);
-            if (probe.candidates.empty()) {
-                probe.error = first_err.empty() ? "未找到任何可用主岛 BPP 缓存" : first_err;
-                return probe;
-            }
-            key = probe.candidates.front().first;
-            probe.fusion = probe.candidates.front().second;
-        } else {
-            auto fusion = bpp::build_fusion_from_game_cache(
-                snap_root, key, game_cache_root, "com.miHoYo.Planet", clamped_px, active_uid);
-            if (!fusion.ok()) {
-                probe.error = fusion.error;
-                return probe;
-            }
-            probe.fusion = std::move(fusion.value);
-            probe.candidates.emplace_back(key, probe.fusion);
+        }
+
+        if (probe.candidates.empty()) {
+            probe.error = first_err.empty() ? "未找到任何可用主岛 BPP 缓存" : first_err;
+            return probe;
         }
 
         probe.available = true;
-        char buf[360];
+        char buf[420];
         std::snprintf(buf, sizeof(buf),
-                      "BPP 缓存地形就绪（候选=%d）：UID=%s map=%s poly=%d grid=%dx%d (gx>=%d,gz>=%d) "
+                      "BPP 缓存地形就绪（pkg=%s 候选=%d）：UID=%s map=%s poly=%d grid=%dx%d (gx>=%d,gz>=%d) "
                       "beach=%d fishing=%d cliff=%d grass=%d missing=%s",
+                      matched_pkg.c_str(),
                       std::max(1, static_cast<int>(probe.candidates.size())),
                       probe.fusion.snapshot.uid.c_str(),
-                      key.prefix().c_str(),
+                      matched_key.prefix().c_str(),
                       static_cast<int>(probe.fusion.polygons.size()),
                       probe.fusion.model.cols, probe.fusion.model.rows,
                       probe.fusion.grid.gx_min, probe.fusion.grid.gz_min,
@@ -791,6 +813,119 @@ bool write_terrain_only_fallback(TaskContext& ctx,
 
 } // namespace
 
+std::string normalize_android_package_name(std::string_view raw_package) {
+    auto trim = [](std::string_view sv) -> std::string_view {
+        std::size_t b = 0;
+        while (b < sv.size() && std::isspace(static_cast<unsigned char>(sv[b])) != 0) ++b;
+        std::size_t e = sv.size();
+        while (e > b && std::isspace(static_cast<unsigned char>(sv[e - 1])) != 0) --e;
+        return sv.substr(b, e - b);
+    };
+    std::string_view sv = trim(raw_package);
+    if (const std::size_t slash = sv.find('/'); slash != std::string_view::npos) {
+        sv = trim(sv.substr(0, slash));
+    }
+    return std::string(sv);
+}
+
+namespace {
+
+int score_package_cache_presence(const std::string& pkg,
+                                 const std::filesystem::path& game_cache_root,
+                                 const std::vector<std::filesystem::path>& probe_storage_roots) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    int best = 0;
+    auto check_files_dir = [&](const fs::path& files_dir) {
+        if (files_dir.empty()) return;
+        if (fs::is_directory(files_dir / "Navmesh", ec) ||
+            fs::is_directory(files_dir / "BlockTerrainInfo", ec)) {
+            best = std::max(best, 2);
+            return;
+        }
+        if (fs::is_directory(files_dir, ec)) {
+            best = std::max(best, 1);
+        }
+    };
+    auto check_prefs_xml = [&](const fs::path& xml_path) {
+        if (!xml_path.empty() && fs::is_regular_file(xml_path, ec)) {
+            best = std::max(best, 1);
+        }
+    };
+
+    if (!game_cache_root.empty()) {
+        const std::string raw = game_cache_root.generic_string();
+        if (raw.find("/" + pkg + "/") != std::string::npos ||
+            (raw.size() >= pkg.size() && raw.compare(raw.size() - pkg.size(), pkg.size(), pkg) == 0)) {
+            best = std::max(best, 2);
+        }
+    }
+
+    if (!probe_storage_roots.empty()) {
+        for (const auto& root : probe_storage_roots) {
+            if (root.empty()) continue;
+            check_files_dir(root / "Android" / "data" / pkg / "files");
+            check_files_dir(root / "data" / "data" / pkg / "files");
+            check_files_dir(root / "data" / "user" / "0" / pkg / "files");
+            check_prefs_xml(root / "data" / "data" / pkg / "shared_prefs" / "mihoyo_sdk_preference.xml");
+            check_prefs_xml(root / "data" / "user" / "0" / pkg / "shared_prefs" / "mihoyo_sdk_preference.xml");
+        }
+    } else {
+        check_files_dir(fs::path("/storage/emulated/0/Android/data/" + pkg + "/files"));
+        check_files_dir(fs::path("/sdcard/Android/data/" + pkg + "/files"));
+        check_files_dir(fs::path("/data/media/0/Android/data/" + pkg + "/files"));
+        check_files_dir(fs::path("/data/data/" + pkg + "/files"));
+        check_files_dir(fs::path("/data/user/0/" + pkg + "/files"));
+        check_files_dir(fs::path("/data/user_de/0/" + pkg + "/files"));
+        check_prefs_xml(fs::path("/data/data/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml"));
+        check_prefs_xml(fs::path("/data/user/0/" + pkg + "/shared_prefs/mihoyo_sdk_preference.xml"));
+    }
+    return best;
+}
+
+} // namespace
+
+std::vector<std::string> build_bpp_candidate_packages(
+    std::string_view configured_package,
+    const std::filesystem::path& game_cache_root,
+    const std::vector<std::filesystem::path>& probe_storage_roots) {
+    const std::string normalized = normalize_android_package_name(configured_package);
+    if (!normalized.empty()) {
+        return {normalized};
+    }
+
+    static constexpr std::array<std::string_view, 3> kDefaultOrder = {
+        kOfficialGamePackage,
+        kBilibiliGamePackage,
+        kGlobalGamePackage,
+    };
+    std::vector<std::pair<int, std::string>> scored;
+    scored.reserve(kDefaultOrder.size());
+    for (const std::string_view pkg_sv : kDefaultOrder) {
+        std::string pkg(pkg_sv);
+        const int score = score_package_cache_presence(pkg, game_cache_root, probe_storage_roots);
+        scored.emplace_back(score, std::move(pkg));
+    }
+    std::stable_sort(scored.begin(), scored.end(), [](const auto& a, const auto& b) {
+        return a.first > b.first;
+    });
+    std::vector<std::string> out;
+    out.reserve(scored.size());
+    for (auto& [score, pkg] : scored) {
+        (void)score;
+        out.push_back(std::move(pkg));
+    }
+    return out;
+}
+
+std::string resolve_bpp_target_package(
+    std::string_view configured_package,
+    const std::filesystem::path& game_cache_root,
+    const std::vector<std::filesystem::path>& probe_storage_roots) {
+    const auto candidates = build_bpp_candidate_packages(configured_package, game_cache_root, probe_storage_roots);
+    return candidates.empty() ? std::string(kOfficialGamePackage) : candidates.front();
+}
+
 IslandMapInitConfig IslandMapInitConfig::from_json(std::string_view json_text) {
     IslandMapInitConfig c{};
     auto parsed = parse_json(json_text);
@@ -853,6 +988,9 @@ IslandMapInitConfig IslandMapInitConfig::from_json(std::string_view json_text) {
     if (const auto* f = o.find("save_debug_tiles")) {
         c.save_debug_tiles = f->as_bool(c.save_debug_tiles);
     }
+    if (const auto* f = o.find("package"); f && f->is_string()) {
+        c.package = normalize_android_package_name(f->as_string());
+    }
     return c;
 }
 
@@ -913,6 +1051,9 @@ IslandMapUpdateConfig IslandMapUpdateConfig::from_json(std::string_view json_tex
     if (const auto* f = o.find("save_debug_tiles")) {
         c.save_debug_tiles = f->as_bool(c.save_debug_tiles);
     }
+    if (const auto* f = o.find("package"); f && f->is_string()) {
+        c.package = normalize_android_package_name(f->as_string());
+    }
     return c;
 }
 
@@ -962,6 +1103,9 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
     if (const auto* f = o.find("max_total_minutes")) {
         c.max_total_minutes = std::clamp(f->as_double(c.max_total_minutes), 0.1, 360.0);
     }
+    if (const auto* f = o.find("package"); f && f->is_string()) {
+        c.package = normalize_android_package_name(f->as_string());
+    }
     return c;
 }
 
@@ -983,7 +1127,7 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
         petit::detail::emit_info(ctx, "开始岛屿地图初始化/重建（档位=B 纯游戏缓存）：直接解析 NVDB + BTID 地形……");
         BppTerrainProbe bpp_probe = probe_bpp_terrain(
             ctx, pi_root, cfg.game_cache_root, cfg.game_cache_scene, cfg.game_cache_map_id,
-            cfg.game_cache_cell_px, /*enabled=*/true);
+            cfg.game_cache_cell_px, /*enabled=*/true, /*ocr_uid=*/{}, cfg.package);
         if (!bpp_probe.available) {
             petit::detail::emit_err(ctx, "纯 B 档建图失败：未读到可用的 BPP 游戏缓存地形（" + bpp_probe.error + "）");
             return false;
@@ -1121,7 +1265,7 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     // B 侧缓存先探测：即使后续 A（拼接/检测）失败，也能降级产出 terrain_only 缓存。
     BppTerrainProbe bpp_probe = probe_bpp_terrain(
         ctx, pi_root, cfg.game_cache_root, cfg.game_cache_scene, cfg.game_cache_map_id,
-        cfg.game_cache_cell_px, cfg.use_game_cache_terrain, screen_ocr_uid);
+        cfg.game_cache_cell_px, cfg.use_game_cache_terrain, screen_ocr_uid, cfg.package);
 
     bool used_spherical = false;
     MapGridProjection grid_projection{};
@@ -1452,7 +1596,7 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
 
     BppTerrainProbe bpp_probe = probe_bpp_terrain(
         ctx, pi_root, cfg.game_cache_root, cfg.game_cache_scene, cfg.game_cache_map_id,
-        cfg.game_cache_cell_px, cfg.use_game_cache_terrain, upd_ocr_uid);
+        cfg.game_cache_cell_px, cfg.use_game_cache_terrain, upd_ocr_uid, cfg.package);
     const int target_bpp_w = (bpp_probe.available && bpp_probe.fusion.model.cols > 0)
                                  ? bpp_probe.fusion.model.cols
                                  : bpp::kWorldGridWidth;

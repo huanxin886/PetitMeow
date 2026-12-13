@@ -48,6 +48,7 @@ import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -108,6 +109,12 @@ class AndroidCapabilityPlatform(
 
     override fun resourceFileManagerOrNull(): ResourceFileManager =
         resourceFileManager ?: piInstaller.resourceManager
+
+    override suspend fun activeTargetGamePackage(): String = withContext(Dispatchers.IO) {
+        val watchdogPkg = runCatching { servicePort.serviceOrNull()?.watchdogTargetPackage() }.getOrNull()
+        val userConfig = runCatching { configurationStore.data.first() }.getOrNull()
+        resolveDefaultGamePackage(watchdogPackage = watchdogPkg, userConfig = userConfig)
+    }
 
     override fun cacheDir(): File = appContext.cacheDir
 

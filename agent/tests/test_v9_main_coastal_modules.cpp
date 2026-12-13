@@ -14,6 +14,7 @@
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
+#include "petit/nav/task_nav_actions.hpp"
 #include "petit/ort_session.hpp"
 #include "petit/tasks_v2.hpp"
 
@@ -697,4 +698,59 @@ PETIT_TEST(v9_open_mobile_map_checks_stop_before_phone_click_and_phone_open_not_
     EXPECT_FALSE(probe_res.success);
     EXPECT_FALSE(probe_res.world_ready);
     EXPECT_EQ(probe_res.error_code, std::string("WORLD_NOT_READY"));
+}
+
+PETIT_TEST(v9_bpp_package_normalization_and_multiserver_autodetect) {
+    // 1. 包名规范化：剥离前后空白与 /Activity 后缀
+    EXPECT_EQ(
+        petit::nav::normalize_android_package_name("  com.miHoYo.Planet.bilibili/com.miHoYo.Planet.MainActivity  "),
+        std::string("com.miHoYo.Planet.bilibili"));
+    EXPECT_EQ(petit::nav::normalize_android_package_name("com.HoYoverse.Planet"), std::string("com.HoYoverse.Planet"));
+    EXPECT_TRUE(petit::nav::normalize_android_package_name("   ").empty());
+
+    // 2. 三个建图/砍树配置结构体正确解析并透传 package 字段
+    const auto init_cfg = petit::nav::IslandMapInitConfig::from_json(
+        R"({"package":"com.miHoYo.Planet.bilibili/com.miHoYo.Planet.MainActivity"})");
+    EXPECT_EQ(init_cfg.package, std::string("com.miHoYo.Planet.bilibili"));
+
+    const auto upd_cfg = petit::nav::IslandMapUpdateConfig::from_json(
+        R"({"package":"com.HoYoverse.Planet"})");
+    EXPECT_EQ(upd_cfg.package, std::string("com.HoYoverse.Planet"));
+
+    const auto wood_cfg = petit::nav::AutoWoodcuttingConfig::from_json(
+        R"({"package":"com.custom.planet/com.custom.Entry"})");
+    EXPECT_EQ(wood_cfg.package, std::string("com.custom.planet"));
+
+    // 3. 自动探测顺序与按已存在游戏缓存目录自动选服（纯临时目录，测试结束清理）
+    namespace fs = std::filesystem;
+    const fs::path tmp_root = fs::temp_directory_path() / "petit_v9_bpp_pkg_probe_test";
+    std::error_code ec;
+    fs::remove_all(tmp_root, ec);
+    fs::create_directories(tmp_root, ec);
+
+    // 3a. 空目录下保持 官服 -> B服 -> 国际服 默认探测序
+    const auto empty_cands = petit::nav::build_bpp_candidate_packages("", {}, {tmp_root});
+    EXPECT_EQ(static_cast<int>(empty_cands.size()), 3);
+    EXPECT_EQ(empty_cands[0], std::string("com.miHoYo.Planet"));
+    EXPECT_EQ(empty_cands[1], std::string("com.miHoYo.Planet.bilibili"));
+    EXPECT_EQ(empty_cands[2], std::string("com.HoYoverse.Planet"));
+
+    // 3b. 仅存在 B服 Navmesh 缓存目录时，自动优先探测 B服
+    fs::create_directories(tmp_root / "Android" / "data" / "com.miHoYo.Planet.bilibili" / "files" / "Navmesh", ec);
+    EXPECT_EQ(petit::nav::resolve_bpp_target_package("", {}, {tmp_root}),
+              std::string("com.miHoYo.Planet.bilibili"));
+
+    // 3c. 移除 B服、仅存在国际服 BlockTerrainInfo 目录时，自动优先探测国际服
+    fs::remove_all(tmp_root / "Android", ec);
+    fs::create_directories(tmp_root / "Android" / "data" / "com.HoYoverse.Planet" / "files" / "BlockTerrainInfo", ec);
+    EXPECT_EQ(petit::nav::resolve_bpp_target_package("", {}, {tmp_root}),
+              std::string("com.HoYoverse.Planet"));
+
+    // 3d. 显式传入自定义包名（含 /Activity）时严格仅使用该包名
+    const auto explicit_cands =
+        petit::nav::build_bpp_candidate_packages("com.custom.planet/com.custom.Main", {}, {tmp_root});
+    EXPECT_EQ(static_cast<int>(explicit_cands.size()), 1);
+    EXPECT_EQ(explicit_cands[0], std::string("com.custom.planet"));
+
+    fs::remove_all(tmp_root, ec);
 }

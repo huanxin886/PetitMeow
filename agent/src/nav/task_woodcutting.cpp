@@ -180,6 +180,7 @@ bool run_auto_woodcutting(TaskContext& ctx, const nav::AutoWoodcuttingConfig& cf
         icfg.pi_root = pi_root;
         icfg.assume_min_zoom = cfg.assume_min_zoom;
         icfg.manual_zoom_grace_s = cfg.manual_zoom_grace_s;
+        icfg.package = cfg.package;
         if (!run_island_map_init(ctx, icfg)) return false;
         nopt.island_id.clear();
         return nav.try_attach(ctx, "woodcutting", nopt);
@@ -213,6 +214,7 @@ bool run_auto_woodcutting(TaskContext& ctx, const nav::AutoWoodcuttingConfig& cf
             ucfg.island_id = nav.island_id();
             ucfg.assume_min_zoom = cfg.assume_min_zoom;
             ucfg.manual_zoom_grace_s = cfg.manual_zoom_grace_s;
+            ucfg.package = cfg.package;
             if (run_island_map_update(ctx, ucfg)) {
                 nopt.island_id = nav.island_id();
                 (void)nav.try_attach(ctx, "woodcutting", nopt);

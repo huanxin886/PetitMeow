@@ -34,7 +34,7 @@ internal fun buildVirtualDisplayTools(platform: CapabilityPlatform): List<Capabi
         tier = PermissionTier.VIRTUAL_DISPLAY_CONTROL,
         inputSchema = schemaObject(
             properties = mapOf(
-                "package_name" to propString("Optional target package name (default com.miHoYo.Planet)."),
+                "package_name" to propString("Optional target package name (defaults to active/configured game server package, fallback com.miHoYo.Planet)."),
             ),
         ),
         execute = { _, args -> catchingArgs { executeGetVirtualDisplayStatus(platform, args) } },
@@ -179,7 +179,7 @@ internal fun buildVirtualDisplayTools(platform: CapabilityPlatform): List<Capabi
                     listOf("create", "recreate", "stop", "launch_app", "focus_app", "stop_app"),
                 ),
                 "preset" to propString("Optional resolution preset for create/recreate.", listOf("720P", "1080P")),
-                "package_name" to propString("Whitelisted target package (default com.miHoYo.Planet)."),
+                "package_name" to propString("Target game package (defaults to active/configured game server package, fallback com.miHoYo.Planet)."),
                 "force_stop" to propBool("Force-stop target before launch if running on another display (default true)."),
             ),
             required = listOf("action"),
@@ -301,7 +301,7 @@ internal fun mapPlatformFailure(err: Throwable): CapabilityResult.Failure = when
 }
 
 private suspend fun executeGetVirtualDisplayStatus(platform: CapabilityPlatform, args: JsonObject): CapabilityResult {
-    val pkg = args.optString("package_name") ?: DEFAULT_GAME_PACKAGE
+    val pkg = args.optString("package_name") ?: platform.activeTargetGamePackage()
     val info = platform.virtualDisplayInfo()
     val installed = platform.isPackageInstalled(pkg)
     val onDisplay = if (info.active) platform.isAppOnVirtualDisplay(pkg) else false
@@ -490,7 +490,7 @@ private suspend fun executeGameClick(platform: CapabilityPlatform, args: JsonObj
 private suspend fun executeManageVirtualDisplay(platform: CapabilityPlatform, args: JsonObject): CapabilityResult {
     val action = args.reqString("action").lowercase(Locale.ROOT)
     val preset = args.optString("preset")
-    val pkg = args.optString("package_name") ?: DEFAULT_GAME_PACKAGE
+    val pkg = args.optString("package_name") ?: platform.activeTargetGamePackage()
     val forceStop = args.optBool("force_stop", true)
     return platform.manageVirtualDisplay(action, preset, pkg, forceStop).fold(
         onSuccess = { CapabilityResult.Success(it) },
