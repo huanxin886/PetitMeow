@@ -1,30 +1,15 @@
 package com.aliothmoon.maafw.ui.calibration
 
-import com.aliothmoon.maafw.calibration.Anchor
-import com.aliothmoon.maafw.calibration.AutoCalibrationResult
-import com.aliothmoon.maafw.calibration.AutoCornerCalibrator
-import com.aliothmoon.maafw.calibration.CalibrationCatalog
-import com.aliothmoon.maafw.calibration.CalibrationProfile
-import com.aliothmoon.maafw.calibration.CalibrationStorage
-import com.aliothmoon.maafw.calibration.CaptureMode
-import com.aliothmoon.maafw.calibration.CoordMath
-import com.aliothmoon.maafw.calibration.PixelPoint
-import com.aliothmoon.maafw.calibration.PixelRect
-import com.aliothmoon.maafw.calibration.SafeInsetsPx
-import com.aliothmoon.maafw.calibration.SlotKind
-import com.aliothmoon.maafw.calibration.SlotModule
-import com.aliothmoon.maafw.ui.components.MaaButton
-import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
-
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -34,36 +19,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.AutoFixHigh
-import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CenterFocusWeak
-import androidx.compose.material.icons.outlined.ContentCut
-import androidx.compose.material.icons.outlined.FileDownload
-import androidx.compose.material.icons.outlined.FileUpload
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.Save
-import androidx.compose.material.icons.outlined.Timer
-import androidx.compose.material.icons.outlined.BurstMode
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -84,20 +52,35 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.calibration.Anchor
+import com.aliothmoon.maafw.calibration.AutoCalibrationResult
+import com.aliothmoon.maafw.calibration.AutoCornerCalibrator
+import com.aliothmoon.maafw.calibration.CalibrationCatalog
+import com.aliothmoon.maafw.calibration.CalibrationProfile
+import com.aliothmoon.maafw.calibration.CalibrationProfileDefaults
+import com.aliothmoon.maafw.calibration.CalibrationStorage
+import com.aliothmoon.maafw.calibration.CalibrationVisualCatalog
+import com.aliothmoon.maafw.calibration.CaptureMode
+import com.aliothmoon.maafw.calibration.CoordMath
+import com.aliothmoon.maafw.calibration.PixelPoint
+import com.aliothmoon.maafw.calibration.PixelRect
+import com.aliothmoon.maafw.calibration.SafeInsetsPx
+import com.aliothmoon.maafw.calibration.SlotKind
+import com.aliothmoon.maafw.calibration.SlotModule
+import com.aliothmoon.maafw.ui.components.MaaButton
+import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.Locale
-import kotlin.math.roundToInt
 
 /**
- * 全屏横屏实机框选 / 采图校准界面。
- * 左侧为冻结帧交互画布（支持双指缩放、单指平移、点位准星与 ROI 四角拖拽）；
- * 右侧为可收起侧栏（3 种抓拍/选图、多帧切换、分类筛选 Chip、18 points + 33 rois 槽位列表、锚点、保存/裁剪/导入导出）。
+ * 全屏实机框选 / 采图校准界面（自适应横屏左右分栏与竖屏上下分栏）：
+ * - 画布区：冻结帧交互画布（双指缩放、平移、语义按钮轮廓与中心准星、眼睛隐藏/显示覆盖层、连拍帧切换）
+ * - 控制栏：单一纵向滚动面板（工具栏、当前键位预览大小/范围、3x3 参考边、多行分类筛选、全部 51 键位列表）+ 底部固定操作栏
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CalibrationScreen(
     piRoot: File,
@@ -124,10 +107,13 @@ fun CalibrationScreen(
     }
     val effectiveInsets = if (useSafeInsets) detectedInsets else SafeInsetsPx()
 
-    var profile by remember { mutableStateOf(CalibrationProfile()) }
+    var defaultProfile by remember { mutableStateOf(CalibrationProfileDefaults.builtInDefaultProfile()) }
+    var profile by remember { mutableStateOf(CalibrationProfileDefaults.builtInDefaultProfile()) }
     var selectedSlot by remember { mutableStateOf(CalibrationCatalog.pointSlots.first()) }
     var moduleFilter by remember { mutableStateOf<SlotModule?>(null) }
     var panelVisible by remember { mutableStateOf(true) }
+    var overlayVisible by remember { mutableStateOf(true) }
+    var previewDiameters by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var resetZoomToken by remember { mutableIntStateOf(0) }
     var countdownSeconds by remember { mutableIntStateOf(0) }
     var busyCapturing by remember { mutableStateOf(false) }
@@ -135,6 +121,7 @@ fun CalibrationScreen(
     var autoCalPreview by remember { mutableStateOf<AutoCalibrationResult?>(null) }
     var cropDialogVisible by remember { mutableStateOf(false) }
     var cropRelPath by remember { mutableStateOf("") }
+    var resetAllDialogVisible by remember { mutableStateOf(false) }
 
     val currentFrameFile = frames.getOrNull(frameIndex.coerceIn(0, (frames.size - 1).coerceAtLeast(0)))
 
@@ -157,15 +144,28 @@ fun CalibrationScreen(
     val frameW = activeBitmap?.width ?: 1280
     val frameH = activeBitmap?.height ?: 720
 
-    // 帧尺寸变化或外部导入校准包后重新加载对应分辨率的 Profile
+    // 帧尺寸变化或外部导入校准包后重新加载对应分辨率的 Profile 与默认基线
     LaunchedEffect(frameW, frameH, reloadProfileToken) {
-        profile = withContext(Dispatchers.IO) {
-            CalibrationStorage.loadProfile(piRoot, frameW, frameH)
+        val (loadedDefault, loadedProfile) = withContext(Dispatchers.IO) {
+            CalibrationStorage.loadDefaultProfile(piRoot) to CalibrationStorage.loadProfile(piRoot, frameW, frameH)
         }
+        defaultProfile = loadedDefault
+        profile = loadedProfile
     }
 
-    val currentPointSpec = profile.points[selectedSlot.key]
-    val currentRoiSpec = profile.rois[selectedSlot.key]
+    val selectedVisualSpec = remember(selectedSlot.key, selectedSlot.kind) {
+        CalibrationVisualCatalog.specFor(selectedSlot)
+    }
+    val currentPreviewDiameter720 = CalibrationVisualCatalog.clampPreviewDiameter(
+        previewDiameters[selectedSlot.key] ?: selectedVisualSpec.defaultPreviewDiameter720,
+    )
+    val hasCustomPreviewSizeForSelected = previewDiameters.containsKey(selectedSlot.key) &&
+        currentPreviewDiameter720 != selectedVisualSpec.defaultPreviewDiameter720
+
+    val currentPointSpec = CalibrationProfileDefaults.effectivePointSpec(profile, defaultProfile, selectedSlot.key)
+    val currentRoiSpec = CalibrationProfileDefaults.effectiveRoiSpec(profile, defaultProfile, selectedSlot.key)
+    val defaultRoiSpec = defaultProfile.rois[selectedSlot.key] ?: CalibrationProfileDefaults.builtInRois[selectedSlot.key]
+
     val currentAnchor = when (selectedSlot.kind) {
         SlotKind.POINT -> Anchor.fromWire(currentPointSpec?.anchor ?: selectedSlot.defaultAnchor.wire)
         SlotKind.ROI -> Anchor.fromWire(currentRoiSpec?.anchor ?: selectedSlot.defaultAnchor.wire)
@@ -181,6 +181,12 @@ fun CalibrationScreen(
     val currentPixelRoi = if (selectedSlot.kind == SlotKind.ROI) {
         currentRoiSpec?.let { CoordMath.roiToPixel(it, frameW, frameH, effectiveInsets) }
             ?: PixelRect(frameW / 4, frameH / 4, frameW / 4, frameH / 4)
+    } else {
+        null
+    }
+
+    val defaultPixelRoi = if (selectedSlot.kind == SlotKind.ROI) {
+        defaultRoiSpec?.let { CoordMath.roiToPixel(it, frameW, frameH, effectiveInsets) }
     } else {
         null
     }
@@ -206,644 +212,523 @@ fun CalibrationScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF101216))) {
-        Row(modifier = Modifier.fillMaxSize()) {
-            // ── 左侧冻结画布 ──
-            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                val bmp = activeBitmap
-                val imgBitmap = remember(bmp) { bmp?.asImageBitmap() }
-                if (imgBitmap != null) {
-                    CalibrationCanvas(
-                        bitmap = imgBitmap,
-                        slotKind = selectedSlot.kind,
-                        point = currentPixelPoint,
-                        roi = currentPixelRoi,
-                        safeInsets = effectiveInsets,
-                        onPointChange = { pt ->
-                            val spec = CoordMath.pixelToPoint(
-                                pt.x.toDouble(),
-                                pt.y.toDouble(),
-                                currentAnchor,
-                                frameW,
-                                frameH,
-                                effectiveInsets,
-                            )
-                            profile = profile.copy(points = profile.points + (selectedSlot.key to spec))
-                        },
-                        onRoiChange = { rect ->
-                            val spec = CoordMath.pixelToRoi(
-                                rect,
-                                currentAnchor,
-                                frameW,
-                                frameH,
-                                effectiveInsets,
-                            )
-                            profile = profile.copy(rois = profile.rois + (selectedSlot.key to spec))
-                        },
-                        resetZoomToken = resetZoomToken,
+    fun triggerAutoCal() {
+        val bmp = activeBitmap ?: return
+        if (busyAutoCal || busyCapturing || bmp.isRecycled) return
+        busyAutoCal = true
+        scope.launch {
+            try {
+                val snapshot = runCatching { bmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+                val analyzed = withContext(Dispatchers.Default) {
+                    if (snapshot == null) {
+                        Result.failure(IllegalStateException("Failed to snapshot active frame"))
+                    } else {
+                        try {
+                            val baseline = CalibrationStorage.loadDefaultProfile(piRoot)
+                            runCatching {
+                                AutoCornerCalibrator.analyzeFrame(
+                                    width = snapshot.width,
+                                    height = snapshot.height,
+                                    bitmap = snapshot,
+                                    baseProfile = baseline,
+                                )
+                            }
+                        } finally {
+                            snapshot.recycle()
+                        }
+                    }
+                }
+                analyzed.fold(
+                    onSuccess = { autoCalPreview = it },
+                    onFailure = { e -> onMessage(context.getString(R.string.cal_msg_error, e.message.orEmpty())) },
+                )
+            } finally {
+                busyAutoCal = false
+            }
+        }
+    }
+
+    fun updatePoint(pt: PixelPoint) {
+        val spec = CoordMath.pixelToPoint(
+            pt.x.toDouble(),
+            pt.y.toDouble(),
+            currentAnchor,
+            frameW,
+            frameH,
+            effectiveInsets,
+        )
+        profile = profile.copy(points = profile.points + (selectedSlot.key to spec))
+    }
+
+    fun updateRoi(rect: PixelRect) {
+        val spec = CoordMath.pixelToRoi(
+            rect,
+            currentAnchor,
+            frameW,
+            frameH,
+            effectiveInsets,
+        )
+        profile = profile.copy(rois = profile.rois + (selectedSlot.key to spec))
+    }
+
+    fun switchAnchor(anchor: Anchor) {
+        when (selectedSlot.kind) {
+            SlotKind.POINT -> {
+                val pt = currentPixelPoint ?: return
+                val spec = CoordMath.pixelToPoint(
+                    pt.x.toDouble(),
+                    pt.y.toDouble(),
+                    anchor,
+                    frameW,
+                    frameH,
+                    effectiveInsets,
+                )
+                profile = profile.copy(points = profile.points + (selectedSlot.key to spec))
+            }
+
+            SlotKind.ROI -> {
+                val rect = currentPixelRoi ?: return
+                val spec = CoordMath.pixelToRoi(
+                    rect,
+                    anchor,
+                    frameW,
+                    frameH,
+                    effectiveInsets,
+                )
+                profile = profile.copy(rois = profile.rois + (selectedSlot.key to spec))
+            }
+        }
+    }
+
+    fun saveCurrentProfile() {
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { CalibrationStorage.saveProfile(piRoot, frameW, frameH, profile) }
+            }
+            saved.fold(
+                onSuccess = { f -> onMessage(context.getString(R.string.cal_msg_saved, f.name)) },
+                onFailure = { e -> onMessage(context.getString(R.string.cal_msg_error, e.message.orEmpty())) },
+            )
+        }
+    }
+
+    val canvasPane: @Composable (Modifier) -> Unit = { paneModifier ->
+        Box(modifier = paneModifier) {
+            val bmp = activeBitmap
+            val imgBitmap = remember(bmp) { bmp?.asImageBitmap() }
+            if (imgBitmap != null) {
+                CalibrationCanvas(
+                    bitmap = imgBitmap,
+                    slotKind = selectedSlot.kind,
+                    visualSpec = selectedVisualSpec,
+                    previewDiameter720 = currentPreviewDiameter720,
+                    point = currentPixelPoint,
+                    roi = currentPixelRoi,
+                    safeInsets = effectiveInsets,
+                    onPointChange = ::updatePoint,
+                    onRoiChange = ::updateRoi,
+                    resetZoomToken = resetZoomToken,
+                    overlayVisible = overlayVisible,
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.cal_no_frame_hint),
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium,
                     )
-                } else {
-                    Column(
-                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = stringResource(R.string.cal_no_frame_hint),
-                            color = Color.White,
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MaaButton(onClick = { triggerCapture(CaptureMode.IMMEDIATE) }, enabled = !busyCapturing) {
-                                Text(stringResource(R.string.cal_capture_now))
-                            }
-                            MaaOutlinedButton(onClick = { triggerCapture(CaptureMode.COUNTDOWN_3S) }, enabled = !busyCapturing) {
-                                Text(stringResource(R.string.cal_capture_3s))
-                            }
-                            MaaOutlinedButton(onClick = { triggerCapture(CaptureMode.BURST_5) }, enabled = !busyCapturing) {
-                                Text(stringResource(R.string.cal_capture_burst))
-                            }
-                            MaaOutlinedButton(onClick = onPickImage) {
-                                Text(stringResource(R.string.cal_pick_image))
-                            }
+                        MaaButton(onClick = { triggerCapture(CaptureMode.IMMEDIATE) }, enabled = !busyCapturing) {
+                            Text(stringResource(R.string.cal_capture_now))
+                        }
+                        MaaOutlinedButton(onClick = { triggerCapture(CaptureMode.COUNTDOWN_3S) }, enabled = !busyCapturing) {
+                            Text(stringResource(R.string.cal_capture_3s))
+                        }
+                        MaaOutlinedButton(onClick = { triggerCapture(CaptureMode.BURST_5) }, enabled = !busyCapturing) {
+                            Text(stringResource(R.string.cal_capture_burst))
+                        }
+                        MaaOutlinedButton(onClick = onPickImage) {
+                            Text(stringResource(R.string.cal_pick_image))
                         }
                     }
                 }
+            }
 
-                // 顶部悬浮操作条
-                Surface(
-                    color = Color(0xBB181A20),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
+            // 顶部悬浮操作条：返回、当前槽位图标+名称、重置缩放、眼睛隐藏/显示覆盖层、展开/收起控制栏
+            Surface(
+                color = Color(0xCC16181F),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = Color.White)
-                        }
-                        Text(
-                            text = "${stringResource(selectedSlot.labelRes)} (${frameW}x${frameH})",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = stringResource(R.string.common_back),
+                            tint = Color.White,
                         )
-                        IconButton(onClick = { resetZoomToken++ }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Outlined.CenterFocusWeak, contentDescription = stringResource(R.string.cal_reset_zoom), tint = Color.White)
-                        }
-                        IconButton(onClick = { panelVisible = !panelVisible }, modifier = Modifier.size(34.dp)) {
-                            Icon(
-                                if (panelVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = stringResource(R.string.cal_toggle_panel),
-                                tint = Color.White,
-                            )
-                        }
                     }
-                }
-
-                // 底部坐标读数 & 连拍多帧切换条
-                Surface(
-                    color = Color(0xBB181A20),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.align(Alignment.BottomStart).padding(10.dp),
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                        val coordLine = when (selectedSlot.kind) {
-                            SlotKind.POINT -> {
-                                val pt = currentPixelPoint
-                                val sp = currentPointSpec
-                                if (pt != null && sp != null) {
-                                    String.format(
-                                        Locale.ROOT,
-                                        "px=(%d,%d)  %s=(%.2f, %.2f)",
-                                        pt.x, pt.y, sp.anchor, sp.dx, sp.dy,
-                                    )
-                                } else {
-                                    "px=(${pt?.x ?: 0},${pt?.y ?: 0})"
-                                }
-                            }
-                            SlotKind.ROI -> {
-                                val r = currentPixelRoi
-                                val sp = currentRoiSpec
-                                if (r != null && sp != null) {
-                                    String.format(
-                                        Locale.ROOT,
-                                        "px=[%d,%d %dx%d]  %s=[%.1f,%.1f %.1fx%.1f]",
-                                        r.x, r.y, r.w, r.h, sp.anchor, sp.x, sp.y, sp.w, sp.h,
-                                    )
-                                } else {
-                                    "px=[${r?.x ?: 0},${r?.y ?: 0} ${r?.w ?: 0}x${r?.h ?: 0}]"
-                                }
-                            }
-                        }
-                        Text(text = coordLine, color = Color(0xFF90CAF9), style = MaterialTheme.typography.labelSmall)
-
-                        if (frames.size > 1) {
-                            Spacer(Modifier.height(4.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            ) {
-                                frames.indices.forEach { idx ->
-                                    val selected = idx == frameIndex
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(if (selected) MaterialTheme.colorScheme.primary else Color(0xFF2B2F3A))
-                                            .clickable { frameIndex = idx }
-                                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                                    ) {
-                                        Text(
-                                            text = "${idx + 1}/${frames.size}",
-                                            color = if (selected) MaterialTheme.colorScheme.onPrimary else Color.White,
-                                            style = MaterialTheme.typography.labelSmall,
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                    CalibrationGlyphIcon(
+                        icon = selectedVisualSpec.icon,
+                        tint = if (selectedSlot.kind == SlotKind.POINT) Color(0xFF00E676) else Color(0xFFFFB300),
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = "${stringResource(selectedSlot.labelRes)} (${frameW}x${frameH})",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 220.dp),
+                    )
+                    IconButton(onClick = { resetZoomToken++ }, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            Icons.Outlined.CenterFocusWeak,
+                            contentDescription = stringResource(R.string.cal_reset_zoom),
+                            tint = Color.White,
+                        )
                     }
-                }
-
-                // 3 秒倒计时遮罩
-                if (countdownSeconds > 0) {
-                    Box(
-                        modifier = Modifier.fillMaxSize().background(Color(0x66000000)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = countdownSeconds.toString(),
-                            color = Color.White,
-                            style = MaterialTheme.typography.displayLarge,
-                            fontWeight = FontWeight.Bold,
+                    IconButton(onClick = { overlayVisible = !overlayVisible }, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = if (overlayVisible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                            contentDescription = stringResource(R.string.cal_toggle_overlay),
+                            tint = if (overlayVisible) Color.White else Color(0xFFFFCA28),
+                        )
+                    }
+                    IconButton(onClick = { panelVisible = !panelVisible }, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = Icons.Outlined.Tune,
+                            contentDescription = stringResource(R.string.cal_toggle_panel),
+                            tint = if (panelVisible) Color(0xFF80DEEA) else Color.White,
                         )
                     }
                 }
             }
 
-            // ── 右侧校准控制栏 ──
-            if (panelVisible) {
-                Surface(
-                    modifier = Modifier.width(300.dp).fillMaxHeight(),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 2.dp,
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxSize().padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        // 抓拍工具行（立即 / 3s / 连拍5帧 / 选图）
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            IconButton(onClick = { triggerCapture(CaptureMode.IMMEDIATE) }, enabled = !busyCapturing) {
-                                Icon(Icons.Outlined.CameraAlt, contentDescription = stringResource(R.string.cal_capture_now))
-                            }
-                            IconButton(onClick = { triggerCapture(CaptureMode.COUNTDOWN_3S) }, enabled = !busyCapturing) {
-                                Icon(Icons.Outlined.Timer, contentDescription = stringResource(R.string.cal_capture_3s))
-                            }
-                            IconButton(onClick = { triggerCapture(CaptureMode.BURST_5) }, enabled = !busyCapturing) {
-                                Icon(Icons.Outlined.BurstMode, contentDescription = stringResource(R.string.cal_capture_burst))
-                            }
-                            IconButton(onClick = onPickImage) {
-                                Icon(Icons.Outlined.PhotoLibrary, contentDescription = stringResource(R.string.cal_pick_image))
-                            }
-                            IconButton(onClick = onExportZip) {
-                                Icon(Icons.Outlined.FileUpload, contentDescription = stringResource(R.string.cal_export_zip))
-                            }
-                            IconButton(onClick = onImportZip) {
-                                Icon(Icons.Outlined.FileDownload, contentDescription = stringResource(R.string.cal_import_zip))
-                            }
-                        }
-
-                        // 一键四角 HUD 自动校准：拷贝当前冻结帧防切帧/销毁竞态，预览确认后再应用并保存
-                        MaaOutlinedButton(
-                            onClick = {
-                                val bmp = activeBitmap ?: return@MaaOutlinedButton
-                                if (busyAutoCal || busyCapturing || bmp.isRecycled) return@MaaOutlinedButton
-                                busyAutoCal = true
-                                scope.launch {
-                                    try {
-                                        val snapshot = runCatching {
-                                            bmp.copy(Bitmap.Config.ARGB_8888, false)
-                                        }.getOrNull()
-                                        val analyzed = withContext(Dispatchers.Default) {
-                                            if (snapshot == null) {
-                                                Result.failure(IllegalStateException("Failed to snapshot active frame"))
-                                            } else {
-                                                try {
-                                                    val baseline = loadBaselineProfileForAutoCal(piRoot, profile)
-                                                    runCatching {
-                                                        AutoCornerCalibrator.analyzeFrame(
-                                                            width = snapshot.width,
-                                                            height = snapshot.height,
-                                                            bitmap = snapshot,
-                                                            baseProfile = baseline,
-                                                        )
-                                                    }
-                                                } finally {
-                                                    snapshot.recycle()
-                                                }
-                                            }
-                                        }
-                                        analyzed.fold(
-                                            onSuccess = { autoCalPreview = it },
-                                            onFailure = { e ->
-                                                onMessage(context.getString(R.string.cal_msg_error, e.message.orEmpty()))
-                                            },
-                                        )
-                                    } finally {
-                                        busyAutoCal = false
-                                    }
-                                }
-                            },
-                            enabled = activeBitmap != null && !busyCapturing && !busyAutoCal,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Outlined.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(
-                                    if (busyAutoCal) R.string.cal_auto_running else R.string.cal_auto_button,
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        }
-
-                        // 安全区开关
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    R.string.cal_safe_insets_toggle,
-                                    effectiveInsets.left,
-                                    effectiveInsets.top,
-                                    effectiveInsets.right,
-                                    effectiveInsets.bottom,
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Switch(checked = useSafeInsets, onCheckedChange = { useSafeInsets = it })
-                        }
-
-                        // 九宫格锚点快选
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Anchor.entries.forEach { anchor ->
-                                FilterChip(
-                                    selected = currentAnchor == anchor,
-                                    onClick = {
-                                        when (selectedSlot.kind) {
-                                            SlotKind.POINT -> {
-                                                val pt = currentPixelPoint ?: return@FilterChip
-                                                val spec = CoordMath.pixelToPoint(
-                                                    pt.x.toDouble(), pt.y.toDouble(), anchor, frameW, frameH, effectiveInsets,
-                                                )
-                                                profile = profile.copy(points = profile.points + (selectedSlot.key to spec))
-                                            }
-                                            SlotKind.ROI -> {
-                                                val r = currentPixelRoi ?: return@FilterChip
-                                                val spec = CoordMath.pixelToRoi(
-                                                    r, anchor, frameW, frameH, effectiveInsets,
-                                                )
-                                                profile = profile.copy(rois = profile.rois + (selectedSlot.key to spec))
-                                            }
-                                        }
-                                    },
-                                    label = { Text(anchor.wire, style = MaterialTheme.typography.labelSmall) },
+            // 底部坐标读数、覆盖层隐藏提示与连拍多帧切换条
+            Surface(
+                color = Color(0xCC16181F),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    val coordLine = when (selectedSlot.kind) {
+                        SlotKind.POINT -> {
+                            val pt = currentPixelPoint
+                            val sp = currentPointSpec
+                            if (pt != null && sp != null) {
+                                String.format(
+                                    Locale.ROOT,
+                                    "px=(%d,%d)  %s=(%.2f, %.2f)  Ø%d",
+                                    pt.x,
+                                    pt.y,
+                                    sp.anchor,
+                                    sp.dx,
+                                    sp.dy,
+                                    currentPreviewDiameter720,
                                 )
+                            } else {
+                                "px=(${pt?.x ?: 0},${pt?.y ?: 0})"
                             }
                         }
 
-                        // 分类筛选 Chips（带各分组槽位计数，便于横屏在 51 个槽位中快速定位）
-                        val moduleCounts = remember {
-                            CalibrationCatalog.allSlots.groupingBy { it.module }.eachCount()
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            FilterChip(
-                                selected = moduleFilter == null,
-                                onClick = { moduleFilter = null },
-                                label = {
-                                    Text(
-                                        text = "${stringResource(R.string.cal_mod_all)} (${CalibrationCatalog.allSlots.size})",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                    )
-                                },
-                            )
-                            SlotModule.entries.forEach { mod ->
-                                val count = moduleCounts[mod] ?: 0
-                                FilterChip(
-                                    selected = moduleFilter == mod,
-                                    onClick = { moduleFilter = mod },
-                                    label = {
-                                        Text(
-                                            text = "${stringResource(mod.labelRes)} ($count)",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            maxLines = 1,
-                                        )
-                                    },
+                        SlotKind.ROI -> {
+                            val r = currentPixelRoi
+                            val sp = currentRoiSpec
+                            if (r != null && sp != null) {
+                                String.format(
+                                    Locale.ROOT,
+                                    "px=[%d,%d %dx%d]  %s=[%.1f,%.1f %.1fx%.1f]",
+                                    r.x,
+                                    r.y,
+                                    r.w,
+                                    r.h,
+                                    sp.anchor,
+                                    sp.x,
+                                    sp.y,
+                                    sp.w,
+                                    sp.h,
                                 )
-                            }
-                        }
-
-                        HorizontalDivider()
-
-                        // 槽位列表（18 points + 33 rois）
-                        val filtered = remember(moduleFilter) {
-                            CalibrationCatalog.allSlots.filter { moduleFilter == null || it.module == moduleFilter }
-                        }
-                        LazyColumn(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            items(filtered, key = { "${it.kind}_${it.key}" }) { slot ->
-                                val isSelected = slot.key == selectedSlot.key && slot.kind == selectedSlot.kind
-                                val hasData = when (slot.kind) {
-                                    SlotKind.POINT -> slot.key in profile.points
-                                    SlotKind.ROI -> slot.key in profile.rois
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(
-                                            if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                        )
-                                        .border(
-                                            width = if (isSelected) 1.5.dp else 0.dp,
-                                            color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                            shape = RoundedCornerShape(8.dp),
-                                        )
-                                        .clickable { selectedSlot = slot }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = stringResource(slot.labelRes),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "${if (slot.kind == SlotKind.POINT) "PT" else "ROI"} · ${stringResource(slot.module.labelRes)} · ${slot.key}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    if (hasData) {
-                                        Text(
-                                            text = "✓",
-                                            color = MaterialTheme.colorScheme.primary,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        HorizontalDivider()
-
-                        // 保存 Profile 与裁剪模板 PNG
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            if (selectedSlot.kind == SlotKind.ROI && activeBitmap != null && currentPixelRoi != null) {
-                                MaaOutlinedButton(
-                                    onClick = {
-                                        cropRelPath = selectedSlot.defaultTemplateRelPath.ifBlank { "${selectedSlot.key}.png" }
-                                        cropDialogVisible = true
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(Icons.Outlined.ContentCut, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(stringResource(R.string.cal_crop_template), maxLines = 1, style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                            MaaButton(
-                                onClick = {
-                                    scope.launch {
-                                        val saved = withContext(Dispatchers.IO) {
-                                            runCatching { CalibrationStorage.saveProfile(piRoot, frameW, frameH, profile) }
-                                        }
-                                        saved.fold(
-                                            onSuccess = { f -> onMessage(context.getString(R.string.cal_msg_saved, f.name)) },
-                                            onFailure = { e -> onMessage(context.getString(R.string.cal_msg_error, e.message.orEmpty())) },
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.common_save), maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                            } else {
+                                "px=[${r?.x ?: 0},${r?.y ?: 0} ${r?.w ?: 0}x${r?.h ?: 0}]"
                             }
                         }
                     }
+                    Text(
+                        text = coordLine,
+                        color = Color(0xFF90CAF9),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+
+                    if (!overlayVisible) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = stringResource(R.string.cal_overlay_hidden_hint),
+                            color = Color(0xFFFFCA28),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+
+                    if (frames.size > 1) {
+                        Spacer(Modifier.height(4.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            frames.indices.forEach { idx ->
+                                val selected = idx == frameIndex
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(
+                                            if (selected) MaterialTheme.colorScheme.primary else Color(0xFF2B2F3A),
+                                        )
+                                        .clickable { frameIndex = idx }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}/${frames.size}",
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3 秒倒计时遮罩
+            if (countdownSeconds > 0) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x66000000)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = countdownSeconds.toString(),
+                        color = Color.White,
+                        style = MaterialTheme.typography.displayLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
             }
         }
     }
 
+    val controlPanelPane: @Composable (Modifier) -> Unit = { panelModifier ->
+        CalibrationControlPanel(
+            profile = profile,
+            defaultProfile = defaultProfile,
+            selectedSlot = selectedSlot,
+            selectedVisualSpec = selectedVisualSpec,
+            currentAnchor = currentAnchor,
+            previewDiameter720 = currentPreviewDiameter720,
+            hasCustomPreviewSizeForSelected = hasCustomPreviewSizeForSelected,
+            hasAnyCustomPreviewSize = previewDiameters.isNotEmpty(),
+            currentPixelRoi = currentPixelRoi,
+            defaultPixelRoi = defaultPixelRoi,
+            frameW = frameW,
+            frameH = frameH,
+            hasFrame = activeBitmap != null,
+            moduleFilter = moduleFilter,
+            useSafeInsets = useSafeInsets,
+            effectiveInsets = effectiveInsets,
+            busyCapturing = busyCapturing,
+            busyAutoCal = busyAutoCal,
+            onCapture = ::triggerCapture,
+            onPickImage = onPickImage,
+            onExportZip = onExportZip,
+            onImportZip = onImportZip,
+            onAutoCal = ::triggerAutoCal,
+            onToggleSafeInsets = { useSafeInsets = it },
+            onSelectAnchor = ::switchAnchor,
+            onPreviewDiameterChange = { newDiameter ->
+                val clamped = CalibrationVisualCatalog.clampPreviewDiameter(newDiameter)
+                previewDiameters = if (clamped == selectedVisualSpec.defaultPreviewDiameter720) {
+                    previewDiameters - selectedSlot.key
+                } else {
+                    previewDiameters + (selectedSlot.key to clamped)
+                }
+            },
+            onResetPreviewDiameter = {
+                previewDiameters = previewDiameters - selectedSlot.key
+            },
+            onResizeRoi = { newW, newH ->
+                val cur = currentPixelRoi ?: return@CalibrationControlPanel
+                val updated = CalibrationProfileDefaults.resizeRoiAroundCenter(
+                    current = cur,
+                    newWidth = newW,
+                    newHeight = newH,
+                    frameWidth = frameW,
+                    frameHeight = frameH,
+                )
+                updateRoi(updated)
+            },
+            onResetRoiSize = {
+                val cur = currentPixelRoi ?: return@CalibrationControlPanel
+                val def = defaultPixelRoi ?: return@CalibrationControlPanel
+                val updated = CalibrationProfileDefaults.resizeRoiAroundCenter(
+                    current = cur,
+                    newWidth = def.w,
+                    newHeight = def.h,
+                    frameWidth = frameW,
+                    frameHeight = frameH,
+                )
+                updateRoi(updated)
+            },
+            onCropTemplate = {
+                cropRelPath = selectedSlot.defaultTemplateRelPath.ifBlank { "${selectedSlot.key}.png" }
+                cropDialogVisible = true
+            },
+            onSelectModuleFilter = { moduleFilter = it },
+            onSelectSlot = { selectedSlot = it },
+            onResetCurrentSlot = {
+                profile = CalibrationProfileDefaults.resetSlot(profile, defaultProfile, selectedSlot)
+                previewDiameters = previewDiameters - selectedSlot.key
+                onMessage(
+                    context.getString(
+                        R.string.cal_msg_reset_slot,
+                        context.getString(selectedSlot.labelRes),
+                    ),
+                )
+            },
+            onRequestResetAll = { resetAllDialogVisible = true },
+            onSave = ::saveCurrentProfile,
+            modifier = panelModifier,
+        )
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF101216)),
+    ) {
+        val isLandscape = maxWidth >= maxHeight || maxWidth >= 560.dp
+        if (isLandscape) {
+            val panelWidth = (maxWidth * 0.37f).coerceIn(292.dp, 348.dp)
+            Row(modifier = Modifier.fillMaxSize()) {
+                canvasPane(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+                if (panelVisible) {
+                    controlPanelPane(
+                        Modifier
+                            .width(panelWidth)
+                            .fillMaxHeight(),
+                    )
+                }
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                canvasPane(
+                    Modifier
+                        .weight(if (panelVisible) 0.45f else 1f)
+                        .fillMaxWidth(),
+                )
+                if (panelVisible) {
+                    controlPanelPane(
+                        Modifier
+                            .weight(0.55f)
+                            .fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+
+    // 重置全部键位二次确认对话框
+    if (resetAllDialogVisible) {
+        ResetAllConfirmDialog(
+            totalSlots = CalibrationCatalog.allSlots.size,
+            modifiedCount = CalibrationProfileDefaults.modifiedSlotCount(profile, defaultProfile),
+            onConfirm = {
+                resetAllDialogVisible = false
+                profile = CalibrationProfileDefaults.resetAll(profile, defaultProfile)
+                previewDiameters = emptyMap()
+                onMessage(context.getString(R.string.cal_msg_reset_all))
+            },
+            onDismiss = { resetAllDialogVisible = false },
+        )
+    }
+
+    // 裁剪 ROI 模板 PNG 对话框
     if (cropDialogVisible) {
         val bmp = activeBitmap
         val rect = currentPixelRoi
-        AlertDialog(
-            onDismissRequest = { cropDialogVisible = false },
-            title = { Text(stringResource(R.string.cal_crop_dialog_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = stringResource(R.string.cal_crop_dialog_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    OutlinedTextField(
-                        value = cropRelPath,
-                        onValueChange = { cropRelPath = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        cropDialogVisible = false
-                        if (bmp != null && rect != null) {
-                            scope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    runCatching { CalibrationStorage.saveCroppedTemplate(piRoot, bmp, rect, cropRelPath) }
-                                }
-                                res.fold(
-                                    onSuccess = { f -> onMessage(context.getString(R.string.cal_msg_template_saved, f.name)) },
-                                    onFailure = { e -> onMessage(context.getString(R.string.cal_msg_error, e.message.orEmpty())) },
-                                )
-                            }
+        CropTemplateDialog(
+            cropRelPath = cropRelPath,
+            onPathChange = { cropRelPath = it },
+            onConfirm = {
+                cropDialogVisible = false
+                if (bmp != null && rect != null) {
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            runCatching { CalibrationStorage.saveCroppedTemplate(piRoot, bmp, rect, cropRelPath) }
                         }
-                    },
-                ) {
-                    Text(stringResource(R.string.common_save))
+                        res.fold(
+                            onSuccess = { f -> onMessage(context.getString(R.string.cal_msg_template_saved, f.name)) },
+                            onFailure = { e -> onMessage(context.getString(R.string.cal_msg_error, e.message.orEmpty())) },
+                        )
+                    }
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { cropDialogVisible = false }) {
-                    Text(stringResource(R.string.dialog_cancel))
-                }
-            },
+            onDismiss = { cropDialogVisible = false },
         )
     }
 
+    // 四角自动校准预览对话框
     autoCalPreview?.let { preview ->
-        val confidencePct = (preview.confidence * 100.0).roundToInt().coerceIn(0, 100)
-        val scaleText = String.format(Locale.ROOT, "%.4f", preview.uiScale)
-        val residualText = String.format(Locale.ROOT, "%.2f", preview.rmsResidualPx)
-        val lowConfidence = preview.landmarks.size < 2 || preview.confidence < 0.5
-        AlertDialog(
-            onDismissRequest = { autoCalPreview = null },
-            title = { Text(stringResource(R.string.cal_auto_dialog_title)) },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.cal_auto_dialog_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    HorizontalDivider()
-                    Text(
-                        text = stringResource(R.string.cal_auto_metric_scale, scaleText),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.cal_auto_metric_insets,
-                            preview.insetLeftPx,
-                            preview.insetRightPx,
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.cal_auto_metric_confidence,
-                            confidencePct,
-                            preview.landmarks.size,
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        text = stringResource(R.string.cal_auto_metric_residual, residualText),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    if (preview.residualsPx.isNotEmpty()) {
-                        val detail = preview.residualsPx.entries.joinToString(" · ") { (slot, err) ->
-                            String.format(Locale.ROOT, "%s: %.2f px", slot, err)
-                        }
-                        Text(
-                            text = detail,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (lowConfidence) {
-                        Text(
-                            text = stringResource(R.string.cal_auto_low_confidence),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        autoCalPreview = null
-                        // AutoCornerCalibrator 已将安全边距反算进零 inset MatchHeight 偏移，关闭额外安全区防双重偏移
-                        useSafeInsets = false
-                        profile = preview.profile
-                        scope.launch {
-                            val saved = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    CalibrationStorage.saveProfile(
-                                        piRoot,
-                                        preview.frameWidth,
-                                        preview.frameHeight,
-                                        preview.profile,
-                                    )
-                                }
-                            }
-                            saved.fold(
-                                onSuccess = { f ->
-                                    onMessage(context.getString(R.string.cal_auto_msg_applied, f.name))
-                                },
-                                onFailure = { e ->
-                                    onMessage(context.getString(R.string.cal_msg_error, e.message.orEmpty()))
-                                },
+        AutoCalibrationPreviewDialog(
+            preview = preview,
+            onConfirm = {
+                autoCalPreview = null
+                // AutoCornerCalibrator 已将安全边距反算进零 inset MatchHeight 偏移，关闭额外安全区防双重偏移
+                useSafeInsets = false
+                profile = preview.profile
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) {
+                        runCatching {
+                            CalibrationStorage.saveProfile(
+                                piRoot,
+                                preview.frameWidth,
+                                preview.frameHeight,
+                                preview.profile,
                             )
                         }
-                    },
-                ) {
-                    Text(stringResource(R.string.cal_auto_apply_save))
+                    }
+                    saved.fold(
+                        onSuccess = { f ->
+                            onMessage(context.getString(R.string.cal_auto_msg_applied, f.name))
+                        },
+                        onFailure = { e ->
+                            onMessage(context.getString(R.string.cal_msg_error, e.message.orEmpty()))
+                        },
+                    )
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { autoCalPreview = null }) {
-                    Text(stringResource(R.string.dialog_cancel))
-                }
-            },
+            onDismiss = { autoCalPreview = null },
         )
     }
-}
-
-@OptIn(ExperimentalSerializationApi::class)
-private val autoCalBaselineJson = Json {
-    ignoreUnknownKeys = true
-    allowComments = true
-    allowTrailingComma = true
-}
-
-/** 优先读取原始 1280x720 `default_anchors.json` 作为重投影基线，保证重复执行四角自动校准幂等不叠加偏移 */
-private fun loadBaselineProfileForAutoCal(
-    piRoot: File,
-    fallback: CalibrationProfile,
-): CalibrationProfile {
-    val preset = File(piRoot, "resource/presets/default_anchors.json")
-    if (preset.isFile) {
-        val parsed = runCatching {
-            autoCalBaselineJson.decodeFromString(
-                CalibrationProfile.serializer(),
-                preset.readText(Charsets.UTF_8),
-            )
-        }.getOrNull()
-        if (parsed != null && (parsed.points.isNotEmpty() || parsed.rois.isNotEmpty())) {
-            return parsed
-        }
-    }
-    return fallback
 }

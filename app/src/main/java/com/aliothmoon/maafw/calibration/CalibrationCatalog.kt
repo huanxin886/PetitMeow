@@ -127,11 +127,28 @@ object CalibrationStorage {
         File(PetitAgentEnv.overridesDir(piRoot), "images")
 
     /**
+     * 加载内置/预设默认 Profile（供单键重置、全部重置与四角自动校准基线使用）：
+     * 优先读取 `<piRoot>/resource/presets/default_anchors.json`，缺失键位由内置 720p 基线补齐。
+     */
+    fun loadDefaultProfile(piRoot: File): CalibrationProfile {
+        val preset = File(piRoot, "resource/presets/default_anchors.json")
+        if (preset.isFile) {
+            val parsed = runCatching {
+                json.decodeFromString<CalibrationProfile>(preset.readText(Charsets.UTF_8))
+            }.getOrNull()
+            if (parsed != null && (parsed.points.isNotEmpty() || parsed.rois.isNotEmpty())) {
+                return CalibrationProfileDefaults.normalizeAndFillDefaults(parsed)
+            }
+        }
+        return CalibrationProfileDefaults.builtInDefaultProfile()
+    }
+
+    /**
      * 按优先级加载 Profile：
      * 1. `<piRoot>/overrides/profiles/<w>x<h>.json`
      * 2. `<piRoot>/overrides/profiles/default.json`
      * 3. `<piRoot>/resource/presets/default_anchors.json`
-     * 4. 空默认 Profile
+     * 4. 内置默认 Profile
      */
     fun loadProfile(piRoot: File, width: Int, height: Int): CalibrationProfile {
         val candidates = listOf(
@@ -147,7 +164,7 @@ object CalibrationStorage {
                 if (parsed != null) return parsed
             }
         }
-        return CalibrationProfile(name = "${width}x${height}")
+        return CalibrationProfileDefaults.builtInDefaultProfile(name = "${width}x${height}")
     }
 
     /** 原子写入 `<piRoot>/overrides/profiles/<w>x<h>.json` */

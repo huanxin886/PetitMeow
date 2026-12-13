@@ -2060,4 +2060,39 @@
     <string name="contributors_empty">No matching contributors</string>
     <string name="contributors_close">Close</string>
     <string name="contributors_open_profile_desc">Open %1$s on GitHub</string>
+
+    <!-- Calibration UI vertical layout, overlay icons, preview sizing, and default reset -->
+    <string name="cal_toggle_overlay">Show / Hide Overlay</string>
+    <string name="cal_overlay_hidden_hint">Overlay hidden; tap eye icon to show</string>
+    <string name="cal_anchor_section_title">Anchor Edge</string>
+    <string name="cal_anchor_tl">TL</string>
+    <string name="cal_anchor_tc">TC</string>
+    <string name="cal_anchor_tr">TR</string>
+    <string name="cal_anchor_cl">CL</string>
+    <string name="cal_anchor_c">C</string>
+    <string name="cal_anchor_cr">CR</string>
+    <string name="cal_anchor_bl">BL</string>
+    <string name="cal_anchor_bc">BC</string>
+    <string name="cal_anchor_br">BR</string>
+    <string name="cal_preview_size_label">Preview Size (720p ref)</string>
+    <string name="cal_preview_size_value">Ø %1$d px</string>
+    <string name="cal_roi_size_label">ROI Range Size</string>
+    <string name="cal_roi_width_short">W</string>
+    <string name="cal_roi_height_short">H</string>
+    <string name="cal_reset_size">Default Size</string>
+    <string name="cal_size_decrease">Decrease size</string>
+    <string name="cal_size_increase">Increase size</string>
+    <string name="cal_slot_list_title">Slots &amp; ROIs</string>
+    <string name="cal_modified_summary">Edited %1$d/%2$d</string>
+    <string name="cal_all_default_summary">%1$d total</string>
+    <string name="cal_badge_modified">Edited</string>
+    <string name="cal_badge_default">Default</string>
+    <string name="cal_jump_to_controls">Jump to selected slot controls</string>
+    <string name="cal_reset_current">Reset</string>
+    <string name="cal_reset_all">Reset All</string>
+    <string name="cal_reset_all_dialog_title">Reset All Slots</string>
+    <string name="cal_reset_all_dialog_message">Reset all %1$d slots and ROIs to their default positions? (%2$d currently modified; tap Save afterwards to persist.)</string>
+    <string name="cal_reset_all_confirm">Reset All</string>
+    <string name="cal_msg_reset_slot">Restored default position: %1$s</string>
+    <string name="cal_msg_reset_all">Restored all slots to defaults; tap Save to apply</string>
 </resources>
