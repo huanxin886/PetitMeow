@@ -260,4 +260,9 @@ interface RemoteService {
 
     /** 按 executionId 同步查询权威运行终态与逐任务业务结果 JSON（RunSummaryWire），兜底 oneway 回调丢失 */
     String getLastRunResultJson(String executionId) = 107;
+
+    // ── 客户端死亡令牌监控（108，严格只增不改） ──
+
+    /** 注册客户端主进程 Binder 令牌，挂接 DeathRecipient 实现主进程异常死亡毫秒级自毁清理 */
+    void registerClientDeathToken(IBinder token) = 108;
 }

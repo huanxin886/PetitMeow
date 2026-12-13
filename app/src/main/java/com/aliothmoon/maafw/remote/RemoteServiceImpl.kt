@@ -45,7 +45,9 @@ import com.aliothmoon.maafw.third.wrappers.ServiceManager
 import com.aliothmoon.maafw.third.Workarounds
 import android.graphics.Bitmap
 import android.os.Environment
+import android.os.IBinder
 import android.os.Process
+import android.os.RemoteException
 import android.provider.Settings
 import android.view.Surface
 import kotlin.math.roundToInt
@@ -63,6 +65,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
     private val virtualDisplayMode = AtomicInteger(DisplayMode.BACKGROUND)
     private val appPid = AtomicInteger(0)
     private val destroyed = AtomicBoolean(false)
+    private val clientDeathLink = ClientDeathLink(onClientDied = { reason ->
+        Ln.w("$TAG: client death trigger ($reason), destroying remote service")
+        destroy()
+    })
     private var piRoot: String? = null
 
     // 两者互相引用：host 要把 child 的输出交回 runner 的回调。用 lazy 打破初始化顺序——
@@ -113,12 +119,23 @@ class RemoteServiceImpl : RemoteService.Stub() {
     override fun destroy() {
         destroyed.set(true)
         ProcessExit.exit("destroy requested") {
-            stopDisplayWatchers()
-            InputControlUtils.setTouchCallback(null)
-            TextInputDispatcher.sink = null
-            cleanup()
-            // 最可能卡住、又随进程释放：垫底，卡住了由退出期限收场，别挡住前面撤主屏尺寸与电源
-            step("runner") { runner.destroy() }
+            executeRemoteDestroyCleanup(
+                unlinkClientDeath = clientDeathLink::unlink,
+                stopWatchdog = AppWatchdog::stopWatching,
+                stopStaleFrameGuard = StaleFrameGuard::stop,
+                stopRunner = { if (runnerDelegate.isInitialized()) runner.stop() },
+                cancelTouches = { cancelTouches() },
+                clearTouchCallback = { InputControlUtils.setTouchCallback(null) },
+                clearTextSink = { TextInputDispatcher.sink = null },
+                stopGameFps = GameFpsMonitor::stop,
+                destroyScreenSize = ScreenManager::destroy,
+                destroyPower = PowerController::destroy,
+                restoreXmsf = XmsfFirewall::restoreIfNeeded,
+                stopPrimaryDisplay = PrimaryDisplayManager::stop,
+                stopVirtualDisplay = VirtualDisplayManager::stop,
+                shutdownPreview = ::shutdownPreview,
+                destroyRunner = { if (runnerDelegate.isInitialized()) runner.destroy() },
+            )
         }
     }
 
@@ -908,6 +925,11 @@ class RemoteServiceImpl : RemoteService.Stub() {
     override fun getLastRunResultJson(executionId: String?): String =
         if (runnerDelegate.isInitialized()) runner.getLastRunResultJson(executionId.orEmpty()) else ""
 
+    override fun registerClientDeathToken(token: IBinder?) {
+        if (destroyed.get()) return
+        clientDeathLink.register(token)
+    }
+
     override fun maaVersion(): String? = MaaFrameworkLoader.library?.MaaVersion()
 
     /**
@@ -975,6 +997,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
      * 它自己按 flag 文件判要不要动手，没改过时是空操作
      */
     private fun cleanup() {
+        // 兜底 shutdown hook 单独调 cleanup() 时同样严先停看门狗再拆虚拟屏
+        step("watchdog") { AppWatchdog.stopWatching() }
+        step("stale frame") { StaleFrameGuard.stop() }
+        step("cancel touches") { cancelTouches() }
         step("game fps") { GameFpsMonitor.stop() }
         step("screen size") { ScreenManager.destroy() }
         step("power") { PowerController.destroy() }
@@ -1032,7 +1058,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
         }.start()
     }
 
-    private companion object {
+    internal companion object {
         private const val JPEG_MAX_EDGE = 1280
         private const val MCP_CAPTURES_DIR = "mcp_captures"
         private const val MAX_TOUCH_CONTACT = 15
@@ -1046,7 +1072,129 @@ class RemoteServiceImpl : RemoteService.Stub() {
             "com.hoyoverse.Planet",
         )
         const val TAG = "RemoteService"
-        const val HEARTBEAT_INTERVAL_MS = 5_000L
+        /** /proc/$pid 心跳兜底轮询周期（1s），配合 client death token 形成双保险。 */
+        const val HEARTBEAT_INTERVAL_MS = 1_000L
         const val PREVIEW_SHUTDOWN_TIMEOUT_MS = 1_000L
     }
+}
+
+/**
+ * 客户端死亡令牌监控器：向主进程 [IBinder] 挂接 [IBinder.DeathRecipient] 实现毫秒级死亡感知。
+ *
+ * - 替换旧令牌时先执行 `unlinkToDeath` 防止受体泄漏，并通过身份比对丢弃旧令牌的迟到回调；
+ * - 注册瞬间遇 [RemoteException]（主进程已死）立即在锁外触发 [onClientDied] 销毁特权服务。
+ */
+internal class ClientDeathLink(
+    private val onClientDied: (reason: String) -> Unit,
+    private val logInfo: (String) -> Unit = Ln::i,
+    private val logWarn: (String) -> Unit = Ln::w,
+) {
+    private val lock = Any()
+    private var linkedToken: IBinder? = null
+    private var linkedRecipient: IBinder.DeathRecipient? = null
+    private var closed = false
+
+    fun register(token: IBinder?) {
+        if (token == null) {
+            logWarn("${RemoteServiceImpl.TAG}: registerClientDeathToken ignored null token")
+            return
+        }
+        var deadOnRegister = false
+        synchronized(lock) {
+            if (closed) return
+            if (linkedToken === token) return
+            unlinkLocked()
+            val recipient = IBinder.DeathRecipient {
+                val shouldDestroy = synchronized(lock) {
+                    if (closed || linkedToken !== token) {
+                        false
+                    } else {
+                        linkedToken = null
+                        linkedRecipient = null
+                        true
+                    }
+                }
+                if (shouldDestroy) {
+                    logWarn("${RemoteServiceImpl.TAG}: client death token died")
+                    onClientDied("client_death_token_died")
+                }
+            }
+            try {
+                token.linkToDeath(recipient, 0)
+                linkedToken = token
+                linkedRecipient = recipient
+                logInfo("${RemoteServiceImpl.TAG}: client death token linked")
+            } catch (e: RemoteException) {
+                logWarn("${RemoteServiceImpl.TAG}: client death token already dead on register: ${e.message}")
+                deadOnRegister = true
+            }
+        }
+        if (deadOnRegister) {
+            onClientDied("client_death_token_dead_on_register")
+        }
+    }
+
+    fun unlink() {
+        synchronized(lock) {
+            closed = true
+            unlinkLocked()
+        }
+    }
+
+    private fun unlinkLocked() {
+        val oldToken = linkedToken
+        val oldRecipient = linkedRecipient
+        linkedToken = null
+        linkedRecipient = null
+        if (oldToken != null && oldRecipient != null) {
+            runCatching { oldToken.unlinkToDeath(oldRecipient, 0) }
+                .onFailure {
+                    logWarn("${RemoteServiceImpl.TAG}: unlinkToDeath old client token failed: ${it.message}")
+                }
+        }
+    }
+}
+
+/**
+ * 特权进程销毁清理序列：逐项异常隔离，严格确保 `AppWatchdog.stopWatching()` 与释放触点
+ * 位于拆除虚拟屏之前，防止拆屏瞬间看门狗把目标游戏拉回已销毁虚拟屏。
+ */
+internal fun executeRemoteDestroyCleanup(
+    unlinkClientDeath: () -> Unit,
+    stopWatchdog: () -> Unit,
+    stopStaleFrameGuard: () -> Unit,
+    stopRunner: () -> Unit,
+    cancelTouches: () -> Unit,
+    clearTouchCallback: () -> Unit,
+    clearTextSink: () -> Unit,
+    stopGameFps: () -> Unit,
+    destroyScreenSize: () -> Unit,
+    destroyPower: () -> Unit,
+    restoreXmsf: () -> Unit,
+    stopPrimaryDisplay: () -> Unit,
+    stopVirtualDisplay: () -> Unit,
+    shutdownPreview: () -> Unit,
+    destroyRunner: () -> Unit,
+    onStepError: (step: String, error: Throwable) -> Unit = { name, err ->
+        Ln.e("${RemoteServiceImpl.TAG}: cleanup $name failed: ${err.message}")
+    },
+) {
+    fun runStep(name: String, action: () -> Unit) {
+        runCatching(action).onFailure { onStepError(name, it) }
+    }
+    runStep("death link", unlinkClientDeath)
+    runStep("watchdog", stopWatchdog)
+    runStep("stale frame", stopStaleFrameGuard)
+    runStep("runner stop", stopRunner)
+    runStep("cancel touches", cancelTouches)
+    runStep("touch callback", clearTouchCallback)
+    runStep("text sink", clearTextSink)
+    runStep("game fps", stopGameFps)
+    runStep("screen size", destroyScreenSize)
+    runStep("power", destroyPower)
+    runStep("xmsf", restoreXmsf)
+    runStep("primary display", stopPrimaryDisplay)
+    runStep("virtual display", stopVirtualDisplay)
+    runStep("preview", shutdownPreview)
+    runStep("runner", destroyRunner)
 }

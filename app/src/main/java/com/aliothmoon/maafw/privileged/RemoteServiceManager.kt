@@ -2,8 +2,10 @@ package com.aliothmoon.maafw.privileged
 import com.aliothmoon.maafw.MaaDispatchers
 
 import android.content.Context
+import android.os.Binder
 import android.os.IBinder
 import android.os.Process
+import com.aliothmoon.maafw.AppShutdownCoordinator
 import com.aliothmoon.maafw.RemoteService
 import com.aliothmoon.maafw.domain.RemoteBackend
 import kotlinx.coroutines.CancellationException
@@ -72,6 +74,11 @@ object RemoteServiceManager : PrivilegedServicePort {
     private const val CALLER_WAIT_MARGIN_MS = 1_000L
 
     private const val DUMP_TIMEOUT_MS = 3_000L
+    private const val DEFAULT_SHUTDOWN_REMOTE_TIMEOUT_MS = 500L
+
+    // 进程级客户端死亡令牌：惰性构造避免纯 JVM 单测加载对象时触碰 android.os.Binder；
+    // 强引用随本进程存活至退出，进程异常消亡时内核毫秒级回调特权进程 DeathRecipient
+    private val clientDeathToken: IBinder by lazy { Binder() }
 
     // 状态迁移（boundBackend / currentBinder / _state）统一在此锁内完成
     private val lock = Any()
@@ -117,6 +124,14 @@ object RemoteServiceManager : PrivilegedServicePort {
             val service: RemoteService
             val activeAttemptId = ServiceBootLogger.lastAuthAttempt.value?.attemptId
             synchronized(lock) {
+                if (AppShutdownCoordinator.isShuttingDown) {
+                    ServiceBootLogger.event("CB_ON_CONNECTED_SHUTTING_DOWN", "backend=$backend")
+                    Timber.i("Ignoring %s connection during app shutdown", backend)
+                    clearCurrentBinderLocked()
+                    boundBackend = null
+                    runCatching { RemoteService.Stub.asInterface(binder).destroy() }
+                    return
+                }
                 if (boundBackend != backend) {
                     ServiceBootLogger.event("CB_ON_CONNECTED_STALE", "backend=$backend bound=$boundBackend")
                     Timber.w("Ignoring stale %s connection", backend)
@@ -170,6 +185,8 @@ object RemoteServiceManager : PrivilegedServicePort {
             }
             runCatching { service.heartbeat(Process.myPid()) }
                 .onFailure { Timber.w(it, "heartbeat failed") }
+            runCatching { service.registerClientDeathToken(clientDeathToken) }
+                .onFailure { Timber.w(it, "registerClientDeathToken failed (legacy remote?)") }
         }
 
         override fun onDisconnected(backend: RemoteBackend) {
@@ -180,8 +197,8 @@ object RemoteServiceManager : PrivilegedServicePort {
                 }
                 ServiceBootLogger.event("CB_ON_DISCONNECTED", "backend=$backend")
                 Timber.i("RemoteService disconnected: %s", backend)
-                // 被动断开由服务进程死亡触发，Connected 态下收敛为 Died 保证终态确定
-                val wasConnected = _state.value is ServiceState.Connected
+                // 主动优雅停机期间特权进程正常退出，收敛为 Disconnected 避免误触发异常死亡取证
+                val wasConnected = _state.value is ServiceState.Connected && !AppShutdownCoordinator.isShuttingDown
                 clearCurrentBinderLocked()
                 boundBackend = null
                 if (wasConnected) {
@@ -259,9 +276,15 @@ object RemoteServiceManager : PrivilegedServicePort {
             }
             val prevBackend = boundBackend
             ServiceBootLogger.event("BINDER_DIED")
-            Timber.w("RemoteService binder died")
             clearCurrentBinderLocked()
             boundBackend = null
+            if (AppShutdownCoordinator.isShuttingDown) {
+                Timber.i("RemoteService binder closed during app shutdown")
+                ServiceBootLogger.event("STATE_DISCONNECTED", "during_shutdown")
+                _state.value = ServiceState.Disconnected
+                return
+            }
+            Timber.w("RemoteService binder died")
             ServiceBootLogger.event("STATE_DIED")
             ServiceBootLogger.record(
                 source = "service_bind",
@@ -294,6 +317,11 @@ object RemoteServiceManager : PrivilegedServicePort {
     }
 
     override fun bind() {
+        if (AppShutdownCoordinator.isShuttingDown) {
+            ServiceBootLogger.event("BIND_SKIP_SHUTTING_DOWN")
+            Timber.i("Skipping RemoteService bind because app is shutting down")
+            return
+        }
         val access = RemoteAccessCoordinator.refresh()
         val backend = access.configuredBackend
         if (backend == RemoteBackend.ACCESSIBILITY) {
@@ -472,6 +500,56 @@ object RemoteServiceManager : PrivilegedServicePort {
         }
     }
 
+    /**
+     * 应用退出/闪退专用优雅关停：在有界时间内顺序停止任务、释放触点、拆除虚拟屏，
+     * 随后发送 oneway `destroy()` 并解绑主特权服务与 logcat 特权服务。
+     *
+     * 同步 IPC 放入独立有界守护线程执行，即使远端卡死在显示锁中，超时后仍立即发送
+     * `destroy()` 与本地解绑，绝不卡死停机协调器。
+     */
+    fun shutdownAndUnbind(remoteCallTimeoutMs: Long = DEFAULT_SHUTDOWN_REMOTE_TIMEOUT_MS) {
+        val service = serviceOrNull()
+        shutdownServiceAndUnbind(
+            service = service,
+            remoteCallTimeoutMs = remoteCallTimeoutMs,
+            unbindLocal = ::unbind,
+            unbindLogcat = LogcatServiceManager::unbind,
+        )
+    }
+
+    internal fun shutdownServiceAndUnbind(
+        service: RemoteService?,
+        remoteCallTimeoutMs: Long = DEFAULT_SHUTDOWN_REMOTE_TIMEOUT_MS,
+        unbindLocal: () -> Unit,
+        unbindLogcat: () -> Unit,
+    ) {
+        if (service != null) {
+            val budgetMs = remoteCallTimeoutMs.coerceAtLeast(50L)
+            val worker = Thread({
+                runCatching { service.stopRun() }
+                    .onFailure { Timber.w(it, "shutdown: remote stopRun failed") }
+                runCatching { service.cancelTouches() }
+                    .onFailure { Timber.w(it, "shutdown: remote cancelTouches failed") }
+                runCatching { service.stopVirtualDisplay() }
+                    .onFailure { Timber.w(it, "shutdown: remote stopVirtualDisplay failed") }
+            }, "remote-graceful-stop").apply {
+                isDaemon = true
+                start()
+            }
+            runCatching { worker.join(budgetMs) }
+            if (worker.isAlive) {
+                Timber.w("shutdown: remote pre-destroy calls exceeded %dms, proceeding to destroy()", budgetMs)
+            }
+            // oneway destroy 触发特权进程 ProcessExit.exit 兜底自毁
+            runCatching { service.destroy() }
+                .onFailure { Timber.w(it, "shutdown: remote destroy failed") }
+        }
+        runCatching(unbindLocal)
+            .onFailure { Timber.w(it, "shutdown: local unbind failed") }
+        runCatching(unbindLogcat)
+            .onFailure { Timber.w(it, "shutdown: logcat unbind failed") }
+    }
+
     private fun unbindIf(binder: IBinder) {
         synchronized(lock) {
             if (currentBinder.get() !== binder) return
@@ -496,6 +574,9 @@ object RemoteServiceManager : PrivilegedServicePort {
     }
 
     suspend fun getInstance(timeoutMs: Long? = null): RemoteService {
+        if (AppShutdownCoordinator.isShuttingDown) {
+            throw IllegalStateException("App is shutting down")
+        }
         serviceOrNull()?.let { return it }
 
         bind()
@@ -538,6 +619,10 @@ object RemoteServiceManager : PrivilegedServicePort {
     override suspend fun connect(): ServiceConnectResult = withContext(MaaDispatchers.IO) { connectOnIo() }
 
     private suspend fun connectOnIo(): ServiceConnectResult {
+        if (AppShutdownCoordinator.isShuttingDown) {
+            val backend = boundBackend ?: RemoteAccessCoordinator.configuredBackend()
+            return ServiceConnectResult.Failed(backend, IllegalStateException("App is shutting down"))
+        }
         ensureAccess()?.let { return it }
         val backend = boundBackend ?: RemoteAccessCoordinator.configuredBackend()
         return try {

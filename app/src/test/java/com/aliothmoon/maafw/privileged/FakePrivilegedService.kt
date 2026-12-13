@@ -254,6 +254,16 @@ open class FakePrivilegedService : RemoteService {
     var lastRunResultJsonByExecution: MutableMap<String, String> = mutableMapOf()
     override fun getLastRunResultJson(executionId: String?): String =
         executionId?.let { lastRunResultJsonByExecution[it] }.orEmpty()
+
+    var registeredClientDeathToken: IBinder? = null
+        private set
+    var registerClientDeathTokenCount: Int = 0
+        private set
+
+    override fun registerClientDeathToken(token: IBinder?) {
+        registerClientDeathTokenCount++
+        registeredClientDeathToken = token
+    }
 }
 
 /** [service] 为 null 即「特权进程没连上」，收尾路径要走这条 */

@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.mcp
 
+import com.aliothmoon.maafw.AppShutdownCoordinator
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.capability.CapabilityContext
 import com.aliothmoon.maafw.capability.CapabilityRegistry
@@ -65,6 +66,7 @@ class McpServerManager(
     },
 ) {
     private val started = AtomicBoolean(false)
+    private val runtimeStopped = AtomicBoolean(false)
     private val lifecycleMutex = Mutex()
     private val requestCounter = AtomicLong(0L)
     private val protocolHandler = McpProtocolHandler(registry, capabilityContext)
@@ -88,6 +90,7 @@ class McpServerManager(
 
     /** 幂等启动配置监听；建议在 Application `postCreate` 中调用一次。 */
     fun setup() {
+        if (runtimeStopped.get() || AppShutdownCoordinator.isShuttingDown) return
         if (!started.compareAndSet(false, true)) return
         observeJob = appScope.launch(MaaDispatchers.IO) {
             refreshLanAddressesInternal()
@@ -187,8 +190,12 @@ class McpServerManager(
         }
     }
 
-    /** 仅测试或进程清理使用：取消监听并关闭当前服务，不改动持久化 `enabled`。 */
-    fun shutdown() {
+    /**
+     * 应用退出或闪退时的运行期关停入口：立即关闭监听套接字并停止前台服务，
+     * 绝不改写持久化 `McpSettingsStore.enabled`，保证下次正常打开 App 保留原开关状态。
+     */
+    fun shutdownRuntime() {
+        runtimeStopped.set(true)
         observeJob?.cancel()
         observeJob = null
         started.set(false)
@@ -199,6 +206,12 @@ class McpServerManager(
         runCatching { serverToStop?.stop() }
         runCatching { foregroundBridge.stopForeground() }
         _runtimeState.update { it.copy(running = false, fgsActive = false, fgsDegraded = false) }
+        logInfo("MCP runtime server shut down (persisted enabled unchanged)")
+    }
+
+    /** 仅测试或进程清理使用：委托 [shutdownRuntime]，不改动持久化 `enabled`。 */
+    fun shutdown() {
+        shutdownRuntime()
     }
 
     private suspend fun reconcile(settings: McpSettings) = lifecycleMutex.withLock {
@@ -207,7 +220,7 @@ class McpServerManager(
         val tiers = settings.allowedTiers()
         val lanAddrs = runCatching { lanAddressProvider() }.getOrDefault(emptyList())
 
-        if (!settings.enabled) {
+        if (!settings.enabled || runtimeStopped.get() || AppShutdownCoordinator.isShuttingDown) {
             stopActiveServerLocked()
             runCatching { foregroundBridge.stopForeground() }
             _runtimeState.value = McpRuntimeState(
@@ -284,8 +297,8 @@ class McpServerManager(
             return@withLock
         }
 
-        // 防止 reconcile 启动期间并发触发 emergencyStop() 留下孤儿监听端口
-        if (!settingsStore.current().enabled) {
+        // 防止 reconcile 启动期间并发触发 emergencyStop() 或应用停机留下孤儿监听端口
+        if (!settingsStore.current().enabled || runtimeStopped.get() || AppShutdownCoordinator.isShuttingDown) {
             runCatching { server.stop() }
             runCatching { foregroundBridge.stopForeground() }
             return@withLock

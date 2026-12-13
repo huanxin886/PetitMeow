@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
+import com.aliothmoon.maafw.AppShutdownCoordinator
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.notification.NotificationCenter
 import com.aliothmoon.maafw.privileged.RemoteAccessPort
@@ -44,6 +45,7 @@ class ShizukuDownMonitor(
                 .map { it.shizukuAvailable }
                 .distinctUntilChanged()
                 .collect { available ->
+                    if (AppShutdownCoordinator.isShuttingDown) return@collect
                     if (available) {
                         seenAlive = true
                         disarm()
@@ -59,6 +61,7 @@ class ShizukuDownMonitor(
     fun armAfterBoot() = arm(afterBoot = true, BOOT_GRACE_MS)
 
     suspend fun check(afterBoot: Boolean) {
+        if (AppShutdownCoordinator.isShuttingDown) return
         val ready = withTimeoutOrNull(LOAD_TIMEOUT_MS) {
             appSettings.loaded.first { it }
             store.isLoaded.first { it }

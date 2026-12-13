@@ -23,8 +23,11 @@ import com.aliothmoon.maafw.log.AppLogWriter
 import com.aliothmoon.maafw.log.CrashHandler
 import com.aliothmoon.maafw.log.LogTreeHolder
 import com.aliothmoon.maafw.log.ProcessForensics
+import com.aliothmoon.maafw.mcp.McpControlBridgeService
 import com.aliothmoon.maafw.mcp.McpServerManager
 import com.aliothmoon.maafw.mcp.mcpModule
+import com.aliothmoon.maafw.service.AccessibilityHelperService
+import com.aliothmoon.maafw.service.RunForegroundService
 import com.aliothmoon.maafw.overlay.FloatingMinimapController
 import com.aliothmoon.maafw.overlay.OverlayController
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
@@ -55,6 +58,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.seconds
 import org.koin.android.ext.android.inject
@@ -79,7 +83,13 @@ class MaaFwApp : Application() {
         AppLocales.init(this)
         // 采集目录只需建一次；真正开不开由每轮开始时的开关决定
         DatasetCaptureBus.configure(filesDir)
-        CrashHandler().install()
+        CrashHandler(
+            onBeforeSystemCrash = { thread, throwable ->
+                AppShutdownCoordinator.emergencyShutdownOnCrash(
+                    reason = "uncaught_exception:${thread.name}:${throwable.javaClass.simpleName}",
+                )
+            },
+        ).install()
         val app = this
         val koin = startKoin {
             androidLogger(if (BuildConfig.DEBUG) Level.DEBUG else Level.NONE)
@@ -152,9 +162,44 @@ class MaaFwApp : Application() {
         // 同上：特权进程的死讯与重连都要看着
         koin.get<ProcessForensics>().start(koin.get(named<AppCoroutineScope>()))
         // 外部 MCP 控制桥默认关闭，setup() 仅订阅设置变更，未开启时不监听端口也不起 FGS
-        koin.get<McpServerManager>().setup()
+        val mcpServerManager = koin.get<McpServerManager>()
+        mcpServerManager.setup()
+        registerShutdownHooks(koin, mcpServerManager)
         // 进程级守护透明小地图浮窗隔离：切回无障碍或虚拟屏停止时（即使 Activity 在后台）立即撤窗
         observeFloatingMinimapIsolation(koin)
+    }
+
+    private fun registerShutdownHooks(koin: Koin, mcpServerManager: McpServerManager) {
+        val runnerPort = koin.get<RunnerPort>()
+        val overlayController = koin.get<OverlayController>()
+        val screenSaver = koin.get<ScreenSaverOverlayManager>()
+        val floatingMinimap = koin.get<FloatingMinimapController>()
+        AppShutdownCoordinator.registerRuntimeHooks(
+            AppShutdownCoordinator.RuntimeHooks(
+                stopRunner = {
+                    runCatching { AccessibilityHelperService.cancelActiveGestures() }
+                    runBlocking { runnerPort.stop() }
+                },
+                stopMcpRuntime = {
+                    mcpServerManager.shutdownRuntime()
+                },
+                shutdownRemote = { budgetMs ->
+                    RemoteServiceManager.shutdownAndUnbind(budgetMs)
+                },
+                stopOverlaysAndNotifications = {
+                    // 后台停机线程切回主线程撤除悬浮窗与屏保，避免在主线程 runBlocking 引发 Dispatchers.Main 死锁
+                    runBlocking(Dispatchers.Main.immediate) {
+                        runCatching { overlayController.hideAll() }
+                        runCatching { floatingMinimap.dismiss() }
+                        runCatching { screenSaver.hide() }
+                    }
+                },
+                stopForegroundServices = {
+                    McpControlBridgeService.stop(this)
+                    RunForegroundService.stop(this)
+                },
+            ),
+        )
     }
 
     private fun observeFloatingMinimapIsolation(koin: Koin) {
@@ -172,7 +217,10 @@ class MaaFwApp : Application() {
                 ) { backend, svcState, _ -> backend to svcState }
                     .collectLatest { (backend, svcState) ->
                         val mode = PetitAgentEnv.backendModeValue(backend)
-                        while (currentCoroutineContext().isActive && floatingMinimap.isShowing.value) {
+                        while (currentCoroutineContext().isActive &&
+                            !AppShutdownCoordinator.isShuttingDown &&
+                            floatingMinimap.isShowing.value
+                        ) {
                             val vdId = if (svcState == PrivilegedServiceState.Connected) {
                                 servicePort.callWithTimeout(2.seconds) { it.virtualDisplayId }
                                     ?: DefaultDisplayConfig.DISPLAY_NONE

@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import com.aliothmoon.maafw.AppShutdownCoordinator
 import com.aliothmoon.maafw.MainActivity
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.service.SpecialUseFgsGate
@@ -77,6 +78,13 @@ class McpControlBridgeService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Timber.i("McpControlBridgeService: task removed, initiating graceful shutdown")
+        AppShutdownCoordinator.shutdownForTaskRemoved("mcp_fgs_task_removed")
+        stopNow()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         observeJob = null
         serviceScope.cancel()
@@ -87,7 +95,7 @@ class McpControlBridgeService : Service() {
     }
 
     private fun shouldStayAlive(state: McpRuntimeState): Boolean =
-        state.running || settingsStore.current().enabled
+        !AppShutdownCoordinator.isShuttingDown && (state.running || settingsStore.current().enabled)
 
     private fun observeState() {
         if (observeJob?.isActive == true) return
@@ -200,6 +208,10 @@ class McpControlBridgeService : Service() {
          * 尝试启动保活前台服务；返回 `true` 表示请求已投递，`false` 表示被策略拒绝需降级。
          */
         fun start(context: Context): Boolean {
+            if (AppShutdownCoordinator.isShuttingDown) {
+                Timber.i("McpControlBridgeService: skipping FGS start during app shutdown")
+                return false
+            }
             if (SpecialUseFgsGate.isDenied(context)) {
                 Timber.w("McpControlBridgeService: specialUse appop denied, skip FGS")
                 return false

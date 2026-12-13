@@ -11,6 +11,7 @@ import android.os.IBinder
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import com.aliothmoon.maafw.AppShutdownCoordinator
 import com.aliothmoon.maafw.MainActivity
 import com.aliothmoon.maafw.accessibility.ScreenCaptureSession
 import com.aliothmoon.maafw.di.AppCoroutineScope
@@ -103,7 +104,7 @@ class RunForegroundService : Service() {
         // 必须先 startForeground 再判终态：慢一步就是 ForegroundServiceDidNotStartInTimeException
         val initial = runnerPort.state.value
         if (!startAsForeground(buildNotification(initial, recorder.liveUpdateStatus.value, recorder.authoritativeSnapshot.value))) return
-        if (!initial.phase.isBusy) {
+        if (AppShutdownCoordinator.isShuttingDown || !initial.phase.isBusy) {
             stopNow()
             return
         }
@@ -117,12 +118,19 @@ class RunForegroundService : Service() {
         if (!startAsForeground(buildNotification(snapshot, recorder.liveUpdateStatus.value, recorder.authoritativeSnapshot.value))) {
             return START_NOT_STICKY
         }
-        if (!snapshot.phase.isBusy) {
+        if (AppShutdownCoordinator.isShuttingDown || !snapshot.phase.isBusy) {
             stopNow()
         } else {
             observe()
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Timber.i("RunForegroundService: task removed, initiating graceful shutdown")
+        AppShutdownCoordinator.shutdownForTaskRemoved("run_fgs_task_removed")
+        stopNow()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
@@ -271,7 +279,7 @@ class RunForegroundService : Service() {
     private fun stopNow() {
         detachSafetyGuards()
         isMediaProjectionActive = false
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         releaseIslandGate()
         stopSelf()
     }
@@ -400,6 +408,10 @@ class RunForegroundService : Service() {
         private const val FOCUS_NOTIFICATION_ID_SLOTS = 20
 
         fun start(context: Context) {
+            if (AppShutdownCoordinator.isShuttingDown) {
+                Timber.i("RunForegroundService: skipping FGS start during app shutdown")
+                return
+            }
             if (SpecialUseFgsGate.isDenied(context)) {
                 Timber.w("RunForegroundService: specialUse appop denied, skip FGS start")
                 return
@@ -407,6 +419,13 @@ class RunForegroundService : Service() {
             runCatching {
                 context.startForegroundService(Intent(context, RunForegroundService::class.java))
             }.onFailure { Timber.w(it, "Failed to start foreground service") }
+        }
+
+        /** 仅由 [AppShutdownCoordinator] 在进程退出前兜底撤除运行前台服务。 */
+        fun stop(context: Context) {
+            runCatching {
+                context.stopService(Intent(context, RunForegroundService::class.java))
+            }.onFailure { Timber.w(it, "Failed to stop foreground service") }
         }
     }
 }

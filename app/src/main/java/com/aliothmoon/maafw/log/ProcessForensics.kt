@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.log
 
+import com.aliothmoon.maafw.AppShutdownCoordinator
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.RemoteService
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
@@ -36,6 +37,8 @@ internal class ProcessForensics(
             // 死讯到的时候服务面已经清掉了，pid 只能在连上时先记着
             var connectedPid: Int? = null
             servicePort.serviceState.collect { state ->
+                // 主动优雅停机期间特权进程会被正常销毁，绝不将其误记为异常死亡取证
+                if (AppShutdownCoordinator.isShuttingDown) return@collect
                 when (state) {
                     PrivilegedServiceState.Connected -> {
                         val service = servicePort.serviceOrNull() ?: return@collect

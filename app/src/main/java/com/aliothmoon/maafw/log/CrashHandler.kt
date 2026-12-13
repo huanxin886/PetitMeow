@@ -17,8 +17,10 @@ import java.util.Locale
  * 落在 `log/crash/`，跟着导出包一起交出去
  *
  */
-class CrashHandler : Thread.UncaughtExceptionHandler {
-    private val logDir = File(AppPaths.LOG_DIR, AppFiles.CRASH_DIR)
+class CrashHandler(
+    private val onBeforeSystemCrash: ((Thread, Throwable) -> Unit)? = null,
+    private val logDir: File = File(AppPaths.LOG_DIR, AppFiles.CRASH_DIR),
+) : Thread.UncaughtExceptionHandler {
     private var previous: Thread.UncaughtExceptionHandler? = null
 
     fun install() {
@@ -30,6 +32,8 @@ class CrashHandler : Thread.UncaughtExceptionHandler {
     override fun uncaughtException(thread: Thread, throwable: Throwable) {
         // 这里已经在崩溃路径上，任何一步再抛都会把现场彻底吃掉
         runCatching { write(report(thread, throwable)) }
+        // 落盘完成后再触发有界紧急停机清理，防止残留 MCP 监听端口、虚拟屏与特权进程
+        runCatching { onBeforeSystemCrash?.invoke(thread, throwable) }
         previous?.uncaughtException(thread, throwable)
     }
 
