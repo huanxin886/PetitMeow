@@ -136,9 +136,11 @@ android {
                 arguments += "-DANDROID_STL=c++_shared"
             }
         }
-        // 安全基线：非 debug 变体（含 release / nonMinifiedRelease / benchmarkRelease）一律禁用默认开启、锁定回环并置空密钥
+        // 安全基线：非 debug 变体（含 release / nonMinifiedRelease / benchmarkRelease）一律禁用默认开启、锁定回环、关闭写与虚拟屏控制档并置空密钥
         buildConfigField("boolean", "MCP_DEBUG_AUTO_ENABLE", "false")
         buildConfigField("boolean", "MCP_DEBUG_DEFAULT_LAN_OPT_IN", "false")
+        buildConfigField("boolean", "MCP_DEBUG_DEFAULT_ALLOW_CONFIG_WRITE", "false")
+        buildConfigField("boolean", "MCP_DEBUG_DEFAULT_ALLOW_VD_CONTROL", "false")
         buildConfigField("String", "MCP_DEBUG_DEFAULT_TOKEN", "\"\"")
     }
 
@@ -154,12 +156,16 @@ android {
             }
             buildConfigField("boolean", "MCP_DEBUG_AUTO_ENABLE", "true")
             buildConfigField("boolean", "MCP_DEBUG_DEFAULT_LAN_OPT_IN", "true")
+            buildConfigField("boolean", "MCP_DEBUG_DEFAULT_ALLOW_CONFIG_WRITE", "true")
+            buildConfigField("boolean", "MCP_DEBUG_DEFAULT_ALLOW_VD_CONTROL", "true")
             buildConfigField("String", "MCP_DEBUG_DEFAULT_TOKEN", "\"$mcpToken\"")
         }
         getByName("release") {
-            // 显式锁定 Release 变体：严禁默认开启 MCP、默认开放局域网或注入开发期默认密钥
+            // 显式锁定 Release 变体：严禁默认开启 MCP、默认开放局域网、默认放开配置写入/虚拟屏控制档或注入开发期默认密钥
             buildConfigField("boolean", "MCP_DEBUG_AUTO_ENABLE", "false")
             buildConfigField("boolean", "MCP_DEBUG_DEFAULT_LAN_OPT_IN", "false")
+            buildConfigField("boolean", "MCP_DEBUG_DEFAULT_ALLOW_CONFIG_WRITE", "false")
+            buildConfigField("boolean", "MCP_DEBUG_DEFAULT_ALLOW_VD_CONTROL", "false")
             buildConfigField("String", "MCP_DEBUG_DEFAULT_TOKEN", "\"\"")
         }
     }

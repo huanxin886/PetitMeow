@@ -160,17 +160,23 @@ class McpSettingsStore(
     private val defaultEnabled: Boolean = false,
     private val defaultBearerToken: String? = null,
     private val defaultLanOptIn: Boolean = false,
+    private val defaultAllowConfigWrite: Boolean = false,
+    private val defaultAllowVirtualDisplayControl: Boolean = false,
 ) {
     constructor(
         context: Context,
         defaultEnabled: Boolean = false,
         defaultBearerToken: String? = null,
         defaultLanOptIn: Boolean = false,
+        defaultAllowConfigWrite: Boolean = false,
+        defaultAllowVirtualDisplayControl: Boolean = false,
     ) : this(
         prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
         defaultEnabled = defaultEnabled,
         defaultBearerToken = defaultBearerToken,
         defaultLanOptIn = defaultLanOptIn,
+        defaultAllowConfigWrite = defaultAllowConfigWrite,
+        defaultAllowVirtualDisplayControl = defaultAllowVirtualDisplayControl,
     )
 
     private val lock = Any()
@@ -228,7 +234,7 @@ class McpSettingsStore(
     }
 
     private fun loadOrInitialize(): McpSettings = synchronized(lock) {
-        // 仅在尚未持久化对应键时采用注入默认值，确保用户手动关闭开关或局域网后重启不被覆写
+        // 仅在尚未持久化对应键时采用注入默认值，确保用户手动关闭开关、局域网或权限档后重启不被覆写
         val hasPersistedEnabled = prefs.contains(KEY_ENABLED)
         val enabled = if (hasPersistedEnabled) {
             prefs.getBoolean(KEY_ENABLED, defaultEnabled)
@@ -251,8 +257,18 @@ class McpSettingsStore(
         val bindHost = McpNetworkUtil.sanitizeBindHost(rawHost, lanOptIn)
         val rawPort = prefs.getInt(KEY_PORT, McpNetworkUtil.DEFAULT_PORT)
         val port = if (McpNetworkUtil.isValidPort(rawPort)) rawPort else McpNetworkUtil.DEFAULT_PORT
-        val allowWrite = prefs.getBoolean(KEY_ALLOW_CONFIG_WRITE, false)
-        val allowControl = prefs.getBoolean(KEY_ALLOW_VIRTUAL_DISPLAY_CONTROL, false)
+        val hasPersistedAllowWrite = prefs.contains(KEY_ALLOW_CONFIG_WRITE)
+        val allowWrite = if (hasPersistedAllowWrite) {
+            prefs.getBoolean(KEY_ALLOW_CONFIG_WRITE, defaultAllowConfigWrite)
+        } else {
+            defaultAllowConfigWrite
+        }
+        val hasPersistedAllowControl = prefs.contains(KEY_ALLOW_VIRTUAL_DISPLAY_CONTROL)
+        val allowControl = if (hasPersistedAllowControl) {
+            prefs.getBoolean(KEY_ALLOW_VIRTUAL_DISPLAY_CONTROL, defaultAllowVirtualDisplayControl)
+        } else {
+            defaultAllowVirtualDisplayControl
+        }
 
         val storedToken = prefs.getString(KEY_BEARER_TOKEN, null)
         val tokenNeedsPersist = !McpTokenCodec.isValidToken(storedToken)
@@ -275,6 +291,8 @@ class McpSettingsStore(
         if (!hasPersistedEnabled ||
             !hasPersistedLanOptIn ||
             !hasPersistedBindHost ||
+            !hasPersistedAllowWrite ||
+            !hasPersistedAllowControl ||
             tokenNeedsPersist ||
             rawHost != bindHost ||
             rawPort != port

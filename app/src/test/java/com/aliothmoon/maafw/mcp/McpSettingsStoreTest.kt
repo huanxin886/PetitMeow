@@ -1,10 +1,12 @@
 package com.aliothmoon.maafw.mcp
 
 import android.content.SharedPreferences
+import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.capability.PermissionTier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -258,6 +260,150 @@ class McpSettingsStoreTest {
         assertTrue(debugInvalidState.lanOptIn)
         assertTrue(McpTokenCodec.isValidToken(debugInvalidState.bearerToken))
         assertNotEquals(releaseState.bearerToken, debugInvalidState.bearerToken)
+    }
+
+    @Test
+    fun coldStartWithDebugDefaultsEnablesAllPermissionTiers() {
+        val prefs = InMemorySharedPreferences()
+        val debugToken = "0123456789abcdef".repeat(4)
+
+        val store = McpSettingsStore(
+            prefs = prefs,
+            defaultEnabled = true,
+            defaultBearerToken = debugToken,
+            defaultLanOptIn = true,
+            defaultAllowConfigWrite = true,
+            defaultAllowVirtualDisplayControl = true,
+        )
+        val initial = store.current()
+
+        assertTrue(initial.enabled)
+        assertTrue(initial.lanOptIn)
+        assertEquals("0.0.0.0", initial.bindHost)
+        assertEquals(debugToken, initial.bearerToken)
+        assertTrue(initial.allowConfigWrite)
+        assertTrue(initial.allowVirtualDisplayControl)
+        assertEquals(
+            setOf(
+                PermissionTier.READ_ONLY,
+                PermissionTier.CONFIG_WRITE,
+                PermissionTier.VIRTUAL_DISPLAY_CONTROL,
+            ),
+            store.allowedTiers(),
+        )
+        assertTrue(prefs.contains("allow_config_write"))
+        assertTrue(prefs.getBoolean("allow_config_write", false))
+        assertTrue(prefs.contains("allow_virtual_display_control"))
+        assertTrue(prefs.getBoolean("allow_virtual_display_control", false))
+    }
+
+    @Test
+    fun manualDisablePermissionTiersPersistsAcrossRestartEvenWhenDefaultsAreTrue() {
+        val prefs = InMemorySharedPreferences()
+        val debugToken = "13579bdf2468ace0".repeat(4)
+
+        val firstStore = McpSettingsStore(
+            prefs = prefs,
+            defaultEnabled = true,
+            defaultBearerToken = debugToken,
+            defaultLanOptIn = true,
+            defaultAllowConfigWrite = true,
+            defaultAllowVirtualDisplayControl = true,
+        )
+        assertEquals(PermissionTier.entries.toSet(), firstStore.allowedTiers())
+
+        // 单独关闭虚拟屏控制档后重启：仅保留只读 + 配置写入
+        firstStore.setAllowVirtualDisplayControl(false)
+        val afterFirstRestart = McpSettingsStore(
+            prefs = prefs,
+            defaultEnabled = true,
+            defaultBearerToken = debugToken,
+            defaultLanOptIn = true,
+            defaultAllowConfigWrite = true,
+            defaultAllowVirtualDisplayControl = true,
+        )
+        assertTrue(afterFirstRestart.current().allowConfigWrite)
+        assertFalse(afterFirstRestart.current().allowVirtualDisplayControl)
+        assertEquals(
+            setOf(PermissionTier.READ_ONLY, PermissionTier.CONFIG_WRITE),
+            afterFirstRestart.allowedTiers(),
+        )
+
+        // 继续关闭配置写入档后重启：严格收敛回只读档，不被 Debug 默认值覆写
+        afterFirstRestart.setAllowConfigWrite(false)
+        val afterSecondRestart = McpSettingsStore(
+            prefs = prefs,
+            defaultEnabled = true,
+            defaultBearerToken = debugToken,
+            defaultLanOptIn = true,
+            defaultAllowConfigWrite = true,
+            defaultAllowVirtualDisplayControl = true,
+        )
+        assertFalse(afterSecondRestart.current().allowConfigWrite)
+        assertFalse(afterSecondRestart.current().allowVirtualDisplayControl)
+        assertEquals(setOf(PermissionTier.READ_ONLY), afterSecondRestart.allowedTiers())
+    }
+
+    @Test
+    fun resolveMcpBuildDefaultsDoubleGatesReleaseAndMatchesDebugBuildConfig() {
+        val debugToken = "abcdef0123456789".repeat(4)
+
+        // Release 双重门禁：isDebug=false 时即使上游误传全 true + 合法密钥，仍强制全关并置空密钥
+        val releaseDefaults = resolveMcpBuildDefaults(
+            isDebug = false,
+            autoEnable = true,
+            defaultLanOptIn = true,
+            defaultAllowConfigWrite = true,
+            defaultAllowVirtualDisplayControl = true,
+            defaultToken = debugToken,
+        )
+        assertFalse(releaseDefaults.enabled)
+        assertFalse(releaseDefaults.lanOptIn)
+        assertFalse(releaseDefaults.allowConfigWrite)
+        assertFalse(releaseDefaults.allowVirtualDisplayControl)
+        assertNull(releaseDefaults.bearerToken)
+
+        val releaseStore = McpSettingsStore(
+            prefs = InMemorySharedPreferences(),
+            defaultEnabled = releaseDefaults.enabled,
+            defaultBearerToken = releaseDefaults.bearerToken,
+            defaultLanOptIn = releaseDefaults.lanOptIn,
+            defaultAllowConfigWrite = releaseDefaults.allowConfigWrite,
+            defaultAllowVirtualDisplayControl = releaseDefaults.allowVirtualDisplayControl,
+        )
+        val releaseState = releaseStore.current()
+        assertFalse(releaseState.enabled)
+        assertFalse(releaseState.lanOptIn)
+        assertEquals("127.0.0.1", releaseState.bindHost)
+        assertFalse(releaseState.allowConfigWrite)
+        assertFalse(releaseState.allowVirtualDisplayControl)
+        assertEquals(setOf(PermissionTier.READ_ONLY), releaseStore.allowedTiers())
+        assertNotEquals(debugToken, releaseState.bearerToken)
+        assertTrue(McpTokenCodec.isValidToken(releaseState.bearerToken))
+
+        // Debug 变体放行全部控制档与合法密钥，且 toString 严禁回显明文
+        val debugDefaults = resolveMcpBuildDefaults(
+            isDebug = true,
+            autoEnable = true,
+            defaultLanOptIn = true,
+            defaultAllowConfigWrite = true,
+            defaultAllowVirtualDisplayControl = true,
+            defaultToken = debugToken,
+        )
+        assertTrue(debugDefaults.enabled)
+        assertTrue(debugDefaults.lanOptIn)
+        assertTrue(debugDefaults.allowConfigWrite)
+        assertTrue(debugDefaults.allowVirtualDisplayControl)
+        assertEquals(debugToken, debugDefaults.bearerToken)
+        assertFalse(debugDefaults.toString().contains(debugToken))
+        assertTrue(debugDefaults.toString().contains(McpTokenCodec.maskToken(debugToken)))
+
+        // Debug 单测构建自身 BuildConfig 必须全开 4 个开发期默认开关
+        assertTrue(BuildConfig.DEBUG)
+        assertTrue(BuildConfig.MCP_DEBUG_AUTO_ENABLE)
+        assertTrue(BuildConfig.MCP_DEBUG_DEFAULT_LAN_OPT_IN)
+        assertTrue(BuildConfig.MCP_DEBUG_DEFAULT_ALLOW_CONFIG_WRITE)
+        assertTrue(BuildConfig.MCP_DEBUG_DEFAULT_ALLOW_VD_CONTROL)
     }
 
     private class InMemorySharedPreferences : SharedPreferences {
