@@ -493,11 +493,15 @@ std::pair<double, double> estimate_inland_shift_720(const ImageView& prev_bgr,
     return {static_cast<double>(best_dx) * 8.0, static_cast<double>(best_dy) * 8.0};
 }
 
-// 严格剔除海面掩膜、角色模型中心与左右 HUD 按钮后的纯陆地帧间平均绝对差 (MAD)，
-// 彻底免疫海浪翻滚伪运动导致的左摇杆断触原地罚站。
+// 严格剔除海面掩膜、角色模型中心与左右镜像 HUD 按钮后的纯陆地帧间平均绝对差 (MAD)，
+// 彻底免疫海浪翻滚伪运动与左右 HUD 面积差导致的非对称运动衰减。
 double inland_ground_motion_mad(const ImageView& prev_bgr,
                                 const ImageView& cur_bgr,
-                                const ImageView& water_mask_small) {
+                                const ImageView& water_mask_small,
+                                bool* out_valid = nullptr) {
+    if (out_valid != nullptr) {
+        *out_valid = false;
+    }
     if (prev_bgr.empty() || cur_bgr.empty() || prev_bgr.width() != cur_bgr.width() ||
         prev_bgr.height() != cur_bgr.height() || prev_bgr.channels() < 3 || cur_bgr.channels() < 3) {
         return 10.0;
@@ -516,10 +520,10 @@ double inland_ground_motion_mad(const ImageView& prev_bgr,
         const std::uint8_t* rb = cur_bgr.row(y);
         const int my = (mh > 0) ? std::clamp((y * mh) / std::max(1, h), 0, mh - 1) : -1;
         for (int gx = 0; gx < 18; ++gx) {
-            const int pct_x = 14 + gx * 4; // x ∈ [14%, 82%]
-            // 屏蔽左下摇杆区 (x<=33%, y>=48%)、右侧抛竿/工具钮 (x>=73%, y>=34%) 与角色躯干区 (42%..58%, 40%..76%)
-            if (pct_x <= 33 && pct_y >= 48) continue;
-            if (pct_x >= 73 && pct_y >= 34) continue;
+            const int pct_x = 16 + gx * 4; // x ∈ [16%, 84%] 严格左右对称采样
+            // 左右镜像屏蔽四角 HUD 区（下角 x<=33% 或 x>=67% 且 y>=48%，上角 x<=27% 或 x>=73% 且 y<=34%）与角色躯干区
+            if ((pct_x <= 33 || pct_x >= 67) && pct_y >= 48) continue;
+            if ((pct_x <= 27 || pct_x >= 73) && pct_y <= 34) continue;
             if (pct_x >= 42 && pct_x <= 58 && pct_y >= 40 && pct_y <= 76) continue;
 
             const int x = std::clamp((w * pct_x) / 100, 0, w - 1);
@@ -545,7 +549,25 @@ double inland_ground_motion_mad(const ImageView& prev_bgr,
             ++cnt;
         }
     }
-    return (cnt >= 12) ? (sum_d / static_cast<double>(cnt)) : 10.0;
+    if (cnt >= 12) {
+        if (out_valid != nullptr) {
+            *out_valid = true;
+        }
+        return sum_d / static_cast<double>(cnt);
+    }
+    return 10.0;
+}
+
+// 绕障与归岸对称运动估计：在常规 coastal_scene_motion 之外融合严格左右镜像的纯陆地 MAD，
+// 防止海在右侧时因左 HUD 遮挡半数采样窗而把正常绕桥移动误判为卡滞中止；真静止时两者均为 0。
+double symmetric_bypass_scene_motion(const ImageView& prev_bgr,
+                                     const ImageView& cur_bgr,
+                                     OceanSide side,
+                                     const ImageView& water_mask_small = {}) {
+    const double base_mot = coastal_scene_motion(prev_bgr, cur_bgr, side);
+    bool land_ok = false;
+    const double land_mot = inland_ground_motion_mad(prev_bgr, cur_bgr, water_mask_small, &land_ok);
+    return land_ok ? std::max(base_mot, land_mot) : base_mot;
 }
 
 void append_radiant_summary(PatrolFishingResult& res) {
@@ -1749,10 +1771,12 @@ GuardWalkStatus walk_coastal_guarded(TaskContext& ctx,
             last_jump_s = ctx.clock->now_s();
             stall_cnt = 0;
         }
+        Image motion_water_mask;
         if (stop_on_ocean || stop_on_front_ocean || stop_on_shore_lane || stop_if_ocean_lost ||
             stop_on_pier || stop_on_inland_terrain) {
             const CoastalSceneSegment scene = segment_coastal_scene(fv, seg_ai, ctx.mapper);
             const OceanSegmentResult& oc = scene.ocean;
+            motion_water_mask = oc.mask_small.clone();
             const Image& pier_mask = scene.pier_mask_small;
             if (stop_on_pier) {
                 const PierObstacleState pst = analyze_pier_obstacle(pier_mask.view());
@@ -1803,7 +1827,7 @@ GuardWalkStatus walk_coastal_guarded(TaskContext& ctx,
             }
         }
         if (!prev_f.empty()) {
-            if (coastal_scene_motion(prev_f.view(), fv, side) < 1.25) {
+            if (symmetric_bypass_scene_motion(prev_f.view(), fv, side, motion_water_mask.view()) < 1.25) {
                 if (++stall_cnt >= stall_confirm_ticks) {
                     if (out_elapsed_s) *out_elapsed_s = elapsed;
                     return GuardWalkStatus::Stalled;
@@ -2369,10 +2393,10 @@ bool bypass_pier_obstacle(TaskContext& ctx,
     } exit_guard{stick};
 
     if (continuous_sprint_active && !ctx.should_stop()) {
-        // 进入木码头绕行前先短暂松杆断开疾跑惯性，防止高移速斜推直接冲穿沙滩走廊。
+        // 进入木码头绕行前先松杆并等待足够帧间间隔以可靠退出疾跑态，防止高移速斜推冲穿沙滩走廊。
         stick.release_move(TouchReleaseReason::Interact);
         stick.set_sprinting_state(false);
-        ctx.clock->sleep_s(0.06);
+        ctx.clock->sleep_s(0.12);
         if (ctx.should_stop() || ctx.clock->now_s() >= deadline) {
             return false;
         }
@@ -2449,7 +2473,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
                 break;
             }
             if (!prev_b.empty()) {
-                if (coastal_scene_motion(prev_b.view(), bv, side) < 1.1) {
+                if (symmetric_bypass_scene_motion(prev_b.view(), bv, side, sc_b.ocean.mask_small.view()) < 1.1) {
                     if (++back_stalls >= 3) {
                         break;
                     }
@@ -2511,8 +2535,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
         return false;
     };
 
-    const double max_blind_inland_s =
-        ((initial_near_feet_px >= 12000) ? 3.8 : 2.4) * (continuous_sprint_active ? 0.85 : 1.0);
+    const double base_blind_inland_s = (initial_near_feet_px >= 12000) ? 4.2 : 2.4;
 
     while (!ctx.should_stop() && ctx.clock->now_s() < phase1_deadline) {
         auto cap = ctx.frames->capture();
@@ -2528,7 +2551,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
         const PierObstacleState p_st = analyze_pier_obstacle(sc.pier_mask_small.view());
 
         if (!prev_f.empty()) {
-            const double mot = coastal_scene_motion(prev_f.view(), fv, side);
+            const double mot = symmetric_bypass_scene_motion(prev_f.view(), fv, side, oc.mask_small.view());
             if (prev_moving_forward && mot >= 1.1) {
                 forward_s += dt;
             }
@@ -2552,15 +2575,31 @@ bool bypass_pier_obstacle(TaskContext& ctx,
             return abort_backoff(/*hit_inland_boundary=*/true);
         }
 
+        // 视野内仍清晰可见木栈桥时允许完整绕出宽坡道（上限 4.2s，受实时草地早停严格兜底）；码头已不可见时严守 2.4s。
+        const double max_blind_inland_s = (p_st.total_px >= 3500) ? std::max(base_blind_inland_s, 4.2)
+                                                                  : base_blind_inland_s;
+
         // 先校验深入内陆丢海中止，避免 ocean_ratio < 0.03 时木码头分割置空误判为已越过码头。
         if ((prev_shifting_inland && inland_moved_s >= max_blind_inland_s && oc.ocean_ratio < 0.03) ||
             stall_cnt >= 14) {
             return abort_backoff(/*hit_inland_boundary=*/false);
         }
 
+        double clearance_px = 999.0;
+        if (side == OceanSide::Left && p_st.pier_right_x_720.has_value()) {
+            clearance_px = 640.0 - *p_st.pier_right_x_720;
+        } else if (side == OceanSide::Right && p_st.pier_left_x_720.has_value()) {
+            clearance_px = *p_st.pier_left_x_720 - 640.0;
+        }
+
+        const bool wide_side_cleared =
+            (p_st.total_px >= 3500 && clearance_px >= 140.0 && !p_st.blocking_center &&
+             p_st.ahead_px < 4000 && p_st.near_feet_px < 2500 &&
+             p_st.pier_top_y_720.value_or(0.0) >= 360.0);
         const bool pier_visibly_behind =
             (p_st.total_px >= 3500 && !is_pier_in_side_front(p_st) &&
-             p_st.pier_top_y_720.value_or(0.0) >= 420.0);
+             p_st.pier_top_y_720.value_or(0.0) >= 420.0) ||
+            wide_side_cleared;
         const bool exited_after_pass =
             (!is_pier_in_side_front(p_st) &&
              (seen_pier_beside || forward_s >= 0.22 || p_st.total_px < 3500));
@@ -2570,12 +2609,6 @@ bool bypass_pier_obstacle(TaskContext& ctx,
             break;
         }
 
-        double clearance_px = 999.0;
-        if (side == OceanSide::Left && p_st.pier_right_x_720.has_value()) {
-            clearance_px = 640.0 - *p_st.pier_right_x_720;
-        } else if (side == OceanSide::Right && p_st.pier_left_x_720.has_value()) {
-            clearance_px = *p_st.pier_left_x_720 - 640.0;
-        }
         // 提前在侧隙 <62px 启动斜前内陆滑行绕开坡道尖端，避免先顶进桥底再硬拉。
         shifting_inland = (clearance_px < 62.0) || (shifting_inland && clearance_px < 75.0);
         // 宽木坡道横亘前方（clearance <= -220 且底部 y >= 240）或斜绕连续卡顿 >=2 拍时，
@@ -2615,6 +2648,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
     const double phase2_deadline = std::min(deadline, phase2_start + 6.5);
     int ret_stall = 0;
     double last_ocean_ratio = 0.0;
+    bool last_pier_sf = true;
     prev_f = {};
 
     while (!ctx.should_stop() && ctx.clock->now_s() < phase2_deadline) {
@@ -2634,6 +2668,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
         const Image& pm = sc.pier_mask_small;
         const PierObstacleState p_st = analyze_pier_obstacle(pm.view());
         const bool pier_sf = is_pier_in_side_front(p_st);
+        last_pier_sf = pier_sf || p_st.in_no_go_zone;
 
         Image surf_mask;
         ImageView ret_mask_v = oc.mask_small.view();
@@ -2657,19 +2692,20 @@ bool bypass_pier_obstacle(TaskContext& ctx,
             return true;
         }
 
+        const double seaward_angle = (side == OceanSide::Left) ? VirtualJoystick::kPi : 0.0;
         double move_angle = fwd_angle;
         double cam_nudge = 0.0;
         if (!pier_sf) {
-            // 过桥后保持斜前向海 (forward + seaward) 平滑切回湿沙滩水线，镜头不乱拧以免错位。
-            move_angle = fwd_seaward_angle;
+            // 过桥后若暂时完全失去海面视野（宽沙滩盲区），先纯向海快切找回海岸线，见海后再斜前向海平滑贴回水线。
+            move_angle = (ca.ocean_ratio < 0.05) ? seaward_angle : fwd_seaward_angle;
             cam_nudge = (ca.ocean_ratio < 0.025) ? (-inland_cam_sign * 6.0) : 0.0;
         }
         advance_bypass_step(move_angle, cam_nudge);
 
         if (!prev_f.empty() && (ctx.clock->now_s() - phase2_start) >= 0.30) {
-            if (coastal_scene_motion(prev_f.view(), fv, side) < 1.25) {
+            if (symmetric_bypass_scene_motion(prev_f.view(), fv, side, oc.mask_small.view()) < 1.25) {
                 if (++ret_stall >= 5) {
-                    if (last_ocean_ratio >= 0.08) {
+                    if (!last_pier_sf && last_ocean_ratio >= 0.08) {
                         return true;
                     }
                     break;
@@ -2681,7 +2717,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
         prev_f = std::move(cur_frame);
     }
 
-    if (!ctx.should_stop() && last_ocean_ratio >= 0.08) {
+    if (!ctx.should_stop() && !last_pier_sf && last_ocean_ratio >= 0.08) {
         return true;
     }
     if (!ctx.should_stop() && inland_moved_s >= 0.35) {
@@ -2979,7 +3015,7 @@ bool return_seaward_after_bypass(TaskContext& ctx,
                 break;
             }
             if (!prev_f.empty() && (ctx.clock->now_s() - t0) >= 0.10) {
-                if (coastal_scene_motion(prev_f.view(), fv, side) < 1.25) {
+                if (symmetric_bypass_scene_motion(prev_f.view(), fv, side, sc.ocean.mask_small.view()) < 1.25) {
                     if (++stall_cnt >= 3) {
                         stalled_out = true;
                         break;
@@ -3010,7 +3046,7 @@ bool return_seaward_after_bypass(TaskContext& ctx,
         (void)stick.step_move(move_ang, 1.0, 0.12, /*release_after=*/false);
         nav::record_kinematic_step(nav, move_ang, 1.0, 0.12);
         if (!prev_f.empty() && (ctx.clock->now_s() - t0) >= 0.25) {
-            if (coastal_scene_motion(prev_f.view(), fv, side) < 1.25) {
+            if (symmetric_bypass_scene_motion(prev_f.view(), fv, side, sc.ocean.mask_small.view()) < 1.25) {
                 if (++stall_cnt >= 3) {
                     stalled_out = true;
                     break;
@@ -5011,10 +5047,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             (void)stick.tap_slot("jump_button", 0.04);
         }
 
-        // 2b. 木码头禁区主动斜前绕障与浅水安全移交（连续 2 帧确认，并支持已踩坡道先斜退下坡；绝不放宽码头禁区阈值）。
+        // 2b. 木码头禁区主动斜前绕障与浅水安全移交（常规连续 2 帧确认；近脚或前方大面积明确木桥立即触发防疾跑踩坡）。
         if ((s3_dec.pier_in_no_go_zone || pier_state.detected) && side != OceanSide::None &&
             now >= pier_bypass_cooldown_until) {
-            if (++pier_seen_ticks >= 2) {
+            const bool urgent_pier = (pier_state.near_feet_px >= 2500) || (pier_state.ahead_px >= 48000);
+            pier_seen_ticks = urgent_pier ? std::max(2, pier_seen_ticks + 1) : (pier_seen_ticks + 1);
+            if (pier_seen_ticks >= 2) {
                 pier_seen_ticks = 0;
                 stick.release_camera(TouchReleaseReason::Interact);
                 stick.release_move(TouchReleaseReason::Interact);
@@ -5716,11 +5754,21 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 const double throttle = 1.0;
                 // 若脚边已紧贴白浪/浅水真实水岸线 (guard_ocean_dist_px <= 80px)，不再叠向海横偏角，避免斜磨水线碰撞体。
                 const bool surf_shore_close = (guard_ocean_dist_px <= 80.0);
+                const bool pier_first_tick_evade =
+                    (pier_seen_ticks > 0) && (now >= pier_bypass_cooldown_until) &&
+                    (s3_dec.pier_in_no_go_zone || pier_state.detected) && side != OceanSide::None;
                 const bool use_s3_shore_angle =
                     !pier_ahead && !boulder_ahead &&
                     ((s3_dec.should_converge_seaward && !surf_shore_close) || s3_dec.too_close_to_water);
                 const double desired_walk_angle =
-                    use_s3_shore_angle ? s3_dec.recommended_move_angle_rad : (-VirtualJoystick::kPi * 0.5);
+                    pier_first_tick_evade
+                        ? s3_dec.recommended_move_angle_rad
+                        : (use_s3_shore_angle ? s3_dec.recommended_move_angle_rad : (-VirtualJoystick::kPi * 0.5));
+                if (pier_first_tick_evade && sprint_state.last_visual_sprinting && stick.is_move_held()) {
+                    // 首帧探测到前方木码头且正处于疾跑态时，先断开疾跑惯性再按对称避桥角切出，防止右海高移速冲上坡道。
+                    stick.release_move(TouchReleaseReason::Interact);
+                    sync_sprint_rearm_on_stick_drop();
+                }
                 const bool sprint_ocean_ok =
                     (coast.ocean_ratio >= 0.08) || (scene.on_tidal_flat && coast.ocean_ratio >= 0.04);
                 const bool allow_sprint_now =

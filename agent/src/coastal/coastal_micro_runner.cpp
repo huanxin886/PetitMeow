@@ -663,6 +663,7 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
     int quick_stall_streak = 0;
     int ocean_lost_streak = 0;
     int idle_cam_ticks = 0;
+    bool pier_bypass_active = false;
     bool pier_passed_apex = false;
     Image prev_frame;
 
@@ -742,7 +743,8 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
             pier_small = segment_wooden_pier(frame.view(), ocean_seg.mask_small.view());
         }
 
-        const Image steer_mask = extend_ocean_with_surf(frame.view(), ocean_seg.mask_small.view(), pier_small.view());
+        const Image raw_steer_mask = extend_ocean_with_surf(frame.view(), ocean_seg.mask_small.view(), pier_small.view());
+        const Image steer_mask = CoastalContourTracker::apply_mobile_hud_mask(raw_steer_mask.view(), ctx.mapper);
         const PierObstacleState pier_state = analyze_pier_obstacle(pier_small.view());
 
         // 3. 钓鱼模式（patrol_only=true 时完全跳过，保持正常钓鱼既有逻辑不变）。
@@ -912,14 +914,17 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
         }
         ocean_lost_streak = 0;
 
-        // 6. 木栈桥绕行（保持连续外圈持杆不断触）。
-        if (pier_state.detected && dec.ocean_side != OceanSide::None) {
-            const MaskPierBypassStep pstep = compute_mask_pier_bypass_step(
-                dec.ocean_side, pier_state, dec.coast, pier_passed_apex);
+        // 6. 木栈桥绕行（保持连续外圈持杆不断触，覆盖 in_no_go_zone 并在绕过顶角后完整跑完归岸移交）。
+        const bool pier_in_hazard = pier_state.in_no_go_zone || pier_state.detected;
+        if ((pier_in_hazard || pier_bypass_active) && dec.ocean_side != OceanSide::None) {
+            pier_bypass_active = true;
             if (!is_pier_in_side_front(pier_state)) {
                 pier_passed_apex = true;
             }
+            const MaskPierBypassStep pstep = compute_mask_pier_bypass_step(
+                dec.ocean_side, pier_state, dec.coast, pier_passed_apex);
             if (pstep.stage == MaskPierBypassStage::HandedOffToPatrol) {
+                pier_bypass_active = false;
                 pier_passed_apex = false;
                 ++res.obstacle_bypasses;
                 res.outcome = CoastalMicroOutcome::ObstacleCleared;

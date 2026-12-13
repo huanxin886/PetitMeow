@@ -176,7 +176,7 @@ std::vector<ContourChain> extract_shore_chains(const std::vector<float>& dist,
         if (x < 0 || x >= sw || y < 0 || y >= sh) {
             return false;
         }
-        return dist[static_cast<std::size_t>(y * sw + x)] >= d_thr;
+        return dist[static_cast<std::size_t>(y * sw + x)] >= d_thr + 0.5f;
     };
 
     // 方向编码：0=Right(+1,0), 1=Down(0,+1), 2=Left(-1,0), 3=Up(0,-1)，保证前景位于有向边右侧。
@@ -336,6 +336,220 @@ double wrap_angle_deg(double deg) {
     return a - 180.0;
 }
 
+double sample_dist_bilinear(const std::vector<float>& dist, int sw, int sh, double x, double y) {
+    const double cx = std::clamp(x, 0.0, static_cast<double>(sw - 1));
+    const double cy = std::clamp(y, 0.0, static_cast<double>(sh - 1));
+    const int x0 = static_cast<int>(std::floor(cx));
+    const int y0 = static_cast<int>(std::floor(cy));
+    const int x1 = std::min(sw - 1, x0 + 1);
+    const int y1 = std::min(sh - 1, y0 + 1);
+    const double fx = cx - static_cast<double>(x0);
+    const double fy = cy - static_cast<double>(y0);
+    const double d00 = static_cast<double>(dist[static_cast<std::size_t>(y0 * sw + x0)]);
+    const double d10 = static_cast<double>(dist[static_cast<std::size_t>(y0 * sw + x1)]);
+    const double d01 = static_cast<double>(dist[static_cast<std::size_t>(y1 * sw + x0)]);
+    const double d11 = static_cast<double>(dist[static_cast<std::size_t>(y1 * sw + x1)]);
+    const double top = d00 * (1.0 - fx) + d10 * fx;
+    const double bot = d01 * (1.0 - fx) + d11 * fx;
+    return top * (1.0 - fy) + bot * fy;
+}
+
+// 补全被移动端左上 HUD 矩形 (x < 335, y < 245 @720p) 截断的木码头坡道掩膜：
+// 仅当左上 HUD 内部完全为空且木码头实心主体紧贴其右/下边界时，按贴边包络保守还原被遮挡区域，
+// 消除海在右侧时内陆木坡道被左上 HUD 吃掉导致的触发偏晚、侧隙高估与 2D 轮廓穿桥缺口。
+Image complete_hud_occluded_pier_mask(const ImageView& pier_mask) {
+    if (pier_mask.empty() || pier_mask.channels() != 1) {
+        return {};
+    }
+    const int w = pier_mask.width();
+    const int h = pier_mask.height();
+    if (w < 64 || h < 48) {
+        return {};
+    }
+    const double sx = static_cast<double>(w) / 1280.0;
+    const double sy = static_cast<double>(h) / 720.0;
+    const int top_y = std::clamp(static_cast<int>(std::lround(90.0 * sy)), 0, h - 1);
+    const int tl_x = std::clamp(static_cast<int>(std::lround(335.0 * sx)), 1, w - 1);
+    const int tl_y = std::clamp(static_cast<int>(std::lround(245.0 * sy)), top_y + 1, h - 1);
+
+    // 若左上 HUD 内部已有任意非零码头像素，说明输入未经移动端 HUD 挖空，原样保持零改动。
+    if (count_nonzero(pier_mask, Rect{0, top_y, tl_x, tl_y - top_y}) > 0) {
+        return {};
+    }
+
+    int right_hits = 0;
+    int ry_min = tl_y;
+    int ry_max = -1;
+    const int rx_end = std::min(w, tl_x + 3);
+    for (int y = top_y; y < tl_y; ++y) {
+        const std::uint8_t* row = pier_mask.row(y);
+        bool hit = false;
+        for (int x = tl_x; x < rx_end; ++x) {
+            if (row[x] != 0) {
+                hit = true;
+                break;
+            }
+        }
+        if (hit) {
+            ++right_hits;
+            ry_min = std::min(ry_min, y);
+            ry_max = std::max(ry_max, y);
+        }
+    }
+
+    int bottom_hits = 0;
+    int bx_min = tl_x;
+    int bx_max = -1;
+    const int by_end = std::min(h, tl_y + 3);
+    for (int x = 0; x < tl_x; ++x) {
+        bool hit = false;
+        for (int y = tl_y; y < by_end; ++y) {
+            if (pier_mask.row(y)[x] != 0) {
+                hit = true;
+                break;
+            }
+        }
+        if (hit) {
+            ++bottom_hits;
+            bx_min = std::min(bx_min, x);
+            bx_max = std::max(bx_max, x);
+        }
+    }
+
+    const int min_corner_r = std::max(4, h / 36);
+    const int min_corner_b = std::max(4, w / 40);
+    const int min_edge_only = std::max(8, h / 18);
+
+    int fill_x0 = 0;
+    int fill_x1 = 0;
+    int fill_y0 = 0;
+    int fill_y1 = 0;
+    if (right_hits >= min_corner_r && bottom_hits >= min_corner_b) {
+        // 码头斜坡同时跨越左上 HUD 的右边界与下边界：按真实贴边区间还原被遮挡坡道包络。
+        fill_x0 = (bx_min <= 2) ? 0 : bx_min;
+        fill_x1 = tl_x;
+        fill_y0 = ry_min;
+        fill_y1 = tl_y;
+    } else if (right_hits >= min_edge_only) {
+        // 远距接近阶段坡道上半段尚未到达 y=245，仅紧贴 x=335 右边界截断：向左保守延伸坡道体。
+        const int ext_w = std::min(tl_x, right_hits * 2);
+        fill_x0 = std::max(0, tl_x - ext_w);
+        fill_x1 = tl_x;
+        fill_y0 = ry_min;
+        fill_y1 = std::min(tl_y, ry_max + 1);
+    } else {
+        return {};
+    }
+
+    Image completed = Image::from_view(pier_mask);
+    for (int y = fill_y0; y < fill_y1; ++y) {
+        std::uint8_t* dst = completed.row(y);
+        for (int x = fill_x0; x < fill_x1; ++x) {
+            dst[x] = 255;
+        }
+    }
+    return completed;
+}
+
+// 在 2D 距离场构建前，将完全被海面或木码头包围的移动端 HUD 挖空矩形标回不可通行障碍，
+// 防止左上备忘录栏或左下摇杆区在左侧海面内部产生假可通行岛屿与伪等高线链。
+void fill_hud_cutouts_in_blocked(Image& blocked_s) {
+    const int w = blocked_s.width();
+    const int h = blocked_s.height();
+    if (w < 64 || h < 48) {
+        return;
+    }
+    const double sx = static_cast<double>(w) / 1280.0;
+    const double sy = static_cast<double>(h) / 720.0;
+    const int top_y = std::clamp(static_cast<int>(std::lround(90.0 * sy)), 0, h - 1);
+    const int tl_x = std::clamp(static_cast<int>(std::lround(335.0 * sx)), 1, w - 1);
+    const int tl_y = std::clamp(static_cast<int>(std::lround(245.0 * sy)), top_y + 1, h - 1);
+    const int bl_x = std::clamp(static_cast<int>(std::lround(390.0 * sx)), 1, w - 1);
+    const int bl_y = std::clamp(static_cast<int>(std::lround(405.0 * sy)), 1, h - 1);
+    const int br_x = std::clamp(static_cast<int>(std::lround(960.0 * sx)), 1, w - 1);
+    const int br_y = std::clamp(static_cast<int>(std::lround(520.0 * sy)), 1, h - 1);
+
+    auto maybe_fill_rect = [&](int rx0, int ry0, int rx1, int ry1, bool check_left, bool check_right, bool check_top,
+                               bool check_bottom) {
+        if (rx1 <= rx0 || ry1 <= ry0) {
+            return;
+        }
+        const Rect box{rx0, ry0, rx1 - rx0, ry1 - ry0};
+        const int area = box.area();
+        if (area <= 0) {
+            return;
+        }
+        const int inside_nz = count_nonzero(blocked_s.view(), box);
+        if (inside_nz * 50 > area) {
+            return;
+        }
+        int border_total = 0;
+        int border_blocked = 0;
+        if (check_right && rx1 < w) {
+            const int x_end = std::min(w, rx1 + 2);
+            for (int y = ry0; y < ry1; ++y) {
+                ++border_total;
+                const std::uint8_t* row = blocked_s.row(y);
+                for (int x = rx1; x < x_end; ++x) {
+                    if (row[x] != 0) {
+                        ++border_blocked;
+                        break;
+                    }
+                }
+            }
+        }
+        if (check_left && rx0 > 0) {
+            const int x_beg = std::max(0, rx0 - 2);
+            for (int y = ry0; y < ry1; ++y) {
+                ++border_total;
+                const std::uint8_t* row = blocked_s.row(y);
+                for (int x = x_beg; x < rx0; ++x) {
+                    if (row[x] != 0) {
+                        ++border_blocked;
+                        break;
+                    }
+                }
+            }
+        }
+        if (check_bottom && ry1 < h) {
+            const int y_end = std::min(h, ry1 + 2);
+            for (int x = rx0; x < rx1; ++x) {
+                ++border_total;
+                for (int y = ry1; y < y_end; ++y) {
+                    if (blocked_s.row(y)[x] != 0) {
+                        ++border_blocked;
+                        break;
+                    }
+                }
+            }
+        }
+        if (check_top && ry0 > 0) {
+            const int y_beg = std::max(0, ry0 - 2);
+            for (int x = rx0; x < rx1; ++x) {
+                ++border_total;
+                for (int y = y_beg; y < ry0; ++y) {
+                    if (blocked_s.row(y)[x] != 0) {
+                        ++border_blocked;
+                        break;
+                    }
+                }
+            }
+        }
+        if (border_total > 0 && border_blocked * 100 >= border_total * 55) {
+            for (int y = ry0; y < ry1; ++y) {
+                std::uint8_t* row = blocked_s.row(y);
+                for (int x = rx0; x < rx1; ++x) {
+                    row[x] = 255;
+                }
+            }
+        }
+    };
+
+    maybe_fill_rect(0, top_y, tl_x, tl_y, false, true, false, true);
+    maybe_fill_rect(0, bl_y, std::min(w, bl_x + 1), h, false, true, true, false);
+    maybe_fill_rect(br_x, br_y, w, h, true, false, true, false);
+}
+
 } // namespace
 
 std::vector<float> compute_edt_l2(const ImageView& blocked_mask) {
@@ -424,11 +638,15 @@ std::optional<Contour2DPlan> plan_coastal_contour_2d(
         return std::nullopt;
     }
 
-    // 2. 可选合并木码头障碍并轻微膨胀，使等高线自然沿码头内陆侧平滑弧线绕过。
+    // 2. 可选合并木码头障碍并轻微膨胀，使等高线自然沿码头内陆侧平滑弧线绕过；
+    //    先还原被左上 HUD 截断的木坡道，再回填被海面/码头包围的 HUD 挖空区，保证左右对称。
     if (!pier_mask.empty() && pier_mask.channels() == 1) {
         Image pr_s = (pier_mask.width() == sw && pier_mask.height() == sh)
                          ? Image::from_view(pier_mask)
                          : resize(pier_mask, sw, sh, InterpMode::Nearest);
+        if (Image completed = complete_hud_occluded_pier_mask(pr_s.view()); !completed.empty()) {
+            pr_s = std::move(completed);
+        }
         const int min_pr_s = std::max(12, static_cast<int>(std::lround(1200.0 * scale * scale)));
         pr_s = filter_components_by_area(pr_s.view(), min_pr_s);
         if (count_nonzero(pr_s.view()) > 0) {
@@ -437,6 +655,7 @@ std::optional<Contour2DPlan> plan_coastal_contour_2d(
             blocked_s = water_detail::or_binary(blocked_s.view(), pr_s.view());
         }
     }
+    fill_hud_cutouts_in_blocked(blocked_s);
 
     // 3. 精确 2D 欧氏距离场与等高线链提取。
     const std::vector<float> dist = compute_edt_l2(blocked_s.view());
@@ -444,12 +663,12 @@ std::optional<Contour2DPlan> plan_coastal_contour_2d(
         return std::nullopt;
     }
 
-    const double px_s = player_x_720 * scale_x;
-    const double py_s = player_y_720 * scale_y;
-    const int p_ix = std::clamp(static_cast<int>(std::lround(px_s)), 0, sw - 1);
-    const int p_iy = std::clamp(static_cast<int>(std::lround(py_s)), 0, sh - 1);
+    const double px_s = player_x_720 * scale_x - 0.5;
+    const double py_s = player_y_720 * scale_y - 0.5;
+    const int p_ix_lo = std::clamp(static_cast<int>(std::floor(px_s)), 0, sw - 1);
+    const int p_ix_hi = std::clamp(static_cast<int>(std::ceil(px_s)), 0, sw - 1);
     const double player_ocean_dist_px =
-        static_cast<double>(dist[static_cast<std::size_t>(p_iy * sw + p_ix)]) / scale;
+        std::max(0.0, sample_dist_bilinear(dist, sw, sh, px_s, py_s) - 0.5) / scale;
 
     const float d_target = static_cast<float>(std::max(6.0, desired_offset_px_720 * scale));
     bool used_fallback_offset = false;
@@ -497,12 +716,8 @@ std::optional<Contour2DPlan> plan_coastal_contour_2d(
             const double cx = static_cast<double>(ch.pts[static_cast<std::size_t>(i)].x);
             const double cy = static_cast<double>(ch.pts[static_cast<std::size_t>(i)].y);
             constexpr double kProbe = 3.0;
-            const int rx_p = std::clamp(static_cast<int>(std::lround(cx + rx * kProbe)), 0, sw - 1);
-            const int ry_p = std::clamp(static_cast<int>(std::lround(cy + ry * kProbe)), 0, sh - 1);
-            const int lx_p = std::clamp(static_cast<int>(std::lround(cx - rx * kProbe)), 0, sw - 1);
-            const int ly_p = std::clamp(static_cast<int>(std::lround(cy - ry * kProbe)), 0, sh - 1);
-            const double diff = static_cast<double>(dist[static_cast<std::size_t>(ly_p * sw + lx_p)]) -
-                                static_cast<double>(dist[static_cast<std::size_t>(ry_p * sw + rx_p)]);
+            const double diff = sample_dist_bilinear(dist, sw, sh, cx - rx * kProbe, cy - ry * kProbe) -
+                                sample_dist_bilinear(dist, sw, sh, cx + rx * kProbe, cy + ry * kProbe);
             votes += (ocean_side == OceanSide::Right) ? diff : -diff;
         }
         if (votes < 0.0) {
@@ -574,20 +789,23 @@ std::optional<Contour2DPlan> plan_coastal_contour_2d(
                 end_y += (ty / norm) * rem;
             }
         }
-        out_x_720 = end_x / scale_x;
-        out_y_720 = end_y / scale_y;
+        out_x_720 = (end_x + 0.5) / scale_x;
+        out_y_720 = (end_y + 0.5) / scale_y;
         return acc / scale;
     };
 
     // 复用同一精确距离场计算角色脚前走廊（y in [player_y-160, player_y-20]）的最近安全余量宽度（25% 分位，抗单点毛刺）。
-    const int corr_y0 = std::clamp(static_cast<int>(std::lround((player_y_720 - 160.0) * scale_y)), 0, sh - 1);
-    const int corr_y1 = std::clamp(static_cast<int>(std::lround((player_y_720 - 20.0) * scale_y)), 0, sh - 1);
+    const int corr_y0 = std::clamp(static_cast<int>(std::lround((player_y_720 - 160.0) * scale_y - 0.5)), 0, sh - 1);
+    const int corr_y1 = std::clamp(static_cast<int>(std::lround((player_y_720 - 20.0) * scale_y - 0.5)), 0, sh - 1);
     std::vector<double> corr_dists;
     if (corr_y1 >= corr_y0) {
         corr_dists.reserve(static_cast<std::size_t>(corr_y1 - corr_y0 + 1));
         for (int y = corr_y0; y <= corr_y1; ++y) {
-            const float d_px = dist[static_cast<std::size_t>(y * sw + p_ix)];
-            corr_dists.push_back((d_px >= kEdtInf * 0.5f) ? 0.0 : (static_cast<double>(d_px) / scale));
+            const float d_lo = dist[static_cast<std::size_t>(y * sw + p_ix_lo)];
+            const float d_hi = dist[static_cast<std::size_t>(y * sw + p_ix_hi)];
+            const float d_px = 0.5f * (d_lo + d_hi);
+            corr_dists.push_back((d_px >= kEdtInf * 0.5f) ? 0.0
+                                                          : (std::max(0.0, static_cast<double>(d_px) - 0.5) / scale));
         }
     }
     double ahead_walkable_width_px_720 = 0.0;
@@ -607,8 +825,8 @@ std::optional<Contour2DPlan> plan_coastal_contour_2d(
     plan.too_close_to_water = (player_ocean_dist_px < 26.0);
     plan.drifted_inland = (player_ocean_dist_px > std::max(95.0, desired_offset_px_720 + 40.0));
     plan.used_fallback_offset = used_fallback_offset;
-    plan.nearest_x_720 = static_cast<double>(chosen.pts[static_cast<std::size_t>(best_i0)].x) / scale_x;
-    plan.nearest_y_720 = static_cast<double>(chosen.pts[static_cast<std::size_t>(best_i0)].y) / scale_y;
+    plan.nearest_x_720 = (static_cast<double>(chosen.pts[static_cast<std::size_t>(best_i0)].x) + 0.5) / scale_x;
+    plan.nearest_y_720 = (static_cast<double>(chosen.pts[static_cast<std::size_t>(best_i0)].y) + 0.5) / scale_y;
     plan.arc_ahead_px = march_arc(eff_look_px, plan.target_x_720, plan.target_y_720);
     (void)march_arc(std::max(eff_look_px, preview_px_720), plan.preview_x_720, plan.preview_y_720);
 
@@ -1091,13 +1309,16 @@ PierObstacleState analyze_pier_obstacle(const ImageView& pier_mask, int ahead_mi
     if (pier_mask.empty() || pier_mask.channels() != 1) {
         return st;
     }
-    const int w = pier_mask.width();
-    const int h = pier_mask.height();
+    Image completed_owned = complete_hud_occluded_pier_mask(pier_mask);
+    const ImageView eff_mask = completed_owned.empty() ? pier_mask : completed_owned.view();
+
+    const int w = eff_mask.width();
+    const int h = eff_mask.height();
     const double area_scale = (1280.0 * 720.0) / static_cast<double>(w * h);
     const double sx_720 = 1280.0 / static_cast<double>(w);
     const double sy_720 = 720.0 / static_cast<double>(h);
 
-    const int raw_total = count_nonzero(pier_mask);
+    const int raw_total = count_nonzero(eff_mask);
     st.total_px = static_cast<int>(std::lround(static_cast<double>(raw_total) * area_scale));
     if (raw_total <= 0 || st.total_px < 4000) {
         st.side_front_px = 0;
@@ -1105,37 +1326,34 @@ PierObstacleState analyze_pier_obstacle(const ImageView& pier_mask, int ahead_mi
         return st;
     }
 
+    // 所有水平 ROI 严格满足 x0 + x1 == w，消除 1 列奇偶截断导致的左右不对称。
     const int ay0 = static_cast<int>(static_cast<double>(h) * 0.10);
     const int ay1 = static_cast<int>(static_cast<double>(h) * 0.61);
-    const int ax0 = static_cast<int>(static_cast<double>(w) * 0.18);
-    const int ax1 = static_cast<int>(static_cast<double>(w) * 0.82);
+    const int ax0 = std::clamp(static_cast<int>(std::lround(static_cast<double>(w) * 0.18)), 0, w / 2);
+    const int ax1 = w - ax0;
     const Rect ahead_roi{ax0, ay0, std::max(0, ax1 - ax0), std::max(0, ay1 - ay0)};
 
     const int fy0 = static_cast<int>(static_cast<double>(h) * 0.40);
     const int fy1 = static_cast<int>(static_cast<double>(h) * 0.65);
-    const int fx0 = static_cast<int>(static_cast<double>(w) * 0.37);
-    const int fx1 = static_cast<int>(static_cast<double>(w) * 0.63);
+    const int fx0 = std::clamp(static_cast<int>(std::lround(static_cast<double>(w) * 0.37)), 0, w / 2);
+    const int fx1 = w - fx0;
     const Rect feet_roi{fx0, fy0, std::max(0, fx1 - fx0), std::max(0, fy1 - fy0)};
 
     const int cy0 = static_cast<int>(static_cast<double>(h) * 0.16);
     const int cy1 = static_cast<int>(static_cast<double>(h) * 0.61);
-    const int cx0 = static_cast<int>(static_cast<double>(w) * 0.34);
-    const int cx1 = static_cast<int>(static_cast<double>(w) * 0.66);
+    const int cx0 = std::clamp(static_cast<int>(std::lround(static_cast<double>(w) * 0.34)), 0, w / 2);
+    const int cx1 = w - cx0;
     const Rect center_roi{cx0, cy0, std::max(0, cx1 - cx0), std::max(0, cy1 - cy0)};
 
-    // 对齐 MaaPetit coastal_ai.py:422：仅统计脚前/侧前方 (y < 0.64h) 码头像素，避免脚后残片误锁 side_front。
+    // 统计脚前/侧前方 (y < 0.64h) 码头像素，同时左右镜像排除脚旁远侧边角 (y >= 405, x < 390 || x >= 890 @720p)，
+    // 与左下摇杆 HUD 遮挡区对称，避免海在右侧绕过码头后右下角残片持续锁死 side_front。
     const int sf_y1 = std::clamp(static_cast<int>(static_cast<double>(h) * 0.64), 0, h);
-    const Rect side_front_roi{0, 0, w, sf_y1};
+    const int sf_corner_y = std::clamp(static_cast<int>(std::lround(static_cast<double>(h) * (405.0 / 720.0))), 0, sf_y1);
+    const int sf_corner_w = std::clamp(static_cast<int>(std::lround(static_cast<double>(w) * (390.0 / 1280.0))), 0, w / 2);
 
-    const int ahead_raw = count_nonzero(pier_mask, ahead_roi);
-    const int feet_raw = count_nonzero(pier_mask, feet_roi);
-    const int center_raw = count_nonzero(pier_mask, center_roi);
-    const int side_front_raw = count_nonzero(pier_mask, side_front_roi);
-
-    st.ahead_px = static_cast<int>(std::lround(static_cast<double>(ahead_raw) * area_scale));
-    st.near_feet_px = static_cast<int>(std::lround(static_cast<double>(feet_raw) * area_scale));
-    st.side_front_px = static_cast<int>(std::lround(static_cast<double>(side_front_raw) * area_scale));
-    const int center_px = static_cast<int>(std::lround(static_cast<double>(center_raw) * area_scale));
+    const int ahead_raw = count_nonzero(eff_mask, ahead_roi);
+    const int feet_raw = count_nonzero(eff_mask, feet_roi);
+    const int center_raw = count_nonzero(eff_mask, center_roi);
 
     std::vector<double> all_xs;
     std::vector<double> all_ys;
@@ -1144,16 +1362,19 @@ PierObstacleState analyze_pier_obstacle(const ImageView& pier_mask, int ahead_mi
     double all_x_sum = 0.0;
     double ahead_x_sum = 0.0;
     int ahead_x_cnt = 0;
+    int side_front_raw = 0;
 
     for (int y = 0; y < h; ++y) {
-        const std::uint8_t* row = pier_mask.row(y);
+        const std::uint8_t* row = eff_mask.row(y);
         const bool in_ay = (y >= ay0 && y < ay1);
-        const double y_720 = static_cast<double>(y) * sy_720;
+        const bool in_sf = (y < sf_y1);
+        const bool in_sf_corner_y = (y >= sf_corner_y);
+        const double y_720 = (static_cast<double>(y) + 0.5) * sy_720;
         for (int x = 0; x < w; ++x) {
             if (row[x] == 0) {
                 continue;
             }
-            const double x_720 = static_cast<double>(x) * sx_720;
+            const double x_720 = (static_cast<double>(x) + 0.5) * sx_720;
             all_xs.push_back(x_720);
             all_ys.push_back(y_720);
             all_x_sum += x_720;
@@ -1161,8 +1382,16 @@ PierObstacleState analyze_pier_obstacle(const ImageView& pier_mask, int ahead_mi
                 ahead_x_sum += x_720;
                 ++ahead_x_cnt;
             }
+            if (in_sf && !(in_sf_corner_y && (x < sf_corner_w || x >= w - sf_corner_w))) {
+                ++side_front_raw;
+            }
         }
     }
+
+    st.ahead_px = static_cast<int>(std::lround(static_cast<double>(ahead_raw) * area_scale));
+    st.near_feet_px = static_cast<int>(std::lround(static_cast<double>(feet_raw) * area_scale));
+    st.side_front_px = static_cast<int>(std::lround(static_cast<double>(side_front_raw) * area_scale));
+    const int center_px = static_cast<int>(std::lround(static_cast<double>(center_raw) * area_scale));
 
     st.pier_left_x_720 = percentile(all_xs, 2.0);
     st.pier_right_x_720 = percentile(all_xs, 98.0);

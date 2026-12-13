@@ -89,6 +89,114 @@ void CoastalContourTracker::reset(OceanSide active_side) noexcept {
     sprinting_ = false;
 }
 
+namespace {
+
+// 将完全被海面包围的移动端 HUD 挖空矩形（左上备忘录、左下摇杆、右下动作钮）还原为海面，
+// 使左右对称宽度的海面在 analyze_coastline 下得到一致的 ocean_ratio 与回轨归岸判定；
+// 若 HUD 位于干沙滩/陆地上（邻边无海面），严格保持为 0，零假海面回渗。
+Image restore_ocean_hud_cutouts(const ImageView& ocean_mask) {
+    if (ocean_mask.empty() || ocean_mask.channels() != 1) {
+        return {};
+    }
+    const int w = ocean_mask.width();
+    const int h = ocean_mask.height();
+    if (w < 64 || h < 48) {
+        return {};
+    }
+    const double sx = static_cast<double>(w) / 1280.0;
+    const double sy = static_cast<double>(h) / 720.0;
+    const int top_y = std::clamp(static_cast<int>(std::lround(90.0 * sy)), 0, h - 1);
+    const int tl_x = std::clamp(static_cast<int>(std::lround(335.0 * sx)), 1, w - 1);
+    const int tl_y = std::clamp(static_cast<int>(std::lround(245.0 * sy)), top_y + 1, h - 1);
+    const int bl_x = std::clamp(static_cast<int>(std::lround(390.0 * sx)), 1, w - 1);
+    const int bl_y = std::clamp(static_cast<int>(std::lround(405.0 * sy)), 1, h - 1);
+    const int br_x = std::clamp(static_cast<int>(std::lround(960.0 * sx)), 1, w - 1);
+    const int br_y = std::clamp(static_cast<int>(std::lround(520.0 * sy)), 1, h - 1);
+
+    Image out;
+    auto maybe_fill = [&](int rx0, int ry0, int rx1, int ry1, bool check_l, bool check_r, bool check_t, bool check_b) {
+        if (rx1 <= rx0 || ry1 <= ry0) {
+            return;
+        }
+        const ImageView cur = out.empty() ? ocean_mask : out.view();
+        const Rect box{rx0, ry0, rx1 - rx0, ry1 - ry0};
+        const int area = box.area();
+        if (area <= 0 || count_nonzero(cur, box) * 50 > area) {
+            return;
+        }
+        int total = 0;
+        int hit = 0;
+        if (check_r && rx1 < w) {
+            const int x_end = std::min(w, rx1 + 2);
+            for (int y = ry0; y < ry1; ++y) {
+                ++total;
+                const std::uint8_t* r = cur.row(y);
+                for (int x = rx1; x < x_end; ++x) {
+                    if (r[x] != 0) {
+                        ++hit;
+                        break;
+                    }
+                }
+            }
+        }
+        if (check_l && rx0 > 0) {
+            const int x_beg = std::max(0, rx0 - 2);
+            for (int y = ry0; y < ry1; ++y) {
+                ++total;
+                const std::uint8_t* r = cur.row(y);
+                for (int x = x_beg; x < rx0; ++x) {
+                    if (r[x] != 0) {
+                        ++hit;
+                        break;
+                    }
+                }
+            }
+        }
+        if (check_b && ry1 < h) {
+            const int y_end = std::min(h, ry1 + 2);
+            for (int x = rx0; x < rx1; ++x) {
+                ++total;
+                for (int y = ry1; y < y_end; ++y) {
+                    if (cur.row(y)[x] != 0) {
+                        ++hit;
+                        break;
+                    }
+                }
+            }
+        }
+        if (check_t && ry0 > 0) {
+            const int y_beg = std::max(0, ry0 - 2);
+            for (int x = rx0; x < rx1; ++x) {
+                ++total;
+                for (int y = y_beg; y < ry0; ++y) {
+                    if (cur.row(y)[x] != 0) {
+                        ++hit;
+                        break;
+                    }
+                }
+            }
+        }
+        if (total > 0 && hit * 100 >= total * 55) {
+            if (out.empty()) {
+                out = Image::from_view(ocean_mask);
+            }
+            for (int y = ry0; y < ry1; ++y) {
+                std::uint8_t* r = out.row(y);
+                for (int x = rx0; x < rx1; ++x) {
+                    r[x] = 255;
+                }
+            }
+        }
+    };
+
+    maybe_fill(0, top_y, tl_x, tl_y, false, true, false, true);
+    maybe_fill(0, bl_y, std::min(w, bl_x + 1), h, false, true, true, false);
+    maybe_fill(br_x, br_y, w, h, true, false, true, false);
+    return out;
+}
+
+} // namespace
+
 Image CoastalContourTracker::apply_mobile_hud_mask(const ImageView& raw_mask_small,
                                                    const CoordMapper* mapper) {
     if (raw_mask_small.empty() || raw_mask_small.channels() != 1) {
@@ -149,10 +257,13 @@ CoastalPatrolDecision CoastalContourTracker::evaluate_masks_core(
         return out;
     }
 
+    const Image restored_ocean = restore_ocean_hud_cutouts(steer_ocean_mask_small);
+    const ImageView eval_ocean_mask = restored_ocean.empty() ? steer_ocean_mask_small : restored_ocean.view();
+
     if (active_side_ == OceanSide::None) {
-        active_side_ = detect_ocean_side(steer_ocean_mask_small);
+        active_side_ = detect_ocean_side(eval_ocean_mask);
     }
-    out.coast = analyze_coastline(steer_ocean_mask_small, active_side_, analyze_1d_offset_px);
+    out.coast = analyze_coastline(eval_ocean_mask, active_side_, analyze_1d_offset_px);
     if (active_side_ == OceanSide::None && out.coast.side != OceanSide::None) {
         active_side_ = out.coast.side;
     }
