@@ -896,3 +896,140 @@ PETIT_TEST(V3BobberDashedNoHitShortCircuitWide20x9AndCoastalSceneAiFallback) {
         }
     }
 }
+
+PETIT_TEST(V3BobberShadowDimRedReticleAndZeroSunsetSandFp) {
+    constexpr double kPi = 3.14159265358979323846;
+
+    // 构造模拟游戏黄昏粉紫沙滩阴影下「暗红虚线椭圆环 + 中心暗红叉」的纯合成辅助函数。
+    auto draw_dim_red_dashed_cross = [&](petit::Image& img,
+                                         int cx,
+                                         int cy,
+                                         double rx,
+                                         double ry,
+                                         int half_t,
+                                         std::uint8_t b,
+                                         std::uint8_t g,
+                                         std::uint8_t r) {
+        // 18 段紧凑红虚线环（每 20° 画 14° 留 6° 间隙），贴合实机陆地不可抛红虚线比例。
+        for (int a = 0; a < 360; ++a) {
+            if ((a % 20) >= 14) continue;
+            const double rad = static_cast<double>(a) * kPi / 180.0;
+            const double ca = std::cos(rad);
+            const double sa = std::sin(rad);
+            for (int t = -half_t; t <= half_t; ++t) {
+                const int px = static_cast<int>(std::lround(cx + (rx + t) * ca));
+                const int py = static_cast<int>(std::lround(cy + (ry + t * (ry / std::max(1.0, rx))) * sa));
+                if (px >= 0 && px < img.width() && py >= 0 && py < img.height()) {
+                    img.set_bgr(px, py, b, g, r);
+                }
+            }
+        }
+        // 中心暗红菱形交叉准星
+        const int cr = std::max(4, static_cast<int>(std::lround(rx * 0.22)));
+        for (int dy = -cr; dy <= cr; ++dy) {
+            for (int dx = -cr; dx <= cr; ++dx) {
+                if (std::abs(dx) + std::abs(dy) <= cr &&
+                    (std::abs(dx) <= std::max(2, half_t) || std::abs(dy) <= std::max(2, half_t))) {
+                    const int px = cx + dx;
+                    const int py = cy + dy;
+                    if (px >= 0 && px < img.width() && py >= 0 && py < img.height()) {
+                        img.set_bgr(px, py, b, g, r);
+                    }
+                }
+            }
+        }
+    };
+
+    petit::Image hit_tpl(24, 30, 3);
+    hit_tpl.fill_bgr(190, 120, 20);
+    hit_tpl.fill_rect_bgr({9, 5, 6, 20}, 248, 248, 248);
+    hit_tpl.fill_rect_bgr({6, 11, 12, 8}, 252, 252, 252);
+
+    petit::BobberDetector det;
+    det.set_templates(hit_tpl, {});
+    petit::CoordMapper m720(1280, 720);
+
+    // 1. 黄昏粉紫沙滩阴影下低 S / 低 V 红虚线 + 红叉（主红掩膜 s>=120, v>=150 零命中且无 had_oversized）：
+    //    必须由无条件 13x13 顶帽兜底稳定检出 BobberState::Red！
+    struct ShadowRedCase {
+        std::uint8_t b;
+        std::uint8_t g;
+        std::uint8_t r;
+        int cx;
+        int cy;
+    };
+    const ShadowRedCase cases[2] = {
+        {84, 78, 138, 760, 260}, // H=176, S=111, V=138, tophat=28
+        {90, 84, 136, 620, 310}, // H=176, S=97,  V=136, tophat=20（实测阴影中位 S=97, V=138）
+    };
+    for (const auto& tc : cases) {
+        petit::Image frame(1280, 720, 3);
+        frame.fill_bgr(102, 82, 128); // 黄昏粉紫阴影沙滩（prom=26, S=92, V=128）
+        draw_dim_red_dashed_cross(frame, tc.cx, tc.cy, 42.0, 30.0, 2, tc.b, tc.g, tc.r);
+
+        const auto red_direct = petit::BobberDetector::detect_red_land_ring(frame.view(), m720);
+        EXPECT_TRUE(red_direct.has_value());
+        EXPECT_EQ(red_direct->state, petit::BobberState::Red);
+        EXPECT_NEAR(red_direct->center.x, tc.cx, 10.0);
+        EXPECT_NEAR(red_direct->center.y, tc.cy, 10.0);
+
+        const petit::BobberHit bh = det.detect(frame.view(), m720);
+        EXPECT_EQ(bh.state, petit::BobberState::Red);
+        EXPECT_NEAR(bh.center.x, tc.cx, 10.0);
+        EXPECT_NEAR(bh.center.y, tc.cy, 10.0);
+    }
+
+    // 2. 20:9 高分屏 + safe_insets 下阴影暗红虚线+红叉同样稳定检出。
+    {
+        petit::CoordMapper m20x9(2780, 1264, {120, 20, 40, 24});
+        const double s = m20x9.scale();
+        petit::Image wide(2780, 1264, 3);
+        wide.fill_bgr(102, 82, 128);
+        const int cx = 1780;
+        const int cy = 460;
+        draw_dim_red_dashed_cross(wide, cx, cy, 42.0 * s, 30.0 * s, 3, 86, 80, 138);
+        const petit::BobberHit wh = det.detect(wide.view(), m20x9);
+        EXPECT_EQ(wh.state, petit::BobberState::Red);
+        EXPECT_NEAR(wh.center.x, cx, 16.0);
+        EXPECT_NEAR(wh.center.y, cy, 16.0);
+    }
+
+    // 3. 无圈夕阳暖红 / 粉紫渐变沙滩与非环形红杂斑严格 0 误报（无 AI 与真实 reticle_cls.onnx 双重验证）。
+    petit::Image warm_sunset_sand(1280, 720, 3);
+    warm_sunset_sand.fill_bgr(95, 125, 190); // 均匀暖红夕阳沙滩
+
+    petit::Image gradient_plum_sand(1280, 720, 3);
+    for (int y = 0; y < 720; ++y) {
+        std::uint8_t* row = gradient_plum_sand.row(y);
+        for (int x = 0; x < 1280; ++x) {
+            const double t = static_cast<double>(x) / 1280.0;
+            const int jitter = ((x * 11 + y * 17) % 7) - 3;
+            row[x * 3 + 0] = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(104 - 16 * t)) + jitter, 0, 255));
+            row[x * 3 + 1] = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(80 + 48 * t)) + jitter, 0, 255));
+            row[x * 3 + 2] = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(126 + 68 * t)) + jitter, 0, 255));
+        }
+    }
+
+    petit::Image blotch_plum_sand = gradient_plum_sand.clone();
+    // 实心暗红斑块（fill 远超空心环）与细长暗红阴影条（aspect 越界）
+    blotch_plum_sand.fill_rect_bgr({580, 280, 64, 48}, 82, 74, 146);
+    blotch_plum_sand.fill_rect_bgr({760, 360, 120, 14}, 80, 72, 148);
+
+    const std::array<const petit::Image*, 3> negatives = {
+        &warm_sunset_sand, &gradient_plum_sand, &blotch_plum_sand};
+    for (const petit::Image* neg : negatives) {
+        EXPECT_FALSE(petit::BobberDetector::detect_red_land_ring(neg->view(), m720).has_value());
+        EXPECT_EQ(det.detect(neg->view(), m720).state, petit::BobberState::None);
+    }
+
+    const fs::path repo_res = fs::path(__FILE__).parent_path().parent_path().parent_path() / "resource/resource";
+    const fs::path reticle_model = repo_res / "model/coastal/reticle_cls.onnx";
+    if (petit::OrtRuntime::instance().available() && fs::is_regular_file(reticle_model)) {
+        petit::ReticleClassifierAI reticle_ai;
+        EXPECT_TRUE(reticle_ai.load(reticle_model, 2));
+        for (const petit::Image* neg : negatives) {
+            EXPECT_FALSE(petit::BobberDetector::detect_red_land_ring(neg->view(), m720, &reticle_ai).has_value());
+            EXPECT_EQ(det.detect(neg->view(), m720, std::nullopt, &reticle_ai).state, petit::BobberState::None);
+        }
+    }
+}

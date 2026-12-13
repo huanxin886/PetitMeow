@@ -382,18 +382,20 @@ std::optional<BobberHit> BobberDetector::detect_red_land_ring(const ImageView& f
     // 严格复用 mapper.vertical_scale()（20:9/21:9 恒为 1.0，16:10 为 0.9），避免超宽屏下误压 aspect 漏检红圈。
     const double v_scale = std::clamp(mapper.vertical_scale(), 0.5, 1.5);
     const double min_red_px_720 = 90.0 * v_scale;
-    const double max_red_px_720 = 2200.0 * v_scale;
+    // 阴影下 13x13 顶帽叠暗红 HSV 会完整提取红虚线外环与中心红叉（720p 下可达 ~2600px、fill ~0.44），
+    // 上限留足余量但仍通过 bw/bh 与 fill<=0.48 严格排除实心红块与大片暖沙。
+    const double max_red_px_720 = 3000.0 * v_scale;
     const double min_red_fill = ai_ready ? 0.032 : 0.042;
+    const double max_red_fill = 0.48;
     const Image dil_kernel = make_ellipse_kernel(5, 5);
 
     auto scan_red_mask = [&](const ImageView& red_mask,
-                             bool strict_continuity,
-                             bool& out_had_oversized) -> std::optional<BobberHit> {
-        out_had_oversized = false;
+                             bool strict_continuity) -> std::optional<BobberHit> {
         const double total_px_720 = static_cast<double>(count_nonzero(red_mask)) * area_to_720;
         if (total_px_720 < min_red_px_720) {
             return std::nullopt;
         }
+        std::optional<BobberHit> best_hit;
         const Image dil = dilate_binary(red_mask, dil_kernel.view());
         for (const auto& st : connected_components(dil.view())) {
             const double bw = static_cast<double>(st.w) * to_720_x;
@@ -401,14 +403,13 @@ std::optional<BobberHit> BobberDetector::detect_red_land_ring(const ImageView& f
             const int px_sub = count_nonzero(red_mask, {st.x, st.y, st.w, st.h});
             const double px_720 = static_cast<double>(px_sub) * area_to_720;
             if (bw > 130.0 || (bh / v_scale) > 115.0 || px_720 > max_red_px_720) {
-                out_had_oversized = true;
                 continue;
             }
             if (bw < 42.0 || (bh / v_scale) < 32.0) continue;
             const double aspect = (bw * v_scale) / std::max(1.0, bh);
             if (aspect < 0.85 || aspect > 1.68) continue;
             const double fill = static_cast<double>(px_sub) / std::max(1, st.w * st.h);
-            if (px_720 < min_red_px_720 || fill < min_red_fill || fill > 0.42) continue;
+            if (px_720 < min_red_px_720 || fill < min_red_fill || fill > max_red_fill) continue;
 
             const double cx = st.x + st.w * 0.5;
             const double cy = st.y + st.h * 0.5;
@@ -463,15 +464,33 @@ std::optional<BobberHit> BobberDetector::detect_red_land_ring(const ImageView& f
             const int full_cy = static_cast<int>(std::lround(cy * frame_bgr.height() / hh));
 
             if (ai_ready) {
-                // 有 ReticleClassifierAI 时放宽前置几何初筛但严格要求 probs[Red] >= 0.70 二次确认（防夕阳暖沙误判）。
-                const bool ai_cand = strict_continuity
-                                         ? (ring_hits >= 11 && mid_hits <= 9 && transitions <= 14)
-                                         : (ring_hits >= 11 && mid_hits <= 9);
-                if (!ai_cand) continue;
-                const auto cls = reticle_ai->classify(frame_bgr, full_cx, full_cy, s_ui, v_scale);
+                // 有 ReticleClassifierAI 时常规候选要求 probs[Red] >= 0.65 二次确认（防夕阳暖沙/角色发色误判）；
+                // 对黄昏/阴影下低对比度暗红虚线+红叉，仅当几何已满足高完整度闭合红环且 AI 给出明确红色响应
+                // （实测阴影真红叉 p_red≈0.37~0.60，而无圈沙滩/发色/图标恒 <=0.025）时允许确认。
+                if (ring_hits < 11 || mid_hits > 9) continue;
+                auto cls = reticle_ai->classify(frame_bgr, full_cx, full_cy, s_ui, v_scale);
                 if (!cls.has_value()) continue;
-                const double p_red = cls->probs[static_cast<std::size_t>(ReticleClass::Red)];
-                if (p_red < 0.70) continue;
+                double p_red = cls->probs[static_cast<std::size_t>(ReticleClass::Red)];
+                const bool strong_ring_geom =
+                    (ring_hits >= 24 && mid_hits <= 9 && transitions <= 8 && longest_arc >= 12);
+                if (p_red < 0.65 && strong_ring_geom && p_red >= 0.25) {
+                    const int up_cy = std::clamp(
+                        full_cy - static_cast<int>(std::lround(4.0 * s_ui * v_scale)), 0, frame_bgr.height() - 1);
+                    if (const auto cls_up = reticle_ai->classify(frame_bgr, full_cx, up_cy, s_ui, v_scale);
+                        cls_up.has_value()) {
+                        const double p_red_up = cls_up->probs[static_cast<std::size_t>(ReticleClass::Red)];
+                        if (p_red_up > p_red) {
+                            cls = cls_up;
+                            p_red = p_red_up;
+                        }
+                    }
+                }
+                const double p_none = cls->probs[static_cast<std::size_t>(ReticleClass::None)];
+                const double p_miss = cls->probs[static_cast<std::size_t>(ReticleClass::Miss)];
+                const double p_solid = cls->probs[static_cast<std::size_t>(ReticleClass::Solid)];
+                const bool shadow_ring_confirmed =
+                    strong_ring_geom && p_red >= 0.35 && p_none < 0.72 && p_red > p_solid && p_red > p_miss;
+                if (p_red < 0.65 && !shadow_ring_confirmed) continue;
 
                 BobberHit hit{};
                 hit.state = BobberState::Red;
@@ -483,12 +502,15 @@ std::optional<BobberHit> BobberDetector::detect_red_land_ring(const ImageView& f
                 hit.ai_label = cls->label;
                 hit.ai_confidence = cls->confidence;
                 hit.ai_probs = cls->probs;
-                return hit;
+                if (!best_hit.has_value() || hit.score > best_hit->score) {
+                    best_hit = std::move(hit);
+                }
+                continue;
             }
 
             const bool ok_ring = strict_continuity
                                      ? (ring_hits >= 18 && mid_hits <= 6 && transitions <= 10 && longest_arc >= 8)
-                                     : (ring_hits >= 16 && mid_hits <= 6);
+                                     : (ring_hits >= 16 && mid_hits <= 6 && longest_arc >= 8);
             if (ok_ring) {
                 BobberHit hit{};
                 hit.state = BobberState::Red;
@@ -496,10 +518,13 @@ std::optional<BobberHit> BobberDetector::detect_red_land_ring(const ImageView& f
                 hit.score = static_cast<double>(ring_hits) / 36.0;
                 hit.ring_cov = hit.score;
                 hit.ring_transitions = transitions;
-                return hit;
+                if (!best_hit.has_value() || hit.score > best_hit->score ||
+                    (hit.score == best_hit->score && hit.ring_transitions < best_hit->ring_transitions)) {
+                    best_hit = std::move(hit);
+                }
             }
         }
-        return std::nullopt;
+        return best_hit;
     };
 
     Image red(hw, hh, 1, 0);
@@ -516,34 +541,29 @@ std::optional<BobberHit> BobberDetector::detect_red_land_ring(const ImageView& f
         }
     }
 
-    bool had_oversized = false;
-    if (auto primary = scan_red_mask(red.view(), /*strict_continuity=*/false, had_oversized); primary.has_value()) {
+    if (auto primary = scan_red_mask(red.view(), /*strict_continuity=*/false); primary.has_value()) {
         return primary;
     }
 
-    // 日落暖红沙滩兜底：当大片暖沙滩触发超大红连通域时，改用 13x13 红通道显著度顶帽滤波分离细红环，
-    // 叠加环覆盖率与弧段连续性校验，杜绝暖色沙滩误触发。
-    if (had_oversized) {
-        const Image red_th = red_prominence_tophat_13x13(half.view());
-        Image red_local(hw, hh, 1, 0);
-        for (int y = 0; y < hh; ++y) {
-            const std::uint8_t* tr = red_th.row(y);
-            const std::uint8_t* hr = hsv.row(y);
-            const std::uint8_t* vr = hud_valid.row(y);
-            std::uint8_t* dr = red_local.row(y);
-            for (int x = 0; x < hw; ++x) {
-                if (vr[x] == 0 || tr[x] < 22) continue;
-                const int h = hr[x * 3 + 0], s = hr[x * 3 + 1], v = hr[x * 3 + 2];
-                if ((h <= 10 || h >= 170) && s >= 100 && v >= 130) {
-                    dr[x] = 255;
-                }
+    // 暖夕阳与黄昏/夜晚粉紫沙滩阴影无条件顶帽兜底：主红掩膜未命中时（无论因暖沙过大还是阴影过暗像素不足），
+    // 统一启用 13x13 红通道显著度顶帽分离细红虚线+红叉，叠加放宽的暗红 HSV 与 AI / 严格环连续性校验。
+    const Image red_th = red_prominence_tophat_13x13(half.view());
+    Image red_local(hw, hh, 1, 0);
+    for (int y = 0; y < hh; ++y) {
+        const std::uint8_t* tr = red_th.row(y);
+        const std::uint8_t* hr = hsv.row(y);
+        const std::uint8_t* vr = hud_valid.row(y);
+        std::uint8_t* dr = red_local.row(y);
+        for (int x = 0; x < hw; ++x) {
+            if (vr[x] == 0 || tr[x] < 16) continue;
+            const int h = hr[x * 3 + 0], s = hr[x * 3 + 1], v = hr[x * 3 + 2];
+            if ((h <= 10 || h >= 170) && s >= 75 && v >= 105) {
+                dr[x] = 255;
             }
         }
-        bool dummy_over = false;
-        if (auto fallback = scan_red_mask(red_local.view(), /*strict_continuity=*/true, dummy_over);
-            fallback.has_value()) {
-            return fallback;
-        }
+    }
+    if (auto fallback = scan_red_mask(red_local.view(), /*strict_continuity=*/true); fallback.has_value()) {
+        return fallback;
     }
     return std::nullopt;
 }
@@ -749,7 +769,7 @@ BobberHit BobberDetector::detect(const ImageView& frame_bgr,
                         cand.score = p_red;
                     }
                 } else {
-                    // 亮浅水/强反光环对比度偏低时的 AI 兜底（已要求模板分 >= 0.72）。
+                    // 亮浅水/强反光或阴影低对比度环时的 AI 兜底（已要求模板分 >= 0.72）。
                     if (p_solid >= 0.85) {
                         resolved = BobberState::Hit;
                         cand.ring_cov = p_solid;
@@ -758,6 +778,11 @@ BobberHit BobberDetector::detect(const ImageView& frame_bgr,
                         resolved = BobberState::Miss;
                         cand.ring_cov = p_miss;
                         cand.ring_transitions = 30;
+                    } else if (p_red >= 0.80) {
+                        resolved = BobberState::Red;
+                        cand.score = p_red;
+                        cand.ring_cov = p_red;
+                        cand.ring_transitions = 0;
                     } else {
                         resolved = BobberState::None;
                     }
