@@ -32,7 +32,7 @@ public final class RootServiceStarter {
             System.exit(1);
             return;
         }
-        System.err.println("[RootServiceStarter] RootUserService.create() ok, token=" + createdService.token());
+        System.err.println(formatServiceCreatedLog(createdService.token()));
 
         if (!sendBinder(createdService)) {
             System.err.println("[RootServiceStarter] sendBinder() failed");
@@ -43,6 +43,28 @@ public final class RootServiceStarter {
 
         Looper.loop();
         System.exit(0);
+    }
+
+    /**
+     * 脱敏 bootstrap 一次性令牌：标准 UUID（>=16 字符）仅保留前 8 位用于与拉起事件关联，
+     * 严禁在 `shizuku_launch_debug.log` / `root_launch_debug.log` 或 logcat 落盘完整 UUID。
+     */
+    public static String redactBootstrapToken(String token) {
+        if (token == null) {
+            return "<empty>";
+        }
+        String trimmed = token.trim();
+        if (trimmed.isEmpty()) {
+            return "<empty>";
+        }
+        if (trimmed.length() < 16) {
+            return "***";
+        }
+        return trimmed.substring(0, 8) + "***";
+    }
+
+    static String formatServiceCreatedLog(String token) {
+        return "[RootServiceStarter] RootUserService.create() ok, token=" + redactBootstrapToken(token);
     }
 
     private static boolean sendBinder(RootUserService.CreatedService createdService) {

@@ -95,7 +95,10 @@ abstract class ProcessServiceConnectorBackend(
                 // 先清旧日志，确保 dump 到的一定是本次启动的产物
                 logFile.delete()
                 val command = buildStartCommand(token, logFile)
-                ServiceBootLogger.event("${eventPrefix}_SPAWN_CALL", "token=${token.take(8)}…")
+                ServiceBootLogger.event(
+                    "${eventPrefix}_SPAWN_CALL",
+                    "token=${RootServiceStarter.redactBootstrapToken(token)}",
+                )
                 val handle = spawner.spawn(command)
                 spawned = true
                 awaitBinder(deferred, handle)
@@ -229,10 +232,11 @@ abstract class ProcessServiceConnectorBackend(
         callbacks: RemoteServiceConnectorBackend.Callbacks,
     ) {
         // token 认领：旧进程死讯不能误伤新连接
+        val redactedToken = RootServiceStarter.redactBootstrapToken(token)
         runCatching {
             binder.linkToDeath({
                 if (activeLaunch?.token != token) {
-                    Timber.i("Stale %s process binder death ignored (token=%s)", processName, token)
+                    Timber.i("Stale %s process binder death ignored (token=%s)", processName, redactedToken)
                     return@linkToDeath
                 }
                 Timber.e("%s process died unexpectedly.", processName)
@@ -243,7 +247,7 @@ abstract class ProcessServiceConnectorBackend(
         }
 
         Timber.i("%s connected by %s bootstrap", processName, backend)
-        ServiceBootLogger.event("${eventPrefix}_PROCESS_CONNECTED", "token=$token")
+        ServiceBootLogger.event("${eventPrefix}_PROCESS_CONNECTED", "token=$redactedToken")
         callbacks.onConnected(backend, binder)
     }
 
@@ -253,12 +257,13 @@ abstract class ProcessServiceConnectorBackend(
         logFile: File,
         callbacks: RemoteServiceConnectorBackend.Callbacks,
     ) {
+        val redactedToken = RootServiceStarter.redactBootstrapToken(token)
         val error = describeFailure(throwable, dumpSpawnDebugLog(logFile))
         ServiceBootLogger.event(
             "${eventPrefix}_PROCESS_FAIL",
-            "token=$token ${error.javaClass.simpleName}: ${error.message}"
+            "token=$redactedToken ${error.javaClass.simpleName}: ${error.message}"
         )
-        Timber.e(error, "%s start failed: token=%s", processName, token)
+        Timber.e(error, "%s start failed: token=%s", processName, redactedToken)
         callbacks.onError(backend, error)
     }
 
