@@ -707,64 +707,12 @@ struct ActionSession {
     }
 };
 
-// 通用非巡逻 Action 的 v2 兼容配置回执：透传 taskInstanceId/action/sequence，同时保留 v1 字段兼容。
-void emit_generic_config_ack_v2_if_present(const petit::TaskContext& ctx,
+// 通用非巡逻 Action 的 v2 兼容配置回执：对齐 Kotlin 18 排除键与递归升序规范化，
+// 当 `_petit_stamp.semanticHash` 失配时输出 accepted=false 并返回 false 直接阻断首触。
+bool emit_generic_config_ack_v2_if_present(const petit::TaskContext& ctx,
                                            std::string_view action_name,
                                            std::string_view param_sv) {
-    if (param_sv.empty()) return;
-    const auto parsed = petit::parse_json(param_sv);
-    if (!parsed.ok() || !parsed.value.is_object()) return;
-    const petit::JsonValue* stamp = parsed.value.find("_petit_stamp");
-    if (!stamp || !stamp->is_object()) return;
-    auto read_str = [&](std::string_view camel, std::string_view snake) -> std::string {
-        if (const auto* v = stamp->find(camel); v && v->is_string()) return v->as_string();
-        if (const auto* v = stamp->find(snake); v && v->is_string()) return v->as_string();
-        return {};
-    };
-    const std::string session_id = read_str("sessionId", "session_id");
-    const std::string task_name = read_str("taskName", "task_name");
-    const std::string config_hash = read_str("configHash", "config_hash");
-    if (session_id.empty() || task_name.empty() || config_hash.empty()) return;
-    const std::string task_instance_id = read_str("taskInstanceId", "task_instance_id");
-    const std::string stamp_action = read_str("action", "action");
-    const std::string eff_action = stamp_action.empty() ? std::string(action_name) : stamp_action;
-    int sequence = 0;
-    if (const auto* seq_v = stamp->find("sequence"); seq_v && seq_v->is_number()) {
-        sequence = seq_v->as_int(0);
-    }
-
-    petit::JsonValue actual = petit::JsonValue::object();
-    actual.set("action", eff_action);
-    actual.set("schema_version", 2);
-    std::string summary = eff_action;
-    bool first = true;
-    for (const auto& [k, v] : parsed.value.as_object()) {
-        if (k == "_petit_stamp" || k == "timestamp" || k == "timestamp_ms" || k == "configHash" || k == "semanticHash") {
-            continue;
-        }
-        actual.set(k, v);
-        summary += first ? ":" : ",";
-        first = false;
-        summary += k + "=" + (v.is_string() ? v.as_string() : v.dump());
-    }
-    const std::string sem_hash = petit::sha256_hex_lower(actual.dump());
-
-    petit::JsonValue ack = petit::JsonValue::object();
-    ack.set("schemaVersion", 2);
-    ack.set("sessionId", session_id);
-    ack.set("taskInstanceId", task_instance_id);
-    ack.set("taskName", task_name);
-    ack.set("action", eff_action);
-    ack.set("sequence", sequence);
-    ack.set("appliedConfigHash", config_hash);
-    ack.set("semanticHash", sem_hash);
-    ack.set("ortAllowSpinningDisabled", true);
-    ack.set("accepted", true);
-    ack.set("rejectCode", "");
-    ack.set("rejectReason", "");
-    ack.set("actualValues", std::move(actual));
-    ack.set("appliedSummary", std::move(summary));
-    ctx.emit_log(std::string("@@PETIT:CONFIG_ACK@@ ") + ack.dump());
+    return petit::coastal::emit_generic_config_ack_v2_if_present(ctx, action_name, param_sv);
 }
 
 template <typename Fn>
@@ -784,8 +732,9 @@ MaaBool run_guarded(MaaContext* context,
             return 0;
         }
         const std::string_view param_sv = safe_sv(custom_action_param);
-        if (emit_generic_ack) {
-            emit_generic_config_ack_v2_if_present(session.task_ctx, name, param_sv);
+        if (emit_generic_ack &&
+            !emit_generic_config_ack_v2_if_present(session.task_ctx, name, param_sv)) {
+            return 0;
         }
         return fn(session.task_ctx, param_sv) ? 1 : 0;
     } catch (const std::exception& e) {

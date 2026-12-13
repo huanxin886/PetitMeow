@@ -13,7 +13,9 @@
 #include "petit/coastal/tongs_catch_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/nav/nav_session.hpp"
 #include "petit/ort_session.hpp"
+#include "petit/tasks_v2.hpp"
 
 namespace {
 
@@ -515,4 +517,184 @@ PETIT_TEST(v9_auto_ops_risk_circuit_breaker_and_thermal_stride) {
         CoastalMicroConfig::from_json(R"({"use_onnx":true,"thermal_infer_stride":3})");
     EXPECT_TRUE(throttled.use_onnx);
     EXPECT_EQ(throttled.thermal_infer_stride, 3);
+}
+
+namespace {
+
+class CountingClickTouchBackend final : public ITouchBackend {
+public:
+    int clicks = 0;
+    int downs = 0;
+
+    bool touch_down(int, int, int, int) override {
+        ++downs;
+        return true;
+    }
+    bool touch_move(int, int, int, int) override { return true; }
+    bool touch_up(int) override { return true; }
+    bool click(int, int, int, int) override {
+        ++clicks;
+        return true;
+    }
+    bool swipe(int, int, int, int, int, int, int) override { return true; }
+};
+
+class LambdaOcr final : public IOcrProvider {
+public:
+    using Fn = std::function<std::vector<OcrHit>(const ImageView&, const Rect&)>;
+    explicit LambdaOcr(Fn fn) : fn_(std::move(fn)) {}
+    std::vector<OcrHit> recognize(const ImageView& frame, const Rect& roi) override {
+        return fn_ ? fn_(frame, roi) : std::vector<OcrHit>{};
+    }
+
+private:
+    Fn fn_;
+};
+
+} // namespace
+
+PETIT_TEST(v9_generic_config_ack_v2_parity_and_mismatch_hard_reject) {
+    // 1. 核对与 Kotlin PiPipelineDeepMerger 完全一致的 nav_map.json 黄金 SHA-256（含 0.0 / 32.0 与 18 排除键噪声）
+    const std::string golden_hash = "fed5280f73c075f1766cbd4321b132ab114db5aa5fb59e8794778c0ee8563fea";
+    const std::string nav_map_param = std::string(R"({
+        "sweep_mode": "flat_grid",
+        "use_spherical_unwarp": true,
+        "grid_cols": 3,
+        "grid_rows": 3,
+        "overlap_ratio": 0.35,
+        "top_inset_ratio": 0.0,
+        "tile_size_px": 32.0,
+        "preserve_overrides": true,
+        "run_auto_calibration": false,
+        "assume_min_zoom": false,
+        "manual_zoom_grace_s": 8,
+        "fallback_island_name": "island",
+        "save_debug_tiles": false,
+        "timestamp": 1700000001234,
+        "timestampMs": 1700000001234,
+        "timestampEpochMs": 1700000001234,
+        "timestamp_ms": 1700000001234,
+        "wallTime": "2026-12-13T00:00:00Z",
+        "wallTimeEpochMs": 1700000001234,
+        "wall_time": "2026-12-13T00:00:00Z",
+        "exportedAt": "2026-12-13T00:00:00Z",
+        "createdAt": "2026-12-13T00:00:00Z",
+        "updatedAt": "2026-12-13T00:00:00Z",
+        "configHash": "ignored",
+        "appliedConfigHash": "ignored",
+        "semanticHash": "ignored",
+        "semantic_hash": "ignored",
+        "config_hash": "ignored",
+        "hash": "ignored",
+        "sha256": "ignored",
+        "_petit_stamp": {
+            "schemaVersion": 2,
+            "sessionId": "exec-map-1",
+            "taskInstanceId": "inst-map-1",
+            "taskName": "PetitIslandMapInit",
+            "action": "PetitIslandMapInit",
+            "sequence": 1,
+            "configHash": "cfg-hash-1",
+            "semanticHash": ")") + golden_hash + R"("
+        }
+    })";
+
+    std::vector<std::string> logs;
+    TaskContext ctx{};
+    ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+    const bool accepted = emit_generic_config_ack_v2_if_present(ctx, "PetitIslandMapInit", nav_map_param);
+    EXPECT_TRUE(accepted);
+    EXPECT_EQ(static_cast<int>(logs.size()), 1);
+    const auto ack_parsed = parse_json(logs[0].substr(kPetitConfigAckPrefix.size()));
+    EXPECT_TRUE(ack_parsed.ok());
+    EXPECT_TRUE(ack_parsed.value.find("accepted")->as_bool());
+    EXPECT_EQ(ack_parsed.value.find("semanticHash")->as_string(), golden_hash);
+
+    // 2. 嵌套对象乱序键 + 整值浮点 1.0/2.0 与规范整数版哈希逐字节一致
+    const auto nested_a = evaluate_generic_config_ack_v2(
+        "PetitAutoWoodcutting",
+        R"({"sigma_reprobe_thresh":2.0,"nested":{"z":1.0,"a":-0.0,"arr":[{"b":3.0,"a":0.450}]},"_petit_stamp":{"sessionId":"s","taskName":"t","configHash":"c"}})");
+    const auto nested_b = evaluate_generic_config_ack_v2(
+        "PetitAutoWoodcutting",
+        R"({"nested":{"a":0,"arr":[{"a":0.45,"b":3}],"z":1},"sigma_reprobe_thresh":2,"_petit_stamp":{"sessionId":"s","taskName":"t","configHash":"c"}})");
+    EXPECT_TRUE(nested_a.has_stamp);
+    EXPECT_TRUE(nested_b.has_stamp);
+    EXPECT_EQ(nested_a.semantic_hash, nested_b.semantic_hash);
+
+    // 3. _petit_stamp.semanticHash 失配时必须发出 accepted=false + CONFIG_SEMANTIC_HASH_MISMATCH 并返回 false 阻断首触
+    logs.clear();
+    const std::string mismatch_param = R"({
+        "top_inset_ratio": 0.0,
+        "tile_size_px": 32.0,
+        "_petit_stamp": {
+            "schemaVersion": 2,
+            "sessionId": "exec-map-2",
+            "taskInstanceId": "inst-map-2",
+            "taskName": "PetitIslandMapInit",
+            "action": "PetitIslandMapInit",
+            "sequence": 1,
+            "configHash": "cfg-hash-2",
+            "semanticHash": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+    })";
+    const bool blocked = emit_generic_config_ack_v2_if_present(ctx, "PetitIslandMapInit", mismatch_param);
+    EXPECT_FALSE(blocked);
+    EXPECT_EQ(static_cast<int>(logs.size()), 1);
+    const auto rej_parsed = parse_json(logs[0].substr(kPetitConfigAckPrefix.size()));
+    EXPECT_TRUE(rej_parsed.ok());
+    EXPECT_FALSE(rej_parsed.value.find("accepted")->as_bool());
+    EXPECT_EQ(rej_parsed.value.find("rejectCode")->as_string(), std::string("CONFIG_SEMANTIC_HASH_MISMATCH"));
+}
+
+PETIT_TEST(v9_open_mobile_map_checks_stop_before_phone_click_and_phone_open_not_main_hud) {
+    // 1. 预检 OCR 期间触发停机后，open_mobile_map 必须在点击 phone_button (62,34) 前返回 false（0 触控）
+    Image world_frame(1280, 720, PixelFormat::BGR24, 0);
+    world_frame.fill_bgr(100, 120, 110);
+    SequenceFrameSource frames({world_frame});
+    CountingClickTouchBackend touch_hw;
+    TouchGuard guard(touch_hw, capability_for_backend(BackendMode::Shizuku));
+    FakeClock clock;
+    CoordMapper mapper(1280, 720);
+    bool stopping = false;
+    LambdaOcr stop_during_precheck([&](const ImageView&, const Rect&) -> std::vector<OcrHit> {
+        stopping = true;
+        return {};
+    });
+
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &stop_during_precheck;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.is_stopping = [&]() { return stopping; };
+
+    EXPECT_FALSE(petit::nav::open_mobile_map(ctx, 0.05));
+    EXPECT_EQ(touch_hw.clicks, 0);
+    EXPECT_EQ(touch_hw.downs, 0);
+
+    // 2. 手机主菜单已展开时（phone_apps 命中「奇物商城」等），probe_only 严禁误判为主世界 HUD 放行
+    stopping = false;
+    Image phone_open_frame(1280, 720, PixelFormat::BGR24, 0);
+    phone_open_frame.fill_bgr(110, 130, 120);
+    SequenceFrameSource phone_frames({phone_open_frame, phone_open_frame, phone_open_frame});
+    LambdaOcr phone_open_ocr([&](const ImageView&, const Rect& roi) -> std::vector<OcrHit> {
+        if (roi == mapper.roi("phone_apps")) {
+            return {{"奇物商城", {240, 180, 96, 40}, 0.99}, {"星海唤舟", {360, 180, 96, 40}, 0.99}};
+        }
+        return {};
+    });
+
+    ctx.frames = &phone_frames;
+    ctx.ocr = &phone_open_ocr;
+    StartGameConfig probe_cfg{};
+    probe_cfg.probe_only = true;
+    probe_cfg.timeout_s = 0.25;
+    probe_cfg.poll_interval_s = 0.05;
+    probe_cfg.hud_confirm_frames = 1;
+    const StartGameResult probe_res = run_start_game(ctx, probe_cfg);
+    EXPECT_FALSE(probe_res.success);
+    EXPECT_FALSE(probe_res.world_ready);
+    EXPECT_EQ(probe_res.error_code, std::string("WORLD_NOT_READY"));
 }

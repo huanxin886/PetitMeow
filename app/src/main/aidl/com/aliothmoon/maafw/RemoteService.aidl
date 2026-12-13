@@ -265,4 +265,9 @@ interface RemoteService {
 
     /** 注册客户端主进程 Binder 令牌，挂接 DeathRecipient 实现主进程异常死亡毫秒级自毁清理 */
     void registerClientDeathToken(IBinder token) = 108;
+
+    // ── 业务/配置熔断停机（109，严格只增不改） ──
+
+    /** 因系统或配置硬拒收熔断停机，锁定 BUSINESS_FAILURE 与首因错误码，绝不误记为 USER_CANCEL */
+    boolean stopRunWithFailure(String errorCode, String reason) = 109;
 }

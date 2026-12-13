@@ -156,6 +156,10 @@ class RunDispatchCoordinator(
 ) {
     private val stateLock = Any()
     private val userStopRequested = AtomicBoolean(false)
+    private val failureStopRequested = AtomicBoolean(false)
+
+    @Volatile
+    private var failureStopReason: String? = null
 
     @Volatile
     var worldReadyConfirmed: Boolean = false
@@ -195,7 +199,38 @@ class RunDispatchCoordinator(
         }
     }
 
+    /**
+     * 标记系统/配置硬拒收等业务失败熔断停机：与用户手动取消严格隔离，
+     * 立即锁定首因 [errorCode] 与 [StopOrigin.BUSINESS_FAILURE]（或指定非取消源），防止被误记为 `USER_CANCEL`。
+     */
+    fun markBusinessFailureStopRequested(
+        errorCode: String,
+        reason: String = "",
+        origin: StopOrigin = StopOrigin.BUSINESS_FAILURE,
+    ) {
+        val normalizedCode = errorCode.trim().ifBlank { RunErrorCode.FRAMEWORK_TASK_FAILED }
+        val normalizedOrigin = if (origin == StopOrigin.NONE || origin == StopOrigin.USER_CANCEL) {
+            StopOrigin.BUSINESS_FAILURE
+        } else {
+            origin
+        }
+        synchronized(stateLock) {
+            failureStopRequested.set(true)
+            if (failureStopReason.isNullOrBlank() && reason.isNotBlank()) {
+                failureStopReason = reason.trim()
+            }
+            if (primaryCauseEventId == null) {
+                val (_, eventId) = nextEventMeta()
+                primaryErrorCode = normalizedCode
+                primaryCauseEventId = eventId
+                stopOrigin = normalizedOrigin
+            }
+        }
+    }
+
     fun isUserStopRequested(): Boolean = userStopRequested.get()
+
+    fun isFailureStopRequested(): Boolean = failureStopRequested.get()
 
     fun recordCleanupError(detail: String) {
         if (detail.isNotBlank()) {
@@ -232,6 +267,37 @@ class RunDispatchCoordinator(
         task: DispatchTaskSpec,
         currentDisplayGeneration: Long = frozenDisplayGeneration,
     ): DispatchDecision {
+        // 业务/配置硬拒收熔断优先于用户取消：零 PostTask、零触控直接标 BLOCKED 并延续首因错误码
+        if (failureStopRequested.get()) {
+            val (seq, eventId) = nextEventMeta()
+            val errCode = primaryErrorCode?.takeIf(String::isNotBlank) ?: RunErrorCode.FRAMEWORK_TASK_FAILED
+            val causeId = primaryCauseEventId ?: eventId
+            lockPrimaryFailure(errCode, causeId, stopOrigin.takeIf { it != StopOrigin.NONE && it != StopOrigin.USER_CANCEL } ?: StopOrigin.BUSINESS_FAILURE)
+            val outcome = TaskOutcomeWire(
+                executionId = executionId,
+                taskInstanceId = task.taskInstanceId,
+                taskAttempt = 0,
+                index = task.index,
+                taskName = task.taskName,
+                outcome = TaskOutcome.BLOCKED.name,
+                success = false,
+                cancelled = false,
+                errorCode = errCode,
+                causeEventId = causeId,
+                eventId = eventId,
+                sourceSeq = seq,
+                businessConfirmed = false,
+                displayGeneration = normalizedDisplayGen(currentDisplayGeneration),
+                stopOrigin = stopOrigin.name,
+                message = failureStopReason?.takeIf(String::isNotBlank) ?: "blocked: $errCode",
+                evidence = buildMap {
+                    put("primaryErrorCode", errCode)
+                    put("stopOrigin", stopOrigin.name)
+                },
+            )
+            settledOutcomes += outcome
+            return DispatchDecision.BlockTask(outcome, needTouchCleanup = true)
+        }
         if (userStopRequested.get()) {
             return DispatchDecision.CancelRun
         }
@@ -399,9 +465,13 @@ class RunDispatchCoordinator(
         currentDisplayGeneration: Long = frozenDisplayGeneration,
     ): SettledTaskDecision {
         val (seq, eventId) = nextEventMeta()
-        val userCancelled = userStopRequested.get() && primaryCauseEventId == null
+        val userCancelled = userStopRequested.get() && primaryCauseEventId == null && !failureStopRequested.get()
         val outcomeEnum = if (userCancelled) TaskOutcome.CANCELLED else TaskOutcome.FAILED
-        val errCode = if (userCancelled) RunErrorCode.TASK_CANCELLED else RunErrorCode.POST_TASK_REJECTED
+        val errCode = when {
+            userCancelled -> RunErrorCode.TASK_CANCELLED
+            failureStopRequested.get() -> primaryErrorCode?.takeIf(String::isNotBlank) ?: RunErrorCode.POST_TASK_REJECTED
+            else -> RunErrorCode.POST_TASK_REJECTED
+        }
         if (task.providesWorldReady) {
             worldReadyConfirmed = false
             worldReadyDisplayGeneration = null
@@ -545,14 +615,18 @@ class RunDispatchCoordinator(
                     worldReadyDisplayGeneration = null
                     worldProviderFailed = true
                     businessConfirmed = false
-                    if (userCancelledNow && primaryCauseEventId == null) {
+                    if (userCancelledNow && primaryCauseEventId == null && !failureStopRequested.get()) {
                         finalOutcome = TaskOutcome.CANCELLED
                         errorCode = RunErrorCode.TASK_CANCELLED
                         stopOrigin = StopOrigin.USER_CANCEL
                         haltAll = true
                     } else {
                         finalOutcome = TaskOutcome.FAILED
-                        errorCode = RunErrorCode.FRAMEWORK_TASK_FAILED
+                        errorCode = if (failureStopRequested.get()) {
+                            primaryErrorCode?.takeIf(String::isNotBlank) ?: RunErrorCode.FRAMEWORK_TASK_FAILED
+                        } else {
+                            RunErrorCode.FRAMEWORK_TASK_FAILED
+                        }
                         lockPrimaryFailure(errorCode, eventId, StopOrigin.BUSINESS_FAILURE)
                     }
                     needTouchCleanup = true
@@ -583,14 +657,18 @@ class RunDispatchCoordinator(
 
                 !fwSucceeded -> {
                     businessConfirmed = validReceipt?.success
-                    if (userCancelledNow && primaryCauseEventId == null) {
+                    if (userCancelledNow && primaryCauseEventId == null && !failureStopRequested.get()) {
                         finalOutcome = TaskOutcome.CANCELLED
                         errorCode = RunErrorCode.TASK_CANCELLED
                         stopOrigin = StopOrigin.USER_CANCEL
                         haltAll = true
                     } else {
                         finalOutcome = TaskOutcome.FAILED
-                        errorCode = RunErrorCode.FRAMEWORK_TASK_FAILED
+                        errorCode = if (failureStopRequested.get()) {
+                            primaryErrorCode?.takeIf(String::isNotBlank) ?: RunErrorCode.FRAMEWORK_TASK_FAILED
+                        } else {
+                            RunErrorCode.FRAMEWORK_TASK_FAILED
+                        }
                         lockPrimaryFailure(errorCode, eventId, StopOrigin.BUSINESS_FAILURE)
                     }
                     needTouchCleanup = true
@@ -628,6 +706,7 @@ class RunDispatchCoordinator(
             lastStage = validReceipt?.lastStage,
             stopOrigin = stopOrigin.name,
             message = validReceipt?.message?.takeIf(String::isNotBlank)
+                ?: failureStopReason?.takeIf { !finalOutcome.isSuccess && !isCancelled && failureStopRequested.get() && it.isNotBlank() }
                 ?: errorCode
                 ?: fwText,
             evidence = evidence,
@@ -658,7 +737,7 @@ class RunDispatchCoordinator(
         }
         val runOutcome = when {
             fatalOutcome != null -> fatalOutcome
-            hasFailureOrBlock -> RunOutcome.COMPLETED_WITH_FAILURES
+            hasFailureOrBlock || failureStopRequested.get() -> RunOutcome.COMPLETED_WITH_FAILURES
             userStopRequested.get() || anyCancelled -> RunOutcome.CANCELLED
             else -> RunOutcome.COMPLETED
         }

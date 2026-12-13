@@ -106,6 +106,10 @@ class LocalAccessibilityRunnerPort(
     @Volatile
     private var activeController: Pointer? = null
     private val stopRequested = AtomicBoolean(false)
+    private val failureStopRequested = AtomicBoolean(false)
+    private val failureStopCode = AtomicReference<String?>(null)
+    private val failureStopReason = AtomicReference<String?>(null)
+    private val failureStopOrigin = AtomicReference(StopOrigin.BUSINESS_FAILURE)
 
     private val currentExecutionId = AtomicReference<String?>(null)
     private val currentTaskLabel = AtomicReference<String?>(null)
@@ -137,6 +141,10 @@ class LocalAccessibilityRunnerPort(
             }
 
         stopRequested.set(false)
+        failureStopRequested.set(false)
+        failureStopCode.set(null)
+        failureStopReason.set(null)
+        failureStopOrigin.set(StopOrigin.BUSINESS_FAILURE)
         currentExecutionId.set(executionId)
         currentTaskLabel.set(null)
         terminalCommittedExecutionId.set(null)
@@ -218,6 +226,20 @@ class LocalAccessibilityRunnerPort(
         }
     }
 
+    private fun isAnyStopRequested(): Boolean = stopRequested.get() || failureStopRequested.get()
+
+    private fun applyStopStateToCoordinator(coordinator: RunDispatchCoordinator) {
+        if (failureStopRequested.get()) {
+            coordinator.markBusinessFailureStopRequested(
+                errorCode = failureStopCode.get().orEmpty().ifBlank { RunErrorCode.FRAMEWORK_TASK_FAILED },
+                reason = failureStopReason.get().orEmpty(),
+                origin = failureStopOrigin.get(),
+            )
+        } else if (stopRequested.get()) {
+            coordinator.markUserStopRequested()
+        }
+    }
+
     override suspend fun stop(): RunnerCommandResult {
         if (!_state.value.phase.isBusy) {
             return RunnerCommandResult.Accepted
@@ -235,6 +257,42 @@ class LocalAccessibilityRunnerPort(
             if (lib != null && tsk != null) {
                 runCatching { lib.MaaTaskerPostStop(tsk) }
                     .onFailure { Timber.w(it, "LocalAccessibilityRunnerPort: MaaTaskerPostStop failed") }
+            }
+        }
+        return RunnerCommandResult.Accepted
+    }
+
+    override suspend fun stopForFailure(
+        errorCode: String,
+        reason: String,
+        stopOrigin: StopOrigin,
+    ): RunnerCommandResult {
+        if (!_state.value.phase.isBusy) {
+            return RunnerCommandResult.Accepted
+        }
+        val normalizedCode = errorCode.trim().ifBlank { RunErrorCode.FRAMEWORK_TASK_FAILED }
+        val normalizedOrigin = if (stopOrigin == StopOrigin.NONE || stopOrigin == StopOrigin.USER_CANCEL) {
+            StopOrigin.BUSINESS_FAILURE
+        } else {
+            stopOrigin
+        }
+        failureStopRequested.set(true)
+        failureStopCode.compareAndSet(null, normalizedCode)
+        if (reason.isNotBlank()) {
+            failureStopReason.compareAndSet(null, reason.trim())
+        }
+        failureStopOrigin.set(normalizedOrigin)
+        synchronized(lifecycleLock) {
+            activeCoordinator?.markBusinessFailureStopRequested(normalizedCode, reason, normalizedOrigin)
+        }
+        _state.update { it.copy(phase = RunnerPhase.Stopping) }
+        AccessibilityHelperService.cancelActiveGestures()
+        withContext(MaaDispatchers.IO) {
+            val lib = MaaFrameworkLoader.library
+            val tsk = synchronized(lifecycleLock) { activeTasker }
+            if (lib != null && tsk != null) {
+                runCatching { lib.MaaTaskerPostStop(tsk) }
+                    .onFailure { Timber.w(it, "LocalAccessibilityRunnerPort: MaaTaskerPostStop(failure) failed") }
             }
         }
         return RunnerCommandResult.Accepted
@@ -274,7 +332,7 @@ class LocalAccessibilityRunnerPort(
         )
         synchronized(lifecycleLock) {
             activeCoordinator = coordinator
-            if (stopRequested.get()) coordinator.markUserStopRequested()
+            applyStopStateToCoordinator(coordinator)
         }
 
         val sink = MaaFrameworkLibrary.MaaEventCallback { _, message, details, _ ->
@@ -310,8 +368,16 @@ class LocalAccessibilityRunnerPort(
             val basePaths = plan.resourceBundlePaths().map { File(piRoot, it).absolutePath }
             val bundlePaths = PetitAgentEnv.appendOverridesLayer(piRoot, basePaths)
             for (path in bundlePaths) {
-                if (stopRequested.get()) {
-                    finalResult = ExecutionResult.Cancelled(emptyList())
+                if (isAnyStopRequested()) {
+                    finalResult = if (failureStopRequested.get()) {
+                        ExecutionResult.CompletedWithFailures(
+                            taskResults = emptyList(),
+                            errorCode = failureStopCode.get() ?: RunErrorCode.FRAMEWORK_TASK_FAILED,
+                            stopOrigin = failureStopOrigin.get(),
+                        )
+                    } else {
+                        ExecutionResult.Cancelled(emptyList())
+                    }
                     return
                 }
                 val id = lib.MaaResourcePostBundle(resource, path)
@@ -396,10 +462,14 @@ class LocalAccessibilityRunnerPort(
                     if (!connected) {
                         runCatching { session.close() }
                         agentLib.MaaAgentClientDestroy(client)
-                        finalResult = if (stopRequested.get()) {
-                            ExecutionResult.Cancelled(emptyList())
-                        } else {
-                            ExecutionResult.Failed(agentFailureText(index))
+                        finalResult = when {
+                            failureStopRequested.get() -> ExecutionResult.CompletedWithFailures(
+                                taskResults = emptyList(),
+                                errorCode = failureStopCode.get() ?: RunErrorCode.FRAMEWORK_TASK_FAILED,
+                                stopOrigin = failureStopOrigin.get(),
+                            )
+                            stopRequested.get() -> ExecutionResult.Cancelled(emptyList())
+                            else -> ExecutionResult.Failed(agentFailureText(index))
                         }
                         return
                     }
@@ -528,6 +598,9 @@ class LocalAccessibilityRunnerPort(
             watchdogJob?.cancel()
             currentTaskLabel.set(null)
             stopRequested.set(false)
+            failureStopRequested.set(false)
+            failureStopCode.set(null)
+            failureStopReason.set(null)
             finishRun(executionId, finalResult)
         }
     }
@@ -540,7 +613,7 @@ class LocalAccessibilityRunnerPort(
         agentLib.MaaAgentClientSetTimeout(client, AGENT_CONNECT_STEP_MS)
         val deadline = System.currentTimeMillis() + AGENT_CONNECT_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
-            if (stopRequested.get() || !session.isAlive()) return false
+            if (isAnyStopRequested() || !session.isAlive()) return false
             if (agentLib.MaaAgentClientConnect(client).toInt() != 0) return true
             try {
                 Thread.sleep(AGENT_CONNECT_POLL_MS)
@@ -678,9 +751,7 @@ class LocalAccessibilityRunnerPort(
         }
 
         for ((index, task) in plan.tasks.withIndex()) {
-            if (stopRequested.get()) {
-                coordinator.markUserStopRequested()
-            }
+            applyStopStateToCoordinator(coordinator)
             val fallbackDep = PetitTaskDependencyRegistry.resolve(task.taskName, task.entry)
             val resolvedInstanceId = coordinator.resolveTaskInstanceId(index, task.taskInstanceId, task.taskName)
             val spec = DispatchTaskSpec(
@@ -787,7 +858,7 @@ class LocalAccessibilityRunnerPort(
             val overrides = JsonArray(task.pipelineOverrides).toString()
             val taskId = lib.MaaTaskerPostTask(tasker, task.entry, overrides)
             if (taskId == INVALID_ID) {
-                if (stopRequested.get()) coordinator.markUserStopRequested()
+                applyStopStateToCoordinator(coordinator)
                 val settled = coordinator.settlePostTaskRejected(spec, 0L)
                 if (settled.needTouchCleanup) releaseTouchesSafely()
                 recordOutcome(settled.outcome, label)

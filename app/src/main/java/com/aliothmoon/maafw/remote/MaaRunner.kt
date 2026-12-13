@@ -21,6 +21,7 @@ import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.PetitTaskDependencyRegistry
 import com.aliothmoon.maafw.runner.PrepareFailureCode
 import com.aliothmoon.maafw.runner.RunDispatchCoordinator
+import com.aliothmoon.maafw.runner.RunErrorCode
 import com.aliothmoon.maafw.runner.RunOutcome
 import com.aliothmoon.maafw.runner.RunPlanPayload
 import com.aliothmoon.maafw.runner.RunSummaryWire
@@ -61,7 +62,10 @@ class MaaRunner(
     /** Binder stop can arrive while the worker is still preparing native handles. */
     private val lifecycleLock = Any()
     private var running = false
-    private var stopRequested = false
+    private var userStopRequested = false
+    private var failureStopRequested = false
+    private var failureStopCode: String? = null
+    private var failureStopReason: String? = null
     private var activeCoordinator: RunDispatchCoordinator? = null
     private val callbackRef = AtomicReference<IMaaRunnerCallback?>()
 
@@ -271,7 +275,10 @@ class MaaRunner(
                 return false
             }
             running = true
-            stopRequested = false
+            userStopRequested = false
+            failureStopRequested = false
+            failureStopCode = null
+            failureStopReason = null
         }
         val payload = runCatching { runPlanWireJson.decodeFromString<RunPlanPayload>(payloadJson) }
             .getOrElse {
@@ -288,8 +295,34 @@ class MaaRunner(
         val lib = MaaFrameworkLoader.library ?: return false
         synchronized(lifecycleLock) {
             if (!running) return true
-            stopRequested = true
+            userStopRequested = true
             activeCoordinator?.markUserStopRequested()
+            tasker?.let(lib::MaaTaskerPostStop)
+        }
+        return true
+    }
+
+    /**
+     * 业务/配置硬拒收熔断停机：锁定 BUSINESS_FAILURE 与首因错误码，严禁调用 markUserStopRequested()。
+     */
+    fun stopForFailure(errorCode: String, reason: String = ""): Boolean {
+        val normalizedCode = errorCode.trim().ifBlank { RunErrorCode.FRAMEWORK_TASK_FAILED }
+        val normalizedReason = reason.trim()
+        val lib = MaaFrameworkLoader.library ?: return false
+        synchronized(lifecycleLock) {
+            if (!running) return true
+            failureStopRequested = true
+            if (failureStopCode.isNullOrBlank()) {
+                failureStopCode = normalizedCode
+            }
+            if (failureStopReason.isNullOrBlank() && normalizedReason.isNotEmpty()) {
+                failureStopReason = normalizedReason
+            }
+            activeCoordinator?.markBusinessFailureStopRequested(
+                errorCode = failureStopCode ?: normalizedCode,
+                reason = failureStopReason.orEmpty(),
+                origin = StopOrigin.BUSINESS_FAILURE,
+            )
             tasker?.let(lib::MaaTaskerPostStop)
         }
         return true
@@ -320,7 +353,7 @@ class MaaRunner(
         )
         synchronized(lifecycleLock) {
             activeCoordinator = coordinator
-            if (stopRequested) coordinator.markUserStopRequested()
+            applyStopStateLocked(coordinator)
         }
 
         var summary: RunSummaryWire? = null
@@ -337,20 +370,34 @@ class MaaRunner(
             }
             val prepared = prepare(lib, payload)
             if (prepared != null) {
-                summary = if (isStopRequested()) {
-                    coordinator.markUserStopRequested()
-                    coordinator.buildRunSummary(
-                        fatalOutcome = RunOutcome.CANCELLED,
-                        fatalReason = "",
-                        currentDisplayGeneration = currentDisplayGeneration(),
-                    )
-                } else {
-                    Ln.e("MaaRunner: prepare failed: ${prepared.detail}")
-                    coordinator.buildRunSummary(
-                        fatalOutcome = prepared.outcome,
-                        fatalReason = prepared.reason,
-                        currentDisplayGeneration = currentDisplayGeneration(),
-                    )
+                summary = when {
+                    isFailureStopRequested() -> {
+                        val failCode = synchronized(lifecycleLock) {
+                            applyStopStateLocked(coordinator)
+                            failureStopCode ?: RunErrorCode.FRAMEWORK_TASK_FAILED
+                        }
+                        coordinator.buildRunSummary(
+                            fatalOutcome = RunOutcome.COMPLETED_WITH_FAILURES,
+                            fatalReason = failCode,
+                            currentDisplayGeneration = currentDisplayGeneration(),
+                        )
+                    }
+                    isUserStopRequested() -> {
+                        coordinator.markUserStopRequested()
+                        coordinator.buildRunSummary(
+                            fatalOutcome = RunOutcome.CANCELLED,
+                            fatalReason = "",
+                            currentDisplayGeneration = currentDisplayGeneration(),
+                        )
+                    }
+                    else -> {
+                        Ln.e("MaaRunner: prepare failed: ${prepared.detail}")
+                        coordinator.buildRunSummary(
+                            fatalOutcome = prepared.outcome,
+                            fatalReason = prepared.reason,
+                            currentDisplayGeneration = currentDisplayGeneration(),
+                        )
+                    }
                 }
                 return
             }
@@ -398,7 +445,10 @@ class MaaRunner(
             activeResultChannel.set(null)
             synchronized(lifecycleLock) {
                 running = false
-                stopRequested = false
+                userStopRequested = false
+                failureStopRequested = false
+                failureStopCode = null
+                failureStopReason = null
                 activeCoordinator = null
             }
             runCatching(onRunFinished)
@@ -431,9 +481,7 @@ class MaaRunner(
 
         for ((index, task) in payload.tasks.withIndex()) {
             if (userCancelledLoop) break
-            if (isStopRequested()) {
-                coordinator.markUserStopRequested()
-            }
+            syncStopStateToCoordinator(coordinator)
             val fallbackDep = PetitTaskDependencyRegistry.resolve(task.taskName, task.entry)
             val spec = DispatchTaskSpec(
                 index = index,
@@ -501,7 +549,7 @@ class MaaRunner(
             val overrides = JsonArray(task.pipelineOverrides).toString()
             val taskId = lib.MaaTaskerPostTask(currentTasker, task.entry, overrides)
             if (taskId == INVALID_ID) {
-                if (isStopRequested()) coordinator.markUserStopRequested()
+                syncStopStateToCoordinator(coordinator)
                 val settled = coordinator.settlePostTaskRejected(spec, effectiveDisplayGeneration(payload))
                 if (settled.needTouchCleanup) releaseTouchesSafely(coordinator)
                 emitTaskOutcome(executionId, settled.outcome)
@@ -642,13 +690,39 @@ class MaaRunner(
         Ln.i("MaaRunner: tasker stopped after ${System.currentTimeMillis() - since}ms")
     }
 
+    private fun applyStopStateLocked(coordinator: RunDispatchCoordinator) {
+        if (failureStopRequested) {
+            coordinator.markBusinessFailureStopRequested(
+                errorCode = failureStopCode ?: RunErrorCode.FRAMEWORK_TASK_FAILED,
+                reason = failureStopReason.orEmpty(),
+                origin = StopOrigin.BUSINESS_FAILURE,
+            )
+        } else if (userStopRequested) {
+            coordinator.markUserStopRequested()
+        }
+    }
+
+    private fun syncStopStateToCoordinator(coordinator: RunDispatchCoordinator) {
+        synchronized(lifecycleLock) {
+            if (running) applyStopStateLocked(coordinator)
+        }
+    }
+
+    private fun isFailureStopRequested(): Boolean = synchronized(lifecycleLock) {
+        running && failureStopRequested
+    }
+
+    private fun isUserStopRequested(): Boolean = synchronized(lifecycleLock) {
+        running && userStopRequested && !failureStopRequested
+    }
+
     private fun isStopRequested(): Boolean = synchronized(lifecycleLock) {
-        running && stopRequested
+        running && (userStopRequested || failureStopRequested)
     }
 
     private fun stopRequested(lib: MaaFrameworkLibrary): Boolean {
         val handle = synchronized(lifecycleLock) {
-            if (!running || !stopRequested) return false
+            if (!running || (!userStopRequested && !failureStopRequested)) return false
             tasker
         }
         if (handle != null) lib.MaaTaskerPostStop(handle)

@@ -209,11 +209,15 @@ bool open_mobile_map(TaskContext& ctx, double settle_s) {
                 return true;
             }
         }
+        if (ctx.should_stop()) return false;
         if (petit::detail::is_phone_menu_open(ctx, pre_cap.value.view())) {
             phone_already_open = true;
             pre_frame = std::move(pre_cap.value);
         }
     }
+
+    // 预检 OCR 耗时期间若收到外部停机/硬拒绝熔断，直接退出，严禁继续点击手机钮。
+    if (ctx.should_stop()) return false;
 
     if (!phone_already_open) {
         const Point phone_pt = ctx.mapper->has_point("phone_button")

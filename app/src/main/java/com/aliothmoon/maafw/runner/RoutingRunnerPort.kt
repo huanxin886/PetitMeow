@@ -70,4 +70,14 @@ class RoutingRunnerPort(
             ?: if (accessibility.state.value.phase.isBusy) accessibility else privileged
         return target.stop()
     }
+
+    override suspend fun stopForFailure(
+        errorCode: String,
+        reason: String,
+        stopOrigin: StopOrigin,
+    ): RunnerCommandResult {
+        val target = activeDelegate.get()
+            ?: if (accessibility.state.value.phase.isBusy) accessibility else privileged
+        return target.stopForFailure(errorCode, reason, stopOrigin)
+    }
 }

@@ -137,8 +137,18 @@ open class FakePrivilegedService : RemoteService {
         running = true
         return true
     }
+    var stopRunWithFailureCount: Int = 0
+    var lastStopFailureCode: String? = null
+    var lastStopFailureReason: String? = null
+
     override fun stopRun(): Boolean {
         stopRunCount++
+        return true
+    }
+    override fun stopRunWithFailure(errorCode: String?, reason: String?): Boolean {
+        stopRunWithFailureCount++
+        lastStopFailureCode = errorCode
+        lastStopFailureReason = reason
         return true
     }
     override fun isRunning(): Boolean = running

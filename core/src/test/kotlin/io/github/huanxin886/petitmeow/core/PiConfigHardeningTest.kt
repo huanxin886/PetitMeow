@@ -353,4 +353,98 @@ class PiConfigHardeningTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `generic action semanticHash normalizes integer-valued floats and nested keys identically to cpp`() {
+        // 还原线上 PetitIslandMapInit 回归样本：含 0.0 / 32.0 整值浮点及全部 18 个排除键噪声
+        val navMapFloatParam = Json.parseToJsonElement(
+            """
+            {
+              "sweep_mode": "flat_grid",
+              "use_spherical_unwarp": true,
+              "grid_cols": 3,
+              "grid_rows": 3,
+              "overlap_ratio": 0.35,
+              "top_inset_ratio": 0.0,
+              "tile_size_px": 32.0,
+              "preserve_overrides": true,
+              "run_auto_calibration": false,
+              "assume_min_zoom": false,
+              "manual_zoom_grace_s": 8,
+              "fallback_island_name": "island",
+              "save_debug_tiles": false,
+              "timestamp": 1700000001234,
+              "timestampMs": 1700000001234,
+              "timestampEpochMs": 1700000001234,
+              "timestamp_ms": 1700000001234,
+              "wallTime": "2026-12-13T00:00:00Z",
+              "wallTimeEpochMs": 1700000001234,
+              "wall_time": "2026-12-13T00:00:00Z",
+              "exportedAt": "2026-12-13T00:00:00Z",
+              "createdAt": "2026-12-13T00:00:00Z",
+              "updatedAt": "2026-12-13T00:00:00Z",
+              "configHash": "ignored",
+              "appliedConfigHash": "ignored",
+              "semanticHash": "ignored",
+              "semantic_hash": "ignored",
+              "config_hash": "ignored",
+              "hash": "ignored",
+              "sha256": "ignored"
+            }
+            """.trimIndent(),
+        ) as JsonObject
+
+        val navMapIntParam = Json.parseToJsonElement(
+            """
+            {
+              "assume_min_zoom": false,
+              "fallback_island_name": "island",
+              "grid_cols": 3,
+              "grid_rows": 3,
+              "manual_zoom_grace_s": 8,
+              "overlap_ratio": 0.350,
+              "preserve_overrides": true,
+              "run_auto_calibration": false,
+              "save_debug_tiles": false,
+              "sweep_mode": "flat_grid",
+              "tile_size_px": 32,
+              "top_inset_ratio": 0,
+              "use_spherical_unwarp": true
+            }
+            """.trimIndent(),
+        ) as JsonObject
+
+        val floatRes = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+            action = "PetitIslandMapInit",
+            customActionParam = navMapFloatParam,
+        ) as PiNormalizedConfigResult.Valid
+        val intRes = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+            action = "PetitIslandMapInit",
+            customActionParam = navMapIntParam,
+        ) as PiNormalizedConfigResult.Valid
+
+        val expectedGoldenJson =
+            """{"action":"PetitIslandMapInit","assume_min_zoom":false,"fallback_island_name":"island","grid_cols":3,"grid_rows":3,"manual_zoom_grace_s":8,"overlap_ratio":0.35,"preserve_overrides":true,"run_auto_calibration":false,"save_debug_tiles":false,"schema_version":2,"sweep_mode":"flat_grid","tile_size_px":32,"top_inset_ratio":0,"use_spherical_unwarp":true}"""
+        val expectedGoldenHash = "fed5280f73c075f1766cbd4321b132ab114db5aa5fb59e8794778c0ee8563fea"
+
+        assertEquals(expectedGoldenJson, floatRes.canonicalSemanticJson)
+        assertEquals(expectedGoldenHash, floatRes.semanticHash)
+        assertEquals(floatRes.semanticHash, intRes.semanticHash)
+
+        // 嵌套对象乱序键 + 整值浮点 1.0/2.0/-0.0 归一后亦须逐字节一致
+        val nestedA = Json.parseToJsonElement(
+            """{"sigma_reprobe_thresh":2.0,"nested":{"z":1.0,"a":-0.0,"arr":[{"b":3.0,"a":0.450}]}}""",
+        ) as JsonObject
+        val nestedB = Json.parseToJsonElement(
+            """{"nested":{"a":0,"arr":[{"a":0.45,"b":3}],"z":1},"sigma_reprobe_thresh":2}""",
+        ) as JsonObject
+        val resA = PiPipelineDeepMerger.normalizeAndValidateActionParam("PetitAutoWoodcutting", nestedA) as PiNormalizedConfigResult.Valid
+        val resB = PiPipelineDeepMerger.normalizeAndValidateActionParam("PetitAutoWoodcutting", nestedB) as PiNormalizedConfigResult.Valid
+        assertEquals(resA.canonicalSemanticJson, resB.canonicalSemanticJson)
+        assertEquals(resA.semanticHash, resB.semanticHash)
+        assertEquals(
+            """{"action":"PetitAutoWoodcutting","nested":{"a":0,"arr":[{"a":0.45,"b":3}],"z":1},"schema_version":2,"sigma_reprobe_thresh":2}""",
+            resA.canonicalSemanticJson,
+        )
+    }
 }

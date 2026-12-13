@@ -3,7 +3,10 @@ package io.github.huanxin886.petitmeow.core.pi
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.round
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -120,6 +123,8 @@ object PiPipelineDeepMerger {
     private const val MIN_PATROL_SECONDS = 6
     private const val CONTOUR_OFFSET_MIN = 45.0
     private const val CONTOUR_OFFSET_MAX = 220.0
+    /** 对齐 C++ `JsonValue::dump()` 的 IEEE-754 double 精确整数上限（2^53）。 */
+    private const val MAX_EXACT_DOUBLE_INT = 9_007_199_254_740_992.0
 
     private val canonicalJson = Json {
         encodeDefaults = true
@@ -859,7 +864,51 @@ object PiPipelineDeepMerger {
     private fun canonicalizeElement(el: JsonElement): JsonElement = when (el) {
         is JsonObject -> canonicalizeObject(el)
         is JsonArray -> JsonArray(el.map(::canonicalizeElement))
-        is JsonPrimitive -> el
+        is JsonPrimitive -> canonicalizePrimitive(el)
+    }
+
+    /**
+     * 与 C++ `json_lite.cpp` `JsonValue::dump()` 逐字节对齐数字规范化：
+     * - 整数值有限浮点（如 `0.0`、`32.0`、`1.0`、`2.0`、`-0.0`）归一为紧凑整数；
+     * - 非整数有限浮点按 C `%.15g` 语义去尾零规范化，消除跨端通用 `semanticHash` 假失配。
+     */
+    private fun canonicalizePrimitive(el: JsonPrimitive): JsonPrimitive {
+        if (el is JsonNull || el.isString) return el
+        val raw = el.content
+        if (raw == "true" || raw == "false") return el
+        el.longOrNull?.let { return JsonPrimitive(it) }
+        val value = el.doubleOrNull ?: return el
+        if (!value.isFinite()) return JsonNull
+        val rounded = round(value)
+        if (abs(value - rounded) < 1e-12 && abs(rounded) < MAX_EXACT_DOUBLE_INT) {
+            return JsonPrimitive(rounded.toLong())
+        }
+        val formatted = formatFiniteDoubleLikeCpp(value)
+        return (runCatching { canonicalJson.parseToJsonElement(formatted) }.getOrNull() as? JsonPrimitive)
+            ?: JsonPrimitive(value)
+    }
+
+    private fun formatFiniteDoubleLikeCpp(value: Double): String {
+        val raw = String.format(Locale.US, "%.15g", value)
+        val expIdx = raw.indexOfAny(charArrayOf('e', 'E'))
+        if (expIdx >= 0) {
+            val mantissa = trimTrailingFractionZeros(raw.substring(0, expIdx))
+            val exponent = raw.substring(expIdx).lowercase(Locale.ROOT)
+            return mantissa + exponent
+        }
+        return trimTrailingFractionZeros(raw)
+    }
+
+    private fun trimTrailingFractionZeros(num: String): String {
+        if ('.' !in num) return num
+        var end = num.length
+        while (end > 0 && num[end - 1] == '0') {
+            end--
+        }
+        if (end > 0 && num[end - 1] == '.') {
+            end--
+        }
+        return if (end == 0 || (end == 1 && num[0] == '-')) "0" else num.substring(0, end)
     }
 
     internal fun sha256Hex(payload: String): String {

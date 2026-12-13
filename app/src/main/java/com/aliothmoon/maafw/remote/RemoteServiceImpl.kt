@@ -509,6 +509,15 @@ class RemoteServiceImpl : RemoteService.Stub() {
         return runner.stop()
     }
 
+    override fun stopRunWithFailure(errorCode: String?, reason: String?): Boolean {
+        stopDisplayWatchers()
+        return runner.stopForFailure(
+            errorCode = errorCode?.takeIf(String::isNotBlank)
+                ?: com.aliothmoon.maafw.runner.RunErrorCode.FRAMEWORK_TASK_FAILED,
+            reason = reason.orEmpty(),
+        )
+    }
+
     private fun stopDisplayWatchers() {
         AppWatchdog.stopWatching()
         StaleFrameGuard.stop()

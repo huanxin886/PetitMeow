@@ -77,15 +77,14 @@ SplashFrameStats sample_splash_stats(const ImageView& fv) {
 }
 
 std::optional<std::string> detect_ocr_main_hud(TaskContext& ctx, const ImageView& fv) {
+    // 手机菜单展开态不是干净的主世界 HUD，先排除防探针误放行。
+    if (detail::is_phone_menu_open(ctx, fv)) {
+        return std::nullopt;
+    }
     const auto tr = detail::ocr_roi(ctx, fv, ctx.mapper->roi("top_right_hud"));
     if (const auto h = detail::find_ocr_any(tr, {"活动中心", "星海唤舟", "星湾", "络米足迹", "背包", "街市导览"});
         h.has_value()) {
         return "右上角主界面(" + h->text + ")";
-    }
-    const auto apps = detail::ocr_roi(ctx, fv, ctx.mapper->roi("phone_apps"));
-    if (const auto h = detail::find_ocr_any(apps, {"奇物商城", "星海唤舟", "络米足迹", "万象收藏", "星订单", "小栖地"});
-        h.has_value()) {
-        return "手机主菜单(" + h->text + ")";
     }
     return std::nullopt;
 }
@@ -380,6 +379,7 @@ StartGameResult probe_world_ready(TaskContext& ctx, const StartGameConfig& cfg) 
         }
 
         if (!is_blank_splash && stats.center_std >= 18.0 &&
+            !detail::is_phone_menu_open(ctx, fv) &&
             ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper)) {
             ++hud_streak;
             if (hud_streak >= needed_hud) {
@@ -599,7 +599,8 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         //    确认前同样拦截「每日星光播报」暗色框、对话气泡、选项胶囊与奖励弹窗。
         const bool allow_icon_hud = !is_blank_splash && stats.center_std >= 18.0 &&
                                     (clicked_enter || (now - started) >= 8.0);
-        if (allow_icon_hud && ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper)) {
+        if (allow_icon_hud && !detail::is_phone_menu_open(ctx, fv) &&
+            ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper)) {
             if (try_dismiss_start_world_blocker(ctx, fv, res, last_action_at, bcast_guard)) {
                 hud_streak = 0;
                 continue;

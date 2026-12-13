@@ -23,6 +23,24 @@ bool emit_pi_config_ack_if_present(const TaskContext& ctx,
                                    std::string_view action_name,
                                    std::string_view custom_action_param_json);
 
+struct GenericConfigAckV2Result {
+    bool has_stamp = false;
+    bool accepted = true;
+    std::string semantic_hash;
+    std::string reject_code;
+    std::string reject_reason;
+    std::string ack_line;
+};
+
+// 通用非巡逻 Action 的 v2 配置语义哈希校验与回执构造（18 排除键 + 递归嵌套键 ASCII 升序，与 Kotlin 端逐字节一致）。
+GenericConfigAckV2Result evaluate_generic_config_ack_v2(std::string_view action_name,
+                                                        std::string_view custom_action_param_json);
+
+// 发送通用 v2 配置回执；若存在 `_petit_stamp.semanticHash` 且与本端计算不符则输出 accepted=false 并返回 false 阻断首触。
+bool emit_generic_config_ack_v2_if_present(const TaskContext& ctx,
+                                           std::string_view action_name,
+                                           std::string_view custom_action_param_json);
+
 // 输出 `@@PETIT:RISK@@ <category>: <detail>` 并立刻释放全触点、触发 MaaTasker 停机熔断。
 void emit_risk_circuit_breaker(const TaskContext& ctx,
                                std::string_view category,

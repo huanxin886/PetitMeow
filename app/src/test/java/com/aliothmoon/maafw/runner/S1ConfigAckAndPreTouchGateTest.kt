@@ -65,6 +65,7 @@ class S1ConfigAckAndPreTouchGateTest {
 
         val startedPlans = mutableListOf<Pair<String, RunPlan>>()
         val stopCount = AtomicInteger(0)
+        val failureStops = Collections.synchronizedList(mutableListOf<Triple<String, String, StopOrigin>>())
 
         override suspend fun start(plan: RunPlan, executionId: String): RunnerCommandResult {
             startedPlans += executionId to plan
@@ -77,6 +78,23 @@ class S1ConfigAckAndPreTouchGateTest {
             _state.value = RunnerState(
                 phase = RunnerPhase.Idle,
                 latestResult = ExecutionResult.Cancelled(emptyList()),
+            )
+            return RunnerCommandResult.Accepted
+        }
+
+        override suspend fun stopForFailure(
+            errorCode: String,
+            reason: String,
+            stopOrigin: StopOrigin,
+        ): RunnerCommandResult {
+            failureStops += Triple(errorCode, reason, stopOrigin)
+            _state.value = RunnerState(
+                phase = RunnerPhase.Idle,
+                latestResult = ExecutionResult.CompletedWithFailures(
+                    taskResults = emptyList(),
+                    errorCode = errorCode,
+                    stopOrigin = stopOrigin,
+                ),
             )
             return RunnerCommandResult.Accepted
         }
@@ -775,10 +793,13 @@ class S1ConfigAckAndPreTouchGateTest {
         assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Manual))
         assertEquals(0, runner.stopCount.get())
 
-        // 推进虚拟时间 60ms 仍未收到回执 -> 异步超时触发硬熔断 stop() 并记录 CONFIG_ACK_TIMEOUT
+        // 推进虚拟时间 60ms 仍未收到回执 -> 异步超时触发业务熔断 stopForFailure() 并记录 CONFIG_ACK_TIMEOUT，绝不调用用户取消 stop()
         advanceTimeBy(60L)
         runCurrent()
-        assertEquals(1, runner.stopCount.get())
+        assertEquals(0, runner.stopCount.get())
+        assertEquals(1, runner.failureStops.size)
+        assertEquals(PiConfigErrorCode.CONFIG_ACK_TIMEOUT, runner.failureStops.single().first)
+        assertEquals(StopOrigin.BUSINESS_FAILURE, runner.failureStops.single().third)
         assertTrue(logRows.any { it.module == MODULE_CONFIG_ACK && it.level == LogLevel.ERROR && it.message.contains(PiConfigErrorCode.CONFIG_ACK_TIMEOUT) })
 
         // 再验证 C++ 本地首触前拒收（accepted=false）同样触发异步 stop()
@@ -822,7 +843,10 @@ class S1ConfigAckAndPreTouchGateTest {
         )
         assertTrue(PiConfigAckBus.onAckLine(buildAckLine(cppRejectAck)))
         runCurrent()
-        assertEquals(1, runner2.stopCount.get())
+        assertEquals(0, runner2.stopCount.get())
+        assertEquals(1, runner2.failureStops.size)
+        assertEquals(PiConfigErrorCode.CONFIG_PATROL_ONLY_VIOLATION, runner2.failureStops.single().first)
+        assertEquals(StopOrigin.BUSINESS_FAILURE, runner2.failureStops.single().third)
         assertNotNull(
             logRows2.firstOrNull {
                 it.module == MODULE_CONFIG_ACK &&
@@ -950,5 +974,146 @@ class S1ConfigAckAndPreTouchGateTest {
         )
         runner.finishNormally()
         runCurrent()
+    }
+
+    @Test
+    fun configSemanticHashMismatchStopsWithBusinessFailureNotUserCancel() = runTest(testDispatcher) {
+        val navDef = ProjectDefinition(
+            name = "PetitMeow",
+            version = "0.4.0",
+            controllers = listOf(ControllerDefinition(name = "petit_android", label = "Shizuku")),
+            resources = listOf(ResourceDefinition(name = "default", paths = listOf("./resource"))),
+            tasks = listOf(
+                TaskDefinition(
+                    name = "PetitIslandMapInit",
+                    entry = "PetitIslandMapInit",
+                    label = "初始化岛屿地图",
+                    description = null,
+                    groups = emptyList(),
+                    optionNames = emptyList(),
+                    pipelineOverride = Json.parseToJsonElement(
+                        """
+                        {
+                          "PetitIslandMapInit": {
+                            "custom_action_param": {
+                              "top_inset_ratio": 0.0,
+                              "tile_size_px": 32.0,
+                              "overlap_ratio": 0.35
+                            }
+                          }
+                        }
+                        """.trimIndent(),
+                    ) as JsonObject,
+                    controllers = listOf("petit_android"),
+                    resources = emptyList(),
+                    defaultCheck = true,
+                ),
+            ),
+            groups = listOf(TaskGroupDefinition(name = "mapping", isUngrouped = false)),
+            options = emptyMap(),
+            templates = emptyList(),
+        )
+        val cfgId = RunConfigurationId("nav-map-cfg")
+        val store = InMemoryUserConfigurationStore(
+            UserConfiguration(
+                initialized = true,
+                configurations = listOf(
+                    RunConfiguration(
+                        id = cfgId,
+                        name = "建图测试",
+                        tasks = listOf(
+                            ConfiguredTask(
+                                taskName = "PetitIslandMapInit",
+                                enabled = true,
+                                instanceId = "inst-map-1",
+                            ),
+                        ),
+                    ),
+                ),
+                activeConfigurationId = cfgId,
+            ),
+        )
+        val runner = CapturingRunnerPort()
+        val launcher = RunLauncher(
+            projectRepository = FakeProjectRepository(ProjectState.Ready(navDef, emptyList())),
+            configurationStore = store,
+            runnerPort = runner,
+            prechecks = emptyList(),
+            hooks = emptyList(),
+            runMode = { RunMode.BACKGROUND },
+            scope = backgroundScope,
+            journal = DiscardingRunJournal,
+            renderText = { (it as? UiText.Verbatim)?.value ?: "<res>" },
+            releaseDispatcher = testDispatcher,
+        )
+
+        assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Manual))
+        val (execId, plan) = runner.startedPlans.single()
+        val stamp = plan.tasks.single().pipelineOverrides.single()["PetitIslandMapInit"]!!
+            .jsonObject["custom_action_param"]!!.jsonObject["_petit_stamp"]!!.jsonObject
+
+        // 模拟 Agent 回传 CONFIG_SEMANTIC_HASH_MISMATCH（accepted=false）
+        val mismatchAck = PiConfigAck(
+            schemaVersion = 2,
+            sessionId = execId,
+            taskInstanceId = "inst-map-1",
+            taskName = "PetitIslandMapInit",
+            action = "PetitIslandMapInit",
+            sequence = 1,
+            appliedConfigHash = stamp["configHash"]!!.jsonPrimitive.content,
+            semanticHash = "0000000000000000000000000000000000000000000000000000000000000000",
+            accepted = false,
+            rejectCode = PiConfigErrorCode.CONFIG_SEMANTIC_HASH_MISMATCH,
+            rejectReason = "semanticHash mismatch",
+        )
+        assertTrue(PiConfigAckBus.onAckLine(buildAckLine(mismatchAck)))
+        runCurrent()
+
+        // 严禁走无参 stop() 记成 USER_CANCEL；必须通过 stopForFailure 锁定 BUSINESS_FAILURE 与 CONFIG_SEMANTIC_HASH_MISMATCH
+        assertEquals(0, runner.stopCount.get())
+        assertEquals(1, runner.failureStops.size)
+        assertEquals(PiConfigErrorCode.CONFIG_SEMANTIC_HASH_MISMATCH, runner.failureStops.single().first)
+        assertEquals(StopOrigin.BUSINESS_FAILURE, runner.failureStops.single().third)
+
+        // 再验证 RunDispatchCoordinator 在业务硬拒收熔断后结算为 FAILED + BLOCKED，绝不误记为 USER_CANCEL / TASK_CANCELLED
+        val coordinator = RunDispatchCoordinator(executionId = "exec-mismatch-1")
+        val task1 = DispatchTaskSpec(index = 0, taskName = "PetitIslandMapInit", entry = "PetitIslandMapInit", taskInstanceId = "inst-1")
+        val task2 = DispatchTaskSpec(index = 1, taskName = "PetitIslandMapUpdate", entry = "PetitIslandMapUpdate", taskInstanceId = "inst-2")
+        coordinator.markBusinessFailureStopRequested(
+            errorCode = PiConfigErrorCode.CONFIG_SEMANTIC_HASH_MISMATCH,
+            reason = "semanticHash mismatch",
+            origin = StopOrigin.BUSINESS_FAILURE,
+        )
+        val settled1 = coordinator.settleExecutedTask(
+            task = task1,
+            frameworkStatus = com.aliothmoon.maafw.maa.MaaStatus.FAILED,
+            receipt = null,
+        )
+        assertEquals(TaskOutcome.FAILED.name, settled1.outcome.outcome)
+        assertFalse(settled1.outcome.cancelled)
+        assertEquals(PiConfigErrorCode.CONFIG_SEMANTIC_HASH_MISMATCH, settled1.outcome.errorCode)
+        assertEquals(StopOrigin.BUSINESS_FAILURE.name, settled1.outcome.stopOrigin)
+
+        val decision2 = coordinator.evaluateBeforeDispatch(task2)
+        assertTrue(decision2 is DispatchDecision.BlockTask)
+        val blocked2 = (decision2 as DispatchDecision.BlockTask).outcome
+        assertEquals(TaskOutcome.BLOCKED.name, blocked2.outcome)
+        assertEquals(PiConfigErrorCode.CONFIG_SEMANTIC_HASH_MISMATCH, blocked2.errorCode)
+        assertEquals(StopOrigin.BUSINESS_FAILURE.name, blocked2.stopOrigin)
+
+        val summary = coordinator.buildRunSummary()
+        assertEquals(RunOutcome.COMPLETED_WITH_FAILURES, summary.runOutcome)
+        assertEquals(StopOrigin.BUSINESS_FAILURE.name, summary.stopOrigin)
+        assertEquals(PiConfigErrorCode.CONFIG_SEMANTIC_HASH_MISMATCH, summary.primaryErrorCode)
+
+        // 验证 display.json 目标包名解析绝不返回空串（消除 TARGET_PACKAGE_UNSPECIFIED 误报）
+        assertEquals(
+            "com.miHoYo.Planet.bilibili",
+            com.aliothmoon.maafw.di.resolveDisplayTargetPackage("com.miHoYo.Planet.bilibili", null),
+        )
+        assertEquals(
+            "com.miHoYo.Planet",
+            com.aliothmoon.maafw.di.resolveDisplayTargetPackage("", null),
+        )
     }
 }

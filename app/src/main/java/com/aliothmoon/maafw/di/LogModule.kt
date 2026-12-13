@@ -6,6 +6,8 @@ import com.aliothmoon.maafw.config.UserConfigurationStore
 import com.aliothmoon.maafw.config.passwordPlaintexts
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
+import com.aliothmoon.maafw.domain.OptionValue
+import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.log.AppLogWriter
 import com.aliothmoon.maafw.log.DeviceInfoCollector
 import com.aliothmoon.maafw.log.DeviceInfoText
@@ -29,9 +31,33 @@ import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
 import java.io.File
 
+private const val DEFAULT_DISPLAY_TARGET_PACKAGE = "com.miHoYo.Planet"
+
 private val displayDiagnosticsOverlayJson = Json {
     ignoreUnknownKeys = true
     prettyPrint = false
+}
+
+/**
+ * 解析导出 `display.json` 时传给特权服务的目标游戏包名：
+ * 优先采用看门狗实时锁定的目标包名，其次回退当前活跃配置中的 `StartApp_Package`，
+ * 最终兜底默认游戏包名，彻底消除 `TARGET_PACKAGE_UNSPECIFIED` / `TOUCH_MAPPING_UNVERIFIED` 误报。
+ */
+internal fun resolveDisplayTargetPackage(
+    watchdogPackage: String?,
+    userConfig: UserConfiguration? = null,
+    defaultPackage: String = DEFAULT_DISPLAY_TARGET_PACKAGE,
+): String {
+    watchdogPackage?.trim()?.takeIf { it.isNotEmpty() }?.let { return it.substringBefore('/') }
+    val activeConfig = userConfig?.configuration(userConfig.activeConfigurationId)
+    val startAppPkg = activeConfig?.tasks
+        ?.firstOrNull { it.enabled && it.taskName == "PetitStartApp" }
+        ?.optionValues?.get("StartApp_Package")
+        ?.let { (it as? OptionValue.Inputs)?.values?.get("package") }
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+    if (startAppPkg != null) return startAppPkg.substringBefore('/')
+    return defaultPackage
 }
 
 /**
@@ -91,7 +117,11 @@ val logModule = module {
             authoritativeSnapshotProvider = { get<RunProgressAggregator>().currentSnapshot() },
             displayJsonProvider = { executionId ->
                 runCatching {
-                    servicePort.serviceOrNull()?.getDisplayDiagnosticsJson(executionId.orEmpty(), "")
+                    val service = servicePort.serviceOrNull() ?: return@runCatching null
+                    val watchdogPkg = runCatching { service.watchdogTargetPackage() }.getOrNull()
+                    val userConfig = runCatching { configurationStore.data.first() }.getOrNull()
+                    val targetPkg = resolveDisplayTargetPackage(watchdogPkg, userConfig)
+                    service.getDisplayDiagnosticsJson(executionId.orEmpty(), targetPkg)
                 }.getOrNull()
                     ?.takeIf(String::isNotBlank)
                     ?.let { raw -> applyDisplayPolicySource(raw, settings.resolutionPolicy.value.wire) }

@@ -15,6 +15,17 @@ interface RunnerPort {
     suspend fun stop(): RunnerCommandResult
 
     /**
+     * 系统/配置硬拒收等业务失败熔断停机：与用户手动取消 [stop] 严格隔离，
+     * 必须锁定 [stopOrigin]（默认 [StopOrigin.BUSINESS_FAILURE]）与首因 [errorCode]，
+     * 绝不将失败误记为 `USER_CANCEL` / `TASK_CANCELLED`。
+     */
+    suspend fun stopForFailure(
+        errorCode: String,
+        reason: String = "",
+        stopOrigin: StopOrigin = StopOrigin.BUSINESS_FAILURE,
+    ): RunnerCommandResult = stop()
+
+    /**
      * 把当前缓存帧按已编码格式写到 [path]（PNG）；拿不到帧或后端不支持时返回 false
      *
      * 走文件而不是回传字节：一帧 720p PNG 几百 KB，binder 事务缓冲总共才 1MB。

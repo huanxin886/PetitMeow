@@ -88,6 +88,19 @@ class MaaFrameworkRunnerPort(
     private val _state = MutableStateFlow(RunnerState())
     override val state: StateFlow<RunnerState> = _state.asStateFlow()
 
+    /**
+     * App 侧记录的硬拒收熔断元信息（绑定 executionId）：即使连接的是尚未升级 AIDL 109 的旧特权进程，
+     * 回落调用 stopRun() 也能在结算终态时守住 BUSINESS_FAILURE 与首因错误码，不被掩盖成 USER_CANCEL。
+     */
+    private data class PendingFailureStop(
+        val executionId: String,
+        val errorCode: String,
+        val reason: String,
+        val stopOrigin: StopOrigin,
+    )
+
+    private val pendingFailureStop = java.util.concurrent.atomic.AtomicReference<PendingFailureStop?>(null)
+
     private val _events = MutableSharedFlow<RunnerEventEnvelope>(
         extraBufferCapacity = 256,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -229,7 +242,16 @@ class MaaFrameworkRunnerPort(
         } else {
             fallbackResults
         }
+        val pending = pendingFailureStop.get()?.takeIf { it.executionId == summary.executionId }
         val stopOrigin = StopOrigin.fromWire(summary.stopOrigin)
+        if (summary.runOutcome == RunOutcome.CANCELLED && pending != null) {
+            return ExecutionResult.CompletedWithFailures(
+                taskResults = results,
+                errorCode = summary.primaryErrorCode ?: pending.errorCode,
+                causeEventId = summary.primaryCauseEventId,
+                stopOrigin = pending.stopOrigin,
+            )
+        }
         return when (summary.runOutcome) {
             RunOutcome.COMPLETED -> ExecutionResult.Completed(
                 taskResults = results,
@@ -458,6 +480,7 @@ class MaaFrameworkRunnerPort(
             val execution = _state.value.activeExecution?.takeIf { it.executionId == executionId } ?: return
             // 同一 Stub 的回调按序到达，此刻 taskResults 已是全量，marker 与 state 用同一份结局
             val results = execution.taskResults
+            val pending = pendingFailureStop.get()?.takeIf { it.executionId == executionId }
             val result = when (outcome) {
                 RunOutcome.COMPLETED -> ExecutionResult.Completed(results)
                 RunOutcome.COMPLETED_WITH_FAILURES -> ExecutionResult.CompletedWithFailures(
@@ -467,7 +490,16 @@ class MaaFrameworkRunnerPort(
                     stopOrigin = execution.stopOrigin.takeIf { it != StopOrigin.NONE } ?: StopOrigin.BUSINESS_FAILURE,
                 )
 
-                RunOutcome.CANCELLED -> ExecutionResult.Cancelled(results)
+                RunOutcome.CANCELLED -> if (pending != null) {
+                    ExecutionResult.CompletedWithFailures(
+                        taskResults = results,
+                        errorCode = pending.errorCode,
+                        causeEventId = execution.primaryCauseEventId,
+                        stopOrigin = pending.stopOrigin,
+                    )
+                } else {
+                    ExecutionResult.Cancelled(results)
+                }
                 RunOutcome.AGENT_LAUNCH_FAILED -> ExecutionResult.Failed(agentLaunchFailure(reason?.toIntOrNull()), results)
                 RunOutcome.PREPARE_FAILED -> ExecutionResult.Failed(withDebugHint(prepareFailureText(reason)), results)
                 else -> ExecutionResult.Failed(if (reason.isNullOrBlank()) uiTextOf(R.string.msg_fail_default) else uiTextFromFramework(reason), results)
@@ -588,6 +620,7 @@ class MaaFrameworkRunnerPort(
         if (_state.value.phase.isBusy) {
             return RunnerCommandResult.Rejected(uiTextOf(R.string.msg_reject_already_running))
         }
+        pendingFailureStop.set(null)
         _state.value = RunnerState(
             phase = RunnerPhase.Preparing,
             activeExecution = ActiveExecution(
@@ -663,6 +696,56 @@ class MaaFrameworkRunnerPort(
                         RunnerCommandResult.Rejected(if (it.message.isNullOrBlank()) uiTextOf(R.string.msg_reject_stop_failed) else uiTextFromFramework(it.message))
                     },
                 )
+        }
+    }
+
+    override suspend fun stopForFailure(
+        errorCode: String,
+        reason: String,
+        stopOrigin: StopOrigin,
+    ): RunnerCommandResult {
+        val snapshot = _state.value
+        if (!snapshot.phase.isBusy) {
+            return RunnerCommandResult.Accepted
+        }
+        val normalizedCode = errorCode.trim().ifBlank { RunErrorCode.FRAMEWORK_TASK_FAILED }
+        val normalizedOrigin = if (stopOrigin == StopOrigin.NONE || stopOrigin == StopOrigin.USER_CANCEL) {
+            StopOrigin.BUSINESS_FAILURE
+        } else {
+            stopOrigin
+        }
+        snapshot.activeExecution?.executionId?.let { execId ->
+            pendingFailureStop.compareAndSet(
+                null,
+                PendingFailureStop(
+                    executionId = execId,
+                    errorCode = normalizedCode,
+                    reason = reason.trim(),
+                    stopOrigin = normalizedOrigin,
+                ),
+            )
+        }
+        _state.update { it.copy(phase = RunnerPhase.Stopping) }
+        return withContext(MaaDispatchers.IO) {
+            runCatching {
+                val service = servicePort.serviceOrNull() ?: return@runCatching true
+                try {
+                    service.stopRunWithFailure(normalizedCode, reason)
+                } catch (compat: Throwable) {
+                    // 兼容升级窗口中尚未重启的旧特权进程（不支持 AIDL 109）：安全降级到 stopRun()，
+                    // 终态已由 pendingFailureStop 守住，不会改记为 USER_CANCEL。
+                    Timber.w(compat, "stopRunWithFailure unavailable on remote service, falling back to stopRun")
+                    service.stopRun()
+                }
+            }.fold(
+                onSuccess = { RunnerCommandResult.Accepted },
+                onFailure = {
+                    Timber.w(it, "Failed to stop run for failure [%s]", normalizedCode)
+                    RunnerCommandResult.Rejected(
+                        if (it.message.isNullOrBlank()) uiTextOf(R.string.msg_reject_stop_failed) else uiTextFromFramework(it.message),
+                    )
+                },
+            )
         }
     }
 

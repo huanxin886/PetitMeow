@@ -51,6 +51,12 @@ class StubRunnerPort(
 
     private class ExecutionContext(val executionId: String) {
         val stopRequested = AtomicBoolean(false)
+        @Volatile
+        var failureErrorCode: String? = null
+        @Volatile
+        var failureReason: String? = null
+        @Volatile
+        var failureOrigin: StopOrigin = StopOrigin.NONE
     }
 
     override suspend fun start(plan: RunPlan, executionId: String): RunnerCommandResult = commandMutex.withLock {
@@ -78,6 +84,28 @@ class StubRunnerPort(
         val phase = _state.value.phase
         if (context == null || phase == RunnerPhase.Idle || phase is RunnerPhase.Unavailable) {
             return RunnerCommandResult.Rejected(uiTextFromFramework("NotRunning"))
+        }
+        context.stopRequested.set(true)
+        _state.update { it.copy(phase = RunnerPhase.Stopping) }
+        RunnerCommandResult.Accepted
+    }
+
+    override suspend fun stopForFailure(
+        errorCode: String,
+        reason: String,
+        stopOrigin: StopOrigin,
+    ): RunnerCommandResult = commandMutex.withLock {
+        val context = currentContext
+        val phase = _state.value.phase
+        if (context == null || phase == RunnerPhase.Idle || phase is RunnerPhase.Unavailable) {
+            return RunnerCommandResult.Rejected(uiTextFromFramework("NotRunning"))
+        }
+        context.failureErrorCode = errorCode.trim().ifBlank { RunErrorCode.FRAMEWORK_TASK_FAILED }
+        context.failureReason = reason.trim().ifBlank { null }
+        context.failureOrigin = if (stopOrigin == StopOrigin.NONE || stopOrigin == StopOrigin.USER_CANCEL) {
+            StopOrigin.BUSINESS_FAILURE
+        } else {
+            stopOrigin
         }
         context.stopRequested.set(true)
         _state.update { it.copy(phase = RunnerPhase.Stopping) }
@@ -135,6 +163,11 @@ class StubRunnerPort(
         }
 
         val result = when {
+            context.failureErrorCode != null -> ExecutionResult.CompletedWithFailures(
+                taskResults = results.toList(),
+                errorCode = context.failureErrorCode,
+                stopOrigin = context.failureOrigin,
+            )
             context.stopRequested.get() -> ExecutionResult.Cancelled(results.toList())
             results.any { !it.success } -> ExecutionResult.CompletedWithFailures(results.toList())
             else -> ExecutionResult.Completed(results.toList())

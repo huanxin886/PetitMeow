@@ -187,17 +187,19 @@ inline bool hold_click_action(TaskContext& ctx, const Point& pt, double hold_s =
     return ctx.touch->up(0);
 }
 
+inline bool is_phone_menu_open(TaskContext& ctx, const ImageView& frame);
+
 inline bool is_main_world_hud(TaskContext& ctx, const ImageView& frame) {
     if (!ctx.mapper || frame.empty()) return false;
+    // 手机菜单展开时会遮挡主世界操作区，严禁把已展开手机面板当成干净主世界 HUD 放行。
+    if (is_phone_menu_open(ctx, frame)) {
+        return false;
+    }
     if (ctx.hud_probe && ctx.hud_probe->is_idle_hud(frame, *ctx.mapper)) {
         return true;
     }
     const auto tr = ocr_roi(ctx, frame, ctx.mapper->roi("top_right_hud"));
     if (find_ocr_any(tr, {"活动中心", "星海唤舟", "星湾", "络米足迹", "背包", "街市导览"}).has_value()) {
-        return true;
-    }
-    const auto apps = ocr_roi(ctx, frame, ctx.mapper->roi("phone_apps"));
-    if (find_ocr_any(apps, {"奇物商城", "星海唤舟", "络米足迹", "万象收藏", "星订单", "小栖地"}).has_value()) {
         return true;
     }
     return false;

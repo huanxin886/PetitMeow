@@ -357,8 +357,14 @@ class RunLauncher(
                 journal.warn(ctx.executionId, uiTextFromFramework("[$code] ${event.reason}"))
                 if (abortRequested.compareAndSet(false, true)) {
                     scope.launch(releaseDispatcher) {
-                        runCatching { runnerPort.stop() }
-                            .onFailure { Timber.w(it, "stop after config ack hard-reject failed") }
+                        runCatching {
+                            runnerPort.stopForFailure(
+                                errorCode = code,
+                                reason = event.reason,
+                                stopOrigin = StopOrigin.BUSINESS_FAILURE,
+                            )
+                        }
+                            .onFailure { Timber.w(it, "stopForFailure after config ack hard-reject failed") }
                     }
                 }
             }
