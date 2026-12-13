@@ -29,6 +29,7 @@ import com.aliothmoon.maafw.privileged.ServiceConnectResult
 import com.aliothmoon.maafw.project.PiInstaller
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ZipSafety
+import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.ResolutionPresets
 import com.aliothmoon.maafw.runner.RunLauncher
@@ -292,6 +293,12 @@ class AndroidCapabilityPlatform(
                 else -> throw IllegalArgumentException(
                     "Invalid action '$action'; expected create|recreate|stop|launch_app|focus_app|stop_app",
                 )
+            }
+
+            if (succeeded && resolvedPreset != null && (normalizedAction == "create" || normalizedAction == "recreate")) {
+                // 同步持久化手动固定策略与目标档位，防止随后 start_task 读取默认 720P 覆写刚建好的虚拟屏
+                appSettings.setResolutionPolicy(DisplayResolutionPolicy.MANUAL_FIXED)
+                appSettings.setResolutionPreset(resolvedPreset)
             }
 
             val afterInfo = virtualDisplayInfo()

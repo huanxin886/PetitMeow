@@ -328,10 +328,13 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
 
     override suspend fun setResolutionPreset(preset: ResolutionPreset): Unit = with(AppSettingsSchema) {
         context.dataStore.edit { it[resolutionPreset] = preset.id }
+        // DataStore collect 为异步调度；落盘后立即同步内存快照，避免紧随其后的 start_task 读到旧分辨率档位
+        _resolutionPreset.value = preset
     }
 
     override suspend fun setResolutionPolicy(policy: DisplayResolutionPolicy): Unit = with(AppSettingsSchema) {
         context.dataStore.edit { it[resolutionPolicy] = policy.wire }
+        _resolutionPolicy.value = policy
     }
 
     override suspend fun setLastVerifiedResolutionPreset(preset: ResolutionPreset?): Unit = with(AppSettingsSchema) {
