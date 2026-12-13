@@ -6,6 +6,69 @@
 
 namespace petit::coastal {
 
+SmoothYawCoalescer::SmoothYawCoalescer(CameraTurnTimingProfile profile) noexcept
+    : profile_(profile) {
+    profile_.start_dwell_ms = std::max(CameraTurnTimingProfile::kMinStartDwellMs, profile_.start_dwell_ms);
+    profile_.end_dwell_ms = std::max(CameraTurnTimingProfile::kMinEndDwellMs, profile_.end_dwell_ms);
+    profile_.segment_gap_ms = std::max(CameraTurnTimingProfile::kMinSegmentGapMs, profile_.segment_gap_ms);
+    profile_.max_yaw_rate_px720_s = std::clamp(profile_.max_yaw_rate_px720_s, 120.0, 2400.0);
+    profile_.max_yaw_accel_px720_s2 = std::clamp(profile_.max_yaw_accel_px720_s2, 400.0, 12000.0);
+    profile_.max_stroke_dx_720 = std::clamp(profile_.max_stroke_dx_720, 40.0, 260.0);
+}
+
+SmallYawMergeCommand SmoothYawCoalescer::plan(double requested_dx_720, double dt_s) noexcept {
+    SmallYawMergeCommand out{};
+    const double eff_dt = std::clamp(dt_s, 0.016, 0.50);
+    if (std::abs(requested_dx_720) < 0.5) {
+        current_rate_px720_s_ = 0.0;
+        out.merge_in_same_contact = contact_active_;
+        out.remaining_contact_budget_720 = std::max(0.0, profile_.max_stroke_dx_720 - std::abs(accum_dx_720_));
+        return out;
+    }
+
+    const double sign = (requested_dx_720 >= 0.0) ? 1.0 : -1.0;
+    const double req_mag = std::abs(requested_dx_720);
+    // 按最大角加速度限制单拍速率抬升，再由最大角速度封顶，防镜头突跳。
+    const double prev_same_dir_rate = (current_rate_px720_s_ * sign > 0.0) ? std::abs(current_rate_px720_s_) : 0.0;
+    const double max_next_rate =
+        std::min(profile_.max_yaw_rate_px720_s, prev_same_dir_rate + profile_.max_yaw_accel_px720_s2 * eff_dt);
+    const double max_step_dx = std::max(8.0, max_next_rate * eff_dt);
+    const double clamped_mag = std::min(req_mag, max_step_dx);
+    const double clamped_dx = sign * clamped_mag;
+
+    const double next_accum = accum_dx_720_ + clamped_dx;
+    const bool exceeds_boundary = std::abs(next_accum) > profile_.max_stroke_dx_720;
+
+    out.clamped_dx_720 = clamped_dx;
+    out.expected_yaw_deg = clamped_dx * profile_.deg_per_px_720;
+    const double speed = std::max(120.0, std::min(profile_.max_yaw_rate_px720_s, max_next_rate));
+    out.planned_duration_ms = std::max(20.0, (clamped_mag / speed) * 1000.0);
+
+    if (exceeds_boundary) {
+        out.merge_in_same_contact = false;
+        out.need_boundary_reset = true;
+        out.remaining_contact_budget_720 = 0.0;
+    } else {
+        out.merge_in_same_contact = contact_active_;
+        out.need_boundary_reset = false;
+        accum_dx_720_ = next_accum;
+        current_rate_px720_s_ = clamped_dx / eff_dt;
+        contact_active_ = true;
+        out.remaining_contact_budget_720 = std::max(0.0, profile_.max_stroke_dx_720 - std::abs(accum_dx_720_));
+    }
+    return out;
+}
+
+void SmoothYawCoalescer::notify_boundary_reset() noexcept {
+    accum_dx_720_ = 0.0;
+    current_rate_px720_s_ = 0.0;
+    contact_active_ = false;
+}
+
+void SmoothYawCoalescer::reset() noexcept {
+    notify_boundary_reset();
+}
+
 double score_turn_candidate(int ocean_px_720,
                             double ahead_water_ratio,
                             bool has_ahead_coast,
@@ -26,7 +89,7 @@ MainSmoothTurnServo::MainSmoothTurnServo(OceanSide old_ocean_side,
       new_side_((prefer_side_override == OceanSide::Left || prefer_side_override == OceanSide::Right)
                     ? prefer_side_override
                     : (old_side_ == OceanSide::Left ? OceanSide::Right : OceanSide::Left)),
-      // Always sweep across open ocean toward the old ocean side so the camera never scrapes inland cliffs.
+      // 始终向旧海侧扫过开阔海面掉头，避免转镜擦过内陆岩壁丢海。
       turn_sign_(old_side_ == OceanSide::Left ? -1 : 1),
       cfg_(cfg) {
     reset(close_to_rock);
@@ -40,17 +103,47 @@ void MainSmoothTurnServo::reset(bool close_to_rock) noexcept {
     step_count_ = 0;
     reverse_adjusts_ = 0;
     edge_confirm_streak_ = 0;
+    short_turn_rejections_ = 0;
+    inland_gate_rejections_ = 0;
     best_target_.reset();
     best_any_.reset();
     locked_side_ = OceanSide::None;
     start_at_s_.reset();
+    last_obs_s_.reset();
+    last_step_dt_s_ = 0.0;
+    last_reason_.clear();
     rollback_goal_.reset();
+}
+
+bool MainSmoothTurnServo::can_lock_at_progress() const noexcept {
+    const int prog = progress_yaw_dx();
+    return prog >= cfg_.min_turn_dx ||
+           (max_progress_yaw_dx_ >= cfg_.min_turn_dx && reverse_adjusts_ > 0);
+}
+
+SmoothTurnTelemetry MainSmoothTurnServo::telemetry() const noexcept {
+    SmoothTurnTelemetry tel{};
+    tel.step_count = step_count_;
+    tel.net_yaw_dx = net_yaw_dx_;
+    tel.progress_yaw_dx = progress_yaw_dx();
+    tel.expected_yaw_deg = static_cast<double>(net_yaw_dx_) * cfg_.deg_per_px_720;
+    if (start_at_s_.has_value() && last_obs_s_.has_value()) {
+        tel.total_elapsed_s = std::max(0.0, *last_obs_s_ - *start_at_s_);
+    }
+    tel.last_step_dt_s = last_step_dt_s_;
+    tel.short_turn_rejections = short_turn_rejections_;
+    tel.inland_gate_rejections = inland_gate_rejections_;
+    tel.reverse_adjusts = reverse_adjusts_;
+    tel.locked = (stage_ == MainSmoothTurnAction::Locked && locked_side_ != OceanSide::None);
+    tel.last_reason = last_reason_;
+    return tel;
 }
 
 MainSmoothTurnStep MainSmoothTurnServo::invalidate_lock(std::string reason) {
     stage_ = MainSmoothTurnAction::Fallback;
     locked_side_ = OceanSide::None;
     rollback_goal_.reset();
+    last_reason_ = reason;
     MainSmoothTurnStep out{};
     out.action = MainSmoothTurnAction::Fallback;
     out.target_side = OceanSide::None;
@@ -60,7 +153,7 @@ MainSmoothTurnStep MainSmoothTurnServo::invalidate_lock(std::string reason) {
 }
 
 MainSmoothTurnStep MainSmoothTurnServo::enter_rollback() {
-    // Only roll back to a candidate confirmed on the flipped side; never roll back onto old_side_.
+    // 仅允许回拉到已确认翻面的目标侧候选，严禁回拉到 old_side_ 导致重新撞回同一障碍。
     if (best_target_.has_value() && best_target_->side != old_side_ &&
         best_target_->side != OceanSide::None) {
         rollback_goal_ = RollbackGoal{best_target_->yaw_dx, best_target_->side, "rollback_best_target"};
@@ -69,11 +162,12 @@ MainSmoothTurnStep MainSmoothTurnServo::enter_rollback() {
     }
     stage_ = MainSmoothTurnAction::Fallback;
     locked_side_ = OceanSide::None;
+    last_reason_ = best_any_.has_value() ? "no_target_side_ocean" : "no_ocean_seen";
     MainSmoothTurnStep out{};
     out.action = MainSmoothTurnAction::Fallback;
     out.target_side = OceanSide::None;
     out.total_yaw_dx = net_yaw_dx_;
-    out.reason = best_any_.has_value() ? "no_target_side_ocean" : "no_ocean_seen";
+    out.reason = last_reason_;
     return out;
 }
 
@@ -85,6 +179,7 @@ MainSmoothTurnStep MainSmoothTurnServo::step_rollback() {
     if (delta == 0) {
         stage_ = MainSmoothTurnAction::Locked;
         locked_side_ = rollback_goal_->side;
+        last_reason_ = rollback_goal_->reason;
         MainSmoothTurnStep out{};
         out.action = MainSmoothTurnAction::Locked;
         out.yaw_dx = 0;
@@ -99,6 +194,7 @@ MainSmoothTurnStep MainSmoothTurnServo::step_rollback() {
     net_yaw_dx_ += dx;
     total_abs_dx_ += mag;
     ++step_count_;
+    last_reason_ = rollback_goal_->reason;
 
     MainSmoothTurnStep out{};
     out.action = MainSmoothTurnAction::Rollback;
@@ -117,8 +213,7 @@ std::optional<std::pair<int, std::string>> MainSmoothTurnServo::compute_s_curve_
     const int prog = std::max(0, progress_yaw_dx());
     const bool in_converge = (prog >= cfg_.converge_start_dx) || (reverse_adjusts_ > 0);
 
-    // Gate reverse/fine convergence on inland_ocean_ratio < max_inland_ocean_ratio so residual water
-    // on the old side never tricks the servo into reversing before completing the 180-deg flip.
+    // 内陆侧仍有海面说明尚未彻底翻离旧岸，禁止提前进入反向微修或收敛锁死。
     if (in_converge && (obs_side == new_side_ || has_ahead_coast) &&
         steer_err_x_720.has_value() && inland_ocean_ratio < cfg_.max_inland_ocean_ratio) {
         const double err = *steer_err_x_720;
@@ -159,15 +254,23 @@ std::optional<std::pair<int, std::string>> MainSmoothTurnServo::compute_s_curve_
 }
 
 MainSmoothTurnStep MainSmoothTurnServo::step(const MainSmoothTurnObservation& obs) {
+    if (last_obs_s_.has_value()) {
+        last_step_dt_s_ = std::max(0.0, obs.now_s - *last_obs_s_);
+    }
+    last_obs_s_ = obs.now_s;
+
     if (stage_ == MainSmoothTurnAction::Locked) {
-        return {MainSmoothTurnAction::Locked, 0, 0.0, locked_side_, net_yaw_dx_, "already_locked"};
+        last_reason_ = "already_locked";
+        return {MainSmoothTurnAction::Locked, 0, 0.0, locked_side_, net_yaw_dx_, last_reason_};
     }
     if (stage_ == MainSmoothTurnAction::Fallback) {
-        return {MainSmoothTurnAction::Fallback, 0, 0.0, OceanSide::None, net_yaw_dx_, "no_ocean_seen"};
+        last_reason_ = "no_ocean_seen";
+        return {MainSmoothTurnAction::Fallback, 0, 0.0, OceanSide::None, net_yaw_dx_, last_reason_};
     }
     if (stage_ == MainSmoothTurnAction::Backoff) {
         stage_ = MainSmoothTurnAction::Yaw;
-        return {MainSmoothTurnAction::Backoff, 0, cfg_.backoff_s, new_side_, 0, "close_to_rock_backoff"};
+        last_reason_ = "close_to_rock_backoff";
+        return {MainSmoothTurnAction::Backoff, 0, cfg_.backoff_s, new_side_, 0, last_reason_};
     }
     if (stage_ == MainSmoothTurnAction::Rollback) {
         return step_rollback();
@@ -182,8 +285,8 @@ MainSmoothTurnStep MainSmoothTurnServo::step(const MainSmoothTurnObservation& ob
         max_progress_yaw_dx_ = prog;
     }
 
-    if (prog >= cfg_.min_turn_dx ||
-        (max_progress_yaw_dx_ >= cfg_.min_turn_dx && reverse_adjusts_ > 0)) {
+    const bool lock_gate_open = can_lock_at_progress();
+    if (lock_gate_open) {
         if (obs.ocean_px_720 >= cfg_.min_ocean_px &&
             (obs.obs_side == OceanSide::Left || obs.obs_side == OceanSide::Right)) {
             if (obs.obs_side == new_side_) {
@@ -207,6 +310,16 @@ MainSmoothTurnStep MainSmoothTurnServo::step(const MainSmoothTurnObservation& ob
             }
         }
 
+        const bool inland_blocked =
+            obs.obs_side == new_side_ &&
+            obs.has_ahead_coast &&
+            obs.steer_err_x_720.has_value() &&
+            obs.ahead_water_ratio <= cfg_.max_ahead_water &&
+            obs.inland_ocean_ratio >= cfg_.max_inland_ocean_ratio;
+        if (inland_blocked) {
+            ++inland_gate_rejections_;
+        }
+
         const bool basic_ok =
             obs.obs_side == new_side_ &&
             obs.has_ahead_coast &&
@@ -219,19 +332,30 @@ MainSmoothTurnStep MainSmoothTurnServo::step(const MainSmoothTurnObservation& ob
             if (abs_err <= cfg_.tight_err_px) {
                 stage_ = MainSmoothTurnAction::Locked;
                 locked_side_ = new_side_;
-                return {MainSmoothTurnAction::Locked, 0, 0.0, new_side_, net_yaw_dx_, "tight_lock"};
+                last_reason_ = "tight_lock";
+                return {MainSmoothTurnAction::Locked, 0, 0.0, new_side_, net_yaw_dx_, last_reason_};
             }
             if (abs_err <= cfg_.edge_err_px) {
                 ++edge_confirm_streak_;
                 if (edge_confirm_streak_ >= std::max(1, cfg_.edge_confirm_frames)) {
                     stage_ = MainSmoothTurnAction::Locked;
                     locked_side_ = new_side_;
-                    return {MainSmoothTurnAction::Locked, 0, 0.0, new_side_, net_yaw_dx_, "edge_confirmed_lock"};
+                    last_reason_ = "edge_confirmed_lock";
+                    return {MainSmoothTurnAction::Locked, 0, 0.0, new_side_, net_yaw_dx_, last_reason_};
                 }
-                return {MainSmoothTurnAction::Yaw, 0, 0.0, new_side_, net_yaw_dx_, "edge_confirm_wait"};
+                last_reason_ = "edge_confirm_wait";
+                return {MainSmoothTurnAction::Yaw, 0, 0.0, new_side_, net_yaw_dx_, last_reason_};
             }
         }
         edge_confirm_streak_ = 0;
+    } else if (obs.obs_side == new_side_ &&
+               obs.has_ahead_coast &&
+               obs.steer_err_x_720.has_value() &&
+               std::abs(*obs.steer_err_x_720) <= cfg_.edge_err_px &&
+               obs.ahead_water_ratio <= cfg_.max_ahead_water &&
+               obs.inland_ocean_ratio < cfg_.max_inland_ocean_ratio) {
+        // 旋转净位移未过 min_turn_dx(580) 门限时拒绝伪判锁定并记账。
+        ++short_turn_rejections_;
     }
 
     const int max_abs_budget = static_cast<int>(std::lround(cfg_.max_total_dx * 1.35));
@@ -249,6 +373,7 @@ MainSmoothTurnStep MainSmoothTurnServo::step(const MainSmoothTurnObservation& ob
     net_yaw_dx_ += dx;
     total_abs_dx_ += std::abs(dx);
     ++step_count_;
+    last_reason_ = cmd->second;
     return {MainSmoothTurnAction::Yaw, dx, 0.0, new_side_, net_yaw_dx_, cmd->second};
 }
 
@@ -336,17 +461,26 @@ std::vector<MobileCameraStroke> split_mobile_yaw_strokes(int total_yaw_dx_720,
     const int base_mag = abs_total / count;
     const int remainder = abs_total % count;
 
+    CameraTurnTimingProfile prof{};
     strokes.reserve(static_cast<std::size_t>(count));
     for (int i = 0; i < count; ++i) {
-        // Distribute integer remainder evenly so multi-stroke unwinds accumulate zero drift.
+        // 均匀分摊整数余数，保证多段回正/掉头累计零漂移。
         const int seg_720 = sign * (base_mag + (i < remainder ? 1 : 0));
         const int seg_px = static_cast<int>(std::lround(static_cast<double>(seg_720) * s));
         const int x1 = std::clamp(x0 + seg_px, safe.x + 8, std::max(safe.x + 8, safe.right() - 8));
+        const int abs_seg = std::abs(seg_720);
+        const bool is_last = (i + 1 == count);
         MobileCameraStroke st{};
         st.start_px = {x0, y0};
         st.end_px = {x1, y0};
         st.yaw_dx_720 = seg_720;
-        st.interp_steps = (std::abs(seg_720) >= 60) ? 8 : 6;
+        st.interp_steps = (abs_seg >= 60) ? 8 : 6;
+        st.expected_yaw_deg = static_cast<double>(seg_720) * prof.deg_per_px_720;
+        st.start_dwell_ms = prof.start_dwell_ms;
+        st.move_duration_ms = (abs_seg >= 80) ? 200.0 : 140.0;
+        st.end_dwell_ms = prof.end_dwell_ms;
+        st.post_segment_gap_ms = is_last ? 0.0 : prof.segment_gap_ms;
+        st.triggers_boundary_reset = !is_last;
         strokes.push_back(st);
     }
     return strokes;

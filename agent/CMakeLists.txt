@@ -88,7 +88,7 @@ target_include_directories(petit_core SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局时递增该宏，强制 Ninja 全量重编所有编译单元。
-target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121302)
+target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121303)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(petit_core PUBLIC PETIT_DEBUG_LOG=1)
 endif()
@@ -184,6 +184,7 @@ if (PETIT_BUILD_TESTS)
         tests/test_v9_main_coastal_modules.cpp
         tests/test_v10_coastal_seg_vision.cpp
         tests/test_v10_s1_s3_patrol.cpp
+        tests/test_v10_touch_and_turn.cpp
     )
     target_link_libraries(petit_agent_tests PRIVATE petit_core)
     target_include_directories(petit_agent_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)

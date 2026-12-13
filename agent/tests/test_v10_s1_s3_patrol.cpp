@@ -299,7 +299,6 @@ PETIT_TEST(v10_s1_use_map_false_zero_map_open_and_pure_patrol_zero_cast) {
         AlwaysIdleHudProbe hud;
         ScriptedFrameSource frames({make_world_frame(false, false)});
         std::vector<std::string> logs;
-        int tick_budget = 0;
 
         TaskContext ctx{};
         ctx.frames = &frames;
@@ -308,7 +307,7 @@ PETIT_TEST(v10_s1_use_map_false_zero_map_open_and_pure_patrol_zero_cast) {
         ctx.mapper = &mapper;
         ctx.hud_probe = &hud;
         ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
-        ctx.is_stopping = [&]() { return (++tick_budget) > 80; };
+        ctx.is_stopping = [&]() { return frames.call_count() >= 18u; };
 
         const std::string base_json =
             R"({"patrol_only":true,"use_map":false,"use_cached_map":true,"auto_nav_to_coast":true,"auto_claim_footprints":true,"patrol_minutes":1.0,"patrol_mode":"loop","shore_mode":"contour_2d","use_onnx":true})";
@@ -372,7 +371,6 @@ PETIT_TEST(v10_s1_use_map_false_zero_map_open_and_pure_patrol_zero_cast) {
         AlwaysIdleHudProbe hud;
         ScriptedFrameSource frames({make_world_frame(true, true)});
         std::vector<std::string> logs;
-        int stop_checks = 0;
 
         TaskContext ctx{};
         ctx.frames = &frames;
@@ -381,7 +379,7 @@ PETIT_TEST(v10_s1_use_map_false_zero_map_open_and_pure_patrol_zero_cast) {
         ctx.mapper = &mapper;
         ctx.hud_probe = &hud;
         ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
-        ctx.is_stopping = [&]() { return (++stop_checks) > 40; };
+        ctx.is_stopping = [&]() { return frames.call_count() >= 12u; };
 
         const auto res = run_coastal_fishing_from_json(
             ctx,
@@ -511,7 +509,6 @@ PETIT_TEST(v10_s3_coastal_seg_tight_patrol_zero_map_and_inland_guard) {
         AlwaysIdleHudProbe hud;
         ScriptedFrameSource frames({make_drifted_left_coast()});
         std::vector<std::string> logs;
-        int stop_checks = 0;
 
         TaskContext ctx{};
         ctx.frames = &frames;
@@ -521,7 +518,7 @@ PETIT_TEST(v10_s3_coastal_seg_tight_patrol_zero_map_and_inland_guard) {
         ctx.hud_probe = &hud;
         ctx.coastal_ai = &ai_bundle;
         ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
-        ctx.is_stopping = [&]() { return (++stop_checks) > 36; };
+        ctx.is_stopping = [&]() { return frames.call_count() >= 10u; };
 
         const auto res = run_coastal_fishing_from_json(
             ctx,
@@ -569,7 +566,6 @@ PETIT_TEST(v10_s3_coastal_seg_tight_patrol_zero_map_and_inland_guard) {
         AlwaysIdleHudProbe hud;
         ScriptedFrameSource frames({make_world_frame(false, false)});
         std::vector<std::string> logs;
-        int stop_checks = 0;
 
         TaskContext ctx{};
         ctx.frames = &frames;
@@ -579,7 +575,7 @@ PETIT_TEST(v10_s3_coastal_seg_tight_patrol_zero_map_and_inland_guard) {
         ctx.hud_probe = &hud;
         ctx.coastal_ai = &ai_bundle;
         ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
-        ctx.is_stopping = [&]() { return (++stop_checks) > 45; };
+        ctx.is_stopping = [&]() { return frames.call_count() >= 16u; };
 
         const auto res = run_coastal_fishing_from_json(
             ctx,
@@ -598,4 +594,90 @@ PETIT_TEST(v10_s3_coastal_seg_tight_patrol_zero_map_and_inland_guard) {
         }
         EXPECT_TRUE(saw_onnx_seg);
     }
+}
+
+// 6. S4 巡逻主循环对接：直岸纯巡逻持续外圈满推 (>=95% 外圈半径、零无故 UP/回中)，用户停止后全释放且后续 MOVE=0。
+PETIT_TEST(v10_s4_patrol_loop_continuous_outer_ring_and_stop_lock_zero_move) {
+    RecordingClock clock;
+    RecordingTouchBackend backend;
+    TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+    CoordMapper mapper(1280, 720);
+    AlwaysIdleHudProbe hud;
+
+    // 紧贴 50px 左海直岸帧（x<590 深蓝海面 -> player_x=640 距水线正好 50px，带微微滚动特征避免误判停滞）。
+    std::vector<Image> seq;
+    for (int f = 0; f < 16; ++f) {
+        Image img(1280, 720, PixelFormat::BGR24, 0);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = 0; x < 1280; ++x) {
+                if (x < 590) {
+                    row[x * 3 + 0] = 195;
+                    row[x * 3 + 1] = 128;
+                    row[x * 3 + 2] = 20;
+                } else {
+                    // 陆地纵向平移纹理模拟正常前进行进，不触发静态卡死看门狗。
+                    const int band = ((y + f * 24) / 36) % 2;
+                    row[x * 3 + 0] = static_cast<std::uint8_t>(band ? 140 : 158);
+                    row[x * 3 + 1] = static_cast<std::uint8_t>(band ? 178 : 196);
+                    row[x * 3 + 2] = static_cast<std::uint8_t>(band ? 205 : 222);
+                }
+            }
+        }
+        seq.push_back(std::move(img));
+    }
+    ScriptedFrameSource frames(std::move(seq));
+
+    bool stop_triggered = false;
+    std::size_t events_after_stop_idx = 0;
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.is_stopping = [&]() {
+        if (!stop_triggered && frames.call_count() >= 12u) {
+            stop_triggered = true;
+            events_after_stop_idx = backend.events.size();
+        }
+        return stop_triggered;
+    };
+
+    const auto res = run_coastal_fishing_from_json(
+        ctx,
+        R"({"patrol_only":true,"use_map":false,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":15.0})");
+
+    EXPECT_EQ(res.casts_attempted, 0);
+    EXPECT_EQ(touch.active_count(), 0);
+    EXPECT_TRUE(stop_triggered);
+
+    // 统计正常巡航阶段 contact 0 的 DOWN/UP/MOVE 与满推半径（>= 设定外圈 95%）。
+    const Point center = mapper.point("joystick_center");
+    const double outer_r = 152.0 * mapper.scale();
+    int move_downs = 0;
+    int move_ups_before_stop = 0;
+    int move_outer_samples = 0;
+    for (std::size_t i = 0; i < backend.events.size(); ++i) {
+        const auto& ev = backend.events[i];
+        if (ev.contact == 0 && ev.kind == "down") {
+            ++move_downs;
+        }
+        if (i < events_after_stop_idx && ev.contact == 0 && ev.kind == "up") {
+            ++move_ups_before_stop;
+        }
+        if (ev.contact == 0 && ev.kind == "move") {
+            const double dist = std::hypot(static_cast<double>(ev.x - center.x),
+                                           static_cast<double>(ev.y - center.y));
+            EXPECT_TRUE(dist >= outer_r * 0.94); // 含 1px 整像素取整容差，目标 >=95%
+            ++move_outer_samples;
+        }
+        if (i >= events_after_stop_idx) {
+            // 停止触发后禁止再发任何新的 MOVE 或 DOWN，只允许收尾释放 UP。
+            EXPECT_TRUE(ev.kind != "move" && ev.kind != "down");
+        }
+    }
+    EXPECT_TRUE(move_downs >= 1);
+    EXPECT_EQ(move_ups_before_stop, 0);
+    EXPECT_TRUE(move_outer_samples >= 1);
 }

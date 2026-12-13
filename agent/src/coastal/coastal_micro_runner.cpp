@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <utility>
 #include <vector>
 
 #include "petit/coastal/coastal_obstacle_avoidance.hpp"
@@ -11,7 +12,6 @@
 #include "petit/coastal/tongs_catch_detector.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
-#include "petit/virtual_joystick.hpp"
 
 namespace petit::coastal {
 
@@ -73,6 +73,23 @@ FishShadow to_fish_720(const FishShadow& raw, const CoordMapper& mapper) {
     return norm;
 }
 
+// 绑定/解绑单次切片期间的外部停止探针，避免 CoastalTouchSession 在切片返回后残留对局部 ctx 的悬空引用。
+class ScopedStopProbe {
+public:
+    ScopedStopProbe(VirtualJoystick& joy, TaskContext& ctx) : joy_(joy) {
+        joy_.set_external_stop_probe([&ctx]() { return ctx.should_stop(); });
+    }
+    ~ScopedStopProbe() noexcept {
+        try {
+            joy_.set_external_stop_probe(nullptr);
+        } catch (...) {
+        }
+    }
+
+private:
+    VirtualJoystick& joy_;
+};
+
 bool execute_nudge_sequence(TaskContext& ctx,
                             VirtualJoystick& joy,
                             OceanSide ocean_side,
@@ -127,6 +144,7 @@ bool execute_smooth_turn(TaskContext& ctx,
     while (safety_steps++ < 28 && !ctx.should_stop()) {
         auto snap = ctx.frames->capture();
         if (!snap.ok() || snap.value.empty()) {
+            joy.release_camera(TouchReleaseReason::StaleFrame);
             return false;
         }
         const OceanSegmentResult oc = segment_open_ocean(snap.value.view(), ctx.mapper);
@@ -145,27 +163,31 @@ bool execute_smooth_turn(TaskContext& ctx,
 
         const MainSmoothTurnStep st = servo.step(obs);
         if (st.action == MainSmoothTurnAction::Locked) {
+            joy.release_camera(TouchReleaseReason::NormalHold);
             if (out_new_side != nullptr) {
                 *out_new_side = st.target_side;
             }
             return true;
         }
         if (st.action == MainSmoothTurnAction::Fallback) {
+            joy.release_camera(TouchReleaseReason::SharpTurn);
             if (st.net_yaw_dx() != 0) {
                 (void)joy.drag_camera(static_cast<double>(-st.net_yaw_dx()), 0.0, 8, 0.025, false);
             }
             return false;
         }
         if (st.action == MainSmoothTurnAction::Backoff) {
+            joy.release_camera(TouchReleaseReason::SharpTurn);
             (void)joy.step_move(VirtualJoystick::kPi * 0.5, 0.70, st.backoff_s, /*release_after=*/true);
             continue;
         }
         if (st.yaw_dx != 0) {
-            (void)joy.drag_camera(static_cast<double>(st.yaw_dx), 0.0, 6, 0.022, false);
+            (void)joy.slew_camera(static_cast<double>(st.yaw_dx), 0.0, /*keep_contact_held=*/true);
         } else {
             ctx.clock->sleep_s(0.05);
         }
     }
+    joy.release_camera(TouchReleaseReason::UserStop);
     return false;
 }
 
@@ -298,6 +320,30 @@ CoastalMicroConfig CoastalMicroConfig::from_json(std::string_view json_text) {
             cfg.initial_ocean_side = OceanSide::Right;
         }
     }
+    if (const auto* v = obj.find("preserve_outer_ring_cruise"); v != nullptr && v->is_bool()) {
+        cfg.preserve_outer_ring_cruise = v->as_bool(true);
+    }
+    if (const auto* v = obj.find("jitter_hysteresis_s"); v != nullptr && v->is_number()) {
+        cfg.jitter_hysteresis_s = std::clamp(v->as_double(0.36), 0.0, 2.0);
+    }
+    if (const auto* v = obj.find("stale_frame_limit_s"); v != nullptr && v->is_number()) {
+        cfg.stale_frame_limit_s = std::clamp(v->as_double(1.0), 0.1, 10.0);
+    }
+    if (const auto* v = obj.find("lease_timeout_s"); v != nullptr && v->is_number()) {
+        cfg.lease_timeout_s = std::clamp(v->as_double(1.5), 0.2, 10.0);
+    }
+    if (const auto* v = obj.find("session_id"); v != nullptr && v->is_string()) {
+        cfg.session_id = v->as_string();
+    }
+    if (const auto* v = obj.find("task_instance_id"); v != nullptr && v->is_string()) {
+        cfg.task_instance_id = v->as_string();
+    }
+    if (const auto* v = obj.find("run_id"); v != nullptr && v->is_string()) {
+        cfg.run_id = v->as_string();
+    }
+    if (const auto* v = obj.find("task_generation"); v != nullptr && v->is_number()) {
+        cfg.task_generation = static_cast<std::uint64_t>(std::max(0, v->as_int(0)));
+    }
     return cfg;
 }
 
@@ -316,7 +362,96 @@ const char* coastal_micro_outcome_to_string(CoastalMicroOutcome outcome) noexcep
     return "slice_patrolled";
 }
 
-CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx, const CoastalMicroConfig& cfg) {
+CoastalTouchSession::CoastalTouchSession(TouchGuard& touch,
+                                         const CoordMapper& mapper,
+                                         IClock& clock,
+                                         CoastalSessionIdentity identity,
+                                         double joystick_radius_720)
+    : touch_(touch),
+      clock_(clock),
+      identity_(std::move(identity)),
+      joy_(touch, mapper, clock, joystick_radius_720),
+      last_heartbeat_s_(clock.now_s()) {
+    identity_.lease_timeout_s = std::clamp(identity_.lease_timeout_s, 0.2, 10.0);
+}
+
+CoastalTouchSession::~CoastalTouchSession() noexcept {
+    // 强制 RAII 清理全部触点，严禁移除析构释放裸留悬空触点。
+    lease_active_ = false;
+    joy_.release_all(TouchReleaseReason::UserStop);
+}
+
+bool CoastalTouchSession::validate_and_renew_lease(const CoastalSessionIdentity& expected,
+                                                   double now_s,
+                                                   std::string* out_reject_reason) {
+    if (!identity_.matches_owner(expected)) {
+        // 任务身份或代次变更，立刻强制释放旧触点并拒绝继承持杆。
+        lease_active_ = false;
+        joy_.release_all(TouchReleaseReason::UserStop);
+        if (out_reject_reason != nullptr) {
+            *out_reject_reason = "session identity or task_generation mismatch";
+        }
+        return false;
+    }
+    if (lease_expired_ || enforce_lease_timeout(now_s)) {
+        if (out_reject_reason != nullptr) {
+            *out_reject_reason = "touch session lease timeout expired";
+        }
+        return false;
+    }
+    if (joy_.is_stop_locked()) {
+        if (out_reject_reason != nullptr) {
+            *out_reject_reason = "touch session already stop-locked";
+        }
+        return false;
+    }
+    last_heartbeat_s_ = now_s;
+    lease_active_ = true;
+    return true;
+}
+
+bool CoastalTouchSession::enforce_lease_timeout(double now_s) noexcept {
+    if (!lease_active_) {
+        return false;
+    }
+    const double timeout_s = std::max(0.1, identity_.lease_timeout_s);
+    if ((now_s - last_heartbeat_s_) > timeout_s) {
+        lease_active_ = false;
+        lease_expired_ = true;
+        // 租约超时后立刻释放全部触点并锁止，防止滞后切片在恢复前残留 MOVE。
+        joy_.stop_and_lock(TouchReleaseReason::StaleFrame);
+        return true;
+    }
+    return false;
+}
+
+void CoastalTouchSession::cancel_and_release(TouchReleaseReason reason) noexcept {
+    lease_active_ = false;
+    joy_.stop_and_lock(reason);
+}
+
+void CoastalTouchSession::reset_for_new_generation(CoastalSessionIdentity next_identity, double now_s) noexcept {
+    lease_active_ = false;
+    lease_expired_ = false;
+    joy_.release_all(TouchReleaseReason::UserStop);
+    identity_ = std::move(next_identity);
+    identity_.lease_timeout_s = std::clamp(identity_.lease_timeout_s, 0.2, 10.0);
+    joy_.clear_stop_lock();
+    tracker_.reset(OceanSide::None);
+    hysteresis_.reset(now_s);
+    last_heartbeat_s_ = now_s;
+    slice_transitions_ = 0;
+}
+
+void CoastalTouchSession::touch_heartbeat(double now_s) noexcept {
+    last_heartbeat_s_ = now_s;
+    lease_active_ = true;
+}
+
+CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
+                                           const CoastalMicroConfig& cfg,
+                                           CoastalTouchSession& session,
+                                           const CoastalSessionIdentity* expected_identity) {
     CoastalMicroResult res{};
     if (ctx.frames == nullptr || ctx.touch == nullptr || ctx.clock == nullptr || ctx.mapper == nullptr) {
         res.ok = false;
@@ -325,12 +460,54 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx, const CoastalMicroC
         return res;
     }
 
-    VirtualJoystick joy(*ctx.touch, *ctx.mapper, *ctx.clock);
-    PatrolTrackerConfig tracker_cfg{};
+    const double start_s = ctx.clock->now_s();
+    if (ctx.should_stop()) {
+        session.cancel_and_release(TouchReleaseReason::UserStop);
+        res.outcome = CoastalMicroOutcome::Stopped;
+        res.last_release_reason = TouchReleaseReason::UserStop;
+        res.message = "stopped";
+        return res;
+    }
+
+    if (expected_identity != nullptr) {
+        std::string reject_reason;
+        if (!session.validate_and_renew_lease(*expected_identity, start_s, &reject_reason)) {
+            res.ok = false;
+            res.outcome = CoastalMicroOutcome::Stopped;
+            res.last_release_reason = session.last_release_reason();
+            res.message = reject_reason.empty() ? "session lease rejected" : reject_reason;
+            return res;
+        }
+    } else if (session.enforce_lease_timeout(start_s)) {
+        res.ok = false;
+        res.outcome = CoastalMicroOutcome::Stopped;
+        res.last_release_reason = TouchReleaseReason::StaleFrame;
+        res.message = "touch session lease timeout expired";
+        return res;
+    } else if (session.is_stopped()) {
+        res.ok = false;
+        res.outcome = CoastalMicroOutcome::Stopped;
+        res.last_release_reason = session.last_release_reason();
+        res.message = "touch session already stop-locked";
+        return res;
+    }
+
+    VirtualJoystick& joy = session.joystick();
+    ScopedStopProbe stop_probe(joy, ctx);
+
+    PatrolTrackerConfig tracker_cfg = session.tracker().config();
     tracker_cfg.use_contour_2d = cfg.use_contour_2d;
     tracker_cfg.desired_offset_px_720 = cfg.desired_offset_px_720;
-    CoastalContourTracker tracker(tracker_cfg);
-    tracker.reset(cfg.initial_ocean_side);
+    session.tracker().set_config(tracker_cfg);
+    if (session.tracker().active_side() == OceanSide::None && cfg.initial_ocean_side != OceanSide::None) {
+        session.tracker().reset(cfg.initial_ocean_side);
+    }
+
+    VisionHysteresisConfig hcfg{};
+    hcfg.jitter_hysteresis_s = cfg.jitter_hysteresis_s;
+    hcfg.stale_frame_limit_s = cfg.stale_frame_limit_s;
+    hcfg.max_jitter_ticks = 2; // 第 3 拍持续丢海进入 StaleExpired，兼容 V9 3 拍丢海移交契约。
+    session.hysteresis().set_config(hcfg);
 
     TongsCatchDetector tongs_det;
     if (cfg.enable_tongs && ctx.resolver != nullptr) {
@@ -338,21 +515,22 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx, const CoastalMicroC
     }
 
     MobileChargeCastController cast_ctrl;
-    const double start_s = ctx.clock->now_s();
     double walk_elapsed_s = 0.0;
     double last_nudge_walk_s = -999.0;
     int stall_ticks = 0;
     int quick_stall_streak = 0;
     int ocean_lost_streak = 0;
+    int idle_cam_ticks = 0;
     bool pier_passed_apex = false;
     Image prev_frame;
 
     while (true) {
-        if (ctx.should_stop()) {
-            joy.release_all();
+        if (ctx.should_stop() || joy.is_stop_locked()) {
+            session.cancel_and_release(TouchReleaseReason::UserStop);
             res.outcome = CoastalMicroOutcome::Stopped;
-            res.active_ocean_side = tracker.active_side();
+            res.active_ocean_side = session.tracker().active_side();
             res.elapsed_s = ctx.clock->now_s() - start_s;
+            res.last_release_reason = TouchReleaseReason::UserStop;
             res.message = "stopped";
             return res;
         }
@@ -364,17 +542,19 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx, const CoastalMicroC
 
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty()) {
-            joy.release_all();
+            session.cancel_and_release(TouchReleaseReason::StaleFrame);
             res.ok = false;
             res.outcome = CoastalMicroOutcome::CaptureFailed;
             res.elapsed_s = ctx.clock->now_s() - start_s;
+            res.last_release_reason = TouchReleaseReason::StaleFrame;
             res.message = cap.error.empty() ? "frame capture failed" : cap.error;
             return res;
         }
         const Image& frame = cap.value;
         ++res.ticks_executed;
+        session.touch_heartbeat(now_s);
 
-        // 1. Yellow teardrop tongs catch check (0.5x HSV fast-gate + 5-scale alpha template match).
+        // 1. 黄色赶海钳图标检测。
         if (cfg.enable_tongs) {
             std::optional<CatchIconHit> tongs_hit;
             if (tongs_det.tongs_ready()) {
@@ -387,19 +567,21 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx, const CoastalMicroC
                 }
             }
             if (tongs_hit.has_value()) {
-                joy.release_move();
+                joy.release_camera(TouchReleaseReason::Interact);
+                joy.release_move(TouchReleaseReason::Interact);
                 const Point act_pt = resolve_action_tap_point(*ctx.mapper, "rod_cast", {1136, 588});
                 (void)joy.tap_action(act_pt, 0.06, /*resume_move=*/false);
                 ++res.tongs_caught;
                 res.outcome = CoastalMicroOutcome::TongsCaught;
-                res.active_ocean_side = tracker.active_side();
+                res.active_ocean_side = session.tracker().active_side();
                 res.elapsed_s = ctx.clock->now_s() - start_s;
+                res.last_release_reason = TouchReleaseReason::Interact;
                 res.message = "yellow tongs prompt caught";
                 return res;
             }
         }
 
-        // 2. Ocean + wooden pier segmentation (Tier-0 static CV primary, optional ONNX gated by thermal stride).
+        // 2. 海岸海面与木栈桥分割。
         const int eff_stride = std::clamp(cfg.thermal_infer_stride, 1, 6);
         const bool allow_onnx_this_tick = cfg.use_onnx && (((res.ticks_executed - 1) % eff_stride) == 0);
         const CoastalSegmenterAI* seg_ai =
@@ -421,8 +603,7 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx, const CoastalMicroC
         const Image steer_mask = extend_ocean_with_surf(frame.view(), ocean_seg.mask_small.view(), pier_small.view());
         const PierObstacleState pier_state = analyze_pier_obstacle(pier_small.view());
 
-        // 3. Fishing mode: detect fish shadows, run 2-angle glare verification, align & charge-cast.
-        // Skipped completely when patrol_only=true so pure coastal patrol runs uninterrupted.
+        // 3. 钓鱼模式（patrol_only=true 时完全跳过，保持正常钓鱼既有逻辑不变）。
         std::vector<FishShadow> fish_720;
         if (!cfg.patrol_only && cfg.mode == CoastalMicroMode::FishingSlice && ocean_seg.ocean_ratio >= 0.08) {
             const FishDetectorOnnx* fish_ai =
@@ -447,9 +628,10 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx, const CoastalMicroC
             }
         }
 
-        if (!fish_720.empty() && tracker.active_side() != OceanSide::None) {
-            joy.release_move();
-            MultiAngleFishVerifier verifier(tracker.active_side(), fish_720.front(), cfg.target_quality);
+        if (!fish_720.empty() && session.tracker().active_side() != OceanSide::None) {
+            joy.release_camera(TouchReleaseReason::Interact);
+            joy.release_move(TouchReleaseReason::Interact);
+            MultiAngleFishVerifier verifier(session.tracker().active_side(), fish_720.front(), cfg.target_quality);
             FishVerifyAction va = verifier.start();
             while (va.kind == FishVerifyActionKind::WaitAndCaptureSettle ||
                    va.kind == FishVerifyActionKind::YawTowardOceanAndCapture ||
@@ -528,8 +710,9 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx, const CoastalMicroC
                             }
                         }
                         (void)ctx.touch->up(VirtualJoystick::kActionContact);
-                        res.active_ocean_side = tracker.active_side();
+                        res.active_ocean_side = session.tracker().active_side();
                         res.elapsed_s = ctx.clock->now_s() - start_s;
+                        res.last_release_reason = TouchReleaseReason::Interact;
                         if (cancelled) {
                             ++res.casts_cancelled;
                             res.outcome = CoastalMicroOutcome::FishCastCancelled;
@@ -545,37 +728,49 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx, const CoastalMicroC
             }
         }
 
-        // 4. Motion stall tracking on inland ground pixels.
-        if (!prev_frame.empty() && tracker.active_side() != OceanSide::None && joy.is_moving()) {
-            const double motion = coastal_scene_motion(prev_frame.view(), frame.view(), tracker.active_side());
+        // 4. 陆地帧差运动停滞检测。
+        if (!prev_frame.empty() && session.tracker().active_side() != OceanSide::None && joy.is_moving()) {
+            const double motion = coastal_scene_motion(prev_frame.view(), frame.view(), session.tracker().active_side());
             stall_ticks = (motion < 1.35) ? (stall_ticks + 1) : 0;
         }
         prev_frame = frame.clone();
 
-        // 5. 2D contour patrol & sprint hysteresis decision.
+        // 5. 2D 海岸轮廓巡逻、抖动迟滞与帧龄过期守卫。
         CoastalPatrolContext pctx{};
         pctx.walking = true;
         pctx.has_fish_candidate = !fish_720.empty();
         pctx.pier_seen_ticks = pier_state.detected ? 1 : 0;
         pctx.stall_ticks = stall_ticks;
 
-        const CoastalPatrolDecision dec = tracker.step_from_masks(steer_mask.view(), pier_small.view(), pctx);
-        if (dec.ocean_lost) {
+        const CoastalPatrolDecision dec = session.tracker().step_from_masks(steer_mask.view(), pier_small.view(), pctx);
+        const VisionTrustState trust =
+            session.hysteresis().evaluate(now_s, joy.frame_age_ms() / 1000.0, !dec.ocean_lost);
+
+        if (dec.ocean_lost || trust == VisionTrustState::StaleExpired) {
             ++ocean_lost_streak;
-            if (ocean_lost_streak >= 3) {
-                joy.release_all();
+            if (trust == VisionTrustState::StaleExpired || ocean_lost_streak >= 3) {
+                session.cancel_and_release(TouchReleaseReason::StaleFrame);
                 res.outcome = CoastalMicroOutcome::OceanLostNeedNav;
-                res.active_ocean_side = tracker.active_side();
+                res.active_ocean_side = session.tracker().active_side();
                 res.elapsed_s = ctx.clock->now_s() - start_s;
-                res.message = "coastline lost for 3 ticks, hand off to macro coast navigation";
+                res.last_release_reason = TouchReleaseReason::StaleFrame;
+                res.message = "coastline lost or stale frame exceeded limit, released all contacts";
                 return res;
             }
-            ctx.clock->sleep_s(cfg.tick_interval_s);
+            // 短时识别抖动（JitterHold）：若正在推杆则保持当前外圈方向不断触，防止单帧噪声触发误松杆。
+            if (joy.is_moving() && joy.is_multitouch()) {
+                CruiseControlOptions hold_opts{};
+                hold_opts.enforce_outer_ring = cfg.preserve_outer_ring_cruise;
+                hold_opts.sprint_requested = joy.sprinting_state();
+                (void)joy.step_cruise(joy.current_angle_rad(), cfg.tick_interval_s, hold_opts, /*release_after=*/false);
+            } else {
+                ctx.clock->sleep_s(cfg.tick_interval_s);
+            }
             continue;
         }
         ocean_lost_streak = 0;
 
-        // 6. Wooden pier bypass when pier blocks shoreline path.
+        // 6. 木栈桥绕行（保持连续外圈持杆不断触）。
         if (pier_state.detected && dec.ocean_side != OceanSide::None) {
             const MaskPierBypassStep pstep = compute_mask_pier_bypass_step(
                 dec.ocean_side, pier_state, dec.coast, pier_passed_apex);
@@ -588,17 +783,23 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx, const CoastalMicroC
                 res.outcome = CoastalMicroOutcome::ObstacleCleared;
                 res.active_ocean_side = dec.ocean_side;
                 res.elapsed_s = ctx.clock->now_s() - start_s;
+                res.move_held_across_slice = session.is_holding_move();
+                res.last_release_reason = joy.last_release_reason();
                 res.message = "wooden pier bypassed and shoreline reacquired";
                 return res;
             }
-            (void)joy.step_move(pstep.joystick.angle_rad, pstep.joystick.magnitude, cfg.tick_interval_s, false);
+            CruiseControlOptions bypass_opts{};
+            bypass_opts.enforce_outer_ring = cfg.preserve_outer_ring_cruise;
+            bypass_opts.sprint_requested = false;
+            (void)joy.step_cruise(pstep.joystick.angle_rad, cfg.tick_interval_s, bypass_opts, /*release_after=*/false);
             walk_elapsed_s += cfg.tick_interval_s;
             continue;
         }
 
-        // 7. Stall obstacle escalation: InlandEdgeNudgeMachine -> MainSmoothTurnServo.
+        // 7. 卡滞升级：显式 SharpTurn 释放后走内陆绕障 -> S-curve 180° 掉头。
         if (stall_ticks >= cfg.stall_trigger_ticks && dec.ocean_side != OceanSide::None) {
-            joy.release_move();
+            joy.release_camera(TouchReleaseReason::SharpTurn);
+            joy.release_move(TouchReleaseReason::SharpTurn);
             stall_ticks = 0;
             const std::optional<double> player_ocean_dist =
                 dec.plan_2d.has_value() ? std::optional<double>(dec.plan_2d->player_ocean_dist_px) : std::nullopt;
@@ -617,6 +818,7 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx, const CoastalMicroC
                 res.outcome = CoastalMicroOutcome::ObstacleCleared;
                 res.active_ocean_side = dec.ocean_side;
                 res.elapsed_s = ctx.clock->now_s() - start_s;
+                res.last_release_reason = TouchReleaseReason::SharpTurn;
                 res.message = "reef cleared via closed-loop inland nudge";
                 return res;
             }
@@ -624,38 +826,76 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx, const CoastalMicroC
             ++quick_stall_streak;
             OceanSide flipped = OceanSide::None;
             if (execute_smooth_turn(ctx, joy, dec.ocean_side, &flipped)) {
-                tracker.reset(flipped);
+                session.tracker().reset(flipped);
                 ++res.turnarounds;
                 res.outcome = CoastalMicroOutcome::TurnedAround;
                 res.active_ocean_side = flipped;
                 res.elapsed_s = ctx.clock->now_s() - start_s;
+                res.last_release_reason = TouchReleaseReason::SharpTurn;
                 res.message = "completed S-curve 180-deg coastal turnaround";
                 return res;
             }
         }
 
-        // 8. Normal patrol camera yaw & continuous analog joystick drive.
+        // 8. 正常巡航：小幅同向镜头修正合并在 contact 1 内 + 移动指 contact 0 持续外圈满推 >=95%。
         if (dec.need_pivot) {
-            joy.release_move();
+            joy.release_move(TouchReleaseReason::SharpTurn);
             if (dec.camera_yaw_dx != 0) {
-                (void)joy.drag_camera(static_cast<double>(dec.camera_yaw_dx), 0.0, 6, 0.022, false);
+                (void)joy.slew_camera(static_cast<double>(dec.camera_yaw_dx), 0.0, /*keep_contact_held=*/false);
             } else {
                 ctx.clock->sleep_s(cfg.tick_interval_s);
             }
         } else {
             if (dec.camera_yaw_dx != 0) {
-                (void)joy.drag_camera(static_cast<double>(dec.camera_yaw_dx), 0.0, 6, 0.020, true);
+                idle_cam_ticks = 0;
+                (void)joy.slew_camera(static_cast<double>(dec.camera_yaw_dx), 0.0, /*keep_contact_held=*/true);
+            } else if (joy.is_camera_held() && ++idle_cam_ticks >= 2) {
+                joy.release_camera(TouchReleaseReason::NormalHold);
+                idle_cam_ticks = 0;
             }
-            (void)joy.step_move(dec.joystick_angle_rad, dec.joystick_magnitude, cfg.tick_interval_s, false);
+            CruiseControlOptions cruise_opts{};
+            cruise_opts.enforce_outer_ring = cfg.preserve_outer_ring_cruise;
+            // 疾跑状态独立显式记录，严禁通过把非疾跑降为 0.6316 内圈幅度导致巡航减速。
+            cruise_opts.sprint_requested = dec.sprinting;
+            (void)joy.step_cruise(dec.joystick_angle_rad, cfg.tick_interval_s, cruise_opts, /*release_after=*/false);
             walk_elapsed_s += cfg.tick_interval_s;
         }
     }
 
-    joy.release_move();
+    // 同向切片正常完成：释放闲置镜头指，保留受控会话内的移动指持杆所有权供下一切片无缝衔接。
+    joy.release_camera(TouchReleaseReason::NormalHold);
+    session.touch_heartbeat(ctx.clock->now_s());
+    session.record_slice_transition();
+
     res.outcome = CoastalMicroOutcome::SlicePatrolled;
-    res.active_ocean_side = tracker.active_side();
+    res.active_ocean_side = session.tracker().active_side();
     res.elapsed_s = ctx.clock->now_s() - start_s;
+    res.move_held_across_slice = session.is_holding_move();
+    res.last_release_reason = joy.last_release_reason();
     res.message = "bounded coastal micro-slice completed";
+    return res;
+}
+
+CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx, const CoastalMicroConfig& cfg) {
+    if (ctx.frames == nullptr || ctx.touch == nullptr || ctx.clock == nullptr || ctx.mapper == nullptr) {
+        CoastalMicroResult res{};
+        res.ok = false;
+        res.outcome = CoastalMicroOutcome::CaptureFailed;
+        res.message = "missing TaskContext runtime dependencies";
+        return res;
+    }
+    CoastalSessionIdentity local_id{};
+    local_id.session_id = cfg.session_id.empty() ? "ephemeral" : cfg.session_id;
+    local_id.task_instance_id = cfg.task_instance_id;
+    local_id.run_id = cfg.run_id;
+    local_id.task_generation = (cfg.task_generation == 0) ? 1 : cfg.task_generation;
+    local_id.lease_timeout_s = cfg.lease_timeout_s;
+
+    CoastalTouchSession local_session(*ctx.touch, *ctx.mapper, *ctx.clock, local_id);
+    CoastalMicroResult res = run_coastal_micro_slice(ctx, cfg, local_session, &local_id);
+    // 单切片独立入口离开时由 RAII 会话强制释放所有触点，保持既有 V9 单测无悬空触点行为。
+    local_session.joystick().release_all(TouchReleaseReason::UserStop);
+    res.move_held_across_slice = false;
     return res;
 }
 
