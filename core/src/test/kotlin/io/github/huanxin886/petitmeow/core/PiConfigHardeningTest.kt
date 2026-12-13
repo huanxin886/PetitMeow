@@ -447,4 +447,142 @@ class PiConfigHardeningTest {
             resA.canonicalSemanticJson,
         )
     }
+
+    @Test
+    fun `s1 cast_strategy validates 4 allowed enums, preserves default compatibility, rejects invalid inputs, and keeps 16-key golden sha256 zero-drift`() {
+        val goldenSprintOnHash = "06e55a4655a42b4724c583efde8e68dc747c5d605abec04c2bcf418d8aa65679"
+        val goldenSprintOnJson =
+            """{"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"continuous_sprint":true,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":900,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true}"""
+
+        // 1. 缺省兼容：省略 cast_strategy 与空对象均合法放行，且 16 键黄金 SHA-256 零漂移
+        val omittedParam = Json.parseToJsonElement(
+            """
+            {
+              "patrol_only": true,
+              "use_map": false,
+              "patrol_minutes": 15,
+              "patrol_mode": "loop",
+              "shore_mode": "contour_2d",
+              "use_onnx": true
+            }
+            """.trimIndent(),
+        ) as JsonObject
+        val omittedRes = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+            action = PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+            customActionParam = omittedParam,
+            requirePatrolOnly = true,
+        )
+        assertTrue("Expected Valid when cast_strategy is omitted, got $omittedRes", omittedRes is PiNormalizedConfigResult.Valid)
+        omittedRes as PiNormalizedConfigResult.Valid
+        assertEquals(goldenSprintOnJson, omittedRes.canonicalSemanticJson)
+        assertEquals(goldenSprintOnHash, omittedRes.semanticHash)
+
+        val emptyRes = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+            action = PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+            customActionParam = JsonObject(emptyMap()),
+        )
+        assertTrue("Expected Valid for empty coastal param, got $emptyRes", emptyRes is PiNormalizedConfigResult.Valid)
+
+        // 2. 4 个合法枚举全部放行，requestedValues 保留原值，16 键语义子集与黄金 SHA-256 严格零漂移
+        val allowedStrategies = listOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast")
+        for (strategy in allowedStrategies) {
+            val param = Json.parseToJsonElement(
+                """
+                {
+                  "patrol_only": true,
+                  "use_map": false,
+                  "patrol_minutes": 15,
+                  "patrol_mode": "loop",
+                  "shore_mode": "contour_2d",
+                  "use_onnx": true,
+                  "cast_strategy": "$strategy"
+                }
+                """.trimIndent(),
+            ) as JsonObject
+            val res = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+                action = PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+                customActionParam = param,
+                requirePatrolOnly = true,
+            )
+            assertTrue("Expected Valid for cast_strategy=$strategy, got $res", res is PiNormalizedConfigResult.Valid)
+            res as PiNormalizedConfigResult.Valid
+            assertEquals("16-key semantic subset drifted for $strategy", 16, res.normalizedExpected.size)
+            assertFalse("cast_strategy must not alter 16-key semanticSubset", "cast_strategy" in res.normalizedExpected)
+            assertEquals("16-key canonical JSON drifted for $strategy", goldenSprintOnJson, res.canonicalSemanticJson)
+            assertEquals("16-key golden SHA-256 drifted for $strategy", goldenSprintOnHash, res.semanticHash)
+            assertEquals(strategy, res.requestedValues["cast_strategy"]!!.jsonPrimitive.content)
+        }
+
+        // 3. 非法类型返回 CONFIG_TYPE_MISMATCH，非法枚举（含大小写/空白/未知值）返回 CONFIG_INVALID_ENUM
+        val invalidCases = listOf(
+            """{"cast_strategy":123}""" to PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+            """{"cast_strategy":true}""" to PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+            """{"cast_strategy":null}""" to PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+            """{"cast_strategy":["v034_classic"]}""" to PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+            """{"cast_strategy":{"mode":"v034_classic"}}""" to PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+            """{"cast_strategy":""}""" to PiConfigErrorCode.CONFIG_INVALID_ENUM,
+            """{"cast_strategy":"invalid"}""" to PiConfigErrorCode.CONFIG_INVALID_ENUM,
+            """{"cast_strategy":"V034_CLASSIC"}""" to PiConfigErrorCode.CONFIG_INVALID_ENUM,
+            """{"cast_strategy":" v034_classic "}""" to PiConfigErrorCode.CONFIG_INVALID_ENUM,
+            """{"cast_strategy":"sniper"}""" to PiConfigErrorCode.CONFIG_INVALID_ENUM,
+        )
+        for ((jsonText, expectedCode) in invalidCases) {
+            val obj = Json.parseToJsonElement(jsonText) as JsonObject
+            val res = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+                action = PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+                customActionParam = obj,
+            )
+            assertTrue("Expected Rejected for $jsonText, got $res", res is PiNormalizedConfigResult.Rejected)
+            assertEquals(
+                "Wrong errorCode for $jsonText",
+                expectedCode,
+                (res as PiNormalizedConfigResult.Rejected).errorCode,
+            )
+        }
+
+        // 4. 其他 3 个通用钓鱼动作携带 cast_strategy 时自动纳入 buildGenericSemanticSubset 哈希，且不同策略哈希区分
+        for (action in listOf("PetitFixedFishing", "PetitRiverFishing", "PetitBazaarBridgeFishing")) {
+            val classicRes = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+                action = action,
+                customActionParam = Json.parseToJsonElement("""{"cast_strategy":"v034_classic"}""") as JsonObject,
+            ) as PiNormalizedConfigResult.Valid
+            val flickRes = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+                action = action,
+                customActionParam = Json.parseToJsonElement("""{"cast_strategy":"flick_cast"}""") as JsonObject,
+            ) as PiNormalizedConfigResult.Valid
+            assertEquals("v034_classic", classicRes.normalizedExpected["cast_strategy"]!!.jsonPrimitive.content)
+            assertEquals("flick_cast", flickRes.normalizedExpected["cast_strategy"]!!.jsonPrimitive.content)
+            assertTrue(
+                "Generic action $action semanticHash must distinguish different cast_strategy values",
+                classicRes.semanticHash != flickRes.semanticHash,
+            )
+        }
+
+        // 5. PetitCoastalFishing 切换 cast_strategy 时，16 键 semanticHash 零漂移但整包 configHash 随策略变更以防篡改
+        val classicPatch = Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"cast_strategy":"v034_classic"}}}""",
+        ) as JsonObject
+        val flickPatch = Json.parseToJsonElement(
+            """{"PetitCoastalFishing":{"custom_action_param":{"cast_strategy":"flick_cast"}}}""",
+        ) as JsonObject
+        val classicStamp = PiPipelineDeepMerger.stampTaskOverride(
+            sessionId = "sess-cs",
+            taskName = "PetitCoastalFishing",
+            entryNode = "PetitCoastalFishing",
+            mergedOverrides = listOf(classicPatch),
+            semanticHash = goldenSprintOnHash,
+        )
+        val flickStamp = PiPipelineDeepMerger.stampTaskOverride(
+            sessionId = "sess-cs",
+            taskName = "PetitCoastalFishing",
+            entryNode = "PetitCoastalFishing",
+            mergedOverrides = listOf(flickPatch),
+            semanticHash = goldenSprintOnHash,
+        )
+        assertEquals(classicStamp.semanticHash, flickStamp.semanticHash)
+        assertTrue(
+            "configHash must change when cast_strategy changes on PetitCoastalFishing",
+            classicStamp.configHash != flickStamp.configHash,
+        )
+    }
 }

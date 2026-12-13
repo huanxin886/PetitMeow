@@ -4,6 +4,7 @@ import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.capability.resolveDefaultGamePackage
 import com.aliothmoon.maafw.di.resolveDisplayTargetPackage
 import com.aliothmoon.maafw.domain.ConfiguredTask
+import com.aliothmoon.maafw.domain.OptionDefinition
 import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.domain.RunConfiguration
 import com.aliothmoon.maafw.domain.RunConfigurationId
@@ -14,6 +15,7 @@ import com.aliothmoon.maafw.project.ProjectLoader
 import com.aliothmoon.maafw.remote.RemoteServiceImpl
 import com.aliothmoon.maafw.runner.RunPlanBuilder
 import com.aliothmoon.maafw.runner.RunPlanResult
+import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
 import java.io.File
 import kotlinx.serialization.json.jsonObject
@@ -38,7 +40,7 @@ class GameServerSelectorAndWhitelistTest {
         val def = ready.definition
 
         assertEquals(listOf(GameServerPackageResolver.OPTION_GLOBAL_SERVER), def.globalOptionNames)
-        assertEquals(162, def.options.size)
+        assertEquals(166, def.options.size)
         assertTrue("Expected zero Error diagnostics on real interface.json, got ${ready.diagnostics}", ready.diagnostics.none { it.severity.name == "Error" })
 
         val baseNodes = PiPipelineDeepMerger.loadBasePipelineNodes(listOf(File(piRoot, "resource")))
@@ -246,5 +248,95 @@ class GameServerSelectorAndWhitelistTest {
         )
         assertEquals("com.HoYoverse.Planet", resolveDefaultGamePackage(null, taskGlobalOverride))
         assertEquals("com.miHoYo.Planet", resolveDefaultGamePackage(null, null))
+    }
+
+    @Test
+    fun realInterfaceCastStrategyOptionsDefaultToV034ClassicAndPreserveCoastalPatrolAcceptance() {
+        val piRoot = repoPiRoot()
+        val loaded = ProjectLoader(DirectoryProjectSource(piRoot)).load()
+        assertTrue("Expected ProjectLoadResult.Ready, got $loaded", loaded is ProjectLoadResult.Ready)
+        val def = (loaded as ProjectLoadResult.Ready).definition
+        val baseNodes = PiPipelineDeepMerger.loadBasePipelineNodes(listOf(File(piRoot, "resource")))
+
+        val expectedCases = listOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast")
+        val expectedLabels = listOf("0.3.4 经典算法（默认）", "移动精准微调", "落点复核微调", "甩枪直达")
+        val taskOptionPairs = listOf(
+            "PetitFixedFishing" to "Fishing_CastStrategy",
+            "PetitCoastalFishing" to "CoastalFish_CastStrategy",
+            "PetitRiverFishing" to "RiverFish_CastStrategy",
+            "PetitBazaarBridgeFishing" to "BazaarFish_CastStrategy",
+        )
+
+        for ((taskName, optionName) in taskOptionPairs) {
+            val task = def.task(taskName)
+            assertTrue("Task $taskName should bind $optionName", task != null && optionName in task.optionNames)
+            val opt = def.options[optionName] as? OptionDefinition.Select
+            assertTrue("Option $optionName should be Select", opt != null)
+            opt!!
+            assertEquals("v034_classic", opt.defaultCase)
+            assertEquals(expectedCases, opt.cases.map { it.name })
+            assertEquals(expectedLabels, opt.cases.map { it.label })
+
+            val baseParam = baseNodes[taskName]!!.jsonObject["custom_action_param"]!!.jsonObject
+            assertEquals("v034_classic", baseParam["cast_strategy"]!!.jsonPrimitive.content)
+        }
+        assertFalse(
+            "PetitAutoReel must not carry cast_strategy",
+            "cast_strategy" in baseNodes["PetitAutoReel"]!!.jsonObject["custom_action_param"]!!.jsonObject,
+        )
+
+        val cfgId = RunConfigurationId("cfg-cast-strategy")
+        val userCfg = UserConfiguration(
+            initialized = true,
+            configurations = listOf(
+                RunConfiguration(
+                    id = cfgId,
+                    name = "抛竿策略验证",
+                    tasks = listOf(
+                        ConfiguredTask(taskName = "PetitFixedFishing", enabled = true, instanceId = "t-fixed"),
+                        ConfiguredTask(
+                            taskName = "PetitCoastalFishing",
+                            enabled = true,
+                            optionValues = mapOf("CoastalFish_CastStrategy" to OptionValue.SingleCase("flick_cast")),
+                            instanceId = "t-coastal",
+                        ),
+                        ConfiguredTask(taskName = "PetitRiverFishing", enabled = true, instanceId = "t-river"),
+                        ConfiguredTask(taskName = "PetitBazaarBridgeFishing", enabled = true, instanceId = "t-bazaar"),
+                    ),
+                ),
+            ),
+            activeConfigurationId = cfgId,
+        )
+        val built = RunPlanBuilder.build(def, userCfg, basePipelineNodes = baseNodes)
+        assertTrue("Expected RunPlanResult.Success, got $built", built is RunPlanResult.Success)
+        val plan = (built as RunPlanResult.Success).plan
+
+        val expectedByTask = mapOf(
+            "PetitFixedFishing" to "v034_classic",
+            "PetitCoastalFishing" to "flick_cast",
+            "PetitRiverFishing" to "v034_classic",
+            "PetitBazaarBridgeFishing" to "v034_classic",
+        )
+        for (item in plan.tasks) {
+            val effective = PiPipelineDeepMerger.extractEffectiveCustomActionParam(
+                baseNodes = baseNodes,
+                entryNode = item.entry,
+                mergedOverrides = item.pipelineOverrides,
+            )!!
+            assertEquals(expectedByTask[item.entry], effective["cast_strategy"]!!.jsonPrimitive.content)
+            val normalized = PiPipelineDeepMerger.normalizeAndValidateActionParam(item.entry, effective)
+            assertTrue("Expected Valid S1 config for ${item.entry}, got $normalized", normalized is PiNormalizedConfigResult.Valid)
+        }
+
+        val fixedPresetTask = def.templates.single { it.name == "FixedFishing" }.tasks.single { it.taskName == "PetitFixedFishing" }
+        assertEquals(OptionValue.SingleCase("v034_classic"), fixedPresetTask.optionValues["Fishing_CastStrategy"])
+        val coastalPresetTask = def.templates.single { it.name == "CoastalFishing" }.tasks.single { it.taskName == "PetitCoastalFishing" }
+        assertEquals(OptionValue.SingleCase("v034_classic"), coastalPresetTask.optionValues["CoastalFish_CastStrategy"])
+        val patrolAcceptanceTask = def.templates.single { it.name == "CoastalPatrolAcceptance" }.tasks.single { it.taskName == "PetitCoastalFishing" }
+        assertEquals(OptionValue.SingleCase("on"), patrolAcceptanceTask.optionValues["CoastalFish_PatrolOnly"])
+        assertFalse(
+            "CoastalPatrolAcceptance must remain untouched without CoastalFish_CastStrategy",
+            "CoastalFish_CastStrategy" in patrolAcceptanceTask.optionValues,
+        )
     }
 }

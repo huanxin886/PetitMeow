@@ -176,6 +176,7 @@ object PiPipelineDeepMerger {
     private val LEGACY_SHORE_MODES = setOf("legacy_1d", "current", "no_sprint", "v0118", "v0117")
     private val VALID_SHORE_MODES = LEGACY_SHORE_MODES + setOf("contour_2d", "contour_2d_walk")
     private val VALID_TARGET_QUALITIES = setOf("all", "small", "medium", "large", "golden")
+    private val VALID_CAST_STRATEGIES = setOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast")
 
     /** 加载所有 `<resourceDir>/pipeline/` JSON 节点，支持 PI V2 多路径合并。 */
     fun loadBasePipelineNodes(resourceDirs: List<File>): Map<String, JsonObject> {
@@ -428,6 +429,25 @@ object PiPipelineDeepMerger {
                     action,
                     PiConfigErrorCode.CONFIG_INVALID_ENUM,
                     "unsupported target_quality '$rawQuality'",
+                    requestedClean,
+                )
+            }
+        }
+
+        // 抛竿策略为增量可选键：缺省按 C++ 默认 v034_classic 放行；存在时严格校验类型与枚举，不改动 16 键黄金语义子集
+        if ("cast_strategy" in requestedClean) {
+            val rawCastStrategy = parseStrictString(requestedClean["cast_strategy"])
+                ?: return rejected(
+                    action,
+                    PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+                    "field 'cast_strategy' must be string, got ${requestedClean["cast_strategy"]}",
+                    requestedClean,
+                )
+            if (rawCastStrategy !in VALID_CAST_STRATEGIES) {
+                return rejected(
+                    action,
+                    PiConfigErrorCode.CONFIG_INVALID_ENUM,
+                    "unsupported cast_strategy '$rawCastStrategy'",
                     requestedClean,
                 )
             }

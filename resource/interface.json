@@ -277,6 +277,7 @@
         "Fishing_BiteTimeoutS",
         "Fishing_ReelTimeoutS",
         "Fishing_AutoAim",
+        "Fishing_CastStrategy",
         "Fishing_TargetQuality",
         "Fishing_UseOnnx",
         "Fishing_AutoEat",
@@ -309,6 +310,7 @@
         "CoastalFish_AutoNavToCoast",
         "CoastalFish_UseCachedMap",
         "CoastalFish_TargetQuality",
+        "CoastalFish_CastStrategy",
         "CoastalFish_AutoEat",
         "CoastalFish_AutoClaimFootprints",
         "CoastalFish_OcrCatchName",
@@ -335,6 +337,7 @@
         "RiverFish_MaxCatches",
         "RiverFish_PatrolMinutes",
         "RiverFish_PatrolMode",
+        "RiverFish_CastStrategy",
         "RiverFish_UseCachedMap",
         "RiverFish_AutoEat",
         "RiverFish_OcrCatchName",
@@ -358,6 +361,7 @@
         "BazaarFish_MaxCatches",
         "BazaarFish_PatrolMinutes",
         "BazaarFish_AvoidCompetition",
+        "BazaarFish_CastStrategy",
         "BazaarFish_UseCachedMap",
         "BazaarFish_AutoEat",
         "BazaarFish_OcrCatchName",
@@ -1707,6 +1711,58 @@
         }
       ]
     },
+    "Fishing_CastStrategy": {
+      "type": "select",
+      "label": "抛竿策略",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「甩枪直达」。",
+      "default_case": "v034_classic",
+      "cases": [
+        {
+          "name": "v034_classic",
+          "label": "0.3.4 经典算法（默认）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v034_classic"
+              }
+            }
+          }
+        },
+        {
+          "name": "mobile_refined",
+          "label": "移动精准微调",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "cast_strategy": "mobile_refined"
+              }
+            }
+          }
+        },
+        {
+          "name": "center_recheck",
+          "label": "落点复核微调",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "cast_strategy": "center_recheck"
+              }
+            }
+          }
+        },
+        {
+          "name": "flick_cast",
+          "label": "甩枪直达",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "cast_strategy": "flick_cast"
+              }
+            }
+          }
+        }
+      ]
+    },
     "Fishing_TargetQuality": {
       "type": "select",
       "label": "目标鱼影品质",
@@ -2301,6 +2357,58 @@
         }
       ]
     },
+    "CoastalFish_CastStrategy": {
+      "type": "select",
+      "label": "抛竿策略",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「甩枪直达」。",
+      "default_case": "v034_classic",
+      "cases": [
+        {
+          "name": "v034_classic",
+          "label": "0.3.4 经典算法（默认）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v034_classic"
+              }
+            }
+          }
+        },
+        {
+          "name": "mobile_refined",
+          "label": "移动精准微调",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "cast_strategy": "mobile_refined"
+              }
+            }
+          }
+        },
+        {
+          "name": "center_recheck",
+          "label": "落点复核微调",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "cast_strategy": "center_recheck"
+              }
+            }
+          }
+        },
+        {
+          "name": "flick_cast",
+          "label": "甩枪直达",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "cast_strategy": "flick_cast"
+              }
+            }
+          }
+        }
+      ]
+    },
     "CoastalFish_AutoEat": {
       "type": "switch",
       "label": "零饥饿自动吃食",
@@ -2589,6 +2697,58 @@
         }
       ]
     },
+    "RiverFish_CastStrategy": {
+      "type": "select",
+      "label": "抛竿策略",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「甩枪直达」。",
+      "default_case": "v034_classic",
+      "cases": [
+        {
+          "name": "v034_classic",
+          "label": "0.3.4 经典算法（默认）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v034_classic"
+              }
+            }
+          }
+        },
+        {
+          "name": "mobile_refined",
+          "label": "移动精准微调",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "cast_strategy": "mobile_refined"
+              }
+            }
+          }
+        },
+        {
+          "name": "center_recheck",
+          "label": "落点复核微调",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "cast_strategy": "center_recheck"
+              }
+            }
+          }
+        },
+        {
+          "name": "flick_cast",
+          "label": "甩枪直达",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "cast_strategy": "flick_cast"
+              }
+            }
+          }
+        }
+      ]
+    },
     "RiverFish_AutoEat": {
       "type": "switch",
       "label": "零饥饿自动吃食",
@@ -2807,6 +2967,58 @@
             "PetitBazaarBridgeFishing": {
               "custom_action_param": {
                 "avoid_competition": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "BazaarFish_CastStrategy": {
+      "type": "select",
+      "label": "抛竿策略",
+      "description": "选择钓鱼瞄准与抛竿决策策略：默认使用「0.3.4 经典算法（流畅优先，保留阴影暗红叉与 1080P 缩放修复）」；也可按水域与触控手感切换对比「移动精准微调」「落点复核微调」或「甩枪直达」。",
+      "default_case": "v034_classic",
+      "cases": [
+        {
+          "name": "v034_classic",
+          "label": "0.3.4 经典算法（默认）",
+          "pipeline_override": {
+            "PetitBazaarBridgeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "v034_classic"
+              }
+            }
+          }
+        },
+        {
+          "name": "mobile_refined",
+          "label": "移动精准微调",
+          "pipeline_override": {
+            "PetitBazaarBridgeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "mobile_refined"
+              }
+            }
+          }
+        },
+        {
+          "name": "center_recheck",
+          "label": "落点复核微调",
+          "pipeline_override": {
+            "PetitBazaarBridgeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "center_recheck"
+              }
+            }
+          }
+        },
+        {
+          "name": "flick_cast",
+          "label": "甩枪直达",
+          "pipeline_override": {
+            "PetitBazaarBridgeFishing": {
+              "custom_action_param": {
+                "cast_strategy": "flick_cast"
               }
             }
           }
@@ -5812,6 +6024,7 @@
               "reel_timeout_s": "45"
             },
             "Fishing_AutoAim": "on",
+            "Fishing_CastStrategy": "v034_classic",
             "Fishing_TargetQuality": "all",
             "Fishing_UseOnnx": "on",
             "Fishing_AutoEat": "on",
@@ -5869,6 +6082,7 @@
             "CoastalFish_AutoNavToCoast": "on",
             "CoastalFish_UseCachedMap": "on",
             "CoastalFish_TargetQuality": "all",
+            "CoastalFish_CastStrategy": "v034_classic",
             "CoastalFish_AutoEat": "on",
             "CoastalFish_OcrCatchName": "on",
             "CoastalFish_GentleRedline": "on",
