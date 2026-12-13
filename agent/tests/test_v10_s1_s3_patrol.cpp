@@ -420,7 +420,7 @@ PETIT_TEST(v10_s1_use_map_false_zero_map_open_and_pure_patrol_zero_cast) {
     }
 }
 
-// 4. 校验仓内 resource/interface.json 与 resource/resource/pipeline/fishing.json 的 S1 纯巡逻锁与 use_map 选项配置。
+// 4. 校验仓内 resource/interface.json 与 resource/resource/pipeline/fishing.json 的常规默认配置（patrol_only=false/off）及 CoastalPatrolAcceptance 纯巡逻锁（on）。
 PETIT_TEST(v10_s1_resource_interface_and_pipeline_lock_verification) {
     const std::filesystem::path res_dir(PETIT_REPO_RESOURCE_DIR);
     const std::filesystem::path fishing_path = res_dir / "pipeline" / "fishing.json";
@@ -432,7 +432,8 @@ PETIT_TEST(v10_s1_resource_interface_and_pipeline_lock_verification) {
     EXPECT_TRUE(coastal_node != nullptr && coastal_node->is_object());
     const JsonValue* param = coastal_node->find("custom_action_param");
     EXPECT_TRUE(param != nullptr && param->is_object());
-    EXPECT_TRUE(param->find("patrol_only")->as_bool(false));
+    EXPECT_TRUE(param->find("patrol_only") != nullptr && param->find("patrol_only")->is_bool());
+    EXPECT_FALSE(param->find("patrol_only")->as_bool(true));
     EXPECT_TRUE(param->find("use_map")->as_bool(false));
     EXPECT_TRUE(param->find("continuous_sprint") != nullptr && param->find("continuous_sprint")->is_bool());
     EXPECT_TRUE(param->find("continuous_sprint")->as_bool(false));
@@ -443,7 +444,7 @@ PETIT_TEST(v10_s1_resource_interface_and_pipeline_lock_verification) {
     EXPECT_TRUE(options != nullptr && options->is_object());
     const JsonValue* opt_po = options->find("CoastalFish_PatrolOnly");
     EXPECT_TRUE(opt_po != nullptr && opt_po->is_object());
-    EXPECT_EQ(opt_po->find("default_case")->as_string(), std::string("on"));
+    EXPECT_EQ(opt_po->find("default_case")->as_string(), std::string("off"));
 
     const JsonValue* opt_um = options->find("CoastalFish_UseMap");
     EXPECT_TRUE(opt_um != nullptr && opt_um->is_object());
@@ -498,7 +499,7 @@ PETIT_TEST(v10_s1_resource_interface_and_pipeline_lock_verification) {
                     const JsonValue* topt = tk.find("option");
                     EXPECT_TRUE(topt != nullptr && topt->is_object());
                     if (pname == "CoastalFishing") {
-                        EXPECT_EQ(topt->find("CoastalFish_PatrolOnly")->as_string(), std::string("on"));
+                        EXPECT_EQ(topt->find("CoastalFish_PatrolOnly")->as_string(), std::string("off"));
                         EXPECT_EQ(topt->find("CoastalFish_UseMap")->as_string(), std::string("on"));
                         EXPECT_EQ(topt->find("CoastalFish_ContinuousSprint")->as_string(), std::string("on"));
                         saw_coastal_preset_locked = true;

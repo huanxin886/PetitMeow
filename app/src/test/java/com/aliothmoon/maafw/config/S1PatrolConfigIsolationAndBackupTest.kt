@@ -810,11 +810,17 @@ class S1PatrolConfigIsolationAndBackupTest {
         assertFalse(sprintOffSummary.continuousSprint)
         assertTrue(sprintOffSummary.toDisplayLine().contains("sprint=off"))
 
-        // 既有 CoastalFishing 预设在历史 remembered=off 下也保持 patrol_only=true, use_map=true, continuous_sprint=true
+        // 常规 CoastalFishing 预设在历史 remembered=on 下仍保持 patrol_only=false, use_map=true, continuous_sprint=true
+        val poisonedRememberedForRegular = mapOf(
+            "PetitCoastalFishing" to mapOf(
+                "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
+                "CoastalFish_ContinuousSprint" to OptionValue.SingleCase("off"),
+            ),
+        )
         val coastalPreset = ConfigurationResolver.createFromTemplate(
             definition = definition,
             templateName = "CoastalFishing",
-            rememberedTaskOptions = poisonedRemembered,
+            rememberedTaskOptions = poisonedRememberedForRegular,
         )!!
         val coastalBuilt = RunPlanBuilder.build(
             definition = definition,
@@ -827,7 +833,7 @@ class S1PatrolConfigIsolationAndBackupTest {
         ) as RunPlanResult.Success
         val presetParam = coastalBuilt.plan.tasks.first { it.taskName == "PetitCoastalFishing" }
             .pipelineOverrides.single()["PetitCoastalFishing"]!!.jsonObject["custom_action_param"]!!.jsonObject
-        assertTrue(presetParam["patrol_only"]!!.jsonPrimitive.boolean)
+        assertFalse(presetParam["patrol_only"]!!.jsonPrimitive.boolean)
         assertTrue(presetParam["use_map"]!!.jsonPrimitive.boolean)
         assertTrue(presetParam["continuous_sprint"]!!.jsonPrimitive.boolean)
     }
