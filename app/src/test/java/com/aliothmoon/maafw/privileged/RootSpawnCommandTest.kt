@@ -10,10 +10,31 @@ class RootSpawnCommandTest {
     @Test
     fun suSpawner_entersInitMountNamespace_withFallback() {
         val command = SuSpawner.wrapCommand("/x/liblauncher.so", "'/x/liblauncher.so' --token='t'")
-        assertTrue(command.startsWith("if nsenter -t 1 -m -- true 2>/dev/null; then "))
-        assertTrue(command.contains("nsenter -t 1 -m -- '/x/liblauncher.so' --token='t' >/dev/null 2>&1 &"))
-        // nsenter 不可用时照旧后台拉起
-        assertTrue(command.contains("else '/x/liblauncher.so' --token='t' >/dev/null 2>&1 & fi"))
+        // 云手机 kernel 域先尝试放行 binder 策略，失败时回退 runcon 切域
+        assertTrue(command.startsWith("ctx=\$(id -Z 2>/dev/null); run_prefix=''; case \"\$ctx\" in *:kernel:*) "))
+        assertTrue(command.contains("for pol in magiskpolicy supolicy; do "))
+        assertTrue(
+            command.contains(
+                "\$pol --live 'allow untrusted_app kernel binder { call transfer }' " +
+                    "'allow kernel untrusted_app binder { call transfer }' >/dev/null 2>&1 && patched=1",
+            ),
+        )
+        assertTrue(
+            command.contains(
+                "ksud sepolicy patch 'allow untrusted_app kernel binder { call transfer }' >/dev/null 2>&1 && " +
+                    "ksud sepolicy patch 'allow kernel untrusted_app binder { call transfer }' >/dev/null 2>&1 && patched=1",
+            ),
+        )
+        assertTrue(
+            command.contains(
+                "for dom in u:r:magisk:s0 u:r:su:s0 u:r:shell:s0; do " +
+                    "if runcon \$dom true 2>/dev/null; then run_prefix=\"runcon \$dom\"; break; fi; done",
+            ),
+        )
+        assertTrue(command.contains(";; esac; if nsenter -t 1 -m -- true 2>/dev/null; then "))
+        assertTrue(command.contains("nsenter -t 1 -m -- \$run_prefix '/x/liblauncher.so' --token='t' >/dev/null 2>&1 &"))
+        // nsenter 不可用时照旧经 $run_prefix 后台拉起
+        assertTrue(command.endsWith("else \$run_prefix '/x/liblauncher.so' --token='t' >/dev/null 2>&1 & fi"))
     }
 
     @Test
