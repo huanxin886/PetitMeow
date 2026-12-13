@@ -24,6 +24,7 @@ val projectModule = module {
             logInclude = BuildConfig.MAFW_PI_LOG_INCLUDE.toList(),
         )
     }
+    single { get<PiInstaller>().resourceManager }
     single { PiInstallCoordinator(get()) }
     single<ProjectSource> { InstalledProjectSource(get()) }
     single { ProjectLoader(get()) }

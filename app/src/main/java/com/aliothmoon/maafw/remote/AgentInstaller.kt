@@ -29,6 +29,9 @@ class AgentInstaller(
     /** 默认取本进程 uid；换后端即变，用它兜住属主不符的情况 */
     private val uid: Int = Process.myUid(),
     private val supportedAbis: List<String> = Build.SUPPORTED_ABIS.orEmpty().toList(),
+    private val agentRootDir: File = ShellDirs.AGENT_ROOT,
+    private val agentDir: File = ShellDirs.AGENT_DIR,
+    private val elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
 
     /**
@@ -46,8 +49,11 @@ class AgentInstaller(
                 "agent runtime does not cover this device's ABI: archive has $abis, device supports $supportedAbis",
             )
 
-        val target = File(ShellDirs.AGENT_DIR, abi)
-        val marker = File(ShellDirs.AGENT_DIR, MARKER_NAME)
+        // 先清旧 ABI 缓存与历史迁移遗留包目录，避免长期占用 /data/local/tmp
+        cleanupStaleCaches(activeAbi = abi)
+
+        val target = File(agentDir, abi)
+        val marker = File(agentDir, MARKER_NAME)
         val stamp = "$fingerprint:$uid"
         if (target.isDirectory && marker.isFile && marker.readText().trim() == stamp) {
             return target
@@ -57,15 +63,49 @@ class AgentInstaller(
         marker.delete()
         target.deleteRecursively()
         target.mkdirs()
-        val startedAt = SystemClock.elapsedRealtime()
+        val startedAt = elapsedRealtimeMs()
         val count = unpack(abi, target)
         marker.parentFile?.mkdirs()
         marker.writeText(stamp)
+        cleanupStaleCaches(activeAbi = abi)
         Ln.i(
             "AgentInstaller: unpacked $abi runtime, $count files in " +
-                "${SystemClock.elapsedRealtime() - startedAt}ms -> ${target.absolutePath}",
+                "${elapsedRealtimeMs() - startedAt}ms -> ${target.absolutePath}",
         )
         return target
+    }
+
+    /**
+     * 自动清理两类特权端历史缓存：
+     * 1. [agentDir] 下非当前 [activeAbi] 的旧 ABI 子目录；
+     * 2. [agentRootDir] 下精准白名单匹配的历史迁移旧包名目录（绝不误删其他无关包目录）。
+     */
+    internal fun cleanupStaleCaches(activeAbi: String) {
+        runCatching {
+            if (agentDir.isDirectory) {
+                agentDir.listFiles().orEmpty().forEach { child ->
+                    if (child.isDirectory && child.name != activeAbi) {
+                        val deleted = child.deleteRecursively()
+                        Ln.i("AgentInstaller: removed stale ABI dir ${child.name} (ok=$deleted)")
+                    }
+                }
+            }
+        }.onFailure { Ln.w("AgentInstaller: cleanup stale ABI dirs failed: ${it.message}") }
+
+        runCatching {
+            if (agentRootDir.isDirectory) {
+                val activeDirCanon = runCatching { agentDir.canonicalFile }.getOrElse { agentDir.absoluteFile }
+                agentRootDir.listFiles().orEmpty().forEach { child ->
+                    if (child.name in LEGACY_PACKAGE_DIRS) {
+                        val childCanon = runCatching { child.canonicalFile }.getOrElse { child.absoluteFile }
+                        if (childCanon != activeDirCanon) {
+                            val deleted = child.deleteRecursively()
+                            Ln.i("AgentInstaller: removed legacy package dir ${child.name} (ok=$deleted)")
+                        }
+                    }
+                }
+            }
+        }.onFailure { Ln.w("AgentInstaller: cleanup legacy package dirs failed: ${it.message}") }
     }
 
     /**
@@ -148,6 +188,9 @@ class AgentInstaller(
         const val MARKER_NAME = "runtime.fingerprint"
         const val BUNDLE_ASSET = "assets/agent/bundle.zip"
         const val FINGERPRINT_ASSET = "agent.fingerprint"
+
+        /** 历史迁移遗留的旧包名目录白名单（仅允许精准匹配删除） */
+        val LEGACY_PACKAGE_DIRS: Set<String> = setOf("io.github.huanxin886.petitmeow.next")
 
         const val COPY_BUFFER_BYTES = 128 * 1024
     }

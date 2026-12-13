@@ -1996,4 +1996,41 @@
     <string name="tasks_readiness_granting">Granting…</string>
     <string name="tasks_thermal_strip_throttle">Thermal throttling: %1$s°C (3x frame-skip)</string>
     <string name="tasks_thermal_strip_critical">Overheat protection: %1$s°C (&gt;=45°C, paused to cool down)</string>
+
+    <!-- Resource File Manager -->
+    <string name="resmgr_entry_title">Resource File Manager</string>
+    <string name="resmgr_entry_desc">Inspect bundled resource diffs, sync updates incrementally, and clean up obsolete files &amp; temp leftovers</string>
+    <string name="resmgr_entry_desc_custom_update">New bundled resource update available · Tap to inspect diffs, sync, or fill missing files</string>
+    <string name="resmgr_dialog_title">Resource File Manager</string>
+    <string name="resmgr_scanning">Inspecting disk files against bundled manifest…</string>
+    <string name="resmgr_working">Processing resource files, please wait…</string>
+    <string name="resmgr_locked_hint">Write actions are disabled while a task is running; stop the task first</string>
+    <string name="resmgr_source_label">Source</string>
+    <string name="resmgr_source_bundled">Bundled Pack</string>
+    <string name="resmgr_source_custom">Custom Imported Pack</string>
+    <string name="resmgr_source_not_installed">Not Installed</string>
+    <string name="resmgr_files_summary">Bundled %1$d / Disk managed %2$d (matched %3$d)</string>
+    <string name="resmgr_storage_summary">Storage: %1$s on disk (%2$s bundled)</string>
+    <string name="resmgr_stat_missing">Missing</string>
+    <string name="resmgr_stat_outdated">Outdated / Modified</string>
+    <string name="resmgr_stat_obsolete">Obsolete Files</string>
+    <string name="resmgr_stat_stale_temp">Temp Leftovers</string>
+    <string name="resmgr_status_healthy">All bundled resources are intact with zero obsolete files or temp leftovers</string>
+    <string name="resmgr_custom_update_banner">A newer bundled resource pack is available (%1$d missing, %2$d modified). Custom edits were preserved on startup; choose Fill Missing or Sync Bundled below.</string>
+    <string name="resmgr_protected_notice">All sync and cleanup actions strictly preserve overrides/ calibrations and user data</string>
+    <string name="resmgr_sample_section_missing">Missing samples (top %1$d)</string>
+    <string name="resmgr_sample_section_outdated">Modified samples (top %1$d)</string>
+    <string name="resmgr_sample_section_obsolete">Obsolete files (top %1$d)</string>
+    <string name="resmgr_sample_section_temp">Temp leftovers (top %1$d)</string>
+    <string name="resmgr_btn_rescan">Re-scan</string>
+    <string name="resmgr_btn_sync_bundled">Sync Bundled (Replace &amp; Clean)</string>
+    <string name="resmgr_btn_merge_missing">Fill Missing Bundled Only</string>
+    <string name="resmgr_btn_cleanup_obsolete">Clean Obsolete &amp; Leftovers</string>
+    <string name="resmgr_btn_import_custom">Import Custom Pack</string>
+    <string name="resmgr_btn_restore_full">Restore Full Bundled</string>
+    <string name="resmgr_btn_close">Close</string>
+    <string name="resmgr_toast_sync_done">Sync done: %1$d written, %2$d unchanged skipped, %3$d obsolete &amp; %4$d temp cleaned</string>
+    <string name="resmgr_toast_merge_done">Filled %1$d missing bundled files and cleaned %2$d temp leftovers (custom edits preserved)</string>
+    <string name="resmgr_toast_cleanup_done">Cleanup done: %1$d obsolete files, %2$d temp leftovers, %3$d empty dirs removed (%4$s freed)</string>
+    <string name="resmgr_toast_action_failed">Resource operation failed: %1$s</string>
 </resources>

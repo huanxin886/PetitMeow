@@ -29,6 +29,7 @@ import com.aliothmoon.maafw.privileged.START_DISPLAY_TIMEOUT_MS
 import com.aliothmoon.maafw.privileged.ServiceConnectResult
 import com.aliothmoon.maafw.project.PiInstaller
 import com.aliothmoon.maafw.project.ProjectRepository
+import com.aliothmoon.maafw.project.ResourceFileManager
 import com.aliothmoon.maafw.project.ZipSafety
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.runner.PetitAgentEnv
@@ -92,6 +93,7 @@ class AndroidCapabilityPlatform(
     override val executionTracker: CapabilityExecutionTracker = CapabilityExecutionTracker(),
     private val foregroundDebugAllowedProvider: () -> Boolean = { false },
     private val logExportService: LogExportService? = null,
+    private val resourceFileManager: ResourceFileManager? = null,
 ) : CapabilityPlatform {
 
     private val appContext: Context = context.applicationContext
@@ -103,6 +105,9 @@ class AndroidCapabilityPlatform(
     override fun piRootOrNull(): File? =
         runCatching { piInstaller.installedDir() }.getOrNull()
             ?: File(appFilesRoot(), AppFiles.PI_DIR).takeIf { it.isDirectory }
+
+    override fun resourceFileManagerOrNull(): ResourceFileManager =
+        resourceFileManager ?: piInstaller.resourceManager
 
     override fun cacheDir(): File = appContext.cacheDir
 

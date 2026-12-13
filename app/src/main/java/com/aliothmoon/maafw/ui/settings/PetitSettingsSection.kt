@@ -39,6 +39,7 @@ import com.aliothmoon.maafw.accessibility.ScreenCaptureSession
 import com.aliothmoon.maafw.privileged.RemoteAccessCoordinator
 import com.aliothmoon.maafw.project.PiInstallCoordinator
 import com.aliothmoon.maafw.project.ProjectRepository
+import com.aliothmoon.maafw.project.ResourceFileManager
 import com.aliothmoon.maafw.project.ResourcePackManager
 import com.aliothmoon.maafw.runner.LiveThermalStatusBus
 import com.aliothmoon.maafw.runner.ResolutionPresets
@@ -160,8 +161,18 @@ internal fun PerformanceAndOpsSection(
     val locked = state.configurationLocked
     val thermalSnap by LiveThermalStatusBus.state.collectAsStateWithLifecycle()
     val fishingStats by FishingStatsBus.state.collectAsStateWithLifecycle()
+    val resourceManager: ResourceFileManager = koinInject()
+    var showResourceManager by remember { mutableStateOf(false) }
+    var hasBundledUpdateForCustom by remember { mutableStateOf(false) }
     val todayCatches = remember(fishingStats) {
         fishingStats.days[serverGameDayKey(System.currentTimeMillis())]?.catches ?: 0
+    }
+
+    LaunchedEffect(Unit) {
+        hasBundledUpdateForCustom = withContext(Dispatchers.IO) {
+            runCatching { resourceManager.inspect(verifyHashes = false).hasBundledUpdateForCustom }
+                .getOrDefault(false)
+        }
     }
 
     val thermalBase = stringResource(R.string.settings_thermal_guard_desc_base)
@@ -235,10 +246,28 @@ internal fun PerformanceAndOpsSection(
                 onClick = onOpenAiSettings,
             )
         }
+        MaaSettingNavRow(
+            title = stringResource(R.string.resmgr_entry_title),
+            icon = Icons.Outlined.FolderZip,
+            description = stringResource(
+                if (hasBundledUpdateForCustom) R.string.resmgr_entry_desc_custom_update
+                else R.string.resmgr_entry_desc,
+            ),
+            onClick = { showResourceManager = true },
+        )
         MaaSettingRow(
             title = stringResource(R.string.settings_volume_estop),
             icon = Icons.AutoMirrored.Outlined.ScreenShare,
             info = stringResource(R.string.settings_volume_estop_desc),
+        )
+    }
+
+    if (showResourceManager) {
+        ResourceManagerDialog(
+            locked = locked,
+            onRestoreFullBundled = { onIntent(SessionIntent.ReinstallPi) },
+            onReportChanged = { report -> hasBundledUpdateForCustom = report.hasBundledUpdateForCustom },
+            onDismiss = { showResourceManager = false },
         )
     }
 }
@@ -261,6 +290,7 @@ internal fun DeveloperModeSection(
     val locked = state.configurationLocked
     val piCoordinator: PiInstallCoordinator = koinInject()
     val projectRepository: ProjectRepository = koinInject()
+    val resourceManager: ResourceFileManager = koinInject()
 
     var isCustomPack by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
@@ -293,7 +323,12 @@ internal fun DeveloperModeSection(
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    ResourcePackManager.importFromUri(context, uri, BuildConfig.VERSION_CODE)
+                    ResourcePackManager.importFromUri(
+                        context = context,
+                        uri = uri,
+                        versionCode = BuildConfig.VERSION_CODE,
+                        bundledManifestSha256 = resourceManager.bundledManifestSha256OrNull(),
+                    )
                 }
             }
             result.fold(

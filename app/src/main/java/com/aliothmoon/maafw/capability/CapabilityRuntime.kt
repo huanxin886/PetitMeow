@@ -29,6 +29,7 @@ import com.aliothmoon.maafw.privileged.START_DISPLAY_TIMEOUT_MS
 import com.aliothmoon.maafw.privileged.ServiceConnectResult
 import com.aliothmoon.maafw.project.PiInstaller
 import com.aliothmoon.maafw.project.ProjectRepository
+import com.aliothmoon.maafw.project.ResourceFileManager
 import com.aliothmoon.maafw.project.ZipSafety
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.ResolutionPresets
@@ -291,6 +292,9 @@ interface CapabilityPlatform {
         includeEvidence: Boolean = true,
         includeFrameworkLogs: Boolean = true,
     ): Result<File> = Result.failure(UnsupportedOperationException("Diagnostic bundle export is unavailable"))
+
+    /** 资源文件管理引擎（供 MCP `inspect_resources` / `manage_resources` 调用）；未接线时返回 null。 */
+    fun resourceFileManagerOrNull(): ResourceFileManager? = null
 }
 
 /**
@@ -500,6 +504,7 @@ object CapabilityFactory {
             ocrEngine = ocrEngine,
             foregroundDebugAllowedProvider = foregroundDebugAllowedProvider,
             logExportService = logExportService,
+            resourceFileManager = piInstaller.resourceManager,
         )
         val registry = createRegistry(platform)
         return CapabilityBundle(
@@ -515,14 +520,15 @@ object CapabilityFactory {
         )
     }
 
-    /** 组装完整 52 个工具 + 5 个只读 Resource（生产与纯 JVM 单测共用） */
+    /** 组装完整 54 个工具 + 5 个只读 Resource（生产与纯 JVM 单测共用） */
     fun createRegistry(platform: CapabilityPlatform): CapabilityRegistry {
-        val tools = buildList(52) {
+        val tools = buildList(54) {
             addAll(buildReadOnlyTools(platform))
             addAll(buildConfigWriteTools(platform))
             addAll(buildVirtualDisplayTools(platform))
             addAll(buildVisionProbeTools(platform))
             addAll(buildIslandMapTools(platform))
+            addAll(buildResourceManagementTools(platform))
         }
         val resources = buildCapabilityResources(platform)
         return CapabilityRegistry(tools = tools, resources = resources)

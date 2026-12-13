@@ -1,6 +1,9 @@
 package com.aliothmoon.maafw.gradle
 
 import com.android.build.api.variant.ApplicationAndroidComponentsExtension
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.gradle.api.GradleException
 import org.gradle.api.Plugin
 import org.gradle.api.Project
@@ -9,6 +12,8 @@ import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.bundling.Zip
 import org.gradle.kotlin.dsl.configure
 import org.gradle.kotlin.dsl.register
+import java.io.File
+import java.security.MessageDigest
 import java.util.zip.ZipFile
 
 /**
@@ -83,18 +88,25 @@ class PiAssetsConventionPlugin : Plugin<Project> {
                 }
             }
 
+            val manifestFile = packedDir.map { it.file(PI_MANIFEST_FILE_NAME) }
+
             val packPiArchive = tasks.register<Zip>("packPiArchive") {
                 group = "build"
-                description = "Pack the synced PI tree into assets/pi.zip"
+                description = "Pack the synced PI tree into assets/pi.zip and deterministic assets/pi-manifest.json"
                 dependsOn(syncPiAssets, verifyPiAssets)
                 from(piDir)
                 destinationDirectory.set(packedDir)
                 archiveFileName.set("pi.zip")
                 includeEmptyDirs = false
+                outputs.file(manifestFile)
                 doLast {
                     val archive = archiveFile.get().asFile
-                    val entries = ZipFile(archive).use { it.size() }
-                    logger.lifecycle("PI archive pi.zip  ${archive.length().toSizeText()}  $entries entries")
+                    val outManifest = manifestFile.get().asFile
+                    val manifest = writePiManifestForZip(archive, outManifest)
+                    logger.lifecycle(
+                        "PI archive pi.zip  ${archive.length().toSizeText()}  ${manifest.entries.size} entries  " +
+                            "manifest=${manifest.manifestSha256.take(12)}",
+                    )
                 }
             }
 
@@ -116,8 +128,109 @@ class PiAssetsConventionPlugin : Plugin<Project> {
                 .configureEach {
                     inputs.files(packedDir.map { it.asFileTree })
                         .withPathSensitivity(PathSensitivity.RELATIVE)
-                    dependsOn(verifyPiAssets)
+                    dependsOn(verifyPiAssets, packPiArchive)
                 }
         }
     }
 }
+
+internal const val PI_MANIFEST_FILE_NAME = "pi-manifest.json"
+internal const val PI_MANIFEST_SCHEMA_VERSION = 1
+
+private val PROTECTED_ROOT_ENTRIES: Set<String> = setOf("overrides")
+private const val HASH_BUFFER_BYTES = 64 * 1024
+
+internal data class PiArchiveManifestEntry(
+    val path: String,
+    val size: Long,
+    val sha256: String,
+)
+
+internal data class PiArchiveManifest(
+    val schemaVersion: Int,
+    val manifestSha256: String,
+    val entries: List<PiArchiveManifestEntry>,
+)
+
+/**
+ * 读取已打包的 `pi.zip`，生成确定性文件清单（严禁包含时间戳以保证 Gradle 构建缓存命中）。
+ * 与 app 侧 `PiManifest.computeManifestSha256` 保持逐字节一致的哈希算法。
+ */
+internal fun buildPiManifestFromZip(archive: File): PiArchiveManifest {
+    val byPath = linkedMapOf<String, PiArchiveManifestEntry>()
+    val buffer = ByteArray(HASH_BUFFER_BYTES)
+    ZipFile(archive).use { zip ->
+        val enumEntries = zip.entries()
+        while (enumEntries.hasMoreElements()) {
+            val entry = enumEntries.nextElement()
+            if (entry.isDirectory) continue
+            val normalized = entry.name.replace('\\', '/').trimStart('/')
+            if (normalized.isEmpty()) continue
+            val root = normalized.substringBefore('/')
+            if (root in PROTECTED_ROOT_ENTRIES) continue
+
+            val digest = MessageDigest.getInstance("SHA-256")
+            var totalBytes = 0L
+            zip.getInputStream(entry).use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    digest.update(buffer, 0, read)
+                    totalBytes += read
+                }
+            }
+            byPath[normalized] = PiArchiveManifestEntry(
+                path = normalized,
+                size = totalBytes,
+                sha256 = digest.digest().toLowerHex(),
+            )
+        }
+    }
+    val sorted = byPath.values.sortedWith(compareBy { it.path })
+    val manifestDigest = MessageDigest.getInstance("SHA-256")
+    for (item in sorted) {
+        manifestDigest.update("${item.path}\t${item.size}\t${item.sha256}\n".toByteArray(Charsets.UTF_8))
+    }
+    return PiArchiveManifest(
+        schemaVersion = PI_MANIFEST_SCHEMA_VERSION,
+        manifestSha256 = manifestDigest.digest().toLowerHex(),
+        entries = sorted,
+    )
+}
+
+internal fun encodePiManifestJson(manifest: PiArchiveManifest): String =
+    buildJsonObject {
+        put("schemaVersion", manifest.schemaVersion)
+        put("manifestSha256", manifest.manifestSha256)
+        put(
+            "entries",
+            buildJsonArray {
+                for (entry in manifest.entries) {
+                    add(
+                        buildJsonObject {
+                            put("path", entry.path)
+                            put("size", entry.size)
+                            put("sha256", entry.sha256)
+                        },
+                    )
+                }
+            },
+        )
+    }.toString()
+
+internal fun writePiManifestForZip(archive: File, manifestFile: File): PiArchiveManifest {
+    val manifest = buildPiManifestFromZip(archive)
+    manifestFile.parentFile?.mkdirs()
+    manifestFile.writeText(encodePiManifestJson(manifest), Charsets.UTF_8)
+    return manifest
+}
+
+private fun ByteArray.toLowerHex(): String = buildString(size * 2) {
+    for (b in this@toLowerHex) {
+        val v = b.toInt() and 0xFF
+        append(HEX_CHARS[v ushr 4])
+        append(HEX_CHARS[v and 0x0F])
+    }
+}
+
+private const val HEX_CHARS = "0123456789abcdef"

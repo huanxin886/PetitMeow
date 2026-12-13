@@ -1982,4 +1982,41 @@
     <string name="tasks_readiness_granting">授权中…</string>
     <string name="tasks_thermal_strip_throttle">智能控温中：%1$s°C（3x 抽帧降载）</string>
     <string name="tasks_thermal_strip_critical">高温保护：%1$s°C（&gt;=45°C 已暂停降温）</string>
+
+    <!-- 资源文件管理中心 -->
+    <string name="resmgr_entry_title">资源文件管理</string>
+    <string name="resmgr_entry_desc">检索内置资源差异、增量替换更新、自动清理旧资源与临时残留</string>
+    <string name="resmgr_entry_desc_custom_update">检测到新版内置资源可用 · 点击查看差异并一键同步或补齐缺失</string>
+    <string name="resmgr_dialog_title">资源文件管理中心</string>
+    <string name="resmgr_scanning">正在检索磁盘与内置资源清单…</string>
+    <string name="resmgr_working">正在处理资源文件，请稍候…</string>
+    <string name="resmgr_locked_hint">任务运行期间已锁定写入操作，停止任务后即可同步或清理</string>
+    <string name="resmgr_source_label">当前来源</string>
+    <string name="resmgr_source_bundled">内置资源包</string>
+    <string name="resmgr_source_custom">自定义热导入包</string>
+    <string name="resmgr_source_not_installed">未就绪 / 未安装</string>
+    <string name="resmgr_files_summary">内置 %1$d 项 / 磁盘受管 %2$d 项（一致 %3$d）</string>
+    <string name="resmgr_storage_summary">占用空间：磁盘 %1$s（内置 %2$s）</string>
+    <string name="resmgr_stat_missing">缺失文件</string>
+    <string name="resmgr_stat_outdated">可更新 / 差异</string>
+    <string name="resmgr_stat_obsolete">待清理旧文件</string>
+    <string name="resmgr_stat_stale_temp">临时残留</string>
+    <string name="resmgr_status_healthy">全部内置资源完整一致，无废弃旧文件或临时残留</string>
+    <string name="resmgr_custom_update_banner">检测到 APK 内置资源已更新（缺失 %1$d 项，差异 %2$d 项）。为保护自定义修改，启动时未自动覆盖；可选择「仅补齐内置缺失」或「同步内置资源」。</string>
+    <string name="resmgr_protected_notice">所有同步与清理操作均严格保护 overrides/ 校准模板及用户数据目录</string>
+    <string name="resmgr_sample_section_missing">缺失样本（前 %1$d 项）</string>
+    <string name="resmgr_sample_section_outdated">差异样本（前 %1$d 项）</string>
+    <string name="resmgr_sample_section_obsolete">待清理旧文件（前 %1$d 项）</string>
+    <string name="resmgr_sample_section_temp">临时残留（前 %1$d 项）</string>
+    <string name="resmgr_btn_rescan">重新检索</string>
+    <string name="resmgr_btn_sync_bundled">同步内置资源（替换并清旧）</string>
+    <string name="resmgr_btn_merge_missing">仅补齐内置缺失</string>
+    <string name="resmgr_btn_cleanup_obsolete">清理旧资源与残留</string>
+    <string name="resmgr_btn_import_custom">导入自定义包</string>
+    <string name="resmgr_btn_restore_full">恢复完整内置</string>
+    <string name="resmgr_btn_close">关闭</string>
+    <string name="resmgr_toast_sync_done">同步完成：写入 %1$d 项、跳过未变 %2$d 项、清理旧文件 %3$d 项与残留 %4$d 项</string>
+    <string name="resmgr_toast_merge_done">已补齐 %1$d 个内置缺失文件，清理临时残留 %2$d 项（已保留自定义修改）</string>
+    <string name="resmgr_toast_cleanup_done">清理完成：删除旧文件 %1$d 项、临时残留 %2$d 项、空目录 %3$d 个（释放 %4$s）</string>
+    <string name="resmgr_toast_action_failed">资源操作失败：%1$s</string>
 </resources>

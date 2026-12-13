@@ -45,24 +45,36 @@ object ResourcePackManager {
         uri: Uri,
         versionCode: Int,
         baseDir: File = AppPaths.ROOT,
+        bundledManifestSha256: String? = null,
     ): ImportResult {
         val input = context.contentResolver.openInputStream(uri)
             ?: throw IOException("Cannot open selected resource pack URI: $uri")
-        return input.use { importFromStream(it, versionCode, baseDir) }
+        return input.use { importFromStream(it, versionCode, baseDir, bundledManifestSha256) }
     }
 
-    @Synchronized
     @Throws(IOException::class)
     fun importFromStream(
         input: InputStream,
         versionCode: Int,
         baseDir: File = AppPaths.ROOT,
-    ): ImportResult {
+        bundledManifestSha256: String? = null,
+    ): ImportResult = synchronized(PiStorageLock) {
         baseDir.mkdirs()
         val stamp = System.currentTimeMillis()
         val staging = File(baseDir, "pi.staging.$stamp")
         val backup = File(baseDir, "pi.backup.$stamp")
         val target = File(baseDir, AppFiles.PI_DIR)
+        // 在覆盖已安装清单前先捕捉旧 bundled 指纹，调用方未显式传参时也能记录 custom_base_version
+        val fallbackBaseSha = if (bundledManifestSha256.isNullOrBlank()) {
+            val prevSource = ResourceFileManager.readTrimmedOrNull(File(baseDir, PiInstaller.PI_SOURCE_NAME))
+            if (prevSource == PiInstaller.SOURCE_BUNDLED) {
+                PiManifest.readFileOrNull(File(baseDir, PiManifest.INSTALLED_MANIFEST_NAME))?.manifestSha256
+            } else {
+                ResourceFileManager.readTrimmedOrNull(File(baseDir, PiManifest.CUSTOM_BASE_VERSION_NAME))
+            }
+        } else {
+            bundledManifestSha256.trim()
+        }
 
         try {
             val extracted = ZipSafety.extractSafely(input, staging)
@@ -115,16 +127,16 @@ object ResourcePackManager {
             val noMedia = File(baseDir, ".nomedia")
             if (!noMedia.exists()) runCatching { noMedia.createNewFile() }
             val newRoots = installedNew.toCollection(linkedSetOf())
-            File(baseDir, PiInstaller.PI_ROOTS_NAME).writeText(newRoots.joinToString("\n"))
-            File(baseDir, PiInstaller.PI_SOURCE_NAME).writeText(PiInstaller.SOURCE_CUSTOM)
-            File(baseDir, PiInstaller.PI_MARKER_NAME).writeText(versionCode.toString())
+            val installedManifest = PiManifest.buildFromDirectory(target, includedRoots = newRoots)
+            PiManifest.writeAtomically(File(baseDir, PiManifest.INSTALLED_MANIFEST_NAME), installedManifest)
+            if (!fallbackBaseSha.isNullOrBlank()) {
+                File(baseDir, PiManifest.CUSTOM_BASE_VERSION_NAME).writeText(fallbackBaseSha, Charsets.UTF_8)
+            }
+            File(baseDir, PiInstaller.PI_ROOTS_NAME).writeText(newRoots.joinToString("\n"), Charsets.UTF_8)
+            File(baseDir, PiInstaller.PI_SOURCE_NAME).writeText(PiInstaller.SOURCE_CUSTOM, Charsets.UTF_8)
+            File(baseDir, PiInstaller.PI_MARKER_NAME).writeText(versionCode.toString(), Charsets.UTF_8)
 
-            val fileCount = target.listFiles()
-                ?.filter { it.name in newRoots }
-                ?.sumOf { entry ->
-                    if (entry.isFile) 1 else entry.walkTopDown().count { it.isFile }
-                } ?: 0
-            return ImportResult(fileCount = fileCount, rootEntries = newRoots)
+            return ImportResult(fileCount = installedManifest.entries.size, rootEntries = newRoots)
         } finally {
             staging.deleteRecursively()
             backup.deleteRecursively()

@@ -59,7 +59,10 @@ class PiInstallCoordinator(private val installer: PiInstaller) {
     suspend fun reinstall(): Boolean = install(force = true)
 
     /** 通知协调器外部已完成自定义 resource.zip 热导入（与 ensureInstalled 互斥） */
-    suspend fun notifyCustomImported() = mutex.withLock {
+    suspend fun notifyCustomImported() = notifyResourcesUpdated()
+
+    /** 通知协调器外部已完成资源同步、缺失补齐或清理，刷新状态机与解包代次 */
+    suspend fun notifyResourcesUpdated() = mutex.withLock {
         _state.value = PiInstallState.Ready
         PiUnpackGeneration.bump()
     }
