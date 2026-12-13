@@ -39,7 +39,8 @@
       "gentle_redline": true,
       "use_onnx": true,
       "patrol_only": true,
-      "use_map": true
+      "use_map": true,
+      "continuous_sprint": true
     },
     "timeout": 14400000
   },

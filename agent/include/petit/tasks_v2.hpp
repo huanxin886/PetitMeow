@@ -353,6 +353,8 @@ struct PatrolFishingConfig {
     double contour_offset_px_720 = 55.0; // 2D 等高线模式基准离岸距离（默认 55px，障碍撞击后 +65px）
     // false 时强制纯海岸视觉模式（全过程零开图，覆盖 use_cached_map 与 auto_nav_to_coast）；true 保留 S2 地图定位。
     bool use_map = true;
+    // true 时巡逻满推摇杆自动通过右下角跑步图标黄光闭环维持疾跑；false 时全程不点击疾跑按钮。
+    bool continuous_sprint = true;
     bool use_cached_map = true;
     std::string island_id;
     bool auto_nav_to_coast = true; // 非海边开局时先自动寻路前往海边再开始巡海
@@ -361,6 +363,7 @@ struct PatrolFishingConfig {
     std::string visit_star_code;
 
     bool effective_use_map() const { return use_map; }
+    bool effective_continuous_sprint() const { return continuous_sprint; }
     bool effective_use_cached_map() const { return use_map && use_cached_map; }
     bool effective_auto_nav_to_coast() const { return use_map && auto_nav_to_coast; }
     bool effective_auto_claim_footprints() const { return patrol_only ? false : auto_claim_footprints; }
@@ -432,7 +435,7 @@ struct PatrolConfigRuntimeMeta {
     std::string touch_backend;
 };
 
-// S1 规范化语义子集（15 键 ASCII 升序紧凑 JSON，零浮点）与 UTF-8 小写 SHA-256。
+// S1 规范化语义子集（16 键 ASCII 升序紧凑 JSON，零浮点）与 UTF-8 小写 SHA-256。
 std::string sha256_hex_lower(std::string_view data);
 std::string format_patrol_semantic_values_json(const PatrolFishingConfig& cfg,
                                                std::string_view action_name = "PetitCoastalFishing");

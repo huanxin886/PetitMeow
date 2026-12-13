@@ -301,6 +301,7 @@
         "CoastalFish_PatrolMode",
         "CoastalFish_PatrolOnly",
         "CoastalFish_UseMap",
+        "CoastalFish_ContinuousSprint",
         "CoastalFish_ShoreMode",
         "CoastalFish_AutoNavToCoast",
         "CoastalFish_UseCachedMap",
@@ -1801,6 +1802,36 @@
             "PetitCoastalFishing": {
               "custom_action_param": {
                 "use_map": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFish_ContinuousSprint": {
+      "type": "switch",
+      "label": "持续疾跑",
+      "description": "开启后在海岸巡逻满推摇杆时自动保持疾跑状态（通过右下角跑步图标黄色光波闭环检测，松杆后重新拉满自动重开，已开启时不重复误关）；关闭后全程不点击疾跑按钮。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "continuous_sprint": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "continuous_sprint": false
               }
             }
           }
@@ -5340,6 +5371,7 @@
             "CoastalFish_PatrolMode": "loop",
             "CoastalFish_PatrolOnly": "on",
             "CoastalFish_UseMap": "on",
+            "CoastalFish_ContinuousSprint": "on",
             "CoastalFish_ShoreMode": "contour_2d",
             "CoastalFish_AutoNavToCoast": "on",
             "CoastalFish_UseCachedMap": "on",
@@ -5392,6 +5424,7 @@
             "CoastalFish_PatrolMode": "loop",
             "CoastalFish_PatrolOnly": "on",
             "CoastalFish_UseMap": "off",
+            "CoastalFish_ContinuousSprint": "on",
             "CoastalFish_ShoreMode": "contour_2d",
             "CoastalFish_AutoNavToCoast": "off",
             "CoastalFish_UseCachedMap": "off",

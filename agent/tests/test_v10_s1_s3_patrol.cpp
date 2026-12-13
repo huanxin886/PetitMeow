@@ -15,6 +15,7 @@
 #include "petit/png_loader.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
+#include "petit/virtual_joystick.hpp"
 
 namespace {
 
@@ -157,19 +158,22 @@ std::string read_text_file(const std::filesystem::path& p) {
 
 } // namespace
 
-// 1. 验证 SHA-256 黄金向量、15 键规范语义子集紧凑 JSON 及 use_map/patrol_only 归一化。
+// 1. 验证 SHA-256 黄金向量、16 键规范语义子集紧凑 JSON 及 use_map/patrol_only/continuous_sprint 归一化。
 PETIT_TEST(v10_s1_sha256_and_canonical_15key_semantic_hash_golden) {
     EXPECT_EQ(sha256_hex_lower(""),
               std::string("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
     EXPECT_EQ(sha256_hex_lower("abc"),
               std::string("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
 
+    // 缺失 continuous_sprint 按默认 true 兼容旧配置，且与显式 true 生成逐字节一致的 16 键黄金哈希。
     const std::string input =
         R"({"patrol_only":true,"use_map":false,"use_cached_map":true,"auto_nav_to_coast":true,"auto_claim_footprints":true,"max_catches":100,"patrol_minutes":15,"patrol_mode":"loop","shore_mode":"contour_2d","use_onnx":true,"custom_stop":false})";
     const auto v = parse_and_validate_patrol_fishing_config(input);
     EXPECT_TRUE(v.ok);
     EXPECT_TRUE(v.config.patrol_only);
     EXPECT_FALSE(v.config.use_map);
+    EXPECT_TRUE(v.config.continuous_sprint);
+    EXPECT_TRUE(v.config.effective_continuous_sprint());
     EXPECT_FALSE(v.config.effective_use_map());
     EXPECT_FALSE(v.config.effective_use_cached_map());
     EXPECT_FALSE(v.config.effective_auto_nav_to_coast());
@@ -177,17 +181,34 @@ PETIT_TEST(v10_s1_sha256_and_canonical_15key_semantic_hash_golden) {
     EXPECT_EQ(v.config.effective_max_catches(), 0);
     EXPECT_EQ(v.config.effective_patrol_seconds(), 900);
 
-    const std::string expected_golden_json =
-        R"({"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":900,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true})";
-    EXPECT_EQ(v.canonical_actual_values_json, expected_golden_json);
-    EXPECT_EQ(v.semantic_hash, sha256_hex_lower(expected_golden_json));
+    const std::string expected_golden_on =
+        R"({"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"continuous_sprint":true,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":900,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true})";
+    const std::string expected_hash_on = "06e55a4655a42b4724c583efde8e68dc747c5d605abec04c2bcf418d8aa65679";
+    EXPECT_EQ(v.canonical_actual_values_json, expected_golden_on);
+    EXPECT_EQ(v.semantic_hash, expected_hash_on);
+    EXPECT_EQ(v.semantic_hash, sha256_hex_lower(expected_golden_on));
     EXPECT_EQ(v.semantic_hash.size(), 64u);
+
+    // 显式 continuous_sprint=false 必须产出与 Kotlin 端 SP-01 逐字节一致的 16 键黄金串与哈希。
+    const std::string input_off =
+        R"({"patrol_only":true,"use_map":false,"continuous_sprint":false,"use_cached_map":true,"auto_nav_to_coast":true,"auto_claim_footprints":true,"max_catches":100,"patrol_minutes":15,"patrol_mode":"loop","shore_mode":"contour_2d","use_onnx":true,"custom_stop":false})";
+    const auto v_off = parse_and_validate_patrol_fishing_config(input_off);
+    EXPECT_TRUE(v_off.ok);
+    EXPECT_FALSE(v_off.config.continuous_sprint);
+    EXPECT_FALSE(v_off.config.effective_continuous_sprint());
+    const std::string expected_golden_off =
+        R"({"action":"PetitCoastalFishing","auto_claim_footprints":false,"catch_limit_active":false,"continuous_sprint":false,"custom_stop":false,"effective_auto_nav_to_coast":false,"effective_max_catches":0,"effective_patrol_seconds":900,"effective_use_cached_map":false,"effective_use_map":false,"patrol_mode":"loop","patrol_only":true,"schema_version":2,"shore_mode":"contour_2d","use_map":false,"use_onnx":true})";
+    const std::string expected_hash_off = "bf08aa105b53e9ebf54143be5edb9ee2c069ed19b3fc479402b15e1914d563af";
+    EXPECT_EQ(v_off.canonical_actual_values_json, expected_golden_off);
+    EXPECT_EQ(v_off.semantic_hash, expected_hash_off);
+    EXPECT_EQ(v_off.semantic_hash, sha256_hex_lower(expected_golden_off));
 
     // 验证自定义双零不限归 86400s，以及 single_pass / current 枚举规范化。
     const auto v2 = parse_and_validate_patrol_fishing_config(
         R"({"patrol_only":true,"use_map":true,"custom_stop":true,"custom_target_catches":0,"custom_max_duration_minutes":0,"patrol_mode":"single_pass","shore_mode":"current"})");
     EXPECT_TRUE(v2.ok);
     EXPECT_EQ(v2.config.effective_patrol_seconds(), 86400);
+    EXPECT_TRUE(v2.canonical_actual_values_json.find(R"("continuous_sprint":true)") != std::string::npos);
     EXPECT_TRUE(v2.canonical_actual_values_json.find(R"("patrol_mode":"one_way")") != std::string::npos);
     EXPECT_TRUE(v2.canonical_actual_values_json.find(R"("shore_mode":"legacy_1d")") != std::string::npos);
     EXPECT_TRUE(v2.canonical_actual_values_json.find(R"("effective_patrol_seconds":86400)") != std::string::npos);
@@ -241,6 +262,9 @@ PETIT_TEST(v10_s1_pre_touch_hard_rejection_zero_touches) {
     run_case("[]", "CONFIG_INVALID_JSON", false);
     run_case(R"({"patrol_only":"false"})", "CONFIG_TYPE_MISMATCH", false);
     run_case(R"({"use_map":"off"})", "CONFIG_TYPE_MISMATCH", false);
+    run_case(R"({"continuous_sprint":"on"})", "CONFIG_TYPE_MISMATCH", false);
+    run_case(R"({"continuous_sprint":1})", "CONFIG_TYPE_MISMATCH", false);
+    run_case(R"({"continuous_sprint":null})", "CONFIG_TYPE_MISMATCH", false);
     run_case(R"({"patrol_minutes":"15"})", "CONFIG_TYPE_MISMATCH", false);
     run_case(R"({"patrol_minutes":0.01})", "CONFIG_OUT_OF_RANGE", false);
     run_case(R"({"patrol_minutes":999})", "CONFIG_OUT_OF_RANGE", false);
@@ -410,6 +434,8 @@ PETIT_TEST(v10_s1_resource_interface_and_pipeline_lock_verification) {
     EXPECT_TRUE(param != nullptr && param->is_object());
     EXPECT_TRUE(param->find("patrol_only")->as_bool(false));
     EXPECT_TRUE(param->find("use_map")->as_bool(false));
+    EXPECT_TRUE(param->find("continuous_sprint") != nullptr && param->find("continuous_sprint")->is_bool());
+    EXPECT_TRUE(param->find("continuous_sprint")->as_bool(false));
 
     const auto iface_doc = parse_json(read_text_file(interface_path));
     EXPECT_TRUE(iface_doc.ok());
@@ -437,6 +463,27 @@ PETIT_TEST(v10_s1_resource_interface_and_pipeline_lock_verification) {
     }
     EXPECT_TRUE(found_off_false);
 
+    const JsonValue* opt_cs = options->find("CoastalFish_ContinuousSprint");
+    EXPECT_TRUE(opt_cs != nullptr && opt_cs->is_object());
+    EXPECT_EQ(opt_cs->find("type")->as_string(), std::string("switch"));
+    EXPECT_EQ(opt_cs->find("default_case")->as_string(), std::string("on"));
+    const JsonValue* cs_cases = opt_cs->find("cases");
+    EXPECT_TRUE(cs_cases != nullptr && cs_cases->is_array());
+    bool found_cs_on = false;
+    bool found_cs_off = false;
+    for (const auto& c : cs_cases->as_array()) {
+        const std::string cname = c.find("name")->as_string();
+        const JsonValue* po = c.find("pipeline_override");
+        const JsonValue* node = po ? po->find("PetitCoastalFishing") : nullptr;
+        const JsonValue* cp = node ? node->find("custom_action_param") : nullptr;
+        if (cp && cp->find("continuous_sprint") && cp->find("continuous_sprint")->is_bool()) {
+            if (cname == "on" && cp->find("continuous_sprint")->as_bool(false)) found_cs_on = true;
+            if (cname == "off" && !cp->find("continuous_sprint")->as_bool(true)) found_cs_off = true;
+        }
+    }
+    EXPECT_TRUE(found_cs_on);
+    EXPECT_TRUE(found_cs_off);
+
     const JsonValue* presets = iface_doc.value.find("preset");
     EXPECT_TRUE(presets != nullptr && presets->is_array());
     bool saw_coastal_preset_locked = false;
@@ -453,10 +500,12 @@ PETIT_TEST(v10_s1_resource_interface_and_pipeline_lock_verification) {
                     if (pname == "CoastalFishing") {
                         EXPECT_EQ(topt->find("CoastalFish_PatrolOnly")->as_string(), std::string("on"));
                         EXPECT_EQ(topt->find("CoastalFish_UseMap")->as_string(), std::string("on"));
+                        EXPECT_EQ(topt->find("CoastalFish_ContinuousSprint")->as_string(), std::string("on"));
                         saw_coastal_preset_locked = true;
                     } else if (pname == "CoastalPatrolAcceptance") {
                         EXPECT_EQ(topt->find("CoastalFish_PatrolOnly")->as_string(), std::string("on"));
                         EXPECT_EQ(topt->find("CoastalFish_UseMap")->as_string(), std::string("off"));
+                        EXPECT_EQ(topt->find("CoastalFish_ContinuousSprint")->as_string(), std::string("on"));
                         EXPECT_EQ(topt->find("CoastalFish_AutoClaimFootprints")->as_string(), std::string("off"));
                         EXPECT_EQ(topt->find("CoastalFish_AutoEat")->as_string(), std::string("off"));
                         saw_acceptance_preset = true;
@@ -1114,5 +1163,471 @@ PETIT_TEST(v10_s3_real_surf_720p_onnx_replay_no_beach_guard_false_trigger) {
             EXPECT_EQ(l.find("已超出沙滩守护范围"), std::string::npos);
             EXPECT_EQ(l.find("启用地图寻路返回海边"), std::string::npos);
         }
+    }
+}
+
+namespace {
+
+// 在合成帧上绘制右下角跑步图标（未开启=深灰半透明圆底；开启=外围 360° 亮黄光环 + 外扩散淡波纹）。
+void draw_sprint_button_overlay(Image& img, Point center, double scale, bool lit_yellow_ring) {
+    const double s = std::max(0.25, scale);
+    const int half = static_cast<int>(std::lround(60.0 * s));
+    const int x0 = std::max(0, center.x - half);
+    const int y0 = std::max(0, center.y - half);
+    const int x1 = std::min(img.width(), center.x + half + 1);
+    const int y1 = std::min(img.height(), center.y + half + 1);
+    for (int y = y0; y < y1; ++y) {
+        std::uint8_t* row = img.row(y);
+        for (int x = x0; x < x1; ++x) {
+            const double d = std::hypot(static_cast<double>(x - center.x), static_cast<double>(y - center.y)) / s;
+            std::uint8_t* p = row + static_cast<std::size_t>(x) * 3;
+            if (d <= 30.0) {
+                // 半透明暗灰按钮底盘（未开/已开中央均暗于亮黄环）。
+                p[0] = static_cast<std::uint8_t>((static_cast<int>(p[0]) * 6 + 40 * 4) / 10);
+                p[1] = static_cast<std::uint8_t>((static_cast<int>(p[1]) * 6 + 52 * 4) / 10);
+                p[2] = static_cast<std::uint8_t>((static_cast<int>(p[2]) * 6 + 55 * 4) / 10);
+                if (d <= 11.0) {
+                    p[0] = 225;
+                    p[1] = 236;
+                    p[2] = 232; // 中央白色小人剪影
+                }
+            } else if (lit_yellow_ring && d >= 32.5 && d <= 44.5) {
+                // 实机校准明黄光环（H≈30, S≈160, V≈235）。
+                p[0] = 68;
+                p[1] = 224;
+                p[2] = 234;
+            } else if (lit_yellow_ring && d > 47.0 && d <= 55.0) {
+                // 外扩散淡黄绿光波（弱于主亮环）。
+                p[0] = static_cast<std::uint8_t>(std::min(255, static_cast<int>(p[0]) + 10));
+                p[1] = static_cast<std::uint8_t>(std::min(255, static_cast<int>(p[1]) + 28));
+                p[2] = static_cast<std::uint8_t>(std::min(255, static_cast<int>(p[2]) + 18));
+            }
+        }
+    }
+}
+
+Image make_scrolling_patrol_frame(int frame_idx,
+                                  const CoordMapper& mapper,
+                                  bool has_ocean,
+                                  bool sprint_lit) {
+    Image img(mapper.frame_width(), mapper.frame_height(), PixelFormat::BGR24, 0);
+    const double s = std::max(0.25, mapper.scale());
+    const int ocean_end_x = static_cast<int>(std::lround(570.0 * s));
+    for (int y = 0; y < img.height(); ++y) {
+        std::uint8_t* row = img.row(y);
+        const int band = ((y + frame_idx * static_cast<int>(std::lround(26.0 * s))) /
+                          std::max(1, static_cast<int>(std::lround(36.0 * s)))) % 2;
+        // 棋盘格滚动沙滩纹理：保证 4-DOF 里程计持续观测到真实向后光流而不误判卡死。
+        for (int x = 0; x < img.width(); ++x) {
+            if (has_ocean && x < ocean_end_x) {
+                row[x * 3 + 0] = 192;
+                row[x * 3 + 1] = 122;
+                row[x * 3 + 2] = 22; // 左侧清晰深蓝海面（距中心 ~70px，贴岸无误触沙滩守护）
+            } else if (has_ocean) {
+                const int cx_tile = x / std::max(1, static_cast<int>(std::lround(42.0 * s)));
+                const int checker = (band ^ (cx_tile & 1));
+                row[x * 3 + 0] = static_cast<std::uint8_t>(checker ? 104 : 134);
+                row[x * 3 + 1] = static_cast<std::uint8_t>(checker ? 148 : 178);
+                row[x * 3 + 2] = static_cast<std::uint8_t>(checker ? 180 : 208); // 滚动棋盘格暖沙滩
+            } else {
+                row[x * 3 + 0] = 68;
+                row[x * 3 + 1] = 148;
+                row[x * 3 + 2] = 80; // 无海纯草地（触发丢海/松杆场景）
+            }
+        }
+    }
+    draw_sprint_button_overlay(img, mapper.point("sprint_button"), s, sprint_lit);
+    return img;
+}
+
+} // namespace
+
+// 9. SP-01 验证 detect_is_sprinting 在 720P / 1080P 下精准区分黄色光波正例与各类复杂背景负例（零误检零漏检）。
+PETIT_TEST(v10_sp01_detect_is_sprinting_720p_and_1080p_yellow_ring_precision) {
+    const std::filesystem::path res_dir(PETIT_REPO_RESOURCE_DIR);
+    for (const auto& [w, h, preset_rel] : std::vector<std::tuple<int, int, std::filesystem::path>>{
+             {1280, 720, res_dir / "presets" / "default_anchors.json"},
+             {1920, 1080, res_dir.parent_path() / "resource_1080p" / "presets" / "default_anchors.json"},
+         }) {
+        CoordMapper mapper(w, h);
+        EXPECT_TRUE(mapper.apply_profile_file(preset_rel).ok());
+        const double s = mapper.scale();
+        const Point btn = mapper.point("sprint_button");
+
+        // 正例 1：标准锚点开启黄色光波 -> true（720P/1080P 均命中）。
+        Image pos(w, h, PixelFormat::BGR24, 0);
+        pos.fill_bgr(72, 148, 86);
+        draw_sprint_button_overlay(pos, btn, s, true);
+        EXPECT_TRUE(detect_is_sprinting(pos.view(), mapper));
+
+        // 正例 2：锚点小幅偏差 (±6px@720p) -> 质心自对齐仍精准命中。
+        Image pos_shifted(w, h, PixelFormat::BGR24, 0);
+        pos_shifted.fill_bgr(72, 148, 86);
+        draw_sprint_button_overlay(
+            pos_shifted,
+            Point{btn.x + static_cast<int>(std::lround(6.0 * s)),
+                  btn.y + static_cast<int>(std::lround(6.0 * s))},
+            s,
+            true);
+        EXPECT_TRUE(detect_is_sprinting(pos_shifted.view(), mapper));
+
+        // 正例 3：未加载锚点预设的默认 CoordMapper (-320,-145) 对实机位置 (-318,-133) 纵偏兼容命中。
+        CoordMapper default_mapper(w, h);
+        EXPECT_TRUE(detect_is_sprinting(pos.view(), default_mapper));
+
+        // 负例 1：未开启疾跑（暗灰圆底在暖沙滩上） -> false。
+        Image neg_sand(w, h, PixelFormat::BGR24, 0);
+        neg_sand.fill_bgr(110, 152, 185);
+        draw_sprint_button_overlay(neg_sand, btn, s, false);
+        EXPECT_FALSE(detect_is_sprinting(neg_sand.view(), mapper));
+
+        // 负例 2：右侧局部亮黄草斑擦边（模拟主世界黄斑背景干扰） -> false。
+        Image neg_patch(w, h, PixelFormat::BGR24, 0);
+        neg_patch.fill_bgr(68, 142, 76);
+        neg_patch.fill_rect_bgr(
+            Rect{btn.x + static_cast<int>(std::lround(12.0 * s)),
+                 btn.y - static_cast<int>(std::lround(45.0 * s)),
+                 static_cast<int>(std::lround(90.0 * s)),
+                 static_cast<int>(std::lround(90.0 * s))},
+            68, 220, 232);
+        draw_sprint_button_overlay(neg_patch, btn, s, false);
+        EXPECT_FALSE(detect_is_sprinting(neg_patch.view(), mapper));
+
+        // 负例 3：全屏纯亮黄背景 + 未开启暗灰按钮 -> 外环无亮度/黄色峰值对比度 -> false。
+        Image neg_solid_yellow(w, h, PixelFormat::BGR24, 0);
+        neg_solid_yellow.fill_bgr(62, 224, 236);
+        draw_sprint_button_overlay(neg_solid_yellow, btn, s, false);
+        EXPECT_FALSE(detect_is_sprinting(neg_solid_yellow.view(), mapper));
+
+        // 负例 4：实心亮黄圆斑（非空心发光环） -> 内环无对比度 -> false。
+        Image neg_filled_blob(w, h, PixelFormat::BGR24, 0);
+        neg_filled_blob.fill_bgr(65, 138, 78);
+        const int r_blob = static_cast<int>(std::lround(44.0 * s));
+        for (int y = std::max(0, btn.y - r_blob); y < std::min(h, btn.y + r_blob + 1); ++y) {
+            std::uint8_t* row = neg_filled_blob.row(y);
+            for (int x = std::max(0, btn.x - r_blob); x < std::min(w, btn.x + r_blob + 1); ++x) {
+                if (std::hypot(static_cast<double>(x - btn.x), static_cast<double>(y - btn.y)) <= r_blob) {
+                    row[x * 3 + 0] = 65;
+                    row[x * 3 + 1] = 222;
+                    row[x * 3 + 2] = 235;
+                }
+            }
+        }
+        EXPECT_FALSE(detect_is_sprinting(neg_filled_blob.view(), mapper));
+    }
+
+    // 若本地留存实机 720P/1080P 脱敏截图，顺带执行离线零回归核验（无 artifacts 的干净 CI 自动跳过）。
+    const std::filesystem::path repo_root = res_dir.parent_path().parent_path();
+    const std::filesystem::path live_root = repo_root / "artifacts" / "Next-Live-20261213";
+    struct LiveCheck {
+        std::filesystem::path rel;
+        std::filesystem::path preset;
+        bool expected;
+    };
+    const std::vector<LiveCheck> live_checks = {
+        {live_root / "720p" / "720p_patrol_t40_masked.png", res_dir / "presets" / "default_anchors.json", true},
+        {live_root / "720p" / "720p_after_startapp_masked.png", res_dir / "presets" / "default_anchors.json", false},
+        {live_root / "retest-4cbb220" / "720p" / "rt720_patrol_t135_masked.png",
+         res_dir / "presets" / "default_anchors.json", false},
+        {live_root / "retest-4cbb220" / "1080p" / "rt1080_patrol_t45_masked.png",
+         res_dir.parent_path() / "resource_1080p" / "presets" / "default_anchors.json", true},
+        {live_root / "retest-4cbb220" / "1080p" / "rt1080_patrol_t75_masked.png",
+         res_dir.parent_path() / "resource_1080p" / "presets" / "default_anchors.json", false},
+    };
+    for (const auto& lc : live_checks) {
+        if (!std::filesystem::is_regular_file(lc.rel)) continue;
+        auto loaded = load_png_file(lc.rel);
+        EXPECT_TRUE(loaded.ok() && !loaded.value.empty());
+        CoordMapper live_mapper(loaded.value.width(), loaded.value.height());
+        EXPECT_TRUE(live_mapper.apply_profile_file(lc.preset).ok());
+        EXPECT_EQ(detect_is_sprinting(loaded.value.view(), live_mapper), lc.expected);
+    }
+}
+
+// 10. SP-01 持续疾跑闭环状态机全生命周期回归测试：
+//     - 子测 A：continuous_sprint=false 全程 0 次点击 sprint_button；
+//     - 子测 B：continuous_sprint=true 满推拉满无黄光 -> 触发 1 次副触点点击（期间左指不断触且外圈 >=96%）；
+//               黄光出现后连续多帧 (>5s) 0 次重复误关；中途松杆且黄光灭再重新拉满 -> 自动重开 1 次后保持 0 误关；
+//     - 子测 C：VirtualJoystick 掉出外圈/松杆代次追踪验证。
+PETIT_TEST(v10_sp01_continuous_sprint_state_machine_full_lifecycle) {
+    const std::filesystem::path res_dir(PETIT_REPO_RESOURCE_DIR);
+    const std::filesystem::path preset_720 = res_dir / "presets" / "default_anchors.json";
+
+    auto is_sprint_tap_event = [](const TouchEvent& ev, Point sprint_pt) {
+        const bool is_tap = (ev.kind == "down" || ev.kind == "click");
+        const bool near_btn = std::hypot(static_cast<double>(ev.x - sprint_pt.x),
+                                         static_cast<double>(ev.y - sprint_pt.y)) <= 16.0;
+        return is_tap && (ev.contact == VirtualJoystick::kActionContact || near_btn);
+    };
+
+    // 子测 A：continuous_sprint=false 全程 0 次点击 sprint_button。
+    {
+        RecordingClock clock;
+        RecordingTouchBackend backend;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+        AlwaysIdleHudProbe hud;
+
+        class OffFrameSource final : public IFrameSource {
+        public:
+            explicit OffFrameSource(const CoordMapper& m) : mapper_(m) {}
+            Result<Image> capture() override {
+                const int idx = static_cast<int>(calls_++);
+                return Result<Image>::success(make_scrolling_patrol_frame(idx, mapper_, true, false));
+            }
+            std::size_t calls() const { return calls_; }
+
+        private:
+            const CoordMapper& mapper_;
+            std::size_t calls_ = 0;
+        };
+        OffFrameSource frames(mapper);
+        std::vector<std::string> logs;
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+        ctx.is_stopping = [&]() { return frames.calls() >= 36u; };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"continuous_sprint":false,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+        EXPECT_TRUE(frames.calls() >= 25u);
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+
+        const Point sp = mapper.point("sprint_button");
+        int sprint_taps = 0;
+        bool saw_move_push = false;
+        for (const auto& ev : backend.events) {
+            if (is_sprint_tap_event(ev, sp)) ++sprint_taps;
+            if (ev.contact == VirtualJoystick::kMoveContact && ev.kind == "move") saw_move_push = true;
+        }
+        EXPECT_TRUE(saw_move_push);
+        EXPECT_EQ(sprint_taps, 0);
+    }
+
+    // 子测 B：continuous_sprint=true 完整闭环（首开 -> 持续黄光零误关 -> 中途松杆灭灯重拉满自动重开 -> 再次稳态零误关）。
+    {
+        RecordingClock clock;
+        CoordMapper mapper(1280, 720);
+        EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+        const Point sprint_pt = mapper.point("sprint_button");
+        const Point joy_center = mapper.point("joystick_center");
+        const double outer_r = VirtualJoystick::kDefaultRadius720 * mapper.scale();
+
+        struct SimState {
+            bool move_down = false;
+            Point last_move_pt{};
+            bool yellow_lit = false;
+            int sprint_taps = 0;
+            int move_ups_before_first_tap = 0;
+            int move_ups_after_first_tap = 0;
+            bool move_held_during_all_taps = true;
+            double min_outer_ratio_at_tap = 2.0;
+            double first_tap_t = -1.0;
+            double second_tap_t = -1.0;
+            bool injected_drop_phase = false;
+            int drop_frames_left = 0;
+        } sim;
+
+        class ReactiveTouchBackend final : public ITouchBackend {
+        public:
+            ReactiveTouchBackend(SimState& s, const RecordingClock& clk, Point sp, Point jc, double orad)
+                : sim_(s), clock_(clk), sprint_pt_(sp), joy_center_(jc), outer_r_(orad) {}
+
+            bool click(int x, int y, int contact, int) override {
+                events.push_back({"click", contact, x, y, x, y});
+                handle_tap(contact, x, y);
+                return true;
+            }
+            bool swipe(int x1, int y1, int x2, int y2, int, int contact, int) override {
+                events.push_back({"swipe", contact, x1, y1, x2, y2});
+                return true;
+            }
+            bool touch_down(int contact, int x, int y, int) override {
+                events.push_back({"down", contact, x, y, x, y});
+                if (contact == VirtualJoystick::kMoveContact) {
+                    sim_.move_down = true;
+                    sim_.last_move_pt = {x, y};
+                } else {
+                    handle_tap(contact, x, y);
+                }
+                return true;
+            }
+            bool touch_move(int contact, int x, int y, int) override {
+                events.push_back({"move", contact, x, y, x, y});
+                if (contact == VirtualJoystick::kMoveContact) {
+                    sim_.last_move_pt = {x, y};
+                }
+                return true;
+            }
+            bool touch_up(int contact) override {
+                events.push_back({"up", contact, 0, 0, 0, 0});
+                if (contact == VirtualJoystick::kMoveContact && sim_.move_down) {
+                    sim_.move_down = false;
+                    // 游戏规则：摇杆松开下来后疾跑自动熄灭。
+                    sim_.yellow_lit = false;
+                    if (sim_.sprint_taps == 0) {
+                        ++sim_.move_ups_before_first_tap;
+                    } else {
+                        ++sim_.move_ups_after_first_tap;
+                    }
+                }
+                return true;
+            }
+
+            std::vector<TouchEvent> events;
+
+        private:
+            void handle_tap(int contact, int x, int y) {
+                const bool near_sp = std::hypot(static_cast<double>(x - sprint_pt_.x),
+                                                static_cast<double>(y - sprint_pt_.y)) <= 16.0;
+                if (contact == VirtualJoystick::kActionContact && near_sp) {
+                    ++sim_.sprint_taps;
+                    if (sim_.sprint_taps == 1) sim_.first_tap_t = clock_.now_s();
+                    if (sim_.sprint_taps == 2) sim_.second_tap_t = clock_.now_s();
+                    if (!sim_.move_down) {
+                        sim_.move_held_during_all_taps = false;
+                    } else {
+                        const double r = std::hypot(static_cast<double>(sim_.last_move_pt.x - joy_center_.x),
+                                                    static_cast<double>(sim_.last_move_pt.y - joy_center_.y));
+                        sim_.min_outer_ratio_at_tap = std::min(sim_.min_outer_ratio_at_tap, r / outer_r_);
+                    }
+                    // 模拟手游真实开关语义：满推按一次开黄光，再误点一次会熄灭！
+                    sim_.yellow_lit = !sim_.yellow_lit;
+                }
+            }
+
+            SimState& sim_;
+            const RecordingClock& clock_;
+            Point sprint_pt_;
+            Point joy_center_;
+            double outer_r_;
+        };
+
+        class ReactiveFrameSource final : public IFrameSource {
+        public:
+            ReactiveFrameSource(const CoordMapper& m, const RecordingClock& clk, SimState& s)
+                : mapper_(m), clock_(clk), sim_(s) {}
+
+            Result<Image> capture() override {
+                const int idx = static_cast<int>(calls_++);
+                // 第 1 次开启疾跑并稳定保持 >= 4.2s（跨越多次原 2.8s 盲点周期）后，
+                // 喂 2 帧无海画面触发松杆（release_move），随后恢复正常海岸帧检验自动重开。
+                if (!sim_.injected_drop_phase && sim_.sprint_taps == 1 && sim_.first_tap_t > 0.0 &&
+                    (clock_.now_s() - sim_.first_tap_t) >= 4.2) {
+                    sim_.injected_drop_phase = true;
+                    sim_.drop_frames_left = 2;
+                }
+                bool has_ocean = true;
+                if (sim_.drop_frames_left > 0) {
+                    --sim_.drop_frames_left;
+                    has_ocean = false;
+                }
+                return Result<Image>::success(
+                    make_scrolling_patrol_frame(idx, mapper_, has_ocean, sim_.yellow_lit));
+            }
+            std::size_t calls() const { return calls_; }
+
+        private:
+            const CoordMapper& mapper_;
+            const RecordingClock& clock_;
+            SimState& sim_;
+            std::size_t calls_ = 0;
+        };
+
+        ReactiveTouchBackend backend(sim, clock, sprint_pt, joy_center, outer_r);
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        AlwaysIdleHudProbe hud;
+        ReactiveFrameSource frames(mapper, clock, sim);
+        std::vector<std::string> logs;
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+        // 等待完成：第 1 次开 -> 4.2s 稳定 0 误关 -> 丢海松杆 -> 重拉满第 2 次开 -> 再稳跑 3.2s 0 误关。
+        ctx.is_stopping = [&]() {
+            if (frames.calls() >= 220u) return true;
+            return sim.sprint_taps >= 2 && sim.second_tap_t > 0.0 &&
+                   (clock.now_s() - sim.second_tap_t) >= 3.2;
+        };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"continuous_sprint":true,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+        // 核心断言：
+        // 1) 全程精确点击 2 次 sprint_button（首开 1 次 + 松杆重拉满重开 1 次），亮黄光期间 0 次重复误关；
+        // 2) 每次点击 sprint_button 时左指均持续按住不断触，且处于外圈满推 (>=96%)；
+        // 3) 中途确实触发过松杆事件，且第 2 次开启后黄光依然保持点亮（未被再次双击误关）。
+        EXPECT_EQ(sim.sprint_taps, 2);
+        EXPECT_TRUE(sim.injected_drop_phase);
+        EXPECT_TRUE(sim.move_ups_after_first_tap >= 1);
+        EXPECT_TRUE(sim.move_held_during_all_taps);
+        EXPECT_TRUE(sim.min_outer_ratio_at_tap >= 0.96);
+        EXPECT_TRUE(sim.second_tap_t > sim.first_tap_t + 4.2);
+    }
+
+    // 子测 C：VirtualJoystick 外圈满推持杆、多指点击不中断与掉回内圈/松杆重武装代次追踪。
+    {
+        RecordingClock clock;
+        RecordingTouchBackend backend;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        CoordMapper mapper(1280, 720);
+        VirtualJoystick stick(touch, mapper, clock);
+
+        EXPECT_FALSE(stick.is_move_held());
+        EXPECT_FALSE(stick.is_move_outer_ring_held(0.96));
+        EXPECT_TRUE(stick.move_full_outer_since_s() < 0.0);
+
+        CruiseControlOptions opts{};
+        opts.enforce_outer_ring = true;
+        opts.min_outer_ratio = 0.96;
+        EXPECT_TRUE(stick.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0, opts));
+        EXPECT_TRUE(stick.is_move_held());
+        EXPECT_TRUE(stick.is_move_outer_ring_held(0.96));
+        const std::uint64_t gen1 = stick.move_hold_generation();
+        const double since1 = stick.move_full_outer_since_s();
+        EXPECT_TRUE(gen1 >= 1u);
+        EXPECT_TRUE(since1 >= 100.0);
+
+        // 多指副触点点击 sprint_button 绝不中断左指持杆或刷新满推起始时间。
+        clock.advance(0.40);
+        EXPECT_TRUE(stick.tap_slot("sprint_button", 0.04, true));
+        EXPECT_TRUE(stick.is_move_outer_ring_held(0.96));
+        EXPECT_EQ(stick.move_hold_generation(), gen1);
+        EXPECT_EQ(stick.move_full_outer_since_s(), since1);
+
+        // 摇杆掉回内圈（mag=0.50）立即失活满推并递增代次；再推满重新计时。
+        clock.advance(0.20);
+        EXPECT_TRUE(stick.push(-VirtualJoystick::kPi * 0.5, 0.50));
+        EXPECT_TRUE(stick.is_move_held());
+        EXPECT_FALSE(stick.is_move_outer_ring_held(0.96));
+        EXPECT_TRUE(stick.move_full_outer_since_s() < 0.0);
+        const std::uint64_t gen_drop = stick.move_hold_generation();
+        EXPECT_TRUE(gen_drop > gen1);
+
+        clock.advance(0.25);
+        EXPECT_TRUE(stick.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0, opts));
+        EXPECT_TRUE(stick.is_move_outer_ring_held(0.96));
+        EXPECT_TRUE(stick.move_full_outer_since_s() > since1 + 0.50);
+
+        // 显式 release_move 释放左指并再次递增代次。
+        const std::uint64_t gen_before_rel = stick.move_hold_generation();
+        stick.release_move(TouchReleaseReason::SharpTurn);
+        EXPECT_FALSE(stick.is_move_held());
+        EXPECT_FALSE(stick.is_move_outer_ring_held(0.96));
+        EXPECT_TRUE(stick.move_hold_generation() > gen_before_rel);
+        EXPECT_EQ(touch.active_count(), 0);
     }
 }

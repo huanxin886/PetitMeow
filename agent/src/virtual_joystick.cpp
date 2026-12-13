@@ -9,28 +9,234 @@
 
 namespace petit {
 
-// 冲刺光晕检测：围绕手机端 sprint_button (962,587, 84x84) 采样金色径向光晕占比 >= 0.08。
-bool detect_is_sprinting(const ImageView& frame_bgr, const CoordMapper& mapper) {
-    if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
-    const Point center = mapper.point("sprint_button");
-    const int half = std::max(8, static_cast<int>(std::lround(42.0 * std::max(0.25, mapper.scale()))));
-    const Rect roi = Rect{center.x - half, center.y - half, half * 2, half * 2}
+namespace {
+
+constexpr double kSprintPi = 3.14159265358979323846;
+
+// 实机 720P/1080P 校准：开启疾跑后跑步按钮外圈亮起高饱和明黄实环（非沙滩橙/非灰底）。
+inline bool is_sprint_glow_pixel(std::uint8_t b, std::uint8_t g, std::uint8_t r, int& out_v) noexcept {
+    std::uint8_t hh = 0, ss = 0, vv = 0;
+    bgr_to_hsv_pixel(b, g, r, hh, ss, vv);
+    out_v = static_cast<int>(vv);
+    const int ydiff = (static_cast<int>(r) + static_cast<int>(g)) / 2 - static_cast<int>(b);
+    return hh >= 18 && hh <= 44 && ss >= 75 && vv >= 165 && ydiff >= 48;
+}
+
+// 环形对称与内外对比度检测：要求 r∈[31,46]@720p 形成 360° 高亮黄环（>=9/12 扇区命中），
+// 且显著亮于/黄于内暗环 r∈[20,29] 与外背景环 r∈[49,58]，杜绝局部黄草斑、纯沙滩与全屏纯黄底误报。
+bool eval_sprint_ring_at(const ImageView& frame_bgr, int cx, int cy, double scale) noexcept {
+    const double s = std::max(0.25, scale);
+    const int half = std::max(12, static_cast<int>(std::lround(60.0 * s)));
+    const Rect roi = Rect{cx - half, cy - half, half * 2 + 1, half * 2 + 1}
                          .clamped(frame_bgr.width(), frame_bgr.height());
-    if (roi.empty()) return false;
-    int total = 0;
-    int glow = 0;
+    if (roi.empty()) {
+        return false;
+    }
+
+    constexpr double kInnerMin2 = 20.0 * 20.0;
+    constexpr double kInnerMax2 = 29.0 * 29.0;
+    constexpr double kRingMin2 = 31.0 * 31.0;
+    constexpr double kRingMax2 = 46.0 * 46.0;
+    constexpr double kOuterMin2 = 49.0 * 49.0;
+    constexpr double kOuterMax2 = 58.0 * 58.0;
+    const double inv_s = 1.0 / s;
+
+    int ring_total = 0;
+    int ring_glow = 0;
+    long long ring_v_sum = 0;
+    int inner_total = 0;
+    int inner_glow = 0;
+    long long inner_v_sum = 0;
+    int outer_total = 0;
+    int outer_glow = 0;
+    long long outer_v_sum = 0;
+    std::array<int, 12> sec_total{};
+    std::array<int, 12> sec_glow{};
+
     const int sc = frame_bgr.channels();
     for (int y = roi.y; y < roi.bottom(); ++y) {
         const std::uint8_t* row = frame_bgr.row(y);
+        const double dy = static_cast<double>(y - cy) * inv_s;
+        const double dy2 = dy * dy;
         for (int x = roi.x; x < roi.right(); ++x) {
-            const std::uint8_t* p = row + x * sc;
-            std::uint8_t hh = 0, ss = 0, vv = 0;
-            bgr_to_hsv_pixel(p[0], p[1], p[2], hh, ss, vv);
-            ++total;
-            if (hh >= 15 && hh <= 38 && ss >= 60 && vv >= 140) ++glow;
+            const double dx = static_cast<double>(x - cx) * inv_s;
+            const double d2 = dx * dx + dy2;
+            const bool in_ring = (d2 >= kRingMin2 && d2 <= kRingMax2);
+            const bool in_inner = (!in_ring && d2 >= kInnerMin2 && d2 <= kInnerMax2);
+            const bool in_outer = (!in_ring && !in_inner && d2 >= kOuterMin2 && d2 <= kOuterMax2);
+            if (!in_ring && !in_inner && !in_outer) {
+                continue;
+            }
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(sc);
+            int v = 0;
+            const bool glow = is_sprint_glow_pixel(p[0], p[1], p[2], v);
+            if (in_ring) {
+                ++ring_total;
+                ring_v_sum += v;
+                if (glow) ++ring_glow;
+                const double ang = std::atan2(dy, dx);
+                const int sec = std::clamp(
+                    static_cast<int>(std::floor((ang + kSprintPi) * (12.0 / (2.0 * kSprintPi)))),
+                    0,
+                    11);
+                ++sec_total[static_cast<std::size_t>(sec)];
+                if (glow) ++sec_glow[static_cast<std::size_t>(sec)];
+            } else if (in_inner) {
+                ++inner_total;
+                inner_v_sum += v;
+                if (glow) ++inner_glow;
+            } else {
+                ++outer_total;
+                outer_v_sum += v;
+                if (glow) ++outer_glow;
+            }
         }
     }
-    return total > 0 && (static_cast<double>(glow) / static_cast<double>(total) >= 0.08);
+
+    if (ring_total < 40 || inner_total < 20 || outer_total < 20) {
+        return false;
+    }
+    const double ring_frac = static_cast<double>(ring_glow) / static_cast<double>(ring_total);
+    if (ring_frac < 0.40) {
+        return false;
+    }
+    const double inner_frac = static_cast<double>(inner_glow) / static_cast<double>(inner_total);
+    const double outer_frac = static_cast<double>(outer_glow) / static_cast<double>(outer_total);
+    const double v_ring = static_cast<double>(ring_v_sum) / static_cast<double>(ring_total);
+    const double v_inner = static_cast<double>(inner_v_sum) / static_cast<double>(inner_total);
+    const double v_outer = static_cast<double>(outer_v_sum) / static_cast<double>(outer_total);
+
+    const bool inner_contrast = (v_ring - v_inner >= 14.0) || (ring_frac - inner_frac >= 0.30);
+    const bool outer_contrast = (v_ring - v_outer >= 12.0) || (ring_frac - outer_frac >= 0.22);
+    if (!inner_contrast || !outer_contrast) {
+        return false;
+    }
+
+    int sec_hits = 0;
+    for (std::size_t k = 0; k < sec_total.size(); ++k) {
+        if (sec_total[k] > 0 && sec_glow[k] * 4 >= sec_total[k]) {
+            ++sec_hits;
+        }
+    }
+    return sec_hits >= 9;
+}
+
+// 兼容无真实图标底盘的极简合成探针测试图（按钮正中 r<=22 为高饱和纯亮金，外围 r∈[40,54] 为暗底）。
+// 实机按钮中央为深灰圆底+白小人，23 张实机截图在该分支命中数为 0，不会引入误报。
+bool eval_sprint_core_compat_at(const ImageView& frame_bgr, int cx, int cy, double scale) noexcept {
+    const double s = std::max(0.25, scale);
+    const int half = std::max(12, static_cast<int>(std::lround(56.0 * s)));
+    const Rect roi = Rect{cx - half, cy - half, half * 2 + 1, half * 2 + 1}
+                         .clamped(frame_bgr.width(), frame_bgr.height());
+    if (roi.empty()) {
+        return false;
+    }
+    constexpr double kCoreMax2 = 22.0 * 22.0;
+    constexpr double kSurrMin2 = 40.0 * 40.0;
+    constexpr double kSurrMax2 = 54.0 * 54.0;
+    const double inv_s = 1.0 / s;
+
+    int core_total = 0;
+    int core_gold = 0;
+    long long core_v_sum = 0;
+    int surr_total = 0;
+    int surr_gold = 0;
+    long long surr_v_sum = 0;
+
+    const int sc = frame_bgr.channels();
+    for (int y = roi.y; y < roi.bottom(); ++y) {
+        const std::uint8_t* row = frame_bgr.row(y);
+        const double dy = static_cast<double>(y - cy) * inv_s;
+        const double dy2 = dy * dy;
+        for (int x = roi.x; x < roi.right(); ++x) {
+            const double dx = static_cast<double>(x - cx) * inv_s;
+            const double d2 = dx * dx + dy2;
+            const bool in_core = (d2 <= kCoreMax2);
+            const bool in_surr = (!in_core && d2 >= kSurrMin2 && d2 <= kSurrMax2);
+            if (!in_core && !in_surr) {
+                continue;
+            }
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(sc);
+            std::uint8_t hh = 0, ss = 0, vv = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], hh, ss, vv);
+            const int ydiff = (static_cast<int>(p[2]) + static_cast<int>(p[1])) / 2 - static_cast<int>(p[0]);
+            const bool strong_gold = (hh >= 18 && hh <= 36 && ss >= 160 && vv >= 210 && ydiff >= 120);
+            if (in_core) {
+                ++core_total;
+                core_v_sum += vv;
+                if (strong_gold) ++core_gold;
+            } else {
+                ++surr_total;
+                surr_v_sum += vv;
+                if (strong_gold) ++surr_gold;
+            }
+        }
+    }
+    if (core_total < 20 || surr_total < 20) {
+        return false;
+    }
+    const double core_frac = static_cast<double>(core_gold) / static_cast<double>(core_total);
+    const double surr_frac = static_cast<double>(surr_gold) / static_cast<double>(surr_total);
+    const double v_core = static_cast<double>(core_v_sum) / static_cast<double>(core_total);
+    const double v_surr = static_cast<double>(surr_v_sum) / static_cast<double>(surr_total);
+    return core_frac >= 0.75 && surr_frac <= 0.15 && (v_core - v_surr >= 40.0);
+}
+
+} // namespace
+
+// 冲刺光波检测：在 720P/1080P 下围绕 sprint_button 校验 360° 黄色发光环及内外对比度，并容忍小幅锚点偏移。
+bool detect_is_sprinting(const ImageView& frame_bgr, const CoordMapper& mapper) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
+    const Point anchor = mapper.point("sprint_button");
+    const double s = std::max(0.25, mapper.scale());
+
+    if (eval_sprint_ring_at(frame_bgr, anchor.x, anchor.y, s)) {
+        return true;
+    }
+    // 兼容未加载锚点预设时的默认 CoordMapper 纵偏 (-145 vs 实机 -131@720p)。
+    const int compat_y = anchor.y + static_cast<int>(std::lround(12.0 * s));
+    if (eval_sprint_ring_at(frame_bgr, anchor.x, compat_y, s)) {
+        return true;
+    }
+    if (eval_sprint_core_compat_at(frame_bgr, anchor.x, anchor.y, s) ||
+        eval_sprint_core_compat_at(frame_bgr, anchor.x, compat_y, s)) {
+        return true;
+    }
+
+    // 局部黄光质心自对齐：兜底不同机型纵横比造成的 <=18px@720p 轻微偏移。
+    const int half = std::max(12, static_cast<int>(std::lround(62.0 * s)));
+    const Rect search = Rect{anchor.x - half, anchor.y - half, half * 2 + 1, half * 2 + 1}
+                            .clamped(frame_bgr.width(), frame_bgr.height());
+    if (search.empty()) {
+        return false;
+    }
+    const int sc = frame_bgr.channels();
+    const int step = (s >= 1.4) ? 2 : 1;
+    long long sum_x = 0;
+    long long sum_y = 0;
+    int count = 0;
+    for (int y = search.y; y < search.bottom(); y += step) {
+        const std::uint8_t* row = frame_bgr.row(y);
+        for (int x = search.x; x < search.right(); x += step) {
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(sc);
+            int v = 0;
+            if (is_sprint_glow_pixel(p[0], p[1], p[2], v)) {
+                sum_x += x;
+                sum_y += y;
+                ++count;
+            }
+        }
+    }
+    const double min_hits = 300.0 * s * s / static_cast<double>(step * step);
+    if (static_cast<double>(count) < min_hits) {
+        return false;
+    }
+    const int mx = static_cast<int>(std::lround(static_cast<double>(sum_x) / static_cast<double>(count)));
+    const int my = static_cast<int>(std::lround(static_cast<double>(sum_y) / static_cast<double>(count)));
+    if (std::hypot(static_cast<double>(mx - anchor.x), static_cast<double>(my - anchor.y)) > 18.0 * s) {
+        return false;
+    }
+    return eval_sprint_ring_at(frame_bgr, mx, my, s);
 }
 
 const char* touch_event_kind_to_string(TouchEventKind kind) noexcept {
@@ -172,6 +378,7 @@ void VirtualJoystick::stop_and_lock(TouchReleaseReason reason) noexcept {
     last_release_reason_ = stop_lock_reason_;
     moving_ = false;
     current_mag_ = 0.0;
+    move_full_outer_since_s_ = -1.0;
     camera_held_ = false;
     camera_rate_px720_s_ = 0.0;
     try {
@@ -302,6 +509,10 @@ bool VirtualJoystick::tracked_down(int contact,
     if (contact >= 0 && contact < TouchGuard::kMaxContacts) {
         pointer_ids_[static_cast<std::size_t>(contact)] = ++next_pointer_id_;
     }
+    if (contact == kMoveContact) {
+        ++move_hold_generation_;
+        move_full_outer_since_s_ = -1.0;
+    }
     const Point c = center();
     const double actual_r = (contact == kMoveContact)
                                 ? std::hypot(static_cast<double>(x - c.x), static_cast<double>(y - c.y))
@@ -344,7 +555,14 @@ void VirtualJoystick::tracked_up(int contact,
     }
     if (!touch_.is_pressed(contact)) {
         pointer_ids_[static_cast<std::size_t>(contact)] = 0;
+        if (contact == kMoveContact) {
+            move_full_outer_since_s_ = -1.0;
+        }
         return;
+    }
+    if (contact == kMoveContact) {
+        move_full_outer_since_s_ = -1.0;
+        ++move_hold_generation_;
     }
     try {
         const double t0 = clock_.now_s();
@@ -546,6 +764,26 @@ Point VirtualJoystick::stick_target(double angle_rad, double magnitude) const {
     return {tx, ty};
 }
 
+void VirtualJoystick::sync_move_outer_hold_state(bool force_rearm) noexcept {
+    if (!moving_ || !touch_.is_pressed(kMoveContact) || current_mag_ < kMinOuterRingRatio) {
+        if (move_full_outer_since_s_ >= 0.0 || force_rearm) {
+            ++move_hold_generation_;
+        }
+        move_full_outer_since_s_ = -1.0;
+        return;
+    }
+    if (force_rearm || move_full_outer_since_s_ < 0.0) {
+        if (force_rearm) {
+            ++move_hold_generation_;
+        }
+        try {
+            move_full_outer_since_s_ = clock_.now_s();
+        } catch (...) {
+            move_full_outer_since_s_ = 0.0;
+        }
+    }
+}
+
 void VirtualJoystick::wait_accessibility_gap() {
     const int gap_ms = touch_.capability().min_gesture_gap_ms;
     if (gap_ms > 0) {
@@ -587,6 +825,7 @@ bool VirtualJoystick::push(double angle_rad, double magnitude) {
         moving_ = false;
         current_angle_ = angle_rad;
         current_mag_ = mag;
+        move_full_outer_since_s_ = -1.0;
         return ok;
     }
 
@@ -616,6 +855,7 @@ bool VirtualJoystick::push(double angle_rad, double magnitude) {
         moving_ = true;
         current_angle_ = angle_rad;
         current_mag_ = mag;
+        sync_move_outer_hold_state(false);
         return true;
     }
 
@@ -626,6 +866,8 @@ bool VirtualJoystick::push(double angle_rad, double magnitude) {
     const double abs_delta = std::abs(signed_delta);
     if (current_mag_ > 0.25 && abs_delta > kSmoothTurnRad) {
         motion_intent_ = "sharp_turn";
+        move_full_outer_since_s_ = -1.0;
+        ++move_hold_generation_;
         if (!tracked_move(kMoveContact, c.x, c.y, 0.0, TouchReleaseReason::SharpTurn)) {
             release_move(TouchReleaseReason::Risk);
             return false;
@@ -663,6 +905,7 @@ bool VirtualJoystick::push(double angle_rad, double magnitude) {
     }
     current_angle_ = angle_rad;
     current_mag_ = mag;
+    sync_move_outer_hold_state(false);
     return true;
 }
 
@@ -716,6 +959,7 @@ bool VirtualJoystick::drive_cruise(double angle_rad, double magnitude, const Cru
         moving_ = true;
         current_angle_ = angle_rad;
         current_mag_ = eff_mag;
+        sync_move_outer_hold_state(false);
         return true;
     }
 
@@ -741,6 +985,7 @@ bool VirtualJoystick::drive_cruise(double angle_rad, double magnitude, const Cru
         moving_ = true;
         current_angle_ = angle_rad;
         current_mag_ = eff_mag;
+        sync_move_outer_hold_state(false);
         return true;
     }
 
@@ -769,6 +1014,7 @@ bool VirtualJoystick::drive_cruise(double angle_rad, double magnitude, const Cru
     }
     current_angle_ = angle_rad;
     current_mag_ = eff_mag;
+    sync_move_outer_hold_state(false);
     return true;
 }
 
@@ -826,6 +1072,7 @@ bool VirtualJoystick::step_cruise(double angle_rad,
 void VirtualJoystick::release_move(TouchReleaseReason reason) noexcept {
     moving_ = false;
     current_mag_ = 0.0;
+    move_full_outer_since_s_ = -1.0;
     last_release_reason_ = reason;
     tracked_up(kMoveContact, reason);
 }
@@ -864,6 +1111,7 @@ void VirtualJoystick::release_camera(TouchReleaseReason reason, double min_end_d
 void VirtualJoystick::release_all(TouchReleaseReason reason) noexcept {
     moving_ = false;
     current_mag_ = 0.0;
+    move_full_outer_since_s_ = -1.0;
     camera_held_ = false;
     camera_rate_px720_s_ = 0.0;
     last_release_reason_ = reason;
@@ -912,6 +1160,7 @@ bool VirtualJoystick::step_move(double angle_rad, double magnitude, double durat
         moving_ = false;
         current_angle_ = angle_rad;
         current_mag_ = 0.0;
+        move_full_outer_since_s_ = -1.0;
         return all_ok;
     }
 

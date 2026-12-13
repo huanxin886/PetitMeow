@@ -1533,11 +1533,12 @@ JsonValue build_patrol_semantic_values_obj(const PatrolFishingConfig& cfg, std::
     const std::string norm_shore_mode = (cfg.shore_mode == "legacy_1d") ? "legacy_1d" : "contour_2d";
     const int eff_max_catches = cfg.effective_max_catches();
 
-    // 15 键严格对齐 S1 跨端语义子集契约：仅 string/bool/int、零浮点，JsonValue::Object 自动按 ASCII 升序序列化。
+    // 16 键严格对齐 S1/SP-01 跨端语义子集契约：仅 string/bool/int、零浮点，JsonValue::Object 自动按 ASCII 升序序列化。
     JsonValue obj = JsonValue::object();
     obj.set("action", eff_action);
     obj.set("auto_claim_footprints", cfg.effective_auto_claim_footprints());
     obj.set("catch_limit_active", !cfg.patrol_only && (eff_max_catches > 0));
+    obj.set("continuous_sprint", cfg.effective_continuous_sprint());
     obj.set("custom_stop", cfg.custom_stop);
     obj.set("effective_auto_nav_to_coast", cfg.effective_auto_nav_to_coast());
     obj.set("effective_max_catches", eff_max_catches);
@@ -1639,6 +1640,7 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
     if (const auto* v = obj.find("use_onnx"); v && v->is_bool()) cfg.use_onnx = v->as_bool();
     if (const auto* v = obj.find("patrol_only"); v && v->is_bool()) cfg.patrol_only = v->as_bool();
     if (const auto* v = obj.find("use_map"); v && v->is_bool()) cfg.use_map = v->as_bool();
+    if (const auto* v = obj.find("continuous_sprint"); v && v->is_bool()) cfg.continuous_sprint = v->as_bool();
     if (const auto* v = obj.find("use_cached_map"); v && v->is_bool()) cfg.use_cached_map = v->as_bool();
     if (const auto* v = obj.find("island_id"); v && v->is_string()) cfg.island_id = v->as_string();
     if (const auto* v = obj.find("auto_nav_to_coast"); v && v->is_bool()) cfg.auto_nav_to_coast = v->as_bool();
@@ -1779,6 +1781,7 @@ PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(std::strin
         !read_strict_bool("use_onnx", res.config.use_onnx) ||
         !read_strict_bool("patrol_only", res.config.patrol_only) ||
         !read_strict_bool("use_map", res.config.use_map) ||
+        !read_strict_bool("continuous_sprint", res.config.continuous_sprint) ||
         !read_strict_bool("use_cached_map", res.config.use_cached_map) ||
         !read_strict_bool("auto_nav_to_coast", res.config.auto_nav_to_coast) ||
         !read_strict_bool("enable_menu_unstuck", res.config.enable_menu_unstuck) ||
@@ -1891,6 +1894,7 @@ std::optional<std::string> format_patrol_config_ack_v2_line(const PatrolConfigVa
 
     std::string summary = eff_action + ":patrol_only=" + (validation.config.patrol_only ? "true" : "false") +
                           ",use_map=" + (validation.config.use_map ? "true" : "false") +
+                          ",continuous_sprint=" + (validation.config.effective_continuous_sprint() ? "true" : "false") +
                           ",patrol_mode=" + validation.config.patrol_mode +
                           ",patrol_s=" + std::to_string(validation.config.effective_patrol_seconds()) +
                           ",use_onnx=" + (validation.config.use_onnx ? "true" : "false");

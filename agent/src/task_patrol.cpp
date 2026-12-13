@@ -2825,7 +2825,18 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     double last_shallow_eval_t = start_t;
     int turn_in_place_ticks = 0;
     double turn_in_place_yaw_accum_dx = 0.0;
-    int straight_patrol_ticks = 0;
+    // 会话级持续疾跑闭环状态（严禁使用 static thread_local 跨会话串态）。
+    struct ContinuousSprintState {
+        bool needs_rearm = true;
+        std::uint64_t last_hold_gen = 0;
+        double last_tap_s = -1e9;
+        bool last_visual_sprinting = false;
+        int tap_count = 0;
+    };
+    ContinuousSprintState sprint_state{};
+    constexpr double kSprintMinOuterRatio = 0.96;
+    constexpr double kSprintFullHoldSettleS = 0.35;
+    constexpr double kSprintTapDebounceS = 1.60;
     int pier_seen_ticks = 0;
     int coastal_fish_confirm_streak = 0;
     std::optional<Point> coastal_fish_confirm_pt;
@@ -3293,6 +3304,93 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         nav_trk.reset(ctx.clock->now_s());
     };
 
+    auto sync_sprint_rearm_on_stick_drop = [&]() {
+        if (!cfg.effective_continuous_sprint()) {
+            sprint_state.needs_rearm = false;
+            sprint_state.last_visual_sprinting = false;
+            stick.set_sprinting_state(false);
+            return;
+        }
+        const bool outer_held = stick.is_move_outer_ring_held(kSprintMinOuterRatio);
+        const std::uint64_t cur_gen = stick.move_hold_generation();
+        if (!outer_held) {
+            sprint_state.needs_rearm = true;
+            sprint_state.last_visual_sprinting = false;
+            stick.set_sprinting_state(false);
+        } else if (cur_gen != sprint_state.last_hold_gen) {
+            sprint_state.needs_rearm = true;
+        }
+    };
+
+    auto update_continuous_sprint = [&](const ImageView& frame,
+                                        bool allow_sprint_now,
+                                        bool& out_vis_spr,
+                                        bool& out_fired) {
+        out_vis_spr = false;
+        out_fired = false;
+        if (!cfg.effective_continuous_sprint()) {
+            sprint_state.needs_rearm = false;
+            sprint_state.last_visual_sprinting = false;
+            stick.set_sprinting_state(false);
+            return;
+        }
+        const bool outer_held = stick.is_move_outer_ring_held(kSprintMinOuterRatio);
+        const std::uint64_t cur_gen = stick.move_hold_generation();
+        if (!outer_held) {
+            sprint_state.needs_rearm = true;
+            sprint_state.last_visual_sprinting = false;
+            stick.set_sprinting_state(false);
+            return;
+        }
+        if (cur_gen != sprint_state.last_hold_gen) {
+            sprint_state.last_hold_gen = cur_gen;
+            sprint_state.needs_rearm = true;
+        }
+        if (!stick.is_multitouch()) {
+            stick.set_sprinting_state(false);
+            return;
+        }
+
+        const bool visual_sprinting = detect_is_sprinting(frame, *ctx.mapper);
+        out_vis_spr = visual_sprinting;
+        if (visual_sprinting) {
+            // 已检测到黄色光波：确认处于疾跑中，绝不再点击 sprint_button 防止双击误关。
+            sprint_state.needs_rearm = false;
+            sprint_state.last_visual_sprinting = true;
+            stick.set_sprinting_state(true);
+            return;
+        }
+
+        if (sprint_state.last_visual_sprinting) {
+            // 黄色光波由亮转灭（如碰障停步或游戏退出疾跑），立即标记待重开。
+            sprint_state.needs_rearm = true;
+        }
+        sprint_state.last_visual_sprinting = false;
+        stick.set_sprinting_state(false);
+
+        const double sprint_now = ctx.clock->now_s();
+        const double full_since = stick.move_full_outer_since_s();
+        const double full_hold_s = (full_since >= 0.0) ? std::max(0.0, sprint_now - full_since) : 0.0;
+        const double since_last_tap =
+            (sprint_now >= sprint_state.last_tap_s) ? (sprint_now - sprint_state.last_tap_s) : kSprintTapDebounceS;
+        if (allow_sprint_now && full_hold_s >= kSprintFullHoldSettleS && since_last_tap >= kSprintTapDebounceS) {
+            // 保持左指外圈满推不断触，用副触点（contact 2）点击一次右下角跑步按钮。
+            [[maybe_unused]] const bool rearm_before_tap = sprint_state.needs_rearm;
+            if (stick.tap_slot("sprint_button", 0.04, /*resume_move=*/true)) {
+                sprint_state.last_tap_s = ctx.clock->now_s();
+                ++sprint_state.tap_count;
+                out_fired = true;
+                stick.set_sprinting_state(true);
+                PETIT_DBG_LOG(ctx, "[SPRINT] cfg_spr=1 vis_spr=0 rearm=" +
+                                       std::to_string(rearm_before_tap ? 1 : 0) +
+                                       " fired=1 hold_ms=" +
+                                       std::to_string(static_cast<int>(std::lround(full_hold_s * 1000.0))) +
+                                       " gen=" + std::to_string(cur_gen) +
+                                       " taps=" + std::to_string(sprint_state.tap_count));
+            }
+        }
+    };
+
 #ifdef PETIT_DEBUG_LOG
     double dbg_total_fish_s = 0.0;
     double dbg_last_patrol_log_t = -1e9;
@@ -3323,8 +3421,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         bool did_nav_recovery = false;
         bool nav_did_discrete_step = false;
         bool commanded_walk = false;
+        bool frame_vis_sprinting_known = false;
+        bool frame_vis_sprinting = false;
         double walk_angle = -VirtualJoystick::kPi * 0.5;
         double walk_mag = 0.0;
+        sync_sprint_rearm_on_stick_drop();
         // Leaving map-guided steering must not freeze the minimap. Passive
         // odometry never opens the map or changes the visual steering policy.
         const bool track_pose = coast_patrol_use_map_nav || nav.has_map_anchor();
@@ -4757,10 +4858,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                  (!wading_open_tidal && abs_b > 48.0 && coast.ahead_corridor_water_ratio >= 0.22));
             if (force_pivot) {
                 beach_guard_streak = 0;
-                straight_patrol_ticks = 0;
                 stick.set_motion_intent("sharp_turn_pivot");
                 stick.release_camera(TouchReleaseReason::SharpTurn);
                 stick.release_move(TouchReleaseReason::SharpTurn);
+                sync_sprint_rearm_on_stick_drop();
                 commanded_walk = false;
                 double pivot_dx = 0.0;
                 if (st.dx != 0) {
@@ -4928,31 +5029,29 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 const double desired_walk_angle =
                     use_s3_shore_angle ? s3_dec.recommended_move_angle_rad : (-VirtualJoystick::kPi * 0.5);
                 const bool sprint_ocean_ok =
-                    (coast.ocean_ratio >= 0.14) || (scene.on_tidal_flat && coast.ocean_ratio >= 0.04);
-                if (abs_b <= 15.0 && std::abs(contour_plan->preview_bearing_deg) <= 22.0 &&
-                    contour_plan->dist_to_lane_px <= 112.0 && sprint_ocean_ok &&
-                    coast.ahead_corridor_water_ratio < 0.19 && !pier_ahead &&
-                    stall_ticks == 0 && coastal_fish_confirm_streak == 0) {
-                    straight_patrol_ticks = std::min(10, straight_patrol_ticks + 1);
-                } else {
-                    straight_patrol_ticks = 0;
-                }
-                static thread_local double s_last_coast_sprint_t = -1e9;
-                const bool sprint_fired =
-                    scene.used_coastal_seg_onnx && stick.is_multitouch() && straight_patrol_ticks >= 2 &&
-                    (now < s_last_coast_sprint_t || (now - s_last_coast_sprint_t) >= 2.8);
+                    (coast.ocean_ratio >= 0.08) || (scene.on_tidal_flat && coast.ocean_ratio >= 0.04);
+                const bool allow_sprint_now =
+                    !pier_ahead && !boulder_ahead && stall_ticks == 0 &&
+                    coastal_fish_confirm_streak == 0 && sprint_ocean_ok &&
+                    coast.ahead_corridor_water_ratio < 0.22 && abs_b <= 42.0;
                 CruiseControlOptions cruise_opts{};
                 cruise_opts.enforce_outer_ring = true;
-                cruise_opts.min_outer_ratio = VirtualJoystick::kMinOuterRingRatio;
-                cruise_opts.sprint_requested = sprint_fired;
+                cruise_opts.min_outer_ratio =
+                    cfg.effective_continuous_sprint() ? kSprintMinOuterRatio : VirtualJoystick::kMinOuterRingRatio;
+                cruise_opts.sprint_requested =
+                    cfg.effective_continuous_sprint() && sprint_state.last_visual_sprinting;
                 stick.set_motion_intent(use_s3_shore_angle ? "shore_converge_cruise" : "coastal_cruise");
                 if (stick.drive_cruise(desired_walk_angle, throttle, cruise_opts)) {
                     commanded_walk = true;
                     walk_angle = desired_walk_angle;
                     walk_mag = throttle;
-                    if (sprint_fired) {
-                        (void)stick.tap_slot("sprint_button", 0.04, /*multitouch=*/true);
-                        s_last_coast_sprint_t = now;
+                    bool vis_spr = false;
+                    bool sprint_fired = false;
+                    update_continuous_sprint(fv, allow_sprint_now, vis_spr, sprint_fired);
+                    if (cfg.effective_continuous_sprint() && stick.is_multitouch() &&
+                        stick.is_move_outer_ring_held(kSprintMinOuterRatio)) {
+                        frame_vis_sprinting_known = true;
+                        frame_vis_sprinting = vis_spr;
                     }
                     PETIT_IF_DEBUG(
                         if ((now - dbg_last_patrol_log_t) >= 3.0) {
@@ -4970,7 +5069,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                                    "px lane=" + std::to_string(static_cast<int>(std::lround(contour_plan->dist_to_lane_px))) +
                                                    "px b=" + std::to_string(static_cast<int>(std::lround(eff_b))) +
                                                    "° pb=" + std::to_string(static_cast<int>(std::lround(contour_plan->preview_bearing_deg))) +
-                                                   "° spr=" + std::to_string(sprint_fired ? 1 : 0) +
+                                                   "° cfg_spr=" + std::to_string(cfg.effective_continuous_sprint() ? 1 : 0) +
+                                                   " vis_spr=" + std::to_string(vis_spr ? 1 : 0) +
+                                                   " rearm=" + std::to_string(sprint_state.needs_rearm ? 1 : 0) +
+                                                   " fired=" + std::to_string(sprint_fired ? 1 : 0) +
+                                                   " taps=" + std::to_string(sprint_state.tap_count) +
                                                    " rate=" + std::to_string(dbg_fph) + "/h");
                         }
                     );
@@ -5021,6 +5124,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             if (force_pivot) {
                 stick.release_camera(TouchReleaseReason::SharpTurn);
                 stick.release_move(TouchReleaseReason::SharpTurn);
+                sync_sprint_rearm_on_stick_drop();
                 commanded_walk = false;
                 if (st.dx != 0) {
                     const double p_dx = std::clamp(std::round(static_cast<double>(st.dx) * 1.22), -215.0, 215.0);
@@ -5028,14 +5132,29 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     if (nav.active()) nav_trk.pending_cam_dx += p_dx;
                 }
             } else {
+                const bool pier_ahead_1d = s3_dec.pier_in_no_go_zone || pier_state.detected || pier_state.total_px >= 2500;
+                const bool allow_sprint_1d =
+                    !pier_ahead_1d && stall_ticks == 0 && coastal_fish_confirm_streak == 0 &&
+                    coast.ocean_ratio >= 0.08 && coast.ahead_corridor_water_ratio < 0.22;
                 CruiseControlOptions cruise_opts{};
                 cruise_opts.enforce_outer_ring = true;
-                cruise_opts.min_outer_ratio = VirtualJoystick::kMinOuterRingRatio;
+                cruise_opts.min_outer_ratio =
+                    cfg.effective_continuous_sprint() ? kSprintMinOuterRatio : VirtualJoystick::kMinOuterRingRatio;
+                cruise_opts.sprint_requested =
+                    cfg.effective_continuous_sprint() && sprint_state.last_visual_sprinting;
                 stick.set_motion_intent("legacy_1d_cruise");
                 if (stick.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0, cruise_opts)) {
                     commanded_walk = true;
                     walk_angle = -VirtualJoystick::kPi * 0.5;
                     walk_mag = 1.0;
+                    bool vis_spr = false;
+                    bool sprint_fired = false;
+                    update_continuous_sprint(fv, allow_sprint_1d, vis_spr, sprint_fired);
+                    if (cfg.effective_continuous_sprint() && stick.is_multitouch() &&
+                        stick.is_move_outer_ring_held(kSprintMinOuterRatio)) {
+                        frame_vis_sprinting_known = true;
+                        frame_vis_sprinting = vis_spr;
+                    }
                 }
                 if (st.dx != 0) {
                     const double smooth_dx =
@@ -5061,19 +5180,35 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             last_steer_input = eff_err;
         } else if (coast.ocean_ratio >= 0.03 || now < glide_until || (coast_patrol_use_map_nav && nav.active())) {
             turn_in_place_ticks = 0;
+            const bool pier_ahead_st = s3_dec.pier_in_no_go_zone || pier_state.detected || pier_state.total_px >= 2500;
+            const bool allow_sprint_st =
+                !pier_ahead_st && stall_ticks == 0 && coastal_fish_confirm_streak == 0 &&
+                coast.ocean_ratio >= 0.08 && coast.ahead_corridor_water_ratio < 0.22;
             CruiseControlOptions cruise_opts{};
             cruise_opts.enforce_outer_ring = true;
-            cruise_opts.min_outer_ratio = VirtualJoystick::kMinOuterRingRatio;
+            cruise_opts.min_outer_ratio =
+                cfg.effective_continuous_sprint() ? kSprintMinOuterRatio : VirtualJoystick::kMinOuterRingRatio;
+            cruise_opts.sprint_requested =
+                cfg.effective_continuous_sprint() && sprint_state.last_visual_sprinting;
             stick.set_motion_intent("straight_cruise");
             if (stick.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0, cruise_opts)) {
                 commanded_walk = true;
                 walk_angle = -VirtualJoystick::kPi * 0.5;
                 walk_mag = 1.0;
+                bool vis_spr = false;
+                bool sprint_fired = false;
+                update_continuous_sprint(fv, allow_sprint_st, vis_spr, sprint_fired);
+                if (cfg.effective_continuous_sprint() && stick.is_multitouch() &&
+                    stick.is_move_outer_ring_held(kSprintMinOuterRatio)) {
+                    frame_vis_sprinting_known = true;
+                    frame_vis_sprinting = vis_spr;
+                }
             }
         } else {
             // 已在海岸纯视觉模式下视野彻底无海面且不在过桥短滑期内：原地保持松杆，绝不盲走冲入内陆。
             stick.release_camera(TouchReleaseReason::StaleFrame);
             stick.release_move(TouchReleaseReason::StaleFrame);
+            sync_sprint_rearm_on_stick_drop();
             commanded_walk = false;
         }
 
@@ -5423,8 +5558,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
 
         prev_tick_walked = commanded_walk;
         if (coast_patrol_use_map_nav || nav.has_map_anchor()) {
-            const bool sprinting = stick.is_multitouch() && commanded_walk &&
-                                   detect_is_sprinting(fv, *ctx.mapper);
+            const bool sprinting =
+                stick.is_multitouch() && commanded_walk &&
+                (frame_vis_sprinting_known ? frame_vis_sprinting : detect_is_sprinting(fv, *ctx.mapper));
             // For a held stick, account for inference and camera gesture time
             // between captures. Never count that time before the first push.
             const double since = walked_prev_tick && commanded_walk ? now : ctx.clock->now_s();

@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <optional>
@@ -171,6 +172,12 @@ public:
 
     bool is_multitouch() const;
     bool is_moving() const { return moving_; }
+    bool is_move_held() const noexcept { return moving_ && touch_.is_pressed(kMoveContact); }
+    bool is_move_outer_ring_held(double min_ratio = kMinOuterRingRatio) const noexcept {
+        return is_move_held() && current_mag_ >= min_ratio;
+    }
+    std::uint64_t move_hold_generation() const noexcept { return move_hold_generation_; }
+    double move_full_outer_since_s() const noexcept { return move_full_outer_since_s_; }
     bool is_camera_held() const noexcept { return camera_held_; }
     bool is_stop_locked() const noexcept { return stop_locked_ || touch_.is_stopped(); }
     double current_angle_rad() const { return current_angle_; }
@@ -252,6 +259,7 @@ public:
 
 private:
     Point stick_target(double angle_rad, double magnitude) const;
+    void sync_move_outer_hold_state(bool force_rearm = false) noexcept;
     void wait_accessibility_gap();
     static double angle_diff_abs(double a, double b);
 
@@ -292,6 +300,8 @@ private:
     bool moving_ = false;
     double current_angle_ = -kPi * 0.5;
     double current_mag_ = 0.0;
+    std::uint64_t move_hold_generation_ = 0;
+    double move_full_outer_since_s_ = -1.0;
     std::optional<Point> calibrated_center_;
 
     // 连续镜头指接触状态（严格独立于 contact 0 移动指）
