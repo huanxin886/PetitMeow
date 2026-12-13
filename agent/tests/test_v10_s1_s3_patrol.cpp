@@ -4683,3 +4683,746 @@ PETIT_TEST(v10_r6_endpoint_a_boulder_slide_and_beach_guard_loop_escape_under_8s)
         EXPECT_TRUE(sim.escape_t > sim.walk_start_t && (sim.escape_t - sim.walk_start_t) < 8.0);
     }
 }
+
+// 22. R7 根因 1 纯合成离线回归：SmoothTurnServo 转满 1980px 未锁进 scan_360_in_place 且命中原侧时，
+//     严禁再同向硬补 +1600px 合成 3580px (401°) 整圈过转回撞原侧；总净偏航须严格受控在半圈附近 (<=2020px≈226°)，L/R 双侧对称。
+PETIT_TEST(v10_r7_uturn_fallback_no_401_overturn_net_yaw_cap) {
+    const std::filesystem::path preset_720 =
+        std::filesystem::path(PETIT_REPO_RESOURCE_DIR) / "presets" / "default_anchors.json";
+    EXPECT_TRUE(std::filesystem::is_regular_file(preset_720));
+
+    for (const OceanSide test_side : {OceanSide::Right, OceanSide::Left}) {
+        RecordingClock clock;
+        CoordMapper mapper(1280, 720);
+        EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+        struct OverturnSim {
+            int frames = 0;
+            bool in_uturn = false;
+            bool saw_uturn_done = false;
+            bool saw_raise_scan = false;
+            bool cam_down = false;
+            int cam_last_x = 0;
+            int cam_last_y = 0;
+            double cam_pitch_dy = 0.0;
+            double uturn_net_dx = 0.0;
+            double peak_abs_uturn_dx = 0.0;
+            int reported_yaw_px = -1;
+            int reported_yaw_deg = -1;
+        } sim;
+
+        struct OverturnBackend final : public ITouchBackend {
+            explicit OverturnBackend(OverturnSim& s) : sim_(s) {}
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool touch_down(int ct, int x, int y, int) override {
+                if (ct == VirtualJoystick::kCameraContact) {
+                    sim_.cam_down = true;
+                    sim_.cam_last_x = x;
+                    sim_.cam_last_y = y;
+                }
+                return true;
+            }
+            bool touch_move(int ct, int x, int y, int) override {
+                if (ct == VirtualJoystick::kCameraContact && sim_.cam_down) {
+                    const double dx = static_cast<double>(x - sim_.cam_last_x);
+                    const double dy = static_cast<double>(y - sim_.cam_last_y);
+                    sim_.cam_pitch_dy += dy;
+                    if (sim_.in_uturn) {
+                        sim_.uturn_net_dx += dx;
+                        sim_.peak_abs_uturn_dx = std::max(sim_.peak_abs_uturn_dx, std::abs(sim_.uturn_net_dx));
+                        if (sim_.cam_pitch_dy <= -90.0) {
+                            sim_.saw_raise_scan = true;
+                        }
+                    }
+                    sim_.cam_last_x = x;
+                    sim_.cam_last_y = y;
+                }
+                return true;
+            }
+            bool touch_up(int ct) override {
+                if (ct == VirtualJoystick::kCameraContact) {
+                    sim_.cam_down = false;
+                }
+                return true;
+            }
+            OverturnSim& sim_;
+        } backend(sim);
+
+        auto make_coast_frame = [](OceanSide ocean_side) {
+            Image img(1280, 720, PixelFormat::BGR24, 0);
+            for (int y = 0; y < 720; ++y) {
+                std::uint8_t* row = img.row(y);
+                for (int x = 0; x < 1280; ++x) {
+                    const bool is_ocean =
+                        (ocean_side == OceanSide::Left) ? (x < 480)
+                        : (ocean_side == OceanSide::Right) ? (x >= 800)
+                                                           : false;
+                    if (is_ocean) {
+                        row[x * 3 + 0] = 202;
+                        row[x * 3 + 1] = 126;
+                        row[x * 3 + 2] = 20;
+                    } else if (ocean_side == OceanSide::None) {
+                        row[x * 3 + 0] = 48;
+                        row[x * 3 + 1] = 148;
+                        row[x * 3 + 2] = 56; // 纯内陆绿草地（无海面）
+                    } else {
+                        row[x * 3 + 0] = 142;
+                        row[x * 3 + 1] = 178;
+                        row[x * 3 + 2] = 208; // 暖干沙滩
+                    }
+                }
+            }
+            return img;
+        };
+
+        struct OverturnFrames final : public IFrameSource {
+            OverturnFrames(OceanSide side, OverturnSim& s, std::function<Image(OceanSide)> mk)
+                : side_(side), sim_(s), mk_(std::move(mk)) {}
+            Result<Image> capture() override {
+                const int f = sim_.frames++;
+                if (!sim_.in_uturn) {
+                    // 开局前 2 帧给出清晰海岸锁定 test_side，随后持续纯草地诱发无海面 180° 掉头。
+                    return Result<Image>::success(mk_(f < 2 ? side_ : OceanSide::None));
+                }
+                if (!sim_.saw_raise_scan) {
+                    // SmoothTurnServo 俯视旋转全程无海面，迫使其精准转满 max_total_dx=1980px 后进入 scan_360_in_place！
+                    return Result<Image>::success(mk_(OceanSide::None));
+                }
+                // 进入 scan_360_in_place 抬头后立刻在原侧 (side_) 呈现海面，精确复现 R6 scanned_side == pre_turn_side；
+                // 若镜头已按安全回调至 <=1720px，则切为对侧海面模拟真实翻侧完成。
+                const OceanSide opp = (side_ == OceanSide::Left) ? OceanSide::Right : OceanSide::Left;
+                const bool rolled_back_to_half = (sim_.peak_abs_uturn_dx >= 1850.0 && std::abs(sim_.uturn_net_dx) <= 1720.0);
+                return Result<Image>::success(mk_(rolled_back_to_half ? opp : side_));
+            }
+            OceanSide side_;
+            OverturnSim& sim_;
+            std::function<Image(OceanSide)> mk_;
+        } frames(test_side, sim, make_coast_frame);
+
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        AlwaysIdleHudProbe hud;
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view l) {
+            if (l.find("视野内彻底无海面") != std::string::npos) {
+                sim.in_uturn = true;
+                sim.uturn_net_dx = 0.0;
+                sim.peak_abs_uturn_dx = 0.0;
+                sim.cam_pitch_dy = 0.0;
+                sim.saw_raise_scan = false;
+            }
+            if (l.find("海岸掉头完成") != std::string::npos) {
+                sim.in_uturn = false;
+                sim.saw_uturn_done = true;
+                const std::string s(l);
+                const auto p = s.find("净偏航 ");
+                if (p != std::string::npos) {
+                    const std::size_t num_start = p + std::string("净偏航 ").size();
+                    const auto px_pos = s.find("px", num_start);
+                    if (px_pos != std::string::npos) {
+                        sim.reported_yaw_px = std::stoi(s.substr(num_start, px_pos - num_start));
+                    }
+                    const auto deg_start = s.find("≈", px_pos);
+                    const auto deg_end = s.find("°", deg_start);
+                    if (deg_start != std::string::npos && deg_end != std::string::npos) {
+                        const std::size_t off = deg_start + std::string("≈").size();
+                        sim.reported_yaw_deg = std::stoi(s.substr(off, deg_end - off));
+                    }
+                }
+            }
+        };
+        ctx.is_stopping = [&]() { return sim.frames >= 240 || sim.saw_uturn_done; };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"continuous_sprint":false,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+        EXPECT_TRUE(res.turnarounds >= 1);
+        EXPECT_TRUE(sim.saw_uturn_done);
+        EXPECT_TRUE(sim.saw_raise_scan);
+        // 核验：SmoothTurnServo 确实到达了 1980px 峰值进入 fallback，但最终净偏航绝不叠加 +1600px 变成 3580px(401°)！
+        EXPECT_TRUE(sim.peak_abs_uturn_dx >= 1850.0);
+        EXPECT_TRUE(sim.peak_abs_uturn_dx <= 2100.0);
+        EXPECT_TRUE(sim.reported_yaw_px >= 1400 && sim.reported_yaw_px <= 2020);
+        EXPECT_TRUE(sim.reported_yaw_deg >= 155 && sim.reported_yaw_deg <= 226);
+        EXPECT_TRUE(std::abs(sim.uturn_net_dx) >= 1350.0 && std::abs(sim.uturn_net_dx) <= 2050.0);
+    }
+}
+
+// 23. R7 根因 2 纯合成离线回归：
+//     A) 夜间蓝灰立体巨石 b3d.detected (area=32k..48k, center=27%..42%, 不满足 dusk_or_large_boulder)
+//        + 浪花晃动高 mot/shift + 单帧 det=0 边界抖动 -> L/R 双侧均须 <8.0s 优雅掉头脱困；
+//     B) 开阔干沙滩 + 侧边可绕行小礁石高速滚动 10s+ -> 0 误报巨石、0 掉头、0 看门狗误触发。
+PETIT_TEST(v10_r7_night_boulder_flicker_escape_and_open_beach_zero_fp) {
+    const std::filesystem::path preset_720 =
+        std::filesystem::path(PETIT_REPO_RESOURCE_DIR) / "presets" / "default_anchors.json";
+    EXPECT_TRUE(std::filesystem::is_regular_file(preset_720));
+
+    auto draw_pushed_joystick = [](Image& img, Point center, double scale) {
+        const double s = std::max(0.25, scale);
+        const Point thumb{center.x, center.y - static_cast<int>(std::lround(120.0 * s))};
+        const int r_lim = static_cast<int>(std::ceil(32.0 * s));
+        for (int y = std::max(0, thumb.y - r_lim); y < std::min(img.height(), thumb.y + r_lim + 1); ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = std::max(0, thumb.x - r_lim); x < std::min(img.width(), thumb.x + r_lim + 1); ++x) {
+                const double d = std::hypot(static_cast<double>(x - thumb.x), static_cast<double>(y - thumb.y)) / s;
+                if (d <= 29.0) {
+                    row[x * 3 + 0] = 208;
+                    row[x * 3 + 1] = 208;
+                    row[x * 3 + 2] = 208;
+                }
+            }
+        }
+    };
+
+    // 子测 A：夜间蓝灰中大面积立体巨石 (area=32k..48k, center=27%..42%) + 浪花晃动 + 单帧 det=0 边界抖动，L/R 双侧 <8.0s 脱困。
+    for (const OceanSide test_side : {OceanSide::Right, OceanSide::Left}) {
+        RecordingClock clock;
+        CoordMapper mapper(1280, 720);
+        EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+        struct NightBoulderSim {
+            int frames = 0;
+            int probe_mode = 0; // 0=normal, 1=hit frame probe, 2=flicker det=0 frame probe
+            double walk_start_t = -1.0;
+            double escape_t = -1.0;
+            bool saw_boulder_uturn = false;
+        } sim;
+
+        struct NightBoulderBackend final : public ITouchBackend {
+            NightBoulderBackend(NightBoulderSim& s, const RecordingClock& c) : sim_(s), clk_(c) {}
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool touch_down(int ct, int, int, int) override {
+                if (ct == VirtualJoystick::kMoveContact && sim_.walk_start_t < 0.0) {
+                    sim_.walk_start_t = clk_.now_s();
+                }
+                return true;
+            }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            NightBoulderSim& sim_;
+            const RecordingClock& clk_;
+        } backend(sim, clock);
+
+        struct NightBoulderFrames final : public IFrameSource {
+            NightBoulderFrames(const CoordMapper& m, OceanSide side, NightBoulderSim& s,
+                               std::function<void(Image&, Point, double)> draw_joy)
+                : mapper_(m), side_(side), sim_(s), draw_joy_(std::move(draw_joy)) {}
+            Result<Image> capture() override {
+                const int f = sim_.frames++;
+                Image img(1280, 720, PixelFormat::BGR24, 0);
+                // 强烈浪花拍岸 + 夜间暗湿沙滩大振幅纹理滚动，刻意拉高 mot 与 shift 并规避静态地标路径，纯粹考验 [BOULDER] 巨石检测与抖动宽限！
+                const int wave_dx = ((f % 4) - 1) * 14;
+                const int land_phase = (f * 37) % 120;
+                const std::uint8_t foam = static_cast<std::uint8_t>((f % 2 == 0) ? 236 : 148);
+                for (int y = 0; y < 720; ++y) {
+                    std::uint8_t* row = img.row(y);
+                    const int stripe = ((y + land_phase) / 20) & 1;
+                    for (int x = 0; x < 1280; ++x) {
+                        const bool in_ocean = (side_ == OceanSide::Right) ? (x >= 745 + wave_dx) : (x < 535 + wave_dx);
+                        const bool in_foam =
+                            (side_ == OceanSide::Right)
+                                ? (x >= 715 + wave_dx && x < 745 + wave_dx)
+                                : (x >= 535 + wave_dx && x < 565 + wave_dx);
+                        if (in_ocean) {
+                            row[x * 3 + 0] = static_cast<std::uint8_t>((f % 2 == 0) ? 168 : 138);
+                            row[x * 3 + 1] = static_cast<std::uint8_t>((f % 2 == 0) ? 106 : 82);
+                            row[x * 3 + 2] = 18; // 夜间深海
+                        } else if (in_foam) {
+                            row[x * 3 + 0] = foam;
+                            row[x * 3 + 1] = foam;
+                            row[x * 3 + 2] = static_cast<std::uint8_t>(foam - 6);
+                        } else {
+                            // 夜间暗湿沙滩带（V∈[54,62], R-B=26：非绿草不触发 beach_guard，非亮干沙 lw/rw=0，非岩石色域）
+                            row[x * 3 + 0] = static_cast<std::uint8_t>(stripe ? 28 : 36);
+                            row[x * 3 + 1] = static_cast<std::uint8_t>(stripe ? 42 : 50);
+                            row[x * 3 + 2] = static_cast<std::uint8_t>(stripe ? 54 : 62);
+                        }
+                    }
+                }
+                const bool draw_hit = (sim_.probe_mode == 1) || (sim_.probe_mode == 0 && f >= 2 && (f % 3 != 2));
+                const bool draw_flicker = (sim_.probe_mode == 2) || (sim_.probe_mode == 0 && f >= 2 && (f % 3 == 2));
+                if (draw_hit || draw_flicker) {
+                    // hit 帧：218x172 (area≈37.5k ∈ [32k,48k], center≈38% ∈ [27%,42%], bbox_w=218<320 不走 dusk_or_large_boulder)；
+                    // flicker 帧：190x136 (area≈25.8k<32k, bbox_w=190<210, bbox_h=136<140 精确落入 det=0 边界抖动)！
+                    const int rx0 = draw_hit ? ((side_ == OceanSide::Right) ? 450 : 612)
+                                             : ((side_ == OceanSide::Right) ? 470 : 620);
+                    const int rx1 = rx0 + (draw_hit ? 218 : 190);
+                    const int ry0 = draw_hit ? 120 : 148;
+                    const int ry1 = ry0 + (draw_hit ? 172 : 136);
+                    for (int y = ry0; y < ry1; ++y) {
+                        std::uint8_t* row = img.row(y);
+                        for (int x = rx0; x < rx1; ++x) {
+                            const int facet = ((x + y) / 26) % 4;
+                            // 夜间冷蓝灰立体巨石（B>R, dark_share≈0.75, v_span≈75）
+                            const std::uint8_t b = static_cast<std::uint8_t>(facet == 0 ? 74 : (facet == 1 ? 104 : (facet == 2 ? 128 : 160)));
+                            const std::uint8_t g = static_cast<std::uint8_t>(facet == 0 ? 60 : (facet == 1 ? 86 : (facet == 2 ? 106 : 136)));
+                            const std::uint8_t r = static_cast<std::uint8_t>(facet == 0 ? 50 : (facet == 1 ? 72 : (facet == 2 ? 90 : 118)));
+                            row[x * 3 + 0] = b;
+                            row[x * 3 + 1] = g;
+                            row[x * 3 + 2] = r;
+                        }
+                    }
+                }
+                draw_joy_(img, mapper_.point("joystick_center"), mapper_.scale());
+                draw_sprint_button_overlay(img, mapper_.point("sprint_button"), mapper_.scale(), true);
+                return Result<Image>::success(std::move(img));
+            }
+            const CoordMapper& mapper_;
+            OceanSide side_;
+            NightBoulderSim& sim_;
+            std::function<void(Image&, Point, double)> draw_joy_;
+        } frames(mapper, test_side, sim, draw_pushed_joystick);
+
+        // 前置探针：实证 hit 帧精准落在 R6 夜间 b3d.detected 区间且不满足 dusk_or_large_boulder，flicker 帧精准落入 det=0！
+        {
+            sim.probe_mode = 1;
+            auto c_hit = frames.capture();
+            sim.probe_mode = 2;
+            auto c_flk = frames.capture();
+            sim.probe_mode = 0;
+            sim.frames = 0;
+            EXPECT_TRUE(c_hit.ok() && c_flk.ok());
+            const CoastalSceneSegment sc_hit = segment_coastal_scene(c_hit.value.view(), nullptr, &mapper, false);
+            const Close3DBoulderHit b_hit =
+                detect_close_3d_boulder_block(c_hit.value.view(), sc_hit.ocean.mask_small.view(), sc_hit.pier_mask_small.view());
+            EXPECT_TRUE(b_hit.detected);
+            EXPECT_TRUE(b_hit.area_px_720 >= 32000 && b_hit.area_px_720 <= 48000);
+            EXPECT_TRUE(b_hit.center_rock >= 0.27 && b_hit.center_rock <= 0.44);
+            EXPECT_TRUE(b_hit.bbox_w_720 < 320);
+
+            const CoastalSceneSegment sc_flk = segment_coastal_scene(c_flk.value.view(), nullptr, &mapper, false);
+            const Close3DBoulderHit b_flk =
+                detect_close_3d_boulder_block(c_flk.value.view(), sc_flk.ocean.mask_small.view(), sc_flk.pier_mask_small.view());
+            EXPECT_FALSE(b_flk.detected);
+            EXPECT_TRUE(b_flk.area_px_720 >= 22000 && b_flk.area_px_720 < 32000);
+        }
+
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        AlwaysIdleHudProbe hud;
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view l) {
+            if (sim.escape_t < 0.0 &&
+                (l.find("近距离大面积立体巨石/岩崖") != std::string::npos ||
+                 l.find("自动退步转视角优雅掉头") != std::string::npos)) {
+                sim.escape_t = clock.now_s();
+                sim.saw_boulder_uturn = true;
+            }
+        };
+        ctx.is_stopping = [&]() {
+            return sim.frames >= 220 || (sim.escape_t > 0.0 && (clock.now_s() - sim.escape_t) >= 0.4) ||
+                   (sim.walk_start_t > 0.0 && (clock.now_s() - sim.walk_start_t) >= 12.0);
+        };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"continuous_sprint":true,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+        EXPECT_TRUE(sim.walk_start_t > 0.0);
+        EXPECT_TRUE(sim.saw_boulder_uturn);
+        EXPECT_TRUE(sim.escape_t > sim.walk_start_t && (sim.escape_t - sim.walk_start_t) < 8.0);
+    }
+
+    // 子测 B：开阔平坦干沙滩 + 侧边可绕行小礁石高速推进 10s+，严保 0 巨石误报、0 掉头、0 看门狗误触发！
+    {
+        RecordingClock clock;
+        CoordMapper mapper(1280, 720);
+        EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+        struct OpenSandSim {
+            int frames = 0;
+            double walk_start_t = -1.0;
+            int boulder_logs = 0;
+            int watchdog_logs = 0;
+        } sim;
+
+        struct OpenSandBackend final : public ITouchBackend {
+            OpenSandBackend(OpenSandSim& s, const RecordingClock& c) : sim_(s), clk_(c) {}
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool touch_down(int ct, int, int, int) override {
+                if (ct == VirtualJoystick::kMoveContact && sim_.walk_start_t < 0.0) {
+                    sim_.walk_start_t = clk_.now_s();
+                }
+                return true;
+            }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            OpenSandSim& sim_;
+            const RecordingClock& clk_;
+        } backend(sim, clock);
+
+        struct OpenSandFrames final : public IFrameSource {
+            OpenSandFrames(const CoordMapper& m, OpenSandSim& s,
+                           std::function<void(Image&, Point, double)> draw_joy)
+                : mapper_(m), sim_(s), draw_joy_(std::move(draw_joy)) {}
+            Result<Image> capture() override {
+                const int f = sim_.frames++;
+                Image img(1280, 720, PixelFormat::BGR24, 0);
+                const int scroll_y = (f * 36) % 180;
+                for (int y = 0; y < 720; ++y) {
+                    std::uint8_t* row = img.row(y);
+                    const int band = ((y + scroll_y) / 36) & 1;
+                    for (int x = 0; x < 1280; ++x) {
+                        if (x >= 800) {
+                            row[x * 3 + 0] = 192;
+                            row[x * 3 + 1] = 122;
+                            row[x * 3 + 2] = 22; // 右侧清晰海面
+                        } else {
+                            // 宽阔可通行暖色干沙滩 (walkable_sand 占比高)
+                            row[x * 3 + 0] = static_cast<std::uint8_t>(band ? 126 : 138);
+                            row[x * 3 + 1] = static_cast<std::uint8_t>(band ? 164 : 176);
+                            row[x * 3 + 2] = static_cast<std::uint8_t>(band ? 196 : 208);
+                        }
+                    }
+                }
+                // 偶发路边可绕行小块礁石（左侧远端，左右干滩走廊均宽阔可通行）
+                if (f % 4 == 1) {
+                    img.fill_rect_bgr({270, 180, 140, 110}, 92, 80, 70);
+                }
+                draw_joy_(img, mapper_.point("joystick_center"), mapper_.scale());
+                draw_sprint_button_overlay(img, mapper_.point("sprint_button"), mapper_.scale(), true);
+                return Result<Image>::success(std::move(img));
+            }
+            const CoordMapper& mapper_;
+            OpenSandSim& sim_;
+            std::function<void(Image&, Point, double)> draw_joy_;
+        } frames(mapper, sim, draw_pushed_joystick);
+
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        AlwaysIdleHudProbe hud;
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view l) {
+            if (l.find("近距离大面积立体巨石/岩崖") != std::string::npos) ++sim.boulder_logs;
+            if (l.find("未检出有效前向推进") != std::string::npos ||
+                l.find("强制触发绕障/掉头脱困") != std::string::npos) {
+                ++sim.watchdog_logs;
+            }
+        };
+        ctx.is_stopping = [&]() {
+            return sim.frames >= 280 || (sim.walk_start_t > 0.0 && (clock.now_s() - sim.walk_start_t) >= 10.5);
+        };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"continuous_sprint":true,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(res.turnarounds, 0);
+        EXPECT_EQ(sim.boulder_logs, 0);
+        EXPECT_EQ(sim.watchdog_logs, 0);
+        EXPECT_TRUE(sim.walk_start_t > 0.0 && (clock.now_s() - sim.walk_start_t) >= 10.0);
+    }
+}
+
+// 24. R7 根因 3 纯合成离线回归：place_stag 慢爬伴随大横向微晃 (dx≈42..46, dy≈18..20, hypot>44)
+//     必须命中速率兜底 / A.4 硬底线，在 <8.0s 内强制脱困（含首遇 warned=0 场景），同时高速正常推进 0 误触发！
+PETIT_TEST(v10_r7_place_stag_slow_creep_dx42_dy20_hard_pinned_under_8s) {
+    const std::filesystem::path preset_720 =
+        std::filesystem::path(PETIT_REPO_RESOURCE_DIR) / "presets" / "default_anchors.json";
+    EXPECT_TRUE(std::filesystem::is_regular_file(preset_720));
+
+    struct Mark { int x, y, w, h; std::uint8_t b, g, r; };
+    static constexpr Mark kMarks[] = {
+        {640, 155, 38, 28, 76, 94, 118},  {725, 190, 50, 32, 62, 80, 104},
+        {815, 150, 32, 40, 88, 106, 130}, {895, 198, 52, 28, 56, 74, 98},
+        {665, 255, 44, 34, 70, 88, 112},  {760, 272, 30, 26, 94, 112, 136},
+        {845, 248, 46, 36, 60, 78, 102},  {930, 260, 34, 42, 82, 100, 124},
+        {635, 338, 50, 30, 66, 84, 108},  {730, 355, 38, 34, 90, 108, 132},
+        {820, 335, 32, 42, 54, 72, 96},   {905, 348, 44, 28, 74, 92, 116},
+        {675, 425, 40, 32, 80, 98, 122},  {780, 438, 52, 26, 64, 82, 106},
+        {875, 422, 34, 36, 86, 104, 128}, {705, 495, 42, 28, 58, 76, 100},
+    };
+
+    auto draw_pushed_joystick = [](Image& img, Point center, double scale) {
+        const double s = std::max(0.25, scale);
+        const Point thumb{center.x, center.y - static_cast<int>(std::lround(120.0 * s))};
+        const int r_lim = static_cast<int>(std::ceil(32.0 * s));
+        for (int y = std::max(0, thumb.y - r_lim); y < std::min(img.height(), thumb.y + r_lim + 1); ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = std::max(0, thumb.x - r_lim); x < std::min(img.width(), thumb.x + r_lim + 1); ++x) {
+                const double d = std::hypot(static_cast<double>(x - thumb.x), static_cast<double>(y - thumb.y)) / s;
+                if (d <= 29.0) {
+                    row[x * 3 + 0] = 208;
+                    row[x * 3 + 1] = 208;
+                    row[x * 3 + 2] = 208;
+                }
+            }
+        }
+    };
+
+    // 子测 A：精确复现 R6 all-logs.txt:60（dx=+44, dy=+20, hypot=48.33>44 且首遇 warned=0, reseated=0）：
+    // 开局 elapsed<1.60s 仅写入初始锚点 (0,0)（越过起步宽限且绝不触发早期重按），随后模拟失配至 reveal_s：
+    // - reveal_s=4.6（stag_dt≈4.2s ∈ [3.5,6.0)）：验证速率兜底 rate_pinned 首遇 warned=0 即判 hard_pinned 触发重按，随后 <8.0s 脱困；
+    // - reveal_s=6.6（stag_dt≈6.2s >= 6.0）：验证 A.4 硬底线首遇 warned=0 跳过重按直接强制脱困，且日志实证横向 44px、总耗时 <8.0s！
+    for (const double reveal_s : {4.6, 6.6}) {
+        RecordingClock clock;
+        CoordMapper mapper(1280, 720);
+        EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+        struct SlowCreepSim {
+            int frames = 0;
+            double walk_start_t = -1.0;
+            double reseat_t = -1.0;
+            double escape_t = -1.0;
+            bool saw_place_escape = false;
+            bool saw_large_dx_escape = false;
+        } sim;
+
+        struct SlowCreepBackend final : public ITouchBackend {
+            SlowCreepBackend(SlowCreepSim& s, const RecordingClock& c) : sim_(s), clk_(c) {}
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool touch_down(int ct, int, int, int) override {
+                if (ct == VirtualJoystick::kMoveContact && sim_.walk_start_t < 0.0) {
+                    sim_.walk_start_t = clk_.now_s();
+                }
+                return true;
+            }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            SlowCreepSim& sim_;
+            const RecordingClock& clk_;
+        } backend(sim, clock);
+
+        struct SlowCreepFrames final : public IFrameSource {
+            SlowCreepFrames(const CoordMapper& m, const RecordingClock& c, SlowCreepSim& s, double rev_s,
+                            std::function<void(Image&, Point, double)> draw_joy)
+                : mapper_(m), clk_(c), sim_(s), reveal_s_(rev_s), draw_joy_(std::move(draw_joy)) {}
+            Result<Image> capture() override {
+                const int f = sim_.frames++;
+                const double elapsed = (sim_.walk_start_t > 0.0) ? (clk_.now_s() - sim_.walk_start_t) : 0.0;
+                Image img(1280, 720, PixelFormat::BGR24, 0);
+                // 高闪烁白浪（V>=196 保持纯白浪泡沫不落入灰岩色域，确保 boulder_blocking_front=false）+ 暖干沙光影脉动保持高 mot 与高 land_mad！
+                const std::uint8_t surf = static_cast<std::uint8_t>((f % 2 == 0) ? 246 : 196);
+                const int shimmer =
+                    (elapsed >= 1.60 && elapsed < reveal_s_) ? (((f * 13) % 37) - 18) : ((f % 2 == 0) ? 4 : -4);
+                for (int y = 0; y < 720; ++y) {
+                    std::uint8_t* row = img.row(y);
+                    for (int x = 0; x < 1280; ++x) {
+                        if (x < 500) {
+                            row[x * 3 + 0] = static_cast<std::uint8_t>((f % 2 == 0) ? 200 : 172);
+                            row[x * 3 + 1] = static_cast<std::uint8_t>((f % 2 == 0) ? 130 : 100);
+                            row[x * 3 + 2] = 20;
+                        } else if (x < 580) {
+                            row[x * 3 + 0] = surf;
+                            row[x * 3 + 1] = surf;
+                            row[x * 3 + 2] = static_cast<std::uint8_t>(std::max(0, static_cast<int>(surf) - 6));
+                        } else {
+                            row[x * 3 + 0] = static_cast<std::uint8_t>(std::clamp(164 + shimmer, 0, 255));
+                            row[x * 3 + 1] = static_cast<std::uint8_t>(std::clamp(184 + shimmer, 0, 255));
+                            row[x * 3 + 2] = static_cast<std::uint8_t>(std::clamp(202 + shimmer, 0, 255));
+                        }
+                    }
+                }
+                // t<1.60s：绘制初始基准地标 (dx=0, dy=0)，写入 place_history 且绝不触发早期同地重按；
+                // 1.60s<=t<reveal_s_：不绘地标（模拟顶墙期间 ORB 失配，保证 warned=0 且 reseated=0）；
+                // t>=reveal_s_：重现地标并施加 (dx=+44, dy=+20) -> hypot=48.33>44（4x 降采样网格精确对齐），验证速率/硬底线首遇立判 hard_pinned！
+                if (elapsed < 1.60 || elapsed >= reveal_s_) {
+                    const int ox = (elapsed >= reveal_s_) ? 44 : 0;
+                    const int oy = (elapsed >= reveal_s_) ? 20 : 0;
+                    for (const auto& mk : kMarks) {
+                        img.fill_rect_bgr({mk.x + ox, mk.y + oy, mk.w, mk.h}, mk.b, mk.g, mk.r);
+                        img.fill_rect_bgr({mk.x + ox + 6, mk.y + oy + 5, mk.w / 3, mk.h / 3},
+                                          static_cast<std::uint8_t>(std::min(255, mk.b + 48)),
+                                          static_cast<std::uint8_t>(std::min(255, mk.g + 48)),
+                                          static_cast<std::uint8_t>(std::min(255, mk.r + 48)));
+                    }
+                }
+                draw_joy_(img, mapper_.point("joystick_center"), mapper_.scale());
+                draw_sprint_button_overlay(img, mapper_.point("sprint_button"), mapper_.scale(), true);
+                return Result<Image>::success(std::move(img));
+            }
+            const CoordMapper& mapper_;
+            const RecordingClock& clk_;
+            SlowCreepSim& sim_;
+            double reveal_s_;
+            std::function<void(Image&, Point, double)> draw_joy_;
+        } frames(mapper, clock, sim, reveal_s, draw_pushed_joystick);
+
+        // 先独立核验 match_shore_progress 确实检出 dx≈44, dy≈20, hypot>44, inliers>=10！
+        {
+            sim.walk_start_t = clock.now_s();
+            auto f0 = frames.capture();
+            clock.advance(reveal_s + 0.1);
+            auto f1 = frames.capture();
+            EXPECT_TRUE(f0.ok() && f1.ok());
+            const auto sc0 = segment_coastal_scene(f0.value.view(), nullptr, &mapper, false);
+            const auto sc1 = segment_coastal_scene(f1.value.view(), nullptr, &mapper, false);
+            const auto feat0 = extract_shore_features(f0.value.view(), sc0.ocean.mask_small.view());
+            const auto feat1 = extract_shore_features(f1.value.view(), sc1.ocean.mask_small.view());
+            const ShoreMatchResult sm = match_shore_progress(feat0, feat1);
+            EXPECT_TRUE(sm.matched);
+            EXPECT_TRUE(sm.inliers >= 10);
+            EXPECT_TRUE(std::hypot(sm.dx_1280, sm.dy_1280) > 44.0);
+            EXPECT_TRUE(std::abs(sm.dy_1280) <= 24.0);
+            sim.frames = 0;
+            sim.walk_start_t = -1.0;
+        }
+
+        RecordingClock run_clock;
+        SlowCreepBackend run_backend(sim, run_clock);
+        SlowCreepFrames run_frames(mapper, run_clock, sim, reveal_s, draw_pushed_joystick);
+        TouchGuard touch(run_backend, capability_for_backend(BackendMode::Shizuku));
+        AlwaysIdleHudProbe hud;
+        TaskContext ctx{};
+        ctx.frames = &run_frames;
+        ctx.touch = &touch;
+        ctx.clock = &run_clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view l) {
+            if (sim.reseat_t < 0.0 && l.find("视觉地标检出原地零推进") != std::string::npos) {
+                sim.reseat_t = run_clock.now_s();
+            }
+            if (l.find("视觉地标持续未前进") != std::string::npos) {
+                sim.saw_place_escape = true;
+                if (l.find("横向 4") != std::string::npos) {
+                    sim.saw_large_dx_escape = true;
+                }
+            }
+            if (sim.escape_t < 0.0 &&
+                (l.find("视觉地标持续未前进") != std::string::npos ||
+                 l.find("执行 S-curve 掉头") != std::string::npos ||
+                 l.find("阶梯内陆绕障") != std::string::npos)) {
+                sim.escape_t = run_clock.now_s();
+            }
+        };
+        ctx.is_stopping = [&]() {
+            return sim.frames >= 280 || (sim.escape_t > 0.0 && (run_clock.now_s() - sim.escape_t) >= 0.4) ||
+                   (sim.walk_start_t > 0.0 && (run_clock.now_s() - sim.walk_start_t) >= 13.0);
+        };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"continuous_sprint":false,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+        EXPECT_TRUE(sim.walk_start_t > 0.0);
+        // 总脱困耗时严格 <8.0s！
+        EXPECT_TRUE(sim.escape_t > sim.walk_start_t && (sim.escape_t - sim.walk_start_t) < 8.0);
+        if (reveal_s >= 6.0) {
+            // A.4 硬底线 (stag_dt>=6.0s) 首遇 warned=0 必须跳过重按直接强制脱困（且实证命中横向 44px 大偏移）！
+            EXPECT_TRUE(sim.reseat_t < 0.0);
+            EXPECT_TRUE(sim.saw_place_escape);
+            EXPECT_TRUE(sim.saw_large_dx_escape);
+        } else {
+            // >=3.5s 速率兜底首遇 warned=0 即判 hard_pinned 触发重按（reveal_s=4.6 后 <=1.4s 内），随后 <8.0s 脱困！
+            EXPECT_TRUE(sim.reseat_t > sim.walk_start_t + 4.4 && (sim.reseat_t - sim.walk_start_t) < 6.0);
+            EXPECT_TRUE(sim.escape_t > sim.reseat_t);
+        }
+    }
+
+    // 子测 B：正常高速推进（dy ≈ 110 px/s，即使伴随横向微摆）持续 >=8.0s，严保 0 次 place_stag 误脱困与 0 误掉头！
+    {
+        RecordingClock clock;
+        CoordMapper mapper(1280, 720);
+        EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+        struct FastRunSim {
+            int frames = 0;
+            double walk_start_t = -1.0;
+            int place_escape_logs = 0;
+        } sim;
+
+        struct FastRunBackend final : public ITouchBackend {
+            FastRunBackend(FastRunSim& s, const RecordingClock& c) : sim_(s), clk_(c) {}
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool touch_down(int ct, int, int, int) override {
+                if (ct == VirtualJoystick::kMoveContact && sim_.walk_start_t < 0.0) {
+                    sim_.walk_start_t = clk_.now_s();
+                }
+                return true;
+            }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            FastRunSim& sim_;
+            const RecordingClock& clk_;
+        } backend(sim, clock);
+
+        struct FastRunFrames final : public IFrameSource {
+            FastRunFrames(const CoordMapper& m, const RecordingClock& c, FastRunSim& s,
+                          std::function<void(Image&, Point, double)> draw_joy)
+                : mapper_(m), clk_(c), sim_(s), draw_joy_(std::move(draw_joy)) {}
+            Result<Image> capture() override {
+                ++sim_.frames;
+                const double elapsed = (sim_.walk_start_t > 0.0) ? (clk_.now_s() - sim_.walk_start_t) : 0.0;
+                Image img(1280, 720, PixelFormat::BGR24, 0);
+                for (int y = 0; y < 720; ++y) {
+                    std::uint8_t* row = img.row(y);
+                    for (int x = 0; x < 1280; ++x) {
+                        if (x < 500) {
+                            row[x * 3 + 0] = 196;
+                            row[x * 3 + 1] = 124;
+                            row[x * 3 + 2] = 20;
+                        } else {
+                            row[x * 3 + 0] = 164;
+                            row[x * 3 + 1] = 184;
+                            row[x * 3 + 2] = 202;
+                        }
+                    }
+                }
+                // 真实高速向下滚动（110 px/s，循环卷绕模拟绵长沙滩地标）+ 轻微横向弧线漂移
+                const int dy_scroll = static_cast<int>(std::lround(elapsed * 110.0));
+                const int dx_curve = static_cast<int>(std::lround(14.0 * std::sin(elapsed * 0.9)));
+                for (const auto& mk : kMarks) {
+                    const int my = 80 + ((mk.y - 80 + dy_scroll) % 520);
+                    const int mx = std::clamp(mk.x + dx_curve, 560, 1140);
+                    img.fill_rect_bgr({mx, my, mk.w, mk.h}, mk.b, mk.g, mk.r);
+                    img.fill_rect_bgr({mx + 6, my + 5, mk.w / 3, mk.h / 3},
+                                      static_cast<std::uint8_t>(std::min(255, mk.b + 48)),
+                                      static_cast<std::uint8_t>(std::min(255, mk.g + 48)),
+                                      static_cast<std::uint8_t>(std::min(255, mk.r + 48)));
+                }
+                draw_joy_(img, mapper_.point("joystick_center"), mapper_.scale());
+                draw_sprint_button_overlay(img, mapper_.point("sprint_button"), mapper_.scale(), true);
+                return Result<Image>::success(std::move(img));
+            }
+            const CoordMapper& mapper_;
+            const RecordingClock& clk_;
+            FastRunSim& sim_;
+            std::function<void(Image&, Point, double)> draw_joy_;
+        } frames(mapper, clock, sim, draw_pushed_joystick);
+
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        AlwaysIdleHudProbe hud;
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view l) {
+            if (l.find("视觉地标持续未前进") != std::string::npos) ++sim.place_escape_logs;
+        };
+        ctx.is_stopping = [&]() {
+            return sim.frames >= 240 || (sim.walk_start_t > 0.0 && (clock.now_s() - sim.walk_start_t) >= 8.5);
+        };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"continuous_sprint":true,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(res.turnarounds, 0);
+        EXPECT_EQ(sim.place_escape_logs, 0);
+        EXPECT_TRUE(sim.walk_start_t > 0.0 && (clock.now_s() - sim.walk_start_t) >= 8.0);
+    }
+}
