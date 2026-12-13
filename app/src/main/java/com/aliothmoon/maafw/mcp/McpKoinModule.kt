@@ -12,7 +12,25 @@ import org.koin.dsl.module
  * 供 `@builder-wiring` 在 `MaaFwApp.kt` 注册，并在 `postCreate` 调用 `koin.get<McpServerManager>().setup()`。
  */
 val mcpModule = module {
-    single { McpSettingsStore(androidContext()) }
+    single {
+        // 双重门禁：仅 Debug 变体允许默认开启、默认开放 0.0.0.0 局域网监听与注入本地开发期密钥；
+        // Release 编译期恒为关闭 + 127.0.0.1 回环 + null（运行期随机 256-bit Token）
+        val debugDefaultEnabled = BuildConfig.DEBUG && BuildConfig.MCP_DEBUG_AUTO_ENABLE
+        val debugDefaultLanOptIn = BuildConfig.DEBUG && BuildConfig.MCP_DEBUG_DEFAULT_LAN_OPT_IN
+        val debugDefaultToken = if (
+            BuildConfig.DEBUG && McpTokenCodec.isValidToken(BuildConfig.MCP_DEBUG_DEFAULT_TOKEN)
+        ) {
+            BuildConfig.MCP_DEBUG_DEFAULT_TOKEN
+        } else {
+            null
+        }
+        McpSettingsStore(
+            context = androidContext(),
+            defaultEnabled = debugDefaultEnabled,
+            defaultBearerToken = debugDefaultToken,
+            defaultLanOptIn = debugDefaultLanOptIn,
+        )
+    }
     single<McpForegroundBridge> { AndroidMcpForegroundBridge(androidContext()) }
     single {
         McpServerManager(

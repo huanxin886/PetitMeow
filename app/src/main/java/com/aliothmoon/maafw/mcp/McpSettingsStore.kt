@@ -157,9 +157,20 @@ object McpNetworkUtil {
 class McpSettingsStore(
     private val prefs: SharedPreferences,
     private val secureRandom: SecureRandom = SecureRandom(),
+    private val defaultEnabled: Boolean = false,
+    private val defaultBearerToken: String? = null,
+    private val defaultLanOptIn: Boolean = false,
 ) {
-    constructor(context: Context) : this(
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+    constructor(
+        context: Context,
+        defaultEnabled: Boolean = false,
+        defaultBearerToken: String? = null,
+        defaultLanOptIn: Boolean = false,
+    ) : this(
+        prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+        defaultEnabled = defaultEnabled,
+        defaultBearerToken = defaultBearerToken,
+        defaultLanOptIn = defaultLanOptIn,
     )
 
     private val lock = Any()
@@ -217,10 +228,26 @@ class McpSettingsStore(
     }
 
     private fun loadOrInitialize(): McpSettings = synchronized(lock) {
-        val enabled = prefs.getBoolean(KEY_ENABLED, false)
-        val lanOptIn = prefs.getBoolean(KEY_LAN_OPT_IN, false)
-        val rawHost = prefs.getString(KEY_BIND_HOST, McpNetworkUtil.LOOPBACK_HOST)
-            ?: McpNetworkUtil.LOOPBACK_HOST
+        // 仅在尚未持久化对应键时采用注入默认值，确保用户手动关闭开关或局域网后重启不被覆写
+        val hasPersistedEnabled = prefs.contains(KEY_ENABLED)
+        val enabled = if (hasPersistedEnabled) {
+            prefs.getBoolean(KEY_ENABLED, defaultEnabled)
+        } else {
+            defaultEnabled
+        }
+        val hasPersistedLanOptIn = prefs.contains(KEY_LAN_OPT_IN)
+        val lanOptIn = if (hasPersistedLanOptIn) {
+            prefs.getBoolean(KEY_LAN_OPT_IN, defaultLanOptIn)
+        } else {
+            defaultLanOptIn
+        }
+        val hasPersistedBindHost = prefs.contains(KEY_BIND_HOST)
+        val fallbackHost = if (lanOptIn) McpNetworkUtil.LAN_BIND_HOST else McpNetworkUtil.LOOPBACK_HOST
+        val rawHost = if (hasPersistedBindHost) {
+            prefs.getString(KEY_BIND_HOST, fallbackHost) ?: fallbackHost
+        } else {
+            fallbackHost
+        }
         val bindHost = McpNetworkUtil.sanitizeBindHost(rawHost, lanOptIn)
         val rawPort = prefs.getInt(KEY_PORT, McpNetworkUtil.DEFAULT_PORT)
         val port = if (McpNetworkUtil.isValidPort(rawPort)) rawPort else McpNetworkUtil.DEFAULT_PORT
@@ -229,10 +256,11 @@ class McpSettingsStore(
 
         val storedToken = prefs.getString(KEY_BEARER_TOKEN, null)
         val tokenNeedsPersist = !McpTokenCodec.isValidToken(storedToken)
-        val bearerToken = if (tokenNeedsPersist) {
-            McpTokenCodec.generateToken(secureRandom)
-        } else {
-            storedToken!!
+        // 已有合法持久化令牌时始终保留（尊重手动轮换）；首次初始化时仅接纳格式合法的默认密钥
+        val bearerToken = when {
+            !tokenNeedsPersist -> storedToken!!
+            McpTokenCodec.isValidToken(defaultBearerToken) -> defaultBearerToken!!
+            else -> McpTokenCodec.generateToken(secureRandom)
         }
 
         val loaded = McpSettings(
@@ -244,7 +272,13 @@ class McpSettingsStore(
             allowConfigWrite = allowWrite,
             allowVirtualDisplayControl = allowControl,
         )
-        if (tokenNeedsPersist || rawHost != bindHost || rawPort != port) {
+        if (!hasPersistedEnabled ||
+            !hasPersistedLanOptIn ||
+            !hasPersistedBindHost ||
+            tokenNeedsPersist ||
+            rawHost != bindHost ||
+            rawPort != port
+        ) {
             persist(loaded)
         }
         loaded

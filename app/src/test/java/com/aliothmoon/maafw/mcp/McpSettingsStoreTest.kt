@@ -96,6 +96,170 @@ class McpSettingsStoreTest {
         assertEquals("adb forward tcp:18421 tcp:18421", McpConfigTemplates.buildAdbForwardCommand(18421))
     }
 
+    @Test
+    fun coldStartWithDebugDefaultsEnablesLanAndUsesProvidedToken() {
+        val prefs = InMemorySharedPreferences()
+        val debugToken = "0123456789abcdef".repeat(4)
+
+        val store = McpSettingsStore(
+            prefs = prefs,
+            defaultEnabled = true,
+            defaultBearerToken = debugToken,
+            defaultLanOptIn = true,
+        )
+        val initial = store.current()
+
+        assertTrue(initial.enabled)
+        assertEquals(debugToken, initial.bearerToken)
+        assertEquals("0.0.0.0", initial.bindHost)
+        assertTrue(initial.lanOptIn)
+        assertEquals(18421, initial.port)
+        assertFalse(initial.allowConfigWrite)
+        assertFalse(initial.allowVirtualDisplayControl)
+        assertTrue(prefs.contains("enabled"))
+        assertTrue(prefs.getBoolean("enabled", false))
+        assertTrue(prefs.contains("lan_opt_in"))
+        assertTrue(prefs.getBoolean("lan_opt_in", false))
+        assertEquals("0.0.0.0", prefs.getString("bind_host", null))
+        assertEquals(debugToken, prefs.getString("bearer_token", null))
+        assertFalse(initial.toString().contains(debugToken))
+        assertTrue(initial.toString().contains(McpTokenCodec.maskToken(debugToken)))
+    }
+
+    @Test
+    fun manualDisableLanPersistsAcrossRestartEvenWhenDefaultLanOptInIsTrue() {
+        val prefs = InMemorySharedPreferences()
+        val debugToken = "2468ace013579bdf".repeat(4)
+
+        val firstStore = McpSettingsStore(
+            prefs = prefs,
+            defaultEnabled = true,
+            defaultBearerToken = debugToken,
+            defaultLanOptIn = true,
+        )
+        assertTrue(firstStore.current().lanOptIn)
+        assertEquals("0.0.0.0", firstStore.current().bindHost)
+
+        firstStore.setLanOptIn(false)
+        assertFalse(firstStore.current().lanOptIn)
+        assertEquals("127.0.0.1", firstStore.current().bindHost)
+
+        val reloadedStore = McpSettingsStore(
+            prefs = prefs,
+            defaultEnabled = true,
+            defaultBearerToken = debugToken,
+            defaultLanOptIn = true,
+        )
+        assertTrue(reloadedStore.current().enabled)
+        assertFalse(reloadedStore.current().lanOptIn)
+        assertEquals("127.0.0.1", reloadedStore.current().bindHost)
+        assertEquals(debugToken, reloadedStore.current().bearerToken)
+    }
+
+    @Test
+    fun manualDisablePersistsAcrossRestartEvenWhenDefaultEnabledIsTrue() {
+        val prefs = InMemorySharedPreferences()
+        val debugToken = "fedcba9876543210".repeat(4)
+
+        val firstStore = McpSettingsStore(
+            prefs = prefs,
+            defaultEnabled = true,
+            defaultBearerToken = debugToken,
+            defaultLanOptIn = true,
+        )
+        assertTrue(firstStore.current().enabled)
+        firstStore.setEnabled(false)
+
+        val reloadedStore = McpSettingsStore(
+            prefs = prefs,
+            defaultEnabled = true,
+            defaultBearerToken = debugToken,
+            defaultLanOptIn = true,
+        )
+        assertFalse(reloadedStore.current().enabled)
+        assertEquals(debugToken, reloadedStore.current().bearerToken)
+        assertEquals("0.0.0.0", reloadedStore.current().bindHost)
+        assertTrue(reloadedStore.current().lanOptIn)
+    }
+
+    @Test
+    fun manualRotateTokenPersistsAcrossRestartWithoutRevertingToDefaultToken() {
+        val prefs = InMemorySharedPreferences()
+        val debugToken = "a1b2c3d4e5f60718".repeat(4)
+
+        val firstStore = McpSettingsStore(
+            prefs = prefs,
+            defaultEnabled = true,
+            defaultBearerToken = debugToken,
+            defaultLanOptIn = true,
+        )
+        assertEquals(debugToken, firstStore.current().bearerToken)
+
+        val rotatedToken = firstStore.rotateToken().bearerToken
+        assertNotEquals(debugToken, rotatedToken)
+        assertTrue(McpTokenCodec.isValidToken(rotatedToken))
+
+        val reloadedStore = McpSettingsStore(
+            prefs = prefs,
+            defaultEnabled = true,
+            defaultBearerToken = debugToken,
+            defaultLanOptIn = true,
+        )
+        assertEquals(rotatedToken, reloadedStore.current().bearerToken)
+        assertNotEquals(debugToken, reloadedStore.current().bearerToken)
+    }
+
+    @Test
+    fun releaseDefaultsAndInvalidDefaultTokensFallBackToDisabledLoopbackAndRandomToken() {
+        val releaseStore = McpSettingsStore(
+            prefs = InMemorySharedPreferences(),
+            defaultEnabled = false,
+            defaultBearerToken = null,
+            defaultLanOptIn = false,
+        )
+        val releaseState = releaseStore.current()
+        assertFalse(releaseState.enabled)
+        assertEquals("127.0.0.1", releaseState.bindHost)
+        assertFalse(releaseState.lanOptIn)
+        assertTrue(McpTokenCodec.isValidToken(releaseState.bearerToken))
+
+        val invalidTokens = listOf(
+            "",
+            "too-short",
+            "A".repeat(64),
+            "g".repeat(64),
+            "0123456789abcdef".repeat(3) + "0123456789abcde!",
+        )
+        for (invalid in invalidTokens) {
+            val store = McpSettingsStore(
+                prefs = InMemorySharedPreferences(),
+                defaultEnabled = false,
+                defaultBearerToken = invalid,
+                defaultLanOptIn = false,
+            )
+            val state = store.current()
+            assertFalse(state.enabled)
+            assertEquals("127.0.0.1", state.bindHost)
+            assertFalse(state.lanOptIn)
+            assertNotEquals(invalid, state.bearerToken)
+            assertTrue(McpTokenCodec.isValidToken(state.bearerToken))
+        }
+
+        // 即使 defaultEnabled=true 且 defaultLanOptIn=true，传入非法默认令牌仍须回退随机合法 64 位小写 hex
+        val debugInvalidTokenStore = McpSettingsStore(
+            prefs = InMemorySharedPreferences(),
+            defaultEnabled = true,
+            defaultBearerToken = "INVALID_TOKEN",
+            defaultLanOptIn = true,
+        )
+        val debugInvalidState = debugInvalidTokenStore.current()
+        assertTrue(debugInvalidState.enabled)
+        assertEquals("0.0.0.0", debugInvalidState.bindHost)
+        assertTrue(debugInvalidState.lanOptIn)
+        assertTrue(McpTokenCodec.isValidToken(debugInvalidState.bearerToken))
+        assertNotEquals(releaseState.bearerToken, debugInvalidState.bearerToken)
+    }
+
     private class InMemorySharedPreferences : SharedPreferences {
         private val data = linkedMapOf<String, Any?>()
 

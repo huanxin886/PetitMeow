@@ -8,13 +8,19 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.BufferedInputStream
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** [McpServerManager] 生命周期、FGS 拒绝降级与急停 JVM 单测。 */
 class McpServerManagerTest {
@@ -72,6 +78,97 @@ class McpServerManagerTest {
         } finally {
             manager.shutdown()
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun setupImmediatelyStartsLanServerAndAuthenticatesDefaultTokenOnColdStart() = runBlocking {
+        val freePort = ServerSocket(0, 1, InetAddress.getByName("0.0.0.0")).use { it.localPort }
+        val debugToken = "1029384756abcdef".repeat(4)
+        val wrongToken = "f".repeat(64)
+        val lanIp = "192.168.10.42"
+
+        // 仅预置随机测试端口，不写入 enabled / lan_opt_in / bind_host / bearer_token，模拟首次冷启路径
+        val prefs = SimplePrefs().apply {
+            edit().putInt("port", freePort).apply()
+        }
+        val store = McpSettingsStore(
+            prefs = prefs,
+            defaultEnabled = true,
+            defaultBearerToken = debugToken,
+            defaultLanOptIn = true,
+        )
+        assertTrue(store.current().enabled)
+        assertEquals(debugToken, store.current().bearerToken)
+        assertEquals("0.0.0.0", store.current().bindHost)
+        assertTrue(store.current().lanOptIn)
+
+        val logs = CopyOnWriteArrayList<String>()
+        val bridge = object : McpForegroundBridge {
+            override fun startForeground(): Boolean = true
+            override fun stopForeground() = Unit
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val manager = McpServerManager(
+            settingsStore = store,
+            registry = CapabilityRegistry(emptyList(), emptyList()),
+            capabilityContext = mockk<CapabilityContext>(relaxed = true),
+            appScope = scope,
+            appVersion = "1.0.0-debug-test",
+            foregroundBridge = bridge,
+            lanAddressProvider = { listOf(lanIp) },
+            logInfo = { logs.add(it) },
+            logWarn = { msg, _ -> logs.add(msg) },
+        )
+        try {
+            manager.setup()
+
+            val runningState = withTimeout(5_000L) {
+                manager.runtimeState.first { it.running }
+            }
+            assertTrue(runningState.running)
+            assertEquals("0.0.0.0", runningState.bindHost)
+            assertTrue(runningState.lanOptIn)
+            assertEquals(freePort, runningState.port)
+
+            // 局域网 Host + 正确默认开发密钥请求 /mcp/v1/health 应立即鉴权成功（200）
+            assertEquals(200, sendHealthRequest(freePort, "$lanIp:$freePort", debugToken))
+
+            // 回环 Host + 正确默认开发密钥同样应鉴权成功（200）
+            assertEquals(200, sendHealthRequest(freePort, "127.0.0.1:$freePort", debugToken))
+
+            // 局域网 Host + 错误令牌必须被 401 拒绝
+            assertEquals(401, sendHealthRequest(freePort, "$lanIp:$freePort", wrongToken))
+
+            // 非本机局域网 IP 的未知 Host 必须被 403 拒绝（Host 白名单仍生效）
+            assertEquals(403, sendHealthRequest(freePort, "192.168.99.99:$freePort", debugToken))
+
+            // 日志中严禁泄漏明文 Token，应包含掩码
+            assertTrue(logs.none { it.contains(debugToken) })
+            assertTrue(logs.any { it.contains(McpTokenCodec.maskToken(debugToken)) })
+        } finally {
+            manager.shutdown()
+            scope.cancel()
+        }
+    }
+
+    private fun sendHealthRequest(port: Int, hostHeader: String, bearerToken: String): Int {
+        Socket("127.0.0.1", port).use { socket ->
+            socket.soTimeout = 5_000
+            val request = buildString {
+                append("GET /mcp/v1/health HTTP/1.1\r\n")
+                append("Host: $hostHeader\r\n")
+                append("Authorization: Bearer $bearerToken\r\n")
+                append("Connection: close\r\n")
+                append("\r\n")
+            }
+            socket.getOutputStream().apply {
+                write(request.toByteArray(StandardCharsets.ISO_8859_1))
+                flush()
+            }
+            val raw = BufferedInputStream(socket.getInputStream()).readBytes()
+            val statusLine = String(raw, StandardCharsets.ISO_8859_1).substringBefore("\r\n")
+            return statusLine.split(' ')[1].toInt()
         }
     }
 

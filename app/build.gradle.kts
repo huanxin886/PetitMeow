@@ -1,3 +1,9 @@
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
+import java.util.Locale
+import java.util.Properties
+
 plugins {
     id("maafw.android.application")
     id("maafw.android.compose")
@@ -8,6 +14,119 @@ plugins {
     alias(libs.plugins.androidx.baselineprofile)
 }
 
+// 必须声明在 android { buildTypes } 之前，确保 Gradle Kotlin 脚本自上而下初始化时已完成赋值
+val mcpDebugTokenRegex = Regex("^[0-9a-f]{64}$")
+val mcpDebugTokenPropertyKey = "petit.mcp.debug.token"
+
+/** 日志脱敏掩码：仅保留前 4 位与后 4 位，严禁在构建日志回显完整密钥。 */
+fun maskMcpToken(token: String): String =
+    if (token.length < 12) "****" else "${token.take(4)}...${token.takeLast(4)}"
+
+/** 校验外部注入或本地持久化的 256-bit 小写十六进制密钥；异常消息绝不回显原值。 */
+fun validateMcpDebugToken(raw: String, source: String): String {
+    val trimmed = raw.trim()
+    if (!mcpDebugTokenRegex.matches(trimmed)) {
+        throw GradleException(
+            "Invalid MCP debug token from $source (length=${trimmed.length}); " +
+                "expected 64-char lowercase hex matching ^[0-9a-f]{64}\$.",
+        )
+    }
+    return trimmed
+}
+
+/** 使用加密安全随机数生成 256-bit（64 位小写 hex）开发期默认密钥。 */
+fun generateMcpDebugToken(): String {
+    val bytes = ByteArray(32)
+    SecureRandom().nextBytes(bytes)
+    val hexDigits = "0123456789abcdef".toCharArray()
+    val out = CharArray(64)
+    for (i in bytes.indices) {
+        val v = bytes[i].toInt() and 0xFF
+        out[i * 2] = hexDigits[v ushr 4]
+        out[i * 2 + 1] = hexDigits[v and 0x0F]
+    }
+    return String(out)
+}
+
+/**
+ * 保留式写入根项目 `local.properties`：避免使用 `Properties.store()` 破坏已有 `sdk.dir`、注释或转义格式。
+ * `local.properties` 已被 `.gitignore` 忽略，不会随 Git 提交外泄。
+ */
+fun persistMcpDebugToken(localPropsFile: File, token: String) {
+    val keyLineRegex = Regex("""^\s*petit\.mcp\.debug\.token\s*[:=].*$""")
+    val entryLine = "$mcpDebugTokenPropertyKey=$token"
+    if (!localPropsFile.exists()) {
+        localPropsFile.writeText(
+            "# Local-only MCP debug bearer token (auto-generated, never commit)\n$entryLine\n",
+            StandardCharsets.UTF_8,
+        )
+        return
+    }
+    val existing = localPropsFile.readText(StandardCharsets.UTF_8)
+    val lineSep = if (existing.contains("\r\n")) "\r\n" else "\n"
+    val lines = existing.split(Regex("\r?\n")).toMutableList()
+    val hadTrailingNewline = existing.endsWith("\n")
+    if (hadTrailingNewline && lines.isNotEmpty() && lines.last().isEmpty()) {
+        lines.removeAt(lines.lastIndex)
+    }
+    val existingIndex = lines.indexOfFirst { keyLineRegex.matches(it) }
+    if (existingIndex >= 0) {
+        lines[existingIndex] = entryLine
+    } else {
+        if (lines.isNotEmpty() && lines.last().isNotBlank()) {
+            lines.add("")
+        }
+        lines.add("# Local-only MCP debug bearer token (auto-generated, never commit)")
+        lines.add(entryLine)
+    }
+    val updated = lines.joinToString(lineSep) + lineSep
+    localPropsFile.writeText(updated, StandardCharsets.UTF_8)
+}
+
+/**
+ * 解析 Debug 构建期 MCP 默认 Bearer Token，优先级：
+ * 1. Gradle property `-PpetitMcpDebugToken`
+ * 2. 环境变量 `PETIT_MCP_DEBUG_TOKEN`
+ * 3. 根项目 `local.properties` 中的 `petit.mcp.debug.token`
+ * 4. 均不存在时自动生成 64 位小写 hex 写入根项目 `local.properties` 复用
+ */
+fun resolveMcpDebugDefaultToken(): Pair<String, String> {
+    providers.gradleProperty("petitMcpDebugToken").orNull
+        ?.takeIf { it.isNotBlank() }
+        ?.let { return validateMcpDebugToken(it, "gradleProperty(-PpetitMcpDebugToken)") to "gradleProperty" }
+
+    providers.environmentVariable("PETIT_MCP_DEBUG_TOKEN").orNull
+        ?.takeIf { it.isNotBlank() }
+        ?.let { return validateMcpDebugToken(it, "env(PETIT_MCP_DEBUG_TOKEN)") to "env" }
+
+    val localPropsFile = rootProject.file("local.properties")
+    if (localPropsFile.isFile) {
+        val props = Properties()
+        localPropsFile.bufferedReader(StandardCharsets.UTF_8).use { props.load(it) }
+        props.getProperty(mcpDebugTokenPropertyKey)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { return validateMcpDebugToken(it, "local.properties($mcpDebugTokenPropertyKey)") to "local.properties" }
+    }
+
+    // 纯 release 构建调用（如 CI assembleRelease）跳过自动生成与写盘，避免产生无关本地文件
+    val requestedTasks = gradle.startParameter.taskNames
+    val isReleaseOnlyInvocation = requestedTasks.isNotEmpty() && requestedTasks.all { task ->
+        val lower = task.lowercase(Locale.ROOT)
+        "release" in lower && "debug" !in lower
+    }
+    if (isReleaseOnlyInvocation) {
+        return "" to "skipped(release-only)"
+    }
+
+    val generated = generateMcpDebugToken()
+    persistMcpDebugToken(localPropsFile, generated)
+    logger.lifecycle(
+        "MCP debug default token auto-generated and saved to local.properties ({})",
+        maskMcpToken(generated),
+    )
+    return generated to "local.properties(auto-generated)"
+}
+
 android {
     namespace = "com.aliothmoon.maafw"
 
@@ -16,6 +135,32 @@ android {
             cmake {
                 arguments += "-DANDROID_STL=c++_shared"
             }
+        }
+        // 安全基线：非 debug 变体（含 release / nonMinifiedRelease / benchmarkRelease）一律禁用默认开启、锁定回环并置空密钥
+        buildConfigField("boolean", "MCP_DEBUG_AUTO_ENABLE", "false")
+        buildConfigField("boolean", "MCP_DEBUG_DEFAULT_LAN_OPT_IN", "false")
+        buildConfigField("String", "MCP_DEBUG_DEFAULT_TOKEN", "\"\"")
+    }
+
+    buildTypes {
+        getByName("debug") {
+            val (mcpToken, mcpTokenSource) = resolveMcpDebugDefaultToken()
+            if (mcpToken.isNotEmpty()) {
+                logger.info(
+                    "MCP debug default token resolved from {} ({})",
+                    mcpTokenSource,
+                    maskMcpToken(mcpToken),
+                )
+            }
+            buildConfigField("boolean", "MCP_DEBUG_AUTO_ENABLE", "true")
+            buildConfigField("boolean", "MCP_DEBUG_DEFAULT_LAN_OPT_IN", "true")
+            buildConfigField("String", "MCP_DEBUG_DEFAULT_TOKEN", "\"$mcpToken\"")
+        }
+        getByName("release") {
+            // 显式锁定 Release 变体：严禁默认开启 MCP、默认开放局域网或注入开发期默认密钥
+            buildConfigField("boolean", "MCP_DEBUG_AUTO_ENABLE", "false")
+            buildConfigField("boolean", "MCP_DEBUG_DEFAULT_LAN_OPT_IN", "false")
+            buildConfigField("String", "MCP_DEBUG_DEFAULT_TOKEN", "\"\"")
         }
     }
 
