@@ -1,4 +1,4 @@
-﻿<#
+<#
 快速迭代通道：编译 agent .so（arm64-v8a + x86_64）+ debug APK，跳过全部测试，一条命令出可装机产物。
 
 用途：改一个常量/阈值就想装机看效果时用它，几十秒到一分钟级。
@@ -207,6 +207,19 @@ if ($Install) {
         throw "su pm install 失败（exit=$pmExit, out=$pmOut）。"
     }
     Start-Sleep -Seconds 2
+    # 缓解 ColorOS 等系统 cgroup v2 freezer 冻结纯后台 FGS；非致命保活，失败仅告警不阻断拉起
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $whitelistOut = (& $Adb shell "su -c 'dumpsys deviceidle whitelist +$appId'" 2>&1 | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "[fast] 加入 Doze 电池白名单失败（非致命，appId=$appId, exit=$LASTEXITCODE, out=$whitelistOut）"
+        }
+    } catch {
+        Write-Warning "[fast] 加入 Doze 电池白名单异常（非致命，appId=$appId）：$($_.Exception.Message)"
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
     & $Adb shell "su -c 'am start-foreground-service -n $appId/com.aliothmoon.maafw.mcp.McpControlBridgeService'" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "拉起 MCP 前台服务失败（appId=$appId, exit=$LASTEXITCODE）。" }
 
