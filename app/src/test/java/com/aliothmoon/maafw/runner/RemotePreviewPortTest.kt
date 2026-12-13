@@ -1,16 +1,22 @@
 package com.aliothmoon.maafw.runner
 
+import android.os.RemoteException
 import android.view.Surface
+import com.aliothmoon.maafw.constant.DisplayMode
 import com.aliothmoon.maafw.privileged.FakePrivilegedService
 import com.aliothmoon.maafw.privileged.FakePrivilegedServicePort
 import com.aliothmoon.maafw.privileged.PrivilegedServiceState
+import com.aliothmoon.maafw.privileged.WatchdogState
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -25,7 +31,12 @@ class RemotePreviewPortTest {
     }
 
     private fun TestScope.port(servicePort: FakePrivilegedServicePort) =
-        RemotePreviewPort(backgroundScope, servicePort, MutableStateFlow(false)).also { runCurrent() }
+        RemotePreviewPort(
+            scope = backgroundScope,
+            servicePort = servicePort,
+            touchPreviewEnabled = MutableStateFlow(false),
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        ).also { runCurrent() }
 
     /** 模拟特权进程换了一个：断开，再带着新的服务面连上 */
     private fun TestScope.reconnect(servicePort: FakePrivilegedServicePort, next: FakePrivilegedService) {
@@ -193,5 +204,76 @@ class RemotePreviewPortTest {
 
         port.detachSurface()
         assertEquals(listOf(true, false, true, false), events)
+    }
+
+    @Test
+    fun `isTargetAliveOnVirtualDisplay guards against absent display and detects live app`() = runTest {
+        // 无虚拟屏时即使 isAppOnVirtualDisplay 默认返 true 也绝不能误判存活
+        val noVdService = object : FakePrivilegedService() {
+            override fun getVirtualDisplayId(): Int = -1
+            override fun isAppOnVirtualDisplay(packageName: String?): Boolean = true
+        }
+        val noVdPort = port(FakePrivilegedServicePort(noVdService))
+        assertFalse(noVdPort.isTargetAliveOnVirtualDisplay("com.miHoYo.Planet"))
+
+        // 活跃虚拟屏上存在可见窗口（含跨服或看门狗就绪）均识别为存活，防止误杀
+        val activeVdService = object : FakePrivilegedService() {
+            var wd = WatchdogState.IDLE.aidlValue
+            var onVd = false
+            override fun getVirtualDisplayId(): Int = 7
+            override fun watchdogState(): Int = wd
+            override fun isAppOnVirtualDisplay(packageName: String?): Boolean = onVd
+        }
+        val activePort = port(FakePrivilegedServicePort(activeVdService))
+        assertFalse(activePort.isTargetAliveOnVirtualDisplay("com.miHoYo.Planet"))
+
+        activeVdService.wd = WatchdogState.READY.aidlValue
+        assertTrue(activePort.isTargetAliveOnVirtualDisplay("com.miHoYo.Planet"))
+
+        activeVdService.wd = WatchdogState.IDLE.aidlValue
+        activeVdService.onVd = true
+        assertTrue(activePort.isTargetAliveOnVirtualDisplay("com.miHoYo.Planet"))
+
+        activeVdService.onVd = false
+        activeVdService.visiblePackages = listOf("com.miHoYo.Planet.bilibili")
+        assertTrue(activePort.isTargetAliveOnVirtualDisplay("com.miHoYo.Planet"))
+    }
+
+    @Test
+    fun `setVirtualDisplayModePrimary and migrateAppToPrimaryDisplay forward and degrade safely on legacy errors`() = runTest {
+        val modes = mutableListOf<Int>()
+        val service = object : FakePrivilegedService() {
+            override fun setVirtualDisplayMode(mode: Int): Boolean {
+                modes += mode
+                return true
+            }
+        }
+        val port = port(FakePrivilegedServicePort(service))
+
+        assertTrue(port.setVirtualDisplayModePrimary())
+        assertEquals(listOf(DisplayMode.PRIMARY), modes)
+
+        assertTrue(port.migrateAppToPrimaryDisplay("  com.miHoYo.Planet  "))
+        assertTrue(port.migrateAppToPrimaryDisplay("   "))
+        assertEquals(listOf("com.miHoYo.Planet", null), service.migrateAppToPrimaryDisplayCalls)
+
+        val legacyErrors: List<Throwable> = listOf(
+            AbstractMethodError("missing AIDL 112"),
+            NoSuchMethodError("missing AIDL 112"),
+            SecurityException("denied"),
+            RemoteException("binder error"),
+        )
+        for (err in legacyErrors) {
+            val failingService = object : FakePrivilegedService() {
+                override fun getVirtualDisplayId(): Int = throw err
+                override fun watchdogState(): Int = throw err
+                override fun setVirtualDisplayMode(mode: Int): Boolean = throw err
+                override fun migrateAppToPrimaryDisplay(packageName: String?): Boolean = throw err
+            }
+            val failingPort = port(FakePrivilegedServicePort(failingService))
+            assertFalse(failingPort.isTargetAliveOnVirtualDisplay("com.miHoYo.Planet"))
+            assertFalse(failingPort.setVirtualDisplayModePrimary())
+            assertFalse(failingPort.migrateAppToPrimaryDisplay("com.miHoYo.Planet"))
+        }
     }
 }

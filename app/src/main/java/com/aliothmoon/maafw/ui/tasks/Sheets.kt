@@ -26,7 +26,6 @@ import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -359,8 +358,6 @@ fun TaskOptionSheet(
     /** 「从此处运行」：只跑这一条及其后的任务；不可起跑或这条没勾选时置灰 */
     canRunFromHere: Boolean,
     onRunFromHere: () -> Unit,
-    /** 前台模式灰显但仍可点，对齐启停条：点了由 SessionViewModel 拦下并给提示 */
-    foregroundBlocked: Boolean = false,
     groupLabel: String? = null,
     groupTone: MaaTone? = null,
     executionModeBadge: TaskExecutionModeBadge? = null,
@@ -392,14 +389,6 @@ fun TaskOptionSheet(
             MaaButton(
                 onClick = onRunFromHere,
                 enabled = canRunFromHere,
-                colors = if (foregroundBlocked) {
-                    ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
-                        contentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-                    )
-                } else {
-                    ButtonDefaults.buttonColors()
-                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(

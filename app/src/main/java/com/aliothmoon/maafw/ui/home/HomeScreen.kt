@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.WarningAmber
 import com.aliothmoon.maafw.accessibility.ScreenCaptureSession
 import com.aliothmoon.maafw.ui.calibration.CalibrationActivity
 import com.aliothmoon.maafw.privileged.RemoteAccessCoordinator
@@ -67,6 +68,7 @@ import com.aliothmoon.maafw.domain.OverlayControlMode
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.ResolvedEnvironment
 import com.aliothmoon.maafw.domain.RunMode
+import com.aliothmoon.maafw.domain.isPrivileged
 import com.aliothmoon.maafw.privileged.SystemPermission
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.privileged.PrivilegedServiceState
@@ -95,6 +97,7 @@ import com.aliothmoon.maafw.ui.components.cardRowClickable
 import com.aliothmoon.maafw.ui.components.MaaDiagnosticList
 import com.aliothmoon.maafw.ui.components.MaaInfoRow
 import com.aliothmoon.maafw.ui.components.MaaLabeledControlRow
+import com.aliothmoon.maafw.ui.components.MaaPromptDialog
 import com.aliothmoon.maafw.ui.components.MaaSingleChoiceFlow
 import com.aliothmoon.maafw.ui.components.MaaSwitch
 import com.aliothmoon.maafw.settings.SettingsIntent
@@ -164,6 +167,22 @@ fun HomeScreen(
             ServiceActionButtons(state, onIntent)
             ProjectDiagnosticsCard(state)
         }
+    }
+
+    // 关后台开关检测到后台虚拟屏仍有存活游戏时弹出轻量二选一确认，绝不静默杀屏
+    state.pendingForegroundSwitchDialog?.let {
+        MaaPromptDialog(
+            title = stringResource(R.string.foreground_switch_dialog_title),
+            message = stringResource(R.string.foreground_switch_dialog_message),
+            icon = Icons.Outlined.WarningAmber,
+            confirmText = stringResource(R.string.foreground_switch_action_migrate),
+            onConfirm = { onIntent(SessionIntent.ConfirmForegroundSwitchMigrate) },
+            neutralText = stringResource(R.string.foreground_switch_action_keep_only),
+            onNeutralClick = { onIntent(SessionIntent.ConfirmForegroundSwitchKeepOnly) },
+            dismissText = stringResource(R.string.dialog_cancel),
+            onDismissRequest = { onIntent(SessionIntent.DismissForegroundSwitchDialog) },
+            dismissOnOutsideClick = true,
+        )
     }
 }
 
@@ -861,15 +880,18 @@ private fun RunModeCard(state: SessionUiState, onIntent: (SessionIntent) -> Unit
     if (BuildConfig.MAFW_FOREGROUND_ALLOWED) {
         SettingSearchTarget(SettingAnchors.RUN_MODE) { RunModeSwitchCard(state, onIntent) }
     }
-    // 这两张卡只有前台用得上；后台模式在自己建的虚拟屏上跑，主屏尺寸与控制层都不相干
+    // 控制层用于前台运行；强改 16:9 仅作为特权后端可选兼容工具保留
     if (state.runMode == RunMode.FOREGROUND) {
-        SettingSearchTarget(SettingAnchors.FOREGROUND_RESOLUTION) { ForegroundResolutionCard(onIntent) }
+        if (state.remoteAccess.configuredBackend.isPrivileged) {
+            SettingSearchTarget(SettingAnchors.FOREGROUND_RESOLUTION) { ForegroundResolutionCard(onIntent) }
+        }
         SettingSearchTarget(SettingAnchors.OVERLAY_MODE) { OverlayModeCard(state, onIntent) }
     }
 }
 
 @Composable
 private fun RunModeSwitchCard(state: SessionUiState, onIntent: (SessionIntent) -> Unit) {
+    val accessibilityOnly = state.remoteAccess.configuredBackend == RemoteBackend.ACCESSIBILITY
     MaaCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -894,7 +916,7 @@ private fun RunModeSwitchCard(state: SessionUiState, onIntent: (SessionIntent) -
                 )
                 MaaSwitch(
                     checked = state.runMode == RunMode.BACKGROUND,
-                    enabled = !state.configurationLocked,
+                    enabled = !state.configurationLocked && !accessibilityOnly,
                     onCheckedChange = { background ->
                         onIntent(
                             SessionIntent.SetRunMode(
@@ -904,6 +926,13 @@ private fun RunModeSwitchCard(state: SessionUiState, onIntent: (SessionIntent) -
                     },
                 )
             }
+        }
+        if (accessibilityOnly) {
+            Text(
+                text = stringResource(R.string.run_mode_accessibility_foreground_only_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -957,7 +986,7 @@ private fun OverlayModeCard(state: SessionUiState, onIntent: (SessionIntent) -> 
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        // 点了先过校验（后端 + 主屏比例），过了也只给一句「还没做好」
+        // 打开悬浮控制层（按当前后端校验权限并直接放行非 16:9 屏幕）
         MaaOutlinedButton(
             onClick = { onIntent(SessionIntent.ShowOverlay) },
             modifier = Modifier.fillMaxWidth(),

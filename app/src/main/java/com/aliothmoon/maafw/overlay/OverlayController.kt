@@ -14,12 +14,15 @@ import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import android.widget.Toast
+import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.MainActivity
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.ui.calibration.CalibrationActivity
 import com.aliothmoon.maafw.calibration.CalibrationCapturer
 import com.aliothmoon.maafw.calibration.CaptureMode
+import com.aliothmoon.maafw.domain.EffectiveRunModeResolver
 import com.aliothmoon.maafw.domain.OverlayControlMode
+import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.overlay.border.BorderOverlayManager
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
@@ -51,6 +54,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -105,7 +110,7 @@ class OverlayController(
     fun setup() {
         context.registerComponentCallbacks(configCallback)
         scope.launch {
-            appSettings.runMode.collect { mode ->
+            effectiveRunModeFlow().collect { mode ->
                 when (mode) {
                     RunMode.FOREGROUND -> {
                         install()
@@ -125,6 +130,18 @@ class OverlayController(
             appSettings.overlayControlMode.collect { applyMode(it) }
         }
     }
+
+    internal fun effectiveRunModeFlow(): Flow<RunMode> = combine(
+        appSettings.runMode,
+        sessionViewModel.uiState.map { it.remoteAccess.configuredBackend }.distinctUntilChanged(),
+    ) { requested, backend ->
+        resolveOverlayEffectiveRunMode(requested, backend)
+    }.distinctUntilChanged()
+
+    internal fun currentEffectiveRunMode(): RunMode = resolveOverlayEffectiveRunMode(
+        requested = appSettings.runMode.value,
+        backend = sessionViewModel.uiState.value.remoteAccess.configuredBackend,
+    )
 
     // ── 执行态 ──
 
@@ -327,12 +344,15 @@ class OverlayController(
 
     // ── 显隐 ──
 
-    /** 由 UI 显式开启；不自动开是因为悬浮窗要盖住别人的画面，得用户点头 */
+    /** 由 UI 显式开启；统一按有效运行模式放行并就地兜底装窗，消除切无障碍或 DataStore 瞬时竞态导致悬浮球不显示 */
     fun show() {
-        if (appSettings.runMode.value != RunMode.FOREGROUND) {
+        if (currentEffectiveRunMode() != RunMode.FOREGROUND) {
             Timber.w("Not in foreground mode; ignoring control overlay show request")
             return
         }
+        install()
+        configCallback.onConfigurationChanged(context.resources.configuration)
+        observePhase()
         _isActive.value = true
         when (currentMode) {
             OverlayControlMode.ACCESSIBILITY -> {
@@ -458,3 +478,17 @@ class OverlayController(
         const val BALL_TAG = "maafw_overlay_ball"
     }
 }
+
+/**
+ * 悬浮控制层的有效运行模式解析：统一复用 [EffectiveRunModeResolver]，
+ * 保证无障碍后端切回或 DataStore 尚未同步落盘时不会错误拒绝显示控制层。
+ */
+internal fun resolveOverlayEffectiveRunMode(
+    requested: RunMode,
+    backend: RemoteBackend,
+    foregroundAllowed: Boolean = BuildConfig.MAFW_FOREGROUND_ALLOWED,
+): RunMode = EffectiveRunModeResolver.resolve(
+    requested = requested,
+    backend = backend,
+    foregroundAllowed = foregroundAllowed,
+)

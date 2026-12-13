@@ -1,12 +1,19 @@
 package com.aliothmoon.maafw.runner
 
+import android.os.RemoteException
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.Surface
 import com.aliothmoon.maafw.ITouchEventCallback
+import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.RemoteService
+import com.aliothmoon.maafw.constant.DisplayMode
+import com.aliothmoon.maafw.privileged.DISPLAY_CALL_TIMEOUT_MS
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.privileged.PrivilegedServiceState
+import com.aliothmoon.maafw.privileged.WatchdogState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -15,6 +22,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -67,6 +76,24 @@ interface PreviewPort {
     fun touchDown(x: Int, y: Int, contact: Int)
     fun touchMove(x: Int, y: Int, contact: Int)
     fun touchUp(x: Int, y: Int, contact: Int)
+
+    /**
+     * 探测后台虚拟屏上是否有存活的目标应用（或任意活跃应用），用于关后台开关零误杀与前台起跑前热迁决策。
+     * 特权进程未连接、无活跃虚拟屏或旧远端不支持时安全返回 false。
+     */
+    suspend fun isTargetAliveOnVirtualDisplay(packageName: String? = null): Boolean = false
+
+    /**
+     * 通知特权侧将显示模式切回主屏（[DisplayMode.PRIMARY]）并释放空虚拟屏。
+     * 仅在已确认虚拟屏无存活游戏时调用；异常或旧远端安全降级返回 false。
+     */
+    suspend fun setVirtualDisplayModePrimary(): Boolean = false
+
+    /**
+     * 调用特权 AIDL 112 将后台虚拟屏中存活的目标应用无损迁回主屏 Display #0 并拆除空虚拟屏。
+     * 对旧远端缺失方法或权限/IPC 异常优雅降级返回 false。
+     */
+    suspend fun migrateAppToPrimaryDisplay(packageName: String? = null): Boolean = false
 }
 
 /**
@@ -86,6 +113,7 @@ class RemotePreviewPort(
     private val servicePort: PrivilegedServicePort,
     private val touchPreviewEnabled: StateFlow<Boolean>,
     private val onPreviewActiveChanged: (Boolean) -> Unit = {},
+    private val ioDispatcher: CoroutineDispatcher? = null,
 ) : PreviewPort {
 
     private val current = AtomicReference<Surface?>(null)
@@ -167,6 +195,79 @@ class RemotePreviewPort(
 
     override fun touchUp(x: Int, y: Int, contact: Int) = withService { it.touchUp(x, y, contact) }
 
+    override suspend fun isTargetAliveOnVirtualDisplay(packageName: String?): Boolean {
+        val service = servicePort.serviceOrNull() ?: return false
+        val normalizedPkg = packageName?.trim()?.takeIf(String::isNotEmpty)
+        return withTimeoutOrNull(VIRTUAL_DISPLAY_QUERY_TIMEOUT_MS) {
+            withContext(ioDispatcher ?: MaaDispatchers.IO) {
+                val vdId = callLegacySafe("getVirtualDisplayId") { service.virtualDisplayId }
+                if (vdId != null && vdId <= 0) return@withContext false
+
+                val watchdog = callLegacySafe("watchdogState") { service.watchdogState() }
+                if (watchdog == WatchdogState.WATCHING.aidlValue || watchdog == WatchdogState.READY.aidlValue) {
+                    return@withContext true
+                }
+                // 旧远端不支持 getVirtualDisplayId 时仅采信看门狗态，避免无屏时 isAppOnVirtualDisplay 误返 true
+                if (vdId == null) return@withContext false
+
+                if (normalizedPkg != null) {
+                    val onVd = callLegacySafe("isAppOnVirtualDisplay") {
+                        service.isAppOnVirtualDisplay(normalizedPkg)
+                    }
+                    if (onVd == true) return@withContext true
+                }
+                // 宁可多问一次二选一也绝不误杀：虚拟屏上仍有可见窗口（如跨服游戏）即视为存活
+                val visible = callLegacySafe("getVisiblePackages") { service.getVisiblePackages(vdId) }
+                visible?.any { it.isNotBlank() } == true
+            }
+        } ?: false
+    }
+
+    override suspend fun setVirtualDisplayModePrimary(): Boolean {
+        val service = servicePort.serviceOrNull() ?: return false
+        return withTimeoutOrNull(VIRTUAL_DISPLAY_QUERY_TIMEOUT_MS) {
+            withContext(ioDispatcher ?: MaaDispatchers.IO) {
+                callLegacySafe("setVirtualDisplayMode(PRIMARY)") {
+                    service.setVirtualDisplayMode(DisplayMode.PRIMARY)
+                } == true
+            }
+        } ?: false
+    }
+
+    override suspend fun migrateAppToPrimaryDisplay(packageName: String?): Boolean {
+        val service = servicePort.serviceOrNull() ?: return false
+        val normalizedPkg = packageName?.trim()?.takeIf(String::isNotEmpty)
+        return withTimeoutOrNull(DISPLAY_CALL_TIMEOUT_MS) {
+            withContext(ioDispatcher ?: MaaDispatchers.IO) {
+                callLegacySafe("migrateAppToPrimaryDisplay") {
+                    service.migrateAppToPrimaryDisplay(normalizedPkg)
+                } == true
+            }
+        } ?: false
+    }
+
+    /** 统一兜底旧特权进程未升级新 AIDL 或权限/IPC 失败场景，保留协程取消传播 */
+    private inline fun <T> callLegacySafe(name: String, block: () -> T): T? = try {
+        block()
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (e: AbstractMethodError) {
+        Timber.w(e, "%s unavailable on legacy remote service", name)
+        null
+    } catch (e: NoSuchMethodError) {
+        Timber.w(e, "%s unavailable on legacy remote service", name)
+        null
+    } catch (e: SecurityException) {
+        Timber.w(e, "%s rejected by security policy", name)
+        null
+    } catch (e: RemoteException) {
+        Timber.w(e, "%s binder call failed", name)
+        null
+    } catch (t: Throwable) {
+        Timber.w(t, "%s failed unexpectedly", name)
+        null
+    }
+
     /** 手动触摸是 oneway，发不出去就算了；预览本来就是尽力而为 */
     private inline fun withService(action: (RemoteService) -> Unit) {
         val service = servicePort.serviceOrNull() ?: return
@@ -242,5 +343,9 @@ class RemotePreviewPort(
                 if (_markers.value.isEmpty()) break
             }
         }
+    }
+
+    private companion object {
+        const val VIRTUAL_DISPLAY_QUERY_TIMEOUT_MS = 5_000L
     }
 }

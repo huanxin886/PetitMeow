@@ -834,7 +834,7 @@
 
     <!-- 前台模式：主屏分辨率与操作面板 -->
     <string name="foreground_resolution_title">屏幕分辨率</string>
-    <string name="foreground_resolution_hint">前台模式在主屏上直接操作，需要 16:9 的画面比例。改动会影响整个系统，用完记得重置</string>
+    <string name="foreground_resolution_hint">可选兼容工具：前台模式已原生适配各类屏幕比例，仅在个别设备画面异常时手动调整为 16:9。改动会影响整个系统，用完记得重置</string>
     <string name="foreground_resolution_apply">修改分辨率</string>
     <string name="foreground_resolution_reset">重置分辨率</string>
     <string name="foreground_resolution_applied">已改为 %1$s</string>
@@ -844,6 +844,17 @@
     <string name="foreground_resolution_too_small">屏幕 %1$s 太小，放不下 16:9 的画面</string>
     <string name="foreground_resolution_required">当前屏幕比例不是 16:9，请先点「修改分辨率」</string>
     <string name="foreground_service_required">请先连接 Shizuku 或 Root 后端</string>
+    <string name="foreground_overlay_permission_required">请先授予悬浮窗权限，确保切到游戏前台后随时可以停止任务</string>
+    <string name="foreground_screen_capture_required">请先授予屏幕录制权限以开始前台运行</string>
+    <string name="foreground_switch_dialog_title">检测到后台虚拟屏中有游戏正在运行</string>
+    <string name="foreground_switch_dialog_message">直接关闭虚拟屏会导致当前游戏进程退出。你可以把游戏无损迁回主屏并关闭虚拟屏，或仅切换为前台模式暂保留虚拟屏内的游戏。</string>
+    <string name="foreground_switch_action_migrate">迁回主屏并关闭虚拟屏</string>
+    <string name="foreground_switch_action_keep_only">仅切换为前台模式</string>
+    <string name="foreground_switch_kept_only_notice">已切换为前台模式，虚拟屏中的游戏暂保留，切回主屏或开始任务时将自动迁回</string>
+    <string name="preview_action_migrate_primary">切回主屏手操</string>
+    <string name="msg_migrated_to_primary_manual">已将游戏切回主屏，可直接手动操作</string>
+    <string name="msg_migrate_to_primary_failed">切回主屏失败，请检查特权服务状态或手动切回游戏</string>
+    <string name="run_mode_accessibility_foreground_only_hint">无障碍后端仅支持前台主屏运行</string>
 
     <!-- 设置页「通知」分组入口 -->
     <string name="settings_section_notification">通知</string>

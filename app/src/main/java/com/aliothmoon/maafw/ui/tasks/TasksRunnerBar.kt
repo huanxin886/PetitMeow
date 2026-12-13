@@ -1,5 +1,11 @@
 package com.aliothmoon.maafw.ui.tasks
 
+import android.app.Activity
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.aliothmoon.maafw.accessibility.ScreenCaptureSession
+import com.aliothmoon.maafw.privileged.RemoteAccessCoordinator
 import com.aliothmoon.maafw.settings.search.SettingAnchors
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
 import androidx.compose.foundation.BorderStroke
@@ -34,11 +40,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -47,8 +58,10 @@ import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.isBusy
+import com.aliothmoon.maafw.session.PendingScreenCaptureStart
 import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.SessionUiState
+import com.aliothmoon.maafw.session.TaskSurface
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.ui.components.MaaButton
@@ -72,6 +85,42 @@ internal fun RunnerToggleButton(
     onToggleQuickOptions: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    var activeCaptureRequest by remember { mutableStateOf<PendingScreenCaptureStart?>(null) }
+    val projectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val pending = activeCaptureRequest
+        activeCaptureRequest = null
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            ScreenCaptureSession.storeConsent(result.resultCode, result.data)
+            RemoteAccessCoordinator.refresh()
+            onIntent(SessionIntent.RefreshPermissions)
+            Toast.makeText(context, R.string.accessibility_capture_granted, Toast.LENGTH_SHORT).show()
+            // 拿到 MediaProjection 授权后无缝续跑刚才的「开始任务 / 从此处运行」请求
+            onIntent(
+                SessionIntent.Start(
+                    surface = TaskSurface.InApp,
+                    acknowledged = pending?.acknowledged.orEmpty(),
+                    startFromInstanceId = pending?.startFromInstanceId,
+                ),
+            )
+        } else {
+            Toast.makeText(context, R.string.msg_backend_accessibility_capture_denied, Toast.LENGTH_SHORT).show()
+        }
+    }
+    LaunchedEffect(state.pendingScreenCaptureStart) {
+        val request = state.pendingScreenCaptureStart ?: return@LaunchedEffect
+        activeCaptureRequest = request
+        onIntent(SessionIntent.ConsumeScreenCaptureStart(request.requestId))
+        runCatching {
+            projectionLauncher.launch(ScreenCaptureSession.createConsentIntent(context))
+        }.onFailure {
+            activeCaptureRequest = null
+            Toast.makeText(context, R.string.msg_backend_accessibility_capture_denied, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     val phase = state.runner.phase
     Row(
         modifier = modifier,
@@ -93,19 +142,9 @@ internal fun RunnerToggleButton(
                 )
             }
         } else {
-            // 前台模式灰显但仍可点：点了走 Start，由 SessionViewModel 拦下并给提示
-            val foregroundBlocked = state.runMode == RunMode.FOREGROUND
             MaaButton(
                 onClick = { onIntent(SessionIntent.Start()) },
                 enabled = state.canStart,
-                colors = if (foregroundBlocked) {
-                    ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
-                        contentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-                    )
-                } else {
-                    ButtonDefaults.buttonColors()
-                },
                 modifier = toggleModifier,
             ) {
                 Text(stringResource(R.string.runner_start))

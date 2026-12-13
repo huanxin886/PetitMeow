@@ -2,7 +2,9 @@ package com.aliothmoon.maafw.session
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.config.ConfigurationResolver
+import com.aliothmoon.maafw.config.GameServerPackageResolver
 import com.aliothmoon.maafw.config.UserConfigurationStore
 import com.aliothmoon.maafw.config.passwordFields
 import com.aliothmoon.maafw.config.withPasswordFieldsMarked
@@ -13,6 +15,7 @@ import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.domain.ConfiguredTask
 import com.aliothmoon.maafw.domain.Diagnostic
 import com.aliothmoon.maafw.domain.DiagnosticSeverity
+import com.aliothmoon.maafw.domain.EffectiveRunModeResolver
 import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.domain.duplicateTask
 import com.aliothmoon.maafw.domain.renameTask
@@ -22,6 +25,7 @@ import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.domain.duplicate
+import com.aliothmoon.maafw.domain.isPrivileged
 import com.aliothmoon.maafw.privileged.AuthAndPiErrorCodes
 import com.aliothmoon.maafw.privileged.DISPLAY_CALL_TIMEOUT_MS
 import com.aliothmoon.maafw.privileged.DisplaySizeGateway
@@ -108,6 +112,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.time.Duration.Companion.seconds
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /** app 设置的一次快照；combine 的元数上限是 5，几项设置得先并成一个 */
 private data class SettingsSnapshot(
@@ -216,6 +221,13 @@ class SessionViewModel(
     /** 失效的 resource 选择写回 null 后 Resolver 不再报，这条提示只留在本进程里，重开即丢 */
     private val staleResourceNotice = MutableStateFlow<Diagnostic?>(null)
 
+    /** 关后台开关检测到虚拟屏游戏存活时的二选一确认框状态 */
+    private val pendingForegroundSwitchDialog = MutableStateFlow<ForegroundSwitchDialogState?>(null)
+
+    /** 无障碍一键前台起跑缺录屏授权时的续跑请求状态 */
+    private val pendingScreenCaptureStart = MutableStateFlow<PendingScreenCaptureStart?>(null)
+    private val screenCaptureRequestSeq = AtomicLong(0L)
+
     val uiState: StateFlow<SessionUiState> = combine(
         projectRepository.state,
         configurationStore.data,
@@ -235,6 +247,12 @@ class SessionViewModel(
             } else {
                 base.copy(sessionDiagnostics = listOf(notice) + base.sessionDiagnostics)
             }
+        }
+        .combine(pendingForegroundSwitchDialog) { base, dialog ->
+            base.copy(pendingForegroundSwitchDialog = dialog)
+        }
+        .combine(pendingScreenCaptureStart) { base, capture ->
+            base.copy(pendingScreenCaptureStart = capture)
         }
         .stateIn(
             scope = viewModelScope,
@@ -291,6 +309,7 @@ class SessionViewModel(
 
     private var reinstallJob: Job? = null
     private var closeTargetJob: Job? = null
+    private var migrateJob: Job? = null
     private var startJob: Job? = null
 
     /** 运行中到的语言切换；这一轮结束时补重载，否则 PI 文案停在旧语言直到进程重启 */
@@ -406,6 +425,15 @@ class SessionViewModel(
         }
     }
 
+    private fun effectiveRunMode(
+        requested: RunMode = appSettings.runMode.value,
+        backend: RemoteBackend = permissionGateway.state.value.configuredBackend,
+    ): RunMode = EffectiveRunModeResolver.resolve(
+        requested = requested,
+        backend = backend,
+        foregroundAllowed = BuildConfig.MAFW_FOREGROUND_ALLOWED,
+    )
+
     private fun buildUiState(
         project: ProjectState,
         config: UserConfiguration,
@@ -413,7 +441,7 @@ class SessionViewModel(
         privileged: PrivilegedSnapshot,
         settings: SettingsSnapshot,
     ): SessionUiState {
-        val runMode = settings.runMode
+        val runMode = effectiveRunMode(settings.runMode, privileged.access.configuredBackend)
         val base = SessionUiState(
             projectState = project,
             runner = runner,
@@ -468,7 +496,8 @@ class SessionViewModel(
             environment = session.environment,
             sessionDiagnostics = session.diagnostics,
             patrolRunSummaries = patrolSummaries,
-            previewResolution = settings.resolutionPreset.resolution,
+            // 前台模式无后台虚拟屏画面，置 null 避免误挂载虚拟屏 SurfaceView 与纯预览 FPS 轮询
+            previewResolution = if (runMode == RunMode.BACKGROUND) settings.resolutionPreset.resolution else null,
         )
     }
 
@@ -729,7 +758,29 @@ class SessionViewModel(
 
             // 运行模式在 prepare 阶段读一次就固定，运行中改会让这轮的屏与下轮的判定对不上
             is SessionIntent.SetRunMode -> guarded {
-                appSettings.setRunMode(intent.mode)
+                handleSetRunMode(intent.mode)
+            }
+
+            SessionIntent.ConfirmForegroundSwitchMigrate -> guarded {
+                confirmForegroundSwitchMigrate()
+            }
+
+            SessionIntent.ConfirmForegroundSwitchKeepOnly -> guarded {
+                confirmForegroundSwitchKeepOnly()
+            }
+
+            SessionIntent.DismissForegroundSwitchDialog -> {
+                pendingForegroundSwitchDialog.value = null
+            }
+
+            SessionIntent.MigrateToPrimaryForManualPlay -> guarded {
+                launchMigrateToPrimaryForManualPlay()
+            }
+
+            is SessionIntent.ConsumeScreenCaptureStart -> {
+                if (pendingScreenCaptureStart.value?.requestId == intent.requestId) {
+                    pendingScreenCaptureStart.value = null
+                }
             }
 
             is SessionIntent.SetOverlayControlMode -> guarded {
@@ -857,7 +908,7 @@ class SessionViewModel(
     }
 
     private suspend fun captureVirtualDisplay() {
-        if (appSettings.runMode.value != RunMode.BACKGROUND) {
+        if (effectiveRunMode() != RunMode.BACKGROUND) {
             emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.msg_screenshot_failed)))
             return
         }
@@ -975,20 +1026,125 @@ class SessionViewModel(
     }
 
     /**
-     * 打开控制层前的两道闸：特权后端连上了没、主屏比例合不合
-     *
-     * 校验放在这里而不是 `OverlayController`：那一层只管挂窗口，判不出「该不该挂」；
-     * 而且拦下之后要给的是可操作的提示（去改分辨率），那是 UI 层的事
+     * 解析目标游戏包名：优先采用特权看门狗已锁定的活跃包名，其次解析用户配置（官服/B服/国际服/自定义）。
+     */
+    private suspend fun resolveTargetGamePackage(): String {
+        val watchdogPkg = servicePort.callWithTimeout(WATCHDOG_PKG_TIMEOUT) { it.watchdogTargetPackage() }
+        val userConfig = runCatching { configurationStore.data.first() }.getOrNull()
+        return GameServerPackageResolver.resolveActiveTargetPackage(
+            watchdogPackage = watchdogPkg,
+            userConfig = userConfig,
+        )
+    }
+
+    /**
+     * 切换运行模式（零误杀约束）：
+     * - 切回 BACKGROUND 仅落盘，不触碰主屏；
+     * - 无障碍后端恒为 FOREGROUND，忽略无效切后台请求；
+     * - 切回 FOREGROUND 时若特权侧虚拟屏有存活游戏，弹出二选一确认框，绝不静默杀屏；
+     * - 若无存活游戏，静默保存 FOREGROUND 并通知远端切 DisplayMode.PRIMARY 释放空屏。
+     */
+    private suspend fun handleSetRunMode(requestedMode: RunMode) {
+        val backend = permissionGateway.state.value.configuredBackend
+        val resolvedMode = effectiveRunMode(requestedMode, backend)
+        if (requestedMode == RunMode.BACKGROUND && resolvedMode == RunMode.FOREGROUND) {
+            pendingForegroundSwitchDialog.value = null
+            appSettings.setRunMode(RunMode.FOREGROUND)
+            return
+        }
+        if (resolvedMode == RunMode.BACKGROUND) {
+            pendingForegroundSwitchDialog.value = null
+            appSettings.setRunMode(RunMode.BACKGROUND)
+            return
+        }
+        if (!backend.isPrivileged || servicePort.serviceOrNull() == null) {
+            pendingForegroundSwitchDialog.value = null
+            appSettings.setRunMode(RunMode.FOREGROUND)
+            return
+        }
+        val targetPkg = resolveTargetGamePackage()
+        if (previewPort.isTargetAliveOnVirtualDisplay(targetPkg)) {
+            pendingForegroundSwitchDialog.value = ForegroundSwitchDialogState(targetPackage = targetPkg)
+            return
+        }
+        pendingForegroundSwitchDialog.value = null
+        appSettings.setRunMode(RunMode.FOREGROUND)
+        previewPort.setVirtualDisplayModePrimary()
+    }
+
+    private suspend fun confirmForegroundSwitchMigrate() {
+        val dialog = pendingForegroundSwitchDialog.value
+        pendingForegroundSwitchDialog.value = null
+        appSettings.setRunMode(RunMode.FOREGROUND)
+        launchMigrateToPrimary(preferredPackage = dialog?.targetPackage)
+    }
+
+    private suspend fun confirmForegroundSwitchKeepOnly() {
+        pendingForegroundSwitchDialog.value = null
+        appSettings.setRunMode(RunMode.FOREGROUND)
+        emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.foreground_switch_kept_only_notice)))
+    }
+
+    private fun launchMigrateToPrimaryForManualPlay() {
+        val backend = permissionGateway.state.value.configuredBackend
+        if (!backend.isPrivileged || servicePort.serviceOrNull() == null) {
+            emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.foreground_service_required)))
+            return
+        }
+        launchMigrateToPrimary(preferredPackage = null)
+    }
+
+    /** 热迁回主屏涉及跨进程校验等待，脱离 intent 串行通道防阻塞停止操作；连点只跑一次 */
+    private fun launchMigrateToPrimary(preferredPackage: String?) {
+        if (migrateJob?.isActive == true) return
+        migrateJob = viewModelScope.launch {
+            val targetPkg = preferredPackage?.takeIf(String::isNotBlank) ?: resolveTargetGamePackage()
+            val migrated = previewPort.migrateAppToPrimaryDisplay(targetPkg)
+            val messageRes = if (migrated) {
+                R.string.msg_migrated_to_primary_manual
+            } else {
+                R.string.msg_migrate_to_primary_failed
+            }
+            emitEffect(SessionEffect.ShowMessage(uiTextOf(messageRes)))
+        }
+    }
+
+    /**
+     * 校验悬浮窗权限（SYSTEM_ALERT_WINDOW）：前台模式切至游戏后必须保留随时停止入口。
+     * 特权后端已连时先尝试代授，不成再引导去系统授权页。
+     */
+    private suspend fun ensureOverlayPermission(canQuickGrant: Boolean): Boolean {
+        if (permissionGateway.systemPermissions.value.overlay) return true
+        if (canQuickGrant && permissionGateway.quickGrant(SystemPermission.Overlay)) return true
+        emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.foreground_overlay_permission_required)))
+        emitEffect(SessionEffect.RequestSystemPermission(SystemPermission.Overlay))
+        return false
+    }
+
+    /**
+     * 打开控制层前的按后端前置校验：
+     * - 无障碍后端无需特权服务连接，仅校验无障碍服务与悬浮窗权限；
+     * - Root / Shizuku 校验特权连接与悬浮窗权限；
+     * - 已移除过时的 16:9 比例强拦，20:9 / 折叠屏由 C++ CoordMapper 与 PETIT_SAFE_INSETS 原生适配。
      */
     private suspend fun openControlOverlay() {
+        permissionGateway.refresh()
+        val backend = permissionGateway.state.value.configuredBackend
+        if (backend == RemoteBackend.ACCESSIBILITY) {
+            if (!permissionGateway.state.value.accessibilityAvailable) {
+                emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.msg_backend_accessibility_not_enabled)))
+                emitEffect(SessionEffect.RequestSystemPermission(SystemPermission.Accessibility))
+                return
+            }
+            if (!ensureOverlayPermission(canQuickGrant = false)) return
+            emitEffect(SessionEffect.ShowOverlay)
+            return
+        }
         if (permissionGateway.serviceState.value != PrivilegedServiceState.Connected) {
             emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.foreground_service_required)))
             return
         }
-        if (!displaySize.isAspectSupported()) {
-            emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.foreground_resolution_required)))
-            return
-        }
+        if (!ensureOverlayPermission(canQuickGrant = true)) return
         emitEffect(SessionEffect.ShowOverlay)
     }
 
@@ -1025,15 +1181,55 @@ class SessionViewModel(
     }
 
     /**
-     * 发起本身在 [RunLauncher]（进程级，定时触发共用同一条）；这里只把结局翻成 UI 消息
+     * 发起本身在 [RunLauncher]（进程级，定时触发共用同一条）；这里完成前台起跑闭环并把结局翻成 UI 消息。
      *
-     * 前台拦截分两层：这里拦应用内入口（前台模式没有应用内的预览环境），
-     * ForegroundModePrecheck 拦定时（没人看着的那轮不占主屏）；悬浮窗手动放行
+     * 应用内前台起跑闭环（仅有效 FOREGROUND 下触发，绝不影响后台隔离铁律）：
+     * 1. 校验 SYSTEM_ALERT_WINDOW（缺失引导授权，确保随时有停止入口）；
+     * 2. 无障碍后端校验无障碍服务已连接与 MediaProjection 录屏授权（缺录屏则通知任务页拉起授权并续跑）；
+     * 3. 拉起 OverlayController.show() 挂载控制入口；
+     * 4. Root / Shizuku 若检测到目标游戏仍在后台虚拟屏存活，先无损热迁回 Display #0（失败安全降级）再开跑。
+     * 定时触发的前台防打扰护栏仍由 ForegroundModePrecheck 守住。
      */
     private suspend fun start(surface: TaskSurface, acknowledged: Set<ConfirmToken>, startFromInstanceId: String?) {
-        if (surface == TaskSurface.InApp && appSettings.runMode.value == RunMode.FOREGROUND) {
-            emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.runner_foreground_blocked)))
-            return
+        val effectiveMode = effectiveRunMode()
+        val backend = permissionGateway.state.value.configuredBackend
+        if (effectiveMode == RunMode.FOREGROUND) {
+            if (surface == TaskSurface.InApp) {
+                permissionGateway.refresh()
+                val canQuickGrantOverlay = backend.isPrivileged &&
+                    permissionGateway.serviceState.value == PrivilegedServiceState.Connected
+                if (!ensureOverlayPermission(canQuickGrant = canQuickGrantOverlay)) return
+
+                if (backend == RemoteBackend.ACCESSIBILITY) {
+                    val access = permissionGateway.state.value
+                    if (!access.accessibilityAvailable) {
+                        emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.msg_backend_accessibility_not_enabled)))
+                        emitEffect(SessionEffect.RequestSystemPermission(SystemPermission.Accessibility))
+                        return
+                    }
+                    if (!access.accessibilityGranted) {
+                        pendingScreenCaptureStart.value = PendingScreenCaptureStart(
+                            requestId = screenCaptureRequestSeq.incrementAndGet(),
+                            acknowledged = acknowledged,
+                            startFromInstanceId = startFromInstanceId,
+                        )
+                        emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.foreground_screen_capture_required)))
+                        return
+                    }
+                }
+
+                emitEffect(SessionEffect.ShowOverlay)
+            }
+
+            if (backend.isPrivileged && servicePort.serviceOrNull() != null) {
+                val targetPkg = resolveTargetGamePackage()
+                if (previewPort.isTargetAliveOnVirtualDisplay(targetPkg)) {
+                    val migrated = previewPort.migrateAppToPrimaryDisplay(targetPkg)
+                    if (!migrated) {
+                        Timber.w("migrateAppToPrimaryDisplay failed for %s; falling back to primary launch", targetPkg)
+                    }
+                }
+            }
         }
         // 悬浮窗里弹不了确认框：提醒类照跑，由运行日志兜底
         val trigger = when (surface) {
@@ -1147,6 +1343,7 @@ class SessionViewModel(
         // 整帧 PNG 编码在特权进程里做，高分辨率下要几百毫秒
         val CAPTURE_TIMEOUT = 5.seconds
         val CLOSE_TARGET_TIMEOUT = 5.seconds
+        val WATCHDOG_PKG_TIMEOUT = 2.seconds
         const val MANUAL_SCREENSHOT_KEEP = 20
         val SCREENSHOT_STAMP = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
     }

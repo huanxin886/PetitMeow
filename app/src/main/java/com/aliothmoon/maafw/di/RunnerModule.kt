@@ -2,10 +2,12 @@ package com.aliothmoon.maafw.di
 
 import android.app.ActivityManager
 import android.app.KeyguardManager
+import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.capability.RedeemCodeStore
 import com.aliothmoon.maafw.config.UserConfigurationStore
 import com.aliothmoon.maafw.config.passwordPlaintexts
+import com.aliothmoon.maafw.domain.EffectiveRunModeResolver
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
@@ -83,11 +85,18 @@ val runnerModule = module {
         val context = androidContext()
         val settings = get<AppSettingsManager>()
         val scope = get<CoroutineScope>(named<AppCoroutineScope>())
+        val effectiveRunMode: () -> RunMode = {
+            EffectiveRunModeResolver.resolve(
+                requested = settings.runMode.value,
+                backend = settings.startupBackend.value,
+                foregroundAllowed = BuildConfig.MAFW_FOREGROUND_ALLOWED,
+            )
+        }
         val privileged = MaaFrameworkRunnerPort(
             installer = get(),
             apkPath = context.applicationInfo.sourceDir,
             nativeLibraryDir = context.applicationInfo.nativeLibraryDir,
-            runMode = settings.runMode::value,
+            runMode = effectiveRunMode,
             resolutionPreset = settings.resolutionPreset::value,
             debugMode = settings.debugMode::value,
             saveOnError = settings.saveOnError::value,
@@ -100,7 +109,7 @@ val runnerModule = module {
         val local = LocalAccessibilityRunnerPort(
             context = context,
             installer = get(),
-            runMode = settings.runMode::value,
+            runMode = effectiveRunMode,
             debugMode = settings.debugMode::value,
             saveOnError = settings.saveOnError::value,
         )
@@ -291,11 +300,11 @@ val runnerModule = module {
             ),
             runMode = {
                 val settings = get<AppSettingsManager>()
-                if (settings.startupBackend.value == RemoteBackend.ACCESSIBILITY) {
-                    RunMode.FOREGROUND
-                } else {
-                    settings.runMode.value
-                }
+                EffectiveRunModeResolver.resolve(
+                    requested = settings.runMode.value,
+                    backend = settings.startupBackend.value,
+                    foregroundAllowed = BuildConfig.MAFW_FOREGROUND_ALLOWED,
+                )
             },
             scope = get(named<AppCoroutineScope>()),
             journal = get(),

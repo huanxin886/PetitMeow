@@ -81,8 +81,8 @@ data class SessionUiState(
     val touchPreviewEnabled: Boolean = true,
     val resolutionPreset: ResolutionPreset = ResolutionPresets.default,
     /**
-     * 预览画面的尺寸：后台模式是虚拟屏尺寸（PI controller 的 display_* 推导），
-     * 前台模式即设备屏幕尺寸。项目未就绪时为 null
+     * 预览画面的尺寸：后台模式是虚拟屏尺寸（ResolutionPreset），
+     * 前台模式无虚拟屏预览及项目未就绪时均为 null
      */
     val previewResolution: DisplayResolution? = null,
     /** 目标 app 在虚拟屏上的看门狗状态；预览小窗右上角徽标用它（AppWatchdog） */
@@ -93,6 +93,10 @@ data class SessionUiState(
     val shizukuReadiness: ShizukuReadiness = ShizukuReadiness(),
     val privilegedService: PrivilegedServiceState = PrivilegedServiceState.Disconnected,
     val systemPermissions: SystemPermissionState = SystemPermissionState(),
+    /** 关后台开关时若虚拟屏仍有游戏存活，弹出二选一确认对话框（非空即展示） */
+    val pendingForegroundSwitchDialog: ForegroundSwitchDialogState? = null,
+    /** 无障碍前台起跑缺 MediaProjection 时通知任务页拉起录屏授权弹窗并在授权后自动续跑 */
+    val pendingScreenCaptureStart: PendingScreenCaptureStart? = null,
 ) {
     val remoteAccessGranted: Boolean
         get() = remoteAccess.isGranted(remoteAccess.configuredBackend)
@@ -172,6 +176,18 @@ enum class PreviewTouchAction { Down, Move, Up }
 
 /** 手动开始的入口；定时触发不经 Intent，不在这里 */
 enum class TaskSurface { InApp, Overlay }
+
+/** 关后台开关检测到虚拟屏有存活游戏时的二选一确认弹窗状态 */
+data class ForegroundSwitchDialogState(
+    val targetPackage: String,
+)
+
+/** 无障碍模式在任务页一键前台起跑缺录屏授权时的待续跑上下文 */
+data class PendingScreenCaptureStart(
+    val requestId: Long,
+    val acknowledged: Set<ConfirmToken> = emptySet(),
+    val startFromInstanceId: String? = null,
+)
 
 sealed interface SessionIntent {
     data class CreateConfiguration(val name: String) : SessionIntent
@@ -266,8 +282,23 @@ sealed interface SessionIntent {
 
     data class SetSaveOnError(val enabled: Boolean) : SessionIntent
 
-    /** 主屏 / 后台虚拟屏；运行中不允许改，下一轮才生效 */
+    /** 主屏 / 后台虚拟屏；运行中不允许改，空闲关闭后台时会检测虚拟屏存活游戏避免误杀 */
     data class SetRunMode(val mode: RunMode) : SessionIntent
+
+    /** 关后台开关二选一弹窗：迁回主屏并关闭虚拟屏，同时切换为前台模式 */
+    data object ConfirmForegroundSwitchMigrate : SessionIntent
+
+    /** 关后台开关二选一弹窗：仅切换为前台模式，暂不打断虚拟屏内的游戏 */
+    data object ConfirmForegroundSwitchKeepOnly : SessionIntent
+
+    /** 关后台开关二选一弹窗：取消，维持原后台模式 */
+    data object DismissForegroundSwitchDialog : SessionIntent
+
+    /** 预览页「切回主屏手操」一键入口：将虚拟屏存活游戏无损迁回 Display #0 */
+    data object MigrateToPrimaryForManualPlay : SessionIntent
+
+    /** 任务页消费录屏授权续跑请求，避免重组重复弹窗 */
+    data class ConsumeScreenCaptureStart(val requestId: Long) : SessionIntent
 
     data class SetOverlayControlMode(val mode: OverlayControlMode) : SessionIntent
 
@@ -299,11 +330,11 @@ sealed interface SessionIntent {
     /**
      * 开启前台模式的控制层
      *
-     * 先过一道校验（特权后端 + 主屏比例），过了发 [SessionEffect.ShowOverlay]
+     * 先校验悬浮窗权限与当前后端就绪（无障碍无需特权连接、不再强拦 16:9），过了发 [SessionEffect.ShowOverlay]
      */
     data object ShowOverlay : SessionIntent
 
-    /** 把主屏改成能放下的最大 16:9；前台模式的前置条件 */
+    /** 把主屏改成能放下的最大 16:9；可选兼容工具（现代超宽屏已由安全区原生适配） */
     data object ApplyForegroundResolution : SessionIntent
 
     /** 撤回出厂分辨率 */
@@ -332,7 +363,7 @@ sealed interface SessionIntent {
     /**
      * 发起一轮执行
      *
-     * [surface] 区分入口：应用内前台仍拦，悬浮窗放行。定时不走这条 Intent。
+     * [surface] 区分入口：应用内前台走权限预检/挂控制层/按需迁回主屏闭环，悬浮窗直接放行。定时不走这条 Intent。
      * [acknowledged] 是用户在 [SessionEffect.ConfirmStart] 上点过头的项，原样带回来重发。
      * [startFromInstanceId] 是「从此处运行」的起点，只影响这一轮
      */

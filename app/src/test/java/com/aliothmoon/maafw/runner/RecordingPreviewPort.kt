@@ -38,4 +38,29 @@ class RecordingPreviewPort : PreviewPort {
     override fun touchUp(x: Int, y: Int, contact: Int) {
         touches += Touch(x, y, "up", contact)
     }
+
+    var targetAliveOnVirtualDisplay: Boolean = false
+    val aliveCheckPackages = mutableListOf<String?>()
+
+    var setPrimaryModeResult: Boolean = true
+    var setPrimaryModeCount: Int = 0
+        private set
+
+    var migrateToPrimaryResult: Boolean = true
+    val migrateCalls = mutableListOf<String?>()
+
+    override suspend fun isTargetAliveOnVirtualDisplay(packageName: String?): Boolean {
+        aliveCheckPackages += packageName
+        return targetAliveOnVirtualDisplay
+    }
+
+    override suspend fun setVirtualDisplayModePrimary(): Boolean {
+        setPrimaryModeCount++
+        return setPrimaryModeResult
+    }
+
+    override suspend fun migrateAppToPrimaryDisplay(packageName: String?): Boolean {
+        migrateCalls += packageName
+        return migrateToPrimaryResult
+    }
 }

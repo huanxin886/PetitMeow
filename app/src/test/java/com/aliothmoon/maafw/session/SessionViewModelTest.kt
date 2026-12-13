@@ -26,6 +26,7 @@ import com.aliothmoon.maafw.privileged.FakePrivilegedServicePort
 import com.aliothmoon.maafw.privileged.PrivilegedServiceState
 import com.aliothmoon.maafw.privileged.ShizukuReadiness
 import com.aliothmoon.maafw.privileged.ShizukuReadinessStage
+import com.aliothmoon.maafw.privileged.SystemPermissionState
 import com.aliothmoon.maafw.privileged.RemoteAccessState
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.settings.FakeAppSettingsGateway
@@ -810,9 +811,11 @@ class SessionViewModelTest {
     }
 
     @Test
-    fun `overlay is blocked while the screen is not 16 to 9`() = runTest(mainDispatcher) {
-        val permissions = FakePermissionGateway()
-            .apply { serviceState.value = PrivilegedServiceState.Connected }
+    fun `overlay allows non 16 to 9 screens when permissions and service are ready`() = runTest(mainDispatcher) {
+        val permissions = FakePermissionGateway().apply {
+            serviceState.value = PrivilegedServiceState.Connected
+            systemPermissions.value = SystemPermissionState(overlay = true)
+        }
         val displaySize = FakeDisplaySizeGateway(aspectSupported = false)
         val (vm, _, _) = createVm(permissions = permissions, displaySize = displaySize)
         advanceUntilIdle()
@@ -824,18 +827,20 @@ class SessionViewModelTest {
         advanceUntilIdle()
 
         assertTrue(
-            effects.any {
+            effects.none {
                 it is SessionEffect.ShowMessage &&
                     it.message.isResource(R.string.foreground_resolution_required)
             },
         )
-        assertTrue(effects.none { it is SessionEffect.ShowOverlay })
+        assertTrue(effects.any { it is SessionEffect.ShowOverlay })
     }
 
     @Test
     fun `overlay shows up when every check passes`() = runTest(mainDispatcher) {
-        val permissions = FakePermissionGateway()
-            .apply { serviceState.value = PrivilegedServiceState.Connected }
+        val permissions = FakePermissionGateway().apply {
+            serviceState.value = PrivilegedServiceState.Connected
+            systemPermissions.value = SystemPermissionState(overlay = true)
+        }
         val (vm, _, _) = createVm(permissions = permissions)
         advanceUntilIdle()
 
@@ -877,15 +882,19 @@ class SessionViewModelTest {
         )
     }
 
-    /** 应用内前台 Start 拦在 VM；长延时 stub 保证漏拦会离开 Idle */
+    /** 应用内前台 Start 已解封：悬浮窗权限就绪后拉起悬浮控制层并直接投递给 runner */
     @Test
-    fun `start in foreground mode is blocked before reaching the launcher`() = runTest(mainDispatcher) {
+    fun `start in foreground mode shows overlay and reaches launcher when overlay permission granted`() = runTest(mainDispatcher) {
         val settings = FakeAppSettingsGateway().apply { runMode.value = RunMode.FOREGROUND }
+        val permissions = FakePermissionGateway().apply {
+            serviceState.value = PrivilegedServiceState.Connected
+            systemPermissions.value = SystemPermissionState(overlay = true)
+        }
         val runner = StubRunnerPort(
             scope = backgroundScope,
             scenario = StubRunnerScenario(prepareDelayMillis = 60_000, taskDelayMillis = 60_000),
         )
-        val (vm, _, _) = createVm(settings = settings, runner = runner)
+        val (vm, _, _) = createVm(settings = settings, permissions = permissions, runner = runner)
         advanceUntilIdle()
 
         val effects = mutableListOf<SessionEffect>()
@@ -894,13 +903,14 @@ class SessionViewModelTest {
         vm.onIntent(SessionIntent.Start())
         advanceUntilIdle()
 
+        assertTrue(effects.any { it is SessionEffect.ShowOverlay })
         assertTrue(
-            effects.any {
+            effects.none {
                 it is SessionEffect.ShowMessage &&
                     it.message.isResource(R.string.runner_foreground_blocked)
             },
         )
-        assertEquals(RunnerPhase.Idle, runner.state.value.phase)
+        assertTrue(runner.state.value.phase.isBusy)
     }
 
     @Test

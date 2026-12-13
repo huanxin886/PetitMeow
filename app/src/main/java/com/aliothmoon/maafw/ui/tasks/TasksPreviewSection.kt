@@ -26,9 +26,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.OndemandVideo
+import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -38,6 +40,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
@@ -58,16 +61,23 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.domain.RemoteBackend
+import com.aliothmoon.maafw.domain.isPrivileged
 import com.aliothmoon.maafw.privileged.WatchdogState
 import com.aliothmoon.maafw.runner.DisplayResolution
 import com.aliothmoon.maafw.runner.PreviewTouchMarker
+import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.session.PreviewTouchAction
+import com.aliothmoon.maafw.session.SessionIntent
+import com.aliothmoon.maafw.session.SessionUiState
+import com.aliothmoon.maafw.session.SessionViewModel
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.ui.components.MaaCardSurface
 import com.aliothmoon.maafw.ui.components.MaaPreviewSurface
 import com.aliothmoon.maafw.ui.components.MaaTouchOverlay
 import com.aliothmoon.maafw.ui.components.maaClickable
 import com.aliothmoon.maafw.ui.pip.LocalIsInPip
+import org.koin.core.context.GlobalContext
 import kotlin.math.roundToInt
 
 /**
@@ -162,7 +172,24 @@ internal fun LivePreview(
     modifier: Modifier = Modifier,
     /** 卡片在 window 中的位置，给画中画的进入动画用 */
     onBoundsChanged: ((Rect?) -> Unit)? = null,
+    canMigrateToPrimary: Boolean? = null,
+    onMigrateToPrimary: (() -> Unit)? = null,
 ) {
+    val sessionVm = rememberOptionalSessionViewModel()
+    val sessionState = sessionVm?.uiState?.collectAsStateWithLifecycle()?.value
+    val showMigrateAction = !LocalIsInPip.current && (
+        canMigrateToPrimary ?: sessionState?.let {
+            canShowMigrateToPrimaryButton(
+                backend = it.remoteAccess.configuredBackend,
+                privilegedConnected = it.privilegedServiceConnected,
+                running = running,
+                watchdogState = watchdogState,
+            )
+        } ?: false
+    )
+    val triggerMigrate: () -> Unit = onMigrateToPrimary ?: {
+        sessionVm?.onIntent(SessionIntent.MigrateToPrimaryForManualPlay)
+    }
     // 尺寸靠 aspectRatio 算而不是 BoxWithConstraints：后者是 SubcomposeLayout，
     // 测量期的首次组合撞上 movableContent 搬家会拿到已停用的节点（Apply is called on
     // deactivated node），翻页动画强制 remeasure 时必崩。matchHeightConstraintsFirst
@@ -176,7 +203,19 @@ internal fun LivePreview(
             })
         }
         if (content == null) {
-            MaaCardSurface(modifier = cardModifier.then(boundsReporting)) { LivePreviewIdleArt() }
+            MaaCardSurface(modifier = cardModifier.then(boundsReporting)) {
+                Box(Modifier.fillMaxSize()) {
+                    LivePreviewIdleArt()
+                    if (showMigrateAction) {
+                        MigrateToPrimaryPillButton(
+                            onClick = triggerMigrate,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(MaaDesignTokens.Spacing.sm),
+                        )
+                    }
+                }
+            }
             return@Box
         }
         // 点击挂在 Surface 外层，高亮不归它的圆角裁，得带上同一形状
@@ -192,7 +231,79 @@ internal fun LivePreview(
                         .align(Alignment.TopEnd)
                         .padding(MaaDesignTokens.Spacing.sm),
                 )
+                if (showMigrateAction) {
+                    MigrateToPrimaryPillButton(
+                        onClick = triggerMigrate,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(MaaDesignTokens.Spacing.sm),
+                    )
+                }
             }
+        }
+    }
+}
+
+/**
+ * 预览页「切回主屏手操」按钮的门控条件：
+ * 仅在 Root/Shizuku 特权后端已连接、未跑自动任务且后台虚拟屏存在活跃应用（READY）时开放，
+ * 严守后台自动运行期绝不触碰 Display #0 的隔离铁律。
+ */
+internal fun canShowMigrateToPrimaryButton(
+    backend: RemoteBackend,
+    privilegedConnected: Boolean,
+    running: Boolean,
+    watchdogState: WatchdogState,
+): Boolean = backend.isPrivileged &&
+    privilegedConnected &&
+    !running &&
+    watchdogState == WatchdogState.READY
+
+internal fun canShowMigrateToPrimaryButton(state: SessionUiState): Boolean =
+    canShowMigrateToPrimaryButton(
+        backend = state.remoteAccess.configuredBackend,
+        privilegedConnected = state.privilegedServiceConnected,
+        running = state.runner.phase.isBusy,
+        watchdogState = state.watchdogState,
+    )
+
+@Composable
+private fun rememberOptionalSessionViewModel(): SessionViewModel? = remember {
+    runCatching { GlobalContext.getOrNull()?.getOrNull<SessionViewModel>() }.getOrNull()
+}
+
+@Composable
+private fun MigrateToPrimaryPillButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(MaaDesignTokens.CornerRadius.card),
+        color = Color.Black.copy(alpha = 0.62f),
+        contentColor = Color.White,
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = MaaDesignTokens.Spacing.sm,
+                vertical = MaaDesignTokens.Spacing.xs,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Smartphone,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(MaaDesignTokens.IconSize.xs),
+            )
+            Text(
+                text = stringResource(R.string.preview_action_migrate_primary),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -252,8 +363,16 @@ internal fun FullscreenPreview(
     onExit: () -> Unit,
     onTouch: (x: Int, y: Int, action: PreviewTouchAction, contact: Int) -> Unit,
     content: @Composable () -> Unit,
+    canMigrateToPrimary: Boolean? = null,
+    onMigrateToPrimary: (() -> Unit)? = null,
 ) {
     val activity = LocalContext.current.findActivity()
+    val sessionVm = rememberOptionalSessionViewModel()
+    val sessionState = sessionVm?.uiState?.collectAsStateWithLifecycle()?.value
+    val showMigrateAction = canMigrateToPrimary ?: sessionState?.let(::canShowMigrateToPrimaryButton) ?: false
+    val triggerMigrate: () -> Unit = onMigrateToPrimary ?: {
+        sessionVm?.onIntent(SessionIntent.MigrateToPrimaryForManualPlay)
+    }
 
     DisposableEffect(activity) {
         val controller = activity?.window?.let {
@@ -290,18 +409,30 @@ internal fun FullscreenPreview(
         ) {
             content()
         }
-        IconButton(
-            onClick = onExit,
+        Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(MaaDesignTokens.Spacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Close,
-                contentDescription = stringResource(R.string.tasks_preview_exit_fullscreen),
-                tint = Color.White,
-                modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-            )
+            if (showMigrateAction) {
+                MigrateToPrimaryPillButton(
+                    onClick = {
+                        // 先退出全屏预览恢复方向与系统栏，同时将游戏无损热迁回主屏 Display #0
+                        onExit()
+                        triggerMigrate()
+                    },
+                )
+            }
+            IconButton(onClick = onExit) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = stringResource(R.string.tasks_preview_exit_fullscreen),
+                    tint = Color.White,
+                    modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                )
+            }
         }
     }
 }
