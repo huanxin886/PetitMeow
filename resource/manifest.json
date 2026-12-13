@@ -13,7 +13,7 @@
     "count": 28,
     "groups": 6,
     "presets": 7,
-    "options": 153
+    "options": 157
   },
   "anchors": {
     "path": "resource/presets/default_anchors.json",
@@ -91,10 +91,10 @@
       "path": "resource/model/detect/fishing/fish_det.onnx",
       "role": "fish_shadow_detector",
       "required": false,
-      "size": 12706984,
-      "sha256": "14ffeb24bb656d953a3f1a4af5c78c7fd22c2ec3bb9aeb337687e15b6c96ff96",
+      "size": 12706983,
+      "sha256": "ee75a24b62c9806e4ef4c4dbded9feb9e4f53bcec69de6f12e62f2878c0cb69b",
       "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit@a326d64 resource/model/fish/fish_det.onnx (original ONNX)"
+      "source": "architect9331/MaaPetit@3754c25 resource/model/fish/fish_det.onnx (original ONNX)"
     },
     {
       "path": "resource/model/coastal/reticle_cls.onnx",
@@ -110,9 +110,9 @@
       "role": "coastal_pier_segmenter",
       "required": false,
       "size": 7650710,
-      "sha256": "f67a05f0ceab1f33c9d43748d23bb07e0c40fa2c0c464321b09395c374015556",
+      "sha256": "b49ca26a2c0bbe6cb72040467c52f22e1eeb0f78a113aa0fa7bdf8985c109d5f",
       "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit@a326d64 resource/model/coastal/coastal_seg.onnx (original ONNX)"
+      "source": "architect9331/MaaPetit@3754c25 resource/model/coastal/coastal_seg.onnx (original ONNX)"
     }
   ]
 }

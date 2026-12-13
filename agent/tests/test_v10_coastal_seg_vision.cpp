@@ -185,10 +185,18 @@ PETIT_TEST(v10_s3_onnx_vs_hsv_rejects_inland_false_ocean) {
     EXPECT_TRUE(seg_ai.load(seg_model, 2));
 
     petit::CoordMapper mapper(1280, 720);
-    // 构造纯 C++ PlumTwilight 会误判为大面积海面（>=14%）、但真实 coastal_seg.onnx 识别为陆地的暮色内陆帧。
+    // 构造纯 C++ PlumTwilight 会误判为大面积海面（>=14%）、但真实 coastal_seg.onnx 识别为内陆石砖地面的暮色内陆帧。
     petit::Image plum_land(1280, 720, petit::PixelFormat::BGR24, 0);
-    plum_land.fill_bgr(60, 100, 140);
-    plum_land.fill_rect_bgr({0, 100, 720, 560}, 86, 88, 108);
+    plum_land.fill_bgr(90, 145, 200);
+    for (int y = 180; y < 720; ++y) {
+        for (int x = 0; x < 1280; ++x) {
+            const int seam = ((x % 40 < 3) || (y % 28 < 3)) ? -14 : 0;
+            plum_land.set_bgr(x, y,
+                              static_cast<std::uint8_t>(84 + seam),
+                              static_cast<std::uint8_t>(84 + seam),
+                              static_cast<std::uint8_t>(116 + seam));
+        }
+    }
 
     // 显式关闭 ONNX（allow_onnx=false）：走 HSV 回退，记 OnnxDisabled 且产生假海面（验证 A/B 鉴别力）。
     const auto hsv_sc = petit::segment_coastal_scene(plum_land.view(), &seg_ai, &mapper, /*allow_onnx=*/false);
