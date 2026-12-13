@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace petit::coastal {
 
@@ -195,6 +196,76 @@ Image restore_ocean_hud_cutouts(const ImageView& ocean_mask) {
     return out;
 }
 
+// 计算含已验证连通赶海浅滩的近岸有效水线距（扣除角色中心对称圆盘，L/R 严格镜像对称），
+// 防止海葵浅滩上 raw_ocean_dist_px 虚高掩盖紧贴深水落差 (gdist<=50px) 的真实水线距。
+double compute_tidal_water_dist_px(const ImageView& ocean_mask,
+                                   const ImageView& tidal_mask,
+                                   double fallback_dist_px) {
+    if (ocean_mask.empty() || ocean_mask.channels() != 1 ||
+        tidal_mask.empty() || tidal_mask.channels() != 1) {
+        return fallback_dist_px;
+    }
+    const int w = ocean_mask.width();
+    const int h = ocean_mask.height();
+    if (w < 16 || h < 16 || tidal_mask.width() != w || tidal_mask.height() != h) {
+        return fallback_dist_px;
+    }
+    const double sx = static_cast<double>(w) / 1280.0;
+    const double sy = static_cast<double>(h) / 720.0;
+    const double scale = 0.5 * (sx + sy);
+    if (scale <= 1e-6) {
+        return fallback_dist_px;
+    }
+
+    Image merged(w, h, 1, 0);
+    int nz = 0;
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* orow = ocean_mask.row(y);
+        const std::uint8_t* trow = tidal_mask.row(y);
+        std::uint8_t* drow = merged.row(y);
+        for (int x = 0; x < w; ++x) {
+            if (orow[x] != 0 || trow[x] != 0) {
+                drow[x] = 255;
+                ++nz;
+            }
+        }
+    }
+    if (nz <= 0) {
+        return fallback_dist_px;
+    }
+
+    // scene.tidal_mask_small 已完成 8-连通浅滩校验，仅扣除角色躯干核心小圆避免误抹紧贴脚边的窄浅滩带（L/R 对称）。
+    const int avatar_cx = w / 2;
+    const int avatar_cy = static_cast<int>(static_cast<double>(h) * 0.58);
+    const int avatar_r = std::max(4, static_cast<int>(static_cast<double>(w) * 0.022));
+    const int avatar_r2 = avatar_r * avatar_r;
+    const int y0 = std::max(0, avatar_cy - avatar_r);
+    const int y1 = std::min(h - 1, avatar_cy + avatar_r);
+    const int x0 = std::max(0, avatar_cx - avatar_r);
+    const int x1 = std::min(w - 1, avatar_cx + avatar_r);
+    for (int y = y0; y <= y1; ++y) {
+        const int dy = y - avatar_cy;
+        std::uint8_t* mr = merged.row(y);
+        for (int x = x0; x <= x1; ++x) {
+            const int dx = x - avatar_cx;
+            if (dx * dx + dy * dy <= avatar_r2) {
+                mr[x] = 0;
+            }
+        }
+    }
+
+    const std::vector<float> edt = compute_edt_l2(merged.view());
+    if (edt.size() != static_cast<std::size_t>(w * h)) {
+        return fallback_dist_px;
+    }
+    const int p_ix = std::clamp(static_cast<int>(std::lround(640.0 * sx)), 0, w - 1);
+    const int p_iy = std::clamp(static_cast<int>(std::lround(420.0 * sy)), 0, h - 1);
+    const int feet_iy = std::clamp(static_cast<int>(std::lround(472.0 * sy)), 0, h - 1);
+    const double chest_dist_px = static_cast<double>(edt[static_cast<std::size_t>(p_iy * w + p_ix)]) / scale;
+    const double feet_dist_px = static_cast<double>(edt[static_cast<std::size_t>(feet_iy * w + p_ix)]) / scale;
+    return std::min(fallback_dist_px, std::min(chest_dist_px, feet_dist_px));
+}
+
 } // namespace
 
 Image CoastalContourTracker::apply_mobile_hud_mask(const ImageView& raw_mask_small,
@@ -339,8 +410,9 @@ CoastalPatrolDecision CoastalContourTracker::evaluate_masks_core(
         out.too_close_to_water =
             (out.plan_2d->player_ocean_dist_px < cfg_.min_safe_water_dist_px_720) ||
             (out.coast.feet_water_ratio >= 0.35);
+        // 76px 内禁止触发向海收敛压弯，避免贴岸或浅滩边缘把角色顶进深水空气墙。
         const double eff_converge_dist_px =
-            std::min(cfg_.inland_converge_dist_px_720, effective_offset_px + 28.0);
+            std::max(76.0, std::min(cfg_.inland_converge_dist_px_720, effective_offset_px + 28.0));
         out.should_converge_seaward =
             !out.pier_in_no_go_zone && !out.too_close_to_water &&
             (out.plan_2d->player_ocean_dist_px > eff_converge_dist_px);
@@ -529,6 +601,31 @@ CoastalPatrolDecision CoastalContourTracker::step_from_scene(
         scene.inland_grass_ratio < 0.20 && scene.inland_snow_ratio < 0.25 &&
         (scene.on_tidal_flat || scene.tidal_ratio >= 0.05)) {
         dec.ocean_lost_reason = CoastalOceanLostReason::LowOceanRatio;
+    }
+    // 海葵连通浅滩保护：统一取含浅水带的有效水线距 eff_tidal_dist <= 84px 时严禁向海收敛压弯，
+    // 紧贴深水落差 (<=50px) 时保持直行或温和向陆保通（L/R 严格镜像对称），根治浅滩顶死深水空气墙。
+    if (!dec.ocean_lost && scene.on_tidal_flat && !dec.pier_in_no_go_zone && !dec.too_close_to_water) {
+        const double raw_dist_px =
+            dec.plan_2d.has_value()
+                ? dec.plan_2d->player_ocean_dist_px
+                : std::max(0.0, dec.recommended_offset_px_720 + dec.inland_drift_px_720);
+        const double eff_tidal_dist =
+            compute_tidal_water_dist_px(steer_v, scene.tidal_mask_small.view(), raw_dist_px);
+        if (eff_tidal_dist <= 84.0) {
+            constexpr double kFwdAngle = -VirtualJoystick::kPi * 0.5;
+            dec.should_converge_seaward = false;
+            if (dec.boundary_alert == CoastalBoundaryAlert::DriftedInland) {
+                dec.boundary_alert = CoastalBoundaryAlert::None;
+            }
+            dec.recommended_move_angle_rad = kFwdAngle;
+            if (eff_tidal_dist <= 50.0 && dec.ocean_side != OceanSide::None && raw_dist_px >= 110.0) {
+                constexpr double kTidalWallClearanceRad = 0.08726646259971647; // 5° 微向陆保通角
+                dec.recommended_move_angle_rad =
+                    (dec.ocean_side == OceanSide::Left)
+                        ? (kFwdAngle + kTidalWallClearanceRad)
+                        : (kFwdAngle - kTidalWallClearanceRad);
+            }
+        }
     }
     return dec;
 }
