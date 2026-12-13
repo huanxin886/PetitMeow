@@ -28,6 +28,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.res.stringResource
+import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.labelRes
 import com.aliothmoon.maafw.runner.LiveThermalStatusBus
 import com.aliothmoon.maafw.session.SessionIntent
@@ -35,7 +37,6 @@ import com.aliothmoon.maafw.session.SessionUiState
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import io.github.huanxin886.petitmeow.core.ops.ThermalTier
 import java.util.Locale
-import androidx.compose.ui.res.stringResource
 
 /**
  * Progressive-disclosure readiness & thermal strip:
@@ -87,16 +88,14 @@ internal fun SilentReadinessAndThermalStrip(
             )
             val backendName = stringResource(state.remoteAccess.configuredBackend.labelRes)
             val statusText = when {
-                needPermissionFix -> "$backendName 运行权限未就绪，授权后即可直接发车"
-                isCritical -> String.format(
-                    Locale.US,
-                    "高温保护：%.1f°C（>=45°C 已暂停降温）",
-                    thermalSnap.temperatureCelsius ?: 45.0f,
+                needPermissionFix -> stringResource(R.string.tasks_readiness_permission_needed, backendName)
+                isCritical -> stringResource(
+                    R.string.tasks_thermal_strip_critical,
+                    String.format(Locale.US, "%.1f", thermalSnap.temperatureCelsius ?: 45.0f),
                 )
-                else -> String.format(
-                    Locale.US,
-                    "智能控温中：%.1f°C（3x 抽帧降载）",
-                    thermalSnap.temperatureCelsius ?: 42.0f,
+                else -> stringResource(
+                    R.string.tasks_thermal_strip_throttle,
+                    String.format(Locale.US, "%.1f", thermalSnap.temperatureCelsius ?: 42.0f),
                 )
             }
             Text(
@@ -113,7 +112,13 @@ internal fun SilentReadinessAndThermalStrip(
                     enabled = !state.remoteAccessGranting,
                 ) {
                     Text(
-                        text = if (state.remoteAccessGranting) "授权中…" else "一键修复",
+                        text = stringResource(
+                            if (state.remoteAccessGranting) {
+                                R.string.tasks_readiness_granting
+                            } else {
+                                R.string.tasks_readiness_one_tap_fix
+                            },
+                        ),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = contentColor,

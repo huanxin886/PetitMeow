@@ -275,7 +275,7 @@ private fun DisplaySection(
     onOpenNotificationSettings: () -> Unit,
 ) {
     MaaSettingsSection(
-        title = "外观与通知提醒",
+        title = stringResource(R.string.settings_section_display_notifications),
         revealToken = sectionRevealToken(SettingsSections.DISPLAY)
             ?: sectionRevealToken(SettingsSections.NOTIFICATION),
     ) {
@@ -777,7 +777,7 @@ private fun OtherSection(
     // 同意后只弹一次；二次开启（开关直接拉）不重复打扰
     var telemetryThanksVisible by remember { mutableStateOf(false) }
     MaaSettingsSection(
-        title = "运行后端与权限",
+        title = stringResource(R.string.settings_section_backend_permissions),
         revealToken = sectionRevealToken(SettingsSections.OTHER),
     ) {
         SettingSearchTarget(SettingAnchors.BACKEND) {

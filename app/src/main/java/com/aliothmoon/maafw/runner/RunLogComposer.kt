@@ -127,7 +127,7 @@ class RunLogComposer(
                 val payload = event.line.trim().removePrefix(
                     io.github.huanxin886.petitmeow.core.ops.RiskPopupCircuitBreaker.PETIT_RISK_PREFIX,
                 ).trim()
-                return Composed(RunLogKind.Error, uiTextFromProject("风控硬熔断：$payload"))
+                return Composed(RunLogKind.Error, uiTextOf(R.string.run_log_risk_circuit_breaker, payload))
             }
             if (isPetitMetricLine(event.line)) {
                 parsePetitMetricLine(event.line)?.let { payload -> onMetric?.invoke(payload) }

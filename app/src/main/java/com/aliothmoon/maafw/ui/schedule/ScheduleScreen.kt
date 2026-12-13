@@ -36,7 +36,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.RunMode
+import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.asString
+import com.aliothmoon.maafw.i18n.uiTextFromProject
+import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.schedule.ScheduleConfigurationOption
 import com.aliothmoon.maafw.schedule.ScheduleHealthIssue
 import com.aliothmoon.maafw.schedule.ScheduleIntent
@@ -195,7 +198,7 @@ private fun ScheduleScenarioActionStrip(
         MaaOutlinedButton(onClick = onAddRule) {
             Icon(Icons.Outlined.Add, contentDescription = null)
             Text(
-                text = "新建定时规则",
+                text = stringResource(R.string.schedule_action_new_rule),
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.padding(start = MaaDesignTokens.Spacing.xxs),
             )
@@ -203,7 +206,7 @@ private fun ScheduleScenarioActionStrip(
         MaaOutlinedButton(onClick = onOpenWakeUnlock) {
             Icon(Icons.Outlined.LockOpen, contentDescription = null)
             Text(
-                text = "熄屏唤醒解锁",
+                text = stringResource(R.string.schedule_action_wake_unlock),
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.padding(start = MaaDesignTokens.Spacing.xxs),
             )
@@ -211,7 +214,7 @@ private fun ScheduleScenarioActionStrip(
         MaaOutlinedButton(onClick = onOpenAppBlacklist) {
             Icon(Icons.Outlined.Block, contentDescription = null)
             Text(
-                text = "玩手机时避让",
+                text = stringResource(R.string.schedule_action_avoid_in_use),
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.padding(start = MaaDesignTokens.Spacing.xxs),
             )
@@ -252,7 +255,7 @@ private fun ScheduleRowCard(
     onToggle: (Boolean) -> Unit,
 ) {
     val strategy = row.strategy
-    val timingPhrase = strategy.asUiText().asString()
+    val timingPhrase = strategy.asUiText()
     val sentenceSummary = remember(timingPhrase, boundConfigName, strategy, globalCloseApp) {
         buildNaturalScheduleSentence(
             timingPhrase = timingPhrase,
@@ -260,7 +263,7 @@ private fun ScheduleRowCard(
             strategy = strategy,
             globalCloseApp = globalCloseApp,
         )
-    }
+    }.asString()
     val guardPills = remember(strategy, runMode) {
         buildScenarioGuardPills(strategy, runMode)
     }
@@ -297,7 +300,7 @@ private fun ScheduleRowCard(
                         verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
                     ) {
                         for (pill in guardPills) {
-                            MaaToneBadge(text = pill, tone = MaaTheme.palette.neutral)
+                            MaaToneBadge(text = pill.asString(), tone = MaaTheme.palette.neutral)
                         }
                     }
                 }
@@ -309,57 +312,62 @@ private fun ScheduleRowCard(
 }
 
 internal fun buildNaturalScheduleSentence(
-    timingPhrase: String,
+    timingPhrase: UiText,
     configName: String?,
     strategy: ScheduleStrategy,
     globalCloseApp: Boolean,
-): String {
-    val targetLabel = configName?.takeIf { it.isNotBlank() } ?: "未绑定方案"
-    val finishActions = mutableListOf<String>()
+): UiText {
+    val targetLabel = configName?.takeIf { it.isNotBlank() }?.let(::uiTextFromProject)
+        ?: uiTextOf(R.string.schedule_summary_unbound_config)
+    val finishActions = mutableListOf<UiText>()
     if (globalCloseApp || strategy.closeAppAfterTask) {
-        finishActions += "关闭游戏"
+        finishActions += uiTextOf(R.string.schedule_finish_close_game)
     }
     if (strategy.autoSleepAfterTask) {
-        finishActions += "息屏锁机"
+        finishActions += uiTextOf(R.string.schedule_finish_sleep_lock)
     } else if (strategy.collapseAfterTask) {
-        finishActions += "收起后台"
+        finishActions += uiTextOf(R.string.schedule_finish_collapse_bg)
     }
-    val suffix = if (finishActions.isEmpty()) {
-        "完成后保持待命"
-    } else {
-        "完成后${finishActions.joinToString("并")}"
+    val suffix = when (finishActions.size) {
+        0 -> uiTextOf(R.string.schedule_summary_finish_standby)
+        1 -> uiTextOf(R.string.schedule_summary_finish_one, finishActions[0])
+        else -> uiTextOf(R.string.schedule_summary_finish_two, finishActions[0], finishActions[1])
     }
-    return "$timingPhrase 自动执行「$targetLabel」，$suffix"
+    return uiTextOf(R.string.schedule_summary_sentence, timingPhrase, targetLabel, suffix)
 }
 
 internal fun buildScenarioGuardPills(
     strategy: ScheduleStrategy,
     runMode: RunMode,
-): List<String> {
-    val pills = mutableListOf<String>()
+): List<UiText> {
+    val pills = mutableListOf<UiText>()
     if (runMode == RunMode.BACKGROUND) {
-        pills += if (strategy.hardwareScreenOff) "物理关屏挂机" else "熄屏虚拟屏可跑"
+        pills += if (strategy.hardwareScreenOff) {
+            uiTextOf(R.string.schedule_guard_pill_hw_screen_off)
+        } else {
+            uiTextOf(R.string.schedule_guard_pill_virtual_display)
+        }
     }
     if (!strategy.forceStart && strategy.skipAutoSleepIfAwake) {
-        pills += "玩手机自动避让"
+        pills += uiTextOf(R.string.schedule_guard_pill_avoid_while_in_use)
     } else if (strategy.forceStart) {
-        pills += "到点强制抢占"
+        pills += uiTextOf(R.string.schedule_guard_pill_force_preempt)
     }
-    pills += "温控/风控守卫"
+    pills += uiTextOf(R.string.schedule_guard_pill_thermal_risk)
     return pills
 }
 
-internal fun formatRelativeCountdown(nextTriggerAt: Long, nowMs: Long = System.currentTimeMillis()): String? {
+internal fun formatRelativeCountdown(nextTriggerAt: Long, nowMs: Long = System.currentTimeMillis()): UiText {
     val diffMs = nextTriggerAt - nowMs
-    if (diffMs <= 0L) return "即将触发"
+    if (diffMs <= 0L) return uiTextOf(R.string.schedule_countdown_imminent)
     val totalMinutes = (diffMs + 59_999L) / 60_000L
     val days = totalMinutes / (24L * 60L)
     val hours = (totalMinutes % (24L * 60L)) / 60L
     val mins = totalMinutes % 60L
     return when {
-        days > 0L -> "${days}天${hours}小时后"
-        hours > 0L -> "${hours}小时${mins}分钟后"
-        else -> "${mins}分钟后"
+        days > 0L -> uiTextOf(R.string.schedule_countdown_days_hours, days, hours)
+        hours > 0L -> uiTextOf(R.string.schedule_countdown_hours_minutes, hours, mins)
+        else -> uiTextOf(R.string.schedule_countdown_minutes, mins)
     }
 }
 
@@ -385,15 +393,10 @@ private fun NextTriggerLine(row: ScheduleRow) {
         )
 
         else -> {
-            val countdown = formatRelativeCountdown(row.nextTriggerAt)
+            val countdown = formatRelativeCountdown(row.nextTriggerAt).asString()
             val formattedTime = formatTriggerTime(row.nextTriggerAt)
-            val text = if (countdown != null) {
-                "$countdown（$formattedTime）"
-            } else {
-                stringResource(R.string.schedule_next_trigger, formattedTime)
-            }
             Text(
-                text = text,
+                text = stringResource(R.string.schedule_next_trigger_with_countdown, countdown, formattedTime),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
             )

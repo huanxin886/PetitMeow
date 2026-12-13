@@ -1938,4 +1938,48 @@
     <string name="fishing_stats_duration_hm">%1$d小时%2$d分</string>
     <string name="fishing_stats_duration_m">%1$d分</string>
     <string name="fishing_stats_duration_s">%1$d秒</string>
+    <!-- 温控、风控熔断与零教程引导文案 -->
+    <string name="auto_ops_risk_circuit_breaker_alert">风控硬熔断：%1$s（已强制停机保护账号）</string>
+    <string name="auto_ops_thermal_pause_alert">高温保护停机：设备温度达 %1$s°C（&gt;=45°C），已自动停止任务降温</string>
+    <string name="auto_ops_thermal_throttle_warn">温控降载：设备温度 %1$s°C（&gt;=42°C），已切换至 3 倍抽帧控温档</string>
+    <string name="run_log_risk_circuit_breaker">风控硬熔断：%1$s</string>
+    <string name="schedule_action_new_rule">新建定时规则</string>
+    <string name="schedule_action_wake_unlock">熄屏唤醒解锁</string>
+    <string name="schedule_action_avoid_in_use">玩手机时避让</string>
+    <string name="schedule_summary_unbound_config">未绑定方案</string>
+    <string name="schedule_finish_close_game">关闭游戏</string>
+    <string name="schedule_finish_sleep_lock">息屏锁机</string>
+    <string name="schedule_finish_collapse_bg">收起后台</string>
+    <string name="schedule_summary_finish_standby">完成后保持待命</string>
+    <string name="schedule_summary_finish_one">完成后%1$s</string>
+    <string name="schedule_summary_finish_two">完成后%1$s并%2$s</string>
+    <string name="schedule_summary_sentence">%1$s 自动执行「%2$s」，%3$s</string>
+    <string name="schedule_guard_pill_hw_screen_off">物理关屏挂机</string>
+    <string name="schedule_guard_pill_virtual_display">熄屏虚拟屏可跑</string>
+    <string name="schedule_guard_pill_avoid_while_in_use">玩手机自动避让</string>
+    <string name="schedule_guard_pill_force_preempt">到点强制抢占</string>
+    <string name="schedule_guard_pill_thermal_risk">温控/风控守卫</string>
+    <string name="schedule_countdown_imminent">即将触发</string>
+    <string name="schedule_countdown_days_hours">%1$d天%2$d小时后</string>
+    <string name="schedule_countdown_hours_minutes">%1$d小时%2$d分钟后</string>
+    <string name="schedule_countdown_minutes">%1$d分钟后</string>
+    <string name="schedule_next_trigger_with_countdown">%1$s（%2$s）</string>
+    <string name="settings_section_performance_guard">性能与温控守卫</string>
+    <string name="settings_thermal_guard_title">智能温控与风控硬熔断</string>
+    <string name="settings_thermal_guard_desc_base">42°C 自动抽帧控温 · 45°C 暂停降温 · 顶号/验证码立即停机熔断</string>
+    <string name="settings_thermal_tier_normal">温度正常</string>
+    <string name="settings_thermal_tier_throttle">3x 降载控温中</string>
+    <string name="settings_thermal_tier_critical">高温冷却保护中</string>
+    <string name="settings_thermal_guard_desc_live">当前 %1$s°C（%2$s）｜%3$s</string>
+    <string name="settings_section_developer_mode">开发者模式</string>
+    <string name="settings_developer_mode_toggle_title">启用开发者与高级调优工具</string>
+    <string name="settings_developer_mode_toggle_desc">常规挂机自动适配全面屏与安全区，无需开启；仅调试 MCP、热换资源包或手动覆写锚点时展开</string>
+    <string name="settings_calibration_mode_override_desc">仅异形屏自动适配异常时手动覆写（默认运行时自动探测安全区与黑边）</string>
+    <string name="settings_section_display_notifications">外观与通知提醒</string>
+    <string name="settings_section_backend_permissions">运行后端与权限</string>
+    <string name="tasks_readiness_permission_needed">%1$s 运行权限未就绪，授权后即可直接发车</string>
+    <string name="tasks_readiness_one_tap_fix">一键修复</string>
+    <string name="tasks_readiness_granting">授权中…</string>
+    <string name="tasks_thermal_strip_throttle">智能控温中：%1$s°C（3x 抽帧降载）</string>
+    <string name="tasks_thermal_strip_critical">高温保护：%1$s°C（&gt;=45°C 已暂停降温）</string>
 </resources>

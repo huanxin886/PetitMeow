@@ -4,7 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
-import com.aliothmoon.maafw.i18n.uiTextFromProject
+import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.notification.NotificationCenter
 import com.aliothmoon.maafw.settings.AppSettingsGateway
 import io.github.huanxin886.petitmeow.core.logging.LogEvent
@@ -122,7 +123,7 @@ class AutoOpsGuardHook(
                     if (runnerPort.state.value.activeExecution?.executionId != ctx.executionId) {
                         return@launch
                     }
-                    val alertMsg = "风控硬熔断：${decision.reason}（已强制停机保护账号）"
+                    val logMsg = "Risk circuit breaker tripped: ${decision.reason} (forced stop for account safety)"
                     logStore.append(
                         LogEvent(
                             timestampEpochMs = clock(),
@@ -130,10 +131,10 @@ class AutoOpsGuardHook(
                             taskId = "ops.risk",
                             module = MODULE_CIRCUIT_BREAKER,
                             level = LogLevel.FATAL,
-                            message = alertMsg,
+                            message = logMsg,
                         ),
                     )
-                    val uiAlert = uiTextFromProject(alertMsg)
+                    val uiAlert = uiTextOf(R.string.auto_ops_risk_circuit_breaker_alert, decision.reason)
                     ctx.journal.error(ctx.executionId, uiAlert)
                     notifications?.onRunAlert(uiAlert)
                     runnerPort.stop()
@@ -152,7 +153,7 @@ class AutoOpsGuardHook(
                         if (runnerPort.state.value.activeExecution?.executionId == ctx.executionId) {
                             if (eval.shouldPauseImmediately && circuitTripped.compareAndSet(false, true)) {
                                 val fmtTemp = String.format(Locale.US, "%.1f", tempC)
-                                val pauseMsg = "高温保护停机：设备温度达 ${fmtTemp}°C（>=45°C），已自动停止任务降温"
+                                val pauseLog = "Thermal protection stop: device reached ${fmtTemp}C (>=45C), task stopped to cool down"
                                 logStore.append(
                                     LogEvent(
                                         timestampEpochMs = clock(),
@@ -160,17 +161,17 @@ class AutoOpsGuardHook(
                                         taskId = "ops.thermal",
                                         module = MODULE_THERMAL_GUARD,
                                         level = LogLevel.FATAL,
-                                        message = pauseMsg,
+                                        message = pauseLog,
                                     ),
                                 )
-                                val uiPause = uiTextFromProject(pauseMsg)
+                                val uiPause = uiTextOf(R.string.auto_ops_thermal_pause_alert, fmtTemp)
                                 ctx.journal.error(ctx.executionId, uiPause)
                                 notifications?.onRunAlert(uiPause)
                                 runnerPort.stop()
                                 break
                             } else if (eval.tierChanged && eval.currentTier == ThermalTier.THROTTLE) {
                                 val fmtTemp = String.format(Locale.US, "%.1f", tempC)
-                                val throttleMsg = "温控降载：设备温度 ${fmtTemp}°C（>=42°C），已切换至 3 倍抽帧控温档"
+                                val throttleLog = "Thermal throttling: device at ${fmtTemp}C (>=42C), switched to 3x frame-skip cooling mode"
                                 logStore.append(
                                     LogEvent(
                                         timestampEpochMs = clock(),
@@ -178,10 +179,13 @@ class AutoOpsGuardHook(
                                         taskId = "ops.thermal",
                                         module = MODULE_THERMAL_GUARD,
                                         level = LogLevel.WARN,
-                                        message = throttleMsg,
+                                        message = throttleLog,
                                     ),
                                 )
-                                ctx.journal.warn(ctx.executionId, uiTextFromProject(throttleMsg))
+                                ctx.journal.warn(
+                                    ctx.executionId,
+                                    uiTextOf(R.string.auto_ops_thermal_throttle_warn, fmtTemp),
+                                )
                             }
                         }
                     }

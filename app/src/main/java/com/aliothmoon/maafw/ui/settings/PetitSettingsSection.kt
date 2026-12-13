@@ -164,27 +164,28 @@ internal fun PerformanceAndOpsSection(
         fishingStats.days[serverGameDayKey(System.currentTimeMillis())]?.catches ?: 0
     }
 
-    val thermalDesc = remember(thermalSnap, settingsState.thermalGuardEnabled) {
-        val base = "42°C 自动抽帧控温 · 45°C 暂停降温 · 顶号/验证码立即停机熔断"
-        val temp = thermalSnap.temperatureCelsius
-        if (!settingsState.thermalGuardEnabled || temp == null) {
-            base
-        } else {
-            val tierLabel = when (thermalSnap.tier) {
-                ThermalTier.NORMAL -> "温度正常"
-                ThermalTier.THROTTLE -> "3x 降载控温中"
-                ThermalTier.CRITICAL_PAUSE -> "高温冷却保护中"
-            }
-            String.format(Locale.US, "当前 %.1f°C（%s）｜%s", temp, tierLabel, base)
-        }
+    val thermalBase = stringResource(R.string.settings_thermal_guard_desc_base)
+    val temp = thermalSnap.temperatureCelsius
+    val thermalDesc = if (!settingsState.thermalGuardEnabled || temp == null) {
+        thermalBase
+    } else {
+        val tierLabel = stringResource(
+            when (thermalSnap.tier) {
+                ThermalTier.NORMAL -> R.string.settings_thermal_tier_normal
+                ThermalTier.THROTTLE -> R.string.settings_thermal_tier_throttle
+                ThermalTier.CRITICAL_PAUSE -> R.string.settings_thermal_tier_critical
+            },
+        )
+        val formattedTemp = String.format(Locale.US, "%.1f", temp)
+        stringResource(R.string.settings_thermal_guard_desc_live, formattedTemp, tierLabel, thermalBase)
     }
 
     MaaSettingsSection(
-        title = "性能与温控守卫",
+        title = stringResource(R.string.settings_section_performance_guard),
         revealToken = sectionRevealToken(SettingsSections.AI),
     ) {
         MaaSettingSwitchRow(
-            title = "智能温控与风控硬熔断",
+            title = stringResource(R.string.settings_thermal_guard_title),
             icon = Icons.Outlined.Thermostat,
             description = thermalDesc,
             checked = settingsState.thermalGuardEnabled,
@@ -319,13 +320,13 @@ internal fun DeveloperModeSection(
     }
 
     MaaSettingsSection(
-        title = "开发者模式",
+        title = stringResource(R.string.settings_section_developer_mode),
         revealToken = sectionRevealToken(SettingsSections.MCP) ?: sectionRevealToken(SettingsSections.PI),
     ) {
         MaaSettingSwitchRow(
-            title = "启用开发者与高级调优工具",
+            title = stringResource(R.string.settings_developer_mode_toggle_title),
             icon = MaaIcons.Debug,
-            description = "常规挂机自动适配全面屏与安全区，无需开启；仅调试 MCP、热换资源包或手动覆写锚点时展开",
+            description = stringResource(R.string.settings_developer_mode_toggle_desc),
             checked = settingsState.developerModeEnabled,
             onCheckedChange = { onSettingsIntent(SettingsIntent.SetDeveloperModeEnabled(it)) },
         )
@@ -356,7 +357,7 @@ internal fun DeveloperModeSection(
                 MaaSettingNavRow(
                     title = stringResource(R.string.settings_calibration_mode),
                     icon = Icons.Outlined.CropFree,
-                    description = "仅异形屏自动适配异常时手动覆写（默认运行时自动探测安全区与黑边）",
+                    description = stringResource(R.string.settings_calibration_mode_override_desc),
                     onClick = { CalibrationActivity.launch(context) },
                 )
                 MaaSettingNavRow(

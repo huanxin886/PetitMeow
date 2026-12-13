@@ -1952,4 +1952,48 @@
     <string name="fishing_stats_duration_hm">%1$dh %2$dm</string>
     <string name="fishing_stats_duration_m">%1$dm</string>
     <string name="fishing_stats_duration_s">%1$ds</string>
+    <!-- Thermal, risk circuit breaker, and zero-tutorial UI strings -->
+    <string name="auto_ops_risk_circuit_breaker_alert">Risk circuit breaker tripped: %1$s (stopped to protect account)</string>
+    <string name="auto_ops_thermal_pause_alert">Overheat protection stop: device reached %1$s°C (&gt;=45°C), task stopped to cool down</string>
+    <string name="auto_ops_thermal_throttle_warn">Thermal throttling: device at %1$s°C (&gt;=42°C), switched to 3x frame-skip cooling mode</string>
+    <string name="run_log_risk_circuit_breaker">Risk circuit breaker: %1$s</string>
+    <string name="schedule_action_new_rule">New Schedule</string>
+    <string name="schedule_action_wake_unlock">Wake &amp; Unlock</string>
+    <string name="schedule_action_avoid_in_use">Avoid While In Use</string>
+    <string name="schedule_summary_unbound_config">Unbound preset</string>
+    <string name="schedule_finish_close_game">close game</string>
+    <string name="schedule_finish_sleep_lock">lock screen</string>
+    <string name="schedule_finish_collapse_bg">minimize to background</string>
+    <string name="schedule_summary_finish_standby">then stay idle</string>
+    <string name="schedule_summary_finish_one">then %1$s</string>
+    <string name="schedule_summary_finish_two">then %1$s and %2$s</string>
+    <string name="schedule_summary_sentence">%1$s: run \"%2$s\", %3$s</string>
+    <string name="schedule_guard_pill_hw_screen_off">Hardware Screen-Off</string>
+    <string name="schedule_guard_pill_virtual_display">Virtual Display Ready</string>
+    <string name="schedule_guard_pill_avoid_while_in_use">Yields When In Use</string>
+    <string name="schedule_guard_pill_force_preempt">Force Preempt</string>
+    <string name="schedule_guard_pill_thermal_risk">Thermal &amp; Risk Guard</string>
+    <string name="schedule_countdown_imminent">Due now</string>
+    <string name="schedule_countdown_days_hours">In %1$dd %2$dh</string>
+    <string name="schedule_countdown_hours_minutes">In %1$dh %2$dm</string>
+    <string name="schedule_countdown_minutes">In %1$dm</string>
+    <string name="schedule_next_trigger_with_countdown">%1$s (%2$s)</string>
+    <string name="settings_section_performance_guard">Performance &amp; Thermal Guard</string>
+    <string name="settings_thermal_guard_title">Thermal &amp; Risk Circuit Breaker</string>
+    <string name="settings_thermal_guard_desc_base">Throttle at 42°C · Pause at 45°C · Instant stop on takeover or CAPTCHA</string>
+    <string name="settings_thermal_tier_normal">Normal</string>
+    <string name="settings_thermal_tier_throttle">3x Throttling</string>
+    <string name="settings_thermal_tier_critical">Overheat Cooldown</string>
+    <string name="settings_thermal_guard_desc_live">Current %1$s°C (%2$s) | %3$s</string>
+    <string name="settings_section_developer_mode">Developer Mode</string>
+    <string name="settings_developer_mode_toggle_title">Enable Developer &amp; Tuning Tools</string>
+    <string name="settings_developer_mode_toggle_desc">Safe areas and full-screen ratios adapt automatically. Expand only for MCP debugging, resource hot-swap, or manual anchor overrides.</string>
+    <string name="settings_calibration_mode_override_desc">Manual override only if auto notch/letterbox adaptation fails (detected automatically by default)</string>
+    <string name="settings_section_display_notifications">Appearance &amp; Notifications</string>
+    <string name="settings_section_backend_permissions">Backend &amp; Permissions</string>
+    <string name="tasks_readiness_permission_needed">%1$s permission is not ready; grant access to start immediately</string>
+    <string name="tasks_readiness_one_tap_fix">Fix Now</string>
+    <string name="tasks_readiness_granting">Granting…</string>
+    <string name="tasks_thermal_strip_throttle">Thermal throttling: %1$s°C (3x frame-skip)</string>
+    <string name="tasks_thermal_strip_critical">Overheat protection: %1$s°C (&gt;=45°C, paused to cool down)</string>
 </resources>

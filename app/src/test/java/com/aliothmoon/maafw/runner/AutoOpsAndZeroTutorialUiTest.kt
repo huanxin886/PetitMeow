@@ -1,9 +1,13 @@
 package com.aliothmoon.maafw.runner
 
+import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.ControllerDefinition
 import com.aliothmoon.maafw.domain.ResourceDefinition
 import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.RunMode
+import com.aliothmoon.maafw.i18n.uiTextFormatted
+import com.aliothmoon.maafw.i18n.uiTextFromProject
+import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.schedule.ScheduleStrategy
 import com.aliothmoon.maafw.settings.FakeAppSettingsGateway
 import com.aliothmoon.maafw.ui.schedule.buildNaturalScheduleSentence
@@ -211,22 +215,34 @@ class AutoOpsAndZeroTutorialUiTest {
             forceStart = false,
         )
         val sentence = buildNaturalScheduleSentence(
-            timingPhrase = "每天 22:30",
+            timingPhrase = uiTextFormatted("每天 22:30"),
             configName = "日常一条龙",
             strategy = strategy,
             globalCloseApp = false,
         )
-        assertEquals("每天 22:30 自动执行「日常一条龙」，完成后关闭游戏并息屏锁机", sentence)
+        assertEquals(
+            uiTextOf(
+                R.string.schedule_summary_sentence,
+                uiTextFormatted("每天 22:30"),
+                uiTextFromProject("日常一条龙"),
+                uiTextOf(
+                    R.string.schedule_summary_finish_two,
+                    uiTextOf(R.string.schedule_finish_close_game),
+                    uiTextOf(R.string.schedule_finish_sleep_lock),
+                ),
+            ),
+            sentence,
+        )
 
         val pills = buildScenarioGuardPills(strategy, RunMode.BACKGROUND)
-        assertTrue(pills.contains("熄屏虚拟屏可跑"))
-        assertTrue(pills.contains("玩手机自动避让"))
-        assertTrue(pills.contains("温控/风控守卫"))
+        assertTrue(pills.contains(uiTextOf(R.string.schedule_guard_pill_virtual_display)))
+        assertTrue(pills.contains(uiTextOf(R.string.schedule_guard_pill_avoid_while_in_use)))
+        assertTrue(pills.contains(uiTextOf(R.string.schedule_guard_pill_thermal_risk)))
 
         val countdown = formatRelativeCountdown(
             nextTriggerAt = 1_000_000L + (2L * 3600_000L) + (15L * 60_000L),
             nowMs = 1_000_000L,
         )
-        assertEquals("2小时15分钟后", countdown)
+        assertEquals(uiTextOf(R.string.schedule_countdown_hours_minutes, 2L, 15L), countdown)
     }
 }
