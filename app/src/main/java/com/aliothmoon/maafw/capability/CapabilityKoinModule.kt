@@ -30,6 +30,7 @@ val capabilityModule = module {
             piInstaller = get(),
             textRenderer = get(),
             appScope = get(named<AppCoroutineScope>()),
+            logExportService = getOrNull(),
         )
     }
     single { get<CapabilityBundle>().registry }

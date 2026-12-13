@@ -19,6 +19,7 @@ import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
 import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.log.LogExportService
 import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.privileged.DISPLAY_CALL_TIMEOUT_MS
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
@@ -41,6 +42,7 @@ import com.aliothmoon.maafw.runner.screenSize
 import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.service.RunForegroundService
 import com.aliothmoon.maafw.settings.AppSettingsManager
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -282,6 +284,13 @@ interface CapabilityPlatform {
     ): Result<Pair<Int, Int>>
 
     suspend fun meanFrameDiff(fileA: File, fileB: File, roi: List<Int>?): Result<Double>
+
+    /** 导出脱敏后的统一 6 件诊断 ZIP 包至应用内部诊断导出目录；未接线导出服务时返回失败。 */
+    suspend fun exportDiagnosticBundle(
+        scope: DiagnosticExportScope,
+        includeEvidence: Boolean = true,
+        includeFrameworkLogs: Boolean = true,
+    ): Result<File> = Result.failure(UnsupportedOperationException("Diagnostic bundle export is unavailable"))
 }
 
 /**
@@ -438,6 +447,7 @@ object CapabilityFactory {
         textRenderer: LocalizedTextRenderer,
         appScope: CoroutineScope,
         foregroundDebugAllowedProvider: () -> Boolean = { false },
+        logExportService: LogExportService? = null,
     ): CapabilityBundle {
         val appContext = context.applicationContext
         val rootDirProvider: () -> File = { appContext.getExternalFilesDir(null) ?: AppPaths.ROOT }
@@ -489,6 +499,7 @@ object CapabilityFactory {
             probeBridge = probeBridge,
             ocrEngine = ocrEngine,
             foregroundDebugAllowedProvider = foregroundDebugAllowedProvider,
+            logExportService = logExportService,
         )
         val registry = createRegistry(platform)
         return CapabilityBundle(
@@ -504,9 +515,9 @@ object CapabilityFactory {
         )
     }
 
-    /** 组装完整 51 个工具 + 5 个只读 Resource（生产与纯 JVM 单测共用） */
+    /** 组装完整 52 个工具 + 5 个只读 Resource（生产与纯 JVM 单测共用） */
     fun createRegistry(platform: CapabilityPlatform): CapabilityRegistry {
-        val tools = buildList(51) {
+        val tools = buildList(52) {
             addAll(buildReadOnlyTools(platform))
             addAll(buildConfigWriteTools(platform))
             addAll(buildVirtualDisplayTools(platform))

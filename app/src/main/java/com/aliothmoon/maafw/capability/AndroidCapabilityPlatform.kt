@@ -19,6 +19,7 @@ import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
 import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.log.LogExportService
 import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.privileged.DISPLAY_CALL_TIMEOUT_MS
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
@@ -42,6 +43,7 @@ import com.aliothmoon.maafw.runner.screenSize
 import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.service.RunForegroundService
 import com.aliothmoon.maafw.settings.AppSettingsManager
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -89,6 +91,7 @@ class AndroidCapabilityPlatform(
     override val ocrEngine: OfflineOcrEngine,
     override val executionTracker: CapabilityExecutionTracker = CapabilityExecutionTracker(),
     private val foregroundDebugAllowedProvider: () -> Boolean = { false },
+    private val logExportService: LogExportService? = null,
 ) : CapabilityPlatform {
 
     private val appContext: Context = context.applicationContext
@@ -129,6 +132,22 @@ class AndroidCapabilityPlatform(
     override fun readBundledAssetText(assetPath: String): String? = runCatching {
         appContext.assets.open(assetPath).bufferedReader(Charsets.UTF_8).use { it.readText() }
     }.getOrNull()
+
+    override suspend fun exportDiagnosticBundle(
+        scope: DiagnosticExportScope,
+        includeEvidence: Boolean,
+        includeFrameworkLogs: Boolean,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val exporter = logExportService
+                ?: throw IllegalStateException("LogExportService is not wired")
+            exporter.exportDiagnosticBundle(
+                scope = scope,
+                includeEvidence = includeEvidence,
+                includeFrameworkLogs = includeFrameworkLogs,
+            ) ?: throw IOException("Failed to export diagnostic bundle for scope=${scope.label}")
+        }
+    }
 
     override fun deviceInfo(): DeviceRuntimeInfo {
         val backend = currentBackend()

@@ -326,10 +326,10 @@ class CapabilityRegistryAndToolsTest {
         DefaultCapabilityContext(platform, permissionChecker = { it in tiers })
 
     @Test
-    fun `registry exposes exact 51 tools across 3 permission tiers and 5 read-only resources`() {
+    fun `registry exposes exact 52 tools across 3 permission tiers and 5 read-only resources`() {
         val allTiers = PermissionTier.entries.toSet()
         val allTools = registry.listTools(allTiers)
-        assertEquals(51, allTools.size)
+        assertEquals(52, allTools.size)
 
         val expectedReadOnly = setOf(
             "get_setup_status",
@@ -344,6 +344,7 @@ class CapabilityRegistryAndToolsTest {
             "get_session_overrides",
             "get_device_and_backend_info",
             "get_anchor_overrides",
+            "export_diagnostic_bundle",
             "list_cached_islands",
             "get_island_map_summary",
         )
@@ -389,7 +390,7 @@ class CapabilityRegistryAndToolsTest {
             "wait_for_ui_state",
         )
 
-        assertEquals(14, expectedReadOnly.size)
+        assertEquals(15, expectedReadOnly.size)
         assertEquals(14, expectedConfigWrite.size)
         assertEquals(23, expectedVdControl.size)
 

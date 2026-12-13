@@ -39,7 +39,7 @@ import java.util.Locale
 private const val MAX_OPTION_DEPTH = 8
 
 /**
- * 12 个只读工具（`PermissionTier.READ_ONLY`，对齐冻结契约 §6.1）。
+ * 13 个基础只读工具（`PermissionTier.READ_ONLY`，另加 2 个岛屿地图只读工具共 15 个）。
  */
 internal fun buildReadOnlyTools(platform: CapabilityPlatform): List<CapabilityTool> = listOf(
     CapabilityTool(
@@ -215,6 +215,7 @@ internal fun buildReadOnlyTools(platform: CapabilityPlatform): List<CapabilityTo
             }
         },
     ),
+    buildExportDiagnosticBundleTool(platform),
 )
 
 /**
