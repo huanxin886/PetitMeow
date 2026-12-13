@@ -465,6 +465,27 @@ inline bool scan_ocean_hit_allowed(bool require_turn, int horizontal_steps, doub
     if (ratio < immediate_min) return false;
     return !require_turn || horizontal_steps >= 3;
 }
+
+// 绕码头/深内陆绕桥实时内陆草地/雪地早停判定（豁免赶海浅滩与清晰可见海面，防止冲进果树草地纵深）。
+bool should_abort_inland_bypass_for_terrain(const ImageView& frame_bgr,
+                                            const CoastalSceneSegment& scene,
+                                            double effective_ocean_ratio,
+                                            bool blind_bridge_mode = false);
+
+// 平视/抬头扫海的地平线远海 + 下方紧邻暖沙滩结构化评估结果（严格区分纯蓝天与真实远海沙滩）。
+struct HorizonCoastCandidate {
+    double score = 0.0;
+    double horizon_ocean_ratio = 0.0;
+    double supported_ocean_cols = 0.0;
+    double open_beach_cols = 0.0;
+    bool has_horizon_ocean = false;
+    bool has_open_beach_band = false;
+    double ocean_center_x_norm = 0.5;
+};
+
+HorizonCoastCandidate evaluate_horizon_coast_candidate(const ImageView& bgr_frame,
+                                                       const CoastalSceneSegment& scene,
+                                                       const CoordMapper* mapper = nullptr);
 } // namespace detail
 
 PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingConfig& cfg);

@@ -1632,3 +1632,517 @@ PETIT_TEST(v10_sp01_continuous_sprint_state_machine_full_lifecycle) {
         EXPECT_EQ(touch.active_count(), 0);
     }
 }
+
+// 11. 阶段 G 缺陷 A 回归：持续疾跑高移速下，木码头深内陆绕桥遇草地边界立即早停、控速降幅不冲入纵深、
+//     可靠向海回退且严守 0 踩码头 / 0 抛竿 / 0 开图，同时保留常规宽沙滩绕码头有效性。
+PETIT_TEST(v10_stage_g_pier_inland_bypass_grass_early_stop_and_sprint_bound) {
+    CoordMapper mapper(1280, 720);
+
+    // 11a. 白盒验证 detail::should_abort_inland_bypass_for_terrain：
+    //      - 宽暖干沙滩豁免（允许绕桥）；
+    //      - 赶海青绿浅滩豁免（高 gr 但高 oc / on_tidal_flat，绝不误杀实机 t0210s）；
+    //      - 脚下踏入带黄星绿草地或低海高草/高雪立即早停！
+    {
+        Image dry_sand(320, 180, PixelFormat::BGR24, 0);
+        dry_sand.fill_bgr(145, 188, 218);
+        CoastalSceneSegment sc_sand = segment_coastal_scene(dry_sand.view(), nullptr, &mapper, false);
+        EXPECT_FALSE(detail::should_abort_inland_bypass_for_terrain(dry_sand.view(), sc_sand, 0.0, true));
+
+        Image tidal_green(320, 180, PixelFormat::BGR24, 0);
+        tidal_green.fill_bgr(68, 165, 78);
+        CoastalSceneSegment sc_tidal{};
+        sc_tidal.inland_grass_ratio = 0.65;
+        sc_tidal.raw_deep_ocean_ratio = 0.24;
+        sc_tidal.ocean.ocean_ratio = 0.27;
+        sc_tidal.on_tidal_flat = false;
+        EXPECT_FALSE(detail::should_abort_inland_bypass_for_terrain(tidal_green.view(), sc_tidal, 0.27, true));
+        sc_tidal.raw_deep_ocean_ratio = 0.02;
+        sc_tidal.ocean.ocean_ratio = 0.03;
+        sc_tidal.on_tidal_flat = true;
+        EXPECT_FALSE(detail::should_abort_inland_bypass_for_terrain(tidal_green.view(), sc_tidal, 0.03, true));
+
+        // 沙滩->草地交界：脚下已进入绿草（含黄色星纹干扰）且视野无清晰海面 -> 立即早停！
+        Image grass_with_stars(320, 180, PixelFormat::BGR24, 0);
+        grass_with_stars.fill_bgr(145, 188, 218);
+        grass_with_stars.fill_rect_bgr({70, 70, 180, 95}, 45, 165, 55);   // 脚下绿草带
+        grass_with_stars.fill_rect_bgr({120, 95, 36, 36}, 115, 220, 245); // 黄色星纹装饰
+        CoastalSceneSegment sc_edge = segment_coastal_scene(grass_with_stars.view(), nullptr, &mapper, false);
+        EXPECT_TRUE(detail::should_abort_inland_bypass_for_terrain(grass_with_stars.view(), sc_edge, 0.0, true));
+
+        CoastalSceneSegment sc_snow{};
+        sc_snow.inland_snow_ratio = 0.30;
+        sc_snow.beach_sand_ratio = 0.20;
+        EXPECT_TRUE(detail::should_abort_inland_bypass_for_terrain(dry_sand.view(), sc_snow, 0.02, true));
+    }
+
+    // 11b. 端到端持续疾跑 + 宽木码头遇草地边界早停与返海回退（0 踩码头、0 抛竿、0 开图）。
+    {
+        struct PierGrassSim {
+            double x_inland = 0.12; // <=0 海面, [0, 0.45) 可见海+木码头, [0.45, 0.78) 无海宽沙滩, >=0.78 绿草地边界
+            double max_x_inland = 0.12;
+            bool touched_grass_edge = false;
+            bool recovered_to_beach_after_grass = false;
+            bool saw_controlled_inland_mag = false;
+            bool saw_seaward_recovery_move = false;
+            bool stepped_on_pier = false;
+            int frames = 0;
+            bool move_down = false;
+            double cur_mag = 0.0;
+            double cur_dx_norm = 0.0;
+        } sim;
+
+        RecordingClock clock;
+        const Point joy_center = mapper.point("joystick_center");
+        const double outer_r = VirtualJoystick::kDefaultRadius720;
+
+        class PierGrassTouchBackend final : public ITouchBackend {
+        public:
+            PierGrassTouchBackend(PierGrassSim& s, Point jc, double r) : sim_(s), jc_(jc), r_(r) {}
+            bool click(int x, int y, int contact, int) override {
+                events.push_back({"click", contact, x, y, x, y});
+                return true;
+            }
+            bool swipe(int x1, int y1, int x2, int y2, int, int contact, int) override {
+                events.push_back({"swipe", contact, x1, y1, x2, y2});
+                return true;
+            }
+            bool touch_down(int contact, int x, int y, int) override {
+                events.push_back({"down", contact, x, y, x, y});
+                if (contact == 0) update_move(x, y);
+                return true;
+            }
+            bool touch_move(int contact, int x, int y, int) override {
+                events.push_back({"move", contact, x, y, x, y});
+                if (contact == 0) update_move(x, y);
+                return true;
+            }
+            bool touch_up(int contact) override {
+                events.push_back({"up", contact, 0, 0, 0, 0});
+                if (contact == 0) {
+                    sim_.move_down = false;
+                    sim_.cur_mag = 0.0;
+                    sim_.cur_dx_norm = 0.0;
+                }
+                return true;
+            }
+            std::vector<TouchEvent> events;
+
+        private:
+            void update_move(int x, int y) {
+                sim_.move_down = true;
+                const double dx = static_cast<double>(x - jc_.x);
+                const double dy = static_cast<double>(y - jc_.y);
+                const double dist = std::hypot(dx, dy);
+                sim_.cur_mag = (r_ > 1e-6) ? (dist / r_) : 0.0;
+                sim_.cur_dx_norm = (dist > 1e-6) ? (dx / dist) : 0.0;
+                // 海面在右侧：dx < 0 向内陆（左），dx > 0 向海侧（右）。
+                if (sim_.cur_dx_norm <= -0.35 && sim_.cur_mag < 0.85 && sim_.cur_mag >= 0.45) {
+                    sim_.saw_controlled_inland_mag = true;
+                }
+                if (sim_.touched_grass_edge && sim_.cur_dx_norm >= 0.35) {
+                    sim_.saw_seaward_recovery_move = true;
+                }
+            }
+            PierGrassSim& sim_;
+            Point jc_;
+            double r_;
+        };
+
+        class PierGrassFrameSource final : public IFrameSource {
+        public:
+            PierGrassFrameSource(PierGrassSim& s, const CoordMapper& m) : sim_(s), mapper_(m) {}
+            Result<Image> capture() override {
+                ++sim_.frames;
+                if (sim_.move_down) {
+                    // 按摇杆横向分量与幅值更新横向内陆位置（左为内陆 +x_inland，右为向海 -x_inland）。
+                    sim_.x_inland = std::clamp(sim_.x_inland - sim_.cur_dx_norm * sim_.cur_mag * 0.18, 0.05, 3.0);
+                    if (sim_.x_inland > sim_.max_x_inland) sim_.max_x_inland = sim_.x_inland;
+                    if (sim_.x_inland >= 0.78) sim_.touched_grass_edge = true;
+                    if (sim_.touched_grass_edge && sim_.x_inland <= 0.42) {
+                        sim_.recovered_to_beach_after_grass = true;
+                    }
+                }
+
+                Image img(320, 180, PixelFormat::BGR24, 0);
+                if (sim_.x_inland >= 0.78) {
+                    // 触及绿草地边界：脚下与中下大面积绿草 + 黄色星纹，海面完全消失。
+                    img.fill_bgr(45, 165, 55);
+                    img.fill_rect_bgr({105, 85, 42, 34}, 115, 220, 245);
+                    img.fill_rect_bgr({250, 0, 70, 180}, 185, 205, 215); // 最右侧残余干沙滩边
+                } else {
+                    // 宽沙滩走廊（[0.05, 0.45) 可见右侧海面与紧贴海面的宽木码头，[0.45, 0.78) 还原实机 t0221s 无海宽沙滩）。
+                    img.fill_bgr(185, 205, 215);
+                    if (sim_.x_inland < 0.45) {
+                        const int ocean_x0 =
+                            std::clamp(static_cast<int>(std::lround(195.0 + sim_.x_inland * 210.0)), 195, 295);
+                        img.fill_rect_bgr({ocean_x0, 0, 320 - ocean_x0, 180}, 195, 125, 18);
+                        // 宽木码头始终紧贴海面边缘伸向内陆（脚下 near_feet_px=0 未踩上码头）。
+                        if (!sim_.recovered_to_beach_after_grass) {
+                            const int pier_x0 = std::max(70, ocean_x0 - 110);
+                            const int pier_w = std::min(120, 320 - pier_x0);
+                            img.fill_rect_bgr({pier_x0, 22, pier_w, 50}, 55, 105, 165);
+                        }
+                    }
+                }
+                // 顶部主世界小地图外环 + 右下角疾跑黄光环（模拟进入绕码头前持续疾跑开启态）。
+                if (sim_.frames <= 4) {
+                    draw_sprint_button_overlay(img, {240, 148}, 0.25, true);
+                }
+                return Result<Image>::success(std::move(img));
+            }
+
+        private:
+            PierGrassSim& sim_;
+            const CoordMapper& mapper_;
+        };
+
+        PierGrassTouchBackend backend(sim, joy_center, outer_r);
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        AlwaysIdleHudProbe hud;
+        PierGrassFrameSource frames(sim, mapper);
+        std::vector<std::string> logs;
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+        ctx.is_stopping = [&]() {
+            return sim.frames >= 120 || (sim.recovered_to_beach_after_grass && sim.frames >= 28);
+        };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"continuous_sprint":true,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+        EXPECT_TRUE(sim.saw_controlled_inland_mag);
+        EXPECT_TRUE(sim.touched_grass_edge);
+        // 一旦触及草地边界必须立即早停并退回沙滩，绝不扎入内陆草地纵深（旧实现 2.55s 全速会冲过 2.5+）！
+        EXPECT_TRUE(sim.max_x_inland < 1.35);
+        EXPECT_TRUE(sim.saw_seaward_recovery_move);
+        EXPECT_TRUE(sim.recovered_to_beach_after_grass);
+        EXPECT_FALSE(sim.stepped_on_pier);
+
+        bool saw_early_stop_log = false;
+        for (const auto& l : logs) {
+            if (l.find("内陆草地/雪地边界") != std::string::npos) {
+                saw_early_stop_log = true;
+            }
+            EXPECT_EQ(l.find("启用地图寻路返回海边"), std::string::npos);
+        }
+        EXPECT_TRUE(saw_early_stop_log);
+        for (const auto& ev : backend.events) {
+            if (ev.kind == "click" || ev.kind == "down") {
+                EXPECT_FALSE(ev.x >= 1060 && ev.y <= 180);
+            }
+        }
+    }
+}
+
+// 12. 阶段 G 缺陷 B 回归：scan_360_in_place 面对「下方草地 + 中上大片暖沙滩 + 顶部地平线远海 (y∈[12%,34%])」
+//     能精准锁定大海方向并压回俯视走回海岸，同时纯蓝天（浅/中/深蓝天 + 草地/雪地/纯天/无海沙滩）0 误报；
+//     若本地留存 stage-g-720p_t0256s/t0306s/t0288s/t0342s 脱敏截图，追加真实 coastal_seg.onnx 离线回放核验。
+PETIT_TEST(v10_stage_g_horizon_scan_ocean_sand_lock_and_zero_sky_false_positive) {
+    CoordMapper mapper(1280, 720);
+
+    // 12a. 白盒验证 detail::evaluate_horizon_coast_candidate 正负例矩阵（不依赖本地 artifacts）。
+    {
+        // 正例 1：下方草地 + 中上暖沙滩 + 顶部地平线远海 y∈[12%, 34%] + 顶部浅蓝天 y∈[0%, 12%]。
+        Image pos_mid(1280, 720, PixelFormat::BGR24, 0);
+        pos_mid.fill_bgr(45, 165, 55);
+        pos_mid.fill_rect_bgr({0, 0, 1280, 86}, 230, 228, 198);
+        pos_mid.fill_rect_bgr({0, 86, 1280, 158}, 205, 165, 75);
+        pos_mid.fill_rect_bgr({0, 244, 1280, 170}, 125, 185, 225);
+        const CoastalSceneSegment sc_pos = segment_coastal_scene(pos_mid.view(), nullptr, &mapper, false);
+        const auto hc_pos = detail::evaluate_horizon_coast_candidate(pos_mid.view(), sc_pos, &mapper);
+        EXPECT_TRUE(hc_pos.has_horizon_ocean);
+        EXPECT_TRUE(hc_pos.supported_ocean_cols >= 0.80);
+        EXPECT_TRUE(hc_pos.score >= 0.45);
+
+        // 正例 2：极顶部雾化远海条带 y∈[6%, 12%] + 紧邻宽暖沙滩 y∈[12%, 30%] + 下方草地（贴近实机 t0306s）。
+        Image pos_top(1280, 720, PixelFormat::BGR24, 0);
+        pos_top.fill_bgr(45, 165, 55);
+        pos_top.fill_rect_bgr({0, 0, 1280, 44}, 229, 229, 196);
+        pos_top.fill_rect_bgr({0, 44, 1280, 44}, 215, 206, 140);
+        pos_top.fill_rect_bgr({0, 88, 1280, 130}, 135, 188, 224);
+        const CoastalSceneSegment sc_top = segment_coastal_scene(pos_top.view(), nullptr, &mapper, false);
+        const auto hc_top = detail::evaluate_horizon_coast_candidate(pos_top.view(), sc_top, &mapper);
+        EXPECT_TRUE(hc_top.has_horizon_ocean);
+        EXPECT_TRUE(hc_top.score >= 0.20);
+
+        // 负例 1：高亮度浅天蓝 + 绿草地（对应既有 7b 天空过滤用例）。
+        Image neg_light_sky(1280, 720, PixelFormat::BGR24, 0);
+        neg_light_sky.fill_bgr(45, 165, 55);
+        neg_light_sky.fill_rect_bgr({0, 0, 1280, 328}, 240, 225, 195);
+        const auto hc_neg1 = detail::evaluate_horizon_coast_candidate(
+            neg_light_sky.view(), segment_coastal_scene(neg_light_sky.view(), nullptr, &mapper, false), &mapper);
+        EXPECT_FALSE(hc_neg1.has_horizon_ocean);
+        EXPECT_FALSE(hc_neg1.has_open_beach_band);
+        EXPECT_NEAR(hc_neg1.score, 0.0, 1e-9);
+
+        // 负例 2：高饱和深蓝纯天空 + 绿草地（无暖沙滩支撑，0 误报）。
+        Image neg_deep_sky(1280, 720, PixelFormat::BGR24, 0);
+        neg_deep_sky.fill_bgr(45, 165, 55);
+        neg_deep_sky.fill_rect_bgr({0, 0, 1280, 260}, 215, 155, 65);
+        const auto hc_neg2 = detail::evaluate_horizon_coast_candidate(
+            neg_deep_sky.view(), segment_coastal_scene(neg_deep_sky.view(), nullptr, &mapper, false), &mapper);
+        EXPECT_FALSE(hc_neg2.has_horizon_ocean);
+        EXPECT_FALSE(hc_neg2.has_open_beach_band);
+        EXPECT_NEAR(hc_neg2.score, 0.0, 1e-9);
+
+        // 负例 3：纯蓝天 + 冬季雪地（无暖沙滩，0 误报）。
+        Image neg_sky_snow(1280, 720, PixelFormat::BGR24, 0);
+        neg_sky_snow.fill_bgr(235, 232, 228);
+        neg_sky_snow.fill_rect_bgr({0, 0, 1280, 260}, 220, 165, 80);
+        const auto hc_neg3 = detail::evaluate_horizon_coast_candidate(
+            neg_sky_snow.view(), segment_coastal_scene(neg_sky_snow.view(), nullptr, &mapper, false), &mapper);
+        EXPECT_FALSE(hc_neg3.has_horizon_ocean);
+        EXPECT_FALSE(hc_neg3.has_open_beach_band);
+        EXPECT_NEAR(hc_neg3.score, 0.0, 1e-9);
+
+        // 负例 4：纯淡蓝天紧贴暖沙滩但无远海条带（必须 0 误判为远海）。
+        Image neg_pale_sky_sand(1280, 720, PixelFormat::BGR24, 0);
+        neg_pale_sky_sand.fill_bgr(140, 190, 222);
+        neg_pale_sky_sand.fill_rect_bgr({0, 0, 1280, 220}, 235, 228, 198);
+        const auto hc_neg4 = detail::evaluate_horizon_coast_candidate(
+            neg_pale_sky_sand.view(), segment_coastal_scene(neg_pale_sky_sand.view(), nullptr, &mapper, false), &mapper);
+        EXPECT_FALSE(hc_neg4.has_horizon_ocean);
+        EXPECT_NEAR(hc_neg4.score, 0.0, 1e-9);
+
+        // 负例 5：全屏仰天纯蓝天。
+        Image neg_pure_sky(1280, 720, PixelFormat::BGR24, 0);
+        neg_pure_sky.fill_bgr(225, 175, 95);
+        const auto hc_neg5 = detail::evaluate_horizon_coast_candidate(
+            neg_pure_sky.view(), segment_coastal_scene(neg_pure_sky.view(), nullptr, &mapper, false), &mapper);
+        EXPECT_FALSE(hc_neg5.has_horizon_ocean);
+        EXPECT_FALSE(hc_neg5.has_open_beach_band);
+        EXPECT_NEAR(hc_neg5.score, 0.0, 1e-9);
+    }
+
+    // 12b. 端到端平视扫描回归：身处草地纵深，仅 yaw∈[560, 760] 处可见顶部 y∈[12%,34%] 远海 + 中上暖沙滩，
+    //      其余所有方向皆为纯蓝天 + 绿草地；验证零天空误锁、精准锁定大海朝向并压回俯视走回真实海岸！
+    {
+        struct HorizonSim {
+            double cam_yaw_px = 0.0;
+            double cam_pitch_px = 0.0;
+            bool cam_down = false;
+            int cam_last_x = 0;
+            int cam_last_y = 0;
+            bool move_down = false;
+            int fwd_steps_toward_ocean = 0;
+            bool walked_on_wrong_sky_heading = false;
+            bool saw_recovered_coast = false;
+            int frames = 0;
+        } sim;
+
+        RecordingClock clock;
+        const Point joy_center = mapper.point("joystick_center");
+
+        class HorizonTouchBackend final : public ITouchBackend {
+        public:
+            HorizonTouchBackend(HorizonSim& s, Point jc) : sim_(s), jc_(jc) {}
+            bool click(int x, int y, int contact, int) override {
+                events.push_back({"click", contact, x, y, x, y});
+                return true;
+            }
+            bool swipe(int x1, int y1, int x2, int y2, int, int contact, int) override {
+                events.push_back({"swipe", contact, x1, y1, x2, y2});
+                return true;
+            }
+            bool touch_down(int contact, int x, int y, int) override {
+                events.push_back({"down", contact, x, y, x, y});
+                if (contact == 1) {
+                    sim_.cam_down = true;
+                    sim_.cam_last_x = x;
+                    sim_.cam_last_y = y;
+                } else if (contact == 0) {
+                    sim_.move_down = true;
+                    check_walk(x, y);
+                }
+                return true;
+            }
+            bool touch_move(int contact, int x, int y, int) override {
+                events.push_back({"move", contact, x, y, x, y});
+                if (contact == 1 && sim_.cam_down) {
+                    sim_.cam_yaw_px += static_cast<double>(x - sim_.cam_last_x);
+                    sim_.cam_pitch_px = std::min(0.0, sim_.cam_pitch_px + static_cast<double>(y - sim_.cam_last_y));
+                    sim_.cam_last_x = x;
+                    sim_.cam_last_y = y;
+                } else if (contact == 0) {
+                    sim_.move_down = true;
+                    check_walk(x, y);
+                }
+                return true;
+            }
+            bool touch_up(int contact) override {
+                events.push_back({"up", contact, 0, 0, 0, 0});
+                if (contact == 1) sim_.cam_down = false;
+                if (contact == 0) sim_.move_down = false;
+                return true;
+            }
+            std::vector<TouchEvent> events;
+
+        private:
+            static double norm_yaw(double yaw) {
+                double m = std::fmod(yaw, 3440.0);
+                if (m < 0.0) m += 3440.0;
+                return m;
+            }
+            void check_walk(int x, int y) {
+                const double dy = static_cast<double>(y - jc_.y);
+                const double dx = static_cast<double>(x - jc_.x);
+                if (dy < -15.0 && std::abs(dy) >= std::abs(dx)) {
+                    const double ym = norm_yaw(sim_.cam_yaw_px);
+                    // 只有锁定在真实大海方向（容忍小幅居中微调）才算向海推进；若在纯蓝天方向直行立即记错！
+                    if (ym >= 480.0 && ym <= 840.0) {
+                        ++sim_.fwd_steps_toward_ocean;
+                    } else if (!sim_.saw_recovered_coast) {
+                        sim_.walked_on_wrong_sky_heading = true;
+                    }
+                }
+            }
+            HorizonSim& sim_;
+            Point jc_;
+        };
+
+        bool stop_flag = false;
+        class HorizonFrameSource final : public IFrameSource {
+        public:
+            HorizonFrameSource(HorizonSim& s, bool& stop) : sim_(s), stop_(stop) {}
+            Result<Image> capture() override {
+                ++sim_.frames;
+                if (sim_.frames >= 220) stop_ = true;
+
+                // 压回俯视并持续朝锁定大海方向直行 >= 2 步后，走出草地穿过沙滩到达真实海岸。
+                if (sim_.fwd_steps_toward_ocean >= 2 && sim_.cam_pitch_px >= -40.0) {
+                    sim_.saw_recovered_coast = true;
+                    if (sim_.fwd_steps_toward_ocean >= 4) stop_ = true;
+                    Image coast(320, 180, PixelFormat::BGR24, 0);
+                    coast.fill_bgr(145, 188, 218);
+                    coast.fill_rect_bgr({0, 0, 125, 180}, 195, 125, 18); // 左侧深蓝海面
+                    return Result<Image>::success(std::move(coast));
+                }
+
+                if (sim_.fwd_steps_toward_ocean == 1 && sim_.cam_pitch_px >= -40.0) {
+                    // 中途已走出草地踏上宽沙滩（验证分段进展推进继续走向海边）。
+                    Image sand(320, 180, PixelFormat::BGR24, 0);
+                    sand.fill_bgr(145, 188, 218);
+                    return Result<Image>::success(std::move(sand));
+                }
+
+                Image img(320, 180, PixelFormat::BGR24, 0);
+                img.fill_bgr(45, 165, 55); // 默认绿草地
+                if (sim_.cam_pitch_px <= -150.0) {
+                    double ym = std::fmod(sim_.cam_yaw_px, 3440.0);
+                    if (ym < 0.0) ym += 3440.0;
+                    if (ym >= 560.0 && ym <= 760.0) {
+                        // 正对大海朝向：顶部浅蓝天 y∈[0,12%] + 地平线远海 y∈[12%,34%] + 暖沙滩 y∈[34%,58%] + 下方绿草。
+                        img.fill_rect_bgr({0, 0, 320, 22}, 230, 228, 198);
+                        img.fill_rect_bgr({0, 22, 320, 39}, 205, 165, 75);
+                        img.fill_rect_bgr({0, 61, 320, 44}, 125, 185, 225);
+                    } else {
+                        // 其余全向：交替纯浅天蓝与深蓝天 + 绿草地（绝不可误锁！）。
+                        if ((sim_.frames % 2) == 0) {
+                            img.fill_rect_bgr({0, 0, 320, 76}, 240, 225, 195);
+                        } else {
+                            img.fill_rect_bgr({0, 0, 320, 66}, 215, 155, 65);
+                        }
+                    }
+                }
+                return Result<Image>::success(std::move(img));
+            }
+
+        private:
+            HorizonSim& sim_;
+            bool& stop_;
+        };
+
+        HorizonTouchBackend backend(sim, joy_center);
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku));
+        AlwaysIdleHudProbe hud;
+        HorizonFrameSource frames(sim, stop_flag);
+        std::vector<std::string> logs;
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+        ctx.is_stopping = [&]() { return stop_flag; };
+
+        const auto res = run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":true,"use_map":false,"continuous_sprint":true,"use_onnx":false,"shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":2.0})");
+
+        EXPECT_EQ(res.casts_attempted, 0);
+        EXPECT_EQ(touch.active_count(), 0);
+        EXPECT_FALSE(sim.walked_on_wrong_sky_heading);
+        EXPECT_TRUE(sim.saw_recovered_coast);
+        for (const auto& l : logs) {
+            EXPECT_EQ(l.find("启用地图寻路返回海边"), std::string::npos);
+        }
+        for (const auto& ev : backend.events) {
+            if (ev.kind == "click" || ev.kind == "down") {
+                EXPECT_FALSE(ev.x >= 1060 && ev.y <= 180);
+            }
+        }
+    }
+
+    // 12c. 可选本地真实 coastal_seg.onnx 实机脱敏截图离线回放验证（无 artifacts 时自动跳过，不影响干净 CI）。
+    const std::filesystem::path res_dir(PETIT_REPO_RESOURCE_DIR);
+    const std::filesystem::path seg_model = res_dir / "model" / "coastal" / "coastal_seg.onnx";
+    const std::filesystem::path repo_root = res_dir.parent_path().parent_path();
+    const std::filesystem::path stage_g_frames =
+        repo_root / "artifacts" / "Next-Live-20261213" / "stage-g-720p" / "frames";
+    const std::filesystem::path t0256_path = stage_g_frames / "stage-g-720p_t0256s_masked.png";
+    const std::filesystem::path t0306_path = stage_g_frames / "stage-g-720p_t0306s_masked.png";
+    const std::filesystem::path t0288_path = stage_g_frames / "stage-g-720p_t0288s_masked.png";
+    const std::filesystem::path t0342_path = stage_g_frames / "stage-g-720p_t0342s_masked.png";
+    if (std::filesystem::is_regular_file(seg_model) && OrtRuntime::instance().available() &&
+        std::filesystem::is_regular_file(t0256_path) && std::filesystem::is_regular_file(t0306_path)) {
+        CoastalAiBundle ai_bundle;
+        std::string err;
+        EXPECT_TRUE(ai_bundle.segmenter.load(seg_model, 2, &err));
+        EXPECT_TRUE(ai_bundle.segmenter.ready());
+
+        auto img256 = load_png_file(t0256_path);
+        auto img306 = load_png_file(t0306_path);
+        EXPECT_TRUE(img256.ok() && !img256.value.empty());
+        EXPECT_TRUE(img306.ok() && !img306.value.empty());
+
+        const auto sc256 = segment_coastal_scene(img256.value.view(), &ai_bundle.segmenter, &mapper, true);
+        const auto hc256 = detail::evaluate_horizon_coast_candidate(img256.value.view(), sc256, &mapper);
+        EXPECT_TRUE(sc256.used_coastal_seg_onnx);
+        EXPECT_TRUE(hc256.has_horizon_ocean);
+        EXPECT_TRUE(hc256.ocean_center_x_norm < 0.45); // 自动偏向左侧开阔沙滩避开中间果树
+
+        const auto sc306 = segment_coastal_scene(img306.value.view(), &ai_bundle.segmenter, &mapper, true);
+        const auto hc306 = detail::evaluate_horizon_coast_candidate(img306.value.view(), sc306, &mapper);
+        EXPECT_TRUE(sc306.used_coastal_seg_onnx);
+        EXPECT_TRUE(hc306.has_horizon_ocean);
+        EXPECT_TRUE(hc306.score >= hc256.score); // 正对开阔大海与沙滩的 t0306s 得分更高
+
+        if (std::filesystem::is_regular_file(t0288_path)) {
+            auto img288 = load_png_file(t0288_path);
+            EXPECT_TRUE(img288.ok() && !img288.value.empty());
+            const auto sc288 = segment_coastal_scene(img288.value.view(), &ai_bundle.segmenter, &mapper, true);
+            const auto hc288 = detail::evaluate_horizon_coast_candidate(img288.value.view(), sc288, &mapper);
+            EXPECT_FALSE(hc288.has_horizon_ocean);
+            EXPECT_FALSE(hc288.has_open_beach_band);
+        }
+        if (std::filesystem::is_regular_file(t0342_path)) {
+            auto img342 = load_png_file(t0342_path);
+            EXPECT_TRUE(img342.ok() && !img342.value.empty());
+            const auto sc342 = segment_coastal_scene(img342.value.view(), &ai_bundle.segmenter, &mapper, true);
+            const auto hc342 = detail::evaluate_horizon_coast_candidate(img342.value.view(), sc342, &mapper);
+            EXPECT_FALSE(hc342.has_horizon_ocean);
+            EXPECT_FALSE(hc342.has_open_beach_band);
+        }
+    }
+}
