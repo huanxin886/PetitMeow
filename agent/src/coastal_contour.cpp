@@ -1451,6 +1451,81 @@ bool pier_return_shoreline_reacquired(const CoastlineAnalysis& coast,
     return false;
 }
 
+bool pier_phase2_allow_surf_extension(const PierObstacleState& pier, bool pier_in_side_front) {
+    // analyze_pier_obstacle 在 total_px < 4000 时提前返回（pier_top_y_720 为空），此时无近前码头可直接扩展；
+    // 当 total_px >= 4000 但码头主体已落至脚后屏底（top_y >= 380 且非禁区/非侧前）时同样允许扩展。
+    if (pier.total_px < 4000) {
+        return true;
+    }
+    return !pier_in_side_front && !pier.in_no_go_zone && (pier.pier_top_y_720.value_or(0.0) >= 380.0);
+}
+
+bool pier_phase2_should_handoff(const CoastlineAnalysis& coast,
+                                OceanSide ocean_side,
+                                const PierObstacleState& pier,
+                                bool pier_in_side_front,
+                                double raw_deep_ocean_ratio,
+                                double seg_ocean_ratio,
+                                double beach_sand_ratio,
+                                bool allow_open_beach_handoff) {
+    if (pier_in_side_front || pier.in_no_go_zone || pier.near_feet_px >= 2000 || pier.ahead_px >= 4000) {
+        return false;
+    }
+    const bool real_ocean_visible = (raw_deep_ocean_ratio >= 0.030 || seg_ocean_ratio >= 0.075);
+    if (!real_ocean_visible) {
+        return false;
+    }
+    if (pier_return_shoreline_reacquired(coast, ocean_side, pier_in_side_front, pier.total_px)) {
+        return true;
+    }
+    if (coast.ahead_corridor_water_ratio >= 0.22) {
+        return true;
+    }
+    if (!allow_open_beach_handoff) {
+        return false;
+    }
+    const bool open_beach_handoff =
+        (beach_sand_ratio >= 0.30) &&
+        (pier.pier_top_y_720.value_or(999.0) >= 380.0) &&
+        (coast.ocean_ratio >= 0.075 || (seg_ocean_ratio >= 0.075 && raw_deep_ocean_ratio >= 0.050));
+    return open_beach_handoff;
+}
+
+bool pier_phase2_should_handoff_on_exit(const PierObstacleState& pier,
+                                        bool pier_in_side_front,
+                                        double coast_ocean_ratio,
+                                        double seg_ocean_ratio,
+                                        double raw_deep_ocean_ratio) {
+    if (pier_in_side_front || pier.in_no_go_zone || pier.near_feet_px >= 2000 || pier.ahead_px >= 4000) {
+        return false;
+    }
+    return (coast_ocean_ratio >= 0.04) || (seg_ocean_ratio >= 0.05) || (raw_deep_ocean_ratio >= 0.030);
+}
+
+bool is_pier_clear_for_inland_bypass_success(const PierObstacleState& pier) {
+    return !pier.in_no_go_zone &&
+           (pier.near_feet_px < 2000) &&
+           !pier.blocking_center &&
+           !is_pier_in_side_front(pier) &&
+           (pier.ahead_px < 4000);
+}
+
+bool is_pier_guarded_walk_blocked(const PierObstacleState& pier) {
+    if (pier.in_no_go_zone || pier.near_feet_px >= 2000 || pier.blocking_center) {
+        return true;
+    }
+    // 甲板白绿遮阳伞可能遮蔽脚下木板使 near_feet_px < 2000，但左右/中前仍存在大片纵跨脚侧的木平台（实机 t0221s）。
+    const bool umbrella_occluded_deck =
+        (pier.ahead_px >= 12000) &&
+        (pier.side_front_px >= 12000) &&
+        (pier.pier_bottom_y_720.value_or(0.0) >= 360.0);
+    return umbrella_occluded_deck;
+}
+
+bool is_pier_close_before_uturn(const PierObstacleState& pier) {
+    return pier.in_no_go_zone || (pier.total_px >= 3500) || (pier.ahead_px >= 3000) || (pier.near_feet_px >= 1500);
+}
+
 // ---- 无依赖 3-DOF 码头几何控制数学 ----
 
 int pier_yaw_align_dx(double yaw_deg,

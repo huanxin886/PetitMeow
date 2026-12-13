@@ -227,6 +227,37 @@ bool pier_return_shoreline_reacquired(const CoastlineAnalysis& coast,
                                       int pier_total_px,
                                       double lane_tol_px_720 = 65.0);
 
+// Phase 2 过桥后允许叠加近岸白浪扩展：码头已甩至屏底后方（!pier_in_side_front && !in_no_go_zone && top_y >= 380）
+// 时即使桥尾仍在画面底角（total_px >= 3500），也允许叠加已天然排除 pier_mask 的白浪扩展以重锁海岸线。
+bool pier_phase2_allow_surf_extension(const PierObstacleState& pier, bool pier_in_side_front);
+
+// Phase 2 过桥归岸成功交回主巡海判定：严格要求前方无桥且脚下干净，支持开阔平沙滩见海干净交回。
+// allow_open_beach_handoff=false 时仅允许标准贴岸重锁（避免 Phase 2 首拍零切海即过早交回），至少切海后放行开阔沙滩交回。
+bool pier_phase2_should_handoff(const CoastlineAnalysis& coast,
+                                OceanSide ocean_side,
+                                const PierObstacleState& pier,
+                                bool pier_in_side_front,
+                                double raw_deep_ocean_ratio,
+                                double seg_ocean_ratio,
+                                double beach_sand_ratio,
+                                bool allow_open_beach_handoff = true);
+
+// Phase 2 停滞或超时收尾时判断是否应直接交回主巡海（而非倒车退回已绕过的坡道口）。
+bool pier_phase2_should_handoff_on_exit(const PierObstacleState& pier,
+                                        bool pier_in_side_front,
+                                        double coast_ocean_ratio,
+                                        double seg_ocean_ratio,
+                                        double raw_deep_ocean_ratio);
+
+// 深内陆绕桥（avoid_pier=true）完结硬校验：严禁踩在甲板或白伞遮挡甲板时误报绕桥成功。
+bool is_pier_clear_for_inland_bypass_success(const PierObstacleState& pier);
+
+// 守卫式移动（stop_on_pier=true）阻断判定：除标准禁区与近脚 >=2000 外，拦截白伞遮挡型甲板（ahead>=12k && side_front>=12k）。
+bool is_pier_guarded_walk_blocked(const PierObstacleState& pier);
+
+// 绕桥失败准备掉头前的近距木码头坡道口判定：命中时禁止紧贴坡口原地 180° 掉头把脸转成正对上坡。
+bool is_pier_close_before_uturn(const PierObstacleState& pier);
+
 // ---- 无依赖 3-DOF 码头几何控制数学 ----
 // 世界坐标系：原点在木坡道内陆端中心，+X 朝海，+Y 为 Right 巡逻前向 (yaw=0°)，-Y 为 Left 巡逻前向 (yaw=±180°)。
 
