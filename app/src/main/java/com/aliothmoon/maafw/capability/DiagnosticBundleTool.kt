@@ -162,8 +162,13 @@ internal fun summarizeDiagnosticBundleZip(zipFile: File): JsonObject {
         ?.takeIf { it.isNotBlank() && it != "null" }
     val displayFallback = displayMissingEntry != null ||
         displayUnknownReason == "DISPLAY_DIAGNOSTICS_UNAVAILABLE"
+    val displayObj = displayJsonObj?.get("display") as? JsonObject
+    val windowObj = displayJsonObj?.get("window") as? JsonObject
+    // 对齐 DisplayActualInfo.id 主字段，兼容旧 displayId 键并在 display 缺失时回退 window.displayId
     val displayId = runCatching {
-        displayJsonObj?.get("display")?.jsonObject?.get("displayId")?.jsonPrimitive?.intOrNull
+        (displayObj?.get("id") as? JsonPrimitive)?.intOrNull
+            ?: (displayObj?.get("displayId") as? JsonPrimitive)?.intOrNull
+            ?: (windowObj?.get("displayId") as? JsonPrimitive)?.intOrNull
     }.getOrNull()
 
     return buildJsonObject {

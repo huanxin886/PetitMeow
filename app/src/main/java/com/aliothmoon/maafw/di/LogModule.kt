@@ -16,14 +16,40 @@ import com.aliothmoon.maafw.log.ProcessExitRecorder
 import com.aliothmoon.maafw.log.ProcessForensics
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.privileged.ServiceBootLogger
+import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import io.github.huanxin886.petitmeow.core.logging.AndroidSqliteLogBackend
 import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
 import io.github.huanxin886.petitmeow.core.logging.SingleWriterLogStore
-import org.koin.android.ext.koin.androidContext
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
 import java.io.File
+
+private val displayDiagnosticsOverlayJson = Json {
+    ignoreUnknownKeys = true
+    prettyPrint = false
+}
+
+/**
+ * 将 App 侧持久化的分辨率策略（`manual` / `follow_resource`）回填至远端 `display.json` 的 `requested.source`。
+ * 特权进程仅持有尺寸/DPI 而未感知 `AppSettingsManager.resolutionPolicy`，因此由 App 侧统一诊断导出入口补齐真实来源。
+ */
+internal fun applyDisplayPolicySource(rawDisplayJson: String, policySource: String): String {
+    val normalizedSource = policySource.trim()
+    if (rawDisplayJson.isBlank() || normalizedSource.isEmpty()) return rawDisplayJson
+    val root = runCatching {
+        displayDiagnosticsOverlayJson.parseToJsonElement(rawDisplayJson) as? JsonObject
+    }.getOrNull() ?: return rawDisplayJson
+    val requested = root["requested"] as? JsonObject ?: return rawDisplayJson
+    if ((requested["source"] as? JsonPrimitive)?.content == normalizedSource) return rawDisplayJson
+    val updatedRequested = JsonObject(requested + ("source" to JsonPrimitive(normalizedSource)))
+    val updatedRoot = JsonObject(root + ("requested" to updatedRequested))
+    return displayDiagnosticsOverlayJson.encodeToString(JsonObject.serializer(), updatedRoot)
+}
 
 val logModule = module {
     single { AppLogWriter() }
@@ -66,13 +92,18 @@ val logModule = module {
             displayJsonProvider = { executionId ->
                 runCatching {
                     servicePort.serviceOrNull()?.getDisplayDiagnosticsJson(executionId.orEmpty(), "")
-                }.getOrNull()?.takeIf(String::isNotBlank)
+                }.getOrNull()
+                    ?.takeIf(String::isNotBlank)
+                    ?.let { raw -> applyDisplayPolicySource(raw, settings.resolutionPolicy.value.wire) }
             },
             rawConfigProvider = {
+                val policy = settings.resolutionPolicy.value
                 mapOf(
                     "backend" to settings.startupBackend.value.name,
                     "runMode" to settings.runMode.value.name,
                     "resolutionPreset" to settings.resolutionPreset.value.id,
+                    "displayPolicySource" to policy.wire,
+                    "manualResolutionPinned" to (policy == DisplayResolutionPolicy.MANUAL_FIXED).toString(),
                     "debugMode" to settings.debugMode.value.toString(),
                     "saveOnError" to settings.saveOnError.value.toString(),
                 )

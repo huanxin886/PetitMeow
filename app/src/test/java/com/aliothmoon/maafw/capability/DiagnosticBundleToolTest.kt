@@ -1,8 +1,10 @@
 package com.aliothmoon.maafw.capability
 
 import android.content.Context
+import com.aliothmoon.maafw.di.applyDisplayPolicySource
 import com.aliothmoon.maafw.log.LogExportCollector
 import com.aliothmoon.maafw.log.LogExportService
+import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
 import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
 import io.github.huanxin886.petitmeow.core.logging.EventOutcome
@@ -18,6 +20,7 @@ import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
@@ -301,6 +304,109 @@ class DiagnosticBundleToolTest {
             assertTrue(displayStatus["present"]!!.jsonPrimitive.boolean)
             assertTrue(displayStatus["fallback"]!!.jsonPrimitive.boolean)
             assertEquals("DISPLAY_DIAGNOSTICS_UNAVAILABLE", displayStatus["unknown_reason"]!!.jsonPrimitive.content)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun summarizeReadsRealDisplayIdAndFallsBackToWindowDisplayId() = runBlocking {
+        val tempDir = Files.createTempDirectory("mcp-diag-display-id-test").toFile()
+        try {
+            // 1. 真实 display.json 结构（DisplayActualInfo 使用 display.id 而非 display.displayId）
+            val realSchemaDisplayJson = """
+                {
+                  "schemaVersion": 1,
+                  "executionId": "exec-1080p",
+                  "displayGeneration": 2,
+                  "mode": "background",
+                  "requested": { "width": 1920, "height": 1080, "dpi": 280, "source": "follow_resource" },
+                  "display": { "id": 11, "width": 1920, "height": 1080, "dpi": 280, "rotation": 0 },
+                  "window": { "displayId": 11, "targetPackage": "com.miHoYo.Planet", "targetVisible": true },
+                  "readyForBusinessInput": true
+                }
+            """.trimIndent()
+            val overlaid = applyDisplayPolicySource(realSchemaDisplayJson, DisplayResolutionPolicy.MANUAL_FIXED.wire)
+            val exportService = LogExportService(
+                context = mockk<Context>(relaxed = true),
+                baseDir = { tempDir },
+                roots = { listOf(File(tempDir, "log")) },
+                piLogs = { LogExportCollector.PiLogs(File(tempDir, "pi"), emptyList()) },
+                debugMode = { true },
+                deviceInfo = { "Device: TestPhone" },
+                secrets = { emptyList() },
+                nowProvider = { 1_797_123_800_000L },
+                structuredLogStore = { null },
+                authoritativeSnapshotProvider = { null },
+                displayJsonProvider = { overlaid },
+                rawConfigProvider = {
+                    mapOf(
+                        "resolutionPreset" to "1080p",
+                        "displayPolicySource" to DisplayResolutionPolicy.MANUAL_FIXED.wire,
+                        "manualResolutionPinned" to "true",
+                    )
+                },
+                bootFilesProvider = { emptyList() },
+            )
+            val zip = exportService.exportDiagnosticBundle(DiagnosticExportScope.CurrentRun)!!
+            val summary = summarizeDiagnosticBundleZip(zip)
+            val displayStatus = summary["display_json_status"]!!.jsonObject
+            assertEquals(11, displayStatus["display_id"]!!.jsonPrimitive.int)
+            assertEquals(2L, displayStatus["display_generation"]!!.jsonPrimitive.long)
+            assertTrue(displayStatus["ready_for_business_input"]!!.jsonPrimitive.boolean)
+
+            // 验证 ZIP 内 display.json 的 requested.source 已准确切换为 "manual"，且原字段无损保留
+            ZipFile(zip).use { archive ->
+                val displayEntry = archive.getEntry("display.json")!!
+                val displayObj = Json.parseToJsonElement(
+                    archive.getInputStream(displayEntry).use { it.readBytes().toString(Charsets.UTF_8) },
+                ).jsonObject
+                val requestedObj = displayObj["requested"]!!.jsonObject
+                assertEquals("manual", requestedObj["source"]!!.jsonPrimitive.content)
+                assertEquals(1920, requestedObj["width"]!!.jsonPrimitive.int)
+                assertEquals(1080, requestedObj["height"]!!.jsonPrimitive.int)
+                assertEquals(280, requestedObj["dpi"]!!.jsonPrimitive.int)
+                assertEquals(11, displayObj["display"]!!.jsonObject["id"]!!.jsonPrimitive.int)
+            }
+
+            // 切回 follow_resource 同样准确还原
+            val reverted = applyDisplayPolicySource(overlaid, DisplayResolutionPolicy.FOLLOW_RESOURCE.wire)
+            val revertedRequested = Json.parseToJsonElement(reverted).jsonObject["requested"]!!.jsonObject
+            assertEquals("follow_resource", revertedRequested["source"]!!.jsonPrimitive.content)
+
+            // 2. display 为 null 时回退读取 window.displayId
+            val windowFallbackJson = """
+                {
+                  "schemaVersion": 1,
+                  "displayGeneration": 3,
+                  "mode": "background",
+                  "requested": { "width": 1920, "height": 1080, "dpi": 280, "source": "manual" },
+                  "display": null,
+                  "window": { "displayId": 12, "targetPackage": "com.miHoYo.Planet", "targetVisible": true },
+                  "readyForBusinessInput": false
+                }
+            """.trimIndent()
+            val fallbackService = LogExportService(
+                context = mockk<Context>(relaxed = true),
+                baseDir = { tempDir },
+                roots = { listOf(File(tempDir, "log")) },
+                piLogs = { LogExportCollector.PiLogs(File(tempDir, "pi"), emptyList()) },
+                debugMode = { true },
+                deviceInfo = { "Device: TestPhone" },
+                secrets = { emptyList() },
+                nowProvider = { 1_797_123_801_000L },
+                structuredLogStore = { null },
+                authoritativeSnapshotProvider = { null },
+                displayJsonProvider = { windowFallbackJson },
+                rawConfigProvider = { emptyMap() },
+                bootFilesProvider = { emptyList() },
+            )
+            val fallbackZip = fallbackService.exportDiagnosticBundle(DiagnosticExportScope.CurrentRun)!!
+            val fallbackSummary = summarizeDiagnosticBundleZip(fallbackZip)
+            assertEquals(
+                12,
+                fallbackSummary["display_json_status"]!!.jsonObject["display_id"]!!.jsonPrimitive.int,
+            )
         } finally {
             tempDir.deleteRecursively()
         }
