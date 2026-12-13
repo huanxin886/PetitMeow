@@ -62,11 +62,23 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep,includedescriptorclasses class com.aliothmoon.maafw.**$$serializer { *; }
+-keepclassmembers class io.github.huanxin886.petitmeow.core.** {
+    *** Companion;
+}
+-keepclasseswithmembers class io.github.huanxin886.petitmeow.core.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class io.github.huanxin886.petitmeow.core.**$$serializer { *; }
 
 # ── 落盘的 enum 常量名 ──
 # AppSettings 以 name 存进 DataStore，回读走 valueOf；RunLogKind 按 name 进会话日志文件。
 # 改名不会报错，只会让 valueOf 抛异常后静默回落到默认值——用户的设置一次性全丢
 -keepclassmembers enum com.aliothmoon.maafw.** {
+    <fields>;
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+-keepclassmembers enum io.github.huanxin886.petitmeow.core.** {
     <fields>;
     public static **[] values();
     public static ** valueOf(java.lang.String);
