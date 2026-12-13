@@ -607,6 +607,12 @@ FixedFishingConfig FixedFishingConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("use_onnx"); v && v->is_bool()) {
         cfg.use_onnx = v->as_bool();
     }
+    if (const auto* v = obj.find("cast_strategy"); v && v->is_string() && !v->as_string().empty()) {
+        CastStrategy parsed_strategy = cfg.cast_strategy;
+        if (try_parse_cast_strategy(v->as_string(), parsed_strategy, /*allow_normalize=*/true)) {
+            cfg.cast_strategy = parsed_strategy;
+        }
+    }
     if (const auto* v = obj.find("max_eat_attempts"); v && v->is_number()) {
         cfg.max_eat_attempts = std::clamp(v->as_int(kMaxEatAttempts), 1, 5);
     }

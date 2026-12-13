@@ -1591,3 +1591,87 @@ PETIT_TEST(SafeEatGuardedReleasesActiveContactsBeforePreCheck) {
     EXPECT_FALSE(contact_held_during_precheck);
     EXPECT_EQ(guard.active_count(), 0);
 }
+
+PETIT_TEST(V034ClassicReelImmediateHoldOnBite) {
+    // 1. FixedFishingConfig::from_json 默认解析为 V034Classic，并正确解析全部 4 套抛竿策略。
+    EXPECT_EQ(petit::FixedFishingConfig::from_json("").cast_strategy, petit::CastStrategy::V034Classic);
+    EXPECT_EQ(petit::FixedFishingConfig::from_json(R"({"max_casts":5})").cast_strategy,
+              petit::CastStrategy::V034Classic);
+    EXPECT_EQ(petit::FixedFishingConfig::from_json(R"({"cast_strategy":"v034_classic"})").cast_strategy,
+              petit::CastStrategy::V034Classic);
+    EXPECT_EQ(petit::FixedFishingConfig::from_json(R"({"cast_strategy":"mobile_refined"})").cast_strategy,
+              petit::CastStrategy::MobileRefined);
+    EXPECT_EQ(petit::FixedFishingConfig::from_json(R"({"cast_strategy":"center_recheck"})").cast_strategy,
+              petit::CastStrategy::CenterRecheck);
+    EXPECT_EQ(petit::FixedFishingConfig::from_json(R"({"cast_strategy":"flick_cast"})").cast_strategy,
+              petit::CastStrategy::FlickCast);
+    EXPECT_EQ(petit::FixedFishingConfig::from_json(R"({"cast_strategy":"unknown"})").cast_strategy,
+              petit::CastStrategy::V034Classic);
+
+    // 2. 对比 V034Classic 与 MobileRefined 在 run_reel_loop 首帧的触控时序：
+    //    - V034Classic：t=0 即刻 ensure_hold() 保持 contact 0 按下，首帧抓帧时 pressed[0]==true 且时间未插入 115ms 放指空窗；
+    //    - MobileRefined：起手 60ms -> up -> 55ms（首帧抓帧时 pressed[0]==false 且 t>=0.115s）。
+    petit::CoordMapper mapper(1280, 720);
+    petit::IlluminantCache illum(1.0);
+
+    auto run_probe = [&](petit::CastStrategy strategy,
+                         bool& out_pressed_on_first_capture,
+                         double& out_first_capture_dt_s,
+                         int& out_ups_before_first_capture) {
+        FakeClock clock;
+        const double t0 = clock.now_s();
+        ScriptedTouchBackend backend;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        TagHudProbe hud;
+        int frame_idx = 0;
+        out_pressed_on_first_capture = false;
+        out_first_capture_dt_s = -1.0;
+        out_ups_before_first_capture = 0;
+
+        LambdaFrameSource frames([&]() {
+            ++frame_idx;
+            if (frame_idx == 1) {
+                out_pressed_on_first_capture = backend.pressed[0];
+                out_first_capture_dt_s = clock.now_s() - t0;
+                out_ups_before_first_capture = backend.ups;
+            }
+            if (clock.now_s() - t0 >= 0.90 && frame_idx >= 6) {
+                return petit::Result<petit::Image>::success(make_tagged_sea(true));
+            }
+            return petit::Result<petit::Image>::success(make_tagged_sea(false));
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        petit::FixedFishingConfig cfg{};
+        cfg.reel_timeout_s = 10.0;
+        cfg.ocr_catch_name = false;
+        cfg.gentle_redline = true;
+        cfg.cast_strategy = strategy;
+
+        const auto rr = petit::run_reel_loop(ctx, cfg, illum);
+        EXPECT_EQ(rr.outcome, petit::ReelOutcome::Caught);
+        EXPECT_EQ(guard.active_count(), 0);
+    };
+
+    bool v034_pressed = false;
+    double v034_dt = -1.0;
+    int v034_ups = -1;
+    run_probe(petit::CastStrategy::V034Classic, v034_pressed, v034_dt, v034_ups);
+    EXPECT_TRUE(v034_pressed);
+    EXPECT_NEAR(v034_dt, 0.0, 1e-6);
+    EXPECT_EQ(v034_ups, 0);
+
+    bool mob_pressed = true;
+    double mob_dt = -1.0;
+    int mob_ups = -1;
+    run_probe(petit::CastStrategy::MobileRefined, mob_pressed, mob_dt, mob_ups);
+    EXPECT_FALSE(mob_pressed);
+    EXPECT_NEAR(mob_dt, 0.115, 1e-6);
+    EXPECT_EQ(mob_ups, 1);
+}

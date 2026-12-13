@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "petit/bite_detector.hpp"
+#include "petit/cast_strategy.hpp"
 #include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/dialogue_detector.hpp"
@@ -239,6 +240,7 @@ struct FixedFishingConfig {
     bool auto_aim = false;            // 兼容 v0.1 单测直抛默认；from_json 按 #19 默认 true
     std::string target_quality = "all";
     bool use_onnx = true;
+    CastStrategy cast_strategy = CastStrategy::V034Classic;
     int max_eat_attempts = kMaxEatAttempts;
     double initial_lift_hold_s = 1.10;
     double idle_confirm_min_s = 0.80;

@@ -723,11 +723,17 @@ ReelResult run_reel_loop(TaskContext& ctx,
         }
     };
 
-    // 咬钩后先执行一次干净的起竿短点，让客户端立即响应上钩并切换出「普通鱼黄色波动」或「拉线鱼白色渔轮」。
-    ensure_hold();
-    ctx.clock->sleep_s(0.060);
-    ensure_release();
-    ctx.clock->sleep_s(0.055);
+    const CastStrategyProfile cast_prof = resolve_cast_strategy_profile(cfg.cast_strategy);
+    if (cast_prof.reel_immediate_hold_on_bite) {
+        // v034_classic / center_recheck / flick_cast：咬钩瞬间即刻长按起竿，消除 60ms+55ms 短点松手空窗。
+        ensure_hold();
+    } else {
+        // mobile_refined：咬钩后先执行一次起竿短点，让客户端切换出「普通鱼黄色波动」或「拉线鱼白色渔轮」。
+        ensure_hold();
+        ctx.clock->sleep_s(0.060);
+        ensure_release();
+        ctx.clock->sleep_s(0.055);
+    }
 
     bool ordinary_ripple_mode = false;
     bool line_pull_confirmed = false;
@@ -1491,7 +1497,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                         cfg.cast_hold_s, /*timeout_s=*/4.5,
                         /*strict_hit=*/false, /*cancel_down=*/true,
                         OceanSide::None, /*guard_competitor=*/false, {},
-                        fixed_live_fish_fn, init_vel);
+                        fixed_live_fish_fn, init_vel, cfg.cast_strategy);
                     if (ctx.should_stop() || ar.status == AimCastStatus::Stopped) {
                         res.reason = FishingStopReason::Stopped;
                         break;

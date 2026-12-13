@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/cast_strategy.hpp"
 #include "petit/tasks.hpp"
 #include "petit/water_vision.hpp"
 
@@ -286,7 +287,7 @@ inline bool should_exempt_solid_occlusion(bool ai_used,
            (obs_age_s >= 0.0) && (obs_age_s <= 3.0) && (fish_miss_ticks <= 10);
 }
 
-// 闭环浮标瞄准抛竿（v0.2.0 增强：显式回报瞄准中体力耗尽，并支持长按期间每帧重检鱼影与速度提前量）。
+// 闭环浮标瞄准抛竿（v0.2.0 增强：显式回报瞄准中体力耗尽，并支持长按期间每帧重检鱼影、速度提前量与 4 套抛竿策略）。
 AimCastOutcome aim_and_cast_reticle_guarded(
     TaskContext& ctx,
     Point target_xy,
@@ -298,7 +299,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     bool guard_competitor = false,
     const ImageView& canal_mask_small = {},
     const std::function<std::vector<FishShadow>(const ImageView&)>& live_fish_detect_fn = {},
-    std::optional<std::pair<double, double>> initial_fish_velocity = std::nullopt);
+    std::optional<std::pair<double, double>> initial_fish_velocity = std::nullopt,
+    CastStrategy cast_strategy = CastStrategy::V034Classic);
 
 inline constexpr double kReacquireFishRadiusPx720 = 145.0;
 
@@ -336,6 +338,7 @@ struct PatrolFishingConfig {
     double patrol_minutes = 15.0;      // [1, 180] (单测允许小数)
     std::string patrol_mode = "loop";  // "loop" | "one_way" | "single_pass"
     std::string shore_mode = "contour_2d"; // "contour_2d" (默认 2D 等高线纯追踪) | "legacy_1d"
+    CastStrategy cast_strategy = CastStrategy::V034Classic;
     std::string target_quality = "all";
     bool avoid_competition = true;
     bool auto_eat = true;

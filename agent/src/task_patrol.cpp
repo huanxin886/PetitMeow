@@ -752,6 +752,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         fcfg.reel_timeout_s = cfg.reel_timeout_s;
         fcfg.gentle_redline = cfg.gentle_redline;
         fcfg.ocr_catch_name = cfg.ocr_catch_name;
+        fcfg.cast_strategy = cfg.cast_strategy;
         rr = run_reel_loop(ctx, fcfg, illum_cache);
         out.red_events += rr.red_events;
         if (rr.outcome != ReelOutcome::Caught && rr.outcome != ReelOutcome::NewCatch) {
@@ -1014,15 +1015,21 @@ void center_camera_on_fish(TaskContext& ctx,
                            FishShadow& target,
                            const std::function<std::vector<FishShadow>(const ImageView&)>& detect_fn,
                            double& out_total_cam_dx,
-                           double max_total_cam_dx = 1050.0,
-                           int max_iters = 4) {
+                           double max_total_cam_dx = 520.0,
+                           int max_iters = 2,
+                           CastStrategy cast_strategy = CastStrategy::V034Classic) {
     if (!ctx.mapper || !ctx.clock || ctx.should_stop()) return;
+    // 防呆释放巡海常驻镜头手指，确保随后转屏或抛竿不与 contact 1 并发冲突。
+    if (stick.is_camera_held()) {
+        stick.release_camera(TouchReleaseReason::Interact);
+    }
+    const CastStrategyProfile prof = resolve_cast_strategy_profile(cast_strategy);
     const double s = std::max(0.25, ctx.mapper->scale());
     const Rect safe = ctx.mapper->safe_rect();
     const double center_x = static_cast<double>(safe.x) + static_cast<double>(safe.w) * 0.5;
     const double player_y = static_cast<double>(safe.y) + 420.0 * s;
-    constexpr double kPxPerDeg = 8.40; // 手机端触屏视角灵敏度约 ~0.115°/px (~8.7 px/°)，比电脑端更低
-    constexpr double kDegPerPx = 0.115;
+    const double kPxPerDeg = prof.cam_px_per_deg;
+    const double kDegPerPx = prof.cam_deg_per_px;
     constexpr double kRadToDeg = 180.0 / VirtualJoystick::kPi;
     constexpr double kDegToRad = VirtualJoystick::kPi / 180.0;
 
@@ -1030,23 +1037,23 @@ void center_camera_on_fish(TaskContext& ctx,
     PETIT_IF_DEBUG(const double dbg_align_t0 = ctx.clock->now_s(); int dbg_align_iters = 0;);
     const double init_dx_720 = (static_cast<double>(target.cx) - center_x) / s;
     const double init_dy_up_720 = (player_y - static_cast<double>(target.cy)) / s;
-    // 手机端抛竿圈从角色面朝中心仅能推 ±85px，收紧居中容差至 38px 确保侧边鱼影彻底转到正前方。
-    constexpr double kCenterTolPx = 38.0;
-    const bool need_face_align = (std::abs(init_dx_720) > 32.0 || init_dy_up_720 < 55.0);
+    const double kCenterTolPx = prof.cam_center_tol_px;
+    const double kMinDyUp = prof.cam_min_dy_up;
+    const bool need_face_align = (std::abs(init_dx_720) > prof.cam_face_align_dx || init_dy_up_720 < kMinDyUp);
 
     for (int iter = 0; iter < max_iters && !ctx.should_stop(); ++iter) {
         const double dx_720 = (static_cast<double>(target.cx) - center_x) / s;
         const double dy_up_720 = (player_y - static_cast<double>(target.cy)) / s;
-        if (std::abs(dx_720) <= kCenterTolPx && dy_up_720 >= 55.0) {
+        if (std::abs(dx_720) <= kCenterTolPx && dy_up_720 >= kMinDyUp) {
             break;
         }
         PETIT_IF_DEBUG(++dbg_align_iters;);
         const double bearing_deg = std::atan2(dx_720, dy_up_720) * kRadToDeg;
-        double step_dx = std::clamp(bearing_deg * kPxPerDeg, -430.0, 430.0);
+        double step_dx = std::clamp(bearing_deg * kPxPerDeg, -prof.cam_max_step_dx, prof.cam_max_step_dx);
         const double remain_pos = max_total_cam_dx - out_total_cam_dx;
         const double remain_neg = -max_total_cam_dx - out_total_cam_dx;
         step_dx = std::clamp(step_dx, remain_neg, remain_pos);
-        if (std::abs(step_dx) < 16.0) {
+        if (std::abs(step_dx) < prof.cam_min_step_dx) {
             break;
         }
         if (iter == 0) {
@@ -1057,10 +1064,9 @@ void center_camera_on_fish(TaskContext& ctx,
         (void)stick.drag_camera(step_dx, 0.0, 5, 0.018, /*resume_move=*/false);
         out_total_cam_dx += step_dx;
         rotated_any = true;
-        ctx.clock->sleep_s(0.10);
+        ctx.clock->sleep_s(prof.cam_step_sleep_s);
 
-        // 先按本次镜头旋转角几何投影更新预期鱼位：镜头向右转 (+step_dx > 0) 时画面世界向左移，鱼相对视角逆转 (-Δθ)，
-        // 即 (dx', dy_up') = (dx cos Δθ - dy_up sin Δθ, dx sin Δθ + dy_up cos Δθ)，其中 rot_rad = +step_dx * kDegPerPx * kDegToRad。
+        // P0 必保修复：按正号旋转角 +step_dx * kDegPerPx * kDegToRad 在抓帧前投影预期鱼位，避免大转角匹配错鱼影。
         const double rot_rad = step_dx * kDegPerPx * kDegToRad;
         const double cr = std::cos(rot_rad);
         const double sr = std::sin(rot_rad);
@@ -1101,16 +1107,24 @@ void center_camera_on_fish(TaskContext& ctx,
         }
     }
 
-    // 转屏居中后推左摇杆让角色 3D 躯干真正面朝镜头前方的鱼影（钳制在正前 ±38° 扇区内，杜绝侧向/后向推杆把躯干拧回沙滩方向导致 3D 抛竿扇区卡死）。
+    // 转屏居中后按策略推左摇杆让角色正面朝向鱼影（v034_classic 轻推防吓鱼，mobile_refined 钳制正前 ±38° 扇区）。
     if ((rotated_any || need_face_align) && !ctx.should_stop()) {
-        const double raw_dx = static_cast<double>(target.cx) - center_x;
-        const double raw_dy_up = std::max(32.0 * s, player_y - static_cast<double>(target.cy));
-        const double clamped_off_rad = std::clamp(std::atan2(raw_dx, raw_dy_up), -0.66, 0.66);
-        const double face_angle = -VirtualJoystick::kPi * 0.5 + clamped_off_rad;
-        const double cur_dy_up_720 = (player_y - static_cast<double>(target.cy)) / s;
-        const bool big_turn_safe = (std::abs(out_total_cam_dx) >= 85.0 && cur_dy_up_720 >= 75.0);
-        (void)stick.step_move(face_angle, 0.95, big_turn_safe ? 0.22 : 0.16, /*release_after=*/true);
-        ctx.clock->sleep_s(0.08);
+        double face_angle = 0.0;
+        double step_dur = prof.face_step_dur_s;
+        if (prof.clamp_face_sector) {
+            const double raw_dx = static_cast<double>(target.cx) - center_x;
+            const double raw_dy_up = std::max(32.0 * s, player_y - static_cast<double>(target.cy));
+            const double clamped_off_rad = std::clamp(std::atan2(raw_dx, raw_dy_up), -0.66, 0.66);
+            face_angle = -VirtualJoystick::kPi * 0.5 + clamped_off_rad;
+            const double cur_dy_up_720 = (player_y - static_cast<double>(target.cy)) / s;
+            const bool big_turn_safe = (std::abs(out_total_cam_dx) >= 85.0 && cur_dy_up_720 >= 75.0);
+            step_dur = big_turn_safe ? prof.face_step_big_turn_dur_s : prof.face_step_dur_s;
+        } else {
+            face_angle = std::atan2(static_cast<double>(target.cy) - player_y,
+                                    static_cast<double>(target.cx) - center_x);
+        }
+        (void)stick.step_move(face_angle, prof.face_step_mag, step_dur, /*release_after=*/true);
+        ctx.clock->sleep_s(prof.face_settle_s);
         if (detect_fn && ctx.frames && !ctx.should_stop()) {
             if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
                 const auto fresh = detect_fn(fc.value.view());
@@ -1548,6 +1562,9 @@ FishAttemptResult attempt_fish_with_stamina_retry(
     const std::function<void()>& refresh_aim_cache_fn = {},
     const std::function<Image(const ImageView&)>& approach_water_mask_fn = {},
     PatrolSessionStats* session_stats = nullptr) {
+    const CastStrategyProfile prof = resolve_cast_strategy_profile(cfg.cast_strategy);
+    // 进抛竿前强制释放任何残留镜头按住，防止 contact 1 与抛竿 contact 0 并发抢占。
+    stick.release_camera(TouchReleaseReason::Interact);
     bool stamina_retried = false;
     bool clamped_turn_retried = false;
     int escaped_retries = 0;
@@ -1557,10 +1574,12 @@ FishAttemptResult attempt_fish_with_stamina_retry(
         if (ctx.clock->now_s() >= deadline_s) {
             return FishAttemptResult::Aborted;
         }
-        // 首次进场且 target 刚由 ONNX 闭环转屏/靠岸实时定位时跳过冗余双帧 0.08s 预采样，立即按下抛竿进瞄准镜；
-        // 仅在非 ONNX 或逃逸/限位重试时才执行双帧初速预采样。
+        // 按策略决定是否做双帧 0.08s 初速预采样：
+        // v034_classic 始终采样注入初速；mobile_refined 首次 ONNX 跳过；center_recheck/flick_cast 关闭提前量不采样。
         std::optional<std::pair<double, double>> init_vel;
-        const bool need_pre_vel_probe = (!target.from_onnx || escaped_retries > 0 || clamped_turn_retried);
+        const bool need_pre_vel_probe =
+            prof.predictive_lead &&
+            (!prof.skip_initial_onnx_vel_probe || !target.from_onnx || escaped_retries > 0 || clamped_turn_retried);
         if (need_pre_vel_probe && live_detect_fn && ctx.frames && ctx.clock && ctx.mapper &&
             ctx.vision && ctx.vision->bobber.has_templates() && !ctx.should_stop()) {
             const double s = std::max(0.25, ctx.mapper->scale());
@@ -1612,7 +1631,7 @@ FishAttemptResult attempt_fish_with_stamina_retry(
         }
         const AimCastOutcome ar = aim_and_cast_reticle_guarded(
             ctx, {target.cx, target.cy}, 0.35, 5.5, strict_hit, cancel_down,
-            side, guard_competitor, canal_mask_small, live_detect_fn, init_vel);
+            side, guard_competitor, canal_mask_small, live_detect_fn, init_vel, cfg.cast_strategy);
         if (ar.status == AimCastStatus::Stopped || ctx.should_stop()) {
             return FishAttemptResult::Aborted;
         }
@@ -1638,19 +1657,20 @@ FishAttemptResult attempt_fish_with_stamina_retry(
             detail::emit_info(ctx, "浮标触及限位，按鱼身最新坐标 (" + std::to_string(target.cx) + "," +
                                        std::to_string(target.cy) + ") 重新转屏靠岸并重瞄一次……");
             double extra_cam_dx = (io_aim_cam_dx != nullptr) ? *io_aim_cam_dx : 0.0;
-            center_camera_on_fish(ctx, stick, target, detect_fn, extra_cam_dx, /*max_total_cam_dx=*/1400.0, /*max_iters=*/3);
+            center_camera_on_fish(ctx, stick, target, detect_fn, extra_cam_dx,
+                                  prof.clamp_retry_cam_max_total_dx, prof.clamp_retry_cam_max_iters, cfg.cast_strategy);
             if (approach_water_mask_fn) {
                 const auto ap_retry = approach_fish_in_topdown_view(
                     ctx, stick, target, detect_fn, approach_water_mask_fn,
                     /*trigger_dist_720=*/155.0, /*ideal_dist_720=*/130.0,
                     /*max_steps=*/4, &extra_cam_dx);
-                if (ap_retry.reacquired && ctx.mapper && !ctx.should_stop()) {
+                if (prof.recenter_after_approach && ap_retry.reacquired && ctx.mapper && !ctx.should_stop()) {
                     const double s_r = std::max(0.25, ctx.mapper->scale());
                     const Rect safe_r = ctx.mapper->safe_rect();
                     const double mid_x_r = static_cast<double>(safe_r.x) + static_cast<double>(safe_r.w) * 0.5;
                     if (std::abs(static_cast<double>(target.cx) - mid_x_r) / s_r > 45.0) {
                         center_camera_on_fish(ctx, stick, target, detect_fn, extra_cam_dx,
-                                              /*max_total_cam_dx=*/1450.0, /*max_iters=*/3);
+                                              prof.recenter_max_total_dx, prof.recenter_max_iters, cfg.cast_strategy);
                     }
                 }
             }
@@ -1682,7 +1702,8 @@ FishAttemptResult attempt_fish_with_stamina_retry(
             if (co == CastReelOutcome::CastRejected) return FishAttemptResult::CastRejected;
             if (co == CastReelOutcome::Escaped) {
                 // 紫鱼/拉线鱼脱钩或断线后若鱼影仍在原处，严禁直接拉黑走开，原地等待回空闲后重锁补抛（最多 2 次）。
-                stick.release_move();
+                stick.release_camera(TouchReleaseReason::Interact);
+                stick.release_move(TouchReleaseReason::Interact);
                 if (escaped_retries < kMaxEscapedRetries && detect_fn && !ctx.should_stop()) {
                     ctx.clock->sleep_s(0.30);
                     if (ctx.frames && !ctx.should_stop()) {
@@ -1702,7 +1723,8 @@ FishAttemptResult attempt_fish_with_stamina_retry(
                                                    std::to_string(kMaxEscapedRetries) + " 次……");
                         double extra_cam_dx = (io_aim_cam_dx != nullptr) ? *io_aim_cam_dx : 0.0;
                         center_camera_on_fish(ctx, stick, target, detect_fn, extra_cam_dx,
-                                              /*max_total_cam_dx=*/560.0, /*max_iters=*/2);
+                                              prof.clamp_retry_cam_max_total_dx, prof.clamp_retry_cam_max_iters,
+                                              cfg.cast_strategy);
                         if (io_aim_cam_dx != nullptr) {
                             *io_aim_cam_dx = extra_cam_dx;
                         }
@@ -4781,6 +4803,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         };
         if (!cfg.patrol_only && !out_of_zone &&
             (scene.raw_deep_ocean_ratio >= 0.008 || scene.ocean.ocean_ratio >= 0.06)) {
+            const CastStrategyProfile cast_prof = resolve_cast_strategy_profile(cfg.cast_strategy);
             const OceanSegmentResult fish_ocean = fish_ocean_of(scene);
             auto fishes = detect_fish_shadows(fv, *ctx.mapper, &fish_ocean, ctx.nn_detect,
                                               ctx.fish_detector, cfg.use_onnx,
@@ -4791,8 +4814,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             const double s_cf_pre = std::max(0.25, ctx.mapper->scale());
             const Rect safe_pre = ctx.mapper->safe_rect();
             const double cx_mid_pre = static_cast<double>(safe_pre.x) + static_cast<double>(safe_pre.w) * 0.5;
-            // 手机端视野比电脑端窄 1.45 倍：仅剔除角色脚后跟正后方 (|dx_720|<140 && cy_720>465) 或底边 UI 区 (>555) 的鱼影；
-            // 位于左右侧海面 (|dx_720|>=140, cy_720<=555) 的近岸鱼影转屏 ~95° 后即位于正前方舒适抛竿点，绝不漏钓！
+            // 仅剔除角色脚后跟正后方 (|dx_720|<140 && cy_720>465) 或底边 UI 区 (>555) 的鱼影；
+            // 位于左右侧海面 (|dx_720|>=140, cy_720<=555) 的近岸鱼影转屏后即落入正前方抛竿区。
             if (has_bobber_tpl) {
                 fishes.erase(std::remove_if(fishes.begin(), fishes.end(), [&](const FishShadow& f) {
                     const double fx_720 = static_cast<double>(f.cx - safe_pre.x) / s_cf_pre;
@@ -4807,9 +4830,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             const double cand_cy_720 = fishes.empty()
                 ? 0.0
                 : (static_cast<double>(fishes.front().cy - safe_pre.y) / s_cf_pre);
-            // 手机端小视野 + 抛竿摇杆 ±85px 限位：正前方较远鱼影 (dist>335 && cy<175) 继续沿海岸快走贴近后再停步瞄准。
+            // 正前方过远鱼影继续沿海岸靠近后再停步瞄准（按所选抛竿策略读取远距延迟门限）。
             const bool fish_still_far_ahead =
-                has_bobber_tpl && !fishes.empty() && (cand_dist_pre > 335.0 && cand_cy_720 < 175.0);
+                has_bobber_tpl && !fishes.empty() &&
+                (cand_dist_pre > cast_prof.far_ahead_dist_720 && cand_cy_720 < cast_prof.far_ahead_cy_720);
             PETIT_IF_DEBUG(
                 if (dbg_raw_fish_n > 0) {
                     if (fishes.empty()) {
@@ -4827,7 +4851,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             if (!fishes.empty() && !fish_still_far_ahead) {
                 const FishShadow& cand = fishes.front();
                 const double s_cf = s_cf_pre;
-                const bool high_conf_instant = (!cand.from_onnx) || (cand.score >= 0.34);
+                const bool high_conf_instant = (!cand.from_onnx) || (cand.score >= cast_prof.high_conf_instant_score);
                 bool confirmed_fish = high_conf_instant;
                 if (!confirmed_fish) {
                     if (coastal_fish_confirm_pt.has_value() &&
@@ -4840,8 +4864,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     coastal_fish_confirm_pt = Point{cand.cx, cand.cy};
                     confirmed_fish = (coastal_fish_confirm_streak >= 2);
                     if (!confirmed_fish) {
-                        // 手机窄视野下首帧检出候选鱼影立即停步静拍第 2 帧确认，防止 1.0 满推冲过鱼位。
-                        stick.release_move();
+                        // P0 必保修复：首帧候选停步前成对释放常驻镜头指与移动指，杜绝 contact 1 残留。
+                        stick.release_camera(TouchReleaseReason::Interact);
+                        stick.release_move(TouchReleaseReason::Interact);
                         prev_frame = {};
                         ctx.clock->sleep_s(0.08);
                         continue;
@@ -4859,7 +4884,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     coastal_fish_confirm_pt.reset();
                     res.fish_sighted += static_cast<int>(fishes.size());
                     pier_seen_ticks = 0;
-                    stick.release_move();
+                    // P0 必保修复：确认遇鱼停步掏竿前必须同步释放 contact 1 镜头指与移动指。
+                    stick.release_camera(TouchReleaseReason::Interact);
+                    stick.release_move(TouchReleaseReason::Interact);
                     if (ctx.hud_probe && !ctx.hud_probe->is_rod_equipped(fv, *ctx.mapper)) {
                         // 二次短确认：避免上鱼动画或按钮淡入单帧抖动误开工具选择轮盘。
                         bool rod_confirmed_missing = true;
@@ -4937,20 +4964,19 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                                    std::nullopt, cfg.target_quality,
                                                    fish_ai, rsc.pier_mask_small.view());
                     };
-                    // 闭环转屏使画面中心对准鱼影正前方（适配手机低视角灵敏度 ~0.115°/px，放宽至 1100px 覆盖 >115° 侧海鱼影），
-                    // 并按手机 ±85px 抛竿摇杆自然出生甜区 (~158px) 主动走近水线；钓完原路回正。
+                    // 按所选抛竿策略执行对心转屏与靠岸走近，钓完原路回正。
                     double pre_aim_cam_dx = 0.0;
                     center_camera_on_fish(ctx, stick, target, reacquire_fn, pre_aim_cam_dx,
-                                          /*max_total_cam_dx=*/1100.0, /*max_iters=*/4);
+                                          cast_prof.cam_max_total_dx, cast_prof.cam_max_iters, cfg.cast_strategy);
                     auto coast_water_mask_fn = [&](const ImageView& rf) -> Image {
                         const CoastalSceneSegment& rsc = get_scene_for(rf);
                         return (rsc.used_tidal_fallback && !rsc.raw_deep_mask_small.empty())
                                    ? rsc.raw_deep_mask_small
                                    : rsc.ocean.mask_small;
                     };
-                    constexpr double kApproachTriggerDist720 = 192.0;
-                    constexpr double kApproachIdealDist720 = 158.0;
-                    constexpr double kRejectDist720 = 335.0;
+                    const double kApproachTriggerDist720 = cast_prof.approach_trigger_dist_720;
+                    const double kApproachIdealDist720 = cast_prof.approach_ideal_dist_720;
+                    const double kRejectDist720 = cast_prof.reject_dist_720;
                     const ApproachFishResult ap = has_bobber_tpl
                         ? approach_fish_in_topdown_view(
                               ctx, stick, target, reacquire_fn, coast_water_mask_fn,
@@ -4958,11 +4984,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                               /*ideal_dist_720=*/kApproachIdealDist720,
                               /*max_steps=*/3, &pre_aim_cam_dx)
                         : ApproachFishResult{};
-                    if (ap.reacquired && !ctx.should_stop()) {
+                    if (cast_prof.recenter_after_approach && ap.reacquired && !ctx.should_stop()) {
                         const double post_dx_720 = (static_cast<double>(target.cx) - cx_mid_pre) / s_cf_pre;
-                        if (std::abs(post_dx_720) > 52.0) {
+                        if (std::abs(post_dx_720) > cast_prof.recenter_post_dx_thresh) {
                             center_camera_on_fish(ctx, stick, target, reacquire_fn, pre_aim_cam_dx,
-                                                  /*max_total_cam_dx=*/1200.0, /*max_iters=*/3);
+                                                  cast_prof.recenter_max_total_dx, cast_prof.recenter_max_iters,
+                                                  cfg.cast_strategy);
                         }
                     }
                     if (coast_patrol_use_map_nav && std::abs(pre_aim_cam_dx) >= 1.0) {
@@ -5001,8 +5028,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         if (nav.active()) nav_trk.reset(ctx.clock->now_s());
                         continue;
                     }
+                    const bool reject_by_sector =
+                        cast_prof.strict_sector_gate && (final_dx_720 > 190.0 || final_dy_up_720 < -15.0);
                     if (ctx.vision && ctx.vision->bobber.has_templates() &&
-                        (est_dist_720 > kRejectDist720 || final_dx_720 > 190.0 || final_dy_up_720 < -15.0)) {
+                        (est_dist_720 > kRejectDist720 || reject_by_sector)) {
                         PETIT_IF_DEBUG(
                             ++dbg_fish_skipped_sector;
                             dbg_total_fish_s += (ctx.clock->now_s() - dbg_cycle_t0);
@@ -5013,7 +5042,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                                    " dy_up=" + std::to_string(static_cast<int>(std::lround(final_dy_up_720))) +
                                                    " skip_sec_tot=" + std::to_string(dbg_fish_skipped_sector));
                         );
-                        detail::emit_info(ctx, (final_dx_720 > 190.0 || final_dy_up_720 < -15.0)
+                        detail::emit_info(ctx, reject_by_sector
                                                    ? ("鱼影仍过于偏侧（横向偏移 " +
                                                       std::to_string(static_cast<int>(std::lround(final_dx_720))) +
                                                       "px 超出抛竿扇区），跳过并继续沿海岸巡海")
@@ -5074,7 +5103,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     }
                     const double cam_before_attempt = pre_aim_cam_dx;
                     PatrolFishingConfig eff_fish_cfg = cfg;
-                    if (scene.from_onnx) {
+                    if (cast_prof.cap_coastal_onnx_bite_timeout && scene.from_onnx) {
                         eff_fish_cfg.bite_timeout_s = std::min(cfg.bite_timeout_s, 11.2);
                     }
                     const auto f_res = attempt_fish_with_stamina_retry(
@@ -5111,46 +5140,77 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         shallow_reject_streak = 0;
                     }
                     if (!ctx.should_stop()) {
-                        // 钓完鱼（无论上鱼还是超时收线）默认保持持竿巡海，绝不反复打开工具选择轮盘收竿又重新掏竿；
-                        // 仅当等待空闲 HUD 仍未恢复且收线失败时才兜底收竿以防举竿卡死。
                         bool post_idle_ok = false;
-                        if (ctx.frames != nullptr && ctx.hud_probe != nullptr && ctx.mapper != nullptr) {
-                            auto post = ctx.frames->capture();
-                            if (post.ok() && !post.value.empty()) {
-                                post_idle_ok = ctx.hud_probe->is_idle_hud(post.value.view(), *ctx.mapper);
-                                if (!post_idle_ok && f_res == FishAttemptResult::Caught) {
-                                    // 上鱼结算横幅/动画尚未完全淡出时等待最多 0.9s，不误触发工具栏收竿。
-                                    for (int w = 0; w < 3 && !post_idle_ok && !ctx.should_stop(); ++w) {
-                                        ctx.clock->sleep_s(0.28);
-                                        if (auto wcap = ctx.frames->capture(); wcap.ok() && !wcap.value.empty()) {
-                                            post_idle_ok = ctx.hud_probe->is_idle_hud(wcap.value.view(), *ctx.mapper);
+                        if (cast_prof.stow_rod_after_coastal_attempt) {
+                            // v034_classic / center_recheck / flick_cast：钓后主动收竿回空手并清零掏竿冷却，
+                            // 避免举竿限制移动并确保 15s 内遇到下一条鱼可立即重掏。
+                            if (ctx.frames != nullptr && ctx.hud_probe != nullptr && ctx.mapper != nullptr) {
+                                auto post = ctx.frames->capture();
+                                if (post.ok() && !post.value.empty()) {
+                                    post_idle_ok = ctx.hud_probe->is_idle_hud(post.value.view(), *ctx.mapper);
+                                    if (!post_idle_ok) {
+                                        (void)retract_if_line_still_active(ctx, post.value.view(), 0.12);
+                                    }
+                                    auto after = ctx.frames->capture();
+                                    const ImageView rv = (after.ok() && !after.value.empty())
+                                                             ? after.value.view()
+                                                             : post.value.view();
+                                    if (!detail::stow_rod_if_equipped(ctx, rv)) {
+                                        detail::emit_warn(ctx, "抛竿后未能确认收起钓竿，移动可能受限");
+                                    } else {
+                                        last_rod_equip_t = -1e9;
+                                        if (f_res != FishAttemptResult::Caught) {
+                                            detail::emit_info(ctx, "已收起钓竿与浮标，恢复空手巡海");
                                         }
                                     }
                                 }
-                                if (!post_idle_ok) {
-                                    (void)retract_if_line_still_active(ctx, post.value.view(), 0.12);
-                                    if (auto after = ctx.frames->capture(); after.ok() && !after.value.empty()) {
-                                        post_idle_ok = ctx.hud_probe->is_idle_hud(after.value.view(), *ctx.mapper);
-                                        if (!post_idle_ok && f_res != FishAttemptResult::Caught) {
-                                            if (!detail::stow_rod_if_equipped(ctx, after.value.view())) {
-                                                detail::emit_warn(ctx, "抛竿后未能确认收起钓竿，移动可能受限");
-                                            } else {
-                                                last_rod_equip_t = -1e9;
-                                                detail::emit_info(ctx, "已收起钓竿与浮标，恢复空手巡海");
+                            }
+                            if (std::abs(pre_aim_cam_dx) >= 15.0) {
+                                (void)stick.drag_camera(-pre_aim_cam_dx, 0.0, 6, 0.025, /*resume_move=*/false);
+                                if (coast_patrol_use_map_nav) nav::record_cam_drag_yaw(nav, -pre_aim_cam_dx);
+                            }
+                            (void)recover_from_accidental_dialogue(ctx, &stick, 6.0, /*relock_pitch_after=*/false);
+                            (void)lock_top_down_pitch(ctx, stick, cast_prof.post_cast_pitch_passes);
+                        } else {
+                            // mobile_refined：保持持竿巡海，仅在非空闲且未上鱼时兜底收竿。
+                            if (ctx.frames != nullptr && ctx.hud_probe != nullptr && ctx.mapper != nullptr) {
+                                auto post = ctx.frames->capture();
+                                if (post.ok() && !post.value.empty()) {
+                                    post_idle_ok = ctx.hud_probe->is_idle_hud(post.value.view(), *ctx.mapper);
+                                    if (!post_idle_ok && f_res == FishAttemptResult::Caught) {
+                                        for (int w = 0; w < 3 && !post_idle_ok && !ctx.should_stop(); ++w) {
+                                            ctx.clock->sleep_s(0.28);
+                                            if (auto wcap = ctx.frames->capture(); wcap.ok() && !wcap.value.empty()) {
+                                                post_idle_ok = ctx.hud_probe->is_idle_hud(wcap.value.view(), *ctx.mapper);
+                                            }
+                                        }
+                                    }
+                                    if (!post_idle_ok) {
+                                        (void)retract_if_line_still_active(ctx, post.value.view(), 0.12);
+                                        if (auto after = ctx.frames->capture(); after.ok() && !after.value.empty()) {
+                                            post_idle_ok = ctx.hud_probe->is_idle_hud(after.value.view(), *ctx.mapper);
+                                            if (!post_idle_ok && f_res != FishAttemptResult::Caught) {
+                                                if (!detail::stow_rod_if_equipped(ctx, after.value.view())) {
+                                                    detail::emit_warn(ctx, "抛竿后未能确认收起钓竿，移动可能受限");
+                                                } else {
+                                                    last_rod_equip_t = -1e9;
+                                                    detail::emit_info(ctx, "已收起钓竿与浮标，恢复空手巡海");
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
+                            if (std::abs(pre_aim_cam_dx) >= 15.0) {
+                                (void)stick.drag_camera(-pre_aim_cam_dx, 0.0, 5, 0.020, /*resume_move=*/false);
+                                if (coast_patrol_use_map_nav) nav::record_cam_drag_yaw(nav, -pre_aim_cam_dx);
+                            }
+                            if (!post_idle_ok || f_res != FishAttemptResult::Caught) {
+                                (void)recover_from_accidental_dialogue(ctx, &stick, 6.0, /*relock_pitch_after=*/false);
+                            }
+                            (void)lock_top_down_pitch(
+                                ctx, stick, (f_res == FishAttemptResult::Caught && post_idle_ok) ? 1 : 3);
                         }
-                        if (std::abs(pre_aim_cam_dx) >= 15.0) {
-                            (void)stick.drag_camera(-pre_aim_cam_dx, 0.0, 5, 0.020, /*resume_move=*/false);
-                            if (coast_patrol_use_map_nav) nav::record_cam_drag_yaw(nav, -pre_aim_cam_dx);
-                        }
-                        if (!post_idle_ok || f_res != FishAttemptResult::Caught) {
-                            (void)recover_from_accidental_dialogue(ctx, &stick, 6.0, /*relock_pitch_after=*/false);
-                        }
-                        (void)lock_top_down_pitch(ctx, stick, (f_res == FishAttemptResult::Caught && post_idle_ok) ? 1 : 3);
                         last_pitch_t = ctx.clock->now_s();
                         PETIT_IF_DEBUG(
                             const double dbg_now_end = ctx.clock->now_s();
@@ -5225,9 +5285,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         prev_frame = {};
                         continue;
                     }
-                    // 钓获/收竿刚回到主界面时，先彻底释放左摇杆并等待主世界 HUD 淡入稳态后再校准圆心，
+                    // 钓获/收竿刚回到主界面时，先彻底释放镜头指与左摇杆并等待主世界 HUD 淡入稳态后再校准圆心，
                     // 防止首次 walk_forward 的 ACTION_DOWN 被渔获横幅淡出动画吞掉造成后续只发 ACTION_MOVE 断触。
-                    stick.release_move();
+                    stick.release_camera(TouchReleaseReason::Interact);
+                    stick.release_move(TouchReleaseReason::Interact);
                     if (ctx.frames && ctx.clock && !ctx.should_stop()) {
                         for (int h_try = 0; h_try < 3 && !ctx.should_stop(); ++h_try) {
                             auto hc = ctx.frames->capture();
@@ -6904,7 +6965,8 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                 if (++fish_confirm_streak >= 2) {
                     res.fish_sighted += static_cast<int>(fishes.size());
                     fish_confirm_streak = 0;
-                    stick.release_move();
+                    stick.release_camera(TouchReleaseReason::Interact);
+                    stick.release_move(TouchReleaseReason::Interact);
                     if (nav.active()) nav.publish_state("fishing", std::nullopt, {}, false);
                     FishShadow river_target = fishes.front();
                     auto reacquire_fn = [&](const ImageView& rf) {
@@ -6914,7 +6976,7 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                     };
                     double river_aim_cam_dx = 0.0;
                     center_camera_on_fish(ctx, stick, river_target, reacquire_fn, river_aim_cam_dx,
-                                          /*max_total_cam_dx=*/460.0, /*max_iters=*/3);
+                                          /*max_total_cam_dx=*/460.0, /*max_iters=*/3, cfg.cast_strategy);
                     auto river_water_mask_fn = [&](const ImageView& rf) -> Image {
                         return segment_river_water(rf, ref_ptr).mask_small;
                     };
@@ -7283,8 +7345,10 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
                                             bazaar_fish_ai);
         };
         double bazaar_aim_cam_dx = 0.0;
+        stick.release_camera(TouchReleaseReason::Interact);
+        stick.release_move(TouchReleaseReason::Interact);
         center_camera_on_fish(ctx, stick, bazaar_target, reacquire_fn, bazaar_aim_cam_dx,
-                              /*max_total_cam_dx=*/280.0, /*max_iters=*/2);
+                              /*max_total_cam_dx=*/280.0, /*max_iters=*/2, cfg.cast_strategy);
         const auto f_res = attempt_fish_with_stamina_retry(
             ctx, stick, cfg, illum, res, last_call_check_t, bazaar_target,
             /*strict_hit=*/(ctx.vision && ctx.vision->bobber.has_templates()),
