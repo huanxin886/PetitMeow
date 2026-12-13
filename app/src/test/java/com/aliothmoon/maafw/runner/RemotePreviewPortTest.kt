@@ -151,4 +151,47 @@ class RemotePreviewPortTest {
         assertEquals(listOf(null, replacement), new.surfaces)
         assertEquals(1, port.surfaceEpoch.value)
     }
+
+    @Test
+    fun `preview active callback follows attach detach and privileged service disconnects`() = runTest {
+        val events = mutableListOf<Boolean>()
+        val first = SurfaceRecordingService()
+        val second = SurfaceRecordingService()
+        val servicePort = FakePrivilegedServicePort(service = null).apply {
+            emit(PrivilegedServiceState.Disconnected)
+        }
+        val port = RemotePreviewPort(
+            scope = backgroundScope,
+            servicePort = servicePort,
+            touchPreviewEnabled = MutableStateFlow(false),
+            onPreviewActiveChanged = { events += it },
+        ).also { runCurrent() }
+
+        val surface = mockk<Surface>()
+        // 未连上特权服务时不激活轮询
+        port.attachSurface(surface)
+        assertEquals(emptyList<Boolean>(), events)
+
+        // 特权服务连上并成功下发 Surface 后激活
+        reconnect(servicePort, first)
+        assertEquals(listOf(true), events)
+
+        // 服务断开时立即关闭轮询，不空转耗电；换新服务需等新 Surface 替换后再激活
+        servicePort.service = null
+        servicePort.emit(PrivilegedServiceState.Disconnected)
+        runCurrent()
+        assertEquals(listOf(true, false), events)
+
+        servicePort.service = second
+        servicePort.emit(PrivilegedServiceState.Connected)
+        runCurrent()
+        assertEquals(listOf(true, false), events)
+
+        port.detachSurface()
+        port.attachSurface(mockk())
+        assertEquals(listOf(true, false, true), events)
+
+        port.detachSurface()
+        assertEquals(listOf(true, false, true, false), events)
+    }
 }

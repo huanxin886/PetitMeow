@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -84,12 +85,14 @@ class RemotePreviewPort(
     private val scope: CoroutineScope,
     private val servicePort: PrivilegedServicePort,
     private val touchPreviewEnabled: StateFlow<Boolean>,
+    private val onPreviewActiveChanged: (Boolean) -> Unit = {},
 ) : PreviewPort {
 
     private val current = AtomicReference<Surface?>(null)
 
     /** [current] 交给过的特权进程；按代理对象认，每次连上都是新的 */
     private var handedTo: RemoteService? = null
+    private val previewActive = AtomicBoolean(false)
 
     private val _surfaceEpoch = MutableStateFlow(0)
     override val surfaceEpoch: StateFlow<Int> = _surfaceEpoch.asStateFlow()
@@ -126,6 +129,9 @@ class RemotePreviewPort(
             servicePort.serviceState.collect { state ->
                 if (state == PrivilegedServiceState.Connected) {
                     push(current.get())
+                } else {
+                    // 特权服务断开后预览画面不再更新，及时通知释放纯预览 FPS 轮询协程
+                    updatePreviewActive(false)
                 }
             }
         }
@@ -169,22 +175,35 @@ class RemotePreviewPort(
 
     /** 未绑定时静默跳过：连上时 init 里的 collect 会补发 */
     private fun push(surface: Surface?) {
-        val service = servicePort.serviceOrNull() ?: return
+        val service = servicePort.serviceOrNull()
+        if (service == null) {
+            updatePreviewActive(false)
+            return
+        }
         synchronized(this) {
             if (surface != null) {
                 val previous = handedTo
                 if (previous != null && previous !== service) {
                     _surfaceEpoch.update { it + 1 }
+                    updatePreviewActive(false)
                     return
                 }
                 // 调用失败也记：对面可能已经连上了这块 Surface，宁可多换一块
                 handedTo = service
             }
         }
-        runCatching {
+        val pushed = runCatching {
             service.setMonitorSurface(surface)
             service.setTouchCallback(callbackFor(surface))
-        }.onFailure { Timber.w(it, "setMonitorSurface failed") }
+            true
+        }.onFailure { Timber.w(it, "setMonitorSurface failed") }.getOrDefault(false)
+        updatePreviewActive(pushed && surface != null)
+    }
+
+    private fun updatePreviewActive(active: Boolean) {
+        if (previewActive.getAndSet(active) != active) {
+            onPreviewActiveChanged(active)
+        }
     }
 
     /** 只动触点回调，不碰 Surface：开关切换时画面不该跟着重置 */

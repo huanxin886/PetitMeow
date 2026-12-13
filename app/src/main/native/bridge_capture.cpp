@@ -68,7 +68,7 @@ static void ConsumeLatestImage(AImageReader *reader) {
 
     AHardwareBuffer *hb = nullptr;
     if (AImage_getHardwareBuffer(image, &hb) == AMEDIA_OK && hb) {
-        WriteHardwareBufferToFrame(hb);
+        OnCapturedHardwareBuffer(hb);
     }
 
     bool handedOver = false;
@@ -162,7 +162,8 @@ void ReleaseNativeCapturer() {
         }
     }
 
-    // 回调已放完，不会再往队里塞图
+    // 回调已放完，不会再往队里塞图；先释放可能保留的最新 AHardwareBuffer 引用再删 reader
+    ClearDeferredHardwareBuffer();
     EnterReleaseStage(RELEASE_DRAIN_PREVIEW);
     const bool previewIdle = DrainPreviewQueue(kPreviewDrainTimeoutMs);
 

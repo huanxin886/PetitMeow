@@ -178,4 +178,49 @@ class GameFpsWatcherTest {
         assertNull(watcher.fps.value)
         assertEquals(emptyList<Pair<RunNote, UiText>>(), journal.notes)
     }
+
+    @Test
+    fun `pure preview mode polls fps without run journal notes and stops cleanly on detach`() = runTest {
+        val journal = RecordingJournal()
+        val reader = QueueReader(30f, 29f, 28f)
+        val watcher = GameFpsWatcher(reader, journal, backgroundScope, warnLowFps = true)
+
+        watcher.setPreviewActive(true)
+        advanceTimeBy(1_001)
+        assertEquals(30f, watcher.fps.value)
+
+        // 纯预览态即使持续低于默认低帧阈值也不写自动任务日志
+        advanceTimeBy(GameFpsAdvisor.DEFAULT_WINDOW_SIZE * 1_000L)
+        assertEquals(emptyList<Pair<RunNote, UiText>>(), journal.notes)
+
+        watcher.setPreviewActive(false)
+        assertNull(watcher.fps.value)
+        val readsAtDetach = reader.readCount
+        advanceTimeBy(3_000)
+        assertEquals(readsAtDetach, reader.readCount)
+    }
+
+    @Test
+    fun `stopping background run keeps polling when preview remains active until preview detaches`() = runTest {
+        val reader = QueueReader(30f, 29f, 28f)
+        val watcher = GameFpsWatcher(reader, DiscardingRunJournal, backgroundScope, warnLowFps = false)
+
+        watcher.setPreviewActive(true)
+        watcher.start(EXECUTION_ID)
+        advanceTimeBy(1_001)
+        assertEquals(30f, watcher.fps.value)
+
+        // 结束任务后预览仍挂载，应无缝继续轮询不清空帧率
+        watcher.stop()
+        assertEquals(30f, watcher.fps.value)
+        advanceTimeBy(1_000)
+        assertEquals(29f, watcher.fps.value)
+
+        // 离开预览后立刻停协程并清空
+        watcher.setPreviewActive(false)
+        assertNull(watcher.fps.value)
+        val readsAfterDetach = reader.readCount
+        advanceTimeBy(2_000)
+        assertEquals(readsAfterDetach, reader.readCount)
+    }
 }

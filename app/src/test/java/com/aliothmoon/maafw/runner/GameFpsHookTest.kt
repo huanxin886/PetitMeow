@@ -71,4 +71,36 @@ class GameFpsHookTest {
         assertEquals(readsAtRelease, reader.reads)
         assertNull(watcher.fps.value)
     }
+
+    @Test
+    fun `background run release preserves pure preview fps polling until preview detaches`() = runTest {
+        val reader = object : GameFpsReader {
+            var reads = 0
+                private set
+
+            override suspend fun readGameFps(): Float? {
+                reads++
+                return 30f
+            }
+        }
+        val watcher = GameFpsWatcher(reader, DiscardingRunJournal, backgroundScope, warnLowFps = false)
+        val hook = GameFpsHook(watcher)
+
+        watcher.setPreviewActive(true)
+        val result = hook.engage(context(RunMode.BACKGROUND))
+        advanceTimeBy(1_001)
+        assertEquals(30f, watcher.fps.value)
+
+        (result as EngageResult.Engaged).release(RunEndReason.Ran(ExecutionResult.Completed(emptyList())))
+        val readsAtRelease = reader.reads
+        advanceTimeBy(2_000)
+        assertTrue(reader.reads > readsAtRelease)
+        assertEquals(30f, watcher.fps.value)
+
+        watcher.setPreviewActive(false)
+        val readsAfterDetach = reader.reads
+        advanceTimeBy(2_000)
+        assertEquals(readsAfterDetach, reader.reads)
+        assertNull(watcher.fps.value)
+    }
 }

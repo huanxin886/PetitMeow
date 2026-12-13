@@ -1,9 +1,11 @@
 package com.aliothmoon.maafw.ui.components
 
 import android.graphics.PixelFormat
+import android.os.Build
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,6 +29,37 @@ import kotlinx.coroutines.launch
  * `surfaceChanged` 只报一次布局尺寸就不再报，尺寸门槛永远过不去，画面一直是黑的
  */
 private const val FIXED_SIZE_DELAY_MS = 50L
+
+/** 预览 Surface 期望帧率提示（Hz）：避免合成器在非活跃前台态主动压低预览刷新率 */
+internal const val PREVIEW_TARGET_FRAME_RATE_HZ = 60f
+
+@RequiresApi(Build.VERSION_CODES.R)
+private fun setSurfaceFrameRateApi30(surface: Surface) {
+    surface.setFrameRate(
+        PREVIEW_TARGET_FRAME_RATE_HZ,
+        Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+    )
+}
+
+/**
+ * 在 API 30+ 为预览 Surface 安全申报刷新率提示；低版本或设备不支持时静默跳过，不阻断预览附着。
+ */
+internal fun applyPreviewFrameRateHint(
+    surface: Surface?,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+    applyHint: (Surface) -> Unit = { target ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            setSurfaceFrameRateApi30(target)
+        }
+    },
+): Boolean {
+    if (sdkInt < Build.VERSION_CODES.R || surface == null) return false
+    return runCatching {
+        if (!surface.isValid) return false
+        applyHint(surface)
+        true
+    }.getOrDefault(false)
+}
 
 /**
  * 虚拟屏预览面
@@ -68,6 +101,7 @@ fun MaaPreviewSurface(
                             holder.setFormat(PixelFormat.RGBA_8888)
                             holder.addCallback(object : SurfaceHolder.Callback {
                                 override fun surfaceCreated(holder: SurfaceHolder) {
+                                    applyPreviewFrameRateHint(holder.surface)
                                     currentCreated()
                                     scope.launch {
                                         delay(FIXED_SIZE_DELAY_MS)
@@ -84,6 +118,7 @@ fun MaaPreviewSurface(
                                 ) {
                                     val res = currentResolution
                                     if (width == res.width && height == res.height) {
+                                        applyPreviewFrameRateHint(holder.surface)
                                         currentAvailable(holder.surface)
                                     }
                                 }

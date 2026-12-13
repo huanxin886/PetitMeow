@@ -166,7 +166,7 @@ static void DetachWindow() {
 }
 
 static bool AttachWindow(ANativeWindow *window) {
-    if (!EnsureEglDisplay()) {
+    if (!window || !EnsureEglDisplay()) {
         return false;
     }
 
@@ -199,6 +199,14 @@ static bool AttachWindow(ANativeWindow *window) {
     g_eglState.surface = surface;
     if (previous != EGL_NO_SURFACE) {
         eglDestroySurface(g_eglState.display, previous);
+    }
+
+    // 取消 EGL 侧额外 VSync 等待：虚拟屏采集已按源游戏节奏出帧，配合 1-slot latest-wins 队列，
+    // swapInterval=0 可避免渲染线程在 eglSwapBuffers 上错拍拖慢出队（部分驱动不支持时仅记警告不阻断预览）
+    if (g_eglState.display != EGL_NO_DISPLAY && g_eglState.surface != EGL_NO_SURFACE) {
+        if (eglSwapInterval(g_eglState.display, 0) == EGL_FALSE) {
+            LOGW("AttachWindow: eglSwapInterval(0) failed, error=0x%x", eglGetError());
+        }
     }
 
     EnsureGlObjects();
@@ -459,14 +467,8 @@ bool DispatchPreview(AImage *image) {
         return false;
     }
 
-    static auto lastDispatchTime = std::chrono::steady_clock::now();
-    auto now = std::chrono::steady_clock::now();
-    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastDispatchTime).count() <
-        16) {
-        return false;
-    }
-    lastDispatchTime = now;
-
+    // 不再做固定墙钟间隔截断：30 FPS 源帧轻微回调抖动就会撞上 <16ms 被折半成 15 FPS；
+    // 依靠下方 1-slot latest-wins 覆盖队列即可自然消化背压并保留最新帧
     AImage *imageToDelete = nullptr;
     {
         std::lock_guard<std::mutex> lock(g_renderMutex);

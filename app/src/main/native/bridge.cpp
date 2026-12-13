@@ -76,6 +76,12 @@ static void nativeSetCaptureDisplayGeneration(JNIEnv *env, jclass clazz, jlong g
     SetCaptureDisplayGeneration(static_cast<int64_t>(generation));
 }
 
+static void nativeSetBgrConsumerActive(JNIEnv *env, jclass clazz, jboolean active) {
+    (void) env;
+    (void) clazz;
+    SetBgrConsumerActive(active == JNI_TRUE);
+}
+
 static JNINativeMethod gMethods[] = {
         {"ping",                        "()Ljava/lang/String;",        reinterpret_cast<void *>(ping)},
         {"setupNativeCapturer",         "(II)Landroid/view/Surface;",  reinterpret_cast<void *>(nativeSetupNativeCapturer)},
@@ -88,6 +94,7 @@ static JNINativeMethod gMethods[] = {
         {"describeReleaseStage",        "()Ljava/lang/String;",        reinterpret_cast<void *>(nativeDescribeReleaseStage)},
         {"getFrameHealthMetrics",       "()[J",                        reinterpret_cast<void *>(nativeGetFrameHealthMetrics)},
         {"setCaptureDisplayGeneration", "(J)V",                        reinterpret_cast<void *>(nativeSetCaptureDisplayGeneration)},
+        {"nativeSetBgrConsumerActive",  "(Z)V",                        reinterpret_cast<void *>(nativeSetBgrConsumerActive)},
 };
 
 static constexpr char kNativeBridgeClass[] = "com/aliothmoon/maafw/bridge/NativeBridgeLib";

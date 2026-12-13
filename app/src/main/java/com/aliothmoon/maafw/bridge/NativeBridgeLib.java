@@ -60,4 +60,53 @@ public class NativeBridgeLib {
     /** 通知原生采集与帧缓冲切换 displayGeneration，同步作废旧代次缓存帧。 */
     public static native void setCaptureDisplayGeneration(long generation);
 
+    // 与原生层 g_bgr_consumer_active 默认 true 对齐；旧版 .so 缺失符号时回退为 true
+    private static volatile boolean bgrConsumerActive = true;
+    private static volatile boolean bgrConsumerNativeUnavailable = false;
+
+    interface BgrConsumerBridge {
+        void setActive(boolean active);
+    }
+
+    private static final BgrConsumerBridge DEFAULT_BGR_CONSUMER_BRIDGE =
+            NativeBridgeLib::nativeSetBgrConsumerActive;
+
+    private static volatile BgrConsumerBridge bgrConsumerBridge = DEFAULT_BGR_CONSUMER_BRIDGE;
+
+    private static native void nativeSetBgrConsumerActive(boolean active);
+
+    /**
+     * 控制原生采集回调是否每帧同步执行 CPU RGBA→BGR24 转码。
+     * false 表示纯手动预览空闲态（跳过每帧 CPU 转码，保留帧计数与最新帧惰性兑现）；
+     * 旧版 libbridge.so 缺失该符号或未加载原生库时，捕获 UnsatisfiedLinkError 并回退为安全默认态 true。
+     */
+    public static void setBgrConsumerActive(boolean active) {
+        BgrConsumerBridge bridge = bgrConsumerBridge;
+        boolean usingDefault = (bridge == DEFAULT_BGR_CONSUMER_BRIDGE);
+        if ((usingDefault && !LOADED) || bgrConsumerNativeUnavailable) {
+            bgrConsumerActive = true;
+            return;
+        }
+        try {
+            bridge.setActive(active);
+            bgrConsumerActive = active;
+        } catch (UnsatisfiedLinkError e) {
+            bgrConsumerNativeUnavailable = true;
+            bgrConsumerActive = true;
+            Ln.w("NativeBridgeLib.setBgrConsumerActive unavailable, fallback to active=true", e);
+        }
+    }
+
+    /** 返回当前生效的 BGR24 消费者状态（未加载或旧 .so 兜底回退时恒为 true）。 */
+    public static boolean isBgrConsumerActive() {
+        return bgrConsumerActive;
+    }
+
+    // 仅供同包单测注入桩，避免使用 mockkStatic
+    static void setBgrConsumerBridgeForTest(BgrConsumerBridge bridge) {
+        bgrConsumerBridge = (bridge != null) ? bridge : DEFAULT_BGR_CONSUMER_BRIDGE;
+        bgrConsumerNativeUnavailable = false;
+        bgrConsumerActive = true;
+    }
+
 }

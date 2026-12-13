@@ -39,6 +39,17 @@ static NativeFrameHealthSnapshot g_health_state{};
 static std::atomic<int64_t> g_buffer_read_count{0};
 static std::atomic<int64_t> g_display_generation{0};
 
+// BGR24 消费者活跃开关：默认 true 保证旧调用方与自动任务路径零行为变化；
+// 仅在纯手动预览空闲期置 false，跳过每帧同步 CPU NEON 转码并轻量保留最新 1 张 AHardwareBuffer 供惰性兑现。
+// 严格锁序：g_write_mutex -> g_deferred_mutex -> g_health_mutex（禁止反向拿锁）
+static std::atomic<bool> g_bgr_consumer_active{true};
+static std::atomic<bool> g_has_deferred_frame{false};
+static std::mutex g_deferred_mutex;
+static AHardwareBuffer *g_deferred_hb = nullptr;
+static int64_t g_deferred_frame_seq = 0;
+static int64_t g_deferred_frame_ms = 0;
+static int64_t g_deferred_generation = 0;
+
 static int64_t MonotonicNowMs() {
     struct timespec ts{};
     if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
@@ -338,6 +349,32 @@ static void FillBlankFrame(FrameBuffer *buf) {
     buf->frame_count = BLANK_FRAME_COUNT;
 }
 
+static bool ClearDeferredHardwareBufferInternal(bool checkExpectedCount, int64_t expectedFrameCount) {
+    AHardwareBuffer *toRelease = nullptr;
+    {
+        std::lock_guard<std::mutex> dlock(g_deferred_mutex);
+        if (checkExpectedCount &&
+            g_frame_count.load(std::memory_order_acquire) != expectedFrameCount) {
+            return false;
+        }
+        toRelease = g_deferred_hb;
+        g_deferred_hb = nullptr;
+        g_deferred_frame_seq = 0;
+        g_deferred_frame_ms = 0;
+        g_deferred_generation = 0;
+        g_has_deferred_frame.store(false, std::memory_order_release);
+    }
+    if (toRelease) {
+        AHardwareBuffer_release(toRelease);
+        return true;
+    }
+    return false;
+}
+
+void ClearDeferredHardwareBuffer() {
+    ClearDeferredHardwareBufferInternal(false, 0);
+}
+
 void InitFrameBuffers(int width, int height) {
     if (g_frame_buffers_initialized.load(std::memory_order_acquire)) {
         ReleaseFrameBuffers();
@@ -388,6 +425,7 @@ void InitFrameBuffers(int width, int height) {
 
 void ReleaseFrameBuffers() {
     g_frame_buffers_initialized.store(false, std::memory_order_release);
+    ClearDeferredHardwareBuffer();
     g_read_buffer.store(nullptr, std::memory_order_release);
 
     for (int i = 0; i < FRAME_BUFFER_COUNT; ++i) {
@@ -421,6 +459,7 @@ void SetFrameBufferDisplayGeneration(int64_t generation) {
     }
 
     // 切换显示代次时必须作废旧代次缓存帧，避免新代次读到上一块屏的残留像素
+    ClearDeferredHardwareBuffer();
     int activeW = 0;
     int activeH = 0;
     if (g_frame_buffers_initialized.load(std::memory_order_acquire)) {
@@ -459,55 +498,193 @@ std::string DescribeFrameBufferRelease() {
     return buf;
 }
 
+// 调用方须持有 g_write_mutex；incrementFrameCount=false 用于惰性兑现（帧到达时已计过数，绝不重复递增）
+static bool ConvertHardwareBufferToFrameLocked(
+        AHardwareBuffer *buffer,
+        bool incrementFrameCount,
+        int64_t deferredSeq,
+        int64_t deferredTimestampMs,
+        int64_t expectedGeneration) {
+    if (!buffer || !g_frame_buffers_initialized.load(std::memory_order_acquire)) {
+        return false;
+    }
+    if (expectedGeneration >= 0 &&
+        g_display_generation.load(std::memory_order_acquire) != expectedGeneration) {
+        return false;
+    }
+
+    FrameBuffer *target = AcquireWriteBufferPatiently();
+    if (!target) {
+        return false;
+    }
+
+    AHardwareBuffer_Desc desc{};
+    AHardwareBuffer_describe(buffer, &desc);
+    if (desc.width < static_cast<uint32_t>(target->width) ||
+        desc.height < static_cast<uint32_t>(target->height) ||
+        desc.stride < static_cast<uint32_t>(target->width)) {
+        LOGW("ConvertHardwareBufferToFrameLocked: buffer %ux%u(stride=%u) smaller than target %dx%d",
+             desc.width, desc.height, desc.stride, target->width, target->height);
+        MarkBufferFree(target);
+        return false;
+    }
+
+    void *srcAddr = nullptr;
+    if (AHardwareBuffer_lock(buffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr,
+                             &srcAddr) != 0 || !srcAddr) {
+        MarkBufferFree(target);
+        return false;
+    }
+
+    ProcessFrameDataV2(static_cast<uint8_t *>(srcAddr), target->bgr_data, target->width,
+                       target->height, static_cast<int>(desc.stride) * 4);
+    AHardwareBuffer_unlock(buffer, nullptr);
+
+    const SampledContentStats stats = SampleBgrContentStats(target->bgr_data, target->width, target->height);
+    const int64_t seq = incrementFrameCount
+            ? (g_frame_count.fetch_add(1, std::memory_order_acq_rel) + 1)
+            : deferredSeq;
+    const int64_t nowMs = incrementFrameCount ? MonotonicNowMs() : deferredTimestampMs;
+    target->frame_count = seq > 0 ? seq : 1;
+
+    if (!CommitWriteBuffer(target)) {
+        return false;
+    }
+
+    const int64_t activeGen = g_display_generation.load(std::memory_order_acquire);
+    {
+        std::lock_guard<std::mutex> hlock(g_health_mutex);
+        if (expectedGeneration < 0 || g_health_state.display_generation == expectedGeneration) {
+            if (seq >= g_health_state.produced_frame_seq) {
+                g_health_state.produced_frame_seq = seq;
+                g_health_state.last_new_frame_monotonic_ms = nowMs;
+            }
+            g_health_state.width = target->width;
+            g_health_state.height = target->height;
+            g_health_state.display_generation = activeGen;
+            g_health_state.luma_min = stats.luma_min;
+            g_health_state.luma_max = stats.luma_max;
+            g_health_state.luma_mean = stats.luma_mean;
+            g_health_state.is_solid_white = stats.is_solid_white;
+            g_health_state.is_solid_black = stats.is_solid_black;
+            g_health_state.is_blank_seeded = false;
+            g_health_state.content_hash = stats.content_hash;
+        }
+    }
+    return true;
+}
+
 bool WriteHardwareBufferToFrame(AHardwareBuffer *buffer) {
     if (!buffer || !g_frame_buffers_initialized.load(std::memory_order_acquire)) {
         return false;
     }
 
     std::lock_guard<std::mutex> lock(g_write_mutex);
-    FrameBuffer *target = AcquireWriteBufferPatiently();
-    if (!target) {
+    // 正在实时写入最新帧，顺手释放任何残留的旧惰性缓冲，避免后续误兑现旧画面
+    ClearDeferredHardwareBuffer();
+    return ConvertHardwareBufferToFrameLocked(buffer, true, 0, 0, -1);
+}
+
+bool OnCapturedHardwareBuffer(AHardwareBuffer *buffer) {
+    if (!buffer || !g_frame_buffers_initialized.load(std::memory_order_acquire)) {
         return false;
     }
-
-    void *srcAddr = nullptr;
-    if (AHardwareBuffer_lock(buffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr,
-                             &srcAddr) != 0) {
-        MarkBufferFree(target);
-        return false;
+    if (g_bgr_consumer_active.load(std::memory_order_acquire)) {
+        return WriteHardwareBufferToFrame(buffer);
     }
 
-    AHardwareBuffer_Desc desc;
-    AHardwareBuffer_describe(buffer, &desc);
-    ProcessFrameDataV2(static_cast<uint8_t *>(srcAddr), target->bgr_data, target->width,
-                       target->height, static_cast<int>(desc.stride) * 4);
-    AHardwareBuffer_unlock(buffer, nullptr);
+    AHardwareBuffer *previous = nullptr;
+    int64_t seq = 0;
+    int64_t nowMs = 0;
+    int64_t gen = 0;
+    bool switchedToActive = false;
+    {
+        std::lock_guard<std::mutex> dlock(g_deferred_mutex);
+        if (!g_frame_buffers_initialized.load(std::memory_order_acquire)) {
+            return false;
+        }
+        // 在锁内二次检查，与 SetBgrConsumerActive(true) 建立全序，避免切换边界漏兑现
+        if (g_bgr_consumer_active.load(std::memory_order_acquire)) {
+            switchedToActive = true;
+        } else {
+            AHardwareBuffer_acquire(buffer);
+            previous = g_deferred_hb;
+            seq = g_frame_count.fetch_add(1, std::memory_order_acq_rel) + 1;
+            nowMs = MonotonicNowMs();
+            gen = g_display_generation.load(std::memory_order_acquire);
+            g_deferred_hb = buffer;
+            g_deferred_frame_seq = seq;
+            g_deferred_frame_ms = nowMs;
+            g_deferred_generation = gen;
+            g_has_deferred_frame.store(true, std::memory_order_release);
+        }
+    }
 
-    const SampledContentStats stats = SampleBgrContentStats(target->bgr_data, target->width, target->height);
-    const int64_t seq = g_frame_count.fetch_add(1, std::memory_order_acq_rel) + 1;
-    const int64_t nowMs = MonotonicNowMs();
-    target->frame_count = seq;
-
-    if (!CommitWriteBuffer(target)) {
-        return false;
+    if (previous) {
+        AHardwareBuffer_release(previous);
+    }
+    if (switchedToActive) {
+        return WriteHardwareBufferToFrame(buffer);
     }
 
     {
         std::lock_guard<std::mutex> hlock(g_health_mutex);
-        g_health_state.produced_frame_seq = seq;
-        g_health_state.last_new_frame_monotonic_ms = nowMs;
-        g_health_state.width = target->width;
-        g_health_state.height = target->height;
-        g_health_state.display_generation = g_display_generation.load(std::memory_order_acquire);
-        g_health_state.luma_min = stats.luma_min;
-        g_health_state.luma_max = stats.luma_max;
-        g_health_state.luma_mean = stats.luma_mean;
-        g_health_state.is_solid_white = stats.is_solid_white;
-        g_health_state.is_solid_black = stats.is_solid_black;
-        g_health_state.is_blank_seeded = false;
-        g_health_state.content_hash = stats.content_hash;
+        if (g_health_state.display_generation == gen && seq >= g_health_state.produced_frame_seq) {
+            g_health_state.produced_frame_seq = seq;
+            g_health_state.last_new_frame_monotonic_ms = nowMs;
+            g_health_state.is_blank_seeded = false;
+        }
     }
     return true;
+}
+
+bool MaterializeDeferredHardwareBuffer() {
+    if (!g_has_deferred_frame.load(std::memory_order_acquire) ||
+        !g_frame_buffers_initialized.load(std::memory_order_acquire)) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> wlock(g_write_mutex);
+    AHardwareBuffer *hb = nullptr;
+    int64_t seq = 0;
+    int64_t tsMs = 0;
+    int64_t gen = 0;
+    {
+        std::lock_guard<std::mutex> dlock(g_deferred_mutex);
+        hb = g_deferred_hb;
+        seq = g_deferred_frame_seq;
+        tsMs = g_deferred_frame_ms;
+        gen = g_deferred_generation;
+        g_deferred_hb = nullptr;
+        g_deferred_frame_seq = 0;
+        g_deferred_frame_ms = 0;
+        g_deferred_generation = 0;
+        g_has_deferred_frame.store(false, std::memory_order_release);
+    }
+    if (!hb) {
+        return false;
+    }
+
+    const bool ok = ConvertHardwareBufferToFrameLocked(hb, false, seq, tsMs, gen);
+    AHardwareBuffer_release(hb);
+    return ok;
+}
+
+void SetBgrConsumerActive(bool active) {
+    bool needMaterialize = false;
+    {
+        // 在 g_deferred_mutex 内更新开关并读取状态，与 OnCapturedHardwareBuffer 形成严格全序
+        std::lock_guard<std::mutex> dlock(g_deferred_mutex);
+        g_bgr_consumer_active.store(active, std::memory_order_release);
+        needMaterialize = active && (g_deferred_hb != nullptr);
+    }
+    if (needMaterialize) {
+        MaterializeDeferredHardwareBuffer();
+    }
+}
+
+bool IsBgrConsumerActive() {
+    return g_bgr_consumer_active.load(std::memory_order_acquire);
 }
 
 int64_t GetFrameCount() {
@@ -566,18 +743,27 @@ bool BlankFrame(int64_t expectedFrameCount) {
     }
     const bool alreadyBlank = current->frame_count == BLANK_FRAME_COUNT;
     UnlockFrame(current);
-    if (alreadyBlank) {
+
+    // 纯预览跳过转码时三缓冲仍停在初始黑帧，但 g_deferred_hb 可能持有真帧；
+    // 需在校验帧计数未变的前提下同步清掉它，否则后续截图会吐出旧帧且预览不会被画黑
+    const bool hadDeferred = ClearDeferredHardwareBufferInternal(true, expectedFrameCount);
+    if (g_frame_count.load(std::memory_order_acquire) != expectedFrameCount) {
+        return false;
+    }
+    if (alreadyBlank && !hadDeferred) {
         return false;
     }
 
-    FrameBuffer *blank = AcquireWriteBufferPatiently();
-    if (!blank) {
-        return false;
-    }
-    // 不动 g_frame_count：awaitFirstFrame 与帧健康都拿它当「来过真帧」
-    FillBlankFrame(blank);
-    if (!CommitWriteBuffer(blank)) {
-        return false;
+    if (!alreadyBlank) {
+        FrameBuffer *blank = AcquireWriteBufferPatiently();
+        if (!blank) {
+            return false;
+        }
+        // 不动 g_frame_count：awaitFirstFrame 与帧健康都拿它当「来过真帧」
+        FillBlankFrame(blank);
+        if (!CommitWriteBuffer(blank)) {
+            return false;
+        }
     }
     {
         std::lock_guard<std::mutex> hlock(g_health_mutex);
@@ -587,7 +773,10 @@ bool BlankFrame(int64_t expectedFrameCount) {
 }
 
 BRIDGE_API FrameInfo GetLockedPixels() {
-    FrameInfo result = {0};
+    if (g_has_deferred_frame.load(std::memory_order_acquire)) {
+        MaterializeDeferredHardwareBuffer();
+    }
+    FrameInfo result{};
     const FrameBuffer *frame = LockCurrentFrame();
     if (!frame) {
         return result;
