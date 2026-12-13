@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "petit/bite_detector.hpp"
+#include "petit/blueprint/task_blueprint_build.hpp"
 #include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
@@ -1040,6 +1041,21 @@ DEFINE_ACTION(act_coastal_micro_step, "PetitCoastalMicroStep", true, {
     log_user(r.ok ? "INFO" : (ctx.should_stop() ? "WARN" : "ERR"), line);
     return r.ok;
 })
+DEFINE_ACTION(act_planet_blueprint_build, "PetitPlanetBlueprintBuild", false, {
+    // DEFINE_ACTION 已通过 run_guarded 自动执行 S1 通用配置回执（emit_generic_config_ack_v2_if_present），
+    // 此处仅执行严格只读蓝图加载、BPP 快照差分预演与 B1/B3 实机标定门禁拦截（零盲点落指）。
+    const auto cfg = petit::blueprint::BlueprintBuildConfig::from_json(p);
+    petit::blueprint::BlueprintBuildContext bp_ctx{};
+    if (ctx.resolver != nullptr) {
+        bp_ctx.overrides_dir = ctx.resolver->overrides_root();
+    }
+    bp_ctx.is_stopping = ctx.is_stopping;
+    bp_ctx.log = ctx.log;
+    const auto r = petit::blueprint::run_planet_blueprint_build(bp_ctx, cfg);
+    const char* lvl = r.ok ? "OK" : ((ctx.should_stop() || r.calibration_gate_blocked) ? "WARN" : "ERR");
+    log_user(lvl, petit::blueprint::format_blueprint_build_summary_cn(r));
+    return r.ok;
+})
 
 #undef DEFINE_ACTION
 
@@ -1064,7 +1080,7 @@ int main(int argc, char** argv) {
     runtime.init_from_env();
 
     struct ActionReg { const char* name; MaaCustomActionCallback cb; };
-    // 注册全量 27 个自定义 Action（26 个任务 Action + PetitStartApp 串联的 PetitStartGame，配合 2 个内置 StartApp/StopApp 覆盖全 28 任务）。
+    // 注册全量 29 个自定义 Action（含 PetitPlanetBlueprintBuild 与 PetitStartApp 串联的 PetitStartGame）。
     const ActionReg kActions[] = {
         {"PetitStartGame", act_start_game},
         {"PetitClaimMail", act_claim_mail},
@@ -1094,6 +1110,7 @@ int main(int argc, char** argv) {
         {"PetitIslandMapUpdate", act_island_map_update},
         {"PetitAutoWoodcutting", act_auto_woodcutting},
         {"PetitCoastalMicroStep", act_coastal_micro_step},
+        {"PetitPlanetBlueprintBuild", act_planet_blueprint_build},
     };
     for (const auto& reg : kActions) {
         if (!MaaAgentServerRegisterCustomAction(reg.name, reg.cb, &runtime)) {

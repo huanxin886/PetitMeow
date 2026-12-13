@@ -108,6 +108,11 @@ class MaaRunner(
      */
     private var agents: List<ActiveAgent> = emptyList()
     private var loadedAgents: List<AgentPayload> = emptyList()
+    /**
+     * 已启动 agent 子进程继承的环境变量快照；同进程热切「后台虚拟屏 <-> 前台主屏」或更新
+     * `PETIT_SAFE_INSETS` / `PETIT_DISPLAY_MODE` 时必须重拉子进程，禁止复用旧环境进程。
+     */
+    private var loadedPiEnv: Map<String, String>? = null
 
     /** app 侧经 binder 现读设置后设置；不设时框架核心默认 false，出错不存现场图 */
     @Volatile
@@ -876,13 +881,24 @@ class MaaRunner(
             ?: return agentLaunchFailed("libMaaAgentClient.so not loaded, cannot launch agents")
 
         val resultDir = resolveWritableResultDir()
-        val reusable = loadedAgents == payload.agents &&
-            loadedResultDir == resultDir &&
-            agents.size == payload.agents.size &&
-            agents.all { it.session.isAlive() && agentLib.MaaAgentClientAlive(it.client).toInt() != 0 }
+        val reusable = canReuseLoadedAgents(
+            loadedAgents = loadedAgents,
+            requestedAgents = payload.agents,
+            loadedResultDir = loadedResultDir,
+            requestedResultDir = resultDir,
+            loadedPiEnv = loadedPiEnv,
+            requestedPiEnv = payload.piEnv,
+            activeCount = agents.size,
+            allAlive = {
+                agents.all { it.session.isAlive() && agentLib.MaaAgentClientAlive(it.client).toInt() != 0 }
+            },
+        )
         if (reusable) {
             notifyAgentsConnected()
             return null
+        }
+        if (agents.isNotEmpty() && loadedPiEnv != payload.piEnv) {
+            Ln.i("MaaRunner: agent piEnv changed, restarting live agents to apply updated display/insets env")
         }
 
         // agent 注册的 custom 节点挂在 resource 上，绑定关系要重来；上一轮的任务可能还在调 agent，先等它退
@@ -951,6 +967,7 @@ class MaaRunner(
         agents = started
         loadedAgents = payload.agents
         loadedResultDir = resultDir
+        loadedPiEnv = payload.piEnv.toMap()
         return null
     }
 
@@ -991,6 +1008,7 @@ class MaaRunner(
         agents = emptyList()
         loadedAgents = emptyList()
         loadedResultDir = null
+        loadedPiEnv = null
     }
 
     private fun releaseAgent(agent: ActiveAgent) {
@@ -1159,6 +1177,27 @@ internal enum class AgentConnectOutcome {
     CANCELLED,
     TIMED_OUT,
 }
+
+/**
+ * 校验当前存活的 agent 子进程批次能否安全复用于本轮 [RunPlanPayload]。
+ * 除声明清单、结果目录与进程存活外，必须逐键核对 `piEnv`（含 `PETIT_DISPLAY_MODE` 与 `PETIT_SAFE_INSETS`），
+ * 确保同进程热切「后台虚拟屏 <-> 前台主屏」时触发重拉而非沿用旧环境变量。
+ */
+internal fun canReuseLoadedAgents(
+    loadedAgents: List<AgentPayload>,
+    requestedAgents: List<AgentPayload>,
+    loadedResultDir: File?,
+    requestedResultDir: File,
+    loadedPiEnv: Map<String, String>?,
+    requestedPiEnv: Map<String, String>,
+    activeCount: Int,
+    allAlive: () -> Boolean,
+): Boolean =
+    loadedAgents == requestedAgents &&
+        loadedResultDir == requestedResultDir &&
+        loadedPiEnv == requestedPiEnv &&
+        activeCount == requestedAgents.size &&
+        allAlive()
 
 /**
  * 先轮询 [MaaAgentClientLibrary.MaaAgentClientAlive] 等 ZMQ 对端连上，再进阻塞的 `Connect` 走握手

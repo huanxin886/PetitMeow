@@ -11,12 +11,48 @@ option(PETIT_DEBUG_PACKAGE "Compile debug-only diagnostic fishing/patrol telemet
 set(MAA_SDK_INCLUDE_DIR "" CACHE PATH "Path to MaaFramework SDK include directory")
 set(MAA_SDK_LIB_DIR "" CACHE PATH "Path to directory containing libMaaAgentServer.so")
 
+# 轻量 JSON 公共基础库：由 petit_core 与隔离蓝图库 petit_blueprint_b0 共同链接，避免重复编译与 ODR 冲突。
+add_library(petit_json_lite STATIC
+    src/json_lite.cpp
+)
+target_include_directories(petit_json_lite PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121305)
+if (MSVC)
+    target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(petit_json_lite PRIVATE -Wall -Wextra -Wpedantic)
+    if (CMAKE_BUILD_TYPE STREQUAL "Release")
+        target_compile_options(petit_json_lite PRIVATE -O2 -ffunction-sections -fdata-sections)
+    endif()
+endif()
+
+# 星球蓝图隔离静态库（坐标、只读 BPP 快照与 PetitPlanetBlueprintBuild 动作），Android 与宿主机共享零侵入生产导航路径。
+add_library(petit_blueprint_b0 STATIC
+    src/blueprint/world_grid_transform.cpp
+    src/blueprint/blueprint_snapshot.cpp
+    src/blueprint/task_blueprint_build.cpp
+)
+target_include_directories(petit_blueprint_b0 PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121305)
+if (MSVC)
+    target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(petit_blueprint_b0 PRIVATE -Wall -Wextra -Wpedantic)
+    if (CMAKE_BUILD_TYPE STREQUAL "Release")
+        target_compile_options(petit_blueprint_b0 PRIVATE -O2 -ffunction-sections -fdata-sections)
+    endif()
+endif()
+
 add_library(petit_core STATIC
     src/image.cpp
     src/image_ops.cpp
     src/image_match.cpp
     src/png_loader.cpp
-    src/json_lite.cpp
     src/coord_mapper.cpp
     src/resource_resolver.cpp
     src/touch_guard.cpp
@@ -87,6 +123,7 @@ target_include_directories(petit_core PUBLIC
 target_include_directories(petit_core SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
+target_link_libraries(petit_core PUBLIC petit_json_lite petit_blueprint_b0)
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局时递增该宏，强制 Ninja 全量重编所有编译单元。
 target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121305)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
@@ -209,24 +246,7 @@ if (PETIT_BUILD_TESTS)
         target_link_options(petit_probe PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
 
-    # 星球蓝图 B0 离线隔离验证库与独立 CTest（仅复用 src/json_lite.cpp，不链接 petit_core，零侵入生产导航路径）
-    add_library(petit_blueprint_b0 STATIC
-        src/blueprint/world_grid_transform.cpp
-        src/blueprint/blueprint_snapshot.cpp
-        src/json_lite.cpp
-    )
-    target_include_directories(petit_blueprint_b0 PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}/include
-    )
-    if (MSVC)
-        target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
-    else()
-        target_compile_options(petit_blueprint_b0 PRIVATE -Wall -Wextra -Wpedantic)
-        if (CMAKE_BUILD_TYPE STREQUAL "Release")
-            target_compile_options(petit_blueprint_b0 PRIVATE -O2 -ffunction-sections -fdata-sections)
-        endif()
-    endif()
-
+    # 星球蓝图 B0 离线隔离 CTest（仅链接 petit_blueprint_b0，零依赖 petit_core 与生产导航）
     add_executable(test_bp_b0_grid tests/test_bp_b0_grid.cpp)
     target_link_libraries(test_bp_b0_grid PRIVATE petit_blueprint_b0)
     target_include_directories(test_bp_b0_grid PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
@@ -248,4 +268,15 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_bp_b0_snapshot PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_bp_b0_snapshot COMMAND test_bp_b0_snapshot)
+
+    add_executable(test_bp_b0_action tests/test_bp_b0_action.cpp)
+    target_link_libraries(test_bp_b0_action PRIVATE petit_blueprint_b0)
+    target_include_directories(test_bp_b0_action PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_bp_b0_action PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_bp_b0_action PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_bp_b0_action COMMAND test_bp_b0_action)
 endif()
