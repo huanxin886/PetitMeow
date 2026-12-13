@@ -52,6 +52,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.RemoteException
 import android.provider.Settings
+import android.view.Display
 import android.view.Surface
 import kotlin.math.roundToInt
 import java.io.ByteArrayOutputStream
@@ -79,7 +80,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     private val runnerDelegate = lazy {
         MaaRunner(
             agentHost = agentHost,
-            onRunFinished = ::syncUserActivityKeepAlive,
+            onRunFinished = ::onRunnerFinished,
             onReleaseTouches = { runCatching { cancelTouches() } },
             currentDisplayGeneration = { VirtualDisplayManager.getDisplayGeneration() },
         )
@@ -96,6 +97,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     // 主屏真实触摸会占满全局 userActivity 节流，预览或任务期间单独给虚拟屏续命
     private val keepAliveLock = Any()
     private var previewKeepAlive = false
+    private val staleFrameGuardActive = AtomicBoolean(false)
 
     @Volatile
     private var logDir: String? = null
@@ -159,6 +161,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
      * 短任务在看门狗首拍前结束时还没有 targetPackage，兜底探一次屏上是否有任务
      */
     override fun watchdogState(): Int {
+        if (virtualDisplayMode.get() != DisplayMode.BACKGROUND) return AppWatchdog.STATE_IDLE
         val state = AppWatchdog.state.value
         if (state != AppWatchdog.STATE_IDLE) return state
         val displayId = VirtualDisplayManager.getDisplayId()
@@ -341,6 +344,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             DisplayMode.BACKGROUND -> {
                 PrimaryDisplayManager.stop()
                 virtualDisplayMode.set(mode)
+                syncBgrConsumerActive()
                 true
             }
 
@@ -371,10 +375,37 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     private fun stopBackgroundDisplay() {
+        staleFrameGuardActive.set(false)
         GameFpsMonitor.stop()
         StaleFrameGuard.stop()
         VirtualDisplayManager.stop()
         syncUserActivityKeepAlive()
+        NativeBridgeLib.setBgrConsumerActive(true)
+    }
+
+    private fun onRunnerFinished() {
+        stopDisplayWatchers()
+        syncUserActivityKeepAlive()
+        syncBgrConsumerActive()
+    }
+
+    private fun syncBgrConsumerActive() {
+        val active = synchronized(keepAliveLock) {
+            computeBgrConsumerActive(
+                isTaskRunning = isTaskKeepAlive(),
+                isStaleGuardActive = staleFrameGuardActive.get(),
+                isPreviewAttached = previewKeepAlive,
+                isBackgroundMode = virtualDisplayMode.get() == DisplayMode.BACKGROUND,
+            )
+        }
+        NativeBridgeLib.setBgrConsumerActive(active)
+    }
+
+    private fun resolveActiveVirtualDisplayPackage(virtualDisplayId: Int): String? {
+        val tracked = AppWatchdog.targetPackage?.trim()?.takeIf(String::isNotEmpty)
+        if (tracked != null) return tracked
+        val occupied = ActivityUtils.probeDisplay(virtualDisplayId) as? ActivityUtils.DisplayOccupancy.Occupied
+        return occupied?.topPackage?.trim()?.takeIf(String::isNotEmpty)
     }
 
     private fun backgroundDisplayId(): Int? = VirtualDisplayManager.getDisplayId().takeIf {
@@ -401,7 +432,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
         GameFpsMonitor.stop()
         synchronized(DisplayLifecycle.lock) {
             when (virtualDisplayMode.get()) {
-                DisplayMode.PRIMARY -> PrimaryDisplayManager.stop()
+                DisplayMode.PRIMARY -> {
+                    PrimaryDisplayManager.stop()
+                    NativeBridgeLib.setBgrConsumerActive(true)
+                }
                 DisplayMode.BACKGROUND -> stopBackgroundDisplay()
             }
         }
@@ -412,7 +446,9 @@ class RemoteServiceImpl : RemoteService.Stub() {
         val displayId = VirtualDisplayManager.getDisplayId()
         if (displayId == DefaultDisplayConfig.DISPLAY_NONE) return true
         return ActivityUtils.isAppOnDisplay(packageName, displayId).also { onDisplay ->
-            if (onDisplay) GameFpsMonitor.ensureStarted(packageName)
+            if (onDisplay && virtualDisplayMode.get() == DisplayMode.BACKGROUND) {
+                GameFpsMonitor.ensureStarted(packageName)
+            }
         }
     }
 
@@ -423,6 +459,32 @@ class RemoteServiceImpl : RemoteService.Stub() {
             return false
         }
         return ActivityUtils.repinAppToDisplay(packageName, displayId)
+    }
+
+    override fun migrateAppToPrimaryDisplay(packageName: String?): Boolean = synchronized(DisplayLifecycle.lock) {
+        executeMigrateAppToPrimaryDisplay(
+            requestedPackage = packageName,
+            watchdogTargetPackage = AppWatchdog.targetPackage,
+            isAllowedPackage = ::isAllowedControlPackage,
+            extractPackageName = ActivityUtils::packageNameOf,
+            activeVirtualDisplayId = VirtualDisplayManager::getDisplayId,
+            isAppAliveOnVirtualDisplay = ActivityUtils::isAppAliveOnVirtualDisplay,
+            stopWatchdog = AppWatchdog::stopWatching,
+            moveTaskToPrimaryAndVerify = ActivityUtils::moveAppTaskToPrimaryDisplayAndVerify,
+            isAppOnPrimary = { pkg -> ActivityUtils.isAppOnDisplay(pkg, Display.DEFAULT_DISPLAY) },
+            setModePrimary = { virtualDisplayMode.set(DisplayMode.PRIMARY) },
+            stopBackgroundDisplay = ::stopBackgroundDisplay,
+            startAppOnPrimary = { spec, forceStop ->
+                ActivityUtils.startApp(
+                    packageName = spec,
+                    displayId = Display.DEFAULT_DISPLAY,
+                    forceStop = forceStop,
+                    excludeFromRecents = false,
+                )
+            },
+            logInfo = Ln::i,
+            logWarn = Ln::w,
+        )
     }
 
     override fun setForceFullscreenOnVirtualDisplay(enabled: Boolean) {
@@ -460,13 +522,24 @@ class RemoteServiceImpl : RemoteService.Stub() {
     // ── 预览 ──
 
     override fun setMonitorSurface(surface: Surface?) {
-        Ln.i("$TAG: setMonitorSurface(${surface != null})")
+        val attached = surface != null
+        Ln.i("$TAG: setMonitorSurface($attached)")
         NativeBridgeLib.setPreviewSurface(surface)
         synchronized(keepAliveLock) {
-            previewKeepAlive = surface != null
+            previewKeepAlive = attached
             if (previewKeepAlive) backgroundDisplayId()?.let { PowerController.ensureDisplayAwake(it) }
             syncUserActivityKeepAlive()
         }
+        // 锁外同步 BGR 转码开关与纯预览 FPS 监控，避免持 keepAliveLock 做 Binder IPC
+        syncBgrConsumerActive()
+        syncPreviewFpsMonitor(
+            previewAttached = attached,
+            isTaskRunning = isTaskKeepAlive(),
+            activeBackgroundDisplayId = backgroundDisplayId(),
+            resolveTargetPackage = ::resolveActiveVirtualDisplayPackage,
+            ensureFpsStarted = GameFpsMonitor::ensureStarted,
+            stopFps = GameFpsMonitor::stop,
+        )
     }
 
     override fun setTouchCallback(callback: ITouchEventCallback?) {
@@ -502,14 +575,19 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     override fun startRun(runPlanJson: String?): Boolean {
         if (runPlanJson.isNullOrBlank()) return false
-        StaleFrameGuard.blankIfVacant()
-        val started = runner.start(runPlanJson)
-        if (started) {
-            AppWatchdog.startWatching(runner::isRunning)
-            StaleFrameGuard.start(runner::isRunning)
-            syncUserActivityKeepAlive()
-        }
-        return started
+        return executeStartRun(
+            displayMode = virtualDisplayMode.get(),
+            setBgrConsumerActive = NativeBridgeLib::setBgrConsumerActive,
+            blankIfVacant = StaleFrameGuard::blankIfVacant,
+            startRunner = { runner.start(runPlanJson) },
+            startWatchdog = { AppWatchdog.startWatching(runner::isRunning) },
+            startStaleFrameGuard = {
+                staleFrameGuardActive.set(true)
+                StaleFrameGuard.start(runner::isRunning)
+            },
+            syncKeepAlive = ::syncUserActivityKeepAlive,
+            syncBgrConsumerOnReject = ::syncBgrConsumerActive,
+        )
     }
 
     override fun stopRun(): Boolean {
@@ -527,6 +605,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     private fun stopDisplayWatchers() {
+        staleFrameGuardActive.set(false)
         AppWatchdog.stopWatching()
         StaleFrameGuard.stop()
     }
@@ -1056,7 +1135,11 @@ class RemoteServiceImpl : RemoteService.Stub() {
     private fun cleanup() {
         // 兜底 shutdown hook 单独调 cleanup() 时同样严先停看门狗再拆虚拟屏
         step("watchdog") { AppWatchdog.stopWatching() }
-        step("stale frame") { StaleFrameGuard.stop() }
+        step("stale frame") {
+            staleFrameGuardActive.set(false)
+            StaleFrameGuard.stop()
+        }
+        step("bgr consumer") { NativeBridgeLib.setBgrConsumerActive(true) }
         step("cancel touches") { cancelTouches() }
         step("game fps") { GameFpsMonitor.stop() }
         step("screen size") { ScreenManager.destroy() }
@@ -1379,4 +1462,149 @@ internal fun resolveAndApplyLogDir(
             "continuing without MaaFramework LOG_DIR",
     )
     return ResolvedLogDir(effectiveLogDir = null, usedFallback = false)
+}
+
+/**
+ * 计算原生采集侧 `g_bgr_consumer_active` 的目标值：
+ * 仅在「后台虚拟屏模式 + 预览已附着 + 无自动任务运行 + StaleFrameGuard 未运行」的纯手动预览空闲态返回 false，
+ * 跳过每帧 CPU NEON 转码；其余一切运行期、无预览态或主屏模式均保持 true，保障抓图与自动化零退化。
+ */
+internal fun computeBgrConsumerActive(
+    isTaskRunning: Boolean,
+    isStaleGuardActive: Boolean,
+    isPreviewAttached: Boolean,
+    isBackgroundMode: Boolean,
+): Boolean {
+    val purePreviewIdle = isBackgroundMode && isPreviewAttached && !isTaskRunning && !isStaleGuardActive
+    return !purePreviewIdle
+}
+
+/**
+ * 纯手动预览态 FPS 观测接线（仅当后台虚拟屏模式且已有活跃目标包时生效，绝不碰 Display #0）：
+ * - 预览挂载时为虚拟屏活跃应用补调 `ensureFpsStarted`；
+ * - 预览断开且当前无自动任务运行时回收 FPS 监控，避免后台空转。
+ */
+internal fun syncPreviewFpsMonitor(
+    previewAttached: Boolean,
+    isTaskRunning: Boolean,
+    activeBackgroundDisplayId: Int?,
+    resolveTargetPackage: (Int) -> String?,
+    ensureFpsStarted: (String) -> Unit,
+    stopFps: () -> Unit,
+) {
+    if (previewAttached) {
+        val vdId = activeBackgroundDisplayId?.takeIf { it > Display.DEFAULT_DISPLAY } ?: return
+        val pkg = resolveTargetPackage(vdId)?.trim()?.takeIf(String::isNotEmpty) ?: return
+        ensureFpsStarted(pkg)
+    } else if (!isTaskRunning) {
+        stopFps()
+    }
+}
+
+/**
+ * `startRun` 编排与 `DisplayMode.PRIMARY` 硬隔离：
+ * - 起跑前立即开启 BGR24 消费者（无论主屏还是虚拟屏），确保 `CbScreencap` 与 `StaleFrameGuard` 立即可用；
+ * - `blankIfVacant`、`AppWatchdog.startWatching`、`StaleFrameGuard.start` 严格限定在 `DisplayMode.BACKGROUND`，
+ *   杜绝任何残留虚拟屏状态在主屏模式下误黑屏或误触发拉回；
+ * - 若 `startRunner` 拒收则即时同步回当前 BGR 状态。
+ */
+internal fun executeStartRun(
+    displayMode: Int,
+    setBgrConsumerActive: (Boolean) -> Unit,
+    blankIfVacant: () -> Unit,
+    startRunner: () -> Boolean,
+    startWatchdog: () -> Unit,
+    startStaleFrameGuard: () -> Unit,
+    syncKeepAlive: () -> Unit,
+    syncBgrConsumerOnReject: () -> Unit,
+): Boolean {
+    val isBackground = displayMode == DisplayMode.BACKGROUND
+    setBgrConsumerActive(true)
+    if (isBackground) {
+        blankIfVacant()
+    }
+    val started = startRunner()
+    if (started) {
+        if (isBackground) {
+            startWatchdog()
+            startStaleFrameGuard()
+        }
+        syncKeepAlive()
+    } else {
+        syncBgrConsumerOnReject()
+    }
+    return started
+}
+
+/**
+ * 将后台虚拟屏中的目标应用安全热迁回物理主屏（Display #0）的状态机编排：
+ * 1. 参数为空时回退读取看门狗目标包名，仍空或不在允许范围返回 false；
+ * 2. 若无活跃后台虚拟屏：直接切 PRIMARY 并按需在主屏拉起目标；
+ * 3. 若存在活跃后台虚拟屏且目标在其上存活：
+ *    严格按序「停看门狗 → moveTask 回 Display #0 并校验落位 → 成功后再切 PRIMARY 并拆空虚拟屏」，
+ *    避开 `VD_DESTROY_CONTENT = true` 误杀存活游戏；
+ *    若热迁或校验失败，兜底先切 PRIMARY 拆虚拟屏，再以 `forceStop = true` 在主屏冷启动并返回真实结果。
+ */
+internal fun executeMigrateAppToPrimaryDisplay(
+    requestedPackage: String?,
+    watchdogTargetPackage: String?,
+    isAllowedPackage: (String?) -> Boolean,
+    extractPackageName: (String) -> String,
+    activeVirtualDisplayId: () -> Int,
+    isAppAliveOnVirtualDisplay: (packageName: String, virtualDisplayId: Int) -> Boolean,
+    stopWatchdog: () -> Unit,
+    moveTaskToPrimaryAndVerify: (packageName: String) -> Boolean,
+    isAppOnPrimary: (packageName: String) -> Boolean,
+    setModePrimary: () -> Unit,
+    stopBackgroundDisplay: () -> Unit,
+    startAppOnPrimary: (packageSpec: String, forceStop: Boolean) -> Boolean,
+    logInfo: (String) -> Unit = Ln::i,
+    logWarn: (String) -> Unit = Ln::w,
+): Boolean {
+    val resolvedSpec = requestedPackage?.trim()?.takeIf(String::isNotEmpty)
+        ?: watchdogTargetPackage?.trim()?.takeIf(String::isNotEmpty)
+        ?: run {
+            logWarn("${RemoteServiceImpl.TAG}: migrateAppToPrimaryDisplay skipped, packageName is empty")
+            return false
+        }
+    if (!isAllowedPackage(resolvedSpec)) {
+        logWarn("${RemoteServiceImpl.TAG}: migrateAppToPrimaryDisplay rejected disallowed package")
+        return false
+    }
+    val targetPackage = extractPackageName(resolvedSpec)
+    val vdId = activeVirtualDisplayId()
+
+    if (vdId <= Display.DEFAULT_DISPLAY) {
+        setModePrimary()
+        if (isAppOnPrimary(targetPackage)) {
+            logInfo("${RemoteServiceImpl.TAG}: migrateAppToPrimaryDisplay: no active VD, $targetPackage already on Display #0")
+            return true
+        }
+        logInfo("${RemoteServiceImpl.TAG}: migrateAppToPrimaryDisplay: no active VD, launching $resolvedSpec on Display #0")
+        return startAppOnPrimary(resolvedSpec, false)
+    }
+
+    stopWatchdog()
+    if (isAppAliveOnVirtualDisplay(targetPackage, vdId)) {
+        logInfo("${RemoteServiceImpl.TAG}: migrateAppToPrimaryDisplay: moving $targetPackage from vd=$vdId to Display #0")
+        if (moveTaskToPrimaryAndVerify(targetPackage)) {
+            setModePrimary()
+            stopBackgroundDisplay()
+            logInfo("${RemoteServiceImpl.TAG}: migrateAppToPrimaryDisplay: $targetPackage hot-migrated to Display #0 and VD torn down")
+            return true
+        }
+        logWarn("${RemoteServiceImpl.TAG}: migrateAppToPrimaryDisplay: hot move failed for $targetPackage, tearing down VD and cold-starting on Display #0")
+        setModePrimary()
+        stopBackgroundDisplay()
+        return startAppOnPrimary(resolvedSpec, true)
+    }
+
+    setModePrimary()
+    stopBackgroundDisplay()
+    if (isAppOnPrimary(targetPackage)) {
+        logInfo("${RemoteServiceImpl.TAG}: migrateAppToPrimaryDisplay: $targetPackage not on vd=$vdId, already on Display #0")
+        return true
+    }
+    logInfo("${RemoteServiceImpl.TAG}: migrateAppToPrimaryDisplay: $targetPackage not on vd=$vdId, launching on Display #0")
+    return startAppOnPrimary(resolvedSpec, false)
 }

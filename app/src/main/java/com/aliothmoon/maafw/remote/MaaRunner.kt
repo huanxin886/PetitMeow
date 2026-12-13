@@ -99,6 +99,13 @@ class MaaRunner(
      */
     private var boundDisplayId: Int? = null
 
+    /**
+     * 已建 controller 绑定的主屏采集分辨率（仅 DisplayMode.PRIMARY 追踪）；
+     * 物理主屏竖→横旋转后 PrimaryDisplayManager 会重建采集器，若继续沿用旧 controller，
+     * screen_resolution 会与帧缓冲/触摸空间错位，必须销毁重建。
+     */
+    private var boundResolution: Pair<Int, Int>? = null
+
     /** agent child 的 cwd，对齐上游 MaaPiCli 的 `agent.cwd = resource_dir_` */
     private var projectRoot: String? = null
 
@@ -130,7 +137,7 @@ class MaaRunner(
     private class RetiredHandles(val controller: Pointer?, val tasker: Pointer?)
 
     /** [detail] 只进 logcat，过 binder 的是 [outcome] 与 [reason] */
-    private class PrepareFailure(val detail: String, val outcome: Int, val reason: String) {
+    internal class PrepareFailure(val detail: String, val outcome: Int, val reason: String) {
         companion object {
             fun of(code: String, detail: String = code) = PrepareFailure(detail, RunOutcome.PREPARE_FAILED, code)
         }
@@ -428,6 +435,11 @@ class MaaRunner(
                 resultChannel = channel,
                 hasAgents = agents.isNotEmpty(),
                 flushAgents = { agents.forEach { runCatching { it.session.flushOutput() } } },
+                refreshTaskerBeforeTask = if (payload.displayMode == DisplayMode.PRIMARY) {
+                    { activeTasker -> refreshPrimaryTaskerIfResolutionChanged(lib, payload, activeTasker) }
+                } else {
+                    null
+                },
             )
         } catch (e: Throwable) {
             val reason = "${e.javaClass.simpleName}: ${e.message}"
@@ -480,13 +492,26 @@ class MaaRunner(
         hasAgents: Boolean,
         flushAgents: () -> Unit = {},
         receiptWaitMs: Long = AgentResultChannel.DEFAULT_RECEIPT_WAIT_MS,
+        refreshTaskerBeforeTask: ((Pointer) -> Pointer?)? = null,
     ): RunSummaryWire {
         val executionId = coordinator.executionId
         var userCancelledLoop = false
+        var activeTasker = currentTasker
 
         for ((index, task) in payload.tasks.withIndex()) {
             if (userCancelledLoop) break
             syncStopStateToCoordinator(coordinator)
+            if (refreshTaskerBeforeTask != null) {
+                val refreshed = refreshTaskerBeforeTask(activeTasker)
+                if (refreshed == null) {
+                    return coordinator.buildRunSummary(
+                        fatalOutcome = RunOutcome.PREPARE_FAILED,
+                        fatalReason = PrepareFailureCode.CONTROLLER_CREATE,
+                        currentDisplayGeneration = effectiveDisplayGeneration(payload),
+                    )
+                }
+                activeTasker = refreshed
+            }
             val fallbackDep = PetitTaskDependencyRegistry.resolve(task.taskName, task.entry)
             val spec = DispatchTaskSpec(
                 index = index,
@@ -508,7 +533,7 @@ class MaaRunner(
             if (decision is DispatchDecision.RequireLiveWorldProbe) {
                 decision = runLiveWorldProbe(
                     lib = lib,
-                    currentTasker = currentTasker,
+                    currentTasker = activeTasker,
                     spec = spec,
                     coordinator = coordinator,
                     resultChannel = resultChannel,
@@ -522,7 +547,7 @@ class MaaRunner(
             when (decision) {
                 DispatchDecision.CancelRun -> {
                     releaseTouchesSafely(coordinator)
-                    lib.MaaTaskerPostStop(currentTasker)
+                    lib.MaaTaskerPostStop(activeTasker)
                     userCancelledLoop = true
                     break
                 }
@@ -552,7 +577,7 @@ class MaaRunner(
             )
 
             val overrides = JsonArray(task.pipelineOverrides).toString()
-            val taskId = lib.MaaTaskerPostTask(currentTasker, task.entry, overrides)
+            val taskId = lib.MaaTaskerPostTask(activeTasker, task.entry, overrides)
             if (taskId == INVALID_ID) {
                 syncStopStateToCoordinator(coordinator)
                 val settled = coordinator.settlePostTaskRejected(spec, effectiveDisplayGeneration(payload))
@@ -565,7 +590,7 @@ class MaaRunner(
                 continue
             }
 
-            val status = lib.MaaTaskerWait(currentTasker, taskId)
+            val status = lib.MaaTaskerWait(activeTasker, taskId)
             flushAgents()
             val receipt = resultChannel.readReceipt(
                 executionId = executionId,
@@ -594,8 +619,8 @@ class MaaRunner(
 
             // 业务失败引起的 PostStop（如 PetitStartGame 超时）不改记为用户取消：
             // 等待本次 Tasker 退出停止态后继续遍历，让所有后继 requiresWorldReady 任务明确标 BLOCKED 并引用首因。
-            if (lib.MaaTaskerStopping(currentTasker).toInt() != 0) {
-                awaitTaskerStoppedHandle(lib, currentTasker)
+            if (lib.MaaTaskerStopping(activeTasker).toInt() != 0) {
+                awaitTaskerStoppedHandle(lib, activeTasker)
                 if (coordinator.isUserStopRequested() && coordinator.primaryCauseEventId == null) {
                     userCancelledLoop = true
                     break
@@ -775,15 +800,52 @@ class MaaRunner(
 
         prepareAgents(lib, payload)?.let { return it }
 
-        // 换 controller 时先建新的、把 agent 改登记过去，再拆旧的 controller 与 tasker：
-        // agent client 断开与销毁时还要对登记过的对象 remove_sink，旧对象先拆就成了野指针；
-        // 这样换屏时活着的 agent 照常复用，不必重拉 child
+        return ensureControllerAndTasker(lib, payload, displayId)
+    }
+
+    /**
+     * 确保 controller 与 tasker 就绪并在需要时安全替换：
+     * - DisplayMode.PRIMARY 下对比 [boundResolution] 与当下主屏采集尺寸，竖转横宽高变化时立即重建，
+     *   确保 screen_resolution 与帧缓冲、触摸空间一致；
+     * - DisplayMode.BACKGROUND 路径仅检查连接状态与 displayId，保持零回归。
+     *
+     * 换 controller 时先建新的、把 agent 改登记过去，再拆旧的 controller 与 tasker：
+     * agent client 断开与销毁时还要对登记过的对象 remove_sink，旧对象先拆就成了野指针；
+     * 这样换屏或旋转时活着的 agent 照常复用，不必重拉 child。
+     */
+    internal fun ensureControllerAndTasker(
+        lib: MaaFrameworkLibrary,
+        payload: RunPlanPayload,
+        displayId: Int,
+        primaryCaptureSizeProvider: () -> Pair<Int, Int>? = PrimaryDisplayManager::getCaptureSize,
+    ): PrepareFailure? {
+        val currentPrimaryResolution = if (payload.displayMode == DisplayMode.PRIMARY) {
+            primaryCaptureSizeProvider()
+                ?: return PrepareFailure.of(PrepareFailureCode.CAPTURE_NOT_STARTED, "primary display capture not started")
+        } else {
+            null
+        }
+
         var retired: RetiredHandles? = null
-        if (controller == null ||
-            boundDisplayId != displayId ||
-            lib.MaaControllerConnected(controller).toInt() == 0
+        val isConnected = controller != null && lib.MaaControllerConnected(controller).toInt() != 0
+        if (shouldRebuildController(
+                hasController = controller != null,
+                isConnected = isConnected,
+                boundDisplayId = boundDisplayId,
+                targetDisplayId = displayId,
+                displayMode = payload.displayMode,
+                boundResolution = boundResolution,
+                currentPrimaryResolution = currentPrimaryResolution,
+            )
         ) {
-            val config = buildControllerConfig(payload, displayId)
+            if (controller != null &&
+                payload.displayMode == DisplayMode.PRIMARY &&
+                boundResolution != null &&
+                boundResolution != currentPrimaryResolution
+            ) {
+                Ln.i("MaaRunner: primary display resolution changed $boundResolution -> $currentPrimaryResolution, rebuilding controller")
+            }
+            val config = buildControllerConfig(payload, displayId, currentPrimaryResolution)
             val ctrl = lib.MaaAndroidNativeControllerCreate(config)
                 ?: return PrepareFailure.of(PrepareFailureCode.CONTROLLER_CREATE, "MaaAndroidNativeControllerCreate failed: $config")
             lib.MaaControllerAddSink(ctrl, eventSink, null)
@@ -800,6 +862,7 @@ class MaaRunner(
             retired = RetiredHandles(controller, takeTasker())
             controller = ctrl
             boundDisplayId = displayId
+            boundResolution = if (payload.displayMode == DisplayMode.PRIMARY) currentPrimaryResolution else null
         }
 
         try {
@@ -827,6 +890,34 @@ class MaaRunner(
                 it.controller?.let { handle -> destroyController(lib, handle) }
             }
         }
+    }
+
+    /** PRIMARY 模式任务派发前复查主屏分辨率：竖屏拉起游戏转横屏后立即重建，防止下个任务沿用错位坐标空间 */
+    private fun refreshPrimaryTaskerIfResolutionChanged(
+        lib: MaaFrameworkLibrary,
+        payload: RunPlanPayload,
+        activeTasker: Pointer,
+    ): Pointer? {
+        val currentPrimaryResolution = PrimaryDisplayManager.getCaptureSize()
+        val isConnected = controller != null && lib.MaaControllerConnected(controller).toInt() != 0
+        if (!shouldRebuildController(
+                hasController = controller != null,
+                isConnected = isConnected,
+                boundDisplayId = boundDisplayId,
+                targetDisplayId = PrimaryDisplayManager.DISPLAY_ID,
+                displayMode = DisplayMode.PRIMARY,
+                boundResolution = boundResolution,
+                currentPrimaryResolution = currentPrimaryResolution,
+            )
+        ) {
+            return activeTasker
+        }
+        val failure = ensureControllerAndTasker(lib, payload, PrimaryDisplayManager.DISPLAY_ID)
+        if (failure != null) {
+            Ln.e("MaaRunner: failed to rebuild PRIMARY controller after rotation: ${failure.detail}")
+            return null
+        }
+        return synchronized(lifecycleLock) { tasker }
     }
 
     /**
@@ -1034,10 +1125,15 @@ class MaaRunner(
      * 既有 task，虚拟屏上拿不到画面。先杀掉再拉起，进程才会落到虚拟屏上
      * 主屏模式反过来——目标就在主屏，杀掉只会把用户已经摆好的现场清空
      */
-    private fun buildControllerConfig(payload: RunPlanPayload, displayId: Int): String {
+    private fun buildControllerConfig(
+        payload: RunPlanPayload,
+        displayId: Int,
+        resolvedPrimarySize: Pair<Int, Int>? = null,
+    ): String {
         val (width, height) = when (payload.displayMode) {
             // 主屏尺寸跟着旋转变，app 侧发 payload 时算的值可能已经过期，只认采集器当下这一份
-            DisplayMode.PRIMARY -> PrimaryDisplayManager.getCaptureSize()
+            DisplayMode.PRIMARY -> resolvedPrimarySize
+                ?: PrimaryDisplayManager.getCaptureSize()
                 ?: (DefaultDisplayConfig.WIDTH to DefaultDisplayConfig.HEIGHT)
 
             else -> {
@@ -1094,6 +1190,7 @@ class MaaRunner(
         controller?.let { destroyController(lib, it) }
         controller = null
         boundDisplayId = null
+        boundResolution = null
     }
 
     private fun destroyController(lib: MaaFrameworkLibrary, handle: Pointer) {
@@ -1176,6 +1273,28 @@ internal enum class AgentConnectOutcome {
     EXITED_EARLY,
     CANCELLED,
     TIMED_OUT,
+}
+
+/**
+ * 判定是否需要销毁并重建 `MaaAndroidNativeController`：
+ * - 无 controller、连接断开、或绑定的 displayId 变化时必须重建；
+ * - 仅在 [DisplayMode.PRIMARY] 下额外核对 [boundResolution] 与当前主屏采集尺寸，
+ *   发生竖屏→横屏宽高反转时触发重建；[DisplayMode.BACKGROUND] 路径保持零回归。
+ */
+internal fun shouldRebuildController(
+    hasController: Boolean,
+    isConnected: Boolean,
+    boundDisplayId: Int?,
+    targetDisplayId: Int,
+    displayMode: Int,
+    boundResolution: Pair<Int, Int>?,
+    currentPrimaryResolution: Pair<Int, Int>?,
+): Boolean {
+    if (!hasController || !isConnected || boundDisplayId != targetDisplayId) return true
+    if (displayMode == DisplayMode.PRIMARY && currentPrimaryResolution != null) {
+        return boundResolution != currentPrimaryResolution
+    }
+    return false
 }
 
 /**

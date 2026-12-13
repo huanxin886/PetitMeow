@@ -7,6 +7,7 @@ import android.os.SystemClock;
 import com.aliothmoon.maafw.remote.internal.ActivityUtils;
 import com.aliothmoon.maafw.remote.internal.GameFpsMonitor;
 import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager;
+import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager;
 import com.aliothmoon.maafw.third.FakeContext;
 import com.aliothmoon.maafw.third.Ln;
 
@@ -42,7 +43,11 @@ public final class DriverClass {
         logTargetAppInfo(packageName, displayId, forceStop);
         targetPackage = ActivityUtils.packageNameOf(packageName);
         if (displayId == PrimaryDisplayManager.DISPLAY_ID) {
-            return ActivityUtils.startApp(packageName, displayId, forceStop);
+            return ActivityUtils.startAppOnPrimaryDisplay(
+                    packageName,
+                    forceStop,
+                    VirtualDisplayManager.INSTANCE.getDisplayId()
+            );
         }
         String target = ActivityUtils.packageNameOf(packageName);
         boolean ret = ActivityUtils.startApp(packageName, displayId, forceStop, true);

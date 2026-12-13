@@ -33,6 +33,10 @@ object ActivityUtils {
     // 拉回操作后等系统完成 reparent 的时间
     private const val REPIN_SETTLE_MS = 1_000L
 
+    // 迁回主屏后等待 reparent 落位的短轮询窗口
+    private const val PRIMARY_MIGRATE_SETTLE_TIMEOUT_MS = 1_500L
+    private const val PRIMARY_MIGRATE_POLL_INTERVAL_MS = 150L
+
     @Volatile
     var forceFullscreenOnVirtualDisplay: Boolean = false
 
@@ -54,14 +58,15 @@ object ActivityUtils {
         val am = ServiceManager.getActivityManager()
         try {
             val launchOptions = ActivityOptions.makeBasic()
-            if (displayId != Display.DEFAULT_DISPLAY) {
+            if (shouldSetLaunchDisplayId(displayId)) {
+                // 主屏（Display #0）也必须显式指定 launchDisplayId=0，防止旧虚拟屏 SingleTask 拦截启动
                 launchOptions.launchDisplayId = displayId
-                if (forceFullscreenOnVirtualDisplay || forceFullscreen) {
-                    runCatching {
-                        setLaunchWindowingMode?.invoke(launchOptions, WINDOWING_MODE_FULLSCREEN)
-                    }.onFailure {
-                        Ln.e("invoke setLaunchWindowingMode failed", it)
-                    }
+            }
+            if (displayId != Display.DEFAULT_DISPLAY && (forceFullscreenOnVirtualDisplay || forceFullscreen)) {
+                runCatching {
+                    setLaunchWindowingMode?.invoke(launchOptions, WINDOWING_MODE_FULLSCREEN)
+                }.onFailure {
+                    Ln.e("invoke setLaunchWindowingMode failed", it)
                 }
             }
             val ret = try {
@@ -131,7 +136,7 @@ object ActivityUtils {
         packageName: String,
         displayId: Int,
         forceStop: Boolean = true,
-        excludeFromRecents: Boolean = true
+        excludeFromRecents: Boolean = defaultExcludeFromRecents(displayId),
     ): Boolean {
         val pm = FakeContext.get().packageManager
 
@@ -152,11 +157,7 @@ object ActivityUtils {
             return false
         }
 
-        var flag = Intent.FLAG_ACTIVITY_NEW_TASK
-        if (excludeFromRecents) {
-            flag = flag or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
-        }
-        intent.addFlags(flag)
+        intent.addFlags(buildStartAppFlags(excludeFromRecents))
 
         // force_stop 只为把主屏上的现有进程挪到目标屏；已在目标屏上运行时只拉到前台。
         // 资源侧常在加载期反复 StartApp 等待进入游戏（ADB 下语义即"已运行则前台化"），
@@ -283,11 +284,32 @@ object ActivityUtils {
      * 任何异常也宽松返回 true，避免误伤。
      */
     fun isAppOnDisplay(packageName: String, targetDisplayId: Int): Boolean {
-        return when (getAppDisplayId(packageName)) {
+        val targetPackage = packageNameOf(packageName)
+        return when (getAppDisplayId(targetPackage)) {
             null -> true // 无法判断，宽松放行
             targetDisplayId -> true
             else -> false
         }
+    }
+
+    /**
+     * 返回 [packageName] 最近运行任务所在的 displayId（支持 `pkg/Activity` 规格）；
+     * `null` 表示 API < Q 或系统任务信息不可读，`-2` 表示无运行中任务。
+     */
+    @JvmStatic
+    fun getRunningDisplayId(packageName: String): Int? =
+        getAppDisplayId(packageNameOf(packageName))
+
+    /**
+     * 判断 [packageName] 是否存活于指定后台虚拟屏 [virtualDisplayId] 上。
+     * API >= Q 严格比对屏号（避免将已在主屏或未运行的应用误判为在虚拟屏）；
+     * API < Q 无法观测屏号时保守返回 true，优先尝试迁回主屏再拆屏，防止误杀。
+     */
+    @JvmStatic
+    fun isAppAliveOnVirtualDisplay(packageName: String, virtualDisplayId: Int): Boolean {
+        if (virtualDisplayId <= Display.DEFAULT_DISPLAY) return false
+        val current = getRunningDisplayId(packageName)
+        return current == virtualDisplayId || current == null
     }
 
     /**
@@ -339,8 +361,8 @@ object ActivityUtils {
         val pm = FakeContext.get().packageManager
         val intent = pm.getLaunchIntentForPackage(packageName)
         if (intent != null) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
-            if (startActivity(intent, displayId, forceFullscreen = true)) {
+            intent.addFlags(buildRepinIntentFlags(displayId))
+            if (startActivity(intent, displayId, forceFullscreen = displayId != Display.DEFAULT_DISPLAY)) {
                 SystemClock.sleep(REPIN_SETTLE_MS)
                 if (isAppOnDisplay(packageName, displayId)) {
                     Ln.i("repinAppToDisplay: $packageName relaunched onto display $displayId")
@@ -375,9 +397,14 @@ object ActivityUtils {
         }
     }
 
-    private fun moveAppTaskToDisplay(packageName: String, displayId: Int): Boolean {
-        val taskId = findTaskId(packageName) ?: run {
-            Ln.w("moveAppTaskToDisplay: no running task of $packageName")
+    /**
+     * 将 [packageName] 的运行任务迁移至目标 [displayId]（支持 `pkg/Activity` 规格）。
+     */
+    @JvmStatic
+    fun moveAppTaskToDisplay(packageName: String, displayId: Int): Boolean {
+        val targetPackage = packageNameOf(packageName)
+        val taskId = findTaskId(targetPackage) ?: run {
+            Ln.w("moveAppTaskToDisplay: no running task of $targetPackage")
             return false
         }
         moveTaskToDisplayMethod?.let { method ->
@@ -388,6 +415,136 @@ object ActivityUtils {
             }.onFailure { Ln.w("moveAppTaskToDisplay: ${method.name} failed", it) }
         }
         return moveTaskViaAmCommand(taskId, displayId)
+    }
+
+    /**
+     * 安全将目标任务迁回物理主屏（Display #0）并在短轮询窗口内校验已落位主屏。
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun moveAppTaskToPrimaryDisplayAndVerify(
+        packageName: String,
+        settleTimeoutMs: Long = PRIMARY_MIGRATE_SETTLE_TIMEOUT_MS,
+        pollIntervalMs: Long = PRIMARY_MIGRATE_POLL_INTERVAL_MS,
+    ): Boolean {
+        val targetPackage = packageNameOf(packageName)
+        return executeMoveTaskToPrimaryAndVerify(
+            targetPackage = targetPackage,
+            moveTask = ::moveAppTaskToDisplay,
+            isOnPrimary = { pkg -> isAppOnDisplay(pkg, Display.DEFAULT_DISPLAY) },
+            sleepMs = SystemClock::sleep,
+            nowMs = SystemClock::uptimeMillis,
+            settleTimeoutMs = settleTimeoutMs,
+            pollIntervalMs = pollIntervalMs,
+        )
+    }
+
+    /**
+     * 主屏（Display #0）启动前安全护栏：
+     * 若目标应用仍滞留在后台虚拟屏（`vdId > 0`），先尝试无损迁回主屏再前置；
+     * 迁回失败则降级为 `forceStop = true` 主屏冷启动，防止被虚拟屏旧 SingleTask 吞掉。
+     */
+    @JvmStatic
+    fun startAppOnPrimaryDisplay(
+        packageName: String,
+        forceStop: Boolean,
+        activeVirtualDisplayId: Int,
+    ): Boolean {
+        val targetPackage = packageNameOf(packageName)
+        return executeStartAppOnPrimaryDisplay(
+            packageSpec = packageName,
+            targetPackage = targetPackage,
+            forceStop = forceStop,
+            runningDisplayId = getRunningDisplayId(targetPackage),
+            activeVirtualDisplayId = activeVirtualDisplayId,
+            moveToPrimaryAndVerify = ::moveAppTaskToPrimaryDisplayAndVerify,
+            startAppOnPrimary = { spec, force ->
+                startApp(spec, Display.DEFAULT_DISPLAY, forceStop = force, excludeFromRecents = false)
+            },
+            logInfo = Ln::i,
+            logWarn = Ln::w,
+        )
+    }
+
+    internal fun shouldSetLaunchDisplayId(displayId: Int): Boolean =
+        displayId >= Display.DEFAULT_DISPLAY
+
+    internal fun defaultExcludeFromRecents(displayId: Int): Boolean =
+        displayId != Display.DEFAULT_DISPLAY
+
+    internal fun buildStartAppFlags(excludeFromRecents: Boolean): Int =
+        if (excludeFromRecents) {
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+        } else {
+            Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+
+    internal fun buildRepinIntentFlags(displayId: Int): Int =
+        buildStartAppFlags(defaultExcludeFromRecents(displayId))
+
+    internal fun buildAmStartArgs(intentUri: String, displayId: Int): Array<String> =
+        if (shouldSetLaunchDisplayId(displayId)) {
+            arrayOf("am", "start", "--display", displayId.toString(), intentUri)
+        } else {
+            arrayOf("am", "start", intentUri)
+        }
+
+    internal fun executeMoveTaskToPrimaryAndVerify(
+        targetPackage: String,
+        moveTask: (String, Int) -> Boolean,
+        isOnPrimary: (String) -> Boolean,
+        sleepMs: (Long) -> Unit,
+        nowMs: () -> Long,
+        settleTimeoutMs: Long = PRIMARY_MIGRATE_SETTLE_TIMEOUT_MS,
+        pollIntervalMs: Long = PRIMARY_MIGRATE_POLL_INTERVAL_MS,
+    ): Boolean {
+        if (!moveTask(targetPackage, Display.DEFAULT_DISPLAY)) {
+            return false
+        }
+        val deadline = nowMs() + settleTimeoutMs.coerceAtLeast(0L)
+        while (true) {
+            if (isOnPrimary(targetPackage)) {
+                return true
+            }
+            val remaining = deadline - nowMs()
+            if (remaining <= 0L) {
+                return false
+            }
+            sleepMs(minOf(pollIntervalMs.coerceAtLeast(1L), remaining))
+        }
+    }
+
+    internal fun executeStartAppOnPrimaryDisplay(
+        packageSpec: String,
+        targetPackage: String,
+        forceStop: Boolean,
+        runningDisplayId: Int?,
+        activeVirtualDisplayId: Int,
+        moveToPrimaryAndVerify: (String) -> Boolean,
+        startAppOnPrimary: (packageSpec: String, forceStop: Boolean) -> Boolean,
+        logInfo: (String) -> Unit = Ln::i,
+        logWarn: (String) -> Unit = Ln::w,
+    ): Boolean {
+        val stuckOnVirtualDisplay = when {
+            runningDisplayId != null -> runningDisplayId > Display.DEFAULT_DISPLAY
+            else -> activeVirtualDisplayId > Display.DEFAULT_DISPLAY
+        }
+        if (!stuckOnVirtualDisplay) {
+            return startAppOnPrimary(packageSpec, forceStop)
+        }
+        logInfo(
+            "startAppOnPrimaryDisplay: $targetPackage is still on virtual display " +
+                "(running=$runningDisplayId, activeVd=$activeVirtualDisplayId), migrating to Display #0",
+        )
+        if (moveToPrimaryAndVerify(targetPackage)) {
+            logInfo("startAppOnPrimaryDisplay: $targetPackage migrated to Display #0, bringing to front")
+            return startAppOnPrimary(packageSpec, false)
+        }
+        logWarn(
+            "startAppOnPrimaryDisplay: migration failed for $targetPackage, " +
+                "falling back to cold start on Display #0",
+        )
+        return startAppOnPrimary(packageSpec, true)
     }
 
     private val activityTaskManager by lazy {
@@ -464,11 +621,7 @@ object ActivityUtils {
     private fun startViaAmCommand(intent: Intent, displayId: Int): Boolean {
         try {
             val intentUri = intent.toUri(Intent.URI_INTENT_SCHEME)
-            val args = if (displayId == Display.DEFAULT_DISPLAY) {
-                arrayOf("am", "start", intentUri)
-            } else {
-                arrayOf("am", "start", "--display", displayId.toString(), intentUri)
-            }
+            val args = buildAmStartArgs(intentUri, displayId)
             Ln.i("startViaAmCommand: displayId=$displayId, exec: ${args.joinToString(" ")}")
             val process = Runtime.getRuntime().exec(args)
             val exitCode = process.waitFor()

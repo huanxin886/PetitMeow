@@ -285,4 +285,12 @@ interface RemoteService {
      * 校验入口文件后原子替换生效目录并写入指纹；成功返回生效镜像根路径，失败清理暂存并返回空串。
      */
     String stagePiFromPipe(in ParcelFileDescriptor readFd, String fingerprint) = 111;
+
+    // ── 前台热迁移（112，严格只增不改） ──
+
+    /**
+     * 将后台虚拟屏中存活的目标应用安全热迁回物理主屏（Display #0），校验落位后再销毁空虚拟屏并切回 PRIMARY 模式；
+     * 迁回失败时兜底销毁虚拟屏并在主屏冷启动，避免 VD_DESTROY_CONTENT 误杀或被虚拟屏旧 SingleTask 吞启动。
+     */
+    boolean migrateAppToPrimaryDisplay(String packageName) = 112;
 }

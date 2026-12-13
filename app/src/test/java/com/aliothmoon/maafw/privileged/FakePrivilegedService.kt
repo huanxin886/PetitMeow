@@ -298,6 +298,16 @@ open class FakePrivilegedService : RemoteService {
         stagePiFromPipeCalls += fingerprint
         return stagePiFromPipeHandler?.invoke(readFd, fingerprint).orEmpty()
     }
+
+    var migrateAppToPrimaryDisplayResult: Boolean = true
+    var migrateAppToPrimaryDisplayCalls: MutableList<String?> = mutableListOf()
+        private set
+    var migrateAppToPrimaryDisplayHandler: ((packageName: String?) -> Boolean)? = null
+
+    override fun migrateAppToPrimaryDisplay(packageName: String?): Boolean {
+        migrateAppToPrimaryDisplayCalls += packageName
+        return migrateAppToPrimaryDisplayHandler?.invoke(packageName) ?: migrateAppToPrimaryDisplayResult
+    }
 }
 
 /** [service] 为 null 即「特权进程没连上」，收尾路径要走这条 */

@@ -1,0 +1,419 @@
+package com.aliothmoon.maafw.remote
+
+import com.aliothmoon.maafw.constant.DefaultDisplayConfig
+import com.aliothmoon.maafw.constant.DisplayMode
+import com.aliothmoon.maafw.privileged.FakePrivilegedService
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * WP-3 与 WP-1 `RemoteServiceImpl` 接线单测（纯 JVM 依赖注入）：
+ * - `DisplayMode.PRIMARY` 硬隔离：`startRun` 绝不触发 `blankIfVacant`、`AppWatchdog`、`StaleFrameGuard`；
+ * - `migrateAppToPrimaryDisplay` 严格按序先迁后拆与失败主屏冷启动兜底；
+ * - WP-1 `computeBgrConsumerActive` 状态矩阵与纯预览 `GameFpsMonitor` 接线隔离。
+ */
+class RemoteServicePrimaryIsolationTest {
+
+    @Test
+    fun `PRIMARY 模式下 startRun 绝不触发虚拟屏看门狗、静帧守卫与空屏置黑，但先激活 BGR 消费`() {
+        val events = mutableListOf<String>()
+
+        val started = executeStartRun(
+            displayMode = DisplayMode.PRIMARY,
+            setBgrConsumerActive = { active -> events += "bgr:$active" },
+            blankIfVacant = { events += "blank" },
+            startRunner = {
+                events += "runner_start"
+                true
+            },
+            startWatchdog = { events += "watchdog_start" },
+            startStaleFrameGuard = { events += "stale_guard_start" },
+            syncKeepAlive = { events += "sync_keep_alive" },
+            syncBgrConsumerOnReject = { events += "sync_bgr_reject" },
+        )
+
+        assertTrue(started)
+        assertEquals(
+            listOf("bgr:true", "runner_start", "sync_keep_alive"),
+            events,
+        )
+    }
+
+    @Test
+    fun `BACKGROUND 模式下 startRun 按序激活 BGR、空屏置黑并启动看门狗与静帧守卫`() {
+        val events = mutableListOf<String>()
+
+        val started = executeStartRun(
+            displayMode = DisplayMode.BACKGROUND,
+            setBgrConsumerActive = { active -> events += "bgr:$active" },
+            blankIfVacant = { events += "blank" },
+            startRunner = {
+                events += "runner_start"
+                true
+            },
+            startWatchdog = { events += "watchdog_start" },
+            startStaleFrameGuard = { events += "stale_guard_start" },
+            syncKeepAlive = { events += "sync_keep_alive" },
+            syncBgrConsumerOnReject = { events += "sync_bgr_reject" },
+        )
+
+        assertTrue(started)
+        assertEquals(
+            listOf("bgr:true", "blank", "runner_start", "watchdog_start", "stale_guard_start", "sync_keep_alive"),
+            events,
+        )
+    }
+
+    @Test
+    fun `startRunner 拒收时不启动看门狗与静帧守卫，并即时回落同步 BGR 开关`() {
+        val events = mutableListOf<String>()
+
+        val started = executeStartRun(
+            displayMode = DisplayMode.BACKGROUND,
+            setBgrConsumerActive = { active -> events += "bgr:$active" },
+            blankIfVacant = { events += "blank" },
+            startRunner = {
+                events += "runner_reject"
+                false
+            },
+            startWatchdog = { events += "watchdog_start" },
+            startStaleFrameGuard = { events += "stale_guard_start" },
+            syncKeepAlive = { events += "sync_keep_alive" },
+            syncBgrConsumerOnReject = { events += "sync_bgr_reject" },
+        )
+
+        assertFalse(started)
+        assertEquals(listOf("bgr:true", "blank", "runner_reject", "sync_bgr_reject"), events)
+    }
+
+    @Test
+    fun `migrateAppToPrimaryDisplay 热迁成功时严格先迁回主屏并校验，再切 PRIMARY 并拆空虚拟屏`() {
+        val events = mutableListOf<String>()
+
+        val ok = executeMigrateAppToPrimaryDisplay(
+            requestedPackage = "com.miHoYo.Planet",
+            watchdogTargetPackage = null,
+            isAllowedPackage = { true },
+            extractPackageName = { it.substringBefore('/') },
+            activeVirtualDisplayId = { 2 },
+            isAppAliveOnVirtualDisplay = { pkg, vd ->
+                events += "alive_check:$pkg@$vd"
+                true
+            },
+            stopWatchdog = { events += "stop_watchdog" },
+            moveTaskToPrimaryAndVerify = { pkg ->
+                events += "move_verify:$pkg->0"
+                true
+            },
+            isAppOnPrimary = {
+                events += "check_primary"
+                true
+            },
+            setModePrimary = { events += "mode_primary" },
+            stopBackgroundDisplay = { events += "stop_vd" },
+            startAppOnPrimary = { spec, force ->
+                events += "cold_start:$spec:$force"
+                true
+            },
+            logInfo = {},
+            logWarn = {},
+        )
+
+        assertTrue(ok)
+        assertEquals(
+            listOf(
+                "stop_watchdog",
+                "alive_check:com.miHoYo.Planet@2",
+                "move_verify:com.miHoYo.Planet->0",
+                "mode_primary",
+                "stop_vd",
+            ),
+            events,
+        )
+    }
+
+    @Test
+    fun `migrateAppToPrimaryDisplay 热迁失败时先切 PRIMARY 拆虚拟屏，再主屏 forceStop 冷启兜底`() {
+        val events = mutableListOf<String>()
+
+        val ok = executeMigrateAppToPrimaryDisplay(
+            requestedPackage = "com.miHoYo.Planet/com.miHoYo.Planet.MainActivity",
+            watchdogTargetPackage = null,
+            isAllowedPackage = { true },
+            extractPackageName = { it.substringBefore('/') },
+            activeVirtualDisplayId = { 3 },
+            isAppAliveOnVirtualDisplay = { _, _ -> true },
+            stopWatchdog = { events += "stop_watchdog" },
+            moveTaskToPrimaryAndVerify = { pkg ->
+                events += "move_verify:$pkg->0"
+                false
+            },
+            isAppOnPrimary = { false },
+            setModePrimary = { events += "mode_primary" },
+            stopBackgroundDisplay = { events += "stop_vd" },
+            startAppOnPrimary = { spec, force ->
+                events += "start_primary:$spec:force=$force"
+                true
+            },
+            logInfo = {},
+            logWarn = {},
+        )
+
+        assertTrue(ok)
+        assertEquals(
+            listOf(
+                "stop_watchdog",
+                "move_verify:com.miHoYo.Planet->0",
+                "mode_primary",
+                "stop_vd",
+                "start_primary:com.miHoYo.Planet/com.miHoYo.Planet.MainActivity:force=true",
+            ),
+            events,
+        )
+    }
+
+    @Test
+    fun `migrateAppToPrimaryDisplay 热迁失败且冷启动兜底也失败时如实返回 false`() {
+        val ok = executeMigrateAppToPrimaryDisplay(
+            requestedPackage = "com.miHoYo.Planet",
+            watchdogTargetPackage = null,
+            isAllowedPackage = { true },
+            extractPackageName = { it },
+            activeVirtualDisplayId = { 2 },
+            isAppAliveOnVirtualDisplay = { _, _ -> true },
+            stopWatchdog = {},
+            moveTaskToPrimaryAndVerify = { false },
+            isAppOnPrimary = { false },
+            setModePrimary = {},
+            stopBackgroundDisplay = {},
+            startAppOnPrimary = { _, _ -> false },
+            logInfo = {},
+            logWarn = {},
+        )
+
+        assertFalse(ok)
+    }
+
+    @Test
+    fun `migrateAppToPrimaryDisplay 包名为空优先回退 watchdogTargetPackage，仍空或黑名单则拒绝`() {
+        val emptyResult = executeMigrateAppToPrimaryDisplay(
+            requestedPackage = "   ",
+            watchdogTargetPackage = null,
+            isAllowedPackage = { true },
+            extractPackageName = { it },
+            activeVirtualDisplayId = { 2 },
+            isAppAliveOnVirtualDisplay = { _, _ -> true },
+            stopWatchdog = { throw AssertionError("empty package must not touch watchdog") },
+            moveTaskToPrimaryAndVerify = { throw AssertionError("empty package must not move task") },
+            isAppOnPrimary = { false },
+            setModePrimary = { throw AssertionError("empty package must not switch mode") },
+            stopBackgroundDisplay = { throw AssertionError("empty package must not stop VD") },
+            startAppOnPrimary = { _, _ -> false },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertFalse(emptyResult)
+
+        val migrated = mutableListOf<String>()
+        val fallbackWatchdog = executeMigrateAppToPrimaryDisplay(
+            requestedPackage = "",
+            watchdogTargetPackage = "com.miHoYo.Planet",
+            isAllowedPackage = { true },
+            extractPackageName = { it },
+            activeVirtualDisplayId = { 2 },
+            isAppAliveOnVirtualDisplay = { _, _ -> true },
+            stopWatchdog = {},
+            moveTaskToPrimaryAndVerify = { pkg ->
+                migrated += pkg
+                true
+            },
+            isAppOnPrimary = { true },
+            setModePrimary = {},
+            stopBackgroundDisplay = {},
+            startAppOnPrimary = { _, _ -> true },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertTrue(fallbackWatchdog)
+        assertEquals(listOf("com.miHoYo.Planet"), migrated)
+
+        val blocked = executeMigrateAppToPrimaryDisplay(
+            requestedPackage = "com.android.systemui",
+            watchdogTargetPackage = null,
+            isAllowedPackage = { pkg ->
+                RemoteServiceImpl.isAllowedControlPackageName(pkg, selfPackage = "com.aliothmoon.maafw")
+            },
+            extractPackageName = { it },
+            activeVirtualDisplayId = { 2 },
+            isAppAliveOnVirtualDisplay = { _, _ -> true },
+            stopWatchdog = { throw AssertionError("blocked system package must be rejected") },
+            moveTaskToPrimaryAndVerify = { false },
+            isAppOnPrimary = { false },
+            setModePrimary = {},
+            stopBackgroundDisplay = {},
+            startAppOnPrimary = { _, _ -> false },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertFalse(blocked)
+    }
+
+    @Test
+    fun `migrateAppToPrimaryDisplay 无活跃虚拟屏时直接切 PRIMARY 并按需拉起主屏`() {
+        val events = mutableListOf<String>()
+
+        val alreadyOnPrimary = executeMigrateAppToPrimaryDisplay(
+            requestedPackage = "com.miHoYo.Planet",
+            watchdogTargetPackage = null,
+            isAllowedPackage = { true },
+            extractPackageName = { it },
+            activeVirtualDisplayId = { DefaultDisplayConfig.DISPLAY_NONE },
+            isAppAliveOnVirtualDisplay = { _, _ -> false },
+            stopWatchdog = { events += "stop_watchdog" },
+            moveTaskToPrimaryAndVerify = { false },
+            isAppOnPrimary = { true },
+            setModePrimary = { events += "mode_primary" },
+            stopBackgroundDisplay = { events += "stop_vd" },
+            startAppOnPrimary = { spec, force ->
+                events += "start:$spec:$force"
+                true
+            },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertTrue(alreadyOnPrimary)
+        assertEquals(listOf("mode_primary"), events)
+
+        events.clear()
+        val launchPrimary = executeMigrateAppToPrimaryDisplay(
+            requestedPackage = "com.miHoYo.Planet",
+            watchdogTargetPackage = null,
+            isAllowedPackage = { true },
+            extractPackageName = { it },
+            activeVirtualDisplayId = { DefaultDisplayConfig.DISPLAY_NONE },
+            isAppAliveOnVirtualDisplay = { _, _ -> false },
+            stopWatchdog = {},
+            moveTaskToPrimaryAndVerify = { false },
+            isAppOnPrimary = { false },
+            setModePrimary = { events += "mode_primary" },
+            stopBackgroundDisplay = { events += "stop_vd" },
+            startAppOnPrimary = { spec, force ->
+                events += "start:$spec:force=$force"
+                true
+            },
+            logInfo = {},
+            logWarn = {},
+        )
+        assertTrue(launchPrimary)
+        assertEquals(listOf("mode_primary", "start:com.miHoYo.Planet:force=false"), events)
+    }
+
+    @Test
+    fun `computeBgrConsumerActive 仅在后台纯预览空闲态返回 false，运行期、StaleGuard、断预览及主屏恒为 true`() {
+        assertFalse(
+            computeBgrConsumerActive(
+                isTaskRunning = false,
+                isStaleGuardActive = false,
+                isPreviewAttached = true,
+                isBackgroundMode = true,
+            ),
+        )
+        assertTrue(
+            computeBgrConsumerActive(
+                isTaskRunning = true,
+                isStaleGuardActive = false,
+                isPreviewAttached = true,
+                isBackgroundMode = true,
+            ),
+        )
+        assertTrue(
+            computeBgrConsumerActive(
+                isTaskRunning = false,
+                isStaleGuardActive = true,
+                isPreviewAttached = true,
+                isBackgroundMode = true,
+            ),
+        )
+        assertTrue(
+            computeBgrConsumerActive(
+                isTaskRunning = false,
+                isStaleGuardActive = false,
+                isPreviewAttached = false,
+                isBackgroundMode = true,
+            ),
+        )
+        assertTrue(
+            computeBgrConsumerActive(
+                isTaskRunning = false,
+                isStaleGuardActive = false,
+                isPreviewAttached = true,
+                isBackgroundMode = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `syncPreviewFpsMonitor 仅在后台虚拟屏有活跃应用时补启 FPS 监控，绝不碰 Display 0`() {
+        val actions = mutableListOf<String>()
+
+        syncPreviewFpsMonitor(
+            previewAttached = true,
+            isTaskRunning = false,
+            activeBackgroundDisplayId = 2,
+            resolveTargetPackage = { vdId -> "com.miHoYo.Planet" },
+            ensureFpsStarted = { pkg -> actions += "start:$pkg" },
+            stopFps = { actions += "stop" },
+        )
+        assertEquals(listOf("start:com.miHoYo.Planet"), actions)
+
+        actions.clear()
+        // 主屏模式或 Display #0 绝不触发虚拟屏 FPS 监控
+        syncPreviewFpsMonitor(
+            previewAttached = true,
+            isTaskRunning = false,
+            activeBackgroundDisplayId = 0,
+            resolveTargetPackage = { throw AssertionError("must not probe Display #0") },
+            ensureFpsStarted = { actions += "start:$it" },
+            stopFps = { actions += "stop" },
+        )
+        assertTrue(actions.isEmpty())
+
+        // 退出纯预览且无任务运行 → 停止监控防泄漏
+        syncPreviewFpsMonitor(
+            previewAttached = false,
+            isTaskRunning = false,
+            activeBackgroundDisplayId = 2,
+            resolveTargetPackage = { null },
+            ensureFpsStarted = {},
+            stopFps = { actions += "stop" },
+        )
+        assertEquals(listOf("stop"), actions)
+
+        // 退出预览但自动任务仍在运行 → 保持任务期 FPS 监控不停止
+        actions.clear()
+        syncPreviewFpsMonitor(
+            previewAttached = false,
+            isTaskRunning = true,
+            activeBackgroundDisplayId = 2,
+            resolveTargetPackage = { null },
+            ensureFpsStarted = {},
+            stopFps = { actions += "stop" },
+        )
+        assertTrue(actions.isEmpty())
+    }
+
+    @Test
+    fun `FakePrivilegedService 桩记录 migrateAppToPrimaryDisplay 调用与返回值`() {
+        val fake = FakePrivilegedService()
+        fake.migrateAppToPrimaryDisplayResult = true
+
+        assertTrue(fake.migrateAppToPrimaryDisplay("com.miHoYo.Planet"))
+        assertEquals(listOf("com.miHoYo.Planet"), fake.migrateAppToPrimaryDisplayCalls)
+
+        fake.migrateAppToPrimaryDisplayHandler = { false }
+        assertFalse(fake.migrateAppToPrimaryDisplay("com.miHoYo.Planet"))
+        assertEquals(2, fake.migrateAppToPrimaryDisplayCalls.size)
+    }
+}

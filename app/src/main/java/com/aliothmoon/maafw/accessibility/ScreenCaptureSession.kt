@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.DisplayMetrics
+import android.view.Display
 import android.view.WindowManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,6 +73,7 @@ object ScreenCaptureSession {
     private var captureHandler: Handler? = null
     private var captureWidth: Int = 0
     private var captureHeight: Int = 0
+    private var rotationWatcher: DisplayRotationWatcher? = null
 
     private val _hasConsent = MutableStateFlow(false)
     val hasConsent: StateFlow<Boolean> = _hasConsent.asStateFlow()
@@ -124,10 +126,20 @@ object ScreenCaptureSession {
         synchronized(lock) {
             if (mediaProjection != null && virtualDisplay != null && imageReader != null) {
                 if (captureWidth == width && captureHeight == height) {
+                    captureHandler?.let { handler ->
+                        if (rotationWatcher == null) {
+                            attachRotationWatcherLocked(appContext, handler)
+                        }
+                    }
                     return true
                 }
                 rebuildVirtualDisplayLocked(width, height, densityDpi)
-                return virtualDisplay != null
+                val ok = virtualDisplay != null
+                _capturing.value = ok
+                if (ok && rotationWatcher == null) {
+                    captureHandler?.let { attachRotationWatcherLocked(appContext, it) }
+                }
+                return ok
             }
 
             val token = pendingConsent.getAndSet(null)
@@ -158,7 +170,9 @@ object ScreenCaptureSession {
             val ok = virtualDisplay != null
             _capturing.value = ok
             _hasConsent.value = ok
-            if (!ok) {
+            if (ok) {
+                attachRotationWatcherLocked(appContext, handler)
+            } else {
                 releaseLocked(clearConsent = true)
             }
             return ok
@@ -200,6 +214,57 @@ object ScreenCaptureSession {
         }
     }
 
+    /** 在 capturing 生命周期内于现有 captureHandler 上注册主屏旋转监听，避免竖转横截帧与触摸错位 */
+    private fun attachRotationWatcherLocked(appContext: Context, handler: Handler) {
+        runCatching { rotationWatcher?.stop() }
+        rotationWatcher = null
+        val displayManager = appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return
+        var pendingRunnable: Runnable? = null
+        val watcher = DisplayRotationWatcher(
+            registerListener = { listener -> displayManager.registerDisplayListener(listener, handler) },
+            unregisterListener = { listener -> displayManager.unregisterDisplayListener(listener) },
+            scheduleDebounced = { delayMs, action ->
+                pendingRunnable?.let(handler::removeCallbacks)
+                val runnable = Runnable { action() }
+                pendingRunnable = runnable
+                handler.postDelayed(runnable, delayMs)
+            },
+            cancelScheduled = {
+                pendingRunnable?.let(handler::removeCallbacks)
+                pendingRunnable = null
+            },
+            readMetrics = { runCatching { readDisplayMetrics(appContext) }.getOrNull() },
+            currentSize = ::currentSize,
+            onSizeChanged = { w, h, dpi -> handleDisplaySizeChanged(w, h, dpi) },
+            debounceMs = DISPLAY_CHANGE_DEBOUNCE_MS,
+        )
+        runCatching {
+            watcher.start()
+            rotationWatcher = watcher
+        }.onFailure {
+            Timber.w(it, "Failed to register DisplayListener for ScreenCaptureSession")
+        }
+    }
+
+    private fun handleDisplaySizeChanged(width: Int, height: Int, densityDpi: Int) {
+        synchronized(lock) {
+            if (mediaProjection == null || captureHandler == null || !_capturing.value) return
+            if (captureWidth == width && captureHeight == height) return
+            Timber.i(
+                "ScreenCaptureSession display size changed: %dx%d -> %dx%d dpi=%d",
+                captureWidth,
+                captureHeight,
+                width,
+                height,
+                densityDpi,
+            )
+            rebuildVirtualDisplayLocked(width, height, densityDpi)
+            if (virtualDisplay == null) {
+                _capturing.value = false
+            }
+        }
+    }
+
     private fun onImageAvailable(reader: ImageReader) {
         var image: Image? = null
         try {
@@ -236,6 +301,9 @@ object ScreenCaptureSession {
     }
 
     private fun releaseLocked(clearConsent: Boolean) {
+        // 先注销 DisplayListener 并取消防抖回调，杜绝 stopCapture 后迟到旋转重建与监听器泄漏
+        runCatching { rotationWatcher?.stop() }
+        rotationWatcher = null
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
         runCatching { imageReader?.setOnImageAvailableListener(null, null) }
@@ -421,4 +489,76 @@ object ScreenCaptureSession {
 
     /** 缓存帧的最大可用时差：超过就当没有，宁可现等一帧也不给过期画面 */
     private const val CACHED_FRAME_MAX_AGE_MS = 500L
+
+    /** 旋转过渡期防抖窗口：合并系统短时间内连续派发的 onDisplayChanged */
+    internal const val DISPLAY_CHANGE_DEBOUNCE_MS = 120L
+}
+
+/**
+ * 主屏旋转/尺寸变更监听器（无障碍竖转横镜像重建）：
+ * - 仅监听 [Display.DEFAULT_DISPLAY]，忽略镜像 VirtualDisplay 自身变更防止自激；
+ * - 通过防抖合并旋转过渡动画期的高频回调；
+ * - [start] 与 [stop] 成对注册/注销，停止后彻底阻断迟到防抖回调并防止监听器泄漏。
+ */
+internal class DisplayRotationWatcher(
+    private val registerListener: (DisplayManager.DisplayListener) -> Unit,
+    private val unregisterListener: (DisplayManager.DisplayListener) -> Unit,
+    private val scheduleDebounced: (delayMs: Long, action: () -> Unit) -> Unit,
+    private val cancelScheduled: () -> Unit,
+    private val readMetrics: () -> Triple<Int, Int, Int>?,
+    private val currentSize: () -> Pair<Int, Int>?,
+    private val onSizeChanged: (width: Int, height: Int, densityDpi: Int) -> Unit,
+    private val debounceMs: Long = ScreenCaptureSession.DISPLAY_CHANGE_DEBOUNCE_MS,
+) {
+    private val stateLock = Any()
+    private var activeListener: DisplayManager.DisplayListener? = null
+    private var stopped = false
+
+    fun start() {
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId != Display.DEFAULT_DISPLAY) return
+                synchronized(stateLock) {
+                    if (stopped || activeListener == null) return
+                    cancelScheduled()
+                    scheduleDebounced(debounceMs) { checkAndNotify() }
+                }
+            }
+        }
+        synchronized(stateLock) {
+            if (stopped || activeListener != null) return
+            activeListener = listener
+            try {
+                registerListener(listener)
+            } catch (t: Throwable) {
+                activeListener = null
+                throw t
+            }
+        }
+    }
+
+    fun stop() {
+        val listener = synchronized(stateLock) {
+            stopped = true
+            cancelScheduled()
+            val old = activeListener
+            activeListener = null
+            old
+        }
+        if (listener != null) {
+            runCatching { unregisterListener(listener) }
+        }
+    }
+
+    private fun checkAndNotify() {
+        val stillActive = synchronized(stateLock) { !stopped && activeListener != null }
+        if (!stillActive) return
+        val (width, height, densityDpi) = readMetrics() ?: return
+        if (width <= 0 || height <= 0) return
+        val current = currentSize()
+        if (current != null && current.first == width && current.second == height) return
+        onSizeChanged(width, height, densityDpi)
+    }
 }
