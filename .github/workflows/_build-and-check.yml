@@ -419,12 +419,12 @@ jobs:
               -keystore "${ks_file}" \
               -storetype PKCS12 \
               -storepass android \
-              -alias petitmeow-preview \
+              -alias petitmeow-ci \
               -keypass android \
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
-              -dname "CN=PetitMeow Preview, OU=CI, O=PetitMeow, L=Unknown, ST=Unknown, C=CN" >/dev/null 2>&1
+              -dname "CN=PetitMeow CI, OU=CI, O=PetitMeow, L=Unknown, ST=Unknown, C=CN" >/dev/null 2>&1
             chmod 600 "${ks_file}"
             echo "signing_mode=ephemeral" >> "${GITHUB_OUTPUT}"
             echo "keystore_path=${ks_file}" >> "${GITHUB_OUTPUT}"
@@ -453,7 +453,7 @@ jobs:
             export KEY_PASSWORD="${SECRET_K_PASS}"
           else
             export KEYSTORE_PASSWORD="android"
-            export KEY_ALIAS="petitmeow-preview"
+            export KEY_ALIAS="petitmeow-ci"
             export KEY_PASSWORD="android"
           fi
           if [[ -n "${INPUT_VERSION_NAME}" ]]; then

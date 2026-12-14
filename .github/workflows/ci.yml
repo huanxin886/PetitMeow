@@ -1,20 +1,32 @@
-name: CI (Push & Build)
+name: CI (Version Release)
 
 on:
   push:
     branches: [main]
+    # 仅在版本号声明文件变更时才启动判定；普通代码/文档/模型提交推送到 main 根本不触发 CI
+    paths:
+      - 'resource/manifest.json'
+      - 'resource/interface.json'
   workflow_dispatch:
     inputs:
       build_apk:
-        description: 是否同时构建 arm64-v8a Release APK 与资源包
+        description: 是否构建三架构 Release APK（arm64-v8a / x86_64 / universal）与双资源包
         type: boolean
         default: true
-      publish_preview:
-        description: 构建通过后是否自动发布 GitHub 预发行版 (Pre-release)
+      publish_release:
+        description: 构建通过后是否发布 GitHub Release（按版本号自动判定 Pre-release / 正式版）
         type: boolean
         default: true
       force_publish:
-        description: 即使当前提交已发布过也强制重新发布预发行版
+        description: 即使目标版本号对应的 Tag/Release 已存在也强制重新构建并覆盖更新
+        type: boolean
+        default: false
+      dry_run:
+        description: 仅校验版本号一致性与发版判定，不执行构建与发布
+        type: boolean
+        default: false
+      allow_ephemeral_signing:
+        description: 仅用于应急测试：未配置正式 Keystore Secrets 时允许正式版使用临时签名
         type: boolean
         default: false
       run_unit_tests:
@@ -27,12 +39,12 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  # main 分支历史提交不中途取消，避免连续推送或发版时在提交记录留下红色的“已取消”叉号
+  # main 分支不中途取消，避免连续推送或发版时在提交记录留下红色的“已取消”叉号
   cancel-in-progress: false
 
 jobs:
-  prepare-preview:
-    name: 检查版本并准备预发行版元数据
+  prepare:
+    name: 校验版本号并判定是否触发构建发布
     # 仅主分支 push 或手动 workflow_dispatch 执行，防止其他分支误触发
     if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -40,18 +52,21 @@ jobs:
     permissions:
       contents: read
     outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
       should_publish: ${{ steps.check.outputs.should_publish }}
+      release_version: ${{ steps.check.outputs.release_version }}
+      release_tag: ${{ steps.check.outputs.release_tag }}
+      is_prerelease: ${{ steps.check.outputs.is_prerelease }}
+      version_changed: ${{ steps.check.outputs.version_changed }}
+      already_published: ${{ steps.check.outputs.already_published }}
       skip_for_release_tag: ${{ steps.check.outputs.skip_for_release_tag }}
-      has_build_changes: ${{ steps.check.outputs.has_build_changes }}
       head_release_tag: ${{ steps.check.outputs.head_release_tag }}
       head_sha: ${{ steps.check.outputs.head_sha }}
       head_short: ${{ steps.check.outputs.head_short }}
       last_tag: ${{ steps.check.outputs.last_tag }}
-      preview_version: ${{ steps.check.outputs.preview_version }}
-      preview_tag: ${{ steps.check.outputs.preview_tag }}
       reason: ${{ steps.check.outputs.reason }}
     steps:
-      - name: 完整检出仓库（保留提交计数与 tag）
+      - name: 完整检出仓库（保留提交历史与 tag）
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -62,84 +77,97 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: 比对历史 Release 并计算 SemVer 预览版本号
+      - name: 校验 manifest/interface 版本一致性并判定发版
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          WANTS_PUBLISH: ${{ github.event_name == 'push' || (inputs.build_apk == true && inputs.publish_preview == true) }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
+          WANTS_PUBLISH: ${{ github.event_name == 'push' || (inputs.build_apk == true && inputs.publish_release == true) }}
           FORCE_PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.force_publish == true }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
         run: |
           set -euo pipefail
           rel_json="${RUNNER_TEMP}/releases.json"
-          if ! gh api "repos/${REPO}/releases?per_page=50" > "${rel_json}"; then
+          if ! gh api "repos/${REPO}/releases?per_page=100" > "${rel_json}"; then
             echo '[]' > "${rel_json}"
           fi
-          extra_args=()
+          extra_args=(--event "${EVENT_NAME}")
+          if [[ "${EVENT_NAME}" == "push" && -n "${BASE_SHA}" ]]; then
+            extra_args+=(--base-sha "${BASE_SHA}")
+          fi
           if [[ "${FORCE_PUBLISH}" == "true" ]]; then
             extra_args+=(--force)
           fi
-          if [[ "${WANTS_PUBLISH}" != "true" ]]; then
+          if [[ "${DRY_RUN}" == "true" ]]; then
             extra_args+=(--dry-run)
+          elif [[ "${WANTS_PUBLISH}" != "true" ]]; then
+            extra_args+=(--no-publish)
           fi
-          tmp_out="${RUNNER_TEMP}/preview_out.txt"
-          : > "${tmp_out}"
           python3 scripts/ci_preview_version.py \
             --repo . \
             --releases-json "${rel_json}" \
-            --changelog-out "${RUNNER_TEMP}/changelog.md" \
-            --github-output "${tmp_out}" \
+            --github-output "${GITHUB_OUTPUT}" \
             "${extra_args[@]}"
-          cat "${tmp_out}" >> "${GITHUB_OUTPUT}"
-          should_build=$(grep '^should_build=' "${tmp_out}" | tail -n 1 | cut -d= -f2 || echo "false")
-          if [[ "${WANTS_PUBLISH}" == "true" && "${should_build}" == "true" ]]; then
-            echo "should_publish=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "should_publish=false" >> "${GITHUB_OUTPUT}"
-          fi
 
       - name: 生成分类变更说明
+        id: notes
         if: steps.check.outputs.should_publish == 'true'
         env:
-          PREVIEW_TAG: ${{ steps.check.outputs.preview_tag }}
+          REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.check.outputs.release_tag }}
           HEAD_SHA: ${{ steps.check.outputs.head_sha }}
-          LAST_SHA: ${{ steps.check.outputs.last_sha }}
         run: |
           set -euo pipefail
-          args=(--repo . --tag "${PREVIEW_TAG}" --head "${HEAD_SHA}" --out "${RUNNER_TEMP}/changelog.md")
-          if [[ -n "${LAST_SHA}" ]]; then
-            args+=(--base "${LAST_SHA}")
-          fi
-          python3 .github/scripts/gen_release_notes.py "${args[@]}"
+          python3 .github/scripts/gen_release_notes.py \
+            --repo . \
+            --tag "${RELEASE_TAG}" \
+            --head "${HEAD_SHA}" \
+            --repo-slug "${REPO}" \
+            --out "${RUNNER_TEMP}/changelog.md" \
+            --github-output "${GITHUB_OUTPUT}"
 
       - name: 写入执行摘要
         env:
           HEAD_SHORT: ${{ steps.check.outputs.head_short }}
+          RELEASE_VERSION: ${{ steps.check.outputs.release_version }}
+          RELEASE_TAG: ${{ steps.check.outputs.release_tag }}
+          IS_PRERELEASE: ${{ steps.check.outputs.is_prerelease }}
+          VERSION_CHANGED: ${{ steps.check.outputs.version_changed }}
+          ALREADY_PUBLISHED: ${{ steps.check.outputs.already_published }}
           HEAD_RELEASE_TAG: ${{ steps.check.outputs.head_release_tag }}
-          LAST_TAG: ${{ steps.check.outputs.last_tag }}
           SKIP_FOR_RELEASE_TAG: ${{ steps.check.outputs.skip_for_release_tag }}
-          HAS_BUILD_CHANGES: ${{ steps.check.outputs.has_build_changes }}
+          LAST_TAG: ${{ steps.check.outputs.last_tag }}
+          SHOULD_BUILD: ${{ steps.check.outputs.should_build }}
           SHOULD_PUBLISH: ${{ steps.check.outputs.should_publish }}
-          PREVIEW_TAG: ${{ steps.check.outputs.preview_tag }}
           REASON: ${{ steps.check.outputs.reason }}
         run: |
+          channel="正式版 (Latest Release)"
+          if [[ "${IS_PRERELEASE}" == "true" ]]; then
+            channel="预发布版 (Pre-release)"
+          fi
           {
-            echo "## CI 版本与构建决策"
+            echo "## CI 版本驱动发版判定"
             echo ""
             echo "| 项目 | 值 |"
             echo "| :--- | :--- |"
             echo "| 当前提交 | \`${HEAD_SHORT}\` |"
-            echo "| 正式发布标签 | \`${HEAD_RELEASE_TAG:-（无）}\` |"
+            echo "| 声明版本号 | \`${RELEASE_VERSION}\`（目标 Tag：\`${RELEASE_TAG}\`） |"
+            echo "| 发布通道 | ${channel} |"
+            echo "| 版本号相对基线变更 | \`${VERSION_CHANGED}\` |"
+            echo "| 目标版本是否已发布 | \`${ALREADY_PUBLISHED}\` |"
+            echo "| HEAD 已有发布标签 | \`${HEAD_RELEASE_TAG:-（无）}\` |"
             echo "| 上次发布 | \`${LAST_TAG:-（无历史发布）}\` |"
-            echo "| 涉及产物改动 | \`${HAS_BUILD_CHANGES}\` |"
-            echo "| 自动发布预发行版 | \`${SHOULD_PUBLISH}\`（目标：\`${PREVIEW_TAG}\`） |"
+            echo "| 是否触发构建 | \`${SHOULD_BUILD}\` |"
+            echo "| 是否发布 Release | \`${SHOULD_PUBLISH}\` |"
             echo "| 判定原因 | ${REASON} |"
             if [[ "${SKIP_FOR_RELEASE_TAG}" == "true" ]]; then
               echo ""
-              echo "> 当前提交已绑定正式发布标签 \`${HEAD_RELEASE_TAG}\`，由 **Tag Release** 工作流执行全量检查与发版，本工作流已干净跳过重复构建。"
-            elif [[ "${HAS_BUILD_CHANGES}" != "true" && "${SHOULD_PUBLISH}" != "true" ]]; then
+              echo "> 当前提交已绑定发布标签 \`${HEAD_RELEASE_TAG}\`，由 **Tag Release** 工作流执行构建与发版，本工作流已干净跳过。"
+            elif [[ "${SHOULD_BUILD}" != "true" ]]; then
               echo ""
-              echo "> 本次提交仅涉及 CI / 文档 / 辅助脚本，仅执行发布前轻量校验，已干净跳过 Android APK 重编与预览发布。"
+              echo "> 未检测到新的未发布版本号，已干净跳过 Android 构建与发版，零配额浪费。"
             fi
           } >> "${GITHUB_STEP_SUMMARY}"
 
@@ -147,14 +175,14 @@ jobs:
         if: steps.check.outputs.should_publish == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: ci-preview-changelog-${{ github.run_id }}
+          name: ci-release-changelog-${{ github.run_id }}
           path: ${{ runner.temp }}/changelog.md
           retention-days: 1
 
   build-and-check:
-    name: 提交检查与 App 自动构建（${{ matrix.label }}）
-    needs: prepare-preview
-    if: github.event_name == 'workflow_dispatch' || needs.prepare-preview.outputs.skip_for_release_tag != 'true'
+    name: 版本构建与校验（${{ matrix.label }}）
+    needs: prepare
+    if: needs.prepare.outputs.should_build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -176,37 +204,40 @@ jobs:
     with:
       run_preflight: ${{ matrix.primary }}
       run_unit_tests: ${{ matrix.primary && github.event_name == 'workflow_dispatch' && inputs.run_unit_tests == true }}
-      build_apk: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_apk) || (github.event_name == 'push' && needs.prepare-preview.outputs.has_build_changes == 'true') }}
-      build_resource_packs: ${{ matrix.primary && ((github.event_name == 'workflow_dispatch' && inputs.build_apk) || (github.event_name == 'push' && needs.prepare-preview.outputs.has_build_changes == 'true')) }}
-      upload_artifacts: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_apk) || (github.event_name == 'push' && needs.prepare-preview.outputs.has_build_changes == 'true') }}
-      artifact_name: petitmeow-main-${{ github.sha }}-${{ matrix.label }}
-      artifact_retention_days: 14
-      version_name: ${{ needs.prepare-preview.outputs.should_publish == 'true' && needs.prepare-preview.outputs.preview_version || '' }}
+      build_apk: ${{ github.event_name == 'push' || inputs.build_apk == true }}
+      build_resource_packs: ${{ matrix.primary && (github.event_name == 'push' || inputs.build_apk == true) }}
+      upload_artifacts: ${{ github.event_name == 'push' || inputs.build_apk == true }}
+      artifact_name: petitmeow-release-${{ needs.prepare.outputs.release_version }}-${{ matrix.label }}
+      artifact_retention_days: 30
+      version_name: ${{ needs.prepare.outputs.release_version }}
+      checkout_ref: ${{ needs.prepare.outputs.head_sha }}
       release_abi: ${{ matrix.abi }}
       apk_label: ${{ matrix.label }}
-      allow_ephemeral_signing: true
+      # 正式版发布默认强校验正式签名密钥，与 release.yml 保持一致；预发布版或非发版校验允许临时签名兜底
+      allow_ephemeral_signing: ${{ needs.prepare.outputs.should_publish != 'true' || needs.prepare.outputs.is_prerelease == 'true' || (github.event_name == 'workflow_dispatch' && inputs.allow_ephemeral_signing == true) }}
     secrets: inherit
 
-  publish-preview:
-    name: 自动发布 GitHub Pre-release
-    needs: [prepare-preview, build-and-check]
-    if: needs.prepare-preview.outputs.should_publish == 'true'
+  publish-release:
+    name: 发布 GitHub Release
+    needs: [prepare, build-and-check]
+    if: needs.prepare.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: write
     steps:
       - name: 下载构建产物
         uses: actions/download-artifact@v4
         with:
-          pattern: petitmeow-main-${{ github.sha }}-*
+          pattern: petitmeow-release-${{ needs.prepare.outputs.release_version }}-*
           path: release-assets
           merge-multiple: true
 
       - name: 下载变更日志
         uses: actions/download-artifact@v4
         with:
-          name: ci-preview-changelog-${{ github.run_id }}
+          name: ci-release-changelog-${{ github.run_id }}
           path: ${{ runner.temp }}
 
       - name: 汇总产物校验和
@@ -216,17 +247,19 @@ jobs:
           LC_ALL=C ls -1 *.apk *.zip 2>/dev/null | xargs -r sha256sum > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: 生成 Release Notes 并幂等发布预发行版
+      - name: 生成 Release Notes 并发布 GitHub Release
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          TAG: ${{ needs.prepare-preview.outputs.preview_tag }}
+          TAG: ${{ needs.prepare.outputs.release_tag }}
+          IS_PRE: ${{ needs.prepare.outputs.is_prerelease }}
+          FORCE_PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.force_publish == true }}
           VERSION_CODE: ${{ needs.build-and-check.outputs.version_code }}
-          HEAD_SHA: ${{ needs.prepare-preview.outputs.head_sha }}
-          HEAD_SHORT: ${{ needs.prepare-preview.outputs.head_short }}
-          LAST_TAG: ${{ needs.prepare-preview.outputs.last_tag }}
+          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+          HEAD_SHORT: ${{ needs.prepare.outputs.head_short }}
           SIGNING_MODE: ${{ needs.build-and-check.outputs.signing_mode }}
-          MANIFEST_VER: ${{ needs.build-and-check.outputs.manifest_version }}
+          MANIFEST_VER: ${{ needs.build-and-check.outputs.manifest_version || needs.prepare.outputs.release_version }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -238,15 +271,19 @@ jobs:
 
           notes="${RUNNER_TEMP}/release-notes.md"
           {
-            echo "## PetitMeow ${TAG}（自动构建预览版）"
+            echo "## PetitMeow ${TAG}"
             echo ""
+            if [[ "${IS_PRE}" == "true" ]]; then
+              echo "- **发布通道**：预发布版（Pre-release；在 App「设置 → 更新检查」切至测试/预发布通道即可自动检测）"
+            else
+              echo "- **发布通道**：正式版（Latest Release）"
+            fi
             echo "- **构建提交**：\`${HEAD_SHORT}\`（\`versionCode=${VERSION_CODE}\`）"
             if [[ "${SIGNING_MODE}" == "release" ]]; then
               echo "- **签名状态**：正式 Release 签名（可直接覆盖升级）"
             else
               echo "- **签名状态**：⚠️ 临时 CI 测试签名（尚未配置仓库 \`ANDROID_KEYSTORE_*\` Secrets；跨签名覆盖安装前需先卸载旧包）"
             fi
-            echo "- **应用内更新通道**：在 App「设置 → 更新检查」中将更新源设为 **GitHub** 并切换至 **测试/预览通道** 即可自动检测本版本。"
             echo ""
             echo "<!-- downloads:start -->"
             echo "### 产物清单"
@@ -255,18 +292,24 @@ jobs:
             echo "| :--- | :--- |"
             while IFS= read -r apk; do
               case "${apk}" in
-                *-universal.apk) desc='多 ABI 通用包（`arm64-v8a` + `x86_64`）' ;;
-                *-arm64-v8a.apk) desc='Android `arm64-v8a` 安装包（真机首选）' ;;
-                *-x86_64.apk)    desc='Android `x86_64` 安装包（模拟器）' ;;
-                *) desc='Android 安装包' ;;
+                *-universal.apk)
+                  desc='多 ABI 通用包（`arm64-v8a` + `x86_64`，真机与模拟器通用，体积更大）' ;;
+                *-arm64-v8a.apk)
+                  desc='Android `arm64-v8a` 安装包（真机首选，内置完整资源、模型与 `libpetit_agent.so`）' ;;
+                *-x86_64.apk)
+                  desc='Android `x86_64` 安装包（模拟器用，内置完整资源、模型与 `libpetit_agent.so`）' ;;
+                *)
+                  desc='Android 安装包' ;;
               esac
-              echo "| \`$(basename "${apk}")\` | ${desc}（内置全部资源、模型与 \`libpetit_agent.so\`） |"
+              echo "| \`$(basename "${apk}")\` | ${desc} |"
             done < <(LC_ALL=C ls -1 release-assets/*.apk)
-            echo "| \`petitmeow-resource-v${MANIFEST_VER}.zip\` | 独立 PI V2 完整资源包（含 OCR 与鱼影 ONNX 模型） |"
+            echo "| \`petitmeow-resource-v${MANIFEST_VER}.zip\` | 独立 PI V2 完整资源包（含 OCR 与全部检测/分割 ONNX 模型） |"
             echo "| \`petitmeow-resource-v${MANIFEST_VER}-lite.zip\` | 独立 PI V2 精简资源包（不含 ONNX 模型） |"
             echo "| \`SHA256SUMS.txt\` | 全部产物的 SHA-256 校验值 |"
             echo ""
-            echo "> **下载说明**：CI 自动构建预览版仅发布于 GitHub Releases（永久免费直下）；正式版与 Beta 预发布 Tag 版已接入 Mirror酱高速分发，详见 [Mirror酱项目页](https://mirrorchyan.com/zh/projects?rid=PetitMeow)。"
+            echo "> **装哪个包**：应用内「设置 → 更新检查」按已装包的 ABI 自动挑，装 `arm64-v8a` 的只会收到 `arm64-v8a`，装 `universal` 的只会收到 `universal`。同版本号、同签名时换包可直接覆盖安装；跨签名（如临时签名包）才需先卸载。"
+            echo ""
+            echo "> **国内高速下载**：首次下载若 GitHub 访问缓慢，可通过 [Mirror酱](https://mirrorchyan.com/zh/projects?rid=PetitMeow) 高速下载；应用内「设置 → 更新检查」同样支持配置 Mirror酱 CDK 一键加速更新。GitHub Releases 永久免费直下。"
             echo ""
             echo "<!-- downloads:end -->"
             echo ""
@@ -274,29 +317,48 @@ jobs:
             echo ""
             if [[ -s "${RUNNER_TEMP}/changelog.md" ]]; then
               cat "${RUNNER_TEMP}/changelog.md"
-              if [[ -n "${LAST_TAG}" ]]; then
-                echo ""
-                echo "**完整提交对比**：https://github.com/${REPO}/compare/${LAST_TAG}...${TAG}"
-              fi
               echo ""
             fi
             echo "<!-- petitmeow-commit: ${HEAD_SHA} -->"
           } > "${notes}"
 
+          create_pre_flag=()
+          edit_pre_flag=(--prerelease=false --latest)
+          if [[ "${IS_PRE}" == "true" ]]; then
+            create_pre_flag+=(--prerelease)
+            edit_pre_flag=(--prerelease)
+          fi
+
           if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
-            echo "[INFO] 预发行版 ${TAG} 已存在，执行幂等覆盖上传与说明更新。"
+            if [[ "${FORCE_PUBLISH}" != "true" ]]; then
+              echo "::notice::GitHub Release ${TAG} 已存在（可能已由 Tag Release 发布），非强制模式跳过覆盖。"
+              echo "published=false" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+            echo "[INFO] Release ${TAG} 已存在且 force_publish=true，执行幂等覆盖上传与说明更新。"
             gh release upload "${TAG}" "${files[@]}" --repo "${REPO}" --clobber
             gh release edit "${TAG}" \
               --repo "${REPO}" \
-              --prerelease \
-              --title "PetitMeow ${TAG} (Preview)" \
+              "${edit_pre_flag[@]}" \
+              --title "PetitMeow ${TAG}" \
               --notes-file "${notes}"
           else
             gh release create "${TAG}" \
               --repo "${REPO}" \
               --target "${HEAD_SHA}" \
-              --prerelease \
-              --title "PetitMeow ${TAG} (Preview)" \
+              "${create_pre_flag[@]}" \
+              --title "PetitMeow ${TAG}" \
               --notes-file "${notes}" \
               "${files[@]}"
           fi
+          echo "published=true" >> "${GITHUB_OUTPUT}"
+
+      - name: 触发 Mirror酱 自动同步
+        if: steps.publish.outputs.published == 'true' && github.repository_owner == 'huanxin886' && needs.build-and-check.outputs.signing_mode == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          gh workflow run --repo "${GITHUB_REPOSITORY}" mirrorchyan_release.yml -f "tag=${TAG}"
+          gh workflow run --repo "${GITHUB_REPOSITORY}" mirrorchyan_release_note.yml -f "tag=${TAG}"

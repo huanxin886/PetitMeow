@@ -4,7 +4,9 @@ on:
   push:
     tags:
       - 'v*'
+      - '!v*-preview'
       - '!v*-preview.*'
+      - '!v*-preview-*'
       - '!v*.preview.*'
   workflow_dispatch:
     inputs:
@@ -52,6 +54,8 @@ jobs:
       - name: 解析 SemVer Tag 并校验主分支归属
         id: meta
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           RAW_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
@@ -86,9 +90,31 @@ jobs:
               exit 0
             fi
           fi
-          if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || [[ "${tag}" == *-preview.* ]] || [[ "${tag}" == *.preview.* ]]; then
-            echo "::error::非法发布 Tag：${tag}（要求正式/Beta SemVer 2.0.0 格式，且禁止 preview 标签）"
+          if [[ ! "${tag}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$ ]] || [[ "${tag,,}" =~ (^|[.-])preview($|[.-]) ]]; then
+            echo "::error::非法发布 Tag：${tag}（要求严格 SemVer 2.0.0 格式，且禁止 preview 标签）"
             exit 1
+          fi
+          if [[ "${EVENT_NAME}" == "push" ]] && gh release view "${tag}" --repo "${REPO}" >/dev/null 2>&1; then
+            echo "::notice::GitHub Release ${tag} 已存在（可能已由 CI 版本驱动工作流发布），已干净跳过重复发版。"
+            {
+              echo "## Tag Release 已跳过"
+              echo ""
+              echo "| 项目 | 值 |"
+              echo "| :--- | :--- |"
+              echo "| 目标 Tag | \`${tag}\` |"
+              echo "| 指向提交 | \`${head_sha:0:7}\` |"
+              echo "| 是否发版 | \`false\` |"
+              echo "| 跳过原因 | GitHub Release \`${tag}\` 已存在；如需覆盖更新产物请使用 \`workflow_dispatch\` 手动触发 |"
+            } >> "${GITHUB_STEP_SUMMARY}"
+            {
+              echo "should_release=false"
+              echo "tag=${tag}"
+              echo "version_name=${tag#v}"
+              echo "is_prerelease=false"
+              echo "head_sha=${head_sha}"
+              echo "head_short=${head_sha:0:7}"
+            } >> "${GITHUB_OUTPUT}"
+            exit 0
           fi
           version_name="${tag#v}"
           is_pre="false"
@@ -200,9 +226,11 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: 创建 GitHub Release
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
           TAG: ${{ needs.prepare.outputs.tag }}
           IS_PRE: ${{ needs.prepare.outputs.is_prerelease }}
           HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
@@ -212,6 +240,12 @@ jobs:
           SIGNING_MODE: ${{ needs.build.outputs.signing_mode }}
         run: |
           set -euo pipefail
+          shopt -s nullglob
+          files=(release-assets/*)
+          if (( ${#files[@]} == 0 )); then
+            echo "::error::未找到可发布的构建产物（release-assets/ 为空）"
+            exit 1
+          fi
           notes="${RUNNER_TEMP}/release-notes.md"
           {
             echo "## PetitMeow ${TAG}"
@@ -242,7 +276,7 @@ jobs:
             echo "| \`petitmeow-resource-v${MANIFEST_VER}-lite.zip\` | 独立 PI V2 精简资源包（不含 ONNX 模型） |"
             echo "| \`SHA256SUMS.txt\` | 全部产物 SHA-256 校验值 |"
             echo ""
-            echo "> **装哪个包**：应用内「设置 → 更新检查」按已装包的 ABI 自动挑，装 `arm64-v8a` 的只会收到 `arm64-v8a`，装 `universal` 的只会收到 `universal`。同版本号、同签名时换包可直接覆盖安装；跨签名（如临时签名的预览版）才需先卸载。"
+            echo "> **装哪个包**：应用内「设置 → 更新检查」按已装包的 ABI 自动挑，装 `arm64-v8a` 的只会收到 `arm64-v8a`，装 `universal` 的只会收到 `universal`。同版本号、同签名时换包可直接覆盖安装；跨签名（如临时签名包）才需先卸载。"
             echo ""
             echo "> **国内高速下载**：首次下载若 GitHub 访问缓慢，可通过 [Mirror酱](https://mirrorchyan.com/zh/projects?rid=PetitMeow) 高速下载；应用内「设置 → 更新检查」同样支持配置 Mirror酱 CDK 一键加速更新。GitHub Releases 永久免费直下。"
             echo ""
@@ -258,19 +292,38 @@ jobs:
           } > "${notes}"
 
           pre_flag=()
+          edit_pre_flag=(--prerelease=false --latest)
           if [[ "${IS_PRE}" == "true" ]]; then
             pre_flag+=(--prerelease)
+            edit_pre_flag=(--prerelease)
           fi
 
-          gh release create "${TAG}" \
-            --verify-tag \
-            --repo "${REPO}" \
-            --title "PetitMeow ${TAG}" \
-            --notes-file "${notes}" \
-            "${pre_flag[@]}" \
-            release-assets/*
+          if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            if [[ "${EVENT_NAME}" != "workflow_dispatch" ]]; then
+              echo "::notice::GitHub Release ${TAG} 已由其他工作流创建，跳过重复覆盖。"
+              echo "published=false" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+            echo "[INFO] Release ${TAG} 已存在（workflow_dispatch），执行幂等覆盖上传与说明更新。"
+            gh release upload "${TAG}" "${files[@]}" --repo "${REPO}" --clobber
+            gh release edit "${TAG}" \
+              --repo "${REPO}" \
+              "${edit_pre_flag[@]}" \
+              --title "PetitMeow ${TAG}" \
+              --notes-file "${notes}"
+          else
+            gh release create "${TAG}" \
+              --verify-tag \
+              --repo "${REPO}" \
+              --title "PetitMeow ${TAG}" \
+              --notes-file "${notes}" \
+              "${pre_flag[@]}" \
+              "${files[@]}"
+          fi
+          echo "published=true" >> "${GITHUB_OUTPUT}"
 
       - name: Trigger MirrorChyanUploading
+        if: steps.publish.outputs.published == 'true' && github.repository_owner == 'huanxin886'
         shell: bash
         run: |
           gh workflow run --repo $GITHUB_REPOSITORY mirrorchyan_release.yml -f tag=${{ needs.prepare.outputs.tag }}

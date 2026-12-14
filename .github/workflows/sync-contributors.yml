@@ -2,7 +2,7 @@ name: Sync Contributors
 
 on:
   schedule:
-    # 每日 UTC 19:30（北京时间次日 03:30，晚于 nightly-preview 03:00 且早于官网 04:17 检查）自动同步贡献者名单
+    # 每日 UTC 19:30（北京时间次日 03:30，早于官网 04:17 检查）自动同步贡献者名单
     - cron: '30 19 * * *'
   push:
     branches: [main]
