@@ -320,6 +320,10 @@ def make_host_invoker(
             return {"ok": False, "error_code": "invalid_json"}, elapsed
         if not isinstance(parsed, dict):
             return {"ok": False, "error_code": "invalid_response_type"}, elapsed
+        if proc.returncode != 0:
+            if parsed.get("ok") is False:
+                return parsed, elapsed
+            return {"ok": False, "error_code": f"nonzero_rc_{proc.returncode}"}, elapsed
         return parsed, elapsed
 
     return _invoke
@@ -372,6 +376,10 @@ def make_adb_invoker(
                 try:
                     parsed = json.loads(ln)
                     if isinstance(parsed, dict):
+                        if proc.returncode != 0:
+                            if parsed.get("ok") is False:
+                                return parsed, elapsed
+                            return {"ok": False, "error_code": f"adb_nonzero_rc_{proc.returncode}"}, elapsed
                         return parsed, elapsed
                 except json.JSONDecodeError:
                     pass
@@ -388,7 +396,8 @@ def build_metrics_block(records: Sequence[Dict[str, Any]], latencies_ms: Sequenc
     errors = sum(1 for r in records if r["outcome"] == "error")
     positives = sum(1 for r in records if r["expected_positive"])
     negatives = len(records) - positives
-    recall = (tp / positives) if positives > 0 else 1.0
+    # 无正例样本时 recall 记为 0.0（不得虚报 1.0 掩盖缺正例配置）
+    recall = (tp / positives) if positives > 0 else 0.0
     precision = (tp / (tp + fp)) if (tp + fp) > 0 else 1.0
     fpr = (fp / negatives) if negatives > 0 else 0.0
     return {
@@ -453,54 +462,64 @@ def run_benchmark(
         req["image_path"] = sample.image_path
 
         sample_lats: List[float] = []
-        last_resp: Dict[str, Any] = {"ok": False, "error_code": "no_run"}
+        expected_pos = bool(sample.expected.get("positive", False))
+        # repeat > 1 时逐次评估并按最差结果优先聚合（error > fp > fn > tp/tn），防止末次成功掩盖前序抖动或报错
+        outcome_severity = {"error": 4, "fp": 3, "fn": 2, "tp": 1, "tn": 1}
+        chosen_rec: Optional[Dict[str, Any]] = None
+        chosen_sev = -1
+
         for _ in range(repeat):
             resp, elapsed_ms = invoker(req)
-            last_resp = resp
             sample_lats.append(max(0.0, float(elapsed_ms)))
-
-        median_lat = round(compute_percentile(sorted(sample_lats), 0.50), 3)
-        expected_pos = bool(sample.expected.get("positive", False))
-        ok = bool(last_resp.get("ok", False))
-
-        if not ok:
-            err_code = sanitize_token(last_resp.get("error_code"), "probe_error", 64)
-            rec: Dict[str, Any] = {
-                "id": sample.sample_id,
-                "category": sample.category,
-                "op": sample.op,
-                "expected_positive": expected_pos,
-                "predicted_positive": False,
-                "predicted_count": 0,
-                "outcome": "error",
-                "latency_ms": median_lat,
-                "ok": False,
-                "center_match": None,
-                "error_code": err_code,
-            }
-        else:
-            pred_pos, pred_cnt, center_match = evaluate_prediction(last_resp, sample)
-            if expected_pos and pred_pos:
-                outcome = "tp"
-            elif expected_pos and not pred_pos:
-                outcome = "fn"
-            elif not expected_pos and pred_pos:
-                outcome = "fp"
+            ok = bool(resp.get("ok", False))
+            if not ok:
+                err_code = sanitize_token(resp.get("error_code"), "probe_error", 64)
+                attempt_rec: Dict[str, Any] = {
+                    "id": sample.sample_id,
+                    "category": sample.category,
+                    "op": sample.op,
+                    "expected_positive": expected_pos,
+                    "predicted_positive": False,
+                    "predicted_count": 0,
+                    "outcome": "error",
+                    "latency_ms": 0.0,
+                    "ok": False,
+                    "center_match": None,
+                    "error_code": err_code,
+                }
             else:
-                outcome = "tn"
-            rec = {
-                "id": sample.sample_id,
-                "category": sample.category,
-                "op": sample.op,
-                "expected_positive": expected_pos,
-                "predicted_positive": pred_pos,
-                "predicted_count": int(pred_cnt),
-                "outcome": outcome,
-                "latency_ms": median_lat,
-                "ok": True,
-                "center_match": center_match,
-                "error_code": None,
-            }
+                pred_pos, pred_cnt, center_match = evaluate_prediction(resp, sample)
+                if expected_pos and pred_pos:
+                    outcome = "tp"
+                elif expected_pos and not pred_pos:
+                    outcome = "fn"
+                elif not expected_pos and pred_pos:
+                    outcome = "fp"
+                else:
+                    outcome = "tn"
+                attempt_rec = {
+                    "id": sample.sample_id,
+                    "category": sample.category,
+                    "op": sample.op,
+                    "expected_positive": expected_pos,
+                    "predicted_positive": pred_pos,
+                    "predicted_count": int(pred_cnt),
+                    "outcome": outcome,
+                    "latency_ms": 0.0,
+                    "ok": True,
+                    "center_match": center_match,
+                    "error_code": None,
+                }
+
+            sev = outcome_severity[attempt_rec["outcome"]]
+            if chosen_rec is None or sev > chosen_sev or (sev == 1 and chosen_sev == 1):
+                chosen_rec = attempt_rec
+                chosen_sev = sev
+
+        assert chosen_rec is not None
+        median_lat = round(compute_percentile(sorted(sample_lats), 0.50), 3)
+        chosen_rec["latency_ms"] = median_lat
+        rec = chosen_rec
 
         results.append(rec)
         all_latencies.extend(sample_lats)
@@ -514,12 +533,18 @@ def run_benchmark(
     }
 
     failures: List[str] = []
+    if summary["total_samples"] == 0:
+        failures.append("total_samples=0 (empty sample set)")
     if summary["fp"] > max_fp:
         failures.append(f"fp={summary['fp']} exceeds max_fp={max_fp}")
     if summary["errors"] > 0:
         failures.append(f"errors={summary['errors']} exceeds 0")
-    if min_recall is not None and summary["positives"] > 0 and summary["recall"] < float(min_recall):
-        failures.append(f"recall={summary['recall']:.4f} below min_recall={float(min_recall):.4f}")
+    if min_recall is not None:
+        min_recall_val = float(min_recall)
+        if summary["positives"] == 0 and min_recall_val > 0.0:
+            failures.append(f"positives=0 cannot satisfy min_recall={min_recall_val:.4f}")
+        elif summary["positives"] > 0 and summary["recall"] < min_recall_val:
+            failures.append(f"recall={summary['recall']:.4f} below min_recall={min_recall_val:.4f}")
     if max_p95_ms is not None and summary["latency_ms"]["p95_ms"] > float(max_p95_ms):
         failures.append(
             f"p95_ms={summary['latency_ms']['p95_ms']:.3f} exceeds max_p95_ms={float(max_p95_ms):.3f}"
