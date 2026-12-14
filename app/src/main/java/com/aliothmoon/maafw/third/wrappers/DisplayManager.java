@@ -3,10 +3,12 @@ package com.aliothmoon.maafw.third.wrappers;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.hardware.display.VirtualDisplay;
+import android.os.Build;
 import android.os.Handler;
 import android.view.Display;
 import android.view.Surface;
 
+import com.aliothmoon.maafw.constant.AndroidVersions;
 import com.aliothmoon.maafw.third.Command;
 import com.aliothmoon.maafw.third.DisplayInfo;
 import com.aliothmoon.maafw.third.FakeContext;
@@ -15,6 +17,7 @@ import com.aliothmoon.maafw.third.Size;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.regex.Matcher;
@@ -25,6 +28,51 @@ public final class DisplayManager {
 
     // android.hardware.display.DisplayManager.EVENT_FLAG_DISPLAY_CHANGED
     public static final long EVENT_FLAG_DISPLAY_CHANGED = 1L << 2;
+
+    public static final String VD_CREATE_PATH_CONFIG_BUILDER_60HZ = "config_builder_60hz";
+    public static final String VD_CREATE_PATH_LEGACY_6ARG_FALLBACK = "legacy_6arg_fallback";
+    public static final float VD_REQUESTED_REFRESH_RATE_HZ = 60f;
+    private static final String VIRTUAL_DISPLAY_CONFIG_CLASS = "android.hardware.display.VirtualDisplayConfig";
+    private static final String VIRTUAL_DISPLAY_CONFIG_BUILDER_CLASS =
+            "android.hardware.display.VirtualDisplayConfig$Builder";
+
+    public static final class VirtualDisplayCreationResult {
+        private final VirtualDisplay virtualDisplay;
+        private final String creationPath;
+        private final float requestedRefreshRate;
+        private final String fallbackReason;
+
+        public VirtualDisplayCreationResult(
+                VirtualDisplay virtualDisplay,
+                String creationPath,
+                float requestedRefreshRate,
+                String fallbackReason) {
+            this.virtualDisplay = virtualDisplay;
+            this.creationPath = creationPath;
+            this.requestedRefreshRate = requestedRefreshRate;
+            this.fallbackReason = fallbackReason;
+        }
+
+        public VirtualDisplay getVirtualDisplay() {
+            return virtualDisplay;
+        }
+
+        public String getCreationPath() {
+            return creationPath;
+        }
+
+        public float getRequestedRefreshRate() {
+            return requestedRefreshRate;
+        }
+
+        public String getFallbackReason() {
+            return fallbackReason;
+        }
+    }
+
+    interface VirtualDisplayCreator {
+        VirtualDisplay create() throws Throwable;
+    }
 
     public interface DisplayListener {
         /**
@@ -128,9 +176,48 @@ public final class DisplayManager {
                 return -1;
             }
             return displayInfo.getClass().getDeclaredField("displayGroupId").getInt(displayInfo);
-        } catch (ReflectiveOperationException e) {
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException e) {
             return -1;
         }
+    }
+
+    /** 只读查询虚拟屏当前渲染刷新率（Hz）；取不到返回 -1f，绝不抛异常阻断建屏 */
+    public float getDisplayRenderFrameRate(int displayId) {
+        try {
+            Object displayInfo = getGetDisplayInfoMethod().invoke(manager, displayId);
+            return extractRenderFrameRate(displayInfo);
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException e) {
+            return -1f;
+        }
+    }
+
+    static float extractRenderFrameRate(Object displayInfo) {
+        if (displayInfo == null) {
+            return -1f;
+        }
+        Class<?> cls = displayInfo.getClass();
+        try {
+            Field field = cls.getDeclaredField("renderFrameRate");
+            field.setAccessible(true);
+            float rate = field.getFloat(displayInfo);
+            if (rate > 0f && Float.isFinite(rate)) {
+                return rate;
+            }
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
+            // 低版本或魔改 DisplayInfo 无 renderFrameRate 字段时继续尝试 getRefreshRate()
+        }
+        try {
+            Object rateObj = cls.getMethod("getRefreshRate").invoke(displayInfo);
+            if (rateObj instanceof Number) {
+                float rate = ((Number) rateObj).floatValue();
+                if (rate > 0f && Float.isFinite(rate)) {
+                    return rate;
+                }
+            }
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
+            // 仅作只读诊断，不可用时回退 -1f
+        }
+        return -1f;
     }
 
     public DisplayInfo getDisplayInfo(int displayId) {
@@ -178,11 +265,144 @@ public final class DisplayManager {
     }
 
     public VirtualDisplay createNewVirtualDisplay(String name, int width, int height, int dpi, Surface surface, int flags) throws Exception {
-        Constructor<android.hardware.display.DisplayManager> ctor = android.hardware.display.DisplayManager.class.getDeclaredConstructor(
-                Context.class);
+        return createNewVirtualDisplayWithDiagnostics(name, width, height, dpi, surface, flags).getVirtualDisplay();
+    }
+
+    /**
+     * API 34+ 优先通过 VirtualDisplayConfig.Builder 显式申报 60Hz 刷新率，规避旧 6 参接口
+     * `supportedRefreshRates=[]` 触发 OEM 省电降半频（30 -> 15 FPS）；任意反射/链接/安全/运行期异常
+     * 安全回退旧 6 参接口（若旧接口同样抛 SecurityException 则继续向上传播以触发 flagTier 降级）。
+     */
+    public VirtualDisplayCreationResult createNewVirtualDisplayWithDiagnostics(
+            String name,
+            int width,
+            int height,
+            int dpi,
+            Surface surface,
+            int flags) throws Exception {
+        Constructor<android.hardware.display.DisplayManager> ctor =
+                android.hardware.display.DisplayManager.class.getDeclaredConstructor(Context.class);
         ctor.setAccessible(true);
         android.hardware.display.DisplayManager dm = ctor.newInstance(FakeContext.get());
-        return dm.createVirtualDisplay(name, width, height, dpi, surface, flags);
+        return createVirtualDisplayWithRefreshRateFallback(
+                Build.VERSION.SDK_INT,
+                VD_REQUESTED_REFRESH_RATE_HZ,
+                () -> createVirtualDisplayViaConfigReflection(
+                        dm,
+                        VIRTUAL_DISPLAY_CONFIG_CLASS,
+                        VIRTUAL_DISPLAY_CONFIG_BUILDER_CLASS,
+                        name,
+                        width,
+                        height,
+                        dpi,
+                        surface,
+                        flags,
+                        VD_REQUESTED_REFRESH_RATE_HZ),
+                () -> dm.createVirtualDisplay(name, width, height, dpi, surface, flags));
+    }
+
+    static VirtualDisplay createVirtualDisplayViaConfigReflection(
+            Object displayManagerInstance,
+            String configClassName,
+            String builderClassName,
+            String name,
+            int width,
+            int height,
+            int dpi,
+            Surface surface,
+            int flags,
+            float requestedRefreshRate) throws Throwable {
+        Class<?> configClass = Class.forName(configClassName);
+        Class<?> builderClass = Class.forName(builderClassName);
+        Constructor<?> builderCtor = builderClass.getConstructor(String.class, int.class, int.class, int.class);
+        Object builder = builderCtor.newInstance(name, width, height, dpi);
+        if (surface != null) {
+            builderClass.getMethod("setSurface", Surface.class).invoke(builder, surface);
+        }
+        builderClass.getMethod("setFlags", int.class).invoke(builder, flags);
+        builderClass.getMethod("setRequestedRefreshRate", float.class).invoke(builder, requestedRefreshRate);
+        Object config = builderClass.getMethod("build").invoke(builder);
+        Method createMethod = displayManagerInstance.getClass().getMethod("createVirtualDisplay", configClass);
+        Object result = createMethod.invoke(displayManagerInstance, config);
+        if (result == null) {
+            throw new IllegalStateException("createVirtualDisplay(VirtualDisplayConfig) returned null");
+        }
+        return (VirtualDisplay) result;
+    }
+
+    static VirtualDisplayCreationResult createVirtualDisplayWithRefreshRateFallback(
+            int sdkInt,
+            float requestedRefreshRate,
+            VirtualDisplayCreator configCreator,
+            VirtualDisplayCreator legacyCreator) throws Exception {
+        String fallbackReason;
+        if (sdkInt >= AndroidVersions.API_34_ANDROID_14 && requestedRefreshRate > 0f) {
+            try {
+                VirtualDisplay vd = configCreator.create();
+                if (vd != null) {
+                    return new VirtualDisplayCreationResult(
+                            vd,
+                            VD_CREATE_PATH_CONFIG_BUILDER_60HZ,
+                            requestedRefreshRate,
+                            null);
+                }
+                fallbackReason = "config_builder_returned_null";
+                Ln.w("VirtualDisplayConfig.Builder(60Hz) returned null, falling back to legacy 6-arg createVirtualDisplay");
+            } catch (Throwable t) {
+                Throwable root = unwrapInvocationTarget(t);
+                if (root instanceof LinkageError
+                        || root instanceof ReflectiveOperationException
+                        || root instanceof SecurityException
+                        || root instanceof RuntimeException) {
+                    fallbackReason = formatFailureReason(root);
+                    Ln.w("VirtualDisplayConfig.Builder(60Hz) failed (" + fallbackReason
+                            + "), falling back to legacy 6-arg createVirtualDisplay");
+                } else if (root instanceof Error) {
+                    throw (Error) root;
+                } else if (root instanceof Exception) {
+                    throw (Exception) root;
+                } else {
+                    throw new RuntimeException(root);
+                }
+            }
+        } else {
+            fallbackReason = sdkInt < AndroidVersions.API_34_ANDROID_14
+                    ? "api_below_34"
+                    : "refresh_rate_disabled";
+        }
+
+        try {
+            VirtualDisplay vd = legacyCreator.create();
+            return new VirtualDisplayCreationResult(
+                    vd,
+                    VD_CREATE_PATH_LEGACY_6ARG_FALLBACK,
+                    0f,
+                    fallbackReason);
+        } catch (Throwable t) {
+            Throwable root = unwrapInvocationTarget(t);
+            if (root instanceof Exception) {
+                throw (Exception) root;
+            }
+            if (root instanceof Error) {
+                throw (Error) root;
+            }
+            throw new RuntimeException(root);
+        }
+    }
+
+    private static Throwable unwrapInvocationTarget(Throwable t) {
+        Throwable current = t;
+        while (current instanceof InvocationTargetException && current.getCause() != null) {
+            current = current.getCause();
+        }
+        return current;
+    }
+
+    private static String formatFailureReason(Throwable t) {
+        String msg = t.getMessage();
+        return (msg == null || msg.isEmpty())
+                ? t.getClass().getSimpleName()
+                : t.getClass().getSimpleName() + ": " + msg;
     }
 
     public DisplayListenerHandle registerDisplayListener(DisplayListener listener, Handler handler) {

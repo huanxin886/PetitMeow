@@ -253,4 +253,12 @@ class VirtualDisplayManagerTest {
         assertTrue(VirtualDisplayManager.shouldBumpGenerationOnGeometryChange(confirmed, 1920, 1080, 1))
         assertTrue(VirtualDisplayManager.shouldBumpGenerationOnGeometryChange(confirmed, 1280, 720, 0))
     }
+
+    @Test
+    fun `resolveRenderFrameRate prefers displayInfo rate and falls back to display refreshRate`() {
+        assertEquals(60f, VirtualDisplayManager.resolveRenderFrameRate(60f, 30f), 0.001f)
+        assertEquals(90f, VirtualDisplayManager.resolveRenderFrameRate(-1f, 90f), 0.001f)
+        assertEquals(120f, VirtualDisplayManager.resolveRenderFrameRate(Float.NaN, 120f), 0.001f)
+        assertEquals(-1f, VirtualDisplayManager.resolveRenderFrameRate(0f, -1f), 0.001f)
+    }
 }
