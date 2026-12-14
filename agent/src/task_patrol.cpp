@@ -396,6 +396,64 @@ HorizonCoastCandidate evaluate_horizon_coast_candidate(const ImageView& bgr_fram
     return out;
 }
 
+// R20-A：急弯斜向高速推进时，旋转枢轴（角色脚底）真实地面总位移显著大于弧线投影；
+// 仅在前方无巨石阻挡、严格正前向 (dy >= 20px) 且高置信脚底位移/速度达标时豁免假停滞（L/R 严格对称）。
+bool is_oblique_foot_travel_progress(bool boulder_blocking_front,
+                                     int inliers,
+                                     double dx_1280,
+                                     double dy_1280,
+                                     double eff_dt) {
+    if (boulder_blocking_front || inliers < 12 || dy_1280 < 20.0 || eff_dt <= 1e-6) {
+        return false;
+    }
+    const double foot_travel = std::hypot(dx_1280, dy_1280);
+    const double foot_speed = foot_travel / eff_dt;
+    return foot_travel >= 90.0 && foot_speed >= 30.0;
+}
+
+// R20-B：低纹理平滑浅滩在误重按后可能 4.0s 内无 ORB 匹配；
+// 仅在开阔浅滩 (tidal_ratio >= 0.35)、无巨石/无地标告警/无摇杆空圈/非陆地静止，
+// 且重按后实测累计 >= 2 拍确认前向光流推进时才清除 post_reseat 熔断计时，其余场景 4.0s 底线零放松。
+bool should_clear_post_reseat_on_tidal_flow(bool on_tidal_flat,
+                                            double tidal_ratio,
+                                            bool boulder_blocking_front,
+                                            bool place_warned,
+                                            bool joy_vis_idle,
+                                            bool land_stationary,
+                                            int post_reseat_fwd_count,
+                                            double last_confirmed_fwd_progress_t,
+                                            double place_reseat_wall_t) {
+    return on_tidal_flat &&
+           (tidal_ratio >= 0.35) &&
+           !boulder_blocking_front &&
+           !place_warned &&
+           !joy_vis_idle &&
+           !land_stationary &&
+           (post_reseat_fwd_count >= 2) &&
+           (place_reseat_wall_t > 0.0) &&
+           (last_confirmed_fwd_progress_t > place_reseat_wall_t);
+}
+
+// R20-C：非码头浅滩凹湾轻绕的前走腿遇水安全停步 (GuardWalkStatus::Ocean) 时，
+// 仅当 !avoid_pier、处于浅滩、海面占比 >= 0.10 且前方无巨石死角（L/R 对称）才视作成功绕弯；
+// avoid_pier == true 的木码头绕桥路径 100% 保持原严审契约。
+bool should_accept_tidal_bypass_ocean_turn(bool avoid_pier,
+                                           const CoastalSceneSegment& sc,
+                                           const Close3DBoulderHit& b3d,
+                                           OceanSide side) {
+    if (avoid_pier || !sc.on_tidal_flat || sc.ocean.ocean_ratio < 0.10) {
+        return false;
+    }
+    const double inland_lane_walkable =
+        (side == OceanSide::Left) ? b3d.right_walkable : b3d.left_walkable;
+    const bool boulder_deadend =
+        b3d.detected ||
+        (b3d.area_px_720 >= 22000 && b3d.center_rock >= 0.20 && inland_lane_walkable < 0.18) ||
+        (b3d.area_px_720 >= 28000 && b3d.left_walkable < 0.18 && b3d.right_walkable < 0.18 &&
+         b3d.v_span >= 36.0);
+    return !boulder_deadend;
+}
+
 } // namespace detail
 
 namespace {
@@ -2160,7 +2218,7 @@ GuardWalkStatus walk_coastal_guarded(TaskContext& ctx,
     int idle_joy_streak = 0;
     bool idle_joy_reseated = false;
     Image prev_f;
-    while (elapsed < duration_s && !ctx.should_stop()) {
+    while ((duration_s - elapsed) > 1e-4 && !ctx.should_stop()) {
         const double seg = std::min(step_s, duration_s - elapsed);
         (void)stick.step_move(angle_rad, clamped_mag, seg, /*release_after=*/false);
         nav::record_kinematic_step(nav, angle_rad, clamped_mag, seg);
@@ -4042,6 +4100,27 @@ int try_inland_bypass_with_recovery(TaskContext& ctx,
         if (rf == GuardWalkStatus::Stopped || rf == GuardWalkStatus::OceanLost) {
             return abort_and_recover(hit_terrain_f);
         }
+        if (!avoid_pier && rf == GuardWalkStatus::Ocean && !ctx.should_stop()) {
+            // R20-C：非码头浅滩凹湾轻绕前走腿遇前方海面安全停步时，复抓 1 帧确认处于浅滩且无巨石死角，
+            // 保留当前内陆偏转角（跳过 unwind_yaw 与 return_seaward_after_bypass）直接交回巡海。
+            if (auto oc_cap = ctx.frames->capture(); oc_cap.ok() && !oc_cap.value.empty()) {
+                const ImageView oc_fv = oc_cap.value.view();
+                const CoastalSceneSegment sc_oc = segment_coastal_scene(oc_fv, seg_ai, ctx.mapper);
+                Image oc_steer = extend_ocean_with_surf(
+                    oc_fv, sc_oc.ocean.mask_small.view(), sc_oc.pier_mask_small.view());
+                if (oc_steer.empty()) {
+                    oc_steer = sc_oc.ocean.mask_small.clone();
+                }
+                oc_steer = coastal::CoastalContourTracker::apply_mobile_hud_mask(oc_steer.view(), ctx.mapper);
+                const Close3DBoulderHit oc_b3d =
+                    detect_close_3d_boulder_block(oc_fv, oc_steer.view(), sc_oc.pier_mask_small.view());
+                if (detail::should_accept_tidal_bypass_ocean_turn(avoid_pier, sc_oc, oc_b3d, side)) {
+                    detail::emit_info(
+                        ctx, "浅滩凹湾轻绕前走遇水安全收步，保留内陆偏转角直接交回巡海");
+                    return idx + 1;
+                }
+            }
+        }
         if (rf == GuardWalkStatus::Done) {
             unwind_yaw();
             if (ctx.should_stop()) return 0;
@@ -4113,6 +4192,24 @@ int try_inland_bypass_with_recovery(TaskContext& ctx,
 }
 
 } // namespace
+
+namespace detail {
+
+int run_inland_bypass_with_recovery_for_test(TaskContext& ctx,
+                                             VirtualJoystick& stick,
+                                             nav::NavSession& nav,
+                                             OceanSide side,
+                                             double desired_offset_px,
+                                             int max_stages,
+                                             double min_ocean_ratio,
+                                             const CoastalSegmenterAI* seg_ai,
+                                             bool continuous_sprint_active,
+                                             bool avoid_pier) {
+    return try_inland_bypass_with_recovery(ctx, stick, nav, side, desired_offset_px, max_stages,
+                                           min_ocean_ratio, seg_ai, continuous_sprint_active, avoid_pier);
+}
+
+} // namespace detail
 
 // ---- PetitCoastalFishing（2D 距离场等高线纯追踪 + 凹湾门控 + 远海返岸 + S-curve 掉头） ----
 
@@ -4386,6 +4483,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     bool joy_reseated_since_move = false;
     bool place_reseated_since_progress = false;
     double place_reseat_wall_t = -1e9;
+    int post_reseat_fwd_count = 0;
     int idle_joy_streak = 0;
     int idle_joy_reseat_streak = 0;
     double idle_joy_cooldown_until = -1e9;
@@ -4533,6 +4631,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         place_warned = false;
         place_reseated_since_progress = false;
         place_reseat_wall_t = -1e9;
+        post_reseat_fwd_count = 0;
         lost_coast_streak = 0;
         low_raw_ocean_ticks = 0;
         stall_ticks = 0;
@@ -5197,6 +5296,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     place_warned = false;
                     place_reseated_since_progress = false;
                     place_reseat_wall_t = -1e9;
+                    post_reseat_fwd_count = 0;
                     beach_guard_history.clear();
                     close_boulder_sec = 0.0;
                     boulder_miss_grace = 0;
@@ -5243,6 +5343,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     place_warned = false;
                     place_reseated_since_progress = false;
                     place_reseat_wall_t = -1e9;
+                    post_reseat_fwd_count = 0;
                     beach_guard_history.clear();
                     last_step_had_fwd_scroll = false;
                     progress_since_last_bg = false;
@@ -5278,6 +5379,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         progress_since_last_bg = false;
         place_reseated_since_progress = false;
         place_reseat_wall_t = -1e9;
+        post_reseat_fwd_count = 0;
         beach_guard_streak = 0;
         beach_guard_history.clear();
         turn_in_place_ticks = 0;
@@ -5294,6 +5396,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         place_warned = false;
         place_reseated_since_progress = false;
         place_reseat_wall_t = -1e9;
+        post_reseat_fwd_count = 0;
         last_place_sample_walk = walk_time_s;
         stall_grace_until = ctx.clock->now_s() + 1.5;
         last_confirmed_fwd_progress_t = ctx.clock->now_s();
@@ -8173,6 +8276,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             joy_reseated_since_move = false;
             place_reseated_since_progress = false;
             place_reseat_wall_t = -1e9;
+            post_reseat_fwd_count = 0;
             idle_joy_streak = 0;
             idle_joy_reseat_streak = 0;
             unconfirmed_walk_s = 0.0;
@@ -8233,6 +8337,13 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 idle_joy_streak = 0;
             }
 
+            const bool boulder_blocking_front =
+                b3d.detected ||
+                (b3d.area_px_720 >= 22000 && b3d.center_rock >= 0.20) ||
+                (b3d.area_px_720 >= 28000 && b3d.left_walkable < 0.18 && b3d.right_walkable < 0.18 &&
+                 b3d.v_span >= 36.0) ||
+                ((now - last_boulder_pressure_t) <= 6.5);
+
             if (!trigger_stall && commanded_walk &&
                 (place_history.empty() || (walk_time_s - last_place_sample_walk) >= 0.55 ||
                  (now - place_history.back().wall_time) >= 0.85)) {
@@ -8244,12 +8355,6 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 double stag_wall_dt = 0.0;
                 double stag_fwd_px = 0.0;
                 ShoreMatchResult stag_m{};
-                const bool boulder_blocking_front =
-                    b3d.detected ||
-                    (b3d.area_px_720 >= 22000 && b3d.center_rock >= 0.20) ||
-                    (b3d.area_px_720 >= 28000 && b3d.left_walkable < 0.18 && b3d.right_walkable < 0.18 &&
-                     b3d.v_span >= 36.0) ||
-                    ((now - last_boulder_pressure_t) <= 6.5);
                 for (const auto& old_s : place_history) {
                     const double dt_w = walk_time_s - old_s.walk_time;
                     const double dt_wall = now - old_s.wall_time;
@@ -8263,7 +8368,16 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     // 抬升墙钟权重至 0.80 并同步记录真实墙钟 stag_wall_dt，杜绝 0.55 系数把 6s A.4 墙钟红线迟滞至 11.4s。
                     const double eff_dt = std::max(0.6, std::max(dt_w, 0.80 * dt_wall));
                     const double rate = fwd_px / eff_dt;
-                    if (rate <= 24.0) {
+                    const double foot_travel = std::hypot(sm.dx_1280, sm.dy_1280);
+                    const double foot_speed = foot_travel / eff_dt;
+                    if (detail::is_oblique_foot_travel_progress(
+                            boulder_blocking_front, sm.inliers, sm.dx_1280, sm.dy_1280, eff_dt)) {
+                        found_real_progress = true;
+                        // 急弯斜向高速地面实移 (>=42px/s) 同等视为近期强推进，避免同拍短窗口弧线抵消误置 found_stagnant。
+                        if (dt_wall <= 4.0 && foot_speed >= 42.0) {
+                            strong_recent_progress = true;
+                        }
+                    } else if (rate <= 24.0) {
                         if (!found_stagnant) {
                             found_stagnant = true;
                             stag_dt = eff_dt;
@@ -8349,6 +8463,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                             joy_reseated_since_move = true;
                             place_reseated_since_progress = true;
                             place_reseat_wall_t = ctx.clock->now_s();
+                            post_reseat_fwd_count = 0;
                             joy_zero_shift_ticks = 0;
                             place_history.clear();
                             if (!reseat_frame.empty()) {
@@ -8375,6 +8490,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                             joy_reseated_since_move = false;
                             place_reseated_since_progress = false;
                             place_reseat_wall_t = -1e9;
+                            post_reseat_fwd_count = 0;
                             unconfirmed_walk_s = 0.0;
                             unconfirmed_post_reseat_s = 0.0;
                             unconfirmed_reseated = false;
@@ -8389,6 +8505,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     place_warned = false;
                     place_reseated_since_progress = false;
                     place_reseat_wall_t = -1e9;
+                    post_reseat_fwd_count = 0;
                     progress_since_last_bg = true;
                     last_confirmed_fwd_progress_t = now;
                     last_orb_real_progress_t = now;
@@ -8404,27 +8521,6 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         return (walk_time_s - item.walk_time) > 7.5 || (now - item.wall_time) > 9.5;
                     });
                     last_place_sample_walk = walk_time_s;
-                }
-            }
-
-            // post_reseat 无进展硬墙钟熔断：一旦经地标停滞执行了左摇杆重按 (place_reseated_since_progress==true)，
-            // 若此后真实墙钟 >=4.0s 内仍未检出任何一次 ORB 真实前向位移，绝不被浅滩拍岸白浪伪 mot/shift 无限豁免，
-            // 立即强制触发掉头脱困，死守总停滞 <8.0s！
-            if (!trigger_stall && commanded_walk && place_reseated_since_progress && place_reseat_wall_t > 0.0) {
-                const double post_reseat_wall_s = now - place_reseat_wall_t;
-                if (post_reseat_wall_s >= 4.0 && last_orb_real_progress_t < place_reseat_wall_t) {
-                    detail::emit_warn(
-                        ctx, "重按后墙钟 " +
-                                 std::to_string(static_cast<int>(std::lround(post_reseat_wall_s * 10.0)) / 10) + "." +
-                                 std::to_string(static_cast<int>(std::lround(post_reseat_wall_s * 10.0)) % 10) +
-                                 "s 仍无视觉地标真实前向推进（不受白浪伪运动豁免），强制触发绕障/掉头脱困……");
-                    joy_reseated_since_move = false;
-                    place_reseated_since_progress = false;
-                    place_reseat_wall_t = -1e9;
-                    unconfirmed_walk_s = 0.0;
-                    unconfirmed_post_reseat_s = 0.0;
-                    unconfirmed_reseated = false;
-                    trigger_stall = true;
                 }
             }
 
@@ -8491,7 +8587,26 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     unconfirmed_walk_s = 0.0;
                     unconfirmed_post_reseat_s = 0.0;
                     unconfirmed_reseated = false;
+                    // R20-B：低纹理平滑浅滩重按后，累计 >= 2 拍实测光流推进且无巨石/告警/空圈/静止时解除 4.0s ORB 盲熔断。
+                    if (place_reseated_since_progress && place_reseat_wall_t > 0.0 &&
+                        now > place_reseat_wall_t) {
+                        ++post_reseat_fwd_count;
+                        if (detail::should_clear_post_reseat_on_tidal_flow(
+                                scene.on_tidal_flat, scene.tidal_ratio, boulder_blocking_front,
+                                place_warned, joy_vis_idle, land_stationary,
+                                post_reseat_fwd_count, last_confirmed_fwd_progress_t,
+                                place_reseat_wall_t)) {
+                            place_reseated_since_progress = false;
+                            place_reseat_wall_t = -1e9;
+                            post_reseat_fwd_count = 0;
+                            PETIT_DBG_LOG(ctx, "[STALL] tidal_flat post_reseat cleared by confirmed optical flow");
+                        }
+                    }
                 } else if (commanded_walk) {
+                    if (place_reseated_since_progress &&
+                        (boulder_blocking_front || joy_vis_idle || land_stationary || place_warned)) {
+                        post_reseat_fwd_count = 0;
+                    }
                     if (positive_stall_evidence) {
                         if (unconfirmed_reseated) {
                             unconfirmed_post_reseat_s += motion_dt;
@@ -8629,6 +8744,28 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             } else if (prev_frame.empty()) {
                 prev_frame = cap.value.clone();
                 last_motion_t = now;
+            }
+
+            // post_reseat 无进展硬墙钟熔断：一旦经地标停滞执行了左摇杆重按 (place_reseated_since_progress==true)，
+            // 若此后真实墙钟 >=4.0s 内仍未检出任何一次 ORB 真实前向位移（且未获 R20-B 平滑浅滩连续光流豁免），
+            // 绝不被拍岸白浪伪 mot/shift 无限豁免，立即强制触发掉头脱困，死守总停滞 <8.0s！
+            if (!trigger_stall && commanded_walk && place_reseated_since_progress && place_reseat_wall_t > 0.0) {
+                const double post_reseat_wall_s = now - place_reseat_wall_t;
+                if (post_reseat_wall_s >= 4.0 && last_orb_real_progress_t < place_reseat_wall_t) {
+                    detail::emit_warn(
+                        ctx, "重按后墙钟 " +
+                                 std::to_string(static_cast<int>(std::lround(post_reseat_wall_s * 10.0)) / 10) + "." +
+                                 std::to_string(static_cast<int>(std::lround(post_reseat_wall_s * 10.0)) % 10) +
+                                 "s 仍无视觉地标真实前向推进（不受白浪伪运动豁免），强制触发绕障/掉头脱困……");
+                    joy_reseated_since_move = false;
+                    place_reseated_since_progress = false;
+                    place_reseat_wall_t = -1e9;
+                    post_reseat_fwd_count = 0;
+                    unconfirmed_walk_s = 0.0;
+                    unconfirmed_post_reseat_s = 0.0;
+                    unconfirmed_reseated = false;
+                    trigger_stall = true;
+                }
             }
         }
 

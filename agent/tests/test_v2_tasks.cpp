@@ -19,6 +19,7 @@
 #include "petit/coord_mapper.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/nav/nav_session.hpp"
 #include "petit/ort_session.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/resource_resolver.hpp"
@@ -52,6 +53,34 @@ petit::InlandNudgeBudget select_inland_nudge_budget_for_terrain(
 double compute_deep_bay_inland_carve_rad(petit::OceanSide side,
                                          double eff_bearing_deg,
                                          double ahead_corridor_water_ratio);
+bool is_oblique_foot_travel_progress(bool boulder_blocking_front,
+                                     int inliers,
+                                     double dx_1280,
+                                     double dy_1280,
+                                     double eff_dt);
+bool should_clear_post_reseat_on_tidal_flow(bool on_tidal_flat,
+                                            double tidal_ratio,
+                                            bool boulder_blocking_front,
+                                            bool place_warned,
+                                            bool joy_vis_idle,
+                                            bool land_stationary,
+                                            int post_reseat_fwd_count,
+                                            double last_confirmed_fwd_progress_t,
+                                            double place_reseat_wall_t);
+bool should_accept_tidal_bypass_ocean_turn(bool avoid_pier,
+                                           const petit::CoastalSceneSegment& sc,
+                                           const petit::Close3DBoulderHit& b3d,
+                                           petit::OceanSide side);
+int run_inland_bypass_with_recovery_for_test(petit::TaskContext& ctx,
+                                             petit::VirtualJoystick& stick,
+                                             petit::nav::NavSession& nav,
+                                             petit::OceanSide side,
+                                             double desired_offset_px,
+                                             int max_stages,
+                                             double min_ocean_ratio,
+                                             const petit::CoastalSegmenterAI* seg_ai,
+                                             bool continuous_sprint_active,
+                                             bool avoid_pier);
 } // namespace petit::detail
 
 namespace fs = std::filesystem;
@@ -5122,6 +5151,762 @@ PETIT_TEST(R19TidalFlatConcaveBayCarveAndNudgeBudgetLR) {
                     EXPECT_TRUE(carve <= -0.70);
                 }
             }
+        }
+    }
+}
+
+// 30. R20-A：脚底大位移斜行推进护栏（严格 L/R 对称）——急弯 dy=+50, dx=±156, dt=3.8s 不触发 place_stag，
+//     而顶墙缓慢滑行 dy=-13, dx=±61, dt=6.0s 必触发 hard=1 脱困。
+PETIT_TEST(R20ObliqueFootTravelProgressGuardLR) {
+    // (1) 白盒矩阵与 L/R 镜像对称核验
+    for (const double sign : {-1.0, 1.0}) {
+        // RT-3 Leg 5 L339 实机斜行数据：dy=+50, dx=±156, dt=3.8s -> hypot=163.8 >= 90, speed=43.1 >= 30
+        EXPECT_TRUE(petit::detail::is_oblique_foot_travel_progress(false, 14, sign * 156.0, 50.0, 3.8));
+        // 临界边界通过：dy=20, dx=±88, dt=3.0s -> hypot=90.24 >= 90, speed=30.08 >= 30, inliers=12
+        EXPECT_TRUE(petit::detail::is_oblique_foot_travel_progress(false, 12, sign * 88.0, 20.0, 3.0));
+        // 真实顶墙滑行严禁豁免：dy=-13, dx=±61, dt=6.0s -> speed=10.4
+        EXPECT_FALSE(petit::detail::is_oblique_foot_travel_progress(false, 18, sign * 61.0, -13.0, 6.0));
+        // dy <= 16 严禁豁免
+        EXPECT_FALSE(petit::detail::is_oblique_foot_travel_progress(false, 18, sign * 156.0, 16.0, 3.8));
+        // 巨石阻挡严禁豁免
+        EXPECT_FALSE(petit::detail::is_oblique_foot_travel_progress(true, 18, sign * 156.0, 50.0, 3.8));
+        // 内点不足 (<12) / 位移不足 (<90) / 速度不足 (<30) 严禁豁免
+        EXPECT_FALSE(petit::detail::is_oblique_foot_travel_progress(false, 11, sign * 156.0, 50.0, 3.8));
+        EXPECT_FALSE(petit::detail::is_oblique_foot_travel_progress(false, 16, sign * 80.0, 25.0, 2.0));
+        EXPECT_FALSE(petit::detail::is_oblique_foot_travel_progress(false, 16, sign * 100.0, 25.0, 4.0));
+    }
+
+    // (2) 实盘 run_coastal_fishing L/R 对称回放
+    const fs::path preset_720 = fs::path(PETIT_REPO_RESOURCE_DIR) / "presets" / "default_anchors.json";
+    EXPECT_TRUE(fs::is_regular_file(preset_720));
+
+    // 预渲染明亮暖沙滩 4 倍频连续底纹（V∈[196,246], R-B=34>22, S∈[35,45]：零巨石/零码头/零海面/零平色 BRIEF 翻转）
+    // + 离散小卵石地标（每块 <=400px 远低于 22k 巨石/3.5k 码头连通阈值，但提供强 Harris 角点与唯一局部邻域）。
+    petit::Image base_land(1280, 720, petit::PixelFormat::BGR24, 0);
+    auto hash_grid = [](int gx, int gy, int oct) noexcept -> double {
+        std::uint64_t h = static_cast<std::uint64_t>(gx) * 0x9E3779B97F4A7C15ULL ^
+                          static_cast<std::uint64_t>(gy) * 0xBF58476D1CE4E5B9ULL ^
+                          static_cast<std::uint64_t>(oct) * 0x94D049BB133111EBULL;
+        h ^= h >> 30;
+        h *= 0xBF58476D1CE4E5B9ULL;
+        h ^= h >> 27;
+        h *= 0x94D049BB133111EBULL;
+        h ^= h >> 31;
+        return static_cast<double>(h & 0xFFFFu) / 65535.0;
+    };
+    auto sample_octave = [&](int x, int y, int step, int oct) noexcept -> double {
+        const int gx = x / step;
+        const int gy = y / step;
+        const double fx = static_cast<double>(x - gx * step) / static_cast<double>(step);
+        const double fy = static_cast<double>(y - gy * step) / static_cast<double>(step);
+        const double v00 = hash_grid(gx, gy, oct);
+        const double v10 = hash_grid(gx + 1, gy, oct);
+        const double v01 = hash_grid(gx, gy + 1, oct);
+        const double v11 = hash_grid(gx + 1, gy + 1, oct);
+        return (v00 * (1.0 - fx) + v10 * fx) * (1.0 - fy) +
+               (v01 * (1.0 - fx) + v11 * fx) * fy;
+    };
+    for (int y = 0; y < 720; ++y) {
+        std::uint8_t* row = base_land.row(y);
+        for (int x = 0; x < 1280; ++x) {
+            const double n = 0.35 * sample_octave(x, y, 64, 1) +
+                             0.30 * sample_octave(x, y, 32, 2) +
+                             0.25 * sample_octave(x, y, 16, 3) +
+                             0.10 * sample_octave(x, y, 8, 4);
+            // 纯 4 倍频暖沙灰阶（bv∈[96,224], R-B=25>22 避开 neutral_rock，S<=53 避开木码头，raw_rock==0 避开暖棕巨石，
+            // 同时保持 128 级完整连续对比度供 Harris+rBRIEF 在 L/R 双侧稳锁高内点）。
+            const int bv = std::clamp(static_cast<int>(std::lround(96.0 + n * 128.0)), 96, 224);
+            row[x * 3 + 0] = static_cast<std::uint8_t>(bv);
+            row[x * 3 + 1] = static_cast<std::uint8_t>(bv + 13);
+            row[x * 3 + 2] = static_cast<std::uint8_t>(bv + 25);
+        }
+    }
+
+    auto make_transformed_shore = [&](petit::OceanSide side, const petit::CoordMapper& mapper,
+                                      double dx_shift, double dy_shift, double rot_deg, int shimmer_val,
+                                      int sea_end_px) {
+        petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+        const int shimmer = shimmer_val;
+        const std::uint8_t sea_b = static_cast<std::uint8_t>((shimmer >= 0) ? 200 : 176);
+        const std::uint8_t sea_g = static_cast<std::uint8_t>((shimmer >= 0) ? 128 : 104);
+
+        const double rad = rot_deg * petit::VirtualJoystick::kPi / 180.0;
+        const double cs = std::cos(rad);
+        const double sn = std::sin(rad);
+        constexpr double kPivotX = 640.0;
+        constexpr double kPivotY = 420.0;
+        const int sea_end = sea_end_px;
+        const int surf_end = sea_end + 10;
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* dst = img.row(y);
+            for (int x = 0; x < sea_end; ++x) {
+                dst[x * 3 + 0] = sea_b;
+                dst[x * 3 + 1] = sea_g;
+                dst[x * 3 + 2] = 20;
+            }
+            for (int x = sea_end; x < surf_end; ++x) {
+                dst[x * 3 + 0] = 232;
+                dst[x * 3 + 1] = 232;
+                dst[x * 3 + 2] = 226;
+            }
+            const double vy = static_cast<double>(y) - kPivotY - dy_shift;
+            for (int x = surf_end; x < 1280; ++x) {
+                const double vx = static_cast<double>(x) - kPivotX - dx_shift;
+                const double sx_f = kPivotX + (vx * cs + vy * sn);
+                const double sy_f = kPivotY + (-vx * sn + vy * cs);
+                const int x0 = static_cast<int>(std::floor(sx_f));
+                const int y0 = static_cast<int>(std::floor(sy_f));
+                if (x0 >= 0 && x0 + 1 < 1280 && y0 >= 0 && y0 + 1 < 720) {
+                    const double fx = sx_f - x0;
+                    const double fy = sy_f - y0;
+                    const std::uint8_t* r0 = base_land.row(y0);
+                    const std::uint8_t* r1 = base_land.row(y0 + 1);
+                    for (int c = 0; c < 3; ++c) {
+                        const double v00 = r0[x0 * 3 + c];
+                        const double v10 = r0[(x0 + 1) * 3 + c];
+                        const double v01 = r1[x0 * 3 + c];
+                        const double v11 = r1[(x0 + 1) * 3 + c];
+                        const double interp = (v00 * (1.0 - fx) + v10 * fx) * (1.0 - fy) +
+                                              (v01 * (1.0 - fx) + v11 * fx) * fy;
+                        dst[x * 3 + c] = static_cast<std::uint8_t>(
+                            std::clamp(static_cast<int>(std::lround(interp)) + shimmer, 0, 255));
+                    }
+                } else {
+                    dst[x * 3 + 0] = static_cast<std::uint8_t>(164 + shimmer);
+                    dst[x * 3 + 1] = static_cast<std::uint8_t>(184 + shimmer);
+                    dst[x * 3 + 2] = static_cast<std::uint8_t>(202 + shimmer);
+                }
+            }
+        }
+        if (side == petit::OceanSide::Right) {
+            img = r17_flip_h(img.view());
+        }
+        r17_draw_sprint_button(img, mapper.point("sprint_button"), mapper.scale(), false);
+        return img;
+    };
+
+    for (const petit::OceanSide side : {petit::OceanSide::Left, petit::OceanSide::Right}) {
+        // (2a) 急弯高速斜行：3.8s 累积 dx=+156(L)/-156(R), dy=+50, angle=+16°/-16° -> curved 被反向抵消 (<=14px/s)，
+        //      但脚底总位移 163.8px (43.1px/s) 由 R20-A 护栏放行，0 次 reseat / 0 次 stall / 0 次掉头。
+        {
+            FakeClock clock;
+            petit::CoordMapper mapper(1280, 720);
+            EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+            // 先直接核验 0s 与 3.8s 合成帧经真实 ORB 匹配确呈“curved 弧线抵消 (<=14px/s) + 脚底高速斜移 (>=30px/s)”
+            // 手机端左上 HUD 与左下摇杆固定在左侧、动作键在右下，故左海取 430px、右海取 335px 使双侧有效海面均 >=16% 且留足 156px 斜移窗口。
+            const int oblique_sea_w = (side == petit::OceanSide::Left) ? 430 : 250;
+            {
+                const petit::Image f0 = make_transformed_shore(side, mapper, 0.0, 0.0, 0.0, 6, oblique_sea_w);
+                const petit::Image f1 = make_transformed_shore(side, mapper, 156.0, 50.0, 14.0, -6, oblique_sea_w);
+                const auto sc0 = petit::segment_coastal_scene(f0.view(), nullptr, &mapper, false);
+                const auto sc1 = petit::segment_coastal_scene(f1.view(), nullptr, &mapper, false);
+                const auto feat0 = petit::extract_shore_features(f0.view(), sc0.ocean.mask_small.view());
+                const auto feat1 = petit::extract_shore_features(f1.view(), sc1.ocean.mask_small.view());
+                const auto sm = petit::match_shore_progress(feat0, feat1);
+                EXPECT_TRUE(sm.matched);
+                EXPECT_TRUE(sm.inliers >= 12);
+                const double curved_rate =
+                    petit::curved_forward_progress_px(sm.dx_1280, sm.dy_1280, sm.angle_deg) / 3.8;
+                EXPECT_TRUE(curved_rate <= 14.0);
+                EXPECT_TRUE(petit::detail::is_oblique_foot_travel_progress(
+                    false, sm.inliers, sm.dx_1280, sm.dy_1280, 3.8));
+            }
+
+            struct ObliqueSim {
+                int frames = 0;
+                double walk_start_t = -1.0;
+                bool saw_reseat = false;
+                bool saw_stall = false;
+                bool saw_turn_or_bypass = false;
+            } sim;
+
+            struct Touch final : public petit::ITouchBackend {
+                Touch(ObliqueSim& s, const FakeClock& c) : sim_(s), clk_(c) {}
+                bool touch_down(int ct, int, int, int) override {
+                    if (ct == petit::VirtualJoystick::kMoveContact && sim_.walk_start_t < 0.0) {
+                        sim_.walk_start_t = clk_.now_s();
+                    }
+                    return true;
+                }
+                bool touch_move(int, int, int, int) override { return true; }
+                bool touch_up(int) override { return true; }
+                bool click(int, int, int, int) override { return true; }
+                bool swipe(int, int, int, int, int, int, int) override { return true; }
+                ObliqueSim& sim_;
+                const FakeClock& clk_;
+            } tb(sim, clock);
+
+            petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            R17AlwaysIdleHud hud;
+            ScriptFrameSource frames{[&](int) {
+                ++sim.frames;
+                const double el = (sim.walk_start_t > 0.0) ? std::max(0.0, clock.now_s() - sim.walk_start_t) : 0.0;
+                // 按 3.8s -> dx=+156, dy=+50, rot=+14° 的恒定角/线速度连续推进（右海侧经水平镜像自动变为 -156/-14°）
+                const double t_clamped = std::min(el, 4.4);
+                const double dx_s = (156.0 / 3.8) * t_clamped;
+                const double dy_s = (50.0 / 3.8) * t_clamped;
+                const double rot_s = (14.0 / 3.8) * t_clamped;
+                const int bucket = static_cast<int>(std::floor(el / 0.36));
+                const int shim = (bucket % 2 == 0) ? 9 : -9;
+                return make_transformed_shore(side, mapper, dx_s, dy_s, rot_s, shim, oblique_sea_w);
+            }};
+
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.hud_probe = &hud;
+            ctx.log = [&](std::string_view l) {
+                if (l.find("视觉地标检出原地零推进") != std::string_view::npos) sim.saw_reseat = true;
+                if (l.find("视觉地标持续未前进") != std::string_view::npos) sim.saw_stall = true;
+                if (l.find("阶梯绕障受阻") != std::string_view::npos ||
+                    l.find("当前卡死不满足内陆轻绕预算") != std::string_view::npos ||
+                    l.find("海岸掉头完成") != std::string_view::npos) {
+                    sim.saw_turn_or_bypass = true;
+                }
+            };
+            ctx.is_stopping = [&]() {
+                return sim.frames >= 160 || (sim.walk_start_t > 0.0 && (clock.now_s() - sim.walk_start_t) >= 4.2);
+            };
+
+            petit::PatrolFishingConfig cfg{};
+            cfg.patrol_only = true;
+            cfg.use_map = false;
+            cfg.use_onnx = false;
+            cfg.auto_eat = false;
+            cfg.auto_claim_footprints = false;
+            cfg.continuous_sprint = false;
+            cfg.patrol_minutes = 2.0;
+            (void)petit::run_coastal_fishing(ctx, cfg);
+
+            EXPECT_TRUE(sim.walk_start_t > 0.0);
+            EXPECT_FALSE(sim.saw_reseat);
+            EXPECT_FALSE(sim.saw_stall);
+            EXPECT_FALSE(sim.saw_turn_or_bypass);
+            EXPECT_EQ(guard.active_count(), 0);
+        }
+
+        // (2b) 真实顶墙缓慢滑行：6.0s 仅 dx=±61, dy=-13 (speed=10.4px/s)，R20-A 严禁豁免，必触发 hard=1 脱困。
+        {
+            FakeClock clock;
+            petit::CoordMapper mapper(1280, 720);
+            EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+            // 岸线距角色 ~180px（低于原地向海转镜阈值），双侧均保持直行巡海并留足 61px 滑行 ORB 匹配窗口。
+            constexpr int slide_sea_w = 450;
+            {
+                const petit::Image f0 = make_transformed_shore(side, mapper, 0.0, 0.0, 0.0, 6, slide_sea_w);
+                const petit::Image f1 = make_transformed_shore(side, mapper, -61.0, -13.0, 0.0, -6, slide_sea_w);
+                const auto sc0 = petit::segment_coastal_scene(f0.view(), nullptr, &mapper, false);
+                const auto sc1 = petit::segment_coastal_scene(f1.view(), nullptr, &mapper, false);
+                const auto feat0 = petit::extract_shore_features(f0.view(), sc0.ocean.mask_small.view());
+                const auto feat1 = petit::extract_shore_features(f1.view(), sc1.ocean.mask_small.view());
+                const auto sm = petit::match_shore_progress(feat0, feat1);
+                EXPECT_TRUE(sm.matched);
+                EXPECT_FALSE(petit::detail::is_oblique_foot_travel_progress(
+                    false, sm.inliers, sm.dx_1280, sm.dy_1280, 6.0));
+            }
+
+            struct SlideSim {
+                int frames = 0;
+                double walk_start_t = -1.0;
+                bool saw_reseat = false;
+                bool saw_stall = false;
+                double first_hit_el = -1.0;
+            } sim;
+
+            struct Touch final : public petit::ITouchBackend {
+                Touch(SlideSim& s, const FakeClock& c) : sim_(s), clk_(c) {}
+                bool touch_down(int ct, int, int, int) override {
+                    if (ct == petit::VirtualJoystick::kMoveContact && sim_.walk_start_t < 0.0) {
+                        sim_.walk_start_t = clk_.now_s();
+                    }
+                    return true;
+                }
+                bool touch_move(int, int, int, int) override { return true; }
+                bool touch_up(int) override { return true; }
+                bool click(int, int, int, int) override { return true; }
+                bool swipe(int, int, int, int, int, int, int) override { return true; }
+                SlideSim& sim_;
+                const FakeClock& clk_;
+            } tb(sim, clock);
+
+            petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            R17AlwaysIdleHud hud;
+            ScriptFrameSource frames{[&](int) {
+                ++sim.frames;
+                const double el = (sim.walk_start_t > 0.0) ? std::max(0.0, clock.now_s() - sim.walk_start_t) : 0.0;
+                const double t_clamped = std::min(el, 6.5);
+                const double dx_s = -(61.0 / 6.0) * t_clamped;
+                const double dy_s = (-13.0 / 6.0) * t_clamped;
+                const int bucket = static_cast<int>(std::floor(el / 0.36));
+                const int shim = (bucket % 2 == 0) ? 9 : -9;
+                return make_transformed_shore(side, mapper, dx_s, dy_s, 0.0, shim, slide_sea_w);
+            }};
+
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.hud_probe = &hud;
+            ctx.log = [&](std::string_view l) {
+                if (l.find("视觉地标检出原地零推进") != std::string_view::npos) {
+                    sim.saw_reseat = true;
+                    if (sim.first_hit_el < 0.0 && sim.walk_start_t > 0.0) {
+                        sim.first_hit_el = clock.now_s() - sim.walk_start_t;
+                    }
+                }
+                if (l.find("视觉地标持续未前进") != std::string_view::npos) {
+                    sim.saw_stall = true;
+                    if (sim.first_hit_el < 0.0 && sim.walk_start_t > 0.0) {
+                        sim.first_hit_el = clock.now_s() - sim.walk_start_t;
+                    }
+                }
+            };
+            ctx.is_stopping = [&]() {
+                return sim.saw_stall || sim.frames >= 260 ||
+                       (sim.walk_start_t > 0.0 && (clock.now_s() - sim.walk_start_t) >= 8.5);
+            };
+
+            petit::PatrolFishingConfig cfg{};
+            cfg.patrol_only = true;
+            cfg.use_map = false;
+            cfg.use_onnx = false;
+            cfg.auto_eat = false;
+            cfg.auto_claim_footprints = false;
+            cfg.continuous_sprint = false;
+            cfg.patrol_minutes = 2.0;
+            (void)petit::run_coastal_fishing(ctx, cfg);
+
+            EXPECT_TRUE(sim.walk_start_t > 0.0);
+            EXPECT_TRUE(sim.saw_reseat || sim.saw_stall);
+            EXPECT_TRUE(sim.first_hit_el > 0.0 && sim.first_hit_el < 8.5);
+            EXPECT_EQ(guard.active_count(), 0);
+        }
+    }
+}
+
+// 31. R20-B：低纹理平滑浅滩 post_reseat 连续光流豁免（L/R 对称）——连续光流推进不被 4.0s ORB 盲熔断误杀，
+//     而浅滩真静止/非浅滩/巨石/空圈场景严格保留 4.0s 硬底线（<4.5s 必脱困）。
+PETIT_TEST(R20TidalFlatPostReseatOpticalFlowExemptionLR) {
+    // (1) 白盒门禁矩阵核验
+    EXPECT_TRUE(petit::detail::should_clear_post_reseat_on_tidal_flow(
+        /*on_tidal_flat=*/true, /*tidal_ratio=*/0.61, /*boulder=*/false, /*place_warned=*/false,
+        /*joy_vis_idle=*/false, /*land_stationary=*/false, /*count=*/2, /*last_fwd=*/22.0, /*reseat_t=*/20.0));
+    // 逐项破坏任一前提 -> 严禁清除
+    EXPECT_FALSE(petit::detail::should_clear_post_reseat_on_tidal_flow(
+        false, 0.61, false, false, false, false, 2, 22.0, 20.0));
+    EXPECT_FALSE(petit::detail::should_clear_post_reseat_on_tidal_flow(
+        true, 0.34, false, false, false, false, 2, 22.0, 20.0));
+    EXPECT_FALSE(petit::detail::should_clear_post_reseat_on_tidal_flow(
+        true, 0.61, true, false, false, false, 2, 22.0, 20.0));
+    EXPECT_FALSE(petit::detail::should_clear_post_reseat_on_tidal_flow(
+        true, 0.61, false, true, false, false, 2, 22.0, 20.0));
+    EXPECT_FALSE(petit::detail::should_clear_post_reseat_on_tidal_flow(
+        true, 0.61, false, false, true, false, 2, 22.0, 20.0));
+    EXPECT_FALSE(petit::detail::should_clear_post_reseat_on_tidal_flow(
+        true, 0.61, false, false, false, true, 2, 22.0, 20.0));
+    EXPECT_FALSE(petit::detail::should_clear_post_reseat_on_tidal_flow(
+        true, 0.61, false, false, false, false, 1, 22.0, 20.0));
+    EXPECT_FALSE(petit::detail::should_clear_post_reseat_on_tidal_flow(
+        true, 0.61, false, false, false, false, 2, 20.0, 20.0));
+
+    // (2) 实盘 run_coastal_fishing L/R 对称回放：先静态地标触发重按，随后切入低纹理亮绿浅滩
+    const fs::path preset_720 = fs::path(PETIT_REPO_RESOURCE_DIR) / "presets" / "default_anchors.json";
+    EXPECT_TRUE(fs::is_regular_file(preset_720));
+
+    struct Mark { int x, y, w, h; std::uint8_t b, g, r; };
+    static constexpr Mark kStaticMarks[] = {
+        {640, 155, 38, 28, 76, 94, 118},  {725, 190, 50, 32, 62, 80, 104},
+        {815, 150, 32, 40, 88, 106, 130}, {895, 198, 52, 28, 56, 74, 98},
+        {665, 255, 44, 34, 70, 88, 112},  {760, 272, 30, 26, 94, 112, 136},
+        {845, 248, 46, 36, 60, 78, 102},  {930, 260, 34, 42, 82, 100, 124},
+        {635, 338, 50, 30, 66, 84, 108},  {730, 355, 38, 34, 90, 108, 132},
+        {820, 335, 32, 42, 54, 72, 96},   {905, 348, 44, 28, 74, 92, 116},
+        {675, 425, 40, 32, 80, 98, 122},  {780, 438, 52, 26, 64, 82, 106},
+    };
+
+    auto make_static_landmark_frame = [&](petit::OceanSide side, const petit::CoordMapper& mapper, int f) {
+        petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+        const int shimmer = (f % 2 == 0) ? 10 : -10;
+        img.fill_bgr(static_cast<std::uint8_t>(164 + shimmer), static_cast<std::uint8_t>(184 + shimmer),
+                     static_cast<std::uint8_t>(202 + shimmer));
+        img.fill_rect_bgr({0, 0, 500, 720}, static_cast<std::uint8_t>((f % 2 == 0) ? 200 : 172),
+                          static_cast<std::uint8_t>((f % 2 == 0) ? 130 : 100), 20);
+        img.fill_rect_bgr({500, 0, 70, 720}, 230, 230, 224);
+        for (const auto& mk : kStaticMarks) {
+            img.fill_rect_bgr({mk.x, mk.y, mk.w, mk.h}, mk.b, mk.g, mk.r);
+            img.fill_rect_bgr({mk.x + 6, mk.y + 5, mk.w / 3, mk.h / 3},
+                              static_cast<std::uint8_t>(std::min(255, mk.b + 48)),
+                              static_cast<std::uint8_t>(std::min(255, mk.g + 48)),
+                              static_cast<std::uint8_t>(std::min(255, mk.r + 48)));
+        }
+        if (side == petit::OceanSide::Right) img = r17_flip_h(img.view());
+        r17_draw_sprint_button(img, mapper.point("sprint_button"), mapper.scale(), false);
+        return img;
+    };
+
+    // 低纹理亮绿海葵浅滩（全屏平滑绿松石浅水，无尖锐 ORB 角点）；scrolling==true 时沿纵向下滚柔和水平波纹。
+    auto make_smooth_tidal_frame = [&](petit::OceanSide side, const petit::CoordMapper& mapper,
+                                       double phase_y, bool scrolling, int f) {
+        petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+        const std::uint8_t sea_b = static_cast<std::uint8_t>((f % 2 == 0) ? 200 : 182);
+        const std::uint8_t sea_g = static_cast<std::uint8_t>((f % 2 == 0) ? 126 : 112);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = img.row(y);
+            // 左段 x < 340 为连通深海，右段 x >= 340 为平滑亮翠绿浅滩 (on_tidal_flat=true, tidal_ratio>=0.55)
+            const double wave = scrolling
+                                    ? std::sin((static_cast<double>(y) - phase_y) * (2.0 * petit::VirtualJoystick::kPi / 84.0)) * 22.0
+                                    : 0.0;
+            const std::uint8_t tb = static_cast<std::uint8_t>(std::clamp(145.0 + wave * 0.7, 115.0, 175.0));
+            const std::uint8_t tg = static_cast<std::uint8_t>(std::clamp(178.0 + wave, 145.0, 215.0));
+            const std::uint8_t tr = static_cast<std::uint8_t>(std::clamp(44.0 + wave * 0.3, 28.0, 62.0));
+            for (int x = 0; x < 340; ++x) {
+                row[x * 3 + 0] = sea_b;
+                row[x * 3 + 1] = sea_g;
+                row[x * 3 + 2] = 20;
+            }
+            for (int x = 340; x < 1280; ++x) {
+                row[x * 3 + 0] = tb;
+                row[x * 3 + 1] = tg;
+                row[x * 3 + 2] = tr;
+            }
+        }
+        if (side == petit::OceanSide::Right) img = r17_flip_h(img.view());
+        r17_draw_sprint_button(img, mapper.point("sprint_button"), mapper.scale(), false);
+        return img;
+    };
+
+    for (const petit::OceanSide side : {petit::OceanSide::Left, petit::OceanSide::Right}) {
+        // (2a) 重按后平滑浅滩持续光流前向推进：跨过 4.0s 窗口不被 post_reseat 盲熔断误杀
+        {
+            FakeClock clock;
+            petit::CoordMapper mapper(1280, 720);
+            EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+            // 预验证平滑浅滩帧确实满足 on_tidal_flat && tidal_ratio>=0.35 且无 ORB 匹配（证明仅靠 R20-B 光流豁免免于 4.0s 盲熔断）
+            {
+                const petit::Image tf0 = make_smooth_tidal_frame(side, mapper, 0.0, true, 0);
+                const petit::Image tf1 = make_smooth_tidal_frame(side, mapper, 90.0, true, 1);
+                const auto sc0 = petit::segment_coastal_scene(tf0.view(), nullptr, &mapper, false);
+                const auto sc1 = petit::segment_coastal_scene(tf1.view(), nullptr, &mapper, false);
+                EXPECT_TRUE(sc0.on_tidal_flat && sc0.tidal_ratio >= 0.35);
+                const auto feat0 = petit::extract_shore_features(tf0.view(), sc0.ocean.mask_small.view());
+                const auto feat1 = petit::extract_shore_features(tf1.view(), sc1.ocean.mask_small.view());
+                const auto sm = petit::match_shore_progress(feat0, feat1);
+                EXPECT_FALSE(sm.matched);
+            }
+
+            struct FlowSim {
+                int frames = 0;
+                double reseat_t = -1.0;
+                bool saw_post_reseat_trip = false;
+                bool saw_turnaround_or_bypass = false;
+            } sim;
+
+            MockTouch tb;
+            petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            R17AlwaysIdleHud hud;
+            ScriptFrameSource frames{[&](int) {
+                const int f = sim.frames++;
+                if (sim.reseat_t < 0.0) {
+                    return make_static_landmark_frame(side, mapper, f);
+                }
+                const double post_el = std::max(0.0, clock.now_s() - sim.reseat_t);
+                return make_smooth_tidal_frame(side, mapper, post_el * 36.0, /*scrolling=*/true, f);
+            }};
+
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.hud_probe = &hud;
+            ctx.log = [&](std::string_view l) {
+                if (l.find("视觉地标检出原地零推进") != std::string_view::npos && sim.reseat_t < 0.0) {
+                    sim.reseat_t = clock.now_s();
+                }
+                if (l.find("仍无视觉地标真实前向推进") != std::string_view::npos) {
+                    sim.saw_post_reseat_trip = true;
+                }
+                if (l.find("阶梯绕障受阻") != std::string_view::npos ||
+                    l.find("当前卡死不满足内陆轻绕预算") != std::string_view::npos ||
+                    l.find("阶梯内陆绕障成功") != std::string_view::npos) {
+                    sim.saw_turnaround_or_bypass = true;
+                }
+            };
+            ctx.is_stopping = [&]() {
+                return sim.frames >= 260 ||
+                       (sim.reseat_t > 0.0 && (clock.now_s() - sim.reseat_t) >= 5.2);
+            };
+
+            petit::PatrolFishingConfig cfg{};
+            cfg.patrol_only = true;
+            cfg.use_map = false;
+            cfg.use_onnx = false;
+            cfg.auto_eat = false;
+            cfg.auto_claim_footprints = false;
+            cfg.continuous_sprint = false;
+            cfg.patrol_minutes = 2.0;
+            (void)petit::run_coastal_fishing(ctx, cfg);
+
+            EXPECT_TRUE(sim.reseat_t > 0.0);
+            EXPECT_TRUE((clock.now_s() - sim.reseat_t) >= 5.0);
+            EXPECT_FALSE(sim.saw_post_reseat_trip);
+            EXPECT_FALSE(sim.saw_turnaround_or_bypass);
+            EXPECT_EQ(guard.active_count(), 0);
+        }
+
+        // (2b) 重按后同一低纹理浅滩真静止（仅海面与浅滩原地波光微闪，sdy==0 零推进）：
+        //      必须严格触发 4.0s post_reseat 硬熔断并在 <4.5s 内脱困，零放松。
+        {
+            FakeClock clock;
+            petit::CoordMapper mapper(1280, 720);
+            EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+            struct StillSim {
+                int frames = 0;
+                double reseat_t = -1.0;
+                double escape_after_reseat = -1.0;
+                double reported_post_reseat_s = -1.0;
+                bool saw_post_reseat_trip = false;
+            } sim;
+
+            MockTouch tb;
+            petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            R17AlwaysIdleHud hud;
+            ScriptFrameSource frames{[&](int) {
+                const int f = sim.frames++;
+                if (sim.reseat_t < 0.0) {
+                    return make_static_landmark_frame(side, mapper, f);
+                }
+                // 静止低纹理浅滩：仅随时间窗交替原地波光微闪 (sdy==0, land_mad>4, mot>4，避免被 land_stationary 提前切走)，
+                // 专测 post_reseat 4.0s 墙钟硬熔断绝不被原地浅滩反光豁免。
+                petit::Image img = make_smooth_tidal_frame(side, mapper, 0.0, /*scrolling=*/false, f);
+                const double post_el = std::max(0.0, clock.now_s() - sim.reseat_t);
+                const int bucket = static_cast<int>(std::floor(post_el / 0.36));
+                const int flicker = (bucket % 2 == 0) ? 9 : -9;
+                for (int y = 0; y < 720; ++y) {
+                    std::uint8_t* row = img.row(y);
+                    for (int x = 0; x < 1280; ++x) {
+                        row[x * 3 + 0] = static_cast<std::uint8_t>(std::clamp(static_cast<int>(row[x * 3 + 0]) + flicker, 0, 255));
+                        row[x * 3 + 1] = static_cast<std::uint8_t>(std::clamp(static_cast<int>(row[x * 3 + 1]) + flicker, 0, 255));
+                    }
+                }
+                return img;
+            }};
+
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.hud_probe = &hud;
+            ctx.log = [&](std::string_view l) {
+                if (l.find("视觉地标检出原地零推进") != std::string_view::npos && sim.reseat_t < 0.0) {
+                    sim.reseat_t = clock.now_s();
+                }
+                if (sim.reseat_t > 0.0 && l.find("仍无视觉地标真实前向推进") != std::string_view::npos) {
+                    sim.saw_post_reseat_trip = true;
+                    const std::string_view key = "重按后墙钟 ";
+                    const auto pos = l.find(key);
+                    if (pos != std::string_view::npos) {
+                        sim.reported_post_reseat_s = std::atof(std::string(l.substr(pos + key.size())).c_str());
+                    }
+                    if (sim.escape_after_reseat < 0.0) {
+                        sim.escape_after_reseat = clock.now_s() - sim.reseat_t;
+                    }
+                }
+                if (sim.reseat_t > 0.0 && sim.escape_after_reseat < 0.0 &&
+                    (l.find("阶梯绕障受阻") != std::string_view::npos ||
+                     l.find("当前卡死不满足内陆轻绕预算") != std::string_view::npos ||
+                     l.find("阶梯内陆绕障成功") != std::string_view::npos ||
+                     l.find("海岸掉头完成") != std::string_view::npos ||
+                     l.find("仍无有效前向推进") != std::string_view::npos ||
+                     l.find("视觉地标持续未前进") != std::string_view::npos)) {
+                    sim.escape_after_reseat = clock.now_s() - sim.reseat_t;
+                }
+            };
+            ctx.is_stopping = [&]() {
+                return sim.escape_after_reseat >= 0.0 || sim.frames >= 320 ||
+                       (sim.reseat_t > 0.0 && (clock.now_s() - sim.reseat_t) >= 7.0);
+            };
+
+            petit::PatrolFishingConfig cfg{};
+            cfg.patrol_only = true;
+            cfg.use_map = false;
+            cfg.use_onnx = false;
+            cfg.auto_eat = false;
+            cfg.auto_claim_footprints = false;
+            cfg.continuous_sprint = false;
+            cfg.patrol_minutes = 2.0;
+            (void)petit::run_coastal_fishing(ctx, cfg);
+
+            EXPECT_TRUE(sim.reseat_t > 0.0);
+            EXPECT_TRUE(sim.saw_post_reseat_trip);
+            EXPECT_TRUE(sim.reported_post_reseat_s >= 4.0 && sim.reported_post_reseat_s < 4.5);
+            EXPECT_TRUE(sim.escape_after_reseat >= 3.9 && sim.escape_after_reseat < 4.9);
+            EXPECT_EQ(guard.active_count(), 0);
+        }
+    }
+}
+
+// 32. R20-C：非码头浅滩轻绕前走遇 GuardWalkStatus::Ocean 直接保留内陆偏转角返回成功 1（L/R 对称），
+//     而 avoid_pier == true 木码头绕桥路径 100% 保持严审返回 0。
+PETIT_TEST(R20TidalBypassOceanTurnAcceptAndPierStrictLR) {
+    // (1) 白盒判定与 L/R 对称核验
+    {
+        petit::CoastalSceneSegment sc{};
+        sc.on_tidal_flat = true;
+        sc.ocean.ocean_ratio = 0.22;
+        petit::Close3DBoulderHit clear_b3d{};
+        clear_b3d.left_walkable = 0.60;
+        clear_b3d.right_walkable = 0.60;
+
+        for (const petit::OceanSide side : {petit::OceanSide::Left, petit::OceanSide::Right}) {
+            EXPECT_TRUE(petit::detail::should_accept_tidal_bypass_ocean_turn(false, sc, clear_b3d, side));
+            // avoid_pier == true 严禁走 R20-C
+            EXPECT_FALSE(petit::detail::should_accept_tidal_bypass_ocean_turn(true, sc, clear_b3d, side));
+
+            // 非浅滩或低海面占比严禁接受
+            petit::CoastalSceneSegment non_tidal = sc;
+            non_tidal.on_tidal_flat = false;
+            EXPECT_FALSE(petit::detail::should_accept_tidal_bypass_ocean_turn(false, non_tidal, clear_b3d, side));
+            petit::CoastalSceneSegment low_oc = sc;
+            low_oc.ocean.ocean_ratio = 0.09;
+            EXPECT_FALSE(petit::detail::should_accept_tidal_bypass_ocean_turn(false, low_oc, clear_b3d, side));
+
+            // 巨石死角（detected / 内陆侧封堵 / 双侧高对比封堵）严禁接受
+            petit::Close3DBoulderHit det_b = clear_b3d;
+            det_b.detected = true;
+            EXPECT_FALSE(petit::detail::should_accept_tidal_bypass_ocean_turn(false, sc, det_b, side));
+
+            petit::Close3DBoulderHit inland_blocked = clear_b3d;
+            inland_blocked.area_px_720 = 24000;
+            inland_blocked.center_rock = 0.25;
+            if (side == petit::OceanSide::Left) inland_blocked.right_walkable = 0.10;
+            else inland_blocked.left_walkable = 0.10;
+            EXPECT_FALSE(petit::detail::should_accept_tidal_bypass_ocean_turn(false, sc, inland_blocked, side));
+
+            petit::Close3DBoulderHit both_blocked = clear_b3d;
+            both_blocked.area_px_720 = 30000;
+            both_blocked.left_walkable = 0.10;
+            both_blocked.right_walkable = 0.10;
+            both_blocked.v_span = 40.0;
+            EXPECT_FALSE(petit::detail::should_accept_tidal_bypass_ocean_turn(false, sc, both_blocked, side));
+        }
+    }
+
+    // (2) 实盘 try_inland_bypass_with_recovery 双侧回归：前走腿命中 GuardWalkStatus::Ocean
+    const fs::path preset_720 = fs::path(PETIT_REPO_RESOURCE_DIR) / "presets" / "default_anchors.json";
+    EXPECT_TRUE(fs::is_regular_file(preset_720));
+
+    auto make_tidal_bay_frame = [&](petit::OceanSide side, bool front_ocean_bay, int f) {
+        petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+        const int delta = (f % 2 == 0) ? 10 : -10;
+        const std::uint8_t tb = static_cast<std::uint8_t>(145 + delta);
+        const std::uint8_t tg = static_cast<std::uint8_t>(178 + delta);
+        const std::uint8_t tr = 44;
+        // 整屏铺开阔亮翠绿海葵浅滩（保证 on_tidal_flat=true && tidal_ratio>=0.40）
+        img.fill_bgr(tb, tg, tr);
+        // 海侧深海带（保证 ocean_ratio >= 0.18）
+        img.fill_rect_bgr({0, 0, 320, 720}, 200, 126, 20);
+        if (front_ocean_bay) {
+            // 前走腿阶段：正前方中上走廊出现深海凹湾（ahead_corridor_water_ratio >= 0.35 >= 0.22），
+            // 触发 walk_coastal_guarded(..., stop_on_front_ocean=true) 返回 GuardWalkStatus::Ocean。
+            img.fill_rect_bgr({0, 0, 920, 310}, 200, 126, 20);
+        }
+        if (side == petit::OceanSide::Right) {
+            img = r17_flip_h(img.view());
+        }
+        return img;
+    };
+
+    for (const petit::OceanSide side : {petit::OceanSide::Left, petit::OceanSide::Right}) {
+        for (const bool avoid_pier : {false, true}) {
+            FakeClock clock;
+            petit::CoordMapper mapper(1280, 720);
+            EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+            struct CamTouch final : public petit::ITouchBackend {
+                int cam_drags = 0;
+                double net_cam_dx = 0.0;
+                bool cam_down = false;
+                int cam_x0 = 0;
+                int cam_x_last = 0;
+                bool touch_down(int ct, int x, int, int) override {
+                    if (ct == petit::VirtualJoystick::kCameraContact) {
+                        cam_down = true;
+                        cam_x0 = x;
+                        cam_x_last = x;
+                    }
+                    return true;
+                }
+                bool touch_move(int ct, int x, int, int) override {
+                    if (ct == petit::VirtualJoystick::kCameraContact && cam_down) {
+                        cam_x_last = x;
+                    }
+                    return true;
+                }
+                bool touch_up(int ct) override {
+                    if (ct == petit::VirtualJoystick::kCameraContact && cam_down) {
+                        net_cam_dx += static_cast<double>(cam_x_last - cam_x0);
+                        ++cam_drags;
+                        cam_down = false;
+                    }
+                    return true;
+                }
+                bool click(int, int, int, int) override { return true; }
+                bool swipe(int x1, int, int x2, int, int, int, int) override {
+                    net_cam_dx += static_cast<double>(x2 - x1);
+                    ++cam_drags;
+                    return true;
+                }
+            } tb;
+
+            int frame_idx = 0;
+            ScriptFrameSource frames{[&](int) {
+                const int f = frame_idx++;
+                // 内陆相机偏转 (drag_camera ±55px) 完成后即进入前走腿，此时呈现正前方浅滩凹湾海面
+                return make_tidal_bay_frame(side, /*front_ocean_bay=*/(tb.cam_drags >= 1), f);
+            }};
+
+            petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.is_stopping = [&]() { return frame_idx >= 120; };
+
+            petit::VirtualJoystick stick(guard, mapper, clock);
+            petit::nav::NavSession nav{};
+            const int ret = petit::detail::run_inland_bypass_with_recovery_for_test(
+                ctx, stick, nav, side, /*desired_offset_px=*/55.0, /*max_stages=*/1,
+                /*min_ocean_ratio=*/0.04, /*seg_ai=*/nullptr, /*continuous_sprint_active=*/false,
+                avoid_pier);
+
+            EXPECT_TRUE(frame_idx < 120);
+
+            if (!avoid_pier) {
+                EXPECT_EQ(ret, 1);
+                // 跳过 unwind_yaw，保留内陆偏转角 (+55px for Left / -55px for Right)
+                EXPECT_EQ(tb.cam_drags, 1);
+                if (side == petit::OceanSide::Left) {
+                    EXPECT_TRUE(tb.net_cam_dx >= 45.0);
+                } else {
+                    EXPECT_TRUE(tb.net_cam_dx <= -45.0);
+                }
+            } else {
+                // avoid_pier == true 严禁误走 R20-C，必须按原严审中止回正并返回 0
+                EXPECT_EQ(ret, 0);
+                EXPECT_TRUE(tb.cam_drags >= 2);
+                EXPECT_TRUE(std::abs(tb.net_cam_dx) <= 5.0);
+            }
+            EXPECT_EQ(guard.active_count(), 0);
         }
     }
 }
