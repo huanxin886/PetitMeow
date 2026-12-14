@@ -12,15 +12,16 @@
 
 说明:
   - release 产物是 zip（`MAA-android-<arch>-<tag>.zip`），.so 在压缩包的 bin/ 下
-  - libc++_shared.so 保留上游那份：MaaFramework 各 so 都链接它
-  - bin/plugins/ 是 MaaPluginDemo 的示例插件，默认不打包，要的话加 --with-plugins
-  - 目标目录和产物一致时跳过；否则先解到暂存目录，再整体换掉旧目录，不残留上个版本的 .so
-  - 下载先写 .part，下完整了才改名，缓存里不会留下残缺的 zip
+  - 默认排除 libc++_shared.so（使用 NDK 侧配置）；bin/plugins/ 示例插件默认不打包，要的话加 --with-plugins
+  - 下载先写 .part，校验字节长度、GitHub Release SHA-256 digest（若有）及 zip CRC32 完整性后才落盘
+  - 目标目录按逐文件 SHA-256 精确比对一致才跳过；否则将全部目标 ABI 统一解压暂存并复核 SHA-256 后，
+    同卷两阶段原子切换，任意 ABI 失败时自动回滚已切换目录，绝不留下跨 ABI 半新半旧状态
   - 低于 MIN_VERSION 的 release 拒绝下载，缓存里的旧版本产物铺开时跳过
   - 代理读 http_proxy / https_proxy；只设了 ALL_PROXY 时用它补上
 """
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -29,13 +30,16 @@ import shutil
 import sys
 import urllib.error
 import urllib.request
+import uuid
 import zipfile
 from pathlib import Path
 
-# Windows 控制台编码
+# Windows 控制台编码（使用 reconfigure 避免 import 测试时破坏 sys.stdout）
 if sys.platform == "win32":
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
-    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 DEFAULT_GITHUB_REPO = "MaaXYZ/MaaFramework"
 API_BASE = f"https://api.github.com/repos/{DEFAULT_GITHUB_REPO}"
@@ -46,9 +50,7 @@ ABI_MAP = {
     "android-x86_64": "x86_64",
 }
 
-# 默认不排除任何 so
-# 特别注意 libc++_shared.so：MaaFramework 的各个 so 都动态链接它，且是上游那套 NDK 编的；
-# 换成本地 NDK 的那份等于同进程混两套 libc++。bridge 侧改用 c++_static，不参与竞争
+# 排除上游 libc++_shared.so，与本仓库 NDK 构建配置保持一致
 EXCLUDE_SO: set[str] = {"libc++_shared.so"}
 
 # 示例插件，默认不打包
@@ -58,7 +60,7 @@ JNILIBS_DIR = "app/src/main/jniLibs"
 CACHE_DIR = ".maa-cache"
 VERSION_FILE = ".maafwversion"
 
-# 缺了这些库 native 侧起不来，铺完校验一遍
+# 缺了这些库 native 侧起不来，暂存阶段即硬校验拦截
 REQUIRED_SO = {
     "libMaaFramework.so",
     "libMaaUtils.so",
@@ -67,6 +69,7 @@ REQUIRED_SO = {
 
 # MAA-android-aarch64-v4.5.0.zip / MAA-android-x86_64-v4.5.0-beta.1.zip
 ZIP_VERSION_RE = re.compile(r"-android-(?:aarch64|x86_64)-(v[0-9A-Za-z.\-+]+)\.zip$")
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 # 外壳支持的最低 MaaFramework 版本；bridge 无条件读 TouchArgs.contact（#1447，v5.13.0-beta.3 起），
 # 更旧的产物不会报错，只会让多指静默退化成单指
@@ -97,6 +100,54 @@ def is_supported_version(tag: str) -> bool:
 
 def get_project_root() -> Path:
     return Path(__file__).resolve().parent.parent
+
+
+def parse_sha256_digest(raw: object) -> str | None:
+    """解析 GitHub Release asset 的 digest 字段（如 `sha256:<64-hex>`）或裸 64 位 hex。"""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip().lower()
+    if text.startswith("sha256:"):
+        text = text[len("sha256:"):].strip()
+    return text if SHA256_HEX_RE.fullmatch(text) else None
+
+
+def compute_file_sha256(path: Path) -> str:
+    """流式计算本地文件 SHA-256 小写十六进制摘要。"""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_archive_integrity(
+    archive: Path,
+    *,
+    expected_size: int | None = None,
+    expected_sha256: str | None = None,
+) -> tuple[bool, str]:
+    """校验压缩包存在性、字节数、预期 SHA-256（若有）与 zip CRC32 完整性。"""
+    if not archive.is_file():
+        return False, "文件不存在"
+    actual_size = archive.stat().st_size
+    if expected_size is not None and actual_size != expected_size:
+        return False, f"文件大小不匹配（实际 {actual_size}，期望 {expected_size}）"
+    if expected_sha256:
+        actual_sha = compute_file_sha256(archive)
+        if actual_sha != expected_sha256.lower():
+            return False, f"SHA-256 不匹配（实际 {actual_sha[:12]}...，期望 {expected_sha256[:12]}...）"
+    try:
+        with zipfile.ZipFile(archive) as zf:
+            bad_member = zf.testzip()
+            if bad_member is not None:
+                return False, f"zip 内部条目 CRC32 损坏：{bad_member}"
+    except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
+        return False, f"zip 校验失败：{exc}"
+    return True, "ok"
 
 
 def _request(url: str, accept: str, with_auth: bool, token: str | None):
@@ -172,7 +223,14 @@ def fetch_json(url: str) -> dict:
         raise
 
 
-def download_file(url: str, dest: Path):
+def download_file(
+    url: str,
+    dest: Path,
+    *,
+    expected_size: int | None = None,
+    expected_sha256: str | None = None,
+) -> str:
+    """下载文件到 `.part`，校验长度、可选 SHA-256 及 zip CRC32 完整性后再原子改名落盘。"""
     print(f"  [DOWNLOAD] {dest.name}")
     token = os.environ.get("GITHUB_TOKEN")
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -193,28 +251,52 @@ def download_file(url: str, dest: Path):
         else:
             _print_rate_limit_hint(e, token_configured=bool(token))
             raise
-    part = dest.with_name(dest.name + ".part")
-    with resp_ctx as resp:
-        total = int(resp.headers.get("Content-Length", 0))
-        downloaded = 0
-        with open(part, "wb") as f:
-            while True:
-                chunk = resp.read(1024 * 1024)
-                if not chunk:
-                    break
-                f.write(chunk)
-                downloaded += len(chunk)
-                if total > 0:
-                    pct = downloaded * 100 // total
-                    print(
-                        f"\r    {downloaded / (1024 * 1024):.1f}/{total / (1024 * 1024):.1f} MB ({pct}%)",
-                        end="",
-                        flush=True,
-                    )
-        print()
-    if total and downloaded != total:
-        raise OSError(f"{dest.name} 下载不完整：{downloaded}/{total} 字节")
-    part.replace(dest)
+
+    part = dest.with_name(f"{dest.name}.{os.getpid()}.part")
+    hasher = hashlib.sha256()
+    try:
+        with resp_ctx as resp:
+            header_total = int(resp.headers.get("Content-Length", 0) or 0)
+            progress_total = header_total or (expected_size or 0)
+            downloaded = 0
+            with open(part, "wb") as f:
+                while True:
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    hasher.update(chunk)
+                    downloaded += len(chunk)
+                    if progress_total > 0:
+                        pct = min(100, downloaded * 100 // progress_total)
+                        print(
+                            f"\r    {downloaded / (1024 * 1024):.1f}/{progress_total / (1024 * 1024):.1f} MB ({pct}%)",
+                            end="",
+                            flush=True,
+                        )
+            print()
+
+        if header_total and downloaded != header_total:
+            raise OSError(f"{dest.name} 下载不完整：{downloaded}/{header_total} 字节")
+        if expected_size is not None and downloaded != expected_size:
+            raise OSError(f"{dest.name} 与 Release 声明大小不符：{downloaded}/{expected_size} 字节")
+
+        actual_sha256 = hasher.hexdigest()
+        if expected_sha256 and actual_sha256 != expected_sha256.lower():
+            raise ValueError(
+                f"{dest.name} SHA-256 校验失败（实际 {actual_sha256}，期望 {expected_sha256.lower()}）"
+            )
+
+        if dest.suffix.lower() == ".zip":
+            ok, reason = verify_archive_integrity(part, expected_size=expected_size)
+            if not ok:
+                raise zipfile.BadZipFile(f"{dest.name} 下载后完整性校验失败：{reason}")
+
+        part.replace(dest)
+        return actual_sha256
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
 
 
 def get_release_assets(tag: str | None) -> tuple[str, list]:
@@ -245,6 +327,7 @@ def find_android_assets(assets: list) -> dict:
                     "name": name,
                     "url": asset["browser_download_url"],
                     "size": asset["size"],
+                    "sha256": parse_sha256_digest(asset.get("digest")),
                 }
     return result
 
@@ -262,61 +345,190 @@ def cached_archives(cache_dir: Path) -> dict[str, dict[str, Path]]:
     return result
 
 
-def deploy_zip(archive: Path, abi: str, project_root: Path, with_plugins: bool, force: bool) -> dict:
-    jnilib_dir = project_root / JNILIBS_DIR / abi
+def inspect_archive_so_entries(
+    zf: zipfile.ZipFile,
+    *,
+    with_plugins: bool,
+) -> tuple[dict[str, zipfile.ZipInfo], dict[str, int]]:
+    """筛选压缩包内需要铺开的 `.so` 列表并强制校验关键库齐全。"""
     stats = {"so": 0, "skipped": 0, "plugins": 0}
-    with zipfile.ZipFile(archive) as zf:
-        picked: dict[str, zipfile.ZipInfo] = {}
-        for info in zf.infolist():
-            if info.is_dir():
+    picked: dict[str, zipfile.ZipInfo] = {}
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        parts = Path(info.filename).parts
+        name = parts[-1]
+        if not name.endswith(".so"):
+            continue
+        if name in EXCLUDE_SO:
+            stats["skipped"] += 1
+            continue
+        if PLUGIN_DIR_PART in parts[:-1]:
+            if not with_plugins:
+                stats["plugins"] += 1
                 continue
-            parts = Path(info.filename).parts
-            name = parts[-1]
-            if not name.endswith(".so"):
-                continue
-            if name in EXCLUDE_SO:
-                stats["skipped"] += 1
-                continue
-            if PLUGIN_DIR_PART in parts[:-1]:
-                if not with_plugins:
-                    stats["plugins"] += 1
-                    continue
-            # jniLibs/<abi>/ 是平铺的，同名会互相覆盖
-            if name in picked:
-                print(f"    [WARN] 同名 .so 冲突，后者覆盖前者: {info.filename}")
-            picked[name] = info
-        stats["so"] = len(picked)
+        # jniLibs/<abi>/ 是平铺的，同名会互相覆盖
+        if name in picked:
+            print(f"    [WARN] 同名 .so 冲突，后者覆盖前者: {info.filename}")
+        picked[name] = info
 
-        current = {f.name: f.stat().st_size for f in jnilib_dir.iterdir()} if jnilib_dir.is_dir() else {}
-        if not force and current == {name: info.file_size for name, info in picked.items()}:
-            print(f"  [SKIP] {abi} 与 {archive.name} 一致，不重新铺")
-            return stats
-
-        print(f"  [EXTRACT] {archive.name} -> {abi}")
-        # 解压失败（残缺的 zip、磁盘满）时旧的 jniLibs 还在
-        staging = project_root / CACHE_DIR / f"deploy-{abi}"
-        if staging.exists():
-            shutil.rmtree(staging)
-        staging.mkdir(parents=True)
-        for name, info in picked.items():
-            with zf.open(info) as src, open(staging / name, "wb") as out:
-                shutil.copyfileobj(src, out)
-
-    if jnilib_dir.exists():
-        shutil.rmtree(jnilib_dir)
-    jnilib_dir.parent.mkdir(parents=True, exist_ok=True)
-    staging.replace(jnilib_dir)
-
+    stats["so"] = len(picked)
     missing = REQUIRED_SO - set(picked)
     if missing:
-        print(f"    [WARN] 缺少关键库: {', '.join(sorted(missing))}")
-
-    plugin_note = f", plugins 跳过: {stats['plugins']}" if stats["plugins"] else ""
-    print(f"    so: {stats['so']}, 排除: {stats['skipped']}{plugin_note}")
-    return stats
+        raise ValueError(f"压缩包缺少关键库: {', '.join(sorted(missing))}")
+    return picked, stats
 
 
-def main():
+def _compute_zip_entry_sha256(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> str:
+    digest = hashlib.sha256()
+    with zf.open(info) as src:
+        while True:
+            chunk = src.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def dir_matches_sha256(jnilib_dir: Path, expected_hashes: dict[str, str]) -> bool:
+    """仅当目标目录内文件集合精确匹配且每个 `.so` 的 SHA-256 完全一致时才返回 True。"""
+    if not jnilib_dir.is_dir():
+        return False
+    entries = list(jnilib_dir.iterdir())
+    if any(not entry.is_file() for entry in entries):
+        return False
+    existing_names = {entry.name for entry in entries}
+    if existing_names != set(expected_hashes.keys()):
+        return False
+    for name, expected_sha in expected_hashes.items():
+        if compute_file_sha256(jnilib_dir / name) != expected_sha:
+            return False
+    return True
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8", newline="\n")
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def deploy_all_abis(
+    archives: dict[str, Path],
+    target_abis: list[str],
+    project_root: Path,
+    *,
+    with_plugins: bool = False,
+    force: bool = False,
+    version: str | None = None,
+) -> dict[str, dict]:
+    """全 ABI 统一校验、SHA-256 暂存后同卷整体原子切换；任意步骤失败自动回滚已切换 ABI。"""
+    jnilibs_root = project_root / JNILIBS_DIR
+    tx_id = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    tx_staging = jnilibs_root / f".staging-{tx_id}"
+    tx_backup = jnilibs_root / f".backup-{tx_id}"
+
+    all_stats: dict[str, dict] = {}
+    pending_abis: list[str] = []
+
+    # Phase 1: 全 ABI 完整性校验、SHA-256 精确比对与统一暂存（零修改现有 jniLibs）
+    try:
+        for abi in target_abis:
+            archive = archives[abi]
+            with zipfile.ZipFile(archive) as zf:
+                bad_member = zf.testzip()
+                if bad_member is not None:
+                    raise zipfile.BadZipFile(f"{archive.name} 内部条目 CRC32 损坏: {bad_member}")
+
+                picked, stats = inspect_archive_so_entries(zf, with_plugins=with_plugins)
+                expected_hashes = {
+                    name: _compute_zip_entry_sha256(zf, info)
+                    for name, info in picked.items()
+                }
+                all_stats[abi] = stats
+
+                target_dir = jnilibs_root / abi
+                if not force and dir_matches_sha256(target_dir, expected_hashes):
+                    print(f"  [SKIP] {abi} 与 {archive.name} SHA-256 完全一致，不重新铺")
+                    continue
+
+                print(f"  [STAGE] {archive.name} -> {abi}")
+                abi_stage = tx_staging / abi
+                abi_stage.mkdir(parents=True, exist_ok=True)
+                for name, info in picked.items():
+                    out_path = abi_stage / name
+                    with zf.open(info) as src, open(out_path, "wb") as out:
+                        shutil.copyfileobj(src, out)
+                    actual_sha = compute_file_sha256(out_path)
+                    if actual_sha != expected_hashes[name]:
+                        raise OSError(f"{abi}/{name} 暂存落盘 SHA-256 校验失败")
+                pending_abis.append(abi)
+    except BaseException:
+        shutil.rmtree(tx_staging, ignore_errors=True)
+        raise
+
+    # Phase 2: 同卷整体原子切换（先移入备份再换入新目录），任意失败反向回滚全部已动 ABI
+    if pending_abis:
+        tx_backup.mkdir(parents=True, exist_ok=True)
+        moved_to_backup: list[str] = []
+        swapped_new: list[str] = []
+        try:
+            for abi in pending_abis:
+                target_dir = jnilibs_root / abi
+                backup_dir = tx_backup / abi
+                staged_dir = tx_staging / abi
+                if target_dir.exists():
+                    target_dir.replace(backup_dir)
+                    moved_to_backup.append(abi)
+                staged_dir.replace(target_dir)
+                swapped_new.append(abi)
+                stats = all_stats[abi]
+                plugin_note = f", plugins 跳过: {stats['plugins']}" if stats["plugins"] else ""
+                print(f"  [SWITCH] {abi} -> so: {stats['so']}, 排除: {stats['skipped']}{plugin_note}")
+        except BaseException:
+            # 反向恢复：先撤出已切换的新目录，再把备份原样迁回目标位置
+            for abi in reversed(swapped_new):
+                target_dir = jnilibs_root / abi
+                if target_dir.exists():
+                    try:
+                        target_dir.replace(tx_staging / f"rollback-{abi}")
+                    except OSError:
+                        shutil.rmtree(target_dir, ignore_errors=True)
+            for abi in reversed(moved_to_backup):
+                backup_dir = tx_backup / abi
+                target_dir = jnilibs_root / abi
+                if backup_dir.exists() and not target_dir.exists():
+                    backup_dir.replace(target_dir)
+            shutil.rmtree(tx_staging, ignore_errors=True)
+            shutil.rmtree(tx_backup, ignore_errors=True)
+            raise
+        else:
+            shutil.rmtree(tx_backup, ignore_errors=True)
+            shutil.rmtree(tx_staging, ignore_errors=True)
+
+    if version is not None:
+        _atomic_write_text(project_root / VERSION_FILE, version + "\n")
+        print(f"  [VERSION] {VERSION_FILE}: {version}")
+
+    return all_stats
+
+
+def deploy_zip(archive: Path, abi: str, project_root: Path, with_plugins: bool, force: bool) -> dict:
+    """兼容单 ABI 调用入口，委托给事务化的 `deploy_all_abis`。"""
+    return deploy_all_abis(
+        {abi: archive},
+        [abi],
+        project_root,
+        with_plugins=with_plugins,
+        force=force,
+    )[abi]
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="下载并铺开 MaaFramework 的 Android .so")
     parser.add_argument("--repo", "-r", default=DEFAULT_GITHUB_REPO,
                         help=f"GitHub 仓库（owner/repo，默认 {DEFAULT_GITHUB_REPO}）")
@@ -327,7 +539,7 @@ def main():
     parser.add_argument("--with-plugins", action="store_true",
                         help="连 bin/plugins/ 下的示例插件一起打包")
     parser.add_argument("--force", "-f", action="store_true", help="jniLibs 与产物一致也重新铺")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     install_proxy_opener()
 
     global API_BASE
@@ -353,17 +565,30 @@ def main():
 
         print(f"\n[INFO] 找到 {len(android_assets)} 个 Android 产物:")
         for abi, info in android_assets.items():
-            print(f"  {abi}: {info['name']} ({info['size'] / (1024 * 1024):.1f} MB)")
+            sha_hint = f", sha256={info['sha256'][:12]}..." if info.get("sha256") else ""
+            print(f"  {abi}: {info['name']} ({info['size'] / (1024 * 1024):.1f} MB{sha_hint})")
 
         print(f"\n[DOWNLOAD] 缓存到 {cache_dir}")
         for abi, info in android_assets.items():
             if abi not in target_abis:
                 continue
             dest = cache_dir / info["name"]
-            if dest.exists() and dest.stat().st_size == info["size"]:
-                print(f"  [CACHE] {info['name']} 已存在，跳过")
-            else:
-                download_file(info["url"], dest)
+            if dest.exists():
+                ok, reason = verify_archive_integrity(
+                    dest,
+                    expected_size=info["size"],
+                    expected_sha256=info.get("sha256"),
+                )
+                if ok:
+                    print(f"  [CACHE] {info['name']} 校验通过，跳过下载")
+                    continue
+                print(f"  [WARN] 缓存 {info['name']} 校验未通过（{reason}），重新下载")
+            download_file(
+                info["url"],
+                dest,
+                expected_size=info["size"],
+                expected_sha256=info.get("sha256"),
+            )
     else:
         print("[SKIP] 跳过下载，使用缓存")
 
@@ -385,17 +610,19 @@ def main():
         print(f"[ERROR] 缓存里没有 {version} 的 {', '.join(missing)} 产物，先不带 --skip-download 跑一次")
         sys.exit(1)
 
-    print(f"\n[DEPLOY] 铺开 {version}")
-    for abi in target_abis:
-        try:
-            deploy_zip(archives[abi], abi, project_root, args.with_plugins, args.force)
-        except zipfile.BadZipFile as e:
-            shutil.rmtree(cache_dir / f"deploy-{abi}", ignore_errors=True)
-            print(f"[ERROR] {archives[abi].name} 已损坏（{e}），删掉它后重新运行；{abi} 的 jniLibs 没有改动")
-            sys.exit(1)
-
-    (project_root / VERSION_FILE).write_text(version + "\n", encoding="utf-8")
-    print(f"  [VERSION] {VERSION_FILE}: {version}")
+    print(f"\n[DEPLOY] 统一暂存并原子铺开 {version}")
+    try:
+        deploy_all_abis(
+            archives,
+            target_abis,
+            project_root,
+            with_plugins=args.with_plugins,
+            force=args.force,
+            version=version,
+        )
+    except (zipfile.BadZipFile, ValueError, OSError) as e:
+        print(f"[ERROR] 部署 {version} 失败并已保护旧 jniLibs 不受半覆盖影响：{e}")
+        sys.exit(1)
 
     print("\n" + "=" * 55)
     print("[DONE] 部署完成")
@@ -409,7 +636,8 @@ def main():
         print(f"  {abi}/: {len(so_files)} 个 so, {total / (1024 * 1024):.1f} MB")
         for f in so_files:
             print(f"    {f.name}  {f.stat().st_size / (1024 * 1024):.1f} MB")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
