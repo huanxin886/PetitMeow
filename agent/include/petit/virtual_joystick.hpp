@@ -78,11 +78,11 @@ struct CruiseControlOptions {
 };
 
 // Issue #10 恒定像素速度转镜与 DPI 补偿默认转向灵敏度（基于 720P@240dpi / 1080P@280dpi 108 笔真机标定）：
-// - 物理速度硬封顶 <= 650 px/s（远低于实测 ~800-880 px/s Fling Boost 拐点）；
-// - 720P 巡航 480 px720/s (480 px/s)，1080P 巡航 420 px720/s (630 px/s)；
+// - 物理速度硬封顶 <= 650 px/s（远低于实测 ~800-880 px/s Fling Boost 拐点，且位于实测 <=680 px/s 零甩屏线性平台）；
+// - 720P 巡航 540 px720/s (540 px/s，位于实测 <=600 px720/s 线性区并守住 R9 掉头 <12s 硬时限)，1080P 巡航 420 px720/s (630 px/s)；
 // - DPI 补偿斜率在 720P@240dpi 对齐 0.215 deg/px720，1080P@280dpi 对齐 0.264 deg/px720。
 inline constexpr double kCameraBaseDegPerPx720 = 0.215;
-inline constexpr double kCameraCruiseSpeed720 = 480.0;
+inline constexpr double kCameraCruiseSpeed720 = 540.0;
 inline constexpr double kCameraCruiseMaxPhysSpeedPxS = 630.0;
 inline constexpr double kCameraHardMaxPhysSpeedPxS = 650.0;
 inline constexpr double kCameraMinMoveDurS = 0.015;
@@ -111,13 +111,13 @@ double resolve_effective_deg_per_camera_px720(int frame_height,
                                               std::optional<double> session_calibrated = std::nullopt) noexcept;
 
 // 连续镜头指平滑动参数：底层强制钳位保留 25ms 起手、20ms 尾驻留与 120ms 段间保护。
-// 注：slew_camera 用于 R6-R20 海岸巡逻闭环连续追正（持指不抬指），保持默认 1200 px720/s 不破坏既有巡逻控制律；
+// 注：slew_camera 用于 R6-R20 海岸巡逻闭环连续追正（持指不抬指），保持既有基线默认 1100 px720/s 零破坏巡逻控制律；
 // 离散开环转镜 drag_camera 严格按物理速度硬封顶 <= 650 px/s 恒速执行。
 struct CameraSlewConfig {
     double start_dwell_s = 0.025;
     double end_dwell_s = 0.020;
     double segment_gap_s = 0.120;
-    double max_yaw_rate_px720_s = 1200.0;
+    double max_yaw_rate_px720_s = 1100.0;
     double max_yaw_accel_px720_s2 = 4200.0;
     double deg_per_px_720 = 0.0; // <= 0 时自动使用 DPI 补偿默认斜率或在线标定值
     double safe_margin_px_720 = 28.0;

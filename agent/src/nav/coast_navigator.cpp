@@ -24,7 +24,6 @@ namespace petit::nav {
 namespace {
 
 constexpr double kArrivalRadiusTiles = 0.85;
-constexpr double kFallbackDegPerCamPx = 0.25;
 constexpr double kCoastArrivedOceanRatio = 0.14;
 constexpr double kHorizonOceanRatioThresh = 0.08;
 constexpr double kSurfExtendMinOceanRatio = 0.02;

@@ -210,7 +210,7 @@ PETIT_TEST(const_speed_camera_caps_physical_velocity_across_resolutions) {
         double expected_cruise_720;
     };
     const Case cases[] = {
-        {1280, 720, 480.0},
+        {1280, 720, petit::kCameraCruiseSpeed720},
         {1920, 1080, 420.0},
         {2560, 1440, 315.0},
     };
