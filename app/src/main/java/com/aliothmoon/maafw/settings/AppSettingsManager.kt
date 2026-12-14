@@ -77,6 +77,7 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
          * 运行通知的展示方式（超级岛、实时更新看 ROM）、背景图与运行通知的自定义图标（图不进文件）、
          * 唤醒解锁、Mirror酱 CDK、应用黑名单（看装了什么）、
          * 本地视觉推理线程数与分模型精度（受本机真实核数 <=50% 上限与本地资源包变体约束，严禁跨机导入）、
+         * 本机配置风险弹窗「永不提示」标记（与当前设备硬件强绑定，严禁跨机导入）、
          * 遥测开关（本机关了的，导入一份开着的备份不能被重新打开）。
          * 运行通知的图标选择随行，但 CUSTOM 导出成 DEFAULT：图片路径只在本机有效
          * 不在列的项导入时一律不碰，本机填好的不会被清掉
@@ -274,6 +275,9 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     private val _aiPrecisionReticleCls = MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionReticleCls))
     override val aiPrecisionReticleCls: StateFlow<ModelPrecision> = _aiPrecisionReticleCls.asStateFlow()
 
+    private val _suppressDeviceConfigWarning = MutableStateFlow(defaults.suppressDeviceConfigWarning.toBoolean())
+    override val suppressDeviceConfigWarning: StateFlow<Boolean> = _suppressDeviceConfigWarning.asStateFlow()
+
     init {
         // 一处 collect 铺开到各字段，而不是每个字段各起一条 stateIn：
         // 那样 loaded 置位与各字段拿到首值是两件并发的事，早读的人仍可能读到默认值
@@ -321,6 +325,7 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _aiPrecisionCoastalSeg.value = ModelPrecision.fromWire(s.aiPrecisionCoastalSeg)
                 _aiPrecisionFishDet.value = ModelPrecision.fromWire(s.aiPrecisionFishDet)
                 _aiPrecisionReticleCls.value = ModelPrecision.fromWire(s.aiPrecisionReticleCls)
+                _suppressDeviceConfigWarning.value = s.suppressDeviceConfigWarning.toBoolean()
                 // 必须是最后一行：置位即宣告上面全部就位
                 _loaded.value = true
             }
@@ -586,6 +591,12 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _aiPrecisionReticleCls.value = precision
             }
         }
+    }
+
+    override suspend fun setSuppressDeviceConfigWarning(suppress: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[suppressDeviceConfigWarning] = suppress.toString() }
+        // 落盘后立即同步内存快照，避免确认启动并勾选「永不提示」后紧接着重跑读到旧状态
+        _suppressDeviceConfigWarning.value = suppress
     }
 
     /** 导出配置带走的那几项，键是 DataStore 里的键名；没写过的项按默认值导出，文件里一眼看得全 */

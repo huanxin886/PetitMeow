@@ -146,6 +146,11 @@ interface AppSettingsGateway {
         AiModelIds.RETICLE_CLS to aiPrecisionReticleCls.value,
     )
 
+    /** 启动前设备配置风险弹窗「永不提示」开关；仅本机生效，绝不跨机导入导出 */
+    val suppressDeviceConfigWarning: StateFlow<Boolean>
+        get() = DEFAULT_SUPPRESS_DEVICE_CONFIG_WARNING_FLOW
+    suspend fun setSuppressDeviceConfigWarning(suppress: Boolean) = Unit
+
     companion object {
         private val DEFAULT_THERMAL_GUARD_FLOW = MutableStateFlow(true)
         private val DEFAULT_DEV_MODE_FLOW = MutableStateFlow(false)
@@ -153,5 +158,6 @@ interface AppSettingsGateway {
         private val DEFAULT_LAST_VERIFIED_RESOLUTION_FLOW = MutableStateFlow<ResolutionPreset?>(null)
         private val DEFAULT_AI_INFERENCE_THREADS_FLOW = MutableStateFlow(0)
         private val DEFAULT_AI_PRECISION_FLOW = MutableStateFlow(ModelPrecision.AUTO)
+        private val DEFAULT_SUPPRESS_DEVICE_CONFIG_WARNING_FLOW = MutableStateFlow(false)
     }
 }

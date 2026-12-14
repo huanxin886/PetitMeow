@@ -243,4 +243,11 @@ data class AppSettings(
     /** `reticle_cls` 模型精度偏好（`"auto"` / `"fp32"` / `"fp16"` / `"int8"`），随包内实存变体自动回退 */
     @PrefKey(default = "auto")
     val aiPrecisionReticleCls: String = "auto",
+
+    /**
+     * 启动前低配/风险设备警告「永不提示」标记；默认关闭（每次风险启动均提醒）。
+     * 与当前本机硬件强绑定，严禁加入 [AppSettingsManager] 的 `PORTABLE_SETTINGS` 导出白名单。
+     */
+    @PrefKey(default = "false")
+    val suppressDeviceConfigWarning: String = "false",
 )

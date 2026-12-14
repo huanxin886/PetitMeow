@@ -215,4 +215,10 @@ class FakeAppSettingsGateway : AppSettingsGateway {
             AiModelIds.RETICLE_CLS -> aiPrecisionReticleCls.value = precision
         }
     }
+
+    override val suppressDeviceConfigWarning = MutableStateFlow(false)
+
+    override suspend fun setSuppressDeviceConfigWarning(suppress: Boolean) {
+        suppressDeviceConfigWarning.value = suppress
+    }
 }

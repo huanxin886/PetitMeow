@@ -13,6 +13,7 @@ import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
 import com.aliothmoon.maafw.overlay.OverlayController
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
+import com.aliothmoon.maafw.runner.AndroidDeviceHardwareProbe
 import com.aliothmoon.maafw.runner.AppBlacklist
 import com.aliothmoon.maafw.runner.AppBlacklistHook
 import com.aliothmoon.maafw.runner.AppBlacklistPrecheck
@@ -58,6 +59,7 @@ import com.aliothmoon.maafw.runner.RunSessionLogStore
 import com.aliothmoon.maafw.project.PiInstaller
 import com.aliothmoon.maafw.runner.ScreenPowerOffHook
 import com.aliothmoon.maafw.runner.CpuTopologyProbe
+import com.aliothmoon.maafw.runner.DeviceConfigProbe
 import com.aliothmoon.maafw.runner.ModelVariantScanner
 import com.aliothmoon.maafw.runner.ScreenSaverHook
 import com.aliothmoon.maafw.runner.SessionLogHook
@@ -82,6 +84,17 @@ import org.koin.core.qualifier.named
 import org.koin.dsl.module
 
 val runnerModule = module {
+    single<DeviceConfigProbe> {
+        AndroidDeviceHardwareProbe(
+            context = androidContext(),
+            permissionGateway = get(),
+            appSettings = get(),
+            piInstaller = get(),
+            piInstallCoordinator = get(),
+            projectRepository = get(),
+        )
+    }
+
     // StubRunnerPort 保留给测试与 Preview，不再进 DI
     single<RunnerPort> {
         val context = androidContext()

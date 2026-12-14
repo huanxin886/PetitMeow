@@ -18,6 +18,7 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("auto", defaults.aiPrecisionCoastalSeg)
         assertEquals("auto", defaults.aiPrecisionFishDet)
         assertEquals("auto", defaults.aiPrecisionReticleCls)
+        assertEquals("false", defaults.suppressDeviceConfigWarning)
     }
 
     @Test
@@ -31,6 +32,10 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(AppSettingsSchema.aiPrecisionCoastalSeg.name in portableKeys)
         assertFalse(AppSettingsSchema.aiPrecisionFishDet.name in portableKeys)
         assertFalse(AppSettingsSchema.aiPrecisionReticleCls.name in portableKeys)
+        assertFalse(
+            "suppressDeviceConfigWarning is device-specific and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.suppressDeviceConfigWarning.name in portableKeys,
+        )
     }
 
     @Test
@@ -52,5 +57,11 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals(ModelPrecision.INT8, gateway.aiPrecisionFishDet.value)
         assertEquals(ModelPrecision.FP16, gateway.aiPrecisionCoastalSeg.value)
         assertEquals(ModelPrecision.AUTO, gateway.aiPrecisionReticleCls.value)
+
+        assertFalse(gateway.suppressDeviceConfigWarning.value)
+        gateway.setSuppressDeviceConfigWarning(true)
+        assertTrue(gateway.suppressDeviceConfigWarning.value)
+        gateway.setSuppressDeviceConfigWarning(false)
+        assertFalse(gateway.suppressDeviceConfigWarning.value)
     }
 }
