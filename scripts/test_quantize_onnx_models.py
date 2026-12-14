@@ -129,6 +129,7 @@ class PureStdlibAndCliTests(unittest.TestCase):
 
             cases = [
                 ("beach_seg.onnx", "segment", "early6-head", [1, 3, 192, 320], None),
+                ("inland_seg.onnx", "segment", "shallow-decoder", [1, 3, 288, 480], None),
                 ("beachcombing_det.onnx", "detect", "early-p3cls-head-tail", [1, 3, 544, 960], None),
                 ("reticle_cls.onnx", "classify", "stem-head", [1, 3, 96, 96], manifest),
             ]
@@ -225,6 +226,30 @@ class TopologyAndExclusionTests(unittest.TestCase):
         self.assertNotIn("/lat/Conv", e6_res["exclude_nodes"])
         self.assertNotIn("/Resize_0", e6_res["exclude_nodes"])
 
+        # shallow-decoder：保护拓扑序前 27 个编码 Conv 与完整 FPN 解码器，深层第 28+ 编码 Conv 正常量化。
+        very_deep = list(nodes_fpn[:4]) + [
+            qfd.NodeSpec(
+                f"/enc/d{i}/Conv",
+                "Conv",
+                ("e0_c" if i == 0 else f"d{i}", f"wd{i}"),
+                (f"d{i+1}",),
+                (64, 32 if i == 0 else 64, 3, 3),
+            )
+            for i in range(32)
+        ] + [
+            qfd.NodeSpec("/lat/Conv", "Conv", ("d32", "wl"), ("lat",), (48, 64, 1, 1)),
+            qfd.NodeSpec("/Resize_0", "Resize", ("lat", "roi", "sc"), ("up0",)),
+            qfd.NodeSpec("/smooth/Conv", "Conv", ("up0", "ws"), ("sm",), (48, 48, 3, 3)),
+            qfd.NodeSpec("/head/Conv", "Conv", ("sm", "wh"), ("logits",), (4, 48, 1, 1)),
+        ]
+        sh_res = qom.identify_segment_exclude_nodes(very_deep, ["logits"], ["images"], preset="shallow-decoder")
+        self.assertIn("/enc/d25/Conv", sh_res["exclude_nodes"])  # 第 27 个 Conv（含 c0）
+        self.assertNotIn("/enc/d26/Conv", sh_res["exclude_nodes"])  # 第 28 个 Conv 参与 INT8 量化
+        self.assertNotIn("/enc/d31/Conv", sh_res["exclude_nodes"])
+        self.assertIn("/lat/Conv", sh_res["exclude_nodes"])
+        self.assertIn("/Resize_0", sh_res["exclude_nodes"])
+        self.assertIn("/head/Conv", sh_res["exclude_nodes"])
+
     def test_classify_exclude_presets(self) -> None:
         nodes, outs, ins = _build_synthetic_classify_nodes()
         head_only = qom.identify_classify_exclude_nodes(nodes, outs, ins, preset="head")
@@ -259,6 +284,30 @@ class TopologyAndExclusionTests(unittest.TestCase):
 
 
 class ParityMetricsAndCanonicalizerTests(unittest.TestCase):
+    def test_inland_seg_v6_four_class_spec_and_decode(self) -> None:
+        spec = qom.MODEL_SPECS["inland_seg"]
+        self.assertEqual((spec.input_w, spec.input_h, spec.num_classes), (480, 288, 4))
+        self.assertEqual(spec.class_names, ("background", "white_line", "inland_water", "tilled_soil"))
+        self.assertEqual(spec.seg_decode_mode, "threshold_open")
+        self.assertEqual(spec.seg_open_classes, (2, 3))
+        try:
+            import numpy as np  # type: ignore[import-not-found]
+        except ImportError:
+            return
+        # 5x5 四类 logits：验证 1px 白线不做开运算被保留，成片水域/土路保留，孤立土路噪点被开运算清除。
+        logits = np.full((1, 4, 5, 5), -4.0, dtype=np.float32)
+        logits[0, 0, :, :] = 4.0  # background
+        logits[0, 1, 2, 1:4] = 8.0  # 1px 细白线
+        logits[0, 2, 0:2, 0:2] = 8.0  # 成片水域
+        logits[0, 3, 3:5, 3:5] = 8.0  # 成片耕土
+        logits[0, 3, 0, 4] = 8.0  # 孤立 1px 耕土噪点（应被开运算抹除）
+        prod, det = qom.decode_segment_logits_numpy(logits, spec)
+        self.assertEqual(int(prod[2, 2]), 1)
+        self.assertEqual(int(prod[0, 0]), 2)
+        self.assertEqual(int(prod[4, 4]), 3)
+        self.assertEqual(int(prod[0, 4]), 0)
+        self.assertEqual(int(det["argmax_mask"][0, 4]), 3)
+
     def test_segmentation_parity_metrics(self) -> None:
         # 2 帧 x 4 像素，3 类：第 1 帧全一致，第 2 帧有 1 像素从 class 1 错判为 class 2。
         ref = [[0, 0, 1, 1], [0, 1, 1, 2]]

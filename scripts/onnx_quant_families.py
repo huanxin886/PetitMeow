@@ -68,8 +68,8 @@ MODEL_SPECS: Dict[str, ModelQuantSpec] = {
         seg_decode_mode="threshold_open", seg_thresholds=((1, 0.50), (2, 0.50)), seg_open_classes=(1, 2),
     ),
     "inland_seg": ModelQuantSpec(
-        "inland_seg", "segment", 320, 192, 3, ("land", "white_line", "inland_water"), "early-decoder",
-        seg_decode_mode="threshold_open", seg_thresholds=((1, 0.45), (2, 0.50)), seg_open_classes=(2,),
+        "inland_seg", "segment", 480, 288, 4, ("background", "white_line", "inland_water", "tilled_soil"), "shallow-decoder",
+        seg_decode_mode="threshold_open", seg_thresholds=((3, 0.45), (1, 0.42), (2, 0.50)), seg_open_classes=(2, 3),
     ),
     "beach_seg": ModelQuantSpec(
         "beach_seg", "segment", 320, 192, 4, ("other", "deep_ocean", "shallow_shoal", "beach_sand"),
@@ -92,6 +92,7 @@ AUTO_TUNE_CANDIDATES: Dict[str, Tuple[Tuple[str, str, str], ...]] = {
         ("early-head", "all", "minmax"),
         ("early6-head", "all", "minmax"),
         ("early-decoder", "all", "minmax"),
+        ("shallow-decoder", "all", "minmax"),
     ),
     "classify": (
         ("head", "all", "minmax"),
@@ -213,7 +214,7 @@ def identify_segment_exclude_nodes(
     extra_exclude: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """语义分割族非硬编码拓扑保护：自动识别内置 Sub/Div、浅层、FPN 解码器、深度卷积与尾层上采样。"""
-    valid = ("none", "tail", "stem-head", "early-head", "early6-head", "early-decoder", "early-dw-head")
+    valid = ("none", "tail", "stem-head", "early-head", "early6-head", "early-decoder", "shallow-decoder", "early-dw-head")
     if preset not in valid:
         raise ValueError(f"unsupported segment exclude preset '{preset}', expected one of {valid}")
 
@@ -326,6 +327,17 @@ def identify_segment_exclude_nodes(
                         out.add(cons.name)
         return out
 
+    # 高分辨率浅层前缀（拓扑序前 27 个 Conv 及其中间激活/残差 Add，不切入深层大通道瓶颈，保护细白线空间特征）。
+    shallow_prefix: set[str] = set()
+    shallow_conv_seen = 0
+    for n in nodes:
+        if n.op_type == "Conv":
+            shallow_conv_seen += 1
+            if shallow_conv_seen > 27:
+                break
+        if n.name:
+            shallow_prefix.add(n.name)
+
     chosen: set[str] = set()
     if preset == "tail":
         chosen |= norm_set | tail_set
@@ -337,6 +349,8 @@ def identify_segment_exclude_nodes(
         chosen |= _with_following_acts(norm_set | early6_convs | head_final_convs | head_prev_convs | tail_set)
     elif preset == "early-decoder":
         chosen |= _with_following_acts(norm_set | early6_convs | decoder_nodes | tail_set)
+    elif preset == "shallow-decoder":
+        chosen |= _with_following_acts(norm_set | shallow_prefix | decoder_nodes | tail_set)
     elif preset == "early-dw-head":
         chosen |= _with_following_acts(norm_set | early3_convs | head_final_convs | head_prev_convs | depthwise_convs | tail_set)
     chosen |= {n.strip() for n in extra_exclude if n and n.strip()}
