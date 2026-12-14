@@ -1,12 +1,22 @@
+﻿#Requires -Version 7.0
 param(
-    [int]$Minutes = 20
+    [int]$Minutes = 20,
+    [string]$OutDir = '',
+    [string]$Adb = '',
+    [string]$McpUrl = 'http://127.0.0.1:18421/mcp'
 )
-$ErrorActionPreference = 'Continue'
-$adb = 'C:\Users\mcxia\AppData\Local\Android\Sdk\platform-tools\adb.exe'
-$root = 'D:\Work\PetitMeow\logs'
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'dev-env.ps1')
+
+$repoRoot = Resolve-PetitRepoRoot -ScriptDir $PSScriptRoot
+$adb = Resolve-PetitAdbPath -RepoRoot $repoRoot -ExplicitAdb $Adb
+$mcpToken = Resolve-PetitMcpToken -RepoRoot $repoRoot
+$root = if ([string]::IsNullOrWhiteSpace($OutDir)) { Join-Path $repoRoot 'logs' } else { $OutDir }
 New-Item -ItemType Directory -Force -Path $root | Out-Null
-$base = 'http://127.0.0.1:18421/mcp'
-$hdr = @{ Authorization = 'Bearer e77a0e9dbd581c30ec57925008ea19026a050810bc61b46546405371b989341b'; 'Content-Type' = 'application/json' }
+$base = $McpUrl
+$hdr = @{ Authorization = "Bearer $mcpToken"; 'Content-Type' = 'application/json' }
+# 环境与凭据校验通过后，轮询阶段容忍瞬时网络/adb 抖动
+$ErrorActionPreference = 'Continue'
 
 function MC([string]$name, [string]$argsJson = '{}') {
     $body = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"' + $name + '","arguments":' + $argsJson + '}}'

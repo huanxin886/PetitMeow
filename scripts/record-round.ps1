@@ -1,3 +1,4 @@
+﻿#Requires -Version 7.0
 # 录制 PetitMeow 海钓一轮（虚拟屏 screencap 轮询 + ffmpeg 分段合成）
 #
 # 为什么不用 screenrecord：它只接受物理屏 ID，对 MaaFwVirtualDisplay 报
@@ -6,16 +7,26 @@
 
 param(
     [string]$Vid = '',
-    [string]$OutDir = 'D:\Work\PetitMeow\rec',
+    [string]$OutDir = '',
     [int]$IntervalMs = 600,
     [int]$SegmentSeconds = 300,
     [int]$TotalSeconds = 1200,
     [switch]$SkipTask,
-    [string]$Ffmpeg = 'C:\Users\mcxia\ffmpeg\bin\ffmpeg.exe'
+    [string]$Ffmpeg = '',
+    [string]$Adb = '',
+    [string]$McpUrl = 'http://127.0.0.1:18421/mcp'
 )
 
 $ErrorActionPreference = 'Stop'
-$adb = 'C:\Users\mcxia\AppData\Local\Android\Sdk\platform-tools\adb.exe'
+. (Join-Path $PSScriptRoot 'dev-env.ps1')
+
+$repoRoot = Resolve-PetitRepoRoot -ScriptDir $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($OutDir)) {
+    $OutDir = Join-Path $repoRoot 'rec'
+}
+$adb = Resolve-PetitAdbPath -RepoRoot $repoRoot -ExplicitAdb $Adb
+$ffmpegBin = Resolve-PetitExecutable -Name 'ffmpeg' -ExplicitPath $Ffmpeg
+$mcpToken = Resolve-PetitMcpToken -RepoRoot $repoRoot
 
 # 虚拟屏 ID 每次重建/重装都会变（它由 SurfaceFlinger 按创建顺序分配），
 # 写死一个值只能用一次。每次都现查。
@@ -30,9 +41,9 @@ $tmp = Join-Path $OutDir 'frames'
 New-Item -ItemType Directory -Force -Path $OutDir, $tmp | Out-Null
 Get-ChildItem $tmp -Filter *.png -ErrorAction SilentlyContinue | Remove-Item -Force
 
-$base = 'http://127.0.0.1:18421/mcp'
+$base = $McpUrl
 $hdr = @{
-    Authorization = 'Bearer e77a0e9dbd581c30ec57925008ea19026a050810bc61b46546405371b989341b'
+    Authorization  = "Bearer $mcpToken"
     'Content-Type' = 'application/json'
 }
 function MC([string]$name, [string]$argsJson = '{}') {
@@ -83,7 +94,7 @@ function Compose-Segment($frames, $index) {
     [System.IO.File]::WriteAllLines($listFile, $lines, (New-Object System.Text.UTF8Encoding $false))
     $outFile = Join-Path $OutDir ("seg{0:D2}.mp4" -f $index)
     $fps = [math]::Round(1000.0 / $IntervalMs, 2)
-    & $Ffmpeg -y -loglevel error -f concat -safe 0 -i $listFile `
+    & $ffmpegBin -y -loglevel error -f concat -safe 0 -i $listFile `
         -vf "scale=960:540:flags=fast_bilinear" -r $fps `
         -c:v libx264 -preset veryfast -crf 26 -pix_fmt yuv420p `
         "$outFile" 2>&1 | Out-Null
