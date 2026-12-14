@@ -38,6 +38,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import com.aliothmoon.maafw.di.buildNotificationProfitEstimate
+import com.aliothmoon.maafw.stats.FishProfitEstimator
+import java.io.File
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -411,5 +414,53 @@ class NotificationPermitAndLifecycleTest {
         assertEquals("黄金突额隆头鱼", collected.rareSpecies.single().name)
         assertEquals(800L, collected.profitEstimate?.directWeightedCoins)
         assertNotNull(collected.stopOrInterruptReason)
+    }
+
+    @Test
+    fun fishingReportSummaryCollectorIntegratesRealFishProfitAsset() {
+        val assetFile = listOf(
+            File("src/main/assets/data/fish_prices.json"),
+            File("app/src/main/assets/data/fish_prices.json"),
+        ).first(File::isFile)
+        val estimator = FishProfitEstimator.fromFile(assetFile)
+        assertTrue(estimator.catalogSize >= 139)
+
+        val session = FishingSessionRecord(
+            sessionId = "s-profit",
+            dayKey = "2026-12-15",
+            mode = "coastal",
+            startedAtMs = 200_000L,
+            updatedAtMs = 500_000L,
+            endedAtMs = 500_000L,
+            durationSecs = 300L,
+            status = FishingSessionRecord.STATUS_COMPLETED,
+            casts = 6,
+            catches = 6,
+            goldRarityCatches = 1,
+            normalRarityCatches = 5,
+            radiantCatches = 1,
+            fishCounts = mapOf("黄金突额隆头鱼" to 1, "草鱼" to 4, "潜水艇河鲀" to 1),
+            radiantFishCounts = mapOf("黄金突额隆头鱼" to 1),
+        )
+        val snapshot = FishingStatsAggregator.aggregateSessions(listOf(session))
+
+        val collected = FishingReportSummaryCollector.collect(
+            snapshot = snapshot,
+            runStartMs = 199_000L,
+            runEndMs = 505_000L,
+            renderText = { "estimate-only" },
+            profitEstimator = { matched ->
+                buildNotificationProfitEstimate(matched, estimator) { "estimate-only" }
+            },
+        )
+
+        assertNotNull(collected?.profitEstimate)
+        val profit = collected!!.profitEstimate!!
+        assertTrue(profit.directWeightedCoins > 0L)
+        assertTrue((profit.soupStrategyWeightedCoins ?: 0L) >= profit.directWeightedCoins)
+        assertEquals(2, profit.soupPotCount)
+        assertEquals(1, profit.unpricedCount)
+        assertEquals(1, profit.excludedRadiantCount)
+        assertEquals("estimate-only", profit.disclaimer)
     }
 }

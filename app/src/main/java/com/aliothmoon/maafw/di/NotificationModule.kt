@@ -1,11 +1,17 @@
 package com.aliothmoon.maafw.di
 
+import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
+import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.notification.ExternalNotificationService
 import com.aliothmoon.maafw.notification.FishingReportSummaryCollector
 import com.aliothmoon.maafw.notification.NotificationCenter
+import com.aliothmoon.maafw.notification.NotificationReport
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.notification.RunEventNotifier
+import com.aliothmoon.maafw.stats.FishProfitEstimator
+import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.notification.live.FocusSequenceStore
 import com.aliothmoon.maafw.notification.live.LiveCapabilityProbe
@@ -67,6 +73,10 @@ val notificationModule = module {
 
     single {
         val renderer = get<LocalizedTextRenderer>()
+        val context = androidContext()
+        val profitEstimator by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+            FishProfitEstimator.fromAssets(context)
+        }
         NotificationCenter(
             eventNotifier = get(),
             external = get(),
@@ -74,15 +84,40 @@ val notificationModule = module {
             recorder = get(),
             renderText = renderer::render,
             servicePort = get(),
-            // 仅通过 FishingStatsBus 已公开只读接口采样本轮时间窗的钓鱼小结，不修改 stats/**
+            // 仅通过 FishingStatsBus 只读快照与 FishProfitEstimator 合规资产表汇总本轮钓鱼小结与收益估算
             fishingSummaryProvider = { runStartMs, runEndMs ->
                 FishingReportSummaryCollector.collect(
                     snapshot = FishingStatsBus.state.value,
                     runStartMs = runStartMs,
                     runEndMs = runEndMs,
                     renderText = renderer::render,
+                    profitEstimator = { sessions ->
+                        buildNotificationProfitEstimate(
+                            sessions = sessions,
+                            estimator = profitEstimator,
+                            renderText = renderer::render,
+                        )
+                    },
                 )
             },
         )
     }
+}
+
+internal fun buildNotificationProfitEstimate(
+    sessions: List<FishingSessionRecord>,
+    estimator: FishProfitEstimator,
+    renderText: (UiText) -> String,
+): NotificationReport.ProfitEstimate? {
+    if (sessions.isEmpty() || estimator.catalogSize == 0) return null
+    val est = estimator.estimateSessions(sessions)
+    if (est.pricedCount <= 0 && est.unpricedCount <= 0 && est.excludedRadiantCount <= 0) return null
+    return NotificationReport.ProfitEstimate(
+        directWeightedCoins = est.directSellCoins,
+        soupStrategyWeightedCoins = est.soupStrategyCoins.takeIf { est.soupPotCount > 0 },
+        soupPotCount = est.soupPotCount,
+        unpricedCount = est.unpricedCount,
+        excludedRadiantCount = est.excludedRadiantCount,
+        disclaimer = renderText(uiTextOf(R.string.notification_report_profit_disclaimer)),
+    )
 }

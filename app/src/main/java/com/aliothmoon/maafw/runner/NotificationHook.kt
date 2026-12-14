@@ -7,6 +7,7 @@ import com.aliothmoon.maafw.notification.RunNotificationMeta
 import com.aliothmoon.maafw.notification.toPrefBoolean
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.privileged.callWithTimeout
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -78,6 +79,7 @@ class NotificationHook(
                     }.onSuccess { sentAt ->
                         if (sentAt != null) lastSentAtMs = sentAt
                     }.onFailure { err ->
+                        if (err is CancellationException) throw err
                         Timber.w(err, "periodic progress notification failed")
                     }
                 }
