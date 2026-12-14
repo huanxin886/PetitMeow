@@ -100,6 +100,7 @@ add_library(petit_core STATIC
     src/task_patrol.cpp
     src/task_patrol_pickup.cpp
     src/task_assist.cpp
+    src/task_cook.cpp
     src/task_recovery.cpp
     src/network_recovery.cpp
     src/runtime_shot.cpp

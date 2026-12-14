@@ -18,6 +18,7 @@
 #include "petit/blueprint/task_blueprint_build.hpp"
 #include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/coastal_ai.hpp"
+#include "petit/cooking_task.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/exploration_vision.hpp"
@@ -872,7 +873,7 @@ DEFINE_ACTION(act_exploration_assist, "PetitExplorationAssist", true, {
     return r.ok;
 })
 DEFINE_ACTION(act_auto_cooking, "PetitAutoCooking", true, {
-    const auto r = petit::run_auto_cooking(ctx, petit::AutoCookingConfig::from_json(p));
+    const auto r = petit::run_auto_cook_task(ctx, petit::AutoCookTaskConfig::from_json(p));
     log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
     return r.ok;
 })

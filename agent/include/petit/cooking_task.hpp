@@ -1,0 +1,302 @@
+#pragma once
+
+#include <array>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "petit/coord_mapper.hpp"
+#include "petit/exploration_vision.hpp"
+#include "petit/image.hpp"
+#include "petit/resource_resolver.hpp"
+#include "petit/tasks.hpp"
+#include "petit/types.hpp"
+
+namespace petit {
+
+// ---- 1. 自动做菜配置与品质守卫枚举 ----
+
+enum class CookMode {
+    AutoCook,   // 主动连续做菜（默认：含 5 份拉满、品质上限守卫与 2 帧稳定性复核）
+    AssistOnly, // 仅辅助跳过动画与确认出锅（保留旧行为）
+};
+
+enum class CookMaxQuality {
+    White,  // 仅白色普通
+    Blue,   // 蓝色及以下（默认）
+    Purple, // 紫色及以下
+    Gold,   // 金色及以下（硬红线：永不消耗炫彩/焕彩与未知品质食材）
+};
+
+enum class MobileCookSlotRarity {
+    Unknown,
+    Normal,
+    Blue,
+    Purple,
+    Gold,
+    Radiant, // 炫彩/焕彩高彩多色底槽：任何品质上限下绝对禁止消耗
+};
+
+const char* cook_mode_to_string(CookMode mode);
+const char* cook_max_quality_to_string(CookMaxQuality quality);
+const char* mobile_cook_slot_rarity_to_string(MobileCookSlotRarity rarity);
+
+// 失败闭合解析：未知品质字符串回落至 Blue，绝不向上放宽至 Purple/Gold。
+CookMode parse_cook_mode(std::string_view raw);
+CookMaxQuality parse_cook_max_quality(std::string_view raw);
+bool is_slot_rarity_allowed(MobileCookSlotRarity rarity, CookMaxQuality max_quality);
+
+struct AutoCookTaskConfig {
+    CookMode mode = CookMode::AutoCook;
+    CookMaxQuality max_quality = CookMaxQuality::Blue;
+    bool auto_max_batch = true; // 每轮自动点「+」拉满至最大数量（最多 5 份）
+    int max_rounds = 0;         // [0, 500]，0 表示不限轮数
+    bool has_explicit_max_rounds = false;
+
+    // 兼容旧配置字段（assist_only 或旧版仅传 max_dishes 的配置）。
+    int max_dishes = 20; // [0, 500]
+    bool has_explicit_max_dishes = false;
+    bool skip_animation = true;
+    bool auto_confirm = true;
+
+    // 「奇迹的盛宴」自动脱敏截图（调用 radiant_screenshot，默认关闭，开启时默认遮挡右下角 UID）。
+    bool auto_miracle_feast_screenshot = false;
+    std::string miracle_feast_screenshot_dir;
+    bool miracle_feast_screenshot_mask_uid = true;
+
+    // 状态机节拍与超时参数（默认值对齐实机标定，单测可按需缩短）。
+    double start_wait_s = 3.0;
+    double settle_s = 0.35;
+    double double_check_s = 0.14;
+    double poll_s = 0.10;
+    double stage2_poll_s = 0.05;
+    double post_click_timeout_s = 4.5;
+    double retry_after_s = 1.8;
+    double disabled_confirm_s = 0.80;
+    double hq_confirm_retry_s = 0.50;
+    double round_clear_timeout_s = 22.0;
+    double quantity_click_delay_s = 0.12;
+    double miracle_feast_pause_s = 1.5;
+    double idle_timeout_s = 0.0; // assist_only 单测可选
+
+    int effective_max_rounds() const;
+    int effective_assist_max_dishes() const;
+
+    static AutoCookTaskConfig from_json(std::string_view json_text);
+};
+
+struct AutoCookTaskResult {
+    bool ok = true;
+    int rounds_completed = 0;
+    int dishes_completed = 0;
+    int quantity_clicks = 0;
+    int hq_cancels = 0;
+    int hq_confirms = 0;
+    int skips = 0;
+    int stage2_clicks = 0;
+    int rewards = 0;
+    int showcases = 0;
+    int miracle_feast_detected = 0;
+    int miracle_feast_screenshots = 0;
+    std::string stop_reason;
+    std::string message;
+};
+
+// ---- 2. 移动端实机标定视觉检测器 ----
+
+enum class CookButtonKind {
+    Start,
+    Insufficient,
+};
+
+struct CookStartButtonHit {
+    Point click_pt{};
+    Rect box{};
+    double score = 0.0;
+    double yellow_ratio = 0.0;
+    double dimmed_yellow_ratio = 0.0;
+    bool enabled = false;
+    CookButtonKind kind = CookButtonKind::Start;
+
+    // 活跃黄色「开始烹饪」被弹窗暗幕或过场淡入临时压暗时为真，禁止误判为材料耗尽。
+    bool dimmed() const;
+};
+
+struct QuantityPlusButtonHit {
+    Point click_pt{};
+    Rect box{};
+    double contrast = 0.0;
+    double diag_v = 0.0;
+    double cross_v = 0.0;
+};
+
+struct MobileIngredientSlot {
+    Point center{};
+    double rim_score = 0.0;
+    MobileCookSlotRarity rarity = MobileCookSlotRarity::Unknown;
+    double normal_ratio = 0.0;
+    double blue_ratio = 0.0;
+    double purple_ratio = 0.0;
+    double gold_ratio = 0.0;
+    double chromatic_other_ratio = 0.0;
+    int distinct_hue_buckets = 0;
+};
+
+struct MobileSlotSafetyReport {
+    std::vector<MobileIngredientSlot> slots;
+    bool allowed = false;
+    std::string blocked_reason; // "", "no_slots", "blue_slot", "purple_slot", "gold_slot", "radiant_slot", "unknown_slot"
+    CookMaxQuality max_quality = CookMaxQuality::Blue;
+};
+
+struct HighQualityWarningHit {
+    Point cancel_pt{};
+    Point confirm_pt{};
+    double title_score = 0.0;
+    double cancel_score = 0.0;
+    double confirm_score = 0.0;
+    bool structural_match = false;
+};
+
+struct CookExploreButtonHit {
+    Point click_pt{};
+    Rect box{};
+    double score = 0.0;
+    double teal_ratio = 0.0;
+};
+
+class MobileCookingVision {
+public:
+    // 全部几何常量均依据移动端 1280x720 实机标定清单校准，按 CoordMapper 等比映射至 1080P/异形屏。
+    static constexpr RoiSpec kStartBtnRoi720{Anchor::BottomRight, -264.0, -104.0, 256.0, 88.0};
+    static constexpr RoiSpec kHqTitleRoi720{Anchor::TopCenter, -240.0, 82.0, 480.0, 64.0};
+    static constexpr RoiSpec kHqCancelRoi720{Anchor::BottomCenter, -270.0, -140.0, 285.0, 84.0};
+    static constexpr RoiSpec kHqConfirmRoi720{Anchor::BottomCenter, -10.0, -140.0, 285.0, 84.0};
+    static constexpr PointSpec kHqCancelFallback720{Anchor::BottomCenter, -128.0, -98.0};
+    static constexpr PointSpec kHqConfirmFallback720{Anchor::BottomCenter, 128.0, -98.0};
+    static constexpr double kHqConfirmDx720 = 255.0;
+
+    static constexpr PointSpec kQuantityPlusPoint720{Anchor::BottomRight, -339.2, -57.9};
+    static constexpr PointSpec kQuantityMinusPoint720{Anchor::BottomRight, -606.1, -57.8};
+    static constexpr double kQuantityPlusRelDx720 = 111.2;
+    static constexpr double kQuantityPlusRelDy720 = 9.1;
+
+    static constexpr std::array<double, 3> kSlotRightDxCandidates720{-85.5, -87.5, -83.5};
+    static constexpr double kSlotRimRadiusLo720 = 38.0;
+    static constexpr double kSlotRimRadiusHi720 = 41.0;
+    static constexpr double kSlotBgRadiusLo720 = 31.0;
+    static constexpr double kSlotBgRadiusHi720 = 35.0;
+    static constexpr double kSlotPatchRadius720 = 43.0;
+    static constexpr double kSlotProbeDx720 = 39.5;
+    static constexpr int kSlotScanYMin720 = 130;
+    static constexpr int kSlotScanYMax720 = 590;
+    static constexpr double kSlotNmsMinDy720 = 70.0;
+    static constexpr double kSlotRowTolerance720 = 12.0;
+
+    static constexpr double kStartBtnCcThreshold = 0.72;
+    static constexpr double kStartBtnYellowMinRatio = 0.45;
+    static constexpr int kStartBtnYellowMinSat = 75;
+    static constexpr int kStartBtnDimmedMinSat = 65;
+    static constexpr int kStartBtnDimmedMinVal = 45;
+    static constexpr int kStartBtnBrightMinVal = 190;
+    static constexpr double kExploreBtnCcThreshold = 0.72;
+    static constexpr double kExploreBtnTealMinRatio = 0.30;
+
+    static constexpr double kHqTitleCcThreshold = 0.72;
+    static constexpr double kHqCancelCcThreshold = 0.72;
+    static constexpr double kHqConfirmCcThreshold = 0.72;
+    static constexpr double kHqStructuralTitleCc = 0.58;
+    static constexpr double kHqStructuralCancelCc = 0.65;
+
+    static constexpr int kQuantityPlusWhiteMaxSat = 70;
+    static constexpr int kQuantityPlusWhiteMinVal = 180;
+    static constexpr double kQuantityPlusDiagMinVal = 180.0;
+    static constexpr double kQuantityPlusCrossMaxVal = 175.0;
+    static constexpr double kQuantityPlusContrastMin = 45.0;
+
+    Result<bool> load_from_resolver(const ResourceResolver& resolver);
+
+    // 单测与内存注入接口（默认 tpl_scale = 1.0，对应 720P 模板尺度）。
+    void set_start_btn(const Image& img, double tpl_scale = 1.0);
+    void set_insufficient_btn(const Image& img, double tpl_scale = 1.0);
+    void set_explore_btn(const Image& img, double tpl_scale = 1.0);
+    void set_hq_title(const Image& img, double tpl_scale = 1.0);
+    void set_hq_cancel(const Image& img, double tpl_scale = 1.0);
+    void set_hq_confirm(const Image& img, double tpl_scale = 1.0);
+    void set_skip_icon(const Image& bgra_or_bgr, double tpl_scale = 1.0);
+    void set_reward_title(const Image& img, double tpl_scale = 1.0);
+    void set_reward_continue(const Image& img, double tpl_scale = 1.0);
+    void set_showcase_leaves(const Image& img, double tpl_scale = 1.0);
+
+    bool auto_cook_ready() const;
+    bool assist_ready() const;
+
+    std::optional<CookStartButtonHit> detect_cook_button(const ImageView& frame,
+                                                         const CoordMapper& mapper) const;
+    std::optional<CookExploreButtonHit> detect_explore_button(const ImageView& frame,
+                                                              const CoordMapper& mapper) const;
+    std::optional<QuantityPlusButtonHit> detect_quantity_plus_button(
+        const ImageView& frame,
+        const CoordMapper& mapper,
+        const std::optional<CookStartButtonHit>& cook_btn = std::nullopt) const;
+    std::optional<HighQualityWarningHit> detect_high_quality_warning(
+        const ImageView& frame,
+        const CoordMapper& mapper,
+        bool allow_structural_fallback = false) const;
+
+    std::optional<CookHit> detect_skip(const ImageView& frame, const CoordMapper& mapper) const;
+    std::optional<CookHit> detect_reward(const ImageView& frame, const CoordMapper& mapper) const;
+    std::optional<double> detect_reward_title(const ImageView& frame, const CoordMapper& mapper) const;
+    std::optional<CookHit> detect_showcase(const ImageView& frame, const CoordMapper& mapper) const;
+
+    static MobileIngredientSlot classify_slot_bg_pixels(
+        const std::vector<std::array<double, 3>>& bgr_pixels);
+    static MobileSlotSafetyReport inspect_slots(const ImageView& frame_bgr,
+                                                const CoordMapper& mapper,
+                                                CookMaxQuality max_quality = CookMaxQuality::Blue);
+    static bool match_hq_modal_structure(const ImageView& frame_bgr, const CoordMapper& mapper);
+
+private:
+    Image start_btn_gray_;
+    double start_btn_scale_ = 1.0;
+
+    Image insufficient_btn_gray_;
+    double insufficient_btn_scale_ = 1.0;
+
+    Image explore_btn_gray_;
+    double explore_btn_scale_ = 1.0;
+
+    Image hq_title_gray_;
+    double hq_title_scale_ = 1.0;
+
+    Image hq_cancel_gray_;
+    double hq_cancel_scale_ = 1.0;
+
+    Image hq_confirm_gray_;
+    double hq_confirm_scale_ = 1.0;
+
+    // 复用 CookingDetector 处理 skip_icon / reward_title / reward_continue / showcase_leaves。
+    CookingDetector stage_detector_;
+    Image reward_title_gray_;
+    double reward_title_scale_ = 1.0;
+    Image reward_cont_gray_;
+    double reward_cont_scale_ = 1.0;
+    bool has_skip_tpl_ = false;
+    bool has_reward_title_tpl_ = false;
+    bool has_reward_cont_tpl_ = false;
+    bool has_showcase_tpl_ = false;
+};
+
+// ---- 3. 奇迹盛宴 OCR 识别与任务入口 ----
+
+// 严格匹配简体/繁体「奇迹的盛宴」「奇跡的盛宴」「奇蹟的盛宴」（忽略空白字符）。
+bool is_miracle_feast_text(std::string_view text);
+
+// 执行 PetitAutoCooking（支持 auto_cook 主动 5 连做菜与 assist_only 兼容模式）。
+// vision_override 仅供离线单测直接注入自定义模板；生产路径传 nullptr 自动从 ctx.resolver 加载。
+AutoCookTaskResult run_auto_cook_task(TaskContext& ctx,
+                                      const AutoCookTaskConfig& cfg,
+                                      const MobileCookingVision* vision_override = nullptr);
+
+} // namespace petit
