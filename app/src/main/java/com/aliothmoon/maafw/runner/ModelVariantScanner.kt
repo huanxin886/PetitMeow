@@ -29,6 +29,10 @@ object AiModelIds {
     const val COASTAL_SEG = "coastal_seg"
     const val FISH_DET = "fish_det"
     const val RETICLE_CLS = "reticle_cls"
+    const val INLAND_SEG = "inland_seg"
+    const val BEACH_SEG = "beach_seg"
+    const val BEACHCOMBING_DET = "beachcombing_det"
+    const val BEACHCOMBING_DET_CROP = "beachcombing_det_crop"
 }
 
 /**
@@ -91,12 +95,40 @@ object ModelVariantScanner {
             relativeDir = "detect/fishing",
             stem = "fish_det",
             envKey = PetitAgentEnv.KEY_MODEL_PRECISION_FISH_DET,
+            legacyRelativeDirs = listOf("fishing"),
         ),
         ManagedModelSpec(
             modelId = AiModelIds.RETICLE_CLS,
             relativeDir = "coastal",
             stem = "reticle_cls",
             envKey = PetitAgentEnv.KEY_MODEL_PRECISION_RETICLE_CLS,
+        ),
+        ManagedModelSpec(
+            modelId = AiModelIds.INLAND_SEG,
+            relativeDir = "inland",
+            stem = "inland_seg",
+            envKey = PetitAgentEnv.KEY_MODEL_PRECISION_INLAND_SEG,
+        ),
+        ManagedModelSpec(
+            modelId = AiModelIds.BEACH_SEG,
+            relativeDir = "coastal",
+            stem = "beach_seg",
+            envKey = PetitAgentEnv.KEY_MODEL_PRECISION_BEACH_SEG,
+            legacyRelativeDirs = listOf("beachcombing"),
+        ),
+        ManagedModelSpec(
+            modelId = AiModelIds.BEACHCOMBING_DET,
+            relativeDir = "detect/beachcombing",
+            stem = "beachcombing_det",
+            envKey = PetitAgentEnv.KEY_MODEL_PRECISION_BEACHCOMBING_DET,
+            legacyRelativeDirs = listOf("beachcombing"),
+        ),
+        ManagedModelSpec(
+            modelId = AiModelIds.BEACHCOMBING_DET_CROP,
+            relativeDir = "detect/beachcombing",
+            stem = "beachcombing_det_crop",
+            envKey = PetitAgentEnv.KEY_MODEL_PRECISION_BEACHCOMBING_DET_CROP,
+            legacyRelativeDirs = listOf("beachcombing"),
         ),
     )
 

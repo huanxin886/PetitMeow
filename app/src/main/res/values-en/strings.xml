@@ -2187,6 +2187,10 @@
     <string name="settings_ai_model_coastal_seg">Coast &amp; Pier Segmentation (coastal_seg)</string>
     <string name="settings_ai_model_fish_det">Fish &amp; Goldfish Detection (fish_det)</string>
     <string name="settings_ai_model_reticle_cls">Cast Reticle Classifier (reticle_cls)</string>
+    <string name="settings_ai_model_inland_seg">Inland Water &amp; White-Line Seg (inland_seg)</string>
+    <string name="settings_ai_model_beach_seg">Beach &amp; Shoal Segmentation (beach_seg)</string>
+    <string name="settings_ai_model_beachcombing_det">Beachcombing Full-Frame Detector (beachcombing_det)</string>
+    <string name="settings_ai_model_beachcombing_det_crop">Beachcombing Crop Verifier (beachcombing_det_crop)</string>
     <string name="settings_ai_model_ocr_managed">Text recognition (OCR) is managed by the runtime framework; custom weights can be placed in overrides/model/ocr/</string>
     <string name="settings_ai_precision_single_variant">Current precision: %1$s (only variant in pack)</string>
     <string name="settings_ai_precision_absent">Model not installed (falls back to classical vision)</string>
@@ -2202,7 +2206,7 @@
     <string name="settings_ai_precision_column_precision">Precision</string>
     <string name="settings_ai_precision_absent_short">Classical CV fallback</string>
     <string name="settings_ai_precision_fixed_short">%1$s only</string>
-    <string name="search_keywords_ai_inference">local vision inference threads cores cpu cap model precision fp32 fp16 int8 quantized onnx coastal_seg fish_det reticle_cls</string>
+    <string name="search_keywords_ai_inference">local vision inference threads cores cpu cap model precision fp32 fp16 int8 quantized onnx coastal_seg fish_det reticle_cls inland_seg beach_seg beachcombing_det beachcombing_det_crop inland white-line beach beachcombing</string>
 
     <!-- Four-tier device configuration check & pre-start warning -->
     <string name="settings_device_config_check_title">Check Device Config</string>

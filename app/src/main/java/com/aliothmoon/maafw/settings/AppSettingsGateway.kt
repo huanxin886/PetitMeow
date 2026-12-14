@@ -137,6 +137,14 @@ interface AppSettingsGateway {
         get() = DEFAULT_AI_PRECISION_FLOW
     val aiPrecisionReticleCls: StateFlow<ModelPrecision>
         get() = DEFAULT_AI_PRECISION_FLOW
+    val aiPrecisionInlandSeg: StateFlow<ModelPrecision>
+        get() = DEFAULT_AI_PRECISION_FLOW
+    val aiPrecisionBeachSeg: StateFlow<ModelPrecision>
+        get() = DEFAULT_AI_PRECISION_FLOW
+    val aiPrecisionBeachcombingDet: StateFlow<ModelPrecision>
+        get() = DEFAULT_AI_PRECISION_FLOW
+    val aiPrecisionBeachcombingDetCrop: StateFlow<ModelPrecision>
+        get() = DEFAULT_AI_PRECISION_FLOW
 
     suspend fun setAiModelPrecision(modelId: String, precision: ModelPrecision) = Unit
 
@@ -144,6 +152,10 @@ interface AppSettingsGateway {
         AiModelIds.COASTAL_SEG to aiPrecisionCoastalSeg.value,
         AiModelIds.FISH_DET to aiPrecisionFishDet.value,
         AiModelIds.RETICLE_CLS to aiPrecisionReticleCls.value,
+        AiModelIds.INLAND_SEG to aiPrecisionInlandSeg.value,
+        AiModelIds.BEACH_SEG to aiPrecisionBeachSeg.value,
+        AiModelIds.BEACHCOMBING_DET to aiPrecisionBeachcombingDet.value,
+        AiModelIds.BEACHCOMBING_DET_CROP to aiPrecisionBeachcombingDetCrop.value,
     )
 
     /** 启动前设备配置风险弹窗「永不提示」开关；仅本机生效，绝不跨机导入导出 */

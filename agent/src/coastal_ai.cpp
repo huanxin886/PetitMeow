@@ -1112,11 +1112,43 @@ std::string format_model_status_tag(const CoastalAiModelLoadStatus& st) {
     return tag;
 }
 
+std::vector<std::string> build_search_dirs(std::string_view primary_dir,
+                                           const std::vector<std::string_view>& fallback_dirs) {
+    std::vector<std::string> dirs;
+    auto push_unique = [&](std::string_view raw) {
+        std::string clean = normalize_model_dir(raw);
+        if (std::find(dirs.begin(), dirs.end(), clean) == dirs.end()) {
+            dirs.push_back(std::move(clean));
+        }
+    };
+    push_unique(primary_dir);
+    for (std::string_view fb : fallback_dirs) {
+        push_unique(fb);
+    }
+    return dirs;
+}
+
+bool try_pick_precision_across_dirs(const ResourceResolver& resolver,
+                                    const std::vector<std::string>& search_dirs,
+                                    std::string_view stem,
+                                    ModelPrecision precision,
+                                    ResolvedModelVariant& out,
+                                    bool& saw_corrupt,
+                                    std::string& corrupt_file) {
+    for (const auto& clean_dir : search_dirs) {
+        if (try_pick_precision(resolver, clean_dir, stem, precision, out, saw_corrupt, corrupt_file)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 template <typename ModelT>
 bool load_single_model_with_fallback(ModelT& model,
                                      const ResourceResolver& resolver,
                                      const char* model_id,
                                      std::string_view dir,
+                                     const std::vector<std::string_view>& fallback_dirs,
                                      std::string_view stem,
                                      std::string_view precision_pref,
                                      int threads,
@@ -1127,7 +1159,8 @@ bool load_single_model_with_fallback(ModelT& model,
     out_status.requested = parse_model_precision(precision_pref);
     out_status.intra_threads = std::max(1, threads);
 
-    const ResolvedModelVariant primary = resolve_model_variant(resolver, dir, stem, precision_pref);
+    const ResolvedModelVariant primary =
+        resolve_model_variant(resolver, dir, fallback_dirs, stem, precision_pref);
     if (primary.path.empty()) {
         model.reset();
         out_status.fell_back = primary.fell_back;
@@ -1158,7 +1191,8 @@ bool load_single_model_with_fallback(ModelT& model,
     }
 
     // 若所选变体在 ORT 会话构建期加载失败，尝试回退同模型默认 FP32 基准文件，避免整条推理链失效。
-    const ResolvedModelVariant default_variant = resolve_model_variant(resolver, dir, stem, "fp32");
+    const ResolvedModelVariant default_variant =
+        resolve_model_variant(resolver, dir, fallback_dirs, stem, "fp32");
     if (!default_variant.path.empty() && default_variant.path != primary.path) {
         std::string fb_err;
         if (model.load(default_variant.path, out_status.intra_threads, &fb_err)) {
@@ -1191,10 +1225,55 @@ bool load_single_model_with_fallback(ModelT& model,
     return false;
 }
 
+void record_unresolved_engine_status(const ResourceResolver& resolver,
+                                     const char* model_id,
+                                     std::string_view dir,
+                                     const std::vector<std::string_view>& fallback_dirs,
+                                     std::string_view stem,
+                                     std::string_view precision_pref,
+                                     int threads,
+                                     bool enabled,
+                                     CoastalAiModelLoadStatus& out_status,
+                                     std::vector<std::string>* diag_warnings) {
+    out_status = {};
+    out_status.model_id = model_id;
+    out_status.requested = parse_model_precision(precision_pref);
+    out_status.intra_threads = std::max(1, threads);
+    if (!enabled) {
+        return;
+    }
+    const ResolvedModelVariant resolved =
+        resolve_model_variant(resolver, dir, fallback_dirs, stem, precision_pref);
+    out_status.resolved = resolved.resolved;
+    out_status.filename = resolved.filename;
+    out_status.rel_path = resolved.rel_path;
+    out_status.fell_back = resolved.fell_back;
+    out_status.fallback_reason = resolved.fallback_reason;
+    if (resolved.fell_back && diag_warnings != nullptr) {
+        if (resolved.path.empty()) {
+            diag_warnings->push_back(std::string(model_id) + " 选定精度 " +
+                                     model_precision_to_string(out_status.requested) +
+                                     " 不可用(" + resolved.fallback_reason + ")，且无可用默认模型");
+        } else {
+            diag_warnings->push_back(std::string(model_id) + " 选定精度 " +
+                                     model_precision_to_string(out_status.requested) +
+                                     " 不可用(" + resolved.fallback_reason + ")，已回退 " + resolved.filename);
+        }
+    }
+}
+
 } // namespace
 
 ResolvedModelVariant resolve_model_variant(const ResourceResolver& resolver,
                                            std::string_view dir,
+                                           std::string_view stem,
+                                           std::string_view precision_pref) {
+    return resolve_model_variant(resolver, dir, {}, stem, precision_pref);
+}
+
+ResolvedModelVariant resolve_model_variant(const ResourceResolver& resolver,
+                                           std::string_view primary_dir,
+                                           const std::vector<std::string_view>& fallback_dirs,
                                            std::string_view stem,
                                            std::string_view precision_pref) {
     ResolvedModelVariant out{};
@@ -1203,12 +1282,12 @@ ResolvedModelVariant resolve_model_variant(const ResourceResolver& resolver,
         return out;
     }
 
-    const std::string clean_dir = normalize_model_dir(dir);
+    const std::vector<std::string> search_dirs = build_search_dirs(primary_dir, fallback_dirs);
     bool saw_corrupt = false;
     std::string corrupt_file;
 
     if (out.requested == ModelPrecision::Int8 || out.requested == ModelPrecision::Fp16) {
-        if (try_pick_precision(resolver, clean_dir, stem, out.requested, out, saw_corrupt, corrupt_file)) {
+        if (try_pick_precision_across_dirs(resolver, search_dirs, stem, out.requested, out, saw_corrupt, corrupt_file)) {
             return out;
         }
         out.fell_back = true;
@@ -1221,23 +1300,23 @@ ResolvedModelVariant resolve_model_variant(const ResourceResolver& resolver,
             (out.requested == ModelPrecision::Int8) ? ModelPrecision::Fp16 : ModelPrecision::Int8;
         bool ignored_corrupt = false;
         std::string ignored_file;
-        if (try_pick_precision(resolver, clean_dir, stem, ModelPrecision::Fp32, out, ignored_corrupt, ignored_file)) {
+        if (try_pick_precision_across_dirs(resolver, search_dirs, stem, ModelPrecision::Fp32, out, ignored_corrupt, ignored_file)) {
             return out;
         }
-        (void)try_pick_precision(resolver, clean_dir, stem, other, out, ignored_corrupt, ignored_file);
+        (void)try_pick_precision_across_dirs(resolver, search_dirs, stem, other, out, ignored_corrupt, ignored_file);
         return out;
     }
 
     // Auto / Fp32：默认优先 FP32 (<stem>.onnx > <stem>_fp32.onnx)，全部缺失时再按 fp16 -> int8 兜底。
-    if (try_pick_precision(resolver, clean_dir, stem, ModelPrecision::Fp32, out, saw_corrupt, corrupt_file)) {
+    if (try_pick_precision_across_dirs(resolver, search_dirs, stem, ModelPrecision::Fp32, out, saw_corrupt, corrupt_file)) {
         return out;
     }
 
     const bool explicit_fp32 = (out.requested == ModelPrecision::Fp32);
     bool ignored_corrupt = false;
     std::string ignored_file;
-    if (try_pick_precision(resolver, clean_dir, stem, ModelPrecision::Fp16, out, ignored_corrupt, ignored_file) ||
-        try_pick_precision(resolver, clean_dir, stem, ModelPrecision::Int8, out, ignored_corrupt, ignored_file)) {
+    if (try_pick_precision_across_dirs(resolver, search_dirs, stem, ModelPrecision::Fp16, out, ignored_corrupt, ignored_file) ||
+        try_pick_precision_across_dirs(resolver, search_dirs, stem, ModelPrecision::Int8, out, ignored_corrupt, ignored_file)) {
         if (explicit_fp32) {
             out.fell_back = true;
             out.fallback_reason = saw_corrupt
@@ -1260,6 +1339,11 @@ CoastalAiLoadOptions CoastalAiLoadOptions::from_env(int real_cores_override) noe
     opts.coastal_seg_precision = read_env_str_or_default("PETIT_MODEL_PRECISION_COASTAL_SEG", "auto");
     opts.fish_det_precision = read_env_str_or_default("PETIT_MODEL_PRECISION_FISH_DET", "auto");
     opts.reticle_cls_precision = read_env_str_or_default("PETIT_MODEL_PRECISION_RETICLE_CLS", "auto");
+    opts.inland_seg_precision = read_env_str_or_default("PETIT_MODEL_PRECISION_INLAND_SEG", "auto");
+    opts.beach_seg_precision = read_env_str_or_default("PETIT_MODEL_PRECISION_BEACH_SEG", "auto");
+    opts.beachcombing_det_precision = read_env_str_or_default("PETIT_MODEL_PRECISION_BEACHCOMBING_DET", "auto");
+    opts.beachcombing_det_crop_precision =
+        read_env_str_or_default("PETIT_MODEL_PRECISION_BEACHCOMBING_DET_CROP", "auto");
     return opts;
 }
 
@@ -1271,7 +1355,11 @@ std::string CoastalAiLoadReport::format_diag_summary() const {
            " mode=" + std::string(allow_parallel ? "parallel" : "serial") +
            " reticle_cls=" + format_model_status_tag(reticle) +
            " coastal_seg=" + format_model_status_tag(coastal_seg) +
-           " fish_det=" + format_model_status_tag(fish_det);
+           " fish_det=" + format_model_status_tag(fish_det) +
+           " inland_seg=" + format_model_status_tag(inland_seg) +
+           " beach_seg=" + format_model_status_tag(beach_seg) +
+           " beachcombing_det=" + format_model_status_tag(beachcombing_det) +
+           " beachcombing_det_crop=" + format_model_status_tag(beachcombing_det_crop);
 }
 
 bool CoastalAiBundle::load_from_resolver(const ResourceResolver& resolver, int intra_threads) {
@@ -1299,17 +1387,25 @@ bool CoastalAiBundle::load_from_resolver_split(const ResourceResolver& resolver,
 
     bool any_loaded = false;
     if (load_single_model_with_fallback(
-            reticle, resolver, "reticle_cls", "coastal", "reticle_cls", "auto", safe_reticle, load_report_.reticle, nullptr)) {
+            reticle, resolver, "reticle_cls", "coastal", {}, "reticle_cls", "auto", safe_reticle, load_report_.reticle, nullptr)) {
         any_loaded = true;
     }
     if (load_single_model_with_fallback(
-            segmenter, resolver, "coastal_seg", "coastal", "coastal_seg", "auto", safe_seg, load_report_.coastal_seg, nullptr)) {
+            segmenter, resolver, "coastal_seg", "coastal", {}, "coastal_seg", "auto", safe_seg, load_report_.coastal_seg, nullptr)) {
         any_loaded = true;
     }
     if (load_single_model_with_fallback(
-            fish, resolver, "fish_det", "detect/fishing", "fish_det", "auto", safe_fish, load_report_.fish_det, nullptr)) {
+            fish, resolver, "fish_det", "detect/fishing", {"fishing"}, "fish_det", "auto", safe_fish, load_report_.fish_det, nullptr)) {
         any_loaded = true;
     }
+    record_unresolved_engine_status(
+        resolver, "inland_seg", "inland", {}, "inland_seg", "auto", safe_seg, true, load_report_.inland_seg, nullptr);
+    record_unresolved_engine_status(
+        resolver, "beach_seg", "coastal", {"beachcombing"}, "beach_seg", "auto", safe_seg, true, load_report_.beach_seg, nullptr);
+    record_unresolved_engine_status(
+        resolver, "beachcombing_det", "detect/beachcombing", {"beachcombing"}, "beachcombing_det", "auto", safe_fish, true, load_report_.beachcombing_det, nullptr);
+    record_unresolved_engine_status(
+        resolver, "beachcombing_det_crop", "detect/beachcombing", {"beachcombing"}, "beachcombing_det_crop", "auto", safe_fish, true, load_report_.beachcombing_det_crop, nullptr);
     return any_loaded;
 }
 
@@ -1330,6 +1426,7 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
                                         resolver,
                                         "reticle_cls",
                                         "coastal",
+                                        {},
                                         "reticle_cls",
                                         opts.reticle_cls_precision,
                                         safe_cfg.single_model_threads(),
@@ -1341,6 +1438,7 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
                                         resolver,
                                         "coastal_seg",
                                         "coastal",
+                                        {},
                                         "coastal_seg",
                                         opts.coastal_seg_precision,
                                         safe_cfg.parallel_seg_threads(),
@@ -1352,6 +1450,7 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
                                         resolver,
                                         "fish_det",
                                         "detect/fishing",
+                                        {"fishing"},
                                         "fish_det",
                                         opts.fish_det_precision,
                                         safe_cfg.parallel_fish_threads(),
@@ -1359,6 +1458,46 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
                                         diag_warnings)) {
         any_loaded = true;
     }
+    record_unresolved_engine_status(resolver,
+                                    "inland_seg",
+                                    "inland",
+                                    {},
+                                    "inland_seg",
+                                    opts.inland_seg_precision,
+                                    safe_cfg.single_model_threads(),
+                                    true,
+                                    load_report_.inland_seg,
+                                    diag_warnings);
+    record_unresolved_engine_status(resolver,
+                                    "beach_seg",
+                                    "coastal",
+                                    {"beachcombing"},
+                                    "beach_seg",
+                                    opts.beach_seg_precision,
+                                    safe_cfg.single_model_threads(),
+                                    opts.enable_beach_seg,
+                                    load_report_.beach_seg,
+                                    diag_warnings);
+    record_unresolved_engine_status(resolver,
+                                    "beachcombing_det",
+                                    "detect/beachcombing",
+                                    {"beachcombing"},
+                                    "beachcombing_det",
+                                    opts.beachcombing_det_precision,
+                                    safe_cfg.single_model_threads(),
+                                    opts.load_beachcombing_detectors,
+                                    load_report_.beachcombing_det,
+                                    diag_warnings);
+    record_unresolved_engine_status(resolver,
+                                    "beachcombing_det_crop",
+                                    "detect/beachcombing",
+                                    {"beachcombing"},
+                                    "beachcombing_det_crop",
+                                    opts.beachcombing_det_crop_precision,
+                                    safe_cfg.single_model_threads(),
+                                    opts.load_beachcombing_detectors,
+                                    load_report_.beachcombing_det_crop,
+                                    diag_warnings);
     return any_loaded;
 }
 

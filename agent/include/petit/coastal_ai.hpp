@@ -255,13 +255,26 @@ ResolvedModelVariant resolve_model_variant(const ResourceResolver& resolver,
                                            std::string_view stem,
                                            std::string_view precision_pref);
 
+// 支持兼容旧目录列表的模型精度变体解析（先查 primary_dir，再按顺序查 fallback_dirs，保持三层目录优先级）。
+ResolvedModelVariant resolve_model_variant(const ResourceResolver& resolver,
+                                           std::string_view primary_dir,
+                                           const std::vector<std::string_view>& fallback_dirs,
+                                           std::string_view stem,
+                                           std::string_view precision_pref);
+
 struct CoastalAiLoadOptions {
     InferenceConfig inference = InferenceConfig::from_cores(1, 0);
     std::string coastal_seg_precision = "auto";
     std::string fish_det_precision = "auto";
     std::string reticle_cls_precision = "auto";
+    std::string inland_seg_precision = "auto";
+    std::string beach_seg_precision = "auto";
+    std::string beachcombing_det_precision = "auto";
+    std::string beachcombing_det_crop_precision = "auto";
+    bool enable_beach_seg = true;
+    bool load_beachcombing_detectors = true;
 
-    // 读取 PETIT_ORT_THREADS 与 PETIT_MODEL_PRECISION_{COASTAL_SEG,FISH_DET,RETICLE_CLS}。
+    // 读取 PETIT_ORT_THREADS 与全部 7 项 PETIT_MODEL_PRECISION_* 环境变量。
     static CoastalAiLoadOptions from_env(int real_cores_override = 0) noexcept;
 };
 
@@ -278,12 +291,18 @@ struct CoastalAiModelLoadStatus {
     std::string load_error;
 };
 
+using ModelLoadReport = CoastalAiModelLoadStatus;
+
 struct CoastalAiLoadReport {
     InferenceConfig inference{};
     bool allow_parallel = false;
     CoastalAiModelLoadStatus reticle{};
     CoastalAiModelLoadStatus coastal_seg{};
     CoastalAiModelLoadStatus fish_det{};
+    CoastalAiModelLoadStatus inland_seg{};
+    CoastalAiModelLoadStatus beach_seg{};
+    CoastalAiModelLoadStatus beachcombing_det{};
+    CoastalAiModelLoadStatus beachcombing_det_crop{};
 
     std::string format_diag_summary() const;
 };

@@ -142,10 +142,50 @@ JsonValue build_anonymous_nn_models_json(const ResourceResolver& resolver) {
                build_anonymous_nn_model_entry(resolver, "coastal_seg.onnx",
                                               "coastal/coastal_seg.onnx",
                                               ""));
+    models.set("coastal_seg_int8.onnx",
+               build_anonymous_nn_model_entry(resolver, "coastal_seg_int8.onnx",
+                                              "coastal/coastal_seg_int8.onnx",
+                                              ""));
     models.set("reticle_cls.onnx",
                build_anonymous_nn_model_entry(resolver, "reticle_cls.onnx",
                                               "coastal/reticle_cls.onnx",
                                               ""));
+    models.set("reticle_cls_int8.onnx",
+               build_anonymous_nn_model_entry(resolver, "reticle_cls_int8.onnx",
+                                              "coastal/reticle_cls_int8.onnx",
+                                              ""));
+    models.set("inland_seg.onnx",
+               build_anonymous_nn_model_entry(resolver, "inland_seg.onnx",
+                                              "inland/inland_seg.onnx",
+                                              ""));
+    models.set("inland_seg_int8.onnx",
+               build_anonymous_nn_model_entry(resolver, "inland_seg_int8.onnx",
+                                              "inland/inland_seg_int8.onnx",
+                                              ""));
+    models.set("beach_seg.onnx",
+               build_anonymous_nn_model_entry(resolver, "beach_seg.onnx",
+                                              "coastal/beach_seg.onnx",
+                                              "beachcombing/beach_seg.onnx"));
+    models.set("beach_seg_int8.onnx",
+               build_anonymous_nn_model_entry(resolver, "beach_seg_int8.onnx",
+                                              "coastal/beach_seg_int8.onnx",
+                                              "beachcombing/beach_seg_int8.onnx"));
+    models.set("beachcombing_det.onnx",
+               build_anonymous_nn_model_entry(resolver, "beachcombing_det.onnx",
+                                              "detect/beachcombing/beachcombing_det.onnx",
+                                              "beachcombing/beachcombing_det.onnx"));
+    models.set("beachcombing_det_int8.onnx",
+               build_anonymous_nn_model_entry(resolver, "beachcombing_det_int8.onnx",
+                                              "detect/beachcombing/beachcombing_det_int8.onnx",
+                                              "beachcombing/beachcombing_det_int8.onnx"));
+    models.set("beachcombing_det_crop.onnx",
+               build_anonymous_nn_model_entry(resolver, "beachcombing_det_crop.onnx",
+                                              "detect/beachcombing/beachcombing_det_crop.onnx",
+                                              "beachcombing/beachcombing_det_crop.onnx"));
+    models.set("beachcombing_det_crop_int8.onnx",
+               build_anonymous_nn_model_entry(resolver, "beachcombing_det_crop_int8.onnx",
+                                              "detect/beachcombing/beachcombing_det_crop_int8.onnx",
+                                              "beachcombing/beachcombing_det_crop_int8.onnx"));
     models.set("voxel_n.onnx",
                build_anonymous_nn_model_entry(resolver, "voxel_n.onnx",
                                               "detect/nav/voxel_n.onnx",

@@ -122,7 +122,7 @@ class SettingsViewModelInferenceTest {
         assertEquals(4, inf.maxAllowedThreads)
         assertTrue(inf.supportsParallelDualModel)
 
-        assertEquals(3, inf.models.size)
+        assertEquals(7, inf.models.size)
         val fish = inf.models.first { it.modelId == AiModelIds.FISH_DET }
         assertTrue(fish.isInstalled)
         assertFalse("Single-precision model must not expose switch", fish.isSwitchable)
@@ -237,6 +237,61 @@ class SettingsViewModelInferenceTest {
         assertEquals(listOf(ModelPrecision.FP32), after.availablePrecisions)
         assertEquals(ModelPrecision.FP32, after.effectivePrecision)
         assertTrue("Missing previously selected precision should surface fallback notice", after.fallbackNotice)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `all 7 models with fp32 and int8 variants expose switches and persist precision changes`() = runTest {
+        val piRoot = temp.newFolder("pi_all_7_vm")
+        val pairs = listOf(
+            "resource/model/coastal/coastal_seg",
+            "resource/model/detect/fishing/fish_det",
+            "resource/model/coastal/reticle_cls",
+            "resource/model/inland/inland_seg",
+            "resource/model/coastal/beach_seg",
+            "resource/model/detect/beachcombing/beachcombing_det",
+            "resource/model/detect/beachcombing/beachcombing_det_crop",
+        )
+        for (base in pairs) {
+            writeModel(File(piRoot, "$base.onnx"))
+            writeModel(File(piRoot, "${base}_int8.onnx"))
+        }
+
+        val settings = FakeAppSettingsGateway()
+        val vm = buildVm(piRoot = piRoot, realCores = 8, settings = settings)
+        val collectJob = launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        val initial = vm.uiState.value.inferenceSettings.models
+        assertEquals(7, initial.size)
+        assertTrue(initial.all { it.isInstalled && it.isSwitchable && it.shouldDisplay })
+        assertTrue(initial.all { it.availablePrecisions == listOf(ModelPrecision.FP32, ModelPrecision.INT8) })
+
+        for (modelId in listOf(
+            AiModelIds.COASTAL_SEG,
+            AiModelIds.FISH_DET,
+            AiModelIds.RETICLE_CLS,
+            AiModelIds.INLAND_SEG,
+            AiModelIds.BEACH_SEG,
+            AiModelIds.BEACHCOMBING_DET,
+            AiModelIds.BEACHCOMBING_DET_CROP,
+        )) {
+            vm.onIntent(SettingsIntent.SetModelPrecision(modelId, ModelPrecision.INT8))
+        }
+        advanceUntilIdle()
+
+        val updated = vm.uiState.value.inferenceSettings.models.associateBy { it.modelId }
+        val snap = settings.aiModelPrecisionsSnapshot()
+        assertEquals(7, snap.size)
+        for ((modelId, pref) in snap) {
+            assertEquals("$modelId persisted precision", ModelPrecision.INT8, pref)
+            assertEquals("$modelId effective precision", ModelPrecision.INT8, updated.getValue(modelId).effectivePrecision)
+        }
+
+        val envMap = ModelVariantScanner.resolveEffectiveEnvMap(piRoot, snap)
+        assertEquals(7, envMap.size)
+        assertTrue(envMap.values.all { it == "int8" })
 
         collectJob.cancel()
     }

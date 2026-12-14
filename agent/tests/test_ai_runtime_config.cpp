@@ -332,3 +332,68 @@ PETIT_TEST(ModelVariantResolutionAndFallback) {
         EXPECT_TRUE(!warnings.empty());
     }
 }
+
+PETIT_TEST(SevenModelsLoadOptionsEnvAndVariantResolution) {
+    ScopedEnvVar e1("PETIT_MODEL_PRECISION_COASTAL_SEG", "int8");
+    ScopedEnvVar e2("PETIT_MODEL_PRECISION_FISH_DET", "fp32");
+    ScopedEnvVar e3("PETIT_MODEL_PRECISION_RETICLE_CLS", "int8");
+    ScopedEnvVar e4("PETIT_MODEL_PRECISION_INLAND_SEG", "int8");
+    ScopedEnvVar e5("PETIT_MODEL_PRECISION_BEACH_SEG", "fp16");
+    ScopedEnvVar e6("PETIT_MODEL_PRECISION_BEACHCOMBING_DET", "int8");
+    ScopedEnvVar e7("PETIT_MODEL_PRECISION_BEACHCOMBING_DET_CROP", "fp32");
+
+    const auto opts = petit::CoastalAiLoadOptions::from_env(/*real_cores_override=*/8);
+    EXPECT_EQ(opts.coastal_seg_precision, std::string("int8"));
+    EXPECT_EQ(opts.fish_det_precision, std::string("fp32"));
+    EXPECT_EQ(opts.reticle_cls_precision, std::string("int8"));
+    EXPECT_EQ(opts.inland_seg_precision, std::string("int8"));
+    EXPECT_EQ(opts.beach_seg_precision, std::string("fp16"));
+    EXPECT_EQ(opts.beachcombing_det_precision, std::string("int8"));
+    EXPECT_EQ(opts.beachcombing_det_crop_precision, std::string("fp32"));
+    EXPECT_TRUE(opts.enable_beach_seg);
+    EXPECT_TRUE(opts.load_beachcombing_detectors);
+
+    // 验证仓库内置的全部 7 组 FP32 + INT8 变体都能正确解析（含 beachcombing 兼容目录回退）
+    const fs::path repo_res = resolve_repo_resource_dir_ai_cfg();
+    if (fs::is_directory(repo_res / "model")) {
+        petit::ResourceResolver resolver(repo_res, fs::path{});
+        struct Entry {
+            const char* dir;
+            const char* stem;
+        };
+        const Entry kEntries[] = {
+            {"coastal", "coastal_seg"},
+            {"detect/fishing", "fish_det"},
+            {"coastal", "reticle_cls"},
+            {"inland", "inland_seg"},
+            {"coastal", "beach_seg"},
+            {"detect/beachcombing", "beachcombing_det"},
+            {"detect/beachcombing", "beachcombing_det_crop"},
+        };
+        for (const auto& e : kEntries) {
+            const auto v_fp32 = petit::resolve_model_variant(resolver, e.dir, e.stem, "fp32");
+            EXPECT_FALSE(v_fp32.path.empty());
+            EXPECT_EQ(v_fp32.filename, std::string(e.stem) + ".onnx");
+            EXPECT_EQ(v_fp32.resolved, petit::ModelPrecision::Fp32);
+            EXPECT_FALSE(v_fp32.fell_back);
+
+            const auto v_int8 = petit::resolve_model_variant(resolver, e.dir, e.stem, "int8");
+            EXPECT_FALSE(v_int8.path.empty());
+            EXPECT_EQ(v_int8.filename, std::string(e.stem) + "_int8.onnx");
+            EXPECT_EQ(v_int8.resolved, petit::ModelPrecision::Int8);
+            EXPECT_FALSE(v_int8.fell_back);
+        }
+    }
+
+    // 兼容旧 beachcombing 目录回退解析
+    ScopedTempDir tmp("legacy_beach_dir");
+    const fs::path legacy_res = tmp.path / "resource";
+    write_valid_onnx_stub(legacy_res / "model/beachcombing/beach_seg.onnx");
+    write_valid_onnx_stub(legacy_res / "model/beachcombing/beach_seg_int8.onnx");
+    petit::ResourceResolver legacy_resolver(legacy_res, fs::path{});
+    const auto v_legacy = petit::resolve_model_variant(
+        legacy_resolver, "coastal", {"beachcombing"}, "beach_seg", "int8");
+    EXPECT_EQ(v_legacy.filename, std::string("beach_seg_int8.onnx"));
+    EXPECT_EQ(v_legacy.resolved, petit::ModelPrecision::Int8);
+    EXPECT_FALSE(v_legacy.fell_back);
+}

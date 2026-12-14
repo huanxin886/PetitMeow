@@ -275,6 +275,21 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     private val _aiPrecisionReticleCls = MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionReticleCls))
     override val aiPrecisionReticleCls: StateFlow<ModelPrecision> = _aiPrecisionReticleCls.asStateFlow()
 
+    private val _aiPrecisionInlandSeg = MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionInlandSeg))
+    override val aiPrecisionInlandSeg: StateFlow<ModelPrecision> = _aiPrecisionInlandSeg.asStateFlow()
+
+    private val _aiPrecisionBeachSeg = MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionBeachSeg))
+    override val aiPrecisionBeachSeg: StateFlow<ModelPrecision> = _aiPrecisionBeachSeg.asStateFlow()
+
+    private val _aiPrecisionBeachcombingDet =
+        MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionBeachcombingDet))
+    override val aiPrecisionBeachcombingDet: StateFlow<ModelPrecision> = _aiPrecisionBeachcombingDet.asStateFlow()
+
+    private val _aiPrecisionBeachcombingDetCrop =
+        MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionBeachcombingDetCrop))
+    override val aiPrecisionBeachcombingDetCrop: StateFlow<ModelPrecision> =
+        _aiPrecisionBeachcombingDetCrop.asStateFlow()
+
     private val _suppressDeviceConfigWarning = MutableStateFlow(defaults.suppressDeviceConfigWarning.toBoolean())
     override val suppressDeviceConfigWarning: StateFlow<Boolean> = _suppressDeviceConfigWarning.asStateFlow()
 
@@ -325,6 +340,10 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _aiPrecisionCoastalSeg.value = ModelPrecision.fromWire(s.aiPrecisionCoastalSeg)
                 _aiPrecisionFishDet.value = ModelPrecision.fromWire(s.aiPrecisionFishDet)
                 _aiPrecisionReticleCls.value = ModelPrecision.fromWire(s.aiPrecisionReticleCls)
+                _aiPrecisionInlandSeg.value = ModelPrecision.fromWire(s.aiPrecisionInlandSeg)
+                _aiPrecisionBeachSeg.value = ModelPrecision.fromWire(s.aiPrecisionBeachSeg)
+                _aiPrecisionBeachcombingDet.value = ModelPrecision.fromWire(s.aiPrecisionBeachcombingDet)
+                _aiPrecisionBeachcombingDetCrop.value = ModelPrecision.fromWire(s.aiPrecisionBeachcombingDetCrop)
                 _suppressDeviceConfigWarning.value = s.suppressDeviceConfigWarning.toBoolean()
                 // 必须是最后一行：置位即宣告上面全部就位
                 _loaded.value = true
@@ -589,6 +608,22 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
             AiModelIds.RETICLE_CLS -> {
                 context.dataStore.edit { it[aiPrecisionReticleCls] = precision.wire }
                 _aiPrecisionReticleCls.value = precision
+            }
+            AiModelIds.INLAND_SEG -> {
+                context.dataStore.edit { it[aiPrecisionInlandSeg] = precision.wire }
+                _aiPrecisionInlandSeg.value = precision
+            }
+            AiModelIds.BEACH_SEG -> {
+                context.dataStore.edit { it[aiPrecisionBeachSeg] = precision.wire }
+                _aiPrecisionBeachSeg.value = precision
+            }
+            AiModelIds.BEACHCOMBING_DET -> {
+                context.dataStore.edit { it[aiPrecisionBeachcombingDet] = precision.wire }
+                _aiPrecisionBeachcombingDet.value = precision
+            }
+            AiModelIds.BEACHCOMBING_DET_CROP -> {
+                context.dataStore.edit { it[aiPrecisionBeachcombingDetCrop] = precision.wire }
+                _aiPrecisionBeachcombingDetCrop.value = precision
             }
         }
     }

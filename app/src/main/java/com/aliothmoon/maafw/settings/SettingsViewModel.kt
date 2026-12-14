@@ -129,15 +129,26 @@ class SettingsViewModel(
         }
     }
 
+    // 使用集合版 combine 突破 Kotlin Flow 最多 5 参重载限制，统一聚合全部 7 个受管模型精度偏好。
     private val storedModelPrecisions = combine(
-        appSettings.aiPrecisionCoastalSeg,
-        appSettings.aiPrecisionFishDet,
-        appSettings.aiPrecisionReticleCls,
-    ) { coastalSeg, fishDet, reticleCls ->
+        listOf(
+            appSettings.aiPrecisionCoastalSeg,
+            appSettings.aiPrecisionFishDet,
+            appSettings.aiPrecisionReticleCls,
+            appSettings.aiPrecisionInlandSeg,
+            appSettings.aiPrecisionBeachSeg,
+            appSettings.aiPrecisionBeachcombingDet,
+            appSettings.aiPrecisionBeachcombingDetCrop,
+        ),
+    ) { values: Array<ModelPrecision> ->
         mapOf(
-            AiModelIds.COASTAL_SEG to coastalSeg,
-            AiModelIds.FISH_DET to fishDet,
-            AiModelIds.RETICLE_CLS to reticleCls,
+            AiModelIds.COASTAL_SEG to values[0],
+            AiModelIds.FISH_DET to values[1],
+            AiModelIds.RETICLE_CLS to values[2],
+            AiModelIds.INLAND_SEG to values[3],
+            AiModelIds.BEACH_SEG to values[4],
+            AiModelIds.BEACHCOMBING_DET to values[5],
+            AiModelIds.BEACHCOMBING_DET_CROP to values[6],
         )
     }
 

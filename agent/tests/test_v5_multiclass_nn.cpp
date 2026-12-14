@@ -642,6 +642,23 @@ PETIT_TEST(M5ProbeWaterVisionReportsAnonymousNnModels) {
     EXPECT_FALSE(m_reticle->find("exists")->as_bool());
     EXPECT_EQ(m_reticle->find("filename")->as_string(), std::string("reticle_cls.onnx"));
 
+    for (const char* expected_name : {
+             "coastal_seg_int8.onnx",
+             "reticle_cls_int8.onnx",
+             "inland_seg.onnx",
+             "inland_seg_int8.onnx",
+             "beach_seg.onnx",
+             "beach_seg_int8.onnx",
+             "beachcombing_det.onnx",
+             "beachcombing_det_int8.onnx",
+             "beachcombing_det_crop.onnx",
+             "beachcombing_det_crop_int8.onnx",
+         }) {
+        const auto* entry = nn->find(expected_name);
+        EXPECT_TRUE(entry != nullptr && entry->is_object());
+        EXPECT_EQ(entry->find("filename")->as_string(), std::string(expected_name));
+    }
+
     const auto* m_voxel = nn->find("voxel_n.onnx");
     EXPECT_TRUE(m_voxel != nullptr && m_voxel->is_object());
     EXPECT_FALSE(m_voxel->find("exists")->as_bool());

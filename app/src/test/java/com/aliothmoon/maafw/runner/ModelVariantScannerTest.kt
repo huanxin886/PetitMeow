@@ -25,15 +25,70 @@ class ModelVariantScannerTest {
         writeModel(File(piRoot, "resource/model/coastal/coastal_seg.onnx"))
         writeModel(File(piRoot, "resource/model/coastal/reticle_cls.onnx"))
         writeModel(File(piRoot, "resource/model/detect/fishing/fish_det.onnx"))
+        writeModel(File(piRoot, "resource/model/inland/inland_seg.onnx"))
+        writeModel(File(piRoot, "resource/model/coastal/beach_seg.onnx"))
+        writeModel(File(piRoot, "resource/model/detect/beachcombing/beachcombing_det.onnx"))
+        writeModel(File(piRoot, "resource/model/detect/beachcombing/beachcombing_det_crop.onnx"))
 
         val scanned = ModelVariantScanner.scanAll(piRoot).associateBy { it.spec.modelId }
-        assertEquals(3, scanned.size)
-        for (id in listOf(AiModelIds.COASTAL_SEG, AiModelIds.FISH_DET, AiModelIds.RETICLE_CLS)) {
+        assertEquals(7, scanned.size)
+        for (id in listOf(
+            AiModelIds.COASTAL_SEG,
+            AiModelIds.FISH_DET,
+            AiModelIds.RETICLE_CLS,
+            AiModelIds.INLAND_SEG,
+            AiModelIds.BEACH_SEG,
+            AiModelIds.BEACHCOMBING_DET,
+            AiModelIds.BEACHCOMBING_DET_CROP,
+        )) {
             val item = scanned.getValue(id)
             assertTrue("$id should be installed", item.isInstalled)
             assertFalse("$id must not expose switch with single precision", item.isSwitchable)
             assertEquals(listOf(ModelPrecision.FP32), item.availablePrecisions)
         }
+    }
+
+    @Test
+    fun `bundled all 7 models with fp32 and int8 variants are discoverable and switchable`() {
+        val piRoot = temp.newFolder("pi_all_7_dual")
+        val pairs = listOf(
+            "resource/model/coastal/coastal_seg",
+            "resource/model/detect/fishing/fish_det",
+            "resource/model/coastal/reticle_cls",
+            "resource/model/inland/inland_seg",
+            "resource/model/coastal/beach_seg",
+            "resource/model/detect/beachcombing/beachcombing_det",
+            "resource/model/detect/beachcombing/beachcombing_det_crop",
+        )
+        for (base in pairs) {
+            writeModel(File(piRoot, "$base.onnx"))
+            writeModel(File(piRoot, "${base}_int8.onnx"))
+        }
+
+        val scanned = ModelVariantScanner.scanAll(piRoot)
+        assertEquals(7, scanned.size)
+        for (item in scanned) {
+            assertTrue("${item.spec.modelId} should be installed", item.isInstalled)
+            assertTrue("${item.spec.modelId} should be switchable", item.isSwitchable)
+            assertEquals(listOf(ModelPrecision.FP32, ModelPrecision.INT8), item.availablePrecisions)
+            assertEquals("${item.spec.stem}.onnx", item.availableFiles[ModelPrecision.FP32])
+            assertEquals("${item.spec.stem}_int8.onnx", item.availableFiles[ModelPrecision.INT8])
+        }
+
+        // 同时验证兼容旧 beachcombing 目录扫描
+        val legacyRoot = temp.newFolder("pi_legacy_beachcombing")
+        writeModel(File(legacyRoot, "overrides/model/beachcombing/beach_seg.onnx"))
+        writeModel(File(legacyRoot, "overrides/model/beachcombing/beach_seg_int8.onnx"))
+        writeModel(File(legacyRoot, "overrides/model/beachcombing/beachcombing_det.onnx"))
+        writeModel(File(legacyRoot, "overrides/model/beachcombing/beachcombing_det_crop_int8.onnx"))
+        val beachSeg = ModelVariantScanner.scanModel(legacyRoot, ModelVariantScanner.specFor(AiModelIds.BEACH_SEG)!!)
+        assertEquals(listOf(ModelPrecision.FP32, ModelPrecision.INT8), beachSeg.availablePrecisions)
+        val beachDet =
+            ModelVariantScanner.scanModel(legacyRoot, ModelVariantScanner.specFor(AiModelIds.BEACHCOMBING_DET)!!)
+        assertEquals(listOf(ModelPrecision.FP32), beachDet.availablePrecisions)
+        val beachCrop =
+            ModelVariantScanner.scanModel(legacyRoot, ModelVariantScanner.specFor(AiModelIds.BEACHCOMBING_DET_CROP)!!)
+        assertEquals(listOf(ModelPrecision.INT8), beachCrop.availablePrecisions)
     }
 
     @Test
@@ -105,5 +160,23 @@ class ModelVariantScannerTest {
         assertNull(ModelVariantScanner.resolveEffectivePrecision(ModelPrecision.INT8, emptyList()))
         assertFalse(ModelVariantScanner.didFallback(ModelPrecision.INT8, emptyList()))
         assertTrue(ModelVariantScanner.resolveEffectiveEnvMap(emptyRoot, storedPrefs).isEmpty())
+    }
+
+    @Test
+    fun `repository bundled resource pack discovers all 7 models with fp32 and int8 variants`() {
+        val repoResourceDir = listOf(File("../resource"), File("resource"))
+            .firstOrNull { File(it, "resource/model").isDirectory }
+            ?: return
+        val scanned = ModelVariantScanner.scanAll(repoResourceDir)
+        assertEquals(7, scanned.size)
+        for (item in scanned) {
+            assertTrue("${item.spec.modelId} should be installed in repo resource", item.isInstalled)
+            assertTrue("${item.spec.modelId} should be switchable in repo resource", item.isSwitchable)
+            assertEquals(
+                "${item.spec.modelId} available precisions",
+                listOf(ModelPrecision.FP32, ModelPrecision.INT8),
+                item.availablePrecisions,
+            )
+        }
     }
 }

@@ -18,6 +18,10 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("auto", defaults.aiPrecisionCoastalSeg)
         assertEquals("auto", defaults.aiPrecisionFishDet)
         assertEquals("auto", defaults.aiPrecisionReticleCls)
+        assertEquals("auto", defaults.aiPrecisionInlandSeg)
+        assertEquals("auto", defaults.aiPrecisionBeachSeg)
+        assertEquals("auto", defaults.aiPrecisionBeachcombingDet)
+        assertEquals("auto", defaults.aiPrecisionBeachcombingDetCrop)
         assertEquals("false", defaults.suppressDeviceConfigWarning)
     }
 
@@ -32,6 +36,10 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(AppSettingsSchema.aiPrecisionCoastalSeg.name in portableKeys)
         assertFalse(AppSettingsSchema.aiPrecisionFishDet.name in portableKeys)
         assertFalse(AppSettingsSchema.aiPrecisionReticleCls.name in portableKeys)
+        assertFalse(AppSettingsSchema.aiPrecisionInlandSeg.name in portableKeys)
+        assertFalse(AppSettingsSchema.aiPrecisionBeachSeg.name in portableKeys)
+        assertFalse(AppSettingsSchema.aiPrecisionBeachcombingDet.name in portableKeys)
+        assertFalse(AppSettingsSchema.aiPrecisionBeachcombingDetCrop.name in portableKeys)
         assertFalse(
             "suppressDeviceConfigWarning is device-specific and must NEVER be exported in PORTABLE_SETTINGS",
             AppSettingsSchema.suppressDeviceConfigWarning.name in portableKeys,
@@ -54,9 +62,24 @@ class AppSettingsDefaultsAndExportTest {
 
         gateway.setAiModelPrecision(AiModelIds.FISH_DET, ModelPrecision.INT8)
         gateway.setAiModelPrecision(AiModelIds.COASTAL_SEG, ModelPrecision.FP16)
+        gateway.setAiModelPrecision(AiModelIds.INLAND_SEG, ModelPrecision.INT8)
+        gateway.setAiModelPrecision(AiModelIds.BEACH_SEG, ModelPrecision.FP32)
+        gateway.setAiModelPrecision(AiModelIds.BEACHCOMBING_DET, ModelPrecision.INT8)
+        gateway.setAiModelPrecision(AiModelIds.BEACHCOMBING_DET_CROP, ModelPrecision.INT8)
         assertEquals(ModelPrecision.INT8, gateway.aiPrecisionFishDet.value)
         assertEquals(ModelPrecision.FP16, gateway.aiPrecisionCoastalSeg.value)
         assertEquals(ModelPrecision.AUTO, gateway.aiPrecisionReticleCls.value)
+        assertEquals(ModelPrecision.INT8, gateway.aiPrecisionInlandSeg.value)
+        assertEquals(ModelPrecision.FP32, gateway.aiPrecisionBeachSeg.value)
+        assertEquals(ModelPrecision.INT8, gateway.aiPrecisionBeachcombingDet.value)
+        assertEquals(ModelPrecision.INT8, gateway.aiPrecisionBeachcombingDetCrop.value)
+
+        val snapshot = gateway.aiModelPrecisionsSnapshot()
+        assertEquals(7, snapshot.size)
+        assertEquals(ModelPrecision.INT8, snapshot[AiModelIds.INLAND_SEG])
+        assertEquals(ModelPrecision.FP32, snapshot[AiModelIds.BEACH_SEG])
+        assertEquals(ModelPrecision.INT8, snapshot[AiModelIds.BEACHCOMBING_DET])
+        assertEquals(ModelPrecision.INT8, snapshot[AiModelIds.BEACHCOMBING_DET_CROP])
 
         assertFalse(gateway.suppressDeviceConfigWarning.value)
         gateway.setSuppressDeviceConfigWarning(true)

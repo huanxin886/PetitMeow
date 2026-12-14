@@ -106,6 +106,15 @@
       "source": "architect9331/MaaPetit@a326d64 resource/model/coastal/reticle_cls.onnx (original ONNX)"
     },
     {
+      "path": "resource/model/coastal/reticle_cls_int8.onnx",
+      "role": "reticle_classifier_int8",
+      "required": false,
+      "size": 71470,
+      "sha256": "9d29301b754903065342d51cd3aea6b03166866b82d64ea13a9b6c6f4d35b4f5",
+      "license": "AGPL-3.0-only",
+      "source": "static QDQ U8S8 INT8 quantization of reticle_cls.onnx"
+    },
+    {
       "path": "resource/model/coastal/coastal_seg.onnx",
       "role": "coastal_pier_segmenter",
       "required": false,
@@ -113,6 +122,87 @@
       "sha256": "b49ca26a2c0bbe6cb72040467c52f22e1eeb0f78a113aa0fa7bdf8985c109d5f",
       "license": "AGPL-3.0-only",
       "source": "architect9331/MaaPetit@3754c25 resource/model/coastal/coastal_seg.onnx (original ONNX)"
+    },
+    {
+      "path": "resource/model/coastal/coastal_seg_int8.onnx",
+      "role": "coastal_pier_segmenter_int8",
+      "required": false,
+      "size": 2349824,
+      "sha256": "e892fec5114fe69ededc9483cef19c0e16b06e8e40056c3aef0ef72385ad77b5",
+      "license": "AGPL-3.0-only",
+      "source": "static QDQ U8S8 INT8 quantization of coastal_seg.onnx"
+    },
+    {
+      "path": "resource/model/inland/inland_seg.onnx",
+      "role": "inland_water_line_segmenter",
+      "required": false,
+      "size": 7650710,
+      "sha256": "64605002d5d47552fab307a52556743ae03d84259431957a3f3b6f245a3107ed",
+      "license": "AGPL-3.0-only",
+      "source": "upstream inland water and white-line segmenter (FP32 ONNX)"
+    },
+    {
+      "path": "resource/model/inland/inland_seg_int8.onnx",
+      "role": "inland_water_line_segmenter_int8",
+      "required": false,
+      "size": 2597763,
+      "sha256": "8acc71423ce7bdbee2d689373f41bdf0c69cb1c9531febe7d6fe21b737ef9d4f",
+      "license": "AGPL-3.0-only",
+      "source": "static QDQ U8S8 INT8 quantization of inland_seg.onnx"
+    },
+    {
+      "path": "resource/model/coastal/beach_seg.onnx",
+      "role": "beach_shoal_segmenter",
+      "required": false,
+      "size": 8089795,
+      "sha256": "50dc48b57f81d57138813bea80922cb1d0f07a0584526be7b137ac5f62ba058d",
+      "license": "AGPL-3.0-only",
+      "source": "upstream beach and shoal segmenter (FP32 ONNX)"
+    },
+    {
+      "path": "resource/model/coastal/beach_seg_int8.onnx",
+      "role": "beach_shoal_segmenter_int8",
+      "required": false,
+      "size": 2463175,
+      "sha256": "4df0e8a2f24eff757ff99b40937dea6a356bcfdc69db7923a2ea0e36304d9a57",
+      "license": "AGPL-3.0-only",
+      "source": "static QDQ U8S8 INT8 quantization of beach_seg.onnx"
+    },
+    {
+      "path": "resource/model/detect/beachcombing/beachcombing_det.onnx",
+      "role": "beachcombing_detector",
+      "required": false,
+      "size": 6424825,
+      "sha256": "f32a6ebf15c9699246c1ba66f61442c32bce72b9e7b28111a8433689bd98ab5d",
+      "license": "AGPL-3.0-only",
+      "source": "upstream beachcombing full-frame detector (FP16-weights ONNX)"
+    },
+    {
+      "path": "resource/model/detect/beachcombing/beachcombing_det_int8.onnx",
+      "role": "beachcombing_detector_int8",
+      "required": false,
+      "size": 3985498,
+      "sha256": "892de00a320585c505fad63489396930959ebb066b1d53facde50ddf300ae1a1",
+      "license": "AGPL-3.0-only",
+      "source": "static QDQ U8S8 INT8 quantization of beachcombing_det.onnx"
+    },
+    {
+      "path": "resource/model/detect/beachcombing/beachcombing_det_crop.onnx",
+      "role": "beachcombing_crop_detector",
+      "required": false,
+      "size": 6347959,
+      "sha256": "d750c9553f526627e0697801fbb112003ca426bd9b2aef34ea64975c1d951af2",
+      "license": "AGPL-3.0-only",
+      "source": "upstream beachcombing crop verifier (FP16-weights ONNX)"
+    },
+    {
+      "path": "resource/model/detect/beachcombing/beachcombing_det_crop_int8.onnx",
+      "role": "beachcombing_crop_detector_int8",
+      "required": false,
+      "size": 3831738,
+      "sha256": "98b0ebdaeb59eb239e54ebcfc2ffbbc4b21ad92bd8835f10eb4f90f4d241d197",
+      "license": "AGPL-3.0-only",
+      "source": "static QDQ U8S8 INT8 quantization of beachcombing_det_crop.onnx"
     }
   ]
 }
