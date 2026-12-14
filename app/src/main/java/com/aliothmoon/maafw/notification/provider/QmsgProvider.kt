@@ -1,8 +1,11 @@
 package com.aliothmoon.maafw.notification.provider
 
-import com.aliothmoon.maafw.i18n.uiTextOf
-import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.NotificationImage
+import com.aliothmoon.maafw.notification.NotificationReport
+import com.aliothmoon.maafw.notification.NotificationSettings
+import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.util.HttpClientHelper
 import kotlinx.serialization.Serializable
 import okhttp3.Response
@@ -15,8 +18,23 @@ class QmsgProvider(
 
     override val id = "Qmsg"
 
-    override suspend fun send(title: String, content: String): NotificationSendResult {
-        val settings = settingsManager.current()
+    override suspend fun send(title: String, content: String): NotificationSendResult =
+        sendInternal(
+            msg = "$title: $content".fitChars(QMSG_MAX_MSG_LENGTH),
+            settings = settingsManager.current(),
+        )
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult = sendInternal(
+        msg = NotificationChannelFormatters.formatQmsgPlainCard(report),
+        settings = frozenSettings ?: settingsManager.current(),
+    )
+
+    private suspend fun sendInternal(msg: String, settings: NotificationSettings): NotificationSendResult {
         val server = settings.qmsgServer.takeIf { it.isNotBlank() }?.trimEnd('/')
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_qmsg_server_empty),
@@ -27,7 +45,7 @@ class QmsgProvider(
             )
         val body = providerJson.encodeToString(
             QmsgRequest(
-                msg = "$title: $content".fitChars(QMSG_MAX_MSG_LENGTH),
+                msg = msg,
                 qq = settings.qmsgUser,
                 bot = settings.qmsgBot,
             ),

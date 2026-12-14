@@ -2,6 +2,9 @@ package com.aliothmoon.maafw.notification.provider
 
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.NotificationImage
+import com.aliothmoon.maafw.notification.NotificationReport
+import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.util.HttpClientHelper
 import kotlinx.serialization.json.buildJsonObject
@@ -16,13 +19,28 @@ class QmsgV3Provider(
 
     override val id = "QmsgV3"
 
-    override suspend fun send(title: String, content: String): NotificationSendResult {
-        val settings = settingsManager.current()
+    override suspend fun send(title: String, content: String): NotificationSendResult =
+        sendInternal(
+            msg = "$title: $content".fitChars(QMSG_MAX_MSG_LENGTH),
+            settings = settingsManager.current(),
+        )
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult = sendInternal(
+        msg = NotificationChannelFormatters.formatQmsgPlainCard(report),
+        settings = frozenSettings ?: settingsManager.current(),
+    )
+
+    private suspend fun sendInternal(msg: String, settings: NotificationSettings): NotificationSendResult {
         val key = settings.qmsgV3Key.trim().takeIf { it.isNotEmpty() }
             ?: return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_qmsg_key_empty))
         // 不填群号时省略 group，推到 Key 绑定的 QQ 单聊
         val body = buildJsonObject {
-            put("msg", "$title: $content".fitChars(QMSG_MAX_MSG_LENGTH))
+            put("msg", msg)
             settings.qmsgV3Group.trim().takeIf { it.isNotEmpty() }?.let { put("group", it) }
         }.toString()
 

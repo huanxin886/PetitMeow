@@ -1,22 +1,25 @@
 package com.aliothmoon.maafw.notification.provider
 
-import androidx.core.text.htmlEncode
+import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.notification.NotificationImage
+import com.aliothmoon.maafw.notification.NotificationReport
+import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
+import com.aliothmoon.maafw.notification.NotificationTextSanitizer
 import com.aliothmoon.maafw.notification.toPrefBoolean
-import com.aliothmoon.maafw.R
 import jakarta.activation.DataHandler
 import jakarta.mail.Authenticator
-import jakarta.mail.internet.MimeBodyPart
-import jakarta.mail.internet.MimeMultipart
-import jakarta.mail.util.ByteArrayDataSource
-import jakarta.mail.internet.InternetAddress
-import jakarta.mail.internet.MimeMessage
 import jakarta.mail.Message
+import jakarta.mail.Part
 import jakarta.mail.PasswordAuthentication
 import jakarta.mail.Session
 import jakarta.mail.Transport
+import jakarta.mail.internet.InternetAddress
+import jakarta.mail.internet.MimeBodyPart
+import jakarta.mail.internet.MimeMessage
+import jakarta.mail.internet.MimeMultipart
+import jakarta.mail.util.ByteArrayDataSource
 import java.util.Date
 import java.util.Properties
 import timber.log.Timber
@@ -25,7 +28,9 @@ import timber.log.Timber
  * SMTP 发信；唯一不走 HTTP 的渠道
  *
  * `Transport.send` 是阻塞的，靠调用方（[com.aliothmoon.maafw.notification.ExternalNotificationService]）
- * 已经在 IO 上跑来兜住。超时全部显式给死：默认是无限等，服务器不回时整条发送协程会一直挂着
+ * 已经在 IO 上跑来兜住。超时全部显式给死：默认是无限等，服务器不回时整条发送协程会一直挂着。
+ * 结构化报告采用 RFC-2046 `multipart/alternative`（纯文本 + 内联 CSS HTML 卡片），
+ * 带图时包装 `multipart/related` 内嵌 `cid:screenshot`，全程透传冻结配置（Astra 05-05）。
  */
 class SmtpProvider(
     private val settingsManager: NotificationSettingsManager,
@@ -36,70 +41,107 @@ class SmtpProvider(
     override val supportsImage = true
 
     override suspend fun send(title: String, content: String): NotificationSendResult =
-        sendInternal(title, content, image = null)
+        sendLegacyInternal(title, content, image = null, settings = settingsManager.current())
 
-    override suspend fun send(title: String, content: String, image: NotificationImage): NotificationSendResult =
-        sendWithTextFallback(title, content, retryOnTransient = true) { sendInternal(title, content, image) }
-
-    private suspend fun sendInternal(title: String, content: String, image: NotificationImage?): NotificationSendResult {
+    override suspend fun send(title: String, content: String, image: NotificationImage): NotificationSendResult {
         val settings = settingsManager.current()
-        val server = settings.smtpServer.takeIf { it.isNotBlank() }
-            ?: return NotificationSendResult.Failed(
-                uiTextOf(R.string.notification_err_smtp_server_empty),
-            )
-        val port = settings.smtpPort.toIntOrNull()
-            ?: return NotificationSendResult.Failed(
-                uiTextOf(R.string.notification_err_smtp_port_invalid),
-            )
-        val from = settings.smtpFrom.takeIf { it.isNotBlank() }
-            ?: return NotificationSendResult.Failed(
-                uiTextOf(R.string.notification_err_smtp_from_empty),
-            )
-        val to = settings.smtpTo.takeIf { it.isNotBlank() }
-            ?: return NotificationSendResult.Failed(
-                uiTextOf(R.string.notification_err_smtp_to_empty),
-            )
-        val useSsl = settings.smtpUseSsl.toPrefBoolean()
-        val requireAuthentication = settings.smtpRequireAuthentication.toPrefBoolean()
-        val user = settings.smtpUser
-        val password = settings.smtpPassword
+        return sendPrimaryWithTextFallback(
+            retryOnTransient = true,
+            sendWithImage = { sendLegacyInternal(title, content, image, settings) },
+            sendTextOnly = { sendLegacyInternal(title, content, image = null, settings = settings) },
+        )
+    }
 
-        if (requireAuthentication && (user.isBlank() || password.isBlank())) {
-            return NotificationSendResult.Failed(
-                uiTextOf(R.string.notification_err_smtp_auth_empty),
-            )
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult {
+        val settings = frozenSettings ?: settingsManager.current()
+        val allowImage = image != null && (canAttachImage?.invoke() != false)
+        if (!allowImage) {
+            val payload = NotificationEmailFormatter.format(report, hasInlineImage = false)
+            return sendRichInternal(payload, image = null, settings = settings)
         }
+        return sendPrimaryWithTextFallback(
+            retryOnTransient = true,
+            sendWithImage = {
+                val payload = NotificationEmailFormatter.format(report, hasInlineImage = true)
+                sendRichInternal(payload, image = image, settings = settings)
+            },
+            sendTextOnly = {
+                val payload = NotificationEmailFormatter.format(report, hasInlineImage = false)
+                sendRichInternal(payload, image = null, settings = settings)
+            },
+        )
+    }
 
-        val properties = Properties().apply {
-            put("mail.transport.protocol", "smtp")
-            put("mail.smtp.host", server)
-            put("mail.smtp.port", port.toString())
-            put("mail.smtp.auth", requireAuthentication.toString())
-            put("mail.smtp.ssl.enable", useSsl.toString())
-            put("mail.smtp.connectiontimeout", CONNECT_TIMEOUT_MS)
-            put("mail.smtp.timeout", READ_TIMEOUT_MS)
-            put("mail.smtp.writetimeout", READ_TIMEOUT_MS)
-        }
-
-        val authenticator = if (requireAuthentication) {
-            object : Authenticator() {
-                override fun getPasswordAuthentication() = PasswordAuthentication(user, password)
-            }
-        } else {
-            null
-        }
+    private fun sendRichInternal(
+        payload: NotificationEmailFormatter.SmtpPayload,
+        image: NotificationImage?,
+        settings: NotificationSettings,
+    ): NotificationSendResult {
+        val config = validateConfig(settings)
+            ?: return validateConfigFailure(settings)
 
         // 主题不能带换行：MIME 头按行分隔，塞进去等于伪造出一个头（header injection）
-        val sanitizedTitle = title.replace("\r", "").replace("\n", "")
+        val safeSubject = NotificationTextSanitizer.sanitizeHeaderLine(payload.subject, 160)
 
         return runCatching {
-            val session = Session.getInstance(properties, authenticator)
+            val session = createSession(config)
             val message = MimeMessage(session).apply {
-                setFrom(InternetAddress(from))
-                setRecipients(Message.RecipientType.TO, InternetAddress.parse(to))
+                setFrom(InternetAddress(config.from))
+                setRecipients(Message.RecipientType.TO, InternetAddress.parse(config.to))
+                subject = safeSubject
+                sentDate = Date()
+                val alternative = MimeMultipart("alternative").apply {
+                    addBodyPart(MimeBodyPart().apply { setText(payload.plainText, "UTF-8", "plain") })
+                    addBodyPart(MimeBodyPart().apply { setContent(payload.htmlBody, "text/html; charset=UTF-8") })
+                }
+                if (image == null) {
+                    setContent(alternative)
+                } else {
+                    val related = MimeMultipart("related").apply {
+                        addBodyPart(MimeBodyPart().apply { setContent(alternative) })
+                        addBodyPart(
+                            MimeBodyPart().apply {
+                                dataHandler = DataHandler(ByteArrayDataSource(image.bytes, image.mimeType))
+                                fileName = image.fileName
+                                disposition = Part.INLINE
+                                setHeader("Content-ID", "<${NotificationEmailFormatter.INLINE_IMAGE_CID}>")
+                            },
+                        )
+                    }
+                    setContent(related)
+                }
+            }
+            Transport.send(message)
+            NotificationSendResult.Success
+        }.getOrElse {
+            Timber.e(it, "SMTP send failed")
+            NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+        }
+    }
+
+    private fun sendLegacyInternal(
+        title: String,
+        content: String,
+        image: NotificationImage?,
+        settings: NotificationSettings,
+    ): NotificationSendResult {
+        val config = validateConfig(settings)
+            ?: return validateConfigFailure(settings)
+        val sanitizedTitle = NotificationTextSanitizer.sanitizeHeaderLine(title, 160)
+
+        return runCatching {
+            val session = createSession(config)
+            val message = MimeMessage(session).apply {
+                setFrom(InternetAddress(config.from))
+                setRecipients(Message.RecipientType.TO, InternetAddress.parse(config.to))
                 subject = sanitizedTitle
                 sentDate = Date()
-                val html = buildHtmlBody(sanitizedTitle, content)
+                val html = NotificationEmailFormatter.formatLegacyHtml(sanitizedTitle, content)
                 if (image == null) {
                     setContent(html, "text/html; charset=UTF-8")
                 } else {
@@ -122,22 +164,66 @@ class SmtpProvider(
         }
     }
 
-    /** 正文进的是 HTML，标题与内容都得转义——PI 的任务名里出现 `<` 就会把版面吃掉 */
-    private fun buildHtmlBody(title: String, content: String): String {
-        val safeTitle = title.htmlEncode()
-        val safeContent = content.htmlEncode()
-            .replace("\r", "")
-            .replace("\n", "<br/>")
-
-        return """
-            <html lang="en">
-            <body style="font-family: sans-serif; color: #222222; line-height: 1.6;">
-                <h2>$safeTitle</h2>
-                <p>$safeContent</p>
-            </body>
-            </html>
-        """.trimIndent()
+    private fun createSession(config: SmtpConfig): Session {
+        val properties = Properties().apply {
+            put("mail.transport.protocol", "smtp")
+            put("mail.smtp.host", config.server)
+            put("mail.smtp.port", config.port.toString())
+            put("mail.smtp.auth", config.requireAuth.toString())
+            put("mail.smtp.ssl.enable", config.useSsl.toString())
+            put("mail.smtp.connectiontimeout", CONNECT_TIMEOUT_MS)
+            put("mail.smtp.timeout", READ_TIMEOUT_MS)
+            put("mail.smtp.writetimeout", READ_TIMEOUT_MS)
+        }
+        val authenticator = if (config.requireAuth) {
+            object : Authenticator() {
+                override fun getPasswordAuthentication() = PasswordAuthentication(config.user, config.password)
+            }
+        } else {
+            null
+        }
+        return Session.getInstance(properties, authenticator)
     }
+
+    private fun validateConfig(settings: NotificationSettings): SmtpConfig? {
+        val server = settings.smtpServer.takeIf { it.isNotBlank() } ?: return null
+        val port = settings.smtpPort.toIntOrNull() ?: return null
+        val from = settings.smtpFrom.takeIf { it.isNotBlank() } ?: return null
+        val to = settings.smtpTo.takeIf { it.isNotBlank() } ?: return null
+        val useSsl = settings.smtpUseSsl.toPrefBoolean()
+        val requireAuth = settings.smtpRequireAuthentication.toPrefBoolean()
+        val user = settings.smtpUser
+        val password = settings.smtpPassword
+        if (requireAuth && (user.isBlank() || password.isBlank())) return null
+        return SmtpConfig(server, port, from, to, useSsl, requireAuth, user, password)
+    }
+
+    private fun validateConfigFailure(settings: NotificationSettings): NotificationSendResult {
+        if (settings.smtpServer.isBlank()) {
+            return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_smtp_server_empty))
+        }
+        if (settings.smtpPort.toIntOrNull() == null) {
+            return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_smtp_port_invalid))
+        }
+        if (settings.smtpFrom.isBlank()) {
+            return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_smtp_from_empty))
+        }
+        if (settings.smtpTo.isBlank()) {
+            return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_smtp_to_empty))
+        }
+        return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_smtp_auth_empty))
+    }
+
+    private data class SmtpConfig(
+        val server: String,
+        val port: Int,
+        val from: String,
+        val to: String,
+        val useSsl: Boolean,
+        val requireAuth: Boolean,
+        val user: String,
+        val password: String,
+    )
 
     private companion object {
         const val CONNECT_TIMEOUT_MS = "30000"

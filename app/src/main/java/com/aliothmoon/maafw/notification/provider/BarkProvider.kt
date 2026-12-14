@@ -1,12 +1,15 @@
 package com.aliothmoon.maafw.notification.provider
 
-import com.aliothmoon.maafw.i18n.uiTextOf
-import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.NotificationImage
+import com.aliothmoon.maafw.notification.NotificationReport
+import com.aliothmoon.maafw.notification.NotificationSettings
+import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.util.HttpClientHelper
 import java.net.URI
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import timber.log.Timber
 
 class BarkProvider(
@@ -18,39 +21,57 @@ class BarkProvider(
 
     override suspend fun send(title: String, content: String): NotificationSendResult {
         val settings = settingsManager.current()
-        val barkServer = settings.barkServer.takeIf { it.isNotEmpty() }
-            ?: return NotificationSendResult.Failed(
-                uiTextOf(R.string.notification_err_bark_server_empty),
-            )
-        val sendKey = settings.barkSendKey.takeIf { it.isNotEmpty() }
-            ?: return NotificationSendResult.Failed(
-                uiTextOf(R.string.notification_err_bark_key_empty),
-            )
-
-        // 自建服务可能挂在子路径上，用 resolve 而不是拼串：末尾没有斜杠时 resolve 会吃掉最后一段
-        val url = URI.create(barkServer.trimEnd('/') + "/").resolve("push").toString()
+        val (url, sendKey) = resolveTarget(settings) ?: return validateTargetFailure(settings)
         val body = providerJson.encodeToString(
             BarkRequest(title = title, body = content.fitUtf8(MAX_BODY_BYTES), deviceKey = sendKey),
         )
+        return postPush(url, body)
+    }
 
-        return runCatching {
-            httpClient.post(url, body).use { response ->
-                val responseBody = response.body.string()
-                if (response.isSuccessful &&
-                    providerJson.decodeFromString<BarkResponse>(responseBody).code == 200
-                ) {
-                    NotificationSendResult.Success
-                } else {
-                    Timber.w("Bark rejected: HTTP %d, body=%s", response.code, responseBody)
-                    NotificationSendResult.Failed(
-                        uiTextOf(R.string.notification_err_http_status, response.code),
-                    )
-                }
-            }
-        }.getOrElse {
-            Timber.e(it, "Bark send failed")
-            NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult {
+        val settings = frozenSettings ?: settingsManager.current()
+        val (url, sendKey) = resolveTarget(settings) ?: return validateTargetFailure(settings)
+        val payload = NotificationChannelFormatters.formatBark(report, deviceKey = sendKey)
+        return postPush(url, payload.requestJson)
+    }
+
+    private fun resolveTarget(settings: NotificationSettings): Pair<String, String>? {
+        val barkServer = settings.barkServer.takeIf { it.isNotEmpty() } ?: return null
+        val sendKey = settings.barkSendKey.takeIf { it.isNotEmpty() } ?: return null
+        // 自建服务可能挂在子路径上，用 resolve 而不是拼串：末尾没有斜杠时 resolve 会吃掉最后一段
+        val url = URI.create(barkServer.trimEnd('/') + "/").resolve("push").toString()
+        return url to sendKey
+    }
+
+    private fun validateTargetFailure(settings: NotificationSettings): NotificationSendResult {
+        if (settings.barkServer.isEmpty()) {
+            return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_bark_server_empty))
         }
+        return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_bark_key_empty))
+    }
+
+    private suspend fun postPush(url: String, body: String): NotificationSendResult = runCatching {
+        httpClient.post(url, body).use { response ->
+            val responseBody = response.body.string()
+            if (response.isSuccessful &&
+                providerJson.decodeFromString<BarkResponse>(responseBody).code == 200
+            ) {
+                NotificationSendResult.Success
+            } else {
+                Timber.w("Bark rejected: HTTP %d, body=%s", response.code, responseBody)
+                NotificationSendResult.Failed(
+                    uiTextOf(R.string.notification_err_http_status, response.code),
+                )
+            }
+        }
+    }.getOrElse {
+        Timber.e(it, "Bark send failed")
+        NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
     }
 
     @Serializable

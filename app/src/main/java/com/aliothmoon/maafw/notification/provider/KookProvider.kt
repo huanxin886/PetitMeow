@@ -1,18 +1,23 @@
 package com.aliothmoon.maafw.notification.provider
 
+import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.notification.NotificationImage
+import com.aliothmoon.maafw.notification.NotificationReport
+import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.notification.toPrefBoolean
-import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.util.HttpClientHelper
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import okhttp3.MultipartBody
-import kotlinx.serialization.SerialName
 import timber.log.Timber
 
 /**
  * KOOK 机器人推送；频道与私聊只差一个接口地址与 target_id 的含义
+ *
+ * 结构化报告优先发 `type = 10` CardMessage 彩色卡片，超限时自动回落 `type = 9` KMarkdown；
+ * 附图走 `sendPrimaryThenAttach` 并全程透传冻结配置与发图前交集复核（Astra 05-05）。
  */
 class KookProvider(
     private val httpClient: HttpClientHelper,
@@ -23,15 +28,47 @@ class KookProvider(
 
     override val supportsImage = true
 
-    override suspend fun send(title: String, content: String, image: NotificationImage): NotificationSendResult =
-        sendThenAttach(title, content) { sendImage(image) }
-
-    private suspend fun sendImage(image: NotificationImage) {
+    override suspend fun send(title: String, content: String, image: NotificationImage): NotificationSendResult {
         val settings = settingsManager.current()
-        val headers = mapOf("Authorization" to "Bot ${settings.kookBotToken}")
+        return sendPrimaryThenAttach(
+            sendPrimary = { sendPayload(MSG_TYPE_KMARKDOWN, "**$title**\n$content".fitChars(MAX_CONTENT_LENGTH), settings) },
+            attach = { sendImage(image, settings) },
+        )
+    }
+
+    override suspend fun send(title: String, content: String): NotificationSendResult =
+        sendPayload(
+            type = MSG_TYPE_KMARKDOWN,
+            content = "**$title**\n$content".fitChars(MAX_CONTENT_LENGTH),
+            settings = settingsManager.current(),
+        )
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult {
+        val settings = frozenSettings ?: settingsManager.current()
+        val payload = NotificationChannelFormatters.formatKook(report)
+        val sendPrimary: suspend () -> NotificationSendResult = {
+            sendPayload(type = payload.type, content = payload.content, settings = settings)
+        }
+        if (image == null) return sendPrimary()
+        return sendPrimaryThenAttach(
+            sendPrimary = sendPrimary,
+            canAttachImage = canAttachImage,
+            attach = { sendImage(image, settings) },
+        )
+    }
+
+    private suspend fun sendImage(image: NotificationImage, settings: NotificationSettings) {
+        val botToken = settings.kookBotToken.takeIf { it.isNotEmpty() } ?: return
+        val targetId = settings.kookTargetId.takeIf { it.isNotEmpty() } ?: return
+        val headers = mapOf("Authorization" to "Bot $botToken")
         val url = uploadAsset(image, headers) ?: return
         val body = providerJson.encodeToString(
-            KookRequest(type = MSG_TYPE_IMAGE, targetId = settings.kookTargetId, content = url),
+            KookRequest(type = MSG_TYPE_IMAGE, targetId = targetId, content = url),
         )
         val direct = settings.kookDirectMessage.toPrefBoolean()
         httpClient.post(if (direct) DIRECT_URL else CHANNEL_URL, body, headers = headers).use { response ->
@@ -60,8 +97,11 @@ class KookProvider(
         }
     }
 
-    override suspend fun send(title: String, content: String): NotificationSendResult {
-        val settings = settingsManager.current()
+    private suspend fun sendPayload(
+        type: Int,
+        content: String,
+        settings: NotificationSettings,
+    ): NotificationSendResult {
         val botToken = settings.kookBotToken.takeIf { it.isNotEmpty() }
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_kook_token_empty),
@@ -74,9 +114,9 @@ class KookProvider(
 
         val body = providerJson.encodeToString(
             KookRequest(
-                type = MSG_TYPE_KMARKDOWN,
+                type = type,
                 targetId = targetId,
-                content = "**$title**\n$content".fitChars(MAX_CONTENT_LENGTH),
+                content = content,
             ),
         )
 

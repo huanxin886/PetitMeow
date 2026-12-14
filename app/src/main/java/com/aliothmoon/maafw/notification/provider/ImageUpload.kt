@@ -18,6 +18,47 @@ internal fun discordMultipart(content: String, image: NotificationImage): Multip
         .addFormDataPart("files[0]", image.fileName, image.toRequestBody())
         .build()
 
+/** Discord Embed 富卡片 + 附件截图（payload_json 内 Embed 可引用 `attachment://<fileName>`）。 */
+internal fun discordEmbedMultipart(payloadJson: String, image: NotificationImage): MultipartBody =
+    MultipartBody.Builder()
+        .setType(MultipartBody.FORM)
+        .addFormDataPart("payload_json", payloadJson)
+        .addFormDataPart("files[0]", image.fileName, image.toRequestBody())
+        .build()
+
+/**
+ * 先发文字、成功后再按许可补发图片的通用辅助（供 Telegram / KOOK 结构化发送共用）。
+ * 文字发送成功即返回 Success；[canAttachImage] 复核不通过或发图异常时丢弃附件不影响正文结果。
+ */
+internal suspend fun NotificationProvider.sendPrimaryThenAttach(
+    sendPrimary: suspend () -> NotificationSendResult,
+    canAttachImage: (suspend () -> Boolean)? = null,
+    attach: suspend () -> Unit,
+): NotificationSendResult {
+    val result = sendPrimary()
+    if (result is NotificationSendResult.Success && (canAttachImage?.invoke() != false)) {
+        runCatching { attach() }.onFailure { Timber.e(it, "%s image send failed", id) }
+    }
+    return result
+}
+
+/**
+ * 图文同次请求发送的通用辅助（供 Discord / DiscordWebhook / SMTP 结构化发送共用）：
+ * 附件被拒（或显式要求瞬态重试）时自动降级重发纯文字版，全程透传同一份冻结配置。
+ */
+internal suspend fun NotificationProvider.sendPrimaryWithTextFallback(
+    retryOnTransient: Boolean = false,
+    sendWithImage: suspend () -> NotificationSendResult,
+    sendTextOnly: suspend () -> NotificationSendResult,
+): NotificationSendResult {
+    val result = sendWithImage()
+    val retry = result is NotificationSendResult.Failed ||
+        (retryOnTransient && result is NotificationSendResult.Transient)
+    if (!retry) return result
+    Timber.w("%s image send failed, retry without image", id)
+    return sendTextOnly()
+}
+
 /**
  * 文字和图片同一次请求发出的渠道用：附件被拒就退回纯文字
  * 网络异常默认不重发，对端可能其实已经收到
