@@ -279,7 +279,9 @@ void turn_camera_smooth(TaskContext& ctx,
                         NavSession* nav,
                         double delta_deg,
                         double deg_per_cam_px) {
-    const double dpp = std::clamp((std::abs(deg_per_cam_px) > 1e-6) ? deg_per_cam_px : kFallbackDegPerCamPx,
+    const double fallback_dpp = joy.effective_deg_per_camera_px720(
+        (nav != nullptr) ? nav->calibrated_deg_per_camera_px() : std::nullopt);
+    const double dpp = std::clamp((std::abs(deg_per_cam_px) > 1e-6) ? deg_per_cam_px : fallback_dpp,
                                   0.08, 0.45);
     double rem = normalize_angle_deg(delta_deg);
     for (int i = 0; i < 6 && std::abs(rem) >= 4.0 && !ctx.should_stop(); ++i) {
@@ -1162,9 +1164,9 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
         stall_.reset();
         res.used_uncached_map_fallback = true;
         double est_yaw = active_ ? pose_.pose().yaw_deg : 0.0;
-        const double deg_per_px = (active_ && std::abs(calib_.deg_per_camera_px) > 1e-6)
-                                      ? calib_.deg_per_camera_px
-                                      : kFallbackDegPerCamPx;
+        const double deg_per_px = active_
+                                      ? effective_deg_per_camera_px(ctx.mapper ? ctx.mapper->frame_height() : 0)
+                                      : joy.effective_deg_per_camera_px720();
         int flank_sign = 1;
 
         for (int leg = 0; leg < 4 && !ctx.should_stop() && ctx.clock->now_s() < deadline; ++leg) {
@@ -1348,8 +1350,7 @@ double stick_angle_to_rel_deg(double stick_angle_rad) noexcept {
 
 void record_cam_drag_yaw(NavSession& nav, double dx_720) {
     if (!nav.active() || dx_720 == 0.0 || !std::isfinite(dx_720)) return;
-    const double raw = nav.calibration().deg_per_camera_px;
-    const double deg_per_px = (std::abs(raw) > 1e-6) ? raw : kFallbackDegPerCamPx;
+    const double deg_per_px = nav.effective_deg_per_camera_px();
     (void)nav.record_yaw_delta(static_cast<float>(dx_720 * deg_per_px));
 }
 

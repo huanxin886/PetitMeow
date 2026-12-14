@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "petit/nav/homography_stitch.hpp"
+#include "petit/tasks.hpp"
+#include "petit/virtual_joystick.hpp"
 
 namespace petit::nav {
 
@@ -870,6 +872,215 @@ void ema_update_calibration(CalibrationData& calib,
                                (calib.deg_per_camera_px * ratio) * a;
         calib.deg_per_camera_px = std::clamp(updated, 0.08, 0.45);
     }
+}
+
+namespace {
+
+double compute_sorted_median(const std::vector<double>& sorted) noexcept {
+    if (sorted.empty()) return 0.0;
+    const std::size_t n = sorted.size();
+    if ((n & 1u) == 1u) {
+        return sorted[n / 2u];
+    }
+    return 0.5 * (sorted[n / 2u - 1u] + sorted[n / 2u]);
+}
+
+double compute_sorted_trimmed_mean(const std::vector<double>& sorted, double trim_ratio) noexcept {
+    if (sorted.empty()) return 0.0;
+    const std::size_t n = sorted.size();
+    const double r = std::clamp(trim_ratio, 0.0, 0.40);
+    std::size_t k = static_cast<std::size_t>(std::floor(static_cast<double>(n) * r));
+    if (k * 2u >= n) {
+        k = (n > 2u) ? ((n - 1u) / 2u) : 0u;
+    }
+    double sum = 0.0;
+    const std::size_t count = n - 2u * k;
+    for (std::size_t i = k; i < n - k; ++i) {
+        sum += sorted[i];
+    }
+    return sum / static_cast<double>(std::max<std::size_t>(1u, count));
+}
+
+} // namespace
+
+SymmetricYawCalibrator::SymmetricYawCalibrator(SymmetricYawCalibConfig cfg)
+    : cfg_(std::move(cfg)) {
+    cfg_.min_valid_deg = std::max(1.0, cfg_.min_valid_deg);
+    cfg_.min_deg_per_px = std::clamp(cfg_.min_deg_per_px, 0.02, 0.30);
+    cfg_.max_deg_per_px = std::clamp(cfg_.max_deg_per_px, cfg_.min_deg_per_px + 0.05, 1.0);
+    cfg_.mad_sigma_thresh = std::clamp(cfg_.mad_sigma_thresh, 1.5, 6.0);
+    cfg_.trim_ratio = std::clamp(cfg_.trim_ratio, 0.0, 0.40);
+}
+
+void SymmetricYawCalibrator::reset() {
+    samples_.clear();
+    max_roundtrip_err_deg_ = 0.0;
+}
+
+bool SymmetricYawCalibrator::add_sample(double dx_720, double measured_dyaw_deg) {
+    SymmetricYawSample s{};
+    s.dx_720 = dx_720;
+    s.measured_dyaw = measured_dyaw_deg;
+    const bool finite_ok = std::isfinite(dx_720) && std::isfinite(measured_dyaw_deg);
+    const bool mag_ok = finite_ok && (std::abs(dx_720) >= 20.0) && (std::abs(measured_dyaw_deg) >= cfg_.min_valid_deg);
+    const bool sign_ok = mag_ok && ((dx_720 * measured_dyaw_deg) > 0.0);
+    if (sign_ok) {
+        const double dpp = std::abs(measured_dyaw_deg) / std::abs(dx_720);
+        s.deg_per_px = dpp;
+        s.accepted = (dpp >= cfg_.min_deg_per_px && dpp <= cfg_.max_deg_per_px);
+    }
+    samples_.push_back(s);
+    return s.accepted;
+}
+
+void SymmetricYawCalibrator::add_roundtrip_pair(double abs_dx_720,
+                                                double pos_dyaw_deg,
+                                                double neg_dyaw_deg) {
+    const double dx = std::abs(abs_dx_720);
+    const bool ok_pos = add_sample(+dx, pos_dyaw_deg);
+    const bool ok_neg = add_sample(-dx, neg_dyaw_deg);
+    if (ok_pos && ok_neg && std::isfinite(pos_dyaw_deg) && std::isfinite(neg_dyaw_deg)) {
+        const double rt_err = std::abs(normalize_angle_deg(pos_dyaw_deg + neg_dyaw_deg));
+        max_roundtrip_err_deg_ = std::max(max_roundtrip_err_deg_, rt_err);
+    }
+}
+
+SymmetricYawCalibResult SymmetricYawCalibrator::finalize() const {
+    SymmetricYawCalibResult out{};
+    out.samples = samples_;
+    out.total_samples = static_cast<int>(samples_.size());
+    out.max_roundtrip_err_deg = max_roundtrip_err_deg_;
+
+    std::vector<double> valid_vals;
+    valid_vals.reserve(samples_.size());
+    for (const auto& s : samples_) {
+        if (s.accepted) {
+            valid_vals.push_back(s.deg_per_px);
+        }
+    }
+    if (valid_vals.empty()) {
+        return out;
+    }
+
+    std::vector<double> sorted_all = valid_vals;
+    std::sort(sorted_all.begin(), sorted_all.end());
+    const double raw_med = compute_sorted_median(sorted_all);
+
+    // 使用 MAD（中位数绝对偏差）剔除单次系统调度抖动或卡顿引起的离群尖峰。
+    std::vector<double> abs_devs;
+    abs_devs.reserve(sorted_all.size());
+    for (double v : sorted_all) {
+        abs_devs.push_back(std::abs(v - raw_med));
+    }
+    std::sort(abs_devs.begin(), abs_devs.end());
+    const double mad = compute_sorted_median(abs_devs);
+    // 即使所有正常样本高度一致（mad 极小），保留 >= 6% 相对宽容带防止把微小量化误差误判离群。
+    const double robust_sigma = std::max(1.4826 * mad, raw_med * 0.025);
+    const double outlier_lim = cfg_.mad_sigma_thresh * robust_sigma;
+
+    std::vector<double> inliers;
+    std::vector<double> pos_inliers;
+    std::vector<double> neg_inliers;
+    inliers.reserve(sorted_all.size());
+    for (auto& s : out.samples) {
+        if (!s.accepted) continue;
+        if (sorted_all.size() >= 3u && std::abs(s.deg_per_px - raw_med) > outlier_lim) {
+            s.accepted = false;
+            ++out.rejected_outliers;
+            continue;
+        }
+        inliers.push_back(s.deg_per_px);
+        if (s.dx_720 > 0.0) {
+            pos_inliers.push_back(s.deg_per_px);
+        } else {
+            neg_inliers.push_back(s.deg_per_px);
+        }
+    }
+
+    if (inliers.empty()) {
+        inliers = sorted_all;
+    }
+    std::sort(inliers.begin(), inliers.end());
+    std::sort(pos_inliers.begin(), pos_inliers.end());
+    std::sort(neg_inliers.begin(), neg_inliers.end());
+
+    out.accepted_samples = static_cast<int>(inliers.size());
+    out.median_deg_per_px = compute_sorted_median(inliers);
+    out.trimmed_mean_deg_per_px = compute_sorted_trimmed_mean(inliers, cfg_.trim_ratio);
+    out.pos_median_deg_per_px = compute_sorted_median(pos_inliers);
+    out.neg_median_deg_per_px = compute_sorted_median(neg_inliers);
+
+    // 左右方向均有内点时优先平衡两侧中位数与全集截尾均值，进一步消除左右微小系统偏置。
+    double est = 0.5 * (out.median_deg_per_px + out.trimmed_mean_deg_per_px);
+    if (!pos_inliers.empty() && !neg_inliers.empty()) {
+        const double sym_mid = 0.5 * (out.pos_median_deg_per_px + out.neg_median_deg_per_px);
+        est = 0.5 * (sym_mid + out.trimmed_mean_deg_per_px);
+    }
+    out.deg_per_camera_px = std::clamp(est, cfg_.min_deg_per_px, cfg_.max_deg_per_px);
+    out.ok = (out.accepted_samples >= 2);
+    return out;
+}
+
+SymmetricYawCalibResult run_symmetric_yaw_calibration(
+    TaskContext& ctx,
+    VirtualJoystick& joy,
+    const std::function<std::optional<double>()>& measure_yaw_fn,
+    const SymmetricYawCalibConfig& cfg) {
+    SymmetricYawCalibrator cal(cfg);
+    if (!measure_yaw_fn || ctx.should_stop()) {
+        return cal.finalize();
+    }
+    auto cur_yaw = measure_yaw_fn();
+    if (!cur_yaw.has_value() || !std::isfinite(*cur_yaw)) {
+        return cal.finalize();
+    }
+
+    const double settle_s = std::clamp(cfg.settle_s, 0.0, 1.0);
+    for (double raw_dx : cfg.test_dx_720) {
+        if (ctx.should_stop()) break;
+        const double amp = std::clamp(std::abs(raw_dx), 30.0, 200.0);
+
+        if (!joy.drag_camera(+amp, 0.0, 8, 0.020, /*resume_move=*/false)) {
+            break;
+        }
+        if (ctx.clock && settle_s > 1e-4 && !ctx.should_stop()) {
+            ctx.clock->sleep_s(settle_s);
+        }
+        if (ctx.should_stop()) break;
+        const auto after_pos = measure_yaw_fn();
+        if (!after_pos.has_value() || !std::isfinite(*after_pos)) {
+            continue;
+        }
+        const double pos_dyaw = angle_diff_deg(*after_pos, *cur_yaw);
+        cur_yaw = after_pos;
+
+        if (!joy.drag_camera(-amp, 0.0, 8, 0.020, /*resume_move=*/false)) {
+            cal.add_sample(+amp, pos_dyaw);
+            break;
+        }
+        if (ctx.clock && settle_s > 1e-4 && !ctx.should_stop()) {
+            ctx.clock->sleep_s(settle_s);
+        }
+        if (ctx.should_stop()) {
+            cal.add_sample(+amp, pos_dyaw);
+            break;
+        }
+        const auto after_neg = measure_yaw_fn();
+        if (!after_neg.has_value() || !std::isfinite(*after_neg)) {
+            cal.add_sample(+amp, pos_dyaw);
+            continue;
+        }
+        const double neg_dyaw = angle_diff_deg(*after_neg, *cur_yaw);
+        cur_yaw = after_neg;
+        cal.add_roundtrip_pair(amp, pos_dyaw, neg_dyaw);
+    }
+
+    SymmetricYawCalibResult res = cal.finalize();
+    if (res.ok) {
+        joy.set_calibrated_deg_per_camera_px720(res.deg_per_camera_px);
+        set_global_calibrated_deg_per_camera_px720(res.deg_per_camera_px);
+    }
+    return res;
 }
 
 } // namespace petit::nav

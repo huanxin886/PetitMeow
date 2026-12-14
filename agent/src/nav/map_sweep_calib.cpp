@@ -1108,36 +1108,67 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
         }
     }
 
-    // (4) 大角度转镜比例 deg_per_camera_px 实测（优先前后步行位移夹角，抗三角锯齿）。
-    double dpp_est = calib.deg_per_camera_px;
+    // (4) 恒速对称往返转镜比例 deg_per_camera_px 实测（单段 <= 160px 零 Fling，+dx/-dx 对称抵消系统偏置）。
+    double dpp_est = (calib.yaw_calibrated && calib.deg_per_camera_px >= 0.08 && calib.deg_per_camera_px <= 0.45)
+                         ? calib.deg_per_camera_px
+                         : ::petit::resolve_effective_deg_per_camera_px720(ctx.mapper ? ctx.mapper->frame_height() : 720);
     if (!ctx.should_stop()) {
-        constexpr double kTurnDx720 = 180.0;
-        const double yaw_t0 = cur_yaw;
-        (void)joy.drag_camera(kTurnDx720, 0.0, 8, 0.025, false);
-        sleep_interruptible(ctx, 0.12);
-        double el_t = 0.0;
-        const bool st_t = walk_leg_guarded_calib(ctx, joy, 0.80, 1.0, false, el_t);
-        joy.release_all();
-        if (!st_t && el_t >= 0.20 && !ctx.should_stop()) {
-            pred.x = cur_xy.x;
-            pred.y = cur_xy.y;
-            if (const auto p_t1 = probe_calib_pose(ctx, meta, pred, calib, assume_min_zoom, grace_s, pano_bgr); p_t1.has_value()) {
-                const Vec2d xy_t1 = meta.px_to_tile(p_t1->foot_px.x, p_t1->foot_px.y);
-                const double dist_t = std::hypot(xy_t1.x - cur_xy.x, xy_t1.y - cur_xy.y);
-                const double brg_t = normalize_angle_deg(std::atan2(xy_t1.x - cur_xy.x, -(xy_t1.y - cur_xy.y)) * kRadToDeg);
-                const double signed_dyaw =
-                    (last_dist >= 0.60 && dist_t >= 0.60)
-                        ? angle_diff_deg(brg_t, last_brg)
-                        : (p_t1->yaw_known ? angle_diff_deg(p_t1->yaw_deg, yaw_t0) : 0.0);
-                if (signed_dyaw * kTurnDx720 > 0.0 && std::abs(signed_dyaw) >= 10.0) {
-                    const double cand = std::abs(signed_dyaw) / kTurnDx720;
-                    if (cand >= 0.08 && cand <= 0.45) {
-                        dpp_est = cand;
-                        calib.yaw_calibrated = true;
-                    }
-                }
+        constexpr double kTurnDx720 = 140.0;
+        SymmetricYawCalibrator yaw_cal;
+        double ref_yaw = cur_yaw;
+        double ref_brg = last_brg;
+        double ref_dist = last_dist;
+        Vec2d ref_xy = cur_xy;
+
+        auto run_calib_turn_leg = [&](double turn_dx) -> std::optional<double> {
+            (void)joy.drag_camera(turn_dx, 0.0, 8, 0.020, false);
+            sleep_interruptible(ctx, 0.12);
+            double el_t = 0.0;
+            const bool st_t = walk_leg_guarded_calib(ctx, joy, 0.80, 1.0, false, el_t);
+            joy.release_all();
+            if (st_t || el_t < 0.20 || ctx.should_stop()) {
+                return std::nullopt;
             }
+            pred.x = ref_xy.x;
+            pred.y = ref_xy.y;
+            const auto p_t1 = probe_calib_pose(ctx, meta, pred, calib, assume_min_zoom, grace_s, pano_bgr);
+            if (!p_t1.has_value()) {
+                return std::nullopt;
+            }
+            const Vec2d xy_t1 = meta.px_to_tile(p_t1->foot_px.x, p_t1->foot_px.y);
+            const double dist_t = std::hypot(xy_t1.x - ref_xy.x, xy_t1.y - ref_xy.y);
+            const double brg_t = normalize_angle_deg(std::atan2(xy_t1.x - ref_xy.x, -(xy_t1.y - ref_xy.y)) * kRadToDeg);
+            const double signed_dyaw =
+                (ref_dist >= 0.60 && dist_t >= 0.60)
+                    ? angle_diff_deg(brg_t, ref_brg)
+                    : (p_t1->yaw_known ? angle_diff_deg(p_t1->yaw_deg, ref_yaw) : 0.0);
+            ref_xy = xy_t1;
+            if (dist_t >= 0.60) {
+                ref_brg = brg_t;
+                ref_dist = dist_t;
+            }
+            ref_yaw = p_t1->yaw_known ? p_t1->yaw_deg : brg_t;
+            return signed_dyaw;
+        };
+
+        const auto dyaw_pos = run_calib_turn_leg(+kTurnDx720);
+        const auto dyaw_neg = (!ctx.should_stop()) ? run_calib_turn_leg(-kTurnDx720) : std::nullopt;
+        if (dyaw_pos.has_value() && dyaw_neg.has_value()) {
+            yaw_cal.add_roundtrip_pair(kTurnDx720, *dyaw_pos, *dyaw_neg);
+        } else if (dyaw_pos.has_value()) {
+            (void)yaw_cal.add_sample(+kTurnDx720, *dyaw_pos);
+        } else if (dyaw_neg.has_value()) {
+            (void)yaw_cal.add_sample(-kTurnDx720, *dyaw_neg);
         }
+        const SymmetricYawCalibResult yres = yaw_cal.finalize();
+        if (yres.accepted_samples >= 1 && yres.deg_per_camera_px >= 0.08 && yres.deg_per_camera_px <= 0.45) {
+            dpp_est = yres.deg_per_camera_px;
+            calib.yaw_calibrated = true;
+            joy.set_calibrated_deg_per_camera_px720(dpp_est);
+            ::petit::set_global_calibrated_deg_per_camera_px720(dpp_est);
+        }
+        cur_xy = ref_xy;
+        cur_yaw = ref_yaw;
     }
 
     calib.v_walk = v_walk;
@@ -1146,6 +1177,9 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
     calib.deg_per_camera_px = dpp_est;
     calib.speed_calibrated = true;
     sanitize_calibration(calib);
+    if (calib.yaw_calibrated) {
+        ::petit::set_global_calibrated_deg_per_camera_px720(calib.deg_per_camera_px);
+    }
     {
         char buf[180];
         std::snprintf(buf, sizeof(buf),

@@ -201,6 +201,10 @@ public:
     const IslandMeta& meta() const noexcept { return meta_; }
     const CalibrationData& calibration() const noexcept { return calib_; }
     CalibrationData& calibration_mut() noexcept { return calib_; }
+    // 若当前会话已完成有效转镜在线标定（yaw_calibrated==true），返回该灵敏度（deg / 720p px），供全域统一消费。
+    std::optional<double> calibrated_deg_per_camera_px() const noexcept;
+    // 返回当前会话生效的水平转镜灵敏度：在线标定 > 文件加载值 > 全域在线标定 > DPI 补偿默认值。
+    double effective_deg_per_camera_px(int frame_height = 0) const noexcept;
     const WeightedTraversableGrid& grid() const noexcept { return grid_; }
     WeightedTraversableGrid& grid_mut() noexcept { return grid_; }
     const UserMapOverrides& overrides() const noexcept { return overrides_; }
@@ -336,6 +340,8 @@ private:
 
     bool active_ = false;
     bool camera_yaw_verified_ = false;
+    bool calib_loaded_from_file_ = false;
+    int calib_frame_height_ = 0;
     NavTaskProfile profile_ = NavTaskProfile::AutoNavigate;
     std::string task_tag_;
     std::string island_id_;

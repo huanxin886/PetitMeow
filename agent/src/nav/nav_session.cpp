@@ -197,6 +197,7 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
     std::optional<PlayerArrowHit> init_arrow;
     Image init_map_frame;
     bool opened_initial_map = false;
+    bool loaded_calib_file = false;
     const bool use_max_zoom = detect_preferred_max_zoom(pi_root, opt.island_id);
     CalibrationData calib{};
 
@@ -209,7 +210,10 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
             return false;
         }
         selected_id = opt.island_id;
-        if (auto cr = load_calibration(dir_res.value / "calibration.json"); cr.ok()) calib = std::move(cr.value);
+        if (auto cr = load_calibration(dir_res.value / "calibration.json"); cr.ok()) {
+            calib = std::move(cr.value);
+            loaded_calib_file = true;
+        }
         if (opt.allow_initial_map_open) {
             if (auto frame = open_zoom_capture_map(ctx, opt, use_max_zoom, map_open_count_, opened_initial_map);
                 frame.has_value()) {
@@ -232,7 +236,10 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
         selected_id = matched->first;
         attach_ncc_ = matched->second;
         if (const auto d = island_dir_path(pi_root, selected_id); d.ok()) {
-            if (auto cr = load_calibration(d.value / "calibration.json"); cr.ok()) calib = std::move(cr.value);
+            if (auto cr = load_calibration(d.value / "calibration.json"); cr.ok()) {
+                calib = std::move(cr.value);
+                loaded_calib_file = true;
+            }
         }
         const auto loc = locate_player_adaptive(map_frame->view(), make_name_ocr_cb(ctx), make_full_ocr_cb(ctx),
                                                 calib.self_player_name, planet_name, calib.arrow_foot_offset_px);
@@ -248,7 +255,16 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
     auto grid_res = load_grid_bin(island_dir / "grid.bin");
     if (!meta_res.ok() || !grid_res.ok() || grid_res.value.empty()) return false;
 
+    // 若本地无 calibration.json 且已知画幅高度，优先使用全域在线标定或 DPI 补偿默认斜率；
+    // 若已加载 calibration.json 或无 mapper（离线单测），保留原样清洗逻辑确保完全向后兼容。
+    const int frame_h = ctx.mapper ? ctx.mapper->frame_height() : 0;
+    if (!loaded_calib_file && frame_h > 0) {
+        calib.deg_per_camera_px = ::petit::resolve_effective_deg_per_camera_px720(frame_h);
+    }
     sanitize_calibration(calib);
+    if (calib.yaw_calibrated) {
+        ::petit::set_global_calibrated_deg_per_camera_px720(calib.deg_per_camera_px);
+    }
 
     task_tag_ = std::string(task_tag);
     profile_ = nav_profile_from_tag(task_tag);
@@ -272,6 +288,8 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
     grid_ = WeightedTraversableGrid(base_grid_);
     grid_.apply_cell_overrides(overrides_.cell_overrides);
     calib_ = std::move(calib);
+    calib_loaded_from_file_ = loaded_calib_file;
+    calib_frame_height_ = frame_h;
     reprobe_policy_ = ReprobePolicy(opt.reprobe_every_n_events, static_cast<double>(opt.sigma_reprobe_thresh), 2);
     state_writer_.emplace(island_dir_ / "minimap_state.json", kDefaultMinimapMaxHz);
     clock_ = ctx.clock;
@@ -332,6 +350,32 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
 
 int NavSession::minimap_write_count() const noexcept {
     return state_writer_.has_value() ? state_writer_->write_count() : 0;
+}
+
+std::optional<double> NavSession::calibrated_deg_per_camera_px() const noexcept {
+    if (active_ && calib_.yaw_calibrated && std::isfinite(calib_.deg_per_camera_px) &&
+        calib_.deg_per_camera_px >= 0.08 && calib_.deg_per_camera_px <= 0.45) {
+        return calib_.deg_per_camera_px;
+    }
+    return std::nullopt;
+}
+
+double NavSession::effective_deg_per_camera_px(int frame_height) const noexcept {
+    if (const auto cal = calibrated_deg_per_camera_px(); cal.has_value()) {
+        return *cal;
+    }
+    if (active_ && calib_loaded_from_file_ && std::isfinite(calib_.deg_per_camera_px) &&
+        calib_.deg_per_camera_px >= 0.08 && calib_.deg_per_camera_px <= 0.45) {
+        return calib_.deg_per_camera_px;
+    }
+    const int h = (frame_height > 0) ? frame_height : calib_frame_height_;
+    if (h > 0) {
+        return ::petit::resolve_effective_deg_per_camera_px720(h);
+    }
+    if (const auto g = ::petit::global_calibrated_deg_per_camera_px720(); g.has_value()) {
+        return *g;
+    }
+    return (std::abs(calib_.deg_per_camera_px) > 1e-6) ? calib_.deg_per_camera_px : kFallbackDegPerCamPx;
 }
 
 bool NavSession::poll_overrides() {
@@ -517,7 +561,10 @@ bool NavSession::maybe_reprobe(TaskContext& ctx, bool stalled, bool target_missi
                                        /*alpha=*/0.25,
                                        /*sprinting=*/false);
                 calib_.speed_calibrated = true;
-                if (yaw_sample_valid) calib_.yaw_calibrated = true;
+                if (yaw_sample_valid) {
+                    calib_.yaw_calibrated = true;
+                    ::petit::set_global_calibrated_deg_per_camera_px720(calib_.deg_per_camera_px);
+                }
                 sanitize_calibration(calib_);
                 if (!island_dir_.empty()) {
                     (void)save_calibration(island_dir_ / "calibration.json", calib_);
@@ -535,6 +582,7 @@ bool NavSession::maybe_reprobe(TaskContext& ctx, bool stalled, bool target_missi
                                        /*sprinting=*/false);
                 calib_.yaw_calibrated = true;
                 sanitize_calibration(calib_);
+                ::petit::set_global_calibrated_deg_per_camera_px720(calib_.deg_per_camera_px);
                 if (!island_dir_.empty()) {
                     (void)save_calibration(island_dir_ / "calibration.json", calib_);
                 }
@@ -811,7 +859,7 @@ bool NavSession::verify_camera_yaw_by_forward_probe(TaskContext& ctx,
     if (allow_turn_retry && moved >= 0.0 && moved < 0.35 && !ctx.should_stop()) {
         // 正前方遇屋檐/障碍导致位移不足：平滑右转镜头 +90° 后再纯前探一次。
         const double dpp = std::clamp(
-            (std::abs(calib_.deg_per_camera_px) > 1e-6) ? calib_.deg_per_camera_px : kFallbackDegPerCamPx,
+            effective_deg_per_camera_px(ctx.mapper ? ctx.mapper->frame_height() : 0),
             0.08, 0.45);
         double rem_deg = 90.0;
         for (int i = 0; i < 4 && rem_deg >= 6.0 && !ctx.should_stop(); ++i) {
@@ -942,8 +990,9 @@ bool NavSession::step_along_path(TaskContext& ctx,
         const double desired_yaw =
             normalize_angle_deg(std::atan2(next_wp.center_x() - p.x, -(next_wp.center_y() - p.y)) * kRadToDeg);
         const double yaw_err = angle_diff_deg(desired_yaw, p.yaw_deg);
-        const double eff_deg_per_px = std::max(
-            0.05, (std::abs(calib_.deg_per_camera_px) > 1e-6) ? calib_.deg_per_camera_px : kFallbackDegPerCamPx);
+        const double eff_deg_per_px = std::clamp(
+            effective_deg_per_camera_px(ctx.mapper ? ctx.mapper->frame_height() : 0),
+            0.08, 0.45);
         const double dist_to_wp = std::hypot(next_wp.center_x() - p.x, next_wp.center_y() - p.y);
         // 上限从 0.48s 提到 1.20s：走 1 格 @ v_walk=1.30 需 0.77s，旧的 0.48s
         // 使每拍恒定少推 38%，拍末 release_move 后下一拍重新推出，

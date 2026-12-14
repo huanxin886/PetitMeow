@@ -100,6 +100,16 @@ double default_deg_per_camera_px720(int height, int dpi = 0) noexcept;
 // 计算给定缩放比 scale (= H / 720) 下的恒定像素巡航速度（px720/s），确保物理速度 <= 650 px/s。
 double camera_cruise_speed_px720_s(double scale) noexcept;
 
+// 全域线程安全在线转镜灵敏度缓存（由 NavSession / 对称多角度校准器写入，供 VirtualJoystick / CastStrategy / task_patrol 统一消费）。
+void set_global_calibrated_deg_per_camera_px720(std::optional<double> deg_per_px_720) noexcept;
+std::optional<double> global_calibrated_deg_per_camera_px720() noexcept;
+
+// 统一解析有效水平转镜灵敏度（deg / 720p px）：
+// 优先级：会话显式在线标定 > 全域在线标定缓存 > DPI 补偿默认公式 default_deg_per_camera_px720(height, dpi)。
+double resolve_effective_deg_per_camera_px720(int frame_height,
+                                              int explicit_dpi = 0,
+                                              std::optional<double> session_calibrated = std::nullopt) noexcept;
+
 // 连续镜头指平滑动参数：底层强制钳位保留 25ms 起手、20ms 尾驻留与 120ms 段间保护。
 // 注：slew_camera 用于 R6-R20 海岸巡逻闭环连续追正（持指不抬指），保持默认 1200 px720/s 不破坏既有巡逻控制律；
 // 离散开环转镜 drag_camera 严格按物理速度硬封顶 <= 650 px/s 恒速执行。
@@ -268,6 +278,11 @@ public:
     // 固定时长移动：Native 持续推杆，Accessibility 拆分为 <= 0.45s 单指短步 swipe。
     bool step_move(double angle_rad, double magnitude, double duration_s, bool release_after = true);
 
+    // 会话/实例级在线转镜灵敏度绑定（优先级：调用显式值 > 实例绑定值 > 全域在线标定 > DPI 补偿默认值）。
+    void set_calibrated_deg_per_camera_px720(std::optional<double> deg_per_px_720) noexcept;
+    std::optional<double> calibrated_deg_per_camera_px720() const noexcept { return calibrated_deg_per_px_720_; }
+    double effective_deg_per_camera_px720(std::optional<double> override_calibrated = std::nullopt) const noexcept;
+
     // 连续镜头指平滑动：小幅同向修正合并在同一次 contact 1 接触内，限速限加速度；
     // 临近安全区边界时仅重置镜头指（绝不中断 contact 0 移动指），严格保留 25ms/20ms/120ms 保护边界。
     CameraSlewResult slew_camera(double dx_720,
@@ -333,6 +348,7 @@ private:
     std::uint64_t move_hold_generation_ = 0;
     double move_full_outer_since_s_ = -1.0;
     std::optional<Point> calibrated_center_;
+    std::optional<double> calibrated_deg_per_px_720_;
 
     // 连续镜头指接触状态（严格独立于 contact 0 移动指）
     bool camera_held_ = false;

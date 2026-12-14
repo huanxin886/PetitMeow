@@ -11,6 +11,11 @@
 #include "petit/nav/nav_types.hpp"
 #include "petit/types.hpp"
 
+namespace petit {
+struct TaskContext;
+class VirtualJoystick;
+} // namespace petit
+
 namespace petit::nav {
 
 // 全画幅 1280x720 零盲区玩家定位视口（保留左下 x<54 离屏 ◀、顶部 y≈80 与南滩 y=470..569）。
@@ -357,5 +362,62 @@ void ema_update_calibration(CalibrationData& calib,
                             double measured_dyaw_deg,
                             double alpha = 0.25,
                             bool sprinting = false);
+
+// Issue #10 恒速多角度对称往返均值校准器配置：
+// 以恒定无 Fling 像素速度做多组左右对称转角（+dx/-dx），结合 MAD 离群过滤与中位数/截尾均值，
+// 有效剔除单次系统调度抖动尖峰并校验往返零滞回对称性。
+struct SymmetricYawCalibConfig {
+    std::vector<double> test_dx_720 = {80.0, 120.0, 160.0};
+    double settle_s = 0.12;
+    double min_valid_deg = 6.0;
+    double min_deg_per_px = 0.08;
+    double max_deg_per_px = 0.45;
+    double mad_sigma_thresh = 2.5;
+    double trim_ratio = 0.15;
+};
+
+struct SymmetricYawSample {
+    double dx_720 = 0.0;        // 施加的 720p 水平滑距（正=右转，负=左转）
+    double measured_dyaw = 0.0; // 实测有符号航向角变化（deg）
+    double deg_per_px = 0.0;    // |measured_dyaw| / |dx_720|
+    bool accepted = false;      // 是否通过方向、量程与 MAD 离群校验
+};
+
+struct SymmetricYawCalibResult {
+    bool ok = false;
+    double deg_per_camera_px = 0.0;       // 稳健最终估计值（中位数/截尾均值融合）
+    double median_deg_per_px = 0.0;       // 内点中位数
+    double trimmed_mean_deg_per_px = 0.0; // 内点截尾均值
+    double pos_median_deg_per_px = 0.0;   // 右转内点中位数
+    double neg_median_deg_per_px = 0.0;   // 左转内点中位数
+    double max_roundtrip_err_deg = 0.0;   // 同组 (+dx/-dx) 往返净漂移最大绝对值
+    int total_samples = 0;
+    int accepted_samples = 0;
+    int rejected_outliers = 0;
+    std::vector<SymmetricYawSample> samples;
+};
+
+class SymmetricYawCalibrator {
+public:
+    explicit SymmetricYawCalibrator(SymmetricYawCalibConfig cfg = {});
+
+    void reset();
+    bool add_sample(double dx_720, double measured_dyaw_deg);
+    void add_roundtrip_pair(double abs_dx_720, double pos_dyaw_deg, double neg_dyaw_deg);
+    SymmetricYawCalibResult finalize() const;
+
+private:
+    SymmetricYawCalibConfig cfg_;
+    std::vector<SymmetricYawSample> samples_;
+    double max_roundtrip_err_deg_ = 0.0;
+};
+
+// 执行在线恒速多角度对称往返标定：通过 VirtualJoystick::drag_camera 恒速发送多组 (+dx, -dx) 对称转角，
+// 回调 measure_yaw_fn 获取每次静止后的绝对航向角（deg）；成功时自动写入全域在线标定缓存。
+SymmetricYawCalibResult run_symmetric_yaw_calibration(
+    TaskContext& ctx,
+    VirtualJoystick& joy,
+    const std::function<std::optional<double>()>& measure_yaw_fn,
+    const SymmetricYawCalibConfig& cfg = {});
 
 } // namespace petit::nav

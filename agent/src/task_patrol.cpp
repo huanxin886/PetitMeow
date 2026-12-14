@@ -1385,7 +1385,8 @@ void center_camera_on_fish(TaskContext& ctx,
                            double& out_total_cam_dx,
                            double max_total_cam_dx = 520.0,
                            int max_iters = 2,
-                           CastStrategy cast_strategy = CastStrategy::V034Classic) {
+                           CastStrategy cast_strategy = CastStrategy::V034Classic,
+                           std::optional<double> calibrated_deg_per_px = std::nullopt) {
     if (!ctx.mapper || !ctx.clock || ctx.should_stop()) return;
     // 防呆释放巡海常驻镜头手指，确保随后转屏或抛竿不与 contact 1 并发冲突。
     if (stick.is_camera_held()) {
@@ -1397,8 +1398,14 @@ void center_camera_on_fish(TaskContext& ctx,
     const Rect safe = ctx.mapper->safe_rect();
     const double center_x = static_cast<double>(safe.x) + static_cast<double>(safe.w) * 0.5;
     const double player_y = static_cast<double>(safe.y) + 420.0 * s;
-    const double kPxPerDeg = prof.cam_px_per_deg;
-    const double kDegPerPx = prof.cam_deg_per_px;
+    // 统一消费在线标定灵敏度（会话标定 > 实例/全域在线标定 > DPI 补偿默认斜率），消除策略表内硬编码漂移。
+    const bool has_online = calibrated_deg_per_px.has_value() ||
+                            stick.calibrated_deg_per_camera_px720().has_value() ||
+                            global_calibrated_deg_per_camera_px720().has_value();
+    const CastCameraSensitivity cam_sens =
+        make_cast_camera_sensitivity(stick.effective_deg_per_camera_px720(calibrated_deg_per_px), has_online);
+    const double kPxPerDeg = cam_sens.px_per_deg;
+    const double kDegPerPx = cam_sens.deg_per_px;
     constexpr double kRadToDeg = 180.0 / VirtualJoystick::kPi;
     constexpr double kDegToRad = VirtualJoystick::kPi / 180.0;
 
@@ -2463,18 +2470,13 @@ bool scan_360_in_place(TaskContext& ctx,
         }
     } exit_guard{ctx, stick, raised_dy_total, net_yaw_dx, out_net_yaw_dx};
 
-    constexpr double kStepDx = 215.0;
+    constexpr double kStepDx = 220.0;
     const double step_dx_used = kStepDx;
-    // 手机端触屏视角灵敏度 ~0.112°/px（相对偏低），215px 单段快划约 ~24.1°/步，
-    // 扫满一圈 360° 需 15~16 步（保持 <=220px 不触发 drag_camera 分段停顿）。
-    int total_steps = 16;
-    if (nav.active()) {
-        const double dpp = nav.calibration().deg_per_camera_px;
-        if (std::isfinite(dpp) && dpp > 1e-6) {
-            total_steps = std::clamp(
-                static_cast<int>(std::ceil(360.0 / (step_dx_used * dpp))) + 2, 9, 18);
-        }
-    }
+    // 统一消费在线标定或 DPI 补偿默认水平转镜灵敏度（720P@240dpi 0.215°/px -> 10 步满一圈 360°，
+    // 1080P@280dpi 0.264°/px -> 9 步满一圈；220px 单段不触发分段停顿），消除旧 0.112°/px 硬编码导致的双倍空转。
+    const double eff_dpp = stick.effective_deg_per_camera_px720(nav.calibrated_deg_per_camera_px());
+    const int total_steps = std::clamp(
+        static_cast<int>(std::ceil(360.0 / (step_dx_used * eff_dpp))) + 2, 9, 18);
     const double scan_sign =
         (std::abs(force_scan_sign) > 1e-6)
             ? ((force_scan_sign > 0.0) ? 1.0 : -1.0)
@@ -6305,8 +6307,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     };
                     // 按所选抛竿策略执行对心转屏与靠岸走近，钓完原路回正。
                     double pre_aim_cam_dx = 0.0;
+                    const auto nav_dpp = nav.calibrated_deg_per_camera_px();
                     center_camera_on_fish(ctx, stick, target, reacquire_fn, pre_aim_cam_dx,
-                                          cast_prof.cam_max_total_dx, cast_prof.cam_max_iters, cfg.cast_strategy);
+                                          cast_prof.cam_max_total_dx, cast_prof.cam_max_iters, cfg.cast_strategy,
+                                          nav_dpp);
                     auto coast_water_mask_fn = [&](const ImageView& rf) -> Image {
                         const CoastalSceneSegment& rsc = get_scene_for(rf);
                         return (rsc.used_tidal_fallback && !rsc.raw_deep_mask_small.empty())
@@ -6328,7 +6332,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         if (std::abs(post_dx_720) > cast_prof.recenter_post_dx_thresh) {
                             center_camera_on_fish(ctx, stick, target, reacquire_fn, pre_aim_cam_dx,
                                                   cast_prof.recenter_max_total_dx, cast_prof.recenter_max_iters,
-                                                  cfg.cast_strategy);
+                                                  cfg.cast_strategy, nav_dpp);
                         }
                     }
                     if (coast_patrol_use_map_nav && std::abs(pre_aim_cam_dx) >= 1.0) {

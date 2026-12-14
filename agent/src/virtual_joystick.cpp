@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
@@ -14,6 +15,13 @@ namespace petit {
 namespace {
 
 constexpr double kSprintPi = 3.14159265358979323846;
+
+// 进程级线程安全在线转镜灵敏度缓存（<= 0.0 表示未标定）。
+std::atomic<double> g_online_deg_per_camera_px720{0.0};
+
+inline bool is_valid_camera_deg_per_px(double v) noexcept {
+    return std::isfinite(v) && v >= 0.08 && v <= 0.45;
+}
 
 // 实机 720P/1080P 校准：开启疾跑后跑步按钮外圈亮起高饱和明黄实环（非沙滩橙/非灰底）。
 inline bool is_sprint_glow_pixel(std::uint8_t b, std::uint8_t g, std::uint8_t r, int& out_v) noexcept {
@@ -231,6 +239,52 @@ double default_deg_per_camera_px720(int height, int dpi) noexcept {
 double camera_cruise_speed_px720_s(double scale) noexcept {
     const double s = std::max(0.25, scale);
     return std::min(kCameraCruiseSpeed720, kCameraCruiseMaxPhysSpeedPxS / s);
+}
+
+void set_global_calibrated_deg_per_camera_px720(std::optional<double> deg_per_px_720) noexcept {
+    if (deg_per_px_720.has_value() && is_valid_camera_deg_per_px(*deg_per_px_720)) {
+        g_online_deg_per_camera_px720.store(*deg_per_px_720, std::memory_order_relaxed);
+    } else {
+        g_online_deg_per_camera_px720.store(0.0, std::memory_order_relaxed);
+    }
+}
+
+std::optional<double> global_calibrated_deg_per_camera_px720() noexcept {
+    const double v = g_online_deg_per_camera_px720.load(std::memory_order_relaxed);
+    if (is_valid_camera_deg_per_px(v)) {
+        return v;
+    }
+    return std::nullopt;
+}
+
+double resolve_effective_deg_per_camera_px720(int frame_height,
+                                              int explicit_dpi,
+                                              std::optional<double> session_calibrated) noexcept {
+    if (session_calibrated.has_value() && is_valid_camera_deg_per_px(*session_calibrated)) {
+        return *session_calibrated;
+    }
+    if (const auto global_val = global_calibrated_deg_per_camera_px720(); global_val.has_value()) {
+        return *global_val;
+    }
+    return default_deg_per_camera_px720(frame_height, explicit_dpi);
+}
+
+void VirtualJoystick::set_calibrated_deg_per_camera_px720(std::optional<double> deg_per_px_720) noexcept {
+    if (deg_per_px_720.has_value() && is_valid_camera_deg_per_px(*deg_per_px_720)) {
+        calibrated_deg_per_px_720_ = *deg_per_px_720;
+    } else {
+        calibrated_deg_per_px_720_.reset();
+    }
+}
+
+double VirtualJoystick::effective_deg_per_camera_px720(std::optional<double> override_calibrated) const noexcept {
+    if (override_calibrated.has_value() && is_valid_camera_deg_per_px(*override_calibrated)) {
+        return *override_calibrated;
+    }
+    if (calibrated_deg_per_px_720_.has_value() && is_valid_camera_deg_per_px(*calibrated_deg_per_px_720_)) {
+        return *calibrated_deg_per_px_720_;
+    }
+    return resolve_effective_deg_per_camera_px720(mapper_.frame_height());
 }
 
 // 冲刺光波检测：在 720P/1080P 下围绕 sprint_button 校验 360° 黄色发光环及内外对比度，并容忍小幅锚点偏移。
@@ -1446,7 +1500,7 @@ CameraSlewResult VirtualJoystick::slew_camera(double dx_720,
     const double max_rate = std::clamp(cfg.max_yaw_rate_px720_s, 120.0, 2400.0);
     const double max_accel = std::clamp(cfg.max_yaw_accel_px720_s2, 400.0, 12000.0);
     const double deg_per_px =
-        (cfg.deg_per_px_720 > 1e-4) ? cfg.deg_per_px_720 : default_deg_per_camera_px720(mapper_.frame_height());
+        (cfg.deg_per_px_720 > 1e-4) ? cfg.deg_per_px_720 : effective_deg_per_camera_px720();
 
     if (std::abs(dx_720) < 0.5 && std::abs(dy_720) < 0.5) {
         if (!keep_contact_held && camera_held_) {
@@ -1648,7 +1702,7 @@ bool VirtualJoystick::drag_camera(double dx_720,
     const double v_const_phys = std::min(v_const_720 * s, kCameraHardMaxPhysSpeedPxS);
     const double move_dur_s = std::max(kCameraMinMoveDurS, seg_len_px / std::max(1.0, v_const_phys));
     const double seg_yaw_deg =
-        (dx_720 / static_cast<double>(seg_count)) * default_deg_per_camera_px720(mapper_.frame_height());
+        (dx_720 / static_cast<double>(seg_count)) * effective_deg_per_camera_px720();
 
     if (!is_multitouch()) {
         const bool was_moving = moving_;

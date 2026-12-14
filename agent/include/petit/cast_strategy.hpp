@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <optional>
 #include <string_view>
 
 namespace petit {
@@ -32,13 +33,29 @@ inline constexpr double kCastCenterMaxFrac = 0.70;
 inline constexpr double kCastCenterNudgeSleepS = 0.065;
 inline constexpr double kCastCenterMinRemainS = 0.18;
 
+// 统一抛竿对心转镜灵敏度（deg / 720p px 与 px / deg 互为倒数，杜绝策略表内多处割裂硬编码）。
+struct CastCameraSensitivity {
+    double deg_per_px = 0.215;
+    double px_per_deg = 1.0 / 0.215;
+    bool from_online_calib = false;
+};
+
+// 将有效水平转镜灵敏度（来自在线标定或 DPI 补偿默认值）封装为双向灵敏度对。
+inline CastCameraSensitivity make_cast_camera_sensitivity(double deg_per_px_720,
+                                                          bool from_online_calib = false) noexcept {
+    const double dpp = (std::isfinite(deg_per_px_720) && deg_per_px_720 >= 0.08 && deg_per_px_720 <= 0.45)
+                           ? deg_per_px_720
+                           : 0.215;
+    return CastCameraSensitivity{dpp, 1.0 / dpp, from_online_calib};
+}
+
 // 策略行为参数表：集中收口抛竿前对心、靠岸、闭环瞄准与咬钩收线差异。
 struct CastStrategyProfile {
     CastStrategy strategy = CastStrategy::V034Classic;
 
-    // 1. 抛竿前对心与靠岸
-    double cam_px_per_deg = 3.55;
-    double cam_deg_per_px = 0.24;
+    // 1. 抛竿前对心与靠岸（默认与 720P@240dpi 实测 0.215 deg/px720 对齐，运行期优先消费在线标定或 DPI 补偿值）
+    double cam_px_per_deg = 1.0 / 0.215;
+    double cam_deg_per_px = 0.215;
     double cam_max_step_dx = 240.0;
     double cam_min_step_dx = 18.0;
     double cam_center_tol_px = 90.0;
@@ -160,8 +177,8 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
         return p;
 
     case CastStrategy::MobileRefined:
-        p.cam_px_per_deg = 8.40;
-        p.cam_deg_per_px = 0.115;
+        p.cam_px_per_deg = 1.0 / 0.215;
+        p.cam_deg_per_px = 0.215;
         p.cam_max_step_dx = 430.0;
         p.cam_min_step_dx = 16.0;
         p.cam_center_tol_px = 38.0;
@@ -215,8 +232,8 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
 
     case CastStrategy::CenterRecheck:
     case CastStrategy::FlickCast:
-        p.cam_px_per_deg = 5.25;
-        p.cam_deg_per_px = 0.19;
+        p.cam_px_per_deg = 1.0 / 0.215;
+        p.cam_deg_per_px = 0.215;
         p.cam_max_step_dx = 220.0;
         p.cam_min_step_dx = 16.0;
         p.cam_center_tol_px = 64.0;
