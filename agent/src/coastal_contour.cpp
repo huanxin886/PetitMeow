@@ -1616,11 +1616,12 @@ PierPhase1MoveDecision evaluate_pier_phase1_step(
         under_feet_blocked;
 
     // 坡道探过中线 (clearance <= -40) 或封锁中线且下缘逼近躯干/脚前 (bot_y >= 290，与 seen_pier_beside 同界)，
-    // 或远距极宽横墙 (clearance <= -220 && bot_y >= 240)，或脚前/脚底近板时，强制纯 inland_angle 横移，
-    // 彻底避免 45° 斜前走正面踩上木坡道；高远目标 (bot_y < 290 且 near_feet == 0) 保留斜前逼近兼容 8a 契约。
+    // 或远距大跨度横坡道 (clearance <= -190 && bot_y >= 175，覆盖 R16 t0216s/t0666s 及提前 1 拍高入场态且保留 8a -178px 契约)，
+    // 或脚前/脚底近板时，强制纯 inland_angle 横移，彻底避免 45° 斜前走正面踩上木坡道；
+    // 高远窄目标 (clearance > -190 && bot_y < 290 && near_feet == 0) 保留斜前逼近兼容 8a 契约。
     const double bot_y = p_st.pier_bottom_y_720.value_or(0.0);
     out.wide_wall_ahead =
-        (out.clearance_px <= -220.0 && bot_y >= 240.0) ||
+        (out.clearance_px <= -190.0 && bot_y >= 175.0) ||
         ((out.clearance_px <= -40.0 || p_st.blocking_center) && bot_y >= 290.0) ||
         under_feet_blocked ||
         (p_st.near_feet_px >= 600 && out.clearance_px < 40.0);
