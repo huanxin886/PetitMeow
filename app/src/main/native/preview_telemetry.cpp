@@ -148,6 +148,7 @@ const char *PreviewTelemetryCollector::DataSpaceName(int32_t dataspace) {
 
 void PreviewTelemetryCollector::SetEnabled(bool enabled, size_t ring_capacity) {
     std::lock_guard<std::mutex> lock(mutex_);
+    session_epoch_.fetch_add(1, std::memory_order_acq_rel);
     if (!enabled) {
         enabled_.store(false, std::memory_order_release);
         std::vector<PreviewFrameRecord>().swap(ring_);
@@ -171,6 +172,7 @@ void PreviewTelemetryCollector::SetEnabled(bool enabled, size_t ring_capacity) {
 
 void PreviewTelemetryCollector::Reset() {
     std::lock_guard<std::mutex> lock(mutex_);
+    session_epoch_.fetch_add(1, std::memory_order_acq_rel);
     counters_ = TelemetryCounters{};
     ring_head_ = 0;
     ring_size_ = 0;
@@ -646,6 +648,105 @@ std::string PreviewTelemetryCollector::ExportSummaryJson() const {
     }
     oss << "]}";
     return oss.str();
+}
+
+size_t PendingPresentQueue::CollectActiveIndicesSorted(size_t out_indices[kCapacity]) const {
+    size_t count = 0;
+    for (size_t i = 0; i < kCapacity; ++i) {
+        if (!entries_[i].active) {
+            continue;
+        }
+        size_t pos = count;
+        while (pos > 0 && entries_[out_indices[pos - 1]].insert_order > entries_[i].insert_order) {
+            out_indices[pos] = out_indices[pos - 1];
+            --pos;
+        }
+        out_indices[pos] = i;
+        ++count;
+    }
+    return count;
+}
+
+void PendingPresentQueue::Enqueue(uint64_t frame_id,
+                                  uint64_t session_epoch,
+                                  const PreviewFrameRecord &record,
+                                  PreviewTelemetryCollector &telemetry) {
+    const uint64_t current_epoch = telemetry.SessionEpoch();
+    if (session_epoch != current_epoch) {
+        return;
+    }
+
+    // Prefer an empty slot or any slot belonging to a stale telemetry session (drop without logging).
+    size_t target_idx = kCapacity;
+    for (size_t i = 0; i < kCapacity; ++i) {
+        if (!entries_[i].active) {
+            target_idx = i;
+            break;
+        }
+        if (entries_[i].session_epoch != current_epoch) {
+            entries_[i].active = false;
+            target_idx = i;
+            break;
+        }
+    }
+
+    if (target_idx == kCapacity) {
+        // All slots belong to the current session: evict the oldest entry by insert_order.
+        size_t oldest_idx = 0;
+        for (size_t i = 1; i < kCapacity; ++i) {
+            if (entries_[i].insert_order < entries_[oldest_idx].insert_order) {
+                oldest_idx = i;
+            }
+        }
+        if (telemetry.IsEnabled() && telemetry.SessionEpoch() == entries_[oldest_idx].session_epoch) {
+            entries_[oldest_idx].record.actual_present_monotonic_ns = kUnknownInt64;
+            telemetry.OnPreviewRealFrameSubmitted(false);
+            telemetry.RecordFrame(entries_[oldest_idx].record);
+        }
+        target_idx = oldest_idx;
+    }
+
+    Entry &slot = entries_[target_idx];
+    slot.active = true;
+    slot.frame_id = frame_id;
+    slot.session_epoch = session_epoch;
+    slot.insert_order = next_insert_order_++;
+    slot.retries = 0;
+    slot.record = record;
+}
+
+void PendingPresentQueue::FlushAsUnknown(PreviewTelemetryCollector &telemetry) {
+    const uint64_t current_epoch = telemetry.SessionEpoch();
+    const bool telemetry_on = telemetry.IsEnabled();
+
+    size_t order_idx[kCapacity]{};
+    const size_t active_count = CollectActiveIndicesSorted(order_idx);
+    for (size_t i = 0; i < active_count; ++i) {
+        Entry &entry = entries_[order_idx[i]];
+        const uint64_t entry_epoch = entry.session_epoch;
+        entry.active = false;
+        if (telemetry_on && entry_epoch == current_epoch && telemetry.SessionEpoch() == entry_epoch) {
+            entry.record.actual_present_monotonic_ns = kUnknownInt64;
+            telemetry.OnPreviewRealFrameSubmitted(false);
+            telemetry.RecordFrame(entry.record);
+        }
+    }
+}
+
+void PendingPresentQueue::ClearAll() {
+    for (auto &entry : entries_) {
+        entry.active = false;
+    }
+}
+
+size_t PendingPresentQueue::ActiveCount() const {
+    size_t count = 0;
+    for (const auto &entry : entries_) {
+        if (entry.active) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 PreviewTelemetryCollector &GetPreviewTelemetry() {

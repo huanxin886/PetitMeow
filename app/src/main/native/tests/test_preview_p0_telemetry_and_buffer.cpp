@@ -711,6 +711,106 @@ void TestDeferredBgrConsistencyAndBufferReuseRiskDetection() {
     }
 }
 
+void TestPendingPresentQueueEpochIsolationAndOldestEviction() {
+    // 1) A1 -> Reset -> B on the same surface must NOT leak A1 pending timestamps into B.
+    {
+        PreviewTelemetryCollector collector;
+        PendingPresentQueue pending;
+        collector.SetEnabled(true, 64);
+        const uint64_t epochA1 = collector.SessionEpoch();
+
+        for (int i = 1; i <= 3; ++i) {
+            PreviewFrameRecord rec{};
+            rec.id = FrameIdentity{1, 1, 1, i, 1};
+            rec.acquire_monotonic_ns = i * 33333333LL;
+            pending.Enqueue(static_cast<uint64_t>(100 + i), epochA1, rec, collector);
+        }
+        CHECK_EQ(pending.ActiveCount(), 3u);
+
+        // Transition to B session via Reset() without detaching surface.
+        collector.Reset();
+        const uint64_t epochB = collector.SessionEpoch();
+        CHECK_TRUE(epochB > epochA1);
+
+        int queriedFrames = 0;
+        pending.Poll(collector, [&](uint64_t, int64_t &outNs) {
+            ++queriedFrames;
+            outNs = 999999999LL;
+            return PendingPresentQueue::QueryStatus::kReady;
+        });
+        CHECK_EQ(queriedFrames, 0);
+        CHECK_EQ(pending.ActiveCount(), 0u);
+        const TelemetrySnapshot snapAfterReset = collector.Snapshot();
+        CHECK_EQ(snapAfterReset.frames.size(), 0u);
+        CHECK_EQ(snapAfterReset.counters.preview_real_frame_submitted, 0ULL);
+
+        // Enqueue a B frame, then toggle OFF -> ON and confirm stale B pending frame is also dropped.
+        PreviewFrameRecord recB{};
+        recB.id = FrameIdentity{1, 1, 1, 10, 2};
+        pending.Enqueue(201, epochB, recB, collector);
+        CHECK_EQ(pending.ActiveCount(), 1u);
+
+        collector.SetEnabled(false);
+        collector.SetEnabled(true, 64);
+        pending.FlushAsUnknown(collector);
+        CHECK_EQ(pending.ActiveCount(), 0u);
+        CHECK_EQ(collector.Snapshot().frames.size(), 0u);
+        CHECK_EQ(collector.Snapshot().counters.preview_real_frame_submitted, 0ULL);
+    }
+
+    // 2) Full queue evicts the oldest active entry by insert_order, not fixed slot [0].
+    {
+        PreviewTelemetryCollector collector;
+        PendingPresentQueue pending;
+        collector.SetEnabled(true, 64);
+        const uint64_t epoch = collector.SessionEpoch();
+
+        // Fill all 8 slots with frames 1..8.
+        for (int i = 1; i <= 8; ++i) {
+            PreviewFrameRecord rec{};
+            rec.id = FrameIdentity{2, 1, 1, i, 1};
+            pending.Enqueue(static_cast<uint64_t>(i), epoch, rec, collector);
+        }
+        CHECK_EQ(pending.ActiveCount(), 8u);
+
+        // Retire frame 1 (occupying slot 0) as ready, then enqueue frame 9 into slot 0.
+        pending.Poll(collector, [&](uint64_t frameId, int64_t &outNs) {
+            if (frameId == 1) {
+                outNs = 500000000LL;
+                return PendingPresentQueue::QueryStatus::kReady;
+            }
+            return PendingPresentQueue::QueryStatus::kPending;
+        });
+        CHECK_EQ(pending.ActiveCount(), 7u);
+        PreviewFrameRecord rec9{};
+        rec9.id = FrameIdentity{2, 1, 1, 9, 1};
+        pending.Enqueue(9, epoch, rec9, collector);
+        CHECK_EQ(pending.ActiveCount(), 8u);
+
+        // Enqueue frame 10 while full: slot 0 now holds newer frame 9, so frame 2 (oldest) must be evicted!
+        PreviewFrameRecord rec10{};
+        rec10.id = FrameIdentity{2, 1, 1, 10, 1};
+        pending.Enqueue(10, epoch, rec10, collector);
+        CHECK_EQ(pending.ActiveCount(), 8u);
+
+        const TelemetrySnapshot midSnap = collector.Snapshot();
+        CHECK_EQ(midSnap.frames.size(), 2u);
+        CHECK_EQ(midSnap.frames[0].id.capture_seq, 1LL);
+        CHECK_EQ(midSnap.frames[0].actual_present_monotonic_ns, 500000000LL);
+        CHECK_EQ(midSnap.frames[1].id.capture_seq, 2LL);
+        CHECK_EQ(midSnap.frames[1].actual_present_monotonic_ns, kUnknownInt64);
+
+        // Flush remaining 8 entries (frames 3..10) in chronological insertion order.
+        pending.FlushAsUnknown(collector);
+        CHECK_EQ(pending.ActiveCount(), 0u);
+        const TelemetrySnapshot finalSnap = collector.Snapshot();
+        CHECK_EQ(finalSnap.frames.size(), 10u);
+        for (size_t i = 0; i < 10; ++i) {
+            CHECK_EQ(finalSnap.frames[i].id.capture_seq, static_cast<int64_t>(i + 1));
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -725,6 +825,7 @@ int main() {
             {"HeldImageBudgetAndLatestWinsOverwrite", TestHeldImageBudgetAndLatestWinsOverwrite},
             {"DrainTimeoutLateCallbackAndGenerationMismatch", TestDrainTimeoutLateCallbackAndGenerationMismatch},
             {"DeferredBgrConsistencyAndBufferReuseRiskDetection", TestDeferredBgrConsistencyAndBufferReuseRiskDetection},
+            {"PendingPresentQueueEpochIsolationAndOldestEviction", TestPendingPresentQueueEpochIsolationAndOldestEviction},
     };
 
     int passed = 0;

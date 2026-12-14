@@ -940,7 +940,9 @@ class CliEndToEndTests(unittest.TestCase):
             self.assertFalse(json.loads(p4.stdout)["passed"])
 
             # 4) analyze-p0: offline run returns PENDING_DEVICE (exit 0 default, exit 2 --strict-pass).
-            p0_a1.write_text(json.dumps(_make_p0_payload(group="A1", is_real_device=False)), encoding="utf-8")
+            payload_a1 = _make_p0_payload(group="A1", is_real_device=False)
+            payload_a1["counters"]["bufferRemovedEvents"] = 3
+            p0_a1.write_text(json.dumps(payload_a1), encoding="utf-8")
             p5 = subprocess.run(
                 [sys.executable, str(cli_path), "analyze-p0", "--a1", str(p0_a1)],
                 capture_output=True,
@@ -948,7 +950,26 @@ class CliEndToEndTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(p5.returncode, 0, p5.stderr)
-            self.assertEqual(json.loads(p5.stdout)["overall_verdict"], "PENDING_DEVICE")
+            parsed_p5 = json.loads(p5.stdout)
+            self.assertEqual(parsed_p5["overall_verdict"], "PENDING_DEVICE")
+            self.assertEqual(parsed_p5["groups"]["A1"]["counters"]["bufferRemovedEvents"], 3)
+
+            # Missing bufferRemovedEvents must normalize to "unknown", never 0.
+            payload_missing = _make_p0_payload(group="A1", is_real_device=False)
+            payload_missing["counters"].pop("bufferRemovedEvents", None)
+            p0_missing = tmp_dir / "a1_missing.json"
+            p0_missing.write_text(json.dumps(payload_missing), encoding="utf-8")
+            p5b = subprocess.run(
+                [sys.executable, str(cli_path), "analyze-p0", "--a1", str(p0_missing)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p5b.returncode, 0, p5b.stderr)
+            self.assertEqual(
+                json.loads(p5b.stdout)["groups"]["A1"]["counters"]["bufferRemovedEvents"],
+                "unknown",
+            )
 
             p6 = subprocess.run(
                 [sys.executable, str(cli_path), "analyze-p0", "--a1", str(p0_a1), "--strict-pass"],

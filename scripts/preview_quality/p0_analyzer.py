@@ -74,6 +74,7 @@ COUNTER_FIELDS = (
     "extraHardwareBufferRefsPeak",
     "unknownPresentCount",
     "eglErrors",
+    "bufferRemovedEvents",
 )
 
 

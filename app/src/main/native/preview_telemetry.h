@@ -91,6 +91,11 @@ public:
         return enabled_.load(std::memory_order_acquire);
     }
 
+    // Monotonic session epoch bumped on every SetEnabled/Reset to isolate paired A1/B runs.
+    uint64_t SessionEpoch() const {
+        return session_epoch_.load(std::memory_order_acquire);
+    }
+
     // Enables bounded ring storage (allocated once) or disables and releases storage.
     void SetEnabled(bool enabled, size_t ring_capacity = kDefaultTelemetryRingCapacity);
 
@@ -166,6 +171,7 @@ private:
     static void UpdatePeak(std::atomic<int32_t> &peak, int32_t candidate);
 
     std::atomic<bool> enabled_{false};
+    std::atomic<uint64_t> session_epoch_{1};
     std::atomic<int32_t> current_held_images_{0};
     std::atomic<int32_t> peak_held_images_{0};
     std::atomic<int32_t> current_extra_hw_refs_{0};
@@ -191,6 +197,81 @@ private:
     size_t ring_head_ = 0;
     size_t ring_size_ = 0;
     uint64_t ring_dropped_samples_ = 0;
+};
+
+// Bounded queue tracking pending EGL frame-timestamp queries on the render thread.
+// Isolates entries by telemetry SessionEpoch and evicts the oldest active entry when full.
+class PendingPresentQueue {
+public:
+    static constexpr size_t kCapacity = 8;
+    static constexpr int kMaxRetries = 6;
+
+    enum class QueryStatus : int32_t {
+        kReady = 0,
+        kPending = 1,
+        kUnavailable = 2,
+    };
+
+    struct Entry {
+        bool active = false;
+        uint64_t frame_id = 0;
+        uint64_t session_epoch = 0;
+        uint64_t insert_order = 0;
+        int retries = 0;
+        PreviewFrameRecord record{};
+    };
+
+    void Enqueue(uint64_t frame_id,
+                 uint64_t session_epoch,
+                 const PreviewFrameRecord &record,
+                 PreviewTelemetryCollector &telemetry);
+
+    template <typename QueryFn>
+    void Poll(PreviewTelemetryCollector &telemetry, QueryFn &&query_fn) {
+        const uint64_t current_epoch = telemetry.SessionEpoch();
+        const bool telemetry_on = telemetry.IsEnabled();
+
+        // Process in insertion order so completed ring entries remain chronological.
+        size_t order_idx[kCapacity]{};
+        size_t active_count = CollectActiveIndicesSorted(order_idx);
+        for (size_t i = 0; i < active_count; ++i) {
+            Entry &entry = entries_[order_idx[i]];
+            if (entry.session_epoch != current_epoch) {
+                entry.active = false;
+                continue;
+            }
+            int64_t present_ns = kUnknownInt64;
+            const QueryStatus status = query_fn(entry.frame_id, present_ns);
+            if (status == QueryStatus::kReady && present_ns > 0) {
+                entry.active = false;
+                if (telemetry_on && telemetry.SessionEpoch() == entry.session_epoch) {
+                    entry.record.actual_present_monotonic_ns = present_ns;
+                    telemetry.OnPreviewRealFrameSubmitted(true);
+                    telemetry.RecordFrame(entry.record);
+                }
+                continue;
+            }
+            ++entry.retries;
+            if (status != QueryStatus::kPending || entry.retries >= kMaxRetries) {
+                entry.active = false;
+                if (telemetry_on && telemetry.SessionEpoch() == entry.session_epoch) {
+                    entry.record.actual_present_monotonic_ns = kUnknownInt64;
+                    telemetry.OnPreviewRealFrameSubmitted(false);
+                    telemetry.RecordFrame(entry.record);
+                }
+            }
+        }
+    }
+
+    void FlushAsUnknown(PreviewTelemetryCollector &telemetry);
+    void ClearAll();
+    size_t ActiveCount() const;
+
+private:
+    size_t CollectActiveIndicesSorted(size_t out_indices[kCapacity]) const;
+
+    std::array<Entry, kCapacity> entries_{};
+    uint64_t next_insert_order_ = 1;
 };
 
 // Process-wide singleton used by bridge_capture / bridge_preview / bridge.cpp.

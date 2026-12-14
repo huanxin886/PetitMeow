@@ -77,16 +77,6 @@ struct RenderResult {
     int64_t actualPresentNs = kUnknownInt64;
 };
 
-struct PendingTimestampEntry {
-    bool active = false;
-    EGLuint64KHR frameId = 0;
-    int retries = 0;
-    PreviewFrameRecord record{};
-};
-
-constexpr size_t kPendingTimestampCapacity = 8;
-constexpr int kMaxTimestampPollRetries = 6;
-
 const char *VERTEX_SHADER = R"(
 attribute vec4 vPosition;
 attribute vec2 vTexCoord;
@@ -121,7 +111,7 @@ std::atomic<bool> g_touchActive{false};
 std::atomic<int32_t> g_displayRefreshMilliHz{0};
 
 EGLState g_eglState;
-PendingTimestampEntry g_pendingTimestamps[kPendingTimestampCapacity]{};
+PendingPresentQueue g_pendingPresentQueue;
 std::thread g_renderThread;
 std::queue<QueuedPreviewItem> g_renderQueue;
 std::mutex g_renderMutex;
@@ -228,81 +218,40 @@ void SyncTelemetryDefaultLocked(bool surfaceAttached) {
 }
 
 void FlushPendingTimestampsAsUnknown() {
-    auto &telemetry = GetPreviewTelemetry();
-    const bool telemetryOn = telemetry.IsEnabled();
-    for (auto &entry : g_pendingTimestamps) {
-        if (!entry.active) {
-            continue;
-        }
-        entry.active = false;
-        if (telemetryOn) {
-            entry.record.actual_present_monotonic_ns = kUnknownInt64;
-            telemetry.OnPreviewRealFrameSubmitted(false);
-            telemetry.RecordFrame(entry.record);
-        }
-    }
+    g_pendingPresentQueue.FlushAsUnknown(GetPreviewTelemetry());
 }
 
 void PollPendingTimestamps() {
+    auto &telemetry = GetPreviewTelemetry();
     if (!g_eglState.timestampsSupported || g_eglState.surface == EGL_NO_SURFACE ||
         !g_eglGetFrameTimestampsANDROID) {
-        FlushPendingTimestampsAsUnknown();
+        g_pendingPresentQueue.FlushAsUnknown(telemetry);
         return;
     }
-    auto &telemetry = GetPreviewTelemetry();
-    const bool telemetryOn = telemetry.IsEnabled();
     const EGLint queryAttr = EGL_DISPLAY_PRESENT_TIME_ANDROID;
-
-    for (auto &entry : g_pendingTimestamps) {
-        if (!entry.active) {
-            continue;
-        }
-        EGLnsecsANDROID presentNs = EGL_TIMESTAMP_INVALID_ANDROID;
-        const EGLBoolean ok = g_eglGetFrameTimestampsANDROID(
-                g_eglState.display, g_eglState.surface, entry.frameId, 1, &queryAttr, &presentNs);
-        if (ok == EGL_TRUE && presentNs > 0) {
-            entry.active = false;
-            if (telemetryOn) {
-                entry.record.actual_present_monotonic_ns = static_cast<int64_t>(presentNs);
-                telemetry.OnPreviewRealFrameSubmitted(true);
-                telemetry.RecordFrame(entry.record);
-            }
-            continue;
-        }
-        const bool stillPending = (ok == EGL_TRUE && presentNs == EGL_TIMESTAMP_PENDING_ANDROID);
-        ++entry.retries;
-        if (!stillPending || entry.retries >= kMaxTimestampPollRetries) {
-            entry.active = false;
-            if (telemetryOn) {
-                entry.record.actual_present_monotonic_ns = kUnknownInt64;
-                telemetry.OnPreviewRealFrameSubmitted(false);
-                telemetry.RecordFrame(entry.record);
-            }
-        }
-    }
+    g_pendingPresentQueue.Poll(
+            telemetry,
+            [&](uint64_t frameId, int64_t &outPresentNs) -> PendingPresentQueue::QueryStatus {
+                EGLnsecsANDROID presentNs = EGL_TIMESTAMP_INVALID_ANDROID;
+                const EGLBoolean ok = g_eglGetFrameTimestampsANDROID(
+                        g_eglState.display, g_eglState.surface,
+                        static_cast<EGLuint64KHR>(frameId), 1, &queryAttr, &presentNs);
+                if (ok == EGL_TRUE && presentNs > 0) {
+                    outPresentNs = static_cast<int64_t>(presentNs);
+                    return PendingPresentQueue::QueryStatus::kReady;
+                }
+                if (ok == EGL_TRUE && presentNs == EGL_TIMESTAMP_PENDING_ANDROID) {
+                    return PendingPresentQueue::QueryStatus::kPending;
+                }
+                return PendingPresentQueue::QueryStatus::kUnavailable;
+            });
 }
 
-bool EnqueuePendingTimestamp(EGLuint64KHR frameId, const PreviewFrameRecord &record) {
-    for (auto &entry : g_pendingTimestamps) {
-        if (!entry.active) {
-            entry.active = true;
-            entry.frameId = frameId;
-            entry.retries = 0;
-            entry.record = record;
-            return true;
-        }
-    }
-    auto &telemetry = GetPreviewTelemetry();
-    if (telemetry.IsEnabled()) {
-        g_pendingTimestamps[0].record.actual_present_monotonic_ns = kUnknownInt64;
-        telemetry.OnPreviewRealFrameSubmitted(false);
-        telemetry.RecordFrame(g_pendingTimestamps[0].record);
-    }
-    g_pendingTimestamps[0].active = true;
-    g_pendingTimestamps[0].frameId = frameId;
-    g_pendingTimestamps[0].retries = 0;
-    g_pendingTimestamps[0].record = record;
-    return true;
+void EnqueuePendingTimestamp(EGLuint64KHR frameId,
+                             uint64_t sessionEpoch,
+                             const PreviewFrameRecord &record) {
+    g_pendingPresentQueue.Enqueue(
+            static_cast<uint64_t>(frameId), sessionEpoch, record, GetPreviewTelemetry());
 }
 
 GLuint LoadShader(GLenum type, const char *source) {
@@ -552,10 +501,14 @@ void DestroyEgl() {
     g_eglState = EGLState{};
 }
 
-bool MakeSurfaceCurrent(const char *caller) {
+bool MakeSurfaceCurrent(const char *caller, EGLint *outError = nullptr) {
     if (eglMakeCurrent(g_eglState.display, g_eglState.surface, g_eglState.surface,
                        g_eglState.context) == EGL_FALSE) {
-        LOGE("%s: eglMakeCurrent failed, error=0x%x", caller, eglGetError());
+        const EGLint err = eglGetError();
+        if (outError) {
+            *outError = err;
+        }
+        LOGE("%s: eglMakeCurrent failed, error=0x%x", caller, err);
         GetPreviewTelemetry().OnEglError();
         return false;
     }
@@ -581,9 +534,10 @@ RenderResult RenderPreview(AHardwareBuffer *hb, bool trackTelemetry, EGLuint64KH
         return res;
     }
 
-    if (!MakeSurfaceCurrent("RenderPreview")) {
+    EGLint makeCurrentErr = EGL_SUCCESS;
+    if (!MakeSurfaceCurrent("RenderPreview", &makeCurrentErr)) {
         res.dropReason = DropReason::kEglSurfaceUnavailable;
-        res.eglError = static_cast<int32_t>(eglGetError());
+        res.eglError = static_cast<int32_t>(makeCurrentErr);
         return res;
     }
 
@@ -849,6 +803,7 @@ void RenderLoop() {
             } else {
                 AHardwareBuffer *hb = nullptr;
                 if (AImage_getHardwareBuffer(item.image, &hb) == AMEDIA_OK && hb) {
+                    const uint64_t telemetrySessionEpoch = telemetry.SessionEpoch();
                     EGLuint64KHR frameId = 0;
                     const RenderResult res = RenderPreview(hb, telemetryOn, &frameId);
                     if (res.submitted && notifyPacerPresented) {
@@ -857,13 +812,14 @@ void RenderLoop() {
                                 : PreviewTelemetryCollector::MonotonicNowNs();
                         pacer.NotifyPresented(presentedMeta, presentedNs);
                     }
-                    if (telemetryOn) {
+                    if (telemetryOn && telemetry.IsEnabled() &&
+                        telemetry.SessionEpoch() == telemetrySessionEpoch) {
                         item.record.swap_start_monotonic_ns = res.swapStartNs;
                         item.record.swap_end_monotonic_ns = res.swapEndNs;
                         item.record.egl_error = res.eglError;
                         if (res.submitted) {
                             if (g_eglState.timestampsSupported && frameId != 0) {
-                                EnqueuePendingTimestamp(frameId, item.record);
+                                EnqueuePendingTimestamp(frameId, telemetrySessionEpoch, item.record);
                             } else {
                                 item.record.actual_present_monotonic_ns = kUnknownInt64;
                                 telemetry.OnPreviewRealFrameSubmitted(false);
