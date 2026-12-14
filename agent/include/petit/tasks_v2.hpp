@@ -852,6 +852,7 @@ struct ExplorationAssistConfig {
     bool enable_tongs = true;
     bool enable_bug_catch = true;
     bool enable_cooking = true;
+    bool enable_crafting = false;
     bool enable_footprints = false;
     bool enable_encyclopedia = false;
     bool block_snowball = true;
@@ -876,6 +877,7 @@ struct ExplorationAssistResult {
     int tongs_caught = 0;
     int bugs_caught = 0;
     int cook_actions = 0;
+    int craft_actions = 0;
     int footprints_claimed = 0;
     int encyclopedia_claimed = 0;
     std::string message;

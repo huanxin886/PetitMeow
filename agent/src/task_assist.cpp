@@ -14,6 +14,7 @@
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
+#include "petit/shop_craft.hpp"
 #include "petit/virtual_joystick.hpp"
 
 namespace petit {
@@ -155,6 +156,7 @@ ExplorationAssistConfig ExplorationAssistConfig::from_json(std::string_view json
     gb("enable_tongs", cfg.enable_tongs);
     gb("enable_bug_catch", cfg.enable_bug_catch);
     gb("enable_cooking", cfg.enable_cooking);
+    gb("enable_crafting", cfg.enable_crafting);
     gb("enable_footprints", cfg.enable_footprints);
     gb("enable_encyclopedia", cfg.enable_encyclopedia);
     gb("block_snowball", cfg.block_snowball);
@@ -199,6 +201,17 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     double last_bug_t = -1e9;
     double last_cook_t = -1e9;
     double cook_armed_until = -1e9;
+    double craft_cooldown_until = -1e9;
+    CraftingVision craft_vision;
+    if (cfg.enable_crafting) {
+        const CookingDetector* shared_cook = (ctx.vision != nullptr) ? &ctx.vision->cooking : nullptr;
+        if (ctx.resolver != nullptr) {
+            (void)craft_vision.load_from_resolver(*ctx.resolver, shared_cook);
+        } else if (shared_cook != nullptr) {
+            craft_vision.set_shared_cooking(shared_cook);
+        }
+    }
+    CraftingSkipController craft_ctrl(craft_vision);
     double last_fp_t = -1e9;
     double last_enc_t = -1e9;
     Image fp_stalled_sig;
@@ -486,6 +499,17 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                         cook_armed_until = now + 15.0;
                     }
                 }
+            }
+        }
+
+        // 优先级 9b：手工制作辅助（仅在观察到「确认制作」详情页后武装，绝不误跳剧情动画）。
+        if (cfg.enable_crafting && craft_vision.ready()) {
+            const auto cdec = craft_ctrl.step(fv, *ctx.mapper, now, hud_idle, /*dialogue_active=*/false);
+            if (cdec.action != CraftingActionKind::None && now >= craft_cooldown_until) {
+                (void)ctx.touch->click(cdec.click_point.x, cdec.click_point.y);
+                craft_ctrl.on_acted(cdec, now);
+                ++res.craft_actions;
+                craft_cooldown_until = now + cdec.cooldown_s;
             }
         }
 

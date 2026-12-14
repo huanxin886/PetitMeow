@@ -86,6 +86,8 @@ add_library(petit_core STATIC
     src/coastal/coastal_micro_runner.cpp
     src/bobber_vision.cpp
     src/exploration_vision.cpp
+    src/crafting_vision.cpp
+    src/shop_vision.cpp
     src/claim_vision.cpp
     src/rhythm_vision.cpp
     src/probe_runner.cpp
@@ -100,6 +102,8 @@ add_library(petit_core STATIC
     src/task_patrol.cpp
     src/task_patrol_pickup.cpp
     src/task_assist.cpp
+    src/task_craft.cpp
+    src/task_shop.cpp
     src/task_recovery.cpp
     src/network_recovery.cpp
     src/runtime_shot.cpp
@@ -327,4 +331,17 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_cast_yaw_calib PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_cast_yaw_calib COMMAND test_cast_yaw_calib)
+
+    # P1-3 手工制作与商店批量采购离线独立单测
+    add_executable(test_p1_shop_craft tests/test_p1_shop_craft.cpp)
+    target_link_libraries(test_p1_shop_craft PRIVATE petit_core)
+    target_include_directories(test_p1_shop_craft PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_definitions(test_p1_shop_craft PRIVATE PETIT_REPO_RESOURCE_DIR="${PETIT_REPO_RESOURCE_DIR}")
+    if (NOT MSVC)
+        target_compile_options(test_p1_shop_craft PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_p1_shop_craft PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_p1_shop_craft COMMAND test_p1_shop_craft)
 endif()
