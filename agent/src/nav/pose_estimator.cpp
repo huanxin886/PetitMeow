@@ -510,7 +510,7 @@ void PoseEstimator2D::reset_inference_accumulators() noexcept {
 
 void PoseEstimator2D::reset(double x, double y, double yaw_deg,
                             double sigma_xy, double sigma_yaw_deg,
-                            bool yaw_known) {
+                            bool yaw_known, bool has_anchor) {
     pose_.x = x;
     pose_.y = y;
     pose_.yaw_deg = normalize_angle_deg(yaw_deg);
@@ -518,8 +518,8 @@ void PoseEstimator2D::reset(double x, double y, double yaw_deg,
     pose_.sigma_yaw_deg = std::max(0.0, sigma_yaw_deg);
     pose_.w_vo = 0.0;
     pose_.yaw_known = yaw_known;
-    has_anchor_ = true;
-    anchor_xy_ = {x, y};
+    has_anchor_ = has_anchor;
+    anchor_xy_ = has_anchor ? Vec2d{x, y} : Vec2d{0.0, 0.0};
     last_yaw_inferred_ = false;
     last_yaw_locked_ = false;
     reset_visual_window();

@@ -229,9 +229,10 @@ public:
 
     void reset(double x, double y, double yaw_deg,
                double sigma_xy = 0.25, double sigma_yaw_deg = 5.0,
-               bool yaw_known = true);
+               bool yaw_known = true, bool has_anchor = true);
 
     const Pose2D& pose() const { return pose_; }
+    bool has_anchor() const noexcept { return has_anchor_; }
     bool last_yaw_inferred() const noexcept { return last_yaw_inferred_; }
     bool last_yaw_locked() const noexcept { return last_yaw_locked_; }
 

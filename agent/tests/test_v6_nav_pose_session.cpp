@@ -2201,3 +2201,167 @@ PETIT_TEST(MaxZoomProjectionCacheRoundTripAndLegacy) {
     meta.grid_projection.k = 1.0;
     EXPECT_FALSE(meta.grid_projection.valid());
 }
+
+// NAV-06：未锚定临时中心严禁参与航向反推，失败前探不得锁死重试，且前探不污染速度标定。
+PETIT_TEST(Nav06UnanchoredCenterDoesNotInferFakeYawAndProbeFailureAllowsRetry) {
+    // (a) PoseEstimator2D：reset(..., has_anchor=false) 首次收到真实锚点（距临时中心 20 格），
+    //     只建立真实锚点并保留箭头真实朝向 180°，绝不用瞬移向量反推假航向 (90°) 覆写箭头。
+    {
+        nav::PoseEstimator2D est;
+        nav::CalibrationData calib{};
+        calib.v_walk = 2.0;
+        est.reset(10.0, 10.0, 0.0, 4.0, 90.0, /*yaw_known=*/false, /*has_anchor=*/false);
+        EXPECT_FALSE(est.has_anchor());
+
+        const nav::MotionCommand walk_cmd{0.65, true, false, 0.0, 1.0, 0.0};
+        (void)est.predict_and_fuse(walk_cmd, nullptr, calib);
+        // 真实位置在 (30, 10)（相对临时中心向东瞬移 20 格），箭头实际朝南 180°。
+        est.apply_map_anchor(30.0, 10.0, 180.0, 0.15, 3.0, /*yaw_known=*/true);
+        EXPECT_FALSE(est.last_yaw_inferred());
+        EXPECT_TRUE(est.has_anchor());
+        EXPECT_TRUE(est.pose().yaw_known);
+        EXPECT_TRUE(std::abs(nav::angle_diff_deg(est.pose().yaw_deg, 180.0)) < 1e-6);
+
+        // 建立真实锚点后，第二段真实向西直行（实测从 30->27）才正常反推真实相机航向 -90°(270°)。
+        (void)est.predict_and_fuse(walk_cmd, nullptr, calib);
+        est.apply_map_anchor(27.0, 10.0, 180.0, 0.15, 3.0, /*yaw_known=*/true);
+        EXPECT_TRUE(est.last_yaw_inferred());
+        EXPECT_TRUE(std::abs(nav::angle_diff_deg(est.pose().yaw_deg, -90.0)) < 1.0);
+    }
+
+    // (b) NavSession 端到端：初始未找到玩家（临时中心未锚定）-> 触控失败/原地受阻均不锁 camera_yaw_verified_
+    //     -> 恢复真实移动后前探重试成功并正确反推航向，且不把前探短步写入 speed_calibrated。
+    {
+        V6PoseTempDir tmp("nav06_probe");
+        const std::string island_id = "isle_nav06";
+        const fs::path idir = nav::island_dir_path(tmp.path, island_id).value;
+        fs::create_directories(idir);
+
+        nav::GridData grid{};
+        grid.width = 40;
+        grid.height = 22;
+        grid.tile_size_px = 32.0;
+        grid.cells.assign(static_cast<std::size_t>(grid.width * grid.height),
+                          static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+        nav::IslandMeta meta{};
+        meta.island_id = island_id;
+        meta.display_name = "Nav06";
+        meta.grid_w = grid.width;
+        meta.grid_h = grid.height;
+        meta.tile_size_px = 32.0;
+        meta.pano_w = 1280;
+        meta.pano_h = 720;
+        meta.use_spherical_unwarp = false;
+        nav::CalibrationData calib{};
+        calib.arrow_foot_offset_px = 0.0;
+        calib.v_walk = 2.0;
+        calib.speed_calibrated = false;
+
+        EXPECT_TRUE(nav::save_island_meta(idir / "pano_meta.json", meta).ok());
+        EXPECT_TRUE(nav::save_grid_bin(idir / "grid.bin", grid, true).ok());
+        EXPECT_TRUE(nav::save_calibration(idir / "calibration.json", calib).ok());
+        EXPECT_TRUE(nav::save_map_objects(idir / "objects.json", {}).ok());
+        nav::UserMapOverrides ov{};
+        ov.island_id = island_id;
+        EXPECT_TRUE(nav::save_user_overrides(idir / "user_overrides.json", ov).ok());
+
+        auto make_blank_map = []() {
+            petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+            img.fill_bgr(110, 155, 110);
+            return img;
+        };
+        auto draw_arrow_on_map = [&](double cx, double cy, double yaw_deg) {
+            petit::Image img = make_blank_map();
+            const double rad = yaw_deg * (3.14159265358979323846 / 180.0);
+            const double fx = std::sin(rad), fy = -std::cos(rad);
+            const double rx = std::cos(rad), ry = std::sin(rad);
+            const double ax = cx + fx * 18.0, ay = cy + fy * 18.0;
+            const double bx = cx - fx * 10.0 - rx * 10.0, by = cy - fy * 10.0 - ry * 10.0;
+            const double dx = cx - fx * 10.0 + rx * 10.0, dy = cy - fy * 10.0 + ry * 10.0;
+            auto cross2 = [](double x1, double y1, double x2, double y2) { return x1 * y2 - y1 * x2; };
+            for (int y = std::max(0, static_cast<int>(cy - 24)); y <= std::min(719, static_cast<int>(cy + 24)); ++y) {
+                for (int x = std::max(0, static_cast<int>(cx - 24)); x <= std::min(1279, static_cast<int>(cx + 24)); ++x) {
+                    const double c1 = cross2(bx - ax, by - ay, x - ax, y - ay);
+                    const double c2 = cross2(dx - bx, dy - by, x - bx, y - by);
+                    const double c3 = cross2(ax - dx, ay - dy, x - dx, y - dy);
+                    if ((c1 >= 0 && c2 >= 0 && c3 >= 0) || (c1 <= 0 && c2 <= 0 && c3 <= 0)) {
+                        std::uint8_t* p = img.ptr(x, y);
+                        p[0] = 15;
+                        p[1] = 128;
+                        p[2] = 255;
+                    }
+                }
+            }
+            return img;
+        };
+
+        class Nav06Touch final : public petit::ITouchBackend {
+        public:
+            bool fail_joystick = false;
+            bool touch_down(int, int x, int y, int) override {
+                if (fail_joystick && std::hypot(x - 266.0, y - 523.0) <= 160.0) return false;
+                return true;
+            }
+            bool touch_move(int, int x, int y, int) override {
+                if (fail_joystick && std::hypot(x - 266.0, y - 523.0) <= 160.0) return false;
+                return true;
+            }
+            bool touch_up(int) override { return true; }
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        };
+
+        V6FakeClock clk;
+        Nav06Touch touch_be;
+        petit::TouchGuard tg(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::Image active_frame = make_blank_map();
+        V6ScriptFrames frames([&](int) { return active_frame.clone(); });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &tg;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        nav::NavSession session;
+        nav::NavSessionOptions opt{};
+        opt.pi_root = tmp.path;
+        opt.island_id = island_id;
+        opt.allow_initial_map_open = true;
+        EXPECT_TRUE(session.try_attach(ctx, "coastal_fishing", opt));
+        EXPECT_FALSE(session.has_map_anchor());
+        EXPECT_FALSE(session.pose_estimator_mut().has_anchor());
+        EXPECT_FALSE(session.camera_yaw_verified());
+
+        petit::VirtualJoystick joy(tg, mapper, clk);
+
+        // 1) 玩家真实位于 (30*32, 10*32)，但摇杆推失败：应建立 A 锚且绝不将瞬移差值当成功，不锁 verified。
+        active_frame = draw_arrow_on_map(30.0 * 32.0, 10.0 * 32.0, 180.0);
+        touch_be.fail_joystick = true;
+        EXPECT_FALSE(session.verify_camera_yaw_by_forward_probe(ctx, joy, /*allow_turn_retry=*/false));
+        EXPECT_TRUE(session.has_map_anchor());
+        EXPECT_TRUE(session.pose_estimator_mut().has_anchor());
+        EXPECT_FALSE(session.camera_yaw_verified());
+        EXPECT_FALSE(session.pose_estimator_mut().last_yaw_inferred());
+
+        // 2) 摇杆恢复但角色被卡死在原地不动 (30, 10) -> (30, 10)：必须返回 false 且不锁 verified。
+        touch_be.fail_joystick = false;
+        EXPECT_FALSE(session.verify_camera_yaw_by_forward_probe(ctx, joy, /*allow_turn_retry=*/false));
+        EXPECT_FALSE(session.camera_yaw_verified());
+
+        // 3) 角色正常向东前移 3 格到 (33, 10)（身体箭头仍朝 180°）：前探重试成功并锁 camera_yaw_verified_，
+        //    正确反推相机航向为 90°（正东），且不污染 speed_calibrated。
+        int cap_after_move = 0;
+        V6ScriptFrames frames_move([&](int) {
+            ++cap_after_move;
+            if (cap_after_move <= 2) return draw_arrow_on_map(30.0 * 32.0, 10.0 * 32.0, 180.0);
+            return draw_arrow_on_map(33.0 * 32.0, 10.0 * 32.0, 180.0);
+        });
+        ctx.frames = &frames_move;
+        EXPECT_TRUE(session.verify_camera_yaw_by_forward_probe(ctx, joy, /*allow_turn_retry=*/false));
+        EXPECT_TRUE(session.camera_yaw_verified());
+        EXPECT_TRUE(session.pose_estimator_mut().last_yaw_inferred());
+        EXPECT_TRUE(std::abs(nav::angle_diff_deg(session.pose().yaw_deg, 90.0)) < 15.0);
+        EXPECT_FALSE(session.calibration().speed_calibrated);
+    }
+}

@@ -188,6 +188,7 @@ public:
 
     bool active() const noexcept { return active_; }
     bool has_map_anchor() const noexcept { return active_ && reprobe_has_anchor_; }
+    bool camera_yaw_verified() const noexcept { return camera_yaw_verified_; }
     NavTaskProfile profile() const noexcept { return profile_; }
     const std::string& island_id() const noexcept { return island_id_; }
     const std::string& opaque_island_key() const noexcept { return opaque_island_key_; }

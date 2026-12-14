@@ -305,13 +305,16 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
     if (init_arrow.has_value()) {
         const Vec2d p = meta_.px_to_tile(init_arrow->foot_px.x, init_arrow->foot_px.y);
         pose_.reset(p.x, p.y, init_arrow->yaw_deg, 0.15,
-                    init_arrow->yaw_known ? 3.0 : 35.0, init_arrow->yaw_known);
+                    init_arrow->yaw_known ? 3.0 : 35.0, init_arrow->yaw_known, /*has_anchor=*/true);
         reset_reprobe_calib_window(p.x, p.y, init_arrow->yaw_deg, init_arrow->yaw_known, true);
     } else if (const auto c = find_center_walkable_tile(); c.has_value()) {
-        pose_.reset(c->center_x(), c->center_y(), 0.0, kUnanchoredSigmaXy, kUnanchoredSigmaYawDeg, false);
+        // 临时地图中心绝不是真实地图观测锚点：has_anchor=false 防止首次真实重定位拿瞬移差值反推假航向。
+        pose_.reset(c->center_x(), c->center_y(), 0.0, kUnanchoredSigmaXy, kUnanchoredSigmaYawDeg,
+                    /*yaw_known=*/false, /*has_anchor=*/false);
         reset_reprobe_calib_window(c->center_x(), c->center_y(), 0.0, false, false);
     } else {
-        pose_.reset(grid_.width() * 0.5, grid_.height() * 0.5, 0.0, kUnanchoredSigmaXy, kUnanchoredSigmaYawDeg, false);
+        pose_.reset(grid_.width() * 0.5, grid_.height() * 0.5, 0.0, kUnanchoredSigmaXy, kUnanchoredSigmaYawDeg,
+                    /*yaw_known=*/false, /*has_anchor=*/false);
         reset_reprobe_calib_window(grid_.width() * 0.5, grid_.height() * 0.5, 0.0, false, false);
     }
 
@@ -759,31 +762,43 @@ bool NavSession::verify_camera_yaw_by_forward_probe(TaskContext& ctx,
         !ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) {
         return false;
     }
-    camera_yaw_verified_ = true;
-    const int maps_before = map_open_count_;
+
+    // 1. 仅允许基于可信地图观测锚点（A 锚）起算前探；若 try_attach 已取得有效锚点直接复用避免冗余开图，
+    //    否则先强制重定位建立 A 锚。未取得可信 A 锚绝不把临时地图中心当真起点，亦不锁死重试。
+    if (!has_map_anchor() || !pose_.has_anchor()) {
+        if (!maybe_reprobe(ctx, /*stalled=*/false, /*target_missing=*/false, /*force=*/true) ||
+            !has_map_anchor() || !pose_.has_anchor()) {
+            return false;
+        }
+    }
 
     auto run_probe_leg = [&]() -> double {
-        const Pose2D p0 = pose_.pose();
+        if (!has_map_anchor() || !pose_.has_anchor() || ctx.should_stop()) return -1.0;
+        const Pose2D anchor_a = pose_.pose();
         Image f0;
         if (auto cap0 = ctx.frames->capture(); cap0.ok() && !cap0.value.empty()) {
             f0 = std::move(cap0.value);
         }
         if (ctx.should_stop()) return -1.0;
-        // 纯前推摇杆 0.65s：身体与相机严格同向，确保后续 M 图位移直接反推真实 camera_yaw。
-        (void)joy.step_move(-kNavPi * 0.5, 1.0, 0.65, /*release_after=*/true);
-        if (ctx.should_stop()) return -1.0;
+        // 纯前推摇杆 0.65s：身体与相机严格同向；移动指令失败则直接放弃本段，不伪造位移。
+        if (!joy.step_move(-kNavPi * 0.5, 1.0, 0.65, /*release_after=*/true) || ctx.should_stop()) {
+            return -1.0;
+        }
         Image f1;
         if (auto cap1 = ctx.frames->capture(); cap1.ok() && !cap1.value.empty()) {
             f1 = std::move(cap1.value);
         }
         const MotionCommand mcmd{0.65, true, false, 0.0, 1.0, 0.0};
         (void)record_motion(f0, f1, mcmd);
+        // 前探短步仅用于验证相机航向，不得写入在线步行速度标定 EMA。
+        reprobe_walk_s_ = 0.0;
+        reprobe_sprint_s_ = 0.0;
         if (ctx.should_stop()) return -1.0;
         if (!maybe_reprobe(ctx, /*stalled=*/false, /*target_missing=*/false, /*force=*/true)) {
             return -1.0;
         }
-        const Pose2D p1 = pose_.pose();
-        return std::hypot(p1.x - p0.x, p1.y - p0.y);
+        const Pose2D anchor_b = pose_.pose();
+        return std::hypot(anchor_b.x - anchor_a.x, anchor_b.y - anchor_a.y);
     };
 
     double moved = run_probe_leg();
@@ -795,7 +810,9 @@ bool NavSession::verify_camera_yaw_by_forward_probe(TaskContext& ctx,
         double rem_deg = 90.0;
         for (int i = 0; i < 4 && rem_deg >= 6.0 && !ctx.should_stop(); ++i) {
             const double step_px = std::clamp(rem_deg / dpp, 10.0, 180.0);
-            (void)joy.drag_camera(step_px, 0.0, 8, 0.025, /*resume_move=*/false);
+            if (!joy.drag_camera(step_px, 0.0, 8, 0.025, /*resume_move=*/false)) {
+                break;
+            }
             const double applied = step_px * dpp;
             (void)record_yaw_delta(static_cast<float>(applied));
             rem_deg -= applied;
@@ -806,9 +823,12 @@ bool NavSession::verify_camera_yaw_by_forward_probe(TaskContext& ctx,
         }
     }
 
-    // 实机实测开关大地图前后主世界画面 NCC=0.986（不重置相机俯仰角），无需关图后冗余上下拉。
-    (void)maps_before;
-    return pose_.last_yaw_inferred() || (moved >= 0.35);
+    // 仅在实测取得可信 A->B 位移并完成航向验证后才锁死 camera_yaw_verified_，失败时允许后续重试。
+    const bool verified = (moved >= 0.35) && (pose_.last_yaw_inferred() || pose_.pose().yaw_known);
+    if (verified) {
+        camera_yaw_verified_ = true;
+    }
+    return verified;
 }
 
 bool NavSession::step_along_path(TaskContext& ctx,
