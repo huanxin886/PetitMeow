@@ -94,7 +94,8 @@ jobs:
             echo "::error::非法发布 Tag：${tag}（要求严格 SemVer 2.0.0 格式，且禁止 preview 标签）"
             exit 1
           fi
-          if [[ "${EVENT_NAME}" == "push" ]] && gh release view "${tag}" --repo "${REPO}" >/dev/null 2>&1; then
+          rel_state=$(gh release view "${tag}" --repo "${REPO}" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo "missing")
+          if [[ "${EVENT_NAME}" == "push" && "${rel_state}" == "published" ]]; then
             echo "::notice::GitHub Release ${tag} 已存在（可能已由 CI 版本驱动工作流发布），已干净跳过重复发版。"
             {
               echo "## Tag Release 已跳过"
@@ -298,7 +299,8 @@ jobs:
             edit_pre_flag=(--prerelease)
           fi
 
-          if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+          rel_state=$(gh release view "${TAG}" --repo "${REPO}" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo "missing")
+          if [[ "${rel_state}" == "published" ]]; then
             if [[ "${EVENT_NAME}" != "workflow_dispatch" ]]; then
               echo "::notice::GitHub Release ${TAG} 已由其他工作流创建，跳过重复覆盖。"
               echo "published=false" >> "${GITHUB_OUTPUT}"
@@ -308,6 +310,16 @@ jobs:
             gh release upload "${TAG}" "${files[@]}" --repo "${REPO}" --clobber
             gh release edit "${TAG}" \
               --repo "${REPO}" \
+              "${edit_pre_flag[@]}" \
+              --title "PetitMeow ${TAG}" \
+              --notes-file "${notes}"
+          elif [[ "${rel_state}" == "draft" ]]; then
+            echo "[INFO] 检测到同名草稿 Release ${TAG}，覆盖上传产物并正式发布。"
+            gh release upload "${TAG}" "${files[@]}" --repo "${REPO}" --clobber
+            gh release edit "${TAG}" \
+              --verify-tag \
+              --repo "${REPO}" \
+              --draft=false \
               "${edit_pre_flag[@]}" \
               --title "PetitMeow ${TAG}" \
               --notes-file "${notes}"

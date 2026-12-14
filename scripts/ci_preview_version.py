@@ -209,9 +209,17 @@ def read_version_at_ref(repo: Path, ref: str, rel_path: str) -> str | None:
 
 
 def resolve_base_ref(repo: Path, base_sha: str) -> str | None:
-    """确定 push 事件的版本变更对比基线提交（优先 `--base-sha`，缺失或全零时回退 `HEAD~1`）。"""
+    """确定 push 事件的版本变更对比基线提交。
+
+    - `ZERO_SHA`（GitHub 首次推送新分支时的 `github.event.before`）表示此前无基线，返回 `None`
+      （`version_changed=True`，仍受 `already_published` / `head_release_tag` 拦截防重）；
+    - 显式传入非零 `base_sha` 且本地可达时使用该提交；
+    - 省略 `--base-sha`（本地运行）或非零 `base_sha` 本地仍不可达时回退 `HEAD~1`。
+    """
     candidate = base_sha.strip()
-    if candidate and candidate != ZERO_SHA and _commit_exists(repo, candidate):
+    if candidate == ZERO_SHA:
+        return None
+    if candidate and _commit_exists(repo, candidate):
         return _git(repo, "rev-parse", f"{candidate}^{{commit}}").lower()
     if _commit_exists(repo, "HEAD~1"):
         return _git(repo, "rev-parse", "HEAD~1^{commit}").lower()

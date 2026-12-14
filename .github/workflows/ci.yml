@@ -95,6 +95,10 @@ jobs:
           fi
           extra_args=(--event "${EVENT_NAME}")
           if [[ "${EVENT_NAME}" == "push" && -n "${BASE_SHA}" ]]; then
+            # force-push 场景下旧基线提交可能不在默认历史中，先按需补拉再做版本差异比对
+            if [[ "${BASE_SHA}" != "0000000000000000000000000000000000000000" ]] && ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "${BASE_SHA}" 2>/dev/null || true
+            fi
             extra_args+=(--base-sha "${BASE_SHA}")
           fi
           if [[ "${FORCE_PUBLISH}" == "true" ]]; then
@@ -329,7 +333,8 @@ jobs:
             edit_pre_flag=(--prerelease)
           fi
 
-          if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+          rel_state=$(gh release view "${TAG}" --repo "${REPO}" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo "missing")
+          if [[ "${rel_state}" == "published" ]]; then
             if [[ "${FORCE_PUBLISH}" != "true" ]]; then
               echo "::notice::GitHub Release ${TAG} 已存在（可能已由 Tag Release 发布），非强制模式跳过覆盖。"
               echo "published=false" >> "${GITHUB_OUTPUT}"
@@ -339,6 +344,16 @@ jobs:
             gh release upload "${TAG}" "${files[@]}" --repo "${REPO}" --clobber
             gh release edit "${TAG}" \
               --repo "${REPO}" \
+              "${edit_pre_flag[@]}" \
+              --title "PetitMeow ${TAG}" \
+              --notes-file "${notes}"
+          elif [[ "${rel_state}" == "draft" ]]; then
+            echo "[INFO] 检测到同名草稿 Release ${TAG}，覆盖上传产物并正式发布。"
+            gh release upload "${TAG}" "${files[@]}" --repo "${REPO}" --clobber
+            gh release edit "${TAG}" \
+              --repo "${REPO}" \
+              --draft=false \
+              --target "${HEAD_SHA}" \
               "${edit_pre_flag[@]}" \
               --title "PetitMeow ${TAG}" \
               --notes-file "${notes}"

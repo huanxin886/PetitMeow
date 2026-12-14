@@ -500,6 +500,46 @@ class VersionDrivenReleaseWorkflowTest(unittest.TestCase):
             self.assertEqual(kv_no_pub["should_build"], "true")
             self.assertEqual(kv_no_pub["should_publish"], "false")
 
+    def test_zero_sha_initial_multi_commit_push_triggers_unpublished_and_skips_published(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git_repo(root)
+            sha1 = _git_commit_files(
+                root,
+                {
+                    "resource/manifest.json": _manifest_json("0.3.5"),
+                    "resource/interface.json": _interface_json("0.3.5"),
+                },
+                "chore(release): prepare v0.3.5",
+            )
+            subprocess.run(["git", "tag", "v0.3.5", sha1], cwd=str(root), check=True, capture_output=True)
+            sha2 = _git_commit_files(
+                root,
+                {
+                    "resource/manifest.json": _manifest_json("0.3.6-beta.1"),
+                    "resource/interface.json": _interface_json("0.3.6-beta.1"),
+                },
+                "chore(release): bump to 0.3.6-beta.1",
+            )
+            _git_commit_files(root, {"docs/zh/dev/note.md": "note\n"}, "docs: update note")
+
+            # 1) 首次推送多提交分支（github.event.before == ZERO_SHA）：不应回退 HEAD~1 误跳过未发布的新版本
+            _, kv_new = _run_script(root, "--event", "push", "--base-sha", mod.ZERO_SHA)
+            self.assertEqual(kv_new["version_changed"], "true")
+            self.assertEqual(kv_new["already_published"], "false")
+            self.assertEqual(kv_new["should_build"], "true")
+            self.assertEqual(kv_new["should_publish"], "true")
+            self.assertEqual(kv_new["release_tag"], "v0.3.6-beta.1")
+            self.assertEqual(kv_new["is_prerelease"], "true")
+
+            # 2) 若当前版本已打 Tag，即使 ZERO_SHA 仍被 already_published 稳稳拦截不误发
+            subprocess.run(["git", "tag", "v0.3.6-beta.1", sha2], cwd=str(root), check=True, capture_output=True)
+            _, kv_tagged = _run_script(root, "--event", "push", "--base-sha", mod.ZERO_SHA)
+            self.assertEqual(kv_tagged["version_changed"], "true")
+            self.assertEqual(kv_tagged["already_published"], "true")
+            self.assertEqual(kv_tagged["should_build"], "false")
+            self.assertEqual(kv_tagged["should_publish"], "false")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
