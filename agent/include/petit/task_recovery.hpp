@@ -6,6 +6,7 @@
 #include "petit/image.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/tasks.hpp"
+#include "petit/water_vision.hpp"
 
 namespace petit {
 
@@ -78,9 +79,48 @@ bool ensure_island_map_ready(TaskContext& ctx,
                              bool require_valid_ocean = false,
                              bool* io_auto_init_attempted = nullptr);
 
+// 基于 RMX3888 实机标定的顶栏「回家」暖棕木门图标视觉特征（720P (700..756, 18..72) 门体 + 底部白字），
+// 配合主世界背包 HUD 与 OCR 双模确认是否身处好友星球及是否已返航本岛。
+bool has_top_home_return_visual_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept;
+
+// 回家落地本岛码头后的确定性脱困→留足缓冲→自动朝海走配置（默认参数由 RMX3888 3 轮 100% 闭环标定）。
+struct DockExitToCoastConfig {
+    int pitch_passes = 5;
+    double exit_dock_forward_s = 1.15;    // 直线离开木码头北端步进时长（外圈满推，拆 2 段）
+    double lateral_buffer_s = 2.60;       // 沿沙滩横向缓冲时长（优先东侧，遇家具卡滞切西侧，拆 4 段）
+    double lateral_stall_mad = 4.5;       // 横向缓冲遇阻判据（连续 2 段帧差 MAD < 阈值即切另一侧）
+    int max_sea_walk_steps = 6;           // 面向大海后的视觉闭环最大步数
+    double sea_walk_step_s = 0.50;        // 远岸朝海步长
+    double sea_walk_fine_step_s = 0.35;   // 近岸（ocean_ratio >= 0.22）微调步长
+    double target_ocean_ratio = 0.30;     // 黄金海岸线停步深海占比阈值
+    double target_ahead_water = 0.28;     // 前方水域停步阈值
+    double target_feet_water = 0.03;      // 脚下浅水防涉水停步阈值
+    double coast_ready_min_ratio = 0.14;  // 侧转 90° 后巡海交棒最低海面占比
+    bool enable_visual_sea_scan = true;   // 先验 180° 未见海时自动 360° 视觉环扫锁海
+};
+
+struct DockExitToCoastResult {
+    bool completed = false;
+    bool reached_coast = false;
+    bool used_visual_scan = false;
+    int buffer_direction = 1; // +1=东侧缓冲（右移，侧转 -90° 海在右），-1=西侧缓冲（左移，侧转 +90° 海在左）
+    int sea_walk_steps = 0;
+    double final_ocean_ratio = 0.0;
+    bool final_pier_detected = false;
+    OceanSide final_side = OceanSide::None;
+    std::string message;
+};
+
+// 从本岛码头落地态执行：压全俯视 -> 直线出码头 -> 留足横向安全缓冲（卡滞自适应换边）->
+// 转镜面向大海并视觉闭环走到黄金海岸线 -> 背离码头侧转 90° 交棒巡海姿态。
+DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
+                                                    VirtualJoystick& stick,
+                                                    const DockExitToCoastConfig& cfg = {});
+
 struct UnstuckResult {
     bool attempted = false;
     bool recovered = false;
+    bool exited_dock_to_coast = false;
     int tier_used = 0; // 0=未触发, 1=游戏菜单脱离卡死, 2=拜访星球回家
     std::string message;
 };

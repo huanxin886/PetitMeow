@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/coastal_ai.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/nav/task_nav_actions.hpp"
@@ -797,6 +798,157 @@ FrameBlockState inspect_blocking_state(TaskContext& ctx, const ImageView& fv) {
     return st;
 }
 
+double region_pixel_ratio(const ImageView& frame_bgr,
+                          const Rect& roi,
+                          bool (*pred)(int b, int g, int r) noexcept) noexcept {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 || roi.empty()) return 0.0;
+    const Rect r = roi.clamped(frame_bgr.width(), frame_bgr.height());
+    if (r.empty()) return 0.0;
+    const int ch = frame_bgr.channels();
+    int total = 0;
+    int hits = 0;
+    for (int y = r.y; y < r.bottom(); ++y) {
+        const std::uint8_t* row = frame_bgr.ptr(0, y);
+        for (int x = r.x; x < r.right(); ++x) {
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+            if (pred(p[0], p[1], p[2])) ++hits;
+            ++total;
+        }
+    }
+    return (total > 0) ? (static_cast<double>(hits) / static_cast<double>(total)) : 0.0;
+}
+
+bool is_home_door_warm_bgr(int b, int g, int r) noexcept {
+    return r > 150 && g > 95 && (r - b) > 35;
+}
+
+bool is_home_door_gold_bgr(int b, int g, int r) noexcept {
+    return r > 180 && g > 140 && b < 140;
+}
+
+bool is_bright_label_bgr(int b, int g, int r) noexcept {
+    return r > 200 && g > 200 && b > 200;
+}
+
+bool is_top_bag_warm_bgr(int b, int g, int r) noexcept {
+    return r > 165 && g > 115 && b < 120;
+}
+
+bool is_top_phone_warm_bgr(int b, int g, int r) noexcept {
+    return r > 175 && g > 145 && b < 155;
+}
+
+bool is_youhu_active_tab_yellow_bgr(int b, int g, int r) noexcept {
+    return r > 210 && g > 165 && b < 120;
+}
+
+bool has_main_world_corner_icons_visual(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
+    const Rect phone_roi = detail::map_720(mapper, 42.0, 18.0, 44.0, 58.0);
+    const Rect bag_roi = detail::map_720(mapper, 1186.0, 22.0, 60.0, 54.0);
+    const double phone_warm = region_pixel_ratio(frame_bgr, phone_roi, &is_top_phone_warm_bgr);
+    const double bag_warm = region_pixel_ratio(frame_bgr, bag_roi, &is_top_bag_warm_bgr);
+    return phone_warm >= 0.07 && bag_warm >= 0.16;
+}
+
+bool has_youhu_tab_visual_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
+    const Rect left_tab = detail::map_720(mapper, 60.0, 24.0, 180.0, 48.0);
+    const Rect right_tab = detail::map_720(mapper, 285.0, 24.0, 200.0, 48.0);
+    return region_pixel_ratio(frame_bgr, left_tab, &is_youhu_active_tab_yellow_bgr) >= 0.28 ||
+           region_pixel_ratio(frame_bgr, right_tab, &is_youhu_active_tab_yellow_bgr) >= 0.28;
+}
+
+double compute_center_world_mad_gray(const ImageView& a, const ImageView& b) noexcept {
+    if (a.empty() || b.empty() || a.channels() < 3 || b.channels() < 3) return -1.0;
+    if (a.width() != b.width() || a.height() != b.height()) return 255.0;
+    const int w = a.width();
+    const int h = a.height();
+    const int x0 = (w * 20) / 100;
+    const int x1 = std::max(x0 + 1, (w * 80) / 100);
+    const int y0 = (h * 18) / 100;
+    const int y1 = std::max(y0 + 1, (h * 78) / 100);
+    const int step = std::max(1, std::min(w, h) / 90);
+    const int cha = a.channels();
+    const int chb = b.channels();
+    double sum = 0.0;
+    int cnt = 0;
+    for (int y = y0; y < y1; y += step) {
+        const std::uint8_t* ra = a.ptr(0, y);
+        const std::uint8_t* rb = b.ptr(0, y);
+        for (int x = x0; x < x1; x += step) {
+            const std::uint8_t* pa = ra + static_cast<std::size_t>(x) * static_cast<std::size_t>(cha);
+            const std::uint8_t* pb = rb + static_cast<std::size_t>(x) * static_cast<std::size_t>(chb);
+            const double la = 0.114 * pa[0] + 0.587 * pa[1] + 0.299 * pa[2];
+            const double lb = 0.114 * pb[0] + 0.587 * pb[1] + 0.299 * pb[2];
+            sum += std::abs(la - lb);
+            ++cnt;
+        }
+    }
+    return (cnt > 0) ? (sum / static_cast<double>(cnt)) : -1.0;
+}
+
+// 计算二值海面掩膜水平归一化质心 x ∈ [0, 1]（无足够海面像素时返回 std::nullopt）。
+std::optional<double> compute_ocean_centroid_x_norm(const ImageView& mask_small) noexcept {
+    if (mask_small.empty() || mask_small.width() <= 0 || mask_small.height() <= 0) return std::nullopt;
+    const int w = mask_small.width();
+    const int h = mask_small.height();
+    const int ch = mask_small.channels();
+    double sum_x = 0.0;
+    int cnt = 0;
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* row = mask_small.ptr(0, y);
+        for (int x = 0; x < w; ++x) {
+            if (row[static_cast<std::size_t>(x) * static_cast<std::size_t>(ch)] > 0) {
+                sum_x += static_cast<double>(x);
+                ++cnt;
+            }
+        }
+    }
+    if (cnt < 24) return std::nullopt;
+    return (sum_x / static_cast<double>(cnt)) / static_cast<double>(w);
+}
+
+void turn_camera_horizontal_deg(TaskContext& ctx, VirtualJoystick& stick, double degrees) {
+    if (ctx.should_stop() || std::abs(degrees) < 1.0) return;
+    const double deg_per_px = std::max(0.05, stick.effective_deg_per_camera_px720());
+    const double dx_720 = degrees / deg_per_px;
+    (void)stick.drag_camera(dx_720, 0.0, 6, 0.022, /*resume_move=*/false);
+}
+
+struct DockCoastProbe {
+    double ocean_ratio = 0.0;
+    double raw_deep_ratio = 0.0;
+    double ahead_water_ratio = 0.0;
+    double feet_water_ratio = 0.0;
+    bool pier_detected = false;
+    OceanSide side = OceanSide::None;
+    std::optional<double> centroid_x_norm;
+};
+
+DockCoastProbe probe_dock_coast_frame(const TaskContext& ctx, const ImageView& fv) {
+    DockCoastProbe out{};
+    if (fv.empty()) return out;
+    const CoastalSegmenterAI* seg_ai =
+        (ctx.coastal_ai != nullptr && ctx.coastal_ai->segmenter.ready()) ? &ctx.coastal_ai->segmenter : nullptr;
+    const BeachSegmenterAI* beach_seg =
+        (ctx.coastal_ai != nullptr && ctx.coastal_ai->beach_seg.ready()) ? &ctx.coastal_ai->beach_seg : nullptr;
+    const CoastalSceneSegment sc = segment_coastal_scene(
+        fv, seg_ai, ctx.mapper, /*allow_onnx=*/(seg_ai != nullptr), beach_seg, /*force_beach_seg=*/false);
+    out.ocean_ratio = sc.ocean.ocean_ratio;
+    out.raw_deep_ratio = sc.raw_deep_ocean_ratio;
+    out.pier_detected = (sc.pier_ratio >= 0.03);
+    const ImageView mask = sc.raw_deep_mask_small.empty() ? sc.ocean.mask_small.view() : sc.raw_deep_mask_small.view();
+    out.side = detect_ocean_side(mask);
+    if (out.side == OceanSide::None) {
+        out.side = detect_ocean_side(sc.ocean.mask_small.view());
+    }
+    const OceanSide analysis_side = (out.side != OceanSide::None) ? out.side : OceanSide::Right;
+    const CoastlineAnalysis ca = analyze_coastline(sc.ocean.mask_small.view(), analysis_side);
+    out.ahead_water_ratio = ca.ahead_water_ratio;
+    out.feet_water_ratio = ca.feet_water_ratio;
+    out.centroid_x_norm = compute_ocean_centroid_x_norm(sc.ocean.mask_small.view());
+    return out;
+}
+
 } // namespace
 
 MoveReleaseGuard::~MoveReleaseGuard() noexcept {
@@ -1444,6 +1596,185 @@ bool ensure_island_map_ready(TaskContext& ctx,
     return is_ready();
 }
 
+bool has_top_home_return_visual_cue(const ImageView& frame_bgr, const CoordMapper& mapper) noexcept {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
+    if (!has_main_world_corner_icons_visual(frame_bgr, mapper)) return false;
+    const Rect door_roi = detail::map_720(mapper, 700.0, 18.0, 56.0, 54.0);
+    const Rect txt_roi = detail::map_720(mapper, 705.0, 72.0, 45.0, 20.0);
+    const double door_warm = region_pixel_ratio(frame_bgr, door_roi, &is_home_door_warm_bgr);
+    const double door_gold = region_pixel_ratio(frame_bgr, door_roi, &is_home_door_gold_bgr);
+    const double txt_white = region_pixel_ratio(frame_bgr, txt_roi, &is_bright_label_bgr);
+    return door_warm >= 0.25 && door_gold >= 0.10 && txt_white >= 0.06;
+}
+
+DockExitToCoastResult navigate_out_of_dock_to_coast(TaskContext& ctx,
+                                                    VirtualJoystick& stick,
+                                                    const DockExitToCoastConfig& cfg) {
+    DockExitToCoastResult res{};
+    if (!ctx.frames || !ctx.clock || !ctx.mapper || ctx.should_stop()) {
+        res.message = "缺少依赖或任务已停止";
+        return res;
+    }
+
+    // 1. 先压至全俯视角，消除落地默认低仰角导致的远景蓝雾误判海域。
+    (void)lock_top_down_pitch(ctx, stick, std::clamp(cfg.pitch_passes, 1, 8));
+    if (ctx.should_stop()) return res;
+
+    // 2. 确定性直线走出木码头北端，迈入宽阔开阔沙滩。
+    const double fwd_total = std::clamp(cfg.exit_dock_forward_s, 0.3, 4.0);
+    const double fwd_seg = fwd_total * 0.5;
+    for (int i = 0; i < 2 && !ctx.should_stop(); ++i) {
+        (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, fwd_seg, /*release_after=*/true);
+    }
+    if (ctx.should_stop()) return res;
+
+    // 3. 留足横向安全缓冲空间（优先向东 E，前两段若遇玩家自建家具/树卡滞则立即自适应切换向西 W）。
+    const double buf_total = std::clamp(cfg.lateral_buffer_s, 0.4, 6.0);
+    constexpr int kBufferSegs = 4;
+    const double buf_seg = buf_total / static_cast<double>(kBufferSegs);
+    int buffer_dir = 1; // +1=东侧(angle=0), -1=西侧(angle=PI)
+    int east_stalls = 0;
+    Image prev_buf_frame;
+    if (auto c0 = ctx.frames->capture(); c0.ok() && !c0.value.empty()) {
+        prev_buf_frame = std::move(c0.value);
+    }
+    for (int i = 0; i < kBufferSegs && !ctx.should_stop(); ++i) {
+        const double ang = (buffer_dir > 0) ? 0.0 : VirtualJoystick::kPi;
+        (void)stick.step_move(ang, 1.0, buf_seg, /*release_after=*/true);
+        if (ctx.should_stop()) return res;
+        if (buffer_dir > 0 && i < 2 && cfg.lateral_stall_mad > 0.0) {
+            if (auto ci = ctx.frames->capture(); ci.ok() && !ci.value.empty()) {
+                if (!prev_buf_frame.empty()) {
+                    const double mad = compute_center_world_mad_gray(prev_buf_frame.view(), ci.value.view());
+                    if (mad >= 0.0 && mad < cfg.lateral_stall_mad) {
+                        ++east_stalls;
+                    } else {
+                        east_stalls = 0;
+                    }
+                }
+                prev_buf_frame = std::move(ci.value);
+                if (east_stalls >= 2) {
+                    // 东侧遇阻：切向西侧重新完整走出横向缓冲。
+                    buffer_dir = -1;
+                    detail::emit_info(ctx, "码头东侧缓冲遇阻，自动切换西侧留足缓冲空间……");
+                    for (int w = 0; w < kBufferSegs && !ctx.should_stop(); ++w) {
+                        (void)stick.step_move(VirtualJoystick::kPi, 1.0, buf_seg, /*release_after=*/true);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    res.buffer_direction = buffer_dir;
+    if (ctx.should_stop()) return res;
+
+    // 4. 水平转镜 180° 面向大海。
+    turn_camera_horizontal_deg(ctx, stick, 180.0);
+    ctx.clock->sleep_s(0.20);
+    if (ctx.should_stop()) return res;
+
+    // 5. 视觉闭环自动朝海走到黄金海岸线（未见海时 360° 环扫自动锁海，见海后按质心微调对准海面）。
+    auto check_reached = [&](const DockCoastProbe& p) -> bool {
+        return p.ocean_ratio >= cfg.target_ocean_ratio ||
+               p.raw_deep_ratio >= std::max(0.18, cfg.target_ocean_ratio - 0.02) ||
+               p.ahead_water_ratio >= cfg.target_ahead_water ||
+               p.feet_water_ratio >= cfg.target_feet_water;
+    };
+
+    DockCoastProbe last_probe{};
+    int blind_steps = 0;
+    const int max_steps = std::clamp(cfg.max_sea_walk_steps, 1, 10);
+    for (int step = 0; step < max_steps && !ctx.should_stop(); ++step) {
+        double move_ang = -VirtualJoystick::kPi * 0.5;
+        if (last_probe.centroid_x_norm.has_value() && last_probe.ocean_ratio >= 0.05) {
+            const double err = std::clamp((*last_probe.centroid_x_norm - 0.5) * 2.0, -1.0, 1.0);
+            move_ang += err * (18.0 * VirtualJoystick::kPi / 180.0);
+        }
+        const double step_s = (last_probe.ocean_ratio >= 0.22)
+                                  ? std::clamp(cfg.sea_walk_fine_step_s, 0.15, 1.2)
+                                  : std::clamp(cfg.sea_walk_step_s, 0.20, 1.5);
+        (void)stick.step_move(move_ang, 1.0, step_s, /*release_after=*/true);
+        ++res.sea_walk_steps;
+        if (ctx.should_stop()) return res;
+        ctx.clock->sleep_s(0.15);
+
+        auto fc = ctx.frames->capture();
+        if (!fc.ok() || fc.value.empty()) continue;
+        last_probe = probe_dock_coast_frame(ctx, fc.value.view());
+        if (check_reached(last_probe)) {
+            res.reached_coast = true;
+            break;
+        }
+        if (last_probe.ocean_ratio < 0.04 && last_probe.raw_deep_ratio < 0.03) {
+            ++blind_steps;
+            if (blind_steps >= 2 && cfg.enable_visual_sea_scan && !res.used_visual_scan) {
+                res.used_visual_scan = true;
+                double best_ratio = last_probe.ocean_ratio;
+                int best_idx = 0;
+                for (int k = 1; k <= 5 && !ctx.should_stop(); ++k) {
+                    turn_camera_horizontal_deg(ctx, stick, 60.0);
+                    ctx.clock->sleep_s(0.15);
+                    if (auto sc = ctx.frames->capture(); sc.ok() && !sc.value.empty()) {
+                        const auto sp = probe_dock_coast_frame(ctx, sc.value.view());
+                        if (sp.ocean_ratio > best_ratio) {
+                            best_ratio = sp.ocean_ratio;
+                            best_idx = k;
+                            last_probe = sp;
+                        }
+                    }
+                }
+                if (!ctx.should_stop()) {
+                    const int back_steps = (best_idx == 0) ? 1 : (best_idx - 5);
+                    if (back_steps != 0) {
+                        turn_camera_horizontal_deg(ctx, stick, static_cast<double>(back_steps) * 60.0);
+                        ctx.clock->sleep_s(0.15);
+                    }
+                    if (check_reached(last_probe)) {
+                        res.reached_coast = true;
+                        break;
+                    }
+                }
+                blind_steps = 0;
+            }
+        } else {
+            blind_steps = 0;
+        }
+    }
+    if (ctx.should_stop()) return res;
+
+    // 6. 背离木码头侧转 90° 进入平行海岸线巡海交棒姿态：
+    // 东侧缓冲(+1) 左转 -90° -> 海在右、码头在后；西侧缓冲(-1) 右转 +90° -> 海在左、码头在后。
+    turn_camera_horizontal_deg(ctx, stick, (buffer_dir > 0) ? -90.0 : 90.0);
+    ctx.clock->sleep_s(0.20);
+    if (ctx.should_stop()) return res;
+
+    if (auto final_cap = ctx.frames->capture(); final_cap.ok() && !final_cap.value.empty()) {
+        auto fp = probe_dock_coast_frame(ctx, final_cap.value.view());
+        if (fp.ocean_ratio < cfg.coast_ready_min_ratio && fp.side != OceanSide::None &&
+            fp.feet_water_ratio < cfg.target_feet_water && !ctx.should_stop()) {
+            const double sea_ang = (fp.side == OceanSide::Right) ? 0.0 : VirtualJoystick::kPi;
+            (void)stick.step_move(sea_ang, 1.0, 0.30, /*release_after=*/true);
+            ctx.clock->sleep_s(0.15);
+            if (auto fc2 = ctx.frames->capture(); fc2.ok() && !fc2.value.empty()) {
+                fp = probe_dock_coast_frame(ctx, fc2.value.view());
+            }
+        }
+        res.final_ocean_ratio = fp.ocean_ratio;
+        res.final_side = fp.side;
+        res.final_pier_detected = fp.pier_detected;
+        if (fp.ocean_ratio >= 0.08 && fp.side != OceanSide::None) {
+            res.reached_coast = true;
+        }
+    }
+
+    res.completed = !ctx.should_stop();
+    res.message = res.reached_coast
+                      ? "已走出码头留足缓冲并视觉朝海抵达海岸线"
+                      : "已完成出码头与横向缓冲移动（未完全锁定海面，交由巡海状态机兜底扫描）";
+    detail::emit_info(ctx, res.message);
+    return res;
+}
+
 UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                                    VirtualJoystick* stick,
                                    nav::NavSession* nav,
@@ -1659,64 +1990,73 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
     }
 
     if (cfg.enable_visit_unstuck && !ctx.should_stop()) {
-        detail::emit_info(ctx, "尝试二级深度脱卡（拜访星球再回家重置至星海车站）……");
+        detail::emit_info(ctx, "尝试深度脱卡（拜访好友星球返航本岛码头并自动走向海岸线）……");
+        auto is_youhu_page = [&](const ImageView& fv) -> bool {
+            if (has_youhu_tab_visual_cue(fv, *ctx.mapper)) return true;
+            const Rect tab_roi = detail::map_720(*ctx.mapper, 40.0, 10.0, 500.0, 90.0);
+            return detail::find_ocr_roi(ctx, fv, tab_roi, {"星空过客", "星空好友"}).has_value();
+        };
+        auto find_top_home_button = [&](const ImageView& fv) -> std::optional<Point> {
+            const Rect top_home_roi = detail::map_720(*ctx.mapper, 650.0, 0.0, 180.0, 115.0);
+            if (auto hit = detail::find_ocr_roi(ctx, fv, top_home_roi, {"回家", "返回星球", "离开星球"});
+                hit.has_value()) {
+                return hit->box.center();
+            }
+            if (has_top_home_return_visual_cue(fv, *ctx.mapper)) {
+                return detail::map_pt_720(*ctx.mapper, 728.0, 48.0);
+            }
+            return std::nullopt;
+        };
+
         bool departed = false;
         if (detail::open_phone_menu(ctx) && !ctx.should_stop()) {
-            const Rect menu_roi = detail::map_720(*ctx.mapper, 60, 80, 560, 580);
+            const Rect menu_roi = detail::map_720(*ctx.mapper, 60.0, 80.0, 560.0, 580.0);
             if (auto mc = ctx.frames->capture(); mc.ok() && !mc.value.empty()) {
+                Point ept = detail::map_pt_720(*ctx.mapper, 412.0, 316.0);
+                bool has_entry = has_phone_menu_visual_cue(mc.value.view(), *ctx.mapper);
                 if (auto entry = detail::find_ocr_roi(ctx, mc.value.view(), menu_roi,
                                                       {"友呼", "好友", "星海", "拜访"});
                     entry.has_value()) {
-                    const Point ept = entry->box.center();
-                    if (ctx.touch->click(ept.x, ept.y)) {
-                        nav::sleep_interruptible(ctx, 1.0);
-                        const Rect full_roi = detail::map_720(*ctx.mapper, 80, 70, 1140, 610);
-                        if (!cfg.visit_star_code.empty()) {
-                            // 显式配置了拜访星空码时，文本输入不可用或失败必须直接中止，绝不转点陌生离线好友。
-                            if (ctx.text_input == nullptr) {
-                                detail::emit_warn(ctx, "二级深度脱卡已配置星空码但文本输入接口不可用，已中止");
-                            } else if (!ctx.should_stop()) {
-                                if (auto sc = ctx.frames->capture(); sc.ok() && !sc.value.empty()) {
-                                    if (auto code_btn = detail::find_ocr_roi(ctx, sc.value.view(), full_roi,
-                                                                             {"星空码", "输入星空码", "搜索", "拜访"});
-                                        code_btn.has_value()) {
-                                        const Point cpt = code_btn->box.center();
-                                        if (ctx.touch->click(cpt.x, cpt.y)) {
-                                            ctx.clock->sleep_s(0.45);
-                                            if (!ctx.should_stop() && ctx.text_input->input_text(cfg.visit_star_code)) {
-                                                ctx.clock->sleep_s(0.45);
-                                                if (auto vc = ctx.frames->capture(); vc.ok() && !vc.value.empty()) {
-                                                    if (auto go = detail::find_ocr_roi(ctx, vc.value.view(), full_roi,
-                                                                                       {"前往", "拜访", "确认", "确定"});
-                                                        go.has_value()) {
-                                                        const Point gpt = go->box.center();
-                                                        if (!ctx.should_stop() && ctx.touch->click(gpt.x, gpt.y)) {
-                                                            departed = true;
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                    ept = entry->box.center();
+                    has_entry = true;
+                }
+                if (has_entry && ctx.touch->click(ept.x, ept.y)) {
+                    // 等待「友呼」过渡动画渲染就绪（实机约 2.0~3.5s；单测瞬切则首帧即过）。
+                    nav::sleep_interruptible(ctx, 1.0);
+                    const Rect full_roi = detail::map_720(*ctx.mapper, 40.0, 20.0, 1200.0, 680.0);
+                    Image youhu_frame;
+                    for (int poll = 0; poll < 6 && !ctx.should_stop(); ++poll) {
+                        if (auto yc = ctx.frames->capture(); yc.ok() && !yc.value.empty()) {
+                            youhu_frame = std::move(yc.value);
+                            if (is_youhu_page(youhu_frame.view()) ||
+                                detail::find_ocr_roi(ctx, youhu_frame.view(), full_roi,
+                                                     {"星空码", "输入星空码", "离线", "小时前", "分钟前", "天前", "前在线"})
+                                    .has_value()) {
+                                break;
                             }
+                        }
+                        nav::sleep_interruptible(ctx, 0.65);
+                    }
+
+                    if (!cfg.visit_star_code.empty()) {
+                        // 显式配置了拜访星空码时，文本输入不可用或失败必须直接中止，绝不转点陌生好友。
+                        if (ctx.text_input == nullptr) {
+                            detail::emit_warn(ctx, "深度脱卡已配置星空码但文本输入接口不可用，已中止");
                         } else if (!ctx.should_stop()) {
-                            if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
-                                const auto hits = detail::ocr_roi(ctx, fc.value.view(), full_roi);
-                                for (const auto& h : hits) {
-                                    const std::string c = compact_ws(h.text);
-                                    const bool looks_offline =
-                                        contains_any(c, {"离线", "天前", "小时前", "分钟前", "前在线"});
-                                    const bool looks_online =
-                                        (c.find("在线") != std::string::npos) &&
-                                        (c.find("前在线") == std::string::npos);
-                                    if (looks_offline && !looks_online) {
-                                        const Point fpt = h.box.center();
-                                        if (ctx.touch->click(fpt.x, fpt.y)) {
-                                            ctx.clock->sleep_s(0.60);
+                            auto sc = youhu_frame.empty() ? ctx.frames->capture()
+                                                          : Result<Image>::success(std::move(youhu_frame));
+                            if (sc.ok() && !sc.value.empty()) {
+                                if (auto code_btn = detail::find_ocr_roi(ctx, sc.value.view(), full_roi,
+                                                                         {"星空码", "输入星空码", "搜索", "拜访"});
+                                    code_btn.has_value()) {
+                                    const Point cpt = code_btn->box.center();
+                                    if (ctx.touch->click(cpt.x, cpt.y)) {
+                                        ctx.clock->sleep_s(0.45);
+                                        if (!ctx.should_stop() && ctx.text_input->input_text(cfg.visit_star_code)) {
+                                            ctx.clock->sleep_s(0.45);
                                             if (auto vc = ctx.frames->capture(); vc.ok() && !vc.value.empty()) {
                                                 if (auto go = detail::find_ocr_roi(ctx, vc.value.view(), full_roi,
-                                                                                   {"拜访", "前往星球", "前往", "去Ta的星球"});
+                                                                                   {"前往", "拜访星球", "拜访", "确认", "确定"});
                                                     go.has_value()) {
                                                     const Point gpt = go->box.center();
                                                     if (!ctx.should_stop() && ctx.touch->click(gpt.x, gpt.y)) {
@@ -1725,7 +2065,106 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                                                 }
                                             }
                                         }
-                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    } else if (!ctx.should_stop()) {
+                        // 实机标定路径：「友呼」默认在「星空过客」，需先切换至右侧「星空好友」页签 (384,46)。
+                        const Rect tab_roi = detail::map_720(*ctx.mapper, 40.0, 10.0, 500.0, 90.0);
+                        bool switched_friends_tab = false;
+                        if (!youhu_frame.empty()) {
+                            if (auto tab = detail::find_ocr_roi(ctx, youhu_frame.view(), tab_roi, {"星空好友"});
+                                tab.has_value()) {
+                                const Point tpt = tab->box.center();
+                                if (ctx.touch->click(tpt.x, tpt.y)) {
+                                    switched_friends_tab = true;
+                                    nav::sleep_interruptible(ctx, 1.0);
+                                }
+                            } else if (has_youhu_tab_visual_cue(youhu_frame.view(), *ctx.mapper)) {
+                                const Point tpt = detail::map_pt_720(*ctx.mapper, 384.0, 46.0);
+                                if (ctx.touch->click(tpt.x, tpt.y)) {
+                                    switched_friends_tab = true;
+                                    nav::sleep_interruptible(ctx, 1.0);
+                                }
+                            }
+                        }
+
+                        auto fc = (switched_friends_tab || youhu_frame.empty())
+                                      ? ctx.frames->capture()
+                                      : Result<Image>::success(std::move(youhu_frame));
+                        if (fc.ok() && !fc.value.empty() && !ctx.should_stop()) {
+                            const Rect list_roi = detail::map_720(*ctx.mapper, 30.0, 120.0, 540.0, 520.0);
+                            const auto hits = detail::ocr_roi(ctx, fc.value.view(), list_roi);
+                            std::optional<Point> selected_friend;
+                            bool found_online_only = false;
+                            for (const auto& h : hits) {
+                                const std::string c = compact_ws(h.text);
+                                const bool looks_offline =
+                                    contains_any(c, {"离线", "天前", "小时前", "分钟前", "前在线"});
+                                const bool looks_online =
+                                    (c.find("在线") != std::string::npos) &&
+                                    (c.find("前在线") == std::string::npos);
+                                if (looks_offline && !looks_online) {
+                                    selected_friend = h.box.center();
+                                    break;
+                                }
+                                if (looks_online) {
+                                    found_online_only = true;
+                                }
+                            }
+                            const Rect interact_roi = detail::map_720(*ctx.mapper, 940.0, 600.0, 320.0, 115.0);
+                            const bool has_interact_now =
+                                detail::find_ocr_roi(ctx, fc.value.view(), interact_roi, {"互动"}).has_value();
+                            if (!selected_friend.has_value() && !found_online_only &&
+                                (switched_friends_tab || has_interact_now)) {
+                                selected_friend = detail::map_pt_720(*ctx.mapper, 220.0, 210.0);
+                            }
+
+                            if (selected_friend.has_value() &&
+                                ctx.touch->click(selected_friend->x, selected_friend->y)) {
+                                ctx.clock->sleep_s(0.60);
+                                if (auto vc = ctx.frames->capture(); vc.ok() && !vc.value.empty() && !ctx.should_stop()) {
+                                    // 实机 2 步：右下「互动」(1126,658) -> 弹出浮层「拜访星球」(1122,434)。
+                                    if (auto interact_btn = detail::find_ocr_roi(ctx, vc.value.view(), interact_roi, {"互动"});
+                                        interact_btn.has_value()) {
+                                        const Point ipt = interact_btn->box.center();
+                                        if (ctx.touch->click(ipt.x, ipt.y)) {
+                                            ctx.clock->sleep_s(0.80);
+                                            if (auto pc2 = ctx.frames->capture(); pc2.ok() && !pc2.value.empty() && !ctx.should_stop()) {
+                                                const Rect popup_roi = detail::map_720(*ctx.mapper, 940.0, 300.0, 330.0, 320.0);
+                                                Point visit_pt = detail::map_pt_720(*ctx.mapper, 1122.0, 434.0);
+                                                bool visit_ready = true;
+                                                if (auto go = detail::find_ocr_roi(ctx, pc2.value.view(), popup_roi,
+                                                                                   {"拜访星球", "前往星球", "拜访", "去Ta的星球", "前往"});
+                                                    go.has_value()) {
+                                                    visit_pt = go->box.center();
+                                                } else if (ctx.ocr != nullptr) {
+                                                    visit_ready = switched_friends_tab || is_youhu_page(pc2.value.view());
+                                                }
+                                                if (visit_ready && ctx.touch->click(visit_pt.x, visit_pt.y)) {
+                                                    departed = true;
+                                                }
+                                            }
+                                        }
+                                    } else if (auto go = detail::find_ocr_roi(ctx, vc.value.view(), full_roi,
+                                                                              {"拜访星球", "前往星球", "拜访", "去Ta的星球"});
+                                               go.has_value()) {
+                                        // 兼容直接展示「前往星球 / 拜访」按钮的旧界面与单测 mock。
+                                        const Point gpt = go->box.center();
+                                        if (!ctx.should_stop() && ctx.touch->click(gpt.x, gpt.y)) {
+                                            departed = true;
+                                        }
+                                    } else if (switched_friends_tab && is_youhu_page(vc.value.view())) {
+                                        // 纯视觉兜底：点击实机标定的右下「互动」(1126,658) -> 「拜访星球」(1122,434)。
+                                        const Point ipt = detail::map_pt_720(*ctx.mapper, 1126.0, 658.0);
+                                        if (ctx.touch->click(ipt.x, ipt.y)) {
+                                            ctx.clock->sleep_s(0.80);
+                                            const Point vpt = detail::map_pt_720(*ctx.mapper, 1122.0, 434.0);
+                                            if (!ctx.should_stop() && ctx.touch->click(vpt.x, vpt.y)) {
+                                                departed = true;
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1734,58 +2173,153 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                 }
             }
         }
+
         if (departed && !ctx.should_stop()) {
-            nav::sleep_interruptible(ctx, 7.0);
+            // 等待进入好友星球：支持自动点击过场右上角「跳过」，并优先检测顶栏「回家」图标。
+            bool saw_top_home = false;
+            std::optional<Point> top_home_pt;
+            int skip_clicks = 0;
+            const double wait_friend_start = ctx.clock->now_s();
+            nav::sleep_interruptible(ctx, 4.0);
+            while (!ctx.should_stop() && (ctx.clock->now_s() - wait_friend_start) < 35.0) {
+                if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
+                    const ImageView fv = fc.value.view();
+                    if (auto hpt = find_top_home_button(fv); hpt.has_value()) {
+                        saw_top_home = true;
+                        top_home_pt = hpt;
+                        break;
+                    }
+                    // 仅在已离开「友呼」页签且非主世界 HUD 时点击过场「跳过」，防止误点友呼右上关闭 X。
+                    if (!is_youhu_page(fv) && !detail::is_main_world_hud(ctx, fv) && skip_clicks < 2) {
+                        if (auto skip_pt = find_corner_skip_button(ctx, fv); skip_pt.has_value()) {
+                            (void)ctx.touch->click(skip_pt->x, skip_pt->y);
+                            ++skip_clicks;
+                            nav::sleep_interruptible(ctx, 1.5);
+                            continue;
+                        }
+                    }
+                    // 兼容无顶栏「回家」图标的旧单测 / 特殊 UI：超过 7s 后跳出走手机菜单「回家」兜底。
+                    if ((ctx.clock->now_s() - wait_friend_start) >= 7.0 && !is_youhu_page(fv) &&
+                        !has_main_world_corner_icons_visual(fv, *ctx.mapper)) {
+                        break;
+                    }
+                }
+                nav::sleep_interruptible(ctx, 1.2);
+            }
+
             bool return_home_clicked = false;
-            if (detail::open_phone_menu(ctx) && !ctx.should_stop()) {
-                const Rect full_roi = detail::map_720(*ctx.mapper, 60, 60, 1160, 620);
+            auto confirm_home_modal = [&]() -> bool {
+                const Rect modal_ok_roi = detail::map_720(*ctx.mapper, 580.0, 380.0, 360.0, 140.0);
+                const Rect full_roi = detail::map_720(*ctx.mapper, 60.0, 60.0, 1160.0, 620.0);
+                for (int poll = 0; poll < 5 && !ctx.should_stop(); ++poll) {
+                    ctx.clock->sleep_s(0.45);
+                    if (auto cc = ctx.frames->capture(); cc.ok() && !cc.value.empty()) {
+                        const ImageView cfv = cc.value.view();
+                        if (auto ok_hit = detail::find_ocr_roi(ctx, cfv, modal_ok_roi, {"确认", "确定"});
+                            ok_hit.has_value()) {
+                            const Point cpt = ok_hit->box.center();
+                            return !ctx.should_stop() && ctx.touch->click(cpt.x, cpt.y);
+                        }
+                        if (auto ok_hit = detail::find_ocr_roi(ctx, cfv, full_roi, {"确认", "确定"});
+                            ok_hit.has_value()) {
+                            const Point cpt = ok_hit->box.center();
+                            return !ctx.should_stop() && ctx.touch->click(cpt.x, cpt.y);
+                        }
+                        if (is_text_input_modal_open(cfv, *ctx.mapper)) {
+                            const Point cpt = detail::map_pt_720(*ctx.mapper, 768.0, 456.0);
+                            return !ctx.should_stop() && ctx.touch->click(cpt.x, cpt.y);
+                        }
+                    }
+                }
+                return !ctx.should_stop();
+            };
+
+            if (top_home_pt.has_value() && !ctx.should_stop()) {
+                // 实机主路径：直接点击好友星球顶栏「回家」(728,48) -> 确认框「确认」(768,456)。
+                if (ctx.touch->click(top_home_pt->x, top_home_pt->y)) {
+                    return_home_clicked = confirm_home_modal();
+                }
+            } else if (!ctx.should_stop() && detail::open_phone_menu(ctx) && !ctx.should_stop()) {
+                // 兜底路径：通过手机菜单查找「回家 / 返回星球 / 我的星球 / 离开星球」。
+                const Rect full_roi = detail::map_720(*ctx.mapper, 60.0, 60.0, 1160.0, 620.0);
                 if (auto hc = ctx.frames->capture(); hc.ok() && !hc.value.empty()) {
                     if (auto home = detail::find_ocr_roi(ctx, hc.value.view(), full_roi,
                                                          {"回家", "返回星球", "我的星球", "离开星球"});
                         home.has_value()) {
                         const Point hpt = home->box.center();
                         if (!ctx.should_stop() && ctx.touch->click(hpt.x, hpt.y)) {
-                            return_home_clicked = true;
-                            ctx.clock->sleep_s(0.60);
-                            if (auto cc = ctx.frames->capture(); cc.ok() && !cc.value.empty()) {
-                                if (auto ok_hit = detail::find_ocr_roi(ctx, cc.value.view(), full_roi, {"确定", "确认"});
-                                    ok_hit.has_value()) {
-                                    const Point cpt = ok_hit->box.center();
-                                    if (ctx.should_stop() || !ctx.touch->click(cpt.x, cpt.y)) {
-                                        return_home_clicked = false;
-                                    }
-                                }
-                            }
-                            if (return_home_clicked) {
-                                nav::sleep_interruptible(ctx, 7.0);
-                            }
+                            return_home_clicked = confirm_home_modal();
                         }
                     }
                 }
             }
+
+            // 等待返航加载并实证回到本岛码头（顶栏「回家」彻底消失且非弹窗/菜单）。
+            bool verified_top_home_gone = false;
+            if (return_home_clicked && !ctx.should_stop()) {
+                const double return_start = ctx.clock->now_s();
+                nav::sleep_interruptible(ctx, 7.0);
+                if (saw_top_home) {
+                    int home_gone_streak = 0;
+                    while (!ctx.should_stop() && (ctx.clock->now_s() - return_start) < 35.0) {
+                        if (auto rc = ctx.frames->capture(); rc.ok() && !rc.value.empty()) {
+                            const ImageView rfv = rc.value.view();
+                            const bool still_has_home = find_top_home_button(rfv).has_value();
+                            const bool hud_ready = detail::is_main_world_hud(ctx, rfv) ||
+                                                   has_main_world_corner_icons_visual(rfv, *ctx.mapper);
+                            if (!still_has_home && hud_ready && !is_text_input_modal_open(rfv, *ctx.mapper)) {
+                                ++home_gone_streak;
+                                if (home_gone_streak >= 2) {
+                                    verified_top_home_gone = true;
+                                    break;
+                                }
+                            } else {
+                                home_gone_streak = 0;
+                            }
+                        }
+                        nav::sleep_interruptible(ctx, 1.0);
+                    }
+                }
+            }
+
             close_residual_ui();
             bool verified_back_home = false;
             if (return_home_clicked && !ctx.should_stop()) {
-                if (has_nav) {
-                    // 必须在原岛地图上重新配准命中，严禁角色滞留他人星球时按本岛地图恢复巡逻。
-                    verified_back_home = nav->maybe_reprobe(ctx, /*stalled=*/true, /*target_missing=*/false, /*force=*/true);
-                } else {
-                    verified_back_home = verify_visual_displacement();
+                // 硬防线：只要仍检测到好友星球顶栏「回家」图标，严禁假报已返回本岛！
+                bool still_on_friend_planet = false;
+                if (auto chk = ctx.frames->capture(); chk.ok() && !chk.value.empty()) {
+                    still_on_friend_planet = find_top_home_button(chk.value.view()).has_value();
+                }
+                if (!still_on_friend_planet) {
+                    if (has_nav) {
+                        verified_back_home =
+                            nav->maybe_reprobe(ctx, /*stalled=*/true, /*target_missing=*/false, /*force=*/true) ||
+                            verified_top_home_gone;
+                    } else {
+                        verified_back_home = verified_top_home_gone || verify_visual_displacement();
+                    }
                 }
             }
+
             if (verified_back_home && !ctx.should_stop()) {
+                if (stick != nullptr && cfg.exit_dock_to_coast) {
+                    const auto dock_res = navigate_out_of_dock_to_coast(ctx, *stick);
+                    res.exited_dock_to_coast = dock_res.reached_coast;
+                }
                 res.recovered = true;
                 res.tier_used = 2;
-                res.message = "二级深度脱卡完成（已实证拜访并返航至原岛）";
+                res.message = res.exited_dock_to_coast
+                                  ? "深度脱卡完成（已实证拜访返航本岛、走出码头留足缓冲并抵达海岸线）"
+                                  : "深度脱卡完成（已实证拜访并返航至原岛）";
                 detail::emit_info(ctx, res.message);
                 return res;
             }
-            detail::emit_warn(ctx, "二级深度脱卡未能实证成功返航原岛，拒绝假报恢复以免滞留他人星球");
-            res.message = "二级深度脱卡未能实证返航原岛";
+            detail::emit_warn(ctx, "深度脱卡未能实证成功返航原岛，拒绝假报恢复以免滞留他人星球");
+            res.message = "深度脱卡未能实证返航原岛";
             return res;
         }
         close_residual_ui();
-        detail::emit_warn(ctx, "二级深度脱卡未找到可用星空码/离线好友入口");
+        detail::emit_warn(ctx, "深度脱卡未找到可用星空码/好友拜访入口");
     }
 
     res.message = "脱离卡死未能生效";

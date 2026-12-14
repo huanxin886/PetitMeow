@@ -152,6 +152,7 @@ struct UnstuckConfig {
     bool enable_menu_unstuck = true;
     bool enable_visit_unstuck = false;
     std::string visit_star_code;
+    bool exit_dock_to_coast = true; // 拜访回家落地码头后自动出码头、留足缓冲并视觉朝海走至海岸线
     int max_attempts = 2;
     double cooldown_s = 90.0;
 };
