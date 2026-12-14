@@ -88,17 +88,22 @@ inline constexpr double kCameraHardMaxPhysSpeedPxS = 650.0;
 inline constexpr double kCameraMinMoveDurS = 0.015;
 inline constexpr double kCameraTickIntervalS = 0.016;
 
+// 物理显示短边解析：显式参数 > 环境变量 PETIT_DISPLAY_SHORT_SIDE (clamp 360..4320) > frame_height (回退 720)。
+// 框架固定 display_short_side=720 缩放截帧时，供物理比例公式与无甩屏速度限幅还原真实物理短边。
+int resolve_display_short_side(int frame_height, int explicit_short_side = 0) noexcept;
+
 // 未知 DPI 时按分辨率高度兜底：<=800 -> 240，<=1200 -> 280，否则 320。
 int fallback_display_dpi_for_height(int height) noexcept;
 
-// 解析当前显示 DPI：显式参数 > 环境变量 PETIT_DISPLAY_DPI > 分辨率高度兜底。
+// 解析当前显示 DPI：显式参数 > 环境变量 PETIT_DISPLAY_DPI > 物理短边分辨率兜底。
 int resolve_display_dpi(int frame_height, int explicit_dpi = 0) noexcept;
 
-// DPI 补偿默认水平转镜灵敏度（deg / 720p px），优先读取显式 DPI 或 PETIT_DISPLAY_DPI。
+// DPI 补偿默认水平转镜灵敏度（deg / 720p px），优先读取物理短边（PETIT_DISPLAY_SHORT_SIDE）与显式/环境 DPI。
 double default_deg_per_camera_px720(int height, int dpi = 0) noexcept;
 
-// 计算给定缩放比 scale (= H / 720) 下的恒定像素巡航速度（px720/s），确保物理速度 <= 650 px/s。
-double camera_cruise_speed_px720_s(double scale) noexcept;
+// 计算给定缩放比 scale (= H / 720) 下的恒定像素巡航速度（px720/s），确保物理速度 <= 650 px/s；
+// 当显式短边或环境变量 PETIT_DISPLAY_SHORT_SIDE 生效时，优先按物理短边缩放比限速。
+double camera_cruise_speed_px720_s(double scale, int explicit_short_side = 0) noexcept;
 
 // 全域线程安全在线转镜灵敏度缓存（由 NavSession / 对称多角度校准器写入，供 VirtualJoystick / CastStrategy / task_patrol 统一消费）。
 void set_global_calibrated_deg_per_camera_px720(std::optional<double> deg_per_px_720) noexcept;

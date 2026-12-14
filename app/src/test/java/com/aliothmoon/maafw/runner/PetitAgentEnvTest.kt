@@ -233,4 +233,101 @@ class PetitAgentEnvTest {
         val ctx = mockk<Context> { every { resources } returns res }
         assertEquals(440, PetitAgentEnv.readForegroundDisplayDpi(ctx))
     }
+
+    @Test
+    fun `环境变量构造按displayShortSide有效性透传PETIT_DISPLAY_SHORT_SIDE并支持读取前台物理短边`() {
+        val piRoot = temp.newFolder("pi_short_side")
+        val cutout = PetitAgentEnv.SafeInsets.ZERO
+
+        // 1920x1080@280dpi -> 同时透传 PETIT_DISPLAY_DPI=280 与 PETIT_DISPLAY_SHORT_SIDE=1080
+        val env1080 = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = cutout,
+            displayDpi = 280,
+            displayShortSide = 1080,
+        )
+        assertEquals("280", env1080[PetitAgentEnv.KEY_DISPLAY_DPI])
+        assertEquals("1080", env1080[PetitAgentEnv.KEY_DISPLAY_SHORT_SIDE])
+
+        // 合法上下界 360 与 4320 均放行
+        val envMin = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = cutout,
+            displayShortSide = 360,
+        )
+        assertEquals("360", envMin[PetitAgentEnv.KEY_DISPLAY_SHORT_SIDE])
+
+        val envMax = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = cutout,
+            displayShortSide = 4320,
+        )
+        assertEquals("4320", envMax[PetitAgentEnv.KEY_DISPLAY_SHORT_SIDE])
+
+        // 缺省、过小、过大时均不写入，由 C++ 安全回退 frame_height
+        for (invalid in listOf(null, 0, -720, 359, 4321)) {
+            val envInvalid = PetitAgentEnv.build(
+                backend = RemoteBackend.ACCESSIBILITY,
+                runMode = RunMode.FOREGROUND,
+                piRoot = piRoot,
+                foregroundSafeInsets = cutout,
+                displayShortSide = invalid,
+            )
+            assertFalse(
+                "invalid shortSide=$invalid must not inject PETIT_DISPLAY_SHORT_SIDE",
+                envInvalid.containsKey(PetitAgentEnv.KEY_DISPLAY_SHORT_SIDE),
+            )
+        }
+
+        // resolveEffectivePiEnv 同步透传 displayDpi 与 displayShortSide
+        val plan = RunPlan(
+            projectName = "demo",
+            projectVersion = "1",
+            controller = ControllerDefinition(),
+            resource = ResourceDefinition("官服", listOf("./base")),
+            runConfigurationId = RunConfigurationId("c1"),
+            tasks = listOf(RuntimeTask("钓鱼", "Fishing", emptyList())),
+            agents = listOf(AgentDefinition(childExec = "agent", childArgs = emptyList())),
+            piEnv = emptyMap(),
+        )
+        val effectiveEnv = resolveEffectivePiEnv(
+            plan = plan,
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            localPiRoot = piRoot,
+            effectivePiRoot = piRoot,
+            foregroundSafeInsets = cutout,
+            displayDpi = 280,
+            displayShortSide = 1080,
+        )
+        assertEquals("280", effectiveEnv[PetitAgentEnv.KEY_DISPLAY_DPI])
+        assertEquals("1080", effectiveEnv[PetitAgentEnv.KEY_DISPLAY_SHORT_SIDE])
+
+        // readForegroundDisplayShortSide 横/竖屏均取 min(widthPx, heightPx)
+        val landscapeMetrics = DisplayMetrics().apply {
+            widthPixels = 2400
+            heightPixels = 1080
+        }
+        val landscapeCtx = mockk<Context> {
+            every { getSystemService(Context.WINDOW_SERVICE) } returns null
+            every { resources } returns mockk { every { displayMetrics } returns landscapeMetrics }
+        }
+        assertEquals(1080, PetitAgentEnv.readForegroundDisplayShortSide(landscapeCtx))
+
+        val portraitMetrics = DisplayMetrics().apply {
+            widthPixels = 1264
+            heightPixels = 2780
+        }
+        val portraitCtx = mockk<Context> {
+            every { getSystemService(Context.WINDOW_SERVICE) } returns null
+            every { resources } returns mockk { every { displayMetrics } returns portraitMetrics }
+        }
+        assertEquals(1264, PetitAgentEnv.readForegroundDisplayShortSide(portraitCtx))
+    }
 }

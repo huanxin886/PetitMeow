@@ -192,7 +192,41 @@ bool eval_sprint_core_compat_at(const ImageView& frame_bgr, int cx, int cy, doub
     return core_frac >= 0.75 && surr_frac <= 0.15 && (v_core - v_surr >= 40.0);
 }
 
+// 读取环境变量 PETIT_DISPLAY_SHORT_SIDE（合法正整数钳位到 360..4320；未设/0/非法返回 0 以便回退 frame_height）。
+int read_env_display_short_side() noexcept {
+    const char* env_short = std::getenv("PETIT_DISPLAY_SHORT_SIDE");
+    if (env_short == nullptr || env_short[0] == '\0') {
+        return 0;
+    }
+    std::string_view sv(env_short);
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
+        sv.remove_prefix(1);
+    }
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
+        sv.remove_suffix(1);
+    }
+    if (sv.empty()) {
+        return 0;
+    }
+    int parsed = 0;
+    const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), parsed);
+    if (ec == std::errc{} && ptr == sv.data() + sv.size() && parsed > 0) {
+        return std::clamp(parsed, 360, 4320);
+    }
+    return 0;
+}
+
 } // namespace
+
+int resolve_display_short_side(int frame_height, int explicit_short_side) noexcept {
+    if (explicit_short_side > 0) {
+        return std::clamp(explicit_short_side, 360, 4320);
+    }
+    if (const int env_short = read_env_display_short_side(); env_short > 0) {
+        return env_short;
+    }
+    return (frame_height > 0) ? frame_height : 720;
+}
 
 int fallback_display_dpi_for_height(int height) noexcept {
     if (height <= 0 || height <= 800) {
@@ -222,11 +256,11 @@ int resolve_display_dpi(int frame_height, int explicit_dpi) noexcept {
             return parsed;
         }
     }
-    return fallback_display_dpi_for_height(frame_height);
+    return fallback_display_dpi_for_height(resolve_display_short_side(frame_height));
 }
 
 double default_deg_per_camera_px720(int height, int dpi) noexcept {
-    const int eff_h = (height > 0) ? height : 720;
+    const int eff_h = resolve_display_short_side(height);
     const int eff_dpi = resolve_display_dpi(eff_h, dpi);
     // 实测物理英寸缩放主导，施加连续阻尼指数 0.82：
     // 720P@240dpi 精确对齐 0.215 deg/px720，1080P@280dpi 对齐 0.264 deg/px720（≈ 0.215 * (H/720)/(dpi/240) * 0.96）。
@@ -236,9 +270,14 @@ double default_deg_per_camera_px720(int height, int dpi) noexcept {
     return std::clamp(dpp, 0.08, 0.45);
 }
 
-double camera_cruise_speed_px720_s(double scale) noexcept {
-    const double s = std::max(0.25, scale);
-    return std::min(kCameraCruiseSpeed720, kCameraCruiseMaxPhysSpeedPxS / s);
+double camera_cruise_speed_px720_s(double scale, int explicit_short_side) noexcept {
+    double eff_scale = std::max(0.25, scale);
+    if (explicit_short_side > 0) {
+        eff_scale = static_cast<double>(std::clamp(explicit_short_side, 360, 4320)) / 720.0;
+    } else if (const int env_short = read_env_display_short_side(); env_short > 0) {
+        eff_scale = static_cast<double>(env_short) / 720.0;
+    }
+    return std::min(kCameraCruiseSpeed720, kCameraCruiseMaxPhysSpeedPxS / eff_scale);
 }
 
 void set_global_calibrated_deg_per_camera_px720(std::optional<double> deg_per_px_720) noexcept {
@@ -1690,17 +1729,21 @@ bool VirtualJoystick::drag_camera(double dx_720,
     const int x1 = std::clamp(x0 + seg_dx, safe.x + 8, std::max(safe.x + 8, safe.right() - 8));
     const int y1 = std::clamp(y0 + seg_dy, safe.y + 8, std::max(safe.y + 8, safe.bottom() - 8));
 
-    // Issue #10 恒定像素速度转镜：物理速度硬封顶 <= 650 px/s（720P 480 px720/s，1080P 420 px720/s），
-    // 滑动时长严格与物理滑距成正比，彻底消除旧两档钳位导致的 8 倍速度跨度与 Fling Boost 非线性加速。
+    // Issue #10 恒定像素速度转镜：按真实物理短边换算物理速度并硬封顶 <= 650 px/s
+    // （720P 540 px720/s -> 540 px_phys/s；1080P 420 px720/s -> 630 px_phys/s），
+    // 避免框架 display_short_side=720 缩放帧在 1080P 物理屏上以 810 px_phys/s 越过无甩屏线。
     (void)steps;
     (void)step_delay_s;
     const double seg_len_px = std::hypot(static_cast<double>(x1 - x0), static_cast<double>(y1 - y0));
     if (seg_len_px < 0.5) {
         return true;
     }
-    const double v_const_720 = camera_cruise_speed_px720_s(s);
-    const double v_const_phys = std::min(v_const_720 * s, kCameraHardMaxPhysSpeedPxS);
-    const double move_dur_s = std::max(kCameraMinMoveDurS, seg_len_px / std::max(1.0, v_const_phys));
+    const int phys_short_side = resolve_display_short_side(mapper_.frame_height());
+    const double s_phys = std::max(0.25, static_cast<double>(phys_short_side) / 720.0);
+    const double seg_len_phys = (seg_len_px / s) * s_phys;
+    const double v_const_720 = camera_cruise_speed_px720_s(s_phys);
+    const double v_const_phys = std::min(v_const_720 * s_phys, kCameraHardMaxPhysSpeedPxS);
+    const double move_dur_s = std::max(kCameraMinMoveDurS, seg_len_phys / std::max(1.0, v_const_phys));
     const double seg_yaw_deg =
         (dx_720 / static_cast<double>(seg_count)) * effective_deg_per_camera_px720();
 

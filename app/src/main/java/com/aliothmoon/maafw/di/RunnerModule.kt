@@ -122,6 +122,7 @@ val runnerModule = module {
             textInputSink = { get<AccessibilityTextInputSink>() },
             foregroundSafeInsets = { PetitAgentEnv.readForegroundSafeInsets(context) },
             foregroundDisplayDpi = { PetitAgentEnv.readForegroundDisplayDpi(context) },
+            foregroundDisplayShortSide = { PetitAgentEnv.readForegroundDisplayShortSide(context) },
             backendProvider = settings.startupBackend::value,
             inferenceThreadsProvider = inferenceThreadsProvider,
             modelPrecisionsProvider = modelPrecisionsProvider,

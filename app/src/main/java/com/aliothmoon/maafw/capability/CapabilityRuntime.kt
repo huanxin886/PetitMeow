@@ -485,10 +485,17 @@ object CapabilityFactory {
             envProvider = {
                 val backend = appSettings.startupBackend.value
                 val runMode = appSettings.runMode.value
-                val effectiveDpi = if (backend == RemoteBackend.ACCESSIBILITY || runMode == RunMode.FOREGROUND) {
+                val isForeground = backend == RemoteBackend.ACCESSIBILITY || runMode == RunMode.FOREGROUND
+                val effectiveDpi = if (isForeground) {
                     PetitAgentEnv.readForegroundDisplayDpi(appContext)
                 } else {
                     appSettings.resolutionPreset.value.dpi
+                }
+                val effectiveShortSide = if (isForeground) {
+                    PetitAgentEnv.readForegroundDisplayShortSide(appContext)
+                } else {
+                    val presetRes = appSettings.resolutionPreset.value.resolution
+                    PetitAgentEnv.resolveDisplayShortSide(presetRes.width, presetRes.height)
                 }
                 PetitAgentEnv.build(
                     backend = backend,
@@ -496,6 +503,7 @@ object CapabilityFactory {
                     piRoot = piRootProvider(),
                     foregroundSafeInsets = PetitAgentEnv.readForegroundSafeInsets(appContext),
                     displayDpi = effectiveDpi,
+                    displayShortSide = effectiveShortSide,
                 )
             },
         )

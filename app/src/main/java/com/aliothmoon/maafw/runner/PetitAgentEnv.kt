@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.runner
 
 import android.content.Context
 import android.os.Build
+import android.util.DisplayMetrics
 import android.view.WindowInsets
 import android.view.WindowManager
 import com.aliothmoon.maafw.domain.RemoteBackend
@@ -23,6 +24,7 @@ object PetitAgentEnv {
     const val KEY_SAFE_INSETS = "PETIT_SAFE_INSETS"
     const val KEY_SAFE_INSETS_REF_SHORT_SIDE = "PETIT_SAFE_INSETS_REF_SHORT_SIDE"
     const val KEY_DISPLAY_DPI = "PETIT_DISPLAY_DPI"
+    const val KEY_DISPLAY_SHORT_SIDE = "PETIT_DISPLAY_SHORT_SIDE"
     const val KEY_OVERRIDES_DIR = "PETIT_OVERRIDES_DIR"
     const val KEY_ORT_THREADS = "PETIT_ORT_THREADS"
     const val KEY_MODEL_PRECISION_COASTAL_SEG = "PETIT_MODEL_PRECISION_COASTAL_SEG"
@@ -31,6 +33,8 @@ object PetitAgentEnv {
 
     private const val MIN_VALID_DISPLAY_DPI = 80
     private const val MAX_VALID_DISPLAY_DPI = 1200
+    private const val MIN_VALID_DISPLAY_SHORT_SIDE = 360
+    private const val MAX_VALID_DISPLAY_SHORT_SIDE = 4320
 
     const val OVERRIDES_DIR_NAME = "overrides"
     const val RUNTIME_DIR_NAME = "runtime"
@@ -87,7 +91,8 @@ object PetitAgentEnv {
 
     /**
      * 构造 PetitMeow 共享环境变量；前台携带有效 [SafeInsets.refShortSide] 时附带参考短边供 C++ 按帧高缩放，
-     * 传入有效 [displayDpi]（80..1200）时透传 `PETIT_DISPLAY_DPI` 供 C++ 直接计算 DPI 补偿灵敏度与抛竿逆映射；
+     * 传入有效 [displayDpi]（80..1200）时透传 `PETIT_DISPLAY_DPI`，传入有效 [displayShortSide]（360..4320）
+     * 时透传 `PETIT_DISPLAY_SHORT_SIDE`，供 C++ 在框架 720p 截帧下仍按真实物理短边换算 DPI 补偿灵敏度与速度上限；
      * [inferenceThreads] 非空时注入 `PETIT_ORT_THREADS`；[modelPrecisions] 按模型 ID 映射注入 `PETIT_MODEL_PRECISION_*`。
      */
     fun build(
@@ -98,6 +103,7 @@ object PetitAgentEnv {
         inferenceThreads: Int? = null,
         modelPrecisions: Map<String, String> = emptyMap(),
         displayDpi: Int = 0,
+        displayShortSide: Int? = null,
     ): Map<String, String> {
         val effectiveDisplay = displayModeValue(runMode, backend)
         val insets = if (effectiveDisplay == "virtual") SafeInsets.ZERO else foregroundSafeInsets
@@ -111,6 +117,9 @@ object PetitAgentEnv {
             }
             if (displayDpi in MIN_VALID_DISPLAY_DPI..MAX_VALID_DISPLAY_DPI) {
                 put(KEY_DISPLAY_DPI, displayDpi.toString())
+            }
+            if (displayShortSide != null && displayShortSide in MIN_VALID_DISPLAY_SHORT_SIDE..MAX_VALID_DISPLAY_SHORT_SIDE) {
+                put(KEY_DISPLAY_SHORT_SIDE, displayShortSide.toString())
             }
             if (inferenceThreads != null) {
                 put(KEY_ORT_THREADS, inferenceThreads.coerceAtLeast(0).toString())
@@ -131,6 +140,37 @@ object PetitAgentEnv {
         val dpi = context.resources?.displayMetrics?.densityDpi ?: 0
         if (dpi in MIN_VALID_DISPLAY_DPI..MAX_VALID_DISPLAY_DPI) dpi else 0
     }.getOrDefault(0)
+
+    /** 由任意宽高提取合法物理短边像素（360..4320），宽高非正或越界时返回 null。 */
+    internal fun resolveDisplayShortSide(width: Int, height: Int): Int? {
+        if (width <= 0 || height <= 0) return null
+        val shortSide = minOf(width, height)
+        return shortSide.takeIf { it in MIN_VALID_DISPLAY_SHORT_SIDE..MAX_VALID_DISPLAY_SHORT_SIDE }
+    }
+
+    /**
+     * 读取前台主屏真实物理短边像素（360..4320），不可用时返回 null 由 C++ 端回退 `frame_height`。
+     * 优先走 WindowManager 获取完整物理边界（不受导航栏/状态栏裁切），不可用时回退 resources.displayMetrics。
+     */
+    fun readForegroundDisplayShortSide(context: Context): Int? {
+        val fromWm = runCatching {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@runCatching null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bounds = wm.maximumWindowMetrics.bounds
+                resolveDisplayShortSide(bounds.width(), bounds.height())
+            } else {
+                val dm = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.getRealMetrics(dm)
+                resolveDisplayShortSide(dm.widthPixels, dm.heightPixels)
+            }
+        }.getOrNull()
+        if (fromWm != null) return fromWm
+        return runCatching {
+            val dm = context.resources?.displayMetrics ?: return@runCatching null
+            resolveDisplayShortSide(dm.widthPixels, dm.heightPixels)
+        }.getOrNull()
+    }
 
     /**
      * 将当前窗口的挖孔安全区规范化到横屏游戏坐标系：

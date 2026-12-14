@@ -903,6 +903,172 @@ PETIT_TEST(v034_classic_720p_and_1080p_dpi_single_shot_anti_windup_and_deadzone)
     }
 }
 
+PETIT_TEST(rmx3888_1080p_scaled_720p_frame_uses_physical_short_side_env) {
+    ScopedGlobalYawCalibReset global_guard;
+
+    // 1. resolve_display_short_side 优先级（显式 > PETIT_DISPLAY_SHORT_SIDE clamp 360..4320 > frame_height > 720）
+    {
+        ScopedEnvVar env_short("PETIT_DISPLAY_SHORT_SIDE", "");
+        EXPECT_EQ(petit::resolve_display_short_side(720), 720);
+        EXPECT_EQ(petit::resolve_display_short_side(1080), 1080);
+        EXPECT_EQ(petit::resolve_display_short_side(0), 720);
+        EXPECT_EQ(petit::resolve_display_short_side(720, 1440), 1440);
+        EXPECT_EQ(petit::resolve_display_short_side(720, 100), 360);
+        EXPECT_EQ(petit::resolve_display_short_side(720, 9000), 4320);
+    }
+    {
+        ScopedEnvVar env_short("PETIT_DISPLAY_SHORT_SIDE", "1080");
+        EXPECT_EQ(petit::resolve_display_short_side(720), 1080);
+        EXPECT_EQ(petit::resolve_display_short_side(720, 1440), 1440);
+    }
+    {
+        ScopedEnvVar env_short("PETIT_DISPLAY_SHORT_SIDE", "200");
+        EXPECT_EQ(petit::resolve_display_short_side(720), 360);
+    }
+    {
+        ScopedEnvVar env_short("PETIT_DISPLAY_SHORT_SIDE", "8000");
+        EXPECT_EQ(petit::resolve_display_short_side(720), 4320);
+    }
+    {
+        ScopedEnvVar env_short("PETIT_DISPLAY_SHORT_SIDE", "0");
+        EXPECT_EQ(petit::resolve_display_short_side(720), 720);
+        EXPECT_EQ(petit::resolve_display_short_side(1080), 1080);
+    }
+    {
+        ScopedEnvVar env_short("PETIT_DISPLAY_SHORT_SIDE", "invalid_value");
+        EXPECT_EQ(petit::resolve_display_short_side(720), 720);
+    }
+
+    // 2. RMX3888 1080P@280dpi 虚拟屏 + 框架统一 display_short_side=720 截帧（mapper 收到 1280x720）：
+    //    验证全部 3 处物理比例公式按真实物理短边 1080 生效，彻底修复 0.677 / 0.190 / 810 px/s 失配。
+    {
+        ScopedEnvVar env_dpi("PETIT_DISPLAY_DPI", "280");
+        ScopedEnvVar env_short("PETIT_DISPLAY_SHORT_SIDE", "1080");
+
+        // 公式 1：reticle_inv_gain_720 -> K_inv ≈ 0.451（前向增益 ≈ 2.217），而非错误 0.677
+        const double k_inv = petit::reticle_inv_gain_720(720);
+        const double k_rad = petit::reticle_radial_gain_720(720);
+        EXPECT_NEAR(k_inv, 0.4511, 0.002);
+        EXPECT_NEAR(k_rad, 2.2167, 0.01);
+
+        // 公式 2：default_deg_per_camera_px720 -> dpp ≈ 0.264，而非错误 0.190
+        const double dpp = petit::default_deg_per_camera_px720(720);
+        EXPECT_NEAR(dpp, 0.2642, 0.002);
+        EXPECT_NEAR(petit::resolve_effective_deg_per_camera_px720(720), dpp, 1e-6);
+
+        // 公式 3：camera_cruise_speed_px720_s -> 420.0 px720/s（1080P 物理速度 630 px/s <= 650 px/s，而非 810 px/s）
+        const double cruise_from_frame_scale = petit::camera_cruise_speed_px720_s(1.0);
+        EXPECT_NEAR(cruise_from_frame_scale, 420.0, 1e-6);
+        EXPECT_TRUE(cruise_from_frame_scale * (1080.0 / 720.0) <= petit::kCameraHardMaxPhysSpeedPxS + 1e-6);
+
+        // 端到端 VirtualJoystick：CoordMapper(1280, 720) 坐标维持 720p 帧空间，物理速度严格封顶 <= 650 px/s
+        FakeClock clock;
+        RecordingTouchBackend backend;
+        backend.clock = &clock;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick stick(guard, mapper, clock);
+
+        EXPECT_NEAR(stick.effective_deg_per_camera_px720(), dpp, 1e-6);
+        EXPECT_TRUE(stick.drag_camera(160.0, 0.0));
+        const auto sum = analyze_first_camera_segment(backend.events);
+        EXPECT_NEAR(sum.move_dist_px, 160.0, 1.5);
+        EXPECT_NEAR(sum.phys_speed_px_s, 420.0, 15.0);
+        const double real_1080_phys_speed = sum.phys_speed_px_s * (1080.0 / 720.0);
+        EXPECT_NEAR(real_1080_phys_speed, 630.0, 20.0);
+        EXPECT_TRUE(real_1080_phys_speed <= petit::kCameraHardMaxPhysSpeedPxS + 5.0);
+
+        // 端到端 aim_and_cast_reticle_guarded：1280x720 帧上按 1080P@280dpi 增益起手，首步位移 ≈ 61.3px（非 92.1px）
+        struct HookGuard {
+            ~HookGuard() { petit::detail::set_bobber_detect_test_hook({}); }
+        } hook_guard;
+        petit::detail::reset_reticle_aim_calib_for_test(0.0, 0.0, 0);
+
+        FakeClock aim_clock;
+        RecordingTouchBackend aim_backend;
+        aim_backend.clock = &aim_clock;
+        petit::TouchGuard aim_guard(aim_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper aim_mapper(1280, 720);
+        petit::VisionBundle vb;
+        petit::Image miss_tpl(24, 30, 3);
+        miss_tpl.fill_bgr(120, 80, 20);
+        miss_tpl.fill_rect_bgr({8, 6, 8, 18}, 245, 245, 245);
+        vb.bobber.set_templates({}, miss_tpl);
+
+        const petit::Point fish_pt{800, 320};
+        const petit::Point bob_start{640, 320};
+        int frame_idx = 0;
+        petit::detail::set_bobber_detect_test_hook(
+            [&](const petit::ImageView&, const petit::CoordMapper&, std::optional<petit::Point>,
+                const petit::ReticleClassifierAI*) {
+                petit::BobberHit bh{};
+                bh.scale = 1.0;
+                bh.ai_used = true;
+                if (frame_idx == 1) {
+                    bh.state = petit::BobberState::Miss;
+                    bh.center = bob_start;
+                    bh.ai_label = petit::ReticleClass::Miss;
+                    bh.ai_confidence = 0.92;
+                    bh.ai_probs = {0.02, 0.04, 0.92, 0.02};
+                } else {
+                    bh.state = petit::BobberState::Hit;
+                    bh.center = fish_pt;
+                    bh.ai_label = petit::ReticleClass::Solid;
+                    bh.ai_confidence = 0.96;
+                    bh.ai_probs = {0.01, 0.96, 0.02, 0.01};
+                }
+                return bh;
+            });
+
+        LambdaFrameSource frames([&](int) {
+            ++frame_idx;
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(185, 120, 25);
+            return img;
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &aim_guard;
+        ctx.clock = &aim_clock;
+        ctx.mapper = &aim_mapper;
+        ctx.vision = &vb;
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, fish_pt, /*fallback_hold_s=*/0.20, /*timeout_s=*/3.0,
+            /*strict_hit=*/true, /*cancel_down=*/true,
+            petit::OceanSide::None, false, {}, {}, std::nullopt,
+            petit::CastStrategy::V034Classic);
+        EXPECT_TRUE(ar.hit_fish);
+        EXPECT_EQ(ar.status, petit::AimCastStatus::HitCast);
+
+        double first_step_720 = 0.0;
+        bool saw_move = false;
+        for (const auto& ev : aim_backend.events) {
+            if (ev.contact == 0 && ev.op == "move" && !saw_move) {
+                saw_move = true;
+                first_step_720 = static_cast<double>(ev.x - 1132);
+            }
+        }
+        EXPECT_TRUE(saw_move);
+        // 0.85 * 0.4511 * 160 ≈ 61.35 px（修复前错误值约为 0.85 * 0.6767 * 160 ≈ 92.0 px）
+        EXPECT_NEAR(first_step_720, 61.3, 2.5);
+    }
+
+    // 3. 向后兼容回退：未设置 PETIT_DISPLAY_SHORT_SIDE 时 100% 沿用 frame_height
+    {
+        ScopedEnvVar env_dpi("PETIT_DISPLAY_DPI", "");
+        ScopedEnvVar env_short("PETIT_DISPLAY_SHORT_SIDE", "");
+
+        EXPECT_NEAR(petit::reticle_inv_gain_720(720), 0.580, 0.002);
+        EXPECT_NEAR(petit::reticle_inv_gain_720(1080), 0.4511, 0.002);
+        EXPECT_NEAR(petit::default_deg_per_camera_px720(720), 0.215, 0.002);
+        EXPECT_NEAR(petit::default_deg_per_camera_px720(1080), 0.2642, 0.002);
+        EXPECT_NEAR(petit::camera_cruise_speed_px720_s(1.0), 540.0, 1e-6);
+        EXPECT_NEAR(petit::camera_cruise_speed_px720_s(1.5), 420.0, 1e-6);
+    }
+}
+
 } // namespace
 
 int main() {

@@ -117,4 +117,67 @@ class PetitAgentEnvAndMaaRunnerReuseTest {
             ),
         )
     }
+
+    @Test
+    fun `changing displayShortSide in piEnv invalidates MaaRunner agent reuse`() {
+        val piRoot = temp.newFolder("pi_reuse_short_side")
+        val agents = listOf(AgentPayload(childExec = "libpetit_agent.so", childArgs = listOf("--mode", "default")))
+        val resultDir = File("/data/local/tmp/petit-run-results")
+
+        val env720 = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+            displayDpi = 240,
+            displayShortSide = 720,
+        )
+        val env1080SameDpi = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+            displayDpi = 240,
+            displayShortSide = 1080,
+        )
+        val env1080Dpi280 = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+            displayDpi = 280,
+            displayShortSide = 1080,
+        )
+
+        assertEquals("720", env720[PetitAgentEnv.KEY_DISPLAY_SHORT_SIDE])
+        assertEquals("1080", env1080Dpi280[PetitAgentEnv.KEY_DISPLAY_SHORT_SIDE])
+        assertEquals("280", env1080Dpi280[PetitAgentEnv.KEY_DISPLAY_DPI])
+
+        assertFalse(
+            "Changing PETIT_DISPLAY_SHORT_SIDE alone must force agent restart",
+            canReuseLoadedAgents(
+                loadedAgents = agents,
+                requestedAgents = agents,
+                loadedResultDir = resultDir,
+                requestedResultDir = resultDir,
+                loadedPiEnv = env720,
+                requestedPiEnv = env1080SameDpi,
+                activeCount = agents.size,
+                allAlive = { true },
+            ),
+        )
+        assertFalse(
+            "Switching 720P@240dpi -> 1080P@280dpi must force agent restart",
+            canReuseLoadedAgents(
+                loadedAgents = agents,
+                requestedAgents = agents,
+                loadedResultDir = resultDir,
+                requestedResultDir = resultDir,
+                loadedPiEnv = env720,
+                requestedPiEnv = env1080Dpi280,
+                activeCount = agents.size,
+                allAlive = { true },
+            ),
+        )
+    }
 }

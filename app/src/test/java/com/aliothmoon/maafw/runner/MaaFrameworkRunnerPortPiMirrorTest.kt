@@ -146,6 +146,7 @@ class MaaFrameworkRunnerPortPiMirrorTest {
         mode: RunMode = RunMode.BACKGROUND,
         preset: ResolutionPreset = ResolutionPresets.builtIn.first(),
         foregroundDisplayDpi: Int = 0,
+        foregroundDisplayShortSide: Int? = null,
         syncer: PiMirrorSyncer,
     ): MaaFrameworkRunnerPort {
         val installer = mockk<PiInstaller>()
@@ -162,6 +163,7 @@ class MaaFrameworkRunnerPortPiMirrorTest {
             servicePort = FakePrivilegedServicePort(service),
             textInputSink = { textInputSink },
             foregroundDisplayDpi = { foregroundDisplayDpi },
+            foregroundDisplayShortSide = { foregroundDisplayShortSide },
             backendProvider = { RemoteBackend.SHIZUKU },
             piMirrorSyncer = syncer,
         ).apply {
@@ -344,10 +346,10 @@ class MaaFrameworkRunnerPortPiMirrorTest {
         val localPiRoot = createLocalPiRoot()
         val preset1080 = ResolutionPresets.builtIn.first { it.label == "1080P" }
 
-        // 1. 后台虚拟屏优先使用建屏确认的 actualDpi（其次 dpi，再兜底 requestedDpi）
+        // 1. 后台虚拟屏优先使用建屏确认的 actualDpi / min(actualWidth, actualHeight)（其次 width/height、requested，再兜底 preset）
         val bgService = FakePrivilegedService().apply {
             setupResult = true
-            virtualDisplayInfoJson = """{"displayId":2,"width":1920,"height":1080,"dpi":280,"actualDpi":280,"displayGeneration":9}"""
+            virtualDisplayInfoJson = """{"displayId":2,"width":1920,"height":1080,"actualWidth":1920,"actualHeight":1080,"dpi":280,"actualDpi":280,"displayGeneration":9}"""
         }
         val bgRunner = createRunner(
             scope = this,
@@ -357,13 +359,42 @@ class MaaFrameworkRunnerPortPiMirrorTest {
             mode = RunMode.BACKGROUND,
             preset = preset1080,
             foregroundDisplayDpi = 480,
+            foregroundDisplayShortSide = 1264,
         )
         assertEquals(RunnerCommandResult.Accepted, bgRunner.start(planWithAgent(localPiRoot), "exec-dpi-bg"))
         advanceUntilIdle()
         val bgPayload = runPlanWireJson.decodeFromString(RunPlanPayload.serializer(), bgService.lastRunPlanJson!!)
         assertEquals("280", bgPayload.piEnv[PetitAgentEnv.KEY_DISPLAY_DPI])
+        assertEquals("1080", bgPayload.piEnv[PetitAgentEnv.KEY_DISPLAY_SHORT_SIDE])
 
-        // 2. 前台主屏模式透传主屏真实 foregroundDisplayDpi
+        // 1b. 虚拟屏短边解析优先级：actualWidth/Height > width/height > requestedWidth/Height > preset 回退
+        assertEquals(
+            1080,
+            bgRunner.parseVirtualDisplayShortSide(
+                """{"actualWidth":1080,"actualHeight":1920,"width":1280,"height":720}""",
+                1280,
+                720,
+            ),
+        )
+        assertEquals(
+            1080,
+            bgRunner.parseVirtualDisplayShortSide(
+                """{"actualWidth":0,"actualHeight":0,"width":1920,"height":1080}""",
+                1280,
+                720,
+            ),
+        )
+        assertEquals(
+            1080,
+            bgRunner.parseVirtualDisplayShortSide(
+                """{"requestedWidth":1920,"requestedHeight":1080}""",
+                1280,
+                720,
+            ),
+        )
+        assertEquals(1080, bgRunner.parseVirtualDisplayShortSide(null, 1920, 1080))
+
+        // 2. 前台主屏模式透传主屏真实 foregroundDisplayDpi 与 foregroundDisplayShortSide
         val fgService = FakePrivilegedService().apply {
             setupResult = true
         }
@@ -375,10 +406,12 @@ class MaaFrameworkRunnerPortPiMirrorTest {
             mode = RunMode.FOREGROUND,
             preset = preset1080,
             foregroundDisplayDpi = 450,
+            foregroundDisplayShortSide = 1264,
         )
         assertEquals(RunnerCommandResult.Accepted, fgRunner.start(planWithAgent(localPiRoot), "exec-dpi-fg"))
         advanceUntilIdle()
         val fgPayload = runPlanWireJson.decodeFromString(RunPlanPayload.serializer(), fgService.lastRunPlanJson!!)
         assertEquals("450", fgPayload.piEnv[PetitAgentEnv.KEY_DISPLAY_DPI])
+        assertEquals("1264", fgPayload.piEnv[PetitAgentEnv.KEY_DISPLAY_SHORT_SIDE])
     }
 }

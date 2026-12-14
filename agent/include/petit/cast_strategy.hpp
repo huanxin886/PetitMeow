@@ -60,16 +60,17 @@ inline constexpr int kCastInvalidEarlyCheckMs = 300;
 inline constexpr double kCastInvalidEarlyCheckS = 0.28;
 inline constexpr double kCastRedKnobMinPixels720 = 400.0;
 
+// 前向声明（实现与默认参数定义见 virtual_joystick.hpp/.cpp），避免 cast_strategy.hpp 引入重型触控头依赖。
+int resolve_display_short_side(int frame_height, int explicit_short_side) noexcept;
+int resolve_display_dpi(int frame_height, int explicit_dpi) noexcept;
+
 // DPI 补偿抛竿摇杆逆映射增益 K_inv（手指 720p 位移 / 浮标 720p 误差）：
-// K_inv = 0.58 * (dpi / 240.0) / (H / 720.0) -> 720P@240dpi = 0.580, 1080P@280dpi = 0.451。
+// 优先按真实物理短边（PETIT_DISPLAY_SHORT_SIDE > height > 720）与真实 DPI 缩放，
+// 避免框架 display_short_side=720 缩放帧在 1080P@280dpi 下误算为 0.677 而非 0.451。
+// K_inv = 0.58 * (dpi / 240.0) / (H_phys / 720.0) -> 720P@240dpi = 0.580, 1080P@280dpi = 0.451。
 inline double reticle_inv_gain_720(int height, int dpi = 0) noexcept {
-    const int eff_h = (height > 0) ? height : 720;
-    int eff_dpi = dpi;
-    if (eff_dpi <= 0) {
-        eff_dpi = (eff_h <= 800) ? 240 : ((eff_h <= 1200) ? 280 : 320);
-    } else {
-        eff_dpi = std::clamp(eff_dpi, 80, 1200);
-    }
+    const int eff_h = resolve_display_short_side(height, 0);
+    const int eff_dpi = resolve_display_dpi(eff_h, dpi);
     const double k_inv =
         kReticleBaseInvGain720 * (static_cast<double>(eff_dpi) / 240.0) / (static_cast<double>(eff_h) / 720.0);
     return std::clamp(k_inv, 0.20, 1.00);

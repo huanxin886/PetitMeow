@@ -84,6 +84,8 @@ class MaaFrameworkRunnerPort(
     private val foregroundSafeInsets: () -> PetitAgentEnv.SafeInsets = { PetitAgentEnv.SafeInsets.ZERO },
     /** 前台主屏真实 DPI（用于注入 PETIT_DISPLAY_DPI；后台虚拟屏优先读取建屏确认 actualDpi/dpi） */
     private val foregroundDisplayDpi: () -> Int = { 0 },
+    /** 前台主屏真实物理短边像素（用于注入 PETIT_DISPLAY_SHORT_SIDE；后台虚拟屏优先读取建屏确认 actualWidth/actualHeight） */
+    private val foregroundDisplayShortSide: () -> Int? = { null },
     /** 当前后端（用于注入 PETIT_BACKEND_MODE） */
     private val backendProvider: () -> RemoteBackend = { servicePort.currentBackend ?: RemoteBackend.SHIZUKU },
     /** 受控 PI 镜像同步策略（仅 REMOTE_ONLY_PI_UNAVAILABLE 时按需触发；默认走 Binder 管道） */
@@ -941,7 +943,7 @@ class MaaFrameworkRunnerPort(
             return if (mode == RunMode.FOREGROUND) uiTextOf(R.string.msg_reject_primary_capture) else uiTextOf(R.string.msg_reject_virtual_display)
         }
 
-        // 后台模式在建屏确认后立即冻结本轮 displayGeneration，并同步读取实际确认的虚拟屏 DPI
+        // 后台模式在建屏确认后立即冻结本轮 displayGeneration，并同步读取实际确认的虚拟屏 DPI 与物理短边
         val virtualDisplayInfoJson = if (mode == RunMode.BACKGROUND) {
             runCatching { service.getVirtualDisplayInfo() }.getOrNull()
         } else {
@@ -952,6 +954,11 @@ class MaaFrameworkRunnerPort(
             parseVirtualDisplayDpi(virtualDisplayInfoJson, requestedDpi)
         } else {
             foregroundDisplayDpi().coerceAtLeast(0)
+        }
+        val effectiveDisplayShortSide = if (mode == RunMode.BACKGROUND) {
+            parseVirtualDisplayShortSide(virtualDisplayInfoJson, width, height)
+        } else {
+            foregroundDisplayShortSide()
         }
         if (frozenDisplayGeneration > 0L) {
             _state.update { current ->
@@ -999,7 +1006,7 @@ class MaaFrameworkRunnerPort(
             agents = plan.agents.map { AgentPayload(it.childExec, it.childArgs) },
             apkPath = apkPath,
             nativeLibraryDir = nativeLibraryDir,
-            // 便携式布局下补齐 PI_USER_DATA_DIR 及 PetitMeow 共享环境变量（含 PETIT_DISPLAY_DPI；镜像模式指向 effectivePiRoot）
+            // 便携式布局下补齐 PI_USER_DATA_DIR 及 PetitMeow 共享环境变量（含 PETIT_DISPLAY_DPI / PETIT_DISPLAY_SHORT_SIDE；镜像模式指向 effectivePiRoot）
             piEnv = resolveEffectivePiEnv(
                 plan = plan,
                 backend = backendProvider(),
@@ -1010,6 +1017,7 @@ class MaaFrameworkRunnerPort(
                 inferenceThreads = inferenceThreadsProvider(),
                 modelPrecisions = modelPrecisionsProvider(),
                 displayDpi = effectiveDisplayDpi,
+                displayShortSide = effectiveDisplayShortSide,
             ),
             executionId = executionId,
             displayGeneration = frozenDisplayGeneration,
@@ -1091,6 +1099,35 @@ class MaaFrameworkRunnerPort(
             0
         }
         return if (parsed > 0) parsed else fallbackDpi.coerceAtLeast(0)
+    }
+
+    /**
+     * 解析后台虚拟屏真实物理短边像素：
+     * 优先建屏确认的 `min(actualWidth, actualHeight)`，回退 `min(width, height)`、
+     * `min(requestedWidth, requestedHeight)` 以及本轮请求预设 `min(fallbackWidth, fallbackHeight)`。
+     */
+    internal fun parseVirtualDisplayShortSide(
+        infoJson: String?,
+        fallbackWidth: Int,
+        fallbackHeight: Int,
+    ): Int? {
+        val parsed = if (!infoJson.isNullOrBlank()) {
+            runCatching {
+                val obj = Json.parseToJsonElement(infoJson).jsonObject
+                val actualW = obj["actualWidth"]?.jsonPrimitive?.intOrNull ?: 0
+                val actualH = obj["actualHeight"]?.jsonPrimitive?.intOrNull ?: 0
+                val cfgW = obj["width"]?.jsonPrimitive?.intOrNull ?: 0
+                val cfgH = obj["height"]?.jsonPrimitive?.intOrNull ?: 0
+                val reqW = obj["requestedWidth"]?.jsonPrimitive?.intOrNull ?: 0
+                val reqH = obj["requestedHeight"]?.jsonPrimitive?.intOrNull ?: 0
+                PetitAgentEnv.resolveDisplayShortSide(actualW, actualH)
+                    ?: PetitAgentEnv.resolveDisplayShortSide(cfgW, cfgH)
+                    ?: PetitAgentEnv.resolveDisplayShortSide(reqW, reqH)
+            }.getOrNull()
+        } else {
+            null
+        }
+        return parsed ?: PetitAgentEnv.resolveDisplayShortSide(fallbackWidth, fallbackHeight)
     }
 
     private companion object {

@@ -25,23 +25,23 @@ struct ReticleAimCalib {
     double sxy = 0.0;
     double syy = 0.0;
     int n = 0;
-    int init_frame_h = 0;
+    int init_short_side = 0;
     int init_dpi = 0;
     bool explicit_test_override = false;
 
-    void ensure_dpi_default(int frame_h, int eff_dpi) {
+    void ensure_dpi_default(int phys_short_side, int eff_dpi) {
         if (explicit_test_override) {
             return;
         }
-        if (init_frame_h != frame_h || init_dpi != eff_dpi) {
-            const double g = reticle_radial_gain_720(frame_h, eff_dpi);
+        if (init_short_side != phys_short_side || init_dpi != eff_dpi) {
+            const double g = reticle_radial_gain_720(phys_short_side, eff_dpi);
             kx = g;
             ky = g;
             sxx = 0.0;
             sxy = 0.0;
             syy = 0.0;
             n = 0;
-            init_frame_h = frame_h;
+            init_short_side = phys_short_side;
             init_dpi = eff_dpi;
         }
     }
@@ -91,7 +91,7 @@ void reset_reticle_aim_calib_for_test(double kx, double ky, int n) {
         g_reticle_aim_calib.explicit_test_override = true;
     } else {
         g_reticle_aim_calib.explicit_test_override = false;
-        g_reticle_aim_calib.init_frame_h = 0;
+        g_reticle_aim_calib.init_short_side = 0;
         g_reticle_aim_calib.init_dpi = 0;
     }
 }
@@ -591,8 +591,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     const double s = std::max(0.25, ctx.mapper->scale());
     const int frame_w = std::max(1, ctx.mapper->frame_width());
     const int frame_h = std::max(1, ctx.mapper->frame_height());
-    const int eff_dpi = resolve_display_dpi(frame_h);
-    g_reticle_aim_calib.ensure_dpi_default(frame_h, eff_dpi);
+    const int phys_short_side = resolve_display_short_side(frame_h);
+    const int eff_dpi = resolve_display_dpi(phys_short_side);
+    g_reticle_aim_calib.ensure_dpi_default(phys_short_side, eff_dpi);
     const Rect safe = ctx.mapper->safe_rect();
     const int safe_x0 = std::clamp(safe.x, 0, frame_w - 1);
     const int safe_y0 = std::clamp(safe.y, 0, frame_h - 1);
