@@ -61,8 +61,14 @@ class SingleWriterLogStore(
     private val structuredRing = ArrayDeque<StructuredLogEvent>(inMemoryRingCapacity)
     /** 关键事件（终态/首因/停止/授权失败）独立有界内存环，避免被高频非关键指标冲刷淘汰。 */
     private val criticalRing = ArrayDeque<StructuredLogEvent>(criticalRingCapacity)
+    private data class SourceSeqScope(
+        val appSessionId: String,
+        val executionId: String,
+        val source: String,
+    )
+
     private val seenEventIds = LinkedHashSet<String>()
-    private val lastSourceSeqBySource = HashMap<String, Long>()
+    private val lastSourceSeqByScope = LinkedHashMap<SourceSeqScope, Long>()
     private val memorySnapshots = LinkedHashMap<String, AuthoritativeRunSnapshot>()
 
     private val nextSeq = AtomicLong(0L)
@@ -180,7 +186,12 @@ class SingleWriterLogStore(
             }
 
             if (clean.sourceSeq != null) {
-                val prev = lastSourceSeqBySource[clean.source]
+                val scopeKey = SourceSeqScope(
+                    appSessionId = clean.appSessionId,
+                    executionId = clean.executionId.orEmpty(),
+                    source = clean.source,
+                )
+                val prev = lastSourceSeqByScope[scopeKey]
                 if (prev != null) {
                     if (clean.sourceSeq <= prev) {
                         return StructuredAppendResult(accepted = false, deduplicated = true)
@@ -190,7 +201,12 @@ class SingleWriterLogStore(
                         expectedSeq = prev + 1L
                     }
                 }
-                lastSourceSeqBySource[clean.source] = clean.sourceSeq
+                lastSourceSeqByScope.remove(scopeKey)
+                lastSourceSeqByScope[scopeKey] = clean.sourceSeq
+                while (lastSourceSeqByScope.size > MAX_SOURCE_SEQ_SCOPES) {
+                    val eldest = lastSourceSeqByScope.keys.firstOrNull() ?: break
+                    lastSourceSeqByScope.remove(eldest)
+                }
             }
 
             if (!clean.critical) {
@@ -619,6 +635,7 @@ class SingleWriterLogStore(
         const val MODULE_CONFIG_DISPATCH: String = "pi.config.dispatch"
         const val MODULE_CONFIG_ACK: String = "pi.config.ack"
         private const val MAX_SEEN_EVENT_IDS: Int = 4_096
+        private const val MAX_SOURCE_SEQ_SCOPES: Int = 2_048
         private const val MAX_MEMORY_SNAPSHOTS: Int = 64
     }
 }

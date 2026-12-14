@@ -399,7 +399,8 @@ class RunLogRecorder(
                 taskInstanceId = instanceId,
                 taskAttempt = result.taskAttempt,
                 eventId = eventId,
-                source = "runner",
+                // Use dedicated recorder.task source so process-wide sourceSeq never collides with per-run runner sourceSeq.
+                source = "recorder.task",
                 sourceSeq = sourceSeq.incrementAndGet(),
                 wallTime = formatWallTime(nowMs),
                 wallTimeEpochMs = nowMs,

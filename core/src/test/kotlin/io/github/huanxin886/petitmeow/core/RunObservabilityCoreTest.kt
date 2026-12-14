@@ -707,4 +707,110 @@ class RunObservabilityCoreTest {
         assertTrue(summary.contains("execution_id: null"))
         assertTrue(summary.contains("AUTH_BINDER_PENDING"))
     }
+
+    @Test
+    fun `sourceSeq watermarks are isolated per appSessionId and executionId so run 2 seq 1 failures are never dropped`() = runBlocking {
+        val backend = InMemoryStructuredBackend()
+        val store = SingleWriterLogStore(
+            backend = backend,
+            baseDispatcher = Dispatchers.Default,
+            appSessionId = "app-multi-run",
+        )
+        store.use {
+            // Run 1 emits sourceSeq 1 and 2 on source="runner"
+            val r1s1 = store.appendStructured(
+                StructuredLogEvent(
+                    appSessionId = "app-multi-run",
+                    executionId = "exec-1",
+                    eventId = "ev-r1-1",
+                    source = "runner",
+                    sourceSeq = 1L,
+                    wallTime = "2026-12-14T10:00:00+08:00",
+                    stage = "task",
+                    event = "task_ended",
+                    outcome = EventOutcome.SUCCEEDED,
+                ),
+            )
+            val r1s2 = store.appendStructured(
+                StructuredLogEvent(
+                    appSessionId = "app-multi-run",
+                    executionId = "exec-1",
+                    eventId = "ev-r1-2",
+                    source = "runner",
+                    sourceSeq = 2L,
+                    wallTime = "2026-12-14T10:00:05+08:00",
+                    stage = "task",
+                    event = "task_ended",
+                    outcome = EventOutcome.SUCCEEDED,
+                ),
+            )
+            // Run 2 starts fresh at sourceSeq=1 with a critical failure event: must be accepted, never deduplicated
+            val r2s1 = store.appendStructured(
+                StructuredLogEvent(
+                    appSessionId = "app-multi-run",
+                    executionId = "exec-2",
+                    eventId = "ev-r2-1-fail",
+                    source = "runner",
+                    sourceSeq = 1L,
+                    wallTime = "2026-12-14T10:01:00+08:00",
+                    stage = "task",
+                    event = "task_ended",
+                    outcome = EventOutcome.FAILED,
+                    errorCode = ObservabilityErrorCode.WORLD_HUD_TIMEOUT,
+                    critical = true,
+                ),
+            )
+            // Within Run 2, duplicate sourceSeq=1 is still rejected and gap 1 -> 3 still sets gapDetected
+            val r2dup = store.appendStructured(
+                StructuredLogEvent(
+                    appSessionId = "app-multi-run",
+                    executionId = "exec-2",
+                    eventId = "ev-r2-1-dup",
+                    source = "runner",
+                    sourceSeq = 1L,
+                    wallTime = "2026-12-14T10:01:01+08:00",
+                    stage = "task",
+                    event = "task_ended",
+                ),
+            )
+            val r2gap = store.appendStructured(
+                StructuredLogEvent(
+                    appSessionId = "app-multi-run",
+                    executionId = "exec-2",
+                    eventId = "ev-r2-3",
+                    source = "runner",
+                    sourceSeq = 3L,
+                    wallTime = "2026-12-14T10:01:02+08:00",
+                    stage = "task",
+                    event = "task_ended",
+                ),
+            )
+            // Different appSessionId with executionId=null also gets an isolated watermark
+            val s2auth = store.appendStructured(
+                StructuredLogEvent(
+                    appSessionId = "app-other-session",
+                    executionId = null,
+                    eventId = "ev-other-auth-1",
+                    source = "auth",
+                    sourceSeq = 1L,
+                    wallTime = "2026-12-14T10:02:00+08:00",
+                    stage = "auth",
+                    event = "auth_state_changed",
+                ),
+            )
+
+            assertTrue(r1s1.accepted)
+            assertTrue(r1s2.accepted)
+            assertTrue("Run 2 sourceSeq=1 critical failure must not be swallowed", r2s1.accepted)
+            assertFalse(r2s1.deduplicated)
+            assertFalse(r2s1.sourceSeqGapDetected)
+            assertTrue(backend.structuredRows.containsKey("ev-r2-1-fail"))
+            assertTrue(r2dup.deduplicated)
+            assertFalse(r2dup.accepted)
+            assertTrue(r2gap.accepted)
+            assertTrue(r2gap.sourceSeqGapDetected)
+            assertEquals(2L, r2gap.expectedSourceSeq)
+            assertTrue(s2auth.accepted)
+        }
+    }
 }
