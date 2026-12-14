@@ -43,6 +43,7 @@ import com.aliothmoon.maafw.session.TaskSurface
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.ui.components.maaClickable
+import com.aliothmoon.maafw.ui.settings.DeviceConfigWarningOverlayCard
 import com.aliothmoon.maafw.ui.tasks.RunLogPanel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -84,88 +85,105 @@ fun OverlayPanel(
         tonalElevation = MaaTheme.style.cardElevation,
         shadowElevation = MaaTheme.style.cardElevation,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(MaaDesignTokens.Overlay.pad),
-            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Overlay.gap),
-        ) {
-            PanelHeader(
-                selectedTab = OverlayPanelTab.entries[pagerState.currentPage],
-                onTabSelected = { tab -> scope.launch { pagerState.animateScrollToPage(tab.ordinal) } },
-                isLocked = isLocked,
-                onLockToggle = onLockToggle,
-                onBackToApp = onBackToApp,
-                onCalibrate = onCalibrate,
-            )
-            HorizontalPager(
-                state = pagerState,
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                userScrollEnabled = false,
-                beyondViewportPageCount = 1,
-            ) { page ->
-                when (OverlayPanelTab.entries[page]) {
-                    OverlayPanelTab.TASKS -> OverlayTaskSplit(
-                        state = state,
-                        onIntent = onIntent,
-                    )
+                    .fillMaxSize()
+                    .padding(MaaDesignTokens.Overlay.pad),
+                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Overlay.gap),
+            ) {
+                PanelHeader(
+                    selectedTab = OverlayPanelTab.entries[pagerState.currentPage],
+                    onTabSelected = { tab -> scope.launch { pagerState.animateScrollToPage(tab.ordinal) } },
+                    isLocked = isLocked,
+                    onLockToggle = onLockToggle,
+                    onBackToApp = onBackToApp,
+                    onCalibrate = onCalibrate,
+                )
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    userScrollEnabled = false,
+                    beyondViewportPageCount = 1,
+                ) { page ->
+                    when (OverlayPanelTab.entries[page]) {
+                        OverlayPanelTab.TASKS -> OverlayTaskSplit(
+                            state = state,
+                            onIntent = onIntent,
+                        )
 
-                    // 预组合的相邻页也会随每条日志重排：不在这一页、也不在往这一页翻时不组合，进场回底。
-                    // 页还在而内容被 if 撤掉时 rememberSaveable 不会存，筛选与折叠得靠外面这个 holder 接上
-                    OverlayPanelTab.LOG -> if (page == pagerState.currentPage || page == pagerState.targetPage) {
-                        logPageState.SaveableStateProvider(LOG_PAGE_STATE_KEY) {
-                            RunLogPanel(
-                                entries = logEntries,
-                                running = phase.isBusy,
-                                onExport = onExportLog,
-                                onClear = { onIntent(SessionIntent.ClearRunLog) },
+                        // 预组合的相邻页也会随每条日志重排：不在这一页、也不在往这一页翻时不组合，进场回底。
+                        // 页还在而内容被 if 撤掉时 rememberSaveable 不会存，筛选与折叠得靠外面这个 holder 接上
+                        OverlayPanelTab.LOG -> if (page == pagerState.currentPage || page == pagerState.targetPage) {
+                            logPageState.SaveableStateProvider(LOG_PAGE_STATE_KEY) {
+                                RunLogPanel(
+                                    entries = logEntries,
+                                    running = phase.isBusy,
+                                    onExport = onExportLog,
+                                    onClear = { onIntent(SessionIntent.ClearRunLog) },
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Overlay.gap),
+                ) {
+                    OverlayBarButton(
+                        onClick = onHide,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.overlay_hide), style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (phase.isBusy) {
+                        OverlayBarButton(
+                            onClick = { onIntent(SessionIntent.Stop) },
+                            enabled = phase != RunnerPhase.Stopping,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (phase == RunnerPhase.Stopping) {
+                                        R.string.runner_stopping
+                                    } else {
+                                        R.string.runner_stop
+                                    },
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    } else {
+                        OverlayBarButton(
+                            onClick = { onIntent(SessionIntent.Start(TaskSurface.Overlay)) },
+                            enabled = state.canStart,
+                            filled = true,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                stringResource(R.string.runner_start),
+                                style = MaterialTheme.typography.labelSmall,
                             )
                         }
                     }
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Overlay.gap),
-            ) {
-                OverlayBarButton(
-                    onClick = onHide,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(R.string.overlay_hide), style = MaterialTheme.typography.labelSmall)
-                }
-                if (phase.isBusy) {
-                    OverlayBarButton(
-                        onClick = { onIntent(SessionIntent.Stop) },
-                        enabled = phase != RunnerPhase.Stopping,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            stringResource(
-                                if (phase == RunnerPhase.Stopping) {
-                                    R.string.runner_stopping
-                                } else {
-                                    R.string.runner_stop
-                                },
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                } else {
-                    OverlayBarButton(
-                        onClick = { onIntent(SessionIntent.Start(TaskSurface.Overlay)) },
-                        enabled = state.canStart,
-                        filled = true,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            stringResource(R.string.runner_start),
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                }
+
+            // FloatingX 系统悬浮窗无 Activity Window Token，绝不能弹 AlertDialog，用内嵌遮罩卡拦截启动风险
+            val overlayWarning = state.pendingDeviceConfigWarning
+                ?.takeIf { it.surface == TaskSurface.Overlay }
+            if (overlayWarning != null) {
+                DeviceConfigWarningOverlayCard(
+                    warning = overlayWarning,
+                    onConfirm = { suppress ->
+                        onIntent(SessionIntent.ConfirmDeviceConfigWarning(suppress))
+                    },
+                    onDismiss = {
+                        onIntent(SessionIntent.DismissDeviceConfigWarning)
+                    },
+                )
             }
         }
     }

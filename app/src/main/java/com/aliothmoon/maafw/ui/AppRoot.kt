@@ -176,6 +176,7 @@ import com.aliothmoon.maafw.ui.schedule.ScheduleWakeUnlockScreen
 import com.aliothmoon.maafw.ui.schedule.ScheduleAppBlacklistScreen
 import com.aliothmoon.maafw.ui.settings.ConfigBackupAction
 import com.aliothmoon.maafw.ui.settings.ConfigBackupController
+import com.aliothmoon.maafw.ui.settings.DeviceConfigWarningDialog
 import com.aliothmoon.maafw.ui.settings.SettingsScreen
 import com.aliothmoon.maafw.ui.stats.FishingStatsScreen
 import com.aliothmoon.maafw.ui.tasks.FullscreenPreview
@@ -1090,6 +1091,7 @@ fun AppRoot(
                         SessionIntent.Start(
                             acknowledged = confirm.acknowledged,
                             startFromInstanceId = confirm.startFromInstanceId,
+                            bypassDeviceConfigWarning = true,
                         ),
                     )
                 },
@@ -1101,6 +1103,20 @@ fun AppRoot(
                 dismissOnOutsideClick = true,
             )
         }
+
+        state.pendingDeviceConfigWarning
+            ?.takeIf { it.surface == TaskSurface.InApp }
+            ?.let { warning ->
+                DeviceConfigWarningDialog(
+                    warning = warning,
+                    onConfirm = { suppress ->
+                        viewModel.onIntent(SessionIntent.ConfirmDeviceConfigWarning(suppress))
+                    },
+                    onDismiss = {
+                        viewModel.onIntent(SessionIntent.DismissDeviceConfigWarning)
+                    },
+                )
+            }
 
         if (abiMismatch != null && !abiWarningDismissed) {
             MaaPromptDialog(

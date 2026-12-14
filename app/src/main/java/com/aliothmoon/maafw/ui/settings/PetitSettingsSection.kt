@@ -7,21 +7,30 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.PhonelinkSetup
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Thermostat
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,10 +39,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.R
@@ -60,14 +79,20 @@ import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.stats.serverGameDayKey
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
+import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.theme.OpaqueTheme
+import com.aliothmoon.maafw.theme.cardBorderOf
 import com.aliothmoon.maafw.ui.calibration.CalibrationActivity
+import com.aliothmoon.maafw.ui.components.CardCollapse
+import com.aliothmoon.maafw.ui.components.CardExpand
+import com.aliothmoon.maafw.ui.components.MaaExpandChevron
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaSettingNavRow
 import com.aliothmoon.maafw.ui.components.MaaSettingRow
 import com.aliothmoon.maafw.ui.components.MaaSettingSwitchRow
 import com.aliothmoon.maafw.ui.components.MaaSettingsSection
 import com.aliothmoon.maafw.ui.components.MaaSingleChoiceFlow
+import com.aliothmoon.maafw.ui.components.MaaToneBadge
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
 import com.aliothmoon.maafw.ui.settings.search.anchorRevealToken
 import com.aliothmoon.maafw.ui.settings.search.sectionRevealToken
@@ -169,6 +194,7 @@ internal fun PerformanceAndOpsSection(
     val fishingStats by FishingStatsBus.state.collectAsStateWithLifecycle()
     val resourceManager: ResourceFileManager = koinInject()
     var showResourceManager by remember { mutableStateOf(false) }
+    var showDeviceConfigDialog by remember { mutableStateOf(false) }
     var hasBundledUpdateForCustom by remember { mutableStateOf(false) }
     val todayCatches = remember(fishingStats) {
         fishingStats.days[serverGameDayKey(System.currentTimeMillis())]?.catches ?: 0
@@ -176,6 +202,7 @@ internal fun PerformanceAndOpsSection(
 
     LaunchedEffect(Unit) {
         onSettingsIntent(SettingsIntent.RefreshAiModelVariants)
+        onSettingsIntent(SettingsIntent.RefreshDeviceConfigReport)
         hasBundledUpdateForCustom = withContext(Dispatchers.IO) {
             runCatching { resourceManager.inspect(verifyHashes = false).hasBundledUpdateForCustom }
                 .getOrDefault(false)
@@ -209,6 +236,50 @@ internal fun PerformanceAndOpsSection(
             checked = settingsState.thermalGuardEnabled,
             onCheckedChange = { onSettingsIntent(SettingsIntent.SetThermalGuardEnabled(it)) },
         )
+        val deviceReport = settingsState.deviceConfigReport
+        val deviceSummary = if (deviceReport != null) {
+            val snap = deviceReport.snapshot
+            stringResource(
+                R.string.settings_device_config_summary_fmt,
+                snap.apiLevel,
+                snap.primaryAbi.ifBlank { stringResource(R.string.device_check_metric_unknown) },
+                snap.realCpuCores,
+                snap.maxAllowedThreads,
+                formatDeviceMiB(snap.totalRamMb),
+            )
+        } else {
+            stringResource(R.string.settings_device_config_check_desc)
+        }
+        SettingSearchTarget(SettingAnchors.DEVICE_CONFIG_CHECK) {
+            MaaSettingRow(
+                title = stringResource(R.string.settings_device_config_check_title),
+                icon = Icons.Outlined.PhonelinkSetup,
+                description = deviceSummary,
+                onClick = {
+                    onSettingsIntent(SettingsIntent.RefreshDeviceConfigReport)
+                    showDeviceConfigDialog = true
+                },
+                trailing = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                    ) {
+                        if (deviceReport != null) {
+                            MaaToneBadge(
+                                text = deviceTierLabel(deviceReport.tier),
+                                tone = deviceTierTone(deviceReport.tier),
+                            )
+                        }
+                        Icon(
+                            imageVector = MaaIcons.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
+                        )
+                    }
+                },
+            )
+        }
         SettingSearchTarget(SettingAnchors.RESOLUTION) {
             MaaSettingRow(
                 title = stringResource(R.string.settings_resolution),
@@ -281,11 +352,25 @@ internal fun PerformanceAndOpsSection(
             onReportChanged = { report ->
                 hasBundledUpdateForCustom = report.hasBundledUpdateForCustom
                 onSettingsIntent(SettingsIntent.RefreshAiModelVariants)
+                onSettingsIntent(SettingsIntent.RefreshDeviceConfigReport)
             },
             onDismiss = {
                 showResourceManager = false
                 onSettingsIntent(SettingsIntent.RefreshAiModelVariants)
+                onSettingsIntent(SettingsIntent.RefreshDeviceConfigReport)
             },
+        )
+    }
+
+    if (showDeviceConfigDialog) {
+        DeviceConfigCheckDialog(
+            report = settingsState.deviceConfigReport,
+            suppressDeviceConfigWarning = settingsState.suppressDeviceConfigWarning,
+            onRecheck = { onSettingsIntent(SettingsIntent.RefreshDeviceConfigReport) },
+            onResetSuppressWarning = {
+                onSettingsIntent(SettingsIntent.SetSuppressDeviceConfigWarning(false))
+            },
+            onDismiss = { showDeviceConfigDialog = false },
         )
     }
 }
@@ -351,37 +436,97 @@ private fun LocalVisionInferenceRows(
         )
     }
 
+    val displayModels = remember(inference.models) {
+        inference.models.filter { it.shouldDisplay }
+    }
+    val installedCount = remember(displayModels) { displayModels.count { it.isInstalled } }
+    val switchableCount = remember(displayModels) { displayModels.count { it.isSwitchable } }
+    var precisionExpanded by rememberSaveable { mutableStateOf(false) }
+    val precisionRevealToken = anchorRevealToken(SettingAnchors.AI_INFERENCE_PRECISION)
+    LaunchedEffect(precisionRevealToken) {
+        if (precisionRevealToken != null) {
+            precisionExpanded = true
+        }
+    }
+
     SettingSearchTarget(SettingAnchors.AI_INFERENCE_PRECISION) {
         MaaSettingRow(
             title = stringResource(R.string.settings_ai_precision_section),
             icon = Icons.Outlined.Tune,
-            description = stringResource(R.string.settings_ai_inference_desc),
-            enabled = !locked,
+            description = stringResource(
+                R.string.settings_ai_precision_collapsed_summary,
+                installedCount,
+                displayModels.size,
+                switchableCount,
+            ),
+            enabled = true,
+            footerInset = false,
+            onClick = { precisionExpanded = !precisionExpanded },
+            trailing = { MaaExpandChevron(expanded = precisionExpanded) },
             footer = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                AnimatedVisibility(
+                    visible = precisionExpanded,
+                    enter = CardExpand,
+                    exit = CardCollapse,
                 ) {
-                    inference.models.filter { it.shouldDisplay }.forEach { item ->
-                        ModelPrecisionEntryRow(
-                            item = item,
-                            locked = locked,
-                            onSelectPrecision = { precision ->
-                                onSettingsIntent(
-                                    SettingsIntent.SetModelPrecision(
-                                        modelId = item.modelId,
-                                        precision = precision,
-                                        configurationLocked = locked,
-                                    ),
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val wideColumns = maxWidth >= 460.dp
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = MaaDesignTokens.Spacing.xs),
+                            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_ai_inference_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (wideColumns && displayModels.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_ai_precision_column_model),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(0.52f),
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.settings_ai_precision_column_precision),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.weight(0.48f),
+                                    )
+                                }
+                            }
+                            displayModels.forEach { item ->
+                                ModelPrecisionEntryCard(
+                                    item = item,
+                                    wideColumns = wideColumns,
+                                    locked = locked,
+                                    onSelectPrecision = { precision ->
+                                        onSettingsIntent(
+                                            SettingsIntent.SetModelPrecision(
+                                                modelId = item.modelId,
+                                                precision = precision,
+                                                configurationLocked = locked,
+                                            ),
+                                        )
+                                    },
                                 )
-                            },
-                        )
+                            }
+                            Text(
+                                text = stringResource(R.string.settings_ai_model_ocr_managed),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                    Text(
-                        text = stringResource(R.string.settings_ai_model_ocr_managed),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             },
         )
@@ -389,62 +534,215 @@ private fun LocalVisionInferenceRows(
 }
 
 @Composable
-private fun ModelPrecisionEntryRow(
+private fun ModelPrecisionEntryCard(
     item: ModelPrecisionItemUiState,
+    wideColumns: Boolean,
     locked: Boolean,
     onSelectPrecision: (ModelPrecision) -> Unit,
 ) {
+    val colorScheme = MaterialTheme.colorScheme
+    val isDark = colorScheme.surface.luminance() < 0.5f
+    val dividerColor = colorScheme.onSurfaceVariant.copy(alpha = if (isDark) 0.22f else 0.16f)
     val labelRes = when (item.modelId) {
         AiModelIds.COASTAL_SEG -> R.string.settings_ai_model_coastal_seg
         AiModelIds.FISH_DET -> R.string.settings_ai_model_fish_det
         AiModelIds.RETICLE_CLS -> R.string.settings_ai_model_reticle_cls
-        else -> R.string.settings_ai_inference_title
+        else -> null
+    }
+    val rawTitle = labelRes?.let { stringResource(it) } ?: item.modelId
+    val cleanTitle = remember(rawTitle, item.modelId) {
+        stripTrailingModelIdSuffix(rawTitle, item.modelId)
     }
     val textAlpha = if (locked) MaaDesignTokens.Alpha.disabledContent else 1f
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+    val cardShape = RoundedCornerShape(MaaTheme.style.radii.inner)
+
+    val soleOrEffective = item.effectivePrecision ?: item.availablePrecisions.firstOrNull()
+    val statusBadgeText = when {
+        !item.isInstalled -> stringResource(R.string.settings_ai_precision_absent_badge)
+        item.isSwitchable && soleOrEffective != null ->
+            stringResource(R.string.settings_ai_precision_effective_badge, precisionLabel(soleOrEffective))
+        soleOrEffective != null ->
+            stringResource(R.string.settings_ai_precision_fixed_badge, precisionLabel(soleOrEffective))
+        else -> stringResource(R.string.settings_ai_precision_absent_badge)
+    }
+    val statusBadgeTone = when {
+        !item.isInstalled -> MaaTheme.palette.neutral
+        item.isSwitchable -> MaaTheme.palette.info
+        else -> MaaTheme.palette.success
+    }
+
+    Surface(
+        shape = cardShape,
+        color = colorScheme.surfaceContainerLow,
+        border = cardBorderOf(colorScheme, MaaTheme.style),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(cardShape),
     ) {
-        Text(
-            text = stringResource(labelRes),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = textAlpha),
-        )
-        when {
-            !item.isInstalled -> {
-                Text(
-                    text = stringResource(R.string.settings_ai_precision_absent),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
-                )
+        if (wideColumns) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(0.52f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = cleanTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colorScheme.onSurface.copy(alpha = textAlpha),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ModelIdMonospaceTag(modelId = item.modelId)
+                        MaaToneBadge(text = statusBadgeText, tone = statusBadgeTone)
+                    }
+                    if (item.fallbackNotice) {
+                        Text(
+                            text = stringResource(R.string.settings_ai_precision_fallback_notice),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.tertiary.copy(alpha = textAlpha),
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier.weight(0.48f),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    when {
+                        !item.isInstalled -> Text(
+                            text = stringResource(R.string.settings_ai_precision_absent_short),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
+                            textAlign = TextAlign.End,
+                        )
+                        item.isSwitchable -> {
+                            val options = item.availablePrecisions.map { p -> p to precisionLabel(p) }
+                            val selected = item.effectivePrecision ?: item.availablePrecisions.first()
+                            MaaSingleChoiceFlow(
+                                options = options,
+                                selected = selected,
+                                enabled = !locked,
+                                onSelect = onSelectPrecision,
+                            )
+                        }
+                        soleOrEffective != null -> Text(
+                            text = stringResource(
+                                R.string.settings_ai_precision_fixed_short,
+                                precisionLabel(soleOrEffective),
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
+                            textAlign = TextAlign.End,
+                        )
+                    }
+                }
             }
-            item.isSwitchable -> {
-                val options = item.availablePrecisions.map { p -> p to precisionLabel(p) }
-                val selected = item.effectivePrecision ?: item.availablePrecisions.first()
-                MaaSingleChoiceFlow(
-                    options = options,
-                    selected = selected,
-                    enabled = !locked,
-                    onSelect = onSelectPrecision,
-                )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = cleanTitle,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                            color = colorScheme.onSurface.copy(alpha = textAlpha),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        ModelIdMonospaceTag(modelId = item.modelId)
+                    }
+                    MaaToneBadge(text = statusBadgeText, tone = statusBadgeTone)
+                }
+
+                when {
+                    !item.isInstalled -> Text(
+                        text = stringResource(R.string.settings_ai_precision_absent),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
+                    )
+                    item.isSwitchable -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(0.5.dp)
+                                .background(dividerColor),
+                        )
+                        val options = item.availablePrecisions.map { p -> p to precisionLabel(p) }
+                        val selected = item.effectivePrecision ?: item.availablePrecisions.first()
+                        MaaSingleChoiceFlow(
+                            options = options,
+                            selected = selected,
+                            enabled = !locked,
+                            onSelect = onSelectPrecision,
+                        )
+                    }
+                    soleOrEffective != null -> Text(
+                        text = stringResource(
+                            R.string.settings_ai_precision_single_variant,
+                            precisionLabel(soleOrEffective),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
+                    )
+                }
+
+                if (item.fallbackNotice) {
+                    Text(
+                        text = stringResource(R.string.settings_ai_precision_fallback_notice),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.tertiary.copy(alpha = textAlpha),
+                    )
+                }
             }
-            else -> {
-                val sole = item.effectivePrecision ?: item.availablePrecisions.first()
-                Text(
-                    text = stringResource(R.string.settings_ai_precision_single_variant, precisionLabel(sole)),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
-                )
-            }
-        }
-        if (item.fallbackNotice) {
-            Text(
-                text = stringResource(R.string.settings_ai_precision_fallback_notice),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.tertiary.copy(alpha = textAlpha),
-            )
         }
     }
+}
+
+@Composable
+private fun ModelIdMonospaceTag(modelId: String) {
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        modifier = Modifier
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = modelId,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private fun stripTrailingModelIdSuffix(rawTitle: String, modelId: String): String {
+    val pattern = Regex("\\s*[(\\uFF08]" + Regex.escape(modelId) + "[)\\uFF09]\\s*$")
+    return rawTitle.replace(pattern, "").trim().ifBlank { rawTitle }
 }
 
 @Composable

@@ -5,6 +5,7 @@ import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.privileged.RemoteAccessState
+import com.aliothmoon.maafw.runner.DeviceConfigReport
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.RunDurationLimit
 import com.aliothmoon.maafw.theme.UiScale
@@ -31,6 +32,8 @@ data class SettingsUiState(
     val thermalGuardEnabled: Boolean = true,
     val developerModeEnabled: Boolean = false,
     val inferenceSettings: InferenceSettingsUiState = InferenceSettingsUiState(),
+    val suppressDeviceConfigWarning: Boolean = false,
+    val deviceConfigReport: DeviceConfigReport? = null,
 )
 
 /** 单个受管本地视觉模型在设置页的展示态（严格基于已安装资源包 + overrides/ 动态扫描结果）。 */
@@ -155,6 +158,8 @@ sealed interface SettingsIntent {
         val configurationLocked: Boolean = false,
     ) : SettingsIntent
     data object RefreshAiModelVariants : SettingsIntent
+    data class SetSuppressDeviceConfigWarning(val suppress: Boolean) : SettingsIntent
+    data object RefreshDeviceConfigReport : SettingsIntent
     data object CheckUpdate : SettingsIntent
     data object DownloadUpdate : SettingsIntent
     data object CancelDownload : SettingsIntent

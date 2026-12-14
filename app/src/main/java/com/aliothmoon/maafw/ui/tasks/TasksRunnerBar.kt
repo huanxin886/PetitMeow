@@ -103,6 +103,7 @@ internal fun RunnerToggleButton(
                     surface = TaskSurface.InApp,
                     acknowledged = pending?.acknowledged.orEmpty(),
                     startFromInstanceId = pending?.startFromInstanceId,
+                    bypassDeviceConfigWarning = pending?.bypassDeviceConfigWarning ?: true,
                 ),
             )
         } else {

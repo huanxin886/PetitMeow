@@ -68,6 +68,7 @@ import com.aliothmoon.maafw.runner.RunPlanResult
 import com.aliothmoon.maafw.runner.RunLauncher
 import com.aliothmoon.maafw.runner.RunTrigger
 import com.aliothmoon.maafw.runner.ConfirmToken
+import com.aliothmoon.maafw.runner.DeviceConfigProbe
 import com.aliothmoon.maafw.runner.RunLogRecorder
 import com.aliothmoon.maafw.runner.RunnerCommandResult
 import com.aliothmoon.maafw.runner.RunnerPort
@@ -105,6 +106,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import timber.log.Timber
 import java.io.File
@@ -167,6 +169,8 @@ class SessionViewModel(
     private val piInstall: PiInstallCoordinator,
     /** URL 形态的 welcome 要先拉正文才知道看没看过 */
     private val welcomeResolver: WelcomeResolver,
+    /** 启动前本机配置四档探测；单测未显式传入时默认高配放行 */
+    private val deviceConfigProbe: DeviceConfigProbe = DeviceConfigProbe.OPTIMAL_DEFAULT,
 ) : ViewModel() {
 
     /**
@@ -232,6 +236,9 @@ class SessionViewModel(
     private val pendingScreenCaptureStart = MutableStateFlow<PendingScreenCaptureStart?>(null)
     private val screenCaptureRequestSeq = AtomicLong(0L)
 
+    /** 启动任务前检测到 UNUSABLE / MAY_HAVE_ISSUES 时的拦截提示态 */
+    private val pendingDeviceConfigWarning = MutableStateFlow<DeviceConfigWarningUiState?>(null)
+
     val uiState: StateFlow<SessionUiState> = combine(
         projectRepository.state,
         configurationStore.data,
@@ -257,6 +264,9 @@ class SessionViewModel(
         }
         .combine(pendingScreenCaptureStart) { base, capture ->
             base.copy(pendingScreenCaptureStart = capture)
+        }
+        .combine(pendingDeviceConfigWarning) { base, warning ->
+            base.copy(pendingDeviceConfigWarning = warning)
         }
         .stateIn(
             scope = viewModelScope,
@@ -871,6 +881,10 @@ class SessionViewModel(
             }
 
             is SessionIntent.Start -> launchStart(intent)
+            is SessionIntent.ConfirmDeviceConfigWarning -> confirmDeviceConfigWarning(intent.suppressFutureWarnings)
+            SessionIntent.DismissDeviceConfigWarning -> {
+                pendingDeviceConfigWarning.value = null
+            }
             SessionIntent.Stop -> stop()
 
             // 不走 guarded：预览与配置写入无关，运行中反而更需要它
@@ -1195,7 +1209,30 @@ class SessionViewModel(
      */
     private fun launchStart(intent: SessionIntent.Start) {
         if (startJob?.isActive == true) return
-        startJob = viewModelScope.launch { start(intent.surface, intent.acknowledged, intent.startFromInstanceId) }
+        startJob = viewModelScope.launch {
+            start(
+                surface = intent.surface,
+                acknowledged = intent.acknowledged,
+                startFromInstanceId = intent.startFromInstanceId,
+                bypassDeviceConfigWarning = intent.bypassDeviceConfigWarning,
+            )
+        }
+    }
+
+    private suspend fun confirmDeviceConfigWarning(suppressFutureWarnings: Boolean) {
+        val pending = pendingDeviceConfigWarning.value ?: return
+        pendingDeviceConfigWarning.value = null
+        if (suppressFutureWarnings) {
+            appSettings.setSuppressDeviceConfigWarning(true)
+        }
+        launchStart(
+            SessionIntent.Start(
+                surface = pending.surface,
+                acknowledged = pending.acknowledged,
+                startFromInstanceId = pending.startFromInstanceId,
+                bypassDeviceConfigWarning = true,
+            ),
+        )
     }
 
     /**
@@ -1208,7 +1245,33 @@ class SessionViewModel(
      * 4. Root / Shizuku 若检测到目标游戏仍在后台虚拟屏存活，先无损热迁回 Display #0（失败安全降级）再开跑。
      * 定时触发的前台防打扰护栏仍由 ForegroundModePrecheck 守住。
      */
-    private suspend fun start(surface: TaskSurface, acknowledged: Set<ConfirmToken>, startFromInstanceId: String?) {
+    private suspend fun start(
+        surface: TaskSurface,
+        acknowledged: Set<ConfirmToken>,
+        startFromInstanceId: String?,
+        bypassDeviceConfigWarning: Boolean = false,
+    ) {
+        // 启动前硬件与运行环境风险拦截：仅对手动 UI 入口生效（天然豁免定时调度与本地 MCP）；
+        // 排在悬浮窗拉起与主屏迁移之前，用户点取消时零副作用。
+        val projectReady = projectRepository.state.value is ProjectState.Ready
+        val runnerBusy = runnerPort.state.value.phase.isBusy
+        if (projectReady && !runnerBusy && !bypassDeviceConfigWarning && !appSettings.suppressDeviceConfigWarning.value) {
+            val report = withContext(MaaDispatchers.IO) {
+                runCatching { deviceConfigProbe.inspect() }
+                    .onFailure { Timber.w(it, "pre-start device config probe failed") }
+                    .getOrNull()
+            }
+            if (report != null && report.requiresPreStartWarning) {
+                pendingDeviceConfigWarning.value = DeviceConfigWarningUiState(
+                    report = report,
+                    surface = surface,
+                    acknowledged = acknowledged,
+                    startFromInstanceId = startFromInstanceId,
+                )
+                return
+            }
+        }
+
         val effectiveMode = effectiveRunMode()
         val backend = permissionGateway.state.value.configuredBackend
         if (effectiveMode == RunMode.FOREGROUND) {
@@ -1230,6 +1293,7 @@ class SessionViewModel(
                             requestId = screenCaptureRequestSeq.incrementAndGet(),
                             acknowledged = acknowledged,
                             startFromInstanceId = startFromInstanceId,
+                            bypassDeviceConfigWarning = true,
                         )
                         emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.foreground_screen_capture_required)))
                         return

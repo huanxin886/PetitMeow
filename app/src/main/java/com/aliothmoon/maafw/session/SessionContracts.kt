@@ -30,6 +30,7 @@ import com.aliothmoon.maafw.privileged.SystemPermissionState
 import com.aliothmoon.maafw.project.PiInstallState
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.ConfirmToken
+import com.aliothmoon.maafw.runner.DeviceConfigReport
 import com.aliothmoon.maafw.runner.DisplayResolution
 import com.aliothmoon.maafw.runner.PatrolRunSummary
 import com.aliothmoon.maafw.runner.ResolutionPreset
@@ -100,6 +101,8 @@ data class SessionUiState(
     val pendingForegroundSwitchDialog: ForegroundSwitchDialogState? = null,
     /** 无障碍前台起跑缺 MediaProjection 时通知任务页拉起录屏授权弹窗并在授权后自动续跑 */
     val pendingScreenCaptureStart: PendingScreenCaptureStart? = null,
+    /** 启动任务前检测到本机配置为 UNUSABLE / MAY_HAVE_ISSUES 时的拦截提示态（非空即展示） */
+    val pendingDeviceConfigWarning: DeviceConfigWarningUiState? = null,
 ) {
     val remoteAccessGranted: Boolean
         get() = remoteAccess.isGranted(remoteAccess.configuredBackend)
@@ -188,6 +191,15 @@ data class ForegroundSwitchDialogState(
 /** 无障碍模式在任务页一键前台起跑缺录屏授权时的待续跑上下文 */
 data class PendingScreenCaptureStart(
     val requestId: Long,
+    val acknowledged: Set<ConfirmToken> = emptySet(),
+    val startFromInstanceId: String? = null,
+    val bypassDeviceConfigWarning: Boolean = true,
+)
+
+/** 启动任务前本机配置风险警告弹窗 / 悬浮面板内嵌遮罩卡载荷 */
+data class DeviceConfigWarningUiState(
+    val report: DeviceConfigReport,
+    val surface: TaskSurface,
     val acknowledged: Set<ConfirmToken> = emptySet(),
     val startFromInstanceId: String? = null,
 )
@@ -375,7 +387,12 @@ sealed interface SessionIntent {
         val surface: TaskSurface = TaskSurface.InApp,
         val acknowledged: Set<ConfirmToken> = emptySet(),
         val startFromInstanceId: String? = null,
+        val bypassDeviceConfigWarning: Boolean = false,
     ) : SessionIntent
+    /** 用户在启动前本机配置风险提示中点击「仍然启动」，按需持久化「永不提示」并放行续跑 */
+    data class ConfirmDeviceConfigWarning(val suppressFutureWarnings: Boolean) : SessionIntent
+    /** 用户在启动前本机配置风险提示中点击「取消」，不持久化任何勾选状态 */
+    data object DismissDeviceConfigWarning : SessionIntent
     data object Stop : SessionIntent
 
     /**

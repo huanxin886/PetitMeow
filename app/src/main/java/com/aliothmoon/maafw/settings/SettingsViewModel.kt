@@ -14,6 +14,8 @@ import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.CpuInferenceBounds
 import com.aliothmoon.maafw.runner.CpuTopologyProbe
+import com.aliothmoon.maafw.runner.DeviceConfigProbe
+import com.aliothmoon.maafw.runner.DeviceConfigReport
 import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.ModelVariantScanner
 import com.aliothmoon.maafw.runner.ScannedModelVariants
@@ -79,12 +81,14 @@ class SettingsViewModel(
     private val cpuBoundsProvider: () -> CpuInferenceBounds = { CpuTopologyProbe.detectBounds() },
     private val modelVariantsScanner: () -> List<ScannedModelVariants> = { emptyList() },
     private val isConfigurationLocked: () -> Boolean = { false },
+    private val deviceConfigProbe: DeviceConfigProbe? = null,
     private val ioDispatcher: CoroutineDispatcher = MaaDispatchers.IO,
 ) : ViewModel() {
 
     private val updateOperation = MutableStateFlow(UpdatePanelState())
     private val cpuBounds: CpuInferenceBounds by lazy { cpuBoundsProvider() }
     private val scannedModelVariants = MutableStateFlow<List<ScannedModelVariants>?>(null)
+    private val deviceConfigReport = MutableStateFlow<DeviceConfigReport?>(null)
 
     private val effectChannel = Channel<SettingsEffect>(Channel.BUFFERED)
     val effects: Flow<SettingsEffect> = effectChannel.receiveAsFlow()
@@ -109,9 +113,19 @@ class SettingsViewModel(
         // 资源包首次就绪、热导入或重装完成后自动重扫描模型变体，确保 UI 与实际文件实时自洽。
         viewModelScope.launch {
             refreshAiModelVariants()
+            refreshDeviceConfigReport()
             projectRepository.state
                 .filterIsInstance<ProjectState.Ready>()
-                .collect { refreshAiModelVariants() }
+                .collect {
+                    refreshAiModelVariants()
+                    refreshDeviceConfigReport()
+                }
+        }
+        // 控制后端切换或权限状态更新后刷新本机配置评估徽章
+        viewModelScope.launch {
+            permissionGateway.state
+                .drop(1)
+                .collect { refreshDeviceConfigReport() }
         }
     }
 
@@ -203,6 +217,10 @@ class SettingsViewModel(
         base.copy(developerModeEnabled = devMode)
     }.combine(inferencePanel) { base, inference ->
         base.copy(inferenceSettings = inference)
+    }.combine(appSettings.suppressDeviceConfigWarning) { base, suppress ->
+        base.copy(suppressDeviceConfigWarning = suppress)
+    }.combine(deviceConfigReport) { base, report ->
+        base.copy(deviceConfigReport = report)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -302,6 +320,18 @@ class SettingsViewModel(
 
             SettingsIntent.RefreshAiModelVariants -> viewModelScope.launch {
                 refreshAiModelVariants()
+                refreshDeviceConfigReport()
+            }
+
+            is SettingsIntent.SetSuppressDeviceConfigWarning -> viewModelScope.launch {
+                appSettings.setSuppressDeviceConfigWarning(intent.suppress)
+                if (!intent.suppress) {
+                    effectChannel.send(SettingsEffect.ShowMessage(uiTextOf(R.string.device_check_warning_restored)))
+                }
+            }
+
+            SettingsIntent.RefreshDeviceConfigReport -> viewModelScope.launch {
+                refreshDeviceConfigReport()
             }
 
             SettingsIntent.CheckUpdate -> viewModelScope.launch { checkUpdate() }
@@ -580,6 +610,18 @@ class SettingsViewModel(
     private fun mirrorchyanRid(metadata: ProjectMetadata?): String? =
         buildMirrorchyanRid.trim().takeIf(String::isNotBlank)
             ?: metadata?.mirrorchyanRid?.trim()?.takeIf(String::isNotBlank)
+
+    private suspend fun refreshDeviceConfigReport() {
+        val probe = deviceConfigProbe ?: return
+        val report = withContext(ioDispatcher) {
+            runCatching { probe.inspect() }
+                .onFailure { Timber.w(it, "device config probe failed") }
+                .getOrNull()
+        }
+        if (report != null) {
+            deviceConfigReport.value = report
+        }
+    }
 
     private fun projectMetadata(): ProjectMetadata? =
         (projectRepository.state.value as? ProjectState.Ready)?.definition?.metadata

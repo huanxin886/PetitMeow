@@ -61,6 +61,7 @@ val viewModelModule = module {
                 if (piRoot != null) ModelVariantScanner.scanAll(piRoot) else emptyList()
             },
             isConfigurationLocked = { runnerPort.state.value.phase.isBusy },
+            deviceConfigProbe = get(),
         )
     }
 }
