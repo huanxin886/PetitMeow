@@ -929,14 +929,31 @@ PETIT_TEST(V11DualModelParallel2Plus2AndRealOnnxBenchmark) {
 }
 
 // 6. 回归：coastal_micro_runner 多角度复核调用 detect_fish_shadows 必须透传 fish_onnx，
-//    严禁漏传第 9 参导致误退化调用旧 INeuralDetectProvider (fish_n_640.onnx)。
-PETIT_TEST(V11CoastalMicroRunnerMultiAngleVerifyUsesFishDetOnnxNotLegacy) {
-    struct LegacyNnSpy final : public petit::INeuralDetectProvider {
+//    严禁漏传导致误退化调用离线测试替身 FishDetector。
+PETIT_TEST(V11CoastalMicroRunnerMultiAngleVerifyUsesFishDetOnnxNotFallback) {
+    struct FallbackFishSpyEngine final : public petit::IFishInferenceEngine {
         int calls = 0;
-        bool is_available() const override { return true; }
-        std::vector<petit::FishDetection> detect_fish(const petit::ImageView&, const petit::Rect&, double) override {
+        bool is_loaded() const override { return true; }
+        petit::Result<petit::RawYoloTensor> run(const std::vector<float>&, int input_w, int input_h) override {
             ++calls;
-            return {{860.0, 340.0, 920.0, 380.0, 0.92, 0}};
+            // 1280x720 -> 640x360 letterbox (scale=0.5, pad_x=0, pad_y=140)
+            const double scale = std::min(static_cast<double>(input_w) / 1280.0,
+                                          static_cast<double>(input_h) / 720.0);
+            const double pad_x = static_cast<double>((input_w - static_cast<int>(std::lround(1280.0 * scale))) / 2);
+            const double pad_y = static_cast<double>((input_h - static_cast<int>(std::lround(720.0 * scale))) / 2);
+            petit::RawYoloTensor t{};
+            t.dim0 = 1;
+            t.dim1 = 1;
+            t.dim2 = 6;
+            t.data = {
+                static_cast<float>(860.0 * scale + pad_x),
+                static_cast<float>(340.0 * scale + pad_y),
+                static_cast<float>(920.0 * scale + pad_x),
+                static_cast<float>(380.0 * scale + pad_y),
+                0.92f,
+                0.0f,
+            };
+            return petit::Result<petit::RawYoloTensor>::success(std::move(t));
         }
     };
 
@@ -954,18 +971,19 @@ PETIT_TEST(V11CoastalMicroRunnerMultiAngleVerifyUsesFishDetOnnxNotLegacy) {
     // 构造右海鱼影场景：x>=560 为纯深蓝海面，鱼位于 (900, 360) 落在可抛范围内。
     const petit::Image scene = make_coastal_fish_scene_1280x720({{900, 360}}, false, false);
     petit::CoordMapper mapper(1280, 720);
-    LegacyNnSpy legacy_spy;
+    auto spy_engine = std::make_shared<FallbackFishSpyEngine>();
+    petit::FishDetector fallback_detector(spy_engine);
 
-    // 6a. 反证基线：若像修复前漏传第 9 参 (fish_onnx=nullptr)，detect_fish_shadows 必会误触旧 nn_detect！
-    const auto old_bug_fish = petit::detect_fish_shadows(
-        scene.view(), mapper, nullptr, &legacy_spy, nullptr, true, std::nullopt, "all", nullptr);
-    EXPECT_TRUE(!old_bug_fish.empty());
-    EXPECT_TRUE(legacy_spy.calls >= 1);
-    legacy_spy.calls = 0;
+    // 6a. 反证基线：若漏传 fish_onnx=nullptr，detect_fish_shadows 会回退触发离线 fallback_detector！
+    const auto fallback_fish = petit::detect_fish_shadows(
+        scene.view(), mapper, nullptr, &fallback_detector, true, std::nullopt, "all", nullptr);
+    EXPECT_TRUE(!fallback_fish.empty());
+    EXPECT_TRUE(spy_engine->calls >= 1);
+    spy_engine->calls = 0;
 
     // 6b. 正证回归：run_coastal_micro_slice 第 1 tick 锁右海，第 2 tick 进入 MultiAngleFishVerifier
     //     多角度复核循环（含 WaitAndCaptureSettle + YawTowardOceanAndCapture）；
-    //     全程均应命中 fish_det.onnx，0 次误触旧 nn_detect！
+    //     全程均应命中 fish_det.onnx，0 次回退到 fallback_detector！
     V11ScriptFrames frames([&](int) { return scene.clone(); });
     V11NoopTouch touch_hw;
     petit::TouchGuard touch(touch_hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
@@ -977,7 +995,7 @@ PETIT_TEST(V11CoastalMicroRunnerMultiAngleVerifyUsesFishDetOnnxNotLegacy) {
     ctx.clock = &clock;
     ctx.mapper = &mapper;
     ctx.coastal_ai = &bundle;
-    ctx.nn_detect = &legacy_spy;
+    ctx.fish_detector = &fallback_detector;
 
     petit::coastal::CoastalMicroConfig cfg{};
     cfg.mode = petit::coastal::CoastalMicroMode::FishingSlice;
@@ -992,7 +1010,7 @@ PETIT_TEST(V11CoastalMicroRunnerMultiAngleVerifyUsesFishDetOnnxNotLegacy) {
     EXPECT_TRUE(res.ok);
     // 确认确实进入了 MultiAngleFishVerifier 多角度复核（初检帧 + 至少 2 帧复核抓图）
     EXPECT_TRUE(frames.idx >= 4);
-    EXPECT_EQ(legacy_spy.calls, 0);
+    EXPECT_EQ(spy_engine->calls, 0);
 }
 
 // 7. 回归：单核预算（budget == 1，如 4/6/8 核设备 ≤20% 硬上限）禁止双模型并发，

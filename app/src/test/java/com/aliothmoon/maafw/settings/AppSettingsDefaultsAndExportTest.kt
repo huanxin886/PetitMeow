@@ -18,7 +18,6 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("auto", defaults.aiPrecisionCoastalSeg)
         assertEquals("auto", defaults.aiPrecisionFishDet)
         assertEquals("auto", defaults.aiPrecisionReticleCls)
-        assertEquals("auto", defaults.aiPrecisionFishLegacy)
     }
 
     @Test
@@ -32,7 +31,6 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(AppSettingsSchema.aiPrecisionCoastalSeg.name in portableKeys)
         assertFalse(AppSettingsSchema.aiPrecisionFishDet.name in portableKeys)
         assertFalse(AppSettingsSchema.aiPrecisionReticleCls.name in portableKeys)
-        assertFalse(AppSettingsSchema.aiPrecisionFishLegacy.name in portableKeys)
     }
 
     @Test

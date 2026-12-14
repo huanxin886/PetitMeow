@@ -398,7 +398,6 @@ private fun ModelPrecisionEntryRow(
         AiModelIds.COASTAL_SEG -> R.string.settings_ai_model_coastal_seg
         AiModelIds.FISH_DET -> R.string.settings_ai_model_fish_det
         AiModelIds.RETICLE_CLS -> R.string.settings_ai_model_reticle_cls
-        AiModelIds.FISH_LEGACY -> R.string.settings_ai_model_fish_legacy
         else -> R.string.settings_ai_inference_title
     }
     val textAlpha = if (locked) MaaDesignTokens.Alpha.disabledContent else 1f

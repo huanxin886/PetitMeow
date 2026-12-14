@@ -119,13 +119,11 @@ class SettingsViewModel(
         appSettings.aiPrecisionCoastalSeg,
         appSettings.aiPrecisionFishDet,
         appSettings.aiPrecisionReticleCls,
-        appSettings.aiPrecisionFishLegacy,
-    ) { coastalSeg, fishDet, reticleCls, fishLegacy ->
+    ) { coastalSeg, fishDet, reticleCls ->
         mapOf(
             AiModelIds.COASTAL_SEG to coastalSeg,
             AiModelIds.FISH_DET to fishDet,
             AiModelIds.RETICLE_CLS to reticleCls,
-            AiModelIds.FISH_LEGACY to fishLegacy,
         )
     }
 

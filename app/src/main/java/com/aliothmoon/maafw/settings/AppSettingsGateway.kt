@@ -137,8 +137,6 @@ interface AppSettingsGateway {
         get() = DEFAULT_AI_PRECISION_FLOW
     val aiPrecisionReticleCls: StateFlow<ModelPrecision>
         get() = DEFAULT_AI_PRECISION_FLOW
-    val aiPrecisionFishLegacy: StateFlow<ModelPrecision>
-        get() = DEFAULT_AI_PRECISION_FLOW
 
     suspend fun setAiModelPrecision(modelId: String, precision: ModelPrecision) = Unit
 
@@ -146,7 +144,6 @@ interface AppSettingsGateway {
         AiModelIds.COASTAL_SEG to aiPrecisionCoastalSeg.value,
         AiModelIds.FISH_DET to aiPrecisionFishDet.value,
         AiModelIds.RETICLE_CLS to aiPrecisionReticleCls.value,
-        AiModelIds.FISH_LEGACY to aiPrecisionFishLegacy.value,
     )
 
     companion object {

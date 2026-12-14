@@ -64,15 +64,37 @@ public:
     }
 };
 
-class MockNeuralFish final : public petit::INeuralDetectProvider {
+class MockFishEngine final : public petit::IFishInferenceEngine {
 public:
     bool avail = true;
     int calls = 0;
+    int src_w = 1280;
+    int src_h = 720;
     std::vector<petit::FishDetection> next_dets;
-    bool is_available() const override { return avail; }
-    std::vector<petit::FishDetection> detect_fish(const petit::ImageView&, const petit::Rect&, double) override {
+
+    bool is_loaded() const override { return avail; }
+    petit::Result<petit::RawYoloTensor> run(const std::vector<float>&, int input_w, int input_h) override {
         ++calls;
-        return next_dets;
+        const double scale = std::min(static_cast<double>(input_w) / static_cast<double>(src_w),
+                                      static_cast<double>(input_h) / static_cast<double>(src_h));
+        const int rw = std::max(1, static_cast<int>(std::lround(src_w * scale)));
+        const int rh = std::max(1, static_cast<int>(std::lround(src_h * scale)));
+        const double pad_x = static_cast<double>((input_w - rw) / 2);
+        const double pad_y = static_cast<double>((input_h - rh) / 2);
+        petit::RawYoloTensor t{};
+        t.dim0 = 1;
+        t.dim1 = static_cast<int>(next_dets.size());
+        t.dim2 = 6;
+        t.data.reserve(next_dets.size() * 6u);
+        for (const auto& d : next_dets) {
+            t.data.push_back(static_cast<float>(d.x1 * scale + pad_x));
+            t.data.push_back(static_cast<float>(d.y1 * scale + pad_y));
+            t.data.push_back(static_cast<float>(d.x2 * scale + pad_x));
+            t.data.push_back(static_cast<float>(d.y2 * scale + pad_y));
+            t.data.push_back(static_cast<float>(d.score));
+            t.data.push_back(static_cast<float>(d.class_id));
+        }
+        return petit::Result<petit::RawYoloTensor>::success(std::move(t));
     }
 };
 
@@ -267,16 +289,6 @@ PETIT_TEST(VirtualJoystickMultitouchAndAccessibilityDowngrade) {
 }
 
 PETIT_TEST(OrtFishEngineDetailParsingFusionAndGracefulDegrade) {
-    const std::string detail =
-        R"({"all":[{"cls_index":0,"label":"fish","score":0.84,"box":[300,260,40,28]},{"cls_index":1,"label":"other","score":0.95,"box":[100,100,20,20]},{"cls_index":0,"label":"fish","score":0.20,"box":[400,260,30,20]}]})";
-    const auto parsed = petit::parse_maa_nn_detect_detail(detail, 0.38, 0);
-    EXPECT_EQ(parsed.size(), std::size_t{1});
-    EXPECT_NEAR(parsed[0].score, 0.84, 1e-6);
-    EXPECT_NEAR(parsed[0].x2, 340.0, 1e-6);
-
-    const std::string param = petit::build_maa_nn_detect_param({32, 92, 1216, 493}, "fishing/fish_n_640.onnx", 0.40, 0);
-    EXPECT_TRUE(param.find("fishing/fish_n_640.onnx") != std::string::npos);
-
     petit::CoordMapper mapper(1280, 720);
     petit::Image frame(1280, 720, 3);
     frame.fill_bgr(200, 110, 20);
@@ -286,22 +298,23 @@ PETIT_TEST(OrtFishEngineDetailParsingFusionAndGracefulDegrade) {
     }
 
     // 无引擎时优雅降级返回空列表。
-    EXPECT_TRUE(petit::detect_fish_onnx_fused(frame.view(), mapper, nullptr, nullptr).empty());
+    EXPECT_TRUE(petit::detect_fish_onnx_fused(frame.view(), mapper, nullptr).empty());
 
     // 动态探测不存在的库也不应崩溃。
     const auto probe = petit::probe_onnxruntime_library("nonexistent_ort_xyz.so");
     EXPECT_FALSE(probe.loaded);
 
-    MockNeuralFish nn;
-    nn.next_dets = {
+    auto mock_engine = std::make_shared<MockFishEngine>();
+    mock_engine->next_dets = {
         {300, 260, 345, 290, 0.88, 0}, // 水内有效
         {950, 260, 995, 290, 0.92, 0}, // 陆地外应被水域掩膜过滤
         {500, 300, 540, 330, 0.86, 0}, // 命中 exclude_xy 椭圆应被排除
     };
+    petit::FishDetector det(mock_engine);
     petit::FishOnnxFusionOptions opts{};
     opts.water_mask = water.view();
     opts.exclude_xy = petit::Point{520, 315};
-    const auto fused = petit::detect_fish_onnx_fused(frame.view(), mapper, &nn, nullptr, opts);
+    const auto fused = petit::detect_fish_onnx_fused(frame.view(), mapper, &det, opts);
     EXPECT_EQ(fused.size(), std::size_t{1});
     EXPECT_EQ(fused[0].center(), (petit::Point{323, 275}));
 }
@@ -390,7 +403,7 @@ PETIT_TEST(WaterVisionMultiLightingWithoutBG12HardLock) {
         img.fill_bgr(195, 125, 18); // 深海背景
         img.fill_rect_bgr({160, 150, 20, 12}, 135, 58, 12); // 暗鱼影 (H 更偏蓝，V/G 明显下跌)
         img.fill_rect_bgr({420, 160, 14, 10}, 60, 210, 235); // 金边鱼
-        const auto shadows = petit::detect_fish_shadows(img.view(), mapper, nullptr, nullptr, nullptr, false);
+        const auto shadows = petit::detect_fish_shadows(img.view(), mapper, nullptr, nullptr, false);
         bool saw_dark = false, saw_gold = false;
         for (const auto& s : shadows) {
             if (s.is_gold) saw_gold = true;

@@ -282,8 +282,8 @@ PETIT_TEST(ResourceResolverLayerPriorityAndTraversalGuard) {
     TempDir tmp("res");
     const fs::path res_img = (tmp.path / "resource/image/fishing/bite_icon.png").lexically_normal();
     const fs::path ov_img = (tmp.path / "overrides/images/fishing/bite_icon.png").lexically_normal();
-    const fs::path res_model = (tmp.path / "resource/model/fishing/fish_n_640.onnx").lexically_normal();
-    const fs::path ov_model = (tmp.path / "overrides/model/fishing/fish_n_640.onnx").lexically_normal();
+    const fs::path res_model = (tmp.path / "resource/model/detect/fishing/fish_det.onnx").lexically_normal();
+    const fs::path ov_model = (tmp.path / "overrides/model/detect/fishing/fish_det.onnx").lexically_normal();
     const fs::path res_preset = (tmp.path / "resource/presets/default.json").lexically_normal();
     const fs::path ov_prof = (tmp.path / "overrides/profiles/default.json").lexically_normal();
     write_text_file(res_img, "base");
@@ -292,14 +292,14 @@ PETIT_TEST(ResourceResolverLayerPriorityAndTraversalGuard) {
 
     petit::ResourceResolver rr(tmp.path / "resource", tmp.path / "overrides");
     EXPECT_EQ(rr.resolve_image("fishing/bite_icon.png").value(), res_img);
-    EXPECT_EQ(rr.resolve_model("fishing/fish_n_640.onnx").value(), res_model);
+    EXPECT_EQ(rr.resolve_model("detect/fishing/fish_det.onnx").value(), res_model);
     EXPECT_EQ(rr.resolve_profile("default.json").value(), res_preset);
 
     write_text_file(ov_img, "override");
     write_text_file(ov_model, "override_m");
     write_text_file(ov_prof, "{}");
     EXPECT_EQ(rr.resolve_image("fishing/bite_icon.png").value(), ov_img);
-    EXPECT_EQ(rr.resolve_model("fishing/fish_n_640.onnx").value(), ov_model);
+    EXPECT_EQ(rr.resolve_model("detect/fishing/fish_det.onnx").value(), ov_model);
     EXPECT_EQ(rr.resolve_profile("default.json").value(), ov_prof);
 
     // 路径穿越必须被拒绝。

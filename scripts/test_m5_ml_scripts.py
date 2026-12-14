@@ -394,7 +394,7 @@ class TrainPetitDetectorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             manifest_p = root / "manifest.json"
-            model_p = root / "fish_n_640.onnx"
+            model_p = root / "fish_det.onnx"
             payload = b"onnx-fake-binary-payload-v0.3"
             model_p.write_bytes(payload)
             expected_sha = hashlib.sha256(payload).hexdigest()
@@ -409,7 +409,7 @@ class TrainPetitDetectorTests(unittest.TestCase):
                         "sha256": "0" * 64,
                     },
                     {
-                        "path": "resource/model/detect/fishing/fish_n_640.onnx",
+                        "path": "resource/model/detect/fishing/fish_det.onnx",
                         "role": "fish_shadow_detector",
                         "size": 999,
                         "sha256": "f" * 64,
@@ -498,7 +498,7 @@ class TrainPetitDetectorTests(unittest.TestCase):
         self.assertAlmostEqual(decoded_u[0][1], 0.91, places=5)
         self.assertEqual(decoded_u[0][2], (300.0, 230.0, 340.0, 250.0))
 
-        # 旧版 3 类 fish_n_640 ([7, 8400]) 在默认 9 类 schema 下也必须自动转置为 [N, 7]。
+        # 3 类精简 YOLO ([7, 8400]) 在默认 9 类 schema 下也必须自动转置为 [N, 7]。
         mat_7x20 = [[0.0] * 20 for _ in range(7)]
         mat_7x20[0][5] = 200.0
         mat_7x20[1][5] = 180.0

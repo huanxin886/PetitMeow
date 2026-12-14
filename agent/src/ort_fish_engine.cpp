@@ -288,29 +288,6 @@ std::vector<MultiClassDetection> parse_maa_multiclass_detect_detail(
     return out;
 }
 
-std::vector<FishDetection> parse_maa_nn_detect_detail(std::string_view detail_json,
-                                                      double conf_threshold,
-                                                      int fish_class_id) {
-    const std::vector<int> allowed =
-        (fish_class_id >= 0) ? std::vector<int>{fish_class_id} : std::vector<int>{};
-    const auto multi = parse_maa_multiclass_detect_detail(detail_json, {}, allowed, conf_threshold);
-    std::vector<FishDetection> out;
-    out.reserve(multi.size());
-    for (const auto& m : multi) {
-        const double x1 = static_cast<double>(m.box.x);
-        const double y1 = static_cast<double>(m.box.y);
-        out.push_back(FishDetection{
-            x1,
-            y1,
-            x1 + static_cast<double>(m.box.w),
-            y1 + static_cast<double>(m.box.h),
-            static_cast<double>(m.score),
-            m.class_id,
-        });
-    }
-    return out;
-}
-
 std::string build_maa_multiclass_detect_param(
     std::string_view model_rel_path,
     const std::vector<std::string>& labels,
@@ -357,15 +334,6 @@ std::string build_maa_multiclass_detect_param(
         root.set("inference_ep", inference_ep_to_string(ep));
     }
     return root.dump();
-}
-
-std::string build_maa_nn_detect_param(const Rect& roi,
-                                      std::string_view model_rel_path,
-                                      double conf_threshold,
-                                      int expected_class,
-                                      InferenceEp ep) {
-    return build_maa_multiclass_detect_param(
-        model_rel_path, legacy_fish_label_list(), {expected_class}, conf_threshold, roi, ep);
 }
 
 OnnxModelDescriptor inspect_onnx_model_descriptor(const std::filesystem::path& model_path) {
@@ -459,15 +427,12 @@ OrtProbeInfo probe_onnxruntime_library(const char* lib_name) {
 
 std::vector<FishDetection> detect_fish_onnx_fused(const ImageView& frame,
                                                   const CoordMapper& mapper,
-                                                  INeuralDetectProvider* nn_provider,
                                                   const FishDetector* fallback_detector,
                                                   const FishOnnxFusionOptions& opts) {
     if (frame.empty() || frame.channels() < 3) {
         return {};
     }
-    const bool has_nn = (nn_provider != nullptr && nn_provider->is_available());
-    const bool has_fb = (fallback_detector != nullptr && fallback_detector->available());
-    if (!has_nn && !has_fb) {
+    if (fallback_detector == nullptr || !fallback_detector->available()) {
         return {};
     }
 
@@ -500,20 +465,14 @@ std::vector<FishDetection> detect_fish_onnx_fused(const ImageView& frame,
         input_view = prep_owned.view();
     }
 
-    const Rect roi = mapper.roi("fish_detect");
-    std::vector<FishDetection> raw;
-    if (has_nn) {
-        raw = nn_provider->detect_fish(input_view, roi, opts.conf_threshold);
-    } else if (has_fb) {
-        FishDetectOptions fopts{};
-        fopts.conf_threshold = opts.conf_threshold;
-        fopts.nms_iou = opts.nms_iou;
-        fopts.fish_class_id = opts.fish_class_id;
-        fopts.max_box_side_720 = opts.max_side_720;
-        fopts.min_box_area_720 = opts.min_area_720;
-        fopts.min_water_ratio = 0.0; // 下方统一用膨胀水域掩膜校验
-        raw = fallback_detector->detect(input_view, mapper, fopts);
-    }
+    FishDetectOptions fopts{};
+    fopts.conf_threshold = opts.conf_threshold;
+    fopts.nms_iou = opts.nms_iou;
+    fopts.fish_class_id = opts.fish_class_id;
+    fopts.max_box_side_720 = opts.max_side_720;
+    fopts.min_box_area_720 = opts.min_area_720;
+    fopts.min_water_ratio = 0.0; // 下方统一用膨胀水域掩膜校验
+    const std::vector<FishDetection> raw = fallback_detector->detect(input_view, mapper, fopts);
     if (raw.empty()) {
         return {};
     }

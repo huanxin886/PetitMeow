@@ -1112,7 +1112,9 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
     }
     detail::emit_info(ctx, "开始定点钓鱼：" + target_note + "，自动瞄准=" +
                                std::string(cfg.auto_aim ? "开" : "关") + "，ONNX=" +
-                               std::string((cfg.use_onnx && ctx.nn_detect != nullptr) ? "就绪" : "纯视觉") +
+                               std::string((cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
+                                               ? "就绪"
+                                               : "纯视觉") +
                                "，自动补食=" + std::string(cfg.auto_eat ? "开" : "关") +
                                (cfg.auto_claim_footprints ? " + 自动领足迹" : ""));
 
@@ -1473,12 +1475,12 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                 /*water_tol_px_720=*/6.0, /*strict_water_inside=*/false,
                                 /*bazaar_layout=*/false, /*player_y_720=*/410.0);
                         } else {
-                            shadows = detect_fish_shadows(fv, *ctx.mapper, nullptr, ctx.nn_detect,
+                            shadows = detect_fish_shadows(fv, *ctx.mapper, nullptr,
                                                           ctx.fish_detector, cfg.use_onnx,
                                                           std::nullopt, cfg.target_quality,
                                                           fish_ai, {});
                             if (shadows.empty()) {
-                                shadows = detect_river_fish_shadows(fv, *ctx.mapper, nullptr, ctx.nn_detect,
+                                shadows = detect_river_fish_shadows(fv, *ctx.mapper, nullptr,
                                                                     ctx.fish_detector, cfg.use_onnx,
                                                                     cfg.target_quality, fish_ai);
                             }
@@ -1486,17 +1488,17 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                     } else {
                         scene = segment_coastal_scene(fv, seg_ai, ctx.mapper);
                         if (scene.ocean.ocean_ratio >= 0.04) {
-                            shadows = detect_fish_shadows(fv, *ctx.mapper, &scene.ocean, ctx.nn_detect,
+                            shadows = detect_fish_shadows(fv, *ctx.mapper, &scene.ocean,
                                                           ctx.fish_detector, cfg.use_onnx,
                                                           std::nullopt, cfg.target_quality,
                                                           fish_ai, scene.pier_mask_small.view());
                         } else {
-                            shadows = detect_fish_shadows(fv, *ctx.mapper, nullptr, ctx.nn_detect,
+                            shadows = detect_fish_shadows(fv, *ctx.mapper, nullptr,
                                                           ctx.fish_detector, cfg.use_onnx,
                                                           std::nullopt, cfg.target_quality,
                                                           fish_ai, {});
                             if (shadows.empty()) {
-                                shadows = detect_river_fish_shadows(fv, *ctx.mapper, nullptr, ctx.nn_detect,
+                                shadows = detect_river_fish_shadows(fv, *ctx.mapper, nullptr,
                                                                     ctx.fish_detector, cfg.use_onnx,
                                                                     cfg.target_quality, fish_ai);
                             }
@@ -1505,17 +1507,17 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 } else {
                     scene = segment_coastal_scene(fv, seg_ai, ctx.mapper);
                     if (scene.ocean.ocean_ratio >= 0.04) {
-                        shadows = detect_fish_shadows(fv, *ctx.mapper, &scene.ocean, ctx.nn_detect,
+                        shadows = detect_fish_shadows(fv, *ctx.mapper, &scene.ocean,
                                                       ctx.fish_detector, cfg.use_onnx,
                                                       std::nullopt, cfg.target_quality,
                                                       fish_ai, scene.pier_mask_small.view());
                     } else {
-                        shadows = detect_fish_shadows(fv, *ctx.mapper, nullptr, ctx.nn_detect,
+                        shadows = detect_fish_shadows(fv, *ctx.mapper, nullptr,
                                                       ctx.fish_detector, cfg.use_onnx,
                                                       std::nullopt, cfg.target_quality,
                                                       fish_ai, {});
                         if (shadows.empty()) {
-                            shadows = detect_river_fish_shadows(fv, *ctx.mapper, nullptr, ctx.nn_detect,
+                            shadows = detect_river_fish_shadows(fv, *ctx.mapper, nullptr,
                                                                 ctx.fish_detector, cfg.use_onnx,
                                                                 cfg.target_quality, fish_ai);
                         }
@@ -1550,17 +1552,17 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                     // 定点钓鱼镜头静止：直接复用首帧 scene.ocean 与 pier_mask_small，瞄准期零次重跑 coastal_seg。
                     auto fixed_live_fish_fn = [&](const ImageView& rf) -> std::vector<FishShadow> {
                         if (scene.ocean.ocean_ratio >= 0.04) {
-                            return detect_fish_shadows(rf, *ctx.mapper, &scene.ocean, ctx.nn_detect,
+                            return detect_fish_shadows(rf, *ctx.mapper, &scene.ocean,
                                                        ctx.fish_detector, cfg.use_onnx,
                                                        std::nullopt, cfg.target_quality,
                                                        fish_ai, scene.pier_mask_small.view());
                         }
-                        auto fs = detect_fish_shadows(rf, *ctx.mapper, nullptr, ctx.nn_detect,
+                        auto fs = detect_fish_shadows(rf, *ctx.mapper, nullptr,
                                                       ctx.fish_detector, cfg.use_onnx,
                                                       std::nullopt, cfg.target_quality,
                                                       fish_ai, {});
                         if (fs.empty()) {
-                            fs = detect_river_fish_shadows(rf, *ctx.mapper, nullptr, ctx.nn_detect,
+                            fs = detect_river_fish_shadows(rf, *ctx.mapper, nullptr,
                                                            ctx.fish_detector, cfg.use_onnx,
                                                            cfg.target_quality, fish_ai);
                         }

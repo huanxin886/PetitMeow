@@ -32,7 +32,7 @@ struct RawYoloTensor {
     std::vector<float> data;
 };
 
-// M5 9 类统一检测标签（索引 0..2 与旧 3 类 fish_n_640.onnx 完全兼容）。
+// M5 9 类统一检测标签（索引 0 对应鱼影 fish）。
 inline constexpr std::array<std::string_view, 9> kDefaultMultiClassLabels = {
     "fish",
     "bobber_idle",
@@ -45,25 +45,10 @@ inline constexpr std::array<std::string_view, 9> kDefaultMultiClassLabels = {
     "building",
 };
 
-inline constexpr std::array<std::string_view, 3> kLegacyFishLabels = {
-    "fishA",
-    "yupiao",
-    "yupiao2",
-};
-
 inline std::vector<std::string> default_multiclass_label_list() {
     std::vector<std::string> out;
     out.reserve(kDefaultMultiClassLabels.size());
     for (std::string_view sv : kDefaultMultiClassLabels) {
-        out.emplace_back(sv);
-    }
-    return out;
-}
-
-inline std::vector<std::string> legacy_fish_label_list() {
-    std::vector<std::string> out;
-    out.reserve(kLegacyFishLabels.size());
-    for (std::string_view sv : kLegacyFishLabels) {
         out.emplace_back(sv);
     }
     return out;

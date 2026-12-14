@@ -4415,8 +4415,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             : nullptr;
     const bool has_reticle_ai =
         (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->reticle.ready());
-    const bool has_any_onnx = (seg_ai != nullptr || fish_ai != nullptr || has_reticle_ai ||
-                               (cfg.use_onnx && ctx.nn_detect != nullptr));
+    const bool has_any_onnx = (seg_ai != nullptr || fish_ai != nullptr || has_reticle_ai);
 
     const std::string dur_note =
         (use_custom_stop && cfg.custom_max_duration_minutes <= 0.0)
@@ -6197,7 +6196,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             const OceanSegmentResult fish_ocean = fish_ocean_of(scene);
             auto search_timing = route_metrics.measure(RoutePhase::FishSearch);
             auto infer_timing = route_metrics.measure(RoutePhase::Inference);
-            auto fishes = detect_fish_shadows(fv, *ctx.mapper, &fish_ocean, ctx.nn_detect,
+            auto fishes = detect_fish_shadows(fv, *ctx.mapper, &fish_ocean,
                                               ctx.fish_detector, cfg.use_onnx,
                                               exclude_xy, cfg.target_quality,
                                               fish_ai, pier_mask.view());
@@ -6353,7 +6352,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     auto reacquire_fn = [&](const ImageView& rf) {
                         const CoastalSceneSegment& rsc = get_scene_for(rf);
                         const OceanSegmentResult rfo = fish_ocean_of(rsc);
-                        return detect_fish_shadows(rf, *ctx.mapper, &rfo, ctx.nn_detect,
+                        return detect_fish_shadows(rf, *ctx.mapper, &rfo,
                                                    ctx.fish_detector, cfg.use_onnx,
                                                    std::nullopt, cfg.target_quality,
                                                    fish_ai, rsc.pier_mask_small.view());
@@ -6488,7 +6487,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     }
                     auto aim_detect_fn = [&](const ImageView& rf) {
                         const OceanSegmentResult cfo = fish_ocean_of(cached_scene);
-                        return detect_fish_shadows(rf, *ctx.mapper, &cfo, ctx.nn_detect,
+                        return detect_fish_shadows(rf, *ctx.mapper, &cfo,
                                                    ctx.fish_detector, cfg.use_onnx,
                                                    std::nullopt, cfg.target_quality,
                                                    fish_ai, cached_scene.pier_mask_small.view());
@@ -9265,7 +9264,7 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                     : nullptr;
             auto search_timing = !out_of_zone ? route_metrics.measure(RoutePhase::FishSearch) : RouteMetrics::Span{};
             const auto fishes = !out_of_zone
-                                    ? detect_river_fish_shadows(fv, *ctx.mapper, &rv, ctx.nn_detect,
+                                    ? detect_river_fish_shadows(fv, *ctx.mapper, &rv,
                                                                 ctx.fish_detector, cfg.use_onnx,
                                                                 cfg.target_quality, river_fish_ai)
                                     : std::vector<FishShadow>{};
@@ -9279,7 +9278,7 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                     if (nav.active()) nav.publish_state("fishing", std::nullopt, {}, false);
                     FishShadow river_target = fishes.front();
                     auto reacquire_fn = [&](const ImageView& rf) {
-                        return detect_river_fish_shadows(rf, *ctx.mapper, nullptr, ctx.nn_detect,
+                        return detect_river_fish_shadows(rf, *ctx.mapper, nullptr,
                                                          ctx.fish_detector, cfg.use_onnx, cfg.target_quality,
                                                          river_fish_ai);
                     };
@@ -9625,7 +9624,7 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
                 ? &ctx.coastal_ai->fish
                 : nullptr;
         auto search_timing = route_metrics.measure(RoutePhase::FishSearch);
-        const auto fishes = detect_bazaar_canal_fish(fv, *ctx.mapper, ctx.nn_detect,
+        const auto fishes = detect_bazaar_canal_fish(fv, *ctx.mapper,
                                                      ctx.fish_detector, cfg.use_onnx, bazaar_fish_ai);
         search_timing.finish();
         std::optional<FishShadow> chosen;
@@ -9654,7 +9653,7 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
 
         FishShadow bazaar_target = *chosen;
         auto reacquire_fn = [&](const ImageView& rf) {
-            return detect_bazaar_canal_fish(rf, *ctx.mapper, ctx.nn_detect, ctx.fish_detector, cfg.use_onnx,
+            return detect_bazaar_canal_fish(rf, *ctx.mapper, ctx.fish_detector, cfg.use_onnx,
                                             bazaar_fish_ai);
         };
         double bazaar_aim_cam_dx = 0.0;

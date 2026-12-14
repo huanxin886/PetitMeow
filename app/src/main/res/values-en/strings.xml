@@ -2187,7 +2187,6 @@
     <string name="settings_ai_model_coastal_seg">Coast &amp; Pier Segmentation (coastal_seg)</string>
     <string name="settings_ai_model_fish_det">Fish &amp; Goldfish Detection (fish_det)</string>
     <string name="settings_ai_model_reticle_cls">Cast Reticle Classifier (reticle_cls)</string>
-    <string name="settings_ai_model_fish_legacy">Legacy Fish Detector (fish_n_640)</string>
     <string name="settings_ai_model_ocr_managed">Text recognition (OCR) is managed by the runtime framework; custom weights can be placed in overrides/model/ocr/</string>
     <string name="settings_ai_precision_single_variant">Current precision: %1$s (only variant in pack)</string>
     <string name="settings_ai_precision_absent">Model not installed (falls back to classical vision)</string>

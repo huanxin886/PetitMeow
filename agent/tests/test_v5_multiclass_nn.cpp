@@ -101,11 +101,6 @@ PETIT_TEST(M5MultiClassYoloDecodeEnd2EndAndUltralytics) {
     EXPECT_EQ(petit::kDefaultMultiClassLabels[7], "tree_fruit");
     EXPECT_EQ(petit::kDefaultMultiClassLabels[8], "building");
 
-    EXPECT_EQ(petit::kLegacyFishLabels.size(), std::size_t{3});
-    EXPECT_EQ(petit::kLegacyFishLabels[0], "fishA");
-    EXPECT_EQ(petit::kLegacyFishLabels[1], "yupiao");
-    EXPECT_EQ(petit::kLegacyFishLabels[2], "yupiao2");
-
     petit::LetterboxInfo info{};
     info.input_size = 640;
     info.resized_w = 640;
@@ -236,7 +231,7 @@ PETIT_TEST(M5MultiClassMaaDetectParamAndDetailCompat) {
 
     // 1. 9 类参数构造（NCNN EP）。
     const std::string param_mc = petit::build_maa_multiclass_detect_param(
-        "fishing/petit_multi_n.onnx",
+        "detect/fishing/fish_det.onnx",
         labels9,
         {0, 1, 2, 3, 7},
         0.42,
@@ -244,7 +239,7 @@ PETIT_TEST(M5MultiClassMaaDetectParamAndDetailCompat) {
         petit::InferenceEp::Ncnn);
     const auto parsed_mc = petit::parse_json(param_mc);
     EXPECT_TRUE(parsed_mc.ok());
-    EXPECT_EQ(parsed_mc.value.find("model")->as_string(), std::string("fishing/petit_multi_n.onnx"));
+    EXPECT_EQ(parsed_mc.value.find("model")->as_string(), std::string("detect/fishing/fish_det.onnx"));
     EXPECT_EQ(parsed_mc.value.find("labels")->as_array().size(), std::size_t{9});
     EXPECT_EQ(parsed_mc.value.find("labels")->as_array()[0].as_string(), std::string("fish"));
     EXPECT_EQ(parsed_mc.value.find("labels")->as_array()[8].as_string(), std::string("building"));
@@ -255,27 +250,14 @@ PETIT_TEST(M5MultiClassMaaDetectParamAndDetailCompat) {
 
     // 默认 Auto 不附带 inference_ep；labels 为空回退 9 类默认表；threshold 裁剪到 [0.05, 0.99]。
     const std::string param_auto = petit::build_maa_multiclass_detect_param(
-        "fishing/petit_multi_n.onnx", {}, {0, 8}, 1.5, roi, petit::InferenceEp::Auto);
+        "detect/fishing/fish_det.onnx", {}, {0, 8}, 1.5, roi, petit::InferenceEp::Auto);
     const auto parsed_auto = petit::parse_json(param_auto);
     EXPECT_TRUE(parsed_auto.ok());
     EXPECT_FALSE(parsed_auto.value.contains("inference_ep"));
     EXPECT_EQ(parsed_auto.value.find("labels")->as_array().size(), std::size_t{9});
     EXPECT_NEAR(parsed_auto.value.find("threshold")->as_array()[0].as_double(), 0.99, 1e-6);
 
-    // 2. 旧 3 类 build_maa_nn_detect_param 向后兼容。
-    const std::string param_legacy =
-        petit::build_maa_nn_detect_param(roi, "fishing/fish_n_640.onnx", 0.38, 0);
-    const auto parsed_leg = petit::parse_json(param_legacy);
-    EXPECT_TRUE(parsed_leg.ok());
-    EXPECT_EQ(parsed_leg.value.find("labels")->as_array().size(), std::size_t{3});
-    EXPECT_EQ(parsed_leg.value.find("labels")->as_array()[0].as_string(), std::string("fishA"));
-    EXPECT_EQ(parsed_leg.value.find("labels")->as_array()[1].as_string(), std::string("yupiao"));
-    EXPECT_EQ(parsed_leg.value.find("labels")->as_array()[2].as_string(), std::string("yupiao2"));
-    EXPECT_EQ(parsed_leg.value.find("expected")->as_array().size(), std::size_t{1});
-    EXPECT_EQ(parsed_leg.value.find("expected")->as_array()[0].as_int(), 0);
-    EXPECT_FALSE(parsed_leg.value.contains("inference_ep"));
-
-    // 3. parse_maa_multiclass_detect_detail 保留所有请求类别并映射规范标签。
+    // 2. parse_maa_multiclass_detect_detail 保留所有请求类别并映射规范标签。
     const std::string detail = R"({"all":[
         {"cls_index":0,"label":"fishA","score":0.86,"box":[300,260,40,28]},
         {"cls_index":2,"label":"yupiao2","score":0.79,"box":[510,310,18,22]},
@@ -300,15 +282,6 @@ PETIT_TEST(M5MultiClassMaaDetectParamAndDetailCompat) {
     EXPECT_EQ(subset.size(), std::size_t{2});
     EXPECT_EQ(subset[0].class_id, 2);
     EXPECT_EQ(subset[1].class_id, 5);
-
-    // 旧 parse_maa_nn_detect_detail 委托过滤单类 / -1 保留全类。
-    const auto leg_only_fish = petit::parse_maa_nn_detect_detail(detail, 0.38, 0);
-    EXPECT_EQ(leg_only_fish.size(), std::size_t{1});
-    EXPECT_NEAR(leg_only_fish[0].score, 0.86, 1e-6);
-    EXPECT_NEAR(leg_only_fish[0].x2, 340.0, 1e-6);
-
-    const auto leg_all = petit::parse_maa_nn_detect_detail(detail, 0.38, -1);
-    EXPECT_EQ(leg_all.size(), std::size_t{4});
 
     // filtered 数组兼容。
     const std::string filt_only =
@@ -584,16 +557,25 @@ PETIT_TEST(M5OnnxModelDescriptorInspection) {
     EXPECT_EQ(d_missing.filename, std::string("missing_model.onnx"));
 
 #ifdef PETIT_REPO_RESOURCE_DIR
-    // 6. 若仓库真实 fish_n_640.onnx 存在，校验其通过轻量 magic 检查。
+    // 6. 校验仓库真实 fish_det.onnx 与 fish_det_int8.onnx 通过轻量 magic 检查。
     const fs::path real_fish =
-        fs::path(PETIT_REPO_RESOURCE_DIR) / "model" / "detect" / "fishing" / "fish_n_640.onnx";
+        fs::path(PETIT_REPO_RESOURCE_DIR) / "model" / "detect" / "fishing" / "fish_det.onnx";
     std::error_code ec;
     if (fs::is_regular_file(real_fish, ec) && !ec) {
         const auto d_real = petit::inspect_onnx_model_descriptor(real_fish);
         EXPECT_TRUE(d_real.exists);
         EXPECT_TRUE(d_real.size_bytes > 1000000u);
         EXPECT_TRUE(d_real.has_magic_ok);
-        EXPECT_EQ(d_real.filename, std::string("fish_n_640.onnx"));
+        EXPECT_EQ(d_real.filename, std::string("fish_det.onnx"));
+    }
+    const fs::path real_fish_int8 =
+        fs::path(PETIT_REPO_RESOURCE_DIR) / "model" / "detect" / "fishing" / "fish_det_int8.onnx";
+    if (fs::is_regular_file(real_fish_int8, ec) && !ec) {
+        const auto d_int8 = petit::inspect_onnx_model_descriptor(real_fish_int8);
+        EXPECT_TRUE(d_int8.exists);
+        EXPECT_TRUE(d_int8.size_bytes > 1000000u);
+        EXPECT_TRUE(d_int8.has_magic_ok);
+        EXPECT_EQ(d_int8.filename, std::string("fish_det_int8.onnx"));
     }
 #endif
 }
@@ -605,10 +587,12 @@ PETIT_TEST(M5ProbeWaterVisionReportsAnonymousNnModels) {
     const fs::path ov_root = pi_root / "overrides";
     fs::create_directories(ov_root);
 
-    write_bytes(res_root / "model" / "detect" / "fishing" / "fish_n_640.onnx",
+    write_bytes(res_root / "model" / "detect" / "fishing" / "fish_det.onnx",
                 {0x08u, 0x08u, 0x12u, 0x04u, 'f', 'i', 's', 'h'});
-    write_bytes(res_root / "model" / "detect" / "fishing" / "petit_multi_n.onnx",
-                {0x08u, 0x09u, 0x12u, 0x05u, 'm', 'u', 'l', 't', 'i', 0x3Au, 0x00u});
+    write_bytes(res_root / "model" / "detect" / "fishing" / "fish_det_int8.onnx",
+                {0x08u, 0x09u, 0x12u, 0x05u, 'f', 'i', 's', 'h', '8', 0x3Au, 0x00u});
+    write_bytes(res_root / "model" / "coastal" / "coastal_seg.onnx",
+                {0x08u, 0x08u, 0x12u, 0x03u, 's', 'e', 'g'});
 
     petit::Image img(320, 180, 3);
     img.fill_bgr(110, 175, 205);
@@ -632,19 +616,31 @@ PETIT_TEST(M5ProbeWaterVisionReportsAnonymousNnModels) {
     const auto* nn = resp.body.find("nn_models");
     EXPECT_TRUE(nn != nullptr && nn->is_object());
 
-    const auto* m_fish = nn->find("fish_n_640.onnx");
+    const auto* m_fish = nn->find("fish_det.onnx");
     EXPECT_TRUE(m_fish != nullptr && m_fish->is_object());
     EXPECT_TRUE(m_fish->find("exists")->as_bool());
     EXPECT_EQ(m_fish->find("size_bytes")->as_int64(), std::int64_t{8});
     EXPECT_TRUE(m_fish->find("has_magic_ok")->as_bool());
-    EXPECT_EQ(m_fish->find("filename")->as_string(), std::string("fish_n_640.onnx"));
+    EXPECT_EQ(m_fish->find("filename")->as_string(), std::string("fish_det.onnx"));
 
-    const auto* m_multi = nn->find("petit_multi_n.onnx");
-    EXPECT_TRUE(m_multi != nullptr && m_multi->is_object());
-    EXPECT_TRUE(m_multi->find("exists")->as_bool());
-    EXPECT_EQ(m_multi->find("size_bytes")->as_int64(), std::int64_t{11});
-    EXPECT_TRUE(m_multi->find("has_magic_ok")->as_bool());
-    EXPECT_EQ(m_multi->find("filename")->as_string(), std::string("petit_multi_n.onnx"));
+    const auto* m_fish_int8 = nn->find("fish_det_int8.onnx");
+    EXPECT_TRUE(m_fish_int8 != nullptr && m_fish_int8->is_object());
+    EXPECT_TRUE(m_fish_int8->find("exists")->as_bool());
+    EXPECT_EQ(m_fish_int8->find("size_bytes")->as_int64(), std::int64_t{11});
+    EXPECT_TRUE(m_fish_int8->find("has_magic_ok")->as_bool());
+    EXPECT_EQ(m_fish_int8->find("filename")->as_string(), std::string("fish_det_int8.onnx"));
+
+    const auto* m_seg = nn->find("coastal_seg.onnx");
+    EXPECT_TRUE(m_seg != nullptr && m_seg->is_object());
+    EXPECT_TRUE(m_seg->find("exists")->as_bool());
+    EXPECT_EQ(m_seg->find("size_bytes")->as_int64(), std::int64_t{7});
+    EXPECT_TRUE(m_seg->find("has_magic_ok")->as_bool());
+    EXPECT_EQ(m_seg->find("filename")->as_string(), std::string("coastal_seg.onnx"));
+
+    const auto* m_reticle = nn->find("reticle_cls.onnx");
+    EXPECT_TRUE(m_reticle != nullptr && m_reticle->is_object());
+    EXPECT_FALSE(m_reticle->find("exists")->as_bool());
+    EXPECT_EQ(m_reticle->find("filename")->as_string(), std::string("reticle_cls.onnx"));
 
     const auto* m_voxel = nn->find("voxel_n.onnx");
     EXPECT_TRUE(m_voxel != nullptr && m_voxel->is_object());

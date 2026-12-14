@@ -29,7 +29,6 @@ object AiModelIds {
     const val COASTAL_SEG = "coastal_seg"
     const val FISH_DET = "fish_det"
     const val RETICLE_CLS = "reticle_cls"
-    const val FISH_LEGACY = "fish_n_640"
 }
 
 /**
@@ -98,14 +97,6 @@ object ModelVariantScanner {
             relativeDir = "coastal",
             stem = "reticle_cls",
             envKey = PetitAgentEnv.KEY_MODEL_PRECISION_RETICLE_CLS,
-        ),
-        ManagedModelSpec(
-            modelId = AiModelIds.FISH_LEGACY,
-            relativeDir = "detect/fishing",
-            stem = "fish_n_640",
-            envKey = PetitAgentEnv.KEY_MODEL_PRECISION_FISH_LEGACY,
-            showOnlyWhenMultiple = true,
-            legacyRelativeDirs = listOf("fishing"),
         ),
     )
 

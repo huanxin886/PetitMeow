@@ -180,27 +180,53 @@ public:
     bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
 };
 
-class InspectingNeuralProvider final : public petit::INeuralDetectProvider {
+class InspectingFishEngine final : public petit::IFishInferenceEngine {
 public:
     bool saw_call = false;
     bool bl_all_zero = false;
     bool br_all_zero = false;
     bool mid_nonzero = false;
+    int src_w = 1280;
+    int src_h = 720;
+    bool inspect_hud = true;
+    std::vector<petit::FishDetection> dets;
 
-    bool is_available() const override { return true; }
-    std::vector<petit::FishDetection> detect_fish(const petit::ImageView& frame,
-                                                  const petit::Rect&,
-                                                  double) override {
+    bool is_loaded() const override { return true; }
+    petit::Result<petit::RawYoloTensor> run(const std::vector<float>& nchw, int input_w, int input_h) override {
         saw_call = true;
-        auto is_zero = [&](int x, int y) {
-            const auto* p = frame.ptr(x, y);
-            return p[0] == 0 && p[1] == 0 && p[2] == 0;
-        };
-        bl_all_zero = is_zero(0, 719) && is_zero(390, 405) && is_zero(200, 560);
-        br_all_zero = is_zero(960, 520) && is_zero(1279, 719) && is_zero(1136, 546);
-        mid_nonzero = !is_zero(391, 405) && !is_zero(390, 404) &&
-                      !is_zero(959, 520) && !is_zero(960, 519) && !is_zero(640, 300);
-        return {};
+        if (inspect_hud) {
+            // 1280x720 -> 640x360 letterbox (scale=0.5, pad_x=0, pad_y=140), NCHW RGB/255
+            const std::size_t plane = static_cast<std::size_t>(input_w) * static_cast<std::size_t>(input_h);
+            auto is_zero_src = [&](int sx, int sy) {
+                const int lx = std::clamp(sx / 2, 0, input_w - 1);
+                const int ly = std::clamp(140 + sy / 2, 0, input_h - 1);
+                const std::size_t idx = static_cast<std::size_t>(ly) * static_cast<std::size_t>(input_w) +
+                                        static_cast<std::size_t>(lx);
+                if (idx + 2u * plane >= nchw.size()) return false;
+                return nchw[idx] == 0.0f && nchw[plane + idx] == 0.0f && nchw[2u * plane + idx] == 0.0f;
+            };
+            bl_all_zero = is_zero_src(0, 718) && is_zero_src(384, 412) && is_zero_src(200, 560);
+            br_all_zero = is_zero_src(966, 526) && is_zero_src(1278, 718) && is_zero_src(1136, 546);
+            mid_nonzero = !is_zero_src(396, 404) && !is_zero_src(390, 400) &&
+                          !is_zero_src(954, 520) && !is_zero_src(960, 514) && !is_zero_src(640, 300);
+        }
+        const double lb_scale = std::min(static_cast<double>(input_w) / static_cast<double>(src_w),
+                                         static_cast<double>(input_h) / static_cast<double>(src_h));
+        const int rw = std::max(1, static_cast<int>(std::lround(src_w * lb_scale)));
+        const int rh = std::max(1, static_cast<int>(std::lround(src_h * lb_scale)));
+        const double pad_x = static_cast<double>((input_w - rw) / 2);
+        const double pad_y = static_cast<double>((input_h - rh) / 2);
+        petit::RawYoloTensor t{1, static_cast<int>(dets.size()), 6, {}};
+        t.data.reserve(dets.size() * 6u);
+        for (const auto& d : dets) {
+            t.data.push_back(static_cast<float>(d.x1 * lb_scale + pad_x));
+            t.data.push_back(static_cast<float>(d.y1 * lb_scale + pad_y));
+            t.data.push_back(static_cast<float>(d.x2 * lb_scale + pad_x));
+            t.data.push_back(static_cast<float>(d.y2 * lb_scale + pad_y));
+            t.data.push_back(static_cast<float>(d.score));
+            t.data.push_back(static_cast<float>(d.class_id));
+        }
+        return petit::Result<petit::RawYoloTensor>::success(std::move(t));
     }
 };
 
@@ -505,16 +531,6 @@ PETIT_TEST(V3OrtFishEngineEpParserHudMaskAndParamCompat) {
     EXPECT_EQ(petit::inference_ep_to_maa_value(petit::InferenceEp::Cpu), 1);
     EXPECT_EQ(petit::inference_ep_to_maa_value(petit::InferenceEp::Ncnn), 6);
 
-    // 向后兼容：默认 Auto 不添加额外键；显式 Cpu/Ncnn 附带 inference_ep。
-    const std::string p_auto = petit::build_maa_nn_detect_param({32, 92, 1216, 493}, "fishing/fish_n_640.onnx", 0.40, 0);
-    EXPECT_TRUE(p_auto.find("inference_ep") == std::string::npos);
-    const std::string p_ncnn = petit::build_maa_nn_detect_param(
-        {32, 92, 1216, 493}, "fishing/fish_n_640.onnx", 0.40, 0, petit::InferenceEp::Ncnn);
-    EXPECT_TRUE(p_ncnn.find("\"inference_ep\":\"ncnn\"") != std::string::npos);
-    const std::string p_cpu = petit::build_maa_nn_detect_param(
-        {32, 92, 1216, 493}, "fishing/fish_n_640.onnx", 0.40, 0, petit::InferenceEp::Cpu);
-    EXPECT_TRUE(p_cpu.find("\"inference_ep\":\"cpu\"") != std::string::npos);
-
     // 1280x720 精确边界清零：(x<=390, y>=405) 与 (x>=960, y>=520)。
     petit::CoordMapper m720(1280, 720);
     petit::Image img720(1280, 720, 3);
@@ -543,12 +559,13 @@ PETIT_TEST(V3OrtFishEngineEpParserHudMaskAndParamCompat) {
     // detect_fish_onnx_fused 默认自动对送入推理引擎的帧清零 HUD。
     petit::Image raw(1280, 720, 3);
     raw.fill_bgr(190, 130, 50);
-    InspectingNeuralProvider prov;
-    (void)petit::detect_fish_onnx_fused(raw.view(), m720, &prov, nullptr);
-    EXPECT_TRUE(prov.saw_call);
-    EXPECT_TRUE(prov.bl_all_zero);
-    EXPECT_TRUE(prov.br_all_zero);
-    EXPECT_TRUE(prov.mid_nonzero);
+    auto inspect_engine = std::make_shared<InspectingFishEngine>();
+    petit::FishDetector inspect_det(inspect_engine);
+    (void)petit::detect_fish_onnx_fused(raw.view(), m720, &inspect_det);
+    EXPECT_TRUE(inspect_engine->saw_call);
+    EXPECT_TRUE(inspect_engine->bl_all_zero);
+    EXPECT_TRUE(inspect_engine->br_all_zero);
+    EXPECT_TRUE(inspect_engine->mid_nonzero);
 }
 
 PETIT_TEST(V3BeachCollectiblesWarmCoolCloseUpAndZeroUiFp) {
@@ -734,24 +751,24 @@ PETIT_TEST(V3BobberDashedNoHitShortCircuitWide20x9AndCoastalSceneAiFallback) {
         EXPECT_NEAR(wide_hit.center.x, far_cx, 16.0);
 
         // ort_fish_engine 坐标过滤必须遵守 safe_rect_.x/y 偏移
-        struct SingleBoxProvider final : public petit::INeuralDetectProvider {
-            std::vector<petit::FishDetection> dets;
-            bool is_available() const override { return true; }
-            std::vector<petit::FishDetection> detect_fish(const petit::ImageView&, const petit::Rect&, double) override {
-                return dets;
-            }
-        } prov;
-        const double bad_y = static_cast<double>(safe.y) + 40.0 * s; // 低于 min_y_720=92
+        auto box_engine = std::make_shared<InspectingFishEngine>();
+        box_engine->inspect_hud = false;
+        box_engine->src_w = 2780;
+        box_engine->src_h = 1264;
+        // bad_y 落在 fish_detect ROI 内但低于 fopts.min_y_720=150，确保直接检验 ort_fish_engine 的 safe_rect_.y 偏移过滤
+        const double bad_y = static_cast<double>(safe.y) + 120.0 * s;
         const double ok_y = static_cast<double>(safe.y) + 220.0 * s;
-        const double ok_x = static_cast<double>(safe.x) + 120.0 * s;
-        prov.dets = {
+        const double ok_x = static_cast<double>(safe.x) + 500.0 * s;
+        box_engine->dets = {
             {ok_x - 20.0 * s, bad_y - 12.0 * s, ok_x + 20.0 * s, bad_y + 12.0 * s, 0.90, 0},
             {ok_x - 20.0 * s, ok_y - 12.0 * s, ok_x + 20.0 * s, ok_y + 12.0 * s, 0.88, 0},
         };
+        petit::FishDetector box_det(box_engine);
         petit::FishOnnxFusionOptions fopts{};
+        fopts.min_y_720 = 150;
         fopts.mask_hud = false;
         fopts.normalize_strong_sunset = false;
-        const auto filtered = petit::detect_fish_onnx_fused(wide_frame.view(), m20x9, &prov, nullptr, fopts);
+        const auto filtered = petit::detect_fish_onnx_fused(wide_frame.view(), m20x9, &box_det, fopts);
         EXPECT_EQ(filtered.size(), std::size_t{1});
         EXPECT_NEAR(filtered[0].center().y, ok_y, 2.0);
     }
@@ -788,7 +805,7 @@ PETIT_TEST(V3BobberDashedNoHitShortCircuitWide20x9AndCoastalSceneAiFallback) {
             night_onnx.med_r_over_b = 0.0;
             night_onnx.mask_small = petit::Image(320, 180, 1, 255);
             const auto night_hits = petit::detect_fish_shadows(
-                night_sea.view(), m720, &night_onnx, nullptr, nullptr, /*use_onnx=*/false);
+                night_sea.view(), m720, &night_onnx, nullptr, /*use_onnx=*/false);
             bool saw_night_cyan = false;
             for (const auto& f : night_hits) {
                 if (f.branch == "night_cyan") saw_night_cyan = true;
@@ -862,7 +879,7 @@ PETIT_TEST(V3BobberDashedNoHitShortCircuitWide20x9AndCoastalSceneAiFallback) {
             oc_right.ocean_ratio = static_cast<double>(oc_right.ocean_area_720) / (1280.0 * 720.0);
 
             const auto ai_fishes = petit::detect_fish_shadows(
-                fish_frame.view(), m720, &oc_right, nullptr, nullptr, true,
+                fish_frame.view(), m720, &oc_right, nullptr, true,
                 std::nullopt, "all", &bundle.fish, {});
             EXPECT_TRUE(!ai_fishes.empty());
             EXPECT_TRUE(ai_fishes.front().from_onnx);
@@ -875,13 +892,13 @@ PETIT_TEST(V3BobberDashedNoHitShortCircuitWide20x9AndCoastalSceneAiFallback) {
                 for (int x = 210; x < 240; ++x) pier_cover.row(y)[x] = 255;
             }
             const auto pier_blocked = petit::detect_fish_shadows(
-                fish_frame.view(), m720, &oc_right, nullptr, nullptr, true,
+                fish_frame.view(), m720, &oc_right, nullptr, true,
                 std::nullopt, "all", &bundle.fish, pier_cover.view());
             EXPECT_TRUE(pier_blocked.empty());
 
             // exclude_xy 覆盖鱼影 -> 必须剔除
             const auto excl_blocked = petit::detect_fish_shadows(
-                fish_frame.view(), m720, &oc_right, nullptr, nullptr, true,
+                fish_frame.view(), m720, &oc_right, nullptr, true,
                 petit::Point{901, 362}, "all", &bundle.fish, {});
             EXPECT_TRUE(excl_blocked.empty());
 
@@ -890,7 +907,7 @@ PETIT_TEST(V3BobberDashedNoHitShortCircuitWide20x9AndCoastalSceneAiFallback) {
             dry_land.from_onnx = true;
             dry_land.mask_small = petit::Image(320, 180, 1, 0);
             const auto dry_blocked = petit::detect_fish_shadows(
-                fish_frame.view(), m720, &dry_land, nullptr, nullptr, true,
+                fish_frame.view(), m720, &dry_land, nullptr, true,
                 std::nullopt, "all", &bundle.fish, {});
             EXPECT_TRUE(dry_blocked.empty());
         }

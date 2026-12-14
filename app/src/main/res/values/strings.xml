@@ -2173,7 +2173,6 @@
     <string name="settings_ai_model_coastal_seg">海岸与栈桥分割（coastal_seg）</string>
     <string name="settings_ai_model_fish_det">鱼影与金鱼检测（fish_det）</string>
     <string name="settings_ai_model_reticle_cls">抛竿落点准星分类（reticle_cls）</string>
-    <string name="settings_ai_model_fish_legacy">兜底鱼影检测（fish_n_640）</string>
     <string name="settings_ai_model_ocr_managed">文字识别（OCR）引擎由运行框架托管，如需替换模型可通过 overrides/model/ocr/ 覆写</string>
     <string name="settings_ai_precision_single_variant">当前精度：%1$s（资源包仅含此版本）</string>
     <string name="settings_ai_precision_absent">未安装模型（将自动退回纯视觉算法）</string>

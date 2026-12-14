@@ -207,14 +207,12 @@ class FakeAppSettingsGateway : AppSettingsGateway {
     override val aiPrecisionCoastalSeg = MutableStateFlow(ModelPrecision.AUTO)
     override val aiPrecisionFishDet = MutableStateFlow(ModelPrecision.AUTO)
     override val aiPrecisionReticleCls = MutableStateFlow(ModelPrecision.AUTO)
-    override val aiPrecisionFishLegacy = MutableStateFlow(ModelPrecision.AUTO)
 
     override suspend fun setAiModelPrecision(modelId: String, precision: ModelPrecision) {
         when (modelId) {
             AiModelIds.COASTAL_SEG -> aiPrecisionCoastalSeg.value = precision
             AiModelIds.FISH_DET -> aiPrecisionFishDet.value = precision
             AiModelIds.RETICLE_CLS -> aiPrecisionReticleCls.value = precision
-            AiModelIds.FISH_LEGACY -> aiPrecisionFishLegacy.value = precision
         }
     }
 }

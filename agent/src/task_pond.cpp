@@ -129,7 +129,7 @@ std::vector<FishShadow> pond_fish(TaskContext& ctx,
         cfg.fishing.use_onnx && ctx.coastal_ai && ctx.coastal_ai->fish.ready()
             ? &ctx.coastal_ai->fish
             : nullptr;
-    auto candidates = detect_river_fish_shadows(frame, *ctx.mapper, &scene.water, ctx.nn_detect,
+    auto candidates = detect_river_fish_shadows(frame, *ctx.mapper, &scene.water,
                                                 ctx.fish_detector, cfg.fishing.use_onnx,
                                                 cfg.fishing.target_quality, fish_ai);
     std::erase_if(candidates, [&](const FishShadow& fish) {

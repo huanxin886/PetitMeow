@@ -1402,7 +1402,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_q.add_argument("--allow-over-budget", action="store_true", help="Check 70 MiB APK cap only (skip 6/5 MiB target).")
     p_q.set_defaults(func=_cmd_quantize)
 
-    p_bc = sub.add_parser("budget-check", help="Check raw/zip size delta vs legacy fish_n_640.onnx and 70 MiB APK cap.")
+    p_bc = sub.add_parser("budget-check", help="Check raw/zip size delta vs baseline detector model and 70 MiB APK cap.")
     p_bc.add_argument("--model", type=Path, required=True)
     p_bc.add_argument("--classes-schema", type=Path, default=DEFAULT_SCHEMA_PATH)
     p_bc.add_argument("--baseline-apk", type=Path, default=None)

@@ -8,7 +8,7 @@
   "target_model_zip_max_bytes": 5242880,
   "baseline": {
     "apk_bytes": 70791959,
-    "model_path": "resource/model/detect/fishing/fish_n_640.onnx",
+    "model_path": "resource/model/detect/fishing/fish_det.onnx",
     "model_raw_bytes": 9795159,
     "model_zip_bytes": 8517513
   },

@@ -14,18 +14,6 @@
 
 namespace petit {
 
-// 端侧神经网络目标检测抽象接口：
-// 生产环境优先由 MaaContextRunRecognitionDirect("NeuralNetworkDetect", ...) 实现，
-// 复用 MaaFramework v5.16.1 内置 ORT session 缓存，避免手写 OrtApi 大结构体产生 ABI 偏移风险。
-class INeuralDetectProvider {
-public:
-    virtual ~INeuralDetectProvider() = default;
-    virtual bool is_available() const = 0;
-    virtual std::vector<FishDetection> detect_fish(const ImageView& frame,
-                                                   const Rect& roi,
-                                                   double conf_threshold) = 0;
-};
-
 // 推理执行后端选项（映射 MaaFramework v5.16.1 MaaInferenceExecutionProviderEnum: Auto=0, CPU=1, NCNN=6）。
 enum class InferenceEp {
     Auto,
@@ -49,11 +37,6 @@ std::vector<MultiClassDetection> parse_maa_multiclass_detect_detail(
     const std::vector<int>& allowed_class_ids = {},
     double conf_threshold = 0.0);
 
-// 解析 MaaFramework NeuralNetworkDetect 返回的 detail_json（支持 all / filtered 数组）。
-std::vector<FishDetection> parse_maa_nn_detect_detail(std::string_view detail_json,
-                                                      double conf_threshold = 0.38,
-                                                      int fish_class_id = 0);
-
 // 构造多类别 NeuralNetworkDetect 的 direct reco_param JSON。
 // labels 为空时回退 kDefaultMultiClassLabels；ep != Auto 时附带 "inference_ep" 提示字段。
 std::string build_maa_multiclass_detect_param(
@@ -63,15 +46,6 @@ std::string build_maa_multiclass_detect_param(
     double threshold,
     const Rect& roi,
     InferenceEp ep = InferenceEp::Auto);
-
-// 构造 NeuralNetworkDetect 的 direct reco_param JSON（向后兼容默认参数 ep = Auto）。
-// 注：MaaFramework v5.16.1 的 EP 在 MaaResourceSetOption(MaaResOption_InferenceExecutionProvider) 设置；
-// 当显式指定 Cpu / Ncnn 时附带 "inference_ep" 提示字段便于诊断与宿主读取。
-std::string build_maa_nn_detect_param(const Rect& roi,
-                                      std::string_view model_rel_path,
-                                      double conf_threshold = 0.38,
-                                      int expected_class = 0,
-                                      InferenceEp ep = InferenceEp::Auto);
 
 // 轻量 ONNX 文件描述符检查（零 protobuf 依赖，仅返回 basename，绝不暴露绝对路径）。
 struct OnnxModelDescriptor {
@@ -116,13 +90,12 @@ struct FishOnnxFusionOptions {
     ImageView water_mask{};
 };
 
-// 统一鱼影 ONNX 检测与过滤入口：
+// 统一鱼影 ONNX 检测与过滤入口（供离线模拟引擎与统一 HUD/水域过滤链路复用）：
 // 1) 若强日落且开启 normalize_strong_sunset，先做 Gray-World(max_gain=2.8) 预处理；
-// 2) 优先走 INeuralDetectProvider（MaaFramework NeuralNetworkDetect），为空再回退 FishDetector；
+// 2) 通过 FishDetector 执行推理；
 // 3) 执行 ROI 边界、尺寸、exclude_xy 椭圆与膨胀水域占比过滤；无引擎时优雅返回空列表。
 std::vector<FishDetection> detect_fish_onnx_fused(const ImageView& frame,
                                                   const CoordMapper& mapper,
-                                                  INeuralDetectProvider* nn_provider,
                                                   const FishDetector* fallback_detector,
                                                   const FishOnnxFusionOptions& opts = {});
 

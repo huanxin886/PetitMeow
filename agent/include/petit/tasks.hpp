@@ -85,7 +85,6 @@ public:
     virtual bool start_app(std::string_view package_or_intent) = 0;
 };
 
-class INeuralDetectProvider;
 class FishDetector;
 struct VisionBundle;
 
@@ -128,7 +127,6 @@ struct TaskContext {
     // v0.2 可选扩展依赖（默认 nullptr，保持既有单测零破坏）。
     IInputTextProvider* text_input = nullptr;
     IAppLauncher* app_launcher = nullptr;
-    INeuralDetectProvider* nn_detect = nullptr;
     const FishDetector* fish_detector = nullptr;
     const ResourceResolver* resolver = nullptr;
     VisionBundle* vision = nullptr;

@@ -25,15 +25,29 @@ class ModelVariantScannerTest {
         writeModel(File(piRoot, "resource/model/coastal/coastal_seg.onnx"))
         writeModel(File(piRoot, "resource/model/coastal/reticle_cls.onnx"))
         writeModel(File(piRoot, "resource/model/detect/fishing/fish_det.onnx"))
-        writeModel(File(piRoot, "resource/model/detect/fishing/fish_n_640.onnx"))
 
         val scanned = ModelVariantScanner.scanAll(piRoot).associateBy { it.spec.modelId }
-        for (id in listOf(AiModelIds.COASTAL_SEG, AiModelIds.FISH_DET, AiModelIds.RETICLE_CLS, AiModelIds.FISH_LEGACY)) {
+        assertEquals(3, scanned.size)
+        for (id in listOf(AiModelIds.COASTAL_SEG, AiModelIds.FISH_DET, AiModelIds.RETICLE_CLS)) {
             val item = scanned.getValue(id)
             assertTrue("$id should be installed", item.isInstalled)
             assertFalse("$id must not expose switch with single precision", item.isSwitchable)
             assertEquals(listOf(ModelPrecision.FP32), item.availablePrecisions)
         }
+    }
+
+    @Test
+    fun `bundled fish_det fp32 and int8 variants in resource dir are both discoverable and switchable`() {
+        val piRoot = temp.newFolder("pi_fish_dual")
+        writeModel(File(piRoot, "resource/model/detect/fishing/fish_det.onnx"))
+        writeModel(File(piRoot, "resource/model/detect/fishing/fish_det_int8.onnx"))
+
+        val fish = ModelVariantScanner.scanModel(piRoot, ModelVariantScanner.specFor(AiModelIds.FISH_DET)!!)
+        assertTrue(fish.isInstalled)
+        assertTrue(fish.isSwitchable)
+        assertEquals(listOf(ModelPrecision.FP32, ModelPrecision.INT8), fish.availablePrecisions)
+        assertEquals("fish_det.onnx", fish.availableFiles[ModelPrecision.FP32])
+        assertEquals("fish_det_int8.onnx", fish.availableFiles[ModelPrecision.INT8])
     }
 
     @Test

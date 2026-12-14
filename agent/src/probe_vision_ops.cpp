@@ -130,14 +130,22 @@ JsonValue build_anonymous_nn_model_entry(const ResourceResolver& resolver,
 
 JsonValue build_anonymous_nn_models_json(const ResourceResolver& resolver) {
     JsonValue models = JsonValue::object();
-    models.set("fish_n_640.onnx",
-               build_anonymous_nn_model_entry(resolver, "fish_n_640.onnx",
-                                              "detect/fishing/fish_n_640.onnx",
-                                              "fishing/fish_n_640.onnx"));
-    models.set("petit_multi_n.onnx",
-               build_anonymous_nn_model_entry(resolver, "petit_multi_n.onnx",
-                                              "detect/fishing/petit_multi_n.onnx",
-                                              "fishing/petit_multi_n.onnx"));
+    models.set("fish_det.onnx",
+               build_anonymous_nn_model_entry(resolver, "fish_det.onnx",
+                                              "detect/fishing/fish_det.onnx",
+                                              "fishing/fish_det.onnx"));
+    models.set("fish_det_int8.onnx",
+               build_anonymous_nn_model_entry(resolver, "fish_det_int8.onnx",
+                                              "detect/fishing/fish_det_int8.onnx",
+                                              "fishing/fish_det_int8.onnx"));
+    models.set("coastal_seg.onnx",
+               build_anonymous_nn_model_entry(resolver, "coastal_seg.onnx",
+                                              "coastal/coastal_seg.onnx",
+                                              ""));
+    models.set("reticle_cls.onnx",
+               build_anonymous_nn_model_entry(resolver, "reticle_cls.onnx",
+                                              "coastal/reticle_cls.onnx",
+                                              ""));
     models.set("voxel_n.onnx",
                build_anonymous_nn_model_entry(resolver, "voxel_n.onnx",
                                               "detect/nav/voxel_n.onnx",
@@ -220,7 +228,7 @@ ProbeResponse handle_inspect_water_vision(const JsonValue& req,
         const OceanSide side = detect_ocean_side(oc.mask_small.view());
         const CoastlineAnalysis coast = analyze_coastline(oc.mask_small.view(), side);
         const bool boulder = has_ahead_boulder_wall(bgr.view(), oc.mask_small.view());
-        const auto fishes = detect_fish_shadows(bgr.view(), mapper, &oc, nullptr, nullptr, use_onnx,
+        const auto fishes = detect_fish_shadows(bgr.view(), mapper, &oc, nullptr, use_onnx,
                                                 std::nullopt, "all", fish_ai, scene.pier_mask_small.view());
         coastal_ai_applied = coastal_ai_applied || scene.from_onnx || (fish_ai != nullptr);
 
@@ -276,7 +284,7 @@ ProbeResponse handle_inspect_water_vision(const JsonValue& req,
     if (mode == "both" || mode == "river") {
         const RiverSegmentResult rv = segment_river_water(bgr.view());
         const OceanSide rside = detect_ocean_side(rv.mask_small.view());
-        const auto rfishes = detect_river_fish_shadows(bgr.view(), mapper, &rv, nullptr, nullptr, use_onnx,
+        const auto rfishes = detect_river_fish_shadows(bgr.view(), mapper, &rv, nullptr, use_onnx,
                                                        "all", fish_ai);
         coastal_ai_applied = coastal_ai_applied || (fish_ai != nullptr);
 
@@ -462,7 +470,7 @@ ProbeResponse handle_detect_game_state(const JsonValue& req,
     const OceanSide oside = detect_ocean_side(oc.mask_small.view());
     const int ofish = (oside != OceanSide::None)
                           ? static_cast<int>(detect_fish_shadows(
-                                fv, mapper, &oc, nullptr, nullptr, fish_ai != nullptr,
+                                fv, mapper, &oc, nullptr, fish_ai != nullptr,
                                 std::nullopt, "all", fish_ai, scene.pier_mask_small.view()).size())
                           : 0;
     JsonValue ocean_json = JsonValue::object();
@@ -474,7 +482,7 @@ ProbeResponse handle_detect_game_state(const JsonValue& req,
     const RiverSegmentResult rv = segment_river_water(fv);
     const OceanSide rside = detect_ocean_side(rv.mask_small.view());
     const int rfish = (rside != OceanSide::None)
-                          ? static_cast<int>(detect_river_fish_shadows(fv, mapper, &rv, nullptr, nullptr, false).size())
+                          ? static_cast<int>(detect_river_fish_shadows(fv, mapper, &rv, nullptr, false).size())
                           : 0;
     JsonValue river_json = JsonValue::object();
     river_json.set("side", ocean_side_str(rside));

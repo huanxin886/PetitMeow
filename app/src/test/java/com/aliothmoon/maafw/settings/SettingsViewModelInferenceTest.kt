@@ -110,7 +110,6 @@ class SettingsViewModelInferenceTest {
         writeModel(File(piRoot, "resource/model/coastal/coastal_seg.onnx"))
         writeModel(File(piRoot, "resource/model/coastal/reticle_cls.onnx"))
         writeModel(File(piRoot, "resource/model/detect/fishing/fish_det.onnx"))
-        writeModel(File(piRoot, "resource/model/detect/fishing/fish_n_640.onnx"))
 
         val settings = FakeAppSettingsGateway()
         val vm = buildVm(piRoot = piRoot, realCores = 8, settings = settings)
@@ -123,12 +122,12 @@ class SettingsViewModelInferenceTest {
         assertEquals(1, inf.maxAllowedThreads)
         assertFalse(inf.supportsParallelDualModel)
 
+        assertEquals(3, inf.models.size)
         val fish = inf.models.first { it.modelId == AiModelIds.FISH_DET }
-        val legacy = inf.models.first { it.modelId == AiModelIds.FISH_LEGACY }
         assertTrue(fish.isInstalled)
         assertFalse("Single-precision model must not expose switch", fish.isSwitchable)
         assertEquals(ModelPrecision.FP32, fish.effectivePrecision)
-        assertFalse("Legacy single-precision model should stay hidden", legacy.shouldDisplay)
+        assertTrue(inf.models.all { it.shouldDisplay })
 
         // 强行请求切换到包里不存在的 INT8 必须被拦截
         vm.onIntent(SettingsIntent.SetModelPrecision(AiModelIds.FISH_DET, ModelPrecision.INT8))

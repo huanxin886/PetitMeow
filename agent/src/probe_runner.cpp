@@ -763,7 +763,7 @@ ProbeResponse handle_inspect_coastal_ai(const JsonValue& req,
 
         const CoastalSceneSegment scene = segment_coastal_scene(bgr.view(), seg_ai, &mapper);
         const PierObstacleState pier = analyze_pier_obstacle(scene.pier_mask_small.view());
-        const auto fishes = detect_fish_shadows(bgr.view(), mapper, &scene.ocean, nullptr, nullptr,
+        const auto fishes = detect_fish_shadows(bgr.view(), mapper, &scene.ocean, nullptr,
                                                 use_onnx, std::nullopt, "all",
                                                 fish_ai, scene.pier_mask_small.view());
         const BobberHit bh = ctx.vision->bobber.detect(bgr.view(), mapper, std::nullopt, reticle_ai);

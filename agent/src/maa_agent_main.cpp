@@ -393,154 +393,49 @@ private:
     MaaTasker* tasker_ = nullptr;
 };
 
-// 委派 MaaFramework v5.16.1 原生 NeuralNetworkDetect（零 ORT struct 偏移风险，复用 session 缓存）。
-class MaaNeuralFishProvider final : public petit::INeuralDetectProvider {
-public:
-    MaaNeuralFishProvider(MaaContext* ctx,
-                          MaaTasker* tasker,
-                          std::string model_rel_path,
-                          bool is_multiclass,
-                          petit::InferenceEp ep = petit::InferenceEp::Auto,
-                          const petit::CoordMapper* mapper = nullptr)
-        : ctx_(ctx),
-          tasker_(tasker),
-          model_rel_path_(std::move(model_rel_path)),
-          is_multiclass_(is_multiclass),
-          ep_(ep),
-          mapper_(mapper),
-          available_(ctx != nullptr && tasker != nullptr && !model_rel_path_.empty()) {}
-
-    bool is_available() const override { return available_ && !disabled_after_err_; }
-
-    void set_inference_ep(petit::InferenceEp ep) {
-        if (ep_ != ep) {
-            ep_ = ep;
-            ep_applied_ = false;
+// 按需为 MaaFramework 内置推理（如 OCR）配置执行后端；默认 Auto(0) 零额外 RPC。
+void apply_maa_inference_ep_once(MaaContext* ctx, MaaTasker* tasker, petit::InferenceEp ep) {
+    MaaTasker* effective_tasker = tasker ? tasker : (ctx ? MaaContextGetTasker(ctx) : nullptr);
+    MaaResource* res = effective_tasker ? MaaTaskerGetResource(effective_tasker) : nullptr;
+    if (!res) {
+        if (ep != petit::InferenceEp::Auto) {
+            log_diag("提示: 无法获取 MaaResource，跳过 InferenceEp=" +
+                     std::string(petit::inference_ep_to_string(ep)) + " 设置");
         }
+        return;
     }
-
-    std::vector<petit::FishDetection> detect_fish(const petit::ImageView& frame,
-                                                  const petit::Rect& roi,
-                                                  double conf_threshold) override {
-        if (!is_available() || frame.empty() || roi.empty()) return {};
-        ensure_inference_ep_applied();
-        petit::Image masked = petit::to_bgr24(frame);
-        if (mapper_ != nullptr &&
-            mapper_->frame_width() == masked.width() &&
-            mapper_->frame_height() == masked.height()) {
-            petit::mask_hud_for_fish_detect(masked, *mapper_);
-        } else {
-            const petit::CoordMapper local_mapper(
-                masked.width(), masked.height(),
-                mapper_ != nullptr ? mapper_->safe_insets() : petit::Insets{});
-            petit::mask_hud_for_fish_detect(masked, local_mapper);
-        }
-        MaaImageBuffer* img_buf = make_cv8uc3_buffer(masked);
-        if (!img_buf) return {};
-
-        const std::string param = is_multiclass_
-            ? petit::build_maa_multiclass_detect_param(
-                  model_rel_path_, petit::default_multiclass_label_list(), {0}, conf_threshold, roi, ep_)
-            : petit::build_maa_nn_detect_param(roi, model_rel_path_, conf_threshold, 0, ep_);
-        MaaRecoId rid = MaaContextRunRecognitionDirect(ctx_, "NeuralNetworkDetect", param.c_str(), img_buf);
-        if (rid == MaaInvalidId) {
-            petit::JsonValue roi_arr = petit::JsonValue::array();
-            roi_arr.push_back(roi.x);
-            roi_arr.push_back(roi.y);
-            roi_arr.push_back(roi.w);
-            roi_arr.push_back(roi.h);
-            petit::JsonValue thr_arr = petit::JsonValue::array();
-            thr_arr.push_back(conf_threshold);
-            petit::JsonValue node = petit::JsonValue::object();
-            node.set("recognition", "NeuralNetworkDetect");
-            node.set("model", model_rel_path_);
-            node.set("roi", std::move(roi_arr));
-            node.set("threshold", std::move(thr_arr));
-            if (is_multiclass_) {
-                petit::JsonValue labels_arr = petit::JsonValue::array();
-                for (std::string_view lbl : petit::kDefaultMultiClassLabels) {
-                    labels_arr.push_back(std::string(lbl));
-                }
-                node.set("labels", std::move(labels_arr));
-            }
-            petit::JsonValue root = petit::JsonValue::object();
-            root.set("PetitFishOnnxDetect", std::move(node));
-            rid = MaaContextRunRecognition(ctx_, "PetitFishOnnxDetect", root.dump().c_str(), img_buf);
-        }
-        MaaImageBufferDestroy(img_buf);
-
-        if (rid == MaaInvalidId) {
-            // 连续失败后优雅降级为纯视觉多光照鱼影检测，避免每帧重复 RPC 报错。
-            if (++fail_streak_ >= 3) {
-                disabled_after_err_ = true;
-                log_stderr("警告: NeuralNetworkDetect 连续失败，已优雅降级为纯视觉鱼影检测");
-            }
-            return {};
-        }
-        fail_streak_ = 0;
-        return petit::parse_maa_nn_detect_detail(fetch_reco_detail_json(tasker_, rid), conf_threshold, 0);
+    const std::int32_t ep_val = petit::inference_ep_to_maa_value(ep);
+    static std::mutex g_ep_mutex;
+    static MaaResource* g_last_res = nullptr;
+    static std::int32_t g_last_ep_val = 0;
+    std::lock_guard<std::mutex> lk(g_ep_mutex);
+    if (g_last_res == res && g_last_ep_val == ep_val) {
+        return;
     }
-
-private:
-    void ensure_inference_ep_applied() {
-        if (ep_applied_) return;
-        ep_applied_ = true;
-        MaaTasker* effective_tasker = tasker_ ? tasker_ : (ctx_ ? MaaContextGetTasker(ctx_) : nullptr);
-        MaaResource* res = effective_tasker ? MaaTaskerGetResource(effective_tasker) : nullptr;
-        if (!res) {
-            if (ep_ != petit::InferenceEp::Auto) {
-                log_diag("提示: 无法获取 MaaResource，跳过 InferenceEp=" +
-                         std::string(petit::inference_ep_to_string(ep_)) + " 设置");
-            }
-            return;
-        }
-        const std::int32_t ep_val = petit::inference_ep_to_maa_value(ep_);
-        static std::mutex g_ep_mutex;
-        static MaaResource* g_last_res = nullptr;
-        static std::int32_t g_last_ep_val = 0;
-        std::lock_guard<std::mutex> lk(g_ep_mutex);
-        if (g_last_res == res && g_last_ep_val == ep_val) {
-            return;
-        }
-        // 默认 Auto(0) 首次初始化时不发额外 RPC，确保既有路径行为 100% 不变。
-        if (g_last_res != res && ep_ == petit::InferenceEp::Auto) {
-            g_last_res = res;
-            g_last_ep_val = ep_val;
-            return;
-        }
-        // libMaaAgentServer.so 已导出 MaaTaskerGetResource / MaaResourceSetOption；
-        // 按 MaaDef.h 约定，一旦开始 MaaResourcePost*，切换至/离 NCNN 会返回 false（需 MaaResourceClear）。
-        MaaInferenceExecutionProvider opt_val = ep_val;
-        const MaaBool ok = MaaResourceSetOption(
-            res,
-            MaaResOption_InferenceExecutionProvider,
-            &opt_val,
-            static_cast<MaaOptionValueSize>(sizeof(opt_val)));
+    if (g_last_res != res && ep == petit::InferenceEp::Auto) {
         g_last_res = res;
         g_last_ep_val = ep_val;
-        if (ok == 0) {
-            log_diag("提示: MaaResourceSetOption(InferenceExecutionProvider=" +
-                     std::string(petit::inference_ep_to_string(ep_)) +
-                     ", val=" + std::to_string(ep_val) +
-                     ") 返回 false（资源可能已加载或当前构建不支持该 EP），保持现有后端");
-        } else {
-            log_diag("已应用 InferenceExecutionProvider=" +
-                     std::string(petit::inference_ep_to_string(ep_)) +
-                     " (val=" + std::to_string(ep_val) + ")");
-        }
+        return;
     }
-
-    MaaContext* ctx_ = nullptr;
-    MaaTasker* tasker_ = nullptr;
-    std::string model_rel_path_;
-    bool is_multiclass_ = false;
-    petit::InferenceEp ep_ = petit::InferenceEp::Auto;
-    const petit::CoordMapper* mapper_ = nullptr;
-    bool available_ = false;
-    bool ep_applied_ = false;
-    bool disabled_after_err_ = false;
-    int fail_streak_ = 0;
-};
+    MaaInferenceExecutionProvider opt_val = ep_val;
+    const MaaBool ok = MaaResourceSetOption(
+        res,
+        MaaResOption_InferenceExecutionProvider,
+        &opt_val,
+        static_cast<MaaOptionValueSize>(sizeof(opt_val)));
+    g_last_res = res;
+    g_last_ep_val = ep_val;
+    if (ok == 0) {
+        log_diag("提示: MaaResourceSetOption(InferenceExecutionProvider=" +
+                 std::string(petit::inference_ep_to_string(ep)) +
+                 ", val=" + std::to_string(ep_val) +
+                 ") 返回 false（资源可能已加载或当前构建不支持该 EP），保持现有后端");
+    } else {
+        log_diag("已应用 InferenceExecutionProvider=" +
+                 std::string(petit::inference_ep_to_string(ep)) +
+                 " (val=" + std::to_string(ep_val) + ")");
+    }
+}
 
 struct AgentRuntime {
     petit::ResourceResolver resolver;
@@ -548,9 +443,6 @@ struct AgentRuntime {
     petit::Insets safe_insets;
     int safe_insets_ref_short_side = 0;
     std::string display_mode;
-    bool fish_model_present = false;
-    bool fish_model_is_multiclass = false;
-    std::string fish_model_rel_path;
     petit::InferenceEp inference_ep = petit::InferenceEp::Auto;
     petit::CoastalAiBundle coastal_ai;
     std::filesystem::path result_dir;
@@ -591,45 +483,6 @@ struct AgentRuntime {
             }
         }
 
-        // MaaFramework NeuralNetworkDetect 相对 model/detect/ 解析路径，同时兼容旧 overrides/model/fishing/。
-        // 优先自动选择 M5 多类别模型 petit_multi_n.onnx，缺失时无缝回退 legacy fish_n_640.onnx，均支持精度变体解析。
-        const auto legacy_pref = get_env_str("PETIT_MODEL_PRECISION_FISH_LEGACY", "auto");
-        auto resolve_legacy_fish = [&](std::string_view stem) -> petit::ResolvedModelVariant {
-            auto v = petit::resolve_model_variant(resolver, "detect/fishing", stem, legacy_pref);
-            if (v.path.empty()) {
-                v = petit::resolve_model_variant(resolver, "fishing", stem, legacy_pref);
-            }
-            return v;
-        };
-        const auto multi_variant = resolve_legacy_fish("petit_multi_n");
-        const auto legacy_variant =
-            multi_variant.path.empty() ? resolve_legacy_fish("fish_n_640") : petit::ResolvedModelVariant{};
-        std::string fish_model_filename;
-        if (!multi_variant.path.empty()) {
-            fish_model_present = true;
-            fish_model_is_multiclass = true;
-            fish_model_filename = multi_variant.filename;
-            fish_model_rel_path = "fishing/" + multi_variant.filename;
-            if (multi_variant.fell_back) {
-                log_diag("petit_multi_n 选定精度 " +
-                         std::string(petit::model_precision_to_string(multi_variant.requested)) +
-                         " 不可用(" + multi_variant.fallback_reason + ")，已回退 " + multi_variant.filename);
-            }
-        } else if (!legacy_variant.path.empty()) {
-            fish_model_present = true;
-            fish_model_is_multiclass = false;
-            fish_model_filename = legacy_variant.filename;
-            fish_model_rel_path = "fishing/" + legacy_variant.filename;
-            if (legacy_variant.fell_back) {
-                log_diag("fish_n_640 选定精度 " +
-                         std::string(petit::model_precision_to_string(legacy_variant.requested)) +
-                         " 不可用(" + legacy_variant.fallback_reason + ")，已回退 " + legacy_variant.filename);
-            }
-        } else {
-            fish_model_present = false;
-            fish_model_is_multiclass = false;
-            fish_model_rel_path.clear();
-        }
         const auto ort = petit::probe_onnxruntime_library("libonnxruntime.so");
         const auto ai_load_opts = petit::CoastalAiLoadOptions::from_env();
         std::vector<std::string> ai_warnings;
@@ -638,8 +491,9 @@ struct AgentRuntime {
             log_diag("AI模型回退提示: " + warn);
         }
         const auto& ort_rt = petit::OrtRuntime::instance();
-        const std::string fish_model_tag = fish_model_present
-            ? ("ready:" + fish_model_filename)
+        const auto& fish_det_status = coastal_ai.load_report().fish_det;
+        const std::string fish_model_tag = fish_det_status.ready
+            ? ("ready:" + fish_det_status.filename)
             : std::string("absent");
 
         const std::string res_bundle_tag = resolver.overlay_resource_roots().empty()
@@ -674,7 +528,6 @@ struct ActionSession {
     MaaFrameSource frame_source;
     MaaOcrProvider ocr;
     petit::CoordMapper mapper;
-    MaaNeuralFishProvider nn_fish;
     petit::BiteDetector bite;
     petit::FoodVision food;
     petit::DialogueDetector dialogue;
@@ -694,8 +547,8 @@ struct ActionSession {
           frame_source(ctrl),
           ocr(ctx, tasker),
           mapper(1280, 720, rt.safe_insets),
-          nn_fish(ctx, tasker, rt.fish_model_rel_path, rt.fish_model_is_multiclass, rt.inference_ep, &mapper),
           runtime_ref(&rt) {
+        apply_maa_inference_ep_once(ctx, tasker, rt.inference_ep);
         viewport_settler.base_safe_insets = rt.safe_insets;
         viewport_settler.ref_short_side = rt.safe_insets_ref_short_side;
         auto first = frame_source.capture();
@@ -779,7 +632,6 @@ struct ActionSession {
         task_ctx.hud_probe = hud_probe.has_rod_template() ? &hud_probe : nullptr;
         task_ctx.text_input = &text_input;
         task_ctx.app_launcher = &app_launcher;
-        task_ctx.nn_detect = nn_fish.is_available() ? &nn_fish : nullptr;
         task_ctx.resolver = &rt.resolver;
         task_ctx.vision = &vision;
         task_ctx.coastal_ai = &rt.coastal_ai;

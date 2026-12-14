@@ -527,7 +527,6 @@ std::vector<FishShadow> merge_fish_shadows(std::vector<FishShadow> primary,
 std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
                                             const CoordMapper& mapper,
                                             const OceanSegmentResult* cached_ocean,
-                                            INeuralDetectProvider* nn_provider,
                                             const FishDetector* fallback_detector,
                                             bool use_onnx,
                                             std::optional<Point> exclude_xy,
@@ -747,14 +746,14 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
     collect_branch(m_night_cyan.view(), "night_cyan", 90, 3500, 0.80, false);
     collect_branch(m_gold.view(), "gold", 36, 4500, 0.65, true);
 
-    if (use_onnx && (nn_provider != nullptr || fallback_detector != nullptr)) {
+    if (use_onnx && fallback_detector != nullptr) {
         const Image up_water = upscale_water_mask(fish_water.view(), frame_bgr.width(), frame_bgr.height());
         FishOnnxFusionOptions fopts{};
         fopts.conf_threshold = 0.40;
         fopts.min_box_water_ratio = 0.30;
         fopts.exclude_xy = exclude_xy;
         fopts.water_mask = up_water.view();
-        const auto dets = detect_fish_onnx_fused(frame_bgr, mapper, nn_provider, fallback_detector, fopts);
+        const auto dets = detect_fish_onnx_fused(frame_bgr, mapper, fallback_detector, fopts);
         out = merge_fish_shadows(std::move(out), dets, 42.0, ui_s);
     }
 
@@ -766,7 +765,6 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
 std::vector<FishShadow> detect_river_fish_shadows(const ImageView& frame_bgr,
                                                   const CoordMapper& mapper,
                                                   const RiverSegmentResult* cached_river,
-                                                  INeuralDetectProvider* nn_provider,
                                                   const FishDetector* fallback_detector,
                                                   bool use_onnx,
                                                   std::string_view target_quality,
@@ -793,8 +791,7 @@ std::vector<FishShadow> detect_river_fish_shadows(const ImageView& frame_bgr,
     const int rx0 = std::clamp(static_cast<int>(std::lround((geom.safe_x0 + 55.0 * geom.frame_s) * kWorkW / fw)), 0, kWorkW);
     const int rx1 = std::clamp(static_cast<int>(std::lround((geom.safe_x1 - 55.0 * geom.frame_s) * kWorkW / fw)), rx0, kWorkW);
 
-    const bool has_yolo = use_onnx && ((nn_provider && nn_provider->is_available()) ||
-                                       (fallback_detector && fallback_detector->available()));
+    const bool has_yolo = use_onnx && (fallback_detector && fallback_detector->available());
     const bool is_green_water = (rv.med_h > 0.0 && rv.med_h < 68.0);
     const double ui_s = std::max(0.25, mapper.scale());
 
@@ -874,7 +871,7 @@ std::vector<FishShadow> detect_river_fish_shadows(const ImageView& frame_bgr,
         fopts.min_box_water_ratio = 0.22;
         fopts.min_water_area_720 = 3200;
         fopts.water_mask = up.view();
-        const auto dets = detect_fish_onnx_fused(frame_bgr, mapper, nn_provider, fallback_detector, fopts);
+        const auto dets = detect_fish_onnx_fused(frame_bgr, mapper, fallback_detector, fopts);
         out = merge_fish_shadows(std::move(out), dets, 42.0, ui_s);
     }
 
@@ -885,7 +882,6 @@ std::vector<FishShadow> detect_river_fish_shadows(const ImageView& frame_bgr,
 
 std::vector<FishShadow> detect_bazaar_canal_fish(const ImageView& frame_bgr,
                                                  const CoordMapper& mapper,
-                                                 INeuralDetectProvider* nn_provider,
                                                  const FishDetector* fallback_detector,
                                                  bool use_onnx,
                                                  const FishDetectorOnnx* fish_onnx) {
@@ -974,13 +970,13 @@ std::vector<FishShadow> detect_bazaar_canal_fish(const ImageView& frame_bgr,
     push_c(m_dark.view(), false);
     push_c(m_gold.view(), true);
 
-    if (use_onnx && (nn_provider != nullptr || fallback_detector != nullptr)) {
+    if (use_onnx && fallback_detector != nullptr) {
         const Image up = upscale_water_mask(canal.view(), frame_bgr.width(), frame_bgr.height());
         FishOnnxFusionOptions fopts{};
         fopts.conf_threshold = 0.40;
         fopts.min_box_water_ratio = 0.25;
         fopts.water_mask = up.view();
-        const auto dets = detect_fish_onnx_fused(frame_bgr, mapper, nn_provider, fallback_detector, fopts);
+        const auto dets = detect_fish_onnx_fused(frame_bgr, mapper, fallback_detector, fopts);
         out = merge_fish_shadows(std::move(out), dets, 42.0, ui_s);
     }
     sort_fish_shadows(out, geom.player_pt, "all");

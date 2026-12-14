@@ -19,8 +19,8 @@
 
 - **故意剔除的 PC 键帽模板（4 张，Android 无键盘键帽）**：`exploration/cook_skip_esc.png`、`exploration/food_z_key.png`、`exploration/interact_f.png`（手机端由炭棕交互胶囊快速检测器 `detect_dark_interact_pills` 替代）、`fishing/tool_tab.png`。
 - **模型与数据文件**：
-  - 已有：`model/detect/fishing/fish_n_640.onnx`（`9,795,159 B`）、`model/ocr/det.onnx`（`9,893,172 B`）、`model/ocr/rec.onnx`（`21,146,753 B`）、`model/ocr/keys.txt`、`icon.png`（`512×512 RGBA`）。
-  - 相对 `MaaPetit` 暂缺：`model/coastal/coastal_seg.onnx`（`7,650,710 B`，`320×192` MobileNetV2-FPN 海岸/栈桥语义分割）、`data/bazaar_bridge_atlas.npz`、`data/diagnostic_images.json`。
+  - 已有：`model/detect/fishing/fish_det.onnx`（v6 FP32，`12,706,988 B`）、`model/detect/fishing/fish_det_int8.onnx`（v6 静态 INT8 QDQ，`3,917,404 B`）、`model/coastal/coastal_seg.onnx`（`7,650,710 B`）、`model/coastal/reticle_cls.onnx`（`224,536 B`）、`model/ocr/det.onnx`（`9,893,172 B`）、`model/ocr/rec.onnx`（`21,146,753 B`）、`model/ocr/keys.txt`、`icon.png`（`512×512 RGBA`）。
+  - 待后续扩展的数据/模型文件：`model/inland/inland_seg.onnx`、`model/coastal/beach_seg.onnx`、`model/detect/beachcombing/beachcombing_det*.onnx`。
 
 ---
 
@@ -161,12 +161,12 @@
 | **视角拖拽与钓鱼瞄准** | 鼠标相对移动 | 安全拖拽起点迁至 **`(660,290)`**（单段 `|dx|<=220, |dy|<=130`，实测灵敏度约 **`~5.0 px/deg`**）；钓鱼蓄力改为单指浮标摇杆（`~4.4 px/px`，下滑 `(1136,661)` 取消） | **已落地** |
 | **卡死脱困与巡钓状态机** | 光流 + ORB 里程计 + 遮阳伞折返 + 桥钓 `BazaarBridgeLocalizer` IPM+SIFT | 海岸/河道保留单尺度光流与 5 季节分割；桥钓仍为开环定时移动（待 M4 迁移至 `PoseEstimator2D` 闭环） | 简化（待 M4 闭环） |
 | **赶海拾取 / 赶海钳 / 捕虫** | 赶海主动趋近 `detect_beach_collectibles`；钳/虫原地被动 | **v0.3 M1 已修复 `detect_beach_collectibles`（`66a_coral_near` `0→3`，128 张非海滩负样本 `0 FP`）**；炭棕胶囊自动 F 采集与 `0.42s` 长按松手挥钳/挥网已落地；捕虫主动巡逻待 M4 迁移 | **M1 已修复（捕虫待 M4）** |
-| **语义分割 / 多类检测模型** | `fish_n_640.onnx` + `coastal_seg.onnx` | `fish_n_640.onnx`（M1 新增 HUD 预遮罩与 `InferenceEp`）；海岸分割为纯 CV；多类 ONNX 检测/分割规划在 M5 | 缺 `coastal_seg.onnx`（M5） |
+| **语义分割 / 多类检测模型** | `fish_det.onnx` + `coastal_seg.onnx` + `reticle_cls.onnx` | 已落地 `fish_det.onnx`（v6 FP32 + `fish_det_int8.onnx` 双精度）、`coastal_seg.onnx` 与 `reticle_cls.onnx`（直连受控 ORT 线程预算） | **已落地** |
 
 ## 5. 分阶段演进路线
 
 - **P0 / P0.5（`v0.2` 已落地）**：单指浮标瞄准与下滑取消；`ensure_rod_equipped` 展开帧差护栏（防误触「星湾」）；`bite_icon` 手机原生 + `(1136,546)` 外圈金环双保险；赶海钳/捕虫网 `0.42s` 长按松手 + 同框互判；手机端炭棕交互胶囊快速检测 + OCR 放行；`camera_drag_center (660,290)`、`jump_button (992,411)`、摇杆遮罩 `(x<=390, y>=405)`；`dialogue/{bubble_quote,continue_cream,continue_gold}.png` 原生替换（**`17/37`**, `45.9%`）；同步修正 `bubble_quote (926,480,68,50)` 与 `dialogue_text (325,520,625,145)` ROI；落地 `detect_incoming_call` 探针与自动挂断。
-- **`v0.3` M1（已落地 — 视觉热路径与基准）**：`image_match.cpp` 整数 SAT + 零漂移方差 + ARMv8-A NEON + `2×` 金字塔；采样帧率提频至 `WaitBite 18 FPS / Reel 26 FPS`；`WaitBite` `<2,000 px` 门卫与 `Reel` `±96×±64` 动态跟踪窗；`fish_n_640.onnx` HUD 预遮罩 + `InferenceEp`；**修复 `detect_beach_collectibles`（`66a_coral_near` `0→3`，128 张非海滩负样本 `0 FP`）**；新增离线 `scripts/vision_benchmark.py`（`0 FP` 硬门禁）。
+- **`v0.3` M1（已落地 — 视觉热路径与基准）**：`image_match.cpp` 整数 SAT + 零漂移方差 + ARMv8-A NEON + `2×` 金字塔；采样帧率提频至 `WaitBite 18 FPS / Reel 26 FPS`；`WaitBite` `<2,000 px` 门卫与 `Reel` `±96×±64` 动态跟踪窗；鱼影 ONNX HUD 预遮罩 + `InferenceEp`；**修复 `detect_beach_collectibles`（`66a_coral_near` `0→3`，128 张非海滩负样本 `0 FP`）**；新增离线 `scripts/vision_benchmark.py`（`0 FP` 硬门禁）。
 - **`v0.3` M2（已落地 — C++20 建图与自动砍树引擎）**：落地 `H_rect` 梯形校正、`IslandPanoramaCache`、`PoseEstimator2D`、`ClassicalVoxelObjectDetector`、连通分量 2-opt TSP + 加权 A*，`--probe nav_detect`（第 7 个离线探针操作），以及 `PetitIslandMapInit` / `PetitIslandMapUpdate` / `PetitAutoWoodcutting` 3 项任务（`nav_map.json`）。
 - **`v0.3` M3（已落地 — 双模小地图、编辑器与工具链）**：应用内交互地图编辑器 `IslandMapEditorScreen`（白名单 `include_zones` / 黑名单 `exclude_zones` / 30 步撤销 / SAF `.zip` / `revision++` 热重载）+ `LiveMinimapCard`、虚拟屏 `FloatingMinimapController` 透明悬浮小地图、单帧四角自动校准 `AutoCornerCalibrator`、3 个 MCP 地图工具（总计 51 工具）。
 - **M4（下一步 — 存量任务迁移）**：将海岸/河道/绕桥钓鱼、定时赶海、捕虫微巡逻与 NPC 寻路（接入原生 `npc_aisashani.png`、冲刺金边闭环与海侧 `flank`）迁移至 `IslandPanoramaCache` + `PoseEstimator2D`。

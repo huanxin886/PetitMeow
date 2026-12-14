@@ -69,10 +69,33 @@ struct PondOcr final : IOcrProvider {
     }
 };
 
-struct PondNeuralDetector final : INeuralDetectProvider {
+struct PondMockFishEngine final : IFishInferenceEngine {
+    int src_w = 1280;
+    int src_h = 720;
     std::vector<FishDetection> detections;
-    bool is_available() const override { return true; }
-    std::vector<FishDetection> detect_fish(const ImageView&, const Rect&, double) override { return detections; }
+    bool is_loaded() const override { return true; }
+    Result<RawYoloTensor> run(const std::vector<float>&, int input_w, int input_h) override {
+        const double scale = std::min(static_cast<double>(input_w) / static_cast<double>(src_w),
+                                      static_cast<double>(input_h) / static_cast<double>(src_h));
+        const int rw = std::max(1, static_cast<int>(std::lround(src_w * scale)));
+        const int rh = std::max(1, static_cast<int>(std::lround(src_h * scale)));
+        const double pad_x = static_cast<double>((input_w - rw) / 2);
+        const double pad_y = static_cast<double>((input_h - rh) / 2);
+        RawYoloTensor t{};
+        t.dim0 = 1;
+        t.dim1 = static_cast<int>(detections.size());
+        t.dim2 = 6;
+        t.data.reserve(detections.size() * 6u);
+        for (const auto& d : detections) {
+            t.data.push_back(static_cast<float>(d.x1 * scale + pad_x));
+            t.data.push_back(static_cast<float>(d.y1 * scale + pad_y));
+            t.data.push_back(static_cast<float>(d.x2 * scale + pad_x));
+            t.data.push_back(static_cast<float>(d.y2 * scale + pad_y));
+            t.data.push_back(static_cast<float>(d.score));
+            t.data.push_back(static_cast<float>(d.class_id));
+        }
+        return Result<RawYoloTensor>::success(std::move(t));
+    }
 };
 
 struct PondFixture {
@@ -82,7 +105,8 @@ struct PondFixture {
     PondFrames frames;
     PondHud hud;
     PondOcr ocr;
-    PondNeuralDetector nn_det;
+    std::shared_ptr<PondMockFishEngine> nn_engine = std::make_shared<PondMockFishEngine>();
+    FishDetector fish_det{nn_engine};
     CoordMapper mapper;
     BiteDetector bite;
     VisionBundle vision;
@@ -318,9 +342,9 @@ PETIT_TEST(PondReelTimeoutAndPatrolIsolationC02) {
     // 等咬超时与到达时长上限两个分支，在 active_pond_float 必返 false 的场景下都必须点按 cast_button 安全收竿！
     for (bool expire_during_wait : {false, true}) {
         PondFixture f;
-        f.ctx.nn_detect = &f.nn_det;
+        f.ctx.fish_detector = &f.fish_det;
         // 鱼影位于河水中（(420, 240) 距脚下 > 200px，同时超鱼塘 165px 限制，确保若误走 active_pond_float 必返 false）
-        f.nn_det.detections = {{320, 175, 360, 205, 0.95, 0}};
+        f.nn_engine->detections = {{320, 175, 360, 205, 0.95, 0}};
         f.frames.frame = Image(1280, 720, 3);
         f.frames.frame.fill_bgr(55, 168, 72);
         f.frames.frame.fill_rect_bgr({180, 110, 420, 280}, 100, 150, 65);
@@ -428,8 +452,8 @@ PETIT_TEST(PondFloatConfirmWindowAndRetryGuardH04) {
     // 1. 连续 3 次未确认浮漂才报错停机（非单次失败就终止），且未确认时会收竿防挂线
     {
         PondFixture f;
-        f.ctx.nn_detect = &f.nn_det;
-        f.nn_det.detections = {{763, 351, 787, 371, 0.99, 0}};
+        f.ctx.fish_detector = &f.fish_det;
+        f.nn_engine->detections = {{763, 351, 787, 371, 0.99, 0}};
         const Image base = make_water_and_line();
         int frame_seq = 0;
         f.frames.hook = [&](int) -> Result<Image> {
@@ -448,8 +472,8 @@ PETIT_TEST(PondFloatConfirmWindowAndRetryGuardH04) {
     // 2. 落水浮漂在抛竿后 ~0.9s（超出旧 0.56s 窗口、落在新 1.75s 窗口内）才稳定出现 -> 成功确认进入等咬！
     {
         PondFixture f;
-        f.ctx.nn_detect = &f.nn_det;
-        f.nn_det.detections = {{763, 351, 787, 371, 0.99, 0}};
+        f.ctx.fish_detector = &f.fish_det;
+        f.nn_engine->detections = {{763, 351, 787, 371, 0.99, 0}};
         f.hud.idle_fn = [&] { return f.backend.releases == 0; };
         f.hud.rod_fn = [&] { return f.backend.releases == 0; };
         const Image base = make_water_and_line();

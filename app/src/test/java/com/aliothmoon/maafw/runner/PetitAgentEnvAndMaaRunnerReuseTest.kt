@@ -29,7 +29,6 @@ class PetitAgentEnvAndMaaRunnerReuseTest {
                 AiModelIds.COASTAL_SEG to "FP32",
                 AiModelIds.FISH_DET to "int8",
                 AiModelIds.RETICLE_CLS to "fp16",
-                AiModelIds.FISH_LEGACY to "fp32",
             ),
         )
 
@@ -37,7 +36,6 @@ class PetitAgentEnvAndMaaRunnerReuseTest {
         assertEquals("fp32", env[PetitAgentEnv.KEY_MODEL_PRECISION_COASTAL_SEG])
         assertEquals("int8", env[PetitAgentEnv.KEY_MODEL_PRECISION_FISH_DET])
         assertEquals("fp16", env[PetitAgentEnv.KEY_MODEL_PRECISION_RETICLE_CLS])
-        assertEquals("fp32", env[PetitAgentEnv.KEY_MODEL_PRECISION_FISH_LEGACY])
     }
 
     @Test

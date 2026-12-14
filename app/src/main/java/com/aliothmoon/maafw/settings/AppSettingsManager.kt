@@ -274,9 +274,6 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     private val _aiPrecisionReticleCls = MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionReticleCls))
     override val aiPrecisionReticleCls: StateFlow<ModelPrecision> = _aiPrecisionReticleCls.asStateFlow()
 
-    private val _aiPrecisionFishLegacy = MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionFishLegacy))
-    override val aiPrecisionFishLegacy: StateFlow<ModelPrecision> = _aiPrecisionFishLegacy.asStateFlow()
-
     init {
         // 一处 collect 铺开到各字段，而不是每个字段各起一条 stateIn：
         // 那样 loaded 置位与各字段拿到首值是两件并发的事，早读的人仍可能读到默认值
@@ -324,7 +321,6 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _aiPrecisionCoastalSeg.value = ModelPrecision.fromWire(s.aiPrecisionCoastalSeg)
                 _aiPrecisionFishDet.value = ModelPrecision.fromWire(s.aiPrecisionFishDet)
                 _aiPrecisionReticleCls.value = ModelPrecision.fromWire(s.aiPrecisionReticleCls)
-                _aiPrecisionFishLegacy.value = ModelPrecision.fromWire(s.aiPrecisionFishLegacy)
                 // 必须是最后一行：置位即宣告上面全部就位
                 _loaded.value = true
             }
@@ -588,10 +584,6 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
             AiModelIds.RETICLE_CLS -> {
                 context.dataStore.edit { it[aiPrecisionReticleCls] = precision.wire }
                 _aiPrecisionReticleCls.value = precision
-            }
-            AiModelIds.FISH_LEGACY -> {
-                context.dataStore.edit { it[aiPrecisionFishLegacy] = precision.wire }
-                _aiPrecisionFishLegacy.value = precision
             }
         }
     }

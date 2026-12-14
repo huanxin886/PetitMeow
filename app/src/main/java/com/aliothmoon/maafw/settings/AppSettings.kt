@@ -243,8 +243,4 @@ data class AppSettings(
     /** `reticle_cls` 模型精度偏好（`"auto"` / `"fp32"` / `"fp16"` / `"int8"`），随包内实存变体自动回退 */
     @PrefKey(default = "auto")
     val aiPrecisionReticleCls: String = "auto",
-
-    /** `fish_n_640` 遗留兜底鱼影模型精度偏好（仅包内存在多变体时于设置页展示） */
-    @PrefKey(default = "auto")
-    val aiPrecisionFishLegacy: String = "auto",
 )
