@@ -1022,7 +1022,13 @@ namespace detail {
 
 namespace {
 
-std::optional<Point> locate_hud_footprints_badge_entry(TaskContext& ctx, const ImageView& frame) {
+struct HudBadgeScanResult {
+    std::optional<Point> entry_pt;
+    bool any_badge = false;
+};
+
+HudBadgeScanResult locate_hud_footprints_badge_entry(TaskContext& ctx, const ImageView& frame) {
+    HudBadgeScanResult scan{};
     const int fw = frame.width();
     const int fh = frame.height();
     const double s = std::max(0.25, ctx.mapper->scale());
@@ -1059,8 +1065,9 @@ std::optional<Point> locate_hud_footprints_badge_entry(TaskContext& ctx, const I
         }
     }
     if (badges.empty()) {
-        return std::nullopt;
+        return scan;
     }
+    scan.any_badge = true;
 
     static const std::initializer_list<std::string_view> kEntryKws = {
         "络米足迹", "足迹", "足跡", "Footprints", "Loomi",
@@ -1081,9 +1088,10 @@ std::optional<Point> locate_hud_footprints_badge_entry(TaskContext& ctx, const I
         if (contains_any_keyword(one_text, kForbidKws)) continue;
         const int cx = std::clamp(b.center.x - static_cast<int>(std::lround(26.0 * s)), 20, std::max(20, fw - 20));
         const int cy = std::clamp(b.center.y + static_cast<int>(std::lround(20.0 * s)), 20, std::max(20, fh - 20));
-        return Point{cx, cy};
+        scan.entry_pt = Point{cx, cy};
+        return scan;
     }
-    return std::nullopt;
+    return scan;
 }
 
 std::optional<Point> locate_hud_footprints_text_entry(TaskContext& ctx, const ImageView& frame) {
@@ -1116,49 +1124,22 @@ HudFootprintsClaimResult execute_hud_footprints_claim(TaskContext& ctx,
         return out;
     }
 
-    // 阶段 1：零 OCR 预检右上角角标条；若为定点模式兜底且未见角标，再通过右上 HUD 文字直定位入口。
-    std::optional<Point> entry_pt = locate_hud_footprints_badge_entry(ctx, frame);
-    bool had_badge_candidate = entry_pt.has_value();
+    // 阶段 1：零 OCR 预检右上角角标条（单次扫描同时返回入口坐标与是否存在角标）；若为定点兜底未见角标，再通过右上 HUD 文字直定位。
+    const HudBadgeScanResult badge_scan = locate_hud_footprints_badge_entry(ctx, frame);
+    std::optional<Point> entry_pt = badge_scan.entry_pt;
+    const bool had_badge_candidate = entry_pt.has_value();
     if (!entry_pt.has_value() && !force_open_without_badge) {
-        // 区分「无橙色角标」与「命中角标但不属于络米足迹」，保持与既有调用语义一致。
-        const double s = std::max(0.25, ctx.mapper->scale());
-        const Rect badge_roi = ctx.mapper->map_roi({Anchor::TopRight, -420.0, 0.0, 420.0, 62.0});
-        bool any_badge = !ctx.vision->claim.find_gift_badges(frame, badge_roi, s, 0.62).empty();
-        if (!any_badge) {
-            const Rect fp_corner = ctx.mapper->map_roi({Anchor::TopRight, -138.0, 6.0, 40.0, 36.0})
-                                       .clamped(fw, fh);
-            if (!fp_corner.empty() && frame.channels() >= 3) {
-                const int ch = frame.channels();
-                int orange_px = 0;
-                int white_px = 0;
-                for (int y = fp_corner.y; y < fp_corner.bottom(); ++y) {
-                    const std::uint8_t* row = frame.ptr(0, y);
-                    for (int x = fp_corner.x; x < fp_corner.right(); ++x) {
-                        const std::uint8_t* px = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
-                        const int b = px[0], g = px[1], r = px[2];
-                        const int mx = std::max({r, g, b});
-                        const int mn = std::min({r, g, b});
-                        if (r > 195 && g >= 80 && g <= 185 && b < 95 && (r - b) > 110) {
-                            ++orange_px;
-                        } else if (mx > 210 && (mx - mn) < 50) {
-                            ++white_px;
-                        }
-                    }
-                }
-                const int min_orange = std::max(60, static_cast<int>(std::lround(140.0 * s * s)));
-                const int min_white = std::max(20, static_cast<int>(std::lround(45.0 * s * s)));
-                any_badge = (orange_px >= min_orange && white_px >= min_white);
-            }
-        }
-        out.reason = any_badge ? "not_footprints_badge" : "no_badge";
+        out.reason = badge_scan.any_badge ? "not_footprints_badge" : "no_badge";
         return out;
     }
     if (!entry_pt.has_value() && force_open_without_badge) {
         entry_pt = locate_hud_footprints_text_entry(ctx, frame);
         if (!entry_pt.has_value()) {
-            out.triggered = true;
+            // 零触控未定位到入口：未发生任何屏幕点击，绝不置 triggered=true 触发调用方“未回主世界强停钓鱼”；
+            // 由上层调度器单独计入定时重试失败并在冷却（120s）后重试。
+            out.triggered = false;
             out.opened = false;
-            out.returned_to_hud = is_main_world_hud(ctx, frame);
+            out.returned_to_hud = true;
             out.reason = "entry_not_found";
             return out;
         }
@@ -1362,7 +1343,10 @@ HudFootprintsClaimResult maybe_claim_hud_footprints_scheduled(TaskContext& ctx,
                                        /*settle_wait_s=*/0.8);
 
     FootprintsAttemptOutcome outcome{};
-    outcome.triggered = out.triggered;
+    // 定时窗口内零触控未定位到入口（entry_not_found）不置 out.triggered 以免误杀整夜挂机钓鱼，
+    // 但仍需向调度器上报一次定点尝试失败，以触发退避冷却（120s）与有限重试而不误标本日完成。
+    const bool scheduled_entry_miss = dec.is_scheduled_run && out.reason == "entry_not_found";
+    outcome.triggered = out.triggered || scheduled_entry_miss;
     outcome.opened = out.opened;
     outcome.returned_to_hud = out.returned_to_hud;
     outcome.claim_unverified = out.claim_unverified;
@@ -1374,6 +1358,9 @@ HudFootprintsClaimResult maybe_claim_hud_footprints_scheduled(TaskContext& ctx,
     state.scheduler.record_attempt_result(outcome, ctx.clock->now_s(), end_local);
 
     if (!out.triggered) {
+        if (scheduled_entry_miss) {
+            emit_warn(ctx, "每日定点领取「络米足迹」本帧未定位到右上入口（未触屏），已跳过并将在冷却后重试");
+        }
         return out;
     }
     if (!out.opened) {

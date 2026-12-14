@@ -605,6 +605,225 @@ PETIT_TEST(HudScheduledFootprintsGuardAndRealMobileCaptureReplay) {
     }
 }
 
+// 6. 审计回归：定点钓鱼 PatrolGap / patrol_gap_only 闭环 + 定时零触控 entry_not_found 不误杀且冷却重试。
+PETIT_TEST(FixedFishingPatrolGapOnlyAndZeroTouchEntryNotFoundRetry) {
+    petit::CoordMapper mapper(1280, 720);
+
+    // 6a. PetitFixedFishing 在 patrol_gap_only 下：首轮 Startup 拒放 -> 首竿空竿/等待后空闲空窗触发 PatrolGap 并成功领取。
+    {
+        class SimpleHudProbe final : public petit::IHudProbe {
+        public:
+            bool* idle_flag = nullptr;
+            bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override {
+                return idle_flag != nullptr && *idle_flag;
+            }
+            bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+        };
+
+        RecordingClock clk;
+        bool hud_idle = true;
+        int fp_phase = 0; // 0=主世界含足迹角标, 1=已入每日页待领, 2=每日已领清待关, 3=已领回主世界无角标
+        int cast_downs = 0;
+        double last_cast_down_t = -1e9;
+        int casts_when_fp_opened = -1;
+        class CastAwareTouch final : public petit::ITouchBackend {
+        public:
+            int* downs = nullptr;
+            bool* idle = nullptr;
+            RecordingClock* clk_ref = nullptr;
+            double* cast_t = nullptr;
+            std::function<void(int, int)> on_click;
+            bool touch_down(int, int, int, int) override {
+                if (downs) ++(*downs);
+                if (idle) *idle = false;
+                if (clk_ref && cast_t) *cast_t = clk_ref->now_s();
+                return true;
+            }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                if (on_click) on_click(x, y);
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        } touch_be;
+        touch_be.downs = &cast_downs;
+        touch_be.idle = &hud_idle;
+        touch_be.clk_ref = &clk;
+        touch_be.cast_t = &last_cast_down_t;
+        touch_be.on_click = [&](int x, int y) {
+            if (fp_phase == 0 && x >= 1060 && y <= 100) {
+                casts_when_fp_opened = cast_downs;
+                fp_phase = 1;
+            } else if (fp_phase == 1 && x >= 1040 && x <= 1245 && y >= 420 && y <= 570) {
+                fp_phase = 2;
+            } else if (fp_phase == 2 && x >= 1150 && y <= 100) {
+                fp_phase = 3;
+            }
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        SimpleHudProbe hud_probe;
+        hud_probe.idle_flag = &hud_idle;
+        petit::BiteDetector bite;
+
+        petit::Image world_with_badge(1280, 720, 3);
+        world_with_badge.fill_bgr(110, 150, 120);
+        // 主世界右上络米足迹角标（Anchor::TopRight, -138, 6, 40, 36 -> [1142, 6, 40, 36]）
+        world_with_badge.fill_rect_bgr({1146, 10, 24, 24}, 45, 115, 245);
+        world_with_badge.fill_rect_bgr({1153, 15, 10, 14}, 246, 246, 246);
+
+        petit::Image world_no_badge(1280, 720, 3);
+        world_no_badge.fill_bgr(110, 150, 120);
+        const petit::Image daily_ready = make_daily_page_frame(true, true, true);
+        const petit::Image daily_clear = make_daily_page_frame(false, false, false);
+
+        LambdaFrameSource frames{[&](int) {
+            if (fp_phase == 1) return daily_ready.clone();
+            if (fp_phase == 2) return daily_clear.clone();
+            if (!hud_idle && (clk.now_s() - last_cast_down_t) >= 3.5) {
+                hud_idle = true;
+            }
+            return (fp_phase == 0) ? world_with_badge.clone() : world_no_badge.clone();
+        }};
+        LambdaOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (fp_phase == 1 || fp_phase == 2) {
+                if (roi.x <= 40 && roi.y <= 30 && roi.w <= 300) {
+                    return {{"足迹手册", {100, 32, 90, 28}, 0.99}};
+                }
+                if (roi.y >= 80 && roi.y <= 110 && roi.w >= 800) {
+                    return {{"今日已走过星球 1圈", {680, 120, 180, 28}, 0.99}};
+                }
+                return {};
+            }
+            // 主世界右上 HUD 与角标下文字
+            if (roi.x >= 800 && roi.y <= 100) {
+                return {{"星湾", {1050, 40, 50, 24}, 0.99}, {"络米足迹", {1132, 48, 60, 24}, 0.99}};
+            }
+            return {};
+        }};
+
+        petit::VisionBundle vb;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+        ctx.hud_probe = &hud_probe;
+        ctx.bite = &bite;
+
+        petit::FixedFishingConfig cfg{};
+        cfg.max_casts = 2;
+        cfg.auto_aim = false;
+        cfg.auto_eat = false;
+        cfg.bite_timeout_s = 3.5;
+        cfg.auto_claim_footprints = true;
+        cfg.footprints_schedule.trigger_mode = petit::FootprintsTriggerMode::Realtime;
+        cfg.footprints_schedule.idle_policy = petit::FootprintsIdlePolicy::PatrolGapOnly;
+        cfg.footprints_schedule.scope = petit::FootprintsScope::DailyOnly;
+
+        const auto res = petit::run_fixed_fishing(ctx, cfg);
+        EXPECT_EQ(res.casts_attempted, 2);
+        EXPECT_EQ(res.footprints_claimed, 1);
+        EXPECT_EQ(casts_when_fp_opened, 1); // 首轮 Startup 被 PatrolGapOnly 拦截，空竿回空闲后 PatrolGap 精准触发
+        EXPECT_TRUE(res.reason != petit::FishingStopReason::Stopped);
+    }
+
+    // 6b. 定时兜底单帧 OCR 抖动（entry_not_found）：零触屏、不设 triggered/不误杀钓鱼、记失败冷却 120s 后成功重试。
+    {
+        RecordingClock clk;
+        clk.t = 100.0;
+        int phase = 0; // 0=单帧抖动无OCR, 1=恢复主世界有入口, 2=进入每日页待领, 3=每日已领清待关, 4=已关回主世界
+        RecordingTouch tb;
+        tb.on_click = [&](int x, int y) {
+            if (phase == 1 && x >= 1060 && y <= 100) {
+                phase = 2;
+            } else if (phase == 2 && x >= 1040 && x <= 1245 && y >= 420 && y <= 570) {
+                phase = 3;
+            } else if (phase == 3 && x >= 1150 && y <= 100) {
+                phase = 4;
+            }
+        };
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::Image world_hud(1280, 720, 3);
+        world_hud.fill_bgr(110, 150, 120);
+        const petit::Image daily_ready = make_daily_page_frame(true, true, true);
+        const petit::Image daily_clear = make_daily_page_frame(false, false, false);
+
+        LambdaFrameSource frames{[&](int) {
+            if (phase == 2) return daily_ready.clone();
+            if (phase == 3) return daily_clear.clone();
+            return world_hud.clone();
+        }};
+        LambdaOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (phase == 0) return {}; // 模拟单帧模糊/反光导致右上角 OCR 全空
+            if (phase == 1 || phase == 4) {
+                if (roi.x >= 800 && roi.y <= 40) {
+                    return {{"星湾", {1050, 40, 50, 24}, 0.99}, {"络米足迹", {1160, 52, 70, 24}, 0.99}};
+                }
+                return {};
+            }
+            if (roi.x <= 40 && roi.y <= 30 && roi.w <= 300) {
+                return {{"足迹手册", {100, 32, 90, 28}, 0.99}};
+            }
+            if (roi.y >= 80 && roi.y <= 110 && roi.w >= 800) {
+                return {{"今日已走过星球 1圈", {680, 120, 180, 28}, 0.99}};
+            }
+            return {};
+        }};
+        petit::VisionBundle vb;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        petit::FootprintsScheduleConfig scfg{};
+        scfg.trigger_mode = petit::FootprintsTriggerMode::Scheduled;
+        scfg.schedule_time = "05:50";
+        scfg.scheduled_max_retries = 2;
+        scfg.scheduled_retry_cooldown_s = 120.0;
+        scfg.scope = petit::FootprintsScope::DailyOnly;
+        petit::detail::HudFootprintsClaimState state{};
+        state.configure_scheduler(scfg, 0.0);
+        const petit::WallLocalTime due{2026, 12, 15, 5, 50, 0};
+
+        // 第 1 次（模糊帧）：零点击、triggered=false、returned_to_hud=true（绝不强杀挂机钓鱼）、计 1 次失败并退避 120s
+        const auto miss = petit::detail::maybe_claim_hud_footprints_scheduled(
+            ctx, world_hud.view(), state, petit::FootprintsBoundaryKind::PatrolGap, &due);
+        EXPECT_FALSE(miss.triggered);
+        EXPECT_FALSE(miss.opened);
+        EXPECT_TRUE(miss.returned_to_hud);
+        EXPECT_EQ(miss.reason, std::string("entry_not_found"));
+        EXPECT_EQ(tb.clicks.size(), 0U);
+        EXPECT_FALSE(state.scheduler.is_scheduled_done_today());
+        EXPECT_EQ(state.scheduler.scheduled_failure_count(), 1);
+
+        // 冷却期内（+50s < 120s）：保持退避不轰炸
+        clk.t = 150.0;
+        phase = 1;
+        const auto cooling = petit::detail::maybe_claim_hud_footprints_scheduled(
+            ctx, world_hud.view(), state, petit::FootprintsBoundaryKind::PatrolGap, &due);
+        EXPECT_FALSE(cooling.triggered);
+        EXPECT_EQ(cooling.reason, std::string("retry_cooldown"));
+        EXPECT_EQ(tb.clicks.size(), 0U);
+
+        // 冷却结束后（+125s >= 120s）：自动重试成功领取并标记本日完成
+        clk.t = 225.0;
+        const auto retry_ok = petit::detail::maybe_claim_hud_footprints_scheduled(
+            ctx, world_hud.view(), state, petit::FootprintsBoundaryKind::PatrolGap, &due);
+        EXPECT_TRUE(retry_ok.triggered);
+        EXPECT_TRUE(retry_ok.opened);
+        EXPECT_TRUE(retry_ok.returned_to_hud);
+        EXPECT_EQ(retry_ok.claimed, 1);
+        EXPECT_TRUE(state.scheduler.is_scheduled_done_today());
+        EXPECT_EQ(state.scheduler.scheduled_failure_count(), 0);
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

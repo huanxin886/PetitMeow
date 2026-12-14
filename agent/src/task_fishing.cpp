@@ -1375,6 +1375,8 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
     };
 
     FishShadowTracker fixed_fish_tracker;
+    bool fixed_startup_fp_checked = false;
+    double last_fp_poll_t = -1e9;
     for (int step = 0; step < max_loop_steps && (use_custom_stop || res.casts_attempted < max_casts); ++step) {
         if (ctx.should_stop()) {
             res.reason = FishingStopReason::Stopped;
@@ -1436,25 +1438,31 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             }
         }
 
-        // Pre-cast 4：首次抛竿前确认手持鱼竿、清理左侧备忘录追踪，并在开启时检查右上角「络米足迹」角标。
+        // Pre-cast 4：首次抛竿前确认手持鱼竿、清理左侧备忘录追踪。
         if (res.casts_attempted == 0) {
             ensure_rod_equipped(ctx, fv);
             if (!ctx.should_stop() && detail::maybe_untrack_left_memo(ctx, fv)) {
                 continue;
             }
-            if (cfg.auto_claim_footprints && !ctx.should_stop()) {
-                const auto fp_r = detail::maybe_claim_hud_footprints_scheduled(
-                    ctx, fv, fp_state, FootprintsBoundaryKind::Startup);
-                res.footprints_claimed = fp_state.total_claimed;
-                if (fp_r.triggered) {
-                    if (!fp_r.returned_to_hud) {
-                        res.reason = FishingStopReason::Stopped;
-                        res.message = "足迹领奖后未能确认返回主世界 HUD，安全停止定点钓鱼";
-                        detail::emit_warn(ctx, res.message);
-                        break;
-                    }
-                    continue;
+        }
+
+        // Pre-cast 4b：抛竿前空闲安全边界（首轮 Startup，后续空竿/等待空窗 PatrolGap，3s 节流），绝不打断咬钩/收线。
+        if (cfg.auto_claim_footprints && idle_now && !ctx.should_stop() &&
+            (!fixed_startup_fp_checked || (fv_cap_t - last_fp_poll_t) >= 3.0)) {
+            const FootprintsBoundaryKind boundary =
+                fixed_startup_fp_checked ? FootprintsBoundaryKind::PatrolGap : FootprintsBoundaryKind::Startup;
+            fixed_startup_fp_checked = true;
+            last_fp_poll_t = fv_cap_t;
+            const auto fp_r = detail::maybe_claim_hud_footprints_scheduled(ctx, fv, fp_state, boundary);
+            res.footprints_claimed = fp_state.total_claimed;
+            if (fp_r.triggered) {
+                if (!fp_r.returned_to_hud) {
+                    res.reason = FishingStopReason::Stopped;
+                    res.message = "足迹领奖后未能确认返回主世界 HUD，安全停止定点钓鱼";
+                    detail::emit_warn(ctx, res.message);
+                    break;
                 }
+                continue;
             }
         }
 

@@ -6066,6 +6066,14 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 continue;
             }
         }
+        if (is_map_overlay_frame(fv)) {
+            stick.release_move();
+            detail::emit_warn(ctx, "巡海主循环检测到残留大地图界面，立即关闭返回主世界");
+            (void)recover_from_accidental_dialogue(ctx, &stick, 6.0, /*relock_pitch_after=*/false, &fv);
+            prev_frame = {};
+            if (nav.active()) nav_trk.reset(ctx.clock->now_s());
+            continue;
+        }
         if (cfg.effective_auto_claim_footprints() && !ctx.should_stop() && ctx.clock->now_s() < deadline &&
             (!startup_fp_checked || (now - last_fp_poll_t) >= 3.0)) {
             const FootprintsBoundaryKind boundary =
@@ -6090,15 +6098,6 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 if (nav.active()) nav_trk.reset(last_pitch_t);
                 continue;
             }
-        }
-
-        if (is_map_overlay_frame(fv)) {
-            stick.release_move();
-            detail::emit_warn(ctx, "巡海主循环检测到残留大地图界面，立即关闭返回主世界");
-            (void)recover_from_accidental_dialogue(ctx, &stick, 6.0, /*relock_pitch_after=*/false, &fv);
-            prev_frame = {};
-            if (nav.active()) nav_trk.reset(ctx.clock->now_s());
-            continue;
         }
 
         const double seg_t0 = ctx.clock->now_s();
