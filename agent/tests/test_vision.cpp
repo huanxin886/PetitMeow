@@ -306,13 +306,29 @@ PETIT_TEST(FoodVisionHollowZeroSolidRejectToastAndKeywords) {
     EXPECT_TRUE(st2.hunger_zero);
     EXPECT_FALSE(st2.food_configured);
 
-    // 3. 橙色实心块 (9x12 = 108px ∈ [45,135]) -> 中心非空心必须拒识！
+    // 3. 橙色实心块 (9x12 = 108px ∈ [45,190]) -> 中心非空心必须拒识！
     petit::Image f_solid(1280, 720, 3);
     f_solid.fill_bgr(40, 50, 60);
     f_solid.fill_rect_bgr({hroi.x + 10, hroi.y + 8, 9, 12}, 20, 140, 245);
     bool geom_ok = true;
     EXPECT_NEAR(fv.match_hunger_zero(f_solid.view(), mapper, &geom_ok), 0.0, 1e-9);
     EXPECT_FALSE(geom_ok);
+
+    // 3b. 移动端加粗橙色空心 "0" (14x19 环形 156px ∈ (135,190]) -> 必须放行！
+    petit::Image f_mobile_zero(1280, 720, 3);
+    f_mobile_zero.fill_bgr(40, 50, 60);
+    for (int y = 0; y < 19; ++y) {
+        for (int x = 0; x < 14; ++x) {
+            const bool ring = (y < 4 || y >= 15 || x < 3 || x >= 11);
+            if (ring) {
+                f_mobile_zero.set_bgr(hroi.x + 12 + x, hroi.y + 8 + y, 20, 140, 245);
+            }
+        }
+    }
+    petit::FoodVision fv_geom_only;
+    bool mobile_geom_ok = false;
+    EXPECT_TRUE(fv_geom_only.match_hunger_zero(f_mobile_zero.view(), mapper, &mobile_geom_ok) >= 0.80);
+    EXPECT_TRUE(mobile_geom_ok);
 
     // 4. 低体力暗条 + 模板检测。
     petit::Image toast_tpl(40, 18, 1, 50);

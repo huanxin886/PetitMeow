@@ -163,8 +163,8 @@ PETIT_TEST(CoordMapperExact16x9AndWideNotchAndOverrides) {
     EXPECT_EQ(m720.roi("rod_action"), (petit::Rect{1108, 304, 114, 112}));
     EXPECT_EQ(m720.roi("hunger_zero"), (petit::Rect{1078, 234, 46, 46}));
     EXPECT_EQ(m720.roi("food_slot"), (petit::Rect{1118, 210, 94, 94}));
-    EXPECT_EQ(m720.roi("low_stamina_strip"), (petit::Rect{585, 168, 110, 34}));
-    EXPECT_EQ(m720.roi("low_stamina_toast"), (petit::Rect{380, 148, 520, 74}));
+    EXPECT_EQ(m720.roi("low_stamina_strip"), (petit::Rect{585, 192, 110, 38}));
+    EXPECT_EQ(m720.roi("low_stamina_toast"), (petit::Rect{370, 180, 540, 62}));
     EXPECT_EQ(m720.roi("center_toast"), (petit::Rect{260, 110, 760, 250}));
     EXPECT_EQ(m720.roi("bubble_interior"), (petit::Rect{360, 535, 560, 145}));
     EXPECT_EQ(m720.roi("bubble_quote"), (petit::Rect{926, 480, 68, 50}));

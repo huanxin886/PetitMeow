@@ -271,9 +271,9 @@ double FoodVision::match_hunger_zero(const ImageView& frame,
         }
     }
 
-    // 1280x720 下单个橙色空心 "0" 约 85 像素，严格范围 45..135。
+    // 1280x720 下移动端实测单个橙色空心 "0" 约 137..153 像素（桌面端约 85 像素），范围放宽至 45..190。
     const int min_px = std::max(12, static_cast<int>(std::lround(45.0 * s * s)));
-    const int max_px = std::max(min_px + 1, static_cast<int>(std::lround(135.0 * s * s)));
+    const int max_px = std::max(min_px + 1, static_cast<int>(std::lround(190.0 * s * s)));
     if (px_count < min_px || px_count > max_px || max_x < min_x || max_y < min_y) {
         return 0.0;
     }

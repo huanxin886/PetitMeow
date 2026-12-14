@@ -142,16 +142,16 @@
     "low_stamina_strip": {
       "anchor": "top_center",
       "x": -82.5,
-      "y": 252.0,
+      "y": 288.0,
       "w": 165.0,
-      "h": 51.0
+      "h": 57.0
     },
     "low_stamina_toast": {
       "anchor": "top_center",
-      "x": -390.0,
-      "y": 222.0,
-      "w": 780.0,
-      "h": 111.0
+      "x": -405.0,
+      "y": 270.0,
+      "w": 810.0,
+      "h": 93.0
     },
     "center_toast": {
       "anchor": "top_center",

@@ -89,8 +89,8 @@ void CoordMapper::reset_defaults() {
     rois_["rod_action"] = {Anchor::BottomRight, -172.0, -416.0, 114.0, 112.0};       // (1108, 304, 114, 112) 浅米不透明持竿钮（抛竿/等咬钩时消失）
     rois_["hunger_zero"] = {Anchor::BottomRight, -202.0, -486.0, 46.0, 46.0};        // (1078, 234, 46, 46) 食物圆弧左侧体力数字
     rois_["food_slot"] = {Anchor::BottomRight, -162.0, -510.0, 94.0, 94.0};          // (1118, 210, 94, 94) 快捷食物圆钮
-    rois_["low_stamina_strip"] = {Anchor::TopCenter, -55.0, 168.0, 110.0, 34.0};     // (585, 168, 110, 34)
-    rois_["low_stamina_toast"] = {Anchor::TopCenter, -260.0, 148.0, 520.0, 74.0};    // (380, 148, 520, 74)
+    rois_["low_stamina_strip"] = {Anchor::TopCenter, -55.0, 192.0, 110.0, 38.0};     // (585, 192, 110, 38) 手机实测深灰胶囊 [374,184,532,54]
+    rois_["low_stamina_toast"] = {Anchor::TopCenter, -270.0, 180.0, 540.0, 62.0};    // (370, 180, 540, 62) 手机实测低体力文字胶囊区
     rois_["center_toast"] = {Anchor::TopCenter, -380.0, 110.0, 760.0, 250.0};        // (260, 110, 760, 250)
     rois_["bubble_interior"] = {Anchor::BottomCenter, -280.0, -185.0, 560.0, 145.0}; // (360, 535, 560, 145)
     rois_["bubble_quote"] = {Anchor::BottomCenter, 286.0, -240.0, 68.0, 50.0};       // (926, 480, 68, 50) 手机实测 (942,495,31,21)
