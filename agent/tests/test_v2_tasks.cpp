@@ -3139,7 +3139,7 @@ PETIT_TEST(CastStrategyParseValidationAndDefaultV034Classic) {
     EXPECT_FALSE(p_v034.verify_fish_before_release);
     EXPECT_FALSE(p_v034.direct_first_move);
     EXPECT_TRUE(p_v034.reel_immediate_hold_on_bite);
-    EXPECT_TRUE(p_v034.stow_rod_after_coastal_attempt);
+    EXPECT_FALSE(p_v034.stow_rod_after_coastal_attempt);
     EXPECT_EQ(p_v034.post_cast_pitch_passes, 4);
 
     const auto p_mob = petit::resolve_cast_strategy_profile(petit::CastStrategy::MobileRefined);
@@ -3147,16 +3147,19 @@ PETIT_TEST(CastStrategyParseValidationAndDefaultV034Classic) {
     EXPECT_TRUE(p_mob.enable_dist_stall_clamp);
     EXPECT_EQ(p_mob.max_solid_center_nudges, 2);
     EXPECT_FALSE(p_mob.reel_immediate_hold_on_bite);
+    EXPECT_FALSE(p_mob.stow_rod_after_coastal_attempt);
 
     const auto p_rc = petit::resolve_cast_strategy_profile(petit::CastStrategy::CenterRecheck);
     EXPECT_FALSE(p_rc.predictive_lead);
     EXPECT_TRUE(p_rc.verify_fish_before_release);
     EXPECT_FALSE(p_rc.direct_first_move);
+    EXPECT_FALSE(p_rc.stow_rod_after_coastal_attempt);
 
     const auto p_fl = petit::resolve_cast_strategy_profile(petit::CastStrategy::FlickCast);
     EXPECT_FALSE(p_fl.predictive_lead);
     EXPECT_TRUE(p_fl.verify_fish_before_release);
     EXPECT_TRUE(p_fl.direct_first_move);
+    EXPECT_FALSE(p_fl.stow_rod_after_coastal_attempt);
 }
 
 // 16. V034Classic 还原 bde0de4 实线无距离护栏确认与无 dist_stall_streak 误杀，对比 MobileRefined 的距离护栏/停滞重靠岸。

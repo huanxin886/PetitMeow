@@ -6580,31 +6580,26 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                             (void)recover_from_accidental_dialogue(ctx, &stick, 6.0, /*relock_pitch_after=*/false);
                             (void)lock_top_down_pitch(ctx, stick, cast_prof.post_cast_pitch_passes);
                         } else {
-                            // mobile_refined：保持持竿巡海，仅在非空闲且未上鱼时兜底收竿。
+                            // 保持持竿巡海：只要确认当前手持钓竿/空闲 HUD，绝不再打开工具栏收竿；仅在鱼线未收回时兜底收线。
                             if (ctx.frames != nullptr && ctx.hud_probe != nullptr && ctx.mapper != nullptr) {
                                 auto post = ctx.frames->capture();
                                 if (post.ok() && !post.value.empty()) {
-                                    post_idle_ok = ctx.hud_probe->is_idle_hud(post.value.view(), *ctx.mapper);
-                                    if (!post_idle_ok && f_res == FishAttemptResult::Caught) {
-                                        for (int w = 0; w < 3 && !post_idle_ok && !ctx.should_stop(); ++w) {
+                                    Image latest_post = std::move(post.value);
+                                    post_idle_ok = ctx.hud_probe->is_idle_hud(latest_post.view(), *ctx.mapper);
+                                    if (!post_idle_ok) {
+                                        const int wait_iters = (f_res == FishAttemptResult::Caught) ? 3 : 2;
+                                        for (int w = 0; w < wait_iters && !post_idle_ok && !ctx.should_stop(); ++w) {
                                             ctx.clock->sleep_s(0.28);
                                             if (auto wcap = ctx.frames->capture(); wcap.ok() && !wcap.value.empty()) {
-                                                post_idle_ok = ctx.hud_probe->is_idle_hud(wcap.value.view(), *ctx.mapper);
+                                                latest_post = std::move(wcap.value);
+                                                post_idle_ok = ctx.hud_probe->is_idle_hud(latest_post.view(), *ctx.mapper);
                                             }
                                         }
                                     }
                                     if (!post_idle_ok) {
-                                        (void)retract_if_line_still_active(ctx, post.value.view(), 0.12);
+                                        (void)retract_if_line_still_active(ctx, latest_post.view(), 0.12);
                                         if (auto after = ctx.frames->capture(); after.ok() && !after.value.empty()) {
                                             post_idle_ok = ctx.hud_probe->is_idle_hud(after.value.view(), *ctx.mapper);
-                                            if (!post_idle_ok && f_res != FishAttemptResult::Caught) {
-                                                if (!detail::stow_rod_if_equipped(ctx, after.value.view())) {
-                                                    detail::emit_warn(ctx, "抛竿后未能确认收起钓竿，移动可能受限");
-                                                } else {
-                                                    last_rod_equip_t = -1e9;
-                                                    detail::emit_info(ctx, "已收起钓竿与浮标，恢复空手巡海");
-                                                }
-                                            }
                                         }
                                     }
                                 }
@@ -6617,7 +6612,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                 (void)recover_from_accidental_dialogue(ctx, &stick, 6.0, /*relock_pitch_after=*/false);
                             }
                             (void)lock_top_down_pitch(
-                                ctx, stick, (f_res == FishAttemptResult::Caught && post_idle_ok) ? 1 : 3);
+                                ctx, stick,
+                                (f_res == FishAttemptResult::Caught && post_idle_ok)
+                                    ? 1
+                                    : std::clamp(cast_prof.post_cast_pitch_passes, 1, 4));
                         }
                         last_pitch_t = ctx.clock->now_s();
                         PETIT_IF_DEBUG(

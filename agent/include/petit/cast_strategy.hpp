@@ -263,9 +263,9 @@ struct CastStrategyProfile {
     double solid_nudge_max_stick_step = 18.0;
     double solid_nudge_sleep_s = 0.10;
 
-    // 3. 咬钩起手与收竿
+    // 3. 咬钩起手与收竿（已持钓竿可正常巡海移动，默认绝不在每次钓后打开工具栏收竿）
     bool reel_immediate_hold_on_bite = true;
-    bool stow_rod_after_coastal_attempt = true;
+    bool stow_rod_after_coastal_attempt = false;
     int post_cast_pitch_passes = 4;
 };
 
@@ -441,7 +441,7 @@ inline constexpr CastStrategyProfile resolve_cast_strategy_profile(CastStrategy 
         p.solid_nudge_sleep_s = kCastCenterNudgeSleepS;
 
         p.reel_immediate_hold_on_bite = true;
-        p.stow_rod_after_coastal_attempt = true;
+        p.stow_rod_after_coastal_attempt = false;
         p.post_cast_pitch_passes = 3;
         return p;
     }
