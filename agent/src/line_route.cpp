@@ -1375,27 +1375,7 @@ bool route_step(TaskContext& ctx, VirtualJoystick& joy, const LineObservation& r
     return moved && !ctx.should_stop();
 }
 
-bool route_frame_changed(const ImageView& prev, const ImageView& cur) {
-    if (prev.empty() || cur.empty() || prev.width() != cur.width() ||
-        prev.height() != cur.height() || prev.channels() != cur.channels()) {
-        return false;
-    }
-    const int x0 = cur.width() / 5;
-    const int x1 = cur.width() - x0;
-    int changes = 0;
-    for (int y = cur.height() / 6; y < cur.height() * 5 / 6; y += 2) {
-        for (int x = x0; x < x1; x += 2) {
-            const auto* p = prev.ptr(x, y);
-            const auto* q = cur.ptr(x, y);
-            for (int c = 0; c < std::min(3, cur.channels()); ++c) {
-                if (std::abs(static_cast<int>(p[c]) - static_cast<int>(q[c])) <= 3) continue;
-                if (++changes >= 8) return true;
-                break;
-            }
-        }
-    }
-    return false;
-}
+// route_frame_changed 的唯一实现定义在 route_metrics.cpp，避免跨模块 ODR 重复定义。
 
 RouteMotionSample route_motion_detail(const ImageView& prev, const ImageView& cur) {
     RouteMotionSample sample{};

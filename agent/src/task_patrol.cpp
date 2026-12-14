@@ -18,6 +18,8 @@
 #include "petit/line_route.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/pond.hpp"
+#include "petit/route_metrics.hpp"
+#include "petit/runtime_shot.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
@@ -813,6 +815,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         pond_guard.emplace(*ctx.touch, can_start_pond);
     }
     constexpr int kSafetyRefineStride = 6;
+    auto bite_timing = RouteMetrics::measure_active(ctx, RoutePhase::BiteWait);
     const double wait_start = ctx.clock->now_s();
     double last_stamina_check_t = wait_start - 1.0;
     double last_stamina_ocr_t = wait_start;
@@ -826,6 +829,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
 
     while ((ctx.clock->now_s() - wait_start) < cfg.bite_timeout_s) {
         if (ctx.should_stop()) {
+            bite_timing.finish(RouteResult::Cancelled);
             return CastReelOutcome::Stopped;
         }
         if (ctx.clock->now_s() >= deadline_s) {
@@ -842,6 +846,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                            cap.value.height() != ctx.mapper->frame_height()))) {
             out.ok = false;
             out.message = "等咬钩期间截屏失败";
+            bite_timing.finish(RouteResult::Failed);
             return CastReelOutcome::CaptureFailed;
         }
         const ImageView fv = cap.value.view();
@@ -875,6 +880,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             }
             if (has_no_stamina_toast(ctx, fv, allow_fallback_ocr)) {
                 if (out_stamina_frame) *out_stamina_frame = std::move(cap.value);
+                bite_timing.finish(RouteResult::Failed);
                 return CastReelOutcome::StaminaExhausted;
             }
         }
@@ -887,6 +893,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             if (++idle_streak >= 3) {
                 if (ctx.food != nullptr && ctx.food->inspect(fv, *ctx.mapper).low_stamina_toast) {
                     if (out_stamina_frame) *out_stamina_frame = std::move(cap.value);
+                    bite_timing.finish(RouteResult::Failed);
                     return CastReelOutcome::StaminaExhausted;
                 }
                 if (ctx.ocr != nullptr) {
@@ -896,13 +903,16 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                     }
                     if (is_no_stamina_texts(texts)) {
                         if (out_stamina_frame) *out_stamina_frame = std::move(cap.value);
+                        bite_timing.finish(RouteResult::Failed);
                         return CastReelOutcome::StaminaExhausted;
                     }
                     if (is_reject_cast_texts(texts)) {
                         detail::emit_info(ctx, "检测到游戏提示当前位置无法钓鱼/离水面近一点");
+                        bite_timing.finish(RouteResult::Failed);
                         return CastReelOutcome::CastRejected;
                     }
                 }
+                bite_timing.finish(RouteResult::Failed);
                 return CastReelOutcome::Miss;
             }
         } else {
@@ -911,6 +921,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         const double poll_s = base_frame_interval_s(ActivityPhase::WaitBite);
         ctx.clock->sleep_s(std::max(0.02, poll_s));
     }
+    bite_timing.finish(got_bite || got_early_dialogue ? RouteResult::Ok
+                                                      : (ctx.should_stop() ? RouteResult::Cancelled : RouteResult::Timeout));
     if (strict_pond_result && !can_start_pond()) {
         // 鱼塘到达截止时间时若鱼线仍在水中（非空闲 HUD），在无外部停止时有界收竿防挂线 ([C-02])。
         if (!ctx.should_stop() && duration_expired && ctx.hud_probe) {
@@ -1321,6 +1333,7 @@ void center_camera_on_fish(TaskContext& ctx,
     if (stick.is_camera_held()) {
         stick.release_camera(TouchReleaseReason::Interact);
     }
+    auto turn_timing = RouteMetrics::measure_active(ctx, RoutePhase::CameraTurn);
     const CastStrategyProfile prof = resolve_cast_strategy_profile(cast_strategy);
     const double s = std::max(0.25, ctx.mapper->scale());
     const Rect safe = ctx.mapper->safe_rect();
@@ -1488,6 +1501,7 @@ ApproachFishResult approach_fish_in_topdown_view(
     double* io_cam_dx = nullptr) {
     ApproachFishResult out{};
     if (!ctx.mapper || !ctx.clock || !ctx.frames || !detect_fn || ctx.should_stop()) return out;
+    auto nav_timing = RouteMetrics::measure_active(ctx, RoutePhase::Navigation);
     const double s = std::max(0.25, ctx.mapper->scale());
     const Rect safe = ctx.mapper->safe_rect();
     const double center_x = static_cast<double>(safe.x) + static_cast<double>(safe.w) * 0.5;
@@ -1863,6 +1877,7 @@ FishAttemptResult attempt_fish_with_stamina_retry(
     const CastStrategyProfile prof = resolve_cast_strategy_profile(cfg.cast_strategy);
     // 进抛竿前强制释放任何残留镜头按住，防止 contact 1 与抛竿 contact 0 并发抢占。
     stick.release_camera(TouchReleaseReason::Interact);
+    auto fishing_timing = RouteMetrics::measure_active(ctx, RoutePhase::Fishing);
     bool stamina_retried = false;
     bool clamped_turn_retried = false;
     int escaped_retries = 0;
@@ -1870,6 +1885,7 @@ FishAttemptResult attempt_fish_with_stamina_retry(
     const auto& live_detect_fn = aim_detect_fn ? aim_detect_fn : detect_fn;
     while (!ctx.should_stop()) {
         if (ctx.clock->now_s() >= deadline_s) {
+            fishing_timing.finish(RouteResult::Timeout);
             return FishAttemptResult::Aborted;
         }
         // 按策略决定是否做双帧 0.08s 初速预采样：
@@ -1925,28 +1941,34 @@ FishAttemptResult attempt_fish_with_stamina_retry(
             }
         }
         if (ctx.should_stop()) {
+            fishing_timing.finish(RouteResult::Cancelled);
             return FishAttemptResult::Aborted;
         }
         const AimCastOutcome ar = aim_and_cast_reticle_guarded(
             ctx, {target.cx, target.cy}, 0.35, 5.5, strict_hit, cancel_down,
             side, guard_competitor, canal_mask_small, live_detect_fn, init_vel, cfg.cast_strategy);
         if (ar.status == AimCastStatus::Stopped || ctx.should_stop()) {
+            fishing_timing.finish(RouteResult::Cancelled);
             return FishAttemptResult::Aborted;
         }
         if (ar.status == AimCastStatus::CaptureFailed) {
+            fishing_timing.finish(RouteResult::Failed);
             res.ok = false;
             res.message = "瞄准期间截屏失败";
             return FishAttemptResult::Aborted;
         }
         if (ar.competitor_aborted) {
+            fishing_timing.finish(RouteResult::Cancelled);
             return FishAttemptResult::CompetitorAborted;
         }
         if (ar.status == AimCastStatus::CastRejected || ar.cast_rejected) {
+            fishing_timing.finish(RouteResult::Failed);
             return FishAttemptResult::CastRejected;
         }
 
         // 手机端单指抛竿摇杆半径与射程均受限：首次触限时接续鱼身最新坐标重新转屏居中、再尝试靠岸走近后重瞄一次。
         if (ar.status == AimCastStatus::Clamped && !clamped_turn_retried && !ctx.should_stop()) {
+            auto retry_timing = RouteMetrics::measure_active(ctx, RoutePhase::Retry);
             clamped_turn_retried = true;
             if (ar.final_fish.x > 0 || ar.final_fish.y > 0) {
                 target.cx = ar.final_fish.x;
@@ -1985,6 +2007,7 @@ FishAttemptResult attempt_fish_with_stamina_retry(
         Image stamina_frame = ar.last_frame;
         if (!hit_stamina) {
             if (!ar.cast_released) {
+                fishing_timing.finish(RouteResult::Failed);
                 return FishAttemptResult::Missed;
             }
             ++res.casts_attempted;
@@ -1993,16 +2016,24 @@ FishAttemptResult attempt_fish_with_stamina_retry(
             const CastReelOutcome co =
                 run_one_bite_and_reel(ctx, cfg, illum, res, last_call_check_t, &stamina_frame, deadline_s,
                                       b_hint, session_stats, target.is_gold);
-            if (co == CastReelOutcome::Caught) return FishAttemptResult::Caught;
+            if (co == CastReelOutcome::Caught) {
+                fishing_timing.finish(RouteResult::Ok);
+                return FishAttemptResult::Caught;
+            }
             if (co == CastReelOutcome::Stopped || co == CastReelOutcome::CaptureFailed) {
+                fishing_timing.finish(co == CastReelOutcome::Stopped ? RouteResult::Cancelled : RouteResult::Failed);
                 return FishAttemptResult::Aborted;
             }
-            if (co == CastReelOutcome::CastRejected) return FishAttemptResult::CastRejected;
+            if (co == CastReelOutcome::CastRejected) {
+                fishing_timing.finish(RouteResult::Failed);
+                return FishAttemptResult::CastRejected;
+            }
             if (co == CastReelOutcome::Escaped) {
                 // 紫鱼/拉线鱼脱钩或断线后若鱼影仍在原处，严禁直接拉黑走开，原地等待回空闲后重锁补抛（最多 2 次）。
                 stick.release_camera(TouchReleaseReason::Interact);
                 stick.release_move(TouchReleaseReason::Interact);
                 if (escaped_retries < kMaxEscapedRetries && detect_fn && !ctx.should_stop()) {
+                    auto retry_timing = RouteMetrics::measure_active(ctx, RoutePhase::Retry);
                     ctx.clock->sleep_s(0.30);
                     if (ctx.frames && !ctx.should_stop()) {
                         if (auto ec = ctx.frames->capture(); ec.ok() && !ec.value.empty()) {
@@ -2029,12 +2060,18 @@ FishAttemptResult attempt_fish_with_stamina_retry(
                         if (refresh_aim_cache_fn) {
                             refresh_aim_cache_fn();
                         }
+                        retry_timing.finish(RouteResult::Recovered);
                         continue;
                     }
+                    retry_timing.finish(RouteResult::Failed);
                 }
+                fishing_timing.finish(RouteResult::Failed);
                 return FishAttemptResult::Missed;
             }
-            if (co == CastReelOutcome::Miss) return FishAttemptResult::Missed;
+            if (co == CastReelOutcome::Miss) {
+                fishing_timing.finish(RouteResult::Failed);
+                return FishAttemptResult::Missed;
+            }
             hit_stamina = (co == CastReelOutcome::StaminaExhausted);
         }
 
@@ -2042,8 +2079,10 @@ FishAttemptResult attempt_fish_with_stamina_retry(
         stick.release_camera();
         stick.release_move();
         if (!cfg.auto_eat || ctx.food == nullptr) {
+            fishing_timing.finish(RouteResult::Failed);
             return FishAttemptResult::StaminaStop;
         }
+        auto retry_timing = RouteMetrics::measure_active(ctx, RoutePhase::Retry);
         (void)retract_if_line_still_active(ctx, stamina_frame.view(), 0.18);
         bool pre_blocked = false;
         const auto er = run_safe_eat_guarded(ctx, AutoEatConfig{}, /*force_attempt=*/true, 2.6, 0.12, &pre_blocked);
@@ -2052,9 +2091,13 @@ FishAttemptResult attempt_fish_with_stamina_retry(
                                              er.outcome == EatOutcome::OvereatDismissed ||
                                              er.outcome == EatOutcome::NotNeeded);
         if (!eat_ok) {
+            retry_timing.finish(RouteResult::Failed);
+            fishing_timing.finish(RouteResult::Failed);
             return FishAttemptResult::StaminaStop;
         }
         if (stamina_retried || !detect_fn) {
+            retry_timing.finish(RouteResult::Failed);
+            fishing_timing.finish(RouteResult::Failed);
             return FishAttemptResult::Missed;
         }
         stamina_retried = true;
@@ -2063,10 +2106,14 @@ FishAttemptResult attempt_fish_with_stamina_retry(
             ctx, target, detect_fn, nullptr, kReacquireFishRadiusPx720, /*max_frames=*/3, /*interval_s=*/0.15);
         if (!refreshed.has_value()) {
             detail::emit_info(ctx, "补食后原鱼影已游离，恢复巡逻");
+            retry_timing.finish(RouteResult::Failed);
+            fishing_timing.finish(RouteResult::Failed);
             return FishAttemptResult::Missed;
         }
+        retry_timing.finish(RouteResult::Recovered);
         target = refreshed->fish;
     }
+    fishing_timing.finish(RouteResult::Cancelled);
     return FishAttemptResult::Aborted;
 }
 
@@ -2803,13 +2850,18 @@ bool bypass_pier_obstacle(TaskContext& ctx,
                           int initial_near_feet_px = 0,
                           const CoastalSegmenterAI* seg_ai = nullptr,
                           bool continuous_sprint_active = false,
-                          bool* out_hit_inland_boundary = nullptr) {
+                          bool* out_hit_inland_boundary = nullptr,
+                          RuntimeShotThrottle* shot_throttle = nullptr) {
     if (out_hit_inland_boundary != nullptr) {
         *out_hit_inland_boundary = false;
     }
     if (side == OceanSide::None || ctx.should_stop() || ctx.clock->now_s() >= deadline) {
         return false;
     }
+    // 运行期过桥/绕码头观测点（纯日志发射，受节流窗限频，绝不阻塞或改变绕行控制律）。
+    const char* pier_side_tag = (side == OceanSide::Left) ? "left"
+                              : ((side == OceanSide::Right) ? "right" : "none");
+    (void)emit_pier_bypass_shot(ctx, "bypass_enter", pier_side_tag, initial_near_feet_px, shot_throttle);
 
     struct StickReleaseGuard {
         VirtualJoystick& stick_ref;
@@ -4071,6 +4123,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         res.message = "缺少必要依赖";
         return res;
     }
+    RouteMetrics route_metrics(ctx, "PetitCoastalFishing");
+    RuntimeShotThrottle shot_throttle(RuntimeShotThrottle::kDefaultWindowS);
 
     if (custom_stop_is_unbounded(cfg.custom_stop, cfg.custom_target_catches, cfg.custom_max_duration_minutes)) {
         // 两项都填 0 是 UI 明确支持的「不限」，只提示不拒绝
@@ -4409,6 +4463,29 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         detail::emit_warn(ctx, "地图返海连续 2 次未见海面，本局停用地图导航，改纯视觉寻海");
     };
 
+    RouteMetrics::Span cruise_time;
+    bool cruise_active = false;
+    const auto stop_cruise_timing = [&](RouteResult outcome = RouteResult::Ok) {
+        cruise_time.finish(ctx.should_stop() ? RouteResult::Cancelled : outcome);
+        cruise_active = false;
+    };
+    const auto observed_cruise = [&](auto&& drive) {
+        auto attempt = !cruise_active ? route_metrics.measure(RoutePhase::Navigation) : RouteMetrics::Span{};
+        const bool commanded = drive();
+        if (!commanded) {
+            attempt.dismiss();
+            stop_cruise_timing(RouteResult::Failed);
+        } else if (!cruise_active && stick.is_moving()) {
+            cruise_time = std::move(attempt);
+            cruise_active = true;
+        } else if (!cruise_active) {
+            attempt.finish(ctx.should_stop() ? RouteResult::Cancelled : RouteResult::Ok);
+        } else if (!stick.is_moving()) {
+            stop_cruise_timing();
+        }
+        return commanded;
+    };
+
     auto run_map_nav_to_coast = [&](const char* reason_msg, bool ignore_cooldown = false) -> MapCoastNavOutcome {
         const double now_nav = ctx.clock->now_s();
         if (!use_map_enabled || map_nav_disabled) return MapCoastNavOutcome::NotRun;
@@ -4423,6 +4500,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             return MapCoastNavOutcome::NotRun;
         }
         last_map_nav_coast_t = now_nav;
+        stop_cruise_timing();
         stick.release_move();
         nav_trk.flush_yaw();
         bool touched_world = false;
@@ -4440,7 +4518,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             return early;
         }
         detail::emit_info(ctx, reason_msg);
+        auto navigation_timing = route_metrics.measure(RoutePhase::Navigation);
         const auto cn = nav.navigate_to_coast(ctx, stick, coast_timeout_s, allow_m_fallback);
+        navigation_timing.finish(ctx.should_stop() ? RouteResult::Cancelled
+                                                   : (cn.arrived ? RouteResult::Ok : RouteResult::Failed));
         detail::emit_info(ctx, cn.arrived ? "地图寻路已返回海岸，切回纯视觉+ONNX 巡海算法"
                                           : ("地图寻路返海未完全到位：" + cn.message));
         (void)lock_top_down_pitch(ctx, stick, 4);
@@ -4491,6 +4572,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     };
 
     auto do_turn_around = [&](bool force_inland_180 = false) -> bool {
+        stop_cruise_timing();
+        // 运行期掉头观测点（纯日志发射，受节流窗限频，绝不阻塞或改变掉头控制律）。
+        const char* turn_side_tag = (side == OceanSide::Left) ? "left"
+                                  : ((side == OceanSide::Right) ? "right" : "none");
+        (void)emit_turnaround_shot(ctx, force_inland_180 ? "inland_180" : "coast_turnaround",
+                                   turn_side_tag, force_inland_180, &shot_throttle);
         stick.release_camera(TouchReleaseReason::SharpTurn);
         stick.release_move(TouchReleaseReason::SharpTurn);
         nav_trk.flush_yaw();
@@ -5950,10 +6037,14 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             (scene.raw_deep_ocean_ratio >= 0.008 || scene.ocean.ocean_ratio >= 0.06)) {
             const CastStrategyProfile cast_prof = resolve_cast_strategy_profile(cfg.cast_strategy);
             const OceanSegmentResult fish_ocean = fish_ocean_of(scene);
+            auto search_timing = route_metrics.measure(RoutePhase::FishSearch);
+            auto infer_timing = route_metrics.measure(RoutePhase::Inference);
             auto fishes = detect_fish_shadows(fv, *ctx.mapper, &fish_ocean, ctx.nn_detect,
                                               ctx.fish_detector, cfg.use_onnx,
                                               exclude_xy, cfg.target_quality,
                                               fish_ai, pier_mask.view());
+            infer_timing.finish();
+            search_timing.finish();
             PETIT_IF_DEBUG(const std::size_t dbg_raw_fish_n = fishes.size(););
             const bool has_bobber_tpl = (ctx.vision != nullptr && ctx.vision->bobber.has_templates());
             const double s_cf_pre = std::max(0.25, ctx.mapper->scale());
@@ -6529,9 +6620,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                            std::to_string(eff_feet_px / 1000) +
                                            "k），启动斜前绕码头状态机……");
                 bool pier_hit_inland_boundary = false;
+                stop_cruise_timing();
                 const bool bypassed = bypass_pier_obstacle(
                     ctx, stick, nav, side, coast_track_offset, deadline, eff_feet_px, seg_ai,
-                    cfg.effective_continuous_sprint(), &pier_hit_inland_boundary);
+                    cfg.effective_continuous_sprint(), &pier_hit_inland_boundary, &shot_throttle);
                 pier_bypass_cooldown_until = ctx.clock->now_s() + 3.0;
                 pier_cooldown_from_failure = !bypassed;
                 if (ctx.should_stop()) break;
@@ -7839,7 +7931,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     (use_s3_shore_angle || need_curve_sea_carve || deep_bay_inland_carve)
                         ? "shore_converge_cruise"
                         : "coastal_cruise");
-                if (stick.drive_cruise(desired_walk_angle, throttle, cruise_opts)) {
+                if (observed_cruise([&]() { return stick.drive_cruise(desired_walk_angle, throttle, cruise_opts); })) {
                     commanded_walk = true;
                     walk_angle = desired_walk_angle;
                     walk_mag = throttle;
@@ -7979,7 +8071,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 cruise_opts.sprint_requested =
                     cfg.effective_continuous_sprint() && sprint_state.last_visual_sprinting && !pier_early_warning;
                 stick.set_motion_intent("legacy_1d_cruise");
-                if (stick.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0, cruise_opts)) {
+                if (observed_cruise([&]() { return stick.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0, cruise_opts); })) {
                     commanded_walk = true;
                     walk_angle = -VirtualJoystick::kPi * 0.5;
                     walk_mag = 1.0;
@@ -8044,7 +8136,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             cruise_opts.sprint_requested =
                 cfg.effective_continuous_sprint() && sprint_state.last_visual_sprinting && !pier_early_warning;
             stick.set_motion_intent("straight_cruise");
-            if (stick.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0, cruise_opts)) {
+            if (observed_cruise([&]() { return stick.drive_cruise(-VirtualJoystick::kPi * 0.5, 1.0, cruise_opts); })) {
                 commanded_walk = true;
                 walk_angle = -VirtualJoystick::kPi * 0.5;
                 walk_mag = 1.0;
@@ -8385,6 +8477,15 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 const bool positive_stall_evidence =
                     joy_vis_idle || land_stationary || (mot < thr) || place_warned || pure_horiz_yaw_stall;
 
+                // 纯只读推进观测，独立于阶段 G 看门狗且绝不干预任何巡海状态或摇杆控制律。
+                route_metrics.observe_movement(
+                    !commanded_walk ? MovementEvidence::Idle
+                    : confirmed_fwd_this_step ? MovementEvidence::Progress
+                    : (positive_stall_evidence && land_stationary && !had_cam_yaw && mot > 0.0)
+                        ? MovementEvidence::NoProgress
+                        : MovementEvidence::Unknown,
+                    fv);
+
                 if (confirmed_fwd_this_step) {
                     last_confirmed_fwd_progress_t = now;
                     unconfirmed_walk_s = 0.0;
@@ -8599,9 +8700,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                            std::to_string(pier_state.ahead_px / 1000) + "k），切换内陆绕码头避让");
                 const int stall_eff_feet_px = std::max(pier_state.near_feet_px, pier_state.under_feet_px);
                 pier_under_feet_streak = 0;
+                stop_cruise_timing();
                 const bool bypassed = bypass_pier_obstacle(
                     ctx, stick, nav, side, coast_track_offset, deadline, stall_eff_feet_px, seg_ai,
-                    cfg.effective_continuous_sprint());
+                    cfg.effective_continuous_sprint(), nullptr, &shot_throttle);
                 pier_bypass_cooldown_until = ctx.clock->now_s() + (bypassed ? 18.0 : 3.0);
                 pier_cooldown_from_failure = !bypassed;
                 place_history.clear();
@@ -8707,6 +8809,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         ctx.clock->sleep_s(scene.from_onnx ? 0.06 : 0.12);
     }
 
+    stop_cruise_timing();
     if (coast_patrol_use_map_nav) {
         nav_trk.flush_final(ctx.clock->now_s());
     }
@@ -8759,6 +8862,7 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
         res.message = "缺少必要依赖";
         return res;
     }
+    RouteMetrics route_metrics(ctx, "PetitRiverFishing");
 
     VirtualJoystick stick(*ctx.touch, *ctx.mapper, *ctx.clock);
     // S4 单一执行者停止保护：任意转镜/等待阶段命中 ctx.should_stop() 立即全触点释放并锁止，退出作用域自动解绑。
@@ -8952,11 +9056,13 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                 (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
                     ? &ctx.coastal_ai->fish
                     : nullptr;
+            auto search_timing = !out_of_zone ? route_metrics.measure(RoutePhase::FishSearch) : RouteMetrics::Span{};
             const auto fishes = !out_of_zone
                                     ? detect_river_fish_shadows(fv, *ctx.mapper, &rv, ctx.nn_detect,
                                                                 ctx.fish_detector, cfg.use_onnx,
                                                                 cfg.target_quality, river_fish_ai)
                                     : std::vector<FishShadow>{};
+            search_timing.finish();
             if (!fishes.empty()) {
                 if (++fish_confirm_streak >= 2) {
                     res.fish_sighted += static_cast<int>(fishes.size());
@@ -9151,6 +9257,7 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
         res.message = "缺少必要依赖";
         return res;
     }
+    RouteMetrics route_metrics(ctx, "PetitBazaarBridgeFishing");
 
     VirtualJoystick stick(*ctx.touch, *ctx.mapper, *ctx.clock);
     // S4 单一执行者停止保护：任意转镜/等待阶段命中 ctx.should_stop() 立即全触点释放并锁止，退出作用域自动解绑。
@@ -9208,6 +9315,7 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
     bool bazaar_rod_checked = false;
 
     auto step_and_rec = [&](double angle, double mag, double dur) {
+        auto navigation_timing = route_metrics.measure(RoutePhase::Navigation);
         (void)stick.step_move(angle, mag, dur);
         nav::record_kinematic_step(nav, angle, mag, dur);
     };
@@ -9309,8 +9417,10 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
             (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
                 ? &ctx.coastal_ai->fish
                 : nullptr;
+        auto search_timing = route_metrics.measure(RoutePhase::FishSearch);
         const auto fishes = detect_bazaar_canal_fish(fv, *ctx.mapper, ctx.nn_detect,
                                                      ctx.fish_detector, cfg.use_onnx, bazaar_fish_ai);
+        search_timing.finish();
         std::optional<FishShadow> chosen;
         for (const auto& f : fishes) {
             const double x720 = 640.0 + ((f.cx - safe.x) / s - center_x720);

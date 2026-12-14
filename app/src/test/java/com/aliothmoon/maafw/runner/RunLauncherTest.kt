@@ -469,6 +469,8 @@ class RunLauncherTest {
             val spyLog = mutableListOf<String>()
             val spyHook = RecordingHook("before-dispatch-spy", Anchor.BeforeDispatch, order = 0, log = spyLog)
             DatasetCaptureBus.configure(datasetDir)
+            val previousConsentProvider = DatasetCaptureBus.consentProvider
+            DatasetCaptureBus.consentProvider = { true }
             try {
                 val launcher = launcher(
                     scope = backgroundScope,
@@ -527,6 +529,7 @@ class RunLauncherTest {
                 assertEquals(880.0, metrics.snapshot().routeTimingCounters["navigation_ms"]!!, 1e-6)
             } finally {
                 DatasetCaptureBus.end()
+                DatasetCaptureBus.consentProvider = previousConsentProvider
                 tempRoot.deleteRecursively()
             }
         }

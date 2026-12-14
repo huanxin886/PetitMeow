@@ -86,7 +86,7 @@ std::optional<GuideBackPlan> guide_back_to_line(const ImageView& frame,
                                                 const GuideBackConfig& cfg = {});
 
 bool route_step(TaskContext& ctx, VirtualJoystick& joy, const LineObservation& route);
-bool route_frame_changed(const ImageView& prev, const ImageView& cur);
+bool route_frame_changed(const ImageView& prev, const ImageView& cur) noexcept;
 RouteMotionSample route_motion_detail(const ImageView& prev, const ImageView& cur);
 RouteMotionStatus route_motion(const ImageView& prev, const ImageView& cur);
 
