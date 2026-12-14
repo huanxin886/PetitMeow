@@ -74,6 +74,29 @@ class FishingStatsStore(
     fun queryTodaySummary(): FishingSummarySnapshot =
         queryDaySummary(serverGameDayKey(clock(), zoneId))
 
+    /** 只读查询指定游戏日的渔获六项小结与合规估算收益快照。 */
+    fun queryDaySummaryWithProfit(
+        dayKey: String = serverGameDayKey(clock(), zoneId),
+        estimator: FishProfitEstimator,
+        options: FishProfitOptions = FishProfitOptions.DEFAULT,
+    ): FishingSummaryWithProfit {
+        val summary = queryDaySummary(dayKey)
+        return FishingSummaryWithProfit(
+            summary = summary,
+            profit = estimator.estimateSummary(summary, options),
+        )
+    }
+
+    /** 只读查询当前游戏日的渔获六项小结与合规估算收益快照。 */
+    fun queryTodaySummaryWithProfit(
+        estimator: FishProfitEstimator,
+        options: FishProfitOptions = FishProfitOptions.DEFAULT,
+    ): FishingSummaryWithProfit = queryDaySummaryWithProfit(
+        dayKey = serverGameDayKey(clock(), zoneId),
+        estimator = estimator,
+        options = options,
+    )
+
     /** 只读查询与单轮运行时间窗相交的渔获六项小结（自动囊括跨 06:00 切分出的前后切片）。 */
     fun queryRunSummary(
         windowStartMs: Long,
@@ -85,6 +108,21 @@ class FishingStatsStore(
             windowStartMs = windowStartMs,
             windowEndMs = windowEndMs,
             toleranceMs = toleranceMs,
+        )
+    }
+
+    /** 只读查询单轮运行时间窗内的渔获六项小结与合规估算收益快照。 */
+    fun queryRunSummaryWithProfit(
+        windowStartMs: Long,
+        windowEndMs: Long = clock(),
+        estimator: FishProfitEstimator,
+        options: FishProfitOptions = FishProfitOptions.DEFAULT,
+        toleranceMs: Long = 2_000L,
+    ): FishingSummaryWithProfit {
+        val summary = queryRunSummary(windowStartMs, windowEndMs, toleranceMs)
+        return FishingSummaryWithProfit(
+            summary = summary,
+            profit = estimator.estimateSummary(summary, options),
         )
     }
 
@@ -937,6 +975,14 @@ object FishingStatsBus {
         store?.queryTodaySummary() ?: FishingSummarySnapshot.EMPTY
     }
 
+    /** 只读查询当前游戏日的渔获六项小结与合规估算收益快照。 */
+    fun queryTodaySummaryWithProfit(
+        estimator: FishProfitEstimator,
+        options: FishProfitOptions = FishProfitOptions.DEFAULT,
+    ): FishingSummaryWithProfit = synchronized(lock) {
+        store?.queryTodaySummaryWithProfit(estimator, options) ?: FishingSummaryWithProfit()
+    }
+
     /** 只读查询单轮运行时间窗内的渔获六项小结（自动囊括跨 06:00 切分切片）。 */
     fun queryRunSummary(
         windowStartMs: Long,
@@ -944,6 +990,18 @@ object FishingStatsBus {
         toleranceMs: Long = 2_000L,
     ): FishingSummarySnapshot = synchronized(lock) {
         store?.queryRunSummary(windowStartMs, windowEndMs, toleranceMs) ?: FishingSummarySnapshot.EMPTY
+    }
+
+    /** 只读查询单轮运行时间窗内的渔获六项小结与合规估算收益快照。 */
+    fun queryRunSummaryWithProfit(
+        windowStartMs: Long,
+        windowEndMs: Long = System.currentTimeMillis(),
+        estimator: FishProfitEstimator,
+        options: FishProfitOptions = FishProfitOptions.DEFAULT,
+        toleranceMs: Long = 2_000L,
+    ): FishingSummaryWithProfit = synchronized(lock) {
+        store?.queryRunSummaryWithProfit(windowStartMs, windowEndMs, estimator, options, toleranceMs)
+            ?: FishingSummaryWithProfit()
     }
 
     /** 只读查询同一原始 `session_id` 切分出的全部有序切片。 */

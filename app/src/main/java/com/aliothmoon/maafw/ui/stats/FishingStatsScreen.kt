@@ -62,6 +62,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.settings.search.SettingAnchors
+import com.aliothmoon.maafw.stats.FishProfitEstimate
+import com.aliothmoon.maafw.stats.FishProfitEstimator
+import com.aliothmoon.maafw.stats.FishProfitOptions
 import com.aliothmoon.maafw.stats.FishRarity
 import com.aliothmoon.maafw.stats.FishRarityCatalog
 import com.aliothmoon.maafw.stats.FishingDaySummary
@@ -71,7 +74,11 @@ import com.aliothmoon.maafw.stats.FishingModeStats
 import com.aliothmoon.maafw.stats.FishingSessionRecord
 import com.aliothmoon.maafw.stats.FishingStatsAggregator
 import com.aliothmoon.maafw.stats.FishingStatsBus
+import com.aliothmoon.maafw.stats.RadiantPolicy
+import com.aliothmoon.maafw.stats.SoupProficiencyTier
+import com.aliothmoon.maafw.stats.SoupScope
 import com.aliothmoon.maafw.stats.SpeciesStatItem
+import com.aliothmoon.maafw.stats.StarWeights
 import com.aliothmoon.maafw.stats.calcSharePct
 import com.aliothmoon.maafw.stats.serverGameDayKey
 import com.aliothmoon.maafw.theme.MaaDesignTokens
@@ -116,6 +123,16 @@ private enum class SpeciesFilterTab(@param:StringRes val labelRes: Int) {
     RADIANT(R.string.fishing_stats_species_tab_radiant),
 }
 
+private enum class StarWeightPreset(
+    @param:StringRes val labelRes: Int,
+    val weights: StarWeights,
+) {
+    DEFAULT(R.string.fishing_stats_profit_weight_default, StarWeights.DEFAULT),
+    EQUAL(R.string.fishing_stats_profit_weight_equal, StarWeights.EQUAL),
+    CONSERVATIVE(R.string.fishing_stats_profit_weight_conservative, StarWeights.CONSERVATIVE),
+    HIGH_STAR(R.string.fishing_stats_profit_weight_high, StarWeights.HIGH_STAR),
+}
+
 private const val STABLE_SAMPLE_SECS = 180L
 private const val INITIAL_SPECIES_LIMIT = 15
 private const val INITIAL_SESSIONS_LIMIT = 12
@@ -148,6 +165,33 @@ fun FishingStatsScreen(
     var speciesTabName by rememberSaveable { mutableStateOf(SpeciesFilterTab.ALL.name) }
     var speciesExpanded by rememberSaveable { mutableStateOf(false) }
     var sessionsExpanded by rememberSaveable { mutableStateOf(false) }
+    var profitWeightPresetName by rememberSaveable { mutableStateOf(StarWeightPreset.DEFAULT.name) }
+    var profitSoupTierName by rememberSaveable { mutableStateOf(SoupProficiencyTier.PROFICIENT.name) }
+    var profitSoupScopeName by rememberSaveable { mutableStateOf(SoupScope.NORMAL_ONLY.name) }
+    var profitRadiantPolicyName by rememberSaveable { mutableStateOf(RadiantPolicy.KEEP.name) }
+    var profitOptionsExpanded by rememberSaveable { mutableStateOf(false) }
+
+    val profitEstimator = remember(context) { FishProfitEstimator.fromAssets(context) }
+    val profitWeightPreset = remember(profitWeightPresetName) {
+        runCatching { StarWeightPreset.valueOf(profitWeightPresetName) }.getOrDefault(StarWeightPreset.DEFAULT)
+    }
+    val profitSoupTier = remember(profitSoupTierName) {
+        runCatching { SoupProficiencyTier.valueOf(profitSoupTierName) }.getOrDefault(SoupProficiencyTier.PROFICIENT)
+    }
+    val profitSoupScope = remember(profitSoupScopeName) {
+        runCatching { SoupScope.valueOf(profitSoupScopeName) }.getOrDefault(SoupScope.NORMAL_ONLY)
+    }
+    val profitRadiantPolicy = remember(profitRadiantPolicyName) {
+        runCatching { RadiantPolicy.valueOf(profitRadiantPolicyName) }.getOrDefault(RadiantPolicy.KEEP)
+    }
+    val profitOptions = remember(profitWeightPreset, profitSoupTier, profitSoupScope, profitRadiantPolicy) {
+        FishProfitOptions(
+            starWeights = profitWeightPreset.weights,
+            soupTier = profitSoupTier,
+            soupScope = profitSoupScope,
+            radiantPolicy = profitRadiantPolicy,
+        )
+    }
 
     var showClearAllDialog by remember { mutableStateOf(false) }
     var pendingDeleteDay by remember { mutableStateOf<String?>(null) }
@@ -193,6 +237,9 @@ fun FishingStatsScreen(
             speciesFilter = selectedSpecies,
             modeFilter = selectedMode,
         )
+    }
+    val profitEstimate = remember(activeSnapshot, profitEstimator, profitOptions) {
+        profitEstimator.estimateSnapshot(activeSnapshot, profitOptions)
     }
     val modeCompareSnapshot = remember(rangeBaseSessions, selectedSpecies) {
         FishingStatsAggregator.aggregateSessions(
@@ -433,6 +480,23 @@ fun FishingStatsScreen(
                 // 3. 品质分布可视化比例条
                 item(key = "rarity_distribution") {
                     RarityDistributionCard(snapshot = activeSnapshot)
+                }
+
+                // 3b. 合规渔获收益估算（仅纯数值加权参考，显式区分无价/未识别与保留焕彩）
+                item(key = "profit_estimate") {
+                    ProfitEstimateCard(
+                        estimate = profitEstimate,
+                        weightPreset = profitWeightPreset,
+                        soupTier = profitSoupTier,
+                        soupScope = profitSoupScope,
+                        radiantPolicy = profitRadiantPolicy,
+                        optionsExpanded = profitOptionsExpanded,
+                        onToggleOptions = { profitOptionsExpanded = !profitOptionsExpanded },
+                        onSelectWeightPreset = { profitWeightPresetName = it.name },
+                        onSelectSoupTier = { profitSoupTierName = it.name },
+                        onSelectSoupScope = { profitSoupScopeName = it.name },
+                        onSelectRadiantPolicy = { profitRadiantPolicyName = it.name },
+                    )
                 }
 
                 // 4a. 月度渔获日历热力图
@@ -1039,6 +1103,338 @@ private fun RarityDistributionCard(snapshot: FishingLedgerSnapshot) {
                 color = scheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProfitEstimateCard(
+    estimate: FishProfitEstimate,
+    weightPreset: StarWeightPreset,
+    soupTier: SoupProficiencyTier,
+    soupScope: SoupScope,
+    radiantPolicy: RadiantPolicy,
+    optionsExpanded: Boolean,
+    onToggleOptions: () -> Unit,
+    onSelectWeightPreset: (StarWeightPreset) -> Unit,
+    onSelectSoupTier: (SoupProficiencyTier) -> Unit,
+    onSelectSoupScope: (SoupScope) -> Unit,
+    onSelectRadiantPolicy: (RadiantPolicy) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val palette = MaaTheme.palette
+    val style = MaaTheme.style
+    val radiantTone = radiantTone()
+    val tileShape = RoundedCornerShape(style.radii.inner)
+
+    MaaCard(
+        title = stringResource(R.string.fishing_stats_profit_title),
+        trailing = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(palette.info.container)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.fishing_stats_profit_badge_estimate),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.info.content,
+                        maxLines = 1,
+                    )
+                }
+                TextButton(
+                    onClick = onToggleOptions,
+                    contentPadding = PaddingValues(horizontal = MaaDesignTokens.Spacing.xs, vertical = 0.dp),
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (optionsExpanded) {
+                                R.string.fishing_stats_profit_options_toggle_hide
+                            } else {
+                                R.string.fishing_stats_profit_options_toggle_show
+                            },
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        },
+    ) {
+        if (!estimate.hasPricedData) {
+            Text(
+                text = stringResource(R.string.fishing_stats_profit_empty_priced),
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    shape = tileShape,
+                    color = scheme.primaryContainer.copy(alpha = if (isDarkSurface()) 0.36f else 0.45f),
+                    border = BorderStroke(
+                        width = MaaDesignTokens.Separator.thickness,
+                        color = scheme.primary.copy(alpha = 0.35f),
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(MaaDesignTokens.Spacing.md),
+                        verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxsLg),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.fishing_stats_profit_main_label),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.primary,
+                            maxLines = 1,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                        ) {
+                            Text(
+                                text = FishProfitEstimator.formatCoins(estimate.estimatedCoins),
+                                style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = stringResource(R.string.fishing_stats_profit_unit_coins),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 3.dp),
+                            )
+                        }
+                        Text(
+                            text = stringResource(
+                                R.string.fishing_stats_profit_direct_sell_fmt,
+                                FishProfitEstimator.formatCoins(estimate.directSellCoins),
+                            ),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.fishing_stats_profit_range_fmt,
+                                FishProfitEstimator.formatCoinsRange(estimate.minCoins, estimate.maxCoins),
+                            ),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    shape = tileShape,
+                    color = innerTileContainerColor(),
+                    border = innerTileBorder(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(MaaDesignTokens.Spacing.md),
+                        verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxsLg),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.fishing_stats_profit_soup_title),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                        if (estimate.soupPotCount > 0) {
+                            Text(
+                                text = stringResource(
+                                    R.string.fishing_stats_profit_soup_pots_fmt,
+                                    estimate.soupPotCount,
+                                    estimate.soupCookedFishCount,
+                                    estimate.soupEligibleCount,
+                                ),
+                                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                color = scheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.fishing_stats_profit_soup_bonus_fmt,
+                                    FishProfitEstimator.formatCoins(estimate.soupBonusCoins),
+                                ),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.success.content,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else {
+                            Text(
+                                text = stringResource(R.string.fishing_stats_profit_soup_none),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+        ) {
+            ProfitSummaryPill(
+                text = stringResource(R.string.fishing_stats_profit_priced_pill_fmt, estimate.pricedCount),
+                tone = palette.success,
+            )
+            if (estimate.unpricedCount > 0) {
+                ProfitSummaryPill(
+                    text = stringResource(R.string.fishing_stats_profit_unpriced_pill_fmt, estimate.unpricedCount),
+                    tone = palette.warning,
+                )
+            }
+            if (estimate.excludedRadiantCount > 0) {
+                ProfitSummaryPill(
+                    text = stringResource(
+                        R.string.fishing_stats_profit_radiant_kept_pill_fmt,
+                        estimate.excludedRadiantCount,
+                    ),
+                    tone = radiantTone,
+                )
+            }
+            if (estimate.radiantSoldCount > 0) {
+                ProfitSummaryPill(
+                    text = stringResource(
+                        R.string.fishing_stats_profit_radiant_sold_pill_fmt,
+                        estimate.radiantSoldCount,
+                    ),
+                    tone = palette.violet,
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = optionsExpanded) {
+            Column(
+                modifier = Modifier.padding(top = MaaDesignTokens.Spacing.xs),
+                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+            ) {
+                HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
+                Text(
+                    text = stringResource(R.string.fishing_stats_profit_star_weights_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                ) {
+                    StarWeightPreset.entries.forEach { preset ->
+                        MaaChoiceChip(
+                            label = stringResource(preset.labelRes),
+                            selected = weightPreset == preset,
+                            onClick = { onSelectWeightPreset(preset) },
+                        )
+                    }
+                }
+
+                Text(
+                    text = stringResource(R.string.fishing_stats_profit_soup_tier_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                ) {
+                    SoupProficiencyTier.entries.forEach { tier ->
+                        MaaChoiceChip(
+                            label = "${tier.multiplier}x",
+                            selected = soupTier == tier,
+                            onClick = { onSelectSoupTier(tier) },
+                        )
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                ) {
+                    MaaChoiceChip(
+                        label = stringResource(R.string.fishing_stats_profit_soup_scope_normal),
+                        selected = soupScope == SoupScope.NORMAL_ONLY,
+                        onClick = { onSelectSoupScope(SoupScope.NORMAL_ONLY) },
+                    )
+                    MaaChoiceChip(
+                        label = stringResource(R.string.fishing_stats_profit_soup_scope_all),
+                        selected = soupScope == SoupScope.ALL_ELIGIBLE,
+                        onClick = { onSelectSoupScope(SoupScope.ALL_ELIGIBLE) },
+                    )
+                    MaaChoiceChip(
+                        label = stringResource(R.string.fishing_stats_profit_radiant_keep),
+                        selected = radiantPolicy == RadiantPolicy.KEEP,
+                        onClick = { onSelectRadiantPolicy(RadiantPolicy.KEEP) },
+                    )
+                    MaaChoiceChip(
+                        label = stringResource(R.string.fishing_stats_profit_radiant_sell3),
+                        selected = radiantPolicy == RadiantPolicy.SELL_STAR3,
+                        onClick = { onSelectRadiantPolicy(RadiantPolicy.SELL_STAR3) },
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = stringResource(R.string.fishing_stats_profit_disclaimer),
+            style = MaterialTheme.typography.labelSmall,
+            color = scheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun ProfitSummaryPill(
+    text: String,
+    tone: MaaTone,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(tone.container)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                fontFeatureSettings = "tnum",
+            ),
+            fontWeight = FontWeight.SemiBold,
+            color = tone.content,
+            maxLines = 1,
+        )
     }
 }
 
