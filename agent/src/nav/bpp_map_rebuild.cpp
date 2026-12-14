@@ -1099,7 +1099,7 @@ std::vector<CacheSnapshot> select_valid_sets_for_uid(const std::vector<fs::path>
     const auto relaxed = layers_without_farmland();
     if (!eff_uid.empty()) {
         // 指定账号时先跨全部候选目录枚举本账号 7 层，全空再跨全部候选目录退回本账号 6 层，
-        // 绝不让异账号 7 层（如 PC 残留缓存）淹没移动端本账号 6 层（缺 Farmland）。
+        // 绝不让异账号 7 层（如其他来源残留的完整 7 层缓存）淹没移动端本账号 6 层（缺 Farmland）。
         for (const auto& root : roots) {
             auto sets = enumerate_valid_sets_impl(root, key, kRequiredLayers, rejected, eff_uid);
             out.insert(out.end(),

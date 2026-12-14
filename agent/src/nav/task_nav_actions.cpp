@@ -387,6 +387,11 @@ bool apply_bpp_pano_mapping(TaskContext& ctx,
                             IslandMeta& meta,
                             const ChunkGridRectifyResult* chunk_rect = nullptr) {
     if (!probe.available) return false;
+    if (probe.only_unbaked_templates || bpp::is_unbaked_template_fusion(probe.fusion)) {
+        petit::detail::emit_warn(
+            ctx, "视觉重建失败，且游戏地形缓存仅命中未烘焙矩形模板，拒绝降级写盘为正式 terrain_only 岛屿");
+        return false;
+    }
     bpp::PanoGridMapping mapping{};
     bpp::ChunkLatticeHint hint{};
     if (chunk_rect != nullptr && chunk_rect->grid_detected && chunk_rect->tile_size_px >= 2.0) {
@@ -837,6 +842,11 @@ bool write_terrain_only_fallback(TaskContext& ctx,
                                  const BppTerrainProbe& probe,
                                  std::string_view reason) {
     if (!probe.available) return false;
+    if (probe.only_unbaked_templates || bpp::is_unbaked_template_fusion(probe.fusion)) {
+        petit::detail::emit_warn(
+            ctx, "视觉重建失败，且游戏地形缓存仅命中未烘焙矩形模板，拒绝降级写盘为正式 terrain_only 岛屿");
+        return false;
+    }
     auto existing = load_island_meta(island_dir / "pano_meta.json");
     std::error_code ec;
     const bool has_visual = (!existing.ok() || !existing.value.terrain_only) &&
@@ -1420,8 +1430,10 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     }
 
     auto objects = std::move(det_res.value.objects);
-    const bool bpp_can_carry_visual = bpp_probe.available && meta.pano_w >= 64 &&
-                                      meta.pano_h >= 64;
+    const bool bpp_can_carry_visual = bpp_probe.available &&
+                                      !bpp_probe.only_unbaked_templates &&
+                                      !bpp::is_unbaked_template_fusion(bpp_probe.fusion) &&
+                                      meta.pano_w >= 64 && meta.pano_h >= 64;
     if (is_degenerate_island_cache(meta, objects, stitch_res.value.stitched_count) &&
         !bpp_can_carry_visual) {
         const std::string reason = "视觉检测退化（零树木或异常尺寸）";
@@ -1818,8 +1830,10 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
 
     const std::vector<MapObject> prev_objs = prev_objs_res.ok() ? prev_objs_res.value : std::vector<MapObject>{};
     auto merged = merge_incremental_objects(prev_objs, det_res.value.objects, {0.0, 0.0}, cfg.fruit_match_radius_tiles);
-    const bool bpp_can_carry_visual = bpp_probe.available && meta.pano_w >= 64 &&
-                                      meta.pano_h >= 64;
+    const bool bpp_can_carry_visual = bpp_probe.available &&
+                                      !bpp_probe.only_unbaked_templates &&
+                                      !bpp::is_unbaked_template_fusion(bpp_probe.fusion) &&
+                                      meta.pano_w >= 64 && meta.pano_h >= 64;
     if (is_degenerate_island_cache(meta, merged, stitch_res.value.stitched_count) &&
         !bpp_can_carry_visual) {
         petit::detail::emit_err(ctx, "增量更新检测到退化残图，已拒绝覆盖旧缓存");

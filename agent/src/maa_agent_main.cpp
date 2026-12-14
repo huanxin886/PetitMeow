@@ -272,7 +272,8 @@ public:
         petit::Image img = petit::Image::from_raw(raw, w, h, c);
         MaaImageBufferDestroy(buf);
         if (on_frame_captured_) {
-            on_frame_captured_(img.view());
+            auto cb = on_frame_captured_;
+            cb(img.view());
         }
         return petit::Result<petit::Image>::success(std::move(img));
     }

@@ -1758,6 +1758,25 @@ PETIT_TEST(BppNav02CrossAccountSixVsSevenLayerAndUnbakedTemplateGuard) {
         icfg.game_cache_map_id = 10000031;
         EXPECT_FALSE(petit::run_island_map_init(ctx, icfg));
         EXPECT_TRUE(nav::list_cached_island_ids(icfg.pi_root).empty());
+
+        // 混合模式视觉退化/失败降级走 write_terrain_only_fallback 时，同样必须拦截未烘焙矩形模板。
+        nav::IslandMapInitConfig hybrid_cfg = icfg;
+        hybrid_cfg.pi_root = tmp.path / "pi_hybrid_deg";
+        hybrid_cfg.terrain_source = "auto";
+        hybrid_cfg.sweep_mode = "fixed_grid";
+        hybrid_cfg.grid_cols = 1;
+        hybrid_cfg.grid_rows = 1;
+        hybrid_cfg.assume_min_zoom = true;
+        EXPECT_FALSE(petit::run_island_map_init(ctx, hybrid_cfg));
+        EXPECT_TRUE(nav::list_cached_island_ids(hybrid_cfg.pi_root).empty());
+
+        // 混合模式多瓦片拼接失败走 write_terrain_only_fallback 时，同样拒绝落盘未烘焙矩形模板。
+        nav::IslandMapInitConfig hybrid_stitch_fail_cfg = hybrid_cfg;
+        hybrid_stitch_fail_cfg.pi_root = tmp.path / "pi_hybrid_stitch_fail";
+        hybrid_stitch_fail_cfg.grid_cols = 2;
+        hybrid_stitch_fail_cfg.grid_rows = 1;
+        EXPECT_FALSE(petit::run_island_map_init(ctx, hybrid_stitch_fail_cfg));
+        EXPECT_TRUE(nav::list_cached_island_ids(hybrid_stitch_fail_cfg.pi_root).empty());
     }
 }
 

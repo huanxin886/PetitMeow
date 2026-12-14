@@ -2364,4 +2364,132 @@ PETIT_TEST(Nav06UnanchoredCenterDoesNotInferFakeYawAndProbeFailureAllowsRetry) {
         EXPECT_TRUE(std::abs(nav::angle_diff_deg(session.pose().yaw_deg, 90.0)) < 15.0);
         EXPECT_FALSE(session.calibration().speed_calibrated);
     }
+
+    // (c) 前探第 1 腿遇阻触发 allow_turn_retry 右转 +90° 后，第 2 腿由真实位移反推出带初始偏差的相机航向：
+    //     前探右转拉镜不得泄漏 reprobe_cam_drag_dx_ 污染 deg_per_camera_px / yaw_calibrated / calibration.json。
+    {
+        V6PoseTempDir tmp("nav06_turn_retry_calib");
+        const std::string island_id = "isle_nav06_turn";
+        const fs::path idir = nav::island_dir_path(tmp.path, island_id).value;
+        fs::create_directories(idir);
+
+        nav::GridData grid{};
+        grid.width = 40;
+        grid.height = 22;
+        grid.tile_size_px = 32.0;
+        grid.cells.assign(static_cast<std::size_t>(grid.width * grid.height),
+                          static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+        nav::IslandMeta meta{};
+        meta.island_id = island_id;
+        meta.display_name = "Nav06Turn";
+        meta.grid_w = grid.width;
+        meta.grid_h = grid.height;
+        meta.tile_size_px = 32.0;
+        meta.pano_w = 1280;
+        meta.pano_h = 720;
+        meta.use_spherical_unwarp = false;
+        nav::CalibrationData calib{};
+        calib.arrow_foot_offset_px = 0.0;
+        calib.v_walk = 2.0;
+        calib.deg_per_camera_px = 0.25;
+        calib.speed_calibrated = false;
+        calib.yaw_calibrated = false;
+
+        EXPECT_TRUE(nav::save_island_meta(idir / "pano_meta.json", meta).ok());
+        EXPECT_TRUE(nav::save_grid_bin(idir / "grid.bin", grid, true).ok());
+        EXPECT_TRUE(nav::save_calibration(idir / "calibration.json", calib).ok());
+        EXPECT_TRUE(nav::save_map_objects(idir / "objects.json", {}).ok());
+        nav::UserMapOverrides ov{};
+        ov.island_id = island_id;
+        EXPECT_TRUE(nav::save_user_overrides(idir / "user_overrides.json", ov).ok());
+
+        auto draw_arrow_turn = [](double cx, double cy, double yaw_deg) {
+            petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+            img.fill_bgr(110, 155, 110);
+            const double rad = yaw_deg * (3.14159265358979323846 / 180.0);
+            const double fx = std::sin(rad), fy = -std::cos(rad);
+            const double rx = std::cos(rad), ry = std::sin(rad);
+            const double ax = cx + fx * 18.0, ay = cy + fy * 18.0;
+            const double bx = cx - fx * 10.0 - rx * 10.0, by = cy - fy * 10.0 - ry * 10.0;
+            const double dx = cx - fx * 10.0 + rx * 10.0, dy = cy - fy * 10.0 + ry * 10.0;
+            auto cross2 = [](double x1, double y1, double x2, double y2) { return x1 * y2 - y1 * x2; };
+            for (int y = std::max(0, static_cast<int>(cy - 24)); y <= std::min(719, static_cast<int>(cy + 24)); ++y) {
+                for (int x = std::max(0, static_cast<int>(cx - 24)); x <= std::min(1279, static_cast<int>(cx + 24)); ++x) {
+                    const double c1 = cross2(bx - ax, by - ay, x - ax, y - ay);
+                    const double c2 = cross2(dx - bx, dy - by, x - bx, y - by);
+                    const double c3 = cross2(ax - dx, ay - dy, x - dx, y - dy);
+                    if ((c1 >= 0 && c2 >= 0 && c3 >= 0) || (c1 <= 0 && c2 <= 0 && c3 <= 0)) {
+                        std::uint8_t* p = img.ptr(x, y);
+                        p[0] = 15;
+                        p[1] = 128;
+                        p[2] = 255;
+                    }
+                }
+            }
+            return img;
+        };
+
+        class Nav06TurnTouch final : public petit::ITouchBackend {
+        public:
+            int drag_count = 0;
+            bool touch_down(int contact, int x, int, int) override {
+                if (contact == 1 || x >= 500) {
+                    ++drag_count;
+                }
+                return true;
+            }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override {
+                ++drag_count;
+                return true;
+            }
+        };
+
+        V6FakeClock clk;
+        Nav06TurnTouch touch_be;
+        petit::TouchGuard tg(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        int post_turn_caps = 0;
+        V6ScriptFrames frames([&](int) {
+            // 右转镜头（drag_count > 0）后第 2 腿完成 f0/f1 捕获后，在 maybe_reprobe 处移动到 (22.6, 11.5)（约 120°）。
+            if (touch_be.drag_count > 0) {
+                ++post_turn_caps;
+                if (post_turn_caps >= 3) {
+                    return draw_arrow_turn(22.6 * 32.0, 11.5 * 32.0, 0.0);
+                }
+            }
+            return draw_arrow_turn(20.0 * 32.0, 10.0 * 32.0, 0.0);
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &tg;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        nav::NavSession session;
+        nav::NavSessionOptions opt{};
+        opt.pi_root = tmp.path;
+        opt.island_id = island_id;
+        opt.allow_initial_map_open = true;
+        EXPECT_TRUE(session.try_attach(ctx, "coastal_fishing", opt));
+        EXPECT_TRUE(session.has_map_anchor());
+        EXPECT_FALSE(session.calibration().yaw_calibrated);
+
+        petit::VirtualJoystick joy(tg, mapper, clk);
+        EXPECT_TRUE(session.verify_camera_yaw_by_forward_probe(ctx, joy, /*allow_turn_retry=*/true));
+        EXPECT_TRUE(touch_be.drag_count > 0);
+        EXPECT_TRUE(session.camera_yaw_verified());
+        EXPECT_TRUE(session.pose_estimator_mut().last_yaw_inferred());
+        EXPECT_TRUE(std::abs(nav::angle_diff_deg(session.pose().yaw_deg, 120.0)) < 15.0);
+        EXPECT_FALSE(session.calibration().yaw_calibrated);
+        EXPECT_FALSE(session.calibration().speed_calibrated);
+        EXPECT_NEAR(session.calibration().deg_per_camera_px, 0.25, 1e-6);
+
+        const auto disk_calib = nav::load_calibration(idir / "calibration.json");
+        EXPECT_TRUE(disk_calib.ok());
+        EXPECT_FALSE(disk_calib.value.yaw_calibrated);
+        EXPECT_NEAR(disk_calib.value.deg_per_camera_px, 0.25, 1e-6);
+    }
 }

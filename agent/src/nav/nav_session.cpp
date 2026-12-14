@@ -794,9 +794,11 @@ bool NavSession::verify_camera_yaw_by_forward_probe(TaskContext& ctx,
         }
         const MotionCommand mcmd{0.65, true, false, 0.0, 1.0, 0.0};
         (void)record_motion(f0, f1, mcmd);
-        // 前探短步仅用于验证相机航向，不得写入在线步行速度标定 EMA。
+        // 前探短步与遇阻转镜仅用于验证相机航向，不得写入在线步行速度或拉镜标定 EMA。
         reprobe_walk_s_ = 0.0;
         reprobe_sprint_s_ = 0.0;
+        reprobe_cam_drag_dx_ = 0.0;
+        reprobe_cam_drag_abs_dx_ = 0.0;
         if (ctx.should_stop()) return -1.0;
         if (!maybe_reprobe(ctx, /*stalled=*/false, /*target_missing=*/false, /*force=*/true)) {
             return -1.0;
@@ -822,6 +824,9 @@ bool NavSession::verify_camera_yaw_by_forward_probe(TaskContext& ctx,
             rem_deg -= applied;
             if (!ctx.should_stop()) ctx.clock->sleep_s(0.12);
         }
+        // 遇阻右转 +90° 属于前探转向，清零拉镜像素累计避免后续 maybe_reprobe 污染 deg_per_camera_px。
+        reprobe_cam_drag_dx_ = 0.0;
+        reprobe_cam_drag_abs_dx_ = 0.0;
         if (!ctx.should_stop()) {
             moved = run_probe_leg();
         }
