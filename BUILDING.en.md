@@ -1,10 +1,10 @@
-# Building for Android (arm64-v8a)
+# Building for Android (arm64-v8a / x86_64)
 
 [简体中文](BUILDING.md) · **English**
 
 [Home](README.en.md) · [User Manual](docs/en/user/manual.md) · [Changelog](CHANGELOG.en.md) · [Architecture](docs/en/dev/architecture.md)
 
-This guide covers the local Android (`arm64-v8a`) build environment, the 4-step clean build flow, host checks & unit tests, GitHub Actions CI/CD signing, and model/license synchronization rules for PetitMeow.
+This guide covers the local Android (`arm64-v8a` primary, with `x86_64` supported) build environment, the 4-step clean build flow, host checks & unit tests, GitHub Actions CI/CD signing, and model/license synchronization rules for PetitMeow.
 
 ## Prerequisites
 
@@ -45,6 +45,7 @@ Run all commands from the repository root.
 ### 1. Fetch MaaFramework Android Libraries
 
 ```powershell
+# Fetches arm64-v8a by default; pass --abi x86_64 for x86_64 emulators/devices
 python scripts/setup_maa_framework.py --tag v5.16.1 --abi arm64-v8a
 ```
 
@@ -63,19 +64,19 @@ pwsh -NoProfile -File scripts/build-agent.ps1 -AndroidOnly -MaaVersion v5.16.1
 pwsh -NoProfile -File scripts/build-agent.ps1 -Clean -NdkDir "<path-to-android-sdk>/ndk/29.0.13599879"
 ```
 
-Supported flags: `-HostOnly`, `-AndroidOnly`, `-Clean`, `-BuildType <Release|RelWithDebInfo|Debug>` (default `Release`), `-NdkDir`, `-ApiLevel` (default `28`), `-MaaVersion` (default `v5.16.1`).
+Supported flags: `-HostOnly`, `-AndroidOnly`, `-Clean`, `-Abi <arm64-v8a|x86_64>` (default `arm64-v8a`), `-BuildType <Release|RelWithDebInfo|Debug>` (default `Release`), `-NdkDir`, `-ApiLevel` (default `28`), `-MaaVersion` (default `v5.16.1`).
 
-Outputs `agent-dist/arm64-v8a/jniLibs/libpetit_agent.so` and runs a cross-platform **16KB (`0x4000`) ELF `PT_LOAD` alignment check**.
+Outputs `agent-dist/<abi>/jniLibs/libpetit_agent.so` (default `arm64-v8a`, also supports `x86_64`) and runs a cross-platform **16KB (`0x4000`) ELF `PT_LOAD` alignment check**.
 
 ### 3. Build Standalone Offline Resource Packs (Optional)
 
-To produce standalone archives for SAF hot-import in Settings or separate distribution:
+To produce standalone archives for SAF hot-import in Settings or separate distribution (archive version is derived dynamically from `resource/manifest.json`, e.g., `0.3.5-beta.2`):
 
 ```powershell
-# Full pack (with PP-OCRv6 small & fish_n_640.onnx) -> dist/petitmeow-resource-v0.2.0.zip + .sha256
+# Full pack (PP-OCRv6 small, fish_det v6 FP32+INT8, coastal_seg & reticle_cls) -> dist/petitmeow-resource-v0.3.5-beta.2.zip + .sha256
 pwsh -NoProfile -File scripts/build-resource-pack.ps1
 
-# Lite pack (excludes resource/model/**/*.onnx; keeps keys.txt, templates & anchors) -> dist/petitmeow-resource-v0.2.0-lite.zip + .sha256
+# Lite pack (excludes resource/model/**/*.onnx; keeps keys.txt, templates & anchors) -> dist/petitmeow-resource-v0.3.5-beta.2-lite.zip + .sha256
 pwsh -NoProfile -File scripts/build-resource-pack.ps1 -NoModels
 ```
 
@@ -141,8 +142,9 @@ Run these verification checks before opening a PR or cutting a release (matching
 # 1. Bilingual i18n parity & Chinese literal allowlist check
 python scripts/check_i18n_strings.py
 
-# 2. Python unit tests (CI preview versioning, local MCP stdio proxy, offline vision benchmark)
-python -m unittest scripts/test_ci_preview_version.py scripts/mcp/test_petitmeow_mcp_proxy.py scripts/test_vision_benchmark.py
+# 2. Workflow shell syntax check & all Python unit tests (contributors sync, preview versioning, MCP proxy, vision benchmark, M5 quantization & preview validator)
+python scripts/check_workflow_shell.py
+python -m unittest scripts/test_sync_contributors.py scripts/test_ci_preview_version.py scripts/mcp/test_petitmeow_mcp_proxy.py scripts/test_vision_benchmark.py scripts/test_m5_ml_scripts.py scripts/test_preview_quality_validator.py scripts/test_quantize_fish_det.py scripts/test_quantize_onnx_models.py
 
 # 3. Resource pack manifest, model SHA-256, interface.json URL allowlist, forbidden keycap & 3-copy license checks
 pwsh -NoProfile -File scripts/build-resource-pack.ps1 -VerifyOnly
@@ -166,13 +168,14 @@ Workflows live under `.github/workflows/` (see [docs/en/dev/ci-workflows.md](doc
 
 | Workflow | Trigger | Responsibility |
 | :--- | :--- | :--- |
-| `_build-and-check.yml` | `workflow_call` (reusable) | Runs static checks, C++ `ctest`, NDK 29 `arm64-v8a` cross-compile + 16KB alignment check, JVM tests, Release APK + R8 keep verification, full/lite resource packs, and `SHA256SUMS.txt` |
+| `_build-and-check.yml` | `workflow_call` (reusable) | Runs static checks, C++ `ctest`, NDK 29 multi-ABI (`arm64-v8a` / `x86_64`) cross-compile + 16KB alignment check, JVM tests, Release APK + R8 keep verification, full/lite resource packs, and `SHA256SUMS.txt` |
 | `ci.yml` | `push` to `main` / manual | Runs full build & checks, uploads artifacts (14-day retention), and auto-publishes an idempotent GitHub Pre-release (`v<base>-preview.<YYYYMMDD>.<commitCount>`) without rebuilding when new commits exist |
 | `pr-check.yml` | `pull_request` targeting `main` | Pauses on protected `environment: pr-approval` for maintainer approval; strictly `contents: read` with **zero secrets** |
 | `nightly-preview.yml` | Daily 03:00 UTC+8 / manual | Checks `<!-- petitmeow-commit: <sha> -->`; skips immediately if `ci.yml` already published `HEAD`, otherwise publishes a fallback preview |
-| `release.yml` | Formal `v*` tag push / manual | Formal or `alpha`/`beta`/`rc` release; **enforces persistent keystore secrets for formal releases** |
+| `release.yml` | Formal `v*` tag push / manual | Formal or `alpha`/`beta`/`rc` release (auto-generates categorized release notes); **enforces persistent keystore secrets for formal releases** |
+| `sync-contributors.yml` | Daily 03:30 UTC+8 / `push(main)` / manual | Merges PetitMeow & upstream contributors (bot-filtered, 0-diff idempotent) and updates `contributors.json`, `CONTRIBUTORS.md`, `README.md`, and `README.en.md` with `[skip ci]` |
 
-- **Version Baseline & `versionCode` Offset**: The repository uses a squashed clean initial history (preserving complete `AGPL-3.0-only` upstream attributions and license files). `VERSION_CODE_OFFSET = 560` (kept in sync across `build-logic/.../GitVersion.kt`, `scripts/ci_preview_version.py`, and `.github/workflows/_build-and-check.yml`) together with `MIN_BASE_VERSION = (0, 2, 3)` ensures `versionCode` and `v0.2.3-preview.*` stay strictly monotonic above earlier published builds (`554`); the first formal tag must be `>= v0.2.3`.
+- **Version Baseline & `versionCode` Offset**: The repository uses a clean baseline history (preserving complete `AGPL-3.0-only` upstream attributions and license files). `VERSION_CODE_OFFSET = 560` (synced across `build-logic/.../GitVersion.kt`, `scripts/ci_preview_version.py`, and `.github/workflows/_build-and-check.yml`) with `MIN_BASE_VERSION = (0, 2, 3)` dynamically computes `versionCode = 560 + commitCount` and `git describe`-based version names so versions stay strictly monotonic; the first formal tag must be `>= v0.2.3`.
 - **Release Signing Secrets (Active)**: `huanxin886/PetitMeow` has persistent `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` secrets configured under `Settings → Secrets and variables → Actions`, shared by `ci.yml`, `nightly-preview.yml`, and `release.yml` (RSA-4096; see [docs/en/dev/ci-workflows.md](docs/en/dev/ci-workflows.md) for the public SHA-256 fingerprint & verification command). `pr-check.yml` intentionally receives zero secrets and stays ephemerally signed; unconfigured forks fall back to an **ephemeral `keytool` test certificate** on `ci.yml` / `nightly-preview.yml`, whereas `release.yml` aborts with an error.
 - **Artifact Naming**: `PetitMeow-<version>-arm64-v8a.apk` (no leading `v`), `.sha256`, `petitmeow-resource-v<manifest-ver>.zip`, `petitmeow-resource-v<manifest-ver>-lite.zip`, and `SHA256SUMS.txt`.
 
@@ -195,7 +198,10 @@ All paths are relative to `resource/` (extracted `<piRoot>`). Both packing and `
 | `resource/model/ocr/det.onnx` | PP-OCRv6 small text detection | Yes | `9893172` | `66c0f34caaf432553710fd9973a7134d8cf924db7109310c3d2562dcc39b209d` | `MIT AND Apache-2.0` |
 | `resource/model/ocr/rec.onnx` | PP-OCRv6 small text recognition | Yes | `21146753` | `7dcf6298d77d2a6eb44c1ebeed990826ca895a9c68d955a3eace00763d052949` | `MIT AND Apache-2.0` |
 | `resource/model/ocr/keys.txt` | PP-OCRv6 dictionary | Yes | `74947` | `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d` | `MIT AND Apache-2.0` |
-| `resource/model/detect/fishing/fish_n_640.onnx` | YOLO fish-shadow detector (640×640, `fp16-weights`) | No | `4978850` | `5d434b9de5d5c10d2b2dc042fa358d0d2124a37d5e0f5738b5cb5bd6ac307639` | `GPL-3.0-only / AGPL-3.0-only` |
+| `resource/model/detect/fishing/fish_det.onnx` | Primary fish/golden-fish detector v6 (`dataset_v6_pond_fast`, FP32 ONNX) | No | `12706988` | `10da3517ec997fd383eb49cb952b1567393f792446de1bb0b7fffcaa6eccea5a` | `AGPL-3.0-only` |
+| `resource/model/detect/fishing/fish_det_int8.onnx` | Static QDQ U8S8 INT8 variant quantized from `fish_det.onnx` v6 | No | `3917404` | `dfb9f4d63788314a19f9d05f8ceb51381538d71b1060398e38a9f6bdad4b4ba8` | `AGPL-3.0-only` |
+| `resource/model/coastal/reticle_cls.onnx` | Cast-reticle 4-class classifier (`MaaPetit@a326d64`) | No | `224536` | `e7160369df2fa05b7ab35d74a36c7e89321011c8842ce7de990cca0caf87911a` | `AGPL-3.0-only` |
+| `resource/model/coastal/coastal_seg.onnx` | Coastal water & wooden-pier segmentation (`MaaPetit@3754c25`) | No | `7650710` | `b49ca26a2c0bbe6cb72040467c52f22e1eeb0f78a113aa0fa7bdf8985c109d5f` | `AGPL-3.0-only` |
 | `resource/data/redeem_codes.json` | 11 built-in open-beta gift codes (`2026-12-04`) | Yes | `235` | `d5548256f305be9e16d9627c19ee8bcf07a146cc7c8691050d48a96f7909a9bf` | `AGPL-3.0-only` |
 | `resource/icon.png` | Default app & resource pack icon | No | `290787` | `fdb35309fe19b5539bef3c0ce018caf1ebddddd4e365204eca9b3957055cdbda` | See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) |
 
@@ -219,15 +225,15 @@ When editing `LICENSE` or `THIRD_PARTY_NOTICES.md`, **all 3 copies must remain b
 ## Development & Debugging
 
 - Module boundaries, AIDL frame channels, 3-layer resource resolution, and key components: [docs/en/dev/architecture.md](docs/en/dev/architecture.md).
-- Local MCP Server (51 tools + 5 resources) & PC stdio proxy: [docs/en/user/mcp-guide.md](docs/en/user/mcp-guide.md).
+- Local MCP Server (**62 tools + 6 resources**) & PC stdio proxy: [docs/en/user/mcp-guide.md](docs/en/user/mcp-guide.md).
 - Full 18-point + 33-ROI calibration slot reference & 1-frame 4-corner auto-calibration: [docs/en/user/calibration-guide.md](docs/en/user/calibration-guide.md).
-- Offline `libpetit_agent.so --probe` supports **7** vision probe operations (including `nav_detect`) for rapid regression testing without live runs; pair it with `scripts/vision_benchmark.py` (schema in `scripts/vision_benchmark.schema.json`) to run local dataset regressions with a **`0 FP` hard gate**.
+- Offline `libpetit_agent.so --probe` supports **8** vision probe operations (including `nav_detect` and `inspect_coastal_ai`) for rapid regression testing without live runs; pair it with `scripts/vision_benchmark.py` (schema in `scripts/vision_benchmark.schema.json`), `scripts/preview_quality_validator.py`, and `scripts/quantize_onnx_models.py` for offline vision, preview pacing, and quantization checks.
 
 ## Source Scope & Licensing
 
 Main source layout:
 
-- **Gradle modules**: `:app`, six internal helper modules under `modules/` (`:hidden-api`, `:annotation-api`, `:ksp-processor`, `:semi-icons`, `:macrobenchmark`, `:testapp`), plus convention plugins under `build-logic/`.
-- **Core directories**: `agent/` (C++20 Native Agent, NEON vision hot path, `nav/` island panorama/pose/A*/TSP modules & host tests), `resource/` (MAA PI V2 resource root: 28 tasks / 6 groups / 6 presets / 120 options / 9 pipeline JSONs), `scripts/` (build, verification, versioning & offline vision benchmark `vision_benchmark.py` plus `scripts/mcp/` Python MCP stdio proxy & tests), `ai/` (MCP agent skill definitions), `docs/` (categorized `zh/{user,dev}` & `en/{user,dev}` bilingual docs with `docs/README.md` index), `licenses/` (upstream license texts), `.github/` (CI/CD workflows & bilingual Issue/PR templates), and root build profile `petitmeow.pi-profile.yaml`.
+- **Gradle modules**: `:app`, `:core` (including `ThermalGuardPolicy`, `RiskPopupCircuitBreaker`, and shared core contracts), six internal helper modules under `modules/` (`:hidden-api`, `:annotation-api`, `:ksp-processor`, `:semi-icons`, `:macrobenchmark`, `:testapp`), plus convention plugins under `build-logic/`.
+- **Core directories**: `agent/` (C++20 Native Agent, 30 custom actions, 8 `--probe` ops, NEON vision hot path, `CoastalAiBundle` 3-session ORT runtime, `nav/` plus white-line woodcutting / paving / pond / blueprint offline modules & host tests), `resource/` (MAA PI V2 resource root: 30 tasks / 6 groups / 8 presets / 184 options / 10 pipeline JSONs / 720P + 1080P 38-file dual resolution layers), `scripts/` (build, verification, versioning, `sync_contributors.py`, ONNX quantization, preview pacing validator, offline vision benchmark `vision_benchmark.py`, and `scripts/mcp/` Python MCP stdio proxy plus all 8 unit test suites), `ai/` (MCP agent skill definitions), `docs/` (categorized `zh/{user,dev}` & `en/{user,dev}` bilingual docs with `docs/README.md` index), `licenses/` (upstream license texts), `.github/` (CI/CD & contributor sync workflows + bilingual Issue/PR templates), and root build profile `petitmeow.pi-profile.yaml`.
 
 This project's source code is licensed under **[AGPL-3.0-only](LICENSE)**. Third-party dependencies, OCR models, and templates remain under their respective licenses as recorded in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [licenses/](licenses/).

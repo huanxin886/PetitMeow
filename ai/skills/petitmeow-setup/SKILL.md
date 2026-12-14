@@ -11,10 +11,10 @@ description: Configure, connect, and troubleshoot the PetitMeow Android mobile M
 
 1. 在手机端打开 **PetitMeow → 设置 → MCP 服务**（与内置 BYOK AI 助手完全独立，互不影响）。
 2. 开启 **MCP 服务** 总开关（默认关闭，默认仅监听 `127.0.0.1:18421`）。
-3. 按最小权限原则开启所需权限档（共 **51 个工具 + 5 个只读资源**）：
-   - **只读（`READ_ONLY`）**：默认启用（14 个只读工具，含 `list_cached_islands` / `get_island_map_summary` + 5 个只读资源）。
-   - **配置写入（`CONFIG_WRITE`）**：仅在需要调整任务/选项/锚点/兑换码/岛屿地图覆写时开启（+14 个工具，含 `set_map_overrides`）。
-   - **虚拟屏调试控制（`VIRTUAL_DISPLAY_CONTROL`）**：仅在需要截屏、视觉探针（`--probe` 7 项操作，含 `nav_detect`）、任务托管或虚拟屏触控调试时开启（+23 个工具）。
+3. 按最小权限原则开启所需权限档（共 **62 个工具 + 6 个只读资源**）：
+   - **只读（`READ_ONLY`）**：默认启用（**19 个只读工具**，含 `list_cached_islands`、`get_island_map_summary`、`export_diagnostic_bundle`、`inspect_resources` 及 3 个蓝图只读工具 `blueprint_list_packs` / `blueprint_inspect_pack` / `blueprint_diff_and_plan` + **6 个只读资源**，含 `petitmeow://blueprints/active`）。
+   - **配置写入（`CONFIG_WRITE`）**：仅在需要调整任务/选项/锚点/兑换码/资源包/岛屿地图覆写/蓝图包时开启（**+19 个工具**，含 `set_map_overrides`、`manage_resources` 及 4 个蓝图包管理工具）。
+   - **虚拟屏调试控制（`VIRTUAL_DISPLAY_CONTROL`）**：仅在需要截屏、视觉探针（`--probe` **8 项操作**，含 `nav_detect` 与 `inspect_coastal_ai`）、任务托管、蓝图预演派发（`blueprint_dispatch_build`，当前实机施工受 B1/B3 标定门禁只读拦截）或虚拟屏触控调试时开启（**+24 个工具**）。
 4. 在「访问令牌」区复制 64 位小写十六进制 256-bit Bearer Token，存入本机环境变量 `PETITMEOW_MCP_TOKEN`（**切勿写入 Git 仓库、聊天记录或日志**）。
 5. 接入方式二选一：
    - **推荐 `adb forward`（回环安全通道）**：通过 USB 或无线 ADB 连接手机，使用 `python scripts/mcp/petitmeow_mcp_proxy.py --adb-forward` 自动映射 `127.0.0.1:18421`。
@@ -37,9 +37,11 @@ description: Configure, connect, and troubleshoot the PetitMeow Android mobile M
 ## 常用排查路径
 
 - **首次建档 / 日常配置**：`get_setup_status` → `list_tasks` → `get_task_options` →（确认后）`apply_task_config_batch` / `set_page_loop`。
-- **任务报错 / 卡死诊断**：`get_task_status` → `read_recent_logs`（已自动经 `TelemetryScrubber` 脱敏）→ `list_error_snapshots` → `detect_game_state` / `ocr_game_region` / `inspect_water_vision`。
+- **任务报错 / 卡死诊断**：`get_task_status` → `read_recent_logs`（已自动经 `TelemetryScrubber` 脱敏）→ `export_diagnostic_bundle`（S0.5 6 件脱敏诊断包，即使未启动任务也可导出）→ `list_error_snapshots` → `detect_game_state` / `ocr_game_region` / `inspect_water_vision` / `inspect_coastal_ai`。
 - **异形屏 / 坐标偏移校准**：`get_device_and_backend_info` → `get_anchor_overrides` → `capture_game_screen(draw_grid=true)` → `match_template_region` / `sample_region_colors` →（确认后）`set_anchor_override`（或 `crop_and_test_template` 写入 `overrides/images/`）。
+- **资源包盘点与管理**：`inspect_resources` 查看当前资源包、模型变体（FP32/INT8）与覆写状态 →（确认后）`manage_resources` 切换或恢复内置包。
 - **岛屿地图缓存与框选覆写**：`list_cached_islands` → `get_island_map_summary`（已自动脱敏，不返回 `self_player_name` 明文）→（确认后）`set_map_overrides` 调整白名单 `include_zones` / 黑名单 `exclude_zones` 或树位节点。
+- **星球蓝图只读规划与预演（实验性）**：`blueprint_list_packs` → `blueprint_inspect_pack` / `petitmeow://blueprints/active` → `blueprint_diff_and_plan` 执行离线三方差异与 KEEP 保护区校验（注意：`blueprint_dispatch_build` 在实机施工模式 `verified_batch` 下会被 B1/B3 标定门禁 fail-closed 拦截，切勿向用户承诺全自动落指施工）。
 - **连接 401 / 403 / 无法连接**：
   - `401 Unauthorized`：核对 `PETITMEOW_MCP_TOKEN` 是否为最新 64 位小写 hex（手机端轮换后旧令牌立即失效）。
   - `403 Forbidden`：检查是否误带浏览器 `Origin` 请求头，或 `Host` 头与端口/本机 LAN IP 不匹配。

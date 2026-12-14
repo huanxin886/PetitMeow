@@ -11,11 +11,11 @@ PetitMeow 内置了一个**纯本地、零第三方 HTTP 依赖**的 MCP（Model
 
 ---
 
-## 1. 能力概览（51 个工具 + 5 个只读资源）
+## 1. 能力概览（62 个工具 + 6 个只读资源）
 
 所有工具按三档独立权限控制；开启 MCP 服务后仅默认开放只读档，写入档与虚拟屏调试控制档均默认关闭，且切换后**无需重启监听端口即可热生效**。
 
-### 1.1 只读档 `READ_ONLY`（14 个工具，默认开启）
+### 1.1 只读档 `READ_ONLY`（19 个工具，默认开启）
 
 | # | 工具名 | 用途 |
 | ---: | :--- | :--- |
@@ -33,59 +33,70 @@ PetitMeow 内置了一个**纯本地、零第三方 HTTP 依赖**的 MCP（Model
 | 12 | `get_anchor_overrides` | 查询 18 点位 + 33 ROI 的 720p 默认基准、实机映射像素与 `overrides/` 覆盖值 |
 | 13 | `list_cached_islands` | 列出 `<piRoot>/cache/islands/` 下已缓存岛屿地图（显示名、对象/树木计数、覆盖 `revision`、选区数与更新时间） |
 | 14 | `get_island_map_summary` | 查询指定 `island_id` 的树种计数、当前白/黑名单生效与排除树数、每日进度、标定常量与实时位姿（**隐私脱敏**：省略 `self_player_name`，仅输出布尔标记 `has_self_player_name`） |
+| 15 | `export_diagnostic_bundle` | 导出 S0.5 统一 6 件脱敏诊断包（`manifest.json`、`summary.txt`、`events.jsonl`、`progress.json`、`display.json`、`config.redacted.json`），即使未启动任务（`executionId == null`）也可导出 |
+| 16 | `inspect_resources` | 盘点当前 PI 资源包版本、内置/覆写模型变体（FP32/INT8）、模板清单与校验状态 |
+| 17 | `blueprint_list_packs` | 列出已导入的星球蓝图包及当前激活包状态（只读） |
+| 18 | `blueprint_inspect_pack` | 查看指定星球蓝图包的元数据、图元列表与保护区配置（只读） |
+| 19 | `blueprint_diff_and_plan` | 离线执行蓝图三方差异对比、KEEP 保护区校验、八态进度统计与拓扑分批预演规划（零触控只读） |
 
-### 1.2 配置与资产写入档 `CONFIG_WRITE`（14 个工具，默认关闭）
+### 1.2 配置与资产写入档 `CONFIG_WRITE`（19 个工具，默认关闭）
 
 | # | 工具名 | 用途 |
 | ---: | :--- | :--- |
-| 15 | `set_task_enabled` | 启用或停用指定任务（自动备份） |
-| 16 | `add_task` | 向配置页添加公开任务（可选插入位置与初始选项） |
-| 17 | `remove_task` | 从配置页移除指定任务（自动备份） |
-| 18 | `reorder_tasks` | 按完整列表重排任务顺序（拒绝缺项、重复或未知项） |
-| 19 | `set_task_option` | 修改并校验指定任务选项值 |
-| 20 | `set_page_loop` | 配置页面队列循环参数（`enabled` / `count` / `interval_secs` / `stop_on_error`） |
-| 21 | `apply_task_config_batch` | 原子批量执行 1..50 项配置修改；深拷贝全校验，任一失败零写入，全通过仅生成 1 份备份 |
-| 22 | `restore_config_backup` | 按严格文件名正则校验并恢复备份（先备份当前配置再原子替换） |
-| 23 | `manage_session_overrides` | 管理内存态 `pipeline_override` 热覆盖（`get`/`set`/`delete`/`clear`，上限 64 条） |
-| 24 | `reload_runtime` | 空闲时校验 `interface.json`、热重载项目资源并刷新离线 OCR 会话 |
-| 25 | `set_anchor_override` | 原子写入点位/ROI 覆盖（校验 `Anchor` 枚举与 720p 边界，先备份） |
-| 26 | `reset_anchor_overrides` | 重置指定键、模块或全部锚点覆盖（先备份） |
-| 27 | `manage_redeem_codes` | 查询/追加/移除/清空自定义礼包码（与内置码去重，输出脱敏摘要） |
-| 28 | `set_map_overrides` | 原子更新指定缓存岛屿的 `user_overrides.json`（`include_zones`、`exclude_zones`、`excluded_ids`、`force_included_ids`、`reset_false_positives`、`clear_zones`）；写前自动备份为 **`user_overrides.backup.json`** 并递增 **`revision++`** 供 Agent 零重启热重载 |
+| 20 | `set_task_enabled` | 启用或停用指定任务（自动备份） |
+| 21 | `add_task` | 向配置页添加公开任务（可选插入位置与初始选项） |
+| 22 | `remove_task` | 从配置页移除指定任务（自动备份） |
+| 23 | `reorder_tasks` | 按完整列表重排任务顺序（拒绝缺项、重复或未知项） |
+| 24 | `set_task_option` | 修改并校验指定任务选项值 |
+| 25 | `set_page_loop` | 配置页面队列循环参数（`enabled` / `count` / `interval_secs` / `stop_on_error`） |
+| 26 | `apply_task_config_batch` | 原子批量执行 1..50 项配置修改；深拷贝全校验，任一失败零写入，全通过仅生成 1 份备份 |
+| 27 | `restore_config_backup` | 按严格文件名正则校验并恢复备份（先备份当前配置再原子替换） |
+| 28 | `manage_session_overrides` | 管理内存态 `pipeline_override` 热覆盖（`get`/`set`/`delete`/`clear`，上限 64 条） |
+| 29 | `reload_runtime` | 空闲时校验 `interface.json`、热重载项目资源并刷新离线 OCR 会话 |
+| 30 | `set_anchor_override` | 原子写入点位/ROI 覆盖（校验 `Anchor` 枚举与 720p 边界，先备份） |
+| 31 | `reset_anchor_overrides` | 重置指定键、模块或全部锚点覆盖（先备份） |
+| 32 | `manage_redeem_codes` | 查询/追加/移除/清空自定义礼包码（与内置码去重，输出脱敏摘要） |
+| 33 | `set_map_overrides` | 原子更新指定缓存岛屿的 `user_overrides.json`（`include_zones`、`exclude_zones`、`excluded_ids`、`force_included_ids`、`reset_false_positives`、`clear_zones`）；写前自动备份为 **`user_overrides.backup.json`** 并递增 **`revision++`** 供 Agent 零重启热重载 |
+| 34 | `manage_resources` | 管理资源包与覆写资产（热切/恢复内置资源包或校验部署状态） |
+| 35 | `blueprint_upsert_pack` | 创建或更新本地星球蓝图包定义 |
+| 36 | `blueprint_import_pack_json` | 从 JSON 载荷校验并导入星球蓝图包 |
+| 37 | `blueprint_set_active_pack` | 切换当前激活的星球蓝图包 |
+| 38 | `blueprint_delete_pack` | 删除指定的本地星球蓝图包 |
 
-### 1.3 虚拟屏、游戏控制与视觉探针档 `VIRTUAL_DISPLAY_CONTROL`（23 个工具，默认关闭）
+### 1.3 虚拟屏、游戏控制与视觉探针档 `VIRTUAL_DISPLAY_CONTROL`（24 个工具，默认关闭）
 
 > 默认严格锁定 `MaaFwVirtualDisplay`（`displayId > 0`），**严禁对主屏 `Display #0` 做无人值守触控**；截屏默认 `mask_uid=true` 自动涂黑右下角 UID 区域。无障碍前台后端仅支持单指，`game_multi_touch` 会直接返回 `unsupported_backend`。
 >
-> **底层 `--probe` 说明**：Native Agent 离线探针协议（`libpetit_agent.so --probe` / 宿主机 `petit_probe`）已扩展至 **7 项操作**：`inspect_water_vision`、`match_template_region`、`sample_region_colors`、`detect_incoming_call`、`detect_game_state`、`test_template` 以及新增的 **`nav_detect`**（支持 `mode = objects | arrow | dhash | all`，用于离线验证地图体素对象、玩家箭头与岛屿指纹）。
+> **底层 `--probe` 说明**：Native Agent 离线探针协议（`libpetit_agent.so --probe` / 宿主机 `petit_probe`）已扩展至 **8 项操作**：`inspect_water_vision`、**`inspect_coastal_ai`**（海岸 ONNX 三模型离线推理诊断）、`match_template_region`、`sample_region_colors`、`detect_incoming_call`、`detect_game_state`、`test_template` 与 `nav_detect`（支持 `mode = objects | arrow | dhash | all`）。
 
 | # | 工具名 | 用途 |
 | ---: | :--- | :--- |
-| 29 | `get_virtual_display_status` | 查询后台虚拟屏 `displayId`、分辨率/DPI、目标应用安装与顶层状态 |
-| 30 | `capture_game_screen` | 截取游戏画面（默认遮黑右下角 UID，可选 `draw_grid`、`jpeg` 与 `inline_base64` 图像块） |
-| 31 | `move_camera` | 从安全区 `(660, 290)` 等步长拆段滑动转动镜头（支持 `dx`/`dy` 或 `degrees`） |
-| 32 | `game_click` | 归一化 `1280×720` 单点或长按（`try/finally` 保证抬手） |
-| 33 | `run_task_entry` | 同步执行单个公开任务（`5..300s` 超时保护） |
-| 34 | `start_task` | 异步启动单个公开任务（`10..28800s`） |
-| 35 | `start_task_queue` | 异步顺序执行 1..20 项任务队列（支持循环与起始索引） |
-| 36 | `stop_task` | 优雅停止当前运行中的任务/队列 |
-| 37 | `restart_task` | 停止旧任务 + 可选 `reload_runtime` + 重新拉起配置页/指定任务 |
-| 38 | `inspect_water_vision` | C++ 离线探针：海岸/河流分割、鱼影与海滩采集物检测 |
-| 39 | `ocr_game_region` | MaaFramework PP-OCRv6 离线区域识别（过滤右下角 UID 框并脱敏） |
-| 40 | `sample_region_colors` | 采样 ROI 的 BGR/HSV 统计、通道比差、米白气泡与炭棕胶囊占比 |
-| 41 | `match_template_region` | 多尺度模板匹配（`CCoeffNormed` + `1-SqDiffNormed`） |
-| 42 | `detect_game_state` | 单帧全场景状态汇总（对话/气泡/胶囊/跳跃/咬钩/金环/捕虫/浮标/体力/来电/鱼影） |
-| 43 | `manage_virtual_display` | 创建/重建/关闭 `MaaFwVirtualDisplay` 及在虚拟屏内拉起/切回/停止目标应用 |
-| 44 | `game_joystick_move` | 虚拟摇杆持续移动（中心 `(266, 523)`，支持角度/8 方位/`dx,dy` 与可选自动跳跃） |
-| 45 | `game_swipe` | 单指平滑插值滑动（`try/finally` 保证抬手） |
-| 46 | `game_hold_and_capture` | 蓄力按住并截帧（用于钓鱼瞄准、潜行等按住态采样） |
-| 47 | `game_multi_touch` | 受限双指捏合手势（接触槽 `0/1`，时长 `<= 2s`） |
-| 48 | `game_input_text` | 向虚拟屏目标窗口输入文本（可选自动收起 Unity 底部栏，日志脱敏） |
-| 49 | `capture_burst_frames` | 高速连拍 / 条件触发抓帧（2..20 帧，默认遮黑 UID） |
-| 50 | `crop_and_test_template` | 裁剪候选模板并在正/负样本帧上运行 C++ 匹配评分，可选保存至 `overrides/images/` |
-| 51 | `wait_for_ui_state` | 服务端轮询等待 OCR、模板、画面稳定或 `detect_game_state` 达标（`1..30s`） |
+| 39 | `get_virtual_display_status` | 查询后台虚拟屏 `displayId`、分辨率/DPI、目标应用安装与顶层状态 |
+| 40 | `capture_game_screen` | 截取游戏画面（默认遮黑右下角 UID，可选 `draw_grid`、`jpeg` 与 `inline_base64` 图像块） |
+| 41 | `move_camera` | 从安全区 `(660, 290)` 等步长拆段滑动转动镜头（支持 `dx`/`dy` 或 `degrees`） |
+| 42 | `game_click` | 归一化 `1280×720` 单点或长按（`try/finally` 保证抬手） |
+| 43 | `run_task_entry` | 同步执行单个公开任务（`5..300s` 超时保护） |
+| 44 | `start_task` | 异步启动单个公开任务（`10..28800s`） |
+| 45 | `start_task_queue` | 异步顺序执行 1..20 项任务队列（支持循环与起始索引） |
+| 46 | `stop_task` | 优雅停止当前运行中的任务/队列 |
+| 47 | `restart_task` | 停止旧任务 + 可选 `reload_runtime` + 重新拉起配置页/指定任务 |
+| 48 | `inspect_water_vision` | C++ 离线探针：海岸/河流分割、鱼影与海滩采集物检测 |
+| 49 | `ocr_game_region` | MaaFramework PP-OCRv6 离线区域识别（过滤右下角 UID 框并脱敏） |
+| 50 | `sample_region_colors` | 采样 ROI 的 BGR/HSV 统计、通道比差、米白气泡与炭棕胶囊占比 |
+| 51 | `match_template_region` | 多尺度模板匹配（`CCoeffNormed` + `1-SqDiffNormed`） |
+| 52 | `detect_game_state` | 单帧全场景状态汇总（对话/气泡/胶囊/跳跃/咬钩/金环/捕虫/浮标/体力/来电/鱼影） |
+| 53 | `manage_virtual_display` | 创建/重建/关闭 `MaaFwVirtualDisplay` 及在虚拟屏内拉起/切回/停止目标应用 |
+| 54 | `game_joystick_move` | 虚拟摇杆持续移动（中心 `(266, 523)`，支持角度/8 方位/`dx,dy` 与可选自动跳跃） |
+| 55 | `game_swipe` | 单指平滑插值滑动（`try/finally` 保证抬手） |
+| 56 | `game_hold_and_capture` | 蓄力按住并截帧（用于钓鱼瞄准、潜行等按住态采样） |
+| 57 | `game_multi_touch` | 受限双指捏合手势（接触槽 `0/1`，时长 `<= 2s`） |
+| 58 | `game_input_text` | 向虚拟屏目标窗口输入文本（可选自动收起 Unity 底部栏，日志脱敏） |
+| 59 | `capture_burst_frames` | 高速连拍 / 条件触发抓帧（2..20 帧，默认遮黑 UID） |
+| 60 | `crop_and_test_template` | 裁剪候选模板并在正/负样本帧上运行 C++ 匹配评分，可选保存至 `overrides/images/` |
+| 61 | `wait_for_ui_state` | 服务端轮询等待 OCR、模板、画面稳定或 `detect_game_state` 达标（`1..30s`） |
+| 62 | `blueprint_dispatch_build` | 派发星球蓝图预演任务（**实验性 / 标定门禁保护**：支持零触控 `dry_run` 预演；`verified_batch` 自动施工当前受 B1/B3 标定门禁 fail-closed 拦截，返回 `zero_touch_guaranteed` / `calibration_gate_blocked`） |
 
-### 1.4 只读 MCP Resources（5 个）
+### 1.4 只读 MCP Resources（6 个）
 
 | URI | MIME 类型 | 说明 |
 | :--- | :--- | :--- |
@@ -94,6 +105,7 @@ PetitMeow 内置了一个**纯本地、零第三方 HTTP 依赖**的 MCP（Model
 | `petitmeow://anchors` | `application/json` | 等同 `get_anchor_overrides`（18 点位 + 33 ROI） |
 | `petitmeow://templates` | `application/json` | 内置模板与 `overrides/images/` 覆盖清单 |
 | `petitmeow://manual` | `text/markdown` | 聚合用户指南与校准手册 |
+| `petitmeow://blueprints/active` | `application/json` | 当前激活的星球蓝图包摘要与只读规划状态 |
 
 ---
 

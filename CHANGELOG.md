@@ -8,6 +8,49 @@
 
 ## [待发布]
 
+## [0.3.5] - 2026-12-14
+
+> 正式整合 `v0.3.5-beta.1` / `v0.3.5-beta.2` 以来全部钓鱼视觉、模型双精度、路线任务、推理管控、诊断隐私与多渠道能力；PI V2 资源包扩展至 **30 项任务 · 6 大分组 · 8 套一键预设 · 184 项选项 · 10 份 Pipeline JSON · 30 个 C++ 自定义动作 · 8 项离线 `--probe` · 62 个 MCP 工具 + 6 个只读资源**。
+
+### ✨ 新功能
+
+- **多服包名全局选择（官服 / B 服 / 国际服 / 自定义）**：新增全局选项 `Game_ClientServer`（`GameServerPackageResolver` 单一事实源），支持 `official`（`com.miHoYo.Planet`）、`bilibili`（`com.miHoYo.Planet.bilibili`）、`global`（`com.HoYoverse.Planet`）与 `custom`（`Game_CustomPackage`），自动联动启动/停止游戏及岛屿/蓝图相关任务（单任务仍可独立覆盖）。
+- **鱼影主模型升级 `fish_det` v6 FP32 + INT8 双精度并移除旧 `fish_n_640.onnx`**：升级 `fish_det.onnx` 至 v6 FP32（`dataset_v6_pond_fast`、`12,706,988 B`），新增静态 QDQ U8S8 INT8 量化变体 `fish_det_int8.onnx`（`3,917,404 B`），同步 `coastal_seg.onnx`（`@3754c25`）与 `reticle_cls.onnx`（`@a326d64`），并彻底移除旧版 `fish_n_640.onnx`；配套新增 `scripts/quantize_onnx_models.py` 统一量化 CLI 与单测。
+- **设置页分模型精度动态切换与 `<=20%` 真实 CPU 核数硬上限**：新增 `CpuTopologyProbe`（解析 `/sys/devices/system/cpu/{possible,present,cpu[0-9]+}` 屏蔽大小核在线抖动）与 C++ `compute_ort_hard_cap`，双端强制 ORT 线程上限 `max(1, (realCores * 20) / 100)`（上限为 1 核时锁定低占串行保护）；支持在设置页按内置与 `overrides/` 实际存在的变体动态切换 `FP32` / `INT8` 精度。
+- **4 套统一抛竿策略与 196 点标定抛竿扇区（Issue `#712`）**：全量 5 种钓鱼任务统一支持 4 套抛竿策略——`v034_classic`（默认 0.3.4 经典算法）、`mobile_refined`（严格鱼心护栏与双次收心）、`center_recheck`（松手前全帧复核微调）与 `flick_cast`（甩枪直达）；引入 196 点真机标定常量（摇杆圆心 `(1132, 526)@720P`、`R_max=120 px`、Anti-Windup `114 px`、`>=260ms` 静止门槛避开 Unity 250ms 误转镜、身体锁定扇区 `[173, 510] px × [±55°]`、按竿前身体预对准 `|Δθ| <= 45°`、`t=0.30s` 红球像素早停与 DPI 逆增益 `K_inv`）。
+- **恒定像素速度转镜与 DPI 补偿（Issue `#10`）**：离散开环转镜硬封顶 `<= 650 px/s` 避开 Fling Boost 拐点（`720P` 巡航 `540 px720/s`、`1080P` 巡航 `420 px720/s` / 物理 `630 px/s`），统一在线标定与 DPI 补偿斜率优先级（`720P@240dpi: 0.215 deg/px720`、`1080P@280dpi: 0.264 deg/px720`）。
+- **白线砍树 `#427`、标定铺路 `#470` 与独立鱼塘沿线钓鱼 `#473`**：新增第 30 项任务 `PetitInlandLakeFishing`（第 8 预设 `InlandLakeFishing`，支持 7 种路面材质 `white_line` / `urban_asphalt` / `retro_street` / `square_stone` / `fan_stone` / `multi_road` / `custom` 与浮漂落水确认、有界回线）；`PetitAutoWoodcutting` 升级为白线引导砍树（`Wood_SpeciesMode` 5 档、低纹理光流兜底，同时保留全景缓存能力）；新增第 8 预设 `CoastalPatrolAcceptance`（独立纯海岸巡逻验收，恢复 `CoastalFishing` 预设 `PatrolOnly=off` 正常钓鱼）。
+- **相机相位对齐静态红度背景差分（Issue `#482`）与焕彩渔获截图**：新增 `ReelBackgroundModel`（1/4 降采样 Hann 相位对齐 + `>=0.30s` 最小红度扣除栈桥/红灯柱/粉沙滩静态干扰）；4 项主要钓鱼任务新增独立开关的焕彩渔获自动截图（支持自定义目录路径安全校验与默认开启的右下角 UID 涂黑）。
+- **海钓 3 档跑步模式与友邻 NPC 对话扩展至 150 轮/无限**：`CoastalFish_ContinuousSprint` 支持 `smart`（默认智能疾跑）/ `always` / `off`；`NpcChat_Rounds` 扩展为 8 档（`1` / `5` / `10` / `20` / `50` / `100` / `150` / `infinite` 手动停止），加固重新锁定等待与对话胶囊状态机。
+- **星球蓝图包管理与离线预演（`PetitPlanetBlueprintBuild`，实验性只读）**：新增 `BlueprintPackManagerSheet`、`BlueprintDiffService`、8 个 MCP 蓝图工具与 `petitmeow://blueprints/active` 资源，支持蓝图包导入/管理、三方差异对比、KEEP 保护区校验与零触控 `dry_run` 拓扑分批预演；实机自动施工（`verified_batch`）当前处于 B1/B3 标定门禁只读拦截状态（`zero_touch_guaranteed`）。
+- **S0.5 统一 6 件脱敏诊断包与 6 类涂黑诊断抓图包**：新增 `export_diagnostic_bundle` MCP 工具与一键脱敏导出（即使任务未启动 `executionId == null` 也可导出 `manifest.json`、`summary.txt`、`events.jsonl`、`progress.json`、`display.json`、`config.redacted.json`）；双重默认关闭遥测二次截图开关整合 6 类运行期诊断抓图 ZIP 包（`.staging/` 先涂黑右下角 UID 再原子落盘，支持查看样本数/大小、一键导出与清空）。
+- **前台/主屏模式解锁、虚拟屏迁移与 P0/P1 预览稳帧架构**：支持前台主屏与 `720P` / `1080P` 后台虚拟屏切换迁移；新增默认关闭（`PreviewMode::kPassthroughOff`）的 P0 逐帧观测与纯 C++17 P1 `RealFramePacer` 稳帧架构（触控抢占、去重、Epoch 隔离、惰性 BGR24）及离线 `scripts/preview_quality_validator.py` 校验器。
+- **按键校准面板重构与动态贡献者列表**：校准界面升级竖向滚动面板、槽位重置与图标/叠层大小预览；「关于」页接入动态双仓贡献者头像列表（支持离线内置快照回退）。
+- **MCP 能力与离线探针扩展**：MCP 服务扩充至 **62 个工具（19 `READ_ONLY` / 19 `CONFIG_WRITE` / 24 `VIRTUAL_DISPLAY_CONTROL`）+ 6 个只读资源**（新增 `export_diagnostic_bundle`、`inspect_resources`、`manage_resources` 与 8 个蓝图工具）；`libpetit_agent.so --probe` 扩充至 **8 项**（新增 `inspect_coastal_ai`）。
+
+### 🚀 优化与修复
+
+- **钓后保持持竿不再反复开工具栏**：修复海钓全 4 套抛竿策略在每次钓鱼尝试结束后主动打开工具栏收竿的问题（已持钓竿可直接巡海移动），同步修正收线兜底最新帧传入。
+- **温控与风控保护现状同步**：`:core` 的 `ThermalGuardPolicy`（`42°C` 触发 3× 降载抽帧、`45°C` 暂停冷却、迟滞恢复 `41.5°C` / `40.5°C`）与 `RiskPopupCircuitBreaker`（`@@PETIT:RISK@@` 异地顶号/人机验证码/账号风险立即停机熔断）及设置页温控开关（默认开启）均为当前生效保护机制。
+- **海岸巡逻、栈桥绕行与运行可靠性加固**：持续优化木码头包络冷却与急刹、黎明/黄昏粉沙与潮滩误判过滤、巨石死锁脱困、单调时钟帧等待、执行 ID 绑定停机确认、无障碍独立运行态隔离、前台服务停止限时保障、地图切换回滚守护、配置解析错误回滚、宽屏黑边过滤与启动协议弹窗防误点；优化任务页布局（精简冗余顶栏）。
+- **NDK 29 双 ABI 16KB 页对齐与构建增强**：支持 `arm64-v8a` 与 `x86_64` 双 ABI，完整保留 16KB（`0x4000`）ELF `PT_LOAD` 页对齐校验，修复 `:core` R8 序列化保留规则。
+
+### 🔧 CI 与文档
+
+- **双语 README 贡献者自动同步 CI**：升级 `scripts/sync_contributors.py` 与 `.github/workflows/sync-contributors.yml`（每日 `19:30 UTC` + `main` 非 bot 推送 + 手动触发），自动合并本仓与上游源版贡献者（过滤机器人，0-diff 幂等）并同步更新 `contributors.json`、`CONTRIBUTORS.md`、`README.md` 与 `README.en.md`。
+- **Release 分类更新说明与文档全面同步**：`release.yml` 支持按提交信息自动生成分类更新说明；全面更新中英双语 `README`、`BUILDING`、`CHANGELOG`、架构文档、用户手册、MCP 指南、CI 说明、资产导航索引、Setup Skill 与三副本 `THIRD_PARTY_NOTICES.md`。
+
+## [0.3.5-beta.2] - 2026-12-13
+
+- 新增全局多服包名选择（官服 / B 服 / 国际服 / 自定义）与跨端配置语义哈希统一；
+- 升级 `fish_det` / `coastal_seg` 模型，重构按键校准面板（竖滑、重置与图标/叠层预览），精简任务页顶栏；
+- 接入「关于」页动态贡献者头像列表与 `sync-contributors.yml` 同步工作流，优化栈桥对称绕行与疾跑摇杆恢复。
+
+## [0.3.5-beta.1] - 2026-12-13
+
+- 实装 S0.5 统一 6 件脱敏诊断包与 `export_diagnostic_bundle` MCP 工具；
+- 新增海钓持续疾跑选项与视觉巡逻闭环、MCP 显示 ID / 手动预设持久化与退出清理、特权目录授权防崩与日志 UUID 脱敏。
+
 ## [0.3.4] - 2026-12-11
 
 ### ✨ 新功能与改进

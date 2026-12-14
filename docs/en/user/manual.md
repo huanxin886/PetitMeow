@@ -2,7 +2,7 @@
 
 [简体中文](../../zh/user/manual.md) · **English** | [Home](../../../README.en.md) · [Changelog](../../../CHANGELOG.en.md) · [Build Guide](../../../BUILDING.en.md)
 
-Welcome to PetitMeow! This is an offline, open-source Android automation client and resource pack for *Petit Planet* (《星布谷地》), built on MaaFramework `v5.16.1` and Project Interface V2. It ships with **28 tasks** (**6 groups**), **6 one-tap presets**, and **120 configurable options**, supporting Shizuku, Root, and Accessibility + MediaProjection backends.
+Welcome to PetitMeow! This is an offline, open-source Android automation client and resource pack for *Petit Planet* (《星布谷地》), built on MaaFramework `v5.16.1` and Project Interface V2. It ships with **30 tasks** (**6 groups**), **8 one-tap presets**, and **184 configurable options**, supporting global Official / Bilibili / Global / Custom package selection plus Shizuku, Root, and Accessibility + MediaProjection backends.
 
 > PetitMeow is an independent open-source project. It interacts strictly through screen capture and simulated touch input—it never reads or modifies game memory or alters game files. Third-party automation tools may still conflict with a game's terms of service; please evaluate any risks before use.
 
@@ -28,10 +28,10 @@ Welcome to PetitMeow! This is an offline, open-source Android automation client 
 ### System Requirements
 
 - **OS**: Android 9 or higher (`minSdk 28`, `targetSdk 36`, application ID `io.github.huanxin886.petitmeow`). Background virtual display requires **Android 10+** with Shizuku or Root.
-- **CPU Architecture**: Prebuilt CI packages target `arm64-v8a` and bundle the 16 KB (`0x4000`) aligned native agent `libpetit_agent.so`.
-- **Game Client**: *Petit Planet* (《星布谷地》) CN Android client, default package `com.miHoYo.Planet` (editable in task options for other distribution channels; bundled OCR and templates target the Simplified Chinese UI).
+- **CPU Architecture**: Prebuilt CI packages default to `arm64-v8a` with `x86_64` support, bundling the 16 KB (`0x4000`) aligned native agent `libpetit_agent.so`.
+- **Game Client**: Switch globally via **`Game_ClientServer`** among **Official (`com.miHoYo.Planet`, default) / Bilibili (`com.miHoYo.Planet.bilibili`) / Global (`com.HoYoverse.Planet`) / Custom (`Game_CustomPackage`)**, automatically synced across launch/stop, island map, and blueprint tasks (per-task override still supported; bundled OCR and templates target the Simplified Chinese UI).
 - **Recommended Display Settings**:
-  - Use the **`1280×720` (16:9 landscape, 240 DPI) background virtual display**, matching the baseline of all 37 bundled touch templates and 51 calibration slots.
+  - Use the **`1280×720` (16:9 landscape, 240 DPI)** or **`1920×1080` (280 DPI) background virtual display** (ships dual 720P + 1080P resource layers), with dynamic migration between primary foreground display and virtual display.
   - Inside the game, open **Phone → Settings → Graphics (`画面`)** and set **`UI缩进` (UI Inset) to `0.0`**. Disable third-party color filters or heavy eye-care overlays that distort water/hue matching.
 
 ### First-Time Launch Steps
@@ -55,24 +55,27 @@ Welcome to PetitMeow! This is an offline, open-source Android automation client 
 
 ### Single-Task & Queue Execution
 
-- Tasks are organized into **6 groups** (`game_control`, `routine`, `periodic`, `mapping`, `assist`, and `developer` collapsed by default), totaling **28 tasks**.
-- Check tasks and tap **Start Tasks** to run sequentially from top to bottom. You can also run a single task on demand, drag to reorder, or expand rows to customize their options (**120 options** total).
-- **Category Filters, Search & Rich Details**: The Tasks screen includes a **category `FilterChip` bar**, keyword search, and **collapsible groups** (drag-to-reorder is automatically disabled while filtering/searching to avoid accidental moves), plus rich status badges and a shortcut to the **Island Map Editor**.
+- Tasks are organized into **6 groups** (`game_control`, `routine`, `periodic`, `mapping`, `assist`, and `developer` collapsed by default), totaling **30 tasks**.
+- Check tasks and tap **Start Tasks** to run sequentially from top to bottom. You can also run a single task on demand, drag to reorder, or expand rows to customize their options (**184 options** total).
+- **Streamlined Task Workspace & Shortcuts**: Redundant top bars have been removed for a cleaner task list with collapsible groups, status badges, and direct shortcuts to the **Island Map Editor** and **Planet Blueprint Pack Manager**.
 - **Page Loop**: Configure loop enablement, repeat count, interval between cycles (`interval_secs`), and stop-on-error behavior per profile tab.
-- **Game Lifecycle Tasks**:
-  - `PetitStartApp` (Launch & Enter *Petit Planet*): default package `com.miHoYo.Planet`, timeout `300s`, `StartApp_AutoRelaunch` enabled by default.
+- **Game Lifecycle & Global Server Selector**:
+  - Global `Game_ClientServer` manages Official / Bilibili / Global / Custom package names across `PetitStartApp`, `PetitStopApp`, island mapping, and blueprint tasks.
+  - `PetitStartApp` (Launch & Enter *Petit Planet*): timeout `300s`, `StartApp_AutoRelaunch` enabled by default, chaining `PetitStartGame` with 2-frame HUD verification.
   - `PetitStopApp` (Close *Petit Planet*): place at the end of AFK queues; enforces target package allowlist validation before stopping.
 
-### 6 Built-In One-Tap Presets
+### 8 Built-In One-Tap Presets
 
 | Preset ID | Display Label | Included Tasks | Best For |
 | :--- | :--- | :--- | :--- |
 | `DailyClaims` | **Daily Claims** (`日常领奖一条龙`) | `PetitStartApp`, `PetitClaimMail`, `PetitClaimEvents`, `PetitClaimFootprints`, `PetitClaimEncyclopedia`, `PetitClaimBazaarDaily`, `PetitRedeemCodes`, `PetitStopApp` | Daily reward routine; launch, redeem codes, and close are unchecked by default so you can toggle them as needed |
-| `FixedFishing` | **Fixed Spot Fishing** (`定点自动钓鱼`) | `PetitFixedFishing`, `PetitStopApp` | Stationary fishing facing water (default `20` casts, auto-aim, ONNX shadow fusion, auto-eat at 0 stamina, catch OCR, gentle red-line pulse) |
-| `CoastalFishing` | **Coastal Patrol Fishing** (`海岸巡逻海钓`) | `PetitCoastalFishing`, `PetitStopApp` | Beach/shallows patrol sea fishing (default `20` catches / `15` min, auto U-turn at reefs or piers) |
+| `FixedFishing` | **Fixed Spot Fishing** (`定点自动钓鱼`) | `PetitFixedFishing`, `PetitStopApp` | Stationary fishing facing water (default `20` casts, `v034_classic` cast, ONNX fusion, auto-eat, catch OCR, gentle red-line pulse) |
+| `CoastalFishing` | **Coastal Patrol Fishing** (`海岸巡逻海钓`) | `PetitStartApp`, `PetitCoastalFishing`, `PetitStopApp` (off) | **Normal coastal patrol fishing (`PatrolOnly = off`)**: default `loop`, `smart` sprint, `contour_2d`, `v034_classic` cast, map locator & cached nav |
+| `CoastalPatrolAcceptance` | **Pure Coastal Patrol Acceptance** | `PetitCoastalFishing` (`PatrolOnly = on`) | Dedicated no-map/no-fishing patrol preset for standalone validation of coastal patrol & pier bypass |
 | `CoastalPickup` | **Scheduled Coastal Pickup** (`定时自动赶海`) | `PetitCoastalPickup`, `PetitStopApp` | 5-minute dual-lane beach patrol picking up shells & coral only, blocking snowballs, chained with clamming tongs (default `1` cycle) |
 | `ExplorationFull` | **Full Exploration Assist** (`常驻探索全开`) | `PetitExplorationAssist` | Companion helper while playing manually; enables 9 assist modules by default (rhythm, dialogue, auto-eat, auto-reel, pickup, jump, tongs, bug catch, cooking) |
-| `AutoWoodcutting` | **Auto Woodcutting & Fruit Shake** (`自动砍树摇果`) | `PetitIslandMapInit`, `PetitAutoWoodcutting`, `PetitStopApp` | Reads the cached offline island panorama to shake fruit then chop trees and sweep drops (default map reprobe every `7` targets or `1.6`-cell uncertainty); init and stop tasks are unchecked by default (auto-initializes when cache is missing) |
+| `AutoWoodcutting` | **White-Line Woodcutting** (`白线砍树`) | `PetitAutoWoodcutting`, `PetitStopApp` | Default `Wood_SpeciesMode = shake_then_chop` following road white lines, also compatible with cached island panoramas |
+| `InlandLakeFishing` | **Inland Lake Fishing** (`鱼塘沿线钓鱼`) | `PetitInlandLakeFishing`, `PetitStopApp` | Default `PondFish_RouteMaterial = white_line` & `PondFish_CastStrategy = v034_classic` along inland pond paths |
 
 ### Live Metrics Strip, Bottom Docked Log, Minimap Card & Overlay
 
@@ -122,33 +125,37 @@ In-game daily cycles reset at **`06:00` AM** (`DAILY_RESET_HOUR = 6`, with intra
 | `PetitClaimEncyclopedia` | **Claim Encyclopedia** | Detects categories, sub-tabs, and milestones with orange gift badges (`gift_badge`) and claims them | `Encyclopedia_MaxRounds`; completed entries only |
 | `PetitClaimBazaarDaily` | **Claim Bazaar Daily** | Opens the Bazaar Guide inside Galactic Bazaar and collects all Daily Social rewards | `BazaarDaily_MaxRounds`; start in Galactic Bazaar or pair with navigation |
 | `PetitRedeemCodes` | **Redeem Gift Codes** | Navigates to **Phone → Settings → Account → Redeem** and submits codes in batch | `Redeem_UseBuiltin` (default `on`, loads **11 built-in CN beta codes** from `resource/data/redeem_codes.json`, updated 2026-12-04) + `Redeem_CustomCodes` (deduplicated) |
-| `PetitNpcChat` | **Neighbor NPC Chat** | Initiates and advances multiple rounds of dialogue with a neighbor NPC | `NpcChat_TargetName`, `NpcChat_Rounds` (default `3`), `NpcChat_PreferGoldChoice` (default `on`); excludes risky menu options (`送礼`, `赠送`, `传送`, `商店`, `购买`, `委托`, `拍照`, `星海航行`, `出海`) |
+| `PetitNpcChat` | **Neighbor NPC Chat** | Initiates and advances multiple rounds of dialogue with a neighbor NPC (17 presets, reacquire wait & hardened choice pill FSM) | `NpcChat_TargetName`, `NpcChat_Rounds` (**8 tiers**: `1 / 5 / 10 / 20 / 50 / 100 / 150 / infinite` until manual stop), `NpcChat_PreferGoldChoice` (default `on`); excludes risky menu options (`送礼`, `赠送`, `传送`, `商店`, `购买`, `委托`, `拍照`, `星海航行`, `出海`) |
 
 ---
 
 ## Auto-Fishing & Coastal Pickup
 
-The `periodic` group includes **4 fishing tasks** and **1 scheduled coastal pickup task**. All 5 `fishing/` visual templates have been replaced with native mobile `1280×720` samples.
+The `periodic` group includes **5 fishing tasks** and **1 scheduled coastal pickup task**. All 5 `fishing/` visual templates have been replaced with native mobile `1280×720` samples.
 
-### Fishing & Coastal Pickup Tasks
+### 5 Fishing Tasks & 1 Coastal Pickup Task
 
 | Task ID | Label | Scenario & Starting Position | Defaults & Highlights |
 | :--- | :--- | :--- | :--- |
-| `PetitFixedFishing` | **Fixed Spot Fishing** | Rivers, ponds, or fixed shore spots; stand facing water holding a rod | Default `20` casts, `350ms` hold, `18s` bite timeout, `45s` reel timeout; target quality `all` / `small` / `medium` / `large` / `golden` |
-| `PetitCoastalFishing` | **Coastal Patrol Fishing** | Home planet or island beach / shallows | Default `20` catches / `15` min; `loop` (round-trip) or `one_way`; single-scale optical-flow stall check, auto U-turn at reefs/piers |
-| `PetitRiverFishing` | **River Patrol Fishing** | Freshwater riverbanks | Default `20` catches / `15` min; `loop` or `one_way`; filters out map overlay frames to avoid false water masks |
-| `PetitBazaarBridgeFishing` | **Bazaar Bridge Fishing** | Galactic Bazaar canal arch bridge | `BazaarFish_AvoidCompetition` (default `on`, yields when another player fishes the same spot); mobile currently uses open-loop timed bridge moves (closed-loop localization planned for v0.3) |
-| `PetitCoastalPickup` | **Scheduled Coastal Pickup** | Timed beach gathering + clamming tongs | **Dual-lane anti-wade offset** (`±35px` alternating shoreline offset); default `shell_coral` filter (`shell_coral`/`all`/`shell`/`coral`), **snowball block (`on`)**, **tongs integration (`on`)**; default `5` min patrol, `30` min interval, `1` cycle |
+| `PetitFixedFishing` | **Fixed Spot Fishing** | Rivers, ponds, or fixed shore spots; stand facing water holding a rod | Default `20` casts, 4 cast strategies (default `v034_classic`), `fish_det` v6 FP32/INT8 fusion, background-subtracted reeling, radiant screenshot (UID-masked) & auto-eat |
+| `PetitCoastalFishing` | **Coastal Patrol Fishing** | Home planet or island shore | Normal fishing by default (`PatrolOnly = off`); `loop` / `one_way`, **3-tier sprint** (`smart` default / `always` / `off`), 4 cast strategies, constant-speed yaw, two-tier unstuck, radiant screenshots & **keeps rod equipped after casts without repeatedly opening the toolbar** |
+| `PetitRiverFishing` | **River Patrol Fishing** | Freshwater riverbanks | Default `20` catches / `15` min; `loop` or `one_way`, 4 cast strategies, radiant screenshots; filters out map overlay frames |
+| `PetitInlandLakeFishing` | **Inland Lake Fishing** | Home-planet pond routes (Issue `#473`) | 13 options; supports `PondFish_RouteMaterial` **7 road materials** (`white_line` / `urban_asphalt` / `retro_street` / `square_stone` / `fan_stone` / `multi_road` / `custom`), 4 cast strategies (default `v034_classic`), bobber-splash polling, bounded return-to-road & no-sprint safety |
+| `PetitBazaarBridgeFishing` | **Bazaar Bridge Fishing** | Galactic Bazaar canal arch bridge | 4 cast strategies & `BazaarFish_AvoidCompetition` (default `on`, yields when another player fishes the same spot); uses conventional timed bridge patrol |
+| `PetitCoastalPickup` | **Scheduled Coastal Pickup** | Timed beach gathering + clamming tongs | **Dual-lane anti-wade offset**; default `shell_coral` filter, **snowball block (`on`)**, **tongs integration (`on`)**, cached-map calibration & two-tier unstuck; default `5` min patrol, `30` min interval, `1` cycle |
 
-### Mobile Touch & Vision Mechanics
+### Mobile Touch, Vision & Inference Mechanics
 
-- **Single-Finger Bobber Aim, Closed-Loop Camera Alignment & Lead Interception**: Long-pressing `cast_button` `(1136, 546)` turns it directly into a bobber steering joystick on mobile. v0.3.1 adds **closed-loop camera rotation to center fish shadows** and **initial-velocity lead interception**, sliding within a safe radius (`≤ 85px` at 720p, `~4.4 px/px`) to lock onto a fish shadow with cast-reticle recognition and the `cast_bobber_hit` solid white ellipse ring before releasing. To abort a cast, it swipes down to the cancel zone `(1136, 661)`, holds `0.20s`, and releases.
-- **Dual Bite Detection & 14 FPS Golden-Ring Instant Hook-Set**: Combines 8-scale (`0.72..1.30`) `bite_icon` template matching (`CC ≥ 0.78`, `Sq ≥ 0.70`) with a **14 FPS golden-ring instant hook-set fallback** around `cast_button` to handle glare and water splashes.
-- **Adaptive Red-Line Tension Control**: With `*_GentleRedline` enabled (default `on`), the agent monitors `red_line` once initial hook-set finishes—pulsing **`45ms` hold / `115ms` release** on Shizuku/Root, or automatically downgrading to **`85ms` hold / `195ms` release** (releasing during frame capture) on Accessibility.
-- **Multi-Illuminant Water Segmentation + Optional ONNX Coastal / Fish / Reticle Detection**: 8× downsampled scene estimation classifies **`Neutral` / `WarmSunset` / `PinkDusk` / `CoolTwilight` / `DarkNight`** lighting. When `*_UseOnnx` is on (default) and the ONNX models are present, coastal segmentation, fish-shadow, and cast-reticle detections fuse with classical vision masks (`-lite` packs fall back gracefully without ONNX).
-- **Auto Incoming-Call Hangup**: Checks the top-right corner every `1.5s` (pre-cast and while waiting for a bite) and automatically taps the red hangup button on neighbor call popups so HUD icons stay unobstructed.
-- **Monthly-Card / Reward Overlay Guard**: Verifies idle main-world HUD before each cast and safely dismisses monthly-card daily reward or non-spending popups first.
-- **Auto-Eat & Catch OCR**: `*_AutoEat` eats quick-slot food at low stamina; `*_OcrCatchName` reads the left catch toast when reeling completes and records it in the run log.
+- **Constant-Pixel-Speed Yaw & DPI Compensation (Issue `#10`)**: Caps discrete open-loop camera turns at `<= 650 px/s` (below the Fling Boost knee) with `720P`/`1080P` cruise budgets and DPI-compensated slope precedence (session online calibration > global calibration cache > DPI formula).
+- **196-Point Calibrated Cast Sector & 4 Unified Cast Strategies (Issue `#712`)**: All 5 fishing tasks support switching between 4 unified cast strategies:
+  - **`v034_classic` (Default)**: Classic 0.3.4 gentle turn & smooth approach with immediate hold on bite;
+  - **`mobile_refined`**: Strict fish-center distance guard, dual center-refine, and stall shoreline re-approach;
+  - **`center_recheck`**: Zero lead + full-frame pre-release recheck & micro-nudge;
+  - **`flick_cast`**: Direct flick ray to outer circle + steady observation & release.
+  Includes pre-cast body alignment (`|Δθ| <= 45°`), Anti-Windup clamping, `>=260ms` stationary anti-turn hold, `t=0.30s` red-knob early abort, and **keeping the rod equipped after coastal casts without repeatedly opening the toolbar**.
+- **Phase-Aligned Background Subtraction (Issue `#482`) & Red-Line Tension Control**: `ReelBackgroundModel` subtracts static red wooden piers, lamp posts, and pink sand; with `*_GentleRedline` enabled, Shizuku / Root runs `45ms / 115ms` pulses while Accessibility degrades safely to `85ms / 195ms`.
+- **Dual-Precision ONNX, Settings Switch & `<=20%` CPU Core Cap**: Legacy `fish_n_640.onnx` has been completely removed in favor of `fish_det.onnx` (v6 FP32) + `fish_det_int8.onnx` (static QDQ U8S8 INT8), `coastal_seg.onnx`, and `reticle_cls.onnx` (smooth pure-vision fallback when absent). Switch per-model `FP32` / `INT8` precision in **Settings**, bounded by a hard `<= 20%` real CPU core thread cap (`min 1`).
+- **Radiant Catch Auto-Screenshots, Call Hangup & Auto-Eat**: All 4 primary fishing tasks support `*_RadiantScreenshot` (with `*_RadiantScreenshotMaskUid` enabled by default to black out the bottom-right UID), 1.5s-throttled incoming-call hangup, monthly-card overlay guard, auto-eat, and the local fishing statistics ledger.
 
 ---
 
@@ -164,20 +171,21 @@ The `periodic` group includes **4 fishing tasks** and **1 scheduled coastal pick
   - **Shizuku / Root (Virtual Display or Foreground)**: Concurrent multi-touch combining the left virtual joystick `(266, 523)`, safe right-side camera drag `(660, 290)` (`|dx| ≤ 220, |dy| ≤ 130` per segment, `~5.0 px/deg`), jump, and sprint.
   - **Accessibility Foreground**: Automatically degrades to segmented single-touch short steps alternating with stop-and-turn camera drags—never sends conflicting simultaneous touches.
 
-### Island Panorama Mapping, Auto-Woodcutting & Dual-Mode Minimap (`mapping` Group)
+### Island Panorama Mapping, White-Line Woodcutting & Read-Only Blueprint Preview
 
-Starting with the `v0.3` core milestones (M2/M3), the new **`mapping`** group adds **3 panorama mapping and gathering tasks** backed by `<piRoot>/cache/islands/<island_id>/`:
+The **`mapping`** and **`assist`** groups provide island mapping, white-line woodcutting, and experimental read-only blueprint planning:
 
-| Task ID | Label | Core Behavior |
-| :--- | :--- | :--- |
-| `PetitIslandMapInit` | **Initialize Island Map** | Minimum-zoom `3×3`–`4×4` serpentine swipe, `H_rect` trapezoid rectification & panorama stitch, island fingerprinting, and safe-ray auto-calibration (automatic 2-finger pinch on Shizuku/Root; manual pinch prompt on Accessibility) |
-| `PetitIslandMapUpdate` | **Incremental Map Update** | Rigidly aligns and resamples fresh captures into the previous panorama frame, applies `<= 0.45` tile anti-degradation for shaken fruit trees, and **100% preserves `user_overrides.json`** |
-| `PetitAutoWoodcutting` | **Auto Woodcutting & Fruit Shake** | Reads `IslandPanoramaCache` + `user_overrides.json` (incl. `include_zones` whitelist **"chop only selected zones"** and `exclude_zones` blacklist), supports zero-restart `revision` hot-reload, connected-component 2-opt TSP + weighted A\*, and `PoseEstimator2D` reprobing; resets daily progress at **`06:00` (UTC+8)** |
+| Task ID | Group | Label | Core Behavior |
+| :--- | :--- | :--- | :--- |
+| `PetitIslandMapInit` | `mapping` | **Initialize Island Map** | Max-zoom `flat_grid` tile stitching + BPP 208×144 terrain fusion & 1:1 rectangular framing (auto 2-finger pinch on Shizuku/Root; manual pinch prompt on Accessibility) |
+| `PetitIslandMapUpdate` | `mapping` | **Incremental Map Update** | Rigidly aligns and resamples fresh captures into the previous panorama frame with shaken fruit-tree anti-degradation while **100% preserving `user_overrides.json`** |
+| `PetitAutoWoodcutting` | `assist` | **White-Line Woodcutting** | Follows road white lines directly (Issue `#427`, no forced map opens, 5 `Wood_SpeciesMode` tiers: `all` / `shake_then_chop` / `shake_only` / `fruit_only` / `plain_only` + low-texture optical-flow fallback), while remaining compatible with `IslandPanoramaCache`, `user_overrides.json`, and `06:00` daily reset |
+| `PetitPlanetBlueprintBuild` | `mapping` | **Planet Blueprint Auto-Build (Experimental)** | **Experimental / Read-Only Planning Preview**: pack management (`BlueprintPackManagerSheet`), offline 3-way diff, KEEP zone checks & zero-touch `dry_run` topological batch previews; **automated placement (`verified_batch`) is fail-closed blocked by the B1/B3 calibration gate and does not inject build touches** |
 
-- **In-App Interactive Map Editor (`IslandMapEditorScreen`)**: Tap trees to exclude, restore, or force-include; long-press to override species/type; drag-select **whitelist `include_zones` ("chop only selected zones")** and **blacklist `exclude_zones`**; add nodes manually; paint blocked cells; undo up to 30 steps; reset false positives; and export/import via Android SAF `.zip`. Saving atomically increments `revision++` for live agent hot-reload.
+- **In-App Interactive Map Editor (`IslandMapEditorScreen`)**: Tap trees to exclude, restore, or force-include; long-press to override species/type; drag-select **whitelist `include_zones`** and **blacklist `exclude_zones`**; add nodes manually; paint blocked cells; undo up to 30 steps; reset false positives; and export/import via Android SAF `.zip`. Saving atomically increments `revision++` for live agent hot-reload.
 - **Dual-Mode Minimap & Primary-Screen Guard**: Alongside the compact in-app `LiveMinimapCard`, Shizuku / Root background virtual-display runs can display a **FloatingX transparent floating minimap** on primary `Display #0` (hard-guarded by `(shizuku|root) && activeVirtualDisplayId > 0`; process-level auto-dismiss on `accessibility`), switching seamlessly between click-through run mode and quick edit mode.
 
-> **Current Scope**: `IslandPanoramaCache`, `PoseEstimator2D`, and `PetitAutoWoodcutting` landed in `v0.3` M2/M3. Legacy `PetitAutoNavigate` still tracks an already-lit on-screen beacon; migrating existing fishing, coastal pickup, bug catching, and NPC navigation onto `IslandPanoramaCache` is scheduled for **M4**. See [Mobile Asset & Navigation Index](../dev/mobile-asset-and-nav-index.md).
+> **Current Scope**: M1–M4 plus white-line woodcutting, calibrated paving, and inland pond fishing are live in `v0.3.5`. `PetitPlanetBlueprintBuild` currently provides only read-only pack management and zero-touch `dry_run` planning; live automated construction awaits future real-device calibration gates. See [Mobile Asset & Navigation Index](../dev/mobile-asset-and-nav-index.md).
 
 ---
 
@@ -232,18 +240,18 @@ Templates, anchor profiles, models, and pipelines resolve in strict priority ord
 
 | Variant | Contents | How Built / Best For |
 | :--- | :--- | :--- |
-| **Full Pack (`.zip`)** | `interface.json`, `manifest.json`, 37 templates, pipelines, redeem codes, **PP-OCRv6 small** (`det.onnx`, `rec.onnx`, `keys.txt`), and optional **`fish_n_640.onnx`** | Default build; complete offline installation or full update |
-| **Lite Pack (`*-lite.zip`)** | Excludes `resource/model/**/*.onnx` while keeping scripts, templates, anchors, dictionary, and data | `scripts/build-resource-pack.ps1 -NoModels` or Gradle `-PbundleModels=false`; smaller download for template/logic updates |
+| **Full Pack (`.zip`)** | `interface.json`, `manifest.json`, 720P + 1080P dual resolution layers, 37 templates, 10 pipelines, redeem codes, **PP-OCRv6 small** (`det.onnx`, `rec.onnx`, `keys.txt`), and **`fish_det.onnx` v6 FP32 + `fish_det_int8.onnx` INT8 + `coastal_seg.onnx` + `reticle_cls.onnx`** | Default build; complete offline installation or full update |
+| **Lite Pack (`*-lite.zip`)** | Excludes `resource/model/**/*.onnx` while keeping scripts, templates, anchors, dictionary, and data | `scripts/build-resource-pack.ps1 -NoModels` or Gradle `-PbundleModels=false`; smaller download with automatic pure-vision fallback |
 
-### Live Calibration Mode (3 Capture Modes + 51 Slots)
+### Live Calibration Mode (Overhauled Vertical Panel + 3 Capture Modes + 51 Slots)
 
-Open from the **Overlay Ball → Calibration Mode** or **Home / Settings → Calibration**. Captures stay strictly local in `cacheDir/calibration/` and are never uploaded:
+Open from the **Overlay Ball → Calibration Mode** or **Settings → Calibration**. Captures stay strictly local in `cacheDir/calibration/` and are never uploaded (advanced manual 51-slot overrides & PI re-extract live inside the collapsible Developer drawer in Settings):
 
 - **3 Capture Modes**:
   1. **Immediate Capture**: Standard HUD elements (rod button, joystick, phone dock, dialogue bubble).
   2. **3-Second Countdown**: Time to switch back into the game to open popups, title screen, or hold a cast bobber.
   3. **5-Frame Burst (`300ms` interval)**: Transient cues such as golden `bite_icon`, red line tension, yellow tongs/bug icons, and rhythm banners.
-- **51 Calibration Slots**: **`18` points + `33` ROIs** mapped with `MatchHeight` 9-grid safe-area scaling (`refHeight = 720.0`; reads `DisplayCutout` and gesture bar insets automatically in foreground mode, `0,0,0,0` on virtual display). Supports category filter chips, pinch-to-zoom, crosshair/corner drag, and one-tap PNG template cropping into `overrides/images/`.
+- **Overhauled Calibration Panel & 51 Slots**: Rebuilt with a **vertical scroll panel, per-slot/full reset, and live icon/overlay size preview** covering all **`18` points + `33` ROIs** (`MatchHeight` 9-grid safe-area scaling, `refHeight = 720.0`; reads `DisplayCutout` and gesture bar insets automatically in foreground mode, `0,0,0,0` on virtual display), pinch-to-zoom, crosshair/corner drag, and one-tap PNG template cropping into `overrides/images/`.
 - **1-Frame 4-Corner Auto-Calibration (`AutoCornerCalibrator`)**: On an idle overworld screenshot, tap **4-Corner Auto-Calibrate** to detect the top-left phone icon, top-right HUD cluster, right tool column, and bottom-left joystick offline, presenting a **preview confirmation dialog** before applying any offsets.
 - **Offline Zip Export / Import**: Package `<piRoot>/overrides/` via Android SAF `.zip` for backup or sharing across identical device models. Imports run strict **zip-slip path traversal validation** before extracting.
 
@@ -260,16 +268,16 @@ Open from the **Overlay Ball → Calibration Mode** or **Home / Settings → Cal
 Lets external desktop/local AI clients (Claude Code, Codex, Cursor, etc.) reuse PetitMeow's active backend and virtual display:
 
 - **Pure Local, Zero Internet**: Built with zero third-party HTTP dependencies (Streamable HTTP) and never bundles or calls any LLM API.
-- **51 Tools + 5 Read-Only Resources** (three independent permission tiers, hot-applied without restarting the listener):
-  - `READ_ONLY` (**14 tools**, enabled once MCP turns on): setup status, task list, options, manual, backups, scrubbed logs, runtime health, anchor overrides, plus cached island map inspection (`list_cached_islands`, `get_island_map_summary` omitting `self_player_name`).
-  - `CONFIG_WRITE` (**14 tools**, off by default): add/remove/reorder/update tasks, atomic batch updates (auto-backup), anchor overrides, in-memory `pipeline_override`, custom redeem codes, plus island map overrides (`set_map_overrides` with pre-write `user_overrides.backup.json` and atomic `revision++` hot-reload).
-  - `VIRTUAL_DISPLAY_CONTROL` (**23 tools**, off by default): locked strictly to `MaaFwVirtualDisplay` (`displayId > 0`)—**unattended touch on primary `Display #0` is forbidden**; screenshots default to `mask_uid=true` (bottom-right UID blacked out). Underlying `--probe` now exposes 7 offline vision ops (incl. `nav_detect`).
-  - **5 Read-Only Resources**: `petitmeow://status`, `petitmeow://tasks`, `petitmeow://anchors`, `petitmeow://templates`, `petitmeow://manual`.
+- **62 Tools + 6 Read-Only Resources** (three independent permission tiers, hot-applied without restarting the listener):
+  - `READ_ONLY` (**19 tools**, enabled once MCP turns on): setup status, task list, options, manual, backups, scrubbed logs, runtime health, anchor overrides, cached island inspection, plus **`export_diagnostic_bundle`** (S0.5 6-file redacted bundle), **`inspect_resources`**, and 3 read-only blueprint tools (`blueprint_list_packs`, `blueprint_inspect_pack`, `blueprint_diff_and_plan`).
+  - `CONFIG_WRITE` (**19 tools**, off by default): add/remove/reorder/update tasks, atomic batch updates (auto-backup), anchor overrides, in-memory `pipeline_override`, custom redeem codes, island map overrides (`set_map_overrides`), **`manage_resources`**, and 4 blueprint pack management tools.
+  - `VIRTUAL_DISPLAY_CONTROL` (**24 tools**, off by default): locked strictly to `MaaFwVirtualDisplay` (`displayId > 0`)—**unattended touch on primary `Display #0` is forbidden**; screenshots default to `mask_uid=true`; underlying `--probe` exposes **8** offline vision ops (incl. `nav_detect` & `inspect_coastal_ai`), plus B1/B3 calibration-gated `blueprint_dispatch_build`.
+  - **6 Read-Only Resources**: `petitmeow://status`, `petitmeow://tasks`, `petitmeow://anchors`, `petitmeow://templates`, `petitmeow://manual`, and **`petitmeow://blueprints/active`**.
 - **Connection Methods**:
   - **`adb forward` Loopback Tunnel (Strongly Recommended)**: Binds only `127.0.0.1:18421`, bridged via the zero-dependency Python 3 stdio proxy `scripts/mcp/petitmeow_mcp_proxy.py` with a 64-character lowercase hex Bearer token.
   - **Opt-In LAN Binding**: Requires explicit risk confirmation dialog; listens on `0.0.0.0:<port>` over plaintext HTTP. **Use only temporarily on trusted private LANs—never on public Wi-Fi.**
 
-> Full 51-tool catalog and JSON snippets are documented in [MCP Server Guide](mcp-guide.md).
+> Full 62-tool catalog and JSON snippets are documented in [MCP Server Guide](mcp-guide.md).
 
 ### BYOK AI Assistant (`ai/`, Off by Default)
 
@@ -293,9 +301,11 @@ For users who want in-app troubleshooting powered by their own OpenAI-compatible
 
 - **RAII `TouchGuard`**: Every press, move, and hold contact in the native agent is owned by `TouchGuard`. Normal exit, errors, timeouts, or emergency stop automatically release all active touches so inputs never stick.
 - **Dual Volume-Key Emergency Stop (`300ms`)**: With the accessibility helper enabled, pressing **Volume Up + Volume Down within `300ms`** while a task is running (`isBusy`) immediately calls `stop()`, releases all contacts, and shows a toast.
-- **Dual-Opt-In Anonymous Telemetry (Both Strictly Off by Default)**: Powered by `sentry-android-core` with auto-init disabled (`isSendDefaultPii = false`, `isAttachViewHierarchy = false`, `traces_sample_rate = 0.0`). Both the master `telemetryEnabled` toggle and the secondary `telemetryAttachScreenshots` toggle **default to `false`**, each gated by its own consent dialog:
+- **Active Thermal & Risk-Popup Protection (Default On)**: `:core` enforces **`ThermalGuardPolicy`** (configurable in Settings, enabled by default: 3× frame throttling at `42°C`, pause/cooldown at `45°C` with `41.5°C` / `40.5°C` hysteresis recovery) and **`RiskPopupCircuitBreaker`** (immediately halts execution on `@@PETIT:RISK@@` signals such as remote-login kicks, CAPTCHAs, or account warnings).
+- **Hard `<=20%` CPU Core Cap & Per-Model Precision**: ORT threads are capped at `max(1, floor(realCores * 20%))` using physical CPU topology probing, with per-model `FP32` / `INT8` switching in Settings.
+- **Dual-Opt-In Anonymous Telemetry & 6-Category Masked Diagnostic Capture Pack (Both Strictly Off by Default)**: Powered by `sentry-android-core` with auto-init disabled (`isSendDefaultPii = false`, `isAttachViewHierarchy = false`, `traces_sample_rate = 0.0`). Both the master `telemetryEnabled` toggle and the secondary `telemetryAttachScreenshots` toggle **default to `false`**, each gated by its own consent dialog:
   - **Master `telemetryEnabled` only**: Uploads anonymized crash stacks, `TelemetryScrubber`-sanitized failure summaries, and scrubbed `run_metrics` (**zero screenshots by default**).
-  - **Secondary `telemetryAttachScreenshots` explicitly enabled**: Allows a failure report to attach at most **1 JPEG (`<= 250 KiB`, `masked_error_snapshot.jpg`)** with the bottom-right UID masked via `UidMasker.maskBottomRightUid` prior to upload.
+  - **Secondary `telemetryAttachScreenshots` explicitly enabled**: Enables the unified **6-category UID-masked runtime diagnostic capture pack** (masked in `.staging/` before atomic save, with sample count/bytes, one-tap ZIP export & clear in Settings, and at most **1 masked JPEG `<= 250 KiB`** per failure report).
 - **Cloud-Backup & Device-Transfer Exclusions**: Both `backup_rules.xml` (API ≤ 30) and `data_extraction_rules.xml` (API 31+) exclude `petit_mcp_settings.xml` (MCP Bearer token), `petit_ai_settings.xml` (encrypted BYOK AI key), and `unlock/` (recorded unlock gestures) from Android Auto Backup and device-to-device transfers.
 - **`interface.json` URL Allowlist**: `scripts/build-resource-pack.ps1` and CI enforce a strict URL allowlist—only the top-level `github` repo URL and a standard HTTPS `telemetry.sentry.dsn` (with zero attachment sampling) are allowed; all other `http(s)://` URLs in keys or values fail validation.
 
@@ -312,8 +322,9 @@ For users who want in-app troubleshooting powered by their own OpenAI-compatible
   - `universal` installs (APKs without ABI tags) **only match `universal` APKs** and never silently switch to a single-ABI split.
   - See [CI / CD Workflows](../dev/ci-workflows.md) for full release pipeline details.
 
-### Log Export (Last 7 Days) & Run Diagnostics Inspector (`RunDiagnosticsSheet`)
+### S0.5 Unified 6-File Redacted Diagnostic Bundle & Run Diagnostics Inspector (`RunDiagnosticsSheet`)
 
+- **S0.5 Unified 6-File Redacted Diagnostic Bundle**: Even before any task starts (`executionId == null`, e.g. Shizuku or startup authorization issues), Settings or MCP `export_diagnostic_bundle` can export a redacted `.zip` containing **`manifest.json`, `summary.txt`, `events.jsonl`, `progress.json`, `display.json`, and `config.redacted.json`** (plus optional masked evidence frames and last-7-day logs, zero credentials/passwords).
 - Every run writes a local diagnostic report to `<piRoot>/debug/runs/<run_id>/report.json` (**retaining the latest 30 runs**, bundled into the exported log ZIP).
 - Open **`RunDiagnosticsSheet`** to inspect:
   - **Metrics**: live/summary FPS (`cur / P50 / P95`), steps, targets, and match score;
@@ -365,9 +376,15 @@ Check **Phone → Settings → Graphics (`画面`) → `UI缩进` (UI Inset)** i
 2. Enable notifications on Android 13+ so the Foreground Service (FGS) stays visible.
 3. On aggressive vendor ROMs (HyperOS / MIUI, ColorOS, OriginOS), lock PetitMeow in Recents and enable auto-start.
 
-### 9. Where does `fish_n_640.onnx` go if a log mentions it is missing?
+### 9. Where do fishing & coastal ONNX models live, and does the `-lite` pack still work?
 
-Place it at relative resource path **`model/detect/fishing/fish_n_640.onnx`** (`<piRoot>/resource/model/detect/fishing/fish_n_640.onnx`). It is **optional**—`-lite` packs omit `.onnx` files and fishing falls back automatically to multi-illuminant classical water segmentation. Required offline OCR files live under `model/ocr/{det.onnx, rec.onnx, keys.txt}`.
+Legacy `fish_n_640.onnx` has been completely removed. The current optional fishing and coastal models live relative to `<piRoot>/resource/`:
+
+- `model/detect/fishing/fish_det.onnx` (v6 FP32 fish-shadow detector) and `model/detect/fishing/fish_det_int8.onnx` (v6 static INT8 variant, switchable in Settings)
+- `model/coastal/coastal_seg.onnx` (coastal water & wooden-pier segmentation)
+- `model/coastal/reticle_cls.onnx` (4-class cast reticle classifier)
+
+All of these models are **optional**—if you import a `*-lite.zip` pack or omit them, fishing and patrol tasks fall back smoothly to multi-illuminant classical vision. To enable dual-precision model inference, import the full resource pack or place custom variants under `<piRoot>/overrides/model/`. Required offline OCR files live under `model/ocr/{det.onnx, rec.onnx, keys.txt}`.
 
 ### 10. Are there official QQ groups for discussion or development?
 

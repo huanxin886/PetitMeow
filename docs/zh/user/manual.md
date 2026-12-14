@@ -2,7 +2,7 @@
 
 **简体中文** · [English](../../en/user/manual.md) | [返回首页](../../../README.md) · [更新日志](../../../CHANGELOG.md) · [构建指南](../../../BUILDING.md)
 
-欢迎使用 PetitMeow（星布喵）。这是一款面向《星布谷地》（*Petit Planet*）Android 端的纯离线开源自动化客户端与资源包（基于 MaaFramework `v5.16.1` 与 Project Interface V2），内置 **28 项任务**（**6 个分组**）、**6 套一键预设** 与 **120 项可调参数**，支持 Shizuku、Root 以及无障碍 + MediaProjection 三种运行后端。
+欢迎使用 PetitMeow（星布喵）。这是一款面向《星布谷地》（*Petit Planet*）Android 端的纯离线开源自动化客户端与资源包（基于 MaaFramework `v5.16.1` 与 Project Interface V2），内置 **30 项任务**（**6 个分组**）、**8 套一键预设** 与 **184 项可调参数**，支持官服 / B 服 / 国际服 / 自定义包名切换以及 Shizuku、Root、无障碍 + MediaProjection 三种运行后端。
 
 > PetitMeow 是独立开源项目，仅通过图像识别与模拟触控交互，不读取或修改游戏内存、不篡改游戏文件。第三方自动化工具仍可能不符合游戏服务条款，使用前请自行评估风险。
 
@@ -28,10 +28,10 @@
 ### 环境要求
 
 - **系统版本**：Android 9 及以上（`minSdk 28`，`targetSdk 36`，应用 ID `io.github.huanxin886.petitmeow`）。后台虚拟屏需 **Android 10+** 及 Shizuku / Root 后端。
-- **设备架构**：当前 CI 预构建提供 `arm64-v8a` 版本，内置 16 KB（`0x4000`）对齐的原生 Agent `libpetit_agent.so`。
-- **游戏客户端**：《星布谷地》（*Petit Planet*）国服 Android 端，默认包名 `com.miHoYo.Planet`（若使用其他渠道包，可在任务选项中修改）。
+- **设备架构**：CI 默认提供 `arm64-v8a` 版本，并支持 `x86_64` 构建，内置 16 KB（`0x4000`）页对齐的原生 Agent `libpetit_agent.so`。
+- **游戏客户端**：支持通过全局选项 **`Game_ClientServer`** 切换 **官服（`com.miHoYo.Planet`，默认）/ B 服（`com.miHoYo.Planet.bilibili`）/ 国际服（`com.HoYoverse.Planet`）/ 自定义包名（`Game_CustomPackage`）**，并自动联动启停与岛屿/蓝图任务（单任务仍可独立覆盖；内置识别以简体中文界面为基准）。
 - **推荐画面配置**：
-  - 优先使用 **`1280×720`（16:9 横屏，240 DPI）后台虚拟屏**，与内置 37 张触屏视觉模板及 51 个校准槽位基准完全一致。
+  - 优先使用 **`1280×720`（16:9 横屏，240 DPI）** 或 **`1920×1080`（280 DPI）后台虚拟屏**（内置 720P + 1080P 双层资源），支持后台虚拟屏与主屏前台动态迁移。
   - 在游戏内打开 **手机 → 设置 → 画面**，将 **`UI缩进` 设为 `0.0`**，并尽量关闭会大幅改变色温或亮度的第三方滤镜与系统护眼叠加层。
 
 ### 首次启动步骤
@@ -55,24 +55,27 @@
 
 ### 单任务与队列执行
 
-- 任务按 **6 个分组**组织（`game_control` 游戏启停、`routine` 日常领取、`periodic` 钓鱼与赶海、`mapping` 地图与采集、`assist` 常驻探索辅助、`developer` 开发与调试，默认折叠），共 **28 项任务**。
-- 在主界面勾选任务后点击 **开始任务**，客户端会按列表自上而下顺序执行；也可单独触发某一条任务、拖拽调整执行顺序，或展开每条任务调整专属选项（共 **120 项参数**）。
-- **分类筛选、搜索与富详情**：任务页顶部提供 **分类 `FilterChip` 筛选栏**、关键词搜索框与**可折叠分组**（筛选或搜索激活时自动禁用拖拽排序以防误排）；任务卡片支持富状态徽章与直达 **岛屿地图编辑器** 的快捷入口。
+- 任务按 **6 个分组**组织（`game_control` 游戏启停、`routine` 日常领取、`periodic` 钓鱼与赶海、`mapping` 地图与采集、`assist` 常驻探索辅助、`developer` 开发与调试，默认折叠），共 **30 项任务**。
+- 在主界面勾选任务后点击 **开始任务**，客户端会按列表自上而下顺序执行；也可单独触发某一条任务、拖拽调整执行顺序，或展开每条任务调整专属选项（共 **184 项参数**）。
+- **任务页与快捷入口**：任务页已精简冗余顶栏，直接呈现可折叠分组、任务卡片状态徽章、**岛屿地图编辑器**入口与**星球蓝图包管理**入口。
 - **页面队列循环**：支持为配置页设置循环开关、循环次数、轮次间隔秒数与遇错停止策略。
-- **游戏启停任务**：
-  - `PetitStartApp`（启动并进入星布谷地）：默认包名 `com.miHoYo.Planet`、超时 `300s`、默认开启 `StartApp_AutoRelaunch`。
+- **游戏启停与全局多服选择**：
+  - 全局选项 `Game_ClientServer` 统一管理官服 / B 服 / 国际服 / 自定义包名，自动同步至 `PetitStartApp`、`PetitStopApp` 及岛屿/蓝图任务。
+  - `PetitStartApp`（启动并进入星布谷地）：超时 `300s`、默认开启 `StartApp_AutoRelaunch`，自动串联 `PetitStartGame` 完成 2 帧 HUD 确认。
   - `PetitStopApp`（关闭星布谷地）：建议放在挂机队列末尾，仅按白名单关闭目标游戏包。
 
-### 6 套内置一键预设
+### 8 套内置一键预设
 
 | 预设 ID | 中文名称 | 默认编排任务 | 适用场景 |
 | :--- | :--- | :--- | :--- |
 | `DailyClaims` | **日常领奖一条龙** | `PetitStartApp`、`PetitClaimMail`、`PetitClaimEvents`、`PetitClaimFootprints`、`PetitClaimEncyclopedia`、`PetitClaimBazaarDaily`、`PetitRedeemCodes`、`PetitStopApp` | 一键串联每日福利与签到；启动、兑换码与关闭默认取消勾选，按需开启 |
-| `FixedFishing` | **定点自动钓鱼** | `PetitFixedFishing`、`PetitStopApp` | 面向水面持竿定点挂机（默认 `20` 竿，开启自动瞄准、ONNX 鱼影融合、零饥饿吃食、渔获 OCR 与红线温和脉冲） |
-| `CoastalFishing` | **海岸巡逻海钓** | `PetitCoastalFishing`、`PetitStopApp` | 海边沙滩往返巡逻海钓（默认 `20` 条 / `15` 分钟，遇礁石或栈桥自动掉头） |
+| `FixedFishing` | **定点自动钓鱼** | `PetitFixedFishing`、`PetitStopApp` | 面向水面持竿定点挂机（默认 `20` 竿、`v034_classic` 抛竿、ONNX 融合、补食、OCR 与红线温和脉冲） |
+| `CoastalFishing` | **海岸巡逻海钓** | `PetitStartApp`、`PetitCoastalFishing`、`PetitStopApp`（默认关） | **正常海岸巡逻钓鱼预设（`PatrolOnly = off`）**：默认 `loop` 往返、`smart` 智能疾跑、`contour_2d`、`v034_classic` 抛竿、地图定位与缓存导航 |
+| `CoastalPatrolAcceptance` | **纯海岸巡逻验收（零开图不钓鱼）** | `PetitCoastalFishing`（`PatrolOnly = on`） | 专用纯巡逻回归预设（关闭开图与缓存图，不抛竿），用于独立验证海岸巡逻与栈桥绕行 |
 | `CoastalPickup` | **定时自动赶海** | `PetitCoastalPickup`、`PetitStopApp` | 沿沙滩双道巡逻 `5` 分钟，仅拾取贝壳与珊瑚枝、屏蔽雪球并联动钳子赶海（默认 `1` 轮） |
 | `ExplorationFull` | **常驻探索全开** | `PetitExplorationAssist` | 手动跑图伴随辅助，默认开启节拍演奏、对话、吃食、收线、拾取、跳跃、钳子、捕虫与烹饪 9 项子功能 |
-| `AutoWoodcutting` | **自动砍树摇果** | `PetitIslandMapInit`、`PetitAutoWoodcutting`、`PetitStopApp` | 读取当前岛屿离线全景缓存，按先摇果后砍树策略遍历并清扫掉落物（默认每 `7` 棵或不确定度超 `1.6` 格开图纠偏）；首次建图与关闭默认取消勾选（无缓存时自动建图） |
+| `AutoWoodcutting` | **白线砍树** | `PetitAutoWoodcutting`、`PetitStopApp` | 默认 `Wood_SpeciesMode = shake_then_chop` 沿路面白色指引线自动摇果砍树，亦兼容岛屿全景缓存 |
+| `InlandLakeFishing` | **鱼塘沿线钓鱼** | `PetitInlandLakeFishing`、`PetitStopApp` | 默认 `PondFish_RouteMaterial = white_line`、`PondFish_CastStrategy = v034_classic` 沿鱼塘路线巡航钓鱼 |
 
 ### 实时指标条、底部停靠日志、小地图卡片与悬浮球
 
@@ -122,33 +125,37 @@ PetitMeow 支持 **三种截屏与触控后端**，可在 **设置 → 运行后
 | `PetitClaimEncyclopedia` | **领取万象收藏图鉴** | 进入万象收藏，识别带橙色礼盒角标（`gift_badge`）的分类、子页与里程碑并领取 | `Encyclopedia_MaxRounds`；仅领取已完成项 |
 | `PetitClaimBazaarDaily` | **领取星空街市日常** | 在星空街市打开街市导览，领取「每日交游」下全部可领奖励 | `BazaarDaily_MaxRounds`；若当前位于本星，请先前往星空街市或配合寻路使用 |
 | `PetitRedeemCodes` | **批量兑换礼包码** | 自动进入 **手机 → 设置 → 账号 → 兑换** 批量输入并提交 | `Redeem_UseBuiltin`（默认 `on`，读取 `resource/data/redeem_codes.json` 内置 **11 个国服公测兑换码**，2026-12-04 更新）+ `Redeem_CustomCodes`（自定义补充码，自动去重） |
-| `PetitNpcChat` | **友邻 NPC 对话** | 面向友邻发起并推进多轮对话 | `NpcChat_TargetName`、`NpcChat_Rounds`（默认 `3`）、`NpcChat_PreferGoldChoice`（默认 `on`）；自动避开 `送礼`、`赠送`、`传送`、`商店`、`购买`、`委托`、`拍照`、`星海航行`、`出海` 等高风险选项 |
+| `PetitNpcChat` | **友邻 NPC 对话** | 面向友邻发起并推进多轮对话（支持 17 位友邻预设、重新锁定等待与胶囊状态机加固） | `NpcChat_TargetName`、`NpcChat_Rounds`（**8 档**：`1 / 5 / 10 / 20 / 50 / 100 / 150 / infinite` 无限轮直到手动停止）、`NpcChat_PreferGoldChoice`（默认 `on`）；自动避开 `送礼`、`赠送`、`传送`、`商店`、`购买`、`委托`、`拍照`、`星海航行`、`出海` 等高风险选项 |
 
 ---
 
 ## 自动钓鱼与定时赶海
 
-本分组（`periodic`）包含 **4 项钓鱼任务** 与 **1 项定时赶海任务**。全部 5 张 `fishing/` 视觉模板均已替换为手机端 `1280×720` 原生样本。
+本分组（`periodic`）包含 **5 项钓鱼任务** 与 **1 项定时赶海任务**。全部 5 张 `fishing/` 视觉模板均已替换为手机端 `1280×720` 原生样本。
 
-### 4 项钓鱼任务与 1 项赶海任务
+### 5 项钓鱼任务与 1 项赶海任务
 
 | 任务 ID | 中文名称 | 适用场景与站位 | 默认参数与特点 |
 | :--- | :--- | :--- | :--- |
-| `PetitFixedFishing` | **定点自动钓鱼** | 河塘、水池或固定海边钓点；面向水面持竿启动 | 默认 `20` 竿、蓄力 `350ms`、等咬钩超时 `18s`、拉线超时 `45s`；可选目标品质 `all` / `small` / `medium` / `large` / `golden` |
-| `PetitCoastalFishing` | **海岸巡逻海钓** | 本星或海岛沙滩/浅滩；沿海岸线巡逻 | 默认 `20` 条 / `15` 分钟；巡逻模式 `loop`（往返）或 `one_way`（单程）；单尺度光流防卡死，遇礁石/栈桥自动掉头 |
-| `PetitRiverFishing` | **河道巡逻钓鱼** | 淡水河岸沿线巡逻钓河鱼 | 默认 `20` 条 / `15` 分钟；支持 `loop` / `one_way`，自动过滤地图覆盖帧避免误判水面 |
-| `PetitBazaarBridgeFishing` | **星空街市绕桥钓鱼** | 星空街市运河拱桥附近 | 支持 `BazaarFish_AvoidCompetition`（默认 `on`，检测到同点位抢鱼时避让）；当前手机端为开环定时移动，闭环定位规划在 v0.3 |
-| `PetitCoastalPickup` | **定时自动赶海** | 沙滩定时巡逻拾取与钳子赶海 | **双道防涉水偏移**（偶/奇轮按 `±35px` 相对岸线偏移）；默认 `shell_coral` 仅捡贝壳与珊瑚枝（可选 `all`/`shell`/`coral`）、**屏蔽雪球（`on`）**、**联动钳子赶海（`on`）**；默认巡逻 `5` 分钟、轮次间隔 `30` 分钟、循环 `1` 轮 |
+| `PetitFixedFishing` | **定点自动钓鱼** | 河塘、水池或固定海边钓点；面向水面持竿启动 | 默认 `20` 竿、4 套抛竿策略（默认 `v034_classic`）、`fish_det` v6 FP32/INT8 融合、背景差分收线、焕彩截图（默认遮黑 UID）与自动补食 |
+| `PetitCoastalFishing` | **海岸巡逻海钓** | 本星或海岛沙滩、浅滩 | 默认正常钓鱼（`PatrolOnly = off`），支持 `loop` / `one_way`、**3 档疾跑**（`smart` 智能降速 / `always` / `off`）、4 套抛竿策略、恒速转镜、二级脱卡、焕彩截图与**钓后保持持竿不再反复开工具栏** |
+| `PetitRiverFishing` | **河道巡逻钓鱼** | 淡水河岸沿线巡逻钓河鱼 | 默认 `20` 条 / `15` 分钟；支持 `loop` / `one_way`、4 套抛竿策略、焕彩截图，自动过滤地图覆盖帧避免误判水面 |
+| `PetitInlandLakeFishing` | **鱼塘沿线钓鱼** | 本星内陆鱼塘沿路巡航钓鱼（Issue `#473`） | 13 项选项，支持 `PondFish_RouteMaterial` **7 种路面材质**（`white_line` / `urban_asphalt` / `retro_street` / `square_stone` / `fan_stone` / `multi_road` / `custom`）、4 套抛竿策略（默认 `v034_classic`）、浮漂落水轮询确认、偏离有界回线与防涉水禁疾跑 |
+| `PetitBazaarBridgeFishing` | **星空街市绕桥钓鱼** | 星空街市运河拱桥附近 | 支持 4 套抛竿策略与 `BazaarFish_AvoidCompetition`（默认 `on`，检测到同点位抢鱼时避让）；当前仍以常规定时路线巡航为主 |
+| `PetitCoastalPickup` | **定时自动赶海** | 沙滩定时巡逻拾取与钳子赶海 | **双道防涉水偏移**；默认 `shell_coral` 仅捡贝壳与珊瑚枝、**屏蔽雪球（`on`）**、**联动钳子赶海（`on`）**、缓存地图校准与二级脱卡；默认巡逻 `5` 分钟、轮次间隔 `30` 分钟、循环 `1` 轮 |
 
-### 手机端核心触控与视觉机制
+### 手机端核心触控、视觉与推理机制
 
-- **单指浮标摇杆瞄准、闭环转屏对准与动态截击**：移动端长按右下主工具按钮 `cast_button` `(1136, 546)` 后直接化为浮标瞄准摇杆。v0.3.1 新增**闭环转屏对准鱼影**与**初速预判动态截击**，在安全半径 `≤ 85px`（720p 基准）内平移触点微调浮标落点（灵敏度约 `4.4 px/px`），结合抛竿圈识别与 `cast_bobber_hit` 纯白实心椭圆环锁中鱼影后松手抛竿；若需放弃本竿，自动下滑至取消区 `(1136, 661)` 停顿 `0.20s` 后松手。
-- **双通道咬钩检测与 14 FPS 金环秒提钩**：同时运行 8 尺度（`0.72..1.30`）`bite_icon` 模板匹配（`CC ≥ 0.78` 且 `Sq ≥ 0.70`）与 `cast_button` 外圈 **14 FPS 金环秒提钩兜底检测**，降低强光或水花遮挡导致的漏提竿。
-- **红线张力控线（按后端自适应）**：开启 `*_GentleRedline`（默认 `on`）后，初始提竿保压结束即持续监测 `red_line` 区域。Shizuku / Root 执行 `45ms` 按住 / `115ms` 松开的高频温和点按；无障碍后端自动降级为 `85ms` 按住 / `195ms` 松开的保守脉冲并在抓帧期松手。
-- **多光照水域分割 + 可选 ONNX 海岸分割 / 鱼影 / 抛竿圈识别**：通过 8× 下采样色偏估计自动区分 **`Neutral` / `WarmSunset` / `PinkDusk` / `CoolTwilight` / `DarkNight`** 五种光照；开启 `*_UseOnnx`（默认 `on`）且资源包内存在对应 ONNX 模型时，自动融合海岸分割、鱼影与抛竿圈检测结果（精简无模型包自动回退传统视觉分割）。
-- **自动挂断友邻来电**：抛竿前与等咬钩期间按 `1.5s` 节流检测右上角来电浮窗，命中后自动点击红色挂断按钮，避免遮挡 HUD 与打断收线。
-- **月卡 / 奖励遮挡弹窗护栏**：每竿抛竿前检查是否处于空闲主世界 HUD；若被种星月卡每日领取或安全奖励提示遮挡，先尝试安全关闭再继续抛竿。
-- **零饥饿自动吃食与渔获 OCR**：开启 `*_AutoEat` 后低体力自动吃快捷栏食物；开启 `*_OcrCatchName` 后在起竿时识别左侧渔获名吐司并写入运行日志。
+- **恒定像素速度转镜与 DPI 补偿（Issue `#10`）**：离散开环转镜硬封顶 `<= 650 px/s`（避开 Fling Boost 拐点），支持 `720P` / `1080P` 巡航限速与 DPI 斜率自动补偿（会话在线标定 > 全域标定缓存 > DPI 公式）。
+- **196 点标定抛竿扇区与 4 套统一抛竿策略（Issue `#712`）**：全 5 种钓鱼任务均可在选项中切换 4 套抛竿策略：
+  - **`v034_classic`（默认）**：0.3.4 经典轻转柔靠、咬钩立即长按起竿；
+  - **`mobile_refined`**：严格鱼心距离护栏、双次偏心收心与停滞重靠岸；
+  - **`center_recheck`**：零提前量 + 松手前无遮罩全帧复核微调；
+  - **`flick_cast`**：甩枪直达 + 稳态观测复核松手。
+  内置按竿前身体预对准（`|Δθ| <= 45°`）、Anti-Windup 限幅、`>=260ms` 静止防误转镜、`t=0.30s` 红球早停中止朝陆起手，以及**钓后保持持竿不再反复打开工具栏收竿**。
+- **相位对齐静态红度背景差分（Issue `#482`）与红线控线**：`ReelBackgroundModel` 自动扣除静态红木栈桥/红灯柱/粉沙滩干扰；开启 `*_GentleRedline` 后 Shizuku / Root 执行 `45ms / 115ms` 温和点按，无障碍自动降级为 `85ms / 195ms`。
+- **双精度 ONNX、设置页动态切换与 `<=20%` CPU 线程上限**：彻底移除旧 `fish_n_640.onnx`，统一使用 `fish_det.onnx`（v6 FP32）+ `fish_det_int8.onnx`（QDQ U8S8 INT8）、`coastal_seg.onnx` 与 `reticle_cls.onnx`（缺模型平滑回退纯视觉）。可在 **设置页** 按实际安装变体切换分模型 `FP32` / `INT8` 精度，并受真实 CPU 总核数 `<= 20%`（最少 1 核）硬上限保护，避免挂机过热与卡顿。
+- **焕彩渔获自动截图、来电挂断与零饥饿补食**：4 项主钓鱼任务（定点/海岸/河道/鱼塘）支持开启 `*_RadiantScreenshot` 自动保存焕彩渔获截图（默认开启 `*_RadiantScreenshotMaskUid` 涂黑右下角 UID）；同步内置 1.5s 节流来电自动挂断、月卡弹窗护栏、零饥饿自动补食与本地钓鱼统计账本。
 
 ---
 
@@ -164,20 +171,21 @@ PetitMeow 支持 **三种截屏与触控后端**，可在 **设置 → 运行后
   - **Shizuku / Root（含后台虚拟屏）**：左手虚拟摇杆 `(266, 523)`、右手安全视角拖拽 `(660, 290)`（单段限幅 `|dx| ≤ 220, |dy| ≤ 130`，约 `5.0 px/deg`）与跳跃/冲刺可多指并发。
   - **无障碍前端**：自动降级为「单指短步推进 → 停步转视角 → 继续推进」，绝不注入冲突多指。
 
-### 岛屿全景建图、自动砍树与双模小地图（`mapping` 分组）
+### 岛屿全景建图、白线砍树与星球蓝图只读预演
 
-自 `v0.3` 核心里程碑（M2/M3）起，新增 **`mapping`（地图与采集）** 分组下的 **3 项全景建图与自动采集任务**（缓存于 `<piRoot>/cache/islands/<island_id>/`）：
+在 **`mapping`（地图与采集）** 与 **`assist`（常驻探索辅助）** 分组中提供以下地图建图、路线砍树与实验性蓝图规划能力：
 
-| 任务 ID | 中文名称 | 核心能力 |
-| :--- | :--- | :--- |
-| `PetitIslandMapInit` | **初始化岛屿地图** | 最小缩放下 `3×3`–`4×4` 蛇形扫图、`H_rect` 梯形校正与正射全景拼接、岛屿指纹识别、安全射线自动标定；Shizuku/Root 自动双指捏合，无障碍模式提示手动捏合 |
-| `PetitIslandMapUpdate` | **增量更新岛屿地图** | 刚体配准并重采样回旧全景坐标系，内置摇果树 `<= 0.45` 瓦片防退化保护，**100% 保留 `user_overrides.json`** |
-| `PetitAutoWoodcutting` | **自动砍树与摇果** | 读取 `IslandPanoramaCache` + `user_overrides.json`（支持 `include_zones` 白名单 **「仅砍框选区域」** 与 `exclude_zones` 黑名单）、`revision` 零重启热重载、连通分量 2-opt TSP + 加权 A* 规划与 `PoseEstimator2D` 闭环纠偏；每日进度按 **`06:00`（UTC+8）** 自动重置 |
+| 任务 ID | 分组 | 中文名称 | 核心能力 |
+| :--- | :--- | :--- | :--- |
+| `PetitIslandMapInit` | `mapping` | **初始化岛屿地图** | 最大放大 `flat_grid` 平面逐格拼接 + BPP 208×144 地形融合与 1:1 规整裁框；Shizuku/Root 自动双指缩放，无障碍模式提示手动缩放 |
+| `PetitIslandMapUpdate` | `mapping` | **增量更新岛屿地图** | 刚体配准并重采样回旧全景坐标系，内置摇果树防退化保护，**100% 保留 `user_overrides.json`** |
+| `PetitAutoWoodcutting` | `assist` | **白线砍树** | 支持沿路面白色指引线直采（Issue `#427`，免强制开图，`Wood_SpeciesMode` 5 档：`all` / `shake_then_chop` / `shake_only` / `fruit_only` / `plain_only` + 低纹理光流兜底），同时兼容 `IslandPanoramaCache` + `user_overrides.json` 白/黑名单与 `06:00` 日切 |
+| `PetitPlanetBlueprintBuild` | `mapping` | **星球蓝图自动建设（实验性）** | **实验性 / 仅只读规划预演**：支持蓝图包管理（`BlueprintPackManagerSheet`）、离线三方差异分析、KEEP 保护区校验与零触控 `dry_run` 拓扑分批预演；**当前实机自动建造（`verified_batch`）受 B1/B3 标定门禁 fail-closed 拦截，不会落指自动施工** |
 
-- **应用内交互式地图编辑器（`IslandMapEditorScreen`）**：支持点击排除/恢复/强制包含单棵树、长按改写树种类型、拖拽框选 **白名单 `include_zones`（仅砍框选区域）** 与 **黑名单 `exclude_zones`**、手动新增节点、阻挡格画笔、30 步撤销、重置误报、SAF `.zip` 离线导出/导入，保存时原子递增 `revision++` 供运行中的 Agent 实时热重载。
+- **应用内交互式地图编辑器（`IslandMapEditorScreen`）**：支持点击排除/恢复/强制包含单棵树、长按改写树种类型、拖拽框选 **白名单 `include_zones`** 与 **黑名单 `exclude_zones`**、手动新增节点、阻挡格画笔、30 步撤销、重置误报、SAF `.zip` 离线导出/导入，保存时原子递增 `revision++` 供运行中的 Agent 实时热重载。
 - **双模小地图与主屏硬隔离**：除任务页内嵌的紧凑 `LiveMinimapCard` 外，Shizuku / Root 后台虚拟屏运行时可在主屏 `Display #0` 开启 **FloatingX 透明悬浮小地图**（硬守卫 `(shizuku|root) && activeVirtualDisplayId > 0`，`accessibility` 进程级自动隐藏），支持点击穿透运行态 ↔ 快捷编辑态一键切换。
 
-> **当前版本边界**：`IslandPanoramaCache`、`PoseEstimator2D` 与自动砍树摇果已在 `v0.3` M2/M3 落地；传统 `PetitAutoNavigate` 仍追踪已点亮的屏幕信标，存量钓鱼/赶海/捕虫/NPC 寻路向全景定位的迁移计划在 **M4** 完成。详见 [移动端图标资产与寻路索引](../dev/mobile-asset-and-nav-index.md)。
+> **状态边界**：M1–M4 与白线砍树/铺路/鱼塘钓鱼已在 `v0.3.5` 正式落地；`PetitPlanetBlueprintBuild` 当前仅开放蓝图包管理与零触控 `dry_run` 规划预演，自动落指建造需待后续实机标定门禁完成后评估开放。详见 [移动端图标资产与寻路索引](../dev/mobile-asset-and-nav-index.md)。
 
 ---
 
@@ -232,18 +240,18 @@ Native Agent 与客户端按以下顺序解析图像模板、锚点配置、模�
 
 | 资源包类型 | 包含内容 | 构建方式 / 适用场景 |
 | :--- | :--- | :--- |
-| **完整包（`.zip`）** | `interface.json`、`manifest.json`、37 张模板、Pipeline、兑换码、**PP-OCRv6 small 模型**（`det.onnx`、`rec.onnx`、`keys.txt`）与可选 **`fish_n_640.onnx`** | 默认打包；适合首次安装或离线完整热更新 |
-| **精简包（`*-lite.zip`）** | 排除 `resource/model/**/*.onnx`，保留脚本、模板、锚点、词典与数据文件 | `scripts/build-resource-pack.ps1 -NoModels` 或 Gradle `-PbundleModels=false`；体积更小，适合快速分发模板/逻辑更新 |
+| **完整包（`.zip`）** | `interface.json`、`manifest.json`、720P + 1080P 双层资源、37 张模板、10 份 Pipeline、兑换码、**PP-OCRv6 small 模型**（`det.onnx`、`rec.onnx`、`keys.txt`）与 **`fish_det.onnx` v6 FP32 + `fish_det_int8.onnx` INT8 + `coastal_seg.onnx` + `reticle_cls.onnx`** | 默认打包；适合首次安装或离线完整热更新 |
+| **精简包（`*-lite.zip`）** | 排除 `resource/model/**/*.onnx`，保留脚本、模板、锚点、词典与数据文件 | `scripts/build-resource-pack.ps1 -NoModels` 或 Gradle `-PbundleModels=false`；体积更小，缺模型时自动纯视觉回退 |
 
-### 实机校准模式（3 种抓拍 + 51 个槽位）
+### 实机校准模式（重构竖向面板 + 3 种抓拍 + 51 个槽位）
 
-通过 **悬浮球面板 → 校准模式** 或 **App 主页/设置 → 实机校准** 进入纯离线全屏横屏画布（抓拍图仅暂存本地 `cacheDir/calibration/`，绝不上传）：
+通过 **悬浮球面板 → 校准模式** 或 **App 设置 → 实机校准** 进入纯离线全屏横屏画布（抓拍图仅暂存本地 `cacheDir/calibration/`，绝不上传；手动 51 槽校准覆写与重解 PI 收纳于设置页默认折叠的开发者抽屉）：
 
 - **3 种抓拍方式**：
   1. **立即抓拍**：适合常规常驻 HUD（钓竿钮、摇杆、手机菜单、对话气泡）。
   2. **3 秒倒计时**：适合切回游戏打开弹窗、标题页或按住蓄力浮标的画面。
   3. **连拍 5 帧（`300ms` 间隔）**：适合咬钩金光 `bite_icon`、鱼线变红、黄色钳子/捕虫图标、节拍横幅等瞬时状态。
-- **51 个校准槽位**：覆盖 **`18` 个点位（`points`）+ `33` 个识别框（`rois`）**，采用 `MatchHeight` 九宫格安全区换算（基准高度 `refHeight = 720.0`，前台自动读取挖孔 `DisplayCutout` 与手势条 insets，虚拟屏 insets 为 `0,0,0,0`）。支持顶部按分组筛选、双指缩放、拖拽准星/矩形四角，以及直接裁剪保存模板 PNG 到 `overrides/images/`。
+- **重构校准面板与 51 个槽位**：升级为**竖向滚动面板 + 单槽/全量重置 + 图标与叠层大小实时预览**，完整覆盖 **`18` 个点位（`points`）+ `33` 个识别框（`rois`）**，采用 `MatchHeight` 九宫格安全区换算（基准高度 `refHeight = 720.0`，前台自动读取挖孔 `DisplayCutout` 与手势条 insets，虚拟屏 insets 为 `0,0,0,0`）。支持双指缩放、拖拽准星/矩形四角，以及直接裁剪保存模板 PNG 到 `overrides/images/`。
 - **单帧四角自动校准（`AutoCornerCalibrator`）**：在空闲主世界抓拍帧上点击 **四角自动校准**，纯离线识别左上手机、右上 HUD、右侧工具列与左下摇杆 4 处地标并弹出 **预览确认对话框**，确认后才写入偏移覆写。
 - **离线 Zip 导出 / 导入**：通过 Android SAF 将整个 `overrides/` 导出为 `.zip` 备份或分享给同机型玩家；导入时强制执行 **zip-slip 路径穿越校验**。
 
@@ -260,16 +268,16 @@ Native Agent 与客户端按以下顺序解析图像模板、锚点配置、模�
 供 PC 或本机外部 AI 工具（Claude Code、Codex、Cursor 等）直接复用 PetitMeow 的运行后端与虚拟屏：
 
 - **纯本地、零联网**：内置纯 JDK Streamable HTTP 服务，不依赖第三方 HTTP 库，不内置也不调用任何大模型 API。
-- **51 个工具 + 5 个只读资源**（三档独立权限热生效，无需重启端口）：
-  - `READ_ONLY`（**14 个工具**，开启 MCP 后默认放行）：状态、任务列表、选项、手册、备份、脱敏日志、健康检查、锚点，以及缓存岛屿地图查询（`list_cached_islands`、`get_island_map_summary`，省略 `self_player_name`）。
-  - `CONFIG_WRITE`（**14 个工具**，默认关闭）：增删改排任务、原子批量修改（自动备份）、锚点覆写、会话热覆盖、自定义礼包码，以及岛屿地图覆写（`set_map_overrides`，写前备份 `user_overrides.backup.json` 并递增 `revision++` 热重载）。
-  - `VIRTUAL_DISPLAY_CONTROL`（**23 个工具**，默认关闭）：严格锁定 `MaaFwVirtualDisplay`（`displayId > 0`），**禁止对主屏 `Display #0` 做无人值守触控**；截屏默认 `mask_uid=true` 涂黑右下角 UID（底层 `--probe` 支持 7 项离线视觉操作，含 `nav_detect`）。
-  - **5 个只读资源**：`petitmeow://status`、`petitmeow://tasks`、`petitmeow://anchors`、`petitmeow://templates`、`petitmeow://manual`。
+- **62 个工具 + 6 个只读资源**（三档独立权限热生效，无需重启端口）：
+  - `READ_ONLY`（**19 个工具**，开启 MCP 后默认放行）：状态、任务列表、选项、手册、备份、脱敏日志、健康检查、锚点、缓存岛屿查询，以及 **`export_diagnostic_bundle`**（S0.5 6 件脱敏诊断包）、**`inspect_resources`**（资源包/模型变体盘点）与 3 个蓝图只读工具（`blueprint_list_packs` / `blueprint_inspect_pack` / `blueprint_diff_and_plan`）。
+  - `CONFIG_WRITE`（**19 个工具**，默认关闭）：增删改排任务、原子批量修改（自动备份）、锚点覆写、会话热覆盖、自定义礼包码、岛屿地图覆写（`set_map_overrides`）、**`manage_resources`** 与 4 个蓝图包管理工具。
+  - `VIRTUAL_DISPLAY_CONTROL`（**24 个工具**，默认关闭）：严格锁定 `MaaFwVirtualDisplay`（`displayId > 0`），**禁止对主屏 `Display #0` 做无人值守触控**；截屏默认 `mask_uid=true` 涂黑右下角 UID；底层 `--probe` 支持 **8 项**离线视觉操作（含 `nav_detect` 与 `inspect_coastal_ai`），并包含受 B1/B3 标定门禁保护的 `blueprint_dispatch_build`。
+  - **6 个只读资源**：`petitmeow://status`、`petitmeow://tasks`、`petitmeow://anchors`、`petitmeow://templates`、`petitmeow://manual` 与 **`petitmeow://blueprints/active`**。
 - **接入方式**：
   - **`adb forward` 回环隧道（强烈推荐）**：仅监听 `127.0.0.1:18421`，搭配纯 Python 3 标准库 stdio 代理 `scripts/mcp/petitmeow_mcp_proxy.py` 与 `64` 位小写 hex Bearer 令牌使用。
   - **局域网 LAN 直连（需显式 Opt-in）**：开启前弹出风险确认，监听 `0.0.0.0:<port>`（明文 HTTP），**仅限受信任的私有局域网临时使用**，严禁在公共 Wi-Fi 下开启。
 
-> 全部 51 个工具清单与客户端 JSON 配置模板见 [MCP 服务使用指南](mcp-guide.md)。
+> 全部 62 个工具清单与客户端 JSON 配置模板见 [MCP 服务使用指南](mcp-guide.md)。
 
 ### 手机端 BYOK AI 助手（`ai/`，默认关闭）
 
@@ -293,9 +301,11 @@ Native Agent 与客户端按以下顺序解析图像模板、锚点配置、模�
 
 - **RAII `TouchGuard` 触点保护**：Native Agent 所有按下/滑动/长按触控槽均由 `TouchGuard` 生命周期托管。无论任务正常结束、抛错、超时还是手动急停，析构时必然释放全部活跃触点，防止虚拟摇杆卡死或长按不抬手。
 - **双音量键急停（`300ms`）**：开启辅助服务后，在任务运行期间（`isBusy`）**`300ms` 内同时按下音量上键 + 音量下键**，立即终止当前任务、释放全部触点并弹出提示。
-- **双 Opt-in 可选匿名遥测（均严格默认关闭）**：集成 `sentry-android-core`（已禁用 auto-init，锁定 `isSendDefaultPii = false`、`isAttachViewHierarchy = false`、`traces_sample_rate = 0.0`），主开关 `telemetryEnabled` 与独立二级开关 `telemetryAttachScreenshots` **均为默认 `false`** 且各自配有独立知情同意弹窗：
+- **温控降载与风控硬熔断（默认开启）**：`:core` 内置活跃的 **`ThermalGuardPolicy`**（可在设置页管理，默认开启：电池温度达 `42°C` 触发 3× 降载抽帧、达 `45°C` 暂停冷却，并在降温至 `41.5°C` / `40.5°C` 后迟滞恢复）与 **`RiskPopupCircuitBreaker`**（检测到 `@@PETIT:RISK@@` 异地顶号、人机验证码或账号异常提示时立即停机熔断）。
+- **推理线程 `<=20%` 硬上限与分模型精度设置**：基于真实 CPU 总核数自动钳制 ORT 线程上限（`max(1, floor(realCores * 20%))`），并在设置页提供按变体动态切换 `FP32` / `INT8` 精度。
+- **双 Opt-in 可选匿名遥测与 6 类涂黑诊断抓图包（均严格默认关闭）**：集成 `sentry-android-core`（已禁用 auto-init，锁定 `isSendDefaultPii = false`、`isAttachViewHierarchy = false`、`traces_sample_rate = 0.0`），主开关 `telemetryEnabled` 与独立二级开关 `telemetryAttachScreenshots` **均为默认 `false`** 且各自配有独立知情同意弹窗：
   - 仅开启 **主开关 `telemetryEnabled`** 时：匿名上报崩溃堆栈、经 `TelemetryScrubber` 脱敏的失败摘要与 `run_metrics`（**默认零截图**）。
-  - 仅当用户额外主动开启 **二级开关 `telemetryAttachScreenshots`** 并确认后：失败事件才最多附带 **1 张 `<= 250 KiB` 的 JPEG 截图（`masked_error_snapshot.jpg`）**，上传前强制经 `UidMasker.maskBottomRightUid` 涂黑右下角 UID。
+  - 仅当用户额外主动开启 **二级开关 `telemetryAttachScreenshots`** 并确认后：本地启用统一的 **6 类涂黑诊断抓图包**（在 `.staging/` 完成右下角 UID 涂黑后再原子落盘，设置页直观显示样本数与字节数，支持一键导出脱敏 ZIP 或一键清空；单次失败事件最多附带 **1 张 `<= 250 KiB` 的涂黑 JPEG**）。
 - **云备份与换机迁移排除**：`backup_rules.xml`（API ≤ 30）与 `data_extraction_rules.xml`（API 31+）已将 `petit_mcp_settings.xml`（MCP Bearer 令牌）、`petit_ai_settings.xml`（BYOK 加密 API Key）与 `unlock/`（录制的解锁手势）同时排除出 Android 云备份与换机数据迁移，敏感凭证永不离开本机。
 - **`interface.json` 外链白名单**：资源包校验脚本（`scripts/build-resource-pack.ps1`）与 CI 强制限制 `interface.json` 中的 `http(s)://` 外链——仅放行顶层 `github` 仓库地址与 `telemetry.sentry.dsn`（标准 HTTPS Sentry / GlitchTip DSN），并校验零附件采样率；其余任何键名或键值出现外链均直接拦截报错。
 
@@ -312,8 +322,9 @@ Native Agent 与客户端按以下顺序解析图像模板、锚点配置、模�
   - 安装 **`universal` 通用包**（文件名不含任何 ABI 标记）时，**只匹配 `universal` 包**，不会自动降级换成单 ABI 包。
   - 详见 [CI / CD 工作流说明](../dev/ci-workflows.md)。
 
-### 诊断日志导出（近 7 天）与运行诊断面板（`RunDiagnosticsSheet`）
+### S0.5 统一脱敏 6 件诊断包与运行诊断面板（`RunDiagnosticsSheet`）
 
+- **S0.5 统一脱敏 6 件诊断包**：即使从未启动任务（`executionId == null`，例如 Shizuku 或授权阶段出错），也可通过设置页或 MCP `export_diagnostic_bundle` 一键导出包含 **`manifest.json`、`summary.txt`、`events.jsonl`、`progress.json`、`display.json`、`config.redacted.json`** 的脱敏 `.zip`（附可选涂黑证据图与近 7 天框架日志，不含明文凭据/密码）。
 - 每次运行会自动向 `<piRoot>/debug/runs/<run_id>/report.json` 写入本地诊断报告（**最多保留近 30 次运行**，并在日志导出 ZIP 中一并打包）。
 - 打开 **运行诊断面板（`RunDiagnosticsSheet`）** 可按标签查看：
   - **指标摘要**：FPS（当前 / P50 / P95）、步数、目标与匹配分；
@@ -365,9 +376,15 @@ Native Agent 与客户端按以下顺序解析图像模板、锚点配置、模�
 2. 允许 PetitMeow 发送通知（Android 13+），保证前台保活服务（FGS）持续可见。
 3. 在国产 ROM（如 HyperOS / MIUI、ColorOS、OriginOS）中，建议同时在多任务界面锁定 PetitMeow 卡片并开启自启动权限。
 
-### 9. 提示缺少 `fish_n_640.onnx` 或鱼影模型应该放在哪里？
+### 9. 钓鱼与海岸 ONNX 模型放在哪里？使用精简包能正常钓鱼吗？
 
-鱼影检测模型位于资源包相对路径 **`model/detect/fishing/fish_n_640.onnx`**（对应解包目录 `<piRoot>/resource/model/detect/fishing/fish_n_640.onnx`）。该模型为**可选项**：若你导入了 `*-lite.zip` 精简包，钓鱼任务会自动回退到多光照传统水域分割正常运行；如需启用 YOLOv8n 鱼影融合，请导入完整版资源包或补齐该文件。离线 OCR 必需文件位于 `model/ocr/{det.onnx, rec.onnx, keys.txt}`。
+当前版本已彻底移除旧版 `fish_n_640.onnx`，统一使用以下可选钓鱼/海岸模型（相对 `<piRoot>/resource/` 路径）：
+
+- `model/detect/fishing/fish_det.onnx`（v6 FP32 鱼影主检测）与 `model/detect/fishing/fish_det_int8.onnx`（v6 静态 INT8 量化变体，可在设置页动态切换精度）
+- `model/coastal/coastal_seg.onnx`（海岸水体与木码头语义分割）
+- `model/coastal/reticle_cls.onnx`（抛竿圈四分类）
+
+以上模型均为**可选项**：若导入 `*-lite.zip` 精简包或缺少任意模型文件，钓鱼与巡海任务会自动平滑回退到多光照传统纯视觉算法正常运行；如需启用双精度模型推理，请导入完整版资源包或在 `<piRoot>/overrides/model/` 中按对应路径放置自定义变体。离线文字识别必需文件位于 `model/ocr/{det.onnx, rec.onnx, keys.txt}`。
 
 ### 10. 有官方 QQ 交流群或开发群吗？
 

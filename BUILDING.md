@@ -1,10 +1,10 @@
-# Android (arm64-v8a) 构建指南
+# Android（arm64-v8a / x86_64）构建指南
 
 **简体中文** · [English](BUILDING.en.md)
 
 [返回首页](README.md) · [用户手册](docs/zh/user/manual.md) · [更新日志](CHANGELOG.md) · [架构文档](docs/zh/dev/architecture.md)
 
-本文说明星布喵（PetitMeow）Android 端（`arm64-v8a`）的本地开发环境配置、四步构建流程、宿主机测试校验、GitHub Actions CI 发布与模型/许可同步规范。
+本文说明星布喵（PetitMeow）Android 端（主推 `arm64-v8a`，同步支持 `x86_64`）的本地开发环境配置、四步构建流程、宿主机测试校验、GitHub Actions CI 发布与模型/许可同步规范。
 
 ## 构建环境
 
@@ -45,6 +45,7 @@ sdkmanager --sdk_root="${ANDROID_HOME}" --install \
 ### 1. 拉取 MaaFramework 动态库
 
 ```powershell
+# 默认拉取 arm64-v8a；如需 x86_64 模拟器/平板可改传 --abi x86_64
 python scripts/setup_maa_framework.py --tag v5.16.1 --abi arm64-v8a
 ```
 
@@ -63,19 +64,19 @@ pwsh -NoProfile -File scripts/build-agent.ps1 -AndroidOnly -MaaVersion v5.16.1
 pwsh -NoProfile -File scripts/build-agent.ps1 -Clean -NdkDir "<path-to-android-sdk>/ndk/29.0.13599879"
 ```
 
-可选参数：`-HostOnly`、`-AndroidOnly`、`-Clean`、`-BuildType <Release|RelWithDebInfo|Debug>`（默认 `Release`）、`-NdkDir`、`-ApiLevel`（默认 `28`）、`-MaaVersion`（默认 `v5.16.1`）。
+可选参数：`-HostOnly`、`-AndroidOnly`、`-Clean`、`-Abi <arm64-v8a|x86_64>`（默认 `arm64-v8a`）、`-BuildType <Release|RelWithDebInfo|Debug>`（默认 `Release`）、`-NdkDir`、`-ApiLevel`（默认 `28`）、`-MaaVersion`（默认 `v5.16.1`）。
 
-产物输出至 `agent-dist/arm64-v8a/jniLibs/libpetit_agent.so`，并会在脚本内自动执行跨平台 **16KB（`0x4000`）ELF `PT_LOAD` 对齐校验**。
+产物输出至 `agent-dist/<abi>/jniLibs/libpetit_agent.so`（默认 `arm64-v8a`，支持 `x86_64`），并会在脚本内自动执行跨平台 **16KB（`0x4000`）ELF `PT_LOAD` 对齐校验**。
 
 ### 3. 打包独立离线资源包（可选）
 
-若需生成供 App 设置页通过 SAF 热导入或独立分发的离线资源包：
+若需生成供 App 设置页通过 SAF 热导入或独立分发的离线资源包（文件名随 `resource/manifest.json` 的 `version` 自动生成，当前基线示例为 `0.3.5-beta.2`）：
 
 ```powershell
-# 完整版（含 PP-OCRv6 small 与 fish_n_640.onnx）-> dist/petitmeow-resource-v0.2.0.zip + .sha256
+# 完整版（含 PP-OCRv6 small、fish_det v6 FP32+INT8、coastal_seg 与 reticle_cls）-> dist/petitmeow-resource-v0.3.5-beta.2.zip + .sha256
 pwsh -NoProfile -File scripts/build-resource-pack.ps1
 
-# 精简版（排除 resource/model/**/*.onnx，保留 keys.txt 与全部模板/锚点）-> dist/petitmeow-resource-v0.2.0-lite.zip + .sha256
+# 精简版（排除 resource/model/**/*.onnx，保留 keys.txt 与全部模板/锚点）-> dist/petitmeow-resource-v0.3.5-beta.2-lite.zip + .sha256
 pwsh -NoProfile -File scripts/build-resource-pack.ps1 -NoModels
 ```
 
@@ -141,8 +142,9 @@ $env:KEY_PASSWORD = '<key-password>'
 # 1. 双语 i18n 键一致性与中文字面量白名单检查
 python scripts/check_i18n_strings.py
 
-# 2. Python 单元测试（CI 预览版号、本地 MCP stdio 代理、离线视觉基准脚本）
-python -m unittest scripts/test_ci_preview_version.py scripts/mcp/test_petitmeow_mcp_proxy.py scripts/test_vision_benchmark.py
+# 2. Workflow Shell 语法门禁与全部 Python 单元测试（含贡献者同步、预览版号、MCP 代理、视觉基准、M5 量化与预览稳帧校验）
+python scripts/check_workflow_shell.py
+python -m unittest scripts/test_sync_contributors.py scripts/test_ci_preview_version.py scripts/mcp/test_petitmeow_mcp_proxy.py scripts/test_vision_benchmark.py scripts/test_m5_ml_scripts.py scripts/test_preview_quality_validator.py scripts/test_quantize_fish_det.py scripts/test_quantize_onnx_models.py
 
 # 3. 资源包完整性、模型 SHA-256、interface.json 外链白名单、禁入键帽图与许可三副本校验
 pwsh -NoProfile -File scripts/build-resource-pack.ps1 -VerifyOnly
@@ -166,13 +168,14 @@ pwsh -NoProfile -File scripts/build-agent.ps1 -HostOnly
 
 | 工作流 | 触发方式 | 作用 |
 | :--- | :--- | :--- |
-| `_build-and-check.yml` | `workflow_call` 复用 | 统一执行静态校验、C++ `ctest`、NDK 29 `arm64-v8a` 交叉编译与 16KB 对齐校验、JVM 单测、Release APK + R8 保留校验、完整/精简资源包与 `SHA256SUMS.txt` |
+| `_build-and-check.yml` | `workflow_call` 复用 | 统一执行静态校验、C++ `ctest`、NDK 29 多 ABI（支持 `arm64-v8a` / `x86_64`）交叉编译与 16KB 对齐校验、JVM 单测、Release APK + R8 保留校验、完整/精简资源包与 `SHA256SUMS.txt` |
 | `ci.yml` | `push` 到 `main` / 手动 | 全套校验与构建并上传 Artifact（保留 14 天）；若有新提交，零重复编译自动发布幂等 GitHub Pre-release（`v<base>-preview.<YYYYMMDD>.<commitCount>`） |
 | `pr-check.yml` | 指向 `main` 的 `pull_request` | 经受保护 Environment `pr-approval` 人工批准后运行；严格 `contents: read`、**零 Secrets** |
 | `nightly-preview.yml` | 每日 03:00 UTC+8 / 手动 | 基于 `<!-- petitmeow-commit: <sha> -->` 标记查重；若 `ci.yml` 已发版则直接跳过，否则兜底发布预览版 |
-| `release.yml` | 推送正式 `v*` Tag / 手动 | 正式版或 `alpha`/`beta`/`rc` 发版；**正式版强制要求配置签名 Secrets** |
+| `release.yml` | 推送正式 `v*` Tag / 手动 | 正式版或 `alpha`/`beta`/`rc` 发版（自动生成分类更新说明）；**正式版强制要求配置签名 Secrets** |
+| `sync-contributors.yml` | 每日 03:30 UTC+8 / `push(main)` / 手动 | 拉取本仓与上游源版贡献者（过滤机器人，0-diff 幂等），同步更新 `contributors.json`、`CONTRIBUTORS.md`、`README.md` 与 `README.en.md` 并附 `[skip ci]` 提交 |
 
-- **版本基线与 `versionCode` 偏移**：仓库已整理为干净的单初始提交历史（保留完整 `AGPL-3.0-only` 上游署名与许可文件），通过 `VERSION_CODE_OFFSET = 560`（`build-logic/.../GitVersion.kt`、`scripts/ci_preview_version.py`、`.github/workflows/_build-and-check.yml` 三处同步）与 `MIN_BASE_VERSION = (0, 2, 3)` 保证 `versionCode` 与 `v0.2.3-preview.*` 严格单调递增（高于此前已发布的 `554`）；首个正式 Tag 须 `>= v0.2.3`。
+- **版本基线与 `versionCode` 偏移**：仓库采用干净的基线提交历史（保留完整 `AGPL-3.0-only` 上游署名与许可文件），通过 `VERSION_CODE_OFFSET = 560`（`build-logic/.../GitVersion.kt`、`scripts/ci_preview_version.py`、`.github/workflows/_build-and-check.yml` 三处同步）与 `MIN_BASE_VERSION = (0, 2, 3)` 动态推算 `versionCode = 560 + commitCount` 与 `git describe` 版本号（避免手工写死预发布号，保证严格单调递增）；首个正式 Tag 须 `>= v0.2.3`。
 - **Release 签名 Secrets（已启用）**：`huanxin886/PetitMeow` 已在 `Settings → Secrets and variables → Actions` 配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 四项持久化密钥，`ci.yml` / `nightly-preview.yml` / `release.yml` 共用同一 RSA-4096 证书（公钥 SHA-256 与核验命令见 [docs/zh/dev/ci-workflows.md](docs/zh/dev/ci-workflows.md)）。`pr-check.yml` 有意不继承 Secrets 仍使用临时签名；未配置密钥的 Fork 仓库在 `ci.yml` / `nightly-preview.yml` 下会自动回退为 `keytool` **临时测试签名**，而 `release.yml` 会直接报错拦截。
 - **发布产物命名**：`PetitMeow-<version>-arm64-v8a.apk`（不含前导 `v`）、对应 `.sha256`、`petitmeow-resource-v<manifest版本>.zip`、`petitmeow-resource-v<manifest版本>-lite.zip` 与 `SHA256SUMS.txt`。
 
@@ -195,7 +198,10 @@ pwsh -NoProfile -File scripts/build-agent.ps1 -HostOnly
 | `resource/model/ocr/det.onnx` | PP-OCRv6 small 文本检测 | 是 | `9893172` | `66c0f34caaf432553710fd9973a7134d8cf924db7109310c3d2562dcc39b209d` | `MIT AND Apache-2.0` |
 | `resource/model/ocr/rec.onnx` | PP-OCRv6 small 文本识别 | 是 | `21146753` | `7dcf6298d77d2a6eb44c1ebeed990826ca895a9c68d955a3eace00763d052949` | `MIT AND Apache-2.0` |
 | `resource/model/ocr/keys.txt` | PP-OCRv6 词典 | 是 | `74947` | `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d` | `MIT AND Apache-2.0` |
-| `resource/model/detect/fishing/fish_n_640.onnx` | 鱼影 YOLO 检测（640×640，`fp16-weights`） | 否 | `4978850` | `5d434b9de5d5c10d2b2dc042fa358d0d2124a37d5e0f5738b5cb5bd6ac307639` | `GPL-3.0-only / AGPL-3.0-only` |
+| `resource/model/detect/fishing/fish_det.onnx` | 鱼影/金鱼主检测模型 v6（`dataset_v6_pond_fast`，FP32 ONNX） | 否 | `12706988` | `10da3517ec997fd383eb49cb952b1567393f792446de1bb0b7fffcaa6eccea5a` | `AGPL-3.0-only` |
+| `resource/model/detect/fishing/fish_det_int8.onnx` | 鱼影/金鱼检测静态 QDQ U8S8 INT8 变体（基于 `fish_det.onnx` v6 量化） | 否 | `3917404` | `dfb9f4d63788314a19f9d05f8ceb51381538d71b1060398e38a9f6bdad4b4ba8` | `AGPL-3.0-only` |
+| `resource/model/coastal/reticle_cls.onnx` | 抛竿圈四分类（`MaaPetit@a326d64`） | 否 | `224536` | `e7160369df2fa05b7ab35d74a36c7e89321011c8842ce7de990cca0caf87911a` | `AGPL-3.0-only` |
+| `resource/model/coastal/coastal_seg.onnx` | 海岸水体与木码头分割（`MaaPetit@3754c25`） | 否 | `7650710` | `b49ca26a2c0bbe6cb72040467c52f22e1eeb0f78a113aa0fa7bdf8985c109d5f` | `AGPL-3.0-only` |
 | `resource/data/redeem_codes.json` | 11 个内置公测兑换码（`2026-12-04`） | 是 | `235` | `d5548256f305be9e16d9627c19ee8bcf07a146cc7c8691050d48a96f7909a9bf` | `AGPL-3.0-only` |
 | `resource/icon.png` | 默认应用与资源包图标 | 否 | `290787` | `fdb35309fe19b5539bef3c0ce018caf1ebddddd4e365204eca9b3957055cdbda` | 见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) |
 
@@ -219,15 +225,15 @@ pwsh -NoProfile -File scripts/build-agent.ps1 -HostOnly
 ## 开发与调试
 
 - 模块分层、AIDL 通道、三层资源解析与核心数据结构见 [docs/zh/dev/architecture.md](docs/zh/dev/architecture.md)。
-- 本地 MCP Server（51 工具 + 5 资源）及 PC stdio 代理接入见 [docs/zh/user/mcp-guide.md](docs/zh/user/mcp-guide.md)。
+- 本地 MCP Server（**62 工具 + 6 资源**）及 PC stdio 代理接入见 [docs/zh/user/mcp-guide.md](docs/zh/user/mcp-guide.md)。
 - 18 点位 + 33 ROI 校准槽位与单帧四角自动校准说明见 [docs/zh/user/calibration-guide.md](docs/zh/user/calibration-guide.md)。
-- `libpetit_agent.so --probe` 支持离线批量验证 **7 项**视觉探针操作（含 `nav_detect`），无需反复手动触发游戏任务；配合 `scripts/vision_benchmark.py`（模式定义见 `scripts/vision_benchmark.schema.json`）可在本地样本集上执行含 **`0 FP` 硬门禁**的离线视觉基准回归。
+- `libpetit_agent.so --probe` 支持离线批量验证 **8 项**视觉探针操作（含 `nav_detect` 与 `inspect_coastal_ai`），无需反复手动触发游戏任务；配合 `scripts/vision_benchmark.py`（模式定义见 `scripts/vision_benchmark.schema.json`）、`scripts/preview_quality_validator.py` 与 `scripts/quantize_onnx_models.py` 可在本地执行离线基准、预览稳帧与模型量化校验。
 
 ## 源码范围与开源许可
 
 仓库主要源码与模块构成：
 
-- **Gradle 模块**：`:app`，位于 `modules/` 下的 6 个内部辅助子模块（`:hidden-api`、`:annotation-api`、`:ksp-processor`、`:semi-icons`、`:macrobenchmark`、`:testapp`），以及约定插件独立构建 `build-logic/`。
-- **核心目录**：`agent/`（C++20 Native Agent、NEON 视觉热路径、`nav/` 岛屿全景/位姿/A*/TSP 模块与离线单测）、`resource/`（MAA PI V2 资源包根：28 任务 / 6 分组 / 6 预设 / 120 选项 / 9 个 Pipeline JSON）、`scripts/`（构建/校验/版本/离线视觉基准 `vision_benchmark.py` 与 `scripts/mcp/` Python stdio 代理及单测）、`ai/`（MCP Agent 技能定义）、`docs/`（`zh/{user,dev}` 与 `en/{user,dev}` 分类双语文档及 `docs/README.md` 总导航）、`licenses/`（上游许可原文）、`.github/`（CI/CD 工作流与双语 Issue/PR 模板）与根目录配方 `petitmeow.pi-profile.yaml`。
+- **Gradle 模块**：`:app`、`:core`（含 `ThermalGuardPolicy`、`RiskPopupCircuitBreaker` 等核心契约与策略），位于 `modules/` 下的 6 个内部辅助子模块（`:hidden-api`、`:annotation-api`、`:ksp-processor`、`:semi-icons`、`:macrobenchmark`、`:testapp`），以及约定插件独立构建 `build-logic/`。
+- **核心目录**：`agent/`（C++20 Native Agent、30 个自定义动作、8 项 `--probe`、NEON 视觉热路径、`CoastalAiBundle` 三会话 ORT 推理、`nav/` 与白线砍树/铺路/鱼塘/蓝图离线模块及宿主机单测）、`resource/`（MAA PI V2 资源包根：30 任务 / 6 分组 / 8 预设 / 184 选项 / 10 个 Pipeline JSON / 720P + 1080P 38 文件双分辨率层）、`scripts/`（构建/校验/版本/贡献者同步 `sync_contributors.py`/ONNX 量化/预览校验/离线视觉基准 `vision_benchmark.py` 与 `scripts/mcp/` Python stdio 代理及全部 8 组单测）、`ai/`（MCP Agent 技能定义）、`docs/`（`zh/{user,dev}` 与 `en/{user,dev}` 分类双语文档及 `docs/README.md` 总导航）、`licenses/`（上游许可原文）、`.github/`（CI/CD 与贡献者同步工作流及双语 Issue/PR 模板）与根目录配方 `petitmeow.pi-profile.yaml`。
 
 本项目源码采用 **[AGPL-3.0-only](LICENSE)**；上游组件与模型/素材保留各自独立许可，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [licenses/](licenses/)。

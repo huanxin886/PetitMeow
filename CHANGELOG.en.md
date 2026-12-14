@@ -8,6 +8,49 @@
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-14
+
+> Consolidates all fishing vision, dual-precision ONNX, route-based gathering/fishing, inference throttling, diagnostics, and multi-server upgrades since `v0.3.5-beta.1` / `v0.3.5-beta.2`. The PI V2 resource pack now provides **30 tasks · 6 groups · 8 presets · 184 options · 10 pipeline JSONs · 30 C++ custom actions · 8 offline `--probe` ops · 62 MCP tools + 6 read-only resources**.
+
+### ✨ Features
+
+- **Global Game Server Selector (Official / Bilibili / Global / Custom)**: Added global `Game_ClientServer` (`GameServerPackageResolver` single source of truth) supporting `official` (`com.miHoYo.Planet`), `bilibili` (`com.miHoYo.Planet.bilibili`), `global` (`com.HoYoverse.Planet`), and `custom` (`Game_CustomPackage`), automatically wired across launch/stop, island map, and blueprint tasks (per-task overrides remain supported).
+- **`fish_det` v6 FP32 + INT8 Dual Precision & Legacy `fish_n_640.onnx` Removal**: Upgraded `fish_det.onnx` to v6 FP32 (`dataset_v6_pond_fast`, `12,706,988 B`), added the static QDQ U8S8 INT8 variant `fish_det_int8.onnx` (`3,917,404 B`), updated `coastal_seg.onnx` (`@3754c25`) and `reticle_cls.onnx` (`@a326d64`), and completely removed legacy `fish_n_640.onnx`; added unified `scripts/quantize_onnx_models.py` CLI and unit tests.
+- **Per-Model Precision Switch UI & `<=20%` Real CPU Core Hard Cap**: Added `CpuTopologyProbe` (reading `/sys/devices/system/cpu/{possible,present,cpu[0-9]+}` to avoid big.LITTLE online-core jitter) paired with C++ `compute_ort_hard_cap`, enforcing `max(1, (realCores * 20) / 100)` ORT threads (locking serial single-thread protection when capped at 1) and per-model `FP32` / `INT8` selection in Settings whenever dual variants exist in bundled assets or `overrides/`.
+- **4 Unified Cast Strategies & 196-Point Calibrated Cast Sector (Issue `#712`)**: All 5 fishing tasks now support `v034_classic` (default 0.3.4 algorithm), `mobile_refined`, `center_recheck`, and `flick_cast`. Calibrated from 196 real-device points: stick center `(1132, 526)@720P`, `R_max = 120 px`, Anti-Windup clamp `114 px`, `>=260ms` stationary hold to avoid Unity 250ms camera-turn misdetection, body-locked sector `[173, 510] px × [±55°]`, pre-cast body alignment gate `|Δθ| <= 45°`, `t=0.30s` red-knob early abort, and DPI inverse gain `K_inv`.
+- **Constant-Pixel-Speed Camera Yaw & DPI Compensation (Issue `#10`)**: Capped discrete open-loop camera yaw at `<= 650 px/s` below the Fling Boost knee (`720P` cruise `540 px720/s`, `1080P` cruise `420 px720/s` / `630 physical px/s`) with unified precedence (session online calibration > global calibration cache > DPI formula: `0.215 deg/px720` at `720P@240dpi`, `0.264 deg/px720` at `1080P@280dpi`).
+- **White-Line Woodcutting (`#427`), Calibrated Paving (`#470`) & Inland Pond Fishing (`#473`)**: Added task #30 `PetitInlandLakeFishing` (with preset `InlandLakeFishing`, 7 road materials `white_line` / `urban_asphalt` / `retro_street` / `square_stone` / `fan_stone` / `multi_road` / `custom`, bobber-splash polling, and bounded return-to-road); upgraded `PetitAutoWoodcutting` to white-line road woodcutting (`Wood_SpeciesMode` 5 tiers + low-texture optical-flow fallback while keeping panorama cache support); split dedicated preset `CoastalPatrolAcceptance` (`PatrolOnly = on`) while restoring `CoastalFishing` to normal fishing (`PatrolOnly = off`).
+- **Phase-Aligned Static Redness Background Subtraction (`#482`) & Radiant Catch Screenshots**: Added `ReelBackgroundModel` (1/4-scale Hann phase correlation + `>=0.30s` min-redness subtraction across `R - max(G,B)` and `R - G` to reject static red piers/lamp posts/pink sand); added per-task radiant catch auto-screenshots across the 4 primary fishing tasks with safe directory validation and default-on bottom-right UID masking.
+- **3-Tier Coastal Sprint & 8-Tier Neighbor NPC Chat (up to 150 / Infinite)**: Added `CoastalFish_ContinuousSprint` (`smart` default / `always` / `off`); expanded `NpcChat_Rounds` to 8 tiers (`1` / `5` / `10` / `20` / `50` / `100` / `150` / `infinite` until manual stop) with reacquire wait and hardened dialogue pill FSM.
+- **Planet Blueprint Pack Manager & Offline Dry-Run Preview (`PetitPlanetBlueprintBuild`, Experimental Read-Only)**: Added `BlueprintPackManagerSheet`, `BlueprintDiffService`, 8 MCP blueprint tools, and `petitmeow://blueprints/active` for pack management, 3-way diffing, KEEP zone checks, and zero-touch `dry_run` topological batch previews; automated placement (`verified_batch`) remains fail-closed blocked by the B1/B3 calibration gate (`zero_touch_guaranteed`).
+- **S0.5 Unified 6-File Redacted Diagnostic Bundle & 6-Category Masked Runtime Shot Pack**: Added `export_diagnostic_bundle` MCP tool and one-tap export even when `executionId == null` (`manifest.json`, `summary.txt`, `events.jsonl`, `progress.json`, `display.json`, `config.redacted.json`); unified the 6-category UID-masked runtime diagnostic capture ZIP pack under the secondary opt-in telemetry toggle with `.staging/` atomic masking, sample count/size display, export, and clear controls.
+- **Foreground Mode Unlock, Virtual Display Migration & P0/P1 Preview Pacing**: Unlocked foreground/primary display execution and live migration between primary and `720P` / `1080P` virtual displays; added default-off (`PreviewMode::kPassthroughOff`) P0 per-frame telemetry, pure C++17 P1 `RealFramePacer` (touch preemption, frame dedup, epoch isolation, lazy BGR24), and offline `scripts/preview_quality_validator.py`.
+- **Calibration Panel Overhaul & Dynamic Contributors List**: Rebuilt the live calibration UI with vertical scrolling, slot reset, and icon/overlay size preview; added a dynamic merged contributors avatar list in Settings → About (with offline bundled fallback).
+- **Expanded MCP Server & Offline Probe Ops**: Grew MCP to **62 tools (19 `READ_ONLY` / 19 `CONFIG_WRITE` / 24 `VIRTUAL_DISPLAY_CONTROL`) + 6 read-only resources** (adding `export_diagnostic_bundle`, `inspect_resources`, `manage_resources`, and 8 blueprint tools) and `libpetit_agent.so --probe` to **8 ops** (`+inspect_coastal_ai`).
+
+### 🚀 Improvements & Fixes
+
+- **Keep Rod Equipped After Coastal Cast**: Stopped all 4 cast strategies from repeatedly opening the toolbar to stow the fishing rod after each coastal fishing attempt (moving while holding the rod works directly) and passed the latest frame into reel fallback handling.
+- **Active Thermal & Risk-Popup Safety Guards**: Documented and verified active `:core` `ThermalGuardPolicy` (`42°C` 3× frame throttling, `45°C` pause/cooldown with `41.5°C` / `40.5°C` hysteresis), `RiskPopupCircuitBreaker` (`@@PETIT:RISK@@` immediate stop on remote-login kick / CAPTCHA / account risk), and the default-on Thermal Guard toggle in Settings.
+- **Coastal Patrol, Pier Bypass & Runtime Reliability**: Hardened pier envelope cooldowns and sprint braking, dawn/dusk sand & tidal-flat false-positive filtering, boulder deadlock recovery, monotonic-clock frame waits, `executionId`-bound stop acknowledgments, isolated Accessibility run state, bounded foreground-service shutdown, map switch rollback, config parse rollback, widescreen pillarbox exclusion, and startup policy modal guards; streamlined the Task workspace layout.
+- **NDK 29 Dual-ABI 16KB Alignment & Build Hardening**: Supported `arm64-v8a` and `x86_64` ABIs with enforced 16KB (`0x4000`) ELF `PT_LOAD` alignment checks and fixed `:core` R8 serialization keep rules.
+
+### 🔧 CI & Documentation
+
+- **Automated Bilingual README Contributors Sync CI**: Upgraded `scripts/sync_contributors.py` and `.github/workflows/sync-contributors.yml` (daily `19:30 UTC` + non-bot `main` pushes + manual dispatch) to merge PetitMeow and upstream contributors (bot-filtered, 0-diff idempotent) across `contributors.json`, `CONTRIBUTORS.md`, `README.md`, and `README.en.md`.
+- **Categorized Release Notes & Full Documentation Sync**: Added commit-categorized release notes in `release.yml` and updated bilingual `README`, `BUILDING`, `CHANGELOG`, architecture docs, user manuals, MCP guide, CI workflow docs, mobile asset/nav index, setup skill, and all 3 `THIRD_PARTY_NOTICES.md` copies.
+
+## [0.3.5-beta.2] - 2026-12-13
+
+- Added global game server selector (Official / Bilibili / Global / Custom) and unified cross-end config semantic hashing.
+- Updated `fish_det` / `coastal_seg` models, overhauled the calibration panel & overlays, and streamlined the Task screen top bars.
+- Added the Settings → About dynamic contributors avatar list, `sync-contributors.yml` workflow, symmetric pier bypass, and sprint joystick recovery.
+
+## [0.3.5-beta.1] - 2026-12-13
+
+- Landed S0.5 unified 6-file redacted diagnostic bundle and `export_diagnostic_bundle` MCP tool.
+- Added continuous coastal sprint option & visual loop, MCP display ID / manual preset persistence and clean exit, privileged storage grant crash fix, and bootstrap UUID log redaction.
+
 ## [0.3.4] - 2026-12-11
 
 ### ✨ Features & Improvements
