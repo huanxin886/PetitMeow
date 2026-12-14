@@ -232,7 +232,61 @@ private:
     OrtSession session_;
 };
 
-// ---- 4. 模型集合加载与专模专用 2+2 核双模型并行推理辅助（单模型独立加载，缺失时优雅回退纯视觉） ----
+// ---- 4. 模型精度变体解析、受控预算加载与自适应并发/串行推理辅助（单模型独立加载，缺失时优雅回退纯视觉） ----
+
+struct ResolvedModelVariant {
+    std::filesystem::path path;
+    std::string rel_path;
+    std::string filename;
+    ModelPrecision requested = ModelPrecision::Auto;
+    ModelPrecision resolved = ModelPrecision::Auto;
+    bool fell_back = false;
+    std::string fallback_reason;
+};
+
+// 按统一命名优先级解析模型精度变体（overrides > overlay > resource > fallback）：
+// - fp32/auto: <stem>.onnx > <stem>_fp32.onnx
+// - fp16     : <stem>_fp16.onnx > <stem>_fp16_weights.onnx
+// - int8     : <stem>_int8.onnx > <stem>_int8_qdq_balanced.onnx > <stem>_int8_qdq_hiacc.onnx
+//              > <stem>_int8_qdq_fast.onnx > 其余 <stem>_int8*.onnx（字典序第一）
+// 对候选文件执行大小与 ONNX ModelProto 头校验；缺失或损坏时自动回退默认 <stem>.onnx 并标记 fell_back=true。
+ResolvedModelVariant resolve_model_variant(const ResourceResolver& resolver,
+                                           std::string_view dir,
+                                           std::string_view stem,
+                                           std::string_view precision_pref);
+
+struct CoastalAiLoadOptions {
+    InferenceConfig inference = InferenceConfig::from_cores(1, 0);
+    std::string coastal_seg_precision = "auto";
+    std::string fish_det_precision = "auto";
+    std::string reticle_cls_precision = "auto";
+
+    // 读取 PETIT_ORT_THREADS 与 PETIT_MODEL_PRECISION_{COASTAL_SEG,FISH_DET,RETICLE_CLS}。
+    static CoastalAiLoadOptions from_env(int real_cores_override = 0) noexcept;
+};
+
+struct CoastalAiModelLoadStatus {
+    std::string model_id;
+    ModelPrecision requested = ModelPrecision::Auto;
+    ModelPrecision resolved = ModelPrecision::Auto;
+    std::string filename;
+    std::string rel_path;
+    int intra_threads = 0;
+    bool ready = false;
+    bool fell_back = false;
+    std::string fallback_reason;
+    std::string load_error;
+};
+
+struct CoastalAiLoadReport {
+    InferenceConfig inference{};
+    bool allow_parallel = false;
+    CoastalAiModelLoadStatus reticle{};
+    CoastalAiModelLoadStatus coastal_seg{};
+    CoastalAiModelLoadStatus fish_det{};
+
+    std::string format_diag_summary() const;
+};
 
 struct CoastalParallelOptions {
     int seg_out_w = 320;
@@ -267,17 +321,30 @@ struct CoastalAiBundle {
     FishDetectorOnnx fish;
 
     bool load_from_resolver(const ResourceResolver& resolver, int intra_threads = 2);
-    // 专模专用核数绑定加载：默认 coastal_seg 2 核 + fish_det 2 核 + reticle_cls 2 核，防大小核抢核。
+    // 专模专用核数绑定加载（显式分核接口，保留向后兼容）。
     bool load_from_resolver_split(const ResourceResolver& resolver,
                                   int seg_threads = 2,
                                   int fish_threads = 2,
                                   int reticle_threads = 2);
+    // 生产统一加载入口：强制执行 <=20% 真实 CPU 核数硬上限、预算门禁与分模型精度变体解析及损坏回退。
+    bool load_from_resolver_with_options(const ResourceResolver& resolver,
+                                         const CoastalAiLoadOptions& opts,
+                                         std::vector<std::string>* diag_warnings = nullptr);
 
-    // 线程安全双模型并行推理入口：将 coastal_seg 与 fish_det 分派至独立线程并发执行。
+    bool allow_parallel() const noexcept { return allow_parallel_; }
+    const CoastalAiLoadReport& load_report() const noexcept { return load_report_; }
+
+    // 线程安全双模型推理入口：
+    // - allow_parallel_ == true (budget >= 2) 时将 coastal_seg 与 fish_det 分派至独立线程并发执行；
+    // - allow_parallel_ == false (budget == 1) 时严格串行：先 1 核 coastal_seg，再用本帧最新掩膜 1 核 fish_det。
     CoastalParallelResult segment_and_detect_fish_parallel(
         const ImageView& bgr_frame,
         const CoastalSegResult* prev_or_cached_seg = nullptr,
         const CoastalParallelOptions& opts = CoastalParallelOptions{}) const;
+
+private:
+    bool allow_parallel_ = true;
+    CoastalAiLoadReport load_report_{};
 };
 
 } // namespace petit

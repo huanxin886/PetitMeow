@@ -39,6 +39,8 @@ public:
     // 使模板匹配器在 1920x1080 (mapper.scale()=1.5) 下以 1.5*(2/3)=1.0 原生无损采样。
     double resolve_image_scale_factor(std::string_view rel_path) const;
     std::optional<std::filesystem::path> resolve_model(std::string_view rel_path) const;
+    // 按优先级从高到低返回已存在的模型子目录：overrides/model/<rel_dir> > overlay_roots/model/<rel_dir> > resource/model/<rel_dir> > fallback/model/<rel_dir>。
+    std::vector<std::filesystem::path> model_search_dirs(std::string_view rel_dir) const;
     std::optional<std::filesystem::path> resolve_profile(std::string_view rel_path) const;
     std::optional<std::filesystem::path> resolve_data(std::string_view rel_path) const;
 

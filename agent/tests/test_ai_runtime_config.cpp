@@ -1,0 +1,320 @@
+#include "test_framework.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "petit/coastal_ai.hpp"
+#include "petit/ort_session.hpp"
+#include "petit/resource_resolver.hpp"
+
+namespace fs = std::filesystem;
+
+namespace {
+
+fs::path resolve_repo_resource_dir_ai_cfg() {
+#ifdef PETIT_REPO_RESOURCE_DIR
+    return fs::path(PETIT_REPO_RESOURCE_DIR);
+#else
+    return fs::path(__FILE__).parent_path().parent_path().parent_path() / "resource/resource";
+#endif
+}
+
+struct ScopedTempDir {
+    fs::path path;
+
+    explicit ScopedTempDir(const std::string& tag) {
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        path = fs::temp_directory_path() / ("petit_ai_cfg_test_" + tag + "_" + std::to_string(stamp));
+        std::error_code ec;
+        fs::remove_all(path, ec);
+        fs::create_directories(path, ec);
+    }
+
+    ~ScopedTempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+class ScopedEnvVar {
+public:
+    ScopedEnvVar(const char* name, std::optional<std::string> new_val) : name_(name) {
+        if (const char* old = std::getenv(name); old != nullptr) {
+            old_val_ = std::string(old);
+        }
+        apply(new_val);
+    }
+
+    ~ScopedEnvVar() {
+        apply(old_val_);
+    }
+
+private:
+    void apply(const std::optional<std::string>& val) {
+#ifdef _WIN32
+        if (val.has_value()) {
+            _putenv_s(name_.c_str(), val->c_str());
+        } else {
+            _putenv_s(name_.c_str(), "");
+        }
+#else
+        if (val.has_value()) {
+            setenv(name_.c_str(), val->c_str(), 1);
+        } else {
+            unsetenv(name_.c_str());
+        }
+#endif
+    }
+
+    std::string name_;
+    std::optional<std::string> old_val_;
+};
+
+void write_text_file(const fs::path& p, const std::string& content) {
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);
+    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+    ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+}
+
+// 写入具备合法 ONNX ModelProto protobuf 顶层魔数的占位文件（ir_version=7 + producer_name="test"）。
+void write_valid_onnx_stub(const fs::path& p) {
+    static constexpr std::uint8_t kStub[] = {
+        0x08u, 0x07u,                                     // field 1 (ir_version) = 7
+        0x12u, 0x04u, 't', 'e', 's', 't',                 // field 2 (producer_name) = "test"
+        0x28u, 0x01u,                                     // field 5 (model_version) = 1
+    };
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);
+    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+    ofs.write(reinterpret_cast<const char*>(kStub), static_cast<std::streamsize>(sizeof(kStub)));
+}
+
+} // namespace
+
+PETIT_TEST(CpuPossibleRangeParser) {
+    EXPECT_EQ(petit::parse_cpu_range_list("0-7").value_or(-1), 8);
+    EXPECT_EQ(petit::parse_cpu_range_list("0-3,4-7").value_or(-1), 8);
+    EXPECT_EQ(petit::parse_cpu_range_list("0-11\n").value_or(-1), 12);
+    EXPECT_EQ(petit::parse_cpu_range_list("0").value_or(-1), 1);
+    EXPECT_EQ(petit::parse_cpu_range_list(" 0-3, 6-7 \r\n").value_or(-1), 6);
+    // 重叠范围去重校验，防止异常重复段虚高核数。
+    EXPECT_EQ(petit::parse_cpu_range_list("0-3,2-5").value_or(-1), 6);
+
+    EXPECT_FALSE(petit::parse_cpu_range_list("").has_value());
+    EXPECT_FALSE(petit::parse_cpu_range_list("   \n").has_value());
+    EXPECT_FALSE(petit::parse_cpu_range_list("abc").has_value());
+    EXPECT_FALSE(petit::parse_cpu_range_list("7-3").has_value());
+    EXPECT_FALSE(petit::parse_cpu_range_list("-1").has_value());
+    EXPECT_FALSE(petit::parse_cpu_range_list("0,,1").has_value());
+    EXPECT_FALSE(petit::parse_cpu_range_list("0-300").has_value());
+    EXPECT_FALSE(petit::parse_cpu_range_list("0-1-2").has_value());
+
+    // 逐级回退链：possible -> present -> cpu[0-9]+ -> fallback_hw_concurrency -> 1
+    ScopedTempDir tmp("cpu_probe");
+    const fs::path sys_dir = tmp.path / "sys_cpu";
+    write_text_file(sys_dir / "possible", "0-7\n");
+    write_text_file(sys_dir / "present", "0-3\n");
+    EXPECT_EQ(petit::probe_real_cpu_cores_from_dir(sys_dir, 4u), 8);
+
+    // possible 乱码时优雅回退 present
+    write_text_file(sys_dir / "possible", "not-a-range\n");
+    EXPECT_EQ(petit::probe_real_cpu_cores_from_dir(sys_dir, 2u), 4);
+
+    // possible 与 present 均损坏时回退 cpu[0-9]+ 目录计数
+    write_text_file(sys_dir / "present", "");
+    std::error_code ec;
+    for (int i = 0; i < 6; ++i) {
+        fs::create_directories(sys_dir / ("cpu" + std::to_string(i)), ec);
+    }
+    fs::create_directories(sys_dir / "cpufreq", ec);
+    fs::create_directories(sys_dir / "cpuidle", ec);
+    EXPECT_EQ(petit::probe_real_cpu_cores_from_dir(sys_dir, 2u), 6);
+
+    // 全部 sysfs 信息不可用时回退 fallback_hw_concurrency（含最小保底 1）
+    const fs::path empty_dir = tmp.path / "empty_cpu";
+    fs::create_directories(empty_dir, ec);
+    EXPECT_EQ(petit::probe_real_cpu_cores_from_dir(empty_dir, 12u), 12);
+    EXPECT_TRUE(petit::probe_real_cpu_cores_from_dir(tmp.path / "missing", 0u) >= 1);
+}
+
+PETIT_TEST(OrtHardCapFormulaAndClamp) {
+    // 4/6/8/10/12/16/20 核严格对齐 <=20% 硬上限表
+    EXPECT_EQ(petit::compute_ort_hard_cap(-4), 1);
+    EXPECT_EQ(petit::compute_ort_hard_cap(0), 1);
+    EXPECT_EQ(petit::compute_ort_hard_cap(4), 1);
+    EXPECT_EQ(petit::compute_ort_hard_cap(6), 1);
+    EXPECT_EQ(petit::compute_ort_hard_cap(8), 1);
+    EXPECT_EQ(petit::compute_ort_hard_cap(10), 2);
+    EXPECT_EQ(petit::compute_ort_hard_cap(12), 2);
+    EXPECT_EQ(petit::compute_ort_hard_cap(16), 3);
+    EXPECT_EQ(petit::compute_ort_hard_cap(20), 4);
+
+    // 预算分配不变量：B=1 -> 禁并行；B=2 -> (1,1)；B=3 -> (1,2)；B=4 -> (2,2)
+    {
+        const auto cfg = petit::InferenceConfig::from_cores(8, 0);
+        EXPECT_EQ(cfg.hard_cap_threads, 1);
+        EXPECT_EQ(cfg.effective_budget(), 1);
+        EXPECT_FALSE(cfg.allow_parallel_dual_model());
+        EXPECT_EQ(cfg.parallel_seg_threads(), 1);
+        EXPECT_EQ(cfg.parallel_fish_threads(), 1);
+        EXPECT_EQ(cfg.single_model_threads(), 1);
+    }
+    {
+        const auto cfg = petit::InferenceConfig::from_cores(10, 0);
+        EXPECT_EQ(cfg.effective_budget(), 2);
+        EXPECT_TRUE(cfg.allow_parallel_dual_model());
+        EXPECT_EQ(cfg.parallel_seg_threads(), 1);
+        EXPECT_EQ(cfg.parallel_fish_threads(), 1);
+        EXPECT_EQ(cfg.parallel_seg_threads() + cfg.parallel_fish_threads(), cfg.effective_budget());
+    }
+    {
+        const auto cfg = petit::InferenceConfig::from_cores(16, 0);
+        EXPECT_EQ(cfg.effective_budget(), 3);
+        EXPECT_TRUE(cfg.allow_parallel_dual_model());
+        EXPECT_EQ(cfg.parallel_seg_threads(), 1);
+        EXPECT_EQ(cfg.parallel_fish_threads(), 2);
+        EXPECT_EQ(cfg.single_model_threads(), 3);
+        EXPECT_EQ(cfg.parallel_seg_threads() + cfg.parallel_fish_threads(), cfg.effective_budget());
+    }
+    {
+        const auto cfg = petit::InferenceConfig::from_cores(20, 4);
+        EXPECT_EQ(cfg.effective_budget(), 4);
+        EXPECT_TRUE(cfg.allow_parallel_dual_model());
+        EXPECT_EQ(cfg.parallel_seg_threads(), 2);
+        EXPECT_EQ(cfg.parallel_fish_threads(), 2);
+        EXPECT_EQ(cfg.parallel_seg_threads() + cfg.parallel_fish_threads(), cfg.effective_budget());
+    }
+
+    // 环境变量 PETIT_ORT_THREADS 防篡改钳位校验
+    {
+        ScopedEnvVar guard("PETIT_ORT_THREADS", "99");
+        const auto cfg8 = petit::InferenceConfig::from_env(/*real_cores_override=*/8);
+        EXPECT_EQ(cfg8.hard_cap_threads, 1);
+        EXPECT_EQ(cfg8.effective_budget(), 1);
+        EXPECT_FALSE(cfg8.allow_parallel_dual_model());
+
+        const auto cfg16 = petit::InferenceConfig::from_env(/*real_cores_override=*/16);
+        EXPECT_EQ(cfg16.hard_cap_threads, 3);
+        EXPECT_EQ(cfg16.effective_budget(), 3);
+    }
+    {
+        ScopedEnvVar guard("PETIT_ORT_THREADS", "1");
+        const auto cfg16 = petit::InferenceConfig::from_env(/*real_cores_override=*/16);
+        EXPECT_EQ(cfg16.hard_cap_threads, 3);
+        EXPECT_EQ(cfg16.effective_budget(), 1);
+        EXPECT_FALSE(cfg16.allow_parallel_dual_model());
+    }
+    {
+        ScopedEnvVar guard("PETIT_ORT_THREADS", "invalid_value");
+        const auto cfg16 = petit::InferenceConfig::from_env(/*real_cores_override=*/16);
+        EXPECT_EQ(cfg16.configured_threads, 0);
+        EXPECT_EQ(cfg16.effective_budget(), 3);
+    }
+}
+
+PETIT_TEST(ModelVariantResolutionAndFallback) {
+    ScopedTempDir tmp("variant_resolve");
+    const fs::path res_root = tmp.path / "resource";
+    const fs::path ov_root = tmp.path / "overrides";
+    const fs::path res_fish_dir = res_root / "model/detect/fishing";
+    const fs::path ov_fish_dir = ov_root / "model/detect/fishing";
+
+    write_valid_onnx_stub(res_fish_dir / "fish_det.onnx");
+    write_valid_onnx_stub(res_fish_dir / "fish_det_int8_qdq_fast.onnx");
+    write_valid_onnx_stub(res_fish_dir / "fish_det_int8_qdq_hiacc.onnx");
+    write_valid_onnx_stub(res_fish_dir / "fish_det_int8_qdq_balanced.onnx");
+
+    petit::ResourceResolver resolver(res_root, ov_root);
+
+    // 1) int8 精准按 balanced > hiacc > fast 优先级命中
+    {
+        const auto v = petit::resolve_model_variant(resolver, "detect/fishing", "fish_det", "int8");
+        EXPECT_EQ(v.filename, std::string("fish_det_int8_qdq_balanced.onnx"));
+        EXPECT_EQ(v.resolved, petit::ModelPrecision::Int8);
+        EXPECT_FALSE(v.fell_back);
+        EXPECT_EQ(v.path, (res_fish_dir / "fish_det_int8_qdq_balanced.onnx").lexically_normal());
+    }
+
+    // 2) overrides 层同精度压过 resource 层
+    write_valid_onnx_stub(ov_fish_dir / "fish_det_int8_qdq_balanced.onnx");
+    {
+        const auto v = petit::resolve_model_variant(resolver, "detect/fishing", "fish_det", "int8");
+        EXPECT_EQ(v.filename, std::string("fish_det_int8_qdq_balanced.onnx"));
+        EXPECT_EQ(v.path, (ov_fish_dir / "fish_det_int8_qdq_balanced.onnx").lexically_normal());
+        EXPECT_FALSE(v.fell_back);
+    }
+
+    // 3) <stem>_int8.onnx 优先级高于 qdq_balanced
+    write_valid_onnx_stub(res_fish_dir / "fish_det_int8.onnx");
+    {
+        const auto v = petit::resolve_model_variant(resolver, "detect/fishing", "fish_det", "int8");
+        EXPECT_EQ(v.filename, std::string("fish_det_int8.onnx"));
+        EXPECT_FALSE(v.fell_back);
+    }
+
+    // 4) 请求不存在的 fp16 时优雅回退默认 fish_det.onnx
+    {
+        const auto v = petit::resolve_model_variant(resolver, "detect/fishing", "fish_det", "fp16");
+        EXPECT_EQ(v.filename, std::string("fish_det.onnx"));
+        EXPECT_EQ(v.resolved, petit::ModelPrecision::Fp32);
+        EXPECT_TRUE(v.fell_back);
+        EXPECT_EQ(v.fallback_reason, std::string("variant_missing"));
+    }
+
+    // 5) 损坏的 0 字节文件与非 ONNX 文本垃圾文件均被拒收并优雅回退基准 .onnx
+    write_text_file(ov_fish_dir / "fish_det_fp16.onnx", "");
+    write_text_file(ov_fish_dir / "fish_det_fp16_weights.onnx", "not_a_valid_onnx_model_file");
+    {
+        const auto v = petit::resolve_model_variant(resolver, "detect/fishing", "fish_det", "fp16");
+        EXPECT_EQ(v.filename, std::string("fish_det.onnx"));
+        EXPECT_EQ(v.resolved, petit::ModelPrecision::Fp32);
+        EXPECT_TRUE(v.fell_back);
+        EXPECT_TRUE(v.fallback_reason.rfind("variant_corrupt:", 0) == 0);
+    }
+
+    // 6) 若所有固定 int8 名均不存在，通配 <stem>_int8*.onnx 按 ASCII 字典序命中第一个合法文件
+    {
+        ScopedTempDir glob_tmp("variant_glob");
+        const fs::path g_res = glob_tmp.path / "resource";
+        const fs::path g_dir = g_res / "model/coastal";
+        write_valid_onnx_stub(g_dir / "coastal_seg.onnx");
+        write_valid_onnx_stub(g_dir / "coastal_seg_int8_zeta.onnx");
+        write_valid_onnx_stub(g_dir / "coastal_seg_int8_alpha.onnx");
+        petit::ResourceResolver g_resolver(g_res, fs::path{});
+        const auto v = petit::resolve_model_variant(g_resolver, "coastal", "coastal_seg", "int8");
+        EXPECT_EQ(v.filename, std::string("coastal_seg_int8_alpha.onnx"));
+        EXPECT_EQ(v.resolved, petit::ModelPrecision::Int8);
+        EXPECT_FALSE(v.fell_back);
+    }
+
+    // 7) ORT 运行期会话构建失败时，自动回退同模型默认合法 ONNX 并产出诊断警告
+    const fs::path repo_res = resolve_repo_resource_dir_ai_cfg();
+    const fs::path real_reticle = repo_res / "model/coastal/reticle_cls.onnx";
+    if (petit::OrtRuntime::instance().available() && fs::is_regular_file(real_reticle)) {
+        ScopedTempDir ort_tmp("ort_corrupt_fb");
+        const fs::path ov_dir = ort_tmp.path / "overrides";
+        // 带合法 protobuf 头但内部残缺，能通过魔数初筛但会被 OrtSession::load 拒收
+        write_valid_onnx_stub(ov_dir / "model/coastal/reticle_cls_int8.onnx");
+
+        petit::ResourceResolver ort_res(repo_res, ov_dir);
+        petit::CoastalAiBundle bundle;
+        petit::CoastalAiLoadOptions opts{};
+        opts.inference = petit::InferenceConfig::from_cores(8, 0);
+        opts.reticle_cls_precision = "int8";
+        std::vector<std::string> warnings;
+        EXPECT_TRUE(bundle.load_from_resolver_with_options(ort_res, opts, &warnings));
+        EXPECT_TRUE(bundle.reticle.ready());
+        EXPECT_EQ(bundle.load_report().reticle.filename, std::string("reticle_cls.onnx"));
+        EXPECT_EQ(bundle.load_report().reticle.resolved, petit::ModelPrecision::Fp32);
+        EXPECT_TRUE(bundle.load_report().reticle.fell_back);
+        EXPECT_EQ(bundle.load_report().reticle.fallback_reason, std::string("ort_load_failed"));
+        EXPECT_TRUE(!warnings.empty());
+    }
+}

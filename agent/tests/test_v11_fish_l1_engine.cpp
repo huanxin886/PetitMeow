@@ -994,3 +994,48 @@ PETIT_TEST(V11CoastalMicroRunnerMultiAngleVerifyUsesFishDetOnnxNotLegacy) {
     EXPECT_TRUE(frames.idx >= 4);
     EXPECT_EQ(legacy_spy.calls, 0);
 }
+
+// 7. 回归：单核预算（budget == 1，如 4/6/8 核设备 ≤20% 硬上限）禁止双模型并发，
+//    segment_and_detect_fish_parallel 必须自动改为串行（先 1 核 coastal_seg，再用本帧最新掩膜 1 核 fish_det）。
+PETIT_TEST(SegmentAndDetectFishSerialFallbackWhenBudgetOne) {
+    const fs::path repo_res = resolve_repo_resource_dir_v11();
+    const fs::path seg_model = repo_res / "model/coastal/coastal_seg.onnx";
+    const fs::path fish_model = repo_res / "model/detect/fishing/fish_det.onnx";
+    if (!petit::OrtRuntime::instance().available() ||
+        !fs::is_regular_file(seg_model) || !fs::is_regular_file(fish_model)) {
+        std::cout << "  [V11] ORT or models unavailable, skipping budget=1 serial fallback test\n";
+        return;
+    }
+
+    petit::ResourceResolver resolver(repo_res, fs::path{});
+    petit::CoastalAiBundle bundle;
+    petit::CoastalAiLoadOptions opts{};
+    // 模拟 8 核手机且外部试图请求 4 核：必须被硬封顶至 1 核并关闭并发门禁。
+    opts.inference = petit::InferenceConfig::from_cores(/*real_cores=*/8, /*configured=*/4);
+
+    EXPECT_TRUE(bundle.load_from_resolver_with_options(resolver, opts));
+    EXPECT_FALSE(bundle.allow_parallel());
+    EXPECT_EQ(bundle.load_report().inference.hard_cap_threads, 1);
+    EXPECT_EQ(bundle.load_report().inference.effective_budget(), 1);
+    EXPECT_TRUE(bundle.segmenter.ready());
+    EXPECT_TRUE(bundle.fish.ready());
+    EXPECT_EQ(bundle.segmenter.intra_threads(), 1);
+    EXPECT_EQ(bundle.fish.intra_threads(), 1);
+    if (bundle.reticle.ready()) {
+        EXPECT_EQ(bundle.reticle.intra_threads(), 1);
+    }
+
+    const petit::Image frame = make_coastal_fish_scene_1280x720({{900, 360}}, /*add_shore_dark_blotch=*/true, true);
+    petit::CoastalParallelOptions par_opts{};
+    par_opts.use_prev_mask_roi = true;
+    par_opts.skip_seg_when_cached = false;
+
+    const auto res = bundle.segment_and_detect_fish_parallel(frame.view(), nullptr, par_opts);
+    EXPECT_FALSE(res.ran_in_parallel);
+    EXPECT_FALSE(res.reused_cached_seg);
+    EXPECT_TRUE(res.seg.has_value());
+    EXPECT_TRUE(res.seg->from_onnx);
+    EXPECT_TRUE(!res.fish_boxes.empty());
+    EXPECT_TRUE(res.fish_search_roi.has_value());
+    EXPECT_TRUE(res.seg_ms > 0.0 && res.fish_ms > 0.0 && res.total_ms > 0.0);
+}

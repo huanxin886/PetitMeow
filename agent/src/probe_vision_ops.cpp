@@ -187,16 +187,18 @@ ProbeResponse handle_inspect_water_vision(const JsonValue& req,
 
     CoastalAiBundle coastal_ai;
     if (use_onnx) {
-        if (coastal_ai.load_from_resolver(resolver)) {
+        std::vector<std::string> ai_warnings;
+        if (coastal_ai.load_from_resolver_with_options(resolver, CoastalAiLoadOptions::from_env(), &ai_warnings)) {
             const auto& ort_rt = OrtRuntime::instance();
             std::cerr << "[petit-probe] CoastalAiBundle: ort="
                       << (ort_rt.available()
                               ? (ort_rt.version_string() + "/api" + std::to_string(ort_rt.api_version()))
                               : ("degraded:" + ort_rt.last_error()))
-                      << " reticle_cls=" << (coastal_ai.reticle.ready() ? "ready" : "absent")
-                      << " coastal_seg=" << (coastal_ai.segmenter.ready() ? "ready" : "absent")
-                      << " fish_det=" << (coastal_ai.fish.ready() ? "ready" : "absent")
+                      << " " << coastal_ai.load_report().format_diag_summary()
                       << '\n';
+        }
+        for (const auto& warn : ai_warnings) {
+            std::cerr << "[petit-probe] AI模型回退提示: " << warn << '\n';
         }
     }
     const CoastalSegmenterAI* seg_ai =
@@ -448,7 +450,8 @@ ProbeResponse handle_detect_game_state(const JsonValue& req,
                            : JsonValue(nullptr));
 
     CoastalAiBundle coastal_ai;
-    const bool ai_loaded = coastal_ai.load_from_resolver(resolver);
+    const bool ai_loaded =
+        coastal_ai.load_from_resolver_with_options(resolver, CoastalAiLoadOptions::from_env());
     const CoastalSegmenterAI* seg_ai =
         (ai_loaded && coastal_ai.segmenter.ready()) ? &coastal_ai.segmenter : nullptr;
     const FishDetectorOnnx* fish_ai =

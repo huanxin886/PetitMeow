@@ -279,6 +279,33 @@ std::optional<std::filesystem::path> ResourceResolver::resolve_model(std::string
     return resolve_first("model", "model", rel_path);
 }
 
+std::vector<std::filesystem::path> ResourceResolver::model_search_dirs(std::string_view rel_dir) const {
+    std::vector<std::filesystem::path> dirs;
+    if (!rel_dir.empty() && !is_safe_relative(rel_dir)) {
+        return dirs;
+    }
+    const std::filesystem::path rel(rel_dir);
+    auto push_if_dir = [&](const std::filesystem::path& base) {
+        if (base.empty()) {
+            return;
+        }
+        const auto dir = rel.empty()
+                             ? (base / "model").lexically_normal()
+                             : (base / "model" / rel).lexically_normal();
+        if (dir_exists(dir)) {
+            dirs.push_back(dir);
+        }
+    };
+
+    push_if_dir(overrides_root_);
+    for (auto it = overlay_roots_.rbegin(); it != overlay_roots_.rend(); ++it) {
+        push_if_dir(*it);
+    }
+    push_if_dir(resource_root_);
+    push_if_dir(fallback_root_);
+    return dirs;
+}
+
 std::optional<std::filesystem::path> ResourceResolver::resolve_profile(std::string_view rel_path) const {
     return resolve_first("profiles", "presets", rel_path);
 }

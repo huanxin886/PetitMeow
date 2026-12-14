@@ -583,31 +583,54 @@ struct AgentRuntime {
         }
 
         // MaaFramework NeuralNetworkDetect 相对 model/detect/ 解析路径，同时兼容旧 overrides/model/fishing/。
-        // 优先自动选择 M5 多类别模型 petit_multi_n.onnx，缺失时无缝回退 legacy fish_n_640.onnx。
-        const bool has_multi =
-            resolver.resolve_model("detect/fishing/petit_multi_n.onnx").has_value() ||
-            resolver.resolve_model("fishing/petit_multi_n.onnx").has_value();
-        const bool has_legacy =
-            resolver.resolve_model("detect/fishing/fish_n_640.onnx").has_value() ||
-            resolver.resolve_model("fishing/fish_n_640.onnx").has_value();
-        if (has_multi) {
+        // 优先自动选择 M5 多类别模型 petit_multi_n.onnx，缺失时无缝回退 legacy fish_n_640.onnx，均支持精度变体解析。
+        const auto legacy_pref = get_env_str("PETIT_MODEL_PRECISION_FISH_LEGACY", "auto");
+        auto resolve_legacy_fish = [&](std::string_view stem) -> petit::ResolvedModelVariant {
+            auto v = petit::resolve_model_variant(resolver, "detect/fishing", stem, legacy_pref);
+            if (v.path.empty()) {
+                v = petit::resolve_model_variant(resolver, "fishing", stem, legacy_pref);
+            }
+            return v;
+        };
+        const auto multi_variant = resolve_legacy_fish("petit_multi_n");
+        const auto legacy_variant =
+            multi_variant.path.empty() ? resolve_legacy_fish("fish_n_640") : petit::ResolvedModelVariant{};
+        std::string fish_model_filename;
+        if (!multi_variant.path.empty()) {
             fish_model_present = true;
             fish_model_is_multiclass = true;
-            fish_model_rel_path = "fishing/petit_multi_n.onnx";
-        } else if (has_legacy) {
+            fish_model_filename = multi_variant.filename;
+            fish_model_rel_path = "fishing/" + multi_variant.filename;
+            if (multi_variant.fell_back) {
+                log_diag("petit_multi_n 选定精度 " +
+                         std::string(petit::model_precision_to_string(multi_variant.requested)) +
+                         " 不可用(" + multi_variant.fallback_reason + ")，已回退 " + multi_variant.filename);
+            }
+        } else if (!legacy_variant.path.empty()) {
             fish_model_present = true;
             fish_model_is_multiclass = false;
-            fish_model_rel_path = "fishing/fish_n_640.onnx";
+            fish_model_filename = legacy_variant.filename;
+            fish_model_rel_path = "fishing/" + legacy_variant.filename;
+            if (legacy_variant.fell_back) {
+                log_diag("fish_n_640 选定精度 " +
+                         std::string(petit::model_precision_to_string(legacy_variant.requested)) +
+                         " 不可用(" + legacy_variant.fallback_reason + ")，已回退 " + legacy_variant.filename);
+            }
         } else {
             fish_model_present = false;
             fish_model_is_multiclass = false;
             fish_model_rel_path.clear();
         }
         const auto ort = petit::probe_onnxruntime_library("libonnxruntime.so");
-        (void)coastal_ai.load_from_resolver(resolver);
+        const auto ai_load_opts = petit::CoastalAiLoadOptions::from_env();
+        std::vector<std::string> ai_warnings;
+        (void)coastal_ai.load_from_resolver_with_options(resolver, ai_load_opts, &ai_warnings);
+        for (const auto& warn : ai_warnings) {
+            log_diag("AI模型回退提示: " + warn);
+        }
         const auto& ort_rt = petit::OrtRuntime::instance();
         const std::string fish_model_tag = fish_model_present
-            ? std::string(fish_model_is_multiclass ? "ready:petit_multi_n.onnx" : "ready:fish_n_640.onnx")
+            ? ("ready:" + fish_model_filename)
             : std::string("absent");
 
         const std::string res_bundle_tag = resolver.overlay_resource_roots().empty()
@@ -627,9 +650,7 @@ struct AgentRuntime {
                  (ort_rt.available()
                       ? (ort_rt.version_string() + "/api" + std::to_string(ort_rt.api_version()))
                       : ("degraded:" + ort_rt.last_error())) +
-                 " reticle_cls=" + (coastal_ai.reticle.ready() ? "ready" : "absent") +
-                 " coastal_seg=" + (coastal_ai.segmenter.ready() ? "ready" : "absent") +
-                 " fish_det=" + (coastal_ai.fish.ready() ? "ready" : "absent"));
+                 " " + coastal_ai.load_report().format_diag_summary());
     }
 };
 

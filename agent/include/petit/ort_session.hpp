@@ -1,13 +1,83 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace petit {
+
+// 模型精度变体档位（与 App 侧 ModelPrecision 枚举及环境变量值 100% 对齐）。
+enum class ModelPrecision {
+    Auto = 0,
+    Fp32 = 1,
+    Fp16 = 2,
+    Int8 = 3,
+};
+
+// 解析 "auto" / "fp32" / "fp16" / "int8"（大小写不敏感，去首尾空白；未知值回退 Auto）。
+ModelPrecision parse_model_precision(std::string_view text) noexcept;
+const char* model_precision_to_string(ModelPrecision precision) noexcept;
+
+// 解析 Linux sysfs CPU 编号范围列表（如 "0-7"、"0-3,4-7"、"0"），返回去重后的核数；格式非法或越界返回 nullopt。
+std::optional<int> parse_cpu_range_list(std::string_view text) noexcept;
+
+// 按 possible -> present -> cpu[0-9]+ 目录 -> fallback_hw_concurrency -> 1 逐级探测真实 CPU 总核数。
+int probe_real_cpu_cores_from_dir(const std::filesystem::path& sys_cpu_dir,
+                                  unsigned int fallback_hw_concurrency = 0) noexcept;
+
+// 探测当前设备真实物理/逻辑总 CPU 核数（不受 big.LITTLE 动态 offline 影响）。
+int probe_real_cpu_cores() noexcept;
+
+// 计算全进程 ORT 推理总线程硬上限：max(1, floor(real_cores * 0.20))。
+int compute_ort_hard_cap(int real_cores) noexcept;
+
+// 全进程 ORT 推理线程预算与防超配调度配置。
+// 严格不变量：任意时刻活跃推理总线程数 <= effective_budget() <= hard_cap_threads。
+struct InferenceConfig {
+    int real_cpu_cores = 1;     // 设备实测真实总核数
+    int configured_threads = 0; // <=0 表示自动取硬上限；>0 表示用户期望总并发线程预算
+    int hard_cap_threads = 1;   // max(1, (real_cpu_cores * 20) / 100)
+
+    static InferenceConfig from_cores(int real_cores, int configured = 0) noexcept;
+    // 读取 PETIT_ORT_THREADS 并结合真实核数计算硬封顶配置；real_cores_override > 0 仅用于单测注入。
+    static InferenceConfig from_env(int real_cores_override = 0) noexcept;
+
+    int effective_budget() const noexcept {
+        const int cap = std::max(1, hard_cap_threads);
+        if (configured_threads <= 0) {
+            return cap;
+        }
+        return std::clamp(configured_threads, 1, cap);
+    }
+
+    // 预算为 1 时强制串行，严禁双模型 std::async 并发突破 <=20% 核数硬上限。
+    bool allow_parallel_dual_model() const noexcept {
+        return effective_budget() >= 2;
+    }
+
+    // 双模型并行场景下 coastal_seg 分配核数：B=1 -> 1（串行）；B>=2 -> floor(B/2)。
+    int parallel_seg_threads() const noexcept {
+        const int b = effective_budget();
+        return (b >= 2) ? (b / 2) : 1;
+    }
+
+    // 双模型并行场景下 fish_det 分配核数：B=1 -> 1（串行）；B>=2 -> ceil(B/2)。
+    int parallel_fish_threads() const noexcept {
+        const int b = effective_budget();
+        return (b >= 2) ? (b - b / 2) : 1;
+    }
+
+    // 不与其它模型并发执行的单模型（如 reticle_cls）可独享完整预算。
+    int single_model_threads() const noexcept {
+        return effective_budget();
+    }
+};
 
 // 跨平台 ONNX Runtime C API (v17) 进程级动态加载单例。
 // 不在编译/链接期依赖 onnxruntime，库缺失时 available() 返回 false 优雅降级。

@@ -1,12 +1,18 @@
 #include "petit/coastal_ai.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <future>
 #include <numeric>
+#include <set>
+#include <system_error>
 #include <utility>
+
+#include "petit/ort_fish_engine.hpp"
 
 namespace petit {
 
@@ -956,43 +962,403 @@ std::vector<FishDetBox> FishDetectorOnnx::detect_with_ocean_mask(const ImageView
 }
 
 // ============================================================================
-// CoastalAiBundle
+// 模型精度变体解析与 CoastalAiBundle
 // ============================================================================
 
+namespace {
+
+constexpr std::uint64_t kMinValidOnnxBytes = 8u;
+
+std::string normalize_model_dir(std::string_view dir) {
+    std::string out(dir);
+    std::replace(out.begin(), out.end(), '\\', '/');
+    while (!out.empty() && out.front() == '/') {
+        out.erase(out.begin());
+    }
+    while (!out.empty() && out.back() == '/') {
+        out.pop_back();
+    }
+    return out;
+}
+
+std::string join_model_rel(const std::string& clean_dir, const std::string& filename) {
+    if (clean_dir.empty()) {
+        return filename;
+    }
+    return clean_dir + "/" + filename;
+}
+
+std::string to_ascii_lower(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (char ch : text) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+    return out;
+}
+
+bool is_valid_onnx_candidate_file(const std::filesystem::path& path) {
+    const OnnxModelDescriptor desc = inspect_onnx_model_descriptor(path);
+    return desc.exists && desc.size_bytes >= kMinValidOnnxBytes && desc.has_magic_ok;
+}
+
+std::vector<std::string> build_precision_candidates(const ResourceResolver& resolver,
+                                                    const std::string& clean_dir,
+                                                    std::string_view stem,
+                                                    ModelPrecision precision) {
+    const std::string s(stem);
+    std::vector<std::string> names;
+    switch (precision) {
+    case ModelPrecision::Fp32:
+    case ModelPrecision::Auto:
+        names.push_back(s + ".onnx");
+        names.push_back(s + "_fp32.onnx");
+        break;
+    case ModelPrecision::Fp16:
+        names.push_back(s + "_fp16.onnx");
+        names.push_back(s + "_fp16_weights.onnx");
+        break;
+    case ModelPrecision::Int8: {
+        names.push_back(s + "_int8.onnx");
+        names.push_back(s + "_int8_qdq_balanced.onnx");
+        names.push_back(s + "_int8_qdq_hiacc.onnx");
+        names.push_back(s + "_int8_qdq_fast.onnx");
+
+        // 动态补充其余 <stem>_int8*.onnx，按 ASCII 字典序稳定排列，避免不同文件系统枚举顺序漂移。
+        const std::string prefix_lower = to_ascii_lower(s + "_int8");
+        std::set<std::string> known_lower;
+        for (const auto& k : names) {
+            known_lower.insert(to_ascii_lower(k));
+        }
+        std::set<std::string> extra_names;
+        for (const auto& dir_path : resolver.model_search_dirs(clean_dir)) {
+            std::error_code ec;
+            for (const auto& entry : std::filesystem::directory_iterator(dir_path, ec)) {
+                if (ec) {
+                    break;
+                }
+                std::error_code f_ec;
+                if (!entry.is_regular_file(f_ec) || f_ec) {
+                    continue;
+                }
+                const std::string fname = entry.path().filename().string();
+                const std::string fname_lower = to_ascii_lower(fname);
+                if (fname_lower.size() > prefix_lower.size() + 5u &&
+                    fname_lower.rfind(prefix_lower, 0) == 0 &&
+                    fname_lower.compare(fname_lower.size() - 5u, 5u, ".onnx") == 0 &&
+                    known_lower.find(fname_lower) == known_lower.end()) {
+                    extra_names.insert(fname);
+                }
+            }
+        }
+        for (const auto& extra : extra_names) {
+            names.push_back(extra);
+        }
+        break;
+    }
+    }
+    return names;
+}
+
+bool try_pick_precision(const ResourceResolver& resolver,
+                        const std::string& clean_dir,
+                        std::string_view stem,
+                        ModelPrecision precision,
+                        ResolvedModelVariant& out,
+                        bool& saw_corrupt,
+                        std::string& corrupt_file) {
+    const auto candidates = build_precision_candidates(resolver, clean_dir, stem, precision);
+    for (const auto& fname : candidates) {
+        const std::string rel = join_model_rel(clean_dir, fname);
+        const auto resolved_path = resolver.resolve_model(rel);
+        if (!resolved_path.has_value()) {
+            continue;
+        }
+        if (is_valid_onnx_candidate_file(*resolved_path)) {
+            out.path = *resolved_path;
+            out.rel_path = rel;
+            out.filename = fname;
+            out.resolved = precision;
+            return true;
+        }
+        saw_corrupt = true;
+        if (corrupt_file.empty()) {
+            corrupt_file = fname;
+        }
+    }
+    return false;
+}
+
+std::string read_env_str_or_default(const char* key, const char* fallback) noexcept {
+    const char* v = std::getenv(key);
+    return (v != nullptr && v[0] != '\0') ? std::string(v) : std::string(fallback);
+}
+
+std::string format_model_status_tag(const CoastalAiModelLoadStatus& st) {
+    if (!st.ready) {
+        return "absent";
+    }
+    std::string tag = "ready:";
+    tag += st.filename.empty() ? "unknown" : st.filename;
+    tag += "(";
+    tag += model_precision_to_string(st.resolved);
+    tag += ",";
+    tag += std::to_string(st.intra_threads);
+    tag += "T";
+    if (st.fell_back) {
+        tag += ",fallback";
+    }
+    tag += ")";
+    return tag;
+}
+
+template <typename ModelT>
+bool load_single_model_with_fallback(ModelT& model,
+                                     const ResourceResolver& resolver,
+                                     const char* model_id,
+                                     std::string_view dir,
+                                     std::string_view stem,
+                                     std::string_view precision_pref,
+                                     int threads,
+                                     CoastalAiModelLoadStatus& out_status,
+                                     std::vector<std::string>* diag_warnings) {
+    out_status = {};
+    out_status.model_id = model_id;
+    out_status.requested = parse_model_precision(precision_pref);
+    out_status.intra_threads = std::max(1, threads);
+
+    const ResolvedModelVariant primary = resolve_model_variant(resolver, dir, stem, precision_pref);
+    if (primary.path.empty()) {
+        model.reset();
+        out_status.fell_back = primary.fell_back;
+        out_status.fallback_reason = primary.fallback_reason;
+        if (primary.fell_back && diag_warnings != nullptr) {
+            diag_warnings->push_back(std::string(model_id) + " 选定精度 " +
+                                     model_precision_to_string(out_status.requested) +
+                                     " 不可用(" + primary.fallback_reason + ")，且无可用默认模型");
+        }
+        return false;
+    }
+
+    if (primary.fell_back && diag_warnings != nullptr) {
+        diag_warnings->push_back(std::string(model_id) + " 选定精度 " +
+                                 model_precision_to_string(out_status.requested) +
+                                 " 不可用(" + primary.fallback_reason + ")，已回退 " + primary.filename);
+    }
+
+    std::string load_err;
+    if (model.load(primary.path, out_status.intra_threads, &load_err)) {
+        out_status.resolved = primary.resolved;
+        out_status.filename = primary.filename;
+        out_status.rel_path = primary.rel_path;
+        out_status.ready = true;
+        out_status.fell_back = primary.fell_back;
+        out_status.fallback_reason = primary.fallback_reason;
+        return true;
+    }
+
+    // 若所选变体在 ORT 会话构建期加载失败，尝试回退同模型默认 FP32 基准文件，避免整条推理链失效。
+    const ResolvedModelVariant default_variant = resolve_model_variant(resolver, dir, stem, "fp32");
+    if (!default_variant.path.empty() && default_variant.path != primary.path) {
+        std::string fb_err;
+        if (model.load(default_variant.path, out_status.intra_threads, &fb_err)) {
+            out_status.resolved = default_variant.resolved;
+            out_status.filename = default_variant.filename;
+            out_status.rel_path = default_variant.rel_path;
+            out_status.ready = true;
+            out_status.fell_back = true;
+            out_status.fallback_reason = "ort_load_failed";
+            out_status.load_error = load_err;
+            if (diag_warnings != nullptr) {
+                diag_warnings->push_back(std::string(model_id) + " 变体 " + primary.filename +
+                                         " 加载失败(" + load_err + ")，已回退默认 " + default_variant.filename);
+            }
+            return true;
+        }
+        load_err += "; fallback(" + default_variant.filename + "): " + fb_err;
+    }
+
+    model.reset();
+    out_status.resolved = primary.resolved;
+    out_status.filename = primary.filename;
+    out_status.rel_path = primary.rel_path;
+    out_status.fell_back = primary.fell_back;
+    out_status.fallback_reason = primary.fallback_reason;
+    out_status.load_error = load_err;
+    if (diag_warnings != nullptr) {
+        diag_warnings->push_back(std::string(model_id) + " 模型加载失败(" + primary.filename + "): " + load_err);
+    }
+    return false;
+}
+
+} // namespace
+
+ResolvedModelVariant resolve_model_variant(const ResourceResolver& resolver,
+                                           std::string_view dir,
+                                           std::string_view stem,
+                                           std::string_view precision_pref) {
+    ResolvedModelVariant out{};
+    out.requested = parse_model_precision(precision_pref);
+    if (stem.empty()) {
+        return out;
+    }
+
+    const std::string clean_dir = normalize_model_dir(dir);
+    bool saw_corrupt = false;
+    std::string corrupt_file;
+
+    if (out.requested == ModelPrecision::Int8 || out.requested == ModelPrecision::Fp16) {
+        if (try_pick_precision(resolver, clean_dir, stem, out.requested, out, saw_corrupt, corrupt_file)) {
+            return out;
+        }
+        out.fell_back = true;
+        out.fallback_reason = saw_corrupt
+                                  ? ("variant_corrupt:" + corrupt_file)
+                                  : std::string("variant_missing");
+
+        // 优先回退默认 FP32，再兜底另一可用精度。
+        const ModelPrecision other =
+            (out.requested == ModelPrecision::Int8) ? ModelPrecision::Fp16 : ModelPrecision::Int8;
+        bool ignored_corrupt = false;
+        std::string ignored_file;
+        if (try_pick_precision(resolver, clean_dir, stem, ModelPrecision::Fp32, out, ignored_corrupt, ignored_file)) {
+            return out;
+        }
+        (void)try_pick_precision(resolver, clean_dir, stem, other, out, ignored_corrupt, ignored_file);
+        return out;
+    }
+
+    // Auto / Fp32：默认优先 FP32 (<stem>.onnx > <stem>_fp32.onnx)，全部缺失时再按 fp16 -> int8 兜底。
+    if (try_pick_precision(resolver, clean_dir, stem, ModelPrecision::Fp32, out, saw_corrupt, corrupt_file)) {
+        return out;
+    }
+
+    const bool explicit_fp32 = (out.requested == ModelPrecision::Fp32);
+    bool ignored_corrupt = false;
+    std::string ignored_file;
+    if (try_pick_precision(resolver, clean_dir, stem, ModelPrecision::Fp16, out, ignored_corrupt, ignored_file) ||
+        try_pick_precision(resolver, clean_dir, stem, ModelPrecision::Int8, out, ignored_corrupt, ignored_file)) {
+        if (explicit_fp32) {
+            out.fell_back = true;
+            out.fallback_reason = saw_corrupt
+                                      ? ("variant_corrupt:" + corrupt_file)
+                                      : std::string("variant_missing");
+        }
+        return out;
+    }
+
+    if (saw_corrupt) {
+        out.fell_back = true;
+        out.fallback_reason = "variant_corrupt:" + corrupt_file;
+    }
+    return out;
+}
+
+CoastalAiLoadOptions CoastalAiLoadOptions::from_env(int real_cores_override) noexcept {
+    CoastalAiLoadOptions opts{};
+    opts.inference = InferenceConfig::from_env(real_cores_override);
+    opts.coastal_seg_precision = read_env_str_or_default("PETIT_MODEL_PRECISION_COASTAL_SEG", "auto");
+    opts.fish_det_precision = read_env_str_or_default("PETIT_MODEL_PRECISION_FISH_DET", "auto");
+    opts.reticle_cls_precision = read_env_str_or_default("PETIT_MODEL_PRECISION_RETICLE_CLS", "auto");
+    return opts;
+}
+
+std::string CoastalAiLoadReport::format_diag_summary() const {
+    return "real_cores=" + std::to_string(inference.real_cpu_cores) +
+           " hard_cap=" + std::to_string(inference.hard_cap_threads) +
+           " cfg_threads=" + std::to_string(inference.configured_threads) +
+           " budget=" + std::to_string(inference.effective_budget()) +
+           " mode=" + std::string(allow_parallel ? "parallel" : "serial") +
+           " reticle_cls=" + format_model_status_tag(reticle) +
+           " coastal_seg=" + format_model_status_tag(coastal_seg) +
+           " fish_det=" + format_model_status_tag(fish_det);
+}
+
 bool CoastalAiBundle::load_from_resolver(const ResourceResolver& resolver, int intra_threads) {
-    return load_from_resolver_split(resolver, intra_threads, intra_threads, intra_threads);
+    const int threads = std::max(1, intra_threads);
+    const bool loaded = load_from_resolver_split(resolver, threads, threads, threads);
+    allow_parallel_ = (threads >= 2);
+    load_report_.allow_parallel = allow_parallel_;
+    return loaded;
 }
 
 bool CoastalAiBundle::load_from_resolver_split(const ResourceResolver& resolver,
                                                int seg_threads,
                                                int fish_threads,
                                                int reticle_threads) {
+    const int safe_seg = std::max(1, seg_threads);
+    const int safe_fish = std::max(1, fish_threads);
+    const int safe_reticle = std::max(1, reticle_threads);
+
+    allow_parallel_ = true;
+    load_report_ = {};
+    load_report_.inference.real_cpu_cores = probe_real_cpu_cores();
+    load_report_.inference.hard_cap_threads = std::max(safe_seg + safe_fish, safe_reticle);
+    load_report_.inference.configured_threads = load_report_.inference.hard_cap_threads;
+    load_report_.allow_parallel = allow_parallel_;
+
     bool any_loaded = false;
-
-    if (const auto p = resolver.resolve_model("coastal/reticle_cls.onnx"); p.has_value()) {
-        if (reticle.load(*p, std::max(1, reticle_threads))) {
-            any_loaded = true;
-        }
-    } else {
-        reticle.reset();
+    if (load_single_model_with_fallback(
+            reticle, resolver, "reticle_cls", "coastal", "reticle_cls", "auto", safe_reticle, load_report_.reticle, nullptr)) {
+        any_loaded = true;
     }
-
-    if (const auto p = resolver.resolve_model("coastal/coastal_seg.onnx"); p.has_value()) {
-        if (segmenter.load(*p, std::max(1, seg_threads))) {
-            any_loaded = true;
-        }
-    } else {
-        segmenter.reset();
+    if (load_single_model_with_fallback(
+            segmenter, resolver, "coastal_seg", "coastal", "coastal_seg", "auto", safe_seg, load_report_.coastal_seg, nullptr)) {
+        any_loaded = true;
     }
-
-    if (const auto p = resolver.resolve_model("detect/fishing/fish_det.onnx"); p.has_value()) {
-        if (fish.load(*p, std::max(1, fish_threads))) {
-            any_loaded = true;
-        }
-    } else {
-        fish.reset();
+    if (load_single_model_with_fallback(
+            fish, resolver, "fish_det", "detect/fishing", "fish_det", "auto", safe_fish, load_report_.fish_det, nullptr)) {
+        any_loaded = true;
     }
+    return any_loaded;
+}
 
+bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& resolver,
+                                                      const CoastalAiLoadOptions& opts,
+                                                      std::vector<std::string>* diag_warnings) {
+    // 防御性归一化：即使调用方手工构造了超 cap 的 InferenceConfig，仍强制重算 hard_cap 守住 <=20% 红线。
+    const InferenceConfig safe_cfg =
+        InferenceConfig::from_cores(opts.inference.real_cpu_cores, opts.inference.configured_threads);
+
+    allow_parallel_ = safe_cfg.allow_parallel_dual_model();
+    load_report_ = {};
+    load_report_.inference = safe_cfg;
+    load_report_.allow_parallel = allow_parallel_;
+
+    bool any_loaded = false;
+    if (load_single_model_with_fallback(reticle,
+                                        resolver,
+                                        "reticle_cls",
+                                        "coastal",
+                                        "reticle_cls",
+                                        opts.reticle_cls_precision,
+                                        safe_cfg.single_model_threads(),
+                                        load_report_.reticle,
+                                        diag_warnings)) {
+        any_loaded = true;
+    }
+    if (load_single_model_with_fallback(segmenter,
+                                        resolver,
+                                        "coastal_seg",
+                                        "coastal",
+                                        "coastal_seg",
+                                        opts.coastal_seg_precision,
+                                        safe_cfg.parallel_seg_threads(),
+                                        load_report_.coastal_seg,
+                                        diag_warnings)) {
+        any_loaded = true;
+    }
+    if (load_single_model_with_fallback(fish,
+                                        resolver,
+                                        "fish_det",
+                                        "detect/fishing",
+                                        "fish_det",
+                                        opts.fish_det_precision,
+                                        safe_cfg.parallel_fish_threads(),
+                                        load_report_.fish_det,
+                                        diag_warnings)) {
+        any_loaded = true;
+    }
     return any_loaded;
 }
 
@@ -1075,8 +1441,9 @@ CoastalParallelResult CoastalAiBundle::segment_and_detect_fish_parallel(
         return {std::move(boxes), std::chrono::duration<double, std::milli>(ft1 - ft0).count()};
     };
 
-    if (can_seg && can_fish) {
-        // 场景 2：双模型真并行（独立工作线程跑 fish_det，当前线程同时跑 coastal_seg，各自使用独立 2 核 ORT 会话）。
+    if (can_seg && can_fish && allow_parallel_) {
+        // 场景 2a：双模型真并行（effective_budget >= 2）：独立工作线程跑 fish_det，当前线程同时跑 coastal_seg，
+        // 两者分配核数之和 floor(B/2) + ceil(B/2) == B <= hard_cap。
         auto fish_fut = std::async(std::launch::async, run_fish_task);
         const auto st0 = std::chrono::steady_clock::now();
         out.seg = segmenter.segment(bgr_frame, opts.seg_out_w, opts.seg_out_h, opts.ocean_thr, opts.pier_thr);
@@ -1090,6 +1457,41 @@ CoastalParallelResult CoastalAiBundle::segment_and_detect_fish_parallel(
                                   ? prev_roi
                                   : std::optional<Rect>(Rect{0, 0, bgr_frame.width(), bgr_frame.height()});
         out.ran_in_parallel = true;
+    } else if (can_seg && can_fish) {
+        // 场景 2b：单核硬上限（effective_budget == 1）禁止 std::async 并发，强制串行：
+        // 先 1 核跑 coastal_seg，完成后直接复用本帧最新海面与码头掩膜 1 核跑 fish_det，全程峰值活跃线程严格 = 1。
+        const auto st0 = std::chrono::steady_clock::now();
+        out.seg = segmenter.segment(bgr_frame, opts.seg_out_w, opts.seg_out_h, opts.ocean_thr, opts.pier_thr);
+        const auto st1 = std::chrono::steady_clock::now();
+        out.seg_ms = std::chrono::duration<double, std::milli>(st1 - st0).count();
+
+        const auto ft0 = std::chrono::steady_clock::now();
+        if (out.seg.has_value() && !out.seg->ocean_mask.empty() && out.seg->ocean_mask.channels() == 1) {
+            Rect used_roi{};
+            out.fish_boxes = fish.detect_with_ocean_mask(
+                bgr_frame,
+                out.seg->ocean_mask.view(),
+                out.seg->pier_mask.view(),
+                opts.conf_fish,
+                opts.conf_gold,
+                opts.nms_iou,
+                opts.fallback_full_frame_if_no_roi,
+                opts.roi_opts,
+                &used_roi);
+            if (!used_roi.empty()) {
+                out.fish_search_roi = used_roi;
+            }
+        } else {
+            auto [boxes, fms] = run_fish_task();
+            (void)fms;
+            out.fish_boxes = std::move(boxes);
+            out.fish_search_roi = prev_roi.has_value()
+                                      ? prev_roi
+                                      : std::optional<Rect>(Rect{0, 0, bgr_frame.width(), bgr_frame.height()});
+        }
+        const auto ft1 = std::chrono::steady_clock::now();
+        out.fish_ms = std::chrono::duration<double, std::milli>(ft1 - ft0).count();
+        out.ran_in_parallel = false;
     } else if (can_seg) {
         const auto st0 = std::chrono::steady_clock::now();
         out.seg = segmenter.segment(bgr_frame, opts.seg_out_w, opts.seg_out_h, opts.ocean_thr, opts.pier_thr);

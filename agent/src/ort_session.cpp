@@ -2,10 +2,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bitset>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 #ifdef _WIN32
@@ -683,6 +687,249 @@ bool OrtSession::run_float(const char* input_name,
         out_data.assign(float_ptr, float_ptr + out_elem_count);
     }
     return true;
+}
+
+namespace {
+
+std::string_view trim_ascii(std::string_view text) noexcept {
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())) != 0) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())) != 0) {
+        text.remove_suffix(1);
+    }
+    return text;
+}
+
+std::optional<int> parse_decimal_uint_bounded(std::string_view text, int max_val) noexcept {
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    int value = 0;
+    for (char ch : text) {
+        if (ch < '0' || ch > '9') {
+            return std::nullopt;
+        }
+        const int digit = ch - '0';
+        if (value > (max_val - digit) / 10) {
+            return std::nullopt;
+        }
+        value = value * 10 + digit;
+    }
+    return value;
+}
+
+std::optional<std::string> read_small_text_file(const std::filesystem::path& path) noexcept {
+    try {
+        std::error_code ec;
+        if (path.empty() || !std::filesystem::is_regular_file(path, ec) || ec) {
+            return std::nullopt;
+        }
+        std::ifstream ifs(path, std::ios::binary);
+        if (!ifs.is_open()) {
+            return std::nullopt;
+        }
+        char buf[1024] = {};
+        ifs.read(buf, sizeof(buf));
+        const std::streamsize n = ifs.gcount();
+        if (n <= 0) {
+            return std::nullopt;
+        }
+        return std::string(buf, static_cast<std::size_t>(n));
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+bool is_cpu_index_dir_name(std::string_view name) noexcept {
+    if (name.size() <= 3u || name.substr(0, 3) != "cpu") {
+        return false;
+    }
+    for (std::size_t i = 3u; i < name.size(); ++i) {
+        if (name[i] < '0' || name[i] > '9') {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+ModelPrecision parse_model_precision(std::string_view text) noexcept {
+    const std::string_view trimmed = trim_ascii(text);
+    if (trimmed.empty()) {
+        return ModelPrecision::Auto;
+    }
+    std::string lower;
+    lower.reserve(trimmed.size());
+    for (char ch : trimmed) {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+    if (lower == "fp32") {
+        return ModelPrecision::Fp32;
+    }
+    if (lower == "fp16") {
+        return ModelPrecision::Fp16;
+    }
+    if (lower == "int8") {
+        return ModelPrecision::Int8;
+    }
+    return ModelPrecision::Auto;
+}
+
+const char* model_precision_to_string(ModelPrecision precision) noexcept {
+    switch (precision) {
+    case ModelPrecision::Fp32: return "fp32";
+    case ModelPrecision::Fp16: return "fp16";
+    case ModelPrecision::Int8: return "int8";
+    case ModelPrecision::Auto:
+    default: return "auto";
+    }
+}
+
+std::optional<int> parse_cpu_range_list(std::string_view text) noexcept {
+    constexpr int kMaxSupportedCpuIndex = 255;
+    const std::string_view trimmed = trim_ascii(text);
+    if (trimmed.empty()) {
+        return std::nullopt;
+    }
+
+    std::bitset<256> seen{};
+    std::size_t pos = 0;
+    while (pos <= trimmed.size()) {
+        const std::size_t comma = trimmed.find(',', pos);
+        const std::string_view token = trim_ascii(
+            (comma == std::string_view::npos) ? trimmed.substr(pos) : trimmed.substr(pos, comma - pos));
+        if (token.empty()) {
+            return std::nullopt;
+        }
+
+        const std::size_t dash = token.find('-');
+        if (dash == std::string_view::npos) {
+            const auto cpu = parse_decimal_uint_bounded(token, kMaxSupportedCpuIndex);
+            if (!cpu.has_value()) {
+                return std::nullopt;
+            }
+            seen.set(static_cast<std::size_t>(*cpu));
+        } else {
+            if (token.find('-', dash + 1u) != std::string_view::npos) {
+                return std::nullopt;
+            }
+            const auto start = parse_decimal_uint_bounded(trim_ascii(token.substr(0, dash)), kMaxSupportedCpuIndex);
+            const auto end = parse_decimal_uint_bounded(trim_ascii(token.substr(dash + 1u)), kMaxSupportedCpuIndex);
+            if (!start.has_value() || !end.has_value() || *start > *end) {
+                return std::nullopt;
+            }
+            for (int i = *start; i <= *end; ++i) {
+                seen.set(static_cast<std::size_t>(i));
+            }
+        }
+
+        if (comma == std::string_view::npos) {
+            break;
+        }
+        pos = comma + 1u;
+    }
+
+    const std::size_t count = seen.count();
+    if (count == 0u || count > 256u) {
+        return std::nullopt;
+    }
+    return static_cast<int>(count);
+}
+
+int probe_real_cpu_cores_from_dir(const std::filesystem::path& sys_cpu_dir,
+                                  unsigned int fallback_hw_concurrency) noexcept {
+    if (!sys_cpu_dir.empty()) {
+        if (const auto possible = read_small_text_file(sys_cpu_dir / "possible"); possible.has_value()) {
+            if (const auto parsed = parse_cpu_range_list(*possible); parsed.has_value()) {
+                return *parsed;
+            }
+        }
+        if (const auto present = read_small_text_file(sys_cpu_dir / "present"); present.has_value()) {
+            if (const auto parsed = parse_cpu_range_list(*present); parsed.has_value()) {
+                return *parsed;
+            }
+        }
+        try {
+            std::error_code ec;
+            if (std::filesystem::is_directory(sys_cpu_dir, ec) && !ec) {
+                int cpu_dirs = 0;
+                for (const auto& entry : std::filesystem::directory_iterator(sys_cpu_dir, ec)) {
+                    if (ec) {
+                        break;
+                    }
+                    std::error_code dir_ec;
+                    if (!entry.is_directory(dir_ec) || dir_ec) {
+                        continue;
+                    }
+                    const std::string name = entry.path().filename().string();
+                    if (is_cpu_index_dir_name(name)) {
+                        ++cpu_dirs;
+                        if (cpu_dirs > 256) {
+                            cpu_dirs = 0;
+                            break;
+                        }
+                    }
+                }
+                if (cpu_dirs >= 1 && cpu_dirs <= 256) {
+                    return cpu_dirs;
+                }
+            }
+        } catch (...) {
+            // 权限受限时安全跳过目录枚举，走 hardware_concurrency() 回退。
+        }
+    }
+
+    const unsigned int hw =
+        (fallback_hw_concurrency > 0u) ? fallback_hw_concurrency : std::thread::hardware_concurrency();
+    return static_cast<int>(std::max(1u, hw));
+}
+
+int probe_real_cpu_cores() noexcept {
+#ifdef _WIN32
+    return static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+#else
+    return probe_real_cpu_cores_from_dir(std::filesystem::path("/sys/devices/system/cpu"),
+                                         std::thread::hardware_concurrency());
+#endif
+}
+
+int compute_ort_hard_cap(int real_cores) noexcept {
+    const int safe_cores = std::max(1, real_cores);
+    return static_cast<int>(std::max<std::int64_t>(1, (static_cast<std::int64_t>(safe_cores) * 20) / 100));
+}
+
+InferenceConfig InferenceConfig::from_cores(int real_cores, int configured) noexcept {
+    InferenceConfig cfg{};
+    cfg.real_cpu_cores = std::max(1, real_cores);
+    cfg.hard_cap_threads = compute_ort_hard_cap(cfg.real_cpu_cores);
+    cfg.configured_threads = (configured > 0) ? configured : 0;
+    return cfg;
+}
+
+InferenceConfig InferenceConfig::from_env(int real_cores_override) noexcept {
+    const int real_cores = (real_cores_override > 0) ? real_cores_override : probe_real_cpu_cores();
+    int configured = 0;
+    if (const char* env_threads = std::getenv("PETIT_ORT_THREADS"); env_threads != nullptr && env_threads[0] != '\0') {
+        const std::string_view trimmed = trim_ascii(env_threads);
+        if (const auto parsed = parse_decimal_uint_bounded(trimmed, 1024); parsed.has_value()) {
+            configured = *parsed;
+        } else if (!trimmed.empty() && trimmed.front() >= '0' && trimmed.front() <= '9') {
+            // 全为数字但超出 1024 上界时视作超大请求值，交由 effective_budget() 钳位至 hard_cap。
+            bool all_digits = true;
+            for (char ch : trimmed) {
+                if (ch < '0' || ch > '9') {
+                    all_digits = false;
+                    break;
+                }
+            }
+            if (all_digits) {
+                configured = 1024;
+            }
+        }
+    }
+    return InferenceConfig::from_cores(real_cores, configured);
 }
 
 } // namespace petit

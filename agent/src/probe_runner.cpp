@@ -681,6 +681,11 @@ JsonValue build_coastal_ai_status_json(const CoastalAiBundle& bundle) {
     status.set("reticle_cls", bundle.reticle.ready());
     status.set("coastal_seg", bundle.segmenter.ready());
     status.set("fish_det", bundle.fish.ready());
+    const auto& rep = bundle.load_report();
+    status.set("real_cpu_cores", rep.inference.real_cpu_cores);
+    status.set("hard_cap_threads", rep.inference.hard_cap_threads);
+    status.set("effective_budget_threads", rep.inference.effective_budget());
+    status.set("allow_parallel", rep.allow_parallel);
     return status;
 }
 
@@ -690,9 +695,7 @@ void log_coastal_ai_status_stderr(const CoastalAiBundle& bundle) {
               << (ort_rt.available()
                       ? (ort_rt.version_string() + "/api" + std::to_string(ort_rt.api_version()))
                       : ("degraded:" + ort_rt.last_error()))
-              << " reticle_cls=" << (bundle.reticle.ready() ? "ready" : "absent")
-              << " coastal_seg=" << (bundle.segmenter.ready() ? "ready" : "absent")
-              << " fish_det=" << (bundle.fish.ready() ? "ready" : "absent")
+              << " " << bundle.load_report().format_diag_summary()
               << '\n';
 }
 
@@ -710,7 +713,11 @@ ProbeResponse handle_inspect_coastal_ai(const JsonValue& req,
                                         const ResourceResolver& resolver,
                                         const ProbeOptions& opts) {
     CoastalAiBundle bundle;
-    (void)bundle.load_from_resolver(resolver);
+    std::vector<std::string> ai_warnings;
+    (void)bundle.load_from_resolver_with_options(resolver, CoastalAiLoadOptions::from_env(), &ai_warnings);
+    for (const auto& warn : ai_warnings) {
+        std::cerr << "[petit-probe] AI模型回退提示: " << warn << '\n';
+    }
     log_coastal_ai_status_stderr(bundle);
 
     VisionBundle vision;
