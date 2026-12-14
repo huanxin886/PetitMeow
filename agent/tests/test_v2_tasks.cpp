@@ -6048,3 +6048,128 @@ PETIT_TEST(Astra0226PrivacyPolicyGuardNeverClicksAgreeOrDisagree) {
         EXPECT_EQ(touch_be.clicks.size(), std::size_t{0});
     }
 }
+
+// 02-17：删除已读飞件在 450ms 等待后必须复查 should_stop()、核验删除确认弹窗主题，且停止后禁止再发关窗点击。
+PETIT_TEST(Astra0217DeleteReadMailRespectsStopAndDialogVerification) {
+    petit::CoordMapper mapper(1280, 720);
+
+    // (a) 点「删除已读」后 450ms 睡眠期间收到停止信号：禁止点确认、禁止结尾关窗，返回 ok=false。
+    {
+        bool stop_flag = false;
+        bool delete_clicked = false;
+        class StopOnSleepClock final : public petit::IClock {
+        public:
+            double t = 100.0;
+            bool* stop = nullptr;
+            bool* del_clicked = nullptr;
+            double now_s() const override { return t; }
+            void sleep_s(double s) override {
+                if (s > 0.0) t += s;
+                if (del_clicked && *del_clicked && stop) *stop = true;
+            }
+        } clock;
+        clock.stop = &stop_flag;
+        clock.del_clicked = &delete_clicked;
+
+        class MailTouch final : public petit::ITouchBackend {
+        public:
+            bool* del_clicked = nullptr;
+            int confirm_clicks = 0;
+            int close_clicks = 0;
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                if (x >= 20 && x <= 260 && y >= 615 && y <= 695) *del_clicked = true;
+                else if (x >= 560 && x <= 720 && y >= 420 && y <= 520) ++confirm_clicks;
+                else if (x >= 1160 && y <= 100) ++close_clicks;
+                return true;
+            }
+        } touch_be;
+        touch_be.del_clicked = &delete_clicked;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptFrameSource frames{[](int) { return blank_frame(); }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            std::vector<petit::OcrHit> out;
+            if (roi_overlaps(roi, {20, 10, 300, 80})) out.push_back({"飞件箱", {80, 30, 100, 30}, 0.99});
+            if (roi_overlaps(roi, {20, 615, 240, 80})) out.push_back({"删除已读", {60, 640, 120, 32}, 0.99});
+            if (delete_clicked && roi_overlaps(roi, {320, 180, 640, 400})) {
+                out.push_back({"是否删除全部已读飞件", {440, 260, 320, 32}, 0.99});
+                out.push_back({"确认", {600, 450, 90, 36}, 0.99});
+            }
+            return out;
+        }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.is_stopping = [&]() { return stop_flag; };
+
+        petit::ClaimMailConfig cfg{};
+        cfg.delete_read_mail = true;
+        const auto res = petit::run_claim_mail(ctx, cfg);
+        EXPECT_TRUE(delete_clicked);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(touch_be.confirm_clicks, 0);
+        EXPECT_EQ(touch_be.close_clicks, 0);
+    }
+
+    // (b) 450ms 后弹出无关系统弹窗（无删除/已读/邮件/飞件主题）：绝不误点「确定」；
+    //     替换为真实删除确认弹窗后准确点击「确认」。
+    for (const bool real_delete_dialog : {false, true}) {
+        FakeClock clock;
+        bool delete_clicked = false;
+        int confirm_clicks = 0;
+        class MailDialogTouch final : public petit::ITouchBackend {
+        public:
+            bool* del_clicked = nullptr;
+            int* confirm_cnt = nullptr;
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                if (x >= 20 && x <= 260 && y >= 615 && y <= 695) *del_clicked = true;
+                else if (x >= 560 && x <= 720 && y >= 420 && y <= 520) ++(*confirm_cnt);
+                return true;
+            }
+        } touch_be;
+        touch_be.del_clicked = &delete_clicked;
+        touch_be.confirm_cnt = &confirm_clicks;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptFrameSource frames{[](int) { return blank_frame(); }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            std::vector<petit::OcrHit> out;
+            if (roi_overlaps(roi, {20, 10, 300, 80})) out.push_back({"飞件箱", {80, 30, 100, 30}, 0.99});
+            if (roi_overlaps(roi, {20, 615, 240, 80})) out.push_back({"删除已读", {60, 640, 120, 32}, 0.99});
+            if (delete_clicked && roi_overlaps(roi, {320, 180, 640, 400})) {
+                if (real_delete_dialog) {
+                    out.push_back({"确认删除已读飞件吗", {440, 260, 320, 32}, 0.99});
+                } else {
+                    out.push_back({"系统网络波动提示", {440, 260, 320, 32}, 0.99});
+                }
+                out.push_back({"确认", {600, 450, 90, 36}, 0.99});
+            }
+            return out;
+        }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::ClaimMailConfig cfg{};
+        cfg.delete_read_mail = true;
+        const auto res = petit::run_claim_mail(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        if (real_delete_dialog) {
+            EXPECT_TRUE(confirm_clicks >= 1);
+        } else {
+            EXPECT_EQ(confirm_clicks, 0);
+        }
+    }
+}

@@ -201,17 +201,38 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
 
         if (cfg.delete_read_mail && !ctx.should_stop()) {
             auto dc = ctx.frames->capture();
-            if (dc.ok()) {
+            if (dc.ok() && !ctx.should_stop()) {
                 const auto dh = detail::find_ocr_roi(ctx, dc.value.view(), del_roi, {"删除已读"});
-                if (dh.has_value()) {
+                if (dh.has_value() && !ctx.should_stop()) {
                     detail::click_hit_or(ctx, dh, detail::map_pt_720(*ctx.mapper, 125, 661));
                     ctx.clock->sleep_s(0.45);
-                    auto cc = ctx.frames->capture();
-                    if (cc.ok()) {
-                        const auto ok_btn = detail::find_ocr_roi(ctx, cc.value.view(), confirm_roi, {"确认", "确定"});
-                        if (ok_btn.has_value()) {
-                            detail::click_hit_or(ctx, ok_btn, confirm_roi.center());
-                            ctx.clock->sleep_s(0.45);
+                    if (!ctx.should_stop()) {
+                        auto cc = ctx.frames->capture();
+                        if (cc.ok() && !ctx.should_stop()) {
+                            const Rect del_dlg_roi = detail::map_720(*ctx.mapper, 320, 180, 640, 400);
+                            const bool is_delete_confirm =
+                                detail::find_ocr_roi(ctx, cc.value.view(), del_dlg_roi,
+                                                     {"删除", "已读", "飞件", "邮件"})
+                                    .has_value();
+                            const auto confirm_hits = detail::ocr_roi(ctx, cc.value.view(), confirm_roi);
+                            auto ok_btn = detail::find_ocr_any(confirm_hits, {"确认", "确定"}, /*exact=*/true);
+                            if (!ok_btn.has_value()) {
+                                // 兼容带轻微标点/空格的确认按钮，但排除长标题（如「确认删除已读飞件吗」）。
+                                for (const auto& h : confirm_hits) {
+                                    if (!h.box.empty() && h.text.size() <= 12u &&
+                                        (h.text.find("确认") != std::string::npos ||
+                                         h.text.find("确定") != std::string::npos)) {
+                                        ok_btn = h;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (is_delete_confirm && ok_btn.has_value() && !ok_btn->box.empty() &&
+                                !ctx.should_stop()) {
+                                const Point cpt = ok_btn->box.center();
+                                (void)ctx.touch->click(cpt.x, cpt.y);
+                                ctx.clock->sleep_s(0.45);
+                            }
                         }
                     }
                 }
@@ -219,9 +240,11 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
         }
     }
 
-    if (auto endc = ctx.frames->capture(); endc.ok() && in_mail(endc.value.view())) {
-        detail::click_close_x_or_fallback(ctx, endc.value.view());
-        ctx.clock->sleep_s(0.4);
+    if (!ctx.should_stop()) {
+        if (auto endc = ctx.frames->capture(); endc.ok() && !ctx.should_stop() && in_mail(endc.value.view())) {
+            detail::click_close_x_or_fallback(ctx, endc.value.view());
+            ctx.clock->sleep_s(0.4);
+        }
     }
     if (ctx.should_stop()) {
         res.ok = false;
