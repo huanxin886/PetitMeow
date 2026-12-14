@@ -25,12 +25,14 @@ object AppShutdownCoordinator {
     const val DEFAULT_CRASH_TIMEOUT_MS: Long = 1_500L
 
     private const val MIN_TIMEOUT_MS: Long = 100L
+    private const val MIN_FGS_STOP_BUDGET_MS: Long = 50L
     private const val STEP_WEIGHT_RUNNER: Int = 25
-    private const val STEP_WEIGHT_MCP: Int = 25
+    private const val STEP_WEIGHT_MCP: Int = 20
     private const val STEP_WEIGHT_REMOTE: Int = 35
     private const val STEP_WEIGHT_OVERLAYS: Int = 15
+    private const val STEP_WEIGHT_FGS: Int = 5
     private const val STEP_WEIGHT_TOTAL: Int =
-        STEP_WEIGHT_RUNNER + STEP_WEIGHT_MCP + STEP_WEIGHT_REMOTE + STEP_WEIGHT_OVERLAYS
+        STEP_WEIGHT_RUNNER + STEP_WEIGHT_MCP + STEP_WEIGHT_REMOTE + STEP_WEIGHT_OVERLAYS + STEP_WEIGHT_FGS
 
     /**
      * 运行期组件停机句柄集合；测试可通过 [resetForTest] 注入替身（含无副作用 [exitAction]）。
@@ -80,14 +82,21 @@ object AppShutdownCoordinator {
         Timber.i("AppShutdownCoordinator: starting task-removed shutdown (reason=%s, timeoutMs=%d)", reason, timeoutMs)
         val hooks = hooksRef.get()
         val totalBudgetMs = timeoutMs.coerceAtLeast(MIN_TIMEOUT_MS)
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(totalBudgetMs)
         val worker = Thread({
             try {
-                executeTaskRemovedPipeline(hooks, totalBudgetMs)
+                executeTaskRemovedPipeline(hooks, totalBudgetMs, deadlineNanos)
             } catch (t: Throwable) {
                 Timber.w(t, "AppShutdownCoordinator: unexpected error in task-removed shutdown")
             } finally {
-                runCatching { hooks.stopForegroundServices() }
-                    .onFailure { Timber.w(it, "AppShutdownCoordinator: stopForegroundServices failed") }
+                // Always trigger FGS stop with a bounded minimum window even if earlier steps exhausted totalBudgetMs.
+                runStepBoundedAlways(
+                    name = "stop-fgs",
+                    budgetMs = remainingMs(deadlineNanos),
+                    minBudgetMs = MIN_FGS_STOP_BUDGET_MS,
+                ) {
+                    hooks.stopForegroundServices()
+                }
                 runCatching { hooks.exitAction() }
                     .onFailure { Timber.w(it, "AppShutdownCoordinator: exitAction failed") }
             }
@@ -134,14 +143,12 @@ object AppShutdownCoordinator {
         }
     }
 
-    private fun executeTaskRemovedPipeline(hooks: RuntimeHooks, totalBudgetMs: Long) {
-        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(totalBudgetMs)
-
-        // 为后续步骤保留按权重计算的保底配额：任一步卡死时不会饿死后面的 MCP 停服或特权销毁
+    private fun executeTaskRemovedPipeline(hooks: RuntimeHooks, totalBudgetMs: Long, deadlineNanos: Long) {
+        // Reserve weighted budget for downstream steps including FGS stop so a hanging step cannot starve later steps.
         val runnerBudget = stepBudgetMs(
             deadlineNanos = deadlineNanos,
             totalBudgetMs = totalBudgetMs,
-            futureWeight = STEP_WEIGHT_MCP + STEP_WEIGHT_REMOTE + STEP_WEIGHT_OVERLAYS,
+            futureWeight = STEP_WEIGHT_MCP + STEP_WEIGHT_REMOTE + STEP_WEIGHT_OVERLAYS + STEP_WEIGHT_FGS,
         )
         runStepBounded("stop-runner", runnerBudget) {
             hooks.stopRunner()
@@ -150,7 +157,7 @@ object AppShutdownCoordinator {
         val mcpBudget = stepBudgetMs(
             deadlineNanos = deadlineNanos,
             totalBudgetMs = totalBudgetMs,
-            futureWeight = STEP_WEIGHT_REMOTE + STEP_WEIGHT_OVERLAYS,
+            futureWeight = STEP_WEIGHT_REMOTE + STEP_WEIGHT_OVERLAYS + STEP_WEIGHT_FGS,
         )
         runStepBounded("stop-mcp", mcpBudget) {
             hooks.stopMcpRuntime()
@@ -159,7 +166,7 @@ object AppShutdownCoordinator {
         val remoteBudget = stepBudgetMs(
             deadlineNanos = deadlineNanos,
             totalBudgetMs = totalBudgetMs,
-            futureWeight = STEP_WEIGHT_OVERLAYS,
+            futureWeight = STEP_WEIGHT_OVERLAYS + STEP_WEIGHT_FGS,
         )
         runStepBounded("shutdown-remote", remoteBudget) {
             hooks.shutdownRemote(remoteBudget)
@@ -168,7 +175,7 @@ object AppShutdownCoordinator {
         val overlayBudget = stepBudgetMs(
             deadlineNanos = deadlineNanos,
             totalBudgetMs = totalBudgetMs,
-            futureWeight = 0,
+            futureWeight = STEP_WEIGHT_FGS,
         )
         runStepBounded("stop-overlays", overlayBudget) {
             hooks.stopOverlaysAndNotifications()
@@ -211,6 +218,15 @@ object AppShutdownCoordinator {
         runCatching { stepThread.join(budgetMs) }
         if (stepThread.isAlive) {
             Timber.w("AppShutdownCoordinator: step %s exceeded %dms budget, moving on", name, budgetMs)
+        }
+    }
+
+    private fun runStepBoundedAlways(name: String, budgetMs: Long, minBudgetMs: Long, block: () -> Unit) {
+        val effectiveBudgetMs = budgetMs.coerceAtLeast(minBudgetMs)
+        val stepThread = spawnDaemonStep(name, block)
+        runCatching { stepThread.join(effectiveBudgetMs) }
+        if (stepThread.isAlive) {
+            Timber.w("AppShutdownCoordinator: step %s exceeded %dms budget, moving on", name, effectiveBudgetMs)
         }
     }
 

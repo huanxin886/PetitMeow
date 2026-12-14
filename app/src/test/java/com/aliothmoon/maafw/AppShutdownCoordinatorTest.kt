@@ -321,6 +321,71 @@ class AppShutdownCoordinatorTest {
         assertTrue(AppShutdownCoordinator.awaitTaskRemovedForTest(2_000L))
     }
 
+    @Test
+    fun taskRemovedAlwaysStopsForegroundServicesEvenWhenEarlierStepsExhaustBudget() {
+        val events = CopyOnWriteArrayList<String>()
+        val blocker = CountDownLatch(1)
+        val fgsCalled = CountDownLatch(1)
+        val exited = CountDownLatch(1)
+
+        AppShutdownCoordinator.resetForTest(
+            AppShutdownCoordinator.RuntimeHooks(
+                stopRunner = { blocker.await(5, TimeUnit.SECONDS) },
+                stopMcpRuntime = { blocker.await(5, TimeUnit.SECONDS) },
+                shutdownRemote = { _ -> blocker.await(5, TimeUnit.SECONDS) },
+                stopOverlaysAndNotifications = { blocker.await(5, TimeUnit.SECONDS) },
+                stopForegroundServices = {
+                    events += "stop_fgs"
+                    fgsCalled.countDown()
+                },
+                exitAction = {
+                    events += "exit"
+                    exited.countDown()
+                },
+            ),
+        )
+
+        try {
+            // Minimum 100ms budget is completely consumed by the 4 hanging prior steps.
+            AppShutdownCoordinator.shutdownForTaskRemoved("exhausted_budget_fgs_test", timeoutMs = 100L)
+            assertTrue("stopForegroundServices must still execute when budget is exhausted", fgsCalled.await(2_000L, TimeUnit.MILLISECONDS))
+            assertTrue("exitAction must still execute", exited.await(2_000L, TimeUnit.MILLISECONDS))
+            assertTrue(AppShutdownCoordinator.awaitTaskRemovedForTest(2_000L))
+            assertEquals(listOf("stop_fgs", "exit"), events.toList())
+        } finally {
+            blocker.countDown()
+        }
+    }
+
+    @Test
+    fun taskRemovedBoundsHangingStopForegroundServicesAndStillExits() {
+        val fgsBlocker = CountDownLatch(1)
+        val fgsEntered = CountDownLatch(1)
+        val exited = CountDownLatch(1)
+
+        AppShutdownCoordinator.resetForTest(
+            AppShutdownCoordinator.RuntimeHooks(
+                stopForegroundServices = {
+                    fgsEntered.countDown()
+                    fgsBlocker.await(10, TimeUnit.SECONDS)
+                },
+                exitAction = { exited.countDown() },
+            ),
+        )
+
+        val startNanos = System.nanoTime()
+        try {
+            AppShutdownCoordinator.shutdownForTaskRemoved("hanging_fgs_test", timeoutMs = 150L)
+            assertTrue(fgsEntered.await(1_000L, TimeUnit.MILLISECONDS))
+            assertTrue("exitAction must run even when stopForegroundServices hangs", exited.await(1_500L, TimeUnit.MILLISECONDS))
+            assertTrue(AppShutdownCoordinator.awaitTaskRemovedForTest(1_500L))
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
+            assertTrue("Hanging stopForegroundServices must remain bounded, elapsed=${elapsedMs}ms", elapsedMs < 1_000L)
+        } finally {
+            fgsBlocker.countDown()
+        }
+    }
+
     private class InMemoryPrefs : SharedPreferences {
         private val map = linkedMapOf<String, Any?>()
 
