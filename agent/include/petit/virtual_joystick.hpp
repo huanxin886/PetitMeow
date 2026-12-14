@@ -77,14 +77,39 @@ struct CruiseControlOptions {
     bool sprint_requested = false;
 };
 
-// 连续镜头指平滑动参数：底层强制钳位保留 25ms 起手、20ms 尾驻留、120ms 段间保护。
+// Issue #10 恒定像素速度转镜与 DPI 补偿默认转向灵敏度（基于 720P@240dpi / 1080P@280dpi 108 笔真机标定）：
+// - 物理速度硬封顶 <= 650 px/s（远低于实测 ~800-880 px/s Fling Boost 拐点）；
+// - 720P 巡航 480 px720/s (480 px/s)，1080P 巡航 420 px720/s (630 px/s)；
+// - DPI 补偿斜率在 720P@240dpi 对齐 0.215 deg/px720，1080P@280dpi 对齐 0.264 deg/px720。
+inline constexpr double kCameraBaseDegPerPx720 = 0.215;
+inline constexpr double kCameraCruiseSpeed720 = 480.0;
+inline constexpr double kCameraCruiseMaxPhysSpeedPxS = 630.0;
+inline constexpr double kCameraHardMaxPhysSpeedPxS = 650.0;
+inline constexpr double kCameraMinMoveDurS = 0.015;
+inline constexpr double kCameraTickIntervalS = 0.016;
+
+// 未知 DPI 时按分辨率高度兜底：<=800 -> 240，<=1200 -> 280，否则 320。
+int fallback_display_dpi_for_height(int height) noexcept;
+
+// 解析当前显示 DPI：显式参数 > 环境变量 PETIT_DISPLAY_DPI > 分辨率高度兜底。
+int resolve_display_dpi(int frame_height, int explicit_dpi = 0) noexcept;
+
+// DPI 补偿默认水平转镜灵敏度（deg / 720p px），优先读取显式 DPI 或 PETIT_DISPLAY_DPI。
+double default_deg_per_camera_px720(int height, int dpi = 0) noexcept;
+
+// 计算给定缩放比 scale (= H / 720) 下的恒定像素巡航速度（px720/s），确保物理速度 <= 650 px/s。
+double camera_cruise_speed_px720_s(double scale) noexcept;
+
+// 连续镜头指平滑动参数：底层强制钳位保留 25ms 起手、20ms 尾驻留与 120ms 段间保护。
+// 注：slew_camera 用于 R6-R20 海岸巡逻闭环连续追正（持指不抬指），保持默认 1200 px720/s 不破坏既有巡逻控制律；
+// 离散开环转镜 drag_camera 严格按物理速度硬封顶 <= 650 px/s 恒速执行。
 struct CameraSlewConfig {
     double start_dwell_s = 0.025;
     double end_dwell_s = 0.020;
     double segment_gap_s = 0.120;
-    double max_yaw_rate_px720_s = 1100.0;
+    double max_yaw_rate_px720_s = 1200.0;
     double max_yaw_accel_px720_s2 = 4200.0;
-    double deg_per_px_720 = 0.24;
+    double deg_per_px_720 = 0.0; // <= 0 时自动使用 DPI 补偿默认斜率或在线标定值
     double safe_margin_px_720 = 28.0;
 };
 
@@ -155,7 +180,7 @@ public:
     static constexpr double kCameraEndDwellS = 0.020;   // 20ms 尾驻留
     static constexpr double kCameraSegmentGapS = 0.120; // 120ms 段间保护
     static constexpr double kMoveStartDwellS = 0.018;   // 18ms 左摇杆落指驻留，避免 0ms down+move 被吞
-    static constexpr double kCameraDegPerPx720 = 0.24;
+    static constexpr double kCameraDegPerPx720 = kCameraBaseDegPerPx720;
     static constexpr double kMaxCameraSegDx720 = 220.0;
     static constexpr double kMaxCameraSegDy720 = 130.0;
 

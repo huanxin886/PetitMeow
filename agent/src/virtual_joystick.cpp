@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <utility>
 
 #include "petit/tasks.hpp"
@@ -183,6 +185,53 @@ bool eval_sprint_core_compat_at(const ImageView& frame_bgr, int cx, int cy, doub
 }
 
 } // namespace
+
+int fallback_display_dpi_for_height(int height) noexcept {
+    if (height <= 0 || height <= 800) {
+        return 240;
+    }
+    if (height <= 1200) {
+        return 280;
+    }
+    return 320;
+}
+
+int resolve_display_dpi(int frame_height, int explicit_dpi) noexcept {
+    if (explicit_dpi > 0) {
+        return std::clamp(explicit_dpi, 80, 1200);
+    }
+    if (const char* env_dpi = std::getenv("PETIT_DISPLAY_DPI"); env_dpi != nullptr && env_dpi[0] != '\0') {
+        std::string_view sv(env_dpi);
+        while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
+            sv.remove_prefix(1);
+        }
+        while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
+            sv.remove_suffix(1);
+        }
+        int parsed = 0;
+        const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), parsed);
+        if (ec == std::errc{} && ptr == sv.data() + sv.size() && parsed >= 80 && parsed <= 1200) {
+            return parsed;
+        }
+    }
+    return fallback_display_dpi_for_height(frame_height);
+}
+
+double default_deg_per_camera_px720(int height, int dpi) noexcept {
+    const int eff_h = (height > 0) ? height : 720;
+    const int eff_dpi = resolve_display_dpi(eff_h, dpi);
+    // 实测物理英寸缩放主导，施加连续阻尼指数 0.82：
+    // 720P@240dpi 精确对齐 0.215 deg/px720，1080P@280dpi 对齐 0.264 deg/px720（≈ 0.215 * (H/720)/(dpi/240) * 0.96）。
+    const double phys_ratio =
+        (static_cast<double>(eff_h) / 720.0) / (static_cast<double>(eff_dpi) / 240.0);
+    const double dpp = kCameraBaseDegPerPx720 * std::pow(std::max(0.25, phys_ratio), 0.82);
+    return std::clamp(dpp, 0.08, 0.45);
+}
+
+double camera_cruise_speed_px720_s(double scale) noexcept {
+    const double s = std::max(0.25, scale);
+    return std::min(kCameraCruiseSpeed720, kCameraCruiseMaxPhysSpeedPxS / s);
+}
 
 // 冲刺光波检测：在 720P/1080P 下围绕 sprint_button 校验 360° 黄色发光环及内外对比度，并容忍小幅锚点偏移。
 bool detect_is_sprinting(const ImageView& frame_bgr, const CoordMapper& mapper) {
@@ -1396,7 +1445,8 @@ CameraSlewResult VirtualJoystick::slew_camera(double dx_720,
     const double seg_gap = std::max(kCameraSegmentGapS, cfg.segment_gap_s);
     const double max_rate = std::clamp(cfg.max_yaw_rate_px720_s, 120.0, 2400.0);
     const double max_accel = std::clamp(cfg.max_yaw_accel_px720_s2, 400.0, 12000.0);
-    const double deg_per_px = (cfg.deg_per_px_720 > 1e-4) ? cfg.deg_per_px_720 : kCameraDegPerPx720;
+    const double deg_per_px =
+        (cfg.deg_per_px_720 > 1e-4) ? cfg.deg_per_px_720 : default_deg_per_camera_px720(mapper_.frame_height());
 
     if (std::abs(dx_720) < 0.5 && std::abs(dy_720) < 0.5) {
         if (!keep_contact_held && camera_held_) {
@@ -1474,7 +1524,7 @@ CameraSlewResult VirtualJoystick::slew_camera(double dx_720,
         const double sub_dy_px = rem_dy_px * frac;
         const double sub_d720 = std::hypot(sub_dx_px, sub_dy_px) / s;
 
-        // 按最大角速度与最大加速度计算运动学最小时长，平滑限幅并防止短时高速跳变被吞。
+        // 按最大角速度与最大加速度计算运动学最小时长，并按单调墙钟绝对进度步进插值，避免 IPC 耗时拉慢实际速度。
         const double v0 = std::clamp(camera_rate_px720_s_, 0.0, max_rate);
         const double v_peak = std::min(max_rate, std::sqrt(v0 * v0 + 2.0 * max_accel * sub_d720));
         const double t_acc = (v_peak > v0) ? ((v_peak - v0) / max_accel) : 0.0;
@@ -1485,7 +1535,7 @@ CameraSlewResult VirtualJoystick::slew_camera(double dx_720,
             sub_dur_s = std::max(sub_dur_s, 0.14);
         }
 
-        const int n_steps = std::clamp(static_cast<int>(std::ceil(sub_dur_s / 0.016)), 2, 16);
+        const int n_steps = std::clamp(static_cast<int>(std::ceil(sub_dur_s / kCameraTickIntervalS)), 2, 16);
         const double step_dt = sub_dur_s / static_cast<double>(n_steps);
         const int sx = camera_pos_.x;
         const int sy = camera_pos_.y;
@@ -1493,19 +1543,31 @@ CameraSlewResult VirtualJoystick::slew_camera(double dx_720,
         const int ey = std::clamp(static_cast<int>(std::lround(sy + sub_dy_px)), bounds.y, bounds.bottom());
         const double seg_yaw_deg = (sub_dx_px / s) * deg_per_px;
 
+        const double t_sub_start = clock_.now_s();
         for (int i = 1; i <= n_steps; ++i) {
-            const double t = static_cast<double>(i) / static_cast<double>(n_steps);
-            const int mx = static_cast<int>(std::lround(sx + (ex - sx) * t));
-            const int my = static_cast<int>(std::lround(sy + (ey - sy) * t));
-            const double seg_ms = std::max(0.0, (clock_.now_s() - camera_segment_start_s_) * 1000.0);
+            if (check_stop_and_cleanup()) {
+                return res;
+            }
+            const double now_s = clock_.now_s();
+            const double wall_frac = (sub_dur_s > 1e-6) ? std::clamp((now_s - t_sub_start) / sub_dur_s, 0.0, 1.0) : 1.0;
+            const double t = (i == n_steps) ? 1.0 : std::max(static_cast<double>(i) / static_cast<double>(n_steps), wall_frac);
+            const int mx = (t >= 1.0 - 1e-9) ? ex : static_cast<int>(std::lround(sx + (ex - sx) * t));
+            const int my = (t >= 1.0 - 1e-9) ? ey : static_cast<int>(std::lround(sy + (ey - sy) * t));
+            const double seg_ms = std::max(0.0, (now_s - camera_segment_start_s_) * 1000.0);
             if (!tracked_move(kCameraContact, mx, my, 0.0, TouchReleaseReason::NormalHold, seg_yaw_deg, seg_ms)) {
                 release_camera(TouchReleaseReason::Risk, 0.0);
                 return res;
             }
             camera_pos_ = {mx, my};
             camera_last_move_s_ = clock_.now_s();
-            if (!sleep_guarded(step_dt)) {
+            // 单调墙钟绝对时间补偿：扣除跨进程 touch_move 耗时，FakeClock 下等价精确 step_dt。
+            const double target_t = t_sub_start + step_dt * static_cast<double>(i);
+            const double wait_s = target_t - camera_last_move_s_;
+            if (wait_s > 1e-6 && !sleep_guarded(wait_s)) {
                 return res;
+            }
+            if (t >= 1.0 - 1e-9) {
+                break;
             }
         }
 
@@ -1556,7 +1618,7 @@ bool VirtualJoystick::drag_camera(double dx_720,
         }
     }
 
-    const double s = mapper_.scale();
+    const double s = std::max(0.25, mapper_.scale());
     const Rect safe = mapper_.safe_rect();
     const Point origin = mapper_.point("camera_drag_center");
 
@@ -1574,14 +1636,19 @@ bool VirtualJoystick::drag_camera(double dx_720,
     const int x1 = std::clamp(x0 + seg_dx, safe.x + 8, std::max(safe.x + 8, safe.right() - 8));
     const int y1 = std::clamp(y0 + seg_dy, safe.y + 8, std::max(safe.y + 8, safe.bottom() - 8));
 
-    // 真机 1280x720 闭环标定下限：25ms 起手 + 6~8 步 >=140~200ms + 20ms 尾驻留 + 120ms 段间保护。
-    const double seg_len_720 = std::hypot(dx_720 / static_cast<double>(seg_count),
-                                          dy_720 / static_cast<double>(seg_count));
-    const int min_steps = (seg_len_720 >= 60.0) ? 8 : 6;
-    const int n_steps = std::clamp(std::max(steps, min_steps), 1, 20);
-    const double min_move_s = (seg_len_720 >= 80.0) ? 0.20 : 0.14;
-    const double delay = std::clamp(std::max(step_delay_s, min_move_s / static_cast<double>(n_steps)), 0.015, 0.08);
-    const double seg_yaw_deg = (dx_720 / static_cast<double>(seg_count)) * kCameraDegPerPx720;
+    // Issue #10 恒定像素速度转镜：物理速度硬封顶 <= 650 px/s（720P 480 px720/s，1080P 420 px720/s），
+    // 滑动时长严格与物理滑距成正比，彻底消除旧两档钳位导致的 8 倍速度跨度与 Fling Boost 非线性加速。
+    (void)steps;
+    (void)step_delay_s;
+    const double seg_len_px = std::hypot(static_cast<double>(x1 - x0), static_cast<double>(y1 - y0));
+    if (seg_len_px < 0.5) {
+        return true;
+    }
+    const double v_const_720 = camera_cruise_speed_px720_s(s);
+    const double v_const_phys = std::min(v_const_720 * s, kCameraHardMaxPhysSpeedPxS);
+    const double move_dur_s = std::max(kCameraMinMoveDurS, seg_len_px / std::max(1.0, v_const_phys));
+    const double seg_yaw_deg =
+        (dx_720 / static_cast<double>(seg_count)) * default_deg_per_camera_px720(mapper_.frame_height());
 
     if (!is_multitouch()) {
         const bool was_moving = moving_;
@@ -1590,7 +1657,8 @@ bool VirtualJoystick::drag_camera(double dx_720,
         if (was_moving || touch_.is_pressed(kMoveContact)) {
             release_move(TouchReleaseReason::SharpTurn);
         }
-        const int dur_ms = std::clamp(static_cast<int>(std::lround(n_steps * delay * 1000.0)) + 80, 180, 420);
+        // 无障碍单指 swipe 同样按恒定物理速度折算时长并保留起停缓冲，确保不触发高速甩屏。
+        const int dur_ms = std::clamp(static_cast<int>(std::lround(move_dur_s * 1000.0)) + 45, 90, 1200);
         bool ok = true;
         for (int seg = 0; seg < seg_count && !check_stop_and_cleanup(); ++seg) {
             wait_accessibility_gap();
@@ -1615,6 +1683,7 @@ bool VirtualJoystick::drag_camera(double dx_720,
 
     motion_intent_ = "camera_drag";
     bool ok = true;
+    const int max_ticks = std::clamp(static_cast<int>(std::ceil(move_dur_s / 0.008)) + 4, 4, 96);
     for (int seg = 0; seg < seg_count; ++seg) {
         if (check_stop_and_cleanup()) {
             return false;
@@ -1626,20 +1695,49 @@ bool VirtualJoystick::drag_camera(double dx_720,
         if (!sleep_guarded(kCameraStartDwellS)) {
             return false;
         }
-        for (int i = 1; i <= n_steps; ++i) {
+        // 单调墙钟绝对时间步进：每拍按 (now - t_move_start) / move_dur_s 计算目标坐标，
+        // 自动扣除跨进程 touch_move IPC 耗时，消除固定 sleep(dt) 累加引起的速度塌陷。
+        const double t_move_start = clock_.now_s();
+        double next_tick_t = t_move_start;
+        int last_sent_x = x0;
+        int last_sent_y = y0;
+        bool reached_end = false;
+        for (int tick = 0; tick < max_ticks; ++tick) {
             if (check_stop_and_cleanup()) {
                 return false;
             }
-            const double t = static_cast<double>(i) / static_cast<double>(n_steps);
-            const int mx = static_cast<int>(std::lround(x0 + (x1 - x0) * t));
-            const int my = static_cast<int>(std::lround(y0 + (y1 - y0) * t));
-            const double elapsed_ms = std::max(0.0, (clock_.now_s() - seg_start_s) * 1000.0);
+            const double target_t = std::min(t_move_start + move_dur_s, next_tick_t + kCameraTickIntervalS);
+            const double wait_s = target_t - clock_.now_s();
+            if (wait_s > 1e-5) {
+                if (!sleep_guarded(wait_s)) {
+                    return false;
+                }
+            }
+            const double now_s = clock_.now_s();
+            const double frac = std::clamp((now_s - t_move_start) / move_dur_s, 0.0, 1.0);
+            const int mx = (frac >= 1.0 - 1e-9)
+                               ? x1
+                               : static_cast<int>(std::lround(x0 + (x1 - x0) * frac));
+            const int my = (frac >= 1.0 - 1e-9)
+                               ? y1
+                               : static_cast<int>(std::lround(y0 + (y1 - y0) * frac));
+            const double elapsed_ms = std::max(0.0, (now_s - seg_start_s) * 1000.0);
             if (!tracked_move(kCameraContact, mx, my, 0.0, TouchReleaseReason::NormalHold, seg_yaw_deg, elapsed_ms)) {
                 ok = false;
                 break;
             }
-            if (!sleep_guarded(delay)) {
-                return false;
+            last_sent_x = mx;
+            last_sent_y = my;
+            next_tick_t = std::max(target_t, now_s);
+            if (frac >= 1.0 - 1e-9) {
+                reached_end = true;
+                break;
+            }
+        }
+        if (ok && !reached_end && (last_sent_x != x1 || last_sent_y != y1)) {
+            const double elapsed_ms = std::max(0.0, (clock_.now_s() - seg_start_s) * 1000.0);
+            if (!tracked_move(kCameraContact, x1, y1, 0.0, TouchReleaseReason::NormalHold, seg_yaw_deg, elapsed_ms)) {
+                ok = false;
             }
         }
         if (ok && !sleep_guarded(kCameraEndDwellS)) {
