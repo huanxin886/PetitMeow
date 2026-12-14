@@ -862,11 +862,11 @@ PETIT_TEST(P1DialogueRebound150msAndChoiceBlacklist) {
         EXPECT_EQ(res_blk.reason, petit::DialogueStopReason::PausedOnChoice);
         EXPECT_EQ(res_blk.taps, 0);
 
-        // 普通剧情选项 -> 自动点击推进 1 次后结束
+        // 普通剧情选项 -> 连续两帧胶囊位置稳定后再点击推进 1 次后结束
         int step = 0;
         LambdaFrameSource frames_safe([&]() {
             ++step;
-            return (step == 1) ? make_dialogue_frame(0, /*with_choice_pill=*/true) : make_world_bg();
+            return (step <= 2) ? make_dialogue_frame(0, /*with_choice_pill=*/true) : make_world_bg();
         });
         LambdaOcr ocr_safe([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
             return {{"我明白了", {720, 316, 120, 32}, 0.99}};
@@ -878,7 +878,7 @@ PETIT_TEST(P1DialogueRebound150msAndChoiceBlacklist) {
         EXPECT_EQ(res_ok.taps, 1);
     }
 
-    // 5D. 端到端 run_exploration_assist：150ms 关窗防回弹 + 敏感选项黑名单拦截
+    // 5D. 端到端 run_exploration_assist：严格触发 150ms 关窗防回弹（rebound_blocked>=1）+ 敏感选项黑名单拦截
     {
         petit::DialogueDetector dd;
         FakeClock clock;
@@ -886,13 +886,17 @@ PETIT_TEST(P1DialogueRebound150msAndChoiceBlacklist) {
         touch_be.clock = &clock;
         petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
 
-        // 帧 1: 对话台词 -> 点击推进；帧 2: 气泡消失（触发关窗 150ms 窗）；帧 3 (+100ms): 回弹重现 -> 必须拦截！
+        // 帧 1 (t=10.0): 台词 -> 点击推进 (last_dlg_t=10.0)；
+        // 帧 2..4 (t=10.1..10.3): 同句仍在展示（让距上次推进已超过 Typing 冷却 0.30s）；
+        // 帧 5 (t=10.4): 气泡关窗消失（启动 closing_since_s=10.4 的 150ms 防回弹窗）；
+        // 帧 6 (t=10.5): 仅过 100ms (<150ms) 回弹重现新帧 -> 必须命中 dlg_rebound 拦截且 dialogue_rebound_blocked>=1！
+        // 帧 7+: 含「送礼」黑名单的选项胶囊 -> 稳定后被黑名单拦截。
         int idx = 0;
         LambdaFrameSource frames([&]() {
             ++idx;
-            if (idx == 1) return make_dialogue_frame(0);
-            if (idx == 2) return make_world_bg();
-            if (idx == 3) return make_dialogue_frame(2); // 仅过 100ms (<150ms)，关窗回弹
+            if (idx <= 4) return make_dialogue_frame(0);
+            if (idx == 5) return make_world_bg();
+            if (idx == 6) return make_dialogue_frame(2); // 关窗后 +100ms (<150ms)，且距 last_dlg_t 0.50s > cd(0.30s)
             return make_dialogue_frame(2, /*with_choice_pill=*/true);
         });
         LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
@@ -918,12 +922,260 @@ PETIT_TEST(P1DialogueRebound150msAndChoiceBlacklist) {
         ecfg.enable_cooking = false;
         ecfg.pause_on_choice = false;
         ecfg.dialogue_skip_npc_menu = true;
-        ecfg.max_ticks = 10;
+        ecfg.max_ticks = 14;
 
         const auto er = petit::run_exploration_assist(ctx, ecfg);
         EXPECT_TRUE(er.ok);
         EXPECT_EQ(er.dialogue_actions, 1); // 仅第 1 帧正常推进 1 次，回弹与敏感选项均被拦截
+        EXPECT_TRUE(er.dialogue_rebound_blocked >= 1);
         EXPECT_TRUE(er.dialogue_choice_blocked >= 1);
+    }
+}
+
+// 6. 对抗审计定向回归：max_eat_attempts=2 跨 attempt 二次误开仍关闭、吐司消退与单次成功不误重置 #582、
+//    Typing 吞帧/三点后有界解死锁、手点关窗 150ms 防回弹、run_auto_dialogue 选项滑入首帧防绕过。
+PETIT_TEST(P1AuditRegressionsBagRetryToastNoResetAndDialogueUnlock) {
+    petit::CoordMapper mapper(1280, 720);
+    const fs::path res720 = repo_res_720();
+    const auto tab720 = petit::load_png_file(res720 / "image/exploration/food_bag_tab.png").value;
+    const auto slot720 = petit::load_png_file(res720 / "image/exploration/food_bag_slot.png").value;
+    const petit::Image toast_tpl = make_low_stamina_toast_tpl();
+
+    auto make_portable_bag = [&]() {
+        petit::Image img = make_world_bg();
+        blit_bgr(img, tab720, 1186, 166);
+        blit_bgr(img, slot720, 215, 550);
+        return img;
+    };
+    auto make_hungry_world = [&]() {
+        petit::Image img = make_world_bg();
+        stamp_mobile_food_disc(img, mapper);
+        stamp_zero_hunger(img, mapper);
+        return img;
+    };
+
+    // 6A. [HIGH 1] 默认 max_eat_attempts=2：attempt=0 误开且需 2 次 X 才关闭，attempt=1 再点又误开，
+    //     必须仍正常发送关闭 X（绝不 0 点击遗留背包），且整轮对 backoff 严格只计 1 次误开！
+    {
+        petit::FoodVision food;
+        food.set_food_bag_tab_template(tab720);
+        food.set_food_bag_slot_template(slot720);
+        FakeClock clock;
+        RecordingTouch touch_be;
+        touch_be.clock = &clock;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaOcr ocr(nullptr);
+
+        // 第 1 次点击 eat_button 后需 2 次 X 关包；第 2 次点击 eat_button 后需 1 次 X 关包。
+        LambdaFrameSource frames([&]() {
+            int eats = 0;
+            int closes = 0;
+            for (const auto& pt : touch_be.clicks) {
+                if (pt.x == 1165 && pt.y == 257) ++eats;
+                if (pt.x == 1212 && pt.y == 46) ++closes;
+            }
+            if (eats == 1 && closes < 2) return make_portable_bag();
+            if (eats >= 2 && closes < 3) return make_portable_bag();
+            return make_hungry_world();
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+
+        petit::AutoEatConfig cfg{}; // 默认 max_eat_attempts = 2
+        EXPECT_EQ(cfg.max_eat_attempts, 2);
+        const auto res = petit::run_auto_eat(ctx, cfg);
+        EXPECT_TRUE(res.food_bag_misopened);
+        EXPECT_EQ(res.attempts, 2);
+        int total_close_clicks = 0;
+        for (const auto& pt : touch_be.clicks) {
+            if (pt.x == 1212 && pt.y == 46) ++total_close_clicks;
+        }
+        // attempt=0 关 2 次 + attempt=1 关 1 次 = 3 次，确认二次误开没有遗留背包；
+        // 同时单轮只计 1 次误开！
+        EXPECT_EQ(total_close_clicks, 3);
+        EXPECT_EQ(food.bag_backoff().openings(), 1);
+    }
+
+    // 6B. [HIGH 2] 探索伴随模式：短时 low_stamina_toast 自然消退 + 连续空闲轮询绝不重置 #582 计数；
+    //     且单次成功恢复体力 + 连续空闲轮询也绝不误重置，必须连续 2 次真实恢复才清零！
+    {
+        petit::FoodVision food;
+        food.set_food_bag_tab_template(tab720);
+        food.set_food_bag_slot_template(slot720);
+        food.set_no_stamina_template(toast_tpl);
+        AlwaysIdleHudProbe hud;
+        FakeClock clock;
+        RecordingTouch touch_be;
+        touch_be.clock = &clock;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaOcr ocr(nullptr);
+
+        // 场景：先由低体力吐司触发误开背包（openings=1），随后吐司自然消退并在大世界空闲 15 拍（>1.5s）。
+        int idle_after_close = 0;
+        LambdaFrameSource frames([&]() {
+            int eats = 0;
+            int closes = 0;
+            for (const auto& pt : touch_be.clicks) {
+                if (pt.x == 1165 && pt.y == 257) ++eats;
+                if (pt.x == 1212 && pt.y == 46) ++closes;
+            }
+            if (eats > closes) return make_portable_bag();
+            if (eats == 0) {
+                petit::Image img = make_world_bg();
+                stamp_mobile_food_disc(img, mapper);
+                stamp_low_stamina_toast(img, mapper, toast_tpl);
+                return img;
+            }
+            ++idle_after_close;
+            petit::Image img = make_world_bg();
+            stamp_mobile_food_disc(img, mapper);
+            return img;
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.food = &food;
+        ctx.hud_probe = &hud;
+
+        petit::ExplorationAssistConfig ecfg{};
+        ecfg.enable_rhythm = false;
+        ecfg.enable_dialogue = false;
+        ecfg.enable_auto_eat = true;
+        ecfg.enable_auto_reel = false;
+        ecfg.enable_pickup = false;
+        ecfg.enable_auto_jump = false;
+        ecfg.enable_tongs = false;
+        ecfg.enable_bug_catch = false;
+        ecfg.enable_cooking = false;
+        ecfg.max_ticks = 20;
+
+        const auto er1 = petit::run_exploration_assist(ctx, ecfg);
+        EXPECT_TRUE(er1.ok);
+        EXPECT_TRUE(idle_after_close >= 10);
+        // 吐司自然消退后空闲多拍，误开计数必须仍保持 1，绝不被 200ms 空闲轮询清零！
+        EXPECT_EQ(food.bag_backoff().openings(), 1);
+
+        // 再做 1 次真实成功吃食 + 15 拍空闲 -> recovered_streak=1，openings 仍须为 1（单次成功不重置）。
+        touch_be.clicks.clear();
+        touch_be.click_calls = 0;
+        LambdaFrameSource frames_one_ok([&]() {
+            if (touch_be.click_calls == 0) return make_hungry_world();
+            petit::Image img = make_world_bg();
+            stamp_mobile_food_disc(img, mapper);
+            return img;
+        });
+        ctx.frames = &frames_one_ok;
+        const auto er2 = petit::run_exploration_assist(ctx, ecfg);
+        EXPECT_TRUE(er2.ok);
+        EXPECT_EQ(er2.eat_actions, 1);
+        EXPECT_EQ(food.bag_backoff().openings(), 1);
+        EXPECT_EQ(food.bag_backoff().recovered_streak(), 1);
+
+        // 第 2 次真实成功吃食 -> 连续 2 次恢复，正式重置 openings=0！
+        touch_be.clicks.clear();
+        touch_be.click_calls = 0;
+        const auto er3 = petit::run_exploration_assist(ctx, ecfg);
+        EXPECT_TRUE(er3.ok);
+        EXPECT_EQ(er3.eat_actions, 1);
+        EXPECT_EQ(food.bag_backoff().openings(), 0);
+    }
+
+    // 6C. [HIGH 3 + MEDIUM] Typing 吞帧有界超时解死锁、on_waiting_dots 后不死锁、手点关窗 150ms 防回弹。
+    {
+        const petit::Image page1 = make_dialogue_frame(0);
+        const auto sig1 = petit::DialogueDetector::compute_bubble_ink_signature(page1.view(), mapper);
+
+        // (1) Typing 吞帧：0.30s 内防抖，超过 kSameTypingGuardS (0.85s) 自动解锁重推！
+        petit::DialogueReboundGuard rg;
+        rg.on_advanced(petit::DialogueKind::Typing, 10.00, sig1);
+        EXPECT_TRUE(rg.should_block_advance(petit::DialogueKind::Typing, 10.30, sig1));
+        EXPECT_FALSE(rg.should_block_advance(petit::DialogueKind::Typing, 10.90, sig1));
+
+        // (2) on_waiting_dots 结束后落回 Typing：250ms 内短暂保护，超过 250ms 正常放行绝不死锁！
+        rg.reset();
+        rg.on_waiting_dots(20.00, sig1);
+        EXPECT_TRUE(rg.should_block_advance(petit::DialogueKind::Typing, 20.10, sig1));
+        EXPECT_FALSE(rg.should_block_advance(petit::DialogueKind::Typing, 20.30, sig1));
+
+        // (3) 用户手点关窗（仅观测到气泡可见 on_bubble_visible，未调 on_advanced）-> 同样触发 150ms 防回弹！
+        rg.reset();
+        rg.on_bubble_visible(30.00);
+        rg.on_bubble_absent(30.10);
+        EXPECT_TRUE(rg.in_close_rebound_window(30.18));
+        EXPECT_TRUE(rg.should_block_advance(petit::DialogueKind::Typing, 30.18, sig1));
+        EXPECT_FALSE(rg.in_close_rebound_window(30.26));
+
+        // (4) 端到端 run_auto_dialogue：Typing 首击被游戏吞帧（前 3 帧不变），超时后自动补点第 2 次并正常结束！
+        petit::DialogueDetector dd;
+        FakeClock clock;
+        RecordingTouch touch_be;
+        touch_be.clock = &clock;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        LambdaFrameSource frames_swallow([&]() {
+            // 仅在第 2 次点击后对话才真正推进消失。
+            return (touch_be.click_calls < 2) ? make_dialogue_frame(0) : make_world_bg();
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames_swallow;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        petit::AutoDialogueConfig dcfg{};
+        dcfg.max_steps = 12;
+        const auto dres = petit::run_auto_dialogue(ctx, dcfg);
+        EXPECT_EQ(dres.reason, petit::DialogueStopReason::Completed);
+        EXPECT_EQ(dres.taps, 2);
+    }
+
+    // 6D. [MEDIUM] run_auto_dialogue (pause_on_choice=false) 选项滑入首帧 OCR 为空时不得绕过黑名单！
+    {
+        petit::DialogueDetector dd;
+        FakeClock clock;
+        RecordingTouch touch_be;
+        touch_be.clock = &clock;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+        int frame_idx = 0;
+        LambdaFrameSource frames([&]() {
+            ++frame_idx;
+            petit::Image img = make_dialogue_frame(0, /*with_choice_pill=*/false);
+            // 首帧选项胶囊尚在右侧滑入（x=760），第 2/3 帧稳定在 x=700。
+            const int px = (frame_idx == 1) ? 760 : 700;
+            img.fill_rect_bgr({px, 310, 220, 44}, 42, 46, 53);
+            img.fill_rect_bgr({px + 30, 326, 90, 12}, 235, 235, 235);
+            return img;
+        });
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            // 首帧与第 2 帧淡入期 OCR 为空，第 3 帧文字显现「去星空街市」。
+            if (frame_idx <= 2) return {};
+            return {{"去星空街市", {720, 316, 160, 32}, 0.99}};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        const auto cfg = petit::AutoDialogueConfig::from_json(
+            R"({"pause_on_choice":false,"skip_npc_menu":true})");
+        const auto res = petit::run_auto_dialogue(ctx, cfg);
+        EXPECT_EQ(res.reason, petit::DialogueStopReason::PausedOnChoice);
+        EXPECT_EQ(res.taps, 0);
     }
 }
 
