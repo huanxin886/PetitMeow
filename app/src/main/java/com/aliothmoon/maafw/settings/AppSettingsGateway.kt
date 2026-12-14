@@ -163,6 +163,16 @@ interface AppSettingsGateway {
         get() = DEFAULT_SUPPRESS_DEVICE_CONFIG_WARNING_FLOW
     suspend fun setSuppressDeviceConfigWarning(suppress: Boolean) = Unit
 
+    /** 运行兑换码任务前是否自动按需同步在线码；默认关闭（零静默联网），绝不跨机导入导出 */
+    val redeemAutoSyncBeforeRun: StateFlow<Boolean>
+        get() = DEFAULT_REDEEM_AUTO_SYNC_FLOW
+    suspend fun setRedeemAutoSyncBeforeRun(enabled: Boolean) = Unit
+
+    /** 兑换码记录当前选中的哈希账号桶（仅 `default` 或 `acct_<16hex>`），绝不跨机导入导出 */
+    val redeemSelectedAccountHash: StateFlow<String>
+        get() = DEFAULT_REDEEM_ACCOUNT_HASH_FLOW
+    suspend fun setRedeemSelectedAccountHash(accountHash: String) = Unit
+
     companion object {
         private val DEFAULT_THERMAL_GUARD_FLOW = MutableStateFlow(true)
         private val DEFAULT_DEV_MODE_FLOW = MutableStateFlow(false)
@@ -171,5 +181,7 @@ interface AppSettingsGateway {
         private val DEFAULT_AI_INFERENCE_THREADS_FLOW = MutableStateFlow(0)
         private val DEFAULT_AI_PRECISION_FLOW = MutableStateFlow(ModelPrecision.AUTO)
         private val DEFAULT_SUPPRESS_DEVICE_CONFIG_WARNING_FLOW = MutableStateFlow(false)
+        private val DEFAULT_REDEEM_AUTO_SYNC_FLOW = MutableStateFlow(false)
+        private val DEFAULT_REDEEM_ACCOUNT_HASH_FLOW = MutableStateFlow("default")
     }
 }

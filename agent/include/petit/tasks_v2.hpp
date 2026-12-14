@@ -137,6 +137,10 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
 struct RedeemCodesConfig {
     bool use_builtin = true;
     std::string custom_codes;
+    // App 层按需同步并过滤过期后的在线有效码 CSV；非空且 use_builtin=true 时替代本地 redeem_codes.json。
+    std::string online_codes;
+    // 当前账号哈希桶已记录终态（已兑换/失效）的跳过码 CSV（大小写不敏感匹配）。
+    std::string skip_codes;
     static RedeemCodesConfig from_json(std::string_view json_text);
 };
 
@@ -146,12 +150,17 @@ struct RedeemCodesResult {
     int succeeded = 0;
     int already_or_invalid = 0;
     int retryable_errors = 0;
+    int skipped_already_done = 0;
+    // SHA-256 截断哈希键（"acct_<16hex>" 或 "default"），绝不存储或透传明文 UID。
+    std::string account_hash = "default";
     std::vector<std::string> succeeded_codes;
     std::vector<std::string> terminal_codes;
     std::vector<std::string> retryable_codes;
     std::string message;
 };
 
+// 将 6..18 位数字 UID 单向哈希为 "acct_<16位小写hex>"；非法输入返回空串（严禁明文 UID 落盘或写日志）。
+std::string hash_account_uid_for_storage(std::string_view raw_text);
 std::vector<std::string> load_builtin_redeem_codes(const ResourceResolver* resolver);
 std::vector<std::string> merge_redeem_codes(const RedeemCodesConfig& cfg, const ResourceResolver* resolver);
 RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cfg);

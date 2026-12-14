@@ -44,6 +44,7 @@ import com.aliothmoon.maafw.schedule.ScheduleMissedReporter
 import com.aliothmoon.maafw.schedule.ShizukuDownMonitor
 import com.aliothmoon.maafw.schedule.resyncScheduleAlarms
 import com.aliothmoon.maafw.settings.AppSettingsManager
+import com.aliothmoon.maafw.redeem.RedeemCodeSyncBus
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.telemetry.TelemetryController
 import java.io.File
@@ -136,10 +137,12 @@ class MaaFwApp : Application() {
             runCatching { koin.get<RunSessionLogStore>().cleanup() }
                 .onFailure { Timber.w(it, "run session log cleanup failed") }
         }
-        // 启动阶段异步加载鱼获持久化账本，不阻塞主线程 onCreate
+        // 启动阶段异步加载鱼获持久化账本与离线兑换码缓存/哈希记录（零静默联网），不阻塞主线程 onCreate
         appScope.launch(Dispatchers.IO) {
             runCatching { FishingStatsBus.initialize(File(AppPaths.ROOT, "fishing_stats")) }
                 .onFailure { Timber.w(it, "fishing stats init failed") }
+            runCatching { RedeemCodeSyncBus.initialize(koin.get()) }
+                .onFailure { Timber.w(it, "redeem code sync bus init failed") }
         }
     }
 

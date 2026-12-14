@@ -13,6 +13,7 @@ import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectSource
 import com.aliothmoon.maafw.project.RemoteTextFetcher
 import com.aliothmoon.maafw.project.WelcomeResolver
+import com.aliothmoon.maafw.redeem.RedeemCodeSyncRepository
 import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
 
@@ -32,4 +33,11 @@ val projectModule = module {
     single<RemoteTextFetcher> { DescriptionFetcher.get(androidContext()) }
     single { WelcomeResolver(get()) }
     single { IslandMapRepository { runCatching { get<PiInstaller>().installedDir() }.getOrNull() } }
+    single {
+        RedeemCodeSyncRepository(
+            context = androidContext(),
+            okHttpClient = get(),
+            piRootProvider = { runCatching { get<PiInstaller>().installedDir() }.getOrNull() },
+        )
+    }
 }

@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Architecture
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Search
@@ -75,6 +76,7 @@ import com.aliothmoon.maafw.ui.components.horizontalBleed
 import com.aliothmoon.maafw.ui.components.maaVerticalScrollbar
 import com.aliothmoon.maafw.ui.i18n.asUiText
 import com.aliothmoon.maafw.ui.options.OptionEditorList
+import com.aliothmoon.maafw.ui.settings.RedeemCodesDialog
 
 /**
  * 任务目录多选；draft 仅 UI 态，确认才发 ConfirmAddTasks
@@ -430,6 +432,8 @@ internal fun TaskOptionContent(
     val showHeaderBadges = groupLabel != null || executionModeBadge != null || lastRunInfo != null || task.hasOptions
     val supportsMapEditor = task.taskName in MAP_EDITOR_TASK_NAMES && onOpenMapEditor != null
     val supportsBlueprintManager = task.taskName == BLUEPRINT_TASK_NAME && onOpenBlueprintManager != null
+    val supportsRedeemSync = task.taskName == REDEEM_CODES_TASK_NAME
+    var showRedeemCodesDialog by rememberSaveable(task.instanceId) { mutableStateOf(false) }
     val cfg = LocalConfiguration.current
     val compactHeight = cfg.screenHeightDp <= 540 || cfg.screenWidthDp > cfg.screenHeightDp
 
@@ -651,6 +655,48 @@ internal fun TaskOptionContent(
                     }
                 }
             }
+            if (supportsRedeemSync) {
+                Surface(
+                    shape = RoundedCornerShape(MaaTheme.style.radii.card),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(
+                        MaaDesignTokens.Separator.thickness,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = MaaDesignTokens.Spacing.md, vertical = MaaDesignTokens.Spacing.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CardGiftcard,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.tasks_detail_redeem_sync_title),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = stringResource(R.string.tasks_detail_redeem_sync_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        FilledTonalButton(onClick = { showRedeemCodesDialog = true }) {
+                            Text(stringResource(R.string.tasks_detail_redeem_sync_action))
+                        }
+                    }
+                }
+            }
             task.description?.takeIf { it.isNotBlank() }?.let { description ->
                 MaaCard(
                     title = stringResource(R.string.tasks_description_title),
@@ -673,5 +719,10 @@ internal fun TaskOptionContent(
             )
         }
     }
+    if (showRedeemCodesDialog) {
+        RedeemCodesDialog(onDismiss = { showRedeemCodesDialog = false })
+    }
 }
+
+private const val REDEEM_CODES_TASK_NAME = "PetitRedeemCodes"
 

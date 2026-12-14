@@ -13,6 +13,7 @@ import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
 import com.aliothmoon.maafw.overlay.OverlayController
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
+import com.aliothmoon.maafw.redeem.RedeemCodeSyncRepository
 import com.aliothmoon.maafw.runner.AndroidDeviceHardwareProbe
 import com.aliothmoon.maafw.runner.AppBlacklist
 import com.aliothmoon.maafw.runner.AppBlacklistHook
@@ -353,6 +354,18 @@ val runnerModule = module {
             extraRedeemCodes = {
                 withContext(MaaDispatchers.IO) {
                     getOrNull<RedeemCodeStore>()?.rawCustomCsv().orEmpty()
+                }
+            },
+            // 按需注入在线/缓存兑换码、UTC+8 过期过滤与当前哈希账号已兑跳过表；仅在显式开启自动同步开关时才联网
+            redeemCodeInjection = {
+                withContext(MaaDispatchers.IO) {
+                    val settings = get<AppSettingsManager>()
+                    val extraCustom = getOrNull<RedeemCodeStore>()?.rawCustomCsv().orEmpty()
+                    getOrNull<RedeemCodeSyncRepository>()?.resolveInjectionForRun(
+                        allowNetworkSync = settings.redeemAutoSyncBeforeRun.value,
+                        extraCustomCsv = extraCustom,
+                        selectedAccountHash = settings.redeemSelectedAccountHash.value,
+                    )
                 }
             },
         )

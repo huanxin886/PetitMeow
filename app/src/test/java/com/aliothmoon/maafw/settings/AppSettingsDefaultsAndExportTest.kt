@@ -23,6 +23,8 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("auto", defaults.aiPrecisionBeachcombingDet)
         assertEquals("auto", defaults.aiPrecisionBeachcombingDetCrop)
         assertEquals("false", defaults.suppressDeviceConfigWarning)
+        assertEquals("false", defaults.redeemAutoSyncBeforeRun)
+        assertEquals("default", defaults.redeemSelectedAccountHash)
     }
 
     @Test
@@ -43,6 +45,14 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(
             "suppressDeviceConfigWarning is device-specific and must NEVER be exported in PORTABLE_SETTINGS",
             AppSettingsSchema.suppressDeviceConfigWarning.name in portableKeys,
+        )
+        assertFalse(
+            "redeemAutoSyncBeforeRun is a privacy/network toggle and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.redeemAutoSyncBeforeRun.name in portableKeys,
+        )
+        assertFalse(
+            "redeemSelectedAccountHash is an account-isolation key and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.redeemSelectedAccountHash.name in portableKeys,
         )
     }
 
@@ -86,5 +96,17 @@ class AppSettingsDefaultsAndExportTest {
         assertTrue(gateway.suppressDeviceConfigWarning.value)
         gateway.setSuppressDeviceConfigWarning(false)
         assertFalse(gateway.suppressDeviceConfigWarning.value)
+
+        assertFalse(gateway.redeemAutoSyncBeforeRun.value)
+        gateway.setRedeemAutoSyncBeforeRun(true)
+        assertTrue(gateway.redeemAutoSyncBeforeRun.value)
+        gateway.setRedeemAutoSyncBeforeRun(false)
+        assertFalse(gateway.redeemAutoSyncBeforeRun.value)
+
+        assertEquals("default", gateway.redeemSelectedAccountHash.value)
+        gateway.setRedeemSelectedAccountHash("987654321")
+        assertEquals("default", gateway.redeemSelectedAccountHash.value)
+        gateway.setRedeemSelectedAccountHash("acct_0123456789abcdef")
+        assertEquals("acct_0123456789abcdef", gateway.redeemSelectedAccountHash.value)
     }
 }

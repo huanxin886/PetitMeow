@@ -17,6 +17,7 @@ import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.project.DirectoryProjectSource
 import com.aliothmoon.maafw.project.ProjectLoadResult
 import com.aliothmoon.maafw.project.ProjectLoader
+import com.aliothmoon.maafw.redeem.RedeemCodeRunInjection
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -382,5 +383,50 @@ class RunPlanBuilderTest {
         ) as RunPlanResult.Success
         assertEquals("/data/pi", result.plan.piEnv["PI_USER_DATA_DIR"])
         assertEquals("v2.11.0", result.plan.piEnv["PI_INTERFACE_VERSION"])
+    }
+
+    @Test
+    fun `redeemInjection merges online_codes, skip_codes, and deduplicated custom_codes for PetitRedeemCodes`() {
+        val redeemBasePatch = JsonObject(
+            mapOf(
+                "PetitRedeemCodes" to JsonObject(
+                    mapOf(
+                        "custom_action_param" to JsonObject(
+                            mapOf(
+                                "use_builtin" to JsonPrimitive(true),
+                                "custom_codes" to JsonPrimitive("MANUAL01, manual02"),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val redeemTaskDef = definition.task("启动游戏")!!.copy(
+            name = "PetitRedeemCodes",
+            entry = "PetitRedeemCodes",
+            optionNames = emptyList(),
+            pipelineOverride = redeemBasePatch,
+        )
+        val defWithRedeem = definition.copy(tasks = definition.tasks + redeemTaskDef)
+        val injection = RedeemCodeRunInjection(
+            onlineCodesCsv = "ONLINE01,ONLINE02",
+            customCodesCsv = "MANUAL02,STORE03",
+            skipCodesCsv = "ONLINE01",
+        )
+
+        val result = RunPlanBuilder.build(
+            definition = defWithRedeem,
+            config = configWith(ConfiguredTask("PetitRedeemCodes")),
+            redeemInjection = injection,
+        ) as RunPlanResult.Success
+
+        val runtimeTask = result.plan.tasks.single()
+        val cap = runtimeTask.pipelineOverrides.single()["PetitRedeemCodes"]!!
+            .jsonObject["custom_action_param"]!!
+            .jsonObject
+        assertEquals("true", cap["use_builtin"]!!.jsonPrimitive.content)
+        assertEquals("ONLINE01,ONLINE02", cap["online_codes"]!!.jsonPrimitive.content)
+        assertEquals("ONLINE01", cap["skip_codes"]!!.jsonPrimitive.content)
+        assertEquals("MANUAL01,manual02,STORE03", cap["custom_codes"]!!.jsonPrimitive.content)
     }
 }

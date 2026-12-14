@@ -305,6 +305,7 @@ public:
                                       double threshold = kCloseXCcThreshold) const;
     std::optional<Point> find_phone_mail(const ImageView& frame_bgr, const CoordMapper& mapper, double thr = 0.74) const;
     std::optional<Point> find_phone_settings(const ImageView& frame_bgr, const CoordMapper& mapper, double thr = 0.74) const;
+    bool has_phone_settings_template() const noexcept { return !phone_settings_gray_.empty(); }
     std::optional<Point> find_settings_account(const ImageView& frame_bgr, const Rect& roi, double ui_scale, double thr = 0.72) const;
 
     // 32x12 灰度签名，L1 < 4.0 判定区域未变化防死循环。

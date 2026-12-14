@@ -17,6 +17,7 @@ import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.domain.validateInputCandidate
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextFromFramework
+import com.aliothmoon.maafw.redeem.RedeemCodeRunInjection
 import com.aliothmoon.maafw.telemetry.TelemetrySummary
 import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
 import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
@@ -95,6 +96,59 @@ object RunPlanBuilder {
     const val SUMMARY_KEY_TOUCH_BACKEND = "touch_backend"
     const val SUMMARY_KEY_SEMANTIC_HASH = "semantic_hash"
 
+    private const val REDEEM_TASK_ENTRY = "PetitRedeemCodes"
+    private val REDEEM_TOKEN_SPLIT = Regex("[,\uFF0C\uFF1B;\\s]+")
+
+    private fun buildRedeemInjectionPatch(
+        existingPatches: List<JsonObject>,
+        injection: RedeemCodeRunInjection,
+    ): JsonObject? {
+        val actionParams = LinkedHashMap<String, JsonElement>()
+        val online = injection.onlineCodesCsv.trim()
+        if (online.isNotEmpty()) {
+            actionParams["online_codes"] = JsonPrimitive(online)
+        }
+        val skip = injection.skipCodesCsv.trim()
+        if (skip.isNotEmpty()) {
+            actionParams["skip_codes"] = JsonPrimitive(skip)
+        }
+        val extraCustom = injection.customCodesCsv.trim()
+        if (extraCustom.isNotEmpty()) {
+            val prevCustom = existingPatches.asReversed().firstNotNullOfOrNull { patch ->
+                val node = patch[REDEEM_TASK_ENTRY] as? JsonObject ?: return@firstNotNullOfOrNull null
+                val cap = node["custom_action_param"] as? JsonObject ?: return@firstNotNullOfOrNull null
+                (cap["custom_codes"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
+            }.orEmpty()
+            val mergedCustom = mergeRedeemCsvTokens(prevCustom, extraCustom)
+            if (mergedCustom.isNotEmpty()) {
+                actionParams["custom_codes"] = JsonPrimitive(mergedCustom)
+            }
+        }
+        if (actionParams.isEmpty()) return null
+        return JsonObject(
+            mapOf(
+                REDEEM_TASK_ENTRY to JsonObject(
+                    mapOf("custom_action_param" to JsonObject(actionParams)),
+                ),
+            ),
+        )
+    }
+
+    private fun mergeRedeemCsvTokens(firstCsv: String, secondCsv: String): String {
+        val seen = LinkedHashSet<String>()
+        val merged = ArrayList<String>()
+        for (raw in listOf(firstCsv, secondCsv)) {
+            if (raw.isBlank()) continue
+            for (tok in raw.split(REDEEM_TOKEN_SPLIT)) {
+                val cleaned = tok.trim()
+                if (cleaned.isNotEmpty() && seen.add(cleaned.uppercase(Locale.ROOT))) {
+                    merged += cleaned
+                }
+            }
+        }
+        return merged.joinToString(",")
+    }
+
     /** [configurationId] 为 null 时跑当前激活的那份；定时规则可以指定别的 */
     /**
      * [clientVersion] / [clientLanguage] 只为拼 agent 的 `PI_*`，默认空表示「不声明」
@@ -112,6 +166,7 @@ object RunPlanBuilder {
         userDataDir: String? = null,
         startFromInstanceId: String? = null,
         basePipelineNodes: Map<String, JsonObject> = emptyMap(),
+        redeemInjection: RedeemCodeRunInjection? = null,
     ): RunPlanResult {
         val diagnostics = mutableListOf<Diagnostic>()
 
@@ -245,6 +300,9 @@ object RunPlanBuilder {
                 patches = patches,
                 diagnostics = diagnostics,
             )
+            if (task.entry == REDEEM_TASK_ENTRY && redeemInjection != null) {
+                buildRedeemInjectionPatch(patches, redeemInjection)?.let { patches += it }
+            }
             val mergedPatches = buildMergedPatches(basePipelineNodes, task.entry, patches)
             val summaryExtras = validateAndBuildTaskSummaryExtras(
                 definition = definition,

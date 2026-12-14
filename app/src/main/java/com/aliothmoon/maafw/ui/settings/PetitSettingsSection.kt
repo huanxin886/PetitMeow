@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
+import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Memory
@@ -62,6 +63,7 @@ import com.aliothmoon.maafw.project.PiInstallCoordinator
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ResourceFileManager
 import com.aliothmoon.maafw.project.ResourcePackManager
+import com.aliothmoon.maafw.redeem.RedeemCodeSyncBus
 import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.LiveThermalStatusBus
 import com.aliothmoon.maafw.runner.ModelPrecision
@@ -192,9 +194,11 @@ internal fun PerformanceAndOpsSection(
     val locked = state.configurationLocked
     val thermalSnap by LiveThermalStatusBus.state.collectAsStateWithLifecycle()
     val fishingStats by FishingStatsBus.state.collectAsStateWithLifecycle()
+    val redeemSnap by RedeemCodeSyncBus.state.collectAsStateWithLifecycle()
     val resourceManager: ResourceFileManager = koinInject()
     var showResourceManager by remember { mutableStateOf(false) }
     var showDeviceConfigDialog by remember { mutableStateOf(false) }
+    var showRedeemCodesDialog by remember { mutableStateOf(false) }
     var hasBundledUpdateForCustom by remember { mutableStateOf(false) }
     val todayCatches = remember(fishingStats) {
         fishingStats.days[serverGameDayKey(System.currentTimeMillis())]?.catches ?: 0
@@ -335,6 +339,26 @@ internal fun PerformanceAndOpsSection(
             },
             onClick = onOpenFishingStats,
         )
+        val redeemActiveCount = remember(redeemSnap) { redeemSnap.activeCatalogEntries().size }
+        val redeemDoneCount = remember(redeemSnap, settingsState.redeemSelectedAccountHash) {
+            redeemSnap.recordsFor(settingsState.redeemSelectedAccountHash).size
+        }
+        val redeemSourceText = redeemSourceLabel(redeemSnap.catalog.source)
+        MaaSettingNavRow(
+            title = stringResource(R.string.redeem_sync_entry_title),
+            icon = Icons.Outlined.CardGiftcard,
+            description = if (redeemSnap.catalog.codes.isNotEmpty()) {
+                stringResource(
+                    R.string.redeem_sync_entry_summary_fmt,
+                    redeemActiveCount,
+                    redeemDoneCount,
+                    redeemSourceText,
+                )
+            } else {
+                stringResource(R.string.redeem_sync_entry_desc)
+            },
+            onClick = { showRedeemCodesDialog = true },
+        )
         SettingSearchTarget(SettingAnchors.AI_SETTINGS) {
             MaaSettingNavRow(
                 title = stringResource(R.string.ai_settings_entry_title),
@@ -385,6 +409,12 @@ internal fun PerformanceAndOpsSection(
                 onSettingsIntent(SettingsIntent.SetSuppressDeviceConfigWarning(false))
             },
             onDismiss = { showDeviceConfigDialog = false },
+        )
+    }
+
+    if (showRedeemCodesDialog) {
+        RedeemCodesDialog(
+            onDismiss = { showRedeemCodesDialog = false },
         )
     }
 }

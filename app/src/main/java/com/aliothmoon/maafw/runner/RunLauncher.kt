@@ -17,6 +17,7 @@ import com.aliothmoon.maafw.i18n.uiTextFromFramework
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
+import com.aliothmoon.maafw.redeem.RedeemCodeRunInjection
 import io.github.huanxin886.petitmeow.core.pi.PiConfigErrorCode
 import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
@@ -142,6 +143,8 @@ class RunLauncher(
     private val renderText: (UiText) -> String,
     /** 可选补充自定义兑换码 CSV（由 RedeemCodeStore 懒提供），仅当本轮含启用的 PetitRedeemCodes 时按需读取并在内存合并 */
     private val extraRedeemCodes: (suspend () -> String)? = null,
+    /** 可选按需兑换码同步/过期过滤/哈希分账号跳过注入器，仅当本轮含启用的 PetitRedeemCodes 时按需触发 */
+    private val redeemCodeInjection: (suspend () -> RedeemCodeRunInjection?)? = null,
 
     /** 二级优化采集开关（主遥测 + 「帮助我们优化……」均同意时为 true）：关闭时绝不开启采集会话，`@@PETIT:SHOT@@` 直接吞掉 */
     private val datasetCaptureEnabled: () -> Boolean = { false },
@@ -250,12 +253,17 @@ class RunLauncher(
                 return RunLaunchResult.ConfigurationMissing
             }
             val targetId = configurationId ?: rawConfig.activeConfigurationId
-            val redeemProvider = extraRedeemCodes
-            val config = if (
-                redeemProvider != null &&
+            val hasEnabledRedeemTask =
                 targetId != null &&
-                rawConfig.configuration(targetId)?.tasks?.any { it.enabled && it.taskName == REDEEM_TASK_NAME } == true
-            ) {
+                    rawConfig.configuration(targetId)?.tasks?.any { it.enabled && it.taskName == REDEEM_TASK_NAME } == true
+            val injectionProvider = redeemCodeInjection
+            val redeemInjection = if (hasEnabledRedeemTask && injectionProvider != null) {
+                runCatching { injectionProvider() }.getOrNull()
+            } else {
+                null
+            }
+            val redeemProvider = extraRedeemCodes
+            val config = if (hasEnabledRedeemTask && redeemInjection == null && redeemProvider != null) {
                 val extraCodes = runCatching { redeemProvider().trim() }.getOrDefault("")
                 mergeExtraRedeemCodes(
                     config = rawConfig,
@@ -288,6 +296,7 @@ class RunLauncher(
                 clientLanguage = AppLocales.currentProjectTag(),
                 startFromInstanceId = startFromInstanceId,
                 basePipelineNodes = basePipelineNodes,
+                redeemInjection = redeemInjection,
             )
             val plan = when (built) {
                 RunPlanResult.NoExecutableTasks -> return RunLaunchResult.NoExecutableTasks

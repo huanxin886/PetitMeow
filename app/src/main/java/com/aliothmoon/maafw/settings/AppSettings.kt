@@ -266,4 +266,18 @@ data class AppSettings(
      */
     @PrefKey(default = "false")
     val suppressDeviceConfigWarning: String = "false",
+
+    /**
+     * 执行「批量兑换礼包码」前是否自动联网同步在线兑换码；默认关闭（零静默联网）。
+     * 属于网络隐私偏好，严禁加入 [AppSettingsManager] 的 `PORTABLE_SETTINGS` 导出白名单。
+     */
+    @PrefKey(default = "false")
+    val redeemAutoSyncBeforeRun: String = "false",
+
+    /**
+     * 兑换码已兑记录当前选中的账号哈希桶（仅允许 `default` 或 `acct_<16hex>`，绝不存裸 UID）。
+     * 属于账号隔离状态，严禁加入 [AppSettingsManager] 的 `PORTABLE_SETTINGS` 导出白名单。
+     */
+    @PrefKey(default = "default")
+    val redeemSelectedAccountHash: String = "default",
 )

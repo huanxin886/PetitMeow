@@ -6567,3 +6567,214 @@ PETIT_TEST(ClaimBazaarDailyAutoTravelsToBazaarAndClaims) {
         EXPECT_FALSE(res.ok);
     }
 }
+
+// 50. PetitRedeemCodes（Top 4）：online_codes/skip_codes 合并去重 + SHA-256 截断哈希 UID 隔离指标 + 严禁泄露明文 UID。
+PETIT_TEST(RedeemCodesOnlineMergeSkipAndHashedUidMetrics) {
+    // (a) 哈希工具确定性及非法输入拦截。
+    const std::string h1 = petit::hash_account_uid_for_storage("UID: 987654321");
+    const std::string h2 = petit::hash_account_uid_for_storage("987654321");
+    EXPECT_EQ(h1, h2);
+    EXPECT_EQ(h1.size(), std::size_t{21}); // "acct_" + 16 hex
+    EXPECT_TRUE(h1.rfind("acct_", 0) == 0);
+    EXPECT_TRUE(h1.find("987654321") == std::string::npos);
+    EXPECT_EQ(petit::hash_account_uid_for_storage("12345"), std::string(""));
+
+    // (b) from_json + online_codes 替代内置码 + custom_codes 合并去重 + skip_codes 大小写不敏感剔除。
+    TempDir tmp("redeem_online");
+    fs::create_directories(tmp.p / "resource/data");
+    {
+        std::ofstream ofs(tmp.p / "resource/data/redeem_codes.json", std::ios::binary);
+        ofs << R"({"updated_at":"2026-12-04","codes":["BUILTIN_OLD"]})";
+    }
+    petit::ResourceResolver rr(tmp.p / "resource", tmp.p / "overrides");
+    const auto cfg = petit::RedeemCodesConfig::from_json(
+        R"({"use_builtin":true,"online_codes":"ONLINE_OK, ONLINE_BAD, ONLINE_SKIP","custom_codes":"online_ok, CUSTOM_RETRY","skip_codes":"online_skip"})");
+    const auto merged = petit::merge_redeem_codes(cfg, &rr);
+    EXPECT_EQ(merged.size(), std::size_t{3});
+    EXPECT_EQ(merged[0], std::string("ONLINE_OK"));
+    EXPECT_EQ(merged[1], std::string("ONLINE_BAD"));
+    EXPECT_EQ(merged[2], std::string("CUSTOM_RETRY"));
+
+    // (c) 运行期检测右下角 UID 并立即哈希，发 @@PETIT:METRIC@@ 终态（重试态不落终态），全程零明文 UID 泄漏。
+    FakeClock clock;
+    MockTouch touch_be;
+    petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    RecordingInput input;
+    std::vector<std::string> logs;
+    ScriptFrameSource frames{[](int) { return blank_frame(); }};
+    ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (roi.x == 1020 && roi.y == 680) return {{"UID: 987654321", {1080, 686, 160, 24}, 0.99}};
+        if (roi.y == 140 && roi.h == 105) return {{"请输入兑换码", {576, 162, 128, 23}, 0.99}};
+        if (roi.y == 405 && roi.h == 95) return {{"兑换", {600, 440, 80, 26}, 0.99}};
+        if (roi.y == 140 && roi.h == 380) return {{"兑换提示", {580, 200, 100, 30}, 0.99}};
+        if (roi.y == 210 && roi.h == 200) {
+            const std::size_t n = input.texts.size();
+            if (n == 1) return {{"兑换成功，奖励已发至飞件箱", {460, 300, 260, 30}, 0.99}};
+            if (n == 2) return {{"该兑换码已过期失效", {460, 300, 220, 30}, 0.99}};
+            return {{"服务器繁忙，请稍后再试", {460, 300, 220, 30}, 0.99}};
+        }
+        return {};
+    }};
+    petit::TaskContext ctx{};
+    ctx.frames = &frames; ctx.touch = &guard; ctx.ocr = &ocr; ctx.clock = &clock;
+    ctx.mapper = &mapper; ctx.text_input = &input; ctx.resolver = &rr;
+    ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+    const auto r = petit::run_redeem_codes(ctx, cfg);
+    EXPECT_TRUE(r.ok);
+    EXPECT_EQ(r.account_hash, h1);
+    EXPECT_EQ(r.skipped_already_done, 1);
+    EXPECT_EQ(r.total_attempted, 3);
+    EXPECT_EQ(r.succeeded, 1);
+    EXPECT_EQ(r.already_or_invalid, 1);
+    EXPECT_EQ(r.retryable_errors, 1);
+    EXPECT_TRUE(r.message.find("987654321") == std::string::npos);
+
+    bool saw_acct = false;
+    bool saw_ok = false;
+    bool saw_invalid = false;
+    bool saw_retry_metric = false;
+    for (const auto& line : logs) {
+        EXPECT_TRUE(line.find("987654321") == std::string::npos);
+        if (line.rfind("@@PETIT:METRIC@@ ", 0) == 0) {
+            if (line.find("\"redeem_account\"") != std::string::npos && line.find(h1) != std::string::npos) {
+                saw_acct = true;
+            }
+            if (line.find("\"ONLINE_OK\"") != std::string::npos && line.find("\"redeemed\"") != std::string::npos) {
+                saw_ok = true;
+            }
+            if (line.find("\"ONLINE_BAD\"") != std::string::npos && line.find("\"invalid\"") != std::string::npos) {
+                saw_invalid = true;
+            }
+            if (line.find("\"CUSTOM_RETRY\"") != std::string::npos) {
+                saw_retry_metric = true;
+            }
+        }
+    }
+    EXPECT_TRUE(saw_acct);
+    EXPECT_TRUE(saw_ok);
+    EXPECT_TRUE(saw_invalid);
+    EXPECT_FALSE(saw_retry_metric);
+
+    // (d) 全部被 skip_codes 跳过时 0 触控安全返回成功。
+    auto all_skip_cfg = cfg;
+    all_skip_cfg.skip_codes = "ONLINE_OK, ONLINE_BAD, ONLINE_SKIP, CUSTOM_RETRY";
+    const auto r_skip = petit::run_redeem_codes(ctx, all_skip_cfg);
+    EXPECT_TRUE(r_skip.ok);
+    EXPECT_EQ(r_skip.total_attempted, 0);
+    EXPECT_EQ(r_skip.skipped_already_done, 4);
+}
+
+// 51. PetitRedeemCodes（#367）：手机面板空白加载帧宽限等待不误关；持续空白帧时严禁盲点设置兜底坐标。
+PETIT_TEST(RedeemCodesPhoneBlankLoadingGuardPR367) {
+    // (a) 点击手机钮后前 2.2s 为空白加载帧（既非主 HUD 也无手机图标），随后渲染完成 -> 仅点击手机钮 1 次且正常进入设置。
+    {
+        FakeClock clock;
+        int phone_btn_clicks = 0;
+        double phone_clicked_at = -1.0;
+        bool entered_settings = false;
+
+        struct BlankTouch final : petit::ITouchBackend {
+            std::function<void(int, int)> on_click;
+            bool click(int x, int y, int, int) override {
+                if (on_click) on_click(x, y);
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+        } touch_be;
+
+        touch_be.on_click = [&](int x, int y) {
+            if (x >= 42 && x <= 88 && y >= 11 && y <= 42) {
+                ++phone_btn_clicks;
+                phone_clicked_at = clock.now_s();
+            } else if (x >= 175 && x <= 225 && y >= 630 && y <= 676) {
+                entered_settings = true;
+            }
+        };
+
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        ScriptFrameSource frames{[](int) { return blank_frame(); }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (phone_btn_clicks == 0 && roi == mapper.roi("top_right_hud")) {
+                return {{"背包", {1120, 20, 60, 26}, 0.99}};
+            }
+            if (phone_btn_clicks == 1 && !entered_settings && (clock.now_s() - phone_clicked_at) >= 2.2) {
+                if (roi == mapper.roi("phone_apps")) {
+                    return {{"奇物商城", {160, 200, 100, 28}, 0.99}};
+                }
+            }
+            return {};
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames; ctx.touch = &guard; ctx.ocr = &ocr; ctx.clock = &clock; ctx.mapper = &mapper;
+        EXPECT_TRUE(petit::detail::open_phone_menu(ctx));
+        EXPECT_EQ(phone_btn_clicks, 1);
+    }
+
+    // (b) 手机打开后陷入空白帧（模板未命中且 phone_apps 不再就绪）-> 5s 保护后安全失败，绝不盲点 (200, 653)。
+    {
+        FakeClock clock;
+        int settings_fallback_clicks = 0;
+        bool open_once_passed = false;
+
+        struct GuardTouch final : petit::ITouchBackend {
+            std::function<void(int, int)> on_click;
+            bool click(int x, int y, int, int) override {
+                if (on_click) on_click(x, y);
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+        } touch_be;
+
+        touch_be.on_click = [&](int x, int y) {
+            if (x >= 175 && x <= 225 && y >= 630 && y <= 676) {
+                ++settings_fallback_clicks;
+            }
+        };
+
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        RecordingInput input;
+        petit::VisionBundle vb;
+        // 装载一个无法在纯灰帧命中的 phone_settings 模板，迫使走 5s 空白帧保护检查。
+        petit::Image tpl(24, 24, 3);
+        tpl.fill_bgr(20, 20, 20);
+        tpl.fill_rect_bgr({4, 4, 16, 16}, 240, 240, 240);
+        vb.claim.set_phone_settings(tpl);
+
+        int phone_apps_checks = 0;
+        ScriptFrameSource frames{[](int) { return blank_frame(); }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            // 仅在 open_phone_menu 首次确认时闪现一次后立即掉入空白加载帧
+            if (roi == mapper.roi("phone_apps")) {
+                ++phone_apps_checks;
+                if (phone_apps_checks == 1 && !open_once_passed) {
+                    open_once_passed = true;
+                    return {{"奇物商城", {160, 200, 100, 28}, 0.99}};
+                }
+            }
+            return {};
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames; ctx.touch = &guard; ctx.ocr = &ocr; ctx.clock = &clock;
+        ctx.mapper = &mapper; ctx.text_input = &input; ctx.vision = &vb;
+
+        petit::RedeemCodesConfig cfg{};
+        cfg.use_builtin = false;
+        cfg.custom_codes = "CODE_A";
+        const auto res = petit::run_redeem_codes(ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(settings_fallback_clicks, 0);
+        EXPECT_TRUE(res.message.find("空白加载帧") != std::string::npos);
+    }
+}

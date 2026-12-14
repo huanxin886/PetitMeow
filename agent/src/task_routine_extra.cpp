@@ -841,8 +841,70 @@ RedeemCodesConfig RedeemCodesConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("custom_codes"); v && v->is_string()) {
         cfg.custom_codes = v->as_string();
     }
+    if (const auto* v = obj.find("online_codes"); v && v->is_string()) {
+        cfg.online_codes = v->as_string();
+    }
+    if (const auto* v = obj.find("skip_codes"); v && v->is_string()) {
+        cfg.skip_codes = v->as_string();
+    }
     return cfg;
 }
+
+std::string hash_account_uid_for_storage(std::string_view raw_text) {
+    std::string best_digits;
+    std::string cur;
+    for (char c : raw_text) {
+        if (c >= '0' && c <= '9') {
+            cur.push_back(c);
+        } else {
+            if (cur.size() >= 6 && cur.size() <= 18 && cur.size() > best_digits.size()) {
+                best_digits = cur;
+            }
+            cur.clear();
+        }
+    }
+    if (cur.size() >= 6 && cur.size() <= 18 && cur.size() > best_digits.size()) {
+        best_digits = cur;
+    }
+    if (best_digits.empty()) return {};
+    const std::string digest = sha256_hex_lower("petit-uid-v1:" + best_digits);
+    best_digits.assign(best_digits.size(), '0');
+    if (digest.size() < 16) return {};
+    return "acct_" + digest.substr(0, 16);
+}
+
+namespace {
+
+std::string normalize_redeem_key_upper(std::string_view sv) {
+    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
+    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) sv.remove_suffix(1);
+    std::string key(sv);
+    for (char& c : key) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return key;
+}
+
+// 从右下角 HUD 水印提取 UID 并立即单向哈希；绝不在内存中保留或向日志输出原始数字 UID。
+std::optional<std::string> detect_hashed_account_key(TaskContext& ctx, const ImageView& fv) {
+    if (!ctx.ocr || !ctx.mapper || fv.empty()) return std::nullopt;
+    const Rect uid_roi = detail::map_720(*ctx.mapper, 1020, 680, 260, 40);
+    for (const auto& h : detail::ocr_roi(ctx, fv, uid_roi)) {
+        const std::string hashed = hash_account_uid_for_storage(h.text);
+        if (!hashed.empty()) return hashed;
+    }
+    return std::nullopt;
+}
+
+bool is_already_redeemed_detail(std::string_view text) {
+    static constexpr std::array<std::string_view, 7> kAlreadyKws = {
+        "兑换成功", "已被使用", "已使用", "已兑换", "已领取", "重复兑换", "重复",
+    };
+    for (std::string_view kw : kAlreadyKws) {
+        if (text.find(kw) != std::string_view::npos) return true;
+    }
+    return false;
+}
+
+} // namespace
 
 std::vector<std::string> load_builtin_redeem_codes(const ResourceResolver* resolver) {
     std::vector<std::string> out;
@@ -877,21 +939,31 @@ std::vector<std::string> load_builtin_redeem_codes(const ResourceResolver* resol
 }
 
 std::vector<std::string> merge_redeem_codes(const RedeemCodesConfig& cfg, const ResourceResolver* resolver) {
+    std::set<std::string> skip_set;
+    for (const auto& s : split_keyword_list(cfg.skip_codes)) {
+        const std::string key = normalize_redeem_key_upper(s);
+        if (!key.empty()) skip_set.insert(key);
+    }
     std::vector<std::string> merged;
     std::set<std::string> seen;
     auto push_code = [&](std::string code) {
-        // 清理首尾空白并按大写去重，保留原始大小写提交给服务端。
+        // 清理首尾空白并按大写去重，保留原始大小写提交给服务端，跳过当前账号已终态码。
         while (!code.empty() && std::isspace(static_cast<unsigned char>(code.front()))) code.erase(code.begin());
         while (!code.empty() && std::isspace(static_cast<unsigned char>(code.back()))) code.pop_back();
         if (code.empty()) return;
-        std::string key = code;
-        for (char& c : key) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        const std::string key = normalize_redeem_key_upper(code);
+        if (key.empty() || skip_set.count(key) > 0) return;
         if (seen.insert(key).second) {
             merged.push_back(std::move(code));
         }
     };
     if (cfg.use_builtin) {
-        for (auto& c : load_builtin_redeem_codes(resolver)) push_code(std::move(c));
+        auto online_list = split_keyword_list(cfg.online_codes);
+        if (!online_list.empty()) {
+            for (auto& c : online_list) push_code(std::move(c));
+        } else {
+            for (auto& c : load_builtin_redeem_codes(resolver)) push_code(std::move(c));
+        }
     }
     for (auto& c : split_keyword_list(cfg.custom_codes)) push_code(std::move(c));
     return merged;
@@ -910,18 +982,34 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
         return res;
     }
 
-    const std::size_t builtin_cnt = cfg.use_builtin ? load_builtin_redeem_codes(ctx.resolver).size() : 0;
+    const auto online_list = split_keyword_list(cfg.online_codes);
+    const bool using_online = cfg.use_builtin && !online_list.empty();
+    const std::size_t catalog_cnt =
+        cfg.use_builtin ? (using_online ? online_list.size() : load_builtin_redeem_codes(ctx.resolver).size()) : 0;
     const std::size_t custom_cnt = split_keyword_list(cfg.custom_codes).size();
+
+    RedeemCodesConfig all_cfg = cfg;
+    all_cfg.skip_codes.clear();
+    const auto all_candidates = merge_redeem_codes(all_cfg, ctx.resolver);
     const auto codes = merge_redeem_codes(cfg, ctx.resolver);
+    const int skipped_cnt = std::max(0, static_cast<int>(all_candidates.size()) - static_cast<int>(codes.size()));
+    res.skipped_already_done = skipped_cnt;
+
     if (codes.empty()) {
         res.ok = true;
-        res.message = "无待兑换码（请开启内置码或填写自定义兑换码）";
+        if (skipped_cnt > 0) {
+            res.message = "共 " + std::to_string(skipped_cnt) + " 个兑换码均已记录兑换过，无需重复兑换";
+        } else {
+            res.message = "无待兑换码（请开启内置码或填写自定义兑换码）";
+        }
         return res;
     }
     const int total_codes = static_cast<int>(codes.size());
+    const std::string source_label = using_online ? "在线同步 " : "内置 ";
+    const std::string skip_note = skipped_cnt > 0 ? ("，已跳过 " + std::to_string(skipped_cnt) + " 个已记录码") : "";
     detail::emit_info(ctx, "开始批量兑换礼包码：待兑换共 " + std::to_string(total_codes) +
-                               " 个（内置 " + std::to_string(builtin_cnt) +
-                               " 个，自定义 " + std::to_string(custom_cnt) + " 个，已去重）");
+                               " 个（" + source_label + std::to_string(catalog_cnt) +
+                               " 个，自定义 " + std::to_string(custom_cnt) + " 个，已去重" + skip_note + "）");
 
     const double s = std::max(0.25, ctx.mapper->scale());
     const Rect modal_title_roi = detail::map_720(*ctx.mapper, 440, 140, 400, 105);       // 手机标题 y=162..185，PC y=200..230
@@ -952,6 +1040,12 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
     // 导航至兑换码弹窗：手机 -> 设置 -> 账号 -> 前往兑换。
     auto cap = ctx.frames->capture();
     if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; return res; }
+    std::optional<std::string> detected_account = detect_hashed_account_key(ctx, cap.value.view());
+    if (detected_account.has_value()) {
+        res.account_hash = *detected_account;
+        detail::emit_redeem_account_metric(ctx, res.account_hash);
+    }
+
     if (!is_modal_open(cap.value.view())) {
         if (!is_in_settings(cap.value.view())) {
             detail::emit_info(ctx, "正在打开手机菜单并进入「设置」……");
@@ -961,12 +1055,48 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
                 return res;
             }
             opened_from_phone = true;
-            auto pc = ctx.frames->capture();
-            if (!pc.ok()) { res.ok = false; res.message = "截屏失败: " + pc.error; return res; }
+
+            // #367 手机面板空白加载期保护：等待设置齿轮模板或完整手机内容渲染（最长 5.0s），
+            // 期间若手机意外收起回主世界则重开一次；超时仍为空白帧时严禁盲点兜底坐标。
+            std::optional<Point> gear_pt;
+            const bool has_gear_tpl = (ctx.vision != nullptr && ctx.vision->claim.has_phone_settings_template());
+            const double load_deadline = ctx.clock->now_s() + 5.0;
+            while (!ctx.should_stop() && ctx.clock->now_s() < load_deadline) {
+                auto pc = ctx.frames->capture();
+                if (!pc.ok()) {
+                    res.ok = false;
+                    res.message = "截屏失败: " + pc.error;
+                    return res;
+                }
+                const ImageView pfv = pc.value.view();
+                if (has_gear_tpl) {
+                    if (auto found = ctx.vision->claim.find_phone_settings(pfv, *ctx.mapper, 0.74); found) {
+                        gear_pt = *found;
+                        break;
+                    }
+                } else if (detail::is_phone_menu_open(ctx, pfv)) {
+                    break;
+                }
+                if (detail::is_main_world_hud(ctx, pfv)) {
+                    if (!detail::open_phone_menu(ctx)) break;
+                }
+                ctx.clock->sleep_s(0.25);
+            }
+            if (ctx.should_stop()) {
+                res.ok = false;
+                res.message = "已手动停止（等待手机界面加载中断）";
+                return res;
+            }
             Point set_pt = detail::map_pt_720(*ctx.mapper, 200, 653);
-            if (ctx.vision) {
-                if (auto found = ctx.vision->claim.find_phone_settings(pc.value.view(), *ctx.mapper, 0.74); found) {
-                    set_pt = *found;
+            if (gear_pt.has_value()) {
+                set_pt = *gear_pt;
+            } else {
+                auto check_pc = ctx.frames->capture();
+                if (!check_pc.ok() || !detail::is_phone_menu_open(ctx, check_pc.value.view())) {
+                    detail::emit_warn(ctx, "手机界面未渲染出内容（空白加载帧），已安全返回。");
+                    res.ok = false;
+                    res.message = "手机界面未渲染出内容（空白加载帧），已安全返回。";
+                    return res;
                 }
             }
             (void)ctx.touch->click(set_pt.x, set_pt.y);
@@ -1014,6 +1144,13 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
 
         auto gc = ctx.frames->capture();
         if (!gc.ok()) { res.ok = false; res.message = "截屏失败: " + gc.error; return res; }
+        if (!detected_account.has_value()) {
+            detected_account = detect_hashed_account_key(ctx, gc.value.view());
+            if (detected_account.has_value()) {
+                res.account_hash = *detected_account;
+                detail::emit_redeem_account_metric(ctx, res.account_hash);
+            }
+        }
         detail::emit_info(ctx, "正在点击「前往兑换」打开输入弹窗……");
         auto go = detail::find_ocr_roi(ctx, gc.value.view(), go_roi, {"前往兑换"});
         detail::click_hit_or(ctx, go, detail::map_pt_720(*ctx.mapper, 1054, 253));
@@ -1155,10 +1292,16 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
         if (status == RedeemStatus::Success) {
             ++res.succeeded;
             res.succeeded_codes.push_back(code);
+            detail::emit_redeem_outcome_metric(ctx, res.account_hash, code, "redeemed");
             detail::emit_ok(ctx, tag + code + " → 兑换成功" + tally());
         } else if (status == RedeemStatus::TerminalFailed) {
             ++res.already_or_invalid;
             res.terminal_codes.push_back(code);
+            detail::emit_redeem_outcome_metric(
+                ctx,
+                res.account_hash,
+                code,
+                is_already_redeemed_detail(detail_text) ? "redeemed" : "invalid");
             detail::emit_warn(ctx, tag + code + " → " + (detail_text.empty() ? "已兑换或失效" : detail_text) + tally());
         } else {
             ++res.retryable_errors;

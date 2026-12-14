@@ -21,6 +21,7 @@ import com.aliothmoon.maafw.notification.live.LiveChipContent
 import com.aliothmoon.maafw.notification.live.LiveColorScheme
 import com.aliothmoon.maafw.notification.live.LiveStyle
 import com.aliothmoon.maafw.notification.live.LiveTrackerIcon
+import com.aliothmoon.maafw.redeem.RedeemCodeSyncRepository
 import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.CpuTopologyProbe
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
@@ -293,6 +294,14 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     private val _suppressDeviceConfigWarning = MutableStateFlow(defaults.suppressDeviceConfigWarning.toBoolean())
     override val suppressDeviceConfigWarning: StateFlow<Boolean> = _suppressDeviceConfigWarning.asStateFlow()
 
+    private val _redeemAutoSyncBeforeRun = MutableStateFlow(defaults.redeemAutoSyncBeforeRun.toBoolean())
+    override val redeemAutoSyncBeforeRun: StateFlow<Boolean> = _redeemAutoSyncBeforeRun.asStateFlow()
+
+    private val _redeemSelectedAccountHash = MutableStateFlow(
+        RedeemCodeSyncRepository.sanitizeAccountHash(defaults.redeemSelectedAccountHash),
+    )
+    override val redeemSelectedAccountHash: StateFlow<String> = _redeemSelectedAccountHash.asStateFlow()
+
     init {
         // 一处 collect 铺开到各字段，而不是每个字段各起一条 stateIn：
         // 那样 loaded 置位与各字段拿到首值是两件并发的事，早读的人仍可能读到默认值
@@ -345,6 +354,9 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _aiPrecisionBeachcombingDet.value = ModelPrecision.fromWire(s.aiPrecisionBeachcombingDet)
                 _aiPrecisionBeachcombingDetCrop.value = ModelPrecision.fromWire(s.aiPrecisionBeachcombingDetCrop)
                 _suppressDeviceConfigWarning.value = s.suppressDeviceConfigWarning.toBoolean()
+                _redeemAutoSyncBeforeRun.value = s.redeemAutoSyncBeforeRun.toBoolean()
+                _redeemSelectedAccountHash.value =
+                    RedeemCodeSyncRepository.sanitizeAccountHash(s.redeemSelectedAccountHash)
                 // 必须是最后一行：置位即宣告上面全部就位
                 _loaded.value = true
             }
@@ -632,6 +644,17 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         context.dataStore.edit { it[suppressDeviceConfigWarning] = suppress.toString() }
         // 落盘后立即同步内存快照，避免确认启动并勾选「永不提示」后紧接着重跑读到旧状态
         _suppressDeviceConfigWarning.value = suppress
+    }
+
+    override suspend fun setRedeemAutoSyncBeforeRun(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[redeemAutoSyncBeforeRun] = enabled.toString() }
+        _redeemAutoSyncBeforeRun.value = enabled
+    }
+
+    override suspend fun setRedeemSelectedAccountHash(accountHash: String): Unit = with(AppSettingsSchema) {
+        val safeKey = RedeemCodeSyncRepository.sanitizeAccountHash(accountHash)
+        context.dataStore.edit { it[redeemSelectedAccountHash] = safeKey }
+        _redeemSelectedAccountHash.value = safeKey
     }
 
     /** 导出配置带走的那几项，键是 DataStore 里的键名；没写过的项按默认值导出，文件里一眼看得全 */

@@ -232,6 +232,10 @@ class SettingsViewModel(
         base.copy(suppressDeviceConfigWarning = suppress)
     }.combine(deviceConfigReport) { base, report ->
         base.copy(deviceConfigReport = report)
+    }.combine(appSettings.redeemAutoSyncBeforeRun) { base, autoSync ->
+        base.copy(redeemAutoSyncBeforeRun = autoSync)
+    }.combine(appSettings.redeemSelectedAccountHash) { base, accountHash ->
+        base.copy(redeemSelectedAccountHash = accountHash)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -343,6 +347,14 @@ class SettingsViewModel(
 
             SettingsIntent.RefreshDeviceConfigReport -> viewModelScope.launch {
                 refreshDeviceConfigReport()
+            }
+
+            is SettingsIntent.SetRedeemAutoSyncBeforeRun -> viewModelScope.launch {
+                appSettings.setRedeemAutoSyncBeforeRun(intent.enabled)
+            }
+
+            is SettingsIntent.SetRedeemSelectedAccountHash -> viewModelScope.launch {
+                appSettings.setRedeemSelectedAccountHash(intent.accountHash)
             }
 
             SettingsIntent.CheckUpdate -> viewModelScope.launch { checkUpdate() }

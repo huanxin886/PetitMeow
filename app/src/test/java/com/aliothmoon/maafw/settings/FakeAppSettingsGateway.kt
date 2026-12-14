@@ -229,4 +229,17 @@ class FakeAppSettingsGateway : AppSettingsGateway {
     override suspend fun setSuppressDeviceConfigWarning(suppress: Boolean) {
         suppressDeviceConfigWarning.value = suppress
     }
+
+    override val redeemAutoSyncBeforeRun = MutableStateFlow(false)
+
+    override suspend fun setRedeemAutoSyncBeforeRun(enabled: Boolean) {
+        redeemAutoSyncBeforeRun.value = enabled
+    }
+
+    override val redeemSelectedAccountHash = MutableStateFlow("default")
+
+    override suspend fun setRedeemSelectedAccountHash(accountHash: String) {
+        redeemSelectedAccountHash.value =
+            com.aliothmoon.maafw.redeem.RedeemCodeSyncRepository.sanitizeAccountHash(accountHash)
+    }
 }

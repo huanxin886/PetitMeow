@@ -256,6 +256,27 @@ inline bool is_phone_menu_open(TaskContext& ctx, const ImageView& frame) {
         .has_value();
 }
 
+// 等待手机面板内容渲染就绪（对齐上游 #367 3.0s 空白加载帧宽限窗口）：
+// 面板弹出初期既非主世界 HUD 也未渲染手机图标，期间禁止重复点击手机钮以免把面板误关；
+// 若已超过动画起手期仍持续停留在主世界 HUD，说明点击未生效，提前退出以便外层重试。
+inline bool wait_phone_render(TaskContext& ctx, double timeout_s = 3.0) {
+    if (!ctx.frames || !ctx.clock || !ctx.mapper) return false;
+    const double start_t = ctx.clock->now_s();
+    const double deadline = start_t + std::max(0.0, timeout_s);
+    while (!ctx.should_stop() && ctx.clock->now_s() < deadline) {
+        ctx.clock->sleep_s(0.25);
+        if (ctx.should_stop()) return false;
+        auto pc = ctx.frames->capture();
+        if (!pc.ok()) continue;
+        const ImageView fv = pc.value.view();
+        if (is_phone_menu_open(ctx, fv)) return true;
+        if ((ctx.clock->now_s() - start_t) >= 0.75 && is_main_world_hud(ctx, fv)) {
+            return false;
+        }
+    }
+    return false;
+}
+
 inline bool open_phone_menu(TaskContext& ctx) {
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return false;
     for (int attempt = 0; attempt < 3; ++attempt) {
@@ -265,15 +286,11 @@ inline bool open_phone_menu(TaskContext& ctx) {
         if (is_phone_menu_open(ctx, cap.value.view())) return true;
         const Point btn = ctx.mapper->point("phone_button");
         (void)ctx.touch->click(btn.x, btn.y);
-        // 手机端 30 FPS 手机滑入动画约 0.8~1.3s，轮询等待避免在过渡帧重复点击误触。
-        for (int poll = 0; poll < 6; ++poll) {
-            if (ctx.should_stop()) return false;
-            ctx.clock->sleep_s(0.30);
-            auto pc = ctx.frames->capture();
-            if (pc.ok() && is_phone_menu_open(ctx, pc.value.view())) return true;
-        }
+        if (wait_phone_render(ctx, 3.0)) return true;
     }
-    return false;
+    if (ctx.should_stop()) return false;
+    auto final_cap = ctx.frames->capture();
+    return final_cap.ok() && is_phone_menu_open(ctx, final_cap.value.view());
 }
 
 inline bool close_phone_menu(TaskContext& ctx) {
@@ -663,6 +680,30 @@ inline std::string make_fishing_session_id(std::string_view mode) {
 inline void emit_metric_json(TaskContext& ctx, const JsonValue& obj) {
     if (!ctx.log) return;
     ctx.emit_log(std::string("@@PETIT:METRIC@@ ") + obj.dump());
+}
+
+// 兑换码分账号哈希同步事件（仅携带单向 SHA-256 截断哈希键，严禁包含明文 UID）。
+inline void emit_redeem_account_metric(TaskContext& ctx, std::string_view account_hash) {
+    if (!ctx.log || account_hash.empty()) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("task", "redeem_codes");
+    obj.set("phase", "redeem_account");
+    obj.set("account_hash", std::string(account_hash));
+    emit_metric_json(ctx, obj);
+}
+
+inline void emit_redeem_outcome_metric(TaskContext& ctx,
+                                       std::string_view account_hash,
+                                       std::string_view code,
+                                       std::string_view outcome) {
+    if (!ctx.log || code.empty() || outcome.empty()) return;
+    JsonValue obj = JsonValue::object();
+    obj.set("task", "redeem_codes");
+    obj.set("phase", "redeem_outcome");
+    obj.set("account_hash", account_hash.empty() ? std::string("default") : std::string(account_hash));
+    obj.set("code", std::string(code));
+    obj.set("outcome", std::string(outcome));
+    emit_metric_json(ctx, obj);
 }
 
 inline void emit_fish_session_start(TaskContext& ctx,
