@@ -64,6 +64,13 @@ bool poll_overrides_if_updated(const std::filesystem::path& island_dir,
                                std::int64_t& current_revision,
                                UserMapOverrides& out_overrides);
 
+// 带锁读-改-提交：仅追加运行期误标 ID 到 runtime_false_positives，
+// 保留磁盘最新用户编辑字段并递增 revision 原子写盘，绝不覆盖并发保存的用户框选/排除。
+Result<UserMapOverrides> append_runtime_false_positive(
+    const std::filesystem::path& island_dir,
+    std::string_view island_id,
+    std::string_view target_id);
+
 Result<bool> save_calibration(const std::filesystem::path& path, const CalibrationData& calib);
 Result<CalibrationData> load_calibration(const std::filesystem::path& path);
 

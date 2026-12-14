@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <system_error>
 
 #ifdef PETIT_HAS_ZLIB
@@ -995,6 +996,53 @@ bool poll_overrides_if_updated(const fs::path& island_dir,
     current_revision = loaded.value.revision;
     out_overrides = std::move(loaded.value);
     return true;
+}
+
+Result<UserMapOverrides> append_runtime_false_positive(const fs::path& island_dir,
+                                                       std::string_view island_id,
+                                                       std::string_view target_id) {
+    if (island_dir.empty() || target_id.empty()) {
+        return Result<UserMapOverrides>::failure("append_runtime_false_positive 参数非法");
+    }
+    static std::mutex g_ov_write_mu;
+    std::lock_guard<std::mutex> lock(g_ov_write_mu);
+    const fs::path path = island_dir / "user_overrides.json";
+
+    UserMapOverrides merged{};
+    merged.schema_version = 1;
+    merged.revision = 0;
+    merged.island_id = std::string(island_id);
+    merged.zone_mode = "include_only_if_nonempty";
+
+    std::error_code ec;
+    const bool exists = fs::exists(path, ec);
+    if (ec) {
+        return Result<UserMapOverrides>::failure("无法核验 user_overrides.json 状态");
+    }
+    if (exists) {
+        auto disk = load_user_overrides(path);
+        if (!disk.ok()) {
+            return Result<UserMapOverrides>::failure(
+                "现有 user_overrides.json 不可读，拒绝覆盖写入误标黑名单: " + disk.error);
+        }
+        merged = std::move(disk.value);
+        if (merged.island_id.empty()) merged.island_id = std::string(island_id);
+    }
+
+    const auto it = std::find(merged.runtime_false_positives.begin(),
+                              merged.runtime_false_positives.end(),
+                              target_id);
+    if (it != merged.runtime_false_positives.end()) {
+        return Result<UserMapOverrides>::success(std::move(merged));
+    }
+    merged.runtime_false_positives.emplace_back(target_id);
+    merged.revision = std::max<std::int64_t>(0, merged.revision) + 1;
+
+    auto saved = save_user_overrides(path, merged);
+    if (!saved.ok()) {
+        return Result<UserMapOverrides>::failure(saved.error);
+    }
+    return Result<UserMapOverrides>::success(std::move(merged));
 }
 
 Result<bool> save_calibration(const fs::path& path, const CalibrationData& calib) {

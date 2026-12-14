@@ -2020,3 +2020,199 @@ PETIT_TEST(Nav05PreserveUserOverridesToleranceAndGuard) {
         EXPECT_EQ(ov_after.value.include_zones.size(), std::size_t{1});
     }
 }
+
+// NAV-09：行走中 record_motion 推进 override_revision 后立即打断并重排（绝不砍已排除树），且误标写入带锁合并绝不覆盖用户编辑。
+PETIT_TEST(Nav09WoodcuttingHotReloadDuringWalkInterruptsAndMergesFalsePositives) {
+    NavTempDir tmp("nav09_hot_reload");
+    const std::string island_id = "isle_nav09";
+    const fs::path idir = nav::island_dir_path(tmp.path, island_id).value;
+    fs::create_directories(idir);
+
+    // 合成 20x12 可行走岛屿：玩家位于 (2.5, 6.5)，tree_a 在 (7.5, 6.5)，tree_b 在 (12.5, 6.5)。
+    nav::GridData grid{};
+    grid.width = 20;
+    grid.height = 12;
+    grid.tile_size_px = 32.0;
+    grid.cells.assign(static_cast<std::size_t>(grid.width * grid.height),
+                      static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+    nav::IslandMeta meta{};
+    meta.island_id = island_id;
+    meta.display_name = "Nav09";
+    meta.grid_w = grid.width;
+    meta.grid_h = grid.height;
+    meta.tile_size_px = 32.0;
+    meta.pano_w = 640;
+    meta.pano_h = 384;
+    meta.use_spherical_unwarp = false;
+
+    nav::CalibrationData calib{};
+    calib.v_walk = 2.0;
+    calib.arrow_foot_offset_px = 0.0;
+
+    nav::MapObject tree_a{};
+    tree_a.id = "tree_a";
+    tree_a.species = "plain";
+    tree_a.x = 7.5;
+    tree_a.y = 6.5;
+    tree_a.trunk_x = 7.5;
+    tree_a.trunk_y = 6.5;
+    tree_a.approach_x = 6.5;
+    tree_a.approach_y = 6.5;
+
+    nav::MapObject tree_b{};
+    tree_b.id = "tree_b";
+    tree_b.species = "plain";
+    tree_b.x = 12.5;
+    tree_b.y = 6.5;
+    tree_b.trunk_x = 12.5;
+    tree_b.trunk_y = 6.5;
+    tree_b.approach_x = 11.5;
+    tree_b.approach_y = 6.5;
+
+    nav::UserMapOverrides init_ov{};
+    init_ov.schema_version = 1;
+    init_ov.revision = 1;
+    init_ov.island_id = island_id;
+
+    EXPECT_TRUE(nav::save_island_meta(idir / "pano_meta.json", meta).ok());
+    EXPECT_TRUE(nav::save_grid_bin(idir / "grid.bin", grid, true).ok());
+    EXPECT_TRUE(nav::save_calibration(idir / "calibration.json", calib).ok());
+    EXPECT_TRUE(nav::save_map_objects(idir / "objects.json", {tree_a, tree_b}).ok());
+    EXPECT_TRUE(nav::save_user_overrides(idir / "user_overrides.json", init_ov).ok());
+
+    petit::Image map_frame(640, 384, petit::PixelFormat::BGR24, 0);
+    map_frame.fill_bgr(242, 240, 238);
+    draw_isosceles_triangle(map_frame, 2.5 * 32.0, 6.5 * 32.0, 90.0, 16.0, 8.0, 8.0, 15, 128, 255);
+    EXPECT_TRUE(nav::save_png_file(idir / "pano_rect.png", map_frame.view()).ok());
+
+    // (a) NavSession::record_motion 内部调用 poll_overrides() 推进版本后，
+    //     单次 poll_overrides() 返回 false，必须按 planned_rev != nav.override_revision() 捕获 rev=2/3 并重排目标；
+    //     同时验证 B3 白线砍树在无白线画面下绝不开地图、零斧头点击、不写旧岛屿进度。
+    {
+        NavFakeClock clk;
+        NavMockTouch touch_be;
+        petit::TouchGuard tg(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        const petit::Point cast_pt = mapper.point("cast_button");
+
+        petit::Image alt_a(1280, 720, petit::PixelFormat::BGR24, 235);
+        petit::Image alt_b(1280, 720, petit::PixelFormat::BGR24, 235);
+        alt_b.fill_rect_bgr({540, 220, 200, 180}, 40, 140, 60);
+
+        NavScriptFrames frames([&](int i) {
+            if (touch_be.map_open) return map_frame;
+            return (i % 2 == 0) ? alt_a : alt_b;
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &tg;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        nav::NavSession nav;
+        nav::NavSessionOptions nopt{};
+        nopt.pi_root = tmp.path;
+        nopt.island_id = island_id;
+        nopt.use_cached_map = true;
+        EXPECT_TRUE(nav.try_attach(ctx, "woodcutting", nopt));
+
+        std::set<std::string> completed_set;
+        std::int64_t planned_rev = nav.override_revision();
+        EXPECT_EQ(planned_rev, std::int64_t{1});
+        auto filt = nav::filter_targets_with_overrides(
+            nav.objects(), nav.overrides(), "woodcutting", completed_set, "all");
+        EXPECT_EQ(filt.active_targets.size(), std::size_t{2});
+
+        // 写入 rev=2 排除 tree_a 后由 record_motion 内部推进 override_revision：
+        nav::UserMapOverrides ov2 = init_ov;
+        ov2.revision = 2;
+        ov2.excluded_ids = {"tree_a"};
+        EXPECT_TRUE(nav::save_user_overrides(idir / "user_overrides.json", ov2).ok());
+
+        nav::MotionCommand mcmd{};
+        mcmd.dt_s = 0.2;
+        mcmd.moving = true;
+        mcmd.move_magnitude = 1.0;
+        (void)nav.record_motion(alt_a, alt_b, mcmd);
+        EXPECT_FALSE(nav.poll_overrides()); // record_motion 已吞掉单次布尔返回
+        EXPECT_TRUE(planned_rev != nav.override_revision());
+        EXPECT_EQ(nav.override_revision(), std::int64_t{2});
+        planned_rev = nav.override_revision();
+        filt = nav::filter_targets_with_overrides(
+            nav.objects(), nav.overrides(), "woodcutting", completed_set, "all");
+        EXPECT_EQ(filt.active_targets.size(), std::size_t{1});
+        EXPECT_EQ(filt.active_targets[0].id, std::string("tree_b"));
+
+        // 写入 rev=3 排除 tree_a + tree_b 后由 record_motion 推进，剩余目标清空：
+        nav::UserMapOverrides ov3 = init_ov;
+        ov3.revision = 3;
+        ov3.excluded_ids = {"tree_a", "tree_b"};
+        EXPECT_TRUE(nav::save_user_overrides(idir / "user_overrides.json", ov3).ok());
+        (void)nav.record_motion(alt_b, alt_a, mcmd);
+        EXPECT_FALSE(nav.poll_overrides());
+        EXPECT_TRUE(planned_rev != nav.override_revision());
+        EXPECT_EQ(nav.override_revision(), std::int64_t{3});
+        filt = nav::filter_targets_with_overrides(
+            nav.objects(), nav.overrides(), "woodcutting", completed_set, "all");
+        EXPECT_TRUE(filt.active_targets.empty());
+
+        // B3 白线砍树正交语义：无白线画面下绝不开地图、零斧头点击、不写旧岛屿进度。
+        touch_be.ops.clear();
+        touch_be.map_open = false;
+        nav::AutoWoodcuttingConfig wcfg{};
+        wcfg.pi_root = tmp.path;
+        wcfg.island_id = island_id;
+        wcfg.max_trees = 10;
+        wcfg.hits_per_tree = 1;
+        wcfg.auto_eat = false;
+        wcfg.nav_timeout_per_tree_s = 12.0;
+        wcfg.now_epoch_sec_override = 1796594400LL;
+        EXPECT_FALSE(petit::run_auto_woodcutting(ctx, wcfg));
+        EXPECT_FALSE(touch_be.map_open);
+
+        int chop_clicks = 0;
+        for (const auto& op : touch_be.ops) {
+            if (op.kind == "click" &&
+                std::abs(op.x1 - cast_pt.x) <= 6 && std::abs(op.y1 - cast_pt.y) <= 6) {
+                ++chop_clicks;
+            }
+        }
+        EXPECT_EQ(chop_clicks, 0);
+        auto dp = nav::load_daily_progress(idir / "daily_progress.json", "2026-12-07");
+        EXPECT_TRUE(!dp.ok() || dp.value.completed_ids.empty());
+    }
+
+    // (b) append_runtime_false_positive 合并保护：磁盘上已有用户新保存的 rev=5（含框选与排除），
+    //     追加运行期误标不得覆盖用户字段，且 revision 严格递增为 6。
+    {
+        nav::UserMapOverrides user_saved = init_ov;
+        user_saved.revision = 5;
+        nav::MapZone ez{};
+        ez.id = "user_exclude_zone";
+        ez.x = 1.0;
+        ez.y = 1.0;
+        ez.w = 3.0;
+        ez.h = 3.0;
+        ez.tasks = {"woodcutting"};
+        user_saved.exclude_zones.push_back(ez);
+        user_saved.excluded_ids = {"user_tree_keep"};
+        EXPECT_TRUE(nav::save_user_overrides(idir / "user_overrides.json", user_saved).ok());
+
+        const auto merged = nav::append_runtime_false_positive(idir, island_id, "fp_tree_99");
+        EXPECT_TRUE(merged.ok());
+        EXPECT_EQ(merged.value.revision, std::int64_t{6});
+        EXPECT_EQ(merged.value.exclude_zones.size(), std::size_t{1});
+        EXPECT_EQ(merged.value.exclude_zones[0].id, std::string("user_exclude_zone"));
+        EXPECT_EQ(merged.value.excluded_ids.size(), std::size_t{1});
+        EXPECT_EQ(merged.value.excluded_ids[0], std::string("user_tree_keep"));
+        EXPECT_EQ(merged.value.runtime_false_positives.size(), std::size_t{1});
+        EXPECT_EQ(merged.value.runtime_false_positives[0], std::string("fp_tree_99"));
+
+        // 幂等校验：重复追加同一误标 ID 不重复插入、不虚增 revision。
+        const auto again = nav::append_runtime_false_positive(idir, island_id, "fp_tree_99");
+        EXPECT_TRUE(again.ok());
+        EXPECT_EQ(again.value.revision, std::int64_t{6});
+        EXPECT_EQ(again.value.runtime_false_positives.size(), std::size_t{1});
+    }
+}
