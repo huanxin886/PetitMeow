@@ -64,6 +64,7 @@ import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ResourceFileManager
 import com.aliothmoon.maafw.project.ResourcePackManager
 import com.aliothmoon.maafw.redeem.RedeemCodeSyncBus
+import com.aliothmoon.maafw.redeem.RedeemCodeSyncRepository
 import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.LiveThermalStatusBus
 import com.aliothmoon.maafw.runner.ModelPrecision
@@ -340,8 +341,14 @@ internal fun PerformanceAndOpsSection(
             onClick = onOpenFishingStats,
         )
         val redeemActiveCount = remember(redeemSnap) { redeemSnap.activeCatalogEntries().size }
-        val redeemDoneCount = remember(redeemSnap, settingsState.redeemSelectedAccountHash) {
-            redeemSnap.recordsFor(settingsState.redeemSelectedAccountHash).size
+        val redeemEffectiveAccount = remember(redeemSnap, settingsState.redeemSelectedAccountHash) {
+            RedeemCodeSyncRepository.resolveEffectiveAccountHash(
+                settingsState.redeemSelectedAccountHash,
+                redeemSnap,
+            )
+        }
+        val redeemDoneCount = remember(redeemSnap, redeemEffectiveAccount) {
+            redeemSnap.recordsFor(redeemEffectiveAccount).size
         }
         val redeemSourceText = redeemSourceLabel(redeemSnap.catalog.source)
         MaaSettingNavRow(

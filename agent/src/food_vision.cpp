@@ -80,11 +80,12 @@ const std::vector<std::string_view>& overeat_cancel_keywords() {
 }
 
 const std::vector<std::string_view>& blocking_overlay_prompt_keywords() {
+    // 注意："点击空白处关闭" 必须经过 dismiss_blocking_overlay_if_safe 的唯一候选护栏（#321），
+    // 严禁放入此表以免 task_start_game 命中第一条直接点击绕过多候选拦截。
     static const std::vector<std::string_view> kList = {
         "点击任意处领取奖励", "点击任意位置领取奖励", "点击空白处领取奖励",
         "点击任意处领取", "点击空白处领取", "点击屏幕领取",
         "点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击任意处继续", "点击继续",
-        "点击空白处关闭",
     };
     return kList;
 }

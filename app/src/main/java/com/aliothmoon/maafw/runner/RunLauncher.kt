@@ -253,18 +253,35 @@ class RunLauncher(
                 return RunLaunchResult.ConfigurationMissing
             }
             val targetId = configurationId ?: rawConfig.activeConfigurationId
-            val hasEnabledRedeemTask =
-                targetId != null &&
-                    rawConfig.configuration(targetId)?.tasks?.any { it.enabled && it.taskName == REDEEM_TASK_NAME } == true
+            val targetTasks = targetId?.let { id ->
+                val allTasks = rawConfig.configuration(id)?.tasks.orEmpty()
+                if (startFromInstanceId == null) allTasks
+                else allTasks.dropWhile { it.instanceId != startFromInstanceId }
+            }.orEmpty()
+            val hasEnabledRedeemTask = targetTasks.any { it.enabled && it.taskName == REDEEM_TASK_NAME }
             val injectionProvider = redeemCodeInjection
             val redeemInjection = if (hasEnabledRedeemTask && injectionProvider != null) {
-                runCatching { injectionProvider() }.getOrNull()
+                try {
+                    injectionProvider()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Timber.w(t, "redeem code injection failed; falling back to task config")
+                    null
+                }
             } else {
                 null
             }
             val redeemProvider = extraRedeemCodes
             val config = if (hasEnabledRedeemTask && redeemInjection == null && redeemProvider != null) {
-                val extraCodes = runCatching { redeemProvider().trim() }.getOrDefault("")
+                val extraCodes = try {
+                    redeemProvider().trim()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Timber.w(t, "extra redeem codes provider failed; falling back to task config")
+                    ""
+                }
                 mergeExtraRedeemCodes(
                     config = rawConfig,
                     targetId = targetId,

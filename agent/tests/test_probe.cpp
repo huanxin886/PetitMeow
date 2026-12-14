@@ -524,6 +524,80 @@ PETIT_TEST(StartGameDismissesMonthlyCardAndBlocksPaidOverlay) {
     EXPECT_TRUE(logged_monthly);
 }
 
+PETIT_TEST(StartGameBlankCloseRequiresUniqueCandidateGuard) {
+    ProbeFakeClock clock;
+    // stage: 0=进入游戏, 1=多候选「点击空白处关闭」(必须 0 点击拦截), 2=唯一「点击空白处关闭」(走安全护栏关闭), 3/4=主世界 HUD
+    int stage = 0;
+    int stage1_polls = 0;
+    int clicks_during_stage1 = 0;
+    class BlankStageTouch final : public petit::ITouchBackend {
+    public:
+        int& st;
+        int& s1_clicks;
+        int clicks = 0;
+        BlankStageTouch(int& s, int& c1) : st(s), s1_clicks(c1) {}
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int, int, int, int) override {
+            ++clicks;
+            if (st == 0) st = 1;
+            else if (st == 1) ++s1_clicks;
+            else if (st == 2) st = 3;
+            return true;
+        }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+    BlankStageTouch tb(stage, clicks_during_stage1);
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+
+    petit::Image bg(1280, 720, 3);
+    bg.fill_bgr(50, 50, 50);
+    ProbeScriptFrames frames([&](int) {
+        if (stage == 1 && ++stage1_polls >= 4) {
+            stage = 2; // 模拟多候选遮挡页切到唯一候选安全页
+        } else if (stage == 3) {
+            stage = 4;
+        }
+        return bg;
+    });
+    ProbeScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (stage == 0 && roi == mapper.roi("title_btn")) {
+            return {{"进入游戏", {590, 575, 100, 36}, 0.99}};
+        }
+        if (stage == 1 && (roi == mapper.roi("reward_prompt") || roi == mapper.roi("blocking_prompt"))) {
+            return {
+                {"点击空白处关闭", {420, 635, 180, 28}, 0.99},
+                {"点击空白处关闭", {680, 635, 180, 28}, 0.99},
+            };
+        }
+        if (stage == 2 && (roi == mapper.roi("reward_prompt") || roi == mapper.roi("blocking_prompt"))) {
+            return {{"点击空白处关闭", {520, 640, 240, 32}, 0.99}};
+        }
+        if (stage >= 3 && roi == mapper.roi("top_right_hud")) {
+            return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
+        }
+        return {};
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    petit::StartGameConfig cfg{};
+    cfg.timeout_s = 60.0;
+    cfg.hud_confirm_frames = 2;
+    const auto res = petit::run_start_game(ctx, cfg);
+    EXPECT_TRUE(res.success);
+    EXPECT_EQ(clicks_during_stage1, 0); // 多候选帧严禁绕过护栏误点
+    EXPECT_EQ(res.popups_dismissed, 1); // 仅关闭 stage 2 唯一候选弹窗
+    EXPECT_EQ(tb.clicks, 2);            // 1 次进入游戏 + 1 次唯一「点击空白处关闭」
+}
+
 PETIT_TEST(ProbeRunnerSixOpsAndCliExitCodes) {
     ProbeTempDir tmp("ops");
 

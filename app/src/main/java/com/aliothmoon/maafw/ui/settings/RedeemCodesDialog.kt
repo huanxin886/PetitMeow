@@ -125,9 +125,9 @@ internal fun RedeemCodesDialog(
         }
     }
 
-    val effectiveAccountHash = remember(selectedAccountSetting, snapshot.knownAccountHashes) {
-        val sanitized = RedeemCodeSyncRepository.sanitizeAccountHash(selectedAccountSetting)
-        if (sanitized in snapshot.knownAccountHashes) sanitized else RedeemCodeSyncRepository.DEFAULT_ACCOUNT_HASH
+    val effectiveAccountHash = remember(selectedAccountSetting, snapshot) {
+        val resolved = RedeemCodeSyncRepository.resolveEffectiveAccountHash(selectedAccountSetting, snapshot)
+        if (resolved in snapshot.knownAccountHashes) resolved else RedeemCodeSyncRepository.DEFAULT_ACCOUNT_HASH
     }
     val nowMs = remember(snapshot) { snapshot.nowEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis() }
     val activeRecords = remember(snapshot, effectiveAccountHash) { snapshot.recordsFor(effectiveAccountHash) }

@@ -20,6 +20,7 @@ import com.aliothmoon.maafw.i18n.uiTextFromFramework
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.project.FakeProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
+import com.aliothmoon.maafw.redeem.RedeemCodeRunInjection
 import com.aliothmoon.maafw.settings.FakeAppSettingsGateway
 import com.aliothmoon.maafw.telemetry.ActiveTelemetry
 import com.aliothmoon.maafw.telemetry.RunDiagnosticReport
@@ -32,6 +33,7 @@ import io.sentry.ISpan
 import io.sentry.NoOpSpan
 import io.sentry.SentryEvent
 import io.sentry.SentryLogLevel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -126,6 +128,7 @@ class RunLauncherTest {
         releaseTimeoutMs: Long = 10_000L,
         settleTimeoutMs: Long = 60_000L,
         releaseDispatcher: CoroutineDispatcher = testDispatcher,
+        redeemCodeInjection: (suspend () -> RedeemCodeRunInjection?)? = null,
     ) = RunLauncher(
         projectRepository = FakeProjectRepository(project),
         configurationStore = configurationStore,
@@ -136,6 +139,7 @@ class RunLauncherTest {
         scope = scope,
         journal = journal,
         renderText = { text -> (text as? UiText.Verbatim)?.value ?: "<res>" },
+        redeemCodeInjection = redeemCodeInjection,
         datasetCaptureEnabled = datasetCaptureEnabled,
         releaseTimeoutMs = releaseTimeoutMs,
         settleTimeoutMs = settleTimeoutMs,
@@ -1129,6 +1133,66 @@ class RunLauncherTest {
             appScope.cancel()
         }
     }
+
+    @Test
+    fun `redeemCodeInjection respects startFromInstanceId slice and propagates CancellationException`() =
+        runTest(testDispatcher) {
+            val redeemTaskDef = definition.tasks.first().copy(
+                name = "PetitRedeemCodes",
+                label = "Redeem Codes",
+                entry = "PetitRedeemCodes",
+                optionNames = emptyList(),
+                pipelineOverride = JsonObject(emptyMap()),
+            )
+            val defWithRedeem = definition.copy(tasks = listOf(redeemTaskDef) + definition.tasks)
+            val cfgStore = store(
+                listOf(
+                    ConfiguredTask("PetitRedeemCodes", instanceId = "t-redeem", enabled = true),
+                    ConfiguredTask("启动游戏", instanceId = "t-after", enabled = true),
+                ),
+            )
+            val calls = AtomicInteger(0)
+
+            // (a) 从 PetitRedeemCodes 之后的任务起跑（startFromInstanceId = "t-after"）：严禁触发兑换码同步/注入
+            val runnerSkip = fastStub(backgroundScope)
+            val launcherSkip = launcher(
+                scope = backgroundScope,
+                runner = runnerSkip,
+                project = ProjectState.Ready(defWithRedeem, emptyList()),
+                configurationStore = cfgStore,
+                redeemCodeInjection = {
+                    calls.incrementAndGet()
+                    RedeemCodeRunInjection(onlineCodesCsv = "CODE1")
+                },
+            )
+            assertEquals(
+                RunLaunchResult.Started,
+                launcherSkip.launch(RunTrigger.Manual, startFromInstanceId = "t-after"),
+            )
+            assertEquals(0, calls.get())
+
+            // (b) 包含 PetitRedeemCodes 且注入挂起被取消时：CancellationException 必须原样透传且绝不调 runner.start
+            val runnerCancel = ControlledBusyRunnerPort()
+            val launcherCancel = launcher(
+                scope = backgroundScope,
+                runner = runnerCancel,
+                project = ProjectState.Ready(defWithRedeem, emptyList()),
+                configurationStore = cfgStore,
+                redeemCodeInjection = {
+                    calls.incrementAndGet()
+                    throw CancellationException("user cancelled during redeem sync")
+                },
+            )
+            var caughtCancel = false
+            try {
+                launcherCancel.launch(RunTrigger.Manual)
+            } catch (_: CancellationException) {
+                caughtCancel = true
+            }
+            assertTrue("CancellationException from redeemCodeInjection must propagate", caughtCancel)
+            assertEquals(1, calls.get())
+            assertTrue("Cancelled launch must not dispatch to runner", runnerCancel.startedExecutionIds.isEmpty())
+        }
 
     /** 只记 stop 次数；start 立即受理但永不自己回落，逼出「取消后必须显式停」这条路径 */
     private class StopRecordingPort : RunnerPort {        val stopCalls = AtomicInteger(0)

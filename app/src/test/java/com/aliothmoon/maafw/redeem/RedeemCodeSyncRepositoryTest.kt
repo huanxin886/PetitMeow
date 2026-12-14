@@ -254,5 +254,28 @@ class RedeemCodeSyncRepositoryTest {
         )
         val inj = repo.resolveInjectionForRun(allowNetworkSync = false, selectedAccountHash = acctHash)
         assertEquals("METRIC01", inj.skipCodesCsv)
+
+        // 默认设置仍为 "default" 且 default 桶为空时，次轮运行必须自动跟随已识别的 acct_* 桶跳过已兑码
+        val autoFollowInj = repo.resolveInjectionForRun(
+            allowNetworkSync = false,
+            selectedAccountHash = RedeemCodeSyncRepository.DEFAULT_ACCOUNT_HASH,
+        )
+        assertEquals(acctHash, autoFollowInj.activeAccountHash)
+        assertEquals("METRIC01", autoFollowInj.skipCodesCsv)
+
+        // 若显式指定另一个未记录的 acct_* 桶，仍严格按该桶隔离（不串用 acctHash 的记录）
+        val otherHash = requireNotNull(RedeemCodeSyncRepository.hashAccountUid("888999000"))
+        val otherInj = repo.resolveInjectionForRun(allowNetworkSync = false, selectedAccountHash = otherHash)
+        assertEquals(otherHash, otherInj.activeAccountHash)
+        assertEquals("", otherInj.skipCodesCsv)
+
+        // 若 default 桶本身已有记录，则 selectedAccountHash="default" 尊重 default 桶自身记录
+        repo.recordCodeOutcome(RedeemCodeSyncRepository.DEFAULT_ACCOUNT_HASH, "METRIC02", RedeemCodeOutcome.INVALID)
+        val defaultOwnInj = repo.resolveInjectionForRun(
+            allowNetworkSync = false,
+            selectedAccountHash = RedeemCodeSyncRepository.DEFAULT_ACCOUNT_HASH,
+        )
+        assertEquals(RedeemCodeSyncRepository.DEFAULT_ACCOUNT_HASH, defaultOwnInj.activeAccountHash)
+        assertEquals("METRIC02", defaultOwnInj.skipCodesCsv)
     }
 }

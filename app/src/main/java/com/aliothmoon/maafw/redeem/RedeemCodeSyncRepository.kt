@@ -313,7 +313,7 @@ class RedeemCodeSyncRepository internal constructor(
             loadOfflineSnapshot()
         }
         val nowMs = clockMillis()
-        val bucketKey = sanitizeAccountHash(selectedAccountHash)
+        val bucketKey = resolveEffectiveAccountHash(selectedAccountHash, snap)
         val activeEntries = snap.activeCatalogEntries(nowMs)
         val expiredCount = snap.expiredCatalogCount(nowMs)
         val skipCodes = snap.recordsFor(bucketKey).keys.sorted()
@@ -708,6 +708,25 @@ class RedeemCodeSyncRepository internal constructor(
         fun sanitizeAccountHash(raw: String?): String {
             val trimmed = raw?.trim().orEmpty()
             return if (VALID_ACCOUNT_HASH_REGEX.matches(trimmed)) trimmed else DEFAULT_ACCOUNT_HASH
+        }
+
+        /**
+         * 解析生效账号哈希桶：
+         * - 用户已显式选择具体 `acct_<16hex>` 桶时严格尊重；
+         * - 若当前设置为 `default`、且 `default` 桶无记录、同时运行期已自动识别出非默认活跃哈希桶，
+         *   则自动跟随 `snapshot.activeAccountHash`，避免次轮运行与 UI 停留在空 `default` 桶。
+         */
+        fun resolveEffectiveAccountHash(
+            selectedAccountHash: String?,
+            snapshot: RedeemSyncUiSnapshot,
+        ): String {
+            val sanitized = sanitizeAccountHash(selectedAccountHash)
+            if (sanitized != DEFAULT_ACCOUNT_HASH) return sanitized
+            val active = sanitizeAccountHash(snapshot.activeAccountHash)
+            if (active != DEFAULT_ACCOUNT_HASH && snapshot.recordsFor(DEFAULT_ACCOUNT_HASH).isEmpty()) {
+                return active
+            }
+            return DEFAULT_ACCOUNT_HASH
         }
 
         /** 按 UTC+8 服务器时区解析 `expires_at`；空串表示永不过期（返回 null）。 */
