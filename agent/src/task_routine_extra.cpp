@@ -504,7 +504,148 @@ bool boxes_nearly_same(const Rect& a, const Rect& b) noexcept {
            std::abs(a.w - b.w) <= 8 && std::abs(a.h - b.h) <= 8;
 }
 
-// 退出阶段硬超时（上限 10s）+ 连续点击同一按钮上限 3 次 + 总退出点击上限 4 次，避免无限循环盲点。
+bool is_exact_target_name_ghost(std::string_view text, std::string_view target_name) {
+    if (target_name.empty()) return false;
+    const std::string compact = compact_ascii_ws(text);
+    if (compact.empty()) return false;
+    for (const auto& cand : nav::resident_name_candidates(target_name)) {
+        if (compact == cand) return true;
+    }
+    return false;
+}
+
+// 收集对话选项胶囊：先按视觉胶囊逐框 +6×4 扩边局部 OCR（保留金色优先、从上到下顺序），
+// 仅在无视觉胶囊、存在胶囊未出字或尚未识出聊天/二级菜单入口时补跑一次整框 OCR 归并；
+// 有视觉胶囊时，未落入胶囊盒的散落背景文字仅采信 ChatEntry/Submenu/Exit，严禁误作普通回复点击。
+std::vector<OcrHit> collect_dialogue_choices(TaskContext& ctx,
+                                             const ImageView& fv,
+                                             const Rect& choice_roi,
+                                             const std::vector<Rect>& pills,
+                                             std::string_view target_name) {
+    std::vector<OcrHit> out;
+    if (!ctx.mapper || fv.empty() || ctx.should_stop()) return out;
+
+    const double s = std::max(0.25, ctx.mapper->scale());
+    const int pad_x = std::max(2, static_cast<int>(std::lround(6.0 * s)));
+    const int pad_y = std::max(2, static_cast<int>(std::lround(4.0 * s)));
+    const int dedup_dy = std::max(10, static_cast<int>(std::lround(16.0 * s)));
+
+    auto append_dedup = [&](const OcrHit& cand) {
+        const std::string compact = compact_ascii_ws(cand.text);
+        if (compact.empty() || is_exact_target_name_ghost(compact, target_name)) return;
+        const int cy = cand.box.center().y;
+        for (const auto& existing : out) {
+            if (std::abs(existing.box.center().y - cy) <= dedup_dy &&
+                compact_ascii_ws(existing.text) == compact) {
+                return;
+            }
+        }
+        out.push_back(cand);
+    };
+
+    if (pills.empty()) {
+        auto full_hits = detail::ocr_roi(ctx, fv, choice_roi);
+        if (ctx.should_stop()) return {};
+        std::sort(full_hits.begin(), full_hits.end(), [](const OcrHit& a, const OcrHit& b) {
+            return (a.box.y != b.box.y) ? (a.box.y < b.box.y) : (a.box.x < b.box.x);
+        });
+        for (const auto& h : full_hits) {
+            append_dedup(h);
+        }
+        return out;
+    }
+
+    std::vector<std::string> pill_texts(pills.size());
+    bool any_pill_empty = false;
+    bool has_entry_or_sub = false;
+    for (std::size_t i = 0; i < pills.size(); ++i) {
+        if (ctx.should_stop()) return {};
+        const Rect& p = pills[i];
+        const Rect padded = Rect{p.x - pad_x, p.y - pad_y, p.w + 2 * pad_x, p.h + 2 * pad_y}
+                                .clamped(fv.width(), fv.height());
+        auto hits = detail::ocr_roi(ctx, fv, padded);
+        if (ctx.should_stop()) return {};
+        std::sort(hits.begin(), hits.end(), [](const OcrHit& a, const OcrHit& b) {
+            return (a.box.y != b.box.y) ? (a.box.y < b.box.y) : (a.box.x < b.box.x);
+        });
+        std::string combined;
+        for (const auto& h : hits) {
+            combined += trim_ascii_ws(h.text);
+        }
+        const std::string compact = compact_ascii_ws(combined);
+        if (compact.empty() || is_exact_target_name_ghost(compact, target_name)) {
+            any_pill_empty = true;
+            continue;
+        }
+        pill_texts[i] = std::move(combined);
+        const ChatPillKind k = classify_npc_choice(pill_texts[i], target_name);
+        if (k == ChatPillKind::ChatEntry || k == ChatPillKind::Submenu) {
+            has_entry_or_sub = true;
+        }
+    }
+
+    std::vector<OcrHit> scattered_safe_hits;
+    if (any_pill_empty || !has_entry_or_sub) {
+        auto full_hits = detail::ocr_roi(ctx, fv, choice_roi);
+        if (ctx.should_stop()) return {};
+        std::sort(full_hits.begin(), full_hits.end(), [](const OcrHit& a, const OcrHit& b) {
+            return (a.box.y != b.box.y) ? (a.box.y < b.box.y) : (a.box.x < b.box.x);
+        });
+        std::vector<std::string> fallback_texts(pills.size());
+        for (const auto& h : full_hits) {
+            const std::string compact = compact_ascii_ws(h.text);
+            if (compact.empty() || is_exact_target_name_ghost(compact, target_name)) continue;
+
+            const Point c = h.box.center();
+            std::size_t best_idx = pills.size();
+            int best_overlap = 0;
+            for (std::size_t i = 0; i < pills.size(); ++i) {
+                const Rect& p = pills[i];
+                const Rect expanded{p.x - pad_x, p.y - pad_y, p.w + 2 * pad_x, p.h + 2 * pad_y};
+                if (c.x >= expanded.x && c.x <= expanded.right() &&
+                    c.y >= expanded.y && c.y <= expanded.bottom()) {
+                    best_idx = i;
+                    break;
+                }
+                const int ox = std::max(0, std::min(h.box.right(), expanded.right()) - std::max(h.box.x, expanded.x));
+                const int oy = std::max(0, std::min(h.box.bottom(), expanded.bottom()) - std::max(h.box.y, expanded.y));
+                const int area = ox * oy;
+                if (area > best_overlap) {
+                    best_overlap = area;
+                    best_idx = i;
+                }
+            }
+            if (best_idx < pills.size()) {
+                if (pill_texts[best_idx].empty()) {
+                    fallback_texts[best_idx] += trim_ascii_ws(h.text);
+                }
+            } else {
+                const ChatPillKind k = classify_npc_choice(compact, target_name);
+                if (k == ChatPillKind::ChatEntry || k == ChatPillKind::Submenu || k == ChatPillKind::Exit) {
+                    scattered_safe_hits.push_back(h);
+                }
+            }
+        }
+        for (std::size_t i = 0; i < pills.size(); ++i) {
+            if (pill_texts[i].empty() && !fallback_texts[i].empty() &&
+                !is_exact_target_name_ghost(fallback_texts[i], target_name)) {
+                pill_texts[i] = std::move(fallback_texts[i]);
+            }
+        }
+    }
+
+    for (std::size_t i = 0; i < pills.size(); ++i) {
+        if (!pill_texts[i].empty()) {
+            append_dedup(OcrHit{pill_texts[i], pills[i], 1.0});
+        }
+    }
+    for (const auto& h : scattered_safe_hits) {
+        append_dedup(h);
+    }
+    return out;
+}
+
+// 退出阶段硬超时（上限 10s）+ 连续点击同一按钮上限 3 次 + 总退出点击上限可配置（默认 4 次，错人退出限 1 次）。
 bool wait_dialogue_exit(TaskContext& ctx,
                         const Rect& choice_roi,
                         const Rect& modal_btns_roi,
@@ -512,14 +653,15 @@ bool wait_dialogue_exit(TaskContext& ctx,
                         const Point& cont_pt,
                         std::string_view target_name,
                         std::optional<Rect> initial_exit_box = std::nullopt,
-                        double timeout_s = 3.5) {
+                        double timeout_s = 3.5,
+                        int max_exit_clicks = 4) {
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return false;
     const double start_at = ctx.clock->now_s();
     const double base_timeout = std::max(0.0, timeout_s);
     double deadline = start_at + base_timeout;
     const double hard_deadline = start_at + std::max(base_timeout, std::min(10.0, base_timeout * 3.0));
 
-    constexpr int kMaxExitClicks = 4;
+    const int kMaxExitClicks = std::max(1, max_exit_clicks);
     constexpr int kMaxConsecutiveSameClicks = 3;
     constexpr int kMaxEmptyPillRetries = 3;
     constexpr int kExitConfirmFrames = 4;
@@ -532,6 +674,7 @@ bool wait_dialogue_exit(TaskContext& ctx,
     double last_click_t = initial_exit_box.has_value() ? start_at : -1e9;
     int empty_pill_retries = 0;
     int broadcast_clicks = 0;
+    const DialogueDetector fallback_dlg_det;
 
     while (!ctx.should_stop()) {
         const double now = ctx.clock->now_s();
@@ -551,12 +694,6 @@ bool wait_dialogue_exit(TaskContext& ctx,
                 has_broadcast = true;
             }
         }
-        const auto dhit = ctx.dialogue ? ctx.dialogue->detect(fv, *ctx.mapper) : std::nullopt;
-        const auto pills = has_bubble ? DialogueDetector::find_choice_pills(fv, *ctx.mapper) : std::vector<Rect>{};
-        const bool waiting_dots = has_bubble && ctx.dialogue && ctx.dialogue->has_waiting_dots(fv, *ctx.mapper);
-        const auto choice_ocr = (has_bubble || dhit.has_value())
-                                    ? detail::ocr_roi(ctx, fv, choice_roi)
-                                    : std::vector<OcrHit>{};
         if (ctx.should_stop()) return false;
 
         if (has_broadcast && !has_bubble) {
@@ -568,6 +705,21 @@ bool wait_dialogue_exit(TaskContext& ctx,
             ctx.clock->sleep_s(0.42);
             continue;
         }
+
+        const auto pills = has_bubble ? DialogueDetector::find_choice_pills(fv, *ctx.mapper) : std::vector<Rect>{};
+        const DialogueDetector& dlg_det = ctx.dialogue ? *ctx.dialogue : fallback_dlg_det;
+        const bool waiting_dots = has_bubble && pills.empty() && dlg_det.has_waiting_dots(fv, *ctx.mapper);
+        if (has_bubble && waiting_dots && pills.empty()) {
+            absent_frames = 0;
+            empty_pill_retries = 0;
+            ctx.clock->sleep_s(0.25);
+            continue;
+        }
+        const auto dhit = (has_bubble && ctx.dialogue) ? ctx.dialogue->detect(fv, *ctx.mapper) : std::nullopt;
+        const auto choice_ocr = (has_bubble || dhit.has_value())
+                                    ? collect_dialogue_choices(ctx, fv, choice_roi, pills, target_name)
+                                    : std::vector<OcrHit>{};
+        if (ctx.should_stop()) return false;
 
         const bool in_dialogue = has_bubble || dhit.has_value() || !pills.empty() || !choice_ocr.empty();
         if (in_dialogue) {
@@ -604,6 +756,9 @@ bool wait_dialogue_exit(TaskContext& ctx,
                 continue;
             }
             if (choice_ocr.empty() && pills.empty() && !waiting_dots && (has_bubble || dhit.has_value())) {
+                if (kMaxExitClicks <= 1) {
+                    return false;
+                }
                 (void)ctx.touch->click(cont_pt.x, cont_pt.y);
                 ctx.clock->sleep_s(0.42);
                 continue;
@@ -1244,7 +1399,9 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
     const Rect choice_roi = ctx.mapper->roi("dialogue_choice");
     const Rect modal_btns_roi = ctx.mapper->map_roi({Anchor::Center, -260.0, 90.0, 520.0, 85.0});
     const Rect modal_title_roi = ctx.mapper->map_roi({Anchor::Center, -110.0, -215.0, 220.0, 95.0});
-    const Point cont_pt = ctx.mapper->point("dialogue_continue");
+    const Point cont_pt = ctx.mapper->bottom_anchored_point("dialogue_continue");
+    const DialogueDetector fallback_dlg_det;
+    constexpr double kMenuReclickCooldownS = 1.6;
 
     int nav_failures = 0;
     int empty_choice_streak = 0;
@@ -1254,8 +1411,12 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
     int no_dialogue_frames = 0;
     bool in_chat_round = false;
     bool progressed_after_choice = false;
+    bool submenu_clicked = false;
+    bool submenu_entered = false;
     std::string last_reply_text;
     double last_reply_t = -1e9;
+    double last_chat_click_t = -1e9;
+    double last_sub_click_t = -1e9;
     double last_unmatched_warn_t = -1e9;
     std::set<std::string> avoided_replies;
     std::set<std::pair<int, int>> tried_building_tiles;
@@ -1323,11 +1484,10 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         }
         cancel_unresponsive_streak = 0;
 
-        // 2. 已有对话或选项胶囊。
+        // 2. 说话人名牌实时校验 + 三圆点等待波浪先于选项 OCR 门控 + 胶囊收集与严格决策。
         const bool has_bubble = DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
-        const auto dhit = ctx.dialogue ? ctx.dialogue->detect(fv, *ctx.mapper) : std::nullopt;
-        const auto choice_ocr = detail::ocr_roi(ctx, fv, choice_roi);
-        if (ctx.should_stop()) break;
+        const auto pills = has_bubble ? DialogueDetector::find_choice_pills(fv, *ctx.mapper) : std::vector<Rect>{};
+        const DialogueDetector& dlg_det = ctx.dialogue ? *ctx.dialogue : fallback_dlg_det;
 
         if (has_bubble && !effective_target.empty()) {
             const auto speaker_ocr = detail::ocr_roi(ctx, fv, speaker_roi);
@@ -1336,11 +1496,15 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
             if (spk == SpeakerCheckResult::Match) {
                 wrong_speaker_exits = 0;
             } else if (spk == SpeakerCheckResult::Other) {
-                // 误入非目标友邻对话：绝不累加 rounds_completed，绝不盲点 cont_pt；至多点 1 次退出胶囊，仍非目标则中止。
+                // 误入非目标友邻对话：绝不累加 rounds_completed，绝不盲点 cont_pt；至多安全退出 1 次，失败即中止。
                 in_chat_round = false;
                 progressed_after_choice = false;
+                submenu_clicked = false;
+                submenu_entered = false;
+                const auto wrong_choices = collect_dialogue_choices(ctx, fv, choice_roi, pills, effective_target);
+                if (ctx.should_stop()) break;
                 std::optional<OcrHit> exit_pill;
-                for (const auto& h : choice_ocr) {
+                for (const auto& h : wrong_choices) {
                     if (classify_npc_choice(h.text, effective_target) == ChatPillKind::Exit) {
                         exit_pill = h;
                         break;
@@ -1351,7 +1515,11 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                     detail::emit_warn(ctx, "检测到非目标友邻对话，尝试安全退出一次");
                     detail::click_hit_or(ctx, exit_pill, exit_pill->box.center());
                     ctx.clock->sleep_s(0.45);
-                    continue;
+                    if (wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, cont_pt,
+                                           effective_target, exit_pill->box, /*timeout_s=*/3.5,
+                                           /*max_exit_clicks=*/1)) {
+                        continue;
+                    }
                 }
                 res.ok = false;
                 res.message = (wrong_speaker_exits >= 1)
@@ -1362,14 +1530,33 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
             }
         }
 
-        if ((dhit.has_value() && dhit->kind == DialogueKind::Choice) ||
-            (has_bubble && !choice_ocr.empty())) {
+        // 3. 三圆点等待波浪门控必须先于选项 OCR 执行：严禁发 dialogue_continue 或跑 dialogue_choice OCR。
+        const bool waiting_dots = has_bubble && pills.empty() && dlg_det.has_waiting_dots(fv, *ctx.mapper);
+        if (has_bubble && waiting_dots && pills.empty()) {
+            no_dialogue_frames = 0;
+            empty_choice_streak = 0;
+            if (in_chat_round) progressed_after_choice = true;
+            ctx.clock->sleep_s(0.25);
+            continue;
+        }
+
+        const auto dhit = (has_bubble && ctx.dialogue) ? ctx.dialogue->detect(fv, *ctx.mapper) : std::nullopt;
+        const bool in_dialogue_visual = has_bubble || dhit.has_value();
+        const auto choice_ocr = in_dialogue_visual
+                                    ? collect_dialogue_choices(ctx, fv, choice_roi, pills, effective_target)
+                                    : std::vector<OcrHit>{};
+        if (ctx.should_stop()) break;
+
+        // 4. 胶囊收集与严格分类决策（空胶囊保护先于无选项对白推进，绝不盲点 dialogue_continue）。
+        if (in_dialogue_visual && (!pills.empty() || !choice_ocr.empty() ||
+                                   (dhit.has_value() && dhit->kind == DialogueKind::Choice))) {
             no_dialogue_frames = 0;
             if (choice_ocr.empty()) {
                 ++empty_choice_streak;
                 if (empty_choice_streak >= 3) {
                     res.ok = false;
                     res.message = "连续 3 次选项胶囊 OCR 为空，已安全停止";
+                    detail::emit_warn(ctx, res.message);
                     break;
                 }
                 ctx.clock->sleep_s(0.35);
@@ -1388,48 +1575,166 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                 else if (k == ChatPillKind::NormalReply) normal_hits.push_back(h);
                 else if (k == ChatPillKind::Skip) has_skip = true;
             }
+
+            // 二级入口随机轮换文案兜底：已入子菜单 + 非聊天轮中 + 无一级入口 + 含退出项时，将含「聊/谈/说」普通项提升为 ChatEntry。
+            if ((submenu_clicked || submenu_entered) && !in_chat_round &&
+                !chat_opt.has_value() && !sub_opt.has_value() &&
+                exit_opt.has_value() && !normal_hits.empty()) {
+                for (auto it = normal_hits.begin(); it != normal_hits.end(); ++it) {
+                    const std::string compact = compact_ascii_ws(it->text);
+                    if (contains_any_kw(compact, {"聊", "谈", "说"})) {
+                        chat_opt = *it;
+                        normal_hits.erase(it);
+                        break;
+                    }
+                }
+            }
+
             const std::optional<OcrHit> normal_opt = choose_best_normal_reply(normal_hits, avoided_replies);
 
-            // 若刚完成一轮聊天回到主菜单（重现 chat/submenu），复查停止信号后轮次 +1。
-            if (in_chat_round && progressed_after_choice && (chat_opt || sub_opt)) {
-                if (ctx.should_stop()) break;
+            auto complete_current_round = [&](std::string_view suffix) -> bool {
+                if (ctx.should_stop()) return false;
                 ++res.rounds_completed;
                 in_chat_round = false;
                 progressed_after_choice = false;
+                submenu_clicked = false;
+                submenu_entered = false;
                 reset_round_deadlines(now);
                 pre_approached_session_anchor = false;
                 tried_building_tiles.clear();
                 record_npc_anchor();
                 detail::emit_ok(ctx, "已完成第 " + std::to_string(res.rounds_completed) +
-                                         (cfg.rounds > 0 ? ("/" + std::to_string(cfg.rounds)) : "") + " 轮聊天");
-                if (cfg.rounds > 0 && res.rounds_completed >= cfg.rounds) {
-                    if (exit_opt) {
-                        detail::click_hit_or(ctx, exit_opt, exit_opt->box.center());
-                        ctx.clock->sleep_s(0.45);
-                        (void)wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, cont_pt,
-                                                 effective_target, exit_opt->box);
+                                         (cfg.rounds > 0 ? ("/" + std::to_string(cfg.rounds)) : "") +
+                                         " 轮聊天" + std::string(suffix));
+                return true;
+            };
+
+            if (in_chat_round && !progressed_after_choice) {
+                // 刚点完聊天入口、菜单尚未收起：若已刷出回复则直接回复；仍见聊天入口仅在 >=1.6s 冷却后重点击（绝不计轮）。
+                if (normal_opt) {
+                    detail::click_hit_or(ctx, normal_opt, normal_opt->box.center());
+                    last_reply_text = normal_opt->text;
+                    last_reply_t = now;
+                    progressed_after_choice = true;
+                    submenu_clicked = false;
+                    submenu_entered = false;
+                    no_chat_entry_streak = 0;
+                    ctx.clock->sleep_s(0.48);
+                } else if (chat_opt) {
+                    if ((now - last_chat_click_t) >= kMenuReclickCooldownS) {
+                        detail::click_hit_or(ctx, chat_opt, chat_opt->box.center());
+                        last_chat_click_t = now;
+                        round_deadline = std::min(hard_round_deadline, now + cfg.round_timeout_s);
+                        ctx.clock->sleep_s(0.48);
+                    } else {
+                        ctx.clock->sleep_s(0.25);
                     }
-                    break;
+                } else if (sub_opt || exit_opt || has_skip) {
+                    ctx.clock->sleep_s(0.25);
+                } else {
+                    if ((now - last_unmatched_warn_t) >= 3.0) {
+                        last_unmatched_warn_t = now;
+                        detail::emit_warn(ctx, "未匹配到安全对话选项，跳过盲点并等待画面刷新");
+                    }
+                    ctx.clock->sleep_s(0.35);
                 }
+                continue;
             }
 
+            if (in_chat_round && progressed_after_choice) {
+                if (chat_opt || sub_opt) {
+                    if (!complete_current_round("")) break;
+                    if (cfg.rounds > 0 && res.rounds_completed >= cfg.rounds) {
+                        if (exit_opt) {
+                            detail::click_hit_or(ctx, exit_opt, exit_opt->box.center());
+                            ctx.clock->sleep_s(0.45);
+                            (void)wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, cont_pt,
+                                                     effective_target, exit_opt->box);
+                        }
+                        break;
+                    }
+                    if (chat_opt) {
+                        detail::click_hit_or(ctx, chat_opt, chat_opt->box.center());
+                        in_chat_round = true;
+                        progressed_after_choice = false;
+                        submenu_clicked = false;
+                        submenu_entered = false;
+                        last_chat_click_t = now;
+                        no_chat_entry_streak = 0;
+                        round_deadline = std::min(hard_round_deadline, now + cfg.round_timeout_s);
+                    } else if (sub_opt) {
+                        detail::click_hit_or(ctx, sub_opt, sub_opt->box.center());
+                        submenu_clicked = true;
+                        submenu_entered = true;
+                        last_sub_click_t = now;
+                        no_chat_entry_streak = 0;
+                        round_deadline = std::min(hard_round_deadline, now + cfg.round_timeout_s);
+                    }
+                    ctx.clock->sleep_s(0.48);
+                    continue;
+                }
+                if (normal_opt && !exit_opt) {
+                    detail::click_hit_or(ctx, normal_opt, normal_opt->box.center());
+                    last_reply_text = normal_opt->text;
+                    last_reply_t = now;
+                    progressed_after_choice = true;
+                    ctx.clock->sleep_s(0.48);
+                    continue;
+                }
+                if (exit_opt && (has_skip || !normal_opt)) {
+                    if (!complete_current_round("")) break;
+                    detail::click_hit_or(ctx, exit_opt, exit_opt->box.center());
+                    ctx.clock->sleep_s(0.45);
+                    (void)wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, cont_pt,
+                                             effective_target, exit_opt->box);
+                    if (cfg.rounds > 0 && res.rounds_completed >= cfg.rounds) {
+                        break;
+                    }
+                    ctx.clock->sleep_s(0.48);
+                    continue;
+                }
+                if (normal_opt) {
+                    detail::click_hit_or(ctx, normal_opt, normal_opt->box.center());
+                    last_reply_text = normal_opt->text;
+                    last_reply_t = now;
+                    progressed_after_choice = true;
+                    ctx.clock->sleep_s(0.48);
+                    continue;
+                }
+                // 严禁盲点 Skip 或未知金色胶囊。
+                if ((now - last_unmatched_warn_t) >= 3.0) {
+                    last_unmatched_warn_t = now;
+                    detail::emit_warn(ctx, "当前对话轮未匹配到安全选项，拒绝盲点并等待刷新");
+                }
+                ctx.clock->sleep_s(0.35);
+                continue;
+            }
+
+            // in_chat_round == false
             if (chat_opt) {
                 detail::click_hit_or(ctx, chat_opt, chat_opt->box.center());
                 in_chat_round = true;
                 progressed_after_choice = false;
+                submenu_clicked = false;
+                submenu_entered = false;
+                last_chat_click_t = now;
                 no_chat_entry_streak = 0;
                 round_deadline = std::min(hard_round_deadline, now + cfg.round_timeout_s);
             } else if (sub_opt) {
+                if (submenu_clicked && (now - last_sub_click_t) < kMenuReclickCooldownS) {
+                    ctx.clock->sleep_s(0.25);
+                    continue;
+                }
                 detail::click_hit_or(ctx, sub_opt, sub_opt->box.center());
+                submenu_clicked = true;
+                submenu_entered = true;
+                last_sub_click_t = now;
                 no_chat_entry_streak = 0;
                 round_deadline = std::min(hard_round_deadline, now + cfg.round_timeout_s);
-            } else if (in_chat_round && normal_opt) {
-                detail::click_hit_or(ctx, normal_opt, normal_opt->box.center());
-                last_reply_text = normal_opt->text;
-                last_reply_t = now;
-                progressed_after_choice = true;
             } else if (exit_opt) {
                 ++no_chat_entry_streak;
+                submenu_clicked = false;
+                submenu_entered = false;
                 detail::click_hit_or(ctx, exit_opt, exit_opt->box.center());
                 ctx.clock->sleep_s(0.45);
                 (void)wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, cont_pt,
@@ -1442,8 +1747,8 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                 detail::click_hit_or(ctx, normal_opt, normal_opt->box.center());
                 last_reply_text = normal_opt->text;
                 last_reply_t = now;
-                if (in_chat_round) progressed_after_choice = true;
-            } else if (!in_chat_round && has_skip) {
+                submenu_clicked = false;
+            } else if (has_skip) {
                 // 严禁盲点任何功能屏蔽项（送礼/商店/传送/换装等）或未知金色胶囊。
                 ++no_chat_entry_streak;
                 if ((now - last_unmatched_warn_t) >= 3.0) {
@@ -1465,31 +1770,27 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
             continue;
         }
 
-        if (dhit.has_value()) {
+        // 5. 无选项对白推进（仅无胶囊、无选项、非三圆点且存在对话气泡时推进）。
+        if (in_dialogue_visual && pills.empty() && choice_ocr.empty() && !waiting_dots) {
             no_dialogue_frames = 0;
+            empty_choice_streak = 0;
             (void)ctx.touch->click(cont_pt.x, cont_pt.y);
             if (in_chat_round) progressed_after_choice = true;
-            ctx.clock->sleep_s(0.45);
+            submenu_clicked = false;
+            ctx.clock->sleep_s(0.42);
             continue;
         }
 
-        if (has_bubble) {
-            no_dialogue_frames = 0;
-            if (in_chat_round && ctx.dialogue && ctx.dialogue->has_waiting_dots(fv, *ctx.mapper)) {
-                progressed_after_choice = true;
-            }
-            // 可能是三圆点等待，轻等不盲点。
-            ctx.clock->sleep_s(0.35);
-            continue;
-        }
-
-        // 情形 α：若聊天轮次结束并直接退回大世界（连续 4 帧无气泡/选项/弹窗），结算本轮。
+        // 6. 情形 α：若聊天轮次结束并直接退回大世界（idle HUD 直判或连续 4 帧无气泡/选项/弹窗），结算本轮。
         if (in_chat_round && progressed_after_choice) {
-            if (++no_dialogue_frames >= 4) {
+            const bool idle_back = (ctx.hud_probe && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
+            if (idle_back || ++no_dialogue_frames >= 4) {
                 if (ctx.should_stop()) break;
                 ++res.rounds_completed;
                 in_chat_round = false;
                 progressed_after_choice = false;
+                submenu_clicked = false;
+                submenu_entered = false;
                 no_dialogue_frames = 0;
                 reset_round_deadlines(now);
                 pre_approached_session_anchor = false;

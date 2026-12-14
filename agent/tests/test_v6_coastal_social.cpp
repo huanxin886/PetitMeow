@@ -2036,3 +2036,208 @@ PETIT_TEST(V6NpcChatSkipKeywordsAntiBlindAndDualModal) {
     }
 }
 
+PETIT_TEST(V6NpcChatChoicePillOcrDotsGateAndSubmenu) {
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Image dlg_frame = make_dialogue_bubble_frame(mapper);
+    const petit::Rect choice_roi = mapper.roi("dialogue_choice");
+
+    // 辅助：在对话帧右侧绘制炭黑选项胶囊（满足 DialogueDetector::find_choice_pills 炭黑 + 白字面积条件）。
+    auto draw_charcoal_pill = [&](petit::Image& img, const petit::Rect& r) {
+        fill_rect(img, r.x, r.y, r.w, r.h, 46, 50, 56);
+        fill_rect(img, r.x + 20, r.y + 12, std::max(24, r.w / 2), 14, 240, 244, 248);
+    };
+
+    // 1. 逐胶囊 +6x4 局部 OCR 直接命中 ChatEntry 时，无需补跑 dialogue_choice 整框 OCR；
+    //    且当某胶囊空字触发整框补扫时，未落入胶囊盒的背景杂字绝不当作 NormalReply 点击。
+    {
+        const petit::Rect pill_chat{820, 220, 180, 42};
+        const petit::Rect pill_exit{820, 290, 180, 42};
+        petit::Image pills_frame = dlg_frame;
+        draw_charcoal_pill(pills_frame, pill_chat);
+        draw_charcoal_pill(pills_frame, pill_exit);
+        // 确认合成帧确实被 find_choice_pills 检出 2 个胶囊。
+        const auto detected = petit::DialogueDetector::find_choice_pills(pills_frame.view(), mapper);
+        EXPECT_EQ(detected.size(), std::size_t{2});
+
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        int full_choice_ocr_calls = 0;
+        V6SocialFrames frames([&](int) {
+            return (tb.clicks.size() == 0u || tb.clicks.size() >= 2u) ? pills_frame : dlg_frame;
+        });
+        V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == choice_roi) {
+                ++full_choice_ocr_calls;
+                if (tb.clicks.size() == 1u) {
+                    return {{"今天心情不错", {840, 240, 140, 32}, 0.99}};
+                }
+                return {};
+            }
+            if (rects_overlap(roi, pill_chat)) {
+                return {{"找你聊天", pill_chat, 0.99}};
+            }
+            if (rects_overlap(roi, pill_exit)) {
+                return {{"再见", pill_exit, 0.99}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::NpcChatConfig cfg{};
+        cfg.rounds = 1;
+        cfg.nav_mode = "nearby_only";
+        cfg.use_cached_map = false;
+        const auto res = petit::run_npc_chat(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 1);
+        // step 0 与 step 2 走逐胶囊 OCR 零整框调用，仅 step 1（无视觉胶囊的普通回复帧）调用了 1 次整框 OCR。
+        EXPECT_EQ(full_choice_ocr_calls, 1);
+        EXPECT_TRUE(tb.clicks.size() >= std::size_t{2});
+        EXPECT_EQ(tb.clicks[0].x, pill_chat.center().x);
+        EXPECT_EQ(tb.clicks[0].y, pill_chat.center().y);
+    }
+
+    // 2. 空胶囊连续 3 次 OCR 为空立即安全停机，且绝不点击 dialogue_continue（也绝不误点未落入胶囊盒的背景杂字）。
+    {
+        const petit::Rect pill_empty{820, 220, 180, 42};
+        petit::Image empty_pill_frame = dlg_frame;
+        draw_charcoal_pill(empty_pill_frame, pill_empty);
+        EXPECT_EQ(petit::DialogueDetector::find_choice_pills(empty_pill_frame.view(), mapper).size(), std::size_t{1});
+
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        V6SocialFrames frames([&](int) { return empty_pill_frame; });
+        V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            // 整框 OCR 在远离胶囊盒处返回一条背景散落文字：必须被过滤，不作为普通回复误点。
+            if (roi == choice_roi) {
+                return {{"背景杂字", {660, 100, 80, 24}, 0.95}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::NpcChatConfig cfg{};
+        cfg.rounds = 1;
+        cfg.nav_mode = "nearby_only";
+        cfg.use_cached_map = false;
+        const auto res = petit::run_npc_chat(ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 0);
+        EXPECT_TRUE(tb.clicks.empty());
+    }
+
+    // 3. 三圆点等待波浪门控先于选项 OCR 执行：不触发 dialogue_choice OCR，不点 dialogue_continue，并正确推进 progressed。
+    {
+        petit::Image dots_frame = dlg_frame;
+        // 在 dialogue_dots_geom (610, 666, 62, 22) 内先铺奶油底，再绘 3 个等高深色圆点（宽/高=10px，面积=100px）。
+        fill_rect(dots_frame, 608, 662, 68, 28, 212, 234, 236);
+        fill_rect(dots_frame, 614, 672, 10, 10, 60, 70, 85);
+        fill_rect(dots_frame, 634, 672, 10, 10, 60, 70, 85);
+        fill_rect(dots_frame, 654, 672, 10, 10, 60, 70, 85);
+        petit::DialogueDetector dd;
+        EXPECT_TRUE(dd.has_waiting_dots(dots_frame.view(), mapper));
+
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        int frame_no = 0;
+        int ocr_during_dots = 0;
+        V6SocialFrames frames([&](int) {
+            ++frame_no;
+            if (frame_no == 1 || frame_no >= 4) return dlg_frame;
+            return dots_frame; // 帧 2、3 为三圆点等待动画
+        });
+        V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if ((frame_no == 2 || frame_no == 3) && rects_overlap(roi, choice_roi)) {
+                ++ocr_during_dots;
+            }
+            if ((frame_no == 1 || frame_no >= 4) && roi == choice_roi) {
+                return {{"找你聊天", {880, 240, 140, 34}, 0.99}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        petit::NpcChatConfig cfg{};
+        cfg.rounds = 1;
+        cfg.nav_mode = "nearby_only";
+        cfg.use_cached_map = false;
+        const auto res = petit::run_npc_chat(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 1);
+        EXPECT_EQ(ocr_during_dots, 0);
+        // 仅首帧点了「找你聊天」，三圆点帧零点击；第 4 帧重现「找你聊天」直接结算完成 1 轮。
+        EXPECT_EQ(tb.clicks.size(), std::size_t{1});
+    }
+
+    // 4. 二级菜单 1.6s 防重点击 + 二级入口随机「聊/谈/说」文案兜底。
+    {
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        int frame_no = 0;
+        const petit::Rect sub_box{880, 220, 150, 34};
+        const petit::Rect rand_chat_box{880, 260, 150, 34};
+        const petit::Rect exit_box{880, 320, 150, 34};
+        const petit::Rect reply_box{880, 240, 150, 34};
+        V6SocialFrames frames([&](int) {
+            ++frame_no;
+            return dlg_frame;
+        });
+        V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi != choice_roi) return {};
+            // 帧 1~3：点完「找你有点事」后菜单慢转场停留在原菜单（耗时 < 1.6s），绝不重复点击。
+            if (frame_no <= 3) {
+                return {{"找你有点事", sub_box, 0.99}, {"再见", exit_box, 0.99}};
+            }
+            // 帧 4：进入二级菜单，聊天入口为非常规随机文案「一起谈心吧」+「现在没事了」。
+            if (frame_no == 4) {
+                return {{"一起谈心吧", rand_chat_box, 0.99}, {"现在没事了", exit_box, 0.99}};
+            }
+            // 帧 5：普通回复。
+            if (frame_no == 5) {
+                return {{"太有意思了", reply_box, 0.99}};
+            }
+            // 帧 6：回到一级菜单，结算完成 1 轮。
+            return {{"找你有点事", sub_box, 0.99}};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::NpcChatConfig cfg{};
+        cfg.rounds = 1;
+        cfg.nav_mode = "nearby_only";
+        cfg.use_cached_map = false;
+        const auto res = petit::run_npc_chat(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 1);
+        // 严格 3 次点击：1 次「找你有点事」（帧 2/3 被 1.6s 防重拦下）+ 1 次「一起谈心吧」+ 1 次「太有意思了」。
+        EXPECT_EQ(tb.clicks.size(), std::size_t{3});
+        EXPECT_EQ(tb.clicks[0].y, sub_box.center().y);
+        EXPECT_EQ(tb.clicks[1].y, rand_chat_box.center().y);
+        EXPECT_EQ(tb.clicks[2].y, reply_box.center().y);
+    }
+}
+
