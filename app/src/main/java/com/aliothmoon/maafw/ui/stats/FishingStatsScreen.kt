@@ -1911,7 +1911,14 @@ private fun SessionRecordTile(
             }
             reasonRes to palette.neutral
         }
-        else -> R.string.fishing_stats_session_status_completed to palette.info
+        else -> {
+            val completedRes = if (session.rolloverSplit) {
+                R.string.fishing_stats_session_status_rollover_split
+            } else {
+                R.string.fishing_stats_session_status_completed
+            }
+            completedRes to palette.info
+        }
     }
     val fishList = remember(session.fishCounts, session.fishRarityHints) {
         session.fishCounts.entries
@@ -1956,7 +1963,12 @@ private fun SessionRecordTile(
                         )
                     }
                     Text(
-                        text = formatSessionTime(session.startedAtMs, singleDayScope),
+                        text = formatSessionTime(
+                            startedAtMs = session.startedAtMs,
+                            endedAtMs = session.endedAtMs,
+                            rolloverSplit = session.rolloverSplit,
+                            singleDay = singleDayScope,
+                        ),
                         style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                         color = scheme.onSurfaceVariant,
                         maxLines = 1,
@@ -2211,10 +2223,21 @@ private fun formatRate2(value: Double): String = String.format(Locale.US, "%.2f"
 
 private fun formatRate1(value: Double): String = String.format(Locale.US, "%.1f", value)
 
-private fun formatSessionTime(epochMs: Long, singleDay: Boolean): String {
-    if (epochMs <= 0L) return "--:--"
-    val zdt = Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault())
-    return (if (singleDay) TIME_ONLY_FMT else DATE_TIME_FMT).format(zdt)
+private fun formatSessionTime(
+    startedAtMs: Long,
+    endedAtMs: Long? = null,
+    rolloverSplit: Boolean = false,
+    singleDay: Boolean,
+): String {
+    if (startedAtMs <= 0L) return "--:--"
+    val zone = ZoneId.systemDefault()
+    val startZdt = Instant.ofEpochMilli(startedAtMs).atZone(zone)
+    val startText = (if (singleDay) TIME_ONLY_FMT else DATE_TIME_FMT).format(startZdt)
+    if (rolloverSplit && endedAtMs != null && endedAtMs > startedAtMs) {
+        val endText = TIME_ONLY_FMT.format(Instant.ofEpochMilli(endedAtMs).atZone(zone))
+        return "$startText-$endText"
+    }
+    return startText
 }
 
 private fun parseYearMonthSafe(raw: String): YearMonth =

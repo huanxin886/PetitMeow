@@ -2328,4 +2328,7 @@
     <string name="tasks_detail_redeem_sync_title">在线兑换码同步与分账号记忆</string>
     <string name="tasks_detail_redeem_sync_desc">手动拉取最新码、查看过期过滤结果，或管理当前哈希账号桶已兑跳过列表</string>
     <string name="tasks_detail_redeem_sync_action">管理兑换码</string>
+
+    <!-- stats-profit -->
+    <string name="fishing_stats_session_status_rollover_split">跨日切分</string>
 </resources>

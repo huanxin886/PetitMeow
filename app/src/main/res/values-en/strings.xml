@@ -2342,4 +2342,7 @@
     <string name="tasks_detail_redeem_sync_title">Online Redeem Sync &amp; History</string>
     <string name="tasks_detail_redeem_sync_desc">Sync latest codes on demand, review expiry filtering, or manage hashed per-account skip records</string>
     <string name="tasks_detail_redeem_sync_action">Manage Codes</string>
+
+    <!-- stats-profit -->
+    <string name="fishing_stats_session_status_rollover_split">Day rollover</string>
 </resources>
