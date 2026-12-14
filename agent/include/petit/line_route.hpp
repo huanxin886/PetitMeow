@@ -140,6 +140,12 @@ std::optional<GuideBackPlan> guide_back_to_line(const ImageView& frame,
                                                 const GuideBackConfig& cfg = {});
 
 bool route_step(TaskContext& ctx, VirtualJoystick& joy, const LineObservation& route);
+// 连续持杆跟线推进（与疾跑点击解耦）：多指后端通过 drive_cruise 持续更新角度与幅值不每帧抬指，单指无障碍自动降级至 route_step。
+bool route_cruise(TaskContext& ctx,
+                  VirtualJoystick& joy,
+                  const LineObservation& route,
+                  bool smooth_bend_mode = false,
+                  bool sprint_requested = false);
 bool route_frame_changed(const ImageView& prev, const ImageView& cur) noexcept;
 RouteMotionSample route_motion_detail(const ImageView& prev, const ImageView& cur);
 RouteMotionStatus route_motion(const ImageView& prev, const ImageView& cur);
