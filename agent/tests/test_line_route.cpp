@@ -223,7 +223,7 @@ PETIT_TEST(LineFollowCornerAcrossConsecutiveFrames) {
                     double heading = kUp;
                     for (int x = 0; x <= (z ? 150 : 108); x += step) {
                         const auto f = drawn(side, x, x ? -7 : 0, z);
-                        const auto route = observe_route(f.view(), map, heading);
+                        const auto route = observe_route(f.view(), map, heading, "white_line", {}, 720, 420, 960, false);
                         EXPECT_EQ(route.status, RouteStatus::Follow);
                         if (!z || x < 102) EXPECT_TRUE(std::cos(route.angle) * side > 0.65);
                         heading = route.heading;
