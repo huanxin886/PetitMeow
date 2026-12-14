@@ -451,6 +451,7 @@
         "Explore_EnableTongs",
         "Explore_EnableBugCatch",
         "Explore_EnableCooking",
+        "Explore_EnableCrafting",
         "Explore_EnableFootprints",
         "Explore_EnableEncyclopedia",
         "Explore_BlockSnowball",
@@ -476,6 +477,45 @@
         "Cooking_MaxDishes",
         "Cooking_SkipAnimation",
         "Cooking_AutoConfirm"
+      ]
+    },
+    {
+      "name": "PetitAssistCrafting",
+      "entry": "PetitAssistCrafting",
+      "label": "手工制作",
+      "description": "支持工作台主动连续制作（默认每轮自动点 + 拉满至最大 5 次）与仅辅助跳过动画/自动继续双模式，复用跳过图标并在制作完成页自动点击「继续制作」或「收下」。",
+      "group": [
+        "assist"
+      ],
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "Crafting_Mode",
+        "Crafting_MaxBatch",
+        "Crafting_MaxRounds",
+        "Crafting_SkipAnimation",
+        "Crafting_AutoContinue"
+      ]
+    },
+    {
+      "name": "PetitShopBulkBuy",
+      "entry": "PetitShopBulkBuy",
+      "label": "商店批量采购",
+      "description": "按格连商店「备忘所需 / 杂货小物 / 缤纷园艺 / 服饰家居」4 页签自由组合多个预设或自定义商品并批量采购；支持动态拉满各商品独立限购上限、金币不足或售罄自动跳过，以及买完自动按 4 步退出链安全回大世界。",
+      "group": [
+        "routine"
+      ],
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "ShopBuy_ItemsList",
+        "ShopBuy_MaxBatch",
+        "ShopBuy_Loops",
+        "ShopBuy_AutoClose"
       ]
     },
     {
@@ -4176,6 +4216,36 @@
         }
       ]
     },
+    "Explore_EnableCrafting": {
+      "type": "switch",
+      "label": "自动手工制作跳过与继续",
+      "description": "在手工图桌确认制作后自动跳过制作动画并点击「继续制作」（带详情页门禁，不误跳剧情动画，默认关闭）。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "enable_crafting": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "enable_crafting": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "Explore_EnableFootprints": {
       "type": "switch",
       "label": "顺手领取络米足迹",
@@ -6749,6 +6819,373 @@
           }
         }
       }
+    },
+    "Crafting_Mode": {
+      "type": "select",
+      "label": "制作运行模式",
+      "description": "主动连续制作会自动点击「+」拉满数量并点「确认制作」循环生产；仅辅助模式则只在玩家手动点制作后自动跳过动画与点击继续。",
+      "default_case": "auto_craft",
+      "cases": [
+        {
+          "name": "auto_craft",
+          "label": "主动连续制作（默认）",
+          "pipeline_override": {
+            "PetitAssistCrafting": {
+              "custom_action_param": {
+                "mode": "auto_craft"
+              }
+            }
+          }
+        },
+        {
+          "name": "assist_only",
+          "label": "仅辅助跳过与继续",
+          "pipeline_override": {
+            "PetitAssistCrafting": {
+              "custom_action_param": {
+                "mode": "assist_only"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Crafting_MaxBatch": {
+      "type": "switch",
+      "label": "每轮自动拉满 5 次制作",
+      "description": "开启后每轮先自动点击「+」直到达到最大 5 次或材料上限再点「确认制作」；关闭则按当前默认 1 份制作。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitAssistCrafting": {
+              "custom_action_param": {
+                "auto_max_batch": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitAssistCrafting": {
+              "custom_action_param": {
+                "auto_max_batch": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Crafting_MaxRounds": {
+      "type": "select",
+      "label": "最多制作轮数",
+      "description": "达到指定轮数后自动停止；选择不限次数则会持续制作直至材料不足或手动停止。",
+      "default_case": "unlimited",
+      "cases": [
+        {
+          "name": "unlimited",
+          "label": "不限次数（默认）",
+          "pipeline_override": {
+            "PetitAssistCrafting": {
+              "custom_action_param": {
+                "max_rounds": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "5",
+          "label": "5 轮",
+          "pipeline_override": {
+            "PetitAssistCrafting": {
+              "custom_action_param": {
+                "max_rounds": 5
+              }
+            }
+          }
+        },
+        {
+          "name": "10",
+          "label": "10 轮",
+          "pipeline_override": {
+            "PetitAssistCrafting": {
+              "custom_action_param": {
+                "max_rounds": 10
+              }
+            }
+          }
+        },
+        {
+          "name": "20",
+          "label": "20 轮",
+          "pipeline_override": {
+            "PetitAssistCrafting": {
+              "custom_action_param": {
+                "max_rounds": 20
+              }
+            }
+          }
+        },
+        {
+          "name": "50",
+          "label": "50 轮",
+          "pipeline_override": {
+            "PetitAssistCrafting": {
+              "custom_action_param": {
+                "max_rounds": 50
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Crafting_SkipAnimation": {
+      "type": "switch",
+      "label": "自动跳过制作动画",
+      "description": "复用右上角跳过图标自动跳过手工制作动画。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitAssistCrafting": {
+              "custom_action_param": {
+                "skip_animation": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitAssistCrafting": {
+              "custom_action_param": {
+                "skip_animation": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Crafting_AutoContinue": {
+      "type": "switch",
+      "label": "制作完成自动继续",
+      "description": "制作完成后自动点击「继续制作」（若材料耗尽则自动点「收下」收尾）。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitAssistCrafting": {
+              "custom_action_param": {
+                "auto_continue": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitAssistCrafting": {
+              "custom_action_param": {
+                "auto_continue": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ShopBuy_ItemsList": {
+      "type": "input",
+      "label": "自定义购买商品列表",
+      "description": "支持按 4 个商店页签（备忘所需 / 杂货小物 / 缤纷园艺 / 服饰家居）点选预设或自由添加多个自定义商品名，默认包含「肉、蛋、奶」开箱可用。",
+      "inputs": [
+        {
+          "name": "items_list",
+          "label": "购买商品清单",
+          "pipeline_type": "string",
+          "default": "groceries:肉,groceries:蛋,groceries:奶"
+        }
+      ],
+      "pipeline_override": {
+        "PetitShopBulkBuy": {
+          "custom_action_param": {
+            "items_list": "{items_list}"
+          }
+        }
+      }
+    },
+    "ShopBuy_MaxBatch": {
+      "type": "switch",
+      "label": "单次购买滑块拉满",
+      "description": "开启后每次打开购买弹窗自动将滑块拖至最右，适配各商品 5/10/20 等独立限购上限；关闭则按默认 1 份购买。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitShopBulkBuy": {
+              "custom_action_param": {
+                "max_batch": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitShopBulkBuy": {
+              "custom_action_param": {
+                "max_batch": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ShopBuy_Loops": {
+      "type": "select",
+      "label": "每种商品购买轮数",
+      "description": "每个商品依次循环采购的次数；售罄或金币不足时会自动跳过当前商品。",
+      "default_case": "10",
+      "cases": [
+        {
+          "name": "5",
+          "label": "5 轮",
+          "pipeline_override": {
+            "PetitShopBulkBuy": {
+              "custom_action_param": {
+                "loops": 5,
+                "use_custom_loops": false
+              }
+            }
+          }
+        },
+        {
+          "name": "10",
+          "label": "10 轮（默认）",
+          "pipeline_override": {
+            "PetitShopBulkBuy": {
+              "custom_action_param": {
+                "loops": 10,
+                "use_custom_loops": false
+              }
+            }
+          }
+        },
+        {
+          "name": "20",
+          "label": "20 轮",
+          "pipeline_override": {
+            "PetitShopBulkBuy": {
+              "custom_action_param": {
+                "loops": 20,
+                "use_custom_loops": false
+              }
+            }
+          }
+        },
+        {
+          "name": "30",
+          "label": "30 轮",
+          "pipeline_override": {
+            "PetitShopBulkBuy": {
+              "custom_action_param": {
+                "loops": 30,
+                "use_custom_loops": false
+              }
+            }
+          }
+        },
+        {
+          "name": "50",
+          "label": "50 轮",
+          "pipeline_override": {
+            "PetitShopBulkBuy": {
+              "custom_action_param": {
+                "loops": 50,
+                "use_custom_loops": false
+              }
+            }
+          }
+        },
+        {
+          "name": "custom",
+          "label": "自定义轮数",
+          "option": [
+            "ShopBuy_CustomLoops"
+          ],
+          "pipeline_override": {
+            "PetitShopBulkBuy": {
+              "custom_action_param": {
+                "use_custom_loops": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ShopBuy_CustomLoops": {
+      "type": "input",
+      "label": "自定义购买轮数",
+      "description": "允许范围 1–999，仅当上方选择「自定义轮数」时生效。",
+      "inputs": [
+        {
+          "name": "custom_loops",
+          "label": "轮数（1–999）",
+          "pipeline_type": "int",
+          "default": "15",
+          "verify": "^[1-9][0-9]{0,2}$",
+          "pattern_msg": "请输入 1 到 999 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitShopBulkBuy": {
+          "custom_action_param": {
+            "custom_loops": "{custom_loops}"
+          }
+        }
+      }
+    },
+    "ShopBuy_AutoClose": {
+      "type": "switch",
+      "label": "买完自动退店回大世界",
+      "description": "全部商品采购结束后，按安全 4 步退出链（关闭 X → 推进对白 → 下次再来…… → 关闭结语）返回主世界。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitShopBulkBuy": {
+              "custom_action_param": {
+                "auto_close": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitShopBulkBuy": {
+              "custom_action_param": {
+                "auto_close": false
+              }
+            }
+          }
+        }
+      ]
     }
   },
   "preset": [

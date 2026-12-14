@@ -29,6 +29,7 @@
 #include "petit/pond.hpp"
 #include "petit/probe_runner.hpp"
 #include "petit/resource_resolver.hpp"
+#include "petit/shop_craft.hpp"
 #include "petit/tasks.hpp"
 #include "petit/task_metric_stream.hpp"
 #include "petit/tasks_v2.hpp"
@@ -876,6 +877,16 @@ DEFINE_ACTION(act_auto_cooking, "PetitAutoCooking", true, {
     log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
     return r.ok;
 })
+DEFINE_ACTION(act_assist_crafting, "PetitAssistCrafting", true, {
+    const auto r = petit::run_assist_crafting(ctx, petit::AssistCraftingConfig::from_json(p));
+    log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
+DEFINE_ACTION(act_shop_bulk_buy, "PetitShopBulkBuy", true, {
+    const auto r = petit::run_shop_bulk_buy(ctx, petit::ShopBulkBuyConfig::from_json(p));
+    log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
 DEFINE_ACTION(act_auto_pickup, "PetitAutoPickup", true, {
     const auto r = petit::run_auto_pickup(ctx, petit::AutoPickupConfig::from_json(p));
     const std::string line = "自动拾取（" + r.message + "）：拾取 " + std::to_string(r.pickups) +
@@ -1002,7 +1013,7 @@ int main(int argc, char** argv) {
     runtime.init_from_env();
 
     struct ActionReg { const char* name; MaaCustomActionCallback cb; };
-    // 注册全量 30 个自定义 Action（含独立鱼塘 PetitInlandLakeFishing、白线砍树与蓝图建设）。
+    // 注册全量 32 个自定义 Action（含手工制作 PetitAssistCrafting 与商店批量采购 PetitShopBulkBuy）。
     const ActionReg kActions[] = {
         {"PetitStartGame", act_start_game},
         {"PetitClaimMail", act_claim_mail},
@@ -1020,6 +1031,8 @@ int main(int argc, char** argv) {
         {"PetitCoastalPickup", act_coastal_pickup},
         {"PetitExplorationAssist", act_exploration_assist},
         {"PetitAutoCooking", act_auto_cooking},
+        {"PetitAssistCrafting", act_assist_crafting},
+        {"PetitShopBulkBuy", act_shop_bulk_buy},
         {"PetitAutoPickup", act_auto_pickup},
         {"PetitAutoBugCatch", act_auto_bug_catch},
         {"PetitAutoTongs", act_auto_tongs},

@@ -326,6 +326,14 @@ private fun InputFields(
     locked: Boolean,
     onSetOption: (String, OptionValue) -> Unit,
 ) {
+    if (option.name == SHOP_BUY_ITEMS_LIST_OPTION) {
+        ShopBuyListEditor(
+            option = option,
+            locked = locked,
+            onSetOption = onSetOption,
+        )
+        return
+    }
     Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm)) {
         option.inputs.forEach { field ->
             // 仅合法候选立即提交；UI 先拒，Builder 再验

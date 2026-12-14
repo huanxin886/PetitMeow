@@ -10,10 +10,10 @@
     "overrides_dir": "overrides"
   },
   "tasks": {
-    "count": 30,
+    "count": 32,
     "groups": 6,
     "presets": 8,
-    "options": 187
+    "options": 198
   },
   "anchors": {
     "path": "resource/presets/default_anchors.json",
@@ -21,7 +21,7 @@
     "rois": 33
   },
   "templates": {
-    "count": 37,
+    "count": 40,
     "excluded_pc_keycaps": [
       "fishing/tool_tab.png",
       "exploration/food_z_key.png",

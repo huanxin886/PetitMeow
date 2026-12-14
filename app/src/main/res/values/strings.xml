@@ -2442,4 +2442,46 @@
     <string name="notification_report_status_progress">运行中</string>
     <string name="notification_report_status_schedule_failed">定时失败</string>
     <string name="notification_report_status_test">测试推送</string>
+
+    <!-- p1-shop-craft -->
+    <string name="shop_buy_tab_all">全部页签</string>
+    <string name="shop_buy_tab_memo">备忘所需</string>
+    <string name="shop_buy_tab_groceries">杂货小物</string>
+    <string name="shop_buy_tab_garden">缤纷园艺</string>
+    <string name="shop_buy_tab_fashion">服饰家居</string>
+    <string name="shop_buy_selected_header_fmt">已选商品（%1$d）</string>
+    <string name="shop_buy_selected_empty_hint">尚未选择商品，请从下方 4 个商店页签点选或添加自定义商品名。</string>
+    <string name="shop_buy_action_reset_defaults">恢复默认</string>
+    <string name="shop_buy_action_clear_all">清空</string>
+    <string name="shop_buy_action_remove_item_desc">移除 %1$s</string>
+    <string name="shop_buy_catalog_section_title">按商店页签点选预设商品</string>
+    <string name="shop_buy_custom_add_title">添加自定义商品</string>
+    <string name="shop_buy_custom_tab_hint">所属页签</string>
+    <string name="shop_buy_custom_input_label">自定义商品名称</string>
+    <string name="shop_buy_custom_input_placeholder">例如：肉、水稻种子、木椅</string>
+    <string name="shop_buy_custom_add_button">添加</string>
+    <string name="shop_buy_custom_error_invalid">请输入有效的商品名称（不可含逗号或冒号）</string>
+    <string name="shop_buy_custom_error_limit_fmt">最多支持添加 %1$d 个商品</string>
+    <string name="shop_item_marble_square_table">大理石方桌</string>
+    <string name="shop_item_meat">肉</string>
+    <string name="shop_item_egg">蛋</string>
+    <string name="shop_item_milk">奶</string>
+    <string name="shop_item_color_can">色彩罐头</string>
+    <string name="shop_item_floral_patchwork_floor">花叶拼布地板</string>
+    <string name="shop_item_morning_wall_panel">朝芒拼接墙板</string>
+    <string name="shop_item_pastoral_wood_divider">田园木隔板</string>
+    <string name="shop_item_shrub_fence">灌木围栏</string>
+    <string name="shop_item_stone_garden_gate_wall">石园方门墙</string>
+    <string name="shop_item_rice_seed">水稻种子</string>
+    <string name="shop_item_white_daisy_seed">白雏菊种子</string>
+    <string name="shop_item_yellow_daisy_seed">黄雏菊种子</string>
+    <string name="shop_item_blue_mosaic_bathtub">蓝色拼花瓷浴缸</string>
+    <string name="shop_item_dark_wood_corner_cabinet">深木三角边柜</string>
+    <string name="shop_item_dino_pajamas">盗火恐龙睡衣</string>
+    <string name="shop_item_academy_black_shirt">学院黑衬衣</string>
+    <string name="shop_item_blue_plaid_pants">蓝色格纹裤</string>
+    <string name="shop_item_green_platform_sneakers">绿色厚底帆布鞋</string>
+    <string name="shop_item_ocean_wave_socks">海浪听声短袜</string>
+    <string name="shop_item_cool_black_backpack">酷黑双肩包</string>
+    <string name="shop_item_handmade_cactus_hat">手工仙人掌帽</string>
 </resources>

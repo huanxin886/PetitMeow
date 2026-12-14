@@ -2456,4 +2456,46 @@
     <string name="notification_report_status_progress">In Progress</string>
     <string name="notification_report_status_schedule_failed">Schedule Failed</string>
     <string name="notification_report_status_test">Test</string>
+
+    <!-- p1-shop-craft -->
+    <string name="shop_buy_tab_all">All Tabs</string>
+    <string name="shop_buy_tab_memo">Memo Wishlist</string>
+    <string name="shop_buy_tab_groceries">Groceries</string>
+    <string name="shop_buy_tab_garden">Gardening</string>
+    <string name="shop_buy_tab_fashion">Fashion &amp; Home</string>
+    <string name="shop_buy_selected_header_fmt">Selected Items (%1$d)</string>
+    <string name="shop_buy_selected_empty_hint">No items selected. Pick from the 4 shop tabs below or add custom item names.</string>
+    <string name="shop_buy_action_reset_defaults">Reset Defaults</string>
+    <string name="shop_buy_action_clear_all">Clear</string>
+    <string name="shop_buy_action_remove_item_desc">Remove %1$s</string>
+    <string name="shop_buy_catalog_section_title">Quick Pick by Shop Tab</string>
+    <string name="shop_buy_custom_add_title">Add Custom Item</string>
+    <string name="shop_buy_custom_tab_hint">Target Tab</string>
+    <string name="shop_buy_custom_input_label">Custom item name</string>
+    <string name="shop_buy_custom_input_placeholder">e.g. Rice Seed, Wooden Chair</string>
+    <string name="shop_buy_custom_add_button">Add</string>
+    <string name="shop_buy_custom_error_invalid">Enter a valid item name (no commas or colons)</string>
+    <string name="shop_buy_custom_error_limit_fmt">Up to %1$d items supported</string>
+    <string name="shop_item_marble_square_table">Marble Square Table</string>
+    <string name="shop_item_meat">Meat</string>
+    <string name="shop_item_egg">Egg</string>
+    <string name="shop_item_milk">Milk</string>
+    <string name="shop_item_color_can">Color Can</string>
+    <string name="shop_item_floral_patchwork_floor">Floral Patchwork Floor</string>
+    <string name="shop_item_morning_wall_panel">Morning Ray Wall Panel</string>
+    <string name="shop_item_pastoral_wood_divider">Pastoral Wood Divider</string>
+    <string name="shop_item_shrub_fence">Shrub Fence</string>
+    <string name="shop_item_stone_garden_gate_wall">Stone Garden Gate Wall</string>
+    <string name="shop_item_rice_seed">Rice Seed</string>
+    <string name="shop_item_white_daisy_seed">White Daisy Seed</string>
+    <string name="shop_item_yellow_daisy_seed">Yellow Daisy Seed</string>
+    <string name="shop_item_blue_mosaic_bathtub">Blue Mosaic Bathtub</string>
+    <string name="shop_item_dark_wood_corner_cabinet">Dark Wood Corner Cabinet</string>
+    <string name="shop_item_dino_pajamas">Dino Pajamas</string>
+    <string name="shop_item_academy_black_shirt">Academy Black Shirt</string>
+    <string name="shop_item_blue_plaid_pants">Blue Plaid Pants</string>
+    <string name="shop_item_green_platform_sneakers">Green Platform Sneakers</string>
+    <string name="shop_item_ocean_wave_socks">Ocean Wave Socks</string>
+    <string name="shop_item_cool_black_backpack">Cool Black Backpack</string>
+    <string name="shop_item_handmade_cactus_hat">Handmade Cactus Hat</string>
 </resources>

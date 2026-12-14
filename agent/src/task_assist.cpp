@@ -14,6 +14,7 @@
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
+#include "petit/shop_craft.hpp"
 #include "petit/virtual_joystick.hpp"
 
 namespace petit {
@@ -155,6 +156,7 @@ ExplorationAssistConfig ExplorationAssistConfig::from_json(std::string_view json
     gb("enable_tongs", cfg.enable_tongs);
     gb("enable_bug_catch", cfg.enable_bug_catch);
     gb("enable_cooking", cfg.enable_cooking);
+    gb("enable_crafting", cfg.enable_crafting);
     gb("enable_footprints", cfg.enable_footprints);
     gb("enable_encyclopedia", cfg.enable_encyclopedia);
     gb("block_snowball", cfg.block_snowball);
@@ -199,6 +201,17 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     double last_bug_t = -1e9;
     double last_cook_t = -1e9;
     double cook_armed_until = -1e9;
+    double craft_cooldown_until = -1e9;
+    CraftingVision craft_vision;
+    if (cfg.enable_crafting) {
+        const CookingDetector* shared_cook = (ctx.vision != nullptr) ? &ctx.vision->cooking : nullptr;
+        if (ctx.resolver != nullptr) {
+            (void)craft_vision.load_from_resolver(*ctx.resolver, shared_cook);
+        } else if (shared_cook != nullptr) {
+            craft_vision.set_shared_cooking(shared_cook);
+        }
+    }
+    CraftingSkipController craft_ctrl(craft_vision);
     double last_fp_t = -1e9;
     double last_enc_t = -1e9;
     Image fp_stalled_sig;
@@ -470,8 +483,32 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             }
         }
 
+        // 优先级 9a：手工制作辅助（仅在观察到「确认制作」详情页后武装，绝不误跳剧情动画；
+        // 与优先级 9b 自动烹饪共享 cook_skip_icon.png，处于制作序列或菜单门禁期时接管跳过，防止同帧双点）。
+        bool craft_acted = false;
+        if (cfg.enable_crafting && craft_vision.ready()) {
+            const bool craft_ui_visible =
+                craft_vision.detect_confirm_button(fv, *ctx.mapper).has_value() ||
+                craft_vision.detect_complete(fv, *ctx.mapper).has_value() ||
+                craft_vision.detect_done_accept_only(fv, *ctx.mapper).has_value();
+            const bool craft_dialogue_active =
+                dlg_was_active ||
+                (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) ||
+                (!craft_ui_visible && DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper));
+            const auto cdec = craft_ctrl.step(fv, *ctx.mapper, now, hud_idle, craft_dialogue_active);
+            if (cdec.action != CraftingActionKind::None && now >= craft_cooldown_until) {
+                (void)ctx.touch->click(cdec.click_point.x, cdec.click_point.y);
+                craft_ctrl.on_acted(cdec, now);
+                ++res.craft_actions;
+                craft_cooldown_until = now + cdec.cooldown_s;
+                craft_acted = true;
+            }
+        }
+        const bool craft_owns_scene =
+            craft_acted || (cfg.enable_crafting && (craft_ctrl.active() || craft_ctrl.is_menu_armed(now)));
+
         // 优先级 9：自动烹饪（15s 武装窗，Stage 2/3 点击安全空白点 (590,660)，绝不发 keyevent 4）。
-        if (cfg.enable_cooking && ctx.vision && !hud_idle) {
+        if (cfg.enable_cooking && ctx.vision && !hud_idle && !craft_owns_scene) {
             const bool armed = (now <= cook_armed_until);
             if (auto ch = ctx.vision->cooking.detect(fv, *ctx.mapper, armed); ch.has_value()) {
                 const double cd = (ch->stage == CookStage::ShowcaseLeaves) ? 0.22 : 0.40;

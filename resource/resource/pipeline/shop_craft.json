@@ -1,0 +1,30 @@
+{
+  "PetitAssistCrafting": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitAssistCrafting",
+    "custom_action_param": {
+      "mode": "auto_craft",
+      "auto_max_batch": true,
+      "max_rounds": 0,
+      "skip_animation": true,
+      "auto_continue": true,
+      "prefer_accept": false
+    },
+    "timeout": 7200000
+  },
+  "PetitShopBulkBuy": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitShopBulkBuy",
+    "custom_action_param": {
+      "items_list": "groceries:肉,groceries:蛋,groceries:奶",
+      "max_batch": true,
+      "loops": 10,
+      "use_custom_loops": false,
+      "custom_loops": 15,
+      "auto_close": true
+    },
+    "timeout": 3600000
+  }
+}
