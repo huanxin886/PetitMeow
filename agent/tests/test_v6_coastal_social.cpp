@@ -2538,3 +2538,58 @@ PETIT_TEST(V6NpcChatReacquireHudTrackShortCircuitAndRoi) {
     }
 }
 
+PETIT_TEST(V6NpcChatRounds150AndInfiniteStop) {
+    // 1. 默认值与 8 档次数解析（1/5/10/20/50/100/150/0）、负数归零、超界钳位 150 与 max_rounds 兼容。
+    const auto def_cfg = petit::NpcChatConfig::from_json("{}");
+    EXPECT_EQ(def_cfg.rounds, 5);
+    EXPECT_FALSE(def_cfg.prefer_gold_choice);
+    EXPECT_NEAR(def_cfg.reacquire_wait_s, 2.5, 1e-6);
+
+    for (int tier : {1, 5, 10, 20, 50, 100, 150, 0}) {
+        const auto c = petit::NpcChatConfig::from_json("{\"rounds\":" + std::to_string(tier) + "}");
+        EXPECT_EQ(c.rounds, tier);
+    }
+    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"rounds":-1})").rounds, 0);
+    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"rounds":"-8"})").rounds, 0);
+    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"rounds":151})").rounds, 150);
+    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"rounds":"999"})").rounds, 150);
+    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"max_rounds":120})").rounds, 120);
+    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"max_rounds":-3})").rounds, 0);
+    EXPECT_EQ(petit::NpcChatConfig::from_json(R"({"max_rounds":300})").rounds, 150);
+
+    // 2. 无限模式（rounds=0）：完成 2 轮后收到手动停止信号应返回 ok=true 且精确统计 2 轮。
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Image dlg_frame = make_dialogue_bubble_frame(mapper);
+    const petit::Rect choice_roi = mapper.roi("dialogue_choice");
+    {
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        V6SocialFrames frames([&](int) { return dlg_frame; });
+        V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi != choice_roi) return {};
+            // 偶数次点击后处主菜单（点找你聊天），奇数次点击后处回复菜单（点安全回复）。
+            if ((tb.clicks.size() % 2u) == 0u) {
+                return {{"找你聊天", {880, 240, 140, 34}, 0.99}};
+            }
+            return {{"今天风很轻", {880, 280, 140, 34}, 0.99}};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        // 第 5 次点击对应第 2 轮结算完成并开启第 3 轮的菜单前：第 0(chat)->1(reply)->2(回菜单结算第1轮+点chat)->3(reply)->4(回菜单结算第2轮+点chat)。
+        ctx.is_stopping = [&]() { return tb.clicks.size() >= 5u; };
+
+        petit::NpcChatConfig cfg{};
+        cfg.rounds = 0; // 无限（手动停止）
+        cfg.nav_mode = "nearby_only";
+        cfg.use_cached_map = false;
+        const auto res = petit::run_npc_chat(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 2);
+    }
+}
+

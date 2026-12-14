@@ -241,7 +241,7 @@
       "name": "PetitNpcChat",
       "entry": "PetitNpcChat",
       "label": "友邻 NPC 对话",
-      "description": "自动与指定或身旁友邻完成多轮对话并可选优先金色选项：支持 17 位常见友邻快捷选择、自动寻路定位或仅原地聊天、以及借助离线岛屿地图缓存导航。",
+      "description": "自动与指定或身旁友邻完成多轮安全对话（最高 150 次或无限手动停止）：支持 17 位常见友邻快捷选择、自动寻路定位或仅原地聊天、防误触功能屏蔽与离线岛屿地图缓存导航。",
       "group": [
         "routine"
       ],
@@ -254,7 +254,6 @@
         "NpcChat_TargetName",
         "NpcChat_NavMode",
         "NpcChat_Rounds",
-        "NpcChat_PreferGoldChoice",
         "NpcChat_UseCachedMap"
       ]
     },
@@ -1537,51 +1536,95 @@
       ]
     },
     "NpcChat_Rounds": {
-      "type": "input",
+      "type": "select",
       "label": "对话轮数",
-      "description": "连续发起并完成的对话次数，范围 0–50（填 0 表示持续循环直至手动停止），默认 3。",
-      "inputs": [
-        {
-          "name": "rounds",
-          "label": "对话轮数（0=持续循环，0–50）",
-          "pipeline_type": "int",
-          "default": "3",
-          "verify": "^(0|[1-9]|[1-4][0-9]|50)$",
-          "pattern_msg": "请输入 0 到 50 之间的整数"
-        }
-      ],
-      "pipeline_override": {
-        "PetitNpcChat": {
-          "custom_action_param": {
-            "rounds": "{rounds}"
-          }
-        }
-      }
-    },
-    "NpcChat_PreferGoldChoice": {
-      "type": "switch",
-      "label": "优先选择金色选项",
-      "description": "遇到分支选项胶囊时优先点击金色任务或好感选项；关闭后遇选项暂停或按常规顺序推进。",
-      "default_case": "on",
+      "description": "连续发起并完成的对话次数：默认 5 次，最高可选 150 次，亦可选「无限（手动停止）」持续聊天直至手动停止。",
+      "default_case": "rounds_5",
       "cases": [
         {
-          "name": "on",
-          "label": "开启（推荐）",
+          "name": "rounds_1",
+          "label": "1 次",
           "pipeline_override": {
             "PetitNpcChat": {
               "custom_action_param": {
-                "prefer_gold_choice": true
+                "rounds": 1
               }
             }
           }
         },
         {
-          "name": "off",
-          "label": "关闭",
+          "name": "rounds_5",
+          "label": "5 次（推荐）",
           "pipeline_override": {
             "PetitNpcChat": {
               "custom_action_param": {
-                "prefer_gold_choice": false
+                "rounds": 5
+              }
+            }
+          }
+        },
+        {
+          "name": "rounds_10",
+          "label": "10 次",
+          "pipeline_override": {
+            "PetitNpcChat": {
+              "custom_action_param": {
+                "rounds": 10
+              }
+            }
+          }
+        },
+        {
+          "name": "rounds_20",
+          "label": "20 次",
+          "pipeline_override": {
+            "PetitNpcChat": {
+              "custom_action_param": {
+                "rounds": 20
+              }
+            }
+          }
+        },
+        {
+          "name": "rounds_50",
+          "label": "50 次",
+          "pipeline_override": {
+            "PetitNpcChat": {
+              "custom_action_param": {
+                "rounds": 50
+              }
+            }
+          }
+        },
+        {
+          "name": "rounds_100",
+          "label": "100 次",
+          "pipeline_override": {
+            "PetitNpcChat": {
+              "custom_action_param": {
+                "rounds": 100
+              }
+            }
+          }
+        },
+        {
+          "name": "rounds_150",
+          "label": "150 次",
+          "pipeline_override": {
+            "PetitNpcChat": {
+              "custom_action_param": {
+                "rounds": 150
+              }
+            }
+          }
+        },
+        {
+          "name": "rounds_infinite",
+          "label": "无限（手动停止）",
+          "pipeline_override": {
+            "PetitNpcChat": {
+              "custom_action_param": {
+                "rounds": 0
               }
             }
           }

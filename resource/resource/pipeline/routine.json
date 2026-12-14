@@ -60,9 +60,8 @@
     "custom_action": "PetitNpcChat",
     "custom_action_param": {
       "target_name": "",
-      "rounds": 3,
-      "prefer_gold_choice": true
+      "rounds": 5
     },
-    "timeout": 900000
+    "timeout": 28800000
   }
 }

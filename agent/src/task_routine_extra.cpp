@@ -1243,9 +1243,9 @@ NpcChatConfig NpcChatConfig::from_json(std::string_view json_text) {
 
     int parsed_rounds = cfg.rounds;
     if (parse_int_from_json_value(obj.find("rounds"), parsed_rounds)) {
-        cfg.rounds = std::clamp(parsed_rounds, 0, 50);
+        cfg.rounds = (parsed_rounds <= 0) ? 0 : std::min(parsed_rounds, 150);
     } else if (parse_int_from_json_value(obj.find("max_rounds"), parsed_rounds)) {
-        cfg.rounds = std::clamp(parsed_rounds, 0, 50);
+        cfg.rounds = (parsed_rounds <= 0) ? 0 : std::min(parsed_rounds, 150);
     }
     if (const auto* v = obj.find("prefer_gold_choice"); v && v->is_bool()) {
         cfg.prefer_gold_choice = v->as_bool();
@@ -1291,7 +1291,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         effective_target.empty() ? 0ULL : nav::hash_target_key_fnv1a(effective_target);
     detail::emit_info(ctx, "开始友邻聊天：目标=" +
                                std::string(effective_target.empty() ? "任意附近友邻" : "已指定目标") +
-                               "，计划轮数=" + (cfg.rounds > 0 ? std::to_string(cfg.rounds) : std::string("持续")) +
+                               "，计划轮数=" + (cfg.rounds > 0 ? std::to_string(cfg.rounds) : std::string("无限（手动停止）")) +
                                "，寻路模式=" +
                                (effective_target.empty() && cfg.nav_mode == "auto"
                                     ? std::string("nearby_only(空目标自动降级)")
@@ -2110,7 +2110,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
     }
 
     if (ctx.should_stop()) {
-        res.ok = false;
+        res.ok = (cfg.rounds == 0 && res.rounds_completed > 0);
         res.message = "已手动停止，完成 " + std::to_string(res.rounds_completed) + " 轮";
     } else if (res.message.empty()) {
         res.message = "完成 " + std::to_string(res.rounds_completed) + " 轮";

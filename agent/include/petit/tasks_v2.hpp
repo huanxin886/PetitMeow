@@ -155,8 +155,8 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
 
 struct NpcChatConfig {
     std::string target_name;
-    int rounds = 3; // [0, 50]（0 表示持续循环直至手动停止，默认 3）
-    bool prefer_gold_choice = true;
+    int rounds = 5; // [0, 150]（0 表示无限手动停止，默认 5）
+    bool prefer_gold_choice = false; // 历史保留字段；运行期严禁盲点功能项或未知金色胶囊
     std::string nav_mode = "auto"; // "auto" | "nearby_only"
     double nav_timeout_s = 65.0;
     double round_timeout_s = 90.0;
