@@ -465,3 +465,59 @@ PETIT_TEST(CoordMapperScaleSafeInsetsAndBottomAnchoredEatButton) {
     EXPECT_TRUE(eat_16_10.x >= slot_16_10.x && eat_16_10.x < slot_16_10.right());
     EXPECT_TRUE(eat_16_10.y >= slot_16_10.y && eat_16_10.y < slot_16_10.bottom());
 }
+
+// 02-21：宽屏 20:9 纯黑首帧（blankIfVacant）绝不锁死 184px 假黑边，且首张可见帧到达后自动稳定几何与锚点。
+PETIT_TEST(Astra0221WidescreenBlankFirstFrameDoesNotLockFakePillarbox) {
+    // 1. 1600x720 纯黑首帧：中央无可见内容，detect_pillarbox_insets 必须原样保留 base 安全区。
+    petit::Image blank_20_9(1600, 720, petit::PixelFormat::BGR24, 0);
+    EXPECT_FALSE(petit::CoordMapper::has_visible_central_content(blank_20_9.view()));
+    EXPECT_EQ(petit::CoordMapper::detect_pillarbox_insets(blank_20_9.view()), (petit::Insets{0, 0, 0, 0}));
+    const petit::Insets user_base{48, 0, 0, 0};
+    EXPECT_EQ(petit::CoordMapper::detect_pillarbox_insets(blank_20_9.view(), user_base), user_base);
+
+    // 2. 全黑首帧 -> 后续 1600x720 真 160px 左右黑边帧：首帧不锁死、真帧到达后一次性稳定为 {160,0,160,0}。
+    {
+        petit::CoordMapper mapper(1280, 720);
+        petit::ViewportGeometrySettler settler{};
+        EXPECT_TRUE(settler.observe_frame(blank_20_9.view(), mapper));
+        EXPECT_FALSE(settler.settled);
+        EXPECT_EQ(mapper.safe_insets(), (petit::Insets{0, 0, 0, 0}));
+        EXPECT_EQ(mapper.safe_rect(), (petit::Rect{0, 0, 1600, 720}));
+
+        petit::Image true_pillar(1600, 720, petit::PixelFormat::BGR24, 0);
+        true_pillar.fill_rect_bgr({160, 0, 1280, 720}, 85, 130, 70);
+        EXPECT_TRUE(petit::CoordMapper::has_visible_central_content(true_pillar.view()));
+        EXPECT_TRUE(settler.observe_frame(true_pillar.view(), mapper));
+        EXPECT_TRUE(settler.settled);
+        EXPECT_EQ(mapper.safe_insets(), (petit::Insets{160, 0, 160, 0}));
+        EXPECT_EQ(mapper.safe_rect(), (petit::Rect{160, 0, 1280, 720}));
+        EXPECT_EQ(mapper.map_point({petit::Anchor::TopLeft, 60.0, 40.0}), (petit::Point{220, 40}));
+        EXPECT_EQ(mapper.map_point({petit::Anchor::Center, 0.0, 0.0}), (petit::Point{800, 360}));
+        EXPECT_EQ(mapper.map_point({petit::Anchor::TopRight, -60.0, 40.0}), (petit::Point{1380, 40}));
+    }
+
+    // 3. 全黑首帧 -> 后续 1600x720 全宽无黑边帧：稳定为 {0,0,0,0}，左右锚点不发生 184px 假内偏！
+    {
+        petit::CoordMapper mapper(1280, 720);
+        petit::ViewportGeometrySettler settler{};
+        (void)settler.observe_frame(blank_20_9.view(), mapper);
+        EXPECT_FALSE(settler.settled);
+
+        petit::Image full_wide(1600, 720, petit::PixelFormat::BGR24, 0);
+        full_wide.fill_bgr(70, 125, 95);
+        EXPECT_FALSE(settler.observe_frame(full_wide.view(), mapper));
+        EXPECT_TRUE(settler.settled);
+        EXPECT_EQ(mapper.safe_insets(), (petit::Insets{0, 0, 0, 0}));
+        EXPECT_EQ(mapper.map_point({petit::Anchor::TopLeft, 60.0, 40.0}), (petit::Point{60, 40}));
+        EXPECT_EQ(mapper.map_point({petit::Anchor::TopRight, -60.0, 40.0}), (petit::Point{1540, 40}));
+    }
+
+    // 4. 21:9 超宽屏真大黑边（2520x1080 两侧各 300px 黑边 + 中央可见内容）：不被误杀！
+    {
+        petit::Image ultrawide(2520, 1080, petit::PixelFormat::BGR24, 0);
+        ultrawide.fill_rect_bgr({300, 0, 1920, 1080}, 80, 120, 160);
+        const auto ins = petit::CoordMapper::detect_pillarbox_insets(ultrawide.view());
+        EXPECT_EQ(ins.left, 300);
+        EXPECT_EQ(ins.right, 300);
+    }
+}

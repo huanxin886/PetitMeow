@@ -244,6 +244,10 @@ class MaaFrameSource final : public petit::IFrameSource {
 public:
     explicit MaaFrameSource(MaaController* ctrl) : ctrl_(ctrl) {}
 
+    void set_frame_observer(std::function<void(const petit::ImageView&)> cb) {
+        on_frame_captured_ = std::move(cb);
+    }
+
     petit::Result<petit::Image> capture() override {
         if (!ctrl_) return petit::Result<petit::Image>::failure("MaaController 为空");
         const MaaCtrlId cid = MaaControllerPostScreencap(ctrl_);
@@ -267,11 +271,15 @@ public:
         }
         petit::Image img = petit::Image::from_raw(raw, w, h, c);
         MaaImageBufferDestroy(buf);
+        if (on_frame_captured_) {
+            on_frame_captured_(img.view());
+        }
         return petit::Result<petit::Image>::success(std::move(img));
     }
 
 private:
     MaaController* ctrl_ = nullptr;
+    std::function<void(const petit::ImageView&)> on_frame_captured_;
 };
 
 std::string fetch_reco_detail_json(MaaTasker* tasker, MaaRecoId rid) {
@@ -671,6 +679,8 @@ struct ActionSession {
     petit::DialogueDetector dialogue;
     petit::TemplateHudProbe hud_probe;
     petit::VisionBundle vision;
+    petit::ViewportGeometrySettler viewport_settler;
+    const AgentRuntime* runtime_ref = nullptr;
     petit::TaskContext task_ctx;
 
     ActionSession(MaaContext* ctx, const AgentRuntime& rt, bool load_v2_vision)
@@ -683,14 +693,13 @@ struct ActionSession {
           frame_source(ctrl),
           ocr(ctx, tasker),
           mapper(1280, 720, rt.safe_insets),
-          nn_fish(ctx, tasker, rt.fish_model_rel_path, rt.fish_model_is_multiclass, rt.inference_ep, &mapper) {
+          nn_fish(ctx, tasker, rt.fish_model_rel_path, rt.fish_model_is_multiclass, rt.inference_ep, &mapper),
+          runtime_ref(&rt) {
+        viewport_settler.base_safe_insets = rt.safe_insets;
+        viewport_settler.ref_short_side = rt.safe_insets_ref_short_side;
         auto first = frame_source.capture();
         if (first.ok()) {
-            const auto scaled_insets = petit::CoordMapper::scale_safe_insets(
-                rt.safe_insets, first.value.width(), first.value.height(), rt.safe_insets_ref_short_side);
-            const auto eff_insets =
-                petit::CoordMapper::detect_pillarbox_insets(first.value.view(), scaled_insets);
-            mapper.update_frame_geometry(first.value.width(), first.value.height(), eff_insets);
+            (void)viewport_settler.observe_frame(first.value.view(), mapper);
         } else if (ctrl) {
             int32_t rw = 0, rh = 0;
             if (MaaControllerGetResolution(ctrl, &rw, &rh) && rw > 0 && rh > 0) {
@@ -710,11 +719,42 @@ struct ActionSession {
                      std::to_string(mapper.frame_height()) +
                      " eff_insets=" + std::to_string(eff.left) + "," + std::to_string(eff.top) + "," +
                      std::to_string(eff.right) + "," + std::to_string(eff.bottom) +
+                     " settled=" + std::to_string(viewport_settler.settled ? 1 : 0) +
                      " safe_rect=" + std::to_string(sr.x) + "," + std::to_string(sr.y) + "," +
                      std::to_string(sr.w) + "x" + std::to_string(sr.h) +
                      " eat_button=(" + std::to_string(ep.x) + "," + std::to_string(ep.y) + ")");
         }
         (void)bite.load_from_resolver(rt.resolver, mapper.scale());
+        if (!viewport_settler.settled) {
+            // 首帧为空或纯黑启动幕（如虚拟屏 blankIfVacant）时，等首张可见有效帧到达后一次性刷新黑边与模板尺度。
+            frame_source.set_frame_observer([this](const petit::ImageView& fv) {
+                if (viewport_settler.settled || runtime_ref == nullptr) return;
+                bool size_changed = false;
+                bool scale_changed = false;
+                const bool changed = viewport_settler.observe_frame(fv, mapper, &size_changed, &scale_changed);
+                if (changed) {
+                    if (size_changed) {
+                        if (auto pr = mapper.load_profiles(runtime_ref->resolver); !pr.ok()) {
+                            log_stderr("警告: 延迟刷新校准 profile 失败: " + pr.error);
+                        }
+                    }
+                    if (scale_changed || size_changed) {
+                        (void)bite.load_from_resolver(runtime_ref->resolver, mapper.scale());
+                    }
+                    const auto eff = mapper.safe_insets();
+                    const auto sr = mapper.safe_rect();
+                    log_diag("视口延迟稳定刷新: frame=" + std::to_string(mapper.frame_width()) + "x" +
+                             std::to_string(mapper.frame_height()) +
+                             " eff_insets=" + std::to_string(eff.left) + "," + std::to_string(eff.top) + "," +
+                             std::to_string(eff.right) + "," + std::to_string(eff.bottom) +
+                             " safe_rect=" + std::to_string(sr.x) + "," + std::to_string(sr.y) + "," +
+                             std::to_string(sr.w) + "x" + std::to_string(sr.h));
+                }
+                if (viewport_settler.settled) {
+                    frame_source.set_frame_observer({});
+                }
+            });
+        }
         (void)food.load_from_resolver(rt.resolver);
         (void)dialogue.load_from_resolver(rt.resolver);
         (void)hud_probe.load_from_resolver(rt.resolver);

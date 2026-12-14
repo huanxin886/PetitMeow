@@ -202,6 +202,39 @@ Insets CoordMapper::scale_safe_insets(Insets raw, int frame_width, int frame_hei
     };
 }
 
+bool CoordMapper::has_visible_central_content(const ImageView& frame_bgr) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return false;
+    }
+    const int fw = frame_bgr.width();
+    const int fh = frame_bgr.height();
+    if (fw < 16 || fh < 16) {
+        return false;
+    }
+    // 采样中央核心区 x∈[25%..75%], y∈[18%..82%]（恒落在真实画面内，天然避开任何合法左右黑边与上下条）。
+    const int x0 = std::clamp(fw * 25 / 100, 0, fw - 1);
+    const int x1 = std::clamp(fw * 75 / 100, x0 + 1, fw);
+    const int y0 = std::clamp(fh * 18 / 100, 0, fh - 1);
+    const int y1 = std::clamp(fh * 82 / 100, y0 + 1, fh);
+    const int x_step = std::max(1, (x1 - x0) / 24);
+    const int y_step = std::max(1, (y1 - y0) / 16);
+    const int ch = frame_bgr.channels();
+    int total = 0;
+    int visible = 0;
+    for (int y = y0; y < y1; y += y_step) {
+        const std::uint8_t* row = frame_bgr.row(y);
+        for (int x = x0; x < x1; x += x_step) {
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+            const std::uint8_t mx = std::max({p[0], p[1], p[2]});
+            if (mx > 24u) {
+                ++visible;
+            }
+            ++total;
+        }
+    }
+    return total > 0 && (visible * 100 >= total * 5);
+}
+
 Insets CoordMapper::detect_pillarbox_insets(const ImageView& frame_bgr, Insets base) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) {
         return base;
@@ -209,6 +242,10 @@ Insets CoordMapper::detect_pillarbox_insets(const ImageView& frame_bgr, Insets b
     const int fw = frame_bgr.width();
     const int fh = frame_bgr.height();
     if (fw < 64 || fh < 36 || static_cast<double>(fw) / static_cast<double>(fh) <= 1.80) {
+        return base;
+    }
+    // 全黑/近黑启动幕或虚拟屏 blankIfVacant 刷黑帧绝不能当左右黑边处理，必须原样保留 base 安全区。
+    if (!has_visible_central_content(frame_bgr)) {
         return base;
     }
     const int target_16_9_w = static_cast<int>(std::lround(static_cast<double>(fh) * (16.0 / 9.0)));
@@ -520,6 +557,36 @@ void CoordMapper::set_point_spec(std::string slot, PointSpec spec) {
 
 void CoordMapper::set_roi_spec(std::string slot, RoiSpec spec) {
     rois_.insert_or_assign(std::move(slot), spec);
+}
+
+bool ViewportGeometrySettler::observe_frame(const ImageView& frame_bgr,
+                                            CoordMapper& mapper,
+                                            bool* out_size_changed,
+                                            bool* out_scale_changed) {
+    if (out_size_changed != nullptr) *out_size_changed = false;
+    if (out_scale_changed != nullptr) *out_scale_changed = false;
+    if (settled || frame_bgr.empty() || frame_bgr.width() <= 0 || frame_bgr.height() <= 0) {
+        return false;
+    }
+    const int fw = frame_bgr.width();
+    const int fh = frame_bgr.height();
+    const bool visible = CoordMapper::has_visible_central_content(frame_bgr);
+    const Insets scaled = CoordMapper::scale_safe_insets(base_safe_insets, fw, fh, ref_short_side);
+    const Insets eff = visible ? CoordMapper::detect_pillarbox_insets(frame_bgr, scaled) : scaled;
+    if (visible) {
+        settled = true;
+    }
+    const bool size_changed = (mapper.frame_width() != fw || mapper.frame_height() != fh);
+    const bool insets_changed = !(mapper.safe_insets() == eff);
+    if (!size_changed && !insets_changed) {
+        return false;
+    }
+    const double prev_scale = mapper.scale();
+    mapper.update_frame_geometry(fw, fh, eff);
+    const bool scale_changed = std::abs(mapper.scale() - prev_scale) > 1e-6;
+    if (out_size_changed != nullptr) *out_size_changed = size_changed;
+    if (out_scale_changed != nullptr) *out_scale_changed = scale_changed;
+    return true;
 }
 
 } // namespace petit

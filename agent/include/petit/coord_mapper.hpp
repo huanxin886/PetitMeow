@@ -56,6 +56,8 @@ public:
     // 将物理主屏安全区按参考短边高度等比缩放到当前截屏帧短边，避免 1264p 物理安全区直接扣在 720p 帧上。
     // ref_short_side <= 0 或与当前帧短边一致时原样返回。
     static Insets scale_safe_insets(Insets raw, int frame_width, int frame_height, int ref_short_side);
+    // 判断画面中央核心区域是否存在有效可见内容（用于拦截虚拟屏 blankIfVacant / 启动黑屏首帧）。
+    static bool has_visible_central_content(const ImageView& frame_bgr);
     // 自动检测超宽屏（如 1600x720 / 2400x1080）两侧纯黑 pillarbox 边条并合并入 base insets，
     // 采样 y∈[14%..86%] 自动避开右上悬浮窗关闭 × 与底部手势条，使 16:9 游戏视口精确对齐 UI 锚点。
     static Insets detect_pillarbox_insets(const ImageView& frame_bgr, Insets base = {});
@@ -120,6 +122,19 @@ private:
 
     std::map<std::string, PointSpec, std::less<>> points_;
     std::map<std::string, RoiSpec, std::less<>> rois_;
+};
+
+// 动作会话延迟几何稳定器：当首帧为全黑/近黑屏（如虚拟屏 blankIfVacant）时先保持安全基线，
+// 收到首张含中央可见内容的有效帧后一次性重测黑边并更新 CoordMapper，避免整场动作锁死假黑边偏移。
+struct ViewportGeometrySettler {
+    Insets base_safe_insets{};
+    int ref_short_side = 0;
+    bool settled = false;
+
+    bool observe_frame(const ImageView& frame_bgr,
+                       CoordMapper& mapper,
+                       bool* out_size_changed = nullptr,
+                       bool* out_scale_changed = nullptr);
 };
 
 } // namespace petit
