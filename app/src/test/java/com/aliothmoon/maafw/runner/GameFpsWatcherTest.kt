@@ -223,4 +223,82 @@ class GameFpsWatcherTest {
         advanceTimeBy(2_000)
         assertEquals(readsAfterDetach, reader.readCount)
     }
+
+    @Test
+    fun `parseGameFpsSourceFromVirtualDisplayInfo parses task_fps frame_count and degrades safely`() {
+        assertEquals(
+            GameFpsSourceKind.TASK_FPS,
+            parseGameFpsSourceFromVirtualDisplayInfo("""{"displayId":5,"fpsSource":"task_fps"}"""),
+        )
+        assertEquals(
+            GameFpsSourceKind.FRAME_COUNT,
+            parseGameFpsSourceFromVirtualDisplayInfo("""{"displayId":5,"fpsSource":"frame_count"}"""),
+        )
+        assertEquals(
+            GameFpsSourceKind.UNKNOWN,
+            parseGameFpsSourceFromVirtualDisplayInfo("""{"displayId":5,"fpsSource":"none"}"""),
+        )
+        assertEquals(
+            GameFpsSourceKind.UNKNOWN,
+            parseGameFpsSourceFromVirtualDisplayInfo("""{"displayId":5}"""),
+        )
+        assertEquals(GameFpsSourceKind.UNKNOWN, parseGameFpsSourceFromVirtualDisplayInfo("not-json"))
+        assertEquals(GameFpsSourceKind.UNKNOWN, parseGameFpsSourceFromVirtualDisplayInfo(null))
+    }
+
+    @Test
+    fun `watcher probes fps source once per valid stream and triggers manual low fps hint only in pure preview`() =
+        runTest {
+            var currentFps: Float? = 15f
+            var sourceReadCount = 0
+            val reader = object : GameFpsReader {
+                override suspend fun readGameFps(): Float? = currentFps
+                override suspend fun readGameFpsSource(): GameFpsSourceKind {
+                    sourceReadCount++
+                    return GameFpsSourceKind.TASK_FPS
+                }
+            }
+            val watcher = GameFpsWatcher(reader, DiscardingRunJournal, backgroundScope, warnLowFps = false)
+
+            watcher.setPreviewActive(true)
+            // 连续 4 拍 <= 18 FPS 尚未达 5 拍门槛；但首拍后已识别出真实采样源且不重复查询
+            repeat(4) { advanceTimeBy(1_000) }
+            advanceTimeBy(1)
+            assertEquals(15f, watcher.fps.value)
+            assertEquals(GameFpsSourceKind.TASK_FPS, watcher.fpsSource.value)
+            assertEquals(1, sourceReadCount)
+            assertEquals(false, watcher.manualLowFpsHint.value)
+
+            // 第 5 拍持续低帧 -> 触发轻量主屏手操提示（绝不篡改真实 15f 帧率）
+            advanceTimeBy(1_000)
+            assertEquals(15f, watcher.fps.value)
+            assertEquals(true, watcher.manualLowFpsHint.value)
+            assertEquals(1, sourceReadCount)
+
+            // 画面静止（0 FPS）不误清也不误增
+            currentFps = 0f
+            advanceTimeBy(1_000)
+            assertEquals(true, watcher.manualLowFpsHint.value)
+
+            // 恢复 30 FPS 连续 2 拍自动撤回提示
+            currentFps = 30f
+            advanceTimeBy(1_000)
+            assertEquals(true, watcher.manualLowFpsHint.value)
+            advanceTimeBy(1_000)
+            assertEquals(false, watcher.manualLowFpsHint.value)
+
+            // 再次持续低帧后一旦启动自动任务，立刻清空纯手操低帧提示
+            currentFps = 15f
+            repeat(5) { advanceTimeBy(1_000) }
+            assertEquals(true, watcher.manualLowFpsHint.value)
+            watcher.start(EXECUTION_ID)
+            assertEquals(false, watcher.manualLowFpsHint.value)
+
+            // 停任务并断开预览后归零全部状态
+            watcher.stop()
+            watcher.setPreviewActive(false)
+            assertNull(watcher.fps.value)
+            assertEquals(GameFpsSourceKind.UNKNOWN, watcher.fpsSource.value)
+            assertEquals(false, watcher.manualLowFpsHint.value)
+        }
 }

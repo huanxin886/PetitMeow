@@ -21,6 +21,30 @@ object GameFpsMonitor {
 
     private const val TAG = "GameFpsMonitor"
     const val UNKNOWN = -1f
+    const val FALLBACK_API_BELOW_33 = "api_below_33"
+    const val FALLBACK_TASK_NOT_FOUND = "task_not_found"
+    const val FALLBACK_REGISTER_TASK_FPS_FAILED = "register_task_fps_failed"
+
+    /** 帧率真实采样口径，避免将 SurfaceFlinger 任务提交帧率与 AImageReader 采集帧率混为一谈 */
+    enum class SourceKind(val wire: String) {
+        NONE("none"),
+        TASK_FPS("task_fps"),
+        FRAME_COUNT("frame_count"),
+    }
+
+    /** 只读实时采样快照，供结构化诊断与预览角标透明展示，绝不修改或伪造帧率数值 */
+    data class FpsSnapshot(
+        val fps: Float,
+        val sourceKind: SourceKind,
+        val sourceDetail: String,
+        val targetPackage: String?,
+        val fallbackReason: String?,
+    )
+
+    internal data class SourceSelection(
+        val source: Source,
+        val fallbackReason: String?,
+    )
 
     /** SurfaceFlinger 只在合成时派发；静止画面超过该时长视为 0 FPS */
     private const val TASK_FPS_STALE_MS = 2_000L
@@ -29,14 +53,30 @@ object GameFpsMonitor {
     @Volatile
     private var source: Source? = null
 
+    @Volatile
+    private var targetPackage: String? = null
+
+    @Volatile
+    private var lastFallbackReason: String? = null
+
     @JvmStatic
     @Synchronized
     fun start(packageName: String) {
         stop()
-        val next = createTaskSource(packageName)?.takeIf { it.start() }
-            ?: FrameCountSource().also { it.start() }
-        source = next
-        Ln.i("$TAG: start ${next.name} for $packageName")
+        val selection = selectAndStartSource(
+            packageName = packageName,
+            sdkInt = Build.VERSION.SDK_INT,
+            findTaskId = ActivityUtils::findTaskId,
+            createTaskSource = ::TaskFpsSource,
+            createFrameCountSource = ::FrameCountSource,
+        )
+        source = selection.source
+        targetPackage = packageName
+        lastFallbackReason = selection.fallbackReason
+        Ln.i(
+            "$TAG: start kind=${selection.source.kind.wire} source=${selection.source.name} pkg=$packageName" +
+                (selection.fallbackReason?.let { " fallback=$it" } ?: ""),
+        )
     }
 
     /** 游戏不是由框架拉起时，看门狗确认它在虚拟屏上后从这里补启动 */
@@ -51,24 +91,69 @@ object GameFpsMonitor {
     fun stop() {
         source?.let {
             it.stop()
-            Ln.i("$TAG: stop ${it.name}")
+            Ln.i("$TAG: stop kind=${it.kind.wire} source=${it.name}")
         }
         source = null
+        targetPackage = null
+        lastFallbackReason = null
     }
 
     @JvmStatic
     fun currentFps(): Float = source?.currentFps() ?: UNKNOWN
 
-    private fun createTaskSource(packageName: String): TaskFpsSource? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-        val taskId = ActivityUtils.findTaskId(packageName) ?: run {
-            Ln.w("$TAG: no task for $packageName, fall back to frame count")
-            return null
-        }
-        return TaskFpsSource(taskId)
+    @JvmStatic
+    fun currentSourceKind(): SourceKind = source?.kind ?: SourceKind.NONE
+
+    @JvmStatic
+    fun currentSourceName(): String = source?.name ?: SourceKind.NONE.wire
+
+    @JvmStatic
+    fun currentSnapshot(): FpsSnapshot {
+        val current = source
+        return FpsSnapshot(
+            fps = current?.currentFps() ?: UNKNOWN,
+            sourceKind = current?.kind ?: SourceKind.NONE,
+            sourceDetail = current?.name ?: SourceKind.NONE.wire,
+            targetPackage = targetPackage,
+            fallbackReason = lastFallbackReason,
+        )
     }
 
-    private interface Source {
+    /** 纯策略选择与回退路径，供 JVM 单测覆盖 TaskFps 与 FrameCount 切换边界 */
+    internal fun selectAndStartSource(
+        packageName: String,
+        sdkInt: Int,
+        findTaskId: (String) -> Int?,
+        createTaskSource: (Int) -> Source,
+        createFrameCountSource: () -> Source,
+        logWarn: (String) -> Unit = Ln::w,
+    ): SourceSelection {
+        if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
+            return SourceSelection(
+                source = createFrameCountSource().also { it.start() },
+                fallbackReason = FALLBACK_API_BELOW_33,
+            )
+        }
+        val taskId = findTaskId(packageName)
+        if (taskId == null) {
+            logWarn("$TAG: no task for $packageName, fall back to frame count")
+            return SourceSelection(
+                source = createFrameCountSource().also { it.start() },
+                fallbackReason = FALLBACK_TASK_NOT_FOUND,
+            )
+        }
+        val taskSource = createTaskSource(taskId)
+        if (taskSource.start()) {
+            return SourceSelection(source = taskSource, fallbackReason = null)
+        }
+        return SourceSelection(
+            source = createFrameCountSource().also { it.start() },
+            fallbackReason = FALLBACK_REGISTER_TASK_FPS_FAILED,
+        )
+    }
+
+    internal interface Source {
+        val kind: SourceKind
         val name: String
 
         /** 失败返回 false，调用方换下一种来源 */
@@ -80,6 +165,7 @@ object GameFpsMonitor {
     /** ITaskFpsCallback 只有一个 oneway onFpsReported(float)，手工 Binder 比引入隐藏类副本轻 */
     private class TaskFpsSource(private val taskId: Int) : Source {
 
+        override val kind = SourceKind.TASK_FPS
         override val name = "TaskFps(task=$taskId)"
 
         @Volatile
@@ -138,6 +224,7 @@ object GameFpsMonitor {
 
     private class FrameCountSource : Source {
 
+        override val kind = SourceKind.FRAME_COUNT
         override val name = "FrameCount"
 
         @Volatile

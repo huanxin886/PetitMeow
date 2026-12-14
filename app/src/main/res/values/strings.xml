@@ -2484,4 +2484,10 @@
     <string name="shop_item_ocean_wave_socks">海浪听声短袜</string>
     <string name="shop_item_cool_black_backpack">酷黑双肩包</string>
     <string name="shop_item_handmade_cactus_hat">手工仙人掌帽</string>
+
+    <!-- p0-fps15-fix -->
+    <string name="preview_low_fps_migrate_hint_fmt">虚拟屏持续低帧（%1$d FPS），建议切回主屏手操</string>
+    <string name="preview_low_fps_migrate_hint_generic">虚拟屏持续低帧，建议切回主屏手操</string>
+    <string name="preview_low_fps_migrate_action">切回主屏</string>
+    <string name="preview_low_fps_hint_dismiss">关闭提示</string>
 </resources>

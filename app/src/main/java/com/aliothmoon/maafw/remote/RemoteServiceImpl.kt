@@ -51,6 +51,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.RemoteException
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Display
 import android.view.Surface
@@ -98,6 +99,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     // 主屏真实触摸会占满全局 userActivity 节流，预览或任务期间单独给虚拟屏续命
     private val keepAliveLock = Any()
     private var previewKeepAlive = false
+    private val compatManualKeepAliveLease = CompatManualKeepAliveLease()
     private val staleFrameGuardActive = AtomicBoolean(false)
 
     @Volatile
@@ -380,7 +382,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
         GameFpsMonitor.stop()
         StaleFrameGuard.stop()
         VirtualDisplayManager.stop()
-        syncUserActivityKeepAlive()
+        synchronized(keepAliveLock) {
+            compatManualKeepAliveLease.clear()
+            syncUserActivityKeepAliveLocked()
+        }
         NativeBridgeLib.setBgrConsumerActive(true)
     }
 
@@ -410,21 +415,43 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     private fun backgroundDisplayId(): Int? = VirtualDisplayManager.getDisplayId().takeIf {
-        virtualDisplayMode.get() == DisplayMode.BACKGROUND && it != DefaultDisplayConfig.DISPLAY_NONE
+        virtualDisplayMode.get() == DisplayMode.BACKGROUND && it > Display.DEFAULT_DISPLAY
     }
 
     private fun isTaskKeepAlive(): Boolean = runnerDelegate.isInitialized() && runner.isRunning()
 
     private fun syncUserActivityKeepAlive() = synchronized(keepAliveLock) {
-        val target = PowerController.targetKeepAliveDisplay(
-            backgroundDisplayId(),
+        syncUserActivityKeepAliveLocked()
+    }
+
+    private fun syncUserActivityKeepAliveLocked(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        val leaseActive = previewKeepAlive && compatManualKeepAliveLease.isActive(nowElapsedMs)
+        val leaseExpiry = if (leaseActive) compatManualKeepAliveLease.expiresAtMs else PowerController.NO_EXPIRY
+        val decision = PowerController.resolveKeepAliveDecision(
+            displayId = backgroundDisplayId(),
             taskKeepAlive = isTaskKeepAlive(),
             previewKeepAlive = previewKeepAlive,
+            manualControlActive = leaseActive,
+            manualLeaseExpiresAtMs = leaseExpiry,
         )
-        if (target != null) {
-            PowerController.startUserActivityKeepAlive(target)
+        if (decision != null) {
+            PowerController.startUserActivityKeepAlive(
+                displayId = decision.displayId,
+                mode = decision.mode,
+                expiresAtElapsedMs = decision.expiresAtElapsedMs,
+            )
         } else {
             PowerController.stopUserActivityKeepAlive()
+        }
+    }
+
+    private fun noteManualTouchInteraction() {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(keepAliveLock) {
+            if (!previewKeepAlive) return
+            if (compatManualKeepAliveLease.renewOnTouch(now)) {
+                syncUserActivityKeepAliveLocked(now)
+            }
         }
     }
 
@@ -528,8 +555,14 @@ class RemoteServiceImpl : RemoteService.Stub() {
         NativeBridgeLib.setPreviewSurface(surface)
         synchronized(keepAliveLock) {
             previewKeepAlive = attached
-            if (previewKeepAlive) backgroundDisplayId()?.let { PowerController.ensureDisplayAwake(it) }
-            syncUserActivityKeepAlive()
+            if (previewKeepAlive) {
+                compatManualKeepAliveLease.grant(SystemClock.elapsedRealtime())
+                backgroundDisplayId()?.let { PowerController.ensureDisplayAwake(it) }
+            } else {
+                // 预览断开/退出前台立刻清租约并停保活，绝不后台空转耗电
+                compatManualKeepAliveLease.clear()
+            }
+            syncUserActivityKeepAliveLocked()
         }
         // 锁外同步 BGR 转码开关与纯预览 FPS 监控，避免持 keepAliveLock 做 Binder IPC
         syncBgrConsumerActive()
@@ -554,13 +587,22 @@ class RemoteServiceImpl : RemoteService.Stub() {
     // ── 预览上的手动操作；主屏模式下不接管输入 ──
 
     override fun touchDown(x: Int, y: Int, contact: Int) =
-        withVirtualDisplay { InputControlUtils.down(x, y, contact, it) }
+        withVirtualDisplay {
+            noteManualTouchInteraction()
+            InputControlUtils.down(x, y, contact, it)
+        }
 
     override fun touchMove(x: Int, y: Int, contact: Int) =
-        withVirtualDisplay { InputControlUtils.move(x, y, contact, it) }
+        withVirtualDisplay {
+            noteManualTouchInteraction()
+            InputControlUtils.move(x, y, contact, it)
+        }
 
     override fun touchUp(x: Int, y: Int, contact: Int) =
-        withVirtualDisplay { InputControlUtils.up(x, y, contact, it) }
+        withVirtualDisplay {
+            noteManualTouchInteraction()
+            InputControlUtils.up(x, y, contact, it)
+        }
 
     private inline fun withVirtualDisplay(action: (Int) -> Unit) {
         if (virtualDisplayMode.get() == DisplayMode.PRIMARY) return
@@ -747,6 +789,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
         val mode = virtualDisplayMode.get()
         val gen = VirtualDisplayManager.getDisplayGeneration()
         val confirm = VirtualDisplayManager.getLastConfirmation()
+        val runtimeDiag = VirtualDisplayManager.getLastRuntimeDiagnostics()
+        val fpsSnapshot = GameFpsMonitor.currentSnapshot()
         val metrics = StaleFrameGuard.readNativeHealthMetrics()
         val snapshot = VirtualDisplayManager.buildDiagnosticsSnapshot(
             executionId = null,
@@ -770,6 +814,17 @@ class RemoteServiceImpl : RemoteService.Stub() {
             confirm?.imePolicyWarning?.let { put("imePolicyWarning", it) }
             put("producedFrameSeq", metrics.producedFrameSeq)
             put("frameAgeMs", metrics.frameAgeMs ?: -1L)
+            runtimeDiag?.let { diag ->
+                put("creationPath", diag.creationPath)
+                put("requestedRefreshRate", diag.requestedRefreshRate.toDouble())
+                put("displayGroupId", diag.displayGroupId)
+                put("renderFrameRate", diag.renderFrameRate.toDouble())
+                diag.fallbackReason?.let { put("creationFallbackReason", it) }
+            }
+            put("fpsSource", fpsSnapshot.sourceKind.wire)
+            put("fpsSourceDetail", fpsSnapshot.sourceDetail)
+            fpsSnapshot.fallbackReason?.let { put("fpsFallbackReason", it) }
+            put("keepAliveMode", PowerController.activeKeepAliveMode())
         }.toString()
     }
 
@@ -1710,5 +1765,48 @@ internal fun executeHoldAndSaveDisplayFrame(
         if (shouldRelease && !released) {
             touchUp(curX, curY)
         }
+    }
+}
+
+/**
+ * 兼容档（flagTier >= 1 或 ROM 落入 group 0）纯手操态的有限保活租约：
+ * - 预览挂载或手操触控按节流窗口续租，防止失焦降频；
+ * - 预览断开、虚拟屏停止或超过 [leaseDurationMs] 无手操交互即失效，避免阻断主屏自然息屏或后台空转耗电。
+ */
+internal class CompatManualKeepAliveLease(
+    private val leaseDurationMs: Long = DEFAULT_LEASE_DURATION_MS,
+    private val touchRenewThrottleMs: Long = DEFAULT_TOUCH_RENEW_THROTTLE_MS,
+) {
+    var expiresAtMs: Long = 0L
+        private set
+    private var lastRenewedAtMs: Long = Long.MIN_VALUE
+
+    fun grant(nowElapsedMs: Long): Long {
+        val nextExpiry = nowElapsedMs + leaseDurationMs
+        expiresAtMs = nextExpiry
+        lastRenewedAtMs = nowElapsedMs
+        return nextExpiry
+    }
+
+    /** 仅当无有效租约或距上次续租已满节流窗口时返回 true 并延长租约，避免高频 touchMove 反复同步 */
+    fun renewOnTouch(nowElapsedMs: Long): Boolean {
+        val expired = expiresAtMs <= nowElapsedMs
+        val throttled = lastRenewedAtMs != Long.MIN_VALUE &&
+            (nowElapsedMs - lastRenewedAtMs) < touchRenewThrottleMs
+        if (!expired && throttled) return false
+        grant(nowElapsedMs)
+        return true
+    }
+
+    fun isActive(nowElapsedMs: Long): Boolean = expiresAtMs > nowElapsedMs
+
+    fun clear() {
+        expiresAtMs = 0L
+        lastRenewedAtMs = Long.MIN_VALUE
+    }
+
+    companion object {
+        const val DEFAULT_LEASE_DURATION_MS = 30_000L
+        const val DEFAULT_TOUCH_RENEW_THROTTLE_MS = 1_000L
     }
 }

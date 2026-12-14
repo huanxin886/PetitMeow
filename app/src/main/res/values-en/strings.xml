@@ -2498,4 +2498,10 @@
     <string name="shop_item_ocean_wave_socks">Ocean Wave Socks</string>
     <string name="shop_item_cool_black_backpack">Cool Black Backpack</string>
     <string name="shop_item_handmade_cactus_hat">Handmade Cactus Hat</string>
+
+    <!-- p0-fps15-fix -->
+    <string name="preview_low_fps_migrate_hint_fmt">Low FPS on virtual display (%1$d FPS). Switch to main screen?</string>
+    <string name="preview_low_fps_migrate_hint_generic">Low FPS on virtual display. Switch to main screen?</string>
+    <string name="preview_low_fps_migrate_action">Main Screen</string>
+    <string name="preview_low_fps_hint_dismiss">Dismiss hint</string>
 </resources>

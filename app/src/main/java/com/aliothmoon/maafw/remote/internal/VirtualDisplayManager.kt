@@ -138,6 +138,15 @@ object VirtualDisplayManager {
         val reused: Boolean = false,
     )
 
+    /** 虚拟屏建屏路径与刷新率只读运行期诊断元数据（不参与业务决策） */
+    data class VirtualDisplayRuntimeDiagnostics(
+        val creationPath: String,
+        val requestedRefreshRate: Float,
+        val fallbackReason: String?,
+        val displayGroupId: Int,
+        val renderFrameRate: Float,
+    )
+
     private val state = AtomicInteger(STATE_IDLE)
     private val config = AtomicReference(DisplayConfig())
     private val displayId = AtomicInteger(DISPLAY_NONE)
@@ -145,6 +154,7 @@ object VirtualDisplayManager {
     private val virtualDisplay = AtomicReference<VirtualDisplay?>()
     private val generationTracker = DisplayGenerationTracker()
     private val lastConfirmation = AtomicReference<DisplayConfirmationResult?>()
+    private val lastRuntimeDiagnostics = AtomicReference<VirtualDisplayRuntimeDiagnostics?>()
     private val imeUntrustedWarnedOnce = AtomicBoolean(false)
 
     private fun notifyNativeGeneration(generation: Long) {
@@ -334,6 +344,8 @@ object VirtualDisplayManager {
 
     fun getLastConfirmation(): DisplayConfirmationResult? = lastConfirmation.get()
 
+    fun getLastRuntimeDiagnostics(): VirtualDisplayRuntimeDiagnostics? = lastRuntimeDiagnostics.get()
+
     fun getLastImePolicyWarning(): String? = lastConfirmation.get()?.imePolicyWarning
 
     /** 0 为完整权限，大于 0 是兼容档；没建屏返回 [FLAG_TIER_NONE] */
@@ -507,6 +519,7 @@ object VirtualDisplayManager {
         NativeBridgeLib.releaseNativeCapturer()
         displayId.set(DISPLAY_NONE)
         flagTier.set(FLAG_TIER_NONE)
+        lastRuntimeDiagnostics.set(null)
     }
 
     private fun createVirtualDisplay(
@@ -516,15 +529,16 @@ object VirtualDisplayManager {
         strictMatch: Boolean,
     ): DisplayConfirmationResult {
         val wm = ServiceManager.getWindowManager()
+        val dm = ServiceManager.getDisplayManager()
         val physicalRotation = runCatching { wm.rotation }.getOrDefault(-1)
         Ln.i("Physical display rotation: $physicalRotation")
 
         val base = baseFlags()
         val tiers = flagTiers(Build.VERSION.SDK_INT).map { tier -> tier.fold(base, Int::or) }
-        val (tier, vd) = createWithFallback(tiers) { flags ->
-            ServiceManager.getDisplayManager()
-                .createNewVirtualDisplay(VD_NAME, cfg.width, cfg.height, cfg.dpi, surface, flags)
+        val (tier, creation) = createWithFallback(tiers) { flags ->
+            dm.createNewVirtualDisplayWithDiagnostics(VD_NAME, cfg.width, cfg.height, cfg.dpi, surface, flags)
         }
+        val vd = creation.virtualDisplay
         val flags = tiers[tier]
         val d = vd.display
         val vdId = d.displayId
@@ -539,21 +553,39 @@ object VirtualDisplayManager {
         displayId.set(vdId)
         generationTracker.commitActive(generation, vdId)
 
-        val displayInfo = runCatching { ServiceManager.getDisplayManager().getDisplayInfo(vdId) }.getOrNull()
+        val displayInfo = runCatching { dm.getDisplayInfo(vdId) }.getOrNull()
         val initialActualW = displayInfo?.size()?.width()?.takeIf { it > 0 } ?: d.width
         val initialActualH = displayInfo?.size()?.height()?.takeIf { it > 0 } ?: d.height
         val initialActualDpi = displayInfo?.dpi()?.takeIf { it > 0 } ?: cfg.dpi
         val effectiveFlags = displayInfo?.flags() ?: d.flags
         val initialRotation = displayInfo?.rotation() ?: d.rotation
+        val groupId = runCatching { dm.getDisplayGroupId(vdId) }.getOrDefault(-1)
+        val renderFrameRate = resolveRenderFrameRate(
+            displayInfoRate = runCatching { dm.getDisplayRenderFrameRate(vdId) }.getOrDefault(-1f),
+            displayRefreshRate = runCatching { d.refreshRate }.getOrDefault(-1f),
+        )
+        val runtimeDiag = VirtualDisplayRuntimeDiagnostics(
+            creationPath = creation.creationPath,
+            requestedRefreshRate = creation.requestedRefreshRate,
+            fallbackReason = creation.fallbackReason,
+            displayGroupId = groupId,
+            renderFrameRate = renderFrameRate,
+        )
+        lastRuntimeDiagnostics.set(runtimeDiag)
 
         Ln.i(
             "VD created: id=$vdId, gen=$generation" +
                 ", configured=${cfg.width}x${cfg.height}@${cfg.dpi}" +
                 ", actual=${initialActualW}x${initialActualH}@${initialActualDpi}" +
                 ", rotation=$initialRotation" +
-                ", flags=0x${flags.toString(16)}, tier=$tier",
+                ", flags=0x${flags.toString(16)}, tier=$tier" +
+                ", createPath=${runtimeDiag.creationPath}" +
+                ", reqHz=${runtimeDiag.requestedRefreshRate}" +
+                ", renderHz=${runtimeDiag.renderFrameRate}" +
+                ", group=${runtimeDiag.displayGroupId}" +
+                (runtimeDiag.fallbackReason?.let { ", fallback=$it" } ?: ""),
         )
-        logEffective(vdId, flags, effectiveFlags)
+        logEffective(vdId, flags, effectiveFlags, runtimeDiag)
 
         // VD-02：非受信任虚拟屏按能力跳过或单次降级警告 IME 策略，不触发反射包装错误日志，也不掩盖后续建屏错误
         val imeOutcome = applyImeHidePolicy(
@@ -777,10 +809,28 @@ object VirtualDisplayManager {
         }
     }
 
+    /** 优先采用 DisplayInfo.renderFrameRate，无效时兜底 Display.refreshRate */
+    internal fun resolveRenderFrameRate(displayInfoRate: Float, displayRefreshRate: Float): Float = when {
+        displayInfoRate > 0f && displayInfoRate.isFinite() -> displayInfoRate
+        displayRefreshRate > 0f && displayRefreshRate.isFinite() -> displayRefreshRate
+        else -> -1f
+    }
+
     /** 部分 ROM 会悄悄不给申请的 flag */
-    private fun logEffective(vdId: Int, requested: Int, displayFlags: Int) {
-        val groupId = runCatching { ServiceManager.getDisplayManager().getDisplayGroupId(vdId) }.getOrDefault(-1)
-        Ln.i("VD effective: group=$groupId, flags=${describeDisplayFlags(displayFlags)}")
+    private fun logEffective(
+        vdId: Int,
+        requested: Int,
+        displayFlags: Int,
+        runtimeDiag: VirtualDisplayRuntimeDiagnostics,
+    ) {
+        val groupId = runtimeDiag.displayGroupId
+        Ln.i(
+            "VD effective: displayId=$vdId, group=$groupId" +
+                ", createPath=${runtimeDiag.creationPath}" +
+                ", reqHz=${runtimeDiag.requestedRefreshRate}" +
+                ", renderHz=${runtimeDiag.renderFrameRate}" +
+                ", flags=${describeDisplayFlags(displayFlags)}",
+        )
         if (requested and VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP != 0 && groupId == 0) {
             Ln.w("VD requested OWN_DISPLAY_GROUP but landed in group 0, it will follow the main screen power state")
         }

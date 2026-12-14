@@ -32,9 +32,13 @@ class PowerControllerTest {
     private val defaultDisplayManager = PowerController.displayManager
     private val defaultPowerManager = PowerController.powerManager
     private val defaultSystemAwake = PowerController.systemAwake
+    private val defaultElapsedRealtimeMs = PowerController.elapsedRealtimeMs
 
     @Volatile
     private var awake = true
+
+    @Volatile
+    private var nowElapsedMs = 1_000L
 
     @Before
     fun setUp() {
@@ -42,6 +46,9 @@ class PowerControllerTest {
         PowerController.displayManager = { displayManager }
         PowerController.powerManager = { powerManager }
         PowerController.systemAwake = { awake }
+        PowerController.elapsedRealtimeMs = { nowElapsedMs }
+        awake = true
+        nowElapsedMs = 1_000L
         every { SurfaceControl.getBuiltInDisplay() } returns display
         every { SurfaceControl.setDisplayPowerMode(any(), any()) } returns true
         every { Ln.i(any()) } just runs
@@ -58,6 +65,7 @@ class PowerControllerTest {
         PowerController.displayManager = defaultDisplayManager
         PowerController.powerManager = defaultPowerManager
         PowerController.systemAwake = defaultSystemAwake
+        PowerController.elapsedRealtimeMs = defaultElapsedRealtimeMs
         unmockkStatic(SurfaceControl::class, Ln::class, SystemClock::class)
     }
 
@@ -209,5 +217,140 @@ class PowerControllerTest {
         PowerController.stopUserActivityKeepAlive()
         fourthSleep.countDown()
         assertEquals(Unit, stopped.poll(2, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun resolveKeepAliveDecision_compatTierManualPreviewKeepsAliveWithStrictSafetyRedlines() {
+        // 绝不触碰 Display #0 与无效屏号
+        assertNull(
+            PowerController.resolveKeepAliveDecision(
+                displayId = 0,
+                taskKeepAlive = true,
+                previewKeepAlive = true,
+                manualControlActive = true,
+                sdkInt = AndroidVersions.API_35_ANDROID_15,
+            ),
+        )
+        assertNull(
+            PowerController.resolveKeepAliveDecision(
+                displayId = -1,
+                taskKeepAlive = false,
+                previewKeepAlive = true,
+                manualControlActive = true,
+                sdkInt = AndroidVersions.API_35_ANDROID_15,
+            ),
+        )
+
+        // 兼容档（group 0 / -1）：活跃纯手操预览态（Android 12+ 且主屏亮屏）启用有界租约保活
+        for (group in listOf(-1, 0)) {
+            every { displayManager.getDisplayGroupId(8) } returns group
+            val active = PowerController.resolveKeepAliveDecision(
+                displayId = 8,
+                taskKeepAlive = false,
+                previewKeepAlive = true,
+                manualControlActive = true,
+                manualLeaseExpiresAtMs = nowElapsedMs + 30_000L,
+                sdkInt = AndroidVersions.API_35_ANDROID_15,
+            )
+            assertEquals(8, active?.displayId)
+            assertEquals(PowerController.KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE, active?.mode)
+
+            // 预览断开 -> 立即停掉
+            assertNull(
+                PowerController.resolveKeepAliveDecision(
+                    displayId = 8,
+                    taskKeepAlive = false,
+                    previewKeepAlive = false,
+                    manualControlActive = true,
+                    manualLeaseExpiresAtMs = nowElapsedMs + 30_000L,
+                    sdkInt = AndroidVersions.API_35_ANDROID_15,
+                ),
+            )
+            // 租约过期 -> 立即停掉，不阻断主屏自动息屏
+            assertNull(
+                PowerController.resolveKeepAliveDecision(
+                    displayId = 8,
+                    taskKeepAlive = false,
+                    previewKeepAlive = true,
+                    manualControlActive = true,
+                    manualLeaseExpiresAtMs = nowElapsedMs,
+                    sdkInt = AndroidVersions.API_35_ANDROID_15,
+                ),
+            )
+            // Android 11 以下无按 displayId 的 userActivity -> 拒绝，绝不戳主屏
+            assertNull(
+                PowerController.resolveKeepAliveDecision(
+                    displayId = 8,
+                    taskKeepAlive = false,
+                    previewKeepAlive = true,
+                    manualControlActive = true,
+                    manualLeaseExpiresAtMs = nowElapsedMs + 30_000L,
+                    sdkInt = AndroidVersions.API_30_ANDROID_11,
+                ),
+            )
+            // 主屏熄屏 -> 拒绝，绝不唤醒主屏或后台空转
+            awake = false
+            assertNull(
+                PowerController.resolveKeepAliveDecision(
+                    displayId = 8,
+                    taskKeepAlive = false,
+                    previewKeepAlive = true,
+                    manualControlActive = true,
+                    manualLeaseExpiresAtMs = nowElapsedMs + 30_000L,
+                    sdkInt = AndroidVersions.API_35_ANDROID_15,
+                ),
+            )
+            awake = true
+        }
+    }
+
+    @Test
+    fun startUserActivityKeepAlive_refusesPrimaryDisplayZeroAndStopsOnLeaseExpiryOrSleep() {
+        val poked = LinkedBlockingQueue<Int>()
+        val sleepEntered = LinkedBlockingQueue<CountDownLatch>()
+        val stopped = LinkedBlockingQueue<Unit>()
+        every { powerManager.userActivity(any()) } answers { poked.put(firstArg()) }
+        every { SystemClock.sleep(any()) } answers {
+            val gate = CountDownLatch(1)
+            sleepEntered.put(gate)
+            assertTrue(gate.await(5, TimeUnit.SECONDS))
+        }
+        every { Ln.i(any()) } answers {
+            if (firstArg<String>().contains("userActivity keep-alive stopped")) {
+                stopped.put(Unit)
+            }
+        }
+
+        // 传入 Display #0 必须被硬拦截，绝不调用 userActivity(0)
+        PowerController.startUserActivityKeepAlive(0)
+        assertNull(poked.poll(100, TimeUnit.MILLISECONDS))
+        assertEquals(PowerController.KEEP_ALIVE_MODE_NONE, PowerController.activeKeepAliveMode())
+
+        // 兼容档手操租约到期后线程自动退出并归零状态
+        PowerController.startUserActivityKeepAlive(
+            displayId = 9,
+            mode = PowerController.KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE,
+            expiresAtElapsedMs = nowElapsedMs + 5_000L,
+        )
+        assertEquals(9, poked.poll(2, TimeUnit.SECONDS))
+        assertEquals(PowerController.KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE, PowerController.activeKeepAliveMode())
+        val firstSleep = sleepEntered.poll(2, TimeUnit.SECONDS)!!
+        nowElapsedMs += 5_000L
+        firstSleep.countDown()
+        assertEquals(Unit, stopped.poll(2, TimeUnit.SECONDS))
+        assertEquals(PowerController.KEEP_ALIVE_MODE_NONE, PowerController.activeKeepAliveMode())
+
+        // 兼容档手操期间主屏熄屏立刻退出，不再发送 userActivity
+        PowerController.startUserActivityKeepAlive(
+            displayId = 9,
+            mode = PowerController.KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE,
+            expiresAtElapsedMs = nowElapsedMs + 30_000L,
+        )
+        assertEquals(9, poked.poll(2, TimeUnit.SECONDS))
+        val secondSleep = sleepEntered.poll(2, TimeUnit.SECONDS)!!
+        awake = false
+        secondSleep.countDown()
+        assertEquals(Unit, stopped.poll(2, TimeUnit.SECONDS))
+        assertNull(poked.poll(100, TimeUnit.MILLISECONDS))
     }
 }

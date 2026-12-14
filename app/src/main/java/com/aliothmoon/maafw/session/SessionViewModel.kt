@@ -58,6 +58,7 @@ import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.runner.FocusChannel
 import com.aliothmoon.maafw.runner.FocusDispatcher
 import com.aliothmoon.maafw.runner.FocusMessage
+import com.aliothmoon.maafw.runner.GameFpsSourceKind
 import com.aliothmoon.maafw.runner.GameFpsWatcher
 import com.aliothmoon.maafw.runner.PreviewPort
 import com.aliothmoon.maafw.runner.PreviewTouchMarker
@@ -86,6 +87,7 @@ import com.aliothmoon.maafw.telemetry.TelemetryPolicy
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.i18n.AppLocales
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -286,6 +288,12 @@ class SessionViewModel(
     /** FPS 每秒更新，独立成流避免整棵 UI 树跟着重组 */
     val gameFps: StateFlow<Float?> = gameFpsWatcher.fps
 
+    /** FPS 真实采样源（SurfaceFlinger TaskFps vs AImageReader FrameCount），独立成流避免整棵 UI 树重组 */
+    val gameFpsSource: StateFlow<GameFpsSourceKind> = gameFpsWatcher.fpsSource
+
+    /** 纯手操预览期持续检测到低帧（<=18 FPS）时的轻量引导态，绝不自动切屏 */
+    val manualLowFpsHint: StateFlow<Boolean> = gameFpsWatcher.manualLowFpsHint
+
     /**
      * 运行日志，同样单独一条流：一次长跑上千条，混进聚合态会让整棵树按日志频率重组
      *
@@ -320,6 +328,12 @@ class SessionViewModel(
 
     // Intent 串行消费，保证配置写入不交错
     private val intents = Channel<SessionIntent>(Channel.UNLIMITED)
+
+    // 手操触摸独立通道：剥离 intents 串行队列并按 contact 合并积压 MOVE，绝不丢或乱序 DOWN/UP
+    private val previewTouchDispatcher = PreviewTouchDispatcher(
+        scope = viewModelScope,
+        previewPort = previewPort,
+    )
 
     private var reinstallJob: Job? = null
     private var closeTargetJob: Job? = null
@@ -396,6 +410,10 @@ class SessionViewModel(
     }
 
     fun onIntent(intent: SessionIntent) {
+        if (intent is SessionIntent.PreviewTouch) {
+            previewTouchDispatcher.enqueue(intent)
+            return
+        }
         intents.trySend(intent)
     }
 
@@ -891,11 +909,7 @@ class SessionViewModel(
             is SessionIntent.AttachPreviewSurface -> previewPort.attachSurface(intent.surface)
             SessionIntent.DetachPreviewSurface -> previewPort.detachSurface()
 
-            is SessionIntent.PreviewTouch -> when (intent.action) {
-                PreviewTouchAction.Down -> previewPort.touchDown(intent.x, intent.y, intent.contact)
-                PreviewTouchAction.Move -> previewPort.touchMove(intent.x, intent.y, intent.contact)
-                PreviewTouchAction.Up -> previewPort.touchUp(intent.x, intent.y, intent.contact)
-            }
+            is SessionIntent.PreviewTouch -> previewTouchDispatcher.enqueue(intent)
 
             // 提权一律不走 guarded：它不改 UserConfiguration，运行中断了连也得能重授
             SessionIntent.RequestRemoteAccess -> requestRemoteAccess()
@@ -1428,5 +1442,87 @@ class SessionViewModel(
         val WATCHDOG_PKG_TIMEOUT = 2.seconds
         const val MANUAL_SCREENSHOT_KEEP = 20
         val SCREENSHOT_STAMP = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
+    }
+}
+
+/**
+ * 虚拟屏手操触摸独立派发器：
+ * 1. 与 `SessionViewModel.intents` 串行主通道完全脱钩，避免截帧/写盘等挂起 Intent 卡住手操响应；
+ * 2. 在连续 `MOVE` 段内按 `contact` 原地合并积压中间坐标，仅向远端注入最新坐标；
+ * 3. 任何 `DOWN` / `UP` 均作为严格顺序屏障，绝不丢弃、绝不跨离散事件或跨 `contact` 乱序。
+ */
+internal class PreviewTouchDispatcher(
+    scope: CoroutineScope,
+    private val previewPort: PreviewPort,
+    private val onError: (SessionIntent.PreviewTouch, Throwable) -> Unit = { event, err ->
+        Timber.e(err, "preview touch dispatch failed: %s", event)
+    },
+) {
+    private class QueuedTouch(
+        var x: Int,
+        var y: Int,
+        val action: PreviewTouchAction,
+        val contact: Int,
+    )
+
+    private val lock = Any()
+    private val queue = ArrayDeque<QueuedTouch>()
+    private val coalescableMoves = HashMap<Int, QueuedTouch>()
+    private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
+
+    init {
+        scope.launch {
+            for (ignored in wakeSignal) {
+                drain()
+            }
+        }
+    }
+
+    fun enqueue(event: SessionIntent.PreviewTouch) {
+        synchronized(lock) {
+            if (event.action == PreviewTouchAction.Move) {
+                val existing = coalescableMoves[event.contact]
+                if (existing != null) {
+                    existing.x = event.x
+                    existing.y = event.y
+                    return
+                }
+                val node = QueuedTouch(event.x, event.y, event.action, event.contact)
+                queue.addLast(node)
+                coalescableMoves[event.contact] = node
+            } else {
+                // DOWN / UP 建立顺序屏障，防止后续 MOVE 合并到离散边界之前破坏手势时序
+                coalescableMoves.clear()
+                queue.addLast(QueuedTouch(event.x, event.y, event.action, event.contact))
+            }
+        }
+        wakeSignal.trySend(Unit)
+    }
+
+    internal fun pendingCountForTest(): Int = synchronized(lock) { queue.size }
+
+    private fun pollNext(): SessionIntent.PreviewTouch? = synchronized(lock) {
+        val node = queue.removeFirstOrNull() ?: return null
+        if (node.action == PreviewTouchAction.Move && coalescableMoves[node.contact] === node) {
+            coalescableMoves.remove(node.contact)
+        }
+        SessionIntent.PreviewTouch(node.x, node.y, node.action, node.contact)
+    }
+
+    internal fun drain() {
+        while (true) {
+            val event = pollNext() ?: return
+            try {
+                when (event.action) {
+                    PreviewTouchAction.Down -> previewPort.touchDown(event.x, event.y, event.contact)
+                    PreviewTouchAction.Move -> previewPort.touchMove(event.x, event.y, event.contact)
+                    PreviewTouchAction.Up -> previewPort.touchUp(event.x, event.y, event.contact)
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (t: Throwable) {
+                onError(event, t)
+            }
+        }
     }
 }
