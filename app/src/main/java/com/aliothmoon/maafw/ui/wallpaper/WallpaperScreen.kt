@@ -237,14 +237,18 @@ private class WallpaperCropController(
 
     fun pick(uri: Uri) {
         scope.launch {
+            val previousPath = sourcePathState.value
             val path = viewModel.prepareSource(uri)
             val bitmap = path?.let { viewModel.decodeSource(it) }
             if (path != null && bitmap != null) {
+                if (previousPath != null && previousPath != path) {
+                    viewModel.discardSource(previousPath)
+                }
                 cropState.initialized = false
                 sourcePathState.value = path
                 sourceBitmap = bitmap
             } else {
-                viewModel.discardSource()
+                viewModel.discardSource(path)
                 showFailure()
             }
         }
@@ -258,7 +262,7 @@ private class WallpaperCropController(
             sourceBitmap = bitmap
         } else {
             sourcePathState.value = null
-            viewModel.discardSource()
+            viewModel.discardSource(path)
             showFailure()
         }
     }
@@ -275,9 +279,10 @@ private class WallpaperCropController(
     }
 
     private fun endSession() {
+        val prevPath = sourcePathState.value
         sourceBitmap = null
         sourcePathState.value = null
-        viewModel.discardSource()
+        viewModel.discardSource(prevPath)
     }
 
     private fun showFailure() {

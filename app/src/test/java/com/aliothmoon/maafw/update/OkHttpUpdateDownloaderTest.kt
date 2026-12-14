@@ -7,9 +7,25 @@ import com.aliothmoon.maafw.util.HttpClientHelper
 import io.mockk.every
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import okio.Buffer
+import okio.BufferedSource
+import okio.Source
+import okio.Timeout
+import okio.buffer
+import okhttp3.ResponseBody
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -189,6 +205,69 @@ class OkHttpUpdateDownloaderTest {
 
         assertEquals("identity", requests.single().header("Accept-Encoding"))
         assertNull(requests.single().header("Range"))
+    }
+
+    @Test
+    fun `cancelling coroutine interrupts blocked body read promptly via call cancel`() = runBlocking {
+        every { MaaDispatchers.IO } returns Dispatchers.IO
+        val directory = temp.newFolder("updates-cancel")
+        stubUpdatesDir(directory)
+
+        val readEntered = CountDownLatch(1)
+        val streamClosed = CountDownLatch(1)
+        val sawCancellation = AtomicBoolean(false)
+
+        val blockingBody = object : ResponseBody() {
+            override fun contentType() = APK_MEDIA_TYPE
+            override fun contentLength() = 1024L
+            override fun source(): BufferedSource = object : Source {
+                override fun read(sink: Buffer, byteCount: Long): Long {
+                    readEntered.countDown()
+                    // 阻塞等待外部取消触发 call.cancel() -> close()，模拟 60s 慢网络读流
+                    streamClosed.await(10, TimeUnit.SECONDS)
+                    throw IOException("cancelled socket closed")
+                }
+
+                override fun timeout(): Timeout = Timeout.NONE
+                override fun close() {
+                    streamClosed.countDown()
+                }
+            }.buffer()
+        }
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val call = chain.call()
+                Thread {
+                    while (!call.isCanceled()) {
+                        Thread.sleep(10)
+                    }
+                    streamClosed.countDown()
+                }.apply { isDaemon = true }.start()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_2)
+                    .code(200)
+                    .message("OK")
+                    .body(blockingBody)
+                    .build()
+            }
+            .build()
+
+        val downloader = OkHttpUpdateDownloader(HttpClientHelper(client))
+        val t0 = System.nanoTime()
+        val job = launch(Dispatchers.Default) {
+            try {
+                downloader.download(update(sha256 = "0".repeat(64)))
+            } catch (_: CancellationException) {
+                sawCancellation.set(true)
+            }
+        }
+        assertTrue("Expected download loop to enter blocking input.read", readEntered.await(3, TimeUnit.SECONDS))
+        job.cancelAndJoin()
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
+        assertTrue("Cancellation must unblock read promptly (took ${elapsedMs}ms)", elapsedMs < 3_000L)
+        assertTrue("Cancelled download must propagate CancellationException rather than NETWORK error", sawCancellation.get())
     }
 
     private fun downloader(

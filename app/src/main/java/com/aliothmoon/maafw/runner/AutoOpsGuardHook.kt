@@ -111,10 +111,11 @@ class AutoOpsGuardHook(
         val circuitTripped = AtomicBoolean(false)
         val thermalPolicy = ThermalGuardPolicy()
 
-        // Prime initial thermal snapshot immediately for UI pills.
+        // 启动前仅做无副作用的 UI 温度胶囊首帧填充：绝不提前消耗主 thermalPolicy 的 tierChanged 状态，
+        // 否则设备启动前已 >=42C 时，主轮询首帧会因 tierChanged==false 漏发限频告警（Astra 03-16）。
         thermalReader.readTemperatureCelsius()?.let { tempC ->
-            val eval = thermalPolicy.evaluate(tempC)
-            LiveThermalStatusBus.update(LiveThermalSnapshot(tempC, eval.currentTier))
+            val previewEval = ThermalGuardPolicy().evaluate(tempC)
+            LiveThermalStatusBus.update(LiveThermalSnapshot(tempC, previewEval.currentTier))
         }
 
         val riskListener: (RiskTripDecision) -> Unit = { decision ->
@@ -171,7 +172,9 @@ class AutoOpsGuardHook(
                                 break
                             } else if (eval.tierChanged && eval.currentTier == ThermalTier.THROTTLE) {
                                 val fmtTemp = String.format(Locale.US, "%.1f", tempC)
-                                val throttleLog = "Thermal throttling: device at ${fmtTemp}C (>=42C), switched to 3x frame-skip cooling mode"
+                                // 文案诚实区分告警建议态与原生生效态（Hook 侧未直接透传原生跳帧倍率，Astra 03-16）。
+                                val throttleLog =
+                                    "Thermal throttle advisory: device reached ${fmtTemp}C (>=42C); cooling warning emitted (recommended 3x frame-skip)"
                                 logStore.append(
                                     LogEvent(
                                         timestampEpochMs = clock(),

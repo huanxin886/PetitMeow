@@ -9,7 +9,12 @@ import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.util.HttpClientHelper
 import com.aliothmoon.maafw.util.await
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -25,6 +30,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.coroutineContext
 
 class OkHttpUpdateDownloader(
@@ -72,74 +78,93 @@ class OkHttpUpdateDownloader(
             }
 
             val activeCall = helper.rawClient().newCall(buildRequest(url)).also { call = it }
-            activeCall.await().use { response ->
-                val code = response.code
-                if (code != HTTP_OK) {
-                    throw UpdateDownloadException(
-                        UpdateDownloadFailure.HTTP,
-                        "HTTP $code",
-                        detail = uiTextOf(R.string.update_detail_http_status, code),
-                    )
-                }
-                val totalLength = response.body.contentLength()
-                val digest = MessageDigest.getInstance(SHA_256)
-                var downloadedBytes = 0L
-                var lastProgressBytes = 0L
-                var lastProgressAt = System.nanoTime()
-                onProgress(0L, totalLength)
-
-                val input = response.body.byteStream()
-                FileOutputStream(part).use { out ->
-                    val buffer = ByteArray(BUFFER_SIZE)
-                    while (true) {
-                        // 阻塞 read 不感知协程取消：逐块自检退出，配合 catch 里的 call.cancel()
-                        // 让还阻塞在 socket 上的 read 立刻抛出
-                        coroutineContext.ensureActive()
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        if (read == 0) continue
-                        out.write(buffer, 0, read)
-                        digest.update(buffer, 0, read)
-                        downloadedBytes += read
-                        // 按时间节流：慢网下按字节数节流会十几秒不动，速度也就采不准
-                        val now = System.nanoTime()
-                        if (now - lastProgressAt >= PROGRESS_INTERVAL_NANOS || downloadedBytes == totalLength) {
-                            onProgress(downloadedBytes, totalLength)
-                            lastProgressBytes = downloadedBytes
-                            lastProgressAt = now
+            return coroutineScope {
+                val completed = AtomicBoolean(false)
+                // Astra 07-02：挂起 Unconfined+UNDISPATCHED 取消监听子协程，父协程一进入 Cancelling
+                // 就立即 activeCall.cancel() 打断阻塞中的 input.read()，无需苦等 60s readTimeout。
+                val cancelWatcher = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        if (!completed.get()) {
+                            activeCall.cancel()
                         }
                     }
                 }
+                try {
+                    activeCall.await().use { response ->
+                        val code = response.code
+                        if (code != HTTP_OK) {
+                            throw UpdateDownloadException(
+                                UpdateDownloadFailure.HTTP,
+                                "HTTP $code",
+                                detail = uiTextOf(R.string.update_detail_http_status, code),
+                            )
+                        }
+                        val totalLength = response.body.contentLength()
+                        val digest = MessageDigest.getInstance(SHA_256)
+                        var downloadedBytes = 0L
+                        var lastProgressBytes = 0L
+                        var lastProgressAt = System.nanoTime()
+                        onProgress(0L, totalLength)
 
-                if (totalLength >= 0 && downloadedBytes != totalLength) {
-                    throw UpdateDownloadException(
-                        UpdateDownloadFailure.NETWORK,
-                        "ended at $downloadedBytes of $totalLength bytes",
-                        detail = uiTextOf(
-                            R.string.update_download_detail_bytes,
-                            downloadedBytes.toString(),
-                            totalLength.toString(),
-                        ),
-                    )
-                }
+                        val input = response.body.byteStream()
+                        FileOutputStream(part).use { out ->
+                            val buffer = ByteArray(BUFFER_SIZE)
+                            while (true) {
+                                // 阻塞 read 不感知协程取消：逐块自检退出，配合 cancelWatcher 的 call.cancel()
+                                // 让还阻塞在 socket 上的 read 立刻抛出
+                                coroutineContext.ensureActive()
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                if (read == 0) continue
+                                out.write(buffer, 0, read)
+                                digest.update(buffer, 0, read)
+                                downloadedBytes += read
+                                // 按时间节流：慢网下按字节数节流会十几秒不动，速度也就采不准
+                                val now = System.nanoTime()
+                                if (now - lastProgressAt >= PROGRESS_INTERVAL_NANOS || downloadedBytes == totalLength) {
+                                    onProgress(downloadedBytes, totalLength)
+                                    lastProgressBytes = downloadedBytes
+                                    lastProgressAt = now
+                                }
+                            }
+                        }
 
-                val actualDigest = hex(digest.digest())
-                if (actualDigest != expectedDigest) {
-                    throw UpdateDownloadException(
-                        UpdateDownloadFailure.DIGEST_MISMATCH,
-                        "SHA-256 mismatch: expected $expectedDigest, got $actualDigest",
-                        detail = uiTextOf(
-                            R.string.update_download_detail_digest,
-                            expectedDigest,
-                            actualDigest,
-                        ),
-                    )
+                        if (totalLength >= 0 && downloadedBytes != totalLength) {
+                            throw UpdateDownloadException(
+                                UpdateDownloadFailure.NETWORK,
+                                "ended at $downloadedBytes of $totalLength bytes",
+                                detail = uiTextOf(
+                                    R.string.update_download_detail_bytes,
+                                    downloadedBytes.toString(),
+                                    totalLength.toString(),
+                                ),
+                            )
+                        }
+
+                        val actualDigest = hex(digest.digest())
+                        if (actualDigest != expectedDigest) {
+                            throw UpdateDownloadException(
+                                UpdateDownloadFailure.DIGEST_MISMATCH,
+                                "SHA-256 mismatch: expected $expectedDigest, got $actualDigest",
+                                detail = uiTextOf(
+                                    R.string.update_download_detail_digest,
+                                    expectedDigest,
+                                    actualDigest,
+                                ),
+                            )
+                        }
+                        if (downloadedBytes != lastProgressBytes) {
+                            onProgress(downloadedBytes, totalLength)
+                        }
+                        move(part, target)
+                        downloaded(update, target, actualDigest)
+                    }
+                } finally {
+                    completed.set(true)
+                    cancelWatcher.cancel()
                 }
-                if (downloadedBytes != lastProgressBytes) {
-                    onProgress(downloadedBytes, totalLength)
-                }
-                move(part, target)
-                return downloaded(update, target, actualDigest)
             }
         } catch (e: CancellationException) {
             call?.cancel()
@@ -148,8 +173,10 @@ class OkHttpUpdateDownloader(
             return failed(e.failure, e.detail, e.message)
         } catch (_: SecurityException) {
             return failed(UpdateDownloadFailure.STORAGE)
-        } catch (_: IOException) {
-            return failed(UpdateDownloadFailure.NETWORK)
+        } catch (e: IOException) {
+            // 若是协程取消触发 activeCall.cancel() 导致的 socket 关闭，必须传播 CancellationException 而非误报网络错误。
+            coroutineContext.ensureActive()
+            return failed(UpdateDownloadFailure.NETWORK, logMessage = e.message)
         } catch (e: Exception) {
             return failed(UpdateDownloadFailure.UNKNOWN, logMessage = e.message)
         } finally {
