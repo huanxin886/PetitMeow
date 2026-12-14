@@ -490,6 +490,7 @@ class LocalAccessibilityRunnerPort(
                     foregroundSafeInsets = safeInsets,
                     inferenceThreads = inferenceThreadsProvider(),
                     modelPrecisions = modelPrecisionsProvider(),
+                    displayDpi = PetitAgentEnv.readForegroundDisplayDpi(appContext),
                 )
                 val mergedEnv = buildMap {
                     put(PiAgentEnv.USER_DATA_DIR_KEY, piRoot.absolutePath)

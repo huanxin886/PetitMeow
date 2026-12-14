@@ -204,6 +204,7 @@ internal fun resolveEffectivePiEnv(
     foregroundSafeInsets: PetitAgentEnv.SafeInsets,
     inferenceThreads: Int? = null,
     modelPrecisions: Map<String, String> = emptyMap(),
+    displayDpi: Int = 0,
 ): Map<String, String> {
     if (plan.agents.isEmpty()) return plan.piEnv
     val mirrored = localPiRoot.absolutePath != effectivePiRoot.absolutePath
@@ -214,6 +215,7 @@ internal fun resolveEffectivePiEnv(
         foregroundSafeInsets = foregroundSafeInsets,
         inferenceThreads = inferenceThreads,
         modelPrecisions = modelPrecisions,
+        displayDpi = displayDpi,
     )
     return buildMap {
         put(PiAgentEnv.USER_DATA_DIR_KEY, effectivePiRoot.absolutePath)

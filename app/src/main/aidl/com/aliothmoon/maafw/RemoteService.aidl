@@ -293,4 +293,13 @@ interface RemoteService {
      * 迁回失败时兜底销毁虚拟屏并在主屏冷启动，避免 VD_DESTROY_CONTENT 误杀或被虚拟屏旧 SingleTask 吞启动。
      */
     boolean migrateAppToPrimaryDisplay(String packageName) = 112;
+
+    // ── 蓄力按住截帧拖拽前静止时长参数化（113，严格只增不改） ──
+
+    /**
+     * 蓄力按住并截帧（支持参数化拖拽前静止时长）：
+     * DOWN -> 若存在位移先静止 sleep(holdBeforeDragMs)（默认 260ms 越过 250ms 抛竿蓄力门槛防误滑屏转镜）
+     * -> 平滑 MOVE -> sleep(holdMs) -> saveDisplayFrame(framePath) -> 可选 UP（try/finally 兜底）。
+     */
+    boolean holdAndSaveDisplayFrameWithPreDrag(int x, int y, int moveToX, int moveToY, int holdBeforeDragMs, int holdMs, String framePath, boolean releaseAfter, int contact) = 113;
 }

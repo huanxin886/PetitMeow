@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -81,6 +82,8 @@ class MaaFrameworkRunnerPort(
     private val textInputSink: () -> ITextInputSink,
     /** 前台主屏安全区物理像素（用于注入 PETIT_SAFE_INSETS；虚拟屏固定 0,0,0,0） */
     private val foregroundSafeInsets: () -> PetitAgentEnv.SafeInsets = { PetitAgentEnv.SafeInsets.ZERO },
+    /** 前台主屏真实 DPI（用于注入 PETIT_DISPLAY_DPI；后台虚拟屏优先读取建屏确认 actualDpi/dpi） */
+    private val foregroundDisplayDpi: () -> Int = { 0 },
     /** 当前后端（用于注入 PETIT_BACKEND_MODE） */
     private val backendProvider: () -> RemoteBackend = { servicePort.currentBackend ?: RemoteBackend.SHIZUKU },
     /** 受控 PI 镜像同步策略（仅 REMOTE_ONLY_PI_UNAVAILABLE 时按需触发；默认走 Binder 管道） */
@@ -938,11 +941,17 @@ class MaaFrameworkRunnerPort(
             return if (mode == RunMode.FOREGROUND) uiTextOf(R.string.msg_reject_primary_capture) else uiTextOf(R.string.msg_reject_virtual_display)
         }
 
-        // 后台模式在建屏确认后立即冻结本轮 displayGeneration，后续派发与触控均校验代次一致
-        val frozenDisplayGeneration = if (mode == RunMode.BACKGROUND) {
-            runCatching { parseDisplayGeneration(service.getVirtualDisplayInfo()) }.getOrDefault(0L)
+        // 后台模式在建屏确认后立即冻结本轮 displayGeneration，并同步读取实际确认的虚拟屏 DPI
+        val virtualDisplayInfoJson = if (mode == RunMode.BACKGROUND) {
+            runCatching { service.getVirtualDisplayInfo() }.getOrNull()
         } else {
-            0L
+            null
+        }
+        val frozenDisplayGeneration = parseDisplayGeneration(virtualDisplayInfoJson)
+        val effectiveDisplayDpi = if (mode == RunMode.BACKGROUND) {
+            parseVirtualDisplayDpi(virtualDisplayInfoJson, requestedDpi)
+        } else {
+            foregroundDisplayDpi().coerceAtLeast(0)
         }
         if (frozenDisplayGeneration > 0L) {
             _state.update { current ->
@@ -990,7 +999,7 @@ class MaaFrameworkRunnerPort(
             agents = plan.agents.map { AgentPayload(it.childExec, it.childArgs) },
             apkPath = apkPath,
             nativeLibraryDir = nativeLibraryDir,
-            // 便携式布局下补齐 PI_USER_DATA_DIR 及 PetitMeow 5 个共享环境变量（镜像模式统一指向 effectivePiRoot）
+            // 便携式布局下补齐 PI_USER_DATA_DIR 及 PetitMeow 共享环境变量（含 PETIT_DISPLAY_DPI；镜像模式指向 effectivePiRoot）
             piEnv = resolveEffectivePiEnv(
                 plan = plan,
                 backend = backendProvider(),
@@ -1000,6 +1009,7 @@ class MaaFrameworkRunnerPort(
                 foregroundSafeInsets = foregroundSafeInsets(),
                 inferenceThreads = inferenceThreadsProvider(),
                 modelPrecisions = modelPrecisionsProvider(),
+                displayDpi = effectiveDisplayDpi,
             ),
             executionId = executionId,
             displayGeneration = frozenDisplayGeneration,
@@ -1063,6 +1073,24 @@ class MaaFrameworkRunnerPort(
             val obj = Json.parseToJsonElement(infoJson).jsonObject
             obj["displayGeneration"]?.jsonPrimitive?.longOrNull ?: 0L
         }.getOrDefault(0L)
+    }
+
+    private fun parseVirtualDisplayDpi(infoJson: String?, fallbackDpi: Int): Int {
+        val parsed = if (!infoJson.isNullOrBlank()) {
+            runCatching {
+                val obj = Json.parseToJsonElement(infoJson).jsonObject
+                val actual = obj["actualDpi"]?.jsonPrimitive?.intOrNull ?: 0
+                val configured = obj["dpi"]?.jsonPrimitive?.intOrNull ?: 0
+                when {
+                    actual > 0 -> actual
+                    configured > 0 -> configured
+                    else -> 0
+                }
+            }.getOrDefault(0)
+        } else {
+            0
+        }
+        return if (parsed > 0) parsed else fallbackDpi.coerceAtLeast(0)
     }
 
     private companion object {

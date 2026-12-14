@@ -22,12 +22,16 @@ object PetitAgentEnv {
     const val KEY_DISPLAY_MODE = "PETIT_DISPLAY_MODE"
     const val KEY_SAFE_INSETS = "PETIT_SAFE_INSETS"
     const val KEY_SAFE_INSETS_REF_SHORT_SIDE = "PETIT_SAFE_INSETS_REF_SHORT_SIDE"
+    const val KEY_DISPLAY_DPI = "PETIT_DISPLAY_DPI"
     const val KEY_OVERRIDES_DIR = "PETIT_OVERRIDES_DIR"
     const val KEY_ORT_THREADS = "PETIT_ORT_THREADS"
     const val KEY_MODEL_PRECISION_COASTAL_SEG = "PETIT_MODEL_PRECISION_COASTAL_SEG"
     const val KEY_MODEL_PRECISION_FISH_DET = "PETIT_MODEL_PRECISION_FISH_DET"
     const val KEY_MODEL_PRECISION_RETICLE_CLS = "PETIT_MODEL_PRECISION_RETICLE_CLS"
     const val KEY_MODEL_PRECISION_FISH_LEGACY = "PETIT_MODEL_PRECISION_FISH_LEGACY"
+
+    private const val MIN_VALID_DISPLAY_DPI = 80
+    private const val MAX_VALID_DISPLAY_DPI = 1200
 
     const val OVERRIDES_DIR_NAME = "overrides"
     const val RUNTIME_DIR_NAME = "runtime"
@@ -83,7 +87,8 @@ object PetitAgentEnv {
     fun overridesDir(piRoot: File): File = File(piRoot, OVERRIDES_DIR_NAME)
 
     /**
-     * 构造 PetitMeow 共享环境变量；前台携带有效 [SafeInsets.refShortSide] 时附带参考短边供 C++ 按帧高缩放。
+     * 构造 PetitMeow 共享环境变量；前台携带有效 [SafeInsets.refShortSide] 时附带参考短边供 C++ 按帧高缩放，
+     * 传入有效 [displayDpi]（80..1200）时透传 `PETIT_DISPLAY_DPI` 供 C++ 直接计算 DPI 补偿灵敏度与抛竿逆映射；
      * [inferenceThreads] 非空时注入 `PETIT_ORT_THREADS`；[modelPrecisions] 按模型 ID 映射注入 `PETIT_MODEL_PRECISION_*`。
      */
     fun build(
@@ -93,6 +98,7 @@ object PetitAgentEnv {
         foregroundSafeInsets: SafeInsets,
         inferenceThreads: Int? = null,
         modelPrecisions: Map<String, String> = emptyMap(),
+        displayDpi: Int = 0,
     ): Map<String, String> {
         val effectiveDisplay = displayModeValue(runMode, backend)
         val insets = if (effectiveDisplay == "virtual") SafeInsets.ZERO else foregroundSafeInsets
@@ -103,6 +109,9 @@ object PetitAgentEnv {
             put(KEY_OVERRIDES_DIR, overridesDir(piRoot).absolutePath)
             if (effectiveDisplay == "foreground" && insets.refShortSide > 0) {
                 put(KEY_SAFE_INSETS_REF_SHORT_SIDE, insets.refShortSide.toString())
+            }
+            if (displayDpi in MIN_VALID_DISPLAY_DPI..MAX_VALID_DISPLAY_DPI) {
+                put(KEY_DISPLAY_DPI, displayDpi.toString())
             }
             if (inferenceThreads != null) {
                 put(KEY_ORT_THREADS, inferenceThreads.coerceAtLeast(0).toString())
@@ -117,6 +126,12 @@ object PetitAgentEnv {
             }
         }
     }
+
+    /** 读取前台主屏真实 densityDpi（80..1200），不可用时返回 0 由 C++ 端按分辨率兜底。 */
+    fun readForegroundDisplayDpi(context: Context): Int = runCatching {
+        val dpi = context.resources?.displayMetrics?.densityDpi ?: 0
+        if (dpi in MIN_VALID_DISPLAY_DPI..MAX_VALID_DISPLAY_DPI) dpi else 0
+    }.getOrDefault(0)
 
     /**
      * 将当前窗口的挖孔安全区规范化到横屏游戏坐标系：

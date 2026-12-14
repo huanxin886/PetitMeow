@@ -901,58 +901,82 @@ class RemoteServiceImpl : RemoteService.Stub() {
         framePath: String?,
         releaseAfter: Boolean,
         contact: Int,
+    ): Boolean = holdAndSaveDisplayFrameInternal(
+        x = x,
+        y = y,
+        moveToX = moveToX,
+        moveToY = moveToY,
+        holdBeforeDragMs = DEFAULT_HOLD_BEFORE_DRAG_MS,
+        holdMs = holdMs,
+        framePath = framePath,
+        releaseAfter = releaseAfter,
+        contact = contact,
+    )
+
+    override fun holdAndSaveDisplayFrameWithPreDrag(
+        x: Int,
+        y: Int,
+        moveToX: Int,
+        moveToY: Int,
+        holdBeforeDragMs: Int,
+        holdMs: Int,
+        framePath: String?,
+        releaseAfter: Boolean,
+        contact: Int,
+    ): Boolean = holdAndSaveDisplayFrameInternal(
+        x = x,
+        y = y,
+        moveToX = moveToX,
+        moveToY = moveToY,
+        holdBeforeDragMs = holdBeforeDragMs,
+        holdMs = holdMs,
+        framePath = framePath,
+        releaseAfter = releaseAfter,
+        contact = contact,
+    )
+
+    private fun holdAndSaveDisplayFrameInternal(
+        x: Int,
+        y: Int,
+        moveToX: Int,
+        moveToY: Int,
+        holdBeforeDragMs: Int,
+        holdMs: Int,
+        framePath: String?,
+        releaseAfter: Boolean,
+        contact: Int,
     ): Boolean {
         val displayId = activeVirtualDisplayId()
         if (displayId <= 0 || contact !in 0..MAX_TOUCH_CONTACT) return false
         val target = resolveAllowedCaptureFile(framePath) ?: return false
-        val (sx, sy) = clampCoord(x, y)
-        if (InputControlUtils.down(sx, sy, contact, displayId) != InputControlUtils.TouchResult.DELIVERED) {
-            return false
-        }
-        var curX = sx
-        var curY = sy
-        var released = false
-        var shouldRelease = releaseAfter
-        return try {
-            if (moveToX >= 0 && moveToY >= 0) {
-                val (mx, my) = clampCoord(moveToX, moveToY)
-                if (mx != sx || my != sy) {
-                    val dragSteps = 4
-                    for (i in 1..dragSteps) {
-                        val t = i.toDouble() / dragSteps
-                        curX = (sx + (mx - sx) * t).roundToInt()
-                        curY = (sy + (my - sy) * t).roundToInt()
-                        Thread.sleep(15L)
-                        InputControlUtils.move(curX, curY, contact, displayId)
-                    }
+        val ext = target.extension.lowercase()
+        return executeHoldAndSaveDisplayFrame(
+            startX = x,
+            startY = y,
+            moveToX = moveToX,
+            moveToY = moveToY,
+            holdBeforeDragMs = holdBeforeDragMs,
+            holdMs = holdMs,
+            releaseAfter = releaseAfter,
+            clampCoord = ::clampCoord,
+            touchDown = { sx, sy ->
+                InputControlUtils.down(sx, sy, contact, displayId) == InputControlUtils.TouchResult.DELIVERED
+            },
+            touchMove = { mx, my ->
+                InputControlUtils.move(mx, my, contact, displayId)
+            },
+            touchUp = { ux, uy ->
+                InputControlUtils.up(ux, uy, contact, displayId)
+            },
+            sleepMs = { ms -> Thread.sleep(ms) },
+            captureFrame = {
+                if (ext == "jpg" || ext == "jpeg") {
+                    writeDisplayFrame(target, Bitmap.CompressFormat.JPEG, 92)
+                } else {
+                    writeDisplayFrame(target, Bitmap.CompressFormat.PNG, 100)
                 }
-            }
-            val safeHold = holdMs.coerceIn(0, MAX_TOUCH_DURATION_MS).toLong()
-            if (safeHold > 0L) Thread.sleep(safeHold)
-            val ext = target.extension.lowercase()
-            val saved = if (ext == "jpg" || ext == "jpeg") {
-                writeDisplayFrame(target, Bitmap.CompressFormat.JPEG, 92)
-            } else {
-                writeDisplayFrame(target, Bitmap.CompressFormat.PNG, 100)
-            }
-            if (!saved) {
-                shouldRelease = true
-                return false
-            }
-            if (releaseAfter) {
-                InputControlUtils.up(curX, curY, contact, displayId)
-                released = true
-            }
-            true
-        } catch (t: Throwable) {
-            shouldRelease = true
-            if (t is InterruptedException) Thread.currentThread().interrupt()
-            false
-        } finally {
-            if (shouldRelease && !released) {
-                InputControlUtils.up(curX, curY, contact, displayId)
-            }
-        }
+            },
+        )
     }
 
     override fun pinchVirtualDisplay(
@@ -1202,7 +1226,13 @@ class RemoteServiceImpl : RemoteService.Stub() {
         private const val JPEG_MAX_EDGE = 1280
         private const val MCP_CAPTURES_DIR = "mcp_captures"
         private const val MAX_TOUCH_CONTACT = 15
-        private const val MAX_TOUCH_DURATION_MS = 10_000
+        internal const val MAX_TOUCH_DURATION_MS = 10_000
+        /**
+         * 蓄力按住截帧拖拽前默认静止时长（ms）：
+         * 实机标定确认游戏抛竿长按蓄力门槛约 250ms；若 DOWN 后仅等 15ms 即拖动会被误判为滑屏转镜。
+         */
+        internal const val DEFAULT_HOLD_BEFORE_DRAG_MS = 260
+        internal const val MAX_HOLD_BEFORE_DRAG_MS = 2_000
         private const val MAX_PINCH_DURATION_MS = 2_000
         private const val MAX_GESTURE_STEPS = 120
         private const val DEFAULT_CONTROL_PACKAGE = "com.miHoYo.Planet"
@@ -1607,4 +1637,77 @@ internal fun executeMigrateAppToPrimaryDisplay(
     }
     logInfo("${RemoteServiceImpl.TAG}: migrateAppToPrimaryDisplay: $targetPackage not on vd=$vdId, launching on Display #0")
     return startAppOnPrimary(resolvedSpec, false)
+}
+
+/**
+ * 蓄力按住并截帧手势状态机（纯 JVM 可测）：
+ * 存在目标位移时严格在 `DOWN` 后先静止等待 [holdBeforeDragMs]（默认 260ms，越过 250ms 长按蓄力门槛），
+ * 再分 4 步平滑 `MOVE` 到目标位置并等待 [holdMs] 截帧，避免 15ms 过早拖动触发滑屏转镜。
+ */
+internal fun executeHoldAndSaveDisplayFrame(
+    startX: Int,
+    startY: Int,
+    moveToX: Int,
+    moveToY: Int,
+    holdBeforeDragMs: Int,
+    holdMs: Int,
+    releaseAfter: Boolean,
+    clampCoord: (Int, Int) -> Pair<Int, Int>,
+    touchDown: (x: Int, y: Int) -> Boolean,
+    touchMove: (x: Int, y: Int) -> Unit,
+    touchUp: (x: Int, y: Int) -> Unit,
+    sleepMs: (Long) -> Unit,
+    captureFrame: () -> Boolean,
+): Boolean {
+    val (sx, sy) = clampCoord(startX, startY)
+    if (!touchDown(sx, sy)) {
+        return false
+    }
+    var curX = sx
+    var curY = sy
+    var released = false
+    var shouldRelease = releaseAfter
+    return try {
+        if (moveToX >= 0 && moveToY >= 0) {
+            val (mx, my) = clampCoord(moveToX, moveToY)
+            if (mx != sx || my != sy) {
+                val safePreDragMs = holdBeforeDragMs
+                    .coerceIn(0, RemoteServiceImpl.MAX_HOLD_BEFORE_DRAG_MS)
+                    .toLong()
+                if (safePreDragMs > 0L) {
+                    sleepMs(safePreDragMs)
+                }
+                val dragSteps = 4
+                for (i in 1..dragSteps) {
+                    val t = i.toDouble() / dragSteps
+                    curX = (sx + (mx - sx) * t).roundToInt()
+                    curY = (sy + (my - sy) * t).roundToInt()
+                    sleepMs(15L)
+                    touchMove(curX, curY)
+                }
+            }
+        }
+        val safeHold = holdMs.coerceIn(0, RemoteServiceImpl.MAX_TOUCH_DURATION_MS).toLong()
+        if (safeHold > 0L) {
+            sleepMs(safeHold)
+        }
+        val saved = captureFrame()
+        if (!saved) {
+            shouldRelease = true
+            return false
+        }
+        if (releaseAfter) {
+            touchUp(curX, curY)
+            released = true
+        }
+        true
+    } catch (t: Throwable) {
+        shouldRelease = true
+        if (t is InterruptedException) Thread.currentThread().interrupt()
+        false
+    } finally {
+        if (shouldRelease && !released) {
+            touchUp(curX, curY)
+        }
+    }
 }

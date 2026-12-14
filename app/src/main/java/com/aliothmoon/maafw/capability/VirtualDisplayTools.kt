@@ -237,6 +237,7 @@ internal fun buildVirtualDisplayTools(platform: CapabilityPlatform): List<Capabi
                 "y" to propInt("Start Y (0..719).", min = 0, max = 719),
                 "move_to_x" to propInt("Optional drag target X (0..1279).", min = 0, max = 1279),
                 "move_to_y" to propInt("Optional drag target Y (0..719).", min = 0, max = 719),
+                "hold_before_drag_ms" to propInt("Static dwell after touch down before dragging when move_to_x/move_to_y is set, in ms (0..2000, default 260).", min = 0, max = 2000),
                 "hold_seconds" to propNumber("Hold duration before capture in seconds (0.05..5.0).", min = 0.05, max = 5.0),
                 "release_after" to propBool("Release finger after capturing frame (default true)."),
                 "mask_uid" to propBool("Mask bottom-right UID corner in saved frame (default true)."),
@@ -642,6 +643,9 @@ private suspend fun executeHoldAndCapture(platform: CapabilityPlatform, args: Js
             "move_to ($moveToX, $moveToY) out of 1280x720 bounds"
         }
     }
+    val holdBeforeDragMs = args.optInt("hold_before_drag_ms", CapabilityPlatform.DEFAULT_HOLD_BEFORE_DRAG_MS)
+        ?: CapabilityPlatform.DEFAULT_HOLD_BEFORE_DRAG_MS
+    require(holdBeforeDragMs in 0..2000) { "hold_before_drag_ms must be in 0..2000" }
     val holdSeconds = args.reqDouble("hold_seconds")
     require(holdSeconds in 0.05..5.0) { "hold_seconds must be in 0.05..5.0" }
     val releaseAfter = args.optBool("release_after", true)
@@ -675,6 +679,7 @@ private suspend fun executeHoldAndCapture(platform: CapabilityPlatform, args: Js
             framePath = rawFile.absolutePath,
             releaseAfter = releaseAfter,
             contact = contact,
+            holdBeforeDragMs = holdBeforeDragMs,
         ).getOrElse { return mapPlatformFailure(it) }
         if (!ok || !rawFile.isFile) {
             return CapabilityResult.Failure("capture_failed", "holdAndCapture failed to save display frame")
@@ -703,6 +708,7 @@ private suspend fun executeHoldAndCapture(platform: CapabilityPlatform, args: Js
                 put("width", w)
                 put("height", h)
                 put("held_ms", holdMs)
+                put("hold_before_drag_ms", holdBeforeDragMs)
                 put("released", releaseAfter)
                 put("uid_masked", maskUid)
                 put("format", format)

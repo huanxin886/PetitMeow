@@ -212,9 +212,13 @@ open class FakePrivilegedService : RemoteService {
         return saveDisplayFrameResult
     }
 
-    override fun getVirtualDisplayId(): Int = -1
+    var fakeVirtualDisplayId: Int = -1
 
-    override fun getVirtualDisplayInfo(): String = """{"displayId":-1,"width":0,"height":0,"dpi":0,"flagTier":-1,"mode":0}"""
+    override fun getVirtualDisplayId(): Int = fakeVirtualDisplayId
+
+    var virtualDisplayInfoJson: String = """{"displayId":-1,"width":0,"height":0,"dpi":0,"flagTier":-1,"mode":0}"""
+
+    override fun getVirtualDisplayInfo(): String = virtualDisplayInfoJson
 
     override fun launchAppOnVirtualDisplay(packageName: String?, forceStop: Boolean): Boolean = false
 
@@ -241,6 +245,23 @@ open class FakePrivilegedService : RemoteService {
         contact: Int,
     ): Boolean = false
 
+    data class HoldAndSaveCall(
+        val x: Int,
+        val y: Int,
+        val moveToX: Int,
+        val moveToY: Int,
+        val holdBeforeDragMs: Int,
+        val holdMs: Int,
+        val framePath: String?,
+        val releaseAfter: Boolean,
+        val contact: Int,
+        val usedPreDragApi: Boolean,
+    )
+
+    val holdAndSaveCalls: MutableList<HoldAndSaveCall> = mutableListOf()
+    var holdAndSaveResult: Boolean = false
+    var throwOnPreDragApi: Throwable? = null
+
     override fun holdAndSaveDisplayFrame(
         x: Int,
         y: Int,
@@ -250,7 +271,48 @@ open class FakePrivilegedService : RemoteService {
         framePath: String?,
         releaseAfter: Boolean,
         contact: Int,
-    ): Boolean = false
+    ): Boolean {
+        holdAndSaveCalls += HoldAndSaveCall(
+            x = x,
+            y = y,
+            moveToX = moveToX,
+            moveToY = moveToY,
+            holdBeforeDragMs = -1,
+            holdMs = holdMs,
+            framePath = framePath,
+            releaseAfter = releaseAfter,
+            contact = contact,
+            usedPreDragApi = false,
+        )
+        return holdAndSaveResult
+    }
+
+    override fun holdAndSaveDisplayFrameWithPreDrag(
+        x: Int,
+        y: Int,
+        moveToX: Int,
+        moveToY: Int,
+        holdBeforeDragMs: Int,
+        holdMs: Int,
+        framePath: String?,
+        releaseAfter: Boolean,
+        contact: Int,
+    ): Boolean {
+        throwOnPreDragApi?.let { throw it }
+        holdAndSaveCalls += HoldAndSaveCall(
+            x = x,
+            y = y,
+            moveToX = moveToX,
+            moveToY = moveToY,
+            holdBeforeDragMs = holdBeforeDragMs,
+            holdMs = holdMs,
+            framePath = framePath,
+            releaseAfter = releaseAfter,
+            contact = contact,
+            usedPreDragApi = true,
+        )
+        return holdAndSaveResult
+    }
 
     override fun pinchVirtualDisplay(
         cx: Int,

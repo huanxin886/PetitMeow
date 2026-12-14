@@ -1,9 +1,16 @@
 package com.aliothmoon.maafw.runner
 
+import android.content.Context
+import android.content.res.Resources
 import android.graphics.Insets
+import android.util.DisplayMetrics
 import android.view.DisplayCutout
 import android.view.WindowInsets
+import com.aliothmoon.maafw.domain.AgentDefinition
+import com.aliothmoon.maafw.domain.ControllerDefinition
 import com.aliothmoon.maafw.domain.RemoteBackend
+import com.aliothmoon.maafw.domain.ResourceDefinition
+import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.RunMode
 import io.mockk.every
 import io.mockk.mockk
@@ -154,5 +161,76 @@ class PetitAgentEnvTest {
         } finally {
             unmockkStatic(WindowInsets.Type::class)
         }
+    }
+
+    @Test
+    fun `环境变量构造按displayDpi有效性透传PETIT_DISPLAY_DPI并支持读取前台densityDpi`() {
+        val piRoot = temp.newFolder("pi_dpi")
+        val cutout = PetitAgentEnv.SafeInsets(left = 96, top = 0, right = 0, bottom = 0, refShortSide = 1264)
+
+        val env720 = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = cutout,
+            displayDpi = 240,
+        )
+        assertEquals("240", env720[PetitAgentEnv.KEY_DISPLAY_DPI])
+
+        val env1080 = PetitAgentEnv.build(
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = cutout,
+            displayDpi = 280,
+        )
+        assertEquals("280", env1080[PetitAgentEnv.KEY_DISPLAY_DPI])
+
+        // 非法或未提供 DPI 时不注入，交由 C++ 按帧高兜底
+        val envInvalidLow = PetitAgentEnv.build(
+            backend = RemoteBackend.ACCESSIBILITY,
+            runMode = RunMode.FOREGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = cutout,
+            displayDpi = 40,
+        )
+        assertFalse(envInvalidLow.containsKey(PetitAgentEnv.KEY_DISPLAY_DPI))
+
+        val envInvalidHigh = PetitAgentEnv.build(
+            backend = RemoteBackend.ACCESSIBILITY,
+            runMode = RunMode.FOREGROUND,
+            piRoot = piRoot,
+            foregroundSafeInsets = cutout,
+            displayDpi = 2000,
+        )
+        assertFalse(envInvalidHigh.containsKey(PetitAgentEnv.KEY_DISPLAY_DPI))
+
+        // resolveEffectivePiEnv 正确向 agent 透传 displayDpi
+        val plan = RunPlan(
+            projectName = "demo",
+            projectVersion = "1",
+            controller = ControllerDefinition(),
+            resource = ResourceDefinition("官服", listOf("./base")),
+            runConfigurationId = RunConfigurationId("c1"),
+            tasks = listOf(RuntimeTask("钓鱼", "Fishing", emptyList())),
+            agents = listOf(AgentDefinition(childExec = "agent", childArgs = emptyList())),
+            piEnv = emptyMap(),
+        )
+        val effectiveEnv = resolveEffectivePiEnv(
+            plan = plan,
+            backend = RemoteBackend.SHIZUKU,
+            runMode = RunMode.BACKGROUND,
+            localPiRoot = piRoot,
+            effectivePiRoot = piRoot,
+            foregroundSafeInsets = PetitAgentEnv.SafeInsets.ZERO,
+            displayDpi = 280,
+        )
+        assertEquals("280", effectiveEnv[PetitAgentEnv.KEY_DISPLAY_DPI])
+
+        // readForegroundDisplayDpi 从 Context.resources.displayMetrics 读取真实 densityDpi
+        val metrics = DisplayMetrics().apply { densityDpi = 440 }
+        val res = mockk<Resources> { every { displayMetrics } returns metrics }
+        val ctx = mockk<Context> { every { resources } returns res }
+        assertEquals(440, PetitAgentEnv.readForegroundDisplayDpi(ctx))
     }
 }

@@ -450,8 +450,10 @@ class AndroidCapabilityPlatform(
         framePath: String,
         releaseAfter: Boolean,
         contact: Int,
+        holdBeforeDragMs: Int,
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
+            val safePreDragMs = holdBeforeDragMs.coerceIn(0, 2_000)
             if (currentBackend() == RemoteBackend.ACCESSIBILITY) {
                 requireForegroundAccessibilityAllowed()
                 val injector = AccessibilityHelperService.gestureInjector
@@ -461,7 +463,10 @@ class AndroidCapabilityPlatform(
                 try {
                     if (moveToX >= 0 && moveToY >= 0) {
                         val (mx, my) = scaleToScreen(moveToX, moveToY)
-                        injector.touchMove(contact, mx, my)
+                        if (mx != sx || my != sy) {
+                            if (safePreDragMs > 0) Thread.sleep(safePreDragMs.toLong())
+                            injector.touchMove(contact, mx, my)
+                        }
                     }
                     if (holdMs > 0) Thread.sleep(holdMs.toLong())
                     val ok = ScreenCaptureSession.captureToPng(File(framePath))
@@ -479,7 +484,23 @@ class AndroidCapabilityPlatform(
                 val (svc, info) = requirePrivilegedVirtualDisplay()
                 val (sx, sy) = scaleToDisplay(x, y, info)
                 val (mx, my) = if (moveToX >= 0 && moveToY >= 0) scaleToDisplay(moveToX, moveToY, info) else (-1 to -1)
-                svc.holdAndSaveDisplayFrame(sx, sy, mx, my, holdMs, framePath, releaseAfter, contact)
+                try {
+                    svc.holdAndSaveDisplayFrameWithPreDrag(
+                        sx,
+                        sy,
+                        mx,
+                        my,
+                        safePreDragMs,
+                        holdMs,
+                        framePath,
+                        releaseAfter,
+                        contact,
+                    )
+                } catch (_: AbstractMethodError) {
+                    svc.holdAndSaveDisplayFrame(sx, sy, mx, my, holdMs, framePath, releaseAfter, contact)
+                } catch (_: NoSuchMethodError) {
+                    svc.holdAndSaveDisplayFrame(sx, sy, mx, my, holdMs, framePath, releaseAfter, contact)
+                }
             }
         }
     }

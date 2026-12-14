@@ -143,6 +143,9 @@ class MaaFrameworkRunnerPortPiMirrorTest {
         scope: TestScope,
         localPiRoot: File,
         service: FakePrivilegedService,
+        mode: RunMode = RunMode.BACKGROUND,
+        preset: ResolutionPreset = ResolutionPresets.builtIn.first(),
+        foregroundDisplayDpi: Int = 0,
         syncer: PiMirrorSyncer,
     ): MaaFrameworkRunnerPort {
         val installer = mockk<PiInstaller>()
@@ -151,13 +154,14 @@ class MaaFrameworkRunnerPortPiMirrorTest {
             installer = installer,
             apkPath = "/apk",
             nativeLibraryDir = "/lib",
-            runMode = { RunMode.BACKGROUND },
-            resolutionPreset = { ResolutionPresets.builtIn.first() },
+            runMode = { mode },
+            resolutionPreset = { preset },
             debugMode = { false },
             saveOnError = { true },
             scope = scope.backgroundScope,
             servicePort = FakePrivilegedServicePort(service),
             textInputSink = { textInputSink },
+            foregroundDisplayDpi = { foregroundDisplayDpi },
             backendProvider = { RemoteBackend.SHIZUKU },
             piMirrorSyncer = syncer,
         ).apply {
@@ -333,5 +337,48 @@ class MaaFrameworkRunnerPortPiMirrorTest {
             assertTrue("Expected Failed for ${err.javaClass.simpleName}", result is PiMirrorSyncResult.Failed)
             assertEquals(expectedReason, (result as PiMirrorSyncResult.Failed).reason)
         }
+    }
+
+    @Test
+    fun runnerInjectsActualVirtualDisplayDpiAndForegroundDisplayDpiIntoPiEnv() = runTest(dispatcher) {
+        val localPiRoot = createLocalPiRoot()
+        val preset1080 = ResolutionPresets.builtIn.first { it.label == "1080P" }
+
+        // 1. 后台虚拟屏优先使用建屏确认的 actualDpi（其次 dpi，再兜底 requestedDpi）
+        val bgService = FakePrivilegedService().apply {
+            setupResult = true
+            virtualDisplayInfoJson = """{"displayId":2,"width":1920,"height":1080,"dpi":280,"actualDpi":280,"displayGeneration":9}"""
+        }
+        val bgRunner = createRunner(
+            scope = this,
+            localPiRoot = localPiRoot,
+            service = bgService,
+            syncer = { _, _ -> error("must not mirror") },
+            mode = RunMode.BACKGROUND,
+            preset = preset1080,
+            foregroundDisplayDpi = 480,
+        )
+        assertEquals(RunnerCommandResult.Accepted, bgRunner.start(planWithAgent(localPiRoot), "exec-dpi-bg"))
+        advanceUntilIdle()
+        val bgPayload = runPlanWireJson.decodeFromString(RunPlanPayload.serializer(), bgService.lastRunPlanJson!!)
+        assertEquals("280", bgPayload.piEnv[PetitAgentEnv.KEY_DISPLAY_DPI])
+
+        // 2. 前台主屏模式透传主屏真实 foregroundDisplayDpi
+        val fgService = FakePrivilegedService().apply {
+            setupResult = true
+        }
+        val fgRunner = createRunner(
+            scope = this,
+            localPiRoot = localPiRoot,
+            service = fgService,
+            syncer = { _, _ -> error("must not mirror") },
+            mode = RunMode.FOREGROUND,
+            preset = preset1080,
+            foregroundDisplayDpi = 450,
+        )
+        assertEquals(RunnerCommandResult.Accepted, fgRunner.start(planWithAgent(localPiRoot), "exec-dpi-fg"))
+        advanceUntilIdle()
+        val fgPayload = runPlanWireJson.decodeFromString(RunPlanPayload.serializer(), fgService.lastRunPlanJson!!)
+        assertEquals("450", fgPayload.piEnv[PetitAgentEnv.KEY_DISPLAY_DPI])
     }
 }

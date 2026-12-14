@@ -246,6 +246,7 @@ interface CapabilityPlatform {
         framePath: String,
         releaseAfter: Boolean,
         contact: Int,
+        holdBeforeDragMs: Int = DEFAULT_HOLD_BEFORE_DRAG_MS,
     ): Result<Boolean>
 
     suspend fun pinch(
@@ -303,6 +304,11 @@ interface CapabilityPlatform {
 
     /** 资源文件管理引擎（供 MCP `inspect_resources` / `manage_resources` 调用）；未接线时返回 null。 */
     fun resourceFileManagerOrNull(): ResourceFileManager? = null
+
+    companion object {
+        /** 默认拖拽前静止时长（ms），避开游戏 250ms 抛竿长按蓄力门槛防止误滑屏转镜。 */
+        const val DEFAULT_HOLD_BEFORE_DRAG_MS = 260
+    }
 }
 
 /**
@@ -477,11 +483,19 @@ object CapabilityFactory {
             piRootProvider = piRootProvider,
             cacheDirProvider = { appContext.cacheDir },
             envProvider = {
+                val backend = appSettings.startupBackend.value
+                val runMode = appSettings.runMode.value
+                val effectiveDpi = if (backend == RemoteBackend.ACCESSIBILITY || runMode == RunMode.FOREGROUND) {
+                    PetitAgentEnv.readForegroundDisplayDpi(appContext)
+                } else {
+                    appSettings.resolutionPreset.value.dpi
+                }
                 PetitAgentEnv.build(
-                    backend = appSettings.startupBackend.value,
-                    runMode = appSettings.runMode.value,
+                    backend = backend,
+                    runMode = runMode,
                     piRoot = piRootProvider(),
                     foregroundSafeInsets = PetitAgentEnv.readForegroundSafeInsets(appContext),
+                    displayDpi = effectiveDpi,
                 )
             },
         )
