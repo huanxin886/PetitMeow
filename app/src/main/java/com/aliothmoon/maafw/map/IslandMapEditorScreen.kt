@@ -140,6 +140,17 @@ fun IslandMapEditorScreen(
         onDispose { viewModel.stopLivePolling() }
     }
 
+    LaunchedEffect(state.selectedIslandId, state.publishedGeneration) {
+        renameTarget = null
+        confirmClearZones = false
+    }
+    LaunchedEffect(state.isLoading) {
+        if (state.isLoading) {
+            renameTarget = null
+            confirmClearZones = false
+        }
+    }
+
     LaunchedEffect(state.statusMessage?.id) {
         val msg = state.statusMessage ?: return@LaunchedEffect
         val formatted = if (msg.args.isEmpty()) {
@@ -255,7 +266,7 @@ fun IslandMapEditorScreen(
                     }
                     IconButton(
                         onClick = { viewModel.undo() },
-                        enabled = state.canUndo,
+                        enabled = state.canUndo && !state.isLoading,
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.Undo,
@@ -334,7 +345,8 @@ fun IslandMapEditorScreen(
                             DropdownMenuItem(
                                 leadingIcon = { Icon(Icons.Outlined.DeleteSweep, contentDescription = null) },
                                 text = { Text(stringResource(R.string.map_action_clear_zones)) },
-                                enabled = state.overrides.includeZones.isNotEmpty() || state.overrides.excludeZones.isNotEmpty(),
+                                enabled = !state.isLoading &&
+                                    (state.overrides.includeZones.isNotEmpty() || state.overrides.excludeZones.isNotEmpty()),
                                 onClick = {
                                     moreMenuExpanded = false
                                     confirmClearZones = true
@@ -343,7 +355,7 @@ fun IslandMapEditorScreen(
                             DropdownMenuItem(
                                 leadingIcon = { Icon(Icons.Outlined.RestartAlt, contentDescription = null) },
                                 text = { Text(stringResource(R.string.map_action_reset_fp)) },
-                                enabled = state.overrides.runtimeFalsePositives.isNotEmpty(),
+                                enabled = !state.isLoading && state.overrides.runtimeFalsePositives.isNotEmpty(),
                                 onClick = {
                                     moreMenuExpanded = false
                                     viewModel.resetFalsePositives()
@@ -398,16 +410,16 @@ fun IslandMapEditorScreen(
                         editMode = state.editMode,
                         cameraMode = state.cameraMode,
                         viewport = viewport,
-                        onTapNode = viewModel::cycleNodeStatus,
-                        onLongPressNode = viewModel::openNodeDialog,
+                        onTapNode = { nodeId -> if (!state.isLoading) viewModel.cycleNodeStatus(nodeId) },
+                        onLongPressNode = { node -> if (!state.isLoading) viewModel.openNodeDialog(node) },
                         onCommitIncludeZone = { x, y, w, h ->
-                            viewModel.addIncludeZone(x, y, w, h, includeDefaultLabel)
+                            if (!state.isLoading) viewModel.addIncludeZone(x, y, w, h, includeDefaultLabel)
                         },
                         onCommitExcludeZone = { x, y, w, h ->
-                            viewModel.addExcludeZone(x, y, w, h, excludeDefaultLabel)
+                            if (!state.isLoading) viewModel.addExcludeZone(x, y, w, h, excludeDefaultLabel)
                         },
-                        onAddCustomNode = { x, y -> viewModel.addCustomNode(x, y) },
-                        onPaintCell = { gx, gy -> viewModel.toggleCellOverride(gx, gy) },
+                        onAddCustomNode = { x, y -> if (!state.isLoading) viewModel.addCustomNode(x, y) },
+                        onPaintCell = { gx, gy -> if (!state.isLoading) viewModel.toggleCellOverride(gx, gy) },
                         modifier = Modifier.fillMaxSize(),
                     )
 

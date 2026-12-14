@@ -63,8 +63,10 @@ data class MapStatusMessage(
 /** 岛屿地图编辑器与实时小地图共享 UI 状态。 */
 data class IslandMapUiState(
     val isLoading: Boolean = false,
+    val loadingIslandId: String? = null,
     val islands: List<IslandSummary> = emptyList(),
     val selectedIslandId: String? = null,
+    val publishedGeneration: Long = 0L,
     val meta: IslandMeta? = null,
     val rawObjects: List<MapObject> = emptyList(),
     val mergedObjects: List<MapObject> = emptyList(),
@@ -113,9 +115,11 @@ class IslandMapViewModel(
     private val undoStack = ArrayDeque<UserMapOverrides>(MAX_UNDO_SNAPSHOTS)
     private val saveMutex = Mutex()
     private val panoCacheTracker = PanoCacheTracker(maxSidePx = IslandMapRepository.MAX_PANO_SIDE_PX)
+    private var loadJob: Job? = null
     private var pollJob: Job? = null
     private var messageSeq = 0L
     private var loadGeneration = 0L
+    private var publishedGeneration = 0L
     private var autoFollowActiveIsland = true
     private var watermarkReady = false
     private var siblingWatermarkUpdatedAtMs = 0L
@@ -130,17 +134,29 @@ class IslandMapViewModel(
     }
 
     fun refreshIslands(preferredIslandId: String? = null) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    loadingIslandId = preferredIslandId ?: it.selectedIslandId,
+                    selectedNodeForDialog = null,
+                    isSelectedNodeCustom = false,
+                )
+            }
             val list = withContext(ioDispatcher) { repository.listIslands() }
             val currentId = preferredIslandId
                 ?: _uiState.value.selectedIslandId?.takeIf { id -> list.any { it.islandId == id } }
                 ?: list.firstOrNull()?.islandId
-            _uiState.update { it.copy(islands = list, selectedIslandId = currentId) }
+            _uiState.update { it.copy(islands = list) }
             if (currentId != null) {
-                loadIslandInternal(currentId, clearUndo = preferredIslandId != null)
+                loadIslandInternal(
+                    islandId = currentId,
+                    clearUndo = preferredIslandId != null || currentId != _uiState.value.selectedIslandId,
+                )
             } else {
                 loadGeneration++
+                publishedGeneration++
                 panoCacheTracker.reset()
                 watermarkReady = false
                 siblingWatermarkUpdatedAtMs = 0L
@@ -149,6 +165,9 @@ class IslandMapViewModel(
                 _uiState.update {
                     it.copy(
                         isLoading = false,
+                        loadingIslandId = null,
+                        selectedIslandId = null,
+                        publishedGeneration = publishedGeneration,
                         meta = null,
                         rawObjects = emptyList(),
                         mergedObjects = emptyList(),
@@ -160,6 +179,8 @@ class IslandMapViewModel(
                         panoramaBitmap = null,
                         evaluated = EvaluatedTargets(),
                         undoDepth = 0,
+                        selectedNodeForDialog = null,
+                        isSelectedNodeCustom = false,
                         lastSavedRevision = 0L,
                     )
                 }
@@ -173,17 +194,31 @@ class IslandMapViewModel(
      */
     fun selectIsland(islandId: String, forceReload: Boolean = false) {
         if (!IslandMapRepository.isSafeIslandId(islandId)) return
-        val sameIsland = islandId == _uiState.value.selectedIslandId
-        if (!forceReload && sameIsland && _uiState.value.meta != null) return
-        viewModelScope.launch {
-            loadIslandInternal(islandId, clearUndo = !sameIsland)
+        val state = _uiState.value
+        val samePublishedIsland = islandId == state.selectedIslandId &&
+            state.meta != null &&
+            state.loadingIslandId == null
+        if (!forceReload && samePublishedIsland) return
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
+            loadIslandInternal(islandId, clearUndo = islandId != _uiState.value.selectedIslandId)
         }
     }
 
     private suspend fun loadIslandInternal(islandId: String, clearUndo: Boolean) {
         val capturedGen = ++loadGeneration
+        val prevWatermarkReady = watermarkReady
         watermarkReady = false
-        _uiState.update { it.copy(isLoading = true, selectedIslandId = islandId) }
+        // Keep selectedIslandId bound to the currently published snapshot until the new bundle succeeds,
+        // so failed switches roll back cleanly and never block retry or cross-write old overrides onto islandId.
+        _uiState.update {
+            it.copy(
+                isLoading = true,
+                loadingIslandId = islandId,
+                selectedNodeForDialog = null,
+                isSelectedNodeCustom = false,
+            )
+        }
         val loaded = withContext(ioDispatcher) {
             val bundle = repository.loadIslandBundle(islandId)
             val decoded = if (bundle?.hasPanorama == true) {
@@ -200,13 +235,17 @@ class IslandMapViewModel(
         val stamp = loaded.stamp
         if (capturedGen != loadGeneration) return
         if (bundle == null) {
-            _uiState.update { it.copy(isLoading = false) }
+            watermarkReady = prevWatermarkReady
+            _uiState.update { it.copy(isLoading = false, loadingIslandId = null) }
             return
         }
         siblingWatermarkUpdatedAtMs = loaded.watermark.first
         siblingWatermarkMtimeMs = loaded.watermark.second
         watermarkReady = true
-        if (clearUndo) undoStack.clear()
+        val switchedFromPublished = islandId != _uiState.value.selectedIslandId
+        if (clearUndo || switchedFromPublished) undoStack.clear()
+        publishedGeneration++
+        val nextPubGen = publishedGeneration
         val taskTag = _uiState.value.activeTaskTag
         val merged = IslandTargetFilter.mergeObjects(bundle.objects, bundle.overrides)
         val evaluated = IslandTargetFilter.evaluate(
@@ -229,7 +268,9 @@ class IslandMapViewModel(
         _uiState.update {
             it.copy(
                 isLoading = false,
+                loadingIslandId = null,
                 selectedIslandId = islandId,
+                publishedGeneration = nextPubGen,
                 meta = bundle.meta,
                 rawObjects = bundle.objects,
                 mergedObjects = merged,
@@ -380,7 +421,10 @@ class IslandMapViewModel(
             ReloadPayload(bundle, decoded, stamp, refreshedIslands, watermark)
         }
         val bundle = loaded.bundle ?: return
-        if (capturedGen != loadGeneration || _uiState.value.selectedIslandId != expectedCurrentId) {
+        if (capturedGen != loadGeneration ||
+            _uiState.value.selectedIslandId != expectedCurrentId ||
+            _uiState.value.loadingIslandId != null
+        ) {
             return
         }
         siblingWatermarkUpdatedAtMs = loaded.watermark.first
@@ -388,7 +432,9 @@ class IslandMapViewModel(
         watermarkReady = true
         if (switchedIsland) {
             undoStack.clear()
+            publishedGeneration++
         }
+        val nextPubGen = publishedGeneration
         val bitmap = loaded.decoded?.bitmap
         val effectiveLive = bundle.minimapState ?: if (switchedIsland) null else triggerMinimapState
         panoCacheTracker.recordLoaded(
@@ -434,6 +480,7 @@ class IslandMapViewModel(
             cur.copy(
                 islands = nextIslands,
                 selectedIslandId = targetId,
+                publishedGeneration = nextPubGen,
                 meta = bundle.meta,
                 rawObjects = bundle.objects,
                 mergedObjects = nextMerged,
@@ -512,7 +559,9 @@ class IslandMapViewModel(
     }
 
     fun openNodeDialog(node: MapObject) {
-        val isCustom = _uiState.value.overrides.customNodes.any { it.id == node.id }
+        val state = _uiState.value
+        if (!canMutateCurrentIsland(state)) return
+        val isCustom = state.overrides.customNodes.any { it.id == node.id }
         _uiState.update {
             it.copy(selectedNodeForDialog = node, isSelectedNodeCustom = isCustom)
         }
@@ -751,11 +800,14 @@ class IslandMapViewModel(
     }
 
     fun undo() {
-        val islandId = _uiState.value.selectedIslandId ?: return
+        val state = _uiState.value
+        if (!canMutateCurrentIsland(state)) return
+        val islandId = state.selectedIslandId ?: return
         val previous = undoStack.removeLastOrNull() ?: return
         applyAndPersistOverrides(
             islandId = islandId,
-            next = previous.copy(revision = _uiState.value.overrides.revision),
+            expectedGeneration = state.publishedGeneration,
+            next = previous.copy(revision = state.overrides.revision),
             customSuccessResId = R.string.map_msg_undone,
         )
     }
@@ -794,11 +846,18 @@ class IslandMapViewModel(
         }
     }
 
+    private fun canMutateCurrentIsland(state: IslandMapUiState): Boolean =
+        state.selectedIslandId != null &&
+            state.meta != null &&
+            !state.isLoading &&
+            state.loadingIslandId == null
+
     private fun mutateOverrides(
         @StringRes successResId: Int? = null,
         transform: (UserMapOverrides) -> UserMapOverrides,
     ) {
         val state = _uiState.value
+        if (!canMutateCurrentIsland(state)) return
         val islandId = state.selectedIslandId ?: return
         val before = state.overrides
         val after = transform(before)
@@ -807,15 +866,19 @@ class IslandMapViewModel(
             undoStack.removeFirst()
         }
         undoStack.addLast(before)
-        applyAndPersistOverrides(islandId, after, successResId)
+        applyAndPersistOverrides(islandId, state.publishedGeneration, after, successResId)
     }
 
     private fun applyAndPersistOverrides(
         islandId: String,
+        expectedGeneration: Long,
         next: UserMapOverrides,
         @StringRes customSuccessResId: Int? = null,
     ) {
         _uiState.update { cur ->
+            if (cur.selectedIslandId != islandId || cur.publishedGeneration != expectedGeneration) {
+                return@update cur
+            }
             val merged = IslandTargetFilter.mergeObjects(cur.rawObjects, next)
             val evaluated = IslandTargetFilter.evaluate(
                 objects = cur.rawObjects,
@@ -837,7 +900,9 @@ class IslandMapViewModel(
                 }
                 savedResult.onSuccess { saved ->
                     _uiState.update { cur ->
-                        if (cur.selectedIslandId != islandId) return@update cur
+                        if (cur.selectedIslandId != islandId || cur.publishedGeneration != expectedGeneration) {
+                            return@update cur
+                        }
                         val updatedList = cur.islands.map { summary ->
                             if (summary.islandId == islandId) {
                                 summary.copy(
