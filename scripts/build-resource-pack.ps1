@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     打包 PetitMeow 标准 MAA Project Interface V2 独立资源包（.zip 与 .sha256）。
 .DESCRIPTION
