@@ -91,33 +91,70 @@ class LocalAccessibilityRunnerPort(
     )
     override val events: Flow<RunnerEventEnvelope> = _events.asSharedFlow()
 
+    internal class RunState(val executionId: String) {
+        val lock = Any()
+        val terminalCommitted = AtomicBoolean(false)
+        val workerFinalizing = AtomicBoolean(false)
+        val stopRequested = AtomicBoolean(false)
+        val failureStopRequested = AtomicBoolean(false)
+        val failureStopCode = AtomicReference<String?>(null)
+        val failureStopReason = AtomicReference<String?>(null)
+        val failureStopOrigin = AtomicReference(StopOrigin.BUSINESS_FAILURE)
+        val currentTaskLabel = AtomicReference<String?>(null)
+        val resultChannel = AtomicReference<AgentResultChannel?>(null)
+
+        @Volatile
+        var tasker: Pointer? = null
+
+        @Volatile
+        var coordinator: RunDispatchCoordinator? = null
+
+        /** 采集截帧用：worker 建好 controller 后挂上，收尾时清掉；不参与生命周期决策 */
+        @Volatile
+        var controller: Pointer? = null
+
+        @Volatile
+        var watchdogJob: kotlinx.coroutines.Job? = null
+
+        fun isAnyStopRequested(): Boolean = stopRequested.get() || failureStopRequested.get()
+
+        fun applyStopStateToCoordinator(target: RunDispatchCoordinator) {
+            if (failureStopRequested.get()) {
+                target.markBusinessFailureStopRequested(
+                    errorCode = failureStopCode.get().orEmpty().ifBlank { RunErrorCode.FRAMEWORK_TASK_FAILED },
+                    reason = failureStopReason.get().orEmpty(),
+                    origin = failureStopOrigin.get(),
+                )
+            } else if (stopRequested.get()) {
+                target.markUserStopRequested()
+            }
+        }
+    }
+
     private val watchdogScope = CoroutineScope(
         SupervisorJob() + MaaDispatchers.IO + CoroutineExceptionHandler { _, e ->
             Timber.e(e, "accessibility runner watchdog failed")
         },
     )
-    private var watchdogJob: kotlinx.coroutines.Job? = null
 
     @Volatile
     private var worker: ExecutorService = newWorker()
 
     private val lifecycleLock = Any()
-    private var activeTasker: Pointer? = null
-    private var activeCoordinator: RunDispatchCoordinator? = null
-    private val activeResultChannel = AtomicReference<AgentResultChannel?>()
+    private val activeRun = AtomicReference<RunState?>(null)
 
-    /** 采集截帧用：worker 建好 controller 后挂上，收尾时清掉；不参与生命周期决策 */
-    @Volatile
-    private var activeController: Pointer? = null
-    private val stopRequested = AtomicBoolean(false)
-    private val failureStopRequested = AtomicBoolean(false)
-    private val failureStopCode = AtomicReference<String?>(null)
-    private val failureStopReason = AtomicReference<String?>(null)
-    private val failureStopOrigin = AtomicReference(StopOrigin.BUSINESS_FAILURE)
+    /**
+     * Native lease held from run acquisition until the worker thread finishes destroying its own C++ handles.
+     * Prevents a new run from mutating process-global MaaGlobalSetOption / ScreenCaptureSession while an aborted
+     * previous worker is still unwinding native calls, while keeping native destruction strictly on the owning worker.
+     */
+    private val nativeLeaseHolder = AtomicReference<RunState?>(null)
 
-    private val currentExecutionId = AtomicReference<String?>(null)
-    private val currentTaskLabel = AtomicReference<String?>(null)
-    private val terminalCommittedExecutionId = AtomicReference<String?>(null)
+    internal var onCancelGestures: () -> Unit = { AccessibilityHelperService.cancelActiveGestures() }
+    internal var onStopCapture: () -> Unit = { ScreenCaptureSession.stopCapture(clearConsent = false) }
+
+    internal fun activeRunForTest(): RunState? = activeRun.get()
+    internal fun nativeLeaseHolderForTest(): RunState? = nativeLeaseHolder.get()
 
     private val agentRuntimes: List<AgentRuntimeEntry> by lazy {
         runCatching { AgentRuntimeDescriptor.readFromApk(apkPath)?.runtimes }
@@ -128,30 +165,13 @@ class LocalAccessibilityRunnerPort(
 
     private fun agentName(index: Int): String? = agentRuntimes.getOrNull(index)?.name
 
-    override suspend fun start(plan: RunPlan, executionId: String): RunnerCommandResult {
-        if (_state.value.phase.isBusy) {
-            return RunnerCommandResult.Rejected(uiTextOf(R.string.msg_reject_already_running))
+    internal fun tryAcquireRun(plan: RunPlan, executionId: String): RunState? = synchronized(lifecycleLock) {
+        if (_state.value.phase.isBusy || activeRun.get() != null || nativeLeaseHolder.get() != null) {
+            return@synchronized null
         }
-        if (!AccessibilityHelperService.isConnected.value) {
-            return RunnerCommandResult.Rejected(uiTextOf(R.string.msg_backend_accessibility_not_enabled))
-        }
-        if (!ScreenCaptureSession.hasPermission()) {
-            return RunnerCommandResult.Rejected(uiTextOf(R.string.msg_backend_accessibility_capture_denied))
-        }
-
-        val piRoot = runCatching { withContext(MaaDispatchers.IO) { installer.installedDir() } }
-            .getOrElse {
-                return RunnerCommandResult.Rejected(uiTextFromFramework(it.message ?: it.javaClass.simpleName), it)
-            }
-
-        stopRequested.set(false)
-        failureStopRequested.set(false)
-        failureStopCode.set(null)
-        failureStopReason.set(null)
-        failureStopOrigin.set(StopOrigin.BUSINESS_FAILURE)
-        currentExecutionId.set(executionId)
-        currentTaskLabel.set(null)
-        terminalCommittedExecutionId.set(null)
+        val run = RunState(executionId)
+        activeRun.set(run)
+        nativeLeaseHolder.set(run)
         _state.value = RunnerState(
             phase = RunnerPhase.Preparing,
             activeExecution = ActiveExecution(
@@ -166,6 +186,31 @@ class LocalAccessibilityRunnerPort(
             ),
             latestResult = null,
         )
+        run
+    }
+
+    override suspend fun start(plan: RunPlan, executionId: String): RunnerCommandResult {
+        if (_state.value.phase.isBusy || activeRun.get() != null) {
+            return RunnerCommandResult.Rejected(uiTextOf(R.string.msg_reject_already_running))
+        }
+        if (nativeLeaseHolder.get() != null) {
+            Timber.w("LocalAccessibilityRunnerPort: rejecting start(%s) while previous worker still holds native lease", executionId)
+            return RunnerCommandResult.Rejected(uiTextOf(R.string.msg_reject_already_running))
+        }
+        if (!AccessibilityHelperService.isConnected.value) {
+            return RunnerCommandResult.Rejected(uiTextOf(R.string.msg_backend_accessibility_not_enabled))
+        }
+        if (!ScreenCaptureSession.hasPermission()) {
+            return RunnerCommandResult.Rejected(uiTextOf(R.string.msg_backend_accessibility_capture_denied))
+        }
+
+        val piRoot = runCatching { withContext(MaaDispatchers.IO) { installer.installedDir() } }
+            .getOrElse {
+                return RunnerCommandResult.Rejected(uiTextFromFramework(it.message ?: it.javaClass.simpleName), it)
+            }
+
+        val run = tryAcquireRun(plan, executionId)
+            ?: return RunnerCommandResult.Rejected(uiTextOf(R.string.msg_reject_already_running))
 
         if (runMode() == RunMode.BACKGROUND) {
             emit(
@@ -188,17 +233,19 @@ class LocalAccessibilityRunnerPort(
             val safeInsets = PetitAgentEnv.readForegroundSafeInsets(appContext)
             val isDebug = debugMode()
             val isSaveOnError = saveOnError()
-            startWatchdog(executionId)
+            startWatchdog(run)
             worker.execute {
-                executeOnWorker(plan, executionId, piRoot, safeInsets, isDebug, isSaveOnError)
+                executeOnWorker(run, plan, piRoot, safeInsets, isDebug, isSaveOnError)
             }
             RunnerCommandResult.Accepted
         } catch (cancel: CancellationException) {
-            finishRun(executionId, ExecutionResult.Cancelled(emptyList()))
+            nativeLeaseHolder.compareAndSet(run, null)
+            finishRun(run, ExecutionResult.Cancelled(emptyList()))
             throw cancel
         } catch (t: Throwable) {
             val reason = uiTextFromFramework(t.message ?: t.javaClass.simpleName)
-            finishRun(executionId, ExecutionResult.Failed(reason))
+            nativeLeaseHolder.compareAndSet(run, null)
+            finishRun(run, ExecutionResult.Failed(reason))
             RunnerCommandResult.Rejected(reason, t)
         }
     }
@@ -212,7 +259,8 @@ class LocalAccessibilityRunnerPort(
     override suspend fun saveCurrentFrame(path: String): Boolean = withContext(MaaDispatchers.IO) {
         if (path.isBlank()) return@withContext false
         val lib = MaaFrameworkLoader.library ?: return@withContext false
-        val ctrl = activeController ?: return@withContext false
+        val run = activeRun.get() ?: return@withContext false
+        val ctrl = synchronized(run.lock) { run.controller } ?: return@withContext false
         val buffer = lib.MaaImageBufferCreate() ?: return@withContext false
         try {
             if (lib.MaaControllerCachedImage(ctrl, buffer).toInt() == 0) return@withContext false
@@ -230,35 +278,30 @@ class LocalAccessibilityRunnerPort(
         }
     }
 
-    private fun isAnyStopRequested(): Boolean = stopRequested.get() || failureStopRequested.get()
-
-    private fun applyStopStateToCoordinator(coordinator: RunDispatchCoordinator) {
-        if (failureStopRequested.get()) {
-            coordinator.markBusinessFailureStopRequested(
-                errorCode = failureStopCode.get().orEmpty().ifBlank { RunErrorCode.FRAMEWORK_TASK_FAILED },
-                reason = failureStopReason.get().orEmpty(),
-                origin = failureStopOrigin.get(),
-            )
-        } else if (stopRequested.get()) {
-            coordinator.markUserStopRequested()
-        }
-    }
-
     override suspend fun stop(): RunnerCommandResult {
-        if (!_state.value.phase.isBusy) {
+        val run = activeRun.get()
+        if (run == null || !_state.value.phase.isBusy) {
             return RunnerCommandResult.Accepted
         }
-        stopRequested.set(true)
-        synchronized(lifecycleLock) {
-            activeCoordinator?.markUserStopRequested()
+        run.stopRequested.set(true)
+        synchronized(run.lock) {
+            run.coordinator?.markUserStopRequested()
         }
-        _state.update { it.copy(phase = RunnerPhase.Stopping) }
-        // 立刻抬起并取消所有活跃无障碍笔画，防止卡死长按
-        AccessibilityHelperService.cancelActiveGestures()
+        _state.update { current ->
+            if (current.activeExecution?.executionId == run.executionId && current.phase.isBusy) {
+                current.copy(phase = RunnerPhase.Stopping)
+            } else {
+                current
+            }
+        }
+        if (activeRun.get() === run) {
+            // 立刻抬起并取消所有活跃无障碍笔画，防止卡死长按
+            onCancelGestures()
+        }
         withContext(MaaDispatchers.IO) {
             val lib = MaaFrameworkLoader.library
-            val tsk = synchronized(lifecycleLock) { activeTasker }
-            if (lib != null && tsk != null) {
+            val tsk = synchronized(run.lock) { run.tasker }
+            if (lib != null && tsk != null && activeRun.get() === run) {
                 runCatching { lib.MaaTaskerPostStop(tsk) }
                     .onFailure { Timber.w(it, "LocalAccessibilityRunnerPort: MaaTaskerPostStop failed") }
             }
@@ -271,7 +314,8 @@ class LocalAccessibilityRunnerPort(
         reason: String,
         stopOrigin: StopOrigin,
     ): RunnerCommandResult {
-        if (!_state.value.phase.isBusy) {
+        val run = activeRun.get()
+        if (run == null || !_state.value.phase.isBusy) {
             return RunnerCommandResult.Accepted
         }
         val normalizedCode = errorCode.trim().ifBlank { RunErrorCode.FRAMEWORK_TASK_FAILED }
@@ -280,21 +324,29 @@ class LocalAccessibilityRunnerPort(
         } else {
             stopOrigin
         }
-        failureStopRequested.set(true)
-        failureStopCode.compareAndSet(null, normalizedCode)
+        run.failureStopRequested.set(true)
+        run.failureStopCode.compareAndSet(null, normalizedCode)
         if (reason.isNotBlank()) {
-            failureStopReason.compareAndSet(null, reason.trim())
+            run.failureStopReason.compareAndSet(null, reason.trim())
         }
-        failureStopOrigin.set(normalizedOrigin)
-        synchronized(lifecycleLock) {
-            activeCoordinator?.markBusinessFailureStopRequested(normalizedCode, reason, normalizedOrigin)
+        run.failureStopOrigin.set(normalizedOrigin)
+        synchronized(run.lock) {
+            run.coordinator?.markBusinessFailureStopRequested(normalizedCode, reason, normalizedOrigin)
         }
-        _state.update { it.copy(phase = RunnerPhase.Stopping) }
-        AccessibilityHelperService.cancelActiveGestures()
+        _state.update { current ->
+            if (current.activeExecution?.executionId == run.executionId && current.phase.isBusy) {
+                current.copy(phase = RunnerPhase.Stopping)
+            } else {
+                current
+            }
+        }
+        if (activeRun.get() === run) {
+            onCancelGestures()
+        }
         withContext(MaaDispatchers.IO) {
             val lib = MaaFrameworkLoader.library
-            val tsk = synchronized(lifecycleLock) { activeTasker }
-            if (lib != null && tsk != null) {
+            val tsk = synchronized(run.lock) { run.tasker }
+            if (lib != null && tsk != null && activeRun.get() === run) {
                 runCatching { lib.MaaTaskerPostStop(tsk) }
                     .onFailure { Timber.w(it, "LocalAccessibilityRunnerPort: MaaTaskerPostStop(failure) failed") }
             }
@@ -312,13 +364,14 @@ class LocalAccessibilityRunnerPort(
     }
 
     private fun executeOnWorker(
+        run: RunState,
         plan: RunPlan,
-        executionId: String,
         piRoot: File,
         safeInsets: PetitAgentEnv.SafeInsets,
         debug: Boolean,
         saveOnError: Boolean,
     ) {
+        val executionId = run.executionId
         var resource: Pointer? = null
         var controller: Pointer? = null
         var controllerAddr = 0L
@@ -328,15 +381,15 @@ class LocalAccessibilityRunnerPort(
         val resultChannel = AgentResultChannel(File(appContext.cacheDir, "petit-run-results")).also {
             it.ensureReadyAndPrune()
         }
-        activeResultChannel.set(resultChannel)
+        run.resultChannel.set(resultChannel)
         val coordinator = RunDispatchCoordinator(
             executionId = executionId,
             frozenDisplayGeneration = 0L,
             strictDisplayGeneration = false,
         )
-        synchronized(lifecycleLock) {
-            activeCoordinator = coordinator
-            applyStopStateToCoordinator(coordinator)
+        synchronized(run.lock) {
+            run.coordinator = coordinator
+            run.applyStopStateToCoordinator(coordinator)
         }
 
         val sink = MaaFrameworkLibrary.MaaEventCallback { _, message, details, _ ->
@@ -347,7 +400,7 @@ class LocalAccessibilityRunnerPort(
                 else -> FocusParser.parse(msg, det)?.let { RunnerEvent.Focus(it, det) }
                     ?: RunnerEvent.Callback(msg, det)
             }
-            emit(executionId, currentTaskLabel.get(), event)
+            emit(executionId, run.currentTaskLabel.get(), event)
         }
 
         var finalResult: ExecutionResult = ExecutionResult.Failed(uiTextOf(R.string.msg_fail_default))
@@ -372,12 +425,12 @@ class LocalAccessibilityRunnerPort(
             val basePaths = plan.resourceBundlePaths().map { File(piRoot, it).absolutePath }
             val bundlePaths = PetitAgentEnv.appendOverridesLayer(piRoot, basePaths)
             for (path in bundlePaths) {
-                if (isAnyStopRequested()) {
-                    finalResult = if (failureStopRequested.get()) {
+                if (run.isAnyStopRequested()) {
+                    finalResult = if (run.failureStopRequested.get()) {
                         ExecutionResult.CompletedWithFailures(
                             taskResults = emptyList(),
-                            errorCode = failureStopCode.get() ?: RunErrorCode.FRAMEWORK_TASK_FAILED,
-                            stopOrigin = failureStopOrigin.get(),
+                            errorCode = run.failureStopCode.get() ?: RunErrorCode.FRAMEWORK_TASK_FAILED,
+                            stopOrigin = run.failureStopOrigin.get(),
                         )
                     } else {
                         ExecutionResult.Cancelled(emptyList())
@@ -417,12 +470,12 @@ class LocalAccessibilityRunnerPort(
                         if (!fromStderr) {
                             resultChannel.onDirectAgentOutput(line)
                         }
-                        emit(executionId, currentTaskLabel.get(), RunnerEvent.AgentOutput(line, fromStderr))
+                        emit(executionId, run.currentTaskLabel.get(), RunnerEvent.AgentOutput(line, fromStderr))
                     },
                     onExit = { exit ->
                         emit(
                             executionId,
-                            currentTaskLabel.get(),
+                            run.currentTaskLabel.get(),
                             RunnerEvent.AgentExited(
                                 index = exit.index,
                                 exec = exit.executable,
@@ -464,17 +517,17 @@ class LocalAccessibilityRunnerPort(
                         finalResult = ExecutionResult.Failed(agentFailureText(index))
                         return
                     }
-                    val connected = awaitAgentConnect(agentLib, client, session)
+                    val connected = awaitAgentConnect(run, agentLib, client, session)
                     if (!connected) {
                         runCatching { session.close() }
                         agentLib.MaaAgentClientDestroy(client)
                         finalResult = when {
-                            failureStopRequested.get() -> ExecutionResult.CompletedWithFailures(
+                            run.failureStopRequested.get() -> ExecutionResult.CompletedWithFailures(
                                 taskResults = emptyList(),
-                                errorCode = failureStopCode.get() ?: RunErrorCode.FRAMEWORK_TASK_FAILED,
-                                stopOrigin = failureStopOrigin.get(),
+                                errorCode = run.failureStopCode.get() ?: RunErrorCode.FRAMEWORK_TASK_FAILED,
+                                stopOrigin = run.failureStopOrigin.get(),
                             )
-                            stopRequested.get() -> ExecutionResult.Cancelled(emptyList())
+                            run.stopRequested.get() -> ExecutionResult.Cancelled(emptyList())
                             else -> ExecutionResult.Failed(agentFailureText(index))
                         }
                         return
@@ -483,7 +536,7 @@ class LocalAccessibilityRunnerPort(
                     activeAgents += client to session
                     emit(
                         executionId,
-                        currentTaskLabel.get(),
+                        run.currentTaskLabel.get(),
                         RunnerEvent.AgentConnected(index, plan.agents.size, session.executable, agentName(index)),
                     )
                 }
@@ -500,7 +553,7 @@ class LocalAccessibilityRunnerPort(
                 return
             }
             controller = Pointer(controllerAddr)
-            activeController = controller
+            synchronized(run.lock) { run.controller = controller }
             lib.MaaControllerAddSink(controller, sink, null)
             val connId = lib.MaaControllerPostConnection(controller)
             if (connId == INVALID_ID || lib.MaaControllerWait(controller, connId) != MaaStatus.SUCCEEDED) {
@@ -522,7 +575,7 @@ class LocalAccessibilityRunnerPort(
                 finalResult = ExecutionResult.Failed(prepareFailureText(PrepareFailureCode.TASKER_BIND))
                 return
             }
-            synchronized(lifecycleLock) { activeTasker = tasker }
+            synchronized(run.lock) { run.tasker = tasker }
 
             val agentLib = MaaAgentClientLoader.library
             if (agentLib != null) {
@@ -553,8 +606,9 @@ class LocalAccessibilityRunnerPort(
                 resultChannel = resultChannel,
                 hasAgents = activeAgents.isNotEmpty(),
                 flushAgents = { activeAgents.forEach { (_, session) -> runCatching { session.flushOutput() } } },
-                releaseTouches = { AccessibilityHelperService.cancelActiveGestures() },
+                releaseTouches = { if (activeRun.get() === run) onCancelGestures() },
                 taskResultsOut = taskResults,
+                runState = run,
             )
         } catch (t: Throwable) {
             Timber.e(t, "LocalAccessibilityRunnerPort: execution error")
@@ -563,55 +617,67 @@ class LocalAccessibilityRunnerPort(
                 taskResults.toList(),
             )
         } finally {
-            AccessibilityHelperService.cancelActiveGestures()
-            val lib = MaaFrameworkLoader.library
-            val agentLib = MaaAgentClientLoader.library
-
-            synchronized(lifecycleLock) {
-                activeTasker = null
-                activeCoordinator = null
-            }
-            activeResultChannel.set(null)
-            activeController = null
-            activeAgents.forEach { (_, session) -> runCatching { session.flushOutput() } }
-            // 必须先断开并销毁 agent（它们会对已登记的 resource/controller/tasker 执行 remove_sink）
-            activeAgents.forEach { (client, session) ->
-                if (agentLib != null) {
-                    runCatching { agentLib.MaaAgentClientDisconnect(client) }
-                    runCatching { agentLib.MaaAgentClientDestroy(client) }
+            finalizeWorkerRun(run, finalResult) {
+                val lib = MaaFrameworkLoader.library
+                val agentLib = MaaAgentClientLoader.library
+                activeAgents.forEach { (_, session) -> runCatching { session.flushOutput() } }
+                // 必须先断开并销毁 agent（它们会对已登记的 resource/controller/tasker 执行 remove_sink）
+                activeAgents.forEach { (client, session) ->
+                    if (agentLib != null) {
+                        runCatching { agentLib.MaaAgentClientDisconnect(client) }
+                        runCatching { agentLib.MaaAgentClientDestroy(client) }
+                    }
+                    runCatching { session.close() }
                 }
-                runCatching { session.close() }
+                if (lib != null && tasker != null) {
+                    runCatching { lib.MaaTaskerDestroy(tasker) }
+                }
+                if (lib != null && controller != null) {
+                    runCatching { lib.MaaControllerDestroy(controller) }
+                }
+                if (controllerAddr != 0L) {
+                    CustomControllerNative.releaseControllerContext(controllerAddr)
+                }
+                if (lib != null && resource != null) {
+                    runCatching { lib.MaaResourceDestroy(resource) }
+                }
             }
-            if (lib != null && tasker != null) {
-                runCatching { lib.MaaTaskerDestroy(tasker) }
+        }
+    }
+
+    internal fun finalizeWorkerRun(
+        run: RunState,
+        finalResult: ExecutionResult,
+        destroyNativeResources: () -> Unit,
+    ) {
+        run.workerFinalizing.set(true)
+        if (activeRun.get() === run) {
+            onCancelGestures()
+        }
+        synchronized(run.lock) {
+            run.tasker = null
+            run.coordinator = null
+            run.controller = null
+        }
+        run.resultChannel.set(null)
+        run.watchdogJob?.cancel()
+        run.watchdogJob = null
+        try {
+            destroyNativeResources()
+        } finally {
+            // Stop ScreenCaptureSession only if this run is still active: a late worker waking up after
+            // watchdog abort must never tear down a newer run's capture session.
+            if (activeRun.get() === run) {
+                onStopCapture()
             }
-            if (lib != null && controller != null) {
-                runCatching { lib.MaaControllerDestroy(controller) }
-            }
-            if (controllerAddr != 0L) {
-                CustomControllerNative.releaseControllerContext(controllerAddr)
-            }
-            if (lib != null && resource != null) {
-                runCatching { lib.MaaResourceDestroy(resource) }
-            }
-            // 保留 MediaProjection 授权会话还是释放：停止任务后释放 VirtualDisplay/ImageReader 避免后台耗电。
-            // 只在「这一轮仍是当前轮」时停：卡死线程被看门狗摘掉后，它的 finally 可能在新一轮
-            // 已经重新开好截屏之后才苏醒，无条件 stopCapture 会把新会话一起关掉。
-            if (currentExecutionId.get() == executionId) {
-                ScreenCaptureSession.stopCapture(clearConsent = false)
-                currentExecutionId.set(null)
-            }
-            watchdogJob?.cancel()
-            currentTaskLabel.set(null)
-            stopRequested.set(false)
-            failureStopRequested.set(false)
-            failureStopCode.set(null)
-            failureStopReason.set(null)
-            finishRun(executionId, finalResult)
+            // Release native lease before committing Idle so an immediate next start() is never spuriously rejected.
+            nativeLeaseHolder.compareAndSet(run, null)
+            finishRun(run, finalResult)
         }
     }
 
     private fun awaitAgentConnect(
+        run: RunState,
         agentLib: MaaAgentClientLibrary,
         client: Pointer,
         session: AgentSession,
@@ -619,7 +685,7 @@ class LocalAccessibilityRunnerPort(
         agentLib.MaaAgentClientSetTimeout(client, AGENT_CONNECT_STEP_MS)
         val deadline = System.currentTimeMillis() + AGENT_CONNECT_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
-            if (isAnyStopRequested() || !session.isAlive()) return false
+            if (run.isAnyStopRequested() || !session.isAlive()) return false
             if (agentLib.MaaAgentClientConnect(client).toInt() != 0) return true
             try {
                 Thread.sleep(AGENT_CONNECT_POLL_MS)
@@ -688,13 +754,25 @@ class LocalAccessibilityRunnerPort(
         }
     }
 
-    private fun finishRun(executionId: String, result: ExecutionResult) {
-        if (!terminalCommittedExecutionId.compareAndSet(null, executionId)) return
-        emit(executionId, currentTaskLabel.get(), RunnerEvent.ExecutionFinished(result))
+    internal fun finishRun(
+        run: RunState,
+        result: ExecutionResult,
+        cancelActivePlatformHandles: Boolean = false,
+    ): Boolean {
+        if (!run.terminalCommitted.compareAndSet(false, true)) return false
+        val wasActive = activeRun.compareAndSet(run, null)
+        run.watchdogJob?.cancel()
+        run.watchdogJob = null
+        if (cancelActivePlatformHandles && wasActive) {
+            onCancelGestures()
+            onStopCapture()
+        }
+        emit(run.executionId, run.currentTaskLabel.get(), RunnerEvent.ExecutionFinished(result))
         _state.update { current ->
-            if (current.activeExecution?.executionId != executionId) return@update current
+            if (current.activeExecution?.executionId != run.executionId) return@update current
             RunnerState(phase = RunnerPhase.Idle, latestResult = result)
         }
+        return true
     }
 
     /**
@@ -712,6 +790,7 @@ class LocalAccessibilityRunnerPort(
         releaseTouches: () -> Unit = {},
         taskResultsOut: MutableList<TaskResult> = mutableListOf(),
         receiptWaitMs: Long = AgentResultChannel.DEFAULT_RECEIPT_WAIT_MS,
+        runState: RunState? = activeRun.get(),
     ): ExecutionResult {
         val executionId = coordinator.executionId
         val taskLabels = plan.taskLabelMap()
@@ -757,7 +836,7 @@ class LocalAccessibilityRunnerPort(
         }
 
         for ((index, task) in plan.tasks.withIndex()) {
-            applyStopStateToCoordinator(coordinator)
+            runState?.applyStopStateToCoordinator(coordinator)
             val fallbackDep = PetitTaskDependencyRegistry.resolve(task.taskName, task.entry)
             val resolvedInstanceId = coordinator.resolveTaskInstanceId(index, task.taskInstanceId, task.taskName)
             val spec = DispatchTaskSpec(
@@ -823,7 +902,7 @@ class LocalAccessibilityRunnerPort(
 
                 is DispatchDecision.BlockTask -> {
                     if (decision.needTouchCleanup) releaseTouchesSafely()
-                    currentTaskLabel.set(label)
+                    runState?.currentTaskLabel?.set(label)
                     recordOutcome(decision.outcome, label)
                     continue
                 }
@@ -832,7 +911,7 @@ class LocalAccessibilityRunnerPort(
                 DispatchDecision.RequireLiveWorldProbe -> Unit
             }
 
-            currentTaskLabel.set(label)
+            runState?.currentTaskLabel?.set(label)
             updateExecution(executionId) {
                 it.copy(
                     currentTaskName = task.taskName,
@@ -864,7 +943,7 @@ class LocalAccessibilityRunnerPort(
             val overrides = JsonArray(task.pipelineOverrides).toString()
             val taskId = lib.MaaTaskerPostTask(tasker, task.entry, overrides)
             if (taskId == INVALID_ID) {
-                applyStopStateToCoordinator(coordinator)
+                runState?.applyStopStateToCoordinator(coordinator)
                 val settled = coordinator.settlePostTaskRejected(spec, 0L)
                 if (settled.needTouchCleanup) releaseTouchesSafely()
                 recordOutcome(settled.outcome, label)
@@ -939,16 +1018,18 @@ class LocalAccessibilityRunnerPort(
      *
      * 只有明确的 false 才算数：问不出来（binder 超时/native 报错）时不能据此判死。
      */
-    private fun startWatchdog(executionId: String) {
-        watchdogJob?.cancel()
-        watchdogJob = watchdogScope.launch {
+    private fun startWatchdog(run: RunState) {
+        run.watchdogJob?.cancel()
+        run.watchdogJob = watchdogScope.launch {
             var deadStreak = 0
             while (isActive) {
                 delay(WATCHDOG_INTERVAL_MS)
-                if (_state.value.activeExecution?.executionId != executionId) return@launch
+                if (activeRun.get() !== run || run.terminalCommitted.get() || run.workerFinalizing.get()) {
+                    return@launch
+                }
                 if (!_state.value.phase.isBusy) return@launch
                 val lib = MaaFrameworkLoader.library ?: continue
-                val tasker = synchronized(lifecycleLock) { activeTasker } ?: continue
+                val tasker = synchronized(run.lock) { run.tasker } ?: continue
                 val running = withTimeoutOrNull(WATCHDOG_QUERY_TIMEOUT_MS) {
                     withContext(MaaDispatchers.IO) {
                         runCatching { lib.MaaTaskerRunning(tasker).toInt() != 0 }.getOrNull()
@@ -958,7 +1039,7 @@ class LocalAccessibilityRunnerPort(
                     true -> deadStreak = 0
                     false -> {
                         if (++deadStreak < WATCHDOG_DEAD_STREAK) continue
-                        abortUnresponsive(executionId)
+                        abortUnresponsive(run)
                         return@launch
                     }
 
@@ -969,9 +1050,9 @@ class LocalAccessibilityRunnerPort(
                         Timber.w(
                             "accessibility runner: tasker never answered for %d probes, forcing abort (%s)",
                             deadStreak,
-                            executionId,
+                            run.executionId,
                         )
-                        abortUnresponsive(executionId)
+                        abortUnresponsive(run)
                         return@launch
                     }
                 }
@@ -980,18 +1061,22 @@ class LocalAccessibilityRunnerPort(
     }
 
     /**
-     * 看门狗认定 tasker 失联：先清轮次标记再回收 worker
-     *
-     * 顺序不能反：旧线程的 finally 靠 `currentExecutionId` 判断自己还算不算数，
-     * 清晚了它会以为仍是当前轮，把下一轮刚开好的截屏会话关掉。
+     * Watchdog deems the tasker unresponsive: commit logical terminal state and recycle the worker
+     * without destroying native C++ pointers from the watchdog thread.
+     * Native handle destruction and native lease release stay exclusively on the owning worker thread
+     * after native calls unwind, preventing Native UAF / SIGSEGV.
      */
-    private fun abortUnresponsive(executionId: String) {
-        currentExecutionId.set(null)
-        recycleWorker()
-        finishRun(
-            executionId,
-            ExecutionResult.Failed(uiTextOf(R.string.msg_fail_runner_unresponsive)),
+    internal fun abortUnresponsive(run: RunState): Boolean {
+        if (run.workerFinalizing.get()) return false
+        val committed = finishRun(
+            run = run,
+            result = ExecutionResult.Failed(uiTextOf(R.string.msg_fail_runner_unresponsive)),
+            cancelActivePlatformHandles = true,
         )
+        if (committed) {
+            recycleWorker()
+        }
+        return committed
     }
 
     private fun newWorker(): ExecutorService = Executors.newSingleThreadExecutor { r ->
