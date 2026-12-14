@@ -34,7 +34,7 @@ int probe_real_cpu_cores_from_dir(const std::filesystem::path& sys_cpu_dir,
 // 探测当前设备真实物理/逻辑总 CPU 核数（不受 big.LITTLE 动态 offline 影响）。
 int probe_real_cpu_cores() noexcept;
 
-// 计算全进程 ORT 推理总线程硬上限：max(1, floor(real_cores * 0.20))。
+// 计算全进程 ORT 推理总线程硬上限：max(1, floor(real_cores * 0.50))。
 int compute_ort_hard_cap(int real_cores) noexcept;
 
 // 全进程 ORT 推理线程预算与防超配调度配置。
@@ -42,7 +42,7 @@ int compute_ort_hard_cap(int real_cores) noexcept;
 struct InferenceConfig {
     int real_cpu_cores = 1;     // 设备实测真实总核数
     int configured_threads = 0; // <=0 表示自动取硬上限；>0 表示用户期望总并发线程预算
-    int hard_cap_threads = 1;   // max(1, (real_cpu_cores * 20) / 100)
+    int hard_cap_threads = 1;   // max(1, (real_cpu_cores * 50) / 100)
 
     static InferenceConfig from_cores(int real_cores, int configured = 0) noexcept;
     // 读取 PETIT_ORT_THREADS 并结合真实核数计算硬封顶配置；real_cores_override > 0 仅用于单测注入。
@@ -56,7 +56,7 @@ struct InferenceConfig {
         return std::clamp(configured_threads, 1, cap);
     }
 
-    // 预算为 1 时强制串行，严禁双模型 std::async 并发突破 <=20% 核数硬上限。
+    // 预算为 1 时强制串行，严禁双模型 std::async 并发突破 <=50% 核数硬上限。
     bool allow_parallel_dual_model() const noexcept {
         return effective_budget() >= 2;
     }

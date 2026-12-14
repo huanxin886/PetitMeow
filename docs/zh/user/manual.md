@@ -154,7 +154,7 @@ PetitMeow 支持 **三种截屏与触控后端**，可在 **设置 → 运行后
   - **`flick_cast`**：甩枪直达 + 稳态观测复核松手。
   内置按竿前身体预对准（`|Δθ| <= 45°`）、Anti-Windup 限幅、`>=260ms` 静止防误转镜、`t=0.30s` 红球早停中止朝陆起手，以及**钓后保持持竿不再反复打开工具栏收竿**。
 - **相位对齐静态红度背景差分（Issue `#482`）与红线控线**：`ReelBackgroundModel` 自动扣除静态红木栈桥/红灯柱/粉沙滩干扰；开启 `*_GentleRedline` 后 Shizuku / Root 执行 `45ms / 115ms` 温和点按，无障碍自动降级为 `85ms / 195ms`。
-- **双精度 ONNX、设置页动态切换与 `<=20%` CPU 线程上限**：彻底移除旧 `fish_n_640.onnx`，统一使用 `fish_det.onnx`（v6 FP32）+ `fish_det_int8.onnx`（QDQ U8S8 INT8）、`coastal_seg.onnx` 与 `reticle_cls.onnx`（缺模型平滑回退纯视觉）。可在 **设置页** 按实际安装变体切换分模型 `FP32` / `INT8` 精度，并受真实 CPU 总核数 `<= 20%`（最少 1 核）硬上限保护，避免挂机过热与卡顿。
+- **双精度 ONNX、设置页动态切换与 `<=50%` CPU 线程上限**：彻底移除旧 `fish_n_640.onnx`，统一使用 `fish_det.onnx`（v6 FP32）+ `fish_det_int8.onnx`（QDQ U8S8 INT8）、`coastal_seg.onnx` 与 `reticle_cls.onnx`（缺模型平滑回退纯视觉）。可在 **设置页** 按实际安装变体切换分模型 `FP32` / `INT8` 精度，并受真实 CPU 总核数 `<= 50%`（最少 1 核）硬上限保护，避免挂机过热与卡顿。
 - **焕彩渔获自动截图、来电挂断与零饥饿补食**：4 项主钓鱼任务（定点/海岸/河道/鱼塘）支持开启 `*_RadiantScreenshot` 自动保存焕彩渔获截图（默认开启 `*_RadiantScreenshotMaskUid` 涂黑右下角 UID）；同步内置 1.5s 节流来电自动挂断、月卡弹窗护栏、零饥饿自动补食与本地钓鱼统计账本。
 
 ---
@@ -302,7 +302,7 @@ Native Agent 与客户端按以下顺序解析图像模板、锚点配置、模�
 - **RAII `TouchGuard` 触点保护**：Native Agent 所有按下/滑动/长按触控槽均由 `TouchGuard` 生命周期托管。无论任务正常结束、抛错、超时还是手动急停，析构时必然释放全部活跃触点，防止虚拟摇杆卡死或长按不抬手。
 - **双音量键急停（`300ms`）**：开启辅助服务后，在任务运行期间（`isBusy`）**`300ms` 内同时按下音量上键 + 音量下键**，立即终止当前任务、释放全部触点并弹出提示。
 - **温控降载与风控硬熔断（默认开启）**：`:core` 内置活跃的 **`ThermalGuardPolicy`**（可在设置页管理，默认开启：电池温度达 `42°C` 触发 3× 降载抽帧、达 `45°C` 暂停冷却，并在降温至 `41.5°C` / `40.5°C` 后迟滞恢复）与 **`RiskPopupCircuitBreaker`**（检测到 `@@PETIT:RISK@@` 异地顶号、人机验证码或账号异常提示时立即停机熔断）。
-- **推理线程 `<=20%` 硬上限与分模型精度设置**：基于真实 CPU 总核数自动钳制 ORT 线程上限（`max(1, floor(realCores * 20%))`），并在设置页提供按变体动态切换 `FP32` / `INT8` 精度。
+- **推理线程 `<=50%` 硬上限与分模型精度设置**：基于真实 CPU 总核数自动钳制 ORT 线程上限（`max(1, floor(realCores * 50%))`），并在设置页提供按变体动态切换 `FP32` / `INT8` 精度。
 - **双 Opt-in 可选匿名遥测与 6 类涂黑诊断抓图包（均严格默认关闭）**：集成 `sentry-android-core`（已禁用 auto-init，锁定 `isSendDefaultPii = false`、`isAttachViewHierarchy = false`、`traces_sample_rate = 0.0`），主开关 `telemetryEnabled` 与独立二级开关 `telemetryAttachScreenshots` **均为默认 `false`** 且各自配有独立知情同意弹窗：
   - 仅开启 **主开关 `telemetryEnabled`** 时：匿名上报崩溃堆栈、经 `TelemetryScrubber` 脱敏的失败摘要与 `run_metrics`（**默认零截图**）。
   - 仅当用户额外主动开启 **二级开关 `telemetryAttachScreenshots`** 并确认后：本地启用统一的 **6 类涂黑诊断抓图包**（在 `.staging/` 完成右下角 UID 涂黑后再原子落盘，设置页直观显示样本数与字节数，支持一键导出脱敏 ZIP 或一键清空；单次失败事件最多附带 **1 张 `<= 250 KiB` 的涂黑 JPEG**）。

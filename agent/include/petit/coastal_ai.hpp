@@ -326,7 +326,7 @@ struct CoastalAiBundle {
                                   int seg_threads = 2,
                                   int fish_threads = 2,
                                   int reticle_threads = 2);
-    // 生产统一加载入口：强制执行 <=20% 真实 CPU 核数硬上限、预算门禁与分模型精度变体解析及损坏回退。
+    // 生产统一加载入口：强制执行 <=50% 真实 CPU 核数硬上限、预算门禁与分模型精度变体解析及损坏回退。
     bool load_from_resolver_with_options(const ResourceResolver& resolver,
                                          const CoastalAiLoadOptions& opts,
                                          std::vector<std::string>* diag_warnings = nullptr);

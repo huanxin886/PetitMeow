@@ -145,20 +145,23 @@ PETIT_TEST(CpuPossibleRangeParser) {
 }
 
 PETIT_TEST(OrtHardCapFormulaAndClamp) {
-    // 4/6/8/10/12/16/20 核严格对齐 <=20% 硬上限表
+    // -4/0/1/2/3/4/6/8/10/12/16/20 核严格对齐 <=50% 硬上限表
     EXPECT_EQ(petit::compute_ort_hard_cap(-4), 1);
     EXPECT_EQ(petit::compute_ort_hard_cap(0), 1);
-    EXPECT_EQ(petit::compute_ort_hard_cap(4), 1);
-    EXPECT_EQ(petit::compute_ort_hard_cap(6), 1);
-    EXPECT_EQ(petit::compute_ort_hard_cap(8), 1);
-    EXPECT_EQ(petit::compute_ort_hard_cap(10), 2);
-    EXPECT_EQ(petit::compute_ort_hard_cap(12), 2);
-    EXPECT_EQ(petit::compute_ort_hard_cap(16), 3);
-    EXPECT_EQ(petit::compute_ort_hard_cap(20), 4);
+    EXPECT_EQ(petit::compute_ort_hard_cap(1), 1);
+    EXPECT_EQ(petit::compute_ort_hard_cap(2), 1);
+    EXPECT_EQ(petit::compute_ort_hard_cap(3), 1);
+    EXPECT_EQ(petit::compute_ort_hard_cap(4), 2);
+    EXPECT_EQ(petit::compute_ort_hard_cap(6), 3);
+    EXPECT_EQ(petit::compute_ort_hard_cap(8), 4);
+    EXPECT_EQ(petit::compute_ort_hard_cap(10), 5);
+    EXPECT_EQ(petit::compute_ort_hard_cap(12), 6);
+    EXPECT_EQ(petit::compute_ort_hard_cap(16), 8);
+    EXPECT_EQ(petit::compute_ort_hard_cap(20), 10);
 
     // 预算分配不变量：B=1 -> 禁并行；B=2 -> (1,1)；B=3 -> (1,2)；B=4 -> (2,2)
     {
-        const auto cfg = petit::InferenceConfig::from_cores(8, 0);
+        const auto cfg = petit::InferenceConfig::from_cores(2, 0);
         EXPECT_EQ(cfg.hard_cap_threads, 1);
         EXPECT_EQ(cfg.effective_budget(), 1);
         EXPECT_FALSE(cfg.allow_parallel_dual_model());
@@ -167,15 +170,18 @@ PETIT_TEST(OrtHardCapFormulaAndClamp) {
         EXPECT_EQ(cfg.single_model_threads(), 1);
     }
     {
-        const auto cfg = petit::InferenceConfig::from_cores(10, 0);
+        const auto cfg = petit::InferenceConfig::from_cores(4, 0);
+        EXPECT_EQ(cfg.hard_cap_threads, 2);
         EXPECT_EQ(cfg.effective_budget(), 2);
         EXPECT_TRUE(cfg.allow_parallel_dual_model());
         EXPECT_EQ(cfg.parallel_seg_threads(), 1);
         EXPECT_EQ(cfg.parallel_fish_threads(), 1);
+        EXPECT_EQ(cfg.single_model_threads(), 2);
         EXPECT_EQ(cfg.parallel_seg_threads() + cfg.parallel_fish_threads(), cfg.effective_budget());
     }
     {
-        const auto cfg = petit::InferenceConfig::from_cores(16, 0);
+        const auto cfg = petit::InferenceConfig::from_cores(6, 0);
+        EXPECT_EQ(cfg.hard_cap_threads, 3);
         EXPECT_EQ(cfg.effective_budget(), 3);
         EXPECT_TRUE(cfg.allow_parallel_dual_model());
         EXPECT_EQ(cfg.parallel_seg_threads(), 1);
@@ -184,30 +190,38 @@ PETIT_TEST(OrtHardCapFormulaAndClamp) {
         EXPECT_EQ(cfg.parallel_seg_threads() + cfg.parallel_fish_threads(), cfg.effective_budget());
     }
     {
-        const auto cfg = petit::InferenceConfig::from_cores(20, 4);
+        const auto cfg = petit::InferenceConfig::from_cores(8, 0);
+        EXPECT_EQ(cfg.hard_cap_threads, 4);
         EXPECT_EQ(cfg.effective_budget(), 4);
         EXPECT_TRUE(cfg.allow_parallel_dual_model());
         EXPECT_EQ(cfg.parallel_seg_threads(), 2);
         EXPECT_EQ(cfg.parallel_fish_threads(), 2);
+        EXPECT_EQ(cfg.single_model_threads(), 4);
         EXPECT_EQ(cfg.parallel_seg_threads() + cfg.parallel_fish_threads(), cfg.effective_budget());
     }
 
     // 环境变量 PETIT_ORT_THREADS 防篡改钳位校验
     {
         ScopedEnvVar guard("PETIT_ORT_THREADS", "99");
+        const auto cfg2 = petit::InferenceConfig::from_env(/*real_cores_override=*/2);
+        EXPECT_EQ(cfg2.hard_cap_threads, 1);
+        EXPECT_EQ(cfg2.effective_budget(), 1);
+        EXPECT_FALSE(cfg2.allow_parallel_dual_model());
+
         const auto cfg8 = petit::InferenceConfig::from_env(/*real_cores_override=*/8);
-        EXPECT_EQ(cfg8.hard_cap_threads, 1);
-        EXPECT_EQ(cfg8.effective_budget(), 1);
-        EXPECT_FALSE(cfg8.allow_parallel_dual_model());
+        EXPECT_EQ(cfg8.hard_cap_threads, 4);
+        EXPECT_EQ(cfg8.effective_budget(), 4);
+        EXPECT_TRUE(cfg8.allow_parallel_dual_model());
 
         const auto cfg16 = petit::InferenceConfig::from_env(/*real_cores_override=*/16);
-        EXPECT_EQ(cfg16.hard_cap_threads, 3);
-        EXPECT_EQ(cfg16.effective_budget(), 3);
+        EXPECT_EQ(cfg16.hard_cap_threads, 8);
+        EXPECT_EQ(cfg16.effective_budget(), 8);
+        EXPECT_TRUE(cfg16.allow_parallel_dual_model());
     }
     {
         ScopedEnvVar guard("PETIT_ORT_THREADS", "1");
         const auto cfg16 = petit::InferenceConfig::from_env(/*real_cores_override=*/16);
-        EXPECT_EQ(cfg16.hard_cap_threads, 3);
+        EXPECT_EQ(cfg16.hard_cap_threads, 8);
         EXPECT_EQ(cfg16.effective_budget(), 1);
         EXPECT_FALSE(cfg16.allow_parallel_dual_model());
     }
@@ -215,7 +229,7 @@ PETIT_TEST(OrtHardCapFormulaAndClamp) {
         ScopedEnvVar guard("PETIT_ORT_THREADS", "invalid_value");
         const auto cfg16 = petit::InferenceConfig::from_env(/*real_cores_override=*/16);
         EXPECT_EQ(cfg16.configured_threads, 0);
-        EXPECT_EQ(cfg16.effective_budget(), 3);
+        EXPECT_EQ(cfg16.effective_budget(), 8);
     }
 }
 

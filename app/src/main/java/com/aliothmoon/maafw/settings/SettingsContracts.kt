@@ -51,11 +51,11 @@ data class ModelPrecisionItemUiState(
     val shouldDisplay: Boolean get() = !showOnlyWhenMultiple || isSwitchable
 }
 
-/** 本地视觉推理线程硬上限（<=20% 真实 CPU 核数）与分模型精度聚合展示态。 */
+/** 本地视觉推理线程硬上限（<=50% 真实 CPU 核数）与分模型精度聚合展示态。 */
 data class InferenceSettingsUiState(
     val realCpuCores: Int = 1,
     val maxAllowedThreads: Int = 1,
-    /** 0 表示自动（取 <=20% 硬上限），正整数表示手动档位（1..maxAllowedThreads）。 */
+    /** 0 表示自动（取 <=50% 硬上限），正整数表示手动档位（1..maxAllowedThreads）。 */
     val configuredThreads: Int = 0,
     val models: List<ModelPrecisionItemUiState> = emptyList(),
     val scanned: Boolean = false,

@@ -90,7 +90,7 @@ class MaaFrameworkRunnerPort(
     private val backendProvider: () -> RemoteBackend = { servicePort.currentBackend ?: RemoteBackend.SHIZUKU },
     /** 受控 PI 镜像同步策略（仅 REMOTE_ONLY_PI_UNAVAILABLE 时按需触发；默认走 Binder 管道） */
     private val piMirrorSyncer: PiMirrorSyncer = BinderPiMirrorSyncer,
-    /** 本地视觉推理线程预算（0=自动取 <=20% 上限，>0 为手动档位；null 表示保持兼容不注入） */
+    /** 本地视觉推理线程预算（0=自动取 <=50% 上限，>0 为手动档位；null 表示保持兼容不注入） */
     private val inferenceThreadsProvider: () -> Int? = { null },
     /** 分模型生效精度映射（按资源包动态扫描回退后的规范小写值） */
     private val modelPrecisionsProvider: () -> Map<String, String> = { emptyMap() },

@@ -897,7 +897,7 @@ int probe_real_cpu_cores() noexcept {
 
 int compute_ort_hard_cap(int real_cores) noexcept {
     const int safe_cores = std::max(1, real_cores);
-    return static_cast<int>(std::max<std::int64_t>(1, (static_cast<std::int64_t>(safe_cores) * 20) / 100));
+    return static_cast<int>(std::max<std::int64_t>(1, (static_cast<std::int64_t>(safe_cores) * 50) / 100));
 }
 
 InferenceConfig InferenceConfig::from_cores(int real_cores, int configured) noexcept {

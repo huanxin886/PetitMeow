@@ -226,7 +226,7 @@ data class AppSettings(
     val developerModeEnabled: String = "false",
 
     /**
-     * 本地 ORT 视觉推理线程数预算：`"0"` 表示自动取本机 <=20% 真实 CPU 核数硬上限，
+     * 本地 ORT 视觉推理线程数预算：`"0"` 表示自动取本机 <=50% 真实 CPU 核数硬上限，
      * 正整数表示手动档位（读/写均按本机硬上限钳位）。属于硬件策略，严禁加入 PORTABLE_SETTINGS。
      */
     @PrefKey(default = "0")

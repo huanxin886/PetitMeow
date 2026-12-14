@@ -125,7 +125,7 @@ interface AppSettingsGateway {
         get() = DEFAULT_DEV_MODE_FLOW
     suspend fun setDeveloperModeEnabled(enabled: Boolean) = Unit
 
-    /** 本地视觉推理线程数预算；0 表示自动取 <=20% 真实 CPU 核数硬上限 */
+    /** 本地视觉推理线程数预算；0 表示自动取 <=50% 真实 CPU 核数硬上限 */
     val aiInferenceThreads: StateFlow<Int>
         get() = DEFAULT_AI_INFERENCE_THREADS_FLOW
     suspend fun setAiInferenceThreads(threads: Int) = Unit

@@ -160,11 +160,11 @@
 | **摇杆移动 / 跳跃 / 转镜与抛竿标定** | Win32 `WASD` + 鼠标相对移动 | `VirtualJoystick`（3 槽位 + 单指无障碍降级）；Issue `#10` 恒定像素速度转镜（硬封顶 `<=650 px/s` + DPI 补偿斜率）；Issue `#712` 196 点抛竿扇区（`(1132,526)@720P`、`R_max=120 px`、Anti-Windup `114 px`、身体预对准 `|Δθ|<=45°`、`t=0.30s` 红球早停、4 套抛竿策略与钓后保持持竿） | **v0.3.5 已落地** |
 | **卡死脱困与巡钓状态机** | 光流 + ORB 里程计 + 遮阳伞折返 + 桥钓 `BazaarBridgeLocalizer` IPM+SIFT | 海岸巡钓落地 `contour_2d` 距离场巡海、木码头包络绕行、二级脱离卡死与 `#482` 相位对齐背景差分收线；桥钓仍以定时路线/巡航为主 | **海岸已强化；桥钓常规巡航** |
 | **星球蓝图建设 (`PetitPlanetBlueprintBuild`)** | — | **B0/B1 只读底座已落地**：`BlueprintPackManagerSheet`、`BlueprintDiffService`、8 个 MCP 蓝图工具、`petitmeow://blueprints/active` 与零触控 `dry_run` 预演；`verified_batch` 实机自动施工受 B1/B3 标定门禁拦截 | **实验性 / 只读预演** |
-| **语义分割 / 多类检测模型** | `fish_det.onnx` + `coastal_seg.onnx` + `reticle_cls.onnx` | **v0.3.5 已落地并移除旧 `fish_n_640.onnx`**：`fish_det.onnx`（v6 FP32）+ `fish_det_int8.onnx`（QDQ U8S8 INT8）+ `coastal_seg.onnx` + `reticle_cls.onnx` 三会话直连 ORT，受 `<=20%` 真实 CPU 核数硬上限管控，支持设置页分模型精度切换与 `--probe inspect_coastal_ai` | **已落地（双精度）** |
+| **语义分割 / 多类检测模型** | `fish_det.onnx` + `coastal_seg.onnx` + `reticle_cls.onnx` | **v0.3.5 已落地并移除旧 `fish_n_640.onnx`**：`fish_det.onnx`（v6 FP32）+ `fish_det_int8.onnx`（QDQ U8S8 INT8）+ `coastal_seg.onnx` + `reticle_cls.onnx` 三会话直连 ORT，受 `<=50%` 真实 CPU 核数硬上限管控，支持设置页分模型精度切换与 `--probe inspect_coastal_ai` | **已落地（双精度）** |
 
 ## 5. 分阶段演进路线
 
 - **P0 / P0.5（`v0.2` 已落地）**：单指浮标瞄准与下滑取消；`ensure_rod_equipped` 帧差护栏；`bite_icon` 手机原生 + 外圈金环双保险；`0.42s` 赶海钳/捕虫网；炭棕交互胶囊 + OCR；`17/37`（`45.9%`）原生手机模板与 `bubble_quote`/`dialogue_text` ROI 同步；`detect_incoming_call` 自动挂断。
 - **`v0.3.0 – v0.3.4` M1–M4（已落地）**：NEON / 整数 SAT 热路径与 `scripts/vision_benchmark.py`（`0 FP` 门禁）；`flat_grid` 最大放大建图 + BPP 208×144 地形融合 + `NavSession` 统一导航迁移；双模小地图与交互编辑器、`AutoCornerCalibrator`、本地钓鱼统计账本、二级脱离卡死与浅滩深海隔离。
-- **`v0.3.5`（当前基线已落地）**：彻底移除旧 `fish_n_640.onnx`，升级 `fish_det` v6 FP32 + INT8 双精度、设置页精度切换与 `<=20%` 真实 CPU 核数硬上限；落地 `#10` 恒速转镜与 DPI 补偿、`#712` 196 点抛竿扇区与 4 套抛竿策略（含钓后保持持竿）、`#482` 背景差分收线、`#427` 白线砍树、`#470` 7 材质铺路与 `#473` 独立鱼塘钓鱼；扩充至 **30 任务 / 8 预设 / 184 选项 / 62 MCP 工具 + 6 资源 / 8 `--probe`（新增 `inspect_coastal_ai`）**，并落地星球蓝图 B0/B1 只读包管理与 `dry_run` 预演（自动施工仍受 B1/B3 标定门禁拦截）。
+- **`v0.3.5`（当前基线已落地）**：彻底移除旧 `fish_n_640.onnx`，升级 `fish_det` v6 FP32 + INT8 双精度、设置页精度切换与 `<=50%` 真实 CPU 核数硬上限；落地 `#10` 恒速转镜与 DPI 补偿、`#712` 196 点抛竿扇区与 4 套抛竿策略（含钓后保持持竿）、`#482` 背景差分收线、`#427` 白线砍树、`#470` 7 材质铺路与 `#473` 独立鱼塘钓鱼；扩充至 **30 任务 / 8 预设 / 184 选项 / 62 MCP 工具 + 6 资源 / 8 `--probe`（新增 `inspect_coastal_ai`）**，并落地星球蓝图 B0/B1 只读包管理与 `dry_run` 预演（自动施工仍受 B1/B3 标定门禁拦截）。
 - **M5（持续推进）**：补齐蓝图 B1/B3 实机标定门禁评估，并择机补采剩余 **20/37** 张时间/事件门控手机原生模板（`continue_dots.png`、`gift_badge.png`、`food_*`、`cook_*`、`rhythm/*`）及后续内陆/赶海专用轻量模型。

@@ -1013,7 +1013,7 @@ PETIT_TEST(V11CoastalMicroRunnerMultiAngleVerifyUsesFishDetOnnxNotFallback) {
     EXPECT_EQ(spy_engine->calls, 0);
 }
 
-// 7. 回归：单核预算（budget == 1，如 4/6/8 核设备 ≤20% 硬上限）禁止双模型并发，
+// 7. 回归：单核预算（budget == 1，如 2/3 核设备 ≤50% 硬上限）禁止双模型并发，
 //    segment_and_detect_fish_parallel 必须自动改为串行（先 1 核 coastal_seg，再用本帧最新掩膜 1 核 fish_det）。
 PETIT_TEST(SegmentAndDetectFishSerialFallbackWhenBudgetOne) {
     const fs::path repo_res = resolve_repo_resource_dir_v11();
@@ -1028,8 +1028,8 @@ PETIT_TEST(SegmentAndDetectFishSerialFallbackWhenBudgetOne) {
     petit::ResourceResolver resolver(repo_res, fs::path{});
     petit::CoastalAiBundle bundle;
     petit::CoastalAiLoadOptions opts{};
-    // 模拟 8 核手机且外部试图请求 4 核：必须被硬封顶至 1 核并关闭并发门禁。
-    opts.inference = petit::InferenceConfig::from_cores(/*real_cores=*/8, /*configured=*/4);
+    // 模拟 2 核设备且外部试图请求 4 核：必须被硬封顶至 1 核并关闭并发门禁。
+    opts.inference = petit::InferenceConfig::from_cores(/*real_cores=*/2, /*configured=*/4);
 
     EXPECT_TRUE(bundle.load_from_resolver_with_options(resolver, opts));
     EXPECT_FALSE(bundle.allow_parallel());

@@ -2175,14 +2175,14 @@
     <string name="fishing_radiant_screenshot_mask_uid_label">Mask UID in Screenshots</string>
     <string name="fishing_radiant_screenshot_mask_uid_desc">Automatically mask the bottom-right player UID watermark when saving Radiant catch screenshots (on by default)</string>
 
-    <!-- Local vision inference settings (real CPU <=20% cap and per-model variant precision) -->
+    <!-- Local vision inference settings (real CPU <=50% cap and per-model variant precision) -->
     <string name="settings_ai_inference_title">Local Vision Inference</string>
     <string name="settings_ai_inference_desc">Dynamically shows precision options that actually exist in the installed resource pack or overrides/, falling back safely if missing</string>
     <string name="settings_ai_threads_title">Inference Thread Cap</string>
-    <string name="settings_ai_threads_summary">Detected %1$d cores · Cap %2$d (≤20%%)</string>
+    <string name="settings_ai_threads_summary">Detected %1$d cores · Cap %2$d (≤50%%)</string>
     <string name="settings_ai_threads_auto">Auto (Cap %1$d)</string>
     <string name="settings_ai_threads_count">%1$d thread(s)</string>
-    <string name="settings_ai_threads_single_core_locked_hint">This device is capped at 1 inference thread (≤20%); low-usage serial protection is enforced</string>
+    <string name="settings_ai_threads_single_core_locked_hint">This device is capped at 1 inference thread (≤50%); low-usage serial protection is enforced</string>
     <string name="settings_ai_precision_section">Per-Model Precision</string>
     <string name="settings_ai_model_coastal_seg">Coast &amp; Pier Segmentation (coastal_seg)</string>
     <string name="settings_ai_model_fish_det">Fish &amp; Goldfish Detection (fish_det)</string>

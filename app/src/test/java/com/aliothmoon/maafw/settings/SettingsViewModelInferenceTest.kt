@@ -119,8 +119,8 @@ class SettingsViewModelInferenceTest {
         val inf = vm.uiState.value.inferenceSettings
         assertTrue(inf.scanned)
         assertEquals(8, inf.realCpuCores)
-        assertEquals(1, inf.maxAllowedThreads)
-        assertFalse(inf.supportsParallelDualModel)
+        assertEquals(4, inf.maxAllowedThreads)
+        assertTrue(inf.supportsParallelDualModel)
 
         assertEquals(3, inf.models.size)
         val fish = inf.models.first { it.modelId == AiModelIds.FISH_DET }
@@ -138,6 +138,30 @@ class SettingsViewModelInferenceTest {
     }
 
     @Test
+    fun `two-core device locks single-thread serial protection and clamps writes`() = runTest {
+        val piRoot = temp.newFolder("pi_two_core")
+        writeModel(File(piRoot, "resource/model/detect/fishing/fish_det.onnx"))
+
+        val settings = FakeAppSettingsGateway()
+        val vm = buildVm(piRoot = piRoot, realCores = 2, settings = settings)
+        val collectJob = launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        val inf = vm.uiState.value.inferenceSettings
+        assertTrue(inf.scanned)
+        assertEquals(2, inf.realCpuCores)
+        assertEquals(1, inf.maxAllowedThreads)
+        assertFalse(inf.supportsParallelDualModel)
+
+        vm.onIntent(SettingsIntent.SetInferenceThreads(4))
+        advanceUntilIdle()
+        assertEquals(1, settings.aiInferenceThreads.value)
+        assertEquals(1, vm.uiState.value.inferenceSettings.effectiveThreads)
+
+        collectJob.cancel()
+    }
+
+    @Test
     fun `locked runtime state blocks thread and precision writes`() = runTest {
         val piRoot = temp.newFolder("pi_locked")
         writeModel(File(piRoot, "resource/model/detect/fishing/fish_det.onnx"))
@@ -149,7 +173,8 @@ class SettingsViewModelInferenceTest {
         val collectJob = launch { vm.uiState.collect {} }
         advanceUntilIdle()
 
-        assertEquals(3, vm.uiState.value.inferenceSettings.maxAllowedThreads)
+        assertEquals(8, vm.uiState.value.inferenceSettings.maxAllowedThreads)
+        assertTrue(vm.uiState.value.inferenceSettings.supportsParallelDualModel)
         assertTrue(vm.uiState.value.inferenceSettings.models.first { it.modelId == AiModelIds.FISH_DET }.isSwitchable)
 
         // 运行中锁定态拦截所有写操作
@@ -159,12 +184,12 @@ class SettingsViewModelInferenceTest {
         assertEquals(0, settings.aiInferenceThreads.value)
         assertEquals(ModelPrecision.AUTO, settings.aiPrecisionFishDet.value)
 
-        // 停止运行解除锁定后恢复写入，且严格按 16 核上限 3 钳位
+        // 停止运行解除锁定后恢复写入，且严格按 16 核上限 8 钳位
         isRunning = false
         vm.onIntent(SettingsIntent.SetInferenceThreads(99))
         vm.onIntent(SettingsIntent.SetModelPrecision(AiModelIds.FISH_DET, ModelPrecision.INT8))
         advanceUntilIdle()
-        assertEquals(3, settings.aiInferenceThreads.value)
+        assertEquals(8, settings.aiInferenceThreads.value)
         assertEquals(ModelPrecision.INT8, settings.aiPrecisionFishDet.value)
         assertEquals(
             ModelPrecision.INT8,
@@ -175,7 +200,7 @@ class SettingsViewModelInferenceTest {
         vm.onIntent(SettingsIntent.SetInferenceThreads(1, configurationLocked = true))
         vm.onIntent(SettingsIntent.SetModelPrecision(AiModelIds.FISH_DET, ModelPrecision.FP32, configurationLocked = true))
         advanceUntilIdle()
-        assertEquals(3, settings.aiInferenceThreads.value)
+        assertEquals(8, settings.aiInferenceThreads.value)
         assertEquals(ModelPrecision.INT8, settings.aiPrecisionFishDet.value)
 
         collectJob.cancel()

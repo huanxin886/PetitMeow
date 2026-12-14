@@ -27,7 +27,7 @@ flowchart LR
     Cap --> Runner["MaaFramework v5.16.1 Runner"]
     Runner --> Priv["Shizuku / Root (MaaAndroidNativeController + 720P/1080P 虚拟屏与主屏迁移)"]
     Runner --> A11y["无障碍 + MediaProjection (MaaCustomController JNI)"]
-    Runner -->|"IPC"| Agent["agent/ libpetit_agent.so (C++20, 30 动作, 3 ORT 会话 <=20% 核数)"]
+    Runner -->|"IPC"| Agent["agent/ libpetit_agent.so (C++20, 30 动作, 3 ORT 会话 <=50% 核数)"]
     Cap -->|"--probe 8 ops"| Agent
 
     subgraph PIV2["三层 PI V2 资源解析"]
@@ -48,7 +48,7 @@ flowchart LR
    - **预览 P0/P1 观测与稳帧（`preview_contract.h` / `preview_pacer.h` / `bridge_preview.cpp`）**：默认严格保持 **`PreviewMode::kPassthroughOff`**（零额外帧队列开销）；仅在调试开关启用后开启 P0 逐帧观测与纯 C++17 P1 `RealFramePacer` 稳帧（支持触控抢占立即取消等待、单帧去重、Epoch 隔离与惰性 BGR24 转换），配套离线校验脚本 `scripts/preview_quality_validator.py`。
 3. **自包含 C++20 Native Agent（`agent/`）与受控三会话 ORT 推理**
    - 静态核心库 `petit_core` 零 OpenCV 依赖，提供 **30 个 C++ 自定义动作**（对应 `interface.json` 除 `PetitStartApp`/`PetitStopApp` 外的 28 个任务动作，外加 `PetitStartGame` 与 `PetitCoastalMicroStep`）、整数积分图（SAT）+ 零漂移方差 + ARMv8-A NEON + `2×` 金字塔模板匹配（`image_match.cpp`）、Issue `#10` 恒定像素速度转镜与 DPI 补偿、Issue `#712` 196 点标定抛竿扇区与 4 套统一抛竿策略（含钓后保持持竿不再反复开工具栏）、Issue `#482` `ReelBackgroundModel` 相位对齐背景差分、白线砍树 `#427` / 标定铺路 `#470` / 独立鱼塘 `#473`、`nav/` 全景建图与寻路、`blueprint/` B0/B1 离线校验与 `dry_run` 拓扑预演、RAII `TouchGuard` 与分阶段采样帧率控制。
-   - **ONNX 双路径分离与 `<=20%` 真实 CPU 核数硬上限**：`CoastalAiBundle` 为 `fish_det`（v6 FP32 + `fish_det_int8` QDQ U8S8 INT8）、`coastal_seg.onnx` 与 `reticle_cls.onnx` 分别管理 **3 个独立直连 ONNX Runtime 会话**（旧 `fish_n_640.onnx` 已彻底移除，缺模型自动平滑回退纯视觉）；MaaFramework 的 `InferenceEp`（`auto/cpu/ncnn`）独立控制 OCR 等框架托管推理。App 端 `CpuTopologyProbe`（读取 `/sys/devices/system/cpu/{possible,present,cpu[0-9]+}` 屏蔽大小核在线抖动）与 C++ `compute_ort_hard_cap` 共同强制 `maxAllowedThreads = max(1, (realCores * 20) / 100)`，上限为 1 核时锁定低占串行保护并禁止双模型并发推理；设置页支持按 `overrides/` 与内置变体动态切换分模型 `FP32` / `INT8` 精度。
+   - **ONNX 双路径分离与 `<=50%` 真实 CPU 核数硬上限**：`CoastalAiBundle` 为 `fish_det`（v6 FP32 + `fish_det_int8` QDQ U8S8 INT8）、`coastal_seg.onnx` 与 `reticle_cls.onnx` 分别管理 **3 个独立直连 ONNX Runtime 会话**（旧 `fish_n_640.onnx` 已彻底移除，缺模型自动平滑回退纯视觉）；MaaFramework 的 `InferenceEp`（`auto/cpu/ncnn`）独立控制 OCR 等框架托管推理。App 端 `CpuTopologyProbe`（读取 `/sys/devices/system/cpu/{possible,present,cpu[0-9]+}` 屏蔽大小核在线抖动）与 C++ `compute_ort_hard_cap` 共同强制 `maxAllowedThreads = max(1, (realCores * 50) / 100)`，上限为 1 核时锁定低占串行保护并禁止双模型并发推理；设置页支持按 `overrides/` 与内置变体动态切换分模型 `FP32` / `INT8` 精度。
    - 可执行目标 `libpetit_agent.so`（支持 Android **`arm64-v8a` 与 `x86_64`**，强制 **16 KB `0x4000` ELF `PT_LOAD` 段对齐**）**仅动态链接 `libMaaAgentServer.so`**（及系统库 `log` / `z` / `dl`），运行时按需 `dlopen` 加载 `libonnxruntime.so`。
    - 内置离线 **`--probe` 协议**（同时提供宿主机 `petit_probe` 可执行文件），开放 **8 项纯离线视觉探针操作**：
      - `inspect_water_vision`：海岸/河道分割、鱼影与海滩采集物检测
@@ -181,7 +181,7 @@ C++ `island_cache` 与 Kotlin `IslandMapRepository` 共享同一原子落盘目�
 | :--- | :--- | :--- |
 | 触点防粘连 | `agent/src/touch_guard.cpp` | RAII `TouchGuard` 退出/异常/急停必然抬手 |
 | 温控与风控熔断 | `core/.../ThermalGuardPolicy.kt` + `RiskPopupCircuitBreaker.kt` | **默认开启的活跃保护**：电池温度达 `42°C` 触发 3× 降载抽帧、`45°C` 暂停冷却（迟滞恢复 `41.5°C` / `40.5°C`）；检测到 `@@PETIT:RISK@@`（异地顶号/人机验证码/账号异常）立即停机熔断 |
-| 推理线程硬上限 | `runner/CpuTopologyProbe.kt` + `agent/src/coastal_ai.cpp` | 读取 `/sys/devices/system/cpu/` 推算真实总核数，强制 ORT 线程 `<= max(1, floor(realCores * 20%))`，上限为 1 核时禁止双模型并发 |
+| 推理线程硬上限 | `runner/CpuTopologyProbe.kt` + `agent/src/coastal_ai.cpp` | 读取 `/sys/devices/system/cpu/` 推算真实总核数，强制 ORT 线程 `<= max(1, floor(realCores * 50%))`，上限为 1 核时禁止双模型并发 |
 | 蓝图只读门禁 | `agent/src/blueprint/` + `capability/BlueprintTools.kt` | `PetitPlanetBlueprintBuild` 与 `blueprint_dispatch_build` 仅允许只读规划与 `dry_run` 预演；`verified_batch` 实机施工在 B1/B3 标定门禁处 fail-closed 安全拦截（`zero_touch_guaranteed`） |
 | 主屏隔离 | `capability/VirtualDisplayTools.kt` + `overlay/FloatingMinimapController.kt` | `VIRTUAL_DISPLAY_CONTROL` 强制锁定 `displayId > 0`，禁止无人值守触控 `Display #0`；`FloatingMinimapController` 透明悬浮小地图硬守卫 `(shizuku\|root) && activeVirtualDisplayId > 0`，`accessibility` 下进程级自动关闭 |
 | UID 隐私保护 | `capability/UidMasker.kt` + `agent/src/radiant_screenshot.cpp` | MCP 截屏默认 `mask_uid=true`；BYOK VLM、焕彩渔获截图（默认）、`RunDiagnosticsSheet`、6 类诊断抓图（`.staging/` 先涂黑再原子落盘）与可选失败截图均遮黑右下角 UID |
@@ -196,7 +196,7 @@ C++ `island_cache` 与 Kotlin `IslandMapRepository` 共享同一原子落盘目�
 
 - **已落地（M1–M4 + `v0.3.5` 视觉/推理/诊断/多服全栈升级）**：
   - **M1–M4 视觉热路径、全景建图与统一导航**：`image_match.cpp` 整数 SAT + NEON + `2×` 金字塔与 `scripts/vision_benchmark.py`（`0 FP` 门禁）；`flat_grid` 最大放大建图 + BPP 208×144 地形融合 + `NavSession` 统一迁移；双模交互小地图、重构校准面板与单帧四角自校准。
-  - **钓鱼与路线全栈升级**：彻底移除旧 `fish_n_640.onnx`，升级 `fish_det` v6 FP32 + INT8 双精度、设置页精度切换与 `<=20%` 真实 CPU 核数硬上限；落地 Issue `#10` 恒速转镜与 DPI 补偿、`#712` 196 点抛竿扇区与 4 套抛竿策略（含钓后保持持竿）、`#482` 相位对齐背景差分、焕彩截图、3 档海钓疾跑、白线砍树 `#427`、标定铺路 `#470`（7 种路面材质）与独立鱼塘钓鱼 `#473`。
+  - **钓鱼与路线全栈升级**：彻底移除旧 `fish_n_640.onnx`，升级 `fish_det` v6 FP32 + INT8 双精度、设置页精度切换与 `<=50%` 真实 CPU 核数硬上限；落地 Issue `#10` 恒速转镜与 DPI 补偿、`#712` 196 点抛竿扇区与 4 套抛竿策略（含钓后保持持竿）、`#482` 相位对齐背景差分、焕彩截图、3 档海钓疾跑、白线砍树 `#427`、标定铺路 `#470`（7 种路面材质）与独立鱼塘钓鱼 `#473`。
   - **系统观测、多服与蓝图只读底座**：落地 `GameServerPackageResolver`（官服/B 服/国际服/自定义）、前台/虚拟屏迁移、P0/P1 默认关闭预览稳帧、S0.5 6 件脱敏诊断包、6 类涂黑诊断抓图包、`ThermalGuardPolicy` + `RiskPopupCircuitBreaker` 保护、星球蓝图 B0/B1 只读包管理与 `dry_run` 预演，以及 **62 个 MCP 工具 + 6 个只读资源 + 8 项 `--probe`**。
 - **下一步**：
   - **星球蓝图实机标定门禁（B1/B3）**：在补齐真机放置坐标与状态验证门禁前，`verified_batch` 保持只读 fail-closed 拦截。

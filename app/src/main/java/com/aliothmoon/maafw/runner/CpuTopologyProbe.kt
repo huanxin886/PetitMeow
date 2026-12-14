@@ -5,7 +5,7 @@ import java.io.File
 /**
  * 设备真实 CPU 总核数与本地 ORT 推理线程硬上限探测结果。
  *
- * 硬约束：[maxAllowedThreads] 严格满足 `max(1, floor(realCores * 0.20))`，
+ * 硬约束：[maxAllowedThreads] 严格满足 `max(1, floor(realCores * 0.50))`，
  * 与 C++ 侧 `compute_ort_hard_cap(probe_real_cpu_cores())` 保持 100% 数值一致。
  */
 data class CpuInferenceBounds(
@@ -96,10 +96,10 @@ object CpuTopologyProbe {
         return runCatching { fallbackAvailableProcessors() }.getOrDefault(1).coerceAtLeast(1)
     }
 
-    /** 按整数公式 `max(1, (realCores * 20) / 100)` 计算 <=20% 硬上限，避免浮点舍入误差。 */
+    /** 按整数公式 `max(1, (realCores * 50) / 100)` 计算 <=50% 硬上限，避免浮点舍入误差。 */
     fun maxAllowedThreads(realCores: Int): Int {
         val safeCores = realCores.coerceAtLeast(1).toLong()
-        return ((safeCores * 20L) / 100L).toInt().coerceAtLeast(1)
+        return ((safeCores * 50L) / 100L).toInt().coerceAtLeast(1)
     }
 
     /** 将用户配置的线程数规范化：`<= 0` 表示自动取上限（存为 `0`），`> 0` 强制钳位至 `[1, maxAllowed]`。 */
@@ -114,7 +114,7 @@ object CpuTopologyProbe {
         return clampConfiguredThreads(parsed, maxAllowed)
     }
 
-    /** 一次探测真实核数并算出对应 <=20% 硬上限。 */
+    /** 一次探测真实核数并算出对应 <=50% 硬上限。 */
     fun detectBounds(
         sysCpuDir: File = DEFAULT_SYS_CPU_DIR,
         fallbackAvailableProcessors: () -> Int = { Runtime.getRuntime().availableProcessors() },

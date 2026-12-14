@@ -1316,7 +1316,7 @@ bool CoastalAiBundle::load_from_resolver_split(const ResourceResolver& resolver,
 bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& resolver,
                                                       const CoastalAiLoadOptions& opts,
                                                       std::vector<std::string>* diag_warnings) {
-    // 防御性归一化：即使调用方手工构造了超 cap 的 InferenceConfig，仍强制重算 hard_cap 守住 <=20% 红线。
+    // 防御性归一化：即使调用方手工构造了超 cap 的 InferenceConfig，仍强制重算 hard_cap 守住 <=50% 红线。
     const InferenceConfig safe_cfg =
         InferenceConfig::from_cores(opts.inference.real_cpu_cores, opts.inference.configured_threads);
 
