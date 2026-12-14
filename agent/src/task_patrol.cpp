@@ -15,7 +15,9 @@
 #include "petit/coastal/coastal_obstacle_avoidance.hpp"
 #include "petit/coastal_contour.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/line_route.hpp"
 #include "petit/nav/nav_session.hpp"
+#include "petit/pond.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
@@ -760,6 +762,37 @@ bool has_no_stamina_toast(TaskContext& ctx, const ImageView& fv, bool allow_ocr 
     return false;
 }
 
+// 鱼塘严验渔获：仅在目标 ROI 内有高置信渔获关键词且无断线词时认可上鱼，不把无关提示误计为渔获。
+CatchOcrInfo strict_pond_catch(TaskContext& ctx, const ImageView& frame, Rect roi, bool dialogue) {
+    if (frame.empty() || !ctx.ocr || ctx.should_stop()) return {};
+    roi = roi.clamped(frame.width(), frame.height());
+    if (roi.empty()) return {};
+    const auto hits = detail::ocr_roi(ctx, frame, roi);
+    std::vector<OcrHit> verified;
+    std::vector<std::string> texts;
+    for (const auto& hit : hits) {
+        if (is_line_snap_texts({hit.text})) return {};
+        if (!std::isfinite(hit.score) || hit.score < 0.70 || hit.box.w < 8 || hit.box.h < 5 ||
+            hit.box.x < roi.x || hit.box.y < roi.y ||
+            hit.box.w > roi.w || hit.box.h > roi.h ||
+            hit.box.x > roi.right() - hit.box.w || hit.box.y > roi.bottom() - hit.box.h) {
+            continue;
+        }
+        const auto& t = hit.text;
+        if (t.find("钓到") == std::string::npos && t.find("钓上") == std::string::npos &&
+            t.find("捕获") == std::string::npos && t.find("获得") == std::string::npos &&
+            !(dialogue && (t.find("「") != std::string::npos || t.find("《") != std::string::npos))) {
+            continue;
+        }
+        verified.push_back(hit);
+        texts.push_back(t);
+    }
+    CatchOcrInfo info{};
+    info.name = extract_catch_name(verified, roi, true);
+    info.is_radiant = info.name.has_value() && is_radiant_catch_text(texts);
+    return info;
+}
+
 CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                                       const PatrolFishingConfig& cfg,
                                       IlluminantCache& illum_cache,
@@ -769,9 +802,15 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                                       double deadline_s = 1e18,
                                       std::optional<Point> bobber_hint = std::nullopt,
                                       PatrolSessionStats* session_stats = nullptr,
-                                      bool is_gold_shadow = false) {
+                                      bool is_gold_shadow = false,
+                                      bool strict_pond_result = false) {
     if (!ctx.bite || !ctx.frames || !ctx.clock || !ctx.mapper || !ctx.touch) {
         return CastReelOutcome::CaptureFailed;
+    }
+    const auto can_start_pond = [&] { return !ctx.should_stop() && ctx.clock->now_s() < deadline_s; };
+    std::optional<TouchCommandScope> pond_guard;
+    if (strict_pond_result) {
+        pond_guard.emplace(*ctx.touch, can_start_pond);
     }
     constexpr int kSafetyRefineStride = 6;
     const double wait_start = ctx.clock->now_s();
@@ -794,7 +833,13 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             break;
         }
         auto cap = ctx.frames->capture();
-        if (!cap.ok()) {
+        if (strict_pond_result && (!can_start_pond() || ctx.clock->now_s() - wait_start >= cfg.bite_timeout_s)) {
+            if (ctx.clock->now_s() >= deadline_s) duration_expired = true;
+            break;
+        }
+        if (!cap.ok() || (strict_pond_result &&
+                          (cap.value.empty() || cap.value.width() != ctx.mapper->frame_width() ||
+                           cap.value.height() != ctx.mapper->frame_height()))) {
             out.ok = false;
             out.message = "等咬钩期间截屏失败";
             return CastReelOutcome::CaptureFailed;
@@ -866,6 +911,18 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         const double poll_s = base_frame_interval_s(ActivityPhase::WaitBite);
         ctx.clock->sleep_s(std::max(0.02, poll_s));
     }
+    if (strict_pond_result && !can_start_pond()) {
+        // 鱼塘到达截止时间时若鱼线仍在水中（非空闲 HUD），在无外部停止时有界收竿防挂线 ([C-02])。
+        if (!ctx.should_stop() && duration_expired && ctx.hud_probe) {
+            pond_guard.reset();
+            auto fin = ctx.frames->capture();
+            if (fin.ok() && !fin.value.empty() && !ctx.hud_probe->is_idle_hud(fin.value.view(), *ctx.mapper)) {
+                const Point cp = ctx.mapper->point("cast_button");
+                if (ctx.touch->click(cp.x, cp.y)) ctx.clock->sleep_s(0.45);
+            }
+        }
+        return CastReelOutcome::Stopped;
+    }
     PETIT_IF_DEBUG(const double dbg_bite_wait_ms = (ctx.clock->now_s() - wait_start) * 1000.0;);
 
     ReelResult rr{};
@@ -877,12 +934,17 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         PETIT_DBG_LOG(ctx, "[BITE] BiteConfirmed wait_ms=" +
                                std::to_string(static_cast<int>(std::lround(dbg_bite_wait_ms))));
         FixedFishingConfig fcfg{};
-        fcfg.reel_timeout_s = cfg.reel_timeout_s;
+        fcfg.reel_timeout_s = strict_pond_result
+                                  ? std::min(cfg.reel_timeout_s, std::max(0.0, deadline_s - ctx.clock->now_s()))
+                                  : cfg.reel_timeout_s;
         fcfg.gentle_redline = cfg.gentle_redline;
-        fcfg.ocr_catch_name = cfg.ocr_catch_name;
+        fcfg.ocr_catch_name = cfg.ocr_catch_name || strict_pond_result;
         fcfg.cast_strategy = cfg.cast_strategy;
         rr = run_reel_loop(ctx, fcfg, illum_cache);
         out.red_events += rr.red_events;
+        if (strict_pond_result && !can_start_pond()) {
+            return CastReelOutcome::Stopped;
+        }
         if (rr.outcome != ReelOutcome::Caught && rr.outcome != ReelOutcome::NewCatch) {
             if (rr.outcome == ReelOutcome::Timeout) {
                 if (session_stats != nullptr) {
@@ -898,13 +960,15 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             }
             return CastReelOutcome::Stopped;
         }
-    } else if (duration_expired) {
-        detail::emit_info(ctx, "等待咬钩期间达到巡海/自定义时长上限，收竿安全收尾");
-        const Point cp = ctx.mapper->point("cast_button");
-        (void)ctx.touch->click(cp.x, cp.y);
-        ctx.clock->sleep_s(0.6);
-        return CastReelOutcome::Stopped;
-    } else {
+    } else if (!strict_pond_result) {
+        // 根治 [C-02]：100% 完整保留海岸/河钓/街市钓的到时安全收竿与等咬超时直接点按收竿，绝不跨模式调用鱼塘浮漂校验。
+        if (duration_expired) {
+            detail::emit_info(ctx, "等待咬钩期间达到巡海/自定义时长上限，收竿安全收尾");
+            const Point cp = ctx.mapper->point("cast_button");
+            (void)ctx.touch->click(cp.x, cp.y);
+            ctx.clock->sleep_s(0.6);
+            return CastReelOutcome::Stopped;
+        }
         if (session_stats != nullptr) {
             ++session_stats->timeouts;
         }
@@ -913,11 +977,86 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         (void)ctx.touch->click(cp.x, cp.y);
         ctx.clock->sleep_s(0.6);
         return CastReelOutcome::Miss;
+    } else {
+        // 仅鱼塘严格模式（strict_pond_result == true）：优先双帧复核活动浮漂，若仍处非空闲 HUD 也有界收竿防挂线。
+        if (session_stats != nullptr) {
+            ++session_stats->timeouts;
+        }
+        bool active_float = false;
+        bool non_idle_hud = false;
+        if (ctx.hud_probe && can_start_pond() && ctx.clock->now_s() + 0.70 < deadline_s) {
+            auto frame_ok = [&](const Image& f) {
+                return can_start_pond() && !f.empty() && f.width() == ctx.mapper->frame_width() &&
+                       f.height() == ctx.mapper->frame_height();
+            };
+            auto first = ctx.frames->capture();
+            if (first.ok() && frame_ok(first.value)) {
+                const bool first_non_idle = !ctx.hud_probe->is_idle_hud(first.value.view(), *ctx.mapper);
+                const bool first_float =
+                    first_non_idle && bobber_hint.has_value() &&
+                    detail::active_pond_float(ctx, first.value.view(), *bobber_hint);
+                ctx.clock->sleep_s(0.07);
+                if (!can_start_pond()) return CastReelOutcome::Stopped;
+                auto second = ctx.frames->capture();
+                if (second.ok() && frame_ok(second.value)) {
+                    const bool second_non_idle = !ctx.hud_probe->is_idle_hud(second.value.view(), *ctx.mapper);
+                    non_idle_hud = first_non_idle && second_non_idle;
+                    active_float = first_float && second_non_idle && bobber_hint.has_value() &&
+                                   detail::active_pond_float(ctx, second.value.view(), *bobber_hint) &&
+                                   route_frame_changed(first.value.view(), second.value.view());
+                }
+            }
+        }
+        if (!can_start_pond()) return CastReelOutcome::Stopped;
+        if ((active_float || non_idle_hud) && ctx.clock->now_s() + 0.60 < deadline_s) {
+            const Point cp = ctx.mapper->point("cast_button");
+            if (ctx.touch->click(cp.x, cp.y)) ctx.clock->sleep_s(0.6);
+            detail::emit_warn(ctx, active_float ? "等咬超时，已复核活动浮漂后收竿"
+                                                : "等咬超时且界面仍处于持线态，执行有界安全收竿");
+        } else {
+            detail::emit_warn(ctx, "等咬超时，当前已处于空闲界面，无需补点收竿");
+        }
+        return CastReelOutcome::Miss;
     }
 
     std::optional<std::string> fish_name;
     bool caught_radiant = false;
-    if (rr.outcome == ReelOutcome::NewCatch) {
+    if (strict_pond_result) {
+        const bool dialogue = (rr.outcome == ReelOutcome::NewCatch);
+        const ImageView frame = dialogue ? rr.dialogue_frame.view() : rr.end_frame.view();
+        if (detail::is_line_snap_in_frame(ctx, frame)) {
+            if (session_stats != nullptr) ++session_stats->escaped;
+            detail::emit_warn(ctx, "鱼塘收线结束帧检测到断线/脱钩提示，不计入钓获条数");
+            return CastReelOutcome::Escaped;
+        }
+        CatchOcrInfo verified{};
+        if (dialogue) {
+            verified = strict_pond_catch(ctx, frame, ctx.mapper->bottom_anchored_roi("dialogue_text", 4), true);
+        } else {
+            const auto roi = ctx.mapper->roi("catch_toast");
+            for (const auto& tf : rr.catch_toast_frames) {
+                if (tf.empty() || !can_start_pond()) continue;
+                verified = strict_pond_catch(ctx, tf.img.view(), roi_in_crop(roi, tf.origin), false);
+                if (verified.name) break;
+            }
+            if (!verified.name && can_start_pond()) {
+                verified = strict_pond_catch(ctx, frame, roi, false);
+            }
+        }
+        if (!can_start_pond()) return CastReelOutcome::Stopped;
+        if (!verified.name) {
+            detail::emit_warn(ctx, "鱼塘未识别到可信的渔获提示，不计数也不关闭弹窗");
+            return CastReelOutcome::Miss;
+        }
+        if (cfg.ocr_catch_name) fish_name = verified.name;
+        caught_radiant = verified.is_radiant;
+        ++out.total_catches;
+        if (dialogue) {
+            ++out.new_catches;
+            const auto cont = ctx.mapper->point("dialogue_continue");
+            if (can_start_pond()) (void)ctx.touch->click(cont.x, cont.y);
+        }
+    } else if (rr.outcome == ReelOutcome::NewCatch) {
         ++out.total_catches;
         ++out.new_catches;
         if (cfg.ocr_catch_name && !rr.dialogue_frame.empty()) {
@@ -1053,7 +1192,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         }
         ++out.total_catches;
     }
-    if (fish_name.has_value()) {
+    if (fish_name.has_value() && (cfg.ocr_catch_name || !strict_pond_result)) {
         out.harvest_counts[*fish_name] += 1;
     }
     if (caught_radiant) {
@@ -9226,6 +9365,35 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
     }
     session_guard.finish(ctx.should_stop() ? "stopped" : ((!res.ok || session_interrupted) ? "interrupted" : "completed"));
     return res;
+}
+
+detail::PondReelOutcome detail::reel_pond_cast(TaskContext& ctx,
+                                               const PatrolFishingConfig& cfg,
+                                               IlluminantCache& illuminant,
+                                               PatrolFishingResult& result,
+                                               double& last_call_check_s,
+                                               double deadline,
+                                               Point bobber,
+                                               bool gold,
+                                               const std::string& session_id,
+                                               double session_start_s,
+                                               int& escaped,
+                                               int& timeouts) {
+    PatrolSessionStats stats{"PetitInlandLakeFishing", "pond", session_id, session_start_s, escaped, timeouts};
+    const auto outcome = run_one_bite_and_reel(ctx, cfg, illuminant, result, last_call_check_s,
+                                               nullptr, deadline, bobber, &stats, gold, true);
+    escaped = stats.escaped;
+    timeouts = stats.timeouts;
+    switch (outcome) {
+    case CastReelOutcome::Caught: return PondReelOutcome::Caught;
+    case CastReelOutcome::StaminaExhausted: return PondReelOutcome::Stamina;
+    case CastReelOutcome::Stopped: return PondReelOutcome::Stopped;
+    case CastReelOutcome::CaptureFailed: return PondReelOutcome::CaptureFailed;
+    case CastReelOutcome::Miss:
+    case CastReelOutcome::Escaped:
+    case CastReelOutcome::CastRejected: return PondReelOutcome::Miss;
+    }
+    return PondReelOutcome::CaptureFailed;
 }
 
 } // namespace petit

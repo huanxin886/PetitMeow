@@ -2130,4 +2130,5 @@
     <string name="tasks_detail_blueprint_title">管理 / 上传蓝图包</string>
     <string name="tasks_detail_blueprint_desc">导入 JSON / ZIP 蓝图包、查看 AI·MCP 生成的方案、切换当前激活包并查看 8 态差分预演。</string>
     <string name="map_action_blueprint_packs">管理 / 上传蓝图包</string>
+    <string name="fishing_stats_mode_pond">鱼塘钓鱼</string>
 </resources>

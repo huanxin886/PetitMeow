@@ -69,7 +69,8 @@ data class MxuSkipped(
  * MXU 配置 → FwApp 配置
  *
  * 选项值照 MXU 加载时的清洗规则来（src/stores/appStore.ts importConfig）：PI 里没有的选项、没有的 case、
- * 类型对不上的值都丢掉，没值的走默认。和 FwApp 自己的导入不同——那边的值本来就是 FwApp 写的，原样保留
+ * 普通选项类型不符时丢弃并按默认；路线安全选项保留显式坏值的标记，让手动和定时计划都要求重选。
+ * FwApp 自己导出的值则原样保留。
  *
  * MXU 的资源、控制器选项存在每个任务的 optionValues 里，FwApp 按资源、控制器分桶；取第一个出现的值
  */
@@ -113,6 +114,19 @@ internal class MxuConfigMapper(
                         val values = LinkedHashMap<String, OptionValue>()
                         mxuTask.optionValues.forEach { (optionName, raw) ->
                             when (optionName) {
+                                protectedRouteChoice(task.entry) -> {
+                                    // 区分显式无效值与缺失：占位对象不携带原文本，用户重选有效项即可覆盖。
+                                    val selection = (MxuOptionValue.parse(raw) as? MxuOptionValue.Select)?.caseName
+                                    val cases = (definition.options[optionName] as? OptionDefinition.Choice)?.cases.orEmpty()
+                                    values[optionName] = if (optionName in taskOptions && selection != null &&
+                                        cases.any { it.name == selection }
+                                    ) {
+                                        OptionValue.SingleCase(selection)
+                                    } else {
+                                        droppedOptions++
+                                        INVALID_ROUTE_CHOICE
+                                    }
+                                }
                                 in taskOptions -> convert(optionName, raw)?.let { values[optionName] = it }
                                 in resourceOptionNames -> if (resourceBucket != null) {
                                     convert(optionName, raw)?.let {
@@ -240,6 +254,14 @@ internal class MxuConfigMapper(
         /** 与 MXU src/utils/optionHelpers.ts 的 switch 对照表一致 */
         val YES_CASES = setOf("Yes", "yes", "Y", "y")
         val NO_CASES = setOf("No", "no", "N", "n")
+
+        val INVALID_ROUTE_CHOICE = OptionValue.Inputs(emptyMap())
+
+        fun protectedRouteChoice(entry: String): String? = when (entry) {
+            "PetitAutoWoodcutting" -> "Wood_SpeciesMode"
+            "PetitInlandLakeFishing" -> "PondFish_RouteMaterial"
+            else -> null
+        }
 
         val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("H:mm")
     }

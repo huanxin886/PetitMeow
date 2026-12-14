@@ -83,6 +83,7 @@ class TaskWorkspaceLayoutTest {
             sampleTask("t2", "DailyCheckIn", enabled = false),
             sampleTask("t3", "PetitAutoWoodcutting"),
             sampleTask("t4", "CustomOrphanTask"),
+            sampleTask("t5", "PetitIslandMapUpdate"),
         )
 
         val lookup = resolveTaskGroupLookup(
@@ -103,8 +104,11 @@ class TaskWorkspaceLayoutTest {
         assertEquals("Daily Routine", lookup.getValue("DailyCheckIn").label)
 
         // Map editor tasks fall back to mapping group even when absent from catalog
-        assertEquals(GROUP_KEY_MAPPING, lookup.getValue("PetitAutoWoodcutting").key)
-        assertEquals("Island Mapping", lookup.getValue("PetitAutoWoodcutting").label)
+        assertEquals(GROUP_KEY_MAPPING, lookup.getValue("PetitIslandMapUpdate").key)
+        assertEquals(GROUP_KEY_ASSIST, lookup.getValue("PetitAutoWoodcutting").key)
+        assertFalse("PetitAutoWoodcutting" in MAP_EDITOR_TASK_NAMES)
+        assertEquals("Island Mapping", lookup.getValue("PetitIslandMapUpdate").label)
+        assertEquals("Assist", lookup.getValue("PetitAutoWoodcutting").label)
         assertFalse(lookup.getValue("PetitAutoWoodcutting").isUngrouped)
 
         // Unknown tasks fall back to ungrouped metadata

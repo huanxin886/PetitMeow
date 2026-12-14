@@ -67,9 +67,9 @@ struct IslandMapInitConfig {
     // BPP 游戏缓存地形融合（BTID 7 层 + NVDB，208x144 / 0.6m）。
     bool use_game_cache_terrain = true;
     // 地形来源档位：
-    //   "a_plus_b" 截图扫图 + 缓存地形（寻路 + 砍树 + 小地图）
+    //   "a_plus_b" 截图扫图 + 缓存地形（寻路 + 树木图层 + 小地图）
     //   "a_only"   仅截图扫图（PR #54 区域负荷最大缩放逐格拼接）
-    //   "b_only"   仅缓存地形（只能寻路，不能砍树）
+    //   "b_only"   仅缓存地形（仅地形，无树木图层）
     //   "original" 旧视觉 voxel 检测兜底
     std::string terrain_source = "a_plus_b";
     std::filesystem::path game_cache_root;
@@ -108,25 +108,20 @@ struct IslandMapUpdateConfig {
 };
 
 struct AutoWoodcuttingConfig {
+    // 兼容解析旧计划中的遗留字段；白线砍树本身不附着 NavSession，也不读写岛屿进度缓存。
     std::filesystem::path pi_root;
-    std::string island_id;             // 空则开图指纹自动识别
-    std::string species_mode = "all";  // "all"|"plain_only"|"fruit_only"|"shake_then_chop"|"shake_only"
+    std::string island_id;
+    std::string package;
+    std::string species_mode = "all";  // "all" | "shake_then_chop"（其余旧模式明确报错拦截）
     int max_trees = 0;                 // 0 = 不限
     int hits_per_tree = 3;             // [1, 8]
-    int targets_per_reprobe = 7;       // [3, 15]
-    double sigma_reprobe_thresh = 1.6; // tiles
-    bool auto_init_if_missing = true;
-    bool auto_update_on_low_ncc = false;
-    double low_ncc_warn_thresh = 0.72;
-    double match_ncc_thresh = 0.78;
     bool auto_eat = true;
-    bool reset_daily_progress = false;
-    bool assume_min_zoom = false;
-    double manual_zoom_grace_s = 8.0;
     double nav_timeout_per_tree_s = 45.0;
     double max_total_minutes = 60.0;
     std::int64_t now_epoch_sec_override = 0; // 仅测试注入，0 使用系统当前 epoch
-    std::string package;                     // 可选客户端包名，自动建图/更新时透传给 BPP 缓存读取
+    int sunrise = 420;                       // UTC+8 日出分钟（默认 07:00）
+    int sunset = 960;                        // UTC+8 日落分钟（默认 16:00）
+    bool valid = true;
 
     static AutoWoodcuttingConfig from_json(std::string_view json_text);
 };

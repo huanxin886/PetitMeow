@@ -1,0 +1,256 @@
+#include "test_framework.hpp"
+
+#include <cmath>
+#include <iostream>
+#include <utility>
+
+#include "petit/line_route.hpp"
+
+namespace {
+using namespace petit;
+
+constexpr double kUp = -1.5707963267948966;
+
+Image paint_road(int width = 1280, int height = 720, bool night = false) {
+    Image f(width, height, 3);
+    f.fill_bgr(night ? 68 : 55, night ? 108 : 168, night ? 60 : 72);
+    const int x = width / 2;
+    const int u = height / 18;
+    // 白天棕土 (H=14, S=172, V=132)，夜晚暗灰土 (V=46, S=30)
+    f.fill_rect_bgr({x - u, 0, u * 2, height},
+                    night ? 40 : 43, night ? 43 : 85, night ? 46 : 132);
+    // 白天纯白线 (V=232)，夜晚淡蓝白线 (H=104, S=115, V=188) 对齐上游 #427
+    f.fill_rect_bgr({x - u / 10, 0, u / 5, height},
+                    night ? 188 : 232, night ? 148 : 232, night ? 103 : 232);
+    return f;
+}
+
+PETIT_TEST(LineFollowDayNightWideAndStation) {
+    for (auto [w, h] : {Size{1280, 720}, Size{1920, 1080}, Size{1600, 720}}) {
+        const CoordMapper map(w, h);
+        for (bool night : {false, true}) {
+            auto f = paint_road(w, h, night);
+            const Point p = route_feet(map);
+            const int minute = night ? 1260 : 720; // 21:00 夜 / 12:00 午
+            const auto obs = observe_route(f.view(), map, kUp, "white_line", {}, minute);
+            EXPECT_EQ(obs.status, RouteStatus::Follow);
+            EXPECT_NEAR(obs.angle, kUp, 0.12);
+            EXPECT_EQ(obs.station_side, 0);
+
+            const int u = h / 18;
+            // 白天原沙土砖 (H=18, S=112, V=220)，夜晚淡灰沙土砖 (V=138, S=18)
+            f.fill_rect_bgr({p.x + u, p.y - u, u * 2, u * 2},
+                            night ? 128 : 123, night ? 133 : 180, night ? 138 : 220);
+            const auto station = observe_route(f.view(), map, kUp, "white_line", {}, minute);
+            EXPECT_EQ(station.status, RouteStatus::Follow);
+            EXPECT_EQ(station.station_side, 1);
+
+            // 左右双侧均有沙土砖 -> Ambiguous（砍树开启站点检测时）
+            f.fill_rect_bgr({p.x - u * 3, p.y - u, u * 2, u * 2},
+                            night ? 128 : 123, night ? 133 : 180, night ? 138 : 220);
+            EXPECT_EQ(observe_route(f.view(), map, kUp, "white_line", {}, minute).status,
+                      RouteStatus::Ambiguous);
+            EXPECT_EQ(observe_route(f.view(), map, kUp, "white_line", {}, minute, 420, 960, false).status,
+                      RouteStatus::Follow);
+        }
+    }
+}
+
+PETIT_TEST(LinePR473Afternoon1632PeakSandAndDuskStoneStripRejection) {
+    const CoordMapper map(1280, 720);
+    const Point feet = route_feet(map);
+    const int u = 40;
+
+    // 1. PR #473: 16:32 夕阳高饱和沙土砖（H=15, S=178, V=160；超出正午 S<=155，命中 16.55 峰值 S<=192）
+    {
+        auto f = paint_road(1280, 720, false);
+        // 16:32 夕阳实测土路 S≈208 (BGR 26, 76, 140)
+        f.fill_rect_bgr({600, 0, 80, 720}, 26, 76, 140);
+        f.fill_rect_bgr({636, 0, 8, 720}, 232, 232, 232);
+        f.fill_rect_bgr({feet.x + u, feet.y - u, 80, 72}, 48, 104, 160);
+        const auto at_noon = observe_route(f.view(), map, kUp, "white_line", {}, 12 * 60);
+        EXPECT_EQ(at_noon.station_side, 0);
+        const auto at_1632 = observe_route(f.view(), map, kUp, "white_line", {}, 16 * 60 + 32);
+        EXPECT_EQ(at_1632.status, RouteStatus::Follow);
+        EXPECT_EQ(at_1632.station_side, 1);
+    }
+
+    // 2. PR #473: 黄昏 17:18 石板路暗条窄条（30×76 px，仅靠灰粉比率命中而非窗口）必须过滤，不误认成砍树站点
+    {
+        Image f(1280, 720, 3);
+        f.fill_bgr(45, 90, 50);
+        // 黄昏土路 (S=120, V=72 -> BGR 38, 46, 72) + 淡蓝白线 (H=112, S=75, V=145 -> BGR 145, 114, 102, tophat=73>=60)
+        f.fill_rect_bgr({600, 0, 80, 720}, 38, 46, 72);
+        f.fill_rect_bgr({636, 0, 8, 720}, 145, 114, 102);
+        // 窄长石板路暗条：30×76 px（bw=30 <= 40, bh/bw=2.53 >= 1.75），颜色灰粉 H=10, S=68, V=90
+        f.fill_rect_bgr({feet.x + 56, feet.y - 38, 30, 76}, 66, 74, 90);
+        const auto dusk_strip = observe_route(f.view(), map, kUp, "white_line", {}, 17 * 60 + 18);
+        EXPECT_EQ(dusk_strip.status, RouteStatus::Follow);
+        EXPECT_EQ(dusk_strip.station_side, 0);
+
+        // 换成真正宽方黄昏红粉沙土砖（76×70 px，命中 SAND_DUSK 窗口 H=8, S=104, V=112 -> BGR 66, 79, 112）
+        f.fill_rect_bgr({feet.x + 48, feet.y - 35, 76, 70}, 66, 79, 112);
+        const auto dusk_sand = observe_route(f.view(), map, kUp, "white_line", {}, 17 * 60 + 18);
+        EXPECT_EQ(dusk_sand.status, RouteStatus::Follow);
+        EXPECT_EQ(dusk_sand.station_side, 1);
+    }
+
+    // 3. 夜间冷灰广场/石砖（H=124, S=34, V=130 -> BGR 130, 113, 116）必须被冷色过滤拒掉
+    {
+        auto f = paint_road(1280, 720, true);
+        f.fill_rect_bgr({feet.x + u, feet.y - u, 80, 72}, 130, 113, 116);
+        const auto cool_plaza = observe_route(f.view(), map, kUp, "white_line", {}, 21 * 60);
+        EXPECT_EQ(cool_plaza.status, RouteStatus::Follow);
+        EXPECT_EQ(cool_plaza.station_side, 0);
+    }
+}
+
+PETIT_TEST(LineSaturated360RingReturnsAmbiguousNeverFollowH03) {
+    // [H-03] 必增回归单测：48 扇区满载（360° 全圆环白线）在 1.92 < |heading| <= 2.22 危险区必返 Ambiguous
+    const CoordMapper map(1280, 720);
+    const Point feet = route_feet(map);
+    Image f(1280, 720, 3);
+    f.fill_bgr(55, 168, 72);
+    // 以脚下为中心铺大土盘 + 半径 49px 完整闭环白线（外加径向连线连到脚下），确保 48 扇区全部被占满
+    f.fill_rect_bgr({feet.x - 160, feet.y - 160, 320, 320}, 43, 85, 132);
+    for (int y = feet.y - 115; y <= feet.y + 115; ++y) {
+        for (int x = feet.x - 115; x <= feet.x + 115; ++x) {
+            const double r = std::hypot(x - feet.x, y - feet.y);
+            const bool ring_near = (r >= 44.0 && r <= 54.0);
+            const bool spokes = (std::abs(x - feet.x) <= 3 || std::abs(y - feet.y) <= 3) && r <= 54.0;
+            if (ring_near || spokes) {
+                f.set_bgr(x, y, 236, 236, 236);
+            }
+        }
+    }
+    for (double dangerous_heading : {2.0, -2.0, 2.15, -2.15, 0.0, kUp}) {
+        const auto obs = observe_route(f.view(), map, dangerous_heading, "white_line", {}, 720, 420, 960, false);
+        EXPECT_EQ(obs.status, RouteStatus::Ambiguous);
+    }
+}
+
+PETIT_TEST(LineReturningOffCenterSuppressesStationAmbiguityH08) {
+    // [H-08] 必增回归单测：returning = true 且偏离路线中心 > 22*scale 时屏蔽 find_station，不因两侧沙土误报 Ambiguous
+    const CoordMapper map(1280, 720);
+    const Point feet = route_feet(map);
+    Image f(1280, 720, 3);
+    f.fill_bgr(55, 168, 72);
+    // 路中心在脚下左侧 44px（> 22*scale）
+    const int road_x = feet.x - 44;
+    f.fill_rect_bgr({road_x - 40, 0, 80, 720}, 43, 85, 132);
+    f.fill_rect_bgr({road_x - 4, 0, 8, 720}, 232, 232, 232);
+    // 脚下左右两侧均放沙土砖
+    f.fill_rect_bgr({feet.x + 48, feet.y - 36, 76, 72}, 123, 180, 220);
+    f.fill_rect_bgr({feet.x - 130, feet.y - 36, 76, 72}, 123, 180, 220);
+
+    const auto off_center = observe_route(f.view(), map, kUp, "white_line", {}, 720, 420, 960, true, true);
+    EXPECT_EQ(off_center.status, RouteStatus::Follow);
+    EXPECT_TRUE(off_center.bend);
+    EXPECT_EQ(off_center.station_side, 0);
+}
+
+PETIT_TEST(LineTophatRejectsWideWhiteFurnitureAndPavingMismatch) {
+    const CoordMapper map;
+    auto f = paint_road();
+    auto g = f.clone();
+    EXPECT_FALSE(route_frame_changed(f.view(), g.view()));
+    g.fill_rect_bgr({10, 20, 65, 37}, 0, 0, 0);
+    EXPECT_FALSE(route_frame_changed(f.view(), g.view()));
+    // 大块白色家具/广场（宽 290 >> 41px 顶帽核）被顶帽彻底过滤
+    g.fill_rect_bgr({500, 180, 290, 470}, 236, 230, 228);
+    EXPECT_TRUE(route_frame_changed(f.view(), g.view()));
+    EXPECT_EQ(observe_route(g.view(), map, kUp).status, RouteStatus::Lost);
+    // 纯草地上的白条（无两侧土路夹道）被过滤
+    g.fill_rect_bgr({500, 180, 290, 470}, 55, 168, 72);
+    g.fill_rect_bgr({636, 180, 8, 470}, 230, 230, 230);
+    EXPECT_EQ(observe_route(g.view(), map, kUp).status, RouteStatus::Lost);
+    // 柏油路面：white_line 拒绝，urban_asphalt 接受
+    g.fill_rect_bgr({600, 180, 80, 470}, 86, 84, 82);
+    EXPECT_EQ(observe_route(g.view(), map, kUp).status, RouteStatus::Lost);
+    EXPECT_EQ(observe_route(g.view(), map, kUp, "urban_asphalt").status, RouteStatus::Follow);
+    EXPECT_EQ(observe_route(g.view(), map, kUp, "custom", "1-99,3-256,0-9").status, RouteStatus::Lost);
+    EXPECT_EQ(observe_route(f.view(), CoordMapper(1920, 1080), kUp).status, RouteStatus::Lost);
+}
+
+PETIT_TEST(LineCornerMirrorForkAndOpenEnd) {
+    const CoordMapper map;
+    for (int side : {-1, 1}) {
+        auto f = paint_road();
+        f.fill_rect_bgr({600, 0, 80, 405}, 55, 168, 72);
+        f.fill_rect_bgr({side < 0 ? 410 : 600, 365, 270, 80}, 43, 85, 132);
+        f.fill_rect_bgr({636, 405, 8, 60}, 232, 232, 232);
+        f.fill_rect_bgr({side < 0 ? 410 : 640, 401, 230, 8}, 232, 232, 232);
+        const auto bend = observe_route(f.view(), map, kUp);
+        EXPECT_EQ(bend.status, RouteStatus::Follow);
+        EXPECT_TRUE(bend.bend);
+        EXPECT_TRUE(std::cos(bend.angle) * side > 0.65);
+    }
+    auto f = paint_road();
+    f.fill_rect_bgr({680, 327, 195, 80}, 43, 85, 132);
+    f.fill_rect_bgr({640, 363, 230, 8}, 232, 232, 232);
+    EXPECT_EQ(observe_route(f.view(), map, kUp).status, RouteStatus::Ambiguous);
+    f = paint_road();
+    f.fill_rect_bgr({600, 0, 80, 413}, 55, 168, 72);
+    EXPECT_EQ(observe_route(f.view(), map, kUp).status, RouteStatus::End);
+}
+
+PETIT_TEST(LineFollowCornerAcrossConsecutiveFrames) {
+    for (const auto size : {Size{1280, 720}, Size{1920, 1080}}) {
+        const CoordMapper map(size.width, size.height);
+        const Point feet = route_feet(map);
+        const auto pixel = [&](int x) { return static_cast<int>(std::lround(x * size.height / 720.0)); };
+        const auto drawn = [&](int side, int dx, int dy, bool z) {
+            Image f(size.width, size.height, 3);
+            f.fill_bgr(55, 168, 72);
+            const int x = feet.x - pixel(side * dx);
+            const int y = feet.y - pixel(15 + dy);
+            const int x2 = x + pixel(side * 154);
+            const auto arm = [&](Rect r) { f.fill_rect_bgr(r, 43, 85, 132); };
+            const auto stripe = [&](Rect r) { f.fill_rect_bgr(r, 232, 232, 232); };
+            const int left = std::min(x, x2);
+            const int middle = z ? std::abs(x2 - x) : pixel(330);
+            arm({x - pixel(40), y, pixel(80), f.height() - y});
+            arm({side < 0 && !z ? x - middle : left, y - pixel(40), middle + pixel(40), pixel(80)});
+            if (z) arm({x2 - pixel(40), 0, pixel(80), y + pixel(4)});
+            stripe({x - pixel(4), y, pixel(8), f.height() - y});
+            stripe({side < 0 && !z ? x - middle : left, y - pixel(4), middle + pixel(4), pixel(8)});
+            if (z) stripe({x2 - pixel(4), 0, pixel(8), y});
+            return f;
+        };
+        for (const int side : {-1, 1}) {
+            for (const int step : {12, 24, 36}) {
+                for (const bool z : {false, true}) {
+                    double heading = kUp;
+                    for (int x = 0; x <= (z ? 150 : 108); x += step) {
+                        const auto f = drawn(side, x, x ? -7 : 0, z);
+                        const auto route = observe_route(f.view(), map, heading);
+                        EXPECT_EQ(route.status, RouteStatus::Follow);
+                        if (!z || x < 102) EXPECT_TRUE(std::cos(route.angle) * side > 0.65);
+                        heading = route.heading;
+                    }
+                }
+            }
+        }
+    }
+}
+
+PETIT_TEST(PavingDirectionDoesNotHideStraightRoadBelowFeet) {
+    for (const auto size : {Size{1280, 720}, Size{1920, 1080}, Size{1600, 720}}) {
+        const CoordMapper map(size.width, size.height);
+        const Point feet = route_feet(map);
+        for (const int width : {76, 115, 160}) {
+            Image f(size.width, size.height, 3);
+            f.fill_bgr(55, 168, 72);
+            const int wide = width * size.height / 720;
+            f.fill_rect_bgr({feet.x - wide / 2, 0, wide, size.height}, 86, 84, 82);
+            for (const double heading : {kUp, -kUp}) {
+                const auto step = observe_route(f.view(), map, heading, "urban_asphalt", {}, 720, 420, 960, false);
+                EXPECT_EQ(step.status, RouteStatus::Follow);
+                EXPECT_FALSE(step.bend);
+                EXPECT_NEAR(step.heading, heading, 0.12);
+            }
+        }
+    }
+}
+
+} // namespace

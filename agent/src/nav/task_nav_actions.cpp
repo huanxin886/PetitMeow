@@ -806,7 +806,7 @@ bool write_terrain_only_fallback(TaskContext& ctx,
     }
     petit::detail::emit_warn(
         ctx, "视觉重建失败，已降级为 B（terrain_only）：仅产出 grid.bin + bpp_terrain.json，"
-             "可寻路但禁止砍树；" + bpp_source_summary(probe) + "；原因=" +
+             "可寻路，不含树木视觉数据；" + bpp_source_summary(probe) + "；原因=" +
                  std::string(reason));
     return true;
 }
@@ -1060,43 +1060,37 @@ IslandMapUpdateConfig IslandMapUpdateConfig::from_json(std::string_view json_tex
 AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_text) {
     AutoWoodcuttingConfig c{};
     auto parsed = parse_json(json_text);
-    if (!parsed.ok() || !parsed.value.is_object()) return c;
+    if (!parsed.ok() || !parsed.value.is_object()) {
+        c.valid = false;
+        return c;
+    }
     const auto& o = parsed.value;
     if (const auto* f = o.find("pi_root"); f && f->is_string()) c.pi_root = f->as_string();
     if (const auto* f = o.find("island_id"); f && f->is_string()) c.island_id = f->as_string();
-    if (const auto* f = o.find("species_mode"); f && f->is_string()) c.species_mode = f->as_string();
+    if (const auto* f = o.find("species_mode")) c.species_mode = f->as_string_or("");
+    if (const auto* f = o.find("sun_hours")) {
+        const auto text = f->as_string_or("");
+        auto minutes = [&](std::size_t i) -> int {
+            auto digit = [&](std::size_t k) {
+                return i + k < text.size() && text[i + k] >= '0' && text[i + k] <= '9';
+            };
+            if (!digit(0) || !digit(1) || i + 2 >= text.size() || text[i + 2] != ':' ||
+                !digit(3) || !digit(4)) {
+                return -1;
+            }
+            const int h = 10 * (text[i] - '0') + (text[i + 1] - '0');
+            const int m = 10 * (text[i + 3] - '0') + (text[i + 4] - '0');
+            return (h < 24 && m < 60) ? (60 * h + m) : -1;
+        };
+        c.valid = text.size() == 11 && text[5] == '-' &&
+                  (c.sunrise = minutes(0)) >= 0 && (c.sunset = minutes(6)) >= 0 &&
+                  c.sunrise != c.sunset;
+    }
     if (const auto* f = o.find("max_trees")) c.max_trees = std::clamp(f->as_int(c.max_trees), 0, 500);
     if (const auto* f = o.find("hits_per_tree")) {
         c.hits_per_tree = std::clamp(f->as_int(c.hits_per_tree), 1, 8);
     }
-    if (const auto* f = o.find("targets_per_reprobe")) {
-        c.targets_per_reprobe = std::clamp(f->as_int(c.targets_per_reprobe),
-                                           ReprobePolicy::kMinTargetsPerReprobe,
-                                           ReprobePolicy::kMaxTargetsPerReprobe);
-    }
-    if (const auto* f = o.find("sigma_reprobe_thresh")) {
-        c.sigma_reprobe_thresh = std::clamp(f->as_double(c.sigma_reprobe_thresh), 0.4, 6.0);
-    }
-    if (const auto* f = o.find("auto_init_if_missing")) {
-        c.auto_init_if_missing = f->as_bool(c.auto_init_if_missing);
-    }
-    if (const auto* f = o.find("auto_update_on_low_ncc")) {
-        c.auto_update_on_low_ncc = f->as_bool(c.auto_update_on_low_ncc);
-    }
-    if (const auto* f = o.find("low_ncc_warn_thresh")) {
-        c.low_ncc_warn_thresh = std::clamp(f->as_double(c.low_ncc_warn_thresh), 0.2, 0.99);
-    }
-    if (const auto* f = o.find("match_ncc_thresh")) {
-        c.match_ncc_thresh = std::clamp(f->as_double(c.match_ncc_thresh), 0.2, 0.99);
-    }
     if (const auto* f = o.find("auto_eat")) c.auto_eat = f->as_bool(c.auto_eat);
-    if (const auto* f = o.find("reset_daily_progress")) {
-        c.reset_daily_progress = f->as_bool(c.reset_daily_progress);
-    }
-    if (const auto* f = o.find("assume_min_zoom")) c.assume_min_zoom = f->as_bool(c.assume_min_zoom);
-    if (const auto* f = o.find("manual_zoom_grace_s")) {
-        c.manual_zoom_grace_s = std::clamp(f->as_double(c.manual_zoom_grace_s), 0.0, 30.0);
-    }
     if (const auto* f = o.find("nav_timeout_per_tree_s")) {
         c.nav_timeout_per_tree_s = std::clamp(f->as_double(c.nav_timeout_per_tree_s), 5.0, 180.0);
     }

@@ -322,7 +322,7 @@ AimLocalCropMatchResult detect_aim_fish_coarse_to_fine(
     double window_px_720 = 300.0,
     double edge_margin_px_720 = 32.0);
 
-// 闭环浮标瞄准抛竿（v0.2.0 增强：显式回报瞄准中体力耗尽，并支持长按期间局部裁窗/全视野重检鱼影、卡尔曼游速融合与 4 套抛竿策略）。
+// 闭环浮标瞄准抛竿（v0.2.0 增强：显式回报瞄准中体力耗尽，支持长按期间局部裁窗/全视野重检鱼影、卡尔曼游速融合、4 套抛竿策略与可选松手前复核）。
 AimCastOutcome aim_and_cast_reticle_guarded(
     TaskContext& ctx,
     Point target_xy,
@@ -336,7 +336,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     const std::function<std::vector<FishShadow>(const ImageView&)>& live_fish_detect_fn = {},
     std::optional<std::pair<double, double>> initial_fish_velocity = std::nullopt,
     CastStrategy cast_strategy = CastStrategy::V034Classic,
-    const LocalFishDetectFn& local_fish_detect_fn = {});
+    const LocalFishDetectFn& local_fish_detect_fn = {},
+    const std::function<bool(const ImageView&, Point)>& authorize_release = {});
 
 inline constexpr double kReacquireFishRadiusPx720 = 145.0;
 

@@ -204,6 +204,31 @@ object RunPlanBuilder {
                 continue
             }
 
+            // 防止过期的已保存路线配置被静默回退为全部砍伐或错误材质。
+            val routeControl = when (task.entry) {
+                "PetitAutoWoodcutting" -> "Wood_SpeciesMode" to "species_mode"
+                "PetitInlandLakeFishing" -> "PondFish_RouteMaterial" to "route_material"
+                else -> null
+            }
+            if (routeControl != null) {
+                val (modeKey, parameter) = routeControl
+                val savedMode = configured.optionValues[modeKey]
+                val supportedCases = (definition.options[modeKey] as? OptionDefinition.Choice)?.cases.orEmpty()
+                if (savedMode != null &&
+                    (savedMode !is OptionValue.SingleCase || supportedCases.none { it.name == savedMode.case })
+                ) {
+                    diagnostics += runtimeError(
+                        "task:${task.name}",
+                        DiagnosticMessages.invalidInput(
+                            option = modeKey,
+                            input = parameter,
+                            detail = "Choose a listed route option before running this task.",
+                        ),
+                    )
+                    continue
+                }
+            }
+
             val patches = mutableListOf<JsonObject>()
             if (task.pipelineOverride.isNotEmpty()) patches += task.pipelineOverride
             // 协议「Option 覆盖顺序」：task 基础 → global → resource → controller → task option
@@ -631,7 +656,8 @@ object RunPlanBuilder {
                     var valid = true
                     for (field in option.fields) {
                         val raw = inputValues[field.name] ?: field.default
-                        if (!validateInputCandidate(field.pipelineType, field.verify, raw)) {
+                        val customHsvValid = name != "PondFish_CustomHSV" || isValidCustomHsvSpec(raw)
+                        if (!customHsvValid || !validateInputCandidate(field.pipelineType, field.verify, raw)) {
                             diagnostics += runtimeError(
                                 scopeLabel,
                                 DiagnosticMessages.invalidInput(
@@ -758,6 +784,28 @@ object RunPlanBuilder {
                 DiagnosticMessages.booleanConversionFailed(optionName, field.displayValue(raw)),
             )
             null
+        }
+    }
+
+    // 修复 [M-03]：支持组间/逗号/连字符旁空格，允许 H 分量跨 0° 红区回绕（如 166-12），S/V 严格要求下限 <= 上限。
+    internal fun isValidCustomHsvSpec(raw: String): Boolean {
+        if (raw.length > 512) return false
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return false
+        val groups = trimmed.split(';')
+        if (groups.size !in 1..8) return false
+        return groups.all { group ->
+            val parts = group.split(',')
+            if (parts.size != 3) return@all false
+            parts.withIndex().all { (idx, part) ->
+                val bounds = part.split('-')
+                if (bounds.size != 2) return@all false
+                val lower = bounds[0].trim().toIntOrNull() ?: return@all false
+                val upper = bounds[1].trim().toIntOrNull() ?: return@all false
+                val maxLimit = if (idx == 0) 179 else 255
+                if (lower !in 0..maxLimit || upper !in 0..maxLimit) return@all false
+                idx == 0 || lower <= upper
+            }
         }
     }
 

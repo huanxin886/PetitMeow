@@ -2,7 +2,9 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "petit/types.hpp"
@@ -80,6 +82,35 @@ private:
     BackendCapability capability_;
     std::array<bool, kMaxContacts> active_{};
     bool emergency_stopped_ = false;
+};
+
+// 任务局部可嵌套触控发前准入守卫（UP 永远放行，避免任务截止或外部取消后继续下发新触控）。
+class TouchCommandScope {
+public:
+    TouchCommandScope(const TouchGuard& target, std::function<bool()> permitted)
+        : target_(target), permitted_(std::move(permitted)), previous_(active_) {
+        active_ = this;
+    }
+    TouchCommandScope(const TouchCommandScope&) = delete;
+    TouchCommandScope& operator=(const TouchCommandScope&) = delete;
+    ~TouchCommandScope() noexcept { active_ = previous_; }
+
+    static bool permits(const TouchGuard& target) noexcept {
+        for (auto* p = active_; p; p = p->previous_) {
+            try {
+                if (&p->target_ == &target && !p->permitted_()) return false;
+            } catch (...) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+private:
+    const TouchGuard& target_;
+    std::function<bool()> permitted_;
+    const TouchCommandScope* previous_;
+    inline static thread_local const TouchCommandScope* active_ = nullptr;
 };
 
 } // namespace petit

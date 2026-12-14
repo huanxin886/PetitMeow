@@ -155,6 +155,27 @@ class FishingStatsTest {
     }
 
     @Test
+    fun pondModePersistsConfirmedUnnamedCatchAndDoesNotCountAStoppedAttempt() {
+        val dir = File(tempFolder.root, "pond-history")
+        val store = FishingStatsStore(dir)
+        fun emit(body: String) {
+            store.onMetric(parsePetitMetricLine("@@PETIT:METRIC@@ $body")!!)
+        }
+        emit("""{"task":"PetitInlandLakeFishing","mode":"pond","phase":"fish_session_start","session_id":"pond-confirmed"}""")
+        emit("""{"task":"PetitInlandLakeFishing","mode":"pond","phase":"fish_catch","session_id":"pond-confirmed","fish_name":"","catches":1,"casts":2,"duration_s":17}""")
+        emit("""{"task":"PetitInlandLakeFishing","mode":"pond","phase":"fish_session_end","session_id":"pond-confirmed","status":"completed","catches":1,"casts":2,"duration_s":18}""")
+        emit("""{"task":"PetitInlandLakeFishing","mode":"pond","phase":"fish_session_start","session_id":"pond-stopped"}""")
+        emit("""{"task":"PetitInlandLakeFishing","mode":"pond","phase":"fish_session_end","session_id":"pond-stopped","status":"stopped","catches":0,"casts":1,"duration_s":8}""")
+        val stored = FishingStatsStore(dir).state.value
+        assertEquals(1, stored.totalCatches)
+        assertEquals(1, stored.unidentifiedCatches)
+        assertEquals(1, stored.byMode[FishingMode.POND]?.catches)
+        assertEquals(2, stored.byMode[FishingMode.POND]?.sessions)
+        assertNull(stored.byMode[FishingMode.SPOT])
+        assertNull(stored.activeSessionId)
+    }
+
+    @Test
     fun endToEndSessionLifecycleThroughLiveRunMetricsBusAndPersistence() {
         val zone = ZoneId.of("Asia/Shanghai")
         var nowMs = ZonedDateTime.of(2026, 4, 10, 10, 0, 0, 0, zone).toInstant().toEpochMilli()

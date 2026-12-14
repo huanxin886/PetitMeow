@@ -24,6 +24,7 @@ enum class FishingMode(val wire: String) {
     COASTAL("coastal"),
     RIVER("river"),
     BAZAAR_BRIDGE("bazaar_bridge"),
+    POND("pond"),
     SPOT("spot"),
     ASSIST("assist");
 
@@ -32,6 +33,7 @@ enum class FishingMode(val wire: String) {
             "coastal", "coastal_fishing" -> COASTAL
             "river", "river_fishing" -> RIVER
             "bazaar_bridge", "bazaar_bridge_fishing" -> BAZAAR_BRIDGE
+            "pond", "inland_lake_fishing", "petitinlandlakefishing" -> POND
             "spot", "fixed", "fixed_fishing" -> SPOT
             "assist", "auto_reel" -> ASSIST
             else -> SPOT

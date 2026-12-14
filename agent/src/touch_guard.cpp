@@ -80,6 +80,7 @@ bool TouchGuard::down(int contact, int x, int y, int pressure) {
             return false;
         }
     }
+    if (!TouchCommandScope::permits(*this)) return false;
     // 先置位再调用：即便底层 touch_down 内部抛异常，析构/急停也会尝试补发 touch_up。
     active_[static_cast<std::size_t>(contact)] = true;
     if (!backend_.touch_down(contact, x, y, pressure)) {
@@ -93,6 +94,7 @@ bool TouchGuard::move(int contact, int x, int y, int pressure) {
     if (emergency_stopped_ || !valid_contact(contact) || !active_[static_cast<std::size_t>(contact)]) {
         return false;
     }
+    if (!TouchCommandScope::permits(*this)) return false;
     return backend_.touch_move(contact, x, y, pressure);
 }
 
@@ -119,6 +121,7 @@ bool TouchGuard::click(int x, int y, int contact, int pressure) {
             return false;
         }
     }
+    if (!TouchCommandScope::permits(*this)) return false;
     return backend_.click(x, y, contact, pressure);
 }
 
@@ -132,6 +135,7 @@ bool TouchGuard::swipe(int x1, int y1, int x2, int y2, int duration_ms, int cont
         }
     }
     const int safe_dur = std::max(1, duration_ms);
+    if (!TouchCommandScope::permits(*this)) return false;
     return backend_.swipe(x1, y1, x2, y2, safe_dur, contact, pressure);
 }
 

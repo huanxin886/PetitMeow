@@ -90,5 +90,25 @@
       "gentle_redline": true
     },
     "timeout": 28800000
+  },
+  "PetitInlandLakeFishing": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitInlandLakeFishing",
+    "custom_action_param": {
+      "route_material": "white_line",
+      "sun_hours": "07:00-16:00",
+      "max_catches": 20,
+      "patrol_minutes": 15,
+      "cast_strategy": "v034_classic",
+      "target_quality": "all",
+      "bite_timeout_s": 18,
+      "reel_timeout_s": 45,
+      "auto_eat": true,
+      "ocr_catch_name": true,
+      "gentle_redline": true,
+      "use_onnx": true
+    },
+    "timeout": 14400000
   }
 }

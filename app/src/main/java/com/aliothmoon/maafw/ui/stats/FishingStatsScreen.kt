@@ -2177,6 +2177,7 @@ private fun modeLabelRes(mode: FishingMode): Int = when (mode) {
     FishingMode.COASTAL -> R.string.fishing_stats_mode_coastal
     FishingMode.RIVER -> R.string.fishing_stats_mode_river
     FishingMode.BAZAAR_BRIDGE -> R.string.fishing_stats_mode_bazaar_bridge
+    FishingMode.POND -> R.string.fishing_stats_mode_pond
     FishingMode.SPOT -> R.string.fishing_stats_mode_spot
     FishingMode.ASSIST -> R.string.fishing_stats_mode_assist
 }

@@ -18,6 +18,8 @@ import com.aliothmoon.maafw.runner.RunPlanResult
 import io.github.huanxin886.petitmeow.core.pi.PiNormalizedConfigResult
 import io.github.huanxin886.petitmeow.core.pi.PiPipelineDeepMerger
 import java.io.File
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -40,7 +42,9 @@ class GameServerSelectorAndWhitelistTest {
         val def = ready.definition
 
         assertEquals(listOf(GameServerPackageResolver.OPTION_GLOBAL_SERVER), def.globalOptionNames)
-        assertEquals(166, def.options.size)
+        val taskManifest = Json.parseToJsonElement(File(piRoot, "manifest.json").readText())
+            .jsonObject.getValue("tasks").jsonObject
+        assertEquals(taskManifest.getValue("options").jsonPrimitive.int, def.options.size)
         assertTrue("Expected zero Error diagnostics on real interface.json, got ${ready.diagnostics}", ready.diagnostics.none { it.severity.name == "Error" })
 
         val baseNodes = PiPipelineDeepMerger.loadBasePipelineNodes(listOf(File(piRoot, "resource")))
@@ -160,8 +164,8 @@ class GameServerSelectorAndWhitelistTest {
                 .pipelineOverrides.single()["PetitStopApp"]!!.jsonObject["package"]!!.jsonPrimitive.content,
         )
 
-        // 4. 全部 7 套现有预设兼容构建且保留向后兼容 key
-        assertEquals(7, def.templates.size)
+        // 4. 全部 8 套预设兼容构建且保留向后兼容 key
+        assertEquals(8, def.templates.size)
         for (preset in def.templates) {
             val created = ConfigurationResolver.createFromTemplate(def, preset.name)
             assertTrue("Preset ${preset.name} should instantiate cleanly", created != null)

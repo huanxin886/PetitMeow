@@ -44,6 +44,7 @@ object PetitTaskDependencyRegistry {
         "PetitFixedFishing",
         "PetitCoastalFishing",
         "PetitRiverFishing",
+        "PetitInlandLakeFishing",
         "PetitBazaarBridgeFishing",
         "PetitCoastalPickup",
         "PetitExplorationAssist",

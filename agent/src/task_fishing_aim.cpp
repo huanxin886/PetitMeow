@@ -472,7 +472,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     const std::function<std::vector<FishShadow>(const ImageView&)>& live_fish_detect_fn,
     std::optional<std::pair<double, double>> initial_fish_velocity,
     CastStrategy cast_strategy,
-    const LocalFishDetectFn& local_fish_detect_fn) {
+    const LocalFishDetectFn& local_fish_detect_fn,
+    const std::function<bool(const ImageView&, Point)>& authorize_release) {
     AimCastOutcome res{};
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return res;
 
@@ -522,6 +523,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 
     // 无浮标模板时退回稳定蓄力直抛；单指浮标摇杆仅占 contact 0，原生与无障碍模式均可闭环瞄准。
     if (!ctx.vision || !ctx.vision->bobber.has_templates()) {
+        if (authorize_release) return res;
         (void)ctx.touch->down(0, cast_pt.x, cast_pt.y);
         ctx.clock->sleep_s(std::clamp(fallback_hold_s, 0.12, 1.2));
         (void)ctx.touch->up(0);
@@ -536,6 +538,10 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     constexpr double kMaxStickRadius720 = kReticleMaxStickRadius720;
     constexpr double kCancelOffsetY720 = 115.0;
 
+    if (authorize_release && ctx.should_stop()) {
+        res.status = AimCastStatus::Stopped;
+        return res;
+    }
     if (!ctx.touch->down(0, cast_pt.x, cast_pt.y)) return res;
     ctx.clock->sleep_s(std::clamp(fallback_hold_s, 0.18, 0.25));
 
@@ -610,16 +616,23 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             const int mid_y = (cur_ay + cancel_y) / 2;
             (void)ctx.touch->move(0, mid_x, mid_y);
             ctx.clock->sleep_s(0.02);
-            (void)ctx.touch->move(0, cancel_x, cancel_y);
-            cur_ax = cancel_x;
-            cur_ay = cancel_y;
-            ctx.clock->sleep_s(0.20);
+            if (!authorize_release || !ctx.should_stop()) {
+                (void)ctx.touch->move(0, cancel_x, cancel_y);
+                cur_ax = cancel_x;
+                cur_ay = cancel_y;
+                ctx.clock->sleep_s(0.20);
+            }
         }
         if (!ctx.touch->up(0)) {
             ctx.touch->release_all();
         }
         if (!ctx.should_stop()) {
             ctx.clock->sleep_s(0.45);
+            if (authorize_release && ctx.should_stop()) {
+                res.cancelled = true;
+                res.cast_released = false;
+                return;
+            }
             // 实机防护：手游在瞄准取消滑区失效时会直接举竿落水并隐藏工具槽/摇杆，若未回到空闲 HUD 则立即点按收竿。
             if (ctx.frames && ctx.hud_probe) {
                 if (auto after_cap = ctx.frames->capture();
@@ -634,6 +647,35 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     };
 
     auto finish_hit_cast = [&](Point bobber, Image frame) -> AimCastOutcome {
+        if (authorize_release) {
+            auto reject = [&](AimCastStatus status = AimCastStatus::Cancelled) -> AimCastOutcome {
+                cancel_cast();
+                res.status = status;
+                return res;
+            };
+            if (ctx.should_stop()) return reject(AimCastStatus::Stopped);
+            if (!authorize_release(frame.view(), bobber)) return reject();
+            ctx.clock->sleep_s(0.06);
+            if (ctx.should_stop()) return reject(AimCastStatus::Stopped);
+            auto second = ctx.frames->capture();
+            if (!second.ok()) {
+                (void)ctx.touch->up(0);
+                res.cancelled = true;
+                res.cast_released = false;
+                res.status = ctx.should_stop() ? AimCastStatus::Stopped : AimCastStatus::CaptureFailed;
+                return res;
+            }
+            const BobberHit hit = detect_bobber_now(second.value.view(), bobber);
+            const double delta = std::hypot(static_cast<double>(hit.center.x) - bobber.x,
+                                            static_cast<double>(hit.center.y) - bobber.y);
+            if (hit.state != BobberState::Hit || delta > 24.0 * s ||
+                !authorize_release(second.value.view(), hit.center)) {
+                return reject();
+            }
+            if (ctx.should_stop()) return reject(AimCastStatus::Stopped);
+            bobber = hit.center;
+            frame = std::move(second.value);
+        }
         // 分类器命中与几何兜底必须走同一条安全松手路径，避免任一分支漏释放触点。
         if (!ctx.touch->up(0)) {
             ctx.touch->release_all();
@@ -1141,7 +1183,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                     static_cast<int>(std::lround(cast_pt.x + stick_x * s)), safe_x0, safe_x1);
                                 const int nay = std::clamp(
                                     static_cast<int>(std::lround(cast_pt.y + stick_y * s)), safe_y0, safe_y1);
-                                (void)ctx.touch->move(0, nax, nay);
+                                if (!authorize_release || !ctx.should_stop()) (void)ctx.touch->move(0, nax, nay);
                                 cur_ax = nax;
                                 cur_ay = nay;
                                 detail::emit_info(ctx, "落点复核检出偏心 " +
@@ -1252,7 +1294,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                                     static_cast<int>(std::lround(cast_pt.x + stick_x * s)), safe_x0, safe_x1);
                                 const int nay = std::clamp(
                                     static_cast<int>(std::lround(cast_pt.y + stick_y * s)), safe_y0, safe_y1);
-                                (void)ctx.touch->move(0, nax, nay);
+                                if (!authorize_release || !ctx.should_stop()) (void)ctx.touch->move(0, nax, nay);
                                 cur_ax = nax;
                                 cur_ay = nay;
                                 detail::emit_info(ctx, "抛竿圈已实线但偏心 " +
@@ -1380,7 +1422,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 
                 const int ax = std::clamp(static_cast<int>(std::lround(cast_pt.x + stick_x * s)), safe_x0, safe_x1);
                 const int ay = std::clamp(static_cast<int>(std::lround(cast_pt.y + stick_y * s)), safe_y0, safe_y1);
-                (void)ctx.touch->move(0, ax, ay);
+                if (!authorize_release || !ctx.should_stop()) (void)ctx.touch->move(0, ax, ay);
                 cur_ax = ax;
                 cur_ay = ay;
                 detail::emit_info(ctx, "甩枪首段直达 [dist=" + std::to_string(static_cast<int>(std::lround(dist))) +
@@ -1466,7 +1508,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
 
         const int ax = std::clamp(static_cast<int>(std::lround(cast_pt.x + stick_x * s)), safe_x0, safe_x1);
         const int ay = std::clamp(static_cast<int>(std::lround(cast_pt.y + stick_y * s)), safe_y0, safe_y1);
-        (void)ctx.touch->move(0, ax, ay);
+        if (!authorize_release || !ctx.should_stop()) (void)ctx.touch->move(0, ax, ay);
         cur_ax = ax;
         cur_ay = ay;
         ctx.clock->sleep_s(prof.loop_sleep_s);

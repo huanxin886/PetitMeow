@@ -26,6 +26,7 @@
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/ort_fish_engine.hpp"
 #include "petit/ort_session.hpp"
+#include "petit/pond.hpp"
 #include "petit/probe_runner.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
@@ -926,6 +927,11 @@ DEFINE_ACTION(act_river_fishing, "PetitRiverFishing", true, {
     log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), format_patrol_summary_cn("河流巡逻钓鱼", r));
     return r.ok;
 })
+DEFINE_ACTION(act_pond_fishing, "PetitInlandLakeFishing", true, {
+    const auto r = petit::run_pond_fishing(ctx, petit::PondFishingConfig::from_json(p));
+    log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), format_patrol_summary_cn("沿线鱼塘钓鱼", r));
+    return r.ok && !ctx.should_stop();
+})
 DEFINE_ACTION(act_bazaar_bridge_fishing, "PetitBazaarBridgeFishing", true, {
     const auto r = petit::run_bazaar_bridge_fishing(ctx, petit::PatrolFishingConfig::from_json(p, 140.0));
     log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), format_patrol_summary_cn("街市绕桥钓鱼", r));
@@ -1080,7 +1086,7 @@ int main(int argc, char** argv) {
     runtime.init_from_env();
 
     struct ActionReg { const char* name; MaaCustomActionCallback cb; };
-    // 注册全量 29 个自定义 Action（含 PetitPlanetBlueprintBuild 与 PetitStartApp 串联的 PetitStartGame）。
+    // 注册全量 30 个自定义 Action（含独立鱼塘 PetitInlandLakeFishing、白线砍树与蓝图建设）。
     const ActionReg kActions[] = {
         {"PetitStartGame", act_start_game},
         {"PetitClaimMail", act_claim_mail},
@@ -1093,6 +1099,7 @@ int main(int argc, char** argv) {
         {"PetitFixedFishing", act_fixed_fishing},
         {"PetitCoastalFishing", act_coastal_fishing},
         {"PetitRiverFishing", act_river_fishing},
+        {"PetitInlandLakeFishing", act_pond_fishing},
         {"PetitBazaarBridgeFishing", act_bazaar_bridge_fishing},
         {"PetitCoastalPickup", act_coastal_pickup},
         {"PetitExplorationAssist", act_exploration_assist},

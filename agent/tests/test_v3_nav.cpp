@@ -975,7 +975,7 @@ PETIT_TEST(NavActionsInitUpdateWoodcuttingAndProbe) {
     EXPECT_EQ(pjp.value.find("objects")->as_array().size(), std::size_t{1});
     EXPECT_EQ(pjp.value.find("dhash64")->as_string().size(), std::size_t{16});
 
-    // 4. PetitAutoWoodcutting 快速跑完（通过 alternating canopy 帧差确认挥斧命中 + 写入 daily_progress）。
+    // 4. 旧计划：即使缓存与树冠帧差均可用，无白线也不得开地图、尝试挥斧或写日进度。
     petit::Image alt_a(1280, 720, petit::PixelFormat::BGR24, 240);
     petit::Image alt_b(1280, 720, petit::PixelFormat::BGR24, 240);
     alt_b.fill_rect_bgr({540, 220, 200, 180}, 40, 140, 60);
@@ -994,12 +994,12 @@ PETIT_TEST(NavActionsInitUpdateWoodcuttingAndProbe) {
     wcfg.auto_eat = false;
     wcfg.nav_timeout_per_tree_s = 10.0;
     wcfg.now_epoch_sec_override = 1796594400LL; // 2026-12-07 06:00:00 UTC+8
-    EXPECT_TRUE(petit::run_auto_woodcutting(ctx, wcfg));
+    EXPECT_FALSE(petit::run_auto_woodcutting(ctx, wcfg));
     EXPECT_EQ(tg_shizuku.active_count(), 0);
 
     auto dp_res = nav::load_daily_progress(idir / "daily_progress.json", "2026-12-07");
-    EXPECT_TRUE(dp_res.ok());
-    EXPECT_EQ(dp_res.value.completed_ids.size(), std::size_t{1});
+    EXPECT_FALSE(touch_be.map_open);
+    EXPECT_TRUE(!dp_res.ok() || dp_res.value.completed_ids.empty());
 }
 
 PETIT_TEST(NavShiftedUpdateFrameAlignmentAndShakeMissGuard) {
@@ -1166,7 +1166,7 @@ PETIT_TEST(NavShiftedUpdateFrameAlignmentAndShakeMissGuard) {
         wcfg.auto_eat = false;
         wcfg.nav_timeout_per_tree_s = 6.0;
         wcfg.now_epoch_sec_override = 1796594400LL;
-        EXPECT_TRUE(petit::run_auto_woodcutting(ctx, wcfg));
+        EXPECT_FALSE(petit::run_auto_woodcutting(ctx, wcfg));
 
         // 未点击到任何摇树胶囊（且静态帧无砍树抖动）=> 不得误记为已完成！
         auto dp = nav::load_daily_progress(idir / "daily_progress.json", "2026-12-07");
@@ -1513,4 +1513,127 @@ PETIT_TEST(BppNav01CorruptManifestAndMissingCacheBoundedFailureGuard) {
         EXPECT_TRUE(loaded_auto.ok());
         EXPECT_EQ(loaded_auto.value.uid, std::string("20002"));
     }
+}
+
+PETIT_TEST(WoodLinePlanNoMapStaticFrameAndLowTextureVoFallbackH05) {
+    using namespace petit;
+    const auto valid = nav::AutoWoodcuttingConfig::from_json(
+        R"({"species_mode":"all","auto_init_if_missing":true,"sun_hours":"06:30-17:15"})");
+    EXPECT_TRUE(valid.valid);
+    EXPECT_EQ(valid.sunrise, 390);
+    EXPECT_EQ(valid.sunset, 1035);
+    for (auto hours : {"24:00-16:00", "07:30-07:30", "7:00-16:00", "07:00-16:88"}) {
+        auto cfg =
+            nav::AutoWoodcuttingConfig::from_json(std::string("{\"sun_hours\":\"") + hours + "\"}");
+        EXPECT_FALSE(cfg.valid);
+    }
+
+    // 1. 静态缓存帧：绝不重复推杆（只推 1 步即因画面未更新停机）
+    {
+        NavMockTouch input;
+        TouchGuard guard(input, capability_for_backend(BackendMode::Accessibility));
+        NavFakeClock clock;
+        CoordMapper mapper;
+        Image road(1280, 720, 3);
+        road.fill_bgr(55, 168, 72);
+        road.fill_rect_bgr({600, 0, 80, 720}, 43, 85, 132);
+        road.fill_rect_bgr({636, 0, 8, 720}, 232, 232, 232);
+        NavScriptFrames still([&](int) { return road; });
+        TaskContext ctx{};
+        ctx.mapper = &mapper;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.frames = &still;
+        for (auto mode : {"shake_only", "plain_only", "fruit_only", "invalid"}) {
+            auto cfg = valid;
+            cfg.species_mode = mode;
+            EXPECT_FALSE(run_auto_woodcutting(ctx, cfg));
+            EXPECT_TRUE(input.ops.empty());
+        }
+        EXPECT_FALSE(run_auto_woodcutting(ctx, valid));
+        EXPECT_FALSE(input.map_open);
+        EXPECT_EQ(input.ops.size(), std::size_t{1});
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 2. [H-05] 必增回归单测：低纹理地面连续 4 帧 VO Unknown，但画面更新且路线连续可见，绝不 3 帧误熔断
+    {
+        NavMockTouch input;
+        TouchGuard guard(input, capability_for_backend(BackendMode::Accessibility));
+        NavFakeClock clock;
+        CoordMapper mapper;
+        int frame_idx = 0;
+        NavScriptFrames frames([&](int i) {
+            frame_idx = i;
+            if (i >= 5) clock.sleep_s(120.0); // 第 5 步后由超时正常停机
+            Image f(1280, 720, 3);
+            f.fill_bgr(55, 168, 72);
+            f.fill_rect_bgr({600, 0, 80, 720}, 43, 85, 132);
+            f.fill_rect_bgr({636, 0, 8, 720}, 232, 232, 232);
+            // 低纹理单小块随步移动，确保 route_frame_changed=true 且 VO 低纹理返回 Unknown
+            f.fill_rect_bgr({350, 180 + (i % 6) * 45, 16, 16}, 130, 140, 150);
+            return f;
+        });
+        TaskContext ctx{};
+        ctx.mapper = &mapper;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.frames = &frames;
+        auto cfg = valid;
+        cfg.nav_timeout_per_tree_s = 45.0;
+        (void)run_auto_woodcutting(ctx, cfg);
+        EXPECT_TRUE(input.ops.size() >= std::size_t{4}); // 连续推进至少 4 步，未在 3 帧内误熔断
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+PETIT_TEST(WoodLineStationFollowToEndSlideRecheckPassesH08) {
+    // [H-08] 必增回归单测：站点停步前状态为 Follow，停步惯性微滑后复核帧状态变为 End（同侧站点），必须复核通过并成功砍树！
+    using namespace petit;
+    NavMockTouch input;
+    TouchGuard guard(input, capability_for_backend(BackendMode::Shizuku));
+    NavFakeClock clock;
+    CoordMapper mapper;
+    NavScriptFrames frames([&](int i) {
+        Image frame(1280, 720, 3);
+        frame.fill_bgr(55, 168, 72);
+        // i==0: 尚在 Follow 态（白线通顶）；i>=1: 停步微滑进入末站 End 态（上方收尾）
+        const int road = 640 - (i >= 2 ? 32 : 0);
+        const int start_y = (i >= 1) ? 414 : 0;
+        const int trunk_left = road + 120;
+        frame.fill_rect_bgr({road - 40, start_y, 80, 720 - start_y}, 43, 85, 132);
+        frame.fill_rect_bgr({road - 4, start_y, 8, 720 - start_y}, 232, 232, 232);
+        // 右侧原始沙土砖站点
+        frame.fill_rect_bgr({road + 40, 380, 76, 80}, 123, 180, 220);
+        for (int x = trunk_left; x < trunk_left + 30; ++x) {
+            const int shade = (x % 6 < 3) ? 0 : 12;
+            frame.fill_rect_bgr({x, 250, 1, 170}, 56 + shade / 2, 92 + shade, 128 + shade);
+        }
+        // 挥斧后树干受击高亮反馈
+        if (i >= 3) {
+            frame.fill_rect_bgr({trunk_left, 335, 30, 50}, 25, 169, 238);
+        }
+        frame.fill_rect_bgr({395, 295, 22, 22}, i % 2 ? 99 : 60, 40, 160);
+        return frame;
+    });
+    NavScriptOcr ocr([&](const Rect& roi) -> std::vector<OcrHit> {
+        const Point c = mapper.point("cast_button");
+        if (roi.center() == c) {
+            return {{"砍树", {c.x - 20, c.y + 40, 40, 14}, 0.98}};
+        }
+        return {};
+    });
+    TaskContext ctx{};
+    ctx.mapper = &mapper;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.frames = &frames;
+    ctx.ocr = &ocr;
+    nav::AutoWoodcuttingConfig cfg{};
+    cfg.hits_per_tree = 1;
+    cfg.max_trees = 1;
+    cfg.auto_eat = false;
+    cfg.now_epoch_sec_override = 1796616000LL; // 2026-12-07 12:00:00 UTC+8 (正午)
+    EXPECT_TRUE(run_auto_woodcutting(ctx, cfg));
+    EXPECT_EQ(guard.active_count(), 0);
 }

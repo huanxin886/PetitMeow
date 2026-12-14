@@ -104,10 +104,10 @@ internal const val GROUP_KEY_UNGROUPED = "ungrouped"
 internal val MAP_EDITOR_TASK_NAMES = setOf(
     "PetitIslandMapInit",
     "PetitIslandMapUpdate",
-    "PetitAutoWoodcutting",
 )
 
 internal const val BLUEPRINT_TASK_NAME = "PetitPlanetBlueprintBuild"
+internal const val WOODCUTTING_TASK_NAME = "PetitAutoWoodcutting"
 
 internal fun resolveExecutionModeBadge(runMode: RunMode, backend: RemoteBackend): TaskExecutionModeBadge = when {
     backend == RemoteBackend.ACCESSIBILITY -> TaskExecutionModeBadge.ACCESSIBILITY_FALLBACK
@@ -167,6 +167,7 @@ internal fun resolveTaskGroupLookup(
     tasks.forEach { task ->
         val mapped = taskToGroupKey[task.taskName]
         val key = when {
+            task.taskName == WOODCUTTING_TASK_NAME -> GROUP_KEY_ASSIST
             mapped != null && mapped != GROUP_KEY_UNGROUPED -> mapped
             task.taskName in MAP_EDITOR_TASK_NAMES || task.taskName == BLUEPRINT_TASK_NAME -> GROUP_KEY_MAPPING
             else -> mapped ?: GROUP_KEY_UNGROUPED

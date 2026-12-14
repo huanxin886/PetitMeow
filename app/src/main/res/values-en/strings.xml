@@ -2144,4 +2144,5 @@
     <string name="tasks_detail_blueprint_title">Manage / Upload Blueprint Packs</string>
     <string name="tasks_detail_blueprint_desc">Upload JSON/ZIP blueprint packs, review AI/MCP plans, switch the active pack, and inspect 8-state diff previews.</string>
     <string name="map_action_blueprint_packs">Manage / Upload Blueprint Packs</string>
+    <string name="fishing_stats_mode_pond">Pond fishing</string>
 </resources>
