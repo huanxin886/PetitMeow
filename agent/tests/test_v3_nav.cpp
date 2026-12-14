@@ -19,6 +19,7 @@
 #include "petit/nav/bpp_map_rebuild.hpp"
 #include "petit/nav/homography_stitch.hpp"
 #include "petit/nav/island_cache.hpp"
+#include "petit/nav/nav_session.hpp"
 #include "petit/nav/nav_types.hpp"
 #include "petit/nav/pose_estimator.hpp"
 #include "petit/nav/route_planner.hpp"
@@ -1758,4 +1759,120 @@ PETIT_TEST(BppNav02CrossAccountSixVsSevenLayerAndUnbakedTemplateGuard) {
         EXPECT_FALSE(petit::run_island_map_init(ctx, icfg));
         EXPECT_TRUE(nav::list_cached_island_ids(icfg.pi_root).empty());
     }
+}
+
+// NAV-03：纯 B 建图与 save_terrain_only_island 绝不得覆盖已有视觉岛，且 terrain_only 禁止投影残留全景。
+PETIT_TEST(BppNav03TerrainOnlyPreservesExistingVisualIslandAndBlocksProjection) {
+    namespace bpp = nav::bpp;
+    const bpp::MapKey key{2, 10000031};
+
+    NavTempDir tmp("nav03_visual_guard");
+    const fs::path pi_root = tmp.path / "pi";
+    const fs::path src = tmp.path / "game_cache";
+    nav01_populate_cache_uid(src / "Navmesh" / "Uid_77777",
+                             src / "BlockTerrainInfo" / "Uid_77777",
+                             key, "navmesh_2_10000031_77.nav", {{416, 208}, {417, 208}}, false);
+
+    // 预置一个同 UID 的已有 A+B 视觉岛（含 pano_rect.png / objects.json / pano_meta.json）。
+    const std::string visual_id = "visual_home_ab";
+    const fs::path visual_dir = nav::island_dir_path(pi_root, visual_id).value;
+    fs::create_directories(visual_dir);
+    nav::IslandMeta vmeta{};
+    vmeta.island_id = visual_id;
+    vmeta.display_name = "Home";
+    vmeta.grid_w = 208;
+    vmeta.grid_h = 144;
+    vmeta.tile_size_px = 16.0;
+    vmeta.pano_w = 640;
+    vmeta.pano_h = 480;
+    vmeta.terrain_only = false;
+    vmeta.bpp_used = true;
+    vmeta.bpp_uid = "77777";
+    vmeta.rebuild_tier = "a_plus_b";
+    EXPECT_TRUE(nav::save_island_meta(visual_dir / "pano_meta.json", vmeta).ok());
+    petit::Image dummy_pano(64, 64, petit::PixelFormat::BGR24, 0);
+    dummy_pano.fill_bgr(40, 120, 60);
+    EXPECT_TRUE(nav::save_png_file(visual_dir / "pano_rect.png", dummy_pano.view()).ok());
+    nav::MapObject tree{};
+    tree.id = "tree_1";
+    tree.species = "fruit";
+    tree.x = 10.0;
+    tree.y = 10.0;
+    EXPECT_TRUE(nav::save_map_objects(visual_dir / "objects.json", {tree}).ok());
+
+    auto read_all_bytes = [](const fs::path& p) {
+        std::ifstream ifs(p, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+    };
+    const std::string orig_meta_bytes = read_all_bytes(visual_dir / "pano_meta.json");
+    const std::string orig_pano_bytes = read_all_bytes(visual_dir / "pano_rect.png");
+    const std::string orig_objs_bytes = read_all_bytes(visual_dir / "objects.json");
+
+    // (a) 直接调用 save_terrain_only_island 指向视觉岛目录：必须失败且原文件零篡改。
+    auto fusion = bpp::build_fusion_from_game_cache(pi_root / "cache" / "bpp_snapshot", key, src, "", 32, "77777");
+    EXPECT_TRUE(fusion.ok());
+    const auto direct_overwrite = bpp::save_terrain_only_island(
+        visual_dir, fusion.value, visual_id, "Home", "0123456789abcdef", "should_reject");
+    EXPECT_FALSE(direct_overwrite.ok());
+    EXPECT_EQ(read_all_bytes(visual_dir / "pano_meta.json"), orig_meta_bytes);
+    EXPECT_EQ(read_all_bytes(visual_dir / "pano_rect.png"), orig_pano_bytes);
+    EXPECT_EQ(read_all_bytes(visual_dir / "objects.json"), orig_objs_bytes);
+
+    // (b) 显式 b_only 初始化（同 UID）：必须落盘独立纯 B 目录，已有视觉岛原封不动。
+    NavMockTouch touch_be;
+    petit::TouchGuard tg(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    NavFakeClock clk;
+    petit::CoordMapper mapper(1280, 720);
+    NavScriptFrames frames([](int) { return petit::Image(1280, 720, petit::PixelFormat::BGR24, 0); });
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &tg;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    nav::IslandMapInitConfig icfg{};
+    icfg.pi_root = pi_root;
+    icfg.terrain_source = "b_only";
+    icfg.use_game_cache_terrain = true;
+    icfg.game_cache_root = src;
+    icfg.game_cache_scene = 2;
+    icfg.game_cache_map_id = 10000031;
+    icfg.fallback_island_name = "Home";
+    EXPECT_TRUE(petit::run_island_map_init(ctx, icfg));
+
+    EXPECT_EQ(read_all_bytes(visual_dir / "pano_meta.json"), orig_meta_bytes);
+    EXPECT_EQ(read_all_bytes(visual_dir / "pano_rect.png"), orig_pano_bytes);
+    EXPECT_EQ(read_all_bytes(visual_dir / "objects.json"), orig_objs_bytes);
+
+    const auto ids = nav::list_cached_island_ids(pi_root);
+    EXPECT_EQ(ids.size(), std::size_t{2});
+    std::string pure_b_id;
+    for (const auto& id : ids) {
+        if (id != visual_id) pure_b_id = id;
+    }
+    EXPECT_FALSE(pure_b_id.empty());
+    EXPECT_EQ(pure_b_id.find("77777"), std::string::npos); // 本地 ID 不直接泄露明文 UID
+    const fs::path pure_b_dir = nav::island_dir_path(pi_root, pure_b_id).value;
+    EXPECT_FALSE(fs::exists(pure_b_dir / "pano_rect.png"));
+    EXPECT_FALSE(fs::exists(pure_b_dir / "objects.json"));
+    auto b_meta = nav::load_island_meta(pure_b_dir / "pano_meta.json");
+    EXPECT_TRUE(b_meta.ok());
+    EXPECT_TRUE(b_meta.value.terrain_only);
+
+    // 同纯 B 目录不允许被异账号覆写，允许同账号同 ID 刷新。
+    auto other_fusion = fusion.value;
+    other_fusion.snapshot.uid = "99999";
+    EXPECT_FALSE(bpp::save_terrain_only_island(pure_b_dir, other_fusion, pure_b_id, "Home", "abc", "x").ok());
+    EXPECT_TRUE(bpp::save_terrain_only_island(pure_b_dir, fusion.value, pure_b_id, "Home", "abc", "refresh").ok());
+
+    // (c) terrain_only=true 即使磁盘残留非空 pano_bgr，project_map_hit_to_pano_px 亦须返回 nullopt。
+    nav::IslandMeta t_meta = b_meta.value;
+    t_meta.terrain_only = true;
+    t_meta.use_spherical_unwarp = false;
+    nav::PlayerArrowHit screen_hit{};
+    screen_hit.foot_px = {32.0, 32.0};
+    screen_hit.centroid_px = {32.0, 32.0};
+    screen_hit.apex_px = {32.0, 20.0};
+    const auto proj = nav::project_map_hit_to_pano_px(dummy_pano.view(), screen_hit, dummy_pano.view(), t_meta);
+    EXPECT_FALSE(proj.has_value());
 }

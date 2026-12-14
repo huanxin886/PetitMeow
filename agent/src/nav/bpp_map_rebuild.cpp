@@ -4665,6 +4665,48 @@ Result<bool> save_terrain_only_island(const fs::path& island_dir,
     if (island_dir.empty() || fusion.model.empty()) {
         return Result<bool>::failure("B 单独建图参数非法（目录为空或地形模型为空）");
     }
+    // 写盘前统一守卫（覆盖 b_only 与降级兜底全部入口）：绝不覆写已有视觉地图、无法核验状态或跨身份目录。
+    auto path_exists_or_error = [](const fs::path& p, bool& out_exists) -> bool {
+        std::error_code loc_ec;
+        out_exists = fs::exists(p, loc_ec);
+        return !loc_ec;
+    };
+    bool dir_exists = false;
+    if (!path_exists_or_error(island_dir, dir_exists)) {
+        return Result<bool>::failure("无法核验目标岛屿目录状态，拒绝以 terrain_only 覆盖: " +
+                                     island_dir.string());
+    }
+    if (dir_exists) {
+        for (const char* visual_name : {"pano_rect.png", "objects.json", "center_thumb.png"}) {
+            bool visual_exists = false;
+            if (!path_exists_or_error(island_dir / visual_name, visual_exists) || visual_exists) {
+                return Result<bool>::failure(
+                    std::string("目标目录包含已有视觉地图产物或无法核验（") + visual_name +
+                    "），拒绝以 terrain_only 覆盖");
+            }
+        }
+        bool meta_exists = false;
+        if (!path_exists_or_error(island_dir / "pano_meta.json", meta_exists)) {
+            return Result<bool>::failure("无法核验目标 pano_meta.json 状态，拒绝以 terrain_only 覆盖");
+        }
+        if (meta_exists) {
+            auto existing = load_island_meta(island_dir / "pano_meta.json");
+            if (!existing.ok()) {
+                return Result<bool>::failure("目标已有 pano_meta.json 不可读，拒绝以 terrain_only 覆盖");
+            }
+            if (!existing.value.terrain_only) {
+                return Result<bool>::failure("目标岛屿已有视觉地图（terrain_only=false），拒绝用纯 B 覆盖");
+            }
+            if (!existing.value.bpp_uid.empty() && !fusion.snapshot.uid.empty() &&
+                existing.value.bpp_uid != fusion.snapshot.uid) {
+                return Result<bool>::failure("目标纯地形目录归属不同账号 UID，拒绝跨账号覆盖");
+            }
+            if (!existing.value.island_id.empty() && !island_id.empty() &&
+                existing.value.island_id != island_id) {
+                return Result<bool>::failure("目标纯地形目录归属不同岛屿身份，拒绝覆盖");
+            }
+        }
+    }
     IslandMeta meta{};
     meta.island_id = std::string(island_id);
     meta.display_name = std::string(display_name);

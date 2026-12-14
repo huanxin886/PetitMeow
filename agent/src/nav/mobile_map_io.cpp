@@ -1114,6 +1114,10 @@ std::optional<PlayerArrowHit> project_map_hit_to_pano_px(const ImageView& frame_
         frame_owned = to_bgr24(frame_bgr);
         frame_view = frame_owned.view();
     }
+    // 纯 B 档 terrain_only 无有效视觉全景坐标系；即使磁盘残留历史 pano_rect.png 亦必须显式拒投影。
+    if (meta.terrain_only) {
+        return std::nullopt;
+    }
     if (meta.flat_max_zoom && meta.grid_projection.valid() && !meta.use_spherical_unwarp) {
         return register_grid_player(frame_view, screen_hit, pano_bgr, meta, out_reg_ncc);
     }

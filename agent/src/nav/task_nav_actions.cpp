@@ -1135,20 +1135,15 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
         }
         const std::string planet_name =
             cfg.fallback_island_name.empty() ? std::string("island") : cfg.fallback_island_name;
-        const std::string synth_hash = dhash64_to_hex(hash_target_key_fnv1a("bpp_uid_" + bpp_probe.fusion.snapshot.uid));
-        std::string island_id = make_island_id(planet_name, synth_hash);
-        std::error_code ec;
-        const std::filesystem::path islands_root = pi_root / "cache" / "islands";
-        if (std::filesystem::is_directory(islands_root, ec)) {
-            for (const auto& entry : std::filesystem::directory_iterator(islands_root, ec)) {
-                if (ec || !entry.is_directory(ec)) continue;
-                auto em = load_island_meta(entry.path() / "pano_meta.json");
-                if (em.ok() && em.value.bpp_uid == bpp_probe.fusion.snapshot.uid && !em.value.island_id.empty()) {
-                    island_id = em.value.island_id;
-                    break;
-                }
-            }
-        }
+        // 纯 B 建图必须落入独立身份目录（绑定 UID + navmesh + 网格尺寸，经哈希派生不暴露明文 UID），
+        // 严禁按 UID 复用同账号已有 A/A+B 视觉岛目录，避免破坏既有视觉全景与树木对象。
+        const std::string terrain_identity =
+            "bpp_b_only_v1|" + bpp_probe.fusion.snapshot.uid + "|" +
+            bpp_probe.fusion.snapshot.navmesh_path.filename().string() + "|" +
+            std::to_string(bpp_probe.fusion.model.cols) + "x" +
+            std::to_string(bpp_probe.fusion.model.rows);
+        const std::string synth_hash = dhash64_to_hex(hash_target_key_fnv1a(terrain_identity));
+        const std::string island_id = make_island_id(planet_name + "_terrain", synth_hash);
         auto dir_res = island_dir_path(pi_root, island_id);
         if (!dir_res.ok()) {
             petit::detail::emit_err(ctx, dir_res.error);
