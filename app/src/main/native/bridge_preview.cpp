@@ -1,6 +1,7 @@
 #include "bridge_preview.h"
 
 #include "bridge_frame_buffer.h"
+#include "preview_telemetry.h"
 
 #include <android/hardware_buffer.h>
 #include <android/native_window.h>
@@ -14,17 +15,41 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
+#include <cstring>
 #include <mutex>
 #include <queue>
 #include <thread>
 
-static PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC eglGetNativeClientBufferANDROID = nullptr;
-static PFNEGLCREATEIMAGEKHRPROC eglCreateImageKHR = nullptr;
-static PFNEGLDESTROYIMAGEKHRPROC eglDestroyImageKHR = nullptr;
-static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC glEGLImageTargetTexture2DOES = nullptr;
+#ifndef EGL_TIMESTAMPS_ANDROID
+#define EGL_TIMESTAMPS_ANDROID 0x3430
+#endif
+#ifndef EGL_DISPLAY_PRESENT_TIME_ANDROID
+#define EGL_DISPLAY_PRESENT_TIME_ANDROID 0x3434
+#endif
+#ifndef EGL_TIMESTAMP_PENDING_ANDROID
+#define EGL_TIMESTAMP_PENDING_ANDROID (-2)
+#endif
+#ifndef EGL_TIMESTAMP_INVALID_ANDROID
+#define EGL_TIMESTAMP_INVALID_ANDROID (-1)
+#endif
 
-/** 只有 surface 跟窗口有关，其余几项建一次用到进程结束 */
+namespace {
+
+using namespace petit::preview;
+
+using GetNextFrameIdAndroidFn = EGLBoolean(EGLAPIENTRY *)(EGLDisplay, EGLSurface, EGLuint64KHR *);
+using GetFrameTimestampsAndroidFn = EGLBoolean(EGLAPIENTRY *)(
+        EGLDisplay, EGLSurface, EGLuint64KHR, EGLint, const EGLint *, EGLnsecsANDROID *);
+
+PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC g_eglGetNativeClientBufferANDROID = nullptr;
+PFNEGLCREATEIMAGEKHRPROC g_eglCreateImageKHR = nullptr;
+PFNEGLDESTROYIMAGEKHRPROC g_eglDestroyImageKHR = nullptr;
+PFNGLEGLIMAGETARGETTEXTURE2DOESPROC g_glEGLImageTargetTexture2DOES = nullptr;
+GetNextFrameIdAndroidFn g_eglGetNextFrameIdANDROID = nullptr;
+GetFrameTimestampsAndroidFn g_eglGetFrameTimestampsANDROID = nullptr;
+
 struct EGLState {
     EGLDisplay display = EGL_NO_DISPLAY;
     EGLConfig config = nullptr;
@@ -32,9 +57,36 @@ struct EGLState {
     EGLSurface surface = EGL_NO_SURFACE;
     GLuint program = 0;
     GLuint textureId = 0;
+    bool timestampsSupported = false;
+    bool glInitFailed = false;
 };
 
-static const char *VERTEX_SHADER = R"(
+struct QueuedPreviewItem {
+    AImage *image = nullptr;
+    PreviewFrameRecord record{};
+    bool hasRecord = false;
+};
+
+struct RenderResult {
+    bool submitted = false;
+    DropReason dropReason = DropReason::kNone;
+    int32_t eglError = 0;
+    int64_t swapStartNs = kUnknownInt64;
+    int64_t swapEndNs = kUnknownInt64;
+    int64_t actualPresentNs = kUnknownInt64;
+};
+
+struct PendingTimestampEntry {
+    bool active = false;
+    EGLuint64KHR frameId = 0;
+    int retries = 0;
+    PreviewFrameRecord record{};
+};
+
+constexpr size_t kPendingTimestampCapacity = 8;
+constexpr int kMaxTimestampPollRetries = 6;
+
+const char *VERTEX_SHADER = R"(
 attribute vec4 vPosition;
 attribute vec2 vTexCoord;
 varying vec2 fTexCoord;
@@ -44,7 +96,7 @@ void main() {
 }
 )";
 
-static const char *FRAGMENT_SHADER = R"(
+const char *FRAGMENT_SHADER = R"(
 #extension GL_OES_EGL_image_external : require
 precision mediump float;
 uniform samplerExternalOES sTexture;
@@ -54,46 +106,205 @@ void main() {
 }
 )";
 
-static jobject g_previewSurfaceObj = nullptr;
-static std::mutex g_previewMutex;
-static std::atomic<bool> g_hasPreview{false};
+jobject g_previewSurfaceObj = nullptr;
+std::mutex g_previewMutex;
+std::atomic<bool> g_hasPreview{false};
 
-static EGLState g_eglState;
-static std::thread g_renderThread;
-static std::queue<AImage *> g_renderQueue;
-static std::mutex g_renderMutex;
-static std::condition_variable g_renderCv;
-static std::atomic<bool> g_renderThreadRunning{false};
-static ANativeWindow *g_pendingWindow = nullptr;
-static bool g_pendingDetach = false;
-static bool g_pendingBlank = false;
-// 渲染线程出了队、还没 AImage_delete 的那张；它借的 AHardwareBuffer 随 reader 一起失效
-static AImage *g_renderingImage = nullptr;
-static std::condition_variable g_renderDoneCv;
+// Session / epoch tracking (all default OFF for debug features).
+std::atomic<uint64_t> g_runId{0};
+std::atomic<int64_t> g_displayGeneration{0};
+std::atomic<uint64_t> g_surfaceEpoch{0};
+std::atomic<uint64_t> g_modeEpoch{1};
+std::atomic<bool> g_pacingDebugEnabled{false};
+std::atomic<bool> g_touchActive{false};
+std::atomic<int32_t> g_displayRefreshMilliHz{0};
 
-static GLuint LoadShader(GLenum type, const char *source) {
-    GLuint shader = glCreateShader(type);
-    glShaderSource(shader, 1, &source, nullptr);
-    glCompileShader(shader);
-    return shader;
+EGLState g_eglState;
+PendingTimestampEntry g_pendingTimestamps[kPendingTimestampCapacity]{};
+std::thread g_renderThread;
+std::queue<QueuedPreviewItem> g_renderQueue;
+std::mutex g_renderMutex;
+std::condition_variable g_renderCv;
+std::atomic<bool> g_renderThreadRunning{false};
+ANativeWindow *g_pendingWindow = nullptr;
+bool g_pendingDetach = false;
+bool g_pendingBlank = false;
+AImage *g_renderingImage = nullptr;
+std::condition_variable g_renderDoneCv;
+
+bool HasExtension(const char *extensions, const char *target) {
+    if (!extensions || !target) {
+        return false;
+    }
+    const size_t targetLen = std::strlen(target);
+    const char *cursor = extensions;
+    while ((cursor = std::strstr(cursor, target)) != nullptr) {
+        const bool startOk = (cursor == extensions) || (cursor[-1] == ' ');
+        const char endChar = cursor[targetLen];
+        const bool endOk = (endChar == '\0') || (endChar == ' ');
+        if (startOk && endOk) {
+            return true;
+        }
+        cursor += targetLen;
+    }
+    return false;
 }
 
-static void DrainPreviewQueueLocked() {
-    while (!g_renderQueue.empty()) {
-        AImage_delete(g_renderQueue.front());
-        g_renderQueue.pop();
+void ReleasePreviewImage(AImage *image) {
+    if (!image) {
+        return;
+    }
+    AImage_delete(image);
+    GetPreviewTelemetry().OnImageReleased();
+}
+
+void SyncTelemetryStateLocked(bool surfaceAttached) {
+    auto &telemetry = GetPreviewTelemetry();
+    const uint64_t modeEpoch = g_modeEpoch.load(std::memory_order_acquire);
+    telemetry.SetIdentityEpochs(
+            g_runId.load(std::memory_order_acquire),
+            g_displayGeneration.load(std::memory_order_acquire),
+            g_surfaceEpoch.load(std::memory_order_acquire),
+            modeEpoch);
+
+    const PreviewMode requested = g_pacingDebugEnabled.load(std::memory_order_acquire)
+            ? PreviewMode::kRealFramePacing
+            : PreviewMode::kPassthroughOff;
+    ActiveModeReason reason = ActiveModeReason::kDefaultOff;
+    if (!surfaceAttached) {
+        reason = ActiveModeReason::kSurfaceDetached;
+    } else if (g_touchActive.load(std::memory_order_acquire)) {
+        reason = ActiveModeReason::kTouchPreempted;
+    }
+    // P0 baseline keeps effective mode strictly at kPassthroughOff until P1 pacer wiring.
+    telemetry.SetModeState(requested, PreviewMode::kPassthroughOff, reason, modeEpoch);
+}
+
+void FlushPendingTimestampsAsUnknown() {
+    auto &telemetry = GetPreviewTelemetry();
+    const bool telemetryOn = telemetry.IsEnabled();
+    for (auto &entry : g_pendingTimestamps) {
+        if (!entry.active) {
+            continue;
+        }
+        entry.active = false;
+        if (telemetryOn) {
+            entry.record.actual_present_monotonic_ns = kUnknownInt64;
+            telemetry.OnPreviewRealFrameSubmitted(false);
+            telemetry.RecordFrame(entry.record);
+        }
     }
 }
 
-/** display 是进程级单例，eglTerminate 会把它整个作废，下一次 eglInitialize 得把驱动重新拉起来 */
-static bool EnsureEglDisplay() {
+void PollPendingTimestamps() {
+    if (!g_eglState.timestampsSupported || g_eglState.surface == EGL_NO_SURFACE ||
+        !g_eglGetFrameTimestampsANDROID) {
+        FlushPendingTimestampsAsUnknown();
+        return;
+    }
+    auto &telemetry = GetPreviewTelemetry();
+    const bool telemetryOn = telemetry.IsEnabled();
+    const EGLint queryAttr = EGL_DISPLAY_PRESENT_TIME_ANDROID;
+
+    for (auto &entry : g_pendingTimestamps) {
+        if (!entry.active) {
+            continue;
+        }
+        EGLnsecsANDROID presentNs = EGL_TIMESTAMP_INVALID_ANDROID;
+        const EGLBoolean ok = g_eglGetFrameTimestampsANDROID(
+                g_eglState.display, g_eglState.surface, entry.frameId, 1, &queryAttr, &presentNs);
+        if (ok == EGL_TRUE && presentNs > 0) {
+            entry.active = false;
+            if (telemetryOn) {
+                entry.record.actual_present_monotonic_ns = static_cast<int64_t>(presentNs);
+                telemetry.OnPreviewRealFrameSubmitted(true);
+                telemetry.RecordFrame(entry.record);
+            }
+            continue;
+        }
+        const bool stillPending = (ok == EGL_TRUE && presentNs == EGL_TIMESTAMP_PENDING_ANDROID);
+        ++entry.retries;
+        if (!stillPending || entry.retries >= kMaxTimestampPollRetries) {
+            entry.active = false;
+            if (telemetryOn) {
+                entry.record.actual_present_monotonic_ns = kUnknownInt64;
+                telemetry.OnPreviewRealFrameSubmitted(false);
+                telemetry.RecordFrame(entry.record);
+            }
+        }
+    }
+}
+
+bool EnqueuePendingTimestamp(EGLuint64KHR frameId, const PreviewFrameRecord &record) {
+    for (auto &entry : g_pendingTimestamps) {
+        if (!entry.active) {
+            entry.active = true;
+            entry.frameId = frameId;
+            entry.retries = 0;
+            entry.record = record;
+            return true;
+        }
+    }
+    // Bounded ring full: retire slot 0 as unknown present time to avoid unbounded growth.
+    auto &telemetry = GetPreviewTelemetry();
+    if (telemetry.IsEnabled()) {
+        g_pendingTimestamps[0].record.actual_present_monotonic_ns = kUnknownInt64;
+        telemetry.OnPreviewRealFrameSubmitted(false);
+        telemetry.RecordFrame(g_pendingTimestamps[0].record);
+    }
+    g_pendingTimestamps[0].active = true;
+    g_pendingTimestamps[0].frameId = frameId;
+    g_pendingTimestamps[0].retries = 0;
+    g_pendingTimestamps[0].record = record;
+    return true;
+}
+
+GLuint LoadShader(GLenum type, const char *source) {
+    GLuint shader = glCreateShader(type);
+    if (shader == 0) {
+        LOGE("LoadShader: glCreateShader(0x%x) failed", type);
+        GetPreviewTelemetry().OnEglError();
+        return 0;
+    }
+    glShaderSource(shader, 1, &source, nullptr);
+    glCompileShader(shader);
+    GLint compiled = GL_FALSE;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+    if (compiled != GL_TRUE) {
+        char infoLog[256] = {};
+        glGetShaderInfoLog(shader, sizeof(infoLog), nullptr, infoLog);
+        LOGE("LoadShader: compile failed (type=0x%x): %s", type, infoLog);
+        glDeleteShader(shader);
+        GetPreviewTelemetry().OnEglError();
+        return 0;
+    }
+    return shader;
+}
+
+void DrainPreviewQueueLocked(DropReason reason) {
+    auto &telemetry = GetPreviewTelemetry();
+    const bool telemetryOn = telemetry.IsEnabled();
+    while (!g_renderQueue.empty()) {
+        QueuedPreviewItem item = g_renderQueue.front();
+        g_renderQueue.pop();
+        if (telemetryOn && item.hasRecord) {
+            item.record.drop_reason = reason;
+            telemetry.OnPreviewDropped(reason);
+            telemetry.RecordFrame(item.record);
+        }
+        ReleasePreviewImage(item.image);
+    }
+}
+
+bool EnsureEglDisplay() {
     if (g_eglState.display != EGL_NO_DISPLAY) {
         return true;
     }
 
     EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (display == EGL_NO_DISPLAY || eglInitialize(display, nullptr, nullptr) == EGL_FALSE) {
-        LOGE("EnsureEglDisplay: eglInitialize failed");
+        LOGE("EnsureEglDisplay: eglInitialize failed, error=0x%x", eglGetError());
+        GetPreviewTelemetry().OnEglError();
         return false;
     }
 
@@ -105,12 +316,21 @@ static bool EnsureEglDisplay() {
             EGL_RED_SIZE, 8,
             EGL_NONE
     };
-    EGLConfig config;
+    EGLConfig config = nullptr;
     EGLint numConfigs = 0;
     if (eglChooseConfig(display, configAttribs, &config, 1, &numConfigs) == EGL_FALSE ||
         numConfigs <= 0) {
-        LOGE("EnsureEglDisplay: eglChooseConfig failed");
+        LOGE("EnsureEglDisplay: eglChooseConfig failed, error=0x%x", eglGetError());
+        GetPreviewTelemetry().OnEglError();
         return false;
+    }
+
+    const char *extensions = eglQueryString(display, EGL_EXTENSIONS);
+    if (HasExtension(extensions, "EGL_ANDROID_get_frame_timestamps")) {
+        g_eglGetNextFrameIdANDROID = reinterpret_cast<GetNextFrameIdAndroidFn>(
+                eglGetProcAddress("eglGetNextFrameIdANDROID"));
+        g_eglGetFrameTimestampsANDROID = reinterpret_cast<GetFrameTimestampsAndroidFn>(
+                eglGetProcAddress("eglGetFrameTimestampsANDROID"));
     }
 
     g_eglState.display = display;
@@ -118,29 +338,64 @@ static bool EnsureEglDisplay() {
     return true;
 }
 
-/** 须在 eglMakeCurrent 之后调；这些挂在 context 上，context 不重建就不用重来 */
-static void EnsureGlObjects() {
-    if (g_eglState.program) {
-        return;
+bool EnsureGlObjects() {
+    if (g_eglState.program != 0) {
+        return true;
+    }
+    if (g_eglState.glInitFailed) {
+        return false;
     }
 
-    eglGetNativeClientBufferANDROID = reinterpret_cast<PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC>(
+    g_eglGetNativeClientBufferANDROID = reinterpret_cast<PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC>(
             eglGetProcAddress("eglGetNativeClientBufferANDROID"));
-    eglCreateImageKHR = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(
+    g_eglCreateImageKHR = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(
             eglGetProcAddress("eglCreateImageKHR"));
-    eglDestroyImageKHR = reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(
+    g_eglDestroyImageKHR = reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(
             eglGetProcAddress("eglDestroyImageKHR"));
-    glEGLImageTargetTexture2DOES = reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(
+    g_glEGLImageTargetTexture2DOES = reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(
             eglGetProcAddress("glEGLImageTargetTexture2DOES"));
+    if (!g_eglGetNativeClientBufferANDROID || !g_eglCreateImageKHR ||
+        !g_eglDestroyImageKHR || !g_glEGLImageTargetTexture2DOES) {
+        LOGE("EnsureGlObjects: required EGL/OES extension proc missing");
+        g_eglState.glInitFailed = true;
+        GetPreviewTelemetry().OnEglError();
+        return false;
+    }
 
     GLuint vShader = LoadShader(GL_VERTEX_SHADER, VERTEX_SHADER);
     GLuint fShader = LoadShader(GL_FRAGMENT_SHADER, FRAGMENT_SHADER);
+    if (vShader == 0 || fShader == 0) {
+        if (vShader != 0) glDeleteShader(vShader);
+        if (fShader != 0) glDeleteShader(fShader);
+        g_eglState.glInitFailed = true;
+        return false;
+    }
+
     GLuint program = glCreateProgram();
+    if (program == 0) {
+        glDeleteShader(vShader);
+        glDeleteShader(fShader);
+        g_eglState.glInitFailed = true;
+        GetPreviewTelemetry().OnEglError();
+        return false;
+    }
     glAttachShader(program, vShader);
     glAttachShader(program, fShader);
     glLinkProgram(program);
     glDeleteShader(vShader);
     glDeleteShader(fShader);
+
+    GLint linked = GL_FALSE;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (linked != GL_TRUE) {
+        char infoLog[256] = {};
+        glGetProgramInfoLog(program, sizeof(infoLog), nullptr, infoLog);
+        LOGE("EnsureGlObjects: link failed: %s", infoLog);
+        glDeleteProgram(program);
+        g_eglState.glInitFailed = true;
+        GetPreviewTelemetry().OnEglError();
+        return false;
+    }
     glUseProgram(program);
 
     GLuint textureId = 0;
@@ -153,10 +408,13 @@ static void EnsureGlObjects() {
 
     g_eglState.program = program;
     g_eglState.textureId = textureId;
+    return true;
 }
 
-/** EGLSurface 必须先于 ANativeWindow_release 销毁 */
-static void DetachWindow() {
+void DetachWindow() {
+    FlushPendingTimestampsAsUnknown();
+    g_eglState.timestampsSupported = false;
+    GetPreviewTelemetry().SetCapabilities(false, false, false);
     if (g_eglState.surface == EGL_NO_SURFACE) {
         return;
     }
@@ -165,24 +423,25 @@ static void DetachWindow() {
     g_eglState.surface = EGL_NO_SURFACE;
 }
 
-static bool AttachWindow(ANativeWindow *window) {
+bool AttachWindow(ANativeWindow *window) {
     if (!window || !EnsureEglDisplay()) {
         return false;
     }
 
-    EGLSurface surface = eglCreateWindowSurface(g_eglState.display, g_eglState.config, window,
-                                                nullptr);
+    EGLSurface surface = eglCreateWindowSurface(g_eglState.display, g_eglState.config, window, nullptr);
     if (surface == EGL_NO_SURFACE) {
         LOGE("AttachWindow: eglCreateWindowSurface failed, error=0x%x", eglGetError());
+        GetPreviewTelemetry().OnEglError();
         return false;
     }
 
     if (g_eglState.context == EGL_NO_CONTEXT) {
         const EGLint contextAttribs[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
-        g_eglState.context = eglCreateContext(g_eglState.display, g_eglState.config, EGL_NO_CONTEXT,
-                                              contextAttribs);
+        g_eglState.context = eglCreateContext(
+                g_eglState.display, g_eglState.config, EGL_NO_CONTEXT, contextAttribs);
         if (g_eglState.context == EGL_NO_CONTEXT) {
-            LOGE("AttachWindow: eglCreateContext failed");
+            LOGE("AttachWindow: eglCreateContext failed, error=0x%x", eglGetError());
+            GetPreviewTelemetry().OnEglError();
             eglDestroySurface(g_eglState.display, surface);
             return false;
         }
@@ -190,28 +449,37 @@ static bool AttachWindow(ANativeWindow *window) {
 
     if (eglMakeCurrent(g_eglState.display, surface, surface, g_eglState.context) == EGL_FALSE) {
         LOGE("AttachWindow: eglMakeCurrent failed, error=0x%x", eglGetError());
+        GetPreviewTelemetry().OnEglError();
         eglDestroySurface(g_eglState.display, surface);
         return false;
     }
 
-    // 先切到新 surface 再销毁旧的：销毁 current 的 surface 是未定义行为
     EGLSurface previous = g_eglState.surface;
     g_eglState.surface = surface;
     if (previous != EGL_NO_SURFACE) {
         eglDestroySurface(g_eglState.display, previous);
     }
 
-    // 取消 EGL 侧额外 VSync 等待：虚拟屏采集已按源游戏节奏出帧，配合 1-slot latest-wins 队列，
-    // swapInterval=0 可避免渲染线程在 eglSwapBuffers 上错拍拖慢出队（部分驱动不支持时仅记警告不阻断预览）
     if (g_eglState.display != EGL_NO_DISPLAY && g_eglState.surface != EGL_NO_SURFACE) {
         if (eglSwapInterval(g_eglState.display, 0) == EGL_FALSE) {
             LOGW("AttachWindow: eglSwapInterval(0) failed, error=0x%x", eglGetError());
         }
     }
 
-    EnsureGlObjects();
+    bool timestampsReady = false;
+    if (g_eglGetNextFrameIdANDROID && g_eglGetFrameTimestampsANDROID) {
+        if (eglSurfaceAttrib(g_eglState.display, surface, EGL_TIMESTAMPS_ANDROID, EGL_TRUE) == EGL_TRUE) {
+            timestampsReady = true;
+        }
+    }
+    g_eglState.timestampsSupported = timestampsReady;
+    GetPreviewTelemetry().SetCapabilities(timestampsReady, false, false);
 
-    // viewport 只在 context 首次 makeCurrent 时按当时的 surface 定下来，换 surface 不会跟着走
+    if (!EnsureGlObjects()) {
+        eglMakeCurrent(g_eglState.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        return false;
+    }
+
     EGLint width = 0;
     EGLint height = 0;
     eglQuerySurface(g_eglState.display, surface, EGL_WIDTH, &width);
@@ -222,8 +490,8 @@ static bool AttachWindow(ANativeWindow *window) {
     return true;
 }
 
-/** 只在进程退出时走：eglTerminate 仅此一处 */
-static void DestroyEgl() {
+void DestroyEgl() {
+    FlushPendingTimestampsAsUnknown();
     if (g_eglState.display == EGL_NO_DISPLAY) {
         return;
     }
@@ -231,7 +499,6 @@ static void DestroyEgl() {
     if (g_eglState.surface != EGL_NO_SURFACE) {
         eglDestroySurface(g_eglState.display, g_eglState.surface);
     }
-    // program 与 texture 随 context 一起回收
     if (g_eglState.context != EGL_NO_CONTEXT) {
         eglDestroyContext(g_eglState.display, g_eglState.context);
     }
@@ -239,44 +506,60 @@ static void DestroyEgl() {
     g_eglState = EGLState{};
 }
 
-static bool MakeSurfaceCurrent(const char *caller) {
+bool MakeSurfaceCurrent(const char *caller) {
     if (eglMakeCurrent(g_eglState.display, g_eglState.surface, g_eglState.surface,
                        g_eglState.context) == EGL_FALSE) {
         LOGE("%s: eglMakeCurrent failed, error=0x%x", caller, eglGetError());
+        GetPreviewTelemetry().OnEglError();
         return false;
     }
     return true;
 }
 
-static void ReleaseCurrent() {
+void ReleaseCurrent() {
     eglMakeCurrent(g_eglState.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 }
 
-static void RenderPreview(AHardwareBuffer *hb) {
-    if (g_eglState.surface == EGL_NO_SURFACE || !g_eglState.program || !hb) {
-        return;
+RenderResult RenderPreview(AHardwareBuffer *hb, bool trackTelemetry, EGLuint64KHR *outFrameId) {
+    RenderResult res{};
+    if (outFrameId) {
+        *outFrameId = 0;
     }
-    if (!eglGetNativeClientBufferANDROID || !eglCreateImageKHR ||
-        !eglDestroyImageKHR || !glEGLImageTargetTexture2DOES) {
-        return;
+    if (g_eglState.surface == EGL_NO_SURFACE || !g_eglState.program || !hb) {
+        res.dropReason = DropReason::kEglSurfaceUnavailable;
+        return res;
+    }
+    if (!g_eglGetNativeClientBufferANDROID || !g_eglCreateImageKHR ||
+        !g_eglDestroyImageKHR || !g_glEGLImageTargetTexture2DOES) {
+        res.dropReason = DropReason::kEglSurfaceUnavailable;
+        return res;
     }
 
     if (!MakeSurfaceCurrent("RenderPreview")) {
-        return;
+        res.dropReason = DropReason::kEglSurfaceUnavailable;
+        res.eglError = static_cast<int32_t>(eglGetError());
+        return res;
     }
 
-    EGLClientBuffer clientBuffer = eglGetNativeClientBufferANDROID(hb);
+    if (trackTelemetry && g_eglState.timestampsSupported) {
+        PollPendingTimestamps();
+    }
+
+    EGLClientBuffer clientBuffer = g_eglGetNativeClientBufferANDROID(hb);
     EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
-    EGLImageKHR image = eglCreateImageKHR(g_eglState.display, EGL_NO_CONTEXT,
-                                          EGL_NATIVE_BUFFER_ANDROID, clientBuffer, attrs);
+    EGLImageKHR image = g_eglCreateImageKHR(g_eglState.display, EGL_NO_CONTEXT,
+                                            EGL_NATIVE_BUFFER_ANDROID, clientBuffer, attrs);
     if (image == EGL_NO_IMAGE_KHR) {
-        LOGE("RenderPreview: eglCreateImageKHR failed");
+        res.eglError = static_cast<int32_t>(eglGetError());
+        res.dropReason = DropReason::kEglImportFailed;
+        LOGE("RenderPreview: eglCreateImageKHR failed, error=0x%x", res.eglError);
+        GetPreviewTelemetry().OnEglError();
         ReleaseCurrent();
-        return;
+        return res;
     }
 
     glBindTexture(GL_TEXTURE_EXTERNAL_OES, g_eglState.textureId);
-    glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES, image);
+    g_glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES, image);
 
     glClear(GL_COLOR_BUFFER_BIT);
     GLfloat vertices[] = {-1, 1, -1, -1, 1, 1, 1, -1};
@@ -291,13 +574,40 @@ static void RenderPreview(AHardwareBuffer *hb) {
     glVertexAttribPointer(texLoc, 2, GL_FLOAT, GL_FALSE, 0, texCoords);
 
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    eglSwapBuffers(g_eglState.display, g_eglState.surface);
 
-    eglDestroyImageKHR(g_eglState.display, image);
+    EGLuint64KHR nextFrameId = 0;
+    bool capturedFrameId = false;
+    if (trackTelemetry && g_eglState.timestampsSupported && g_eglGetNextFrameIdANDROID) {
+        capturedFrameId = (g_eglGetNextFrameIdANDROID(
+                g_eglState.display, g_eglState.surface, &nextFrameId) == EGL_TRUE);
+    }
+
+    if (trackTelemetry) {
+        res.swapStartNs = PreviewTelemetryCollector::MonotonicNowNs();
+    }
+    const EGLBoolean swapOk = eglSwapBuffers(g_eglState.display, g_eglState.surface);
+    if (trackTelemetry) {
+        res.swapEndNs = PreviewTelemetryCollector::MonotonicNowNs();
+    }
+
+    if (swapOk == EGL_FALSE) {
+        res.eglError = static_cast<int32_t>(eglGetError());
+        res.dropReason = DropReason::kEglSwapFailed;
+        LOGE("RenderPreview: eglSwapBuffers failed, error=0x%x", res.eglError);
+        GetPreviewTelemetry().OnEglError();
+    } else {
+        res.submitted = true;
+        if (capturedFrameId && outFrameId) {
+            *outFrameId = nextFrameId;
+        }
+    }
+
+    g_eglDestroyImageKHR(g_eglState.display, image);
     ReleaseCurrent();
+    return res;
 }
 
-static void RenderBlank() {
+void RenderBlank() {
     if (g_eglState.surface == EGL_NO_SURFACE || !MakeSurfaceCurrent("RenderBlank")) {
         return;
     }
@@ -308,11 +618,12 @@ static void RenderBlank() {
     ReleaseCurrent();
 }
 
-static void RenderLoop() {
+void RenderLoop() {
     ANativeWindow *window = nullptr;
+    auto &telemetry = GetPreviewTelemetry();
 
     while (g_renderThreadRunning.load(std::memory_order_acquire)) {
-        AImage *image = nullptr;
+        QueuedPreviewItem item{};
         ANativeWindow *nextWindow = nullptr;
         bool detach = false;
         bool blank = false;
@@ -336,13 +647,12 @@ static void RenderLoop() {
             g_pendingBlank = false;
 
             if (!g_renderQueue.empty()) {
-                image = g_renderQueue.front();
+                item = g_renderQueue.front();
                 g_renderQueue.pop();
-                g_renderingImage = image;
+                g_renderingImage = item.image;
             }
         }
 
-        // EGL 只在这条线程上动
         if (detach || nextWindow) {
             DetachWindow();
             if (window) {
@@ -358,16 +668,63 @@ static void RenderLoop() {
             }
         }
 
-        // 同一拍里还取到了图，那是清屏请求之后才入队的新帧，画在黑屏之后
         if (blank) {
+            FlushPendingTimestampsAsUnknown();
             RenderBlank();
         }
-        if (image) {
-            AHardwareBuffer *hb = nullptr;
-            if (AImage_getHardwareBuffer(image, &hb) == AMEDIA_OK && hb) {
-                RenderPreview(hb);
+        if (item.image) {
+            const bool telemetryOn = telemetry.IsEnabled();
+            if (telemetryOn) {
+                telemetry.OnPreviewDequeued();
+                item.record.dequeue_monotonic_ns = PreviewTelemetryCollector::MonotonicNowNs();
             }
-            AImage_delete(image);
+
+            const int64_t currentGen = g_displayGeneration.load(std::memory_order_acquire);
+            const uint64_t currentSurfaceEpoch = g_surfaceEpoch.load(std::memory_order_acquire);
+            DropReason staleReason = DropReason::kNone;
+            if (item.hasRecord && currentGen > 0 && item.record.id.display_generation != currentGen) {
+                staleReason = DropReason::kStaleGeneration;
+            } else if (item.hasRecord && item.record.id.surface_epoch != currentSurfaceEpoch) {
+                staleReason = DropReason::kStaleSurfaceEpoch;
+            }
+
+            if (staleReason != DropReason::kNone) {
+                if (telemetryOn) {
+                    item.record.drop_reason = staleReason;
+                    telemetry.OnPreviewDropped(staleReason);
+                    telemetry.RecordFrame(item.record);
+                }
+            } else {
+                AHardwareBuffer *hb = nullptr;
+                if (AImage_getHardwareBuffer(item.image, &hb) == AMEDIA_OK && hb) {
+                    EGLuint64KHR frameId = 0;
+                    const RenderResult res = RenderPreview(hb, telemetryOn, &frameId);
+                    if (telemetryOn) {
+                        item.record.swap_start_monotonic_ns = res.swapStartNs;
+                        item.record.swap_end_monotonic_ns = res.swapEndNs;
+                        item.record.egl_error = res.eglError;
+                        if (res.submitted) {
+                            if (g_eglState.timestampsSupported && frameId != 0) {
+                                EnqueuePendingTimestamp(frameId, item.record);
+                            } else {
+                                item.record.actual_present_monotonic_ns = kUnknownInt64;
+                                telemetry.OnPreviewRealFrameSubmitted(false);
+                                telemetry.RecordFrame(item.record);
+                            }
+                        } else {
+                            item.record.drop_reason = res.dropReason;
+                            telemetry.OnPreviewDropped(res.dropReason);
+                            telemetry.RecordFrame(item.record);
+                        }
+                    }
+                } else if (telemetryOn) {
+                    item.record.drop_reason = DropReason::kNoHardwareBuffer;
+                    telemetry.OnPreviewDropped(DropReason::kNoHardwareBuffer);
+                    telemetry.RecordFrame(item.record);
+                }
+            }
+
+            ReleasePreviewImage(item.image);
             {
                 std::lock_guard<std::mutex> lock(g_renderMutex);
                 g_renderingImage = nullptr;
@@ -376,7 +733,6 @@ static void RenderLoop() {
         }
     }
 
-    // 收摊：不画黑的话 SurfaceView 上会一直留着最后一帧，看着像还在跑
     RenderBlank();
     DetachWindow();
     if (window) {
@@ -385,7 +741,8 @@ static void RenderLoop() {
     DestroyEgl();
 }
 
-/** 换窗口不停渲染线程：join 会卡住 binder 线程。收摊走 [ShutdownPreview] */
+}  // namespace
+
 void SetPreviewSurface(JNIEnv *env, jobject jSurface) {
     std::lock_guard<std::mutex> lock(g_previewMutex);
 
@@ -408,16 +765,19 @@ void SetPreviewSurface(JNIEnv *env, jobject jSurface) {
         }
     }
 
-    g_hasPreview.store(window != nullptr, std::memory_order_release);
+    const bool hasPreview = (window != nullptr);
+    g_hasPreview.store(hasPreview, std::memory_order_release);
+    g_surfaceEpoch.fetch_add(1, std::memory_order_acq_rel);
 
     {
         std::lock_guard<std::mutex> queueLock(g_renderMutex);
-        DrainPreviewQueueLocked();
+        DrainPreviewQueueLocked(DropReason::kDrainOrShutdown);
         if (g_pendingWindow) {
             ANativeWindow_release(g_pendingWindow);
         }
         g_pendingWindow = window;
         g_pendingDetach = true;
+        SyncTelemetryStateLocked(hasPreview);
     }
 
     if (window && !g_renderThreadRunning.load(std::memory_order_acquire)) {
@@ -431,22 +791,26 @@ void SetPreviewSurface(JNIEnv *env, jobject jSurface) {
 }
 
 void ShutdownPreview(JNIEnv *env) {
-    // 不走 SetPreviewSurface(nullptr)：它会让渲染线程先拆窗口，收摊那一帧黑屏就没处画了
     std::lock_guard<std::mutex> lock(g_previewMutex);
     g_hasPreview.store(false, std::memory_order_release);
+    g_surfaceEpoch.fetch_add(1, std::memory_order_acq_rel);
     if (g_previewSurfaceObj && env) {
         env->DeleteGlobalRef(g_previewSurfaceObj);
         g_previewSurfaceObj = nullptr;
     }
-    bool wasRunning;
+    bool wasRunning = false;
     {
-        // 停止标志在锁里改：渲染线程在同一把锁下判条件，锁外改会卡进它「判完还没睡下」的缝里丢通知
         std::lock_guard<std::mutex> queueLock(g_renderMutex);
-        DrainPreviewQueueLocked();
+        DrainPreviewQueueLocked(DropReason::kDrainOrShutdown);
         if (g_pendingWindow) {
             ANativeWindow_release(g_pendingWindow);
             g_pendingWindow = nullptr;
         }
+        GetPreviewTelemetry().SetModeState(
+                PreviewMode::kPassthroughOff,
+                PreviewMode::kPassthroughOff,
+                ActiveModeReason::kShutdown,
+                g_modeEpoch.load(std::memory_order_acquire));
         wasRunning = g_renderThreadRunning.exchange(false, std::memory_order_acq_rel);
     }
 
@@ -463,26 +827,52 @@ bool IsPreviewEnabled() {
 }
 
 bool DispatchPreview(AImage *image) {
+    PreviewFrameRecord empty{};
+    return DispatchPreview(image, empty);
+}
+
+bool DispatchPreview(AImage *image, const PreviewFrameRecord &record) {
     if (!image || !g_hasPreview.load(std::memory_order_acquire)) {
         return false;
     }
 
-    // 不再做固定墙钟间隔截断：30 FPS 源帧轻微回调抖动就会撞上 <16ms 被折半成 15 FPS；
-    // 依靠下方 1-slot latest-wins 覆盖队列即可自然消化背压并保留最新帧
-    AImage *imageToDelete = nullptr;
+    auto &telemetry = GetPreviewTelemetry();
+    const bool telemetryOn = telemetry.IsEnabled();
+
+    QueuedPreviewItem incoming{};
+    incoming.image = image;
+    incoming.hasRecord = true;
+    incoming.record = record;
+    incoming.record.id.run_id = g_runId.load(std::memory_order_acquire);
+    incoming.record.id.surface_epoch = g_surfaceEpoch.load(std::memory_order_acquire);
+    incoming.record.id.mode_epoch = g_modeEpoch.load(std::memory_order_acquire);
+    if (telemetryOn) {
+        incoming.record.enqueue_monotonic_ns = PreviewTelemetryCollector::MonotonicNowNs();
+    }
+
+    QueuedPreviewItem overwritten{};
     {
         std::lock_guard<std::mutex> lock(g_renderMutex);
         if (!g_hasPreview.load(std::memory_order_acquire)) {
             return false;
         }
         if (!g_renderQueue.empty()) {
-            imageToDelete = g_renderQueue.front();
+            overwritten = g_renderQueue.front();
             g_renderQueue.pop();
         }
-        g_renderQueue.push(image);
+        g_renderQueue.push(incoming);
     }
-    if (imageToDelete) {
-        AImage_delete(imageToDelete);
+
+    if (telemetryOn) {
+        telemetry.OnPreviewEnqueued();
+    }
+    if (overwritten.image) {
+        if (telemetryOn && overwritten.hasRecord) {
+            overwritten.record.drop_reason = DropReason::kQueueOverwritten;
+            telemetry.OnPreviewQueueOverwritten();
+            telemetry.RecordFrame(overwritten.record);
+        }
+        ReleasePreviewImage(overwritten.image);
     }
     g_renderCv.notify_one();
     return true;
@@ -490,8 +880,7 @@ bool DispatchPreview(AImage *image) {
 
 bool DrainPreviewQueue(int timeoutMs) {
     std::unique_lock<std::mutex> lock(g_renderMutex);
-    DrainPreviewQueueLocked();
-    // 只清队列不够：渲染线程出队后就放了锁，正在画的那张还攥着 reader 的缓冲
+    DrainPreviewQueueLocked(DropReason::kDrainOrShutdown);
     return g_renderDoneCv.wait_for(lock, std::chrono::milliseconds(timeoutMs),
                                    [] { return g_renderingImage == nullptr; });
 }
@@ -502,14 +891,86 @@ void BlankPreview(int64_t expectedFrameCount) {
     }
     {
         std::lock_guard<std::mutex> lock(g_renderMutex);
-        // 采集线程先写帧缓冲（帧计数 +1）再往这里入队：计数变了就是来过真帧，
-        // 它要么已在队里要么正等这把锁，再清队列画黑屏会把它盖掉
         if (GetFrameCount() != expectedFrameCount) {
             return;
         }
-        // 还排着的图画的是同一份残影，留着会在黑屏之后又画回来
-        DrainPreviewQueueLocked();
+        DrainPreviewQueueLocked(DropReason::kBlankRequested);
         g_pendingBlank = true;
     }
     g_renderCv.notify_one();
+}
+
+void SetPreviewRunId(uint64_t runId) {
+    g_runId.store(runId, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(g_renderMutex);
+    SyncTelemetryStateLocked(g_hasPreview.load(std::memory_order_acquire));
+}
+
+void NotifyPreviewDisplayGenerationChanged(int64_t generation) {
+    const int64_t normalized = generation > 0 ? generation : 0;
+    const int64_t prev = g_displayGeneration.exchange(normalized, std::memory_order_acq_rel);
+    if (prev == normalized) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_renderMutex);
+        DrainPreviewQueueLocked(DropReason::kStaleGeneration);
+        SyncTelemetryStateLocked(g_hasPreview.load(std::memory_order_acquire));
+    }
+    g_renderCv.notify_all();
+}
+
+void SetPreviewTelemetryDebugEnabled(bool enabled) {
+    auto &telemetry = GetPreviewTelemetry();
+    telemetry.SetIsRealDevice(true);
+    telemetry.SetEnabled(enabled);
+    std::lock_guard<std::mutex> lock(g_renderMutex);
+    SyncTelemetryStateLocked(g_hasPreview.load(std::memory_order_acquire));
+}
+
+bool IsPreviewTelemetryDebugEnabled() {
+    return GetPreviewTelemetry().IsEnabled();
+}
+
+std::string ExportPreviewTelemetrySummaryJson() {
+    return GetPreviewTelemetry().ExportSummaryJson();
+}
+
+void ResetPreviewTelemetry() {
+    GetPreviewTelemetry().Reset();
+}
+
+void SetPreviewPacingDebugEnabled(bool enabled) {
+    const bool prev = g_pacingDebugEnabled.exchange(enabled, std::memory_order_acq_rel);
+    if (prev != enabled) {
+        g_modeEpoch.fetch_add(1, std::memory_order_acq_rel);
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_renderMutex);
+        SyncTelemetryStateLocked(g_hasPreview.load(std::memory_order_acquire));
+    }
+    g_renderCv.notify_all();
+}
+
+bool IsPreviewPacingDebugEnabled() {
+    return g_pacingDebugEnabled.load(std::memory_order_acquire);
+}
+
+void NotifyPreviewTouchActive(bool active) {
+    const bool prev = g_touchActive.exchange(active, std::memory_order_acq_rel);
+    if (active && !prev) {
+        GetPreviewTelemetry().OnPreviewTouchPreempted();
+    }
+    if (prev != active) {
+        g_renderCv.notify_all();
+    }
+}
+
+void SetPreviewDisplayRefreshRateHz(float refreshHz) {
+    const int32_t milliHz = (std::isfinite(refreshHz) && refreshHz > 0.0f)
+            ? static_cast<int32_t>(std::lround(static_cast<double>(refreshHz) * 1000.0))
+            : 0;
+    g_displayRefreshMilliHz.store(milliHz, std::memory_order_release);
+    GetPreviewTelemetry().SetDisplayRefreshHz(static_cast<double>(milliHz) / 1000.0);
+    g_renderCv.notify_all();
 }

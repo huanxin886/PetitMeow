@@ -2,9 +2,12 @@
 
 #include "bridge_frame_buffer.h"
 #include "bridge_preview.h"
+#include "preview_contract.h"
+#include "preview_telemetry.h"
 
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
+#include <dlfcn.h>
 #include <media/NdkImage.h>
 #include <media/NdkImageReader.h>
 
@@ -13,17 +16,60 @@
 #include <cstdio>
 #include <thread>
 
+namespace {
+
+using namespace petit::preview;
+
+using AImageGetDataSpaceFn = media_status_t (*)(const AImage *, int32_t *);
+using AImageReaderSetBufferRemovedListenerFn =
+        media_status_t (*)(AImageReader *, AImageReader_BufferRemovedListener *);
+
+struct OptionalMediaApi {
+    AImageGetDataSpaceFn getDataSpace = nullptr;
+    AImageReaderSetBufferRemovedListenerFn setBufferRemovedListener = nullptr;
+};
+
+const OptionalMediaApi &GetOptionalMediaApi() {
+    static const OptionalMediaApi api = [] {
+        OptionalMediaApi resolved{};
+        resolved.getDataSpace = reinterpret_cast<AImageGetDataSpaceFn>(
+                dlsym(RTLD_DEFAULT, "AImage_getDataSpace"));
+        resolved.setBufferRemovedListener = reinterpret_cast<AImageReaderSetBufferRemovedListenerFn>(
+                dlsym(RTLD_DEFAULT, "AImageReader_setBufferRemovedListener"));
+        return resolved;
+    }();
+    return api;
+}
+
+void ReleaseCapturedImage(AImage *image) {
+    if (!image) {
+        return;
+    }
+    AImage_delete(image);
+    GetPreviewTelemetry().OnImageReleased();
+}
+
+void onBufferRemoved(void *context, AImageReader *reader, AHardwareBuffer *buf) {
+    (void) context;
+    (void) reader;
+    (void) buf;
+    GetPreviewTelemetry().OnBufferRemovedEvent();
+}
+
+}  // namespace
+
 struct NativeCapturer {
     AImageReader *reader = nullptr;
     ANativeWindow *window = nullptr;
     AImageReader_ImageListener listener{};
+    AImageReader_BufferRemovedListener bufferRemovedListener{};
+    bool bufferRemovedRegistered = false;
     int width = 0;
     int height = 0;
 };
 
 static NativeCapturer *g_capturer = nullptr;
 
-// 顺序同 kReleaseStageNames
 enum ReleaseStage : int {
     RELEASE_IDLE = 0,
     RELEASE_DETACH_LISTENER,
@@ -41,13 +87,11 @@ static constexpr const char *kReleaseStageNames[] = {
 
 static std::atomic<int> g_release_stage{RELEASE_IDLE};
 static std::atomic<int64_t> g_release_stage_since_ms{0};
+static std::atomic<uint64_t> g_capture_run_id{0};
 
-// AImageReader_delete 持 reader 锁等回调线程退出，回调里 acquire 也要这把锁
-// 关闭前须让进行中的回调放完，之后到来的回调不再碰 reader
 static std::atomic<bool> g_closing{false};
 static std::atomic<int> g_callbacks_in_flight{0};
 
-// 一帧预览正常几毫秒画完；等不到多半卡在 swap 上，再等下去会拖到 app 侧判卡重启
 static constexpr int kPreviewDrainTimeoutMs = 500;
 
 static int64_t NowMs() {
@@ -61,38 +105,94 @@ static void EnterReleaseStage(ReleaseStage stage) {
 }
 
 static void ConsumeLatestImage(AImageReader *reader) {
+    auto &telemetry = GetPreviewTelemetry();
+    const bool telemetryOn = telemetry.IsEnabled();
+    if (telemetryOn) {
+        telemetry.OnCaptureCallback();
+    }
+
     AImage *image = nullptr;
     if (AImageReader_acquireLatestImage(reader, &image) != AMEDIA_OK || !image) {
+        if (telemetryOn) {
+            telemetry.OnCaptureAcquireFailed(DropReason::kAcquireFailed);
+        }
         return;
+    }
+
+    const int32_t heldAtAcquire = telemetry.OnImageAcquired();
+    if (telemetryOn) {
+        telemetry.OnCaptureAcquireSuccess();
+    }
+
+    PreviewFrameRecord record{};
+    record.id.run_id = g_capture_run_id.load(std::memory_order_acquire);
+    record.id.display_generation = GetCaptureDisplayGeneration();
+    record.frame_type = TelemetryFrameType::kReal;
+
+    if (telemetryOn) {
+        record.acquire_monotonic_ns = PreviewTelemetryCollector::MonotonicNowNs();
+        record.held_images_at_acquire = heldAtAcquire;
+        int64_t sourceTsNs = kUnknownInt64;
+        if (AImage_getTimestamp(image, &sourceTsNs) == AMEDIA_OK && sourceTsNs > 0) {
+            record.source_timestamp_ns = sourceTsNs;
+        }
+        const auto &mediaApi = GetOptionalMediaApi();
+        if (mediaApi.getDataSpace) {
+            int32_t dataspace = 0;
+            if (mediaApi.getDataSpace(image, &dataspace) == AMEDIA_OK) {
+                record.color_dataspace = dataspace;
+            }
+        }
     }
 
     AHardwareBuffer *hb = nullptr;
     if (AImage_getHardwareBuffer(image, &hb) == AMEDIA_OK && hb) {
-        OnCapturedHardwareBuffer(hb);
+        const bool bgrActiveBefore = IsBgrConsumerActive();
+        const bool bgrHandled = OnCapturedHardwareBuffer(hb);
+        if (telemetryOn) {
+            if (bgrHandled && bgrActiveBefore) {
+                record.bgr_publish_monotonic_ns = PreviewTelemetryCollector::MonotonicNowNs();
+                telemetry.OnBgrPublished(false);
+                record.extra_hw_buffer_refs = 0;
+            } else {
+                // Deferred BGR ownership lives inside read-only bridge_frame_buffer; keep unknown rather than fabricating.
+                record.extra_hw_buffer_refs = kUnknownInt32;
+            }
+        }
+    } else if (telemetryOn) {
+        telemetry.OnCaptureAcquireFailed(DropReason::kNoHardwareBuffer);
     }
+
+    record.id.capture_seq = GetFrameCount();
 
     bool handedOver = false;
     if (IsPreviewEnabled()) {
-        handedOver = DispatchPreview(image);
+        handedOver = DispatchPreview(image, record);
     }
 
     if (!handedOver) {
-        AImage_delete(image);
+        if (telemetryOn) {
+            record.drop_reason = DropReason::kPreviewDisabled;
+            telemetry.RecordFrame(record);
+        }
+        ReleaseCapturedImage(image);
     }
 }
 
 static void onImageAvailable(void *context, AImageReader *reader) {
     (void) context;
-    // 先登记再看标志，与 Release 的先置标志再等归零配对
     g_callbacks_in_flight.fetch_add(1);
     if (!g_closing.load()) {
         ConsumeLatestImage(reader);
+    } else {
+        GetPreviewTelemetry().OnLateCallback();
     }
     g_callbacks_in_flight.fetch_sub(1);
 }
 
 void SetCaptureDisplayGeneration(int64_t generation) {
     SetFrameBufferDisplayGeneration(generation);
+    NotifyPreviewDisplayGenerationChanged(generation);
 }
 
 int64_t GetCaptureDisplayGeneration() {
@@ -123,6 +223,10 @@ jobject SetupNativeCapturer(JNIEnv *env, int width, int height) {
         return nullptr;
     }
 
+    const uint64_t nextRunId = g_capture_run_id.fetch_add(1, std::memory_order_acq_rel) + 1;
+    GetPreviewTelemetry().SetResolution(width, height);
+    SetPreviewRunId(nextRunId);
+
     g_closing.store(false);
     g_capturer->listener.context = g_capturer;
     g_capturer->listener.onImageAvailable = onImageAvailable;
@@ -136,10 +240,22 @@ jobject SetupNativeCapturer(JNIEnv *env, int width, int height) {
         return nullptr;
     }
 
+    const auto &mediaApi = GetOptionalMediaApi();
+    if (mediaApi.setBufferRemovedListener) {
+        g_capturer->bufferRemovedListener.context = g_capturer;
+        g_capturer->bufferRemovedListener.onBufferRemoved = onBufferRemoved;
+        if (mediaApi.setBufferRemovedListener(g_capturer->reader, &g_capturer->bufferRemovedListener) == AMEDIA_OK) {
+            g_capturer->bufferRemovedRegistered = true;
+        }
+    }
+
     status = AImageReader_getWindow(g_capturer->reader, &g_capturer->window);
     if (status != AMEDIA_OK || !g_capturer->window) {
         LOGE("SetupNativeCapturer: AImageReader_getWindow failed: status=%d, window=%p",
              status, g_capturer->window);
+        if (g_capturer->bufferRemovedRegistered && mediaApi.setBufferRemovedListener) {
+            mediaApi.setBufferRemovedListener(g_capturer->reader, nullptr);
+        }
         AImageReader_setImageListener(g_capturer->reader, nullptr);
         AImageReader_delete(g_capturer->reader);
         delete g_capturer;
@@ -155,6 +271,11 @@ void ReleaseNativeCapturer() {
     if (g_capturer && g_capturer->reader) {
         g_closing.store(true);
         EnterReleaseStage(RELEASE_DETACH_LISTENER);
+        const auto &mediaApi = GetOptionalMediaApi();
+        if (g_capturer->bufferRemovedRegistered && mediaApi.setBufferRemovedListener) {
+            mediaApi.setBufferRemovedListener(g_capturer->reader, nullptr);
+            g_capturer->bufferRemovedRegistered = false;
+        }
         AImageReader_setImageListener(g_capturer->reader, nullptr);
         EnterReleaseStage(RELEASE_WAIT_CALLBACK);
         while (g_callbacks_in_flight.load() != 0) {
@@ -162,18 +283,20 @@ void ReleaseNativeCapturer() {
         }
     }
 
-    // 回调已放完，不会再往队里塞图；先释放可能保留的最新 AHardwareBuffer 引用再删 reader
     ClearDeferredHardwareBuffer();
     EnterReleaseStage(RELEASE_DRAIN_PREVIEW);
     const bool previewIdle = DrainPreviewQueue(kPreviewDrainTimeoutMs);
+    if (!previewIdle) {
+        GetPreviewTelemetry().OnDrainTimeout();
+    }
 
     if (g_capturer) {
         if (g_capturer->reader && previewIdle) {
             EnterReleaseStage(RELEASE_DELETE_READER);
             AImageReader_delete(g_capturer->reader);
         } else if (g_capturer->reader) {
-            // 渲染线程卡在 swap 上还攥着这个 reader 的图：删了它回头 AImage_delete 就是 UAF，宁可漏到进程退出
-            LOGE("ReleaseNativeCapturer: preview still rendering after %dms, leaking the reader", kPreviewDrainTimeoutMs);
+            LOGE("ReleaseNativeCapturer: preview still rendering after %dms, leaking the reader",
+                 kPreviewDrainTimeoutMs);
         }
 
         delete g_capturer;
@@ -181,18 +304,16 @@ void ReleaseNativeCapturer() {
         LOGI("NativeCapturer released");
     }
 
-    // 那块屏没了，预览上留着的是它的最后一帧；listener 已摘，帧计数不会再变
     EnterReleaseStage(RELEASE_BLANK_PREVIEW);
     BlankPreview(GetFrameCount());
     EnterReleaseStage(RELEASE_FRAME_BUFFERS);
-    SetFrameBufferDisplayGeneration(0);
+    SetCaptureDisplayGeneration(0);
     ReleaseFrameBuffers();
     EnterReleaseStage(RELEASE_IDLE);
 }
 
 std::string DescribeReleaseStage() {
     const int stage = g_release_stage.load(std::memory_order_acquire);
-    // InitFrameBuffers 也会单独调 ReleaseFrameBuffers，不经收尾阶段
     const std::string buffers = DescribeFrameBufferRelease();
     if (stage == RELEASE_IDLE) {
         return buffers.empty() ? std::string() : "frame_buffers " + buffers;

@@ -82,6 +82,41 @@ static void nativeSetBgrConsumerActive(JNIEnv *env, jclass clazz, jboolean activ
     SetBgrConsumerActive(active == JNI_TRUE);
 }
 
+static void nativeSetPreviewTelemetryDebugEnabled(JNIEnv *env, jclass clazz, jboolean enabled) {
+    (void) env;
+    (void) clazz;
+    SetPreviewTelemetryDebugEnabled(enabled == JNI_TRUE);
+}
+
+static jstring nativeExportPreviewTelemetrySummaryJson(JNIEnv *env, jclass clazz) {
+    (void) clazz;
+    return env->NewStringUTF(ExportPreviewTelemetrySummaryJson().c_str());
+}
+
+static void nativeResetPreviewTelemetry(JNIEnv *env, jclass clazz) {
+    (void) env;
+    (void) clazz;
+    ResetPreviewTelemetry();
+}
+
+static void nativeSetPreviewPacingDebugEnabled(JNIEnv *env, jclass clazz, jboolean enabled) {
+    (void) env;
+    (void) clazz;
+    SetPreviewPacingDebugEnabled(enabled == JNI_TRUE);
+}
+
+static void nativeNotifyPreviewTouchActive(JNIEnv *env, jclass clazz, jboolean active) {
+    (void) env;
+    (void) clazz;
+    NotifyPreviewTouchActive(active == JNI_TRUE);
+}
+
+static void nativeSetPreviewDisplayRefreshRateHz(JNIEnv *env, jclass clazz, jfloat refreshHz) {
+    (void) env;
+    (void) clazz;
+    SetPreviewDisplayRefreshRateHz(static_cast<float>(refreshHz));
+}
+
 static JNINativeMethod gMethods[] = {
         {"ping",                        "()Ljava/lang/String;",        reinterpret_cast<void *>(ping)},
         {"setupNativeCapturer",         "(II)Landroid/view/Surface;",  reinterpret_cast<void *>(nativeSetupNativeCapturer)},
@@ -96,6 +131,29 @@ static JNINativeMethod gMethods[] = {
         {"setCaptureDisplayGeneration", "(J)V",                        reinterpret_cast<void *>(nativeSetCaptureDisplayGeneration)},
         {"nativeSetBgrConsumerActive",  "(Z)V",                        reinterpret_cast<void *>(nativeSetBgrConsumerActive)},
 };
+
+// Registered individually so pairing a newer libbridge.so with an older Java class
+// never fails JNI_OnLoad for core capture/preview methods.
+static JNINativeMethod gOptionalPreviewMethods[] = {
+        {"nativeSetPreviewTelemetryDebugEnabled",   "(Z)V",                  reinterpret_cast<void *>(nativeSetPreviewTelemetryDebugEnabled)},
+        {"nativeExportPreviewTelemetrySummaryJson", "()Ljava/lang/String;",  reinterpret_cast<void *>(nativeExportPreviewTelemetrySummaryJson)},
+        {"nativeResetPreviewTelemetry",             "()V",                   reinterpret_cast<void *>(nativeResetPreviewTelemetry)},
+        {"nativeSetPreviewPacingDebugEnabled",      "(Z)V",                  reinterpret_cast<void *>(nativeSetPreviewPacingDebugEnabled)},
+        {"nativeNotifyPreviewTouchActive",          "(Z)V",                  reinterpret_cast<void *>(nativeNotifyPreviewTouchActive)},
+        {"nativeSetPreviewDisplayRefreshRateHz",    "(F)V",                  reinterpret_cast<void *>(nativeSetPreviewDisplayRefreshRateHz)},
+};
+
+static void RegisterOptionalNatives(JNIEnv *env, jclass clazz, const JNINativeMethod *methods, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        if (env->RegisterNatives(clazz, &methods[i], 1) < 0) {
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+            }
+            LOGW("Optional native method unavailable on Java side: %s%s",
+                 methods[i].name, methods[i].signature);
+        }
+    }
+}
 
 static constexpr char kNativeBridgeClass[] = "com/aliothmoon/maafw/bridge/NativeBridgeLib";
 static constexpr char kDriverClass[] = "com/aliothmoon/maafw/bridge/DriverClass";
@@ -121,6 +179,9 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
         env->DeleteLocalRef(nativeLibClass);
         return JNI_ERR;
     }
+    RegisterOptionalNatives(
+            env, nativeLibClass, gOptionalPreviewMethods,
+            sizeof(gOptionalPreviewMethods) / sizeof(gOptionalPreviewMethods[0]));
     env->DeleteLocalRef(nativeLibClass);
 
     if (!InitInputBridge(vm, env, kDriverClass)) {

@@ -109,4 +109,175 @@ public class NativeBridgeLib {
         bgrConsumerActive = true;
     }
 
+    // Default-OFF debug controls for P0 preview observation and P1 real-frame pacing.
+    // All entrypoints catch UnsatisfiedLinkError so newer Java paired with older libbridge.so stays passthrough OFF.
+    private static volatile boolean previewTelemetryDebugEnabled = false;
+    private static volatile boolean previewPacingDebugEnabled = false;
+    private static volatile boolean previewDebugNativeUnavailable = false;
+
+    interface PreviewDebugBridge {
+        void setTelemetryEnabled(boolean enabled);
+
+        String exportTelemetrySummaryJson();
+
+        void resetTelemetry();
+
+        void setPacingEnabled(boolean enabled);
+
+        void notifyTouchActive(boolean active);
+
+        void setDisplayRefreshRateHz(float refreshHz);
+    }
+
+    private static final PreviewDebugBridge DEFAULT_PREVIEW_DEBUG_BRIDGE = new PreviewDebugBridge() {
+        @Override
+        public void setTelemetryEnabled(boolean enabled) {
+            nativeSetPreviewTelemetryDebugEnabled(enabled);
+        }
+
+        @Override
+        public String exportTelemetrySummaryJson() {
+            return nativeExportPreviewTelemetrySummaryJson();
+        }
+
+        @Override
+        public void resetTelemetry() {
+            nativeResetPreviewTelemetry();
+        }
+
+        @Override
+        public void setPacingEnabled(boolean enabled) {
+            nativeSetPreviewPacingDebugEnabled(enabled);
+        }
+
+        @Override
+        public void notifyTouchActive(boolean active) {
+            nativeNotifyPreviewTouchActive(active);
+        }
+
+        @Override
+        public void setDisplayRefreshRateHz(float refreshHz) {
+            nativeSetPreviewDisplayRefreshRateHz(refreshHz);
+        }
+    };
+
+    private static volatile PreviewDebugBridge previewDebugBridge = DEFAULT_PREVIEW_DEBUG_BRIDGE;
+
+    private static native void nativeSetPreviewTelemetryDebugEnabled(boolean enabled);
+
+    private static native String nativeExportPreviewTelemetrySummaryJson();
+
+    private static native void nativeResetPreviewTelemetry();
+
+    private static native void nativeSetPreviewPacingDebugEnabled(boolean enabled);
+
+    private static native void nativeNotifyPreviewTouchActive(boolean active);
+
+    private static native void nativeSetPreviewDisplayRefreshRateHz(float refreshHz);
+
+    private static boolean isPreviewDebugBridgeAvailable(PreviewDebugBridge bridge) {
+        boolean usingDefault = (bridge == DEFAULT_PREVIEW_DEBUG_BRIDGE);
+        return !(usingDefault && !LOADED) && !previewDebugNativeUnavailable;
+    }
+
+    private static void markPreviewDebugUnavailable(String op, UnsatisfiedLinkError error) {
+        previewDebugNativeUnavailable = true;
+        previewTelemetryDebugEnabled = false;
+        previewPacingDebugEnabled = false;
+        Ln.w("NativeBridgeLib." + op + " unavailable, keeping preview debug controls OFF", error);
+    }
+
+    public static void setPreviewTelemetryDebugEnabled(boolean enabled) {
+        PreviewDebugBridge bridge = previewDebugBridge;
+        if (!isPreviewDebugBridgeAvailable(bridge)) {
+            previewTelemetryDebugEnabled = false;
+            return;
+        }
+        try {
+            bridge.setTelemetryEnabled(enabled);
+            previewTelemetryDebugEnabled = enabled;
+        } catch (UnsatisfiedLinkError e) {
+            markPreviewDebugUnavailable("setPreviewTelemetryDebugEnabled", e);
+        }
+    }
+
+    public static boolean isPreviewTelemetryDebugEnabled() {
+        return previewTelemetryDebugEnabled;
+    }
+
+    public static String exportPreviewTelemetrySummaryJson() {
+        PreviewDebugBridge bridge = previewDebugBridge;
+        if (!isPreviewDebugBridgeAvailable(bridge)) {
+            return "";
+        }
+        try {
+            String summary = bridge.exportTelemetrySummaryJson();
+            return summary != null ? summary : "";
+        } catch (UnsatisfiedLinkError e) {
+            markPreviewDebugUnavailable("exportPreviewTelemetrySummaryJson", e);
+            return "";
+        }
+    }
+
+    public static void resetPreviewTelemetry() {
+        PreviewDebugBridge bridge = previewDebugBridge;
+        if (!isPreviewDebugBridgeAvailable(bridge)) {
+            return;
+        }
+        try {
+            bridge.resetTelemetry();
+        } catch (UnsatisfiedLinkError e) {
+            markPreviewDebugUnavailable("resetPreviewTelemetry", e);
+        }
+    }
+
+    public static void setPreviewPacingDebugEnabled(boolean enabled) {
+        PreviewDebugBridge bridge = previewDebugBridge;
+        if (!isPreviewDebugBridgeAvailable(bridge)) {
+            previewPacingDebugEnabled = false;
+            return;
+        }
+        try {
+            bridge.setPacingEnabled(enabled);
+            previewPacingDebugEnabled = enabled;
+        } catch (UnsatisfiedLinkError e) {
+            markPreviewDebugUnavailable("setPreviewPacingDebugEnabled", e);
+        }
+    }
+
+    public static boolean isPreviewPacingDebugEnabled() {
+        return previewPacingDebugEnabled;
+    }
+
+    public static void notifyPreviewTouchActive(boolean active) {
+        PreviewDebugBridge bridge = previewDebugBridge;
+        if (!isPreviewDebugBridgeAvailable(bridge)) {
+            return;
+        }
+        try {
+            bridge.notifyTouchActive(active);
+        } catch (UnsatisfiedLinkError e) {
+            markPreviewDebugUnavailable("notifyPreviewTouchActive", e);
+        }
+    }
+
+    public static void setPreviewDisplayRefreshRateHz(float refreshHz) {
+        PreviewDebugBridge bridge = previewDebugBridge;
+        if (!isPreviewDebugBridgeAvailable(bridge)) {
+            return;
+        }
+        try {
+            bridge.setDisplayRefreshRateHz(refreshHz);
+        } catch (UnsatisfiedLinkError e) {
+            markPreviewDebugUnavailable("setPreviewDisplayRefreshRateHz", e);
+        }
+    }
+
+    static void setPreviewDebugBridgeForTest(PreviewDebugBridge bridge) {
+        previewDebugBridge = (bridge != null) ? bridge : DEFAULT_PREVIEW_DEBUG_BRIDGE;
+        previewDebugNativeUnavailable = false;
+        previewTelemetryDebugEnabled = false;
+        previewPacingDebugEnabled = false;
+    }
+
 }

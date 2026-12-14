@@ -12,6 +12,9 @@ add_library(bridge SHARED
         bridge.cpp
         bridge.h
         bridge_internal.h
+        preview_contract.h
+        preview_telemetry.h
+        preview_telemetry.cpp
         bridge_frame_buffer.h
         bridge_frame_buffer.cpp
         bridge_preview.h
@@ -23,6 +26,7 @@ add_library(bridge SHARED
         misc.cpp)
 set_source_files_properties(
         bridge.cpp
+        preview_telemetry.cpp
         bridge_frame_buffer.cpp
         bridge_preview.cpp
         bridge_capture.cpp
@@ -44,7 +48,7 @@ set_target_properties(agentexec PROPERTIES
         SUFFIX ".so"
         LINKER_LANGUAGE C)
 
-target_link_libraries(bridge log android jnigraphics mediandk EGL GLESv2)
+target_link_libraries(bridge log android jnigraphics mediandk EGL GLESv2 dl)
 target_link_libraries(launcher log)
 
 # 无障碍 + MediaProjection 自定义控制器 JNI 桥接库（仅 App 进程使用）
