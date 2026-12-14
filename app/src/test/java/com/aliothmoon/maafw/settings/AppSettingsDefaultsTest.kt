@@ -14,6 +14,32 @@ class AppSettingsDefaultsTest {
         assertEquals("false", defaults.autoCheckUpdate)
         assertEquals("false", defaults.autoDownloadUpdate)
         assertEquals("false", defaults.telemetryEnabled)
+        assertEquals("false", defaults.telemetryAttachScreenshots)
+    }
+
+    @Test
+    fun `M-08 every AppSettings schema property is actively wired in AppSettingsManager with zero dead keys`() {
+        var dir = java.io.File(System.getProperty("user.dir") ?: ".").absoluteFile
+        repeat(4) {
+            if (java.io.File(dir, "app/src/main/java/com/aliothmoon/maafw/settings/AppSettingsManager.kt").isFile) return@repeat
+            dir = dir.parentFile ?: return@repeat
+        }
+        val managerSrc = java.io.File(dir, "app/src/main/java/com/aliothmoon/maafw/settings/AppSettingsManager.kt")
+            .readText(Charsets.UTF_8)
+        val settingsSrc = java.io.File(dir, "app/src/main/java/com/aliothmoon/maafw/settings/AppSettings.kt")
+            .readText(Charsets.UTF_8)
+        val propNames = Regex("""\bval\s+([A-Za-z0-9_]+)\s*:\s*String\b""")
+            .findAll(settingsSrc)
+            .map { it.groupValues[1] }
+            .toList()
+        org.junit.Assert.assertTrue("Expected AppSettings schema keys", propNames.isNotEmpty())
+        assertFalse("Redundant datasetCaptureEnabled key must be removed", "datasetCaptureEnabled" in propNames)
+        for (prop in propNames) {
+            org.junit.Assert.assertTrue(
+                "Dead AppSettings schema key '$prop' is not referenced in AppSettingsManager.kt",
+                managerSrc.contains(prop),
+            )
+        }
     }
 
     @Test

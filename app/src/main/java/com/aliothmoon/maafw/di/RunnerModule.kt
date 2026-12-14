@@ -222,7 +222,10 @@ val runnerModule = module {
             projectRepository = get(),
             configurationStore = get(),
             runnerPort = get(),
-            datasetCaptureEnabled = { get<AppSettingsManager>().datasetCaptureEnabled.value },
+            datasetCaptureEnabled = {
+                val s = get<AppSettingsManager>()
+                s.telemetryEnabled.value && s.telemetryAttachScreenshots.value
+            },
             piRootProvider = { runCatching { get<PiInstaller>().installedDir() }.getOrNull() },
             prechecks = listOf(
                 PrivilegedAccessPrecheck(get(), get()),

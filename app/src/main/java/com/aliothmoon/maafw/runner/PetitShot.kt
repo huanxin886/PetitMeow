@@ -1,30 +1,66 @@
 package com.aliothmoon.maafw.runner
 
+import java.util.Locale
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-/** 训练数据采集请求的 stdout 前缀；与 `@@PETIT:METRIC@@` 同级，都是机器协议 */
+/** 运行期脱敏截图采集请求的 stdout 前缀；与 `@@PETIT:METRIC@@` 同级，都是机器协议 */
 const val PETIT_SHOT_PREFIX = "@@PETIT:SHOT@@"
+
+/**
+ * 运行期脱敏截图覆盖的 6 类规范事件（与 C++ `petit::RuntimeShotKind` 一一对应）：
+ * 1. `stuck`（任务卡住 / 障碍受阻）
+ * 2. `fishing`（钓鱼 / 咬钩，兼容历史 `bite` 事件名）
+ * 3. `fish`（鱼影）
+ * 4. `cast`（抛竿）
+ * 5. `turnaround`（掉头）
+ * 6. `pier_bypass`（过桥 / 绕码头）
+ */
+enum class RuntimeShotCategory(val wireName: String) {
+    STUCK("stuck"),
+    FISHING("fishing"),
+    FISH("fish"),
+    CAST("cast"),
+    TURNAROUND("turnaround"),
+    PIER_BYPASS("pier_bypass"),
+    ;
+
+    companion object {
+        fun fromRawEvent(raw: String?): RuntimeShotCategory? {
+            val key = raw?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
+            return when (key) {
+                "stuck", "stall", "route_stall", "boulder" -> STUCK
+                "fishing", "bite" -> FISHING
+                "fish", "fish_shadow", "shadow" -> FISH
+                "cast", "cast_rod" -> CAST
+                "turnaround", "turn_around", "u_turn" -> TURNAROUND
+                "pier_bypass", "pier", "bridge", "bridge_bypass" -> PIER_BYPASS
+                else -> null
+            }
+        }
+    }
+}
 
 /**
  * agent 在判据成立时发出的一次采样请求
  *
- * 只携带「为什么截」：真正截帧、遮 UID、压缩、落盘都在 app 侧——
- * 仓库里没有 PNG 编码器，而且节流与容量配额必须集中管理才不会写爆磁盘。
+ * 只携带「为什么截」：真正截帧、右下角 UID 涂黑、压缩、配额淘汰与轮末 ZIP 打包上传都在 app 侧统一管控。
  *
- * @param event 事件大类（stuck / fish / boulder / bite / cast），同时是子目录名
- * @param stage 事件内的细分阶段（reel_no_progress、boulder_3d ……）
+ * @param event 规范化后的事件大类（6 类之一），同时作为存储子目录名
+ * @param stage 事件内的细分阶段（如 `reel_no_progress`、`ring`、`inland_180`、`bypass_enter`）
  * @param tag 节流键：同一 `event+tag` 在窗口内只留一帧
- * @param meta 判决依据（置信度、停滞时长等），原样写进数据集元数据
+ * @param meta 判决依据（置信度、停滞时长等），落盘及入包前均做本地脱敏
+ * @param category 映射后的 6 类枚举；直接构造自定义测试事件时可为 null
  */
 data class PetitShot(
     val event: String,
     val stage: String,
     val tag: String,
     val meta: JsonObject? = null,
+    val category: RuntimeShotCategory? = RuntimeShotCategory.fromRawEvent(event),
 )
 
 private val SHOT_JSON = Json {
@@ -39,18 +75,30 @@ fun isPetitShotLine(line: String): Boolean {
     return line[PETIT_SHOT_PREFIX.length].isWhitespace()
 }
 
+/**
+ * 解析并规范化 `@@PETIT:SHOT@@ <json>` 协议行：
+ * 仅放行 6 类白名单运行期场景（含历史别名如 `bite` -> `fishing`、`bridge` -> `pier_bypass`），
+ * 未知或畸形事件直接忽略，防止噪声事件污染采集包。
+ */
 fun parsePetitShotLine(line: String): PetitShot? {
     if (!isPetitShotLine(line)) return null
     val raw = line.substring(PETIT_SHOT_PREFIX.length).trim()
     if (raw.isEmpty()) return null
     // agent 侧 json_lite 已是严格输出，但 stdout 会被截断/混杂，这里不能假设一定合法
     val obj = runCatching { SHOT_JSON.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
-    val event = obj["event"]?.jsonPrimitive?.contentOrNull?.trim()
-    if (event.isNullOrEmpty()) return null
+    val rawEvent = obj["event"]?.jsonPrimitive?.contentOrNull?.trim()
+    val category = RuntimeShotCategory.fromRawEvent(rawEvent) ?: return null
+    val stage = obj["stage"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        .ifEmpty {
+            if (rawEvent.equals("bite", ignoreCase = true)) "bite" else category.wireName
+        }
+    val tag = obj["tag"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+        ?: stage.ifBlank { category.wireName }
     return PetitShot(
-        event = event,
-        stage = obj["stage"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-        tag = obj["tag"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: event,
+        event = category.wireName,
+        stage = stage,
+        tag = tag,
         meta = obj["meta"] as? JsonObject,
+        category = category,
     )
 }

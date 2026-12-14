@@ -180,16 +180,24 @@ object TelemetryScrubber {
         hint.clearAttachments()
     }
 
+    private val CAPTURE_PACK_FILENAME_RE = Regex("""^runtime_capture_pack_[A-Za-z0-9_-]{1,48}\.zip$""")
+
+    fun isAllowedCapturePackFilename(filename: String?): Boolean =
+        filename != null && CAPTURE_PACK_FILENAME_RE.matches(filename)
+
     /**
      * 按二级开关净化 Hint 附件：
      * - 始终清空 Sentry SDK 自动截屏（未涂黑 UID）与视图树；
      * - `allowMaskedSnapshot == false`（默认）：调用 [stripAttachments] 清空全部附件；
-     * - `allowMaskedSnapshot == true`：仅允许保留最多 1 份 `masked_error_snapshot.jpg`（`image/jpeg` 且 `<= maxSnapshotBytes`）。
+     * - `allowMaskedSnapshot == true`：仅允许保留最多 1 份受控附件：
+     *   1) `masked_error_snapshot.jpg`（`image/jpeg` 且 `<= maxSnapshotBytes`），或
+     *   2) 单轮运行期脱敏截图包 `runtime_capture_pack_<runId>.zip`（`application/zip` 且 `<= maxCapturePackBytes`）。
      */
     fun sanitizeAttachments(
         hint: Hint,
         allowMaskedSnapshot: Boolean,
         maxSnapshotBytes: Int = RunDiagnosticsStore.MAX_SCREENSHOT_BYTES,
+        maxCapturePackBytes: Int = com.aliothmoon.maafw.dataset.DatasetCaptureStore.MAX_UPLOAD_ZIP_BYTES.toInt(),
     ) {
         if (!allowMaskedSnapshot) {
             stripAttachments(hint)
@@ -199,11 +207,14 @@ object TelemetryScrubber {
         hint.viewHierarchy = null
         val allowed = hint.attachments.firstOrNull { attachment ->
             val bytes = attachment.bytes
-            attachment.filename == RunDiagnosticsStore.MASKED_ATTACHMENT_FILENAME &&
+            if (bytes == null || bytes.isEmpty()) return@firstOrNull false
+            val isMaskedSnapshot = attachment.filename == RunDiagnosticsStore.MASKED_ATTACHMENT_FILENAME &&
                 attachment.contentType.equals("image/jpeg", ignoreCase = true) &&
-                bytes != null &&
-                bytes.isNotEmpty() &&
                 bytes.size <= maxSnapshotBytes
+            val isCapturePack = isAllowedCapturePackFilename(attachment.filename) &&
+                attachment.contentType.equals("application/zip", ignoreCase = true) &&
+                bytes.size <= maxCapturePackBytes
+            isMaskedSnapshot || isCapturePack
         }
         hint.clearAttachments()
         if (allowed != null) {

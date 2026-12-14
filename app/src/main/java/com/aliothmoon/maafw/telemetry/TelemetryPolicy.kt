@@ -1,5 +1,8 @@
 package com.aliothmoon.maafw.telemetry
 
+import android.content.Context
+import com.aliothmoon.maafw.BuildConfig
+import com.aliothmoon.maafw.dataset.DatasetCaptureStore
 import com.aliothmoon.maafw.domain.TelemetryDefinition
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.update.UpdateChannel
@@ -14,12 +17,10 @@ import io.sentry.SentryOptions
 import io.sentry.android.core.SentryAndroid
 import io.sentry.logger.SentryLogParameters
 import io.sentry.protocol.User
-import android.content.Context
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+import java.util.Locale
 
-/** 已通过默认关闭开关与 DSN 合法性门禁的活跃遥测配置 */
+/** 已通过默认关闭开关与受信任域名白名单门禁的活跃遥测配置 */
 internal data class ActiveTelemetry(
     val dsn: String,
     val tracing: Boolean,
@@ -27,7 +28,7 @@ internal data class ActiveTelemetry(
     val appName: String,
     val appVersion: String,
     val environment: String,
-    /** 二级默认关闭开关：仅在主遥测与截图附带开关同时由用户显式同意开启时为 true */
+    /** 二级默认关闭开关（帮助我们优化）：仅主遥测与二级开关均由用户显式同意开启时为 true */
     val attachMaskedScreenshot: Boolean = false,
 ) {
     /** 默认 false（不受 PI `failure_attachments_sample_rate` 影响）；仅随用户二级显式开关开启 */
@@ -36,80 +37,130 @@ internal data class ActiveTelemetry(
     /** Sentry SDK 自动截屏未涂黑右下角 UID，永远禁用 */
     val attachScreenshot: Boolean = false
     val attachViewHierarchy: Boolean = false
+
+    /** 比较主 Sentry SDK 会话核心配置是否一致（忽略二级采集开关，供 [M-01] 解耦复用会话） */
+    fun sameCoreSessionAs(other: ActiveTelemetry): Boolean =
+        dsn == other.dsn &&
+            tracing == other.tracing &&
+            tracesSampleRate == other.tracesSampleRate &&
+            appName == other.appName &&
+            appVersion == other.appVersion &&
+            environment == other.environment
 }
 
 /**
- * 二级遥测开关（附带最多 1 张右下角 UID 已涂黑的 JPEG 出错截图，<= 250 KiB）本地偏好。
- * 轻量本地偏好存储，严格默认 `false`。
+ * [M-01] 可控固定缓存目录管理：
+ * 复用单一固定子目录 `cacheDir/petit_telemetry_cache`，严禁每次 init 生成随机 UUID 空目录；
+ * 关闭遥测时主动清理缓存内容，并顺手回收历史遗留的 `petit_text_only_*` 碎片目录。
  */
-object TelemetryScreenshotPrefs {
-    private const val PREF_NAME = "petit_telemetry_opts"
-    private const val KEY_ATTACH_SCREENSHOTS = "telemetry_attach_screenshots"
+internal object TelemetryCacheDir {
+    const val SUBDIR_NAME = "petit_telemetry_cache"
+    private const val LEGACY_UUID_PREFIX = "petit_text_only_"
 
-    private val lock = Any()
-    private val _enabled = MutableStateFlow(false)
-
-    @Volatile
-    private var initialized = false
-
-    fun flow(context: Context): StateFlow<Boolean> {
-        ensureLoaded(context)
-        return _enabled.asStateFlow()
+    fun prepare(cacheRoot: File): File {
+        sweepLegacyUuidDirs(cacheRoot)
+        return File(cacheRoot, SUBDIR_NAME).apply { mkdirs() }
     }
 
-    fun isEnabled(context: Context): Boolean {
-        ensureLoaded(context)
-        return _enabled.value
-    }
-
-    fun setEnabled(context: Context, enabled: Boolean) {
-        synchronized(lock) {
-            initialized = true
-            _enabled.value = enabled
-            runCatching {
-                context.applicationContext
-                    .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putBoolean(KEY_ATTACH_SCREENSHOTS, enabled)
-                    .apply()
-            }
+    fun cleanup(cacheRoot: File) {
+        sweepLegacyUuidDirs(cacheRoot)
+        val dir = File(cacheRoot, SUBDIR_NAME)
+        if (dir.exists()) {
+            runCatching { dir.deleteRecursively() }
         }
     }
 
-    private fun ensureLoaded(context: Context) {
-        if (initialized) return
-        synchronized(lock) {
-            if (initialized) return
-            val stored = runCatching {
-                context.applicationContext
-                    .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                    .getBoolean(KEY_ATTACH_SCREENSHOTS, false)
-            }.getOrDefault(false)
-            _enabled.value = stored
-            initialized = true
-        }
+    private fun sweepLegacyUuidDirs(cacheRoot: File) {
+        if (!cacheRoot.isDirectory) return
+        cacheRoot.listFiles()
+            ?.filter { it.isDirectory && it.name.startsWith(LEGACY_UUID_PREFIX) }
+            ?.forEach { stale -> runCatching { stale.deleteRecursively() } }
     }
 }
 
-/** 遥测准入与 DSN 校验规则（纯 Kotlin，便于 JVM 单测） */
+/**
+ * 遥测准入与受信任接收端域名白名单校验（纯 Kotlin，便于 JVM 单测）。
+ *
+ * [M-05] 采用「受信任域名 / 构建期配置白名单」而非硬死锁单一项目 DSN，
+ * 既防止被篡改的资源包将遥测重定向至任意不可信第三方，也允许通过配置切换自建 GlitchTip 接收端；
+ * 同时不覆盖系统 HTTP 代理设置（严禁盲目强塞 `NO_PROXY` 阻断依赖系统代理的设备）。
+ */
 internal object TelemetryPolicy {
 
-    /** 仅允许 HTTPS 标准 Sentry / 自建 GlitchTip DSN（禁止任意外链与明文 HTTP） */
-    private val VALID_DSN_RE = Regex("""^https://[0-9a-fA-F]+@[A-Za-z0-9._-]+(?::\d+)?/\d+$""")
+    /** 仅允许 HTTPS 标准 Sentry / 自建 GlitchTip DSN（禁止任意外链、查询串与明文 HTTP） */
+    private val VALID_DSN_RE = Regex("""^https://[0-9a-fA-F]+@([A-Za-z0-9._-]+)(?::(\d+))?/(\d+)$""")
     private val NUMERIC_VERSION_RE = Regex("""^\d+\.\d+""")
+    private val IPV4_LITERAL_RE = Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""")
+    private val DOMAIN_TOKEN_RE = Regex("""^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$""")
     private const val DEFAULT_APP_VERSION = "0.0.0"
 
-    fun isValidDsn(dsn: String?): Boolean =
-        dsn != null && VALID_DSN_RE.matches(dsn.trim())
+    val DEFAULT_TRUSTED_DOMAINS: Set<String> = setOf(
+        "sentry.io",
+        "glitchtip.com",
+    )
 
-    fun isDeclared(definition: TelemetryDefinition?): Boolean =
-        isValidDsn(definition?.dsn)
+    fun parseTrustedDomains(raw: String?): Set<String> {
+        if (raw.isNullOrBlank()) return emptySet()
+        return raw.split(',', ';', ' ', '\n', '\r', '\t')
+            .asSequence()
+            .map { it.trim().trimStart('.').lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() && DOMAIN_TOKEN_RE.matches(it) && !IPV4_LITERAL_RE.matches(it) }
+            .toSet()
+    }
+
+    fun configuredTrustedDomains(): Set<String> =
+        DEFAULT_TRUSTED_DOMAINS + parseTrustedDomains(BuildConfig.TELEMETRY_TRUSTED_DOMAINS)
+
+    fun extractHost(dsn: String?): String? {
+        val trimmed = dsn?.trim() ?: return null
+        val match = VALID_DSN_RE.matchEntire(trimmed) ?: return null
+        val port = match.groupValues[2]
+        if (port.isNotEmpty()) {
+            val portNum = port.toIntOrNull() ?: return null
+            if (portNum !in 1..65535) return null
+        }
+        return match.groupValues[1].lowercase(Locale.ROOT)
+    }
+
+    /** 结构化 DSN 合法性校验（HTTPS + Hex 公钥 + 合法主机名 + 数字项目 ID，拒绝回环与链路本地地址） */
+    fun isValidDsn(dsn: String?): Boolean {
+        val host = extractHost(dsn) ?: return false
+        if (host == "localhost" || host.endsWith(".localhost")) return false
+        if (host == "0.0.0.0" || host.startsWith("127.") || host.startsWith("169.254.")) return false
+        if (host.startsWith('.') || host.endsWith('.') || host.contains("..")) return false
+        return true
+    }
+
+    /** 校验主机名是否命中受信任接收端域名白名单（精确匹配或合法子域名后缀匹配） */
+    fun isHostTrusted(host: String, trustedDomains: Set<String> = configuredTrustedDomains()): Boolean {
+        val normalized = host.trim().lowercase(Locale.ROOT)
+        if (normalized.isEmpty()) return false
+        val allowlist = trustedDomains.ifEmpty { DEFAULT_TRUSTED_DOMAINS }
+        return allowlist.any { allowed ->
+            val domain = allowed.trim().trimStart('.').lowercase(Locale.ROOT)
+            domain.isNotEmpty() && (normalized == domain || normalized.endsWith(".$domain"))
+        }
+    }
+
+    fun isTrustedDsn(
+        dsn: String?,
+        trustedDomains: Set<String> = configuredTrustedDomains(),
+    ): Boolean {
+        if (!isValidDsn(dsn)) return false
+        val host = extractHost(dsn) ?: return false
+        return isHostTrusted(host, trustedDomains)
+    }
+
+    fun isDeclared(
+        definition: TelemetryDefinition?,
+        trustedDomains: Set<String> = configuredTrustedDomains(),
+    ): Boolean = isTrustedDsn(definition?.dsn, trustedDomains)
 
     /**
      * 决定当前是否应当初始化 Sentry：
      * - 设置未读盘前返回 null，避免绕过用户关闭态；
      * - 默认关闭（enabled == false）返回 null；
-     * - PI 未声明或 DSN 非法返回 null。
+     * - PI 未声明、DSN 非法或不在受信任域名白名单内返回 null。
      */
     fun resolveActive(
         project: ProjectState,
@@ -118,12 +169,13 @@ internal object TelemetryPolicy {
         channel: UpdateChannel,
         buildProjectVersion: String,
         attachScreenshots: Boolean = false,
+        trustedDomains: Set<String> = configuredTrustedDomains(),
     ): ActiveTelemetry? {
         if (!settingsLoaded || !enabled) return null
         val definition = (project as? ProjectState.Ready)?.definition ?: return null
         val telemetry = definition.telemetry ?: return null
         val dsn = telemetry.dsn.trim()
-        if (!isValidDsn(dsn)) return null
+        if (!isTrustedDsn(dsn, trustedDomains)) return null
 
         val effectiveTracesRate = if (telemetry.tracing) {
             telemetry.tracesSampleRate.coerceIn(0.0, 1.0)
@@ -149,7 +201,7 @@ internal object TelemetryPolicy {
     }
 }
 
-/** Sentry SDK 运行时抽象，便于单测验证未开启时不 init、关闭时立即 close */
+/** Sentry SDK 运行时抽象，便于单测验证未开启时不 init、切换二级开关不重启、关闭时立即 close */
 internal interface TelemetryRuntime {
     fun init(
         telemetry: ActiveTelemetry,
@@ -159,6 +211,9 @@ internal interface TelemetryRuntime {
         secretsProvider: () -> List<String>,
     )
 
+    /** [M-01] 动态切换二级优化采集授权态，绝不关闭或重启主 Sentry SDK */
+    fun setSecondaryCaptureEnabled(enabled: Boolean) = Unit
+
     fun endSessionAndClose()
     fun startTransaction(name: String, op: String): ISpan
     fun setTag(key: String, value: String)
@@ -166,9 +221,10 @@ internal interface TelemetryRuntime {
     fun captureEvent(event: SentryEvent): String
     fun captureEventWithMaskedSnapshot(event: SentryEvent, jpegBytes: ByteArray?): String = captureEvent(event)
 
-    /** 多附件上传（训练样本批量）；默认退化为只发事件 */
-    fun captureEventWithAttachments(event: SentryEvent, attachments: List<Pair<String, ByteArray>>): String =
+    /** 受控上传单轮运行期脱敏截图 ZIP 包（已强制 UID 涂黑与元信息脱敏） */
+    fun captureEventWithCapturePack(event: SentryEvent, filename: String, zipBytes: ByteArray): String =
         captureEvent(event)
+
     fun captureLog(level: SentryLogLevel, attributes: Map<String, Any>, body: String)
 }
 
@@ -179,7 +235,7 @@ internal class SentryTelemetryRuntime(
     private val hardware by lazy { TelemetryHardware.collect(context) }
 
     @Volatile
-    private var allowMaskedSnapshot: Boolean = false
+    private var allowSecondaryCapture: Boolean = false
 
     override fun init(
         telemetry: ActiveTelemetry,
@@ -188,14 +244,18 @@ internal class SentryTelemetryRuntime(
         buildType: String,
         secretsProvider: () -> List<String>,
     ) {
+        allowSecondaryCapture = telemetry.attachMaskedScreenshot
+        val cacheDir = TelemetryCacheDir.prepare(context.cacheDir)
         SentryAndroid.init(context) { options ->
             options.dsn = telemetry.dsn
             options.environment = telemetry.environment
             options.release = release
             options.tracesSampleRate = telemetry.tracesSampleRate
             options.maxBreadcrumbs = MAX_BREADCRUMBS
+            // 复用固定可控子目录，杜绝向 cacheDir 泄漏随机 UUID 空目录
+            options.cacheDirPath = cacheDir.absolutePath
 
-            // 强制零 PII、零截图、零视图树
+            // 强制零 PII、零 SDK 自动截屏、零视图树（绝不绕过系统代理）
             options.isSendDefaultPii = false
             options.isAttachScreenshot = false
             options.isAttachViewHierarchy = false
@@ -216,8 +276,9 @@ internal class SentryTelemetryRuntime(
                 TelemetryScrubber.scrubLogEvent(logEvent, secretsProvider()).apply { bindDiagnosticTrace() }
             }
 
+            // 读取动态 @Volatile 授权态，使二级开关撤回即时生效而无需重启主 SDK
             options.beforeSend = SentryOptions.BeforeSendCallback { event, hint ->
-                if (telemetry.attachMaskedScreenshot) {
+                if (allowSecondaryCapture) {
                     TelemetryScrubber.sanitizeAttachments(hint, allowMaskedSnapshot = true)
                 } else {
                     TelemetryScrubber.stripAttachments(hint)
@@ -241,16 +302,25 @@ internal class SentryTelemetryRuntime(
         Sentry.setTag("app.version", telemetry.appVersion)
         Sentry.setTag("client.version", appVersion)
         Sentry.setTag("client.build_type", buildType)
-        allowMaskedSnapshot = telemetry.attachMaskedScreenshot
-        Sentry.setTag("telemetry.zero_screenshot", if (telemetry.attachMaskedScreenshot) "false" else "true")
-        Sentry.setTag("telemetry.masked_screenshot_opt_in", telemetry.attachMaskedScreenshot.toString())
+        applySecondaryTags(telemetry.attachMaskedScreenshot)
         Sentry.configureScope { it.setContexts("hardware", hardware) }
     }
 
+    override fun setSecondaryCaptureEnabled(enabled: Boolean) {
+        allowSecondaryCapture = enabled
+        applySecondaryTags(enabled)
+    }
+
+    private fun applySecondaryTags(enabled: Boolean) {
+        Sentry.setTag("telemetry.zero_screenshot", if (enabled) "false" else "true")
+        Sentry.setTag("telemetry.masked_screenshot_opt_in", enabled.toString())
+    }
+
     override fun endSessionAndClose() {
-        allowMaskedSnapshot = false
+        allowSecondaryCapture = false
         Sentry.endSession()
         Sentry.close()
+        TelemetryCacheDir.cleanup(context.cacheDir)
     }
 
     override fun startTransaction(name: String, op: String): ISpan =
@@ -268,7 +338,7 @@ internal class SentryTelemetryRuntime(
         Sentry.captureEvent(event).toString()
 
     override fun captureEventWithMaskedSnapshot(event: SentryEvent, jpegBytes: ByteArray?): String {
-        if (!allowMaskedSnapshot ||
+        if (!allowSecondaryCapture ||
             jpegBytes == null ||
             jpegBytes.isEmpty() ||
             jpegBytes.size > RunDiagnosticsStore.MAX_SCREENSHOT_BYTES
@@ -284,16 +354,20 @@ internal class SentryTelemetryRuntime(
         return Sentry.captureEvent(event, hint).toString()
     }
 
-    override fun captureEventWithAttachments(
+    override fun captureEventWithCapturePack(
         event: SentryEvent,
-        attachments: List<Pair<String, ByteArray>>,
+        filename: String,
+        zipBytes: ByteArray,
     ): String {
-        if (attachments.isEmpty()) return captureEvent(event)
-        val hint = io.sentry.Hint()
-        for ((name, bytes) in attachments) {
-            if (bytes.isEmpty()) continue
-            hint.addAttachment(io.sentry.Attachment(bytes, name, "image/jpeg"))
+        if (!allowSecondaryCapture ||
+            !TelemetryScrubber.isAllowedCapturePackFilename(filename) ||
+            zipBytes.isEmpty() ||
+            zipBytes.size > DatasetCaptureStore.MAX_UPLOAD_ZIP_BYTES
+        ) {
+            return ""
         }
+        val attachment = io.sentry.Attachment(zipBytes, filename, "application/zip")
+        val hint = io.sentry.Hint().apply { addAttachment(attachment) }
         return Sentry.captureEvent(event, hint).toString()
     }
 

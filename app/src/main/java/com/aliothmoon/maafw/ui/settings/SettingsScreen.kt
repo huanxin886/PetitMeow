@@ -66,7 +66,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,7 +89,6 @@ import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.SessionUiState
 import com.aliothmoon.maafw.settings.SettingsIntent
 import com.aliothmoon.maafw.settings.SettingsUiState
-import com.aliothmoon.maafw.telemetry.TelemetryScreenshotPrefs
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.ui.components.MaaDescriptionPanel
@@ -256,7 +254,7 @@ fun SettingsScreen(
                 UpdateSection(settingsState, onSettingsIntent)
                 AboutSection(state)
 
-                // 默认收起的开发者模式（51 槽手动校准覆写、资源包热替换、重解 PI、数据集采集、MCP 调试）
+                // 默认收起的开发者模式（51 槽手动校准覆写、资源包热替换、重解 PI、MCP 调试）
                 DeveloperModeSection(
                     state = state,
                     settingsState = settingsState,
@@ -832,10 +830,7 @@ private fun OtherSection(
             )
         }
         SettingSearchTarget(SettingAnchors.TELEMETRY) {
-            val telemetryContext = LocalContext.current
-            val attachScreenshots by remember(telemetryContext) {
-                TelemetryScreenshotPrefs.flow(telemetryContext)
-            }.collectAsState()
+            val attachScreenshots = state.telemetryAttachScreenshots
             var screenshotConsentVisible by remember { mutableStateOf(false) }
             Column {
                 MaaSettingSwitchRow(
@@ -854,8 +849,7 @@ private fun OtherSection(
                             // 从「关」切到「开」必须经知情同意弹窗确认后才真正开启并初始化 Sentry
                             telemetryConsentVisible = true
                         } else {
-                            // 关闭主遥测开关时同步关闭二级截图开关，避免下次开启主开关时静默附带截图
-                            TelemetryScreenshotPrefs.setEnabled(telemetryContext, false)
+                            // 关闭主遥测开关时底层原子撤回二级优化开关并清理待传队列
                             onIntent(SessionIntent.SetTelemetryEnabled(false))
                         }
                     },
@@ -875,9 +869,14 @@ private fun OtherSection(
                         if (wantAttach) {
                             screenshotConsentVisible = true
                         } else {
-                            TelemetryScreenshotPrefs.setEnabled(telemetryContext, false)
+                            onIntent(SessionIntent.SetTelemetryAttachScreenshots(false))
                         }
                     },
+                )
+                // 二级优化开关展开区域：仅展示本地脱敏缓存数量、一键导出 ZIP 与清空本地缓存（绝不设第二套采集开关）
+                RuntimeCaptureCacheControls(
+                    expanded = state.telemetryDeclared && state.telemetryEnabled && attachScreenshots,
+                    refreshKey = Triple(state.telemetryEnabled, attachScreenshots, state.runner.phase),
                 )
             }
             if (screenshotConsentVisible) {
@@ -889,7 +888,7 @@ private fun OtherSection(
                     attachScreenshotsEnabled = attachScreenshots,
                     onAgree = {
                         screenshotConsentVisible = false
-                        TelemetryScreenshotPrefs.setEnabled(telemetryContext, true)
+                        onIntent(SessionIntent.SetTelemetryAttachScreenshots(true))
                     },
                     onDismiss = { screenshotConsentVisible = false },
                 )
@@ -928,15 +927,11 @@ private fun OtherSection(
         )
     }
     if (telemetryInfoVisible) {
-        val infoContext = LocalContext.current
-        val attachEnabled by remember(infoContext) {
-            TelemetryScreenshotPrefs.flow(infoContext)
-        }.collectAsState()
         MaaTelemetryPrivacyDialog(
             consentMode = false,
             telemetryDeclared = state.telemetryDeclared,
             telemetryEnabled = state.telemetryEnabled,
-            attachScreenshotsEnabled = attachEnabled,
+            attachScreenshotsEnabled = state.telemetryAttachScreenshots,
             onAgree = { telemetryInfoVisible = false },
             onDismiss = { telemetryInfoVisible = false },
         )

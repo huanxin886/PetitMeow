@@ -81,13 +81,13 @@ interface AppSettingsGateway {
     val runDurationLimitMinutes: StateFlow<Int>
     suspend fun setRunDurationLimitMinutes(minutes: Int)
 
-    /** PI 声明了 telemetry 时才起作用 */
+    /** PI 声明了受信任 telemetry 时才起作用；关闭时同步撤回二级优化采集开关 */
     val telemetryEnabled: StateFlow<Boolean>
     suspend fun setTelemetryEnabled(enabled: Boolean)
 
-    /** 训练数据采集（本地落盘，不上报）；开关变化立即生效 */
-    val datasetCaptureEnabled: StateFlow<Boolean>
-    suspend fun setDatasetCaptureEnabled(enabled: Boolean)
+    /** 二级默认关闭优化开关（「帮助我们优化……」）：受主遥测开关门控，关闭后立即停采停传并清理待传队列 */
+    val telemetryAttachScreenshots: StateFlow<Boolean>
+    suspend fun setTelemetryAttachScreenshots(enabled: Boolean)
 
     /** 启动时自动检查更新；只控启动自检 */
     val autoCheckUpdate: StateFlow<Boolean>

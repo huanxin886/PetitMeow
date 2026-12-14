@@ -139,12 +139,15 @@ class FakeAppSettingsGateway : AppSettingsGateway {
 
     override suspend fun setTelemetryEnabled(enabled: Boolean) {
         telemetryEnabled.value = enabled
+        if (!enabled) {
+            telemetryAttachScreenshots.value = false
+        }
     }
 
-    override val datasetCaptureEnabled = MutableStateFlow(false)
+    override val telemetryAttachScreenshots = MutableStateFlow(false)
 
-    override suspend fun setDatasetCaptureEnabled(enabled: Boolean) {
-        datasetCaptureEnabled.value = enabled
+    override suspend fun setTelemetryAttachScreenshots(enabled: Boolean) {
+        telemetryAttachScreenshots.value = telemetryEnabled.value && enabled
     }
 
     override val updateChannel = MutableStateFlow(UpdateChannel.STABLE)

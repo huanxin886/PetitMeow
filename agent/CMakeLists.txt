@@ -18,7 +18,7 @@ add_library(petit_json_lite STATIC
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121404)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121405)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -38,7 +38,7 @@ target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121404)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121405)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -100,6 +100,7 @@ add_library(petit_core STATIC
     src/task_patrol_pickup.cpp
     src/task_assist.cpp
     src/task_recovery.cpp
+    src/runtime_shot.cpp
     src/nav/homography_stitch.cpp
     src/nav/spherical_stitch.cpp
     src/nav/spherical_graph.cpp
@@ -133,7 +134,7 @@ target_include_directories(petit_core SYSTEM PRIVATE
 )
 target_link_libraries(petit_core PUBLIC petit_json_lite petit_blueprint_b0)
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局时递增该宏，强制 Ninja 全量重编所有编译单元。
-target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121404)
+target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121405)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(petit_core PUBLIC PETIT_DEBUG_LOG=1)
 endif()
@@ -295,4 +296,16 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_bp_b0_action PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_bp_b0_action COMMAND test_bp_b0_action)
+
+    # 运行期 6 类脱敏截图节流发射独立离线单测
+    add_executable(test_runtime_shot tests/test_runtime_shot.cpp)
+    target_link_libraries(test_runtime_shot PRIVATE petit_core)
+    target_include_directories(test_runtime_shot PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_runtime_shot PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_runtime_shot PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_runtime_shot COMMAND test_runtime_shot)
 endif()

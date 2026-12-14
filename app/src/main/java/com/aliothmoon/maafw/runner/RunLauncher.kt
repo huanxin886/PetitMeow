@@ -143,7 +143,7 @@ class RunLauncher(
     /** 可选补充自定义兑换码 CSV（由 RedeemCodeStore 懒提供），仅当本轮含启用的 PetitRedeemCodes 时按需读取并在内存合并 */
     private val extraRedeemCodes: (suspend () -> String)? = null,
 
-    /** 训练数据采集开关：关着就不开采集会话，`@@PETIT:SHOT@@` 行直接吞掉 */
+    /** 二级优化采集开关（主遥测 + 「帮助我们优化……」均同意时为 true）：关闭时绝不开启采集会话，`@@PETIT:SHOT@@` 直接吞掉 */
     private val datasetCaptureEnabled: () -> Boolean = { false },
     /** Installed PI root provider so RunPlanBuilder can seed base pipeline `custom_action_param` fields before deep-merging. */
     private val piRootProvider: (() -> File?)? = null,

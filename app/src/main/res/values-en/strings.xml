@@ -180,8 +180,8 @@
     <string name="settings_version_of">%1$s version</string>
     <string name="settings_framework">MaaFramework</string>
     <string name="settings_telemetry">Telemetry &amp; privacy (anonymous crash &amp; failure diagnostics)</string>
-    <string name="settings_telemetry_desc">Off by default; only after you opt in and consent will anonymous crash stack traces and redacted failure summaries be sent. Zero screenshots, attachments, or account PII</string>
-    <string name="settings_telemetry_unavailable_desc">Disabled because the current resource pack does not declare a valid telemetry DSN</string>
+    <string name="settings_telemetry_desc">Off by default; after you opt in and consent, only anonymous crash stack traces and redacted failure summaries are sent (zero screenshots or account PII by default)</string>
+    <string name="settings_telemetry_unavailable_desc">Disabled because the current resource pack does not declare a trusted telemetry DSN</string>
     <string name="settings_telemetry_privacy_entry">View telemetry &amp; privacy notice</string>
     <string name="settings_telemetry_privacy_entry_desc">Review what is collected, never collected, and local redaction rules anytime</string>
     <string name="search_keywords_telemetry">telemetry privacy crash diagnostics sentry glitchtip log redact</string>
@@ -477,17 +477,16 @@
     <string name="nav_settings">Settings</string>
     <string name="dialog_cannot_start">Cannot start</string>
     <string name="dialog_ok">OK</string>
-    <string name="settings_dataset_capture">Training data capture</string>
-    <string name="settings_dataset_capture_desc">Saves one frame when a stall, fish shadow, obstacle or bite is detected (UID masked), then uploads it to the telemetry service after the run to train the model.</string>
-    <string name="settings_dataset_usage">%1$d frames \u00b7 %2$s kept; uploaded samples are cleared before the next run</string>
-    <string name="settings_dataset_export">Export dataset</string>
-    <string name="settings_dataset_exported">Exported %1$d frames (%2$s). The local copy is cleared before the next run starts.</string>
+    <string name="settings_dataset_usage">%1$d cached frames \u00b7 %2$s (128 MiB quota); uploaded or exported copies are cleared before the next run</string>
+    <string name="settings_dataset_empty">No cached runtime samples yet (max 32 frames/run, 128 MiB local quota)</string>
+    <string name="settings_dataset_export">Export local UID-masked ZIP</string>
+    <string name="settings_dataset_exported">Exported %1$d UID-masked frames (%2$s). The local copy is cleared before the next run starts.</string>
     <string name="settings_dataset_export_failed">Export failed; the samples are still on this device.</string>
-    <string name="settings_dataset_clear">Clear dataset</string>
-    <string name="settings_dataset_clear_desc">Delete every captured sample that has not been exported</string>
-    <string name="settings_dataset_clear_confirm">Delete all captured samples on this device? Exported zips are unaffected; this cannot be undone.</string>
+    <string name="settings_dataset_clear">Clear local cached samples</string>
+    <string name="settings_dataset_clear_desc">Delete all pending and locally cached capture samples immediately</string>
+    <string name="settings_dataset_clear_confirm">Delete all cached samples on this device? Exported ZIP files are unaffected; this cannot be undone.</string>
     <string name="telemetry_thanks_title">Thanks for helping</string>
-    <string name="telemetry_thanks_message">Anonymous telemetry is on. Only scrubbed run metrics are sent when a task fails \u2014 never screenshots, account names, or personal data.</string>
+    <string name="telemetry_thanks_message">Anonymous telemetry is on with zero screenshots by default: only scrubbed run metrics and crash/failure summaries are sent. To help improve vision and routing, you may separately opt in to the secondary optimization toggle below.</string>
 
     <!-- Option editor -->
     <string name="option_input_invalid">Invalid input</string>
@@ -1166,7 +1165,7 @@
     <string name="msg_backend_accessibility_capture_denied">Screen capture (MediaProjection) permission is not granted yet.</string>
 
     <string name="settings_about_independent_title">Independent Open-Source Notice</string>
-    <string name="settings_about_independent_notice">PetitMeow is an independent open-source fork based on Aliothmoon/MaaFwApp (AGPL-3.0-only), with no affiliation to upstream MaaFwApp or the game publisher. Telemetry and silent startup networking are off by default; anonymous crash stacks and redacted failure summaries are uploaded only if you explicitly opt in (zero screenshots or account PII).</string>
+    <string name="settings_about_independent_notice">PetitMeow is an independent open-source fork based on Aliothmoon/MaaFwApp (AGPL-3.0-only), with no affiliation to upstream projects or the game publisher. Telemetry and silent startup networking are off by default; anonymous crash stacks and redacted failure summaries are uploaded only if you opt in to main telemetry (zero screenshots or account PII by default); UID-masked compressed runtime capture ZIP packs (for 6 runtime scenarios) are collected and uploaded only if you separately opt in to the secondary optimization toggle, and can be revoked anytime.</string>
 
     <string name="settings_petit_section">PetitMeow Tools &amp; Safety</string>
     <string name="settings_calibration_mode">On-Device Calibration Mode</string>
@@ -1293,16 +1292,16 @@
     <string name="notice_dialog_third_party_load_failed">Unable to load third-party notices. Please try reinstalling the resource pack.</string>
     <string name="telemetry_dialog_consent_title">Enable anonymous diagnostics?</string>
     <string name="telemetry_dialog_info_title">Telemetry &amp; Privacy Notice</string>
-    <string name="telemetry_dialog_subtitle">Strictly opt-in via Sentry Android (compatible with self-hosted GlitchTip), off by default with zero screenshot uploads.</string>
+    <string name="telemetry_dialog_subtitle">Two-tier strict opt-in via Sentry Android (compatible with self-hosted GlitchTip), off by default, with zero screenshot uploads when only main telemetry is enabled.</string>
     <string name="telemetry_dialog_status_enabled">Status: Enabled (can be turned off anytime)</string>
     <string name="telemetry_dialog_status_disabled">Status: Disabled (SDK not initialized)</string>
-    <string name="telemetry_dialog_status_unavailable">Status: No DSN configured (unavailable)</string>
+    <string name="telemetry_dialog_status_unavailable">Status: No trusted DSN configured (unavailable)</string>
     <string name="telemetry_dialog_section_collect_title">What is collected</string>
     <string name="telemetry_dialog_section_collect_body">• App crash stack traces, ANR thread summaries, and unexpected native agent exit codes\n• Terminal task failure node, stage, duration, and basic option summaries (free-text and password inputs only report filled / empty)\n• Locally scrubbed failure log tail excerpts and step breadcrumbs stored in standard event fields (GlitchTip compatible)\n• Anonymous salted SHA-256 device ID, app / resource pack / target game versions, and basic hardware summary (CPU, RAM, OS, model, ABI)</string>
     <string name="telemetry_dialog_section_never_title">What is never collected</string>
-    <string name="telemetry_dialog_section_never_body">• Zero screenshots: never uploads game frames, on_error screenshots, View Hierarchy, or file attachments\n• Never collects game accounts, UIDs, character nicknames, email addresses, or IP addresses (default PII disabled)\n• Never collects redeem codes (XBGD / MWDX, etc.), MirrorChyan CDK, passwords, tokens, Authorization headers, SMTP credentials, or unlock PINs\n• Never collects local absolute paths (/data, /sdcard, /storage, Windows drive paths) or overrides calibration assets\n• All payloads are scrubbed locally via beforeSend, beforeBreadcrumb, and beforeSendLog before leaving your device</string>
+    <string name="telemetry_dialog_section_never_body">• With only main telemetry enabled, zero screenshots or file attachments are uploaded; Sentry auto-screenshot (unmasked UID) and View Hierarchy remain permanently disabled\n• Never keeps or uploads unmasked raw frames; never collects game accounts, UIDs, character nicknames, email addresses, or IP addresses (default PII disabled)\n• Never collects redeem codes (XBGD / MWDX, etc.), MirrorChyan CDK, passwords, tokens, Authorization headers, SMTP credentials, or unlock PINs\n• Never collects local absolute paths (/data, /sdcard, /storage, Windows drive paths) or overrides calibration assets\n• All text payloads and packed manifest metadata are scrubbed locally before leaving your device</string>
     <string name="telemetry_dialog_section_control_title">Always under your control</string>
-    <string name="telemetry_dialog_section_control_body">• Auto-init is forcibly disabled in AndroidManifest; when turned off or without a valid HTTPS DSN, the SDK is never initialized, no device ID is read, and zero telemetry requests are made\n• You can toggle it off anytime in Settings to immediately end the session and close Sentry</string>
+    <string name="telemetry_dialog_section_control_body">• Auto-init is forcibly disabled in AndroidManifest; when turned off or without a DSN matching the trusted domain allowlist, the SDK is never initialized, no device ID is read, and zero telemetry requests are made\n• Turning off the secondary optimization toggle immediately stops capture, cancels in-flight uploads, and clears the pending queue without restarting the main Sentry session; turning off main telemetry revokes both and closes Sentry immediately</string>
     <string name="telemetry_dialog_agree">Agree &amp; enable</string>
     <string name="telemetry_dialog_decline">Keep off</string>
 
@@ -1584,20 +1583,20 @@
     <string name="ai_redeem_import_action">Import Selected (%1$d)</string>
     <string name="ai_redeem_imported_msg">Submitted %1$d redeem code(s) for import</string>
 
-    <!-- ui-telemetry (Wave 1) -->
-    <string name="settings_telemetry_attach_screenshots">Attach UID-masked error screenshot (optional)</string>
-    <string name="settings_telemetry_attach_screenshots_desc">Off by default; attaches at most 1 JPEG (&lt;= 250 KiB) with bottom-right UID blacked out on task failure or agent exit</string>
-    <string name="settings_telemetry_attach_screenshots_requires_main">Enable anonymous crash &amp; failure telemetry above first</string>
-    <string name="telemetry_dialog_screenshot_consent_title">Attach UID-masked error screenshots?</string>
-    <string name="telemetry_dialog_screenshot_subtitle">This is a separate opt-in toggle (off by default). Only after your explicit consent will failure events include one compressed JPEG with the bottom-right UID blacked out.</string>
-    <string name="telemetry_dialog_screenshot_agree">Agree &amp; attach masked screenshots</string>
+    <!-- ui-telemetry (Wave 1 / Batch 2 unified secondary capture pack) -->
+    <string name="settings_telemetry_attach_screenshots">Help us improve vision &amp; routing (UID-masked capture pack)</string>
+    <string name="settings_telemetry_attach_screenshots_desc">Off by default; captures UID-masked compressed frames only for 6 runtime events (stuck, fishing/bite, fish shadow, cast, turnaround, pier/bridge bypass), packs per-run ZIP (&lt;= 32 frames/run, &lt;= 128 MiB local quota) to upload via telemetry, plus optional masked error snapshot; turning off stops capture/upload and clears pending queue immediately</string>
+    <string name="settings_telemetry_attach_screenshots_requires_main">Enable anonymous diagnostic telemetry above first</string>
+    <string name="telemetry_dialog_screenshot_consent_title">Enable \"Help Us Improve\" UID-masked capture pack?</string>
+    <string name="telemetry_dialog_screenshot_subtitle">This is a separate secondary opt-in toggle (off by default). Only after your explicit consent will compressed frames with the bottom-right UID blacked out be captured for 6 runtime scenarios and uploaded as per-run ZIP packs to improve vision and routing reliability.</string>
+    <string name="telemetry_dialog_screenshot_agree">Agree &amp; enable capture pack</string>
     <string name="telemetry_dialog_section_metrics_title">Structured Scrubbed Run Metrics</string>
     <string name="telemetry_dialog_section_metrics_body">• Frame rate stats (avg / P50 / P95)\n• Backend, display mode (virtual / foreground), resolution, and safe insets\n• Task group, step count, duration, error code, scrubbed counters, and vision match scores</string>
-    <string name="telemetry_dialog_section_screenshot_title">Secondary Opt-In: Single UID-Masked Error Snapshot</string>
-    <string name="telemetry_dialog_section_screenshot_body">• Off by default (zero screenshots); when enabled, attaches at most 1 latest JPEG per failure (masked_error_snapshot.jpg, strictly &lt;= 250 KiB)\n• Before upload, UidMasker permanently blacks out the scaled bottom-right UID box (1010..1280, 675..720 on 1280x720 baseline)\n• Note: other visible on-screen areas (scene, chat bubbles) may remain visible; you can disable this toggle anytime</string>
-    <string name="telemetry_dialog_screenshot_never_body">• Sentry auto-screenshot (unmasked UID), View Hierarchy, and default PII remain permanently disabled\n• Never uploads images over 250 KiB, non-JPEG files, screen recordings, or batch screenshots\n• Turning off the main telemetry toggle automatically disables this secondary toggle too</string>
-    <string name="telemetry_dialog_status_screenshots_on">Masked screenshot: ON</string>
-    <string name="telemetry_dialog_status_screenshots_off">Masked screenshot: OFF</string>
+    <string name="telemetry_dialog_section_screenshot_title">Secondary Opt-In: 6-Scenario UID-Masked ZIP Pack &amp; Error Snapshot</string>
+    <string name="telemetry_dialog_section_screenshot_body">• Off by default (zero capture or upload); covers strictly 6 runtime scenarios: stuck, fishing/bite, fish shadow, cast, turnaround, and pier/bridge bypass\n• Every frame is 100% masked via UidMasker (permanently blacking out scaled 1280x720 bottom-right UID box 1010..1280, 675..720) and compressed (&lt;= 250 KiB/frame) before disk persistence, capped at 32 frames/run and &lt;= 128 MiB FIFO local quota\n• Automatically packs a per-run ZIP on background IO (with scrubbed manifest JSON, 0 UID/Token/IP) and uploads with bounded retries via the trusted telemetry receiver, plus optional single masked JPEG on failure; view local count, export ZIP, or clear cache anytime below the toggle\n• Note: other visible on-screen areas (scene, chat bubbles) may remain visible; you can revoke anytime</string>
+    <string name="telemetry_dialog_screenshot_never_body">• Sentry auto-screenshot (unmasked UID), View Hierarchy, and default PII remain permanently disabled\n• Never retains or uploads unmasked raw frames, unbounded retry queues, full screen recordings, or any UID / Token / IP\n• Turning off this toggle or main telemetry immediately stops capture, cancels in-flight uploads, and clears the pending queue</string>
+    <string name="telemetry_dialog_status_screenshots_on">Capture pack: ON</string>
+    <string name="telemetry_dialog_status_screenshots_off">Capture pack: OFF</string>
     <string name="tasks_category_game_control">Game Control</string>
     <string name="tasks_category_routine">Daily Routine</string>
     <string name="tasks_category_periodic">Fishing &amp; Tide</string>

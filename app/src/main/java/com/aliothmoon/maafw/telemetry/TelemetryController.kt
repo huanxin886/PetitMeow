@@ -39,7 +39,6 @@ import io.github.huanxin886.petitmeow.core.logging.SessionLifecyclePhase
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -59,9 +58,12 @@ import java.io.File
  * 2. `settings.loaded == false`、`telemetryEnabled == false`（默认关闭）或无合法 HTTPS DSN 时，
  *    绝不调用 `SentryAndroid.init`、绝不读取设备标识、绝不发起任何网络请求；
  * 3. 用户关闭开关后立即取消排队中的诊断采集，执行 `Sentry.endSession()` + `Sentry.close()`；
- * 4. 二级截图附带开关 `telemetryAttachScreenshots` 严格默认关闭（`false` -> 零截图、零附件）；
- *    仅在用户同时显式同意主开关与二级开关后，才允许随失败事件附带最多 1 张经 `UidMasker` 涂黑右下角 UID
- *    的 JPEG 截图（`<= 250 KiB`，`masked_error_snapshot.jpg`）；SDK 自动截屏与视图树永远禁用；
+ * 4. 二级优化开关 `telemetryAttachScreenshots`（「帮助我们优化……」，严格受主开关门控且默认关闭）：
+ *    - 关闭态：零截图、零附件、零采集；
+ *    - 开启态：允许运行期 6 类场景（stuck/fishing/fish/cast/turnaround/pier_bypass）先经 `UidMasker` 涂黑
+ *      右下角 UID 后压缩落盘并在轮末打单轮 ZIP 经受控遥测通道上传，同时允许失败事件附带最多 1 张 UID 涂黑 JPEG；
+ *    - [M-01] 切换二级开关时仅动态切换采集/上传授权态，绝不关闭或重启主 Sentry SDK；
+ *      关闭/撤回二级开关或主开关立即停止采集、取消在途上传并清理待传队列；
  * 5. `beforeSend` / `beforeBreadcrumb` / `beforeSendLog` 全出口走 [TelemetryScrubber] 本地脱敏。
  */
 class TelemetryController internal constructor(
@@ -77,13 +79,14 @@ class TelemetryController internal constructor(
     private val buildProjectVersion: String = BuildConfig.MAFW_PROJECT_VERSION,
     private val clientAppVersion: String = BuildConfig.MAFW_APP_VERSION,
     private val clientBuildType: String = BuildConfig.BUILD_TYPE,
-    private val attachScreenshotsFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    private val attachScreenshotsFlow: StateFlow<Boolean> = settings.telemetryAttachScreenshots,
     private val metricsAccumulator: LiveRunMetricsAccumulator = LiveRunMetricsAccumulator(),
     private val diagnosticsStoreProvider: () -> RunDiagnosticsStore? = { null },
     private val maskedScreenshotProvider: suspend (TaskFailure) -> ByteArray? = { null },
     private val clock: () -> Long = System::currentTimeMillis,
     private val ioDispatcher: CoroutineDispatcher = MaaDispatchers.IO,
     private val authoritativeSnapshotFlow: StateFlow<AuthoritativeRunSnapshot>? = null,
+    private val trustedDomains: Set<String> = TelemetryPolicy.configuredTrustedDomains(),
 ) {
     /** 保持与 Koin `RunnerModule` 既有接线一致的公开构造函数，支持注入 [RunProgressAggregator] 权威快照源 */
     constructor(
@@ -111,7 +114,7 @@ class TelemetryController internal constructor(
         },
         crashDir = { File(AppPaths.LOG_DIR, AppFiles.CRASH_DIR) },
         collectRunTags = buildRunTagsCollector(context.applicationContext, settings, servicePort),
-        attachScreenshotsFlow = TelemetryScreenshotPrefs.flow(context.applicationContext),
+        attachScreenshotsFlow = settings.telemetryAttachScreenshots,
         metricsAccumulator = LiveRunMetricsBus.default,
         diagnosticsStoreProvider = { RunDiagnosticsStore.defaultOrNull() },
         maskedScreenshotProvider = { failure ->
@@ -129,41 +132,45 @@ class TelemetryController internal constructor(
     private var active: ActiveTelemetry? = null
 
     init {
-        // 采集样本的上传走遥测同一条通道：训练开关与遥测开关都开着才真的发
-        DatasetCaptureBus.uploader = ::uploadDatasetSamples
+        // 运行期 6 类脱敏截图包受主遥测 + 二级优化开关双重门控，统一经受控遥测通道上传
+        DatasetCaptureBus.consentProvider = { synchronized(lock) { active?.attachMaskedScreenshot == true } }
+        DatasetCaptureBus.uploader = ::uploadRuntimeCapturePack
+        DatasetCaptureBus.secretsProvider = ::loadAndCacheSecrets
     }
 
     /**
-     * 把本轮采集的样本分批作为 Sentry 附件发出去
-     *
-     * 分批是为了不撞单事件体积上限（默认 20MB，每批在 store 里按 15MB 切）；
-     * 遥测没开时返回 false，严禁把仅存本机的样本标成已导出。
+     * 把轮末打好的单轮脱敏截图 ZIP 作为受控附件经遥测通道上传。
+     * 主遥测或二级优化开关任一关闭时直接拒绝并返回 false。
      */
-    private suspend fun uploadDatasetSamples(
-        runId: String,
-        samples: List<DatasetCaptureStore.UploadSample>,
+    private suspend fun uploadRuntimeCapturePack(
+        bundle: DatasetCaptureStore.RuntimeCaptureZipBundle,
     ): Boolean {
-        if (synchronized(lock) { active == null }) return false
-        if (samples.isEmpty()) return false
-        var allSucceeded = true
-        samples.chunked(DATASET_ATTACHMENTS_PER_EVENT).forEach { batch ->
-            val event = SentryEvent().apply {
+        val allowed = synchronized(lock) { active?.attachMaskedScreenshot == true }
+        if (!allowed || bundle.zipBytes.isEmpty()) return false
+        if (bundle.zipBytes.size > DatasetCaptureStore.MAX_UPLOAD_ZIP_BYTES) return false
+
+        val event = TelemetryScrubber.scrubEvent(
+            SentryEvent().apply {
                 level = SentryLevel.INFO
+                logger = "petitmeow.runtime_capture"
                 message = Message().apply {
-                    message = "dataset-samples"
-                    formatted = "dataset samples: ${batch.size}"
+                    message = "runtime-capture-pack"
+                    formatted = "runtime capture pack: ${bundle.frameCount} masked frames"
                 }
-                setTag("dataset.run", runId)
-                setExtra("dataset.count", batch.size)
-            }
-            runCatching {
-                runtime.captureEventWithAttachments(event, batch.map { it.name to it.bytes })
-            }.onFailure {
-                allSucceeded = false
-                Timber.w(it, "dataset upload batch failed")
-            }
-        }
-        return allSucceeded
+                setTag("capture.run", bundle.runId)
+                setTag("capture.uid_masked", "true")
+                setExtra("capture.frame_count", bundle.frameCount)
+                setExtra("capture.zip_bytes", bundle.zipBytes.size)
+                setExtra("capture.categories", bundle.categoryCounts)
+            },
+            cachedSecrets,
+        )
+        return runCatching {
+            val eventId = runtime.captureEventWithCapturePack(event, bundle.filename, bundle.zipBytes)
+            eventId.isNotBlank()
+        }.onFailure {
+            Timber.w(it, "runtime capture pack upload failed for %s", bundle.runId)
+        }.getOrDefault(false)
     }
 
     /** 供同步 `beforeSend` / `beforeBreadcrumb` / `beforeSendLog` 回调读取的动态密钥快照 */
@@ -279,6 +286,7 @@ class TelemetryController internal constructor(
                     channel = channel,
                     buildProjectVersion = buildProjectVersion,
                     attachScreenshots = attachScreenshots,
+                    trustedDomains = trustedDomains,
                 )
             }.distinctUntilChanged().collect(::apply)
         }
@@ -728,6 +736,22 @@ class TelemetryController internal constructor(
     }
 
     private fun apply(telemetry: ActiveTelemetry?) {
+        val current = synchronized(lock) { active }
+        // [M-01] 仅切换二级开关（主 DSN/采样率/环境未变）时，绝不关闭或重启主 Sentry SDK
+        if (current != null && telemetry != null && current.sameCoreSessionAs(telemetry)) {
+            synchronized(lock) { active = telemetry }
+            runCatching { runtime.setSecondaryCaptureEnabled(telemetry.attachMaskedScreenshot) }
+                .onFailure { Timber.w(it, "Failed to update secondary capture state") }
+            if (!telemetry.attachMaskedScreenshot) {
+                DatasetCaptureBus.revokeAndClearQueue()
+            }
+            return
+        }
+
+        if (telemetry == null || !telemetry.attachMaskedScreenshot) {
+            DatasetCaptureBus.revokeAndClearQueue()
+        }
+
         val previous = synchronized(lock) {
             tracer.reset()
             reporter.cancelAll()
@@ -769,9 +793,6 @@ class TelemetryController internal constructor(
         const val MAX_RECENT_LOGS = 80
         const val MAX_STDERR_LINES = 60
         const val MAX_CACHED_FINISHED_REPORTS = 4
-
-        /** 单个 Sentry 事件最多带多少张训练样本：一张 JPEG 约 300KB，20 张 ≈ 6MB，留足余量 */
-        const val DATASET_ATTACHMENTS_PER_EVENT = 20
 
         fun appendLogLine(buffer: ArrayDeque<String>, line: String, limit: Int) {
             val clean = line.trim()

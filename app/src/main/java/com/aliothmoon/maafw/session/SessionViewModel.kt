@@ -134,7 +134,7 @@ private data class QuickSnapshot(
     val closeAppAfterTask: Boolean = false,
     val touchPreviewEnabled: Boolean = true,
     val telemetryEnabled: Boolean = false,
-    val datasetCaptureEnabled: Boolean = false,
+    val telemetryAttachScreenshots: Boolean = false,
 )
 
 /** 提权相关几条流的一次快照；只为把外层 combine 的元数压回 4 以内 */
@@ -209,7 +209,7 @@ class SessionViewModel(
                 appSettings.closeAppAfterTask,
                 appSettings.touchPreviewEnabled,
                 appSettings.telemetryEnabled,
-                appSettings.datasetCaptureEnabled,
+                appSettings.telemetryAttachScreenshots,
                 ::QuickSnapshot,
             ),
         ) { snapshot, quick -> snapshot.copy(quick = quick) }
@@ -460,7 +460,7 @@ class SessionViewModel(
             closeAppAfterTask = settings.quick.closeAppAfterTask,
             touchPreviewEnabled = settings.quick.touchPreviewEnabled,
             telemetryEnabled = false,
-            datasetCaptureEnabled = false,
+            telemetryAttachScreenshots = false,
             resolutionPreset = settings.resolutionPreset,
             remoteAccess = privileged.access,
             remoteAccessGranting = privileged.granting,
@@ -487,9 +487,11 @@ class SessionViewModel(
         return base.copy(
             projectMetadata = metadata,
             telemetryDeclared = telemetryDeclared,
-            // 未配置合法 DSN 时非破坏性回落为 false（不抹除旧 DataStore 值），设置页置灰显示关闭
+            // 未配置受信任 DSN 时非破坏性回落为 false（不抹除旧 DataStore 值），设置页置灰显示关闭
             telemetryEnabled = telemetryDeclared && settings.quick.telemetryEnabled,
-            datasetCaptureEnabled = settings.quick.datasetCaptureEnabled,
+            telemetryAttachScreenshots = telemetryDeclared &&
+                settings.quick.telemetryEnabled &&
+                settings.quick.telemetryAttachScreenshots,
             configurationList = session.configurationList,
             activeConfiguration = session.activeConfiguration,
             taskCatalog = session.taskCatalog,
@@ -818,8 +820,16 @@ class SessionViewModel(
                 }
             }
 
-            is SessionIntent.SetDatasetCaptureEnabled ->
-                appSettings.setDatasetCaptureEnabled(intent.enabled)
+            is SessionIntent.SetTelemetryAttachScreenshots -> {
+                val declared = TelemetryPolicy.isDeclared(
+                    (projectRepository.state.value as? ProjectState.Ready)?.definition?.telemetry,
+                )
+                if (!intent.enabled) {
+                    appSettings.setTelemetryAttachScreenshots(false)
+                } else if (declared && appSettings.telemetryEnabled.value) {
+                    appSettings.setTelemetryAttachScreenshots(true)
+                }
+            }
 
             is SessionIntent.SetTouchPreviewEnabled ->
                 appSettings.setTouchPreviewEnabled(intent.enabled)

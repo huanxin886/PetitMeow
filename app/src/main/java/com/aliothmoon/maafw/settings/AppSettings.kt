@@ -178,21 +178,13 @@ data class AppSettings(
     @PrefKey(default = "${RunDurationLimit.DEFAULT_MINUTES}")
     val runDurationLimitMinutes: String = RunDurationLimit.DEFAULT_MINUTES.toString(),
 
-    /** 零遥测构建保留键以兼容旧配置；始终不采集、不上报任何遥测数据 */
+    /** 可选匿名崩溃与失败诊断遥测主开关；默认关闭，开启需经知情同意弹窗 */
     @PrefKey(default = "false")
     val telemetryEnabled: String = "false",
 
     /**
-     * 训练数据采集：只在 agent 命中卡住/鱼影/障碍/咬钩时存一帧，默认关
-     *
-     * 与遥测分属两件事：这里只写本机 `files/datasets`，不上报、不进云备份；
-     * 命中点由 agent 判定，节流与 2GB 配额在 `DatasetCaptureStore`。
-     */
-    @PrefKey(default = "false")
-    val datasetCaptureEnabled: String = "false",
-    /**
-     * 二级默认关闭开关 schema 保留键（默认值严格 `"false"`）；
-     * 运行期同步读写由 `TelemetryScreenshotPrefs`（`SharedPreferences("petit_telemetry_opts")`）承担。
+     * 二级优化采集开关（「帮助我们优化……」）：严格受主遥测开关门控且默认关闭；
+     * 仅在用户显式同意后启用运行期 6 类脱敏涂黑截图打包上传及失败单图附带，由 [AppSettingsManager] 直接持久化读写。
      */
     @PrefKey(default = "false")
     val telemetryAttachScreenshots: String = "false",
@@ -229,7 +221,7 @@ data class AppSettings(
     @PrefKey(default = "true")
     val thermalGuardEnabled: String = "true",
 
-    /** 开发者模式：开启后在设置页底部显示 51 槽手动校准覆写、资源包热替换、数据采集与本地 MCP 调试 */
+    /** 开发者模式：开启后在设置页底部显示 51 槽手动校准覆写、资源包热替换与本地 MCP 调试 */
     @PrefKey(default = "false")
     val developerModeEnabled: String = "false",
 )

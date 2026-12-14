@@ -35,6 +35,7 @@ class TelemetryPolicyAndControllerTest {
 
     private class RecordingRuntime : TelemetryRuntime {
         val inits = mutableListOf<ActiveTelemetry>()
+        val secondaryStates = mutableListOf<Boolean>()
         var closes = 0
         val events = mutableListOf<SentryEvent>()
         val breadcrumbs = mutableListOf<Breadcrumb>()
@@ -47,6 +48,10 @@ class TelemetryPolicyAndControllerTest {
             secretsProvider: () -> List<String>,
         ) {
             inits += telemetry
+        }
+
+        override fun setSecondaryCaptureEnabled(enabled: Boolean) {
+            secondaryStates += enabled
         }
 
         override fun endSessionAndClose() {
@@ -87,6 +92,7 @@ class TelemetryPolicyAndControllerTest {
         projectState: MutableStateFlow<ProjectState>,
         settings: FakeAppSettingsGateway,
         runtime: RecordingRuntime,
+        trustedDomains: Set<String> = TelemetryPolicy.DEFAULT_TRUSTED_DOMAINS + "glitchtip.example.org",
     ): TelemetryController = TelemetryController(
         projectState = projectState,
         settings = settings,
@@ -100,6 +106,7 @@ class TelemetryPolicyAndControllerTest {
         buildProjectVersion = "0.2.0",
         clientAppVersion = "0.2.0",
         clientBuildType = "debug",
+        trustedDomains = trustedDomains,
     )
 
     @Test
@@ -232,4 +239,111 @@ class TelemetryPolicyAndControllerTest {
             assertTrue(runtime.inits.isEmpty())
             assertNull(controller.currentActive())
         }
+
+    @Test
+    fun `M-01 toggling secondary optimization switch never closes or restarts main Sentry SDK`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val settings = FakeAppSettingsGateway().apply {
+                loaded.value = true
+                telemetryEnabled.value = true
+            }
+            val project = MutableStateFlow<ProjectState>(
+                readyProject(
+                    TelemetryDefinition(
+                        dsn = sentryDsn,
+                        tracing = false,
+                        tracesSampleRate = 0.0,
+                        failureAttachmentsSampleRate = 0.0,
+                        environment = "production",
+                    ),
+                ),
+            )
+            val runtime = RecordingRuntime()
+            val controller = newController(project, settings, runtime)
+            controller.setup()
+            advanceUntilIdle()
+
+            assertEquals(1, runtime.inits.size)
+            assertEquals(0, runtime.closes)
+            assertFalse(controller.currentActive()!!.attachMaskedScreenshot)
+
+            // Repeatedly toggling secondary switch MUST NOT close or re-init main Sentry SDK
+            settings.setTelemetryAttachScreenshots(true)
+            advanceUntilIdle()
+            assertEquals(1, runtime.inits.size)
+            assertEquals(0, runtime.closes)
+            assertEquals(listOf(true), runtime.secondaryStates)
+            assertTrue(controller.currentActive()!!.attachMaskedScreenshot)
+
+            settings.setTelemetryAttachScreenshots(false)
+            advanceUntilIdle()
+            assertEquals(1, runtime.inits.size)
+            assertEquals(0, runtime.closes)
+            assertEquals(listOf(true, false), runtime.secondaryStates)
+            assertFalse(controller.currentActive()!!.attachMaskedScreenshot)
+
+            settings.setTelemetryAttachScreenshots(true)
+            advanceUntilIdle()
+            assertEquals(1, runtime.inits.size)
+            assertEquals(0, runtime.closes)
+            assertEquals(listOf(true, false, true), runtime.secondaryStates)
+
+            // Turning OFF main switch closes Sentry once and atomically revokes secondary toggle
+            settings.setTelemetryEnabled(false)
+            advanceUntilIdle()
+            assertEquals(1, runtime.closes)
+            assertNull(controller.currentActive())
+            assertFalse(settings.telemetryAttachScreenshots.value)
+        }
+
+    @Test
+    fun `M-01 cacheDir manager reuses single fixed directory and cleans up without UUID leaks`() {
+        val fakeCacheRoot = kotlin.io.path.createTempDirectory("telemetry-cache-test").toFile()
+        try {
+            // Simulate legacy random UUID directory left over from old builds
+            val legacy = File(fakeCacheRoot, "petit_text_only_1234-5678").apply { mkdirs() }
+            File(legacy, "stale.tmp").writeText("old")
+
+            val d1 = TelemetryCacheDir.prepare(fakeCacheRoot)
+            val d2 = TelemetryCacheDir.prepare(fakeCacheRoot)
+            assertEquals(d1.absolutePath, d2.absolutePath)
+            assertEquals(TelemetryCacheDir.SUBDIR_NAME, d1.name)
+            assertFalse("Legacy UUID dir must be swept", legacy.exists())
+
+            File(d1, "envelope.bin").writeBytes(byteArrayOf(1, 2, 3))
+            val childrenBeforeClose = fakeCacheRoot.listFiles()?.map { it.name }.orEmpty()
+            assertEquals(listOf(TelemetryCacheDir.SUBDIR_NAME), childrenBeforeClose)
+
+            TelemetryCacheDir.cleanup(fakeCacheRoot)
+            assertFalse("Fixed cache dir must be cleaned on close", d1.exists())
+            assertTrue("Zero leaked directories may remain in cacheDir", fakeCacheRoot.listFiles().orEmpty().isEmpty())
+        } finally {
+            fakeCacheRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `M-05 trusted domain allowlist accepts Sentry and configured GlitchTip while rejecting untrusted or loopback DSNs`() {
+        val defaultDomains = TelemetryPolicy.DEFAULT_TRUSTED_DOMAINS
+        assertTrue(TelemetryPolicy.isTrustedDsn(sentryDsn, defaultDomains))
+        assertTrue(TelemetryPolicy.isTrustedDsn("https://0123456789abcdef@app.glitchtip.com/42", defaultDomains))
+        assertFalse(
+            "Untrusted arbitrary third-party host must be rejected",
+            TelemetryPolicy.isTrustedDsn("https://0123456789abcdef@evil.untrusted.invalid/1", defaultDomains),
+        )
+        assertFalse(
+            "Loopback DSN must be rejected",
+            TelemetryPolicy.isValidDsn("https://0123456789abcdef@127.0.0.1/1"),
+        )
+        assertFalse(
+            "Localhost DSN must be rejected",
+            TelemetryPolicy.isValidDsn("https://0123456789abcdef@localhost/1"),
+        )
+
+        // Configurable allowlist enables switching to self-hosted GlitchTip without hardcoded single DSN
+        val customAllowlist = defaultDomains + TelemetryPolicy.parseTrustedDomains("glitchtip.example.org, errors.myteam.io")
+        assertTrue(TelemetryPolicy.isTrustedDsn(glitchTipDsn, customAllowlist))
+        assertTrue(TelemetryPolicy.isTrustedDsn("https://0123456789abcdef@sub.errors.myteam.io/9", customAllowlist))
+        assertFalse(TelemetryPolicy.isTrustedDsn("https://0123456789abcdef@fakeglitchtip.example.org/9", customAllowlist))
+    }
 }

@@ -1183,10 +1183,25 @@ class SessionViewModelTest {
             advanceUntilIdle()
             assertTrue(settings.telemetryEnabled.value)
             assertTrue(vm.uiState.value.telemetryEnabled)
+            assertFalse(vm.uiState.value.telemetryAttachScreenshots)
 
+            vm.onIntent(SessionIntent.SetTelemetryAttachScreenshots(true))
+            advanceUntilIdle()
+            assertTrue(settings.telemetryAttachScreenshots.value)
+            assertTrue(vm.uiState.value.telemetryAttachScreenshots)
+
+            // Turning OFF main telemetry must atomically revoke secondary switch
             vm.onIntent(SessionIntent.SetTelemetryEnabled(false))
             advanceUntilIdle()
             assertFalse(settings.telemetryEnabled.value)
             assertFalse(vm.uiState.value.telemetryEnabled)
+            assertFalse(settings.telemetryAttachScreenshots.value)
+            assertFalse(vm.uiState.value.telemetryAttachScreenshots)
+
+            // Enabling secondary while main is OFF must be blocked
+            vm.onIntent(SessionIntent.SetTelemetryAttachScreenshots(true))
+            advanceUntilIdle()
+            assertFalse(settings.telemetryAttachScreenshots.value)
+            assertFalse(vm.uiState.value.telemetryAttachScreenshots)
         }
 }

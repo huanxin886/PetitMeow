@@ -388,7 +388,6 @@ internal fun DeveloperModeSection(
                         },
                     )
                 }
-                DatasetCaptureSection(state = state, onIntent = onIntent)
                 MaaSettingNavRow(
                     title = stringResource(R.string.settings_calibration_mode),
                     icon = Icons.Outlined.CropFree,

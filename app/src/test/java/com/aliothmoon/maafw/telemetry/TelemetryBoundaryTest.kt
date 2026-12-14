@@ -36,10 +36,13 @@ class TelemetryBoundaryTest {
 
     @Test
     fun `telemetry defaults to off in settings and session ui state`() {
-        assertEquals("false", AppSettings().telemetryEnabled)
+        val defaults = AppSettings()
+        assertEquals("false", defaults.telemetryEnabled)
+        assertEquals("false", defaults.telemetryAttachScreenshots)
         val initialUi = SessionUiState()
         assertFalse(initialUi.telemetryDeclared)
         assertFalse(initialUi.telemetryEnabled)
+        assertFalse(initialUi.telemetryAttachScreenshots)
     }
 
     @Test
@@ -70,6 +73,7 @@ class TelemetryBoundaryTest {
             "Hint.withAttachments",
             "ZipOutputStream",
             "buildImageBundle",
+            "Proxy.NO_PROXY",
         )
         for (file in files) {
             val code = file.readText(Charsets.UTF_8)
@@ -89,6 +93,9 @@ class TelemetryBoundaryTest {
         assertTrue(policyCode.contains("TelemetryScrubber.scrubEvent"))
         assertTrue(policyCode.contains("TelemetryScrubber.scrubBreadcrumb"))
         assertTrue(policyCode.contains("TelemetryScrubber.scrubLogEvent"))
+        assertFalse("TelemetryPolicy must not leak random UUID cache directories", policyCode.contains("UUID.randomUUID()"))
+        assertTrue(policyCode.contains("TelemetryCacheDir.prepare("))
+        assertTrue(policyCode.contains("TelemetryCacheDir.cleanup("))
     }
 
     @Test

@@ -61,8 +61,8 @@ data class SessionUiState(
     val telemetryDeclared: Boolean = false,
     /** 默认关闭（opt-in），仅在用户主动同意知情弹窗后开启 */
     val telemetryEnabled: Boolean = false,
-    /** 训练数据采集：只写本机 `files/datasets`，不上报；与遥测开关独立 */
-    val datasetCaptureEnabled: Boolean = false,
+    /** 二级默认关闭优化开关（「帮助我们优化……」）：主遥测与本开关均开启后才允许运行期 6 类脱敏截图打包上传 */
+    val telemetryAttachScreenshots: Boolean = false,
     /** 非空 = 这份 welcome 还没给用户看过 */
     val welcomePrompt: List<String> = emptyList(),
     val environment: ResolvedEnvironment? = null,
@@ -317,8 +317,8 @@ sealed interface SessionIntent {
 
     data class SetTelemetryEnabled(val enabled: Boolean) : SessionIntent
 
-    /** 训练数据采集开关；运行中切换只影响下一轮 */
-    data class SetDatasetCaptureEnabled(val enabled: Boolean) : SessionIntent
+    /** 二级优化采集开关（「帮助我们优化……」）：受主遥测开关门控，关闭立即停采停传并清理待传队列 */
+    data class SetTelemetryAttachScreenshots(val enabled: Boolean) : SessionIntent
 
     /** 关掉目标应用：先强停它再停虚拟屏；运行中先要用户点头（[SessionEffect.ConfirmCloseTargetApp]） */
     data object CloseTargetApp : SessionIntent

@@ -3,6 +3,8 @@ package com.aliothmoon.maafw.dataset
 import android.content.Context
 import android.net.Uri
 import java.io.File
+import java.io.OutputStream
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.CoroutineDispatcher
@@ -11,15 +13,15 @@ import kotlinx.coroutines.withContext
 import timber.log.Timber
 
 /**
- * 把采集目录打成 zip 交给 SAF
+ * 把本机已涂黑的运行期样本目录打成 ZIP 交给 SAF（用户手动导出，透明可控）。
  *
- * 打包的是 `pending/<runId>/` 与 `index.jsonl`：`index.jsonl` 是每张图的判决依据，
- * 没有它这批图在训练侧就只是无名帧，所以必须一起带走。
- *
- * 导出成功后对每个带图的 run 打 `.exported` 标记——下次开始运行前 [DatasetCaptureStore.cleanupExported]
- * 才会清掉，避免「表里已经导出、盘上还占着 2GB」。
+ * 仅打包 `pending/<runId>/` 下已完成 UID 涂黑的图片与脱敏 `index.jsonl` / `run_meta.jsonl`，
+ * 绝不打包 `.staging/` 暂存目录。导出成功后对对应轮次打 `.exported` 标记，
+ * 下次启动运行或触发配额回收时优先释放空间。
  */
 object DatasetExport {
+    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png")
+
     data class Result(val files: Int, val bytes: Long, val runs: Int)
 
     suspend fun export(
@@ -28,51 +30,64 @@ object DatasetExport {
         targetUri: Uri,
         io: CoroutineDispatcher = Dispatchers.IO,
     ): Result? = withContext(io) {
-        val pending = File(rootDir, DatasetCaptureStore.PENDING_DIR)
-        val runs = pending.listFiles()?.filter { it.isDirectory }.orEmpty()
-        val images = runs.flatMap { dir ->
-            dir.walkTopDown().filter { it.isFile }.toList()
-        }
-        if (images.isEmpty()) return@withContext null
-
-        var bytes = 0L
         val opened = runCatching {
             context.contentResolver.openOutputStream(targetUri)
         }.getOrNull() ?: return@withContext null
 
         opened.use { out ->
-            ZipOutputStream(out.buffered()).use { zip ->
-                for (file in images) {
-                    val entryName = file.relativeTo(rootDir).invariantSeparatorsPath
+            exportToStream(rootDir, out)
+        }
+    }
+
+    /** 纯 JVM 可测试的 ZIP 导出实现：写入所有已涂黑帧与脱敏索引，成功后为各轮打 `.exported` 标记 */
+    fun exportToStream(rootDir: File, outputStream: OutputStream): Result? {
+        val pending = File(rootDir, DatasetCaptureStore.PENDING_DIR)
+        val runs = pending.listFiles()?.filter { it.isDirectory }.orEmpty()
+        val images = runs.flatMap { dir ->
+            dir.walkTopDown()
+                .filter { it.isFile && it.extension.lowercase(Locale.ROOT) in IMAGE_EXTENSIONS }
+                .sortedBy { it.relativeTo(rootDir).invariantSeparatorsPath }
+                .toList()
+        }
+        if (images.isEmpty()) return null
+
+        var bytes = 0L
+        ZipOutputStream(outputStream.buffered()).use { zip ->
+            for (file in images) {
+                val entryName = file.relativeTo(rootDir).invariantSeparatorsPath
+                zip.putNextEntry(ZipEntry(entryName))
+                file.inputStream().buffered().use { it.copyTo(zip) }
+                zip.closeEntry()
+                bytes += file.length()
+            }
+            for (dir in runs) {
+                val runMeta = File(dir, DatasetCaptureStore.RUN_META_FILE)
+                if (runMeta.isFile) {
+                    val entryName = runMeta.relativeTo(rootDir).invariantSeparatorsPath
                     zip.putNextEntry(ZipEntry(entryName))
-                    file.inputStream().buffered().use { it.copyTo(zip) }
-                    zip.closeEntry()
-                    bytes += file.length()
-                }
-                val index = File(rootDir, DatasetCaptureStore.INDEX_FILE)
-                if (index.isFile) {
-                    zip.putNextEntry(ZipEntry(DatasetCaptureStore.INDEX_FILE))
-                    index.inputStream().buffered().use { it.copyTo(zip) }
+                    runMeta.inputStream().buffered().use { it.copyTo(zip) }
                     zip.closeEntry()
                 }
             }
+            val index = File(rootDir, DatasetCaptureStore.INDEX_FILE)
+            if (index.isFile) {
+                zip.putNextEntry(ZipEntry(DatasetCaptureStore.INDEX_FILE))
+                index.inputStream().buffered().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
         }
 
-        // 打完包才敢打标记：中途失败就让数据继续留在 pending 里
+        // 完整写完 ZIP 才打标记：中途失败则保留样本待用户重试
         runs.forEach { dir ->
             runCatching { File(dir, DatasetCaptureStore.EXPORTED_MARKER).createNewFile() }
         }
         Timber.i("DatasetExport: %d files / %d bytes / %d runs", images.size, bytes, runs.size)
-        Result(files = images.size, bytes = bytes, runs = runs.size)
+        return Result(files = images.size, bytes = bytes, runs = runs.size)
     }
 
-    /** 主动清空：用户明确要求丢弃时才调，不做任何自动触发 */
+    /** 主动清空本机全部缓存样本（含待传队列、暂存原图与索引） */
     suspend fun clearAll(rootDir: File, io: CoroutineDispatcher = Dispatchers.IO): Int =
         withContext(io) {
-            val pending = File(rootDir, DatasetCaptureStore.PENDING_DIR)
-            val runs = pending.listFiles()?.filter { it.isDirectory }.orEmpty()
-            val removed = runs.count { it.deleteRecursively() }
-            runCatching { File(rootDir, DatasetCaptureStore.INDEX_FILE).delete() }
-            removed
+            DatasetCaptureStore(rootDir).clearAllPending()
         }
 }

@@ -174,8 +174,8 @@
     <string name="settings_version_of">%1$s 版本</string>
     <string name="settings_framework">MaaFramework</string>
     <string name="settings_telemetry">遥测与隐私（匿名崩溃与失败诊断）</string>
-    <string name="settings_telemetry_desc">默认关闭；主动开启并同意后，仅匿名上报崩溃堆栈与脱敏失败摘要，绝不上传截图、附件与账号隐私</string>
-    <string name="settings_telemetry_unavailable_desc">当前资源包未配置合法的遥测 DSN，上报功能已置灰禁用</string>
+    <string name="settings_telemetry_desc">默认关闭；主动开启并同意后，仅匿名上报崩溃堆栈与脱敏失败摘要（默认零截图与零账号隐私）</string>
+    <string name="settings_telemetry_unavailable_desc">当前资源包未配置受信任的遥测 DSN，上报功能已置灰禁用</string>
     <string name="settings_telemetry_privacy_entry">查看遥测与隐私说明</string>
     <string name="settings_telemetry_privacy_entry_desc">随时查阅会上报、绝不上报的数据清单及脱敏规则</string>
     <string name="search_keywords_telemetry">遥测 隐私 崩溃 诊断 Sentry GlitchTip 日志 脱敏</string>
@@ -469,17 +469,16 @@
     <string name="nav_settings">设置</string>
     <string name="dialog_cannot_start">无法开始</string>
     <string name="dialog_ok">知道了</string>
-    <string name="settings_dataset_capture">训练数据采集</string>
-    <string name="settings_dataset_capture_desc">命中卡住、鱼影、障碍与咬钩时自动存一帧（右下角 UID 已涂黑），任务结束后压缩上传到遥测服务用于训练模型</string>
-    <string name="settings_dataset_usage">已保留 %1$d 张 · %2$s；上传成功后会在下次开始任务前清理</string>
-    <string name="settings_dataset_export">导出数据集</string>
-    <string name="settings_dataset_exported">已导出 %1$d 张（%2$s），本地副本会在下次开始任务前清理</string>
+    <string name="settings_dataset_usage">本地已缓存 %1$d 张 · %2$s（配额上限 128 MiB）；上传或导出后将在下轮启动前清理</string>
+    <string name="settings_dataset_empty">当前暂无本地已采集样本（单轮上限 32 张，配额上限 128 MiB）</string>
+    <string name="settings_dataset_export">一键导出本地脱敏 ZIP</string>
+    <string name="settings_dataset_exported">已导出 %1$d 张脱敏截图（%2$s），本地副本会在下次开始任务前清理</string>
     <string name="settings_dataset_export_failed">导出失败，样本仍保留在本机</string>
-    <string name="settings_dataset_clear">清空数据集</string>
-    <string name="settings_dataset_clear_desc">删除本机所有未导出的采集样本</string>
-    <string name="settings_dataset_clear_confirm">删除本机全部采集样本？已导出的 zip 不受影响，删除后无法恢复。</string>
+    <string name="settings_dataset_clear">清空本地缓存样本</string>
+    <string name="settings_dataset_clear_desc">立即删除本机所有待传与已缓存的采集样本</string>
+    <string name="settings_dataset_clear_confirm">删除本机全部本地缓存样本？已导出的 ZIP 不受影响，删除后无法恢复。</string>
     <string name="telemetry_thanks_title">感谢支持</string>
-    <string name="telemetry_thanks_message">已开启匿名遥测：只在任务失败时上报经脱敏的运行指标，不含截图、账号与任何个人信息。</string>
+    <string name="telemetry_thanks_message">已开启匿名诊断遥测：当前默认零截图，仅在任务失败或崩溃时上报经本地脱敏的运行摘要；如需协助优化识别与巡航，可在下方单独开启二级优化开关。</string>
 
     <!-- option 编辑器 -->
     <string name="option_input_invalid">输入不合法</string>
@@ -1152,7 +1151,7 @@
     <string name="msg_backend_accessibility_capture_denied">尚未授予屏幕录制权限（MediaProjection），请先点击授权</string>
 
     <string name="settings_about_independent_title">独立开源声明</string>
-    <string name="settings_about_independent_notice">星布喵 (PetitMeow) 是基于 Aliothmoon/MaaFwApp 二次开发的独立开源项目（AGPL-3.0-only），与上游 MaaFwApp 及游戏官方无任何隶属关系。默认关闭遥测与启动自动联网；仅在你主动开启并同意后，才会匿名上报崩溃堆栈与脱敏失败摘要（绝不上传截图与账号隐私）。</string>
+    <string name="settings_about_independent_notice">星布喵 (PetitMeow) 是基于 Aliothmoon/MaaFwApp 二次开发的独立开源项目（AGPL-3.0-only），与上游项目及游戏官方无任何隶属关系。默认关闭遥测与启动自动联网；仅在你主动开启主遥测开关后才匿名上报崩溃堆栈与脱敏失败摘要（默认零截图与零账号隐私）；仅在你额外单独同意二级「帮助我们优化」开关后，才会在运行期 6 类场景采集右下角 UID 已涂黑的压缩截图并打 ZIP 上报，随时可关闭撤回。</string>
 
     <string name="settings_petit_section">星布喵工具与安全</string>
     <string name="settings_calibration_mode">实机框选 / 采图校准模式</string>
@@ -1279,16 +1278,16 @@
     <string name="notice_dialog_third_party_load_failed">无法读取第三方许可声明文件，请尝试重新安装资源包。</string>
     <string name="telemetry_dialog_consent_title">开启匿名诊断上报？</string>
     <string name="telemetry_dialog_info_title">遥测与隐私说明</string>
-    <string name="telemetry_dialog_subtitle">采用可选 opt-in 机制（Sentry Android / 兼容自建 GlitchTip），默认关闭且强制零截图上传。</string>
+    <string name="telemetry_dialog_subtitle">采用双重可选 opt-in 机制（Sentry Android / 兼容自建 GlitchTip），默认全部关闭，主开关单独开启时强制零截图上传。</string>
     <string name="telemetry_dialog_status_enabled">当前状态：已开启（可随时关闭）</string>
     <string name="telemetry_dialog_status_disabled">当前状态：已关闭（未初始化 SDK）</string>
-    <string name="telemetry_dialog_status_unavailable">当前状态：未配置 DSN（已禁用）</string>
+    <string name="telemetry_dialog_status_unavailable">当前状态：未配置受信任 DSN（已禁用）</string>
     <string name="telemetry_dialog_section_collect_title">会上报的内容</string>
     <string name="telemetry_dialog_section_collect_body">• 应用崩溃堆栈、ANR 线程摘要与原生 Agent 异常退出码\n• 任务终态失败的节点名、失败阶段、耗时与基础选项摘要（自由文本与密码仅记「已填 / 未填」）\n• 经本地脱敏后的失败日志尾部摘要与任务步骤面包屑（写入标准事件字段，兼容 GlitchTip）\n• 匿名 SHA-256 设备 ID、应用 / 资源包 / 目标游戏版本号与基础硬件摘要（CPU、内存、系统、机型、ABI）</string>
     <string name="telemetry_dialog_section_never_title">绝不上报的内容</string>
-    <string name="telemetry_dialog_section_never_body">• 零截图上传：绝不上传任何游戏画面、on_error 出错截图、界面层级（View Hierarchy）或文件附件\n• 绝不上报游戏账号、UID、角色昵称、邮箱地址与 IP 地址（禁用默认 PII）\n• 绝不上报兑换码（XBGD / MWDX 等）、Mirror酱 CDK、密码、Token、Authorization 头、SMTP 凭证与解锁 PIN\n• 绝不上报本地绝对路径（/data、/sdcard、/storage、Windows 盘符路径）及 overrides 校准素材\n• 所有数据离开设备前均经过 beforeSend、beforeBreadcrumb、beforeSendLog 本地脱敏</string>
+    <string name="telemetry_dialog_section_never_body">• 仅开启主遥测开关时绝不上传任何截图或文件附件；永远禁用 SDK 自动截屏（未涂黑 UID）与界面层级（View Hierarchy）\n• 绝不留存或上传未涂黑右下角 UID 的原始截图；绝不上报游戏账号、UID、角色昵称、邮箱地址与 IP 地址（禁用默认 PII）\n• 绝不上报兑换码（XBGD / MWDX 等）、Mirror酱 CDK、密码、Token、Authorization 头、SMTP 凭证与解锁 PIN\n• 绝不上报本地绝对路径（/data、/sdcard、/storage、Windows 盘符路径）及 overrides 校准素材\n• 所有文本与打包元信息离开设备前均经过本地脱敏</string>
     <string name="telemetry_dialog_section_control_title">随时可关 · 零静默联网</string>
-    <string name="telemetry_dialog_section_control_body">• 已在 AndroidManifest 强制禁用自动初始化；未开启或未配置合法 HTTPS DSN 时绝不初始化 SDK、不读取设备标识、不发起任何遥测请求\n• 你可随时在设置页关闭开关，关闭后立即结束会话并停止 Sentry 上报</string>
+    <string name="telemetry_dialog_section_control_body">• 已在 AndroidManifest 强制禁用自动初始化；未开启或未命中受信任域名白名单 DSN 时绝不初始化 SDK、不读取设备标识、不发起任何遥测请求\n• 关闭二级「帮助我们优化」开关会立即停采、取消在途上传并清理待传队列（不会重启主诊断会话）；关闭主开关则会同步撤回二级开关并立即关闭 Sentry</string>
     <string name="telemetry_dialog_agree">同意并开启</string>
     <string name="telemetry_dialog_decline">暂不开启</string>
 
@@ -1570,20 +1569,20 @@
     <string name="ai_redeem_import_action">导入已选（%1$d）</string>
     <string name="ai_redeem_imported_msg">已提交导入 %1$d 个兑换码</string>
 
-    <!-- ui-telemetry (Wave 1) -->
-    <string name="settings_telemetry_attach_screenshots">附带脱敏出错截图（可选）</string>
-    <string name="settings_telemetry_attach_screenshots_desc">默认关闭；仅在任务失败或 Agent 异常退出时附带最多 1 张右下角 UID 已涂黑的 JPEG 截图（&lt;= 250 KiB）</string>
-    <string name="settings_telemetry_attach_screenshots_requires_main">请先开启上方匿名诊断上报总开关后，方可单独启用</string>
-    <string name="telemetry_dialog_screenshot_consent_title">开启脱敏出错截图附带？</string>
-    <string name="telemetry_dialog_screenshot_subtitle">该开关为独立二级 opt-in 选项（默认关闭）。仅在你明确同意后，失败事件才会附带单张已涂黑右下角 UID 的压缩 JPEG。</string>
-    <string name="telemetry_dialog_screenshot_agree">同意并附带脱敏截图</string>
+    <!-- ui-telemetry (Wave 1 / Batch 2 unified secondary capture pack) -->
+    <string name="settings_telemetry_attach_screenshots">帮助我们优化识别与巡航（运行期脱敏截图包）</string>
+    <string name="settings_telemetry_attach_screenshots_desc">默认关闭；仅在任务卡住、钓鱼/咬钩、鱼影、抛竿、掉头、过桥/绕码头 6 类场景采集右下角 UID 已涂黑的压缩图并轮末打 ZIP 上传（单轮 &lt;= 32 张，本地配额 &lt;= 128 MiB），失败时可附带单张涂黑图；关闭立即停采停传并清理待传队列</string>
+    <string name="settings_telemetry_attach_screenshots_requires_main">请先开启上方匿名诊断遥测总开关后，方可启用本优化开关</string>
+    <string name="telemetry_dialog_screenshot_consent_title">开启「帮助我们优化」运行期脱敏截图包？</string>
+    <string name="telemetry_dialog_screenshot_subtitle">该开关为独立二级 opt-in 选项（默认关闭）。仅在你明确同意后，才会在运行期 6 类关键场景采集经 UID 涂黑的压缩图并打单轮 ZIP 上报，用于持续改进识别与巡航稳定性。</string>
+    <string name="telemetry_dialog_screenshot_agree">同意并开启优化采集</string>
     <string name="telemetry_dialog_section_metrics_title">结构化脱敏运行指标</string>
     <string name="telemetry_dialog_section_metrics_body">• 帧率统计（平均 / P50 / P95）\n• 运行后端、显示模式（虚拟屏 / 前台）、分辨率与安全区边距\n• 任务分组、步骤计数、耗时、错误码、脱敏计数器与视觉匹配分值</string>
-    <string name="telemetry_dialog_section_screenshot_title">二级可选：单张 UID 涂黑出错截图</string>
-    <string name="telemetry_dialog_section_screenshot_body">• 默认关闭（零截图上传）；开启后每次失败最多附带 1 张最新 JPEG（masked_error_snapshot.jpg，体积严格 &lt;= 250 KiB）\n• 上传前强制通过 UidMasker 将基准 1280x720 右下角 UID 区域（1010..1280, 675..720）按比例永久涂黑\n• 注意：游戏画面其余区域（如场景、聊天气泡）仍可能可见，可随时关闭此开关</string>
-    <string name="telemetry_dialog_screenshot_never_body">• 永远禁用 Sentry 自动截屏（未涂黑 UID）、界面层级（View Hierarchy）与默认 PII\n• 绝不上传超过 250 KiB 的图片、非 JPEG 文件、完整录屏或多张批量截图\n• 关闭主遥测开关时，本二级截图开关也会自动关闭</string>
-    <string name="telemetry_dialog_status_screenshots_on">脱敏截图：已开启</string>
-    <string name="telemetry_dialog_status_screenshots_off">脱敏截图：已关闭</string>
+    <string name="telemetry_dialog_section_screenshot_title">二级可选：6 类运行期 UID 涂黑截图 ZIP 与单张出错图</string>
+    <string name="telemetry_dialog_section_screenshot_body">• 默认关闭（零截图采集与上传）；仅覆盖 6 类场景：任务卡住、钓鱼/咬钩、鱼影、抛竿、掉头、过桥/绕码头\n• 每张图入盘与入包前均 100% 经 UidMasker 将基准 1280x720 右下角 UID 区域（1010..1280, 675..720）按比例永久涂黑并压缩（单张 &lt;= 250 KiB），单轮上限 32 张、全局严格 &lt;= 128 MiB FIFO 淘汰\n• 轮末在后台自动打包为单轮 ZIP（含脱敏元信息 JSON，0 UID/Token/IP）经受控遥测通道有界重试上传，失败事件亦可附带最多 1 张涂黑 JPEG；可在开关下方随时查看本地数量、导出 ZIP 或清空缓存\n• 注意：游戏画面其余区域（如场景、聊天气泡）仍可能可见，你可随时关闭撤回</string>
+    <string name="telemetry_dialog_screenshot_never_body">• 永远禁用 Sentry 自动截屏（未涂黑 UID）、界面层级（View Hierarchy）与默认 PII\n• 严禁留存或上传未涂黑原图、超过配额的无限积压队列、完整录屏或任何 UID / Token / IP\n• 关闭本开关或主遥测开关都会立即停止采集、取消在途上传并清理待传队列</string>
+    <string name="telemetry_dialog_status_screenshots_on">优化截图包：已开启</string>
+    <string name="telemetry_dialog_status_screenshots_off">优化截图包：已关闭</string>
     <string name="tasks_category_game_control">游戏启停</string>
     <string name="tasks_category_routine">日常领奖</string>
     <string name="tasks_category_periodic">钓鱼赶海</string>
