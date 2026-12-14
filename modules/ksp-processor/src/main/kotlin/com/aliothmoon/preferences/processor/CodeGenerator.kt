@@ -86,8 +86,9 @@ class SchemaCodeGenerator(
         // Add flow property inside object
         builder.addProperty(buildFlowProperty())
 
-        // Add update() function inside object
+        // Add update() functions inside object
         builder.addFunction(buildUpdateFunction())
+        builder.addFunction(buildUpdateTransformFunction())
 
         return builder.build()
     }
@@ -161,6 +162,36 @@ class SchemaCodeGenerator(
                         val old = prefs.to${className}()
                         $diffBranch
                     }
+                }
+            """.trimIndent()
+            )
+            .build()
+    }
+
+    private fun buildUpdateTransformFunction(): FunSpec {
+        val dataClass = ClassName(packageName, className)
+        val transformType = LambdaTypeName.get(
+            parameters = listOf(ParameterSpec.unnamed(dataClass)),
+            returnType = dataClass,
+        )
+
+        val diffBranch = properties.joinToString("\n            ") { prop ->
+            val propName = prop.simpleName.asString()
+            """if (old.$propName != new.$propName) {
+                prefs[$propName] = new.$propName
+            }"""
+        }
+
+        return FunSpec.builder("update")
+            .addModifiers(KModifier.SUSPEND)
+            .receiver(dataStoreClass.parameterizedBy(preferencesClass))
+            .addParameter("transform", transformType)
+            .addStatement(
+                """
+                edit { prefs ->
+                    val old = prefs.to${className}()
+                    val new = transform(old)
+                    $diffBranch
                 }
             """.trimIndent()
             )

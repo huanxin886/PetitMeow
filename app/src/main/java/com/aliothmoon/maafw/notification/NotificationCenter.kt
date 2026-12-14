@@ -35,8 +35,7 @@ class NotificationCenter(
      * 整轮收尾时判一次结局
      *
      * 一轮**只播报一条**：内部通知共用同一个 notify id，两条会互相顶掉；外部推送发两条则是纯吵。
-     * 有失败的那一轮同时命中「完成」与「出错」两个开关，任一开着就发——只认其中一个的话，
-     * 只开了「完成」的用户在任务挂掉那轮反而收不到任何东西
+     * 三个外部推送触发开关（全部完成 / 出错 / 后台服务中断）严格各自独立生效，互不串扰。
      *
      * [stoppedAtLimit]：到达运行时长上限停下的也落在 Cancelled，但那时多半没人看着，要说一声；
      * 只发系统通知不外推，同上游
@@ -66,12 +65,11 @@ class NotificationCenter(
         eventNotifier.notifyRunFinished(title, body, outcome.isError)
 
         val current = settings.current()
+        // Keep the 3 triggers strictly independent: never merge SERVICE_DIED into ERROR or OR ERROR with COMPLETE.
         val wanted = when (outcome.trigger) {
             Trigger.COMPLETE -> current.sendOnComplete.toPrefBoolean(default = true)
             Trigger.SERVICE_DIED -> current.sendOnServiceDied.toPrefBoolean()
-            Trigger.ERROR ->
-                current.sendOnError.toPrefBoolean(default = true) ||
-                    current.sendOnComplete.toPrefBoolean(default = true)
+            Trigger.ERROR -> current.sendOnError.toPrefBoolean(default = true)
         }
         if (!wanted) return
 

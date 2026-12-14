@@ -76,20 +76,19 @@ class NotificationSettingsViewModel(
     fun onIntent(intent: NotificationIntent) {
         when (intent) {
             is NotificationIntent.UpdateSettings -> viewModelScope.launch {
-                settingsManager.update(_uiState.value.settings.let(intent.transform))
+                settingsManager.update(intent.transform)
             }
 
             is NotificationIntent.ToggleProvider -> viewModelScope.launch {
-                val current = _uiState.value.settings
-                // 用有序集合而不是 Set：enabledProviders 的顺序即发送顺序，
-                // 每次开关都把已有渠道重排一遍会让用户排好的顺序无声地变掉
-                val ids = current.enabledProviderIds().toMutableList()
-                if (intent.enabled) {
-                    if (intent.id !in ids) ids.add(intent.id)
-                } else {
-                    ids.remove(intent.id)
+                settingsManager.update { current ->
+                    val ids = current.enabledProviderIds().toMutableList()
+                    if (intent.enabled) {
+                        if (intent.id !in ids) ids.add(intent.id)
+                    } else {
+                        ids.remove(intent.id)
+                    }
+                    current.copy(enabledProviders = ids.joinToString(","))
                 }
-                settingsManager.update(current.copy(enabledProviders = ids.joinToString(",")))
             }
 
             is NotificationIntent.SetEventLevel -> viewModelScope.launch {

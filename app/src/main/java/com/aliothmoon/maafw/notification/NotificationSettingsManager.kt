@@ -39,6 +39,9 @@ class NotificationSettingsManager(private val context: Context) {
 
     suspend fun update(new: NotificationSettings) =
         with(NotificationSettingsSchema) { context.notificationDataStore.update(new) }
+
+    suspend fun update(transform: (NotificationSettings) -> NotificationSettings) =
+        with(NotificationSettingsSchema) { context.notificationDataStore.update(transform) }
 }
 
 /** 逗号分隔的已启用渠道 id；空串要滤掉，否则会多出一个 id 为 "" 的渠道 */

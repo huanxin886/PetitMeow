@@ -1,14 +1,31 @@
 package com.aliothmoon.maafw.notification
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.i18n.uiTextFromFramework
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.privileged.FakePrivilegedServicePort
+import com.aliothmoon.maafw.privileged.PrivilegedServicePort
+import com.aliothmoon.maafw.privileged.PrivilegedServiceState
 import com.aliothmoon.maafw.runner.ExecutionResult
 import com.aliothmoon.maafw.runner.RunEndReason
+import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /** 一轮结束的播报：手动停不报，到点停要报 */
@@ -71,5 +88,126 @@ class NotificationCenterRunTest {
             )
         }
         verify(exactly = 0) { external.send(any(), any()) }
+    }
+
+    @Test
+    fun errorTriggerDoesNotInheritSendOnCompleteSwitch() = runTest {
+        val ext = mockk<ExternalNotificationService>(relaxed = true)
+        val settingsMgr = mockk<NotificationSettingsManager> {
+            coEvery { current() } returns NotificationSettings(
+                sendOnComplete = "true",
+                sendOnError = "false",
+                sendOnServiceDied = "false",
+            )
+        }
+        val nc = NotificationCenter(
+            eventNotifier = mockk(relaxed = true),
+            external = ext,
+            settings = settingsMgr,
+            recorder = mockk(relaxed = true),
+            renderText = UiText::toString,
+            servicePort = FakePrivilegedServicePort(),
+        )
+
+        nc.onRunFinished(RunEndReason.Ran(ExecutionResult.Failed(uiTextFromFramework("boom"))))
+        nc.onRunFinished(RunEndReason.Ran(ExecutionResult.CompletedWithFailures(emptyList())))
+
+        verify(exactly = 0) { ext.send(any(), any(), any()) }
+    }
+
+    @Test
+    fun serviceDiedTriggerRemainsIndependentOfSendOnErrorAndSendOnComplete() = runTest {
+        val diedPort = mockk<PrivilegedServicePort>(relaxed = true) {
+            every { serviceState } returns MutableStateFlow(PrivilegedServiceState.Died)
+        }
+
+        // Case 1: sendOnServiceDied=true, sendOnError=false, sendOnComplete=false -> MUST push.
+        val extOn = mockk<ExternalNotificationService>(relaxed = true)
+        val settingsOn = mockk<NotificationSettingsManager> {
+            coEvery { current() } returns NotificationSettings(
+                sendOnComplete = "false",
+                sendOnError = "false",
+                sendOnServiceDied = "true",
+            )
+        }
+        val ncOn = NotificationCenter(
+            eventNotifier = mockk(relaxed = true),
+            external = extOn,
+            settings = settingsOn,
+            recorder = mockk(relaxed = true),
+            renderText = UiText::toString,
+            servicePort = diedPort,
+        )
+        ncOn.onRunFinished(RunEndReason.Ran(ExecutionResult.Failed(uiTextFromFramework("service died"))))
+        verify(exactly = 1) { extOn.send(any(), any(), null) }
+
+        // Case 2: sendOnServiceDied=false, sendOnError=true, sendOnComplete=true -> MUST NOT push.
+        val extOff = mockk<ExternalNotificationService>(relaxed = true)
+        val settingsOff = mockk<NotificationSettingsManager> {
+            coEvery { current() } returns NotificationSettings(
+                sendOnComplete = "true",
+                sendOnError = "true",
+                sendOnServiceDied = "false",
+            )
+        }
+        val ncOff = NotificationCenter(
+            eventNotifier = mockk(relaxed = true),
+            external = extOff,
+            settings = settingsOff,
+            recorder = mockk(relaxed = true),
+            renderText = UiText::toString,
+            servicePort = diedPort,
+        )
+        ncOff.onRunFinished(RunEndReason.Ran(ExecutionResult.Failed(uiTextFromFramework("service died"))))
+        verify(exactly = 0) { extOff.send(any(), any(), any()) }
+    }
+
+    @Test
+    fun atomicSchemaTransformPreservesConcurrentFieldUpdates() = runTest {
+        val state = MutableStateFlow(emptyPreferences())
+        val editMutex = Mutex()
+        val dataStore = object : DataStore<Preferences> {
+            override val data: Flow<Preferences> = state
+            override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+                editMutex.withLock {
+                    val updated = transform(state.value)
+                    state.value = updated
+                    updated
+                }
+        }
+
+        val jobs = listOf(
+            async {
+                delay(5)
+                with(NotificationSettingsSchema) {
+                    dataStore.update { it.copy(sendOnComplete = "false") }
+                }
+            },
+            async {
+                delay(5)
+                with(NotificationSettingsSchema) {
+                    dataStore.update { it.copy(sendOnError = "false") }
+                }
+            },
+            async {
+                delay(5)
+                with(NotificationSettingsSchema) {
+                    dataStore.update { it.copy(sendOnServiceDied = "true") }
+                }
+            },
+            async {
+                delay(5)
+                with(NotificationSettingsSchema) {
+                    dataStore.update { it.copy(enabledProviders = "telegram,discord") }
+                }
+            },
+        )
+        jobs.awaitAll()
+
+        val finalSettings = with(NotificationSettingsSchema) { dataStore.flow.first() }
+        assertEquals("false", finalSettings.sendOnComplete)
+        assertEquals("false", finalSettings.sendOnError)
+        assertEquals("true", finalSettings.sendOnServiceDied)
+        assertEquals("telegram,discord", finalSettings.enabledProviders)
     }
 }
