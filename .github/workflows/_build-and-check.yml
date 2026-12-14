@@ -8,7 +8,7 @@ on:
         type: boolean
         default: true
       run_unit_tests:
-        description: 是否执行宿主机 Python/C++20 单测与 Android JVM 单元测试（默认关闭，仅按需手动开启）
+        description: 是否执行宿主机 Python/C++20 单测、build-logic 与 :core/:app Android JVM 单元测试（默认关闭，仅按需手动开启）
         type: boolean
         default: false
       build_apk:
@@ -371,14 +371,16 @@ jobs:
           print(f'version_code={count} manifest_version={manifest_ver} resolved_version={safe_ver}')
           PY
 
-      - name: 运行 Android JVM 单元测试
+      - name: 运行 build-logic 与 Android JVM 单元测试
         if: inputs.run_unit_tests
         env:
           RELEASE_ABI: ${{ inputs.release_abi }}
         run: |
           set -euo pipefail
           chmod +x ./gradlew
-          ./gradlew :app:testDebugUnitTest \
+          ./gradlew -p build-logic :convention:test \
+            --stacktrace --console=plain
+          ./gradlew :app:testDebugUnitTest :core:testDebugUnitTest \
             "-Pbuild.debugAbi=${RELEASE_ABI}" \
             --stacktrace --console=plain
 
@@ -387,7 +389,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.artifact_name }}-junit-report
-          path: app/build/reports/tests/testDebugUnitTest/
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            core/build/reports/tests/testDebugUnitTest/
+            build-logic/convention/build/reports/tests/test/
           retention-days: 7
           if-no-files-found: ignore
 

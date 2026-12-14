@@ -30,7 +30,7 @@ on:
         type: boolean
         default: false
       run_unit_tests:
-        description: 是否额外执行宿主机与 Android 单元测试（默认关闭，仅构建校验）
+        description: 是否额外执行宿主机、build-logic 与 :core/:app 单元测试（默认关闭，仅构建校验）
         type: boolean
         default: false
 

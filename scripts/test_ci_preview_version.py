@@ -541,5 +541,72 @@ class VersionDrivenReleaseWorkflowTest(unittest.TestCase):
             self.assertEqual(kv_tagged["should_publish"], "false")
 
 
+class WorkflowHardeningGuardrailTest(unittest.TestCase):
+    """校验核心 CI/发布工作流的签名门禁、版本驱动边界与单测覆盖配置。"""
+
+    def setUp(self) -> None:
+        self.workflows_dir = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+
+    def _load_yaml(self, filename: str) -> dict | None:
+        try:
+            import yaml  # type: ignore[import-not-found]
+        except ImportError:
+            return None
+        return yaml.safe_load((self.workflows_dir / filename).read_text(encoding="utf-8"))
+
+    def test_release_and_ci_workflows_block_ephemeral_release_signing(self) -> None:
+        release_text = (self.workflows_dir / "release.yml").read_text(encoding="utf-8")
+        ci_text = (self.workflows_dir / "ci.yml").read_text(encoding="utf-8")
+        reusable_text = (self.workflows_dir / "_build-and-check.yml").read_text(encoding="utf-8")
+
+        self.assertIn("allow_ephemeral_signing: false", release_text)
+        self.assertIn('SIGNING_MODE}" != "release"', release_text)
+        self.assertIn("needs.build.outputs.signing_mode == 'release'", release_text)
+
+        # 版本驱动 CI 保持仅在版本文件变更时触发，且发布路径同样封堵临时签名
+        self.assertIn("resource/manifest.json", ci_text)
+        self.assertIn("resource/interface.json", ci_text)
+        self.assertNotIn("-preview", ci_text)
+        self.assertIn('SIGNING_MODE}" != "release"', ci_text)
+        self.assertIn("needs.prepare.outputs.should_publish != 'true'", ci_text)
+        self.assertIn("needs.build-and-check.outputs.signing_mode == 'release'", ci_text)
+
+        # 可复用工作流默认关闭临时签名，并通过 build-tools/*/apksigner 强制验签
+        self.assertIn("${ANDROID_HOME}/build-tools/*/apksigner", reusable_text)
+        self.assertIn('verify --print-certs "ci-dist/${apk_name}"', reusable_text)
+        self.assertIn("CN=PetitMeow CI", reusable_text)
+
+    def test_reusable_workflow_unit_tests_cover_core_and_build_logic_and_callers_match_inputs(self) -> None:
+        reusable_text = (self.workflows_dir / "_build-and-check.yml").read_text(encoding="utf-8")
+        self.assertIn("./gradlew -p build-logic :convention:test", reusable_text)
+        self.assertIn("./gradlew :app:testDebugUnitTest :core:testDebugUnitTest", reusable_text)
+        self.assertIn("core/build/reports/tests/testDebugUnitTest/", reusable_text)
+        self.assertIn("build-logic/convention/build/reports/tests/test/", reusable_text)
+
+        reusable_doc = self._load_yaml("_build-and-check.yml")
+        if reusable_doc is None:
+            return
+        on_section = reusable_doc.get("on") or reusable_doc.get(True) or {}
+        declared_inputs = set((on_section.get("workflow_call") or {}).get("inputs", {}).keys())
+        self.assertEqual(
+            (on_section.get("workflow_call") or {}).get("inputs", {}).get("allow_ephemeral_signing", {}).get("default"),
+            False,
+        )
+
+        for caller_name in ("pr-check.yml", "ci.yml", "release.yml"):
+            caller_doc = self._load_yaml(caller_name)
+            assert caller_doc is not None
+            for job_id, job in (caller_doc.get("jobs") or {}).items():
+                if not isinstance(job, dict):
+                    continue
+                if job.get("uses") != "./.github/workflows/_build-and-check.yml":
+                    continue
+                passed = set((job.get("with") or {}).keys())
+                unknown = passed - declared_inputs
+                self.assertFalse(unknown, f"{caller_name} job '{job_id}' passes unknown inputs: {sorted(unknown)}")
+                if caller_name == "release.yml":
+                    self.assertIs((job.get("with") or {}).get("allow_ephemeral_signing"), False)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
