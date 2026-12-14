@@ -1,0 +1,1230 @@
+#include "test_framework.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "petit/cooking_task.hpp"
+#include "petit/coord_mapper.hpp"
+#include "petit/exploration_vision.hpp"
+#include "petit/image.hpp"
+#include "petit/png_loader.hpp"
+#include "petit/resource_resolver.hpp"
+#include "petit/tasks.hpp"
+#include "petit/touch_guard.hpp"
+
+namespace fs = std::filesystem;
+
+namespace {
+
+fs::path repo_resource_dir() {
+#ifdef PETIT_REPO_RESOURCE_DIR
+    return fs::path(PETIT_REPO_RESOURCE_DIR);
+#else
+    return fs::path("resource/resource");
+#endif
+}
+
+petit::ResourceResolver make_repo_resolver(bool with_1080p_overlay = false) {
+    const fs::path res720 = repo_resource_dir();
+    petit::ResourceResolver resolver(res720, {});
+    if (with_1080p_overlay) {
+        resolver.add_overlay_resource_root(res720.parent_path() / "resource_1080p");
+    }
+    return resolver;
+}
+
+void blit_image(petit::Image& dst, const petit::Image& src, int dst_x, int dst_y) {
+    for (int y = 0; y < src.height(); ++y) {
+        const int dy = dst_y + y;
+        if (dy < 0 || dy >= dst.height()) continue;
+        for (int x = 0; x < src.width(); ++x) {
+            const int dx = dst_x + x;
+            if (dx < 0 || dx >= dst.width()) continue;
+            const std::uint8_t* sp = src.ptr(x, y);
+            if (src.channels() == 4) {
+                if (sp[3] == 0) continue;
+                dst.set_bgr(dx, dy, sp[0], sp[1], sp[2]);
+            } else if (src.channels() >= 3) {
+                dst.set_bgr(dx, dy, sp[0], sp[1], sp[2]);
+            }
+        }
+    }
+}
+
+void draw_mobile_slot(petit::Image& img,
+                      double cx,
+                      double cy,
+                      double scale,
+                      const std::array<double, 3>& bg_bgr) {
+    const int rad = static_cast<int>(std::ceil(44.0 * scale));
+    const int icx = static_cast<int>(std::lround(cx));
+    const int icy = static_cast<int>(std::lround(cy));
+    const auto b = static_cast<std::uint8_t>(std::clamp(std::lround(bg_bgr[0]), 0L, 255L));
+    const auto g = static_cast<std::uint8_t>(std::clamp(std::lround(bg_bgr[1]), 0L, 255L));
+    const auto r = static_cast<std::uint8_t>(std::clamp(std::lround(bg_bgr[2]), 0L, 255L));
+    for (int dy = -rad; dy <= rad; ++dy) {
+        const int y = icy + dy;
+        if (y < 0 || y >= img.height()) continue;
+        for (int dx = -rad; dx <= rad; ++dx) {
+            const int x = icx + dx;
+            if (x < 0 || x >= img.width()) continue;
+            const double dist = std::hypot(static_cast<double>(dx), static_cast<double>(dy)) / scale;
+            if (dist >= 37.0 && dist <= 42.0) {
+                img.set_bgr(x, y, 245, 248, 250);
+            } else if (dist < 37.0) {
+                img.set_bgr(x, y, b, g, r);
+            }
+        }
+    }
+}
+
+// 合成炫彩/焕彩多色虹彩渐变槽位（粉/青/金/紫混合），用于校验硬红线绝对拒做。
+void draw_radiant_slot(petit::Image& img, double cx, double cy, double scale) {
+    const int rad = static_cast<int>(std::ceil(44.0 * scale));
+    const int icx = static_cast<int>(std::lround(cx));
+    const int icy = static_cast<int>(std::lround(cy));
+    static constexpr std::array<std::array<std::uint8_t, 3>, 4> kPrismatic = {{
+        {220, 120, 245}, // 粉紫
+        {235, 220, 80},  // 霓虹青
+        {70, 200, 240},  // 亮金
+        {130, 235, 110}, // 虹绿
+    }};
+    for (int dy = -rad; dy <= rad; ++dy) {
+        const int y = icy + dy;
+        if (y < 0 || y >= img.height()) continue;
+        for (int dx = -rad; dx <= rad; ++dx) {
+            const int x = icx + dx;
+            if (x < 0 || x >= img.width()) continue;
+            const double dist = std::hypot(static_cast<double>(dx), static_cast<double>(dy)) / scale;
+            if (dist >= 37.0 && dist <= 42.0) {
+                img.set_bgr(x, y, 245, 248, 250);
+            } else if (dist < 37.0) {
+                const int idx = ((dy + rad) / std::max(1, static_cast<int>(std::lround(8.0 * scale)))) & 3;
+                const auto& c = kPrismatic[static_cast<std::size_t>(idx)];
+                img.set_bgr(x, y, c[0], c[1], c[2]);
+            }
+        }
+    }
+}
+
+void draw_quantity_plus(petit::Image& img, double cx, double cy, double scale, bool enabled) {
+    const int rad = static_cast<int>(std::ceil(21.0 * scale));
+    const int icx = static_cast<int>(std::lround(cx));
+    const int icy = static_cast<int>(std::lround(cy));
+    const std::uint8_t bg_b = enabled ? 225 : 64;
+    const std::uint8_t bg_g = enabled ? 232 : 66;
+    const std::uint8_t bg_r = enabled ? 236 : 70;
+    const std::uint8_t cross_v = enabled ? 78 : 96;
+    for (int dy = -rad; dy <= rad; ++dy) {
+        const int y = icy + dy;
+        if (y < 0 || y >= img.height()) continue;
+        for (int dx = -rad; dx <= rad; ++dx) {
+            const int x = icx + dx;
+            if (x < 0 || x >= img.width()) continue;
+            const double rx = static_cast<double>(dx) / scale;
+            const double ry = static_cast<double>(dy) / scale;
+            if (std::hypot(rx, ry) > 20.0) continue;
+            const bool is_cross = (std::abs(rx) <= 2.0 && std::abs(ry) <= 7.0) ||
+                                  (std::abs(ry) <= 2.0 && std::abs(rx) <= 7.0);
+            if (is_cross) {
+                img.set_bgr(x, y, cross_v, cross_v, cross_v);
+            } else {
+                img.set_bgr(x, y, bg_b, bg_g, bg_r);
+            }
+        }
+    }
+}
+
+struct LoadedCookAssets {
+    petit::Image start_btn;
+    petit::Image insufficient_btn;
+    petit::Image explore_btn;
+    petit::Image hq_title;
+    petit::Image hq_cancel;
+    petit::Image hq_confirm;
+    petit::Image skip_icon;
+    petit::Image reward_title;
+    petit::Image reward_continue;
+    petit::Image showcase_leaves;
+    petit::MobileCookingVision vision;
+};
+
+LoadedCookAssets load_assets(bool hd_1080p = false) {
+    LoadedCookAssets a{};
+    const auto resolver = make_repo_resolver(hd_1080p);
+    auto must_load = [&](std::string_view rel) {
+        const auto p = resolver.resolve_image(rel);
+        EXPECT_TRUE(p.has_value());
+        auto img = petit::load_png_file(*p);
+        EXPECT_TRUE(img.ok());
+        return std::move(img.value);
+    };
+    a.start_btn = must_load("exploration/cook_start_btn.png");
+    a.insufficient_btn = must_load("exploration/cook_insufficient_btn.png");
+    a.explore_btn = must_load("exploration/cook_explore_btn.png");
+    a.hq_title = must_load("exploration/cook_hq_title.png");
+    a.hq_cancel = must_load("exploration/cook_hq_cancel.png");
+    a.hq_confirm = must_load("exploration/cook_hq_confirm.png");
+    a.skip_icon = must_load("exploration/cook_skip_icon.png");
+    a.reward_title = must_load("exploration/cook_reward_title.png");
+    a.reward_continue = must_load("exploration/cook_reward_continue.png");
+    a.showcase_leaves = must_load("exploration/cook_showcase_leaves.png");
+
+    auto loaded = a.vision.load_from_resolver(resolver);
+    EXPECT_TRUE(loaded.ok());
+    EXPECT_TRUE(a.vision.auto_cook_ready());
+    return a;
+}
+
+petit::Image make_main_cook_frame(const LoadedCookAssets& assets,
+                                  const std::array<double, 3>& slot1_bgr,
+                                  const std::array<double, 3>& slot2_bgr,
+                                  bool plus_enabled,
+                                  bool insufficient = false,
+                                  bool dimmed_start = false,
+                                  bool slot1_radiant = false,
+                                  bool omit_slot2 = false) {
+    petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+    frame.fill_bgr(46, 52, 58);
+
+    if (insufficient) {
+        blit_image(frame, assets.insufficient_btn, 1052, 632);
+    } else if (dimmed_start) {
+        petit::Image dim = assets.start_btn.clone();
+        for (int y = 0; y < dim.height(); ++y) {
+            std::uint8_t* row = dim.row(y);
+            for (int x = 0; x < dim.width() * 3; ++x) {
+                row[x] = static_cast<std::uint8_t>(row[x] / 2);
+            }
+        }
+        blit_image(frame, dim, 1052, 632);
+    } else {
+        blit_image(frame, assets.start_btn, 1052, 632);
+    }
+
+    draw_quantity_plus(frame, 940.8, 662.1, 1.0, plus_enabled);
+    if (slot1_radiant) {
+        draw_radiant_slot(frame, 1194.5, 316.5, 1.0);
+    } else {
+        draw_mobile_slot(frame, 1194.5, 316.5, 1.0, slot1_bgr);
+    }
+    if (!omit_slot2) {
+        draw_mobile_slot(frame, 1194.5, 423.5, 1.0, slot2_bgr);
+    }
+    return frame;
+}
+
+petit::Image make_hq_modal_frame(const LoadedCookAssets& assets, bool with_templates = true) {
+    petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+    frame.fill_bgr(26, 28, 32);
+    frame.fill_rect_bgr({160, 60, 960, 87}, 61, 65, 67);      // 深棕顶栏
+    frame.fill_rect_bgr({160, 147, 960, 518}, 212, 234, 236); // 米白主体
+    frame.fill_rect_bgr({390, 593, 243, 59}, 42, 46, 53);     // 左侧取消胶囊
+    frame.fill_rect_bgr({647, 593, 243, 59}, 42, 46, 53);     // 右侧确认胶囊
+    if (with_templates) {
+        blit_image(frame, assets.hq_title, 432, 98);
+        blit_image(frame, assets.hq_cancel, 402, 598);
+        blit_image(frame, assets.hq_confirm, 659, 598);
+    }
+    return frame;
+}
+
+petit::Image make_skip_frame(const LoadedCookAssets& assets) {
+    petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+    frame.fill_bgr(30, 34, 40);
+    blit_image(frame, assets.skip_icon, 1222, 36);
+    return frame;
+}
+
+petit::Image make_stage2_frame(bool with_fake_uid = false) {
+    petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+    frame.fill_bgr(40, 120, 200);
+    if (with_fake_uid) {
+        // 模拟右下角亮色 UID 水印，用于校验脱敏黑框是否彻底涂黑。
+        frame.fill_rect_bgr({1010, 675, 270, 45}, 240, 242, 245);
+    }
+    return frame;
+}
+
+petit::Image make_reward_frame(const LoadedCookAssets& assets) {
+    petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+    frame.fill_bgr(24, 28, 34);
+    blit_image(frame, assets.reward_title, 578, 137);
+    blit_image(frame, assets.reward_continue, 582, 638);
+    return frame;
+}
+
+class FakeClock final : public petit::IClock {
+public:
+    double t = 10.0;
+    double now_s() const override { return t; }
+    void sleep_s(double s) override {
+        if (s > 0.0) t += s;
+    }
+};
+
+class MockTouch final : public petit::ITouchBackend {
+public:
+    std::vector<petit::Point> clicks;
+    std::function<void(int, int)> on_click;
+
+    bool touch_down(int, int, int, int) override { return true; }
+    bool touch_move(int, int, int, int) override { return true; }
+    bool touch_up(int) override { return true; }
+    bool click(int x, int y, int, int) override {
+        clicks.push_back({x, y});
+        if (on_click) on_click(x, y);
+        return true;
+    }
+    bool swipe(int, int, int, int, int, int, int) override { return true; }
+};
+
+class LambdaFrameSource final : public petit::IFrameSource {
+public:
+    explicit LambdaFrameSource(std::function<petit::Image()> fn) : fn_(std::move(fn)) {}
+    petit::Result<petit::Image> capture() override {
+        return petit::Result<petit::Image>::success(fn_());
+    }
+
+private:
+    std::function<petit::Image()> fn_;
+};
+
+class LambdaOcrProvider final : public petit::IOcrProvider {
+public:
+    explicit LambdaOcrProvider(std::function<std::vector<petit::OcrHit>(const petit::ImageView&, const petit::Rect&)> fn)
+        : fn_(std::move(fn)) {}
+    std::vector<petit::OcrHit> recognize(const petit::ImageView& frame, const petit::Rect& roi) override {
+        return fn_(frame, roi);
+    }
+
+private:
+    std::function<std::vector<petit::OcrHit>(const petit::ImageView&, const petit::Rect&)> fn_;
+};
+
+petit::AutoCookTaskConfig fast_cfg() {
+    petit::AutoCookTaskConfig cfg{};
+    cfg.start_wait_s = 1.0;
+    cfg.settle_s = 0.05;
+    cfg.double_check_s = 0.02;
+    cfg.poll_s = 0.02;
+    cfg.stage2_poll_s = 0.01;
+    cfg.post_click_timeout_s = 1.0;
+    cfg.retry_after_s = 0.4;
+    cfg.disabled_confirm_s = 0.10;
+    cfg.hq_confirm_retry_s = 0.05;
+    cfg.round_clear_timeout_s = 5.0;
+    cfg.quantity_click_delay_s = 0.02;
+    cfg.miracle_feast_pause_s = 0.05;
+    return cfg;
+}
+
+bool near_pt(const petit::Point& pt, int x, int y, int tol = 45) {
+    return std::abs(pt.x - x) <= tol && std::abs(pt.y - y) <= tol;
+}
+
+// ---- 1. 配置 JSON 解析（全量新参数 + 旧参数兼容 + 失败闭合） ----
+PETIT_TEST(AutoCookConfigJsonParsingAndLegacyCompat) {
+    {
+        const auto def = petit::AutoCookTaskConfig::from_json("{}");
+        EXPECT_EQ(def.mode, petit::CookMode::AutoCook);
+        EXPECT_EQ(def.max_quality, petit::CookMaxQuality::Blue);
+        EXPECT_TRUE(def.auto_max_batch);
+        EXPECT_EQ(def.effective_max_rounds(), 0);
+        EXPECT_EQ(def.effective_assist_max_dishes(), 20);
+        EXPECT_TRUE(def.skip_animation);
+        EXPECT_TRUE(def.auto_confirm);
+        EXPECT_FALSE(def.auto_miracle_feast_screenshot);
+        EXPECT_TRUE(def.miracle_feast_screenshot_mask_uid);
+    }
+
+    // 完整新版参数（含字符串 max_rounds 与截图配置）
+    {
+        const auto cfg = petit::AutoCookTaskConfig::from_json(R"({
+            "mode": "auto_cook",
+            "max_quality": "purple",
+            "auto_max_batch": false,
+            "max_rounds": 10,
+            "auto_miracle_feast_screenshot": true,
+            "miracle_feast_screenshot_dir": "overrides/custom_feast",
+            "miracle_feast_screenshot_mask_uid": false,
+            "skip_animation": true,
+            "auto_confirm": true
+        })");
+        EXPECT_EQ(cfg.mode, petit::CookMode::AutoCook);
+        EXPECT_EQ(cfg.max_quality, petit::CookMaxQuality::Purple);
+        EXPECT_FALSE(cfg.auto_max_batch);
+        EXPECT_EQ(cfg.effective_max_rounds(), 10);
+        EXPECT_TRUE(cfg.auto_miracle_feast_screenshot);
+        EXPECT_EQ(cfg.miracle_feast_screenshot_dir, std::string("overrides/custom_feast"));
+        EXPECT_FALSE(cfg.miracle_feast_screenshot_mask_uid);
+    }
+
+    // 字符串 unlimited 与无效品质失败闭合回落 Blue（永不向上放宽至 Gold/Radiant）
+    {
+        const auto cfg = petit::AutoCookTaskConfig::from_json(R"({
+            "max_quality": "radiant",
+            "max_rounds": "unlimited"
+        })");
+        EXPECT_EQ(cfg.max_quality, petit::CookMaxQuality::Blue);
+        EXPECT_EQ(cfg.effective_max_rounds(), 0);
+    }
+
+    // 旧配置仅传 max_dishes 时向后兼容
+    {
+        const auto legacy = petit::AutoCookTaskConfig::from_json(R"({
+            "max_dishes": 12,
+            "skip_animation": false,
+            "auto_confirm": true
+        })");
+        EXPECT_EQ(legacy.mode, petit::CookMode::AutoCook);
+        EXPECT_EQ(legacy.effective_max_rounds(), 12);
+        EXPECT_EQ(legacy.effective_assist_max_dishes(), 12);
+        EXPECT_FALSE(legacy.skip_animation);
+    }
+
+    // assist.json 合并后同时包含 max_rounds=0 与 max_dishes=20：auto_cook 以 max_rounds 为准，assist_only 以 max_dishes 为准
+    {
+        const auto merged_auto = petit::AutoCookTaskConfig::from_json(R"({
+            "mode": "auto_cook",
+            "max_rounds": 0,
+            "max_dishes": 20
+        })");
+        EXPECT_EQ(merged_auto.effective_max_rounds(), 0);
+
+        const auto merged_assist = petit::AutoCookTaskConfig::from_json(R"({
+            "mode": "assist_only",
+            "max_rounds": 0,
+            "max_dishes": 15
+        })");
+        EXPECT_EQ(merged_assist.mode, petit::CookMode::AssistOnly);
+        EXPECT_EQ(merged_assist.effective_assist_max_dishes(), 15);
+    }
+}
+
+// ---- 2. 6 张新增 720P + 1080P 模板 C++ png_loader 无损解码与尺度校验 ----
+PETIT_TEST(AutoCookTemplatesLosslessDecode720And1080) {
+    struct ExpectSize {
+        const char* rel;
+        int w720;
+        int h720;
+        int w1080;
+        int h1080;
+    };
+    constexpr std::array<ExpectSize, 6> kTemplates = {{
+        {"exploration/cook_start_btn.png", 180, 42, 270, 63},
+        {"exploration/cook_insufficient_btn.png", 180, 42, 270, 63},
+        {"exploration/cook_explore_btn.png", 180, 42, 270, 63},
+        {"exploration/cook_hq_title.png", 408, 33, 612, 50},
+        {"exploration/cook_hq_cancel.png", 218, 48, 327, 72},
+        {"exploration/cook_hq_confirm.png", 218, 48, 327, 72},
+    }};
+
+    const auto res720 = make_repo_resolver(false);
+    const auto res1080 = make_repo_resolver(true);
+
+    for (const auto& t : kTemplates) {
+        const auto p7 = res720.resolve_image(t.rel);
+        EXPECT_TRUE(p7.has_value());
+        EXPECT_NEAR(res720.resolve_image_scale_factor(t.rel), 1.0, 1e-6);
+        const auto im7 = petit::load_png_file(*p7);
+        EXPECT_TRUE(im7.ok());
+        EXPECT_EQ(im7.value.width(), t.w720);
+        EXPECT_EQ(im7.value.height(), t.h720);
+        EXPECT_EQ(im7.value.channels(), 3);
+
+        const auto p10 = res1080.resolve_image(t.rel);
+        EXPECT_TRUE(p10.has_value());
+        EXPECT_NEAR(res1080.resolve_image_scale_factor(t.rel), 720.0 / 1080.0, 1e-6);
+        const auto im10 = petit::load_png_file(*p10);
+        EXPECT_TRUE(im10.ok());
+        EXPECT_EQ(im10.value.width(), t.w1080);
+        EXPECT_EQ(im10.value.height(), t.h1080);
+        EXPECT_EQ(im10.value.channels(), 3);
+    }
+
+    // 同时验证 1080P 原生尺度下按钮、+ 键、槽位与 HQ 弹窗几何映射完全正确。
+    const auto a1080 = load_assets(true);
+    petit::CoordMapper mapper1080(1920, 1080);
+    petit::Image frame1080(1920, 1080, petit::PixelFormat::BGR24, 0);
+    frame1080.fill_bgr(46, 52, 58);
+    blit_image(frame1080, a1080.start_btn, 1578, 948);
+    draw_quantity_plus(frame1080, 940.8 * 1.5, 662.1 * 1.5, 1.5, true);
+    draw_mobile_slot(frame1080, 1194.5 * 1.5, 316.5 * 1.5, 1.5, petit::CookingDetector::kSlotSwatchNormalBgr);
+    draw_mobile_slot(frame1080, 1194.5 * 1.5, 423.5 * 1.5, 1.5, petit::CookingDetector::kSlotSwatchBlueBgr);
+
+    const auto btn = a1080.vision.detect_cook_button(frame1080.view(), mapper1080);
+    EXPECT_TRUE(btn.has_value());
+    EXPECT_TRUE(btn->enabled);
+    const auto plus = a1080.vision.detect_quantity_plus_button(frame1080.view(), mapper1080, btn);
+    EXPECT_TRUE(plus.has_value());
+    EXPECT_TRUE(near_pt(plus->click_pt, 1411, 993, 8));
+    const auto rep = petit::MobileCookingVision::inspect_slots(
+        frame1080.view(), mapper1080, petit::CookMaxQuality::Blue);
+    EXPECT_TRUE(rep.allowed);
+    EXPECT_EQ(rep.slots.size(), std::size_t{2});
+}
+
+// ---- 3. 品质上限守卫（白/蓝/紫/金）与炫彩/未知硬红线拒做 ----
+PETIT_TEST(AutoCookQualityGuardAndRadiantHardRedline) {
+    const auto assets = load_assets(false);
+    petit::CoordMapper mapper(1280, 720);
+
+    const auto f_normal = make_main_cook_frame(
+        assets, petit::CookingDetector::kSlotSwatchNormalBgr, petit::CookingDetector::kSlotSwatchNormalBgr, true);
+    const auto f_blue = make_main_cook_frame(
+        assets, petit::CookingDetector::kSlotSwatchNormalBgr, petit::CookingDetector::kSlotSwatchBlueBgr, true);
+    const auto f_purple = make_main_cook_frame(
+        assets, petit::CookingDetector::kSlotSwatchPurpleBgr, petit::CookingDetector::kSlotSwatchNormalBgr, true);
+    const auto f_gold = make_main_cook_frame(
+        assets, petit::CookingDetector::kSlotSwatchGoldBgr, petit::CookingDetector::kSlotSwatchNormalBgr, true);
+    const auto f_radiant = make_main_cook_frame(
+        assets, petit::CookingDetector::kSlotSwatchNormalBgr, petit::CookingDetector::kSlotSwatchNormalBgr,
+        true, false, false, /*slot1_radiant=*/true);
+    const auto f_unknown = make_main_cook_frame(
+        assets, {85.0, 90.0, 92.0}, petit::CookingDetector::kSlotSwatchNormalBgr, true);
+
+    // White: 仅 Normal 放行
+    EXPECT_TRUE(petit::MobileCookingVision::inspect_slots(f_normal.view(), mapper, petit::CookMaxQuality::White).allowed);
+    {
+        const auto r = petit::MobileCookingVision::inspect_slots(f_blue.view(), mapper, petit::CookMaxQuality::White);
+        EXPECT_FALSE(r.allowed);
+        EXPECT_EQ(r.blocked_reason, std::string("blue_slot"));
+    }
+
+    // Blue (默认): Normal/Blue 放行，Purple/Gold/Radiant/Unknown 阻断
+    EXPECT_TRUE(petit::MobileCookingVision::inspect_slots(f_blue.view(), mapper, petit::CookMaxQuality::Blue).allowed);
+    {
+        const auto r = petit::MobileCookingVision::inspect_slots(f_purple.view(), mapper, petit::CookMaxQuality::Blue);
+        EXPECT_FALSE(r.allowed);
+        EXPECT_EQ(r.blocked_reason, std::string("purple_slot"));
+    }
+
+    // Purple: Purple 放行，Gold/Radiant 阻断
+    EXPECT_TRUE(petit::MobileCookingVision::inspect_slots(f_purple.view(), mapper, petit::CookMaxQuality::Purple).allowed);
+    {
+        const auto r = petit::MobileCookingVision::inspect_slots(f_gold.view(), mapper, petit::CookMaxQuality::Purple);
+        EXPECT_FALSE(r.allowed);
+        EXPECT_EQ(r.blocked_reason, std::string("gold_slot"));
+    }
+
+    // Gold: Gold 放行，但炫彩/焕彩与未知品质绝对禁止消耗（硬红线）
+    EXPECT_TRUE(petit::MobileCookingVision::inspect_slots(f_gold.view(), mapper, petit::CookMaxQuality::Gold).allowed);
+    {
+        const auto r = petit::MobileCookingVision::inspect_slots(f_radiant.view(), mapper, petit::CookMaxQuality::Gold);
+        EXPECT_FALSE(r.allowed);
+        EXPECT_EQ(r.blocked_reason, std::string("radiant_slot"));
+    }
+    {
+        const auto r = petit::MobileCookingVision::inspect_slots(f_unknown.view(), mapper, petit::CookMaxQuality::Gold);
+        EXPECT_FALSE(r.allowed);
+        EXPECT_EQ(r.blocked_reason, std::string("unknown_slot"));
+    }
+
+    // 探索按钮不与开始烹饪互串，HQ 弹窗在移动端 y=98 / y=598 精确命中。
+    petit::Image f_explore(1280, 720, petit::PixelFormat::BGR24, 0);
+    f_explore.fill_bgr(46, 52, 58);
+    blit_image(f_explore, assets.explore_btn, 1052, 632);
+    EXPECT_FALSE(assets.vision.detect_cook_button(f_explore.view(), mapper).has_value());
+    EXPECT_TRUE(assets.vision.detect_explore_button(f_explore.view(), mapper).has_value());
+
+    const auto f_hq = make_hq_modal_frame(assets, true);
+    const auto hq = assets.vision.detect_high_quality_warning(f_hq.view(), mapper, false);
+    EXPECT_TRUE(hq.has_value());
+    EXPECT_TRUE(hq->title_score >= 0.90);
+    EXPECT_TRUE(hq->cancel_score >= 0.90);
+    EXPECT_TRUE(hq->confirm_score >= 0.90);
+    EXPECT_TRUE(near_pt(hq->cancel_pt, 511, 622, 8));
+    EXPECT_TRUE(near_pt(hq->confirm_pt, 768, 622, 8));
+
+    const auto f_hq_struct = make_hq_modal_frame(assets, false);
+    EXPECT_TRUE(petit::MobileCookingVision::match_hq_modal_structure(f_hq_struct.view(), mapper));
+    EXPECT_TRUE(assets.vision.detect_high_quality_warning(f_hq_struct.view(), mapper, true).has_value());
+    EXPECT_FALSE(petit::MobileCookingVision::match_hq_modal_structure(f_normal.view(), mapper));
+}
+
+// ---- 4. 5 份自动拉满循环（#454）与完整多轮做菜闭环 ----
+PETIT_TEST(AutoCookMaxBatchFivePortionsMultiRoundLoop) {
+    const auto assets = load_assets(false);
+    FakeClock clock;
+    MockTouch touch_backend;
+    petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+
+    enum class Scene { Main, Skip, Stage2, Reward };
+    Scene scene = Scene::Main;
+    int qty = 1;
+    int start_clicks = 0;
+
+    touch_backend.on_click = [&](int x, int y) {
+        if (scene == Scene::Main) {
+            if (near_pt({x, y}, 941, 662, 30)) {
+                if (qty < 5) ++qty;
+            } else if (near_pt({x, y}, 1142, 653, 80)) {
+                ++start_clicks;
+                scene = Scene::Skip;
+            }
+        } else if (scene == Scene::Skip && near_pt({x, y}, 1233, 46, 50)) {
+            scene = Scene::Stage2;
+        } else if (scene == Scene::Stage2 && near_pt({x, y}, 590, 660, 50)) {
+            scene = Scene::Reward;
+        } else if (scene == Scene::Reward && near_pt({x, y}, 590, 660, 50)) {
+            scene = Scene::Main;
+            qty = 1; // 模拟每轮结算返回主界面后份数重置为 1
+        }
+    };
+
+    LambdaFrameSource frames([&]() {
+        switch (scene) {
+        case Scene::Main:
+            return make_main_cook_frame(assets,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        petit::CookingDetector::kSlotSwatchBlueBgr,
+                                        /*plus_enabled=*/qty < 5);
+        case Scene::Skip:
+            return make_skip_frame(assets);
+        case Scene::Stage2:
+            return make_stage2_frame(false);
+        case Scene::Reward:
+            return make_reward_frame(assets);
+        }
+        return make_stage2_frame(false);
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    auto cfg = fast_cfg();
+    cfg.max_rounds = 2;
+    cfg.has_explicit_max_rounds = true;
+    cfg.max_quality = petit::CookMaxQuality::Blue;
+    cfg.auto_max_batch = true;
+
+    const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(res.rounds_completed, 2);
+    EXPECT_EQ(res.quantity_clicks, 8); // 每轮从 1 点 4 次拉满至 5 份，2 轮共 8 次
+    EXPECT_EQ(start_clicks, 2);
+    EXPECT_EQ(res.skips, 2);
+    EXPECT_EQ(res.rewards, 2);
+    EXPECT_EQ(res.hq_cancels, 0);
+    EXPECT_EQ(res.stop_reason, std::string("max_rounds_reached"));
+}
+
+// ---- 5. 拉满后品质突增拦截 + 炫彩食材开火前硬阻断 ----
+PETIT_TEST(AutoCookPostMaximizeSpikeAndRadiantAbort) {
+    const auto assets = load_assets(false);
+
+    // 5a: 初始 1 份为蓝色槽位，点 + 增至 2 份后槽位翻紫 -> 绝不点击开始烹饪
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        int qty = 1;
+        int start_clicks = 0;
+
+        touch_backend.on_click = [&](int x, int y) {
+            if (near_pt({x, y}, 941, 662, 30)) ++qty;
+            if (near_pt({x, y}, 1142, 653, 80)) ++start_clicks;
+        };
+        LambdaFrameSource frames([&]() {
+            const auto& slot1 = (qty >= 2) ? petit::CookingDetector::kSlotSwatchPurpleBgr
+                                           : petit::CookingDetector::kSlotSwatchBlueBgr;
+            return make_main_cook_frame(assets, slot1, petit::CookingDetector::kSlotSwatchNormalBgr, qty < 5);
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        auto cfg = fast_cfg();
+        cfg.max_quality = petit::CookMaxQuality::Blue;
+        cfg.auto_max_batch = true;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 0);
+        EXPECT_EQ(start_clicks, 0);
+        EXPECT_EQ(res.stop_reason, std::string("purple_slot"));
+    }
+
+    // 5b: Gold 上限下遇到炫彩/焕彩槽位 -> 零点击直接停机
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        LambdaFrameSource frames([&]() {
+            return make_main_cook_frame(assets,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        true, false, false, /*slot1_radiant=*/true);
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        auto cfg = fast_cfg();
+        cfg.max_quality = petit::CookMaxQuality::Gold;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 0);
+        EXPECT_TRUE(touch_backend.clicks.empty());
+        EXPECT_EQ(res.stop_reason, std::string("radiant_slot"));
+    }
+}
+
+// ---- 6. HQ 弹窗自动点取消（Blue）与自动确认（Purple） ----
+PETIT_TEST(AutoCookHqModalCancelAndConfirm) {
+    const auto assets = load_assets(false);
+
+    // 6a: Blue 档混堆弹出 HQ 弹窗 -> 自动点击 cook_hq_cancel 并停机
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        bool modal_open = false;
+        int cancel_clicks = 0;
+        touch_backend.on_click = [&](int x, int y) {
+            if (!modal_open && near_pt({x, y}, 1142, 653, 80)) {
+                modal_open = true;
+            } else if (modal_open && near_pt({x, y}, 511, 622, 40)) {
+                ++cancel_clicks;
+                modal_open = false;
+            }
+        };
+        LambdaFrameSource frames([&]() {
+            if (modal_open) return make_hq_modal_frame(assets, true);
+            return make_main_cook_frame(assets,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        petit::CookingDetector::kSlotSwatchBlueBgr,
+                                        false);
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        auto cfg = fast_cfg();
+        cfg.max_quality = petit::CookMaxQuality::Blue;
+        cfg.auto_max_batch = false;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.hq_cancels, 1);
+        EXPECT_EQ(res.hq_confirms, 0);
+        EXPECT_EQ(cancel_clicks, 1);
+        EXPECT_FALSE(modal_open);
+        EXPECT_EQ(res.rounds_completed, 0);
+        EXPECT_EQ(res.stop_reason, std::string("hq_warning_modal"));
+    }
+
+    // 6b: Purple 档弹出 HQ 弹窗 -> 自动点击 cook_hq_confirm 并完成本轮
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        enum class State { Main, Modal, Skip, Reward };
+        State st = State::Main;
+        int confirm_clicks = 0;
+        touch_backend.on_click = [&](int x, int y) {
+            if (st == State::Main && near_pt({x, y}, 1142, 653, 80)) {
+                st = State::Modal;
+            } else if (st == State::Modal && near_pt({x, y}, 768, 622, 40)) {
+                ++confirm_clicks;
+                st = State::Skip;
+            } else if (st == State::Skip && near_pt({x, y}, 1233, 46, 50)) {
+                st = State::Reward;
+            } else if (st == State::Reward && near_pt({x, y}, 590, 660, 50)) {
+                st = State::Main;
+            }
+        };
+        LambdaFrameSource frames([&]() {
+            switch (st) {
+            case State::Main:
+                return make_main_cook_frame(assets,
+                                            petit::CookingDetector::kSlotSwatchPurpleBgr,
+                                            petit::CookingDetector::kSlotSwatchNormalBgr,
+                                            false);
+            case State::Modal: return make_hq_modal_frame(assets, true);
+            case State::Skip: return make_skip_frame(assets);
+            case State::Reward: return make_reward_frame(assets);
+            }
+            return make_stage2_frame(false);
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        auto cfg = fast_cfg();
+        cfg.max_quality = petit::CookMaxQuality::Purple;
+        cfg.auto_max_batch = false;
+        cfg.max_rounds = 1;
+        cfg.has_explicit_max_rounds = true;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.hq_confirms, 1);
+        EXPECT_EQ(confirm_clicks, 1);
+        EXPECT_EQ(res.hq_cancels, 0);
+        EXPECT_EQ(res.rounds_completed, 1);
+        EXPECT_EQ(res.stop_reason, std::string("max_rounds_reached"));
+    }
+}
+
+// ---- 7. #558 两帧稳定性复核（防过渡帧/暗幕误判 + 槽位行消失拦截） ----
+PETIT_TEST(AutoCookTwoFrameStabilityGuard558) {
+    const auto assets = load_assets(false);
+
+    // 7a: 开火前首帧过渡未知槽位 + 开火后单帧暗幕与单帧材料不足抖动 -> 均不误停，最终完成 1 轮
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        int pre_frames = 0;
+        int post_frames = 0;
+        bool clicked_start = false;
+        bool entered_reward = false;
+        bool returned_main = false;
+
+        touch_backend.on_click = [&](int x, int y) {
+            if (!clicked_start && near_pt({x, y}, 1142, 653, 80)) {
+                clicked_start = true;
+            } else if (clicked_start && !entered_reward && near_pt({x, y}, 1233, 46, 50)) {
+                entered_reward = true;
+            } else if (entered_reward && near_pt({x, y}, 590, 660, 50)) {
+                returned_main = true;
+            }
+        };
+
+        LambdaFrameSource frames([&]() {
+            if (returned_main) {
+                return make_main_cook_frame(assets,
+                                            petit::CookingDetector::kSlotSwatchNormalBgr,
+                                            petit::CookingDetector::kSlotSwatchNormalBgr,
+                                            false);
+            }
+            if (!clicked_start) {
+                ++pre_frames;
+                // pre_frames==1 (preflight), pre_frames==2 (主循环首帧给暗色未知槽位模拟切页未稳)
+                if (pre_frames == 2) {
+                    return make_main_cook_frame(assets, {80.0, 82.0, 84.0},
+                                                petit::CookingDetector::kSlotSwatchNormalBgr, false);
+                }
+                return make_main_cook_frame(assets,
+                                            petit::CookingDetector::kSlotSwatchNormalBgr,
+                                            petit::CookingDetector::kSlotSwatchNormalBgr,
+                                            false);
+            }
+            if (!entered_reward) {
+                ++post_frames;
+                if (post_frames == 1) {
+                    // 单帧暗幕（dimmed）绝不能误判 ingredients_exhausted
+                    return make_main_cook_frame(assets,
+                                                petit::CookingDetector::kSlotSwatchNormalBgr,
+                                                petit::CookingDetector::kSlotSwatchNormalBgr,
+                                                false, /*insufficient=*/false, /*dimmed_start=*/true);
+                }
+                if (post_frames == 2) {
+                    // 单帧过渡 insufficient 也不应立即停机（需连续 2 帧）
+                    return make_main_cook_frame(assets,
+                                                petit::CookingDetector::kSlotSwatchNormalBgr,
+                                                petit::CookingDetector::kSlotSwatchNormalBgr,
+                                                false, /*insufficient=*/true);
+                }
+                return make_skip_frame(assets);
+            }
+            return make_reward_frame(assets);
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        auto cfg = fast_cfg();
+        cfg.auto_max_batch = false;
+        cfg.max_rounds = 1;
+        cfg.has_explicit_max_rounds = true;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 1);
+        EXPECT_EQ(res.stop_reason, std::string("max_rounds_reached"));
+    }
+
+    // 7b: 第 1 帧见 2 个槽位，第 2 帧槽位 2 消失 -> expected_rows 记忆拦截，绝不放行开火
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        int cap_idx = 0;
+        LambdaFrameSource frames([&]() {
+            ++cap_idx;
+            // cap_idx 1=preflight, 2=Layer1 frame1 (2 slots), 3+=Layer1 frame2.. (slot2 消失)
+            const bool omit2 = (cap_idx >= 3);
+            return make_main_cook_frame(assets,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        false, false, false, false, omit2);
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        auto cfg = fast_cfg();
+        cfg.auto_max_batch = false;
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 0);
+        EXPECT_TRUE(touch_backend.clicks.empty());
+        EXPECT_EQ(res.stop_reason, std::string("unknown_slot"));
+    }
+
+    // 7c: 连续 2 帧 cook_insufficient_btn 准确以 ingredients_exhausted 停机
+    {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        LambdaFrameSource frames([&]() {
+            return make_main_cook_frame(assets,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        petit::CookingDetector::kSlotSwatchNormalBgr,
+                                        false, /*insufficient=*/true);
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        auto cfg = fast_cfg();
+        const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 0);
+        EXPECT_EQ(res.stop_reason, std::string("ingredients_exhausted"));
+    }
+}
+
+// ---- 8. 「奇迹的盛宴」截图触发、计数与 UID 黑框脱敏校验 ----
+PETIT_TEST(AutoCookMiracleFeastScreenshotAndUidMask) {
+    EXPECT_TRUE(petit::is_miracle_feast_text("奇迹的盛宴"));
+    EXPECT_TRUE(petit::is_miracle_feast_text("奇 迹 的 盛 宴"));
+    EXPECT_TRUE(petit::is_miracle_feast_text("奇　蹟　的　盛　宴"));
+    EXPECT_TRUE(petit::is_miracle_feast_text("触发奇跡的盛宴！"));
+    EXPECT_FALSE(petit::is_miracle_feast_text("大成功"));
+    EXPECT_FALSE(petit::is_miracle_feast_text("获得物品"));
+
+    const auto assets = load_assets(false);
+    const fs::path tmp_root = fs::temp_directory_path() / "petit_test_p1_autocook_miracle";
+    std::error_code ec;
+    fs::remove_all(tmp_root, ec);
+    fs::create_directories(tmp_root, ec);
+
+    auto run_once = [&](bool enable_shot, bool mask_uid, const fs::path& root_dir) {
+        FakeClock clock;
+        MockTouch touch_backend;
+        petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        enum class Scene { Main, Skip, Stage2, Reward };
+        Scene scene = Scene::Main;
+        touch_backend.on_click = [&](int x, int y) {
+            if (scene == Scene::Main && near_pt({x, y}, 1142, 653, 80)) {
+                scene = Scene::Skip;
+            } else if (scene == Scene::Skip && near_pt({x, y}, 1233, 46, 50)) {
+                scene = Scene::Stage2;
+            } else if (scene == Scene::Stage2 && near_pt({x, y}, 590, 660, 50)) {
+                scene = Scene::Reward;
+            } else if (scene == Scene::Reward && near_pt({x, y}, 590, 660, 50)) {
+                scene = Scene::Main;
+            }
+        };
+
+        LambdaFrameSource frames([&]() {
+            switch (scene) {
+            case Scene::Main:
+                return make_main_cook_frame(assets,
+                                            petit::CookingDetector::kSlotSwatchNormalBgr,
+                                            petit::CookingDetector::kSlotSwatchNormalBgr,
+                                            false);
+            case Scene::Skip: return make_skip_frame(assets);
+            case Scene::Stage2: return make_stage2_frame(/*with_fake_uid=*/true);
+            case Scene::Reward: return make_reward_frame(assets);
+            }
+            return make_stage2_frame(true);
+        });
+        LambdaOcrProvider ocr([&](const petit::ImageView&, const petit::Rect&) {
+            std::vector<petit::OcrHit> hits;
+            if (scene == Scene::Stage2) {
+                hits.push_back({"奇 迹 的 盛 宴", {480, 120, 320, 48}, 0.98});
+            }
+            return hits;
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.debug_root = root_dir;
+
+        auto cfg = fast_cfg();
+        cfg.auto_max_batch = false;
+        cfg.max_rounds = 1;
+        cfg.has_explicit_max_rounds = true;
+        cfg.auto_miracle_feast_screenshot = enable_shot;
+        cfg.miracle_feast_screenshot_mask_uid = mask_uid;
+        return petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+    };
+
+    // 8a: 开启截图 + UID 遮挡（默认）
+    const fs::path masked_root = tmp_root / "masked";
+    const auto r_masked = run_once(true, true, masked_root);
+    EXPECT_TRUE(r_masked.ok);
+    EXPECT_EQ(r_masked.rounds_completed, 1);
+    EXPECT_EQ(r_masked.miracle_feast_detected, 1);
+    EXPECT_EQ(r_masked.miracle_feast_screenshots, 1);
+
+    const fs::path out_dir = masked_root / "overrides" / "cooking_screenshots" / "miracle_feast";
+    EXPECT_TRUE(fs::exists(out_dir));
+    std::vector<fs::path> saved_pngs;
+    for (const auto& entry : fs::directory_iterator(out_dir)) {
+        if (entry.is_regular_file() && entry.path().extension() == ".png") {
+            saved_pngs.push_back(entry.path());
+        }
+    }
+    EXPECT_EQ(saved_pngs.size(), std::size_t{1});
+
+    const auto decoded = petit::load_png_file(saved_pngs[0]);
+    EXPECT_TRUE(decoded.ok());
+    EXPECT_EQ(decoded.value.width(), 1280);
+    EXPECT_EQ(decoded.value.height(), 720);
+    // 校验非 UID 区域保持原画面，右下角 UID 区域 [1010..1280, 675..720] 逐像素纯黑 (0,0,0)。
+    const std::uint8_t* p_non_uid = decoded.value.ptr(100, 100);
+    EXPECT_EQ(p_non_uid[0], 40);
+    EXPECT_EQ(p_non_uid[1], 120);
+    EXPECT_EQ(p_non_uid[2], 200);
+    for (int y = 675; y < 720; ++y) {
+        for (int x = 1010; x < 1280; ++x) {
+            const std::uint8_t* p = decoded.value.ptr(x, y);
+            EXPECT_EQ(p[0], 0);
+            EXPECT_EQ(p[1], 0);
+            EXPECT_EQ(p[2], 0);
+        }
+    }
+
+    // 8b: 关闭截图开关 -> 零截图落盘
+    const fs::path off_root = tmp_root / "off";
+    const auto r_off = run_once(false, true, off_root);
+    EXPECT_TRUE(r_off.ok);
+    EXPECT_EQ(r_off.miracle_feast_detected, 0);
+    EXPECT_EQ(r_off.miracle_feast_screenshots, 0);
+    EXPECT_FALSE(fs::exists(off_root / "overrides"));
+
+    fs::remove_all(tmp_root, ec);
+}
+
+// ---- 9. assist_only 模式向后兼容 ----
+PETIT_TEST(AutoCookAssistOnlyBackwardCompat) {
+    const auto assets = load_assets(false);
+    FakeClock clock;
+    MockTouch touch_backend;
+    petit::TouchGuard guard(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+
+    enum class Scene { Skip, Reward, Idle };
+    Scene scene = Scene::Skip;
+    touch_backend.on_click = [&](int x, int y) {
+        if (scene == Scene::Skip && near_pt({x, y}, 1233, 46, 50)) {
+            scene = Scene::Reward;
+        } else if (scene == Scene::Reward && near_pt({x, y}, 590, 660, 50)) {
+            scene = Scene::Idle;
+        }
+    };
+
+    LambdaFrameSource frames([&]() {
+        if (scene == Scene::Skip) return make_skip_frame(assets);
+        if (scene == Scene::Reward) return make_reward_frame(assets);
+        return make_stage2_frame(false);
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+
+    auto cfg = fast_cfg();
+    cfg.mode = petit::CookMode::AssistOnly;
+    cfg.max_dishes = 1;
+    cfg.has_explicit_max_dishes = true;
+    cfg.idle_timeout_s = 3.0;
+
+    const auto res = petit::run_auto_cook_task(ctx, cfg, &assets.vision);
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(res.dishes_completed, 1);
+    EXPECT_EQ(res.skips, 1);
+    EXPECT_EQ(res.rewards, 1);
+    EXPECT_EQ(res.quantity_clicks, 0);
+}
+
+// ---- 10. 可选实机采图回放回归（仅当环境变量 PETIT_COOK_CAPTURE_DIR 指向本地采图目录时执行） ----
+PETIT_TEST(AutoCookRealMobileCaptureReplayOptional) {
+    const char* raw_dir = std::getenv("PETIT_COOK_CAPTURE_DIR");
+    if (raw_dir == nullptr || raw_dir[0] == '\0') {
+        return;
+    }
+    const fs::path cap_dir(raw_dir);
+    if (!fs::is_directory(cap_dir)) {
+        return;
+    }
+
+    const auto assets = load_assets(false);
+    petit::CoordMapper mapper(1280, 720);
+    auto load_frame = [&](const char* name) {
+        const auto loaded = petit::load_png_file(cap_dir / name);
+        EXPECT_TRUE(loaded.ok());
+        return std::move(loaded.value);
+    };
+
+    // 1A ready / qty1 / plus: 正常可点开始烹饪，qty1 & plus 检出启用态「+」键，recipe_2 禁用态不检出
+    {
+        const auto f_ready = load_frame("cook_1A_ready.png");
+        const auto btn = assets.vision.detect_cook_button(f_ready.view(), mapper);
+        EXPECT_TRUE(btn.has_value());
+        EXPECT_TRUE(btn->enabled);
+        const auto slots = petit::MobileCookingVision::inspect_slots(
+            f_ready.view(), mapper, petit::CookMaxQuality::White);
+        EXPECT_TRUE(slots.allowed);
+        EXPECT_EQ(slots.slots.size(), std::size_t{2});
+    }
+    {
+        const auto f_qty1 = load_frame("cook_1A_qty1.png");
+        const auto btn = assets.vision.detect_cook_button(f_qty1.view(), mapper);
+        EXPECT_TRUE(btn.has_value());
+        EXPECT_TRUE(btn->enabled);
+        const auto plus = assets.vision.detect_quantity_plus_button(f_qty1.view(), mapper, btn);
+        EXPECT_TRUE(plus.has_value());
+        EXPECT_TRUE(near_pt(plus->click_pt, 941, 662, 6));
+    }
+    {
+        const auto f_max = load_frame("cook_recipe_2.png");
+        const auto btn = assets.vision.detect_cook_button(f_max.view(), mapper);
+        EXPECT_TRUE(btn.has_value());
+        EXPECT_FALSE(assets.vision.detect_quantity_plus_button(f_max.view(), mapper, btn).has_value());
+    }
+    // 蓝色 / 紫色 / 金色真实食材槽
+    {
+        const auto f_blue = load_frame("cook_recipe_1.png");
+        EXPECT_FALSE(petit::MobileCookingVision::inspect_slots(
+                         f_blue.view(), mapper, petit::CookMaxQuality::White)
+                         .allowed);
+        EXPECT_TRUE(petit::MobileCookingVision::inspect_slots(
+                        f_blue.view(), mapper, petit::CookMaxQuality::Blue)
+                        .allowed);
+    }
+    {
+        const auto f_purple = load_frame("cook_1C_hq_slot_purple.png");
+        const auto r_blue = petit::MobileCookingVision::inspect_slots(
+            f_purple.view(), mapper, petit::CookMaxQuality::Blue);
+        EXPECT_FALSE(r_blue.allowed);
+        EXPECT_EQ(r_blue.blocked_reason, std::string("purple_slot"));
+        EXPECT_TRUE(petit::MobileCookingVision::inspect_slots(
+                        f_purple.view(), mapper, petit::CookMaxQuality::Purple)
+                        .allowed);
+    }
+    {
+        const auto f_gold = load_frame("cook_1C_hq_slot_gold.png");
+        const auto r_purple = petit::MobileCookingVision::inspect_slots(
+            f_gold.view(), mapper, petit::CookMaxQuality::Purple);
+        EXPECT_FALSE(r_purple.allowed);
+        EXPECT_EQ(r_purple.blocked_reason, std::string("gold_slot"));
+        EXPECT_TRUE(petit::MobileCookingVision::inspect_slots(
+                        f_gold.view(), mapper, petit::CookMaxQuality::Gold)
+                        .allowed);
+    }
+    // 1B 食材不足、1X 探索菜肴、1C 高品质弹窗、1D 跳过、1F 领奖
+    {
+        const auto f_ins = load_frame("cook_1B_insufficient.png");
+        const auto btn = assets.vision.detect_cook_button(f_ins.view(), mapper);
+        EXPECT_TRUE(btn.has_value());
+        EXPECT_FALSE(btn->enabled);
+        EXPECT_EQ(btn->kind, petit::CookButtonKind::Insufficient);
+        EXPECT_FALSE(btn->dimmed());
+    }
+    {
+        const auto f_exp = load_frame("cook_1X_explore.png");
+        EXPECT_FALSE(assets.vision.detect_cook_button(f_exp.view(), mapper).has_value());
+        EXPECT_TRUE(assets.vision.detect_explore_button(f_exp.view(), mapper).has_value());
+    }
+    {
+        const auto f_hq = load_frame("cook_1C_hq_modal.png");
+        const auto hq = assets.vision.detect_high_quality_warning(f_hq.view(), mapper, false);
+        EXPECT_TRUE(hq.has_value());
+        EXPECT_TRUE(hq->structural_match);
+        EXPECT_TRUE(near_pt(hq->cancel_pt, 511, 622, 8));
+        EXPECT_TRUE(near_pt(hq->confirm_pt, 768, 622, 8));
+    }
+    {
+        const auto f_skip = load_frame("cook_1D_skip.png");
+        EXPECT_TRUE(assets.vision.detect_skip(f_skip.view(), mapper).has_value());
+    }
+    {
+        const auto f_rew = load_frame("cook_1F_reward.png");
+        EXPECT_TRUE(assets.vision.detect_reward(f_rew.view(), mapper).has_value());
+    }
+}
+
+} // namespace
+
+int main() {
+    int passed = 0;
+    int failed = 0;
+    for (const auto& tc : petit::test::registry()) {
+        try {
+            tc.fn();
+            ++passed;
+        } catch (const std::exception& ex) {
+            ++failed;
+            std::cerr << "[FAIL] " << tc.name << ": " << ex.what() << "\n";
+        }
+    }
+    std::cout << "[test_p1_autocook] passed=" << passed << " failed=" << failed << "\n";
+    return failed == 0 ? 0 : 1;
+}
