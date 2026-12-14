@@ -40,12 +40,14 @@ jobs:
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       head_sha: ${{ steps.meta.outputs.head_sha }}
       head_short: ${{ steps.meta.outputs.head_short }}
+      base_tag: ${{ steps.notes.outputs.base_tag }}
     steps:
       - name: 完整检出目标提交（用于校验是否属于 main 分支）
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
           fetch-depth: 0
+          fetch-tags: true
 
       - name: 解析 SemVer Tag 并校验主分支归属
         id: meta
@@ -101,6 +103,31 @@ jobs:
             echo "head_sha=${head_sha}"
             echo "head_short=${head_sha:0:7}"
           } >> "${GITHUB_OUTPUT}"
+
+      - name: 生成分类更新说明
+        id: notes
+        if: steps.meta.outputs.should_release == 'true'
+        env:
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          HEAD_SHA: ${{ steps.meta.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/gen_release_notes.py \
+            --repo . \
+            --tag "${TAG}" \
+            --head "${HEAD_SHA}" \
+            --repo-slug "${REPO}" \
+            --out "${RUNNER_TEMP}/release-changelog.md" \
+            --github-output "${GITHUB_OUTPUT}"
+
+      - name: 上传分类更新说明
+        if: steps.meta.outputs.should_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-changelog-${{ github.run_id }}
+          path: ${{ runner.temp }}/release-changelog.md
+          retention-days: 1
 
   build:
     name: 构建发布版 APK（${{ matrix.label }}）与资源包
@@ -158,6 +185,12 @@ jobs:
           pattern: petitmeow-release-${{ needs.prepare.outputs.version_name }}-*
           path: release-assets
           merge-multiple: true
+
+      - name: 下载分类更新说明
+        uses: actions/download-artifact@v4
+        with:
+          name: release-changelog-${{ github.run_id }}
+          path: ${{ runner.temp }}
 
       - name: 汇总产物校验和
         run: |
@@ -217,6 +250,10 @@ jobs:
             echo ""
             echo "[已有 Mirror酱 CDK？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=PetitMeow)"
             echo ""
+            if [[ -s "${RUNNER_TEMP}/release-changelog.md" ]]; then
+              cat "${RUNNER_TEMP}/release-changelog.md"
+              echo ""
+            fi
             echo "<!-- petitmeow-commit: ${HEAD_SHA} -->"
           } > "${notes}"
 
@@ -229,7 +266,6 @@ jobs:
             --verify-tag \
             --repo "${REPO}" \
             --title "PetitMeow ${TAG}" \
-            --generate-notes \
             --notes-file "${notes}" \
             "${pre_flag[@]}" \
             release-assets/*

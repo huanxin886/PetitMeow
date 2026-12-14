@@ -98,6 +98,20 @@ jobs:
             echo "should_publish=false" >> "${GITHUB_OUTPUT}"
           fi
 
+      - name: 生成分类变更说明
+        if: steps.check.outputs.should_publish == 'true'
+        env:
+          PREVIEW_TAG: ${{ steps.check.outputs.preview_tag }}
+          HEAD_SHA: ${{ steps.check.outputs.head_sha }}
+          LAST_SHA: ${{ steps.check.outputs.last_sha }}
+        run: |
+          set -euo pipefail
+          args=(--repo . --tag "${PREVIEW_TAG}" --head "${HEAD_SHA}" --out "${RUNNER_TEMP}/changelog.md")
+          if [[ -n "${LAST_SHA}" ]]; then
+            args+=(--base "${LAST_SHA}")
+          fi
+          python3 .github/scripts/gen_release_notes.py "${args[@]}"
+
       - name: 写入执行摘要
         env:
           HEAD_SHORT: ${{ steps.check.outputs.head_short }}
@@ -234,14 +248,6 @@ jobs:
             fi
             echo "- **应用内更新通道**：在 App「设置 → 更新检查」中将更新源设为 **GitHub** 并切换至 **测试/预览通道** 即可自动检测本版本。"
             echo ""
-            echo "### 变更内容"
-            echo ""
-            cat "${RUNNER_TEMP}/changelog.md"
-            if [[ -n "${LAST_TAG}" ]]; then
-              echo ""
-              echo "**完整提交对比**：https://github.com/${REPO}/compare/${LAST_TAG}...${TAG}"
-            fi
-            echo ""
             echo "<!-- downloads:start -->"
             echo "### 产物清单"
             echo ""
@@ -266,6 +272,14 @@ jobs:
             echo ""
             echo "[已有 Mirror酱 CDK？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=PetitMeow)"
             echo ""
+            if [[ -s "${RUNNER_TEMP}/changelog.md" ]]; then
+              cat "${RUNNER_TEMP}/changelog.md"
+              if [[ -n "${LAST_TAG}" ]]; then
+                echo ""
+                echo "**完整提交对比**：https://github.com/${REPO}/compare/${LAST_TAG}...${TAG}"
+              fi
+              echo ""
+            fi
             echo "<!-- petitmeow-commit: ${HEAD_SHA} -->"
           } > "${notes}"
 
