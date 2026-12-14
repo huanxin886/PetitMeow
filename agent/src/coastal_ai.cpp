@@ -1951,6 +1951,35 @@ bool load_single_model_with_fallback(ModelT& model,
     return false;
 }
 
+// 低核预算（<=1 核）且精度为 "auto" 时，若资源包存在合法 inland_seg_int8.onnx 则优先选用 INT8 压降单帧串行延迟；
+// 用户显式指定 fp32/fp16/int8 时 100% 尊重原配置；INT8 缺失或加载失败时无感回退 FP32。
+bool load_inland_seg_with_auto_budget(InlandSegmenterAI& model,
+                                      const ResourceResolver& resolver,
+                                      std::string_view precision_pref,
+                                      int threads,
+                                      CoastalAiModelLoadStatus& out_status,
+                                      std::vector<std::string>* diag_warnings) {
+    const int safe_threads = std::max(1, threads);
+    const ModelPrecision orig_req = parse_model_precision(precision_pref);
+    std::string_view effective_pref = precision_pref;
+    bool auto_preferred_int8 = false;
+    if (orig_req == ModelPrecision::Auto && safe_threads <= 1) {
+        const ResolvedModelVariant int8_probe =
+            resolve_model_variant(resolver, "inland", {}, "inland_seg", "int8");
+        if (!int8_probe.path.empty() && int8_probe.resolved == ModelPrecision::Int8 && !int8_probe.fell_back) {
+            effective_pref = "int8";
+            auto_preferred_int8 = true;
+        }
+    }
+    const bool ok = load_single_model_with_fallback(
+        model, resolver, "inland_seg", "inland", {}, "inland_seg",
+        effective_pref, safe_threads, out_status, diag_warnings);
+    if (auto_preferred_int8) {
+        out_status.requested = ModelPrecision::Auto;
+    }
+    return ok;
+}
+
 } // namespace
 
 ResolvedModelVariant resolve_model_variant(const ResourceResolver& resolver,
@@ -2087,8 +2116,8 @@ bool CoastalAiBundle::load_from_resolver_split(const ResourceResolver& resolver,
             fish, resolver, "fish_det", "detect/fishing", {"fishing"}, "fish_det", "auto", safe_fish, load_report_.fish_det, nullptr)) {
         any_loaded = true;
     }
-    if (load_single_model_with_fallback(
-            inland_seg, resolver, "inland_seg", "inland", {}, "inland_seg", "auto", safe_seg, load_report_.inland_seg, nullptr)) {
+    if (load_inland_seg_with_auto_budget(
+            inland_seg, resolver, "auto", safe_seg, load_report_.inland_seg, nullptr)) {
         any_loaded = true;
     }
     if (load_single_model_with_fallback(
@@ -2157,16 +2186,12 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
                                         diag_warnings)) {
         any_loaded = true;
     }
-    if (load_single_model_with_fallback(inland_seg,
-                                        resolver,
-                                        "inland_seg",
-                                        "inland",
-                                        {},
-                                        "inland_seg",
-                                        opts.inland_seg_precision,
-                                        safe_cfg.effective_budget(),
-                                        load_report_.inland_seg,
-                                        diag_warnings)) {
+    if (load_inland_seg_with_auto_budget(inland_seg,
+                                         resolver,
+                                         opts.inland_seg_precision,
+                                         safe_cfg.effective_budget(),
+                                         load_report_.inland_seg,
+                                         diag_warnings)) {
         any_loaded = true;
     }
     if (opts.enable_beach_seg) {
