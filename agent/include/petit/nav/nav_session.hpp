@@ -146,12 +146,12 @@ void clear_session_anchors();
 
 // ---- 共享任务级地图导航会话 ----
 
-// Issue #7 两级脱离卡死配置：一级调用游戏菜单自带「脱离卡死」（默认开启），
-// 二级可选拜访星空码或离线好友星球后回家重生至星海车站（默认关闭，专治误进车站等硬卡死）。
+// 深度脱卡配置：拜访指定星空码或好友星球后返航本岛码头，自动走出码头、留足安全缓冲并朝海走至海岸线。
+// 手机设置菜单「脱离卡死」逻辑已从海钓/巡海路径彻底移除（旧配置 JSON 残留 enable_menu_unstuck 静默忽略）。
 struct UnstuckConfig {
-    bool enable_menu_unstuck = true;
     bool enable_visit_unstuck = false;
     std::string visit_star_code;
+    bool exit_dock_to_coast = true; // 拜访回家落地码头后自动出码头、留足缓冲并视觉朝海走至海岸线
     int max_attempts = 2;
     double cooldown_s = 90.0;
 };

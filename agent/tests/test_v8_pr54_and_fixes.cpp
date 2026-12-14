@@ -1742,13 +1742,12 @@ PETIT_TEST(Astra0218UnstuckTier1AndTier2RequireVerifiedOutcome) {
     petit::Image img_b(1280, 720, 3, 0);
     img_b.fill_bgr(200, 175, 110); // MAD 远高于 12.0
 
-    // (a) 一级脱卡：点击「脱离卡死」后无确认弹窗且仍停在设置页 -> 不得假报成功。
+    // (a) 手机设置菜单「脱离卡死」已彻底移除：未启用拜访脱卡时不触发任何脱卡点击，绝不打开设置页。
     {
         UiPage page = UiPage::WorldA;
         V8Clock clk;
         UnstuckTouch tb;
         tb.page = &page;
-        tb.has_confirm = false;
         petit::TouchGuard tg(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
         petit::CoordMapper mapper(1280, 720);
         UnstuckFrames frames;
@@ -1766,51 +1765,13 @@ PETIT_TEST(Astra0218UnstuckTier1AndTier2RequireVerifiedOutcome) {
         ctx.mapper = &mapper;
 
         petit::nav::UnstuckConfig cfg{};
-        cfg.enable_menu_unstuck = true;
         cfg.enable_visit_unstuck = false;
         petit::nav::UnstuckState st{};
         const auto r = petit::try_unstuck_recovery(ctx, nullptr, nullptr, cfg, st);
-        EXPECT_TRUE(r.attempted);
+        EXPECT_FALSE(r.attempted);
         EXPECT_FALSE(r.recovered);
-    }
-
-    // (b) 一级脱卡（无导航纯视觉）：确认后原地静止（MAD=0）-> 拒绝假报；画面显著变化 -> 成功！
-    {
-        UiPage page = UiPage::WorldA;
-        V8Clock clk;
-        UnstuckTouch tb;
-        tb.page = &page;
-        tb.has_confirm = true;
-        tb.moved_after_confirm = false;
-        petit::TouchGuard tg(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
-        petit::CoordMapper mapper(1280, 720);
-        UnstuckFrames frames;
-        frames.page = &page;
-        frames.world_a = img_a.clone();
-        frames.world_b = img_b.clone();
-        UnstuckOcr ocr;
-        ocr.page = &page;
-
-        petit::TaskContext ctx{};
-        ctx.frames = &frames;
-        ctx.touch = &tg;
-        ctx.ocr = &ocr;
-        ctx.clock = &clk;
-        ctx.mapper = &mapper;
-
-        petit::nav::UnstuckConfig cfg{};
-        cfg.enable_menu_unstuck = true;
-        cfg.enable_visit_unstuck = false;
-        cfg.cooldown_s = 0.0;
-        petit::nav::UnstuckState st{};
-        const auto r_still = petit::try_unstuck_recovery(ctx, nullptr, nullptr, cfg, st);
-        EXPECT_FALSE(r_still.recovered);
-
-        page = UiPage::WorldA;
-        tb.moved_after_confirm = true;
-        const auto r_moved = petit::try_unstuck_recovery(ctx, nullptr, nullptr, cfg, st);
-        EXPECT_TRUE(r_moved.recovered);
-        EXPECT_EQ(r_moved.tier_used, 1);
+        EXPECT_EQ(r.tier_used, 0);
+        EXPECT_TRUE(page == UiPage::WorldA);
     }
 
     // (c) 二级脱卡：显式配置 visit_star_code 但 text_input 缺失或失败 -> 绝不转点离线好友！
@@ -1837,7 +1798,6 @@ PETIT_TEST(Astra0218UnstuckTier1AndTier2RequireVerifiedOutcome) {
         ctx.text_input = nullptr;
 
         petit::nav::UnstuckConfig cfg{};
-        cfg.enable_menu_unstuck = false;
         cfg.enable_visit_unstuck = true;
         cfg.visit_star_code = "STAR999";
         cfg.cooldown_s = 0.0;
@@ -1884,7 +1844,6 @@ PETIT_TEST(Astra0218UnstuckTier1AndTier2RequireVerifiedOutcome) {
         ctx.text_input = &tin;
 
         petit::nav::UnstuckConfig cfg{};
-        cfg.enable_menu_unstuck = false;
         cfg.enable_visit_unstuck = true;
         cfg.visit_star_code = "STAR999";
         cfg.cooldown_s = 0.0;

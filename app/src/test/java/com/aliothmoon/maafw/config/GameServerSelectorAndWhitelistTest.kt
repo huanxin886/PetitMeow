@@ -497,4 +497,32 @@ class GameServerSelectorAndWhitelistTest {
             assertTrue("Expected Rejected for $badJson, got $res", res is PiNormalizedConfigResult.Rejected)
         }
     }
+
+    @Test
+    fun coastalMenuUnstuckRemovedAndLegacyParamSilentlyAccepted() {
+        val piRoot = repoPiRoot()
+        val loaded = ProjectLoader(DirectoryProjectSource(piRoot)).load()
+        assertTrue("Expected ProjectLoadResult.Ready, got $loaded", loaded is ProjectLoadResult.Ready)
+        val def = (loaded as ProjectLoadResult.Ready).definition
+
+        // 确认 CoastalFish_MenuUnstuck 与 CoastalPickup_MenuUnstuck 已从 interface.json 彻底移除
+        assertFalse("CoastalFish_MenuUnstuck" in def.options)
+        assertFalse("CoastalPickup_MenuUnstuck" in def.options)
+        assertFalse("CoastalFish_MenuUnstuck" in def.task("PetitCoastalFishing")!!.optionNames)
+        assertFalse("CoastalPickup_MenuUnstuck" in def.task("PetitCoastalPickup")!!.optionNames)
+        assertTrue("CoastalFish_VisitUnstuck" in def.task("PetitCoastalFishing")!!.optionNames)
+        assertTrue("CoastalPickup_VisitUnstuck" in def.task("PetitCoastalPickup")!!.optionNames)
+
+        // 老配置残留 enable_menu_unstuck 时必须静默兼容且不影响 16 键语义哈希
+        val base = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+            PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+            Json.parseToJsonElement("""{"patrol_only":false,"use_map":true}""").jsonObject,
+        ) as PiNormalizedConfigResult.Valid
+        val legacy = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+            PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+            Json.parseToJsonElement("""{"patrol_only":false,"use_map":true,"enable_menu_unstuck":true}""").jsonObject,
+        )
+        assertTrue("Expected Valid for legacy enable_menu_unstuck, got $legacy", legacy is PiNormalizedConfigResult.Valid)
+        assertEquals(base.semanticHash, (legacy as PiNormalizedConfigResult.Valid).semanticHash)
+    }
 }

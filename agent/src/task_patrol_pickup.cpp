@@ -338,7 +338,7 @@ CoastalPickupConfig CoastalPickupConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("use_cached_map"); v && v->is_bool()) cfg.use_cached_map = v->as_bool();
     if (const auto* v = obj.find("island_id"); v && v->is_string()) cfg.island_id = v->as_string();
     if (const auto* v = obj.find("auto_nav_to_coast"); v && v->is_bool()) cfg.auto_nav_to_coast = v->as_bool();
-    if (const auto* v = obj.find("enable_menu_unstuck"); v && v->is_bool()) cfg.enable_menu_unstuck = v->as_bool();
+    // 历史配置可能残留 enable_menu_unstuck 字段，静默忽略。
     if (const auto* v = obj.find("enable_visit_unstuck"); v && v->is_bool()) cfg.enable_visit_unstuck = v->as_bool();
     if (const auto* v = obj.find("visit_star_code"); v && v->is_string()) cfg.visit_star_code = v->as_string();
     return cfg;
@@ -357,7 +357,6 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
     nav::NavSessionOptions nav_opt{};
     nav_opt.use_cached_map = cfg.use_cached_map;
     nav_opt.island_id = cfg.island_id;
-    nav_opt.unstuck.enable_menu_unstuck = cfg.enable_menu_unstuck;
     nav_opt.unstuck.enable_visit_unstuck = cfg.enable_visit_unstuck;
     nav_opt.unstuck.visit_star_code = cfg.visit_star_code;
     (void)nav.try_attach(ctx, "coastal_pickup", nav_opt);
@@ -1092,8 +1091,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                             }
                         }
                         ++hard_stall_rounds;
-                        if (hard_stall_rounds >= 2 &&
-                            (nav_opt.unstuck.enable_menu_unstuck || nav_opt.unstuck.enable_visit_unstuck)) {
+                        if (hard_stall_rounds >= 2 && nav_opt.unstuck.enable_visit_unstuck) {
                             const auto ur = try_unstuck_recovery(
                                 ctx, &stick, nav.active() ? &nav : nullptr, nav_opt.unstuck, unstuck_state);
                             if (ur.recovered && !ctx.should_stop()) {

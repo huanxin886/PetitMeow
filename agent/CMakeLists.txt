@@ -253,6 +253,7 @@ if (PETIT_BUILD_TESTS)
         tests/test_user_log.cpp
         tests/test_network_recovery.cpp
         tests/test_coastal_nocatch_and_attribution.cpp
+        tests/test_dock_unstuck_recovery.cpp
     )
     target_link_libraries(petit_agent_tests PRIVATE petit_core)
     target_include_directories(petit_agent_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)

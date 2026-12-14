@@ -1,0 +1,801 @@
+#include "test_framework.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "petit/coord_mapper.hpp"
+#include "petit/image.hpp"
+#include "petit/task_recovery.hpp"
+#include "petit/tasks.hpp"
+#include "petit/tasks_v2.hpp"
+#include "petit/touch_guard.hpp"
+#include "petit/virtual_joystick.hpp"
+
+namespace {
+
+class DockFakeClock final : public petit::IClock {
+public:
+    double t = 100.0;
+    double now_s() const override { return t; }
+    void sleep_s(double s) override {
+        if (s > 0.0) t += s;
+    }
+};
+
+struct RecordedDrag {
+    int contact = 0;
+    int x0 = 0;
+    int y0 = 0;
+    int x1 = 0;
+    int y1 = 0;
+};
+
+class DockMockTouch final : public petit::ITouchBackend {
+public:
+    std::function<void(int, int)> on_click;
+    std::function<void(const RecordedDrag&)> on_drag_end;
+    std::vector<petit::Point> clicks;
+    std::vector<RecordedDrag> drags;
+    std::array<bool, 4> down{};
+    std::array<petit::Point, 4> start_pt{};
+    std::array<petit::Point, 4> cur_pt{};
+
+    bool touch_down(int contact, int x, int y, int) override {
+        if (contact >= 0 && contact < 4) {
+            down[static_cast<std::size_t>(contact)] = true;
+            start_pt[static_cast<std::size_t>(contact)] = {x, y};
+            cur_pt[static_cast<std::size_t>(contact)] = {x, y};
+        }
+        return true;
+    }
+    bool touch_move(int contact, int x, int y, int) override {
+        if (contact >= 0 && contact < 4) {
+            cur_pt[static_cast<std::size_t>(contact)] = {x, y};
+        }
+        return true;
+    }
+    bool touch_up(int contact) override {
+        if (contact >= 0 && contact < 4 && down[static_cast<std::size_t>(contact)]) {
+            down[static_cast<std::size_t>(contact)] = false;
+            RecordedDrag d{
+                contact,
+                start_pt[static_cast<std::size_t>(contact)].x,
+                start_pt[static_cast<std::size_t>(contact)].y,
+                cur_pt[static_cast<std::size_t>(contact)].x,
+                cur_pt[static_cast<std::size_t>(contact)].y,
+            };
+            drags.push_back(d);
+            if (on_drag_end) on_drag_end(d);
+        }
+        return true;
+    }
+    bool click(int x, int y, int, int) override {
+        clicks.push_back({x, y});
+        if (on_click) on_click(x, y);
+        return true;
+    }
+    bool swipe(int x1, int y1, int x2, int y2, int, int contact, int) override {
+        RecordedDrag d{contact, x1, y1, x2, y2};
+        drags.push_back(d);
+        if (on_drag_end) on_drag_end(d);
+        return true;
+    }
+};
+
+class DockScriptFrames final : public petit::IFrameSource {
+public:
+    explicit DockScriptFrames(std::function<petit::Image(int)> f) : fn(std::move(f)) {}
+    std::function<petit::Image(int)> fn;
+    int calls = 0;
+    petit::Result<petit::Image> capture() override {
+        return petit::Result<petit::Image>::success(fn(calls++));
+    }
+};
+
+class DockScriptOcr final : public petit::IOcrProvider {
+public:
+    explicit DockScriptOcr(std::function<std::vector<petit::OcrHit>(const petit::Rect&)> f)
+        : fn(std::move(f)) {}
+    std::function<std::vector<petit::OcrHit>(const petit::Rect&)> fn;
+    std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+        return fn ? fn(roi) : std::vector<petit::OcrHit>{};
+    }
+};
+
+petit::Image make_sand_frame(int shift_x = 0, int w = 1280, int h = 720) {
+    petit::Image img(w, h, 3);
+    img.fill_bgr(120, 175, 200);
+    // 添加低对比沙滩条纹，以便有真实位移时 MAD >= 10，卡滞时 MAD == 0。
+    for (int x = (shift_x % 160); x < w; x += 160) {
+        img.fill_rect_bgr({std::max(0, x), 160, 70, 420}, 85, 130, 155);
+    }
+    return img;
+}
+
+petit::Image make_ocean_ahead_frame(double top_coverage_ratio, int w = 1280, int h = 720) {
+    petit::Image img = make_sand_frame(0, w, h);
+    const int sea_h = std::clamp(static_cast<int>(std::lround(top_coverage_ratio * h)), 0, h - 100);
+    if (sea_h > 0) {
+        img.fill_rect_bgr({40, 80, w - 80, sea_h}, 195, 125, 18);
+    }
+    return img;
+}
+
+petit::Image make_ocean_side_frame(bool right_side, int w = 1280, int h = 720) {
+    petit::Image img = make_sand_frame(20, w, h);
+    if (right_side) {
+        img.fill_rect_bgr({700, 80, w - 720, h - 140}, 195, 125, 18);
+    } else {
+        img.fill_rect_bgr({20, 80, 560, h - 140}, 195, 125, 18);
+    }
+    return img;
+}
+
+petit::Image make_friend_planet_hud_frame(bool with_home_door, int w = 1280, int h = 720) {
+    petit::Image img(w, h, 3);
+    img.fill_bgr(190, 150, 90);
+    // 左上手机图标暖金区域 (42..86, 18..76)
+    img.fill_rect_bgr({46, 22, 36, 48}, 90, 190, 220);
+    // 右上背包图标暖棕区域 (1186..1246, 22..76)
+    img.fill_rect_bgr({1192, 26, 48, 44}, 80, 160, 215);
+    if (with_home_door) {
+        // 顶栏「回家」暖棕木门 (700..756, 18..72) + 底部白字 (705..750, 72..92)
+        img.fill_rect_bgr({704, 22, 48, 46}, 95, 165, 225);
+        img.fill_rect_bgr({710, 76, 34, 12}, 240, 240, 240);
+    }
+    return img;
+}
+
+bool hit_in_roi(int x, int y, const petit::Rect& roi) {
+    return x >= roi.x && x < roi.right() && y >= roi.y && y < roi.bottom();
+}
+
+} // namespace
+
+PETIT_TEST(DockTopHomeReturnVisualCueDetectsFriendVsOwnPlanet) {
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Image friend_hud = make_friend_planet_hud_frame(/*with_home_door=*/true);
+    const petit::Image own_hud = make_friend_planet_hud_frame(/*with_home_door=*/false);
+    const petit::Image plain_sand = make_sand_frame();
+
+    EXPECT_TRUE(petit::has_top_home_return_visual_cue(friend_hud.view(), mapper));
+    EXPECT_FALSE(petit::has_top_home_return_visual_cue(own_hud.view(), mapper));
+    EXPECT_FALSE(petit::has_top_home_return_visual_cue(plain_sand.view(), mapper));
+}
+
+PETIT_TEST(DockUnstuckFullFriendVisitAndCoastExitFlow) {
+    enum class Page {
+        StuckInland,
+        PhoneMenu,
+        YouhuPasserby,
+        YouhuFriends,
+        InteractPopup,
+        CutsceneSkip,
+        FriendPlanet,
+        HomeConfirm,
+        HomeDock,
+    };
+
+    Page page = Page::StuckInland;
+    DockFakeClock clk;
+    DockMockTouch tb;
+    int skip_clicks = 0;
+    int interact_clicks = 0;
+    int visit_clicks = 0;
+    int top_home_clicks = 0;
+    int move_drags_after_dock = 0;
+    double total_cam_dx_after_dock = 0.0;
+    int sea_steps_taken = 0;
+    bool turned_parallel = false;
+
+    tb.on_click = [&](int x, int y) {
+        if (page == Page::StuckInland && std::abs(x - 62) <= 25 && std::abs(y - 34) <= 25) {
+            page = Page::PhoneMenu;
+        } else if (page == Page::PhoneMenu && std::abs(x - 412) <= 35 && std::abs(y - 316) <= 35) {
+            page = Page::YouhuPasserby;
+        } else if (page == Page::YouhuPasserby && std::abs(x - 384) <= 60 && std::abs(y - 46) <= 30) {
+            page = Page::YouhuFriends;
+        } else if (page == Page::YouhuFriends && std::abs(x - 1126) <= 70 && std::abs(y - 658) <= 35) {
+            ++interact_clicks;
+            page = Page::InteractPopup;
+        } else if (page == Page::InteractPopup && std::abs(x - 1122) <= 70 && std::abs(y - 434) <= 35) {
+            ++visit_clicks;
+            page = Page::CutsceneSkip;
+        } else if (page == Page::CutsceneSkip && x >= 1100 && y <= 95) {
+            ++skip_clicks;
+            page = Page::FriendPlanet;
+        } else if (page == Page::FriendPlanet && std::abs(x - 728) <= 50 && std::abs(y - 48) <= 45) {
+            ++top_home_clicks;
+            page = Page::HomeConfirm;
+        } else if (page == Page::HomeConfirm && std::abs(x - 768) <= 80 && std::abs(y - 456) <= 45) {
+            page = Page::HomeDock;
+        }
+    };
+
+    tb.on_drag_end = [&](const RecordedDrag& d) {
+        if (page != Page::HomeDock) return;
+        if (d.contact == petit::VirtualJoystick::kMoveContact) {
+            ++move_drags_after_dock;
+            // 前 2 步直出码头 + 4 步东侧缓冲后进入朝海步进。
+            if (move_drags_after_dock > 6) {
+                ++sea_steps_taken;
+            }
+        } else if (d.contact == petit::VirtualJoystick::kCameraContact) {
+            total_cam_dx_after_dock += static_cast<double>(d.x1 - d.x0);
+            if (d.x1 - d.x0 < -50 && sea_steps_taken > 0) {
+                turned_parallel = true;
+            }
+        }
+    };
+
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    petit::VirtualJoystick stick(guard, mapper, clk);
+
+    int sand_scroll = 0;
+    DockScriptFrames frames{[&](int) -> petit::Image {
+        if (page == Page::FriendPlanet) {
+            return make_friend_planet_hud_frame(/*with_home_door=*/true);
+        }
+        if (page == Page::HomeDock) {
+            if (turned_parallel) {
+                return make_ocean_side_frame(/*right_side=*/true);
+            }
+            if (sea_steps_taken >= 2) {
+                return make_ocean_ahead_frame(0.55);
+            }
+            if (sea_steps_taken == 1) {
+                return make_ocean_ahead_frame(0.22);
+            }
+            sand_scroll += 45;
+            return make_sand_frame(sand_scroll);
+        }
+        return make_sand_frame(0);
+    }};
+
+    DockScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        std::vector<petit::OcrHit> out;
+        auto add = [&](const char* txt, int x, int y) {
+            if (hit_in_roi(x, y, roi)) out.push_back({txt, {x - 24, y - 12, 48, 24}, 0.98});
+        };
+        switch (page) {
+            case Page::PhoneMenu:
+                add("友呼", 412, 316);
+                add("奇物商城", 198, 240);
+                break;
+            case Page::YouhuPasserby:
+                add("星空过客", 160, 46);
+                add("星空好友", 384, 46);
+                break;
+            case Page::YouhuFriends:
+                add("星空过客", 160, 46);
+                add("星空好友", 384, 46);
+                add("5小时前在线", 220, 210);
+                add("互动", 1126, 658);
+                break;
+            case Page::InteractPopup:
+                add("星空好友", 384, 46);
+                add("拜访星球", 1122, 434);
+                break;
+            case Page::CutsceneSkip:
+                add("跳过", 1180, 48);
+                break;
+            case Page::FriendPlanet:
+                add("回家", 728, 48);
+                add("活动中心", 880, 48);
+                break;
+            case Page::HomeConfirm:
+                add("确认", 768, 456);
+                break;
+            case Page::HomeDock:
+                add("活动中心", 880, 48);
+                break;
+            default:
+                break;
+        }
+        return out;
+    }};
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    petit::nav::UnstuckConfig cfg{};
+    cfg.enable_visit_unstuck = true;
+    cfg.exit_dock_to_coast = true;
+    cfg.cooldown_s = 0.0;
+    petit::nav::UnstuckState st{};
+
+    const auto res = petit::try_unstuck_recovery(ctx, &stick, nullptr, cfg, st);
+    EXPECT_TRUE(res.attempted);
+    EXPECT_TRUE(res.recovered);
+    EXPECT_TRUE(res.exited_dock_to_coast);
+    EXPECT_EQ(res.tier_used, 2);
+    EXPECT_EQ(interact_clicks, 1);
+    EXPECT_EQ(visit_clicks, 1);
+    EXPECT_EQ(skip_clicks, 1);
+    EXPECT_EQ(top_home_clicks, 1);
+    EXPECT_TRUE(turned_parallel);
+    EXPECT_TRUE(total_cam_dx_after_dock > 100.0); // 180° - 90° 净正向转角
+    EXPECT_EQ(guard.active_count(), 0);
+}
+
+PETIT_TEST(DockExitSwitchesToWestBufferOnEastStallAndScansForSea) {
+    DockFakeClock clk;
+    DockMockTouch tb;
+    int move_count = 0;
+    double cumulative_yaw_dx = 0.0;
+    bool moved_west = false;
+    bool scan_found_sea = false;
+    bool final_right_turn = false;
+
+    tb.on_drag_end = [&](const RecordedDrag& d) {
+        if (d.contact == petit::VirtualJoystick::kMoveContact) {
+            ++move_count;
+            if (d.x1 < d.x0 - 40) {
+                moved_west = true;
+            }
+        } else if (d.contact == petit::VirtualJoystick::kCameraContact) {
+            const double dx = static_cast<double>(d.x1 - d.x0);
+            cumulative_yaw_dx += dx;
+            // 180° 先验后走 2 步未见海触发 60° 环扫；第 2 个扇区（+120°）模拟发现大海。
+            if (cumulative_yaw_dx > 1200.0 && !scan_found_sea) {
+                scan_found_sea = true;
+            }
+            if (scan_found_sea && dx > 100.0 && move_count >= 10) {
+                final_right_turn = true;
+            }
+        }
+    };
+
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    petit::VirtualJoystick stick(guard, mapper, clk);
+
+    // 东侧前 2 段返回静态相同画面模拟家具卡滞 -> 切西侧缓冲；环扫发现大海后切左海交棒帧。
+    DockScriptFrames frames{[&](int) -> petit::Image {
+        if (final_right_turn) {
+            return make_ocean_side_frame(/*right_side=*/false);
+        }
+        if (scan_found_sea) {
+            return make_ocean_ahead_frame(0.55);
+        }
+        return make_sand_frame(0);
+    }};
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    petit::DockExitToCoastConfig dcfg{};
+    dcfg.lateral_stall_mad = 4.5;
+    dcfg.enable_visual_sea_scan = true;
+    const auto r = petit::navigate_out_of_dock_to_coast(ctx, stick, dcfg);
+
+    EXPECT_TRUE(r.completed);
+    EXPECT_EQ(r.buffer_direction, -1); // 东侧卡滞成功切换西侧
+    EXPECT_TRUE(moved_west);
+    EXPECT_TRUE(r.used_visual_scan);   // 触发 360° 视觉环扫自动锁海
+    EXPECT_TRUE(r.reached_coast);
+    EXPECT_EQ(r.final_side, petit::OceanSide::Left);
+    EXPECT_TRUE(r.final_ocean_ratio >= 0.14);
+    EXPECT_EQ(guard.active_count(), 0);
+}
+
+PETIT_TEST(DockUnstuckRejectsFalseSuccessWhenStillOnFriendPlanet) {
+    DockFakeClock clk;
+    DockMockTouch tb;
+    bool in_phone = false;
+    bool in_friends = false;
+    bool on_friend_planet = false;
+
+    tb.on_click = [&](int x, int y) {
+        if (!in_phone && !on_friend_planet && std::abs(x - 62) <= 25 && std::abs(y - 34) <= 25) {
+            in_phone = true;
+        } else if (in_phone && std::abs(x - 412) <= 35 && std::abs(y - 316) <= 35) {
+            in_phone = false;
+            in_friends = true;
+        } else if (in_friends && std::abs(x - 1122) <= 70 && std::abs(y - 434) <= 35) {
+            in_friends = false;
+            on_friend_planet = true;
+        }
+        // 故意让点击「回家」无效，角色始终滞留好友星球（顶栏持续出现「回家」）
+    };
+
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    DockScriptFrames frames{[&](int) -> petit::Image {
+        if (on_friend_planet) return make_friend_planet_hud_frame(/*with_home_door=*/true);
+        return make_sand_frame(0);
+    }};
+    DockScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        std::vector<petit::OcrHit> out;
+        auto add = [&](const char* txt, int x, int y) {
+            if (hit_in_roi(x, y, roi)) out.push_back({txt, {x - 24, y - 12, 48, 24}, 0.98});
+        };
+        if (in_phone) {
+            add("友呼", 412, 316);
+        } else if (in_friends) {
+            add("星空好友", 384, 46);
+            add("2小时前在线", 220, 210);
+            add("拜访星球", 1122, 434);
+        } else if (on_friend_planet) {
+            add("回家", 728, 48);
+            add("活动中心", 880, 48);
+        }
+        return out;
+    }};
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    petit::nav::UnstuckConfig cfg{};
+    cfg.enable_visit_unstuck = true;
+    cfg.cooldown_s = 0.0;
+    petit::nav::UnstuckState st{};
+
+    const auto res = petit::try_unstuck_recovery(ctx, nullptr, nullptr, cfg, st);
+    EXPECT_TRUE(res.attempted);
+    EXPECT_FALSE(res.recovered); // 滞留好友星球绝不假报脱卡成功
+}
+
+PETIT_TEST(CoastalLegacyEnableMenuUnstuckIgnoredAndNeverOpensSettings) {
+    // 1. 历史配置 JSON 残留 enable_menu_unstuck: true/false（甚至非法旧值）时，海钓与赶海均静默兼容不报错。
+    const std::string legacy_coastal_json = R"({
+        "max_catches": 12,
+        "patrol_minutes": 10,
+        "enable_menu_unstuck": true,
+        "enable_visit_unstuck": false
+    })";
+    const auto fish_cfg = petit::PatrolFishingConfig::from_json(legacy_coastal_json);
+    EXPECT_EQ(fish_cfg.max_catches, 12);
+    EXPECT_FALSE(fish_cfg.enable_visit_unstuck);
+
+    const auto validated = petit::parse_and_validate_patrol_fishing_config(
+        legacy_coastal_json, 55.0, "PetitCoastalFishing");
+    EXPECT_TRUE(validated.ok);
+    EXPECT_TRUE(validated.reject_code.empty());
+    EXPECT_EQ(validated.config.max_catches, 12);
+    EXPECT_FALSE(validated.config.enable_visit_unstuck);
+
+    const std::string legacy_pickup_json = R"({
+        "patrol_minutes": 8,
+        "enable_menu_unstuck": true,
+        "enable_visit_unstuck": false
+    })";
+    const auto pickup_cfg = petit::CoastalPickupConfig::from_json(legacy_pickup_json);
+    EXPECT_NEAR(pickup_cfg.patrol_minutes, 8.0, 1e-6);
+    EXPECT_FALSE(pickup_cfg.enable_visit_unstuck);
+
+    // 2. 即使处于主世界且未启用拜访脱卡，try_unstuck_recovery 必须零点击，绝不打开手机或设置页点击「脱离卡死」。
+    DockFakeClock clk;
+    DockMockTouch tb;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    DockScriptFrames frames{[](int) { return make_sand_frame(0); }};
+    DockScriptOcr ocr{[](const petit::Rect&) {
+        return std::vector<petit::OcrHit>{
+            {"设置", {200, 650, 40, 20}, 0.99},
+            {"脱离卡死", {500, 300, 80, 24}, 0.99},
+        };
+    }};
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    petit::nav::UnstuckConfig ucfg{};
+    ucfg.enable_visit_unstuck = validated.config.enable_visit_unstuck;
+    petit::nav::UnstuckState ust{};
+    const auto ur = petit::try_unstuck_recovery(ctx, nullptr, nullptr, ucfg, ust);
+    EXPECT_FALSE(ur.attempted);
+    EXPECT_FALSE(ur.recovered);
+    EXPECT_EQ(ur.tier_used, 0);
+    EXPECT_EQ(static_cast<int>(tb.clicks.size()), 0);
+}
+
+PETIT_TEST(DockUnstuckWaitsThrough10sBlackLoadingWithoutEarlyBreak) {
+    enum class Page {
+        Inland,
+        PhoneMenu,
+        YouhuFriends,
+        InteractPopup,
+        BlackLoadingToFriend,
+        FriendPlanet,
+        HomeConfirm,
+        HomeDock,
+    };
+
+    Page page = Page::Inland;
+    DockFakeClock clk;
+    DockMockTouch tb;
+    double depart_t = -1.0;
+    int phone_clicks_while_loading = 0;
+    int top_home_clicks = 0;
+    int move_drags_after_dock = 0;
+    int sea_steps = 0;
+    bool turned_parallel = false;
+
+    tb.on_click = [&](int x, int y) {
+        if (page == Page::Inland && std::abs(x - 62) <= 25 && std::abs(y - 34) <= 25) {
+            page = Page::PhoneMenu;
+        } else if (page == Page::PhoneMenu && std::abs(x - 412) <= 35 && std::abs(y - 316) <= 35) {
+            page = Page::YouhuFriends;
+        } else if (page == Page::YouhuFriends && std::abs(x - 1126) <= 70 && std::abs(y - 658) <= 35) {
+            page = Page::InteractPopup;
+        } else if (page == Page::InteractPopup && std::abs(x - 1122) <= 70 && std::abs(y - 434) <= 35) {
+            depart_t = clk.now_s();
+            page = Page::BlackLoadingToFriend;
+        } else if (page == Page::BlackLoadingToFriend && std::abs(x - 62) <= 25 && std::abs(y - 34) <= 25) {
+            ++phone_clicks_while_loading;
+        } else if (page == Page::FriendPlanet && std::abs(x - 728) <= 50 && std::abs(y - 48) <= 45) {
+            ++top_home_clicks;
+            page = Page::HomeConfirm;
+        } else if (page == Page::HomeConfirm && std::abs(x - 768) <= 80 && std::abs(y - 456) <= 45) {
+            page = Page::HomeDock;
+        }
+    };
+
+    tb.on_drag_end = [&](const RecordedDrag& d) {
+        if (page != Page::HomeDock) return;
+        if (d.contact == petit::VirtualJoystick::kMoveContact) {
+            ++move_drags_after_dock;
+            if (move_drags_after_dock > 6) ++sea_steps;
+        } else if (d.contact == petit::VirtualJoystick::kCameraContact && d.x1 - d.x0 < -50 && sea_steps > 0) {
+            turned_parallel = true;
+        }
+    };
+
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    petit::VirtualJoystick stick(guard, mapper, clk);
+
+    int sand_scroll = 0;
+    DockScriptFrames frames{[&](int) -> petit::Image {
+        // 模拟黑屏加载持续 10.5s（超过旧版 7s 反向早退线），之后才落地好友星球。
+        if (page == Page::BlackLoadingToFriend) {
+            if (depart_t > 0.0 && (clk.now_s() - depart_t) >= 10.5) {
+                page = Page::FriendPlanet;
+            } else {
+                petit::Image blk(1280, 720, 3);
+                blk.fill_bgr(5, 5, 5);
+                return blk;
+            }
+        }
+        if (page == Page::FriendPlanet) {
+            return make_friend_planet_hud_frame(/*with_home_door=*/true);
+        }
+        if (page == Page::HomeDock) {
+            if (turned_parallel) return make_ocean_side_frame(/*right_side=*/true);
+            if (sea_steps >= 2) return make_ocean_ahead_frame(0.55);
+            if (sea_steps == 1) return make_ocean_ahead_frame(0.22);
+            sand_scroll += 45;
+            return make_sand_frame(sand_scroll);
+        }
+        return make_sand_frame(0);
+    }};
+
+    DockScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        std::vector<petit::OcrHit> out;
+        auto add = [&](const char* txt, int x, int y) {
+            if (hit_in_roi(x, y, roi)) out.push_back({txt, {x - 24, y - 12, 48, 24}, 0.98});
+        };
+        if (page == Page::PhoneMenu) {
+            add("友呼", 412, 316);
+            add("奇物商城", 198, 240);
+        } else if (page == Page::YouhuFriends) {
+            add("星空好友", 384, 46);
+            add("3小时前在线", 220, 210);
+            add("互动", 1126, 658);
+        } else if (page == Page::InteractPopup) {
+            add("星空好友", 384, 46);
+            add("拜访星球", 1122, 434);
+        } else if (page == Page::FriendPlanet) {
+            add("回家", 728, 48);
+            add("活动中心", 880, 48);
+        } else if (page == Page::HomeConfirm) {
+            add("确认", 768, 456);
+        } else if (page == Page::HomeDock) {
+            add("活动中心", 880, 48);
+        }
+        return out;
+    }};
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    petit::nav::UnstuckConfig cfg{};
+    cfg.enable_visit_unstuck = true;
+    cfg.exit_dock_to_coast = true;
+    cfg.cooldown_s = 0.0;
+    petit::nav::UnstuckState st{};
+
+    const auto res = petit::try_unstuck_recovery(ctx, &stick, nullptr, cfg, st);
+    EXPECT_TRUE(res.attempted);
+    EXPECT_TRUE(res.recovered);
+    EXPECT_TRUE(res.exited_dock_to_coast);
+    EXPECT_EQ(phone_clicks_while_loading, 0);
+    EXPECT_EQ(top_home_clicks, 1);
+    EXPECT_TRUE(turned_parallel);
+}
+
+PETIT_TEST(DockUnstuckRejectsTimeoutAfterTopHomeWithoutDockExit) {
+    auto run_timeout_case = [](bool hang_on_modal) {
+        enum class Page { Inland, PhoneMenu, YouhuFriends, InteractPopup, FriendPlanet, HomeConfirm, HungAfterConfirm };
+        Page page = Page::Inland;
+        DockFakeClock clk;
+        DockMockTouch tb;
+        int drags_count = 0;
+
+        tb.on_click = [&](int x, int y) {
+            if (page == Page::Inland && std::abs(x - 62) <= 25 && std::abs(y - 34) <= 25) {
+                page = Page::PhoneMenu;
+            } else if (page == Page::PhoneMenu && std::abs(x - 412) <= 35 && std::abs(y - 316) <= 35) {
+                page = Page::YouhuFriends;
+            } else if (page == Page::YouhuFriends && std::abs(x - 1126) <= 70 && std::abs(y - 658) <= 35) {
+                page = Page::InteractPopup;
+            } else if (page == Page::InteractPopup && std::abs(x - 1122) <= 70 && std::abs(y - 434) <= 35) {
+                page = Page::FriendPlanet;
+            } else if (page == Page::FriendPlanet && std::abs(x - 728) <= 50 && std::abs(y - 48) <= 45) {
+                page = Page::HomeConfirm;
+            } else if (page == Page::HomeConfirm && std::abs(x - 768) <= 80 && std::abs(y - 456) <= 45) {
+                page = Page::HungAfterConfirm;
+            }
+        };
+        tb.on_drag_end = [&](const RecordedDrag&) { ++drags_count; };
+
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick stick(guard, mapper, clk);
+
+        DockScriptFrames frames{[&](int) -> petit::Image {
+            if (page == Page::FriendPlanet) {
+                return make_friend_planet_hud_frame(/*with_home_door=*/true);
+            }
+            if (page == Page::HungAfterConfirm) {
+                if (hang_on_modal) {
+                    // 模拟卡在暖米白居中确认弹窗（与原陆地帧 MAD >> 12）
+                    petit::Image dlg(1280, 720, 3);
+                    dlg.fill_bgr(25, 25, 25);
+                    dlg.fill_rect_bgr({352, 158, 576, 354}, 212, 234, 236);
+                    return dlg;
+                }
+                // 模拟卡在纯黑加载屏（与原陆地帧 MAD >> 12）
+                petit::Image blk(1280, 720, 3);
+                blk.fill_bgr(5, 5, 5);
+                return blk;
+            }
+            return make_sand_frame(0);
+        }};
+
+        DockScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            std::vector<petit::OcrHit> out;
+            auto add = [&](const char* txt, int x, int y) {
+                if (hit_in_roi(x, y, roi)) out.push_back({txt, {x - 24, y - 12, 48, 24}, 0.98});
+            };
+            if (page == Page::PhoneMenu) {
+                add("友呼", 412, 316);
+                add("奇物商城", 198, 240);
+            } else if (page == Page::YouhuFriends) {
+                add("星空好友", 384, 46);
+                add("2小时前在线", 220, 210);
+                add("互动", 1126, 658);
+            } else if (page == Page::InteractPopup) {
+                add("星空好友", 384, 46);
+                add("拜访星球", 1122, 434);
+            } else if (page == Page::FriendPlanet) {
+                add("回家", 728, 48);
+                add("活动中心", 880, 48);
+            } else if (page == Page::HomeConfirm) {
+                add("确认", 768, 456);
+            }
+            return out;
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::nav::UnstuckConfig cfg{};
+        cfg.enable_visit_unstuck = true;
+        cfg.exit_dock_to_coast = true;
+        cfg.cooldown_s = 0.0;
+        petit::nav::UnstuckState st{};
+
+        const auto res = petit::try_unstuck_recovery(ctx, &stick, nullptr, cfg, st);
+        EXPECT_TRUE(res.attempted);
+        EXPECT_FALSE(res.recovered);
+        EXPECT_FALSE(res.exited_dock_to_coast);
+        EXPECT_EQ(drags_count, 0); // 超时未实证返航，严禁盲跑出码头动作
+    };
+
+    run_timeout_case(/*hang_on_modal=*/false);
+    run_timeout_case(/*hang_on_modal=*/true);
+}
+
+PETIT_TEST(DockUnstuckClosesResidualYouhuPageOnAbort) {
+    enum class Page { MainWorld, PhoneMenu, YouhuAllOnline };
+    Page page = Page::MainWorld;
+    DockFakeClock clk;
+    DockMockTouch tb;
+    int close_x_clicks = 0;
+
+    tb.on_click = [&](int x, int y) {
+        if (page == Page::MainWorld && std::abs(x - 62) <= 25 && std::abs(y - 34) <= 25) {
+            page = Page::PhoneMenu;
+        } else if (page == Page::PhoneMenu && std::abs(x - 412) <= 35 && std::abs(y - 316) <= 35) {
+            page = Page::YouhuAllOnline;
+        } else if (page == Page::YouhuAllOnline && std::abs(x - 1212) <= 30 && std::abs(y - 54) <= 30) {
+            ++close_x_clicks;
+            page = Page::MainWorld;
+        }
+    };
+
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    DockScriptFrames frames{[&](int) -> petit::Image {
+        if (page == Page::YouhuAllOnline) {
+            // 绘制友呼右侧「星空好友」暖黄激活页签 (285..485, 24..72)
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(105, 55, 25);
+            img.fill_rect_bgr({288, 26, 192, 42}, 75, 195, 240);
+            return img;
+        }
+        return make_sand_frame(0);
+    }};
+    DockScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        std::vector<petit::OcrHit> out;
+        auto add = [&](const char* txt, int x, int y) {
+            if (hit_in_roi(x, y, roi)) out.push_back({txt, {x - 24, y - 12, 48, 24}, 0.98});
+        };
+        if (page == Page::PhoneMenu) {
+            add("友呼", 412, 316);
+            add("奇物商城", 198, 240);
+        } else if (page == Page::YouhuAllOnline) {
+            add("星空好友", 384, 46);
+            add("当前在线", 220, 210);
+        }
+        return out;
+    }};
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    petit::nav::UnstuckConfig cfg{};
+    cfg.enable_visit_unstuck = true;
+    cfg.cooldown_s = 0.0;
+    petit::nav::UnstuckState st{};
+
+    const auto res = petit::try_unstuck_recovery(ctx, nullptr, nullptr, cfg, st);
+    EXPECT_TRUE(res.attempted);
+    EXPECT_FALSE(res.recovered);
+    EXPECT_EQ(res.message, std::string("深度脱卡未能生效"));
+    EXPECT_EQ(close_x_clicks, 1);
+    EXPECT_TRUE(page == Page::MainWorld);
+}

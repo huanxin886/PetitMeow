@@ -2388,7 +2388,7 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
     if (const auto* v = obj.find("use_cached_map"); v && v->is_bool()) cfg.use_cached_map = v->as_bool();
     if (const auto* v = obj.find("island_id"); v && v->is_string()) cfg.island_id = v->as_string();
     if (const auto* v = obj.find("auto_nav_to_coast"); v && v->is_bool()) cfg.auto_nav_to_coast = v->as_bool();
-    if (const auto* v = obj.find("enable_menu_unstuck"); v && v->is_bool()) cfg.enable_menu_unstuck = v->as_bool();
+    // 历史配置可能残留 enable_menu_unstuck 字段，静默忽略且绝不再触发设置菜单脱卡。
     if (const auto* v = obj.find("enable_visit_unstuck"); v && v->is_bool()) cfg.enable_visit_unstuck = v->as_bool();
     if (const auto* v = obj.find("visit_star_code"); v && v->is_string()) cfg.visit_star_code = v->as_string();
     return cfg;
@@ -2531,7 +2531,7 @@ PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(std::strin
         !read_strict_bool("continuous_sprint", res.config.continuous_sprint) ||
         !read_strict_bool("use_cached_map", res.config.use_cached_map) ||
         !read_strict_bool("auto_nav_to_coast", res.config.auto_nav_to_coast) ||
-        !read_strict_bool("enable_menu_unstuck", res.config.enable_menu_unstuck) ||
+        // 历史配置残留的 enable_menu_unstuck 静默忽略，绝不因升级触发 strict parse error。
         !read_strict_bool("enable_visit_unstuck", res.config.enable_visit_unstuck)) {
         return reject(res.reject_code, res.reject_reason);
     }
