@@ -4,7 +4,8 @@
     "action": "Custom",
     "custom_action": "PetitAutoEat",
     "custom_action_param": {
-      "max_eat_attempts": 2
+      "max_eat_attempts": 2,
+      "food_bag_circuit_limit": 3
     },
     "timeout": 120000
   }
