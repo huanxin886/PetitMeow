@@ -118,7 +118,16 @@ private:
     double showcase_tpl_scale_ = 1.0;
 };
 
-// ---- 2. 自动拾取检测器 & 赶海物品分类（雪球屏蔽 + 黑白名单 + 签名缓存） ----
+// ---- 2. 自动拾取检测器 & 赶海物品分类（触发模式 + 细分开关 + 雪球屏蔽 + 黑白名单 + 签名缓存） ----
+enum class PickupTriggerMode {
+    Tap,         // 点按自动拾取（海滩珊瑚/贝壳等常规掉落，默认）
+    Hold,        // 长按自动拾取（花卉采集）
+    StepForward, // 向前一步自动拾取（砍树后拾取散落掉落物）
+};
+
+PickupTriggerMode parse_pickup_trigger_mode(std::string_view raw);
+const char* pickup_trigger_mode_to_string(PickupTriggerMode mode);
+
 enum class CoastalItemKind {
     Unknown,
     Shell,
@@ -137,9 +146,15 @@ struct PickupHit {
 };
 
 struct PickupFilterConfig {
-    bool block_snowball = true;
+    bool allow_pick = true;      // 常规拾取（拾取/采集/摇树/挖掘等）
+    bool allow_harvest = true;   // 成熟作物采摘（C++ 默认 true 兼容既有单测；pipeline/interface 默认 false 对齐电脑端）
+    bool allow_snowball = false; // 雪球拾取（默认关闭，防雪球塞满背包）
+    bool allow_open = false;     // 宝箱打开（精确匹配「打开」，不误匹配「打开冰箱」等复合词）
+    bool block_snowball = true;  // 向后兼容旧字段，与 allow_snowball 协同控制雪球开关
     std::vector<std::string> extra_whitelist;
     std::vector<std::string> extra_blacklist;
+
+    bool snowball_enabled() const noexcept { return allow_snowball || !block_snowball; }
 };
 
 std::vector<std::string> split_keyword_list(std::string_view raw);

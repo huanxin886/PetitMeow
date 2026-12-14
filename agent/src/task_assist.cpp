@@ -134,6 +134,35 @@ bool run_single_rhythm_session(TaskContext& ctx,
     return entered;
 }
 
+// #375 拾取触发模式执行器（tap 点按 / hold 长按采集花卉 / step_forward 向前一步砍树拾取）。
+bool execute_pickup_trigger(TaskContext& ctx, const Point& tap_pt, PickupTriggerMode mode) {
+    if (!ctx.touch || !ctx.clock || !ctx.mapper) return false;
+    constexpr double kPickupHoldS = 0.65;
+    constexpr double kStepForwardS = 0.22;
+    constexpr double kStepSettleS = 0.06;
+
+    if (mode == PickupTriggerMode::Hold) {
+        return detail::hold_click_action(ctx, tap_pt, kPickupHoldS);
+    }
+    if (mode == PickupTriggerMode::StepForward) {
+        const bool first_ok = detail::hold_click_action(ctx, tap_pt, kPickupHoldS);
+        if (!first_ok || ctx.should_stop()) {
+            return first_ok;
+        }
+        VirtualJoystick stick(*ctx.touch, *ctx.mapper, *ctx.clock);
+        (void)stick.step_move(-VirtualJoystick::kPi * 0.5, 1.0, kStepForwardS, /*release_after=*/true);
+        if (ctx.should_stop()) {
+            return true;
+        }
+        ctx.clock->sleep_s(kStepSettleS);
+        if (!ctx.should_stop()) {
+            (void)detail::hold_click_action(ctx, tap_pt, kPickupHoldS);
+        }
+        return true;
+    }
+    return ctx.touch->click(tap_pt.x, tap_pt.y);
+}
+
 } // namespace
 
 // ---- PetitExplorationAssist（#17 11 级优先级 + 保护期/冷却调度） ----
@@ -159,8 +188,34 @@ ExplorationAssistConfig ExplorationAssistConfig::from_json(std::string_view json
     gb("enable_crafting", cfg.enable_crafting);
     gb("enable_footprints", cfg.enable_footprints);
     gb("enable_encyclopedia", cfg.enable_encyclopedia);
-    gb("block_snowball", cfg.block_snowball);
+    gb("allow_pick", cfg.pickup_allow_pick);
+    gb("pickup_allow_pick", cfg.pickup_allow_pick);
+    gb("allow_harvest", cfg.pickup_allow_harvest);
+    gb("pickup_allow_harvest", cfg.pickup_allow_harvest);
+    gb("allow_open", cfg.pickup_allow_open);
+    gb("pickup_allow_open", cfg.pickup_allow_open);
+    // 雪球开关兼容：优先 allow_snowball / pickup_allow_snowball，向后兼容旧 block_snowball。
+    if (const auto* v = o.find("allow_snowball"); v && v->is_bool()) {
+        cfg.pickup_allow_snowball = v->as_bool();
+        cfg.block_snowball = !cfg.pickup_allow_snowball;
+    } else if (const auto* v2 = o.find("pickup_allow_snowball"); v2 && v2->is_bool()) {
+        cfg.pickup_allow_snowball = v2->as_bool();
+        cfg.block_snowball = !cfg.pickup_allow_snowball;
+    } else if (const auto* v3 = o.find("block_snowball"); v3 && v3->is_bool()) {
+        cfg.block_snowball = v3->as_bool();
+        cfg.pickup_allow_snowball = !cfg.block_snowball;
+    }
+    if (const auto* v = o.find("pickup_mode"); v && v->is_string()) {
+        cfg.pickup_mode = pickup_trigger_mode_to_string(parse_pickup_trigger_mode(v->as_string()));
+    } else if (const auto* v2 = o.find("mode"); v2 && v2->is_string()) {
+        cfg.pickup_mode = pickup_trigger_mode_to_string(parse_pickup_trigger_mode(v2->as_string()));
+    }
     gb("pause_on_choice", cfg.pause_on_choice);
+    gb("dialogue_skip_npc_menu", cfg.dialogue_skip_npc_menu);
+    gb("skip_npc_menu", cfg.dialogue_skip_npc_menu);
+    if (const auto* v = o.find("dialogue_choice_blacklist"); v && v->is_string()) {
+        cfg.dialogue_choice_blacklist = v->as_string();
+    }
     if (const auto* v = o.find("pickup_whitelist"); v && v->is_string()) cfg.pickup_whitelist = v->as_string();
     if (const auto* v = o.find("pickup_blacklist"); v && v->is_string()) cfg.pickup_blacklist = v->as_string();
     if (const auto* v = o.find("max_minutes"); v && v->is_number()) {
@@ -178,9 +233,17 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     }
 
     PickupFilterConfig pfilter{};
-    pfilter.block_snowball = cfg.block_snowball;
+    pfilter.allow_pick = cfg.pickup_allow_pick;
+    pfilter.allow_harvest = cfg.pickup_allow_harvest;
+    pfilter.allow_snowball = cfg.pickup_allow_snowball || !cfg.block_snowball;
+    pfilter.allow_open = cfg.pickup_allow_open;
+    pfilter.block_snowball = !pfilter.allow_snowball;
     pfilter.extra_whitelist = split_keyword_list(cfg.pickup_whitelist);
     pfilter.extra_blacklist = split_keyword_list(cfg.pickup_blacklist);
+    const PickupTriggerMode pickup_mode = parse_pickup_trigger_mode(cfg.pickup_mode);
+
+    const auto dialogue_choice_blacklist =
+        build_dialogue_choice_blacklist(cfg.dialogue_skip_npc_menu, cfg.dialogue_choice_blacklist);
 
     const double start_t = ctx.clock->now_s();
     const double deadline = (cfg.max_minutes > 0.0) ? (start_t + cfg.max_minutes * 60.0) : 1e18;
@@ -190,6 +253,10 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     double last_dlg_t = -1e9;
     double dlg_exit_t = -1e9;
     bool dlg_was_active = false;
+    DialogueReboundGuard dlg_rebound{};
+    std::vector<Rect> prev_choice_boxes;
+    int choice_empty_ocr_streak = 0;
+    std::string last_choice_blocked_kw;
     double last_eat_t = -1e9;
     double eat_cooldown_until = -1e9;
     double eat_guard_until = -1e9;
@@ -224,7 +291,8 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                                (cfg.max_minutes > 0.0
                                     ? ("上限 " + std::to_string(static_cast<int>(std::lround(cfg.max_minutes))) + " 分钟")
                                     : std::string("持续运行")) +
-                               "，屏蔽雪球=" + std::string(cfg.block_snowball ? "开" : "关") + "）");
+                               "，拾取模式=" + std::string(pickup_trigger_mode_to_string(pickup_mode)) +
+                               "，屏蔽雪球=" + std::string(pfilter.block_snowball ? "开" : "关") + "）");
     while (ctx.clock->now_s() < deadline && !ctx.should_stop()) {
         if (cfg.max_ticks > 0 && ticks >= cfg.max_ticks) break;
         ++ticks;
@@ -257,30 +325,97 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             }
         }
 
-        // 优先级 2：自动对话（激活时阻塞 3~11 项；退出后留 0.55s / 0.60s 保护期）。
+        // 优先级 2：自动对话（激活时阻塞 3~11 项；#333 关窗 150ms 防回弹 + #224/#300 敏感选项黑名单；退出后留 0.55s / 0.60s 保护期）。
         if (cfg.enable_dialogue && ctx.dialogue) {
             const auto dhit = ctx.dialogue->detect(fv, *ctx.mapper);
             const bool bubble_open = dhit.has_value() || DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
             if (bubble_open) {
                 dlg_was_active = true;
-                if (dhit.has_value()) {
+                dlg_rebound.on_bubble_visible(now);
+                const BubbleInkSignature dsig = DialogueDetector::compute_bubble_ink_signature(fv, *ctx.mapper);
+                if (!dhit.has_value()) {
+                    // 奶油气泡仍在且无 hit -> 三点等待波浪期间锁存当前文本签名，防切泪滴单帧空隙误点。
+                    if (ctx.dialogue->has_waiting_dots(fv, *ctx.mapper)) {
+                        dlg_rebound.on_waiting_dots(now, dsig);
+                    }
+                    prev_choice_boxes.clear();
+                    last_choice_blocked_kw.clear();
+                } else {
                     const double cd = (dhit->kind == DialogueKind::Typing) ? 0.30 : 0.48;
-                    if ((now - last_dlg_t) >= cd) {
-                        if (dhit->kind == DialogueKind::Choice) {
-                            if (!cfg.pause_on_choice) {
-                                const Point pt = dhit->box.center();
-                                (void)ctx.touch->click(pt.x, pt.y);
-                                ++res.dialogue_actions;
-                                last_dlg_t = now;
-                            } else if (now - last_choice_log_t >= 10.0) {
+                    if (dhit->kind == DialogueKind::Choice) {
+                        if (cfg.pause_on_choice) {
+                            prev_choice_boxes.clear();
+                            if (now - last_choice_log_t >= 10.0) {
                                 last_choice_log_t = now;
                                 detail::emit_warn(ctx, "检测到对话选项胶囊，暂停自动推进等待玩家选择");
                             }
-                        } else {
-                            const Point pt = ctx.mapper->point("dialogue_continue");
-                            (void)ctx.touch->click(pt.x, pt.y);
-                            ++res.dialogue_actions;
-                            last_dlg_t = now;
+                        } else if ((now - last_dlg_t) >= cd) {
+                            if (dlg_rebound.should_block_advance(DialogueKind::Choice, now, dsig)) {
+                                ++res.dialogue_rebound_blocked;
+                            } else {
+                                const auto& boxes = dhit->choice_boxes;
+                                // 选项胶囊先确认两帧位置稳定后再做黑名单 OCR 与点击，避免滑入动画中途误选。
+                                const bool settled =
+                                    boxes.empty() || dialogue_choice_boxes_settled(prev_choice_boxes, boxes);
+                                if (!settled) {
+                                    prev_choice_boxes = boxes;
+                                    choice_empty_ocr_streak = 0;
+                                } else {
+                                    std::optional<std::string> blocked_kw;
+                                    bool wait_choice_text = false;
+                                    if (!dialogue_choice_blacklist.empty() && ctx.ocr != nullptr) {
+                                        const Rect mroi = dialogue_choice_menu_roi(
+                                            boxes, ctx.mapper->roi("dialogue_choice"), fv.width(), fv.height());
+                                        const auto ocr_hits = detail::ocr_roi(ctx, fv, mroi);
+                                        std::vector<std::string> texts;
+                                        texts.reserve(ocr_hits.size());
+                                        for (const auto& h : ocr_hits) {
+                                            if (!h.text.empty()) texts.push_back(h.text);
+                                        }
+                                        if (texts.empty() && choice_empty_ocr_streak < 1) {
+                                            ++choice_empty_ocr_streak;
+                                            wait_choice_text = true;
+                                        } else {
+                                            choice_empty_ocr_streak = 0;
+                                            blocked_kw = match_dialogue_choice_blacklist(texts, dialogue_choice_blacklist);
+                                        }
+                                    }
+                                    if (wait_choice_text) {
+                                        // 选项文字淡入首帧为空，等待下一拍确认后再判黑名单。
+                                    } else if (blocked_kw.has_value()) {
+                                        ++res.dialogue_choice_blocked;
+                                        if (last_choice_blocked_kw != *blocked_kw || (now - last_choice_log_t) >= 10.0) {
+                                            last_choice_blocked_kw = *blocked_kw;
+                                            last_choice_log_t = now;
+                                            detail::emit_warn(ctx, "检测到敏感/功能对话选项（命中「" + *blocked_kw +
+                                                                       "」），已暂停自动选择等待手动操作");
+                                        }
+                                    } else {
+                                        const Point pt = dhit->box.center();
+                                        (void)ctx.touch->click(pt.x, pt.y);
+                                        dlg_rebound.on_advanced(DialogueKind::Choice, ctx.clock->now_s(), dsig);
+                                        ++res.dialogue_actions;
+                                        last_dlg_t = ctx.clock->now_s();
+                                        prev_choice_boxes.clear();
+                                        choice_empty_ocr_streak = 0;
+                                        last_choice_blocked_kw.clear();
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        prev_choice_boxes.clear();
+                        last_choice_blocked_kw.clear();
+                        if ((now - last_dlg_t) >= cd) {
+                            if (dlg_rebound.should_block_advance(dhit->kind, now, dsig)) {
+                                ++res.dialogue_rebound_blocked;
+                            } else {
+                                const Point pt = ctx.mapper->point("dialogue_continue");
+                                (void)ctx.touch->click(pt.x, pt.y);
+                                dlg_rebound.on_advanced(dhit->kind, ctx.clock->now_s(), dsig);
+                                ++res.dialogue_actions;
+                                last_dlg_t = ctx.clock->now_s();
+                            }
                         }
                     }
                 }
@@ -290,33 +425,64 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             if (dlg_was_active) {
                 dlg_was_active = false;
                 dlg_exit_t = now;
+                prev_choice_boxes.clear();
+                last_choice_blocked_kw.clear();
             }
+            dlg_rebound.on_bubble_absent(now);
         }
 
         const bool in_dlg_action_guard = (now - dlg_exit_t) < 0.55;
         const bool in_dlg_eat_guard = (now - dlg_exit_t) < 0.60;
 
-        // 优先级 3：自动吃食（已验效 4.2s+2.4s 护栏；动作后摇吞按前 3 次
-        // 仅 1.0s 短重试且不阻塞工具，第 4 次 4.2s，>=5 次退避 8.0s；空闲预检防吞食）。
+        // 优先级 3：自动吃食（#545/#582 便携餐食包误开保护：第 2 次误开延长冷却至 4.2s，连续 3 次熔断，
+        // 严格仅由真实 EatOutcome::AteRestored 连续 2 次恢复体力重置误开计数，杜绝短时吐司消退或空闲轮询击穿熔断；
+        // 兼容移动端挥斧期间快捷食物槽动态隐藏）。
         auto lazy_eat_check = [&]() {
             if (!cfg.enable_auto_eat || !ctx.food || in_dlg_eat_guard) return;
+            auto& backoff = ctx.food->bag_backoff();
+            if (backoff.paused()) {
+                res.food_bag_circuit_broken = true;
+                return;
+            }
             if (now < eat_cooldown_until) return;
             const auto fst = ctx.food->inspect(fv, *ctx.mapper);
             if (!fst.hunger_zero && !fst.low_stamina_toast) {
                 eat_no_gain_streak = 0;
                 return;
             }
+            // 挥斧/挥工具短暂隐藏快捷食物槽期间不盲点、不累加无提升计数、不误报食物耗尽。
+            if (fst.low_stamina_toast && !fst.food_slot_visible) {
+                return;
+            }
             // 使用工具/抛竿或打开地图/来电/好友总结/对话/菜单时直接跳过，既不盲点也不累加无提升计数。
             if (!is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true)) return;
+            const int prev_openings = backoff.openings();
             bool pre_blocked = false;
             const auto er = run_safe_eat_guarded(ctx, AutoEatConfig{}, false, 1.2, 0.12, &pre_blocked);
-            if (pre_blocked) return;
+            if (pre_blocked || er.slot_hidden_deferred) return;
             last_eat_t = ctx.clock->now_s();
+            if (er.food_bag_misopened) {
+                ++res.food_bag_misopens;
+            }
+            if (er.food_bag_circuit_broken || backoff.paused()) {
+                res.food_bag_circuit_broken = true;
+                eat_cooldown_until = last_eat_t + 8.00;
+                return;
+            }
             if (er.outcome == EatOutcome::AteRestored) {
                 ++res.eat_actions;
                 eat_no_gain_streak = 0;
                 eat_guard_until = last_eat_t + 2.40;
                 eat_cooldown_until = last_eat_t + 4.20;
+                if (prev_openings > 0 && backoff.openings() == 0) {
+                    detail::emit_info(ctx, "探索伴随连续 2 次成功恢复体力，已重置便携餐食包误开计数");
+                }
+            } else if (er.food_bag_misopened) {
+                // 探索伴随模式：第 1 次误开 1.0s 短冷却，第 2 次误开延长冷却至 4.2s。
+                ++eat_no_gain_streak;
+                const double bag_delay = (backoff.openings() <= 1) ? 1.00 : 4.20;
+                eat_cooldown_until = last_eat_t + bag_delay;
+                eat_guard_until = last_eat_t + 1.00;
             } else if (er.attempts > 0) {
                 ++eat_no_gain_streak;
                 if (eat_no_gain_streak < 4) {
@@ -350,8 +516,10 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             }
         }
 
-        // 优先级 5：自动拾取/采集（对应 PC 自动按 F：冷却 0.24s + 裸「拾取」模板 + 炭棕胶囊局部 OCR + 签名缓存）。
-        if (cfg.enable_pickup && !in_dlg_action_guard && (now - last_pickup_t) >= 0.24) {
+        // 优先级 5：自动拾取/采集（#375 tap/hold/step_forward + #251 细分开关/黑白名单 + 吃食/对话互斥冷却）。
+        const double pickup_cd = (pickup_mode == PickupTriggerMode::Tap) ? 0.24 : 0.30;
+        if (cfg.enable_pickup && !in_dlg_action_guard && !in_eat_guard &&
+            (now - last_pickup_t) >= pickup_cd) {
             const bool has_pickup_tpl = (ctx.vision && ctx.vision->pickup.has_template());
             std::optional<PickupHit> ph;
             if (has_pickup_tpl) {
@@ -361,7 +529,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 if (ctx.vision->pickup.is_signature_rejected(ph->signature_36x10.view(), now)) {
                     ++res.pickups_rejected;
                 } else {
-                    bool allow = true;
+                    bool allow = is_pickup_text_allowed("拾取", pfilter);
                     std::string matched_label = "拾取";
                     if (ph->has_trailing_text || ctx.ocr != nullptr) {
                         const auto hits = detail::ocr_roi(ctx, fv, ph->pill_box);
@@ -374,24 +542,25 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                                     break;
                                 }
                             }
-                        } else if (ph->has_trailing_text && cfg.block_snowball) {
+                        } else if (ph->has_trailing_text && !pfilter.snowball_enabled()) {
                             // 零 OCR 检测到拖尾长词（如「拾取雪球」）时默认谨慎跳过。
                             allow = false;
                         }
                     }
                     if (allow) {
-                        (void)ctx.touch->click(ph->click_pt.x, ph->click_pt.y);
+                        (void)execute_pickup_trigger(ctx, ph->click_pt, pickup_mode);
                         ++res.pickups;
-                        last_pickup_t = now;
-                        detail::emit_ok(ctx, "自动拾取/采集：「" + matched_label + "」（累计 " +
-                                                 std::to_string(res.pickups) + "）");
+                        last_pickup_t = ctx.clock->now_s();
+                        detail::emit_ok(ctx, "自动拾取/采集：「" + matched_label + "」（" +
+                                                 std::string(pickup_trigger_mode_to_string(pickup_mode)) +
+                                                 "，累计 " + std::to_string(res.pickups) + "）");
                     } else {
                         ctx.vision->pickup.remember_rejected(ph->signature_36x10, now);
                         ++res.pickups_rejected;
                     }
                 }
             } else if (ctx.ocr != nullptr && has_pickup_tpl) {
-                // 模板未命中时不再屏蔽 OCR：仅对检出的炭棕交互胶囊做局部 OCR，覆盖「采摘/摇树/挖掘」等词。
+                // 模板未命中时不再屏蔽 OCR：仅对检出的炭棕交互胶囊做局部 OCR，覆盖「采摘/摇树/挖掘/打开」等词。
                 const auto pills = PickupDetector::detect_dark_interact_pills(fv, *ctx.mapper);
                 for (const Rect& pill : pills) {
                     const Image sig = PickupDetector::compute_pill_signature(fv, pill);
@@ -408,11 +577,12 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                     }
                     if (allowed_label.has_value()) {
                         const Point pt = pill.center();
-                        (void)ctx.touch->click(pt.x, pt.y);
+                        (void)execute_pickup_trigger(ctx, pt, pickup_mode);
                         ++res.pickups;
-                        last_pickup_t = now;
-                        detail::emit_ok(ctx, "自动拾取/采集：「" + *allowed_label + "」（累计 " +
-                                                 std::to_string(res.pickups) + "）");
+                        last_pickup_t = ctx.clock->now_s();
+                        detail::emit_ok(ctx, "自动拾取/采集：「" + *allowed_label + "」（" +
+                                                 std::string(pickup_trigger_mode_to_string(pickup_mode)) +
+                                                 "，累计 " + std::to_string(res.pickups) + "）");
                         break;
                     }
                     // 非安全词（NPC/坐下/收回/拾取雪球等）写入短期签名缓存，避免重复 OCR 或误触。
@@ -424,14 +594,16 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 const auto hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("pickup_prompt"));
                 for (const auto& h : hits) {
                     if (is_pickup_text_allowed(h.text, pfilter)) {
-                        detail::click_hit_or(ctx, h, ctx.mapper->point("interact_button"));
+                        const Point tap_pt = !h.box.empty() ? h.box.center() : ctx.mapper->point("interact_button");
+                        (void)execute_pickup_trigger(ctx, tap_pt, pickup_mode);
                         ++res.pickups;
-                        last_pickup_t = now;
-                        detail::emit_ok(ctx, "自动拾取/采集：「" + h.text + "」（累计 " +
-                                                 std::to_string(res.pickups) + "）");
+                        last_pickup_t = ctx.clock->now_s();
+                        detail::emit_ok(ctx, "自动拾取/采集：「" + h.text + "」（" +
+                                                 std::string(pickup_trigger_mode_to_string(pickup_mode)) +
+                                                 "，累计 " + std::to_string(res.pickups) + "）");
                         break;
                     }
-                    if (cfg.block_snowball && h.text.find("雪球") != std::string::npos) {
+                    if (pfilter.block_snowball && h.text.find("雪球") != std::string::npos) {
                         ++res.pickups_rejected;
                     }
                 }
@@ -709,7 +881,21 @@ AutoPickupConfig AutoPickupConfig::from_json(std::string_view json_text) {
     auto parsed = parse_json(json_text);
     if (!parsed.ok() || !parsed.value.is_object()) return cfg;
     const auto& o = parsed.value;
-    if (const auto* v = o.find("block_snowball"); v && v->is_bool()) cfg.block_snowball = v->as_bool();
+    if (const auto* v = o.find("pickup_mode"); v && v->is_string()) {
+        cfg.pickup_mode = pickup_trigger_mode_to_string(parse_pickup_trigger_mode(v->as_string()));
+    } else if (const auto* v2 = o.find("mode"); v2 && v2->is_string()) {
+        cfg.pickup_mode = pickup_trigger_mode_to_string(parse_pickup_trigger_mode(v2->as_string()));
+    }
+    if (const auto* v = o.find("allow_pick"); v && v->is_bool()) cfg.allow_pick = v->as_bool();
+    if (const auto* v = o.find("allow_harvest"); v && v->is_bool()) cfg.allow_harvest = v->as_bool();
+    if (const auto* v = o.find("allow_open"); v && v->is_bool()) cfg.allow_open = v->as_bool();
+    if (const auto* v = o.find("allow_snowball"); v && v->is_bool()) {
+        cfg.allow_snowball = v->as_bool();
+        cfg.block_snowball = !cfg.allow_snowball;
+    } else if (const auto* v2 = o.find("block_snowball"); v2 && v2->is_bool()) {
+        cfg.block_snowball = v2->as_bool();
+        cfg.allow_snowball = !cfg.block_snowball;
+    }
     if (const auto* v = o.find("whitelist"); v && v->is_string()) cfg.whitelist = v->as_string();
     if (const auto* v = o.find("blacklist"); v && v->is_string()) cfg.blacklist = v->as_string();
     if (const auto* v = o.find("max_minutes"); v && v->is_number()) {
@@ -723,7 +909,12 @@ ExplorationAssistResult run_auto_pickup(TaskContext& ctx, const AutoPickupConfig
     e.enable_rhythm = e.enable_dialogue = e.enable_auto_eat = e.enable_auto_reel = false;
     e.enable_auto_jump = e.enable_tongs = e.enable_bug_catch = e.enable_cooking = false;
     e.enable_pickup = true;
-    e.block_snowball = cfg.block_snowball;
+    e.pickup_mode = cfg.pickup_mode;
+    e.pickup_allow_pick = cfg.allow_pick;
+    e.pickup_allow_harvest = cfg.allow_harvest;
+    e.pickup_allow_snowball = cfg.allow_snowball || !cfg.block_snowball;
+    e.pickup_allow_open = cfg.allow_open;
+    e.block_snowball = !e.pickup_allow_snowball;
     e.pickup_whitelist = cfg.whitelist;
     e.pickup_blacklist = cfg.blacklist;
     e.max_minutes = cfg.max_minutes;

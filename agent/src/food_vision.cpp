@@ -168,6 +168,73 @@ bool is_overeat_cancel_text(std::string_view text) {
     return false;
 }
 
+bool FoodBagBackoff::record_opening() noexcept {
+    ++openings_;
+    recovered_streak_ = 0;
+    if (openings_ >= limit_ && !tripped_reported_) {
+        tripped_reported_ = true;
+        return true;
+    }
+    return false;
+}
+
+bool FoodBagBackoff::observe_recovery(bool recovered) noexcept {
+    if (!recovered) {
+        recovered_streak_ = 0;
+        return false;
+    }
+    if (openings_ <= 0) {
+        recovered_streak_ = 0;
+        return false;
+    }
+    ++recovered_streak_;
+    if (recovered_streak_ >= kResetRecoveredPolls) {
+        reset();
+        return true;
+    }
+    return false;
+}
+
+void FoodBagBackoff::reset() noexcept {
+    openings_ = 0;
+    recovered_streak_ = 0;
+    tripped_reported_ = false;
+}
+
+void FoodBagGuard::begin_close_sequence() noexcept {
+    // 仅重置单次关窗序列的尝试配额与节流时钟，保留 opening_credited_ 确保单轮最多计 1 次误开。
+    close_attempts_ = 0;
+    next_retry_at_s_ = -1e9;
+}
+
+bool FoodBagGuard::should_attempt_close(bool bag_visible, double now_s) noexcept {
+    if (!bag_visible) {
+        return false;
+    }
+    saw_bag_ = true;
+    if (close_attempts_ >= kMaxCloseAttempts || now_s < next_retry_at_s_) {
+        return false;
+    }
+    ++close_attempts_;
+    next_retry_at_s_ = now_s + kCloseRetryGapS;
+    return true;
+}
+
+bool FoodBagGuard::consume_opening_credit() noexcept {
+    if (opening_credited_) {
+        return false;
+    }
+    opening_credited_ = true;
+    return true;
+}
+
+void FoodBagGuard::reset() noexcept {
+    close_attempts_ = 0;
+    next_retry_at_s_ = -1e9;
+    saw_bag_ = false;
+    opening_credited_ = false;
+}
+
 Result<bool> FoodVision::load_from_resolver(const ResourceResolver& resolver) {
     // 严禁加载 exploration/food_z_key.png（含 PC [Z] 键帽，移动端不存在）。
     bool loaded_any = false;
@@ -198,6 +265,42 @@ Result<bool> FoodVision::load_from_resolver(const ResourceResolver& resolver) {
         no_stamina_tpl_scale_ = resolver.resolve_image_scale_factor("exploration/food_no_stamina.png");
         loaded_any = true;
     }
+    if (const auto p = resolver.resolve_image("exploration/food_bag_tab.png"); p.has_value()) {
+        auto img = load_png_file(*p);
+        if (!img.ok()) {
+            return Result<bool>::failure("加载 food_bag_tab.png 失败: " + img.error);
+        }
+        set_food_bag_tab_template(img.value);
+        bag_tab_tpl_scale_ = resolver.resolve_image_scale_factor("exploration/food_bag_tab.png");
+        loaded_any = true;
+    }
+    if (const auto p = resolver.resolve_image("exploration/food_bag_slot.png"); p.has_value()) {
+        auto img = load_png_file(*p);
+        if (!img.ok()) {
+            return Result<bool>::failure("加载 food_bag_slot.png 失败: " + img.error);
+        }
+        set_food_bag_slot_template(img.value);
+        bag_slot_tpl_scale_ = resolver.resolve_image_scale_factor("exploration/food_bag_slot.png");
+        loaded_any = true;
+    }
+    if (const auto p = resolver.resolve_image("exploration/food_bag_remove.png"); p.has_value()) {
+        auto img = load_png_file(*p);
+        if (!img.ok()) {
+            return Result<bool>::failure("加载 food_bag_remove.png 失败: " + img.error);
+        }
+        set_food_bag_remove_template(img.value);
+        bag_remove_tpl_scale_ = resolver.resolve_image_scale_factor("exploration/food_bag_remove.png");
+        loaded_any = true;
+    }
+    if (const auto p = resolver.resolve_image("exploration/food_portable_entry.png"); p.has_value()) {
+        auto img = load_png_file(*p);
+        if (!img.ok()) {
+            return Result<bool>::failure("加载 food_portable_entry.png 失败: " + img.error);
+        }
+        set_food_portable_entry_template(img.value);
+        portable_entry_tpl_scale_ = resolver.resolve_image_scale_factor("exploration/food_portable_entry.png");
+        loaded_any = true;
+    }
     return Result<bool>::success(loaded_any);
 }
 
@@ -214,6 +317,26 @@ void FoodVision::set_empty_slot_template(const Image& image) {
 void FoodVision::set_no_stamina_template(const Image& image) {
     no_stamina_gray_ = to_gray8(image.view());
     no_stamina_tpl_scale_ = 1.0;
+}
+
+void FoodVision::set_food_bag_tab_template(const Image& image) {
+    bag_tab_gray_ = to_gray8(image.view());
+    bag_tab_tpl_scale_ = 1.0;
+}
+
+void FoodVision::set_food_bag_slot_template(const Image& image) {
+    bag_slot_gray_ = to_gray8(image.view());
+    bag_slot_tpl_scale_ = 1.0;
+}
+
+void FoodVision::set_food_bag_remove_template(const Image& image) {
+    bag_remove_gray_ = to_gray8(image.view());
+    bag_remove_tpl_scale_ = 1.0;
+}
+
+void FoodVision::set_food_portable_entry_template(const Image& image) {
+    portable_entry_gray_ = to_gray8(image.view());
+    portable_entry_tpl_scale_ = 1.0;
 }
 
 Image FoodVision::scaled_template(const Image& base_gray, double ui_scale) {
@@ -404,9 +527,238 @@ double FoodVision::match_empty_slot(const ImageView& frame, const CoordMapper& m
     return (res.valid && std::isfinite(res.score) && res.score <= 1.01) ? std::max(0.0, res.score) : 0.0;
 }
 
+FoodBagHit FoodVision::detect_food_bag_open(const ImageView& frame, const CoordMapper& mapper) const {
+    FoodBagHit hit{};
+    if (frame.empty() || frame.channels() < 3 || bag_tab_gray_.empty()) {
+        return hit;
+    }
+
+    const int fw = frame.width();
+    const int fh = frame.height();
+    const double s = std::max(0.25, mapper.scale());
+    hit.close_pt = mapper.point("close_button");
+    hit.portable_entry_pt = mapper.map_point({Anchor::BottomLeft, 68.0, -74.0});
+
+    auto match_in_roi = [&](const Image& base_tpl, double tpl_scale, const RoiSpec& spec,
+                            Rect* out_match_rect = nullptr) -> double {
+        if (base_tpl.empty()) {
+            return 0.0;
+        }
+        const Rect roi = mapper.map_roi(spec).clamped(fw, fh);
+        if (roi.empty()) {
+            return 0.0;
+        }
+        const Image tpl = scaled_template(base_tpl, s * tpl_scale);
+        if (tpl.empty() || roi.w < tpl.width() || roi.h < tpl.height()) {
+            return 0.0;
+        }
+        const Image crop_gray = to_gray8(frame.subview(roi));
+        const MatchResult res = match_template_best(crop_gray.view(), tpl.view(), MatchMethod::CCoeffNormed);
+        if (!res.valid || !std::isfinite(res.score) || res.score > 1.01) {
+            return 0.0;
+        }
+        if (out_match_rect != nullptr) {
+            *out_match_rect = {roi.x + res.location.x, roi.y + res.location.y, tpl.width(), tpl.height()};
+        }
+        return std::max(0.0, res.score);
+    };
+
+    // 1. 必选锚点：右侧消耗品页签选中图标（1280x720 位于 [1186,166,56,56]）。
+    static constexpr RoiSpec kBagTabRoi{Anchor::TopRight, -130.0, 140.0, 120.0, 130.0};
+    hit.tab_score = match_in_roi(bag_tab_gray_, bag_tab_tpl_scale_, kBagTabRoi);
+    if (hit.tab_score < kFoodBagCcThreshold) {
+        return hit;
+    }
+
+    // 2. 便携餐食包左下 3 格餐食槽与橙色移除钮（严格区别于普通背包）。
+    static constexpr RoiSpec kBagSlotRoi{Anchor::BottomLeft, 90.0, -200.0, 320.0, 150.0};
+    static constexpr RoiSpec kBagRemoveRoi{Anchor::BottomLeft, 110.0, -205.0, 290.0, 135.0};
+    hit.slot_score = match_in_roi(bag_slot_gray_, bag_slot_tpl_scale_, kBagSlotRoi);
+
+    Rect remove_rect{};
+    hit.remove_score = match_in_roi(bag_remove_gray_, bag_remove_tpl_scale_, kBagRemoveRoi, &remove_rect);
+    if (hit.remove_score >= kFoodBagCcThreshold && !remove_rect.empty()) {
+        const Rect clamped = remove_rect.clamped(fw, fh);
+        if (!clamped.empty()) {
+            const ImageView badge = frame.subview(clamped);
+            const int sc = badge.channels();
+            int orange_cnt = 0;
+            const int total = badge.width() * badge.height();
+            for (int y = 0; y < badge.height(); ++y) {
+                const std::uint8_t* row = badge.row(y);
+                for (int x = 0; x < badge.width(); ++x) {
+                    const std::uint8_t* p = row + x * sc;
+                    std::uint8_t hv = 0, sv = 0, vv = 0;
+                    bgr_to_hsv_pixel(p[0], p[1], p[2], hv, sv, vv);
+                    if (hv >= 3 && hv <= 26 && sv >= 115 && vv >= 160) {
+                        ++orange_cnt;
+                    }
+                }
+            }
+            if (total > 0) {
+                hit.remove_orange_ratio = static_cast<double>(orange_cnt) / static_cast<double>(total);
+            }
+        }
+    }
+
+    const bool slot_ok = (hit.slot_score >= kFoodBagCcThreshold);
+    const bool remove_ok = (hit.remove_score >= kFoodBagCcThreshold &&
+                            hit.remove_orange_ratio >= kFoodBagRemoveOrangeMinRatio);
+    if (slot_ok || remove_ok) {
+        hit.kind = FoodBagKind::PortableFoodBag;
+        return hit;
+    }
+
+    // 3. 普通背包兜底识别：右侧消耗品页签 + 左下 (68,646)「便携餐食包」圆钮入口。
+    static constexpr RoiSpec kPortableEntryRoi{Anchor::BottomLeft, 15.0, -130.0, 120.0, 115.0};
+    hit.portable_entry_score = match_in_roi(portable_entry_gray_, portable_entry_tpl_scale_, kPortableEntryRoi);
+    if (hit.portable_entry_score >= kFoodBagCcThreshold) {
+        hit.kind = FoodBagKind::RegularBagWithPortableEntry;
+    }
+    return hit;
+}
+
+bool FoodVision::is_quick_food_slot_visible(const ImageView& frame, const CoordMapper& mapper) const {
+    if (frame.empty() || frame.channels() < 3) {
+        return false;
+    }
+    if (detect_food_bag_open(frame, mapper).is_any_bag_open()) {
+        return false;
+    }
+    if (match_hunger_zero(frame, mapper) >= kZeroMaskCcThreshold) {
+        return true;
+    }
+    if (!empty_gray_.empty() && match_empty_slot(frame, mapper) >= kEmptySlotGrayCcThreshold) {
+        return true;
+    }
+
+    // 移动端实机标定（45 帧正负全覆盖）：快捷食物槽可见时为半透明暗圆形底盘（r≈34px），
+    // 挥斧/精准种植/自动淡出隐藏期该位置露出 3D 场景，无暗盘轮廓。
+    const Rect slot_roi = mapper.bottom_anchored_roi("food_slot", 0).clamped(frame.width(), frame.height());
+    if (slot_roi.w < 16 || slot_roi.h < 16) {
+        return false;
+    }
+    const double s = std::max(0.25, mapper.scale());
+    const double cx = static_cast<double>(slot_roi.x) + static_cast<double>(slot_roi.w) * 0.5;
+    const double cy = static_cast<double>(slot_roi.y) + static_cast<double>(slot_roi.h) * 0.5;
+    const double r_disc = 34.0 * s;
+    const double r_in_lo = 26.0 * s;
+    const double r_in_hi = 34.0 * s;
+    const double r_out_lo = 39.0 * s;
+    const double r_out_hi = 46.0 * s;
+
+    const int x0 = std::max(0, static_cast<int>(std::floor(cx - r_out_hi)));
+    const int x1 = std::min(frame.width() - 1, static_cast<int>(std::ceil(cx + r_out_hi)));
+    const int y0 = std::max(0, static_cast<int>(std::floor(cy - r_out_hi)));
+    const int y1 = std::min(frame.height() - 1, static_cast<int>(std::ceil(cy + r_out_hi)));
+    if (x1 <= x0 || y1 <= y0) {
+        return false;
+    }
+
+    constexpr int kSectors = 16;
+    constexpr double kPi = 3.14159265358979323846;
+    double in_luma_sum[kSectors]{};
+    double out_luma_sum[kSectors]{};
+    double in_bgr_sum[kSectors][3]{};
+    double out_bgr_sum[kSectors][3]{};
+    int in_cnt[kSectors]{};
+    int out_cnt[kSectors]{};
+    int disc_total = 0;
+    int disc_dark = 0;
+    double ring_in_total = 0.0;
+    double ring_out_total = 0.0;
+    int ring_in_n = 0;
+    int ring_out_n = 0;
+
+    const int sc = frame.channels();
+    for (int y = y0; y <= y1; ++y) {
+        const double dy = static_cast<double>(y) - cy;
+        const std::uint8_t* row = frame.row(y);
+        for (int x = x0; x <= x1; ++x) {
+            const double dx = static_cast<double>(x) - cx;
+            const double d = std::hypot(dx, dy);
+            if (d > r_out_hi) {
+                continue;
+            }
+            const std::uint8_t* p = row + x * sc;
+            const double luma = 0.114 * static_cast<double>(p[0]) +
+                                0.587 * static_cast<double>(p[1]) +
+                                0.299 * static_cast<double>(p[2]);
+            if (d <= r_disc) {
+                ++disc_total;
+                if (luma < 115.0) {
+                    ++disc_dark;
+                }
+            }
+            const bool is_in = (d >= r_in_lo && d <= r_in_hi);
+            const bool is_out = (d >= r_out_lo && d <= r_out_hi);
+            if (!is_in && !is_out) {
+                continue;
+            }
+            const double ang = std::atan2(dy, dx); // [-pi, pi]
+            int sec = static_cast<int>(std::floor((ang + kPi) / (2.0 * kPi) * kSectors));
+            sec = std::clamp(sec, 0, kSectors - 1);
+            if (is_in) {
+                in_luma_sum[sec] += luma;
+                in_bgr_sum[sec][0] += static_cast<double>(p[0]);
+                in_bgr_sum[sec][1] += static_cast<double>(p[1]);
+                in_bgr_sum[sec][2] += static_cast<double>(p[2]);
+                ++in_cnt[sec];
+                ring_in_total += luma;
+                ++ring_in_n;
+            } else {
+                out_luma_sum[sec] += luma;
+                out_bgr_sum[sec][0] += static_cast<double>(p[0]);
+                out_bgr_sum[sec][1] += static_cast<double>(p[1]);
+                out_bgr_sum[sec][2] += static_cast<double>(p[2]);
+                ++out_cnt[sec];
+                ring_out_total += luma;
+                ++ring_out_n;
+            }
+        }
+    }
+    if (disc_total <= 0 || ring_in_n <= 0 || ring_out_n <= 0) {
+        return false;
+    }
+
+    int darker_sec = 0;
+    int color_diff_sec = 0;
+    for (int k = 0; k < kSectors; ++k) {
+        if (in_cnt[k] <= 0 || out_cnt[k] <= 0) {
+            continue;
+        }
+        const double inv_i = 1.0 / static_cast<double>(in_cnt[k]);
+        const double inv_o = 1.0 / static_cast<double>(out_cnt[k]);
+        const double li = in_luma_sum[k] * inv_i;
+        const double lo = out_luma_sum[k] * inv_o;
+        if ((lo - li) >= 6.0) {
+            ++darker_sec;
+        }
+        const double db = std::abs(in_bgr_sum[k][0] * inv_i - out_bgr_sum[k][0] * inv_o);
+        const double dg = std::abs(in_bgr_sum[k][1] * inv_i - out_bgr_sum[k][1] * inv_o);
+        const double dr = std::abs(in_bgr_sum[k][2] * inv_i - out_bgr_sum[k][2] * inv_o);
+        if (std::max({db, dg, dr}) >= 35.0) {
+            ++color_diff_sec;
+        }
+    }
+
+    const double dark_in_ratio = static_cast<double>(disc_dark) / static_cast<double>(disc_total);
+    const double ring_diff = (ring_out_total / static_cast<double>(ring_out_n)) -
+                             (ring_in_total / static_cast<double>(ring_in_n));
+    const bool dark_disc_visible = (darker_sec >= 8 && ring_diff >= 10.0 && dark_in_ratio >= 0.65);
+    const bool bright_icon_visible = (color_diff_sec >= 12);
+    return dark_disc_visible || bright_icon_visible;
+}
+
 FoodStatus FoodVision::inspect(const ImageView& frame, const CoordMapper& mapper) const {
     FoodStatus st{};
     if (frame.empty() || frame.channels() < 3) {
+        return st;
+    }
+
+    // 若已误开便携餐食包或普通背包，直接返回避免把背包界面当成大世界进食态。
+    if (detect_food_bag_open(frame, mapper).is_any_bag_open()) {
+        st.food_bag_open = true;
         return st;
     }
 
@@ -421,7 +773,15 @@ FoodStatus FoodVision::inspect(const ImageView& frame, const CoordMapper& mapper
         return st;
     }
 
-    // 移动端无 PC `[Z]` 键帽，命中双轨低体力/零饥饿即视为需要检查食物槽。
+    // 兼容移动端挥斧/挥工具隐藏快捷食物槽特性：仅命中顶部低体力吐司时，先确认食物槽可见；
+    // 短暂隐藏期间不误判为食物耗尽（food_configured 保持 true，hud_visible=false 交由上层等待槽位显现）。
+    st.food_slot_visible = st.hunger_zero ? true : is_quick_food_slot_visible(frame, mapper);
+    if (!st.food_slot_visible) {
+        st.hud_visible = false;
+        st.food_configured = true;
+        return st;
+    }
+
     st.hud_visible = true;
     st.empty_score = match_empty_slot(frame, mapper);
     st.food_configured = empty_gray_.empty() ? true : (st.empty_score < kEmptySlotGrayCcThreshold);

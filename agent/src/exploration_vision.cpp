@@ -514,17 +514,70 @@ std::optional<CookHit> CookingDetector::detect(const ImageView& frame, const Coo
 
 // ---- 2. PickupDetector & 赶海分类 ----
 
+namespace {
+
+std::string normalize_pickup_text(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        const char c = raw[i];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ':') {
+            continue;
+        }
+        if (i + 1 < raw.size() && raw.substr(i, 2) == "·") {
+            i += 1;
+            continue;
+        }
+        if (i + 2 < raw.size()) {
+            const auto sv3 = raw.substr(i, 3);
+            if (sv3 == "•" || sv3 == "：") {
+                i += 2;
+                continue;
+            }
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+} // namespace
+
+PickupTriggerMode parse_pickup_trigger_mode(std::string_view raw) {
+    std::string lower = trim_ws(raw);
+    for (char& c : lower) {
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+    if (lower == "hold") return PickupTriggerMode::Hold;
+    if (lower == "step_forward" || lower == "step-forward") return PickupTriggerMode::StepForward;
+    return PickupTriggerMode::Tap;
+}
+
+const char* pickup_trigger_mode_to_string(PickupTriggerMode mode) {
+    switch (mode) {
+    case PickupTriggerMode::Tap: return "tap";
+    case PickupTriggerMode::Hold: return "hold";
+    case PickupTriggerMode::StepForward: return "step_forward";
+    }
+    return "tap";
+}
+
 std::vector<std::string> split_keyword_list(std::string_view raw) {
     std::vector<std::string> out;
     std::string cur;
     auto flush = [&]() {
-        std::string t = trim_ws(cur);
-        if (!t.empty()) out.push_back(std::move(t));
+        std::string t = normalize_pickup_text(trim_ws(cur));
         cur.clear();
+        if (t.empty()) return;
+        for (const auto& existing : out) {
+            if (existing == t) return;
+        }
+        out.push_back(std::move(t));
     };
     for (std::size_t i = 0; i < raw.size(); ++i) {
         const char c = raw[i];
-        if (c == ',' || c == ';' || c == '|' || c == '\n' || c == '\r') {
+        if (c == ',' || c == ';' || c == '|' || c == ' ' || c == '\t' || c == '\n' || c == '\r') {
             flush();
             continue;
         }
@@ -544,28 +597,57 @@ std::vector<std::string> split_keyword_list(std::string_view raw) {
 }
 
 bool is_pickup_text_allowed(std::string_view text, const PickupFilterConfig& cfg) {
-    const std::string t = trim_ws(text);
+    const std::string t = normalize_pickup_text(trim_ws(text));
     if (t.empty()) return false;
-    // 黑名单绝对优先。
-    if (cfg.block_snowball && (contains_sv(t, "拾取雪球") || contains_sv(t, "雪球"))) {
-        return false;
-    }
+
+    // 1. 黑名单绝对优先（可覆盖已开启的子开关与白名单）。
     for (const auto& blk : cfg.extra_blacklist) {
-        if (contains_sv(t, blk)) return false;
+        const std::string nblk = normalize_pickup_text(blk);
+        if (!nblk.empty() && contains_sv(t, nblk)) return false;
     }
+
+    // 2. 雪球开关：关闭时阻断全部含「雪球」交互，开启时放行「拾取雪球」。
+    const bool allow_snowball = cfg.snowball_enabled();
+    if (contains_sv(t, "雪球")) {
+        if (!allow_snowball) return false;
+        const std::size_t n_chars = utf8_char_count(t);
+        return t == "拾取雪球" || t == "雪球" || (n_chars <= 12 && starts_with_sv(t, "拾取雪球"));
+    }
+
+    // 3. 白名单补充触发词（精确或 <=12 字前缀匹配）。
+    const std::size_t n_chars = utf8_char_count(t);
     for (const auto& wl : cfg.extra_whitelist) {
-        if (t == wl || (utf8_char_count(t) <= 12 && starts_with_sv(t, wl))) {
+        const std::string nwl = normalize_pickup_text(wl);
+        if (!nwl.empty() && (t == nwl || (n_chars <= 12 && starts_with_sv(t, nwl)))) {
             return true;
         }
     }
-    static const std::array<std::string_view, 16> kSafeLabels = {
-        "拾取", "采集", "收获", "摘取", "捡取", "拾起", "挖取", "收取", "拔草", "收集",
-        "采摘", "摇晃", "摇树", "挖掘", "捡起", "摸取",
+
+    // 4. 成熟作物采摘子开关（采摘 / 收获 / 摘取）。
+    static const std::array<std::string_view, 3> kHarvestLabels = {
+        "采摘", "收获", "摘取",
     };
-    const std::size_t n_chars = utf8_char_count(t);
-    for (const auto lbl : kSafeLabels) {
+    for (const auto lbl : kHarvestLabels) {
         if (t == lbl || (n_chars <= 12 && starts_with_sv(t, lbl))) {
-            return true;
+            return cfg.allow_harvest;
+        }
+    }
+
+    // 5. 宝箱打开子开关：仅精确匹配「打开」，绝不误匹配「打开冰箱」等复合家具交互。
+    if (t == "打开") {
+        return cfg.allow_open;
+    }
+
+    // 6. 常规拾取子开关（拾取/采集/摇树/挖掘等）。
+    if (cfg.allow_pick) {
+        static const std::array<std::string_view, 13> kPickLabels = {
+            "拾取", "采集", "捡取", "拾起", "挖取", "收取", "拔草", "收集",
+            "摇晃", "摇树", "挖掘", "捡起", "摸取",
+        };
+        for (const auto lbl : kPickLabels) {
+            if (t == lbl || (n_chars <= 12 && starts_with_sv(t, lbl))) {
+                return true;
+            }
         }
     }
     return false;

@@ -454,7 +454,11 @@
         "Explore_EnableCrafting",
         "Explore_EnableFootprints",
         "Explore_EnableEncyclopedia",
-        "Explore_BlockSnowball",
+        "Explore_PickupMode",
+        "Explore_PickupAllowPick",
+        "Explore_PickupAllowHarvest",
+        "Explore_PickupAllowSnowball",
+        "Explore_PickupAllowOpen",
         "Explore_PickupWhitelist",
         "Explore_PickupBlacklist",
         "Explore_PauseOnChoice",
@@ -526,7 +530,7 @@
       "name": "PetitAutoPickup",
       "entry": "PetitAutoPickup",
       "label": "自动拾取/采集",
-      "description": "先极速匹配裸「拾取」模板，再扫描手机端右侧炭棕交互胶囊并局部 OCR 放行拾取/采摘/采集/收获/摘取/摇树/挖掘/摇晃/捡起/摸取等安全词，支持屏蔽雪球、签名缓存防误点 NPC/坐下 与关键词黑白名单。",
+      "description": "支持点按/长按/向前一步三种触发方式及常规拾取、成熟作物采摘、雪球拾取、宝箱打开细分开关，内置炭棕胶囊局部 OCR、签名缓存防误点 NPC/坐下 与关键词黑白名单。",
       "group": [
         "assist"
       ],
@@ -535,7 +539,11 @@
       ],
       "default_check": false,
       "option": [
-        "Pickup_BlockSnowball",
+        "Pickup_TriggerMode",
+        "Pickup_AllowPick",
+        "Pickup_AllowHarvest",
+        "Pickup_AllowSnowball",
+        "Pickup_AllowOpen",
         "Pickup_Whitelist",
         "Pickup_Blacklist",
         "Pickup_MaxMinutes"
@@ -619,7 +627,7 @@
       "name": "PetitAutoEat",
       "entry": "PetitAutoEat",
       "label": "零饥饿自动吃食",
-      "description": "双轨检测右下角橙色空心 0 饥饿数字与低体力提示吐司；确认食物槽非空后点击进食，若触发过饱确认弹窗自动取消并冷却熔断。",
+      "description": "双轨检测右下角橙色空心 0 饥饿数字与低体力提示吐司；兼容移动端挥斧期快捷食物槽短暂隐藏，误开便携餐食包自动关闭并等待稳定，连续 3 次误开触发熔断暂停自动进食，过饱弹窗自动取消防连按。",
       "group": [
         "assist"
       ],
@@ -635,7 +643,7 @@
       "name": "PetitAutoDialogue",
       "entry": "PetitAutoDialogue",
       "label": "自动对话推进",
-      "description": "识别奶油底色对话气泡与引号标记自动推进剧情；遇到三点等待波浪自动暂停，可选遇分支选项胶囊暂停以及打字机阶段点按加速。",
+      "description": "识别奶油底色对话气泡与引号标记自动推进剧情，内置关窗 150ms 防回弹与三点等待波浪暂停；遇选项可暂停或在自动选择时启用敏感/功能选项黑名单防误点。",
       "group": [
         "assist"
       ],
@@ -4310,6 +4318,169 @@
         }
       ]
     },
+    "Explore_PickupMode": {
+      "type": "select",
+      "label": "自动拾取触发方式",
+      "description": "按采集场景选择交互方式：海滩珊瑚/贝壳等常规掉落选点按，花卉采集选长按，砍树后散落掉落物选向前一步拾取。",
+      "default_case": "tap",
+      "cases": [
+        {
+          "name": "tap",
+          "label": "点按自动拾取（海滩珊瑚 / 贝壳，默认）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "pickup_mode": "tap"
+              }
+            }
+          }
+        },
+        {
+          "name": "hold",
+          "label": "长按自动拾取（花卉采集）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "pickup_mode": "hold"
+              }
+            }
+          }
+        },
+        {
+          "name": "step_forward",
+          "label": "向前一步自动拾取（砍树拾取）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "pickup_mode": "step_forward"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Explore_PickupAllowPick": {
+      "type": "switch",
+      "label": "常规拾取（拾取 / 采集）",
+      "description": "开启后自动触发地面掉落物、杂草、贝壳、鲜花等常规拾取提示，不会误匹配雪球或家具。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "allow_pick": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "allow_pick": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Explore_PickupAllowHarvest": {
+      "type": "switch",
+      "label": "成熟作物采摘（采摘）",
+      "description": "开启后经过成熟农作物弹出「采摘」时自动交互；默认关闭，防止路过菜地误摘观赏作物。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "allow_harvest": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（推荐）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "allow_harvest": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Explore_PickupAllowSnowball": {
+      "type": "switch",
+      "label": "雪球拾取（拾取雪球）",
+      "description": "开启后雪地跑图弹出「拾取雪球」时自动拾取；默认关闭，防止雪球塞满背包或打断移动。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "allow_snowball": true,
+                "block_snowball": false
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（推荐）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "allow_snowball": false,
+                "block_snowball": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Explore_PickupAllowOpen": {
+      "type": "switch",
+      "label": "宝箱打开（精确「打开」）",
+      "description": "开启后仅对精确「打开」提示（如宝箱）自动交互，不会误匹配「打开冰箱」等复合家具提示；默认关闭。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "allow_open": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（推荐）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "allow_open": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "Explore_BlockSnowball": {
       "type": "switch",
       "label": "拾取屏蔽雪球",
@@ -4383,7 +4554,7 @@
     "Explore_PauseOnChoice": {
       "type": "switch",
       "label": "对话遇选项胶囊暂停",
-      "description": "自动对话检测到金色任务选项或炭黑分支选项时暂停，交由玩家手动选择。",
+      "description": "自动对话检测到金色任务选项或炭黑分支选项时暂停交由玩家手动选择；关闭后将自动点击选项，并可配置敏感/功能选项黑名单防误点。",
       "default_case": "on",
       "cases": [
         {
@@ -4399,7 +4570,11 @@
         },
         {
           "name": "off",
-          "label": "关闭",
+          "label": "关闭（自动选择并启用黑名单保护）",
+          "option": [
+            "Explore_DialogueSkipNpc",
+            "Explore_DialogueChoiceBlacklist"
+          ],
           "pipeline_override": {
             "PetitExplorationAssist": {
               "custom_action_param": {
@@ -4409,6 +4584,56 @@
           }
         }
       ]
+    },
+    "Explore_DialogueSkipNpc": {
+      "type": "switch",
+      "label": "对话选项避开友邻与功能菜单",
+      "description": "开启后，若可见对话选项包含内置敏感/功能黑名单词（如星海旅行、去星空街市、聊一聊、送礼、友邻服饰、搬家、商店、购买、再见等），自动暂停等待手动操作。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "dialogue_skip_npc_menu": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitExplorationAssist": {
+              "custom_action_param": {
+                "dialogue_skip_npc_menu": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Explore_DialogueChoiceBlacklist": {
+      "type": "input",
+      "label": "对话选项自定义排除关键词",
+      "description": "可选；右侧任意可见选项包含此处任一关键词时暂停自动选择（支持逗号、顿号或空格分隔），与内置友邻功能菜单保护叠加生效。",
+      "inputs": [
+        {
+          "name": "dialogue_choice_blacklist",
+          "label": "排除词（可选）",
+          "pipeline_type": "string",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "PetitExplorationAssist": {
+          "custom_action_param": {
+            "dialogue_choice_blacklist": "{dialogue_choice_blacklist}"
+          }
+        }
+      }
     },
     "Explore_MaxMinutes": {
       "type": "input",
@@ -4770,6 +4995,169 @@
             "PetitAutoCooking": {
               "custom_action_param": {
                 "auto_confirm": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Pickup_TriggerMode": {
+      "type": "select",
+      "label": "拾取触发方式",
+      "description": "按实际采集场景选择交互方式：海滩珊瑚/贝壳选点按，花卉采集选长按，砍树拾取选向前一步。",
+      "default_case": "tap",
+      "cases": [
+        {
+          "name": "tap",
+          "label": "点按自动拾取（海滩珊瑚 / 贝壳，默认）",
+          "pipeline_override": {
+            "PetitAutoPickup": {
+              "custom_action_param": {
+                "pickup_mode": "tap"
+              }
+            }
+          }
+        },
+        {
+          "name": "hold",
+          "label": "长按自动拾取（花卉采集）",
+          "pipeline_override": {
+            "PetitAutoPickup": {
+              "custom_action_param": {
+                "pickup_mode": "hold"
+              }
+            }
+          }
+        },
+        {
+          "name": "step_forward",
+          "label": "向前一步自动拾取（砍树拾取）",
+          "pipeline_override": {
+            "PetitAutoPickup": {
+              "custom_action_param": {
+                "pickup_mode": "step_forward"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Pickup_AllowPick": {
+      "type": "switch",
+      "label": "常规拾取（拾取 / 采集）",
+      "description": "开启后自动拾取地面掉落物、杂草、贝壳与鲜花，不会误匹配雪球或家具。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitAutoPickup": {
+              "custom_action_param": {
+                "allow_pick": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitAutoPickup": {
+              "custom_action_param": {
+                "allow_pick": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Pickup_AllowHarvest": {
+      "type": "switch",
+      "label": "成熟作物采摘（采摘）",
+      "description": "开启后经过成熟农作物弹出「采摘」时自动交互；默认关闭以防误摘观赏作物。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitAutoPickup": {
+              "custom_action_param": {
+                "allow_harvest": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（推荐）",
+          "pipeline_override": {
+            "PetitAutoPickup": {
+              "custom_action_param": {
+                "allow_harvest": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Pickup_AllowSnowball": {
+      "type": "switch",
+      "label": "雪球拾取（拾取雪球）",
+      "description": "开启后允许自动拾取雪地「拾取雪球」；默认关闭防止雪球堆积背包。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitAutoPickup": {
+              "custom_action_param": {
+                "allow_snowball": true,
+                "block_snowball": false
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（推荐）",
+          "pipeline_override": {
+            "PetitAutoPickup": {
+              "custom_action_param": {
+                "allow_snowball": false,
+                "block_snowball": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Pickup_AllowOpen": {
+      "type": "switch",
+      "label": "宝箱打开（精确「打开」）",
+      "description": "开启后仅对精确「打开」提示自动交互，不误匹配「打开冰箱」等家具复合词；默认关闭。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitAutoPickup": {
+              "custom_action_param": {
+                "allow_open": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（推荐）",
+          "pipeline_override": {
+            "PetitAutoPickup": {
+              "custom_action_param": {
+                "allow_open": false
               }
             }
           }
@@ -5235,7 +5623,7 @@
     "Food_MaxEatAttempts": {
       "type": "input",
       "label": "单轮最大吃食尝试次数",
-      "description": "允许范围 1–5，默认 2；达到上限仍未脱离零饥饿状态时触发熔断停机，避免反复误触。",
+      "description": "允许范围 1–5，默认 2；达到上限未恢复体力或连续 3 次误开便携餐食包时触发熔断停机，挥斧期隐藏食物槽不误判空食。",
       "inputs": [
         {
           "name": "max_eat_attempts",
@@ -5257,7 +5645,7 @@
     "Dialogue_PauseOnChoice": {
       "type": "switch",
       "label": "遇选项胶囊暂停",
-      "description": "检测到金色任务选项或炭黑对话选项胶囊时暂停推进，交由玩家手动选择。",
+      "description": "检测到金色任务选项或炭黑对话选项胶囊时暂停交由玩家手动选择；关闭后将自动点击首项并启用敏感/功能黑名单防误点。",
       "default_case": "on",
       "cases": [
         {
@@ -5273,7 +5661,11 @@
         },
         {
           "name": "off",
-          "label": "关闭（忽略选项继续等待）",
+          "label": "关闭（自动选择并启用黑名单保护）",
+          "option": [
+            "Dialogue_SkipNpcMenu",
+            "Dialogue_ChoiceBlacklist"
+          ],
           "pipeline_override": {
             "PetitAutoDialogue": {
               "custom_action_param": {
@@ -5283,6 +5675,56 @@
           }
         }
       ]
+    },
+    "Dialogue_SkipNpcMenu": {
+      "type": "switch",
+      "label": "对话选项避开友邻与功能菜单",
+      "description": "开启后，若可见选项包含内置敏感/功能黑名单词（如星海旅行、去星空街市、聊一聊、送礼、友邻服饰、搬家、商店、购买、再见等），立即暂停交由玩家手动操作。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitAutoDialogue": {
+              "custom_action_param": {
+                "skip_npc_menu": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitAutoDialogue": {
+              "custom_action_param": {
+                "skip_npc_menu": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Dialogue_ChoiceBlacklist": {
+      "type": "input",
+      "label": "对话选项自定义排除关键词",
+      "description": "可选；右侧任意可见选项包含此处任一关键词时暂停自动选择（支持逗号、顿号或空格分隔），与默认友邻菜单保护叠加生效。",
+      "inputs": [
+        {
+          "name": "choice_blacklist",
+          "label": "排除词（可选）",
+          "pipeline_type": "string",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "PetitAutoDialogue": {
+          "custom_action_param": {
+            "choice_blacklist": "{choice_blacklist}"
+          }
+        }
+      }
     },
     "Dialogue_TapWhileTyping": {
       "type": "switch",
@@ -7750,7 +8192,11 @@
             "Explore_EnableCooking": "on",
             "Explore_EnableFootprints": "off",
             "Explore_EnableEncyclopedia": "off",
-            "Explore_BlockSnowball": "on",
+            "Explore_PickupMode": "tap",
+            "Explore_PickupAllowPick": "on",
+            "Explore_PickupAllowHarvest": "off",
+            "Explore_PickupAllowSnowball": "off",
+            "Explore_PickupAllowOpen": "off",
             "Explore_PickupWhitelist": {
               "pickup_whitelist": ""
             },

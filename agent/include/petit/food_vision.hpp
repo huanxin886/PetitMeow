@@ -88,19 +88,99 @@ struct FoodStatus {
     bool low_stamina_toast = false;
     bool food_configured = false;
     bool zero_geometry_ok = false;
+    bool food_slot_visible = false; // 移动端挥斧/挥工具期间快捷食物槽会动态隐藏
+    bool food_bag_open = false;     // 当前帧检测到误开便携餐食包或普通背包
     double zero_score = 0.0;
     double toast_score = 0.0;
     double empty_score = 0.0;
 };
 
+enum class FoodBagKind {
+    None,
+    PortableFoodBag,             // 「便携餐食包」编辑态（消耗品页签 + 左下餐食槽或橙色移除钮）
+    RegularBagWithPortableEntry, // 普通背包态（消耗品页签 + 左下 (68,646)「便携餐食包」入口）
+};
+
+struct FoodBagHit {
+    FoodBagKind kind = FoodBagKind::None;
+    double tab_score = 0.0;
+    double slot_score = 0.0;
+    double remove_score = 0.0;
+    double remove_orange_ratio = 0.0;
+    double portable_entry_score = 0.0;
+    Point close_pt{};          // 右上关闭 X（1280x720 基准 (1212,46)）
+    Point portable_entry_pt{}; // 左下便携餐食包入口（1280x720 基准 (68,646)）
+
+    bool is_portable_food_bag() const noexcept { return kind == FoodBagKind::PortableFoodBag; }
+    bool is_regular_bag_entry() const noexcept { return kind == FoodBagKind::RegularBagWithPortableEntry; }
+    bool is_any_bag_open() const noexcept { return kind != FoodBagKind::None; }
+};
+
+// #582 便携餐食包连续误开退避与熔断器：
+// 跨轮次累计误开（单轮多次关闭尝试仅计 1 次），达到上限（默认 3 次）触发熔断暂停自动进食；
+// 连续 2 次观测到体力成功恢复后自动重置误开计数。
+class FoodBagBackoff {
+public:
+    static constexpr int kDefaultLimit = 3;
+    static constexpr int kResetRecoveredPolls = 2;
+
+    explicit FoodBagBackoff(int limit = kDefaultLimit) noexcept
+        : limit_(limit < 1 ? 1 : limit) {}
+
+    bool paused() const noexcept { return openings_ >= limit_; }
+    int openings() const noexcept { return openings_; }
+    int limit() const noexcept { return limit_; }
+    int recovered_streak() const noexcept { return recovered_streak_; }
+
+    void set_limit(int limit) noexcept { limit_ = (limit < 1) ? 1 : limit; }
+
+    // 记录一次误开；首次达到熔断上限时返回 true，供调用方输出中文熔断告警日志。
+    bool record_opening() noexcept;
+
+    // 观测一次体力恢复轮询；连续 2 次恢复成功时重置误开计数并返回 true。
+    bool observe_recovery(bool recovered) noexcept;
+
+    void reset() noexcept;
+
+private:
+    int openings_ = 0;
+    int limit_ = kDefaultLimit;
+    int recovered_streak_ = 0;
+    bool tripped_reported_ = false;
+};
+
+// 单轮进食窗口内的背包关闭节流与防重复计数守卫：
+// - 单轮内无论发生 1 次还是跨 attempt 多次误开/关闭，对 FoodBagBackoff 最多计入 1 次误开；
+// - 每次新的关窗序列调用 begin_close_sequence() 重置关窗尝试计数，确保不会因前序用尽配额而遗留背包界面。
+class FoodBagGuard {
+public:
+    static constexpr int kMaxCloseAttempts = 2;
+    static constexpr double kCloseRetryGapS = 0.75;
+
+    void begin_close_sequence() noexcept;
+    bool should_attempt_close(bool bag_visible, double now_s) noexcept;
+    bool consume_opening_credit() noexcept;
+    int close_attempts() const noexcept { return close_attempts_; }
+    bool saw_bag() const noexcept { return saw_bag_; }
+    void reset() noexcept;
+
+private:
+    int close_attempts_ = 0;
+    double next_retry_at_s_ = -1e9;
+    bool saw_bag_ = false;
+    bool opening_credited_ = false;
+};
+
 // 移动端零饥饿与低体力检测器。
 // 注意：严禁加载或依赖 PC 键帽模板 food_z_key.png，移动端直接结合橙色空心 "0"、
-// 低体力暗条吐司与 food_empty.png 区分已配置食物 vs 空槽。
+// 低体力暗条吐司与 food_empty.png 区分已配置食物 vs 空槽，并支持便携餐食包误开识别与挥斧隐藏兼容。
 class FoodVision {
 public:
     static constexpr double kZeroMaskCcThreshold = 0.76;
     static constexpr double kEmptySlotGrayCcThreshold = 0.78;
     static constexpr double kLowStaminaToastCcThreshold = 0.78;
+    static constexpr double kFoodBagCcThreshold = 0.80;
+    static constexpr double kFoodBagRemoveOrangeMinRatio = 0.25;
 
     FoodVision() = default;
 
@@ -108,10 +188,20 @@ public:
     void set_zero_mask_template(const Image& gray_mask);
     void set_empty_slot_template(const Image& image);
     void set_no_stamina_template(const Image& image);
+    void set_food_bag_tab_template(const Image& image);
+    void set_food_bag_slot_template(const Image& image);
+    void set_food_bag_remove_template(const Image& image);
+    void set_food_portable_entry_template(const Image& image);
 
     bool has_zero_mask() const { return !zero_mask_.empty(); }
     bool has_empty_template() const { return !empty_gray_.empty(); }
     bool has_no_stamina_template() const { return !no_stamina_gray_.empty(); }
+    bool has_food_bag_templates() const {
+        return !bag_tab_gray_.empty() && (!bag_slot_gray_.empty() || !bag_remove_gray_.empty());
+    }
+    bool has_food_portable_entry_template() const {
+        return !bag_tab_gray_.empty() && !portable_entry_gray_.empty();
+    }
 
     // 单独检测橙色空心 "0"：返回 geometry 是否通过及模板相关分数（无模板时几何通过返回 1.0）。
     double match_hunger_zero(const ImageView& frame,
@@ -120,7 +210,17 @@ public:
     double match_low_stamina_toast(const ImageView& frame, const CoordMapper& mapper) const;
     double match_empty_slot(const ImageView& frame, const CoordMapper& mapper) const;
 
+    // 多特征组合识别便携餐食包打开态与普通背包左下便携入口（严格区分便携餐食包与普通背包）。
+    FoodBagHit detect_food_bag_open(const ImageView& frame, const CoordMapper& mapper) const;
+
+    // 校验大世界右侧快捷食物槽是否可见（严格兼容移动端挥斧/挥工具期间动态隐藏特性）。
+    bool is_quick_food_slot_visible(const ImageView& frame, const CoordMapper& mapper) const;
+
     FoodStatus inspect(const ImageView& frame, const CoordMapper& mapper) const;
+
+    FoodBagBackoff& bag_backoff() noexcept { return bag_backoff_; }
+    const FoodBagBackoff& bag_backoff() const noexcept { return bag_backoff_; }
+    void reset_bag_backoff() noexcept { bag_backoff_.reset(); }
 
 private:
     static Image scaled_template(const Image& base_gray, double ui_scale);
@@ -128,9 +228,18 @@ private:
     Image zero_mask_;
     Image empty_gray_;
     Image no_stamina_gray_;
+    Image bag_tab_gray_;
+    Image bag_slot_gray_;
+    Image bag_remove_gray_;
+    Image portable_entry_gray_;
     double zero_tpl_scale_ = 1.0;
     double empty_tpl_scale_ = 1.0;
     double no_stamina_tpl_scale_ = 1.0;
+    double bag_tab_tpl_scale_ = 1.0;
+    double bag_slot_tpl_scale_ = 1.0;
+    double bag_remove_tpl_scale_ = 1.0;
+    double portable_entry_tpl_scale_ = 1.0;
+    FoodBagBackoff bag_backoff_{};
 };
 
 } // namespace petit

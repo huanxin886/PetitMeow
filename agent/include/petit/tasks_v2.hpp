@@ -856,9 +856,16 @@ struct ExplorationAssistConfig {
     bool enable_footprints = false;
     bool enable_encyclopedia = false;
     bool block_snowball = true;
+    std::string pickup_mode = "tap"; // "tap"（点按，默认）| "hold"（长按采集花卉）| "step_forward"（向前一步砍树拾取）
+    bool pickup_allow_pick = true;
+    bool pickup_allow_harvest = true; // C++ 默认兼容既有单测；pipeline/interface 默认关闭对齐电脑端
+    bool pickup_allow_snowball = false;
+    bool pickup_allow_open = false;
     std::string pickup_whitelist;
     std::string pickup_blacklist;
     bool pause_on_choice = true;
+    bool dialogue_skip_npc_menu = true; // 自动选择对话选项时避开敏感/功能菜单黑名单（#224/#300）
+    std::string dialogue_choice_blacklist;
     double max_minutes = 0.0; // [0, 480], 0=持续
     int max_ticks = 0;        // 仅离线单测限制轮次，0=不限
 
@@ -869,7 +876,11 @@ struct ExplorationAssistResult {
     bool ok = true;
     int rhythm_songs = 0;
     int dialogue_actions = 0;
+    int dialogue_choice_blocked = 0;
+    int dialogue_rebound_blocked = 0;
     int eat_actions = 0;
+    int food_bag_misopens = 0;
+    bool food_bag_circuit_broken = false;
     int fish_caught = 0;
     int pickups = 0;
     int pickups_rejected = 0;
@@ -907,6 +918,11 @@ AutoCookingResult run_auto_cooking(TaskContext& ctx, const AutoCookingConfig& cf
 
 struct AutoPickupConfig {
     bool block_snowball = true;
+    std::string pickup_mode = "tap"; // "tap" | "hold" | "step_forward"
+    bool allow_pick = true;
+    bool allow_harvest = true; // C++ 默认兼容既有单测；pipeline/interface 默认关闭对齐电脑端
+    bool allow_snowball = false;
+    bool allow_open = false;
     std::string whitelist;
     std::string blacklist;
     double max_minutes = 0.0; // [0, 480]

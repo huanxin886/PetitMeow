@@ -305,7 +305,7 @@ class OptimizeTemplatesTest(unittest.TestCase):
         self.assertEqual(np_cands, py_cands)
 
     def test_cli_dry_run_check_apply_and_default_scope(self) -> None:
-        # 校验默认扫描范围：精确覆盖 720P + 1080P 全量模板（与 manifest.json 模板数 x2 一致），严禁包含 icon.png
+        # 校验默认扫描范围：精确覆盖 manifest.templates.count * 2（720P + 1080P），严禁包含 icon.png
         import json
 
         manifest = json.loads((mod.REPO_ROOT / "resource" / "manifest.json").read_text(encoding="utf-8"))
