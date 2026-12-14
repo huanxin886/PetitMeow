@@ -695,3 +695,103 @@ PETIT_TEST(HudValidMaskJoystickAndBiteGoldRingGuard) {
     const petit::Image centered_ring = draw_ring(1136, 546, 80.0, 88.0);
     EXPECT_TRUE(petit::BiteDetector::detect_cast_button_gold_ring(centered_ring.view(), mapper));
 }
+
+// 锁定 CookingDetector 4 档品质底色与安卓解包实证均值（<=4 BGR 误差）的一致性及 +-4 扰动鲁棒性。
+PETIT_TEST(CookingDetectorUnpackedSwatchTolerance) {
+    struct SwatchCase {
+        petit::CookSlotRarity rarity;
+        std::array<double, 3> code_bgr;
+        std::array<double, 3> unpacked_bgr;
+    };
+    constexpr std::array<SwatchCase, 4> kCases = {{
+        {petit::CookSlotRarity::Normal, petit::CookingDetector::kSlotSwatchNormalBgr, {198.1, 201.9, 201.9}},
+        {petit::CookSlotRarity::Blue, petit::CookingDetector::kSlotSwatchBlueBgr, {186.1, 180.0, 131.0}},
+        {petit::CookSlotRarity::Purple, petit::CookingDetector::kSlotSwatchPurpleBgr, {165.9, 132.0, 158.8}},
+        {petit::CookSlotRarity::Gold, petit::CookingDetector::kSlotSwatchGoldBgr, {58.9, 165.9, 211.0}},
+    }};
+
+    auto check_ratios = [](const petit::IngredientSlotInspection& ins, petit::CookSlotRarity expected) {
+        EXPECT_EQ(ins.rarity, expected);
+        EXPECT_NEAR(ins.normal_ratio, expected == petit::CookSlotRarity::Normal ? 1.0 : 0.0, 1e-9);
+        EXPECT_NEAR(ins.blue_ratio, expected == petit::CookSlotRarity::Blue ? 1.0 : 0.0, 1e-9);
+        EXPECT_NEAR(ins.purple_ratio, expected == petit::CookSlotRarity::Purple ? 1.0 : 0.0, 1e-9);
+        EXPECT_NEAR(ins.gold_ratio, expected == petit::CookSlotRarity::Gold ? 1.0 : 0.0, 1e-9);
+    };
+
+    for (const auto& c : kCases) {
+        // 1. 常量与解包均值逐通道偏差严格 <= 4.0 BGR。
+        for (std::size_t ch = 0; ch < 3; ++ch) {
+            EXPECT_TRUE(std::abs(c.code_bgr[ch] - c.unpacked_bgr[ch]) <= 4.0 + 1e-9);
+        }
+
+        // 2. 解包实证均值本身精确命中对应档位且零串档。
+        const std::vector<std::array<double, 3>> exact_px(24, c.unpacked_bgr);
+        check_ratios(petit::CookingDetector::classify_slot_bg_pixels(exact_px), c.rarity);
+
+        // 3. +-4 BGR 极值角点与混合扰动批均保持 100% 稳定分类（同时覆盖常量基准与解包均值）。
+        for (const auto& base : {c.code_bgr, c.unpacked_bgr}) {
+            std::vector<std::array<double, 3>> mixed_batch;
+            mixed_batch.reserve(14);
+            for (double db : {-4.0, 4.0}) {
+                for (double dg : {-4.0, 4.0}) {
+                    for (double dr : {-4.0, 4.0}) {
+                        const std::array<double, 3> p{base[0] + db, base[1] + dg, base[2] + dr};
+                        mixed_batch.push_back(p);
+                        check_ratios(petit::CookingDetector::classify_slot_bg_pixels(
+                                         std::vector<std::array<double, 3>>(16, p)),
+                                     c.rarity);
+                    }
+                }
+            }
+            for (double d : {-4.0, 4.0}) {
+                mixed_batch.push_back({base[0] + d, base[1], base[2]});
+                mixed_batch.push_back({base[0], base[1] + d, base[2]});
+                mixed_batch.push_back({base[0], base[1], base[2] + d});
+            }
+            check_ratios(petit::CookingDetector::classify_slot_bg_pixels(mixed_batch), c.rarity);
+        }
+    }
+
+    // 4. 端到端纯数值环形槽位巡检：Normal/Blue 放行，Purple/Gold 阻断。
+    petit::CoordMapper mapper(1280, 720);
+    auto draw_slot = [](petit::Image& img, int cx, int cy, const std::array<double, 3>& bgr) {
+        const auto b = static_cast<std::uint8_t>(std::lround(bgr[0]));
+        const auto g = static_cast<std::uint8_t>(std::lround(bgr[1]));
+        const auto r = static_cast<std::uint8_t>(std::lround(bgr[2]));
+        for (int dy = -38; dy <= 38; ++dy) {
+            for (int dx = -38; dx <= 38; ++dx) {
+                const double dist = std::hypot(static_cast<double>(dx), static_cast<double>(dy));
+                if (dist >= 31.0 && dist <= 36.0) {
+                    img.set_bgr(cx + dx, cy + dy, 245, 248, 250);
+                } else if (dist < 31.0) {
+                    img.set_bgr(cx + dx, cy + dy, b, g, r);
+                }
+            }
+        }
+    };
+    auto build_frame = [&](const std::array<double, 3>& top_bgr, const std::array<double, 3>& bot_bgr) {
+        petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(45, 50, 55);
+        draw_slot(frame, 1206, 240, top_bgr);
+        draw_slot(frame, 1206, 360, bot_bgr);
+        return frame;
+    };
+
+    const auto safe_rep = petit::CookingDetector::inspect_ingredient_slots(
+        build_frame(kCases[0].unpacked_bgr, kCases[1].unpacked_bgr).view(), mapper);
+    EXPECT_TRUE(safe_rep.safe_to_cook);
+    EXPECT_EQ(safe_rep.slots.size(), std::size_t{2});
+    EXPECT_EQ(safe_rep.slots[0].rarity, petit::CookSlotRarity::Normal);
+    EXPECT_EQ(safe_rep.slots[1].rarity, petit::CookSlotRarity::Blue);
+    EXPECT_TRUE(safe_rep.blocked_reason.empty());
+
+    const auto purple_rep = petit::CookingDetector::inspect_ingredient_slots(
+        build_frame(kCases[0].unpacked_bgr, kCases[2].unpacked_bgr).view(), mapper);
+    EXPECT_FALSE(purple_rep.safe_to_cook);
+    EXPECT_EQ(purple_rep.blocked_reason, std::string("purple_slot"));
+
+    const auto gold_rep = petit::CookingDetector::inspect_ingredient_slots(
+        build_frame(kCases[1].unpacked_bgr, kCases[3].unpacked_bgr).view(), mapper);
+    EXPECT_FALSE(gold_rep.safe_to_cook);
+    EXPECT_EQ(gold_rep.blocked_reason, std::string("gold_slot"));
+}
