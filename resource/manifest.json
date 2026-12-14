@@ -91,10 +91,19 @@
       "path": "resource/model/detect/fishing/fish_det.onnx",
       "role": "fish_shadow_detector",
       "required": false,
-      "size": 12706983,
-      "sha256": "ee75a24b62c9806e4ef4c4dbded9feb9e4f53bcec69de6f12e62f2878c0cb69b",
+      "size": 12706988,
+      "sha256": "10da3517ec997fd383eb49cb952b1567393f792446de1bb0b7fffcaa6eccea5a",
       "license": "AGPL-3.0-only",
-      "source": "architect9331/MaaPetit@3754c25 resource/model/fish/fish_det.onnx (original ONNX)"
+      "source": "upstream fish detector v6 (dataset_v6_pond_fast, FP32 ONNX)"
+    },
+    {
+      "path": "resource/model/detect/fishing/fish_det_int8.onnx",
+      "role": "fish_shadow_detector_int8",
+      "required": false,
+      "size": 3917404,
+      "sha256": "dfb9f4d63788314a19f9d05f8ceb51381538d71b1060398e38a9f6bdad4b4ba8",
+      "license": "AGPL-3.0-only",
+      "source": "static QDQ U8S8 INT8 quantization of fish_det.onnx v6 (balanced)"
     },
     {
       "path": "resource/model/coastal/reticle_cls.onnx",
