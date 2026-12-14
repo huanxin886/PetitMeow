@@ -224,4 +224,27 @@ data class AppSettings(
     /** 开发者模式：开启后在设置页底部显示 51 槽手动校准覆写、资源包热替换与本地 MCP 调试 */
     @PrefKey(default = "false")
     val developerModeEnabled: String = "false",
+
+    /**
+     * 本地 ORT 视觉推理线程数预算：`"0"` 表示自动取本机 <=20% 真实 CPU 核数硬上限，
+     * 正整数表示手动档位（读/写均按本机硬上限钳位）。属于硬件策略，严禁加入 PORTABLE_SETTINGS。
+     */
+    @PrefKey(default = "0")
+    val aiInferenceThreads: String = "0",
+
+    /** `coastal_seg` 模型精度偏好（`"auto"` / `"fp32"` / `"fp16"` / `"int8"`），随包内实存变体自动回退 */
+    @PrefKey(default = "auto")
+    val aiPrecisionCoastalSeg: String = "auto",
+
+    /** `fish_det` 模型精度偏好（`"auto"` / `"fp32"` / `"fp16"` / `"int8"`），随包内实存变体自动回退 */
+    @PrefKey(default = "auto")
+    val aiPrecisionFishDet: String = "auto",
+
+    /** `reticle_cls` 模型精度偏好（`"auto"` / `"fp32"` / `"fp16"` / `"int8"`），随包内实存变体自动回退 */
+    @PrefKey(default = "auto")
+    val aiPrecisionReticleCls: String = "auto",
+
+    /** `fish_n_640` 遗留兜底鱼影模型精度偏好（仅包内存在多变体时于设置页展示） */
+    @PrefKey(default = "auto")
+    val aiPrecisionFishLegacy: String = "auto",
 )

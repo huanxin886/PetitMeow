@@ -72,6 +72,10 @@ class LocalAccessibilityRunnerPort(
     private val runMode: () -> RunMode,
     private val debugMode: () -> Boolean,
     private val saveOnError: () -> Boolean,
+    /** 本地视觉推理线程预算（0=自动取 <=20% 上限；null 表示兼容不注入） */
+    private val inferenceThreadsProvider: () -> Int? = { null },
+    /** 分模型生效精度映射（按资源包动态扫描回退后的规范小写值） */
+    private val modelPrecisionsProvider: () -> Map<String, String> = { emptyMap() },
 ) : RunnerPort {
 
     private val appContext = context.applicationContext
@@ -399,6 +403,8 @@ class LocalAccessibilityRunnerPort(
                     runMode = RunMode.FOREGROUND,
                     piRoot = piRoot,
                     foregroundSafeInsets = safeInsets,
+                    inferenceThreads = inferenceThreadsProvider(),
+                    modelPrecisions = modelPrecisionsProvider(),
                 )
                 val mergedEnv = buildMap {
                     put(PiAgentEnv.USER_DATA_DIR_KEY, piRoot.absolutePath)

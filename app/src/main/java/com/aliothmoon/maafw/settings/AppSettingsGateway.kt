@@ -2,8 +2,10 @@ package com.aliothmoon.maafw.settings
 
 import com.aliothmoon.maafw.domain.OverlayControlMode
 import com.aliothmoon.maafw.domain.RunMode
+import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
 import com.aliothmoon.maafw.runner.LogSeverityFilter
+import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.ResolutionPreset
 import com.aliothmoon.maafw.runner.RunLogVisibility
 import com.aliothmoon.maafw.theme.ThemeStyle
@@ -123,10 +125,36 @@ interface AppSettingsGateway {
         get() = DEFAULT_DEV_MODE_FLOW
     suspend fun setDeveloperModeEnabled(enabled: Boolean) = Unit
 
+    /** 本地视觉推理线程数预算；0 表示自动取 <=20% 真实 CPU 核数硬上限 */
+    val aiInferenceThreads: StateFlow<Int>
+        get() = DEFAULT_AI_INFERENCE_THREADS_FLOW
+    suspend fun setAiInferenceThreads(threads: Int) = Unit
+
+    /** 各受管本地模型的持久化精度偏好（未命中实存变体时由扫描层与 C++ 自动回退） */
+    val aiPrecisionCoastalSeg: StateFlow<ModelPrecision>
+        get() = DEFAULT_AI_PRECISION_FLOW
+    val aiPrecisionFishDet: StateFlow<ModelPrecision>
+        get() = DEFAULT_AI_PRECISION_FLOW
+    val aiPrecisionReticleCls: StateFlow<ModelPrecision>
+        get() = DEFAULT_AI_PRECISION_FLOW
+    val aiPrecisionFishLegacy: StateFlow<ModelPrecision>
+        get() = DEFAULT_AI_PRECISION_FLOW
+
+    suspend fun setAiModelPrecision(modelId: String, precision: ModelPrecision) = Unit
+
+    fun aiModelPrecisionsSnapshot(): Map<String, ModelPrecision> = mapOf(
+        AiModelIds.COASTAL_SEG to aiPrecisionCoastalSeg.value,
+        AiModelIds.FISH_DET to aiPrecisionFishDet.value,
+        AiModelIds.RETICLE_CLS to aiPrecisionReticleCls.value,
+        AiModelIds.FISH_LEGACY to aiPrecisionFishLegacy.value,
+    )
+
     companion object {
         private val DEFAULT_THERMAL_GUARD_FLOW = MutableStateFlow(true)
         private val DEFAULT_DEV_MODE_FLOW = MutableStateFlow(false)
         private val DEFAULT_RESOLUTION_POLICY_FLOW = MutableStateFlow(DisplayResolutionPolicy.FOLLOW_RESOURCE)
         private val DEFAULT_LAST_VERIFIED_RESOLUTION_FLOW = MutableStateFlow<ResolutionPreset?>(null)
+        private val DEFAULT_AI_INFERENCE_THREADS_FLOW = MutableStateFlow(0)
+        private val DEFAULT_AI_PRECISION_FLOW = MutableStateFlow(ModelPrecision.AUTO)
     }
 }

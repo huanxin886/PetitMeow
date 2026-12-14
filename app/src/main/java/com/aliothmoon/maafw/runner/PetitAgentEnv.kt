@@ -7,6 +7,7 @@ import android.view.WindowManager
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import java.io.File
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
@@ -22,6 +23,11 @@ object PetitAgentEnv {
     const val KEY_SAFE_INSETS = "PETIT_SAFE_INSETS"
     const val KEY_SAFE_INSETS_REF_SHORT_SIDE = "PETIT_SAFE_INSETS_REF_SHORT_SIDE"
     const val KEY_OVERRIDES_DIR = "PETIT_OVERRIDES_DIR"
+    const val KEY_ORT_THREADS = "PETIT_ORT_THREADS"
+    const val KEY_MODEL_PRECISION_COASTAL_SEG = "PETIT_MODEL_PRECISION_COASTAL_SEG"
+    const val KEY_MODEL_PRECISION_FISH_DET = "PETIT_MODEL_PRECISION_FISH_DET"
+    const val KEY_MODEL_PRECISION_RETICLE_CLS = "PETIT_MODEL_PRECISION_RETICLE_CLS"
+    const val KEY_MODEL_PRECISION_FISH_LEGACY = "PETIT_MODEL_PRECISION_FISH_LEGACY"
 
     const val OVERRIDES_DIR_NAME = "overrides"
     const val RUNTIME_DIR_NAME = "runtime"
@@ -76,12 +82,17 @@ object PetitAgentEnv {
 
     fun overridesDir(piRoot: File): File = File(piRoot, OVERRIDES_DIR_NAME)
 
-    /** 构造 PetitMeow 共享环境变量；前台携带有效 [SafeInsets.refShortSide] 时附带参考短边供 C++ 按帧高缩放。 */
+    /**
+     * 构造 PetitMeow 共享环境变量；前台携带有效 [SafeInsets.refShortSide] 时附带参考短边供 C++ 按帧高缩放。
+     * [inferenceThreads] 非空时注入 `PETIT_ORT_THREADS`；[modelPrecisions] 按模型 ID 映射注入 `PETIT_MODEL_PRECISION_*`。
+     */
     fun build(
         backend: RemoteBackend,
         runMode: RunMode,
         piRoot: File,
         foregroundSafeInsets: SafeInsets,
+        inferenceThreads: Int? = null,
+        modelPrecisions: Map<String, String> = emptyMap(),
     ): Map<String, String> {
         val effectiveDisplay = displayModeValue(runMode, backend)
         val insets = if (effectiveDisplay == "virtual") SafeInsets.ZERO else foregroundSafeInsets
@@ -92,6 +103,17 @@ object PetitAgentEnv {
             put(KEY_OVERRIDES_DIR, overridesDir(piRoot).absolutePath)
             if (effectiveDisplay == "foreground" && insets.refShortSide > 0) {
                 put(KEY_SAFE_INSETS_REF_SHORT_SIDE, insets.refShortSide.toString())
+            }
+            if (inferenceThreads != null) {
+                put(KEY_ORT_THREADS, inferenceThreads.coerceAtLeast(0).toString())
+            }
+            if (modelPrecisions.isNotEmpty()) {
+                for (spec in ModelVariantScanner.MANAGED_MODELS) {
+                    val raw = modelPrecisions[spec.modelId]?.trim()?.lowercase(Locale.ROOT)
+                    if (!raw.isNullOrEmpty()) {
+                        put(spec.envKey, raw)
+                    }
+                }
             }
         }
     }

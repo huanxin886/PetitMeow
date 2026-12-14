@@ -145,4 +145,39 @@ class MaaRunnerAgentReuseTest {
 
         assertNull("releaseAgents must clear loadedPiEnv to null", piEnvField.get(runner))
     }
+
+    @Test
+    fun `changing ort threads or model precision in piEnv forces agent restart`() {
+        val withThreads1 = virtualPiEnv + mapOf(
+            PetitAgentEnv.KEY_ORT_THREADS to "1",
+            PetitAgentEnv.KEY_MODEL_PRECISION_FISH_DET to "fp32",
+        )
+        val withThreads2 = withThreads1 + (PetitAgentEnv.KEY_ORT_THREADS to "2")
+        val withInt8 = withThreads1 + (PetitAgentEnv.KEY_MODEL_PRECISION_FISH_DET to "int8")
+
+        assertFalse(
+            canReuseLoadedAgents(
+                loadedAgents = defaultAgents,
+                requestedAgents = defaultAgents,
+                loadedResultDir = defaultResultDir,
+                requestedResultDir = defaultResultDir,
+                loadedPiEnv = withThreads1,
+                requestedPiEnv = withThreads2,
+                activeCount = defaultAgents.size,
+                allAlive = { true },
+            ),
+        )
+        assertFalse(
+            canReuseLoadedAgents(
+                loadedAgents = defaultAgents,
+                requestedAgents = defaultAgents,
+                loadedResultDir = defaultResultDir,
+                requestedResultDir = defaultResultDir,
+                loadedPiEnv = withThreads1,
+                requestedPiEnv = withInt8,
+                activeCount = defaultAgents.size,
+                allAlive = { true },
+            ),
+        )
+    }
 }

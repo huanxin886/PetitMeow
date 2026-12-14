@@ -21,7 +21,10 @@ import com.aliothmoon.maafw.notification.live.LiveChipContent
 import com.aliothmoon.maafw.notification.live.LiveColorScheme
 import com.aliothmoon.maafw.notification.live.LiveStyle
 import com.aliothmoon.maafw.notification.live.LiveTrackerIcon
+import com.aliothmoon.maafw.runner.AiModelIds
+import com.aliothmoon.maafw.runner.CpuTopologyProbe
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
+import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.ResolutionPreset
 import com.aliothmoon.maafw.runner.ResolutionPresets
 import com.aliothmoon.maafw.runner.RunDurationLimit
@@ -73,6 +76,7 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
          * 不在列：提权后端与 Shizuku 几项（换台设备不一定有 Root / Shizuku）、虚拟屏分辨率（看屏幕）、
          * 运行通知的展示方式（超级岛、实时更新看 ROM）、背景图与运行通知的自定义图标（图不进文件）、
          * 唤醒解锁、Mirror酱 CDK、应用黑名单（看装了什么）、
+         * 本地视觉推理线程数与分模型精度（受本机真实核数 <=20% 上限与本地资源包变体约束，严禁跨机导入）、
          * 遥测开关（本机关了的，导入一份开着的备份不能被重新打开）。
          * 运行通知的图标选择随行，但 CUSTOM 导出成 DEFAULT：图片路径只在本机有效
          * 不在列的项导入时一律不碰，本机填好的不会被清掉
@@ -112,6 +116,10 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
 
         internal fun parseUpdateSource(raw: String): UpdateSource =
             runCatching { UpdateSource.valueOf(raw) }.getOrDefault(UpdateSource.GITHUB)
+
+        /** 暴露可跨设备导出白名单键名集合，供离线单测校验本机硬件配置（如 aiInferenceThreads）绝不被导出。 */
+        internal fun portableSettingKeyNames(): Set<String> =
+            PORTABLE_SETTINGS.map { it.first.name }.toSet()
     }
 
     val settings: Flow<AppSettings> = with(AppSettingsSchema) { context.dataStore.flow }
@@ -250,6 +258,25 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     private val _developerModeEnabled = MutableStateFlow(defaults.developerModeEnabled.toBoolean())
     override val developerModeEnabled: StateFlow<Boolean> = _developerModeEnabled.asStateFlow()
 
+    private val hardwareThreadCap: Int by lazy { CpuTopologyProbe.detectBounds().maxAllowedThreads }
+
+    private val _aiInferenceThreads = MutableStateFlow(
+        CpuTopologyProbe.parseStoredThreads(defaults.aiInferenceThreads, hardwareThreadCap),
+    )
+    override val aiInferenceThreads: StateFlow<Int> = _aiInferenceThreads.asStateFlow()
+
+    private val _aiPrecisionCoastalSeg = MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionCoastalSeg))
+    override val aiPrecisionCoastalSeg: StateFlow<ModelPrecision> = _aiPrecisionCoastalSeg.asStateFlow()
+
+    private val _aiPrecisionFishDet = MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionFishDet))
+    override val aiPrecisionFishDet: StateFlow<ModelPrecision> = _aiPrecisionFishDet.asStateFlow()
+
+    private val _aiPrecisionReticleCls = MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionReticleCls))
+    override val aiPrecisionReticleCls: StateFlow<ModelPrecision> = _aiPrecisionReticleCls.asStateFlow()
+
+    private val _aiPrecisionFishLegacy = MutableStateFlow(ModelPrecision.fromWire(defaults.aiPrecisionFishLegacy))
+    override val aiPrecisionFishLegacy: StateFlow<ModelPrecision> = _aiPrecisionFishLegacy.asStateFlow()
+
     init {
         // 一处 collect 铺开到各字段，而不是每个字段各起一条 stateIn：
         // 那样 loaded 置位与各字段拿到首值是两件并发的事，早读的人仍可能读到默认值
@@ -292,6 +319,12 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _scheduleAppBlacklist.value = parsePackageList(s.scheduleAppBlacklist)
                 _thermalGuardEnabled.value = s.thermalGuardEnabled.toBoolean()
                 _developerModeEnabled.value = s.developerModeEnabled.toBoolean()
+                _aiInferenceThreads.value =
+                    CpuTopologyProbe.parseStoredThreads(s.aiInferenceThreads, hardwareThreadCap)
+                _aiPrecisionCoastalSeg.value = ModelPrecision.fromWire(s.aiPrecisionCoastalSeg)
+                _aiPrecisionFishDet.value = ModelPrecision.fromWire(s.aiPrecisionFishDet)
+                _aiPrecisionReticleCls.value = ModelPrecision.fromWire(s.aiPrecisionReticleCls)
+                _aiPrecisionFishLegacy.value = ModelPrecision.fromWire(s.aiPrecisionFishLegacy)
                 // 必须是最后一行：置位即宣告上面全部就位
                 _loaded.value = true
             }
@@ -533,6 +566,34 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
 
     override suspend fun setDeveloperModeEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
         context.dataStore.edit { it[developerModeEnabled] = enabled.toString() }
+    }
+
+    override suspend fun setAiInferenceThreads(threads: Int): Unit = with(AppSettingsSchema) {
+        val clamped = CpuTopologyProbe.clampConfiguredThreads(threads, hardwareThreadCap)
+        context.dataStore.edit { it[aiInferenceThreads] = clamped.toString() }
+        // 落盘后立即同步内存快照，避免紧随其后的 startRun 读到旧线程数未能热切重拉 agent
+        _aiInferenceThreads.value = clamped
+    }
+
+    override suspend fun setAiModelPrecision(modelId: String, precision: ModelPrecision): Unit = with(AppSettingsSchema) {
+        when (modelId) {
+            AiModelIds.COASTAL_SEG -> {
+                context.dataStore.edit { it[aiPrecisionCoastalSeg] = precision.wire }
+                _aiPrecisionCoastalSeg.value = precision
+            }
+            AiModelIds.FISH_DET -> {
+                context.dataStore.edit { it[aiPrecisionFishDet] = precision.wire }
+                _aiPrecisionFishDet.value = precision
+            }
+            AiModelIds.RETICLE_CLS -> {
+                context.dataStore.edit { it[aiPrecisionReticleCls] = precision.wire }
+                _aiPrecisionReticleCls.value = precision
+            }
+            AiModelIds.FISH_LEGACY -> {
+                context.dataStore.edit { it[aiPrecisionFishLegacy] = precision.wire }
+                _aiPrecisionFishLegacy.value = precision
+            }
+        }
     }
 
     /** 导出配置带走的那几项，键是 DataStore 里的键名；没写过的项按默认值导出，文件里一眼看得全 */

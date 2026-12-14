@@ -6,7 +6,10 @@ import com.aliothmoon.maafw.runner.RunLogVisibility
 import com.aliothmoon.maafw.domain.OverlayControlMode
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.UnlockCredential
+import com.aliothmoon.maafw.runner.AiModelIds
+import com.aliothmoon.maafw.runner.CpuTopologyProbe
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
+import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.ResolutionPreset
 import com.aliothmoon.maafw.runner.ResolutionPresets
 import com.aliothmoon.maafw.runner.RunDurationLimit
@@ -191,5 +194,27 @@ class FakeAppSettingsGateway : AppSettingsGateway {
 
     override suspend fun setDeveloperModeEnabled(enabled: Boolean) {
         developerModeEnabled.value = enabled
+    }
+
+    var maxAllowedInferenceThreads: Int = 4
+
+    override val aiInferenceThreads = MutableStateFlow(0)
+
+    override suspend fun setAiInferenceThreads(threads: Int) {
+        aiInferenceThreads.value = CpuTopologyProbe.clampConfiguredThreads(threads, maxAllowedInferenceThreads)
+    }
+
+    override val aiPrecisionCoastalSeg = MutableStateFlow(ModelPrecision.AUTO)
+    override val aiPrecisionFishDet = MutableStateFlow(ModelPrecision.AUTO)
+    override val aiPrecisionReticleCls = MutableStateFlow(ModelPrecision.AUTO)
+    override val aiPrecisionFishLegacy = MutableStateFlow(ModelPrecision.AUTO)
+
+    override suspend fun setAiModelPrecision(modelId: String, precision: ModelPrecision) {
+        when (modelId) {
+            AiModelIds.COASTAL_SEG -> aiPrecisionCoastalSeg.value = precision
+            AiModelIds.FISH_DET -> aiPrecisionFishDet.value = precision
+            AiModelIds.RETICLE_CLS -> aiPrecisionReticleCls.value = precision
+            AiModelIds.FISH_LEGACY -> aiPrecisionFishLegacy.value = precision
+        }
     }
 }

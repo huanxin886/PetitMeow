@@ -57,6 +57,8 @@ import com.aliothmoon.maafw.runner.ScreenSaverShow
 import com.aliothmoon.maafw.runner.RunSessionLogStore
 import com.aliothmoon.maafw.project.PiInstaller
 import com.aliothmoon.maafw.runner.ScreenPowerOffHook
+import com.aliothmoon.maafw.runner.CpuTopologyProbe
+import com.aliothmoon.maafw.runner.ModelVariantScanner
 import com.aliothmoon.maafw.runner.ScreenSaverHook
 import com.aliothmoon.maafw.runner.SessionLogHook
 import com.aliothmoon.maafw.runner.SqliteRunTelemetryHook
@@ -92,6 +94,21 @@ val runnerModule = module {
                 foregroundAllowed = BuildConfig.MAFW_FOREGROUND_ALLOWED,
             )
         }
+        val maxAllowedInferenceThreads = CpuTopologyProbe.detectBounds().maxAllowedThreads
+        val inferenceThreadsProvider: () -> Int = {
+            CpuTopologyProbe.clampConfiguredThreads(
+                requested = settings.aiInferenceThreads.value,
+                maxAllowed = maxAllowedInferenceThreads,
+            )
+        }
+        val modelPrecisionsProvider: () -> Map<String, String> = {
+            val piRoot = runCatching { get<PiInstaller>().installedDir() }.getOrNull()
+            if (piRoot != null) {
+                ModelVariantScanner.resolveEffectiveEnvMap(piRoot, settings.aiModelPrecisionsSnapshot())
+            } else {
+                emptyMap()
+            }
+        }
         val privileged = MaaFrameworkRunnerPort(
             installer = get(),
             apkPath = context.applicationInfo.sourceDir,
@@ -105,6 +122,8 @@ val runnerModule = module {
             textInputSink = { get<AccessibilityTextInputSink>() },
             foregroundSafeInsets = { PetitAgentEnv.readForegroundSafeInsets(context) },
             backendProvider = settings.startupBackend::value,
+            inferenceThreadsProvider = inferenceThreadsProvider,
+            modelPrecisionsProvider = modelPrecisionsProvider,
         )
         val local = LocalAccessibilityRunnerPort(
             context = context,
@@ -112,6 +131,8 @@ val runnerModule = module {
             runMode = effectiveRunMode,
             debugMode = settings.debugMode::value,
             saveOnError = settings.saveOnError::value,
+            inferenceThreadsProvider = inferenceThreadsProvider,
+            modelPrecisionsProvider = modelPrecisionsProvider,
         )
         RoutingRunnerPort(
             privileged = privileged,
