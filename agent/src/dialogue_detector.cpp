@@ -650,4 +650,424 @@ std::optional<DialogueHit> DialogueDetector::detect(const ImageView& frame,
     return typing;
 }
 
+// ---- #333 对话关窗 150ms 防回弹与缩放无关墨迹签名 ----
+
+BubbleInkSignature DialogueDetector::compute_bubble_ink_signature(const ImageView& frame,
+                                                                  const CoordMapper& mapper) {
+    BubbleInkSignature sig{};
+    if (frame.empty() || frame.channels() < 3) {
+        return sig;
+    }
+    const Rect roi = mapper.bottom_anchored_roi("bubble_interior", 0).clamped(frame.width(), frame.height());
+    if (roi.w < 16 || roi.h < 8) {
+        return sig;
+    }
+
+    const ImageView crop = frame.subview(roi);
+    const int cw = crop.width();
+    const int ch = crop.height();
+    const int sc = crop.channels();
+
+    // 以 4x4 步长采样计算气泡底色 BGR 中位数，自动抵抗关窗淡出透明度变化。
+    std::vector<double> sb;
+    std::vector<double> sg;
+    std::vector<double> sr;
+    sb.reserve(static_cast<std::size_t>((cw / 4 + 1) * (ch / 4 + 1)));
+    sg.reserve(sb.capacity());
+    sr.reserve(sb.capacity());
+    for (int y = 0; y < ch; y += 4) {
+        const std::uint8_t* row = crop.row(y);
+        for (int x = 0; x < cw; x += 4) {
+            const std::uint8_t* p = row + x * sc;
+            sb.push_back(static_cast<double>(p[0]));
+            sg.push_back(static_cast<double>(p[1]));
+            sr.push_back(static_cast<double>(p[2]));
+        }
+    }
+    const int bg_b = static_cast<int>(std::lround(median(std::move(sb))));
+    const int bg_g = static_cast<int>(std::lround(median(std::move(sg))));
+    const int bg_r = static_cast<int>(std::lround(median(std::move(sr))));
+
+    Image ink_img(cw, ch, 1, 0);
+    int ink_peak = 0;
+    for (int y = 0; y < ch; ++y) {
+        const std::uint8_t* row = crop.row(y);
+        std::uint8_t* irow = ink_img.row(y);
+        for (int x = 0; x < cw; ++x) {
+            const std::uint8_t* p = row + x * sc;
+            const int dev = std::max({std::abs(static_cast<int>(p[0]) - bg_b),
+                                      std::abs(static_cast<int>(p[1]) - bg_g),
+                                      std::abs(static_cast<int>(p[2]) - bg_r)});
+            const int clean = std::max(0, dev - 30);
+            irow[x] = static_cast<std::uint8_t>(std::min(255, clean));
+            if (clean > ink_peak) {
+                ink_peak = clean;
+            }
+        }
+    }
+
+    const Image small = resize(ink_img.view(), BubbleInkSignature::kGridW, BubbleInkSignature::kGridH, InterpMode::Area);
+    int small_peak = 0;
+    for (int y = 0; y < small.height(); ++y) {
+        const std::uint8_t* row = small.row(y);
+        for (int x = 0; x < small.width(); ++x) {
+            if (row[x] > small_peak) small_peak = row[x];
+        }
+    }
+    if (small_peak >= 2) {
+        const double inv_peak = 255.0 / static_cast<double>(small_peak);
+        for (int y = 0; y < BubbleInkSignature::kGridH; ++y) {
+            const std::uint8_t* row = small.row(y);
+            for (int x = 0; x < BubbleInkSignature::kGridW; ++x) {
+                const int norm_v = static_cast<int>(std::lround(static_cast<double>(row[x]) * inv_peak));
+                sig.grid[static_cast<std::size_t>(y * BubbleInkSignature::kGridW + x)] =
+                    static_cast<std::uint8_t>(std::clamp(norm_v, 0, 255));
+            }
+        }
+    }
+    sig.valid = true;
+
+    // 紧致文本包围盒归一化向量：抑制关窗弹性缩放（约 2–4% zoom + 1–4px 抖动）造成的伪文本变化。
+    if (ink_peak >= 12) {
+        const int thr = std::max(10, static_cast<int>(std::lround(static_cast<double>(ink_peak) * 0.15)));
+        int x0 = cw, x1 = -1, y0 = ch, y1 = -1;
+        int nz = 0;
+        for (int y = 0; y < ch; ++y) {
+            const std::uint8_t* row = ink_img.row(y);
+            for (int x = 0; x < cw; ++x) {
+                if (static_cast<int>(row[x]) >= thr) {
+                    x0 = std::min(x0, x);
+                    x1 = std::max(x1, x);
+                    y0 = std::min(y0, y);
+                    y1 = std::max(y1, y);
+                    ++nz;
+                }
+            }
+        }
+        if (nz >= 12 && x1 >= x0 && y1 >= y0) {
+            sig.bbox_w = x1 - x0 + 1;
+            sig.bbox_h = y1 - y0 + 1;
+            const ImageView patch = ink_img.subview({x0, y0, sig.bbox_w, sig.bbox_h});
+            const Image vec_img = resize(patch, BubbleInkSignature::kBboxW, BubbleInkSignature::kBboxH, InterpMode::Area);
+            double sum = 0.0;
+            constexpr std::size_t kN = static_cast<std::size_t>(BubbleInkSignature::kBboxW * BubbleInkSignature::kBboxH);
+            for (int y = 0; y < BubbleInkSignature::kBboxH; ++y) {
+                const std::uint8_t* row = vec_img.row(y);
+                for (int x = 0; x < BubbleInkSignature::kBboxW; ++x) {
+                    const float fv = static_cast<float>(row[x]);
+                    sig.bbox_vec[static_cast<std::size_t>(y * BubbleInkSignature::kBboxW + x)] = fv;
+                    sum += static_cast<double>(fv);
+                }
+            }
+            const float mean_v = static_cast<float>(sum / static_cast<double>(kN));
+            double sq_norm = 0.0;
+            for (float& v : sig.bbox_vec) {
+                v -= mean_v;
+                sq_norm += static_cast<double>(v) * static_cast<double>(v);
+            }
+            const double norm = std::sqrt(sq_norm);
+            if (norm > 1e-5) {
+                const float inv_n = static_cast<float>(1.0 / norm);
+                for (float& v : sig.bbox_vec) {
+                    v *= inv_n;
+                }
+                sig.has_bbox_vec = true;
+            }
+        }
+    }
+    return sig;
+}
+
+bool DialogueDetector::bubble_ink_changed(const BubbleInkSignature& prev,
+                                          const BubbleInkSignature& curr) noexcept {
+    if (!prev.valid || !curr.valid) {
+        return true;
+    }
+    double diff_sum = 0.0;
+    int strong_cells = 0;
+    for (std::size_t i = 0; i < prev.grid.size(); ++i) {
+        const int d = std::abs(static_cast<int>(prev.grid[i]) - static_cast<int>(curr.grid[i]));
+        diff_sum += static_cast<double>(d);
+        if (d >= 12) {
+            ++strong_cells;
+        }
+    }
+    const double mean_diff = diff_sum / static_cast<double>(prev.grid.size());
+    if (mean_diff < 3.5 && strong_cells < 6) {
+        return false;
+    }
+    if (prev.has_bbox_vec && curr.has_bbox_vec && prev.bbox_w > 0 && prev.bbox_h > 0) {
+        const double sx = static_cast<double>(curr.bbox_w) / static_cast<double>(prev.bbox_w);
+        const double sy = static_cast<double>(curr.bbox_h) / static_cast<double>(prev.bbox_h);
+        if (sx >= 0.92 && sx <= 1.08 && sy >= 0.92 && sy <= 1.08 && std::abs(sx - sy) <= 0.05) {
+            double dot = 0.0;
+            for (std::size_t i = 0; i < prev.bbox_vec.size(); ++i) {
+                dot += static_cast<double>(prev.bbox_vec[i]) * static_cast<double>(curr.bbox_vec[i]);
+            }
+            if (dot >= 0.95) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void DialogueReboundGuard::on_bubble_absent(double now_s) noexcept {
+    if (was_active_) {
+        was_active_ = false;
+        closing_since_s_ = now_s;
+        absent_since_s_ = now_s;
+        exit_latched_ = true;
+        return;
+    }
+    if (absent_since_s_ < -1e8) {
+        absent_since_s_ = now_s;
+    }
+    if ((now_s - absent_since_s_) >= kClearResetGraceS) {
+        exit_latched_ = false;
+        has_last_advance_ = false;
+        last_advance_sig_ = {};
+    }
+}
+
+void DialogueReboundGuard::on_waiting_dots(double now_s, const BubbleInkSignature& sig) noexcept {
+    was_active_ = true;
+    absent_since_s_ = -1e9;
+    exit_latched_ = false;
+    if (sig.valid) {
+        has_last_advance_ = true;
+        last_advance_kind_ = DialogueKind::Typing;
+        last_advance_s_ = now_s;
+        last_advance_sig_ = sig;
+    }
+}
+
+bool DialogueReboundGuard::in_close_rebound_window(double now_s) const noexcept {
+    return (closing_since_s_ > -1e8) && ((now_s - closing_since_s_) >= 0.0) &&
+           ((now_s - closing_since_s_) < kCloseReboundGuardS);
+}
+
+bool DialogueReboundGuard::should_block_advance(DialogueKind kind,
+                                                double now_s,
+                                                const BubbleInkSignature& sig) const noexcept {
+    // #333 核心硬保护：关窗后的 150ms 防回弹窗口内，无论何种残影/回弹均禁止重触发点击。
+    if (in_close_rebound_window(now_s)) {
+        return true;
+    }
+    if (kind == DialogueKind::Typing) {
+        if (exit_latched_) {
+            if (!has_last_advance_ || !DialogueDetector::bubble_ink_changed(last_advance_sig_, sig)) {
+                return true;
+            }
+        }
+        if (has_last_advance_ && !DialogueDetector::bubble_ink_changed(last_advance_sig_, sig)) {
+            return true;
+        }
+    } else if (kind == DialogueKind::Teardrop) {
+        if (has_last_advance_ && last_advance_kind_ == DialogueKind::Teardrop &&
+            (now_s - last_advance_s_) < kSameTeardropGuardS &&
+            !DialogueDetector::bubble_ink_changed(last_advance_sig_, sig)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void DialogueReboundGuard::on_advanced(DialogueKind kind,
+                                       double now_s,
+                                       const BubbleInkSignature& sig) noexcept {
+    was_active_ = true;
+    absent_since_s_ = -1e9;
+    exit_latched_ = false;
+    has_last_advance_ = true;
+    last_advance_kind_ = kind;
+    last_advance_s_ = now_s;
+    last_advance_sig_ = sig;
+}
+
+void DialogueReboundGuard::reset() noexcept {
+    was_active_ = false;
+    exit_latched_ = false;
+    has_last_advance_ = false;
+    last_advance_kind_ = DialogueKind::Typing;
+    last_advance_s_ = -1e9;
+    closing_since_s_ = -1e9;
+    absent_since_s_ = -1e9;
+    last_advance_sig_ = {};
+}
+
+// ---- #224/#300 防误点敏感/功能对话选项黑名单 ----
+
+const std::vector<std::string_view>& default_dialogue_choice_blacklist() {
+    static const std::vector<std::string_view> kList = {
+        "星海旅行", "去星空街市", "星空街市", "前往", "传送",
+        "聊一聊", "找你聊天", "闲聊", "送礼", "赠送",
+        "友邻服饰", "换装", "搬家", "迁居",
+        "商店", "购买", "出售", "买卖", "消费", "充值", "消耗",
+        "没什么事", "没事", "再见", "下次再聊", "退出", "离开",
+        "取消", "返回", "删除", "丢弃", "重置", "解散",
+    };
+    return kList;
+}
+
+std::string normalize_dialogue_choice_text(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' ||
+            c == ':' || c == ',' || c == '.' || c == '!' || c == '?' || c == '~') {
+            continue;
+        }
+        // 剥离常见 UTF-8 标点（·•：，。！？～…）。
+        if (i + 1 < text.size()) {
+            const auto sv2 = text.substr(i, 2);
+            if (sv2 == "·") {
+                i += 1;
+                continue;
+            }
+        }
+        if (i + 2 < text.size()) {
+            const auto sv3 = text.substr(i, 3);
+            if (sv3 == "•" || sv3 == "：" || sv3 == "，" || sv3 == "。" ||
+                sv3 == "！" || sv3 == "？" || sv3 == "～" || sv3 == "…") {
+                i += 2;
+                continue;
+            }
+        }
+        out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
+
+std::vector<std::string> parse_dialogue_choice_keywords(std::string_view raw) {
+    std::vector<std::string> out;
+    std::string cur;
+    auto flush = [&]() {
+        std::string norm = normalize_dialogue_choice_text(cur);
+        cur.clear();
+        if (norm.empty()) return;
+        for (const auto& existing : out) {
+            if (existing == norm) return;
+        }
+        out.push_back(std::move(norm));
+    };
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        const char c = raw[i];
+        if (c == ',' || c == ';' || c == '|' || c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            flush();
+            continue;
+        }
+        if (i + 2 < raw.size()) {
+            const auto sv3 = raw.substr(i, 3);
+            if (sv3 == "，" || sv3 == "、" || sv3 == "；") {
+                flush();
+                i += 2;
+                continue;
+            }
+        }
+        cur.push_back(c);
+    }
+    flush();
+    return out;
+}
+
+std::vector<std::string> build_dialogue_choice_blacklist(bool skip_npc_menu,
+                                                         std::string_view custom_raw) {
+    std::vector<std::string> out;
+    auto add_unique = [&](std::string_view raw_kw) {
+        std::string norm = normalize_dialogue_choice_text(raw_kw);
+        if (norm.empty()) return;
+        for (const auto& existing : out) {
+            if (existing == norm) return;
+        }
+        out.push_back(std::move(norm));
+    };
+    if (skip_npc_menu) {
+        for (std::string_view kw : default_dialogue_choice_blacklist()) {
+            add_unique(kw);
+        }
+    }
+    for (const auto& kw : parse_dialogue_choice_keywords(custom_raw)) {
+        add_unique(kw);
+    }
+    return out;
+}
+
+std::optional<std::string> match_dialogue_choice_blacklist(const std::vector<std::string>& texts,
+                                                           const std::vector<std::string>& blacklist) {
+    if (blacklist.empty()) {
+        return std::nullopt;
+    }
+    std::vector<std::pair<std::string, std::string>> rules;
+    rules.reserve(blacklist.size());
+    for (const auto& kw : blacklist) {
+        std::string nkw = normalize_dialogue_choice_text(kw);
+        if (!nkw.empty()) {
+            rules.emplace_back(std::move(nkw), kw);
+        }
+    }
+    if (rules.empty()) {
+        return std::nullopt;
+    }
+    for (const auto& text : texts) {
+        const std::string norm = normalize_dialogue_choice_text(text);
+        if (norm.empty()) continue;
+        for (const auto& [nkw, raw] : rules) {
+            if (norm.find(nkw) != std::string::npos) {
+                return raw;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+Rect dialogue_choice_menu_roi(const std::vector<Rect>& choice_boxes,
+                              const Rect& fallback,
+                              int frame_w,
+                              int frame_h,
+                              int pad) {
+    int x0 = frame_w;
+    int y0 = frame_h;
+    int x1 = 0;
+    int y1 = 0;
+    bool any = false;
+    for (const auto& b : choice_boxes) {
+        if (b.w <= 0 || b.h <= 0) continue;
+        x0 = std::min(x0, b.x);
+        y0 = std::min(y0, b.y);
+        x1 = std::max(x1, b.right());
+        y1 = std::max(y1, b.bottom());
+        any = true;
+    }
+    if (!any) {
+        return fallback.clamped(frame_w, frame_h);
+    }
+    const int rx0 = std::max(0, x0 - pad);
+    const int ry0 = std::max(0, y0 - pad);
+    const int rx1 = std::min(frame_w, x1 + pad);
+    const int ry1 = std::min(frame_h, y1 + pad);
+    if (rx1 <= rx0 || ry1 <= ry0) {
+        return fallback.clamped(frame_w, frame_h);
+    }
+    return Rect{rx0, ry0, rx1 - rx0, ry1 - ry0};
+}
+
+bool dialogue_choice_boxes_settled(const std::vector<Rect>& prev_boxes,
+                                   const std::vector<Rect>& curr_boxes,
+                                   int tol) {
+    if (prev_boxes.empty() || prev_boxes.size() != curr_boxes.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < prev_boxes.size(); ++i) {
+        const auto& a = prev_boxes[i];
+        const auto& b = curr_boxes[i];
+        if (std::abs(a.x - b.x) > tol || std::abs(a.y - b.y) > tol ||
+            std::abs(a.w - b.w) > tol || std::abs(a.h - b.h) > tol) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace petit

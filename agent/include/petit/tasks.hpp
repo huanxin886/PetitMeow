@@ -167,6 +167,8 @@ struct AutoEatConfig {
     double settle_timeout_s = kEatSettleTimeoutS;
     double poll_interval_s = kEatPollIntervalS;
     double overeat_cooldown_s = kOvereatToastCooldownS;
+    int food_bag_circuit_limit = FoodBagBackoff::kDefaultLimit; // 连续误开便携餐食包熔断上限，默认 3
+    double slot_reappear_timeout_s = 1.2; // 移动端挥斧/挥工具短暂隐藏快捷食物槽时的最大等待显现时长
 
     static AutoEatConfig from_json(std::string_view json_text);
 };
@@ -176,7 +178,7 @@ enum class EatOutcome {
     AteRestored,
     OvereatDismissed,
     NoFoodConfigured,
-    CircuitBroken, // 达到 max_eat_attempts 仍未恢复
+    CircuitBroken, // 达到 max_eat_attempts 仍未恢复或连续误开便携餐食包触发熔断
     Stopped,
     CaptureFailed,
 };
@@ -185,6 +187,9 @@ struct AutoEatResult {
     EatOutcome outcome = EatOutcome::NotNeeded;
     int attempts = 0;
     bool overeat_cancelled = false;
+    bool food_bag_misopened = false;
+    bool food_bag_circuit_broken = false;
+    bool slot_hidden_deferred = false;
     std::string message;
 };
 
@@ -196,6 +201,8 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
 struct AutoDialogueConfig {
     bool pause_on_choice = true;
     bool tap_while_typing = true;
+    bool skip_npc_menu = true; // 自动选择选项时默认避开敏感/功能菜单黑名单（#224/#300）
+    std::string choice_blacklist; // 自定义对话排除关键词（逗号/顿号/空格分隔）
     int max_steps = 400;
     double step_delay_s = 0.45;
     double clear_confirm_delay_s = 0.35;

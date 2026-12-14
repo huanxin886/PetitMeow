@@ -523,6 +523,12 @@ AutoEatConfig AutoEatConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("max_eat_attempts"); v && v->is_number()) {
         cfg.max_eat_attempts = std::clamp(v->as_int(kMaxEatAttempts), 1, 5);
     }
+    if (const auto* v = obj.find("food_bag_circuit_limit"); v && v->is_number()) {
+        cfg.food_bag_circuit_limit = std::clamp(v->as_int(FoodBagBackoff::kDefaultLimit), 1, 10);
+    }
+    if (const auto* v = obj.find("slot_reappear_timeout_s"); v && v->is_number()) {
+        cfg.slot_reappear_timeout_s = std::clamp(v->as_double(1.2), 0.0, 5.0);
+    }
     return cfg;
 }
 
@@ -537,6 +543,14 @@ AutoDialogueConfig AutoDialogueConfig::from_json(std::string_view json_text) {
     }
     if (const auto* v = obj.find("tap_while_typing"); v && v->is_bool()) {
         cfg.tap_while_typing = v->as_bool();
+    }
+    if (const auto* v = obj.find("skip_npc_menu"); v && v->is_bool()) {
+        cfg.skip_npc_menu = v->as_bool();
+    }
+    if (const auto* v = obj.find("choice_blacklist"); v && v->is_string()) {
+        cfg.choice_blacklist = v->as_string();
+    } else if (const auto* v2 = obj.find("blacklist"); v2 && v2->is_string()) {
+        cfg.choice_blacklist = v2->as_string();
     }
     if (const auto* v = obj.find("max_steps"); v && v->is_number()) {
         cfg.max_steps = std::clamp(v->as_int(400), 1, 5000);
@@ -810,6 +824,83 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
     constexpr double kFailedAttemptGapS = 0.20;
     constexpr double kFirstPollCapS = 0.25;
     constexpr double kForceNoIndicatorSettleCapS = 2.5;
+    constexpr double kBagCloseWaitS = 2.2;
+    constexpr double kBagClosePollS = 0.25;
+    constexpr double kBagStablePostS = 0.15;
+    constexpr double kSlotWaitPollS = 0.15;
+
+    auto& backoff = ctx.food->bag_backoff();
+    backoff.set_limit(std::clamp(cfg.food_bag_circuit_limit, 1, 10));
+    if (backoff.paused()) {
+        res.outcome = EatOutcome::CircuitBroken;
+        res.food_bag_circuit_broken = true;
+        res.message = "连续 " + std::to_string(backoff.limit()) +
+                      " 次进食误开便携餐食包，已暂停自动进食，请检查快捷食物槽配置后手动恢复";
+        detail::emit_warn(ctx, res.message);
+        return res;
+    }
+
+    // 单轮进食窗口内共享一个 FoodBagGuard：无论关闭尝试 1 次还是 2 次，对 backoff 仅计 1 次误开。
+    FoodBagGuard bag_guard{};
+    auto close_misopened_bag = [&](const FoodBagHit& initial_hit, Image& out_settled) -> bool {
+        if (!initial_hit.is_any_bag_open()) {
+            return true;
+        }
+        res.food_bag_misopened = true;
+        if (bag_guard.consume_opening_credit()) {
+            const bool tripped = backoff.record_opening();
+            if (tripped) {
+                detail::emit_warn(ctx, "连续 " + std::to_string(backoff.limit()) +
+                                           " 次进食误开便携餐食包，已触发熔断暂停自动进食，请手动进食并检查快捷食物槽设置");
+            }
+        }
+        FoodBagHit cur_hit = initial_hit;
+        const double close_deadline = ctx.clock->now_s() + kBagCloseWaitS;
+        while (!ctx.should_stop()) {
+            const double now_t = ctx.clock->now_s();
+            if (bag_guard.should_attempt_close(cur_hit.is_any_bag_open(), now_t)) {
+                ctx.touch->release_all();
+                const Point close_pt = cur_hit.close_pt;
+                const bool sent = ctx.touch->click(close_pt.x, close_pt.y);
+                const std::string kind_desc =
+                    cur_hit.is_regular_bag_entry()
+                        ? "普通背包（含左下便携餐食包入口）"
+                        : "便携餐食包";
+                detail::emit_warn(ctx, "检测到误开" + kind_desc + "，第 " +
+                                           std::to_string(bag_guard.close_attempts()) +
+                                           " 次点击右上关闭 X (" + std::to_string(close_pt.x) + "," +
+                                           std::to_string(close_pt.y) + ") " +
+                                           std::string(sent ? "已发送" : "失败") + "，等待界面恢复");
+            }
+            const double rem = close_deadline - ctx.clock->now_s();
+            if (rem <= 0.0) {
+                break;
+            }
+            ctx.clock->sleep_s(std::min(kBagClosePollS, rem));
+            if (ctx.should_stop()) {
+                return false;
+            }
+            auto rechk = ctx.frames->capture();
+            if (!rechk.ok()) {
+                return false;
+            }
+            cur_hit = ctx.food->detect_food_bag_open(rechk.value.view(), *ctx.mapper);
+            if (!cur_hit.is_any_bag_open()) {
+                // 关闭背包后短等界面动画稳定，再重新抓帧交给上层判态。
+                ctx.clock->sleep_s(kBagStablePostS);
+                if (!ctx.should_stop()) {
+                    if (auto settled = ctx.frames->capture(); settled.ok()) {
+                        out_settled = std::move(settled.value);
+                        return !ctx.food->detect_food_bag_open(out_settled.view(), *ctx.mapper).is_any_bag_open();
+                    }
+                }
+                out_settled = std::move(rechk.value);
+                return true;
+            }
+        }
+        detail::emit_warn(ctx, "便携餐食包关闭后未确认回到大世界界面，放弃本轮补点");
+        return false;
+    };
 
     const int max_attempts = std::clamp(cfg.max_eat_attempts, 1, 5);
     bool prev_attempt_unverified = false;
@@ -822,13 +913,123 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             res.message = "已手动停止补食";
             return res;
         }
+        if (backoff.paused()) {
+            res.outcome = EatOutcome::CircuitBroken;
+            res.food_bag_circuit_broken = true;
+            res.message = "连续 " + std::to_string(backoff.limit()) +
+                          " 次进食误开便携餐食包，已触发熔断暂停自动进食";
+            return res;
+        }
         auto cap = ctx.frames->capture();
         if (!cap.ok()) {
             res.outcome = EatOutcome::CaptureFailed;
             res.message = cap.error;
             return res;
         }
-        const FoodStatus st = ctx.food->inspect(cap.value.view(), *ctx.mapper);
+
+        // 若进入本轮前屏幕已停留于便携餐食包/普通背包，先安全关闭并等待界面稳定再判态。
+        if (const FoodBagHit pre_bag = ctx.food->detect_food_bag_open(cap.value.view(), *ctx.mapper);
+            pre_bag.is_any_bag_open()) {
+            Image settled;
+            const bool closed = close_misopened_bag(pre_bag, settled);
+            if (ctx.should_stop()) {
+                res.outcome = EatOutcome::Stopped;
+                res.message = "已手动停止补食";
+                return res;
+            }
+            if (backoff.paused()) {
+                res.outcome = EatOutcome::CircuitBroken;
+                res.food_bag_circuit_broken = true;
+                res.message = "连续 " + std::to_string(backoff.limit()) +
+                              " 次进食误开便携餐食包，已触发熔断暂停自动进食";
+                return res;
+            }
+            if (!closed || settled.empty()) {
+                res.outcome = EatOutcome::CircuitBroken;
+                res.message = "误开便携餐食包未能安全关闭，触发熔断";
+                detail::emit_warn(ctx, res.message);
+                return res;
+            }
+            cap.value = std::move(settled);
+        }
+
+        FoodStatus st = ctx.food->inspect(cap.value.view(), *ctx.mapper);
+
+        // 移动端实机特性：挥斧/挥工具期间快捷食物槽动态隐藏（无 food_ui_blocked 弹窗）。
+        // 仅凭低体力吐司或重试态发现槽位短暂隐藏时，先短暂等待其重现，绝不误判为食物耗尽或误开背包。
+        const bool slot_hidden_now =
+            (st.low_stamina_toast && !st.food_slot_visible) ||
+            ((force_attempt || prev_attempt_unverified) && !st.hunger_zero && !st.low_stamina_toast &&
+             !ctx.food->is_quick_food_slot_visible(cap.value.view(), *ctx.mapper));
+        if (slot_hidden_now) {
+            const double slot_deadline =
+                ctx.clock->now_s() + std::clamp(cfg.slot_reappear_timeout_s, 0.0, 5.0);
+            bool slot_restored = false;
+            while (ctx.clock->now_s() < slot_deadline && !ctx.should_stop()) {
+                const double rem = slot_deadline - ctx.clock->now_s();
+                ctx.clock->sleep_s(std::min(kSlotWaitPollS, std::max(0.0, rem)));
+                if (ctx.should_stop()) {
+                    res.outcome = EatOutcome::Stopped;
+                    res.message = "已手动停止补食";
+                    return res;
+                }
+                auto wait_cap = ctx.frames->capture();
+                if (!wait_cap.ok()) {
+                    res.outcome = EatOutcome::CaptureFailed;
+                    res.message = wait_cap.error;
+                    return res;
+                }
+                if (const FoodBagHit wait_bag =
+                        ctx.food->detect_food_bag_open(wait_cap.value.view(), *ctx.mapper);
+                    wait_bag.is_any_bag_open()) {
+                    Image settled;
+                    if (!close_misopened_bag(wait_bag, settled) || backoff.paused()) {
+                        res.outcome = EatOutcome::CircuitBroken;
+                        res.food_bag_circuit_broken = backoff.paused();
+                        res.message = backoff.paused()
+                                          ? "连续 " + std::to_string(backoff.limit()) +
+                                                " 次进食误开便携餐食包，已触发熔断暂停自动进食"
+                                          : "误开便携餐食包未能安全关闭，触发熔断";
+                        return res;
+                    }
+                    cap.value = std::move(settled);
+                    st = ctx.food->inspect(cap.value.view(), *ctx.mapper);
+                    slot_restored = st.food_slot_visible ||
+                                    ctx.food->is_quick_food_slot_visible(cap.value.view(), *ctx.mapper);
+                    if (slot_restored) break;
+                    continue;
+                }
+                const FoodStatus wait_st = ctx.food->inspect(wait_cap.value.view(), *ctx.mapper);
+                if (wait_st.food_slot_visible ||
+                    ctx.food->is_quick_food_slot_visible(wait_cap.value.view(), *ctx.mapper)) {
+                    cap.value = std::move(wait_cap.value);
+                    st = wait_st;
+                    slot_restored = true;
+                    break;
+                }
+            }
+            if (!slot_restored) {
+                if (res.attempts == 0) {
+                    res.slot_hidden_deferred = true;
+                    res.outcome = EatOutcome::NotNeeded;
+                    res.message = "挥斧/工具动作期间快捷食物槽短暂隐藏，暂缓本轮进食";
+                    detail::emit_info(ctx, res.message);
+                    return res;
+                }
+                if (any_verified_progress) {
+                    (void)backoff.observe_recovery(true);
+                    res.outcome = EatOutcome::AteRestored;
+                    res.message = "体力已恢复";
+                    return res;
+                }
+                res.slot_hidden_deferred = true;
+                res.outcome = EatOutcome::CircuitBroken;
+                res.message = "快捷食物槽持续隐藏未能复核，本轮暂缓补点";
+                detail::emit_warn(ctx, res.message);
+                return res;
+            }
+        }
+
         const bool need_eat = st.hunger_zero || st.low_stamina_toast ||
                               (force_attempt && attempt == 0) || prev_attempt_unverified;
         if (!need_eat) {
@@ -836,6 +1037,7 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
                 res.outcome = EatOutcome::NotNeeded;
                 res.message = "当前体力充足，无需补食";
             } else if (any_verified_progress) {
+                (void)backoff.observe_recovery(true);
                 res.outcome = EatOutcome::AteRestored;
                 res.message = "体力已恢复";
             } else {
@@ -845,14 +1047,15 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             }
             return res;
         }
-        if ((st.hunger_zero || st.low_stamina_toast) && !st.food_configured) {
+        if ((st.hunger_zero || st.low_stamina_toast) && st.food_slot_visible && !st.food_configured) {
             res.outcome = EatOutcome::NoFoodConfigured;
             res.message = "快捷食物槽为空，停止自动吃食";
             detail::emit_warn(ctx, res.message);
             return res;
         }
         if ((force_attempt || prev_attempt_unverified) && !st.hunger_zero && !st.low_stamina_toast &&
-            ctx.food->has_empty_template()) {
+            ctx.food->has_empty_template() &&
+            ctx.food->is_quick_food_slot_visible(cap.value.view(), *ctx.mapper)) {
             if (ctx.food->match_empty_slot(cap.value.view(), *ctx.mapper) >=
                 FoodVision::kEmptySlotGrayCcThreshold) {
                 res.outcome = EatOutcome::NoFoodConfigured;
@@ -862,7 +1065,7 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             }
         }
 
-        // 点击进食前强制释放全部残指并短等 80ms，避免前序摇杆/视角触点未清或同帧抬手导致 Unity 吞点击。
+        // 点击进食前强制释放全部残指并短等 80ms，使用干净短按避免误长按打开便携餐食包。
         const int active_before = ctx.touch->active_count();
         ctx.touch->release_all();
         if (active_before > 0) {
@@ -915,6 +1118,7 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
         const double deadline = ctx.clock->now_s() + settle_window;
         bool hunger_cleared_once = false;
         bool hud_feedback_observed = false;
+        bool bag_opened_this_attempt = false;
         bool first_poll = true;
         while (ctx.clock->now_s() < deadline) {
             if (ctx.should_stop()) {
@@ -931,6 +1135,35 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
                 res.outcome = EatOutcome::CaptureFailed;
                 res.message = after.error;
                 return res;
+            }
+            // #545/#582 必须先于食槽像素差分检测是否误开便携餐食包/普通背包，防止背包界面伪造食槽变化。
+            if (const FoodBagHit after_bag =
+                    ctx.food->detect_food_bag_open(after.value.view(), *ctx.mapper);
+                after_bag.is_any_bag_open()) {
+                hunger_cleared_once = false;
+                hud_feedback_observed = false;
+                bag_opened_this_attempt = true;
+                Image settled;
+                const bool closed = close_misopened_bag(after_bag, settled);
+                if (ctx.should_stop()) {
+                    res.outcome = EatOutcome::Stopped;
+                    res.message = "已手动停止补食";
+                    return res;
+                }
+                if (backoff.paused()) {
+                    res.outcome = EatOutcome::CircuitBroken;
+                    res.food_bag_circuit_broken = true;
+                    res.message = "连续 " + std::to_string(backoff.limit()) +
+                                  " 次进食误开便携餐食包，已触发熔断暂停自动进食";
+                    return res;
+                }
+                if (!closed) {
+                    res.outcome = EatOutcome::CircuitBroken;
+                    res.message = "误开便携餐食包未能安全关闭，触发熔断";
+                    detail::emit_warn(ctx, res.message);
+                    return res;
+                }
+                break;
             }
             if (dismiss_overeat_confirm(ctx, after.value.view())) {
                 res.outcome = EatOutcome::OvereatDismissed;
@@ -949,6 +1182,7 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
                     has_eat_hud_feedback(cap.value.view(), after.value.view(), *ctx.mapper);
                 const bool became_empty =
                     ctx.food->has_empty_template() &&
+                    ctx.food->is_quick_food_slot_visible(after.value.view(), *ctx.mapper) &&
                     ctx.food->match_empty_slot(after.value.view(), *ctx.mapper) >=
                         FoodVision::kEmptySlotGrayCcThreshold;
                 if (slot_changed || became_empty) {
@@ -958,11 +1192,16 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
             }
             const bool verified_restored = hunger_cleared_once || hud_feedback_observed;
             if (!after_st.hunger_zero && !after_st.low_stamina_toast && verified_restored) {
+                (void)backoff.observe_recovery(true);
                 res.outcome = EatOutcome::AteRestored;
                 res.message = "自动补食成功，体力已恢复";
                 detail::emit_ok(ctx, res.message);
                 return res;
             }
+        }
+        if (bag_opened_this_attempt) {
+            prev_attempt_unverified = true;
+            continue;
         }
         // 若饥饿图标已恢复、仅旧「体力不足」提示尚未消退，绝不再次点击吃食触发重复食用弹窗。
         if (hunger_cleared_once) {
@@ -981,6 +1220,7 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
                     if (!st2.hunger_zero && !st2.low_stamina_toast) break;
                 }
             }
+            (void)backoff.observe_recovery(true);
             res.outcome = EatOutcome::AteRestored;
             res.message = "自动补食成功，体力已恢复";
             detail::emit_ok(ctx, res.message);
@@ -1012,6 +1252,9 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
     }
 
     int clear_streak = 0;
+    DialogueReboundGuard rebound_guard{};
+    const auto choice_blacklist =
+        build_dialogue_choice_blacklist(cfg.skip_npc_menu, cfg.choice_blacklist);
     const Point cont_pt = ctx.mapper->point("dialogue_continue");
     detail::emit_info(ctx, "开始自动推进对话（最大步数=" + std::to_string(cfg.max_steps) +
                                "，遇选项暂停=" + std::string(cfg.pause_on_choice ? "是" : "否") + "）");
@@ -1029,18 +1272,22 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
         }
 
         const ImageView fv = cap.value.view();
+        const double now = ctx.clock->now_s();
         const auto hit = ctx.dialogue->detect(fv, *ctx.mapper);
         if (!hit.has_value()) {
             // 若奶油气泡仍在且命中的是三点波浪，视为演出等待而非对话结束。
             if (DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper) &&
                 ctx.dialogue->has_waiting_dots(fv, *ctx.mapper)) {
                 clear_streak = 0;
+                rebound_guard.on_waiting_dots(
+                    now, DialogueDetector::compute_bubble_ink_signature(fv, *ctx.mapper));
                 ++res.waiting_dots_polls;
                 const double wait_s = std::max(cfg.clear_confirm_delay_s,
                                                base_frame_interval_s(ActivityPhase::Dialogue));
                 ctx.clock->sleep_s(wait_s);
                 continue;
             }
+            rebound_guard.on_bubble_absent(now);
             ++clear_streak;
             if (clear_streak >= cfg.clear_confirm_frames) {
                 res.reason = DialogueStopReason::Completed;
@@ -1052,20 +1299,45 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
         }
 
         clear_streak = 0;
+        const BubbleInkSignature sig = DialogueDetector::compute_bubble_ink_signature(fv, *ctx.mapper);
         if (hit->kind == DialogueKind::Choice) {
             if (cfg.pause_on_choice) {
                 res.reason = DialogueStopReason::PausedOnChoice;
                 res.message = "检测到对话选项胶囊，已暂停等待玩家选择";
                 return res;
             }
-            // 未开启 pause_on_choice 时优先点击排序第一的胶囊（金色任务胶囊优先于炭黑）。
-            const Point pill_pt = hit->box.center();
-            (void)ctx.touch->click(pill_pt.x, pill_pt.y);
-            ++res.taps;
+            // #224/#300 防误点敏感/功能对话选项黑名单：命中即暂停交由玩家选择。
+            if (!choice_blacklist.empty() && ctx.ocr != nullptr) {
+                const Rect menu_roi = dialogue_choice_menu_roi(
+                    hit->choice_boxes, ctx.mapper->roi("dialogue_choice"), fv.width(), fv.height());
+                const auto ocr_hits = detail::ocr_roi(ctx, fv, menu_roi);
+                std::vector<std::string> texts;
+                texts.reserve(ocr_hits.size());
+                for (const auto& h : ocr_hits) {
+                    if (!h.text.empty()) texts.push_back(h.text);
+                }
+                if (const auto blocked = match_dialogue_choice_blacklist(texts, choice_blacklist);
+                    blocked.has_value()) {
+                    res.reason = DialogueStopReason::PausedOnChoice;
+                    res.message = "检测到敏感/功能对话选项（命中「" + *blocked + "」），已暂停自动选择等待手动操作";
+                    detail::emit_warn(ctx, res.message);
+                    return res;
+                }
+            }
+            if (!rebound_guard.should_block_advance(DialogueKind::Choice, now, sig)) {
+                // 未开启 pause_on_choice 且未命中黑名单时优先点击排序第一的胶囊（金色任务优先于炭黑）。
+                const Point pill_pt = hit->box.center();
+                (void)ctx.touch->click(pill_pt.x, pill_pt.y);
+                rebound_guard.on_advanced(DialogueKind::Choice, ctx.clock->now_s(), sig);
+                ++res.taps;
+            }
         } else if (hit->kind == DialogueKind::Teardrop ||
                    (hit->kind == DialogueKind::Typing && cfg.tap_while_typing)) {
-            (void)ctx.touch->click(cont_pt.x, cont_pt.y);
-            ++res.taps;
+            if (!rebound_guard.should_block_advance(hit->kind, now, sig)) {
+                (void)ctx.touch->click(cont_pt.x, cont_pt.y);
+                rebound_guard.on_advanced(hit->kind, ctx.clock->now_s(), sig);
+                ++res.taps;
+            }
         }
 
         const double delay = std::max(cfg.step_delay_s,
