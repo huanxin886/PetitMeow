@@ -370,17 +370,20 @@ Result<bool> CoordMapper::apply_profile_json(std::string_view json_text) {
         return Result<bool>::failure("校准 profile 根节点必须为 JSON 对象");
     }
 
+    // 在副本上完成全部解析与校验，成功后再原子提交，避免半残 JSON 污染 profile_ref_height_/points_/rois_。
+    CoordMapper candidate = *this;
+
     // 内部统一保持 ref_height_=720.0（即 mapper.scale() = safe_rect_.h / 720.0，1080p 下恒为 1.5），
     // 使全仓所有 *_720 * mapper.scale() 物理与视觉阈值严格线性放大；若加载了 1080p 等高分 profile，
     // 按 720.0 / file_ref_h 将其点位与 ROI 精确折算进 720p 归一化表，在目标分辨率下逐像素无损还原。
     double file_ref_h = kDefaultRefHeight;
     if (const auto* rh = root.find("refHeight"); rh != nullptr && rh->is_number() && rh->as_double() > 1.0) {
         file_ref_h = rh->as_double();
-        profile_ref_height_ = file_ref_h;
+        candidate.profile_ref_height_ = file_ref_h;
     } else if (const auto* rh2 = root.find("ref_height");
                rh2 != nullptr && rh2->is_number() && rh2->as_double() > 1.0) {
         file_ref_h = rh2->as_double();
-        profile_ref_height_ = file_ref_h;
+        candidate.profile_ref_height_ = file_ref_h;
     }
     const double norm = kDefaultRefHeight / file_ref_h;
 
@@ -402,7 +405,7 @@ Result<bool> CoordMapper::apply_profile_json(std::string_view json_text) {
             if (!anc.has_value()) {
                 return Result<bool>::failure("profile.points." + slot + " 未知 anchor: " + anc_v->as_string());
             }
-            points_[slot] = {*anc, dx_v->as_double() * norm, dy_v->as_double() * norm};
+            candidate.points_[slot] = {*anc, dx_v->as_double() * norm, dy_v->as_double() * norm};
         }
     }
 
@@ -427,7 +430,7 @@ Result<bool> CoordMapper::apply_profile_json(std::string_view json_text) {
             if (!anc.has_value()) {
                 return Result<bool>::failure("profile.rois." + slot + " 未知 anchor: " + anc_v->as_string());
             }
-            rois_[slot] = {
+            candidate.rois_[slot] = {
                 *anc,
                 xv->as_double() * norm,
                 yv->as_double() * norm,
@@ -437,6 +440,7 @@ Result<bool> CoordMapper::apply_profile_json(std::string_view json_text) {
         }
     }
 
+    *this = std::move(candidate);
     return Result<bool>::success(true);
 }
 

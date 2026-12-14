@@ -521,3 +521,42 @@ PETIT_TEST(Astra0221WidescreenBlankFirstFrameDoesNotLockFakePillarbox) {
         EXPECT_EQ(ins.right, 300);
     }
 }
+
+// 02-22：校准 profile JSON 中途解析失败时，refHeight / points / rois 必须原子回滚零污染。
+PETIT_TEST(Astra0222ApplyProfileJsonAtomicRollbackOnPartialFailure) {
+    petit::CoordMapper mapper(1280, 720);
+    const double orig_ref_h = mapper.profile_ref_height();
+    const petit::Point orig_cast = mapper.point("cast_button");
+    const petit::Rect orig_dlg = mapper.roi("center_dialog");
+
+    // 有效 refHeight(1080) + 有效 points(cast_button) + 后半段损坏 rois(缺 w/h) -> 必须全部回滚！
+    const std::string bad_roi_json = R"({
+        "refHeight": 1080,
+        "points": {
+            "cast_button": { "anchor": "top_left", "dx": 150, "dy": 150 },
+            "temp_new_pt": { "anchor": "center", "dx": 10, "dy": 20 }
+        },
+        "rois": {
+            "center_dialog": { "anchor": "center", "x": -100, "y": -100, "w": 200, "h": 200 },
+            "broken_roi": { "anchor": "center", "x": 10, "y": 20 }
+        }
+    })";
+    const auto res = mapper.apply_profile_json(bad_roi_json);
+    EXPECT_FALSE(res.ok());
+    EXPECT_NEAR(mapper.profile_ref_height(), orig_ref_h, 1e-9);
+    EXPECT_EQ(mapper.point("cast_button"), orig_cast);
+    EXPECT_FALSE(mapper.has_point("temp_new_pt"));
+    EXPECT_EQ(mapper.roi("center_dialog"), orig_dlg);
+    EXPECT_FALSE(mapper.has_roi("broken_roi"));
+
+    // 合法 JSON 仍正常提交。
+    const std::string ok_json = R"({
+        "refHeight": 1080,
+        "points": {
+            "cast_button": { "anchor": "top_left", "dx": 150, "dy": 150 }
+        }
+    })";
+    EXPECT_TRUE(mapper.apply_profile_json(ok_json).ok());
+    EXPECT_NEAR(mapper.profile_ref_height(), 1080.0, 1e-9);
+    EXPECT_EQ(mapper.point("cast_button"), (petit::Point{100, 100}));
+}
