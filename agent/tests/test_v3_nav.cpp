@@ -1876,3 +1876,147 @@ PETIT_TEST(BppNav03TerrainOnlyPreservesExistingVisualIslandAndBlocksProjection) 
     const auto proj = nav::project_map_hit_to_pano_px(dummy_pano.view(), screen_hit, dummy_pano.view(), t_meta);
     EXPECT_FALSE(proj.has_value());
 }
+
+// NAV-05：重扫微漂保留用户框选、框架真失配/损坏元数据/缺旧全景拒清空，空配置岛屿仍允许自由重建。
+PETIT_TEST(Nav05PreserveUserOverridesToleranceAndGuard) {
+    NavTempDir tmp("nav05_ov");
+
+    auto build_map_frame = []() {
+        petit::Image img(320, 180, petit::PixelFormat::BGR24, 0);
+        img.fill_bgr(242, 240, 238);
+        draw_synthetic_tree(img, 120, 80, 30, true);
+        draw_isosceles_triangle(img, 200.0, 90.0, 0.0, 16.0, 8.0, 8.0, 15, 128, 255);
+        return img;
+    };
+    const petit::Image map_img = build_map_frame();
+
+    NavFakeClock clk;
+    NavMockTouch touch_be;
+    petit::TouchGuard tg(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    NavScriptFrames frames([&](int) { return map_img; });
+    NavScriptOcr ocr([](const petit::Rect&) -> std::vector<petit::OcrHit> {
+        return {{"TestIsle", {40, 24, 120, 30}, 0.99}};
+    });
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &tg;
+    ctx.ocr = &ocr;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    nav::IslandMapInitConfig icfg{};
+    icfg.pi_root = tmp.path;
+    icfg.grid_cols = 1;
+    icfg.grid_rows = 1;
+    icfg.tile_size_px = 32.0;
+    icfg.use_game_cache_terrain = false;
+    icfg.run_auto_calibration = false;
+    icfg.preserve_overrides = true;
+    EXPECT_TRUE(petit::run_island_map_init(ctx, icfg));
+
+    const auto ids = nav::list_cached_island_ids(tmp.path);
+    EXPECT_EQ(ids.size(), std::size_t{1});
+    const std::string island_id = ids.front();
+    const fs::path idir = nav::island_dir_path(tmp.path, island_id).value;
+
+    // (a) 空配置岛屿（Init 首建默认写入空 user_overrides.json）即使网格改变也必须允许重建，不可被误拦！
+    {
+        auto m = nav::load_island_meta(idir / "pano_meta.json");
+        EXPECT_TRUE(m.ok());
+        m.value.grid_w += 5;
+        EXPECT_TRUE(nav::save_island_meta(idir / "pano_meta.json", m.value).ok());
+        EXPECT_TRUE(petit::run_island_map_init(ctx, icfg));
+    }
+
+    // 写入真实非空用户框选与排除规则。
+    nav::UserMapOverrides user_ov{};
+    user_ov.schema_version = 1;
+    user_ov.revision = 9;
+    user_ov.island_id = island_id;
+    nav::MapZone z{};
+    z.id = "zone_west";
+    z.x = 1.0;
+    z.y = 1.0;
+    z.w = 4.0;
+    z.h = 3.0;
+    z.tasks = {"woodcutting"};
+    user_ov.include_zones.push_back(z);
+    user_ov.excluded_ids = {"tree_keep_excluded"};
+    EXPECT_TRUE(nav::save_user_overrides(idir / "user_overrides.json", user_ov).ok());
+
+    // (b) 重扫产生微小浮点/原点漂移（远大于 1e-6，如 tile_size_px +0.25、origin +1.0）：
+    //     必须判定兼容并完整保留用户框选与 revision，绝不静默清空！
+    {
+        auto m = nav::load_island_meta(idir / "pano_meta.json");
+        EXPECT_TRUE(m.ok());
+        m.value.tile_size_px += 0.25;
+        m.value.origin_px_x += 1.0;
+        m.value.origin_px_y -= 0.75;
+        EXPECT_TRUE(nav::save_island_meta(idir / "pano_meta.json", m.value).ok());
+
+        EXPECT_TRUE(petit::run_island_map_init(ctx, icfg));
+        auto ov_after = nav::load_user_overrides(idir / "user_overrides.json");
+        EXPECT_TRUE(ov_after.ok());
+        EXPECT_EQ(ov_after.value.revision, std::int64_t{9});
+        EXPECT_EQ(ov_after.value.include_zones.size(), std::size_t{1});
+        EXPECT_EQ(ov_after.value.excluded_ids.size(), std::size_t{1});
+        EXPECT_EQ(ov_after.value.excluded_ids[0], std::string("tree_keep_excluded"));
+    }
+
+    // (c) 网格尺寸发生实质变化（框架真不兼容）且存在非空框选：
+    //     preserve_overrides=true 必须拒绝覆盖并返回 false，用户框选完好保留！
+    {
+        auto m = nav::load_island_meta(idir / "pano_meta.json");
+        EXPECT_TRUE(m.ok());
+        const int orig_gw = m.value.grid_w;
+        m.value.grid_w = orig_gw + 8;
+        EXPECT_TRUE(nav::save_island_meta(idir / "pano_meta.json", m.value).ok());
+
+        EXPECT_FALSE(petit::run_island_map_init(ctx, icfg));
+        auto ov_after = nav::load_user_overrides(idir / "user_overrides.json");
+        EXPECT_TRUE(ov_after.ok());
+        EXPECT_EQ(ov_after.value.revision, std::int64_t{9});
+        EXPECT_EQ(ov_after.value.include_zones.size(), std::size_t{1});
+
+        // 恢复合法 pano_meta 供下一步测试。
+        m.value.grid_w = orig_gw;
+        EXPECT_TRUE(nav::save_island_meta(idir / "pano_meta.json", m.value).ok());
+    }
+
+    // (d) 旧 pano_meta.json 损坏不可读且存在非空框选：绝不得盲认兼容并覆写。
+    {
+        const fs::path meta_path = idir / "pano_meta.json";
+        std::ifstream orig_in(meta_path, std::ios::binary);
+        const std::string orig_meta((std::istreambuf_iterator<char>(orig_in)), std::istreambuf_iterator<char>());
+        orig_in.close();
+        {
+            std::ofstream bad(meta_path, std::ios::binary | std::ios::trunc);
+            bad << "{corrupted_json";
+        }
+        EXPECT_FALSE(petit::run_island_map_init(ctx, icfg));
+        auto ov_after = nav::load_user_overrides(idir / "user_overrides.json");
+        EXPECT_TRUE(ov_after.ok());
+        EXPECT_EQ(ov_after.value.include_zones.size(), std::size_t{1});
+
+        std::ofstream restore(meta_path, std::ios::binary | std::ios::trunc);
+        restore << orig_meta;
+    }
+
+    // (e) 增量更新缺少旧 pano_rect.png 且存在非空框选：必须拒绝跳过配准盲覆！
+    {
+        fs::remove(idir / "pano_rect.png");
+        nav::IslandMapUpdateConfig ucfg{};
+        ucfg.pi_root = tmp.path;
+        ucfg.island_id = island_id;
+        ucfg.grid_cols = 1;
+        ucfg.grid_rows = 1;
+        ucfg.use_game_cache_terrain = false;
+        EXPECT_FALSE(petit::run_island_map_update(ctx, ucfg));
+        EXPECT_FALSE(fs::exists(idir / "pano_rect.png"));
+        auto ov_after = nav::load_user_overrides(idir / "user_overrides.json");
+        EXPECT_TRUE(ov_after.ok());
+        EXPECT_EQ(ov_after.value.revision, std::int64_t{9});
+        EXPECT_EQ(ov_after.value.include_zones.size(), std::size_t{1});
+    }
+}

@@ -775,6 +775,59 @@ void save_bpp_sidecar(const BppTerrainProbe& bpp,
     }
 }
 
+bool has_nonempty_user_edits(const UserMapOverrides& ov) noexcept {
+    return !ov.include_zones.empty() || !ov.exclude_zones.empty() ||
+           !ov.excluded_ids.empty() || !ov.force_included_ids.empty() ||
+           !ov.custom_nodes.empty() || !ov.type_overrides.empty() ||
+           !ov.cell_overrides.empty();
+}
+
+// 评估重扫后新旧坐标框是否兼容既有 tile 级 user_overrides：
+// 1) 同 BPP 网格及 navmesh 共享世界格坐标系，tile 坐标天然一致；
+// 2) 非 BPP 或通用路径下允许重扫带来的小幅像素/原点微漂（替代 1e-6 严苛阈值）。
+bool are_override_frames_compatible(const IslandMeta& prev, const IslandMeta& next) noexcept {
+    if (prev.grid_w <= 0 || prev.grid_h <= 0 ||
+        prev.grid_w != next.grid_w || prev.grid_h != next.grid_h) {
+        return false;
+    }
+    if (prev.bpp_used && next.bpp_used &&
+        !prev.bpp_navmesh.empty() && prev.bpp_navmesh == next.bpp_navmesh) {
+        return true;
+    }
+    if (prev.tile_size_px <= 1e-6 || next.tile_size_px <= 1e-6) {
+        return false;
+    }
+    const double tile_tol = std::max(0.5, prev.tile_size_px * 0.02);
+    const double origin_tol = std::max(1.5, prev.tile_size_px * 0.15);
+    return std::abs(prev.tile_size_px - next.tile_size_px) <= tile_tol &&
+           std::abs(prev.origin_px_x - next.origin_px_x) <= origin_tol &&
+           std::abs(prev.origin_px_y - next.origin_px_y) <= origin_tol;
+}
+
+// 判断目标目录是否存在须保护的用户编辑（非空框选/排除/自定义节点，或旧文件存在但无法读取）。
+// 注意：首建即写入空 user_overrides.json，空配置岛屿必须返回 false 以免无端阻塞重建。
+bool has_protected_user_overrides(const std::filesystem::path& island_dir,
+                                  UserMapOverrides* out_loaded = nullptr,
+                                  bool* out_file_corrupt = nullptr) {
+    if (out_file_corrupt != nullptr) *out_file_corrupt = false;
+    const std::filesystem::path ov_path = island_dir / "user_overrides.json";
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(ov_path, ec);
+    if (ec) {
+        if (out_file_corrupt != nullptr) *out_file_corrupt = true;
+        return true;
+    }
+    if (!exists) return false;
+    auto loaded = load_user_overrides(ov_path);
+    if (!loaded.ok()) {
+        if (out_file_corrupt != nullptr) *out_file_corrupt = true;
+        return true;
+    }
+    const bool nonempty = has_nonempty_user_edits(loaded.value);
+    if (out_loaded != nullptr) *out_loaded = std::move(loaded.value);
+    return nonempty;
+}
+
 // B 单独可用时写 terrain_only 缓存。已有 A 视觉缓存时拒绝覆盖，避免丢树木/玩家地图。
 bool write_terrain_only_fallback(TaskContext& ctx,
                                  const std::filesystem::path& island_dir,
@@ -1427,22 +1480,31 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
     ov.island_id = island_id;
     ov.zone_mode = "include_only_if_nonempty";
     if (cfg.preserve_overrides) {
-        const auto prev_meta_for_ov = load_island_meta(island_dir / "pano_meta.json");
-        bool frame_compatible = true;
-        if (prev_meta_for_ov.ok()) {
-            const auto& pm = prev_meta_for_ov.value;
-            frame_compatible = pm.grid_w == meta.grid_w && pm.grid_h == meta.grid_h &&
-                               std::abs(pm.tile_size_px - meta.tile_size_px) < 1e-6 &&
-                               std::abs(pm.origin_px_x - meta.origin_px_x) < 1e-6 &&
-                               std::abs(pm.origin_px_y - meta.origin_px_y) < 1e-6;
+        UserMapOverrides prev_ov{};
+        bool prev_ov_corrupt = false;
+        const bool old_edits_exist = has_protected_user_overrides(island_dir, &prev_ov, &prev_ov_corrupt);
+        if (prev_ov_corrupt) {
+            petit::detail::emit_err(
+                ctx, "旧 user_overrides.json 损坏或无法核验，已拒绝覆盖旧缓存以防清空用户编辑");
+            return false;
         }
-        if (!frame_compatible) {
-            petit::detail::emit_warn(
-                ctx, "本次重建网格/原点与旧缓存不同，已放弃旧 user_overrides 以避免框选坐标漂移");
-        } else if (auto prev_ov = load_user_overrides(island_dir / "user_overrides.json");
-                   prev_ov.ok()) {
-            ov = std::move(prev_ov.value);
+        if (old_edits_exist) {
+            const auto prev_meta_for_ov = load_island_meta(island_dir / "pano_meta.json");
+            if (!prev_meta_for_ov.ok()) {
+                petit::detail::emit_err(
+                    ctx, "旧 pano_meta.json 缺失或损坏，无法核验既有用户框选坐标系，已拒绝覆盖旧缓存");
+                return false;
+            }
+            if (!are_override_frames_compatible(prev_meta_for_ov.value, meta)) {
+                petit::detail::emit_err(
+                    ctx, "本次重建网格/坐标系与旧缓存不兼容且存在非空用户框选/排除，已保留原缓存未覆盖");
+                return false;
+            }
+            ov = std::move(prev_ov);
             ov.island_id = island_id;
+        } else if (prev_ov.revision > 0) {
+            // 空配置岛屿允许跨尺寸/原点自由重建，但延续 revision 不回退。
+            ov.revision = prev_ov.revision;
         }
     }
 
@@ -1659,6 +1721,9 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
     // 初始局部配准失败时先以同态高通全图粗搜重试 1 次，若仍失败则拒绝覆盖旧缓存。
     Image aligned_pano = std::move(stitch_res.value.panorama_bgr);
     bool aligned_to_prev = false;
+    bool prev_ov_corrupt_upd = false;
+    const bool old_edits_exist_upd =
+        has_protected_user_overrides(island_dir, nullptr, &prev_ov_corrupt_upd);
     if (auto prev_pano = load_png_file(island_dir / "pano_rect.png"); prev_pano.ok() && !prev_pano.value.empty()) {
         const int search_rad = std::clamp(static_cast<int>(std::ceil(tile_px * 1.25)), 24, 64);
         auto reg = register_tile_pair(prev_pano.value.view(), aligned_pano.view(), {0.0, 0.0}, search_rad);
@@ -1682,6 +1747,19 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
                 prev_pano.value.view(), aligned_pano.view(), reg.dx, reg.dy);
         }
         aligned_to_prev = true;
+    } else if (old_edits_exist_upd || prev_ov_corrupt_upd) {
+        // 旧 pano_rect.png 缺失或损坏时无法进行画布配准：若存在非空用户框选/排除（或文件损坏），
+        // 除非同 BPP 正射锁同一世界格维度，否则必须拒绝盲覆以免既有框选错绑到新坐标系。
+        const bool safe_bpp_orthophoto =
+            grid_aligned && !prev_ov_corrupt_upd && prev_meta_res.ok() &&
+            prev_meta_res.value.bpp_used &&
+            prev_meta_res.value.grid_w == target_bpp_w &&
+            prev_meta_res.value.grid_h == target_bpp_h;
+        if (!safe_bpp_orthophoto) {
+            petit::detail::emit_err(
+                ctx, "旧全景图 pano_rect.png 缺失或不可读，无法校验既有 user_overrides 坐标系，已拒绝增量覆写");
+            return false;
+        }
     }
 
     IslandMeta meta = prev_meta_res.ok() ? prev_meta_res.value : IslandMeta{};
