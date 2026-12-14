@@ -411,6 +411,7 @@ private fun rememberLiveFallbackReport(
             durationMs = grp.elapsedMillis ?: 0L,
             stepCount = if (isLast) liveMetrics.stepCount else 0,
             counters = if (isLast) liveMetrics.counters else emptyMap(),
+            routeTimingCounters = if (isLast) liveMetrics.routeTimingCounters else emptyMap(),
             matchScores = if (isLast) liveMetrics.matchScores else emptyMap(),
             errorCode = if (st == RunLogTaskStatus.Failed && isLast) liveMetrics.errorCode else null,
             errorMessage = errLine?.let { TelemetryScrubber.scrubText(it) },
@@ -616,6 +617,14 @@ private fun SummaryMetricsTab(
                                     contentColor = scheme.onErrorContainer,
                                     containerColor = scheme.errorContainer,
                                     monospace = true,
+                                )
+                            }
+                            task.routeTimingCounters.entries.filter { (key, _) ->
+                                key.endsWith("_ms") && !key.endsWith("_max_ms")
+                            }.forEach { (key, value) ->
+                                Text(
+                                    text = "${key.removeSuffix("_ms")}: ${value.toLong()} ms",
+                                    style = MaterialTheme.typography.bodySmall,
                                 )
                             }
                             task.counters.entries.take(6).forEach { (k, v) ->

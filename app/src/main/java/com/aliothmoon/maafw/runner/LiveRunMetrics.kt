@@ -237,6 +237,8 @@ data class LiveRunMetricsSnapshot(
     val stepCount: Int = 0,
     val counters: Map<String, Double> = emptyMap(),
     val matchScores: Map<String, Double> = emptyMap(),
+    // 包含父子重叠阶段耗时，各阶段不可直接相加；默认仅在本地使用。
+    val routeTimingCounters: Map<String, Double> = emptyMap(),
 ) {
     val hasMetrics: Boolean
         get() = fps.hasSamples ||
@@ -244,6 +246,7 @@ data class LiveRunMetricsSnapshot(
             stepCount > 0 ||
             targetsTotal != null ||
             counters.isNotEmpty() ||
+            routeTimingCounters.isNotEmpty() ||
             matchScores.isNotEmpty() ||
             errorCode != null
 
@@ -313,6 +316,7 @@ class LiveRunMetricsAccumulator(
                 stepCount = 0,
                 counters = emptyMap(),
                 matchScores = emptyMap(),
+                routeTimingCounters = emptyMap(),
             )
             _state.value = current
         }
@@ -339,6 +343,17 @@ class LiveRunMetricsAccumulator(
     fun mergeMetric(payload: ParsedMetricPayload) {
         synchronized(lock) {
             val now = clock()
+            when (payload.extras["event"]) {
+                "route_phase_snapshot", "route_stall_end" -> {
+                    if (current.runId == null) return
+                    val fullSnapshot = payload.toRouteTimingSnapshot()
+                    if (fullSnapshot.isEmpty()) return
+                    current = current.copy(routeTimingCounters = fullSnapshot, updatedAtMs = now)
+                    _state.value = current
+                    return
+                }
+                "route_stall_begin" -> return
+            }
             payload.fps?.let(fpsTracker::record)
             if (payload.counters.isNotEmpty()) {
                 payload.counters.forEach { (k, v) ->
@@ -355,7 +370,7 @@ class LiveRunMetricsAccumulator(
                 }
             }
             current = current.copy(
-                activeTaskName = payload.task ?: current.activeTaskName,
+                activeTaskName = current.activeTaskName ?: payload.task,
                 phase = payload.phase ?: current.phase,
                 startedAtMs = if (current.startedAtMs == 0L) now else current.startedAtMs,
                 updatedAtMs = now,
@@ -404,7 +419,7 @@ object LiveRunMetricsBus {
     val state: StateFlow<LiveRunMetricsSnapshot> get() = default.state
 
     fun recordMetric(payload: ParsedMetricPayload) {
-        default.mergeMetric(payload)
+        // 由有序 runner 事件收集器（TelemetryController）按实例/尝试归并实时指标，避免迟到批次污染状态。
         FishingStatsBus.onMetric(payload)
     }
 }

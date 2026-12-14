@@ -386,6 +386,7 @@ class MaaFrameworkRunnerPort(
         private val taskLabels: Map<String, String>,
         private val taskInstanceLabels: Map<String, String> = emptyMap(),
         private val taskInstanceIdsByIndex: List<String> = emptyList(),
+        private val taskAttemptsByIndex: List<Int> = emptyList(),
     ) {
         @Volatile
         private var taskLabel: String? = null
@@ -439,7 +440,7 @@ class MaaFrameworkRunnerPort(
                     totalTaskCount = total,
                 )
             }
-            emit(RunnerEvent.Progress(name, index, total, taskInstanceId = instId))
+            emit(RunnerEvent.Progress(name, index, total, instId, taskAttemptsByIndex.getOrNull(index) ?: 1))
         }
 
         fun onTaskFinished(taskName: String?, success: Boolean, message: String?, cancelled: Boolean) {
@@ -472,6 +473,7 @@ class MaaFrameworkRunnerPort(
                     success = success,
                     cancelled = cancelled,
                     taskInstanceId = taskInstanceId,
+                    taskAttempt = taskAttemptsByIndex.getOrNull(taskIndex) ?: 1,
                 ),
             )
         }
@@ -909,6 +911,7 @@ class MaaFrameworkRunnerPort(
                 taskLabels = plan.taskLabelMap(),
                 taskInstanceLabels = plan.taskInstanceLabelMap(),
                 taskInstanceIdsByIndex = plan.tasks.map { it.taskInstanceId },
+                taskAttemptsByIndex = plan.tasks.map { it.taskAttempt.coerceAtLeast(1) },
             ),
         )
 

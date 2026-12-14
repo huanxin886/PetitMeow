@@ -1,5 +1,8 @@
 package com.aliothmoon.maafw.ui.logs
 
+import com.aliothmoon.maafw.runner.projectHistory
+import com.aliothmoon.maafw.ui.components.currentRunLogVisibility
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,7 +57,7 @@ import com.aliothmoon.maafw.runner.formatLogTimestamp
 import com.aliothmoon.maafw.runner.formatSessionLinesRedactedJsonl
 import com.aliothmoon.maafw.runner.formatSessionLinesRedactedText
 import com.aliothmoon.maafw.runner.formatSingleLogRedactedText
-import com.aliothmoon.maafw.runner.groupRunLog
+import com.aliothmoon.maafw.runner.projectRunLogGroups
 import com.aliothmoon.maafw.runner.inferLogChannel
 import com.aliothmoon.maafw.runner.inferSessionLineTaskNames
 import com.aliothmoon.maafw.theme.MaaDesignTokens
@@ -121,9 +124,19 @@ fun RunLogDetailScreen(
         val header = remember(records) { records.firstNotNullOfOrNull { it as? RunSessionRecord.Header } }
         val footer = remember(records) { records.lastOrNull() as? RunSessionRecord.Footer }
         val allLines = remember(records) { records.filterIsInstance<RunSessionRecord.Line>() }
-        val taskByLine = remember(allLines) { inferSessionLineTaskNames(allLines) }
-        val filterResult = remember(allLines, filterState) {
-            filterSessionLogLines(allLines, filterState)
+        val originalTaskByLine = remember(allLines) { inferSessionLineTaskNames(allLines) }
+        val policy = currentRunLogVisibility()
+        val projection = remember(allLines, policy) { allLines.projectHistory(policy) }
+        val visibleLines = projection.visible
+        val taskByLine = remember(projection, originalTaskByLine) {
+            java.util.IdentityHashMap<RunSessionRecord.Line, String>().apply {
+                projection.originalByDisplay.forEach { (display, original) ->
+                    originalTaskByLine[original]?.let { put(display, it) }
+                }
+            }
+        }
+        val filterResult = remember(visibleLines, filterState) {
+            filterSessionLogLines(visibleLines, filterState)
         }
         val filteredLines = filterResult.entries
         val errorLines = remember(filterResult) {
@@ -138,7 +151,13 @@ fun RunLogDetailScreen(
             }
         }
 
-        val groups = remember(filteredLines) { groupRunLog(filteredLines) }
+        val groups = remember(projection, filteredLines, filterState.hasActiveFilter) {
+            projectRunLogGroups(
+                source = projection.source,
+                visible = filteredLines,
+                keepEmptyTaskGroups = !filterState.hasActiveFilter,
+            )
+        }
         val startMillis = allLines.firstOrNull()?.atMillis
         // 一次只展开一条；按对象引用认，同一份只读快照中相同内容的两行仍是两个实例
         var expandedLine by remember(records) { mutableStateOf<RunSessionRecord.Line?>(null) }
@@ -193,6 +212,7 @@ fun RunLogDetailScreen(
                     onStateChange = { updated -> filterState = updated },
                     matchedCount = filteredLines.size,
                     totalCount = filterResult.totalCount,
+                    debugCount = filterResult.debugCount,
                     infoCount = filterResult.infoCount,
                     successCount = filterResult.successCount,
                     warnCount = filterResult.warnCount,
@@ -232,7 +252,9 @@ fun RunLogDetailScreen(
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (state.records.isEmpty()) {
                     ListPlaceholder(if (state.loading) R.string.common_loading else R.string.log_detail_empty)
-                } else if (allLines.isNotEmpty() && filteredLines.isEmpty()) {
+                } else if (allLines.isNotEmpty() && groups.isEmpty() && visibleLines.isEmpty()) {
+                    ListPlaceholder(R.string.run_log_levels_hidden)
+                } else if (allLines.isNotEmpty() && groups.isEmpty() && filteredLines.isEmpty()) {
                     Column(
                         modifier = Modifier.align(Alignment.Center),
                         horizontalAlignment = Alignment.CenterHorizontally,

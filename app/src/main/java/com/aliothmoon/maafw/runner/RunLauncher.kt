@@ -234,6 +234,7 @@ class RunLauncher(
         val engaged = ArrayDeque<Release>()
         // Accepted 之后远端就开始跑了：取消路径要靠它判断该撤栈还是该交棒收尾
         var accepted = false
+        var datasetCaptureStarted = false
         try {
             if (requestId != null && requestId in handled) {
                 Timber.i("duplicate run request, skipping: %s", requestId.value)
@@ -313,15 +314,18 @@ class RunLauncher(
             runPrechecks(ctx)?.let { return it }
 
             // 上一轮已落回 Idle、收尾还在关应用、断特权进程时就 engage，会被它的收尾掐掉。排在检查之后：
-            // 进门时还在跑、检查期间才停下的也在这里接住。仍在跑的 Reject 不等，交给 RunnerPort 拒
+            // 进门时还在跑、检查期间才停下的也在这里接住。仍在跑的 Reject 必须早退于 BeforeDispatch 之前，
+            // 绝不触碰在跑会话的遥测/日志钩子或误调用 DatasetCaptureBus.end()（[H-06] / Astra 03-02）。
             if (whenBusy == WhenBusy.Preempt) {
                 preemptRunning()
+            } else if (whenBusy == WhenBusy.Reject && runnerPort.state.value.phase.isBusy) {
+                return RunLaunchResult.Rejected(uiTextOf(R.string.msg_reject_already_running))
             } else if (!runnerPort.state.value.phase.isBusy) {
                 awaitPreviousSettlement()
             }
 
             engage(Anchor.BeforeDispatch, ctx, engaged, steps)?.let { halt ->
-                finalize(engaged, halt.cause)
+                finalize(engaged, halt.cause, endDatasetCapture = false)
                 return halt.toBlocked()
             }
 
@@ -397,18 +401,19 @@ class RunLauncher(
                 RunnerCommandResult.Accepted -> accepted = true
                 is RunnerCommandResult.Rejected -> {
                     PiConfigAckBus.unregisterSession(ctx.executionId)
-                    finalize(engaged, RunEndReason.NotRun(NotRunCause.Rejected, command.reason, command.error))
+                    finalize(engaged, RunEndReason.NotRun(NotRunCause.Rejected, command.reason, command.error), endDatasetCapture = false)
                     return RunLaunchResult.Rejected(command.reason, command.error)
                 }
             }
             // 采集会话跟着这一轮走：被拒就不开；后面任何一条路径都经过 finalize，必定收摊
             if (accepted && datasetCaptureEnabled()) {
                 DatasetCaptureBus.begin(ctx.executionId) { runnerPort.saveCurrentFrame(it) }
+                datasetCaptureStarted = true
             }
             requestId?.let(::remember)
 
             engage(Anchor.AfterAccepted, ctx, engaged, steps)?.let { halt ->
-                finalize(engaged, halt.cause)
+                finalize(engaged, halt.cause, endDatasetCapture = datasetCaptureStarted)
                 return halt.toBlocked()
             }
 
@@ -417,7 +422,7 @@ class RunLauncher(
             val pending = engaged.toList()
             engaged.clear()
             val label = logLabel(trigger, configurationId)
-            settling.set(scope.launch { awaitSettledThenFinalize(pending, label, ctx.executionId) })
+            settling.set(scope.launch { awaitSettledThenFinalize(pending, label, ctx.executionId, datasetCaptureStarted) })
             return RunLaunchResult.Started
         } catch (cancellation: CancellationException) {
             // Accepted 之后取消：远端已经在跑，只回滚 engage 会留下无日志、无收尾钩子的孤儿轮。
@@ -433,11 +438,11 @@ class RunLauncher(
                     scope.launch {
                         runCatching { runnerPort.stop() }
                             .onFailure { Timber.w(it, "stop after cancelled launch failed") }
-                        awaitSettledThenFinalize(pending, label, null)
+                        awaitSettledThenFinalize(pending, label, null, datasetCaptureStarted)
                     },
                 )
             } else {
-                finalize(engaged, RunEndReason.NotRun(NotRunCause.Cancelled))
+                finalize(engaged, RunEndReason.NotRun(NotRunCause.Cancelled), endDatasetCapture = false)
             }
             throw cancellation
         } finally {
@@ -738,6 +743,7 @@ class RunLauncher(
         pending: List<Release>,
         label: String,
         executionId: String?,
+        endDatasetCapture: Boolean = false,
     ) {
         // 任务正常跑 15 分钟还是 24 小时由它自己决定，这里绝不能套收尾期限。
         // 上一版直接拿 settleTimeoutMs 包住整个等待，Anyrun > 60s 的正常任务都会被判失败，
@@ -767,12 +773,16 @@ class RunLauncher(
         if (executionId != null) {
             PiConfigAckBus.unregisterSession(executionId)
         }
-        finalize(ArrayDeque(pending), RunEndReason.Ran(result))
+        finalize(ArrayDeque(pending), RunEndReason.Ran(result), endDatasetCapture = endDatasetCapture)
     }
 
     /** 逆序、不可取消、逐项隔离：一项挂了或卡了，后面照撤 */
-    private suspend fun finalize(engaged: ArrayDeque<Release>, reason: RunEndReason) {
-        DatasetCaptureBus.end()
+    private suspend fun finalize(
+        engaged: ArrayDeque<Release>,
+        reason: RunEndReason,
+        endDatasetCapture: Boolean = false,
+    ) {
+        if (endDatasetCapture) DatasetCaptureBus.end()
         if (engaged.isEmpty()) return
         withContext(NonCancellable) {
             while (engaged.isNotEmpty()) {

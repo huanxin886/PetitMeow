@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.session
 
 import androidx.lifecycle.ViewModel
+import com.aliothmoon.maafw.runner.RunLogVisibility
 import androidx.lifecycle.viewModelScope
 import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.config.ConfigurationResolver
@@ -121,6 +122,7 @@ private data class SettingsSnapshot(
     val screenSaverEnabled: Boolean,
     val resolutionPreset: ResolutionPreset,
     val debugMode: Boolean,
+    val runLogVisibility: RunLogVisibility = RunLogVisibility(),
     val saveOnError: Boolean = true,
     val themeStyle: ThemeStyle = ThemeStyle.DEFAULT,
     val quick: QuickSnapshot = QuickSnapshot(),
@@ -198,6 +200,8 @@ class SessionViewModel(
         SettingsSnapshot(runMode, overlayMode, screenSaver, resolution, debug)
     }.combine(appSettings.themeStyle) { snapshot, style ->
         snapshot.copy(themeStyle = style)
+    }.combine(appSettings.runLogVisibility) { snapshot, levels ->
+        snapshot.copy(runLogVisibility = levels)
     }.combine(appSettings.saveOnError) { snapshot, save ->
         snapshot.copy(saveOnError = save)
     }.combine(
@@ -447,6 +451,7 @@ class SessionViewModel(
             runner = runner,
             themeMode = config.themeMode,
             debugMode = settings.debugMode,
+            runLogVisibility = settings.runLogVisibility,
             saveOnError = settings.saveOnError,
             themeStyle = settings.themeStyle,
             runMode = runMode,
@@ -749,6 +754,9 @@ class SessionViewModel(
             }
 
             // 环境开关：每轮 setup 后现读，运行中改不影响本轮已冻结的状态
+            is SessionIntent.SetRunLogLevel ->
+                appSettings.setRunLogLevel(intent.level, intent.enabled)
+
             is SessionIntent.SetSaveOnError ->
                 appSettings.setSaveOnError(intent.enabled)
 

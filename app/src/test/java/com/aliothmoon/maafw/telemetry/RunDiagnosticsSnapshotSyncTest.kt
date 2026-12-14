@@ -157,6 +157,16 @@ class RunDiagnosticsSnapshotSyncTest {
         assertEquals("ev-primary-hud", reconciled.primaryCauseEventId)
         assertEquals(29.5, reconciled.fpsAvg, 0.01)
         assertEquals(7, reconciled.tasks[0].stepCount)
+        val legacy = localStaleReport.tasks.single()
+        for (ambiguous in listOf(
+            listOf(legacy, legacy),
+            listOf(legacy.copy(taskInstanceId = "different-id", taskAttempt = 1)),
+            listOf(legacy.copy(taskInstanceId = "start-1", taskAttempt = 2)),
+        )) {
+            val isolated = localStaleReport.copy(tasks = ambiguous).reconciledWithAuthoritativeSnapshot(finalSnap)
+            assertEquals(0, isolated.tasks[0].stepCount)
+            assertTrue(isolated.tasks[0].counters.isEmpty())
+        }
         assertEquals(RunTaskDiagnostic.STATUS_FAILED, reconciled.tasks[0].status)
         assertEquals(RunTaskDiagnostic.STATUS_BLOCKED, reconciled.tasks[1].status)
     }

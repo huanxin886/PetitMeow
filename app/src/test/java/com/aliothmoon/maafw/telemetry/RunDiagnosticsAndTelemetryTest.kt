@@ -712,4 +712,146 @@ class RunDiagnosticsAndTelemetryTest {
             assertEquals(2, secretCalls.get())
             assertEquals(1, tagCalls.get())
         }
+
+    @Test
+    fun `h06 telemetry controller begin and forget for rejected runB preserve active runA state and report`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val events = MutableSharedFlow<RunnerEventEnvelope>()
+            val settings = FakeAppSettingsGateway().apply {
+                loaded.value = true
+                telemetryEnabled.value = false
+            }
+            val metrics = LiveRunMetricsAccumulator(clock = { 10_000L })
+            val store = RunDiagnosticsStore(File(tempRoot, "h06-controller"))
+            val controller = TelemetryController(
+                projectState = MutableStateFlow<ProjectState>(sampleProject()),
+                settings = settings,
+                runnerEvents = events,
+                scope = backgroundScope,
+                secrets = { emptyList() },
+                runtime = CapturingRuntime(),
+                logSources = { emptyList() },
+                crashDir = { tempRoot },
+                collectRunTags = { emptyMap() },
+                metricsAccumulator = metrics,
+                diagnosticsStoreProvider = { store },
+                clock = { 10_000L },
+                ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+            controller.setup()
+
+            controller.begin("run-A", mockk<RunPlan>(relaxed = true))
+            events.emit(RunnerEventEnvelope("run-A", "Woodcut", RunnerEvent.Progress("PetitAutoWoodcutting", 0, 1, "inst-a", 1)))
+            events.emit(
+                RunnerEventEnvelope(
+                    "run-A",
+                    "Woodcut",
+                    RunnerEvent.AgentOutput(
+                        """@@PETIT:METRIC@@ {"task":"PetitAutoWoodcutting","event":"route_phase_snapshot","metric_run":"run-A","metric_instance":"inst-a","metric_attempt":"1","metric_seq":"1","counters":{"navigation_ms":350,"navigation_count":1,"navigation_max_ms":350}}""",
+                        false,
+                    ),
+                ),
+            )
+            assertEquals("run-A", metrics.snapshot().runId)
+            assertEquals(350.0, metrics.snapshot().routeTimingCounters["navigation_ms"]!!, 1e-6)
+
+            // 竞态/直接调用路径：runA 仍在跑时 begin(runB) 后立刻 forget(runB)
+            controller.begin("run-B", mockk<RunPlan>(relaxed = true))
+            controller.forget("run-B")
+            assertEquals("run-A", metrics.snapshot().runId)
+            assertEquals(350.0, metrics.snapshot().routeTimingCounters["navigation_ms"]!!, 1e-6)
+
+            // runA 后续指标与结束事件仍正常落入 runA 的 report.json
+            events.emit(
+                RunnerEventEnvelope(
+                    "run-A",
+                    "Woodcut",
+                    RunnerEvent.AgentOutput(
+                        """@@PETIT:METRIC@@ {"task":"PetitAutoWoodcutting","event":"route_phase_snapshot","metric_run":"run-A","metric_instance":"inst-a","metric_attempt":"1","metric_seq":"2","counters":{"navigation_ms":910,"navigation_count":2,"navigation_max_ms":560}}""",
+                        false,
+                    ),
+                ),
+            )
+            events.emit(RunnerEventEnvelope("run-A", "Woodcut", RunnerEvent.TaskFinished(0, success = true, taskInstanceId = "inst-a", taskAttempt = 1)))
+            events.emit(RunnerEventEnvelope("run-A", "Woodcut", RunnerEvent.ExecutionFinished(ExecutionResult.Completed(emptyList()))))
+            advanceUntilIdle()
+
+            val report = store.loadReport("run-A")
+            assertNotNull(report)
+            assertEquals(RunDiagnosticReport.OUTCOME_OK, report!!.outcome)
+            assertEquals("inst-a", report.tasks.single().taskInstanceId)
+            assertEquals(1, report.tasks.single().taskAttempt)
+            assertEquals(910.0, report.tasks.single().routeTimingCounters["navigation_ms"]!!, 1e-6)
+        }
+
+    @Test
+    fun `local reports isolate metrics by run instance attempt and monotonic sequence`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val events = MutableSharedFlow<RunnerEventEnvelope>()
+            val settings = FakeAppSettingsGateway().apply {
+                loaded.value = true
+                telemetryEnabled.value = false
+            }
+            val metrics = LiveRunMetricsAccumulator(clock = { 10_000L })
+            val store = RunDiagnosticsStore(File(tempRoot, "attempts"))
+            val controller = TelemetryController(
+                projectState = MutableStateFlow<ProjectState>(sampleProject()),
+                settings = settings,
+                runnerEvents = events,
+                scope = backgroundScope,
+                secrets = { emptyList() },
+                runtime = CapturingRuntime(),
+                logSources = { emptyList() },
+                crashDir = { tempRoot },
+                collectRunTags = { emptyMap() },
+                metricsAccumulator = metrics,
+                diagnosticsStoreProvider = { store },
+                clock = { 10_000L },
+                ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+            controller.setup()
+
+            val run = "run-attempts"
+            val task = "PetitCoastalFishing"
+            val instance = "inst-coastal-1"
+            controller.begin(run, mockk<RunPlan>(relaxed = true))
+            suspend fun send(event: RunnerEvent) = events.emit(RunnerEventEnvelope(run, task, event))
+            fun metricLine(body: String, seq: Int, sourceAttempt: Int, name: String = task) =
+                """@@PETIT:METRIC@@ {"task":"$name","metric_run":"$run","metric_instance":"$instance","metric_attempt":"$sourceAttempt","metric_seq":"$seq",$body}"""
+
+            for (attempt in 1..2) {
+                val expectedMs = 1000 + attempt * 50
+                send(RunnerEvent.Progress(task, 1, 2, instance, attempt))
+                if (attempt == 2) {
+                    // 迟到的旧尝试完成回调不得提前结束 attempt 2
+                    send(RunnerEvent.TaskFinished(1, false, taskInstanceId = instance, taskAttempt = 1, late = true))
+                }
+                send(
+                    RunnerEvent.AgentOutput(
+                        listOf(
+                            metricLine(""""event":"route_phase_snapshot","counters":{"navigation_ms":12}""", 1, attempt),
+                            metricLine(""""event":"route_stall_end","stall_id":"1","stall_duration_ms":"400","stall_result":"recovered","counters":{"navigation_ms":$expectedMs,"stall_ms":400}""", 2, attempt),
+                        ).joinToString("\n"),
+                        false,
+                    ),
+                )
+                // 以下三条脏/迟到/乱序批次均必须被隔离丢弃
+                val poison = """"event":"route_phase_snapshot","counters":{"navigation_ms":99999}"""
+                send(RunnerEvent.AgentOutput(metricLine(poison, 3, attempt - 1), false))
+                send(RunnerEvent.AgentOutput(metricLine(poison, 4, attempt, name = "PetitAutoNavigate"), false))
+                send(RunnerEvent.AgentOutput(metricLine(poison, 2, attempt), false))
+
+                assertEquals(task, metrics.snapshot().activeTaskName)
+                assertEquals(expectedMs.toDouble(), metrics.snapshot().routeTimingCounters["navigation_ms"]!!, 1e-6)
+                send(RunnerEvent.TaskFinished(1, attempt == 2, false, instance, attempt))
+            }
+            send(RunnerEvent.ExecutionFinished(ExecutionResult.Completed(emptyList())))
+            advanceUntilIdle()
+
+            val report = store.loadReport(run)!!
+            assertEquals(listOf(1, 2), report.tasks.map { it.taskAttempt })
+            assertTrue(report.tasks.all { it.taskInstanceId == instance && it.taskId == task })
+            assertEquals(1050.0, report.tasks[0].routeTimingCounters["navigation_ms"]!!, 1e-6)
+            assertEquals(1100.0, report.tasks[1].routeTimingCounters["navigation_ms"]!!, 1e-6)
+        }
 }

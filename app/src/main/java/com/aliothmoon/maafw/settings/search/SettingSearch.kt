@@ -54,6 +54,9 @@ object SettingAnchors {
     const val LANGUAGE = "display.language"
     const val DURATION_LIMIT = "duration.limit"
     const val NOTIFICATION_SETTINGS = "notification.entry"
+    const val LOG_DEBUG = "log.show_debug"
+    const val LOG_INFO = "log.show_info"
+    const val LOG_WARN = "log.show_warn"
     const val RUN_LOG_ARCHIVE = "log.archive"
     const val APP_LOG = "log.app"
     const val EXPORT_LOGS = "log.export"
@@ -187,6 +190,9 @@ object SettingSearchIndex {
     val staticEntries: List<SettingSearchEntry> = listOf(
         entry(R.string.settings_update_auto_check, update, SettingAnchors.AUTO_CHECK_UPDATE, keywordsRes = R.string.search_keywords_update),
         entry(R.string.settings_update_auto_download, update, SettingAnchors.AUTO_DOWNLOAD_UPDATE, R.string.settings_update_auto_download_desc),
+        entry(R.string.settings_log_debug, log, SettingAnchors.LOG_DEBUG, R.string.settings_log_debug_desc),
+        entry(R.string.settings_log_info, log, SettingAnchors.LOG_INFO, R.string.settings_log_info_desc),
+        entry(R.string.settings_log_warn, log, SettingAnchors.LOG_WARN, R.string.settings_log_warn_desc),
         entry(R.string.log_archive_title, log, SettingAnchors.RUN_LOG_ARCHIVE, R.string.settings_log_archive_desc),
         entry(R.string.app_log_title, log, SettingAnchors.APP_LOG, R.string.settings_log_error_desc),
         entry(R.string.log_export_title, log, SettingAnchors.EXPORT_LOGS, R.string.settings_log_export_desc),

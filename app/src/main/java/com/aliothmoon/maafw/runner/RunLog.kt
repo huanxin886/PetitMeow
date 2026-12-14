@@ -31,6 +31,7 @@ data class RunLogEntry(
  */
 @Serializable
 enum class RunLogKind {
+    Debug,
     Info,
     Success,
     Warning,
@@ -93,7 +94,7 @@ val RunLogEntry.isEssential: Boolean
     get() = kind !in NON_ESSENTIAL_KINDS
 
 private val NON_ESSENTIAL_KINDS =
-    setOf(RunLogKind.Verbose, RunLogKind.Agent, RunLogKind.AgentError)
+    setOf(RunLogKind.Debug, RunLogKind.Verbose, RunLogKind.Agent, RunLogKind.AgentError)
 
 /**
  * 屏保那一行只要一句话，带上 details_json 就糊了
@@ -102,22 +103,52 @@ private val NON_ESSENTIAL_KINDS =
  *
  * 那一行是纯文本面，focus 的 Markdown 与 HTML 记号要剥掉
  */
-fun RunnerEvent.toLogText(taskLabel: String? = null): String = when (this) {
-    is RunnerEvent.Marker -> ""
-    is RunnerEvent.Log -> message
-    is RunnerEvent.Progress -> "${taskLabel?.takeIf(String::isNotBlank) ?: taskName} $completed/$total"
-    is RunnerEvent.Focus -> focusPlainText(focus.content)
-    is RunnerEvent.AgentOutput -> when {
-        fromStderr -> line
-        isPetitMetricLine(line) -> ""
-        else -> parseStructuredAgentLine(line)?.text ?: line
+internal data class StatusLogLine(val kind: RunLogKind, val text: String)
+
+/** 机器协议行不对外展示；先逐行分级再拼接或投影到状态栏与屏保。 */
+internal fun RunnerEvent.statusLogLines(taskLabel: String? = null): List<StatusLogLine> = when (this) {
+    is RunnerEvent.AgentOutput -> if (fromStderr) emptyList() else line.lineSequence().mapNotNull { raw ->
+        val text = raw.trim()
+        val marker = parseStructuredAgentLine(text) ?: parseLogLevelMarker(text)
+        when {
+            marker != null -> StatusLogLine(marker.kind, marker.text)
+            text.startsWith("@@PETIT:") -> null
+            text.isBlank() -> null
+            else -> StatusLogLine(RunLogKind.Agent, focusPlainText(text))
+        }
+    }.toList()
+    else -> {
+        val line = when (this) {
+            is RunnerEvent.Log -> parseLogLevelMarker(message)?.let { StatusLogLine(it.kind, it.text) }
+                ?: StatusLogLine(RunLogKind.Info, message)
+            is RunnerEvent.Progress -> StatusLogLine(RunLogKind.Info, "${taskLabel?.takeIf(String::isNotBlank) ?: taskName} $completed/$total")
+            is RunnerEvent.Focus -> StatusLogLine(RunLogKind.Focus, focusPlainText(focus.content))
+            is RunnerEvent.AgentConnected -> StatusLogLine(RunLogKind.Info, label)
+            else -> null // Marker 与原始框架回调不进入进度状态栏
+        }
+        listOfNotNull(line)
     }
-    is RunnerEvent.AgentConnected -> label
-    // 这里出的是裸 String，没有本地化入口；留空让屏保保持上一句，这句在运行日志里看
-    is RunnerEvent.AgentExited -> ""
-    is RunnerEvent.MalformedCallback -> MALFORMED_LABEL
-    is RunnerEvent.Callback -> message
+}.filter { it.text.isNotBlank() && !it.text.trimStart().startsWith("@@PETIT:") }
+
+/** 按独立显示级别保留最新候选文本，供开关切换时即时重投影。 */
+internal class LatestVisibleLog {
+    private val recent = LinkedHashMap<LogSeverityFilter, String>()
+
+    @Synchronized fun record(kind: RunLogKind, text: String) {
+        if (text.isBlank() || text.trimStart().startsWith("@@PETIT:")) return
+        val severity = kind.toSeverityFilter()
+        recent.remove(severity)
+        recent[severity] = text
+    }
+
+    @Synchronized fun latest(policy: RunLogVisibility): String? =
+        recent.entries.lastOrNull { policy.allows(it.key) }?.value
+
+    @Synchronized fun clear() = recent.clear()
 }
+
+fun RunnerEvent.toLogText(taskLabel: String? = null): String =
+    statusLogLines(taskLabel).lastOrNull { RunLogVisibility().allows(it.kind.toSeverityFilter()) }?.text.orEmpty()
 
 /** 事件名为空时拿不到可指称的东西，给个固定标签，原文进 detail */
 internal const val MALFORMED_LABEL = "<malformed callback>"

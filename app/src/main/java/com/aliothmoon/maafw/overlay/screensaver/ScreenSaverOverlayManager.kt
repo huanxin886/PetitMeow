@@ -15,8 +15,9 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.overlay.OverlayViewModelOwner
 import com.aliothmoon.maafw.runner.FocusDispatcher
+import com.aliothmoon.maafw.runner.LatestVisibleLog
 import com.aliothmoon.maafw.runner.ScreenSaverShow
-import com.aliothmoon.maafw.runner.toLogText
+import com.aliothmoon.maafw.runner.statusLogLines
 import com.aliothmoon.maafw.settings.AppSettingsGateway
 import com.aliothmoon.maafw.theme.MaaFwTheme
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +27,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -114,12 +117,15 @@ class ScreenSaverOverlayManager(
     private fun startLogRelay() {
         logJob?.cancel()
         logJob = scope.launch {
-            focusDispatcher.recording.collect { envelope ->
-                // 空串不盖掉上一句：Marker 没有正文，只有一张图的 focus 剥完记号也是空
-                envelope.event.toLogText(envelope.taskLabel)
-                    .takeIf(String::isNotBlank)
-                    ?.let { latestLog.value = it }
-            }
+            val recent = LatestVisibleLog()
+            focusDispatcher.recording
+                .onEach { envelope ->
+                    envelope.event.statusLogLines(envelope.taskLabel).forEach { line ->
+                        recent.record(line.kind, line.text)
+                    }
+                }
+                .combine(appSettings.runLogVisibility) { _, policy -> recent.latest(policy) }
+                .collect { latestLog.value = it }
         }
     }
 

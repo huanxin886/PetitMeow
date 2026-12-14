@@ -172,6 +172,7 @@ val runnerModule = module {
             scope = get(named<AppCoroutineScope>()),
             progressAggregator = get(),
             structuredStore = get(),
+            logVisibility = get<AppSettingsManager>().runLogVisibility,
         )
     }
     single<RunJournal> { get<RunLogRecorder>() }

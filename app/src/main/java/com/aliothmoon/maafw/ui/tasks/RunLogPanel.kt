@@ -1,5 +1,9 @@
 package com.aliothmoon.maafw.ui.tasks
 
+import com.aliothmoon.maafw.runner.toSeverityFilter
+import com.aliothmoon.maafw.runner.visibleLines
+import com.aliothmoon.maafw.ui.components.currentRunLogVisibility
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -75,7 +79,7 @@ import com.aliothmoon.maafw.runner.formatEntriesRedactedJsonl
 import com.aliothmoon.maafw.runner.formatEntriesRedactedText
 import com.aliothmoon.maafw.runner.formatLogTimestamp
 import com.aliothmoon.maafw.runner.formatSingleLogRedactedText
-import com.aliothmoon.maafw.runner.groupRunLog
+import com.aliothmoon.maafw.runner.projectRunLogGroups
 import com.aliothmoon.maafw.runner.inferEntryTaskNames
 import com.aliothmoon.maafw.runner.isErrorLevel
 import com.aliothmoon.maafw.runner.plainTextFallback
@@ -126,18 +130,17 @@ internal fun RunLogPanel(
     var pendingJumpErrorId by remember { mutableStateOf<Long?>(null) }
 
     val snapshot = entries()
-    val visible = if (essentialOnly) snapshot.progress else snapshot.all
-    val taskByEntryId = remember(snapshot, essentialOnly) {
-        inferEntryTaskNames(visible)
-    }
-    val resolvedTexts = remember(snapshot, essentialOnly, configuration) {
+    val policy = currentRunLogVisibility()
+    val visible = remember(snapshot, essentialOnly, policy) { snapshot.visibleLines(policy, essentialOnly) }
+    val taskByEntryId = remember(snapshot) { inferEntryTaskNames(snapshot.all) }
+    val resolvedTexts = remember(visible, configuration) {
         val map = HashMap<Long, String>(visible.size)
         for (entry in visible) {
             map[entry.id] = entry.text.resolve(context)
         }
         map
     }
-    val filterResult = remember(snapshot, essentialOnly, resolvedTexts, filterState) {
+    val filterResult = remember(visible, resolvedTexts, filterState) {
         filterRunLogEntries(
             entries = visible,
             state = filterState,
@@ -173,8 +176,12 @@ internal fun RunLogPanel(
     }
 
     // 浮窗日志页也用这个面板，按快照记住：几百行不该每次重组都重切一遍
-    val groups = remember(filteredEntries, filterState.hasActiveFilter) {
-        groupRunLog(filteredEntries)
+    val groups = remember(snapshot, filteredEntries, filterState.hasActiveFilter) {
+        projectRunLogGroups(
+            source = snapshot.all,
+            visible = filteredEntries,
+            keepEmptyTaskGroups = !filterState.hasActiveFilter,
+        )
     }
     // 仅未启用筛选时在最老一条保留原始行前插省略提示
     val omittedBefore = if (!essentialOnly && !filterState.hasActiveFilter && snapshot.omittedRaw > 0) {
@@ -310,6 +317,7 @@ internal fun RunLogPanel(
             onStateChange = { updated -> filterState = updated },
             matchedCount = filteredEntries.size,
             totalCount = filterResult.totalCount,
+            debugCount = filterResult.debugCount,
             infoCount = filterResult.infoCount,
             successCount = filterResult.successCount,
             warnCount = filterResult.warnCount,
@@ -352,7 +360,7 @@ internal fun RunLogPanel(
             },
         )
 
-        if (visible.isEmpty()) {
+        if (rows.isEmpty() && visible.isEmpty()) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -360,7 +368,13 @@ internal fun RunLogPanel(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = stringResource(R.string.run_log_empty),
+                    text = stringResource(
+                        if (snapshot.all.any { !policy.allows(it.kind.toSeverityFilter()) }) {
+                            R.string.run_log_levels_hidden
+                        } else {
+                            R.string.run_log_empty
+                        },
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

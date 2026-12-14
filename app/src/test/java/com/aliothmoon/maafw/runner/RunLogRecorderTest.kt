@@ -52,7 +52,11 @@ class RunLogRecorderTest {
         logDir.deleteRecursively()
     }
 
-    private fun TestScope.recorder(runner: RunnerPort): RunLogRecorder = RunLogRecorder(
+    private fun TestScope.recorder(
+        runner: RunnerPort,
+        logVisibility: kotlinx.coroutines.flow.StateFlow<RunLogVisibility> =
+            kotlinx.coroutines.flow.MutableStateFlow(RunLogVisibility()),
+    ): RunLogRecorder = RunLogRecorder(
         focusDispatcher = FocusDispatcher(
             projectRepository = FakeProjectRepository(ProjectState.Ready(DEFINITION, emptyList())),
             resolver = PassthroughFocusContentResolver,
@@ -65,6 +69,7 @@ class RunLogRecorderTest {
         includeDetails = { includeDetails },
         scope = backgroundScope,
         clock = { now ?: System.currentTimeMillis() },
+        logVisibility = logVisibility,
     )
 
     private var includeDetails = false
@@ -121,6 +126,30 @@ class RunLogRecorderTest {
         assertNull(recorder.lastUserFacing.value)
         runner.emit(RunnerEvent.Log("跑起来了"))
         assertEquals("跑起来了", recorder.lastUserFacing.value)
+    }
+
+    @Test
+    fun notificationStatusReprojectsWithoutRemovingRecordedDebugOrWarningRows() = runTest(dispatcher) {
+        val runner = RecordingEventRunnerPort()
+        val levels = kotlinx.coroutines.flow.MutableStateFlow(RunLogVisibility())
+        val recorder = recorder(runner, levels)
+        runner.emit(
+            RunnerEvent.AgentOutput(
+                "@@PETIT:INFO@@ running\n@@PETIT:WARN@@ warning\n@@PETIT:DEBUG@@ detail\n" +
+                    "@@PETIT:METRIC@@ {\"event\":\"not_displayable\"}",
+                false,
+            ),
+        )
+        settleRunLog()
+        assertEquals("warning", recorder.liveUpdateStatus.value)
+        assertEquals(listOf(RunLogKind.Info, RunLogKind.Warning, RunLogKind.Debug), recorder.runLog.value.all.map { it.kind })
+        levels.value = RunLogVisibility(true, false, false)
+        settleRunLog()
+        assertEquals("detail", recorder.liveUpdateStatus.value)
+        levels.value = RunLogVisibility(false, true, false)
+        settleRunLog()
+        assertEquals("running", recorder.liveUpdateStatus.value)
+        assertEquals(3, recorder.runLog.value.all.size)
     }
 
     @Test

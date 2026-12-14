@@ -1,4 +1,20 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="route_timing_fishing">Fishing</string>
+    <string name="route_timing_cast">Cast</string>
+    <string name="route_timing_navigation">Navigation</string>
+    <string name="route_timing_fish_search">Fish search</string>
+    <string name="route_timing_bite_wait">Bite wait</string>
+    <string name="route_timing_reel">Reel</string>
+    <string name="route_timing_camera_turn">Camera turn</string>
+    <string name="route_timing_capture">Capture</string>
+    <string name="route_timing_inference">Vision</string>
+    <string name="route_timing_retry">Retry</string>
+    <string name="route_timing_stall">Stall</string>
+    <string name="route_timing_item">%1$s %2$d ms (%3$d samples, max %4$d ms)</string>
+    <string name="route_timing_summary">Phase timings (overlap; do not add): %1$s</string>
+    <string name="route_timing_stall_confirmed">Movement/reeling stall confirmed</string>
+    <string name="route_timing_stall_finished">Stall observation ended (%1$d ms)</string>
+
     <string name="app_name">PetitMeow</string>
 
     <!-- Common -->
@@ -618,6 +634,7 @@
     <string name="run_log_export">Export</string>
     <string name="run_log_clear">Clear</string>
     <string name="run_log_scroll_to_bottom">Scroll to bottom</string>
+    <string name="run_log_levels_hidden">Log levels are hidden. Change them in Settings → Log display.</string>
     <string name="run_log_empty">No logs</string>
     <string name="tasks_log">Log</string>
     <string name="run_log_filter_progress">Progress</string>
@@ -709,7 +726,14 @@
     <string name="log_export_subject">MaaFwApp logs</string>
 
     <!-- Settings "Logs" group entries -->
-    <string name="settings_section_log">Logs</string>
+    <string name="settings_section_log">Log display</string>
+    <string name="settings_log_debug">Debug</string>
+    <string name="settings_log_debug_desc">Show recorded details without turning on developer mode.</string>
+    <string name="settings_log_info">Info</string>
+    <string name="settings_log_info_desc">Show routine progress, task updates, and stage timings.</string>
+    <string name="settings_log_warn">Warn</string>
+    <string name="settings_log_warn_desc">Show warnings and retries. These three switches only change the run log view, not errors, archives, exports, or telemetry.</string>
+    <string name="log_console_severity_debug">Debug %1$d</string>
     <string name="settings_log_archive_desc">View the execution log of each run</string>
     <string name="settings_log_error_desc">View the app\'s own exceptions and errors</string>
     <string name="settings_log_export_desc">Pack all logs into a ZIP file to share</string>

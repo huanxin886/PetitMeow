@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.settings
 
 import android.content.Context
+import com.aliothmoon.maafw.runner.LogSeverityFilter
+import com.aliothmoon.maafw.runner.RunLogVisibility
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
@@ -84,6 +86,7 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                     closeAppAfterTask to AppSettings::closeAppAfterTask,
                     touchPreviewEnabled to AppSettings::touchPreviewEnabled,
                     debugMode to AppSettings::debugMode,
+                    runLogLevels to AppSettings::runLogLevels,
                     saveOnError to AppSettings::saveOnError,
                     themeStyle to AppSettings::themeStyle,
                     uiScale to AppSettings::uiScale,
@@ -182,6 +185,9 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     override val lastVerifiedResolutionPreset: StateFlow<ResolutionPreset?> =
         _lastVerifiedResolutionPreset.asStateFlow()
 
+    private val _runLogVisibility = MutableStateFlow(RunLogVisibility())
+    override val runLogVisibility: StateFlow<RunLogVisibility> = _runLogVisibility.asStateFlow()
+
     private val _debugMode = MutableStateFlow(defaults.debugMode.toBoolean())
     override val debugMode: StateFlow<Boolean> = _debugMode.asStateFlow()
 
@@ -261,6 +267,7 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _resolutionPreset.value = ResolutionPresets.resolveDetailed(s.resolutionPreset).effectivePreset
                 _resolutionPolicy.value = DisplayResolutionPolicy.fromWire(s.resolutionPolicy)
                 _lastVerifiedResolutionPreset.value = parseOptionalResolutionPreset(s.lastVerifiedResolutionPreset)
+                _runLogVisibility.value = RunLogVisibility.decode(s.runLogLevels, s.debugMode.toBoolean())
                 _debugMode.value = s.debugMode.toBoolean()
                 _saveOnError.value = s.saveOnError.toBoolean()
                 _themeStyle.value = parseThemeStyle(s.themeStyle)
@@ -352,7 +359,21 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     }
 
     override suspend fun setDebugMode(enabled: Boolean): Unit = with(AppSettingsSchema) {
-        context.dataStore.edit { it[debugMode] = enabled.toString() }
+        context.dataStore.edit { prefs ->
+            // 后续切换开发者调试模式时，不覆盖已迁移的运行日志显示偏好。
+            if (prefs[runLogLevels].isNullOrBlank()) {
+                prefs[runLogLevels] = RunLogVisibility.decode(null, prefs[debugMode].toBoolean()).encode()
+            }
+            prefs[debugMode] = enabled.toString()
+        }
+    }
+
+    override suspend fun setRunLogLevel(level: LogSeverityFilter, enabled: Boolean): Unit = with(AppSettingsSchema) {
+        // DataStore 串行提交编辑，连续点击不同级别开关不会相互覆盖。
+        context.dataStore.edit { prefs ->
+            val prior = RunLogVisibility.decode(prefs[runLogLevels], prefs[debugMode].toBoolean())
+            prefs[runLogLevels] = prior.withLevel(level, enabled).encode()
+        }
     }
 
     override suspend fun setSaveOnError(enabled: Boolean): Unit = with(AppSettingsSchema) {

@@ -48,6 +48,7 @@ data class RunTaskDiagnostic(
     @SerialName("cause_event_id") val causeEventId: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("late_callback_count") val lateCallbackCount: Int? = null,
+    @SerialName("route_timing_counters") val routeTimingCounters: Map<String, Double> = emptyMap(),
 ) {
     companion object {
         const val STATUS_OK = "ok"
@@ -205,13 +206,23 @@ data class RunDiagnosticReport(
         )
         val localByInstance = tasks
             .filter { !it.taskInstanceId.isNullOrBlank() }
-            .associateBy { it.taskInstanceId!! }
+            .associateBy { it.taskInstanceId!! to (it.taskAttempt ?: 1) }
         val mergedTasks = if (projected.tasks.isEmpty()) {
             tasks
         } else {
             projected.tasks.mapIndexed { idx, authTask ->
-                val local = authTask.taskInstanceId?.let { localByInstance[it] }
-                    ?: tasks.getOrNull(idx)?.takeIf { it.taskId == authTask.taskId }
+                val local = if (authTask.status == RunTaskDiagnostic.STATUS_BLOCKED) null else {
+                    val exact = authTask.taskInstanceId?.let { id ->
+                        localByInstance[id to (authTask.taskAttempt ?: 1)]?.takeIf { it.taskId == authTask.taskId }
+                    }
+                    // 仅兼容旧持久化报告里无 instanceId 的唯一首次尝试，绝不跨重试或同名任务猜配。
+                    exact ?: tasks.getOrNull(idx)?.takeIf { legacy ->
+                        legacy.taskInstanceId.isNullOrBlank() && legacy.taskId == authTask.taskId &&
+                            (legacy.taskAttempt ?: 1) == 1 && (authTask.taskAttempt ?: 1) == 1 &&
+                            tasks.count { it.taskId == authTask.taskId } == 1 &&
+                            projected.tasks.count { it.taskId == authTask.taskId } == 1
+                    }
+                }
                 if (local == null) {
                     authTask
                 } else {
@@ -220,6 +231,7 @@ data class RunDiagnosticReport(
                         durationMs = if (authTask.durationMs > 0L) authTask.durationMs else local.durationMs,
                         stepCount = local.stepCount,
                         counters = local.counters,
+                        routeTimingCounters = local.routeTimingCounters,
                         matchScores = local.matchScores,
                         errorCode = authTask.errorCode ?: local.errorCode,
                         errorMessage = local.errorMessage,
@@ -809,6 +821,11 @@ class RunDiagnosticsStore(
                     sb.append('\n')
                     t.errorMessage?.takeIf(String::isNotBlank)?.let {
                         sb.append("  reason: ").append(it).append('\n')
+                    }
+                    if (t.routeTimingCounters.isNotEmpty()) {
+                        sb.append("  route timing (inclusive): ")
+                            .append(t.routeTimingCounters.entries.joinToString(", ") { (k, v) -> "$k=${formatCompactNum(v)}" })
+                            .append('\n')
                     }
                     if (t.counters.isNotEmpty()) {
                         sb.append("  counters: ")

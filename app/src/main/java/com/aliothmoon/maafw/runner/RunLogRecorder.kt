@@ -68,6 +68,7 @@ class RunLogRecorder(
     ),
     /** 可选单写者 SQLite 结构化存储；未注入或故障时安全降级内存摘要 */
     private val structuredStore: SingleWriterLogStore? = null,
+    private val logVisibility: StateFlow<RunLogVisibility> = MutableStateFlow(RunLogVisibility()),
 ) : RunJournal {
 
     private val _runLog = MutableStateFlow(RunLogSnapshot.EMPTY)
@@ -87,6 +88,8 @@ class RunLogRecorder(
     val lastUserFacing: StateFlow<String?> = _lastUserFacing.asStateFlow()
 
     private val _lastFocus = MutableStateFlow<String?>(null)
+    private val recentAgentFocus = LatestVisibleLog()
+    private val recentDisplay = LatestVisibleLog()
     private val _lastPipelineNode = MutableStateFlow<String?>(null)
     private val _liveUpdateStatus = MutableStateFlow<String?>(null)
     val liveUpdateStatus: StateFlow<String?> = _liveUpdateStatus.asStateFlow()
@@ -134,6 +137,7 @@ class RunLogRecorder(
     private val uiDirty = Channel<Unit>(Channel.CONFLATED)
 
     init {
+        scope.launch { logVisibility.collect { refreshLiveStatus() } }
         scope.launch {
             focusDispatcher.recording
                 .filter {
@@ -549,6 +553,7 @@ class RunLogRecorder(
                 // Progress 行就是 contentText 的 done/total · label，再当 status 会叠一遍
                 _lastPipelineNode.value = null
                 _lastFocus.value = null
+                recentAgentFocus.clear()
                 _liveUpdateStatus.value = null
             }
             is RunnerEvent.Callback -> {
@@ -568,8 +573,9 @@ class RunLogRecorder(
             }
             is RunnerEvent.AgentOutput -> {
                 if (!event.fromStderr) {
-                    parseStructuredAgentLine(event.line)?.text?.let {
-                        _lastFocus.value = it
+                    parseStructuredAgentLine(event.line)?.let {
+                        recentAgentFocus.record(it.kind, it.text)
+                        if (logVisibility.value.allows(it.kind.toSeverityFilter())) _lastFocus.value = null
                         refreshLiveStatus()
                     }
                 }
@@ -780,14 +786,15 @@ class RunLogRecorder(
         writeDetail: Boolean = includeDetails(),
     ) {
         if (current) {
-            if (entry.isEssential) {
+            if (entry.isEssential || entry.kind == RunLogKind.Debug) {
                 // 这一句进通知栏，只有 focus 的正文带记号；落盘那份留原文，历史页照样渲染
                 val rendered = renderText(entry.text)
                 (if (entry.kind == RunLogKind.Focus) focusPlainText(rendered) else rendered).lineSequence()
                     .firstOrNull { it.isNotBlank() }
                     ?.trim()
                     ?.let {
-                        _lastUserFacing.value = it
+                        recentDisplay.record(entry.kind, it)
+                        _lastUserFacing.value = recentDisplay.latest(logVisibility.value)
                         if (updateLiveStatus) refreshLiveStatus()
                     }
             }
@@ -845,6 +852,8 @@ class RunLogRecorder(
         latestExecutionId.let { it == null || it == executionId }
 
     private fun resetLiveStatus() {
+        recentDisplay.clear()
+        recentAgentFocus.clear()
         _lastUserFacing.value = null
         _lastFocus.value = null
         _lastPipelineNode.value = null
@@ -852,9 +861,11 @@ class RunLogRecorder(
     }
 
     private fun refreshLiveStatus() {
+        val policy = logVisibility.value
+        _lastUserFacing.value = recentDisplay.latest(policy)
         _liveUpdateStatus.value = resolveLiveUpdateStatus(
-            focus = _lastFocus.value,
-            pipelineNode = _lastPipelineNode.value,
+            focus = _lastFocus.value.takeIf { policy.info } ?: recentAgentFocus.latest(policy),
+            pipelineNode = _lastPipelineNode.value.takeIf { policy.info },
             fallback = _lastUserFacing.value,
         )
     }
@@ -922,6 +933,7 @@ private fun mergeById(a: List<RunLogEntry>, b: List<RunLogEntry>): List<RunLogEn
 }
 
 private fun RunNote.asRunLogKind(): RunLogKind = when (this) {
+    RunNote.Debug -> RunLogKind.Debug
     RunNote.Info -> RunLogKind.Info
     RunNote.Warning -> RunLogKind.Warning
     RunNote.Error -> RunLogKind.Error

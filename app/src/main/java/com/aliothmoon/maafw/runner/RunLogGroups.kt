@@ -108,3 +108,25 @@ fun <T : RunLogLine> groupRunLog(lines: List<T>): List<RunLogGroup<T>> {
     close()
     return groups
 }
+
+/**
+ * 先按完整原始流切分任务边界，再仅投影通过显示过滤的行，防止隐藏 Info 后任务分组塌陷。
+ *
+ * [keepEmptyTaskGroups] 为 true（未启用控制台搜索/筛选）时保留任务头卡片；
+ * 为 false（启用控制台筛选）时仅保留有命中行或起点行命中的任务组，避免 0 命中空态被空卡片遮蔽。
+ */
+fun <T : RunLogLine> projectRunLogGroups(
+    source: List<T>,
+    visible: List<T>,
+    keepEmptyTaskGroups: Boolean = true,
+): List<RunLogGroup<T>> {
+    val keep = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<T, Boolean>(visible.size))
+    keep.addAll(visible)
+    return groupRunLog(source).mapNotNull { group ->
+        val rows = group.lines.filter { it in keep }
+        val keepGroup = rows.isNotEmpty() ||
+            (group.start != null && (keepEmptyTaskGroups || group.start in keep))
+        if (!keepGroup) null
+        else RunLogGroup(group.start, group.end, rows)
+    }
+}

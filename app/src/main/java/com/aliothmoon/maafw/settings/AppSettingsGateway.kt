@@ -3,7 +3,9 @@ package com.aliothmoon.maafw.settings
 import com.aliothmoon.maafw.domain.OverlayControlMode
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.runner.DisplayResolutionPolicy
+import com.aliothmoon.maafw.runner.LogSeverityFilter
 import com.aliothmoon.maafw.runner.ResolutionPreset
+import com.aliothmoon.maafw.runner.RunLogVisibility
 import com.aliothmoon.maafw.theme.ThemeStyle
 import com.aliothmoon.maafw.update.UpdateChannel
 import com.aliothmoon.maafw.update.UpdateSource
@@ -45,6 +47,9 @@ interface AppSettingsGateway {
     val lastVerifiedResolutionPreset: StateFlow<ResolutionPreset?>
         get() = DEFAULT_LAST_VERIFIED_RESOLUTION_FLOW
     suspend fun setLastVerifiedResolutionPreset(preset: ResolutionPreset?) = Unit
+
+    val runLogVisibility: StateFlow<RunLogVisibility>
+    suspend fun setRunLogLevel(level: LogSeverityFilter, enabled: Boolean)
 
     val debugMode: StateFlow<Boolean>
     suspend fun setDebugMode(enabled: Boolean)

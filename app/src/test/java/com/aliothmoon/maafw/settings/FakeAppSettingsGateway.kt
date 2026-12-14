@@ -1,5 +1,8 @@
 package com.aliothmoon.maafw.settings
 
+import com.aliothmoon.maafw.runner.LogSeverityFilter
+import com.aliothmoon.maafw.runner.RunLogVisibility
+
 import com.aliothmoon.maafw.domain.OverlayControlMode
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.UnlockCredential
@@ -76,6 +79,12 @@ class FakeAppSettingsGateway : AppSettingsGateway {
 
     override suspend fun setLastVerifiedResolutionPreset(preset: ResolutionPreset?) {
         lastVerifiedResolutionPreset.value = preset
+    }
+
+    override val runLogVisibility = MutableStateFlow(RunLogVisibility())
+
+    override suspend fun setRunLogLevel(level: LogSeverityFilter, enabled: Boolean) {
+        runLogVisibility.value = runLogVisibility.value.withLevel(level, enabled)
     }
 
     override val debugMode = MutableStateFlow(false)

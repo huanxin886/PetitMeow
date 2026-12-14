@@ -264,7 +264,7 @@ class EnvironmentHooksTest {
 
         wakeHook(service, settings).engage(ctx)
 
-        assertEquals(listOf(RunNote.Warning, RunNote.Info), journal.notes.map { it.first })
+        assertEquals(listOf(RunNote.Warning, RunNote.Debug), journal.notes.map { it.first })
         assertEquals(uiTextOf(R.string.run_log_wake_trace, "+0ms unlock, pin"), journal.notes[1].second)
         assertTrue(journal.notes.none { it.second.toString().contains("1234") })
     }

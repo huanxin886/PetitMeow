@@ -13,6 +13,7 @@ import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.ExecutionResult
 import com.aliothmoon.maafw.runner.LiveRunMetricsAccumulator
 import com.aliothmoon.maafw.runner.LiveRunMetricsBus
+import com.aliothmoon.maafw.runner.ParsedMetricPayload
 import com.aliothmoon.maafw.runner.PetitAgentEnv
 import com.aliothmoon.maafw.runner.RunLogKind
 import com.aliothmoon.maafw.runner.RunPlan
@@ -20,6 +21,7 @@ import com.aliothmoon.maafw.runner.RunnerEvent
 import com.aliothmoon.maafw.runner.RunnerEventEnvelope
 import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.isPetitMetricLine
+import com.aliothmoon.maafw.runner.parsePetitMetricLine
 import com.aliothmoon.maafw.runner.parseStructuredAgentLine
 import com.aliothmoon.maafw.settings.AppSettingsGateway
 import com.aliothmoon.maafw.settings.AppSettingsManager
@@ -171,10 +173,27 @@ class TelemetryController internal constructor(
     private class LocalTaskState(
         val index: Int,
         val taskId: String,
+        val instanceId: String,
+        val attempt: Int,
         val label: String,
         val group: String,
         val startedAtMs: Long,
     ) {
+        private var lastSequence = 0L
+
+        fun accepts(runId: String, payload: ParsedMetricPayload): Boolean {
+            val fields = payload.extras
+            if (fields["event"]?.startsWith("route_") == true && payload.task != taskId) return false
+            if (instanceId.isBlank()) return fields.keys.none { it.startsWith("metric_") }
+            if (fields["metric_run"] != runId || fields["metric_instance"] != instanceId ||
+                fields["metric_attempt"]?.toIntOrNull() != attempt
+            ) return false
+            val seq = fields["metric_seq"]?.toLongOrNull() ?: return false
+            if (seq <= lastSequence) return false
+            lastSequence = seq
+            return true
+        }
+
         var stepCount: Int = 0
         var failureNode: String? = null
         var failureStage: String? = null
@@ -191,6 +210,8 @@ class TelemetryController internal constructor(
         val safeInsets: String,
     ) {
         var activeTask: LocalTaskState? = null
+        var lastIndex = -1
+        var lastAttempt = 0
         val completedTasks = mutableListOf<RunTaskDiagnostic>()
         val recentLogs = ArrayDeque<String>()
         val stderrTail = ArrayDeque<String>()
@@ -294,16 +315,20 @@ class TelemetryController internal constructor(
         }
     }
 
-    /** 由 [TelemetryHook] 在任务投递前调用；遥测未开启时只登记轻量计划条目，绝不触发任何网络或系统调用 */
+    /** 由 [TelemetryHook] 在任务投递前调用；若已有其他在跑会话尚未结束，仅暂存待激活，绝不覆写在跑会话状态（[H-06]）。 */
     fun begin(executionId: String, plan: RunPlan) {
-        val enabled = synchronized(lock) {
+        val (enabled, activated) = synchronized(lock) {
             pendingPlans[executionId] = plan
-            localRun = createLocalRunState(executionId, plan)
-            metricsAccumulator.beginRun(executionId, clock())
             tracer.begin(executionId, plan)
-            active != null
+            val existing = localRun
+            val shouldActivate = existing == null || existing.runId == executionId
+            if (shouldActivate) {
+                localRun = createLocalRunState(executionId, plan)
+                metricsAccumulator.beginRun(executionId, clock())
+            }
+            (active != null) to shouldActivate
         }
-        if (enabled) {
+        if (enabled && activated) {
             scope.launch(ioDispatcher) {
                 loadAndCacheSecrets()
                 if (synchronized(lock) { active == null }) return@launch
@@ -369,6 +394,9 @@ class TelemetryController internal constructor(
         val existing = localRun
         if (existing != null && existing.runId == executionId) return existing
         val plan = pendingPlans.remove(executionId)
+        if (metricsAccumulator.snapshot().runId != executionId) {
+            metricsAccumulator.beginRun(executionId, clock())
+        }
         return createLocalRunState(executionId, plan).also { localRun = it }
     }
 
@@ -376,7 +404,11 @@ class TelemetryController internal constructor(
         val event = envelope.event
         when (event) {
             is RunnerEvent.Progress -> {
+                if (localRun?.runId?.let { it != envelope.executionId } == true || envelope.executionId in finishedLocalReports) return null
                 val run = ensureLocalRun(envelope.executionId)
+                if (event.completed < run.lastIndex || (event.completed == run.lastIndex && event.taskAttempt <= run.lastAttempt)) return null
+                run.lastIndex = event.completed
+                run.lastAttempt = event.taskAttempt
                 run.activeTask?.let { prev ->
                     run.completedTasks += finalizeLocalTask(prev, RunTaskDiagnostic.STATUS_CANCELLED)
                 }
@@ -384,6 +416,8 @@ class TelemetryController internal constructor(
                 run.activeTask = LocalTaskState(
                     index = event.completed,
                     taskId = event.taskName,
+                    instanceId = event.taskInstanceId,
+                    attempt = event.taskAttempt,
                     label = label,
                     group = resolveTaskGroup(event.taskName),
                     startedAtMs = clock(),
@@ -393,13 +427,16 @@ class TelemetryController internal constructor(
             }
 
             is RunnerEvent.AgentOutput -> {
-                val run = ensureLocalRun(envelope.executionId)
+                if (localRun?.runId?.let { it != envelope.executionId } == true) return null
+                val run = localRun?.takeIf { it.runId == envelope.executionId } ?: return null
                 event.line.lineSequence().forEach { line ->
                     if (!event.fromStderr) {
                         if (isPetitMetricLine(line)) {
-                            metricsAccumulator.onAgentStdoutLine(line)
-                            val snap = metricsAccumulator.snapshot()
-                            snap.errorCode?.let { code -> run.activeTask?.errorCode = code }
+                            val owner = run.activeTask ?: return@forEach
+                            val payload = parsePetitMetricLine(line) ?: return@forEach
+                            if (!owner.accepts(run.runId, payload)) return@forEach
+                            metricsAccumulator.mergeMetric(payload)
+                            metricsAccumulator.snapshot().errorCode?.let { owner.errorCode = it }
                         } else {
                             parseStructuredAgentLine(line)?.let { parsed ->
                                 appendLogLine(run.recentLogs, "[${parsed.kind.name}] ${parsed.text}", MAX_RECENT_LOGS)
@@ -430,7 +467,10 @@ class TelemetryController internal constructor(
 
             is RunnerEvent.TaskFinished -> {
                 val run = localRun?.takeIf { it.runId == envelope.executionId }
-                val activeTask = run?.activeTask?.takeIf { it.index == event.index }
+                val activeTask = run?.activeTask?.takeIf {
+                    !event.late && it.index == event.index && it.instanceId == event.taskInstanceId &&
+                        it.attempt == event.taskAttempt
+                }
                 if (run != null && activeTask != null) {
                     val status = when {
                         event.success -> RunTaskDiagnostic.STATUS_OK
@@ -444,6 +484,7 @@ class TelemetryController internal constructor(
             }
 
             is RunnerEvent.AgentExited -> {
+                if (localRun?.runId?.let { it != envelope.executionId } == true || envelope.executionId in finishedLocalReports) return null
                 val run = ensureLocalRun(envelope.executionId)
                 val cause = event.signal?.let { "signal=$it" } ?: "code=${event.exitCode}"
                 appendLogLine(run.recentLogs, "AGENT_EXITED ${event.label} ($cause)", MAX_RECENT_LOGS)
@@ -510,12 +551,15 @@ class TelemetryController internal constructor(
         val snap = metricsAccumulator.snapshot()
         return RunTaskDiagnostic(
             taskId = task.taskId,
+            taskInstanceId = task.instanceId.ifBlank { null },
+            taskAttempt = task.attempt,
             label = task.label,
             group = task.group,
             status = status,
             durationMs = (clock() - task.startedAtMs).coerceAtLeast(0L),
             stepCount = maxOf(task.stepCount, snap.stepCount),
             counters = snap.counters,
+            routeTimingCounters = snap.routeTimingCounters,
             matchScores = snap.matchScores,
             errorCode = task.errorCode ?: if (status == RunTaskDiagnostic.STATUS_FAILED) snap.errorCode else null,
             errorMessage = task.errorMessage,

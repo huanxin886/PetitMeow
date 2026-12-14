@@ -79,6 +79,10 @@ data class AppSettings(
     @PrefKey(default = "false")
     val debugMode: String = "false",
 
+    /** 运行日志三级显示掩码（Debug / Info / Warn）；空串表示升级前旧配置，首次读取继承 debugMode */
+    @PrefKey(default = "")
+    val runLogLevels: String = "",
+
     /**
      * 节点出错时把现场截图存到运行日志（logDir/on_error）
      *

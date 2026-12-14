@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.runner
 import android.util.Log
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.config.InMemoryUserConfigurationStore
+import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.domain.ConfiguredTask
 import com.aliothmoon.maafw.domain.ControllerDefinition
 import com.aliothmoon.maafw.domain.ProjectDefinition
@@ -15,9 +16,22 @@ import com.aliothmoon.maafw.domain.TaskGroupDefinition
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.i18n.isResource
 import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.i18n.uiTextFromFramework
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.project.FakeProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
+import com.aliothmoon.maafw.settings.FakeAppSettingsGateway
+import com.aliothmoon.maafw.telemetry.ActiveTelemetry
+import com.aliothmoon.maafw.telemetry.RunDiagnosticReport
+import com.aliothmoon.maafw.telemetry.RunDiagnosticsStore
+import com.aliothmoon.maafw.telemetry.TelemetryController
+import com.aliothmoon.maafw.telemetry.TelemetryHook
+import com.aliothmoon.maafw.telemetry.TelemetryRuntime
+import io.sentry.Breadcrumb
+import io.sentry.ISpan
+import io.sentry.NoOpSpan
+import io.sentry.SentryEvent
+import io.sentry.SentryLogLevel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,9 +62,12 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import timber.log.Timber
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.io.path.createTempDirectory
+import kotlinx.coroutines.test.advanceUntilIdle
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RunLauncherTest {
@@ -105,6 +122,7 @@ class RunLauncherTest {
         configurationStore: InMemoryUserConfigurationStore = store(),
         runMode: RunMode = RunMode.BACKGROUND,
         journal: RunJournal = DiscardingRunJournal,
+        datasetCaptureEnabled: () -> Boolean = { false },
         releaseTimeoutMs: Long = 10_000L,
         settleTimeoutMs: Long = 60_000L,
         releaseDispatcher: CoroutineDispatcher = testDispatcher,
@@ -118,6 +136,7 @@ class RunLauncherTest {
         scope = scope,
         journal = journal,
         renderText = { text -> (text as? UiText.Verbatim)?.value ?: "<res>" },
+        datasetCaptureEnabled = datasetCaptureEnabled,
         releaseTimeoutMs = releaseTimeoutMs,
         settleTimeoutMs = settleTimeoutMs,
         releaseDispatcher = releaseDispatcher,
@@ -396,15 +415,15 @@ class RunLauncherTest {
     fun `rejected dispatch releases what was already engaged`() = runTest(testDispatcher) {
         val log = mutableListOf<String>()
         val hook = RecordingHook("env", Anchor.BeforeDispatch, log = log)
-        val runner = StubRunnerPort(
-            scope = backgroundScope,
-            scenario = StubRunnerScenario(prepareDelayMillis = 60_000, taskDelayMillis = 60_000),
-        )
+        val rejectReason = uiTextFromFramework("backend setup rejected")
+        val runner = object : RunnerPort {
+            override val state: StateFlow<RunnerState> = MutableStateFlow(RunnerState(phase = RunnerPhase.Idle))
+            override val events: Flow<RunnerEventEnvelope> = MutableSharedFlow()
+            override suspend fun start(plan: RunPlan, executionId: String): RunnerCommandResult =
+                RunnerCommandResult.Rejected(rejectReason)
+            override suspend fun stop(): RunnerCommandResult = RunnerCommandResult.Accepted
+        }
         val launcher = launcher(scope = backgroundScope, runner = runner, hooks = listOf(hook))
-
-        launcher.launch(RunTrigger.Manual)
-        log.clear()
-        hook.releaseReason = null
 
         val result = launcher.launch(RunTrigger.Manual)
 
@@ -416,6 +435,101 @@ class RunLauncherTest {
             hook.releaseReason,
         )
     }
+
+    /** [H-06] / Astra 03-02：runA 进行中发起 WhenBusy.Reject 的 runB 必须早退，绝不覆写 runA 的诊断、实时指标或训练采集会话 */
+    @Test
+    fun `h06 busy reject never triggers BeforeDispatch or clobbers active runA telemetry report and dataset capture`() =
+        runTest(testDispatcher) {
+            val tempRoot = createTempDirectory("petit-h06-launcher").toFile()
+            val datasetDir = File(tempRoot, "files").apply { mkdirs() }
+            val store = RunDiagnosticsStore(File(tempRoot, "runs"))
+            val metrics = LiveRunMetricsAccumulator(clock = { 5_000L })
+            val runner = ControlledBusyRunnerPort()
+            val settings = FakeAppSettingsGateway().apply {
+                loaded.value = true
+                telemetryEnabled.value = false
+            }
+            val controller = TelemetryController(
+                projectState = MutableStateFlow<ProjectState>(ProjectState.Ready(definition, emptyList())),
+                settings = settings,
+                runnerEvents = runner.events,
+                scope = backgroundScope,
+                secrets = { emptyList() },
+                runtime = NoOpTelemetryRuntime,
+                logSources = { emptyList() },
+                crashDir = { File(tempRoot, "crash") },
+                collectRunTags = { emptyMap() },
+                metricsAccumulator = metrics,
+                diagnosticsStoreProvider = { store },
+                clock = { 5_000L },
+                ioDispatcher = testDispatcher,
+            )
+            controller.setup()
+
+            val spyLog = mutableListOf<String>()
+            val spyHook = RecordingHook("before-dispatch-spy", Anchor.BeforeDispatch, order = 0, log = spyLog)
+            DatasetCaptureBus.configure(datasetDir)
+            try {
+                val launcher = launcher(
+                    scope = backgroundScope,
+                    runner = runner,
+                    hooks = listOf(spyHook, TelemetryHook(controller)),
+                    datasetCaptureEnabled = { true },
+                )
+
+                assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Manual))
+                val runA = runner.startedExecutionIds.single()
+                assertEquals(listOf("engage:before-dispatch-spy"), spyLog)
+                assertNotNull("runA 应已开启 DatasetCaptureBus 会话", DatasetCaptureBus.stats())
+
+                runner.emit(runA, "启动游戏", RunnerEvent.Progress("启动游戏", 0, 1, taskInstanceId = "t1", taskAttempt = 1))
+                runner.emit(
+                    runA,
+                    "启动游戏",
+                    RunnerEvent.AgentOutput(
+                        """@@PETIT:METRIC@@ {"task":"启动游戏","event":"route_phase_snapshot","metric_run":"$runA","metric_instance":"t1","metric_attempt":"1","metric_seq":"1","counters":{"navigation_ms":420,"navigation_count":1,"navigation_max_ms":420}}""",
+                        fromStderr = false,
+                    ),
+                )
+                assertEquals(runA, metrics.snapshot().runId)
+                assertEquals(420.0, metrics.snapshot().routeTimingCounters["navigation_ms"]!!, 1e-6)
+
+                // runA 在跑期间发起 runB（WhenBusy.Reject）
+                spyLog.clear()
+                val rejectedB = launcher.launch(RunTrigger.Schedule("s-busy"), whenBusy = WhenBusy.Reject)
+                assertTrue(rejectedB is RunLaunchResult.Rejected)
+                assertTrue((rejectedB as RunLaunchResult.Rejected).reason.isResource(R.string.msg_reject_already_running))
+
+                // 绝不进入 BeforeDispatch、绝不二次调 runner.start、绝不杀掉 runA 的 DatasetCaptureBus 与实时指标
+                assertEquals(emptyList<String>(), spyLog)
+                assertEquals(1, runner.startedExecutionIds.size)
+                assertNotNull("runB 被拒后 runA 的 DatasetCaptureBus 必须保持活跃", DatasetCaptureBus.stats())
+                assertEquals(runA, metrics.snapshot().runId)
+                assertEquals(420.0, metrics.snapshot().routeTimingCounters["navigation_ms"]!!, 1e-6)
+
+                // runA 继续产生后续指标并正常结束，最终 report.json 必须完整落盘
+                runner.emit(
+                    runA,
+                    "启动游戏",
+                    RunnerEvent.AgentOutput(
+                        """@@PETIT:METRIC@@ {"task":"启动游戏","event":"route_phase_snapshot","metric_run":"$runA","metric_instance":"t1","metric_attempt":"1","metric_seq":"2","counters":{"navigation_ms":880,"navigation_count":2,"navigation_max_ms":460}}""",
+                        fromStderr = false,
+                    ),
+                )
+                runner.emit(runA, "启动游戏", RunnerEvent.TaskFinished(0, success = true, taskInstanceId = "t1", taskAttempt = 1))
+                runner.finish(runA, ExecutionResult.Completed(emptyList()))
+                advanceUntilIdle()
+
+                val reportA = store.loadReport(runA)
+                assertNotNull("runA 的 report.json 必须完整落盘", reportA)
+                assertEquals(RunDiagnosticReport.OUTCOME_OK, reportA!!.outcome)
+                assertEquals(880.0, reportA.tasks.single().routeTimingCounters["navigation_ms"]!!, 1e-6)
+                assertEquals(880.0, metrics.snapshot().routeTimingCounters["navigation_ms"]!!, 1e-6)
+            } finally {
+                DatasetCaptureBus.end()
+                tempRoot.deleteRecursively()
+            }
+        }
 
     @Test
     fun `gating hook failure aborts and releases the earlier ones`() = runTest(testDispatcher) {
@@ -1046,5 +1160,52 @@ class RunLauncherTest {
         override suspend fun end(executionId: String, reason: RunEndReason) = Unit
 
         override fun note(executionId: String, level: RunNote, text: UiText) = Unit
+    }
+
+    private class ControlledBusyRunnerPort : RunnerPort {
+        val startedExecutionIds = mutableListOf<String>()
+        private val stateFlow = MutableStateFlow(RunnerState())
+        override val state: StateFlow<RunnerState> = stateFlow
+        private val eventFlow = MutableSharedFlow<RunnerEventEnvelope>(extraBufferCapacity = 32)
+        override val events: Flow<RunnerEventEnvelope> = eventFlow
+
+        override suspend fun start(plan: RunPlan, executionId: String): RunnerCommandResult {
+            if (stateFlow.value.phase.isBusy) {
+                return RunnerCommandResult.Rejected(uiTextOf(R.string.msg_reject_already_running))
+            }
+            startedExecutionIds += executionId
+            stateFlow.value = RunnerState(phase = RunnerPhase.Running)
+            return RunnerCommandResult.Accepted
+        }
+
+        override suspend fun stop(): RunnerCommandResult {
+            stateFlow.value = RunnerState(phase = RunnerPhase.Idle)
+            return RunnerCommandResult.Accepted
+        }
+
+        suspend fun emit(executionId: String, taskLabel: String?, event: RunnerEvent) {
+            eventFlow.emit(RunnerEventEnvelope(executionId, taskLabel, event))
+        }
+
+        suspend fun finish(executionId: String, result: ExecutionResult) {
+            eventFlow.emit(RunnerEventEnvelope(executionId, null, RunnerEvent.ExecutionFinished(result)))
+            stateFlow.value = RunnerState(phase = RunnerPhase.Idle, latestResult = result)
+        }
+    }
+
+    private object NoOpTelemetryRuntime : TelemetryRuntime {
+        override fun init(
+            telemetry: ActiveTelemetry,
+            release: String,
+            appVersion: String,
+            buildType: String,
+            secretsProvider: () -> List<String>,
+        ) = Unit
+        override fun endSessionAndClose() = Unit
+        override fun startTransaction(name: String, op: String): ISpan = NoOpSpan.getInstance()
+        override fun setTag(key: String, value: String) = Unit
+        override fun addBreadcrumb(breadcrumb: Breadcrumb) = Unit
+        override fun captureEvent(event: SentryEvent): String = ""
+        override fun captureLog(level: SentryLogLevel, attributes: Map<String, Any>, body: String) = Unit
     }
 }

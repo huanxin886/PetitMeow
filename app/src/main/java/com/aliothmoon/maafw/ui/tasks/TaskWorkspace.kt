@@ -1,5 +1,8 @@
 package com.aliothmoon.maafw.ui.tasks
 
+import com.aliothmoon.maafw.runner.visibleLines
+import com.aliothmoon.maafw.ui.components.currentRunLogVisibility
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -749,7 +752,8 @@ private fun CollapsedLogBar(
     onOpenDiagnostics: () -> Unit,
 ) {
     val snapshot = runLog()
-    val count = snapshot.progress.size
+    val policy = currentRunLogVisibility()
+    val count = remember(snapshot, policy) { snapshot.visibleLines(policy, progressOnly = true).size }
     val logHasError = hasErrorHighlight || snapshot.all.any {
         it.kind == RunLogKind.Error || it.kind == RunLogKind.AgentError
     }

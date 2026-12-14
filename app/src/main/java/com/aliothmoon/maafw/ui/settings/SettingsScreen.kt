@@ -1,5 +1,7 @@
 package com.aliothmoon.maafw.ui.settings
 
+import com.aliothmoon.maafw.runner.LogSeverityFilter
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
@@ -663,6 +665,30 @@ private fun LogSection(
         title = stringResource(R.string.settings_section_log),
         revealToken = sectionRevealToken(SettingsSections.LOG),
     ) {
+        SettingSearchTarget(SettingAnchors.LOG_DEBUG) {
+            MaaSettingSwitchRow(
+                title = stringResource(R.string.settings_log_debug),
+                description = stringResource(R.string.settings_log_debug_desc),
+                checked = state.runLogVisibility.debug,
+                onCheckedChange = { onIntent(SessionIntent.SetRunLogLevel(LogSeverityFilter.DEBUG, it)) },
+            )
+        }
+        SettingSearchTarget(SettingAnchors.LOG_INFO) {
+            MaaSettingSwitchRow(
+                title = stringResource(R.string.settings_log_info),
+                description = stringResource(R.string.settings_log_info_desc),
+                checked = state.runLogVisibility.info,
+                onCheckedChange = { onIntent(SessionIntent.SetRunLogLevel(LogSeverityFilter.INFO, it)) },
+            )
+        }
+        SettingSearchTarget(SettingAnchors.LOG_WARN) {
+            MaaSettingSwitchRow(
+                title = stringResource(R.string.settings_log_warn),
+                description = stringResource(R.string.settings_log_warn_desc),
+                checked = state.runLogVisibility.warn,
+                onCheckedChange = { onIntent(SessionIntent.SetRunLogLevel(LogSeverityFilter.WARN, it)) },
+            )
+        }
         SettingSearchTarget(SettingAnchors.RUN_LOG_ARCHIVE) {
             MaaSettingNavRow(
                 title = stringResource(R.string.log_archive_title),

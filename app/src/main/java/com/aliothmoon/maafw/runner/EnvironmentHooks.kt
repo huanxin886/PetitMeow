@@ -250,7 +250,7 @@ class WakeUnlockHook(
         )
         // 旧版特权进程没有这个方法，proxy 读回 null
         val trace = servicePort.callOrDefault("getLastWakeTrace", "") { it.getLastWakeTrace(startedAt).orEmpty() }
-        if (trace.isNotBlank()) ctx.journal.info(ctx.executionId, uiTextOf(R.string.run_log_wake_trace, trace))
+        if (trace.isNotBlank()) ctx.journal.debug(ctx.executionId, uiTextOf(R.string.run_log_wake_trace, trace))
     }
 
     companion object {

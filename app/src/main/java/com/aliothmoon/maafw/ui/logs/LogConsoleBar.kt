@@ -93,6 +93,7 @@ fun LogConsoleBar(
     onStateChange: (RunLogFilterState) -> Unit,
     matchedCount: Int,
     totalCount: Int,
+    debugCount: Int = 0,
     infoCount: Int,
     successCount: Int,
     warnCount: Int,
@@ -106,7 +107,7 @@ fun LogConsoleBar(
     onCopyRedactedText: () -> Unit,
     modifier: Modifier = Modifier,
     onCopyRedactedJsonl: (() -> Unit)? = null,
-    showExtendedSeverities: Boolean = false,
+    showExtendedSeverities: Boolean = true,
     following: Boolean? = null,
     onToggleFollow: (() -> Unit)? = null,
     copyEnabled: Boolean = matchedCount > 0,
@@ -144,6 +145,24 @@ fun LogConsoleBar(
                 selectedBorder = scheme.primary,
                 onClick = { onStateChange(state.copy(severity = LogSeverityFilter.ALL)) },
             )
+            if (debugCount > 0 || state.severity == LogSeverityFilter.DEBUG) {
+                ConsoleFilterPill(
+                    label = stringResource(R.string.log_console_severity_debug, debugCount),
+                    selected = state.severity == LogSeverityFilter.DEBUG,
+                    selectedContainer = scheme.tertiaryContainer,
+                    selectedContent = scheme.onTertiaryContainer,
+                    selectedBorder = scheme.tertiary,
+                    accentContent = scheme.tertiary,
+                    onClick = {
+                        val next = if (state.severity == LogSeverityFilter.DEBUG) {
+                            LogSeverityFilter.ALL
+                        } else {
+                            LogSeverityFilter.DEBUG
+                        }
+                        onStateChange(state.copy(severity = next))
+                    },
+                )
+            }
             if (showExtendedSeverities && (infoCount > 0 || state.severity == LogSeverityFilter.INFO)) {
                 ConsoleFilterPill(
                     label = stringResource(R.string.log_console_severity_info, infoCount),

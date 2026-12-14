@@ -89,6 +89,7 @@ add_library(petit_core STATIC
     src/rhythm_vision.cpp
     src/probe_runner.cpp
     src/probe_vision_ops.cpp
+    src/route_metrics.cpp
     src/tasks.cpp
     src/task_fishing.cpp
     src/task_fishing_aim.cpp
@@ -235,6 +236,8 @@ if (PETIT_BUILD_TESTS)
         tests/test_v10_s1_s3_patrol.cpp
         tests/test_v10_touch_and_turn.cpp
         tests/test_v11_fish_l1_engine.cpp
+        tests/test_route_metrics.cpp
+        tests/test_user_log.cpp
     )
     target_link_libraries(petit_agent_tests PRIVATE petit_core)
     target_include_directories(petit_agent_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)

@@ -1,5 +1,10 @@
 package com.aliothmoon.maafw.ui.components
 
+import androidx.compose.runtime.collectAsState
+import com.aliothmoon.maafw.runner.RunLogVisibility
+import com.aliothmoon.maafw.settings.AppSettingsGateway
+import org.koin.compose.koinInject
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -74,6 +79,7 @@ fun runLogColor(kind: RunLogKind): Color = when (kind) {
     RunLogKind.Success -> MaaTheme.palette.success.content
     RunLogKind.Warning -> MaaTheme.palette.warning.content
     RunLogKind.Error -> MaterialTheme.colorScheme.error
+    RunLogKind.Debug -> MaterialTheme.colorScheme.tertiary
     RunLogKind.Info -> MaterialTheme.colorScheme.primary
     // PI 作者写给用户的那条，颜色要压得住满屏灰字
     RunLogKind.Focus -> MaterialTheme.colorScheme.onSurface
@@ -87,6 +93,7 @@ fun runLogColor(kind: RunLogKind): Color = when (kind) {
 fun runLogAccentColor(kind: RunLogKind): Color = when (kind) {
     RunLogKind.Error, RunLogKind.AgentError -> MaterialTheme.colorScheme.error
     RunLogKind.Warning -> MaaTheme.palette.warning.content
+    RunLogKind.Debug -> MaterialTheme.colorScheme.tertiary
     RunLogKind.Success -> MaaTheme.palette.success.content
     RunLogKind.Info, RunLogKind.Focus -> MaaTheme.palette.info.content
     RunLogKind.Agent, RunLogKind.Verbose -> MaaTheme.palette.neutral.content.copy(alpha = 0.45f)
@@ -468,3 +475,8 @@ private fun RunLogTaskStatus.labelRes(): Int = when (this) {
     RunLogTaskStatus.Failed -> R.string.run_log_group_failed
     RunLogTaskStatus.Interrupted -> R.string.run_log_group_interrupted
 }
+
+/** 全运行日志界面（含悬浮窗）共享同一套本地显示开关策略。 */
+@Composable
+internal fun currentRunLogVisibility(): RunLogVisibility =
+    koinInject<AppSettingsGateway>().runLogVisibility.collectAsState().value

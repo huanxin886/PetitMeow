@@ -1,5 +1,7 @@
 package com.aliothmoon.maafw.ui.tasks
 
+import com.aliothmoon.maafw.runner.displayLabel
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -331,10 +333,14 @@ internal fun StructuredLogEntryRow(
             val channelCode = stringResource(channel.shortLabelRes())
             val channelColor = runLogChannelTone(channel).content
             val metaColor = scheme.onSurfaceVariant
-            val rawLine = remember(time, channelCode, channelColor, metaColor, renderedBody, contentColor) {
+            val rawLine = remember(time, kind, channelCode, channelColor, metaColor, renderedBody, contentColor) {
                 buildAnnotatedString {
                     pushStyle(SpanStyle(color = metaColor))
                     append(time)
+                    append(' ')
+                    pop()
+                    pushStyle(SpanStyle(color = contentColor, fontWeight = FontWeight.SemiBold))
+                    append(kind.displayLabel)
                     append(' ')
                     pop()
                     pushStyle(SpanStyle(color = channelColor, fontWeight = FontWeight.SemiBold))
@@ -391,6 +397,16 @@ internal fun StructuredLogEntryRow(
                         fontFeatureSettings = "tnum",
                     ),
                     color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                Text(
+                    text = kind.displayLabel,
+                    color = contentColor,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = if (isCompact) 9.5.sp else 10.5.sp,
+                    ),
                     maxLines = 1,
                 )
                 if (showChannelBadge) {

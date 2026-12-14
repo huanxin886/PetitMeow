@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.session
 
 import android.view.Surface
+import com.aliothmoon.maafw.runner.LogSeverityFilter
+import com.aliothmoon.maafw.runner.RunLogVisibility
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.Diagnostic
 import com.aliothmoon.maafw.domain.OptionEditorState
@@ -71,6 +73,7 @@ data class SessionUiState(
     val themeMode: ThemeMode = ThemeMode.System,
     val themeStyle: ThemeStyle = ThemeStyle.DEFAULT,
     val debugMode: Boolean = false,
+    val runLogVisibility: RunLogVisibility = RunLogVisibility(),
     /** 节点出错时存现场图；默认开，对应 MaaGlobalOption_SaveOnError */
     val saveOnError: Boolean = true,
     val runMode: RunMode = RunMode.BACKGROUND,
@@ -279,6 +282,7 @@ sealed interface SessionIntent {
      */
     data class SetLanguage(val localeTag: String?) : SessionIntent
     data class SetDebugMode(val enabled: Boolean) : SessionIntent
+    data class SetRunLogLevel(val level: LogSeverityFilter, val enabled: Boolean) : SessionIntent
 
     data class SetSaveOnError(val enabled: Boolean) : SessionIntent
 

@@ -58,7 +58,10 @@ class RunLogComposer(
         val composed = when (event) {
             is RunnerEvent.Marker -> return null
 
-            is RunnerEvent.Log -> Composed(RunLogKind.Info, uiTextFromFramework(event.message))
+            is RunnerEvent.Log -> {
+                val marked = parseLogLevelMarker(event.message)
+                Composed(marked?.kind ?: RunLogKind.Info, uiTextFromFramework(marked?.text ?: event.message))
+            }
 
             // 任务名用信封里冻结的展示名（PI 的 label，已按 $i18n 物化），不用内部 name；
             // 「名字 n/m」不随语言变，展示名本身就是 PI 本地化过的
@@ -115,7 +118,7 @@ class RunLogComposer(
      * 阈值永远踩不到，抑制器等于关掉了。两条流合起来算：刷屏就是刷屏，不分从哪条管道出来
      */
     private fun agentEntry(event: RunnerEvent.AgentOutput, atMillis: Long): Composed? {
-        // 原生 agent 结构化进度行（@@PETIT:INFO|OK|WARN|ERR@@）与指标行（@@PETIT:METRIC@@）
+        // 原生 agent 结构化进度行（@@PETIT:DEBUG|INFO|OK|WARN|ERR@@）与指标行（@@PETIT:METRIC@@）
         // 指标行仅更新实时遥测快照，不刷入用户日志行也不计入原始日志洪泛滑窗
         if (!event.fromStderr) {
             // 训练数据采集请求、配置生效回执、结构化任务结果兜底行与风控硬熔断：与指标行一样先过机器协议检查
@@ -130,7 +133,26 @@ class RunLogComposer(
                 return Composed(RunLogKind.Error, uiTextOf(R.string.run_log_risk_circuit_breaker, payload))
             }
             if (isPetitMetricLine(event.line)) {
-                parsePetitMetricLine(event.line)?.let { payload -> onMetric?.invoke(payload) }
+                val payload = parsePetitMetricLine(event.line) ?: return null
+                onMetric?.invoke(payload)
+                when (payload.extras["event"]) {
+                    "route_stall_begin" -> return Composed(
+                        RunLogKind.Warning,
+                        uiTextOf(R.string.route_timing_stall_confirmed),
+                    )
+                    "route_stall_end" -> {
+                        val duration = payload.extras["stall_duration_ms"]?.toLongOrNull()
+                            ?.takeIf { it in 0L..86_400_000L } ?: return null
+                        return Composed(
+                            RunLogKind.Info,
+                            uiTextOf(R.string.route_timing_stall_finished, duration),
+                        )
+                    }
+                    "route_phase_snapshot" -> if (payload.extras["route_final"] == "true") {
+                        val summary = routeTimingSummary(payload.toRouteTimingSnapshot())
+                        if (summary != UiText.Empty) return Composed(RunLogKind.Info, summary)
+                    }
+                }
                 return null
             }
             parseStructuredAgentLine(event.line)?.let { parsed ->

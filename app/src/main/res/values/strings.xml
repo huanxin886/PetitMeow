@@ -1,4 +1,20 @@
 <resources>
+    <string name="route_timing_fishing">钓鱼</string>
+    <string name="route_timing_cast">抛钩</string>
+    <string name="route_timing_navigation">寻路</string>
+    <string name="route_timing_fish_search">找鱼</string>
+    <string name="route_timing_bite_wait">等咬</string>
+    <string name="route_timing_reel">收线</string>
+    <string name="route_timing_camera_turn">转镜</string>
+    <string name="route_timing_capture">取帧</string>
+    <string name="route_timing_inference">视觉识别</string>
+    <string name="route_timing_retry">重试</string>
+    <string name="route_timing_stall">受阻</string>
+    <string name="route_timing_item">%1$s %2$d 毫秒（%3$d 次，最长 %4$d 毫秒）</string>
+    <string name="route_timing_summary">阶段耗时（含重叠阶段，不可相加）：%1$s</string>
+    <string name="route_timing_stall_confirmed">已确认移动或收线受阻</string>
+    <string name="route_timing_stall_finished">受阻观察结束（%1$d 毫秒）</string>
+
     <string name="app_name">星布喵 (PetitMeow)</string>
 
     <!-- 通用 -->
@@ -608,6 +624,7 @@
     <string name="run_log_export">导出</string>
     <string name="run_log_clear">清空</string>
     <string name="run_log_scroll_to_bottom">回到底部</string>
+    <string name="run_log_levels_hidden">日志已按级别隐藏，可在「设置 → 日志信息」中调整。</string>
     <string name="run_log_empty">暂无日志</string>
     <string name="tasks_log">日志</string>
     <string name="run_log_filter_progress">进度</string>
@@ -697,7 +714,14 @@
     <string name="log_export_subject">MaaFwApp 日志</string>
 
     <!-- 设置页「日志」分组入口 -->
-    <string name="settings_section_log">日志</string>
+    <string name="settings_section_log">日志信息</string>
+    <string name="settings_log_debug">Debug · 调试</string>
+    <string name="settings_log_debug_desc">显示详细诊断。仅展示已有日志，不会开启开发者调试。</string>
+    <string name="settings_log_info">Info · 信息</string>
+    <string name="settings_log_info_desc">显示日常进度、任务提示和阶段耗时。</string>
+    <string name="settings_log_warn">Warn · 警告</string>
+    <string name="settings_log_warn_desc">显示风险和重试提示。三个开关只影响运行日志显示，不影响错误、归档、导出或遥测。</string>
+    <string name="log_console_severity_debug">调试 %1$d</string>
     <string name="settings_log_archive_desc">查看每次运行的执行日志</string>
     <string name="settings_log_error_desc">查看应用异常和错误记录</string>
     <string name="settings_log_export_desc">打包所有日志为 ZIP 文件分享</string>

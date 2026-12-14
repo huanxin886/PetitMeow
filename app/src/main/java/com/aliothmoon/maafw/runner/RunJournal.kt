@@ -69,10 +69,13 @@ interface RunJournal {
 
 /** 外壳自产行的级别；与 MXU 回调那套 [RunLogKind] 分开，避免 hook 去选 Verbose / Agent */
 enum class RunNote {
+    Debug,
     Info,
     Warning,
     Error,
 }
+
+fun RunJournal.debug(executionId: String, text: UiText) = note(executionId, RunNote.Debug, text)
 
 fun RunJournal.info(executionId: String, text: UiText) = note(executionId, RunNote.Info, text)
 

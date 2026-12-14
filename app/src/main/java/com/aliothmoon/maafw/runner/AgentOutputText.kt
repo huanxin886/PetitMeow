@@ -25,29 +25,32 @@ internal val RunnerEvent.AgentOutput.isUserFacing: Boolean
 
 internal data class ParsedAgentLine(val kind: RunLogKind, val text: String)
 
-private val STRUCTURED_PREFIXES: List<Pair<String, RunLogKind>> = listOf(
-    "@@PETIT:INFO@@" to RunLogKind.Info,
-    "@@PETIT:OK@@" to RunLogKind.Success,
-    "@@PETIT:WARN@@" to RunLogKind.Warning,
-    "@@PETIT:ERR@@" to RunLogKind.Error,
+private val LOG_LEVELS = mapOf(
+    "DBG" to RunLogKind.Debug, "DEBUG" to RunLogKind.Debug,
+    "INFO" to RunLogKind.Info, "OK" to RunLogKind.Success,
+    "WARN" to RunLogKind.Warning, "WARNING" to RunLogKind.Warning,
+    "ERR" to RunLogKind.Error, "ERROR" to RunLogKind.Error,
 )
 
-/**
- * 解析原生 agent 写给用户看的结构化进度行（stdout 单行 `@@PETIT:<LVL>@@ 正文`）。
- * 直接映射为 Info/Success/Warning/Error，进默认「进度」档且走纯文本渲染（避免 `_` 等字符被 Markdown 误解析）。
- */
+/** 仅识别完整的行首等级标记；未知标签保留原文作为普通文本显示。 */
+internal fun parseLogLevelMarker(line: String): ParsedAgentLine? {
+    if (!line.startsWith('[')) return null
+    val end = line.indexOf("] ")
+    if (end !in 2..8) return null
+    val kind = LOG_LEVELS[line.substring(1, end).uppercase()] ?: return null
+    val text = line.substring(end + 2).trimStart().ifBlank { return null }
+    return ParsedAgentLine(kind, text)
+}
+
 internal fun parseStructuredAgentLine(line: String): ParsedAgentLine? {
-    if ('\n' in line || '\r' in line) return null
-    for ((prefix, kind) in STRUCTURED_PREFIXES) {
-        if (line.startsWith(prefix)) {
-            val rest = line.substring(prefix.length)
-            if (rest.isEmpty() || rest[0] == ' ') {
-                val body = rest.trimStart()
-                if (body.isNotEmpty()) return ParsedAgentLine(kind, body)
-            }
-        }
-    }
-    return null
+    if ('\n' in line || '\r' in line || !line.startsWith("@@PETIT:")) return null
+    val end = line.indexOf("@@ ", startIndex = 8)
+    if (end !in 10..15) return null
+    val kind = LOG_LEVELS[line.substring(8, end)] ?: return null
+    val body = line.substring(end + 3).trimStart().ifBlank { return null }
+    // 兼容旧版 native agent 把 [DBG] 包成 INFO 的输出；显式 WARN/ERR 优先级更高。
+    if (kind == RunLogKind.Info) parseLogLevelMarker(body)?.let { return it }
+    return ParsedAgentLine(kind, body)
 }
 
 private fun isStructuredLine(line: String): Boolean =

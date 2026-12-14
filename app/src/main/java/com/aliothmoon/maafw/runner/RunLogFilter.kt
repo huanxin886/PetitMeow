@@ -116,6 +116,7 @@ private val COMPACT_JSON = Json {
 
 enum class LogSeverityFilter {
     ALL,
+    DEBUG,
     INFO,
     SUCCESS,
     WARN,
@@ -183,6 +184,7 @@ data class RunLogFilterResult<T>(
     val entries: List<T>,
     val errorPositions: List<Int>,
     val totalCount: Int,
+    val debugCount: Int,
     val infoCount: Int,
     val successCount: Int,
     val warnCount: Int,
@@ -213,7 +215,8 @@ data class AppLogFilterResult(
 )
 
 fun RunLogKind.toSeverityFilter(): LogSeverityFilter = when (this) {
-    RunLogKind.Info, RunLogKind.Agent, RunLogKind.Focus, RunLogKind.Verbose -> LogSeverityFilter.INFO
+    RunLogKind.Debug, RunLogKind.Verbose -> LogSeverityFilter.DEBUG
+    RunLogKind.Info, RunLogKind.Agent, RunLogKind.Focus -> LogSeverityFilter.INFO
     RunLogKind.Success -> LogSeverityFilter.SUCCESS
     RunLogKind.Warning -> LogSeverityFilter.WARN
     RunLogKind.Error, RunLogKind.AgentError -> LogSeverityFilter.ERROR
@@ -329,6 +332,7 @@ fun <T> filterLogItems(
     val channelMap = EnumMap<LogChannel, Int>(LogChannel::class.java)
     LogChannel.entries.forEach { channelMap[it] = 0 }
 
+    var debugCount = 0
     var infoCount = 0
     var successCount = 0
     var warnCount = 0
@@ -346,6 +350,7 @@ fun <T> filterLogItems(
     for (item in entries) {
         val kind = kindOf(item)
         when (kind.toSeverityFilter()) {
+            LogSeverityFilter.DEBUG -> debugCount++
             LogSeverityFilter.INFO -> infoCount++
             LogSeverityFilter.SUCCESS -> successCount++
             LogSeverityFilter.WARN -> warnCount++
@@ -404,6 +409,7 @@ fun <T> filterLogItems(
         entries = filtered,
         errorPositions = errorPositions,
         totalCount = entries.size,
+        debugCount = debugCount,
         infoCount = infoCount,
         successCount = successCount,
         warnCount = warnCount,
@@ -980,6 +986,7 @@ fun formatRawLinesRedactedText(
 ): String = lines.joinToString("\n") { scrubber(stripAnsiEscapes(it)) }
 
 private fun RunLogKind.exportLevelTag(): String = when (this) {
+    RunLogKind.Debug -> "DEBUG"
     RunLogKind.Info -> "INFO"
     RunLogKind.Success -> "SUCCESS"
     RunLogKind.Warning -> "WARN"

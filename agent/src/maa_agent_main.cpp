@@ -30,8 +30,10 @@
 #include "petit/probe_runner.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
+#include "petit/task_metric_stream.hpp"
 #include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
+#include "petit/user_log.hpp"
 
 namespace {
 
@@ -53,7 +55,7 @@ void log_diag(std::string_view msg) {
     std::fflush(stdout);
 }
 
-// 面向用户的结构化进度日志走 stdout（@@PETIT:INFO|OK|WARN|ERR@@），进 App 默认「进度」页签并按主题分级上色。
+// 面向用户的结构化进度日志走 stdout（@@PETIT:DEBUG|INFO|OK|WARN|ERR@@），进 App 默认「进度」页签并按主题分级上色。
 void log_user(const char* level, std::string_view msg) {
     std::string clean;
     clean.reserve(msg.size());
@@ -78,15 +80,8 @@ void log_from_ctx(std::string_view msg) {
         std::fflush(stdout);
         return;
     }
-    if (msg.rfind("[ok] ", 0) == 0) {
-        log_user("OK", msg.substr(5));
-    } else if (msg.rfind("[warn] ", 0) == 0) {
-        log_user("WARN", msg.substr(7));
-    } else if (msg.rfind("[err] ", 0) == 0) {
-        log_user("ERR", msg.substr(6));
-    } else {
-        log_user("INFO", msg);
-    }
+    const auto line = petit::classify_user_log(msg);
+    log_user(line.level, line.text);
 }
 
 std::string format_fishing_summary_cn(const char* title, const petit::FixedFishingResult& r) {
@@ -736,6 +731,11 @@ struct ActionSession {
                    (tasker != nullptr && MaaTaskerStopping(tasker) != 0);
         };
         task_ctx.log = log_from_ctx;
+        if (!rt.result_dir.empty()) {
+            if (const auto owner = petit::read_active_task_context(rt.result_dir); owner.has_value()) {
+                petit::bind_task_metrics(task_ctx, *owner);
+            }
+        }
     }
 };
 

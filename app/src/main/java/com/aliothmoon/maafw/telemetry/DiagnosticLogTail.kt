@@ -28,7 +28,12 @@ internal data class DiagnosticLogs(
 ) {
     fun scrubbed(secrets: Collection<String>): DiagnosticLogs = copy(
         entries = entries.map { entry ->
-            entry.copy(content = TelemetryScrubber.scrubText(entry.content, secrets))
+            // 常规失败诊断尾日志不夹带原始分段耗时快照与受阻协议行，避免越界混入普通遥测附件。
+            val content = entry.content.lineSequence().filterNot { line ->
+                "@@PETIT:METRIC@@" in line &&
+                    ("route_phase_snapshot" in line || "route_stall_begin" in line || "route_stall_end" in line)
+            }.joinToString("\n")
+            entry.copy(content = TelemetryScrubber.scrubText(content, secrets))
         },
         warnings = warnings.map { TelemetryScrubber.scrubText(it, secrets) },
     )
