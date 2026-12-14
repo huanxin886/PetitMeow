@@ -494,7 +494,8 @@ CastBodyPreAlignOutcome ensure_body_facing_fish_before_cast(
     Point fish_xy,
     double body_heading_screen_deg,
     bool mid_oblique_pitch,
-    bool adjust_too_close_sector) {
+    bool adjust_too_close_sector,
+    bool force_align) {
     CastBodyPreAlignOutcome out{};
     out.new_body_heading_screen_deg = body_heading_screen_deg;
     if (!ctx.mapper || !ctx.clock || ctx.should_stop()) {
@@ -513,7 +514,7 @@ CastBodyPreAlignOutcome ensure_body_facing_fish_before_cast(
     out.heading_diff_deg = assess.heading_diff_deg;
     const bool need_step_back =
         adjust_too_close_sector && (assess.dist_720 > 12.0) && (assess.dist_720 < (kReticleMinDist720 - 28.0));
-    if (!assess.needs_body_pre_align && !need_step_back) {
+    if (!assess.needs_body_pre_align && !need_step_back && !force_align) {
         return out;
     }
 
@@ -532,9 +533,12 @@ CastBodyPreAlignOutcome ensure_body_facing_fish_before_cast(
     if (ctx.should_stop()) {
         return out;
     }
+    // 红球早停触发 force_align 时原有估计朝向可能已失真，即使 |Δθ|<=45° 也按上限 0.12s 短推确保实体转正面向鱼影。
     const double push_s = need_step_back
                               ? 0.09
-                              : std::clamp(assess.pre_align_push_s, kCastPreAlignMinPushS, kCastPreAlignMaxPushS);
+                              : (force_align && !assess.needs_body_pre_align)
+                                    ? kCastPreAlignMaxPushS
+                                    : std::clamp(assess.pre_align_push_s, kCastPreAlignMinPushS, kCastPreAlignMaxPushS);
     if (stick.step_move(assess.pre_align_stick_angle_rad, 0.85, push_s, /*release_after=*/true)) {
         out.aligned_pushed = true;
         out.push_duration_s = push_s;
@@ -542,10 +546,21 @@ CastBodyPreAlignOutcome ensure_body_facing_fish_before_cast(
         if (!ctx.should_stop()) {
             ctx.clock->sleep_s(0.05);
         }
-        detail::emit_info(ctx, std::string(need_step_back ? "鱼影落入近距盲区（d=" : "按下抛竿前身体偏角 ") +
-                                   std::to_string(static_cast<int>(std::lround(need_step_back ? assess.dist_720 : assess.heading_diff_deg))) +
-                                   (need_step_back ? "px < 145px），略退一步并回身面向鱼影" : "° 超出 ±45° 门禁，短推左摇杆 ") +
-                                   (need_step_back ? std::string{} : (std::to_string(static_cast<int>(std::lround(push_s * 1000.0))) + "ms 转向面对鱼影")));
+        if (need_step_back) {
+            detail::emit_info(ctx, "鱼影落入近距盲区（d=" +
+                                       std::to_string(static_cast<int>(std::lround(assess.dist_720))) +
+                                       "px < 145px），略退一步并回身面向鱼影");
+        } else if (force_align && !assess.needs_body_pre_align) {
+            detail::emit_info(ctx, "红球早停触发强制身体重对准，短推左摇杆 " +
+                                       std::to_string(static_cast<int>(std::lround(push_s * 1000.0))) +
+                                       "ms 转向面对鱼影");
+        } else {
+            detail::emit_info(ctx, "按下抛竿前身体偏角 " +
+                                       std::to_string(static_cast<int>(std::lround(assess.heading_diff_deg))) +
+                                       "° 超出 ±45° 门禁，短推左摇杆 " +
+                                       std::to_string(static_cast<int>(std::lround(push_s * 1000.0))) +
+                                       "ms 转向面对鱼影");
+        }
     }
     return out;
 }

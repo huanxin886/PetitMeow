@@ -2069,8 +2069,10 @@ FishAttemptResult attempt_fish_with_stamina_retry(
         // #712 t=0.30s 右下红球极速早停后自动强制转向面对鱼影并重瞄一次，避免白丢有效鱼影。
         if (ar.invalid_knob_early_abort && !clamped_turn_retried && !ctx.should_stop()) {
             clamped_turn_retried = true;
+            const double cur_heading_deg = tracked_body_heading_deg.value_or(0.0);
             const auto forced_align = ensure_body_facing_fish_before_cast(
-                ctx, stick, {target.cx, target.cy}, /*body_heading_screen_deg=*/180.0, /*mid_oblique_pitch=*/false);
+                ctx, stick, {target.cx, target.cy}, cur_heading_deg,
+                /*mid_oblique_pitch=*/false, /*adjust_too_close_sector=*/false, /*force_align=*/true);
             tracked_body_heading_deg = forced_align.new_body_heading_screen_deg;
             if (refresh_aim_cache_fn) {
                 refresh_aim_cache_fn();

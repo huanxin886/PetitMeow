@@ -642,6 +642,29 @@ PETIT_TEST(pre_cast_body_heading_alignment_gate_45_deg) {
         EXPECT_TRUE(saw_c0_down);
         EXPECT_TRUE(saw_c0_up);
     }
+
+    // 3. 红球早停 force_align=true：即使鱼影在正下方 (±180°) 且估计朝向重合 (|Δθ|=0°<=45°)，仍必触发强制左摇杆对准。
+    {
+        FakeClock clock;
+        RecordingTouchBackend backend;
+        backend.clock = &clock;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.mapper = &mapper;
+
+        const auto out = petit::ensure_body_facing_fish_before_cast(
+            ctx, stick, {640, 620}, /*body_heading_screen_deg=*/180.0,
+            /*mid_oblique_pitch=*/false, /*adjust_too_close_sector=*/false, /*force_align=*/true);
+        EXPECT_TRUE(out.aligned_pushed);
+        EXPECT_NEAR(out.heading_diff_deg, 0.0, 1e-6);
+        EXPECT_NEAR(out.push_duration_s, petit::kCastPreAlignMaxPushS, 1e-6);
+        EXPECT_EQ(guard.active_count(), 0);
+        EXPECT_FALSE(backend.events.empty());
+    }
 }
 
 PETIT_TEST(cast_knob_red_ball_early_abort_and_260ms_hold_gate) {
