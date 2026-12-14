@@ -248,6 +248,144 @@ class SyncContributorsTest(unittest.TestCase):
             self.assertNotEqual(payload3["generated_at"], "2026-12-13T01:00:00Z")
             self.assertEqual(payload3["contributors"][0]["petitmeow_commits"], 43)
 
+    def test_sync_updates_both_readmes_idempotently_and_preserves_surrounding_text(self) -> None:
+        petitmeow_page = [
+            {
+                "login": "huanxin886",
+                "type": "User",
+                "contributions": 126,
+                "avatar_url": "https://avatars.githubusercontent.com/u/10?v=4",
+                "html_url": "https://github.com/huanxin886",
+            }
+        ]
+        upstream_page = [
+            {
+                "login": "huanxin886",
+                "type": "User",
+                "contributions": 6,
+                "avatar_url": "https://avatars.githubusercontent.com/u/10?v=4",
+                "html_url": "https://github.com/huanxin886",
+            },
+            {
+                "login": "architect9331",
+                "type": "User",
+                "contributions": 353,
+                "avatar_url": "https://avatars.githubusercontent.com/u/11?v=4",
+                "html_url": "https://github.com/architect9331",
+            },
+        ]
+
+        def make_http_get(pm_data: list[dict], up_data: list[dict]):
+            def _http_get(url: str, _headers: dict[str, str], _timeout: int) -> tuple[int, dict[str, str], bytes]:
+                if "owner/petit" in url:
+                    return 200, {}, json.dumps(pm_data).encode("utf-8")
+                return 200, {}, json.dumps(up_data).encode("utf-8")
+
+            return _http_get
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            zh_readme = root / mod.DEFAULT_README_ZH_REL_PATH
+            en_readme = root / mod.DEFAULT_README_EN_REL_PATH
+            zh_readme.write_text(
+                "# 星布喵\n\n### 贡献者（本项目与上游源版）\n\n"
+                "<!-- CONTRIBUTORS:START -->\n旧占位\n<!-- CONTRIBUTORS:END -->\n\n## 尾注\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            en_readme.write_text(
+                "# PetitMeow\n\n### Contributors (PetitMeow & Upstream)\n\n"
+                "<!-- CONTRIBUTORS:START -->\nold placeholder\n<!-- CONTRIBUTORS:END -->\n\n## Footer\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            mod.sync_contributors(
+                root,
+                petitmeow_repo="owner/petit",
+                upstream_repo="owner/upstream",
+                require_readmes=True,
+                http_get=make_http_get(petitmeow_page, upstream_page),
+                generated_at="2026-12-14T10:00:00Z",
+            )
+
+            all_files = (
+                root / mod.DEFAULT_JSON_REL_PATH,
+                root / mod.DEFAULT_MD_REL_PATH,
+                zh_readme,
+                en_readme,
+            )
+            snapshot1 = [p.read_bytes() for p in all_files]
+            for raw in snapshot1:
+                self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
+
+            zh_text = zh_readme.read_text(encoding="utf-8")
+            en_text = en_readme.read_text(encoding="utf-8")
+            self.assertTrue(zh_text.startswith("# 星布喵\n\n### 贡献者（本项目与上游源版）\n\n"))
+            self.assertTrue(zh_text.endswith("\n\n## 尾注\n"))
+            self.assertIn("共 **2** 位贡献者", zh_text)
+            self.assertIn("<table>", zh_text)
+            self.assertIn("border-radius: 50%;", zh_text)
+            self.assertIn("[huanxin886](https://github.com/huanxin886) (`126+6`)", zh_text)
+            self.assertIn("[architect9331](https://github.com/architect9331) (`353`)", zh_text)
+            self.assertNotIn("旧占位", zh_text)
+
+            self.assertTrue(en_text.startswith("# PetitMeow\n\n### Contributors (PetitMeow & Upstream)\n\n"))
+            self.assertTrue(en_text.endswith("\n\n## Footer\n"))
+            self.assertIn("**2** contributors total", en_text)
+            self.assertIn("<table>", en_text)
+            self.assertIn("[huanxin886](https://github.com/huanxin886) (`126+6`)", en_text)
+            self.assertIn("[architect9331](https://github.com/architect9331) (`353`)", en_text)
+            self.assertNotIn("old placeholder", en_text)
+
+            # 数据不变再次运行，4 份产物必须逐字节 0 diff
+            mod.sync_contributors(
+                root,
+                petitmeow_repo="owner/petit",
+                upstream_repo="owner/upstream",
+                require_readmes=True,
+                http_get=make_http_get(petitmeow_page, upstream_page),
+            )
+            snapshot2 = [p.read_bytes() for p in all_files]
+            self.assertEqual(snapshot2, snapshot1)
+
+            # 贡献数变更时，4 份产物同步刷新
+            updated_up = [
+                upstream_page[0],
+                {**upstream_page[1], "contributions": 354},
+            ]
+            mod.sync_contributors(
+                root,
+                petitmeow_repo="owner/petit",
+                upstream_repo="owner/upstream",
+                require_readmes=True,
+                http_get=make_http_get(petitmeow_page, updated_up),
+            )
+            self.assertIn("[architect9331](https://github.com/architect9331) (`354`)", zh_readme.read_text(encoding="utf-8"))
+            self.assertIn("[architect9331](https://github.com/architect9331) (`354`)", en_readme.read_text(encoding="utf-8"))
+
+    def test_replace_marked_block_and_require_readmes_fail_fast(self) -> None:
+        with self.assertRaises(ValueError):
+            mod.replace_marked_block("# no markers", "<!-- CONTRIBUTORS:START -->\n<!-- CONTRIBUTORS:END -->")
+        with self.assertRaises(ValueError):
+            mod.replace_marked_block(
+                "<!-- CONTRIBUTORS:START --><!-- CONTRIBUTORS:START --><!-- CONTRIBUTORS:END -->",
+                "<!-- CONTRIBUTORS:START -->\n<!-- CONTRIBUTORS:END -->",
+            )
+        with self.assertRaises(ValueError):
+            mod.replace_marked_block(
+                "<!-- CONTRIBUTORS:END -->\n<!-- CONTRIBUTORS:START -->",
+                "<!-- CONTRIBUTORS:START -->\n<!-- CONTRIBUTORS:END -->",
+            )
+
+        def fake_http_get(_url: str, _headers: dict[str, str], _timeout: int) -> tuple[int, dict[str, str], bytes]:
+            return 200, {}, b"[]"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(FileNotFoundError):
+                mod.sync_contributors(root, require_readmes=True, http_get=fake_http_get)
+
 
 if __name__ == "__main__":
     unittest.main()

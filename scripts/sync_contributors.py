@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""同步整合本仓与上游源版贡献者名单，生成 Android 内置快照与根目录头像墙文档。
+"""同步整合本仓与上游源版贡献者名单，生成 Android 内置快照、头像墙文档与双语 README 贡献者区块。
 
 产物：
 1. app/src/main/assets/contributors.json（APK 离线内置快照 + 客户端动态拉取唯一数据源）
 2. CONTRIBUTORS.md（根目录圆形头像墙与分类贡献者表格）
+3. README.md / README.en.md（标记区块内的双语圆形头像墙与分类贡献者名单）
 
 幂等性约定：
 - 比对既有 contributors.json 的 schema_version / repos / stats / contributors 数组；
-- 若核心贡献数据完全一致，则复用原 generated_at，保证重复定时任务产生 0 diff。
+- 若核心贡献数据完全一致，则复用原 generated_at，保证重复定时任务对全部 4 份产物产生 0 diff。
 """
 
 from __future__ import annotations
@@ -23,9 +24,10 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 SCHEMA_VERSION = 1
 PETITMEOW_REPO = "huanxin886/PetitMeow"
@@ -39,6 +41,11 @@ AVATAR_TABLE_IMG_PX = 28
 
 DEFAULT_JSON_REL_PATH = Path("app/src/main/assets/contributors.json")
 DEFAULT_MD_REL_PATH = Path("CONTRIBUTORS.md")
+DEFAULT_README_ZH_REL_PATH = Path("README.md")
+DEFAULT_README_EN_REL_PATH = Path("README.en.md")
+
+CONTRIBUTORS_START_MARKER = "<!-- CONTRIBUTORS:START -->"
+CONTRIBUTORS_END_MARKER = "<!-- CONTRIBUTORS:END -->"
 
 KNOWN_BOT_LOGINS = frozenset({
     "copilot",
@@ -327,6 +334,189 @@ def _format_sources_badge(sources: Iterable[str]) -> str:
     return " + ".join(labels)
 
 
+@dataclass(frozen=True)
+class _ReadmeLangConfig:
+    intro: str
+    stats_fmt: str
+    empty_wall: str
+    petitmeow_label_fmt: str
+    upstream_label_fmt: str
+    empty_group: str
+
+
+_README_LANG_CONFIGS: dict[Literal["zh", "en"], _ReadmeLangConfig] = {
+    "zh": _ReadmeLangConfig(
+        intro=(
+            "> 以下名单由 [`scripts/sync_contributors.py`](scripts/sync_contributors.py) "
+            "自动合并同步并排除机器人账号，完整双仓贡献表见 [CONTRIBUTORS.md](CONTRIBUTORS.md)。"
+        ),
+        stats_fmt=(
+            "> 共 **{total}** 位贡献者（本项目 **{petitmeow}** 位 · 上游源版 **{upstream}** 位 · "
+            "双仓重合 **{both}** 位） · 更新时间：`{generated_at}`"
+        ),
+        empty_wall="_暂无贡献者数据。_",
+        petitmeow_label_fmt="- **本项目（[`{repo}`](https://github.com/{repo})）**：{items}",
+        upstream_label_fmt="- **上游源版（[`{repo}`](https://github.com/{repo})）**：{items}",
+        empty_group="_暂无记录_",
+    ),
+    "en": _ReadmeLangConfig(
+        intro=(
+            "> Auto-synced from both repositories by "
+            "[`scripts/sync_contributors.py`](scripts/sync_contributors.py) (bots excluded). "
+            "See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the full breakdown tables."
+        ),
+        stats_fmt=(
+            "> **{total}** contributors total (**{petitmeow}** PetitMeow · "
+            "**{upstream}** Upstream · **{both}** Both) · Updated: `{generated_at}`"
+        ),
+        empty_wall="_No contributors yet._",
+        petitmeow_label_fmt="- **PetitMeow ([`{repo}`](https://github.com/{repo}))**: {items}",
+        upstream_label_fmt="- **Upstream ([`{repo}`](https://github.com/{repo}))**: {items}",
+        empty_group="_None yet_",
+    ),
+}
+
+
+def _render_avatar_wall_lines(
+    contributors: Sequence[Mapping[str, Any]],
+    *,
+    empty_notice: str = "_暂无贡献者数据。_",
+) -> list[str]:
+    """渲染 7 列圆形头像墙 HTML，供 CONTRIBUTORS.md 与双语 README 复用。"""
+    if not contributors:
+        return [empty_notice]
+
+    lines: list[str] = ["<table>"]
+    for idx in range(0, len(contributors), AVATAR_WALL_COLUMNS):
+        chunk = contributors[idx : idx + AVATAR_WALL_COLUMNS]
+        lines.append("  <tr>")
+        for c in chunk:
+            login = str(c["login"])
+            esc_login = html.escape(login)
+            esc_url = html.escape(str(c["html_url"]), quote=True)
+            sized_avatar = avatar_url_with_size(str(c["avatar_url"]), AVATAR_FETCH_SIZE)
+            esc_avatar = html.escape(sized_avatar, quote=True)
+            total_commits = int(c.get("total_commits") or 0)
+            commit_word = "commit" if total_commits == 1 else "commits"
+            lines.append(
+                f'    <td align="center" valign="top" width="110">'
+                f'<a href="{esc_url}" title="{esc_login} ({total_commits} {commit_word})">'
+                f'<img src="{esc_avatar}" width="{AVATAR_WALL_IMG_PX}" height="{AVATAR_WALL_IMG_PX}" '
+                f'alt="{esc_login}" style="border-radius: 50%;" />'
+                f'<br /><sub><b>{esc_login}</b></sub></a></td>'
+            )
+        lines.append("  </tr>")
+    lines.append("</table>")
+    return lines
+
+
+def _format_inline_contributor_list(
+    contributors: Sequence[Mapping[str, Any]],
+    *,
+    show_both_breakdown: bool,
+    empty_notice: str,
+) -> str:
+    """将分组贡献者渲染为单行可点击链接列表，确保 README 正文直接可见完整名单。"""
+    if not contributors:
+        return empty_notice
+    items: list[str] = []
+    for c in contributors:
+        login = str(c["login"])
+        pm = int(c.get("petitmeow_commits") or 0)
+        up = int(c.get("upstream_commits") or 0)
+        if show_both_breakdown and pm > 0 and up > 0:
+            count_text = f"{pm}+{up}"
+        elif pm > 0:
+            count_text = str(pm)
+        else:
+            count_text = str(up)
+        items.append(f"[{_escape_md_cell(login)}]({c['html_url']}) (`{count_text}`)")
+    return " · ".join(items)
+
+
+def render_readme_contributors_block(
+    payload: Mapping[str, Any],
+    *,
+    lang: Literal["zh", "en"],
+) -> str:
+    """渲染带起止标记的双语 README 贡献者区块（头像墙 + 分类可见名单）。"""
+    cfg = _README_LANG_CONFIGS.get(lang)
+    if cfg is None:
+        raise ValueError(f"Unsupported README language: {lang!r}")
+
+    repos = payload.get("repos") or {}
+    petitmeow_repo = str(repos.get("petitmeow") or PETITMEOW_REPO)
+    upstream_repo = str(repos.get("upstream") or UPSTREAM_REPO)
+    stats = payload.get("stats") or {}
+    generated_at = str(payload.get("generated_at") or "")
+    contributors: list[Mapping[str, Any]] = list(payload.get("contributors") or [])
+
+    petitmeow_list = [c for c in contributors if int(c.get("petitmeow_commits") or 0) > 0]
+    upstream_only_list = [c for c in contributors if int(c.get("petitmeow_commits") or 0) == 0]
+
+    lines: list[str] = [
+        CONTRIBUTORS_START_MARKER,
+        cfg.intro,
+        ">",
+        cfg.stats_fmt.format(
+            total=stats.get("total", len(contributors)),
+            petitmeow=stats.get("petitmeow", len(petitmeow_list)),
+            upstream=stats.get("upstream", 0),
+            both=stats.get("both", 0),
+            generated_at=generated_at,
+        ),
+        "",
+    ]
+    lines.extend(_render_avatar_wall_lines(contributors, empty_notice=cfg.empty_wall))
+    lines.extend([
+        "",
+        cfg.petitmeow_label_fmt.format(
+            repo=petitmeow_repo,
+            items=_format_inline_contributor_list(
+                petitmeow_list,
+                show_both_breakdown=True,
+                empty_notice=cfg.empty_group,
+            ),
+        ),
+        cfg.upstream_label_fmt.format(
+            repo=upstream_repo,
+            items=_format_inline_contributor_list(
+                upstream_only_list,
+                show_both_breakdown=False,
+                empty_notice=cfg.empty_group,
+            ),
+        ),
+        CONTRIBUTORS_END_MARKER,
+    ])
+    return "\n".join(lines)
+
+
+def replace_marked_block(
+    doc_text: str,
+    new_block: str,
+    *,
+    start_marker: str = CONTRIBUTORS_START_MARKER,
+    end_marker: str = CONTRIBUTORS_END_MARKER,
+    label: str = "",
+) -> str:
+    """精确替换文档内唯一一对起止标记及其中间内容，缺失、重复或倒序时显式报错。"""
+    prefix = f"{label}: " if label else ""
+    start_count = doc_text.count(start_marker)
+    end_count = doc_text.count(end_marker)
+    if start_count != 1 or end_count != 1:
+        raise ValueError(
+            f"{prefix}expected exactly 1 {start_marker!r} and 1 {end_marker!r}, "
+            f"found start={start_count}, end={end_count}"
+        )
+    start_idx = doc_text.index(start_marker)
+    end_idx = doc_text.index(end_marker)
+    if start_idx >= end_idx:
+        raise ValueError(f"{prefix}{start_marker!r} appears after {end_marker!r}")
+
+    normalized_block = new_block.strip("\n")
+    return doc_text[:start_idx] + normalized_block + doc_text[end_idx + len(end_marker) :]
+
+
 def render_contributors_markdown(payload: Mapping[str, Any]) -> str:
     """渲染包含圆形头像墙与分类表格的 CONTRIBUTORS.md 文档。"""
     repos = payload.get("repos") or {}
@@ -354,30 +544,7 @@ def render_contributors_markdown(payload: Mapping[str, Any]) -> str:
         "",
     ]
 
-    if contributors:
-        lines.append("<table>")
-        for idx in range(0, len(contributors), AVATAR_WALL_COLUMNS):
-            chunk = contributors[idx : idx + AVATAR_WALL_COLUMNS]
-            lines.append("  <tr>")
-            for c in chunk:
-                login = str(c["login"])
-                esc_login = html.escape(login)
-                esc_url = html.escape(str(c["html_url"]), quote=True)
-                sized_avatar = avatar_url_with_size(str(c["avatar_url"]), AVATAR_FETCH_SIZE)
-                esc_avatar = html.escape(sized_avatar, quote=True)
-                total_commits = int(c.get("total_commits") or 0)
-                commit_word = "commit" if total_commits == 1 else "commits"
-                lines.append(
-                    f'    <td align="center" valign="top" width="110">'
-                    f'<a href="{esc_url}" title="{esc_login} ({total_commits} {commit_word})">'
-                    f'<img src="{esc_avatar}" width="{AVATAR_WALL_IMG_PX}" height="{AVATAR_WALL_IMG_PX}" '
-                    f'alt="{esc_login}" style="border-radius: 50%;" />'
-                    f'<br /><sub><b>{esc_login}</b></sub></a></td>'
-                )
-            lines.append("  </tr>")
-        lines.append("</table>")
-    else:
-        lines.append("_暂无贡献者数据。_")
+    lines.extend(_render_avatar_wall_lines(contributors, empty_notice="_暂无贡献者数据。_"))
 
     lines.extend([
         "",
@@ -463,13 +630,18 @@ def sync_contributors(
     upstream_repo: str = UPSTREAM_REPO,
     json_path: Path | None = None,
     md_path: Path | None = None,
+    readme_zh_path: Path | None = None,
+    readme_en_path: Path | None = None,
+    require_readmes: bool = False,
     http_get: Callable[[str, dict[str, str], int], tuple[int, dict[str, str], bytes]] | None = None,
     generated_at: str | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """拉取双仓贡献者、合并去重并写出 UTF-8 无 BOM 产物。"""
+    """拉取双仓贡献者、合并去重并写出 UTF-8 无 BOM 产物（含双语 README 标记区块）。"""
     resolved_json_path = json_path or (repo_root / DEFAULT_JSON_REL_PATH)
     resolved_md_path = md_path or (repo_root / DEFAULT_MD_REL_PATH)
+    resolved_readme_zh = readme_zh_path or (repo_root / DEFAULT_README_ZH_REL_PATH)
+    resolved_readme_en = readme_en_path or (repo_root / DEFAULT_README_EN_REL_PATH)
 
     petitmeow_raw = fetch_repo_contributors(petitmeow_repo, token=token, http_get=http_get)
     upstream_raw = fetch_repo_contributors(upstream_repo, token=token, http_get=http_get)
@@ -485,12 +657,29 @@ def sync_contributors(
     )
     markdown_text = render_contributors_markdown(payload)
 
+    # 先校验并渲染两个 README，确保标记缺失或损坏时在任何写入之前失败
+    readme_updates: list[tuple[Path, str]] = []
+    readme_targets: tuple[tuple[Path, Literal["zh", "en"]], ...] = (
+        (resolved_readme_zh, "zh"),
+        (resolved_readme_en, "en"),
+    )
+    for target_path, lang in readme_targets:
+        if target_path.is_file():
+            doc_text = target_path.read_text(encoding="utf-8")
+            block = render_readme_contributors_block(payload, lang=lang)
+            updated_text = replace_marked_block(doc_text, block, label=str(target_path))
+            readme_updates.append((target_path, updated_text))
+        elif require_readmes:
+            raise FileNotFoundError(f"Required README not found: {target_path}")
+
     if not dry_run:
         resolved_json_path.parent.mkdir(parents=True, exist_ok=True)
         resolved_md_path.parent.mkdir(parents=True, exist_ok=True)
         json_text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         resolved_json_path.write_text(json_text, encoding="utf-8", newline="\n")
         resolved_md_path.write_text(markdown_text, encoding="utf-8", newline="\n")
+        for target_path, updated_text in readme_updates:
+            target_path.write_text(updated_text, encoding="utf-8", newline="\n")
 
     return payload
 
@@ -506,7 +695,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="仅拉取与打印统计摘要，不写出文件",
+        help="仅拉取、校验 README 标记并打印统计摘要，不写出文件",
     )
     args = parser.parse_args(argv)
 
@@ -514,7 +703,12 @@ def main(argv: list[str] | None = None) -> int:
     if token is not None:
         token = token.strip() or None
 
-    payload = sync_contributors(args.repo_root.resolve(), token=token, dry_run=args.dry_run)
+    payload = sync_contributors(
+        args.repo_root.resolve(),
+        token=token,
+        require_readmes=True,
+        dry_run=args.dry_run,
+    )
     stats = payload["stats"]
     print(
         f"[OK] 贡献者同步完成: total={stats['total']}, "
