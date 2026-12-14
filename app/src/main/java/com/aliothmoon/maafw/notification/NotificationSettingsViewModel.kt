@@ -25,6 +25,7 @@ class NotificationSettingsViewModel(
     private val settingsManager: NotificationSettingsManager,
     private val appSettingsManager: AppSettingsManager,
     private val externalService: ExternalNotificationService,
+    private val notificationCenter: NotificationCenter,
     private val eventNotifier: RunEventNotifier,
     private val liveProbe: LiveCapabilityProbe,
     private val liveTester: RunNotificationTester,
@@ -46,6 +47,7 @@ class NotificationSettingsViewModel(
                     it.copy(
                         settings = settings,
                         enabledProviders = settings.enabledProviderIds().toSet(),
+                        pausedAutoProviders = settings.pausedAutoProviderIds(),
                     )
                 }
             }
@@ -91,6 +93,18 @@ class NotificationSettingsViewModel(
                 }
             }
 
+            is NotificationIntent.ToggleProviderAutoPush -> viewModelScope.launch {
+                settingsManager.update { current ->
+                    val paused = current.pausedAutoProviderIds().toMutableSet()
+                    if (intent.autoPushEnabled) {
+                        paused.remove(intent.id)
+                    } else {
+                        paused.add(intent.id)
+                    }
+                    current.copy(pausedAutoProviders = paused.sorted().joinToString(","))
+                }
+            }
+
             is NotificationIntent.SetEventLevel -> viewModelScope.launch {
                 appSettingsManager.setEventNotificationLevel(intent.level)
             }
@@ -99,7 +113,7 @@ class NotificationSettingsViewModel(
                 eventNotifier.notifyTest(intent.title, intent.body)
 
             is NotificationIntent.SendExternalTest ->
-                externalService.sendTest(intent.title, intent.body)
+                externalService.sendTestReport(notificationCenter.buildTestReport(intent.title, intent.body))
 
             is NotificationIntent.SetLiveBackend -> viewModelScope.launch {
                 appSettingsManager.setLiveBackend(intent.backend)

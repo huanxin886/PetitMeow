@@ -1,11 +1,17 @@
 package com.aliothmoon.maafw.notification.provider
 
-import com.aliothmoon.maafw.i18n.uiTextOf
-import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.NotificationImage
+import com.aliothmoon.maafw.notification.NotificationReport
+import com.aliothmoon.maafw.notification.NotificationSettings
+import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.util.HttpClientHelper
 import java.net.URI
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import timber.log.Timber
 
 class GotifyProvider(
@@ -17,6 +23,32 @@ class GotifyProvider(
 
     override suspend fun send(title: String, content: String): NotificationSendResult {
         val settings = settingsManager.current()
+        val body = providerJson.encodeToString(GotifyRequest(title = title, message = content))
+        return postBody(body, settings)
+    }
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult {
+        val settings = frozenSettings ?: settingsManager.current()
+        val payload = NotificationChannelFormatters.formatGotify(report)
+        val body = buildJsonObject {
+            put("title", payload.title)
+            put("message", payload.message)
+            put("priority", payload.priority)
+            putJsonObject("extras") {
+                putJsonObject("client::display") {
+                    put("contentType", payload.contentType)
+                }
+            }
+        }.toString()
+        return postBody(body, settings)
+    }
+
+    private suspend fun postBody(body: String, settings: NotificationSettings): NotificationSendResult {
         val rawServer = settings.gotifyServer.takeIf { it.isNotBlank() }?.trim()?.trimEnd('/')
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_gotify_server_empty),
@@ -34,8 +66,6 @@ class GotifyProvider(
         if (baseUri.scheme !in setOf("http", "https")) {
             return NotificationSendResult.Failed(uiTextOf(R.string.notification_err_gotify_scheme))
         }
-
-        val body = providerJson.encodeToString(GotifyRequest(title = title, message = content))
 
         return runCatching {
             httpClient.post(

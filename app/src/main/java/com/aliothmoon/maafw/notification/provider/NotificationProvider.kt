@@ -2,6 +2,8 @@ package com.aliothmoon.maafw.notification.provider
 
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.notification.NotificationImage
+import com.aliothmoon.maafw.notification.NotificationReport
+import com.aliothmoon.maafw.notification.NotificationSettings
 import kotlinx.serialization.json.Json
 
 /**
@@ -20,6 +22,28 @@ interface NotificationProvider {
     /** 图片发送失败不影响文字，结果以文字为准 */
     suspend fun send(title: String, content: String, image: NotificationImage): NotificationSendResult =
         send(title, content)
+
+    /**
+     * 结构化通知发送入口：允许按各渠道原生协议排版，并透传启动时冻结的 [frozenSettings]
+     * 与发图前的二次许可回调 [canAttachImage]（Astra 05-05）。
+     *
+     * 默认实现渲染为纯文本并回落到既有 `send(title, content[, image])`，
+     * 保证既有测试双与第三方实现无需改动即可编译运行。
+     */
+    suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage? = null,
+        frozenSettings: NotificationSettings? = null,
+        canAttachImage: (suspend () -> Boolean)? = null,
+    ): NotificationSendResult {
+        val (headline, body) = report.toPlainText()
+        val prefixed = "[MaaFwApp] $headline"
+        return if (image != null && supportsImage && (canAttachImage?.invoke() != false)) {
+            send(prefixed, body, image)
+        } else {
+            send(prefixed, body)
+        }
+    }
 }
 
 /**

@@ -52,6 +52,7 @@ class NotificationCenterRunTest {
             notifier.notifyRunAlert(uiTextOf(R.string.notification_run_alert_title).toString(), message.toString())
         }
         verify(exactly = 0) { external.send(any(), any()) }
+        verify(exactly = 0) { external.sendReport(any(), any(), any()) }
     }
 
     /** 截图只随「全部完成」那条走；有失败的那轮不带 */
@@ -60,13 +61,25 @@ class NotificationCenterRunTest {
         val shot = NotificationImage(byteArrayOf(1, 2, 3))
 
         center.onRunFinished(RunEndReason.Ran(ExecutionResult.Completed(emptyList())), screenshot = shot)
-        verify(exactly = 1) { external.send(any(), any(), shot) }
+        verify(exactly = 1) {
+            external.sendReport(
+                match { it.status == NotificationReportStatus.SUCCESS },
+                shot,
+                null,
+            )
+        }
 
         center.onRunFinished(
             RunEndReason.Ran(ExecutionResult.CompletedWithFailures(emptyList())),
             screenshot = shot,
         )
-        verify(exactly = 1) { external.send(any(), any(), null) }
+        verify(exactly = 1) {
+            external.sendReport(
+                match { it.status == NotificationReportStatus.PARTIAL },
+                null,
+                null,
+            )
+        }
     }
 
     @Test
@@ -74,6 +87,7 @@ class NotificationCenterRunTest {
         center.onRunFinished(RunEndReason.Ran(ExecutionResult.Cancelled(emptyList())))
 
         verify(exactly = 0) { notifier.notifyRunFinished(any(), any(), any()) }
+        verify(exactly = 0) { external.sendReport(any(), any(), any()) }
     }
 
     @Test
@@ -88,6 +102,7 @@ class NotificationCenterRunTest {
             )
         }
         verify(exactly = 0) { external.send(any(), any()) }
+        verify(exactly = 0) { external.sendReport(any(), any(), any()) }
     }
 
     @Test
@@ -113,6 +128,7 @@ class NotificationCenterRunTest {
         nc.onRunFinished(RunEndReason.Ran(ExecutionResult.CompletedWithFailures(emptyList())))
 
         verify(exactly = 0) { ext.send(any(), any(), any()) }
+        verify(exactly = 0) { ext.sendReport(any(), any(), any()) }
     }
 
     @Test
@@ -139,7 +155,13 @@ class NotificationCenterRunTest {
             servicePort = diedPort,
         )
         ncOn.onRunFinished(RunEndReason.Ran(ExecutionResult.Failed(uiTextFromFramework("service died"))))
-        verify(exactly = 1) { extOn.send(any(), any(), null) }
+        verify(exactly = 1) {
+            extOn.sendReport(
+                match { it.status == NotificationReportStatus.SERVICE_DIED },
+                null,
+                null,
+            )
+        }
 
         // Case 2: sendOnServiceDied=false, sendOnError=true, sendOnComplete=true -> MUST NOT push.
         val extOff = mockk<ExternalNotificationService>(relaxed = true)
@@ -160,6 +182,7 @@ class NotificationCenterRunTest {
         )
         ncOff.onRunFinished(RunEndReason.Ran(ExecutionResult.Failed(uiTextFromFramework("service died"))))
         verify(exactly = 0) { extOff.send(any(), any(), any()) }
+        verify(exactly = 0) { extOff.sendReport(any(), any(), any()) }
     }
 
     @Test

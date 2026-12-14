@@ -22,12 +22,24 @@ data class NotificationSettings(
     @PrefKey(default = "true") val sendOnComplete: String = "true",
     @PrefKey(default = "true") val sendOnError: String = "true",
     @PrefKey(default = "false") val sendOnServiceDied: String = "false",
+    /** 手动点击停止任务时是否外推报告；默认关，保持既有行为不变 */
+    @PrefKey(default = "false") val sendOnManualStop: String = "false",
+    /** 报告附带本轮钓鱼统计六项小结（及可用时的合规收益估算） */
+    @PrefKey(default = "true") val includeFishingSummary: String = "true",
+    /** 简洁版式：只留状态、耗时与关键计数，省略逐项清单与长日志 */
+    @PrefKey(default = "false") val compactReport: String = "false",
+    /** 长挂机运行期间定时汇报进度开关 */
+    @PrefKey(default = "false") val progressNotifyEnabled: String = "false",
+    /** 定时进度汇报间隔（分钟，合法区间 1..1440，默认 30） */
+    @PrefKey(default = "30") val progressNotifyIntervalMinutes: String = "30",
     @PrefKey(default = "false") val includeLogDetails: String = "false",
     /** 完成推送附带结束时的画面；默认关：屏上可能有账号信息 */
     @PrefKey(default = "false") val attachScreenshot: String = "false",
 
     /** 已启用渠道的 id，逗号分隔；顺序即发送顺序 */
     @PrefKey(default = "") val enabledProviders: String = "",
+    /** 暂停自动推送的渠道 id，逗号分隔；保留凭据且仍可发送测试通知 */
+    @PrefKey(default = "") val pausedAutoProviders: String = "",
 
     @PrefKey(default = "") val serverChanSendKey: String = "",
     @PrefKey(default = "") val discordBotToken: String = "",

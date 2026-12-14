@@ -2,9 +2,11 @@ package com.aliothmoon.maafw.di
 
 import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
 import com.aliothmoon.maafw.notification.ExternalNotificationService
+import com.aliothmoon.maafw.notification.FishingReportSummaryCollector
 import com.aliothmoon.maafw.notification.NotificationCenter
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.notification.RunEventNotifier
+import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.notification.live.FocusSequenceStore
 import com.aliothmoon.maafw.notification.live.LiveCapabilityProbe
 import com.aliothmoon.maafw.notification.live.RunNotificationFactory
@@ -64,13 +66,23 @@ val notificationModule = module {
     }
 
     single {
+        val renderer = get<LocalizedTextRenderer>()
         NotificationCenter(
             eventNotifier = get(),
             external = get(),
             settings = get(),
             recorder = get(),
-            renderText = get<LocalizedTextRenderer>()::render,
+            renderText = renderer::render,
             servicePort = get(),
+            // 仅通过 FishingStatsBus 已公开只读接口采样本轮时间窗的钓鱼小结，不修改 stats/**
+            fishingSummaryProvider = { runStartMs, runEndMs ->
+                FishingReportSummaryCollector.collect(
+                    snapshot = FishingStatsBus.state.value,
+                    runStartMs = runStartMs,
+                    runEndMs = runEndMs,
+                    renderText = renderer::render,
+                )
+            },
         )
     }
 }

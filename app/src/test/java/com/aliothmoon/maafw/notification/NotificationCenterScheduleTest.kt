@@ -40,7 +40,13 @@ class NotificationCenterScheduleTest {
         center.onScheduleNotStarted("Daily", reason, ScheduleNotice.FAILED)
 
         verify(exactly = 1) { notifier.notifyScheduleNotStarted(failedTitle, text, isError = true, offerShizuku = false) }
-        verify(exactly = 1) { external.send(failedTitle, text) }
+        verify(exactly = 1) {
+            external.sendReport(
+                match { it.status == NotificationReportStatus.SCHEDULE_FAILED && it.title == failedTitle && it.summary == text },
+                null,
+                null,
+            )
+        }
         verify(exactly = 0) { notifier.cancelShizukuDown() }
     }
 
@@ -54,6 +60,7 @@ class NotificationCenterScheduleTest {
             )
         }
         verify(exactly = 0) { external.send(any(), any()) }
+        verify(exactly = 0) { external.sendReport(any(), any(), any()) }
     }
 
     @Test
@@ -64,6 +71,7 @@ class NotificationCenterScheduleTest {
 
         verify(exactly = 1) { notifier.notifyScheduleNotStarted(any(), any(), any(), any()) }
         verify(exactly = 0) { external.send(any(), any()) }
+        verify(exactly = 0) { external.sendReport(any(), any(), any()) }
     }
 
     /** 连接失败拼的英文短原因只进触发日志；这一条顶掉「Shizuku 未运行」的提前提醒 */
@@ -77,6 +85,12 @@ class NotificationCenterScheduleTest {
 
         verify(exactly = 1) { notifier.cancelShizukuDown() }
         verify(exactly = 1) { notifier.notifyScheduleNotStarted(failedTitle, text, isError = true, offerShizuku = true) }
-        verify(exactly = 1) { external.send(failedTitle, text) }
+        verify(exactly = 1) {
+            external.sendReport(
+                match { it.status == NotificationReportStatus.SCHEDULE_FAILED && it.title == failedTitle && it.summary == text },
+                null,
+                null,
+            )
+        }
     }
 }

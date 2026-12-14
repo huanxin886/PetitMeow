@@ -1,19 +1,22 @@
 package com.aliothmoon.maafw.notification.provider
 
+import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.notification.NotificationImage
+import com.aliothmoon.maafw.notification.NotificationReport
+import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsManager
-import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.util.HttpClientHelper
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import timber.log.Timber
 
 /**
  * Discord 机器人私信
  *
  * 两跳：先拿 bot token 为目标用户开一条私信频道，再往那个频道发消息。
- * 频道 id 不缓存——用户可能换 bot 或换收件人，缓存过期时的表现是「发到了别处」
+ * 频道 id 不缓存——用户可能换 bot 或换收件人，缓存过期时的表现是「发到了别处」。
+ * 结构化通知走 JSON Embed + `allowed_mentions: {"parse": []}`，附图内嵌 `attachment://screenshot.jpg`。
  */
 class DiscordProvider(
     private val httpClient: HttpClientHelper,
@@ -25,13 +28,102 @@ class DiscordProvider(
     override val supportsImage = true
 
     override suspend fun send(title: String, content: String): NotificationSendResult =
-        sendInternal(title, content, image = null)
+        sendLegacyInternal(title, content, image = null, settings = settingsManager.current())
 
-    override suspend fun send(title: String, content: String, image: NotificationImage): NotificationSendResult =
-        sendWithTextFallback(title, content) { sendInternal(title, content, image) }
-
-    private suspend fun sendInternal(title: String, content: String, image: NotificationImage?): NotificationSendResult {
+    override suspend fun send(title: String, content: String, image: NotificationImage): NotificationSendResult {
         val settings = settingsManager.current()
+        return sendPrimaryWithTextFallback(
+            sendWithImage = { sendLegacyInternal(title, content, image, settings) },
+            sendTextOnly = { sendLegacyInternal(title, content, image = null, settings = settings) },
+        )
+    }
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult {
+        val settings = frozenSettings ?: settingsManager.current()
+        val attachedImage = image?.takeIf { canAttachImage?.invoke() != false }
+        if (attachedImage == null) {
+            return sendEmbedInternal(
+                payloadJson = NotificationChannelFormatters.formatDiscordEmbedJson(report),
+                image = null,
+                settings = settings,
+            )
+        }
+        return sendPrimaryWithTextFallback(
+            sendWithImage = {
+                sendEmbedInternal(
+                    payloadJson = NotificationChannelFormatters.formatDiscordEmbedJson(
+                        report = report,
+                        attachmentFileName = attachedImage.fileName,
+                    ),
+                    image = attachedImage,
+                    settings = settings,
+                )
+            },
+            sendTextOnly = {
+                sendEmbedInternal(
+                    payloadJson = NotificationChannelFormatters.formatDiscordEmbedJson(report),
+                    image = null,
+                    settings = settings,
+                )
+            },
+        )
+    }
+
+    private suspend fun sendEmbedInternal(
+        payloadJson: String,
+        image: NotificationImage?,
+        settings: NotificationSettings,
+    ): NotificationSendResult {
+        val botToken = settings.discordBotToken.takeIf { it.isNotBlank() }
+            ?: return NotificationSendResult.Failed(
+                uiTextOf(R.string.notification_err_discord_token_empty),
+            )
+        val userId = settings.discordUserId.takeIf { it.isNotBlank() }
+            ?: return NotificationSendResult.Failed(
+                uiTextOf(R.string.notification_err_discord_user_empty),
+            )
+        val channelId = when (val dm = createDmChannel(botToken, userId)) {
+            is DmChannelResult.Success -> dm.channelId
+            DmChannelResult.Rejected -> return NotificationSendResult.Failed(
+                uiTextOf(R.string.notification_err_discord_dm_failed),
+            )
+            DmChannelResult.NetworkError ->
+                return NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+        }
+        val url = "https://discord.com/api/v9/channels/$channelId/messages"
+        return runCatching {
+            if (image == null) {
+                // Embed 必须走 JSON body，postForm 不支持 embeds 数组
+                httpClient.post(url, payloadJson, headers = discordHeaders(botToken))
+            } else {
+                httpClient.postMultipart(url, discordEmbedMultipart(payloadJson, image), discordHeaders(botToken))
+            }.use { response ->
+                if (response.isSuccessful) {
+                    NotificationSendResult.Success
+                } else {
+                    Timber.w("Discord rejected: HTTP %d, body=%s", response.code, response.body.string())
+                    NotificationSendResult.Failed(
+                        uiTextOf(R.string.notification_err_http_status, response.code),
+                    )
+                }
+            }
+        }.getOrElse {
+            Timber.e(it, "Discord send failed")
+            NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
+        }
+    }
+
+    private suspend fun sendLegacyInternal(
+        title: String,
+        content: String,
+        image: NotificationImage?,
+        settings: NotificationSettings,
+    ): NotificationSendResult {
         val botToken = settings.discordBotToken.takeIf { it.isNotBlank() }
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_discord_token_empty),
@@ -46,7 +138,6 @@ class DiscordProvider(
             DmChannelResult.Rejected -> return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_discord_dm_failed),
             )
-
             DmChannelResult.NetworkError ->
                 return NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
         }
@@ -62,11 +153,7 @@ class DiscordProvider(
                 if (response.isSuccessful) {
                     NotificationSendResult.Success
                 } else {
-                    Timber.w(
-                        "Discord rejected: HTTP %d, body=%s",
-                        response.code,
-                        response.body.string(),
-                    )
+                    Timber.w("Discord rejected: HTTP %d, body=%s", response.code, response.body.string())
                     NotificationSendResult.Failed(
                         uiTextOf(R.string.notification_err_http_status, response.code),
                     )

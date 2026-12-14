@@ -40,11 +40,14 @@ import com.aliothmoon.maafw.notification.NotificationIntent
 import com.aliothmoon.maafw.notification.NotificationSettings
 import com.aliothmoon.maafw.notification.NotificationSettingsViewModel
 import com.aliothmoon.maafw.notification.NotificationUiState
+import com.aliothmoon.maafw.notification.ProgressNotifyInterval
 import com.aliothmoon.maafw.notification.toPrefBoolean
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.ui.components.MaaButton
 import com.aliothmoon.maafw.ui.components.ITextField
 import com.aliothmoon.maafw.ui.components.MaaCard
+import com.aliothmoon.maafw.ui.components.MaaFieldLabel
+import com.aliothmoon.maafw.ui.components.MaaSingleChoiceFlow
 import com.aliothmoon.maafw.ui.components.MaaSwitch
 import com.aliothmoon.maafw.ui.components.MaaSwitchRow
 import org.koin.androidx.compose.koinViewModel
@@ -185,6 +188,85 @@ private fun TriggerCard(state: NotificationUiState, onIntent: (NotificationInten
                 onCheckedChange = { value -> onIntent(NotificationIntent.UpdateSettings { copy(sendOnServiceDied = value.toString()) }) },
             )
         }
+        SettingSearchTarget(SettingAnchors.NOTIFY_ON_MANUAL_STOP) {
+            Column {
+                MaaSwitchRow(
+                    label = stringResource(R.string.notification_send_on_manual_stop),
+                    checked = state.settings.sendOnManualStop.toPrefBoolean(),
+                    onCheckedChange = { value -> onIntent(NotificationIntent.UpdateSettings { copy(sendOnManualStop = value.toString()) }) },
+                )
+                Text(
+                    text = stringResource(R.string.notification_send_on_manual_stop_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        SettingSearchTarget(SettingAnchors.NOTIFY_PROGRESS) {
+            val progressEnabled = state.settings.progressNotifyEnabled.toPrefBoolean()
+            val selectedInterval = ProgressNotifyInterval.parse(state.settings.progressNotifyIntervalMinutes)
+            val intervalOptions = remember(selectedInterval) {
+                (ProgressNotifyInterval.PRESET_MINUTES + selectedInterval).distinct().sorted()
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
+                MaaSwitchRow(
+                    label = stringResource(R.string.notification_progress_enabled),
+                    checked = progressEnabled,
+                    onCheckedChange = { value -> onIntent(NotificationIntent.UpdateSettings { copy(progressNotifyEnabled = value.toString()) }) },
+                )
+                Text(
+                    text = stringResource(R.string.notification_progress_enabled_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                AnimatedVisibility(visible = progressEnabled) {
+                    Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs)) {
+                        MaaFieldLabel(stringResource(R.string.notification_progress_interval))
+                        MaaSingleChoiceFlow(
+                            options = intervalOptions.map { mins ->
+                                mins to stringResource(R.string.notification_progress_interval_minutes_fmt, mins)
+                            },
+                            selected = selectedInterval,
+                            onSelect = { mins ->
+                                onIntent(
+                                    NotificationIntent.UpdateSettings {
+                                        copy(progressNotifyIntervalMinutes = ProgressNotifyInterval.normalize(mins).toString())
+                                    },
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        SettingSearchTarget(SettingAnchors.NOTIFY_FISHING_SUMMARY) {
+            Column {
+                MaaSwitchRow(
+                    label = stringResource(R.string.notification_include_fishing_summary),
+                    checked = state.settings.includeFishingSummary.toPrefBoolean(default = true),
+                    onCheckedChange = { value -> onIntent(NotificationIntent.UpdateSettings { copy(includeFishingSummary = value.toString()) }) },
+                )
+                Text(
+                    text = stringResource(R.string.notification_include_fishing_summary_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        SettingSearchTarget(SettingAnchors.NOTIFY_COMPACT_REPORT) {
+            Column {
+                MaaSwitchRow(
+                    label = stringResource(R.string.notification_compact_report),
+                    checked = state.settings.compactReport.toPrefBoolean(),
+                    onCheckedChange = { value -> onIntent(NotificationIntent.UpdateSettings { copy(compactReport = value.toString()) }) },
+                )
+                Text(
+                    text = stringResource(R.string.notification_compact_report_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         SettingSearchTarget(SettingAnchors.NOTIFY_LOG_DETAILS) {
             MaaSwitchRow(
                 label = stringResource(R.string.notification_include_log_details),
@@ -231,6 +313,7 @@ private fun ProviderCard(
     onIntent: (NotificationIntent) -> Unit,
 ) {
     val enabled = id in state.enabledProviders
+    val autoPushEnabled = id !in state.pausedAutoProviders
     MaaCard(
         title = stringResource(providerNameRes(id)),
         trailing = {
@@ -242,6 +325,18 @@ private fun ProviderCard(
     ) {
         AnimatedVisibility(visible = enabled) {
             Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm)) {
+                MaaSwitchRow(
+                    label = stringResource(R.string.notification_provider_auto_push),
+                    checked = autoPushEnabled,
+                    onCheckedChange = { onIntent(NotificationIntent.ToggleProviderAutoPush(id, it)) },
+                )
+                if (!autoPushEnabled) {
+                    Text(
+                        text = stringResource(R.string.notification_provider_auto_push_paused_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 ProviderConfig(id, state.settings, onIntent)
             }
         }
@@ -472,7 +567,7 @@ private fun ProviderConfig(
                 onValueChange = { v -> onIntent(NotificationIntent.UpdateSettings { copy(customWebhookBody = v) }) },
             )
             Text(
-                text = stringResource(R.string.notification_supported_placeholders),
+                text = stringResource(R.string.notification_supported_placeholders_v2),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

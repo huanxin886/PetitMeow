@@ -1,9 +1,12 @@
 package com.aliothmoon.maafw.notification.provider
 
 import android.util.Base64
-import com.aliothmoon.maafw.i18n.uiTextOf
-import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.NotificationImage
+import com.aliothmoon.maafw.notification.NotificationReport
+import com.aliothmoon.maafw.notification.NotificationSettings
+import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.util.HttpClientHelper
 import java.net.URLEncoder
 import javax.crypto.Mac
@@ -15,7 +18,8 @@ import timber.log.Timber
  * 钉钉自定义机器人
  *
  * 机器人安全设置选「加签」时才要填 secret：签名是 `timestamp\nsecret` 的
- * HmacSHA256，再 Base64 + URL 编码挂到查询串上。选「关键词」或「IP 白名单」的留空
+ * HmacSHA256，再 Base64 + URL 编码挂到查询串上。选「关键词」或「IP 白名单」的留空。
+ * 结构化报告走 `msgtype = "markdown"`（行尾双空格防折叠换行，保留 `[MaaFwApp]` 关键词，`<= 15 KB` UTF-8）。
  */
 class DingTalkProvider(
     private val httpClient: HttpClientHelper,
@@ -26,6 +30,30 @@ class DingTalkProvider(
 
     override suspend fun send(title: String, content: String): NotificationSendResult {
         val settings = settingsManager.current()
+        val body = providerJson.encodeToString(
+            DingTalkTextRequest(msgtype = "text", text = DingTalkText("$title: $content".fitUtf8(MAX_CONTENT_BYTES))),
+        )
+        return postSignedBody(body, settings)
+    }
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult {
+        val settings = frozenSettings ?: settingsManager.current()
+        val payload = NotificationChannelFormatters.formatDingTalkMarkdown(report)
+        val body = providerJson.encodeToString(
+            DingTalkMarkdownRequest(
+                msgtype = "markdown",
+                markdown = DingTalkMarkdown(title = payload.title, text = payload.markdownText),
+            ),
+        )
+        return postSignedBody(body, settings)
+    }
+
+    private suspend fun postSignedBody(body: String, settings: NotificationSettings): NotificationSendResult {
         val accessToken = settings.dingTalkAccessToken.takeIf { it.isNotEmpty() }
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_dingtalk_token_empty),
@@ -41,10 +69,6 @@ class DingTalkProvider(
             val sign = URLEncoder.encode(Base64.encodeToString(signed, Base64.NO_WRAP), "UTF-8")
             url += "&timestamp=$timestamp&sign=$sign"
         }
-
-        val body = providerJson.encodeToString(
-            DingTalkRequest(msgtype = "text", text = DingTalkText("$title: $content".fitUtf8(MAX_CONTENT_BYTES))),
-        )
 
         return runCatching {
             httpClient.post(url, body).use { response ->
@@ -67,10 +91,16 @@ class DingTalkProvider(
     }
 
     @Serializable
-    private data class DingTalkRequest(val msgtype: String, val text: DingTalkText)
+    private data class DingTalkTextRequest(val msgtype: String, val text: DingTalkText)
 
     @Serializable
     private data class DingTalkText(val content: String)
+
+    @Serializable
+    private data class DingTalkMarkdownRequest(val msgtype: String, val markdown: DingTalkMarkdown)
+
+    @Serializable
+    private data class DingTalkMarkdown(val title: String, val text: String)
 
     @Serializable
     private data class DingTalkResponse(val errcode: Int = -1)

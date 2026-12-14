@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.notification.NotificationRunPermit
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -117,6 +118,12 @@ class RunContext(
 
     /** 跑完那一刻的画面（JPEG），[CompletionScreenshotHook] 收尾时截、[NotificationHook] 随完成推送发 */
     val endScreenshot = AtomicReference<ByteArray?>(null)
+
+    /**
+     * Astra 05-05 运行启动时刻原子冻结的通知与附图许可，由 [NotificationHook] 在 BeforeDispatch 写入，
+     * 供 [CompletionScreenshotHook] 抓图前与 [NotificationHook] 收尾发信/发图时做 `start ∩ current` 交集校验。
+     */
+    val notificationPermit = AtomicReference<NotificationRunPermit?>(null)
 }
 
 /** 定时触发唤醒之前的设备状态 */

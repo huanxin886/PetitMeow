@@ -1,18 +1,20 @@
 package com.aliothmoon.maafw.notification.provider
 
-import com.aliothmoon.maafw.i18n.uiTextOf
-import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.notification.NotificationImage
+import com.aliothmoon.maafw.notification.NotificationReport
+import com.aliothmoon.maafw.notification.NotificationSettings
+import com.aliothmoon.maafw.notification.NotificationSettingsManager
 import com.aliothmoon.maafw.util.HttpClientHelper
-import java.time.format.DateTimeFormatter
-import java.time.LocalDateTime
 import timber.log.Timber
 
 /**
- * 自定义 Webhook：请求体是用户写的模板，`{title}` `{content}` `{time}` 三个占位符
+ * 自定义 Webhook：请求体是用户写的模板
  *
- * 模板多半是一段 JSON，所以替换时要按 JSON 字符串的规矩处理换行：标题里的换行直接删掉，
- * 正文里的换成字面量 `\n`——原样塞进去会让整个请求体解不出来
+ * 向后兼容 `{title}` `{content}` `{time}`，并扩展 `{status}` `{severity}` `{event_type}`
+ * `{summary_json}` `{report_json}`。采用单次扫描 + RFC-8259 JSON 字符串转义，
+ * 彻底修复旧版顺序 `.replace()` 漏转义 `"`/`\`/`\t` 及正文含占位符时被二次展开的问题。
  */
 class CustomWebhookProvider(
     private val httpClient: HttpClientHelper,
@@ -23,6 +25,34 @@ class CustomWebhookProvider(
 
     override suspend fun send(title: String, content: String): NotificationSendResult {
         val settings = settingsManager.current()
+        return sendWithRenderer(settings) { template ->
+            NotificationChannelFormatters.renderLegacyWebhookBody(
+                template = template,
+                title = title,
+                content = content,
+            )
+        }
+    }
+
+    override suspend fun send(
+        report: NotificationReport,
+        image: NotificationImage?,
+        frozenSettings: NotificationSettings?,
+        canAttachImage: (suspend () -> Boolean)?,
+    ): NotificationSendResult {
+        val settings = frozenSettings ?: settingsManager.current()
+        return sendWithRenderer(settings) { template ->
+            NotificationChannelFormatters.renderCustomWebhookBody(
+                template = template,
+                report = report,
+            )
+        }
+    }
+
+    private suspend fun sendWithRenderer(
+        settings: NotificationSettings,
+        renderBody: (String) -> String,
+    ): NotificationSendResult {
         val url = settings.customWebhookUrl.takeIf { it.isNotEmpty() }
             ?: return NotificationSendResult.Failed(
                 uiTextOf(R.string.notification_err_webhook_url_empty),
@@ -32,11 +62,7 @@ class CustomWebhookProvider(
                 uiTextOf(R.string.notification_err_webhook_body_empty),
             )
 
-        val now = LocalDateTime.now().format(TIME_FORMAT)
-        val body = bodyTemplate
-            .replace("{title}", title.replace("\r", "").replace("\n", ""))
-            .replace("{content}", content.replace("\r", "").replace("\n", "\\n"))
-            .replace("{time}", now)
+        val body = renderBody(bodyTemplate)
 
         // 一行一个 `名: 值`；没有冒号的行整行丢掉，不猜用户想写什么
         val headers = settings.customWebhookHeaders
@@ -68,9 +94,5 @@ class CustomWebhookProvider(
             Timber.e(it, "CustomWebhook send failed")
             NotificationSendResult.Transient(uiTextOf(R.string.notification_err_network))
         }
-    }
-
-    private companion object {
-        val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
     }
 }
