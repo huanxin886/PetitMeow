@@ -128,6 +128,83 @@ int select_dry_orthogonal_side(const ImageView& water,
     return 1;
 }
 
+// 对正交/斜前绕障候选角逐一执行严格涉水校验，全部涉水则返回 std::nullopt，绝不回退到未校验角度。
+std::optional<double> pick_dry_bypass_angle(const ImageView& water,
+                                            Size frame,
+                                            Point feet,
+                                            double base_angle,
+                                            int side,
+                                            bool final_wrap_step,
+                                            double scale) {
+    if (side == 0) return std::nullopt;
+    const double s = static_cast<double>(side);
+    const double candidates_evade[3] = {
+        base_angle + s * 1.35,
+        base_angle + s * (std::numbers::pi * 0.5),
+        base_angle + s * 1.15,
+    };
+    const double candidates_wrap[4] = {
+        base_angle + s * 0.55,
+        base_angle + s * 1.10,
+        base_angle + s * 1.35,
+        base_angle + s * (std::numbers::pi * 0.5),
+    };
+    if (!final_wrap_step) {
+        for (const double ang : candidates_evade) {
+            if (!ray_hits_water(water, frame, feet, ang, scale, false)) {
+                return ang;
+            }
+        }
+        return std::nullopt;
+    }
+    for (const double ang : candidates_wrap) {
+        if (!ray_hits_water(water, frame, feet, ang, scale, false)) {
+            return ang;
+        }
+    }
+    return std::nullopt;
+}
+
+// 检查沿 dir_rad 前向半平面（dist ∈ [88, 165]px 且 along >= 12px）是否仍存在连续白线（含 90° 正常弯臂），
+// 用于在 same_spot_ping_pong==0 时精确区分「正常 90° 弯角」与「前方树冠/障碍截断」。
+bool has_forward_route_continuation(const ImageView& line_mask,
+                                    Point origin,
+                                    double dir_rad,
+                                    double scale) {
+    if (line_mask.empty() || line_mask.channels() != 1 || !std::isfinite(scale) || scale <= 0.0) {
+        return false;
+    }
+    const double ux = std::cos(dir_rad);
+    const double uy = std::sin(dir_rad);
+    const double min_d = 88.0 * scale;
+    const double max_d = 165.0 * scale;
+    const double min_along = 12.0 * scale;
+    const int r = static_cast<int>(std::ceil(max_d));
+    const int x0 = std::max(0, origin.x - r);
+    const int x1 = std::min(line_mask.width() - 1, origin.x + r);
+    const int y0 = std::max(0, origin.y - r);
+    const int y1 = std::min(line_mask.height() - 1, origin.y + r);
+    const int min_hits = std::max(12, static_cast<int>(std::lround(24.0 * scale * scale)));
+    int hits = 0;
+    for (int y = y0; y <= y1; ++y) {
+        const std::uint8_t* row = line_mask.row(y);
+        const double dy = static_cast<double>(y - origin.y);
+        for (int x = x0; x <= x1; ++x) {
+            if (row[x] == 0) continue;
+            const double dx = static_cast<double>(x - origin.x);
+            const double along = ux * dx + uy * dy;
+            if (along < min_along) continue;
+            const double d = std::hypot(dx, dy);
+            if (d >= min_d && d <= max_d) {
+                if (++hits >= min_hits) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 bool elapsed(TaskContext& ctx, double deadline) { return ctx.clock->now_s() >= deadline; }
 
 bool parse_sun_hours_hhmm(std::string_view text, int& out_sunrise, int& out_sunset) {
@@ -997,6 +1074,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     std::optional<double> recent_gb_angle;
     std::optional<double> blocked_heading_hint;
     int same_spot_ping_pong = 0;
+    bool ping_pong_bypass_used = false;
 
     // P0-3: pond_movement_stalled 有界自愈状态（先 reseat，再无水侧正交绕障微步，耗尽才停机）。
     enum class StallHealStage { None, Reseated, Bypassing, Exhausted };
@@ -1008,6 +1086,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     double stall_bypass_base_angle = heading;
     double stall_episode_since = 0.0;
     int stall_progress_confirm = 0;
+    bool need_stall_reseat = false;
     bool need_stall_bypass_plan = false;
     double last_move_angle = heading;
     double last_move_mag = 1.0;
@@ -1037,6 +1116,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         recent_gb_angle.reset();
         blocked_heading_hint.reset();
         same_spot_ping_pong = 0;
+        ping_pong_bypass_used = false;
     };
     auto reset_stall_heal = [&]() {
         stall_heal_stage = StallHealStage::None;
@@ -1045,6 +1125,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         stall_bypass_remaining = 0;
         stall_bypass_side = 0;
         stall_progress_confirm = 0;
+        need_stall_reseat = false;
         need_stall_bypass_plan = false;
     };
 
@@ -1135,26 +1216,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 const double stage_elapsed = observed_s - reliable_still_since;
                 const bool stage_stalled = (reliable_still >= 2 && stage_elapsed >= 0.9) || reliable_still >= 3;
                 if (stall_heal_stage == StallHealStage::None && stage_stalled) {
-                    // 停滞自愈阶段 1：优先原位 reseat 重按左摇杆，修复断触/未推起，绝不直接报错中断。
-                    detail::emit_warn(ctx, "鱼塘沿线移动停滞，先执行原位重按左摇杆 (reseat) 尝试恢复推进");
-                    const double reseat_mag = std::clamp(last_move_mag, 0.86, 1.0);
-                    if (stick.is_multitouch()) {
-                        (void)stick.reseat(last_move_angle, reseat_mag, 0.06);
-                    } else {
-                        release_sprint_hold(TouchReleaseReason::Risk);
-                        ctx.clock->sleep_s(0.06);
-                    }
-                    stall_heal_stage = StallHealStage::Reseated;
-                    ++stall_reseat_count;
-                    reliable_still = 0;
-                    reliable_still_since = ctx.clock->now_s();
-                    if (stick.is_multitouch()) {
-                        before_step = Image::from_view(frame);
-                        if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
-                            ctx.clock->sleep_s(kPondSprintStepDurS);
-                        }
-                        continue;
-                    }
+                    // 停滞自愈阶段 1：先标记待原位 reseat，延后至本帧通过遮挡/HUD/持竿与水体守卫后再执行，绝不在弹窗或临水态盲按。
+                    need_stall_reseat = true;
                 } else if (stall_heal_stage == StallHealStage::Reseated && stage_stalled) {
                     // 停滞自愈阶段 2：reseat 后仍无位移，待本帧分割完成即基于 water_mask 规划无水侧正交绕障微步。
                     need_stall_bypass_plan = true;
@@ -1211,6 +1274,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         if (overlay_guard == detail::PondPopupGuardOutcome::Continue) {
             release_sprint_hold(TouchReleaseReason::Interact);
             reliable_still = 0;
+            need_stall_reseat = false;
+            need_stall_bypass_plan = false;
             route_lost_frames = 0;
             dead_end_ticks = 0;
             continue;
@@ -1219,6 +1284,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         if (!is_pre_eat_hud_ready(ctx, frame, false)) {
             release_sprint_hold(TouchReleaseReason::Interact);
             reliable_still = 0;
+            need_stall_reseat = false;
+            need_stall_bypass_plan = false;
             if (++ui_blocked_frames >= kMaxLostFrames) {
                 const int rc = handle_net_boundary(/*require_visual_hint=*/false);
                 if (rc < 0) break;
@@ -1241,20 +1308,57 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         bool canopy_coasting = false;
         bool bypass_step_active = false;
 
+        // P0-3 停滞自愈阶段 1：已通过遮挡守卫与主世界 HUD 校验，再核验持竿且原方向非临水后执行原位 reseat；
+        // 若原方向已临水则跳过盲目重按，直接升级至阶段 2 无水侧正交绕障。
+        if (need_stall_reseat) {
+            need_stall_reseat = false;
+            const bool rod_ok_for_reseat = frame_rod_equipped.has_value()
+                                               ? *frame_rod_equipped
+                                               : ctx.hud_probe->is_rod_equipped(frame, *ctx.mapper);
+            const bool wet_for_reseat =
+                ray_hits_water(scene_water_view, geometry, cur_feet, last_move_angle, cur_scale, false);
+            if (rod_ok_for_reseat && !wet_for_reseat) {
+                detail::emit_warn(ctx, "鱼塘沿线移动停滞，先执行原位重按左摇杆 (reseat) 尝试恢复推进");
+                const double reseat_mag = std::clamp(last_move_mag, 0.86, 1.0);
+                if (stick.is_multitouch()) {
+                    (void)stick.reseat(last_move_angle, reseat_mag, 0.06);
+                } else {
+                    release_sprint_hold(TouchReleaseReason::Risk);
+                    ctx.clock->sleep_s(0.06);
+                }
+                stall_heal_stage = StallHealStage::Reseated;
+                ++stall_reseat_count;
+                reliable_still = 0;
+                reliable_still_since = ctx.clock->now_s();
+                if (stick.is_multitouch()) {
+                    before_step = Image::from_view(frame);
+                    if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+                        ctx.clock->sleep_s(kPondSprintStepDurS);
+                    }
+                    continue;
+                }
+            } else if (wet_for_reseat) {
+                release_sprint_hold(TouchReleaseReason::Risk);
+                stall_heal_stage = StallHealStage::Reseated;
+                need_stall_bypass_plan = true;
+            }
+        }
+
         // P0-3 停滞自愈阶段 2：在 reseat 无效后，基于当前帧 water_mask 选择无水侧正交绕障微步。
         if (need_stall_bypass_plan) {
             need_stall_bypass_plan = false;
             const int dry_side = select_dry_orthogonal_side(
                 scene_water_view, geometry, cur_feet, last_move_angle, cur_scale);
-            if (dry_side != 0) {
+            const int remaining_budget = std::max(0, kMaxPondObstacleBypassSteps - stall_bypass_steps_total);
+            if (dry_side != 0 && remaining_budget > 0) {
                 stall_heal_stage = StallHealStage::Bypassing;
                 stall_bypass_side = dry_side;
                 stall_bypass_base_angle = last_move_angle;
-                stall_bypass_remaining = kMaxPondObstacleBypassSteps;
+                stall_bypass_remaining = remaining_budget;
                 reliable_still = 0;
                 reliable_still_since = ctx.clock->now_s();
                 detail::emit_warn(ctx, "鱼塘移动重按后仍停滞，向无水侧正交绕障微步脱困（上限 " +
-                                           std::to_string(kMaxPondObstacleBypassSteps) + " 步）");
+                                           std::to_string(remaining_budget) + " 步）");
             } else {
                 release_sprint_hold(TouchReleaseReason::Risk);
                 const int elapsed_ms =
@@ -1267,21 +1371,12 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             }
         }
 
-        // 执行有界无水侧正交绕障微步（每步仍经严格涉水校验，完成后自然回归路线/回线重获）。
+        // 执行有界无水侧正交绕障微步（全部候选角逐一过严格涉水校验，完成后自然回归路线/回线重获）。
         if (stall_bypass_remaining > 0) {
-            const double side_sign = static_cast<double>(stall_bypass_side);
-            const double primary_ang = (stall_bypass_remaining >= 2)
-                                           ? (stall_bypass_base_angle + side_sign * 1.35)
-                                           : (stall_bypass_base_angle + side_sign * 0.55);
-            const double fallback_ang = (stall_bypass_remaining >= 2)
-                                            ? (stall_bypass_base_angle + side_sign * (std::numbers::pi * 0.5))
-                                            : (stall_bypass_base_angle + side_sign * 1.10);
-            std::optional<double> chosen_ang;
-            if (!ray_hits_water(scene_water_view, geometry, cur_feet, primary_ang, cur_scale, false)) {
-                chosen_ang = primary_ang;
-            } else if (!ray_hits_water(scene_water_view, geometry, cur_feet, fallback_ang, cur_scale, false)) {
-                chosen_ang = fallback_ang;
-            }
+            const bool final_wrap_step = (stall_bypass_remaining == 1);
+            const auto chosen_ang = pick_dry_bypass_angle(
+                scene_water_view, geometry, cur_feet, stall_bypass_base_angle,
+                stall_bypass_side, final_wrap_step, cur_scale);
             if (chosen_ang.has_value()) {
                 LineObservation bypass_obs{};
                 bypass_obs.status = RouteStatus::Follow;
@@ -1305,19 +1400,36 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
 
         if (!bypass_step_active && route.status == RouteStatus::Follow) {
             // P0-2 同位 guide_back -> Follow -> 再撞树 180° 拉锯振荡阻断：
-            // 刚从反向回线回到 Follow 时，若旧航向仍受阻/截断或已发生同位往返，则基于当前真实白线重估有效航向，
-            // 且不再于首帧 Follow 就把回线/振荡守卫清零。
+            // 1) 若已发生同位往返（same_spot_ping_pong >= 1）且仍朝向曾受阻旧航向，重估有效航向或进入单次有界绕障；
+            // 2) 若 same_spot_ping_pong == 0 仅因一次反向回线回到 Follow，绝不把正常 90° 拐角（已转向或前向存在连续弯臂）
+            //    误判成受阻倒车，仅当仍直指受阻旧航向且前方明确涉水或 88..165px 前向白线截断时才重估航向。
             if (returned_from_guide_back && recent_gb_angle.has_value()) {
                 const bool retreated_opposite =
                     std::abs(std::remainder(*recent_gb_angle - heading, 2.0 * std::numbers::pi)) > 2.0;
                 const bool heading_matches_blocked =
                     blocked_heading_hint.has_value() &&
                     std::abs(std::remainder(route.heading - *blocked_heading_hint, 2.0 * std::numbers::pi)) < 0.70;
-                const bool old_path_blocked =
-                    route.bend || ray_hits_water(scene_water_view, geometry, cur_feet, route.angle, cur_scale, false);
+                bool forward_blocked_now = false;
+                if (retreated_opposite && heading_matches_blocked) {
+                    if (ray_hits_water(scene_water_view, geometry, cur_feet, route.angle, cur_scale, false)) {
+                        forward_blocked_now = true;
+                    } else if (route.bend && cfg.route_material == "white_line") {
+                        Image check_wl;
+                        if (!scene.white_line_mask.empty() || !scene.soil_mask.empty()) {
+                            check_wl = fuse_inland_white_line_mask(
+                                frame, scene.white_line_mask.view(), scene_water_view,
+                                ctx.mapper, /*include_soil_sandwich=*/true, scene.soil_mask.view());
+                        } else {
+                            check_wl = extract_soil_sandwich_white_line(frame, scene_water_view, ctx.mapper);
+                        }
+                        if (!check_wl.empty() &&
+                            !has_forward_route_continuation(check_wl.view(), route.nearest, route.heading, cur_scale)) {
+                            forward_blocked_now = true;
+                        }
+                    }
+                }
                 const bool should_reevaluate =
-                    (same_spot_ping_pong >= 1 && heading_matches_blocked) ||
-                    (retreated_opposite && old_path_blocked);
+                    (same_spot_ping_pong >= 1 && heading_matches_blocked) || forward_blocked_now;
                 if (should_reevaluate) {
                     const auto alt_route = observe_pond_route(frame, *recent_gb_angle, scene);
                     const bool alt_dry =
@@ -1328,22 +1440,35 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         reset_guide_back_memory();
                         detail::emit_info(ctx, "回线恢复 Follow 检测到旧航向受阻/拉锯风险，基于当前真实白线重估有效航向");
                     } else if (same_spot_ping_pong >= 1 && heading_matches_blocked) {
-                        const int dry_side = select_dry_orthogonal_side(
-                            scene_water_view, geometry, cur_feet, route.heading, cur_scale);
-                        if (same_spot_ping_pong == 1 && dry_side != 0) {
-                            stall_bypass_side = dry_side;
-                            stall_bypass_base_angle = route.heading;
-                            stall_bypass_remaining = 2;
-                            const double evade_ang = route.heading + static_cast<double>(dry_side) * 1.35;
-                            route.angle =
-                                ray_hits_water(scene_water_view, geometry, cur_feet, evade_ang, cur_scale, false)
-                                    ? (route.heading + static_cast<double>(dry_side) * (std::numbers::pi * 0.5))
-                                    : evade_ang;
-                            route.bend = true;
-                            bypass_step_active = true;
-                            --stall_bypass_remaining;
-                            ++stall_bypass_steps_total;
-                            detail::emit_warn(ctx, "同位回线后旧航向仍受阻，切入无水侧正交绕障避免 180° 拉锯");
+                        const int remaining_budget =
+                            std::max(0, kMaxPondObstacleBypassSteps - stall_bypass_steps_total);
+                        if (same_spot_ping_pong == 1 && !ping_pong_bypass_used && remaining_budget > 0) {
+                            const int dry_side = select_dry_orthogonal_side(
+                                scene_water_view, geometry, cur_feet, route.heading, cur_scale);
+                            const auto chosen =
+                                (dry_side != 0)
+                                    ? pick_dry_bypass_angle(scene_water_view, geometry, cur_feet,
+                                                            route.heading, dry_side, /*final_wrap_step=*/false, cur_scale)
+                                    : std::nullopt;
+                            if (chosen.has_value()) {
+                                ping_pong_bypass_used = true;
+                                ++same_spot_ping_pong;
+                                stall_heal_stage = StallHealStage::Bypassing;
+                                stall_bypass_side = dry_side;
+                                stall_bypass_base_angle = route.heading;
+                                const int planned = std::min(2, remaining_budget);
+                                stall_bypass_remaining = planned - 1;
+                                route.angle = *chosen;
+                                route.bend = true;
+                                bypass_step_active = true;
+                                ++stall_bypass_steps_total;
+                                dead_end_ticks = 0;
+                                canopy_missing_ticks = 0;
+                                stable_follow_ticks = 0;
+                                detail::emit_warn(ctx, "同位回线后旧航向仍受阻，切入无水侧正交绕障避免 180° 拉锯");
+                            } else {
+                                route.status = RouteStatus::Lost;
+                            }
                         } else {
                             route.status = RouteStatus::Lost;
                         }
@@ -1436,6 +1561,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         ++reacquire_steps;
                         dead_end_ticks = 0;
                         canopy_missing_ticks = 0;
+                        stable_follow_ticks = 0;
                         last_reacquire_angle = reacquire->angle;
                         (void)pivot_lock.resolve_yaw_dx(
                             reacquire->bearing_deg,

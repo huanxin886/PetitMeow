@@ -2184,7 +2184,7 @@ LineObservation observe_route(const ImageView& frame,
                 }
                 if (foot_px < 6) {
                     // 适配宽帽/披风/长裙等长服饰遮挡（实机可达 ~180px）：放宽前后搜索与桥接总跨距，
-                    // 同时严格施加 across <= 42px、前后横向偏移差 <= 36px 与共线航向角 <= 0.36 rad，
+                    // 同时严格施加 across <= 42px、端点邻域中心线横向偏移差 <= 32px 与共线航向角 <= 0.25 rad，
                     // 并禁止跨开放水域桥接，绝不误桥到对面平行白线或真死路。
                     const double ux = std::cos(heading);
                     const double uy = std::sin(heading);
@@ -2343,9 +2343,13 @@ LineObservation observe_route(const ImageView& frame,
                     or_binary_mask_inplace(line, slate.view());
                 }
                 if (!water_mask.empty() && water_mask.channels() == 1) {
-                    const Image wa_full = align_binary_mask_nearest(water_mask, frame.width(), frame.height());
-                    subtract_binary_mask_inplace(line, wa_full.view());
+                    const Image wa_line = build_soil_protected_water_mask(
+                        water_mask, neural_soil_mask, frame.width(), frame.height());
+                    if (!wa_line.empty()) {
+                        subtract_binary_mask_inplace(line, wa_line.view());
+                    }
                     if (!out.mask.empty()) {
+                        const Image wa_full = align_binary_mask_nearest(water_mask, frame.width(), frame.height());
                         subtract_binary_mask_inplace(out.mask, wa_full.view());
                     }
                 }

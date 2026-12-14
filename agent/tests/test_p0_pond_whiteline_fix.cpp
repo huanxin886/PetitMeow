@@ -80,8 +80,12 @@ struct HookFrames final : IFrameSource {
 };
 
 struct AlwaysReadyHud final : IHudProbe {
-    bool is_idle_hud(const ImageView&, const CoordMapper&) override { return true; }
-    bool is_rod_equipped(const ImageView&, const CoordMapper&) override { return true; }
+    bool idle = true;
+    bool rod = true;
+    std::function<bool()> idle_fn;
+    std::function<bool()> rod_fn;
+    bool is_idle_hud(const ImageView&, const CoordMapper&) override { return idle_fn ? idle_fn() : idle; }
+    bool is_rod_equipped(const ImageView&, const CoordMapper&) override { return rod_fn ? rod_fn() : rod; }
 };
 
 struct PondTestEnv {
@@ -827,6 +831,291 @@ PETIT_TEST(OptionalRealDeviceReproFramesViaEnvHook) {
                   << " fused_px=" << count_nonzero(fused.view())
                   << " gb_found=" << (gb.has_value() ? 1 : 0) << "\n";
         EXPECT_TRUE(count_nonzero(fused.view()) > 1000);
+    }
+}
+
+// 审计回归 HIGH-2: 正常 90° 左弯冲过头 65px 经反向 guide_back 退回弯角（或退至弯前 30px），
+// 绝不把正常 90° 弯角误判成受阻并 180° 原路倒车。
+PETIT_TEST(P0_Audit_Normal90CornerOvershoot65PxDoesNotReverse180) {
+    const auto cfg = PondFishingConfig::from_json(
+        R"({"enable_sprint":false,"patrol_minutes":5,"use_onnx":false})");
+
+    // 场景 A：冲过 90° 弯角 65px -> guide_back 向南退回弯角处 -> 正常左拐不倒车。
+    {
+        PondTestEnv env(BackendMode::Shizuku);
+        const Point feet = route_feet(env.mapper);
+        const Point center = VirtualJoystick(env.touch, env.mapper, env.clock).center();
+        auto make_corner_at_dy = [&](int shift_y, int corner_dy_from_feet) {
+            Image img(1280, 720, PixelFormat::BGR24, 0);
+            paint_high_texture_grass(img, 0, shift_y);
+            const int cy = feet.y + corner_dy_from_feet;
+            // 南侧来路（竖直向下）+ 90° 左拐弯臂（水平向左 280px）
+            img.fill_rect_bgr({feet.x - 38, cy, 76, 680 - cy}, 43, 85, 132);
+            img.fill_rect_bgr({feet.x - 300, cy - 38, 338, 76}, 43, 85, 132);
+            img.fill_rect_bgr({feet.x - 5, cy, 10, 680 - cy}, 235, 235, 235);
+            img.fill_rect_bgr({feet.x - 290, cy - 5, 295, 10}, 235, 235, 235);
+            return img;
+        };
+        int events_before_return = 0;
+        int events_after_turn = 0;
+        env.frames.hook = [&](int call_idx) -> Result<Image> {
+            if (call_idx >= 7) {
+                env.clock.now += 1200.0;
+            }
+            if (call_idx == 1) {
+                return Result<Image>::success(make_vertical_white_line_frame(env.mapper, 0, 14, false));
+            }
+            if (call_idx == 2) {
+                // 冲过弯角北侧 65px（超 Track 58px 且 <85px 拒 reacquire -> guide_back 向南退回）
+                return Result<Image>::success(make_corner_at_dy(28, +65));
+            }
+            if (call_idx == 3) {
+                events_before_return = static_cast<int>(env.backend.events.size());
+                // 退回至弯角处 (dy=-15)：observe_route 正常识别左弯
+                return Result<Image>::success(make_corner_at_dy(14, -15));
+            }
+            if (call_idx == 4) {
+                events_after_turn = static_cast<int>(env.backend.events.size());
+            }
+            // 帧 4+：顺着左弯臂继续向左前行
+            Image h(1280, 720, PixelFormat::BGR24, 0);
+            paint_high_texture_grass(h, (call_idx - 3) * 14, 14);
+            h.fill_rect_bgr({160, feet.y - 38, 960, 76}, 43, 85, 132);
+            h.fill_rect_bgr({160, feet.y - 5, 960, 10}, 235, 235, 235);
+            return Result<Image>::success(std::move(h));
+        };
+        const auto res = run_pond_fishing(env.ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_TRUE(env.has_log("安全回线引导"));
+        EXPECT_FALSE(env.has_log("基于当前真实白线重估有效航向"));
+        // 帧 3 末次目标位（跳过 drive_cruise 8ms 弧线过渡中点）必落在左侧，且帧 4+ 全部推进严格向左绝不向南倒车。
+        EXPECT_TRUE(events_after_turn > events_before_return);
+        bool frame3_ended_left = false;
+        for (int i = events_after_turn - 1; i >= events_before_return; --i) {
+            const auto& ev = env.backend.events[static_cast<std::size_t>(i)];
+            if (ev.contact == 0 && ev.kind == 'M') {
+                frame3_ended_left = (ev.x < center.x - 50 && ev.y <= center.y + 30);
+                break;
+            }
+        }
+        EXPECT_TRUE(frame3_ended_left);
+        bool turned_left_after_return = false;
+        bool reversed_south_after_return = false;
+        for (int i = events_after_turn; i < static_cast<int>(env.backend.events.size()); ++i) {
+            const auto& ev = env.backend.events[static_cast<std::size_t>(i)];
+            if (ev.contact == 0 && ev.kind == 'M') {
+                if (ev.x < center.x - 50) turned_left_after_return = true;
+                if (ev.y > center.y + 60) reversed_south_after_return = true;
+            }
+        }
+        EXPECT_TRUE(turned_left_after_return);
+        EXPECT_FALSE(reversed_south_after_return);
+    }
+
+    // 场景 B：冲过弯角 65px 后退到弯角前 55px（route.heading 仍朝北、bend=true，但前向半平面存在 90° 左弯臂）-> 不倒车。
+    {
+        PondTestEnv env(BackendMode::Shizuku);
+        const Point feet = route_feet(env.mapper);
+        const Point center = VirtualJoystick(env.touch, env.mapper, env.clock).center();
+        auto make_corner_at_dy = [&](int shift_y, int corner_dy_from_feet) {
+            Image img(1280, 720, PixelFormat::BGR24, 0);
+            paint_high_texture_grass(img, 0, shift_y);
+            const int cy = feet.y + corner_dy_from_feet;
+            img.fill_rect_bgr({feet.x - 38, cy, 76, 680 - cy}, 43, 85, 132);
+            img.fill_rect_bgr({feet.x - 300, cy - 38, 338, 76}, 43, 85, 132);
+            img.fill_rect_bgr({feet.x - 5, cy, 10, 680 - cy}, 235, 235, 235);
+            img.fill_rect_bgr({feet.x - 290, cy - 5, 295, 10}, 235, 235, 235);
+            return img;
+        };
+        int events_before_return = 0;
+        env.frames.hook = [&](int call_idx) -> Result<Image> {
+            if (call_idx >= 7) {
+                env.clock.now += 1200.0;
+            }
+            if (call_idx == 1) {
+                return Result<Image>::success(make_vertical_white_line_frame(env.mapper, 0, 14, false));
+            }
+            if (call_idx == 2) {
+                return Result<Image>::success(make_corner_at_dy(28, +65));
+            }
+            if (call_idx == 3) {
+                events_before_return = static_cast<int>(env.backend.events.size());
+                // 退到弯角南侧 55px：route.heading 仍为 -π/2，far 落入左弯臂 -> bend=true，但前向续臂存在！
+                return Result<Image>::success(make_corner_at_dy(14, -55));
+            }
+            return Result<Image>::success(make_corner_at_dy(14 + (call_idx - 3) * 14, -15));
+        };
+        const auto res = run_pond_fishing(env.ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_FALSE(env.has_log("基于当前真实白线重估有效航向"));
+        bool reversed_south_after_return = false;
+        for (int i = events_before_return; i < static_cast<int>(env.backend.events.size()); ++i) {
+            const auto& ev = env.backend.events[static_cast<std::size_t>(i)];
+            if (ev.contact == 0 && ev.kind == 'M' && ev.y > center.y + 60) {
+                reversed_south_after_return = true;
+            }
+        }
+        EXPECT_FALSE(reversed_south_after_return);
+    }
+}
+
+// 审计回归 HIGH-1: 同位拉锯正交绕障严格受单次与 kMaxPondObstacleBypassSteps 有界上限约束，且全候选角逐一过水体守卫。
+PETIT_TEST(P0_Audit_PingPongBypassStrictlyBoundedAndWaterSafe) {
+    const auto cfg = PondFishingConfig::from_json(
+        R"({"enable_sprint":false,"patrol_minutes":5,"use_onnx":false})");
+
+    // 场景 A：同位拉锯触发正交绕障且相反方向涉水 (!alt_dry)，后续仍反复停在原受阻 Follow 帧 -> 绝不死循环，严格有界收敛。
+    {
+        PondTestEnv env(BackendMode::Shizuku);
+        const Point feet = route_feet(env.mapper);
+        auto make_h = [&](int shift_x, int lx, int rx, bool right_water_block) {
+            Image img(1280, 720, PixelFormat::BGR24, 0);
+            paint_high_texture_grass(img, shift_x, 0);
+            img.fill_rect_bgr({lx, feet.y - 38, std::max(1, rx - lx), 76}, 43, 85, 132);
+            img.fill_rect_bgr({lx, feet.y - 5, std::max(1, rx - lx), 10}, 235, 235, 235);
+            if (right_water_block) {
+                // 紧贴脚右侧 14..27px 放置池塘水域，使 alt_dry == false，强制走拉锯绕障分支
+                img.fill_rect_bgr({feet.x + 12, feet.y - 110, 260, 220}, 100, 150, 65);
+            }
+            return img;
+        };
+        auto make_tree_blocked = [&](int shift_x) {
+            Image blocked = make_h(shift_x, feet.x + 80, 1160, false);
+            blocked.fill_rect_bgr({260, 180, 365, 290}, 100, 150, 65);
+            blocked.fill_rect_bgr({310, 500, 24, 24}, 210, 210, 210);
+            return blocked;
+        };
+        env.frames.hook = [&](int call_idx) -> Result<Image> {
+            if (call_idx >= 30) {
+                env.clock.now += 1200.0;
+            }
+            if (call_idx == 1) return Result<Image>::success(make_vertical_white_line_frame(env.mapper, 0, 14, true));
+            if (call_idx == 2) return Result<Image>::success(make_h(28, 160, 1120, false));
+            if (call_idx == 3) return Result<Image>::success(make_tree_blocked(28));     // 第 1 次撞树 -> 右回线
+            if (call_idx == 4) return Result<Image>::success(make_h(42, 160, 1160, false));
+            if (call_idx == 5) return Result<Image>::success(make_tree_blocked(42));     // 1 步后再次撞树 -> ping_pong=1
+            // 帧 6+：回到 Follow 但右侧涉水 (!alt_dry)，左侧仍为 blocked_heading；仅允许 1 次有界绕障，之后必安全停机！
+            return Result<Image>::success(make_h(42 + (call_idx - 5) * 14, 160, 1160, true));
+        };
+        const auto res = run_pond_fishing(env.ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.error_code, std::string("pond_route_lost"));
+        EXPECT_TRUE(env.has_log("切入无水侧正交绕障避免 180° 拉锯"));
+        int bypass_warn_count = 0;
+        for (const auto& l : env.logs) {
+            if (l.find("切入无水侧正交绕障避免 180° 拉锯") != std::string::npos) {
+                ++bypass_warn_count;
+            }
+        }
+        EXPECT_EQ(bypass_warn_count, 1);
+        EXPECT_TRUE(env.frames.calls <= 18);
+    }
+
+    // 场景 B：候选角 ±1.35 与 ±π/2 均涉水、仅 ±1.15 干燥时，严禁回退到未校验的 ±π/2 误触发 pond_water_ahead。
+    {
+        PondTestEnv env(BackendMode::Shizuku);
+        const Point feet = route_feet(env.mapper);
+        auto make_narrow_dry_diag = [&](int call_idx, int shift_x) {
+            Image img(1280, 720, PixelFormat::BGR24, 0);
+            paint_high_texture_grass(img, shift_x, 0);
+            // 北侧 (y=100..398) 水域 + 正南 (x=632..760, y=430..620) 水域覆盖 ±1.35 与 ±π/2，仅左南斜角 (-1.15 rad 相对 π) 干燥！
+            img.fill_rect_bgr({420, 100, 440, 298}, 100, 150, 65);
+            img.fill_rect_bgr({632, 430, 180, 180}, 100, 150, 65);
+            // 水平白线（沿 x 轴）
+            img.fill_rect_bgr({160, feet.y - 38, 960, 76}, 43, 85, 132);
+            img.fill_rect_bgr({160, feet.y - 5, 960, 10}, 235, 235, 235);
+            img.fill_rect_bgr({310, 500 + (call_idx % 3) * 24, 18, 18}, 180 + (call_idx % 3) * 25, 180, 180);
+            return img;
+        };
+        env.frames.hook = [&](int call_idx) -> Result<Image> {
+            if (call_idx >= 13) {
+                env.clock.now += 1200.0;
+            }
+            if (call_idx == 1) {
+                return Result<Image>::success(make_vertical_white_line_frame(env.mapper, 0, 14, true));
+            }
+            const int shift_x = (call_idx <= 8) ? 0 : (call_idx - 8) * 14;
+            return Result<Image>::success(make_narrow_dry_diag(call_idx, shift_x));
+        };
+        const auto res = run_pond_fishing(env.ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_TRUE(res.error_code != std::string("pond_water_ahead"));
+        EXPECT_TRUE(env.has_log("无水侧正交绕障"));
+    }
+}
+
+// 审计回归 MEDIUM-1 & MEDIUM-2:
+// 1) check_offtrack_reacquire 触发后同步清零 stable_follow_ticks，不衔接旧航向盲目 canopy_coasting；
+// 2) reseat 延后至遮挡/HUD/水体守卫之后，HUD 遮挡或前方临水时绝不盲按 reseat。
+PETIT_TEST(P0_Audit_ReacquireClearsStableFollowAndReseatRespectsHudAndWater) {
+    const auto cfg = PondFishingConfig::from_json(
+        R"({"enable_sprint":false,"patrol_minutes":5,"use_onnx":false})");
+
+    // 1. check_offtrack_reacquire 触发后紧跟纯 Lost（仍有远端路上下文），因 stable_follow_ticks 已清零绝不触发 canopy_coasting。
+    {
+        PondTestEnv env(BackendMode::Shizuku);
+        const Point feet = route_feet(env.mapper);
+        env.frames.hook = [&](int call_idx) -> Result<Image> {
+            if (call_idx <= 2) {
+                return Result<Image>::success(make_vertical_white_line_frame(env.mapper, 0, call_idx * 14, false));
+            }
+            if (call_idx == 3) {
+                // 冲出 90° 弯角 -> 触发 check_offtrack_reacquire
+                Image corner(1280, 720, PixelFormat::BGR24, 0);
+                paint_high_texture_grass(corner, 0, call_idx * 14);
+                const int arm_y = feet.y - 108;
+                corner.fill_rect_bgr({330, arm_y - 38, 340, 76}, 43, 85, 132);
+                corner.fill_rect_bgr({350, arm_y - 5, 300, 10}, 235, 235, 235);
+                return Result<Image>::success(std::move(corner));
+            }
+            // 帧 4+：脚下无白线且仅顶部边缘有碎片（无法回线也无法 reacquire），验证绝不错误触发 canopy_coasting
+            Image lost_img = make_vertical_white_line_frame(env.mapper, 0, call_idx * 14, false);
+            lost_img.fill_rect_bgr({feet.x - 140, 260, 280, 280}, 28, 88, 52);
+            // 屏蔽底部让 guide_back 超距/不触发，若 stable_follow_ticks 未清零则会在这里误触发 canopy_coasting！
+            lost_img.fill_rect_bgr({feet.x - 140, 540, 280, 180}, 28, 88, 52);
+            return Result<Image>::success(std::move(lost_img));
+        };
+        const auto res = run_pond_fishing(env.ctx, cfg);
+        (void)res;
+        EXPECT_TRUE(env.has_log("拐弯冲出草地脱线重获"));
+        EXPECT_FALSE(env.has_log("前向防落水短惯性滑步"));
+    }
+
+    // 2. 第 3 帧 NoProgress 恰逢前方出现真鱼塘水面时，严禁原地 reseat 盲推入水，直接安全转入绕障或停机。
+    {
+        PondTestEnv env(BackendMode::Shizuku);
+        const Point feet = route_feet(env.mapper);
+        env.frames.hook = [&](int call_idx) -> Result<Image> {
+            if (call_idx >= 12) {
+                env.clock.now += 1200.0;
+            }
+            Image img = make_vertical_white_line_frame(env.mapper, 0, (call_idx <= 4) ? 0 : (call_idx - 4) * 14, false);
+            img.fill_rect_bgr({310, 180 + (call_idx % 4) * 26, 16, 16}, 210, 210, 210);
+            if (call_idx == 4) {
+                // 第 3 次 NoProgress 帧正前方 14-27px (y=380..412) 出现真实鱼塘水面！
+                img.fill_rect_bgr({feet.x - 180, 180, 360, 232}, 100, 150, 65);
+            }
+            return Result<Image>::success(std::move(img));
+        };
+        const auto res = run_pond_fishing(env.ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_FALSE(env.has_log("reseat"));
+        EXPECT_TRUE(env.has_log("无水侧正交绕障"));
+    }
+
+    // 3. 第 3 帧 NoProgress 恰逢主界面 HUD 被遮挡时，不执行 reseat，按安全遮挡守卫停机/恢复。
+    {
+        PondTestEnv env(BackendMode::Shizuku);
+        env.hud.idle_fn = [&]() { return env.frames.calls < 4; };
+        env.frames.hook = [&](int call_idx) -> Result<Image> {
+            Image img = make_vertical_white_line_frame(env.mapper, 0, 0, false);
+            img.fill_rect_bgr({310, 180 + (call_idx % 4) * 26, 16, 16}, 210, 210, 210);
+            return Result<Image>::success(std::move(img));
+        };
+        const auto res = run_pond_fishing(env.ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_FALSE(env.has_log("reseat"));
+        EXPECT_EQ(env.touch.active_count(), 0);
     }
 }
 
