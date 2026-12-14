@@ -133,4 +133,14 @@ class NoticeDialogParserTest {
         assertTrue(blocks[1] is NoticeBlock.RichFallback)
         assertTrue(blocks[2] is NoticeBlock.RichFallback)
     }
+
+    @Test
+    fun `sidebar width scales cleanly across narrow phone, regular phone, and tablet breakpoints`() {
+        assertEquals(88f, noticeSidebarWidthForAvailableDp(258f))
+        assertEquals(88f, noticeSidebarWidthForAvailableDp(299.9f))
+        assertEquals(104f, noticeSidebarWidthForAvailableDp(300f))
+        assertEquals(104f, noticeSidebarWidthForAvailableDp(419.9f))
+        assertEquals(132f, noticeSidebarWidthForAvailableDp(420f))
+        assertEquals(132f, noticeSidebarWidthForAvailableDp(524f))
+    }
 }

@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.ui.components
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -45,6 +46,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -103,6 +105,7 @@ import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
+import com.aliothmoon.maafw.theme.MaaMotion
 import com.aliothmoon.maafw.theme.OpaqueTheme
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
@@ -115,6 +118,15 @@ private val DialogHorizontalPadding = 22.dp
 private val DialogVerticalPadding = 22.dp
 private val DialogMaxWidth = 420.dp
 private const val DialogWidthFraction = 0.88f
+private val SidebarDialogMaxWidth = 560.dp
+private const val SidebarDialogWidthFraction = 0.92f
+private val SidebarDialogHorizontalPadding = 18.dp
+private val SidebarDialogVerticalPadding = 18.dp
+private val SidebarContainerCorner = 14.dp
+private val SidebarItemCorner = 10.dp
+private val SidebarAccentBarWidth = 3.5.dp
+private val SidebarAccentBarCorner = 2.dp
+private val SidebarDividerGap = 13.dp
 private const val DialogMaxHeightFraction = 0.78f
 private val DialogMinHeight = 260.dp
 
@@ -134,6 +146,11 @@ private const val ASSET_LEGAL_DIR = "legal"
 private const val FILE_LICENSE = "LICENSE"
 private const val FILE_THIRD_PARTY = "THIRD_PARTY_NOTICES.md"
 
+internal enum class NoticeNavStyle {
+    TOP_PILLS,
+    LEFT_SIDEBAR,
+}
+
 internal data class NoticeDialogTab(
     val id: String,
     val label: String,
@@ -141,9 +158,18 @@ internal data class NoticeDialogTab(
 )
 
 /**
+ * 按弹窗正文区可用宽度分档计算左侧导航栏宽度，兼顾 320dp 窄屏与平板/横屏正文可读宽度。
+ */
+internal fun noticeSidebarWidthForAvailableDp(availableWidthDp: Float): Float = when {
+    availableWidthDp < 300f -> 88f
+    availableWidthDp < 420f -> 104f
+    else -> 132f
+}
+
+/**
  * 居中悬浮大圆角公告弹窗：用于首启欢迎公告与「设置 → 关于 → 查看欢迎信息」。
  *
- * - 纯原生 Compose `LazyColumn` 排版（无 WebView），按 `##` / `###` 自动切分胶囊标签；
+ * - 纯原生 Compose `LazyColumn` 排版（无 WebView），按 `##` / `###` 自动切分左侧竖向导航栏标签；
  * - [showDontShowAgain] 为 true 时展示「下次公告更新前不再显示」复选框，内容可滚动且未滑到底部时灰显锁定；
  * - 勾选后点确认触发 [onDontShowAgain]，未勾选点确认或点遮罩/返回键触发 [onDismiss]。
  */
@@ -240,6 +266,7 @@ fun MaaAnnouncementDialog(
             selectedTab = index
             if (index > 0) seenTabs = seenTabs + index
         },
+        navStyle = NoticeNavStyle.LEFT_SIDEBAR,
         confirmText = stringResource(R.string.notice_dialog_confirm),
         onConfirm = {
             if (showDontShowAgain && checkboxEnabled && dontShowChecked) {
@@ -658,6 +685,7 @@ internal fun MaaFloatingNoticeDialog(
     confirmText: String,
     onConfirm: () -> Unit,
     onDismissRequest: () -> Unit,
+    navStyle: NoticeNavStyle = NoticeNavStyle.TOP_PILLS,
     dismissText: String? = null,
     onDismissAction: () -> Unit = onDismissRequest,
     showDontShowAgain: Boolean = false,
@@ -671,6 +699,12 @@ internal fun MaaFloatingNoticeDialog(
     LaunchedEffect(Unit) {
         progress.animateTo(1f, tween(NoticeEnterDurationMs, easing = FastOutSlowInEasing))
     }
+
+    val useLeftSidebar = navStyle == NoticeNavStyle.LEFT_SIDEBAR && tabs.isNotEmpty()
+    val widthFraction = if (useLeftSidebar) SidebarDialogWidthFraction else DialogWidthFraction
+    val dialogMaxWidth = if (useLeftSidebar) SidebarDialogMaxWidth else DialogMaxWidth
+    val horizontalPadding = if (useLeftSidebar) SidebarDialogHorizontalPadding else DialogHorizontalPadding
+    val verticalPadding = if (useLeftSidebar) SidebarDialogVerticalPadding else DialogVerticalPadding
 
     OpaqueTheme {
         val colorScheme = MaterialTheme.colorScheme
@@ -703,8 +737,8 @@ internal fun MaaFloatingNoticeDialog(
                     val dialogMaxHeight = (maxHeight * DialogMaxHeightFraction).coerceAtLeast(DialogMinHeight)
                     Surface(
                         modifier = Modifier
-                            .fillMaxWidth(DialogWidthFraction)
-                            .widthIn(max = DialogMaxWidth)
+                            .fillMaxWidth(widthFraction)
+                            .widthIn(max = dialogMaxWidth)
                             .heightIn(max = dialogMaxHeight)
                             .graphicsLayer {
                                 val p = progress.value
@@ -723,8 +757,8 @@ internal fun MaaFloatingNoticeDialog(
                                 .fillMaxWidth()
                                 .clearFocusOnBlankTap()
                                 .padding(
-                                    horizontal = DialogHorizontalPadding,
-                                    vertical = DialogVerticalPadding,
+                                    horizontal = horizontalPadding,
+                                    vertical = verticalPadding,
                                 ),
                         ) {
                             // 顶部标题栏：无右上角冗余 X，左图标 + 粗体大标题
@@ -752,18 +786,69 @@ internal fun MaaFloatingNoticeDialog(
                                 )
                             }
 
-                            if (tabs.isNotEmpty()) {
-                                Spacer(Modifier.height(14.dp))
-                                NoticePillTabBar(
-                                    tabs = tabs,
-                                    selectedIndex = selectedTabIndex,
-                                    isDark = isDark,
-                                    onSelect = onSelectTab,
+                            if (useLeftSidebar) {
+                                Spacer(Modifier.height(12.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(1.dp)
+                                        .background(dividerColor),
                                 )
-                            }
+                                Spacer(Modifier.height(12.dp))
+                                BoxWithConstraints(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f, fill = false),
+                                ) {
+                                    val sidebarWidth = noticeSidebarWidthForAvailableDp(maxWidth.value).dp
+                                    // 用 drawBehind 沿左栏右侧画竖向分隔线，避免在含 LazyColumn 的 Row 上引入 IntrinsicSize 崩溃
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .drawBehind {
+                                                val lineWidth = 1.dp.toPx()
+                                                val sidebarPx = sidebarWidth.toPx()
+                                                val gapPx = SidebarDividerGap.toPx()
+                                                val lineX = if (layoutDirection == LayoutDirection.Ltr) {
+                                                    sidebarPx + (gapPx - lineWidth) / 2f
+                                                } else {
+                                                    size.width - sidebarPx - (gapPx + lineWidth) / 2f
+                                                }
+                                                drawRect(
+                                                    color = dividerColor,
+                                                    topLeft = Offset(lineX, 0f),
+                                                    size = Size(lineWidth, size.height),
+                                                )
+                                            },
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        NoticeSidebarNav(
+                                            tabs = tabs,
+                                            selectedIndex = selectedTabIndex,
+                                            isDark = isDark,
+                                            onSelect = onSelectTab,
+                                            modifier = Modifier.width(sidebarWidth),
+                                        )
+                                        Spacer(Modifier.width(SidebarDividerGap))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            body()
+                                        }
+                                    }
+                                }
+                            } else {
+                                if (tabs.isNotEmpty()) {
+                                    Spacer(Modifier.height(14.dp))
+                                    NoticePillTabBar(
+                                        tabs = tabs,
+                                        selectedIndex = selectedTabIndex,
+                                        isDark = isDark,
+                                        onSelect = onSelectTab,
+                                    )
+                                }
 
-                            Spacer(Modifier.height(16.dp))
-                            body()
+                                Spacer(Modifier.height(16.dp))
+                                body()
+                            }
 
                             Spacer(Modifier.height(14.dp))
                             Box(
@@ -862,6 +947,113 @@ internal fun MaaFloatingNoticeDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun NoticeSidebarNav(
+    tabs: List<NoticeDialogTab>,
+    selectedIndex: Int,
+    isDark: Boolean,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val containerShape = RoundedCornerShape(SidebarContainerCorner)
+    val containerBg = if (isDark) colorScheme.surfaceContainer else colorScheme.surfaceContainerLow
+
+    // 先 clip 圆角再画底色，确保内部条目选中态与滚动边缘严禁溢出容器圆角
+    Column(
+        modifier = modifier
+            .clip(containerShape)
+            .background(containerBg)
+            .verticalScroll(rememberScrollState())
+            .selectableGroup()
+            .padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        tabs.forEachIndexed { index, tab ->
+            NoticeSidebarItem(
+                tab = tab,
+                selected = index == selectedIndex,
+                isDark = isDark,
+                onClick = { onSelect(index) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun NoticeSidebarItem(
+    tab: NoticeDialogTab,
+    selected: Boolean,
+    isDark: Boolean,
+    onClick: () -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val itemShape = RoundedCornerShape(SidebarItemCorner)
+    val accentColor by animateColorAsState(
+        targetValue = if (selected) colorScheme.primary else Color.Transparent,
+        animationSpec = tween(MaaMotion.DURATION_SHORT),
+        label = "notice_sidebar_accent",
+    )
+    val selectedBg by animateColorAsState(
+        targetValue = if (selected) {
+            colorScheme.primaryContainer.copy(alpha = if (isDark) 0.45f else 0.60f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(MaaMotion.DURATION_SHORT),
+        label = "notice_sidebar_bg",
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .clip(itemShape)
+            .background(selectedBg)
+            .selectable(
+                selected = selected,
+                role = Role.Tab,
+                interactionSource = null,
+                indication = MaaPressIndication(itemShape),
+                onClick = onClick,
+            )
+            .padding(vertical = 10.dp, horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(vertical = 2.dp)
+                .width(SidebarAccentBarWidth)
+                .fillMaxHeight()
+                .heightIn(min = 18.dp)
+                .clip(RoundedCornerShape(SidebarAccentBarCorner))
+                .background(accentColor),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = tab.label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 13.sp,
+                lineHeight = 17.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            ),
+            color = if (selected) colorScheme.onPrimaryContainer else colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (tab.showUnreadDot) {
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(MaaDesignTokens.IconSize.dotSm)
+                    .clip(CircleShape)
+                    .background(colorScheme.error),
+            )
         }
     }
 }
