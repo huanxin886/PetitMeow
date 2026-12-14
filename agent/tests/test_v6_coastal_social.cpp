@@ -504,7 +504,9 @@ PETIT_TEST(V6ResidentCatalogAliasesAndNpcChatPr33) {
         V6SocialFrames frames([&](int) { return modal_frame; });
         const petit::Rect cancel_box{480, 470, 90, 36};
         V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
-            if (rects_overlap(roi, modal_btns_roi)) return {{"取消", cancel_box, 0.99}};
+            if (rects_overlap(roi, modal_btns_roi)) {
+                return {{"取消", cancel_box, 0.99}, {"确认", {720, 470, 90, 36}, 0.99}};
+            }
             return {};
         });
         std::vector<std::string> logs;
@@ -1860,6 +1862,177 @@ PETIT_TEST(V7NightUltraLowNearshoreTidalAndPier) {
         EXPECT_EQ(clamped.w, 220);
         EXPECT_EQ(clamped.h, 130);
         EXPECT_EQ(petit::count_nonzero(mask.view(), huge_roi), 220 * 130);
+    }
+}
+
+PETIT_TEST(V6NpcChatSkipKeywordsAntiBlindAndDualModal) {
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Image dlg_frame = make_dialogue_bubble_frame(mapper);
+    const petit::Image modal_frame = make_text_input_modal_frame();
+    const petit::Rect choice_roi = mapper.roi("dialogue_choice");
+    const petit::Rect modal_btns_roi = mapper.map_roi({petit::Anchor::Center, -260.0, 90.0, 520.0, 85.0});
+    const petit::Rect modal_title_roi = mapper.map_roi({petit::Anchor::Center, -110.0, -215.0, 220.0, 95.0});
+
+    // 1. 仅含扩展高风险屏蔽词（含金色胶囊 + 取消寻找/取消追踪）且无退出项时：0 次点击、绝不盲点金色或首项。
+    {
+        petit::Image gold_skip_frame = dlg_frame;
+        // 绘制金色胶囊（BGR≈[90,195,245]）+ 深色字迹以触发 DialogueDetector::find_choice_pills。
+        fill_rect(gold_skip_frame, 880, 220, 180, 42, 90, 195, 245);
+        fill_rect(gold_skip_frame, 910, 232, 90, 14, 30, 35, 45);
+        petit::DialogueDetector dd;
+
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        V6SocialFrames frames([&](int) { return gold_skip_frame; });
+        V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (rects_overlap(roi, choice_roi)) {
+                return {
+                    {"送礼物", {880, 220, 180, 42}, 0.99},
+                    {"友邻服饰", {880, 272, 180, 42}, 0.99},
+                    {"去星海", {880, 324, 180, 42}, 0.99},
+                    {"取消寻找", {880, 376, 180, 42}, 0.99},
+                    {"取消追踪", {880, 428, 180, 42}, 0.99},
+                    {"商城", {880, 480, 180, 42}, 0.99},
+                };
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        petit::NpcChatConfig cfg{};
+        cfg.rounds = 1;
+        cfg.prefer_gold_choice = true;
+        cfg.nav_mode = "nearby_only";
+        cfg.use_cached_map = false;
+        const auto res = petit::run_npc_chat(ctx, cfg);
+        EXPECT_EQ(res.rounds_completed, 0);
+        EXPECT_TRUE(tb.clicks.empty());
+    }
+
+    // 2. 「取消」子串（如「先取消吧」）按退出处理，绝不误点同框扩展屏蔽词（如「一起散步」「开石」「扩建」）。
+    {
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        const petit::Rect cancel_exit_box{890, 360, 150, 38};
+        V6SocialFrames frames([&](int) { return dlg_frame; });
+        V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (rects_overlap(roi, choice_roi)) {
+                return {
+                    {"一起散步", {890, 210, 150, 38}, 0.99},
+                    {"开石", {890, 260, 150, 38}, 0.99},
+                    {"扩建", {890, 310, 150, 38}, 0.99},
+                    {"先取消吧", cancel_exit_box, 0.99},
+                };
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::NpcChatConfig cfg{};
+        cfg.rounds = 1;
+        cfg.nav_mode = "nearby_only";
+        cfg.use_cached_map = false;
+        const auto res = petit::run_npc_chat(ctx, cfg);
+        EXPECT_EQ(res.rounds_completed, 0);
+        EXPECT_FALSE(tb.clicks.empty());
+        for (const auto& pt : tb.clicks) {
+            EXPECT_EQ(pt.x, cancel_exit_box.center().x);
+            EXPECT_EQ(pt.y, cancel_exit_box.center().y);
+        }
+    }
+
+    // 3. 自由输入弹窗双核校验：
+    // 3a) 裸「取消」无确认/无标题输入关键词 -> 拒绝误点（0 次取消）。
+    {
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        int frames_seen = 0;
+        V6SocialFrames frames([&](int) {
+            ++frames_seen;
+            return modal_frame;
+        });
+        V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (rects_overlap(roi, modal_btns_roi)) {
+                return {{"取消", {480, 470, 90, 36}, 0.99}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.is_stopping = [&]() { return frames_seen >= 3; };
+
+        petit::NpcChatConfig cfg{};
+        cfg.rounds = 1;
+        cfg.nav_mode = "nearby_only";
+        cfg.use_cached_map = false;
+        const auto res = petit::run_npc_chat(ctx, cfg);
+        EXPECT_EQ(res.text_modals_cancelled, 0);
+        EXPECT_TRUE(tb.clicks.empty());
+    }
+
+    // 3b) 「取消」+ 标题区命中「请输入」/「请入」（即使未识别到确认钮）-> 双核通过并点击取消。
+    {
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        V6SocialFrames frames([&](int) { return (tb.clicks.size() == 2u) ? modal_frame : dlg_frame; });
+        const petit::Rect cancel_box{480, 470, 90, 36};
+        V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            const std::size_t step = tb.clicks.size();
+            if (step == 2u) {
+                if (rects_overlap(roi, modal_btns_roi)) {
+                    return {{"取消", cancel_box, 0.99}};
+                }
+                if (rects_overlap(roi, modal_title_roi)) {
+                    return {{"请输入内容", {560, 175, 160, 34}, 0.99}};
+                }
+                return {};
+            }
+            if (rects_overlap(roi, choice_roi)) {
+                if (step == 0u || step >= 3u) {
+                    return {{"找你聊天", {900, 240, 120, 32}, 0.99}};
+                }
+                if (step == 1u) {
+                    // 全候选均带输入触发词时仍可安全级联回退而不盲点。
+                    return {{"最近看过一本书……", {900, 220, 180, 32}, 0.99},
+                            {"最近读过……", {900, 270, 160, 32}, 0.99}};
+                }
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::NpcChatConfig cfg{};
+        cfg.rounds = 1;
+        cfg.nav_mode = "nearby_only";
+        cfg.use_cached_map = false;
+        const auto res = petit::run_npc_chat(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 1);
+        EXPECT_EQ(res.text_modals_cancelled, 1);
     }
 }
 

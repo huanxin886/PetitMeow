@@ -41,12 +41,8 @@ bool is_submit_ready_text(std::string_view text) {
 
 // 收起 Android Unity TouchScreenKeyboard 全宽白色输入条（虚拟屏贴底 y=616..720，「确定」在 (1215, 668)；
 // 物理屏弹软键盘时会上移至键盘上方）。
-bool dismiss_unity_keyboard_bar(TaskContext& ctx) {
-    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return false;
-    auto cap = ctx.frames->capture();
-    if (!cap.ok()) return false;
-    const ImageView fv = cap.value.view();
-    if (fv.empty()) return false;
+bool dismiss_unity_keyboard_bar_on_frame(TaskContext& ctx, const ImageView& fv) {
+    if (!ctx.touch || !ctx.clock || !ctx.mapper || fv.empty()) return false;
 
     const Rect bottom_btn_roi = detail::map_720(*ctx.mapper, 1120, 600, 160, 120);
     if (auto hit = detail::find_ocr_roi(ctx, fv, bottom_btn_roi, {"确定", "完成", "Done"}); hit.has_value()) {
@@ -91,6 +87,13 @@ bool dismiss_unity_keyboard_bar(TaskContext& ctx) {
         }
     }
     return false;
+}
+
+bool dismiss_unity_keyboard_bar(TaskContext& ctx) {
+    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return false;
+    auto cap = ctx.frames->capture();
+    if (!cap.ok()) return false;
+    return dismiss_unity_keyboard_bar_on_frame(ctx, cap.value.view());
 }
 
 enum class ChatPillKind {
@@ -221,10 +224,16 @@ ChatPillKind classify_npc_choice(std::string_view text, std::string_view target_
         "我想好再找你", "想好再找你", "想好了再", "先不聊了", "不打扰了",
         "再见", "先走了", "回见", "离开",
     };
-    static constexpr std::array<std::string_view, 24> kSkip = {
-        "送礼", "赠礼", "赠送", "去星空街市", "传送", "购买", "商店", "买点什么", "买东西", "卖东西",
-        "充值", "兑换", "委托", "帮忙", "拍照", "合影", "邀约", "装扮", "搬家", "管理", "浇水",
-        "星海航行", "出海", "唤舟",
+    static constexpr std::array<std::string_view, 46> kSkip = {
+        // 核心高风险功能词（送礼/消费/传送/委托/换装/搬家/航行等）
+        "送礼", "送礼物", "送份礼物", "赠礼", "赠送", "赠送礼物",
+        "去星空街市", "星空街市", "传送", "购买", "商店", "商城", "买点什么", "买东西", "卖东西", "出售", "逛街",
+        "充值", "兑换", "委托", "帮忙", "拍照", "合影", "邀约", "装扮", "友邻服饰", "换装",
+        "搬家", "定居", "邀请入住", "管理", "浇水", "一起散步", "邀你同行",
+        "星海旅行", "星海航行", "去星海", "返回星球", "出海", "唤舟",
+        "菜价", "开石", "扩建", "改造",
+        // 地图追踪取消按钮严禁混入退出或普通回复
+        "取消寻找", "取消追踪",
     };
     // 过滤淡入淡出重叠帧中混入大世界交互胶囊的友邻名（含双向别名）。
     if (!target_name.empty()) {
@@ -233,7 +242,10 @@ ChatPillKind classify_npc_choice(std::string_view text, std::string_view target_
         }
     }
     if (has_any(kSkip)) return ChatPillKind::Skip;
-    if (has_any(kExit) || compact == "取消") return ChatPillKind::Exit;
+    const bool is_cancel_exit = (compact.find("取消") != std::string::npos) &&
+                                (compact.find("取消寻找") == std::string::npos) &&
+                                (compact.find("取消追踪") == std::string::npos);
+    if (has_any(kExit) || is_cancel_exit) return ChatPillKind::Exit;
     if (has_any(kChat)) return ChatPillKind::ChatEntry;
     if (has_any(kSub)) return ChatPillKind::Submenu;
     return ChatPillKind::NormalReply;
@@ -304,18 +316,34 @@ bool is_decline_no_input_reply(std::string_view text) {
     return false;
 }
 
-// 优先选择不会触发自由输入弹窗的普通回复：排除避让与触发词 -> 优先记忆确认 -> 优先否定暂缓 -> 其余首项。
+// 优先选择不会触发自由输入弹窗的普通回复：
+// 1) 单候选直接返回；2) 排除避让表（全排除回退原池）；3) 排除输入触发词（全排除回退第 2 步池）；
+// 4) 优先记忆确认 -> 5) 优先安全否定 -> 6) 候选池首项。
 std::optional<OcrHit> choose_best_normal_reply(const std::vector<OcrHit>& normal_hits,
                                                const std::set<std::string>& avoided_keys) {
-    std::vector<const OcrHit*> safe;
-    safe.reserve(normal_hits.size());
+    if (normal_hits.empty()) return std::nullopt;
+    if (normal_hits.size() == 1) return normal_hits.front();
+
+    std::vector<const OcrHit*> non_avoided;
+    non_avoided.reserve(normal_hits.size());
     for (const auto& h : normal_hits) {
         const std::string key = normalize_reply_key(h.text);
         if (!key.empty() && avoided_keys.count(key) > 0) continue;
-        if (is_input_trigger_reply(h.text)) continue;
-        safe.push_back(&h);
+        non_avoided.push_back(&h);
     }
-    if (safe.empty()) return std::nullopt;
+    if (non_avoided.empty()) {
+        for (const auto& h : normal_hits) non_avoided.push_back(&h);
+    }
+
+    std::vector<const OcrHit*> safe;
+    safe.reserve(non_avoided.size());
+    for (const OcrHit* h : non_avoided) {
+        if (is_input_trigger_reply(h->text)) continue;
+        safe.push_back(h);
+    }
+    if (safe.empty()) {
+        safe = non_avoided;
+    }
     for (const OcrHit* h : safe) {
         if (is_memory_confirm_reply(h->text)) return *h;
     }
@@ -432,13 +460,40 @@ SpeakerCheckResult classify_dialogue_speaker(const std::vector<OcrHit>& speaker_
     return SpeakerCheckResult::Unknown;
 }
 
-std::optional<OcrHit> find_modal_cancel_hit(TaskContext& ctx, const ImageView& fv, const Rect& modal_btns_roi) {
-    for (const auto& h : detail::ocr_roi(ctx, fv, modal_btns_roi)) {
+// 自由输入弹窗取消按钮双核校验：底部命中「取消」（排除「取消寻找/取消追踪」）且同区命中「确认/确定」或标题区命中「输入/请入」。
+std::optional<OcrHit> find_modal_cancel_hit(TaskContext& ctx,
+                                            const ImageView& fv,
+                                            const Rect& modal_btns_roi,
+                                            const Rect& modal_title_roi) {
+    const auto btn_hits = detail::ocr_roi(ctx, fv, modal_btns_roi);
+    if (ctx.should_stop()) return std::nullopt;
+
+    std::optional<OcrHit> cancel_hit;
+    bool has_confirm = false;
+    for (const auto& h : btn_hits) {
         const std::string compact = compact_ascii_ws(h.text);
-        if (compact.find("取消") != std::string::npos &&
+        if (!cancel_hit.has_value() &&
+            compact.find("取消") != std::string::npos &&
             compact.find("取消寻找") == std::string::npos &&
             compact.find("取消追踪") == std::string::npos) {
-            return h;
+            cancel_hit = h;
+        }
+        if (compact.find("确认") != std::string::npos ||
+            compact.find("确定") != std::string::npos) {
+            has_confirm = true;
+        }
+    }
+    if (!cancel_hit.has_value()) {
+        return std::nullopt;
+    }
+    if (has_confirm) {
+        return cancel_hit;
+    }
+    for (const auto& h : detail::ocr_roi(ctx, fv, modal_title_roi)) {
+        const std::string compact = compact_ascii_ws(h.text);
+        if (compact.find("输入") != std::string::npos ||
+            compact.find("请入") != std::string::npos) {
+            return cancel_hit;
         }
     }
     return std::nullopt;
@@ -453,6 +508,7 @@ bool boxes_nearly_same(const Rect& a, const Rect& b) noexcept {
 bool wait_dialogue_exit(TaskContext& ctx,
                         const Rect& choice_roi,
                         const Rect& modal_btns_roi,
+                        const Rect& modal_title_roi,
                         const Point& cont_pt,
                         std::string_view target_name,
                         std::optional<Rect> initial_exit_box = std::nullopt,
@@ -558,7 +614,7 @@ bool wait_dialogue_exit(TaskContext& ctx,
 
         empty_pill_retries = 0;
         if (is_text_input_modal_open(fv, *ctx.mapper)) {
-            const auto cancel = find_modal_cancel_hit(ctx, fv, modal_btns_roi);
+            const auto cancel = find_modal_cancel_hit(ctx, fv, modal_btns_roi, modal_title_roi);
             if (ctx.should_stop()) return false;
             if (cancel.has_value()) {
                 absent_frames = 0;
@@ -1186,7 +1242,8 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
 
     const Rect speaker_roi = detail::map_720(*ctx.mapper, 330, 488, 250, 52);
     const Rect choice_roi = ctx.mapper->roi("dialogue_choice");
-    const Rect modal_btns_roi = detail::map_720(*ctx.mapper, 380, 450, 520, 85);
+    const Rect modal_btns_roi = ctx.mapper->map_roi({Anchor::Center, -260.0, 90.0, 520.0, 85.0});
+    const Rect modal_title_roi = ctx.mapper->map_roi({Anchor::Center, -110.0, -215.0, 220.0, 95.0});
     const Point cont_pt = ctx.mapper->point("dialogue_continue");
 
     int nav_failures = 0;
@@ -1199,6 +1256,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
     bool progressed_after_choice = false;
     std::string last_reply_text;
     double last_reply_t = -1e9;
+    double last_unmatched_warn_t = -1e9;
     std::set<std::string> avoided_replies;
     std::set<std::pair<int, int>> tried_building_tiles;
     bool pre_approached_session_anchor = false;
@@ -1228,9 +1286,9 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         const ImageView fv = cap.value.view();
         const double now = ctx.clock->now_s();
 
-        // 1. 拦截自由文本输入弹窗：点「取消」并把 12s 内刚点的回复加入避让表；不重置单轮超时且连点 3 次未关即止。
+        // 1. 拦截自由文本输入弹窗：双核校验后点「取消」并把 12s 内刚点的回复加入避让表；不重置单轮超时且连点 3 次未关即止。
         if (is_text_input_modal_open(fv, *ctx.mapper)) {
-            const auto cancel = find_modal_cancel_hit(ctx, fv, modal_btns_roi);
+            const auto cancel = find_modal_cancel_hit(ctx, fv, modal_btns_roi, modal_title_roi);
             if (ctx.should_stop()) break;
             if (cancel.has_value()) {
                 no_dialogue_frames = 0;
@@ -1255,6 +1313,11 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                     detail::emit_warn(ctx, "拦截自由输入弹窗并点击取消");
                 }
                 ctx.clock->sleep_s(0.45);
+                continue;
+            }
+            if (!DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper) &&
+                dismiss_unity_keyboard_bar_on_frame(ctx, fv)) {
+                detail::emit_warn(ctx, "检测到系统输入条遮挡，已尝试收起软键盘");
                 continue;
             }
         }
@@ -1316,12 +1379,14 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
 
             std::optional<OcrHit> chat_opt, sub_opt, exit_opt;
             std::vector<OcrHit> normal_hits;
+            bool has_skip = false;
             for (const auto& h : choice_ocr) {
                 const ChatPillKind k = classify_npc_choice(h.text, effective_target);
                 if (k == ChatPillKind::ChatEntry && !chat_opt) chat_opt = h;
                 else if (k == ChatPillKind::Submenu && !sub_opt) sub_opt = h;
                 else if (k == ChatPillKind::Exit && !exit_opt) exit_opt = h;
                 else if (k == ChatPillKind::NormalReply) normal_hits.push_back(h);
+                else if (k == ChatPillKind::Skip) has_skip = true;
             }
             const std::optional<OcrHit> normal_opt = choose_best_normal_reply(normal_hits, avoided_replies);
 
@@ -1341,7 +1406,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                     if (exit_opt) {
                         detail::click_hit_or(ctx, exit_opt, exit_opt->box.center());
                         ctx.clock->sleep_s(0.45);
-                        (void)wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, cont_pt,
+                        (void)wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, cont_pt,
                                                  effective_target, exit_opt->box);
                     }
                     break;
@@ -1367,7 +1432,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                 ++no_chat_entry_streak;
                 detail::click_hit_or(ctx, exit_opt, exit_opt->box.center());
                 ctx.clock->sleep_s(0.45);
-                (void)wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, cont_pt,
+                (void)wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, cont_pt,
                                          effective_target, exit_opt->box);
                 if (no_chat_entry_streak >= 2) {
                     res.message = "连续 2 轮菜单无聊天入口，结束";
@@ -1378,13 +1443,23 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                 last_reply_text = normal_opt->text;
                 last_reply_t = now;
                 if (in_chat_round) progressed_after_choice = true;
+            } else if (!in_chat_round && has_skip) {
+                // 严禁盲点任何功能屏蔽项（送礼/商店/传送/换装等）或未知金色胶囊。
+                ++no_chat_entry_streak;
+                if ((now - last_unmatched_warn_t) >= 3.0) {
+                    last_unmatched_warn_t = now;
+                    detail::emit_warn(ctx, "仅检测到高风险功能屏蔽项且无聊天入口，拒绝盲点");
+                }
+                if (no_chat_entry_streak >= 2) {
+                    res.message = "连续 2 轮菜单无聊天入口（仅见功能屏蔽项），已安全停止";
+                    break;
+                }
             } else {
-                // 保底点击首项（prefer_gold_choice 时 DialogueDetector 已将金色胶囊排第一）。
-                const Point pt = (cfg.prefer_gold_choice && dhit.has_value() && !dhit->box.empty())
-                                     ? dhit->box.center()
-                                     : choice_ocr.front().box.center();
-                (void)ctx.touch->click(pt.x, pt.y);
-                if (in_chat_round) progressed_after_choice = true;
+                // 安全红线：无任何匹配安全项时严禁盲点首项或金色按钮，仅限频告警等待。
+                if ((now - last_unmatched_warn_t) >= 3.0) {
+                    last_unmatched_warn_t = now;
+                    detail::emit_warn(ctx, "未匹配到安全对话选项，跳过盲点并等待画面刷新");
+                }
             }
             ctx.clock->sleep_s(0.48);
             continue;

@@ -1001,7 +1001,8 @@ PETIT_TEST(NpcChatAndAutoNavigateStateMachines) {
     }};
     ScriptOcr cocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
         if (chat_step == 2 && roi.y >= 445 && roi.h <= 90) {
-            return {{"取消", {460, 480, 80, 32}, 0.99}};
+            return {{"取消", {460, 480, 80, 32}, 0.99},
+                    {"确认", {720, 480, 80, 32}, 0.99}};
         }
         if (roi == mapper.roi("dialogue_choice")) {
             if (chat_step == 0 || chat_step >= 3) {

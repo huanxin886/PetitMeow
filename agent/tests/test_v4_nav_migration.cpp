@@ -1197,7 +1197,8 @@ PETIT_TEST(M4NpcChatAnchorPreApproachAndZeroPii) {
         M4ScriptFrames mframes([&](int) { return (step == 2) ? modal_frame : dlg_frame; });
         M4ScriptOcr mocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
             if (step == 2 && roi.y >= 445 && roi.h <= 90) {
-                return {{"取消", {460, 480, 80, 32}, 0.99}};
+                return {{"取消", {460, 480, 80, 32}, 0.99},
+                        {"确认", {720, 480, 80, 32}, 0.99}};
             }
             if (roi == mapper.roi("dialogue_choice")) {
                 if (step == 0 || step >= 3) {

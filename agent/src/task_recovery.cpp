@@ -930,13 +930,16 @@ bool is_text_input_modal_open(const ImageView& frame_bgr, const CoordMapper& map
     if (frame_bgr.empty() || frame_bgr.channels() < 3) {
         return false;
     }
-    const double center_ratio = warm_white_ratio(frame_bgr, detail::map_720(mapper, 410.0, 220.0, 460.0, 210.0));
+    const double center_ratio =
+        warm_white_ratio(frame_bgr, mapper.map_roi({Anchor::Center, -230.0, -140.0, 460.0, 210.0}));
     if (center_ratio < 0.55) {
         return false;
     }
     // 排除整屏纯白/浅灰过场或合成高亮底图（真实弹窗周围存在深色遮罩或 3D 世界背景）。
-    const double tl_ratio = warm_white_ratio(frame_bgr, detail::map_720(mapper, 20.0, 20.0, 100.0, 100.0));
-    const double tr_ratio = warm_white_ratio(frame_bgr, detail::map_720(mapper, 1160.0, 20.0, 100.0, 100.0));
+    const double tl_ratio =
+        warm_white_ratio(frame_bgr, mapper.map_roi({Anchor::TopLeft, 20.0, 20.0, 100.0, 100.0}));
+    const double tr_ratio =
+        warm_white_ratio(frame_bgr, mapper.map_roi({Anchor::TopRight, -120.0, 20.0, 100.0, 100.0}));
     if (tl_ratio >= 0.85 && tr_ratio >= 0.85) {
         return false;
     }
