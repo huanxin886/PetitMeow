@@ -28,6 +28,16 @@ PetitMeow is an independent, open-source Android assistant built on [MaaFramewor
 - **Requirements**: Android 9+ (background virtual display requires Android 10+ with Shizuku or Root)
 - **Game Clients**: Official CN (`com.miHoYo.Planet`, default), with global switching for Bilibili (`com.miHoYo.Planet.bilibili`), Global (`com.HoYoverse.Planet`), or custom package names
 - **Recommended Baseline**: `1280×720` (240 DPI) or `1920×1080` (280 DPI), in-game `UI缩进 = 0`, Simplified Chinese UI
+- **Hardware Configuration Tiers**: Built-in live inspection across four tiers (Best Performance / Recommended / May Have Issues / Unusable) in **Settings -> Check Device Config**, with pre-start risk warnings (including resettable "Never prompt again"); see [Hardware Configuration Tiers](docs/en/user/manual.md#hardware-configuration-tiers--device-check)
+
+### Hardware Configuration Tiers
+
+| Tier | OS & ABI | CPU & RAM | Storage & Runtime | Expected Experience & Startup |
+| :--- | :--- | :--- | :--- | :--- |
+| **Best Performance** | Android 12+ (API ≥ 31), `arm64-v8a` / `x86_64` | ≥ 8 cores (cap ≥ 4), 12 GB+ nominal RAM (≥ 9.0 GiB kernel, ≥ 2.5 GiB free) | ≥ 6.0 GiB free storage; Shizuku / Root virtual display ready & full vision assets | Full virtual-display and multi-thread concurrency for smooth long runs; starts silently |
+| **Recommended** | Android 10+ (API ≥ 29), 64-bit ABI | 4–7 cores (dual-path parallel), 6–8 GB nominal RAM (≥ 5.0 GiB kernel, ≥ 1.0 GiB free) | ≥ 2.0 GiB free storage; Shizuku / Root available & full vision assets | Solid mainstream baseline with background virtual display and full recognition; starts silently |
+| **May Have Issues** | Android 9 (API 28, foreground-only) or degraded runtime | 2–3 cores (serial-only), ~4 GB RAM class or < 1.0 GiB free RAM | 0.5–2.0 GiB free storage, Accessibility foreground-only mode, missing privileged backend, or incomplete vision assets | Runnable, but prone to lag, foreground-only limits, or background eviction; prompts before start |
+| **Unusable** | Below Android 9, 32-bit-only ABI, or emulator missing 64-bit native libs | Single-core CPU, or < 2.5 GiB kernel total RAM (≤ 3 GB class) | < 512 MiB free storage, or corrupted resource pack initialization | Native load failures or frequent out-of-memory crashes expected; strong warning before start |
 
 ## Download & Installation
 
@@ -58,7 +68,7 @@ PetitMeow is an independent, open-source Android assistant built on [MaaFramewor
 - **Planet Blueprint Planning & Dry-Run Preview (Experimental / Read-Only)**: Ships blueprint pack management, 3-way diffing, protected KEEP zone validation, and zero-touch `dry_run` topological batch previews; automated live placement is currently blocked by the calibration gate and does not inject build touches.
 - **Multi-Backend Control, Preview & Live Calibration**: Supports Shizuku (recommended), Root, and Accessibility + MediaProjection; privileged modes unlock 720P / 1080P background virtual displays with dynamic foreground migration, built-in preview, and an overhauled vertical-scroll live calibration panel (51 point/ROI slots, per-slot reset, icon/overlay size preview, 1-frame 4-corner auto-calibration, and `.zip` backup import/export).
 - **Local MCP Server & Independent BYOK AI Assistant**: Both are disabled by default with zero mutual coupling. Local MCP exposes 62 tools and 6 read-only resources across three hot-toggleable permission tiers via a loopback `adb forward` stdio proxy and 256-bit Bearer token; the BYOK AI assistant uses your own OpenAI-compatible API key for approval-gated chat, scrubbed log diagnosis, and gift-code extraction.
-- **Safety Guards, Resource Quotas & Redacted Diagnostics**: RAII touch release on stop/error/exit, 300ms dual volume-key emergency stop, active default-on thermal throttling/cooldown and risk-popup circuit breaking, real CPU core quota caps and recognition precision switches in Settings, S0.5 unified 6-file redacted diagnostic bundle export (works even before any task starts), and dual default-off telemetry with a unified 6-category UID-masked diagnostic capture pack.
+- **Safety Guards, Resource Quotas & Redacted Diagnostics**: RAII touch release on stop/error/exit, 300ms dual volume-key emergency stop, active default-on thermal throttling/cooldown and risk-popup circuit breaking, in-app 4-tier device configuration check with resettable pre-start risk warnings, real CPU core quota caps (≤ 50%) and collapsible columnar recognition precision switches in Settings, S0.5 unified 6-file redacted diagnostic bundle export (works even before any task starts), and dual default-off telemetry with a unified 6-category UID-masked diagnostic capture pack.
 
 <details>
 <summary>View all 30 tasks & 8 presets</summary>

@@ -9,6 +9,7 @@ Welcome to PetitMeow! This is an offline, open-source Android automation client 
 ## Contents
 
 - [Quick Start](#quick-start)
+  - [Hardware Configuration Tiers & Device Check](#hardware-configuration-tiers--device-check)
 - [Main Interface & Task Queue](#main-interface--task-queue)
 - [Backends & Virtual Display](#backends--virtual-display)
 - [Daily Claims & Rewards](#daily-claims--rewards)
@@ -33,6 +34,23 @@ Welcome to PetitMeow! This is an offline, open-source Android automation client 
 - **Recommended Display Settings**:
   - Use the **`1280×720` (16:9 landscape, 240 DPI)** or **`1920×1080` (280 DPI) background virtual display** (ships dual 720P + 1080P resource layers), with dynamic migration between primary foreground display and virtual display.
   - Inside the game, open **Phone → Settings → Graphics (`画面`)** and set **`UI缩进` (UI Inset) to `0.0`**. Disable third-party color filters or heavy eye-care overlays that distort water/hue matching.
+
+### Hardware Configuration Tiers & Device Check
+
+PetitMeow includes a live 4-tier hardware and runtime evaluator following the strict precedence **`Unusable > May Have Issues > Best Performance > Recommended`**. Because Android's kernel `ActivityManager.MemoryInfo.totalMem` excludes modem/GPU carveout memory, RAM thresholds below are calibrated against actual kernel readings so healthy 4/6/8/12 GB devices are never misclassified:
+
+| Tier | Exact Qualification Criteria | Expected Runtime Behavior | Manual Start Behavior |
+| :--- | :--- | :--- | :--- |
+| **Best Performance** | Zero blocking and zero warning issues, plus all 7 flagship criteria: Android 12+ (`API ≥ 31`), 64-bit ABI (`arm64-v8a` / `x86_64` with native libs intact), `≥ 8` real CPU cores (`≤50%` thread cap `≥ 4`), kernel total RAM `≥ 9.0 GiB` (~`12 GB+` nominal) & free RAM `≥ 2.5 GiB`, free storage `≥ 6.0 GiB`, Shizuku/Root available, and all managed vision models installed | Background `720P`/`1080P` virtual display + 5-finger native multitouch + 4-thread parallel dual-model inference for smooth long runs | Starts silently (zero interruption) |
+| **Recommended** | Zero blocking and zero warning issues, below one or more flagship cutoffs (typical range: Android 10–11, `4–7` cores supporting parallel dual-model, `6–8 GB` nominal RAM i.e. `5.0–9.0 GiB` kernel, `≥ 1.0 GiB` free RAM, `≥ 2.0 GiB` free storage, Shizuku/Root available, and all models installed) | Mainstream reliable baseline with background virtual display, native multitouch, and complete local vision recognition | Starts silently (zero interruption) |
+| **May Have Issues** | No blocking hits, plus any 1 of: Android 9 (`API 28`, no virtual display), `2–3` CPU cores (1-thread serial cap), `2.5–5.0 GiB` kernel total RAM (~`4 GB` class), `< 1.0 GiB` free RAM or system low-memory state, `0.5–2.0 GiB` free storage, Accessibility foreground-only mode, unavailable Shizuku/Root backend, missing vision models, unpacking resource pack, or restricted OS metrics | Tasks can run, but expect stutter, slower serial vision, foreground-only restrictions, degraded touch, or background eviction | **Pre-start warning prompt** (optional "Never prompt again") |
+| **Unusable** | Any 1 blocking hit: below Android 9 (`API < 28`), 32-bit-only ABI, `x86_64` emulator missing native bridge `.so` libraries, single-core CPU, `< 2.5 GiB` kernel total RAM (`≤ 3 GB` class), `< 512 MiB` free storage, or corrupted/failed resource pack | Native libraries cannot load, assets fail to unpack, or OOM crashes occur rapidly on launch | **Strong pre-start warning** (still allows explicit override or "Never prompt again") |
+
+- **Live In-App Check**: Open **Settings → Performance & Thermal Guard → Check Device Config**. The row displays a live tier badge; tapping it opens a detail dialog with 7 measured hardware/environment metrics (OS API, ABI, real CPU cores & `≤50%` thread cap, total/free RAM, free storage, control backend status, managed vision model count), detected risk notes, the full 4-tier reference criteria, and a **Re-check** button.
+- **Pre-Start Risk Warning & "Never Prompt Again"**:
+  - Triggered only on manual UI starts (Main App uses a centered dialog; Floating Overlay uses an in-panel scrim card so system overlays never crash with `BadTokenException`) when the device evaluates to **May Have Issues** or **Unusable**. Unattended schedules and local MCP tool calls are naturally exempt.
+  - Checking **Never prompt again** and tapping **Start Anyway** persists the suppression locally only (**strictly excluded from portable backup export/import**). You can re-enable it anytime in **Check Device Config → Re-enable Warning**. Tapping **Cancel** never persists the checkbox.
+- **Collapsible Columnar "Per-Model Precision"**: **Settings → Performance & Thermal Guard → Per-Model Precision** starts collapsed with a live summary (`installed/total · switchable`, auto-expanding on Settings Search jumps). Expanding shows per-model cards with responsive columnar alignment, monospace model ID tags, and active precision badges across both narrow phones and wide screens.
 
 ### First-Time Launch Steps
 
@@ -302,7 +320,7 @@ For users who want in-app troubleshooting powered by their own OpenAI-compatible
 - **RAII `TouchGuard`**: Every press, move, and hold contact in the native agent is owned by `TouchGuard`. Normal exit, errors, timeouts, or emergency stop automatically release all active touches so inputs never stick.
 - **Dual Volume-Key Emergency Stop (`300ms`)**: With the accessibility helper enabled, pressing **Volume Up + Volume Down within `300ms`** while a task is running (`isBusy`) immediately calls `stop()`, releases all contacts, and shows a toast.
 - **Active Thermal & Risk-Popup Protection (Default On)**: `:core` enforces **`ThermalGuardPolicy`** (configurable in Settings, enabled by default: 3× frame throttling at `42°C`, pause/cooldown at `45°C` with `41.5°C` / `40.5°C` hysteresis recovery) and **`RiskPopupCircuitBreaker`** (immediately halts execution on `@@PETIT:RISK@@` signals such as remote-login kicks, CAPTCHAs, or account warnings).
-- **Hard `<=50%` CPU Core Cap & Per-Model Precision**: ORT threads are capped at `max(1, floor(realCores * 50%))` using physical CPU topology probing, with per-model `FP32` / `INT8` switching in Settings.
+- **Hard `<=50%` CPU Core Cap, Collapsible Per-Model Precision & Device Check**: ORT threads are capped at `max(1, floor(realCores * 50%))` using physical CPU topology probing, paired with a collapsible columnar per-model `FP32` / `INT8` list and a live 4-tier **Check Device Config** inspector with resettable pre-start risk warnings.
 - **Dual-Opt-In Anonymous Telemetry & 6-Category Masked Diagnostic Capture Pack (Both Strictly Off by Default)**: Powered by `sentry-android-core` with auto-init disabled (`isSendDefaultPii = false`, `isAttachViewHierarchy = false`, `traces_sample_rate = 0.0`). Both the master `telemetryEnabled` toggle and the secondary `telemetryAttachScreenshots` toggle **default to `false`**, each gated by its own consent dialog:
   - **Master `telemetryEnabled` only**: Uploads anonymized crash stacks, `TelemetryScrubber`-sanitized failure summaries, and scrubbed `run_metrics` (**zero screenshots by default**).
   - **Secondary `telemetryAttachScreenshots` explicitly enabled**: Enables the unified **6-category UID-masked runtime diagnostic capture pack** (masked in `.staging/` before atomic save, with sample count/bytes, one-tap ZIP export & clear in Settings, and at most **1 masked JPEG `<= 250 KiB`** per failure report).
