@@ -17,6 +17,8 @@
 
 namespace petit {
 
+class VirtualJoystick;
+
 namespace nav {
 class NavSession;
 } // namespace nav
@@ -273,12 +275,33 @@ struct AimCastOutcome {
     bool clamped = false;
     bool cancelled = false;
     bool cast_rejected = false;
+    bool invalid_knob_early_abort = false;
     bool competitor_aborted = false;
     bool stamina_exhausted = false;
     Point final_bobber{};
     Point final_fish{};
     Image last_frame;
 };
+
+struct CastBodyPreAlignOutcome {
+    bool aligned_pushed = false;
+    bool stepped_back_from_near_deadzone = false;
+    double fish_screen_deg = 0.0;
+    double heading_diff_deg = 0.0;
+    double push_duration_s = 0.0;
+    double new_body_heading_screen_deg = 0.0;
+};
+
+// 按下抛竿前强制身体朝向预对准门禁（#712）：
+// - 当 |θ_fish - ψ_body| > 45° 时先短推左摇杆 0.08–0.12s 转向面对鱼影，根治背身/侧身死锁干沙红叉；
+// - adjust_too_close_sector=true 且鱼影落在近距盲区（d < 145px，低于 d_min=173px）时，略退一步并回身面向鱼影。
+CastBodyPreAlignOutcome ensure_body_facing_fish_before_cast(
+    TaskContext& ctx,
+    VirtualJoystick& stick,
+    Point fish_xy,
+    double body_heading_screen_deg = 0.0,
+    bool mid_oblique_pitch = false,
+    bool adjust_too_close_sector = false);
 
 // 实心白圈正盖鱼身 (<=45px) 且 ONNX 实时确认实心命中 (solid>=85%) 时的有界遮挡豁免判定（<=3.0s 且 <=10 次漏检）。
 inline bool should_exempt_solid_occlusion(bool ai_used,

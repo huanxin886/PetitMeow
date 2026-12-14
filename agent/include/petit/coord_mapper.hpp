@@ -93,6 +93,9 @@ public:
     Rect map_roi(const RoiSpec& spec) const;
 
     Point point(std::string_view slot) const;
+    // 抛竿单指瞄准摇杆真实圆心（#712 196 点实测 720P=(1132,526) / 1080P=(1698,789)）：
+    // 用户自定义校准配置（cast_stick_center 或非遗留预设值的 cast_button）始终保持最高优先级。
+    Point cast_stick_center() const;
     // 仅当 vertical_scale() < 1.0 且槽位为底部锚定时围绕安全区底边缩放 y；16:9 / 超宽屏原样返回 point(slot)。
     Point bottom_anchored_point(std::string_view slot) const;
     Rect roi(std::string_view slot) const;
@@ -122,6 +125,8 @@ private:
 
     std::map<std::string, PointSpec, std::less<>> points_;
     std::map<std::string, RoiSpec, std::less<>> rois_;
+    bool custom_cast_stick_center_ = false;
+    bool custom_cast_button_ = false;
 };
 
 // 动作会话延迟几何稳定器：当首帧为全黑/近黑屏（如虚拟屏 blankIfVacant）时先保持安全基线，

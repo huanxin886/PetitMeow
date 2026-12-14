@@ -70,10 +70,11 @@ double sample_cast_button_gold_ring(const ImageView& frame_bgr,
     const Point cast_pt = mapper.point("cast_button");
     const TrigTables& trig = ring_trig();
 
-    // 实机 81_bite_hit/82_bite_hit 测得咬钩脉冲金环圆心位于 (1131.5, 526.0)，较待机 cast_button (1136,546)
-    // 左偏 4*s、上移 20*s，且外环随呼吸动画在 r=65..88*s 之间收缩/扩张（82_bite_hit 实测 r=65..76）；
-    // 同时兼容以 cast_button 为圆心的校准布局。
-    const std::array<std::pair<double, double>, 2> centers = {{
+    // 实机 81_bite_hit/82_bite_hit 测得咬钩脉冲金环圆心位于 (1131.5, 526.0)，与 #712 抛竿摇杆中心 (1132,526) 一致，
+    // 同时兼容待机 cast_button (1136,546) 及自定义校准布局。
+    const Point stick_pt = mapper.cast_stick_center();
+    const std::array<std::pair<double, double>, 3> centers = {{
+        {static_cast<double>(stick_pt.x), static_cast<double>(stick_pt.y)},
         {cast_pt.x - 4.0 * s, cast_pt.y - 20.0 * s},
         {static_cast<double>(cast_pt.x), static_cast<double>(cast_pt.y)},
     }};

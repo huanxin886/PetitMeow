@@ -413,6 +413,20 @@ public:
     // 纯 C++20 可分离 13x13 灰度顶帽滤波：从日落暖红沙滩中分离细红色瞄准环。
     static Image red_prominence_tophat_13x13(const ImageView& bgr);
 
+    // #712 t=0.30s 右下抛竿摇杆红球极速无效早停检测：
+    // 检测右下抛竿盘区域内鲜红小球像素 >= 400 * s²，比地面红叉淡入快 200-300ms 提前中止无效背海/朝陆起手。
+    struct CastKnobRedCheck {
+        bool is_red_invalid = false;
+        int red_pixels = 0;
+        double red_pixels_720 = 0.0;
+        double threshold_pixels = 0.0;
+        Point roi_center{};
+    };
+    static CastKnobRedCheck detect_cast_knob_red_invalid(
+        const ImageView& frame_bgr,
+        const CoordMapper& mapper,
+        std::optional<Point> knob_center_hint = std::nullopt);
+
 private:
     static Image make_whiteness_highpass(const ImageView& bgr);
     static BobberState classify_ring(const ImageView& bgr,

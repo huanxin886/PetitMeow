@@ -54,9 +54,13 @@ void CoordMapper::reset_defaults() {
     profile_ref_height_ = kDefaultRefHeight;
     points_.clear();
     rois_.clear();
+    custom_cast_stick_center_ = false;
+    custom_cast_button_ = false;
 
     // 默认点位：18 个共享契约 v0.2 点位（基于 2026-12-07 虚拟屏 1280x720 实机测绘）+ 内部别名 blocking_dismiss。
     points_["cast_button"] = {Anchor::BottomRight, -144.0, -174.0};      // (1136, 546) 手机端主工具/抛竿大圆钮 (1044,454,184,184)
+    // #712 196 点 720P/1080P 实测抛竿瞄准单指摇杆真实中心 (1132, 526) @ 720P / (1698, 789) @ 1080P。
+    points_["cast_stick_center"] = {Anchor::BottomRight, -148.0, -194.0};
     points_["eat_button"] = {Anchor::BottomRight, -115.0, -463.0};       // (1165, 257) 手机端快捷食物叉勺圆钮 (1118,210,94,94)
     points_["dialogue_continue"] = {Anchor::BottomCenter, 0.0, -100.0};  // (640, 620)
     points_["tool_wheel"] = {Anchor::BottomRight, -115.0, -360.0};       // (1165, 360) 手机端右侧工具切换圆钮 (1117,312,96,96)
@@ -405,7 +409,19 @@ Result<bool> CoordMapper::apply_profile_json(std::string_view json_text) {
             if (!anc.has_value()) {
                 return Result<bool>::failure("profile.points." + slot + " 未知 anchor: " + anc_v->as_string());
             }
-            candidate.points_[slot] = {*anc, dx_v->as_double() * norm, dy_v->as_double() * norm};
+            const PointSpec spec{*anc, dx_v->as_double() * norm, dy_v->as_double() * norm};
+            candidate.points_[slot] = spec;
+            if (slot == "cast_stick_center") {
+                candidate.custom_cast_stick_center_ = true;
+            } else if (slot == "cast_button") {
+                const bool is_legacy_preset =
+                    (spec.anchor == Anchor::BottomRight) &&
+                    (std::abs(spec.dx - (-144.0)) <= 1.5) &&
+                    (std::abs(spec.dy - (-174.0)) <= 1.5);
+                if (!is_legacy_preset) {
+                    candidate.custom_cast_button_ = true;
+                }
+            }
         }
     }
 
@@ -498,6 +514,16 @@ Point CoordMapper::point(std::string_view slot) const {
     return map_point(it->second);
 }
 
+Point CoordMapper::cast_stick_center() const {
+    if (custom_cast_stick_center_) {
+        return point("cast_stick_center");
+    }
+    if (custom_cast_button_) {
+        return point("cast_button");
+    }
+    return point("cast_stick_center");
+}
+
 Point CoordMapper::bottom_anchored_point(std::string_view slot) const {
     const auto it = points_.find(slot);
     if (it == points_.end()) {
@@ -556,6 +582,15 @@ bool CoordMapper::has_roi(std::string_view slot) const {
 }
 
 void CoordMapper::set_point_spec(std::string slot, PointSpec spec) {
+    if (slot == "cast_stick_center") {
+        custom_cast_stick_center_ = true;
+    } else if (slot == "cast_button") {
+        const bool is_legacy_preset =
+            (spec.anchor == Anchor::BottomRight) &&
+            (std::abs(spec.dx - (-144.0)) <= 1.5) &&
+            (std::abs(spec.dy - (-174.0)) <= 1.5);
+        custom_cast_button_ = !is_legacy_preset;
+    }
     points_.insert_or_assign(std::move(slot), spec);
 }
 

@@ -8,10 +8,21 @@
 
 #include "petit/cast_strategy.hpp"
 #include "petit/coord_mapper.hpp"
+#include "petit/exploration_vision.hpp"
+#include "petit/image.hpp"
 #include "petit/nav/pose_estimator.hpp"
 #include "petit/tasks.hpp"
+#include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
 #include "petit/virtual_joystick.hpp"
+#include "petit/water_vision.hpp"
+
+namespace petit::detail {
+using BobberDetectHookFn =
+    std::function<BobberHit(const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*)>;
+void set_bobber_detect_test_hook(BobberDetectHookFn hook);
+void reset_reticle_aim_calib_for_test(double kx, double ky, int n);
+} // namespace petit::detail
 
 namespace {
 
@@ -485,6 +496,388 @@ PETIT_TEST(run_symmetric_yaw_calibration_drives_const_speed_and_publishes_global
     // 验证标定过程第一段确实严格遵守物理速度 <= 650 px/s。
     const auto first_seg = analyze_first_camera_segment(backend.events);
     EXPECT_TRUE(first_seg.phys_speed_px_s <= petit::kCameraHardMaxPhysSpeedPxS + 5.0);
+}
+
+class LambdaFrameSource final : public petit::IFrameSource {
+public:
+    explicit LambdaFrameSource(std::function<petit::Image(int)> fn) : fn_(std::move(fn)) {}
+    petit::Result<petit::Image> capture() override {
+        return petit::Result<petit::Image>::success(fn_(idx_++));
+    }
+private:
+    std::function<petit::Image(int)> fn_;
+    int idx_ = 0;
+};
+
+void draw_filled_circle_bgr(petit::Image& img, int cx, int cy, int r,
+                            std::uint8_t b, std::uint8_t g, std::uint8_t rv) {
+    const int r2 = r * r;
+    for (int dy = -r; dy <= r; ++dy) {
+        const int y = cy + dy;
+        if (y < 0 || y >= img.height()) continue;
+        for (int dx = -r; dx <= r; ++dx) {
+            if (dx * dx + dy * dy > r2) continue;
+            const int x = cx + dx;
+            if (x < 0 || x >= img.width()) continue;
+            img.set_bgr(x, y, b, g, rv);
+        }
+    }
+}
+
+PETIT_TEST(cast_sector_dpi_inverse_map_and_custom_center_priority) {
+    // 1. 720P@240dpi vs 1080P@280dpi 逆映射增益 K_inv = 0.58 * (dpi/240) / (H/720)。
+    const double k_inv_720 = petit::reticle_inv_gain_720(720, 240);
+    const double k_inv_1080 = petit::reticle_inv_gain_720(1080, 280);
+    EXPECT_NEAR(k_inv_720, 0.58, 0.002);
+    EXPECT_NEAR(k_inv_1080, 0.4511, 0.005);
+    EXPECT_TRUE(k_inv_720 > k_inv_1080 * 1.25);
+
+    // 2. 摇杆默认中心 (1132, 526)@720P / (1698, 789)@1080P；用户自定义校准始终最高优先。
+    petit::CoordMapper m720(1280, 720);
+    EXPECT_EQ(m720.cast_stick_center(), (petit::Point{1132, 526}));
+    petit::CoordMapper m1080(1920, 1080);
+    EXPECT_EQ(m1080.cast_stick_center(), (petit::Point{1698, 789}));
+
+    // 加载遗留 default_anchors (-144, -174) 时 cast_stick_center 仍保持 #712 实测 (1132, 526)。
+    EXPECT_TRUE(m720.apply_profile_json(
+        R"({"points":{"cast_button":{"anchor":"bottom_right","dx":-144,"dy":-174}}})").ok());
+    EXPECT_EQ(m720.cast_stick_center(), (petit::Point{1132, 526}));
+
+    // 用户自定义 cast_button 或 cast_stick_center 校准立即可覆盖默认值。
+    EXPECT_TRUE(m720.apply_profile_json(
+        R"({"points":{"cast_button":{"anchor":"bottom_right","dx":-160,"dy":-210}}})").ok());
+    EXPECT_EQ(m720.cast_stick_center(), (petit::Point{1120, 510}));
+    EXPECT_TRUE(m720.apply_profile_json(
+        R"({"points":{"cast_stick_center":{"anchor":"bottom_right","dx":-152,"dy":-200}}})").ok());
+    EXPECT_EQ(m720.cast_stick_center(), (petit::Point{1128, 520}));
+
+    // 3. 扇区边界 [173, 510]、±55° 与中斜俯视 0.86 Y 压缩校验。
+    const auto in_sec = petit::assess_cast_sector_and_facing(60.0, -300.0, 0.0, false);
+    EXPECT_TRUE(in_sec.in_distance_band);
+    EXPECT_TRUE(in_sec.in_body_sector);
+    EXPECT_FALSE(in_sec.needs_body_pre_align);
+
+    const auto oblique = petit::assess_cast_sector_and_facing(0.0, -258.0, 0.0, true);
+    EXPECT_NEAR(oblique.dist_720, 258.0 / petit::kReticleMidObliqueYScale, 1e-6); // 300px
+
+    const auto too_close = petit::assess_cast_sector_and_facing(0.0, -140.0, 0.0, false);
+    EXPECT_FALSE(too_close.in_distance_band);
+    const auto too_far = petit::assess_cast_sector_and_facing(0.0, -540.0, 0.0, false);
+    EXPECT_FALSE(too_far.in_distance_band);
+}
+
+PETIT_TEST(cast_anti_windup_strictly_caps_radius_at_95_percent_rmax) {
+    constexpr double kLimit = petit::kCastStickAntiWindupRadius720; // 0.95 * 120 = 114.0
+    EXPECT_NEAR(kLimit, 114.0, 1e-6);
+
+    // 连续大误差拉推绝不允许越过 0.95 * R_max（彻底杜绝 Delta-Drag 撞墙零点漂移）。
+    double sx = 0.0;
+    double sy = 0.0;
+    const double k_inv_720 = petit::reticle_inv_gain_720(720, 240);
+    for (int step = 0; step < 12; ++step) {
+        const auto st = petit::compute_reticle_anti_windup_step(
+            sx, sy, +420.0, -310.0, k_inv_720, k_inv_720, 24.0, kLimit);
+        EXPECT_TRUE(st.radius_720 <= kLimit + 1e-6);
+        EXPECT_TRUE(std::hypot(st.next_sx, st.next_sy) <= kLimit + 1e-6);
+        EXPECT_TRUE(std::abs(st.delta_sx) <= 24.0 + 1e-6);
+        EXPECT_TRUE(std::abs(st.delta_sy) <= 24.0 + 1e-6);
+        sx = st.next_sx;
+        sy = st.next_sy;
+    }
+    // 终态贴近边界但严格 <= 114.0，且再向外推不会累积越界量。
+    EXPECT_NEAR(std::hypot(sx, sy), kLimit, 0.5);
+    const auto sat = petit::compute_reticle_anti_windup_step(
+        sx, sy, +300.0, -300.0, k_inv_720, k_inv_720, 24.0, kLimit);
+    EXPECT_TRUE(sat.saturated);
+    EXPECT_TRUE(sat.radius_720 <= kLimit + 1e-6);
+}
+
+PETIT_TEST(pre_cast_body_heading_alignment_gate_45_deg) {
+    // 1. |θ_fish - ψ_body| = 15° <= 45°：不触发多余左摇杆移动。
+    {
+        FakeClock clock;
+        RecordingTouchBackend backend;
+        backend.clock = &clock;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.mapper = &mapper;
+
+        // 角色位于 (640, 420)，鱼影在正前方略右 (700, 200) -> θ_fish ≈ +15.3°。
+        const auto out = petit::ensure_body_facing_fish_before_cast(ctx, stick, {700, 200}, 0.0, false);
+        EXPECT_FALSE(out.aligned_pushed);
+        EXPECT_TRUE(backend.events.empty());
+    }
+
+    // 2. |θ_fish - ψ_body| = 110° > 45°（背/侧对鱼影）：强制短推左摇杆 0.08–0.12s 转向面对鱼影。
+    {
+        FakeClock clock;
+        RecordingTouchBackend backend;
+        backend.clock = &clock;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.mapper = &mapper;
+
+        // 身体面朝左侧 (-90°)，鱼影在正前方 (+20°) -> |Δθ| ≈ 110° > 45°。
+        const auto out = petit::ensure_body_facing_fish_before_cast(ctx, stick, {720, 200}, -90.0, false);
+        EXPECT_TRUE(out.aligned_pushed);
+        EXPECT_TRUE(out.push_duration_s >= 0.08 - 1e-6);
+        EXPECT_TRUE(out.push_duration_s <= 0.12 + 1e-6);
+        EXPECT_TRUE(std::abs(out.heading_diff_deg) > 45.0);
+        EXPECT_EQ(guard.active_count(), 0);
+
+        bool saw_c0_down = false;
+        bool saw_c0_up = false;
+        for (const auto& ev : backend.events) {
+            if (ev.contact == 0 && ev.op == "down") saw_c0_down = true;
+            if (ev.contact == 0 && ev.op == "up") saw_c0_up = true;
+        }
+        EXPECT_TRUE(saw_c0_down);
+        EXPECT_TRUE(saw_c0_up);
+    }
+}
+
+PETIT_TEST(cast_knob_red_ball_early_abort_and_260ms_hold_gate) {
+    // 1. 720P & 1080P 合成正反例：鲜红小球 >= 400*s² 命中，暖沙/金环/海蓝/灰盘 0 误报。
+    for (const auto& [w, h] : std::vector<std::pair<int, int>>{{1280, 720}, {1920, 1080}}) {
+        petit::CoordMapper mapper(w, h);
+        const double s = mapper.scale();
+        const petit::Point c = mapper.cast_stick_center();
+
+        // 正例：右下抛竿摇杆鲜红小球 (r = 28*s -> 面积 ~2460*s² >= 400*s²)。
+        petit::Image pos_img(w, h, 3);
+        pos_img.fill_bgr(175, 115, 25); // 蔚蓝海面背景
+        draw_filled_circle_bgr(pos_img, c.x, c.y, static_cast<int>(std::lround(28.0 * s)), 28, 32, 232);
+        const auto pos_chk = petit::BobberDetector::detect_cast_knob_red_invalid(pos_img.view(), mapper);
+        EXPECT_TRUE(pos_chk.is_red_invalid);
+        EXPECT_TRUE(pos_chk.red_pixels_720 >= 1500.0);
+
+        // 反例 A：暖沙滩 + 灰白摇杆底盘 + 金黄咬钩环。
+        petit::Image neg_sand(w, h, 3);
+        neg_sand.fill_bgr(155, 190, 215); // 暖沙滩
+        draw_filled_circle_bgr(neg_sand, c.x, c.y, static_cast<int>(std::lround(60.0 * s)), 210, 215, 220);
+        draw_filled_circle_bgr(neg_sand, c.x, c.y, static_cast<int>(std::lround(30.0 * s)), 70, 200, 245); // 金黄
+        const auto neg_chk = petit::BobberDetector::detect_cast_knob_red_invalid(neg_sand.view(), mapper);
+        EXPECT_FALSE(neg_chk.is_red_invalid);
+        EXPECT_EQ(neg_chk.red_pixels, 0);
+    }
+
+    // 2. 端到端 aim_and_cast_reticle_guarded：
+    //    - 即使传入 fallback_hold_s=0.15s，也严格等待 >= 260ms 再发首次 move；
+    //    - t=0.30s 右下红球出现时立即极速早停返回 invalid_knob_early_abort=true（远快于地面红叉 1.2s 等待）。
+    {
+        FakeClock clock;
+        RecordingTouchBackend backend;
+        backend.clock = &clock;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VisionBundle vb;
+        petit::Image miss_tpl(24, 30, 3);
+        miss_tpl.fill_bgr(120, 80, 20);
+        miss_tpl.fill_rect_bgr({8, 6, 8, 18}, 245, 245, 245);
+        vb.bobber.set_templates({}, miss_tpl);
+
+        const petit::Point c = mapper.cast_stick_center();
+        const double t_start = clock.now_s();
+        LambdaFrameSource frames([&](int) {
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(165, 195, 210);
+            if ((clock.now_s() - t_start) >= 0.28) {
+                draw_filled_circle_bgr(img, c.x, c.y, 28, 25, 30, 235);
+            }
+            return img;
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, {640, 260}, /*fallback_hold_s=*/0.15, /*timeout_s=*/4.0,
+            /*strict_hit=*/true, /*cancel_down=*/true);
+        EXPECT_TRUE(ar.invalid_knob_early_abort);
+        EXPECT_TRUE(ar.cast_rejected);
+        EXPECT_TRUE(ar.cancelled);
+        EXPECT_FALSE(ar.cast_released);
+        EXPECT_EQ(ar.status, petit::AimCastStatus::CastRejected);
+        EXPECT_EQ(guard.active_count(), 0);
+
+        double down_t = -1.0;
+        double first_move_t = -1.0;
+        for (const auto& ev : backend.events) {
+            if (ev.contact == 0 && ev.op == "down" && down_t < 0.0) {
+                down_t = ev.ts;
+                EXPECT_EQ(ev.x, 1132);
+                EXPECT_EQ(ev.y, 526);
+            }
+            if (ev.contact == 0 && ev.op == "move" && first_move_t < 0.0) {
+                first_move_t = ev.ts;
+            }
+        }
+        EXPECT_TRUE(down_t > 0.0);
+        EXPECT_TRUE(first_move_t > 0.0);
+        // 严格越过 Unity 250ms 长按门槛（>= 260ms），且早停远快于旧 1.2s 红圈等待。
+        EXPECT_TRUE((first_move_t - down_t) >= petit::kCastHoldBeforeDragS - 1e-6);
+        EXPECT_TRUE((first_move_t - down_t) <= 0.45);
+    }
+}
+
+PETIT_TEST(v034_classic_720p_and_1080p_dpi_single_shot_anti_windup_and_deadzone) {
+    // 1. V034Classic 在 720P@240dpi vs 1080P@280dpi 下端到端核验：
+    //    - 自动按 DPI 计算逆增益 K_inv (720P=0.58 vs 1080P=0.451)，1080P 归一化手指位移严格按 DPI 缩放防过冲；
+    //    - 真实中心 (1132,526) / (1698,789)、>=260ms 静止等待、Anti-Windup <= 0.95*R_max、残差收敛并松手 HitCast。
+    struct HookGuard {
+        ~HookGuard() { petit::detail::set_bobber_detect_test_hook({}); }
+    } hook_guard;
+
+    double first_step_norm_720 = 0.0;
+    double first_step_norm_1080 = 0.0;
+    struct ResCase {
+        int w;
+        int h;
+        const char* dpi_env;
+        int exp_cx;
+        int exp_cy;
+        double* out_first_step_720;
+    };
+    const ResCase cases[] = {
+        {1280, 720, "240", 1132, 526, &first_step_norm_720},
+        {1920, 1080, "280", 1698, 789, &first_step_norm_1080},
+    };
+
+    for (const auto& c : cases) {
+        ScopedEnvVar env("PETIT_DISPLAY_DPI", c.dpi_env);
+        petit::detail::reset_reticle_aim_calib_for_test(0.0, 0.0, 0); // 恢复自动 DPI 增益
+
+        FakeClock clock;
+        RecordingTouchBackend backend;
+        backend.clock = &clock;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(c.w, c.h);
+        const double s = mapper.scale();
+        petit::VisionBundle vb;
+        petit::Image miss_tpl(24, 30, 3);
+        miss_tpl.fill_bgr(120, 80, 20);
+        miss_tpl.fill_rect_bgr({8, 6, 8, 18}, 245, 245, 245);
+        vb.bobber.set_templates({}, miss_tpl);
+
+        const petit::Point fish_pt{
+            static_cast<int>(std::lround(800.0 * s)),
+            static_cast<int>(std::lround(320.0 * s)),
+        };
+        const petit::Point bob_start{
+            static_cast<int>(std::lround(640.0 * s)),
+            static_cast<int>(std::lround(320.0 * s)),
+        };
+
+        int frame_idx = 0;
+        petit::detail::set_bobber_detect_test_hook(
+            [&](const petit::ImageView&, const petit::CoordMapper&, std::optional<petit::Point>,
+                const petit::ReticleClassifierAI*) {
+                petit::BobberHit bh{};
+                bh.scale = 1.0;
+                bh.ai_used = true;
+                if (frame_idx == 1) {
+                    // 首帧远距 Miss (160px@720) -> 触发 V034Classic DPI 单次直达。
+                    bh.state = petit::BobberState::Miss;
+                    bh.center = bob_start;
+                    bh.ai_label = petit::ReticleClass::Miss;
+                    bh.ai_confidence = 0.92;
+                    bh.ai_probs = {0.02, 0.04, 0.92, 0.02};
+                } else {
+                    // 随后落在鱼心 -> 立即确认实线 HitCast。
+                    bh.state = petit::BobberState::Hit;
+                    bh.center = fish_pt;
+                    bh.ai_label = petit::ReticleClass::Solid;
+                    bh.ai_confidence = 0.96;
+                    bh.ai_probs = {0.01, 0.96, 0.02, 0.01};
+                }
+                return bh;
+            });
+
+        LambdaFrameSource frames([&](int) {
+            ++frame_idx;
+            petit::Image img(c.w, c.h, 3);
+            img.fill_bgr(185, 120, 25);
+            return img;
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        const auto ar = petit::aim_and_cast_reticle_guarded(
+            ctx, fish_pt, /*fallback_hold_s=*/0.20, /*timeout_s=*/3.0,
+            /*strict_hit=*/true, /*cancel_down=*/true,
+            petit::OceanSide::None, false, {}, {}, std::nullopt,
+            petit::CastStrategy::V034Classic);
+        EXPECT_TRUE(ar.hit_fish);
+        EXPECT_TRUE(ar.cast_released);
+        EXPECT_EQ(ar.status, petit::AimCastStatus::HitCast);
+        EXPECT_EQ(guard.active_count(), 0);
+
+        double down_t = -1.0;
+        double move_t = -1.0;
+        bool saw_move = false;
+        for (const auto& ev : backend.events) {
+            if (ev.contact == 0 && ev.op == "down" && down_t < 0.0) {
+                down_t = ev.ts;
+                EXPECT_EQ(ev.x, c.exp_cx);
+                EXPECT_EQ(ev.y, c.exp_cy);
+            }
+            if (ev.contact == 0 && ev.op == "move") {
+                const double r_720 = std::hypot(static_cast<double>(ev.x - c.exp_cx),
+                                                static_cast<double>(ev.y - c.exp_cy)) / s;
+                EXPECT_TRUE(r_720 <= petit::kCastStickAntiWindupRadius720 + 1.0);
+                if (!saw_move) {
+                    saw_move = true;
+                    move_t = ev.ts;
+                    *c.out_first_step_720 = static_cast<double>(ev.x - c.exp_cx) / s;
+                }
+            }
+        }
+        EXPECT_TRUE(saw_move);
+        EXPECT_TRUE((move_t - down_t) >= petit::kCastHoldBeforeDragS - 1e-6);
+    }
+
+    // 720P@240dpi (0.85 * 0.58 * 160 ≈ 78.9) vs 1080P@280dpi (0.85 * 0.451 * 160 ≈ 61.3)
+    EXPECT_NEAR(first_step_norm_720, 78.9, 2.5);
+    EXPECT_NEAR(first_step_norm_1080, 61.3, 2.5);
+    EXPECT_TRUE(first_step_norm_720 > first_step_norm_1080 * 1.24);
+
+    // 2. 近距盲区（d < 145px < d_min=173px）自动略退一步并回身面向鱼影。
+    {
+        FakeClock clock;
+        RecordingTouchBackend backend;
+        backend.clock = &clock;
+        petit::TouchGuard guard(backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick stick(guard, mapper, clock);
+        petit::TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &guard;
+        ctx.mapper = &mapper;
+
+        // 鱼在脚边正前方 100px (< 145px)：触发略退一步 + 回身面向鱼影。
+        const auto pa = petit::ensure_body_facing_fish_before_cast(
+            ctx, stick, {640, 320}, 0.0, false, /*adjust_too_close_sector=*/true);
+        EXPECT_TRUE(pa.stepped_back_from_near_deadzone);
+        EXPECT_TRUE(pa.aligned_pushed);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
 }
 
 } // namespace

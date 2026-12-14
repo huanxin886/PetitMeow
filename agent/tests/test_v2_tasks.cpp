@@ -1214,19 +1214,21 @@ PETIT_TEST(YellowCatchHoldTimingAndSingleFingerAimCancel) {
         EXPECT_FALSE(ar.cast_released);
         EXPECT_EQ(guard.active_count(), 0);
 
+        // 2. 单指浮标瞄准与下滑取消：在 Accessibility 单指模式下仅用 contact 0，
+        // 按 #712 实测抛竿摇杆中心 (1132,526) 起手、Anti-Windup 半径 <= 114px，取消滑至 (1132,641) 等 0.20s 松手。
         bool saw_cancel_pos = false;
         double cancel_move_t = -1.0;
         double up_t = -1.0;
         for (std::size_t i = 0; i < tb.evs.size(); ++i) {
             const auto& e = tb.evs[i];
             EXPECT_EQ(e.c, 0);
-            if (e.op == "move" && e.x == 1136 && e.y == 661) {
+            if (e.op == "move" && e.x == 1132 && e.y == 641) {
                 saw_cancel_pos = true;
                 cancel_move_t = e.t;
             } else if (e.op == "move" && !saw_cancel_pos) {
-                // 取消前的瞄准移动（排除取消中点）须留在 <= 85px 安全半径内。
-                if (i + 2 < tb.evs.size() && !(tb.evs[i + 1].x == 1136 && tb.evs[i + 1].y == 661)) {
-                    EXPECT_TRUE(std::hypot(e.x - 1136, e.y - 546) <= 86.0);
+                // 取消前的瞄准移动（排除取消中点）须留在 <= 0.95*R_max (114px) Anti-Windup 安全半径内。
+                if (i + 2 < tb.evs.size() && !(tb.evs[i + 1].x == 1132 && tb.evs[i + 1].y == 641)) {
+                    EXPECT_TRUE(std::hypot(e.x - 1132, e.y - 526) <= petit::kCastStickAntiWindupRadius720 + 1.0);
                 }
             } else if (e.op == "up") {
                 up_t = e.t;
@@ -3315,9 +3317,9 @@ PETIT_TEST(V034ClassicPreservesP0RedReticleAnd1080pScale) {
     EXPECT_FALSE(res.cast_released);
     EXPECT_EQ(res.status, petit::AimCastStatus::CastRejected);
     EXPECT_FALSE(tb.downs.empty());
-    // 1080p (1.5x) 抛竿键坐标对齐 (1136*1.5=1704, 546*1.5=819)
-    EXPECT_NEAR(tb.downs.front().x, static_cast<int>(std::lround(1136.0 * 1.5)), 2.0);
-    EXPECT_NEAR(tb.downs.front().y, static_cast<int>(std::lround(546.0 * 1.5)), 2.0);
+    // 1080p (1.5x) 抛竿摇杆真实圆心对齐 #712 实测 (1132*1.5=1698, 526*1.5=789)
+    EXPECT_NEAR(tb.downs.front().x, static_cast<int>(std::lround(1132.0 * 1.5)), 2.0);
+    EXPECT_NEAR(tb.downs.front().y, static_cast<int>(std::lround(526.0 * 1.5)), 2.0);
     EXPECT_FALSE(tb.moves.empty());
     EXPECT_TRUE(tb.moves.back().y > tb.downs.front().y + 120);
     EXPECT_EQ(guard.active_count(), 0);
@@ -3473,8 +3475,8 @@ PETIT_TEST(CenterRecheckVerifiesLiveFishAndRelocatesWithoutReleasing) {
         EXPECT_TRUE(res.cast_released);
         EXPECT_EQ(res.status, petit::AimCastStatus::HitCast);
         EXPECT_EQ(tb.moves.size(), std::size_t{1});
-        EXPECT_EQ(tb.moves.front().x, mapper.point("cast_button").x + 12);
-        EXPECT_EQ(tb.moves.front().y, mapper.point("cast_button").y);
+        EXPECT_EQ(tb.moves.front().x, mapper.cast_stick_center().x + 12);
+        EXPECT_EQ(tb.moves.front().y, mapper.cast_stick_center().y);
         EXPECT_EQ(guard.active_count(), 0);
     }
 }
@@ -3574,7 +3576,7 @@ PETIT_TEST(FlickCastRayCircleClippingPreservesDirectionAndCalibrationGuard) {
 
         // 首段甩指一步跨出 ~37dp（远超 deadbeat 24dp 步长限制）
         EXPECT_FALSE(tb.moves.empty());
-        EXPECT_NEAR(tb.moves.front().x - mapper.point("cast_button").x, 37.0, 1.0);
+        EXPECT_NEAR(tb.moves.front().x - mapper.cast_stick_center().x, 37.0, 1.0);
         // 核验 120ms 稳定等待与 65ms 移动采样等待真实发生
         bool saw_120ms = false;
         bool saw_65ms = false;
@@ -3648,7 +3650,7 @@ PETIT_TEST(FlickCastCalibratedFullCycleDisablesLeadAndConfirmsHit) {
     EXPECT_TRUE(res.cast_released);
     EXPECT_EQ(res.status, petit::AimCastStatus::HitCast);
     EXPECT_EQ(tb.moves.size(), std::size_t{1});
-    EXPECT_EQ(tb.moves.front().x, mapper.point("cast_button").x + 50); // 125 / 2.5 * 1.0 = 50dp，关闭提前量
+    EXPECT_EQ(tb.moves.front().x, mapper.cast_stick_center().x + 50); // 125 / 2.5 * 1.0 = 50dp，关闭提前量
     const auto [kx_after, ky_after, n_after] = petit::detail::get_reticle_aim_calib_for_test();
     (void)ky_after;
     EXPECT_TRUE(n_after >= 4); // 合法误差内允许更新增益样本计数

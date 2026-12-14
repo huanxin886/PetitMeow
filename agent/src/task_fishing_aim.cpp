@@ -11,6 +11,7 @@
 
 #include "petit/fish_tracker.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
 
 namespace petit {
@@ -18,12 +19,32 @@ namespace petit {
 namespace {
 
 struct ReticleAimCalib {
-    double kx = 2.5; // 圈像素 / 手指像素，720p 基准
-    double ky = 2.5;
+    double kx = 1.0 / kReticleBaseInvGain720; // 圈像素 / 手指像素，720p 基准（DPI 补偿默认 720P≈1.72, 1080P≈2.22）
+    double ky = 1.0 / kReticleBaseInvGain720;
     double sxx = 0.0; // 滚动最小二乘累加项，保留用于长会话复核
     double sxy = 0.0;
     double syy = 0.0;
     int n = 0;
+    int init_frame_h = 0;
+    int init_dpi = 0;
+    bool explicit_test_override = false;
+
+    void ensure_dpi_default(int frame_h, int eff_dpi) {
+        if (explicit_test_override) {
+            return;
+        }
+        if (init_frame_h != frame_h || init_dpi != eff_dpi) {
+            const double g = reticle_radial_gain_720(frame_h, eff_dpi);
+            kx = g;
+            ky = g;
+            sxx = 0.0;
+            sxy = 0.0;
+            syy = 0.0;
+            n = 0;
+            init_frame_h = frame_h;
+            init_dpi = eff_dpi;
+        }
+    }
 
     void observe(double sent_720, double observed_720, double& gain) {
         // 小位移信噪比不足，反向位移通常来自丢圈跳变或另一目标，不能用来改模型。
@@ -43,14 +64,15 @@ struct ReticleAimCalib {
     }
 };
 
-// 必须跨抛竿/跨任务调用保留：首投测出的响应比如果随函数栈销毁，下一次仍会重复 2.5 倍的错误猜测。
+// 必须跨抛竿/跨任务调用保留：首投测出的响应比如果随函数栈销毁，下一次仍会重复初始估计偏差。
 ReticleAimCalib g_reticle_aim_calib;
 
 using BobberDetectHookFn =
     std::function<BobberHit(const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*)>;
 BobberDetectHookFn g_bobber_detect_test_hook;
 
-constexpr double kReticleMaxStickRadius720 = 85.0;
+// #712 Anti-Windup 安全工作半径：0.95 * R_max (120px@720) = 114px@720，严禁超拉撞墙触发零点回拉漂移。
+constexpr double kReticleMaxStickRadius720 = kCastStickAntiWindupRadius720;
 
 } // namespace
 
@@ -62,9 +84,16 @@ void set_bobber_detect_test_hook(BobberDetectHookFn hook) {
 
 void reset_reticle_aim_calib_for_test(double kx, double ky, int n) {
     g_reticle_aim_calib = ReticleAimCalib{};
-    g_reticle_aim_calib.kx = kx;
-    g_reticle_aim_calib.ky = ky;
-    g_reticle_aim_calib.n = n;
+    if (kx > 0.0 && ky > 0.0) {
+        g_reticle_aim_calib.kx = kx;
+        g_reticle_aim_calib.ky = ky;
+        g_reticle_aim_calib.n = n;
+        g_reticle_aim_calib.explicit_test_override = true;
+    } else {
+        g_reticle_aim_calib.explicit_test_override = false;
+        g_reticle_aim_calib.init_frame_h = 0;
+        g_reticle_aim_calib.init_dpi = 0;
+    }
 }
 
 std::tuple<double, double, int> get_reticle_aim_calib_for_test() {
@@ -459,6 +488,68 @@ AimLocalCropMatchResult detect_aim_fish_coarse_to_fine(
     return res;
 }
 
+CastBodyPreAlignOutcome ensure_body_facing_fish_before_cast(
+    TaskContext& ctx,
+    VirtualJoystick& stick,
+    Point fish_xy,
+    double body_heading_screen_deg,
+    bool mid_oblique_pitch,
+    bool adjust_too_close_sector) {
+    CastBodyPreAlignOutcome out{};
+    out.new_body_heading_screen_deg = body_heading_screen_deg;
+    if (!ctx.mapper || !ctx.clock || ctx.should_stop()) {
+        return out;
+    }
+    const double s = std::max(0.25, ctx.mapper->scale());
+    const Rect safe = ctx.mapper->safe_rect();
+    const double player_x = static_cast<double>(safe.x) + static_cast<double>(safe.w) * 0.5;
+    const double player_y = static_cast<double>(safe.y) + 420.0 * s;
+    const double dx_720 = (static_cast<double>(fish_xy.x) - player_x) / s;
+    const double dy_720 = (static_cast<double>(fish_xy.y) - player_y) / s;
+
+    const ReticleSectorAssessment assess =
+        assess_cast_sector_and_facing(dx_720, dy_720, body_heading_screen_deg, mid_oblique_pitch);
+    out.fish_screen_deg = assess.fish_screen_deg;
+    out.heading_diff_deg = assess.heading_diff_deg;
+    const bool need_step_back =
+        adjust_too_close_sector && (assess.dist_720 > 12.0) && (assess.dist_720 < (kReticleMinDist720 - 28.0));
+    if (!assess.needs_body_pre_align && !need_step_back) {
+        return out;
+    }
+
+    if (stick.is_camera_held()) {
+        stick.release_camera(TouchReleaseReason::Interact);
+    }
+    if (need_step_back) {
+        const double back_angle = assess.pre_align_stick_angle_rad + VirtualJoystick::kPi;
+        if (stick.step_move(back_angle, 0.85, 0.10, /*release_after=*/true)) {
+            out.stepped_back_from_near_deadzone = true;
+            if (!ctx.should_stop()) {
+                ctx.clock->sleep_s(0.04);
+            }
+        }
+    }
+    if (ctx.should_stop()) {
+        return out;
+    }
+    const double push_s = need_step_back
+                              ? 0.09
+                              : std::clamp(assess.pre_align_push_s, kCastPreAlignMinPushS, kCastPreAlignMaxPushS);
+    if (stick.step_move(assess.pre_align_stick_angle_rad, 0.85, push_s, /*release_after=*/true)) {
+        out.aligned_pushed = true;
+        out.push_duration_s = push_s;
+        out.new_body_heading_screen_deg = assess.fish_screen_deg;
+        if (!ctx.should_stop()) {
+            ctx.clock->sleep_s(0.05);
+        }
+        detail::emit_info(ctx, std::string(need_step_back ? "鱼影落入近距盲区（d=" : "按下抛竿前身体偏角 ") +
+                                   std::to_string(static_cast<int>(std::lround(need_step_back ? assess.dist_720 : assess.heading_diff_deg))) +
+                                   (need_step_back ? "px < 145px），略退一步并回身面向鱼影" : "° 超出 ±45° 门禁，短推左摇杆 ") +
+                                   (need_step_back ? std::string{} : (std::to_string(static_cast<int>(std::lround(push_s * 1000.0))) + "ms 转向面对鱼影")));
+    }
+    return out;
+}
+
 AimCastOutcome aim_and_cast_reticle_guarded(
     TaskContext& ctx,
     Point target_xy,
@@ -481,10 +572,12 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     (void)coast_side;
 
     const CastStrategyProfile prof = resolve_cast_strategy_profile(cast_strategy);
-    const Point cast_pt = ctx.mapper->point("cast_button");
+    const Point cast_pt = ctx.mapper->cast_stick_center();
     const double s = std::max(0.25, ctx.mapper->scale());
     const int frame_w = std::max(1, ctx.mapper->frame_width());
     const int frame_h = std::max(1, ctx.mapper->frame_height());
+    const int eff_dpi = resolve_display_dpi(frame_h);
+    g_reticle_aim_calib.ensure_dpi_default(frame_h, eff_dpi);
     const Rect safe = ctx.mapper->safe_rect();
     const int safe_x0 = std::clamp(safe.x, 0, frame_w - 1);
     const int safe_y0 = std::clamp(safe.y, 0, frame_h - 1);
@@ -532,9 +625,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         return res;
     }
 
-    // 手机端长按 (1136,546) 后该按钮直接变为单指浮标瞄准摇杆（非双指 drag_camera）：
-    // 在安全半径 <= 85*s 内 move(0, ax, ay) 同向微调浮标落点，下滑取消松手后强制复检 is_idle_hud，
-    // 若手游未响应下滑取消而实际甩竿落水，自动点主按钮收竿归位。
+    // #712 手机端长按抛竿单指摇杆真实中心 (1132,526)@720P（用户校准优先），静止等待 >=260ms 越过 Unity 250ms 长按门槛；
+    // 在 Anti-Windup 安全半径 <= 0.95*R_max (114*s) 内 move(0, ax, ay) 增量闭环微调，绝不超拉撞墙；
+    // 下滑取消松手后强制复检 is_idle_hud，若手游未响应下滑取消而实际甩竿落水，自动点主按钮收竿归位。
     constexpr double kMaxStickRadius720 = kReticleMaxStickRadius720;
     constexpr double kCancelOffsetY720 = 115.0;
 
@@ -542,8 +635,11 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         res.status = AimCastStatus::Stopped;
         return res;
     }
+    const double down_ts = ctx.clock->now_s();
     if (!ctx.touch->down(0, cast_pt.x, cast_pt.y)) return res;
-    ctx.clock->sleep_s(std::clamp(fallback_hold_s, 0.18, 0.25));
+    const double hold_before_drag_s =
+        std::max(kCastHoldBeforeDragS, std::clamp(fallback_hold_s, kCastHoldBeforeDragS, 0.35));
+    ctx.clock->sleep_s(hold_before_drag_s);
 
     const double started = ctx.clock->now_s();
     double last_stamina_ocr_t = started - 1.0;
@@ -563,6 +659,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     const bool has_live_fish_fn = static_cast<bool>(live_fish_detect_fn) || static_cast<bool>(local_fish_detect_fn);
     int solid_center_nudges = 0;
     bool direct_pending = prof.direct_first_move && has_live_fish_fn;
+    bool v034_first_miss_jump_done = false;
     bool direct_settling = false;
     bool last_step_was_direct = false;
     bool last_step_boundary_clipped = false;
@@ -741,6 +838,24 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             res.status = AimCastStatus::CastRejected;
             res.last_frame = cap.value.clone();
             return res;
+        }
+        // #712 t=0.30s 右下摇杆鲜红小球极速无效早停检测：
+        // 像素 >= 400*s² 比地面红叉淡入快 200-300ms 暴露背海/朝陆死锁起手，立即中止并交由外层重新转向对准。
+        if (bh.state != BobberState::Hit && (now - down_ts) >= kCastInvalidEarlyCheckS) {
+            const auto knob_red = BobberDetector::detect_cast_knob_red_invalid(fv, *ctx.mapper, cast_pt);
+            if (knob_red.is_red_invalid) {
+                detail::emit_info(ctx, "t=" +
+                                           std::to_string(static_cast<int>(std::lround((now - down_ts) * 1000.0))) +
+                                           "ms 检测到右下抛竿摇杆红球无效态（red_px=" +
+                                           std::to_string(knob_red.red_pixels) +
+                                           "），提前中止本竿并重新对准");
+                cancel_cast();
+                res.cast_rejected = true;
+                res.invalid_knob_early_abort = true;
+                res.status = AimCastStatus::CastRejected;
+                res.last_frame = cap.value.clone();
+                return res;
+            }
         }
         if (bh.state == BobberState::Red) {
             if (red_started_s < 0.0) red_started_s = now;
@@ -1166,19 +1281,16 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                             const double step_frac = std::min(kCastCenterMaxFrac, kCastCenterMaxStepPx720 / nearby_d_720);
                             const double safe_kx = std::max(1.0, g_reticle_aim_calib.kx);
                             const double safe_ky = std::max(1.0, g_reticle_aim_calib.ky);
-                            double next_sx = stick_x + (edge_dx_720 * step_frac) / safe_kx;
-                            double next_sy = stick_y + (edge_dy_720 * step_frac) / safe_ky;
-                            const double next_len = std::hypot(next_sx, next_sy);
-                            if (next_len > kMaxStickRadius720) {
-                                const double k = kMaxStickRadius720 / std::max(1e-6, next_len);
-                                next_sx *= k;
-                                next_sy *= k;
-                            }
-                            if (std::hypot(next_sx - stick_x, next_sy - stick_y) >= 1.5) {
-                                last_sent_dx = next_sx - stick_x;
-                                last_sent_dy = next_sy - stick_y;
-                                stick_x = next_sx;
-                                stick_y = next_sy;
+                            const AntiWindupStickStep aw_step = compute_reticle_anti_windup_step(
+                                stick_x, stick_y,
+                                edge_dx_720 * step_frac, edge_dy_720 * step_frac,
+                                1.0 / safe_kx, 1.0 / safe_ky,
+                                kCastCenterMaxStepPx720, kMaxStickRadius720);
+                            if (std::hypot(aw_step.delta_sx, aw_step.delta_sy) >= 1.5) {
+                                last_sent_dx = aw_step.delta_sx;
+                                last_sent_dy = aw_step.delta_sy;
+                                stick_x = aw_step.next_sx;
+                                stick_y = aw_step.next_sy;
                                 const int nax = std::clamp(
                                     static_cast<int>(std::lround(cast_pt.x + stick_x * s)), safe_x0, safe_x1);
                                 const int nay = std::clamp(
@@ -1277,14 +1389,14 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                             ++solid_center_nudges;
                             const double frac =
                                 std::min(prof.solid_nudge_cap_px_720, edge_dist * prof.solid_nudge_frac) / edge_dist;
-                            const double fdx = std::clamp(
-                                edge_dx * frac / std::max(1.0, g_reticle_aim_calib.kx),
-                                -prof.solid_nudge_max_stick_step, prof.solid_nudge_max_stick_step);
-                            const double fdy = std::clamp(
-                                edge_dy * frac / std::max(1.0, g_reticle_aim_calib.ky),
-                                -prof.solid_nudge_max_stick_step, prof.solid_nudge_max_stick_step);
-                            const double nx = std::clamp(stick_x + fdx, -kMaxStickRadius720, kMaxStickRadius720);
-                            const double ny = std::clamp(stick_y + fdy, -kMaxStickRadius720, kMaxStickRadius720);
+                            const AntiWindupStickStep aw_solid = compute_reticle_anti_windup_step(
+                                stick_x, stick_y,
+                                edge_dx * frac, edge_dy * frac,
+                                1.0 / std::max(1.0, g_reticle_aim_calib.kx),
+                                1.0 / std::max(1.0, g_reticle_aim_calib.ky),
+                                prof.solid_nudge_max_stick_step, kMaxStickRadius720);
+                            const double nx = aw_solid.next_sx;
+                            const double ny = aw_solid.next_sy;
                             if (std::abs(nx - stick_x) >= 2.0 || std::abs(ny - stick_y) >= 2.0) {
                                 last_sent_dx = nx - stick_x;
                                 last_sent_dy = ny - stick_y;
@@ -1435,6 +1547,31 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             }
         }
 
+        // #712/#727 V034Classic DPI 补偿首步直达 + Anti-Windup（<= 0.95*R_max）：
+        // 首次出现远距 Miss (>95px) 时按实测逆增益 K_inv 保守直推 0.85×（绝不超拉撞墙），随后全部交由残差增量微调收口，
+        // 保留 0.3.4 爽快直达节奏同时根治 1080P 过冲与撞界零点漂移。
+        if (cast_strategy == CastStrategy::V034Classic && !v034_first_miss_jump_done &&
+            bh.state == BobberState::Miss && dist > 95.0) {
+            v034_first_miss_jump_done = true;
+            const double safe_kx = std::max(1.0, g_reticle_aim_calib.kx);
+            const double safe_ky = std::max(1.0, g_reticle_aim_calib.ky);
+            const AntiWindupStickStep jump = compute_reticle_anti_windup_step(
+                stick_x, stick_y, ex * 0.85, ey * 0.85,
+                1.0 / safe_kx, 1.0 / safe_ky,
+                kMaxStickRadius720 * 0.85, kMaxStickRadius720);
+            last_sent_dx = jump.delta_sx;
+            last_sent_dy = jump.delta_sy;
+            stick_x = jump.next_sx;
+            stick_y = jump.next_sy;
+            const int ax = std::clamp(static_cast<int>(std::lround(cast_pt.x + stick_x * s)), safe_x0, safe_x1);
+            const int ay = std::clamp(static_cast<int>(std::lround(cast_pt.y + stick_y * s)), safe_y0, safe_y1);
+            if (!authorize_release || !ctx.should_stop()) (void)ctx.touch->move(0, ax, ay);
+            cur_ax = ax;
+            cur_ay = ay;
+            ctx.clock->sleep_s(prof.loop_sleep_s);
+            continue;
+        }
+
         const double near_miss_max_dist = prof.verify_fish_before_release ? 34.0 : 32.0;
         const bool near_miss = (bh.state == BobberState::Miss) && (dist <= near_miss_max_dist);
         near_miss_streak = near_miss ? (near_miss_streak + 1) : 0;
@@ -1483,12 +1620,15 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         }
         const double next_len = std::hypot(next_sx, next_sy);
         if (next_len > kMaxStickRadius720) {
-            // 超出摇杆安全半径时把摇杆推到边界继续靠近，绝不能原地不动就退出：
-            // 鱼在上方/下方/侧面时所需手指位移经常超过 85px，一超就 break 会让
-            // “实线但偏心”永远收不进来，用户看到的就是圈既不往下也不往侧边滑。
-            const double k = kMaxStickRadius720 / std::max(1e-6, next_len);
-            next_sx *= k;
-            next_sy *= k;
+            // #712 Anti-Windup 射线-圆周保向裁剪至 <= 0.95*R_max (114px@720)：
+            // 保留朝目标方向推进分量，绝不超拉撞墙引发回拉零点漂移。
+            const AntiWindupStickStep aw_clip = compute_reticle_anti_windup_step(
+                stick_x, stick_y,
+                next_sx - stick_x, next_sy - stick_y,
+                1.0, 1.0,
+                kMaxStickRadius720, kMaxStickRadius720);
+            next_sx = aw_clip.next_sx;
+            next_sy = aw_clip.next_sy;
             ++edge_clamp_streak;
             // 连续两轮都顶到边界且没能拉近就判定够不着：找鱼很贵，不能把时间花在反复顶边界上
             if (edge_clamp_streak >= 2) {

@@ -33,6 +33,166 @@ inline constexpr double kCastCenterMaxFrac = 0.70;
 inline constexpr double kCastCenterNudgeSleepS = 0.065;
 inline constexpr double kCastCenterMinRemainS = 0.18;
 
+// #712 196 点真机黄金标定常量（720P@240dpi & 1080P@280dpi）：
+// - 抛竿单指摇杆真实圆心 (1132, 526)@720P（用户自定义校准配置仍最高优先）；
+// - 摇杆饱和半径 R_max = 120px@720P，Anti-Windup 限幅 0.95*R_max = 114px@720P 防超拉撞墙回拉漂移；
+// - 长按前静止门槛 >= 260ms 避开 Unity 250ms 判定防误滑屏转镜；
+// - 身体锁定扇区 [173, 510]px × [ψ_body ± 55°]，中斜俯视 Y 压缩 0.86，按竿前身体预对准门禁 |Δθ| <= 45°；
+// - t=0.30s 右下摇杆鲜红小球像素 >= 400*s² 提前 200-300ms 中止背海/朝陆无效起手。
+inline constexpr double kCastStickCenterX720 = 1132.0;
+inline constexpr double kCastStickCenterY720 = 526.0;
+inline constexpr double kCastStickMaxRadius720 = 120.0;
+inline constexpr double kCastStickAntiWindupRatio = 0.95;
+inline constexpr double kCastStickAntiWindupRadius720 = kCastStickMaxRadius720 * kCastStickAntiWindupRatio; // 114.0
+inline constexpr int kCastHoldBeforeDragMs = 260;
+inline constexpr double kCastHoldBeforeDragS = 0.260;
+inline constexpr double kReticleMinDist720 = 173.0;
+inline constexpr double kReticleDefaultDist720 = 318.0;
+inline constexpr double kReticleMaxDist720 = 510.0;
+inline constexpr double kReticleHalfSectorDeg = 55.0;
+inline constexpr double kCastBodyPreAlignMaxDeg = 45.0;
+inline constexpr double kCastPreAlignMinPushS = 0.08;
+inline constexpr double kCastPreAlignMaxPushS = 0.12;
+inline constexpr double kReticleMidObliqueYScale = 0.86;
+inline constexpr double kReticleBaseRadialGain720 = 1.70;
+inline constexpr double kReticleBaseInvGain720 = 0.58;
+inline constexpr int kCastInvalidEarlyCheckMs = 300;
+inline constexpr double kCastInvalidEarlyCheckS = 0.28;
+inline constexpr double kCastRedKnobMinPixels720 = 400.0;
+
+// DPI 补偿抛竿摇杆逆映射增益 K_inv（手指 720p 位移 / 浮标 720p 误差）：
+// K_inv = 0.58 * (dpi / 240.0) / (H / 720.0) -> 720P@240dpi = 0.580, 1080P@280dpi = 0.451。
+inline double reticle_inv_gain_720(int height, int dpi = 0) noexcept {
+    const int eff_h = (height > 0) ? height : 720;
+    int eff_dpi = dpi;
+    if (eff_dpi <= 0) {
+        eff_dpi = (eff_h <= 800) ? 240 : ((eff_h <= 1200) ? 280 : 320);
+    } else {
+        eff_dpi = std::clamp(eff_dpi, 80, 1200);
+    }
+    const double k_inv =
+        kReticleBaseInvGain720 * (static_cast<double>(eff_dpi) / 240.0) / (static_cast<double>(eff_h) / 720.0);
+    return std::clamp(k_inv, 0.20, 1.00);
+}
+
+// 对应前向径向增益（浮标 720p 位移 / 手指 720p 位移 = 1 / K_inv）：720P≈1.72, 1080P≈2.22。
+inline double reticle_radial_gain_720(int height, int dpi = 0) noexcept {
+    return std::clamp(1.0 / reticle_inv_gain_720(height, dpi), 1.0, 5.0);
+}
+
+// 身体锁定抛竿扇区与朝向门禁评估结果。
+struct ReticleSectorAssessment {
+    double dist_720 = 0.0;                   // 俯视校正后的角色到鱼影距离（720p px）
+    double fish_screen_deg = 0.0;            // 鱼影相对屏幕正上方的方位角（0=正上, +90=右, -90=左, ±180=正下）
+    double heading_diff_deg = 0.0;           // θ_fish - ψ_body 折叠至 [-180, 180]
+    bool in_distance_band = false;           // d ∈ [173, 510] px@720
+    bool in_body_sector = false;             // |θ_fish - ψ_body| <= 55°
+    bool needs_body_pre_align = false;       // |θ_fish - ψ_body| > 45°（须先短推左摇杆 0.08-0.12s 转身）
+    double pre_align_push_s = 0.0;           // 预对准左摇杆短推时长（0.08-0.12s）
+    double pre_align_stick_angle_rad = 0.0;  // 面向鱼影的左摇杆推角（atan2(dy, dx)）
+};
+
+inline ReticleSectorAssessment assess_cast_sector_and_facing(double dx_from_player_720,
+                                                             double dy_from_player_720,
+                                                             double body_heading_screen_deg = 0.0,
+                                                             bool mid_oblique_pitch = false) noexcept {
+    ReticleSectorAssessment out{};
+    constexpr double kPiLocal = 3.14159265358979323846;
+    const double dx = std::isfinite(dx_from_player_720) ? dx_from_player_720 : 0.0;
+    const double dy = std::isfinite(dy_from_player_720) ? dy_from_player_720 : 0.0;
+    // 中斜俯视纵向压缩系数 0.86：反除恢复等效平面纵距，避免中斜俯视下低估远鱼距离。
+    const double eff_dy = mid_oblique_pitch ? (dy / kReticleMidObliqueYScale) : dy;
+    out.dist_720 = std::hypot(dx, eff_dy);
+    out.fish_screen_deg = std::atan2(dx, -dy) * (180.0 / kPiLocal);
+
+    double diff = out.fish_screen_deg - (std::isfinite(body_heading_screen_deg) ? body_heading_screen_deg : 0.0);
+    while (diff > 180.0) diff -= 360.0;
+    while (diff < -180.0) diff += 360.0;
+    out.heading_diff_deg = diff;
+
+    const double abs_diff = std::abs(diff);
+    out.in_distance_band = (out.dist_720 >= kReticleMinDist720 && out.dist_720 <= kReticleMaxDist720);
+    out.in_body_sector = (abs_diff <= kReticleHalfSectorDeg);
+    out.needs_body_pre_align = (abs_diff > kCastBodyPreAlignMaxDeg);
+    if (out.needs_body_pre_align) {
+        const double t = std::clamp((abs_diff - kCastBodyPreAlignMaxDeg) / 90.0, 0.0, 1.0);
+        out.pre_align_push_s = kCastPreAlignMinPushS + (kCastPreAlignMaxPushS - kCastPreAlignMinPushS) * t;
+    }
+    out.pre_align_stick_angle_rad = std::atan2(dy, dx);
+    return out;
+}
+
+// Anti-Windup 防撞墙零点漂移增量闭环单步输出。
+struct AntiWindupStickStep {
+    double next_sx = 0.0;
+    double next_sy = 0.0;
+    double delta_sx = 0.0;
+    double delta_sy = 0.0;
+    double radius_720 = 0.0;
+    bool saturated = false;
+};
+
+// DPI 补偿增量闭环 + Anti-Windup 硬限幅：
+// Δtouch = clamp(K_inv * Δerr, step_max)，严格投影至 |touch - center| <= 0.95 * R_max（114px@720），
+// 杜绝 Delta-Drag 超拉撞墙引发的 -70..-106px 回拉零点漂移。
+inline AntiWindupStickStep compute_reticle_anti_windup_step(
+    double cur_sx,
+    double cur_sy,
+    double err_x_720,
+    double err_y_720,
+    double k_inv_x,
+    double k_inv_y,
+    double step_max_720 = 24.0,
+    double max_radius_720 = kCastStickAntiWindupRadius720) noexcept {
+    AntiWindupStickStep out{};
+    const double sx = std::isfinite(cur_sx) ? cur_sx : 0.0;
+    const double sy = std::isfinite(cur_sy) ? cur_sy : 0.0;
+    const double ex = std::isfinite(err_x_720) ? err_x_720 : 0.0;
+    const double ey = std::isfinite(err_y_720) ? err_y_720 : 0.0;
+    const double kx_inv = (std::isfinite(k_inv_x) && k_inv_x > 1e-4) ? std::clamp(k_inv_x, 0.10, 1.25) : kReticleBaseInvGain720;
+    const double ky_inv = (std::isfinite(k_inv_y) && k_inv_y > 1e-4) ? std::clamp(k_inv_y, 0.10, 1.25) : kReticleBaseInvGain720;
+    const double cap = (std::isfinite(step_max_720) && step_max_720 > 0.0) ? step_max_720 : 24.0;
+    const double max_r = (std::isfinite(max_radius_720) && max_radius_720 > 0.0)
+                             ? std::min(max_radius_720, kCastStickAntiWindupRadius720)
+                             : kCastStickAntiWindupRadius720;
+
+    const double vx = std::clamp(ex * kx_inv, -cap, cap);
+    const double vy = std::clamp(ey * ky_inv, -cap, cap);
+    const double qx = sx + vx;
+    const double qy = sy + vy;
+    const double q_len = std::hypot(qx, qy);
+
+    if (q_len <= max_r) {
+        out.next_sx = qx;
+        out.next_sy = qy;
+        out.delta_sx = vx;
+        out.delta_sy = vy;
+        out.radius_720 = q_len;
+        out.saturated = false;
+        return out;
+    }
+
+    out.saturated = true;
+    const double a = vx * vx + vy * vy;
+    const double b = sx * vx + sy * vy;
+    const double c = sx * sx + sy * sy - max_r * max_r;
+    const double p_len = std::hypot(sx, sy);
+    if (p_len < max_r && a > 1e-9) {
+        const double disc = std::max(0.0, b * b - a * c);
+        const double t = std::clamp((-b + std::sqrt(disc)) / a, 0.0, 1.0);
+        out.next_sx = sx + t * vx;
+        out.next_sy = sy + t * vy;
+    } else {
+        const double k = max_r / std::max(1e-9, q_len);
+        out.next_sx = qx * k;
+        out.next_sy = qy * k;
+    }
+    out.delta_sx = out.next_sx - sx;
+    out.delta_sy = out.next_sy - sy;
+    out.radius_720 = std::hypot(out.next_sx, out.next_sy);
+    return out;
+}
+
 // 统一抛竿对心转镜灵敏度（deg / 720p px 与 px / deg 互为倒数，杜绝策略表内多处割裂硬编码）。
 struct CastCameraSensitivity {
     double deg_per_px = 0.215;
@@ -71,10 +231,10 @@ struct CastStrategyProfile {
     double face_step_dur_s = 0.09;
     double face_step_big_turn_dur_s = 0.09;
     double face_settle_s = 0.06;
-    double approach_trigger_dist_720 = 245.0;
-    double approach_ideal_dist_720 = 185.0;
-    double reject_dist_720 = 400.0;
-    double far_ahead_dist_720 = 400.0;
+    double approach_trigger_dist_720 = 330.0;
+    double approach_ideal_dist_720 = 260.0;
+    double reject_dist_720 = kReticleMaxDist720;
+    double far_ahead_dist_720 = kReticleMaxDist720;
     double far_ahead_cy_720 = 195.0;
     double high_conf_instant_score = 0.42;
     bool recenter_after_approach = false;
@@ -311,7 +471,7 @@ inline MobileFlickStickTarget compute_mobile_flick_stick_target(
     double kx,
     double ky,
     bool calibrated,
-    double max_r = 85.0) noexcept {
+    double max_r = kCastStickAntiWindupRadius720) noexcept {
     MobileFlickStickTarget out{};
     const double safe_sx = std::isfinite(sx) ? sx : 0.0;
     const double safe_sy = std::isfinite(sy) ? sy : 0.0;
@@ -319,7 +479,7 @@ inline MobileFlickStickTarget compute_mobile_flick_stick_target(
     const double safe_ey = std::isfinite(ey_720) ? ey_720 : 0.0;
     const double safe_kx = (std::isfinite(kx) && kx >= 1.0) ? std::min(kx, 8.0) : 2.5;
     const double safe_ky = (std::isfinite(ky) && ky >= 1.0) ? std::min(ky, 8.0) : 2.5;
-    const double safe_max_r = (std::isfinite(max_r) && max_r > 0.0) ? max_r : 85.0;
+    const double safe_max_r = (std::isfinite(max_r) && max_r > 0.0) ? max_r : kCastStickAntiWindupRadius720;
 
     const double f = calibrated ? 1.0 : kCastDirectUncalibratedScale;
     const double vx = (safe_ex / safe_kx) * f;

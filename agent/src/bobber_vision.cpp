@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "petit/cast_strategy.hpp"
 #include "petit/png_loader.hpp"
 
 namespace petit {
@@ -818,6 +819,61 @@ BobberHit BobberDetector::detect(const ImageView& frame_bgr,
         return *red;
     }
     return {};
+}
+
+BobberDetector::CastKnobRedCheck BobberDetector::detect_cast_knob_red_invalid(
+    const ImageView& frame_bgr,
+    const CoordMapper& mapper,
+    std::optional<Point> knob_center_hint) {
+    CastKnobRedCheck out{};
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return out;
+    }
+    const double s = std::max(0.25, mapper.scale());
+    const Point center = knob_center_hint.value_or(mapper.cast_stick_center());
+    out.roi_center = center;
+    out.threshold_pixels = kCastRedKnobMinPixels720 * s * s;
+
+    const double radius = 128.0 * s;
+    const double radius_sq = radius * radius;
+    const int half = std::max(16, static_cast<int>(std::ceil(radius)));
+    const Rect roi = Rect{center.x - half, center.y - half, half * 2 + 1, half * 2 + 1}
+                         .clamped(frame_bgr.width(), frame_bgr.height());
+    if (roi.empty()) {
+        return out;
+    }
+
+    const int ch = frame_bgr.channels();
+    int red_px = 0;
+    for (int y = roi.y; y < roi.bottom(); ++y) {
+        const std::uint8_t* row = frame_bgr.row(y);
+        const double dy = static_cast<double>(y - center.y);
+        const double dy2 = dy * dy;
+        for (int x = roi.x; x < roi.right(); ++x) {
+            const double dx = static_cast<double>(x - center.x);
+            if (dx * dx + dy2 > radius_sq) {
+                continue;
+            }
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+            const int b = p[0];
+            const int g = p[1];
+            const int r = p[2];
+            // 快速 RGB 门控：有效剔除灰白摇杆底盘、金色咬钩光环、暖沙滩与浅海蓝背景，
+            // 精准锁定右下抛竿盘无效态鲜红指示小球（实测 ~2175 px@720 vs 有效水面 0.0 px）。
+            if (r < 165 || (r - g) < 65 || (r - b) < 65) {
+                continue;
+            }
+            std::uint8_t hh = 0, ss = 0, vv = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], hh, ss, vv);
+            if ((hh <= 10 || hh >= 170) && ss >= 120 && vv >= 140) {
+                ++red_px;
+            }
+        }
+    }
+    out.red_pixels = red_px;
+    out.red_pixels_720 = static_cast<double>(red_px) / (s * s);
+    out.is_red_invalid = (static_cast<double>(red_px) >= out.threshold_pixels);
+    return out;
 }
 
 } // namespace petit
