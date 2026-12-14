@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-14T13:24:13Z",
+  "generated_at": "2026-12-14T15:19:58Z",
   "repos": {
     "petitmeow": "huanxin886/PetitMeow",
     "upstream": "architect9331/MaaPetit"
@@ -16,9 +16,9 @@
       "login": "huanxin886",
       "avatar_url": "https://avatars.githubusercontent.com/u/318361438?v=4",
       "html_url": "https://github.com/huanxin886",
-      "petitmeow_commits": 126,
+      "petitmeow_commits": 229,
       "upstream_commits": 20,
-      "total_commits": 146,
+      "total_commits": 249,
       "sources": [
         "petitmeow",
         "upstream"
@@ -41,8 +41,8 @@
       "avatar_url": "https://avatars.githubusercontent.com/u/139700833?v=4",
       "html_url": "https://github.com/architect9331",
       "petitmeow_commits": 0,
-      "upstream_commits": 356,
-      "total_commits": 356,
+      "upstream_commits": 357,
+      "total_commits": 357,
       "sources": [
         "upstream"
       ]
@@ -74,8 +74,19 @@
       "avatar_url": "https://avatars.githubusercontent.com/u/190439337?v=4",
       "html_url": "https://github.com/XiYue-FireFly",
       "petitmeow_commits": 0,
-      "upstream_commits": 22,
-      "total_commits": 22,
+      "upstream_commits": 23,
+      "total_commits": 23,
+      "sources": [
+        "upstream"
+      ]
+    },
+    {
+      "login": "CoffeeRong",
+      "avatar_url": "https://avatars.githubusercontent.com/u/45674719?v=4",
+      "html_url": "https://github.com/CoffeeRong",
+      "petitmeow_commits": 0,
+      "upstream_commits": 19,
+      "total_commits": 19,
       "sources": [
         "upstream"
       ]
@@ -87,17 +98,6 @@
       "petitmeow_commits": 0,
       "upstream_commits": 19,
       "total_commits": 19,
-      "sources": [
-        "upstream"
-      ]
-    },
-    {
-      "login": "CoffeeRong",
-      "avatar_url": "https://avatars.githubusercontent.com/u/45674719?v=4",
-      "html_url": "https://github.com/CoffeeRong",
-      "petitmeow_commits": 0,
-      "upstream_commits": 18,
-      "total_commits": 18,
       "sources": [
         "upstream"
       ]
