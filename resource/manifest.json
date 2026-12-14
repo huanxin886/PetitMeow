@@ -13,7 +13,7 @@
     "count": 32,
     "groups": 6,
     "presets": 8,
-    "options": 198
+    "options": 205
   },
   "anchors": {
     "path": "resource/presets/default_anchors.json",
@@ -21,7 +21,7 @@
     "rois": 33
   },
   "templates": {
-    "count": 40,
+    "count": 46,
     "excluded_pc_keycaps": [
       "fishing/tool_tab.png",
       "exploration/food_z_key.png",

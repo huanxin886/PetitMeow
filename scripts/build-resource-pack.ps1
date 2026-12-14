@@ -76,7 +76,7 @@ foreach ($rel in $forbiddenImages) {
     }
 }
 
-# 1b. 校验 1080P 叠加层（resource_1080p）37 张模板与 1920x1080 锚点预设完整性
+# 1b. 校验 1080P 叠加层（resource_1080p）全量模板数量与 1920x1080 锚点预设完整性
 $hdDir = Join-Path $piRoot "resource_1080p"
 if (-not (Test-Path -LiteralPath $hdDir -PathType Container)) {
     throw "缺少 1080P 资源目录：$hdDir"

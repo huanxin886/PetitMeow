@@ -102,6 +102,7 @@ add_library(petit_core STATIC
     src/task_patrol.cpp
     src/task_patrol_pickup.cpp
     src/task_assist.cpp
+    src/task_cook.cpp
     src/task_craft.cpp
     src/task_shop.cpp
     src/task_recovery.cpp
@@ -344,4 +345,17 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_p1_shop_craft PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_p1_shop_craft COMMAND test_p1_shop_craft)
+
+    # P1-1 主动 5 连做菜（配置解析、品质/炫彩守卫、5 份拉满、HQ 弹窗、#558 稳定性、奇迹盛宴截图）独立离线单测
+    add_executable(test_p1_autocook tests/test_p1_autocook.cpp)
+    target_link_libraries(test_p1_autocook PRIVATE petit_core)
+    target_include_directories(test_p1_autocook PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_definitions(test_p1_autocook PRIVATE PETIT_REPO_RESOURCE_DIR="${PETIT_REPO_RESOURCE_DIR}")
+    if (NOT MSVC)
+        target_compile_options(test_p1_autocook PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_p1_autocook PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_p1_autocook COMMAND test_p1_autocook)
 endif()
