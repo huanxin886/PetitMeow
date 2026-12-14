@@ -1,8 +1,10 @@
 #include "petit/coastal_ai.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <future>
 #include <numeric>
 #include <utility>
 
@@ -415,6 +417,70 @@ bool FishDetectorOnnx::load(const std::filesystem::path& model_path,
     return session_.load(model_path, intra_threads, err_out);
 }
 
+std::optional<Rect> FishDetectorOnnx::compute_ocean_search_roi(const ImageView& ocean_mask_small,
+                                                               int src_w,
+                                                               int src_h,
+                                                               const FishRoiPreprocessOptions& opts) {
+    if (ocean_mask_small.empty() || ocean_mask_small.channels() != 1 || src_w < 16 || src_h < 16) {
+        return std::nullopt;
+    }
+    const int mw = ocean_mask_small.width();
+    const int mh = ocean_mask_small.height();
+    int min_x = mw;
+    int max_x = -1;
+    int min_y = mh;
+    int max_y = -1;
+    int nz = 0;
+    for (int y = 0; y < mh; ++y) {
+        const std::uint8_t* row = ocean_mask_small.row(y);
+        for (int x = 0; x < mw; ++x) {
+            if (row[x] != 0) {
+                ++nz;
+                if (x < min_x) min_x = x;
+                if (x > max_x) max_x = x;
+                if (y < min_y) min_y = y;
+                if (y > max_y) max_y = y;
+            }
+        }
+    }
+    if (nz <= 0 || max_x < min_x || max_y < min_y) {
+        return std::nullopt;
+    }
+    const double ratio = static_cast<double>(nz) / static_cast<double>(mw * mh);
+    if (ratio < std::max(0.0, opts.min_ocean_ratio)) {
+        return std::nullopt;
+    }
+
+    const double sx = static_cast<double>(src_w) / static_cast<double>(mw);
+    const double sy = static_cast<double>(src_h) / static_cast<double>(mh);
+    const double scale_720 = std::max(0.25, std::min(static_cast<double>(src_w) / 1280.0,
+                                                     static_cast<double>(src_h) / 720.0));
+    const int pad = std::max(0, static_cast<int>(std::lround(static_cast<double>(opts.pad_px_720) * scale_720)));
+
+    int rx0 = std::clamp(static_cast<int>(std::floor(static_cast<double>(min_x) * sx)) - pad, 0, src_w);
+    int ry0 = std::clamp(static_cast<int>(std::floor(static_cast<double>(min_y) * sy)) - pad, 0, src_h);
+    int rx1 = std::clamp(static_cast<int>(std::ceil(static_cast<double>(max_x + 1) * sx)) + pad, rx0, src_w);
+    int ry1 = std::clamp(static_cast<int>(std::ceil(static_cast<double>(max_y + 1) * sy)) + pad, ry0, src_h);
+
+    // 防止极窄海带被过度放大失真：按 720p 下限围绕外接框中心对称扩张并钳位。
+    const int min_w = std::min(src_w, std::max(64, static_cast<int>(std::lround(opts.min_roi_w_720 * scale_720))));
+    const int min_h = std::min(src_h, std::max(64, static_cast<int>(std::lround(opts.min_roi_h_720 * scale_720))));
+    if (rx1 - rx0 < min_w) {
+        const int cx = (rx0 + rx1) / 2;
+        rx0 = std::clamp(cx - min_w / 2, 0, std::max(0, src_w - min_w));
+        rx1 = std::min(src_w, rx0 + min_w);
+    }
+    if (ry1 - ry0 < min_h) {
+        const int cy = (ry0 + ry1) / 2;
+        ry0 = std::clamp(cy - min_h / 2, 0, std::max(0, src_h - min_h));
+        ry1 = std::min(src_h, ry0 + min_h);
+    }
+    if (rx1 <= rx0 || ry1 <= ry0) {
+        return std::nullopt;
+    }
+    return Rect{rx0, ry0, rx1 - rx0, ry1 - ry0};
+}
+
 std::vector<float> FishDetectorOnnx::preprocess_letterbox(const ImageView& bgr_frame,
                                                           FishLetterboxMeta* out_meta) {
     FishLetterboxMeta meta{};
@@ -443,6 +509,10 @@ std::vector<float> FishDetectorOnnx::preprocess_letterbox(const ImageView& bgr_f
     meta.pad_x = pad_x;
     meta.pad_y = pad_y;
     meta.scale = scale;
+    meta.roi_x = 0;
+    meta.roi_y = 0;
+    meta.roi_w = sw;
+    meta.roi_h = sh;
     if (out_meta != nullptr) {
         *out_meta = meta;
     }
@@ -470,6 +540,163 @@ std::vector<float> FishDetectorOnnx::preprocess_letterbox(const ImageView& bgr_f
             dst_r[idx] = static_cast<float>(sp[2]) * kInv255;
             dst_g[idx] = static_cast<float>(sp[1]) * kInv255;
             dst_b[idx] = static_cast<float>(sp[0]) * kInv255;
+        }
+    }
+    return tensor;
+}
+
+std::vector<float> FishDetectorOnnx::preprocess_letterbox_roi(const ImageView& bgr_frame,
+                                                              const Rect& roi_rect,
+                                                              FishLetterboxMeta* out_meta,
+                                                              const ImageView& water_mask_small,
+                                                              const ImageView& pier_mask_small,
+                                                              const FishRoiPreprocessOptions& opts) {
+    FishLetterboxMeta meta{};
+    meta.input_w = kInputW;
+    meta.input_h = kInputH;
+    if (bgr_frame.empty() || bgr_frame.channels() < 3) {
+        if (out_meta != nullptr) {
+            *out_meta = meta;
+        }
+        return {};
+    }
+
+    const int sw = bgr_frame.width();
+    const int sh = bgr_frame.height();
+    const Rect roi = roi_rect.clamped(sw, sh);
+    if (roi.empty()) {
+        if (out_meta != nullptr) {
+            *out_meta = meta;
+        }
+        return {};
+    }
+
+    double scale = std::min(static_cast<double>(kInputW) / static_cast<double>(roi.w),
+                            static_cast<double>(kInputH) / static_cast<double>(roi.h));
+    if (opts.max_scale_720 > 0.0) {
+        const double scale_720 = std::max(0.25, std::min(static_cast<double>(sw) / 1280.0,
+                                                         static_cast<double>(sh) / 720.0));
+        const double max_scale = opts.max_scale_720 / scale_720;
+        if (scale > max_scale) {
+            scale = max_scale;
+        }
+    }
+    const int nw = std::clamp(static_cast<int>(std::lround(static_cast<double>(roi.w) * scale)), 1, kInputW);
+    const int nh = std::clamp(static_cast<int>(std::lround(static_cast<double>(roi.h) * scale)), 1, kInputH);
+    const int pad_x = (kInputW - nw) / 2;
+    const int pad_y = (kInputH - nh) / 2;
+
+    meta.src_w = sw;
+    meta.src_h = sh;
+    meta.resized_w = nw;
+    meta.resized_h = nh;
+    meta.pad_x = pad_x;
+    meta.pad_y = pad_y;
+    meta.scale = scale;
+    meta.roi_x = roi.x;
+    meta.roi_y = roi.y;
+    meta.roi_w = roi.w;
+    meta.roi_h = roi.h;
+    if (out_meta != nullptr) {
+        *out_meta = meta;
+    }
+
+    const ImageView sub = bgr_frame.subview(roi);
+    const Image resized = resize(sub, nw, nh, InterpMode::Bilinear);
+    if (resized.empty()) {
+        return {};
+    }
+
+    const std::size_t plane = static_cast<std::size_t>(kInputW) * static_cast<std::size_t>(kInputH);
+    std::vector<float> tensor(3u * plane, kLetterboxPadFloat);
+    float* dst_r = tensor.data();
+    float* dst_g = dst_r + plane;
+    float* dst_b = dst_g + plane;
+
+    const bool has_water = opts.suppress_non_water && !water_mask_small.empty() && water_mask_small.channels() == 1;
+    const bool has_pier = opts.suppress_non_water && !pier_mask_small.empty() && pier_mask_small.channels() == 1;
+    const float blend = static_cast<float>(std::clamp(opts.suppress_blend, 0.0, 1.0));
+    const bool apply_mask = (has_water || has_pier) && blend > 1e-4f;
+
+    Image dilated_water;
+    ImageView water_v = water_mask_small;
+    if (apply_mask && has_water && opts.mask_dilate_small_px > 0) {
+        const int k = 2 * std::clamp(opts.mask_dilate_small_px, 0, 8) + 1;
+        dilated_water = dilate_binary(water_mask_small, make_ellipse_kernel(k, k).view());
+        if (!dilated_water.empty()) {
+            water_v = dilated_water.view();
+        }
+    }
+
+    std::vector<int> wx_map;
+    std::vector<int> px_map;
+    if (apply_mask) {
+        if (has_water) {
+            const int mw = water_v.width();
+            wx_map.resize(static_cast<std::size_t>(nw));
+            for (int x = 0; x < nw; ++x) {
+                const double src_x =
+                    static_cast<double>(roi.x) + (static_cast<double>(x) + 0.5) * static_cast<double>(roi.w) / nw;
+                wx_map[static_cast<std::size_t>(x)] =
+                    std::clamp(static_cast<int>(std::floor(src_x * static_cast<double>(mw) / sw)), 0, mw - 1);
+            }
+        }
+        if (has_pier) {
+            const int pw = pier_mask_small.width();
+            px_map.resize(static_cast<std::size_t>(nw));
+            for (int x = 0; x < nw; ++x) {
+                const double src_x =
+                    static_cast<double>(roi.x) + (static_cast<double>(x) + 0.5) * static_cast<double>(roi.w) / nw;
+                px_map[static_cast<std::size_t>(x)] =
+                    std::clamp(static_cast<int>(std::floor(src_x * static_cast<double>(pw) / sw)), 0, pw - 1);
+            }
+        }
+    }
+
+    const int rc = resized.channels();
+    const float keep = 1.0f - blend;
+    const float pad_mix = kLetterboxPadFloat * blend;
+    for (int y = 0; y < nh; ++y) {
+        const std::uint8_t* srow = resized.row(y);
+        const std::size_t dst_row = static_cast<std::size_t>(pad_y + y) * static_cast<std::size_t>(kInputW) +
+                                    static_cast<std::size_t>(pad_x);
+        const std::uint8_t* wrow = nullptr;
+        const std::uint8_t* prow = nullptr;
+        if (apply_mask) {
+            const double src_y =
+                static_cast<double>(roi.y) + (static_cast<double>(y) + 0.5) * static_cast<double>(roi.h) / nh;
+            if (has_water) {
+                const int mh = water_v.height();
+                const int wy =
+                    std::clamp(static_cast<int>(std::floor(src_y * static_cast<double>(mh) / sh)), 0, mh - 1);
+                wrow = water_v.row(wy);
+            }
+            if (has_pier) {
+                const int ph = pier_mask_small.height();
+                const int py =
+                    std::clamp(static_cast<int>(std::floor(src_y * static_cast<double>(ph) / sh)), 0, ph - 1);
+                prow = pier_mask_small.row(py);
+            }
+        }
+
+        for (int x = 0; x < nw; ++x) {
+            const std::uint8_t* sp = srow + static_cast<std::size_t>(x) * static_cast<std::size_t>(rc);
+            const std::size_t idx = dst_row + static_cast<std::size_t>(x);
+            float rv = static_cast<float>(sp[2]) * kInv255;
+            float gv = static_cast<float>(sp[1]) * kInv255;
+            float bv = static_cast<float>(sp[0]) * kInv255;
+            if (apply_mask) {
+                const bool in_pier = (prow != nullptr && prow[px_map[static_cast<std::size_t>(x)]] != 0);
+                const bool in_water = (wrow == nullptr || wrow[wx_map[static_cast<std::size_t>(x)]] != 0);
+                if (in_pier || !in_water) {
+                    rv = rv * keep + pad_mix;
+                    gv = gv * keep + pad_mix;
+                    bv = bv * keep + pad_mix;
+                }
+            }
+            dst_r[idx] = rv;
+            dst_g[idx] = gv;
+            dst_b[idx] = bv;
         }
     }
     return tensor;
@@ -557,6 +784,13 @@ std::vector<FishDetBox> FishDetectorOnnx::decode_output(const float* raw_output,
 
     const double max_x = static_cast<double>(meta.src_w);
     const double max_y = static_cast<double>(meta.src_h);
+    const bool has_roi = (meta.roi_w > 0 && meta.roi_h > 0);
+    const double roi_ox = has_roi ? static_cast<double>(meta.roi_x) : 0.0;
+    const double roi_oy = has_roi ? static_cast<double>(meta.roi_y) : 0.0;
+    const double clip_x0 = has_roi ? std::clamp(roi_ox, 0.0, max_x) : 0.0;
+    const double clip_y0 = has_roi ? std::clamp(roi_oy, 0.0, max_y) : 0.0;
+    const double clip_x1 = has_roi ? std::clamp(roi_ox + static_cast<double>(meta.roi_w), clip_x0, max_x) : max_x;
+    const double clip_y1 = has_roi ? std::clamp(roi_oy + static_cast<double>(meta.roi_h), clip_y0, max_y) : max_y;
     const double inv_scale = 1.0 / meta.scale;
 
     std::vector<FishDetBox> candidates;
@@ -588,15 +822,15 @@ std::vector<FishDetBox> FishDetectorOnnx::decode_output(const float* raw_output,
             continue;
         }
 
-        const double ox = (cx - static_cast<double>(meta.pad_x)) * inv_scale;
-        const double oy = (cy - static_cast<double>(meta.pad_y)) * inv_scale;
+        const double ox = roi_ox + (cx - static_cast<double>(meta.pad_x)) * inv_scale;
+        const double oy = roi_oy + (cy - static_cast<double>(meta.pad_y)) * inv_scale;
         const double ow = bw * inv_scale;
         const double oh = bh * inv_scale;
 
-        const double x1 = std::clamp(ox - ow * 0.5, 0.0, max_x);
-        const double y1 = std::clamp(oy - oh * 0.5, 0.0, max_y);
-        const double x2 = std::clamp(ox + ow * 0.5, 0.0, max_x);
-        const double y2 = std::clamp(oy + oh * 0.5, 0.0, max_y);
+        const double x1 = std::clamp(ox - ow * 0.5, clip_x0, clip_x1);
+        const double y1 = std::clamp(oy - oh * 0.5, clip_y0, clip_y1);
+        const double x2 = std::clamp(ox + ow * 0.5, clip_x0, clip_x1);
+        const double y2 = std::clamp(oy + oh * 0.5, clip_y0, clip_y1);
         if (x2 <= x1 || y2 <= y1) {
             continue;
         }
@@ -651,15 +885,92 @@ std::vector<FishDetBox> FishDetectorOnnx::detect(const ImageView& bgr_frame,
     return decode_output(out_data.data(), out_shape, meta, conf_fish, conf_gold, nms_iou);
 }
 
+std::vector<FishDetBox> FishDetectorOnnx::detect_in_roi(const ImageView& bgr_frame,
+                                                        const Rect& roi_rect,
+                                                        double conf_fish,
+                                                        double conf_gold,
+                                                        double nms_iou,
+                                                        const ImageView& water_mask_small,
+                                                        const ImageView& pier_mask_small,
+                                                        const FishRoiPreprocessOptions& opts) const {
+    if (!ready()) {
+        return {};
+    }
+    FishLetterboxMeta meta{};
+    const std::vector<float> input =
+        preprocess_letterbox_roi(bgr_frame, roi_rect, &meta, water_mask_small, pier_mask_small, opts);
+    if (input.empty()) {
+        return {};
+    }
+
+    const std::vector<int64_t> in_shape = {1, 3, kInputH, kInputW};
+    std::vector<float> out_data;
+    std::vector<int64_t> out_shape;
+    if (!session_.run_float("images", input.data(), in_shape, "output0", out_data, out_shape)) {
+        return {};
+    }
+    if (out_data.empty()) {
+        return {};
+    }
+
+    std::size_t expected = 1u;
+    for (int64_t dim : out_shape) {
+        if (dim <= 0) {
+            return {};
+        }
+        expected *= static_cast<std::size_t>(dim);
+    }
+    if (out_data.size() < expected) {
+        return {};
+    }
+    return decode_output(out_data.data(), out_shape, meta, conf_fish, conf_gold, nms_iou);
+}
+
+std::vector<FishDetBox> FishDetectorOnnx::detect_with_ocean_mask(const ImageView& bgr_frame,
+                                                                 const ImageView& ocean_mask_small,
+                                                                 const ImageView& pier_mask_small,
+                                                                 double conf_fish,
+                                                                 double conf_gold,
+                                                                 double nms_iou,
+                                                                 bool fallback_full_frame,
+                                                                 const FishRoiPreprocessOptions& opts,
+                                                                 Rect* out_used_roi) const {
+    if (!ready() || bgr_frame.empty() || bgr_frame.channels() < 3) {
+        return {};
+    }
+    const auto roi = compute_ocean_search_roi(ocean_mask_small, bgr_frame.width(), bgr_frame.height(), opts);
+    if (roi.has_value()) {
+        if (out_used_roi != nullptr) {
+            *out_used_roi = *roi;
+        }
+        return detect_in_roi(
+            bgr_frame, *roi, conf_fish, conf_gold, nms_iou, ocean_mask_small, pier_mask_small, opts);
+    }
+    if (!fallback_full_frame) {
+        return {};
+    }
+    if (out_used_roi != nullptr) {
+        *out_used_roi = Rect{0, 0, bgr_frame.width(), bgr_frame.height()};
+    }
+    return detect(bgr_frame, conf_fish, conf_gold, nms_iou);
+}
+
 // ============================================================================
 // CoastalAiBundle
 // ============================================================================
 
 bool CoastalAiBundle::load_from_resolver(const ResourceResolver& resolver, int intra_threads) {
+    return load_from_resolver_split(resolver, intra_threads, intra_threads, intra_threads);
+}
+
+bool CoastalAiBundle::load_from_resolver_split(const ResourceResolver& resolver,
+                                               int seg_threads,
+                                               int fish_threads,
+                                               int reticle_threads) {
     bool any_loaded = false;
 
     if (const auto p = resolver.resolve_model("coastal/reticle_cls.onnx"); p.has_value()) {
-        if (reticle.load(*p, intra_threads)) {
+        if (reticle.load(*p, std::max(1, reticle_threads))) {
             any_loaded = true;
         }
     } else {
@@ -667,7 +978,7 @@ bool CoastalAiBundle::load_from_resolver(const ResourceResolver& resolver, int i
     }
 
     if (const auto p = resolver.resolve_model("coastal/coastal_seg.onnx"); p.has_value()) {
-        if (segmenter.load(*p, intra_threads)) {
+        if (segmenter.load(*p, std::max(1, seg_threads))) {
             any_loaded = true;
         }
     } else {
@@ -675,7 +986,7 @@ bool CoastalAiBundle::load_from_resolver(const ResourceResolver& resolver, int i
     }
 
     if (const auto p = resolver.resolve_model("detect/fishing/fish_det.onnx"); p.has_value()) {
-        if (fish.load(*p, intra_threads)) {
+        if (fish.load(*p, std::max(1, fish_threads))) {
             any_loaded = true;
         }
     } else {
@@ -683,6 +994,119 @@ bool CoastalAiBundle::load_from_resolver(const ResourceResolver& resolver, int i
     }
 
     return any_loaded;
+}
+
+CoastalParallelResult CoastalAiBundle::segment_and_detect_fish_parallel(
+    const ImageView& bgr_frame,
+    const CoastalSegResult* prev_or_cached_seg,
+    const CoastalParallelOptions& opts) const {
+    CoastalParallelResult out{};
+    if (bgr_frame.empty() || bgr_frame.channels() < 3) {
+        return out;
+    }
+
+    const auto total_t0 = std::chrono::steady_clock::now();
+    const bool has_valid_prev =
+        (prev_or_cached_seg != nullptr && !prev_or_cached_seg->ocean_mask.empty() &&
+         prev_or_cached_seg->ocean_mask.channels() == 1);
+
+    // 场景 1：静止镜头定点钓鱼复用首帧缓存，零重跑 coastal_seg。
+    if (opts.skip_seg_when_cached && has_valid_prev) {
+        out.seg = *prev_or_cached_seg;
+        out.reused_cached_seg = true;
+        if (fish.ready()) {
+            const auto ft0 = std::chrono::steady_clock::now();
+            Rect used_roi{};
+            out.fish_boxes = fish.detect_with_ocean_mask(
+                bgr_frame,
+                prev_or_cached_seg->ocean_mask.view(),
+                prev_or_cached_seg->pier_mask.view(),
+                opts.conf_fish,
+                opts.conf_gold,
+                opts.nms_iou,
+                opts.fallback_full_frame_if_no_roi,
+                opts.roi_opts,
+                &used_roi);
+            if (!used_roi.empty()) {
+                out.fish_search_roi = used_roi;
+            }
+            const auto ft1 = std::chrono::steady_clock::now();
+            out.fish_ms = std::chrono::duration<double, std::milli>(ft1 - ft0).count();
+        }
+        const auto total_t1 = std::chrono::steady_clock::now();
+        out.total_ms = std::chrono::duration<double, std::milli>(total_t1 - total_t0).count();
+        return out;
+    }
+
+    const bool can_seg = segmenter.ready();
+    const bool can_fish = fish.ready();
+    if (!can_seg && !can_fish) {
+        return out;
+    }
+
+    // 构造供 fish_det 先行推理使用的 t-1 海面 ROI（巡逻/连续帧下放宽边距与膨胀，防止帧间位移裁切边缘真鱼；
+    // 汇合后由调用方严格以当前帧 t 的最新 ocean_mask + pier_mask 执行 6px 硬门禁精滤）。
+    FishRoiPreprocessOptions prev_roi_opts = opts.roi_opts;
+    prev_roi_opts.pad_px_720 = std::max(prev_roi_opts.pad_px_720, 48);
+    prev_roi_opts.mask_dilate_small_px = std::max(prev_roi_opts.mask_dilate_small_px, 4);
+
+    std::optional<Rect> prev_roi;
+    if (opts.use_prev_mask_roi && has_valid_prev) {
+        prev_roi = FishDetectorOnnx::compute_ocean_search_roi(
+            prev_or_cached_seg->ocean_mask.view(), bgr_frame.width(), bgr_frame.height(), prev_roi_opts);
+    }
+
+    auto run_fish_task = [&]() -> std::pair<std::vector<FishDetBox>, double> {
+        const auto ft0 = std::chrono::steady_clock::now();
+        std::vector<FishDetBox> boxes;
+        if (prev_roi.has_value() && has_valid_prev) {
+            boxes = fish.detect_in_roi(bgr_frame,
+                                       *prev_roi,
+                                       opts.conf_fish,
+                                       opts.conf_gold,
+                                       opts.nms_iou,
+                                       prev_or_cached_seg->ocean_mask.view(),
+                                       prev_or_cached_seg->pier_mask.view(),
+                                       prev_roi_opts);
+        } else if (opts.fallback_full_frame_if_no_roi || !has_valid_prev || !opts.use_prev_mask_roi) {
+            boxes = fish.detect(bgr_frame, opts.conf_fish, opts.conf_gold, opts.nms_iou);
+        }
+        const auto ft1 = std::chrono::steady_clock::now();
+        return {std::move(boxes), std::chrono::duration<double, std::milli>(ft1 - ft0).count()};
+    };
+
+    if (can_seg && can_fish) {
+        // 场景 2：双模型真并行（独立工作线程跑 fish_det，当前线程同时跑 coastal_seg，各自使用独立 2 核 ORT 会话）。
+        auto fish_fut = std::async(std::launch::async, run_fish_task);
+        const auto st0 = std::chrono::steady_clock::now();
+        out.seg = segmenter.segment(bgr_frame, opts.seg_out_w, opts.seg_out_h, opts.ocean_thr, opts.pier_thr);
+        const auto st1 = std::chrono::steady_clock::now();
+        out.seg_ms = std::chrono::duration<double, std::milli>(st1 - st0).count();
+
+        auto [boxes, fms] = fish_fut.get();
+        out.fish_boxes = std::move(boxes);
+        out.fish_ms = fms;
+        out.fish_search_roi = prev_roi.has_value()
+                                  ? prev_roi
+                                  : std::optional<Rect>(Rect{0, 0, bgr_frame.width(), bgr_frame.height()});
+        out.ran_in_parallel = true;
+    } else if (can_seg) {
+        const auto st0 = std::chrono::steady_clock::now();
+        out.seg = segmenter.segment(bgr_frame, opts.seg_out_w, opts.seg_out_h, opts.ocean_thr, opts.pier_thr);
+        const auto st1 = std::chrono::steady_clock::now();
+        out.seg_ms = std::chrono::duration<double, std::milli>(st1 - st0).count();
+    } else {
+        auto [boxes, fms] = run_fish_task();
+        out.fish_boxes = std::move(boxes);
+        out.fish_ms = fms;
+        out.fish_search_roi = prev_roi.has_value()
+                                  ? prev_roi
+                                  : std::optional<Rect>(Rect{0, 0, bgr_frame.width(), bgr_frame.height()});
+    }
+
+    const auto total_t1 = std::chrono::steady_clock::now();
+    out.total_ms = std::chrono::duration<double, std::milli>(total_t1 - total_t0).count();
+    return out;
 }
 
 } // namespace petit

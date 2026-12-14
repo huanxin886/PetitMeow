@@ -43,6 +43,7 @@ public:
               std::string* err_out = nullptr);
     void reset() noexcept { session_.reset(); }
     bool ready() const noexcept { return session_.loaded(); }
+    int intra_threads() const noexcept { return session_.intra_threads(); }
 
     std::optional<ReticleClassification> classify(const ImageView& bgr_frame,
                                                   int cx,
@@ -92,6 +93,7 @@ public:
               std::string* err_out = nullptr);
     void reset() noexcept { session_.reset(); }
     bool ready() const noexcept { return session_.loaded(); }
+    int intra_threads() const noexcept { return session_.intra_threads(); }
 
     std::optional<CoastalSegResult> segment(const ImageView& bgr_frame,
                                             int out_w = 320,
@@ -141,6 +143,26 @@ struct FishLetterboxMeta {
     double scale = 1.0;
     int src_w = 0;
     int src_h = 0;
+    // ROI 裁剪元信息（roi_w/roi_h <= 0 表示整帧，保持既有初始化 100% 向后兼容）。
+    int roi_x = 0;
+    int roi_y = 0;
+    int roi_w = 0;
+    int roi_h = 0;
+};
+
+struct FishRoiPreprocessOptions {
+    bool suppress_non_water = true;
+    // 320x180 网格外扩 2px（720p 约 8px），保护贴近浅蓝水线过渡带的真鱼影不被抹除。
+    int mask_dilate_small_px = 2;
+    // 非水域与木码头像素柔和混合向 YOLOv8 letterbox 中性灰 (114)，消除岸边暗斑且不引入黑边伪影。
+    double suppress_blend = 0.72;
+    int pad_px_720 = 36;
+    double min_ocean_ratio = 0.015;
+    double min_roi_w_720 = 240.0;
+    double min_roi_h_720 = 180.0;
+    // 720p 等效缩放倍率上限（<=0 表示不限；生产海面 ROI / 瞄准局部裁窗建议 0.62~0.72，
+    // 防止 300x300 小窗被过度放大 2.5x 超出 YOLOv8n 鱼影训练尺度分布而掉检）。
+    double max_scale_720 = 0.0;
 };
 
 class FishDetectorOnnx {
@@ -153,14 +175,51 @@ public:
               std::string* err_out = nullptr);
     void reset() noexcept { session_.reset(); }
     bool ready() const noexcept { return session_.loaded(); }
+    int intra_threads() const noexcept { return session_.intra_threads(); }
 
     std::vector<FishDetBox> detect(const ImageView& bgr_frame,
                                    double conf_fish = 0.20,
                                    double conf_gold = 0.26,
                                    double nms_iou = 0.45) const;
 
+    // 紧致 ROI / 局部裁窗鱼影检测：在 roi_rect 内可选施加非水域与木码头低开销灰化抑制，
+    // 再 letterbox 至 384x640 推理，并将检测框精确映射回原图坐标系。
+    std::vector<FishDetBox> detect_in_roi(const ImageView& bgr_frame,
+                                          const Rect& roi_rect,
+                                          double conf_fish = 0.20,
+                                          double conf_gold = 0.26,
+                                          double nms_iou = 0.45,
+                                          const ImageView& water_mask_small = {},
+                                          const ImageView& pier_mask_small = {},
+                                          const FishRoiPreprocessOptions& opts = FishRoiPreprocessOptions{}) const;
+
+    // 基于海面掩膜自动计算外扩安全边距的紧致外接框并检测；无海面或极小海面且 fallback_full_frame=true 时退回全图兜底。
+    std::vector<FishDetBox> detect_with_ocean_mask(
+        const ImageView& bgr_frame,
+        const ImageView& ocean_mask_small,
+        const ImageView& pier_mask_small = {},
+        double conf_fish = 0.20,
+        double conf_gold = 0.26,
+        double nms_iou = 0.45,
+        bool fallback_full_frame = true,
+        const FishRoiPreprocessOptions& opts = FishRoiPreprocessOptions{},
+        Rect* out_used_roi = nullptr) const;
+
+    static std::optional<Rect> compute_ocean_search_roi(
+        const ImageView& ocean_mask_small,
+        int src_w,
+        int src_h,
+        const FishRoiPreprocessOptions& opts = FishRoiPreprocessOptions{});
+
     static std::vector<float> preprocess_letterbox(const ImageView& bgr_frame,
                                                    FishLetterboxMeta* out_meta = nullptr);
+    static std::vector<float> preprocess_letterbox_roi(
+        const ImageView& bgr_frame,
+        const Rect& roi_rect,
+        FishLetterboxMeta* out_meta = nullptr,
+        const ImageView& water_mask_small = {},
+        const ImageView& pier_mask_small = {},
+        const FishRoiPreprocessOptions& opts = FishRoiPreprocessOptions{});
     static std::vector<FishDetBox> decode_output(const float* raw_output,
                                                  const std::vector<int64_t>& out_shape,
                                                  const FishLetterboxMeta& meta,
@@ -173,7 +232,34 @@ private:
     OrtSession session_;
 };
 
-// ---- 4. 模型集合加载辅助（单模型独立加载，缺失时优雅回退纯视觉） ----
+// ---- 4. 模型集合加载与专模专用 2+2 核双模型并行推理辅助（单模型独立加载，缺失时优雅回退纯视觉） ----
+
+struct CoastalParallelOptions {
+    int seg_out_w = 320;
+    int seg_out_h = 180;
+    double ocean_thr = 0.50;
+    double pier_thr = 0.50;
+    double conf_fish = 0.18;
+    double conf_gold = 0.24;
+    double nms_iou = 0.45;
+    // 巡逻/连续帧：用上一帧 t-1 ocean_mask 先行构造 fish_det ROI，与当前帧 t coastal_seg 真并行。
+    bool use_prev_mask_roi = true;
+    // 静止镜头定点钓鱼：直接复用首帧缓存 seg，零重跑 coastal_seg。
+    bool skip_seg_when_cached = false;
+    bool fallback_full_frame_if_no_roi = true;
+    FishRoiPreprocessOptions roi_opts{};
+};
+
+struct CoastalParallelResult {
+    std::optional<CoastalSegResult> seg;
+    std::vector<FishDetBox> fish_boxes;
+    std::optional<Rect> fish_search_roi;
+    bool ran_in_parallel = false;
+    bool reused_cached_seg = false;
+    double seg_ms = 0.0;
+    double fish_ms = 0.0;
+    double total_ms = 0.0;
+};
 
 struct CoastalAiBundle {
     ReticleClassifierAI reticle;
@@ -181,6 +267,17 @@ struct CoastalAiBundle {
     FishDetectorOnnx fish;
 
     bool load_from_resolver(const ResourceResolver& resolver, int intra_threads = 2);
+    // 专模专用核数绑定加载：默认 coastal_seg 2 核 + fish_det 2 核 + reticle_cls 2 核，防大小核抢核。
+    bool load_from_resolver_split(const ResourceResolver& resolver,
+                                  int seg_threads = 2,
+                                  int fish_threads = 2,
+                                  int reticle_threads = 2);
+
+    // 线程安全双模型并行推理入口：将 coastal_seg 与 fish_det 分派至独立线程并发执行。
+    CoastalParallelResult segment_and_detect_fish_parallel(
+        const ImageView& bgr_frame,
+        const CoastalSegResult* prev_or_cached_seg = nullptr,
+        const CoastalParallelOptions& opts = CoastalParallelOptions{}) const;
 };
 
 } // namespace petit

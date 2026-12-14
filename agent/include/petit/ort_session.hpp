@@ -51,6 +51,7 @@ public:
     void reset() noexcept;
     bool loaded() const noexcept;
     bool using_xnnpack() const noexcept;
+    int intra_threads() const noexcept;
 
     bool run_float(const char* input_name,
                    const float* input_data,

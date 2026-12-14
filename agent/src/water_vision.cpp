@@ -1675,6 +1675,89 @@ void populate_inland_surface_ratios(const ImageView& frame_bgr,
 
 } // namespace
 
+CoastalSceneSegment build_coastal_scene_from_onnx_seg(const ImageView& frame_bgr,
+                                                      const CoastalSegResult& seg,
+                                                      const CoordMapper* mapper) {
+    CoastalSceneSegment out{};
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 || seg.ocean_mask.empty() || seg.pier_mask.empty()) {
+        out.fallback_reason = CoastalSegFallbackReason::InferenceFailed;
+        return out;
+    }
+
+    const Image hud_valid = build_hud_valid_mask_small(kWorkW, kWorkH, /*bazaar_layout=*/false, mapper);
+    const int total_valid = std::max(1, count_nonzero(hud_valid.view()));
+
+    Image ocean_m = (seg.ocean_mask.width() == kWorkW && seg.ocean_mask.height() == kWorkH)
+                        ? seg.ocean_mask.clone()
+                        : resize(seg.ocean_mask.view(), kWorkW, kWorkH, InterpMode::Nearest);
+    Image pier_m = (seg.pier_mask.width() == kWorkW && seg.pier_mask.height() == kWorkH)
+                       ? seg.pier_mask.clone()
+                       : resize(seg.pier_mask.view(), kWorkW, kWorkH, InterpMode::Nearest);
+    int ocean_px = 0;
+    int pier_px = 0;
+    for (int y = 0; y < kWorkH; ++y) {
+        const std::uint8_t* vr = hud_valid.row(y);
+        std::uint8_t* orow = ocean_m.row(y);
+        std::uint8_t* prow = pier_m.row(y);
+        for (int x = 0; x < kWorkW; ++x) {
+            if (vr[x] == 0) {
+                orow[x] = 0;
+                prow[x] = 0;
+            } else {
+                if (orow[x] != 0) ++ocean_px;
+                if (prow[x] != 0) ++pier_px;
+            }
+        }
+    }
+
+    out.from_onnx = true;
+    out.used_coastal_seg_onnx = true;
+    out.fallback_reason = CoastalSegFallbackReason::None;
+    out.ocean.from_onnx = true;
+    out.ocean.mask_small = std::move(ocean_m);
+    out.ocean.ocean_area_720 = static_cast<int>(std::lround(ocean_px * kAreaTo720));
+    out.ocean.strict_area_720 = out.ocean.ocean_area_720;
+    out.ocean.ocean_ratio = static_cast<double>(ocean_px) / static_cast<double>(total_valid);
+    out.ocean.mode = (out.ocean.ocean_area_720 >= 8000)
+                         ? OceanLightingMode::DeepOcean
+                         : OceanLightingMode::None;
+    out.raw_deep_mask_small = out.ocean.mask_small.clone();
+    out.raw_deep_ocean_ratio = out.ocean.ocean_ratio;
+    out.pier_mask_small = std::move(pier_m);
+    out.pier_ratio = static_cast<double>(pier_px) / static_cast<double>(total_valid);
+
+    // ONNX 推理成功时 100% 信任模型输出的海面与木码头掩膜（仅施加 HUD 遮罩），
+    // 严禁覆写 ocean_mask / pier_mask；仅补充只读连通赶海浅滩观测供内陆草地早停区分绿松石海葵浅滩。
+    const Image small = downsample_work(frame_bgr);
+    if (!small.empty()) {
+        const Image hsv = bgr_to_hsv(small.view());
+        int grass_cnt = 0;
+        int snow_cnt = 0;
+        for (int y = 0; y < kWorkH; ++y) {
+            const std::uint8_t* vr = hud_valid.row(y);
+            const std::uint8_t* br = small.row(y);
+            const std::uint8_t* hr = hsv.row(y);
+            for (int x = 0; x < kWorkW; ++x) {
+                if (vr[x] == 0) continue;
+                const int b = br[x * 3 + 0];
+                const int g = br[x * 3 + 1];
+                const int r = br[x * 3 + 2];
+                const int h = hr[x * 3 + 0];
+                const int s = hr[x * 3 + 1];
+                const int v = hr[x * 3 + 2];
+                if (h >= 34 && h <= 74 && s >= 75 && v >= 55 && g >= r + 8 && g >= b + 12) ++grass_cnt;
+                if (v >= 150 && s < 60 && b >= r - 6 && b >= g - 6) ++snow_cnt;
+            }
+        }
+        const double grass_r = static_cast<double>(grass_cnt) / static_cast<double>(total_valid);
+        const double cool_snow_r = static_cast<double>(snow_cnt) / static_cast<double>(total_valid);
+        detect_connected_tidal_flat(small.view(), hsv.view(), hud_valid.view(), grass_r, cool_snow_r,
+                                    /*allow_nav_merge=*/false, out);
+    }
+    populate_inland_surface_ratios(frame_bgr, mapper, out);
+    return out;
+}
+
 CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
                                           const CoastalSegmenterAI* seg_ai,
                                           const CoordMapper* mapper,
@@ -1692,74 +1775,7 @@ CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
     } else if (seg_ai != nullptr && seg_ai->ready()) {
         if (const auto seg = seg_ai->segment(frame_bgr, kWorkW, kWorkH, 0.50, 0.50);
             seg.has_value() && !seg->ocean_mask.empty() && !seg->pier_mask.empty()) {
-            const Image hud_valid = build_hud_valid_mask_small(kWorkW, kWorkH, /*bazaar_layout=*/false, mapper);
-            const int total_valid = std::max(1, count_nonzero(hud_valid.view()));
-
-            Image ocean_m = seg->ocean_mask.clone();
-            Image pier_m = seg->pier_mask.clone();
-            int ocean_px = 0;
-            int pier_px = 0;
-            for (int y = 0; y < kWorkH; ++y) {
-                const std::uint8_t* vr = hud_valid.row(y);
-                std::uint8_t* orow = ocean_m.row(y);
-                std::uint8_t* prow = pier_m.row(y);
-                for (int x = 0; x < kWorkW; ++x) {
-                    if (vr[x] == 0) {
-                        orow[x] = 0;
-                        prow[x] = 0;
-                    } else {
-                        if (orow[x] != 0) ++ocean_px;
-                        if (prow[x] != 0) ++pier_px;
-                    }
-                }
-            }
-
-            out.from_onnx = true;
-            out.used_coastal_seg_onnx = true;
-            out.fallback_reason = CoastalSegFallbackReason::None;
-            out.ocean.from_onnx = true;
-            out.ocean.mask_small = std::move(ocean_m);
-            out.ocean.ocean_area_720 = static_cast<int>(std::lround(ocean_px * kAreaTo720));
-            out.ocean.strict_area_720 = out.ocean.ocean_area_720;
-            out.ocean.ocean_ratio = static_cast<double>(ocean_px) / static_cast<double>(total_valid);
-            out.ocean.mode = (out.ocean.ocean_area_720 >= 8000)
-                                 ? OceanLightingMode::DeepOcean
-                                 : OceanLightingMode::None;
-            out.raw_deep_mask_small = out.ocean.mask_small.clone();
-            out.raw_deep_ocean_ratio = out.ocean.ocean_ratio;
-            out.pier_mask_small = std::move(pier_m);
-            out.pier_ratio = static_cast<double>(pier_px) / static_cast<double>(total_valid);
-
-            // ONNX 推理成功时 100% 信任模型输出的海面与木码头掩膜（仅施加 HUD 遮罩），
-            // 严禁覆写 ocean_mask / pier_mask；仅补充只读连通赶海浅滩观测供内陆草地早停区分绿松石海葵浅滩。
-            const Image small = downsample_work(frame_bgr);
-            if (!small.empty()) {
-                const Image hsv = bgr_to_hsv(small.view());
-                int grass_cnt = 0;
-                int snow_cnt = 0;
-                for (int y = 0; y < kWorkH; ++y) {
-                    const std::uint8_t* vr = hud_valid.row(y);
-                    const std::uint8_t* br = small.row(y);
-                    const std::uint8_t* hr = hsv.row(y);
-                    for (int x = 0; x < kWorkW; ++x) {
-                        if (vr[x] == 0) continue;
-                        const int b = br[x * 3 + 0];
-                        const int g = br[x * 3 + 1];
-                        const int r = br[x * 3 + 2];
-                        const int h = hr[x * 3 + 0];
-                        const int s = hr[x * 3 + 1];
-                        const int v = hr[x * 3 + 2];
-                        if (h >= 34 && h <= 74 && s >= 75 && v >= 55 && g >= r + 8 && g >= b + 12) ++grass_cnt;
-                        if (v >= 150 && s < 60 && b >= r - 6 && b >= g - 6) ++snow_cnt;
-                    }
-                }
-                const double grass_r = static_cast<double>(grass_cnt) / static_cast<double>(total_valid);
-                const double cool_snow_r = static_cast<double>(snow_cnt) / static_cast<double>(total_valid);
-                detect_connected_tidal_flat(small.view(), hsv.view(), hud_valid.view(), grass_r, cool_snow_r,
-                                            /*allow_nav_merge=*/false, out);
-            }
-            populate_inland_surface_ratios(frame_bgr, mapper, out);
-            return out;
+            return build_coastal_scene_from_onnx_seg(frame_bgr, *seg, mapper);
         }
         fb_reason = CoastalSegFallbackReason::InferenceFailed;
     }

@@ -232,6 +232,7 @@ class FishTrajectoryTracker {
 public:
     void reset(double now_s, double x, double y, double scale = 1.0);
     void seed_velocity(double vx, double vy, double scale = 1.0);
+    void blend_velocity(double vx, double vy, double alpha, double scale = 1.0);
     void observe(double now_s, double x, double y, double scale = 1.0);
     void note_miss();
 
@@ -287,7 +288,41 @@ inline bool should_exempt_solid_occlusion(bool ai_used,
            (obs_age_s >= 0.0) && (obs_age_s <= 3.0) && (fish_miss_ticks <= 10);
 }
 
-// 闭环浮标瞄准抛竿（v0.2.0 增强：显式回报瞄准中体力耗尽，并支持长按期间每帧重检鱼影、速度提前量与 4 套抛竿策略）。
+// 瞄准期局部裁窗鱼影检测回调：接收原图帧与 720p 尺度约 300x300 局部窗口 Rect，返回原图坐标系鱼影列表。
+using LocalFishDetectFn = std::function<std::vector<FishShadow>(const ImageView&, const Rect&)>;
+
+// 构造海岸场景专用的瞄准期局部裁窗检测回调（直接复用定点/停步缓存海面与码头掩膜，零重跑 coastal_seg）。
+LocalFishDetectFn make_coastal_local_fish_detect_fn(const CoordMapper& mapper,
+                                                    const OceanSegmentResult& cached_ocean,
+                                                    const FishDetectorOnnx* fish_onnx,
+                                                    std::string_view target_quality = "all",
+                                                    const ImageView& pier_mask_small = {},
+                                                    double water_tol_px_720 = 6.0);
+
+struct AimLocalCropMatchResult {
+    std::optional<FishShadow> matched;
+    std::optional<Rect> crop_roi;
+    bool used_local_crop = false;
+    bool fell_back_to_full = false;
+    bool fallback_due_to_edge = false;
+};
+
+// 瞄准期 Coarse-to-Fine 局部裁窗追踪：已知上一帧目标位置且置信可靠时围绕 pred_xy 裁取局部窗口检测匹配；
+// 失锁或目标逼近窗口边缘（触边）时即刻无感回退 full_detect_fn 全海面 ROI 复检。
+AimLocalCropMatchResult detect_aim_fish_coarse_to_fine(
+    const ImageView& frame_bgr,
+    Point pred_xy,
+    Point bobber_xy,
+    BobberState bobber_state,
+    double frame_s,
+    double match_radius_px,
+    bool allow_local_crop,
+    const LocalFishDetectFn& local_detect_fn,
+    const std::function<std::vector<FishShadow>(const ImageView&)>& full_detect_fn,
+    double window_px_720 = 300.0,
+    double edge_margin_px_720 = 32.0);
+
+// 闭环浮标瞄准抛竿（v0.2.0 增强：显式回报瞄准中体力耗尽，并支持长按期间局部裁窗/全视野重检鱼影、卡尔曼游速融合与 4 套抛竿策略）。
 AimCastOutcome aim_and_cast_reticle_guarded(
     TaskContext& ctx,
     Point target_xy,
@@ -300,7 +335,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     const ImageView& canal_mask_small = {},
     const std::function<std::vector<FishShadow>(const ImageView&)>& live_fish_detect_fn = {},
     std::optional<std::pair<double, double>> initial_fish_velocity = std::nullopt,
-    CastStrategy cast_strategy = CastStrategy::V034Classic);
+    CastStrategy cast_strategy = CastStrategy::V034Classic,
+    const LocalFishDetectFn& local_fish_detect_fn = {});
 
 inline constexpr double kReacquireFishRadiusPx720 = 145.0;
 

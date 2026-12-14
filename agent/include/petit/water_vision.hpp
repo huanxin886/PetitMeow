@@ -206,6 +206,11 @@ CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
                                           const CoordMapper* mapper = nullptr,
                                           bool allow_onnx = true);
 
+// 将已推理完成的 coastal_seg.onnx 结果（如双模型并行推理产出）零重复推理组装为完整 CoastalSceneSegment。
+CoastalSceneSegment build_coastal_scene_from_onnx_seg(const ImageView& frame_bgr,
+                                                      const CoastalSegResult& seg,
+                                                      const CoordMapper* mapper = nullptr);
+
 // 鱼影专用双掩膜：合并 open_ocean 与平滑青绿/翡翠浅水（不污染巡逻导航掩膜）。
 Image segment_fish_water_candidates(const ImageView& frame_bgr,
                                     const OceanSegmentResult* cached_ocean = nullptr,
@@ -273,6 +278,70 @@ std::vector<BeachCollectible> detect_beach_collectibles(const ImageView& frame_b
                                                         const ImageView& ocean_mask_small);
 
 // ---- 品质分级与鱼影检测（纯视觉多分支 + ONNX 融合） ----
+struct FishWaterGateDetail {
+    bool passed = false;
+    bool center_in_water = false;
+    bool rescued_hollow_in_water = false;
+    int interior_hits = 0;      // 鱼框 3x3 网格落入水域点数 [0..9]
+    int ring_hits = 0;          // 鱼框外环 8 点落入水域点数 [0..8]
+    int cardinal_ring_hits = 0; // 上下左右 4 正交外环落入水域点数 [0..4]
+    int pier_hits = 0;          // 鱼框 3x3 网格落入木码头点数 [0..9]
+    double center_dist_px_720 = 0.0;
+};
+
+// 纯几何水域/木码头硬门禁评估（供 ONNX 主路径过滤与离线单测共享同一套判据）。
+FishWaterGateDetail evaluate_fish_water_gate(const FishDetBox& box,
+                                             int frame_w,
+                                             int frame_h,
+                                             double frame_s,
+                                             const ImageView& water_mask_small,
+                                             const ImageView& pier_mask_small = {},
+                                             const std::vector<float>* dist_to_water_small = nullptr,
+                                             double water_tol_px_720 = 6.0,
+                                             bool strict_water_inside = false,
+                                             bool bazaar_layout = false);
+
+// 将已有 FishDetBox 列表严格套用当前帧 t 的 HUD / 木码头 / 6px 水域硬门禁 / 角色区 / exclude_xy 精滤为 FishShadow。
+// 既被 detect_fish_shadows 主路径复用，也供双模型并行推理汇合后按本帧最新掩膜精滤使用。
+std::vector<FishShadow> filter_onnx_fish_boxes(const ImageView& frame_bgr,
+                                               const CoordMapper& mapper,
+                                               const std::vector<FishDetBox>& boxes,
+                                               const ImageView& water_mask_small,
+                                               const ImageView& pier_mask_small = {},
+                                               std::optional<Point> exclude_xy = std::nullopt,
+                                               std::string_view target_quality = "all",
+                                               double min_y_720 = 55.0,
+                                               double max_y_720 = 585.0,
+                                               double water_tol_px_720 = 6.0,
+                                               bool strict_water_inside = false,
+                                               bool bazaar_layout = false,
+                                               double player_y_720 = 410.0);
+
+// 瞄准期局部裁窗几何辅助：围绕目标上一帧锚点构造 720p 基准约 300x300 对齐缩放窗口，并判定是否触及窗口内缘。
+Rect compute_aim_local_crop_rect(Point anchor_xy,
+                                 int frame_w,
+                                 int frame_h,
+                                 double frame_s = 1.0,
+                                 double window_px_720 = 300.0);
+bool is_point_near_local_crop_edge(Point pt,
+                                   const Rect& crop_roi,
+                                   int frame_w,
+                                   int frame_h,
+                                   double frame_s = 1.0,
+                                   double margin_px_720 = 32.0);
+
+// 瞄准期局部裁窗鱼影检测：在 crop_roi 内执行 ROI 推理并严格套用 6px 水域硬门禁映射回原图坐标。
+std::vector<FishShadow> detect_fish_shadows_in_local_crop(
+    const ImageView& frame_bgr,
+    const CoordMapper& mapper,
+    const Rect& crop_roi,
+    const OceanSegmentResult& ocean,
+    const FishDetectorOnnx& fish_onnx,
+    const ImageView& pier_mask_small = {},
+    std::optional<Point> exclude_xy = std::nullopt,
+    std::string_view target_quality = "all",
+    double water_tol_px_720 = 6.0);
+
 FishQuality classify_fish_quality(const FishShadow& fish);
 bool matches_target_quality(const FishShadow& fish, std::string_view target_quality);
 void sort_fish_shadows(std::vector<FishShadow>& list,

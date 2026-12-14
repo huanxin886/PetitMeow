@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "petit/fish_tracker.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/water_vision.hpp"
@@ -1296,6 +1297,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         return true;
     };
 
+    FishShadowTracker fixed_fish_tracker;
     for (int step = 0; step < max_loop_steps && (use_custom_stop || res.casts_attempted < max_casts); ++step) {
         if (ctx.should_stop()) {
             res.reason = FishingStopReason::Stopped;
@@ -1405,26 +1407,90 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                     (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
                         ? &ctx.coastal_ai->fish
                         : nullptr;
-                const CoastalSceneSegment scene = segment_coastal_scene(fv, seg_ai, ctx.mapper);
+                CoastalSceneSegment scene{};
                 std::vector<FishShadow> shadows;
-                if (scene.ocean.ocean_ratio >= 0.04) {
-                    shadows = detect_fish_shadows(fv, *ctx.mapper, &scene.ocean, ctx.nn_detect,
-                                                  ctx.fish_detector, cfg.use_onnx,
-                                                  std::nullopt, cfg.target_quality,
-                                                  fish_ai, scene.pier_mask_small.view());
+                if (seg_ai != nullptr && fish_ai != nullptr && ctx.coastal_ai != nullptr) {
+                    // 双模型均就绪时首帧 2+2 核并发执行 coastal_seg + fish_det，汇合后以本帧最新掩膜做 6px 硬门禁精滤。
+                    CoastalParallelOptions par_opts{};
+                    par_opts.use_prev_mask_roi = false;
+                    par_opts.skip_seg_when_cached = false;
+                    const CoastalParallelResult par =
+                        ctx.coastal_ai->segment_and_detect_fish_parallel(fv, nullptr, par_opts);
+                    if (par.seg.has_value() && !par.seg->ocean_mask.empty() && !par.seg->pier_mask.empty()) {
+                        scene = build_coastal_scene_from_onnx_seg(fv, *par.seg, ctx.mapper);
+                        if (scene.ocean.ocean_ratio >= 0.04) {
+                            shadows = filter_onnx_fish_boxes(
+                                fv, *ctx.mapper, par.fish_boxes, scene.ocean.mask_small.view(),
+                                scene.pier_mask_small.view(), std::nullopt, cfg.target_quality,
+                                /*min_y_720=*/55.0, /*max_y_720=*/585.0,
+                                /*water_tol_px_720=*/6.0, /*strict_water_inside=*/false,
+                                /*bazaar_layout=*/false, /*player_y_720=*/410.0);
+                        } else {
+                            shadows = detect_fish_shadows(fv, *ctx.mapper, nullptr, ctx.nn_detect,
+                                                          ctx.fish_detector, cfg.use_onnx,
+                                                          std::nullopt, cfg.target_quality,
+                                                          fish_ai, {});
+                            if (shadows.empty()) {
+                                shadows = detect_river_fish_shadows(fv, *ctx.mapper, nullptr, ctx.nn_detect,
+                                                                    ctx.fish_detector, cfg.use_onnx,
+                                                                    cfg.target_quality, fish_ai);
+                            }
+                        }
+                    } else {
+                        scene = segment_coastal_scene(fv, seg_ai, ctx.mapper);
+                        if (scene.ocean.ocean_ratio >= 0.04) {
+                            shadows = detect_fish_shadows(fv, *ctx.mapper, &scene.ocean, ctx.nn_detect,
+                                                          ctx.fish_detector, cfg.use_onnx,
+                                                          std::nullopt, cfg.target_quality,
+                                                          fish_ai, scene.pier_mask_small.view());
+                        } else {
+                            shadows = detect_fish_shadows(fv, *ctx.mapper, nullptr, ctx.nn_detect,
+                                                          ctx.fish_detector, cfg.use_onnx,
+                                                          std::nullopt, cfg.target_quality,
+                                                          fish_ai, {});
+                            if (shadows.empty()) {
+                                shadows = detect_river_fish_shadows(fv, *ctx.mapper, nullptr, ctx.nn_detect,
+                                                                    ctx.fish_detector, cfg.use_onnx,
+                                                                    cfg.target_quality, fish_ai);
+                            }
+                        }
+                    }
                 } else {
-                    shadows = detect_fish_shadows(fv, *ctx.mapper, nullptr, ctx.nn_detect,
-                                                  ctx.fish_detector, cfg.use_onnx,
-                                                  std::nullopt, cfg.target_quality,
-                                                  fish_ai, {});
-                    if (shadows.empty()) {
-                        shadows = detect_river_fish_shadows(fv, *ctx.mapper, nullptr, ctx.nn_detect,
-                                                            ctx.fish_detector, cfg.use_onnx,
-                                                            cfg.target_quality, fish_ai);
+                    scene = segment_coastal_scene(fv, seg_ai, ctx.mapper);
+                    if (scene.ocean.ocean_ratio >= 0.04) {
+                        shadows = detect_fish_shadows(fv, *ctx.mapper, &scene.ocean, ctx.nn_detect,
+                                                      ctx.fish_detector, cfg.use_onnx,
+                                                      std::nullopt, cfg.target_quality,
+                                                      fish_ai, scene.pier_mask_small.view());
+                    } else {
+                        shadows = detect_fish_shadows(fv, *ctx.mapper, nullptr, ctx.nn_detect,
+                                                      ctx.fish_detector, cfg.use_onnx,
+                                                      std::nullopt, cfg.target_quality,
+                                                      fish_ai, {});
+                        if (shadows.empty()) {
+                            shadows = detect_river_fish_shadows(fv, *ctx.mapper, nullptr, ctx.nn_detect,
+                                                                ctx.fish_detector, cfg.use_onnx,
+                                                                cfg.target_quality, fish_ai);
+                        }
                     }
                 }
+                const double s = std::max(0.25, ctx.mapper->scale());
+                const ImageView track_water =
+                    (scene.ocean.ocean_ratio >= 0.04) ? scene.ocean.mask_small.view() : ImageView{};
+                (void)fixed_fish_tracker.update(fv_cap_t, shadows, s, track_water, fv.width(), fv.height());
+                const Rect safe_f = ctx.mapper->safe_rect();
+                const Point player_pt{
+                    static_cast<int>(std::lround(safe_f.x + safe_f.w * 0.5)),
+                    static_cast<int>(std::lround(safe_f.y + 410.0 * s)),
+                };
                 if (!shadows.empty() && ctx.vision->bobber.has_templates()) {
                     FishShadow target_fish = shadows.front();
+                    if (const auto ranked_t0 = fixed_fish_tracker.select_best_track(
+                            player_pt, cfg.target_quality, /*require_confirmed=*/false,
+                            /*include_high_conf_first_frame=*/true, s);
+                        ranked_t0.has_value()) {
+                        target_fish = ranked_t0->latest;
+                    }
                     {
                         // 用户要的"鱼影截图"：带数量与质量，供后续重训检测器时对齐当前判据
                         JsonValue shot_meta = JsonValue::object();
@@ -1453,33 +1519,45 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                         }
                         return fs;
                     };
+                    const LocalFishDetectFn fixed_local_fish_fn =
+                        (scene.ocean.ocean_ratio >= 0.04)
+                            ? make_coastal_local_fish_detect_fn(*ctx.mapper, scene.ocean, fish_ai,
+                                                                cfg.target_quality, scene.pier_mask_small.view(), 6.0)
+                            : LocalFishDetectFn{};
                     std::optional<std::pair<double, double>> init_vel;
-                    const double s = std::max(0.25, ctx.mapper->scale());
+                    bool verified_target_alive = true;
                     ctx.clock->sleep_s(0.12);
                     if (!ctx.should_stop()) {
                         if (auto c2 = ctx.frames->capture(); c2.ok() && !c2.value.empty()) {
-                            const double dt = ctx.clock->now_s() - fv_cap_t;
+                            const double c2_t = ctx.clock->now_s();
+                            const double dt = c2_t - fv_cap_t;
                             if (dt >= 0.04) {
                                 const auto f2s = fixed_live_fish_fn(c2.value.view());
-                                const double match_r = 130.0 * s;
-                                const FishShadow* best = nullptr;
-                                double best_d = match_r + 1.0;
-                                for (const auto& f : f2s) {
-                                    const double d = std::hypot(static_cast<double>(f.cx - target_fish.cx),
-                                                                static_cast<double>(f.cy - target_fish.cy));
-                                    if (d <= match_r && d < best_d) {
-                                        best_d = d;
-                                        best = &f;
+                                (void)fixed_fish_tracker.update(
+                                    c2_t, f2s, s, track_water, c2.value.width(), c2.value.height());
+                                const auto best_trk = fixed_fish_tracker.select_best_track(
+                                    player_pt, cfg.target_quality, /*require_confirmed=*/true,
+                                    /*include_high_conf_first_frame=*/true, s);
+                                if (best_trk.has_value()) {
+                                    const double match_r = 130.0 * s;
+                                    const double prev_d = std::hypot(
+                                        static_cast<double>(best_trk->latest.cx - target_fish.cx),
+                                        static_cast<double>(best_trk->latest.cy - target_fish.cy));
+                                    if (best_trk->has_reliable_velocity()) {
+                                        init_vel = std::make_pair(best_trk->vx, best_trk->vy);
+                                    } else if (prev_d <= match_r) {
+                                        const double vx = static_cast<double>(best_trk->latest.cx - target_fish.cx) / dt;
+                                        const double vy = static_cast<double>(best_trk->latest.cy - target_fish.cy) / dt;
+                                        const double sp = std::hypot(vx, vy);
+                                        if (sp >= 4.0 * s && sp <= 220.0 * s) {
+                                            init_vel = std::make_pair(vx, vy);
+                                        }
                                     }
-                                }
-                                if (best != nullptr) {
-                                    const double vx = static_cast<double>(best->cx - target_fish.cx) / dt;
-                                    const double vy = static_cast<double>(best->cy - target_fish.cy) / dt;
-                                    const double sp = std::hypot(vx, vy);
-                                    target_fish = *best;
-                                    if (sp >= 4.0 * s && sp <= 220.0 * s) {
-                                        init_vel = std::make_pair(vx, vy);
-                                    }
+                                    target_fish = best_trk->latest;
+                                } else if (f2s.empty() && target_fish.from_onnx &&
+                                           target_fish.score < fixed_fish_tracker.config().high_conf_instant_score) {
+                                    // 单帧低置信浪花闪斑在 120ms 复检中消失，跳过误抛避免空甩。
+                                    verified_target_alive = false;
                                 }
                             }
                         }
@@ -1488,43 +1566,48 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                         res.reason = FishingStopReason::Stopped;
                         break;
                     }
-                    detail::emit_info(ctx, "第 " + std::to_string(next_cast) + "/" + std::to_string(max_casts) +
-                                               " 竿：发现 " + std::to_string(shadows.size()) +
-                                               " 条鱼影，瞄准 (" + std::to_string(target_fish.cx) + "," +
-                                               std::to_string(target_fish.cy) + ")……");
-                    const auto ar = aim_and_cast_reticle_guarded(
-                        ctx, {target_fish.cx, target_fish.cy},
-                        cfg.cast_hold_s, /*timeout_s=*/4.5,
-                        /*strict_hit=*/false, /*cancel_down=*/true,
-                        OceanSide::None, /*guard_competitor=*/false, {},
-                        fixed_live_fish_fn, init_vel, cfg.cast_strategy);
-                    if (ctx.should_stop() || ar.status == AimCastStatus::Stopped) {
-                        res.reason = FishingStopReason::Stopped;
-                        break;
-                    }
-                    if (ar.status == AimCastStatus::CaptureFailed) {
-                        res.reason = FishingStopReason::CaptureFailed;
-                        res.message = "瞄准期间截屏失败，中止本轮抛竿";
-                        break;
-                    }
-                    if (ar.status == AimCastStatus::CastRejected || ar.cast_rejected) {
-                        res.reason = FishingStopReason::RejectCastSpot;
-                        res.message = "当前位置无法钓鱼，已停机";
-                        detail::emit_warn(ctx, res.message);
-                        break;
-                    }
-                    aimed_released = ar.cast_released;
-                    if (ar.cancelled && !aimed_released) {
-                        detail::emit_warn(ctx, "第 " + std::to_string(next_cast) + " 竿瞄准已中止/未确认离手，跳过补抛并重检状态");
-                        continue;
-                    }
-                    if (aimed_released) {
-                        target_is_gold_shadow = target_fish.is_gold;
-                        if (ar.final_bobber.x > 0 || ar.final_bobber.y > 0) {
-                            bobber_hint = ar.final_bobber;
+                    if (verified_target_alive) {
+                        detail::emit_info(ctx, "第 " + std::to_string(next_cast) + "/" + std::to_string(max_casts) +
+                                                   " 竿：发现 " + std::to_string(shadows.size()) +
+                                                   " 条鱼影，瞄准 (" + std::to_string(target_fish.cx) + "," +
+                                                   std::to_string(target_fish.cy) + ")……");
+                        const auto ar = aim_and_cast_reticle_guarded(
+                            ctx, {target_fish.cx, target_fish.cy},
+                            cfg.cast_hold_s, /*timeout_s=*/4.5,
+                            /*strict_hit=*/false, /*cancel_down=*/true,
+                            OceanSide::None, /*guard_competitor=*/false, {},
+                            fixed_live_fish_fn, init_vel, cfg.cast_strategy, fixed_local_fish_fn);
+                        if (ctx.should_stop() || ar.status == AimCastStatus::Stopped) {
+                            res.reason = FishingStopReason::Stopped;
+                            break;
                         }
-                        detail::emit_info(ctx, "第 " + std::to_string(next_cast) + " 竿：" +
-                                                   std::string(ar.hit_fish ? "浮标锁鱼抛竿" : "瞄准超时直接落竿"));
+                        if (ar.status == AimCastStatus::CaptureFailed) {
+                            res.reason = FishingStopReason::CaptureFailed;
+                            res.message = "瞄准期间截屏失败，中止本轮抛竿";
+                            break;
+                        }
+                        if (ar.status == AimCastStatus::CastRejected || ar.cast_rejected) {
+                            res.reason = FishingStopReason::RejectCastSpot;
+                            res.message = "当前位置无法钓鱼，已停机";
+                            detail::emit_warn(ctx, res.message);
+                            break;
+                        }
+                        aimed_released = ar.cast_released;
+                        if (ar.cancelled && !aimed_released) {
+                            detail::emit_warn(ctx, "第 " + std::to_string(next_cast) + " 竿瞄准已中止/未确认离手，跳过补抛并重检状态");
+                            continue;
+                        }
+                        if (aimed_released) {
+                            target_is_gold_shadow = target_fish.is_gold;
+                            if (ar.final_bobber.x > 0 || ar.final_bobber.y > 0) {
+                                bobber_hint = ar.final_bobber;
+                            }
+                            detail::emit_info(ctx, "第 " + std::to_string(next_cast) + " 竿：" +
+                                                       std::string(ar.hit_fish ? "浮标锁鱼抛竿" : "瞄准超时直接落竿"));
+                        }
+                    } else {
+                        detail::emit_info(ctx, "第 " + std::to_string(next_cast) + "/" + std::to_string(max_casts) +
+                                                   " 竿：首帧低置信鱼影复检消失（疑似浪花闪斑），默认方向直抛");
                     }
                 } else {
                     detail::emit_info(ctx, "第 " + std::to_string(next_cast) + "/" + std::to_string(max_casts) +

@@ -391,6 +391,7 @@ struct OrtSession::Impl {
     const ::OrtApi* api = nullptr;
     ::OrtSession* session = nullptr;
     bool xnnpack_enabled = false;
+    int intra_threads = 0;
 
     void release() noexcept {
         if (session != nullptr && api != nullptr && g_ort_runtime_alive.load(std::memory_order_acquire)) {
@@ -399,6 +400,7 @@ struct OrtSession::Impl {
         session = nullptr;
         api = nullptr;
         xnnpack_enabled = false;
+        intra_threads = 0;
     }
 
     ~Impl() { release(); }
@@ -442,6 +444,11 @@ bool OrtSession::loaded() const noexcept {
 bool OrtSession::using_xnnpack() const noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     return impl_ && impl_->session != nullptr && impl_->xnnpack_enabled;
+}
+
+int OrtSession::intra_threads() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return (impl_ && impl_->session != nullptr) ? impl_->intra_threads : 0;
 }
 
 bool OrtSession::load(const std::filesystem::path& model_path,
@@ -537,6 +544,7 @@ bool OrtSession::load(const std::filesystem::path& model_path,
     impl_->api = api;
     impl_->session = new_session.release();
     impl_->xnnpack_enabled = xnnpack_attached;
+    impl_->intra_threads = threads;
     return true;
 }
 

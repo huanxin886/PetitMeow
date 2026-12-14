@@ -9,6 +9,7 @@
 #include <string>
 #include <tuple>
 
+#include "petit/fish_tracker.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/water_vision.hpp"
 
@@ -132,6 +133,31 @@ void FishTrajectoryTracker::seed_velocity(double vx, double vy, double scale) {
     vx_ = vx;
     vy_ = vy;
     obs_count_ = std::max(obs_count_, 2);
+}
+
+void FishTrajectoryTracker::blend_velocity(double vx, double vy, double alpha, double scale) {
+    if (!has_obs_ || obs_count_ < 2 || !std::isfinite(vx) || !std::isfinite(vy)) {
+        return;
+    }
+    const double a = std::clamp(alpha, 0.0, 1.0);
+    if (a <= 1e-6) {
+        return;
+    }
+    // 仅在卡尔曼游速与当前局部回归速度同向时融合，避免在鱼影刚刚折返的瞬态拉扯旧动量。
+    if ((vx_ * vx + vy_ * vy) < 0.0) {
+        return;
+    }
+    const double s = std::max(0.25, scale);
+    double nvx = (1.0 - a) * vx_ + a * vx;
+    double nvy = (1.0 - a) * vy_ + a * vy;
+    const double max_speed = 180.0 * s;
+    const double sp = std::hypot(nvx, nvy);
+    if (sp > max_speed) {
+        nvx *= (max_speed / sp);
+        nvy *= (max_speed / sp);
+    }
+    vx_ = nvx;
+    vy_ = nvy;
 }
 
 void FishTrajectoryTracker::note_miss() {
@@ -331,6 +357,108 @@ std::pair<double, double> FishTrajectoryTracker::predict_intercept(double now_s,
     return eval_lead(t1);
 }
 
+LocalFishDetectFn make_coastal_local_fish_detect_fn(const CoordMapper& mapper,
+                                                    const OceanSegmentResult& cached_ocean,
+                                                    const FishDetectorOnnx* fish_onnx,
+                                                    std::string_view target_quality,
+                                                    const ImageView& pier_mask_small,
+                                                    double water_tol_px_720) {
+    if (fish_onnx == nullptr || !fish_onnx->ready() || cached_ocean.mask_small.empty()) {
+        return {};
+    }
+    const CoordMapper mapper_copy = mapper;
+    const OceanSegmentResult ocean_copy = cached_ocean;
+    const Image pier_copy = pier_mask_small.empty() ? Image{} : Image::from_view(pier_mask_small);
+    const std::string quality_copy(target_quality);
+    return [mapper_copy, ocean_copy, fish_onnx, quality_copy, pier_copy, water_tol_px_720](
+               const ImageView& rf, const Rect& crop_roi) -> std::vector<FishShadow> {
+        return detect_fish_shadows_in_local_crop(
+            rf, mapper_copy, crop_roi, ocean_copy, *fish_onnx,
+            pier_copy.empty() ? ImageView{} : pier_copy.view(),
+            std::nullopt, quality_copy, water_tol_px_720);
+    };
+}
+
+AimLocalCropMatchResult detect_aim_fish_coarse_to_fine(
+    const ImageView& frame_bgr,
+    Point pred_xy,
+    Point bobber_xy,
+    BobberState bobber_state,
+    double frame_s,
+    double match_radius_px,
+    bool allow_local_crop,
+    const LocalFishDetectFn& local_detect_fn,
+    const std::function<std::vector<FishShadow>(const ImageView&)>& full_detect_fn,
+    double window_px_720,
+    double edge_margin_px_720) {
+    AimLocalCropMatchResult res{};
+    const double s = std::max(0.25, frame_s);
+
+    auto pick_nearest = [&](const std::vector<FishShadow>& list) -> std::optional<FishShadow> {
+        const FishShadow* best_f = nullptr;
+        double best_d = match_radius_px + 1.0;
+        for (const auto& f : list) {
+            const double d_pred = std::hypot(static_cast<double>(f.cx - pred_xy.x),
+                                             static_cast<double>(f.cy - pred_xy.y));
+            const double d_bob = std::hypot(static_cast<double>(f.cx - bobber_xy.x),
+                                            static_cast<double>(f.cy - bobber_xy.y));
+            // 仅当候选明显偏离轨迹且紧贴未命中浮标自身时才剔除，防止在刚追上鱼头时把真鱼误滤掉。
+            if (d_bob <= 18.0 * s && d_pred > 35.0 * s && bobber_state == BobberState::Miss) {
+                continue;
+            }
+            if (d_pred <= match_radius_px && d_pred < best_d) {
+                best_d = d_pred;
+                best_f = &f;
+            }
+        }
+        if (best_f != nullptr) {
+            return *best_f;
+        }
+        return std::nullopt;
+    };
+
+    if (allow_local_crop && local_detect_fn && !frame_bgr.empty()) {
+        const Rect crop = compute_aim_local_crop_rect(
+            pred_xy, frame_bgr.width(), frame_bgr.height(), s, window_px_720);
+        if (!crop.empty()) {
+            res.crop_roi = crop;
+            res.used_local_crop = true;
+            const auto local_fishes = local_detect_fn(frame_bgr, crop);
+            const auto local_hit = pick_nearest(local_fishes);
+            if (local_hit.has_value()) {
+                const bool near_edge = is_point_near_local_crop_edge(
+                    Point{local_hit->cx, local_hit->cy}, crop,
+                    frame_bgr.width(), frame_bgr.height(), s, edge_margin_px_720);
+                if (!near_edge) {
+                    res.matched = local_hit;
+                    return res;
+                }
+                // 鱼影逼近局部裁窗内缘（触边）：无感回退全海面 ROI 复检防止游出窗外丢锁。
+                res.fallback_due_to_edge = true;
+                if (full_detect_fn) {
+                    res.fell_back_to_full = true;
+                    const auto full_hit = pick_nearest(full_detect_fn(frame_bgr));
+                    res.matched = full_hit.has_value() ? full_hit : local_hit;
+                    return res;
+                }
+                res.matched = local_hit;
+                return res;
+            }
+            // 局部裁窗失锁：即刻无感回退全海面 ROI 复检。
+            if (full_detect_fn) {
+                res.fell_back_to_full = true;
+                res.matched = pick_nearest(full_detect_fn(frame_bgr));
+            }
+            return res;
+        }
+    }
+
+    if (full_detect_fn) {
+        res.matched = pick_nearest(full_detect_fn(frame_bgr));
+    }
+    return res;
+}
+
 AimCastOutcome aim_and_cast_reticle_guarded(
     TaskContext& ctx,
     Point target_xy,
@@ -343,7 +471,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     const ImageView& canal_mask_small,
     const std::function<std::vector<FishShadow>(const ImageView&)>& live_fish_detect_fn,
     std::optional<std::pair<double, double>> initial_fish_velocity,
-    CastStrategy cast_strategy) {
+    CastStrategy cast_strategy,
+    const LocalFishDetectFn& local_fish_detect_fn) {
     AimCastOutcome res{};
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return res;
 
@@ -425,8 +554,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     int dist_stall_streak = 0;
     double best_stall_dist_720 = 1e9;
     // 按策略控制实线偏心收心次数与上游复核/甩枪状态（PR #229/#246/#429）。
+    const bool has_live_fish_fn = static_cast<bool>(live_fish_detect_fn) || static_cast<bool>(local_fish_detect_fn);
     int solid_center_nudges = 0;
-    bool direct_pending = prof.direct_first_move && static_cast<bool>(live_fish_detect_fn);
+    bool direct_pending = prof.direct_first_move && has_live_fish_fn;
     bool direct_settling = false;
     bool last_step_was_direct = false;
     bool last_step_boundary_clipped = false;
@@ -460,6 +590,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     double last_fish_sync_t = started - 1.0;
     double last_real_fish_obs_t = started;
     FishTrajectoryTracker tracker;
+    FishShadowTracker kalman_tracker;
     tracker.reset(started, static_cast<double>(target_xy.x), static_cast<double>(target_xy.y), s);
     if (prof.predictive_lead && initial_fish_velocity.has_value()) {
         tracker.seed_velocity(initial_fish_velocity->first, initial_fish_velocity->second, s);
@@ -725,58 +856,68 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         res.final_bobber = bh.center;
 
         // 实时鱼影位置同步前置到 Hit 判定之前：即使首帧鱼竿框即亮（擦边/浅水高亮），也先刷新真实鱼身中心再判断是否对心。
-        if (live_fish_detect_fn && (first_live_snap || (now - last_fish_sync_t) >= 0.12)) {
-            const auto live_fishes = live_fish_detect_fn(fv);
+        // 已知上一帧目标位置且置信可靠时优先走局部裁窗（~300x300 对齐缩放）提速并消除远鱼跳锁，失锁/触边即刻回退全海面 ROI。
+        if (has_live_fish_fn && (first_live_snap || (now - last_fish_sync_t) >= 0.12)) {
             const auto [pred_now_x, pred_now_y] = prof.predictive_lead
                 ? tracker.predict_position(now, s)
                 : std::make_pair(static_cast<double>(res.final_fish.x), static_cast<double>(res.final_fish.y));
-            const FishShadow* best_f = nullptr;
-            if (!live_fishes.empty()) {
-                const double match_r = (first_live_snap ? 250.0 : 165.0) * s;
-                double best_d = match_r + 1.0;
-                for (const auto& f : live_fishes) {
-                    const double d_pred = std::hypot(static_cast<double>(f.cx) - pred_now_x,
-                                                     static_cast<double>(f.cy) - pred_now_y);
-                    const double d_bob = std::hypot(static_cast<double>(f.cx - bh.center.x),
-                                                    static_cast<double>(f.cy - bh.center.y));
-                    // 仅当候选明显偏离轨迹且紧贴未命中浮标自身时才剔除，防止在刚追上鱼头时把真鱼误滤掉。
-                    if (d_bob <= 18.0 * s && d_pred > 35.0 * s && bh.state == BobberState::Miss) {
-                        continue;
-                    }
-                    if (d_pred <= match_r && d_pred < best_d) {
-                        best_d = d_pred;
-                        best_f = &f;
-                    }
-                }
-            }
-            if (best_f != nullptr) {
+            const double match_r = (first_live_snap ? 250.0 : 165.0) * s;
+            const bool allow_local_crop = !first_live_snap && last_sync_saw_fish && (fish_miss_ticks == 0) &&
+                                          static_cast<bool>(local_fish_detect_fn);
+            const Point pred_pt{
+                std::clamp(static_cast<int>(std::lround(pred_now_x)), 0, std::max(0, fv.width() - 1)),
+                std::clamp(static_cast<int>(std::lround(pred_now_y)), 0, std::max(0, fv.height() - 1)),
+            };
+            const AimLocalCropMatchResult match_res = detect_aim_fish_coarse_to_fine(
+                fv, pred_pt, bh.center, bh.state, s, match_r, allow_local_crop,
+                local_fish_detect_fn, live_fish_detect_fn);
+            if (match_res.matched.has_value()) {
+                const FishShadow& matched_fish = *match_res.matched;
+                const bool was_first_live_snap = first_live_snap;
                 if (first_live_snap) {
                     if (prof.predictive_lead && initial_fish_velocity.has_value()) {
                         const double snap_d = std::hypot(
-                            static_cast<double>(best_f->cx) - pred_now_x,
-                            static_cast<double>(best_f->cy) - pred_now_y);
+                            static_cast<double>(matched_fish.cx) - pred_now_x,
+                            static_cast<double>(matched_fish.cy) - pred_now_y);
                         if (snap_d <= 140.0 * s && (now - started) >= 0.05) {
-                            tracker.observe(now, static_cast<double>(best_f->cx), static_cast<double>(best_f->cy), s);
+                            tracker.observe(now, static_cast<double>(matched_fish.cx),
+                                            static_cast<double>(matched_fish.cy), s);
                         } else {
-                            tracker.reset(now, static_cast<double>(best_f->cx), static_cast<double>(best_f->cy), s);
+                            tracker.reset(now, static_cast<double>(matched_fish.cx),
+                                          static_cast<double>(matched_fish.cy), s);
                             tracker.seed_velocity(initial_fish_velocity->first, initial_fish_velocity->second, s);
                         }
                     } else {
-                        tracker.reset(now, static_cast<double>(best_f->cx), static_cast<double>(best_f->cy), s);
+                        tracker.reset(now, static_cast<double>(matched_fish.cx),
+                                      static_cast<double>(matched_fish.cy), s);
                     }
                     first_live_snap = false;
                 } else if (prof.predictive_lead) {
-                    tracker.observe(now, static_cast<double>(best_f->cx), static_cast<double>(best_f->cy), s);
+                    tracker.observe(now, static_cast<double>(matched_fish.cx),
+                                    static_cast<double>(matched_fish.cy), s);
                 } else {
-                    tracker.reset(now, static_cast<double>(best_f->cx), static_cast<double>(best_f->cy), s);
+                    tracker.reset(now, static_cast<double>(matched_fish.cx),
+                                  static_cast<double>(matched_fish.cy), s);
                 }
-                res.final_fish = Point{best_f->cx, best_f->cy};
+                if (prof.predictive_lead) {
+                    (void)kalman_tracker.update(now, {matched_fish}, s);
+                    if (!was_first_live_snap) {
+                        if (const auto kf = kalman_tracker.match_near({matched_fish.cx, matched_fish.cy}, 90.0, s, false);
+                            kf.has_value() && kf->confirm_streak >= 3 && kf->has_reliable_velocity()) {
+                            tracker.blend_velocity(kf->vx, kf->vy, 0.35, s);
+                        }
+                    }
+                }
+                res.final_fish = Point{matched_fish.cx, matched_fish.cy};
                 fish_miss_ticks = 0;
                 last_sync_saw_fish = true;
                 last_real_fish_obs_t = now;
             } else {
                 last_sync_saw_fish = false;
                 tracker.note_miss();
+                if (prof.predictive_lead) {
+                    (void)kalman_tracker.update(now, {}, s);
+                }
                 // 浮标白圈真正盖在鱼身正上方 (<=58px) 且近期 1.6s 内有真实鱼影观测时，视为正常遮挡而非鱼影消失；
                 // 避免 95px 宽容限导致陈旧预测长期不递增 fish_miss_ticks。
                 const double d_reticle_fish_720 =
@@ -1079,10 +1220,10 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 const bool solid_occluding_fish = should_exempt_solid_occlusion(
                     bh.ai_used, p_solid_now, d_body_720, now - last_real_fish_obs_t, fish_miss_ticks);
                 const bool stale_fish_obs =
-                    live_fish_detect_fn && !solid_occluding_fish &&
+                    has_live_fish_fn && !solid_occluding_fish &&
                     ((fish_miss_ticks >= 6) || ((now - last_real_fish_obs_t) > 2.2));
                 const bool mirage_far_empty =
-                    (live_fish_detect_fn && (fish_miss_ticks >= 4) && (d_body_720 > 130.0)) || stale_fish_obs;
+                    (has_live_fish_fn && (fish_miss_ticks >= 4) && (d_body_720 > 130.0)) || stale_fish_obs;
                 if (!mirage_far_empty) {
                     lost_hit_recover_tries = 0;
                     // 按策略执行实线偏心收心（v034_classic 最多 1 次 ±18dp，mobile_refined 最多 2 次 ±26dp）。
@@ -1151,7 +1292,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     (hit_refine_ticks >= 4 && d_body_720 <= 72.0);
                 const bool ai_solid_confirmed =
                     bh.ai_used && close_enough_for_ai_solid &&
-                    (!live_fish_detect_fn || fish_miss_ticks <= 2 || solid_occluding_fish) &&
+                    (!has_live_fish_fn || fish_miss_ticks <= 2 || solid_occluding_fish) &&
                     (p_solid_now >= 0.85 ||
                      (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.90));
 
@@ -1349,7 +1490,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         res.cast_rejected = true;
         res.status = AimCastStatus::CastRejected;
     } else if (strict_hit ||
-               (live_fish_detect_fn &&
+               (has_live_fish_fn &&
                 (fish_miss_ticks >= 6 || (ctx.clock->now_s() - last_real_fish_obs_t) > 2.2))) {
         cancel_cast();
         res.status = AimCastStatus::Cancelled;
