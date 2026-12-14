@@ -464,7 +464,7 @@
       "name": "PetitAutoCooking",
       "entry": "PetitAutoCooking",
       "label": "自动烹饪",
-      "description": "识别烹饪跳过图标、展示叶饰与奖励弹窗，自动跳过动画并确认出锅。",
+      "description": "在烹饪界面主动连续做菜（默认自动点「+」拉满 5 份、品质上限守卫与 2 帧防误判，永不消耗炫彩/焕彩食材），也支持切换为仅辅助跳过动画与确认出锅。",
       "group": [
         "assist"
       ],
@@ -473,7 +473,11 @@
       ],
       "default_check": false,
       "option": [
-        "Cooking_MaxDishes",
+        "Cooking_Mode",
+        "Cooking_MaxQuality",
+        "Cooking_MaxBatch",
+        "Cooking_MaxRounds",
+        "Cooking_MiracleFeastScreenshot",
         "Cooking_SkipAnimation",
         "Cooking_AutoConfirm"
       ]
@@ -4354,6 +4358,268 @@
         "PetitExplorationAssist": {
           "custom_action_param": {
             "max_minutes": "{max_minutes}"
+          }
+        }
+      }
+    },
+    "Cooking_Mode": {
+      "type": "select",
+      "label": "烹饪运行模式",
+      "description": "默认「主动连续做菜」会自动调满份数并连续点击开始烹饪；选择「仅辅助跳过与确认」仅在手动点做菜后自动跳过动画与确认出锅。",
+      "default_case": "auto_cook",
+      "cases": [
+        {
+          "name": "auto_cook",
+          "label": "主动连续做菜（默认）",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "mode": "auto_cook"
+              }
+            }
+          }
+        },
+        {
+          "name": "assist_only",
+          "label": "仅辅助跳过与确认",
+          "option": [
+            "Cooking_MaxDishes"
+          ],
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "mode": "assist_only"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Cooking_MaxQuality": {
+      "type": "select",
+      "label": "允许消耗食材品质上限",
+      "description": "开火前连续 2 帧校验右侧全部食材槽品质；超上限或检测到未知/炫彩（焕彩）品质时立即拒做并安全停机，永不消耗炫彩/焕彩食材。",
+      "default_case": "blue",
+      "cases": [
+        {
+          "name": "white",
+          "label": "仅白色（普通）",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "max_quality": "white"
+              }
+            }
+          }
+        },
+        {
+          "name": "blue",
+          "label": "蓝色及以下（默认）",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "max_quality": "blue"
+              }
+            }
+          }
+        },
+        {
+          "name": "purple",
+          "label": "紫色及以下",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "max_quality": "purple"
+              }
+            }
+          }
+        },
+        {
+          "name": "gold",
+          "label": "金色及以下",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "max_quality": "gold"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Cooking_MaxBatch": {
+      "type": "switch",
+      "label": "每轮自动拉满份数（5 份）",
+      "description": "每轮开火前自动连续点击「+」直至上限或禁用态（最多 5 份），并在拉满后重新进行 2 帧品质安全复核。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（默认）",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "auto_max_batch": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "auto_max_batch": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Cooking_MaxRounds": {
+      "type": "select",
+      "label": "最多烹饪轮数",
+      "description": "限制主动连续做菜的总轮数；选「不限」将持续烹饪直至材料耗尽、触发品质守卫或手动停止。",
+      "default_case": "unlimited",
+      "cases": [
+        {
+          "name": "unlimited",
+          "label": "不限（默认）",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "max_rounds": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "5",
+          "label": "5 轮",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "max_rounds": 5
+              }
+            }
+          }
+        },
+        {
+          "name": "10",
+          "label": "10 轮",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "max_rounds": 10
+              }
+            }
+          }
+        },
+        {
+          "name": "20",
+          "label": "20 轮",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "max_rounds": 20
+              }
+            }
+          }
+        },
+        {
+          "name": "50",
+          "label": "50 轮",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "max_rounds": 50
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Cooking_MiracleFeastScreenshot": {
+      "type": "switch",
+      "label": "奇迹的盛宴自动截图",
+      "description": "结算识别到「奇迹的盛宴」时短暂停留并自动保存一张防覆盖 PNG 截图（默认关闭）。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "option": [
+            "Cooking_MiracleFeastMaskUid",
+            "Cooking_MiracleFeastScreenshotDir"
+          ],
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "auto_miracle_feast_screenshot": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "auto_miracle_feast_screenshot": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Cooking_MiracleFeastMaskUid": {
+      "type": "switch",
+      "label": "遮挡截图中的 UID",
+      "description": "保存奇迹的盛宴截图时自动涂黑右下角玩家 UID 水印（默认开启，严禁泄露明文 UID）。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "miracle_feast_screenshot_mask_uid": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitAutoCooking": {
+              "custom_action_param": {
+                "miracle_feast_screenshot_mask_uid": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Cooking_MiracleFeastScreenshotDir": {
+      "type": "input",
+      "label": "奇迹盛宴截图目录（可选）",
+      "description": "留空默认保存在 overrides/cooking_screenshots/miracle_feast，支持安全相对子目录，禁止包含 .. 路径遍历。",
+      "inputs": [
+        {
+          "name": "miracle_feast_screenshot_dir",
+          "label": "保存目录（可留空）",
+          "pipeline_type": "string",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "PetitAutoCooking": {
+          "custom_action_param": {
+            "miracle_feast_screenshot_dir": "{miracle_feast_screenshot_dir}"
           }
         }
       }

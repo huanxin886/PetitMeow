@@ -28,6 +28,13 @@
     "action": "Custom",
     "custom_action": "PetitAutoCooking",
     "custom_action_param": {
+      "mode": "auto_cook",
+      "max_quality": "blue",
+      "auto_max_batch": true,
+      "max_rounds": 0,
+      "auto_miracle_feast_screenshot": false,
+      "miracle_feast_screenshot_dir": "",
+      "miracle_feast_screenshot_mask_uid": true,
       "max_dishes": 20,
       "skip_animation": true,
       "auto_confirm": true
