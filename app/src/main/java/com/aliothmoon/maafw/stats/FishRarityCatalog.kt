@@ -21,7 +21,7 @@ enum class FishRarity(val wire: String, val sortRank: Int) {
 }
 
 /**
- * 《星布谷地》(Petit Planet) 142 种核心鱼类固有品质目录、42 种扩展图鉴鱼种、
+ * 《星布谷地》(Petit Planet) 142 种核心鱼类固有品质目录、41 种扩展图鉴鱼种、
  * 繁简字映射表与 OCR 错别字别名表。
  *
  * 与桌面端 `MaaPetit/agent/fish_rarity.py` 保持完全同步：已知鱼种严格采用游戏固有品质，

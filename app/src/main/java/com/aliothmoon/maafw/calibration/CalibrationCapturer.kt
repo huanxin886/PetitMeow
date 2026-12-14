@@ -113,11 +113,7 @@ object CalibrationCapturer {
                 return outJpg
             }
         }
-        // 特权服务未连接时，若用户曾授过 MediaProjection 权限也允许顺手取帧
-        if (ScreenCaptureSession.capturing.value) {
-            val outPng = File(dir, "$stem.png")
-            if (ScreenCaptureSession.captureToPng(outPng)) return outPng
-        }
+        // 特权后端抓帧失败时直接返回 null，严禁静默回退主屏 ScreenCaptureSession 污染后台虚拟屏校准坐标
         return null
     }
 }

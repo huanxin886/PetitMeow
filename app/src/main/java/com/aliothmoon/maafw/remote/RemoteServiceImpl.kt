@@ -81,7 +81,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
         MaaRunner(
             agentHost = agentHost,
             onRunFinished = ::onRunnerFinished,
-            onReleaseTouches = { runCatching { cancelTouches() } },
+            // 直接透传 ::cancelTouches，由 MaaRunner.releaseTouchesSafely 统一捕获并记录 cleanupError
+            onReleaseTouches = ::cancelTouches,
             currentDisplayGeneration = { VirtualDisplayManager.getDisplayGeneration() },
         )
     }

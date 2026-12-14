@@ -69,6 +69,33 @@ class ScheduleTriggerTest {
         assertNull(nextTriggerOf(fixed(setOf(DayOfWeek.MONDAY)), now = at("2026-08-10T09:00")))
     }
 
+    /** 03-13：反序列化后未排序的时刻列表必须按时间升序挑选当天最早待触发时刻 */
+    @Test
+    fun `fixed time with unsorted executionTimes still picks earliest upcoming slot`() {
+        val unsorted = ScheduleStrategy(
+            name = "unsorted",
+            scheduleType = ScheduleType.FIXED_TIME,
+            daysOfWeek = setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY),
+            executionTimes = listOf(
+                LocalTime.of(20, 0),
+                LocalTime.of(8, 0),
+                LocalTime.of(12, 30),
+            ),
+        )
+
+        assertEquals(at("2026-08-10T08:00"), nextTriggerOf(unsorted, now = at("2026-08-10T07:00")))
+        assertEquals(at("2026-08-10T12:30"), nextTriggerOf(unsorted, now = at("2026-08-10T09:00")))
+
+        val firedAtEight = at("2026-08-10T08:00").toInstant().toEpochMilli()
+        assertEquals(
+            at("2026-08-10T12:30"),
+            nextTriggerOf(unsorted, now = at("2026-08-10T08:00"), afterEpochMs = firedAtEight),
+        )
+
+        // 当天全部时刻已过，滚动到下一个启用日时同样应选中最早的 08:00 而非列表首项 20:00
+        assertEquals(at("2026-08-12T08:00"), nextTriggerOf(unsorted, now = at("2026-08-10T21:00")))
+    }
+
     @Test
     fun `interval before the start time fires at the start time`() {
         val start = at("2026-08-10T12:00").toInstant().toEpochMilli()

@@ -34,10 +34,12 @@ private fun nextFixedTime(
     } else {
         now
     }
+    // 反序列化后的时刻列表不保证有序，按时间升序遍历避免跳过当天更早的触发时刻
+    val sortedTimes = strategy.executionTimes.sorted()
     for (dayOffset in 0..7) {
         val date = baseline.toLocalDate().plusDays(dayOffset.toLong())
         if (date.dayOfWeek !in strategy.daysOfWeek) continue
-        strategy.executionTimes.forEach { time ->
+        sortedTimes.forEach { time ->
             val candidate = ZonedDateTime.of(date, time, zone)
             if (candidate.isAfter(baseline)) return candidate
         }
