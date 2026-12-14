@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import timber.log.Timber
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -44,15 +46,29 @@ object ScreenCaptureSession {
         val width: Int,
         val height: Int,
         val bgr24: ByteArray,
+        /** 单调采集时间戳（ms，基准为 [SystemClock.elapsedRealtime]） */
         val timestampMs: Long,
     )
 
-    private val lock = Any()
-    private val pendingConsent = AtomicReference<ConsentToken?>(null)
-    private val latestBgrFrame = AtomicReference<RawFrame?>(null)
+    private class CachedBgrFrame(
+        val frame: RawFrame,
+        val seq: Long,
+    )
 
-    /** 首帧到达时刻；与 BGR 副本解耦，只用来回答「capture 是否已出帧」 */
-    @Volatile private var lastFrameAtMs = 0L
+    private val lock = Any()
+    /**
+     * 轻量提交锁：仅保护帧时间戳/缓存引用与会话代次的原子更新，绝不包裹像素转换或 Android IPC。
+     * 锁顺序严格为 `lock -> frameCommitLock`，杜绝 `stopCapture` / 旋转重建后的迟到帧写回与死锁。
+     */
+    private val frameCommitLock = Any()
+    private val pendingConsent = AtomicReference<ConsentToken?>(null)
+    private val latestBgrFrame = AtomicReference<CachedBgrFrame?>(null)
+    private val bgrFrameSeq = AtomicLong(0L)
+    private val captureGeneration = AtomicLong(0L)
+    private val defaultClockMs: () -> Long = { SystemClock.elapsedRealtime() }
+
+    /** 首帧到达时刻（单调时钟 elapsedRealtime）；与 BGR 副本解耦，只用来回答「capture 是否已出帧」 */
+    @Volatile private var lastFrameAtMs = NO_FRAME_TIMESTAMP
 
     /**
      * 是否保留 Kotlin 侧 BGR 副本
@@ -62,9 +78,11 @@ object ScreenCaptureSession {
      *
      * 但**不能永久关着**：校准抓拍（`CalibrationCapturer`）与 MCP/AI 截屏
      * （`AndroidCapabilityPlatform.saveRawDisplayFrame`）都靠 [latestBitmap] 取帧。
-     * 所以抓拍入口会临时打开并等一帧（[freshBgrFrame]），取完恢复原状。
+     * 所以抓拍入口会按引用计数临时开启并等一帧（[freshBgrFrame]），退出后自动归还计数，
+     * 避免并发抓拍交错覆盖开关导致导出永久卡在开启态。
      */
-    @Volatile private var bgrExportEnabled = false
+    @Volatile private var explicitBgrExportEnabled = false
+    private val bgrExportWaiters = AtomicInteger(0)
 
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -180,15 +198,21 @@ object ScreenCaptureSession {
     }
 
     private fun rebuildVirtualDisplayLocked(width: Int, height: Int, densityDpi: Int) {
+        val sessionGen = synchronized(frameCommitLock) {
+            latestBgrFrame.set(null)
+            lastFrameAtMs = NO_FRAME_TIMESTAMP
+            captureGeneration.incrementAndGet()
+        }
         virtualDisplay?.release()
         virtualDisplay = null
+        runCatching { imageReader?.setOnImageAvailableListener(null, null) }
         imageReader?.close()
         imageReader = null
 
         val projection = mediaProjection ?: return
         val handler = captureHandler ?: return
         val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, MAX_IMAGES)
-        reader.setOnImageAvailableListener({ r -> onImageAvailable(r) }, handler)
+        reader.setOnImageAvailableListener({ r -> onImageAvailable(r, sessionGen) }, handler)
         val display = runCatching {
             projection.createVirtualDisplay(
                 "PetitMeowCapture",
@@ -265,10 +289,11 @@ object ScreenCaptureSession {
         }
     }
 
-    private fun onImageAvailable(reader: ImageReader) {
+    private fun onImageAvailable(reader: ImageReader, sessionGen: Long) {
         var image: Image? = null
         try {
             image = reader.acquireLatestImage() ?: return
+            if (captureGeneration.get() != sessionGen) return
             val plane = image.planes.firstOrNull() ?: return
             val buffer = plane.buffer ?: return
             val width = image.width
@@ -280,16 +305,42 @@ object ScreenCaptureSession {
             if (CustomControllerNative.loaded && buffer.isDirect) {
                 CustomControllerNative.pushRgbaFrame(buffer, width, height, rowStride, pixelStride)
             }
-            lastFrameAtMs = System.currentTimeMillis()
-            // 只在显式开启时才做 Kotlin 侧的整帧转换（校准抓拍），见 bgrExportEnabled
-            if (bgrExportEnabled) {
-                val bgr = rgbaBufferToBgr24(buffer, width, height, rowStride, pixelStride)
-                latestBgrFrame.set(RawFrame(width, height, bgr, lastFrameAtMs))
+            recordAvailableFrame(
+                width = width,
+                height = height,
+                clockMs = defaultClockMs,
+                shouldCommit = { captureGeneration.get() == sessionGen },
+            ) {
+                rgbaBufferToBgr24(buffer, width, height, rowStride, pixelStride)
             }
         } catch (t: Throwable) {
             Timber.w(t, "Error reading MediaProjection frame")
         } finally {
             runCatching { image?.close() }
+        }
+    }
+
+    /**
+     * 记录一帧已到达的单调时间戳，并在 BGR 导出激活时原子发布带递增序号的缓存帧。
+     * 与 [freshBgrFrame] 共享同一单调时钟域（默认 [SystemClock.elapsedRealtime]），避免与墙上时钟混用。
+     */
+    internal fun recordAvailableFrame(
+        width: Int,
+        height: Int,
+        clockMs: () -> Long = defaultClockMs,
+        shouldCommit: () -> Boolean = { true },
+        bgrSupplier: () -> ByteArray,
+    ) {
+        val frameAtMs = clockMs()
+        // 像素转换在提交锁外执行，避免阻塞 stopCapture / 旋转重建
+        val bgr = if (shouldExportBgr()) bgrSupplier() else null
+        synchronized(frameCommitLock) {
+            if (!shouldCommit()) return
+            lastFrameAtMs = frameAtMs
+            if (bgr != null && shouldExportBgr()) {
+                val seq = bgrFrameSeq.incrementAndGet()
+                latestBgrFrame.set(CachedBgrFrame(RawFrame(width, height, bgr, frameAtMs), seq))
+            }
         }
     }
 
@@ -301,7 +352,13 @@ object ScreenCaptureSession {
     }
 
     private fun releaseLocked(clearConsent: Boolean) {
-        // 先注销 DisplayListener 并取消防抖回调，杜绝 stopCapture 后迟到旋转重建与监听器泄漏
+        // 先推进会话代次并清空帧状态，阻断在途 onImageAvailable 迟到帧写回
+        synchronized(frameCommitLock) {
+            captureGeneration.incrementAndGet()
+            latestBgrFrame.set(null)
+            lastFrameAtMs = NO_FRAME_TIMESTAMP
+        }
+        // 再注销 DisplayListener 并取消防抖回调，杜绝 stopCapture 后迟到旋转重建与监听器泄漏
         runCatching { rotationWatcher?.stop() }
         rotationWatcher = null
         runCatching { virtualDisplay?.release() }
@@ -317,8 +374,6 @@ object ScreenCaptureSession {
         captureHandler = null
         captureWidth = 0
         captureHeight = 0
-        latestBgrFrame.set(null)
-        lastFrameAtMs = 0L
         CustomControllerNative.clearFrame()
         if (clearConsent) {
             pendingConsent.set(null)
@@ -328,16 +383,18 @@ object ScreenCaptureSession {
     }
 
     /** 是否已经有帧到达；不依赖 BGR 副本，默认路径零转换时也能正确回答 */
-    fun hasFrame(): Boolean = lastFrameAtMs > 0L
+    fun hasFrame(): Boolean = lastFrameAtMs != NO_FRAME_TIMESTAMP
 
     /** 开启/关闭 Kotlin 侧 BGR 副本；关闭时清掉旧帧，避免调用方拿到过期数据 */
     fun setBgrExportEnabled(enabled: Boolean) {
-        bgrExportEnabled = enabled
-        if (!enabled) latestBgrFrame.set(null)
+        synchronized(frameCommitLock) {
+            explicitBgrExportEnabled = enabled
+            if (!enabled) latestBgrFrame.set(null)
+        }
     }
 
     /** 获取最新 BGR24 帧（线程安全快照）；未开启 BGR 副本时为 null */
-    fun latestFrame(): RawFrame? = latestBgrFrame.get()
+    fun latestFrame(): RawFrame? = latestBgrFrame.get()?.frame
 
     /** 将最新帧转为 Bitmap（调用方负责 recycle） */
     fun latestBitmap(): Bitmap? {
@@ -345,32 +402,76 @@ object ScreenCaptureSession {
         return bgr24ToBitmap(frame.bgr24, frame.width, frame.height)
     }
 
+    private fun shouldExportBgr(): Boolean =
+        explicitBgrExportEnabled || bgrExportWaiters.get() > 0
+
+    internal fun isBgrExportActive(): Boolean = shouldExportBgr()
+
+    internal fun resetFrameStateForTest() {
+        synchronized(frameCommitLock) {
+            captureGeneration.incrementAndGet()
+            latestBgrFrame.set(null)
+            lastFrameAtMs = NO_FRAME_TIMESTAMP
+            explicitBgrExportEnabled = false
+            bgrExportWaiters.set(0)
+            bgrFrameSeq.set(0L)
+        }
+    }
+
+    private fun isFrameFresh(frame: RawFrame, nowMs: Long, maxAgeMs: Long): Boolean {
+        val ageMs = nowMs - frame.timestampMs
+        return ageMs in 0L..maxAgeMs
+    }
+
     /**
      * 取一帧可用的 BGR 副本
      *
-     * 默认路径不保留副本，所以这里按需临时打开转换、等一帧到达再关。
+     * 默认路径不保留副本，所以这里按需临时打开转换、等一帧到达再恢复。
      * 只在抓拍入口调，且调用方都在后台线程（`Dispatchers.IO` 或校准流程），可以短暂阻塞。
-     * 缓存帧超过 [CACHED_FRAME_MAX_AGE_MS] 就当没有：画面已变还拿旧帧比拿不到更坑。
+     * 缓存帧超过 [maxAgeMs] 或时间戳早于/越过单调时钟基线就当过期，绝不把旧缓存当作新帧返回。
      */
-    private fun freshBgrFrame(
+    internal fun freshBgrFrame(
         timeoutMs: Long = FRAME_WAIT_TIMEOUT_MS,
+        maxAgeMs: Long = CACHED_FRAME_MAX_AGE_MS,
+        clockMs: () -> Long = defaultClockMs,
+        sleepMs: (Long) -> Unit = { Thread.sleep(it) },
     ): RawFrame? {
-        val now = SystemClock.elapsedRealtime()
-        latestBgrFrame.get()?.let { cached ->
-            if (now - cached.timestampMs <= CACHED_FRAME_MAX_AGE_MS) return cached
+        val safeMaxAgeMs = maxAgeMs.coerceAtLeast(0L)
+        val safeTimeoutMs = timeoutMs.coerceAtLeast(0L)
+        // 先 acquire 帧引用再读单调时钟，确保 happens-before 下刚发布的同源帧不会算出负 ageMs
+        val cached = latestBgrFrame.get()
+        val startMs = clockMs()
+        if (cached != null && isFrameFresh(cached.frame, startMs, safeMaxAgeMs)) {
+            return cached.frame
         }
-        val previous = bgrExportEnabled
-        bgrExportEnabled = true
+
+        val staleFrame = cached?.frame
+        val staleSeq = cached?.seq ?: 0L
+        bgrExportWaiters.incrementAndGet()
         try {
-            val deadline = now + timeoutMs
-            while (SystemClock.elapsedRealtime() < deadline) {
-                latestBgrFrame.get()?.let { return it }
-                Thread.sleep(FRAME_POLL_MS)
+            while (true) {
+                val candidate = latestBgrFrame.get()
+                val now = clockMs()
+                if (candidate != null &&
+                    candidate.frame !== staleFrame &&
+                    candidate.seq > staleSeq &&
+                    isFrameFresh(candidate.frame, now, safeMaxAgeMs)
+                ) {
+                    return candidate.frame
+                }
+                val elapsedMs = (now - startMs).coerceAtLeast(0L)
+                val remainingMs = safeTimeoutMs - elapsedMs
+                if (remainingMs <= 0L) return null
+                try {
+                    sleepMs(minOf(FRAME_POLL_MS, remainingMs))
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return null
+                }
             }
-            return latestBgrFrame.get()
         } finally {
-            // 只恢复开关，不清缓存：本次已取出的 RawFrame 不受影响，后续调用还能命中刚这一帧
-            bgrExportEnabled = previous
+            // 只释放本次按需导出引用，不清缓存：本次已取出的 RawFrame 不受影响，短时间内仍可命中刚这一帧
+            bgrExportWaiters.decrementAndGet()
         }
     }
 
@@ -480,15 +581,16 @@ object ScreenCaptureSession {
     }
 
     private const val MAX_IMAGES = 2
+    private const val NO_FRAME_TIMESTAMP = -1L
 
     /** 抓拍等一期帧的上限：虚拟显示静止时推帧会变慢，500ms 足够一次正常回调 */
-    private const val FRAME_WAIT_TIMEOUT_MS = 500L
+    internal const val FRAME_WAIT_TIMEOUT_MS = 500L
 
     /** 等待时的轮询间隔，约一帧时间 */
-    private const val FRAME_POLL_MS = 16L
+    internal const val FRAME_POLL_MS = 16L
 
     /** 缓存帧的最大可用时差：超过就当没有，宁可现等一帧也不给过期画面 */
-    private const val CACHED_FRAME_MAX_AGE_MS = 500L
+    internal const val CACHED_FRAME_MAX_AGE_MS = 500L
 
     /** 旋转过渡期防抖窗口：合并系统短时间内连续派发的 onDisplayChanged */
     internal const val DISPLAY_CHANGE_DEBOUNCE_MS = 120L
