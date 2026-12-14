@@ -26,7 +26,7 @@ on:
         type: boolean
         default: false
       allow_ephemeral_signing:
-        description: 仅用于应急测试：未配置正式 Keystore Secrets 时允许正式版使用临时签名
+        description: 仅在 publish_release=false 的试构建时生效：未配置 Keystore Secrets 时允许临时测试签名（严禁用于 Release 发布）
         type: boolean
         default: false
       run_unit_tests:
@@ -217,8 +217,9 @@ jobs:
       checkout_ref: ${{ needs.prepare.outputs.head_sha }}
       release_abi: ${{ matrix.abi }}
       apk_label: ${{ matrix.label }}
-      # 正式版发布默认强校验正式签名密钥，与 release.yml 保持一致；预发布版或非发版校验允许临时签名兜底
-      allow_ephemeral_signing: ${{ needs.prepare.outputs.should_publish != 'true' || needs.prepare.outputs.is_prerelease == 'true' || (github.event_name == 'workflow_dispatch' && inputs.allow_ephemeral_signing == true) }}
+      # 凡触发 Release 发布（含正式版与预发布版）一律强制正式签名，与 release.yml 保持同等安全门槛；
+      # 仅手动非发版试构建（publish_release=false）且显式勾选 allow_ephemeral_signing 时允许临时测试签名
+      allow_ephemeral_signing: ${{ needs.prepare.outputs.should_publish != 'true' && github.event_name == 'workflow_dispatch' && inputs.allow_ephemeral_signing == true }}
     secrets: inherit
 
   publish-release:
@@ -266,6 +267,10 @@ jobs:
           MANIFEST_VER: ${{ needs.build-and-check.outputs.manifest_version || needs.prepare.outputs.release_version }}
         run: |
           set -euo pipefail
+          if [[ "${SIGNING_MODE}" != "release" ]]; then
+            echo "::error::拒绝将非正式签名（signing_mode=${SIGNING_MODE:-unknown}）产物发布为 GitHub Release。"
+            exit 1
+          fi
           shopt -s nullglob
           files=(release-assets/*)
           if (( ${#files[@]} == 0 )); then
@@ -283,11 +288,7 @@ jobs:
               echo "- **发布通道**：正式版（Latest Release）"
             fi
             echo "- **构建提交**：\`${HEAD_SHORT}\`（\`versionCode=${VERSION_CODE}\`）"
-            if [[ "${SIGNING_MODE}" == "release" ]]; then
-              echo "- **签名状态**：正式 Release 签名（可直接覆盖升级）"
-            else
-              echo "- **签名状态**：⚠️ 临时 CI 测试签名（尚未配置仓库 \`ANDROID_KEYSTORE_*\` Secrets；跨签名覆盖安装前需先卸载旧包）"
-            fi
+            echo "- **签名状态**：正式 Release 签名（可直接覆盖升级）"
             echo ""
             echo "<!-- downloads:start -->"
             echo "### 产物清单"

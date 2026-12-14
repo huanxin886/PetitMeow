@@ -36,9 +36,9 @@ on:
         type: string
         default: ''
       allow_ephemeral_signing:
-        description: 未配置 Keystore Secrets 时是否允许使用临时测试签名
+        description: 未配置 Keystore Secrets 时是否允许使用临时测试签名（默认关闭，仅 PR/非发版试构建可开启）
         type: boolean
-        default: true
+        default: false
       maa_version:
         description: MaaFramework Android 预编译版本 tag
         type: string
@@ -414,6 +414,9 @@ jobs:
             echo "signing_mode=release" >> "${GITHUB_OUTPUT}"
             echo "keystore_path=${ks_file}" >> "${GITHUB_OUTPUT}"
             echo "[OK] 已加载仓库 Release Keystore Secrets"
+          elif [[ -n "${KS_PASS}" || -n "${K_ALIAS}" || -n "${K_PASS}" ]]; then
+            echo "::error::检测到部分签名 Secrets（PASSWORD/ALIAS）已配置，但缺少 ANDROID_KEYSTORE_BASE64，拒绝回退临时签名。"
+            exit 1
           elif [[ "${ALLOW_EPHEMERAL}" == "true" ]]; then
             keytool -genkeypair -v \
               -keystore "${ks_file}" \
@@ -451,10 +454,13 @@ jobs:
             export KEYSTORE_PASSWORD="${SECRET_KS_PASS}"
             export KEY_ALIAS="${SECRET_K_ALIAS}"
             export KEY_PASSWORD="${SECRET_K_PASS}"
-          else
+          elif [[ "${SIGNING_MODE}" == "ephemeral" ]]; then
             export KEYSTORE_PASSWORD="android"
             export KEY_ALIAS="petitmeow-ci"
             export KEY_PASSWORD="android"
+          else
+            echo "::error::非法或缺失的 signing_mode：${SIGNING_MODE:-<empty>}"
+            exit 1
           fi
           if [[ -n "${INPUT_VERSION_NAME}" ]]; then
             export BUILD_VERSION_NAME="${INPUT_VERSION_NAME#v}"
@@ -476,6 +482,7 @@ jobs:
           RESOLVED_VERSION: ${{ steps.meta.outputs.resolved_version }}
           RELEASE_ABI: ${{ inputs.release_abi }}
           APK_LABEL: ${{ inputs.apk_label }}
+          SIGNING_MODE: ${{ steps.sign.outputs.signing_mode }}
         run: |
           set -euo pipefail
           rm -rf ci-dist
@@ -519,9 +526,24 @@ jobs:
             cp "${src_apk}" "ci-dist/${apk_name}"
             (cd ci-dist && sha256sum "${apk_name}" > "${apk_name}.sha256")
             echo "[OK] ${apk_name}  ABI: ${apk_abis}"
-            apksigner_bin=$(find "${ANDROID_HOME}/build-tools" -name apksigner -type f | sort -V | tail -n 1 || true)
-            if [[ -n "${apksigner_bin}" ]]; then
-              "${apksigner_bin}" verify --print-certs "ci-dist/${apk_name}"
+            # 强制通过 ${ANDROID_HOME}/build-tools/*/apksigner 验签，找不到或验签失败直接阻断，绝不静默跳过
+            apksigner_bin=""
+            if [[ -n "${ANDROID_HOME:-}" ]]; then
+              while IFS= read -r cand; do
+                if [[ -n "${cand}" && -x "${cand}" ]]; then
+                  apksigner_bin="${cand}"
+                fi
+              done < <(compgen -G "${ANDROID_HOME}/build-tools/*/apksigner" | sort -V || true)
+            fi
+            if [[ -z "${apksigner_bin}" ]]; then
+              echo "::error::未找到可执行的 apksigner（期望路径：${ANDROID_HOME:-<ANDROID_HOME未设置>}/build-tools/*/apksigner）"
+              exit 1
+            fi
+            cert_info=$("${apksigner_bin}" verify --print-certs "ci-dist/${apk_name}")
+            echo "${cert_info}"
+            if [[ "${SIGNING_MODE}" == "release" ]] && grep -q "CN=PetitMeow CI" <<< "${cert_info}"; then
+              echo "::error::release 签名模式下检测到临时 CI 测试证书（CN=PetitMeow CI），拒绝放行。"
+              exit 1
             fi
           fi
 
