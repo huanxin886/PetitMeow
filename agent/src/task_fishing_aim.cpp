@@ -2340,6 +2340,7 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
     if (const auto* v = obj.find("avoid_competition"); v && v->is_bool()) cfg.avoid_competition = v->as_bool();
     if (const auto* v = obj.find("auto_eat"); v && v->is_bool()) cfg.auto_eat = v->as_bool();
     if (const auto* v = obj.find("auto_claim_footprints"); v && v->is_bool()) cfg.auto_claim_footprints = v->as_bool();
+    parse_footprints_schedule_json(obj, cfg.footprints_schedule);
     if (const auto* v = obj.find("custom_stop"); v && v->is_bool()) cfg.custom_stop = v->as_bool();
     auto parse_non_neg_double = [](const JsonValue* v) -> double {
         if (!v) return 0.0;
@@ -2534,6 +2535,7 @@ PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(std::strin
         !read_strict_bool("enable_visit_unstuck", res.config.enable_visit_unstuck)) {
         return reject(res.reject_code, res.reject_reason);
     }
+    parse_footprints_schedule_json(obj, res.config.footprints_schedule);
 
     res.config.sprint_mode = res.config.continuous_sprint ? PatrolSprintMode::Always : PatrolSprintMode::Off;
     if (const JsonValue* v = obj.find("sprint_mode"); v != nullptr) {

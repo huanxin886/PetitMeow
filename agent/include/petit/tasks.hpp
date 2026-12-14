@@ -15,6 +15,7 @@
 #include "petit/coord_mapper.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/food_vision.hpp"
+#include "petit/footprints_scheduler.hpp"
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
 #include "petit/radiant_screenshot.hpp"
@@ -231,6 +232,7 @@ struct FixedFishingConfig {
     double reel_timeout_s = 45.0; // [15.0, 60.0]
     bool auto_eat = true;
     bool auto_claim_footprints = true;
+    FootprintsScheduleConfig footprints_schedule{};
     bool custom_stop = false;
     int custom_target_catches = 0;            // 0 = 不限
     double custom_max_duration_minutes = 0.0; // 0 = 不限
