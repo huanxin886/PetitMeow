@@ -6,12 +6,16 @@
     1) 宿主机（WinLibs MinGW64 + Ninja）编译 petit_core 与 petit_agent_tests 并执行 ctest。
     2) Android NDK（ANDROID_STL=c++_shared, 16KB 页对齐）交叉编译产出
        agent-dist/<abi>/jniLibs/libpetit_agent.so，默认 arm64-v8a 与 x86_64 各一份。
+    3) 按 debug / release 构建变体隔离 CMake 构建目录与独立归档副本，并在
+       agent-dist/.variant-manifest.json 记录活动槽位变体与 SHA-256，阻断 Debug/Release 混包。
     若 .maa-cache/v5.16.1-sdk 未解压但缓存里有 MAA-android-<arch>-v5.16.1.zip，
     会自动解压头文件以支持干净复现；MaaFramework 同时发布 aarch64 与 x86_64 两套产物。
 .PARAMETER Abi
     目标 ABI：arm64-v8a（真机）、x86_64（模拟器）或 all（两者，默认）。
     单 ABI 只够自己验一件事；进包的 agent 必须与 APK 里的 ABI 集合对齐，否则模拟器上
     缺 libpetit_agent.so，prepare() 直接失败。
+.PARAMETER VerifyVariantOnly
+    仅校验 agent-dist 当前活动槽位与期望变体（debug / release）及 SHA-256 清单一致，不执行编译。
 #>
 [CmdletBinding()]
 param(
@@ -29,7 +33,12 @@ param(
     [string]$MaaVersion = "v5.16.1",
     # 默认 both：agent-dist 必须覆盖 APK 会打包的每个 ABI，profile 的 agent.abi 也按这两个写
     [ValidateSet("arm64-v8a", "x86_64", "all")]
-    [string]$Abi = "all"
+    [string]$Abi = "all",
+    [switch]$VerifyVariantOnly,
+    [ValidateSet("", "debug", "release")]
+    [string]$ExpectedVariant = "",
+    # 供离线单测覆盖仓库根路径；常规调用留空使用脚本推导路径
+    [string]$RepoRootOverride = ""
 )
 
 Set-StrictMode -Version Latest
@@ -39,11 +48,47 @@ if ($HostOnly -and $AndroidOnly) {
     throw "参数冲突：不能同时指定 -HostOnly 与 -AndroidOnly。"
 }
 
-$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$RepoRoot = if ([string]::IsNullOrWhiteSpace($RepoRootOverride)) {
+    (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+} else {
+    (Resolve-Path -LiteralPath $RepoRootOverride).Path
+}
 $AgentSrc = Join-Path $RepoRoot "agent"
-$HostBuildDir = Join-Path $AgentSrc "build-host"
+$AgentDistDir = Join-Path $RepoRoot "agent-dist"
+$VariantManifestPath = Join-Path $AgentDistDir ".variant-manifest.json"
+# 独立变体归档落在 agent/build-agent-dist/<variant>/（已由 .gitignore /agent/build-*/ 忽略且不进入 APK）
+$VariantArchiveRoot = Join-Path $AgentSrc "build-agent-dist"
 
-$TargetAbis = if ($Abi -eq "all") { @("arm64-v8a", "x86_64") } else { @($Abi) }
+$AllKnownAbis = @("arm64-v8a", "x86_64")
+$TargetAbis = if ($Abi -eq "all") { $AllKnownAbis } else { @($Abi) }
+
+$isDebugVariant = $DebugPackage -or ($BuildType -eq "Debug")
+$debugPkgFlag = if ($isDebugVariant) { "ON" } else { "OFF" }
+$AgentVariant = if ($isDebugVariant) { "debug" } else { "release" }
+$ResolvedExpectedVariant = if (-not [string]::IsNullOrWhiteSpace($ExpectedVariant)) {
+    $ExpectedVariant
+} else {
+    $AgentVariant
+}
+
+# 按构建变体隔离 CMake 构建目录：Release 沿用既有目录名保留增量缓存，Debug 使用独立后缀避免串用目标文件
+$HostBuildDir = if ($AgentVariant -eq "debug") {
+    Join-Path $AgentSrc "build-host-debug"
+} else {
+    Join-Path $AgentSrc "build-host"
+}
+
+$BuildDirOf = if ($AgentVariant -eq "debug") {
+    @{
+        "arm64-v8a" = "build-android-arm64-debug"
+        "x86_64"    = "build-android-x86_64-debug"
+    }
+} else {
+    @{
+        "arm64-v8a" = "build-android-arm64"
+        "x86_64"    = "build-android-x86_64"
+    }
+}
 
 # MaaFramework release 产物名里的 arch 关键字，与 scripts/setup_maa_framework.py 的 ABI_MAP 一致
 $MaaArchOf = @{
@@ -51,10 +96,121 @@ $MaaArchOf = @{
     "x86_64"    = "x86_64"
 }
 
-# 沿用 build-android-arm64 这个目录名，本机既有增量缓存不必重编一遍
-$BuildDirOf = @{
-    "arm64-v8a" = "build-android-arm64"
-    "x86_64"    = "build-android-x86_64"
+function Read-AgentVariantManifest {
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return $null
+    }
+    try {
+        return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable)
+    } catch {
+        throw "无法解析 agent-dist 变体清单（$Path）：$($_.Exception.Message)"
+    }
+}
+
+function Write-AgentVariantManifest {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][hashtable]$Manifest
+    )
+    $parent = Split-Path -Parent $Path
+    New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    $tmp = "$Path.$PID.tmp"
+    $json = ($Manifest | ConvertTo-Json -Depth 6) + "`n"
+    [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding $false))
+    Move-Item -Force -LiteralPath $tmp -Destination $Path
+}
+
+function Get-AgentDistSoPath {
+    param([Parameter(Mandatory)][string]$TargetAbi)
+    return Join-Path $AgentDistDir $TargetAbi "jniLibs" "libpetit_agent.so"
+}
+
+function Assert-AgentDistVariantMatches {
+    param(
+        [Parameter(Mandatory)][string]$Expected,
+        [Parameter(Mandatory)][string[]]$RequiredAbis
+    )
+    $manifest = Read-AgentVariantManifest -Path $VariantManifestPath
+    if ($null -eq $manifest) {
+        throw "缺少 agent-dist 变体标记清单（$VariantManifestPath）；拒绝在变体来源不明时继续打包，请先重新运行 scripts/build-agent.ps1。"
+    }
+    $active = [string]$manifest["active_variant"]
+    if ($active -ne $Expected) {
+        throw "agent-dist 当前活动变体为 '$active'，与期望变体 '$Expected' 不一致，已阻断 Debug/Release 混包。"
+    }
+    $abisTable = $manifest["abis"]
+    if ($null -eq $abisTable -or -not ($abisTable -is [System.Collections.IDictionary])) {
+        throw "agent-dist 变体清单格式非法：缺少 abis 映射（$VariantManifestPath）。"
+    }
+
+    # 检查所有必需 ABI，以及磁盘上所有已存在活动 .so 的 ABI（防止残留另一变体 ABI 混进包）
+    $abisToCheck = New-Object System.Collections.Generic.List[string]
+    foreach ($a in $RequiredAbis) {
+        if (-not $abisToCheck.Contains($a)) { $abisToCheck.Add($a) }
+    }
+    foreach ($a in $AllKnownAbis) {
+        if ((Test-Path -LiteralPath (Get-AgentDistSoPath -TargetAbi $a) -PathType Leaf) -and -not $abisToCheck.Contains($a)) {
+            $abisToCheck.Add($a)
+        }
+    }
+
+    foreach ($checkAbi in $abisToCheck) {
+        $soPath = Get-AgentDistSoPath -TargetAbi $checkAbi
+        if (-not (Test-Path -LiteralPath $soPath -PathType Leaf)) {
+            throw "agent-dist 缺少期望 ABI '$checkAbi' 的产物：$soPath"
+        }
+        if (-not $abisTable.Contains($checkAbi)) {
+            throw "agent-dist/$checkAbi/jniLibs/libpetit_agent.so 未在变体清单中登记（可能为遗留或手工替换产物），已阻断混包。"
+        }
+        $entry = $abisTable[$checkAbi]
+        $entryVariant = [string]$entry["variant"]
+        if ($entryVariant -ne $Expected) {
+            throw "agent-dist/$checkAbi 变体为 '$entryVariant'，与期望 '$Expected' 冲突，已阻断跨 ABI 混包。"
+        }
+        $expectedSha = ([string]$entry["sha256"]).ToLowerInvariant()
+        $actualSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $soPath).Hash.ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($expectedSha) -or $actualSha -ne $expectedSha) {
+            throw "agent-dist/$checkAbi/jniLibs/libpetit_agent.so SHA-256 与变体清单不一致（actual=$actualSha, expected=$expectedSha），产物可能已被跨变体覆盖。"
+        }
+    }
+}
+
+function Assert-NoCrossVariantMixBeforeBuild {
+    param(
+        [Parameter(Mandatory)][string]$TargetVariant,
+        [Parameter(Mandatory)][string[]]$BuildAbis
+    )
+    # 全量重编所有已知 ABI 时会整体覆盖槽位，无需拦截旧槽位
+    $untouchedAbis = @($AllKnownAbis | Where-Object { $_ -notin $BuildAbis })
+    if ($untouchedAbis.Count -eq 0) {
+        return
+    }
+    $existingManifest = Read-AgentVariantManifest -Path $VariantManifestPath
+    foreach ($otherAbi in $untouchedAbis) {
+        $otherSo = Get-AgentDistSoPath -TargetAbi $otherAbi
+        if (-not (Test-Path -LiteralPath $otherSo -PathType Leaf)) {
+            continue
+        }
+        if ($null -eq $existingManifest -or -not ($existingManifest["abis"] -is [System.Collections.IDictionary]) -or -not $existingManifest["abis"].Contains($otherAbi)) {
+            throw "检测到 agent-dist/$otherAbi 存在未登记变体的旧产物，禁止与本次 '$TargetVariant' 单 ABI 构建混放；请使用 -Abi all 统一切换变体。"
+        }
+        $otherEntry = $existingManifest["abis"][$otherAbi]
+        $otherVariant = [string]$otherEntry["variant"]
+        if ($otherVariant -ne $TargetVariant) {
+            throw "检测到 agent-dist/$otherAbi 当前为 '$otherVariant' 变体产物，禁止与本次 '$TargetVariant' 单 ABI 构建混放；请使用 -Abi all 统一切换变体。"
+        }
+        $actualSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $otherSo).Hash.ToLowerInvariant()
+        if ($actualSha -ne ([string]$otherEntry["sha256"]).ToLowerInvariant()) {
+            throw "检测到 agent-dist/$otherAbi 产物 SHA-256 已漂移，禁止与本次 '$TargetVariant' 单 ABI 构建混放；请使用 -Abi all 统一重建。"
+        }
+    }
+}
+
+if ($VerifyVariantOnly) {
+    Assert-AgentDistVariantMatches -Expected $ResolvedExpectedVariant -RequiredAbis $TargetAbis
+    Write-Host "[petit-agent] 变体校验通过：active_variant=$ResolvedExpectedVariant, abis=$($TargetAbis -join ',')"
+    exit 0
 }
 
 function Assert-Tool([string]$Name) {
@@ -148,14 +304,13 @@ function Ensure-MaaSdk([string]$Root, [string]$Version, [string]$TargetAbi) {
 
 $cmake = Assert-Tool "cmake"
 $ninja = Assert-Tool "ninja"
-$debugPkgFlag = if ($DebugPackage -or $BuildType -eq "Debug") { "ON" } else { "OFF" }
 
 if (-not $AndroidOnly) {
     $null = Assert-Tool "g++"
     if ($Clean -and (Test-Path $HostBuildDir)) {
         Remove-Item -Recurse -Force $HostBuildDir
     }
-    Write-Host "[petit-agent] 配置宿主机 C++20 构建 ($HostBuildDir, PETIT_DEBUG_PACKAGE=$debugPkgFlag) ..."
+    Write-Host "[petit-agent] 配置宿主机 C++20 构建 ($HostBuildDir, variant=$AgentVariant, PETIT_DEBUG_PACKAGE=$debugPkgFlag) ..."
     & $cmake -S $AgentSrc -B $HostBuildDir -G Ninja `
         "-DCMAKE_MAKE_PROGRAM=$ninja" `
         "-DCMAKE_BUILD_TYPE=$BuildType" `
@@ -178,6 +333,8 @@ if (-not $AndroidOnly) {
 }
 
 if (-not $HostOnly) {
+    Assert-NoCrossVariantMixBeforeBuild -TargetVariant $AgentVariant -BuildAbis $TargetAbis
+
     $resolvedNdk = Resolve-NdkPath $NdkDir
     $toolchain = Join-Path $resolvedNdk "build" "cmake" "android.toolchain.cmake"
 
@@ -189,16 +346,17 @@ if (-not $HostOnly) {
     )
     $readelf = $readelfCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 
+    # 先将全部目标 ABI 编译、ELF 校验并归档到独立变体目录，全部成功后才统一切换活动 agent-dist 槽位
+    $stagedOutputs = @{}
     foreach ($targetAbi in $TargetAbis) {
         $maa = Ensure-MaaSdk $RepoRoot $MaaVersion $targetAbi
         $androidBuildDir = Join-Path $AgentSrc $BuildDirOf[$targetAbi]
-        $distSoPath = Join-Path $RepoRoot "agent-dist" $targetAbi "jniLibs" "libpetit_agent.so"
 
         if ($Clean -and (Test-Path $androidBuildDir)) {
             Remove-Item -Recurse -Force $androidBuildDir
         }
 
-        Write-Host "[petit-agent] 配置 Android $targetAbi 交叉编译 (NDK=$resolvedNdk, API=$ApiLevel, PETIT_DEBUG_PACKAGE=$debugPkgFlag) ..."
+        Write-Host "[petit-agent] 配置 Android $targetAbi 交叉编译 (NDK=$resolvedNdk, API=$ApiLevel, variant=$AgentVariant, PETIT_DEBUG_PACKAGE=$debugPkgFlag) ..."
         & $cmake -S $AgentSrc -B $androidBuildDir -G Ninja `
             "-DCMAKE_MAKE_PROGRAM=$ninja" `
             "-DCMAKE_TOOLCHAIN_FILE=$toolchain" `
@@ -221,19 +379,17 @@ if (-not $HostOnly) {
         if (-not (Test-Path $builtSo)) {
             throw "未找到构建产物：$builtSo"
         }
-        New-Item -ItemType Directory -Force -Path (Split-Path $distSoPath) | Out-Null
-        Copy-Item -Force $builtSo $distSoPath
 
-        $item = Get-Item $distSoPath
-        $hash = (Get-FileHash -Algorithm SHA256 $distSoPath).Hash.ToLowerInvariant()
-        Write-Host "[petit-agent] 已输出：$distSoPath ($($item.Length) bytes, SHA-256=$hash)"
+        $variantSoPath = Join-Path $VariantArchiveRoot $AgentVariant $targetAbi "jniLibs" "libpetit_agent.so"
+        New-Item -ItemType Directory -Force -Path (Split-Path $variantSoPath) | Out-Null
+        Copy-Item -Force $builtSo $variantSoPath
 
         if ($readelf) {
             Write-Host "[petit-agent] 检查 $targetAbi ELF NEEDED 与 16KB LOAD 页对齐："
-            & $readelf -d $distSoPath | Select-String "NEEDED|RUNPATH|RPATH" | ForEach-Object { Write-Host "  $_" }
-            $loadLines = @(& $readelf -lW $distSoPath | Select-String "^\s*LOAD\s+")
+            & $readelf -d $variantSoPath | Select-String "NEEDED|RUNPATH|RPATH" | ForEach-Object { Write-Host "  $_" }
+            $loadLines = @(& $readelf -lW $variantSoPath | Select-String "^\s*LOAD\s+")
             if ($loadLines.Count -eq 0) {
-                throw "ELF 校验失败：未检测到任何 LOAD 段 ($distSoPath)"
+                throw "ELF 校验失败：未检测到任何 LOAD 段 ($variantSoPath)"
             }
             foreach ($line in $loadLines) {
                 Write-Host "  $line"
@@ -242,7 +398,48 @@ if (-not $HostOnly) {
                 }
             }
         }
+
+        $item = Get-Item $variantSoPath
+        $hash = (Get-FileHash -Algorithm SHA256 $variantSoPath).Hash.ToLowerInvariant()
+        $stagedOutputs[$targetAbi] = @{
+            SourcePath = $variantSoPath
+            Sha256     = $hash
+            SizeBytes  = [int64]$item.Length
+        }
     }
+
+    # 统一同步到 Gradle 消费的活动槽位 agent-dist/<abi>/jniLibs/ 并原子更新变体清单
+    $existingManifest = Read-AgentVariantManifest -Path $VariantManifestPath
+    $abisRecord = @{}
+    if ($null -ne $existingManifest -and ($existingManifest["abis"] -is [System.Collections.IDictionary]) -and [string]$existingManifest["active_variant"] -eq $AgentVariant) {
+        foreach ($k in $existingManifest["abis"].Keys) {
+            $abisRecord[$k] = $existingManifest["abis"][$k]
+        }
+    }
+
+    foreach ($targetAbi in $TargetAbis) {
+        $info = $stagedOutputs[$targetAbi]
+        $distSoPath = Get-AgentDistSoPath -TargetAbi $targetAbi
+        New-Item -ItemType Directory -Force -Path (Split-Path $distSoPath) | Out-Null
+        Copy-Item -Force $info.SourcePath $distSoPath
+        $abisRecord[$targetAbi] = @{
+            variant    = $AgentVariant
+            sha256     = $info.Sha256
+            size_bytes = $info.SizeBytes
+        }
+        Write-Host "[petit-agent] 已输出：$distSoPath (variant=$AgentVariant, $($info.SizeBytes) bytes, SHA-256=$($info.Sha256))"
+    }
+
+    $newManifest = @{
+        schema_version      = 1
+        active_variant      = $AgentVariant
+        build_type          = $BuildType
+        petit_debug_package = $isDebugVariant
+        abis                = $abisRecord
+        updated_at_utc      = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+    }
+    Write-AgentVariantManifest -Path $VariantManifestPath -Manifest $newManifest
+    Assert-AgentDistVariantMatches -Expected $AgentVariant -RequiredAbis $TargetAbis
 }
 
 Write-Host "[petit-agent] 全部步骤完成。"

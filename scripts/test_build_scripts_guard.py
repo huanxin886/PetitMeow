@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""构建与开发脚本（build-agent.ps1 / fast-build.ps1 / dev-env.ps1）安全与变体隔离回归单测。"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPTS_DIR.parent
+PWSH_BIN = shutil.which("pwsh")
+
+
+def _write_agent_dist(
+    root: Path,
+    *,
+    active_variant: str,
+    abis_spec: dict[str, tuple[str, bytes]],
+    write_manifest: bool = True,
+) -> None:
+    dist_dir = root / "agent-dist"
+    abis_record: dict[str, dict[str, object]] = {}
+    for abi, (variant, payload) in abis_spec.items():
+        so_path = dist_dir / abi / "jniLibs" / "libpetit_agent.so"
+        so_path.parent.mkdir(parents=True, exist_ok=True)
+        so_path.write_bytes(payload)
+        abis_record[abi] = {
+            "variant": variant,
+            "sha256": hashlib.sha256(payload).hexdigest(),
+            "size_bytes": len(payload),
+        }
+    if write_manifest:
+        manifest = {
+            "schema_version": 1,
+            "active_variant": active_variant,
+            "build_type": "Release",
+            "petit_debug_package": active_variant == "debug",
+            "abis": abis_record,
+            "updated_at_utc": "2026-12-15T00:00:00Z",
+        }
+        (dist_dir / ".variant-manifest.json").write_text(
+            json.dumps(manifest, indent=2) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+
+class ScriptHygieneStaticTests(unittest.TestCase):
+    """不依赖 pwsh 的静态红线测试：确认无硬编码调试 Token 或个人绝对路径。"""
+
+    def test_dev_and_build_scripts_contain_no_hardcoded_secrets_or_personal_paths(self) -> None:
+        targets = [
+            SCRIPTS_DIR / "dev-env.ps1",
+            SCRIPTS_DIR / "record-round.ps1",
+            SCRIPTS_DIR / "speed-run.ps1",
+            SCRIPTS_DIR / "test-with-shots.ps1",
+            SCRIPTS_DIR / "fast-build.ps1",
+            SCRIPTS_DIR / "build-agent.ps1",
+        ]
+        bearer_hex_re = re.compile(r"Bearer\s+[0-9a-fA-F]{16,}")
+        for path in targets:
+            with self.subTest(script=path.name):
+                raw = path.read_bytes()
+                self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), f"UTF-8 BOM detected in {path.name}")
+                text = raw.decode("utf-8")
+                self.assertNotIn("mcxia", text)
+                self.assertNotIn("C:\\Users\\", text)
+                self.assertNotIn("D:\\Work\\", text)
+                self.assertIsNone(bearer_hex_re.search(text))
+
+
+@unittest.skipUnless(PWSH_BIN, "pwsh not available in PATH")
+class PowerShellGuardrailTests(unittest.TestCase):
+    def _run_pwsh(
+        self,
+        args: list[str],
+        *,
+        env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        assert PWSH_BIN is not None
+        return subprocess.run(
+            [PWSH_BIN, "-NoProfile", *args],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+
+    def test_all_modified_ps1_files_have_zero_parse_errors(self) -> None:
+        script_list = ",".join(
+            f"'{(SCRIPTS_DIR / name).as_posix()}'"
+            for name in (
+                "dev-env.ps1",
+                "record-round.ps1",
+                "speed-run.ps1",
+                "test-with-shots.ps1",
+                "fast-build.ps1",
+                "build-agent.ps1",
+            )
+        )
+        cmd = (
+            f"$files = @({script_list}); "
+            "foreach ($f in $files) { "
+            "$t=$null; $e=$null; "
+            "[void][System.Management.Automation.Language.Parser]::ParseFile($f,[ref]$t,[ref]$e); "
+            "if ($e.Count -gt 0) { throw \"Parse error in $f`: $($e | Out-String)\" } "
+            "}"
+        )
+        proc = self._run_pwsh(["-Command", cmd])
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+
+    def test_fast_build_verify_config_only_succeeds_without_device(self) -> None:
+        proc = self._run_pwsh(["-File", str(SCRIPTS_DIR / "fast-build.ps1"), "-VerifyConfigOnly"])
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+        self.assertIn("io.github.huanxin886.petitmeow", proc.stdout)
+
+    def test_build_agent_variant_verification_blocks_mixing_and_tampering(self) -> None:
+        build_agent = str(SCRIPTS_DIR / "build-agent.ps1")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # 1) 缺少变体清单必须拒绝
+            _write_agent_dist(
+                root,
+                active_variant="release",
+                abis_spec={
+                    "arm64-v8a": ("release", b"ELF_ARM_REL"),
+                    "x86_64": ("release", b"ELF_X86_REL"),
+                },
+                write_manifest=False,
+            )
+            p_missing = self._run_pwsh([
+                "-File", build_agent,
+                "-VerifyVariantOnly",
+                "-ExpectedVariant", "release",
+                "-Abi", "all",
+                "-RepoRootOverride", str(root),
+            ])
+            self.assertNotEqual(p_missing.returncode, 0)
+
+            # 2) 合法 release 清单 -> release 校验通过，debug 校验拒绝
+            _write_agent_dist(
+                root,
+                active_variant="release",
+                abis_spec={
+                    "arm64-v8a": ("release", b"ELF_ARM_REL"),
+                    "x86_64": ("release", b"ELF_X86_REL"),
+                },
+                write_manifest=True,
+            )
+            p_ok = self._run_pwsh([
+                "-File", build_agent,
+                "-VerifyVariantOnly",
+                "-ExpectedVariant", "release",
+                "-Abi", "all",
+                "-RepoRootOverride", str(root),
+            ])
+            self.assertEqual(p_ok.returncode, 0, msg=p_ok.stderr + p_ok.stdout)
+
+            p_wrong_var = self._run_pwsh([
+                "-File", build_agent,
+                "-VerifyVariantOnly",
+                "-ExpectedVariant", "debug",
+                "-Abi", "all",
+                "-RepoRootOverride", str(root),
+            ])
+            self.assertNotEqual(p_wrong_var.returncode, 0)
+
+            # 3) 单 ABI 产物被另一变体手工覆写（SHA 漂移）必须拦截
+            (root / "agent-dist" / "x86_64" / "jniLibs" / "libpetit_agent.so").write_bytes(b"ELF_X86_DBG")
+            p_tampered = self._run_pwsh([
+                "-File", build_agent,
+                "-VerifyVariantOnly",
+                "-ExpectedVariant", "release",
+                "-Abi", "all",
+                "-RepoRootOverride", str(root),
+            ])
+            self.assertNotEqual(p_tampered.returncode, 0)
+
+            # 4) 即使仅校验单 ABI，若磁盘上另一 ABI 存在且变体混装也必须拦截
+            _write_agent_dist(
+                root,
+                active_variant="release",
+                abis_spec={
+                    "arm64-v8a": ("release", b"ELF_ARM_REL"),
+                    "x86_64": ("debug", b"ELF_X86_DBG"),
+                },
+                write_manifest=True,
+            )
+            p_mixed = self._run_pwsh([
+                "-File", build_agent,
+                "-VerifyVariantOnly",
+                "-ExpectedVariant", "release",
+                "-Abi", "arm64-v8a",
+                "-RepoRootOverride", str(root),
+            ])
+            self.assertNotEqual(p_mixed.returncode, 0)
+
+    def test_dev_env_token_precedence_and_sdk_dir_adb_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_sdk = root / "android-sdk"
+            adb_name = "adb.exe" if os.name == "nt" else "adb"
+            fake_adb = fake_sdk / "platform-tools" / adb_name
+            fake_adb.parent.mkdir(parents=True, exist_ok=True)
+            fake_adb.write_text("stub", encoding="utf-8")
+
+            tok_local = "1" * 64
+            tok_debug = "2" * 64
+            tok_mcp = "3" * 64
+            escaped_sdk = str(fake_sdk).replace("\\", "\\\\").replace(":", "\\:")
+            (root / "local.properties").write_text(
+                f"sdk.dir={escaped_sdk}\npetit.mcp.debug.token={tok_local}\n",
+                encoding="utf-8",
+            )
+
+            dev_env_ps1 = (SCRIPTS_DIR / "dev-env.ps1").as_posix()
+            root_posix = root.as_posix()
+            base_env = dict(os.environ)
+            base_env.pop("PETITMEOW_MCP_TOKEN", None)
+            base_env.pop("PETIT_MCP_DEBUG_TOKEN", None)
+            base_env.pop("ANDROID_HOME", None)
+            base_env.pop("ANDROID_SDK_ROOT", None)
+
+            # 1) 从 local.properties 读取 token
+            p1 = self._run_pwsh(
+                ["-Command", f". '{dev_env_ps1}'; Resolve-PetitMcpToken -RepoRoot '{root_posix}'"],
+                env=base_env,
+            )
+            self.assertEqual(p1.returncode, 0, msg=p1.stderr)
+            self.assertEqual(p1.stdout.strip(), tok_local)
+
+            # 2) PETIT_MCP_DEBUG_TOKEN 覆盖 local.properties
+            env2 = dict(base_env, PETIT_MCP_DEBUG_TOKEN=tok_debug)
+            p2 = self._run_pwsh(
+                ["-Command", f". '{dev_env_ps1}'; Resolve-PetitMcpToken -RepoRoot '{root_posix}'"],
+                env=env2,
+            )
+            self.assertEqual(p2.returncode, 0, msg=p2.stderr)
+            self.assertEqual(p2.stdout.strip(), tok_debug)
+
+            # 3) PETITMEOW_MCP_TOKEN 最高优先级
+            env3 = dict(env2, PETITMEOW_MCP_TOKEN=tok_mcp)
+            p3 = self._run_pwsh(
+                ["-Command", f". '{dev_env_ps1}'; Resolve-PetitMcpToken -RepoRoot '{root_posix}'"],
+                env=env3,
+            )
+            self.assertEqual(p3.returncode, 0, msg=p3.stderr)
+            self.assertEqual(p3.stdout.strip(), tok_mcp)
+
+            # 4) 缺密报错且不回显密钥
+            empty_root = root / "empty"
+            empty_root.mkdir()
+            p_missing = self._run_pwsh(
+                ["-Command", f". '{dev_env_ps1}'; Resolve-PetitMcpToken -RepoRoot '{empty_root.as_posix()}'"],
+                env=base_env,
+            )
+            self.assertNotEqual(p_missing.returncode, 0)
+
+            env_bad = dict(base_env, PETITMEOW_MCP_TOKEN="SECRET_MUST_NOT_BE_ECHOED")
+            p_bad = self._run_pwsh(
+                ["-Command", f". '{dev_env_ps1}'; Resolve-PetitMcpToken -RepoRoot '{empty_root.as_posix()}'"],
+                env=env_bad,
+            )
+            self.assertNotEqual(p_bad.returncode, 0)
+            self.assertNotIn("SECRET_MUST_NOT_BE_ECHOED", p_bad.stderr + p_bad.stdout)
+
+            # 5) local.properties sdk.dir 自动探测 adb（清空 PATH/ANDROID_HOME 后）
+            env_adb = dict(base_env, PATH="")
+            p_adb = self._run_pwsh(
+                ["-Command", f". '{dev_env_ps1}'; Resolve-PetitAdbPath -RepoRoot '{root_posix}'"],
+                env=env_adb,
+            )
+            self.assertEqual(p_adb.returncode, 0, msg=p_adb.stderr)
+            self.assertEqual(Path(p_adb.stdout.strip()).resolve(), fake_adb.resolve())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

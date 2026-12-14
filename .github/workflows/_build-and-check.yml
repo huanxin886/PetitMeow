@@ -152,7 +152,7 @@ jobs:
 
       - name: 运行 CI 版本、MCP 代理、MaaFramework 部署与视觉基准辅助脚本单测
         if: inputs.run_unit_tests
-        run: python3 -m unittest scripts/test_ci_preview_version.py scripts/mcp/test_petitmeow_mcp_proxy.py scripts/test_setup_maa_framework.py scripts/test_vision_benchmark.py scripts/test_m5_ml_scripts.py
+        run: python3 -m unittest scripts/test_ci_preview_version.py scripts/mcp/test_petitmeow_mcp_proxy.py scripts/test_setup_maa_framework.py scripts/test_build_scripts_guard.py scripts/test_vision_benchmark.py scripts/test_m5_ml_scripts.py
 
       - name: 安装 C++20 宿主机编译依赖
         if: inputs.run_unit_tests
@@ -321,6 +321,7 @@ jobs:
           $ndkDir = Join-Path $env:ANDROID_HOME "ndk" $env:NDK_VERSION
           # -Abi all：每个 APK 都要自带自己的 libpetit_agent.so，缺了在设备上 prepare() 直接失败
           & ./scripts/build-agent.ps1 -AndroidOnly -Abi all -MaaVersion $env:MAA_VERSION -NdkDir $ndkDir
+          & ./scripts/build-agent.ps1 -VerifyVariantOnly -ExpectedVariant release -Abi all
 
       - name: 配置 Gradle 与构建缓存
         uses: gradle/actions/setup-gradle@v4

@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 <#
 快速迭代通道：编译 agent .so（arm64-v8a + x86_64）+ debug APK，跳过全部测试，一条命令出可装机产物。
 
@@ -17,15 +18,41 @@ param(
     [switch]$VerifyConfigOnly,
     [string]$ApplicationId = "",
     [int]$McpPort = 18421,
-    [string]$GradleBin = "C:\Users\mcxia\.gradle\wrapper\dists\gradle-9.7.1-bin\1w1c7tv4s851m17nbqdsro2tv\gradle-9.7.1\bin\gradle.bat",
-    [string]$Adb = "C:\Users\mcxia\AppData\Local\Android\Sdk\platform-tools\adb.exe"
+    [string]$GradleBin = "",
+    [string]$Adb = ""
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "dev-env.ps1")
+
+$RepoRoot = Resolve-PetitRepoRoot -ScriptDir $PSScriptRoot
 $agentBuild = Join-Path $PSScriptRoot "build-agent.ps1"
+
+function Resolve-PetitGradleBin {
+    param(
+        [Parameter(Mandatory)][string]$Root,
+        [string]$ExplicitGradle = ""
+    )
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitGradle)) {
+        $trimmed = $ExplicitGradle.Trim()
+        if (Test-Path -LiteralPath $trimmed -PathType Leaf) {
+            return (Resolve-Path -LiteralPath $trimmed).Path
+        }
+        $cmd = Get-Command -Name $trimmed -ErrorAction SilentlyContinue
+        if ($cmd) { return $cmd.Source }
+        throw "显式指定的 Gradle 不存在或不可执行：$trimmed"
+    }
+    $wrapperName = if ($IsWindows) { "gradlew.bat" } else { "gradlew" }
+    $wrapperPath = Join-Path $Root $wrapperName
+    if (Test-Path -LiteralPath $wrapperPath -PathType Leaf) {
+        return (Resolve-Path -LiteralPath $wrapperPath).Path
+    }
+    $fromPath = Get-Command -Name "gradle" -ErrorAction SilentlyContinue
+    if ($fromPath) { return $fromPath.Source }
+    throw "未找到 $wrapperName 或 PATH 中的 gradle。"
+}
 
 function Resolve-PetitBuildMetadata {
     param(
@@ -165,7 +192,12 @@ if ($HostOnly) {
     & pwsh -NoProfile -File $agentBuild -AndroidOnly -SkipTests -DebugPackage -Abi all
     if ($LASTEXITCODE -ne 0) { throw "agent 交叉编译失败。" }
 
+    # 打包前强制复核活动槽位变体标记，确保 arm64-v8a 与 x86_64 均为 debug 变体且无跨变体残留
+    & pwsh -NoProfile -File $agentBuild -VerifyVariantOnly -ExpectedVariant debug -Abi all
+    if ($LASTEXITCODE -ne 0) { throw "agent-dist 变体一致性校验失败。" }
+
     Write-Host "[fast] 打包 debug APK..."
+    $resolvedGradle = Resolve-PetitGradleBin -Root $RepoRoot -ExplicitGradle $GradleBin
     Push-Location $RepoRoot
     try {
         $gradleArgs = @("--console=plain")
@@ -174,7 +206,7 @@ if ($HostOnly) {
             $gradleArgs += @("--init-script", $mirrorInit)
         }
         $gradleArgs += ":app:assembleDebug"
-        & $GradleBin @gradleArgs
+        & $resolvedGradle @gradleArgs
         if ($LASTEXITCODE -ne 0) { throw "Gradle 打包失败。" }
     } finally {
         Pop-Location
@@ -185,19 +217,20 @@ $sw.Stop()
 Write-Host ("[fast] 完成，用时 {0:N0}s" -f $sw.Elapsed.TotalSeconds)
 
 if ($Install) {
+    $resolvedAdb = Resolve-PetitAdbPath -RepoRoot $RepoRoot -ExplicitAdb $Adb
     $meta = Resolve-PetitBuildMetadata -Root $RepoRoot -OverrideApplicationId $ApplicationId
     $appId = $meta.ApplicationId
     $apk = $meta.ApkPath
     if (-not (Test-Path $apk)) { throw "找不到 APK：$apk" }
 
     # 安装与拉起前先核对端口归属，避免另一变体占着 18421 导致后续串测
-    [void](Assert-McpPortOwnership -AdbExe $Adb -ExpectedAppId $appId -Port $McpPort)
+    [void](Assert-McpPortOwnership -AdbExe $resolvedAdb -ExpectedAppId $appId -Port $McpPort)
 
     Write-Host "[fast] 通过 su 静默推送安装到设备（appId=$appId，来源=$($meta.Source)，零弹窗、只拉前台服务、不抢前台）..."
     $remoteTmpApk = "/data/local/tmp/petit_silent_install.apk"
-    & $Adb push $apk $remoteTmpApk | Select-Object -Last 1
+    & $resolvedAdb push $apk $remoteTmpApk | Select-Object -Last 1
     if ($LASTEXITCODE -ne 0) { throw "adb push 失败（exit=$LASTEXITCODE）。" }
-    $pmOut = (& $Adb shell "su -c 'pm install -r -g $remoteTmpApk; rc=`$?; rm -f $remoteTmpApk; exit `$rc'" 2>&1 | Out-String).Trim()
+    $pmOut = (& $resolvedAdb shell "su -c 'pm install -r -g $remoteTmpApk; rc=`$?; rm -f $remoteTmpApk; exit `$rc'" 2>&1 | Out-String).Trim()
     $pmExit = $LASTEXITCODE
     if (-not [string]::IsNullOrWhiteSpace($pmOut)) { Write-Host $pmOut }
     if ($pmOut -match 'INSTALL_FAILED_UPDATE_INCOMPATIBLE') {
@@ -211,7 +244,7 @@ if ($Install) {
     $prevEap = $ErrorActionPreference
     try {
         $ErrorActionPreference = "Continue"
-        $whitelistOut = (& $Adb shell "su -c 'dumpsys deviceidle whitelist +$appId'" 2>&1 | Out-String).Trim()
+        $whitelistOut = (& $resolvedAdb shell "su -c 'dumpsys deviceidle whitelist +$appId'" 2>&1 | Out-String).Trim()
         if ($LASTEXITCODE -ne 0) {
             Write-Warning "[fast] 加入 Doze 电池白名单失败（非致命，appId=$appId, exit=$LASTEXITCODE, out=$whitelistOut）"
         }
@@ -220,13 +253,13 @@ if ($Install) {
     } finally {
         $ErrorActionPreference = $prevEap
     }
-    & $Adb shell "su -c 'am start-foreground-service -n $appId/com.aliothmoon.maafw.mcp.McpControlBridgeService'" | Out-Null
+    & $resolvedAdb shell "su -c 'am start-foreground-service -n $appId/com.aliothmoon.maafw.mcp.McpControlBridgeService'" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "拉起 MCP 前台服务失败（appId=$appId, exit=$LASTEXITCODE）。" }
 
     # 拉起后复核端口归属，确认 18421 监听确属本应用或未被他包抢占
     $ownership = $null
     for ($attempt = 0; $attempt -lt 5; $attempt++) {
-        $ownership = Assert-McpPortOwnership -AdbExe $Adb -ExpectedAppId $appId -Port $McpPort
+        $ownership = Assert-McpPortOwnership -AdbExe $resolvedAdb -ExpectedAppId $appId -Port $McpPort
         if ($ownership.Verified) { break }
         Start-Sleep -Milliseconds 400
     }
@@ -236,7 +269,7 @@ if ($Install) {
         Write-Host "[fast] 已核验端口 :$McpPort 归属 $appId（pid=$($ownership.ListenerPids -join ',')）"
     }
 
-    & $Adb forward "tcp:$McpPort" "tcp:$McpPort" | Out-Null
+    & $resolvedAdb forward "tcp:$McpPort" "tcp:$McpPort" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "adb forward tcp:$McpPort 失败（exit=$LASTEXITCODE）。" }
     Write-Host "[fast] 已安装并拉起 MCP 服务（appId=$appId, port=$McpPort）"
 }
