@@ -353,11 +353,14 @@ class MaaRunner(
         worker.shutdownNow()
     }
 
+    internal fun isStrictDisplayVerification(payload: RunPlanPayload): Boolean =
+        payload.displayMode == DisplayMode.BACKGROUND && payload.strictDisplayVerification
+
     private fun runPlan(payload: RunPlanPayload) {
         val executionId = payload.executionId.ifBlank { "remote-${System.nanoTime()}" }
-        val strictDisplay = payload.displayMode == DisplayMode.BACKGROUND &&
-            payload.strictDisplayVerification &&
-            payload.displayGeneration > 0L
+        // Fail-closed: strict background mode stays enabled even if payload.displayGeneration <= 0L
+        // so RunDispatchCoordinator blocks business tasks with DISPLAY_NOT_READY instead of fail-open.
+        val strictDisplay = isStrictDisplayVerification(payload)
         val coordinator = RunDispatchCoordinator(
             executionId = executionId,
             frozenDisplayGeneration = payload.displayGeneration,
@@ -507,7 +510,7 @@ class MaaRunner(
                     return coordinator.buildRunSummary(
                         fatalOutcome = RunOutcome.PREPARE_FAILED,
                         fatalReason = PrepareFailureCode.CONTROLLER_CREATE,
-                        currentDisplayGeneration = effectiveDisplayGeneration(payload),
+                        currentDisplayGeneration = effectiveDisplayGeneration(payload, coordinator.strictDisplayGeneration),
                     )
                 }
                 activeTasker = refreshed
@@ -528,7 +531,7 @@ class MaaRunner(
                 },
             )
 
-            val activeGen = effectiveDisplayGeneration(payload)
+            val activeGen = effectiveDisplayGeneration(payload, coordinator.strictDisplayGeneration)
             var decision = coordinator.evaluateBeforeDispatch(spec, activeGen)
             if (decision is DispatchDecision.RequireLiveWorldProbe) {
                 decision = runLiveWorldProbe(
@@ -537,7 +540,9 @@ class MaaRunner(
                     spec = spec,
                     coordinator = coordinator,
                     resultChannel = resultChannel,
-                    activeDisplayGeneration = activeGen,
+                    resolveCurrentDisplayGeneration = {
+                        effectiveDisplayGeneration(payload, coordinator.strictDisplayGeneration)
+                    },
                     hasAgents = hasAgents,
                     flushAgents = flushAgents,
                     receiptWaitMs = receiptWaitMs,
@@ -565,13 +570,39 @@ class MaaRunner(
                 DispatchDecision.RequireLiveWorldProbe -> Unit
             }
 
+            // Re-read live displayGeneration right before MaaTaskerPostTask in strict mode
+            // so any display loss/recreation during probe or dispatch setup fails closed via coordinator.
+            val dispatchGen = effectiveDisplayGeneration(payload, coordinator.strictDisplayGeneration)
+            if (coordinator.strictDisplayGeneration && dispatchGen != activeGen) {
+                when (val recheck = coordinator.evaluateBeforeDispatch(spec, dispatchGen)) {
+                    DispatchDecision.CancelRun -> {
+                        releaseTouchesSafely(coordinator)
+                        lib.MaaTaskerPostStop(activeTasker)
+                        userCancelledLoop = true
+                        break
+                    }
+
+                    is DispatchDecision.BlockTask -> {
+                        if (recheck.needTouchCleanup) {
+                            releaseTouchesSafely(coordinator)
+                        }
+                        emitTaskOutcome(executionId, recheck.outcome)
+                        continue
+                    }
+
+                    DispatchDecision.ExecuteTask,
+                    DispatchDecision.RequireLiveWorldProbe,
+                    -> Unit
+                }
+            }
+
             notify { onTaskStarted(task.taskName, index, payload.tasks.size) }
 
             val resultFile = resultChannel.prepareForTask(
                 executionId = executionId,
                 taskInstanceId = spec.taskInstanceId,
                 taskAttempt = spec.taskAttempt,
-                displayGeneration = activeGen,
+                displayGeneration = dispatchGen,
                 taskName = spec.taskName,
                 entry = spec.entry,
             )
@@ -580,7 +611,10 @@ class MaaRunner(
             val taskId = lib.MaaTaskerPostTask(activeTasker, task.entry, overrides)
             if (taskId == INVALID_ID) {
                 syncStopStateToCoordinator(coordinator)
-                val settled = coordinator.settlePostTaskRejected(spec, effectiveDisplayGeneration(payload))
+                val settled = coordinator.settlePostTaskRejected(
+                    spec,
+                    effectiveDisplayGeneration(payload, coordinator.strictDisplayGeneration),
+                )
                 if (settled.needTouchCleanup) releaseTouchesSafely(coordinator)
                 emitTaskOutcome(executionId, settled.outcome)
                 if (settled.haltRemainingTasks) {
@@ -605,7 +639,7 @@ class MaaRunner(
                 task = spec,
                 frameworkStatus = status,
                 receipt = receipt,
-                currentDisplayGeneration = effectiveDisplayGeneration(payload),
+                currentDisplayGeneration = effectiveDisplayGeneration(payload, coordinator.strictDisplayGeneration),
             )
             if (settled.needTouchCleanup) {
                 releaseTouchesSafely(coordinator)
@@ -628,7 +662,9 @@ class MaaRunner(
             }
         }
 
-        return coordinator.buildRunSummary(currentDisplayGeneration = effectiveDisplayGeneration(payload))
+        return coordinator.buildRunSummary(
+            currentDisplayGeneration = effectiveDisplayGeneration(payload, coordinator.strictDisplayGeneration),
+        )
     }
 
     private fun runLiveWorldProbe(
@@ -637,17 +673,18 @@ class MaaRunner(
         spec: DispatchTaskSpec,
         coordinator: RunDispatchCoordinator,
         resultChannel: AgentResultChannel,
-        activeDisplayGeneration: Long,
+        resolveCurrentDisplayGeneration: () -> Long,
         hasAgents: Boolean,
         flushAgents: () -> Unit,
         receiptWaitMs: Long,
     ): DispatchDecision {
         val probeInstanceId = "${coordinator.executionId}:world_probe:${spec.index}"
+        val preProbeGen = resolveCurrentDisplayGeneration()
         val resultFile = resultChannel.prepareForTask(
             executionId = coordinator.executionId,
             taskInstanceId = probeInstanceId,
             taskAttempt = 1,
-            displayGeneration = activeDisplayGeneration,
+            displayGeneration = preProbeGen,
             taskName = WORLD_PROBE_ENTRY,
             entry = WORLD_PROBE_ENTRY,
         )
@@ -658,7 +695,7 @@ class MaaRunner(
                 probeTaskInstanceId = probeInstanceId,
                 frameworkStatus = MaaStatus.FAILED,
                 receipt = null,
-                currentDisplayGeneration = activeDisplayGeneration,
+                currentDisplayGeneration = resolveCurrentDisplayGeneration(),
             )
         }
         val status = lib.MaaTaskerWait(currentTasker, taskId)
@@ -676,7 +713,7 @@ class MaaRunner(
             probeTaskInstanceId = probeInstanceId,
             frameworkStatus = status,
             receipt = receipt,
-            currentDisplayGeneration = activeDisplayGeneration,
+            currentDisplayGeneration = resolveCurrentDisplayGeneration(),
         )
     }
 
@@ -693,8 +730,11 @@ class MaaRunner(
         }
     }
 
-    private fun effectiveDisplayGeneration(payload: RunPlanPayload): Long {
+    private fun effectiveDisplayGeneration(payload: RunPlanPayload, strictDisplay: Boolean): Long {
         val live = currentDisplayGeneration()
+        if (strictDisplay) {
+            return live
+        }
         return if (live > 0L) live else payload.displayGeneration
     }
 

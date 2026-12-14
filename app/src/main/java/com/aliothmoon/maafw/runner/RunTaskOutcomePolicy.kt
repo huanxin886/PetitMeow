@@ -402,6 +402,47 @@ class RunDispatchCoordinator(
         receipt: AgentTaskResultWire?,
         currentDisplayGeneration: Long = frozenDisplayGeneration,
     ): DispatchDecision {
+        val displayInvalid = strictDisplayGeneration &&
+            (frozenDisplayGeneration <= 0L || currentDisplayGeneration <= 0L || currentDisplayGeneration != frozenDisplayGeneration)
+        if (displayInvalid) {
+            worldReadyConfirmed = false
+            worldReadyDisplayGeneration = null
+            val (seq, eventId) = nextEventMeta()
+            val errCode = if (frozenDisplayGeneration <= 0L || currentDisplayGeneration <= 0L) {
+                RunErrorCode.DISPLAY_NOT_READY
+            } else {
+                RunErrorCode.DISPLAY_GENERATION_STALE
+            }
+            val causeId = primaryCauseEventId ?: eventId
+            lockPrimaryFailure(errCode, causeId, StopOrigin.DISPLAY_INVALID)
+            val outcome = TaskOutcomeWire(
+                executionId = executionId,
+                taskInstanceId = task.taskInstanceId,
+                taskAttempt = 0,
+                index = task.index,
+                taskName = task.taskName,
+                outcome = TaskOutcome.BLOCKED.name,
+                success = false,
+                cancelled = false,
+                errorCode = errCode,
+                causeEventId = causeId,
+                eventId = eventId,
+                sourceSeq = seq,
+                frameworkStatus = statusText(frameworkStatus),
+                businessConfirmed = false,
+                displayGeneration = normalizedDisplayGen(currentDisplayGeneration),
+                stopOrigin = stopOrigin.name,
+                message = "blocked: $errCode",
+                evidence = buildMap {
+                    put("frozenDisplayGeneration", frozenDisplayGeneration.toString())
+                    put("currentDisplayGeneration", currentDisplayGeneration.toString())
+                    put("probeTaskInstanceId", probeTaskInstanceId)
+                },
+            )
+            settledOutcomes += outcome
+            return DispatchDecision.BlockTask(outcome, needTouchCleanup = true)
+        }
+
         val validReceipt = validateReceipt(
             receipt = receipt,
             expectedTaskInstanceId = probeTaskInstanceId,
