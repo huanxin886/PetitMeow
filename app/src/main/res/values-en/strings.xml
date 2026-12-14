@@ -2456,4 +2456,10 @@
     <string name="notification_report_status_progress">In Progress</string>
     <string name="notification_report_status_schedule_failed">Schedule Failed</string>
     <string name="notification_report_status_test">Test</string>
+
+    <!-- p0-fps15-fix -->
+    <string name="preview_low_fps_migrate_hint_fmt">Low FPS on virtual display (%1$d FPS). Switch to main screen?</string>
+    <string name="preview_low_fps_migrate_hint_generic">Low FPS on virtual display. Switch to main screen?</string>
+    <string name="preview_low_fps_migrate_action">Main Screen</string>
+    <string name="preview_low_fps_hint_dismiss">Dismiss hint</string>
 </resources>

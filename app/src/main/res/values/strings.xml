@@ -2442,4 +2442,10 @@
     <string name="notification_report_status_progress">运行中</string>
     <string name="notification_report_status_schedule_failed">定时失败</string>
     <string name="notification_report_status_test">测试推送</string>
+
+    <!-- p0-fps15-fix -->
+    <string name="preview_low_fps_migrate_hint_fmt">虚拟屏持续低帧（%1$d FPS），建议切回主屏手操</string>
+    <string name="preview_low_fps_migrate_hint_generic">虚拟屏持续低帧，建议切回主屏手操</string>
+    <string name="preview_low_fps_migrate_action">切回主屏</string>
+    <string name="preview_low_fps_hint_dismiss">关闭提示</string>
 </resources>

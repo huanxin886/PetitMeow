@@ -19,6 +19,8 @@ import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.AppLocales
 import com.aliothmoon.maafw.i18n.isResource
+import com.aliothmoon.maafw.privileged.DisplaySizeGateway
+import com.aliothmoon.maafw.privileged.DisplaySizeResult
 import com.aliothmoon.maafw.privileged.FakeDisplaySizeGateway
 import com.aliothmoon.maafw.privileged.FakePermissionGateway
 import com.aliothmoon.maafw.privileged.FakePrivilegedService
@@ -64,6 +66,7 @@ import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.StubRunnerPort
 import com.aliothmoon.maafw.runner.StubRunnerScenario
 import com.aliothmoon.maafw.runner.isBusy
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -198,7 +201,7 @@ class SessionViewModelTest {
         permissions: FakePermissionGateway = FakePermissionGateway(),
         servicePort: FakePrivilegedServicePort = FakePrivilegedServicePort(),
         settings: FakeAppSettingsGateway = FakeAppSettingsGateway(),
-        displaySize: FakeDisplaySizeGateway = FakeDisplaySizeGateway(),
+        displaySize: DisplaySizeGateway = FakeDisplaySizeGateway(),
         preview: RecordingPreviewPort = RecordingPreviewPort(),
         welcomeResolver: WelcomeResolver = WelcomeResolver { null },
         hazards: DisplayHazards = DisplayHazards(),
@@ -1203,5 +1206,48 @@ class SessionViewModelTest {
             advanceUntilIdle()
             assertFalse(settings.telemetryAttachScreenshots.value)
             assertFalse(vm.uiState.value.telemetryAttachScreenshots)
+        }
+
+    @Test
+    fun `preview touch bypasses blocked main intent channel without losing DOWN or UP`() =
+        runTest(mainDispatcher) {
+            val gate = CompletableDeferred<Unit>()
+            var enteredApply = false
+            val blockingDisplaySize = object : DisplaySizeGateway {
+                override suspend fun applyFit16x9(): DisplaySizeResult {
+                    enteredApply = true
+                    gate.await()
+                    return DisplaySizeResult.Applied(1280, 720)
+                }
+
+                override suspend fun reset(): DisplaySizeResult = DisplaySizeResult.Cleared
+                override fun isAspectSupported(): Boolean = true
+            }
+            val preview = RecordingPreviewPort()
+            val (vm, _, _) = createVm(
+                displaySize = blockingDisplaySize,
+                preview = preview,
+            )
+
+            // 先用挂起 Intent 占住主 intents 串行循环
+            vm.onIntent(SessionIntent.ApplyForegroundResolution)
+            assertTrue("main intent loop should be suspended in applyFit16x9", enteredApply)
+
+            // 此时发出的手操触摸必须绕过阻塞中的主循环立刻送达 PreviewPort
+            vm.onIntent(SessionIntent.PreviewTouch(100, 100, PreviewTouchAction.Down, 15))
+            vm.onIntent(SessionIntent.PreviewTouch(150, 120, PreviewTouchAction.Move, 15))
+            vm.onIntent(SessionIntent.PreviewTouch(150, 120, PreviewTouchAction.Up, 15))
+
+            assertEquals(
+                listOf(
+                    RecordingPreviewPort.Touch(100, 100, "down", 15),
+                    RecordingPreviewPort.Touch(150, 120, "move", 15),
+                    RecordingPreviewPort.Touch(150, 120, "up", 15),
+                ),
+                preview.touches,
+            )
+
+            gate.complete(Unit)
+            advanceUntilIdle()
         }
 }

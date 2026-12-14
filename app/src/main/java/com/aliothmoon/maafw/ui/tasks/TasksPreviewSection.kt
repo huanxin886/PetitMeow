@@ -8,6 +8,8 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.os.SystemClock
+import android.view.MotionEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
@@ -34,12 +36,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -65,6 +69,8 @@ import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.isPrivileged
 import com.aliothmoon.maafw.privileged.WatchdogState
 import com.aliothmoon.maafw.runner.DisplayResolution
+import com.aliothmoon.maafw.runner.GameFpsSourceKind
+import com.aliothmoon.maafw.runner.MAX_PREVIEW_CONTACTS
 import com.aliothmoon.maafw.runner.PreviewTouchMarker
 import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.session.PreviewTouchAction
@@ -77,6 +83,9 @@ import com.aliothmoon.maafw.ui.components.MaaPreviewSurface
 import com.aliothmoon.maafw.ui.components.MaaTouchOverlay
 import com.aliothmoon.maafw.ui.components.maaClickable
 import com.aliothmoon.maafw.ui.pip.LocalIsInPip
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.koin.core.context.GlobalContext
 import kotlin.math.roundToInt
 
@@ -99,10 +108,12 @@ internal fun rememberMovablePreview(
     onSurfaceCreated: () -> Unit,
     onSurfaceAvailable: (PlatformSurface) -> Unit,
     onSurfaceDestroyed: () -> Unit,
+    fpsSource: (() -> GameFpsSourceKind)? = null,
 ): @Composable () -> Unit {
     val currentResolution by rememberUpdatedState(resolution)
     val currentMarkers by rememberUpdatedState(markers)
     val currentFps by rememberUpdatedState(fps)
+    val currentFpsSource by rememberUpdatedState(fpsSource)
     val currentSurfaceEpoch by rememberUpdatedState(surfaceEpoch)
     val currentCreated by rememberUpdatedState(onSurfaceCreated)
     val currentAvailable by rememberUpdatedState(onSurfaceAvailable)
@@ -128,30 +139,121 @@ internal fun rememberMovablePreview(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 // 小窗内不画触摸轨迹：画面已缩到巴掌大，轨迹只会糊住画面（对齐 MaaMeow）
+                // 独立成叶子 Composable 并节流高频 MOVE 刷新，避免触点变化牵连 FPS 角标与预览树重组
                 if (!LocalIsInPip.current) {
-                    MaaTouchOverlay(
-                        markers = currentMarkers(),
+                    PreviewTouchMarkersLayer(
+                        markers = { currentMarkers() },
                         resolution = currentResolution,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                currentFps()?.let { value ->
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.TopStart,
-                    ) {
-                        Text(
-                            text = "${value.roundToInt()} FPS",
-                            color = Color.White.copy(alpha = 0.85f),
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier
-                                .padding(6.dp)
-                                .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(4.dp))
-                                .padding(horizontal = 5.dp, vertical = 2.dp),
-                        )
+                PreviewFpsBadgeLayer(
+                    fps = { currentFps() },
+                    fpsSource = currentFpsSource,
+                )
+            }
+        }
+    }
+}
+
+/** 预览角标真实口径格式化：明确区分 SurfaceFlinger 实帧（SF）与 AImageReader 采集帧率（CAP），绝不伪造数值 */
+internal fun formatFpsBadgeText(fps: Float, source: GameFpsSourceKind): String {
+    val rounded = fps.roundToInt()
+    return when (source) {
+        GameFpsSourceKind.TASK_FPS -> "$rounded FPS · SF"
+        GameFpsSourceKind.FRAME_COUNT -> "$rounded FPS · CAP"
+        GameFpsSourceKind.UNKNOWN -> "$rounded FPS"
+    }
+}
+
+internal const val MARKER_OVERLAY_MOVE_MIN_INTERVAL_MS = 32L
+
+/**
+ * 判断触点叠加层是否应立即重组绘制：
+ * - 清空、过期收缩、以及任意 DOWN / UP 均零延迟立即绘制；
+ * - 连续纯 MOVE 触点按 [minMoveIntervalMs]（默认 32ms ≈ 30Hz）节流，防止 120–240Hz 手指滑动拖垮 UI 线程。
+ */
+internal fun shouldPublishMarkersToOverlay(
+    previous: List<PreviewTouchMarker>,
+    next: List<PreviewTouchMarker>,
+    elapsedSinceLastPublishMs: Long,
+    minMoveIntervalMs: Long = MARKER_OVERLAY_MOVE_MIN_INTERVAL_MS,
+): Boolean {
+    if (next.isEmpty()) return previous.isNotEmpty()
+    if (previous.isEmpty()) return true
+    if (next === previous) return false
+    val prevLast = previous.last()
+    val nextLast = next.last()
+    if (next.size == previous.size && nextLast.id == prevLast.id) return false
+    if (next.size < previous.size || nextLast.action != MotionEvent.ACTION_MOVE) return true
+    return elapsedSinceLastPublishMs >= minMoveIntervalMs
+}
+
+@Composable
+private fun PreviewTouchMarkersLayer(
+    markers: () -> List<PreviewTouchMarker>,
+    resolution: DisplayResolution,
+    modifier: Modifier = Modifier,
+) {
+    val currentMarkers by rememberUpdatedState(markers)
+    var displayed by remember { mutableStateOf(currentMarkers()) }
+    LaunchedEffect(Unit) {
+        var lastPublishMs = 0L
+        var pendingTail: List<PreviewTouchMarker>? = null
+        var tailJob: Job? = null
+        snapshotFlow { currentMarkers() }.collect { latest ->
+            val now = SystemClock.uptimeMillis()
+            val elapsed = now - lastPublishMs
+            if (shouldPublishMarkersToOverlay(displayed, latest, elapsed)) {
+                tailJob?.cancel()
+                tailJob = null
+                pendingTail = null
+                displayed = latest
+                lastPublishMs = now
+            } else {
+                pendingTail = latest
+                if (tailJob?.isActive != true) {
+                    val waitMs = (MARKER_OVERLAY_MOVE_MIN_INTERVAL_MS - elapsed).coerceAtLeast(1L)
+                    tailJob = launch {
+                        delay(waitMs)
+                        val tail = pendingTail ?: return@launch
+                        pendingTail = null
+                        displayed = tail
+                        lastPublishMs = SystemClock.uptimeMillis()
                     }
                 }
             }
+        }
+    }
+    MaaTouchOverlay(
+        markers = displayed,
+        resolution = resolution,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun PreviewFpsBadgeLayer(
+    fps: () -> Float?,
+    fpsSource: (() -> GameFpsSourceKind)?,
+) {
+    val sessionVm = if (fpsSource == null) rememberOptionalSessionViewModel() else null
+    val observedSource = sessionVm?.gameFpsSource?.collectAsStateWithLifecycle()?.value
+    val source = fpsSource?.invoke() ?: observedSource ?: GameFpsSourceKind.UNKNOWN
+    fps()?.let { value ->
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopStart,
+        ) {
+            Text(
+                text = formatFpsBadgeText(value, source),
+                color = Color.White.copy(alpha = 0.85f),
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier
+                    .padding(6.dp)
+                    .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+            )
         }
     }
 }
@@ -352,6 +454,81 @@ private fun WatchdogStatusBadge(status: PreviewBadgeStatus, modifier: Modifier =
 }
 
 /**
+ * 轻量低帧主屏引导胶囊门控：仅在允许切回主屏（特权已连 + 非运行期 + READY）、
+ * 持续检测到手操低帧、非画中画且用户未手动关闭时展示，绝不擅自自动切回主屏。
+ */
+internal fun shouldShowLowFpsMigrateHint(
+    showMigrateAction: Boolean,
+    lowFpsHint: Boolean,
+    dismissed: Boolean,
+    isInPip: Boolean,
+): Boolean = !isInPip && showMigrateAction && lowFpsHint && !dismissed
+
+@Composable
+private fun LowFpsPrimaryMigrateBanner(
+    currentFps: Float?,
+    onMigrate: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val fpsInt = currentFps?.takeIf { it > 0f }?.roundToInt()
+    val hintText = if (fpsInt != null) {
+        stringResource(R.string.preview_low_fps_migrate_hint_fmt, fpsInt)
+    } else {
+        stringResource(R.string.preview_low_fps_migrate_hint_generic)
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(MaaDesignTokens.CornerRadius.card),
+        color = Color.Black.copy(alpha = 0.74f),
+        contentColor = Color.White,
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = MaaDesignTokens.Spacing.sm,
+                vertical = MaaDesignTokens.Spacing.xs,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+        ) {
+            Text(
+                text = hintText,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.copy(alpha = 0.92f),
+                maxLines = 1,
+            )
+            Surface(
+                onClick = onMigrate,
+                shape = RoundedCornerShape(MaaDesignTokens.CornerRadius.card),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            ) {
+                Text(
+                    text = stringResource(R.string.preview_low_fps_migrate_action),
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(
+                        horizontal = MaaDesignTokens.Spacing.sm,
+                        vertical = MaaDesignTokens.Spacing.xs,
+                    ),
+                    maxLines = 1,
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = stringResource(R.string.preview_low_fps_hint_dismiss),
+                    tint = Color.White.copy(alpha = 0.8f),
+                    modifier = Modifier.size(MaaDesignTokens.IconSize.xs),
+                )
+            }
+        }
+    }
+}
+
+/**
  * 全屏宿主；与内嵌卡片共用同一份 movableContent
  *
  * 必须挂在 AppRoot 顶层而不是 pager 里，否则盖不住底部 tab 栏
@@ -365,11 +542,25 @@ internal fun FullscreenPreview(
     content: @Composable () -> Unit,
     canMigrateToPrimary: Boolean? = null,
     onMigrateToPrimary: (() -> Unit)? = null,
+    lowFpsHintOverride: Boolean? = null,
 ) {
     val activity = LocalContext.current.findActivity()
     val sessionVm = rememberOptionalSessionViewModel()
     val sessionState = sessionVm?.uiState?.collectAsStateWithLifecycle()?.value
+    val observedLowFpsHint = sessionVm?.manualLowFpsHint?.collectAsStateWithLifecycle()?.value ?: false
+    val observedFps = sessionVm?.gameFps?.collectAsStateWithLifecycle()?.value
+    val lowFpsHint = lowFpsHintOverride ?: observedLowFpsHint
+    var lowFpsBannerDismissed by remember { mutableStateOf(false) }
+    LaunchedEffect(lowFpsHint) {
+        if (!lowFpsHint) lowFpsBannerDismissed = false
+    }
     val showMigrateAction = canMigrateToPrimary ?: sessionState?.let(::canShowMigrateToPrimaryButton) ?: false
+    val showLowFpsBanner = shouldShowLowFpsMigrateHint(
+        showMigrateAction = showMigrateAction,
+        lowFpsHint = lowFpsHint,
+        dismissed = lowFpsBannerDismissed,
+        isInPip = LocalIsInPip.current,
+    )
     val triggerMigrate: () -> Unit = onMigrateToPrimary ?: {
         sessionVm?.onIntent(SessionIntent.MigrateToPrimaryForManualPlay)
     }
@@ -409,6 +600,20 @@ internal fun FullscreenPreview(
         ) {
             content()
         }
+        if (showLowFpsBanner) {
+            // 置于顶部居中避开双手拇指操作区与左右角标/按钮，非模态不阻挡全屏手操
+            LowFpsPrimaryMigrateBanner(
+                currentFps = observedFps,
+                onMigrate = {
+                    onExit()
+                    triggerMigrate()
+                },
+                onDismiss = { lowFpsBannerDismissed = true },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = MaaDesignTokens.Spacing.sm),
+            )
+        }
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -438,19 +643,169 @@ internal fun FullscreenPreview(
 }
 
 /**
+ * 手操 `ACTION_MOVE` 输入侧帧间合并器（按 `contact` 隔离）：
+ * - `DOWN` / `UP` 零延迟立即透出，并在发射前按序 flush 挂起位移以严守多指因果顺序；
+ * - 同指连续 `MOVE` 滤除换算后 0 像素微颤，并在 [minIntervalMs]（默认 16ms ≈ 60Hz）窗口内合并为最新坐标；
+ * - 停手时由调用方在 [nextFlushDelayMs] 到期后调 [flushDue] 补发尾帧，不吞终点。
+ */
+internal class PreviewTouchMoveCoalescer(
+    private val minIntervalMs: Long = DEFAULT_MOVE_COALESCE_INTERVAL_MS,
+    private val emit: (x: Int, y: Int, action: PreviewTouchAction, contact: Int) -> Unit,
+) {
+    private val lastSentX = IntArray(MAX_PREVIEW_CONTACTS) { UNSET_COORD }
+    private val lastSentY = IntArray(MAX_PREVIEW_CONTACTS) { UNSET_COORD }
+    private val lastMoveSentAtMs = LongArray(MAX_PREVIEW_CONTACTS) { UNSET_TIME }
+    private val pendingMoves = LinkedHashMap<Int, IntOffset>()
+
+    fun onDown(contact: Int, x: Int, y: Int, nowMs: Long) {
+        flushAllPending(nowMs)
+        pendingMoves.remove(contact)
+        recordSent(contact, x, y, nowMs)
+        emit(x, y, PreviewTouchAction.Down, contact)
+    }
+
+    fun onMove(contact: Int, x: Int, y: Int, nowMs: Long) {
+        if (contact !in 0 until MAX_PREVIEW_CONTACTS) {
+            emit(x, y, PreviewTouchAction.Move, contact)
+            return
+        }
+        val existingPending = pendingMoves[contact]
+        if (existingPending != null && existingPending.x == x && existingPending.y == y) {
+            return
+        }
+        if (existingPending == null && lastSentX[contact] == x && lastSentY[contact] == y) {
+            return
+        }
+        val lastAt = lastMoveSentAtMs[contact]
+        val due = lastAt == UNSET_TIME || (nowMs - lastAt) >= minIntervalMs
+        if (due) {
+            pendingMoves.remove(contact)
+            if (lastSentX[contact] != x || lastSentY[contact] != y) {
+                recordSent(contact, x, y, nowMs)
+                emit(x, y, PreviewTouchAction.Move, contact)
+            }
+        } else {
+            pendingMoves[contact] = IntOffset(x, y)
+        }
+    }
+
+    fun onUp(contact: Int, x: Int, y: Int, nowMs: Long) {
+        // 先按到达顺序刷出挂起位移（同指若挂起坐标与 UP 相同则省去冗余 MOVE）
+        if (pendingMoves.isNotEmpty()) {
+            val iterator = pendingMoves.entries.iterator()
+            while (iterator.hasNext()) {
+                val (pendingContact, pos) = iterator.next()
+                iterator.remove()
+                val redundantBeforeUp = pendingContact == contact && pos.x == x && pos.y == y
+                if (!redundantBeforeUp && (lastSentX[pendingContact] != pos.x || lastSentY[pendingContact] != pos.y)) {
+                    recordSent(pendingContact, pos.x, pos.y, nowMs)
+                    emit(pos.x, pos.y, PreviewTouchAction.Move, pendingContact)
+                }
+            }
+        }
+        resetContact(contact)
+        emit(x, y, PreviewTouchAction.Up, contact)
+    }
+
+    fun nextFlushDelayMs(nowMs: Long): Long? {
+        if (pendingMoves.isEmpty()) return null
+        var minRemaining = Long.MAX_VALUE
+        for (contact in pendingMoves.keys) {
+            val lastAt = lastMoveSentAtMs[contact]
+            val remaining = if (lastAt == UNSET_TIME) 0L else (lastAt + minIntervalMs - nowMs).coerceAtLeast(0L)
+            if (remaining < minRemaining) minRemaining = remaining
+        }
+        return minRemaining
+    }
+
+    fun flushDue(nowMs: Long) {
+        if (pendingMoves.isEmpty()) return
+        val iterator = pendingMoves.entries.iterator()
+        while (iterator.hasNext()) {
+            val (contact, pos) = iterator.next()
+            val lastAt = lastMoveSentAtMs[contact]
+            if (lastAt == UNSET_TIME || (nowMs - lastAt) >= minIntervalMs) {
+                iterator.remove()
+                if (lastSentX[contact] != pos.x || lastSentY[contact] != pos.y) {
+                    recordSent(contact, pos.x, pos.y, nowMs)
+                    emit(pos.x, pos.y, PreviewTouchAction.Move, contact)
+                }
+            }
+        }
+    }
+
+    fun clearPending() {
+        pendingMoves.clear()
+        lastSentX.fill(UNSET_COORD)
+        lastSentY.fill(UNSET_COORD)
+        lastMoveSentAtMs.fill(UNSET_TIME)
+    }
+
+    private fun flushAllPending(nowMs: Long) {
+        if (pendingMoves.isEmpty()) return
+        val iterator = pendingMoves.entries.iterator()
+        while (iterator.hasNext()) {
+            val (contact, pos) = iterator.next()
+            iterator.remove()
+            if (lastSentX[contact] != pos.x || lastSentY[contact] != pos.y) {
+                recordSent(contact, pos.x, pos.y, nowMs)
+                emit(pos.x, pos.y, PreviewTouchAction.Move, contact)
+            }
+        }
+    }
+
+    private fun recordSent(contact: Int, x: Int, y: Int, nowMs: Long) {
+        if (contact !in 0 until MAX_PREVIEW_CONTACTS) return
+        lastSentX[contact] = x
+        lastSentY[contact] = y
+        lastMoveSentAtMs[contact] = nowMs
+    }
+
+    private fun resetContact(contact: Int) {
+        if (contact !in 0 until MAX_PREVIEW_CONTACTS) return
+        lastSentX[contact] = UNSET_COORD
+        lastSentY[contact] = UNSET_COORD
+        lastMoveSentAtMs[contact] = UNSET_TIME
+    }
+
+    companion object {
+        const val DEFAULT_MOVE_COALESCE_INTERVAL_MS = 16L
+        private const val UNSET_COORD = Int.MIN_VALUE
+        private const val UNSET_TIME = Long.MIN_VALUE
+    }
+}
+
+/**
  * 逐个 pointer 上报，多指同时按下各走各的 contact
  *
- * 不走手势识别器：它们只跟一根手指，且要等 touch slop 才认，这里要的是每次位移原样透出去
+ * 不走手势识别器：它们只跟一根手指，且要等 touch slop 才认，这里要的是每次位移原样透出去；
+ * 高刷屏连续 MOVE 由 [PreviewTouchMoveCoalescer] 按帧合并，严守 DOWN/UP 零丢弃与多指隔离。
  */
 private fun Modifier.previewTouchInput(
     resolution: DisplayResolution,
     onTouch: (x: Int, y: Int, action: PreviewTouchAction, contact: Int) -> Unit,
 ): Modifier = pointerInput(resolution) {
     val slots = PreviewPointerSlots()
+    val coalescer = PreviewTouchMoveCoalescer(emit = onTouch)
     try {
         awaitPointerEventScope {
             while (true) {
-                for (change in awaitPointerEvent().changes) {
+                val nowBeforeWait = SystemClock.uptimeMillis()
+                val flushDelay = coalescer.nextFlushDelayMs(nowBeforeWait)
+                val event = when {
+                    flushDelay == null -> awaitPointerEvent()
+                    flushDelay <= 0L -> {
+                        coalescer.flushDue(nowBeforeWait)
+                        continue
+                    }
+                    else -> withTimeoutOrNull(flushDelay) { awaitPointerEvent() }
+                }
+                val nowMs = SystemClock.uptimeMillis()
+                if (event == null) {
+                    coalescer.flushDue(nowMs)
+                    continue
+                }
+                for (change in event.changes) {
                     val pointerId = change.id.value
                     val down = change.changedToDownIgnoreConsumed()
                     val up = change.changedToUpIgnoreConsumed()
@@ -464,18 +819,18 @@ private fun Modifier.previewTouchInput(
                         else -> slots.indexOf(pointerId)
                     }
                     if (contact < 0) continue
-                    val action = when {
-                        down -> PreviewTouchAction.Down
-                        up -> PreviewTouchAction.Up
-                        else -> PreviewTouchAction.Move
-                    }
                     slots.remember(contact, point.offset.x, point.offset.y)
-                    onTouch(point.offset.x, point.offset.y, action, contact)
+                    when {
+                        down -> coalescer.onDown(contact, point.offset.x, point.offset.y, nowMs)
+                        up -> coalescer.onUp(contact, point.offset.x, point.offset.y, nowMs)
+                        else -> coalescer.onMove(contact, point.offset.x, point.offset.y, nowMs)
+                    }
                     change.consume()
                 }
             }
         }
     } finally {
+        coalescer.clearPending()
         // 退出预览时仍按着的手指逐个抬起，不发整体 CANCEL：远端那张槽位表与 MaaFramework
         // 的注入共用，整体取消会把它正在做的手势一并丢掉
         slots.releaseHeld { contact, x, y -> onTouch(x, y, PreviewTouchAction.Up, contact) }
