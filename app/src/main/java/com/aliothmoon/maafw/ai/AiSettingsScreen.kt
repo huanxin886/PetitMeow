@@ -493,25 +493,29 @@ fun AiSettingsScreen(
                                             showConsentDialog = true
                                             return@MaaOutlinedButton
                                         }
-                                        // 测试前先校验并同步未保存的 Base URL / 模型 / 超时字段
-                                        when (val checked = settingsStore.updateBaseUrl(baseUrlDraft)) {
+                                        // Validate draft locally without overwriting persisted config or reusing another endpoint's key.
+                                        val normalizedDraftUrl = when (val checked = validateBaseUrl(baseUrlDraft)) {
                                             is BaseUrlValidationResult.Valid -> {
                                                 baseUrlDraft = checked.normalizedUrl
                                                 urlErrorReason = null
+                                                checked.normalizedUrl
                                             }
                                             is BaseUrlValidationResult.Invalid -> {
                                                 urlErrorReason = checked.reason
                                                 return@MaaOutlinedButton
                                             }
                                         }
-                                        settingsStore.setTextModel(textModelDraft)
-                                        settingsStore.setVisionModel(visionModelDraft)
-                                        timeoutDraft.toIntOrNull()?.let { settingsStore.setTimeoutSeconds(it) }
-                                        dailyLimitDraft.toIntOrNull()?.let { settingsStore.setDailyCallLimit(it) }
+                                        val draft = ConnectionTestDraft(
+                                            baseUrl = normalizedDraftUrl,
+                                            apiKeyOverride = apiKeyDraft.trim().takeIf { it.isNotEmpty() },
+                                            textModel = textModelDraft.trim(),
+                                            visionModel = visionModelDraft.trim(),
+                                            timeoutSeconds = timeoutDraft.toIntOrNull(),
+                                        )
                                         testingConnection = true
                                         testResult = null
                                         scope.launch {
-                                            testResult = client.testConnection()
+                                            testResult = client.testConnection(draft)
                                             testingConnection = false
                                         }
                                     },

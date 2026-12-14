@@ -157,7 +157,12 @@ class AiSettingsStore(
     )
 
     private val lock = Any()
-    private val _settings = MutableStateFlow(readSnapshot())
+    private val _settings = MutableStateFlow(
+        synchronized(lock) {
+            ensureLegacyKeyBindingLocked()
+            readSnapshot()
+        },
+    )
     val settings: StateFlow<AiSettings> = _settings.asStateFlow()
 
     fun current(): AiSettings = _settings.value
@@ -187,40 +192,66 @@ class AiSettingsStore(
         putBoolean(KEY_ENABLED, false)
     }
 
-    /** 校验通过后才持久化归一化 Base URL；失败不改动既有配置。 */
+    /** Validate and persist normalized Base URL; preserve legacy key binding to old URL before switching. */
     fun updateBaseUrl(rawUrl: String): BaseUrlValidationResult {
         val result = validateBaseUrl(rawUrl)
         if (result is BaseUrlValidationResult.Valid) {
-            mutate { putString(KEY_BASE_URL, result.normalizedUrl) }
+            synchronized(lock) {
+                ensureLegacyKeyBindingLocked()
+                prefs.edit().putString(KEY_BASE_URL, result.normalizedUrl).apply()
+                _settings.value = readSnapshot()
+            }
         }
         return result
     }
 
     /**
-     * 加密保存 API Key；传入空白串时等价于清除。
-     * 若 Keystore 加密失败，抛出 [SecretCipherException]（消息不含明文）。
+     * Encrypt and persist API key bound to [targetBaseUrl] (or the currently persisted Base URL).
+     * Passing blank clears both the sealed key and its endpoint binding.
      */
-    fun saveApiKey(plaintext: String) {
+    fun saveApiKey(plaintext: String, targetBaseUrl: String? = null) {
         val trimmed = plaintext.trim()
         if (trimmed.isEmpty()) {
             clearApiKey()
             return
         }
         val sealed = cipher.encrypt(trimmed)
-        mutate { putString(KEY_API_KEY_SEALED, sealed) }
+        synchronized(lock) {
+            val effectiveUrl = targetBaseUrl ?: prefs.getString(KEY_BASE_URL, DEFAULT_BASE_URL).orEmpty()
+            val normalizedScope = normalizeBaseUrlOrNull(effectiveUrl)
+            prefs.edit().apply {
+                putString(KEY_API_KEY_SEALED, sealed)
+                if (normalizedScope != null) {
+                    putString(KEY_API_KEY_BOUND_BASE_URL, normalizedScope)
+                } else {
+                    remove(KEY_API_KEY_BOUND_BASE_URL)
+                }
+            }.apply()
+            _settings.value = readSnapshot()
+        }
     }
 
     fun clearApiKey() = mutate {
         remove(KEY_API_KEY_SEALED)
+        remove(KEY_API_KEY_BOUND_BASE_URL)
+    }
+
+    fun hasAnyStoredApiKey(): Boolean = synchronized(lock) {
+        !prefs.getString(KEY_API_KEY_SEALED, null).isNullOrEmpty()
     }
 
     /**
-     * 仅按需在内存中解密返回 API Key；未配置或密文损坏时返回 `null`。
-     * 绝不打印明文或密文内容。
+     * Decrypt stored API key only when it is bound to [baseUrl] (after one-time legacy binding migration).
+     * Returns null if missing, bound to a different endpoint, or decryption fails.
      */
-    fun readApiKey(): String? = synchronized(lock) {
+    fun readApiKeyForBaseUrl(baseUrl: String): String? = synchronized(lock) {
+        val normalizedTarget = normalizeBaseUrlOrNull(baseUrl) ?: return null
+        ensureLegacyKeyBindingLocked()
         val sealed = prefs.getString(KEY_API_KEY_SEALED, null).orEmpty()
         if (sealed.isEmpty()) return null
+        val boundScope = normalizeBaseUrlOrNull(prefs.getString(KEY_API_KEY_BOUND_BASE_URL, null).orEmpty())
+            ?: return null
+        if (boundScope != normalizedTarget) return null
         try {
             cipher.decrypt(sealed).trim().takeIf { it.isNotEmpty() }
         } catch (e: SecretCipherException) {
@@ -228,6 +259,11 @@ class AiSettingsStore(
             null
         }
     }
+
+    /**
+     * Decrypt stored API key for the currently persisted Base URL.
+     */
+    fun readApiKey(): String? = readApiKeyForBaseUrl(current().baseUrl)
 
     fun setTextModel(model: String) = mutate {
         putString(KEY_TEXT_MODEL, model.trim())
@@ -272,6 +308,23 @@ class AiSettingsStore(
         }
     }
 
+    /**
+     * One-time upgrade migration: bind a legacy sealed API key (saved before endpoint scoping existed)
+     * to the Base URL that was already persisted alongside it, so existing users do not break on upgrade.
+     */
+    private fun ensureLegacyKeyBindingLocked() {
+        val sealed = prefs.getString(KEY_API_KEY_SEALED, null).orEmpty()
+        if (sealed.isEmpty()) return
+        val bound = prefs.getString(KEY_API_KEY_BOUND_BASE_URL, null).orEmpty()
+        if (bound.isNotEmpty()) return
+        val persistedUrl = normalizeBaseUrlOrNull(prefs.getString(KEY_BASE_URL, DEFAULT_BASE_URL).orEmpty())
+            ?: return
+        prefs.edit().putString(KEY_API_KEY_BOUND_BASE_URL, persistedUrl).apply()
+    }
+
+    private fun normalizeBaseUrlOrNull(rawUrl: String): String? =
+        (validateBaseUrl(rawUrl) as? BaseUrlValidationResult.Valid)?.normalizedUrl
+
     private fun readSnapshot(): AiSettings {
         val consent = prefs.getBoolean(KEY_CONSENT_ACCEPTED, false)
         // 防御性约束：若 prefs 被手动改写为 enabled=true 但未同意，强制按关闭态处理
@@ -284,6 +337,8 @@ class AiSettingsStore(
             is BaseUrlValidationResult.Invalid -> storedUrl
         }
         val sealedKey = prefs.getString(KEY_API_KEY_SEALED, null).orEmpty()
+        val boundScope = normalizeBaseUrlOrNull(prefs.getString(KEY_API_KEY_BOUND_BASE_URL, null).orEmpty())
+        val hasBoundKey = sealedKey.isNotEmpty() && boundScope != null && boundScope == safeUrl
         val rawPolicy = prefs.getString(KEY_VLM_POLICY, VlmActionPolicy.ADVISE_ONLY.name)
         val policy = VlmActionPolicy.entries.firstOrNull { it.name == rawPolicy }
             ?: VlmActionPolicy.ADVISE_ONLY
@@ -291,7 +346,7 @@ class AiSettingsStore(
             enabled = enabled,
             consentAccepted = consent,
             baseUrl = safeUrl,
-            hasApiKey = sealedKey.isNotEmpty(),
+            hasApiKey = hasBoundKey,
             textModel = prefs.getString(KEY_TEXT_MODEL, "").orEmpty().trim(),
             visionModel = prefs.getString(KEY_VISION_MODEL, "").orEmpty().trim(),
             timeoutSeconds = prefs.getInt(KEY_TIMEOUT_SECONDS, DEFAULT_TIMEOUT_SECONDS)
@@ -320,6 +375,7 @@ class AiSettingsStore(
         private const val KEY_CONSENT_ACCEPTED = "consent_accepted"
         private const val KEY_BASE_URL = "base_url"
         private const val KEY_API_KEY_SEALED = "api_key_sealed"
+        private const val KEY_API_KEY_BOUND_BASE_URL = "api_key_bound_base_url"
         private const val KEY_TEXT_MODEL = "text_model"
         private const val KEY_VISION_MODEL = "vision_model"
         private const val KEY_TIMEOUT_SECONDS = "timeout_seconds"

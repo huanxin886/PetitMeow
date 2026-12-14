@@ -203,4 +203,43 @@ class AiSettingsAndQuotaTest {
         val r4 = tracker.tryAcquire(2)
         assertEquals(QuotaAcquireResult.Allowed(1, 2, "2026-12-08"), r4)
     }
+
+    @Test
+    fun `legacy unbound api key is migrated once to persisted baseUrl and blocked after endpoint switch`() {
+        val prefs = InMemorySharedPreferences()
+        val cipher = JvmAesGcmSecretCipher()
+        val legacyKey = "sk-legacy-user-key-112233"
+        // Simulate pre-upgrade prefs: base_url + api_key_sealed present, no api_key_bound_base_url.
+        prefs.edit()
+            .putBoolean("consent_accepted", true)
+            .putBoolean("enabled", true)
+            .putString("base_url", "https://legacy.example.com/v1/")
+            .putString("api_key_sealed", cipher.encrypt(legacyKey))
+            .apply()
+
+        val store = AiSettingsStore(prefs, cipher)
+
+        // Existing user keeps working seamlessly on their original persisted endpoint.
+        assertTrue(store.current().hasApiKey)
+        assertEquals("https://legacy.example.com/v1", store.current().baseUrl)
+        assertEquals(legacyKey, store.readApiKey())
+        assertEquals(legacyKey, store.readApiKeyForBaseUrl("https://legacy.example.com/v1/"))
+        assertEquals("https://legacy.example.com/v1", prefs.rawValue("api_key_bound_base_url"))
+
+        // Querying a different endpoint must refuse the legacy key.
+        assertNull(store.readApiKeyForBaseUrl("https://other.example.com/v1"))
+
+        // Switching baseUrl must not carry over the old key to the new endpoint.
+        assertTrue(store.updateBaseUrl("https://other.example.com/v1") is BaseUrlValidationResult.Valid)
+        assertFalse(store.current().hasApiKey)
+        assertNull(store.readApiKey())
+        assertTrue(store.hasAnyStoredApiKey())
+
+        // Saving a new key binds it to the new endpoint.
+        val newKey = "sk-new-provider-key-445566"
+        store.saveApiKey(newKey)
+        assertTrue(store.current().hasApiKey)
+        assertEquals(newKey, store.readApiKey())
+        assertNull(store.readApiKeyForBaseUrl("https://legacy.example.com/v1"))
+    }
 }

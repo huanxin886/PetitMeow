@@ -113,10 +113,20 @@ data class ConnectionTestResult(
     val errorMessage: String? = null,
 )
 
+/** Immutable draft input for testing connectivity without persisting or leaking another endpoint's key. */
+data class ConnectionTestDraft(
+    val baseUrl: String,
+    val apiKeyOverride: String? = null,
+    val textModel: String? = null,
+    val visionModel: String? = null,
+    val timeoutSeconds: Int? = null,
+)
+
 /** 便于业务层在纯 JVM 单测中注入轻量假传输层。 */
 interface AiChatTransport {
     suspend fun chatCompletion(request: AiChatRequest): AiClientResult<AiChatResponse>
     suspend fun testConnection(): ConnectionTestResult
+    suspend fun testConnection(draft: ConnectionTestDraft): ConnectionTestResult = testConnection()
 }
 
 /**
@@ -164,11 +174,11 @@ class OpenAiCompatibleClient(
                 ),
             )
         }
-        val apiKey = settingsStore.readApiKey()
+        val apiKey = settingsStore.readApiKeyForBaseUrl(normalizedBaseUrl)
             ?: return AiClientResult.Failure(
                 AiClientError.InvalidConfig(
                     code = "missing_api_key",
-                    message = "API key is not configured or could not be decrypted.",
+                    message = "API key is not configured for this endpoint or could not be decrypted.",
                 ),
             )
 
@@ -254,6 +264,18 @@ class OpenAiCompatibleClient(
      */
     override suspend fun testConnection(): ConnectionTestResult {
         val settings = settingsStore.current()
+        return testConnection(
+            ConnectionTestDraft(
+                baseUrl = settings.baseUrl,
+                textModel = settings.textModel,
+                visionModel = settings.visionModel,
+                timeoutSeconds = settings.timeoutSeconds,
+            ),
+        )
+    }
+
+    override suspend fun testConnection(draft: ConnectionTestDraft): ConnectionTestResult {
+        val settings = settingsStore.current()
         if (!settings.consentAccepted) {
             return ConnectionTestResult(
                 ok = false,
@@ -262,7 +284,7 @@ class OpenAiCompatibleClient(
                 errorMessage = "Please review and accept the AI data disclosure first.",
             )
         }
-        val normalizedBaseUrl = when (val checked = validateBaseUrl(settings.baseUrl)) {
+        val normalizedBaseUrl = when (val checked = validateBaseUrl(draft.baseUrl)) {
             is BaseUrlValidationResult.Valid -> checked.normalizedUrl
             is BaseUrlValidationResult.Invalid -> return ConnectionTestResult(
                 ok = false,
@@ -271,12 +293,21 @@ class OpenAiCompatibleClient(
                 errorMessage = "Invalid base URL (${checked.reason.name}).",
             )
         }
-        val apiKey = settingsStore.readApiKey()
+        val apiKey = draft.apiKeyOverride?.trim()?.takeIf { it.isNotEmpty() }
+            ?: settingsStore.readApiKeyForBaseUrl(normalizedBaseUrl)
             ?: return ConnectionTestResult(
                 ok = false,
                 latencyMs = 0L,
-                errorCode = "missing_api_key",
-                errorMessage = "API key is not configured or could not be decrypted.",
+                errorCode = if (settingsStore.hasAnyStoredApiKey()) {
+                    "api_key_endpoint_mismatch"
+                } else {
+                    "missing_api_key"
+                },
+                errorMessage = if (settingsStore.hasAnyStoredApiKey()) {
+                    "Stored API key belongs to a different endpoint. Enter an API key for this endpoint first."
+                } else {
+                    "API key is not configured or could not be decrypted."
+                },
             )
         when (val quota = quotaTracker.tryAcquire(settings.dailyCallLimit)) {
             is QuotaAcquireResult.Rejected -> return ConnectionTestResult(
@@ -288,7 +319,11 @@ class OpenAiCompatibleClient(
             is QuotaAcquireResult.Allowed -> Unit
         }
 
-        val targetModel = settings.textModel.ifBlank { settings.visionModel }.trim()
+        val targetModel = (draft.textModel ?: settings.textModel)
+            .ifBlank { draft.visionModel ?: settings.visionModel }
+            .trim()
+        val effectiveTimeoutSeconds = (draft.timeoutSeconds ?: settings.timeoutSeconds)
+            .coerceIn(AiSettingsStore.MIN_TIMEOUT_SECONDS, AiSettingsStore.MAX_TIMEOUT_SECONDS)
         val httpRequest = if (targetModel.isNotEmpty()) {
             val probeBody = encodeChatRequest(
                 AiChatRequest(
@@ -317,7 +352,7 @@ class OpenAiCompatibleClient(
                 .build()
         }
 
-        val client = buildDerivedClient(settings.timeoutSeconds)
+        val client = buildDerivedClient(effectiveTimeoutSeconds)
         val startedAt = clockMs()
         return withContext(MaaDispatchers.IO) {
             try {

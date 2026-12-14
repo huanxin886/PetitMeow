@@ -278,4 +278,67 @@ class OpenAiCompatibleClientTest {
         assertEquals("redirect_blocked", redirRes.errorCode)
         assertEquals(0, leakedHits.get())
     }
+
+    @Test
+    fun `draft testConnection and chatCompletion never leak provider A key to provider B`() = runBlocking {
+        val providerBHits = AtomicInteger(0)
+        val providerBLastAuth = AtomicReference<String?>(null)
+        server.createContext("/providerB/models") { exchange ->
+            providerBHits.incrementAndGet()
+            providerBLastAuth.set(exchange.requestHeaders.getFirst("Authorization"))
+            val resp = """{"data":[{"id":"provider-b-model"}]}""".toByteArray(StandardCharsets.UTF_8)
+            exchange.sendResponseHeaders(200, resp.size.toLong())
+            exchange.responseBody.use { it.write(resp) }
+        }
+        server.createContext("/providerB/chat/completions") { exchange ->
+            providerBHits.incrementAndGet()
+            providerBLastAuth.set(exchange.requestHeaders.getFirst("Authorization"))
+            exchange.sendResponseHeaders(200, 0)
+            exchange.close()
+        }
+
+        val providerAUrl = "http://127.0.0.1:${server.address.port}/providerA"
+        val providerBUrl = "http://127.0.0.1:${server.address.port}/providerB"
+        val (store, _, client) = createEnv(textModel = "", customBaseUrl = providerAUrl)
+
+        // 1. Testing new endpoint B without a new draft key must fail closed with 0 HTTP hits and zero config mutation.
+        val mismatchRes = client.testConnection(
+            ConnectionTestDraft(
+                baseUrl = providerBUrl,
+                apiKeyOverride = null,
+                textModel = "",
+            ),
+        )
+        assertFalse(mismatchRes.ok)
+        assertEquals("api_key_endpoint_mismatch", mismatchRes.errorCode)
+        assertEquals("Provider B must receive 0 requests when only Provider A key is stored", 0, providerBHits.get())
+        assertEquals("Draft test must not overwrite persisted baseUrl", providerAUrl, store.current().baseUrl)
+
+        // 2. Testing new endpoint B with an explicit apiKeyDraft uses only the draft key and leaves store unchanged.
+        val keyB = "sk-test-provider-b-only-556677"
+        val okRes = client.testConnection(
+            ConnectionTestDraft(
+                baseUrl = providerBUrl,
+                apiKeyOverride = keyB,
+                textModel = "",
+            ),
+        )
+        assertTrue(okRes.ok)
+        assertEquals(1, providerBHits.get())
+        assertEquals("Bearer $keyB", providerBLastAuth.get())
+        assertEquals(providerAUrl, store.current().baseUrl)
+
+        // 3. Updating persisted baseUrl to Provider B without saving a new key blocks chatCompletion with 0 HTTP hits.
+        assertTrue(store.updateBaseUrl(providerBUrl) is BaseUrlValidationResult.Valid)
+        val chatRes = client.chatCompletion(
+            AiChatRequest(
+                model = "provider-b-model",
+                messages = listOf(AiChatMessage(AiMessageRole.USER, content = "ping")),
+            ),
+        )
+        assertTrue(chatRes is AiClientResult.Failure)
+        val err = (chatRes as AiClientResult.Failure).error
+        assertTrue(err is AiClientError.InvalidConfig && err.code == "missing_api_key")
+        assertEquals("chatCompletion must not send Provider A key to Provider B", 1, providerBHits.get())
+    }
 }
