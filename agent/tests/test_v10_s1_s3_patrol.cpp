@@ -216,6 +216,13 @@ PETIT_TEST(v10_s1_sha256_and_canonical_15key_semantic_hash_golden) {
     EXPECT_TRUE(v2.canonical_actual_values_json.find(R"("patrol_mode":"one_way")") != std::string::npos);
     EXPECT_TRUE(v2.canonical_actual_values_json.find(R"("shore_mode":"legacy_1d")") != std::string::npos);
     EXPECT_TRUE(v2.canonical_actual_values_json.find(R"("effective_patrol_seconds":86400)") != std::string::npos);
+
+    // 验证 target_quality="gold_priority" 通过 S1 严格枚举校验且不破坏默认 v034_classic 抛竿策略。
+    const auto v_gp = parse_and_validate_patrol_fishing_config(
+        R"({"target_quality":"gold_priority","cast_strategy":"v034_classic"})");
+    EXPECT_TRUE(v_gp.ok);
+    EXPECT_EQ(v_gp.config.target_quality, std::string("gold_priority"));
+    EXPECT_EQ(v_gp.config.cast_strategy, CastStrategy::V034Classic);
 }
 
 // 2. 验证首次触控前本地硬拒绝（畸形 JSON、错类型、越界、未知枚举、patrol_only=false 违约、语义哈希漂移）均为 0 触控且发出明确 v2 回执。

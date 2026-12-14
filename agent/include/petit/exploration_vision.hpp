@@ -295,6 +295,11 @@ public:
                                            const Rect& roi,
                                            double ui_scale = 1.0,
                                            double threshold = kGiftBadgeCcThreshold) const;
+    // 检测万象收藏分类页右侧大号圆形橙色分组礼盒与右下悬浮跳转按钮（约 1.75x–2.20x，按从上到下排序，对齐上游 #342）。
+    std::vector<BadgeHit> find_encyclopedia_group_gifts(const ImageView& frame_bgr,
+                                                        const Rect& roi,
+                                                        double ui_scale = 1.0,
+                                                        double threshold = 0.72) const;
     std::optional<Point> find_close_x(const ImageView& frame_bgr,
                                       const CoordMapper& mapper,
                                       double threshold = kCloseXCcThreshold) const;
@@ -302,10 +307,12 @@ public:
     std::optional<Point> find_phone_settings(const ImageView& frame_bgr, const CoordMapper& mapper, double thr = 0.74) const;
     std::optional<Point> find_settings_account(const ImageView& frame_bgr, const Rect& roi, double ui_scale, double thr = 0.72) const;
 
-    // 32x12 灰度头部签名，L1 < 4.0 判定页面未切换防死循环。
+    // 32x12 灰度签名，L1 < 4.0 判定区域未变化防死循环。
     static Image header_signature(const ImageView& frame_bgr, const Rect& header_roi);
     static double signature_l1(const ImageView& a, const ImageView& b);
     static bool is_same_header(const ImageView& a, const ImageView& b);
+    // 检测两帧主体画面是否处于淡入/滑入过渡动画中（对齐上游 #322/#409）。
+    static bool is_frame_animating(const ImageView& prev_bgr, const ImageView& curr_bgr);
 
     // 严排 购买/充值/前往/去完成/解锁/兑换/抽取/祈愿。
     static bool is_forbidden_claim_text(std::string_view text);

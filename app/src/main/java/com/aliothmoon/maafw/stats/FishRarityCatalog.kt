@@ -183,7 +183,7 @@ object FishRarityCatalog {
         "云果的草鱼",
     )
 
-    /** 官方图鉴扩展鱼种（含季节/后续版本条目），共 42 种。 */
+    /** 官方图鉴扩展鱼种（含季节/后续版本条目），共 41 种。 */
     val EXTRA_FISH_NAMES: Set<String> = setOf(
         "乌鲳",
         "军鱼",
@@ -218,7 +218,6 @@ object FishRarityCatalog {
         "迷你灯鱼",
         "透红小丑鱼",
         "金鲳",
-        "金黄突额隆头鱼",
         "金龙鱼",
         "钻石彩虹鲫",
         "阿氏锉鳞鲀",
@@ -286,7 +285,7 @@ object FishRarityCatalog {
         '鱣' to '鳣',
     )
 
-    /** 实测日志中确定的 21 组 OCR 错别字 / 异体字映射。 */
+    /** 实测日志中确定的 22 组 OCR 错别字 / 异体字映射。 */
     val OCR_FISH_ALIASES: Map<String, String> = mapOf(
         "赤红" to "赤魟",
         "花尾燕红" to "花尾燕魟",
@@ -309,6 +308,7 @@ object FishRarityCatalog {
         "红杉鱼" to "红衫鱼",
         "玫瑰䰾" to "玫瑰鿕",
         "玫瑰鲃" to "玫瑰鿕",
+        "金黄突额隆头鱼" to "黄金突额隆头鱼",
     )
 
     /** 将原始鱼名规范化为查表键（去空白、繁转简、OCR 错别字修正）。 */

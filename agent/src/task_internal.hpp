@@ -316,10 +316,11 @@ inline int dismiss_reward_popup(TaskContext& ctx, int max_taps = 4) {
 }
 
 inline bool is_monthly_card_overlay_texts(const std::vector<std::string>& texts) {
-    // 仅匹配完整福利标题或明确领取提示词，拒绝裸 "种星月卡" 推广页误触发。
+    // 仅匹配完整月卡/季卡福利标题或明确领取提示词，拒绝裸 "种星月卡"/"季卡" 推广页误触发（对齐上游 #394）。
     static const std::vector<std::string_view> kMonthlyKeywords = {
-        "种星月卡每日福利", "点击任意处领取奖励",
-        "点击任意位置领取奖励", "点击任意处领取", "点击屏幕领取",
+        "种星月卡每日福利", "季卡每日赠礼",
+        "点击任意处领取奖励", "点击任意位置领取奖励", "点击空白处领取奖励",
+        "点击任意处领取", "点击空白处领取", "点击屏幕领取",
     };
     return contains_any_keyword(texts, kMonthlyKeywords);
 }
@@ -425,18 +426,51 @@ inline bool dismiss_blocking_overlay_if_safe(TaskContext& ctx,
             return true;
         }
     }
+    // 对齐上游 #321：完整识别到「点击空白处关闭」且候选唯一时点击该提示位置关闭安全遮挡。
+    const bool has_blank_close = contains_any_keyword(combined, {"点击空白处关闭"});
     const bool has_prompt = contains_any_keyword(prompt_texts, blocking_overlay_prompt_keywords());
     const bool has_title = contains_any_keyword(modal_texts, blocking_overlay_title_keywords());
-    if (!has_prompt && !has_title) {
+    if (!has_prompt && !has_title && !has_blank_close) {
         return false;
     }
 
     const bool is_monthly = is_monthly_card_overlay_texts(combined);
+    if (!is_monthly && !has_title && has_blank_close) {
+        std::vector<OcrHit> blank_hits;
+        for (const auto& h : ocr_roi(ctx, frame, ctx.mapper->roi("blocking_prompt"))) {
+            if (h.text.find("点击空白处关闭") != std::string::npos) {
+                blank_hits.push_back(h);
+            }
+        }
+        if (blank_hits.empty()) {
+            for (const auto& h : ocr_roi(ctx, frame, ctx.mapper->roi("blocking_modal"))) {
+                if (h.text.find("点击空白处关闭") != std::string::npos) {
+                    blank_hits.push_back(h);
+                }
+            }
+        }
+        if (blank_hits.size() != 1) {
+            return false;
+        }
+        const Point close_pt = blank_hits.front().box.empty()
+                                   ? ctx.mapper->point("blocking_dismiss")
+                                   : blank_hits.front().box.center();
+        if (out_kind != nullptr) {
+            *out_kind = "blank_close";
+        } else {
+            emit_info(ctx, "检测到「点击空白处关闭」安全遮挡提示，已点击关闭 (" +
+                               std::to_string(close_pt.x) + "," + std::to_string(close_pt.y) + ")");
+        }
+        (void)ctx.touch->click(close_pt.x, close_pt.y);
+        ctx.clock->sleep_s(0.45);
+        return true;
+    }
+
     if (out_kind != nullptr) {
         *out_kind = is_monthly ? "monthly_card" : "reward_overlay";
     } else {
         emit_info(ctx, is_monthly
-                           ? "检测到「种星月卡每日福利」安全领奖弹窗，已点击任意处领取"
+                           ? "检测到「种星月卡 / 季卡」每日安全领奖弹窗，已点击任意处领取"
                            : "检测到安全奖励遮挡弹窗，已点击继续关闭");
     }
     const Point pt = ctx.mapper->point("blocking_dismiss");

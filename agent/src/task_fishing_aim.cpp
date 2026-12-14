@@ -2591,7 +2591,7 @@ PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(std::strin
             return reject("CONFIG_TYPE_MISMATCH", "字段 target_quality 必须为字符串");
         }
         const std::string& q = v->as_string();
-        if (q != "all" && q != "small" && q != "medium" && q != "large" && q != "golden") {
+        if (q != "all" && q != "gold_priority" && q != "small" && q != "medium" && q != "large" && q != "golden") {
             return reject("CONFIG_INVALID_ENUM", "未知 target_quality=" + q);
         }
         res.config.target_quality = q;

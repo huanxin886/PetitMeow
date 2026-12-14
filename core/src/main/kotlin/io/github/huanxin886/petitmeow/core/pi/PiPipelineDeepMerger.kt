@@ -177,7 +177,7 @@ object PiPipelineDeepMerger {
     private val VALID_PATROL_MODES = setOf("loop", "one_way", "single_pass")
     private val LEGACY_SHORE_MODES = setOf("legacy_1d", "current", "no_sprint", "v0118", "v0117")
     private val VALID_SHORE_MODES = LEGACY_SHORE_MODES + setOf("contour_2d", "contour_2d_walk")
-    private val VALID_TARGET_QUALITIES = setOf("all", "small", "medium", "large", "golden")
+    private val VALID_TARGET_QUALITIES = setOf("all", "gold_priority", "small", "medium", "large", "golden")
     private val VALID_CAST_STRATEGIES = setOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast")
     private val VALID_SPRINT_MODES = setOf("smart", "always", "off")
 

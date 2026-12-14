@@ -421,6 +421,14 @@ PETIT_TEST(WaterVisionMultiLightingWithoutBG12HardLock) {
         EXPECT_EQ(petit::classify_fish_quality(f_gold), petit::FishQuality::Golden);
         EXPECT_TRUE(petit::matches_target_quality(f_gold, "golden"));
         EXPECT_FALSE(petit::matches_target_quality(f_small, "golden"));
+        // gold_priority 保留普通鱼兜底，并在排序时将金鱼置顶
+        EXPECT_TRUE(petit::matches_target_quality(f_gold, "gold_priority"));
+        EXPECT_TRUE(petit::matches_target_quality(f_small, "gold_priority"));
+        f_small.cx = 640; f_small.cy = 400; // 更靠近玩家
+        f_gold.cx = 300; f_gold.cy = 250;   // 更远但是金鱼
+        std::vector<petit::FishShadow> order_list = {f_small, f_gold};
+        petit::sort_fish_shadows(order_list, {640, 410}, "gold_priority");
+        EXPECT_TRUE(order_list.front().is_gold);
     }
 
     // 8. 陆地空心红圈浮标检测
@@ -577,6 +585,25 @@ PETIT_TEST(ExplorationVisionCookingPickupYellowJumpClaimBeaconAndRhythm30Fps) {
         EXPECT_EQ(petit::ClaimVision::classify_redeem_result("该兑换码已被使用"), petit::RedeemStatus::TerminalFailed);
         EXPECT_EQ(petit::ClaimVision::classify_redeem_result("操作过于频繁，请稍后再试"), petit::RedeemStatus::Retryable);
         EXPECT_EQ(petit::ClaimVision::classify_redeem_result("活动暂未开启，兑换未成功"), petit::RedeemStatus::Retryable);
+
+        // 5b. 万象收藏右侧大号分组礼盒检测（#342）：命中 ~2x 橙白礼盒，拒绝实心橙色色块与 1x 小角标。
+        if (auto gp = resolver.resolve_image("ui/gift_badge.png"); gp.has_value()) {
+            auto gtpl = petit::load_png_file(*gp);
+            EXPECT_TRUE(gtpl.ok());
+            petit::ClaimVision gcv;
+            gcv.set_gift_badge(gtpl.value);
+            const petit::Image big_gift = petit::resize(
+                gtpl.value.view(), gtpl.value.width() * 2, gtpl.value.height() * 2, petit::InterpMode::Bilinear);
+            petit::Image enc_frame(1280, 720, 3);
+            enc_frame.fill_bgr(45, 52, 60);
+            blit_image(enc_frame, big_gift, 1140, 220);
+            // 同列下方放置一个不含白色礼盒丝带的纯橙块，验证不被误报
+            enc_frame.fill_rect_bgr({1140, 400, 40, 40}, 20, 120, 240);
+            const auto ghits = gcv.find_encyclopedia_group_gifts(enc_frame.view(), {1100, 82, 130, 540}, 1.0, 0.70);
+            EXPECT_EQ(ghits.size(), std::size_t{1});
+            EXPECT_NEAR(ghits.front().center.x, 1140 + big_gift.width() / 2, 4);
+            EXPECT_NEAR(ghits.front().center.y, 220 + big_gift.height() / 2, 4);
+        }
     }
 
     // 6. BeaconDetector：真实 beacon_bullseye.png + 纯蓝天空拒检。

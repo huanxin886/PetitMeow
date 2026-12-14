@@ -352,6 +352,132 @@ std::vector<BadgeHit> ClaimVision::find_gift_badges(const ImageView& frame_bgr,
     return out;
 }
 
+std::vector<BadgeHit> ClaimVision::find_encyclopedia_group_gifts(const ImageView& frame_bgr,
+                                                                 const Rect& roi,
+                                                                 double ui_scale,
+                                                                 double threshold) const {
+    std::vector<BadgeHit> out;
+    if (gift_badge_gray_.empty() || frame_bgr.empty() || frame_bgr.channels() < 3 || roi.empty()) return out;
+    const Rect r = roi.clamped(frame_bgr.width(), frame_bgr.height());
+    const double s = std::max(0.25, ui_scale);
+    const int min_side = std::max(18, static_cast<int>(std::lround(std::min(gift_badge_gray_.width(), gift_badge_gray_.height()) * gift_badge_scale_ * s * 1.55)));
+    if (r.w < min_side || r.h < min_side) return out;
+
+    // 1. 半分辨率橙色礼盒底色密度预筛（右侧分组大礼盒与悬浮跳转按钮面积明显大于 20x20 小角标）。
+    const int hw = std::max(4, r.w / 2);
+    const int hh = std::max(4, r.h / 2);
+    Image omask(hw, hh, 1, 0);
+    int nz = 0;
+    for (int y = 0; y < hh; ++y) {
+        for (int x = 0; x < hw; ++x) {
+            const std::uint8_t* p = frame_bgr.ptr(r.x + x * 2, r.y + y * 2);
+            std::uint8_t h = 0, sat = 0, v = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], h, sat, v);
+            if ((h <= 22 || h >= 168) && sat >= 100 && v >= 145) {
+                omask.row(y)[x] = 255;
+                ++nz;
+            }
+        }
+    }
+    if (nz < std::max(16, static_cast<int>(std::lround(28.0 * s * s)))) return out;
+
+    auto make_circle_mask = [](int w, int h) -> Image {
+        Image m(w, h, 1, 0);
+        const double cx = (w - 1) * 0.5;
+        const double cy = (h - 1) * 0.5;
+        const double rad = std::max(4.0, std::min(w, h) * 0.44);
+        const double r2 = rad * rad;
+        for (int y = 0; y < h; ++y) {
+            std::uint8_t* mr = m.row(y);
+            for (int x = 0; x < w; ++x) {
+                const double dx = x - cx;
+                const double dy = y - cy;
+                if (dx * dx + dy * dy <= r2) mr[x] = 255;
+            }
+        }
+        return m;
+    };
+
+    const double tpl_s = s * gift_badge_scale_;
+    static constexpr std::array<double, 4> kGroupScaleMults = {1.75, 1.90, 2.05, 2.20};
+    std::vector<std::pair<Image, Image>> variants;
+    variants.reserve(kGroupScaleMults.size());
+    for (double mult : kGroupScaleMults) {
+        const double eff = tpl_s * mult;
+        Image vt = scale_image_if_needed(gift_badge_gray_, eff, InterpMode::Bilinear);
+        if (vt.width() < 20 || vt.height() < 20) continue;
+        Image vm = make_circle_mask(vt.width(), vt.height());
+        variants.emplace_back(std::move(vt), std::move(vm));
+    }
+    if (variants.empty()) return out;
+
+    const int pad = static_cast<int>(std::lround(20.0 * s));
+    const double dedup_dist = 24.0 * s;
+    const int min_cc_area = std::max(10, static_cast<int>(std::lround(20.0 * s * s)));
+
+    for (const auto& st : connected_components(omask.view())) {
+        if (st.area < min_cc_area) continue;
+        const Rect sub = Rect{r.x + st.x * 2 - pad, r.y + st.y * 2 - pad,
+                              st.w * 2 + pad * 2, st.h * 2 + pad * 2}
+                             .clamped(frame_bgr.width(), frame_bgr.height());
+        const Image sg = to_gray8(frame_bgr.subview(sub));
+        double best_score = -1.0;
+        Rect best_box{};
+        for (const auto& [vt, vm] : variants) {
+            if (vt.width() > sub.w || vt.height() > sub.h) continue;
+            const MatchResult mr = match_template_best(sg.view(), vt.view(), MatchMethod::CCoeffNormed, vm.view());
+            if (!mr.valid || mr.score < threshold || mr.score <= best_score) continue;
+            const Rect box = Rect{sub.x + mr.location.x, sub.y + mr.location.y, vt.width(), vt.height()}
+                                 .clamped(frame_bgr.width(), frame_bgr.height());
+            // 圆掩膜内橙底 + 白色礼盒丝带双比例校验，排除普通橙色生物图标与 20x20 小角标。
+            int mask_px = 0;
+            int orange_px = 0;
+            int white_px = 0;
+            const int ch = frame_bgr.channels();
+            for (int ly = 0; ly < box.h && ly < vm.height(); ++ly) {
+                const std::uint8_t* mrow = vm.row(ly);
+                const std::uint8_t* frow = frame_bgr.ptr(0, box.y + ly);
+                for (int lx = 0; lx < box.w && lx < vm.width(); ++lx) {
+                    if (mrow[lx] == 0) continue;
+                    ++mask_px;
+                    const std::uint8_t* bp = frow + static_cast<std::size_t>(box.x + lx) * static_cast<std::size_t>(ch);
+                    std::uint8_t h = 0, sat = 0, v = 0;
+                    bgr_to_hsv_pixel(bp[0], bp[1], bp[2], h, sat, v);
+                    if ((h <= 22 || h >= 168) && sat >= 100 && v >= 145) {
+                        ++orange_px;
+                    } else if (sat <= 120 && v >= 165) {
+                        ++white_px;
+                    }
+                }
+            }
+            if (mask_px <= 0 ||
+                static_cast<double>(orange_px) < static_cast<double>(mask_px) * 0.20 ||
+                static_cast<double>(white_px) < static_cast<double>(mask_px) * 0.16) {
+                continue;
+            }
+            best_score = mr.score;
+            best_box = box;
+        }
+        if (best_score < threshold || best_box.empty()) continue;
+        const Point ctr = best_box.center();
+        bool dup = false;
+        for (auto& ex : out) {
+            if (std::hypot(ex.center.x - ctr.x, ex.center.y - ctr.y) <= dedup_dist) {
+                if (best_score > ex.score) ex = BadgeHit{ctr, best_box, best_score};
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) out.push_back({ctr, best_box, best_score});
+    }
+    // 按从上到下排序，先领可见分组大礼盒，再点击右下悬浮跳转按钮（对齐上游 #342）。
+    std::sort(out.begin(), out.end(), [](const BadgeHit& a, const BadgeHit& b) {
+        if (a.center.y != b.center.y) return a.center.y < b.center.y;
+        return a.center.x < b.center.x;
+    });
+    return out;
+}
+
 std::optional<Point> ClaimVision::find_daily_reward_bubble(const ImageView& frame_bgr,
                                                            const Rect& roi,
                                                            double ui_scale) {
@@ -493,6 +619,46 @@ double ClaimVision::signature_l1(const ImageView& a, const ImageView& b) {
 
 bool ClaimVision::is_same_header(const ImageView& a, const ImageView& b) {
     return signature_l1(a, b) < kHeaderSigSameL1;
+}
+
+bool ClaimVision::is_frame_animating(const ImageView& prev_bgr, const ImageView& curr_bgr) {
+    if (prev_bgr.empty() || curr_bgr.empty()) return true;
+    if (prev_bgr.width() != curr_bgr.width() || prev_bgr.height() != curr_bgr.height() ||
+        prev_bgr.channels() < 3 || curr_bgr.channels() < 3) {
+        return true;
+    }
+    const int fw = curr_bgr.width();
+    const int fh = curr_bgr.height();
+    const int mx = std::min(40, fw / 10);
+    const int my = std::min(40, fh / 10);
+    const int x0 = mx;
+    const int y0 = my;
+    const int x1 = std::max(x0 + 1, fw - mx);
+    const int y1 = std::max(y0 + 1, fh - my);
+    const int ch_a = prev_bgr.channels();
+    const int ch_b = curr_bgr.channels();
+    // 按 2px 步长采样主体区域，保持毫秒级开销并精确检测淡入/滑入卡片变化。
+    constexpr int kStep = 2;
+    long long sum_diff = 0;
+    long long sample_channels = 0;
+    int hot_pixels = 0;
+    for (int y = y0; y < y1; y += kStep) {
+        const std::uint8_t* ra = prev_bgr.ptr(0, y);
+        const std::uint8_t* rb = curr_bgr.ptr(0, y);
+        for (int x = x0; x < x1; x += kStep) {
+            const std::uint8_t* pa = ra + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch_a);
+            const std::uint8_t* pb = rb + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch_b);
+            const int d0 = std::abs(static_cast<int>(pa[0]) - static_cast<int>(pb[0]));
+            const int d1 = std::abs(static_cast<int>(pa[1]) - static_cast<int>(pb[1]));
+            const int d2 = std::abs(static_cast<int>(pa[2]) - static_cast<int>(pb[2]));
+            sum_diff += d0 + d1 + d2;
+            sample_channels += 3;
+            if (std::max({d0, d1, d2}) > 20) ++hot_pixels;
+        }
+    }
+    if (sample_channels <= 0) return false;
+    if (static_cast<double>(sum_diff) / static_cast<double>(sample_channels) > 1.0) return true;
+    return (hot_pixels * kStep * kStep) >= 150;
 }
 
 bool ClaimVision::is_forbidden_claim_text(std::string_view text) {

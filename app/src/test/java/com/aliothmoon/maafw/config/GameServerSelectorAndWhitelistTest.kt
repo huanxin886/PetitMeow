@@ -388,4 +388,58 @@ class GameServerSelectorAndWhitelistTest {
         val normalized = PiPipelineDeepMerger.normalizeAndValidateActionParam(coastalItem.entry, effective)
         assertTrue("Expected Valid S1 config for PetitCoastalFishing, got $normalized", normalized is PiNormalizedConfigResult.Valid)
     }
+
+    @Test
+    fun targetQualityOptionsExposeGoldPriorityWhileKeepingAllDefaultAndV034ClassicCastStrategy() {
+        val piRoot = repoPiRoot()
+        val loaded = ProjectLoader(DirectoryProjectSource(piRoot)).load()
+        assertTrue("Expected ProjectLoadResult.Ready, got $loaded", loaded is ProjectLoadResult.Ready)
+        val def = (loaded as ProjectLoadResult.Ready).definition
+        val baseNodes = PiPipelineDeepMerger.loadBasePipelineNodes(listOf(File(piRoot, "resource")))
+
+        val pairs = listOf(
+            "PetitFixedFishing" to "Fishing_TargetQuality",
+            "PetitCoastalFishing" to "CoastalFish_TargetQuality",
+            "PetitInlandLakeFishing" to "PondFish_TargetQuality",
+        )
+        for ((taskName, optName) in pairs) {
+            val opt = def.options[optName] as? OptionDefinition.Select
+            assertTrue("Option $optName should be Select", opt != null)
+            opt!!
+            assertEquals("all", opt.defaultCase)
+            assertTrue("Option $optName must expose gold_priority", opt.cases.any { it.name == "gold_priority" })
+
+            val cfgId = RunConfigurationId("cfg-gp-$taskName")
+            val userCfg = UserConfiguration(
+                initialized = true,
+                configurations = listOf(
+                    RunConfiguration(
+                        id = cfgId,
+                        name = "金鱼优先测试",
+                        tasks = listOf(
+                            ConfiguredTask(
+                                taskName = taskName,
+                                enabled = true,
+                                optionValues = mapOf(optName to OptionValue.SingleCase("gold_priority")),
+                                instanceId = "inst-$taskName",
+                            ),
+                        ),
+                    ),
+                ),
+                activeConfigurationId = cfgId,
+            )
+            val built = RunPlanBuilder.build(def, userCfg, basePipelineNodes = baseNodes)
+            assertTrue("Expected RunPlanResult.Success for $taskName, got $built", built is RunPlanResult.Success)
+            val item = (built as RunPlanResult.Success).plan.tasks.single()
+            val effective = PiPipelineDeepMerger.extractEffectiveCustomActionParam(
+                baseNodes = baseNodes,
+                entryNode = item.entry,
+                mergedOverrides = item.pipelineOverrides,
+            )!!
+            assertEquals("gold_priority", effective["target_quality"]!!.jsonPrimitive.content)
+            assertEquals("v034_classic", effective["cast_strategy"]!!.jsonPrimitive.content)
+            val normalized = PiPipelineDeepMerger.normalizeAndValidateActionParam(item.entry, effective)
+            assertTrue("Expected Valid S1 config for $taskName gold_priority, got $normalized", normalized is PiNormalizedConfigResult.Valid)
+        }
+    }
 }

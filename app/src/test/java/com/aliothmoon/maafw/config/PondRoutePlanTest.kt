@@ -92,6 +92,11 @@ class PondRoutePlanTest {
             pondPlan(mapOf("PondFish_SunHours" to OptionValue.Inputs(mapOf("sun_hours" to "25:00-16:00"))), hd = false)
                 is RunPlanResult.Invalid,
         )
+        val gpParam = parameters(
+            pondPlan(mapOf("PondFish_TargetQuality" to OptionValue.SingleCase("gold_priority")), hd = false),
+        )
+        assertEquals("gold_priority", gpParam.getValue("target_quality").jsonPrimitive.content)
+        assertEquals("v034_classic", gpParam.getValue("cast_strategy").jsonPrimitive.content)
     }
 
     @Test

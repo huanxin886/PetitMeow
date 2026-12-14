@@ -6276,3 +6276,294 @@ PETIT_TEST(Astra0224FourChannelFootprintsAndGiftBadgeStrideParity) {
         EXPECT_EQ(r_bgra.reason, r_bgr.reason);
     }
 }
+
+// 48. PetitClaimEncyclopedia：修复 header_roi 2 步假停滞 Bug（跨 4 页滚动领奖）+ 大礼盒/悬浮跳转 + 收藏值新增记录跳过与卡片淡入等待（#322/#342/#409）。
+PETIT_TEST(ClaimEncyclopediaScrollSignatureGroupGiftAndValueSettle) {
+    const petit::ResourceResolver resolver(std::filesystem::path(PETIT_REPO_RESOURCE_DIR), {});
+    auto gp = resolver.resolve_image("ui/gift_badge.png");
+    EXPECT_TRUE(gp.has_value());
+    auto gtpl = petit::load_png_file(*gp);
+    EXPECT_TRUE(gtpl.ok());
+
+    auto stamp_img = [](petit::Image& dst, const petit::Image& src, int ox, int oy) {
+        for (int y = 0; y < src.height(); ++y) {
+            for (int x = 0; x < src.width(); ++x) {
+                if (ox + x < 0 || ox + x >= dst.width() || oy + y < 0 || oy + y >= dst.height()) continue;
+                const std::uint8_t* p = src.view().ptr(x, y);
+                dst.set_bgr(ox + x, oy + y, p[0], p[1], p[2]);
+            }
+        }
+    };
+
+    // (a) 分类页：左上角标题静止不变，上滑 4 次后第 4 页露出左侧双列卡片角标 + 右侧大礼盒，均须顺利领取。
+    {
+        int scroll_page = 0;
+        bool card_claimed = false;
+        bool big_gift_claimed = false;
+        bool returned_to_main = false;
+        int swipes = 0;
+        const petit::Image big_gift = petit::resize(
+            gtpl.value.view(), gtpl.value.width() * 2, gtpl.value.height() * 2, petit::InterpMode::Bilinear);
+
+        struct EncTouch final : petit::ITouchBackend {
+            std::function<void(int, int)> on_click;
+            std::function<void()> on_swipe;
+            bool click(int x, int y, int, int) override {
+                if (on_click) on_click(x, y);
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override {
+                if (on_swipe) on_swipe();
+                return true;
+            }
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+        } touch_be;
+
+        touch_be.on_swipe = [&]() {
+            ++swipes;
+            if (scroll_page < 4) ++scroll_page;
+        };
+        touch_be.on_click = [&](int x, int y) {
+            if (scroll_page == 4 && !card_claimed && x >= 340 && x <= 440 && y >= 260 && y <= 360) {
+                card_claimed = true;
+            } else if (scroll_page == 4 && !big_gift_claimed && x >= 1120 && x <= 1200 && y >= 220 && y <= 300) {
+                big_gift_claimed = true;
+            } else if (x >= 1180 && y <= 80) {
+                returned_to_main = true;
+            }
+        };
+
+        FakeClock clock;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VisionBundle vb;
+        vb.claim.set_gift_badge(gtpl.value);
+
+        ScriptFrameSource frames{[&](int) {
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(45, 50, 58);
+            // 左上角标题区域故意每页保持完全一致，验证不会被 header_roi 2 步误判停滞
+            img.fill_rect_bgr({20, 15, 220, 75}, 220, 220, 220);
+            // 滚动内容区随 scroll_page 移动色块
+            img.fill_rect_bgr({100, 120 + scroll_page * 75, 420, 90},
+                              static_cast<std::uint8_t>(60 + scroll_page * 35),
+                              static_cast<std::uint8_t>(90 + scroll_page * 25),
+                              static_cast<std::uint8_t>(180 - scroll_page * 20));
+            if (scroll_page == 4 && !card_claimed) {
+                stamp_img(img, gtpl.value, 400, 280); // 中部多列网格卡片小角标
+            }
+            if (scroll_page == 4 && !big_gift_claimed) {
+                stamp_img(img, big_gift, 1140, 240); // 右侧分组 2x 大礼盒
+            }
+            return img;
+        }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (returned_to_main && roi.x == 20 && roi.y == 15 && roi.w == 220) {
+                return {{"万象收藏", {40, 25, 110, 30}, 0.99}};
+            }
+            if (!returned_to_main && roi.x == 70 && roi.y == 15 && roi.w == 220) {
+                return {{"生物", {90, 25, 60, 30}, 0.99}};
+            }
+            return {};
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames; ctx.touch = &guard; ctx.ocr = &ocr;
+        ctx.clock = &clock; ctx.mapper = &mapper; ctx.vision = &vb;
+        const auto res = petit::run_claim_encyclopedia(ctx, petit::ClaimEncyclopediaConfig{40});
+        EXPECT_TRUE(res.ok);
+        EXPECT_TRUE(swipes >= 4);
+        EXPECT_TRUE(card_claimed);
+        EXPECT_TRUE(big_gift_claimed);
+        EXPECT_EQ(res.claimed_count, 2);
+    }
+
+    // (b) 「当前收藏值」子页：新增记录提示页（底部粒子动画）-> 单条跳过 -> 标题先于卡片淡入 -> 领取成功。
+    {
+        enum class Stage { Splash, PerRecord, ValueFadeIn, ValueReady, MainDesk };
+        Stage stage = Stage::Splash;
+        int splash_tick = 0;
+        int fade_polls = 0;
+        bool claimed = false;
+
+        struct ValTouch final : petit::ITouchBackend {
+            std::function<void(int, int)> on_click;
+            bool click(int x, int y, int, int) override {
+                if (on_click) on_click(x, y);
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+        } touch_be;
+
+        touch_be.on_click = [&](int x, int y) {
+            if (stage == Stage::Splash && y >= 600) {
+                stage = Stage::PerRecord;
+            } else if (stage == Stage::PerRecord && x >= 1100 && y <= 90) {
+                stage = Stage::ValueFadeIn;
+            } else if (stage == Stage::ValueReady && !claimed && x >= 500 && x <= 780 && y >= 300 && y <= 460) {
+                claimed = true;
+            } else if (stage == Stage::ValueReady && claimed && x >= 1180 && y <= 80) {
+                stage = Stage::MainDesk;
+            }
+        };
+
+        FakeClock clock;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VisionBundle vb;
+
+        // 主桌角标进入「当前收藏值」-> 新增记录提示页（底部粒子动画）-> 单条跳过 -> 标题先于卡片淡入 -> 领取 -> 返回主桌
+        bool on_main_first = true;
+        ScriptFrameSource frames2{[&](int) {
+            petit::Image img(1280, 720, 3);
+            img.fill_bgr(40, 45, 55);
+            if (on_main_first) {
+                stamp_img(img, gtpl.value, 185, 620); // 映射到「当前收藏值」(147, 655)
+                return img;
+            }
+            if (stage == Stage::Splash) {
+                ++splash_tick;
+                img.fill_rect_bgr({500, 560, 280, 80},
+                                  static_cast<std::uint8_t>((splash_tick * 47) % 255),
+                                  static_cast<std::uint8_t>((splash_tick * 83) % 255), 220);
+            } else if (stage == Stage::ValueFadeIn) {
+                ++fade_polls;
+                img.fill_rect_bgr({200, 200, 400, 200},
+                                  static_cast<std::uint8_t>(40 + fade_polls * 45),
+                                  static_cast<std::uint8_t>(50 + fade_polls * 45),
+                                  static_cast<std::uint8_t>(60 + fade_polls * 45));
+                if (fade_polls >= 3) stage = Stage::ValueReady;
+            }
+            return img;
+        }};
+        touch_be.on_click = [&](int x, int y) {
+            if (on_main_first && x >= 100 && x <= 220 && y >= 610 && y <= 700) {
+                on_main_first = false;
+                stage = Stage::Splash;
+            } else if (!on_main_first && stage == Stage::Splash && y >= 600) {
+                stage = Stage::PerRecord;
+            } else if (!on_main_first && stage == Stage::PerRecord && x >= 1100 && y <= 90) {
+                stage = Stage::ValueFadeIn;
+            } else if (!on_main_first && stage == Stage::ValueReady && !claimed &&
+                       x >= 500 && x <= 780 && y >= 300 && y <= 460) {
+                claimed = true;
+            } else if (!on_main_first && stage == Stage::ValueReady && claimed && x >= 1180 && y <= 80) {
+                stage = Stage::MainDesk;
+            }
+        };
+        ScriptOcr ocr2{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (on_main_first || stage == Stage::MainDesk) {
+                if (roi.x == 20 && roi.y == 15 && roi.w == 220) return {{"万象收藏", {40, 25, 110, 30}, 0.99}};
+                return {};
+            }
+            if (stage == Stage::Splash) {
+                if (roi.x == 260 && roi.y == 180) return {{"有3条新的万象记录", {460, 240, 320, 40}, 0.99}};
+            } else if (stage == Stage::PerRecord) {
+                if (roi.x == 1080 && roi.y == 0) return {{"跳过", {1160, 20, 60, 28}, 0.99}};
+            } else if (stage == Stage::ValueFadeIn || stage == Stage::ValueReady) {
+                if (roi.x == 20 && roi.y == 15 && roi.w == 280) return {{"万象收藏值", {40, 25, 160, 30}, 0.99}};
+                if (stage == Stage::ValueReady && !claimed && roi.x == 100 && roi.y == 90) {
+                    return {{"领取", {600, 380, 90, 36}, 0.99}};
+                }
+            }
+            return {};
+        }};
+        vb.claim.set_gift_badge(gtpl.value);
+        petit::TaskContext ctx{};
+        ctx.frames = &frames2;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr2;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+        const auto res = petit::run_claim_encyclopedia(ctx, petit::ClaimEncyclopediaConfig{30});
+        EXPECT_TRUE(res.ok);
+        EXPECT_TRUE(claimed);
+        EXPECT_EQ(res.claimed_count, 1);
+    }
+}
+
+// 49. PetitClaimBazaarDaily：不在星空街市时自动对话艾莎莎尼传送至星空街市并领取每日交游；无法寻路时安全报错。
+PETIT_TEST(ClaimBazaarDailyAutoTravelsToBazaarAndClaims) {
+    // (a) 身旁有艾莎莎尼 -> 交互 -> 点击「去星空街市」 -> 落地街市导览 -> 领取每日交游。
+    {
+        enum class Screen { HomeNearNpc, DialogueChoice, BazaarHud, BazaarGuide };
+        Screen screen = Screen::HomeNearNpc;
+        int claims_left = 2;
+
+        struct BzTouch final : petit::ITouchBackend {
+            std::function<void(int, int)> on_click;
+            bool click(int x, int y, int, int) override {
+                if (on_click) on_click(x, y);
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+        } touch_be;
+
+        touch_be.on_click = [&](int x, int y) {
+            if (screen == Screen::HomeNearNpc && x >= 760 && x <= 1120 && y >= 260 && y <= 460) {
+                screen = Screen::DialogueChoice;
+            } else if (screen == Screen::DialogueChoice && x >= 880 && x <= 1140 && y >= 280 && y <= 420) {
+                screen = Screen::BazaarHud;
+            } else if (screen == Screen::BazaarHud && x >= 1060 && y <= 100) {
+                screen = Screen::BazaarGuide;
+            } else if (screen == Screen::BazaarGuide && x >= 400 && x <= 700 && y >= 360 && y <= 520 && claims_left > 0) {
+                --claims_left;
+            }
+        };
+
+        FakeClock clock;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        ScriptFrameSource frames{[](int) { return blank_frame(); }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (screen == Screen::HomeNearNpc && roi == mapper.roi("pickup_prompt")) {
+                return {{"艾莎莎尼", {880, 340, 120, 30}, 0.99}};
+            }
+            if (screen == Screen::DialogueChoice && roi == mapper.roi("dialogue_choice")) {
+                return {{"去星空街市，逛街！", {910, 320, 180, 32}, 0.99}};
+            }
+            if (screen == Screen::BazaarHud && roi.x == 1060 && roi.y == 0) {
+                return {{"街市导览", {1100, 24, 100, 30}, 0.99}};
+            }
+            if (screen == Screen::BazaarGuide) {
+                if (roi.x == 20 && roi.y == 15) return {{"街市导览", {60, 25, 110, 30}, 0.99}};
+                if (roi.x == 160 && roi.y == 320 && claims_left > 0) {
+                    return {{"领取", {500, 440, 80, 32}, 0.99}};
+                }
+            }
+            return {};
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames; ctx.touch = &guard; ctx.ocr = &ocr;
+        ctx.clock = &clock; ctx.mapper = &mapper;
+        const auto res = petit::run_claim_bazaar_daily(ctx, petit::ClaimBazaarDailyConfig{12});
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.claimed_count, 2);
+        EXPECT_EQ(claims_left, 0);
+    }
+
+    // (b) 既不在街市也打不开地图追踪艾莎莎尼 -> 快速安全返回失败。
+    {
+        FakeClock clock;
+        MockTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        ScriptFrameSource frames{[](int) { return blank_frame(); }};
+        ScriptOcr ocr{[](const petit::Rect&) -> std::vector<petit::OcrHit> { return {}; }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames; ctx.touch = &guard; ctx.ocr = &ocr;
+        ctx.clock = &clock; ctx.mapper = &mapper;
+        const auto res = petit::run_claim_bazaar_daily(ctx, petit::ClaimBazaarDailyConfig{12});
+        EXPECT_FALSE(res.ok);
+    }
+}

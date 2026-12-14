@@ -358,11 +358,75 @@ PETIT_TEST(SharedOverlayAndIncomingCallHelpers) {
     EXPECT_FALSE(petit::detail::dismiss_blocking_overlay_if_safe(ctx, frame.view()));
     EXPECT_EQ(backend.clicks.size(), std::size_t{1});
 
+    // 季卡每日赠礼（#394）安全领奖放行，裸「季卡」拒绝
+    ProbeScriptOcr season_ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (roi == mapper.roi("blocking_modal")) {
+            return {{"季卡每日赠礼", {480, 220, 320, 40}, 0.99}};
+        }
+        return {};
+    });
+    ctx.ocr = &season_ocr;
+    kind.clear();
+    EXPECT_TRUE(petit::detail::dismiss_blocking_overlay_if_safe(ctx, frame.view(), &kind));
+    EXPECT_EQ(kind, std::string("monthly_card"));
+    EXPECT_EQ(backend.clicks.size(), std::size_t{2});
+
+    ProbeScriptOcr bare_season_ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (roi == mapper.roi("blocking_modal")) {
+            return {{"星海季卡", {480, 220, 320, 40}, 0.99}};
+        }
+        return {};
+    });
+    ctx.ocr = &bare_season_ocr;
+    EXPECT_FALSE(petit::detail::dismiss_blocking_overlay_if_safe(ctx, frame.view()));
+    EXPECT_EQ(backend.clicks.size(), std::size_t{2});
+
+    // 点击空白处关闭（#321）：唯一候选放行并点击提示中心，多候选或含风险词严格拦截
+    ProbeScriptOcr blank_close_ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (roi == mapper.roi("blocking_prompt")) {
+            return {{"点击空白处关闭", {520, 640, 240, 32}, 0.99}};
+        }
+        return {};
+    });
+    ctx.ocr = &blank_close_ocr;
+    kind.clear();
+    EXPECT_TRUE(petit::detail::dismiss_blocking_overlay_if_safe(ctx, frame.view(), &kind));
+    EXPECT_EQ(kind, std::string("blank_close"));
+    EXPECT_EQ(backend.clicks.size(), std::size_t{3});
+    EXPECT_EQ(backend.clicks.back().x, 640);
+    EXPECT_EQ(backend.clicks.back().y, 656);
+
+    ProbeScriptOcr dup_blank_ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (roi == mapper.roi("blocking_prompt")) {
+            return {
+                {"点击空白处关闭", {420, 620, 180, 28}, 0.99},
+                {"点击空白处关闭", {680, 620, 180, 28}, 0.99},
+            };
+        }
+        return {};
+    });
+    ctx.ocr = &dup_blank_ocr;
+    EXPECT_FALSE(petit::detail::dismiss_blocking_overlay_if_safe(ctx, frame.view()));
+    EXPECT_EQ(backend.clicks.size(), std::size_t{3});
+
+    ProbeScriptOcr risky_blank_ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (roi == mapper.roi("blocking_modal")) {
+            return {{"立即购买", {500, 320, 180, 32}, 0.99}};
+        }
+        if (roi == mapper.roi("blocking_prompt")) {
+            return {{"点击空白处关闭", {520, 640, 240, 32}, 0.99}};
+        }
+        return {};
+    });
+    ctx.ocr = &risky_blank_ocr;
+    EXPECT_FALSE(petit::detail::dismiss_blocking_overlay_if_safe(ctx, frame.view()));
+    EXPECT_EQ(backend.clicks.size(), std::size_t{3});
+
     // 来电挂断：1.5s 节流 + 左手摇杆按住 contact 0 时走 contact 2 并发点击
     EXPECT_TRUE(guard.down(0, 266, 523));
     double last_check_t = -1e9;
     EXPECT_TRUE(petit::detail::dismiss_incoming_call_if_present(ctx, frame.view(), last_check_t, 1.5));
-    EXPECT_EQ(backend.clicks.size(), std::size_t{2});
+    EXPECT_EQ(backend.clicks.size(), std::size_t{4});
     EXPECT_EQ(backend.clicks.back().contact, 2);
     EXPECT_TRUE(guard.is_pressed(0));
     EXPECT_NEAR(backend.clicks.back().x, 1146, 4);
@@ -370,12 +434,12 @@ PETIT_TEST(SharedOverlayAndIncomingCallHelpers) {
     // 节流窗口内再次调用不触发
     clock.sleep_s(0.5);
     EXPECT_FALSE(petit::detail::dismiss_incoming_call_if_present(ctx, frame.view(), last_check_t, 1.5));
-    EXPECT_EQ(backend.clicks.size(), std::size_t{2});
+    EXPECT_EQ(backend.clicks.size(), std::size_t{4});
 
     // 超过 1.5s 后再次触发
     clock.sleep_s(1.5);
     EXPECT_TRUE(petit::detail::dismiss_incoming_call_if_present(ctx, frame.view(), last_check_t, 1.5));
-    EXPECT_EQ(backend.clicks.size(), std::size_t{3});
+    EXPECT_EQ(backend.clicks.size(), std::size_t{5});
     guard.release_all();
 }
 

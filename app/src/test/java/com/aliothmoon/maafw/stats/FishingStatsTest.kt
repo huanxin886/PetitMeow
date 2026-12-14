@@ -31,10 +31,10 @@ class FishingStatsTest {
         assertEquals(41, FishRarityCatalog.GOLD_FISH_NAMES.size)
         assertEquals(68, FishRarityCatalog.PURPLE_FISH_NAMES.size)
         assertEquals(33, FishRarityCatalog.NORMAL_FISH_NAMES.size)
-        assertEquals(42, FishRarityCatalog.EXTRA_FISH_NAMES.size)
+        assertEquals(41, FishRarityCatalog.EXTRA_FISH_NAMES.size)
         assertEquals(142, FishRarityCatalog.GOLD_FISH_NAMES.size + FishRarityCatalog.PURPLE_FISH_NAMES.size + FishRarityCatalog.NORMAL_FISH_NAMES.size)
-        assertEquals(184, FishRarityCatalog.ALL_KNOWN_FISH_NAMES.size)
-        assertEquals(21, FishRarityCatalog.OCR_FISH_ALIASES.size)
+        assertEquals(183, FishRarityCatalog.ALL_KNOWN_FISH_NAMES.size)
+        assertEquals(22, FishRarityCatalog.OCR_FISH_ALIASES.size)
 
         assertTrue((FishRarityCatalog.GOLD_FISH_NAMES intersect FishRarityCatalog.PURPLE_FISH_NAMES).isEmpty())
         assertTrue((FishRarityCatalog.GOLD_FISH_NAMES intersect FishRarityCatalog.NORMAL_FISH_NAMES).isEmpty())
@@ -63,12 +63,18 @@ class FishingStatsTest {
         assertEquals("银龙鱼", FishRarityCatalog.canonicalDisplayName("銀龍魚"))
         assertEquals(FishRarity.GOLD, FishRarityCatalog.resolveRarity("鰉魚"))
 
-        // 全部 21 个 OCR 错别字别名都能归一化到标准官方鱼名并命中固有品质
+        // 全部 22 个 OCR 错别字别名都能归一化到标准官方鱼名并命中固有品质
         for ((alias, canonical) in FishRarityCatalog.OCR_FISH_ALIASES) {
             assertEquals("alias=$alias", canonical, FishRarityCatalog.normalizeFishName(alias))
             assertEquals("alias=$alias", canonical, FishRarityCatalog.canonicalDisplayName(alias))
             assertNotNull("alias=$alias should resolve core rarity", FishRarityCatalog.lookupSpeciesRarity(alias))
         }
+        assertFalse("金黄突额隆头鱼" in FishRarityCatalog.EXTRA_FISH_NAMES)
+        assertEquals("黄金突额隆头鱼", FishRarityCatalog.normalizeFishName("金黄突额隆头鱼"))
+        assertEquals("黄金突额隆头鱼", FishRarityCatalog.canonicalDisplayName("金黄突额隆头鱼"))
+        assertEquals(FishRarity.GOLD, FishRarityCatalog.lookupSpeciesRarity("金黄突额隆头鱼"))
+        assertEquals(FishRarity.GOLD, FishRarityCatalog.resolveRarity("金黄突额隆头鱼", observedHint = "normal"))
+        assertTrue(FishRarityCatalog.isKnownSpecies("金黄突额隆头鱼"))
         assertEquals("赤魟", FishRarityCatalog.canonicalDisplayName("赤红"))
         assertEquals(FishRarity.PURPLE, FishRarityCatalog.resolveRarity("赤红"))
         assertEquals("虎河鲀", FishRarityCatalog.canonicalDisplayName("虎河豚"))

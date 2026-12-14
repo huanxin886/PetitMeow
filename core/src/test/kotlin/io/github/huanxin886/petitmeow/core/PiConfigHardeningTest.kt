@@ -291,7 +291,7 @@ class PiConfigHardeningTest {
             assertEquals("Wrong errorCode for $jsonText", expectedCode, (res as PiNormalizedConfigResult.Rejected).errorCode)
         }
 
-        // 对齐 C++ task_fishing_aim.cpp#L1810,L1835：接受 contour_2d_walk 并归一为 contour_2d，允许 small/medium/large/golden/all
+        // 对齐 C++ task_fishing_aim.cpp：接受 contour_2d_walk 并归一为 contour_2d，允许 small/medium/large/golden/gold_priority/all
         val walkAlias = Json.parseToJsonElement(
             """{"patrol_only":true,"use_map":false,"shore_mode":"contour_2d_walk","target_quality":"medium"}""",
         ) as JsonObject
@@ -305,6 +305,15 @@ class PiConfigHardeningTest {
             "contour_2d",
             (walkRes as PiNormalizedConfigResult.Valid).normalizedExpected["shore_mode"]!!.jsonPrimitive.content,
         )
+
+        val goldPriorityObj = Json.parseToJsonElement(
+            """{"target_quality":"gold_priority","cast_strategy":"v034_classic"}""",
+        ) as JsonObject
+        val goldPriorityRes = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+            action = PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+            customActionParam = goldPriorityObj,
+        )
+        assertTrue("Expected Valid for gold_priority, got $goldPriorityRes", goldPriorityRes is PiNormalizedConfigResult.Valid)
     }
 
     @Test

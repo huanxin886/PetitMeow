@@ -81,17 +81,18 @@ const std::vector<std::string_view>& overeat_cancel_keywords() {
 
 const std::vector<std::string_view>& blocking_overlay_prompt_keywords() {
     static const std::vector<std::string_view> kList = {
-        "点击任意处领取奖励", "点击任意位置领取奖励", "点击任意处领取",
-        "点击屏幕领取", "点击屏幕继续", "点击空白处继续",
-        "点击任意位置继续", "点击任意处继续", "点击继续",
+        "点击任意处领取奖励", "点击任意位置领取奖励", "点击空白处领取奖励",
+        "点击任意处领取", "点击空白处领取", "点击屏幕领取",
+        "点击屏幕继续", "点击空白处继续", "点击任意位置继续", "点击任意处继续", "点击继续",
+        "点击空白处关闭",
     };
     return kList;
 }
 
 const std::vector<std::string_view>& blocking_overlay_title_keywords() {
-    // 严禁放入裸 "种星月卡"，避免月卡推广/续费弹窗在无领取提示词时触发误点。
+    // 严禁放入裸 "种星月卡"/"季卡"，避免推广或续费弹窗在无领取提示词时触发误点。
     static const std::vector<std::string_view> kList = {
-        "种星月卡每日福利", "每日福利", "获得物品", "恭喜获得",
+        "种星月卡每日福利", "季卡每日赠礼", "每日福利", "获得物品", "恭喜获得",
         "每日星光播报", "星光播报", "嗒啦",
     };
     return kList;

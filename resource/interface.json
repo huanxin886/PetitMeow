@@ -1849,6 +1849,17 @@
           }
         },
         {
+          "name": "gold_priority",
+          "label": "金鱼优先（有金钓金，无金普钓）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "target_quality": "gold_priority"
+              }
+            }
+          }
+        },
+        {
           "name": "small",
           "label": "仅小型鱼影",
           "pipeline_override": {
@@ -2473,6 +2484,17 @@
             "PetitCoastalFishing": {
               "custom_action_param": {
                 "target_quality": "all"
+              }
+            }
+          }
+        },
+        {
+          "name": "gold_priority",
+          "label": "金鱼优先（有金钓金，无金普钓）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "target_quality": "gold_priority"
               }
             }
           }
@@ -6150,6 +6172,17 @@
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "target_quality": "all"
+              }
+            }
+          }
+        },
+        {
+          "name": "gold_priority",
+          "label": "金鱼优先（有金钓金，无金普钓）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "target_quality": "gold_priority"
               }
             }
           }

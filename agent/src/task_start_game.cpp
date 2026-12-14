@@ -727,7 +727,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             if (!contains_any_keyword(combined_texts, blocking_overlay_forbid_keywords())) {
                 const bool is_monthly_card = detail::is_monthly_card_overlay_texts(combined_texts);
                 const bool has_strict_monthly_title =
-                    contains_any_keyword(combined_texts, {"种星月卡每日福利"});
+                    contains_any_keyword(combined_texts, {"种星月卡每日福利", "季卡每日赠礼"});
                 std::optional<OcrHit> cont;
                 for (std::string_view kw : blocking_overlay_prompt_keywords()) {
                     for (const auto& h : prompt_hits) {

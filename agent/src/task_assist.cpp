@@ -512,16 +512,27 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         if (!fp_acted && cfg.enable_encyclopedia && ctx.vision && !hud_idle && (now - last_enc_t) >= 1.60) {
             const Rect hdr = detail::map_720(*ctx.mapper, 20, 15, 220, 75);
             if (detail::find_ocr_roi(ctx, fv, hdr, {"万象收藏", "生物", "植物", "杂物", "家具", "服饰", "菜肴"}).has_value()) {
-                const Image sig = ClaimVision::header_signature(fv, hdr);
+                const Rect content_sig_roi = detail::map_720(*ctx.mapper, 60, 85, 1160, 520);
+                const Image sig = ClaimVision::header_signature(fv, content_sig_roi);
                 if (enc_stalled_sig.empty() || !ClaimVision::is_same_header(sig.view(), enc_stalled_sig.view())) {
-                    const auto bs = ctx.vision->claim.find_gift_badges(
-                        fv, detail::map_720(*ctx.mapper, 1110, 82, 85, 535), ctx.mapper->scale());
+                    const double s = ctx.mapper->scale();
+                    auto bs = ctx.vision->claim.find_gift_badges(
+                        fv, detail::map_720(*ctx.mapper, 60, 82, 1165, 526), s);
                     if (!bs.empty()) {
-                        (void)ctx.touch->click(bs.front().center.x, bs.front().center.y);
+                        (void)ctx.touch->click(std::max(static_cast<int>(70 * s), bs.front().center.x - static_cast<int>(16 * s)),
+                                               std::min(static_cast<int>(605 * s), bs.front().center.y + static_cast<int>(16 * s)));
                         ++res.encyclopedia_claimed;
                         enc_stalled_sig = {};
                     } else {
-                        enc_stalled_sig = sig.clone();
+                        const auto ggs = ctx.vision->claim.find_encyclopedia_group_gifts(
+                            fv, detail::map_720(*ctx.mapper, 1100, 82, 130, 540), s);
+                        if (!ggs.empty()) {
+                            (void)ctx.touch->click(ggs.front().center.x, ggs.front().center.y);
+                            ++res.encyclopedia_claimed;
+                            enc_stalled_sig = {};
+                        } else {
+                            enc_stalled_sig = sig.clone();
+                        }
                     }
                 }
                 last_enc_t = now;
