@@ -327,4 +327,21 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_cast_yaw_calib PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_cast_yaw_calib COMMAND test_cast_yaw_calib)
+
+    # P1-2 FoodBag 防误开熔断与常驻探索防呆独立离线单测
+    add_executable(test_p1_food_explore tests/test_p1_food_explore.cpp)
+    target_link_libraries(test_p1_food_explore PRIVATE petit_core)
+    target_include_directories(test_p1_food_explore PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    get_filename_component(PETIT_REPO_RESOURCE_1080P_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../resource/resource_1080p" ABSOLUTE)
+    target_compile_definitions(test_p1_food_explore PRIVATE
+        PETIT_REPO_RESOURCE_DIR="${PETIT_REPO_RESOURCE_DIR}"
+        PETIT_REPO_RESOURCE_1080P_DIR="${PETIT_REPO_RESOURCE_1080P_DIR}"
+    )
+    if (NOT MSVC)
+        target_compile_options(test_p1_food_explore PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_p1_food_explore PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_p1_food_explore COMMAND test_p1_food_explore)
 endif()
