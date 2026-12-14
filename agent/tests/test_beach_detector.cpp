@@ -183,11 +183,11 @@ PETIT_TEST(BeachDetRealModelsFp32Int8DynamicShapeLazyLoadAndProbe) {
     frame.fill_bgr(148, 182, 210);
     frame.fill_rect_bgr({700, 0, 580, 720}, 200, 130, 18);
 
-    // 1. 真实加载 FP32 与 INT8（含动态读取输入尺寸 960x544 / 384x384 与 budget == 1 线程门禁）。
+    // 1. 真实加载 FP32 与 INT8（含动态读取输入尺寸 960x544 / 384x384 与 2 核单核 budget == 1 线程门禁，兼容 <=20% 与 <=50% 上限）。
     for (const char* pref : {"fp32", "int8"}) {
         petit::CoastalAiBundle bundle;
         petit::CoastalAiLoadOptions opts{};
-        opts.inference = petit::InferenceConfig::from_cores(/*real_cores=*/8, /*configured=*/4); // budget == 1
+        opts.inference = petit::InferenceConfig::from_cores(/*real_cores=*/2, /*configured=*/0); // budget == 1
         opts.beachcombing_det_precision = pref;
         opts.beachcombing_det_crop_precision = pref;
         EXPECT_TRUE(bundle.load_from_resolver_with_options(resolver, opts));
@@ -241,7 +241,7 @@ PETIT_TEST(BeachDetRealModelsFp32Int8DynamicShapeLazyLoadAndProbe) {
     {
         petit::CoastalAiBundle bundle;
         petit::CoastalAiLoadOptions opts{};
-        opts.inference = petit::InferenceConfig::from_cores(8, 0);
+        opts.inference = petit::InferenceConfig::from_cores(2, 0);
         opts.load_beachcombing_detectors = false;
         EXPECT_TRUE(bundle.load_from_resolver_with_options(resolver, opts));
         EXPECT_FALSE(bundle.beach_det.ready());
@@ -273,7 +273,7 @@ PETIT_TEST(BeachDetRealModelsFp32Int8DynamicShapeLazyLoadAndProbe) {
         petit::ResourceResolver leg_resolver(leg_res, fs::path{});
         petit::CoastalAiBundle bundle;
         petit::CoastalAiLoadOptions opts{};
-        opts.inference = petit::InferenceConfig::from_cores(8, 0);
+        opts.inference = petit::InferenceConfig::from_cores(2, 0);
         EXPECT_TRUE(bundle.load_from_resolver_with_options(leg_resolver, opts));
         EXPECT_TRUE(bundle.beach_det.ready());
         EXPECT_TRUE(bundle.beach_crop_det.ready());
@@ -476,4 +476,68 @@ PETIT_TEST(BeachDetGracefulLabFallbackWhenUnloaded) {
     EXPECT_EQ(plan.lab_fallback.size(), direct_lab.size());
     EXPECT_EQ(plan.lab_fallback[0].center.x, direct_lab[0].center.x);
     EXPECT_EQ(plan.lab_fallback[0].center.y, direct_lab[0].center.y);
+}
+
+PETIT_TEST(BeachDetLobsterWarningDistanceGateAndBoundedWait) {
+    petit::Image ocean_m(320, 180, 1, 0);
+    petit::Image sand_m(320, 180, 1, 0);
+    fill_mask_box(ocean_m, 160, 0, 320, 180, 255);
+    fill_mask_box(sand_m, 0, 0, 160, 180, 255);
+
+    // 1. 远景 > 280px@720p 的 {6, 9} 警戒框保留在目标列表中，但绝不触发停步等待（防止远景低分框永久站桩）。
+    {
+        std::vector<petit::BeachDetection> far_dets = {
+            make_det(petit::kBeachClassLangoustineFront, 0.30f, 150, 120, 70, 50),  // 距 (640,417.6) ~573px > 280px
+            make_det(petit::kBeachClassClawedLobsterRaised, 0.55f, 1120, 180, 80, 60), // 距 ~536px > 280px
+        };
+        const auto plan = petit::filter_and_rank_beach_detections(
+            far_dets, 1280, 720, ocean_m.view(), {}, sand_m.view());
+        EXPECT_EQ(static_cast<int>(plan.targets.size()), 2);
+        EXPECT_FALSE(plan.has_lobster_warning);
+        EXPECT_FALSE(plan.active_warning.has_value());
+    }
+
+    // 2. 近距 <= 280px@720p 的 {6, 9} 警戒框触发停步等待，多框时选距角色最近者并记录 720p 距离。
+    {
+        std::vector<petit::BeachDetection> mixed_dets = {
+            make_det(petit::kBeachClassClawedLobsterRaised, 0.60f, 1120, 180, 80, 60), // 远景 > 280px
+            make_det(petit::kBeachClassLangoustineFront, 0.32f, 840, 420, 70, 50),     // 近距 200px <= 280px
+            make_det(petit::kBeachClassClawedLobsterRaised, 0.48f, 740, 418, 76, 56),  // 更近 100px <= 280px
+        };
+        const auto plan = petit::filter_and_rank_beach_detections(
+            mixed_dets, 1280, 720, ocean_m.view(), {}, sand_m.view());
+        EXPECT_TRUE(plan.has_lobster_warning);
+        EXPECT_TRUE(plan.active_warning.has_value());
+        EXPECT_EQ(plan.active_warning->warning_class_id, petit::kBeachClassClawedLobsterRaised);
+        EXPECT_TRUE(plan.active_warning_dist_px_720 > 90.0 && plan.active_warning_dist_px_720 < 110.0);
+    }
+
+    // 3. LobsterWarningPauseGuard：连续等待上限 <= 4.5s，超时触发 3.0s 短冷却跳过/绕离，绝不永久站桩。
+    {
+        petit::LobsterWarningPauseGuard guard{};
+        bool timed_out = false;
+        EXPECT_TRUE(guard.should_pause(10.0, true, &timed_out));
+        EXPECT_FALSE(timed_out);
+        EXPECT_TRUE(guard.should_pause(12.0, true, &timed_out));
+        EXPECT_FALSE(timed_out);
+        EXPECT_TRUE(guard.should_pause(14.4, true, &timed_out));
+        EXPECT_FALSE(timed_out);
+
+        // 达到 4.5s 上限 -> 停止等待并上报 timed_out=true，进入 [14.5, 17.5) 冷却绕离期
+        EXPECT_FALSE(guard.should_pause(14.5, true, &timed_out));
+        EXPECT_TRUE(timed_out);
+        EXPECT_FALSE(guard.should_pause(15.5, true, &timed_out));
+        EXPECT_FALSE(timed_out);
+        EXPECT_FALSE(guard.should_pause(17.4, true, &timed_out));
+        EXPECT_FALSE(timed_out);
+
+        // 冷却结束 (>= 17.5s) 后若再次遇到近距警戒允许新一轮有界等待；中途警戒解除立刻复位计时。
+        EXPECT_TRUE(guard.should_pause(17.6, true, &timed_out));
+        EXPECT_FALSE(timed_out);
+        EXPECT_FALSE(guard.should_pause(19.0, false, &timed_out));
+        EXPECT_TRUE(guard.should_pause(20.0, true, &timed_out));
+        EXPECT_TRUE(guard.should_pause(24.0, true, &timed_out));
+        EXPECT_FALSE(guard.should_pause(24.6, true, &timed_out));
+        EXPECT_TRUE(timed_out);
+    }
 }

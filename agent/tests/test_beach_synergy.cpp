@@ -202,12 +202,12 @@ PETIT_TEST(BeachSegRealModelFp32Int8LegacyDirAndProbeStatus) {
     petit::ResourceResolver resolver(repo_res, fs::path{});
     const petit::Image frame = make_anemone_shoal_frame_1280x720();
 
-    // 1. enable_beach_seg 默认启用；FP32 与 INT8 均可加载推理，且严格遵守 8 核 budget == 1 单核串行门禁。
+    // 1. enable_beach_seg 默认启用；FP32 与 INT8 均可加载推理，且在 2 核单核预算 (budget == 1) 下严守串行门禁（兼容 <=20% 与 <=50% 上限）。
     for (const char* pref : {"fp32", "int8"}) {
         petit::CoastalAiBundle bundle;
         petit::CoastalAiLoadOptions opts{};
         EXPECT_TRUE(opts.enable_beach_seg);
-        opts.inference = petit::InferenceConfig::from_cores(/*real_cores=*/8, /*configured=*/4);
+        opts.inference = petit::InferenceConfig::from_cores(/*real_cores=*/2, /*configured=*/0);
         opts.beach_seg_precision = pref;
         EXPECT_TRUE(bundle.load_from_resolver_with_options(resolver, opts));
         EXPECT_FALSE(bundle.allow_parallel());
@@ -250,7 +250,7 @@ PETIT_TEST(BeachSegRealModelFp32Int8LegacyDirAndProbeStatus) {
     {
         petit::CoastalAiBundle bundle;
         petit::CoastalAiLoadOptions opts{};
-        opts.inference = petit::InferenceConfig::from_cores(8, 0);
+        opts.inference = petit::InferenceConfig::from_cores(2, 0);
         opts.enable_beach_seg = false;
         EXPECT_TRUE(bundle.load_from_resolver_with_options(resolver, opts));
         EXPECT_FALSE(bundle.beach_seg.ready());
@@ -269,7 +269,7 @@ PETIT_TEST(BeachSegRealModelFp32Int8LegacyDirAndProbeStatus) {
         petit::ResourceResolver legacy_resolver(legacy_res, fs::path{});
         petit::CoastalAiBundle bundle;
         petit::CoastalAiLoadOptions opts{};
-        opts.inference = petit::InferenceConfig::from_cores(8, 0);
+        opts.inference = petit::InferenceConfig::from_cores(2, 0);
         EXPECT_TRUE(bundle.load_from_resolver_with_options(legacy_resolver, opts));
         EXPECT_TRUE(bundle.beach_seg.ready());
         EXPECT_EQ(bundle.load_report().beach_seg.filename, std::string("beach_seg.onnx"));
@@ -309,7 +309,7 @@ PETIT_TEST(BeachSegFastPathOpenOceanSkipAndForceOverride) {
     petit::ResourceResolver resolver(repo_res, fs::path{});
     petit::CoastalAiBundle bundle;
     petit::CoastalAiLoadOptions opts{};
-    opts.inference = petit::InferenceConfig::from_cores(8, 0); // budget == 1 严守串行
+    opts.inference = petit::InferenceConfig::from_cores(2, 0); // budget == 1 严守串行（兼容 <=20% 与 <=50% 上限）
     EXPECT_TRUE(bundle.load_from_resolver_with_options(resolver, opts));
     EXPECT_FALSE(bundle.allow_parallel());
     EXPECT_TRUE(bundle.segmenter.ready());
@@ -351,7 +351,7 @@ PETIT_TEST(BeachSegFastPathOpenOceanSkipAndForceOverride) {
     EXPECT_EQ(bundle.beach_seg.inference_count(), 1u);
     EXPECT_TRUE(shoal_sc.used_beach_seg_onnx);
 
-    // 4. 高纯度内陆绿草坡（无深海且 inland_grass_ratio >= 0.45）：非强制模式快路跳过 beach_seg。
+    // 4. 高纯度内陆绿草坡（无深海且纯翠绿草主导、零海葵/浅水痕迹）：非强制模式快路跳过 beach_seg。
     petit::Image pure_grass(1280, 720, petit::PixelFormat::BGR24, 0);
     pure_grass.fill_bgr(40, 152, 52);
     bundle.beach_seg.reset_inference_count();
@@ -360,6 +360,21 @@ PETIT_TEST(BeachSegFastPathOpenOceanSkipAndForceOverride) {
                                      &bundle.beach_seg, /*force_beach_seg=*/false);
     EXPECT_EQ(bundle.beach_seg.inference_count(), 0u);
     EXPECT_FALSE(grass_sc.used_beach_seg_onnx);
+
+    // 5. 临界无青蓝浅水 (turq_ratio == 0) 黄绿阳光海葵帧（旧 CV 误判高草）：非强制模式绝不可被快路跳过，必须放行 beach_seg 出图。
+    petit::Image yellow_anemone(1280, 720, petit::PixelFormat::BGR24, 0);
+    yellow_anemone.fill_bgr(86, 160, 128);
+    for (int y = 180; y < 580; y += 68) {
+        for (int x = 180; x < 1080; x += 96) {
+            yellow_anemone.fill_rect_bgr({x, y, 22, 18}, 42, 118, 212);
+        }
+    }
+    bundle.beach_seg.reset_inference_count();
+    const petit::CoastalSceneSegment anem_sc =
+        petit::segment_coastal_scene(yellow_anemone.view(), &bundle.segmenter, &mapper, true,
+                                     &bundle.beach_seg, /*force_beach_seg=*/false);
+    EXPECT_EQ(bundle.beach_seg.inference_count(), 1u);
+    EXPECT_TRUE(anem_sc.used_beach_seg_onnx);
 }
 
 PETIT_TEST(BeachSegFourStepFusionPierAndGreenGrassAndTopology) {
@@ -424,9 +439,15 @@ PETIT_TEST(BeachSegFourStepFusionPierAndGreenGrassAndTopology) {
         EXPECT_EQ(count_nonzero_in_rect(sc.ocean.mask_small.view(), 0, 38, 75, 130), 0);
         // 孤立内陆非绿块被 25x25 桥接拓扑过滤清零
         EXPECT_EQ(count_nonzero_in_rect(sc.beach_shoal_mask_small.view(), 110, 56, 140, 90), 0);
-        // 与深海桥接的真浅滩完整保留并合并
+        // 与深海桥接的真浅滩完整保留在 beach_shoal_mask_small / tidal_mask_small，且绝不污染导航深海墙 ocean.mask_small
         EXPECT_TRUE(count_nonzero_in_rect(sc.beach_shoal_mask_small.view(), 202, 56, 222, 98) >= 400);
+        EXPECT_TRUE(count_nonzero_in_rect(sc.tidal_mask_small.view(), 202, 56, 222, 98) >= 400);
+        EXPECT_EQ(count_nonzero_in_rect(sc.ocean.mask_small.view(), 202, 56, 222, 98), 0);
         EXPECT_TRUE(sc.ocean.used_tidal_branch);
+        // 鱼影专用水域掩膜可安全叠加净化后的浅滩，而不污染巡海/赶海导航墙 sc.ocean.mask_small
+        const petit::OceanSegmentResult fish_oc = petit::build_fish_shadow_ocean_mask(sc);
+        EXPECT_TRUE(count_nonzero_in_rect(fish_oc.mask_small.view(), 202, 56, 222, 98) >= 400);
+        EXPECT_EQ(count_nonzero_in_rect(sc.ocean.mask_small.view(), 202, 56, 222, 98), 0);
     }
 
     // ---- Step 2b (deep_px < 180): 绿草内陆 / 夜间星草内陆 / 高 SEG_OTHER 内陆均整体拒收 shoal ----
@@ -509,7 +530,7 @@ PETIT_TEST(BeachSegFourStepFusionSunsetCrossVerifyShoalRescueAndHeal) {
         EXPECT_EQ(count_nonzero_in_rect(sc.ocean.mask_small.view(), 30, 55, 95, 115), 0);
     }
 
-    // ---- Step 4a: t0263s 型满屏阳光海葵浅滩补强（coastal_seg 0% -> used_tidal_branch=true） ----
+    // ---- Step 4a: t0263s 型满屏阳光海葵浅滩补强（严守导航深海墙零污染，浅滩进 beach_shoal_mask_small + tidal_mask_small） ----
     {
         const petit::Image shoal_frame = make_anemone_shoal_frame_1280x720();
         petit::Image empty_m(320, 180, 1, 0);
@@ -526,8 +547,59 @@ PETIT_TEST(BeachSegFourStepFusionSunsetCrossVerifyShoalRescueAndHeal) {
         EXPECT_TRUE(sc.ocean.used_tidal_branch);
         EXPECT_TRUE(sc.used_tidal_fallback);
         EXPECT_TRUE(sc.raw_deep_ocean_ratio < 0.01);
-        EXPECT_TRUE(sc.ocean.ocean_ratio >= 0.50);
-        EXPECT_TRUE(sc.ocean.mode == petit::OceanLightingMode::DeepOcean);
+        // 导航深海墙严禁混入可涉水浅滩（feet_w / ahead_w 保持 0 零污染）
+        EXPECT_NEAR(sc.ocean.ocean_ratio, 0.0, 1e-6);
+        EXPECT_EQ(petit::count_nonzero(sc.ocean.mask_small.view()), 0);
+        EXPECT_TRUE(sc.tidal_ratio >= 0.50);
+        EXPECT_TRUE(sc.on_tidal_flat);
+        EXPECT_TRUE(sc.inland_grass_ratio < 0.22);
+        EXPECT_TRUE(petit::count_nonzero(sc.beach_shoal_mask_small.view()) >= 20000);
+    }
+
+    // ---- Step 4a-2: R20 Leg 3 临界无青蓝浅水 (turq_ratio == 0) 黄绿阳光海葵浅滩自证救回 ----
+    // 复现左/右移导致青蓝水滑出画面、旧 CV tidal_mask 为空且旧 CV inland_grass_ratio > 0.80 的临界帧：
+    // 必须打破循环依赖正确救回浅滩并压低 inland_grass_ratio < 0.22，同时确保导航 ocean.mask_small 零污染；
+    // 而同场景下高饱和正翠绿草坡/纯草坪仍严格 0 误标。
+    {
+        petit::Image yellow_anemone(1280, 720, petit::PixelFormat::BGR24, 0);
+        // 实测 t0263s 黄绿阳光海葵底色 BGR=(86, 160, 128) -> H≈45, S≈118, V≈160（旧 CV 误计为草且 turq_ratio=0）
+        yellow_anemone.fill_bgr(86, 160, 128);
+        for (int y = 180; y < 580; y += 68) {
+            for (int x = 180; x < 1080; x += 96) {
+                yellow_anemone.fill_rect_bgr({x, y, 22, 18}, 42, 118, 212); // 暖橙海葵斑点
+            }
+        }
+        petit::Image empty_m(320, 180, 1, 0);
+        const auto cseg_zero = make_synthetic_coastal_seg(empty_m, empty_m);
+        // 确认融合前旧 CV 确实落入自锁态（tidal_ratio == 0 且 inland_grass_ratio >= 0.70）
+        const petit::CoastalSceneSegment pre_fuse =
+            petit::build_coastal_scene_from_onnx_seg(yellow_anemone.view(), cseg_zero, &mapper, nullptr);
+        EXPECT_NEAR(pre_fuse.tidal_ratio, 0.0, 1e-6);
+        EXPECT_TRUE(pre_fuse.inland_grass_ratio >= 0.70);
+
+        // 模拟 beach_seg 输出大面积 SHALLOW_SHOAL（约 70% 有效区，上部留 12% 远景边缘 SEG_OTHER）
+        petit::Image b_cls(320, 192, 1, petit::kBeachSegOther);
+        fill_gray_rect(b_cls, 0, 50, 320, 185, petit::kBeachSegShallowShoal);
+        const auto bseg = make_synthetic_beach_seg(b_cls);
+
+        const petit::CoastalSceneSegment rescued =
+            petit::build_coastal_scene_from_onnx_seg(yellow_anemone.view(), cseg_zero, &mapper, &bseg);
+        EXPECT_TRUE(rescued.used_beach_seg_onnx);
+        EXPECT_TRUE(rescued.ocean.used_tidal_branch);
+        EXPECT_TRUE(rescued.on_tidal_flat);
+        EXPECT_TRUE(rescued.tidal_ratio >= 0.55);
+        EXPECT_NEAR(rescued.ocean.ocean_ratio, 0.0, 1e-6);
+        EXPECT_TRUE(rescued.inland_grass_ratio < 0.22);
+
+        // 同帧若喂给真高饱和翠绿草地（H≈57, S≈188）即便 beach_seg 输出 70% SHALLOW_SHOAL 也必须 0 误标！
+        petit::Image vivid_grass(1280, 720, petit::PixelFormat::BGR24, 0);
+        vivid_grass.fill_bgr(42, 160, 54);
+        const petit::CoastalSceneSegment rejected =
+            petit::build_coastal_scene_from_onnx_seg(vivid_grass.view(), cseg_zero, &mapper, &bseg);
+        EXPECT_FALSE(rejected.on_tidal_flat);
+        EXPECT_NEAR(rejected.tidal_ratio, 0.0, 1e-6);
+        EXPECT_EQ(petit::count_nonzero(rejected.beach_shoal_mask_small.view()), 0);
+        EXPECT_NEAR(rejected.ocean.ocean_ratio, 0.0, 1e-6);
     }
 
     // ---- Step 4b: heal_beach_seg_mask 暮色沙滩空洞修复 + 排斥草/深海/暗影/白浪/码头/人物 + <600px 门限 ----

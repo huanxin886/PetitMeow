@@ -381,15 +381,60 @@ BeachTargetPlan filter_and_rank_beach_detections(const std::vector<BeachDetectio
         return a.confidence > b.confidence;
     });
 
+    // 仅对距角色 <= lobster_warning_max_dist_px_720 (默认 280px@720p) 的 {6, 9} 警戒框触发近身停步等待，
+    // 远景边缘低分警戒框绝不锁死赶海行进。
+    const double max_warn_dist_px = std::max(0.0, opts.lobster_warning_max_dist_px_720) * frame_s;
+    double best_warn_dist_px = 1e18;
     for (const BeachDetection& t : plan.targets) {
-        if (t.has_warning()) {
+        if (!t.has_warning()) {
+            continue;
+        }
+        const double dist_px = std::hypot(t.cx() - player_x, t.cy() - player_y);
+        if (dist_px <= max_warn_dist_px && dist_px < best_warn_dist_px) {
+            best_warn_dist_px = dist_px;
             plan.has_lobster_warning = true;
-            if (!plan.active_warning.has_value()) {
-                plan.active_warning = t;
-            }
+            plan.active_warning = t;
+            plan.active_warning_dist_px_720 = dist_px / frame_s;
         }
     }
     return plan;
+}
+
+bool LobsterWarningPauseGuard::should_pause(double now_s,
+                                            bool has_near_warning,
+                                            bool* out_just_timed_out) noexcept {
+    if (out_just_timed_out != nullptr) {
+        *out_just_timed_out = false;
+    }
+    if (now_s < cooldown_until_s) {
+        waiting = false;
+        return false;
+    }
+    if (!has_near_warning) {
+        waiting = false;
+        return false;
+    }
+    if (!waiting) {
+        waiting = true;
+        wait_start_s = now_s;
+        return true;
+    }
+    const double limit_s = std::max(0.0, max_wait_s);
+    if ((now_s - wait_start_s) >= limit_s) {
+        waiting = false;
+        cooldown_until_s = now_s + std::max(0.0, bypass_cooldown_s);
+        if (out_just_timed_out != nullptr) {
+            *out_just_timed_out = true;
+        }
+        return false;
+    }
+    return true;
+}
+
+void LobsterWarningPauseGuard::reset() noexcept {
+    waiting = false;
+    wait_start_s = 0.0;
+    cooldown_until_s = -1e9;
 }
 
 BeachTargetPlan evaluate_beachcombing_frame(const ImageView& frame_bgr,

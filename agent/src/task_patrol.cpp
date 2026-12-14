@@ -6192,13 +6192,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         //    当 coastal_seg.onnx 在宽浅滩触发 Branch 7b 补洞时，鱼影水域门控严格使用纯深海 raw_deep_mask_small，
         //    严禁在不可抛竿的浅滩涉水区把海草/水纹误当鱼影反复抛竿。
         auto fish_ocean_of = [](const CoastalSceneSegment& sc) -> OceanSegmentResult {
-            OceanSegmentResult fo = sc.ocean;
-            if (sc.used_tidal_fallback && !sc.raw_deep_mask_small.empty() && sc.raw_deep_ocean_ratio >= 0.045) {
-                fo.mask_small = sc.raw_deep_mask_small.clone();
-                fo.ocean_ratio = sc.raw_deep_ocean_ratio;
-                fo.used_tidal_branch = true;
-            }
-            return fo;
+            return build_fish_shadow_ocean_mask(sc);
         };
         if (!cfg.patrol_only && !out_of_zone &&
             (scene.raw_deep_ocean_ratio >= 0.008 || scene.ocean.ocean_ratio >= 0.06)) {

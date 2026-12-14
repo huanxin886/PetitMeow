@@ -666,6 +666,7 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
     int idle_cam_ticks = 0;
     bool pier_bypass_active = false;
     bool pier_passed_apex = false;
+    LobsterWarningPauseGuard lobster_warn_guard{};
     Image prev_frame;
 
     while (true) {
@@ -741,7 +742,9 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
             beach_plan = evaluate_beachcombing_frame(frame.view(), cached_beach_scene, beach_det_ai, beach_crop_ai,
                                                      ctx.mapper);
             has_precomputed_scene = true;
-            if (beach_plan.has_lobster_warning) {
+            // 仅当近距 {6, 9} 警戒（<=280px@720p）且连续停等未超过 4.5s 时停步等待，超时带 3.0s 冷却绕离。
+            const bool has_near_warning = beach_plan.has_lobster_warning && beach_plan.active_warning.has_value();
+            if (lobster_warn_guard.should_pause(now_s, has_near_warning)) {
                 joy.release_camera(TouchReleaseReason::Interact);
                 joy.release_move(TouchReleaseReason::Interact);
                 ctx.clock->sleep_s(cfg.tick_interval_s);

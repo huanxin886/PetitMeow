@@ -234,6 +234,9 @@ void apply_beach_seg_synergy_if_needed(const ImageView& frame_bgr,
                                        const CoordMapper* mapper = nullptr,
                                        bool force_beach_seg = false);
 
+// 鱼影专用水域掩膜：在深海基础上按需叠加 beach_seg 净化后的浅滩掩膜（仅用于鱼影检测，绝不污染巡海/赶海导航墙）。
+OceanSegmentResult build_fish_shadow_ocean_mask(const CoastalSceneSegment& scene);
+
 // 鱼影专用双掩膜：合并 open_ocean 与平滑青绿/翡翠浅水（不污染巡逻导航掩膜）。
 Image segment_fish_water_candidates(const ImageView& frame_bgr,
                                     const OceanSegmentResult* cached_ocean = nullptr,

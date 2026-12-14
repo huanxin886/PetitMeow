@@ -485,6 +485,8 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             nav_prev_frame = {};
         };
 
+        LobsterWarningPauseGuard lobster_warn_guard{};
+
         while (ctx.clock->now_s() < cycle_end && !ctx.should_stop()) {
             auto cap = ctx.frames->capture();
             if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; cycle_interrupted = true; break; }
@@ -732,19 +734,28 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 }
             }
 
-            // 1.8 螯龙虾/海螯虾警戒姿态 {6, 9} 停步等待解除，严禁抢先出钳吓跑高价值目标。
-            if (!out_of_zone && beach_plan.used_onnx_detector && beach_plan.has_lobster_warning &&
-                beach_plan.active_warning.has_value()) {
+            // 1.8 螯龙虾/海螯虾近距警戒姿态 {6, 9}（<=280px@720p）停步等待解除，
+            // 连续等待上限 <=4.5s，超时进入 3.0s 短冷却跳过/绕离，严禁永久站桩卡死。
+            const bool has_near_warning =
+                !out_of_zone && beach_plan.used_onnx_detector && beach_plan.has_lobster_warning &&
+                beach_plan.active_warning.has_value();
+            bool warn_timed_out = false;
+            if (lobster_warn_guard.should_pause(now, has_near_warning, &warn_timed_out)) {
                 stick.release_move();
                 if (now - last_sal_log_t >= 2.0) {
                     last_sal_log_t = now;
                     detail::emit_info(
-                        ctx, std::string("检测到警戒姿态 ") +
+                        ctx, std::string("检测到近距警戒姿态 ") +
                                  beach_class_to_string(beach_plan.active_warning->warning_class_id) +
-                                 "，停步等待解除再出钳");
+                                 "（距角色 " +
+                                 std::to_string(static_cast<int>(std::lround(beach_plan.active_warning_dist_px_720))) +
+                                 "px），停步等待解除再出钳");
                 }
                 ctx.clock->sleep_s(0.15);
                 continue;
+            }
+            if (warn_timed_out) {
+                detail::emit_info(ctx, "警戒姿态停步等待已达 4.5s 上限，进入 3.0s 冷却绕离跳过以防站桩");
             }
 
             // 2. 钳子赶海黄标检测（冷却 0.75s；手机端需停步并长按主动作钮 0.42s 后松手挥夹）。

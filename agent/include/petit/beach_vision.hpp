@@ -25,6 +25,7 @@ struct BeachFilterOptions {
     int reef_erase_pad_px = 4;                       // 14 礁岩从 deep_ocean 掩膜外扩 4px 擦除
     double remote_lobster_dist_px_720 = 180.0;       // 距角色 > 180px@720p 或框宽 < 64px@720p 视为远距螯龙虾
     double remote_lobster_max_box_w_720 = 64.0;
+    double lobster_warning_max_dist_px_720 = 280.0;  // 仅当 {6, 9} 警戒框距角色 <= 280px@720p 时触发停步等待
     int crop_verify_size = BeachDetectorAI::kDefaultCropSize; // 512x512
     bool force_crop_verify = false;
 };
@@ -43,9 +44,25 @@ struct BeachTargetPlan {
     std::vector<BeachDetection> targets;        // 已过滤、远距复核并按优先级排序的可赶海目标
     std::vector<BeachDetection> reef_rocks;     // 已触发擦除的 class 14 礁岩列表
     int reef_rocks_erased = 0;
-    bool has_lobster_warning = false;           // 存在 {6, 9} 警戒姿态龙虾/海螯虾（须停步等待解除再出钳）
+    bool has_lobster_warning = false;           // 存在距角色 <=280px@720p 的 {6, 9} 警戒姿态龙虾/海螯虾（须停步等待解除再出钳）
     std::optional<BeachDetection> active_warning;
+    double active_warning_dist_px_720 = 0.0;
     std::vector<BeachCollectible> lab_fallback; // 当赶海检测器未就绪时 100% 无缝回退现有 LAB 显著度候选
+};
+
+// 赶海 {6, 9} 警戒姿态有界停步等待守卫：
+// 连续停等上限 <= max_wait_s（默认 4.5s），超时后进入 bypass_cooldown_s（默认 3.0s）短冷却跳过/绕离，
+// 防止持续警戒框导致赶海循环永久站桩。
+struct LobsterWarningPauseGuard {
+    double max_wait_s = 4.5;
+    double bypass_cooldown_s = 3.0;
+    bool waiting = false;
+    double wait_start_s = 0.0;
+    double cooldown_until_s = -1e9;
+
+    // 返回 true 表示本拍应继续停步等待；返回 false 表示无近距警戒、处于冷却绕离期或刚触发超时绕离。
+    bool should_pause(double now_s, bool has_near_warning, bool* out_just_timed_out = nullptr) noexcept;
+    void reset() noexcept;
 };
 
 // 将 class 14 (reef_rock, >= min_conf 且位于海/浅滩近邻) 映射至深海掩膜并外扩 pad_px (默认 4px) 擦除，

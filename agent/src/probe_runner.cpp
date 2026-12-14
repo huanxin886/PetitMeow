@@ -811,6 +811,8 @@ ProbeResponse handle_inspect_coastal_ai(const JsonValue& req,
         sc.set("used_tidal_branch", scene.ocean.used_tidal_branch);
         sc.set("raw_deep_ocean_ratio", round_digits(scene.raw_deep_ocean_ratio, 4));
         sc.set("ocean_ratio", round_digits(scene.ocean.ocean_ratio, 4));
+        sc.set("tidal_ratio", round_digits(scene.tidal_ratio, 4));
+        sc.set("on_tidal_flat", scene.on_tidal_flat);
         sc.set("beach_sand_ratio", round_digits(scene.beach_sand_ratio, 4));
         sc.set("inland_grass_ratio", round_digits(scene.inland_grass_ratio, 4));
         sc.set("ocean_area_720", scene.ocean.ocean_area_720);
