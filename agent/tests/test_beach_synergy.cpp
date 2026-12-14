@@ -1,0 +1,577 @@
+#include "test_framework.hpp"
+
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <string>
+#include <vector>
+
+#include "petit/coastal_ai.hpp"
+#include "petit/coord_mapper.hpp"
+#include "petit/image.hpp"
+#include "petit/json_lite.hpp"
+#include "petit/ort_session.hpp"
+#include "petit/probe_runner.hpp"
+#include "petit/resource_resolver.hpp"
+#include "petit/water_vision.hpp"
+
+namespace fs = std::filesystem;
+
+namespace {
+
+fs::path resolve_repo_resource_dir_beach() {
+#ifdef PETIT_REPO_RESOURCE_DIR
+    return fs::path(PETIT_REPO_RESOURCE_DIR);
+#else
+    return fs::path(__FILE__).parent_path().parent_path().parent_path() / "resource/resource";
+#endif
+}
+
+struct ScopedTempDirBeach {
+    fs::path path;
+
+    explicit ScopedTempDirBeach(const std::string& tag) {
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        path = fs::temp_directory_path() / ("petit_beach_synergy_" + tag + "_" + std::to_string(stamp));
+        std::error_code ec;
+        fs::remove_all(path, ec);
+        fs::create_directories(path, ec);
+    }
+
+    ~ScopedTempDirBeach() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+void fill_gray_rect(petit::Image& img, int x0, int y0, int x1, int y1, std::uint8_t val) {
+    const int cx0 = std::max(0, x0);
+    const int cy0 = std::max(0, y0);
+    const int cx1 = std::min(img.width(), x1);
+    const int cy1 = std::min(img.height(), y1);
+    for (int y = cy0; y < cy1; ++y) {
+        std::uint8_t* row = img.row(y);
+        for (int x = cx0; x < cx1; ++x) {
+            row[x] = val;
+        }
+    }
+}
+
+int count_nonzero_in_rect(const petit::ImageView& mask, int x0, int y0, int x1, int y1) {
+    const int cx0 = std::max(0, x0);
+    const int cy0 = std::max(0, y0);
+    const int cx1 = std::min(mask.width(), x1);
+    const int cy1 = std::min(mask.height(), y1);
+    int cnt = 0;
+    for (int y = cy0; y < cy1; ++y) {
+        const std::uint8_t* row = mask.row(y);
+        for (int x = cx0; x < cx1; ++x) {
+            if (row[x] != 0) ++cnt;
+        }
+    }
+    return cnt;
+}
+
+petit::CoastalSegResult make_synthetic_coastal_seg(const petit::Image& ocean_320x180,
+                                                   const petit::Image& pier_320x180) {
+    petit::CoastalSegResult seg{};
+    seg.ocean_mask = ocean_320x180.clone();
+    seg.pier_mask = pier_320x180.clone();
+    const double total = static_cast<double>(ocean_320x180.width()) * static_cast<double>(ocean_320x180.height());
+    seg.ocean_ratio = static_cast<double>(petit::count_nonzero(ocean_320x180.view())) / total;
+    seg.pier_ratio = static_cast<double>(petit::count_nonzero(pier_320x180.view())) / total;
+    seg.land_ratio = std::max(0.0, 1.0 - seg.ocean_ratio - seg.pier_ratio);
+    seg.src_width = 1280;
+    seg.src_height = 720;
+    seg.grid_width = petit::CoastalSegmenterAI::kInputW;
+    seg.grid_height = petit::CoastalSegmenterAI::kInputH;
+    seg.from_onnx = true;
+    return seg;
+}
+
+petit::BeachSegResult make_synthetic_beach_seg(const petit::Image& cls_320x192) {
+    petit::BeachSegResult res{};
+    res.class_mask = cls_320x192.clone();
+    res.src_width = 1280;
+    res.src_height = 720;
+    res.grid_width = cls_320x192.width();
+    res.grid_height = cls_320x192.height();
+    res.from_onnx = true;
+    int counts[4] = {0, 0, 0, 0};
+    for (int y = 0; y < cls_320x192.height(); ++y) {
+        const std::uint8_t* row = cls_320x192.row(y);
+        for (int x = 0; x < cls_320x192.width(); ++x) {
+            if (row[x] < 4u) ++counts[row[x]];
+        }
+    }
+    const double total = static_cast<double>(cls_320x192.width()) * static_cast<double>(cls_320x192.height());
+    res.other_ratio = counts[0] / total;
+    res.deep_ocean_ratio = counts[1] / total;
+    res.shallow_shoal_ratio = counts[2] / total;
+    res.beach_sand_ratio = counts[3] / total;
+    return res;
+}
+
+petit::Image make_clear_open_ocean_frame_1280x720() {
+    petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+    // 左暖干沙滩 + 右大片深蓝开阔海面（coastal_seg 稳健检出深海 >= 35%）
+    img.fill_bgr(148, 184, 212);
+    img.fill_rect_bgr({580, 0, 700, 720}, 202, 130, 16);
+    img.fill_rect_bgr({0, 0, 1280, 90}, 225, 195, 155);
+    return img;
+}
+
+petit::Image make_anemone_shoal_frame_1280x720() {
+    // 仿阳光海葵浅滩：青绿/绿松石浅水底色 + 橙红海葵斑块 + 顶部暖褐礁石（无绿草）
+    petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+    img.fill_bgr(178, 168, 56);
+    img.fill_rect_bgr({0, 0, 1280, 120}, 82, 118, 158);
+    for (int y = 200; y < 600; y += 64) {
+        for (int x = 220; x < 1040; x += 88) {
+            img.fill_rect_bgr({x, y, 22, 18}, 48, 122, 218);
+        }
+    }
+    return img;
+}
+
+} // namespace
+
+PETIT_TEST(BeachSegPreprocessAndPostprocessArgmax) {
+    // 1. 预处理严格输出 [1,3,192,320] INTER_AREA RGB / 255（禁止重复 ImageNet 减均值除方差）。
+    petit::Image solid(640, 360, petit::PixelFormat::BGR24, 0);
+    solid.fill_bgr(51, 102, 204);
+    const std::vector<float> tensor = petit::BeachSegmenterAI::preprocess_frame(solid.view());
+    constexpr std::size_t kPlane =
+        static_cast<std::size_t>(petit::BeachSegmenterAI::kInputW) *
+        static_cast<std::size_t>(petit::BeachSegmenterAI::kInputH);
+    EXPECT_EQ(tensor.size(), 3u * kPlane);
+    EXPECT_NEAR(tensor[0], 204.0 / 255.0, 1e-5);          // R
+    EXPECT_NEAR(tensor[kPlane], 102.0 / 255.0, 1e-5);     // G
+    EXPECT_NEAR(tensor[2u * kPlane], 51.0 / 255.0, 1e-5); // B
+
+    // 2. 4 类直接 argmax：不设 0.50 阈值、不做强制开运算（1px 浅滩/沙滩点完整保留），NaN 退回 SEG_OTHER。
+    constexpr int kGW = 16;
+    constexpr int kGH = 12;
+    constexpr std::size_t kP = static_cast<std::size_t>(kGW * kGH);
+    std::vector<float> logits(4u * kP, -1.0f);
+    auto set_pixel = [&](int x, int y, float l0, float l1, float l2, float l3) {
+        const std::size_t idx = static_cast<std::size_t>(y * kGW + x);
+        logits[idx] = l0;
+        logits[kP + idx] = l1;
+        logits[2u * kP + idx] = l2;
+        logits[3u * kP + idx] = l3;
+    };
+    for (int y = 0; y < kGH; ++y) {
+        for (int x = 0; x < kGW; ++x) {
+            set_pixel(x, y, 2.0f, 0.0f, 0.0f, 0.0f);
+        }
+    }
+    // 四个类在微弱优势（softmax 概率 < 0.50）下仍应被直接 argmax 选中，且单像素不因开运算被抹除。
+    set_pixel(2, 2, 0.10f, 0.15f, 0.12f, 0.11f); // class 1: DEEP_OCEAN
+    set_pixel(5, 5, 0.10f, 0.11f, 0.18f, 0.12f); // class 2: SHALLOW_SHOAL (1px)
+    set_pixel(9, 7, 0.10f, 0.11f, 0.12f, 0.20f); // class 3: BEACH_SAND (1px)
+    set_pixel(11, 9, 0.0f, std::numeric_limits<float>::quiet_NaN(), 5.0f, 0.0f); // NaN -> SEG_OTHER
+
+    const auto res = petit::BeachSegmenterAI::postprocess_logits(logits.data(), kGW, kGH);
+    EXPECT_TRUE(res.has_value());
+    EXPECT_TRUE(res->from_onnx);
+    EXPECT_EQ(res->class_mask.width(), kGW);
+    EXPECT_EQ(res->class_mask.height(), kGH);
+    EXPECT_EQ(res->class_mask.row(0)[0], petit::kBeachSegOther);
+    EXPECT_EQ(res->class_mask.row(2)[2], petit::kBeachSegDeepOcean);
+    EXPECT_EQ(res->class_mask.row(5)[5], petit::kBeachSegShallowShoal);
+    EXPECT_EQ(res->class_mask.row(7)[9], petit::kBeachSegBeachSand);
+    EXPECT_EQ(res->class_mask.row(9)[11], petit::kBeachSegOther);
+    EXPECT_NEAR(res->other_ratio + res->deep_ocean_ratio + res->shallow_shoal_ratio + res->beach_sand_ratio,
+                1.0, 1e-9);
+}
+
+PETIT_TEST(BeachSegRealModelFp32Int8LegacyDirAndProbeStatus) {
+    const fs::path repo_res = resolve_repo_resource_dir_beach();
+    const fs::path fp32_path = repo_res / "model/coastal/beach_seg.onnx";
+    const fs::path int8_path = repo_res / "model/coastal/beach_seg_int8.onnx";
+    EXPECT_TRUE(fs::is_regular_file(fp32_path));
+    EXPECT_TRUE(fs::is_regular_file(int8_path));
+    if (!petit::OrtRuntime::instance().available()) {
+        return;
+    }
+
+    petit::ResourceResolver resolver(repo_res, fs::path{});
+    const petit::Image frame = make_anemone_shoal_frame_1280x720();
+
+    // 1. enable_beach_seg 默认启用；FP32 与 INT8 均可加载推理，且严格遵守 8 核 budget == 1 单核串行门禁。
+    for (const char* pref : {"fp32", "int8"}) {
+        petit::CoastalAiBundle bundle;
+        petit::CoastalAiLoadOptions opts{};
+        EXPECT_TRUE(opts.enable_beach_seg);
+        opts.inference = petit::InferenceConfig::from_cores(/*real_cores=*/8, /*configured=*/4);
+        opts.beach_seg_precision = pref;
+        EXPECT_TRUE(bundle.load_from_resolver_with_options(resolver, opts));
+        EXPECT_FALSE(bundle.allow_parallel());
+        EXPECT_TRUE(bundle.beach_seg.ready());
+        EXPECT_EQ(bundle.beach_seg.intra_threads(), 1);
+        EXPECT_EQ(bundle.segmenter.intra_threads(), 1);
+
+        const auto& rep = bundle.load_report().beach_seg;
+        EXPECT_TRUE(rep.ready);
+        if (std::string(pref) == "fp32") {
+            EXPECT_FALSE(rep.fell_back);
+            EXPECT_EQ(rep.filename, std::string("beach_seg.onnx"));
+            EXPECT_EQ(rep.resolved, petit::ModelPrecision::Fp32);
+        } else {
+            const bool old_host_opset_limit =
+                rep.fell_back && rep.fallback_reason == "ort_load_failed" &&
+                rep.load_error.find("ai.onnx.ml") != std::string::npos;
+            if (old_host_opset_limit) {
+                EXPECT_EQ(rep.filename, std::string("beach_seg.onnx"));
+                EXPECT_EQ(rep.resolved, petit::ModelPrecision::Fp32);
+            } else {
+                EXPECT_FALSE(rep.fell_back);
+                EXPECT_EQ(rep.filename, std::string("beach_seg_int8.onnx"));
+                EXPECT_EQ(rep.resolved, petit::ModelPrecision::Int8);
+            }
+        }
+
+        const auto seg = bundle.beach_seg.segment(frame.view());
+        EXPECT_TRUE(seg.has_value());
+        EXPECT_TRUE(seg->from_onnx);
+        EXPECT_EQ(seg->class_mask.width(), petit::BeachSegmenterAI::kInputW);
+        EXPECT_EQ(seg->class_mask.height(), petit::BeachSegmenterAI::kInputH);
+        EXPECT_EQ(seg->src_width, 1280);
+        EXPECT_EQ(seg->src_height, 720);
+        EXPECT_NEAR(seg->other_ratio + seg->deep_ocean_ratio + seg->shallow_shoal_ratio + seg->beach_sand_ratio,
+                    1.0, 1e-6);
+    }
+
+    // 2. 显式关闭 enable_beach_seg 时跳过加载。
+    {
+        petit::CoastalAiBundle bundle;
+        petit::CoastalAiLoadOptions opts{};
+        opts.inference = petit::InferenceConfig::from_cores(8, 0);
+        opts.enable_beach_seg = false;
+        EXPECT_TRUE(bundle.load_from_resolver_with_options(resolver, opts));
+        EXPECT_FALSE(bundle.beach_seg.ready());
+        EXPECT_FALSE(bundle.load_report().beach_seg.ready);
+    }
+
+    // 3. 兼容旧 beachcombing 目录回退加载真实 beach_seg.onnx。
+    {
+        ScopedTempDirBeach tmp("legacy_dir");
+        const fs::path legacy_res = tmp.path / "resource";
+        std::error_code ec;
+        fs::create_directories(legacy_res / "model/beachcombing", ec);
+        fs::copy_file(fp32_path, legacy_res / "model/beachcombing/beach_seg.onnx",
+                      fs::copy_options::overwrite_existing, ec);
+        EXPECT_FALSE(ec);
+        petit::ResourceResolver legacy_resolver(legacy_res, fs::path{});
+        petit::CoastalAiBundle bundle;
+        petit::CoastalAiLoadOptions opts{};
+        opts.inference = petit::InferenceConfig::from_cores(8, 0);
+        EXPECT_TRUE(bundle.load_from_resolver_with_options(legacy_resolver, opts));
+        EXPECT_TRUE(bundle.beach_seg.ready());
+        EXPECT_EQ(bundle.load_report().beach_seg.filename, std::string("beach_seg.onnx"));
+        EXPECT_EQ(bundle.load_report().beach_seg.rel_path, std::string("beachcombing/beach_seg.onnx"));
+    }
+
+    // 4. probe_runner inspect_coastal_ai 真实上报 beach_seg 就绪与精度状态。
+    {
+        petit::JsonValue req = petit::JsonValue::object();
+        req.set("op", "inspect_coastal_ai");
+        petit::ProbeOptions popts{};
+        popts.default_pi_root = repo_res.parent_path();
+        const petit::ProbeResponse resp = petit::run_probe_request(req, popts);
+        EXPECT_EQ(resp.exit_code, petit::kProbeExitOk);
+        const auto* ai = resp.body.find("coastal_ai");
+        EXPECT_TRUE(ai != nullptr && ai->is_object());
+        const auto* bs_ready = ai->find("beach_seg");
+        EXPECT_TRUE(bs_ready != nullptr && bs_ready->is_bool() && bs_ready->as_bool());
+        const auto* models = ai->find("models");
+        EXPECT_TRUE(models != nullptr && models->is_object());
+        const auto* bs_meta = models->find("beach_seg");
+        EXPECT_TRUE(bs_meta != nullptr && bs_meta->is_object());
+        EXPECT_TRUE(bs_meta->find("ready") != nullptr && bs_meta->find("ready")->as_bool());
+        const auto* prec = bs_meta->find("resolved_precision");
+        EXPECT_TRUE(prec != nullptr && prec->is_string() && !prec->as_string().empty());
+    }
+}
+
+PETIT_TEST(BeachSegFastPathOpenOceanSkipAndForceOverride) {
+    const fs::path repo_res = resolve_repo_resource_dir_beach();
+    if (!petit::OrtRuntime::instance().available() ||
+        !fs::is_regular_file(repo_res / "model/coastal/coastal_seg.onnx") ||
+        !fs::is_regular_file(repo_res / "model/coastal/beach_seg.onnx")) {
+        return;
+    }
+
+    petit::ResourceResolver resolver(repo_res, fs::path{});
+    petit::CoastalAiBundle bundle;
+    petit::CoastalAiLoadOptions opts{};
+    opts.inference = petit::InferenceConfig::from_cores(8, 0); // budget == 1 严守串行
+    EXPECT_TRUE(bundle.load_from_resolver_with_options(resolver, opts));
+    EXPECT_FALSE(bundle.allow_parallel());
+    EXPECT_TRUE(bundle.segmenter.ready());
+    EXPECT_TRUE(bundle.beach_seg.ready());
+
+    const petit::CoordMapper mapper(1280, 720);
+
+    // 1. 开阔深海帧（coastal_seg 自身已检出明确深海 >=0.22）：非赶海模式必须跳过 beach_seg（0 次调用）。
+    const petit::Image open_ocean = make_clear_open_ocean_frame_1280x720();
+    const petit::CoastalSceneSegment base_only =
+        petit::segment_coastal_scene(open_ocean.view(), &bundle.segmenter, &mapper, true, nullptr, false);
+    if (base_only.raw_deep_ocean_ratio >= 0.14 && base_only.ocean.ocean_ratio >= 0.22) {
+        bundle.beach_seg.reset_inference_count();
+        const petit::CoastalSceneSegment fast_skip =
+            petit::segment_coastal_scene(open_ocean.view(), &bundle.segmenter, &mapper, true,
+                                         &bundle.beach_seg, /*force_beach_seg=*/false);
+        EXPECT_EQ(bundle.beach_seg.inference_count(), 0u);
+        EXPECT_FALSE(fast_skip.used_beach_seg_onnx);
+
+        // 2. 同帧赶海模式（force_beach_seg=true）强制串行触发 beach_seg。
+        const petit::CoastalSceneSegment forced =
+            petit::segment_coastal_scene(open_ocean.view(), &bundle.segmenter, &mapper, true,
+                                         &bundle.beach_seg, /*force_beach_seg=*/true);
+        EXPECT_EQ(bundle.beach_seg.inference_count(), 1u);
+        EXPECT_TRUE(forced.used_beach_seg_onnx);
+    }
+
+    // 3. 疑难低海面非草坡帧（宽沙滩仅有极窄远海，coastal_seg 检出海面 <0.14 且非绿草坡）：非强制模式也自动按需串行触发 beach_seg。
+    petit::Image low_ocean_sand(1280, 720, petit::PixelFormat::BGR24, 0);
+    low_ocean_sand.fill_bgr(148, 182, 208); // 暖干沙滩（无绿草，coastal_seg 输出海面 < 0.14）
+    const petit::CoastalSceneSegment low_base =
+        petit::segment_coastal_scene(low_ocean_sand.view(), &bundle.segmenter, &mapper, true, nullptr, false);
+    EXPECT_TRUE(low_base.raw_deep_ocean_ratio < 0.14);
+    EXPECT_TRUE(low_base.inland_grass_ratio < 0.10);
+    bundle.beach_seg.reset_inference_count();
+    const petit::CoastalSceneSegment shoal_sc =
+        petit::segment_coastal_scene(low_ocean_sand.view(), &bundle.segmenter, &mapper, true,
+                                     &bundle.beach_seg, /*force_beach_seg=*/false);
+    EXPECT_EQ(bundle.beach_seg.inference_count(), 1u);
+    EXPECT_TRUE(shoal_sc.used_beach_seg_onnx);
+
+    // 4. 高纯度内陆绿草坡（无深海且 inland_grass_ratio >= 0.45）：非强制模式快路跳过 beach_seg。
+    petit::Image pure_grass(1280, 720, petit::PixelFormat::BGR24, 0);
+    pure_grass.fill_bgr(40, 152, 52);
+    bundle.beach_seg.reset_inference_count();
+    const petit::CoastalSceneSegment grass_sc =
+        petit::segment_coastal_scene(pure_grass.view(), &bundle.segmenter, &mapper, true,
+                                     &bundle.beach_seg, /*force_beach_seg=*/false);
+    EXPECT_EQ(bundle.beach_seg.inference_count(), 0u);
+    EXPECT_FALSE(grass_sc.used_beach_seg_onnx);
+}
+
+PETIT_TEST(BeachSegFourStepFusionPierAndGreenGrassAndTopology) {
+    const petit::CoordMapper mapper(1280, 720);
+
+    // ---- Step 1: 木码头硬擦除 + HUD/左右底摇杆盲区擦除 ----
+    {
+        petit::Image frame = make_clear_open_ocean_frame_1280x720();
+        petit::Image c_ocean(320, 180, 1, 0);
+        petit::Image c_pier(320, 180, 1, 0);
+        fill_gray_rect(c_ocean, 200, 30, 315, 130, 255);
+        fill_gray_rect(c_pier, 130, 55, 185, 115, 255);
+        const auto cseg = make_synthetic_coastal_seg(c_ocean, c_pier);
+
+        // beach_seg 无码头类，把木码头与左下/右下 HUD 摇杆区误标为 BEACH_SAND / SHALLOW_SHOAL。
+        petit::Image b_cls(320, 192, 1, petit::kBeachSegOther);
+        fill_gray_rect(b_cls, 200, 32, 315, 138, petit::kBeachSegDeepOcean);
+        fill_gray_rect(b_cls, 125, 55, 190, 125, petit::kBeachSegBeachSand);  // 覆盖木码头
+        fill_gray_rect(b_cls, 5, 135, 85, 190, petit::kBeachSegBeachSand);    // 左下摇杆 HUD 盲区
+        fill_gray_rect(b_cls, 255, 145, 318, 190, petit::kBeachSegShallowShoal); // 右下按钮 HUD 盲区
+        const auto bseg = make_synthetic_beach_seg(b_cls);
+
+        const petit::CoastalSceneSegment sc =
+            petit::build_coastal_scene_from_onnx_seg(frame.view(), cseg, &mapper, &bseg);
+        EXPECT_TRUE(sc.used_beach_seg_onnx);
+        EXPECT_TRUE(petit::count_nonzero(sc.pier_mask_small.view()) >= 2500);
+        // 木码头区域内 beach_sand 与 ocean 均必须被硬清零！
+        EXPECT_EQ(count_nonzero_in_rect(sc.beach_sand_mask_small.view(), 132, 57, 183, 113), 0);
+        EXPECT_EQ(count_nonzero_in_rect(sc.ocean.mask_small.view(), 132, 57, 183, 113), 0);
+        // 左下/右下 HUD 盲区零渗漏
+        EXPECT_EQ(count_nonzero_in_rect(sc.beach_sand_mask_small.view(), 5, 130, 80, 178), 0);
+        EXPECT_EQ(count_nonzero_in_rect(sc.ocean.mask_small.view(), 255, 145, 318, 178), 0);
+    }
+
+    // ---- Step 2a & 2b (deep_px >= 180): 绿草坡 0 误标 + 孤立内陆草坪拓扑剔除 ----
+    {
+        petit::Image frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        frame.fill_bgr(148, 182, 208); // 干沙滩底色
+        // 左侧亮绿草坡 [x=0..75, y=40..140] @320x192 -> 720p [x=0..300, y=150..525]
+        frame.fill_rect_bgr({0, 150, 300, 375}, 40, 165, 55);
+        // 右侧深蓝深海
+        frame.fill_rect_bgr({880, 0, 400, 720}, 202, 130, 16);
+
+        petit::Image c_ocean(320, 180, 1, 0);
+        petit::Image c_pier(320, 180, 1, 0);
+        fill_gray_rect(c_ocean, 225, 30, 315, 130, 255); // deep_px >> 180
+        const auto cseg = make_synthetic_coastal_seg(c_ocean, c_pier);
+
+        petit::Image b_cls(320, 192, 1, petit::kBeachSegOther);
+        fill_gray_rect(b_cls, 225, 32, 315, 138, petit::kBeachSegDeepOcean);
+        // 复现 t0606s 左侧绿草坡被 beach_seg 误标为 shallow_shoal（并附带孤立非绿内陆假浅滩）
+        fill_gray_rect(b_cls, 0, 40, 75, 140, petit::kBeachSegShallowShoal);
+        fill_gray_rect(b_cls, 110, 60, 140, 95, petit::kBeachSegShallowShoal); // 距深海 85px > 12px，孤立应剔除
+        fill_gray_rect(b_cls, 202, 60, 222, 105, petit::kBeachSegShallowShoal); // 紧邻深海 3px <= 12px，连通应保留
+        const auto bseg = make_synthetic_beach_seg(b_cls);
+
+        const petit::CoastalSceneSegment sc =
+            petit::build_coastal_scene_from_onnx_seg(frame.view(), cseg, &mapper, &bseg);
+        EXPECT_TRUE(sc.used_beach_seg_onnx);
+        // 左侧真绿草坡 0 浅滩、0 沙滩误标
+        EXPECT_EQ(count_nonzero_in_rect(sc.beach_shoal_mask_small.view(), 0, 38, 75, 130), 0);
+        EXPECT_EQ(count_nonzero_in_rect(sc.ocean.mask_small.view(), 0, 38, 75, 130), 0);
+        // 孤立内陆非绿块被 25x25 桥接拓扑过滤清零
+        EXPECT_EQ(count_nonzero_in_rect(sc.beach_shoal_mask_small.view(), 110, 56, 140, 90), 0);
+        // 与深海桥接的真浅滩完整保留并合并
+        EXPECT_TRUE(count_nonzero_in_rect(sc.beach_shoal_mask_small.view(), 202, 56, 222, 98) >= 400);
+        EXPECT_TRUE(sc.ocean.used_tidal_branch);
+    }
+
+    // ---- Step 2b (deep_px < 180): 绿草内陆 / 夜间星草内陆 / 高 SEG_OTHER 内陆均整体拒收 shoal ----
+    {
+        petit::Image empty_m(320, 180, 1, 0);
+        const auto cseg_empty = make_synthetic_coastal_seg(empty_m, empty_m);
+
+        // 2b-1: 纯绿草内陆（inland_grass_ratio >= 0.24）
+        petit::Image grass_frame(1280, 720, petit::PixelFormat::BGR24, 0);
+        grass_frame.fill_bgr(42, 160, 54);
+        petit::Image b_cls_grass(320, 192, 1, petit::kBeachSegShallowShoal);
+        const auto bseg_grass = make_synthetic_beach_seg(b_cls_grass);
+        const auto sc_grass =
+            petit::build_coastal_scene_from_onnx_seg(grass_frame.view(), cseg_empty, &mapper, &bseg_grass);
+        EXPECT_FALSE(sc_grass.ocean.used_tidal_branch);
+        EXPECT_NEAR(sc_grass.ocean.ocean_ratio, 0.0, 1e-6);
+
+        // 2b-2: 夜间青绿星草内陆（青绿草地 + 暖黄五角星斑）
+        petit::Image star_grass(1280, 720, petit::PixelFormat::BGR24, 0);
+        star_grass.fill_bgr(96, 108, 36); // H~84, S~170, V~108, G-R=72, B-R=60
+        for (int y = 200; y < 560; y += 80) {
+            for (int x = 220; x < 1060; x += 120) {
+                if (std::abs(x - 640) < 120 && std::abs(y - 392) < 100) continue;
+                star_grass.fill_rect_bgr({x, y, 28, 28}, 42, 178, 196); // 暖黄星斑
+            }
+        }
+        petit::Image b_cls_star(320, 192, 1, petit::kBeachSegOther);
+        fill_gray_rect(b_cls_star, 40, 35, 280, 165, petit::kBeachSegShallowShoal);
+        const auto bseg_star = make_synthetic_beach_seg(b_cls_star);
+        const auto sc_star =
+            petit::build_coastal_scene_from_onnx_seg(star_grass.view(), cseg_empty, &mapper, &bseg_star);
+        EXPECT_FALSE(sc_star.ocean.used_tidal_branch);
+        EXPECT_NEAR(sc_star.ocean.ocean_ratio, 0.0, 1e-6);
+
+        // 2b-3: 干燥岩地广场（SEG_OTHER >= 0.70，即使无草地也因 SEG_OTHER 超门限拒收假浅滩）
+        petit::Image rock_plaza(1280, 720, petit::PixelFormat::BGR24, 0);
+        rock_plaza.fill_bgr(110, 114, 120);
+        petit::Image b_cls_rock(320, 192, 1, petit::kBeachSegOther);
+        fill_gray_rect(b_cls_rock, 120, 60, 180, 110, petit::kBeachSegShallowShoal); // 仅 ~7% shoal, OTHER > 90%
+        const auto bseg_rock = make_synthetic_beach_seg(b_cls_rock);
+        const auto sc_rock =
+            petit::build_coastal_scene_from_onnx_seg(rock_plaza.view(), cseg_empty, &mapper, &bseg_rock);
+        EXPECT_FALSE(sc_rock.ocean.used_tidal_branch);
+        EXPECT_NEAR(sc_rock.ocean.ocean_ratio, 0.0, 1e-6);
+    }
+}
+
+PETIT_TEST(BeachSegFourStepFusionSunsetCrossVerifyShoalRescueAndHeal) {
+    const petit::CoordMapper mapper(1280, 720);
+
+    // ---- Step 3: 夕阳反光双模互证（拉回真夕阳海 + 拒绝暮色草地假海） ----
+    {
+        petit::Image sunset(1280, 720, petit::PixelFormat::BGR24, 0);
+        sunset.fill_bgr(95, 115, 155); // 暮色陆地
+        sunset.fill_rect_bgr({720, 0, 560, 720}, 62, 122, 212); // 右侧橙红夕阳反光海面
+
+        petit::Image c_ocean(320, 180, 1, 0);
+        petit::Image c_pier(320, 180, 1, 0);
+        // 真夕阳海面连通域（面积 >> 80 px）
+        fill_gray_rect(c_ocean, 185, 30, 310, 128, 255);
+        // 左侧暮色草地假海面连通域（面积 >> 80 px，应因 beach_seg == SEG_OTHER >= 0.25 被拒）
+        fill_gray_rect(c_ocean, 30, 55, 95, 115, 255);
+        const auto cseg = make_synthetic_coastal_seg(c_ocean, c_pier);
+
+        petit::Image b_cls(320, 192, 1, petit::kBeachSegOther);
+        // beach_seg 在夕阳反光海面上误判为 BEACH_SAND / SHALLOW_SHOAL（SEG_OTHER == 0% < 0.25）
+        fill_gray_rect(b_cls, 185, 32, 250, 136, petit::kBeachSegBeachSand);
+        fill_gray_rect(b_cls, 250, 32, 310, 136, petit::kBeachSegShallowShoal);
+        // 左侧暮色假海区域 beach_seg 正确输出 SEG_OTHER（100% >= 0.25）
+        const auto bseg = make_synthetic_beach_seg(b_cls);
+
+        const petit::CoastalSceneSegment sc =
+            petit::build_coastal_scene_from_onnx_seg(sunset.view(), cseg, &mapper, &bseg);
+        EXPECT_TRUE(sc.used_beach_seg_onnx);
+        // 右侧夕阳海面被强力拉回深海，并从 sand/shoal 彻底擦除！
+        EXPECT_TRUE(count_nonzero_in_rect(sc.raw_deep_mask_small.view(), 190, 35, 305, 122) >= 8000);
+        EXPECT_EQ(count_nonzero_in_rect(sc.beach_sand_mask_small.view(), 190, 35, 305, 122), 0);
+        EXPECT_EQ(count_nonzero_in_rect(sc.beach_shoal_mask_small.view(), 190, 35, 305, 122), 0);
+        // 左侧暮色草地假海被双模互证拒绝（0 像素）！
+        EXPECT_EQ(count_nonzero_in_rect(sc.ocean.mask_small.view(), 30, 55, 95, 115), 0);
+    }
+
+    // ---- Step 4a: t0263s 型满屏阳光海葵浅滩补强（coastal_seg 0% -> used_tidal_branch=true） ----
+    {
+        const petit::Image shoal_frame = make_anemone_shoal_frame_1280x720();
+        petit::Image empty_m(320, 180, 1, 0);
+        const auto cseg_zero = make_synthetic_coastal_seg(empty_m, empty_m);
+
+        petit::Image b_cls(320, 192, 1, petit::kBeachSegOther);
+        // 60%+ 浅滩区域（有效区内 SEG_OTHER < 0.70 且无真绿草）
+        fill_gray_rect(b_cls, 20, 34, 300, 170, petit::kBeachSegShallowShoal);
+        const auto bseg = make_synthetic_beach_seg(b_cls);
+
+        const petit::CoastalSceneSegment sc =
+            petit::build_coastal_scene_from_onnx_seg(shoal_frame.view(), cseg_zero, &mapper, &bseg);
+        EXPECT_TRUE(sc.used_beach_seg_onnx);
+        EXPECT_TRUE(sc.ocean.used_tidal_branch);
+        EXPECT_TRUE(sc.used_tidal_fallback);
+        EXPECT_TRUE(sc.raw_deep_ocean_ratio < 0.01);
+        EXPECT_TRUE(sc.ocean.ocean_ratio >= 0.50);
+        EXPECT_TRUE(sc.ocean.mode == petit::OceanLightingMode::DeepOcean);
+    }
+
+    // ---- Step 4b: heal_beach_seg_mask 暮色沙滩空洞修复 + 排斥草/深海/暗影/白浪/码头/人物 + <600px 门限 ----
+    {
+        constexpr int kW = 320;
+        constexpr int kH = 192;
+        petit::Image bgr(kW, kH, petit::PixelFormat::BGR24, 0);
+        bgr.fill_bgr(145, 132, 134); // 暮色紫灰沙滩基色
+        // 紧邻空洞区域：稍微偏暗的同类紫灰沙滩（|ΔL|<52, |Δa|<18, |Δb|<32）
+        bgr.fill_rect_bgr({95, 65, 35, 35}, 122, 110, 114);
+        // 各类排斥区（紧贴种子边缘，绝不可被填补）
+        bgr.fill_rect_bgr({50, 65, 25, 35}, 40, 165, 55);   // 真绿草
+        bgr.fill_rect_bgr({190, 65, 25, 35}, 210, 120, 18); // 深蓝海
+        bgr.fill_rect_bgr({75, 125, 30, 20}, 18, 18, 18);   // 暗影
+        bgr.fill_rect_bgr({115, 125, 30, 20}, 236, 236, 236); // 高亮白浪
+
+        petit::Image valid(kW, kH, 1, 255);
+        petit::Image excl(kW, kH, 1, 0);
+        fill_gray_rect(excl, 155, 125, 185, 145, 255); // 木码头排斥区
+
+        // 构造种子 >= 600 px（环绕中心空洞与角色区）
+        petit::Image seed(kW, kH, 1, 0);
+        fill_gray_rect(seed, 75, 50, 190, 125, 255);
+        fill_gray_rect(seed, 95, 65, 130, 100, 0);   // 挖出暮色沙滩空洞
+        fill_gray_rect(seed, 148, 99, 172, 123, 0);  // 挖出角色剪影区 (160, 111)
+        EXPECT_TRUE(petit::count_nonzero(seed.view()) >= 600);
+
+        const petit::Image healed =
+            petit::heal_beach_seg_mask(bgr.view(), seed.view(), valid.view(), excl.view(), false);
+        // 暮色沙滩空洞成功填补
+        EXPECT_TRUE(count_nonzero_in_rect(healed.view(), 98, 68, 127, 97) >= 600);
+        // 排斥项全部严格 0 误填：绿草、深蓝海、暗影、白浪、木码头、角色剪影中心
+        EXPECT_EQ(count_nonzero_in_rect(healed.view(), 50, 65, 75, 100), 0);
+        EXPECT_EQ(count_nonzero_in_rect(healed.view(), 190, 65, 215, 100), 0);
+        EXPECT_EQ(count_nonzero_in_rect(healed.view(), 75, 125, 105, 145), 0);
+        EXPECT_EQ(count_nonzero_in_rect(healed.view(), 115, 125, 145, 145), 0);
+        EXPECT_EQ(count_nonzero_in_rect(healed.view(), 155, 125, 185, 145), 0);
+        EXPECT_EQ(healed.row(111)[160], 0);
+
+        // seed < 600 px 时严禁触发空洞修复
+        petit::Image small_seed(kW, kH, 1, 0);
+        fill_gray_rect(small_seed, 75, 65, 95, 85, 255); // 400 px < 600
+        const petit::Image not_healed =
+            petit::heal_beach_seg_mask(bgr.view(), small_seed.view(), valid.view(), excl.view(), false);
+        EXPECT_EQ(petit::count_nonzero(not_healed.view()), 400);
+    }
+}

@@ -458,6 +458,16 @@ bool should_accept_tidal_bypass_ocean_turn(bool avoid_pier,
 
 namespace {
 
+// 仅在启用 ONNX 且 coastal_seg 与 beach_seg 均就绪时透传 beach_seg（开阔深海由快路零开销跳过）。
+const BeachSegmenterAI* resolve_patrol_beach_seg(const TaskContext& ctx,
+                                                 const CoastalSegmenterAI* seg_ai,
+                                                 bool allow_onnx = true) noexcept {
+    if (!allow_onnx || seg_ai == nullptr || ctx.coastal_ai == nullptr || !ctx.coastal_ai->beach_seg.ready()) {
+        return nullptr;
+    }
+    return &ctx.coastal_ai->beach_seg;
+}
+
 // 与 VirtualJoystick::push 无障碍单指短步 swipe(260ms) 对齐。
 constexpr double kAccessibilityPushDtS = 0.26;
 
@@ -2313,7 +2323,7 @@ GuardWalkStatus walk_coastal_guarded(TaskContext& ctx,
         Image motion_water_mask;
         if (stop_on_ocean || stop_on_front_ocean || stop_on_shore_lane || stop_if_ocean_lost ||
             stop_on_pier || stop_on_inland_terrain) {
-            const CoastalSceneSegment scene = segment_coastal_scene(fv, seg_ai, ctx.mapper);
+            const CoastalSceneSegment scene = segment_coastal_scene(fv, seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
             const OceanSegmentResult& oc = scene.ocean;
             motion_water_mask = oc.mask_small.clone();
             const Image& pier_mask = scene.pier_mask_small;
@@ -2600,7 +2610,7 @@ bool scan_360_in_place(TaskContext& ctx,
             ctx.clock->sleep_s(0.06);
             if (auto pre = ctx.frames->capture(); pre.ok() && !pre.value.empty()) {
                 const ImageView pfv = pre.value.view();
-                const CoastalSceneSegment psc = segment_coastal_scene(pfv, seg_ai, ctx.mapper);
+                const CoastalSceneSegment psc = segment_coastal_scene(pfv, seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
                 const OceanSegmentResult& poc = psc.ocean;
                 const ImageView p_deep_v =
                     psc.raw_deep_mask_small.empty() ? poc.mask_small.view() : psc.raw_deep_mask_small.view();
@@ -2660,7 +2670,7 @@ bool scan_360_in_place(TaskContext& ctx,
                 return false;
             }
             const ImageView fv = cap.value.view();
-            const CoastalSceneSegment sc = segment_coastal_scene(fv, seg_ai, ctx.mapper);
+            const CoastalSceneSegment sc = segment_coastal_scene(fv, seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
             const OceanSegmentResult& oc = sc.ocean;
             const ImageView step_deep_v =
                 sc.raw_deep_mask_small.empty() ? oc.mask_small.view() : sc.raw_deep_mask_small.view();
@@ -2801,7 +2811,7 @@ bool scan_360_in_place(TaskContext& ctx,
             const double walk_deadline = ctx.clock->now_s() + total_lim;
             double prev_grass = 1.0;
             if (auto pre_w = ctx.frames->capture(); pre_w.ok() && !pre_w.value.empty()) {
-                prev_grass = segment_coastal_scene(pre_w.value.view(), seg_ai, ctx.mapper).inland_grass_ratio;
+                prev_grass = segment_coastal_scene(pre_w.value.view(), seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false).inland_grass_ratio;
             }
             int tree_dodges = 0;
             double dodge_side_sign = (locked_horizon_cx < 0.5) ? -1.0 : 1.0;
@@ -2853,7 +2863,7 @@ bool scan_360_in_place(TaskContext& ctx,
                 if (!chk.ok() || chk.value.empty()) {
                     return false;
                 }
-                const CoastalSceneSegment chk_sc = segment_coastal_scene(chk.value.view(), seg_ai, ctx.mapper);
+                const CoastalSceneSegment chk_sc = segment_coastal_scene(chk.value.view(), seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
                 if (chk_sc.raw_deep_ocean_ratio >= deep_confirm_min ||
                     chk_sc.ocean.ocean_ratio >= std::max(deep_confirm_min, 0.035)) {
                     break;
@@ -2885,7 +2895,7 @@ bool scan_360_in_place(TaskContext& ctx,
             return false;
         }
         const ImageView pfv = post.value.view();
-        const CoastalSceneSegment post_sc = segment_coastal_scene(pfv, seg_ai, ctx.mapper);
+        const CoastalSceneSegment post_sc = segment_coastal_scene(pfv, seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
         const OceanSegmentResult& post_oc = post_sc.ocean;
         const ImageView deep_v =
             post_sc.raw_deep_mask_small.empty() ? post_oc.mask_small.view() : post_sc.raw_deep_mask_small.view();
@@ -2932,7 +2942,7 @@ bool scan_360_in_place(TaskContext& ctx,
     }
     if (auto post = ctx.frames->capture(); post.ok() && !post.value.empty()) {
         const ImageView pfv = post.value.view();
-        const CoastalSceneSegment post_sc = segment_coastal_scene(pfv, seg_ai, ctx.mapper);
+        const CoastalSceneSegment post_sc = segment_coastal_scene(pfv, seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
         const OceanSegmentResult& post_oc = post_sc.ocean;
         const Image post_ext = extend_ocean_with_surf(pfv, post_oc.mask_small.view(), post_sc.pier_mask_small.view());
         const double post_r = compute_ocean_scan_ratio(pfv, post_ext.view(), 0.0, false);
@@ -3056,7 +3066,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
                 return false;
             }
             const ImageView bv = cap_b.value.view();
-            const CoastalSceneSegment sc_b = segment_coastal_scene(bv, seg_ai, ctx.mapper);
+            const CoastalSceneSegment sc_b = segment_coastal_scene(bv, seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
             const PierObstacleState pst_b = analyze_pier_obstacle(sc_b.pier_mask_small.view());
             if (pst_b.near_feet_px < 4000 && pst_b.under_feet_px < 2500) {
                 break;
@@ -3144,7 +3154,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
         const double now_t = ctx.clock->now_s();
         const double dt = std::clamp(now_t - prev_t, 0.0, 0.5);
 
-        const CoastalSceneSegment sc = segment_coastal_scene(fv, seg_ai, ctx.mapper);
+        const CoastalSceneSegment sc = segment_coastal_scene(fv, seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
         const OceanSegmentResult& oc = sc.ocean;
         const PierObstacleState p_st = analyze_pier_obstacle(sc.pier_mask_small.view());
 
@@ -3315,7 +3325,7 @@ bool bypass_pier_obstacle(TaskContext& ctx,
         }
         const ImageView fv = cur_frame.view();
         const double now_t = ctx.clock->now_s();
-        const CoastalSceneSegment sc = segment_coastal_scene(fv, seg_ai, ctx.mapper);
+        const CoastalSceneSegment sc = segment_coastal_scene(fv, seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
         const OceanSegmentResult& oc = sc.ocean;
         const Image& pm = sc.pier_mask_small;
         const PierObstacleState p_st = analyze_pier_obstacle(pm.view());
@@ -3745,7 +3755,7 @@ bool return_seaward_after_bypass(TaskContext& ctx,
         auto cap = ctx.frames->capture();
         if (!cap.ok()) break;
         const ImageView fv = cap.value.view();
-        const CoastalSceneSegment sc = segment_coastal_scene(fv, seg_ai, ctx.mapper);
+        const CoastalSceneSegment sc = segment_coastal_scene(fv, seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
         if (stop_on_pier) {
             const PierObstacleState pst = analyze_pier_obstacle(sc.pier_mask_small.view());
             if (is_pier_guarded_walk_blocked(pst) || is_pier_in_side_front(pst) || pst.ahead_px >= 4000) {
@@ -3912,7 +3922,7 @@ int try_inland_bypass_with_recovery(TaskContext& ctx,
     // 入口预检：若进入前已触及内陆草地/雪地边界，严禁继续向内陆盲推，直接带码头保护向海回拉返回。
     if (auto pre_cap = ctx.frames->capture(); pre_cap.ok() && !pre_cap.value.empty()) {
         const ImageView pfv = pre_cap.value.view();
-        const CoastalSceneSegment psc = segment_coastal_scene(pfv, seg_ai, ctx.mapper);
+        const CoastalSceneSegment psc = segment_coastal_scene(pfv, seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
         if (detail::should_abort_inland_bypass_for_terrain(pfv, psc, psc.ocean.ocean_ratio, blind_bridge_mode)) {
             detail::emit_warn(ctx, "当前已逼近内陆草地/雪地边界，中止深内陆绕行并向海侧回拉……");
             (void)return_seaward_after_bypass(ctx, stick, nav, side, desired_offset_px, 1.4, seg_ai, 0.0, avoid_pier);
@@ -3976,7 +3986,7 @@ int try_inland_bypass_with_recovery(TaskContext& ctx,
         if (avoid_pier && !hit_inland_terrain && !ctx.should_stop()) {
             // 若中止瞬间已经贴近或踏上木码头/甲板，严禁再向海侧回推把角色送进甲板深处，改沿后内陆下坡撤离。
             if (auto ab_cap = ctx.frames->capture(); ab_cap.ok() && !ab_cap.value.empty()) {
-                const CoastalSceneSegment ab_sc = segment_coastal_scene(ab_cap.value.view(), seg_ai, ctx.mapper);
+                const CoastalSceneSegment ab_sc = segment_coastal_scene(ab_cap.value.view(), seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
                 const PierObstacleState ab_pst = analyze_pier_obstacle(ab_sc.pier_mask_small.view());
                 if (is_pier_guarded_walk_blocked(ab_pst) || is_pier_in_side_front(ab_pst)) {
                     step_off_pier_if_needed(ab_pst);
@@ -4000,7 +4010,7 @@ int try_inland_bypass_with_recovery(TaskContext& ctx,
             }
             if (!ctx.should_stop()) {
                 if (auto post_cap = ctx.frames->capture(); post_cap.ok() && !post_cap.value.empty()) {
-                    const CoastalSceneSegment post_sc = segment_coastal_scene(post_cap.value.view(), seg_ai, ctx.mapper);
+                    const CoastalSceneSegment post_sc = segment_coastal_scene(post_cap.value.view(), seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
                     if (post_sc.ocean.ocean_ratio < 0.04) {
                         (void)return_seaward_after_bypass(ctx, stick, nav, side, desired_offset_px, 1.4, seg_ai, 0.0,
                                                           avoid_pier);
@@ -4103,7 +4113,7 @@ int try_inland_bypass_with_recovery(TaskContext& ctx,
             auto check_fwd_pier_blocked = [&]() -> int {
                 auto fc = ctx.frames->capture();
                 if (!fc.ok() || fc.value.empty()) return -1;
-                const CoastalSceneSegment fsc = segment_coastal_scene(fc.value.view(), seg_ai, ctx.mapper);
+                const CoastalSceneSegment fsc = segment_coastal_scene(fc.value.view(), seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
                 const PierObstacleState fpst = analyze_pier_obstacle(fsc.pier_mask_small.view());
                 return pier_blocks_fwd_leg(fpst) ? 1 : 0;
             };
@@ -4160,7 +4170,7 @@ int try_inland_bypass_with_recovery(TaskContext& ctx,
             // 保留当前内陆偏转角（跳过 unwind_yaw 与 return_seaward_after_bypass）直接交回巡海。
             if (auto oc_cap = ctx.frames->capture(); oc_cap.ok() && !oc_cap.value.empty()) {
                 const ImageView oc_fv = oc_cap.value.view();
-                const CoastalSceneSegment sc_oc = segment_coastal_scene(oc_fv, seg_ai, ctx.mapper);
+                const CoastalSceneSegment sc_oc = segment_coastal_scene(oc_fv, seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
                 Image oc_steer = extend_ocean_with_surf(
                     oc_fv, sc_oc.ocean.mask_small.view(), sc_oc.pier_mask_small.view());
                 if (oc_steer.empty()) {
@@ -4186,7 +4196,7 @@ int try_inland_bypass_with_recovery(TaskContext& ctx,
                 if (!pre_chk.ok() || pre_chk.value.empty()) {
                     return 0;
                 }
-                const CoastalSceneSegment sc_pre = segment_coastal_scene(pre_chk.value.view(), seg_ai, ctx.mapper);
+                const CoastalSceneSegment sc_pre = segment_coastal_scene(pre_chk.value.view(), seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
                 const PierObstacleState pst_pre = analyze_pier_obstacle(sc_pre.pier_mask_small.view());
                 if (!is_pier_clear_for_inland_bypass_success(pst_pre)) {
                     if (is_pier_guarded_walk_blocked(pst_pre)) {
@@ -4210,7 +4220,7 @@ int try_inland_bypass_with_recovery(TaskContext& ctx,
             bool need_seaward = (idx >= 1) || blind_bridge_mode || pre_off_lane_inland;
             if (!need_seaward && !avoid_pier) {
                 if (auto chk = ctx.frames->capture(); chk.ok()) {
-                    const CoastalSceneSegment sc_chk = segment_coastal_scene(chk.value.view(), seg_ai, ctx.mapper);
+                    const CoastalSceneSegment sc_chk = segment_coastal_scene(chk.value.view(), seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
                     const auto ca_chk = analyze_coastline(sc_chk.ocean.mask_small.view(), side, desired_offset_px);
                     const bool off_lane_inland =
                         ca_chk.ocean_ratio < 0.14 || !ca_chk.steer_err_x_720.has_value() ||
@@ -4232,7 +4242,7 @@ int try_inland_bypass_with_recovery(TaskContext& ctx,
                 if (!post_chk.ok() || post_chk.value.empty()) {
                     return 0;
                 }
-                const CoastalSceneSegment sc_post = segment_coastal_scene(post_chk.value.view(), seg_ai, ctx.mapper);
+                const CoastalSceneSegment sc_post = segment_coastal_scene(post_chk.value.view(), seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
                 const PierObstacleState pst_post = analyze_pier_obstacle(sc_post.pier_mask_small.view());
                 if (!is_pier_clear_for_inland_bypass_success(pst_post)) {
                     step_off_pier_if_needed(pst_post);
@@ -4706,7 +4716,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         unknown_side_scan_fails = 0;
         side = OceanSide::None;
         if (auto post_cap = ctx.frames->capture(); post_cap.ok() && !post_cap.value.empty()) {
-            const auto post_sc = segment_coastal_scene(post_cap.value.view(), seg_ai, ctx.mapper, cfg.use_onnx);
+            const auto post_sc = segment_coastal_scene(post_cap.value.view(), seg_ai, ctx.mapper, cfg.use_onnx, resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
             const ImageView deep_v =
                 post_sc.raw_deep_mask_small.empty() ? post_sc.ocean.mask_small.view() : post_sc.raw_deep_mask_small.view();
             const OceanSide post_side = detect_ocean_side(deep_v);
@@ -4771,7 +4781,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     }
                     const ImageView ffv = fc.value.view();
                     const CoastalSceneSegment sc_s =
-                        segment_coastal_scene(ffv, seg_ai, ctx.mapper, cfg.use_onnx);
+                        segment_coastal_scene(ffv, seg_ai, ctx.mapper, cfg.use_onnx, resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
                     Image s_surf;
                     if (sc_s.ocean.ocean_ratio >= 0.02) {
                         s_surf = extend_ocean_with_surf(
@@ -4931,7 +4941,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 if (iter > 0) {
                     if (auto c = ctx.frames->capture(); c.ok()) {
                         const ImageView cfv = c.value.view();
-                        const CoastalSceneSegment sc_t = segment_coastal_scene(cfv, seg_ai, ctx.mapper, cfg.use_onnx);
+                        const CoastalSceneSegment sc_t = segment_coastal_scene(cfv, seg_ai, ctx.mapper, cfg.use_onnx, resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
                         const OceanSegmentResult& oc = sc_t.ocean;
                         const Image surf_oc = (oc.ocean_ratio >= 0.02)
                             ? extend_ocean_with_surf(cfv, oc.mask_small.view(), sc_t.pier_mask_small.view())
@@ -5093,7 +5103,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         if (!ctx.should_stop()) {
             (void)lock_top_down_pitch(ctx, stick, 2);
             if (auto vc = ctx.frames->capture(); vc.ok()) {
-                const CoastalSceneSegment vs = segment_coastal_scene(vc.value.view(), seg_ai, ctx.mapper, cfg.use_onnx);
+                const CoastalSceneSegment vs = segment_coastal_scene(vc.value.view(), seg_ai, ctx.mapper, cfg.use_onnx, resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
                 Image turn_steer_mask;
                 if (vs.ocean.ocean_ratio >= 0.03) {
                     turn_steer_mask =
@@ -5201,7 +5211,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 if (!fc.ok() || fc.value.empty()) return sn;
                 sn.valid = true;
                 const ImageView ffv = fc.value.view();
-                const CoastalSceneSegment fsc = segment_coastal_scene(ffv, seg_ai, ctx.mapper, cfg.use_onnx);
+                const CoastalSceneSegment fsc = segment_coastal_scene(ffv, seg_ai, ctx.mapper, cfg.use_onnx, resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
                 sn.grass_ratio = fsc.inland_grass_ratio;
                 if (fsc.ocean.ocean_ratio >= 0.025 || fsc.raw_deep_ocean_ratio >= 0.018 || fsc.on_tidal_flat) {
                     sn.still_sees_ocean = true;
@@ -5805,7 +5815,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             continue;
         }
 
-        const CoastalSceneSegment scene = segment_coastal_scene(fv, seg_ai, ctx.mapper, cfg.use_onnx);
+        const CoastalSceneSegment scene = segment_coastal_scene(fv, seg_ai, ctx.mapper, cfg.use_onnx, resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
         if (!logged_seg_source) {
             logged_seg_source = true;
             detail::emit_info(ctx, std::string("海岸分割后端：coastal_seg=") +
@@ -5897,7 +5907,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 if (ran_auto_nav && !ctx.should_stop() && ctx.clock->now_s() < deadline) {
                     if (auto post_cap = ctx.frames->capture(); post_cap.ok() && !post_cap.value.empty()) {
                         startup_ocean_ratio =
-                            segment_coastal_scene(post_cap.value.view(), seg_ai, ctx.mapper).ocean.ocean_ratio;
+                            segment_coastal_scene(post_cap.value.view(), seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false).ocean.ocean_ratio;
                     }
                 }
             }
@@ -6033,7 +6043,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                             if (auto pc = ctx.frames->capture(); pc.ok() && !pc.value.empty()) {
                                 const ImageView pfv = pc.value.view();
                                 const CoastalSceneSegment psc =
-                                    segment_coastal_scene(pfv, seg_ai, ctx.mapper, cfg.use_onnx);
+                                    segment_coastal_scene(pfv, seg_ai, ctx.mapper, cfg.use_onnx, resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
                                 const ImageView p_deep = psc.raw_deep_mask_small.empty()
                                                              ? psc.ocean.mask_small.view()
                                                              : psc.raw_deep_mask_small.view();
@@ -6342,7 +6352,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     int shared_scene_h = 0;
                     auto get_scene_for = [&](const ImageView& rf) -> const CoastalSceneSegment& {
                         if (rf.data() != shared_scene_ptr || rf.width() != shared_scene_w || rf.height() != shared_scene_h) {
-                            shared_scene = segment_coastal_scene(rf, seg_ai, ctx.mapper);
+                            shared_scene = segment_coastal_scene(rf, seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
                             shared_scene_ptr = rf.data();
                             shared_scene_w = rf.width();
                             shared_scene_h = rf.height();
@@ -6478,7 +6488,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     auto refresh_cached_scene = [&]() {
                         if (ctx.frames && !ctx.should_stop()) {
                             if (auto sc_cap = ctx.frames->capture(); sc_cap.ok() && !sc_cap.value.empty()) {
-                                cached_scene = segment_coastal_scene(sc_cap.value.view(), seg_ai, ctx.mapper);
+                                cached_scene = segment_coastal_scene(sc_cap.value.view(), seg_ai, ctx.mapper, true, resolve_patrol_beach_seg(ctx, seg_ai, true), false);
                             }
                         }
                     };
@@ -6804,7 +6814,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     post_pier_return_until = ctx.clock->now_s() + 14.0;
                     if (auto post_cap = ctx.frames->capture(); post_cap.ok()) {
                         const CoastalSceneSegment post_sc =
-                            segment_coastal_scene(post_cap.value.view(), seg_ai, ctx.mapper, cfg.use_onnx);
+                            segment_coastal_scene(post_cap.value.view(), seg_ai, ctx.mapper, cfg.use_onnx, resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
                         if (post_sc.raw_deep_ocean_ratio < 0.05) {
                             return_seaward_after_bypass(ctx, stick, nav, side, coast_track_offset, 2.4, seg_ai, 0.0,
                                                         /*stop_on_pier=*/true);
@@ -6832,7 +6842,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 if (!already_at_inland_edge) {
                     if (auto edge_cap = ctx.frames->capture(); edge_cap.ok() && !edge_cap.value.empty()) {
                         const CoastalSceneSegment edge_sc =
-                            segment_coastal_scene(edge_cap.value.view(), seg_ai, ctx.mapper, cfg.use_onnx);
+                            segment_coastal_scene(edge_cap.value.view(), seg_ai, ctx.mapper, cfg.use_onnx, resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
                         already_at_inland_edge = detail::should_abort_inland_bypass_for_terrain(
                             edge_cap.value.view(), edge_sc, edge_sc.ocean.ocean_ratio, /*blind_bridge_mode=*/true);
                     }
@@ -6843,7 +6853,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     auto pre_tcap = ctx.frames->capture();
                     if (!pre_tcap.ok() || pre_tcap.value.empty()) return;
                     const CoastalSceneSegment pre_tsc =
-                        segment_coastal_scene(pre_tcap.value.view(), seg_ai, ctx.mapper, cfg.use_onnx);
+                        segment_coastal_scene(pre_tcap.value.view(), seg_ai, ctx.mapper, cfg.use_onnx, resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
                     const PierObstacleState pre_tpst = analyze_pier_obstacle(pre_tsc.pier_mask_small.view());
                     if (!is_pier_close_before_uturn(pre_tpst)) return;
 
@@ -6889,7 +6899,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     auto post_tcap = ctx.frames->capture();
                     if (!post_tcap.ok() || post_tcap.value.empty()) return;
                     const CoastalSceneSegment post_tsc =
-                        segment_coastal_scene(post_tcap.value.view(), seg_ai, ctx.mapper, cfg.use_onnx);
+                        segment_coastal_scene(post_tcap.value.view(), seg_ai, ctx.mapper, cfg.use_onnx, resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
                     const PierObstacleState post_tpst = analyze_pier_obstacle(post_tsc.pier_mask_small.view());
                     const int post_eff_feet_px = std::max(post_tpst.near_feet_px, post_tpst.under_feet_px);
                     if (!post_tpst.in_no_go_zone && post_tpst.ahead_px < 12000 &&
@@ -6944,7 +6954,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     post_pier_return_until = ctx.clock->now_s() + 14.0;
                     if (auto post_cap = ctx.frames->capture(); post_cap.ok()) {
                         const CoastalSceneSegment post_sc =
-                            segment_coastal_scene(post_cap.value.view(), seg_ai, ctx.mapper, cfg.use_onnx);
+                            segment_coastal_scene(post_cap.value.view(), seg_ai, ctx.mapper, cfg.use_onnx, resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
                         if (post_sc.raw_deep_ocean_ratio < 0.05) {
                             return_seaward_after_bypass(ctx, stick, nav, side, coast_track_offset, 2.4, seg_ai, 0.0,
                                                         /*stop_on_pier=*/true);
@@ -7383,7 +7393,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         post_turn_cap.ok() && !post_turn_cap.value.empty()) {
                         const ImageView pfv = post_turn_cap.value.view();
                         const CoastalSceneSegment post_turn_sc =
-                            segment_coastal_scene(pfv, seg_ai, ctx.mapper, cfg.use_onnx);
+                            segment_coastal_scene(pfv, seg_ai, ctx.mapper, cfg.use_onnx, resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
                         Image post_surf;
                         if (post_turn_sc.ocean.ocean_ratio >= 0.025) {
                             post_surf = extend_ocean_with_surf(
@@ -7441,7 +7451,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                             if (auto rc = ctx.frames->capture(); rc.ok() && !rc.value.empty()) {
                                 const ImageView rfv = rc.value.view();
                                 const CoastalSceneSegment rsc =
-                                    segment_coastal_scene(rfv, seg_ai, ctx.mapper, cfg.use_onnx);
+                                    segment_coastal_scene(rfv, seg_ai, ctx.mapper, cfg.use_onnx, resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
                                 const ImageView r_deep = rsc.raw_deep_mask_small.empty()
                                                              ? rsc.ocean.mask_small.view()
                                                              : rsc.raw_deep_mask_small.view();
@@ -8921,7 +8931,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     post_pier_return_until = ctx.clock->now_s() + 14.0;
                     if (auto post_cap = ctx.frames->capture(); post_cap.ok()) {
                         const CoastalSceneSegment post_sc =
-                            segment_coastal_scene(post_cap.value.view(), seg_ai, ctx.mapper, cfg.use_onnx);
+                            segment_coastal_scene(post_cap.value.view(), seg_ai, ctx.mapper, cfg.use_onnx, resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
                         if (post_sc.raw_deep_ocean_ratio < 0.05) {
                             return_seaward_after_bypass(ctx, stick, nav, side, coast_track_offset, 2.4, seg_ai, 0.0,
                                                         /*stop_on_pier=*/true);

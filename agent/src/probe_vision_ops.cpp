@@ -251,6 +251,8 @@ ProbeResponse handle_inspect_water_vision(const JsonValue& req,
     }
     const CoastalSegmenterAI* seg_ai =
         (use_onnx && coastal_ai.segmenter.ready()) ? &coastal_ai.segmenter : nullptr;
+    const BeachSegmenterAI* beach_seg_ai =
+        (use_onnx && coastal_ai.beach_seg.ready()) ? &coastal_ai.beach_seg : nullptr;
     const FishDetectorOnnx* fish_ai =
         (use_onnx && coastal_ai.fish.ready()) ? &coastal_ai.fish : nullptr;
     bool coastal_ai_applied = false;
@@ -262,7 +264,8 @@ ProbeResponse handle_inspect_water_vision(const JsonValue& req,
 
     JsonValue beach_arr = JsonValue::array();
     if (mode == "both" || mode == "ocean") {
-        const CoastalSceneSegment scene = segment_coastal_scene(bgr.view(), seg_ai, &mapper);
+        const CoastalSceneSegment scene =
+            segment_coastal_scene(bgr.view(), seg_ai, &mapper, use_onnx, beach_seg_ai, /*force_beach_seg=*/include_beach);
         const OceanSegmentResult& oc = scene.ocean;
         const PierObstacleState pier = analyze_pier_obstacle(scene.pier_mask_small.view());
         const OceanSide side = detect_ocean_side(oc.mask_small.view());
@@ -502,10 +505,13 @@ ProbeResponse handle_detect_game_state(const JsonValue& req,
         coastal_ai.load_from_resolver_with_options(resolver, CoastalAiLoadOptions::from_env());
     const CoastalSegmenterAI* seg_ai =
         (ai_loaded && coastal_ai.segmenter.ready()) ? &coastal_ai.segmenter : nullptr;
+    const BeachSegmenterAI* beach_seg_ai =
+        (ai_loaded && coastal_ai.beach_seg.ready()) ? &coastal_ai.beach_seg : nullptr;
     const FishDetectorOnnx* fish_ai =
         (ai_loaded && coastal_ai.fish.ready()) ? &coastal_ai.fish : nullptr;
 
-    const CoastalSceneSegment scene = segment_coastal_scene(fv, seg_ai, &mapper);
+    const CoastalSceneSegment scene =
+        segment_coastal_scene(fv, seg_ai, &mapper, true, beach_seg_ai, /*force_beach_seg=*/false);
     const OceanSegmentResult& oc = scene.ocean;
     const OceanSide oside = detect_ocean_side(oc.mask_small.view());
     const int ofish = (oside != OceanSide::None)

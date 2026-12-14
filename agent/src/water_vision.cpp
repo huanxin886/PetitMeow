@@ -1673,11 +1673,573 @@ void populate_inland_surface_ratios(const ImageView& frame_bgr,
     }
 }
 
+// O(W*H) 可分离矩形膨胀（radius=12 等价 25x25 核），供浅滩拓扑桥接使用，避免移动端 625 次/像素暴力卷积。
+Image dilate_box_fast(const ImageView& mask, int radius) {
+    if (mask.empty() || mask.channels() != 1 || radius <= 0) {
+        return Image::from_view(mask);
+    }
+    const int w = mask.width();
+    const int h = mask.height();
+    Image tmp(w, h, 1, 0);
+    std::vector<int> prefix(static_cast<std::size_t>(std::max(w, h) + 1), 0);
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* src = mask.row(y);
+        std::uint8_t* dst = tmp.row(y);
+        prefix[0] = 0;
+        for (int x = 0; x < w; ++x) {
+            prefix[static_cast<std::size_t>(x + 1)] = prefix[static_cast<std::size_t>(x)] + (src[x] != 0 ? 1 : 0);
+        }
+        for (int x = 0; x < w; ++x) {
+            const int l = std::max(0, x - radius);
+            const int r = std::min(w, x + radius + 1);
+            dst[x] = (prefix[static_cast<std::size_t>(r)] - prefix[static_cast<std::size_t>(l)] > 0) ? 255 : 0;
+        }
+    }
+    Image out(w, h, 1, 0);
+    for (int x = 0; x < w; ++x) {
+        prefix[0] = 0;
+        for (int y = 0; y < h; ++y) {
+            prefix[static_cast<std::size_t>(y + 1)] = prefix[static_cast<std::size_t>(y)] + (tmp.row(y)[x] != 0 ? 1 : 0);
+        }
+        for (int y = 0; y < h; ++y) {
+            const int t = std::max(0, y - radius);
+            const int b = std::min(h, y + radius + 1);
+            out.row(y)[x] = (prefix[static_cast<std::size_t>(b)] - prefix[static_cast<std::size_t>(t)] > 0) ? 255 : 0;
+        }
+    }
+    return out;
+}
+
+bool is_beach_true_green_grass_pixel(int b, int g, int r, int h, int s, int v, bool night_star_grass) noexcept {
+    // 剔除偏青蓝浅水色，避免把真浅滩误伤为绿草；同时在夜星草内陆场景纳入夜青绿草地判定。
+    const bool is_cool_shallow = (h >= 72 && b >= r + 14);
+    const bool is_night_teal_turf =
+        (h >= 70 && h <= 98 && s >= 75 && v >= 45 && v <= 150 && (g - r) >= 16 && (b - r) >= 16);
+    if (night_star_grass && is_night_teal_turf) {
+        return true;
+    }
+    return !is_cool_shallow && h >= 34 && h <= 82 && s >= 55 && v >= 42 && g >= r + 8 && g >= b + 10;
+}
+
+void fuse_beach_seg_into_coastal_scene(const ImageView& frame_bgr,
+                                       const BeachSegResult& beach_res,
+                                       const CoordMapper* mapper,
+                                       CoastalSceneSegment& out) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 ||
+        beach_res.class_mask.empty() || beach_res.class_mask.channels() != 1) {
+        return;
+    }
+
+    constexpr int kBeachW = BeachSegmenterAI::kInputW;
+    constexpr int kBeachH = BeachSegmenterAI::kInputH;
+
+    Image beach_cls = (beach_res.class_mask.width() == kBeachW && beach_res.class_mask.height() == kBeachH)
+                          ? beach_res.class_mask.clone()
+                          : resize(beach_res.class_mask.view(), kBeachW, kBeachH, InterpMode::Nearest);
+    const Image bgr24 = to_bgr24(frame_bgr);
+    if (bgr24.empty()) {
+        return;
+    }
+    const Image bgr_b = (bgr24.width() == kBeachW && bgr24.height() == kBeachH)
+                            ? bgr24
+                            : resize(bgr24.view(), kBeachW, kBeachH, InterpMode::Area);
+    if (bgr_b.empty()) {
+        return;
+    }
+    const Image hsv_b = bgr_to_hsv(bgr_b.view());
+    const Image hud_valid_b = build_hud_valid_mask_small(kBeachW, kBeachH, /*bazaar_layout=*/false, mapper);
+    const Image hud_valid_180 = build_hud_valid_mask_small(kWorkW, kWorkH, /*bazaar_layout=*/false, mapper);
+    const int total_valid_180 = std::max(1, count_nonzero(hud_valid_180.view()));
+
+    const Image pier_b = (!out.pier_mask_small.empty() && out.pier_mask_small.channels() == 1)
+                             ? resize(out.pier_mask_small.view(), kBeachW, kBeachH, InterpMode::Nearest)
+                             : Image(kBeachW, kBeachH, 1, 0);
+    const Image coastal_ocean_b = (!out.raw_deep_mask_small.empty() && out.raw_deep_mask_small.channels() == 1)
+                                      ? resize(out.raw_deep_mask_small.view(), kBeachW, kBeachH, InterpMode::Nearest)
+                                      : Image(kBeachW, kBeachH, 1, 0);
+    // 已由连通青绿/海葵浅滩检测器确认为水域的像素，在 Step 2a 保护为浅滩（防止阳光黄绿海葵浅滩被误当内陆草坡擦除）；
+    // 隔干沙/隔岩石的真绿草坡（如 t0606s 左侧草坡）与纯内陆草坪绝不在 tidal_b 中，仍被 Step 2a 硬擦除。
+    const Image tidal_b = (!out.tidal_mask_small.empty() && out.tidal_mask_small.channels() == 1)
+                              ? resize(out.tidal_mask_small.view(), kBeachW, kBeachH, InterpMode::Nearest)
+                              : Image(kBeachW, kBeachH, 1, 0);
+
+    bool night_star_grass = false;
+    {
+        const Image small_180 = downsample_work(frame_bgr);
+        if (!small_180.empty()) {
+            const Image hsv_180 = bgr_to_hsv(small_180.view());
+            night_star_grass = is_night_star_grass_inland(
+                small_180.view(), hsv_180.view(), hud_valid_180.view(),
+                out.raw_deep_mask_small.view(), out.pier_mask_small.view(), out.raw_deep_ocean_ratio);
+        }
+    }
+
+    // Step 1：木码头硬擦除 + HUD/左右底摇杆盲区擦除（beach_seg 无木码头类别，必须由 coastal_seg 裁决）。
+    for (int y = 0; y < kBeachH; ++y) {
+        const std::uint8_t* vr = hud_valid_b.row(y);
+        const std::uint8_t* pr = pier_b.row(y);
+        std::uint8_t* cr = beach_cls.row(y);
+        for (int x = 0; x < kBeachW; ++x) {
+            if (vr[x] == 0 || pr[x] != 0) {
+                cr[x] = kBeachSegOther;
+            }
+        }
+    }
+
+    // Step 2a：320x192 逐像素屏蔽真绿草与夜星草上的 shallow_shoal / beach_sand（根治内陆草坡误报）。
+    // 若像素已落入与浅水连通的阳光海葵浅滩观测掩膜 tidal_b（且非夜星草内陆），仅对 beach_sand 保持草地擦除，
+    // 不误伤阳光海葵浅滩自身的黄绿海藻水体。
+    for (int y = 0; y < kBeachH; ++y) {
+        const std::uint8_t* vr = hud_valid_b.row(y);
+        const std::uint8_t* br = bgr_b.row(y);
+        const std::uint8_t* hr = hsv_b.row(y);
+        const std::uint8_t* tr = tidal_b.row(y);
+        std::uint8_t* cr = beach_cls.row(y);
+        for (int x = 0; x < kBeachW; ++x) {
+            if (vr[x] == 0) continue;
+            if (cr[x] != kBeachSegShallowShoal && cr[x] != kBeachSegBeachSand) continue;
+            if (cr[x] == kBeachSegShallowShoal && !night_star_grass && tr[x] != 0) {
+                continue;
+            }
+            const int b = br[x * 3 + 0];
+            const int g = br[x * 3 + 1];
+            const int r = br[x * 3 + 2];
+            const int h = hr[x * 3 + 0];
+            const int s = hr[x * 3 + 1];
+            const int v = hr[x * 3 + 2];
+            if (is_beach_true_green_grass_pixel(b, g, r, h, s, v, night_star_grass)) {
+                cr[x] = kBeachSegOther;
+            }
+        }
+    }
+
+    // Step 3：夕阳反光双模互证 — 保留 coastal_seg 中面积 >= 80 px 且满足：
+    //   (a) mean(beach_seg == SEG_OTHER) < 0.25（如夕阳反光海面 beach_seg 判为 sand/shoal，强力拉回深海），或
+    //   (b) mean(beach_seg == SEG_DEEP_OCEAN) >= 0.30（远景海平面被 beach_seg 归入 OTHER 但近海已确认为深海）；
+    // 暮色内陆草地假海面同时满足 OTHER >= 0.50 且 DEEP ≈ 0，100% 被拒绝。
+    Image coastal_ocean_masked(kBeachW, kBeachH, 1, 0);
+    for (int y = 0; y < kBeachH; ++y) {
+        const std::uint8_t* vr = hud_valid_b.row(y);
+        const std::uint8_t* pr = pier_b.row(y);
+        const std::uint8_t* orow = coastal_ocean_b.row(y);
+        std::uint8_t* dst = coastal_ocean_masked.row(y);
+        for (int x = 0; x < kBeachW; ++x) {
+            if (vr[x] != 0 && pr[x] == 0 && orow[x] != 0) {
+                dst[x] = 255;
+            }
+        }
+    }
+    const Image coastal_ocean_seg = filter_components_custom(
+        coastal_ocean_masked.view(), [&](const ComponentStat& st, const std::vector<int>& pts) {
+            if (st.area < 80) {
+                return false;
+            }
+            int other_cnt = 0;
+            int deep_cnt = 0;
+            for (int idx : pts) {
+                const std::uint8_t c = beach_cls.row(idx / kBeachW)[idx % kBeachW];
+                if (c == kBeachSegOther) {
+                    ++other_cnt;
+                } else if (c == kBeachSegDeepOcean) {
+                    ++deep_cnt;
+                }
+            }
+            const bool low_other = (static_cast<double>(other_cnt) < 0.25 * static_cast<double>(st.area));
+            const bool confirmed_deep = (static_cast<double>(deep_cnt) >= 0.30 * static_cast<double>(st.area));
+            return low_other || confirmed_deep;
+        });
+
+    Image deep_safe_b(kBeachW, kBeachH, 1, 0);
+    for (int y = 0; y < kBeachH; ++y) {
+        const std::uint8_t* vr = hud_valid_b.row(y);
+        const std::uint8_t* pr = pier_b.row(y);
+        const std::uint8_t* cor = coastal_ocean_seg.row(y);
+        std::uint8_t* cr = beach_cls.row(y);
+        std::uint8_t* dr = deep_safe_b.row(y);
+        for (int x = 0; x < kBeachW; ++x) {
+            if (vr[x] == 0 || pr[x] != 0) continue;
+            if (cor[x] != 0) {
+                dr[x] = 255;
+                // 从 sand/shoal 擦除被 coastal_ocean_seg 拉回的夕阳反光深海像素。
+                if (cr[x] == kBeachSegBeachSand || cr[x] == kBeachSegShallowShoal) {
+                    cr[x] = kBeachSegDeepOcean;
+                }
+            } else if (cr[x] == kBeachSegDeepOcean) {
+                dr[x] = 255;
+            }
+        }
+    }
+
+    // Step 2b：浅滩拓扑筛选 — 有深海锚点(>=180 px)时要求与 deep 的 25x25 膨胀桥接区相交；
+    // 无深海锚点(<180 px，如满屏阳光海葵浅滩)时强制校验 SEG_OTHER < 0.70 && inland_grass_ratio < 0.24。
+    const int deep_px = count_nonzero(deep_safe_b.view());
+    Image shoal_raw_b(kBeachW, kBeachH, 1, 0);
+    for (int y = 0; y < kBeachH; ++y) {
+        const std::uint8_t* cr = beach_cls.row(y);
+        std::uint8_t* sr = shoal_raw_b.row(y);
+        for (int x = 0; x < kBeachW; ++x) {
+            if (cr[x] == kBeachSegShallowShoal) {
+                sr[x] = 255;
+            }
+        }
+    }
+    Image shoal_cand_b = morph_open_binary(shoal_raw_b.view(), 5);
+    Image shoal_safe_b(kBeachW, kBeachH, 1, 0);
+    if (deep_px >= 180) {
+        const Image deep_bridge = dilate_box_fast(deep_safe_b.view(), 12); // 2*12+1 = 25x25
+        shoal_safe_b = filter_components_custom(
+            shoal_cand_b.view(), [&](const ComponentStat&, const std::vector<int>& pts) {
+                for (int idx : pts) {
+                    if (deep_bridge.row(idx / kBeachW)[idx % kBeachW] != 0) {
+                        return true;
+                    }
+                }
+                return false;
+            });
+    } else {
+        int valid_px = 0;
+        int other_px = 0;
+        for (int y = 0; y < kBeachH; ++y) {
+            const std::uint8_t* vr = hud_valid_b.row(y);
+            const std::uint8_t* cr = beach_cls.row(y);
+            for (int x = 0; x < kBeachW; ++x) {
+                if (vr[x] == 0) continue;
+                ++valid_px;
+                if (cr[x] == kBeachSegOther) {
+                    ++other_px;
+                }
+            }
+        }
+        const double other_valid_ratio =
+            (valid_px > 0) ? (static_cast<double>(other_px) / static_cast<double>(valid_px)) : 1.0;
+        if (other_valid_ratio < 0.70 && out.inland_grass_ratio < 0.24 && !night_star_grass) {
+            shoal_safe_b = std::move(shoal_cand_b);
+        }
+    }
+
+    // Step 4：净化后的沙滩种子执行 heal_beach_seg_mask，并将 shoal_safe + deep_safe 合并回 CoastalSceneSegment。
+    Image sand_seed_b(kBeachW, kBeachH, 1, 0);
+    Image heal_excl_b(kBeachW, kBeachH, 1, 0);
+    for (int y = 0; y < kBeachH; ++y) {
+        const std::uint8_t* cr = beach_cls.row(y);
+        const std::uint8_t* pr = pier_b.row(y);
+        const std::uint8_t* dr = deep_safe_b.row(y);
+        const std::uint8_t* sr = shoal_safe_b.row(y);
+        std::uint8_t* sandr = sand_seed_b.row(y);
+        std::uint8_t* exclr = heal_excl_b.row(y);
+        for (int x = 0; x < kBeachW; ++x) {
+            if (pr[x] != 0 || dr[x] != 0 || sr[x] != 0) {
+                exclr[x] = 255;
+            } else if (cr[x] == kBeachSegBeachSand) {
+                sandr[x] = 255;
+            }
+        }
+    }
+    const Image sand_healed_b = heal_beach_seg_mask(
+        bgr_b.view(), sand_seed_b.view(), hud_valid_b.view(), heal_excl_b.view(), night_star_grass);
+
+    Image deep_safe_180 = resize(deep_safe_b.view(), kWorkW, kWorkH, InterpMode::Nearest);
+    Image shoal_safe_180 = resize(shoal_safe_b.view(), kWorkW, kWorkH, InterpMode::Nearest);
+    Image sand_healed_180 = resize(sand_healed_b.view(), kWorkW, kWorkH, InterpMode::Nearest);
+    for (int y = 0; y < kWorkH; ++y) {
+        const std::uint8_t* vr = hud_valid_180.row(y);
+        const std::uint8_t* prow = (!out.pier_mask_small.empty() && out.pier_mask_small.width() == kWorkW &&
+                                    out.pier_mask_small.height() == kWorkH)
+                                       ? out.pier_mask_small.row(y)
+                                       : nullptr;
+        std::uint8_t* dr = deep_safe_180.row(y);
+        std::uint8_t* sr = shoal_safe_180.row(y);
+        std::uint8_t* sandr = sand_healed_180.row(y);
+        for (int x = 0; x < kWorkW; ++x) {
+            if (vr[x] == 0 || (prow != nullptr && prow[x] != 0)) {
+                dr[x] = 0;
+                sr[x] = 0;
+                sandr[x] = 0;
+                continue;
+            }
+            if (dr[x] != 0) {
+                sr[x] = 0;
+                sandr[x] = 0;
+            } else if (sr[x] != 0) {
+                sandr[x] = 0;
+            }
+        }
+    }
+
+    const int deep_180_px = count_nonzero(deep_safe_180.view());
+    const int shoal_180_px = count_nonzero(shoal_safe_180.view());
+    out.raw_deep_mask_small = deep_safe_180.clone();
+    out.raw_deep_ocean_ratio = static_cast<double>(deep_180_px) / static_cast<double>(total_valid_180);
+
+    if (shoal_180_px >= 40) {
+        out.ocean.pre_tidal_mask_small = deep_safe_180.clone();
+        out.ocean.pre_tidal_ocean_ratio = out.raw_deep_ocean_ratio;
+        out.ocean.used_tidal_branch = true;
+        out.used_tidal_fallback = (out.raw_deep_ocean_ratio < 0.08);
+        out.ocean.mask_small = or_binary(deep_safe_180.view(), shoal_safe_180.view());
+
+        out.tidal_mask_small = out.tidal_mask_small.empty()
+                                   ? shoal_safe_180.clone()
+                                   : or_binary(out.tidal_mask_small.view(), shoal_safe_180.view());
+        const int tidal_px = count_nonzero(out.tidal_mask_small.view());
+        const double full_tidal_ratio = static_cast<double>(tidal_px) / static_cast<double>(total_valid_180);
+        const int fx0 = std::clamp(static_cast<int>(std::lround(kWorkW * 0.36)), 0, kWorkW - 1);
+        const int fx1 = std::clamp(static_cast<int>(std::lround(kWorkW * 0.64)), fx0 + 1, kWorkW);
+        const int fy0 = std::clamp(static_cast<int>(std::lround(kWorkH * 0.44)), 0, kWorkH - 1);
+        const int fy1 = std::clamp(static_cast<int>(std::lround(kWorkH * 0.76)), fy0 + 1, kWorkH);
+        int feet_valid = 0;
+        int feet_tidal = 0;
+        for (int y = fy0; y < fy1; ++y) {
+            const std::uint8_t* vr = hud_valid_180.row(y);
+            const std::uint8_t* tr = out.tidal_mask_small.row(y);
+            for (int x = fx0; x < fx1; ++x) {
+                if (vr[x] == 0) continue;
+                ++feet_valid;
+                if (tr[x] != 0) ++feet_tidal;
+            }
+        }
+        const double feet_tidal_ratio =
+            (feet_valid > 0) ? (static_cast<double>(feet_tidal) / static_cast<double>(feet_valid)) : 0.0;
+        const bool on_flat =
+            (feet_tidal_ratio >= 0.15) || (full_tidal_ratio >= 0.20 && feet_tidal_ratio >= 0.06);
+        if (on_flat || full_tidal_ratio >= 0.08) {
+            out.tidal_ratio = std::max(out.tidal_ratio, full_tidal_ratio);
+            out.on_tidal_flat = out.on_tidal_flat || on_flat;
+        }
+    } else {
+        out.ocean.mask_small = deep_safe_180.clone();
+    }
+
+    const int ocean_px = count_nonzero(out.ocean.mask_small.view());
+    out.ocean.ocean_area_720 = static_cast<int>(std::lround(ocean_px * kAreaTo720));
+    out.ocean.strict_area_720 = static_cast<int>(std::lround(deep_180_px * kAreaTo720));
+    out.ocean.ocean_ratio = static_cast<double>(ocean_px) / static_cast<double>(total_valid_180);
+    out.ocean.mode = (out.ocean.ocean_area_720 >= 8000) ? OceanLightingMode::DeepOcean : OceanLightingMode::None;
+
+    out.beach_sand_mask_small = std::move(sand_healed_180);
+    out.beach_shoal_mask_small = std::move(shoal_safe_180);
+    out.used_beach_seg_onnx = true;
+
+    // 重算内陆草地/雪地占比（扣除已补强的水域），并用净化修复后的真实沙滩占比接管 beach_sand_ratio。
+    populate_inland_surface_ratios(frame_bgr, mapper, out);
+    const int sand_y0 = kWorkH * 18 / 100;
+    const int sand_y1 = kWorkH * 86 / 100;
+    int band_land_total = 0;
+    int band_sand_cnt = 0;
+    int all_land_total = 0;
+    int all_sand_cnt = 0;
+    for (int y = 0; y < kWorkH; ++y) {
+        const std::uint8_t* vr = hud_valid_180.row(y);
+        const std::uint8_t* orow = out.ocean.mask_small.row(y);
+        const std::uint8_t* prow = (!out.pier_mask_small.empty() && out.pier_mask_small.width() == kWorkW &&
+                                    out.pier_mask_small.height() == kWorkH)
+                                       ? out.pier_mask_small.row(y)
+                                       : nullptr;
+        const std::uint8_t* srow = out.beach_sand_mask_small.row(y);
+        const bool in_band = (y >= sand_y0 && y < sand_y1);
+        for (int x = 0; x < kWorkW; ++x) {
+            if (vr[x] == 0 || orow[x] != 0 || (prow != nullptr && prow[x] != 0)) continue;
+            ++all_land_total;
+            if (srow[x] != 0) ++all_sand_cnt;
+            if (in_band) {
+                ++band_land_total;
+                if (srow[x] != 0) ++band_sand_cnt;
+            }
+        }
+    }
+    if (band_land_total >= 40) {
+        out.beach_sand_ratio = static_cast<double>(band_sand_cnt) / static_cast<double>(band_land_total);
+    } else if (all_land_total >= 40) {
+        out.beach_sand_ratio = static_cast<double>(all_sand_cnt) / static_cast<double>(all_land_total);
+    } else {
+        out.beach_sand_ratio = 0.0;
+    }
+}
+
+bool should_trigger_beach_seg_synergy(const ImageView& frame_bgr,
+                                      const CoastalSceneSegment& base_scene,
+                                      const BeachSegmenterAI* beach_seg,
+                                      bool force_beach_seg) {
+    if (beach_seg == nullptr || !beach_seg->ready()) {
+        return false;
+    }
+    if (force_beach_seg) {
+        return true;
+    }
+    // 帧率保护快路：非赶海模式且本帧已有明确深海时 0 额外开销跳过 beach_seg。
+    if (base_scene.raw_deep_ocean_ratio >= 0.14 && base_scene.ocean.ocean_ratio >= 0.22) {
+        return false;
+    }
+    // 纯地图遮罩或高纯度内陆草坡/雪地跳过 beach_seg，避免内陆场景白耗 CPU。
+    if (is_map_overlay_frame(frame_bgr)) {
+        return false;
+    }
+    if (base_scene.raw_deep_ocean_ratio < 0.01 && base_scene.tidal_ratio < 0.05 &&
+        (base_scene.inland_grass_ratio >= 0.38 || base_scene.inland_snow_ratio >= 0.45)) {
+        return false;
+    }
+    return true;
+}
+
 } // namespace
+
+Image heal_beach_seg_mask(const ImageView& bgr_320x192,
+                          const ImageView& sand_seed_320x192,
+                          const ImageView& valid_mask_320x192,
+                          const ImageView& exclude_mask_320x192,
+                          bool night_star_grass) {
+    if (bgr_320x192.empty() || bgr_320x192.channels() < 3 ||
+        sand_seed_320x192.empty() || sand_seed_320x192.channels() != 1 ||
+        valid_mask_320x192.empty() || valid_mask_320x192.channels() != 1) {
+        return Image::from_view(sand_seed_320x192);
+    }
+    const int w = bgr_320x192.width();
+    const int h = bgr_320x192.height();
+    if (sand_seed_320x192.width() != w || sand_seed_320x192.height() != h ||
+        valid_mask_320x192.width() != w || valid_mask_320x192.height() != h) {
+        return Image::from_view(sand_seed_320x192);
+    }
+    const bool has_excl = (!exclude_mask_320x192.empty() && exclude_mask_320x192.channels() == 1 &&
+                           exclude_mask_320x192.width() == w && exclude_mask_320x192.height() == h);
+
+    Image healed(w, h, 1, 0);
+    int seed_px = 0;
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* sr = sand_seed_320x192.row(y);
+        const std::uint8_t* vr = valid_mask_320x192.row(y);
+        const std::uint8_t* er = has_excl ? exclude_mask_320x192.row(y) : nullptr;
+        std::uint8_t* dst = healed.row(y);
+        for (int x = 0; x < w; ++x) {
+            if (vr[x] != 0 && sr[x] != 0 && (er == nullptr || er[x] == 0)) {
+                dst[x] = 255;
+                ++seed_px;
+            }
+        }
+    }
+    // 仅在沙滩种子 >= 600 px 时才启用 Lab 空洞修复，防止无真沙滩时误扩岩石或地面。
+    if (seed_px < 600) {
+        return healed;
+    }
+
+    const int ch = bgr_320x192.channels();
+    std::vector<double> seed_l;
+    std::vector<double> seed_a;
+    std::vector<double> seed_b;
+    seed_l.reserve(static_cast<std::size_t>(seed_px));
+    seed_a.reserve(static_cast<std::size_t>(seed_px));
+    seed_b.reserve(static_cast<std::size_t>(seed_px));
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* hr = healed.row(y);
+        const std::uint8_t* br = bgr_320x192.row(y);
+        for (int x = 0; x < w; ++x) {
+            if (hr[x] == 0) continue;
+            const std::uint8_t* p = br + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+            double fl = 0.0, fa = 0.0, fb = 0.0;
+            bgr_to_lab_pixel(p[0], p[1], p[2], fl, fa, fb);
+            // 与 OpenCV uint8 Lab 标定公差对齐：L∈[0,255], a/b∈[0,255]。
+            seed_l.push_back(std::clamp(fl * 2.55, 0.0, 255.0));
+            seed_a.push_back(std::clamp(fa + 128.0, 0.0, 255.0));
+            seed_b.push_back(std::clamp(fb + 128.0, 0.0, 255.0));
+        }
+    }
+    const double med_l = median(std::move(seed_l));
+    const double med_a = median(std::move(seed_a));
+    const double med_b = median(std::move(seed_b));
+
+    const Image hsv = bgr_to_hsv(bgr_320x192);
+    const int avatar_cx = w / 2;
+    const int avatar_cy = static_cast<int>(std::lround(static_cast<double>(h) * 0.58));
+    const int avatar_r = std::max(6, static_cast<int>(std::lround(static_cast<double>(w) * 0.038)));
+    const int avatar_r2 = avatar_r * avatar_r;
+
+    Image heal_cand(w, h, 1, 0);
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* vr = valid_mask_320x192.row(y);
+        const std::uint8_t* er = has_excl ? exclude_mask_320x192.row(y) : nullptr;
+        const std::uint8_t* hr = healed.row(y);
+        const std::uint8_t* br = bgr_320x192.row(y);
+        const std::uint8_t* hsvr = hsv.row(y);
+        std::uint8_t* cr = heal_cand.row(y);
+        const int dy = y - avatar_cy;
+        for (int x = 0; x < w; ++x) {
+            if (vr[x] == 0 || hr[x] != 0 || (er != nullptr && er[x] != 0)) continue;
+            const int dx = x - avatar_cx;
+            if (dx * dx + dy * dy <= avatar_r2) continue;
+
+            const std::uint8_t* p = br + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+            const int b = p[0];
+            const int g = p[1];
+            const int r = p[2];
+            const int hv = hsvr[x * 3 + 0];
+            const int sv = hsvr[x * 3 + 1];
+            const int vv = hsvr[x * 3 + 2];
+
+            // 排斥真绿草 / 夜星草、深蓝海、暗影、高亮白浪/雪地。
+            if (is_beach_true_green_grass_pixel(b, g, r, hv, sv, vv, night_star_grass)) continue;
+            const bool is_deep_blue_sea = (hv >= 90 && hv <= 130 && sv >= 115 && (b - r) >= 24);
+            const bool is_dark_shadow = (vv < 48);
+            const bool is_white_surf = (vv >= 205 && sv <= 35) ||
+                                       (vv >= 175 && sv <= 32 && r >= 120 &&
+                                        (b - r) >= -10 && (g - r) >= -5 && (b - g) >= -18);
+            if (is_deep_blue_sea || is_dark_shadow || is_white_surf) continue;
+
+            double fl = 0.0, fa = 0.0, fb = 0.0;
+            bgr_to_lab_pixel(p[0], p[1], p[2], fl, fa, fb);
+            const double lu = std::clamp(fl * 2.55, 0.0, 255.0);
+            const double au = std::clamp(fa + 128.0, 0.0, 255.0);
+            const double bu = std::clamp(fb + 128.0, 0.0, 255.0);
+            if (std::abs(lu - med_l) <= 52.0 &&
+                std::abs(au - med_a) <= 18.0 &&
+                std::abs(bu - med_b) <= 32.0) {
+                cr[x] = 255;
+            }
+        }
+    }
+
+    // 仅吸纳与真实沙滩种子连通（含 2px 细缝桥接）的 Lab 邻近像素，杜绝跨草地误填远方米黄建筑。
+    const Image seed_frontier = dilate_box_fast(healed.view(), 2);
+    std::vector<std::uint8_t> vis(static_cast<std::size_t>(w * h), 0);
+    std::vector<int> q;
+    q.reserve(static_cast<std::size_t>(w * h / 8));
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* cr = heal_cand.row(y);
+        const std::uint8_t* fr = seed_frontier.row(y);
+        for (int x = 0; x < w; ++x) {
+            if (cr[x] != 0 && fr[x] != 0) {
+                const int idx = y * w + x;
+                vis[static_cast<std::size_t>(idx)] = 1;
+                q.push_back(idx);
+            }
+        }
+    }
+    for (std::size_t head = 0; head < q.size(); ++head) {
+        const int idx = q[head];
+        const int cx = idx % w;
+        const int cy = idx / w;
+        healed.row(cy)[cx] = 255;
+        for (int dy = -1; dy <= 1; ++dy) {
+            const int ny = cy + dy;
+            if (ny < 0 || ny >= h) continue;
+            const std::uint8_t* cr = heal_cand.row(ny);
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (dx == 0 && dy == 0) continue;
+                const int nx = cx + dx;
+                if (nx < 0 || nx >= w) continue;
+                const int nidx = ny * w + nx;
+                if (vis[static_cast<std::size_t>(nidx)] == 0 && cr[nx] != 0) {
+                    vis[static_cast<std::size_t>(nidx)] = 1;
+                    q.push_back(nidx);
+                }
+            }
+        }
+    }
+    return healed;
+}
 
 CoastalSceneSegment build_coastal_scene_from_onnx_seg(const ImageView& frame_bgr,
                                                       const CoastalSegResult& seg,
-                                                      const CoordMapper* mapper) {
+                                                      const CoordMapper* mapper,
+                                                      const BeachSegResult* beach_seg_res) {
     CoastalSceneSegment out{};
     if (frame_bgr.empty() || frame_bgr.channels() < 3 || seg.ocean_mask.empty() || seg.pier_mask.empty()) {
         out.fallback_reason = CoastalSegFallbackReason::InferenceFailed;
@@ -1755,13 +2317,36 @@ CoastalSceneSegment build_coastal_scene_from_onnx_seg(const ImageView& frame_bgr
                                     /*allow_nav_merge=*/false, out);
     }
     populate_inland_surface_ratios(frame_bgr, mapper, out);
+    if (beach_seg_res != nullptr && !beach_seg_res->class_mask.empty()) {
+        fuse_beach_seg_into_coastal_scene(frame_bgr, *beach_seg_res, mapper, out);
+    }
     return out;
+}
+
+void apply_beach_seg_synergy_if_needed(const ImageView& frame_bgr,
+                                       CoastalSceneSegment& scene,
+                                       const BeachSegmenterAI* beach_seg,
+                                       const CoordMapper* mapper,
+                                       bool force_beach_seg) {
+    if (!scene.used_coastal_seg_onnx || scene.used_beach_seg_onnx) {
+        return;
+    }
+    if (!should_trigger_beach_seg_synergy(frame_bgr, scene, beach_seg, force_beach_seg)) {
+        return;
+    }
+    // 严格串行调用 beach_seg（严禁 std::async 并发超配 budget==1 单核硬上限）。
+    if (const auto bseg = beach_seg->segment(frame_bgr, BeachSegmenterAI::kInputW, BeachSegmenterAI::kInputH);
+        bseg.has_value() && !bseg->class_mask.empty()) {
+        fuse_beach_seg_into_coastal_scene(frame_bgr, *bseg, mapper, scene);
+    }
 }
 
 CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
                                           const CoastalSegmenterAI* seg_ai,
                                           const CoordMapper* mapper,
-                                          bool allow_onnx) {
+                                          bool allow_onnx,
+                                          const BeachSegmenterAI* beach_seg,
+                                          bool force_beach_seg) {
     CoastalSceneSegment out{};
     if (frame_bgr.empty() || frame_bgr.channels() < 3) {
         out.fallback_reason = allow_onnx ? CoastalSegFallbackReason::ModelNotReady
@@ -1775,7 +2360,9 @@ CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
     } else if (seg_ai != nullptr && seg_ai->ready()) {
         if (const auto seg = seg_ai->segment(frame_bgr, kWorkW, kWorkH, 0.50, 0.50);
             seg.has_value() && !seg->ocean_mask.empty() && !seg->pier_mask.empty()) {
-            return build_coastal_scene_from_onnx_seg(frame_bgr, *seg, mapper);
+            CoastalSceneSegment scene = build_coastal_scene_from_onnx_seg(frame_bgr, *seg, mapper, nullptr);
+            apply_beach_seg_synergy_if_needed(frame_bgr, scene, beach_seg, mapper, force_beach_seg);
+            return scene;
         }
         fb_reason = CoastalSegFallbackReason::InferenceFailed;
     }

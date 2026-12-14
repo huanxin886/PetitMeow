@@ -565,7 +565,12 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
 
             const CoastalSegmenterAI* seg_ai =
                 (ctx.coastal_ai && ctx.coastal_ai->segmenter.ready()) ? &ctx.coastal_ai->segmenter : nullptr;
-            const OceanSegmentResult ocean = segment_coastal_scene(fv, seg_ai, ctx.mapper).ocean;
+            const BeachSegmenterAI* beach_seg_ai =
+                (ctx.coastal_ai && ctx.coastal_ai->beach_seg.ready()) ? &ctx.coastal_ai->beach_seg : nullptr;
+            const CoastalSceneSegment scene =
+                segment_coastal_scene(fv, seg_ai, ctx.mapper, /*allow_onnx=*/true, beach_seg_ai,
+                                      /*force_beach_seg=*/true);
+            const OceanSegmentResult& ocean = scene.ocean;
             // 首帧若位于内陆（无明显海面）且开启 auto_nav_to_coast，则先自动寻路到海边（不丢弃已在海边的首帧）。
             if (!startup_coast_checked) {
                 startup_coast_checked = true;
@@ -1578,7 +1583,10 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
         if (!beacon.has_value()) {
             const CoastalSegmenterAI* seg_ai =
                 (ctx.coastal_ai && ctx.coastal_ai->segmenter.ready()) ? &ctx.coastal_ai->segmenter : nullptr;
-            const OceanSegmentResult oc = segment_coastal_scene(fv, seg_ai, ctx.mapper).ocean;
+            const BeachSegmenterAI* beach_seg_ai =
+                (ctx.coastal_ai && ctx.coastal_ai->beach_seg.ready()) ? &ctx.coastal_ai->beach_seg : nullptr;
+            const OceanSegmentResult oc =
+                segment_coastal_scene(fv, seg_ai, ctx.mapper, /*allow_onnx=*/true, beach_seg_ai, false).ocean;
             const auto ca = analyze_coastline(oc.mask_small.view(), OceanSide::None, 165.0);
             // 极近距信标淡出：0.8m (~0.35s) 慢步前挪 (mag=0.55) + 0.16s 刹停复检。
             if (!nudged_after_loss && last_seen_t > -1e8 && (now - last_seen_t) <= 2.0 &&

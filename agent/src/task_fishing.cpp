@@ -1452,6 +1452,10 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                     (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->segmenter.ready())
                         ? &ctx.coastal_ai->segmenter
                         : nullptr;
+                const BeachSegmenterAI* beach_seg_ai =
+                    (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->beach_seg.ready())
+                        ? &ctx.coastal_ai->beach_seg
+                        : nullptr;
                 const FishDetectorOnnx* fish_ai =
                     (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
                         ? &ctx.coastal_ai->fish
@@ -1459,7 +1463,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 CoastalSceneSegment scene{};
                 std::vector<FishShadow> shadows;
                 if (seg_ai != nullptr && fish_ai != nullptr && ctx.coastal_ai != nullptr) {
-                    // 双模型均就绪时首帧 2+2 核并发执行 coastal_seg + fish_det，汇合后以本帧最新掩膜做 6px 硬门禁精滤。
+                    // 双模型均就绪时按预算并发/串行执行 coastal_seg + fish_det，汇合后再按快路规则串行补跑 beach_seg。
                     CoastalParallelOptions par_opts{};
                     par_opts.use_prev_mask_roi = false;
                     par_opts.skip_seg_when_cached = false;
@@ -1467,6 +1471,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                         ctx.coastal_ai->segment_and_detect_fish_parallel(fv, nullptr, par_opts);
                     if (par.seg.has_value() && !par.seg->ocean_mask.empty() && !par.seg->pier_mask.empty()) {
                         scene = build_coastal_scene_from_onnx_seg(fv, *par.seg, ctx.mapper);
+                        apply_beach_seg_synergy_if_needed(fv, scene, beach_seg_ai, ctx.mapper, /*force_beach_seg=*/false);
                         if (scene.ocean.ocean_ratio >= 0.04) {
                             shadows = filter_onnx_fish_boxes(
                                 fv, *ctx.mapper, par.fish_boxes, scene.ocean.mask_small.view(),
@@ -1486,7 +1491,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                             }
                         }
                     } else {
-                        scene = segment_coastal_scene(fv, seg_ai, ctx.mapper);
+                        scene = segment_coastal_scene(fv, seg_ai, ctx.mapper, cfg.use_onnx, beach_seg_ai, false);
                         if (scene.ocean.ocean_ratio >= 0.04) {
                             shadows = detect_fish_shadows(fv, *ctx.mapper, &scene.ocean,
                                                           ctx.fish_detector, cfg.use_onnx,
@@ -1505,7 +1510,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                         }
                     }
                 } else {
-                    scene = segment_coastal_scene(fv, seg_ai, ctx.mapper);
+                    scene = segment_coastal_scene(fv, seg_ai, ctx.mapper, cfg.use_onnx, beach_seg_ai, false);
                     if (scene.ocean.ocean_ratio >= 0.04) {
                         shadows = detect_fish_shadows(fv, *ctx.mapper, &scene.ocean,
                                                       ctx.fish_detector, cfg.use_onnx,

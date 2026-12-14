@@ -683,13 +683,36 @@ JsonValue build_coastal_ai_status_json(const CoastalAiBundle& bundle) {
     status.set("fish_det", bundle.fish.ready());
     const auto& rep = bundle.load_report();
     status.set("inland_seg", bundle.inland_seg.ready());
-    status.set("beach_seg", rep.beach_seg.ready);
+    status.set("beach_seg", bundle.beach_seg.ready());
     status.set("beachcombing_det", rep.beachcombing_det.ready);
     status.set("beachcombing_det_crop", rep.beachcombing_det_crop.ready);
     status.set("real_cpu_cores", rep.inference.real_cpu_cores);
     status.set("hard_cap_threads", rep.inference.hard_cap_threads);
     status.set("effective_budget_threads", rep.inference.effective_budget());
     status.set("allow_parallel", rep.allow_parallel);
+
+    auto make_model_status = [](const CoastalAiModelLoadStatus& st, bool ready_now) {
+        JsonValue o = JsonValue::object();
+        o.set("ready", ready_now);
+        o.set("requested_precision", model_precision_to_string(st.requested));
+        o.set("resolved_precision", model_precision_to_string(st.resolved));
+        o.set("filename", st.filename);
+        o.set("intra_threads", st.intra_threads);
+        o.set("fell_back", st.fell_back);
+        if (!st.fallback_reason.empty()) {
+            o.set("fallback_reason", st.fallback_reason);
+        }
+        return o;
+    };
+    JsonValue models = JsonValue::object();
+    models.set("reticle_cls", make_model_status(rep.reticle, bundle.reticle.ready()));
+    models.set("coastal_seg", make_model_status(rep.coastal_seg, bundle.segmenter.ready()));
+    models.set("fish_det", make_model_status(rep.fish_det, bundle.fish.ready()));
+    models.set("inland_seg", make_model_status(rep.inland_seg, bundle.inland_seg.ready()));
+    models.set("beach_seg", make_model_status(rep.beach_seg, bundle.beach_seg.ready()));
+    models.set("beachcombing_det", make_model_status(rep.beachcombing_det, rep.beachcombing_det.ready));
+    models.set("beachcombing_det_crop", make_model_status(rep.beachcombing_det_crop, rep.beachcombing_det_crop.ready));
+    status.set("models", std::move(models));
     return status;
 }
 
@@ -760,12 +783,19 @@ ProbeResponse handle_inspect_coastal_ai(const JsonValue& req,
 
         const CoastalSegmenterAI* seg_ai =
             (use_onnx && ctx.coastal_ai->segmenter.ready()) ? &ctx.coastal_ai->segmenter : nullptr;
+        const BeachSegmenterAI* beach_seg_ai =
+            (use_onnx && ctx.coastal_ai->beach_seg.ready()) ? &ctx.coastal_ai->beach_seg : nullptr;
         const FishDetectorOnnx* fish_ai =
             (use_onnx && ctx.coastal_ai->fish.ready()) ? &ctx.coastal_ai->fish : nullptr;
         const ReticleClassifierAI* reticle_ai =
             (use_onnx && ctx.coastal_ai->reticle.ready()) ? &ctx.coastal_ai->reticle : nullptr;
 
-        const CoastalSceneSegment scene = segment_coastal_scene(bgr.view(), seg_ai, &mapper);
+        bool force_beach_seg = false;
+        if (const auto* fbv = req.find("force_beach_seg"); fbv && fbv->is_bool()) {
+            force_beach_seg = fbv->as_bool();
+        }
+        const CoastalSceneSegment scene =
+            segment_coastal_scene(bgr.view(), seg_ai, &mapper, use_onnx, beach_seg_ai, force_beach_seg);
         const PierObstacleState pier = analyze_pier_obstacle(scene.pier_mask_small.view());
         const auto fishes = detect_fish_shadows(bgr.view(), mapper, &scene.ocean, nullptr,
                                                 use_onnx, std::nullopt, "all",
@@ -777,7 +807,12 @@ ProbeResponse handle_inspect_coastal_ai(const JsonValue& req,
 
         JsonValue sc = JsonValue::object();
         sc.set("from_onnx", scene.from_onnx);
+        sc.set("used_beach_seg_onnx", scene.used_beach_seg_onnx);
+        sc.set("used_tidal_branch", scene.ocean.used_tidal_branch);
+        sc.set("raw_deep_ocean_ratio", round_digits(scene.raw_deep_ocean_ratio, 4));
         sc.set("ocean_ratio", round_digits(scene.ocean.ocean_ratio, 4));
+        sc.set("beach_sand_ratio", round_digits(scene.beach_sand_ratio, 4));
+        sc.set("inland_grass_ratio", round_digits(scene.inland_grass_ratio, 4));
         sc.set("ocean_area_720", scene.ocean.ocean_area_720);
         sc.set("pier_ratio", round_digits(scene.pier_ratio, 4));
         sc.set("pier_detected", pier.detected);

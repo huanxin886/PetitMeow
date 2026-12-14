@@ -102,6 +102,10 @@ struct CoastalSceneSegment {
     double inland_grass_ratio = 0.0;
     double inland_snow_ratio = 0.0;
     double beach_sand_ratio = 0.0;
+    // beach_seg.onnx 双模协同安全净化产物（仅在本帧触发 beach_seg 时填充，未触发保持 false / 空）。
+    bool used_beach_seg_onnx = false;
+    Image beach_sand_mask_small;  // 320x180 经 4 步过滤与 heal_beach_seg_mask 修复后的沙滩掩膜
+    Image beach_shoal_mask_small; // 320x180 经 4 步过滤净化后的浅滩掩膜
 };
 
 struct RiverSegmentResult {
@@ -199,17 +203,36 @@ Image upscale_water_mask(const ImageView& mask_small, int dst_w, int dst_h);
 OceanSegmentResult segment_open_ocean(const ImageView& frame_bgr,
                                       const CoordMapper* mapper = nullptr);
 
-// 统一海岸场景分割：allow_onnx=true 且 CoastalSegmenterAI 就绪时 100% 优先使用 coastal_seg.onnx
-// 产出海面与木码头掩膜（严禁再用 HSV 规则覆写模型掩膜）；禁用/未加载/推理失败时显式回退纯 C++ 并记录原因。
+// 暮色/阴影沙滩空洞 Lab 自适应修复（320x192 尺度，seed >= 600 px 时生效；
+// 严格按 |ΔL|<=52, |Δa|<=18, |Δb|<=32 并排斥真绿草/夜星草/深蓝海/暗影/白浪/木码头/人物剪影填充空洞）。
+Image heal_beach_seg_mask(const ImageView& bgr_320x192,
+                          const ImageView& sand_seed_320x192,
+                          const ImageView& valid_mask_320x192,
+                          const ImageView& exclude_mask_320x192 = {},
+                          bool night_star_grass = false);
+
+// 统一海岸场景分割：allow_onnx=true 且 CoastalSegmenterAI 就绪时始终先由 coastal_seg.onnx 出图；
+// 若 beach_seg 就绪，则按帧率保护快路规则（!force_beach_seg 且已有明确深海 raw_deep>=0.14 && ocean>=0.22 时零开销跳过；
+// 仅在疑难低海面帧或 force_beach_seg=true 时串行触发）执行 4 步双模安全融合；禁用/未加载/推理失败时回退纯 C++。
 CoastalSceneSegment segment_coastal_scene(const ImageView& frame_bgr,
                                           const CoastalSegmenterAI* seg_ai = nullptr,
                                           const CoordMapper* mapper = nullptr,
-                                          bool allow_onnx = true);
+                                          bool allow_onnx = true,
+                                          const BeachSegmenterAI* beach_seg = nullptr,
+                                          bool force_beach_seg = false);
 
-// 将已推理完成的 coastal_seg.onnx 结果（如双模型并行推理产出）零重复推理组装为完整 CoastalSceneSegment。
+// 将已推理完成的 coastal_seg.onnx 结果（及可选 beach_seg.onnx 结果）零重复推理组装为完整 CoastalSceneSegment。
 CoastalSceneSegment build_coastal_scene_from_onnx_seg(const ImageView& frame_bgr,
                                                       const CoastalSegResult& seg,
-                                                      const CoordMapper* mapper = nullptr);
+                                                      const CoordMapper* mapper = nullptr,
+                                                      const BeachSegResult* beach_seg_res = nullptr);
+
+// 在已有 coastal_seg 场景上按帧率保护快路门控串行补跑 beach_seg（供双模型并行汇合后复用，严禁并发超核）。
+void apply_beach_seg_synergy_if_needed(const ImageView& frame_bgr,
+                                       CoastalSceneSegment& scene,
+                                       const BeachSegmenterAI* beach_seg,
+                                       const CoordMapper* mapper = nullptr,
+                                       bool force_beach_seg = false);
 
 // 鱼影专用双掩膜：合并 open_ocean 与平滑青绿/翡翠浅水（不污染巡逻导航掩膜）。
 Image segment_fish_water_candidates(const ImageView& frame_bgr,

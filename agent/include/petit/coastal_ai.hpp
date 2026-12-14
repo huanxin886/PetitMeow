@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -172,6 +173,66 @@ public:
 
 private:
     OrtSession session_;
+};
+
+// ---- 2c. 沙滩 + 浅滩 + 深海 4 类语义分割（beach_seg.onnx, [1,3,192,320] -> [1,4,192,320]） ----
+// 通道语义：0=SEG_OTHER, 1=SEG_DEEP_OCEAN, 2=SEG_SHALLOW_SHOAL, 3=SEG_BEACH_SAND（直接 argmax，不做强制开运算）。
+// ImageNet Sub/Div 已内置于模型首层，严禁重复减均值除方差。
+
+inline constexpr std::uint8_t kBeachSegOther = 0;
+inline constexpr std::uint8_t kBeachSegDeepOcean = 1;
+inline constexpr std::uint8_t kBeachSegShallowShoal = 2;
+inline constexpr std::uint8_t kBeachSegBeachSand = 3;
+
+struct BeachSegResult {
+    Image class_mask; // Gray8 out_w x out_h（默认 320x192），像素值 0/1/2/3
+    double other_ratio = 0.0;
+    double deep_ocean_ratio = 0.0;
+    double shallow_shoal_ratio = 0.0;
+    double beach_sand_ratio = 0.0;
+    int src_width = 0;
+    int src_height = 0;
+    int grid_width = 0;
+    int grid_height = 0;
+    bool from_onnx = false;
+};
+
+class BeachSegmenterAI {
+public:
+    static constexpr int kInputW = 320;
+    static constexpr int kInputH = 192;
+    static constexpr int kNumClasses = 4;
+
+    BeachSegmenterAI() = default;
+    BeachSegmenterAI(const BeachSegmenterAI&) = delete;
+    BeachSegmenterAI& operator=(const BeachSegmenterAI&) = delete;
+    BeachSegmenterAI(BeachSegmenterAI&& other) noexcept;
+    BeachSegmenterAI& operator=(BeachSegmenterAI&& other) noexcept;
+
+    bool load(const std::filesystem::path& model_path,
+              int intra_threads = 1,
+              std::string* err_out = nullptr);
+    void reset() noexcept;
+    bool ready() const noexcept { return session_.loaded(); }
+    int intra_threads() const noexcept { return session_.intra_threads(); }
+    // 已实际触发 ORT 推理次数（用于验证开阔深海快路跳过零额外开销）。
+    std::uint64_t inference_count() const noexcept { return inference_count_.load(std::memory_order_relaxed); }
+    void reset_inference_count() const noexcept { inference_count_.store(0u, std::memory_order_relaxed); }
+
+    std::optional<BeachSegResult> segment(const ImageView& bgr_frame,
+                                          int out_w = kInputW,
+                                          int out_h = kInputH) const;
+
+    static std::vector<float> preprocess_frame(const ImageView& bgr_frame);
+    static std::optional<BeachSegResult> postprocess_logits(const float* logits,
+                                                            int grid_w,
+                                                            int grid_h,
+                                                            int out_w = 0,
+                                                            int out_h = 0);
+
+private:
+    OrtSession session_;
+    mutable std::atomic<std::uint64_t> inference_count_{0};
 };
 
 // ---- 3. 鱼影与金鱼 2 类 YOLOv8n 检测（fish_det.onnx, [1,3,384,640] -> [1,6,5040]） ----
@@ -392,6 +453,7 @@ struct CoastalAiBundle {
     CoastalSegmenterAI segmenter;
     FishDetectorOnnx fish;
     InlandSegmenterAI inland_seg;
+    BeachSegmenterAI beach_seg;
 
     bool load_from_resolver(const ResourceResolver& resolver, int intra_threads = 2);
     // 专模专用核数绑定加载（显式分核接口，保留向后兼容）。

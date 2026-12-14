@@ -564,6 +564,169 @@ std::optional<InlandSegResult> InlandSegmenterAI::segment(const ImageView& bgr_f
 }
 
 // ============================================================================
+// BeachSegmenterAI
+// ============================================================================
+
+BeachSegmenterAI::BeachSegmenterAI(BeachSegmenterAI&& other) noexcept
+    : session_(std::move(other.session_)),
+      inference_count_(other.inference_count_.exchange(0u, std::memory_order_relaxed)) {}
+
+BeachSegmenterAI& BeachSegmenterAI::operator=(BeachSegmenterAI&& other) noexcept {
+    if (this != &other) {
+        session_ = std::move(other.session_);
+        inference_count_.store(other.inference_count_.exchange(0u, std::memory_order_relaxed),
+                               std::memory_order_relaxed);
+    }
+    return *this;
+}
+
+bool BeachSegmenterAI::load(const std::filesystem::path& model_path,
+                            int intra_threads,
+                            std::string* err_out) {
+    inference_count_.store(0u, std::memory_order_relaxed);
+    return session_.load(model_path, intra_threads, err_out);
+}
+
+void BeachSegmenterAI::reset() noexcept {
+    session_.reset();
+    inference_count_.store(0u, std::memory_order_relaxed);
+}
+
+std::vector<float> BeachSegmenterAI::preprocess_frame(const ImageView& bgr_frame) {
+    if (bgr_frame.empty() || bgr_frame.channels() < 3) {
+        return {};
+    }
+    // ImageNet Sub/Div 已内置于 beach_seg.onnx 首层，严禁重复减均值除方差！
+    const Image resized = resize(bgr_frame, kInputW, kInputH, InterpMode::Area);
+    if (resized.empty()) {
+        return {};
+    }
+    return pack_bgr_to_nchw_rgb_float(resized.view());
+}
+
+std::optional<BeachSegResult> BeachSegmenterAI::postprocess_logits(const float* logits,
+                                                                   int grid_w,
+                                                                   int grid_h,
+                                                                   int out_w,
+                                                                   int out_h) {
+    if (logits == nullptr || grid_w <= 0 || grid_h <= 0) {
+        return std::nullopt;
+    }
+    const int target_w = (out_w > 0) ? out_w : grid_w;
+    const int target_h = (out_h > 0) ? out_h : grid_h;
+    const std::size_t plane = static_cast<std::size_t>(grid_w) * static_cast<std::size_t>(grid_h);
+    const float* c0 = logits;
+    const float* c1 = logits + plane;
+    const float* c2 = logits + 2u * plane;
+    const float* c3 = logits + 3u * plane;
+
+    // 原始 4 类输出直接 argmax，不做 0.50 阈值与强制形态学开运算，保留精细浅滩与沙滩边界。
+    Image cls_grid(grid_w, grid_h, 1, kBeachSegOther);
+    for (int y = 0; y < grid_h; ++y) {
+        std::uint8_t* dst = cls_grid.row(y);
+        const std::size_t row_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(grid_w);
+        for (int x = 0; x < grid_w; ++x) {
+            const std::size_t idx = row_off + static_cast<std::size_t>(x);
+            const float l0 = c0[idx];
+            const float l1 = c1[idx];
+            const float l2 = c2[idx];
+            const float l3 = c3[idx];
+            if (!std::isfinite(l0) || !std::isfinite(l1) || !std::isfinite(l2) || !std::isfinite(l3)) {
+                dst[x] = kBeachSegOther;
+                continue;
+            }
+            std::uint8_t best_cls = kBeachSegOther;
+            float best_val = l0;
+            if (l1 > best_val) {
+                best_val = l1;
+                best_cls = kBeachSegDeepOcean;
+            }
+            if (l2 > best_val) {
+                best_val = l2;
+                best_cls = kBeachSegShallowShoal;
+            }
+            if (l3 > best_val) {
+                best_cls = kBeachSegBeachSand;
+            }
+            dst[x] = best_cls;
+        }
+    }
+
+    BeachSegResult res{};
+    res.class_mask = (target_w == grid_w && target_h == grid_h)
+                         ? std::move(cls_grid)
+                         : resize(cls_grid.view(), target_w, target_h, InterpMode::Nearest);
+    res.grid_width = grid_w;
+    res.grid_height = grid_h;
+
+    int counts[4] = {0, 0, 0, 0};
+    for (int y = 0; y < target_h; ++y) {
+        const std::uint8_t* row = res.class_mask.row(y);
+        for (int x = 0; x < target_w; ++x) {
+            const std::uint8_t cls = row[x];
+            if (cls < 4u) {
+                ++counts[cls];
+            } else {
+                ++counts[0];
+            }
+        }
+    }
+    const double total = static_cast<double>(target_w) * static_cast<double>(target_h);
+    res.other_ratio = static_cast<double>(counts[0]) / total;
+    res.deep_ocean_ratio = static_cast<double>(counts[1]) / total;
+    res.shallow_shoal_ratio = static_cast<double>(counts[2]) / total;
+    res.beach_sand_ratio = static_cast<double>(counts[3]) / total;
+    res.from_onnx = true;
+    return res;
+}
+
+std::optional<BeachSegResult> BeachSegmenterAI::segment(const ImageView& bgr_frame,
+                                                        int out_w,
+                                                        int out_h) const {
+    if (!ready() || bgr_frame.empty() || bgr_frame.channels() < 3) {
+        return std::nullopt;
+    }
+    const int target_w = (out_w > 0) ? out_w : kInputW;
+    const int target_h = (out_h > 0) ? out_h : kInputH;
+    const std::vector<float> input = preprocess_frame(bgr_frame);
+    if (input.empty()) {
+        return std::nullopt;
+    }
+
+    inference_count_.fetch_add(1u, std::memory_order_relaxed);
+    const std::vector<int64_t> in_shape = {1, 3, kInputH, kInputW};
+    std::vector<float> out_data;
+    std::vector<int64_t> out_shape;
+    if (!session_.run_float("images", input.data(), in_shape, "logits", out_data, out_shape)) {
+        return std::nullopt;
+    }
+
+    int grid_h = 0;
+    int grid_w = 0;
+    if (out_shape.size() == 4 && out_shape[0] == 1 && out_shape[1] == kNumClasses) {
+        grid_h = static_cast<int>(out_shape[2]);
+        grid_w = static_cast<int>(out_shape[3]);
+    } else if (out_shape.size() == 3 && out_shape[0] == kNumClasses) {
+        grid_h = static_cast<int>(out_shape[1]);
+        grid_w = static_cast<int>(out_shape[2]);
+    } else {
+        return std::nullopt;
+    }
+
+    const std::size_t expected =
+        static_cast<std::size_t>(kNumClasses) * static_cast<std::size_t>(grid_h) * static_cast<std::size_t>(grid_w);
+    if (grid_h <= 0 || grid_w <= 0 || out_data.size() < expected) {
+        return std::nullopt;
+    }
+    auto res = postprocess_logits(out_data.data(), grid_w, grid_h, target_w, target_h);
+    if (res.has_value()) {
+        res->src_width = bgr_frame.width();
+        res->src_height = bgr_frame.height();
+    }
+    return res;
+}
+
+// ============================================================================
 // FishDetectorOnnx
 // ============================================================================
 
@@ -1552,8 +1715,10 @@ bool CoastalAiBundle::load_from_resolver_split(const ResourceResolver& resolver,
             inland_seg, resolver, "inland_seg", "inland", {}, "inland_seg", "auto", safe_seg, load_report_.inland_seg, nullptr)) {
         any_loaded = true;
     }
-    record_unresolved_engine_status(
-        resolver, "beach_seg", "coastal", {"beachcombing"}, "beach_seg", "auto", safe_seg, true, load_report_.beach_seg, nullptr);
+    if (load_single_model_with_fallback(
+            beach_seg, resolver, "beach_seg", "coastal", {"beachcombing"}, "beach_seg", "auto", safe_seg, load_report_.beach_seg, nullptr)) {
+        any_loaded = true;
+    }
     record_unresolved_engine_status(
         resolver, "beachcombing_det", "detect/beachcombing", {"beachcombing"}, "beachcombing_det", "auto", safe_fish, true, load_report_.beachcombing_det, nullptr);
     record_unresolved_engine_status(
@@ -1622,16 +1787,26 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
                                         diag_warnings)) {
         any_loaded = true;
     }
-    record_unresolved_engine_status(resolver,
-                                    "beach_seg",
-                                    "coastal",
-                                    {"beachcombing"},
-                                    "beach_seg",
-                                    opts.beach_seg_precision,
-                                    safe_cfg.single_model_threads(),
-                                    opts.enable_beach_seg,
-                                    load_report_.beach_seg,
-                                    diag_warnings);
+    if (opts.enable_beach_seg) {
+        if (load_single_model_with_fallback(beach_seg,
+                                            resolver,
+                                            "beach_seg",
+                                            "coastal",
+                                            {"beachcombing"},
+                                            "beach_seg",
+                                            opts.beach_seg_precision,
+                                            safe_cfg.effective_budget(),
+                                            load_report_.beach_seg,
+                                            diag_warnings)) {
+            any_loaded = true;
+        }
+    } else {
+        beach_seg.reset();
+        load_report_.beach_seg = {};
+        load_report_.beach_seg.model_id = "beach_seg";
+        load_report_.beach_seg.requested = parse_model_precision(opts.beach_seg_precision);
+        load_report_.beach_seg.intra_threads = safe_cfg.effective_budget();
+    }
     record_unresolved_engine_status(resolver,
                                     "beachcombing_det",
                                     "detect/beachcombing",

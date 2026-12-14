@@ -731,10 +731,17 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
             (allow_onnx_this_tick && ctx.coastal_ai != nullptr && ctx.coastal_ai->segmenter.ready())
                 ? &ctx.coastal_ai->segmenter
                 : nullptr;
+        const BeachSegmenterAI* beach_seg_ai =
+            (allow_onnx_this_tick && ctx.coastal_ai != nullptr && ctx.coastal_ai->beach_seg.ready())
+                ? &ctx.coastal_ai->beach_seg
+                : nullptr;
+        const bool is_beachcombing_mode = (cfg.mode == CoastalMicroMode::BeachcombingSlice);
         OceanSegmentResult ocean_seg;
         Image pier_small;
         if (seg_ai != nullptr) {
-            const CoastalSceneSegment cs = segment_coastal_scene(frame.view(), seg_ai, ctx.mapper);
+            const CoastalSceneSegment cs =
+                segment_coastal_scene(frame.view(), seg_ai, ctx.mapper, /*allow_onnx=*/true,
+                                      beach_seg_ai, /*force_beach_seg=*/is_beachcombing_mode);
             ocean_seg = cs.ocean;
             pier_small = cs.pier_mask_small;
         } else {
@@ -797,8 +804,11 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
                 Image verify_pier;
                 const OceanSegmentResult* verify_ocean_ptr = nullptr;
                 if (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->segmenter.ready()) {
+                    const BeachSegmenterAI* verify_beach_seg =
+                        ctx.coastal_ai->beach_seg.ready() ? &ctx.coastal_ai->beach_seg : nullptr;
                     const CoastalSceneSegment vscene =
-                        segment_coastal_scene(vcap.value.view(), &ctx.coastal_ai->segmenter, ctx.mapper);
+                        segment_coastal_scene(vcap.value.view(), &ctx.coastal_ai->segmenter, ctx.mapper,
+                                              /*allow_onnx=*/true, verify_beach_seg, /*force_beach_seg=*/false);
                     verify_ocean = vscene.ocean;
                     verify_ocean.mask_small =
                         CoastalContourTracker::apply_mobile_hud_mask(verify_ocean.mask_small.view(), ctx.mapper);
