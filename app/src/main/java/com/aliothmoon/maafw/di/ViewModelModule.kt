@@ -7,6 +7,10 @@ import com.aliothmoon.maafw.log.RunLogDetailViewModel
 import com.aliothmoon.maafw.map.IslandMapViewModel
 import com.aliothmoon.maafw.notification.LiveStyleViewModel
 import com.aliothmoon.maafw.notification.NotificationSettingsViewModel
+import com.aliothmoon.maafw.project.PiInstaller
+import com.aliothmoon.maafw.runner.ModelVariantScanner
+import com.aliothmoon.maafw.runner.RunnerPort
+import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.schedule.ScheduleViewModel
 import com.aliothmoon.maafw.schedule.ScheduleWakeUnlockViewModel
 import com.aliothmoon.maafw.schedule.ScheduleAppBlacklistViewModel
@@ -43,6 +47,8 @@ val viewModelModule = module {
     viewModelOf(::ScheduleAppBlacklistViewModel)
 
     viewModel {
+        val piInstaller = get<PiInstaller>()
+        val runnerPort = get<RunnerPort>()
         SettingsViewModel(
             permissionGateway = get(),
             appSettings = get(),
@@ -50,6 +56,11 @@ val viewModelModule = module {
             updateService = get(),
             updateDownloader = get(),
             apkInstaller = get(),
+            modelVariantsScanner = {
+                val piRoot = runCatching { piInstaller.installedDir() }.getOrNull()
+                if (piRoot != null) ModelVariantScanner.scanAll(piRoot) else emptyList()
+            },
+            isConfigurationLocked = { runnerPort.state.value.phase.isBusy },
         )
     }
 }

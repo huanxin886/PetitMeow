@@ -16,8 +16,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material.icons.outlined.FolderZip
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Thermostat
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -41,11 +43,15 @@ import com.aliothmoon.maafw.project.PiInstallCoordinator
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ResourceFileManager
 import com.aliothmoon.maafw.project.ResourcePackManager
+import com.aliothmoon.maafw.runner.AiModelIds
 import com.aliothmoon.maafw.runner.LiveThermalStatusBus
+import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.ResolutionPresets
 import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.SessionUiState
+import com.aliothmoon.maafw.settings.InferenceSettingsUiState
+import com.aliothmoon.maafw.settings.ModelPrecisionItemUiState
 import com.aliothmoon.maafw.settings.SettingsIntent
 import com.aliothmoon.maafw.settings.SettingsUiState
 import com.aliothmoon.maafw.settings.search.SettingAnchors
@@ -169,6 +175,7 @@ internal fun PerformanceAndOpsSection(
     }
 
     LaunchedEffect(Unit) {
+        onSettingsIntent(SettingsIntent.RefreshAiModelVariants)
         hasBundledUpdateForCustom = withContext(Dispatchers.IO) {
             runCatching { resourceManager.inspect(verifyHashes = false).hasBundledUpdateForCustom }
                 .getOrDefault(false)
@@ -223,6 +230,11 @@ internal fun PerformanceAndOpsSection(
                 },
             )
         }
+        LocalVisionInferenceRows(
+            inference = settingsState.inferenceSettings,
+            locked = locked,
+            onSettingsIntent = onSettingsIntent,
+        )
         MaaSettingNavRow(
             title = stringResource(R.string.fishing_stats_entry_title),
             icon = MaaIcons.Telemetry,
@@ -266,11 +278,184 @@ internal fun PerformanceAndOpsSection(
         ResourceManagerDialog(
             locked = locked,
             onRestoreFullBundled = { onIntent(SessionIntent.ReinstallPi) },
-            onReportChanged = { report -> hasBundledUpdateForCustom = report.hasBundledUpdateForCustom },
-            onDismiss = { showResourceManager = false },
+            onReportChanged = { report ->
+                hasBundledUpdateForCustom = report.hasBundledUpdateForCustom
+                onSettingsIntent(SettingsIntent.RefreshAiModelVariants)
+            },
+            onDismiss = {
+                showResourceManager = false
+                onSettingsIntent(SettingsIntent.RefreshAiModelVariants)
+            },
         )
     }
 }
+
+/**
+ * 本地视觉推理设置区块：
+ * 1) 推理线程数严格限制在真实 CPU 核数 <=20% 硬上限内，上限为 1 核时仅展示只读低占串行保护说明；
+ * 2) 分模型精度严格按当前已安装资源包 + `overrides/` 实存变体动态渲染，仅存 1 种精度时绝不展示假切换控件。
+ */
+@Composable
+private fun LocalVisionInferenceRows(
+    inference: InferenceSettingsUiState,
+    locked: Boolean,
+    onSettingsIntent: (SettingsIntent) -> Unit,
+) {
+    val threadsValue = if (inference.configuredThreads <= 0) {
+        stringResource(R.string.settings_ai_threads_auto, inference.maxAllowedThreads)
+    } else {
+        stringResource(R.string.settings_ai_threads_count, inference.effectiveThreads)
+    }
+    val threadsSummary = stringResource(
+        R.string.settings_ai_threads_summary,
+        inference.realCpuCores,
+        inference.maxAllowedThreads,
+    )
+
+    SettingSearchTarget(SettingAnchors.AI_INFERENCE_THREADS) {
+        MaaSettingRow(
+            title = stringResource(R.string.settings_ai_threads_title),
+            icon = Icons.Outlined.Memory,
+            description = threadsSummary,
+            value = threadsValue,
+            enabled = !locked,
+            footer = {
+                if (inference.maxAllowedThreads <= 1) {
+                    Text(
+                        text = stringResource(R.string.settings_ai_threads_single_core_locked_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    val threadOptions = buildList {
+                        add(0 to stringResource(R.string.settings_ai_threads_auto, inference.maxAllowedThreads))
+                        for (count in 1..inference.maxAllowedThreads) {
+                            add(count to stringResource(R.string.settings_ai_threads_count, count))
+                        }
+                    }
+                    MaaSingleChoiceFlow(
+                        options = threadOptions,
+                        selected = inference.configuredThreads,
+                        enabled = !locked,
+                        onSelect = { selected ->
+                            onSettingsIntent(
+                                SettingsIntent.SetInferenceThreads(
+                                    threads = selected,
+                                    configurationLocked = locked,
+                                ),
+                            )
+                        },
+                    )
+                }
+            },
+        )
+    }
+
+    SettingSearchTarget(SettingAnchors.AI_INFERENCE_PRECISION) {
+        MaaSettingRow(
+            title = stringResource(R.string.settings_ai_precision_section),
+            icon = Icons.Outlined.Tune,
+            description = stringResource(R.string.settings_ai_inference_desc),
+            enabled = !locked,
+            footer = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                ) {
+                    inference.models.filter { it.shouldDisplay }.forEach { item ->
+                        ModelPrecisionEntryRow(
+                            item = item,
+                            locked = locked,
+                            onSelectPrecision = { precision ->
+                                onSettingsIntent(
+                                    SettingsIntent.SetModelPrecision(
+                                        modelId = item.modelId,
+                                        precision = precision,
+                                        configurationLocked = locked,
+                                    ),
+                                )
+                            },
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.settings_ai_model_ocr_managed),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ModelPrecisionEntryRow(
+    item: ModelPrecisionItemUiState,
+    locked: Boolean,
+    onSelectPrecision: (ModelPrecision) -> Unit,
+) {
+    val labelRes = when (item.modelId) {
+        AiModelIds.COASTAL_SEG -> R.string.settings_ai_model_coastal_seg
+        AiModelIds.FISH_DET -> R.string.settings_ai_model_fish_det
+        AiModelIds.RETICLE_CLS -> R.string.settings_ai_model_reticle_cls
+        AiModelIds.FISH_LEGACY -> R.string.settings_ai_model_fish_legacy
+        else -> R.string.settings_ai_inference_title
+    }
+    val textAlpha = if (locked) MaaDesignTokens.Alpha.disabledContent else 1f
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+    ) {
+        Text(
+            text = stringResource(labelRes),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = textAlpha),
+        )
+        when {
+            !item.isInstalled -> {
+                Text(
+                    text = stringResource(R.string.settings_ai_precision_absent),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
+                )
+            }
+            item.isSwitchable -> {
+                val options = item.availablePrecisions.map { p -> p to precisionLabel(p) }
+                val selected = item.effectivePrecision ?: item.availablePrecisions.first()
+                MaaSingleChoiceFlow(
+                    options = options,
+                    selected = selected,
+                    enabled = !locked,
+                    onSelect = onSelectPrecision,
+                )
+            }
+            else -> {
+                val sole = item.effectivePrecision ?: item.availablePrecisions.first()
+                Text(
+                    text = stringResource(R.string.settings_ai_precision_single_variant, precisionLabel(sole)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
+                )
+            }
+        }
+        if (item.fallbackNotice) {
+            Text(
+                text = stringResource(R.string.settings_ai_precision_fallback_notice),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.tertiary.copy(alpha = textAlpha),
+            )
+        }
+    }
+}
+
+@Composable
+private fun precisionLabel(precision: ModelPrecision): String = stringResource(
+    when (precision) {
+        ModelPrecision.FP32, ModelPrecision.AUTO -> R.string.settings_ai_precision_fp32
+        ModelPrecision.FP16 -> R.string.settings_ai_precision_fp16
+        ModelPrecision.INT8 -> R.string.settings_ai_precision_int8
+    },
+)
 
 /**
  * Collapsed Developer Mode drawer: hides the 51-slot manual anchor calibration override,
@@ -335,6 +520,7 @@ internal fun DeveloperModeSection(
                 onSuccess = { info ->
                     piCoordinator.notifyCustomImported()
                     projectRepository.reload()
+                    onSettingsIntent(SettingsIntent.RefreshAiModelVariants)
                     isCustomPack = true
                     Toast.makeText(
                         context,

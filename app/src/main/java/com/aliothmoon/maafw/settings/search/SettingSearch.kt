@@ -68,6 +68,8 @@ object SettingAnchors {
     const val REINSTALL_PI = "pi.reinstall"
     const val MCP_SETTINGS = "mcp.entry"
     const val AI_SETTINGS = "ai.entry"
+    const val AI_INFERENCE_THREADS = "ai.inference_threads"
+    const val AI_INFERENCE_PRECISION = "ai.inference_precision"
     const val FISHING_STATS = "petit.fishing_stats"
     const val BACKEND = "other.backend"
     const val RESOLUTION = "other.resolution"
@@ -211,6 +213,20 @@ object SettingSearchIndex {
         entry(R.string.pi_reinstall_title, pi, SettingAnchors.REINSTALL_PI, R.string.pi_reinstall_desc),
         entry(R.string.mcp_settings_entry_title, mcp, SettingAnchors.MCP_SETTINGS, R.string.mcp_settings_entry_desc),
         entry(R.string.ai_settings_entry_title, ai, SettingAnchors.AI_SETTINGS, R.string.ai_settings_entry_desc),
+        entry(
+            R.string.settings_ai_threads_title,
+            ai,
+            SettingAnchors.AI_INFERENCE_THREADS,
+            R.string.settings_ai_inference_desc,
+            R.string.search_keywords_ai_inference,
+        ),
+        entry(
+            R.string.settings_ai_precision_section,
+            ai,
+            SettingAnchors.AI_INFERENCE_PRECISION,
+            R.string.settings_ai_inference_desc,
+            R.string.search_keywords_ai_inference,
+        ),
         entry(R.string.fishing_stats_entry_title, fishingStatsPage, SettingAnchors.FISHING_STATS, R.string.fishing_stats_entry_desc, R.string.search_keywords_fishing_stats),
         entry(R.string.permission_backend, other, SettingAnchors.BACKEND, keywordsRes = R.string.search_keywords_backend),
         entry(R.string.settings_resolution, other, SettingAnchors.RESOLUTION, keywordsRes = R.string.search_keywords_resolution),

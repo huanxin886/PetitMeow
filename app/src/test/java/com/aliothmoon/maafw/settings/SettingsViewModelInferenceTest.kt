@@ -1,0 +1,219 @@
+package com.aliothmoon.maafw.settings
+
+import com.aliothmoon.maafw.SystemApkInstaller
+import com.aliothmoon.maafw.domain.ControllerDefinition
+import com.aliothmoon.maafw.domain.ProjectDefinition
+import com.aliothmoon.maafw.domain.ProjectMetadata
+import com.aliothmoon.maafw.privileged.FakePermissionGateway
+import com.aliothmoon.maafw.project.FakeProjectRepository
+import com.aliothmoon.maafw.project.ProjectState
+import com.aliothmoon.maafw.runner.AiModelIds
+import com.aliothmoon.maafw.runner.CpuInferenceBounds
+import com.aliothmoon.maafw.runner.CpuTopologyProbe
+import com.aliothmoon.maafw.runner.ModelPrecision
+import com.aliothmoon.maafw.runner.ModelVariantScanner
+import com.aliothmoon.maafw.update.AndroidAbi
+import com.aliothmoon.maafw.update.CdkVerification
+import com.aliothmoon.maafw.update.OkHttpUpdateDownloader
+import com.aliothmoon.maafw.update.UpdateCheckResult
+import com.aliothmoon.maafw.update.UpdateService
+import com.aliothmoon.maafw.update.UpdateSource
+import io.mockk.coEvery
+import io.mockk.mockk
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SettingsViewModelInferenceTest {
+
+    @get:Rule
+    val temp = TemporaryFolder()
+
+    private val dispatcher = UnconfinedTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(dispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    private fun writeModel(file: File) {
+        file.parentFile?.mkdirs()
+        file.writeBytes(ByteArray(32) { idx -> (idx + 1).toByte() })
+    }
+
+    private fun projectDef() = ProjectDefinition(
+        name = "PetitMeow",
+        version = "1.0.0",
+        controllers = listOf(ControllerDefinition()),
+        resources = emptyList(),
+        tasks = emptyList(),
+        groups = emptyList(),
+        options = emptyMap(),
+        templates = emptyList(),
+        metadata = ProjectMetadata(githubRepository = "huanxin886/PetitMeow"),
+    )
+
+    private fun buildVm(
+        piRoot: File,
+        realCores: Int,
+        settings: FakeAppSettingsGateway = FakeAppSettingsGateway(),
+        projectRepository: FakeProjectRepository = FakeProjectRepository(
+            ProjectState.Ready(projectDef(), emptyList()),
+        ),
+        locked: () -> Boolean = { false },
+    ): SettingsViewModel {
+        val cap = CpuTopologyProbe.maxAllowedThreads(realCores)
+        settings.maxAllowedInferenceThreads = cap
+        return SettingsViewModel(
+            permissionGateway = FakePermissionGateway(),
+            appSettings = settings,
+            projectRepository = projectRepository,
+            updateService = mockk {
+                coEvery { verifyCdk(any()) } returns CdkVerification.Unverified
+                coEvery { check(any()) } returns UpdateCheckResult.UpToDate(UpdateSource.GITHUB, "1.0.0")
+            },
+            updateDownloader = mockk<OkHttpUpdateDownloader>(relaxed = true),
+            apkInstaller = mockk<SystemApkInstaller>(relaxed = true),
+            currentVersion = "1.0.0",
+            abi = AndroidAbi.ARM64,
+            buildMirrorchyanRid = "",
+            cpuBoundsProvider = { CpuInferenceBounds(realCores = realCores, maxAllowedThreads = cap) },
+            modelVariantsScanner = { ModelVariantScanner.scanAll(piRoot) },
+            isConfigurationLocked = locked,
+            ioDispatcher = dispatcher,
+        )
+    }
+
+    @Test
+    fun `single precision pack hides switch controls and rejects nonexistent precision writes`() = runTest {
+        val piRoot = temp.newFolder("pi_single")
+        writeModel(File(piRoot, "resource/model/coastal/coastal_seg.onnx"))
+        writeModel(File(piRoot, "resource/model/coastal/reticle_cls.onnx"))
+        writeModel(File(piRoot, "resource/model/detect/fishing/fish_det.onnx"))
+        writeModel(File(piRoot, "resource/model/detect/fishing/fish_n_640.onnx"))
+
+        val settings = FakeAppSettingsGateway()
+        val vm = buildVm(piRoot = piRoot, realCores = 8, settings = settings)
+        val collectJob = launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        val inf = vm.uiState.value.inferenceSettings
+        assertTrue(inf.scanned)
+        assertEquals(8, inf.realCpuCores)
+        assertEquals(1, inf.maxAllowedThreads)
+        assertFalse(inf.supportsParallelDualModel)
+
+        val fish = inf.models.first { it.modelId == AiModelIds.FISH_DET }
+        val legacy = inf.models.first { it.modelId == AiModelIds.FISH_LEGACY }
+        assertTrue(fish.isInstalled)
+        assertFalse("Single-precision model must not expose switch", fish.isSwitchable)
+        assertEquals(ModelPrecision.FP32, fish.effectivePrecision)
+        assertFalse("Legacy single-precision model should stay hidden", legacy.shouldDisplay)
+
+        // 强行请求切换到包里不存在的 INT8 必须被拦截
+        vm.onIntent(SettingsIntent.SetModelPrecision(AiModelIds.FISH_DET, ModelPrecision.INT8))
+        advanceUntilIdle()
+        assertEquals(ModelPrecision.AUTO, settings.aiPrecisionFishDet.value)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `locked runtime state blocks thread and precision writes`() = runTest {
+        val piRoot = temp.newFolder("pi_locked")
+        writeModel(File(piRoot, "resource/model/detect/fishing/fish_det.onnx"))
+        writeModel(File(piRoot, "overrides/model/detect/fishing/fish_det_int8_qdq_balanced.onnx"))
+
+        var isRunning = true
+        val settings = FakeAppSettingsGateway()
+        val vm = buildVm(piRoot = piRoot, realCores = 16, settings = settings, locked = { isRunning })
+        val collectJob = launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        assertEquals(3, vm.uiState.value.inferenceSettings.maxAllowedThreads)
+        assertTrue(vm.uiState.value.inferenceSettings.models.first { it.modelId == AiModelIds.FISH_DET }.isSwitchable)
+
+        // 运行中锁定态拦截所有写操作
+        vm.onIntent(SettingsIntent.SetInferenceThreads(2))
+        vm.onIntent(SettingsIntent.SetModelPrecision(AiModelIds.FISH_DET, ModelPrecision.INT8))
+        advanceUntilIdle()
+        assertEquals(0, settings.aiInferenceThreads.value)
+        assertEquals(ModelPrecision.AUTO, settings.aiPrecisionFishDet.value)
+
+        // 停止运行解除锁定后恢复写入，且严格按 16 核上限 3 钳位
+        isRunning = false
+        vm.onIntent(SettingsIntent.SetInferenceThreads(99))
+        vm.onIntent(SettingsIntent.SetModelPrecision(AiModelIds.FISH_DET, ModelPrecision.INT8))
+        advanceUntilIdle()
+        assertEquals(3, settings.aiInferenceThreads.value)
+        assertEquals(ModelPrecision.INT8, settings.aiPrecisionFishDet.value)
+        assertEquals(
+            ModelPrecision.INT8,
+            vm.uiState.value.inferenceSettings.models.first { it.modelId == AiModelIds.FISH_DET }.effectivePrecision,
+        )
+
+        // Intent 层显式传 configurationLocked=true 同样拦截
+        vm.onIntent(SettingsIntent.SetInferenceThreads(1, configurationLocked = true))
+        vm.onIntent(SettingsIntent.SetModelPrecision(AiModelIds.FISH_DET, ModelPrecision.FP32, configurationLocked = true))
+        advanceUntilIdle()
+        assertEquals(3, settings.aiInferenceThreads.value)
+        assertEquals(ModelPrecision.INT8, settings.aiPrecisionFishDet.value)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `resource pack reload rescans model variants and gracefully falls back missing precision`() = runTest {
+        val piRoot = temp.newFolder("pi_rescan")
+        writeModel(File(piRoot, "resource/model/detect/fishing/fish_det.onnx"))
+        val overrideInt8 = File(piRoot, "overrides/model/detect/fishing/fish_det_int8_qdq_balanced.onnx")
+        writeModel(overrideInt8)
+
+        val settings = FakeAppSettingsGateway()
+        val repo = FakeProjectRepository(ProjectState.Ready(projectDef(), emptyList()))
+        val vm = buildVm(piRoot = piRoot, realCores = 12, settings = settings, projectRepository = repo)
+        val collectJob = launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        vm.onIntent(SettingsIntent.SetModelPrecision(AiModelIds.FISH_DET, ModelPrecision.INT8))
+        advanceUntilIdle()
+        val before = vm.uiState.value.inferenceSettings.models.first { it.modelId == AiModelIds.FISH_DET }
+        assertTrue(before.isSwitchable)
+        assertEquals(ModelPrecision.INT8, before.effectivePrecision)
+        assertFalse(before.fallbackNotice)
+
+        // 模拟资源包重装/切换或删除 overrides 中的 INT8 变体，随后 ProjectRepository 重载就绪
+        assertTrue(overrideInt8.delete())
+        repo.emit(ProjectState.Loading)
+        repo.emit(ProjectState.Ready(projectDef(), emptyList()))
+        advanceUntilIdle()
+
+        val after = vm.uiState.value.inferenceSettings.models.first { it.modelId == AiModelIds.FISH_DET }
+        assertFalse(after.isSwitchable)
+        assertEquals(listOf(ModelPrecision.FP32), after.availablePrecisions)
+        assertEquals(ModelPrecision.FP32, after.effectivePrecision)
+        assertTrue("Missing previously selected precision should surface fallback notice", after.fallbackNotice)
+
+        collectJob.cancel()
+    }
+}

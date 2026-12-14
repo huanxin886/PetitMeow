@@ -5,6 +5,7 @@ import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.privileged.RemoteAccessState
+import com.aliothmoon.maafw.runner.ModelPrecision
 import com.aliothmoon.maafw.runner.RunDurationLimit
 import com.aliothmoon.maafw.theme.UiScale
 import com.aliothmoon.maafw.update.UpdateChannel
@@ -29,7 +30,45 @@ data class SettingsUiState(
     val uiScale: Int = UiScale.AUTO,
     val thermalGuardEnabled: Boolean = true,
     val developerModeEnabled: Boolean = false,
+    val inferenceSettings: InferenceSettingsUiState = InferenceSettingsUiState(),
 )
+
+/** 单个受管本地视觉模型在设置页的展示态（严格基于已安装资源包 + overrides/ 动态扫描结果）。 */
+data class ModelPrecisionItemUiState(
+    val modelId: String,
+    val availablePrecisions: List<ModelPrecision> = emptyList(),
+    val selectedPrecision: ModelPrecision = ModelPrecision.AUTO,
+    val effectivePrecision: ModelPrecision? = null,
+    val availableFiles: Map<ModelPrecision, String> = emptyMap(),
+    val fallbackNotice: Boolean = false,
+    val showOnlyWhenMultiple: Boolean = false,
+) {
+    val isInstalled: Boolean get() = availablePrecisions.isNotEmpty()
+
+    /** 硬前提：仅当当前包内真实存在 >= 2 种精度文件时，UI 才允许渲染精度切换选项。 */
+    val isSwitchable: Boolean get() = availablePrecisions.size >= 2
+
+    val shouldDisplay: Boolean get() = !showOnlyWhenMultiple || isSwitchable
+}
+
+/** 本地视觉推理线程硬上限（<=20% 真实 CPU 核数）与分模型精度聚合展示态。 */
+data class InferenceSettingsUiState(
+    val realCpuCores: Int = 1,
+    val maxAllowedThreads: Int = 1,
+    /** 0 表示自动（取 <=20% 硬上限），正整数表示手动档位（1..maxAllowedThreads）。 */
+    val configuredThreads: Int = 0,
+    val models: List<ModelPrecisionItemUiState> = emptyList(),
+    val scanned: Boolean = false,
+) {
+    val supportsParallelDualModel: Boolean get() = maxAllowedThreads >= 2
+
+    val effectiveThreads: Int
+        get() = if (configuredThreads <= 0) {
+            maxAllowedThreads.coerceAtLeast(1)
+        } else {
+            configuredThreads.coerceIn(1, maxAllowedThreads.coerceAtLeast(1))
+        }
+}
 
 data class UpdatePanelState(
     val channel: UpdateChannel = UpdateChannel.STABLE,
@@ -109,6 +148,13 @@ sealed interface SettingsIntent {
     data class SetUiScale(val scale: Int) : SettingsIntent
     data class SetThermalGuardEnabled(val enabled: Boolean) : SettingsIntent
     data class SetDeveloperModeEnabled(val enabled: Boolean) : SettingsIntent
+    data class SetInferenceThreads(val threads: Int, val configurationLocked: Boolean = false) : SettingsIntent
+    data class SetModelPrecision(
+        val modelId: String,
+        val precision: ModelPrecision,
+        val configurationLocked: Boolean = false,
+    ) : SettingsIntent
+    data object RefreshAiModelVariants : SettingsIntent
     data object CheckUpdate : SettingsIntent
     data object DownloadUpdate : SettingsIntent
     data object CancelDownload : SettingsIntent

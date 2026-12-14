@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aliothmoon.maafw.BuildConfig
+import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.SystemApkInstaller
 import com.aliothmoon.maafw.domain.ProjectMetadata
@@ -10,6 +11,12 @@ import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.privileged.PermissionGateway
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
+import com.aliothmoon.maafw.runner.AiModelIds
+import com.aliothmoon.maafw.runner.CpuInferenceBounds
+import com.aliothmoon.maafw.runner.CpuTopologyProbe
+import com.aliothmoon.maafw.runner.ModelPrecision
+import com.aliothmoon.maafw.runner.ModelVariantScanner
+import com.aliothmoon.maafw.runner.ScannedModelVariants
 import com.aliothmoon.maafw.update.AndroidAbi
 import com.aliothmoon.maafw.update.OkHttpUpdateDownloader
 import com.aliothmoon.maafw.update.TransferRateMeter
@@ -25,6 +32,7 @@ import com.aliothmoon.maafw.update.UpdateService
 import com.aliothmoon.maafw.update.UpdateSource
 import com.aliothmoon.maafw.update.message
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -45,6 +53,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import kotlin.coroutines.coroutineContext
 import kotlin.time.Duration.Companion.milliseconds
@@ -67,9 +76,15 @@ class SettingsViewModel(
     private val abi: AndroidAbi = AndroidAbi.fromPackageAbi(BuildConfig.MAFW_PACKAGE_ABI),
     private val buildMirrorchyanRid: String = BuildConfig.MAFW_MIRRORCHYAN_RID,
     private val clockMillis: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val cpuBoundsProvider: () -> CpuInferenceBounds = { CpuTopologyProbe.detectBounds() },
+    private val modelVariantsScanner: () -> List<ScannedModelVariants> = { emptyList() },
+    private val isConfigurationLocked: () -> Boolean = { false },
+    private val ioDispatcher: CoroutineDispatcher = MaaDispatchers.IO,
 ) : ViewModel() {
 
     private val updateOperation = MutableStateFlow(UpdatePanelState())
+    private val cpuBounds: CpuInferenceBounds by lazy { cpuBoundsProvider() }
+    private val scannedModelVariants = MutableStateFlow<List<ScannedModelVariants>?>(null)
 
     private val effectChannel = Channel<SettingsEffect>(Channel.BUFFERED)
     val effects: Flow<SettingsEffect> = effectChannel.receiveAsFlow()
@@ -91,6 +106,58 @@ class SettingsViewModel(
             appSettings.mirrorchyanCdk.drop(1).debounce(CDK_CHECK_DEBOUNCE_MS.milliseconds)
                 .filter(String::isNotBlank).collect(::verifyCdk)
         }
+        // 资源包首次就绪、热导入或重装完成后自动重扫描模型变体，确保 UI 与实际文件实时自洽。
+        viewModelScope.launch {
+            refreshAiModelVariants()
+            projectRepository.state
+                .filterIsInstance<ProjectState.Ready>()
+                .collect { refreshAiModelVariants() }
+        }
+    }
+
+    private val storedModelPrecisions = combine(
+        appSettings.aiPrecisionCoastalSeg,
+        appSettings.aiPrecisionFishDet,
+        appSettings.aiPrecisionReticleCls,
+        appSettings.aiPrecisionFishLegacy,
+    ) { coastalSeg, fishDet, reticleCls, fishLegacy ->
+        mapOf(
+            AiModelIds.COASTAL_SEG to coastalSeg,
+            AiModelIds.FISH_DET to fishDet,
+            AiModelIds.RETICLE_CLS to reticleCls,
+            AiModelIds.FISH_LEGACY to fishLegacy,
+        )
+    }
+
+    private val inferencePanel: Flow<InferenceSettingsUiState> = combine(
+        appSettings.aiInferenceThreads,
+        storedModelPrecisions,
+        scannedModelVariants,
+    ) { storedThreads, precisions, scanned ->
+        val bounds = cpuBounds
+        val clampedThreads = CpuTopologyProbe.clampConfiguredThreads(storedThreads, bounds.maxAllowedThreads)
+        val scannedById = scanned.orEmpty().associateBy { it.spec.modelId }
+        val models = ModelVariantScanner.MANAGED_MODELS.map { spec ->
+            val variant = scannedById[spec.modelId]
+            val available = variant?.availablePrecisions.orEmpty()
+            val stored = precisions[spec.modelId] ?: ModelPrecision.AUTO
+            ModelPrecisionItemUiState(
+                modelId = spec.modelId,
+                availablePrecisions = available,
+                selectedPrecision = stored,
+                effectivePrecision = ModelVariantScanner.resolveEffectivePrecision(stored, available),
+                availableFiles = variant?.availableFiles.orEmpty(),
+                fallbackNotice = ModelVariantScanner.didFallback(stored, available),
+                showOnlyWhenMultiple = spec.showOnlyWhenMultiple,
+            )
+        }
+        InferenceSettingsUiState(
+            realCpuCores = bounds.realCores,
+            maxAllowedThreads = bounds.maxAllowedThreads,
+            configuredThreads = clampedThreads,
+            models = models,
+            scanned = scanned != null,
+        )
     }
 
     private val updatePanel = combine(
@@ -136,6 +203,8 @@ class SettingsViewModel(
         base.copy(thermalGuardEnabled = thermalGuard)
     }.combine(appSettings.developerModeEnabled) { base, devMode ->
         base.copy(developerModeEnabled = devMode)
+    }.combine(inferencePanel) { base, inference ->
+        base.copy(inferenceSettings = inference)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -213,6 +282,28 @@ class SettingsViewModel(
 
             is SettingsIntent.SetDeveloperModeEnabled -> viewModelScope.launch {
                 appSettings.setDeveloperModeEnabled(intent.enabled)
+            }
+
+            is SettingsIntent.SetInferenceThreads -> viewModelScope.launch {
+                if (intent.configurationLocked || isConfigurationLocked()) return@launch
+                val clamped = CpuTopologyProbe.clampConfiguredThreads(intent.threads, cpuBounds.maxAllowedThreads)
+                appSettings.setAiInferenceThreads(clamped)
+            }
+
+            is SettingsIntent.SetModelPrecision -> viewModelScope.launch {
+                if (intent.configurationLocked || isConfigurationLocked()) return@launch
+                val scanned = scannedModelVariants.value
+                    ?.firstOrNull { it.spec.modelId == intent.modelId }
+                    ?: return@launch
+                // 硬前提守卫：仅允许在实存 >= 2 种精度时切换到真实存在的精度档位，拒绝伪造选项写入。
+                if (!scanned.isSwitchable || intent.precision !in scanned.availablePrecisions) {
+                    return@launch
+                }
+                appSettings.setAiModelPrecision(intent.modelId, intent.precision)
+            }
+
+            SettingsIntent.RefreshAiModelVariants -> viewModelScope.launch {
+                refreshAiModelVariants()
             }
 
             SettingsIntent.CheckUpdate -> viewModelScope.launch { checkUpdate() }
@@ -317,6 +408,13 @@ class SettingsViewModel(
             errorMessage = null,
         )
         return if (updateOperation.compareAndSet(current, claimed)) requested else null
+    }
+
+    private suspend fun refreshAiModelVariants() {
+        val result = withContext(ioDispatcher) {
+            runCatching { modelVariantsScanner() }.getOrDefault(emptyList())
+        }
+        scannedModelVariants.value = result
     }
 
     private fun updateSettingsLocked(): Boolean = updateOperation.value.downloading
