@@ -6173,3 +6173,101 @@ PETIT_TEST(Astra0217DeleteReadMailRespectsStopAndDialogVerification) {
         }
     }
 }
+
+// 02-24：四通道 BGRA32 截图下足迹黄卡、礼盒角标与右上角橙底白礼盒统计必须与 BGR24 逐项等价。
+PETIT_TEST(Astra0224FourChannelFootprintsAndGiftBadgeStrideParity) {
+    auto bgr_to_bgra = [](const petit::Image& src, std::uint8_t alpha_val) {
+        petit::Image dst(src.width(), src.height(), petit::PixelFormat::BGRA32, 0);
+        for (int y = 0; y < src.height(); ++y) {
+            const std::uint8_t* sr = src.row(y);
+            std::uint8_t* dr = dst.row(y);
+            for (int x = 0; x < src.width(); ++x) {
+                dr[x * 4 + 0] = sr[x * 3 + 0];
+                dr[x * 4 + 1] = sr[x * 3 + 1];
+                dr[x * 4 + 2] = sr[x * 3 + 2];
+                dr[x * 4 + 3] = alpha_val;
+            }
+        }
+        return dst;
+    };
+
+    // (a) ClaimVision::find_footprints_yellow_cards：同内容 BGR24 vs BGRA32（alpha=0 / 128 / 255）一致命中。
+    {
+        petit::Image bgr(1280, 720, petit::PixelFormat::BGR24, 0);
+        bgr.fill_bgr(45, 55, 65);
+        // 亮金黄足迹成就卡（BGR=(100, 220, 245) -> H≈25, S≈151, V=245），面积 220x140 = 30800px
+        bgr.fill_rect_bgr({500, 220, 220, 140}, 100, 220, 245);
+        const petit::Rect cards_roi{140, 100, 1030, 610};
+        const auto cards_bgr = petit::ClaimVision::find_footprints_yellow_cards(bgr.view(), cards_roi, 1.0);
+        EXPECT_EQ(cards_bgr.size(), std::size_t{1});
+
+        for (const std::uint8_t a : {std::uint8_t{0}, std::uint8_t{128}, std::uint8_t{255}}) {
+            const petit::Image bgra = bgr_to_bgra(bgr, a);
+            const auto cards_bgra = petit::ClaimVision::find_footprints_yellow_cards(bgra.view(), cards_roi, 1.0);
+            EXPECT_EQ(cards_bgra.size(), cards_bgr.size());
+            EXPECT_EQ(cards_bgra[0], cards_bgr[0]);
+        }
+    }
+
+    // (b) ClaimVision::find_gift_badges：二次盒内红橙底+白色丝带统计支持 BGRA32（同内容与 BGR24 命中相同）。
+    {
+        petit::ResourceResolver resolver(std::filesystem::path(PETIT_REPO_RESOURCE_DIR), {});
+        petit::ClaimVision cv;
+        (void)cv.load_from_resolver(resolver);
+        if (auto p = resolver.resolve_image("routine/footprints_gift_badge.png"); p.has_value()) {
+            auto tpl = petit::load_png_file(*p);
+            if (tpl.ok() && !tpl.value.empty()) {
+                petit::Image bgr(1280, 720, petit::PixelFormat::BGR24, 0);
+                bgr.fill_bgr(50, 60, 70);
+                const int ox = 900, oy = 18;
+                for (int y = 0; y < tpl.value.height(); ++y) {
+                    for (int x = 0; x < tpl.value.width(); ++x) {
+                        const std::uint8_t* sp = tpl.value.view().ptr(x, y);
+                        bgr.set_bgr(ox + x, oy + y, sp[0], sp[1], sp[2]);
+                    }
+                }
+                const petit::Rect badge_roi{860, 0, 420, 62};
+                const auto hits_bgr = cv.find_gift_badges(bgr.view(), badge_roi, 1.0, 0.56);
+                EXPECT_FALSE(hits_bgr.empty());
+                for (const std::uint8_t a : {std::uint8_t{0}, std::uint8_t{255}}) {
+                    const petit::Image bgra = bgr_to_bgra(bgr, a);
+                    const auto hits_bgra = cv.find_gift_badges(bgra.view(), badge_roi, 1.0, 0.56);
+                    EXPECT_EQ(hits_bgra.size(), hits_bgr.size());
+                }
+            }
+        }
+    }
+
+    // (c) detail::maybe_claim_hud_footprints 右上角橙底白礼盒颜色兜底：BGRA32 正确触发而非错位漏检。
+    {
+        petit::CoordMapper mapper(1280, 720);
+        petit::Image bgr(1280, 720, petit::PixelFormat::BGR24, 0);
+        bgr.fill_bgr(45, 55, 65);
+        // 在右上角 fp_corner (TopRight -138, 6, 40x36 => x=1142..1182, y=6..42) 绘制橙圆底 + 白色礼盒丝带
+        bgr.fill_rect_bgr({1144, 8, 34, 30}, 40, 125, 235);
+        bgr.fill_rect_bgr({1156, 12, 10, 22}, 240, 240, 240);
+        const petit::Image bgra = bgr_to_bgra(bgr, 255);
+
+        FakeClock clk;
+        MockTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb; // 故意不加载模板，强制走橙底白礼盒颜色兜底路径
+        ScriptFrameSource frames{[&](int) { return bgra.clone(); }};
+        ScriptOcr ocr{[](const petit::Rect&) -> std::vector<petit::OcrHit> { return {}; }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        petit::detail::HudFootprintsClaimState st{};
+        // 触发前先确认 BGR24 与 BGRA32 均通过颜色预检（进入后续逻辑而非返回 "no_badge"）。
+        const auto r_bgr = petit::detail::maybe_claim_hud_footprints(ctx, bgr.view(), st);
+        petit::detail::HudFootprintsClaimState st2{};
+        const auto r_bgra = petit::detail::maybe_claim_hud_footprints(ctx, bgra.view(), st2);
+        EXPECT_TRUE(r_bgr.reason != std::string("no_badge"));
+        EXPECT_EQ(r_bgra.reason, r_bgr.reason);
+    }
+}

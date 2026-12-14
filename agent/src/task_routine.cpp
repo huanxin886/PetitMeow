@@ -416,14 +416,16 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
         }
         const Rect cr = roi.clamped(fv.width(), fv.height());
         if (cr.empty() || fv.channels() < 3) return false;
+        const int ch = fv.channels();
         int orange_px = 0;
         int white_px = 0;
         for (int y = cr.y; y < cr.bottom(); ++y) {
             const std::uint8_t* row = fv.ptr(0, y);
             for (int x = cr.x; x < cr.right(); ++x) {
-                const int b = row[x * 3 + 0];
-                const int g = row[x * 3 + 1];
-                const int r = row[x * 3 + 2];
+                const std::uint8_t* px = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+                const int b = px[0];
+                const int g = px[1];
+                const int r = px[2];
                 const int mx = std::max({r, g, b});
                 const int mn = std::min({r, g, b});
                 if (r >= 175 && g >= 42 && g <= 190 && b <= 110 && (r - b) >= 82) {
@@ -960,14 +962,16 @@ HudFootprintsClaimResult maybe_claim_hud_footprints(TaskContext& ctx,
         const Rect fp_corner = ctx.mapper->map_roi({Anchor::TopRight, -138.0, 6.0, 40.0, 36.0})
                                    .clamped(fw, fh);
         if (!fp_corner.empty() && frame.channels() >= 3) {
+            const int ch = frame.channels();
             int orange_px = 0;
             int white_px = 0;
             for (int y = fp_corner.y; y < fp_corner.bottom(); ++y) {
                 const std::uint8_t* row = frame.ptr(0, y);
                 for (int x = fp_corner.x; x < fp_corner.right(); ++x) {
-                    const int b = row[x * 3 + 0];
-                    const int g = row[x * 3 + 1];
-                    const int r = row[x * 3 + 2];
+                    const std::uint8_t* px = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+                    const int b = px[0];
+                    const int g = px[1];
+                    const int r = px[2];
                     const int mx = std::max({r, g, b});
                     const int mn = std::min({r, g, b});
                     if (r > 195 && g >= 80 && g <= 185 && b < 95 && (r - b) > 110) {

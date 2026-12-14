@@ -160,6 +160,7 @@ std::vector<Rect> ClaimVision::find_footprints_yellow_cards(const ImageView& fra
     const int sw = std::max(4, r.w / kStep);
     const int sh = std::max(4, r.h / kStep);
     Image ymask(sw, sh, 1, 0);
+    const int ch = frame_bgr.channels();
     int nz = 0;
     for (int y = 0; y < sh; ++y) {
         const int fy = r.y + y * kStep;
@@ -167,7 +168,7 @@ std::vector<Rect> ClaimVision::find_footprints_yellow_cards(const ImageView& fra
         std::uint8_t* mrow = ymask.row(y);
         for (int x = 0; x < sw; ++x) {
             const int fx = r.x + x * kStep;
-            const std::uint8_t* p = row + fx * 3;
+            const std::uint8_t* p = row + static_cast<std::size_t>(fx) * static_cast<std::size_t>(ch);
             std::uint8_t h = 0, sat = 0, v = 0;
             bgr_to_hsv_pixel(p[0], p[1], p[2], h, sat, v);
             // 实机 17 帧校准确认：已达成可领奖成就整卡呈亮金黄色 (H 20..29, S 115..175, V >= 225)，
@@ -312,14 +313,16 @@ std::vector<BadgeHit> ClaimVision::find_gift_badges(const ImageView& frame_bgr,
         const Rect box = Rect{sub.x + best.location.x, sub.y + best.location.y, best_w, best_h}
                              .clamped(frame_bgr.width(), frame_bgr.height());
         // 二次盒内红橙底 + 白色礼盒丝带双色核验：同时放行红橙/正红礼盒标并拦截纯黄星粒与纯红花朵。
+        const int ch = frame_bgr.channels();
         int box_red_orange = 0;
         int box_white_ribbon = 0;
         for (int by = box.y; by < box.bottom(); ++by) {
             const std::uint8_t* brow = frame_bgr.ptr(0, by);
             for (int bx = box.x; bx < box.right(); ++bx) {
-                const int b = brow[bx * 3 + 0];
-                const int g = brow[bx * 3 + 1];
-                const int rv = brow[bx * 3 + 2];
+                const std::uint8_t* bp = brow + static_cast<std::size_t>(bx) * static_cast<std::size_t>(ch);
+                const int b = bp[0];
+                const int g = bp[1];
+                const int rv = bp[2];
                 if (rv >= 175 && g >= 42 && g <= 190 && b <= 115 && (rv - b) >= 80) {
                     ++box_red_orange;
                 } else if (rv >= 205 && g >= 200 && b >= 190 && (std::max({rv, g, b}) - std::min({rv, g, b})) <= 48) {
