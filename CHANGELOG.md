@@ -8,6 +8,27 @@
 
 ## [待发布]
 
+## [0.3.7-beta.1] - 2026-12-15
+
+> 本预览版在 `v0.3.5` 基础上整合官方硬件基线与 CPU 主频体检、版本驱动 CI 发版、游戏内断线自动重连、海岸无鱼获自动停机与中断归因、4 类 `480×288` 内陆分割模型升级及按需在线兑换码同步；PI V2 资源包扩展至 **30 项任务 · 6 大分组 · 8 套一键预设 · 187 项选项**。
+
+### ✨ 新功能
+
+- **结合《星布谷地》官方标准与 CPU 主频的四档配置体检**：`CpuTopologyProbe` 新增只读 CPU 最高主频、高频核心数与频簇探测（API 31+ 参考展示 SoC），`DeviceConfigEvaluator` 对齐官方最低 6 GB / 推荐 8 GB 内存 carveout 基线与四档主频门槛（`<1.6 GHz` 阻断、`1.6–2.2 GHz` 警告、`>=2.2 GHz` 推荐、`>=8 核 && >=2.8 GHz` 或 `>=12 线程 && >=2.3 GHz` 最优，SELinux 无法读频时绝不误报风险并封顶推荐）；设置页体检弹窗扩充为 8 项实测明细并新增官方基线对照卡。
+- **游戏内网络断线自动重连守卫（`NetworkReconnectGuard`）**：在日常、巡海、鱼塘、定点钓鱼与赶海任务外层边界挂载纯离线移动端动态 ROI 断线识别与安全重连（10 分钟最多 3 次滑窗限流、90s 入服超时、退回标题页自动重登与 2 帧回主世界校验）；对人工登录/验证码/扫码/异地顶号、支付充值与纯退出弹窗执行无条件前置零点击硬阻断，命中风险词即时触发 `@@PETIT:RISK@@` 熔断并保留 `network_fatal` 中断归因。
+- **海岸巡逻「无鱼获自动停止」+ `VisitUnstuck` 联动与中断落账**：新增 `CoastalFish_NoCatchStopMin`（默认 `5` 分钟，可选 `0/3/5/8/10/15`），精准剔除暂停、过场加载、脱卡与重连耗时，仅确认上鱼时重置计时与恢复复位额度；开局寻岸失败、巡逻丢海与无鱼获超时共享 1 次拜访回家复位机会，无额度时安全收竿并记录 `no_catch_timeout` / `coast_search_failed` / `network_fatal` 至 `FishingStatsStore`（向后兼容旧账本）。
+- **内陆 `inland_seg` 升级 4 类 `480×288` v6 + 静态 INT8 量化与鱼塘/砍树升级**：升级 `inland_seg.onnx` 至 4 类 `480×288`（新增 `tilled_soil` 耕地通道引导白线并同步生成 99.59% 像素一致率的静态 QDQ `inland_seg_int8.onnx`），同步更新三副本 `THIRD_PARTY_NOTICES.md`；鱼塘新增自下而上鱼影优先排序、`DEAD_END=3` 与拐弯脱线重获、3 帧模糊月卡/季卡遮挡纯触控恢复及可选直道疾跑（`PondFish_EnableSprint`，默认关闭，严格先推满左摇杆再副指点按疾跑）；白线砍树新增 `TreeChopping_LineDetector`（默认 `cv`，可选 `ai` 复用 4 类白线并支持缺模型回退）。
+- **按需在线兑换码同步与哈希分 UID 记忆**：新增设置页与 `PetitRedeemCodes` 入口「在线兑换码」管理弹窗（`RedeemCodeSyncRepository`，严格零后台静默联网，仅手动点击或显式开启运行前同步拉取，支持 UTC+8 `expires_at` 过期过滤与本地离线回退），运行期将右下角 UID 即时经 `SHA-256` 截断为 `acct_<16hex>` 桶自动跟随并跳过已兑码（零明文 UID 落盘/入日志，且不进入便携导出白名单）；同步补齐电话面板空白加载期防误关等待。
+- **钓鱼目标品质开放「金鱼优先（`gold_priority`）」**：打通 C++ 枚举校验与 `interface.json` 配置（覆盖定点、海钓与鱼塘任务），全部 5 大钓鱼任务默认抛竿策略继续保持 `v034_classic`。
+
+### 🚀 优化与修复
+
+- **日常领奖、遮挡弹窗与鱼典修复**：修复 `FishRarityCatalog` 中 `"金黄突额隆头鱼"` 命中 `EXTRA_FISH_NAMES` 短路未归一至金鱼表的问题；修复万象收藏 `PetitClaimEncyclopedia` 固定左上角 `header_roi` 导致滚动 2 步停滞的问题并补齐新增记录跳过、双列卡片与大礼盒扫描；修复 `PetitClaimBazaarDaily` 不在星空街市时直接失败的问题（改为先自动寻路交互传送街市）；补齐 `"季卡每日赠礼"` 与唯一候选安全 `"点击空白处关闭"` 遮挡恢复。
+
+### 🔧 CI 与发版机制
+
+- **版本驱动 CI 发版（彻底取消 `preview` 拼接与普通提交自动发版）**：重构 `.github/workflows/ci.yml`（`CI (Version Release)`）与 `scripts/ci_preview_version.py` 并移除 `nightly-preview.yml`；普通代码/文档提交推送 `main` 不再触发编译或发版，仅当 `resource/manifest.json` 与 `resource/interface.json` 的 `version` 一致且更新为全新 SemVer 版本号时，才自动构建三架构 APK 与双资源包并直接按 `v<version>` 命名发布（含预发布后缀自动标为 Pre-release，无后缀自动标为正式版）。
+
 ## [0.3.5] - 2026-12-14
 
 > 正式整合 `v0.3.5-beta.1` / `v0.3.5-beta.2` 以来全部钓鱼视觉、模型双精度、路线任务、推理管控、诊断隐私与多渠道能力；PI V2 资源包扩展至 **30 项任务 · 6 大分组 · 8 套一键预设 · 184 项选项 · 10 份 Pipeline JSON · 30 个 C++ 自定义动作 · 8 项离线 `--probe` · 62 个 MCP 工具 + 6 个只读资源**。

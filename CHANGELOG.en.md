@@ -8,6 +8,27 @@
 
 ## [Unreleased]
 
+## [0.3.7-beta.1] - 2026-12-15
+
+> Builds on `v0.3.5` with official-baseline + CPU-clock device evaluation, version-driven CI releases, in-game network disconnect auto-reconnect, coastal no-catch auto-stop & interruption attribution, 4-class `480×288` `inland_seg` v6 + INT8 upgrade, and opt-in online redeem-code sync. The PI V2 resource pack now provides **30 tasks · 6 groups · 8 presets · 187 options**.
+
+### ✨ Features
+
+- **Official-Aligned 4-Tier Device Config Check with CPU Clock Probing**: Extended `CpuTopologyProbe` with read-only per-core max clock, high-perf core count, and frequency cluster probing (plus optional API 31+ SoC display) and aligned `DeviceConfigEvaluator` to *Petit Planet* official 6 GB min / 8 GB recommended carveout RAM baselines and 4-tier clock thresholds (`<1.6 GHz` unusable, `1.6–2.2 GHz` warning, `>=2.2 GHz` recommended, `>=8 cores && >=2.8 GHz` or `>=12 threads && >=2.3 GHz` optimal; SELinux unreadable clock never triggers false warnings and caps at `RECOMMENDED`), expanding the Settings check dialog to 8 live metrics with an official reference card.
+- **In-Game Network Disconnect Auto-Reconnect (`NetworkReconnectGuard`)**: Mounted modular, mobile-dynamic-ROI disconnect detection and recovery across routine, patrol, pond, fixed fishing, and beachcombing loops (3 retries per 10 min sliding window, 90s reentry timeout, title-screen reentry, and 2-frame main-world verification), with unconditional zero-tap hard blocking on manual login/CAPTCHA/remote-login, payment, and pure-exit modals (`@@PETIT:RISK@@` + preserved `network_fatal` attribution).
+- **Coastal Patrol No-Catch Auto-Stop, `VisitUnstuck` Linkage & Interruption Attribution**: Added `CoastalFish_NoCatchStopMin` (default `5` min, options `0/3/5/8/10/15`) excluding pauses, loading frames, unstuck, and reconnect durations, resetting only on confirmed catches; startup coast search failure, lost coast, and no-catch timeout share one `VisitUnstuck` recovery quota before cleanly stopping and persisting `no_catch_timeout` / `coast_search_failed` / `network_fatal` in `FishingStatsStore` (backward-compatible with legacy ledgers).
+- **4-Class `480×288` `inland_seg` v6 + Static INT8 & Pond/Woodcutting Upgrades**: Upgraded `inland_seg.onnx` to 4 classes (`480×288`, adding `tilled_soil` road guidance) with a matching 99.59% pixel-agreement static QDQ `inland_seg_int8.onnx` and synced all 3 copies of `THIRD_PARTY_NOTICES.md`; added bottom-first fish sorting, `DEAD_END=3` & off-track reacquire, 3-frame touch-only blurred pass-modal recovery, optional straight-segment sprint (`PondFish_EnableSprint`, default off, full left-stick push before secondary sprint tap), and optional AI line detection for woodcutting (`TreeChopping_LineDetector`, default `cv`).
+- **Opt-In Online Redeem-Code Sync & Hashed-UID History**: Added on-demand online redeem-code sync (`RedeemCodeSyncRepository` + `RedeemCodesDialog`, strictly zero silent background networking, UTC+8 `expires_at` filtering, offline fallback) with truncated `SHA-256` account buckets (`acct_<16hex>`, zero plaintext UID persistence/logging, excluded from portable backups) plus phone-panel blank loading grace waits.
+- **Unlocked `gold_priority` Target Quality**: Wired `gold_priority` end-to-end across C++ enum validation and `interface.json` (fixed, coastal, and pond fishing) while keeping `v034_classic` as the default cast strategy across all 5 fishing tasks.
+
+### 🚀 Improvements & Fixes
+
+- **Routine Claim, Overlay & Fish Catalog Fixes**: Moved `"金黄突额隆头鱼"` from `EXTRA_FISH_NAMES` to `OCR_FISH_ALIASES` so it maps into the golden fish catalog; fixed `PetitClaimEncyclopedia` static `header_roi` scroll stall and added new-record skip, dual-column, and gift-box scanning; fixed `PetitClaimBazaarDaily` to auto-travel to the Bazaar when invoked elsewhere; added Season Pass Daily Gift and unique-candidate blank-area overlay dismissal.
+
+### 🔧 CI & Release Automation
+
+- **Version-Driven CI Releases (No More `preview` Suffixes or Auto-Builds on Regular Commits)**: Reworked `.github/workflows/ci.yml` (`CI (Version Release)`) and `scripts/ci_preview_version.py` and removed `nightly-preview.yml`; regular commits pushed to `main` no longer trigger builds or releases, while updating `resource/manifest.json` and `resource/interface.json` to a new matching SemVer version automatically builds all 3 ABI APKs + resource packs and publishes directly as `v<version>` (pre-release or stable determined automatically by the version string).
+
 ## [0.3.5] - 2026-12-14
 
 > Consolidates all fishing vision, dual-precision ONNX, route-based gathering/fishing, inference throttling, diagnostics, and multi-server upgrades since `v0.3.5-beta.1` / `v0.3.5-beta.2`. The PI V2 resource pack now provides **30 tasks · 6 groups · 8 presets · 184 options · 10 pipeline JSONs · 30 C++ custom actions · 8 offline `--probe` ops · 62 MCP tools + 6 read-only resources**.
