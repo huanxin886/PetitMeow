@@ -94,11 +94,28 @@ class StubRunnerPort(
         errorCode: String,
         reason: String,
         stopOrigin: StopOrigin,
+    ): RunnerCommandResult = stopForFailureInternal(null, errorCode, reason, stopOrigin)
+
+    override suspend fun stopForFailure(
+        expectedExecutionId: String,
+        errorCode: String,
+        reason: String,
+        stopOrigin: StopOrigin,
+    ): RunnerCommandResult = stopForFailureInternal(expectedExecutionId, errorCode, reason, stopOrigin)
+
+    private suspend fun stopForFailureInternal(
+        expectedExecutionId: String?,
+        errorCode: String,
+        reason: String,
+        stopOrigin: StopOrigin,
     ): RunnerCommandResult = commandMutex.withLock {
         val context = currentContext
         val phase = _state.value.phase
         if (context == null || phase == RunnerPhase.Idle || phase is RunnerPhase.Unavailable) {
             return RunnerCommandResult.Rejected(uiTextFromFramework("NotRunning"))
+        }
+        if (expectedExecutionId != null && context.executionId != expectedExecutionId) {
+            return RunnerCommandResult.Accepted
         }
         context.failureErrorCode = errorCode.trim().ifBlank { RunErrorCode.FRAMEWORK_TASK_FAILED }
         context.failureReason = reason.trim().ifBlank { null }

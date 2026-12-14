@@ -711,9 +711,42 @@ class MaaFrameworkRunnerPort(
         errorCode: String,
         reason: String,
         stopOrigin: StopOrigin,
+    ): RunnerCommandResult = stopForFailureInternal(
+        expectedExecutionId = null,
+        errorCode = errorCode,
+        reason = reason,
+        stopOrigin = stopOrigin,
+    )
+
+    override suspend fun stopForFailure(
+        expectedExecutionId: String,
+        errorCode: String,
+        reason: String,
+        stopOrigin: StopOrigin,
+    ): RunnerCommandResult = stopForFailureInternal(
+        expectedExecutionId = expectedExecutionId,
+        errorCode = errorCode,
+        reason = reason,
+        stopOrigin = stopOrigin,
+    )
+
+    private suspend fun stopForFailureInternal(
+        expectedExecutionId: String?,
+        errorCode: String,
+        reason: String,
+        stopOrigin: StopOrigin,
     ): RunnerCommandResult {
         val snapshot = _state.value
         if (!snapshot.phase.isBusy) {
+            return RunnerCommandResult.Accepted
+        }
+        val activeId = snapshot.activeExecution?.executionId
+        if (expectedExecutionId != null && activeId != expectedExecutionId) {
+            Timber.d(
+                "MaaFrameworkRunnerPort: ignoring stale stopForFailure for %s (active=%s)",
+                expectedExecutionId,
+                activeId,
+            )
             return RunnerCommandResult.Accepted
         }
         val normalizedCode = errorCode.trim().ifBlank { RunErrorCode.FRAMEWORK_TASK_FAILED }
@@ -722,19 +755,33 @@ class MaaFrameworkRunnerPort(
         } else {
             stopOrigin
         }
-        snapshot.activeExecution?.executionId?.let { execId ->
+        if (activeId != null) {
             pendingFailureStop.compareAndSet(
                 null,
                 PendingFailureStop(
-                    executionId = execId,
+                    executionId = activeId,
                     errorCode = normalizedCode,
                     reason = reason.trim(),
                     stopOrigin = normalizedOrigin,
                 ),
             )
         }
-        _state.update { it.copy(phase = RunnerPhase.Stopping) }
+        var transitioned = false
+        _state.update { current ->
+            val currentId = current.activeExecution?.executionId
+            if (!current.phase.isBusy || (expectedExecutionId != null && currentId != expectedExecutionId)) {
+                return@update current
+            }
+            transitioned = true
+            current.copy(phase = RunnerPhase.Stopping)
+        }
+        if (!transitioned) {
+            return RunnerCommandResult.Accepted
+        }
         return withContext(MaaDispatchers.IO) {
+            if (expectedExecutionId != null && _state.value.activeExecution?.executionId != expectedExecutionId) {
+                return@withContext RunnerCommandResult.Accepted
+            }
             runCatching {
                 val service = servicePort.serviceOrNull() ?: return@runCatching true
                 try {

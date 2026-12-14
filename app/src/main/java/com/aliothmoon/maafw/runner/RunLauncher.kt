@@ -363,6 +363,7 @@ class RunLauncher(
                     scope.launch(releaseDispatcher) {
                         runCatching {
                             runnerPort.stopForFailure(
+                                expectedExecutionId = ctx.executionId,
                                 errorCode = code,
                                 reason = event.reason,
                                 stopOrigin = StopOrigin.BUSINESS_FAILURE,

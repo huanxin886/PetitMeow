@@ -298,13 +298,49 @@ object PiConfigAckBus {
     }
 
     /**
-     * 截获单行 agent stdout：若是 `@@PETIT:CONFIG_ACK@@` 协议行则返回 true（不进入用户日志流）。
+     * Intercept a single agent stdout line; returns true if it carries the `@@PETIT:CONFIG_ACK@@` protocol header.
+     *
+     * When [sourceExecutionId] (from trusted outer [RunnerEventEnvelope.executionId]) is provided:
+     * - Output from an unregistered/old execution is ignored so late ACKs from run A never kill run B;
+     * - Malformed payloads or inner sessionId mismatches are delivered strictly to [sourceExecutionId].
      */
-    fun onAckLine(line: String): Boolean {
+    fun onAckLine(line: String, sourceExecutionId: String? = null): Boolean {
         if (!PiPipelineDeepMerger.isConfigAckLine(line)) return false
         val ack = PiPipelineDeepMerger.parseConfigAckLine(line)
+        val trustedSourceId = sourceExecutionId?.takeIf(String::isNotBlank)
+
+        if (trustedSourceId != null) {
+            val sourceState = sessions[trustedSourceId] ?: return true
+            if (ack == null) {
+                val event = PiConfigAckEvent.Malformed(
+                    sessionId = trustedSourceId,
+                    rawLine = line.take(512),
+                    reason = "Malformed @@PETIT:CONFIG_ACK@@ JSON payload",
+                )
+                val handlers = synchronized(sourceState.lock) { sourceState.hardRejectHandlers.toList() }
+                dispatchEvent(sourceState, event, handlers)
+                return true
+            }
+            if (ack.sessionId != trustedSourceId) {
+                val event = PiConfigAckEvent.WrongInstance(
+                    sessionId = trustedSourceId,
+                    ack = ack,
+                    reason = "In-run session mismatch: envelope executionId=$trustedSourceId received ack for session=${ack.sessionId} taskInstanceId=${ack.taskInstanceId}",
+                )
+                val handlers = synchronized(sourceState.lock) { sourceState.hardRejectHandlers.toList() }
+                dispatchEvent(sourceState, event, handlers)
+                return true
+            }
+            val outcome: Pair<PiConfigAckEvent, List<(PiConfigAckEvent) -> Unit>> = synchronized(sourceState.lock) {
+                val event = evaluateAckLocked(sourceState, ack)
+                val handlers = if (event.hardReject) sourceState.hardRejectHandlers.toList() else emptyList()
+                event to handlers
+            }
+            dispatchEvent(sourceState, outcome.first, outcome.second)
+            return true
+        }
+
         if (ack == null) {
-            // 协议头命中但 JSON 损坏：通知活跃会话按畸形回执处理，不静默放过
             for ((sid, state) in sessions) {
                 val event = PiConfigAckEvent.Malformed(
                     sessionId = sid,
@@ -317,26 +353,9 @@ object PiConfigAckBus {
             return true
         }
 
-        val state = sessions[ack.sessionId]
-        if (state == null) {
-            // 跨会话/错实例串用检测：若当前有活跃会话包含同 taskInstanceId 或同 taskName，立刻标错实例拒收
-            for ((sid, activeState) in sessions) {
-                val matchesActive = synchronized(activeState.lock) {
-                    (ack.taskInstanceId.isNotBlank() && activeState.stamps.any { it.taskInstanceId == ack.taskInstanceId }) ||
-                        activeState.stamps.any { it.taskName == ack.taskName }
-                }
-                if (matchesActive) {
-                    val event = PiConfigAckEvent.WrongInstance(
-                        sessionId = sid,
-                        ack = ack,
-                        reason = "Cross-session ACK mismatch: active session=$sid received ack for session=${ack.sessionId} taskInstanceId=${ack.taskInstanceId}",
-                    )
-                    val handlers = synchronized(activeState.lock) { activeState.hardRejectHandlers.toList() }
-                    dispatchEvent(activeState, event, handlers)
-                }
-            }
-            return true
-        }
+        // Without trusted outer executionId, never kill an unrelated active session just because
+        // repeated runs of the same config share taskInstanceId/taskName.
+        val state = sessions[ack.sessionId] ?: return true
 
         val outcome: Pair<PiConfigAckEvent, List<(PiConfigAckEvent) -> Unit>> = synchronized(state.lock) {
             val event = evaluateAckLocked(state, ack)

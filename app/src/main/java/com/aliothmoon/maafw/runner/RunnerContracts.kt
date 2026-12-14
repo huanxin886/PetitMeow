@@ -26,6 +26,24 @@ interface RunnerPort {
     ): RunnerCommandResult = stop()
 
     /**
+     * Execution-scoped failure stop: stops only if the currently active execution matches [expectedExecutionId].
+     * Stale async callbacks from an already finished run are ignored instead of killing a newer run.
+     */
+    suspend fun stopForFailure(
+        expectedExecutionId: String,
+        errorCode: String,
+        reason: String = "",
+        stopOrigin: StopOrigin = StopOrigin.BUSINESS_FAILURE,
+    ): RunnerCommandResult {
+        val current = state.value
+        val activeId = current.activeExecution?.executionId
+        if (!current.phase.isBusy || (activeId != null && activeId != expectedExecutionId)) {
+            return RunnerCommandResult.Accepted
+        }
+        return stopForFailure(errorCode = errorCode, reason = reason, stopOrigin = stopOrigin)
+    }
+
+    /**
      * 把当前缓存帧按已编码格式写到 [path]（PNG）；拿不到帧或后端不支持时返回 false
      *
      * 走文件而不是回传字节：一帧 720p PNG 几百 KB，binder 事务缓冲总共才 1MB。

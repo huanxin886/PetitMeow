@@ -77,7 +77,7 @@ class RunLogComposer(
             // 那几步有先后依赖也要 IO，塞进合成器会让它既不纯也不同步
             is RunnerEvent.Focus -> Composed(RunLogKind.Focus, uiTextFromProject(event.focus.content))
 
-            is RunnerEvent.AgentOutput -> agentEntry(event, atMillis) ?: return null
+            is RunnerEvent.AgentOutput -> agentEntry(event, atMillis, context.executionId) ?: return null
 
             is RunnerEvent.AgentConnected -> {
                 recentStderr.clear()
@@ -117,7 +117,7 @@ class RunLogComposer(
      * 特权进程会把同一瞬间涌出来的若干行攒成一次回调，按事件计的话一批 64 行只算 1，
      * 阈值永远踩不到，抑制器等于关掉了。两条流合起来算：刷屏就是刷屏，不分从哪条管道出来
      */
-    private fun agentEntry(event: RunnerEvent.AgentOutput, atMillis: Long): Composed? {
+    private fun agentEntry(event: RunnerEvent.AgentOutput, atMillis: Long, executionId: String?): Composed? {
         // 原生 agent 结构化进度行（@@PETIT:DEBUG|INFO|OK|WARN|ERR@@）与指标行（@@PETIT:METRIC@@）
         // 指标行仅更新实时遥测快照，不刷入用户日志行也不计入原始日志洪泛滑窗
         if (!event.fromStderr) {
@@ -125,7 +125,7 @@ class RunLogComposer(
             // 注意：TASK_RESULT 协议行由执行端直接通道消费，Composer 仅屏蔽原始 JSON，绝不借此推断业务成功
             if (event.line.trimStart().startsWith(AgentResultChannel.TASK_RESULT_PREFIX)) return null
             if (DatasetCaptureBus.onShotLine(event.line)) return null
-            if (PiConfigAckBus.onAckLine(event.line)) return null
+            if (PiConfigAckBus.onAckLine(event.line, sourceExecutionId = executionId)) return null
             if (AutoOpsRiskBus.inspectAgentLine(event.line)) {
                 val payload = event.line.trim().removePrefix(
                     io.github.huanxin886.petitmeow.core.ops.RiskPopupCircuitBreaker.PETIT_RISK_PREFIX,
@@ -348,6 +348,8 @@ data class RunLogContext(
     val resourceLabel: String? = null,
     /** 本轮交给 MaaResourcePostBundle 的路径数（resource.path 加 controller 的 attach）；null = 不知道，退回连续去重 */
     val resourceBundleCount: Int? = null,
+    /** Trusted executionId from RunnerEventEnvelope for routing session-scoped protocol lines. */
+    val executionId: String? = null,
 ) {
     /** 拿不到当前任务名就退回 PI 的 entry：宁可显示内部名，也不显示空 */
     fun taskLabel(details: JsonObject?): String =

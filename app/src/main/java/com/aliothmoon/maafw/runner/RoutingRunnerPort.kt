@@ -80,4 +80,18 @@ class RoutingRunnerPort(
             ?: if (accessibility.state.value.phase.isBusy) accessibility else privileged
         return target.stopForFailure(errorCode, reason, stopOrigin)
     }
+
+    override suspend fun stopForFailure(
+        expectedExecutionId: String,
+        errorCode: String,
+        reason: String,
+        stopOrigin: StopOrigin,
+    ): RunnerCommandResult {
+        val target = when {
+            accessibility.state.value.activeExecution?.executionId == expectedExecutionId -> accessibility
+            privileged.state.value.activeExecution?.executionId == expectedExecutionId -> privileged
+            else -> return RunnerCommandResult.Accepted
+        }
+        return target.stopForFailure(expectedExecutionId, errorCode, reason, stopOrigin)
+    }
 }

@@ -590,6 +590,7 @@ class RunLogRecorder(
                 currentTaskName = envelope.taskLabel,
                 resourceLabel = session?.resourceLabel,
                 resourceBundleCount = session?.resourceBundleCount,
+                executionId = envelope.executionId,
             ),
         ) ?: return
         // AgentExited 的 detail 是退出前攒下的 stderr 尾巴，非调试模式也落盘，避免导出缺死因

@@ -313,9 +313,41 @@ class LocalAccessibilityRunnerPort(
         errorCode: String,
         reason: String,
         stopOrigin: StopOrigin,
+    ): RunnerCommandResult = stopForFailureInternal(
+        expectedExecutionId = null,
+        errorCode = errorCode,
+        reason = reason,
+        stopOrigin = stopOrigin,
+    )
+
+    override suspend fun stopForFailure(
+        expectedExecutionId: String,
+        errorCode: String,
+        reason: String,
+        stopOrigin: StopOrigin,
+    ): RunnerCommandResult = stopForFailureInternal(
+        expectedExecutionId = expectedExecutionId,
+        errorCode = errorCode,
+        reason = reason,
+        stopOrigin = stopOrigin,
+    )
+
+    private suspend fun stopForFailureInternal(
+        expectedExecutionId: String?,
+        errorCode: String,
+        reason: String,
+        stopOrigin: StopOrigin,
     ): RunnerCommandResult {
         val run = activeRun.get()
         if (run == null || !_state.value.phase.isBusy) {
+            return RunnerCommandResult.Accepted
+        }
+        if (expectedExecutionId != null && run.executionId != expectedExecutionId) {
+            Timber.d(
+                "LocalAccessibilityRunnerPort: ignoring stale stopForFailure for %s (active=%s)",
+                expectedExecutionId,
+                run.executionId,
+            )
             return RunnerCommandResult.Accepted
         }
         val normalizedCode = errorCode.trim().ifBlank { RunErrorCode.FRAMEWORK_TASK_FAILED }
