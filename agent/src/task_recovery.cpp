@@ -1812,8 +1812,14 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
         before_world_frame = std::move(bc.value);
     }
 
+    auto is_youhu_page = [&](const ImageView& fv) -> bool {
+        if (has_youhu_tab_visual_cue(fv, *ctx.mapper)) return true;
+        const Rect tab_roi = detail::map_720(*ctx.mapper, 40.0, 10.0, 500.0, 90.0);
+        return detail::find_ocr_roi(ctx, fv, tab_roi, {"星空过客", "星空好友"}).has_value();
+    };
+
     auto is_menu_or_settings_frame = [&](const ImageView& fv) -> bool {
-        if (detail::is_phone_menu_open(ctx, fv)) return true;
+        if (detail::is_phone_menu_open(ctx, fv) || is_youhu_page(fv)) return true;
         const Rect hdr = detail::map_720(*ctx.mapper, 40, 15, 240, 85);
         return detail::find_ocr_roi(ctx, fv, hdr,
                                     {"设置", "账号", "控制", "画面", "声音", "语言", "好友", "友呼", "星海"})
@@ -1829,7 +1835,8 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
             if (!c.ok() || c.value.empty()) break;
             const ImageView fv = c.value.view();
             const Rect hdr = detail::map_720(*ctx.mapper, 40, 15, 240, 85);
-            if (detail::find_ocr_roi(ctx, fv, hdr, {"设置", "账号", "控制", "画面", "声音", "语言", "好友", "友呼", "星海"}).has_value()) {
+            if (is_youhu_page(fv) ||
+                detail::find_ocr_roi(ctx, fv, hdr, {"设置", "账号", "控制", "画面", "声音", "语言", "好友", "友呼", "星海"}).has_value()) {
                 (void)ctx.touch->click(settings_close.x, settings_close.y);
                 ctx.clock->sleep_s(0.45);
                 continue;
@@ -1848,18 +1855,16 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
         if (ctx.should_stop() || before_world_frame.empty()) return false;
         auto ac = ctx.frames->capture();
         if (!ac.ok() || ac.value.empty()) return false;
-        if (is_menu_or_settings_frame(ac.value.view())) return false;
-        const double mad = compute_center_world_mad_gray(before_world_frame.view(), ac.value.view());
+        const ImageView av = ac.value.view();
+        if (is_menu_or_settings_frame(av) || is_youhu_page(av) || is_text_input_modal_open(av, *ctx.mapper)) {
+            return false;
+        }
+        const double mad = compute_center_world_mad_gray(before_world_frame.view(), av);
         return mad >= 12.0;
     };
 
     if (cfg.enable_visit_unstuck && !ctx.should_stop()) {
         detail::emit_info(ctx, "尝试深度脱卡（拜访好友星球返航本岛码头并自动走向海岸线）……");
-        auto is_youhu_page = [&](const ImageView& fv) -> bool {
-            if (has_youhu_tab_visual_cue(fv, *ctx.mapper)) return true;
-            const Rect tab_roi = detail::map_720(*ctx.mapper, 40.0, 10.0, 500.0, 90.0);
-            return detail::find_ocr_roi(ctx, fv, tab_roi, {"星空过客", "星空好友"}).has_value();
-        };
         auto find_top_home_button = [&](const ImageView& fv) -> std::optional<Point> {
             const Rect top_home_roi = detail::map_720(*ctx.mapper, 650.0, 0.0, 180.0, 115.0);
             if (auto hit = detail::find_ocr_roi(ctx, fv, top_home_roi, {"回家", "返回星球", "离开星球"});
@@ -1965,10 +1970,9 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                             for (const auto& h : hits) {
                                 const std::string c = compact_ws(h.text);
                                 const bool looks_offline =
-                                    contains_any(c, {"离线", "天前", "小时前", "分钟前", "前在线"});
+                                    contains_any(c, {"离线", "天前", "小时前", "分钟前", "周前", "月前"});
                                 const bool looks_online =
-                                    (c.find("在线") != std::string::npos) &&
-                                    (c.find("前在线") == std::string::npos);
+                                    !looks_offline && (c.find("在线") != std::string::npos);
                                 if (looks_offline && !looks_online) {
                                     selected_friend = h.box.center();
                                     break;
@@ -2043,6 +2047,7 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
             bool saw_top_home = false;
             std::optional<Point> top_home_pt;
             int skip_clicks = 0;
+            int main_world_no_top_home_streak = 0;
             const double wait_friend_start = ctx.clock->now_s();
             nav::sleep_interruptible(ctx, 4.0);
             while (!ctx.should_stop() && (ctx.clock->now_s() - wait_friend_start) < 35.0) {
@@ -2053,19 +2058,29 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                         top_home_pt = hpt;
                         break;
                     }
+                    const bool in_youhu = is_youhu_page(fv);
+                    const bool hud_ready = !in_youhu &&
+                                           (detail::is_main_world_hud(ctx, fv) ||
+                                            has_main_world_corner_icons_visual(fv, *ctx.mapper));
                     // 仅在已离开「友呼」页签且非主世界 HUD 时点击过场「跳过」，防止误点友呼右上关闭 X。
-                    if (!is_youhu_page(fv) && !detail::is_main_world_hud(ctx, fv) && skip_clicks < 2) {
+                    if (!in_youhu && !hud_ready && skip_clicks < 2) {
                         if (auto skip_pt = find_corner_skip_button(ctx, fv); skip_pt.has_value()) {
                             (void)ctx.touch->click(skip_pt->x, skip_pt->y);
                             ++skip_clicks;
+                            main_world_no_top_home_streak = 0;
                             nav::sleep_interruptible(ctx, 1.5);
                             continue;
                         }
                     }
-                    // 兼容无顶栏「回家」图标的旧单测 / 特殊 UI：超过 7s 后跳出走手机菜单「回家」兜底。
-                    if ((ctx.clock->now_s() - wait_friend_start) >= 7.0 && !is_youhu_page(fv) &&
-                        !has_main_world_corner_icons_visual(fv, *ctx.mapper)) {
-                        break;
+                    // 仅在已确认进入主世界 HUD 且连续 3 帧无顶栏「回家」时，才切换旧 UI 手机菜单兜底；
+                    // 黑屏/加载画面期间绝不早退，避免长加载提前跳出导致滞留好友星球。
+                    if (hud_ready) {
+                        ++main_world_no_top_home_streak;
+                        if (main_world_no_top_home_streak >= 3) {
+                            break;
+                        }
+                    } else {
+                        main_world_no_top_home_streak = 0;
                     }
                 }
                 nav::sleep_interruptible(ctx, 1.2);
@@ -2155,12 +2170,20 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                     still_on_friend_planet = find_top_home_button(chk.value.view()).has_value();
                 }
                 if (!still_on_friend_planet) {
-                    if (has_nav) {
+                    if (saw_top_home) {
+                        // 顶栏「回家」路径必须硬性实证顶栏「回家」消失且恢复本岛主世界 HUD，
+                        // 严禁在超时（卡黑屏加载或确认弹窗）时回落 verify_visual_displacement() 假报成功。
+                        if (verified_top_home_gone) {
+                            if (has_nav) {
+                                (void)nav->maybe_reprobe(ctx, /*stalled=*/true, /*target_missing=*/false, /*force=*/true);
+                            }
+                            verified_back_home = true;
+                        }
+                    } else if (has_nav) {
                         verified_back_home =
-                            nav->maybe_reprobe(ctx, /*stalled=*/true, /*target_missing=*/false, /*force=*/true) ||
-                            verified_top_home_gone;
+                            nav->maybe_reprobe(ctx, /*stalled=*/true, /*target_missing=*/false, /*force=*/true);
                     } else {
-                        verified_back_home = verified_top_home_gone || verify_visual_displacement();
+                        verified_back_home = verify_visual_displacement();
                     }
                 }
             }
@@ -2186,7 +2209,7 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
         detail::emit_warn(ctx, "深度脱卡未找到可用星空码/好友拜访入口");
     }
 
-    res.message = "脱离卡死未能生效";
+    res.message = "深度脱卡未能生效";
     return res;
 }
 
