@@ -1,0 +1,663 @@
+#!/usr/bin/env python3
+"""全模型统一静态 INT8 QDQ 量化与精度/速度/体积验收 CLI。
+
+纯标准库顶层导入：仅复用同目录纯 stdlib 模块 ``quantize_fish_det`` 与
+``onnx_quant_families``，所有重量级依赖（``numpy`` / ``PIL`` / ``onnx`` /
+``onnxruntime``）均在执行期按需懒加载。默认采用 ARM64/x86_64 MLAS 友好的
+``qdq-u8s8``（``QUInt8`` 非对称激活 + ``QInt8`` 逐通道对称权值）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import statistics
+import sys
+import tempfile
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import quantize_fish_det as qfd  # noqa: E402
+from onnx_quant_families import (  # noqa: E402
+    AUTO_TUNE_CANDIDATES,
+    MODEL_SPECS,
+    RETICLE_3CLASS_NAMES,
+    ModelQuantSpec,
+    decode_classify_logits_pure,
+    decode_segment_logits_numpy,
+    decode_yolo_output,
+    default_int8_filename,
+    detect_builtin_input_norm,
+    evaluate_classification_parity,
+    evaluate_segmentation_parity,
+    extract_crop_replicate_numpy,
+    identify_classify_exclude_nodes,
+    identify_detect_exclude_nodes,
+    identify_segment_exclude_nodes,
+    load_sample_entries,
+    meets_parity_gate,
+    morph_open_cross3_numpy,
+    preprocess_sample_for_spec,
+    resize_area_exact_numpy,
+    resolve_model_spec,
+)
+
+__all__ = [
+    "AUTO_TUNE_CANDIDATES",
+    "MODEL_SPECS",
+    "RETICLE_3CLASS_NAMES",
+    "ModelQuantSpec",
+    "build_arg_parser",
+    "canonicalize_fp16_model_to_fp32",
+    "decode_classify_logits_pure",
+    "decode_segment_logits_numpy",
+    "decode_yolo_output",
+    "default_int8_filename",
+    "detect_builtin_input_norm",
+    "evaluate_classification_parity",
+    "evaluate_model_pair",
+    "evaluate_segmentation_parity",
+    "extract_crop_replicate_numpy",
+    "identify_classify_exclude_nodes",
+    "identify_detect_exclude_nodes",
+    "identify_segment_exclude_nodes",
+    "load_sample_entries",
+    "main",
+    "meets_parity_gate",
+    "morph_open_cross3_numpy",
+    "preprocess_sample_for_spec",
+    "quantize_onnx_model",
+    "resize_area_exact_numpy",
+    "resolve_model_spec",
+]
+
+
+def canonicalize_fp16_model_to_fp32(model: Any) -> Tuple[Any, bool]:
+    """将带边界 FP16 Cast 包装与 FP16 权重的 ONNX 图无损规范化为标准 FP32 图，供静态 INT8 QDQ 使用。"""
+    import numpy as np  # type: ignore[import-not-found]
+    from onnx import TensorProto, numpy_helper  # type: ignore[import-not-found]
+
+    has_fp16 = any(init.data_type == TensorProto.FLOAT16 for init in model.graph.initializer)
+    if not has_fp16:
+        for node in model.graph.node:
+            if node.op_type == "Cast" and any(a.name == "to" and a.i == TensorProto.FLOAT16 for a in node.attribute):
+                has_fp16 = True
+                break
+    if not has_fp16:
+        return model, False
+
+    new_inits = []
+    for init in model.graph.initializer:
+        if init.data_type == TensorProto.FLOAT16:
+            arr = numpy_helper.to_array(init).astype(np.float32)
+            new_inits.append(numpy_helper.from_array(arr, name=init.name))
+        else:
+            new_inits.append(init)
+    del model.graph.initializer[:]
+    model.graph.initializer.extend(new_inits)
+
+    for node in model.graph.node:
+        for attr in node.attribute:
+            if attr.HasField("t") and attr.t.data_type == TensorProto.FLOAT16:
+                arr = numpy_helper.to_array(attr.t).astype(np.float32)
+                attr.t.CopyFrom(numpy_helper.from_array(arr, name=attr.t.name))
+
+    graph_in_names = {i.name for i in model.graph.input}
+    graph_out_names = {o.name for o in model.graph.output}
+    remap_in: Dict[str, str] = {}
+    remap_out: Dict[str, str] = {}
+    kept_nodes = []
+
+    for node in model.graph.node:
+        if node.op_type == "Cast" and len(node.input) == 1 and len(node.output) == 1:
+            to_attr = next((a for a in node.attribute if a.name == "to"), None)
+            to_type = to_attr.i if to_attr is not None else -1
+            if to_type == TensorProto.FLOAT16 and node.input[0] in graph_in_names:
+                remap_in[node.output[0]] = node.input[0]
+                continue
+            if to_type == TensorProto.FLOAT and node.output[0] in graph_out_names:
+                remap_out[node.input[0]] = node.output[0]
+                continue
+            if to_type == TensorProto.FLOAT16 and to_attr is not None:
+                to_attr.i = TensorProto.FLOAT
+        kept_nodes.append(node)
+
+    for node in kept_nodes:
+        for idx, name in enumerate(node.input):
+            if name in remap_in:
+                node.input[idx] = remap_in[name]
+            elif name in remap_out:
+                node.input[idx] = remap_out[name]
+        for idx, name in enumerate(node.output):
+            if name in remap_out:
+                node.output[idx] = remap_out[name]
+
+    del model.graph.node[:]
+    model.graph.node.extend(kept_nodes)
+    del model.graph.value_info[:]
+    return model, True
+
+
+def _copy_metadata_props(src_model: Any, dst_path: Path) -> None:
+    """将源模型的 ``metadata_props``（如 ``imgsz``、``names``）无损回写至量化产物。"""
+    if not src_model.metadata_props:
+        return
+    import onnx  # type: ignore[import-not-found]
+
+    out_m = onnx.load(str(dst_path))
+    existing = {p.key for p in out_m.metadata_props}
+    changed = False
+    for prop in src_model.metadata_props:
+        if prop.key not in existing:
+            entry = out_m.metadata_props.add()
+            entry.key = prop.key
+            entry.value = prop.value
+            changed = True
+    if changed:
+        onnx.save(out_m, str(dst_path))
+
+
+def _build_unified_calib_reader(input_name: str, entries: Sequence[Dict[str, Any]], spec: ModelQuantSpec) -> Any:
+    from onnxruntime.quantization import CalibrationDataReader  # type: ignore[import-not-found]
+
+    class _UnifiedCalibReader(CalibrationDataReader):
+        def __init__(self) -> None:
+            self._entries = list(entries)
+            self._idx = 0
+
+        def get_next(self) -> Optional[Dict[str, Any]]:
+            if self._idx >= len(self._entries):
+                return None
+            tensor, _meta = preprocess_sample_for_spec(self._entries[self._idx], spec)
+            self._idx += 1
+            return {input_name: tensor}
+
+        def rewind(self) -> None:
+            self._idx = 0
+
+    return _UnifiedCalibReader()
+
+
+def quantize_onnx_model(
+    input_model: Path,
+    output_model: Path,
+    spec: ModelQuantSpec,
+    *,
+    calib_entries: Sequence[Dict[str, Any]],
+    mode: str = "qdq-u8s8",
+    exclude_preset: Optional[str] = None,
+    extra_exclude: Sequence[str] = (),
+    op_types_preset: str = "all",
+    calibration_method: str = "minmax",
+    per_channel: bool = True,
+    target_opset: int = qfd.DEFAULT_TARGET_OPSET,
+    preprocess_graph: bool = True,
+    percentile: float = 99.99,
+) -> Dict[str, Any]:
+    """统一执行三模型族静态 INT8 QDQ 量化（自动处理 FP16 去包装、opset 升级与 metadata 保留）。"""
+    import onnx  # type: ignore[import-not-found]
+    from onnx import version_converter  # type: ignore[import-not-found]
+    from onnxruntime.quantization import (  # type: ignore[import-not-found]
+        CalibrationMethod,
+        QuantFormat,
+        QuantType,
+        quant_pre_process,
+        quantize_static,
+    )
+
+    if not input_model.is_file():
+        raise FileNotFoundError(f"input model not found: {input_model}")
+    if not calib_entries:
+        raise ValueError("static QDQ quantization requires at least one calibration sample")
+    if mode not in ("qdq-u8s8", "qdq-s8s8"):
+        raise ValueError(f"unsupported mode '{mode}', expected qdq-u8s8 or qdq-s8s8")
+
+    eff_exclude = exclude_preset or spec.default_exclude
+    output_model.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix=".tmp_onnx_quant_", dir=str(output_model.parent)) as td:
+        tmp_dir = Path(td)
+        orig_model = onnx.load(str(input_model))
+        orig_opset = max((o.version for o in orig_model.opset_import if o.domain in ("", "ai.onnx")), default=12)
+
+        work_model, was_fp16 = canonicalize_fp16_model_to_fp32(onnx.load(str(input_model)))
+        eff_opset = max(orig_opset, target_opset)
+        if eff_opset > orig_opset:
+            work_model = version_converter.convert_version(work_model, eff_opset)
+        work_in = tmp_dir / "work_fp32.onnx"
+        onnx.save(work_model, str(work_in))
+
+        prep_path = tmp_dir / "preprocessed.onnx"
+        if preprocess_graph:
+            # 全部 7 个模型均为静态形状，跳过 sympy 符号推理降低依赖并避免复杂 Resize/Shape 误改。
+            quant_pre_process(
+                str(work_in),
+                str(prep_path),
+                skip_optimization=False,
+                skip_onnx_shape=False,
+                skip_symbolic_shape=True,
+            )
+            quant_src = prep_path
+        else:
+            quant_src = work_in
+
+        prep_model = onnx.load(str(quant_src))
+        specs, out_names, in_names = qfd.extract_node_specs_from_onnx(prep_model)
+        if spec.family == "detect":
+            excl_info = identify_detect_exclude_nodes(
+                specs, out_names, in_names, preset=eff_exclude, extra_exclude=extra_exclude
+            )
+        elif spec.family == "segment":
+            excl_info = identify_segment_exclude_nodes(
+                specs, out_names, in_names, preset=eff_exclude, extra_exclude=extra_exclude
+            )
+        elif spec.family == "classify":
+            excl_info = identify_classify_exclude_nodes(
+                specs, out_names, in_names, preset=eff_exclude, extra_exclude=extra_exclude
+            )
+        else:
+            raise ValueError(f"unsupported family: {spec.family}")
+
+        exclude_nodes = excl_info["exclude_nodes"]
+        op_types = qfd.OP_TYPE_PRESETS[op_types_preset]
+        input_name = in_names[0] if in_names else "images"
+
+        calib_map = {
+            "minmax": CalibrationMethod.MinMax,
+            "entropy": CalibrationMethod.Entropy,
+            "percentile": CalibrationMethod.Percentile,
+        }
+        act_type = QuantType.QUInt8 if mode == "qdq-u8s8" else QuantType.QInt8
+        extra_options: Dict[str, Any] = {
+            "WeightSymmetric": True,
+            "ActivationSymmetric": (mode == "qdq-s8s8"),
+            "AddQDQPairToWeight": False,
+        }
+        if calibration_method == "percentile":
+            extra_options["CalibPercentile"] = float(percentile)
+
+        tmp_out = tmp_dir / "quantized.onnx"
+        reader = _build_unified_calib_reader(input_name, calib_entries, spec)
+        quantize_static(
+            model_input=str(quant_src),
+            model_output=str(tmp_out),
+            calibration_data_reader=reader,
+            quant_format=QuantFormat.QDQ,
+            op_types_to_quantize=op_types,
+            per_channel=per_channel,
+            activation_type=act_type,
+            weight_type=QuantType.QInt8,
+            nodes_to_exclude=exclude_nodes,
+            calibrate_method=calib_map[calibration_method],
+            extra_options=extra_options,
+        )
+        _copy_metadata_props(orig_model, tmp_out)
+        onnx.checker.check_model(str(tmp_out))
+        os.replace(str(tmp_out), str(output_model))
+
+    return {
+        "model_id": spec.model_id,
+        "family": spec.family,
+        "mode": mode,
+        "source_was_fp16": was_fp16,
+        "orig_opset": orig_opset,
+        "target_opset": eff_opset,
+        "has_builtin_sub_div": excl_info.get("has_builtin_sub_div", False),
+        "exclude_preset": eff_exclude,
+        "op_types_preset": op_types_preset,
+        "calibration_method": calibration_method,
+        "per_channel": per_channel,
+        "excluded_node_count": len(exclude_nodes),
+        "excluded_nodes": exclude_nodes,
+        "calib_count": len(calib_entries),
+    }
+
+
+def evaluate_model_pair(
+    ref_model: Path,
+    cand_model: Path,
+    spec: ModelQuantSpec,
+    eval_entries: Sequence[Dict[str, Any]],
+    *,
+    threads: int = 2,
+    ep_mode: str = "cpu",
+    conf_override: Optional[float] = None,
+    gold_conf_override: Optional[float] = None,
+    nms_iou: float = 0.45,
+    match_iou: float = 0.50,
+) -> Dict[str, Any]:
+    """在独立验证样本上对比原版模型与量化模型的精度一致性。"""
+    import numpy as np  # type: ignore[import-not-found]
+
+    if not eval_entries:
+        raise ValueError("eval_entries must not be empty")
+    ref_sess, _, _ = qfd.create_ort_session(ref_model, threads=threads, ep_mode=ep_mode)
+    cand_sess, _, _ = qfd.create_ort_session(cand_model, threads=threads, ep_mode=ep_mode)
+    r_in, r_out = ref_sess.get_inputs()[0].name, ref_sess.get_outputs()[0].name
+    c_in, c_out = cand_sess.get_inputs()[0].name, cand_sess.get_outputs()[0].name
+
+    if spec.family == "detect":
+        conf = conf_override if conf_override is not None else spec.default_conf
+        gold_conf = gold_conf_override if gold_conf_override is not None else spec.gold_conf
+        ref_frames: List[List[qfd.FishDetBox]] = []
+        cand_frames: List[List[qfd.FishDetBox]] = []
+        scales_720: List[float] = []
+        for entry in eval_entries:
+            tensor, meta = preprocess_sample_for_spec(entry, spec)
+            lb = meta["letterbox"]
+            r_raw = ref_sess.run([r_out], {r_in: tensor})[0]
+            c_raw = cand_sess.run([c_out], {c_in: tensor})[0]
+            ref_frames.append(
+                decode_yolo_output(r_raw, lb, num_classes=spec.num_classes, conf_default=conf, gold_conf=gold_conf, nms_iou=nms_iou)
+            )
+            cand_frames.append(
+                decode_yolo_output(c_raw, lb, num_classes=spec.num_classes, conf_default=conf, gold_conf=gold_conf, nms_iou=nms_iou)
+            )
+            scales_720.append(720.0 / float(max(1, lb.src_h)))
+        summary = qfd.evaluate_detection_parity(
+            ref_frames, cand_frames, match_iou=match_iou, frame_scales_to_720=scales_720
+        )
+        ref_cls_cnt: Dict[str, int] = {}
+        cand_cls_cnt: Dict[str, int] = {}
+        for boxes in ref_frames:
+            for b in boxes:
+                ref_cls_cnt[str(b.class_id)] = ref_cls_cnt.get(str(b.class_id), 0) + 1
+        for boxes in cand_frames:
+            for b in boxes:
+                cand_cls_cnt[str(b.class_id)] = cand_cls_cnt.get(str(b.class_id), 0) + 1
+        summary["ref_per_class_boxes"] = ref_cls_cnt
+        summary["cand_per_class_boxes"] = cand_cls_cnt
+        return summary
+
+    if spec.family == "segment":
+        ref_prod_masks: List[List[int]] = []
+        cand_prod_masks: List[List[int]] = []
+        ref_argmax_masks: List[List[int]] = []
+        cand_argmax_masks: List[List[int]] = []
+        frame_names: List[str] = []
+        logits_maes: List[float] = []
+        for entry in eval_entries:
+            tensor, _meta = preprocess_sample_for_spec(entry, spec)
+            r_raw = ref_sess.run([r_out], {r_in: tensor})[0]
+            c_raw = cand_sess.run([c_out], {c_in: tensor})[0]
+            logits_maes.append(float(np.mean(np.abs(r_raw - c_raw))))
+            r_prod, r_det = decode_segment_logits_numpy(r_raw, spec)
+            c_prod, c_det = decode_segment_logits_numpy(c_raw, spec)
+            ref_prod_masks.append(r_prod.reshape(-1).tolist())
+            cand_prod_masks.append(c_prod.reshape(-1).tolist())
+            ref_argmax_masks.append(r_det["argmax_mask"].reshape(-1).tolist())
+            cand_argmax_masks.append(c_det["argmax_mask"].reshape(-1).tolist())
+            frame_names.append(Path(entry["path"]).name)
+
+        prod_res = evaluate_segmentation_parity(
+            ref_prod_masks, cand_prod_masks, num_classes=spec.num_classes, class_names=spec.class_names, frame_names=frame_names
+        )
+        argmax_res = evaluate_segmentation_parity(
+            ref_argmax_masks, cand_argmax_masks, num_classes=spec.num_classes, class_names=spec.class_names, frame_names=frame_names
+        )
+        prod_res["argmax_miou_present_classes"] = argmax_res["miou_present_classes"]
+        prod_res["argmax_per_class_iou"] = argmax_res["per_class_iou"]
+        prod_res["argmax_pixel_agreement"] = argmax_res["pixel_agreement"]
+        prod_res["logits_mae"] = round(statistics.fmean(logits_maes), 6)
+        return prod_res
+
+    if spec.family == "classify":
+        ref_logits: List[List[float]] = []
+        cand_logits: List[List[float]] = []
+        for entry in eval_entries:
+            tensor, _meta = preprocess_sample_for_spec(entry, spec)
+            r_raw = ref_sess.run([r_out], {r_in: tensor})[0].reshape(-1)
+            c_raw = cand_sess.run([c_out], {c_in: tensor})[0].reshape(-1)
+            ref_logits.append([float(v) for v in r_raw.tolist()])
+            cand_logits.append([float(v) for v in c_raw.tolist()])
+        return evaluate_classification_parity(ref_logits, cand_logits, class_names=spec.class_names)
+
+    raise ValueError(f"unsupported family: {spec.family}")
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="quantize_onnx_models.py",
+        description="统一全模型静态 INT8 QDQ 量化与精度/速度/体积验收 CLI（检测/分割/分类三族）。",
+    )
+    p.add_argument("--input", type=Path, required=True, help="输入源 ONNX 模型路径")
+    p.add_argument("-o", "--output", type=Path, default=None, help="量化产物路径（缺省按 <stem>_int8.onnx 生成）")
+    p.add_argument("--model-id", type=str, default=None, help=f"预置模型 ID（{', '.join(MODEL_SPECS)}）")
+    p.add_argument("--family", choices=("detect", "segment", "classify"), default=None, help="模型族（未知 model-id 时必填）")
+    p.add_argument("--mode", choices=("qdq-u8s8", "qdq-s8s8"), default="qdq-u8s8", help="量化格式（默认 qdq-u8s8）")
+    p.add_argument("--calib-dir", type=Path, default=None, help="校准图像目录")
+    p.add_argument("--calib-list", type=Path, default=None, help="校准图像路径清单文件")
+    p.add_argument("--calib-manifest", type=Path, default=None, help="带裁窗坐标的校准 JSON 清单")
+    p.add_argument("--max-calib", type=int, default=96, help="最大校准样本数（默认 96）")
+    p.add_argument("--eval-dir", type=Path, default=None, help="独立验证图像目录")
+    p.add_argument("--eval-list", type=Path, default=None, help="独立验证图像路径清单文件")
+    p.add_argument("--eval-manifest", type=Path, default=None, help="带裁窗坐标的验证 JSON 清单")
+    p.add_argument("--max-eval", type=int, default=0, help="最大验证样本数（0 表示全量）")
+    p.add_argument("--exclude-preset", type=str, default=None, help="覆盖默认敏感层排除预设")
+    p.add_argument("--extra-exclude-nodes", type=str, default="", help="逗号分隔的额外排除节点名")
+    p.add_argument("--op-types", choices=tuple(qfd.OP_TYPE_PRESETS.keys()), default="all", help="参与量化的算子集预设")
+    p.add_argument("--calibration-method", choices=("minmax", "entropy", "percentile"), default="minmax", help="静态校准法")
+    p.add_argument("--percentile", type=float, default=99.99, help="percentile 校准百分位")
+    p.add_argument("--no-per-channel", action="store_true", help="关闭权值逐通道量化")
+    p.add_argument("--no-preprocess", action="store_true", help="跳过 ORT quant_pre_process")
+    p.add_argument("--opset", type=int, default=qfd.DEFAULT_TARGET_OPSET, help="QDQ 目标 opset（默认 13）")
+    p.add_argument("--ep", choices=("auto", "cpu", "xnnpack"), default="cpu", help="ORT EP（默认 cpu，对齐移动端 MLAS）")
+    p.add_argument("--threads", type=str, default="1,2", help="速度基准线程列表（默认 1,2）")
+    p.add_argument("--warmup-runs", type=int, default=6, help="测速预热轮数")
+    p.add_argument("--benchmark-runs", type=int, default=30, help="测速计时轮数（0 跳过测速）")
+    p.add_argument("--conf", type=float, default=None, help="覆盖检测模型置信度阈值")
+    p.add_argument("--gold-conf", type=float, default=None, help="覆盖 fish_det 金鱼置信度阈值")
+    p.add_argument("--nms-iou", type=float, default=0.45, help="检测 NMS IoU 阈值")
+    p.add_argument("--match-iou", type=float, default=0.50, help="检测匹配 IoU 阈值")
+    p.add_argument("--seed", type=int, default=42, help="确定性抽样随机种子")
+    p.add_argument("--auto-tune", action="store_true", help="精度未达门禁时按敏感层梯度自动收紧并择优落盘")
+    p.add_argument("--report-json", type=Path, default=None, help="输出完整 JSON 报告路径")
+    p.add_argument("--dry-run", action="store_true", help="仅校验参数、规格、依赖与抽样数量，不执行量化")
+    return p
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+
+    try:
+        spec = resolve_model_spec(args.model_id, args.input, args.family)
+        threads_list = qfd._parse_threads_csv(args.threads)
+        calib_entries = load_sample_entries(
+            args.calib_dir,
+            list_file=args.calib_list,
+            crop_manifest=args.calib_manifest,
+            max_count=args.max_calib if args.max_calib > 0 else None,
+            seed=args.seed,
+        )
+        eval_entries = load_sample_entries(
+            args.eval_dir,
+            list_file=args.eval_list,
+            crop_manifest=args.eval_manifest,
+            max_count=args.max_eval if args.max_eval > 0 else None,
+            seed=args.seed + 1,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2 if isinstance(exc, ValueError) else 1
+
+    output_path = args.output or args.input.with_name(default_int8_filename(args.input))
+    extra_excl = [s.strip() for s in args.extra_exclude_nodes.split(",") if s.strip()]
+    deps = qfd.check_runtime_dependencies()
+
+    if args.dry_run:
+        plan: Dict[str, Any] = {
+            "dry_run": True,
+            "model_id": spec.model_id,
+            "family": spec.family,
+            "input_shape": [1, 3, spec.input_h, spec.input_w],
+            "num_classes": spec.num_classes,
+            "input_exists": args.input.is_file(),
+            "output_name": output_path.name,
+            "mode": args.mode,
+            "exclude_preset": args.exclude_preset or spec.default_exclude,
+            "op_types_preset": args.op_types,
+            "calibration_method": args.calibration_method,
+            "per_channel": not args.no_per_channel,
+            "threads": threads_list,
+            "calib_selected_count": len(calib_entries),
+            "eval_selected_count": len(eval_entries),
+            "dependencies": deps,
+        }
+        if args.input.is_file():
+            raw_b, zip_b = qfd.measure_zip_deflate_size(args.input)
+            plan["input_size"] = {"raw_bytes": raw_b, "zip_bytes": zip_b}
+        out_txt = json.dumps(plan, indent=2, ensure_ascii=False)
+        if args.report_json is not None:
+            qfd._atomic_write_text_lf(args.report_json, out_txt + "\n")
+        print(out_txt)
+        return 0
+
+    if not args.input.is_file():
+        print(f"error: input model not found: {args.input}", file=sys.stderr)
+        return 1
+    missing = [k for k, ok in deps.items() if not ok]
+    if missing:
+        print(f"error: missing required packages: {', '.join(missing)}", file=sys.stderr)
+        return 2
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    tune_history: List[Dict[str, Any]] = []
+    parity_res: Optional[Dict[str, Any]] = None
+    if args.auto_tune and eval_entries:
+        candidates = list(AUTO_TUNE_CANDIDATES[spec.family])
+        best_score = -1e9
+        best_q_meta: Optional[Dict[str, Any]] = None
+        best_parity: Optional[Dict[str, Any]] = None
+        with tempfile.TemporaryDirectory(prefix=".tmp_autotune_", dir=str(output_path.parent)) as td:
+            best_path = Path(td) / "best.onnx"
+            for idx, (cand_excl, cand_ops, cand_cal) in enumerate(candidates):
+                cand_path = Path(td) / f"cand_{idx}.onnx"
+                cand_meta = quantize_onnx_model(
+                    args.input,
+                    cand_path,
+                    spec,
+                    calib_entries=calib_entries,
+                    mode=args.mode,
+                    exclude_preset=cand_excl,
+                    extra_exclude=extra_excl,
+                    op_types_preset=cand_ops,
+                    calibration_method=cand_cal,
+                    per_channel=not args.no_per_channel,
+                    target_opset=args.opset,
+                    preprocess_graph=not args.no_preprocess,
+                    percentile=args.percentile,
+                )
+                cand_parity = evaluate_model_pair(
+                    args.input,
+                    cand_path,
+                    spec,
+                    eval_entries,
+                    threads=max(threads_list),
+                    ep_mode=args.ep,
+                    conf_override=args.conf,
+                    gold_conf_override=args.gold_conf,
+                    nms_iou=args.nms_iou,
+                    match_iou=args.match_iou,
+                )
+                passed, score = meets_parity_gate(spec.family, cand_parity)
+                tune_history.append(
+                    {"exclude_preset": cand_excl, "op_types": cand_ops, "calib": cand_cal, "passed": passed, "score": score}
+                )
+                if score > best_score:
+                    best_score = score
+                    best_q_meta = cand_meta
+                    best_parity = cand_parity
+                    os.replace(str(cand_path), str(best_path))
+                if passed:
+                    break
+            os.replace(str(best_path), str(output_path))
+        assert best_q_meta is not None
+        q_meta = best_q_meta
+        parity_res = best_parity
+    else:
+        q_meta = quantize_onnx_model(
+            args.input,
+            output_path,
+            spec,
+            calib_entries=calib_entries,
+            mode=args.mode,
+            exclude_preset=args.exclude_preset,
+            extra_exclude=extra_excl,
+            op_types_preset=args.op_types,
+            calibration_method=args.calibration_method,
+            per_channel=not args.no_per_channel,
+            target_opset=args.opset,
+            preprocess_graph=not args.no_preprocess,
+            percentile=args.percentile,
+        )
+
+    ref_raw, ref_zip = qfd.measure_zip_deflate_size(args.input)
+    out_raw, out_zip = qfd.measure_zip_deflate_size(output_path)
+    opt_ops = qfd.inspect_optimized_graph_ops(output_path, threads=threads_list[0], ep_mode=args.ep)
+    result: Dict[str, Any] = {
+        "model_id": spec.model_id,
+        "family": spec.family,
+        "input_model": args.input.name,
+        "output_model": output_path.name,
+        "output_sha256": qfd.sha256_file(output_path),
+        "quantization": q_meta,
+        "size": {
+            "ref_raw_bytes": ref_raw,
+            "ref_zip_bytes": ref_zip,
+            "out_raw_bytes": out_raw,
+            "out_zip_bytes": out_zip,
+            "raw_ratio": round(out_raw / max(1, ref_raw), 4),
+            "zip_ratio": round(out_zip / max(1, ref_zip), 4),
+            "raw_saved_bytes": ref_raw - out_raw,
+            "zip_saved_bytes": ref_zip - out_zip,
+        },
+        "optimized_ops": opt_ops,
+        "qlinear_conv_fused": opt_ops.get("QLinearConv", 0) > 0,
+    }
+    if tune_history:
+        result["auto_tune_history"] = tune_history
+
+    if args.benchmark_runs > 0:
+        sample_entry = eval_entries[0] if eval_entries else calib_entries[0]
+        sample_tensor, _ = preprocess_sample_for_spec(sample_entry, spec)
+        ref_lat = qfd.benchmark_model_latency(
+            args.input, sample_tensor, threads_list=threads_list, warmup_runs=args.warmup_runs, benchmark_runs=args.benchmark_runs, ep_mode=args.ep
+        )
+        cand_lat = qfd.benchmark_model_latency(
+            output_path, sample_tensor, threads_list=threads_list, warmup_runs=args.warmup_runs, benchmark_runs=args.benchmark_runs, ep_mode=args.ep
+        )
+        speedup = {
+            th: round(ref_lat[th]["p50_ms"] / cand_lat[th]["p50_ms"], 3) if cand_lat[th]["p50_ms"] > 0 else None
+            for th in ref_lat
+        }
+        result["latency"] = {"ref": ref_lat, "quant": cand_lat, "p50_speedup": speedup}
+
+    if eval_entries:
+        result["parity"] = parity_res if parity_res is not None else evaluate_model_pair(
+            args.input,
+            output_path,
+            spec,
+            eval_entries,
+            threads=max(threads_list),
+            ep_mode=args.ep,
+            conf_override=args.conf,
+            gold_conf_override=args.gold_conf,
+            nms_iou=args.nms_iou,
+            match_iou=args.match_iou,
+        )
+
+    out_txt = json.dumps(result, indent=2, ensure_ascii=False)
+    if args.report_json is not None:
+        qfd._atomic_write_text_lf(args.report_json, out_txt + "\n")
+    print(out_txt)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

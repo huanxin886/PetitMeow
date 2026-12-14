@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""纯标准库单元测试：覆盖 scripts/quantize_onnx_models.py 与 onnx_quant_families.py 全模型族契约。"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import quantize_fish_det as qfd  # noqa: E402
+import quantize_onnx_models as qom  # noqa: E402
+
+
+def _build_synthetic_segment_nodes(*, with_norm: bool = True, shape_resize: bool = False) -> tuple[list[qfd.NodeSpec], list[str], list[str]]:
+    """构造非硬编码改名 MobileNetV2-FPN 分割图，覆盖 Sub/Div、Depthwise 与尾层 Resize 拓扑。"""
+    nodes: list[qfd.NodeSpec] = []
+    cur = "images"
+    if with_norm:
+        nodes.append(qfd.NodeSpec("/Sub", "Sub", ("images", "mean"), ("norm_0",)))
+        nodes.append(qfd.NodeSpec("/Div", "Div", ("norm_0", "std"), ("norm_1",)))
+        cur = "norm_1"
+    nodes.extend(
+        [
+            qfd.NodeSpec("/enc/s0/Conv", "Conv", (cur, "w0"), ("t0",), (32, 3, 3, 3)),
+            qfd.NodeSpec("/enc/s0/Clip", "Clip", ("t0",), ("t0_c",)),
+            # Depthwise 3x3 卷积，权重 [32, 1, 3, 3]
+            qfd.NodeSpec("/enc/s1/dw/Conv", "Conv", ("t0_c", "w_dw1"), ("t1_dw",), (32, 1, 3, 3)),
+            qfd.NodeSpec("/enc/s1/pw/Conv", "Conv", ("t1_dw", "w_pw1"), ("t1_pw",), (24, 32, 1, 1)),
+            qfd.NodeSpec("/enc/s2/dw/Conv", "Conv", ("t1_pw", "w_dw2"), ("t2_dw",), (24, 1, 3, 3)),
+            qfd.NodeSpec("/enc/s2/pw/Conv", "Conv", ("t2_dw", "w_pw2"), ("t2_pw",), (48, 24, 1, 1)),
+            qfd.NodeSpec("/dec/fuse_prev/Conv", "Conv", ("t2_pw", "w_fp"), ("h0",), (32, 48, 3, 3)),
+            qfd.NodeSpec("/dec/fuse_prev/Relu", "Relu", ("h0",), ("h0_r",)),
+            qfd.NodeSpec("/dec/logits_conv/Conv", "Conv", ("h0_r", "w_cls"), ("cls_map",), (4, 32, 1, 1)),
+        ]
+    )
+    if shape_resize:
+        nodes.extend(
+            [
+                qfd.NodeSpec("/Shape_tail", "Shape", ("cls_map",), ("sh0",)),
+                qfd.NodeSpec("/Slice_tail", "Slice", ("sh0",), ("sl0",)),
+                qfd.NodeSpec("/Concat_tail", "Concat", ("sl0", "c_hw"), ("sz0",)),
+                qfd.NodeSpec("/Resize_tail", "Resize", ("cls_map", "roi", "scales", "sz0"), ("logits",)),
+            ]
+        )
+    else:
+        nodes.append(qfd.NodeSpec("/Resize_out", "Resize", ("cls_map", "c_roi", "c_sizes"), ("logits",)))
+    return nodes, ["logits"], ["images"]
+
+
+def _build_synthetic_classify_nodes() -> tuple[list[qfd.NodeSpec], list[str], list[str]]:
+    nodes = [
+        qfd.NodeSpec("/backbone/c0/Conv", "Conv", ("input", "w0"), ("f0",), (16, 3, 3, 3)),
+        qfd.NodeSpec("/backbone/c0/Relu", "Relu", ("f0",), ("f0_r",)),
+        qfd.NodeSpec("/backbone/c1/Conv", "Conv", ("f0_r", "w1"), ("f1",), (32, 16, 3, 3)),
+        qfd.NodeSpec("/backbone/c1/Relu", "Relu", ("f1",), ("f1_r",)),
+        qfd.NodeSpec("/backbone/gap/AveragePool", "AveragePool", ("f1_r",), ("gap",)),
+        qfd.NodeSpec("/head/Reshape", "Reshape", ("gap", "sh"), ("flat",)),
+        qfd.NodeSpec("/head/Gemm", "Gemm", ("flat", "w_fc", "b_fc"), ("logits",)),
+    ]
+    return nodes, ["logits"], ["input"]
+
+
+class PureStdlibAndCliTests(unittest.TestCase):
+    def test_import_does_not_pull_heavy_ml_packages(self) -> None:
+        code = (
+            "import sys; sys.path.insert(0, r'" + str(SCRIPTS_DIR) + "'); "
+            "import quantize_onnx_models, onnx_quant_families; "
+            "loaded = [m for m in ('onnx', 'onnxruntime', 'numpy', 'PIL') if m in sys.modules]; "
+            "assert not loaded, f'unexpected eager imports: {loaded}'"
+        )
+        proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+    def test_model_spec_resolution_and_variant_naming(self) -> None:
+        for mid in (
+            "fish_det",
+            "coastal_seg",
+            "inland_seg",
+            "beach_seg",
+            "reticle_cls",
+            "beachcombing_det",
+            "beachcombing_det_crop",
+        ):
+            p = Path(f"/tmp/{mid}.onnx")
+            spec = qom.resolve_model_spec(None, p, None)
+            self.assertEqual(spec.model_id, mid)
+            self.assertEqual(qom.default_int8_filename(p), f"{mid}_int8.onnx")
+
+        self.assertEqual(qom.default_int8_filename(Path("fish_det_int8.onnx")), "fish_det_int8.onnx")
+        with self.assertRaises(ValueError):
+            qom.resolve_model_spec("fish_det", Path("fish_det.onnx"), "segment")
+        with self.assertRaises(ValueError):
+            qom.resolve_model_spec(None, Path("unknown_custom.onnx"), None)
+        custom = qom.resolve_model_spec(None, Path("unknown_custom.onnx"), "segment")
+        self.assertEqual(custom.family, "segment")
+
+    def test_cli_help_and_dry_run_all_families(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "quantize_onnx_models.py"), "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn("--model-id", proc.stdout)
+        self.assertIn("--calib-manifest", proc.stdout)
+        self.assertIn("--auto-tune", proc.stdout)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            img_dir = root / "imgs"
+            img_dir.mkdir()
+            for i in range(5):
+                (img_dir / f"f_{i:02d}.png").write_bytes(b"png")
+            manifest = root / "reticle_manifest.json"
+            manifest.write_text(
+                json.dumps({"samples": [{"path": "imgs/f_00.png", "cx": 100, "cy": 80, "ui_scale": 1.0}]}),
+                encoding="utf-8",
+            )
+
+            cases = [
+                ("beach_seg.onnx", "segment", "early6-head", [1, 3, 192, 320], None),
+                ("beachcombing_det.onnx", "detect", "early-p3cls-head-tail", [1, 3, 544, 960], None),
+                ("reticle_cls.onnx", "classify", "stem-head", [1, 3, 96, 96], manifest),
+            ]
+            for fname, fam, exp_excl, exp_shape, mf in cases:
+                fake_m = root / fname
+                fake_m.write_bytes(b"01234567" * 8)
+                argv = ["--input", str(fake_m), "--threads", "1,2", "--dry-run"]
+                if mf is not None:
+                    argv.extend(["--calib-manifest", str(mf), "--eval-manifest", str(mf)])
+                else:
+                    argv.extend(["--calib-dir", str(img_dir), "--max-calib", "3"])
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = qom.main(argv)
+                self.assertEqual(rc, 0)
+                payload = json.loads(buf.getvalue())
+                self.assertEqual(payload["family"], fam)
+                self.assertEqual(payload["exclude_preset"], exp_excl)
+                self.assertEqual(payload["input_shape"], exp_shape)
+                self.assertEqual(payload["output_name"], fname.replace(".onnx", "_int8.onnx"))
+
+
+class TopologyAndExclusionTests(unittest.TestCase):
+    def test_builtin_sub_div_detection(self) -> None:
+        nodes_norm, _, ins = _build_synthetic_segment_nodes(with_norm=True)
+        info = qom.detect_builtin_input_norm(nodes_norm, ins)
+        self.assertTrue(info["has_builtin_sub_div"])
+        self.assertEqual(info["norm_nodes"], ["/Sub", "/Div"])
+
+        nodes_plain, _, ins2 = _build_synthetic_segment_nodes(with_norm=False)
+        info2 = qom.detect_builtin_input_norm(nodes_plain, ins2)
+        self.assertFalse(info2["has_builtin_sub_div"])
+        self.assertEqual(info2["norm_nodes"], [])
+
+    def test_segment_exclude_presets_and_depthwise(self) -> None:
+        nodes, outs, ins = _build_synthetic_segment_nodes(with_norm=True, shape_resize=True)
+
+        stem_head = qom.identify_segment_exclude_nodes(nodes, outs, ins, preset="stem-head")
+        self.assertTrue(stem_head["has_builtin_sub_div"])
+        for must_have in ("/Sub", "/Div", "/enc/s0/Conv", "/dec/logits_conv/Conv", "/Resize_tail", "/Shape_tail"):
+            self.assertIn(must_have, stem_head["exclude_nodes"])
+        self.assertNotIn("/enc/s1/dw/Conv", stem_head["exclude_nodes"])
+        self.assertNotIn("/dec/fuse_prev/Conv", stem_head["exclude_nodes"])
+
+        early_head = qom.identify_segment_exclude_nodes(nodes, outs, ins, preset="early-head")
+        self.assertIn("/enc/s1/dw/Conv", early_head["exclude_nodes"])
+        self.assertIn("/enc/s1/pw/Conv", early_head["exclude_nodes"])
+        self.assertIn("/dec/fuse_prev/Conv", early_head["exclude_nodes"])
+        self.assertNotIn("/enc/s2/dw/Conv", early_head["exclude_nodes"])
+
+        dw_head = qom.identify_segment_exclude_nodes(nodes, outs, ins, preset="early-dw-head")
+        self.assertIn("/enc/s2/dw/Conv", dw_head["exclude_nodes"])
+        self.assertNotIn("/enc/s2/pw/Conv", dw_head["exclude_nodes"])
+
+        # early-decoder：验证从首个 Resize 及其 1x1 侧向投影起的解码器与紧随激活 Clip/Relu 均受保护。
+        nodes_fpn = [
+            qfd.NodeSpec("/Sub", "Sub", ("images", "mean"), ("n0",)),
+            qfd.NodeSpec("/Div", "Div", ("n0", "std"), ("n1",)),
+            qfd.NodeSpec("/enc/c0/Conv", "Conv", ("n1", "w0"), ("e0",), (32, 3, 3, 3)),
+            qfd.NodeSpec("/enc/c0/Clip", "Clip", ("e0",), ("e0_c",)),
+            qfd.NodeSpec("/enc/deep/Conv", "Conv", ("e0_c", "wd"), ("ed",), (160, 32, 3, 3)),
+            qfd.NodeSpec("/lat/Conv", "Conv", ("ed", "wl"), ("lat",), (48, 160, 1, 1)),
+            qfd.NodeSpec("/Resize_0", "Resize", ("lat", "roi", "sc"), ("up0",)),
+            qfd.NodeSpec("/smooth/Conv", "Conv", ("up0", "ws"), ("sm",), (48, 48, 3, 3)),
+            qfd.NodeSpec("/head/Conv", "Conv", ("sm", "wh"), ("out_map",), (4, 48, 1, 1)),
+            qfd.NodeSpec("/Resize_1", "Resize", ("out_map", "roi", "sc"), ("logits",)),
+        ]
+        dec_res = qom.identify_segment_exclude_nodes(nodes_fpn, ["logits"], ["images"], preset="early-decoder")
+        for must_have in ("/Sub", "/Div", "/enc/c0/Conv", "/enc/c0/Clip", "/lat/Conv", "/Resize_0", "/smooth/Conv", "/head/Conv", "/Resize_1"):
+            self.assertIn(must_have, dec_res["exclude_nodes"])
+        # 注意该迷你图总共仅 5 个 Conv（<=6），追加足够深层后验证中间编码器不被误排。
+        deep_nodes = list(nodes_fpn[:4]) + [
+            qfd.NodeSpec(f"/enc/mid{i}/Conv", "Conv", (f"m{i}", f"wm{i}"), (f"m{i+1}",), (64, 64, 3, 3))
+            for i in range(8)
+        ] + [
+            qfd.NodeSpec("/lat/Conv", "Conv", ("m8", "wl"), ("lat",), (48, 64, 1, 1)),
+            qfd.NodeSpec("/Resize_0", "Resize", ("lat", "roi", "sc"), ("up0",)),
+            qfd.NodeSpec("/smooth/Conv", "Conv", ("up0", "ws"), ("sm",), (48, 48, 3, 3)),
+            qfd.NodeSpec("/head/Conv", "Conv", ("sm", "wh"), ("logits",), (4, 48, 1, 1)),
+        ]
+        # 衔接 e0_c -> m0
+        deep_nodes[4] = qfd.NodeSpec("/enc/mid0/Conv", "Conv", ("e0_c", "wm0"), ("m1",), (64, 32, 3, 3))
+        dec_res2 = qom.identify_segment_exclude_nodes(deep_nodes, ["logits"], ["images"], preset="early-decoder")
+        self.assertIn("/lat/Conv", dec_res2["exclude_nodes"])
+        self.assertIn("/Resize_0", dec_res2["exclude_nodes"])
+        self.assertIn("/head/Conv", dec_res2["exclude_nodes"])
+        self.assertNotIn("/enc/mid7/Conv", dec_res2["exclude_nodes"])
+
+        e6_res = qom.identify_segment_exclude_nodes(deep_nodes, ["logits"], ["images"], preset="early6-head")
+        self.assertIn("/enc/mid4/Conv", e6_res["exclude_nodes"])
+        self.assertIn("/smooth/Conv", e6_res["exclude_nodes"])
+        self.assertIn("/head/Conv", e6_res["exclude_nodes"])
+        self.assertNotIn("/enc/mid7/Conv", e6_res["exclude_nodes"])
+        self.assertNotIn("/lat/Conv", e6_res["exclude_nodes"])
+        self.assertNotIn("/Resize_0", e6_res["exclude_nodes"])
+
+    def test_classify_exclude_presets(self) -> None:
+        nodes, outs, ins = _build_synthetic_classify_nodes()
+        head_only = qom.identify_classify_exclude_nodes(nodes, outs, ins, preset="head")
+        self.assertIn("/head/Gemm", head_only["exclude_nodes"])
+        self.assertIn("/head/Reshape", head_only["exclude_nodes"])
+        self.assertIn("/backbone/gap/AveragePool", head_only["exclude_nodes"])
+        self.assertNotIn("/backbone/c0/Conv", head_only["exclude_nodes"])
+
+        stem_head = qom.identify_classify_exclude_nodes(nodes, outs, ins, preset="stem-head")
+        self.assertIn("/backbone/c0/Conv", stem_head["exclude_nodes"])
+        self.assertNotIn("/backbone/c1/Conv", stem_head["exclude_nodes"])
+
+    def test_detect_early_p3_head_tail_covers_both_p3_branches(self) -> None:
+        nodes = [
+            qfd.NodeSpec("/model.0/conv/Conv", "Conv", ("images", "w0"), ("t0",), (16, 3, 3, 3)),
+            qfd.NodeSpec("/model.1/conv/Conv", "Conv", ("t0", "w1"), ("t1",), (32, 16, 3, 3)),
+            qfd.NodeSpec("/model.2/cv1/conv/Conv", "Conv", ("t1", "w2"), ("t2",), (32, 32, 1, 1)),
+            qfd.NodeSpec("/model.22/cv2.0/cv2.0.0/conv/Conv", "Conv", ("t2", "w20"), ("b0_mid",), (64, 32, 3, 3)),
+            qfd.NodeSpec("/model.22/cv2.0/cv2.0.2/Conv", "Conv", ("b0_mid", "w22"), ("b0",), (64, 64, 1, 1)),
+            qfd.NodeSpec("/model.22/cv3.0/cv3.0.0/conv/Conv", "Conv", ("t2", "w30"), ("c0_mid",), (64, 32, 3, 3)),
+            qfd.NodeSpec("/model.22/cv3.0/cv3.0.2/Conv", "Conv", ("c0_mid", "w32"), ("c0",), (15, 64, 1, 1)),
+            qfd.NodeSpec("/model.22/Reshape_0", "Reshape", ("b0",), ("rb0",)),
+            qfd.NodeSpec("/model.22/Reshape_1", "Reshape", ("c0",), ("rc0",)),
+            qfd.NodeSpec("/model.22/Concat_c", "Concat", ("rc0",), ("cat_c",)),
+            qfd.NodeSpec("/model.22/Sigmoid", "Sigmoid", ("cat_c",), ("sig_c",)),
+            qfd.NodeSpec("/model.22/Concat_out", "Concat", ("rb0", "sig_c"), ("output0",)),
+        ]
+        res = qom.identify_detect_exclude_nodes(nodes, ["output0"], ["images"], preset="early-p3-head-tail")
+        self.assertIn("/model.22/cv2.0/cv2.0.0/conv/Conv", res["exclude_nodes"])
+        self.assertIn("/model.22/cv3.0/cv3.0.0/conv/Conv", res["exclude_nodes"])
+        self.assertIn("/model.0/conv/Conv", res["exclude_nodes"])
+
+
+class ParityMetricsAndCanonicalizerTests(unittest.TestCase):
+    def test_segmentation_parity_metrics(self) -> None:
+        # 2 帧 x 4 像素，3 类：第 1 帧全一致，第 2 帧有 1 像素从 class 1 错判为 class 2。
+        ref = [[0, 0, 1, 1], [0, 1, 1, 2]]
+        cand = [[0, 0, 1, 1], [0, 1, 2, 2]]
+        res = qom.evaluate_segmentation_parity(ref, cand, num_classes=3, class_names=("other", "ocean", "pier"))
+        self.assertAlmostEqual(res["pixel_agreement"], 7.0 / 8.0, places=6)
+        self.assertAlmostEqual(res["per_class_iou"]["other"], 1.0, places=6)
+        self.assertAlmostEqual(res["per_class_iou"]["ocean"], 3.0 / 4.0, places=6)
+        self.assertAlmostEqual(res["per_class_iou"]["pier"], 1.0 / 2.0, places=6)
+        self.assertAlmostEqual(res["miou_present_classes"], (1.0 + 0.75 + 0.5) / 3.0, places=6)
+        self.assertAlmostEqual(res["max_frame_ratio_abs_diff"], 0.25, places=6)
+
+    def test_classification_parity_and_3class_confusion(self) -> None:
+        # 4 类: none(0), miss(1 空心白圈), solid(2 实心白圈), red(3 红叉)
+        ref = [
+            [5.0, 0.0, 0.0, 0.0],  # none -> 3cls 0 (no_circle)
+            [0.0, 5.0, 0.0, 0.0],  # miss -> 3cls 1 (white_circle)
+            [0.0, 0.0, 5.0, 0.0],  # solid -> 3cls 1 (white_circle)
+            [0.0, 0.0, 0.0, 5.0],  # red -> 3cls 2 (red_cross)
+        ]
+        cand = [
+            [4.8, 0.1, 0.0, 0.0],  # none (同意)
+            [0.0, 4.9, 5.1, 0.0],  # solid (4类分歧 miss->solid，但 3类仍为 white_circle 一致)
+            [0.0, 0.0, 5.2, 0.0],  # solid (同意)
+            [0.0, 0.0, 0.0, 4.9],  # red (同意)
+        ]
+        res = qom.evaluate_classification_parity(ref, cand)
+        self.assertAlmostEqual(res["top1_agreement"], 0.75, places=6)
+        self.assertAlmostEqual(res["three_class_top1_agreement"], 1.0, places=6)
+        self.assertEqual(res["confusion_matrix"][1][2], 1)
+        self.assertEqual(res["three_class_confusion_matrix"], [[1, 0, 0], [0, 2, 0], [0, 0, 1]])
+        self.assertGreater(res["max_prob_abs_diff"], 0.4)
+
+    def test_parity_gates(self) -> None:
+        self.assertTrue(qom.meets_parity_gate("detect", {"detection_agreement_rate": 0.96, "f1": 0.97, "gold_recall": 1.0})[0])
+        self.assertFalse(qom.meets_parity_gate("detect", {"detection_agreement_rate": 0.96, "f1": 0.97, "gold_recall": 0.9})[0])
+        self.assertTrue(qom.meets_parity_gate("segment", {"miou_present_classes": 0.97, "pixel_agreement": 0.99})[0])
+        self.assertFalse(qom.meets_parity_gate("segment", {"miou_present_classes": 0.92, "pixel_agreement": 0.99})[0])
+        self.assertTrue(qom.meets_parity_gate("classify", {"top1_agreement": 0.995, "max_prob_abs_diff": 0.02})[0])
+        self.assertFalse(qom.meets_parity_gate("classify", {"top1_agreement": 0.98, "max_prob_abs_diff": 0.02})[0])
+
+    def test_numpy_preprocess_and_fp16_canonicalize_if_ml_present(self) -> None:
+        try:
+            import numpy as np  # type: ignore[import-not-found]
+            import onnx  # type: ignore[import-not-found]
+            from onnx import TensorProto, helper, numpy_helper  # type: ignore[import-not-found]
+        except ImportError:
+            self.skipTest("numpy/onnx not installed in pure-stdlib test env")
+
+        # 1) resize_area_exact_numpy：4x4 块平均下采样至 2x2
+        img = np.zeros((4, 4, 3), dtype=np.uint8)
+        img[:2, :2, 0] = 100
+        img[:2, 2:, 0] = 200
+        small = qom.resize_area_exact_numpy(img, 2, 2)
+        self.assertEqual(small.shape, (2, 2, 3))
+        self.assertEqual(int(small[0, 0, 0]), 100)
+        self.assertEqual(int(small[0, 1, 0]), 200)
+
+        # 2) morph_open_cross3_numpy：消除孤立单点，保留贴左边缘 2x2 前景块
+        mask = np.zeros((5, 5), dtype=bool)
+        mask[2, 2] = True  # 孤立点应被开运算清除
+        mask[0:2, 0:2] = True  # 贴左上角应保留
+        opened = qom.morph_open_cross3_numpy(mask)
+        self.assertFalse(bool(opened[2, 2]))
+        self.assertTrue(bool(opened[0, 0]))
+
+        # 3) decode_yolo_output 15 类 [1,19,2] 与转置 [1,2,19] 一致
+        meta = qfd.compute_letterbox_meta(1280, 720, input_w=960, input_h=544)
+        mat = np.zeros((1, 19, 2), dtype=np.float32)
+        mat[0, :4, 0] = [480.0, 272.0, 80.0, 60.0]
+        mat[0, 4 + 13, 0] = 0.72
+        d_cf = qom.decode_yolo_output(mat, meta, num_classes=15, conf_default=0.25)
+        d_cl = qom.decode_yolo_output(mat.transpose(0, 2, 1), meta, num_classes=15, conf_default=0.25)
+        self.assertEqual(len(d_cf), 1)
+        self.assertEqual(d_cf[0].class_id, 13)
+        self.assertEqual(d_cf, d_cl)
+
+        # 4) canonicalize_fp16_model_to_fp32：去除边界 Cast 并将 FP16 权重升回 FP32
+        w16 = numpy_helper.from_array(np.ones((2, 3, 1, 1), dtype=np.float16), name="w")
+        graph = helper.make_graph(
+            [
+                helper.make_node("Cast", ["images"], ["images_fp16"], to=TensorProto.FLOAT16, name="cast_in"),
+                helper.make_node("Conv", ["images_fp16", "w"], ["out_fp16"], name="/conv0"),
+                helper.make_node("Cast", ["out_fp16"], ["output0"], to=TensorProto.FLOAT, name="cast_out"),
+            ],
+            "fp16_toy",
+            [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 4, 4])],
+            [helper.make_tensor_value_info("output0", TensorProto.FLOAT, [1, 2, 4, 4])],
+            initializer=[w16],
+        )
+        m = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+        prop = m.metadata_props.add()
+        prop.key = "imgsz"
+        prop.value = "[4, 4]"
+        m32, converted = qom.canonicalize_fp16_model_to_fp32(m)
+        self.assertTrue(converted)
+        self.assertEqual([n.op_type for n in m32.graph.node], ["Conv"])
+        self.assertEqual(m32.graph.node[0].input[0], "images")
+        self.assertEqual(m32.graph.node[0].output[0], "output0")
+        self.assertEqual(m32.graph.initializer[0].data_type, TensorProto.FLOAT)
+        onnx.checker.check_model(m32)
+
+
+if __name__ == "__main__":
+    unittest.main()
