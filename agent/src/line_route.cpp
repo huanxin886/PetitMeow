@@ -12,8 +12,10 @@
 #include <utility>
 #include <vector>
 
+#include "petit/coastal_contour.hpp"
 #include "petit/nav/pose_estimator.hpp"
 #include "petit/paving.hpp"
+#include "petit/water_vision.hpp"
 
 namespace petit {
 namespace {
@@ -1080,11 +1082,536 @@ Image extract_snow_slate_white_line(const ImageView& frame, Rect roi, double sca
     return out;
 }
 
+// 256-bin 直方图精确百分位（O(256)，避免对 13 万像素排序）。
+double histogram_percentile_u8(const std::array<int, 256>& hist, int total, double pct) {
+    if (total <= 0) {
+        return 0.0;
+    }
+    const double clamped = std::clamp(pct, 0.0, 100.0);
+    const double target = (clamped / 100.0) * static_cast<double>(total - 1);
+    const int lo_idx = static_cast<int>(std::floor(target));
+    const int hi_idx = static_cast<int>(std::ceil(target));
+    const double frac = target - static_cast<double>(lo_idx);
+
+    int acc = 0;
+    int lo_val = 0;
+    int hi_val = 0;
+    bool got_lo = false;
+    for (int v = 0; v < 256; ++v) {
+        acc += hist[static_cast<std::size_t>(v)];
+        if (!got_lo && acc > lo_idx) {
+            lo_val = v;
+            got_lo = true;
+        }
+        if (acc > hi_idx) {
+            hi_val = v;
+            break;
+        }
+    }
+    return static_cast<double>(lo_val) + frac * static_cast<double>(hi_val - lo_val);
+}
+
+// 1D 单调双端队列滑动极值（replicate 边界，精确等价 OpenCV BORDER_REPLICATE 矩形形态学滤波）。
+void sliding_extrema_1d(const std::uint8_t* src,
+                        std::uint8_t* dst,
+                        int n,
+                        int radius,
+                        bool take_max,
+                        std::deque<int>& dq) {
+    dq.clear();
+    const auto better = [&](std::uint8_t a, std::uint8_t b) {
+        return take_max ? (a >= b) : (a <= b);
+    };
+    const auto sample = [&](int idx) -> std::uint8_t {
+        return src[std::clamp(idx, 0, n - 1)];
+    };
+    // 预填充窗口 [-radius .. radius-1]
+    for (int i = -radius; i < radius; ++i) {
+        const std::uint8_t v = sample(i);
+        while (!dq.empty() && better(v, sample(dq.back()))) {
+            dq.pop_back();
+        }
+        dq.push_back(i);
+    }
+    for (int x = 0; x < n; ++x) {
+        const int r_idx = x + radius;
+        const std::uint8_t v = sample(r_idx);
+        while (!dq.empty() && better(v, sample(dq.back()))) {
+            dq.pop_back();
+        }
+        dq.push_back(r_idx);
+        while (!dq.empty() && dq.front() < x - radius) {
+            dq.pop_front();
+        }
+        dst[x] = sample(dq.front());
+    }
+}
+
+// 可分离 KxK 矩形灰度开运算（erode -> dilate），用于 15x15 L 通道白顶帽。
+std::vector<std::uint8_t> morph_open_gray_rect(const std::vector<std::uint8_t>& src,
+                                               int w,
+                                               int h,
+                                               int ksize) {
+    const int radius = std::max(1, ksize / 2);
+    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    std::vector<std::uint8_t> tmp(n, 0);
+    std::vector<std::uint8_t> cur(n, 0);
+    std::vector<std::uint8_t> col_in(static_cast<std::size_t>(h), 0);
+    std::vector<std::uint8_t> col_out(static_cast<std::size_t>(h), 0);
+    std::deque<int> dq;
+
+    auto pass = [&](const std::vector<std::uint8_t>& in, std::vector<std::uint8_t>& out, bool take_max) {
+        // 水平方向
+        for (int y = 0; y < h; ++y) {
+            const std::size_t off = static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+            sliding_extrema_1d(in.data() + off, tmp.data() + off, w, radius, take_max, dq);
+        }
+        // 垂直方向
+        for (int x = 0; x < w; ++x) {
+            for (int y = 0; y < h; ++y) {
+                col_in[static_cast<std::size_t>(y)] =
+                    tmp[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)];
+            }
+            sliding_extrema_1d(col_in.data(), col_out.data(), h, radius, take_max, dq);
+            for (int y = 0; y < h; ++y) {
+                out[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)] =
+                    col_out[static_cast<std::size_t>(y)];
+            }
+        }
+    };
+
+    pass(src, cur, /*take_max=*/false); // 灰度腐蚀
+    std::vector<std::uint8_t> opened(n, 0);
+    pass(cur, opened, /*take_max=*/true); // 灰度膨胀
+    return opened;
+}
+
+Image morph_open_ellipse_binary(const ImageView& mask, int ksize) {
+    const Image k = make_ellipse_kernel(ksize, ksize);
+    const Image er = erode_binary(mask, k.view());
+    return dilate_binary(er.view(), k.view());
+}
+
+Image morph_close_ellipse_binary(const ImageView& mask, int ksize) {
+    const Image k = make_ellipse_kernel(ksize, ksize);
+    const Image dl = dilate_binary(mask, k.view());
+    return erode_binary(dl.view(), k.view());
+}
+
+Image align_binary_mask_nearest(const ImageView& mask, int dst_w, int dst_h) {
+    if (mask.empty() || mask.channels() != 1 || dst_w <= 0 || dst_h <= 0) {
+        return {};
+    }
+    Image out = (mask.width() == dst_w && mask.height() == dst_h)
+                    ? Image::from_view(mask)
+                    : resize(mask, dst_w, dst_h, InterpMode::Nearest);
+    for (int y = 0; y < out.height(); ++y) {
+        std::uint8_t* row = out.row(y);
+        for (int x = 0; x < out.width(); ++x) {
+            row[x] = (row[x] != 0) ? 255 : 0;
+        }
+    }
+    return out;
+}
+
+void or_binary_mask_inplace(Image& dst, const ImageView& src) {
+    if (dst.empty() || src.empty() || dst.channels() != 1 || src.channels() != 1 ||
+        dst.width() != src.width() || dst.height() != src.height()) {
+        return;
+    }
+    for (int y = 0; y < dst.height(); ++y) {
+        std::uint8_t* drow = dst.row(y);
+        const std::uint8_t* srow = src.row(y);
+        for (int x = 0; x < dst.width(); ++x) {
+            if (srow[x] != 0) {
+                drow[x] = 255;
+            }
+        }
+    }
+}
+
+void subtract_binary_mask_inplace(Image& dst, const ImageView& excl) {
+    if (dst.empty() || excl.empty() || dst.channels() != 1 || excl.channels() != 1 ||
+        dst.width() != excl.width() || dst.height() != excl.height()) {
+        return;
+    }
+    for (int y = 0; y < dst.height(); ++y) {
+        std::uint8_t* drow = dst.row(y);
+        const std::uint8_t* erow = excl.row(y);
+        for (int x = 0; x < dst.width(); ++x) {
+            if (erow[x] != 0) {
+                drow[x] = 0;
+            }
+        }
+    }
+}
+
 } // namespace
 
 Point route_feet(const CoordMapper& mapper) {
     return mapper.has_point("route_feet") ? mapper.point("route_feet")
                                           : mapper.map_point({Anchor::Center, 0, 60});
+}
+
+Image extract_soil_sandwich_white_line(const ImageView& bgr_frame,
+                                       const ImageView& water_mask,
+                                       const CoordMapper* mapper) {
+    if (bgr_frame.empty() || bgr_frame.channels() < 3) {
+        return {};
+    }
+    const int src_w = bgr_frame.width();
+    const int src_h = bgr_frame.height();
+    Image empty_out(src_w, src_h, 1, 0);
+
+    constexpr int kW = 480;
+    constexpr int kH = 270;
+    const Image bgr24 = to_bgr24(bgr_frame);
+    const Image small = resize(bgr24.view(), kW, kH, InterpMode::Area);
+    if (small.empty()) {
+        return empty_out;
+    }
+
+    // 1. 构建 480x270 有效陆地掩膜：6 块 HUD 遮罩 + 角色躯干掩膜 + 水域 9x9 膨胀 + 北岸石坎 shift(-6,-12,-16)。
+    Image valid_land = build_hud_valid_mask_small(kW, kH, /*bazaar_layout=*/false, mapper);
+    {
+        const double fx = static_cast<double>(kW) / static_cast<double>(std::max(1, src_w));
+        const double fy = static_cast<double>(kH) / static_cast<double>(std::max(1, src_h));
+        const Rect safe = mapper ? mapper->safe_rect().clamped(src_w, src_h) : Rect{0, 0, src_w, src_h};
+        const double s = mapper ? std::max(0.25, mapper->scale()) : std::max(0.25, static_cast<double>(src_h) / 720.0);
+
+        // 补齐右上功能菜单与左右窄边（结合 build_hud_valid_mask_small 组成完整 6 块 HUD 遮罩）。
+        const int tr_x = std::clamp(static_cast<int>(std::lround((safe.right() - 180.0 * s) * fx)), 0, kW);
+        const int tr_y = std::clamp(static_cast<int>(std::lround((safe.y + 150.0 * s) * fy)), 0, kH);
+        const int edge_l = std::clamp(static_cast<int>(std::lround((safe.x + 12.0 * s) * fx)), 0, kW);
+        const int edge_r = std::clamp(static_cast<int>(std::lround((safe.right() - 12.0 * s) * fx)), 0, kW);
+
+        // 角色躯干掩膜（围绕脚点向上覆盖头身，避免人物白衣被当成白线）。
+        const Point feet_src = mapper ? route_feet(*mapper)
+                                      : Point{src_w / 2, static_cast<int>(std::lround(420.0 * s))};
+        const int pfx = static_cast<int>(std::lround(static_cast<double>(feet_src.x) * fx));
+        const int pfy = static_cast<int>(std::lround(static_cast<double>(feet_src.y) * fy));
+        const int px0 = std::clamp(pfx - static_cast<int>(std::lround(32.0 * s * fx)), 0, kW - 1);
+        const int px1 = std::clamp(pfx + static_cast<int>(std::lround(32.0 * s * fx)), 0, kW - 1);
+        const int py0 = std::clamp(pfy - static_cast<int>(std::lround(88.0 * s * fy)), 0, kH - 1);
+        const int py1 = std::clamp(pfy + static_cast<int>(std::lround(14.0 * s * fy)), 0, kH - 1);
+
+        for (int y = 0; y < kH; ++y) {
+            std::uint8_t* vrow = valid_land.row(y);
+            for (int x = 0; x < kW; ++x) {
+                if (x < edge_l || x >= edge_r || (x >= tr_x && y < tr_y) ||
+                    (x >= px0 && x <= px1 && y >= py0 && y <= py1)) {
+                    vrow[x] = 0;
+                }
+            }
+        }
+    }
+
+    if (!water_mask.empty() && water_mask.channels() == 1) {
+        const Image wm_b = align_binary_mask_nearest(water_mask, kW, kH);
+        const Image wm_dil = dilate_binary(wm_b.view(), make_ellipse_kernel(9, 9).view());
+        // 北岸石坎排斥：shift(wm_b, 0, -6|-12|-16) 对应 720p 水面上方 ~42px 垂直石坎亮边。
+        for (int y = 0; y < kH; ++y) {
+            std::uint8_t* vrow = valid_land.row(y);
+            const std::uint8_t* drow = wm_dil.row(y);
+            const std::uint8_t* r6 = (y + 6 < kH) ? wm_b.row(y + 6) : nullptr;
+            const std::uint8_t* r12 = (y + 12 < kH) ? wm_b.row(y + 12) : nullptr;
+            const std::uint8_t* r16 = (y + 16 < kH) ? wm_b.row(y + 16) : nullptr;
+            for (int x = 0; x < kW; ++x) {
+                const bool cliff_n = (r6 != nullptr && r6[x] != 0) ||
+                                     (r12 != nullptr && r12[x] != 0) ||
+                                     (r16 != nullptr && r16[x] != 0);
+                if (drow[x] != 0 || cliff_n) {
+                    vrow[x] = 0;
+                }
+            }
+        }
+    }
+
+    const int valid_count = count_nonzero(valid_land.view());
+    if (valid_count < 5500) {
+        return empty_out;
+    }
+
+    // 2. 帧自适应 Lab a* 耕土分离（OpenCV CV_8U Lab 标度：L_u8 = L_cie * 2.55, a_u8 = a_cie + 128）。
+    const std::size_t n_pix = static_cast<std::size_t>(kW) * static_cast<std::size_t>(kH);
+    std::vector<std::uint8_t> lab_l(n_pix, 0);
+    std::vector<std::uint8_t> lab_a(n_pix, 128);
+    std::vector<std::uint8_t> hsv_s(n_pix, 0);
+    std::array<int, 256> hist_l{};
+    std::array<int, 256> hist_a{};
+
+    for (int y = 0; y < kH; ++y) {
+        const std::uint8_t* brow = small.row(y);
+        const std::uint8_t* vrow = valid_land.row(y);
+        const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(kW);
+        for (int x = 0; x < kW; ++x) {
+            const std::uint8_t b = brow[x * 3 + 0];
+            const std::uint8_t g = brow[x * 3 + 1];
+            const std::uint8_t r = brow[x * 3 + 2];
+            double lc = 0.0, ac = 0.0, bc = 0.0;
+            bgr_to_lab_pixel(b, g, r, lc, ac, bc);
+            const auto lu = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(lc * 2.55)), 0, 255));
+            const auto au = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(ac + 128.0)), 0, 255));
+            std::uint8_t hh = 0, ss = 0, vv = 0;
+            bgr_to_hsv_pixel(b, g, r, hh, ss, vv);
+            const std::size_t idx = roff + static_cast<std::size_t>(x);
+            lab_l[idx] = lu;
+            lab_a[idx] = au;
+            hsv_s[idx] = ss;
+            if (vrow[x] != 0) {
+                ++hist_l[lu];
+                ++hist_a[au];
+            }
+        }
+    }
+
+    const double grass_a = histogram_percentile_u8(hist_a, valid_count, 42.0);
+    const double l_p88 = histogram_percentile_u8(hist_l, valid_count, 88.0);
+    if (l_p88 < 20.0) {
+        return empty_out;
+    }
+    const double soil_a_margin = (l_p88 < 135.0) ? 9.0 : 12.0;
+    const double soil_a_thr = grass_a + soil_a_margin;
+
+    Image soil_raw(kW, kH, 1, 0);
+    for (int y = 0; y < kH; ++y) {
+        const std::uint8_t* vrow = valid_land.row(y);
+        std::uint8_t* srow = soil_raw.row(y);
+        const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(kW);
+        for (int x = 0; x < kW; ++x) {
+            if (vrow[x] == 0) continue;
+            const std::size_t idx = roff + static_cast<std::size_t>(x);
+            if (static_cast<double>(lab_a[idx]) >= soil_a_thr && static_cast<double>(lab_l[idx]) <= l_p88) {
+                srow[x] = 255;
+            }
+        }
+    }
+
+    const Image soil_opened = morph_open_ellipse_binary(soil_raw.view(), 3);
+    const Image soil_closed = morph_close_ellipse_binary(soil_opened.view(), 7);
+    const Image soil_b = filter_components_by_area(soil_closed.view(), 220);
+
+    std::array<int, 256> hist_soil_l{};
+    int soil_px = 0;
+    for (int y = 0; y < kH; ++y) {
+        const std::uint8_t* sb = soil_b.row(y);
+        const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(kW);
+        for (int x = 0; x < kW; ++x) {
+            if (sb[x] != 0) {
+                ++hist_soil_l[lab_l[roff + static_cast<std::size_t>(x)]];
+                ++soil_px;
+            }
+        }
+    }
+    if (soil_px < 400) {
+        return empty_out;
+    }
+    const double soil_l_med = histogram_percentile_u8(hist_soil_l, soil_px, 50.0);
+
+    // 3. 四向土壤夹心走廊（d in {6, 9, 12}, dd = round(d * 0.72)）+ 上下边缘带补偿。
+    Image sandwich(kW, kH, 1, 0);
+    static constexpr int kSteps[3] = {6, 9, 12};
+    static constexpr int kDiagSteps[3] = {4, 6, 9};
+    for (int y = 0; y < kH; ++y) {
+        std::uint8_t* sw_row = sandwich.row(y);
+        for (int x = 0; x < kW; ++x) {
+            bool hit = false;
+            for (int s_idx = 0; s_idx < 3 && !hit; ++s_idx) {
+                const int d = kSteps[s_idx];
+                const int dd = kDiagSteps[s_idx];
+                if (x >= d && x + d < kW &&
+                    soil_b.row(y)[x - d] != 0 && soil_b.row(y)[x + d] != 0) {
+                    hit = true;
+                } else if (y >= d && y + d < kH &&
+                           soil_b.row(y - d)[x] != 0 && soil_b.row(y + d)[x] != 0) {
+                    hit = true;
+                } else if (x >= dd && x + dd < kW && y >= dd && y + dd < kH) {
+                    if ((soil_b.row(y - dd)[x - dd] != 0 && soil_b.row(y + dd)[x + dd] != 0) ||
+                        (soil_b.row(y - dd)[x + dd] != 0 && soil_b.row(y + dd)[x - dd] != 0)) {
+                        hit = true;
+                    }
+                }
+            }
+            if (hit) {
+                sw_row[x] = 255;
+            }
+        }
+    }
+
+    const Image soil_dil = dilate_binary(soil_b.view(), make_ellipse_kernel(9, 9).view());
+    for (int y = 0; y < kH; ++y) {
+        if (y >= 14 && y < kH - 14) continue;
+        std::uint8_t* sw_row = sandwich.row(y);
+        const std::uint8_t* sd_row = soil_dil.row(y);
+        for (int x = 0; x < kW; ++x) {
+            if (sd_row[x] != 0) {
+                sw_row[x] = 255;
+            }
+        }
+    }
+    const Image corridor = dilate_binary(sandwich.view(), make_ellipse_kernel(3, 3).view());
+
+    // 4. 可分离 15x15 矩形 L 顶帽 + L2 距离宽度封顶 (6.5) + 连通域与 15x15 土壤外环校核 (>=0.28)。
+    const std::vector<std::uint8_t> l_opened = morph_open_gray_rect(lab_l, kW, kH, 15);
+    const double l_floor = std::max(82.0, soil_l_med + 19.0);
+
+    Image cand(kW, kH, 1, 0);
+    for (int y = 0; y < kH; ++y) {
+        const std::uint8_t* crow = corridor.row(y);
+        const std::uint8_t* vrow = valid_land.row(y);
+        std::uint8_t* out_r = cand.row(y);
+        const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(kW);
+        for (int x = 0; x < kW; ++x) {
+            if (crow[x] == 0 || vrow[x] == 0) continue;
+            const std::size_t idx = roff + static_cast<std::size_t>(x);
+            const int tophat = static_cast<int>(lab_l[idx]) - static_cast<int>(l_opened[idx]);
+            if (tophat >= 15 && static_cast<double>(lab_l[idx]) >= l_floor && hsv_s[idx] <= 102) {
+                out_r[x] = 255;
+            }
+        }
+    }
+
+    cand = morph_open_ellipse_binary(cand.view(), 3);
+    cand = morph_close_ellipse_binary(cand.view(), 3);
+
+    Image inv_cand(kW, kH, 1, 0);
+    for (int y = 0; y < kH; ++y) {
+        const std::uint8_t* cr = cand.row(y);
+        std::uint8_t* ir = inv_cand.row(y);
+        for (int x = 0; x < kW; ++x) {
+            ir[x] = (cr[x] == 0) ? 255 : 0;
+        }
+    }
+    const std::vector<float> dist_l2 = compute_edt_l2(inv_cand.view());
+    Image too_wide(kW, kH, 1, 0);
+    bool has_too_wide = false;
+    for (int y = 0; y < kH; ++y) {
+        std::uint8_t* tw = too_wide.row(y);
+        const std::size_t roff = static_cast<std::size_t>(y) * static_cast<std::size_t>(kW);
+        for (int x = 0; x < kW; ++x) {
+            if (cand.row(y)[x] != 0 && dist_l2[roff + static_cast<std::size_t>(x)] > 6.5f) {
+                tw[x] = 255;
+                has_too_wide = true;
+            }
+        }
+    }
+    if (has_too_wide) {
+        const Image too_wide_dil = dilate_binary(too_wide.view(), make_ellipse_kernel(13, 13).view());
+        subtract_binary_mask_inplace(cand, too_wide_dil.view());
+    }
+
+    // 8-连通域过滤与 15x15 土壤外环占比检验 (>= 0.28)
+    std::vector<std::uint8_t> visited(n_pix, 0);
+    std::vector<Point> comp;
+    Image keep(kW, kH, 1, 0);
+    const Image halo_kernel = make_rect_kernel(15, 15);
+    bool kept_any = false;
+
+    for (int y = 0; y < kH; ++y) {
+        for (int x = 0; x < kW; ++x) {
+            const std::size_t start_idx = static_cast<std::size_t>(y) * static_cast<std::size_t>(kW) + static_cast<std::size_t>(x);
+            if (cand.row(y)[x] == 0 || visited[start_idx] != 0) continue;
+            comp.clear();
+            comp.push_back({x, y});
+            visited[start_idx] = 1;
+            int x0 = x, x1 = x, y0 = y, y1 = y;
+            for (std::size_t qi = 0; qi < comp.size(); ++qi) {
+                const Point q = comp[qi];
+                for (int dy = -1; dy <= 1; ++dy) {
+                    const int ny = q.y + dy;
+                    if (ny < 0 || ny >= kH) continue;
+                    const std::uint8_t* cr = cand.row(ny);
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        const int nx = q.x + dx;
+                        if (nx < 0 || nx >= kW) continue;
+                        const std::size_t ni = static_cast<std::size_t>(ny) * static_cast<std::size_t>(kW) + static_cast<std::size_t>(nx);
+                        if (cr[nx] == 0 || visited[ni] != 0) continue;
+                        visited[ni] = 1;
+                        comp.push_back({nx, ny});
+                        x0 = std::min(x0, nx);
+                        x1 = std::max(x1, nx);
+                        y0 = std::min(y0, ny);
+                        y1 = std::max(y1, ny);
+                    }
+                }
+            }
+            const int area = static_cast<int>(comp.size());
+            const int bw = x1 - x0 + 1;
+            const int bh = y1 - y0 + 1;
+            if (area < 55 || std::max(bw, bh) < 16) continue;
+            const double fill_ratio = static_cast<double>(area) / static_cast<double>(std::max(1, bw * bh));
+            if (fill_ratio > 0.68 && std::min(bw, bh) > 14) continue;
+
+            // 在扩展 7px 的局部子窗内构造 15x15 外环 halo 并计算 soil_b 占比。
+            const int lx0 = std::max(0, x0 - 7);
+            const int ly0 = std::max(0, y0 - 7);
+            const int lx1 = std::min(kW - 1, x1 + 7);
+            const int ly1 = std::min(kH - 1, y1 + 7);
+            const int lw = lx1 - lx0 + 1;
+            const int lh = ly1 - ly0 + 1;
+            Image local_comp(lw, lh, 1, 0);
+            for (const Point& pt : comp) {
+                local_comp.row(pt.y - ly0)[pt.x - lx0] = 255;
+            }
+            const Image local_dil = dilate_binary(local_comp.view(), halo_kernel.view());
+            int halo_total = 0;
+            int halo_soil = 0;
+            for (int yy = 0; yy < lh; ++yy) {
+                const std::uint8_t* dr = local_dil.row(yy);
+                const std::uint8_t* lr = local_comp.row(yy);
+                const std::uint8_t* sbr = soil_b.row(ly0 + yy);
+                for (int xx = 0; xx < lw; ++xx) {
+                    if (dr[xx] != 0 && lr[xx] == 0) {
+                        ++halo_total;
+                        if (sbr[lx0 + xx] != 0) {
+                            ++halo_soil;
+                        }
+                    }
+                }
+            }
+            if (halo_total == 0 || static_cast<double>(halo_soil) / static_cast<double>(halo_total) < 0.28) {
+                continue;
+            }
+            for (const Point& pt : comp) {
+                keep.row(pt.y)[pt.x] = 255;
+            }
+            kept_any = true;
+        }
+    }
+
+    if (!kept_any) {
+        return empty_out;
+    }
+    return resize(keep.view(), src_w, src_h, InterpMode::Nearest);
+}
+
+Image fuse_inland_white_line_mask(const ImageView& bgr_frame,
+                                  const ImageView& neural_white_line_mask,
+                                  const ImageView& water_mask,
+                                  const CoordMapper* mapper,
+                                  bool include_soil_sandwich) {
+    if (bgr_frame.empty() || bgr_frame.channels() < 3) {
+        return {};
+    }
+    const int w = bgr_frame.width();
+    const int h = bgr_frame.height();
+    Image wl_full(w, h, 1, 0);
+
+    if (!neural_white_line_mask.empty() && neural_white_line_mask.channels() == 1) {
+        const Image aligned_nn = align_binary_mask_nearest(neural_white_line_mask, w, h);
+        or_binary_mask_inplace(wl_full, aligned_nn.view());
+    }
+    if (include_soil_sandwich) {
+        const Image wl_cv = extract_soil_sandwich_white_line(bgr_frame, water_mask, mapper);
+        or_binary_mask_inplace(wl_full, wl_cv.view());
+    }
+    if (!water_mask.empty() && water_mask.channels() == 1) {
+        // 强制擦除水上白线，阻止水面亮波、反光与白色瞄准圈混入寻路白线。
+        const Image wa_full = align_binary_mask_nearest(water_mask, w, h);
+        subtract_binary_mask_inplace(wl_full, wa_full.view());
+    }
+    return wl_full;
 }
 
 LineObservation observe_route(const ImageView& frame,
@@ -1096,7 +1623,9 @@ LineObservation observe_route(const ImageView& frame,
                               int sunrise,
                               int sunset,
                               bool wood_stations,
-                              bool returning) {
+                              bool returning,
+                              const ImageView& neural_white_line_mask,
+                              const ImageView& water_mask) {
     LineObservation out{};
     if (frame.empty() || frame.channels() < 3 || frame.width() != mapper.frame_width() ||
         frame.height() != mapper.frame_height() || !std::isfinite(heading)) {
@@ -1124,6 +1653,27 @@ LineObservation observe_route(const ImageView& frame,
         painted_scene = extract_white_line_scene(frame, roi, light, scale);
         line = painted_scene.line_full;
         out.mask = painted_scene.road_full;
+        const bool has_inland_aux = !neural_white_line_mask.empty() || !water_mask.empty();
+        if (has_inland_aux) {
+            if (line.empty()) {
+                line = Image(frame.width(), frame.height(), 1, 0);
+            }
+            const Image fused = fuse_inland_white_line_mask(
+                frame, neural_white_line_mask, water_mask, &mapper, /*include_soil_sandwich=*/true);
+            or_binary_mask_inplace(line, fused.view());
+            // 若融合后 ROI 内仍过稀少，保留雪原石板路白线并集兜底。
+            if (count_nonzero(line.view(), roi) < 60) {
+                const Image slate = extract_snow_slate_white_line(frame, roi, scale);
+                or_binary_mask_inplace(line, slate.view());
+            }
+            if (!water_mask.empty() && water_mask.channels() == 1) {
+                const Image wa_full = align_binary_mask_nearest(water_mask, frame.width(), frame.height());
+                subtract_binary_mask_inplace(line, wa_full.view());
+                if (!out.mask.empty()) {
+                    subtract_binary_mask_inplace(out.mask, wa_full.view());
+                }
+            }
+        }
     } else {
         line = detect_paving(frame, out.feet, material, custom_hsv, &out.mask);
     }

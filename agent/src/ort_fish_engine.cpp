@@ -472,6 +472,7 @@ std::vector<FishDetection> detect_fish_onnx_fused(const ImageView& frame,
     fopts.max_box_side_720 = opts.max_side_720;
     fopts.min_box_area_720 = opts.min_area_720;
     fopts.min_water_ratio = 0.0; // 下方统一用膨胀水域掩膜校验
+    fopts.respect_fish_detect_roi = (opts.max_y_720 <= 585);
     const std::vector<FishDetection> raw = fallback_detector->detect(input_view, mapper, fopts);
     if (raw.empty()) {
         return {};

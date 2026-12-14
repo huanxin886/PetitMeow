@@ -95,11 +95,13 @@ std::vector<FishShadow> detect_fish_via_onnx_primary(const ImageView& frame_bgr,
                                                      double water_tol_px_720,
                                                      bool strict_water_inside,
                                                      bool bazaar_layout,
-                                                     double player_y_720) {
+                                                     double player_y_720,
+                                                     double conf_fish = 0.18,
+                                                     double conf_gold = 0.24) {
     if (water_mask_small.empty() || water_mask_small.channels() != 1) {
         return {};
     }
-    const int min_water_small = bazaar_layout ? 150 : area_from_720(3500);
+    const int min_water_small = bazaar_layout ? 150 : area_from_720(2500);
     if (count_nonzero(water_mask_small) < min_water_small) {
         return {};
     }
@@ -116,8 +118,8 @@ std::vector<FishShadow> detect_fish_via_onnx_primary(const ImageView& frame_bgr,
         frame_bgr,
         water_mask_small,
         pier_mask_small,
-        /*conf_fish=*/0.18,
-        /*conf_gold=*/0.24,
+        conf_fish,
+        conf_gold,
         /*nms_iou=*/0.45,
         /*fallback_full_frame=*/true,
         roi_opts);
@@ -294,7 +296,7 @@ std::vector<FishShadow> filter_onnx_fish_boxes(const ImageView& frame_bgr,
     if (boxes.empty() || frame_bgr.empty() || water_mask_small.empty() || water_mask_small.channels() != 1) {
         return out;
     }
-    const int min_water_small = bazaar_layout ? 150 : area_from_720(3500);
+    const int min_water_small = bazaar_layout ? 150 : area_from_720(2500);
     if (count_nonzero(water_mask_small) < min_water_small) {
         return out;
     }
@@ -762,18 +764,272 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
     return out;
 }
 
+InlandWaterLightingInfo classify_inland_water_lighting(const ImageView& frame_bgr,
+                                                       const ImageView& water_mask) {
+    InlandWaterLightingInfo info{};
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 || water_mask.empty() || water_mask.channels() != 1) {
+        return info;
+    }
+    const int fw = frame_bgr.width();
+    const int fh = frame_bgr.height();
+    const int mw = water_mask.width();
+    const int mh = water_mask.height();
+    const int fc = frame_bgr.channels();
+
+    double sum_b = 0.0;
+    double sum_g = 0.0;
+    double sum_r = 0.0;
+    int count = 0;
+
+    // 按 2x2 步长采样 water_mask 内部 1/4 像素统计水面平均色。
+    for (int y = 0; y < fh; y += 2) {
+        const int my = std::clamp(static_cast<int>(static_cast<long long>(y) * mh / fh), 0, mh - 1);
+        const std::uint8_t* mrow = water_mask.row(my);
+        const std::uint8_t* frow = frame_bgr.row(y);
+        for (int x = 0; x < fw; x += 2) {
+            const int mx = std::clamp(static_cast<int>(static_cast<long long>(x) * mw / fw), 0, mw - 1);
+            if (mrow[mx] == 0) continue;
+            const std::uint8_t* p = frow + static_cast<std::size_t>(x) * static_cast<std::size_t>(fc);
+            sum_b += static_cast<double>(p[0]);
+            sum_g += static_cast<double>(p[1]);
+            sum_r += static_cast<double>(p[2]);
+            ++count;
+        }
+    }
+    if (count <= 0) {
+        return info;
+    }
+    info.sampled_pixels = count;
+    info.mean_b = sum_b / static_cast<double>(count);
+    info.mean_g = sum_g / static_cast<double>(count);
+    info.mean_r = sum_r / static_cast<double>(count);
+
+    const bool is_warm_sunset = (info.mean_b < info.mean_g * 0.78 && info.mean_b < 72.0 && info.mean_g >= 30.0);
+    const bool is_dim_night = (std::max({info.mean_b, info.mean_g, info.mean_r}) < 88.0);
+    if (is_warm_sunset) {
+        info.lighting = InlandWaterLighting::WarmSunset;
+    } else if (is_dim_night) {
+        info.lighting = InlandWaterLighting::DimNight;
+    }
+    return info;
+}
+
+Image normalize_inland_water_for_fish_det(const ImageView& frame_bgr,
+                                          InlandWaterLighting lighting) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return {};
+    }
+    if (lighting == InlandWaterLighting::Normal) {
+        return to_bgr24(frame_bgr);
+    }
+    const int w = frame_bgr.width();
+    const int h = frame_bgr.height();
+    const int c = frame_bgr.channels();
+    Image out(w, h, PixelFormat::BGR24);
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* srow = frame_bgr.row(y);
+        std::uint8_t* drow = out.row(y);
+        for (int x = 0; x < w; ++x) {
+            const std::uint8_t* sp = srow + static_cast<std::size_t>(x) * static_cast<std::size_t>(c);
+            std::uint8_t* dp = drow + static_cast<std::size_t>(x) * 3u;
+            const double b = static_cast<double>(sp[0]);
+            const double g = static_cast<double>(sp[1]);
+            const double r = static_cast<double>(sp[2]);
+            if (lighting == InlandWaterLighting::WarmSunset) {
+                dp[0] = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(1.45 * g + 0.25 * b)), 0, 255));
+                dp[1] = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(1.25 * g + 0.15 * b)), 0, 255));
+                dp[2] = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(0.72 * r + 0.15 * b)), 0, 255));
+            } else {
+                dp[0] = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(1.42 * b + 14.0)), 0, 255));
+                dp[1] = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(1.42 * g + 14.0)), 0, 255));
+                dp[2] = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(1.42 * r + 14.0)), 0, 255));
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<FishShadow> detect_inland_pond_fish_shadows(const ImageView& frame_bgr,
+                                                        const CoordMapper& mapper,
+                                                        const RiverSegmentResult& rv,
+                                                        const FishDetectorOnnx* fish_onnx,
+                                                        const FishDetector* fallback_detector,
+                                                        const InlandPondFishDetectOptions& opts) {
+    std::vector<FishShadow> out;
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return out;
+    if (rv.mask_small.empty() || count_nonzero(rv.mask_small.view()) < 100) return out;
+
+    const SafeFrameGeom geom = compute_safe_frame_geom(frame_bgr, mapper, 410.0);
+    const double ui_s = std::max(0.25, mapper.scale());
+    const int fw = frame_bgr.width();
+    const int fh = frame_bgr.height();
+
+    auto sample_mask = [&](const ImageView& mask, int x, int y) -> bool {
+        if (mask.empty() || mask.channels() != 1 || x < 0 || x >= fw || y < 0 || y >= fh) {
+            return false;
+        }
+        const int mx = std::clamp(static_cast<int>(static_cast<long long>(x) * mask.width() / fw), 0, mask.width() - 1);
+        const int my = std::clamp(static_cast<int>(static_cast<long long>(y) * mask.height() / fh), 0, mask.height() - 1);
+        return mask.row(my)[mx] != 0;
+    };
+
+    // 单次检测内核（支持原图与夕阳/暗夜归一化图复用）。
+    auto run_once = [&](const ImageView& src) -> std::vector<FishShadow> {
+        if (opts.use_onnx && fish_onnx != nullptr && fish_onnx->ready()) {
+            return detect_fish_via_onnx_primary(src, mapper, *fish_onnx, rv.mask_small.view(), {},
+                                                opts.exclude_xy, opts.target_quality,
+                                                opts.min_y_720, opts.max_y_720,
+                                                opts.water_tol_px_720, /*strict_water_inside=*/false,
+                                                /*bazaar_layout=*/false, /*player_y_720=*/410.0,
+                                                opts.conf_fish, opts.conf_gold);
+        }
+
+        std::vector<FishShadow> pass_out;
+        const double dfw = static_cast<double>(std::max(1, fw));
+        const double dfh = static_cast<double>(std::max(1, fh));
+        const int ry0 = std::clamp(static_cast<int>(std::lround((geom.safe_y0 + opts.min_y_720 * geom.frame_s) * kWorkH / dfh)), 0, kWorkH);
+        const int ry1 = std::clamp(static_cast<int>(std::lround((geom.safe_y0 + opts.max_y_720 * geom.frame_s) * kWorkH / dfh)), ry0, kWorkH);
+        const int rx0 = std::clamp(static_cast<int>(std::lround((geom.safe_x0 + 55.0 * geom.frame_s) * kWorkW / dfw)), 0, kWorkW);
+        const int rx1 = std::clamp(static_cast<int>(std::lround((geom.safe_x1 - 55.0 * geom.frame_s) * kWorkW / dfw)), rx0, kWorkW);
+
+        const bool has_yolo = opts.use_onnx && (fallback_detector && fallback_detector->available());
+        const bool is_green_water = (rv.med_h > 0.0 && rv.med_h < 68.0);
+        if (!(is_green_water && has_yolo)) {
+            const Image small = resize(to_bgr24(src).view(), kWorkW, kWorkH, InterpMode::Area);
+            const Image hsv = bgr_to_hsv(small.view());
+            const Image inner = erode_binary(rv.mask_small.view(), make_rect_kernel(3, 3).view());
+            const std::size_t n = kWorkW * kWorkH;
+            std::vector<float> gf(n), vf(n), hf(n);
+            for (int y = 0; y < kWorkH; ++y) {
+                const std::uint8_t* br = small.row(y);
+                const std::uint8_t* hr = hsv.row(y);
+                for (int x = 0; x < kWorkW; ++x) {
+                    const auto idx = static_cast<std::size_t>(y * kWorkW + x);
+                    gf[idx] = br[x * 3 + 1];
+                    hf[idx] = hr[x * 3 + 0];
+                    vf[idx] = hr[x * 3 + 2];
+                }
+            }
+            const auto bg_g = masked_gaussian_blur(gf, rv.mask_small.view(), kWorkW, kWorkH, 6.0);
+            const auto bg_h = masked_gaussian_blur(hf, rv.mask_small.view(), kWorkW, kWorkH, 6.0);
+            Image m_dark(kWorkW, kWorkH, 1, 0);
+            Image m_gold(kWorkW, kWorkH, 1, 0);
+            for (int y = ry0; y < ry1; ++y) {
+                for (int x = rx0; x < rx1; ++x) {
+                    if (inner.row(y)[x] == 0) continue;
+                    const auto idx = static_cast<std::size_t>(y * kWorkW + x);
+                    const std::uint8_t* bp = small.row(y) + x * 3;
+                    const std::uint8_t* hp = hsv.row(y) + x * 3;
+                    const double b = bp[0], g = bp[1], r = bp[2];
+                    const double h = hp[0], s = hp[1];
+                    const double gd = bg_g[idx] - g;
+                    const double hs = h - bg_h[idx];
+                    if (is_green_water) {
+                        if (gd >= 28.0 && gd >= 0.34 * bg_g[idx] && hs >= 8.0 && b / std::max(g, 1.0) >= 0.56) {
+                            m_dark.row(y)[x] = 255;
+                        }
+                    } else {
+                        if (gd >= 14.0 && gd >= 0.22 * bg_g[idx] && hs >= 4.0 &&
+                            h >= 78.0 && h <= 128.0 && s >= 100.0 && r / std::max(b, 1.0) <= 0.42) {
+                            m_dark.row(y)[x] = 255;
+                        }
+                    }
+                    if (h >= 12.0 && h <= 34.0 && s >= 115.0 && (r - b) >= 35.0 && (g - b) >= 16.0) {
+                        m_gold.row(y)[x] = 255;
+                    }
+                }
+            }
+            const double sx = static_cast<double>(fw) / kWorkW;
+            const double sy = static_cast<double>(fh) / kWorkH;
+            auto push_m = [&](const ImageView& m, bool gold) {
+                for (const auto& st : connected_components(m)) {
+                    const int a720 = static_cast<int>(std::lround(st.area * kAreaTo720));
+                    if (a720 < (gold ? 36 : 64) || a720 > 4500) continue;
+                    FishShadow fs{};
+                    fs.cx = static_cast<int>(std::lround((st.x + st.w * 0.5) * sx));
+                    fs.cy = static_cast<int>(std::lround((st.y + st.h * 0.5) * sy));
+                    fs.box = {static_cast<int>(st.x * sx), static_cast<int>(st.y * sy),
+                              std::max(1, static_cast<int>(st.w * sx)), std::max(1, static_cast<int>(st.h * sy))};
+                    fs.area_px_720 = a720;
+                    fs.score = gold ? 0.85 : 0.65;
+                    fs.peak_contrast = gold ? 50.0 : 30.0;
+                    fs.is_gold = gold;
+                    fs.branch = gold ? "pond_gold" : "pond_dark";
+                    push_or_merge_shadow(pass_out, std::move(fs), opts.dedup_dist_px_720 * ui_s);
+                }
+            };
+            push_m(m_dark.view(), false);
+            push_m(m_gold.view(), true);
+        }
+
+        if (has_yolo) {
+            const Image up = upscale_water_mask(rv.mask_small.view(), fw, fh);
+            FishOnnxFusionOptions fopts{};
+            fopts.conf_threshold = opts.conf_fish;
+            fopts.min_y_720 = static_cast<int>(std::lround(opts.min_y_720));
+            fopts.max_y_720 = static_cast<int>(std::lround(opts.max_y_720));
+            fopts.min_box_water_ratio = 0.22;
+            fopts.min_water_area_720 = 2500;
+            fopts.water_pad_px_720 = static_cast<int>(std::lround(opts.water_tol_px_720));
+            fopts.exclude_xy = opts.exclude_xy;
+            fopts.water_mask = up.view();
+            const auto dets = detect_fish_onnx_fused(src, mapper, fallback_detector, fopts);
+            pass_out = merge_fish_shadows(std::move(pass_out), dets, opts.dedup_dist_px_720, ui_s);
+        }
+        return pass_out;
+    };
+
+    out = run_once(frame_bgr);
+
+    // 夕阳暖色与暗夜低照双色归一化二次检测 + 38px 去重合并（budget==1 仅首检 0 鱼或 confirming 补跑）。
+    const InlandWaterLightingInfo light_info = classify_inland_water_lighting(frame_bgr, rv.mask_small.view());
+    const bool allow_second_pass =
+        (light_info.lighting != InlandWaterLighting::Normal) &&
+        (!opts.budget_is_single_core || out.empty() || opts.confirming);
+    if (allow_second_pass) {
+        const Image norm = normalize_inland_water_for_fish_det(frame_bgr, light_info.lighting);
+        if (!norm.empty()) {
+            const double dedup_px = opts.dedup_dist_px_720 * ui_s;
+            for (auto& fs : run_once(norm.view())) {
+                push_or_merge_shadow(out, std::move(fs), dedup_px);
+            }
+        }
+    }
+
+    // 白线/路基排斥严格绕开 water_mask：仅当目标落在路基掩膜且不在水域内部时才屏蔽，
+    // 绝不因水面白色瞄准圈或白波误遮水中鱼影！
+    if (!opts.route_exclusion_mask.empty() && opts.route_exclusion_mask.channels() == 1) {
+        std::erase_if(out, [&](const FishShadow& f) {
+            return sample_mask(opts.route_exclusion_mask, f.cx, f.cy) &&
+                   !sample_mask(rv.mask_small.view(), f.cx, f.cy);
+        });
+    }
+
+    std::erase_if(out, [&](const FishShadow& f) { return !matches_target_quality(f, opts.target_quality); });
+    sort_fish_shadows(out, geom.player_pt, opts.target_quality);
+    return out;
+}
+
 std::vector<FishShadow> detect_river_fish_shadows(const ImageView& frame_bgr,
                                                   const CoordMapper& mapper,
                                                   const RiverSegmentResult* cached_river,
                                                   const FishDetector* fallback_detector,
                                                   bool use_onnx,
                                                   std::string_view target_quality,
-                                                  const FishDetectorOnnx* fish_onnx) {
+                                                  const FishDetectorOnnx* fish_onnx,
+                                                  bool inland_pond_mode) {
     std::vector<FishShadow> out;
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return out;
     RiverSegmentResult owned;
     const RiverSegmentResult& rv = cached_river ? *cached_river : (owned = segment_river_water(frame_bgr));
     if (rv.mask_small.empty() || count_nonzero(rv.mask_small.view()) < 100) return out;
+
+    if (inland_pond_mode) {
+        InlandPondFishDetectOptions popts{};
+        popts.use_onnx = use_onnx;
+        popts.target_quality = target_quality;
+        return detect_inland_pond_fish_shadows(frame_bgr, mapper, rv, fish_onnx, fallback_detector, popts);
+    }
 
     if (use_onnx && fish_onnx != nullptr && fish_onnx->ready()) {
         return detect_fish_via_onnx_primary(frame_bgr, mapper, *fish_onnx, rv.mask_small.view(), {},

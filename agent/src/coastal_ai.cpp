@@ -414,6 +414,156 @@ std::optional<CoastalSegResult> CoastalSegmenterAI::segment(const ImageView& bgr
 }
 
 // ============================================================================
+// InlandSegmenterAI
+// ============================================================================
+
+bool InlandSegmenterAI::load(const std::filesystem::path& model_path,
+                             int intra_threads,
+                             std::string* err_out) {
+    return session_.load(model_path, intra_threads, err_out);
+}
+
+std::vector<float> InlandSegmenterAI::preprocess_frame(const ImageView& bgr_frame) {
+    if (bgr_frame.empty() || bgr_frame.channels() < 3) {
+        return {};
+    }
+    // ImageNet Sub/Div 已内置于 inland_seg.onnx 首层，严禁在此重复减均值除方差！
+    const Image resized = resize(bgr_frame, kInputW, kInputH, InterpMode::Area);
+    if (resized.empty()) {
+        return {};
+    }
+    return pack_bgr_to_nchw_rgb_float(resized.view());
+}
+
+std::optional<InlandSegResult> InlandSegmenterAI::postprocess_logits(const float* logits,
+                                                                     int grid_w,
+                                                                     int grid_h,
+                                                                     int out_w,
+                                                                     int out_h,
+                                                                     double white_line_thr,
+                                                                     double water_thr) {
+    if (logits == nullptr || grid_w <= 0 || grid_h <= 0 || out_w <= 0 || out_h <= 0) {
+        return std::nullopt;
+    }
+
+    const std::size_t plane = static_cast<std::size_t>(grid_w) * static_cast<std::size_t>(grid_h);
+    const float* c0 = logits;
+    const float* c1 = logits + plane;
+    const float* c2 = logits + 2u * plane;
+
+    Image wl_grid(grid_w, grid_h, 1, 0);
+    Image wa_grid(grid_w, grid_h, 1, 0);
+    for (int y = 0; y < grid_h; ++y) {
+        std::uint8_t* wl_row = wl_grid.row(y);
+        std::uint8_t* wa_row = wa_grid.row(y);
+        const std::size_t row_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(grid_w);
+        for (int x = 0; x < grid_w; ++x) {
+            const std::size_t idx = row_off + static_cast<std::size_t>(x);
+            const double l0 = static_cast<double>(c0[idx]);
+            const double l1 = static_cast<double>(c1[idx]);
+            const double l2 = static_cast<double>(c2[idx]);
+            if (!std::isfinite(l0) || !std::isfinite(l1) || !std::isfinite(l2)) {
+                continue;
+            }
+            const double m = std::max({l0, l1, l2});
+            const double e0 = std::exp(l0 - m);
+            const double e1 = std::exp(l1 - m);
+            const double e2 = std::exp(l2 - m);
+            const double inv_sum = 1.0 / (e0 + e1 + e2);
+            if (e1 * inv_sum >= white_line_thr) {
+                wl_row[x] = 255;
+            }
+            if (e2 * inv_sum >= water_thr) {
+                wa_row[x] = 255;
+            }
+        }
+    }
+
+    // 仅对水域掩膜执行 3x3 椭圆开运算去孤立噪点；严禁对极细白线 wl_grid 做开运算以防截断拐角。
+    Image wa_clean = CoastalSegmenterAI::morph_open_cross3(wa_grid.view());
+
+    InlandSegResult res{};
+    res.white_line_mask_small = std::move(wl_grid);
+    res.water_mask_small = std::move(wa_clean);
+    res.white_line_mask = (out_w == grid_w && out_h == grid_h)
+                              ? res.white_line_mask_small.clone()
+                              : resize(res.white_line_mask_small.view(), out_w, out_h, InterpMode::Nearest);
+    res.water_mask = (out_w == grid_w && out_h == grid_h)
+                         ? res.water_mask_small.clone()
+                         : resize(res.water_mask_small.view(), out_w, out_h, InterpMode::Nearest);
+    res.grid_width = grid_w;
+    res.grid_height = grid_h;
+
+    int wl_px = 0;
+    int wa_px = 0;
+    int land_px = 0;
+    for (int y = 0; y < out_h; ++y) {
+        const std::uint8_t* wl_row = res.white_line_mask.row(y);
+        const std::uint8_t* wa_row = res.water_mask.row(y);
+        for (int x = 0; x < out_w; ++x) {
+            const bool is_wl = (wl_row[x] != 0);
+            const bool is_wa = (wa_row[x] != 0);
+            if (is_wl) ++wl_px;
+            if (is_wa) ++wa_px;
+            if (!is_wl && !is_wa) ++land_px;
+        }
+    }
+    const double total = static_cast<double>(out_w) * static_cast<double>(out_h);
+    res.water_px = wa_px;
+    res.white_line_ratio = static_cast<double>(wl_px) / total;
+    res.water_ratio = static_cast<double>(wa_px) / total;
+    res.land_ratio = static_cast<double>(land_px) / total;
+    res.from_onnx = true;
+    return res;
+}
+
+std::optional<InlandSegResult> InlandSegmenterAI::segment(const ImageView& bgr_frame,
+                                                          int out_w,
+                                                          int out_h,
+                                                          double white_line_thr,
+                                                          double water_thr) const {
+    if (!ready() || bgr_frame.empty() || bgr_frame.channels() < 3) {
+        return std::nullopt;
+    }
+    const int target_w = (out_w > 0) ? out_w : bgr_frame.width();
+    const int target_h = (out_h > 0) ? out_h : bgr_frame.height();
+    const std::vector<float> input = preprocess_frame(bgr_frame);
+    if (input.empty()) {
+        return std::nullopt;
+    }
+
+    const std::vector<int64_t> in_shape = {1, 3, kInputH, kInputW};
+    std::vector<float> out_data;
+    std::vector<int64_t> out_shape;
+    if (!session_.run_float("images", input.data(), in_shape, "logits", out_data, out_shape)) {
+        return std::nullopt;
+    }
+
+    int grid_h = 0;
+    int grid_w = 0;
+    if (out_shape.size() == 4 && out_shape[0] == 1 && out_shape[1] == 3) {
+        grid_h = static_cast<int>(out_shape[2]);
+        grid_w = static_cast<int>(out_shape[3]);
+    } else if (out_shape.size() == 3 && out_shape[0] == 3) {
+        grid_h = static_cast<int>(out_shape[1]);
+        grid_w = static_cast<int>(out_shape[2]);
+    } else {
+        return std::nullopt;
+    }
+
+    const std::size_t expected = 3u * static_cast<std::size_t>(grid_h) * static_cast<std::size_t>(grid_w);
+    if (grid_h <= 0 || grid_w <= 0 || out_data.size() < expected) {
+        return std::nullopt;
+    }
+    auto res = postprocess_logits(out_data.data(), grid_w, grid_h, target_w, target_h, white_line_thr, water_thr);
+    if (res.has_value()) {
+        res->src_width = bgr_frame.width();
+        res->src_height = bgr_frame.height();
+    }
+    return res;
+}
+
+// ============================================================================
 // FishDetectorOnnx
 // ============================================================================
 
@@ -1398,8 +1548,10 @@ bool CoastalAiBundle::load_from_resolver_split(const ResourceResolver& resolver,
             fish, resolver, "fish_det", "detect/fishing", {"fishing"}, "fish_det", "auto", safe_fish, load_report_.fish_det, nullptr)) {
         any_loaded = true;
     }
-    record_unresolved_engine_status(
-        resolver, "inland_seg", "inland", {}, "inland_seg", "auto", safe_seg, true, load_report_.inland_seg, nullptr);
+    if (load_single_model_with_fallback(
+            inland_seg, resolver, "inland_seg", "inland", {}, "inland_seg", "auto", safe_seg, load_report_.inland_seg, nullptr)) {
+        any_loaded = true;
+    }
     record_unresolved_engine_status(
         resolver, "beach_seg", "coastal", {"beachcombing"}, "beach_seg", "auto", safe_seg, true, load_report_.beach_seg, nullptr);
     record_unresolved_engine_status(
@@ -1458,16 +1610,18 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
                                         diag_warnings)) {
         any_loaded = true;
     }
-    record_unresolved_engine_status(resolver,
-                                    "inland_seg",
-                                    "inland",
-                                    {},
-                                    "inland_seg",
-                                    opts.inland_seg_precision,
-                                    safe_cfg.single_model_threads(),
-                                    true,
-                                    load_report_.inland_seg,
-                                    diag_warnings);
+    if (load_single_model_with_fallback(inland_seg,
+                                        resolver,
+                                        "inland_seg",
+                                        "inland",
+                                        {},
+                                        "inland_seg",
+                                        opts.inland_seg_precision,
+                                        safe_cfg.effective_budget(),
+                                        load_report_.inland_seg,
+                                        diag_warnings)) {
+        any_loaded = true;
+    }
     record_unresolved_engine_status(resolver,
                                     "beach_seg",
                                     "coastal",

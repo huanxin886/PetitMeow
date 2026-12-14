@@ -86,6 +86,8 @@ struct FishDetectOptions {
     double min_box_area_720 = 140.0;
     double min_water_ratio = 0.22;
     int water_dilate_px = 15;
+    // 默认遵循 mapper.roi("fish_detect")；当内陆鱼塘显式放开下底视野（max_y_720 > 585）时由外层门禁接管。
+    bool respect_fish_detect_roi = true;
     // 可选外部水域掩膜；严禁在本模块内硬编码晴天深海 `B - G >= 12` 过滤，
     // 否则清晨翡翠海、黄昏晚霞、强日落、热带浅海与河道会整片漏检。
     ImageView water_mask{};

@@ -6,13 +6,16 @@
 #include <string>
 #include <vector>
 
+#include "petit/coastal_ai.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/line_route.hpp"
 #include "petit/ort_fish_engine.hpp"
+#include "petit/ort_session.hpp"
 #include "petit/png_loader.hpp"
 #include "petit/pond.hpp"
 #include "petit/radiant_screenshot.hpp"
+#include "petit/resource_resolver.hpp"
 
 namespace {
 using namespace petit;
@@ -486,9 +489,10 @@ PETIT_TEST(PondFloatConfirmWindowAndRetryGuardH04) {
             if (f.backend.releases >= 1) {
                 if (cast_release_t < 0.0) cast_release_t = f.clock.now_s();
                 const double since_release = f.clock.now_s() - cast_release_t;
-                // 跳过前 0.70s，0.70s 以后稳定浮现暖色浮漂 -> 必须在 1.75s 窗口内被确认，然后超时安全收尾
+                // 跳过前 0.70s，0.70s 以后稳定浮现真实红白浮漂（红顶 7x9=63px + 白色浮帽 8x6=48px）-> 必须在 1.75s 窗口内被确认，然后超时安全收尾
                 if (since_release >= 0.70) {
                     cur.fill_rect_bgr({772, 357, 7, 9}, 36, 70, 230);
+                    cur.fill_rect_bgr({771, 366, 8, 6}, 238, 240, 242);
                 }
                 if (since_release >= 2.2) {
                     f.clock.sleep_s(1200.0); // 确认已进入等咬阶段后推进到时长上限安全结束
@@ -869,4 +873,377 @@ PETIT_TEST(RadiantScreenshotEndToEndPondConfigAndS1Validation) {
     const auto loaded_pond = load_png_file(png_file);
     EXPECT_TRUE(loaded_pond.ok());
     EXPECT_EQ(static_cast<int>(loaded_pond.value.ptr(1150, 700)[0]), 0);
+}
+
+PETIT_TEST(InlandSegmenterPostprocessAndRealOnnxFp32Int8BudgetOne) {
+    // 1. 预处理契约校验：[1,3,192,320] RGB /255，严禁重复减 ImageNet 均值除方差（值域必在 [0, 1]）。
+    {
+        Image solid(640, 360, PixelFormat::BGR24, 0);
+        solid.fill_bgr(51, 102, 204); // B=0.2, G=0.4, R=0.8
+        const auto tensor = InlandSegmenterAI::preprocess_frame(solid.view());
+        const std::size_t plane = static_cast<std::size_t>(InlandSegmenterAI::kInputW) *
+                                  static_cast<std::size_t>(InlandSegmenterAI::kInputH);
+        EXPECT_EQ(tensor.size(), 3u * plane);
+        EXPECT_NEAR(tensor[0], 204.0f / 255.0f, 1e-3);
+        EXPECT_NEAR(tensor[plane], 102.0f / 255.0f, 1e-3);
+        EXPECT_NEAR(tensor[2u * plane], 51.0f / 255.0f, 1e-3);
+    }
+
+    // 2. 后处理门禁校验：wl_s (p1>=0.45) 严禁开运算（1px 细白线必保留）；wa_s (p2>=0.50) 做 3x3 椭圆开运算（孤立噪点必清除）。
+    {
+        constexpr int kGW = 32;
+        constexpr int kGH = 24;
+        const std::size_t plane = static_cast<std::size_t>(kGW * kGH);
+        std::vector<float> logits(3u * plane, 0.0f);
+        // 默认全部偏向 class 0 (land)
+        for (std::size_t i = 0; i < plane; ++i) {
+            logits[i] = 3.0f;
+            logits[plane + i] = -2.0f;
+            logits[2u * plane + i] = -2.0f;
+        }
+        auto set_cls = [&](int x, int y, int cls) {
+            const std::size_t idx = static_cast<std::size_t>(y * kGW + x);
+            logits[idx] = (cls == 0) ? 4.0f : -2.0f;
+            logits[plane + idx] = (cls == 1) ? 4.0f : -2.0f;
+            logits[2u * plane + idx] = (cls == 2) ? 4.0f : -2.0f;
+        };
+        // 1px 宽垂直细白线
+        for (int y = 2; y < 20; ++y) set_cls(6, y, 1);
+        // 孤立 1px 水噪点
+        set_cls(12, 12, 2);
+        // 成片 8x8 水域
+        for (int y = 6; y < 14; ++y) {
+            for (int x = 18; x < 26; ++x) {
+                set_cls(x, y, 2);
+            }
+        }
+
+        const auto res = InlandSegmenterAI::postprocess_logits(logits.data(), kGW, kGH, 64, 48);
+        EXPECT_TRUE(res.has_value());
+        EXPECT_TRUE(res->from_onnx);
+        EXPECT_EQ(res->white_line_mask.width(), 64);
+        EXPECT_EQ(res->white_line_mask.height(), 48);
+        // 1px 细白线未被开运算抹除
+        EXPECT_EQ(static_cast<int>(res->white_line_mask_small.row(10)[6]), 255);
+        // 孤立 1px 水噪点被 3x3 椭圆开运算清除
+        EXPECT_EQ(static_cast<int>(res->water_mask_small.row(12)[12]), 0);
+        // 成片水域中心保留
+        EXPECT_EQ(static_cast<int>(res->water_mask_small.row(10)[22]), 255);
+        EXPECT_TRUE(res->water_px > 0);
+    }
+
+    // 3. 真实 inland_seg.onnx 与 inland_seg_int8.onnx 端到端加载推理 + budget==1 严格串行线程门禁。
+#ifdef PETIT_REPO_RESOURCE_DIR
+    namespace fs = std::filesystem;
+    const fs::path repo_res(PETIT_REPO_RESOURCE_DIR);
+    const fs::path fp32_path = repo_res / "model/inland/inland_seg.onnx";
+    const fs::path int8_path = repo_res / "model/inland/inland_seg_int8.onnx";
+    if (OrtRuntime::instance().available() && fs::is_regular_file(fp32_path) && fs::is_regular_file(int8_path)) {
+        ResourceResolver resolver(repo_res, fs::path{});
+        const Image sample = make_pond_water_and_white_line(1280, 720);
+        const CoordMapper mapper(1280, 720);
+
+        for (const char* pref : {"fp32", "int8"}) {
+            CoastalAiBundle bundle;
+            CoastalAiLoadOptions opts{};
+            // 2 核设备硬封顶 <=50% -> budget == 1（即使请求 4 核仍钳位至 1），严守串行门禁！
+            opts.inference = InferenceConfig::from_cores(/*real_cores=*/2, /*configured=*/4);
+            opts.inland_seg_precision = pref;
+            EXPECT_TRUE(bundle.load_from_resolver_with_options(resolver, opts));
+            EXPECT_FALSE(bundle.allow_parallel());
+            EXPECT_TRUE(bundle.inland_seg.ready());
+            EXPECT_EQ(bundle.inland_seg.intra_threads(), 1);
+            if (bundle.fish.ready()) {
+                EXPECT_EQ(bundle.fish.intra_threads(), 1);
+            }
+            const auto& rep = bundle.load_report().inland_seg;
+            EXPECT_TRUE(rep.ready);
+            if (std::string(pref) == "fp32") {
+                EXPECT_FALSE(rep.fell_back);
+                EXPECT_EQ(rep.filename, std::string("inland_seg.onnx"));
+            } else {
+                // Android 生产运行时为 ORT 1.29.0（支持 ai.onnx.ml opset 5）；部分 Windows 系统自带旧版
+                // System32/onnxruntime.dll (1.17.1) 仅支持 ai.onnx.ml opset <= 4，会自动回退至 FP32 基准文件。
+                const bool old_host_opset_limit =
+                    rep.fell_back && rep.fallback_reason == "ort_load_failed" &&
+                    rep.load_error.find("ai.onnx.ml") != std::string::npos;
+                if (old_host_opset_limit) {
+                    EXPECT_EQ(rep.filename, std::string("inland_seg.onnx"));
+                    EXPECT_EQ(rep.resolved, ModelPrecision::Fp32);
+                } else {
+                    EXPECT_FALSE(rep.fell_back);
+                    EXPECT_EQ(rep.filename, std::string("inland_seg_int8.onnx"));
+                    EXPECT_EQ(rep.resolved, ModelPrecision::Int8);
+                }
+            }
+
+            const auto seg = bundle.inland_seg.segment(sample.view());
+            EXPECT_TRUE(seg.has_value());
+            EXPECT_TRUE(seg->from_onnx);
+            EXPECT_EQ(seg->white_line_mask.width(), 1280);
+            EXPECT_EQ(seg->white_line_mask.height(), 720);
+            EXPECT_EQ(seg->water_mask.width(), 1280);
+            EXPECT_EQ(seg->water_mask.height(), 720);
+            EXPECT_EQ(seg->white_line_mask_small.width(), InlandSegmenterAI::kInputW);
+            EXPECT_EQ(seg->white_line_mask_small.height(), InlandSegmenterAI::kInputH);
+            EXPECT_TRUE(std::isfinite(seg->white_line_ratio) && seg->white_line_ratio >= 0.0 && seg->white_line_ratio <= 1.0);
+            EXPECT_TRUE(std::isfinite(seg->water_ratio) && seg->water_ratio >= 0.0 && seg->water_ratio <= 1.0);
+
+            const auto scene = detail::segment_pond_scene(sample.view(), mapper, &bundle.inland_seg, true);
+            EXPECT_EQ(scene.white_line_mask.width(), 1280);
+            EXPECT_EQ(scene.white_line_mask.height(), 720);
+            EXPECT_FALSE(scene.water.mask_small.empty());
+        }
+    }
+#endif
+}
+
+PETIT_TEST(SoilSandwichWhiteLineNorthCliffExclusionAndWaterErase) {
+    const CoordMapper mapper(1280, 720);
+    // 构造 1280x720 内陆耕土白线 + 鱼塘北岸石坎亮边场景：
+    // - 绿草背景 BGR=(55, 165, 70)（Lab a* 偏负）
+    // - 棕色耕土带 BGR=(52, 92, 148)（Lab a* 明显高于绿草 >= 12，L 适中）
+    // - 路中白色寻路线 BGR=(236, 238, 240)（细条 10px，高 L、高顶帽、低 S）
+    // - 右侧鱼塘水域 + 北岸石坎亮白边（位于水面上方 ~25px，必须被 shift(wm_b, 0, -6|-12|-16) 屏蔽！）
+    Image frame(1280, 720, PixelFormat::BGR24, 0);
+    frame.fill_bgr(55, 165, 70);
+    // 左侧安全陆地区域：垂直耕土带 + 路中细白线（避开角色中心与 HUD）
+    frame.fill_rect_bgr({450, 120, 96, 460}, 52, 92, 148);
+    frame.fill_rect_bgr({494, 130, 10, 440}, 236, 238, 240);
+    // 右侧鱼塘水域 (x=760..1120, y=300..500) 及紧贴水面上方的北岸石坎亮边 (y=268..282)
+    frame.fill_rect_bgr({760, 300, 360, 200}, 192, 164, 92);
+    frame.fill_rect_bgr({760, 250, 360, 46}, 52, 92, 148); // 北岸土壤
+    frame.fill_rect_bgr({780, 268, 300, 10}, 240, 240, 240); // 水面上方 ~25px 处的石坎亮边
+
+    Image water_mask(1280, 720, 1, 0);
+    for (int y = 300; y < 500; ++y) {
+        std::fill_n(water_mask.row(y) + 760, 360, std::uint8_t{255});
+    }
+
+    const Image wl_cv = extract_soil_sandwich_white_line(frame.view(), water_mask.view(), &mapper);
+    EXPECT_EQ(wl_cv.width(), 1280);
+    EXPECT_EQ(wl_cv.height(), 720);
+    // 1. 左侧耕土夹心白线稳定检出
+    const int road_hits = count_nonzero(wl_cv.view(), {485, 160, 28, 340});
+    EXPECT_TRUE(road_hits >= 400);
+    // 2. 北岸石坎亮边被 shift(0, -6|-12|-16) 精确排斥（0 误检）
+    const int cliff_hits = count_nonzero(wl_cv.view(), {775, 260, 310, 30});
+    EXPECT_EQ(cliff_hits, 0);
+
+    // 3. 即使神经网络白线掩膜在水体内部出现伪白线，fuse_inland_white_line_mask 必按 water_mask 强制擦除水上白线！
+    Image noisy_nn(1280, 720, 1, 0);
+    for (int y = 340; y < 420; ++y) {
+        std::fill_n(noisy_nn.row(y) + 840, 80, std::uint8_t{255}); // 水上伪白线
+    }
+    for (int y = 200; y < 520; ++y) {
+        std::fill_n(noisy_nn.row(y) + 636, 8, std::uint8_t{255}); // 脚下真白线
+    }
+    const Image fused = fuse_inland_white_line_mask(frame.view(), noisy_nn.view(), water_mask.view(), &mapper);
+    EXPECT_EQ(count_nonzero(fused.view(), {760, 300, 360, 200}), 0);
+    EXPECT_TRUE(count_nonzero(fused.view(), {632, 220, 16, 260}) > 100);
+}
+
+PETIT_TEST(InlandPondFishLowerYNotClippedRouteBypassWaterAndLightingNorm) {
+    // 1. 验证夕阳暖色与暗夜水色分类及通道变换公式精度
+    {
+        Image water(320, 180, 1, 255);
+        Image sunset(640, 360, PixelFormat::BGR24, 0);
+        sunset.fill_bgr(35, 95, 185); // B=35 < 95*0.78=74.1 && B<72 && G>=30
+        const auto s_info = classify_inland_water_lighting(sunset.view(), water.view());
+        EXPECT_EQ(s_info.lighting, InlandWaterLighting::WarmSunset);
+        const Image s_norm = normalize_inland_water_for_fish_det(sunset.view(), s_info.lighting);
+        const auto* sp = s_norm.ptr(100, 100);
+        EXPECT_EQ(static_cast<int>(sp[0]), 147); // round(1.45*95 + 0.25*35)
+        EXPECT_EQ(static_cast<int>(sp[1]), 124); // round(1.25*95 + 0.15*35)
+        EXPECT_EQ(static_cast<int>(sp[2]), 138); // round(0.72*185 + 0.15*35)
+
+        Image night(640, 360, PixelFormat::BGR24, 0);
+        night.fill_bgr(48, 52, 38); // max(B,G,R)=52 < 88, B>=G*0.78
+        const auto n_info = classify_inland_water_lighting(night.view(), water.view());
+        EXPECT_EQ(n_info.lighting, InlandWaterLighting::DimNight);
+        const Image n_norm = normalize_inland_water_for_fish_det(night.view(), n_info.lighting);
+        const auto* np = n_norm.ptr(100, 100);
+        EXPECT_EQ(static_cast<int>(np[0]), 82); // round(1.42*48 + 14)
+        EXPECT_EQ(static_cast<int>(np[1]), 88); // round(1.42*52 + 14)
+        EXPECT_EQ(static_cast<int>(np[2]), 68); // round(1.42*38 + 14)
+
+        Image day(640, 360, PixelFormat::BGR24, 0);
+        day.fill_bgr(185, 160, 90);
+        EXPECT_EQ(classify_inland_water_lighting(day.view(), water.view()).lighting, InlandWaterLighting::Normal);
+    }
+
+    // 2. 下底 y=635 (>575) 鱼影在内陆鱼塘模式不被裁切；白线/路基排斥严格绕开 water_mask；
+    //    夕阳/暗夜二次检测在 budget==1 下仅首检 0 鱼或 confirming 才补跑，并按 38px 去重。
+    struct CountingPondFishEngine final : IFishInferenceEngine {
+        int calls = 0;
+        std::function<std::vector<FishDetection>(int)> on_call;
+        bool is_loaded() const override { return true; }
+        Result<RawYoloTensor> run(const std::vector<float>&, int input_w, int input_h) override {
+            const int c = ++calls;
+            const auto dets = on_call ? on_call(c) : std::vector<FishDetection>{};
+            const double scale = std::min(static_cast<double>(input_w) / 1280.0,
+                                          static_cast<double>(input_h) / 720.0);
+            const double pad_x = static_cast<double>((input_w - static_cast<int>(std::lround(1280.0 * scale))) / 2);
+            const double pad_y = static_cast<double>((input_h - static_cast<int>(std::lround(720.0 * scale))) / 2);
+            RawYoloTensor t{};
+            t.dim0 = 1;
+            t.dim1 = static_cast<int>(dets.size());
+            t.dim2 = 6;
+            for (const auto& d : dets) {
+                t.data.push_back(static_cast<float>(d.x1 * scale + pad_x));
+                t.data.push_back(static_cast<float>(d.y1 * scale + pad_y));
+                t.data.push_back(static_cast<float>(d.x2 * scale + pad_x));
+                t.data.push_back(static_cast<float>(d.y2 * scale + pad_y));
+                t.data.push_back(static_cast<float>(d.score));
+                t.data.push_back(static_cast<float>(d.class_id));
+            }
+            return Result<RawYoloTensor>::success(std::move(t));
+        }
+    };
+
+    const CoordMapper mapper(1280, 720);
+    Image sunset_frame(1280, 720, PixelFormat::BGR24, 0);
+    sunset_frame.fill_bgr(35, 95, 185); // 夕阳暖水色
+    RiverSegmentResult rv{};
+    rv.mask_small = Image(320, 180, 1, 0);
+    for (int y = 60; y < 176; ++y) { // 对应 720p y=240..704，覆盖 y=635！
+        std::fill_n(rv.mask_small.row(y) + 110, 110, std::uint8_t{255}); // x=440..880（避开左右下角 HUD）
+    }
+    rv.river_ratio = 0.20;
+    rv.med_h = 40.0; // 避免触发纯 CV 暗鱼分支干扰
+
+    // 路基排斥掩膜刻意覆盖水中鱼影 (640, 635)，验证严格绕开 water_mask 绝不误遮水中真鱼！
+    Image route_excl(1280, 720, 1, 0);
+    for (int y = 610; y < 660; ++y) {
+        std::fill_n(route_excl.row(y) + 610, 60, std::uint8_t{255});
+    }
+
+    // 2a. 旧河钓模式切掉 y=635；内陆鱼塘模式完整保留 y=635 且不被水中 route_excl 遮盲，
+    //     budget==1 首检已出鱼时跳过二次检测（calls == 1）。
+    {
+        auto eng = std::make_shared<CountingPondFishEngine>();
+        eng->on_call = [](int) {
+            return std::vector<FishDetection>{{620, 620, 660, 650, 0.88, 0}};
+        };
+        FishDetector det(eng);
+        const auto old_river = detect_river_fish_shadows(
+            sunset_frame.view(), mapper, &rv, &det, true, "all", nullptr, /*inland_pond_mode=*/false);
+        EXPECT_TRUE(old_river.empty());
+
+        eng->calls = 0;
+        InlandPondFishDetectOptions opts{};
+        opts.use_onnx = true;
+        opts.budget_is_single_core = true;
+        opts.confirming = false;
+        opts.route_exclusion_mask = route_excl.view();
+        const auto pond_hits = detect_inland_pond_fish_shadows(
+            sunset_frame.view(), mapper, rv, nullptr, &det, opts);
+        EXPECT_EQ(pond_hits.size(), std::size_t{1});
+        EXPECT_NEAR(pond_hits.front().cy, 635.0, 4.0);
+        EXPECT_EQ(eng->calls, 1); // budget==1 首检有鱼 -> 禁止额外跑二次检测
+    }
+
+    // 2b. budget==1 首检 0 鱼时触发二次归一化补跑（calls == 2），且 confirming 态对 38px 内重复鱼自动去重。
+    {
+        auto eng = std::make_shared<CountingPondFishEngine>();
+        eng->on_call = [](int call_idx) -> std::vector<FishDetection> {
+            if (call_idx == 1) return {};
+            return {{620, 620, 660, 650, 0.85, 0}};
+        };
+        FishDetector det(eng);
+        InlandPondFishDetectOptions opts{};
+        opts.budget_is_single_core = true;
+        opts.confirming = false;
+        const auto rescued = detect_inland_pond_fish_shadows(
+            sunset_frame.view(), mapper, rv, nullptr, &det, opts);
+        EXPECT_EQ(eng->calls, 2);
+        EXPECT_EQ(rescued.size(), std::size_t{1});
+
+        eng->calls = 0;
+        eng->on_call = [](int call_idx) -> std::vector<FishDetection> {
+            if (call_idx == 1) return {{620, 620, 660, 650, 0.72, 0}};
+            // 二次检测在 18px 偏移处复检到同一条鱼（更高置信度），应按 38px 去重合并为 1 条！
+            return {{634, 624, 674, 654, 0.91, 0}};
+        };
+        opts.confirming = true;
+        const auto deduped = detect_inland_pond_fish_shadows(
+            sunset_frame.view(), mapper, rv, nullptr, &det, opts);
+        EXPECT_EQ(eng->calls, 2);
+        EXPECT_EQ(deduped.size(), std::size_t{1});
+        EXPECT_TRUE(deduped.front().score >= 0.90);
+    }
+}
+
+PETIT_TEST(PondPeninsulaIsolation180PxAndCancelHint) {
+    // 1. 首段入水前陆地跨度 > 180px (720p) -> 即使远方只有单一水域无水->陆->水，也必须判半岛隔离拒绝！
+    Image water(320, 180, 1, 0);
+    // 远方鱼塘位于 x >= 860 (320 网格 x >= 215)，脚在 x=640：首段陆地跨度 = 220px > 180px
+    for (int y = 40; y < 140; ++y) {
+        std::fill_n(water.row(y) + 215, 90, std::uint8_t{255});
+    }
+    EXPECT_FALSE(detail::pond_has_single_shore(water.view(), {1280, 720}, {640, 360}, {940, 360}, 1.0));
+    // 走近岸边后（脚在 x=740，首段陆地跨度 = 120px <= 180px）允许抛竿
+    EXPECT_TRUE(detail::pond_has_single_shore(water.view(), {1280, 720}, {740, 360}, {940, 360}, 1.0));
+
+    // 2. infer_pond_cancel_hint 依据 water_mask 质心指向右岸水域
+    const auto hint_r = detail::infer_pond_cancel_hint(water.view(), {1280, 720}, {640, 360}, Point{940, 360});
+    EXPECT_TRUE(hint_r.has_value());
+    EXPECT_TRUE(std::cos(*hint_r) > 0.7);
+}
+
+PETIT_TEST(InlandRedWhiteBobberFourSectorWaterCapAndPlayerGuard) {
+    const CoordMapper mapper(1280, 720);
+    const Point feet = route_feet(mapper); // (640, 420)
+    Image water(320, 180, 1, 0);
+    // 水域：720p x in [720, 1080), y in [160, 560) -> 320x180 网格 x in [180, 270), y in [40, 140)
+    for (int y = 40; y < 140; ++y) {
+        std::fill_n(water.row(y) + 180, 90, std::uint8_t{255});
+    }
+
+    auto make_base = [] {
+        Image f(1280, 720, PixelFormat::BGR24, 0);
+        f.fill_bgr(55, 168, 72);
+        f.fill_rect_bgr({720, 160, 360, 400}, 110, 155, 70);
+        return f;
+    };
+
+    // 1. 合法四面环水红白浮漂：红顶 8x8 (64px) + 白色浮帽 8x6 (48px >= 40)，距脚 220px > 78px，四边满水 -> 检出
+    {
+        Image f = make_base();
+        f.fill_rect_bgr({856, 356, 8, 8}, 30, 60, 230);
+        f.fill_rect_bgr({856, 364, 8, 6}, 238, 240, 242);
+        const auto hits = detail::find_inland_red_white_bobber(f.view(), water.view(), mapper, feet);
+        EXPECT_EQ(hits.size(), std::size_t{1});
+        EXPECT_NEAR(hits.front().x, 860.0, 6.0);
+        EXPECT_NEAR(hits.front().y, 360.0, 6.0);
+    }
+
+    // 2. 纯红无白帽（white_px == 0 < 40，模拟岸边红花/粉袖误导）-> 严拒
+    {
+        Image f = make_base();
+        f.fill_rect_bgr({856, 356, 8, 8}, 30, 60, 230);
+        const auto hits = detail::find_inland_red_white_bobber(f.view(), water.view(), mapper, feet);
+        EXPECT_TRUE(hits.empty());
+    }
+
+    // 3. 紧贴水边仅三侧有水（左侧正交扇区干地 < 0.22，即使总环水 > 0.52）-> 严拒
+    {
+        Image f = make_base();
+        // 水左缘在 x=720，把红白浮漂贴在 x=722（左扇区几乎全为陆地 < 0.22，但上下右皆水总覆盖 > 0.55）
+        f.fill_rect_bgr({720, 356, 8, 8}, 30, 60, 230);
+        f.fill_rect_bgr({720, 364, 8, 6}, 238, 240, 242);
+        const auto hits = detail::find_inland_red_white_bobber(f.view(), water.view(), mapper, feet);
+        EXPECT_TRUE(hits.empty());
+    }
+
+    // 4. 距角色 78px 半径内（即使四周皆水且红白俱全）-> 严拒
+    {
+        Image full_water(320, 180, 1, 255);
+        Image f = make_base();
+        const Point near_player{feet.x + 50, feet.y - 10}; // dist ≈ 51px <= 78px
+        f.fill_rect_bgr({near_player.x - 4, near_player.y - 4, 8, 8}, 30, 60, 230);
+        f.fill_rect_bgr({near_player.x - 4, near_player.y + 4, 8, 6}, 238, 240, 242);
+        const auto hits = detail::find_inland_red_white_bobber(f.view(), full_water.view(), mapper, feet);
+        EXPECT_TRUE(hits.empty());
+    }
 }

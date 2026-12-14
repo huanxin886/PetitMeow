@@ -121,6 +121,59 @@ private:
     OrtSession session_;
 };
 
+// ---- 2b. 内陆白线 + 内陆水域 3 类语义分割（inland_seg.onnx, [1,3,192,320] -> [1,3,192,320]） ----
+// 通道语义：0 = land, 1 = white_line (p1 >= 0.45, 严禁开运算), 2 = inland_water (p2 >= 0.50, 仅水体做 3x3 椭圆开运算)。
+
+struct InlandSegResult {
+    Image white_line_mask;       // 上采样至 out_w x out_h 的二值白线掩膜 (0/255)
+    Image water_mask;            // 上采样至 out_w x out_h 的二值内陆水域掩膜 (0/255)
+    Image white_line_mask_small; // 320x192 网络尺度白线掩膜 (0/255)
+    Image water_mask_small;      // 320x192 网络尺度水域掩膜 (0/255，已 3x3 椭圆开运算)
+    double white_line_ratio = 0.0;
+    double water_ratio = 0.0;
+    double land_ratio = 0.0;
+    int water_px = 0;            // out_w x out_h 尺度水域非零像素数
+    int src_width = 0;
+    int src_height = 0;
+    int grid_width = 0;
+    int grid_height = 0;
+    bool from_onnx = false;
+};
+
+class InlandSegmenterAI {
+public:
+    static constexpr int kInputW = 320;
+    static constexpr int kInputH = 192;
+    static constexpr double kDefaultWhiteLineThr = 0.45;
+    static constexpr double kDefaultWaterThr = 0.50;
+
+    bool load(const std::filesystem::path& model_path,
+              int intra_threads = 1,
+              std::string* err_out = nullptr);
+    void reset() noexcept { session_.reset(); }
+    bool ready() const noexcept { return session_.loaded(); }
+    int intra_threads() const noexcept { return session_.intra_threads(); }
+
+    // out_w/out_h <= 0 时自动使用原图 bgr_frame 尺寸并同时保留 320x192 网格小图掩膜。
+    std::optional<InlandSegResult> segment(const ImageView& bgr_frame,
+                                           int out_w = 0,
+                                           int out_h = 0,
+                                           double white_line_thr = kDefaultWhiteLineThr,
+                                           double water_thr = kDefaultWaterThr) const;
+
+    static std::vector<float> preprocess_frame(const ImageView& bgr_frame);
+    static std::optional<InlandSegResult> postprocess_logits(const float* logits,
+                                                             int grid_w,
+                                                             int grid_h,
+                                                             int out_w,
+                                                             int out_h,
+                                                             double white_line_thr = kDefaultWhiteLineThr,
+                                                             double water_thr = kDefaultWaterThr);
+
+private:
+    OrtSession session_;
+};
+
 // ---- 3. 鱼影与金鱼 2 类 YOLOv8n 检测（fish_det.onnx, [1,3,384,640] -> [1,6,5040]） ----
 
 struct FishDetBox {
@@ -338,6 +391,7 @@ struct CoastalAiBundle {
     ReticleClassifierAI reticle;
     CoastalSegmenterAI segmenter;
     FishDetectorOnnx fish;
+    InlandSegmenterAI inland_seg;
 
     bool load_from_resolver(const ResourceResolver& resolver, int intra_threads = 2);
     // 专模专用核数绑定加载（显式分核接口，保留向后兼容）。

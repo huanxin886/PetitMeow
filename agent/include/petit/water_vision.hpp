@@ -362,13 +362,60 @@ std::vector<FishShadow> detect_fish_shadows(const ImageView& frame_bgr,
                                             const FishDetectorOnnx* fish_onnx = nullptr,
                                             const ImageView& pier_mask_small = {});
 
+// 内陆鱼塘水面光照分类与双色归一化（覆盖夕阳暖色与暗夜低照二次鱼影检测）。
+enum class InlandWaterLighting {
+    Normal = 0,
+    WarmSunset = 1,
+    DimNight = 2,
+};
+
+struct InlandWaterLightingInfo {
+    InlandWaterLighting lighting = InlandWaterLighting::Normal;
+    double mean_b = 0.0;
+    double mean_g = 0.0;
+    double mean_r = 0.0;
+    int sampled_pixels = 0;
+};
+
+// 采样 water_mask 内部 1/4 像素判定夕阳暖色 (B < G*0.78 && B < 72 && G >= 30) 与暗夜 (max(B,G,R) < 88)。
+InlandWaterLightingInfo classify_inland_water_lighting(const ImageView& frame_bgr,
+                                                       const ImageView& water_mask);
+
+// 按夕阳/暗夜通道系数变换 BGR 帧供二次鱼影检测（Normal 返回原图拷贝）。
+Image normalize_inland_water_for_fish_det(const ImageView& frame_bgr,
+                                          InlandWaterLighting lighting);
+
+struct InlandPondFishDetectOptions {
+    bool use_onnx = true;
+    std::string_view target_quality = "all";
+    double conf_fish = 0.28;
+    double conf_gold = 0.35;
+    double min_y_720 = 55.0;
+    double max_y_720 = 720.0;        // 放开内陆下俯鱼塘下底视野（解除 575.0 硬裁切）
+    double water_tol_px_720 = 28.0;  // 内陆塘岸容差
+    double dedup_dist_px_720 = 38.0; // 夕阳/暗夜二次检测合并去重半径
+    bool budget_is_single_core = false;
+    bool confirming = false;         // budget==1 时仅首检 0 鱼或 confirming 才补跑二次检测
+    std::optional<Point> exclude_xy;
+    ImageView route_exclusion_mask;  // 白线/路基排斥掩膜（自动绕开 water_mask，绝不误遮水中鱼影）
+};
+
+std::vector<FishShadow> detect_inland_pond_fish_shadows(
+    const ImageView& frame_bgr,
+    const CoordMapper& mapper,
+    const RiverSegmentResult& water,
+    const FishDetectorOnnx* fish_onnx,
+    const FishDetector* fallback_detector = nullptr,
+    const InlandPondFishDetectOptions& opts = {});
+
 std::vector<FishShadow> detect_river_fish_shadows(const ImageView& frame_bgr,
                                                   const CoordMapper& mapper,
                                                   const RiverSegmentResult* cached_river = nullptr,
                                                   const FishDetector* fallback_detector = nullptr,
                                                   bool use_onnx = true,
                                                   std::string_view target_quality = "all",
-                                                  const FishDetectorOnnx* fish_onnx = nullptr);
+                                                  const FishDetectorOnnx* fish_onnx = nullptr,
+                                                  bool inland_pond_mode = false);
 
 std::vector<FishShadow> detect_bazaar_canal_fish(const ImageView& frame_bgr,
                                                  const CoordMapper& mapper,

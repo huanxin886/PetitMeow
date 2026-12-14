@@ -453,8 +453,9 @@ std::vector<FishDetection> FishDetector::detect(const ImageView& frame,
             continue;
         }
         const Point ctr = d.center();
-        if (ctr.x < valid_roi.x || ctr.x >= valid_roi.right() ||
-            ctr.y < valid_roi.y || ctr.y >= valid_roi.bottom()) {
+        if (opts.respect_fish_detect_roi &&
+            (ctr.x < valid_roi.x || ctr.x >= valid_roi.right() ||
+             ctr.y < valid_roi.y || ctr.y >= valid_roi.bottom())) {
             continue;
         }
         if (use_water) {

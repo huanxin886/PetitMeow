@@ -26,8 +26,40 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
 
 namespace detail {
 
-// 单岸跨越校验：从脚下到目标点仅允许进入水面一次，遇到陆桥/隔岸再见干地直接拒绝。
+// 内陆鱼塘单帧场景分割：优先使用 inland_seg.onnx（同帧输出白线+水域），未加载或水域不足时回退 segment_river_water。
+struct PondSceneSegment {
+    Image white_line_mask;      // 原图尺寸白线掩膜（模型未就绪时为空）
+    RiverSegmentResult water;   // 统一水域结果（mask_small 为 320x180）
+    Image hud_valid;
+    Size size{};
+    bool from_onnx = false;
+    int water_px = 0;           // 原图尺度有效水域像素数
+};
+
+PondSceneSegment segment_pond_scene(const ImageView& frame,
+                                    const CoordMapper& mapper,
+                                    const InlandSegmenterAI* inland_seg = nullptr,
+                                    bool allow_onnx = true);
+
+// 单岸跨越校验：从脚下到目标点仅允许进入水面一次（拒绝水->陆->水），且首段入水前陆地跨度
+// land_span_px_720 > 180.0 时判半岛隔离拒绝跨塘抛竿。
 bool pond_has_single_shore(const ImageView& water, Size frame, Point feet, Point target, double scale);
+
+// 结合 water_mask 质心与目标方位，估算瞄准取消/失线后朝向水线靠岸的重定朝向提示（屏幕弧度，+Y 向下）。
+std::optional<double> infer_pond_cancel_hint(const ImageView& water_mask,
+                                             Size frame,
+                                             Point feet,
+                                             std::optional<Point> target = std::nullopt);
+
+// 水上真实红白浮漂 4 正交边围水联合校验：
+// 56px 环水 >= 0.52、上下左右 4 正交扇区均 >= 0.22、48x48 白色浮帽 >= 40 px (S<=70 && V>=155)、
+// 面积 area_720 in [35, 380]、剔除角色 78px 半径。
+std::vector<Point> find_inland_red_white_bobber(const ImageView& frame,
+                                                const ImageView& water_mask,
+                                                const CoordMapper& mapper,
+                                                Point feet,
+                                                std::optional<Point> landing_hint = std::nullopt,
+                                                double search_radius_720 = 0.0);
 
 // 双帧无歧义同品质鱼影匹配。
 std::optional<FishShadow> match_pond_fish(const FishShadow& target,

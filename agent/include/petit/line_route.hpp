@@ -40,6 +40,20 @@ struct LineObservation {
 
 Point route_feet(const CoordMapper& mapper);
 
+// 480x270 几何引导 Lab 土壤夹心白线提取（弥补 320x192 CNN 在直角弯、Z 字楼梯弯与深夜暗路变细）。
+// 返回与 bgr_frame 同尺寸的 Gray8 二值白线掩膜（0/255）；water_mask 可为空或任意尺寸 Gray8 水域掩膜。
+Image extract_soil_sandwich_white_line(const ImageView& bgr_frame,
+                                       const ImageView& water_mask = {},
+                                       const CoordMapper* mapper = nullptr);
+
+// 融合神经网络白线与 480x270 Lab 土壤夹心白线，并用 water_mask 强制擦除水上像素：
+// wl_full |= wl_cv; wl_full[wa_full > 0] = 0;
+Image fuse_inland_white_line_mask(const ImageView& bgr_frame,
+                                  const ImageView& neural_white_line_mask = {},
+                                  const ImageView& water_mask = {},
+                                  const CoordMapper* mapper = nullptr,
+                                  bool include_soil_sandwich = true);
+
 LineObservation observe_route(const ImageView& frame,
                               const CoordMapper& mapper,
                               double heading,
@@ -49,7 +63,9 @@ LineObservation observe_route(const ImageView& frame,
                               int sunrise = 420,
                               int sunset = 960,
                               bool wood_stations = true,
-                              bool returning = false);
+                              bool returning = false,
+                              const ImageView& neural_white_line_mask = {},
+                              const ImageView& water_mask = {});
 
 struct GuideBackConfig {
     // 挂线半径之外仍允许朝最近路线走回去（对齐上游 PR #517 guide_back_to_line）。
