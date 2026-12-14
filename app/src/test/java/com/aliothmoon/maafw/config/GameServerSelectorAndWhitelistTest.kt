@@ -343,4 +343,49 @@ class GameServerSelectorAndWhitelistTest {
             "CoastalFish_CastStrategy" in patrolAcceptanceTask.optionValues,
         )
     }
+
+    @Test
+    fun coastalFishingPresetResolvesDefault20CatchesAnd15Minutes() {
+        val piRoot = repoPiRoot()
+        val loaded = ProjectLoader(DirectoryProjectSource(piRoot)).load()
+        assertTrue("Expected ProjectLoadResult.Ready, got $loaded", loaded is ProjectLoadResult.Ready)
+        val def = (loaded as ProjectLoadResult.Ready).definition
+        val baseNodes = PiPipelineDeepMerger.loadBasePipelineNodes(listOf(File(piRoot, "resource")))
+
+        val preset = def.templates.single { it.name == "CoastalFishing" }
+        val description = preset.description.orEmpty()
+        assertTrue(
+            "CoastalFishing preset description should advertise 20 catches / 15 minutes",
+            description.contains("20") && description.contains("15"),
+        )
+        val presetTask = preset.tasks.single { it.taskName == "PetitCoastalFishing" }
+        assertFalse(
+            "CoastalFishing preset must not override CoastalFish_MaxCatches away from default 20",
+            "CoastalFish_MaxCatches" in presetTask.optionValues,
+        )
+        assertFalse(
+            "CoastalFishing preset must not override CoastalFish_PatrolMinutes away from default 15",
+            "CoastalFish_PatrolMinutes" in presetTask.optionValues,
+        )
+
+        val created = ConfigurationResolver.createFromTemplate(def, "CoastalFishing")
+        assertTrue("CoastalFishing preset should instantiate cleanly", created != null)
+        val userCfg = UserConfiguration(
+            initialized = true,
+            configurations = listOf(created!!),
+            activeConfigurationId = created.id,
+        )
+        val built = RunPlanBuilder.build(def, userCfg, basePipelineNodes = baseNodes)
+        assertTrue("Expected RunPlanResult.Success, got $built", built is RunPlanResult.Success)
+        val coastalItem = (built as RunPlanResult.Success).plan.tasks.single { it.entry == "PetitCoastalFishing" }
+        val effective = PiPipelineDeepMerger.extractEffectiveCustomActionParam(
+            baseNodes = baseNodes,
+            entryNode = coastalItem.entry,
+            mergedOverrides = coastalItem.pipelineOverrides,
+        )!!
+        assertEquals("20", effective["max_catches"]!!.jsonPrimitive.content)
+        assertEquals("15", effective["patrol_minutes"]!!.jsonPrimitive.content)
+        val normalized = PiPipelineDeepMerger.normalizeAndValidateActionParam(coastalItem.entry, effective)
+        assertTrue("Expected Valid S1 config for PetitCoastalFishing, got $normalized", normalized is PiNormalizedConfigResult.Valid)
+    }
 }

@@ -6736,12 +6736,6 @@
           "name": "PetitCoastalFishing",
           "enabled": true,
           "option": {
-            "CoastalFish_MaxCatches": {
-              "max_catches": "100"
-            },
-            "CoastalFish_PatrolMinutes": {
-              "patrol_minutes": "180"
-            },
             "CoastalFish_PatrolMode": "loop",
             "CoastalFish_PatrolOnly": "off",
             "CoastalFish_UseMap": "on",
