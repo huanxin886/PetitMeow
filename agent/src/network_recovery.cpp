@@ -427,10 +427,53 @@ bool is_blank_or_flat_splash(const ImageView& fv, double* out_center_std = nullp
     return white_ratio >= 0.72 || black_ratio >= 0.72;
 }
 
-bool has_welcome_login_toast(TaskContext& ctx, const ImageView& fv) {
-    if (!ctx.ocr || !ctx.mapper || fv.empty()) return false;
-    const Rect login_toast_roi = ctx.mapper->map_roi({Anchor::TopCenter, -260.0, 70.0, 520.0, 140.0});
-    return detail::find_ocr_roi(ctx, fv, login_toast_roi, {"欢迎进入游戏"}).has_value();
+struct HardBlockMatch {
+    NetworkModalKind kind = NetworkModalKind::None;
+    std::string risk_category;
+    std::string matched_text;
+};
+
+// 三类安全硬阻断统一判定（无条件前置拦截，严禁被任何欢迎横幅或按钮词豁免）。
+HardBlockMatch match_hard_block_keywords(std::string_view joined) {
+    HardBlockMatch m{};
+    if (joined.empty()) return m;
+    const std::string summary = truncate_utf8(joined, 160);
+    if (contains_any_kw(joined, kRemoteLoginRiskKeywords)) {
+        m.kind = NetworkModalKind::BlockedManualLogin;
+        m.risk_category = "remote_login";
+        m.matched_text = summary;
+        return m;
+    }
+    if (contains_any_kw(joined, kAccountRestrictKeywords)) {
+        m.kind = NetworkModalKind::BlockedManualLogin;
+        m.risk_category = "account_restricted";
+        m.matched_text = summary;
+        return m;
+    }
+    if (contains_any_kw(joined, kHardSecurityCaptchaKeywords)) {
+        m.kind = NetworkModalKind::BlockedManualLogin;
+        m.risk_category = "security_captcha";
+        m.matched_text = summary;
+        return m;
+    }
+    if (contains_any_kw(joined, kSoftManualLoginKeywords)) {
+        m.kind = NetworkModalKind::BlockedManualLogin;
+        m.risk_category =
+            (joined.find("验证码") != std::string_view::npos) ? "security_captcha" : "manual_login";
+        m.matched_text = summary;
+        return m;
+    }
+    if (contains_any_kw(joined, kPaymentKeywords)) {
+        m.kind = NetworkModalKind::BlockedPayment;
+        m.matched_text = summary;
+        return m;
+    }
+    if (contains_any_kw(joined, kPureExitModalKeywords)) {
+        m.kind = NetworkModalKind::BlockedPureExit;
+        m.matched_text = summary;
+        return m;
+    }
+    return m;
 }
 
 std::optional<OcrHit> find_title_reentry_hit(TaskContext& ctx, const ImageView& fv) {
@@ -468,37 +511,53 @@ bool has_update_or_restart_prompt(TaskContext& ctx, const ImageView& fv) {
     return false;
 }
 
-bool try_dismiss_post_reconnect_overlay(TaskContext& ctx, const ImageView& fv) {
-    if (!ctx.ocr || !ctx.mapper || !ctx.touch || !ctx.clock || fv.empty()) return false;
-    if (detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
-        return true;
-    }
+struct PostReconnectOverlayResult {
+    bool dismissed = false;
+    HardBlockMatch blocked{};
+};
+
+PostReconnectOverlayResult try_dismiss_post_reconnect_overlay(TaskContext& ctx, const ImageView& fv) {
+    PostReconnectOverlayResult out{};
+    if (!ctx.ocr || !ctx.mapper || !ctx.touch || !ctx.clock || fv.empty()) return out;
+
+    // 前置全量硬阻断预检：在调用 dismiss_blocking_overlay_if_safe 或任何点击之前，
+    // 先联合扫描 blocking_prompt / blocking_modal / popup_roi，命中三类硬阻断词立即零点击上报 Fatal。
     const Rect popup_roi = ctx.mapper->map_roi({Anchor::BottomCenter, -260.0, -200.0, 520.0, 170.0});
-    const auto hits = detail::ocr_roi(ctx, fv, popup_roi);
-    std::string joined;
-    for (const auto& h : hits) {
-        joined += h.text;
+    const auto prompt_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("blocking_prompt"));
+    const auto modal_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("blocking_modal"));
+    const auto popup_hits = detail::ocr_roi(ctx, fv, popup_roi);
+
+    std::string combined;
+    auto append_hits = [&](const std::vector<OcrHit>& hs) {
+        for (const auto& h : hs) {
+            if (!h.text.empty()) combined += h.text;
+        }
+    };
+    append_hits(prompt_hits);
+    append_hits(modal_hits);
+    append_hits(popup_hits);
+
+    out.blocked = match_hard_block_keywords(combined);
+    if (out.blocked.kind != NetworkModalKind::None) {
+        return out;
     }
-    // 严禁在包含支付/退出/登录关键词的页面点击任何继续按钮。
-    if (contains_any_kw(joined, kPaymentKeywords) ||
-        contains_any_kw(joined, kPureExitModalKeywords) ||
-        contains_any_kw(joined, kRemoteLoginRiskKeywords) ||
-        contains_any_kw(joined, kHardSecurityCaptchaKeywords) ||
-        contains_any_kw(joined, kAccountRestrictKeywords) ||
-        contains_any_kw(joined, kSoftManualLoginKeywords)) {
-        return false;
+
+    if (detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
+        out.dismissed = true;
+        return out;
     }
-    for (const auto& h : hits) {
+    for (const auto& h : popup_hits) {
         if (contains_any_kw(h.text, kContinuePopupKeywords)) {
             const Point fallback = ctx.mapper->has_point("reward_dismiss")
                                        ? ctx.mapper->point("reward_dismiss")
                                        : ctx.mapper->map_point({Anchor::BottomCenter, 0.0, -60.0});
             const Point pt = !h.box.empty() ? h.box.center() : fallback;
             (void)ctx.touch->click(pt.x, pt.y);
-            return true;
+            out.dismissed = true;
+            return out;
         }
     }
-    return false;
+    return out;
 }
 
 bool parse_bool_field(const JsonValue& obj, std::string_view key, bool fallback) {
@@ -661,46 +720,15 @@ NetworkModalDecision classify_network_disconnect_hits(const std::vector<OcrHit>&
         return decision;
     }
 
+    (void)has_welcome_toast;
     const std::string summary_text = truncate_utf8(joined, 160);
 
-    // 1. 无条件前置硬阻断 #1：人工登录 / 扫码 / 密码 / 验证码 / 异地顶号 / 账号风控词（优先级最高）。
-    if (contains_any_kw(joined, kRemoteLoginRiskKeywords)) {
-        decision.kind = NetworkModalKind::BlockedManualLogin;
-        decision.risk_category = "remote_login";
-        decision.matched_text = summary_text;
-        return decision;
-    }
-    if (contains_any_kw(joined, kAccountRestrictKeywords)) {
-        decision.kind = NetworkModalKind::BlockedManualLogin;
-        decision.risk_category = "account_restricted";
-        decision.matched_text = summary_text;
-        return decision;
-    }
-    if (contains_any_kw(joined, kHardSecurityCaptchaKeywords)) {
-        decision.kind = NetworkModalKind::BlockedManualLogin;
-        decision.risk_category = "security_captcha";
-        decision.matched_text = summary_text;
-        return decision;
-    }
-    if (!has_welcome_toast && contains_any_kw(joined, kSoftManualLoginKeywords)) {
-        decision.kind = NetworkModalKind::BlockedManualLogin;
-        decision.risk_category =
-            (joined.find("验证码") != std::string::npos) ? "security_captcha" : "manual_login";
-        decision.matched_text = summary_text;
-        return decision;
-    }
-
-    // 2. 无条件前置硬阻断 #2：支付 / 充值 / 消费词。
-    if (contains_any_kw(joined, kPaymentKeywords)) {
-        decision.kind = NetworkModalKind::BlockedPayment;
-        decision.matched_text = summary_text;
-        return decision;
-    }
-
-    // 3. 无条件前置硬阻断 #3：纯退出游戏确认弹窗词。
-    if (contains_any_kw(joined, kPureExitModalKeywords)) {
-        decision.kind = NetworkModalKind::BlockedPureExit;
-        decision.matched_text = summary_text;
+    // 1~3. 无条件前置硬阻断（人工登录/扫码/密码/验证码/异地顶号/账号风控、支付充值、纯退出弹窗），严禁任何豁免。
+    if (const HardBlockMatch blocked = match_hard_block_keywords(joined);
+        blocked.kind != NetworkModalKind::None) {
+        decision.kind = blocked.kind;
+        decision.risk_category = blocked.risk_category;
+        decision.matched_text = blocked.matched_text;
         return decision;
     }
 
@@ -917,8 +945,7 @@ NetworkRecoveryResult NetworkReconnectGuard::check_and_recover(TaskContext& ctx,
             return {};
         }
         const auto hits = detail::ocr_roi(ctx, fv, network_modal_roi(*ctx.mapper));
-        const bool welcome = has_welcome_login_toast(ctx, fv);
-        return classify_network_disconnect_hits(hits, *ctx.mapper, &fv, welcome);
+        return classify_network_disconnect_hits(hits, *ctx.mapper, &fv, false);
     };
 
     const NetworkModalDecision first = inspect_frame(frame_bgr, require_visual_hint);
@@ -1081,8 +1108,7 @@ NetworkRecoveryResult NetworkReconnectGuard::check_and_recover(TaskContext& ctx,
         // 2. 在更宽的 center_dialog_roi 补查人工登录/安全验证/异地顶号词，防大号登录框超出 modal 裁切区。
         if (ctx.ocr) {
             const auto dlg_hits = detail::ocr_roi(ctx, fv, center_dialog_roi(*ctx.mapper));
-            const auto dlg_dec = classify_network_disconnect_hits(
-                dlg_hits, *ctx.mapper, &fv, has_welcome_login_toast(ctx, fv));
+            const auto dlg_dec = classify_network_disconnect_hits(dlg_hits, *ctx.mapper, &fv, false);
             if (dlg_dec.kind == NetworkModalKind::BlockedManualLogin) {
                 return make_fatal(ctx, stick, NetworkFatalReason::ManualLoginRequired, dlg_dec.risk_category,
                                   "断线重连期间检测到账号登录/验证/异地顶号弹窗，任务已熔断停止。",
@@ -1156,18 +1182,32 @@ NetworkRecoveryResult NetworkReconnectGuard::check_and_recover(TaskContext& ctx,
 
         ready_streak = 0;
 
-        // 6. 清理重连入服后可能遮挡主 HUD 的安全奖励/月卡/继续弹窗。
+        // 6. 清理重连入服后可能遮挡主 HUD 的安全奖励/月卡/继续弹窗（前置扫描三类硬阻断词，命中立即 Fatal 止损）。
         now = ctx.clock->now_s();
         if (now >= deadline) {
             return make_timeout(fv);
         }
-        if ((now - last_popup_click_at) >= 1.0 && try_dismiss_post_reconnect_overlay(ctx, fv)) {
-            last_popup_click_at = ctx.clock->now_s();
-            if (last_popup_click_at >= deadline) {
-                return make_timeout(fv);
+        if ((now - last_popup_click_at) >= 1.0) {
+            const auto ov = try_dismiss_post_reconnect_overlay(ctx, fv);
+            if (ov.blocked.kind == NetworkModalKind::BlockedManualLogin) {
+                return make_fatal(ctx, stick, NetworkFatalReason::ManualLoginRequired, ov.blocked.risk_category,
+                                  "断线重连遮罩检查命中账号登录/安全验证/异地顶号词，零点击立即熔断停止。",
+                                  fv, start_t, static_cast<int>(retry_timestamps_.size()));
             }
-            ctx.clock->sleep_s(std::min(0.75, std::max(0.0, deadline - last_popup_click_at)));
-            continue;
+            if (ov.blocked.kind == NetworkModalKind::BlockedPayment ||
+                ov.blocked.kind == NetworkModalKind::BlockedPureExit) {
+                return make_fatal(ctx, stick, NetworkFatalReason::BlockedModal, {},
+                                  "断线重连遮罩检查命中支付/充值或纯退出弹窗词，零点击立即阻断停止。",
+                                  fv, start_t, static_cast<int>(retry_timestamps_.size()));
+            }
+            if (ov.dismissed) {
+                last_popup_click_at = ctx.clock->now_s();
+                if (last_popup_click_at >= deadline) {
+                    return make_timeout(fv);
+                }
+                ctx.clock->sleep_s(std::min(0.75, std::max(0.0, deadline - last_popup_click_at)));
+                continue;
+            }
         }
 
         now = ctx.clock->now_s();

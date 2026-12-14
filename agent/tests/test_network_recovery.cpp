@@ -207,7 +207,21 @@ PETIT_TEST(NetworkRecoveryHardBlockThreeCategories100Percent) {
         EXPECT_FALSE(dec.click_xy.has_value());
     }
 
-    // 3. 人工登录/扫码/密码/验证码/异地顶号/账号风险词 100% 拒绝，且守卫零点击并触发 @@PETIT:RISK@@ + stop。
+    // 3. 人工登录/扫码/密码/验证码/异地顶号/账号风险词 100% 拒绝（即便同时存在「欢迎进入游戏」淡出条也永不豁免），
+    //    且守卫零点击并触发 @@PETIT:RISK@@ + stop。
+    const std::vector<std::string> soft_login_words = {
+        "验证码", "密码登录", "扫码登录", "账号登录", "手机登录", "请输入密码", "切换账号",
+    };
+    for (const auto& kw : soft_login_words) {
+        std::vector<petit::OcrHit> hits = {
+            {"网络异常，" + kw, {440, 310, 380, 40}, 0.99},
+            {"重新连接", {690, 438, 120, 36}, 0.99},
+        };
+        const auto dec = petit::classify_network_disconnect_hits(hits, mapper, &modal_v, /*has_welcome_toast=*/true);
+        EXPECT_EQ(dec.kind, petit::NetworkModalKind::BlockedManualLogin);
+        EXPECT_FALSE(dec.click_xy.has_value());
+    }
+
     const std::vector<std::string> manual_risk_words = {
         "请输入验证码", "密码登录", "扫码登录", "请完成人机验证", "安全验证",
         "图形验证码", "滑动验证", "异地登录", "已在其他设备登录", "账号顶号",
@@ -572,58 +586,192 @@ PETIT_TEST(NetworkRecoveryFiveOutcomesTitleReentryTimeoutHandbackAndStopped) {
         const auto nr = guard.check_and_recover(ctx, modal.view());
         EXPECT_EQ(nr.outcome, petit::NetworkRecoveryOutcome::Stopped);
     }
+
+    // 5. 重连等待期遮罩清理前必须先做三类全量硬阻断预检：命中即零点击并立刻 Fatal 止损（不等 90s 超时）。
+    for (const bool is_risk : {true, false}) {
+        NetFakeClock clock;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        int cap_idx = 0;
+        NetScriptFrames frames([&](int) {
+            ++cap_idx;
+            return loading_black.clone();
+        });
+        const petit::Rect prompt_roi = mapper.roi("blocking_prompt");
+        NetScriptOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (cap_idx == 0 && roi.y >= 120 && roi.y <= 220) {
+                return {
+                    {"网络异常，请重新连接", {430, 310, 420, 40}, 0.99},
+                    {"重新连接", {700, 438, 120, 36}, 0.99},
+                };
+            }
+            // 重连等待期仅在底部提示区出现安全验证或支付词 + 诱饵按钮（modal/center_dialog 无命中）。
+            if (cap_idx >= 1 && roi == prompt_roi) {
+                if (is_risk) {
+                    return {
+                        {"请完成安全验证", {440, 560, 260, 36}, 0.99},
+                        {"点击屏幕继续", {560, 620, 180, 36}, 0.99},
+                    };
+                }
+                return {
+                    {"确认支付¥68购买礼包", {440, 560, 300, 36}, 0.99},
+                    {"知道了", {580, 620, 140, 36}, 0.99},
+                };
+            }
+            return {};
+        });
+        std::vector<std::string> logs;
+        bool stopped_called = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
+        ctx.request_task_stop = [&]() { stopped_called = true; };
+        ctx.is_stopping = [&]() { return stopped_called; };
+
+        petit::NetworkReconnectGuard guard{};
+        const auto nr = guard.check_and_recover(ctx, modal.view());
+        EXPECT_EQ(nr.outcome, petit::NetworkRecoveryOutcome::Fatal);
+        EXPECT_EQ(touch_be.clicks.size(), std::size_t{1}); // 仅首帧点过 1 次「重新连接」，遮罩帧 0 点击
+        EXPECT_TRUE(nr.elapsed_s < 10.0);                  // 立即熔断，绝不空等到 90s 超时
+        if (is_risk) {
+            EXPECT_EQ(nr.fatal_reason, petit::NetworkFatalReason::ManualLoginRequired);
+            EXPECT_EQ(nr.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
+            EXPECT_TRUE(stopped_called);
+            bool saw_risk = false;
+            for (const auto& l : logs) {
+                if (l.rfind("@@PETIT:RISK@@ ", 0) == 0) saw_risk = true;
+            }
+            EXPECT_TRUE(saw_risk);
+        } else {
+            EXPECT_EQ(nr.fatal_reason, petit::NetworkFatalReason::BlockedModal);
+            EXPECT_EQ(nr.error_code, std::string("BLOCKED_MODAL"));
+        }
+    }
 }
 
 PETIT_TEST(NetworkRecoveryTaskIntegrationAbortsImmediatelyOnManualLogin) {
     petit::CoordMapper mapper(1280, 720);
     const petit::Image modal = make_centered_prompt_modal_frame(1280, 720);
 
-    NetFakeClock clock;
-    NetMockTouch touch_be;
-    petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
-    NetFixedHudProbe hud;
-    hud.idle = false;
+    // 模拟真实生产 ActionSession：request_task_stop() 会立即令 ctx.should_stop() 变为 true。
+    // 1. 验证 task_fishing 挂载边界遇异地顶号/验证码立即止损退出且不被 ctx.should_stop() 覆写为 Stopped。
+    {
+        NetFakeClock clock;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        NetFixedHudProbe hud;
+        hud.idle = false;
 
-    NetScriptFrames frames([&](int) { return modal.clone(); });
-    NetScriptOcr ocr([](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
-        if (roi.y < 120) return {};
-        return {
-            {"您的账号已在其他设备登录，请重新输入验证码", {400, 300, 480, 40}, 0.99},
-            {"重新连接", {700, 438, 120, 36}, 0.99},
-        };
-    });
+        NetScriptFrames frames([&](int) { return modal.clone(); });
+        NetScriptOcr ocr([](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y < 120) return {};
+            return {
+                {"您的账号已在其他设备登录，请重新输入验证码", {400, 300, 480, 40}, 0.99},
+                {"重新连接", {700, 438, 120, 36}, 0.99},
+            };
+        });
 
-    std::vector<std::string> logs;
-    bool stopped = false;
-    petit::BiteDetector bite{};
-    petit::TaskContext ctx{};
-    ctx.frames = &frames;
-    ctx.touch = &touch;
-    ctx.ocr = &ocr;
-    ctx.clock = &clock;
-    ctx.mapper = &mapper;
-    ctx.hud_probe = &hud;
-    ctx.bite = &bite;
-    ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
-    ctx.request_task_stop = [&]() { stopped = true; };
+        std::vector<std::string> logs;
+        bool stopped = false;
+        petit::BiteDetector bite{};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.bite = &bite;
+        ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
+        ctx.request_task_stop = [&]() { stopped = true; };
+        ctx.is_stopping = [&]() { return stopped; };
 
-    // 验证 task_fishing 挂载边界遇异地顶号/验证码立即止损退出且零点击。
-    petit::FixedFishingConfig fcfg{};
-    fcfg.max_casts = 5;
-    const auto fres = petit::run_fixed_fishing(ctx, fcfg);
-    EXPECT_EQ(fres.reason, petit::FishingStopReason::NetworkFatal);
-    EXPECT_EQ(fres.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
-    EXPECT_TRUE(touch_be.clicks.empty());
-    EXPECT_TRUE(stopped);
+        petit::FixedFishingConfig fcfg{};
+        fcfg.max_casts = 5;
+        const auto fres = petit::run_fixed_fishing(ctx, fcfg);
+        EXPECT_EQ(fres.reason, petit::FishingStopReason::NetworkFatal);
+        EXPECT_EQ(fres.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
+        EXPECT_EQ(fres.message.find("已手动停止"), std::string::npos);
+        EXPECT_TRUE(touch_be.clicks.empty());
+        EXPECT_TRUE(stopped);
+        bool saw_net_fatal_end = false;
+        for (const auto& l : logs) {
+            if (l.find("\"phase\":\"fish_session_end\"") != std::string::npos &&
+                l.find("\"status\":\"interrupted\"") != std::string::npos &&
+                l.find("\"interrupt_reason\":\"network_fatal\"") != std::string::npos) {
+                saw_net_fatal_end = true;
+            }
+        }
+        EXPECT_TRUE(saw_net_fatal_end);
+    }
 
-    // 验证 task_patrol 入口遇异地顶号同样立即止损且零点击。
-    stopped = false;
-    petit::PatrolFishingConfig pcfg{};
-    pcfg.patrol_minutes = 1.0;
-    pcfg.use_map = false;
-    const auto pres = petit::run_coastal_fishing(ctx, pcfg);
-    EXPECT_FALSE(pres.ok);
-    EXPECT_EQ(pres.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
-    EXPECT_TRUE(touch_be.clicks.empty());
-    EXPECT_TRUE(stopped);
+    // 2. 验证 task_patrol 进入主循环后突现异地顶号/验证码弹窗：
+    //    即便 post_stop() 立即置位 ctx.should_stop()=true，也必须保留 network_fatal 归因与 status=interrupted，绝不覆写为「已手动停止」。
+    {
+        NetFakeClock clock;
+        NetMockTouch touch_be;
+        petit::TouchGuard touch(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::Image coast(1280, 720, 3);
+        coast.fill_bgr(120, 175, 200);
+        coast.fill_rect_bgr({0, 80, 560, 600}, 195, 125, 18);
+
+        int cap_cnt = 0;
+        NetFixedHudProbe hud;
+        hud.idle = true;
+        NetScriptFrames frames([&](int) {
+            ++cap_cnt;
+            clock.sleep_s(2.5);
+            if (cap_cnt == 1) {
+                return coast.clone(); // 入口 HUD 校验通过，正式开启 session_guard
+            }
+            hud.idle = false;
+            return modal.clone(); // 主循环立即弹出异地顶号+验证码居中模态框
+        });
+        NetScriptOcr ocr([](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y < 120) return {};
+            return {
+                {"您的账号已在其他设备登录，请重新输入验证码", {400, 300, 480, 40}, 0.99},
+                {"重新连接", {700, 438, 120, 36}, 0.99},
+            };
+        });
+
+        std::vector<std::string> logs;
+        bool stopped = false;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view l) { logs.emplace_back(l); };
+        ctx.request_task_stop = [&]() { stopped = true; };
+        ctx.is_stopping = [&]() { return stopped; };
+
+        petit::PatrolFishingConfig pcfg{};
+        pcfg.patrol_minutes = 2.0;
+        pcfg.use_map = false;
+        pcfg.use_onnx = false;
+        pcfg.auto_eat = false;
+        const auto pres = petit::run_coastal_fishing(ctx, pcfg);
+        EXPECT_FALSE(pres.ok);
+        EXPECT_EQ(pres.error_code, std::string("MANUAL_LOGIN_REQUIRED"));
+        EXPECT_EQ(pres.interrupt_reason, std::string("network_fatal"));
+        EXPECT_EQ(pres.message.find("已手动停止"), std::string::npos);
+        EXPECT_TRUE(touch_be.clicks.empty());
+        EXPECT_TRUE(stopped);
+        bool saw_net_fatal_end = false;
+        for (const auto& l : logs) {
+            if (l.find("\"phase\":\"fish_session_end\"") != std::string::npos &&
+                l.find("\"status\":\"interrupted\"") != std::string::npos &&
+                l.find("\"interrupt_reason\":\"network_fatal\"") != std::string::npos) {
+                saw_net_fatal_end = true;
+            }
+        }
+        EXPECT_TRUE(saw_net_fatal_end);
+    }
 }

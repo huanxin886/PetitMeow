@@ -4348,6 +4348,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             } else if (!nr.ok_to_continue()) {
                 res.ok = false;
                 res.error_code = nr.error_code;
+                if (nr.is_fatal()) {
+                    res.interrupt_reason = "network_fatal";
+                }
                 res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
                 return res;
             }
@@ -4475,6 +4478,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
 
     PatrolSessionStats session_stats{"coastal_fishing", "coastal", {}, start_t, 0, 0};
     bool session_interrupted = false;
+    bool network_fatal_triggered = false;
     const int eff_no_catch_s = cfg.effective_no_catch_stop_seconds();
     CoastalNoCatchTimer no_catch_timer;
     no_catch_timer.start(start_t, static_cast<double>(eff_no_catch_s));
@@ -4929,8 +4933,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         last_pitch_t = recovered_t;
         stall_grace_until = recovered_t + 2.0;
         if (nav.active()) nav_trk.reset(recovered_t);
-        nc_pause.resume(recovered_t);
+        // 必须先在 pause_depth_>0 期间吸收内部 try_unstuck_recovery 累加的 route_metrics.paused_s()，
+        // 再结束本地暂停作用域，防止脱卡时长被双重扣减。
         no_catch_timer.sync_external_paused_total(route_metrics.paused_s());
+        nc_pause.resume(recovered_t);
         if (reset_no_catch_after || no_catch_timer.expired(recovered_t)) {
             no_catch_timer.reset(recovered_t);
             detail::emit_info(ctx, std::string("拜访回家复位并重新锁定海岸（海面在") + side_cn(side) +
@@ -5966,7 +5972,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             !nr.ok_to_continue()) {
             res.ok = false;
             res.error_code = nr.error_code;
-            res.interrupt_reason = "network_fatal";
+            if (nr.is_fatal()) {
+                network_fatal_triggered = true;
+                res.interrupt_reason = "network_fatal";
+            }
             res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
             session_interrupted = true;
             break;
@@ -6136,7 +6145,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     if (!nr.ok_to_continue()) {
                         res.ok = false;
                         res.error_code = nr.error_code;
-                        res.interrupt_reason = "network_fatal";
+                        if (nr.is_fatal()) {
+                            network_fatal_triggered = true;
+                            res.interrupt_reason = "network_fatal";
+                        }
                         res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
                         session_interrupted = true;
                         break;
@@ -6164,13 +6176,15 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     break;
                 }
                 if (loading_frame) {
-                    // 加载黑/白过场帧严禁执行海岸转向或累计失海计数，松杆短暂等待加载结束。
+                    // 加载黑/白过场帧严禁执行海岸转向或累计失海计数，松杆短暂等待加载结束并同步基准时间戳防重复扣减。
                     stop_cruise_timing();
                     stick.release_move();
                     prev_frame = {};
                     const double load_sleep_t0 = ctx.clock->now_s();
                     ctx.clock->sleep_s(0.25);
-                    no_catch_timer.deduct(std::max(0.0, ctx.clock->now_s() - load_sleep_t0));
+                    const double load_sleep_t1 = ctx.clock->now_s();
+                    no_catch_timer.deduct(std::max(0.0, load_sleep_t1 - load_sleep_t0));
+                    prev_tick_t = load_sleep_t1;
                     continue;
                 }
             } else {
@@ -6372,8 +6386,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                             if (side != OceanSide::None || !map_nav_disabled) {
                                 continue;
                             }
-                            // 地图返海连续失败并已停用本局地图：若有 VisitUnstuck 额度先尝试一次拜访回家复位续钓。
+                            // 地图返海连续失败并已停用本局地图：若有 VisitUnstuck 额度先尝试一次拜访回家复位续钓，
+                            // 无额度或未开启时直接安全收竿止损，避免空转多等一轮扫海。
                             if (!cfg.patrol_only && !ctx.should_stop()) {
+                                if (ctx.clock->now_s() >= deadline) {
+                                    break;
+                                }
                                 const auto vr = try_coastal_visit_reset(
                                     "巡逻丢海且扫海与地图返海均失败", /*reset_no_catch_after=*/false);
                                 if (vr == CoastalVisitResetOutcome::RecoveredToCoast) {
@@ -6383,23 +6401,24 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                     vr == CoastalVisitResetOutcome::Stopped) {
                                     break;
                                 }
-                                if (vr == CoastalVisitResetOutcome::RecoveryFailed ||
-                                    vr == CoastalVisitResetOutcome::CoastNotFoundAfterReset) {
-                                    safe_stow_rod_for_abort(&fv);
-                                    res.ok = false;
-                                    session_interrupted = true;
-                                    res.error_code = (vr == CoastalVisitResetOutcome::RecoveryFailed)
-                                                         ? "VISIT_RECOVERY_FAILED"
-                                                         : "COAST_SEARCH_FAILED";
-                                    res.interrupt_reason = (vr == CoastalVisitResetOutcome::RecoveryFailed)
-                                                               ? "visit_recovery_failed"
-                                                               : "coast_search_failed";
-                                    res.message = (vr == CoastalVisitResetOutcome::RecoveryFailed)
-                                                      ? "巡逻丢海且拜访回家复位失败，海岸巡逻安全停止"
-                                                      : "巡逻丢海后拜访回家复位仍未找到海岸，海岸巡逻安全停止";
-                                    detail::emit_warn(ctx, res.message);
-                                    break;
+                                safe_stow_rod_for_abort(&fv);
+                                res.ok = false;
+                                session_interrupted = true;
+                                if (vr == CoastalVisitResetOutcome::RecoveryFailed) {
+                                    res.error_code = "VISIT_RECOVERY_FAILED";
+                                    res.interrupt_reason = "visit_recovery_failed";
+                                    res.message = "巡逻丢海且拜访回家复位失败，海岸巡逻安全停止";
+                                } else {
+                                    res.error_code = "COAST_SEARCH_FAILED";
+                                    res.interrupt_reason = "coast_search_failed";
+                                    res.message =
+                                        (vr == CoastalVisitResetOutcome::CoastNotFoundAfterReset)
+                                            ? "巡逻丢海后拜访回家复位仍未找到海岸，海岸巡逻安全停止"
+                                            : (std::string("巡逻丢失海岸且扫海与地图返海均失败，海岸巡逻安全停止") +
+                                               (visit_reset_used_since_catch ? "（已复位一次）" : ""));
                                 }
+                                detail::emit_warn(ctx, res.message);
+                                break;
                             }
                             continue;
                         }
@@ -7008,7 +7027,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                 if (!nr.ok_to_continue()) {
                                     res.ok = false;
                                     res.error_code = nr.error_code;
-                                    res.interrupt_reason = "network_fatal";
+                                    if (nr.is_fatal()) {
+                                        network_fatal_triggered = true;
+                                        res.interrupt_reason = "network_fatal";
+                                    }
                                     res.message = nr.error_code.empty()
                                                       ? nr.message
                                                       : ("[" + nr.error_code + "] " + nr.message);
@@ -9522,7 +9544,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     }
     res.footprints_claimed = fp_state.total_claimed;
     append_radiant_summary(res);
-    if (ctx.should_stop()) {
+    const bool manual_stopped = ctx.should_stop() && !network_fatal_triggered;
+    if (manual_stopped) {
         res.ok = false;
         res.interrupt_reason.clear();
         res.message = "已手动停止";
@@ -9530,7 +9553,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         res.message = use_custom_stop ? "已达自定义最长时长" : "巡海时长到期";
     }
     const std::string_view final_status =
-        ctx.should_stop() ? "stopped" : ((!res.ok || session_interrupted) ? "interrupted" : "completed");
+        manual_stopped ? "stopped" : ((!res.ok || session_interrupted) ? "interrupted" : "completed");
     session_guard.finish(final_status,
                          (final_status == "interrupted") ? std::string_view(res.interrupt_reason) : std::string_view{});
     return res;
@@ -9606,9 +9629,11 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
 
     PatrolSessionStats session_stats{"river_fishing", "river", {}, start_t, 0, 0};
     bool session_interrupted = false;
+    bool network_fatal_triggered = false;
     detail::FishSessionMetricGuard session_guard(
         ctx, "river_fishing", "river", start_t, [&]() {
             detail::FishSessionEndMetric m{};
+            m.interrupt_reason = res.interrupt_reason;
             m.casts = res.casts_attempted;
             m.catches = res.total_catches;
             m.radiant_catches = res.radiant_catches;
@@ -9656,6 +9681,10 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
             !nr.ok_to_continue()) {
             res.ok = false;
             res.error_code = nr.error_code;
+            if (nr.is_fatal()) {
+                network_fatal_triggered = true;
+                res.interrupt_reason = "network_fatal";
+            }
             res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
             session_interrupted = true;
             break;
@@ -9842,6 +9871,10 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                                 if (!nr.ok_to_continue()) {
                                     res.ok = false;
                                     res.error_code = nr.error_code;
+                                    if (nr.is_fatal()) {
+                                        network_fatal_triggered = true;
+                                        res.interrupt_reason = "network_fatal";
+                                    }
                                     res.message = nr.error_code.empty()
                                                       ? nr.message
                                                       : ("[" + nr.error_code + "] " + nr.message);
@@ -9907,6 +9940,10 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                 if (!nr.ok_to_continue()) {
                     res.ok = false;
                     res.error_code = nr.error_code;
+                    if (nr.is_fatal()) {
+                        network_fatal_triggered = true;
+                        res.interrupt_reason = "network_fatal";
+                    }
                     res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
                     session_interrupted = true;
                     break;
@@ -10002,13 +10039,18 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
     nav_trk.flush_final(ctx.clock->now_s());
     stick.release_all();
     append_radiant_summary(res);
-    if (ctx.should_stop()) {
+    const bool manual_stopped = ctx.should_stop() && !network_fatal_triggered;
+    if (manual_stopped) {
         res.ok = false;
+        res.interrupt_reason.clear();
         res.message = "已手动停止";
     } else if (res.message.empty()) {
         res.message = "河流巡逻时长到期";
     }
-    session_guard.finish(ctx.should_stop() ? "stopped" : ((!res.ok || session_interrupted) ? "interrupted" : "completed"));
+    const std::string_view final_status =
+        manual_stopped ? "stopped" : ((!res.ok || session_interrupted) ? "interrupted" : "completed");
+    session_guard.finish(final_status,
+                         (final_status == "interrupted") ? std::string_view(res.interrupt_reason) : std::string_view{});
     return res;
 }
 
@@ -10055,9 +10097,11 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
 
     PatrolSessionStats session_stats{"bazaar_bridge_fishing", "bazaar_bridge", {}, start_t, 0, 0};
     bool session_interrupted = false;
+    bool network_fatal_triggered = false;
     detail::FishSessionMetricGuard session_guard(
         ctx, "bazaar_bridge_fishing", "bazaar_bridge", start_t, [&]() {
             detail::FishSessionEndMetric m{};
+            m.interrupt_reason = res.interrupt_reason;
             m.casts = res.casts_attempted;
             m.catches = res.total_catches;
             m.radiant_catches = res.radiant_catches;
@@ -10134,6 +10178,10 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
             !nr.ok_to_continue()) {
             res.ok = false;
             res.error_code = nr.error_code;
+            if (nr.is_fatal()) {
+                network_fatal_triggered = true;
+                res.interrupt_reason = "network_fatal";
+            }
             res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
             session_interrupted = true;
             break;
@@ -10182,6 +10230,10 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
             if (!nr.ok_to_continue()) {
                 res.ok = false;
                 res.error_code = nr.error_code;
+                if (nr.is_fatal()) {
+                    network_fatal_triggered = true;
+                    res.interrupt_reason = "network_fatal";
+                }
                 res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
                 session_interrupted = true;
                 break;
@@ -10288,13 +10340,18 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
 
     stick.release_all();
     append_radiant_summary(res);
-    if (ctx.should_stop()) {
+    const bool manual_stopped = ctx.should_stop() && !network_fatal_triggered;
+    if (manual_stopped) {
         res.ok = false;
+        res.interrupt_reason.clear();
         res.message = "已手动停止";
     } else if (res.message.empty()) {
         res.message = "街市绕桥钓鱼时长到期";
     }
-    session_guard.finish(ctx.should_stop() ? "stopped" : ((!res.ok || session_interrupted) ? "interrupted" : "completed"));
+    const std::string_view final_status =
+        manual_stopped ? "stopped" : ((!res.ok || session_interrupted) ? "interrupted" : "completed");
+    session_guard.finish(final_status,
+                         (final_status == "interrupted") ? std::string_view(res.interrupt_reason) : std::string_view{});
     return res;
 }
 

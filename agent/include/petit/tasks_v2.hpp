@@ -580,6 +580,7 @@ public:
         excluded_s_ = 0.0;
         pause_depth_ = 0;
         pause_started_s_ = now_s;
+        last_external_paused_total_s_ = 0.0;
     }
 
     void reset(double now_s) noexcept {

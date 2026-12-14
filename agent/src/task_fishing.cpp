@@ -1107,11 +1107,11 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             }
             return 1;
         }
-        if (nr.outcome == NetworkRecoveryOutcome::Stopped || ctx.should_stop()) {
-            res.reason = FishingStopReason::Stopped;
-        } else {
+        if (nr.is_fatal()) {
             res.reason = FishingStopReason::NetworkFatal;
             res.error_code = nr.error_code;
+        } else {
+            res.reason = FishingStopReason::Stopped;
         }
         res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
         return -1;
@@ -2078,7 +2078,10 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
     if (res.message.empty()) {
         res.message = detail::fishing_stop_reason_cn(res.reason);
     }
-    session_guard.finish(detail::fishing_stop_reason_to_metric_status(res.reason));
+    session_guard.finish(detail::fishing_stop_reason_to_metric_status(res.reason),
+                         (res.reason == FishingStopReason::NetworkFatal)
+                             ? std::string_view("network_fatal")
+                             : std::string_view{});
     return res;
 }
 

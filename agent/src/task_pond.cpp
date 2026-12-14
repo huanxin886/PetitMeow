@@ -938,6 +938,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         stick.set_sprinting_state(false);
     };
 
+    bool pond_network_fatal = false;
     detail::emit_info(ctx, cfg.enable_sprint
                                ? "鱼塘沿线视觉钓鱼：不开地图、直道可选疾跑；丢失路线或鱼影时停止触控"
                                : "鱼塘沿线视觉钓鱼：不开地图、不疾跑；丢失路线或鱼影时停止触控");
@@ -970,6 +971,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 reliable_still = 0;
                 rod_select_attempted = false;
                 return 1;
+            }
+            if (nr.is_fatal()) {
+                pond_network_fatal = true;
             }
             fail(nr.error_code.empty() ? "network_fatal" : nr.error_code, nr.message);
             return -1;
@@ -1622,7 +1626,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     stick.release_all();
     if (frames.failed()) {
         fail("pond_capture_unverified", "画面无法核验或显示区域发生变化，本轮已停止");
-    } else if (frames.externally_stopped()) {
+    } else if (frames.externally_stopped() && !pond_network_fatal) {
         fail("stopped", "已停止鱼塘钓鱼");
     } else if (elapsed(ctx, deadline) && (out.ok || out.error_code.empty())) {
         out.ok = true;
@@ -1636,9 +1640,15 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     if (out.radiant_catches > 0) {
         out.summary += "｜焕彩 ×" + std::to_string(out.radiant_catches);
     }
-    session.finish(frames.failed() ? "interrupted"
-                                   : frames.externally_stopped() ? "stopped"
-                                                                 : out.ok ? "completed" : "interrupted");
+    const std::string_view pond_status =
+        frames.failed() ? "interrupted"
+                        : (frames.externally_stopped() && !pond_network_fatal)
+                              ? "stopped"
+                              : (out.ok ? "completed" : "interrupted");
+    session.finish(pond_status,
+                   (pond_status == "interrupted" && pond_network_fatal)
+                       ? std::string_view("network_fatal")
+                       : std::string_view{});
     return out;
 }
 

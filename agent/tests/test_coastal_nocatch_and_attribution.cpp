@@ -87,9 +87,17 @@ petit::Image make_pure_grass_frame(int w = 1280, int h = 720) {
     return img;
 }
 
-petit::Image make_coastal_ocean_frame(bool with_fish = false, int w = 1280, int h = 720) {
+petit::Image make_coastal_ocean_frame(bool with_fish = false, int scroll_idx = 0, int w = 1280, int h = 720) {
     petit::Image img(w, h, 3);
     img.fill_bgr(120, 175, 200);
+    if (scroll_idx > 0) {
+        // 沙滩侧添加纵向滚动纹理，模拟正常前推巡海光流，避免合成静态帧误触发卡死掉头。
+        const int phase = (scroll_idx * 37) % 120;
+        for (int y = phase; y < h; y += 120) {
+            const int bh = std::min(40, h - y);
+            img.fill_rect_bgr({620, y, w - 660, bh}, 145, 195, 220);
+        }
+    }
     // 左侧开阔深海（x=0..560）
     img.fill_rect_bgr({0, 80, 560, h - 120}, 195, 125, 18);
     if (with_fish) {
@@ -341,6 +349,64 @@ PETIT_TEST(CoastalNoCatchTimeoutStopsSafelyExcludesLoadingAndEmitsAttributedMetr
         EXPECT_EQ(end_m->find("status")->as_string(), std::string("completed"));
     }
 
+    // 3b-2. 连续多帧黑屏加载（含 0.25s 睡眠）精准扣减且绝不 2x 重复扣减：
+    //       插入 20s 连续加载帧（每帧 advance 0.25s + 内部 sleep 0.25s，约 40 帧），
+    //       总耗时应稳定落在 60s + 20s = 80s 附近触发 NO_CATCH_TIMEOUT（绝不因双扣漂移到 95s+）。
+    {
+        NcFakeClock clk;
+        NcMockTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        std::vector<std::string> logs;
+
+        NcHudProbe hud;
+        hud.idle_fn = [](const petit::ImageView& fv) {
+            if (fv.empty()) return false;
+            const auto* p = fv.ptr(fv.width() / 2, fv.height() / 2);
+            return !(p[0] <= 18 && p[1] <= 18 && p[2] <= 18);
+        };
+
+        double t0 = -1.0;
+        NcScriptFrames frames{[&](int idx) {
+            if (idx == 0) {
+                t0 = clk.now_s();
+                return make_coastal_ocean_frame(false, idx + 1);
+            }
+            const double el = clk.now_s() - t0;
+            if (el >= 2.0 && el < 22.0) {
+                clk.advance(0.25);
+                return make_black_loading_frame();
+            }
+            clk.advance(0.5);
+            return make_coastal_ocean_frame(false, idx + 1);
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_minutes = 3.0;      // 180s 总时长
+        cfg.no_catch_stop_minutes = 1; // 60s 无鱼获阈值
+        cfg.use_onnx = false;
+        cfg.use_map = false;
+        cfg.auto_eat = false;
+        cfg.auto_claim_footprints = false;
+        cfg.enable_visit_unstuck = false;
+
+        const auto res = petit::run_coastal_fishing(ctx, cfg);
+        const double total_wall_s = clk.now_s() - t0;
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.error_code, std::string("NO_CATCH_TIMEOUT"));
+        EXPECT_EQ(res.interrupt_reason, std::string("no_catch_timeout"));
+        // 精准单次扣减 ~20s 连续加载（~40 帧 × 0.25s 睡眠）：总墙钟应紧贴 80s（绝不因 0.25s 睡眠双扣漂移至 >=90s）。
+        EXPECT_NEAR(total_wall_s, 81.0, 5.0);
+    }
+
     // 3c. no_catch_stop_minutes=0 或 patrol_only=true 均不触发无鱼获停止。
     for (const bool patrol_only : {false, true}) {
         NcFakeClock clk;
@@ -427,6 +493,10 @@ PETIT_TEST(CoastalStartupCoastSearchFailedVisitUnstuckSharedQuotaAndPrecedence) 
         enum class VisitUiState { Inland, PhoneMenu, FriendList, FriendCard, VisitedOther, PhoneHome, ConfirmHome, BackAtCoast };
         VisitUiState ui_state = VisitUiState::Inland;
         int visit_depart_clicks = 0;
+        double start_log_t = -1.0;
+        double visit_start_t = -1.0;
+        double visit_end_t = -1.0;
+        double timeout_log_t = -1.0;
 
         petit::CoordMapper mapper(1280, 720);
         const petit::Point phone_pt = mapper.point("phone_button");
@@ -456,10 +526,10 @@ PETIT_TEST(CoastalStartupCoastSearchFailedVisitUnstuckSharedQuotaAndPrecedence) 
         NcHudProbe hud;
         std::vector<std::string> logs;
 
-        NcScriptFrames frames{[&](int) {
+        NcScriptFrames frames{[&](int idx) {
             if (ui_state == VisitUiState::BackAtCoast) {
-                clk.advance(4.0);
-                return make_coastal_ocean_frame(false);
+                clk.advance(0.5);
+                return make_coastal_ocean_frame(false, idx + 1);
             }
             clk.advance(0.15);
             return make_pure_grass_frame();
@@ -501,7 +571,21 @@ PETIT_TEST(CoastalStartupCoastSearchFailedVisitUnstuckSharedQuotaAndPrecedence) 
         ctx.clock = &clk;
         ctx.mapper = &mapper;
         ctx.hud_probe = &hud;
-        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+        ctx.log = [&](std::string_view m) {
+            if (start_log_t < 0.0 && m.find("开始海岸巡海钓鱼") != std::string_view::npos) {
+                start_log_t = clk.now_s();
+            }
+            if (visit_start_t < 0.0 && m.find("海岸巡逻触发深度脱卡拜访回家复位") != std::string_view::npos) {
+                visit_start_t = clk.now_s();
+            }
+            if (visit_end_t < 0.0 && m.find("拜访回家复位并重新锁定海岸") != std::string_view::npos) {
+                visit_end_t = clk.now_s();
+            }
+            if (timeout_log_t < 0.0 && m.find("海岸巡逻自动钓鱼异常停止") != std::string_view::npos) {
+                timeout_log_t = clk.now_s();
+            }
+            logs.emplace_back(m);
+        };
 
         petit::PatrolFishingConfig cfg{};
         cfg.patrol_minutes = 6.0;
@@ -515,6 +599,12 @@ PETIT_TEST(CoastalStartupCoastSearchFailedVisitUnstuckSharedQuotaAndPrecedence) 
         const auto res = petit::run_coastal_fishing(ctx, cfg);
         EXPECT_EQ(visit_depart_clicks, 1); // 开局复位消耗 1 次，无鱼获超时绝不二次拜访
         EXPECT_TRUE(ui_state == VisitUiState::BackAtCoast);
+        EXPECT_TRUE(start_log_t > 0.0 && visit_start_t > start_log_t);
+        EXPECT_TRUE(visit_end_t > visit_start_t + 10.0 && timeout_log_t > visit_end_t);
+        // 非重置拜访复位（reset_no_catch_after=false）绝不能把 try_unstuck_recovery 内部 ~16s 双扣进 no_catch_timer：
+        // 从开局计时起点至无鱼获触发时刻扣除单次复位耗时后的净活跃时长必须紧贴 60s（若双扣将漂移至 >=76s）。
+        const double net_active_s = (timeout_log_t - start_log_t) - (visit_end_t - visit_start_t);
+        EXPECT_TRUE(net_active_s >= 59.0 && net_active_s <= 66.0);
         EXPECT_FALSE(res.ok);
         EXPECT_EQ(res.error_code, std::string("NO_CATCH_TIMEOUT"));
         EXPECT_EQ(res.interrupt_reason, std::string("no_catch_timeout"));
