@@ -1275,6 +1275,360 @@ std::vector<FishDetBox> FishDetectorOnnx::detect_with_ocean_mask(const ImageView
 }
 
 // ============================================================================
+// BeachDetectorAI (15-class full-frame & crop YOLO detector)
+// ============================================================================
+
+const char* beach_class_to_string(int class_id) noexcept {
+    switch (class_id) {
+    case kBeachClassShrimp: return "shrimp";
+    case kBeachClassCrab: return "crab";
+    case kBeachClassHermitCrab: return "hermit_crab";
+    case kBeachClassSeaUrchin: return "sea_urchin";
+    case kBeachClassShell: return "shell";
+    case kBeachClassLangoustine: return "langoustine";
+    case kBeachClassLangoustineFront: return "langoustine_front";
+    case kBeachClassClawedLobster: return "clawed_lobster";
+    case kBeachClassClawedLobsterFront: return "clawed_lobster_front";
+    case kBeachClassClawedLobsterRaised: return "clawed_lobster_raised";
+    case kBeachClassSpinyLobster: return "spiny_lobster";
+    case kBeachClassUnknown: return "unknown";
+    case kBeachClassOther: return "other";
+    case kBeachClassFishShadow: return "fish_shadow";
+    case kBeachClassReefRock: return "reef_rock";
+    default: return "unknown";
+    }
+}
+
+BeachDetectorAI::BeachDetectorAI(int default_input_w, int default_input_h) noexcept
+    : default_input_w_(std::max(32, default_input_w)),
+      default_input_h_(std::max(32, default_input_h)),
+      input_w_(std::max(32, default_input_w)),
+      input_h_(std::max(32, default_input_h)) {}
+
+bool BeachDetectorAI::load(const std::filesystem::path& model_path,
+                           int intra_threads,
+                           std::string* err_out) {
+    input_w_ = default_input_w_;
+    input_h_ = default_input_h_;
+    if (!session_.load(model_path, intra_threads, err_out)) {
+        return false;
+    }
+    // 运行时从 ORT 模型输入签名动态读取 H/W（兼容 [1,3,544,960] 与 [1,3,384,384]）。
+    const std::vector<int64_t> shape = session_.input_shape(0);
+    if (shape.size() == 4u && shape[2] > 0 && shape[3] > 0) {
+        input_h_ = static_cast<int>(shape[2]);
+        input_w_ = static_cast<int>(shape[3]);
+    }
+    return true;
+}
+
+void BeachDetectorAI::reset() noexcept {
+    session_.reset();
+    input_w_ = default_input_w_;
+    input_h_ = default_input_h_;
+}
+
+Rect BeachDetectorAI::compute_crop_rect(int frame_w,
+                                        int frame_h,
+                                        Point center_xy,
+                                        int crop_size) noexcept {
+    if (frame_w <= 0 || frame_h <= 0) {
+        return {};
+    }
+    const int min_dim = std::min(frame_w, frame_h);
+    const int lo = std::min(128, min_dim);
+    const int side = std::clamp(crop_size, lo, min_dim);
+    const int cx0 = std::clamp(center_xy.x - side / 2, 0, std::max(0, frame_w - side));
+    const int cy0 = std::clamp(center_xy.y - side / 2, 0, std::max(0, frame_h - side));
+    return Rect{cx0, cy0, side, side};
+}
+
+std::vector<float> BeachDetectorAI::letterbox_bgr(const ImageView& bgr_frame,
+                                                  int input_w,
+                                                  int input_h,
+                                                  BeachLetterboxMeta* out_meta,
+                                                  int offset_x,
+                                                  int offset_y,
+                                                  int clip_w,
+                                                  int clip_h) {
+    BeachLetterboxMeta meta{};
+    meta.input_w = input_w;
+    meta.input_h = input_h;
+    if (bgr_frame.empty() || bgr_frame.channels() < 3 || input_w <= 0 || input_h <= 0) {
+        if (out_meta != nullptr) {
+            *out_meta = meta;
+        }
+        return {};
+    }
+
+    const int sw = bgr_frame.width();
+    const int sh = bgr_frame.height();
+    const double scale = std::min(static_cast<double>(input_w) / static_cast<double>(sw),
+                                  static_cast<double>(input_h) / static_cast<double>(sh));
+    const int nw = std::clamp(static_cast<int>(std::lround(static_cast<double>(sw) * scale)), 1, input_w);
+    const int nh = std::clamp(static_cast<int>(std::lround(static_cast<double>(sh) * scale)), 1, input_h);
+    const int pad_x = (input_w - nw) / 2;
+    const int pad_y = (input_h - nh) / 2;
+
+    meta.src_w = sw;
+    meta.src_h = sh;
+    meta.resized_w = nw;
+    meta.resized_h = nh;
+    meta.pad_x = pad_x;
+    meta.pad_y = pad_y;
+    meta.scale = scale;
+    meta.offset_x = offset_x;
+    meta.offset_y = offset_y;
+    meta.clip_w = (clip_w > 0) ? clip_w : (offset_x + sw);
+    meta.clip_h = (clip_h > 0) ? clip_h : (offset_y + sh);
+    if (out_meta != nullptr) {
+        *out_meta = meta;
+    }
+
+    const Image resized = resize(bgr_frame, nw, nh, InterpMode::Bilinear);
+    if (resized.empty()) {
+        return {};
+    }
+
+    const std::size_t plane = static_cast<std::size_t>(input_w) * static_cast<std::size_t>(input_h);
+    std::vector<float> tensor(3u * plane, kLetterboxPadFloat);
+    float* dst_r = tensor.data();
+    float* dst_g = dst_r + plane;
+    float* dst_b = dst_g + plane;
+
+    const int rc = resized.channels();
+    for (int y = 0; y < nh; ++y) {
+        const std::uint8_t* srow = resized.row(y);
+        const std::size_t dst_row = static_cast<std::size_t>(pad_y + y) * static_cast<std::size_t>(input_w) +
+                                    static_cast<std::size_t>(pad_x);
+        for (int x = 0; x < nw; ++x) {
+            const std::uint8_t* sp = srow + static_cast<std::size_t>(x) * static_cast<std::size_t>(rc);
+            const std::size_t idx = dst_row + static_cast<std::size_t>(x);
+            dst_r[idx] = static_cast<float>(sp[2]) * kInv255;
+            dst_g[idx] = static_cast<float>(sp[1]) * kInv255;
+            dst_b[idx] = static_cast<float>(sp[0]) * kInv255;
+        }
+    }
+    return tensor;
+}
+
+std::vector<BeachDetection> BeachDetectorAI::nms_per_class(std::vector<BeachDetection> candidates, float nms_iou) {
+    if (candidates.empty()) {
+        return {};
+    }
+    std::stable_sort(candidates.begin(), candidates.end(), [](const BeachDetection& a, const BeachDetection& b) {
+        if (a.confidence != b.confidence) return a.confidence > b.confidence;
+        if (a.class_id != b.class_id) return a.class_id < b.class_id;
+        if (a.x1 != b.x1) return a.x1 < b.x1;
+        return a.y1 < b.y1;
+    });
+
+    auto det_iou = [](const BeachDetection& a, const BeachDetection& b) noexcept -> double {
+        const double ix0 = std::max(a.x1, b.x1);
+        const double iy0 = std::max(a.y1, b.y1);
+        const double ix1 = std::min(a.x2, b.x2);
+        const double iy1 = std::min(a.y2, b.y2);
+        const double iw = std::max(0.0, ix1 - ix0);
+        const double ih = std::max(0.0, iy1 - iy0);
+        const double inter = iw * ih;
+        const double denom = a.width() * a.height() + b.width() * b.height() - inter;
+        return (denom > 1e-12) ? (inter / denom) : 0.0;
+    };
+
+    std::vector<BeachDetection> kept;
+    kept.reserve(candidates.size());
+    std::vector<std::uint8_t> suppressed(candidates.size(), 0);
+    const double iou_thr = static_cast<double>(nms_iou);
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        if (suppressed[i] != 0) continue;
+        kept.push_back(candidates[i]);
+        for (std::size_t j = i + 1; j < candidates.size(); ++j) {
+            if (suppressed[j] != 0 || candidates[i].class_id != candidates[j].class_id) continue;
+            if (det_iou(candidates[i], candidates[j]) > iou_thr) {
+                suppressed[j] = 1;
+            }
+        }
+    }
+    return kept;
+}
+
+std::vector<BeachDetection> BeachDetectorAI::decode_yolo15(const float* raw_output,
+                                                           const std::vector<int64_t>& out_shape,
+                                                           const BeachLetterboxMeta& meta,
+                                                           float conf,
+                                                           float nms_iou) {
+    if (raw_output == nullptr || meta.scale <= 0.0 || meta.src_w <= 0 || meta.src_h <= 0) {
+        return {};
+    }
+    int64_t d0 = 0;
+    int64_t d1 = 0;
+    if (out_shape.size() == 3u && out_shape[0] == 1) {
+        d0 = out_shape[1];
+        d1 = out_shape[2];
+    } else if (out_shape.size() == 2u) {
+        d0 = out_shape[0];
+        d1 = out_shape[1];
+    } else {
+        return {};
+    }
+    if (d0 <= 0 || d1 <= 0) {
+        return {};
+    }
+
+    // 标准输出为 [1, 19, N] (channels_first=true)，同时兼容微型单测张量 [1, N, 19]。
+    constexpr int64_t kExpectedAttrs = 4 + kNumClasses;
+    bool channels_first = true;
+    if (d0 == kExpectedAttrs && d1 != kExpectedAttrs) {
+        channels_first = true;
+    } else if (d1 == kExpectedAttrs && d0 != kExpectedAttrs) {
+        channels_first = false;
+    } else {
+        channels_first = (d0 <= d1);
+    }
+
+    const std::size_t num_attrs = static_cast<std::size_t>(channels_first ? d0 : d1);
+    const std::size_t num_anchors = static_cast<std::size_t>(channels_first ? d1 : d0);
+    if (num_attrs < 5u || num_anchors == 0u) {
+        return {};
+    }
+    const std::size_t num_classes = std::min(static_cast<std::size_t>(kNumClasses), num_attrs - 4u);
+
+    auto at = [&](std::size_t attr, std::size_t anchor) -> float {
+        const std::size_t idx = channels_first ? (attr * num_anchors + anchor) : (anchor * num_attrs + attr);
+        return raw_output[idx];
+    };
+
+    const double inv_scale = 1.0 / meta.scale;
+    const double ox_base = static_cast<double>(meta.offset_x);
+    const double oy_base = static_cast<double>(meta.offset_y);
+    const double clip_x0 = std::max(0.0, ox_base);
+    const double clip_y0 = std::max(0.0, oy_base);
+    const double clip_x1 = static_cast<double>(meta.clip_w > 0 ? meta.clip_w : (meta.offset_x + meta.src_w));
+    const double clip_y1 = static_cast<double>(meta.clip_h > 0 ? meta.clip_h : (meta.offset_y + meta.src_h));
+
+    std::vector<BeachDetection> candidates;
+    for (std::size_t i = 0; i < num_anchors; ++i) {
+        int best_cls = -1;
+        float best_score = -1.0f;
+        for (std::size_t c = 0; c < num_classes; ++c) {
+            const float s = at(4u + c, i);
+            if (std::isfinite(s) && s > best_score) {
+                best_score = s;
+                best_cls = static_cast<int>(c);
+            }
+        }
+        if (best_cls < 0 || best_score < conf) {
+            continue;
+        }
+
+        const double cx = static_cast<double>(at(0, i));
+        const double cy = static_cast<double>(at(1, i));
+        const double bw = static_cast<double>(at(2, i));
+        const double bh = static_cast<double>(at(3, i));
+        if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(bw) || !std::isfinite(bh) ||
+            bw <= 0.0 || bh <= 0.0) {
+            continue;
+        }
+
+        const double ox = ox_base + (cx - static_cast<double>(meta.pad_x)) * inv_scale;
+        const double oy = oy_base + (cy - static_cast<double>(meta.pad_y)) * inv_scale;
+        const double ow = bw * inv_scale;
+        const double oh = bh * inv_scale;
+
+        const double x1 = std::clamp(ox - ow * 0.5, clip_x0, clip_x1);
+        const double y1 = std::clamp(oy - oh * 0.5, clip_y0, clip_y1);
+        const double x2 = std::clamp(ox + ow * 0.5, clip_x0, clip_x1);
+        const double y2 = std::clamp(oy + oh * 0.5, clip_y0, clip_y1);
+        if (x2 <= x1 || y2 <= y1) {
+            continue;
+        }
+
+        BeachDetection det{};
+        det.class_id = best_cls;
+        det.confidence = best_score;
+        det.x1 = x1;
+        det.y1 = y1;
+        det.x2 = x2;
+        det.y2 = y2;
+        det.warning_class_id = is_beach_lobster_warning(best_cls) ? best_cls : -1;
+        candidates.push_back(det);
+    }
+
+    return nms_per_class(std::move(candidates), nms_iou);
+}
+
+std::vector<BeachDetection> BeachDetectorAI::detect(const ImageView& bgr_frame,
+                                                    float conf,
+                                                    float nms_iou) const {
+    if (!ready() || bgr_frame.empty() || bgr_frame.channels() < 3) {
+        return {};
+    }
+    BeachLetterboxMeta meta{};
+    const std::vector<float> input = letterbox_bgr(
+        bgr_frame, input_w_, input_h_, &meta, 0, 0, bgr_frame.width(), bgr_frame.height());
+    if (input.empty()) {
+        return {};
+    }
+
+    const std::vector<int64_t> in_shape = {1, 3, input_h_, input_w_};
+    std::vector<float> out_data;
+    std::vector<int64_t> out_shape;
+    if (!session_.run_float("images", input.data(), in_shape, "output0", out_data, out_shape) || out_data.empty()) {
+        return {};
+    }
+    std::size_t expected = 1u;
+    for (int64_t dim : out_shape) {
+        if (dim <= 0) return {};
+        expected *= static_cast<std::size_t>(dim);
+    }
+    if (out_data.size() < expected) {
+        return {};
+    }
+    return decode_yolo15(out_data.data(), out_shape, meta, conf, nms_iou);
+}
+
+std::vector<BeachDetection> BeachDetectorAI::detect_crop(const ImageView& bgr_frame,
+                                                         Point center_xy,
+                                                         int crop_size,
+                                                         float conf,
+                                                         float nms_iou) const {
+    if (!ready() || bgr_frame.empty() || bgr_frame.channels() < 3) {
+        return {};
+    }
+    const Rect crop_rect = compute_crop_rect(bgr_frame.width(), bgr_frame.height(), center_xy, crop_size);
+    if (crop_rect.empty()) {
+        return {};
+    }
+    const ImageView sub = bgr_frame.subview(crop_rect);
+    if (sub.empty()) {
+        return {};
+    }
+
+    BeachLetterboxMeta meta{};
+    const std::vector<float> input = letterbox_bgr(
+        sub, input_w_, input_h_, &meta, crop_rect.x, crop_rect.y, bgr_frame.width(), bgr_frame.height());
+    if (input.empty()) {
+        return {};
+    }
+
+    const std::vector<int64_t> in_shape = {1, 3, input_h_, input_w_};
+    std::vector<float> out_data;
+    std::vector<int64_t> out_shape;
+    if (!session_.run_float("images", input.data(), in_shape, "output0", out_data, out_shape) || out_data.empty()) {
+        return {};
+    }
+    std::size_t expected = 1u;
+    for (int64_t dim : out_shape) {
+        if (dim <= 0) return {};
+        expected *= static_cast<std::size_t>(dim);
+    }
+    if (out_data.size() < expected) {
+        return {};
+    }
+    return decode_yolo15(out_data.data(), out_shape, meta, conf, nms_iou);
+}
+
+// ============================================================================
 // 模型精度变体解析与 CoastalAiBundle
 // ============================================================================
 
@@ -1538,43 +1892,6 @@ bool load_single_model_with_fallback(ModelT& model,
     return false;
 }
 
-void record_unresolved_engine_status(const ResourceResolver& resolver,
-                                     const char* model_id,
-                                     std::string_view dir,
-                                     const std::vector<std::string_view>& fallback_dirs,
-                                     std::string_view stem,
-                                     std::string_view precision_pref,
-                                     int threads,
-                                     bool enabled,
-                                     CoastalAiModelLoadStatus& out_status,
-                                     std::vector<std::string>* diag_warnings) {
-    out_status = {};
-    out_status.model_id = model_id;
-    out_status.requested = parse_model_precision(precision_pref);
-    out_status.intra_threads = std::max(1, threads);
-    if (!enabled) {
-        return;
-    }
-    const ResolvedModelVariant resolved =
-        resolve_model_variant(resolver, dir, fallback_dirs, stem, precision_pref);
-    out_status.resolved = resolved.resolved;
-    out_status.filename = resolved.filename;
-    out_status.rel_path = resolved.rel_path;
-    out_status.fell_back = resolved.fell_back;
-    out_status.fallback_reason = resolved.fallback_reason;
-    if (resolved.fell_back && diag_warnings != nullptr) {
-        if (resolved.path.empty()) {
-            diag_warnings->push_back(std::string(model_id) + " 选定精度 " +
-                                     model_precision_to_string(out_status.requested) +
-                                     " 不可用(" + resolved.fallback_reason + ")，且无可用默认模型");
-        } else {
-            diag_warnings->push_back(std::string(model_id) + " 选定精度 " +
-                                     model_precision_to_string(out_status.requested) +
-                                     " 不可用(" + resolved.fallback_reason + ")，已回退 " + resolved.filename);
-        }
-    }
-}
-
 } // namespace
 
 ResolvedModelVariant resolve_model_variant(const ResourceResolver& resolver,
@@ -1719,10 +2036,14 @@ bool CoastalAiBundle::load_from_resolver_split(const ResourceResolver& resolver,
             beach_seg, resolver, "beach_seg", "coastal", {"beachcombing"}, "beach_seg", "auto", safe_seg, load_report_.beach_seg, nullptr)) {
         any_loaded = true;
     }
-    record_unresolved_engine_status(
-        resolver, "beachcombing_det", "detect/beachcombing", {"beachcombing"}, "beachcombing_det", "auto", safe_fish, true, load_report_.beachcombing_det, nullptr);
-    record_unresolved_engine_status(
-        resolver, "beachcombing_det_crop", "detect/beachcombing", {"beachcombing"}, "beachcombing_det_crop", "auto", safe_fish, true, load_report_.beachcombing_det_crop, nullptr);
+    if (load_single_model_with_fallback(
+            beach_det, resolver, "beachcombing_det", "detect/beachcombing", {"beachcombing"}, "beachcombing_det", "auto", safe_fish, load_report_.beachcombing_det, nullptr)) {
+        any_loaded = true;
+    }
+    if (load_single_model_with_fallback(
+            beach_crop_det, resolver, "beachcombing_det_crop", "detect/beachcombing", {"beachcombing"}, "beachcombing_det_crop", "auto", safe_fish, load_report_.beachcombing_det_crop, nullptr)) {
+        any_loaded = true;
+    }
     return any_loaded;
 }
 
@@ -1737,6 +2058,8 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
     load_report_ = {};
     load_report_.inference = safe_cfg;
     load_report_.allow_parallel = allow_parallel_;
+    deferred_beach_det_precision_ = opts.beachcombing_det_precision;
+    deferred_beach_crop_precision_ = opts.beachcombing_det_crop_precision;
 
     bool any_loaded = false;
     if (load_single_model_with_fallback(reticle,
@@ -1807,27 +2130,80 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
         load_report_.beach_seg.requested = parse_model_precision(opts.beach_seg_precision);
         load_report_.beach_seg.intra_threads = safe_cfg.effective_budget();
     }
-    record_unresolved_engine_status(resolver,
-                                    "beachcombing_det",
-                                    "detect/beachcombing",
-                                    {"beachcombing"},
-                                    "beachcombing_det",
-                                    opts.beachcombing_det_precision,
-                                    safe_cfg.single_model_threads(),
-                                    opts.load_beachcombing_detectors,
-                                    load_report_.beachcombing_det,
-                                    diag_warnings);
-    record_unresolved_engine_status(resolver,
-                                    "beachcombing_det_crop",
-                                    "detect/beachcombing",
-                                    {"beachcombing"},
-                                    "beachcombing_det_crop",
-                                    opts.beachcombing_det_crop_precision,
-                                    safe_cfg.single_model_threads(),
-                                    opts.load_beachcombing_detectors,
-                                    load_report_.beachcombing_det_crop,
-                                    diag_warnings);
+    if (opts.load_beachcombing_detectors) {
+        if (load_single_model_with_fallback(beach_det,
+                                            resolver,
+                                            "beachcombing_det",
+                                            "detect/beachcombing",
+                                            {"beachcombing"},
+                                            "beachcombing_det",
+                                            opts.beachcombing_det_precision,
+                                            safe_cfg.effective_budget(),
+                                            load_report_.beachcombing_det,
+                                            diag_warnings)) {
+            any_loaded = true;
+        }
+        if (load_single_model_with_fallback(beach_crop_det,
+                                            resolver,
+                                            "beachcombing_det_crop",
+                                            "detect/beachcombing",
+                                            {"beachcombing"},
+                                            "beachcombing_det_crop",
+                                            opts.beachcombing_det_crop_precision,
+                                            safe_cfg.effective_budget(),
+                                            load_report_.beachcombing_det_crop,
+                                            diag_warnings)) {
+            any_loaded = true;
+        }
+    } else {
+        beach_det.reset();
+        beach_crop_det.reset();
+        load_report_.beachcombing_det = {};
+        load_report_.beachcombing_det.model_id = "beachcombing_det";
+        load_report_.beachcombing_det.requested = parse_model_precision(opts.beachcombing_det_precision);
+        load_report_.beachcombing_det.intra_threads = safe_cfg.effective_budget();
+
+        load_report_.beachcombing_det_crop = {};
+        load_report_.beachcombing_det_crop.model_id = "beachcombing_det_crop";
+        load_report_.beachcombing_det_crop.requested = parse_model_precision(opts.beachcombing_det_crop_precision);
+        load_report_.beachcombing_det_crop.intra_threads = safe_cfg.effective_budget();
+    }
     return any_loaded;
+}
+
+bool CoastalAiBundle::ensure_beachcombing_detectors_loaded(const ResourceResolver& resolver,
+                                                           std::vector<std::string>* diag_warnings) {
+    const int threads = std::max(1, load_report_.inference.effective_budget());
+    bool any_ready = beach_det.ready() || beach_crop_det.ready();
+    if (!beach_det.ready()) {
+        if (load_single_model_with_fallback(beach_det,
+                                            resolver,
+                                            "beachcombing_det",
+                                            "detect/beachcombing",
+                                            {"beachcombing"},
+                                            "beachcombing_det",
+                                            deferred_beach_det_precision_,
+                                            threads,
+                                            load_report_.beachcombing_det,
+                                            diag_warnings)) {
+            any_ready = true;
+        }
+    }
+    if (!beach_crop_det.ready()) {
+        if (load_single_model_with_fallback(beach_crop_det,
+                                            resolver,
+                                            "beachcombing_det_crop",
+                                            "detect/beachcombing",
+                                            {"beachcombing"},
+                                            "beachcombing_det_crop",
+                                            deferred_beach_crop_precision_,
+                                            threads,
+                                            load_report_.beachcombing_det_crop,
+                                            diag_warnings)) {
+            any_ready = true;
+        }
+    }
+    return any_ready;
 }
 
 CoastalParallelResult CoastalAiBundle::segment_and_detect_fish_parallel(

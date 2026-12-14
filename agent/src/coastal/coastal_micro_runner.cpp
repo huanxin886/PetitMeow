@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "petit/beach_vision.hpp"
 #include "petit/coastal/coastal_obstacle_avoidance.hpp"
 #include "petit/coastal/mobile_cast_controller.hpp"
 #include "petit/coastal/smooth_turn_servo.hpp"
@@ -697,7 +698,58 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
         ++res.ticks_executed;
         session.touch_heartbeat(now_s);
 
-        // 1. 黄色赶海钳图标检测。
+        // 1. 海岸分割与赶海 15 类检测前置（严守串行与 thermal_infer_stride 节流）：
+        //    赶海模式下若存在 {6, 9} 龙虾/海螯虾警戒姿态，优先停步勿出钳；同时用 class 14 礁岩 4px 擦除 deep_ocean。
+        const int eff_stride = std::clamp(cfg.thermal_infer_stride, 1, 6);
+        const bool allow_onnx_this_tick = cfg.use_onnx && (((res.ticks_executed - 1) % eff_stride) == 0);
+        const bool is_beachcombing_mode = (cfg.mode == CoastalMicroMode::BeachcombingSlice);
+        const CoastalSegmenterAI* seg_ai =
+            (allow_onnx_this_tick && ctx.coastal_ai != nullptr && ctx.coastal_ai->segmenter.ready())
+                ? &ctx.coastal_ai->segmenter
+                : nullptr;
+        const BeachSegmenterAI* beach_seg_ai =
+            (allow_onnx_this_tick && ctx.coastal_ai != nullptr && ctx.coastal_ai->beach_seg.ready())
+                ? &ctx.coastal_ai->beach_seg
+                : nullptr;
+        const BeachDetectorAI* beach_det_ai =
+            (is_beachcombing_mode && allow_onnx_this_tick && ctx.coastal_ai != nullptr &&
+             ctx.coastal_ai->beach_det.ready())
+                ? &ctx.coastal_ai->beach_det
+                : nullptr;
+        const BeachDetectorAI* beach_crop_ai =
+            (is_beachcombing_mode && allow_onnx_this_tick && ctx.coastal_ai != nullptr &&
+             ctx.coastal_ai->beach_crop_det.ready())
+                ? &ctx.coastal_ai->beach_crop_det
+                : nullptr;
+
+        BeachTargetPlan beach_plan{};
+        CoastalSceneSegment cached_beach_scene{};
+        bool has_precomputed_scene = false;
+        if (beach_det_ai != nullptr) {
+            if (seg_ai != nullptr) {
+                cached_beach_scene = segment_coastal_scene(frame.view(), seg_ai, ctx.mapper, /*allow_onnx=*/true,
+                                                           beach_seg_ai, /*force_beach_seg=*/true);
+            } else {
+                cached_beach_scene.ocean = segment_open_ocean(frame.view(), ctx.mapper);
+                cached_beach_scene.ocean.mask_small =
+                    CoastalContourTracker::apply_mobile_hud_mask(cached_beach_scene.ocean.mask_small.view(), ctx.mapper);
+                cached_beach_scene.raw_deep_mask_small = cached_beach_scene.ocean.mask_small.clone();
+                cached_beach_scene.raw_deep_ocean_ratio = cached_beach_scene.ocean.ocean_ratio;
+                cached_beach_scene.pier_mask_small =
+                    segment_wooden_pier(frame.view(), cached_beach_scene.ocean.mask_small.view());
+            }
+            beach_plan = evaluate_beachcombing_frame(frame.view(), cached_beach_scene, beach_det_ai, beach_crop_ai,
+                                                     ctx.mapper);
+            has_precomputed_scene = true;
+            if (beach_plan.has_lobster_warning) {
+                joy.release_camera(TouchReleaseReason::Interact);
+                joy.release_move(TouchReleaseReason::Interact);
+                ctx.clock->sleep_s(cfg.tick_interval_s);
+                continue;
+            }
+        }
+
+        // 1b. 黄色赶海钳图标检测。
         if (cfg.enable_tongs) {
             std::optional<CatchIconHit> tongs_hit;
             if (tongs_det.tongs_ready()) {
@@ -724,21 +776,13 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
             }
         }
 
-        // 2. 海岸海面与木栈桥分割。
-        const int eff_stride = std::clamp(cfg.thermal_infer_stride, 1, 6);
-        const bool allow_onnx_this_tick = cfg.use_onnx && (((res.ticks_executed - 1) % eff_stride) == 0);
-        const CoastalSegmenterAI* seg_ai =
-            (allow_onnx_this_tick && ctx.coastal_ai != nullptr && ctx.coastal_ai->segmenter.ready())
-                ? &ctx.coastal_ai->segmenter
-                : nullptr;
-        const BeachSegmenterAI* beach_seg_ai =
-            (allow_onnx_this_tick && ctx.coastal_ai != nullptr && ctx.coastal_ai->beach_seg.ready())
-                ? &ctx.coastal_ai->beach_seg
-                : nullptr;
-        const bool is_beachcombing_mode = (cfg.mode == CoastalMicroMode::BeachcombingSlice);
+        // 2. 海岸海面与木栈桥分割（若赶海检测分支已前算则零重复推理直接复用）。
         OceanSegmentResult ocean_seg;
         Image pier_small;
-        if (seg_ai != nullptr) {
+        if (has_precomputed_scene) {
+            ocean_seg = cached_beach_scene.ocean;
+            pier_small = cached_beach_scene.pier_mask_small;
+        } else if (seg_ai != nullptr) {
             const CoastalSceneSegment cs =
                 segment_coastal_scene(frame.view(), seg_ai, ctx.mapper, /*allow_onnx=*/true,
                                       beach_seg_ai, /*force_beach_seg=*/is_beachcombing_mode);

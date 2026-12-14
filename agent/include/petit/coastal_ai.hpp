@@ -346,6 +346,129 @@ private:
     OrtSession session_;
 };
 
+// ---- 3b. 赶海 15 类 YOLOv8 检测器（beachcombing_det.onnx [1,3,544,960] & beachcombing_det_crop.onnx [1,3,384,384]） ----
+// 输出 [1, 19, N] (4 box + 15 cls)，输入尺寸在 load() 时由 ORT 会话动态读取，共用 letterbox(114) + RGB/255 + YOLO15 解码。
+
+inline constexpr int kBeachClassShrimp = 0;               // 虾 / shrimp
+inline constexpr int kBeachClassCrab = 1;                 // 蟹 / crab
+inline constexpr int kBeachClassHermitCrab = 2;           // 寄居蟹 / hermit_crab
+inline constexpr int kBeachClassSeaUrchin = 3;            // 海胆 / sea_urchin
+inline constexpr int kBeachClassShell = 4;                // 贝壳 / shell
+inline constexpr int kBeachClassLangoustine = 5;          // 海螯虾 / langoustine
+inline constexpr int kBeachClassLangoustineFront = 6;     // 海螯虾正面 / langoustine_front (LOBSTER_WARNINGS)
+inline constexpr int kBeachClassClawedLobster = 7;        // 螯龙虾 / clawed_lobster
+inline constexpr int kBeachClassClawedLobsterFront = 8;   // 螯龙虾正面 / clawed_lobster_front
+inline constexpr int kBeachClassClawedLobsterRaised = 9;  // 螯龙虾举钳 / clawed_lobster_raised (LOBSTER_WARNINGS)
+inline constexpr int kBeachClassSpinyLobster = 10;        // 龙虾 / spiny_lobster (Ignored)
+inline constexpr int kBeachClassUnknown = 11;             // 未知 / unknown (Ignored)
+inline constexpr int kBeachClassOther = 12;               // 其他 / other (Ignored)
+inline constexpr int kBeachClassFishShadow = 13;          // 鱼影 / fish_shadow (Non-beachcombing)
+inline constexpr int kBeachClassReefRock = 14;            // 礁岩 / reef_rock (擦除 deep_ocean 4px)
+inline constexpr int kBeachDetectorNumClasses = 15;
+
+const char* beach_class_to_string(int class_id) noexcept;
+inline bool is_beach_small_seafood(int class_id) noexcept { return class_id >= 0 && class_id <= 4; }
+inline bool is_beach_fleeing_small(int class_id) noexcept { return class_id >= 0 && class_id <= 2; }
+inline bool is_beach_langoustine(int class_id) noexcept { return class_id == 5 || class_id == 6; }
+inline bool is_beach_clawed_lobster(int class_id) noexcept { return class_id >= 7 && class_id <= 9; }
+inline bool is_beach_lobster_warning(int class_id) noexcept { return class_id == 6 || class_id == 9; }
+inline bool is_beach_ignored_class(int class_id) noexcept { return class_id >= 10 && class_id <= 13; }
+
+struct BeachDetection {
+    int class_id = -1;
+    float confidence = 0.0f;
+    double x1 = 0.0;
+    double y1 = 0.0;
+    double x2 = 0.0;
+    double y2 = 0.0;
+    int warning_class_id = -1;
+
+    double cx() const noexcept { return 0.5 * (x1 + x2); }
+    double cy() const noexcept { return 0.5 * (y1 + y2); }
+    double width() const noexcept { return (x2 > x1) ? (x2 - x1) : 0.0; }
+    double height() const noexcept { return (y2 > y1) ? (y2 - y1) : 0.0; }
+    bool has_warning() const noexcept {
+        return is_beach_lobster_warning(warning_class_id) || is_beach_lobster_warning(class_id);
+    }
+};
+
+struct BeachLetterboxMeta {
+    int input_w = 960;
+    int input_h = 544;
+    int resized_w = 0;
+    int resized_h = 0;
+    int pad_x = 0;
+    int pad_y = 0;
+    double scale = 1.0;
+    int src_w = 0;
+    int src_h = 0;
+    int offset_x = 0; // detect_crop 左上角 cx0，解码坐标回加
+    int offset_y = 0; // detect_crop 左上角 cy0
+    int clip_w = 0;   // 原图全尺寸宽（<=0 时默认 offset_x + src_w）
+    int clip_h = 0;   // 原图全尺寸高（<=0 时默认 offset_y + src_h）
+};
+
+class BeachDetectorAI {
+public:
+    static constexpr int kDefaultFullW = 960;
+    static constexpr int kDefaultFullH = 544;
+    static constexpr int kDefaultCropInputW = 384;
+    static constexpr int kDefaultCropInputH = 384;
+    static constexpr int kDefaultCropSize = 512;
+    static constexpr int kNumClasses = kBeachDetectorNumClasses;
+    static constexpr float kDefaultConf = 0.25f;
+    static constexpr float kDefaultNmsIou = 0.45f;
+
+    explicit BeachDetectorAI(int default_input_w = kDefaultFullW,
+                             int default_input_h = kDefaultFullH) noexcept;
+
+    bool load(const std::filesystem::path& model_path,
+              int intra_threads = 1,
+              std::string* err_out = nullptr);
+    void reset() noexcept;
+    bool ready() const noexcept { return session_.loaded(); }
+    int intra_threads() const noexcept { return session_.intra_threads(); }
+    int input_width() const noexcept { return input_w_; }
+    int input_height() const noexcept { return input_h_; }
+
+    std::vector<BeachDetection> detect(const ImageView& bgr_frame,
+                                       float conf = kDefaultConf,
+                                       float nms_iou = kDefaultNmsIou) const;
+
+    // Tracking-by-Crop 局部复核：围绕 center_xy 裁切 side=clamp(crop_size, 128, min(w,h)) 方形窗口推理，坐标回加 (cx0, cy0)。
+    std::vector<BeachDetection> detect_crop(const ImageView& bgr_frame,
+                                            Point center_xy,
+                                            int crop_size = kDefaultCropSize,
+                                            float conf = kDefaultConf,
+                                            float nms_iou = kDefaultNmsIou) const;
+
+    static Rect compute_crop_rect(int frame_w,
+                                  int frame_h,
+                                  Point center_xy,
+                                  int crop_size = kDefaultCropSize) noexcept;
+    static std::vector<float> letterbox_bgr(const ImageView& bgr_frame,
+                                            int input_w,
+                                            int input_h,
+                                            BeachLetterboxMeta* out_meta = nullptr,
+                                            int offset_x = 0,
+                                            int offset_y = 0,
+                                            int clip_w = 0,
+                                            int clip_h = 0);
+    static std::vector<BeachDetection> decode_yolo15(const float* raw_output,
+                                                     const std::vector<int64_t>& out_shape,
+                                                     const BeachLetterboxMeta& meta,
+                                                     float conf = kDefaultConf,
+                                                     float nms_iou = kDefaultNmsIou);
+    static std::vector<BeachDetection> nms_per_class(std::vector<BeachDetection> candidates, float nms_iou);
+
+private:
+    OrtSession session_;
+    int default_input_w_ = kDefaultFullW;
+    int default_input_h_ = kDefaultFullH;
+    int input_w_ = kDefaultFullW;
+    int input_h_ = kDefaultFullH;
+};
+
 // ---- 4. 模型精度变体解析、受控预算加载与自适应并发/串行推理辅助（单模型独立加载，缺失时优雅回退纯视觉） ----
 
 struct ResolvedModelVariant {
@@ -454,6 +577,8 @@ struct CoastalAiBundle {
     FishDetectorOnnx fish;
     InlandSegmenterAI inland_seg;
     BeachSegmenterAI beach_seg;
+    BeachDetectorAI beach_det{BeachDetectorAI::kDefaultFullW, BeachDetectorAI::kDefaultFullH};
+    BeachDetectorAI beach_crop_det{BeachDetectorAI::kDefaultCropInputW, BeachDetectorAI::kDefaultCropInputH};
 
     bool load_from_resolver(const ResourceResolver& resolver, int intra_threads = 2);
     // 专模专用核数绑定加载（显式分核接口，保留向后兼容）。
@@ -465,6 +590,9 @@ struct CoastalAiBundle {
     bool load_from_resolver_with_options(const ResourceResolver& resolver,
                                          const CoastalAiLoadOptions& opts,
                                          std::vector<std::string>* diag_warnings = nullptr);
+    // 按需懒加载赶海双检测器（load_beachcombing_detectors=false 初始化后首次进入赶海时调用，严守同一 effective_budget）。
+    bool ensure_beachcombing_detectors_loaded(const ResourceResolver& resolver,
+                                              std::vector<std::string>* diag_warnings = nullptr);
 
     bool allow_parallel() const noexcept { return allow_parallel_; }
     const CoastalAiLoadReport& load_report() const noexcept { return load_report_; }
@@ -480,6 +608,8 @@ struct CoastalAiBundle {
 private:
     bool allow_parallel_ = true;
     CoastalAiLoadReport load_report_{};
+    std::string deferred_beach_det_precision_ = "auto";
+    std::string deferred_beach_crop_precision_ = "auto";
 };
 
 } // namespace petit

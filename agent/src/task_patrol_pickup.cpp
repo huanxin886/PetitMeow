@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "petit/beach_vision.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
@@ -567,9 +568,18 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 (ctx.coastal_ai && ctx.coastal_ai->segmenter.ready()) ? &ctx.coastal_ai->segmenter : nullptr;
             const BeachSegmenterAI* beach_seg_ai =
                 (ctx.coastal_ai && ctx.coastal_ai->beach_seg.ready()) ? &ctx.coastal_ai->beach_seg : nullptr;
-            const CoastalSceneSegment scene =
+            const BeachDetectorAI* beach_det_ai =
+                (ctx.coastal_ai && ctx.coastal_ai->beach_det.ready()) ? &ctx.coastal_ai->beach_det : nullptr;
+            const BeachDetectorAI* beach_crop_ai =
+                (ctx.coastal_ai && ctx.coastal_ai->beach_crop_det.ready()) ? &ctx.coastal_ai->beach_crop_det : nullptr;
+            CoastalSceneSegment scene =
                 segment_coastal_scene(fv, seg_ai, ctx.mapper, /*allow_onnx=*/true, beach_seg_ai,
                                       /*force_beach_seg=*/true);
+            BeachTargetPlan beach_plan{};
+            if (beach_det_ai != nullptr) {
+                // 严守串行：15 类全图检测 + class 14 礁岩 4px 从 deep_ocean 擦除 + 远距螯龙虾 512x512 复核 + {6,9} 预警提取。
+                beach_plan = evaluate_beachcombing_frame(fv, scene, beach_det_ai, beach_crop_ai, ctx.mapper);
+            }
             const OceanSegmentResult& ocean = scene.ocean;
             // 首帧若位于内陆（无明显海面）且开启 auto_nav_to_coast，则先自动寻路到海边（不丢弃已在海边的首帧）。
             if (!startup_coast_checked) {
@@ -722,6 +732,21 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 }
             }
 
+            // 1.8 螯龙虾/海螯虾警戒姿态 {6, 9} 停步等待解除，严禁抢先出钳吓跑高价值目标。
+            if (!out_of_zone && beach_plan.used_onnx_detector && beach_plan.has_lobster_warning &&
+                beach_plan.active_warning.has_value()) {
+                stick.release_move();
+                if (now - last_sal_log_t >= 2.0) {
+                    last_sal_log_t = now;
+                    detail::emit_info(
+                        ctx, std::string("检测到警戒姿态 ") +
+                                 beach_class_to_string(beach_plan.active_warning->warning_class_id) +
+                                 "，停步等待解除再出钳");
+                }
+                ctx.clock->sleep_s(0.15);
+                continue;
+            }
+
             // 2. 钳子赶海黄标检测（冷却 0.75s；手机端需停步并长按主动作钮 0.42s 后松手挥夹）。
             if (!out_of_zone && cfg.enable_tongs && ctx.vision && ctx.vision->yellow_catch.has_tongs_template() &&
                 (now - last_tongs_t) >= 0.75) {
@@ -863,30 +888,58 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     (now - last_sal_t) >= 0.35) {
                     last_sal_t = now;
                     const double s = std::max(0.25, ctx.mapper->scale());
-                    const auto cands = detect_beach_collectibles(fv, ocean.mask_small.view());
-                    for (const auto& cand : cands) {
-                        if (cand.saliency < 28.0 || cand.area_px_720 < 80 || cand.area_px_720 > 8500) {
-                            continue;
+                    if (beach_plan.used_onnx_detector) {
+                        for (const auto& det : beach_plan.targets) {
+                            if (det.has_warning()) continue;
+                            const double cx_720 = det.cx() * (1280.0 / std::max(1, fv.width()));
+                            if (coast.ahead_edge_x_720.has_value()) {
+                                if (side == OceanSide::Left && cx_720 < *coast.ahead_edge_x_720 + 60.0) continue;
+                                if (side == OceanSide::Right && cx_720 > *coast.ahead_edge_x_720 - 60.0) continue;
+                            }
+                            const double cand_dx = std::clamp(
+                                (det.cx() - fv.width() * 0.5) / s * 0.22, -75.0, 75.0);
+                            steer_dx = (std::abs(steer_dx) > 1.0)
+                                           ? std::clamp(0.55 * steer_dx + 0.45 * cand_dx, -120.0, 120.0)
+                                           : cand_dx;
+                            if (now - last_sal_log_t >= 4.0) {
+                                last_sal_log_t = now;
+                                detail::emit_info(
+                                    ctx, std::string("发现 15 类赶海目标 ") +
+                                             beach_class_to_string(det.class_id) + " (" +
+                                             std::to_string(static_cast<int>(std::lround(det.cx()))) + "," +
+                                             std::to_string(static_cast<int>(std::lround(det.cy()))) +
+                                             ")，conf=" + std::to_string(static_cast<int>(std::lround(det.confidence * 100.0f))) +
+                                             "%，温和偏航趋近");
+                            }
+                            break;
                         }
-                        const double cx_720 = static_cast<double>(cand.center.x) * (1280.0 / std::max(1, fv.width()));
-                        // 仅趋近位于水线内陆侧 >= 60px 的目标，绝不干扰水线护栏。
-                        if (coast.ahead_edge_x_720.has_value()) {
-                            if (side == OceanSide::Left && cx_720 < *coast.ahead_edge_x_720 + 60.0) continue;
-                            if (side == OceanSide::Right && cx_720 > *coast.ahead_edge_x_720 - 60.0) continue;
+                    } else {
+                        // 无赶海检测器时 100% 无缝回退现有 LAB 显著度 detect_beach_collectibles。
+                        const auto cands = detect_beach_collectibles(fv, ocean.mask_small.view());
+                        for (const auto& cand : cands) {
+                            if (cand.saliency < 28.0 || cand.area_px_720 < 80 || cand.area_px_720 > 8500) {
+                                continue;
+                            }
+                            const double cx_720 = static_cast<double>(cand.center.x) * (1280.0 / std::max(1, fv.width()));
+                            // 仅趋近位于水线内陆侧 >= 60px 的目标，绝不干扰水线护栏。
+                            if (coast.ahead_edge_x_720.has_value()) {
+                                if (side == OceanSide::Left && cx_720 < *coast.ahead_edge_x_720 + 60.0) continue;
+                                if (side == OceanSide::Right && cx_720 > *coast.ahead_edge_x_720 - 60.0) continue;
+                            }
+                            const double cand_dx = std::clamp(
+                                (cand.center.x - fv.width() * 0.5) / s * 0.22, -75.0, 75.0);
+                            steer_dx = (std::abs(steer_dx) > 1.0)
+                                           ? std::clamp(0.55 * steer_dx + 0.45 * cand_dx, -120.0, 120.0)
+                                           : cand_dx;
+                            if (now - last_sal_log_t >= 4.0) {
+                                last_sal_log_t = now;
+                                detail::emit_info(ctx, "发现高置信沙滩目标 (" + std::to_string(cand.center.x) + "," +
+                                                           std::to_string(cand.center.y) + ")，显著度=" +
+                                                           std::to_string(static_cast<int>(std::lround(cand.saliency))) +
+                                                           "，温和偏航趋近");
+                            }
+                            break;
                         }
-                        const double cand_dx = std::clamp(
-                            (cand.center.x - fv.width() * 0.5) / s * 0.22, -75.0, 75.0);
-                        steer_dx = (std::abs(steer_dx) > 1.0)
-                                       ? std::clamp(0.55 * steer_dx + 0.45 * cand_dx, -120.0, 120.0)
-                                       : cand_dx;
-                        if (now - last_sal_log_t >= 4.0) {
-                            last_sal_log_t = now;
-                            detail::emit_info(ctx, "发现高置信沙滩目标 (" + std::to_string(cand.center.x) + "," +
-                                                       std::to_string(cand.center.y) + ")，显著度=" +
-                                                       std::to_string(static_cast<int>(std::lround(cand.saliency))) +
-                                                       "，温和偏航趋近");
-                        }
-                        break;
                     }
                 }
                 if (std::abs(steer_dx) >= 8.0) {

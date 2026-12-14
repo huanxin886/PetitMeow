@@ -684,8 +684,8 @@ JsonValue build_coastal_ai_status_json(const CoastalAiBundle& bundle) {
     const auto& rep = bundle.load_report();
     status.set("inland_seg", bundle.inland_seg.ready());
     status.set("beach_seg", bundle.beach_seg.ready());
-    status.set("beachcombing_det", rep.beachcombing_det.ready);
-    status.set("beachcombing_det_crop", rep.beachcombing_det_crop.ready);
+    status.set("beachcombing_det", bundle.beach_det.ready());
+    status.set("beachcombing_det_crop", bundle.beach_crop_det.ready());
     status.set("real_cpu_cores", rep.inference.real_cpu_cores);
     status.set("hard_cap_threads", rep.inference.hard_cap_threads);
     status.set("effective_budget_threads", rep.inference.effective_budget());
@@ -710,8 +710,8 @@ JsonValue build_coastal_ai_status_json(const CoastalAiBundle& bundle) {
     models.set("fish_det", make_model_status(rep.fish_det, bundle.fish.ready()));
     models.set("inland_seg", make_model_status(rep.inland_seg, bundle.inland_seg.ready()));
     models.set("beach_seg", make_model_status(rep.beach_seg, bundle.beach_seg.ready()));
-    models.set("beachcombing_det", make_model_status(rep.beachcombing_det, rep.beachcombing_det.ready));
-    models.set("beachcombing_det_crop", make_model_status(rep.beachcombing_det_crop, rep.beachcombing_det_crop.ready));
+    models.set("beachcombing_det", make_model_status(rep.beachcombing_det, bundle.beach_det.ready()));
+    models.set("beachcombing_det_crop", make_model_status(rep.beachcombing_det_crop, bundle.beach_crop_det.ready()));
     status.set("models", std::move(models));
     return status;
 }

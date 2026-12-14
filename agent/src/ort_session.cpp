@@ -99,6 +99,7 @@ private:
 using SessionOptionsGuard = OrtHandleGuard<::OrtSessionOptions, &::OrtApi::ReleaseSessionOptions>;
 using SessionGuard = OrtHandleGuard<::OrtSession, &::OrtApi::ReleaseSession>;
 using ValueGuard = OrtHandleGuard<::OrtValue, &::OrtApi::ReleaseValue>;
+using TypeInfoGuard = OrtHandleGuard<::OrtTypeInfo, &::OrtApi::ReleaseTypeInfo>;
 using TensorInfoGuard = OrtHandleGuard<::OrtTensorTypeAndShapeInfo, &::OrtApi::ReleaseTensorTypeAndShapeInfo>;
 
 #ifdef _WIN32
@@ -453,6 +454,37 @@ bool OrtSession::using_xnnpack() const noexcept {
 int OrtSession::intra_threads() const noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     return (impl_ && impl_->session != nullptr) ? impl_->intra_threads : 0;
+}
+
+std::vector<int64_t> OrtSession::input_shape(std::size_t index) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!impl_ || impl_->session == nullptr || impl_->api == nullptr) {
+        return {};
+    }
+    const ::OrtApi* api = impl_->api;
+    if (api->SessionGetInputTypeInfo == nullptr || api->CastTypeInfoToTensorInfo == nullptr ||
+        api->GetDimensionsCount == nullptr || api->GetDimensions == nullptr) {
+        return {};
+    }
+    TypeInfoGuard type_info(api);
+    if (!consume_status(api, api->SessionGetInputTypeInfo(impl_->session, index, type_info.out_ptr()), nullptr) ||
+        type_info.get() == nullptr) {
+        return {};
+    }
+    const ::OrtTensorTypeAndShapeInfo* tensor_info = nullptr;
+    if (!consume_status(api, api->CastTypeInfoToTensorInfo(type_info.get(), &tensor_info), nullptr) ||
+        tensor_info == nullptr) {
+        return {};
+    }
+    std::size_t dim_count = 0;
+    if (!consume_status(api, api->GetDimensionsCount(tensor_info, &dim_count), nullptr) || dim_count == 0u) {
+        return {};
+    }
+    std::vector<int64_t> dims(dim_count, -1);
+    if (!consume_status(api, api->GetDimensions(tensor_info, dims.data(), dim_count), nullptr)) {
+        return {};
+    }
+    return dims;
 }
 
 bool OrtSession::load(const std::filesystem::path& model_path,

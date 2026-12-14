@@ -1,0 +1,102 @@
+#pragma once
+
+#include <optional>
+#include <vector>
+
+#include "petit/coastal_ai.hpp"
+#include "petit/coord_mapper.hpp"
+#include "petit/image.hpp"
+#include "petit/water_vision.hpp"
+
+namespace petit {
+
+// 赶海 15 类分层置信度门限与远距裁窗复核配置（严格对齐规格书表 3.1）。
+struct BeachFilterOptions {
+    float base_conf = BeachDetectorAI::kDefaultConf; // 默认 0.25
+    bool rechase = false;                            // 0..3 小海鲜重追阶段降至 >= max(0.38, base)
+    bool observe_mode = false;                       // 6 海螯虾正面 observe 校验提升至 >= max(0.35, base)
+    float small_water_conf = 0.45f;                  // 0..3 水域内门槛
+    float small_dry_sand_conf = 0.72f;               // 0..3 干沙滩门槛
+    float small_rechase_conf = 0.38f;                // 0..3 重追门槛
+    float shell_dry_sand_conf = 0.75f;               // 4 贝壳干沙滩门槛（防装饰假贝壳）
+    float langoustine_observe_conf = 0.35f;          // 6 海螯虾正面 observe 门槛
+    float lobster_crop_verified_conf = 0.40f;        // 7..9 远距螯龙虾 crop_det 复核门槛 max(full, crop) >= 0.40
+    float reef_rock_conf = 0.45f;                    // 14 礁岩门槛
+    int reef_erase_pad_px = 4;                       // 14 礁岩从 deep_ocean 掩膜外扩 4px 擦除
+    double remote_lobster_dist_px_720 = 180.0;       // 距角色 > 180px@720p 或框宽 < 64px@720p 视为远距螯龙虾
+    double remote_lobster_max_box_w_720 = 64.0;
+    int crop_verify_size = BeachDetectorAI::kDefaultCropSize; // 512x512
+    bool force_crop_verify = false;
+};
+
+enum class BeachTargetTier {
+    None = 0,
+    SmallSeafood = 1,  // 0..4
+    Langoustine = 2,   // 5..6
+    ClawedLobster = 3, // 7..9
+};
+
+BeachTargetTier beach_target_tier(int class_id) noexcept;
+
+struct BeachTargetPlan {
+    bool used_onnx_detector = false;
+    std::vector<BeachDetection> targets;        // 已过滤、远距复核并按优先级排序的可赶海目标
+    std::vector<BeachDetection> reef_rocks;     // 已触发擦除的 class 14 礁岩列表
+    int reef_rocks_erased = 0;
+    bool has_lobster_warning = false;           // 存在 {6, 9} 警戒姿态龙虾/海螯虾（须停步等待解除再出钳）
+    std::optional<BeachDetection> active_warning;
+    std::vector<BeachCollectible> lab_fallback; // 当赶海检测器未就绪时 100% 无缝回退现有 LAB 显著度候选
+};
+
+// 将 class 14 (reef_rock, >= min_conf 且位于海/浅滩近邻) 映射至深海掩膜并外扩 pad_px (默认 4px) 擦除，
+// 防止蓝色大礁石被误标为深海阻断通行。返回实际参与擦除的礁岩框数量。
+int erase_reef_rocks_from_deep_ocean(const std::vector<BeachDetection>& raw_dets,
+                                     int frame_w,
+                                     int frame_h,
+                                     Image& deep_ocean_mask_small,
+                                     const ImageView& shoal_mask_small = {},
+                                     float min_conf = 0.45f,
+                                     int pad_px = 4,
+                                     bool require_near_water = true,
+                                     std::vector<BeachDetection>* out_used_reefs = nullptr);
+
+// 对 CoastalSceneSegment 的 raw_deep_mask_small 与 ocean.mask_small 同步执行 class 14 礁岩 4px 擦除并重算海面占比。
+int apply_reef_rock_erasure_to_scene(const std::vector<BeachDetection>& raw_dets,
+                                     int frame_w,
+                                     int frame_h,
+                                     CoastalSceneSegment& scene,
+                                     const CoordMapper* mapper = nullptr,
+                                     float min_conf = 0.45f,
+                                     int pad_px = 4,
+                                     std::vector<BeachDetection>* out_used_reefs = nullptr);
+
+// 纯 CPU 远距螯龙虾 (7..9) 裁窗二次复核：取 max(full, crop) >= min_verified_conf (默认 0.40)，
+// 并继承/传播举钳预警 class 9（拒绝低分假阳性）。
+std::optional<BeachDetection> verify_clawed_lobster_with_crop_detections(
+    const BeachDetection& full_det,
+    const std::vector<BeachDetection>& crop_dets,
+    double frame_s = 1.0,
+    float min_verified_conf = 0.40f);
+
+// 执行 15 类分层门槛、干沙滩抑制、远距螯龙虾裁窗复核、{6,9} 预警提取与优先级排序。
+BeachTargetPlan filter_and_rank_beach_detections(const std::vector<BeachDetection>& raw_dets,
+                                                 int frame_w,
+                                                 int frame_h,
+                                                 const ImageView& ocean_mask_small = {},
+                                                 const ImageView& shoal_mask_small = {},
+                                                 const ImageView& sand_mask_small = {},
+                                                 const BeachFilterOptions& opts = {},
+                                                 const ImageView& bgr_frame_for_crop = {},
+                                                 const BeachDetectorAI* crop_det = nullptr);
+
+// 赶海单帧完整入口：
+// - 若 full_det 就绪：执行 15 类全图检测 -> class 14 礁岩 4px 擦除深海掩膜 -> 分层门控与远距 crop_det 复核；
+// - 若 full_det 未就绪：100% 无缝回退现有 LAB detect_beach_collectibles。
+BeachTargetPlan evaluate_beachcombing_frame(const ImageView& frame_bgr,
+                                            CoastalSceneSegment& scene,
+                                            const BeachDetectorAI* full_det,
+                                            const BeachDetectorAI* crop_det = nullptr,
+                                            const CoordMapper* mapper = nullptr,
+                                            const BeachFilterOptions& opts = {});
+
+} // namespace petit
