@@ -6,6 +6,7 @@
 
 #include "../task_internal.hpp"
 #include "petit/axe_probe.hpp"
+#include "petit/coastal_ai.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/task_nav_actions.hpp"
@@ -36,8 +37,21 @@ public:
     }
 
     bool run() {
-        detail::emit_info(
-            ctx, "白线砍树：从路线起点向前，靠原始沙土站点停步。不开地图，不写旧岛屿进度。");
+        const bool want_ai_line = (cfg.line_detector == "ai");
+        inland_ai = (want_ai_line && ctx.coastal_ai != nullptr && ctx.coastal_ai->inland_seg.ready())
+                        ? &ctx.coastal_ai->inland_seg
+                        : nullptr;
+        if (want_ai_line && inland_ai != nullptr) {
+            detail::emit_info(
+                ctx, "白线砍树（AI 白线模式）：复用 4 类 inland_seg 识别白线与耕土，靠原始沙土站点停步。不开地图，不写旧岛屿进度。");
+        } else {
+            if (want_ai_line) {
+                detail::emit_warn(
+                    ctx, "白线砍树：已选 AI 白线但 inland_seg 模型未就绪，自动回退传统 CV 白线检测。");
+            }
+            detail::emit_info(
+                ctx, "白线砍树：从路线起点向前，靠原始沙土站点停步。不开地图，不写旧岛屿进度。");
+        }
         Image previous;
         int unchanged = 0;
         int low_texture_steps = 0;
@@ -204,6 +218,25 @@ private:
         const int minute = cfg.now_epoch_sec_override > 0
                                ? static_cast<int>(((cfg.now_epoch_sec_override / 60 + 480) % 1440 + 1440) % 1440)
                                : -1;
+        if (inland_ai != nullptr) {
+            if (auto seg = inland_ai->segment(frame, frame.width(), frame.height());
+                seg.has_value() && !seg->white_line_mask.empty()) {
+                return observe_route(frame,
+                                     *ctx.mapper,
+                                     heading,
+                                     "white_line",
+                                     {},
+                                     minute,
+                                     cfg.sunrise,
+                                     cfg.sunset,
+                                     true,
+                                     returning,
+                                     seg->white_line_mask.view(),
+                                     seg->water_mask_small.view(),
+                                     seg->soil_mask.view(),
+                                     /*prefer_neural_white_line=*/true);
+            }
+        }
         return observe_route(frame,
                              *ctx.mapper,
                              heading,
@@ -367,6 +400,7 @@ private:
     double station_deadline;
     double heading = -kPi / 2.0;
     int done = 0;
+    const InlandSegmenterAI* inland_ai = nullptr;
 };
 
 } // namespace
@@ -386,6 +420,10 @@ bool run_auto_woodcutting(TaskContext& ctx, const Config& cfg) {
     }
     if (cfg.species_mode != "all" && cfg.species_mode != "shake_then_chop") {
         detail::emit_err(ctx, "白线不区分树种，不会把仅摇果或限定树种改为全部砍伐。请检查旧计划。");
+        return false;
+    }
+    if (cfg.line_detector != "cv" && cfg.line_detector != "ai") {
+        detail::emit_err(ctx, "白线砍树白线检测后端无效（仅支持 cv 或 ai）");
         return false;
     }
     return WoodRun(ctx, cfg).run();

@@ -2173,7 +2173,7 @@
     <string name="settings_ai_model_coastal_seg">海岸与栈桥分割（coastal_seg）</string>
     <string name="settings_ai_model_fish_det">鱼影与金鱼检测（fish_det）</string>
     <string name="settings_ai_model_reticle_cls">抛竿落点准星分类（reticle_cls）</string>
-    <string name="settings_ai_model_inland_seg">内陆水域与白线分割（inland_seg）</string>
+    <string name="settings_ai_model_inland_seg">内陆水域、白线与耕土分割（inland_seg）</string>
     <string name="settings_ai_model_beach_seg">沙滩与浅滩分割（beach_seg）</string>
     <string name="settings_ai_model_beachcombing_det">赶海全图目标检测（beachcombing_det）</string>
     <string name="settings_ai_model_beachcombing_det_crop">赶海局部复核检测（beachcombing_det_crop）</string>
@@ -2192,7 +2192,7 @@
     <string name="settings_ai_precision_column_precision">精度</string>
     <string name="settings_ai_precision_absent_short">自动退回纯视觉</string>
     <string name="settings_ai_precision_fixed_short">仅含 %1$s</string>
-    <string name="search_keywords_ai_inference">本地 视觉 推理 核数 线程 CPU 上限 模型 精度 FP32 FP16 INT8 量化 ONNX coastal_seg fish_det reticle_cls inland_seg beach_seg beachcombing_det beachcombing_det_crop 内陆 白线 沙滩 赶海</string>
+    <string name="search_keywords_ai_inference">本地 视觉 推理 核数 线程 CPU 上限 模型 精度 FP32 FP16 INT8 量化 ONNX coastal_seg fish_det reticle_cls inland_seg beach_seg beachcombing_det beachcombing_det_crop 内陆 白线 耕土 沙滩 赶海</string>
 
     <!-- 本机配置四档检测与启动前风险提醒 -->
     <string name="settings_device_config_check_title">检查本机配置</string>

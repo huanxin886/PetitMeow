@@ -46,6 +46,7 @@
     "custom_action": "PetitAutoWoodcutting",
     "custom_action_param": {
       "species_mode": "all",
+      "line_detector": "cv",
       "max_trees": 0,
       "hits_per_tree": 3,
       "auto_eat": true,

@@ -10,10 +10,14 @@
 
 namespace petit {
 
+// 对齐上游 #578：连续 3 帧终点确认才声明真死路停步，防止单/双帧弯角抖动误判终点。
+inline constexpr int kPondDeadEndConfirmTicks = 3;
+
 struct PondFishingConfig {
     PatrolFishingConfig fishing{};
     std::string route_material = "white_line";
     std::string custom_hsv;
+    bool enable_sprint = false;              // #507 鱼塘巡逻直道可选自动疾跑（默认关闭，保护小路防冲出岸线）
     int sunrise = 420;                       // UTC+8 日出分钟（默认 07:00）
     int sunset = 960;                        // UTC+8 日落分钟（默认 16:00）
     std::int64_t now_epoch_sec_override = 0; // 仅离线单测注入，0 使用系统当前时间
@@ -26,20 +30,93 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
 
 namespace detail {
 
-// 内陆鱼塘单帧场景分割：优先使用 inland_seg.onnx（同帧输出白线+水域），未加载或水域不足时回退 segment_river_water。
+// 内陆鱼塘单帧场景分割：优先使用 4 类 inland_seg.onnx（同帧输出白线+水域+耕土），未加载或水域不足时回退 segment_river_water。
 struct PondSceneSegment {
     Image white_line_mask;      // 原图尺寸白线掩膜（模型未就绪时为空）
+    Image soil_mask;            // 原图尺寸耕种土路掩膜（4 类模型产出，3 类/纯 CV 时为空）
     RiverSegmentResult water;   // 统一水域结果（mask_small 为 320x180）
     Image hud_valid;
     Size size{};
     bool from_onnx = false;
     int water_px = 0;           // 原图尺度有效水域像素数
+    int soil_px = 0;            // 原图尺度耕种土路非零像素数
 };
 
 PondSceneSegment segment_pond_scene(const ImageView& frame,
                                     const CoordMapper& mapper,
                                     const InlandSegmenterAI* inland_seg = nullptr,
                                     bool allow_onnx = true);
+
+// #578 侧方靠鱼纯横移策略：横向接近即可够到岸边时不提前前移，避免底部/侧方鱼影滑出视野。
+struct PondShoreApproach {
+    bool left = false;
+    bool right = false;
+    bool forward = false;
+    bool backward = false;
+    double move_angle = 0.0; // 屏幕弧度，+Y 向下
+};
+
+PondShoreApproach choose_pond_shore_approach(Point feet, Point fish, double scale = 1.0) noexcept;
+
+// #578 拐弯单调转向锁（带累计偏航预算 _pivot_cum_dx）：
+// 仅在对称 80-90° 水平线且预算未耗尽（cum_dx < 700, ticks <= 5）时防左右震荡；
+// 超出预算或 Z 字弯 / 过冲（|bearing| < 75°）立即解锁换向，杜绝 180° 过度自转。
+struct PondPivotLockState {
+    int lock_sign = 0;    // -1 左，+1 右，0 未锁
+    int lock_ticks = 0;
+    double cum_dx = 0.0;
+
+    void reset() noexcept {
+        lock_sign = 0;
+        lock_ticks = 0;
+        cum_dx = 0.0;
+    }
+
+    // 回正阈值放宽至 38°（对齐 #578）。
+    void maybe_unlock_aligned(double bearing_deg) noexcept {
+        if (std::abs(bearing_deg) <= 38.0) {
+            reset();
+        }
+    }
+
+    double resolve_yaw_dx(double bearing_deg, double raw_yaw_dx) noexcept;
+};
+
+// #547 模糊月卡/季卡遮挡判定：工具栏尚在模糊背景可见（is_idle_hud）但右下钓竿图标消失（!is_rod_equipped）。
+bool is_blurred_rod_occluded(IHudProbe& hud, const ImageView& frame, const CoordMapper& mapper);
+
+struct PondPopupGuardState {
+    int consecutive_skip_ticks = 0;
+    int dialogue_recovery_failures = 0;
+    int blurred_rod_occluded_streak = 0;
+    double next_blurred_recovery_at = -1e9;
+    int hidden_hud_miss_streak = 0;
+    bool hidden_hud_diag_logged = false;
+    double last_call_check_s = -1e9;
+    double next_popup_check_at = -1e9;
+
+    void reset_after_overlay() noexcept {
+        consecutive_skip_ticks = 0;
+        dialogue_recovery_failures = 0;
+        blurred_rod_occluded_streak = 0;
+        hidden_hud_miss_streak = 0;
+        hidden_hud_diag_logged = false;
+    }
+};
+
+enum class PondPopupGuardOutcome {
+    Ok,
+    Continue,
+    OverlayBlocked,
+    Stopped,
+};
+
+// #547 鱼塘巡逻遮挡/月卡/季卡/模糊弹窗统一安全恢复（纯触控移动端实现，零键盘 M/Esc 依赖）。
+PondPopupGuardOutcome guard_pond_patrol_overlay(TaskContext& ctx,
+                                                VirtualJoystick& stick,
+                                                const ImageView& frame,
+                                                PondPopupGuardState& state,
+                                                bool allow_blurred_rod_hint = true);
 
 // 单岸跨越校验：从脚下到目标点仅允许进入水面一次（拒绝水->陆->水），且首段入水前陆地跨度
 // land_span_px_720 > 180.0 时判半岛隔离拒绝跨塘抛竿。

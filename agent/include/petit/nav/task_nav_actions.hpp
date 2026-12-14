@@ -113,6 +113,7 @@ struct AutoWoodcuttingConfig {
     std::string island_id;
     std::string package;
     std::string species_mode = "all";  // "all" | "shake_then_chop"（其余旧模式明确报错拦截）
+    std::string line_detector = "cv";  // #578 白线检测后端："cv"（默认传统视觉）| "ai"（复用 4 类 inland_seg）
     int max_trees = 0;                 // 0 = 不限
     int hits_per_tree = 3;             // [1, 8]
     bool auto_eat = true;

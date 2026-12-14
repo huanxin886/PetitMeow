@@ -364,6 +364,7 @@
         "PondFish_SunHours",
         "PondFish_MaxCatches",
         "PondFish_PatrolMinutes",
+        "PondFish_EnableSprint",
         "PondFish_CastStrategy",
         "PondFish_TargetQuality",
         "PondFish_BiteTimeoutS",
@@ -680,6 +681,7 @@
       "default_check": false,
       "option": [
         "Wood_SpeciesMode",
+        "TreeChopping_LineDetector",
         "Wood_SunHours",
         "Wood_MaxTrees",
         "Wood_HitsPerTree",
@@ -5720,6 +5722,36 @@
         }
       }
     },
+    "TreeChopping_LineDetector": {
+      "type": "select",
+      "label": "白线检测方式",
+      "description": "默认使用传统视觉（CV）白线检测；选择 AI 可复用 4 类 inland_seg 模型协同耕土掩膜提取白线（缺失模型自动回退 CV）。",
+      "default_case": "cv",
+      "cases": [
+        {
+          "name": "cv",
+          "label": "传统视觉 CV（默认）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "line_detector": "cv"
+              }
+            }
+          }
+        },
+        {
+          "name": "ai",
+          "label": "AI 语义白线（复用 inland_seg）",
+          "pipeline_override": {
+            "PetitAutoWoodcutting": {
+              "custom_action_param": {
+                "line_detector": "ai"
+              }
+            }
+          }
+        }
+      ]
+    },
     "CoastalFish_MenuUnstuck": {
       "type": "switch",
       "label": "卡死自动脱卡（游戏菜单）",
@@ -6454,7 +6486,7 @@
     "PondFish_UseOnnx": {
       "type": "switch",
       "label": "启用 ONNX 鱼影模型辅助",
-      "description": "融合 ONNX 鱼影检测与内陆水域分割；缺失模型自动降级为纯视觉。",
+      "description": "融合 ONNX 鱼影检测与内陆水域/白线/耕土 4 类分割；缺失模型自动降级为纯视觉。",
       "default_case": "on",
       "cases": [
         {
@@ -6475,6 +6507,36 @@
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "use_onnx": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_EnableSprint": {
+      "type": "switch",
+      "label": "鱼塘巡逻直道疾跑",
+      "description": "开启后在鱼塘白线/铺路直道巡逻时自动点按冲刺（默认关闭，窄弯小路建议保持关闭防冲出岸线）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "enable_sprint": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（直道自动疾跑）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "enable_sprint": true
               }
             }
           }

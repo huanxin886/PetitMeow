@@ -484,6 +484,32 @@ bool matches_target_quality(const FishShadow& fish, std::string_view target_qual
     return true;
 }
 
+void sort_inland_fish_shadows(std::vector<FishShadow>& list,
+                              const Point& player_pt,
+                              std::string_view target_quality,
+                              double scale) {
+    const double inv_s = 1.0 / std::max(0.25, scale);
+    const bool gold_first = (target_quality == "gold_priority" || target_quality == "golden" ||
+                             target_quality == "gold_only");
+    std::sort(list.begin(), list.end(), [&](const FishShadow& a, const FishShadow& b) {
+        if (gold_first && a.is_gold != b.is_gold) {
+            return a.is_gold > b.is_gold;
+        }
+        const double da = std::hypot(static_cast<double>(a.cx - player_pt.x),
+                                     static_cast<double>(a.cy - player_pt.y)) *
+                          inv_s;
+        const double db = std::hypot(static_cast<double>(b.cx - player_pt.x),
+                                     static_cast<double>(b.cy - player_pt.y)) *
+                          inv_s;
+        const double sa = da - static_cast<double>(a.cy) * inv_s * kInlandBottomFirstYWeight;
+        const double sb = db - static_cast<double>(b.cy) * inv_s * kInlandBottomFirstYWeight;
+        if (std::abs(sa - sb) > 1e-6) {
+            return sa < sb;
+        }
+        return da < db;
+    });
+}
+
 void sort_fish_shadows(std::vector<FishShadow>& list,
                        const Point& player_pt,
                        std::string_view target_quality) {
@@ -1006,7 +1032,7 @@ std::vector<FishShadow> detect_inland_pond_fish_shadows(const ImageView& frame_b
     }
 
     std::erase_if(out, [&](const FishShadow& f) { return !matches_target_quality(f, opts.target_quality); });
-    sort_fish_shadows(out, geom.player_pt, opts.target_quality);
+    sort_inland_fish_shadows(out, geom.player_pt, opts.target_quality, ui_s);
     return out;
 }
 

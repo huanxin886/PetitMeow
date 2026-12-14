@@ -77,12 +77,30 @@ class WoodcuttingRoutePlanTest {
             assertEquals("07:00-16:00", param.getValue("sun_hours").jsonPrimitive.content)
             val fresh = woodParam(plan(singleTask(), hd))
             assertEquals("all", fresh.getValue("species_mode").jsonPrimitive.content)
+            assertEquals("cv", fresh.getValue("line_detector").jsonPrimitive.content)
             assertEquals("07:00-16:00", fresh.getValue("sun_hours").jsonPrimitive.content)
         }
         val legacyPreset = preset.copy(tasks = listOf(ConfiguredTask("PetitIslandMapInit", false)) + preset.tasks)
         assertEquals("shake_then_chop", woodParam(plan(legacyPreset, hd = false)).getValue("species_mode").jsonPrimitive.content)
         assertTrue(definition.task("PetitIslandMapInit") != null)
         assertTrue(definition.task("PetitIslandMapUpdate") != null)
+    }
+
+    @Test
+    fun treeChoppingLineDetectorDefaultsCvAllowsAiAndRejectsUnknown() {
+        val defTask = checkNotNull(definition.task(wood))
+        assertTrue("Task $wood must bind TreeChopping_LineDetector", "TreeChopping_LineDetector" in defTask.optionNames)
+
+        val cvParam = woodParam(plan(singleTask(mapOf("TreeChopping_LineDetector" to OptionValue.SingleCase("cv"))), hd = false))
+        assertEquals("cv", cvParam.getValue("line_detector").jsonPrimitive.content)
+
+        val aiParam = woodParam(plan(singleTask(mapOf("TreeChopping_LineDetector" to OptionValue.SingleCase("ai"))), hd = true))
+        assertEquals("ai", aiParam.getValue("line_detector").jsonPrimitive.content)
+
+        val badCase = plan(singleTask(mapOf("TreeChopping_LineDetector" to OptionValue.SingleCase("invalid"))), hd = false)
+        assertTrue(badCase is RunPlanResult.Invalid)
+        val badType = plan(singleTask(mapOf("TreeChopping_LineDetector" to OptionValue.Inputs(emptyMap()))), hd = false)
+        assertTrue(badType is RunPlanResult.Invalid)
     }
 
     @Test

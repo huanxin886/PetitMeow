@@ -122,18 +122,25 @@ private:
     OrtSession session_;
 };
 
-// ---- 2b. 内陆白线 + 内陆水域 3 类语义分割（inland_seg.onnx, [1,3,192,320] -> [1,3,192,320]） ----
-// 通道语义：0 = land, 1 = white_line (p1 >= 0.45, 严禁开运算), 2 = inland_water (p2 >= 0.50, 仅水体做 3x3 椭圆开运算)。
+// ---- 2b. 内陆白线 + 内陆水域 + 耕种土路 4 类语义分割（inland_seg.onnx v6, [1,3,288,480] -> [1,4,288,480]） ----
+// 通道语义：0 = background, 1 = white_line (p1 >= 0.42, 严禁开运算), 2 = inland_water (p2 >= 0.50, 3x3 椭圆开运算),
+//          3 = tilled_soil (p3 >= 0.45, 3x3 椭圆开运算并按 water_mask 擦除；兼容旧 3 类模型输出)。
 
 struct InlandSegResult {
-    Image white_line_mask;       // 上采样至 out_w x out_h 的二值白线掩膜 (0/255)
+    Image white_line_mask;       // 上采样至 out_w x out_h 的二值白线掩膜 (0/255，已按水体擦除)
     Image water_mask;            // 上采样至 out_w x out_h 的二值内陆水域掩膜 (0/255)
-    Image white_line_mask_small; // 320x192 网络尺度白线掩膜 (0/255)
-    Image water_mask_small;      // 320x192 网络尺度水域掩膜 (0/255，已 3x3 椭圆开运算)
+    Image soil_mask;             // 上采样至 out_w x out_h 的二值耕种土路掩膜 (0/255，3 类模型为空)
+    Image white_line_mask_small; // grid_w x grid_h 网络尺度白线掩膜 (0/255)
+    Image water_mask_small;      // grid_w x grid_h 网络尺度水域掩膜 (0/255，已 3x3 开运算)
+    Image soil_mask_small;       // grid_w x grid_h 网络尺度耕种土路掩膜 (0/255，已 3x3 开运算)
     double white_line_ratio = 0.0;
     double water_ratio = 0.0;
+    double soil_ratio = 0.0;
     double land_ratio = 0.0;
+    int white_line_px = 0;       // out_w x out_h 尺度白线非零像素数
     int water_px = 0;            // out_w x out_h 尺度水域非零像素数
+    int soil_px = 0;             // out_w x out_h 尺度耕种土路非零像素数
+    int num_classes = 4;         // 模型输出通道数（3 或 4）
     int src_width = 0;
     int src_height = 0;
     int grid_width = 0;
@@ -143,10 +150,12 @@ struct InlandSegResult {
 
 class InlandSegmenterAI {
 public:
-    static constexpr int kInputW = 320;
-    static constexpr int kInputH = 192;
-    static constexpr double kDefaultWhiteLineThr = 0.45;
+    static constexpr int kInputW = 480;
+    static constexpr int kInputH = 288;
+    static constexpr int kNumClasses = 4;
+    static constexpr double kDefaultWhiteLineThr = 0.42;
     static constexpr double kDefaultWaterThr = 0.50;
+    static constexpr double kDefaultSoilThr = 0.45;
 
     bool load(const std::filesystem::path& model_path,
               int intra_threads = 1,
@@ -155,12 +164,13 @@ public:
     bool ready() const noexcept { return session_.loaded(); }
     int intra_threads() const noexcept { return session_.intra_threads(); }
 
-    // out_w/out_h <= 0 时自动使用原图 bgr_frame 尺寸并同时保留 320x192 网格小图掩膜。
+    // out_w/out_h <= 0 时自动使用原图 bgr_frame 尺寸并同时保留 480x288 网格小图掩膜。
     std::optional<InlandSegResult> segment(const ImageView& bgr_frame,
                                            int out_w = 0,
                                            int out_h = 0,
                                            double white_line_thr = kDefaultWhiteLineThr,
-                                           double water_thr = kDefaultWaterThr) const;
+                                           double water_thr = kDefaultWaterThr,
+                                           double soil_thr = kDefaultSoilThr) const;
 
     static std::vector<float> preprocess_frame(const ImageView& bgr_frame);
     static std::optional<InlandSegResult> postprocess_logits(const float* logits,
@@ -169,7 +179,9 @@ public:
                                                              int out_w,
                                                              int out_h,
                                                              double white_line_thr = kDefaultWhiteLineThr,
-                                                             double water_thr = kDefaultWaterThr);
+                                                             double water_thr = kDefaultWaterThr,
+                                                             int num_classes = kNumClasses,
+                                                             double soil_thr = kDefaultSoilThr);
 
 private:
     OrtSession session_;

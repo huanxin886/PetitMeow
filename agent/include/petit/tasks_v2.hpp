@@ -472,6 +472,8 @@ struct PatrolFishingConfig {
     bool use_map = true;
     // true 时巡逻满推摇杆自动通过右下角跑步图标黄光闭环维持疾跑；false 时全程不点击疾跑按钮。
     bool continuous_sprint = true;
+    // 上游 #507 鱼塘沿线可选直道自动疾跑开关（独立于海岸遗留 continuous_sprint/sprint_mode 覆写，默认关闭）。
+    bool enable_sprint = false;
     // SP-02 三态跑步设置："smart"（智能疾跑） / "always"（持续疾跑） / "off"（不疾跑）。
     // 未显式指定 sprint_mode 时向后兼容按 continuous_sprint 推导（true->Always，false->Off）。
     PatrolSprintMode sprint_mode = PatrolSprintMode::Always;

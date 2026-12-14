@@ -441,8 +441,11 @@ std::optional<InlandSegResult> InlandSegmenterAI::postprocess_logits(const float
                                                                      int out_w,
                                                                      int out_h,
                                                                      double white_line_thr,
-                                                                     double water_thr) {
-    if (logits == nullptr || grid_w <= 0 || grid_h <= 0 || out_w <= 0 || out_h <= 0) {
+                                                                     double water_thr,
+                                                                     int num_classes,
+                                                                     double soil_thr) {
+    if (logits == nullptr || grid_w <= 0 || grid_h <= 0 || out_w <= 0 || out_h <= 0 ||
+        (num_classes != 3 && num_classes != 4)) {
         return std::nullopt;
     }
 
@@ -450,12 +453,15 @@ std::optional<InlandSegResult> InlandSegmenterAI::postprocess_logits(const float
     const float* c0 = logits;
     const float* c1 = logits + plane;
     const float* c2 = logits + 2u * plane;
+    const float* c3 = (num_classes >= 4) ? (logits + 3u * plane) : nullptr;
 
     Image wl_grid(grid_w, grid_h, 1, 0);
     Image wa_grid(grid_w, grid_h, 1, 0);
+    Image so_grid = (c3 != nullptr) ? Image(grid_w, grid_h, 1, 0) : Image{};
     for (int y = 0; y < grid_h; ++y) {
         std::uint8_t* wl_row = wl_grid.row(y);
         std::uint8_t* wa_row = wa_grid.row(y);
+        std::uint8_t* so_row = (c3 != nullptr) ? so_grid.row(y) : nullptr;
         const std::size_t row_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(grid_w);
         for (int x = 0; x < grid_w; ++x) {
             const std::size_t idx = row_off + static_cast<std::size_t>(x);
@@ -465,53 +471,98 @@ std::optional<InlandSegResult> InlandSegmenterAI::postprocess_logits(const float
             if (!std::isfinite(l0) || !std::isfinite(l1) || !std::isfinite(l2)) {
                 continue;
             }
-            const double m = std::max({l0, l1, l2});
-            const double e0 = std::exp(l0 - m);
-            const double e1 = std::exp(l1 - m);
-            const double e2 = std::exp(l2 - m);
-            const double inv_sum = 1.0 / (e0 + e1 + e2);
-            if (e1 * inv_sum >= white_line_thr) {
-                wl_row[x] = 255;
-            }
-            if (e2 * inv_sum >= water_thr) {
-                wa_row[x] = 255;
+            if (c3 != nullptr) {
+                const double l3 = static_cast<double>(c3[idx]);
+                if (!std::isfinite(l3)) {
+                    continue;
+                }
+                const double m = std::max({l0, l1, l2, l3});
+                const double e0 = std::exp(l0 - m);
+                const double e1 = std::exp(l1 - m);
+                const double e2 = std::exp(l2 - m);
+                const double e3 = std::exp(l3 - m);
+                const double inv_sum = 1.0 / (e0 + e1 + e2 + e3);
+                if (e1 * inv_sum >= white_line_thr) {
+                    wl_row[x] = 255;
+                }
+                if (e2 * inv_sum >= water_thr) {
+                    wa_row[x] = 255;
+                }
+                if (e3 * inv_sum >= soil_thr) {
+                    so_row[x] = 255;
+                }
+            } else {
+                const double m = std::max({l0, l1, l2});
+                const double e0 = std::exp(l0 - m);
+                const double e1 = std::exp(l1 - m);
+                const double e2 = std::exp(l2 - m);
+                const double inv_sum = 1.0 / (e0 + e1 + e2);
+                if (e1 * inv_sum >= white_line_thr) {
+                    wl_row[x] = 255;
+                }
+                if (e2 * inv_sum >= water_thr) {
+                    wa_row[x] = 255;
+                }
             }
         }
     }
 
-    // 仅对水域掩膜执行 3x3 椭圆开运算去孤立噪点；严禁对极细白线 wl_grid 做开运算以防截断拐角。
+    // 仅对水域与耕种土路执行 3x3 十字开运算去孤立噪点；严禁对极细白线 wl_grid 做开运算以防截断拐角。
     Image wa_clean = CoastalSegmenterAI::morph_open_cross3(wa_grid.view());
+    Image so_clean = (c3 != nullptr) ? CoastalSegmenterAI::morph_open_cross3(so_grid.view()) : Image{};
 
     InlandSegResult res{};
     res.white_line_mask_small = std::move(wl_grid);
     res.water_mask_small = std::move(wa_clean);
+    res.soil_mask_small = std::move(so_clean);
     res.white_line_mask = (out_w == grid_w && out_h == grid_h)
                               ? res.white_line_mask_small.clone()
                               : resize(res.white_line_mask_small.view(), out_w, out_h, InterpMode::Nearest);
     res.water_mask = (out_w == grid_w && out_h == grid_h)
                          ? res.water_mask_small.clone()
                          : resize(res.water_mask_small.view(), out_w, out_h, InterpMode::Nearest);
+    if (!res.soil_mask_small.empty()) {
+        res.soil_mask = (out_w == grid_w && out_h == grid_h)
+                            ? res.soil_mask_small.clone()
+                            : resize(res.soil_mask_small.view(), out_w, out_h, InterpMode::Nearest);
+    }
+    res.num_classes = num_classes;
     res.grid_width = grid_w;
     res.grid_height = grid_h;
 
     int wl_px = 0;
     int wa_px = 0;
+    int so_px = 0;
     int land_px = 0;
+    const bool has_soil = !res.soil_mask.empty();
     for (int y = 0; y < out_h; ++y) {
-        const std::uint8_t* wl_row = res.white_line_mask.row(y);
+        std::uint8_t* wl_row = res.white_line_mask.row(y);
         const std::uint8_t* wa_row = res.water_mask.row(y);
+        std::uint8_t* so_row = has_soil ? res.soil_mask.row(y) : nullptr;
         for (int x = 0; x < out_w; ++x) {
-            const bool is_wl = (wl_row[x] != 0);
             const bool is_wa = (wa_row[x] != 0);
+            if (is_wa) {
+                wl_row[x] = 0;
+                if (so_row != nullptr) {
+                    so_row[x] = 0;
+                }
+                ++wa_px;
+                continue;
+            }
+            const bool is_wl = (wl_row[x] != 0);
+            const bool is_so = (so_row != nullptr && so_row[x] != 0);
             if (is_wl) ++wl_px;
-            if (is_wa) ++wa_px;
-            if (!is_wl && !is_wa) ++land_px;
+            if (is_so) ++so_px;
+            if (!is_wl && !is_so) ++land_px;
         }
     }
     const double total = static_cast<double>(out_w) * static_cast<double>(out_h);
+    res.white_line_px = wl_px;
     res.water_px = wa_px;
+    res.soil_px = so_px;
     res.white_line_ratio = static_cast<double>(wl_px) / total;
     res.water_ratio = static_cast<double>(wa_px) / total;
+    res.soil_ratio = static_cast<double>(so_px) / total;
     res.land_ratio = static_cast<double>(land_px) / total;
     res.from_onnx = true;
     return res;
@@ -521,7 +572,8 @@ std::optional<InlandSegResult> InlandSegmenterAI::segment(const ImageView& bgr_f
                                                           int out_w,
                                                           int out_h,
                                                           double white_line_thr,
-                                                          double water_thr) const {
+                                                          double water_thr,
+                                                          double soil_thr) const {
     if (!ready() || bgr_frame.empty() || bgr_frame.channels() < 3) {
         return std::nullopt;
     }
@@ -535,27 +587,34 @@ std::optional<InlandSegResult> InlandSegmenterAI::segment(const ImageView& bgr_f
     const std::vector<int64_t> in_shape = {1, 3, kInputH, kInputW};
     std::vector<float> out_data;
     std::vector<int64_t> out_shape;
-    if (!session_.run_float("images", input.data(), in_shape, "logits", out_data, out_shape)) {
+    // v6 4 类模型输入张量名为 "input"，旧版 3 类自定义覆盖模型可能使用 "images"，按新优先回退兼容。
+    if (!session_.run_float("input", input.data(), in_shape, "logits", out_data, out_shape) &&
+        !session_.run_float("images", input.data(), in_shape, "logits", out_data, out_shape)) {
         return std::nullopt;
     }
 
+    int num_classes = 0;
     int grid_h = 0;
     int grid_w = 0;
-    if (out_shape.size() == 4 && out_shape[0] == 1 && out_shape[1] == 3) {
+    if (out_shape.size() == 4 && out_shape[0] == 1 && (out_shape[1] == 3 || out_shape[1] == 4)) {
+        num_classes = static_cast<int>(out_shape[1]);
         grid_h = static_cast<int>(out_shape[2]);
         grid_w = static_cast<int>(out_shape[3]);
-    } else if (out_shape.size() == 3 && out_shape[0] == 3) {
+    } else if (out_shape.size() == 3 && (out_shape[0] == 3 || out_shape[0] == 4)) {
+        num_classes = static_cast<int>(out_shape[0]);
         grid_h = static_cast<int>(out_shape[1]);
         grid_w = static_cast<int>(out_shape[2]);
     } else {
         return std::nullopt;
     }
 
-    const std::size_t expected = 3u * static_cast<std::size_t>(grid_h) * static_cast<std::size_t>(grid_w);
+    const std::size_t expected =
+        static_cast<std::size_t>(num_classes) * static_cast<std::size_t>(grid_h) * static_cast<std::size_t>(grid_w);
     if (grid_h <= 0 || grid_w <= 0 || out_data.size() < expected) {
         return std::nullopt;
     }
-    auto res = postprocess_logits(out_data.data(), grid_w, grid_h, target_w, target_h, white_line_thr, water_thr);
+    auto res = postprocess_logits(out_data.data(), grid_w, grid_h, target_w, target_h,
+                                  white_line_thr, water_thr, num_classes, soil_thr);
     if (res.has_value()) {
         res->src_width = bgr_frame.width();
         res->src_height = bgr_frame.height();

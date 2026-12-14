@@ -426,6 +426,15 @@ struct InlandPondFishDetectOptions {
     ImageView route_exclusion_mask;  // 白线/路基排斥掩膜（自动绕开 water_mask，绝不误遮水中鱼影）
 };
 
+// 内陆鱼塘自下而上选鱼权重（对齐上游 #578 INLAND_BOTTOM_FIRST_Y_WEIGHT = 1.5）：
+// 巡逻始终向上（-y）推进，屏幕底部（cy 更大）的邻近鱼影会率先移出视野，同品质内优先清理底部鱼影。
+inline constexpr double kInlandBottomFirstYWeight = 1.5;
+
+void sort_inland_fish_shadows(std::vector<FishShadow>& list,
+                              const Point& player_pt,
+                              std::string_view target_quality = "all",
+                              double scale = 1.0);
+
 std::vector<FishShadow> detect_inland_pond_fish_shadows(
     const ImageView& frame_bgr,
     const CoordMapper& mapper,

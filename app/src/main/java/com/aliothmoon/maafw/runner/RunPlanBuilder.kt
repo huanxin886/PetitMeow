@@ -259,14 +259,19 @@ object RunPlanBuilder {
                 continue
             }
 
-            // 防止过期的已保存路线配置被静默回退为全部砍伐或错误材质。
-            val routeControl = when (task.entry) {
-                "PetitAutoWoodcutting" -> "Wood_SpeciesMode" to "species_mode"
-                "PetitInlandLakeFishing" -> "PondFish_RouteMaterial" to "route_material"
-                else -> null
+            // 防止过期的已保存路线或检测器配置被静默回退为全部砍伐、错误材质或错误检测后端。
+            val routeControls = when (task.entry) {
+                "PetitAutoWoodcutting" -> listOf(
+                    "Wood_SpeciesMode" to "species_mode",
+                    "TreeChopping_LineDetector" to "line_detector",
+                )
+                "PetitInlandLakeFishing" -> listOf(
+                    "PondFish_RouteMaterial" to "route_material",
+                )
+                else -> emptyList()
             }
-            if (routeControl != null) {
-                val (modeKey, parameter) = routeControl
+            var routeControlInvalid = false
+            for ((modeKey, parameter) in routeControls) {
                 val savedMode = configured.optionValues[modeKey]
                 val supportedCases = (definition.options[modeKey] as? OptionDefinition.Choice)?.cases.orEmpty()
                 if (savedMode != null &&
@@ -280,9 +285,11 @@ object RunPlanBuilder {
                             detail = "Choose a listed route option before running this task.",
                         ),
                     )
-                    continue
+                    routeControlInvalid = true
+                    break
                 }
             }
+            if (routeControlInvalid) continue
 
             val patches = mutableListOf<JsonObject>()
             if (task.pipelineOverride.isNotEmpty()) patches += task.pipelineOverride

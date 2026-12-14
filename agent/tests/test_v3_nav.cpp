@@ -1639,6 +1639,58 @@ PETIT_TEST(WoodLineStationFollowToEndSlideRecheckPassesH08) {
     EXPECT_EQ(guard.active_count(), 0);
 }
 
+PETIT_TEST(WoodLineDetectorOptionCvAiAndFallback) {
+    using namespace petit;
+
+    // 1. 解析默认值与 cv / ai（大小写兼容）及非法值拦截（后续合法 sun_hours 绝不可覆写 valid=false）。
+    const auto def_cfg = nav::AutoWoodcuttingConfig::from_json("{}");
+    EXPECT_TRUE(def_cfg.valid);
+    EXPECT_EQ(def_cfg.line_detector, std::string("cv"));
+
+    const auto ai_cfg = nav::AutoWoodcuttingConfig::from_json(R"({"line_detector":"AI","sun_hours":"07:00-16:00"})");
+    EXPECT_TRUE(ai_cfg.valid);
+    EXPECT_EQ(ai_cfg.line_detector, std::string("ai"));
+
+    const auto bad_str = nav::AutoWoodcuttingConfig::from_json(R"({"line_detector":"onnx","sun_hours":"07:00-16:00"})");
+    EXPECT_FALSE(bad_str.valid);
+    const auto bad_type = nav::AutoWoodcuttingConfig::from_json(R"({"line_detector":true})");
+    EXPECT_FALSE(bad_type.valid);
+
+    // 2. 运行期拦截非法 line_detector（零触控）；选择 ai 但未加载 inland_seg 时自动告警回退传统 CV。
+    NavMockTouch input;
+    TouchGuard guard(input, capability_for_backend(BackendMode::Accessibility));
+    NavFakeClock clock;
+    CoordMapper mapper;
+    Image road(1280, 720, 3);
+    road.fill_bgr(55, 168, 72);
+    road.fill_rect_bgr({600, 0, 80, 720}, 43, 85, 132);
+    road.fill_rect_bgr({636, 0, 8, 720}, 232, 232, 232);
+    NavScriptFrames still([&](int) { return road; });
+    std::vector<std::string> logs;
+    TaskContext ctx{};
+    ctx.mapper = &mapper;
+    ctx.touch = &guard;
+    ctx.clock = &clock;
+    ctx.frames = &still;
+    ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    nav::AutoWoodcuttingConfig bad_run{};
+    bad_run.line_detector = "bad_backend";
+    EXPECT_FALSE(run_auto_woodcutting(ctx, bad_run));
+    EXPECT_TRUE(input.ops.empty());
+
+    EXPECT_FALSE(run_auto_woodcutting(ctx, ai_cfg));
+    EXPECT_EQ(input.ops.size(), std::size_t{1});
+    bool saw_fallback_log = false;
+    for (const auto& line : logs) {
+        if (line.find("回退传统 CV") != std::string::npos) {
+            saw_fallback_log = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(saw_fallback_log);
+}
+
 // NAV-02：跨账号 6/7 层防串岛（含 privileged_sync_tree manifest 筛选与未烘焙模板拒落盘）。
 PETIT_TEST(BppNav02CrossAccountSixVsSevenLayerAndUnbakedTemplateGuard) {
     namespace bpp = nav::bpp;

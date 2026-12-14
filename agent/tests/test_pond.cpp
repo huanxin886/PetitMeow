@@ -876,7 +876,10 @@ PETIT_TEST(RadiantScreenshotEndToEndPondConfigAndS1Validation) {
 }
 
 PETIT_TEST(InlandSegmenterPostprocessAndRealOnnxFp32Int8BudgetOne) {
-    // 1. 预处理契约校验：[1,3,192,320] RGB /255，严禁重复减 ImageNet 均值除方差（值域必在 [0, 1]）。
+    // 1. 预处理契约校验：v6 升级为 [1,3,288,480] RGB /255（模型内建 ImageNet 归一化，严禁外部重复归一化）。
+    EXPECT_EQ(InlandSegmenterAI::kInputW, 480);
+    EXPECT_EQ(InlandSegmenterAI::kInputH, 288);
+    EXPECT_EQ(InlandSegmenterAI::kNumClasses, 4);
     {
         Image solid(640, 360, PixelFormat::BGR24, 0);
         solid.fill_bgr(51, 102, 204); // B=0.2, G=0.4, R=0.8
@@ -889,50 +892,92 @@ PETIT_TEST(InlandSegmenterPostprocessAndRealOnnxFp32Int8BudgetOne) {
         EXPECT_NEAR(tensor[2u * plane], 51.0f / 255.0f, 1e-3);
     }
 
-    // 2. 后处理门禁校验：wl_s (p1>=0.45) 严禁开运算（1px 细白线必保留）；wa_s (p2>=0.50) 做 3x3 椭圆开运算（孤立噪点必清除）。
+    // 2a. 4 类后处理门禁校验（#578）：
+    //     cls1 white_line (thr=0.42) 严禁开运算（1px 细白线必保留）；
+    //     cls2 inland_water (thr=0.50) 与 cls3 tilled_soil (thr=0.45) 做 3x3 十字开运算（孤立噪点必清除）；
+    //     水面区域强制擦除白线与耕土重叠。
     {
         constexpr int kGW = 32;
         constexpr int kGH = 24;
         const std::size_t plane = static_cast<std::size_t>(kGW * kGH);
-        std::vector<float> logits(3u * plane, 0.0f);
-        // 默认全部偏向 class 0 (land)
+        std::vector<float> logits(4u * plane, -2.0f);
         for (std::size_t i = 0; i < plane; ++i) {
-            logits[i] = 3.0f;
-            logits[plane + i] = -2.0f;
-            logits[2u * plane + i] = -2.0f;
+            logits[i] = 3.0f; // 默认 class 0 (background)
         }
         auto set_cls = [&](int x, int y, int cls) {
             const std::size_t idx = static_cast<std::size_t>(y * kGW + x);
-            logits[idx] = (cls == 0) ? 4.0f : -2.0f;
-            logits[plane + idx] = (cls == 1) ? 4.0f : -2.0f;
-            logits[2u * plane + idx] = (cls == 2) ? 4.0f : -2.0f;
+            for (int c = 0; c < 4; ++c) {
+                logits[static_cast<std::size_t>(c) * plane + idx] = (c == cls) ? 4.0f : -2.0f;
+            }
         };
         // 1px 宽垂直细白线
         for (int y = 2; y < 20; ++y) set_cls(6, y, 1);
-        // 孤立 1px 水噪点
+        // 孤立 1px 水噪点 & 孤立 1px 耕土噪点
         set_cls(12, 12, 2);
+        set_cls(14, 12, 3);
         // 成片 8x8 水域
         for (int y = 6; y < 14; ++y) {
             for (int x = 18; x < 26; ++x) {
                 set_cls(x, y, 2);
             }
         }
+        // 成片 6x6 耕种土路
+        for (int y = 15; y < 21; ++y) {
+            for (int x = 18; x < 24; ++x) {
+                set_cls(x, y, 3);
+            }
+        }
 
-        const auto res = InlandSegmenterAI::postprocess_logits(logits.data(), kGW, kGH, 64, 48);
+        const auto res = InlandSegmenterAI::postprocess_logits(
+            logits.data(), kGW, kGH, 64, 48,
+            InlandSegmenterAI::kDefaultWhiteLineThr,
+            InlandSegmenterAI::kDefaultWaterThr,
+            4,
+            InlandSegmenterAI::kDefaultSoilThr);
         EXPECT_TRUE(res.has_value());
         EXPECT_TRUE(res->from_onnx);
+        EXPECT_EQ(res->num_classes, 4);
         EXPECT_EQ(res->white_line_mask.width(), 64);
         EXPECT_EQ(res->white_line_mask.height(), 48);
-        // 1px 细白线未被开运算抹除
+        EXPECT_EQ(res->soil_mask.width(), 64);
+        EXPECT_EQ(res->soil_mask.height(), 48);
         EXPECT_EQ(static_cast<int>(res->white_line_mask_small.row(10)[6]), 255);
-        // 孤立 1px 水噪点被 3x3 椭圆开运算清除
         EXPECT_EQ(static_cast<int>(res->water_mask_small.row(12)[12]), 0);
-        // 成片水域中心保留
+        EXPECT_EQ(static_cast<int>(res->soil_mask_small.row(12)[14]), 0);
         EXPECT_EQ(static_cast<int>(res->water_mask_small.row(10)[22]), 255);
+        EXPECT_EQ(static_cast<int>(res->soil_mask_small.row(18)[20]), 255);
         EXPECT_TRUE(res->water_px > 0);
+        EXPECT_TRUE(res->soil_px > 0);
+        EXPECT_TRUE(res->white_line_px > 0);
+        EXPECT_TRUE(res->soil_ratio > 0.0);
     }
 
-    // 3. 真实 inland_seg.onnx 与 inland_seg_int8.onnx 端到端加载推理 + budget==1 严格串行线程门禁。
+    // 2b. 3 类旧模型后处理向后兼容校验（num_classes=3 时 soil_mask 保持为空）。
+    {
+        constexpr int kGW = 16;
+        constexpr int kGH = 12;
+        const std::size_t plane = static_cast<std::size_t>(kGW * kGH);
+        std::vector<float> logits(3u * plane, -2.0f);
+        for (std::size_t i = 0; i < plane; ++i) logits[i] = 3.0f;
+        for (int y = 2; y < 10; ++y) {
+            const std::size_t idx = static_cast<std::size_t>(y * kGW + 4);
+            logits[idx] = -2.0f;
+            logits[plane + idx] = 4.0f;
+        }
+        const auto res3 = InlandSegmenterAI::postprocess_logits(
+            logits.data(), kGW, kGH, 32, 24,
+            InlandSegmenterAI::kDefaultWhiteLineThr,
+            InlandSegmenterAI::kDefaultWaterThr,
+            3,
+            InlandSegmenterAI::kDefaultSoilThr);
+        EXPECT_TRUE(res3.has_value());
+        EXPECT_EQ(res3->num_classes, 3);
+        EXPECT_TRUE(res3->soil_mask.empty());
+        EXPECT_EQ(res3->soil_px, 0);
+        EXPECT_EQ(static_cast<int>(res3->white_line_mask_small.row(5)[4]), 255);
+    }
+
+    // 3. 真实 4 类 inland_seg.onnx 与 inland_seg_int8.onnx 端到端加载推理 + budget==1 严格串行线程门禁。
 #ifdef PETIT_REPO_RESOURCE_DIR
     namespace fs = std::filesystem;
     const fs::path repo_res(PETIT_REPO_RESOURCE_DIR);
@@ -962,8 +1007,6 @@ PETIT_TEST(InlandSegmenterPostprocessAndRealOnnxFp32Int8BudgetOne) {
                 EXPECT_FALSE(rep.fell_back);
                 EXPECT_EQ(rep.filename, std::string("inland_seg.onnx"));
             } else {
-                // Android 生产运行时为 ORT 1.29.0（支持 ai.onnx.ml opset 5）；部分 Windows 系统自带旧版
-                // System32/onnxruntime.dll (1.17.1) 仅支持 ai.onnx.ml opset <= 4，会自动回退至 FP32 基准文件。
                 const bool old_host_opset_limit =
                     rep.fell_back && rep.fallback_reason == "ort_load_failed" &&
                     rep.load_error.find("ai.onnx.ml") != std::string::npos;
@@ -980,18 +1023,26 @@ PETIT_TEST(InlandSegmenterPostprocessAndRealOnnxFp32Int8BudgetOne) {
             const auto seg = bundle.inland_seg.segment(sample.view());
             EXPECT_TRUE(seg.has_value());
             EXPECT_TRUE(seg->from_onnx);
+            EXPECT_EQ(seg->num_classes, 4);
             EXPECT_EQ(seg->white_line_mask.width(), 1280);
             EXPECT_EQ(seg->white_line_mask.height(), 720);
             EXPECT_EQ(seg->water_mask.width(), 1280);
             EXPECT_EQ(seg->water_mask.height(), 720);
+            EXPECT_EQ(seg->soil_mask.width(), 1280);
+            EXPECT_EQ(seg->soil_mask.height(), 720);
             EXPECT_EQ(seg->white_line_mask_small.width(), InlandSegmenterAI::kInputW);
             EXPECT_EQ(seg->white_line_mask_small.height(), InlandSegmenterAI::kInputH);
+            EXPECT_EQ(seg->soil_mask_small.width(), InlandSegmenterAI::kInputW);
+            EXPECT_EQ(seg->soil_mask_small.height(), InlandSegmenterAI::kInputH);
             EXPECT_TRUE(std::isfinite(seg->white_line_ratio) && seg->white_line_ratio >= 0.0 && seg->white_line_ratio <= 1.0);
             EXPECT_TRUE(std::isfinite(seg->water_ratio) && seg->water_ratio >= 0.0 && seg->water_ratio <= 1.0);
+            EXPECT_TRUE(std::isfinite(seg->soil_ratio) && seg->soil_ratio >= 0.0 && seg->soil_ratio <= 1.0);
 
             const auto scene = detail::segment_pond_scene(sample.view(), mapper, &bundle.inland_seg, true);
             EXPECT_EQ(scene.white_line_mask.width(), 1280);
             EXPECT_EQ(scene.white_line_mask.height(), 720);
+            EXPECT_EQ(scene.soil_mask.width(), 1280);
+            EXPECT_EQ(scene.soil_mask.height(), 720);
             EXPECT_FALSE(scene.water.mask_small.empty());
         }
     }
@@ -1245,5 +1296,254 @@ PETIT_TEST(InlandRedWhiteBobberFourSectorWaterCapAndPlayerGuard) {
         f.fill_rect_bgr({near_player.x - 4, near_player.y + 4, 8, 6}, 238, 240, 242);
         const auto hits = detail::find_inland_red_white_bobber(f.view(), full_water.view(), mapper, feet);
         EXPECT_TRUE(hits.empty());
+    }
+}
+
+PETIT_TEST(PondInlandV6SoilGuidedNeuralGateBottomFirstAndLateralShore) {
+    const CoordMapper mapper(1280, 720);
+
+    // 1. 4 类耕土引导白线提取（#578）：神经 soil_mask 走廊内白线检出，走廊外木桥/亮板被彻底排除。
+    {
+        Image frame(1280, 720, PixelFormat::BGR24, 0);
+        frame.fill_bgr(55, 165, 70);
+        // 左侧耕土带 + 细白线
+        frame.fill_rect_bgr({250, 140, 86, 440}, 52, 92, 148);
+        frame.fill_rect_bgr({288, 155, 10, 410}, 235, 237, 240);
+        // 右侧草地上的孤立白色木桥板（不在耕土掩膜内）
+        frame.fill_rect_bgr({900, 180, 12, 320}, 235, 237, 240);
+
+        Image soil(1280, 720, PixelFormat::Gray8, 0);
+        for (int y = 140; y < 580; ++y) {
+            std::fill_n(soil.row(y) + 250, 86, std::uint8_t{255});
+        }
+        const Image guided = extract_soil_guided_white_line(frame.view(), soil.view(), {}, {}, &mapper);
+        int left_hits = 0;
+        int right_bridge_hits = 0;
+        for (int y = 160; y < 560; ++y) {
+            const auto* row = guided.row(y);
+            for (int x = 280; x < 305; ++x) left_hits += (row[x] != 0);
+            for (int x = 890; x < 925; ++x) right_bridge_hits += (row[x] != 0);
+        }
+        EXPECT_TRUE(left_hits >= 400);
+        EXPECT_EQ(right_bridge_hits, 0);
+
+        // 2. 神经白线为空且无土壤掩膜时，fuse_inland_white_line_mask 停止盲目按位或 CV 顶帽（木桥不被引入）。
+        Image empty_nn(1280, 720, PixelFormat::Gray8, 0);
+        const Image fused_empty = fuse_inland_white_line_mask(
+            frame.view(), empty_nn.view(), {}, &mapper, /*include_soil_sandwich=*/true, {});
+        int bridge_after_fuse = 0;
+        for (int y = 180; y < 500; ++y) {
+            for (int x = 890; x < 925; ++x) bridge_after_fuse += (fused_empty.row(y)[x] != 0);
+        }
+        EXPECT_EQ(bridge_after_fuse, 0);
+    }
+
+    // 3. 神经白线种子门控（33x33 椭圆晕圈）：紧邻神经种子的 CV 续段保留，远端孤立假条丢弃。
+    {
+        Image nn(240, 160, PixelFormat::Gray8, 0);
+        Image cv(240, 160, PixelFormat::Gray8, 0);
+        for (int y = 20; y < 100; ++y) {
+            std::fill_n(nn.row(y) + 40, 8, std::uint8_t{255}); // 640px >= 200
+        }
+        // 与神经种子相连/紧邻的 CV 拐弯续段（在 33x33 晕圈内）
+        for (int y = 95; y < 120; ++y) {
+            std::fill_n(cv.row(y) + 44, 30, std::uint8_t{255});
+        }
+        // 远端孤立 CV 假条（x=190）
+        for (int y = 30; y < 110; ++y) {
+            std::fill_n(cv.row(y) + 190, 10, std::uint8_t{255});
+        }
+        const Image gated = gate_cv_components_by_neural_seed(cv.view(), nn.view());
+        EXPECT_EQ(static_cast<int>(gated.row(110)[60]), 255);
+        EXPECT_EQ(static_cast<int>(gated.row(70)[195]), 0);
+    }
+
+    // 4. 自下而上鱼序（INLAND_BOTTOM_FIRST_Y_WEIGHT = 1.5）：距脚相近时底部鱼影必排在上方鱼影之前。
+    {
+        EXPECT_NEAR(kInlandBottomFirstYWeight, 1.5, 1e-6);
+        FishShadow top_fish{};
+        top_fish.cx = 760;
+        top_fish.cy = 240; // y 更靠上（距脚约 216px）
+        top_fish.score = 0.90;
+        FishShadow bottom_fish{};
+        bottom_fish.cx = 770;
+        bottom_fish.cy = 580; // y 更靠下（距脚约 206px，优先先钓防前推滑出视野）
+        bottom_fish.score = 0.85;
+        std::vector<FishShadow> list{top_fish, bottom_fish};
+        sort_inland_fish_shadows(list, {640, 420}, "all", 1.0);
+        EXPECT_EQ(list.front().cy, 580);
+    }
+
+    // 5. 侧方靠鱼纯横移（#578）：侧方鱼（dx=-180, dy=-140）仅向左横移不前推；正前方远鱼才前推。
+    {
+        const auto lateral = detail::choose_pond_shore_approach({640, 420}, {460, 280}, 1.0);
+        EXPECT_TRUE(lateral.left);
+        EXPECT_FALSE(lateral.right);
+        EXPECT_FALSE(lateral.forward);
+
+        const auto far_front = detail::choose_pond_shore_approach({640, 420}, {650, 210}, 1.0);
+        EXPECT_TRUE(far_front.forward);
+        EXPECT_FALSE(far_front.left);
+        EXPECT_FALSE(far_front.right);
+    }
+}
+
+PETIT_TEST(PondDeadEndThreeTicksPivotLockAndOfftrackReacquire) {
+    // 1. 拐弯单调转向锁（_pivot_cum_dx）：85° 水平线翻转在预算内防震荡，|bearing|<75° Z 字弯立即解锁换向。
+    {
+        detail::PondPivotLockState lock{};
+        const double d1 = lock.resolve_yaw_dx(86.0, 220.0);
+        EXPECT_TRUE(d1 > 0.0);
+        EXPECT_EQ(lock.lock_sign, 1);
+        // 下一帧对称水平线抖到 -85°：预算内（cum_dx=220<700, ticks<=5）保持 +1 单调不来回抽搐
+        const double d2 = lock.resolve_yaw_dx(-85.0, -200.0);
+        EXPECT_TRUE(d2 >= 160.0);
+        EXPECT_EQ(lock.lock_sign, 1);
+        // Z 字弯或过冲到 -55°（|bearing| < 75°）：立即解锁换向为左转，绝不强转 180°！
+        const double d3 = lock.resolve_yaw_dx(-55.0, -180.0);
+        EXPECT_TRUE(d3 < 0.0);
+        EXPECT_EQ(lock.lock_sign, -1);
+        // 回正至 <= 38° 解锁
+        lock.maybe_unlock_aligned(32.0);
+        EXPECT_EQ(lock.lock_sign, 0);
+        EXPECT_NEAR(lock.cum_dx, 0.0, 1e-6);
+    }
+
+    // 2. 拐弯冲出草地脱线重获（check_offtrack_reacquire）严格区分真死路与冲出 90° 弯草地。
+    {
+        const CoordMapper mapper(1280, 720);
+        const Point feet = route_feet(mapper); // (640, 420)
+        // 2a. 真死路：脚下短窄竖尾（dmin < 85px, bw = 12px < 180px）-> 严拒重获
+        Image dead_end(1280, 720, PixelFormat::Gray8, 0);
+        for (int y = 410; y < 560; ++y) {
+            std::fill_n(dead_end.row(y) + feet.x - 6, 12, std::uint8_t{255});
+        }
+        EXPECT_FALSE(check_offtrack_reacquire(dead_end.view(), feet, 1.0, -VirtualJoystick::kPi / 2.0, 0, &mapper)
+                         .has_value());
+
+        // 2b. 拐弯冲出草地：角色冲到弯外，主白线位于脚下方 140px 处并向右横向延伸 320px（bw >= 180px）
+        Image overshot(1280, 720, PixelFormat::Gray8, 0);
+        for (int y = feet.y + 135; y < feet.y + 149; ++y) {
+            std::fill_n(overshot.row(y) + feet.x - 20, 320, std::uint8_t{255});
+        }
+        const auto plan = check_offtrack_reacquire(
+            overshot.view(), feet, 1.0, -VirtualJoystick::kPi / 2.0, 0, &mapper);
+        EXPECT_TRUE(plan.has_value());
+        EXPECT_TRUE(plan->found);
+        EXPECT_EQ(plan->side_sign, 1);
+        EXPECT_TRUE(plan->reach_px >= 180.0);
+    }
+
+    // 3. DEAD_END_CONFIRM_TICKS == 3 端到端确认：2 帧 End 后恢复 Follow 不误停；连续 3 帧 End 才停步完成。
+    {
+        EXPECT_EQ(kPondDeadEndConfirmTicks, 3);
+        PondFixture f;
+        const Point feet = route_feet(f.mapper);
+        auto make_line_frame = [&](bool show_ahead, int step_tag) {
+            Image img(1280, 720, PixelFormat::BGR24, 0);
+            img.fill_bgr(55, 168, 72);
+            const int y0 = show_ahead ? 40 : (feet.y - 4);
+            img.fill_rect_bgr({feet.x - 38, y0, 76, 680 - y0}, 43, 85, 132);
+            img.fill_rect_bgr({feet.x - 5, y0, 10, 680 - y0}, 235, 235, 235);
+            img.fill_rect_bgr({320, 140 + (step_tag % 6) * 40, 18, 18}, 145, 150, 155);
+            return img;
+        };
+        f.frames.hook = [&](int call_idx) -> Result<Image> {
+            // 帧 1: Follow 推进 1 步；帧 2-3: 仅 2 帧 End（抖动）；帧 4: 恢复 Follow 再推 1 步；
+            // 帧 5-7: 连续 3 帧 End -> 确认真死路正常停步！
+            const bool ahead = (call_idx == 1 || call_idx == 4);
+            return Result<Image>::success(make_line_frame(ahead, call_idx));
+        };
+        const auto res = run_pond_fishing(f.ctx, PondFishingConfig::from_json(R"({"patrol_minutes":5,"use_onnx":false})"));
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.message, std::string("白线/铺路尽头，已停步"));
+        EXPECT_EQ(f.backend.operations, 2);
+    }
+}
+
+PETIT_TEST(PondBlurredModalOcclusionRecoveryAndSprintOption) {
+    // 1. #547 模糊月卡/季卡遮挡判定：工具栏弱可见(idle=true) 但钓竿消失(rod=false)。
+    {
+        PondFixture f;
+        Image img = make_pond_water_and_white_line();
+        f.hud.idle = true;
+        f.hud.rod = true;
+        EXPECT_FALSE(detail::is_blurred_rod_occluded(f.hud, img.view(), f.mapper));
+        f.hud.rod = false;
+        EXPECT_TRUE(detail::is_blurred_rod_occluded(f.hud, img.view(), f.mapper));
+        f.hud.idle = false;
+        EXPECT_FALSE(detail::is_blurred_rod_occluded(f.hud, img.view(), f.mapper));
+    }
+
+    // 2. #547 模糊遮挡连续 4 帧触发移动端角标「跳过」安全关闭（零键盘 M/Esc 依赖），连续 12 帧未知遮挡收敛 OverlayBlocked。
+    {
+        struct SkipButtonOcr final : IOcrProvider {
+            bool show_skip = true;
+            std::vector<OcrHit> recognize(const ImageView&, const Rect& roi) override {
+                if (!show_skip) return {};
+                // 仅在右上角跳过 ROI 命中「跳过」
+                if (roi.x >= 900 && roi.y <= 120) {
+                    return {{"跳过", {1180, 36, 70, 34}, 0.96}};
+                }
+                return {};
+            }
+        };
+        PondFixture f;
+        SkipButtonOcr ocr;
+        f.ctx.ocr = &ocr;
+        VirtualJoystick stick(f.touch, f.mapper, f.clock);
+        detail::PondPopupGuardState state{};
+        state.last_call_check_s = f.clock.now_s();
+        Image img = make_pond_water_and_white_line();
+        f.hud.idle = true;
+        f.hud.rod = false;
+
+        // 前 3 帧积累 streak 而不误点，第 4 帧命中跳过按钮并安全点击返回 Continue
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_EQ(detail::guard_pond_patrol_overlay(f.ctx, stick, img.view(), state, true),
+                      detail::PondPopupGuardOutcome::Ok);
+        }
+        EXPECT_EQ(f.backend.operations, 0);
+        EXPECT_EQ(detail::guard_pond_patrol_overlay(f.ctx, stick, img.view(), state, true),
+                  detail::PondPopupGuardOutcome::Continue);
+        EXPECT_EQ(f.backend.operations, 1);
+        EXPECT_EQ(state.blurred_rod_occluded_streak, 0);
+
+        // 连续 12 帧未知全屏遮挡（idle=false 且无跳过钮）收敛至 OverlayBlocked
+        ocr.show_skip = false;
+        f.hud.idle = false;
+        detail::PondPopupGuardOutcome last = detail::PondPopupGuardOutcome::Ok;
+        for (int i = 0; i < 12; ++i) {
+            last = detail::guard_pond_patrol_overlay(f.ctx, stick, img.view(), state, true);
+        }
+        EXPECT_EQ(last, detail::PondPopupGuardOutcome::OverlayBlocked);
+    }
+
+    // 3. #507 鱼塘疾跑开关配置校验与直道多指点按 sprint_button（默认关闭，保留 [M-02] 海岸隔离）。
+    {
+        const auto def_cfg = PondFishingConfig::from_json("{}");
+        EXPECT_TRUE(def_cfg.error.empty());
+        EXPECT_FALSE(def_cfg.enable_sprint);
+        EXPECT_FALSE(def_cfg.fishing.enable_sprint);
+
+        const auto on_cfg = PondFishingConfig::from_json(R"({"enable_sprint":true,"patrol_minutes":5,"use_onnx":false})");
+        EXPECT_TRUE(on_cfg.error.empty());
+        EXPECT_TRUE(on_cfg.enable_sprint);
+        EXPECT_TRUE(on_cfg.fishing.enable_sprint);
+        // 即使 enable_sprint=true，海岸遗留 sprint_mode 仍保持 Off（[M-02]）
+        EXPECT_EQ(on_cfg.fishing.effective_sprint_mode(), PatrolSprintMode::Off);
+
+        const auto bad_cfg = PondFishingConfig::from_json(R"({"enable_sprint":"yes"})");
+        EXPECT_EQ(bad_cfg.error, std::string("invalid_enable_sprint"));
+
+        // 启用 enable_sprint 且处于多指（Shizuku）直道巡逻时，在 route_step 前触发 sprint_button 点按
+        PondFixture f;
+        TouchGuard multi_touch(f.backend, capability_for_backend(BackendMode::Shizuku));
+        f.ctx.touch = &multi_touch;
+        f.frames.frame = make_pond_water_and_white_line();
+        const auto res = run_pond_fishing(f.ctx, on_cfg);
+        EXPECT_EQ(res.error_code, std::string("pond_frame_unverified"));
+        // 至少包含 sprint_button tap + step_move 操作（明显多于默认关闭时的单次无障碍 swipe）
+        EXPECT_TRUE(f.backend.operations >= 3);
     }
 }

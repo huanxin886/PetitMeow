@@ -40,19 +40,55 @@ struct LineObservation {
 
 Point route_feet(const CoordMapper& mapper);
 
-// 480x270 几何引导 Lab 土壤夹心白线提取（弥补 320x192 CNN 在直角弯、Z 字楼梯弯与深夜暗路变细）。
+// 480x270 神经土壤掩膜引导的亮度无关白线亮脊提取（对齐上游 #578 extract_soil_guided_white_line）。
+// 严格限制在神经 tilled_soil 闭运算走廊内做 Lab L 19x19 白顶帽，天然排斥瀑布、家具与木桥，兼容夜景冷蓝白线。
+Image extract_soil_guided_white_line(const ImageView& bgr_frame,
+                                     const ImageView& soil_mask,
+                                     const ImageView& water_mask = {},
+                                     const ImageView& seed_line_mask = {},
+                                     const CoordMapper* mapper = nullptr);
+
+// 480x270 几何引导 Lab 土壤夹心白线提取（纯 CV 兜底；若提供充足 soil_mask 则自动转交 extract_soil_guided_white_line）。
 // 返回与 bgr_frame 同尺寸的 Gray8 二值白线掩膜（0/255）；water_mask 可为空或任意尺寸 Gray8 水域掩膜。
 Image extract_soil_sandwich_white_line(const ImageView& bgr_frame,
                                        const ImageView& water_mask = {},
-                                       const CoordMapper* mapper = nullptr);
+                                       const CoordMapper* mapper = nullptr,
+                                       const ImageView& soil_mask = {});
 
-// 融合神经网络白线与 480x270 Lab 土壤夹心白线，并用 water_mask 强制擦除水上像素：
-// wl_full |= wl_cv; wl_full[wa_full > 0] = 0;
+// 神经白线种子空间门控（对齐上游 #578 _gate_cv_components_by_neural_seed）：
+// 仅保留与神经白线 33x33 膨胀晕圈相交的 CV 连通域，丢弃木桥/台阶等孤立误检岛同时桥接 90°/Z 字弯断口。
+Image gate_cv_components_by_neural_seed(const ImageView& wl_cv,
+                                        const ImageView& wl_nn);
+
+// 融合 4 类神经白线/耕土语义引导亮脊与神经种子门控，并用 water_mask 强制擦除水上像素：
+// 停止盲目将未门控 CV 顶帽按位或到神经白线，防木桥与白浪污染。
 Image fuse_inland_white_line_mask(const ImageView& bgr_frame,
                                   const ImageView& neural_white_line_mask = {},
                                   const ImageView& water_mask = {},
                                   const CoordMapper* mapper = nullptr,
-                                  bool include_soil_sandwich = true);
+                                  bool include_soil_sandwich = true,
+                                  const ImageView& neural_soil_mask = {});
+
+// 拐弯冲出草地脱线重获规划（对齐上游 #578 _check_offtrack_reacquire）：
+// 严格区分真死路（脚下窄直尾 dmin < 85px 或 bw < 180px）与拐弯冲出草地（dmin ∈ [85, 280]px 且横向宽 bw >= 180px）。
+struct OfftrackReacquirePlan {
+    bool found = false;
+    bool at_dead_end = false;
+    double bearing_deg = 0.0;   // 正向右、负向左（典型 ±95°）
+    double dist_to_line_px = 0.0;
+    double reach_px = 0.0;
+    Point seed_xy{};
+    Point target_xy{};
+    double angle = 0.0;         // 屏幕弧度，+Y 向下（朝继续弯臂侧重获方向）
+    int side_sign = 0;          // -1 左，+1 右
+};
+
+std::optional<OfftrackReacquirePlan> check_offtrack_reacquire(const ImageView& line_mask,
+                                                              Point feet,
+                                                              double scale,
+                                                              double heading,
+                                                              int preferred_side_sign = 0,
+                                                              const CoordMapper* mapper = nullptr);
 
 LineObservation observe_route(const ImageView& frame,
                               const CoordMapper& mapper,
@@ -65,7 +101,9 @@ LineObservation observe_route(const ImageView& frame,
                               bool wood_stations = true,
                               bool returning = false,
                               const ImageView& neural_white_line_mask = {},
-                              const ImageView& water_mask = {});
+                              const ImageView& water_mask = {},
+                              const ImageView& neural_soil_mask = {},
+                              bool prefer_neural_white_line = false);
 
 struct GuideBackConfig {
     // 挂线半径之外仍允许朝最近路线走回去（对齐上游 PR #517 guide_back_to_line）。

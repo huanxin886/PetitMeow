@@ -253,4 +253,60 @@ PETIT_TEST(PavingDirectionDoesNotHideStraightRoadBelowFeet) {
     }
 }
 
+PETIT_TEST(LinePreferNeuralWhiteLineStopsBlindCvOrAndSideArmContinues) {
+    const CoordMapper map(1280, 720);
+    const Point feet = route_feet(map);
+
+    // 1. prefer_neural_white_line=true 时，若神经白线与神经耕土掩膜均为空，
+    //    绝不盲目将未门控 CV 顶帽白线按位或进来（防止木桥/白亮台阶被误当白线跟随）。
+    {
+        auto f = paint_road(1280, 720, false);
+        Image empty_nn(1280, 720, PixelFormat::Gray8, 0);
+        Image empty_soil(1280, 720, PixelFormat::Gray8, 0);
+        const auto obs_empty = observe_route(
+            f.view(), map, kUp, "white_line", {}, 720, 420, 960,
+            /*wood_stations=*/false, /*returning=*/false,
+            empty_nn.view(), {}, empty_soil.view(), /*prefer_neural_white_line=*/true);
+        EXPECT_TRUE(obs_empty.status != RouteStatus::Follow);
+
+        // 2. 提供耕土掩膜后（即使神经白线单帧漏检为空），由土壤引导白线恢复可信白线并正常 Follow！
+        Image soil(1280, 720, PixelFormat::Gray8, 0);
+        const int u = 720 / 18;
+        for (int y = 0; y < 720; ++y) {
+            std::fill_n(soil.row(y) + (640 - u), u * 2, std::uint8_t{255});
+        }
+        const auto obs_guided = observe_route(
+            f.view(), map, kUp, "white_line", {}, 720, 420, 960,
+            /*wood_stations=*/false, /*returning=*/false,
+            empty_nn.view(), {}, soil.view(), /*prefer_neural_white_line=*/true);
+        EXPECT_EQ(obs_guided.status, RouteStatus::Follow);
+        EXPECT_NEAR(obs_guided.angle, kUp, 0.15);
+
+        // 2b. 真死路（脚前方无白线，仅脚后有垂直白线）：角色身体断口桥接绝不误桥接，正确判 End。
+        Image dead_nn(1280, 720, PixelFormat::Gray8, 0);
+        for (int y = feet.y + 8; y < 700; ++y) {
+            std::fill_n(dead_nn.row(y) + (feet.x - 5), 10, std::uint8_t{255});
+        }
+        const auto obs_dead = observe_route(
+            f.view(), map, kUp, "white_line", {}, 720, 420, 960,
+            /*wood_stations=*/false, /*returning=*/false,
+            dead_nn.view(), {}, empty_soil.view(), /*prefer_neural_white_line=*/true);
+        EXPECT_EQ(obs_dead.status, RouteStatus::End);
+    }
+
+    // 3. 90° 拐弯短前伸端：前方虽然只剩 20px 就断，但右侧有清晰宽横向延续臂 -> 判 Follow 拐弯而非误判 End！
+    {
+        Image f(1280, 720, PixelFormat::BGR24, 0);
+        f.fill_bgr(55, 168, 72);
+        // 脚下向上仅延伸 22px 的垂直土路 + 白线，在 y = feet.y - 22 处向右折 240px
+        f.fill_rect_bgr({feet.x - 38, feet.y - 52, 76, 260}, 43, 85, 132);
+        f.fill_rect_bgr({feet.x - 38, feet.y - 52, 280, 76}, 43, 85, 132);
+        f.fill_rect_bgr({feet.x - 5, feet.y - 18, 10, 210}, 235, 235, 235);
+        f.fill_rect_bgr({feet.x - 5, feet.y - 18, 240, 10}, 235, 235, 235);
+        const auto corner = observe_route(f.view(), map, kUp, "white_line", {}, 720, 420, 960, false);
+        EXPECT_EQ(corner.status, RouteStatus::Follow);
+        EXPECT_TRUE(std::cos(corner.angle) > 0.3);
+    }
+}
+
 } // namespace

@@ -1134,6 +1134,21 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
     if (const auto* f = o.find("pi_root"); f && f->is_string()) c.pi_root = f->as_string();
     if (const auto* f = o.find("island_id"); f && f->is_string()) c.island_id = f->as_string();
     if (const auto* f = o.find("species_mode")) c.species_mode = f->as_string_or("");
+    if (const auto* f = o.find("line_detector")) {
+        if (!f->is_string()) {
+            c.valid = false;
+        } else {
+            std::string det = f->as_string();
+            std::transform(det.begin(), det.end(), det.begin(), [](unsigned char ch) {
+                return static_cast<char>(std::tolower(ch));
+            });
+            if (det == "cv" || det == "ai") {
+                c.line_detector = std::move(det);
+            } else {
+                c.valid = false;
+            }
+        }
+    }
     if (const auto* f = o.find("sun_hours")) {
         const auto text = f->as_string_or("");
         auto minutes = [&](std::size_t i) -> int {
@@ -1148,7 +1163,7 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
             const int m = 10 * (text[i + 3] - '0') + (text[i + 4] - '0');
             return (h < 24 && m < 60) ? (60 * h + m) : -1;
         };
-        c.valid = text.size() == 11 && text[5] == '-' &&
+        c.valid = c.valid && text.size() == 11 && text[5] == '-' &&
                   (c.sunrise = minutes(0)) >= 0 && (c.sunset = minutes(6)) >= 0 &&
                   c.sunrise != c.sunset;
     }
