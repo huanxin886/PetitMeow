@@ -1478,6 +1478,17 @@ Image extract_thin_ribbons_in_corridor(const std::vector<std::uint8_t>& lab_l,
     return keep;
 }
 
+// 将 1280x720 基准像素面积阈值按当前掩膜总面积等比归一化（下限 1px），
+// 确保 720P / 1080P (2.25x) / 1440P (4x) 与 480x288 (0.15x) 小图掩膜门控严格尺度一致。
+int scale_mask_px_threshold_720(const ImageView& mask, int threshold_720) noexcept {
+    if (mask.empty() || threshold_720 <= 0) {
+        return std::max(1, threshold_720);
+    }
+    const double ratio =
+        (static_cast<double>(mask.width()) * static_cast<double>(mask.height())) / (1280.0 * 720.0);
+    return std::max(1, static_cast<int>(std::lround(static_cast<double>(threshold_720) * ratio)));
+}
+
 } // namespace
 
 Point route_feet(const CoordMapper& mapper) {
@@ -1600,7 +1611,8 @@ Image extract_soil_sandwich_white_line(const ImageView& bgr_frame,
     if (bgr_frame.empty() || bgr_frame.channels() < 3) {
         return {};
     }
-    if (!soil_mask.empty() && soil_mask.channels() == 1 && count_nonzero(soil_mask) >= 1200) {
+    if (!soil_mask.empty() && soil_mask.channels() == 1 &&
+        count_nonzero(soil_mask) >= scale_mask_px_threshold_720(soil_mask, 1200)) {
         return extract_soil_guided_white_line(bgr_frame, soil_mask, water_mask, {}, mapper);
     }
 
@@ -1748,7 +1760,8 @@ Image gate_cv_components_by_neural_seed(const ImageView& wl_cv,
     if (wl_cv.empty() || wl_cv.channels() != 1) {
         return {};
     }
-    if (count_nonzero(wl_cv) == 0 || wl_nn.empty() || wl_nn.channels() != 1 || count_nonzero(wl_nn) < 200) {
+    if (count_nonzero(wl_cv) == 0 || wl_nn.empty() || wl_nn.channels() != 1 ||
+        count_nonzero(wl_nn) < scale_mask_px_threshold_720(wl_nn, 200)) {
         return Image::from_view(wl_cv);
     }
 
@@ -1832,20 +1845,22 @@ Image fuse_inland_white_line_mask(const ImageView& bgr_frame,
     }
 
     if (include_soil_sandwich) {
+        const int min_nn_seed = scale_mask_px_threshold_720(wl_full.view(), 200);
         Image wl_cv;
         if (has_nn_soil_plane) {
             const int soil_px = count_nonzero(neural_soil_mask);
-            // 神经白线零响应时要求更强耕土面积 (>=3500) 才启动亮脊提取，防木桥/棕色家具凭空生线。
-            const int min_soil = (nn_wl_px >= 200) ? 1200 : 3500;
+            // 神经白线零响应时要求更强耕土面积 (>=3500@720p) 才启动亮脊提取，按掩膜总面积归一化防跨分辨率漂移。
+            const int min_soil_720 = (nn_wl_px >= min_nn_seed) ? 1200 : 3500;
+            const int min_soil = scale_mask_px_threshold_720(neural_soil_mask, min_soil_720);
             if (soil_px >= min_soil) {
                 wl_cv = extract_soil_guided_white_line(
                     bgr_frame, neural_soil_mask, water_mask, aligned_nn.view(), mapper);
             }
-        } else if (!has_nn_wl_plane || nn_wl_px >= 200) {
+        } else if (!has_nn_wl_plane || nn_wl_px >= min_nn_seed) {
             wl_cv = extract_soil_sandwich_white_line(bgr_frame, water_mask, mapper);
         }
         if (!wl_cv.empty() && count_nonzero(wl_cv.view()) > 0) {
-            if (has_nn_wl_plane && nn_wl_px >= 200) {
+            if (has_nn_wl_plane && nn_wl_px >= min_nn_seed) {
                 wl_cv = gate_cv_components_by_neural_seed(wl_cv.view(), aligned_nn.view());
             }
             if (!wl_cv.empty() && count_nonzero(wl_cv.view()) > 0) {
@@ -2138,7 +2153,9 @@ LineObservation observe_route(const ImageView& frame,
             if (wood_stations) {
                 // 砍树 AI 白线模式仍需要 roi_hsv_720 与土路掩膜供路旁沙土砖站点检测。
                 painted_scene = extract_white_line_scene(frame, roi, light, scale);
-                if (has_neural_soil && count_nonzero(neural_soil_mask) >= 600 && !painted_scene.soil_720.empty()) {
+                if (has_neural_soil &&
+                    count_nonzero(neural_soil_mask) >= scale_mask_px_threshold_720(neural_soil_mask, 600) &&
+                    !painted_scene.soil_720.empty()) {
                     const Image full_soil = align_binary_mask_nearest(neural_soil_mask, frame.width(), frame.height());
                     const ImageView soil_roi = full_soil.view().subview(roi);
                     painted_scene.soil_720 = resize(

@@ -21,21 +21,49 @@ namespace {
 using namespace petit;
 
 struct PondTouch final : ITouchBackend {
+    struct Event {
+        char kind = 0; // 'D'=down, 'M'=move, 'U'=up, 'C'=click, 'S'=swipe
+        int contact = 0;
+        int x = 0;
+        int y = 0;
+    };
     int operations = 0;
     int clicks = 0;
     int releases = 0;
     int down_count = 0;
     std::vector<Point> click_points;
-    bool touch_down(int, int, int, int) override { ++down_count; ++operations; return true; }
-    bool touch_move(int, int, int, int) override { ++operations; return true; }
-    bool touch_up(int) override { ++releases; ++operations; return true; }
-    bool click(int x, int y, int, int) override {
+    std::vector<Event> events;
+    std::function<void(int, int)> on_click;
+    bool touch_down(int contact, int x, int y, int) override {
+        ++down_count;
+        ++operations;
+        events.push_back({'D', contact, x, y});
+        return true;
+    }
+    bool touch_move(int contact, int x, int y, int) override {
+        ++operations;
+        events.push_back({'M', contact, x, y});
+        return true;
+    }
+    bool touch_up(int contact) override {
+        ++releases;
+        ++operations;
+        events.push_back({'U', contact, 0, 0});
+        return true;
+    }
+    bool click(int x, int y, int contact, int) override {
         ++clicks;
         ++operations;
         click_points.push_back({x, y});
+        events.push_back({'C', contact, x, y});
+        if (on_click) on_click(x, y);
         return true;
     }
-    bool swipe(int, int, int, int, int, int, int) override { ++operations; return true; }
+    bool swipe(int, int, int x2, int y2, int, int contact, int) override {
+        ++operations;
+        events.push_back({'S', contact, x2, y2});
+        return true;
+    }
 };
 
 struct PondClock final : IClock {
@@ -1475,11 +1503,14 @@ PETIT_TEST(PondBlurredModalOcclusionRecoveryAndSprintOption) {
         EXPECT_FALSE(detail::is_blurred_rod_occluded(f.hud, img.view(), f.mapper));
     }
 
-    // 2. #547 模糊遮挡连续 4 帧触发移动端角标「跳过」安全关闭（零键盘 M/Esc 依赖），连续 12 帧未知遮挡收敛 OverlayBlocked。
+    // 2. #547 模糊遮挡连续 3 帧触发移动端角标「跳过」安全关闭（<= kMaxLostFrames，抢在丢线熔断前介入），
+    //    冷却期内不重复触发 OCR，连续 12 帧未知遮挡收敛 OverlayBlocked。
     {
         struct SkipButtonOcr final : IOcrProvider {
             bool show_skip = true;
+            int calls = 0;
             std::vector<OcrHit> recognize(const ImageView&, const Rect& roi) override {
+                ++calls;
                 if (!show_skip) return {};
                 // 仅在右上角跳过 ROI 命中「跳过」
                 if (roi.x >= 900 && roi.y <= 120) {
@@ -1498,8 +1529,9 @@ PETIT_TEST(PondBlurredModalOcclusionRecoveryAndSprintOption) {
         f.hud.idle = true;
         f.hud.rod = false;
 
-        // 前 3 帧积累 streak 而不误点，第 4 帧命中跳过按钮并安全点击返回 Continue
-        for (int i = 0; i < 3; ++i) {
+        // 前 2 帧积累 streak 而不误点，第 3 帧命中跳过按钮并安全点击返回 Continue
+        EXPECT_EQ(kPondBlurredRodOccludedTicks, 3);
+        for (int i = 0; i < 2; ++i) {
             EXPECT_EQ(detail::guard_pond_patrol_overlay(f.ctx, stick, img.view(), state, true),
                       detail::PondPopupGuardOutcome::Ok);
         }
@@ -1509,8 +1541,22 @@ PETIT_TEST(PondBlurredModalOcclusionRecoveryAndSprintOption) {
         EXPECT_EQ(f.backend.operations, 1);
         EXPECT_EQ(state.blurred_rod_occluded_streak, 0);
 
-        // 连续 12 帧未知全屏遮挡（idle=false 且无跳过钮）收敛至 OverlayBlocked
+        // 冷却期节流验证：无按钮恢复失败进入 8s 冷却后，冷却期内再次 3 帧模糊遮挡绝不重复 OCR
         ocr.show_skip = false;
+        state.last_call_check_s = f.clock.now_s() + 100.0; // 屏蔽来电 OCR 干扰计数
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_EQ(detail::guard_pond_patrol_overlay(f.ctx, stick, img.view(), state, true),
+                      detail::PondPopupGuardOutcome::Ok);
+        }
+        const int calls_after_miss = ocr.calls;
+        EXPECT_TRUE(calls_after_miss > 0);
+        for (int i = 0; i < 4; ++i) {
+            EXPECT_EQ(detail::guard_pond_patrol_overlay(f.ctx, stick, img.view(), state, true),
+                      detail::PondPopupGuardOutcome::Ok);
+        }
+        EXPECT_EQ(ocr.calls, calls_after_miss);
+
+        // 连续 12 帧未知全屏遮挡（idle=false 且无跳过钮）收敛至 OverlayBlocked
         f.hud.idle = false;
         detail::PondPopupGuardOutcome last = detail::PondPopupGuardOutcome::Ok;
         for (int i = 0; i < 12; ++i) {
@@ -1519,7 +1565,67 @@ PETIT_TEST(PondBlurredModalOcclusionRecoveryAndSprintOption) {
         EXPECT_EQ(last, detail::PondPopupGuardOutcome::OverlayBlocked);
     }
 
-    // 3. #507 鱼塘疾跑开关配置校验与直道多指点按 sprint_button（默认关闭，保留 [M-02] 海岸隔离）。
+    // 2b. #547 端到端回归：run_pond_fishing 确认持竿（rod_seen_once=true）后突现模糊月卡遮挡帧
+    //     （idle=true, rod=false 且白线被整屏遮挡 + 右上角「跳过」），必须在第 3 帧抢先点击关闭并继续巡逻，不误报 pond_route_lost！
+    {
+        PondFixture f;
+        const Point feet = route_feet(f.mapper);
+        bool modal_active = false;
+        int skip_clicks = 0;
+        PondOcr ocr;
+        ocr.fn = [&](const Rect& roi) -> std::vector<OcrHit> {
+            if (!modal_active) return {};
+            if (roi.x >= 900 && roi.y <= 120) {
+                return {{"跳过", {1180, 36, 70, 34}, 0.96}};
+            }
+            return {};
+        };
+        f.ctx.ocr = &ocr;
+        f.backend.on_click = [&](int x, int y) {
+            if (modal_active && x >= 1150 && x <= 1265 && y >= 20 && y <= 85) {
+                modal_active = false;
+                ++skip_clicks;
+            }
+        };
+        f.hud.idle_fn = [&]() { return true; };
+        f.hud.rod_fn = [&]() { return !modal_active; };
+
+        auto make_clean_road = [&](int step_tag) {
+            Image img(1280, 720, PixelFormat::BGR24, 0);
+            img.fill_bgr(55, 168, 72);
+            img.fill_rect_bgr({feet.x - 38, 40, 76, 640}, 43, 85, 132);
+            img.fill_rect_bgr({feet.x - 5, 40, 10, 640}, 235, 235, 235);
+            img.fill_rect_bgr({320, 140 + (step_tag % 6) * 40, 18, 18}, 145, 150, 155);
+            return img;
+        };
+        auto make_blurred_modal = [&](int step_tag) {
+            // 模糊月卡半透明暗罩完全盖住白线 -> observe_route 返回 Lost
+            Image img(1280, 720, PixelFormat::BGR24, 0);
+            img.fill_bgr(90, 92, 95);
+            img.fill_rect_bgr({300, 160 + (step_tag % 5) * 35, 24, 24}, 130, 132, 135);
+            return img;
+        };
+
+        f.frames.hook = [&](int call_idx) -> Result<Image> {
+            if (call_idx == 2) {
+                modal_active = true;
+            }
+            if (call_idx >= 7) {
+                f.clock.time += 1200.0;
+            }
+            return Result<Image>::success(modal_active ? make_blurred_modal(call_idx) : make_clean_road(call_idx));
+        };
+        const auto res = run_pond_fishing(f.ctx, PondFishingConfig::from_json(R"({"patrol_minutes":5,"use_onnx":false})"));
+        EXPECT_TRUE(res.ok);
+        EXPECT_TRUE(res.error_code.empty());
+        EXPECT_EQ(skip_clicks, 1);
+        EXPECT_FALSE(modal_active);
+    }
+
+    // 3. #507 鱼塘疾跑开关配置校验与移动端多指触控时序闭环：
+    //    - contact 0 左摇杆满推在先，contact 2 sprint_button 点按在后（且持杆不抬 + 补发 contact 0 MOVE 保活）；
+    //    - 同持杆代次未亮黄光点按严格封顶 <= 2 次；
+    //    - 已亮黄光时 0 次点击 sprint_button；关闭开关时 0 次点击 sprint_button。
     {
         const auto def_cfg = PondFishingConfig::from_json("{}");
         EXPECT_TRUE(def_cfg.error.empty());
@@ -1536,14 +1642,117 @@ PETIT_TEST(PondBlurredModalOcclusionRecoveryAndSprintOption) {
         const auto bad_cfg = PondFishingConfig::from_json(R"({"enable_sprint":"yes"})");
         EXPECT_EQ(bad_cfg.error, std::string("invalid_enable_sprint"));
 
-        // 启用 enable_sprint 且处于多指（Shizuku）直道巡逻时，在 route_step 前触发 sprint_button 点按
-        PondFixture f;
-        TouchGuard multi_touch(f.backend, capability_for_backend(BackendMode::Shizuku));
-        f.ctx.touch = &multi_touch;
-        f.frames.frame = make_pond_water_and_white_line();
-        const auto res = run_pond_fishing(f.ctx, on_cfg);
-        EXPECT_EQ(res.error_code, std::string("pond_frame_unverified"));
-        // 至少包含 sprint_button tap + step_move 操作（明显多于默认关闭时的单次无障碍 swipe）
-        EXPECT_TRUE(f.backend.operations >= 3);
+        auto make_moving_road = [](const CoordMapper& mapper, int step_tag, bool with_yellow_glow) {
+            const Point feet = route_feet(mapper);
+            Image img(1280, 720, PixelFormat::BGR24, 0);
+            img.fill_bgr(55, 168, 72);
+            img.fill_rect_bgr({feet.x - 38, 40, 76, 640}, 43, 85, 132);
+            img.fill_rect_bgr({feet.x - 5, 40, 10, 640}, 235, 235, 235);
+            // 随步移动的多纹理块保证帧刷新与 VO 进展
+            img.fill_rect_bgr({260, 120 + (step_tag % 8) * 35, 36, 36}, 145, 155, 165);
+            img.fill_rect_bgr({340, 180 + (step_tag % 8) * 35, 28, 28}, 185, 175, 125);
+            if (with_yellow_glow) {
+                const Point sp = mapper.point("sprint_button");
+                for (int y = sp.y - 60; y <= sp.y + 60; ++y) {
+                    if (y < 0 || y >= img.height()) continue;
+                    for (int x = sp.x - 60; x <= sp.x + 60; ++x) {
+                        if (x < 0 || x >= img.width()) continue;
+                        const double r = std::hypot(static_cast<double>(x - sp.x), static_cast<double>(y - sp.y));
+                        auto* p = img.ptr(x, y);
+                        if (r <= 29.0) {
+                            p[0] = 45; p[1] = 45; p[2] = 45;
+                        } else if (r >= 31.0 && r <= 46.0) {
+                            p[0] = 30; p[1] = 235; p[2] = 250; // 亮金疾跑光波环 r∈[31,46]
+                        }
+                    }
+                }
+            }
+            return img;
+        };
+
+        // 3a. 开启 enable_sprint（无黄光）：contact 0 满推在先，contact 2 点按在后且保活左指，同代次暗点 <= 2
+        {
+            PondFixture f;
+            TouchGuard multi_touch(f.backend, capability_for_backend(BackendMode::Shizuku));
+            f.ctx.touch = &multi_touch;
+            f.frames.hook = [&](int call_idx) -> Result<Image> {
+                if (call_idx >= 18) {
+                    f.clock.time += 1200.0;
+                }
+                return Result<Image>::success(make_moving_road(f.mapper, call_idx, /*with_yellow_glow=*/false));
+            };
+            const auto res = run_pond_fishing(f.ctx, on_cfg);
+            EXPECT_TRUE(res.ok);
+            int first_c0_down = -1;
+            int first_c0_move = -1;
+            int first_c2_down = -1;
+            int first_c2_up = -1;
+            int c2_down_count = 0;
+            bool c0_up_before_first_c2 = false;
+            bool c0_keepalive_move_after_c2_up = false;
+            for (int i = 0; i < static_cast<int>(f.backend.events.size()); ++i) {
+                const auto& ev = f.backend.events[static_cast<std::size_t>(i)];
+                if (ev.contact == 0 && ev.kind == 'D' && first_c0_down < 0) first_c0_down = i;
+                if (ev.contact == 0 && ev.kind == 'M' && first_c0_move < 0) first_c0_move = i;
+                if (ev.contact == 2 && ev.kind == 'D') {
+                    ++c2_down_count;
+                    if (first_c2_down < 0) first_c2_down = i;
+                }
+                if (ev.contact == 2 && ev.kind == 'U' && first_c2_up < 0) first_c2_up = i;
+                if (ev.contact == 0 && ev.kind == 'U' && first_c2_down < 0) c0_up_before_first_c2 = true;
+                if (first_c2_up >= 0 && i == first_c2_up + 1 && ev.contact == 0 && ev.kind == 'M') {
+                    c0_keepalive_move_after_c2_up = true;
+                }
+            }
+            EXPECT_TRUE(first_c0_down >= 0);
+            EXPECT_TRUE(first_c0_move > first_c0_down);
+            EXPECT_TRUE(first_c2_down > first_c0_move);
+            EXPECT_FALSE(c0_up_before_first_c2);
+            EXPECT_TRUE(c0_keepalive_move_after_c2_up);
+            EXPECT_TRUE(c2_down_count >= 1 && c2_down_count <= 2);
+        }
+
+        // 3b. 开启 enable_sprint 且已亮黄色疾跑光环：视觉闭环确认疾跑中，contact 2 点击严格为 0
+        {
+            PondFixture f;
+            TouchGuard multi_touch(f.backend, capability_for_backend(BackendMode::Shizuku));
+            f.ctx.touch = &multi_touch;
+            const Image glow_probe = make_moving_road(f.mapper, 1, /*with_yellow_glow=*/true);
+            EXPECT_TRUE(detect_is_sprinting(glow_probe.view(), f.mapper));
+            f.frames.hook = [&](int call_idx) -> Result<Image> {
+                if (call_idx >= 8) {
+                    f.clock.time += 1200.0;
+                }
+                return Result<Image>::success(make_moving_road(f.mapper, call_idx, /*with_yellow_glow=*/true));
+            };
+            const auto res = run_pond_fishing(f.ctx, on_cfg);
+            EXPECT_TRUE(res.ok);
+            int c2_down_count = 0;
+            for (const auto& ev : f.backend.events) {
+                if (ev.contact == 2 && ev.kind == 'D') ++c2_down_count;
+            }
+            EXPECT_EQ(c2_down_count, 0);
+        }
+
+        // 3c. 关闭 enable_sprint（默认）：即使多指直道推进也绝不点按 contact 2 sprint_button
+        {
+            PondFixture f;
+            TouchGuard multi_touch(f.backend, capability_for_backend(BackendMode::Shizuku));
+            f.ctx.touch = &multi_touch;
+            f.frames.hook = [&](int call_idx) -> Result<Image> {
+                if (call_idx >= 6) {
+                    f.clock.time += 1200.0;
+                }
+                return Result<Image>::success(make_moving_road(f.mapper, call_idx, /*with_yellow_glow=*/false));
+            };
+            const auto off_cfg = PondFishingConfig::from_json(R"({"enable_sprint":false,"patrol_minutes":5,"use_onnx":false})");
+            const auto res = run_pond_fishing(f.ctx, off_cfg);
+            EXPECT_TRUE(res.ok);
+            int c2_down_count = 0;
+            for (const auto& ev : f.backend.events) {
+                if (ev.contact == 2 && ev.kind == 'D') ++c2_down_count;
+            }
+            EXPECT_EQ(c2_down_count, 0);
+        }
     }
 }

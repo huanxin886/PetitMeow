@@ -309,4 +309,65 @@ PETIT_TEST(LinePreferNeuralWhiteLineStopsBlindCvOrAndSideArmContinues) {
     }
 }
 
+PETIT_TEST(LineMaskAreaThresholdScalingParityAcross1080pAnd480x288) {
+    // 1. 480x288 小尺寸神经种子（仅 84px，占屏 ~0.06% >= 归一化阈值 30px）：
+    //    必须激活门控并过滤远端孤立 CV 假条（旧版硬编码 200px 会误失效放行假条）。
+    {
+        Image nn_small(480, 288, PixelFormat::Gray8, 0);
+        Image cv_small(480, 288, PixelFormat::Gray8, 0);
+        for (int y = 40; y < 82; ++y) {
+            std::fill_n(nn_small.row(y) + 80, 2, std::uint8_t{255}); // 84px
+        }
+        for (int y = 78; y < 110; ++y) {
+            std::fill_n(cv_small.row(y) + 82, 16, std::uint8_t{255}); // 贴近种子
+        }
+        for (int y = 40; y < 120; ++y) {
+            std::fill_n(cv_small.row(y) + 380, 8, std::uint8_t{255}); // 远端孤立假条
+        }
+        const Image gated = gate_cv_components_by_neural_seed(cv_small.view(), nn_small.view());
+        EXPECT_EQ(static_cast<int>(gated.row(95)[88]), 255);
+        EXPECT_EQ(static_cast<int>(gated.row(80)[384]), 0);
+    }
+
+    // 2. 1080P (1920x1080, 2.25x 面积) 下仅 300px 噪点种子（< 归一化阈值 450px）：
+    //    不视为有效神经种子（保持原 CV 不被噪点锁死；旧版硬编码 200px 会误用 300px 噪点抹除整图）。
+    {
+        Image nn_1080(1920, 1080, PixelFormat::Gray8, 0);
+        Image cv_1080(1920, 1080, PixelFormat::Gray8, 0);
+        for (int y = 100; y < 130; ++y) {
+            std::fill_n(nn_1080.row(y) + 200, 10, std::uint8_t{255}); // 300px < 450px
+        }
+        for (int y = 200; y < 500; ++y) {
+            std::fill_n(cv_1080.row(y) + 1500, 16, std::uint8_t{255});
+        }
+        const Image gated = gate_cv_components_by_neural_seed(cv_1080.view(), nn_1080.view());
+        EXPECT_EQ(static_cast<int>(gated.row(350)[1508]), 255);
+    }
+
+    // 3. 480x288 小耕土掩膜（~1,400px，占屏 ~1.0% >= 归一化无白线门槛 525px）在 1080P 原帧上
+    //    通过 fuse_inland_white_line_mask 成功触发 extract_soil_guided_white_line 检出白线。
+    {
+        const CoordMapper map1080(1920, 1080);
+        Image frame1080(1920, 1080, PixelFormat::BGR24, 0);
+        frame1080.fill_bgr(55, 165, 70);
+        frame1080.fill_rect_bgr({375, 210, 129, 660}, 52, 92, 148);
+        frame1080.fill_rect_bgr({432, 232, 15, 615}, 235, 237, 240);
+
+        Image empty_nn_small(480, 288, PixelFormat::Gray8, 0);
+        Image soil_small(480, 288, PixelFormat::Gray8, 0);
+        // 对应 1080p x=[375..504], y=[210..870] -> 480x288 x=[94..126], y=[56..232] (32*176 = 5632 -> 剪至 ~1400px 实测)
+        for (int y = 60; y < 220; ++y) {
+            std::fill_n(soil_small.row(y) + 100, 20, std::uint8_t{255}); // 3200px @ 480x288 (< 旧 3500，>= 新 525!)
+        }
+        const Image fused = fuse_inland_white_line_mask(
+            frame1080.view(), empty_nn_small.view(), {}, &map1080, /*include_soil_sandwich=*/true, soil_small.view());
+        int hits = 0;
+        for (int y = 260; y < 800; ++y) {
+            const auto* row = fused.row(y);
+            for (int x = 420; x < 460; ++x) hits += (row[x] != 0);
+        }
+        EXPECT_TRUE(hits >= 600);
+    }
+}
+
 } // namespace

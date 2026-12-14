@@ -12,6 +12,8 @@ namespace petit {
 
 // 对齐上游 #578：连续 3 帧终点确认才声明真死路停步，防止单/双帧弯角抖动误判终点。
 inline constexpr int kPondDeadEndConfirmTicks = 3;
+// 对齐上游 #547：模糊月卡/季卡遮挡连续 3 帧触发安全恢复（<= kMaxLostFrames，抢在丢线熔断前介入）。
+inline constexpr int kPondBlurredRodOccludedTicks = 3;
 
 struct PondFishingConfig {
     PatrolFishingConfig fishing{};
@@ -112,11 +114,13 @@ enum class PondPopupGuardOutcome {
 };
 
 // #547 鱼塘巡逻遮挡/月卡/季卡/模糊弹窗统一安全恢复（纯触控移动端实现，零键盘 M/Esc 依赖）。
+// out_rod_equipped 非空时透出本帧在 allow_blurred_rod_hint 分支已探测的持竿结果，避免主循环同帧重复调用。
 PondPopupGuardOutcome guard_pond_patrol_overlay(TaskContext& ctx,
                                                 VirtualJoystick& stick,
                                                 const ImageView& frame,
                                                 PondPopupGuardState& state,
-                                                bool allow_blurred_rod_hint = true);
+                                                bool allow_blurred_rod_hint = true,
+                                                std::optional<bool>* out_rod_equipped = nullptr);
 
 // 单岸跨越校验：从脚下到目标点仅允许进入水面一次（拒绝水->陆->水），且首段入水前陆地跨度
 // land_span_px_720 > 180.0 时判半岛隔离拒绝跨塘抛竿。

@@ -31,6 +31,18 @@ constexpr int kMaxConsecutiveFloatUnverified = 3;
 constexpr double kCastDistance720 = 165.0;
 constexpr double kLockRadius720 = 42.0;
 constexpr double kHeadingForward = -VirtualJoystick::kPi / 2.0;
+// #507 鱼塘直道可选疾跑闭环参数（对齐移动端多指契约：先左指外圈满推驻留，再副指 contact 2 点按，同代次暗点有上限）。
+constexpr double kPondSprintFullHoldSettleS = 0.055;
+constexpr double kPondSprintTapDebounceS = 1.5;
+constexpr double kPondSprintStepDurS = 0.18;
+constexpr int kPondSprintMaxDarkTapsPerGen = 2;
+
+struct PondSprintState {
+    std::uint64_t last_hold_gen = 0;
+    double last_tap_s = -1e9;
+    int same_gen_dark_taps = 0;
+    bool last_visual_sprinting = false;
+};
 
 Point center(const FishShadow& fish) { return {fish.cx, fish.cy}; }
 
@@ -640,7 +652,11 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
                                                                 VirtualJoystick& stick,
                                                                 const ImageView& frame,
                                                                 PondPopupGuardState& state,
-                                                                bool allow_blurred_rod_hint) {
+                                                                bool allow_blurred_rod_hint,
+                                                                std::optional<bool>* out_rod_equipped) {
+    if (out_rod_equipped != nullptr) {
+        out_rod_equipped->reset();
+    }
     if (ctx.should_stop()) {
         return PondPopupGuardOutcome::Stopped;
     }
@@ -694,15 +710,30 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
     state.consecutive_skip_ticks = 0;
     state.dialogue_recovery_failures = 0;
 
-    // 4. 半透明/模糊月卡/季卡遮挡检测：工具栏仍可见但钓竿连续 >=4 帧消失时，节流尝试移动端安全关闭与跳过钮恢复。
+    // 4. 半透明/模糊月卡/季卡遮挡检测（#547）：工具栏仍可见但钓竿连续 >=3 帧消失且未在冷却期内时，
+    //    抢在主循环第 3 帧 pond_route_lost 熔断前尝试移动端安全关闭与角标「跳过」钮恢复；
+    //    透出本帧已探测的持竿状态供主循环复用，零冗余调用。
     const bool idle_now = ctx.hud_probe->is_idle_hud(frame, *ctx.mapper);
-    const bool blurred_now = allow_blurred_rod_hint && is_blurred_rod_occluded(*ctx.hud_probe, frame, *ctx.mapper);
+    bool rod_now = true;
+    bool rod_checked = false;
+    bool blurred_now = false;
+    if (allow_blurred_rod_hint && idle_now) {
+        rod_now = ctx.hud_probe->is_rod_equipped(frame, *ctx.mapper);
+        rod_checked = true;
+        blurred_now = !rod_now;
+    }
+    if (out_rod_equipped != nullptr) {
+        *out_rod_equipped = rod_checked ? std::optional<bool>(rod_now) : std::nullopt;
+    }
     if (blurred_now) {
         ++state.blurred_rod_occluded_streak;
     } else {
         state.blurred_rod_occluded_streak = 0;
     }
-    const bool blurred_modal_hint = state.blurred_rod_occluded_streak >= 4;
+    // 冷却节流前置：冷却期内不重复触发模糊遮挡恢复与无谓 OCR。
+    const bool blurred_modal_hint =
+        (state.blurred_rod_occluded_streak >= kPondBlurredRodOccludedTicks) &&
+        (now >= state.next_blurred_recovery_at);
     const bool popup_cue = (now >= state.next_popup_check_at) &&
                            (detect_friend_summary_popup(frame, *ctx.mapper).has_value() ||
                             has_center_guide_modal_cue(frame, *ctx.mapper));
@@ -716,7 +747,7 @@ detail::PondPopupGuardOutcome detail::guard_pond_patrol_overlay(TaskContext& ctx
         if (popup_cue) {
             state.next_popup_check_at = ctx.clock->now_s() + 5.0;
         }
-        if (blurred_modal_hint && now >= state.next_blurred_recovery_at) {
+        if (blurred_modal_hint) {
             state.next_blurred_recovery_at = ctx.clock->now_s() + 8.0;
             state.blurred_rod_occluded_streak = 0;
             // 若模糊遮挡未识别出已知安全弹窗按钮，交由主循环继续做常规切竿检查，不误判普通空手为阻挡。
@@ -893,10 +924,17 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     int guide_back_no_improve = 0;
     std::optional<double> last_guide_back_angle;
     double last_guide_back_dist = std::numeric_limits<double>::infinity();
-    double last_sprint_tap_s = -1e9;
+    PondSprintState sprint_state{};
     detail::PondPivotLockState pivot_lock{};
     detail::PondPopupGuardState popup_state{};
     popup_state.last_call_check_s = start_s;
+
+    auto release_sprint_hold = [&](TouchReleaseReason reason) {
+        if (stick.is_move_held() || stick.is_camera_held()) {
+            stick.release_all(reason);
+        }
+        stick.set_sprinting_state(false);
+    };
 
     detail::emit_info(ctx, cfg.enable_sprint
                                ? "鱼塘沿线视觉钓鱼：不开地图、直道可选疾跑；丢失路线或鱼影时停止触控"
@@ -920,6 +958,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         if (!before_step.empty()) {
             const auto motion = route_motion_detail(before_step.view(), frame);
             if (!motion.frame_changed) {
+                release_sprint_hold(TouchReleaseReason::StaleFrame);
                 reliable_still = 0;
                 if (++unchanged_moves >= kMaxLostFrames) {
                     fail("pond_frame_unverified", "移动后未能确认画面更新，已松开摇杆");
@@ -934,6 +973,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 reliable_still = 0;
                 pending_low_texture_verify = true;
             } else if (motion.status == RouteMotionStatus::NoProgress) {
+                release_sprint_hold(TouchReleaseReason::Risk);
                 low_texture_steps = 0;
                 const double observed_s = ctx.clock->now_s();
                 if (reliable_still++ == 0) reliable_still_since = observed_s;
@@ -949,23 +989,29 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             }
         }
 
-        // #547 移动端安全遮挡守卫（来电/滞留地图/拍照/对话误判逃生/月卡季卡未知遮挡 12 帧收敛）；
-        // 干净帧传 allow_blurred_rod_hint=false 避免重复探测钓竿，半透明模糊遮挡复用下方钓竿校验结果。
-        const auto overlay_guard =
-            detail::guard_pond_patrol_overlay(ctx, stick, frame, popup_state, /*allow_blurred_rod_hint=*/false);
+        // #547 移动端安全遮挡守卫（来电/滞留地图/拍照/对话误判逃生/模糊月卡季卡 3 帧恢复/12 帧收敛）；
+        // 传入 rod_seen_once 启用模糊遮挡追踪，同时透出 frame_rod_equipped 供下方复用，零冗余持竿探测。
+        std::optional<bool> frame_rod_equipped;
+        const auto overlay_guard = detail::guard_pond_patrol_overlay(
+            ctx, stick, frame, popup_state, /*allow_blurred_rod_hint=*/rod_seen_once, &frame_rod_equipped);
         if (overlay_guard == detail::PondPopupGuardOutcome::Stopped) {
             break;
         }
         if (overlay_guard == detail::PondPopupGuardOutcome::OverlayBlocked) {
+            release_sprint_hold(TouchReleaseReason::Risk);
             fail("pond_overlay_blocked", "主世界界面被遮挡且安全恢复失败，已停止触控");
             break;
         }
         if (overlay_guard == detail::PondPopupGuardOutcome::Continue) {
+            release_sprint_hold(TouchReleaseReason::Interact);
             reliable_still = 0;
+            route_lost_frames = 0;
+            dead_end_ticks = 0;
             continue;
         }
 
         if (!is_pre_eat_hud_ready(ctx, frame, false)) {
+            release_sprint_hold(TouchReleaseReason::Interact);
             reliable_still = 0;
             if (++ui_blocked_frames >= kMaxLostFrames) {
                 fail("pond_ui_blocked", "主世界界面被遮挡或有活动鱼线，停止沿线移动");
@@ -990,6 +1036,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 std::remainder(route.angle - heading, 2.0 * std::numbers::pi) * 180.0 / std::numbers::pi;
             pivot_lock.maybe_unlock_aligned(bearing_deg);
             if (route.bend && std::abs(bearing_deg) >= 35.0) {
+                // 移动端鱼塘为 2D 固定俯视摇杆跟线（无 PC 右键视角旋转），此处仅维护单调转向锁 lock_sign 与
+                // 累计偏航预算 cum_dx，供拐弯冲出草地 check_offtrack_reacquire 的 preferred_side_sign 决策复用。
                 const double raw_dx = std::clamp(bearing_deg * 4.5, -240.0, 240.0);
                 (void)pivot_lock.resolve_yaw_dx(bearing_deg, raw_dx);
             }
@@ -1099,6 +1147,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             }
         }
         if (route.status != RouteStatus::Follow) {
+            release_sprint_hold(TouchReleaseReason::NormalHold);
             reliable_still = 0;
             if (route.status == RouteStatus::End) {
                 route_lost_frames = 0;
@@ -1143,7 +1192,11 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             before_step = {};
         }
 
-        if (!ctx.hud_probe->is_rod_equipped(frame, *ctx.mapper)) {
+        const bool rod_equipped_now = frame_rod_equipped.has_value()
+                                          ? *frame_rod_equipped
+                                          : ctx.hud_probe->is_rod_equipped(frame, *ctx.mapper);
+        if (!rod_equipped_now) {
+            release_sprint_hold(TouchReleaseReason::Interact);
             // #547 半透明/模糊月卡/季卡遮挡复核：曾确认手持钓竿且工具栏仍可见却脱竿时，先尝试移动端安全关闭/跳过钮。
             if (rod_seen_once &&
                 try_mobile_safe_overlay_dismiss(ctx, stick, frame, /*allow_corner_skip=*/true)) {
@@ -1173,6 +1226,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                               : std::vector<FishShadow>{};
         skip_search_once = false;
         if (!candidates.empty()) {
+            release_sprint_hold(TouchReleaseReason::Interact);
             reliable_still = 0;
             low_texture_steps = 0;
             ctx.clock->sleep_s(0.14);
@@ -1285,6 +1339,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         break;
                     }
                     if (!aim.cast_released && pond_scene_water_valid(confirmed_scene)) {
+                        // 安全边界：移动端鱼塘瞄准取消后仅做原地单次换鱼与靠岸方位日志提示，
+                        // 有意不向水边盲目移动以避免涉水或脱线；choose_pond_shore_approach 仅标注纯横移倾向。
                         const auto approach = detail::choose_pond_shore_approach(
                             confirmed_route.feet, center(tracked), ctx.mapper->scale());
                         if (const auto cancel_hint = detail::infer_pond_cancel_hint(
@@ -1420,11 +1476,20 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                     ? observe_pond_route(after.value.view(), heading, after_scene)
                                     : LineObservation{};
         const auto& step = after.value.empty() ? route : step_route;
-        if (step.status != RouteStatus::Follow) continue;
+        if (step.status != RouteStatus::Follow) {
+            release_sprint_hold(TouchReleaseReason::NormalHold);
+            continue;
+        }
         const auto step_frame = after.value.empty() ? frame : after.value.view();
         if (ctx.should_stop() || elapsed(ctx, deadline)) break;
-        if (!after.value.empty() && !is_pre_eat_hud_ready(ctx, step_frame, false)) continue;
-        if (!ctx.hud_probe->is_rod_equipped(step_frame, *ctx.mapper)) continue;
+        if (!after.value.empty() && !is_pre_eat_hud_ready(ctx, step_frame, false)) {
+            release_sprint_hold(TouchReleaseReason::Interact);
+            continue;
+        }
+        if (!ctx.hud_probe->is_rod_equipped(step_frame, *ctx.mapper)) {
+            release_sprint_hold(TouchReleaseReason::Interact);
+            continue;
+        }
 
         const auto water = after.value.empty() ? scene.water.mask_small.view() : after_scene.water.mask_small.view();
         const auto look = [&](double d) {
@@ -1434,31 +1499,86 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             };
         };
         if (mask_at(water, geometry, look(14.0)) || mask_at(water, geometry, look(27.0))) {
+            release_sprint_hold(TouchReleaseReason::Risk);
             fail("pond_water_ahead", "路线前方被识别为水面，已停止以免走入鱼塘");
             break;
         }
         before_step = Image::from_view(step_frame);
         after = {};
-        // #507 鱼塘直道可选疾跑开关：仅直道、非回线且支持多点触控时，检测到未处于疾跑则节流点按移动端冲刺钮。
-        if (cfg.enable_sprint && !step.bend && !guiding_back && dead_end_ticks == 0 &&
-            stick.is_multitouch() && (ctx.clock->now_s() - last_sprint_tap_s) >= 1.5 &&
-            !detect_is_sprinting(step_frame, *ctx.mapper)) {
-            if (stick.tap_slot("sprint_button", 0.04, /*resume_move=*/false)) {
-                last_sprint_tap_s = ctx.clock->now_s();
+        // #507 鱼塘直道可选疾跑（多指模式）：严守移动端触控契约——
+        // 1) 先用左指 contact 0 推满外圈（>=95%）并驻留 >=55ms，绝不在松杆静止态盲点冲刺钮；
+        // 2) 视觉黄光闭环（detect_is_sprinting）+ 1.5s 防抖 + 同持杆代次暗点上限（<=2 次）门控下，
+        //    保持左指不断触，仅由副指 contact 2 (resume_move=true) 点按 sprint_button；
+        // 3) 遇弯道/回线/找鱼/弹窗/静态帧/停步立即 release_all 释放左指，关闭开关时 0 次点击疾跑钮。
+        const bool sprint_cruise = cfg.enable_sprint && stick.is_multitouch() &&
+                                   !step.bend && !guiding_back && dead_end_ticks == 0;
+        if (sprint_cruise) {
+            CruiseControlOptions cruise_opts{};
+            cruise_opts.enforce_outer_ring = true;
+            cruise_opts.min_outer_ratio = VirtualJoystick::kMinOuterRingRatio;
+            cruise_opts.sprint_requested = true;
+            if (!stick.drive_cruise(step.angle, 1.0, cruise_opts)) {
+                release_sprint_hold(TouchReleaseReason::Risk);
+                if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+                    fail("pond_touch_unconfirmed", "沿线触控未成功，已松开摇杆");
+                }
+                break;
             }
-        }
-        if (!route_step(ctx, stick, step)) {
+            const double full_since = stick.move_full_outer_since_s();
+            if (full_since >= 0.0) {
+                const double held_s = std::max(0.0, ctx.clock->now_s() - full_since);
+                if (held_s < kPondSprintFullHoldSettleS && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+                    ctx.clock->sleep_s(kPondSprintFullHoldSettleS - held_s);
+                }
+            }
+            const std::uint64_t cur_gen = stick.move_hold_generation();
+            if (cur_gen != sprint_state.last_hold_gen) {
+                sprint_state.last_hold_gen = cur_gen;
+                sprint_state.same_gen_dark_taps = 0;
+            }
+            const bool visual_sprinting = detect_is_sprinting(step_frame, *ctx.mapper);
+            if (visual_sprinting) {
+                sprint_state.last_visual_sprinting = true;
+                sprint_state.same_gen_dark_taps = 0;
+                stick.set_sprinting_state(true);
+            } else {
+                sprint_state.last_visual_sprinting = false;
+                stick.set_sprinting_state(false);
+                const double sp_now = ctx.clock->now_s();
+                const double hold_s = (stick.move_full_outer_since_s() >= 0.0)
+                                          ? std::max(0.0, sp_now - stick.move_full_outer_since_s())
+                                          : 0.0;
+                if (stick.is_move_outer_ring_held() &&
+                    hold_s >= kPondSprintFullHoldSettleS - 1e-6 &&
+                    (sp_now - sprint_state.last_tap_s) >= kPondSprintTapDebounceS &&
+                    sprint_state.same_gen_dark_taps < kPondSprintMaxDarkTapsPerGen) {
+                    if (stick.tap_slot("sprint_button", 0.04, /*resume_move=*/true)) {
+                        sprint_state.last_tap_s = ctx.clock->now_s();
+                        ++sprint_state.same_gen_dark_taps;
+                        stick.set_sprinting_state(true);
+                    }
+                }
+            }
             if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
-                fail("pond_touch_unconfirmed", "沿线触控未成功，已松开摇杆");
+                ctx.clock->sleep_s(kPondSprintStepDurS);
             }
-            break;
+        } else {
+            release_sprint_hold(TouchReleaseReason::NormalHold);
+            if (!route_step(ctx, stick, step)) {
+                if (!ctx.should_stop() && !elapsed(ctx, deadline)) {
+                    fail("pond_touch_unconfirmed", "沿线触控未成功，已松开摇杆");
+                }
+                break;
+            }
         }
         prev_nearest = step.nearest;
         prev_heading = step.heading;
         has_prev_route = true;
         heading = step.heading;
         moved = true;
-        ctx.clock->sleep_s(0.10);
+        if (!sprint_cruise) {
+            ctx.clock->sleep_s(0.10);
+        }
     }
 
     stick.release_all();
