@@ -544,6 +544,217 @@ std::optional<Point> ClaimVision::find_daily_reward_bubble(const ImageView& fram
     return best_pt;
 }
 
+DailyRewardReadyStatus ClaimVision::inspect_daily_reward_ready(const ImageView& frame_bgr,
+                                                               const Rect& reward_roi,
+                                                               double ui_scale,
+                                                               double badge_threshold) const {
+    DailyRewardReadyStatus status{};
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 || reward_roi.empty()) {
+        return status;
+    }
+    const Rect r = reward_roi.clamped(frame_bgr.width(), frame_bgr.height());
+    if (r.w < 32 || r.h < 32) {
+        return status;
+    }
+    const double s = std::max(0.25, ui_scale);
+
+    // 1. 检测右下角亮金黄色可点击云朵底泡（与未灌注/领后淡色星星区分：实机 fp_03b≈12000px，fp_03/fp_06≈1400px）。
+    Image gold_mask(r.w, r.h, 1, 0);
+    for (int y = 0; y < r.h; ++y) {
+        std::uint8_t* gr = gold_mask.row(y);
+        for (int x = 0; x < r.w; ++x) {
+            const std::uint8_t* p = frame_bgr.ptr(r.x + x, r.y + y);
+            std::uint8_t h = 0, sat = 0, v = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], h, sat, v);
+            if (h >= 15 && h <= 34 && sat >= 68 && sat <= 225 && v >= 185 &&
+                static_cast<int>(p[2]) >= static_cast<int>(p[0]) + 45) {
+                gr[x] = 255;
+            }
+        }
+    }
+    gold_mask = morph_close_binary(gold_mask.view(), 5);
+    const int min_bubble_area = std::max(320, static_cast<int>(std::lround(2400.0 * s * s)));
+    Rect best_bubble_box{};
+    int best_bubble_area = 0;
+    for (const auto& st : connected_components(gold_mask.view())) {
+        if (st.area < min_bubble_area) continue;
+        const double ar = static_cast<double>(st.w) / static_cast<double>(std::max(1, st.h));
+        if (ar < 0.45 || ar > 2.35) continue;
+        if (st.area > best_bubble_area) {
+            best_bubble_area = st.area;
+            best_bubble_box = Rect{r.x + st.x, r.y + st.y, st.w, st.h};
+        }
+    }
+    status.yellow_bubble_pixels = best_bubble_area;
+    status.has_yellow_bubble = (best_bubble_area >= min_bubble_area && !best_bubble_box.empty());
+
+    // 2. 检测礼盒角标：优先模板匹配，缺失模板时在亮黄气泡右上角做严格红橙+白丝带双色核验。
+    std::optional<Point> badge_center;
+    if (!gift_badge_gray_.empty()) {
+        const auto badges = find_gift_badges(frame_bgr, r, s, badge_threshold);
+        if (!badges.empty()) {
+            status.has_gift_badge = true;
+            status.badge_score = badges.front().score;
+            badge_center = badges.front().center;
+        }
+    }
+    if (!status.has_gift_badge && status.has_yellow_bubble) {
+        const int pad = std::max(8, static_cast<int>(std::lround(22.0 * s)));
+        const Rect corner = Rect{
+            best_bubble_box.x + best_bubble_box.w * 2 / 5,
+            best_bubble_box.y - pad,
+            best_bubble_box.w * 3 / 5 + pad,
+            best_bubble_box.h * 3 / 5 + pad,
+        }.clamped(frame_bgr.width(), frame_bgr.height());
+        int red_px = 0;
+        int white_px = 0;
+        for (int cy = corner.y; cy < corner.bottom(); ++cy) {
+            for (int cx = corner.x; cx < corner.right(); ++cx) {
+                const std::uint8_t* p = frame_bgr.ptr(cx, cy);
+                const int b = p[0], g = p[1], rv = p[2];
+                std::uint8_t h = 0, sat = 0, v = 0;
+                bgr_to_hsv_pixel(p[0], p[1], p[2], h, sat, v);
+                if ((h <= 18 || h >= 168) && sat >= 105 && v >= 150 && (rv - b) >= 75) {
+                    ++red_px;
+                } else if (rv >= 205 && g >= 200 && b >= 190 &&
+                           (std::max({rv, g, b}) - std::min({rv, g, b})) <= 48) {
+                    ++white_px;
+                }
+            }
+        }
+        const int min_red = std::max(16, static_cast<int>(std::lround(40.0 * s * s)));
+        const int min_white = std::max(5, static_cast<int>(std::lround(12.0 * s * s)));
+        if (red_px >= min_red && white_px >= min_white) {
+            status.has_gift_badge = true;
+            status.badge_score = 0.70;
+            badge_center = corner.center();
+        }
+    }
+
+    // 3. 双重确认：两项同时满足才返回可点击坐标，严防动画未落稳或仅残影误触。
+    if (status.has_gift_badge && status.has_yellow_bubble) {
+        const Point bubble_pt = best_bubble_box.center();
+        if (badge_center.has_value()) {
+            const double dist = std::hypot(static_cast<double>(badge_center->x - bubble_pt.x),
+                                           static_cast<double>(badge_center->y - bubble_pt.y));
+            if (dist <= 150.0 * s) {
+                status.click_point = bubble_pt;
+            }
+        } else {
+            status.click_point = bubble_pt;
+        }
+    }
+    return status;
+}
+
+bool ClaimVision::has_footprints_tab_gift_badge(const ClaimVision* vision,
+                                                const ImageView& frame_bgr,
+                                                const Rect& tab_badge_roi,
+                                                double ui_scale,
+                                                double threshold) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 || tab_badge_roi.empty()) {
+        return false;
+    }
+    const double s = std::max(0.25, ui_scale);
+    if (vision != nullptr && !vision->find_gift_badges(frame_bgr, tab_badge_roi, s, threshold).empty()) {
+        return true;
+    }
+    const Rect cr = tab_badge_roi.clamped(frame_bgr.width(), frame_bgr.height());
+    if (cr.empty()) return false;
+    const int ch = frame_bgr.channels();
+    int orange_px = 0;
+    int white_px = 0;
+    for (int y = cr.y; y < cr.bottom(); ++y) {
+        const std::uint8_t* row = frame_bgr.ptr(0, y);
+        for (int x = cr.x; x < cr.right(); ++x) {
+            const std::uint8_t* px = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+            const int b = px[0];
+            const int g = px[1];
+            const int rv = px[2];
+            std::uint8_t h = 0, sat = 0, v = 0;
+            bgr_to_hsv_pixel(px[0], px[1], px[2], h, sat, v);
+            // 严格限制红橙色相 H<=18 || H>=168，彻底避开选中态黄色页签胶囊底色 (H≈22..29) 串色。
+            if ((h <= 18 || h >= 168) && sat >= 105 && v >= 145 && g <= 190 && (rv - b) >= 80) {
+                ++orange_px;
+            } else if (rv >= 205 && g >= 200 && b >= 190 &&
+                       (std::max({rv, g, b}) - std::min({rv, g, b})) <= 48) {
+                ++white_px;
+            }
+        }
+    }
+    const int min_orange = std::max(24, static_cast<int>(std::lround(55.0 * s * s)));
+    const int min_white = std::max(8, static_cast<int>(std::lround(16.0 * s * s)));
+    return orange_px >= min_orange && white_px >= min_white;
+}
+
+bool ClaimVision::is_daily_footprints_settled(const ImageView& prev_bgr,
+                                              const ImageView& curr_bgr,
+                                              const CoordMapper& mapper) {
+    if (prev_bgr.empty() || curr_bgr.empty() ||
+        prev_bgr.width() != curr_bgr.width() || prev_bgr.height() != curr_bgr.height()) {
+        return false;
+    }
+    // 避开中央小屋上方持续扇翅飞舞的三只蝴蝶区 ([540..780, 310..520])，
+    // 仅比对左侧灌注数字、上部轨道圈数/百分比与右下奖励气泡三处关键动效区。
+    const std::array<Rect, 3> rois = {
+        mapper.map_roi({Anchor::TopLeft, 135.0, 145.0, 225.0, 295.0}).clamped(curr_bgr.width(), curr_bgr.height()),
+        mapper.map_roi({Anchor::TopLeft, 480.0, 110.0, 560.0, 210.0}).clamped(curr_bgr.width(), curr_bgr.height()),
+        mapper.map_roi({Anchor::TopLeft, 1040.0, 415.0, 215.0, 160.0}).clamped(curr_bgr.width(), curr_bgr.height()),
+    };
+    for (const Rect& r : rois) {
+        if (r.empty()) continue;
+        const Image g_prev = to_gray8(prev_bgr.subview(r));
+        const Image g_curr = to_gray8(curr_bgr.subview(r));
+        if (mean_absdiff_gray(g_prev.view(), g_curr.view()) > 2.2) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ClaimVision::has_yellow_claim_highlight_near(const ImageView& frame_bgr,
+                                                  const Point& pt,
+                                                  double ui_scale) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
+    const double s = std::max(0.25, ui_scale);
+    const int hw = std::max(16, static_cast<int>(std::lround(90.0 * s)));
+    const int hh = std::max(12, static_cast<int>(std::lround(50.0 * s)));
+    const Rect r = Rect{pt.x - hw, pt.y - hh, hw * 2, hh * 2}.clamped(frame_bgr.width(), frame_bgr.height());
+    if (r.empty()) return false;
+    const int ch = frame_bgr.channels();
+    int total = 0;
+    int yellow_px = 0;
+    constexpr int kStep = 2;
+    for (int y = r.y; y < r.bottom(); y += kStep) {
+        const std::uint8_t* row = frame_bgr.ptr(0, y);
+        for (int x = r.x; x < r.right(); x += kStep) {
+            const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+            ++total;
+            std::uint8_t h = 0, sat = 0, v = 0;
+            bgr_to_hsv_pixel(p[0], p[1], p[2], h, sat, v);
+            if (h >= 18 && h <= 30 && sat >= 105 && sat <= 195 && v >= 220) {
+                ++yellow_px;
+            }
+        }
+    }
+    return total > 0 && static_cast<double>(yellow_px) / static_cast<double>(total) >= 0.22;
+}
+
+bool ClaimVision::is_footprints_reward_toast_texts(const std::vector<OcrHit>& hits) {
+    for (const auto& h : hits) {
+        const std::string t = trim_ws(h.text);
+        if (t.empty()) continue;
+        if (contains_sv(t, "露芽") || contains_sv(t, "露卡")) {
+            return true;
+        }
+        if (contains_sv(t, "足迹") &&
+            (contains_sv(t, "×") || contains_sv(t, "x") || contains_sv(t, "X") || contains_sv(t, "*"))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::optional<Point> ClaimVision::match_gray_center(const ImageView& frame_bgr,
                                                     const Rect& roi,
                                                     const Image& tpl_gray,
@@ -674,6 +885,13 @@ bool ClaimVision::is_forbidden_claim_text(std::string_view text) {
 bool ClaimVision::is_safe_claim_text(std::string_view text) {
     const std::string t = trim_ws(text);
     if (t.empty() || is_forbidden_claim_text(t)) return false;
+    // Astra 02-28：显式排除已领/不可领等静态终态词，防止 chars<=6 子串放行「已领取」「不可领取」「已签到」。
+    static const std::array<std::string_view, 8> kDoneOrBlocked = {
+        "已领", "不可领", "未领", "无法领", "已签", "已获得", "已完成", "已兑换",
+    };
+    for (const auto kw : kDoneOrBlocked) {
+        if (contains_sv(t, kw)) return false;
+    }
     static const std::array<std::string_view, 7> kSafe = {
         "一键领取", "全部领取", "领取全部", "领取奖励", "领奖", "签到", "领取",
     };

@@ -106,6 +106,8 @@ struct ClaimEventsConfig {
 struct ClaimFootprintsConfig {
     int max_rounds = 40; // [1, 100]
     bool daily_only = false; // 钓鱼中顺手领奖仅处理「每日」，不进「常驻」浪费 UI 时间
+    double poll_interval_s = 0.8; // 切页与灌注动态轮询周期（默认 0.8s，严禁固定 2.5s 盲等）
+    int max_page_polls = 10;      // 切页与每日灌注最大轮询次数
     static ClaimFootprintsConfig from_json(std::string_view json_text);
 };
 
@@ -122,9 +124,13 @@ struct ClaimBazaarDailyConfig {
 struct ClaimTaskResult {
     bool ok = true;
     int claimed_count = 0;
+    int perm_claimed_count = 0;
+    int daily_claimed_count = 0;
     int popups_dismissed = 0;
     int skipped_forbidden = 0;
     int tabs_visited = 0;
+    bool claim_unverified = false;
+    bool exited_to_hud = false;
     std::string message;
 };
 
@@ -456,6 +462,7 @@ struct PatrolFishingConfig {
     bool avoid_competition = true;
     bool auto_eat = true;
     bool auto_claim_footprints = true;
+    FootprintsScheduleConfig footprints_schedule{};
     bool custom_stop = false;
     int custom_target_catches = 0;            // 0 = 不限
     double custom_max_duration_minutes = 0.0; // 0 = 不限

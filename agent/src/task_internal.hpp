@@ -616,11 +616,25 @@ struct HudFootprintsClaimState {
     double cooldown_until = -1e9;
     int attempts = 0;
     int total_claimed = 0;
+    int total_claimed_perm = 0;
+    int total_claimed_daily = 0;
+    FootprintsScheduler scheduler{};
+    bool scheduler_initialized = false;
+
+    void configure_scheduler(const FootprintsScheduleConfig& cfg, double start_mono_s) {
+        scheduler.configure(cfg);
+        scheduler.start_session(start_mono_s);
+        scheduler_initialized = true;
+    }
 };
 
 struct HudFootprintsClaimResult {
     bool triggered = false;
+    bool opened = false;
     int claimed = 0;
+    int claimed_perm = 0;
+    int claimed_daily = 0;
+    bool claim_unverified = false;
     bool returned_to_hud = true;
     std::string reason;
 };
@@ -631,7 +645,13 @@ HudFootprintsClaimResult maybe_claim_hud_footprints(TaskContext& ctx,
                                                     double after_claim_cooldown_s = 25.0,
                                                     double zero_claim_cooldown_s = 300.0,
                                                     double open_fail_cooldown_s = 180.0,
-                                                    double settle_wait_s = 2.2);
+                                                    double settle_wait_s = 0.8);
+
+HudFootprintsClaimResult maybe_claim_hud_footprints_scheduled(TaskContext& ctx,
+                                                              const ImageView& frame,
+                                                              HudFootprintsClaimState& state,
+                                                              FootprintsBoundaryKind boundary,
+                                                              const WallLocalTime* wall_override = nullptr);
 
 // 开局检查左侧是否存在「备忘录任务追踪」，若有则打开手机 -> 备忘录 -> 取消追踪并退回主世界，防止遮挡左侧鱼获提示与视野。
 bool maybe_untrack_left_memo(TaskContext& ctx, const ImageView& frame);
