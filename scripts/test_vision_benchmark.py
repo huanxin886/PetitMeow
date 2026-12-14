@@ -301,6 +301,129 @@ class VisionBenchmarkTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             vb.assert_report_anonymous({"image_base64": "AAAA"})
 
+    def test_empty_samples_fails_gate_and_cli_exits_1(self) -> None:
+        rep = vb.run_benchmark(
+            dataset_name="empty_set",
+            samples=[],
+            invoker=lambda _r: ({"ok": True}, 1.0),
+            runner_mode="mock",
+            min_recall=None,
+        )
+        _validate_against_schema_subset(rep, self.schema)
+        self.assertFalse(rep["gate"]["passed"])
+        self.assertEqual(rep["summary"]["total_samples"], 0)
+        self.assertEqual(rep["summary"]["recall"], 0.0)
+        self.assertTrue(any("empty" in f or "total_samples=0" in f for f in rep["gate"]["failures"]))
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            manifest = tmp / "manifest.json"
+            manifest.write_text(
+                json.dumps({"schema_version": 1, "dataset_name": "empty_cli", "samples": []}),
+                encoding="utf-8",
+            )
+            fake_probe = tmp / "petit_probe.exe"
+            fake_probe.write_bytes(b"stub")
+            out_json = tmp / "report.json"
+            rc = vb.main([
+                "--manifest", str(manifest),
+                "--probe-bin", str(fake_probe),
+                "--pi-root", str(tmp),
+                "--output", str(out_json),
+                "--quiet",
+            ])
+            self.assertEqual(rc, 1)
+            cli_rep = json.loads(out_json.read_text(encoding="utf-8"))
+            _validate_against_schema_subset(cli_rep, self.schema)
+            self.assertFalse(cli_rep["gate"]["passed"])
+
+    def test_zero_positives_reports_zero_recall_and_gates_positive_min_recall(self) -> None:
+        neg_samples = [
+            vb.SampleSpec("neg_01", "n1.png", "call", "detect_incoming_call", {}, {"positive": False}),
+            vb.SampleSpec("neg_02", "n2.png", "call", "detect_incoming_call", {}, {"positive": False}),
+        ]
+        invoker = lambda _r: ({"ok": True, "detected": False}, 3.0)
+
+        # 未指定 min_recall（None）时：不得抛 TypeError，recall=0.0（非 1.0），且 0-FP 纯负例集可通过
+        rep_none = vb.run_benchmark("neg_only", neg_samples, invoker, runner_mode="mock", min_recall=None)
+        _validate_against_schema_subset(rep_none, self.schema)
+        self.assertTrue(rep_none["gate"]["passed"])
+        self.assertEqual(rep_none["summary"]["positives"], 0)
+        self.assertEqual(rep_none["summary"]["recall"], 0.0)
+
+        # min_recall=0.0 时允许纯负例集通过
+        rep_zero = vb.run_benchmark("neg_only", neg_samples, invoker, runner_mode="mock", min_recall=0.0)
+        self.assertTrue(rep_zero["gate"]["passed"])
+
+        # min_recall > 0 时无正例必须触发门禁失败
+        rep_pos_gate = vb.run_benchmark("neg_only", neg_samples, invoker, runner_mode="mock", min_recall=0.8)
+        _validate_against_schema_subset(rep_pos_gate, self.schema)
+        self.assertFalse(rep_pos_gate["gate"]["passed"])
+        self.assertEqual(rep_pos_gate["summary"]["recall"], 0.0)
+        self.assertTrue(any("positives=0" in f for f in rep_pos_gate["gate"]["failures"]))
+
+    def test_repeat_greater_than_one_captures_non_final_error_fp_and_fn(self) -> None:
+        neg = vb.SampleSpec("neg_flaky", "n.png", "call", "detect_incoming_call", {}, {"positive": False})
+        pos = vb.SampleSpec("pos_flaky", "p.png", "bite", "detect_game_state", {}, {"positive": True})
+
+        # 1) 第 1 次探针超时，后 2 次正常 TN -> 必须记录 error 且门禁失败
+        seq_err = iter([
+            ({"ok": False, "error_code": "timeout"}, 5000.0),
+            ({"ok": True, "detected": False}, 5.0),
+            ({"ok": True, "detected": False}, 5.0),
+        ])
+        rep_err = vb.run_benchmark("flaky_err", [neg], lambda _r: next(seq_err), runner_mode="mock", repeat=3)
+        _validate_against_schema_subset(rep_err, self.schema)
+        self.assertFalse(rep_err["gate"]["passed"])
+        self.assertEqual(rep_err["summary"]["errors"], 1)
+        self.assertEqual(rep_err["results"][0]["outcome"], "error")
+        self.assertEqual(rep_err["results"][0]["error_code"], "timeout")
+
+        # 2) 第 1 次发生 FP，后 2 次正常 TN -> 必须记录 FP 且触发 0-FP 硬门禁失败
+        seq_fp = iter([
+            ({"ok": True, "detected": True}, 6.0),
+            ({"ok": True, "detected": False}, 5.0),
+            ({"ok": True, "detected": False}, 5.0),
+        ])
+        rep_fp = vb.run_benchmark("flaky_fp", [neg], lambda _r: next(seq_fp), runner_mode="mock", repeat=3, max_fp=0)
+        _validate_against_schema_subset(rep_fp, self.schema)
+        self.assertFalse(rep_fp["gate"]["passed"])
+        self.assertEqual(rep_fp["summary"]["fp"], 1)
+        self.assertEqual(rep_fp["results"][0]["outcome"], "fp")
+
+        # 3) 第 1 次漏检 FN，后 2 次 TP -> 必须记录 FN 并拉低 recall 触发门禁失败
+        seq_fn = iter([
+            ({"ok": True, "has_bite_icon": False}, 6.0),
+            ({"ok": True, "has_bite_icon": True}, 5.0),
+            ({"ok": True, "has_bite_icon": True}, 5.0),
+        ])
+        rep_fn = vb.run_benchmark(
+            "flaky_fn", [pos], lambda _r: next(seq_fn), runner_mode="mock", repeat=3, min_recall=1.0
+        )
+        _validate_against_schema_subset(rep_fn, self.schema)
+        self.assertFalse(rep_fn["gate"]["passed"])
+        self.assertEqual(rep_fn["summary"]["fn"], 1)
+        self.assertEqual(rep_fn["summary"]["recall"], 0.0)
+        self.assertEqual(rep_fn["results"][0]["outcome"], "fn")
+
+    def test_nonzero_probe_exit_code_is_rejected_even_if_stdout_says_ok(self) -> None:
+        bad_proc = subprocess.CompletedProcess(
+            args=[],
+            returncode=124,
+            stdout='{"ok": true, "detected": false}\n',
+            stderr="",
+        )
+        with mock.patch("vision_benchmark.subprocess.run", return_value=bad_proc):
+            host_inv = vb.make_host_invoker(Path("petit_probe"), Path("resource"))
+            h_resp, _ = host_inv({"op": "detect_incoming_call", "image_path": "a.png"})
+            self.assertFalse(h_resp["ok"])
+            self.assertEqual(h_resp["error_code"], "nonzero_rc_124")
+
+            adb_inv = vb.make_adb_invoker()
+            a_resp, _ = adb_inv({"op": "detect_incoming_call", "image_path": "a.png"})
+            self.assertFalse(a_resp["ok"])
+            self.assertEqual(a_resp["error_code"], "adb_nonzero_rc_124")
+
 
 if __name__ == "__main__":
     unittest.main()

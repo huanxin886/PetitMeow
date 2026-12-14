@@ -248,6 +248,71 @@ class BuildMobileGoldenTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "CRC32"):
                 bmg._read_png_stdlib(bad_crc)
 
+    def test_generate_rejects_overlapping_dirs_and_preserves_source_frames(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            base_ds = root / "ds"
+            src_images = base_ds / "images"
+            src_images.mkdir(parents=True)
+            names = [
+                "01_main_world_hud.png",
+                "02_phone_menu.png",
+                "03_settings.png",
+                "04_account.png",
+                "54_map.png",
+                "65b_coral_tongs.png",
+                "66a_coral_near.png",
+                "66a2_after_pickup.png",
+                "82_bite_hit.png",
+                "110b_start_title.png",
+                "126a_dlg_typing.png",
+                "999_unselected_raw.png",
+            ]
+            orig_bytes: Dict[str, bytes] = {}
+            for name in names:
+                p = src_images / name
+                _make_solid_png(p, 128, 72, (90, 120, 150))
+                orig_bytes[name] = p.read_bytes()
+
+            # 1) source_dir == out_dir/images、source_dir == out_dir、out_dir 在 source_dir 内均必须拒绝
+            for bad_out in (base_ds, src_images, src_images / "nested_out"):
+                with self.subTest(bad_out=str(bad_out)):
+                    with self.assertRaisesRegex(ValueError, "overlap"):
+                        bmg.generate_dataset(src_images, bad_out)
+                    err_buf = io.StringIO()
+                    with contextlib.redirect_stderr(err_buf):
+                        rc = bmg.main(["--source-dir", str(src_images), "--out-dir", str(bad_out)])
+                    self.assertEqual(rc, 1)
+                    self.assertIn("overlap", err_buf.getvalue())
+
+            # 确认原帧全部健在且字节内容未被覆写或删除
+            for name, expected in orig_bytes.items():
+                p = src_images / name
+                self.assertTrue(p.is_file(), f"source frame removed: {name}")
+                self.assertEqual(p.read_bytes(), expected, f"source frame mutated: {name}")
+
+            # 2) 前缀相似的兄弟目录不构成重叠，允许正常生成并通过 verify_dataset
+            sibling_out = root / "ds_golden"
+            summary = bmg.generate_dataset(src_images, sibling_out, max_negatives=5)
+            self.assertTrue(summary["ok"])
+
+            # 3) verify_dataset 拦截未引用多余 PNG 与隐私黑名单帧
+            extra_png = sibling_out / "images" / "999_extra_orphan.png"
+            _make_solid_png(extra_png, 128, 72, (0, 0, 0))
+            ver_orphan = bmg.verify_dataset(sibling_out)
+            self.assertFalse(ver_orphan["ok"])
+            self.assertTrue(any("unreferenced" in m for m in ver_orphan["manifest_issues"]))
+            extra_png.unlink()
+
+            priv_png = sibling_out / "images" / "04_account.png"
+            _make_solid_png(priv_png, 128, 72, (0, 0, 0))
+            ver_priv = bmg.verify_dataset(sibling_out)
+            self.assertFalse(ver_priv["ok"])
+            self.assertTrue(any("privacy-excluded" in m for m in ver_priv["manifest_issues"]))
+            priv_png.unlink()
+
+            self.assertTrue(bmg.verify_dataset(sibling_out)["ok"])
+
 
 class TrainPetitDetectorTests(unittest.TestCase):
     def setUp(self) -> None:

@@ -761,6 +761,17 @@ def validate_manifest_anonymity(manifest_path: Path, out_dir: Path) -> List[str]
     return issues
 
 
+def _normalize_dir_for_overlap(path: Path) -> Path:
+    return Path(os.path.normcase(os.path.abspath(str(path.resolve()))))
+
+
+def _dirs_overlap(path_a: Path, path_b: Path) -> bool:
+    """判断两个目录路径是否相同或互为祖先/子目录（展开符号链接并兼容 Windows 大小写）。"""
+    norm_a = _normalize_dir_for_overlap(path_a)
+    norm_b = _normalize_dir_for_overlap(path_b)
+    return norm_a == norm_b or norm_a.is_relative_to(norm_b) or norm_b.is_relative_to(norm_a)
+
+
 def verify_dataset(
     out_dir: Path,
     spec: UidMaskSpec = UidMaskSpec(),
@@ -776,7 +787,10 @@ def verify_dataset(
         return {"ok": False, "checked_images": 0, "failed_images": [], "manifest_issues": ["no PNG files under images/"]}
 
     failed_images: List[Dict[str, Any]] = []
+    manifest_issues: List[str] = []
     for png_path in pngs:
+        if is_privacy_excluded(png_path.name):
+            manifest_issues.append(f"images/ contains privacy-excluded frame: {png_path.name}")
         ok, non_black, rect = verify_png_uid_masked(png_path, spec, backend=backend)
         if not ok:
             failed_images.append({
@@ -785,9 +799,25 @@ def verify_dataset(
                 "uid_rect": list(rect),
             })
 
-    manifest_issues: List[str] = []
     if check_manifest:
-        manifest_issues = validate_manifest_anonymity(out_dir / "manifest.json", out_dir)
+        manifest_path = out_dir / "manifest.json"
+        manifest_issues.extend(validate_manifest_anonymity(manifest_path, out_dir))
+        if manifest_path.is_file():
+            try:
+                manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                manifest_data = None
+            if isinstance(manifest_data, dict) and isinstance(manifest_data.get("samples"), list):
+                referenced = {
+                    s["image_path"][len("images/"):]
+                    for s in manifest_data["samples"]
+                    if isinstance(s, dict)
+                    and isinstance(s.get("image_path"), str)
+                    and s["image_path"].startswith("images/")
+                }
+                for png_path in pngs:
+                    if png_path.name not in referenced:
+                        manifest_issues.append(f"unreferenced PNG under images/: {png_path.name}")
 
     return {
         "ok": not failed_images and not manifest_issues,
@@ -807,10 +837,16 @@ def generate_dataset(
 ) -> Dict[str, Any]:
     if not source_dir.is_dir():
         raise FileNotFoundError(f"source directory does not exist: {source_dir}")
+    images_dir = out_dir / "images"
+    # 严禁源目录与输出目录（或其 images 子目录）相同或存在父子嵌套，防止原地覆写或清理删毁原帧
+    if _dirs_overlap(source_dir, out_dir) or _dirs_overlap(source_dir, images_dir):
+        raise ValueError(
+            "source_dir and out_dir (or out_dir/images) must not overlap: "
+            f"source_dir={source_dir}, out_dir={out_dir}"
+        )
     available = sorted(p.name for p in source_dir.iterdir() if p.is_file() and p.suffix.lower() == ".png")
     manifest, selected_files = build_manifest_spec(available, max_negatives=max_negatives, spec=spec)
 
-    images_dir = out_dir / "images"
     images_dir.mkdir(parents=True, exist_ok=True)
     for fname in selected_files:
         mask_uid_in_png(source_dir / fname, images_dir / fname, spec, backend=backend)

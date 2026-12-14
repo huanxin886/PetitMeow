@@ -14,12 +14,8 @@ on:
         description: 要发布的 SemVer Tag（例如 v0.2.3 或 v0.3.0-beta.1，留空则报错）
         type: string
         required: true
-      allow_ephemeral_signing:
-        description: 仅用于应急测试：未配置正式 Keystore Secrets 时允许临时签名
-        type: boolean
-        default: false
       run_unit_tests:
-        description: 是否额外执行宿主机与 Android 单元测试（默认关闭以加快发版）
+        description: 是否额外执行宿主机、build-logic 与 :core/:app 单元测试（默认关闭以加快发版）
         type: boolean
         default: false
 
@@ -192,8 +188,8 @@ jobs:
       checkout_ref: ${{ needs.prepare.outputs.head_sha }}
       release_abi: ${{ matrix.abi }}
       apk_label: ${{ matrix.label }}
-      # 正式版默认强校验正式签名密钥，防止误发临时签名正式包
-      allow_ephemeral_signing: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_ephemeral_signing == true }}
+      # 正式 Tag Release 彻底禁止临时签名，必须使用仓库正式 Release Keystore Secrets
+      allow_ephemeral_signing: false
     secrets: inherit
 
   publish:
@@ -241,6 +237,10 @@ jobs:
           SIGNING_MODE: ${{ needs.build.outputs.signing_mode }}
         run: |
           set -euo pipefail
+          if [[ "${SIGNING_MODE}" != "release" ]]; then
+            echo "::error::拒绝将非正式签名（signing_mode=${SIGNING_MODE:-unknown}）产物发布为 GitHub Release。"
+            exit 1
+          fi
           shopt -s nullglob
           files=(release-assets/*)
           if (( ${#files[@]} == 0 )); then
@@ -335,10 +335,12 @@ jobs:
           echo "published=true" >> "${GITHUB_OUTPUT}"
 
       - name: Trigger MirrorChyanUploading
-        if: steps.publish.outputs.published == 'true' && github.repository_owner == 'huanxin886'
+        if: steps.publish.outputs.published == 'true' && github.repository_owner == 'huanxin886' && needs.build.outputs.signing_mode == 'release'
         shell: bash
-        run: |
-          gh workflow run --repo $GITHUB_REPOSITORY mirrorchyan_release.yml -f tag=${{ needs.prepare.outputs.tag }}
-          gh workflow run --repo $GITHUB_REPOSITORY mirrorchyan_release_note.yml -f tag=${{ needs.prepare.outputs.tag }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh workflow run --repo "${GITHUB_REPOSITORY}" mirrorchyan_release.yml -f "tag=${TAG}"
+          gh workflow run --repo "${GITHUB_REPOSITORY}" mirrorchyan_release_note.yml -f "tag=${TAG}"
