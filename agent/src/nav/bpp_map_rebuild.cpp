@@ -856,7 +856,14 @@ std::vector<fs::path> collect_candidate_cache_roots(const fs::path& game_path,
             const auto sub = entry.path();
             if (fs::is_directory(sub / "Navmesh", ec) &&
                 fs::is_directory(sub / "BlockTerrainInfo", ec)) {
-                add(sub);
+                std::string tmp_uid;
+                // 兼容历史同步布局 <dir>/Uid_<uid>/{Navmesh,BlockTerrainInfo}：
+                // 此时缓存根目录是 dir 本身，而非 Uid_<uid> 子目录。
+                if (is_uid_dir_name(sub.filename().string(), tmp_uid)) {
+                    add(dir);
+                } else {
+                    add(sub);
+                }
             }
         }
     };
@@ -933,30 +940,29 @@ std::vector<CacheSnapshot> enumerate_valid_sets_impl(
     const fs::path nav_root = root / "Navmesh";
     const fs::path btid_root = root / "BlockTerrainInfo";
     std::error_code ec;
-    if (!fs::is_directory(nav_root, ec) || !fs::is_directory(btid_root, ec)) return out;
     const std::string prefix = key.prefix();
-    for (const auto& entry : fs::directory_iterator(nav_root, ec)) {
-        if (ec) break;
-        if (!entry.is_directory(ec)) continue;
-        std::string uid;
-        if (!is_uid_dir_name(entry.path().filename().string(), uid)) continue;
-        const fs::path layer_dir = btid_root / ("Uid_" + uid);
-        if (!fs::is_directory(layer_dir, ec)) {
+    std::set<std::string> found_canonical_uids;
+
+    auto collect_uid_set = [&](const std::string& uid,
+                               const fs::path& nav_dir,
+                               const fs::path& layer_dir) -> bool {
+        std::error_code loc_ec;
+        if (!fs::is_directory(layer_dir, loc_ec)) {
             rejected.push_back("Uid_" + uid + ": BlockTerrainInfo/Uid 目录缺失");
-            continue;
+            return false;
         }
         LayerPathMap layers;
         std::vector<std::string> all_missing;
         std::vector<std::string> required_missing;
         for (const auto layer : kRequiredLayers) {
             const fs::path p = layer_dir / (prefix + "_" + std::string(layer) + ".bin");
-            const bool exists = fs::is_regular_file(p, ec);
+            const bool exists = fs::is_regular_file(p, loc_ec);
             if (exists) layers.emplace(std::string(layer), p);
             else all_missing.emplace_back(layer);
         }
         for (const auto layer : required_layers) {
             const fs::path p = layer_dir / (prefix + "_" + std::string(layer) + ".bin");
-            if (!fs::is_regular_file(p, ec)) required_missing.emplace_back(layer);
+            if (!fs::is_regular_file(p, loc_ec)) required_missing.emplace_back(layer);
         }
         if (!required_missing.empty()) {
             std::string msg = "Uid_" + uid + ": missing=";
@@ -965,19 +971,21 @@ std::vector<CacheSnapshot> enumerate_valid_sets_impl(
                 msg += required_missing[i];
             }
             rejected.push_back(std::move(msg));
-            continue;
+            return false;
         }
         std::vector<fs::path> nav_files;
-        for (const auto& f : fs::directory_iterator(entry.path(), ec)) {
-            if (ec) break;
-            if (!f.is_regular_file(ec)) continue;
+        loc_ec.clear();
+        for (const auto& f : fs::directory_iterator(nav_dir, loc_ec)) {
+            if (loc_ec) break;
+            std::error_code f_ec;
+            if (!f.is_regular_file(f_ec)) continue;
             if (navmesh_name_matches(f.path().filename().string(), prefix)) {
                 nav_files.push_back(f.path());
             }
         }
         if (nav_files.empty()) {
             rejected.push_back("Uid_" + uid + ": navmesh_" + prefix + "_*.nav 缺失");
-            continue;
+            return false;
         }
         for (const auto& nav : nav_files) {
             CacheSnapshot snap{};
@@ -989,6 +997,40 @@ std::vector<CacheSnapshot> enumerate_valid_sets_impl(
             snap.layer_paths = layers;
             snap.missing_layers = all_missing;
             out.push_back(std::move(snap));
+        }
+        return true;
+    };
+
+    // 规范布局：<root>/Navmesh/Uid_<uid>/ + <root>/BlockTerrainInfo/Uid_<uid>/
+    if (fs::is_directory(nav_root, ec) && fs::is_directory(btid_root, ec)) {
+        ec.clear();
+        for (const auto& entry : fs::directory_iterator(nav_root, ec)) {
+            if (ec) break;
+            std::error_code entry_ec;
+            if (!entry.is_directory(entry_ec)) continue;
+            std::string uid;
+            if (!is_uid_dir_name(entry.path().filename().string(), uid)) continue;
+            if (collect_uid_set(uid, entry.path(), btid_root / ("Uid_" + uid))) {
+                found_canonical_uids.insert(uid);
+            }
+        }
+    }
+
+    // 兼容历史同步布局：<root>/Uid_<uid>/Navmesh/ + <root>/Uid_<uid>/BlockTerrainInfo/；
+    // 若规范布局已为同一 UID 产出有效快照，则优先保留规范布局避免重复或回退旧副本。
+    ec.clear();
+    if (fs::is_directory(root, ec)) {
+        ec.clear();
+        for (const auto& entry : fs::directory_iterator(root, ec)) {
+            if (ec) break;
+            std::error_code entry_ec;
+            if (!entry.is_directory(entry_ec)) continue;
+            std::string uid;
+            if (!is_uid_dir_name(entry.path().filename().string(), uid)) continue;
+            if (found_canonical_uids.find(uid) != found_canonical_uids.end()) continue;
+            const fs::path sub_nav = entry.path() / "Navmesh";
+            if (!fs::is_directory(sub_nav, entry_ec)) continue;
+            (void)collect_uid_set(uid, sub_nav, entry.path() / "BlockTerrainInfo");
         }
     }
     return out;
@@ -1526,82 +1568,121 @@ bool write_snapshot_manifests_for_sets(const fs::path& destination_root,
     return Result<bool>::failure("单次批量 su 同步未命中可用缓存");
 }
 
-} // namespace
-
-Result<CacheSnapshot> load_synced_snapshot(const fs::path& destination_root,
-                                           const MapKey& key,
-                                           std::string_view preferred_uid) {
-    if (destination_root.empty()) return Result<CacheSnapshot>::failure("快照目录为空");
-    const std::string eff_uid = preferred_uid.empty()
-                                    ? resolve_active_account_uid(destination_root, {}, {})
-                                    : std::string(preferred_uid);
+Result<CacheSnapshot> try_load_manifest_file(const fs::path& destination_root,
+                                             const MapKey& key,
+                                             const fs::path& manifest_path) {
+    std::string uid, source_root;
+    std::vector<std::string> missing_layers;
+    ManifestMap entries;
+    if (!read_manifest(manifest_path, uid, source_root, missing_layers, entries)) {
+        return Result<CacheSnapshot>::failure("读取快照 manifest 失败");
+    }
+    CacheSnapshot snap{};
+    snap.root = destination_root;
+    snap.uid = uid;
+    snap.source_root = source_root;
+    snap.missing_layers = missing_layers;
     std::error_code ec;
-    fs::path best_manifest;
-    bool best_uid_match = false;
-    std::uint64_t best_ticks = 0;
+    bool files_ok = true;
+    for (const auto& [rel, meta] : entries) {
+        (void)meta;
+        const fs::path p = destination_root / rel;
+        if (!fs::is_regular_file(p, ec)) {
+            files_ok = false;
+            break;
+        }
+        if (rel.find("/Navmesh/") != std::string::npos || rel.rfind("Navmesh/", 0) == 0) {
+            if (navmesh_name_matches(p.filename().string(), key.prefix())) {
+                snap.navmesh_path = p;
+            }
+        } else {
+            const std::string name = p.filename().string();
+            const std::string head = key.prefix() + "_";
+            if (name.size() > head.size() + 4u &&
+                name.rfind(head, 0) == 0 &&
+                name.substr(name.size() - 4u) == ".bin") {
+                const std::string layer = name.substr(head.size(), name.size() - head.size() - 4u);
+                if (layer_from_name(layer).has_value()) snap.layer_paths[layer] = p;
+            }
+        }
+    }
+    if (files_ok) {
+        for (const auto req_layer : layers_without_farmland()) {
+            if (snap.layer_paths.find(std::string(req_layer)) == snap.layer_paths.end()) {
+                files_ok = false;
+                break;
+            }
+        }
+    }
+    if (!files_ok || snap.navmesh_path.empty()) {
+        return Result<CacheSnapshot>::failure("快照 manifest 引用的缓存文件缺失或不完整");
+    }
+    if (snap.missing_layers.empty()) {
+        for (const auto layer : kRequiredLayers) {
+            if (snap.layer_paths.find(std::string(layer)) == snap.layer_paths.end()) {
+                snap.missing_layers.emplace_back(layer);
+            }
+        }
+    }
+    return Result<CacheSnapshot>::success(std::move(snap));
+}
+
+Result<CacheSnapshot> load_synced_snapshot_impl(const fs::path& destination_root,
+                                                const MapKey& key,
+                                                std::string_view preferred_uid,
+                                                bool allow_retry) {
+    if (destination_root.empty()) return Result<CacheSnapshot>::failure("快照目录为空");
+    // 兼容历史遗留的 "__any__" 占位值，避免被当成字面数字 UID 造成失配或回环。
+    const bool wildcard_uid = (preferred_uid == "__any__");
+    const std::string eff_uid =
+        wildcard_uid ? std::string{}
+                     : (preferred_uid.empty()
+                            ? resolve_active_account_uid(destination_root, {}, {})
+                            : std::string(preferred_uid));
+
+    struct ManifestCandidate {
+        fs::path path;
+        std::string uid;
+        std::uint64_t ticks = 0;
+        bool uid_match = false;
+    };
+
+    std::error_code ec;
+    std::vector<ManifestCandidate> manifests;
     const std::string prefix = "manifest_" + key.prefix() + "_Uid_";
     for (const auto& entry : fs::directory_iterator(destination_root, ec)) {
         if (ec) break;
-        if (!entry.is_regular_file(ec)) continue;
+        std::error_code entry_ec;
+        if (!entry.is_regular_file(entry_ec)) continue;
         const std::string name = entry.path().filename().string();
-        if (name.rfind(prefix, 0) != 0 || name.size() <= prefix.size() + 4 ||
-            name.substr(name.size() - 4) != ".txt") {
+        if (name.rfind(prefix, 0) != 0 || name.size() <= prefix.size() + 4u ||
+            name.substr(name.size() - 4u) != ".txt") {
             continue;
         }
-        const std::string m_uid = name.substr(prefix.size(), name.size() - prefix.size() - 4);
-        const bool uid_match = (!eff_uid.empty() && m_uid == eff_uid);
-        const std::uint64_t ticks = file_mtime_ticks(entry.path());
-        if (best_manifest.empty() ||
-            (uid_match && !best_uid_match) ||
-            (uid_match == best_uid_match && ticks > best_ticks)) {
-            best_manifest = entry.path();
-            best_uid_match = uid_match;
-            best_ticks = ticks;
-        }
-    }
-    if (!best_manifest.empty() && (eff_uid.empty() || best_uid_match)) {
-        std::string uid, source_root;
-        std::vector<std::string> missing_layers;
-        ManifestMap entries;
-        if (read_manifest(best_manifest, uid, source_root, missing_layers, entries)) {
-            CacheSnapshot snap{};
-            snap.root = destination_root;
-            snap.uid = uid;
-            snap.source_root = source_root;
-            snap.missing_layers = missing_layers;
-            bool files_ok = true;
-            for (const auto& [rel, meta] : entries) {
-                (void)meta;
-                const fs::path p = destination_root / rel;
-                if (!fs::is_regular_file(p, ec)) {
-                    files_ok = false;
-                    break;
-                }
-                if (rel.find("/Navmesh/") != std::string::npos || rel.rfind("Navmesh/", 0) == 0) {
-                    snap.navmesh_path = p;
-                } else {
-                    const std::string name = p.filename().string();
-                    const std::string head = key.prefix() + "_";
-                    if (name.rfind(head, 0) == 0) {
-                        const std::string layer = name.substr(head.size(), name.size() - head.size() - 4);
-                        if (layer_from_name(layer).has_value()) snap.layer_paths[layer] = p;
-                    }
-                }
-            }
-            if (files_ok && !snap.navmesh_path.empty()) {
-                if (snap.missing_layers.empty()) {
-                    for (const auto layer : kRequiredLayers) {
-                        if (snap.layer_paths.find(std::string(layer)) == snap.layer_paths.end()) {
-                            snap.missing_layers.emplace_back(layer);
-                        }
-                    }
-                }
-                return Result<CacheSnapshot>::success(std::move(snap));
-            }
-        }
+        ManifestCandidate cand{};
+        cand.path = entry.path();
+        cand.uid = name.substr(prefix.size(), name.size() - prefix.size() - 4u);
+        cand.ticks = file_mtime_ticks(entry.path());
+        cand.uid_match = (!eff_uid.empty() && cand.uid == eff_uid);
+        manifests.push_back(std::move(cand));
     }
 
-    // 兼容无 manifest 或活跃 UID 尚未写 manifest 的已同步目录（直接按 Navmesh/Uid_* + BlockTerrainInfo/Uid_* 枚举）。
+    std::stable_sort(manifests.begin(), manifests.end(),
+                     [](const ManifestCandidate& a, const ManifestCandidate& b) {
+                         if (a.uid_match != b.uid_match) return a.uid_match;
+                         if (a.ticks != b.ticks) return a.ticks > b.ticks;
+                         return a.path.filename().string() < b.path.filename().string();
+                     });
+
+    // 1. 优先校验活跃 UID 对应的 manifest（未指定 UID 时按最新顺序逐个校验）。
+    for (const auto& cand : manifests) {
+        if (!eff_uid.empty() && !cand.uid_match) continue;
+        auto loaded = try_load_manifest_file(destination_root, key, cand.path);
+        if (loaded.ok()) return loaded;
+    }
+
+    // 2. 兼容无 manifest 或活跃 UID 尚未写 manifest 的已同步目录
+    //    （双布局枚举：规范 Navmesh/Uid_* 与历史 Uid_*/Navmesh）。
     std::vector<std::string> rejected;
     auto sets = enumerate_valid_sets_impl(destination_root, key, kRequiredLayers, rejected);
     if (sets.empty()) {
@@ -1623,11 +1704,29 @@ Result<CacheSnapshot> load_synced_snapshot(const fs::path& destination_root,
         return Result<CacheSnapshot>::success(std::move(sets.front()));
     }
 
-    if (!best_manifest.empty()) {
-        // 若活跃 UID 下无该 map，仅在无其它选择时退回已有其它 manifest。
-        return load_synced_snapshot(destination_root, key, "__any__");
+    // 3. 显式有界重试硬护栏：仅在 allow_retry=true 且存在未尝试的其它账号 manifest 时，
+    //    非递归逐一兜底校验最多 1 轮，彻底消除无限递归栈溢出风险。
+    if (allow_retry && !wildcard_uid && !eff_uid.empty()) {
+        for (const auto& cand : manifests) {
+            if (cand.uid_match) continue;
+            auto loaded = try_load_manifest_file(destination_root, key, cand.path);
+            if (loaded.ok()) return loaded;
+        }
+    }
+
+    if (!manifests.empty()) {
+        return Result<CacheSnapshot>::failure("已同步快照 manifest 校验失败或对应缓存文件缺失");
     }
     return Result<CacheSnapshot>::failure("无已同步快照 manifest");
+}
+
+} // namespace
+
+Result<CacheSnapshot> load_synced_snapshot(const fs::path& destination_root,
+                                           const MapKey& key,
+                                           std::string_view preferred_uid) {
+    return load_synced_snapshot_impl(destination_root, key, preferred_uid,
+                                     /*allow_retry=*/preferred_uid != "__any__");
 }
 
 namespace {
@@ -1686,15 +1785,17 @@ Result<CacheSnapshot> sync_read_only_snapshot_impl(const fs::path& destination_r
     std::vector<fs::path> input_paths;
     std::vector<std::string> input_layers;
     std::vector<std::string> input_rels;
+    // 统一采用规范目录布局 <dest>/Navmesh/Uid_<uid>/ 与 <dest>/BlockTerrainInfo/Uid_<uid>/，
+    // 与 privileged_sync_tree、游戏源缓存及 enumerate_valid_sets_impl 保持 100% 一致。
     input_paths.push_back(latest.navmesh_path);
-    input_rels.push_back("Uid_" + latest.uid + "/Navmesh/" +
+    input_rels.push_back("Navmesh/Uid_" + latest.uid + "/" +
                          latest.navmesh_path.filename().string());
     for (const auto& layer : kRequiredLayers) {
         const auto it = latest.layer_paths.find(std::string(layer));
         if (it != latest.layer_paths.end()) {
             input_paths.push_back(it->second);
             input_layers.emplace_back(layer);
-            input_rels.push_back("Uid_" + latest.uid + "/BlockTerrainInfo/" +
+            input_rels.push_back("BlockTerrainInfo/Uid_" + latest.uid + "/" +
                                  it->second.filename().string());
         }
     }

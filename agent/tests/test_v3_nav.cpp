@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -15,6 +16,7 @@
 #include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/nav/bpp_map_rebuild.hpp"
 #include "petit/nav/homography_stitch.hpp"
 #include "petit/nav/island_cache.hpp"
 #include "petit/nav/nav_types.hpp"
@@ -1169,5 +1171,346 @@ PETIT_TEST(NavShiftedUpdateFrameAlignmentAndShakeMissGuard) {
         // 未点击到任何摇树胶囊（且静态帧无砍树抖动）=> 不得误记为已完成！
         auto dp = nav::load_daily_progress(idir / "daily_progress.json", "2026-12-07");
         EXPECT_TRUE(!dp.ok() || dp.value.completed_ids.empty());
+    }
+}
+
+namespace {
+
+void nav01_put_le16(std::vector<std::uint8_t>& out, std::uint16_t v) {
+    out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>((v >> 8) & 0xFFu));
+}
+
+void nav01_put_le32(std::vector<std::uint8_t>& out, std::uint32_t v) {
+    for (int i = 0; i < 4; ++i) {
+        out.push_back(static_cast<std::uint8_t>((v >> (i * 8)) & 0xFFu));
+    }
+}
+
+void nav01_put_i32(std::vector<std::uint8_t>& out, std::int32_t v) {
+    std::uint32_t u = 0;
+    std::memcpy(&u, &v, sizeof(u));
+    nav01_put_le32(out, u);
+}
+
+void nav01_put_f32(std::vector<std::uint8_t>& out, float v) {
+    std::uint32_t u = 0;
+    std::memcpy(&u, &v, sizeof(u));
+    nav01_put_le32(out, u);
+}
+
+std::vector<std::uint8_t> nav01_make_btid(
+    int scene,
+    int map_id,
+    const std::vector<std::pair<std::int16_t, std::int16_t>>& cells) {
+    std::vector<std::uint8_t> out;
+    out.insert(out.end(), {'B', 'T', 'I', 'D'});
+    nav01_put_le32(out, 2);
+    nav01_put_le32(out, static_cast<std::uint32_t>(scene));
+    nav01_put_le32(out, static_cast<std::uint32_t>(map_id));
+    nav01_put_le32(out, 0);
+    nav01_put_le32(out, 1);
+    for (int i = 0; i < 20; ++i) out.push_back(0);
+    nav01_put_le32(out, static_cast<std::uint32_t>(cells.size()));
+    for (const auto& [gx, gz] : cells) {
+        nav01_put_le16(out, static_cast<std::uint16_t>(gx));
+        nav01_put_le16(out, static_cast<std::uint16_t>(gz));
+    }
+    return out;
+}
+
+std::vector<std::uint8_t> nav01_make_nvdb(int map_id) {
+    const std::array<std::array<float, 3>, 4> verts = {{
+        {-5.0f, 1.0f, -5.0f},
+        {5.0f, 1.0f, -5.0f},
+        {5.0f, 1.0f, 5.0f},
+        {-5.0f, 1.0f, 5.0f},
+    }};
+    const std::array<std::array<std::uint16_t, 3>, 2> polys = {{{0, 1, 2}, {0, 2, 3}}};
+
+    std::vector<std::uint8_t> tile;
+    tile.insert(tile.end(), {'V', 'A', 'N', 'D'});
+    nav01_put_i32(tile, 16);
+    for (int i = 0; i < 12; ++i) tile.push_back(0);
+    nav01_put_i32(tile, static_cast<std::int32_t>(polys.size()));
+    nav01_put_i32(tile, static_cast<std::int32_t>(verts.size()));
+    for (int i = 28; i < 72; ++i) tile.push_back(0);
+    for (const auto& v : verts) {
+        nav01_put_f32(tile, v[0]);
+        nav01_put_f32(tile, v[1]);
+        nav01_put_f32(tile, v[2]);
+    }
+    for (const auto& p : polys) {
+        const std::size_t start = tile.size();
+        for (std::uint16_t idx : p) nav01_put_le16(tile, idx);
+        tile.resize(start + 24, 0);
+        nav01_put_le16(tile, 1);
+        tile.resize(start + 27, 0);
+        tile.push_back(0);
+        tile.push_back(static_cast<std::uint8_t>(p.size()));
+        tile.resize(start + 32, 0);
+    }
+
+    std::vector<std::uint8_t> surface_tiles;
+    nav01_put_le32(surface_tiles, 1);
+    nav01_put_le32(surface_tiles, static_cast<std::uint32_t>(tile.size()));
+    surface_tiles.insert(surface_tiles.end(), tile.begin(), tile.end());
+    for (int i = 0; i < 16; ++i) surface_tiles.push_back(0);
+
+    const std::string name = "NavmeshSurface_0";
+    std::vector<std::uint8_t> surface;
+    nav01_put_le32(surface, 4 + static_cast<std::uint32_t>(name.size()) +
+                                static_cast<std::uint32_t>(surface_tiles.size()));
+    nav01_put_le32(surface, static_cast<std::uint32_t>(name.size()));
+    surface.insert(surface.end(), name.begin(), name.end());
+    surface.insert(surface.end(), surface_tiles.begin(), surface_tiles.end());
+
+    std::vector<std::uint8_t> out;
+    out.insert(out.end(), {'N', 'V', 'D', 'B'});
+    nav01_put_le32(out, static_cast<std::uint32_t>(map_id));
+    nav01_put_le32(out, 0x12345678u);
+    nav01_put_le32(out, 0x9ABCDEF0u);
+    nav01_put_le32(out, 1);
+    out.insert(out.end(), surface.begin(), surface.end());
+    return out;
+}
+
+void nav01_write_bytes(const fs::path& path, const std::vector<std::uint8_t>& bytes) {
+    fs::create_directories(path.parent_path());
+    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    EXPECT_TRUE(ofs.is_open());
+    if (!bytes.empty()) {
+        ofs.write(reinterpret_cast<const char*>(bytes.data()),
+                  static_cast<std::streamsize>(bytes.size()));
+    }
+    EXPECT_TRUE(ofs.good());
+}
+
+void nav01_populate_cache_uid(const fs::path& nav_dir,
+                              const fs::path& btid_dir,
+                              const nav::bpp::MapKey& key,
+                              const std::string& nav_filename,
+                              const std::vector<std::pair<std::int16_t, std::int16_t>>& beach_cells,
+                              bool include_farmland) {
+    nav01_write_bytes(nav_dir / nav_filename, nav01_make_nvdb(key.map_id));
+    const auto default_btid = nav01_make_btid(key.scene, key.map_id, {{416, 208}});
+    const auto beach_btid = nav01_make_btid(key.scene, key.map_id, beach_cells);
+    for (const auto layer : nav::bpp::kRequiredLayers) {
+        if (!include_farmland && layer == "Farmland") continue;
+        const auto& payload = (layer == "Beach") ? beach_btid : default_btid;
+        nav01_write_bytes(btid_dir / (key.prefix() + "_" + std::string(layer) + ".bin"), payload);
+    }
+}
+
+void nav01_write_manifest(const fs::path& dest_root,
+                          const nav::bpp::MapKey& key,
+                          const std::string& uid,
+                          const std::string& nav_rel,
+                          const std::string& btid_rel_dir,
+                          bool include_farmland) {
+    const fs::path mf_path = dest_root / ("manifest_" + key.prefix() + "_Uid_" + uid + ".txt");
+    std::ofstream mf(mf_path, std::ios::trunc);
+    EXPECT_TRUE(mf.is_open());
+    mf << "PETIT_BPP_SNAPSHOT_V1\n";
+    mf << "uid\t" << uid << "\n";
+    mf << "source\t/synthetic/game_cache\n";
+    mf << "missing\t" << (include_farmland ? "" : "Farmland") << "\n";
+    const auto nav_sz = fs::exists(dest_root / nav_rel) ? fs::file_size(dest_root / nav_rel) : 4u;
+    mf << nav_sz << "\t1\t" << nav_rel << "\n";
+    for (const auto layer : nav::bpp::kRequiredLayers) {
+        if (!include_farmland && layer == "Farmland") continue;
+        const std::string rel = btid_rel_dir + "/" + key.prefix() + "_" + std::string(layer) + ".bin";
+        const auto sz = fs::exists(dest_root / rel) ? fs::file_size(dest_root / rel) : 4u;
+        mf << sz << "\t1\t" << rel << "\n";
+    }
+    EXPECT_TRUE(mf.good());
+}
+
+} // namespace
+
+// NAV-01 正例：完整缓存切换账号（统一规范布局 + 兼容历史 Uid_<uid>/Navmesh 目录）一次命中正确路径并正常重建。
+PETIT_TEST(BppNav01AccountSwitchAlignedLayoutAndLegacyUidDirRebuild) {
+    namespace bpp = nav::bpp;
+    const bpp::MapKey key{2, 10000031};
+
+    // (a) 规范同步布局：sync_read_only_snapshot 写入 <dest>/Navmesh/Uid_<uid>/，切号后离线加载与无 manifest 枚举均一次命中。
+    {
+        NavTempDir src_tmp("nav01_src");
+        NavTempDir dst_tmp("nav01_dst");
+        const fs::path src = src_tmp.path / "game_cache";
+        const fs::path dest = dst_tmp.path / "snapshot";
+
+        nav01_populate_cache_uid(src / "Navmesh" / "Uid_10001",
+                                 src / "BlockTerrainInfo" / "Uid_10001",
+                                 key, "navmesh_2_10000031_101.nav", {{416, 208}}, true);
+        nav01_populate_cache_uid(src / "Navmesh" / "Uid_20002",
+                                 src / "BlockTerrainInfo" / "Uid_20002",
+                                 key, "navmesh_2_10000031_202.nav", {{416, 208}, {417, 208}}, true);
+
+        auto synced_a = bpp::sync_read_only_snapshot(dest, key, src, "", "10001");
+        EXPECT_TRUE(synced_a.ok());
+        EXPECT_EQ(synced_a.value.uid, std::string("10001"));
+        EXPECT_TRUE(fs::is_regular_file(dest / "Navmesh" / "Uid_10001" / "navmesh_2_10000031_101.nav"));
+        EXPECT_TRUE(fs::is_regular_file(dest / "BlockTerrainInfo" / "Uid_10001" / "2_10000031_Beach.bin"));
+
+        auto synced_b = bpp::sync_read_only_snapshot(dest, key, src, "", "20002");
+        EXPECT_TRUE(synced_b.ok());
+        EXPECT_EQ(synced_b.value.uid, std::string("20002"));
+        EXPECT_TRUE(fs::is_regular_file(dest / "Navmesh" / "Uid_20002" / "navmesh_2_10000031_202.nav"));
+        EXPECT_TRUE(fs::is_regular_file(dest / "BlockTerrainInfo" / "Uid_20002" / "2_10000031_Beach.bin"));
+
+        // 源缓存移除后切号读取：直接命中目标账号快照并完成地图融合重建。
+        fs::remove_all(src);
+        auto offline_b = bpp::sync_read_only_snapshot(dest, key, src, "", "20002");
+        EXPECT_TRUE(offline_b.ok());
+        EXPECT_EQ(offline_b.value.uid, std::string("20002"));
+        EXPECT_EQ(offline_b.value.navmesh_path.filename().string(),
+                  std::string("navmesh_2_10000031_202.nav"));
+
+        // 删掉账号 20002 的 manifest（仅保留账号 10001 manifest）时，仍应通过统一目录布局直接命中 20002。
+        fs::remove(dest / "manifest_2_10000031_Uid_20002.txt");
+        auto no_mf_b = bpp::load_synced_snapshot(dest, key, "20002");
+        EXPECT_TRUE(no_mf_b.ok());
+        EXPECT_EQ(no_mf_b.value.uid, std::string("20002"));
+
+        auto fusion = bpp::build_fusion_from_snapshot(no_mf_b.value, key, {}, 32);
+        EXPECT_TRUE(fusion.ok());
+        EXPECT_EQ(fusion.value.model.cols, 208);
+        EXPECT_EQ(fusion.value.model.rows, 144);
+        EXPECT_EQ(fusion.value.model.beach_cells, 2);
+    }
+
+    // (b) 历史布局 <dest>/Uid_<uid>/Navmesh/ 换号场景（原 NAV-01 必现 SIGSEGV 路径）：
+    //     一次命中正确目录并正常重建，零递归、零误判缺失。
+    {
+        NavTempDir legacy_tmp("nav01_legacy");
+        const fs::path dest = legacy_tmp.path / "snapshot";
+
+        nav01_populate_cache_uid(dest / "Uid_10001" / "Navmesh",
+                                 dest / "Uid_10001" / "BlockTerrainInfo",
+                                 key, "navmesh_2_10000031_101.nav", {{416, 208}}, false);
+        nav01_write_manifest(dest, key, "10001",
+                             "Uid_10001/Navmesh/navmesh_2_10000031_101.nav",
+                             "Uid_10001/BlockTerrainInfo", false);
+
+        // 仅存在账号 10001 的历史 Uid_<uid>/Navmesh 完整快照时切换至 20002：不得触发 "__any__" 无限递归。
+        auto fallback_a = bpp::load_synced_snapshot(dest, key, "20002");
+        EXPECT_TRUE(fallback_a.ok());
+        EXPECT_EQ(fallback_a.value.uid, std::string("10001"));
+        auto fusion_a = bpp::build_fusion_from_snapshot(fallback_a.value, key, {}, 32);
+        EXPECT_TRUE(fusion_a.ok());
+        EXPECT_EQ(fusion_a.value.model.beach_cells, 1);
+
+        // 再加入账号 20002 的历史 Uid_20002/Navmesh 完整缓存（无 20002 manifest，仅存 10001 manifest）：
+        // 必须一次命中 20002 路径并重建出 20002 的地形。
+        nav01_populate_cache_uid(dest / "Uid_20002" / "Navmesh",
+                                 dest / "Uid_20002" / "BlockTerrainInfo",
+                                 key, "navmesh_2_10000031_202.nav", {{416, 208}, {417, 208}}, false);
+        auto switched_b = bpp::load_synced_snapshot(dest, key, "20002");
+        EXPECT_TRUE(switched_b.ok());
+        EXPECT_EQ(switched_b.value.uid, std::string("20002"));
+        EXPECT_EQ(switched_b.value.navmesh_path.filename().string(),
+                  std::string("navmesh_2_10000031_202.nav"));
+
+        auto fusion_b = bpp::build_fusion_from_snapshot(switched_b.value, key, {}, 32);
+        EXPECT_TRUE(fusion_b.ok());
+        EXPECT_EQ(fusion_b.value.model.cols, 208);
+        EXPECT_EQ(fusion_b.value.model.rows, 144);
+        EXPECT_EQ(fusion_b.value.model.beach_cells, 2);
+
+        // 候选根探测亦兼容历史 Uid_<uid>/Navmesh 目录，不误把 Uid_<uid> 子目录当成根。
+        const auto roots = bpp::collect_candidate_cache_roots(dest);
+        EXPECT_TRUE(std::any_of(roots.begin(), roots.end(), [&](const fs::path& p) {
+            return p.lexically_normal() == dest.lexically_normal();
+        }));
+    }
+}
+
+// NAV-01 反例：残留/损坏 manifest 与缓存文件缺失时，有界重试硬护栏必须优雅返回失败，零无限递归、零崩溃。
+PETIT_TEST(BppNav01CorruptManifestAndMissingCacheBoundedFailureGuard) {
+    namespace bpp = nav::bpp;
+    const bpp::MapKey key{2, 10000031};
+
+    // (a) 残留 manifest 存在但 .nav 缺失：同号、切号、空号及历史 "__any__" 均须有界返回失败。
+    {
+        NavTempDir tmp("nav01_missing_nav");
+        const fs::path dest = tmp.path / "snapshot";
+        const fs::path btid_dir = dest / "Uid_10001" / "BlockTerrainInfo";
+        const auto btid = nav01_make_btid(key.scene, key.map_id, {{416, 208}});
+        for (const auto layer : bpp::kRequiredLayers) {
+            if (layer == "Farmland") continue;
+            nav01_write_bytes(btid_dir / (key.prefix() + "_" + std::string(layer) + ".bin"), btid);
+        }
+        nav01_write_manifest(dest, key, "10001",
+                             "Uid_10001/Navmesh/navmesh_2_10000031_101.nav",
+                             "Uid_10001/BlockTerrainInfo", false);
+
+        const auto r_same = bpp::load_synced_snapshot(dest, key, "10001");
+        EXPECT_FALSE(r_same.ok());
+        EXPECT_FALSE(r_same.error.empty());
+
+        const auto r_switch = bpp::load_synced_snapshot(dest, key, "20002");
+        EXPECT_FALSE(r_switch.ok());
+        EXPECT_FALSE(r_switch.error.empty());
+
+        const auto r_empty = bpp::load_synced_snapshot(dest, key, "");
+        EXPECT_FALSE(r_empty.ok());
+        EXPECT_FALSE(r_empty.error.empty());
+
+        const auto r_any = bpp::load_synced_snapshot(dest, key, "__any__");
+        EXPECT_FALSE(r_any.ok());
+        EXPECT_FALSE(r_any.error.empty());
+    }
+
+    // (b) 损坏 manifest 头 + 缺失必需 BTID 层，以及截断 manifest（仅有 .nav 无 BTID 层）与不存在目录。
+    {
+        NavTempDir tmp("nav01_corrupt_mf");
+        const fs::path dest = tmp.path / "snapshot";
+        nav01_write_bytes(dest / "Navmesh" / "Uid_10001" / "navmesh_2_10000031_101.nav",
+                          nav01_make_nvdb(key.map_id));
+        {
+            std::ofstream mf(dest / "manifest_2_10000031_Uid_10001.txt", std::ios::trunc);
+            mf << "CORRUPTED_HEADER\ngarbage\n";
+        }
+        EXPECT_FALSE(bpp::load_synced_snapshot(dest, key, "10001").ok());
+        EXPECT_FALSE(bpp::load_synced_snapshot(dest, key, "20002").ok());
+
+        // 合法头但仅含 .nav、缺失全部必需 BTID 层的截断 manifest。
+        {
+            std::ofstream mf(dest / "manifest_2_10000031_Uid_10001.txt", std::ios::trunc);
+            mf << "PETIT_BPP_SNAPSHOT_V1\n";
+            mf << "uid\t10001\n";
+            mf << "source\t/synthetic/game_cache\n";
+            mf << "missing\t\n";
+            mf << fs::file_size(dest / "Navmesh" / "Uid_10001" / "navmesh_2_10000031_101.nav")
+               << "\t1\tNavmesh/Uid_10001/navmesh_2_10000031_101.nav\n";
+        }
+        EXPECT_FALSE(bpp::load_synced_snapshot(dest, key, "10001").ok());
+        EXPECT_FALSE(bpp::load_synced_snapshot(dest, key, "20002").ok());
+        EXPECT_FALSE(bpp::load_synced_snapshot(tmp.path / "nonexistent_dir", key, "20002").ok());
+    }
+
+    // (c) 异账号损坏 manifest 与本账号完整 manifest 共存时，跳过坏清单直接命中完整快照。
+    {
+        NavTempDir tmp("nav01_mixed_mf");
+        const fs::path dest = tmp.path / "snapshot";
+        nav01_populate_cache_uid(dest / "Navmesh" / "Uid_20002",
+                                 dest / "BlockTerrainInfo" / "Uid_20002",
+                                 key, "navmesh_2_10000031_202.nav", {{416, 208}}, false);
+        nav01_write_manifest(dest, key, "20002",
+                             "Navmesh/Uid_20002/navmesh_2_10000031_202.nav",
+                             "BlockTerrainInfo/Uid_20002", false);
+        // 写入账号 10001 的损坏残留 manifest（指向不存在的 .nav）。
+        nav01_write_manifest(dest, key, "10001",
+                             "Uid_10001/Navmesh/navmesh_2_10000031_missing.nav",
+                             "Uid_10001/BlockTerrainInfo", false);
+
+        const auto loaded_target = bpp::load_synced_snapshot(dest, key, "20002");
+        EXPECT_TRUE(loaded_target.ok());
+        EXPECT_EQ(loaded_target.value.uid, std::string("20002"));
+
+        const auto loaded_auto = bpp::load_synced_snapshot(dest, key, "");
+        EXPECT_TRUE(loaded_auto.ok());
+        EXPECT_EQ(loaded_auto.value.uid, std::string("20002"));
     }
 }
