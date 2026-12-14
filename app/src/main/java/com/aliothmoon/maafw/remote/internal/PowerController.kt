@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.remote.internal
 
 import android.os.Build
 import android.os.SystemClock
+import android.view.Display
 import androidx.annotation.VisibleForTesting
 import com.aliothmoon.maafw.constant.AndroidVersions
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
@@ -17,12 +18,31 @@ object PowerController {
     private const val TAG = "PowerController"
     private const val USER_ACTIVITY_INTERVAL_MS = 4_000L
 
+    const val KEEP_ALIVE_MODE_NONE = "none"
+    const val KEEP_ALIVE_MODE_TASK = "task"
+    const val KEEP_ALIVE_MODE_OWN_GROUP_PREVIEW = "own_group_preview"
+    const val KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE = "compat_manual_lease"
+    const val NO_EXPIRY = Long.MAX_VALUE
+
+    internal data class KeepAliveDecision(
+        val displayId: Int,
+        val mode: String,
+        val expiresAtElapsedMs: Long,
+    )
+
+    private data class KeepAliveTick(
+        val displayId: Int,
+        val checkSystemAwake: Boolean,
+    )
+
     // 不落盘：落盘的标记会被被杀的进程留下，下一个进程 destroy 时把用户自己关的屏强行点亮。
     // 进程被杀后面板由用户唤醒时系统恢复
     private val poweredOff = AtomicBoolean(false)
 
     private val keepAliveLock = Any()
     private var keepAliveDisplayId = DefaultDisplayConfig.DISPLAY_NONE
+    private var keepAliveExpiresAtMs = NO_EXPIRY
+    private var keepAliveMode = KEEP_ALIVE_MODE_NONE
     private var keepAliveThread: Thread? = null
 
     @VisibleForTesting
@@ -37,15 +57,59 @@ object PowerController {
         runCatching { powerManager().isScreenOnOrNull(0) }.getOrNull() ?: true
     }
 
+    @VisibleForTesting
+    internal var elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() }
+
     fun hasOwnPowerGroup(displayId: Int): Boolean =
         runCatching { displayManager().getDisplayGroupId(displayId) }.getOrDefault(-1) > 0
 
-    // 同主屏电源组时预览不续命，避免主屏无法自然息屏
+    fun activeKeepAliveMode(): String = synchronized(keepAliveLock) { keepAliveMode }
+
+    fun activeKeepAliveDisplayId(): Int = synchronized(keepAliveLock) { keepAliveDisplayId }
+
+    /**
+     * 解析当前是否需要为后台虚拟屏维持 userActivity 保活：
+     * - 仅允许 `displayId > Display.DEFAULT_DISPLAY`，绝不触碰物理主屏 Display #0；
+     * - 独立电源组（`group > 0`）预览可常驻保活；
+     * - 兼容档（`flagTier >= 1` 或 ROM 落入 `group 0`）仅在活跃预览/手操租约期内、Android 12+
+     *   （支持按 displayId 发送 userActivity）且主屏亮屏时短周期保活，租约到期/息屏/断预览立刻停机。
+     */
+    internal fun resolveKeepAliveDecision(
+        displayId: Int?,
+        taskKeepAlive: Boolean,
+        previewKeepAlive: Boolean,
+        manualControlActive: Boolean = false,
+        manualLeaseExpiresAtMs: Long = NO_EXPIRY,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+    ): KeepAliveDecision? {
+        val validId = displayId?.takeIf { it > Display.DEFAULT_DISPLAY } ?: return null
+        if (taskKeepAlive) {
+            return KeepAliveDecision(validId, KEEP_ALIVE_MODE_TASK, NO_EXPIRY)
+        }
+        if (!previewKeepAlive) return null
+        if (hasOwnPowerGroup(validId)) {
+            return KeepAliveDecision(validId, KEEP_ALIVE_MODE_OWN_GROUP_PREVIEW, NO_EXPIRY)
+        }
+        if (!manualControlActive || sdkInt < AndroidVersions.API_31_ANDROID_12) return null
+        if (manualLeaseExpiresAtMs != NO_EXPIRY && elapsedRealtimeMs() >= manualLeaseExpiresAtMs) return null
+        if (!systemAwake()) return null
+        return KeepAliveDecision(validId, KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE, manualLeaseExpiresAtMs)
+    }
+
+    // 同主屏电源组时默认静置预览不续命，避免主屏无法自然息屏；活跃手操态走有界租约
     internal fun targetKeepAliveDisplay(
         displayId: Int?,
         taskKeepAlive: Boolean,
         previewKeepAlive: Boolean,
-    ): Int? = displayId?.takeIf { taskKeepAlive || (previewKeepAlive && hasOwnPowerGroup(it)) }
+        manualControlActive: Boolean = false,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+    ): Int? = resolveKeepAliveDecision(
+        displayId = displayId,
+        taskKeepAlive = taskKeepAlive,
+        previewKeepAlive = previewKeepAlive,
+        manualControlActive = manualControlActive,
+        sdkInt = sdkInt,
+    )?.displayId
 
     fun setDisplayPower(on: Boolean): Boolean {
         poweredOff.set(!on)
@@ -97,17 +161,29 @@ object PowerController {
         return SurfaceControl.setDisplayPowerMode(d, mode)
     }
 
-    fun startUserActivityKeepAlive(displayId: Int) {
+    fun startUserActivityKeepAlive(
+        displayId: Int,
+        mode: String = KEEP_ALIVE_MODE_TASK,
+        expiresAtElapsedMs: Long = NO_EXPIRY,
+    ) {
+        if (displayId <= Display.DEFAULT_DISPLAY) {
+            Ln.w("$TAG: refused userActivity keep-alive for non-virtual displayId=$displayId")
+            stopUserActivityKeepAlive()
+            return
+        }
         synchronized(keepAliveLock) {
             val prev = keepAliveDisplayId
+            val prevMode = keepAliveMode
             keepAliveDisplayId = displayId
+            keepAliveMode = mode
+            keepAliveExpiresAtMs = expiresAtElapsedMs
             if (keepAliveThread != null) {
-                if (prev != displayId && prev != DefaultDisplayConfig.DISPLAY_NONE) {
-                    Ln.i("$TAG: userActivity keep-alive switched displayId=$prev -> $displayId")
+                if ((prev != displayId && prev != DefaultDisplayConfig.DISPLAY_NONE) || prevMode != mode) {
+                    Ln.i("$TAG: userActivity keep-alive switched displayId=$prev -> $displayId (mode=$prevMode -> $mode)")
                 }
                 return
             }
-            Ln.i("$TAG: userActivity keep-alive started, displayId=$displayId")
+            Ln.i("$TAG: userActivity keep-alive started, displayId=$displayId, mode=$mode")
             keepAliveThread = Thread(::runKeepAlive).apply {
                 name = "power-user-activity-keepalive"
                 isDaemon = true
@@ -117,19 +193,53 @@ object PowerController {
     }
 
     fun stopUserActivityKeepAlive() {
-        synchronized(keepAliveLock) { keepAliveDisplayId = DefaultDisplayConfig.DISPLAY_NONE }
+        synchronized(keepAliveLock) {
+            keepAliveDisplayId = DefaultDisplayConfig.DISPLAY_NONE
+            keepAliveExpiresAtMs = NO_EXPIRY
+            keepAliveMode = KEEP_ALIVE_MODE_NONE
+        }
     }
 
     // 退出与清零 keepAliveThread 同锁，防停后立刻重启撞上线程收尾
-    private fun nextKeepAliveDisplay(): Int = synchronized(keepAliveLock) {
-        keepAliveDisplayId.also { if (it == DefaultDisplayConfig.DISPLAY_NONE) keepAliveThread = null }
+    private fun nextKeepAliveTick(): KeepAliveTick? = synchronized(keepAliveLock) {
+        val id = keepAliveDisplayId
+        val lease = keepAliveExpiresAtMs
+        val expired = lease != NO_EXPIRY && elapsedRealtimeMs() >= lease
+        if (id <= Display.DEFAULT_DISPLAY || expired) {
+            if (expired && id > Display.DEFAULT_DISPLAY) {
+                Ln.i("$TAG: userActivity keep-alive lease expired, displayId=$id, mode=$keepAliveMode")
+            }
+            keepAliveDisplayId = DefaultDisplayConfig.DISPLAY_NONE
+            keepAliveExpiresAtMs = NO_EXPIRY
+            keepAliveMode = KEEP_ALIVE_MODE_NONE
+            keepAliveThread = null
+            return null
+        }
+        KeepAliveTick(
+            displayId = id,
+            checkSystemAwake = keepAliveMode == KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE,
+        )
+    }
+
+    // 锁外判定主屏已灭后，再在锁内复核仍处于 compat lease 才停机，避免竞态误停新切换的 task 保活
+    private fun stopCompatLeaseOnSleep(): Boolean = synchronized(keepAliveLock) {
+        if (keepAliveMode != KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE) return false
+        Ln.i("$TAG: system asleep during compat manual keep-alive, stopping displayId=$keepAliveDisplayId")
+        keepAliveDisplayId = DefaultDisplayConfig.DISPLAY_NONE
+        keepAliveExpiresAtMs = NO_EXPIRY
+        keepAliveMode = KEEP_ALIVE_MODE_NONE
+        keepAliveThread = null
+        true
     }
 
     private fun runKeepAlive() {
         while (true) {
-            val id = nextKeepAliveDisplay()
-            if (id == DefaultDisplayConfig.DISPLAY_NONE) break
-            runCatching { powerManager().userActivity(id) }
+            val tick = nextKeepAliveTick() ?: break
+            if (tick.checkSystemAwake && !systemAwake()) {
+                if (stopCompatLeaseOnSleep()) break
+                continue
+            }
+            runCatching { powerManager().userActivity(tick.displayId) }
                 .onFailure { Ln.e("$TAG: userActivity failed", it) }
             SystemClock.sleep(USER_ACTIVITY_INTERVAL_MS)
         }

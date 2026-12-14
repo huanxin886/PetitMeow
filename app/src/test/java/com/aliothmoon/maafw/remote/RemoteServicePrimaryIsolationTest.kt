@@ -416,4 +416,31 @@ class RemoteServicePrimaryIsolationTest {
         assertFalse(fake.migrateAppToPrimaryDisplay("com.miHoYo.Planet"))
         assertEquals(2, fake.migrateAppToPrimaryDisplayCalls.size)
     }
+
+    @Test
+    fun `CompatManualKeepAliveLease 预览授予、手操按节流续租、超时过期与断预览立刻释放`() {
+        val lease = CompatManualKeepAliveLease(leaseDurationMs = 30_000L, touchRenewThrottleMs = 1_000L)
+        assertFalse(lease.isActive(1_000L))
+
+        // 挂载预览立即获得 30s 租约
+        assertEquals(31_000L, lease.grant(1_000L))
+        assertTrue(lease.isActive(1_000L))
+        assertTrue(lease.isActive(30_999L))
+
+        // 1s 内高频 touchMove 不重复触发同步，满 1s 后续租 30s
+        assertFalse(lease.renewOnTouch(1_500L))
+        assertEquals(31_000L, lease.expiresAtMs)
+        assertTrue(lease.renewOnTouch(2_000L))
+        assertEquals(32_000L, lease.expiresAtMs)
+
+        // 超过 30s 无手操自动到期，不阻断主屏自然息屏
+        assertFalse(lease.isActive(32_000L))
+        assertTrue("到期后再次触摸应立即重授租约", lease.renewOnTouch(32_500L))
+        assertTrue(lease.isActive(62_499L))
+
+        // 预览断开或虚拟屏停机调用 clear() 立刻归零失效
+        lease.clear()
+        assertFalse(lease.isActive(32_500L))
+        assertEquals(0L, lease.expiresAtMs)
+    }
 }
