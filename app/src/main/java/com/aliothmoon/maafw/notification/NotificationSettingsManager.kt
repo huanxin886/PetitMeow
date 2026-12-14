@@ -46,7 +46,30 @@ class NotificationSettingsManager(private val context: Context) {
 
 /** 逗号分隔的已启用渠道 id；空串要滤掉，否则会多出一个 id 为 "" 的渠道 */
 fun NotificationSettings.enabledProviderIds(): List<String> =
-    enabledProviders.split(",").filter(String::isNotBlank)
+    enabledProviders.split(",").map(String::trim).filter(String::isNotBlank)
+
+/** 逗号分隔的「暂停自动推送」渠道 id；仍保留在 [enabledProviderIds] 中以便发送测试通知 */
+fun NotificationSettings.pausedAutoProviderIds(): Set<String> =
+    pausedAutoProviders.split(",").map(String::trim).filter(String::isNotBlank).toSet()
+
+/** 实际参与自动推送的渠道 id（保持启用顺序，剔除用户单独暂停自动推送的渠道） */
+fun NotificationSettings.autoPushProviderIds(): List<String> {
+    val paused = pausedAutoProviderIds()
+    return enabledProviderIds().filterNot { it in paused }
+}
+
+/** 定时进度汇报间隔的合法区间与默认档位（与时长上限同口径，异常读盘值安全回落默认 30 分钟）。 */
+object ProgressNotifyInterval {
+    const val DEFAULT_MINUTES = 30
+    const val MIN_MINUTES = 1
+    const val MAX_MINUTES = 1440
+    val PRESET_MINUTES: List<Int> = listOf(15, 30, 60, 120)
+
+    fun normalize(minutes: Int): Int = minutes.coerceIn(MIN_MINUTES, MAX_MINUTES)
+
+    fun parse(raw: String): Int =
+        raw.trim().toIntOrNull()?.takeIf { it in MIN_MINUTES..MAX_MINUTES } ?: DEFAULT_MINUTES
+}
 
 /** 盘上是历史遗留或手改的非法值时按 false 处理，不让读取本身抛异常 */
 fun String.toPrefBoolean(default: Boolean = false): Boolean =

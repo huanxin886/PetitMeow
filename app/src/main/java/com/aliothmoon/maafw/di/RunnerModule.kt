@@ -289,7 +289,11 @@ val runnerModule = module {
                     scope = get(named<AppCoroutineScope>()),
                 ),
                 TelemetryHook(get()),
-                NotificationHook(get()),
+                NotificationHook(
+                    center = get(),
+                    runnerPort = get(),
+                    scope = get(named<AppCoroutineScope>()),
+                ),
                 PrivilegedConnectHook(
                     servicePort = get(),
                     isLocalBackend = { get<AppSettingsManager>().startupBackend.value == RemoteBackend.ACCESSIBILITY },

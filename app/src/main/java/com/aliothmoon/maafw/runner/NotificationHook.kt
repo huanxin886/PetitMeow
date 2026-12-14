@@ -2,41 +2,111 @@ package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.notification.NotificationCenter
 import com.aliothmoon.maafw.notification.NotificationImage
+import com.aliothmoon.maafw.notification.ProgressNotifyInterval
+import com.aliothmoon.maafw.notification.RunNotificationMeta
+import com.aliothmoon.maafw.notification.toPrefBoolean
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.privileged.callWithTimeout
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import timber.log.Timber
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * 整轮结束时播报结局
+ * 整轮启动时冻结通知许可 + 运行期定时汇报进度 + 结束时播报结局
  *
  * 借 [RunEnvHook] 的形状而不是让 UI 观察终态：定时触发时 Activity 可能压根不在，
- * 挂在 ViewModel 上的观察者会整轮漏掉。与 [SessionLogHook] 同一路数——
- * `Release(reason)` 正好是「结局已定」那一刻
+ * 挂在 ViewModel 上的观察者会整轮漏掉。
  *
- * engage 什么都不做，只为占一个收尾位。不 gating：推送发不出去不该反过来拦住任务
+ * engage 阶段按 Astra 05-05 原子冻结 [com.aliothmoon.maafw.notification.NotificationRunPermit]
+ * 到 [RunContext.notificationPermit]（order=-5，早于 [CompletionScreenshotHook] order=35），
+ * 并在开启周期进度通知时启动按分钟节流的轻量进度协程；release 时先撤协程再发送最终报告。
  */
-class NotificationHook(private val center: NotificationCenter) : RunEnvHook {
+class NotificationHook(
+    private val center: NotificationCenter,
+    private val runnerPort: RunnerPort? = null,
+    private val scope: CoroutineScope? = null,
+    private val clock: () -> Long = System::currentTimeMillis,
+) : RunEnvHook {
 
     override val id: String = "notification"
     override val anchor: Anchor = Anchor.BeforeDispatch
     override val order: Int = HookOrder.NOTIFICATION
     override val gating: Boolean = false
 
-    override suspend fun engage(ctx: RunContext): EngageResult =
-        EngageResult.Engaged { reason ->
+    override suspend fun engage(ctx: RunContext): EngageResult {
+        val startedAtMs = clock()
+        val permit = center.createRunPermit(ctx.executionId, startedAtMs = startedAtMs)
+        ctx.notificationPermit.set(permit)
+
+        val runMeta = RunNotificationMeta(
+            executionId = ctx.executionId,
+            startedAtMs = startedAtMs,
+            profileName = ctx.plan.projectName.takeIf(String::isNotBlank),
+            plannedTaskCount = ctx.plan.tasks.size,
+            taskLabels = ctx.plan.taskLabelMap(),
+            taskInstanceLabels = ctx.plan.taskInstanceLabelMap(),
+        )
+
+        val progressJob: Job? = if (
+            scope != null && permit.initialSettings.progressNotifyEnabled.toPrefBoolean()
+        ) {
+            val intervalMinutes = ProgressNotifyInterval.parse(
+                permit.initialSettings.progressNotifyIntervalMinutes,
+            )
+            scope.launch {
+                var lastSentAtMs = startedAtMs
+                while (isActive) {
+                    delay(intervalMinutes.minutes)
+                    // 本轮若已结束或被新轮次顶替，立即退出，避免串轮误报
+                    val active = runnerPort?.state?.value?.activeExecution
+                    if (runnerPort != null && active?.executionId != ctx.executionId) {
+                        if (runnerPort.state.value.phase == RunnerPhase.Idle) break
+                        continue
+                    }
+                    runCatching {
+                        center.onProgressTick(
+                            permit = permit,
+                            runMeta = runMeta,
+                            activeExecution = active,
+                            lastSentAtMs = lastSentAtMs,
+                        )
+                    }.onSuccess { sentAt ->
+                        if (sentAt != null) lastSentAtMs = sentAt
+                    }.onFailure { err ->
+                        Timber.w(err, "periodic progress notification failed")
+                    }
+                }
+            }
+        } else {
+            null
+        }
+
+        return EngageResult.Engaged { reason ->
+            progressJob?.cancel()
             center.onRunFinished(
-                reason,
+                reason = reason,
                 stoppedAtLimit = ctx.stoppedAtLimit.get(),
                 screenshot = ctx.endScreenshot.get()?.let(::NotificationImage),
+                permit = permit,
+                runMeta = runMeta,
             )
         }
+    }
 }
 
 /**
  * 完成推送附带的结束画面
  *
  * 自己占一个收尾位而不是让 [NotificationHook] 截：那个排在最后，收尾到它时目标应用已被
- * `close-target-app` 关掉、屏保撤了、屏幕也熄了，截到的是空屏
+ * `close-target-app` 关掉、屏保撤了、屏幕也熄了，截到的是空屏。
+ *
+ * Astra 05-05：优先消费 [RunContext.notificationPermit] 的启动许可，且在收尾抓图前做一次
+ * `start ∩ current` 交集复核，运行期间若关闭附图/停用渠道/改收件人则直接跳过跨进程截屏。
  */
 class CompletionScreenshotHook(
     private val center: NotificationCenter,
@@ -49,9 +119,13 @@ class CompletionScreenshotHook(
     override val gating: Boolean = false
 
     override suspend fun engage(ctx: RunContext): EngageResult {
-        if (!center.wantsCompletionScreenshot()) return EngageResult.Skipped()
+        val permit = ctx.notificationPermit.get()
+        val wanted = permit?.initialImageAuthorized ?: center.wantsCompletionScreenshot()
+        if (!wanted) return EngageResult.Skipped()
         return EngageResult.Engaged(Release { reason ->
             if (reason !is RunEndReason.Ran || reason.result !is ExecutionResult.Completed) return@Release
+            val activePermit = ctx.notificationPermit.get()
+            if (activePermit != null && !center.canCaptureCompletionScreenshot(activePermit)) return@Release
             val jpeg = servicePort.callWithTimeout(CAPTURE_TIMEOUT) { it.captureFrameJpeg(JPEG_QUALITY) }
             ctx.endScreenshot.set(jpeg?.takeIf { it.isNotEmpty() })
         })

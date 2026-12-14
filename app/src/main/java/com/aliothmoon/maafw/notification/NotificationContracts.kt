@@ -16,6 +16,8 @@ import com.aliothmoon.maafw.notification.live.LiveCapability
 data class NotificationUiState(
     val settings: NotificationSettings = NotificationSettings(),
     val enabledProviders: Set<String> = emptySet(),
+    /** 暂停自动推送但保留凭据与测试发送能力的渠道 id 集合 */
+    val pausedAutoProviders: Set<String> = emptySet(),
     val eventLevel: EventNotificationLevel = EventNotificationLevel.DEFAULT,
     /** 运行通知：本机能力与实际生效的方式；首次读出来之前为 null */
     val live: LiveCapability? = null,
@@ -29,6 +31,9 @@ sealed interface NotificationIntent {
         NotificationIntent
 
     data class ToggleProvider(val id: String, val enabled: Boolean) : NotificationIntent
+
+    /** 独立开关单个已启用渠道是否参与自动推送（不影响凭据保存与手动测试） */
+    data class ToggleProviderAutoPush(val id: String, val autoPushEnabled: Boolean) : NotificationIntent
 
     data class SetEventLevel(val level: EventNotificationLevel) : NotificationIntent
 

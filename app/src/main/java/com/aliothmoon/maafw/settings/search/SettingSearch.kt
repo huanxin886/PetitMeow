@@ -85,6 +85,10 @@ object SettingAnchors {
     const val NOTIFY_ON_COMPLETE = "notify.on_complete"
     const val NOTIFY_ON_ERROR = "notify.on_error"
     const val NOTIFY_ON_SERVICE_DIED = "notify.on_service_died"
+    const val NOTIFY_ON_MANUAL_STOP = "notify.on_manual_stop"
+    const val NOTIFY_PROGRESS = "notify.progress"
+    const val NOTIFY_FISHING_SUMMARY = "notify.fishing_summary"
+    const val NOTIFY_COMPACT_REPORT = "notify.compact_report"
     const val NOTIFY_LOG_DETAILS = "notify.log_details"
     const val NOTIFY_SCREENSHOT = "notify.screenshot"
 
@@ -252,6 +256,10 @@ object SettingSearchIndex {
         entry(R.string.notification_send_on_complete, notificationPage, SettingAnchors.NOTIFY_ON_COMPLETE),
         entry(R.string.notification_send_on_error, notificationPage, SettingAnchors.NOTIFY_ON_ERROR),
         entry(R.string.notification_send_on_service_died, notificationPage, SettingAnchors.NOTIFY_ON_SERVICE_DIED),
+        entry(R.string.notification_send_on_manual_stop, notificationPage, SettingAnchors.NOTIFY_ON_MANUAL_STOP, R.string.notification_send_on_manual_stop_desc),
+        entry(R.string.notification_progress_enabled, notificationPage, SettingAnchors.NOTIFY_PROGRESS, R.string.notification_progress_enabled_desc),
+        entry(R.string.notification_include_fishing_summary, notificationPage, SettingAnchors.NOTIFY_FISHING_SUMMARY, R.string.notification_include_fishing_summary_desc),
+        entry(R.string.notification_compact_report, notificationPage, SettingAnchors.NOTIFY_COMPACT_REPORT, R.string.notification_compact_report_desc),
         entry(R.string.notification_include_log_details, notificationPage, SettingAnchors.NOTIFY_LOG_DETAILS),
         entry(R.string.notification_attach_screenshot, notificationPage, SettingAnchors.NOTIFY_SCREENSHOT),
 
