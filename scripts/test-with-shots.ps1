@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.0
+#Requires -Version 7.0
 param(
     [int]$Minutes = 12,
     [int]$ShotSeconds = 45,

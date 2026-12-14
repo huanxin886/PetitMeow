@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.0
+#Requires -Version 7.0
 <#
 .SYNOPSIS
     本地开发与真机调试脚本共享的环境探测辅助函数（仅限按需 dot-source）。
