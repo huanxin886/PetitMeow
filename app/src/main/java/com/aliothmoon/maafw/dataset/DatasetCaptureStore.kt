@@ -9,6 +9,9 @@ import com.aliothmoon.maafw.telemetry.TelemetryScrubber
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.Deflater
@@ -116,25 +119,39 @@ class DatasetCaptureStore(
         }
 
         stagingDir.mkdirs()
-        val rawTemp = File(stagingDir, "${safeRun}_${seq}_${UUID.randomUUID()}.raw")
-        val targetDir = File(pendingDir, "$safeRun/$canonicalEvent").apply { mkdirs() }
-        val target = File(targetDir, String.format(Locale.US, "%04d_%s.jpg", seq, safeTag))
-
+        val nonce = UUID.randomUUID().toString().take(8)
+        // U04: 原始帧与遮罩压缩产物全部先落在私有 .staging/ 隐藏临时文件，完成后再原子移入 pending/，
+        // 彻底杜绝并发导出/打包读到未遮罩原图或半成品 JPEG。
+        val rawTemp = File(
+            stagingDir,
+            String.format(Locale.US, ".raw_%s_%04d_%s_%s.png.tmp", safeRun, seq, safeTag, nonce),
+        )
+        val maskedTemp = File(
+            stagingDir,
+            String.format(Locale.US, ".masked_%s_%04d_%s_%s.jpg.tmp", safeRun, seq, safeTag, nonce),
+        )
+        var target: File? = null
         var committed = false
         try {
             if (!saveCurrentFrame(rawTemp.absolutePath) || !rawTemp.isFile || rawTemp.length() <= 0L) {
                 return null
             }
-            if (!maskAndCompress(rawTemp, target) || !target.isFile || target.length() <= 0L) {
-                target.delete()
+            if (!maskAndCompress(rawTemp, maskedTemp) || !maskedTemp.isFile || maskedTemp.length() <= 0L) {
+                return null
+            }
+            val targetDir = File(pendingDir, "$safeRun/$canonicalEvent").apply { mkdirs() }
+            val dest = File(targetDir, String.format(Locale.US, "%04d_%s.jpg", seq, safeTag))
+            target = dest
+            if (!moveAtomically(maskedTemp, dest) || !dest.isFile || dest.length() <= 0L) {
                 return null
             }
             committed = true
         } finally {
-            // 任何分支都必须立即删除未涂黑暂存原图
+            // 任何分支都必须立即删除未涂黑暂存原图与残留临时产物
             runCatching { rawTemp.delete() }
             if (!committed) {
-                runCatching { target.delete() }
+                runCatching { maskedTemp.delete() }
+                runCatching { target?.delete() }
                 lock.withLock {
                     perRunCount[safeRun] = ((perRunCount[safeRun] ?: 1) - 1).coerceAtLeast(0)
                     perCategoryCount[categoryKey] = ((perCategoryCount[categoryKey] ?: 1) - 1).coerceAtLeast(0)
@@ -456,7 +473,11 @@ class DatasetCaptureStore(
 
     private fun listMaskedImageFiles(dir: File): List<File> =
         dir.walkTopDown()
-            .filter { it.isFile && it.extension.lowercase(Locale.ROOT) in IMAGE_EXTENSIONS }
+            .filter {
+                it.isFile &&
+                    !it.name.startsWith(".") &&
+                    it.extension.lowercase(Locale.ROOT) in IMAGE_EXTENSIONS
+            }
             .toList()
 
     private fun dirSize(dir: File): Long =
@@ -594,6 +615,19 @@ class DatasetCaptureStore(
             }
         }
     }
+}
+
+private fun moveAtomically(src: File, dst: File): Boolean = runCatching {
+    dst.parentFile?.mkdirs()
+    try {
+        Files.move(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        true
+    } catch (_: AtomicMoveNotSupportedException) {
+        Files.move(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        true
+    }
+}.getOrElse {
+    src.renameTo(dst)
 }
 
 private fun JsonElement.asStringOrEmpty(): String =

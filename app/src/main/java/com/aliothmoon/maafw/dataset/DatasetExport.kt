@@ -30,6 +30,9 @@ object DatasetExport {
         targetUri: Uri,
         io: CoroutineDispatcher = Dispatchers.IO,
     ): Result? = withContext(io) {
+        val pending = File(rootDir, DatasetCaptureStore.PENDING_DIR)
+        if (listExportableImages(rootDir, pending).second.isEmpty()) return@withContext null
+
         val opened = runCatching {
             context.contentResolver.openOutputStream(targetUri)
         }.getOrNull() ?: return@withContext null
@@ -42,13 +45,7 @@ object DatasetExport {
     /** 纯 JVM 可测试的 ZIP 导出实现：写入所有已涂黑帧与脱敏索引，成功后为各轮打 `.exported` 标记 */
     fun exportToStream(rootDir: File, outputStream: OutputStream): Result? {
         val pending = File(rootDir, DatasetCaptureStore.PENDING_DIR)
-        val runs = pending.listFiles()?.filter { it.isDirectory }.orEmpty()
-        val images = runs.flatMap { dir ->
-            dir.walkTopDown()
-                .filter { it.isFile && it.extension.lowercase(Locale.ROOT) in IMAGE_EXTENSIONS }
-                .sortedBy { it.relativeTo(rootDir).invariantSeparatorsPath }
-                .toList()
-        }
+        val (runs, images) = listExportableImages(rootDir, pending)
         if (images.isEmpty()) return null
 
         var bytes = 0L
@@ -83,6 +80,21 @@ object DatasetExport {
         }
         Timber.i("DatasetExport: %d files / %d bytes / %d runs", images.size, bytes, runs.size)
         return Result(files = images.size, bytes = bytes, runs = runs.size)
+    }
+
+    private fun listExportableImages(rootDir: File, pending: File): Pair<List<File>, List<File>> {
+        val runs = pending.listFiles()?.filter { it.isDirectory }.orEmpty()
+        val images = runs.flatMap { dir ->
+            dir.walkTopDown()
+                .filter {
+                    it.isFile &&
+                        !it.name.startsWith(".") &&
+                        it.extension.lowercase(Locale.ROOT) in IMAGE_EXTENSIONS
+                }
+                .sortedBy { it.relativeTo(rootDir).invariantSeparatorsPath }
+                .toList()
+        }
+        return runs to images
     }
 
     /** 主动清空本机全部缓存样本（含待传队列、暂存原图与索引） */

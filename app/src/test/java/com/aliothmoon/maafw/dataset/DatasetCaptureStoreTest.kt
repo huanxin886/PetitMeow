@@ -1,11 +1,16 @@
 package com.aliothmoon.maafw.dataset
 
+import android.content.ContentResolver
+import android.content.Context
+import android.net.Uri
 import com.aliothmoon.maafw.capability.UidMasker
 import com.aliothmoon.maafw.runner.PetitShot
 import com.aliothmoon.maafw.runner.RuntimeShotCategory
 import com.aliothmoon.maafw.runner.isPetitShotLine
 import com.aliothmoon.maafw.runner.parsePetitShotLine
 import com.aliothmoon.maafw.telemetry.RunDiagnosticsStore
+import io.mockk.every
+import io.mockk.mockk
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -15,6 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipInputStream
 import kotlin.io.path.createTempDirectory
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -28,6 +34,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -361,5 +368,103 @@ class DatasetCaptureStoreTest {
         val rel = file!!.relativeTo(root).invariantSeparatorsPath
         assertFalse("Event name must not traverse directories", rel.contains(".."))
         assertTrue(rel.contains("pending/run1/"))
+    }
+
+    @Test
+    fun `raw frame is staged outside pending until UID masking succeeds and then moved atomically`() = runTest {
+        val rawBytes = "RAW-WITH-UID".toByteArray()
+        val maskedBytes = "MASKED-SAFE-JPG".toByteArray()
+        var pendingFilesDuringSave = -1
+        var pendingFilesDuringMask = -1
+        var stagedRawPathObserved = ""
+        var stagedOutPathObserved = ""
+
+        val store = DatasetCaptureStore(
+            rootDir = root,
+            clock = { 1_000L },
+            maskAndCompress = { rawFile, maskedOutFile ->
+                stagedRawPathObserved = rawFile.relativeTo(root).invariantSeparatorsPath
+                stagedOutPathObserved = maskedOutFile.relativeTo(root).invariantSeparatorsPath
+                pendingFilesDuringMask = File(root, DatasetCaptureStore.PENDING_DIR)
+                    .walkTopDown().count { it.isFile }
+                maskedOutFile.parentFile?.mkdirs()
+                maskedOutFile.writeBytes(maskedBytes)
+                true
+            },
+        )
+
+        val published = store.capture(
+            runId = "run_u04",
+            shot = shot(tag = "fish"),
+            saveCurrentFrame = { path ->
+                File(path).apply { parentFile?.mkdirs() }.writeBytes(rawBytes)
+                pendingFilesDuringSave = File(root, DatasetCaptureStore.PENDING_DIR)
+                    .walkTopDown().count { it.isFile }
+                true
+            },
+        )
+
+        assertNotNull(published)
+        assertTrue("Staged raw path must live under .staging/, got $stagedRawPathObserved", stagedRawPathObserved.startsWith(".staging/.raw_"))
+        assertTrue("Staged masked output must live under .staging/ before atomic move, got $stagedOutPathObserved", stagedOutPathObserved.startsWith(".staging/.masked_"))
+        assertEquals("pending/ must contain zero files while raw frame is being saved", 0, pendingFilesDuringSave)
+        assertEquals("pending/ must contain zero files while frame is being masked", 0, pendingFilesDuringMask)
+        assertArrayEquals("Published file must contain masked bytes", maskedBytes, published!!.readBytes())
+        assertTrue(
+            "Staging temp file must be moved away after publish",
+            File(root, DatasetCaptureStore.STAGING_DIR).listFiles().orEmpty().isEmpty(),
+        )
+    }
+
+    @Test
+    fun `mask failure removes staged file and never publishes to pending`() = runTest {
+        val store = DatasetCaptureStore(
+            rootDir = root,
+            clock = { 1_000L },
+            maskAndCompress = { _, _ -> false },
+        )
+
+        val published = store.capture("run_fail", shot(tag = "fish"), writeBytesFrame())
+        assertNull(published)
+        assertEquals(0, store.stats("run_fail").saved)
+        assertEquals(0, File(root, DatasetCaptureStore.PENDING_DIR).walkTopDown().count { it.isFile })
+        assertTrue(
+            "Failed mask must clean up staged temp file",
+            File(root, DatasetCaptureStore.STAGING_DIR).listFiles().orEmpty().isEmpty(),
+        )
+    }
+
+    @Test
+    fun `dataset export packs only published images and skips hidden markers and temp files`() = runTest {
+        val s = store(windowMs = 0, now = { 1_000L })
+        val img = s.capture("run_exp", shot(tag = "ok"), writeBytesFrame())
+        assertNotNull(img)
+        s.markExported("run_exp")
+        // Plant stray hidden temp files inside pending to ensure export skips them too.
+        File(img!!.parentFile, ".inprogress.png.tmp").writeBytes(ByteArray(4))
+        File(img.parentFile, ".inprogress.jpg.tmp").writeBytes(ByteArray(4))
+
+        val zipBytes = ByteArrayOutputStream()
+        val resolver = mockk<ContentResolver>()
+        val uri = mockk<Uri>()
+        every { resolver.openOutputStream(uri) } returns zipBytes
+        val context = mockk<Context>()
+        every { context.contentResolver } returns resolver
+
+        val result = DatasetExport.export(context, root, uri, io = Dispatchers.Unconfined)
+        assertNotNull(result)
+        assertEquals(1, result!!.files)
+
+        val entries = mutableListOf<String>()
+        ZipInputStream(ByteArrayInputStream(zipBytes.toByteArray())).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                entries += entry.name
+            }
+        }
+        assertTrue(entries.any { it.endsWith(".jpg") })
+        assertTrue(entries.contains(DatasetCaptureStore.INDEX_FILE))
+        assertFalse("Export must never pack .exported marker", entries.any { it.endsWith(DatasetCaptureStore.EXPORTED_MARKER) })
+        assertFalse("Export must never pack hidden .tmp files", entries.any { it.contains(".inprogress") })
     }
 }

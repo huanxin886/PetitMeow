@@ -193,7 +193,6 @@ object DatasetCaptureBus {
 
     private fun isSessionAuthorized(target: Session): Boolean =
         target.generation == generation.get() && consentProvider()
-
     /** Application 启动时调一次；未配置时 [begin] 直接跳过，采集静默不生效 */
     fun configure(filesDir: File) {
         rootDir = File(filesDir, DATASET_DIR).apply { mkdirs() }
@@ -227,8 +226,10 @@ object DatasetCaptureBus {
         val current = session ?: return
         session = null
         if (!isSessionAuthorized(current)) return
-        if (!queue.trySend(Command.End(current)).isSuccess) {
-            handleEnd(Command.End(current))
+        // U04: 始终经单消费者队列排在已入队截帧之后再打包上传，避免队列满时抢跑并发读取未落盘帧
+        val cmd = Command.End(current)
+        if (!queue.trySend(cmd).isSuccess) {
+            scope.launch { queue.send(cmd) }
         }
     }
 
