@@ -1,0 +1,167 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+#include "petit/json_lite.hpp"
+
+namespace petit {
+
+// 钓鱼任务中「自动领取络米足迹」触发策略。
+enum class FootprintsTriggerMode {
+    Interval,   // 默认：按间隔分钟顺便检查（有角标才开手册，尽量不打断钓鱼）
+    Scheduled,  // 每日定点集中领取（如 05:50，按 06:00 游戏日防重）
+    Hybrid,     // 间隔领取 + 每日刷新前定点兜底
+    Realtime,   // 出现角标即时触发（带防抖最短冷却）
+};
+
+// 钓鱼任务中的检查时机避让策略（绝不在咬钩/拉线/抛竿瞬间打断）。
+enum class FootprintsIdlePolicy {
+    AfterCatchOrGap, // 默认：收竿后或巡逻无鱼空闲隙检查
+    PatrolGapOnly,   // 仅在巡逻换位无鱼空闲隙检查，最大程度保全钓鱼节奏
+};
+
+// 钓鱼途中顺手领取的足迹范围。
+enum class FootprintsScope {
+    DailyOnly, // 默认：仅领「每日」活跃奖励，耗时最短
+    All,       // 「常驻」+「每日」全部领取
+};
+
+// 钓鱼主循环上报的当前空闲边界类型。
+enum class FootprintsBoundaryKind {
+    Startup,    // 开局初始空闲边界
+    AfterCatch, // 收竿回到主世界后的空闲边界
+    PatrolGap,  // 巡逻换位无鱼空闲隙（或定点钓鱼无鱼等待空窗）
+};
+
+// 细分化钓鱼足迹自动领取配置（挂载于 FixedFishingConfig / PatrolFishingConfig）。
+struct FootprintsScheduleConfig {
+    FootprintsTriggerMode trigger_mode = FootprintsTriggerMode::Interval;
+    int interval_minutes = 30;            // [5, 360]，默认 30 分钟
+    std::string schedule_time = "05:50";  // 本地 HH:MM，默认 05:50
+    int schedule_hour = 5;
+    int schedule_minute = 50;
+    bool schedule_time_valid = true;
+    FootprintsIdlePolicy idle_policy = FootprintsIdlePolicy::AfterCatchOrGap;
+    FootprintsScope scope = FootprintsScope::DailyOnly;
+    int daily_reset_hour = 6;             // 每日 06:00 游戏日重置
+    double realtime_cooldown_s = 45.0;    // realtime 模式领后最短冷却
+    double zero_claim_cooldown_s = 300.0; // 无可领项后的防重冷却
+    double fail_cooldown_s = 180.0;       // 打开/退出/核验失败退避冷却
+    int scheduled_max_retries = 3;        // 每日定点窗口最大失败重试次数
+    double scheduled_retry_cooldown_s = 180.0;
+
+    bool daily_only() const noexcept { return scope == FootprintsScope::DailyOnly; }
+    bool uses_schedule() const noexcept {
+        return trigger_mode == FootprintsTriggerMode::Scheduled ||
+               trigger_mode == FootprintsTriggerMode::Hybrid;
+    }
+    bool uses_interval() const noexcept {
+        return trigger_mode == FootprintsTriggerMode::Interval ||
+               trigger_mode == FootprintsTriggerMode::Hybrid;
+    }
+};
+
+// 本地墙钟快照（可由真实本地时钟构造，也可在离线单测中确定性注入跨 05:50 / 06:00 时刻）。
+struct WallLocalTime {
+    int year = 2026;
+    int month = 1;
+    int day = 1;
+    int hour = 12;
+    int minute = 0;
+    int second = 0;
+
+    static WallLocalTime now_local();
+};
+
+// 调度器单次空闲边界决策。
+struct FootprintsDecision {
+    bool should_check = false;
+    bool force_open_without_badge = false; // 定点模式到点时即使右上角角标漏检也主动打开核查
+    bool is_scheduled_run = false;
+    bool daily_only = true;
+    std::string reason;
+};
+
+// 一次足迹领取执行回执（供调度器做跨日记账与失败安全降级）。
+struct FootprintsAttemptOutcome {
+    bool triggered = false;
+    bool opened = false;
+    bool returned_to_hud = false;
+    bool claim_unverified = false;
+    int claimed_count = 0;
+    bool is_scheduled_run = false;
+    std::string reason;
+};
+
+// 解析与规范化辅助函数。
+bool parse_footprints_hhmm(std::string_view raw, int& out_hour, int& out_minute);
+std::string format_footprints_hhmm(int hour, int minute);
+std::string_view footprints_trigger_mode_name(FootprintsTriggerMode mode) noexcept;
+std::string_view footprints_idle_policy_name(FootprintsIdlePolicy policy) noexcept;
+std::string_view footprints_scope_name(FootprintsScope scope) noexcept;
+bool try_parse_footprints_trigger_mode(std::string_view raw, FootprintsTriggerMode& out) noexcept;
+bool try_parse_footprints_idle_policy(std::string_view raw, FootprintsIdlePolicy& out) noexcept;
+bool try_parse_footprints_scope(std::string_view raw, FootprintsScope& out) noexcept;
+
+// 从已解析的 JSON 对象或原始 JSON 文本解析细分化足迹调度字段（向后兼容旧参数）。
+void parse_footprints_schedule_json(const JsonValue& obj, FootprintsScheduleConfig& out);
+void parse_footprints_schedule_json(std::string_view json_text, FootprintsScheduleConfig& out);
+
+// 按 daily_reset_hour（默认 06:00）计算当前所属游戏日键（YYYY-MM-DD）。
+std::string compute_game_day_key(const WallLocalTime& local, int daily_reset_hour = 6);
+
+// 计算当前时刻在游戏日内的已过分钟数 [0, 1439]（06:00 -> 0，次日 05:50 -> 1430）。
+int minutes_since_game_day_reset(int hour, int minute, int daily_reset_hour = 6) noexcept;
+
+// 纯 C++ 钓鱼足迹调度状态机：
+// - 跨 06:00 游戏日自动重置定点完成态与重试计数；
+// - 间隔模式避免频繁打断钓鱼，到点后结合零 OCR 预检触发；
+// - 定点/混合模式保证单游戏日最多成功一次，遇打开失败/未确认回到主世界/领后未核验绝不误标当日完成。
+class FootprintsScheduler {
+public:
+    explicit FootprintsScheduler(const FootprintsScheduleConfig& cfg = {});
+
+    void configure(const FootprintsScheduleConfig& cfg);
+    void start_session(double mono_now_s);
+
+    const FootprintsScheduleConfig& config() const noexcept { return cfg_; }
+    const std::string& active_game_day_key() const noexcept { return active_game_day_; }
+    bool is_scheduled_done_today() const noexcept { return scheduled_done_today_; }
+    int scheduled_failure_count() const noexcept { return scheduled_failures_; }
+    int total_claimed() const noexcept { return total_claimed_; }
+    int total_attempts() const noexcept { return total_attempts_; }
+    bool consume_invalid_time_warning();
+
+    bool allows_boundary(FootprintsBoundaryKind boundary) const noexcept;
+    FootprintsDecision evaluate(double mono_now_s,
+                                const WallLocalTime& local,
+                                FootprintsBoundaryKind boundary);
+    void record_attempt_result(const FootprintsAttemptOutcome& outcome,
+                               double mono_now_s,
+                               const WallLocalTime& local);
+
+    std::string describe_policy_cn() const;
+
+private:
+    void sync_game_day(const WallLocalTime& local);
+    bool is_scheduled_due_now(const WallLocalTime& local) const noexcept;
+
+    FootprintsScheduleConfig cfg_{};
+    bool session_started_ = false;
+    double next_interval_due_s_ = -1e9;
+    double interval_no_badge_retry_until_s_ = -1e9;
+    double realtime_cooldown_until_s_ = -1e9;
+
+    std::string active_game_day_;
+    bool scheduled_done_today_ = false;
+    int scheduled_failures_ = 0;
+    double scheduled_retry_until_s_ = -1e9;
+    bool invalid_time_warned_ = false;
+
+    int total_attempts_ = 0;
+    int total_claimed_ = 0;
+};
+
+} // namespace petit
