@@ -5911,3 +5911,140 @@ PETIT_TEST(R20TidalBypassOceanTurnAcceptAndPierStrictLR) {
         }
     }
 }
+
+// 02-26：隐私/用户协议弹窗进入只读人工守卫（ManualPolicyGuard），严禁代点同意或子串误命中「不同意」。
+PETIT_TEST(Astra0226PrivacyPolicyGuardNeverClicksAgreeOrDisagree) {
+    EXPECT_EQ(std::string(petit::start_game_stage_to_string(petit::StartGameStage::ManualPolicyGuard)),
+              std::string("manual_policy_guard"));
+
+    // (a) 左「不同意」右「同意」+ 背景「开始游戏」：严格零点击，超时落盘 last_observed_stage=ManualPolicyGuard。
+    {
+        FakeClock clock;
+        MockTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        ScriptFrameSource frames{[](int) { return blank_frame(); }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi_overlaps(roi, mapper.roi("center_dialog"))) {
+                return {{"隐私政策与用户协议", {420, 220, 360, 36}, 0.99},
+                        {"不同意", {430, 440, 120, 36}, 0.99},
+                        {"同意", {710, 440, 120, 36}, 0.99}};
+            }
+            if (roi_overlaps(roi, mapper.roi("title_btn"))) {
+                return {{"开始游戏", {580, 560, 120, 36}, 0.98}};
+            }
+            return {};
+        }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 6.0;
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(res.success);
+        EXPECT_EQ(res.last_stage, petit::StartGameStage::TimedOut);
+        EXPECT_EQ(res.last_observed_stage, petit::StartGameStage::ManualPolicyGuard);
+        EXPECT_EQ(touch_be.clicks.size(), std::size_t{0});
+        EXPECT_EQ(res.popups_dismissed, 0);
+    }
+
+    // (b) 仅含否定按钮与空框按钮：同样零点击（绝不落空框中心兜底）。
+    {
+        FakeClock clock;
+        MockTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        ScriptFrameSource frames{[](int) { return blank_frame(); }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi_overlaps(roi, mapper.roi("center_dialog"))) {
+                return {{"隐私保护指引", {420, 220, 300, 36}, 0.99},
+                        {"不同意并退出", {0, 0, 0, 0}, 0.98}};
+            }
+            return {};
+        }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 5.0;
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(res.success);
+        EXPECT_EQ(res.last_observed_stage, petit::StartGameStage::ManualPolicyGuard);
+        EXPECT_EQ(touch_be.clicks.size(), std::size_t{0});
+    }
+
+    // (c) 登录弹窗同时带“已阅读并同意隐私政策”勾选文案：优先归入 ManualLoginGuard 且零点击。
+    {
+        FakeClock clock;
+        MockTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        ScriptFrameSource frames{[](int) { return blank_frame(); }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi_overlaps(roi, mapper.roi("center_dialog"))) {
+                return {{"验证码登录", {460, 240, 240, 36}, 0.99},
+                        {"已阅读并同意用户协议与隐私政策", {420, 360, 420, 30}, 0.98}};
+            }
+            return {};
+        }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 5.0;
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_FALSE(res.success);
+        EXPECT_TRUE(res.login_guard_triggered);
+        EXPECT_EQ(res.last_observed_stage, petit::StartGameStage::ManualLoginGuard);
+        EXPECT_EQ(touch_be.clicks.size(), std::size_t{0});
+    }
+
+    // (d) 协议弹窗出现 2 帧期间零点击，人工确认关闭后自动重判并顺利进入主世界 HUD。
+    {
+        FakeClock clock;
+        MockTouch touch_be;
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        int seq = 0;
+        ScriptFrameSource frames{[&](int) {
+            ++seq;
+            return blank_frame(90, 120, 150);
+        }};
+        ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (seq <= 2 && roi_overlaps(roi, mapper.roi("center_dialog"))) {
+                return {{"用户协议", {440, 240, 220, 36}, 0.99},
+                        {"不同意", {440, 440, 110, 36}, 0.99},
+                        {"同意", {700, 440, 110, 36}, 0.99}};
+            }
+            if (seq >= 3 && roi_overlaps(roi, mapper.roi("top_right_hud"))) {
+                return {{"络米足迹", {1010, 20, 90, 30}, 0.99}};
+            }
+            return {};
+        }};
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        petit::StartGameConfig cfg{};
+        cfg.timeout_s = 30.0;
+        const auto res = petit::run_start_game(ctx, cfg);
+        EXPECT_TRUE(res.success);
+        EXPECT_EQ(res.last_stage, petit::StartGameStage::ReadyHud);
+        EXPECT_EQ(touch_be.clicks.size(), std::size_t{0});
+    }
+}

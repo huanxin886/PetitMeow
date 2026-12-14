@@ -259,6 +259,7 @@ const char* start_game_stage_to_string(StartGameStage stage) {
     case StartGameStage::HotUpdate: return "hot_update";
     case StartGameStage::RestartDialog: return "restart_dialog";
     case StartGameStage::ManualLoginGuard: return "manual_login_guard";
+    case StartGameStage::ManualPolicyGuard: return "manual_policy_guard";
     case StartGameStage::PostEntryPopup: return "post_entry_popup";
     case StartGameStage::ReadyHud: return "ready_hud";
     case StartGameStage::TimedOut: return "timed_out";
@@ -438,6 +439,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
     bool clicked_start = false;
     bool clicked_enter = false;
     bool login_hint_logged = false;
+    bool policy_hint_logged = false;
     bool splash_hint_logged = false;
     bool loading_hint_logged = false;
     double last_action_at = -1e9;
@@ -537,6 +539,37 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
                 return res;
             }
             ctx.clock->sleep_s(std::min(0.80, poll_s));
+            continue;
+        }
+
+        // 1b. 人工合规与登录守卫（须先于任何标题/弹窗点击）：
+        //     - 手动登录弹窗（验证码/密码登录/扫码登录，含自带隐私勾选小字的登录页）：零点击等待人工登录；
+        //     - 隐私政策/用户协议弹窗：严禁代用户勾选或自动点「同意」（亦彻底消除子串误命中「不同意」与空框盲点）。
+        const Rect login_toast_roi = ctx.mapper->map_roi({Anchor::TopCenter, -260.0, 70.0, 520.0, 140.0});
+        const bool is_login_modal =
+            detail::find_ocr_any(dlg_hits, {"验证码", "密码登录", "扫码登录"}).has_value() &&
+            !detail::find_ocr_roi(ctx, fv, login_toast_roi, {"欢迎进入游戏"}).has_value();
+        if (is_login_modal) {
+            hud_streak = 0;
+            res.last_stage = StartGameStage::ManualLoginGuard;
+            res.login_guard_triggered = true;
+            if (!login_hint_logged) {
+                login_hint_logged = true;
+                ctx.emit_log("检测到账号登录弹窗，已暂停点击，请手动完成登录后程序将继续自动进服。");
+            }
+            ctx.clock->sleep_s(poll_s);
+            continue;
+        }
+        const bool is_policy_modal =
+            detail::find_ocr_any(dlg_hits, {"隐私政策", "用户协议", "隐私保护", "服务协议", "儿童隐私"}).has_value();
+        if (is_policy_modal) {
+            hud_streak = 0;
+            res.last_stage = StartGameStage::ManualPolicyGuard;
+            if (!policy_hint_logged) {
+                policy_hint_logged = true;
+                ctx.emit_log("检测到隐私政策/用户协议弹窗，已暂停自动点击，请手动阅读并确认后程序将继续进服。");
+            }
+            ctx.clock->sleep_s(poll_s);
             continue;
         }
 
@@ -668,35 +701,6 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
             } else {
                 ctx.clock->sleep_s(1.5);
             }
-            continue;
-        }
-
-        // 5b. 移动端首次启动隐私/用户协议弹窗。
-        if (detail::find_ocr_any(dlg_hits, {"隐私政策", "用户协议", "隐私保护"}).has_value()) {
-            const auto agree = detail::find_ocr_any(dlg_hits, {"同意", "接受", "确认", "确定"});
-            if (agree.has_value() && now - last_action_at >= 2.0) {
-                ctx.emit_log("检测到用户协议/隐私弹窗，已点击同意。");
-                detail::click_hit_or(ctx, agree, dlg_roi.center());
-                ++res.popups_dismissed;
-                ctx.clock->sleep_s(1.0);
-                last_action_at = ctx.clock->now_s();
-                continue;
-            }
-        }
-
-        // 6. 手动登录弹窗守卫：命中验证码/密码登录/扫码登录（且无「欢迎进入游戏」吐司）绝不盲点！
-        const Rect login_toast_roi = ctx.mapper->map_roi({Anchor::TopCenter, -260.0, 70.0, 520.0, 140.0});
-        const bool is_login_modal =
-            detail::find_ocr_any(dlg_hits, {"验证码", "密码登录", "扫码登录"}).has_value() &&
-            !detail::find_ocr_roi(ctx, fv, login_toast_roi, {"欢迎进入游戏"}).has_value();
-        if (is_login_modal) {
-            res.last_stage = StartGameStage::ManualLoginGuard;
-            res.login_guard_triggered = true;
-            if (!login_hint_logged) {
-                login_hint_logged = true;
-                ctx.emit_log("检测到账号登录弹窗，已暂停点击，请手动完成登录后程序将继续自动进服。");
-            }
-            ctx.clock->sleep_s(poll_s);
             continue;
         }
 

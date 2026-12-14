@@ -45,6 +45,7 @@ enum class StartGameStage {
     TimedOut,
     Stopped,
     CaptureFailed,
+    ManualPolicyGuard,
 };
 
 const char* start_game_stage_to_string(StartGameStage stage);
