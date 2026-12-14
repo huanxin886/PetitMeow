@@ -846,6 +846,9 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
         if (!initial_hit.is_any_bag_open()) {
             return true;
         }
+        // 解耦单次关窗尝试计数与单轮误开计费：每次关窗都拥有完整的 2 次 X 点击配额，
+        // 同时 opening_credited_ 保持单轮只向 backoff 计 1 次误开。
+        bag_guard.begin_close_sequence();
         res.food_bag_misopened = true;
         if (bag_guard.consume_opening_credit()) {
             const bool tripped = backoff.record_opening();
@@ -1253,6 +1256,8 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
 
     int clear_streak = 0;
     DialogueReboundGuard rebound_guard{};
+    std::vector<Rect> prev_choice_boxes;
+    int choice_empty_ocr_streak = 0;
     const auto choice_blacklist =
         build_dialogue_choice_blacklist(cfg.skip_npc_menu, cfg.choice_blacklist);
     const Point cont_pt = ctx.mapper->point("dialogue_continue");
@@ -1275,6 +1280,8 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
         const double now = ctx.clock->now_s();
         const auto hit = ctx.dialogue->detect(fv, *ctx.mapper);
         if (!hit.has_value()) {
+            prev_choice_boxes.clear();
+            choice_empty_ocr_streak = 0;
             // 若奶油气泡仍在且命中的是三点波浪，视为演出等待而非对话结束。
             if (DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper) &&
                 ctx.dialogue->has_waiting_dots(fv, *ctx.mapper)) {
@@ -1299,6 +1306,7 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
         }
 
         clear_streak = 0;
+        rebound_guard.on_bubble_visible(now);
         const BubbleInkSignature sig = DialogueDetector::compute_bubble_ink_signature(fv, *ctx.mapper);
         if (hit->kind == DialogueKind::Choice) {
             if (cfg.pause_on_choice) {
@@ -1306,16 +1314,31 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
                 res.message = "检测到对话选项胶囊，已暂停等待玩家选择";
                 return res;
             }
+            // 选项胶囊先确认连续两帧几何稳定后再跑黑名单 OCR 与点击，防滑入首帧 OCR 为空绕过黑名单。
+            const auto& boxes = hit->choice_boxes;
+            if (!boxes.empty() && !dialogue_choice_boxes_settled(prev_choice_boxes, boxes)) {
+                prev_choice_boxes = boxes;
+                choice_empty_ocr_streak = 0;
+                ctx.clock->sleep_s(0.08);
+                continue;
+            }
             // #224/#300 防误点敏感/功能对话选项黑名单：命中即暂停交由玩家选择。
             if (!choice_blacklist.empty() && ctx.ocr != nullptr) {
                 const Rect menu_roi = dialogue_choice_menu_roi(
-                    hit->choice_boxes, ctx.mapper->roi("dialogue_choice"), fv.width(), fv.height());
+                    boxes, ctx.mapper->roi("dialogue_choice"), fv.width(), fv.height());
                 const auto ocr_hits = detail::ocr_roi(ctx, fv, menu_roi);
                 std::vector<std::string> texts;
                 texts.reserve(ocr_hits.size());
                 for (const auto& h : ocr_hits) {
                     if (!h.text.empty()) texts.push_back(h.text);
                 }
+                if (texts.empty() && choice_empty_ocr_streak < 1) {
+                    // 胶囊先出、文字晚 1 帧淡入时补等 1 拍再判，防空白 OCR 误放行。
+                    ++choice_empty_ocr_streak;
+                    ctx.clock->sleep_s(0.08);
+                    continue;
+                }
+                choice_empty_ocr_streak = 0;
                 if (const auto blocked = match_dialogue_choice_blacklist(texts, choice_blacklist);
                     blocked.has_value()) {
                     res.reason = DialogueStopReason::PausedOnChoice;
@@ -1329,15 +1352,22 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
                 const Point pill_pt = hit->box.center();
                 (void)ctx.touch->click(pill_pt.x, pill_pt.y);
                 rebound_guard.on_advanced(DialogueKind::Choice, ctx.clock->now_s(), sig);
+                prev_choice_boxes.clear();
+                choice_empty_ocr_streak = 0;
                 ++res.taps;
             }
         } else if (hit->kind == DialogueKind::Teardrop ||
                    (hit->kind == DialogueKind::Typing && cfg.tap_while_typing)) {
+            prev_choice_boxes.clear();
+            choice_empty_ocr_streak = 0;
             if (!rebound_guard.should_block_advance(hit->kind, now, sig)) {
                 (void)ctx.touch->click(cont_pt.x, cont_pt.y);
                 rebound_guard.on_advanced(hit->kind, ctx.clock->now_s(), sig);
                 ++res.taps;
             }
+        } else {
+            prev_choice_boxes.clear();
+            choice_empty_ocr_streak = 0;
         }
 
         const double delay = std::max(cfg.step_delay_s,

@@ -812,6 +812,12 @@ bool DialogueDetector::bubble_ink_changed(const BubbleInkSignature& prev,
     return true;
 }
 
+void DialogueReboundGuard::on_bubble_visible(double /*now_s*/) noexcept {
+    // 只要观测到气泡可见（含玩家手点对话或选项暂停态），即标记活跃以便关窗瞬间启动 150ms 防回弹窗。
+    was_active_ = true;
+    absent_since_s_ = -1e9;
+}
+
 void DialogueReboundGuard::on_bubble_absent(double now_s) noexcept {
     if (was_active_) {
         was_active_ = false;
@@ -826,7 +832,9 @@ void DialogueReboundGuard::on_bubble_absent(double now_s) noexcept {
     if ((now_s - absent_since_s_) >= kClearResetGraceS) {
         exit_latched_ = false;
         has_last_advance_ = false;
+        has_waiting_dots_ = false;
         last_advance_sig_ = {};
+        waiting_dots_sig_ = {};
     }
 }
 
@@ -834,12 +842,9 @@ void DialogueReboundGuard::on_waiting_dots(double now_s, const BubbleInkSignatur
     was_active_ = true;
     absent_since_s_ = -1e9;
     exit_latched_ = false;
-    if (sig.valid) {
-        has_last_advance_ = true;
-        last_advance_kind_ = DialogueKind::Typing;
-        last_advance_s_ = now_s;
-        last_advance_sig_ = sig;
-    }
+    has_waiting_dots_ = sig.valid;
+    waiting_dots_s_ = now_s;
+    waiting_dots_sig_ = sig;
 }
 
 bool DialogueReboundGuard::in_close_rebound_window(double now_s) const noexcept {
@@ -855,16 +860,28 @@ bool DialogueReboundGuard::should_block_advance(DialogueKind kind,
         return true;
     }
     if (kind == DialogueKind::Typing) {
-        if (exit_latched_) {
+        // 1. 关窗弹性回弹锁存（有界 kSameTypingGuardS，绝不无界死锁）。
+        if (exit_latched_ && closing_since_s_ > -1e8 &&
+            (now_s - closing_since_s_) < kSameTypingGuardS) {
             if (!has_last_advance_ || !DialogueDetector::bubble_ink_changed(last_advance_sig_, sig)) {
                 return true;
             }
         }
-        if (has_last_advance_ && !DialogueDetector::bubble_ink_changed(last_advance_sig_, sig)) {
+        // 2. 三点波浪刚结束时的极短切页保护（<= 250ms），超时自动放行防泪滴漏检时永久卡死。
+        if (has_waiting_dots_ && (now_s - waiting_dots_s_) >= 0.0 &&
+            (now_s - waiting_dots_s_) < kWaitingDotsGraceS &&
+            !DialogueDetector::bubble_ink_changed(waiting_dots_sig_, sig)) {
+            return true;
+        }
+        // 3. 同句 Typing 防抖有界上限（<= 850ms），避免游戏吞点击或淡入期导致永久死锁。
+        if (has_last_advance_ && (now_s - last_advance_s_) >= 0.0 &&
+            (now_s - last_advance_s_) < kSameTypingGuardS &&
+            !DialogueDetector::bubble_ink_changed(last_advance_sig_, sig)) {
             return true;
         }
     } else if (kind == DialogueKind::Teardrop) {
         if (has_last_advance_ && last_advance_kind_ == DialogueKind::Teardrop &&
+            (now_s - last_advance_s_) >= 0.0 &&
             (now_s - last_advance_s_) < kSameTeardropGuardS &&
             !DialogueDetector::bubble_ink_changed(last_advance_sig_, sig)) {
             return true;
@@ -879,6 +896,7 @@ void DialogueReboundGuard::on_advanced(DialogueKind kind,
     was_active_ = true;
     absent_since_s_ = -1e9;
     exit_latched_ = false;
+    has_waiting_dots_ = false;
     has_last_advance_ = true;
     last_advance_kind_ = kind;
     last_advance_s_ = now_s;
@@ -889,11 +907,14 @@ void DialogueReboundGuard::reset() noexcept {
     was_active_ = false;
     exit_latched_ = false;
     has_last_advance_ = false;
+    has_waiting_dots_ = false;
     last_advance_kind_ = DialogueKind::Typing;
     last_advance_s_ = -1e9;
+    waiting_dots_s_ = -1e9;
     closing_since_s_ = -1e9;
     absent_since_s_ = -1e9;
     last_advance_sig_ = {};
+    waiting_dots_sig_ = {};
 }
 
 // ---- #224/#300 防误点敏感/功能对话选项黑名单 ----

@@ -253,6 +253,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     bool dlg_was_active = false;
     DialogueReboundGuard dlg_rebound{};
     std::vector<Rect> prev_choice_boxes;
+    int choice_empty_ocr_streak = 0;
     std::string last_choice_blocked_kw;
     double last_eat_t = -1e9;
     double eat_cooldown_until = -1e9;
@@ -317,6 +318,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             const bool bubble_open = dhit.has_value() || DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
             if (bubble_open) {
                 dlg_was_active = true;
+                dlg_rebound.on_bubble_visible(now);
                 const BubbleInkSignature dsig = DialogueDetector::compute_bubble_ink_signature(fv, *ctx.mapper);
                 if (!dhit.has_value()) {
                     // 奶油气泡仍在且无 hit -> 三点等待波浪期间锁存当前文本签名，防切泪滴单帧空隙误点。
@@ -344,8 +346,10 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                                     boxes.empty() || dialogue_choice_boxes_settled(prev_choice_boxes, boxes);
                                 if (!settled) {
                                     prev_choice_boxes = boxes;
+                                    choice_empty_ocr_streak = 0;
                                 } else {
                                     std::optional<std::string> blocked_kw;
+                                    bool wait_choice_text = false;
                                     if (!dialogue_choice_blacklist.empty() && ctx.ocr != nullptr) {
                                         const Rect mroi = dialogue_choice_menu_roi(
                                             boxes, ctx.mapper->roi("dialogue_choice"), fv.width(), fv.height());
@@ -355,9 +359,17 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                                         for (const auto& h : ocr_hits) {
                                             if (!h.text.empty()) texts.push_back(h.text);
                                         }
-                                        blocked_kw = match_dialogue_choice_blacklist(texts, dialogue_choice_blacklist);
+                                        if (texts.empty() && choice_empty_ocr_streak < 1) {
+                                            ++choice_empty_ocr_streak;
+                                            wait_choice_text = true;
+                                        } else {
+                                            choice_empty_ocr_streak = 0;
+                                            blocked_kw = match_dialogue_choice_blacklist(texts, dialogue_choice_blacklist);
+                                        }
                                     }
-                                    if (blocked_kw.has_value()) {
+                                    if (wait_choice_text) {
+                                        // 选项文字淡入首帧为空，等待下一拍确认后再判黑名单。
+                                    } else if (blocked_kw.has_value()) {
                                         ++res.dialogue_choice_blocked;
                                         if (last_choice_blocked_kw != *blocked_kw || (now - last_choice_log_t) >= 10.0) {
                                             last_choice_blocked_kw = *blocked_kw;
@@ -372,6 +384,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                                         ++res.dialogue_actions;
                                         last_dlg_t = ctx.clock->now_s();
                                         prev_choice_boxes.clear();
+                                        choice_empty_ocr_streak = 0;
                                         last_choice_blocked_kw.clear();
                                     }
                                 }
@@ -409,7 +422,8 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         const bool in_dlg_eat_guard = (now - dlg_exit_t) < 0.60;
 
         // 优先级 3：自动吃食（#545/#582 便携餐食包误开保护：第 2 次误开延长冷却至 4.2s，连续 3 次熔断，
-        // 连续 2 次成功恢复体力后重置误开计数；兼容移动端挥斧期间快捷食物槽动态隐藏）。
+        // 严格仅由真实 EatOutcome::AteRestored 连续 2 次恢复体力重置误开计数，杜绝短时吐司消退或空闲轮询击穿熔断；
+        // 兼容移动端挥斧期间快捷食物槽动态隐藏）。
         auto lazy_eat_check = [&]() {
             if (!cfg.enable_auto_eat || !ctx.food || in_dlg_eat_guard) return;
             auto& backoff = ctx.food->bag_backoff();
@@ -421,14 +435,6 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             const auto fst = ctx.food->inspect(fv, *ctx.mapper);
             if (!fst.hunger_zero && !fst.low_stamina_toast) {
                 eat_no_gain_streak = 0;
-                // 探索伴随模式：连续 2 次观测到主世界空闲且体力非零健康恢复，自动重置误开计数。
-                if (backoff.openings() > 0 && !fst.food_bag_open &&
-                    is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true) &&
-                    ctx.food->is_quick_food_slot_visible(fv, *ctx.mapper)) {
-                    if (backoff.observe_recovery(true)) {
-                        detail::emit_info(ctx, "探索伴随连续 2 次确认体力健康恢复，已重置便携餐食包误开计数");
-                    }
-                }
                 return;
             }
             // 挥斧/挥工具短暂隐藏快捷食物槽期间不盲点、不累加无提升计数、不误报食物耗尽。
@@ -437,6 +443,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             }
             // 使用工具/抛竿或打开地图/来电/好友总结/对话/菜单时直接跳过，既不盲点也不累加无提升计数。
             if (!is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true)) return;
+            const int prev_openings = backoff.openings();
             bool pre_blocked = false;
             const auto er = run_safe_eat_guarded(ctx, AutoEatConfig{}, false, 1.2, 0.12, &pre_blocked);
             if (pre_blocked || er.slot_hidden_deferred) return;
@@ -454,6 +461,9 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                 eat_no_gain_streak = 0;
                 eat_guard_until = last_eat_t + 2.40;
                 eat_cooldown_until = last_eat_t + 4.20;
+                if (prev_openings > 0 && backoff.openings() == 0) {
+                    detail::emit_info(ctx, "探索伴随连续 2 次成功恢复体力，已重置便携餐食包误开计数");
+                }
             } else if (er.food_bag_misopened) {
                 // 探索伴随模式：第 1 次误开 1.0s 短冷却，第 2 次误开延长冷却至 4.2s。
                 ++eat_no_gain_streak;

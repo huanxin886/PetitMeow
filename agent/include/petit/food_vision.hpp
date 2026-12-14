@@ -150,12 +150,14 @@ private:
 };
 
 // 单轮进食窗口内的背包关闭节流与防重复计数守卫：
-// 单轮内最多尝试关闭 2 次，且无论关闭 1 次还是 2 次仅向 FoodBagBackoff 计入 1 次误开。
+// - 单轮内无论发生 1 次还是跨 attempt 多次误开/关闭，对 FoodBagBackoff 最多计入 1 次误开；
+// - 每次新的关窗序列调用 begin_close_sequence() 重置关窗尝试计数，确保不会因前序用尽配额而遗留背包界面。
 class FoodBagGuard {
 public:
     static constexpr int kMaxCloseAttempts = 2;
     static constexpr double kCloseRetryGapS = 0.75;
 
+    void begin_close_sequence() noexcept;
     bool should_attempt_close(bool bag_visible, double now_s) noexcept;
     bool consume_opening_credit() noexcept;
     int close_attempts() const noexcept { return close_attempts_; }

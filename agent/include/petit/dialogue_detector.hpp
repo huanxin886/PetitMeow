@@ -51,13 +51,16 @@ struct BubbleInkSignature {
     std::array<float, kBboxW * kBboxH> bbox_vec{};
 };
 
-// #333 自动对话关窗 150ms 防回弹防重触发状态机。
+// #333 自动对话关窗 150ms 防回弹防重触发状态机（所有同句防抖均有界，杜绝吞帧/三点后永久死锁）。
 class DialogueReboundGuard {
 public:
-    static constexpr double kCloseReboundGuardS = 0.150; // 关窗后 150ms 防回弹抑制窗
+    static constexpr double kCloseReboundGuardS = 0.150; // 关窗后 150ms 硬防回弹抑制窗
     static constexpr double kSameTeardropGuardS = 0.450; // 同句泪滴防连点保护窗
+    static constexpr double kSameTypingGuardS = 0.850;   // 同句 Typing 防抖/吞帧有界保护上限
+    static constexpr double kWaitingDotsGraceS = 0.250;  // 三点波浪结束后极短切页保护窗
     static constexpr double kClearResetGraceS = 0.350;   // 气泡彻底消失超过 350ms 后清空历史签名
 
+    void on_bubble_visible(double now_s) noexcept;
     void on_bubble_absent(double now_s) noexcept;
     void on_waiting_dots(double now_s, const BubbleInkSignature& sig) noexcept;
     bool should_block_advance(DialogueKind kind, double now_s, const BubbleInkSignature& sig) const noexcept;
@@ -71,11 +74,14 @@ private:
     bool was_active_ = false;
     bool exit_latched_ = false;
     bool has_last_advance_ = false;
+    bool has_waiting_dots_ = false;
     DialogueKind last_advance_kind_ = DialogueKind::Typing;
     double last_advance_s_ = -1e9;
+    double waiting_dots_s_ = -1e9;
     double closing_since_s_ = -1e9;
     double absent_since_s_ = -1e9;
     BubbleInkSignature last_advance_sig_{};
+    BubbleInkSignature waiting_dots_sig_{};
 };
 
 // #224/#300 防误点敏感/功能对话选项黑名单工具。

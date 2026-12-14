@@ -201,6 +201,12 @@ void FoodBagBackoff::reset() noexcept {
     tripped_reported_ = false;
 }
 
+void FoodBagGuard::begin_close_sequence() noexcept {
+    // 仅重置单次关窗序列的尝试配额与节流时钟，保留 opening_credited_ 确保单轮最多计 1 次误开。
+    close_attempts_ = 0;
+    next_retry_at_s_ = -1e9;
+}
+
 bool FoodBagGuard::should_attempt_close(bool bag_visible, double now_s) noexcept {
     if (!bag_visible) {
         return false;
