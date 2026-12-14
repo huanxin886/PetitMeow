@@ -29,11 +29,20 @@ public final class DriverClass {
     /** 无障碍写文本前拿它校验焦点输入框属于谁，免得写进别的应用 */
     private static volatile String targetPackage;
 
-    /** 各 contact 按下的时刻（uptime ms），抬起时据此补足最短按住时长，见 {@link TapHoldPolicy} */
-    private static final ConcurrentHashMap<Integer, Long> downAt = new ConcurrentHashMap<>();
+    /** Per-contact gesture attempt ledger so dropped DOWN never masquerades as a delivered swipe. */
+    private static final class TouchAttempt {
+        boolean acceptedDown;
+        boolean failed;
+        long downUptimeMs;
+        int acceptedMoves;
+    }
 
-    /** 按下后动过的 contact：滑动本就按得久，日志里与点击分开看 */
-    private static final ConcurrentHashMap<Integer, Boolean> moved = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Integer, TouchAttempt> attempts = new ConcurrentHashMap<>();
+
+    static void resetForTest() {
+        attempts.clear();
+        InputControlUtils.resetForTest();
+    }
 
     private DriverClass() {
     }
@@ -113,50 +122,77 @@ public final class DriverClass {
     /* 热路径：一次 Swipe / MultiSwipe 会连发几十次。坐标由框架记，这里不打日志 */
 
     /**
-     * 系统丢掉的 DOWN 照样报成功：ADB 控制器只管写出去，点击被吞也是成功，PI 按这个写；
-     * 报失败的话 MaaFramework 直接判节点失败，不会再识别一轮重点
+     * Retry a single transient DROPPED DOWN after 40ms; if still DROPPED or FAILED, mark the attempt failed
+     * and return false so callers never mistake an undelivered gesture for success.
      */
     public static boolean touchDown(int x, int y, int contact, int displayId) {
+        TouchAttempt attempt = new TouchAttempt();
+        attempts.put(contact, attempt);
         InputControlUtils.TouchResult result = InputControlUtils.down(x, y, contact, displayId);
         if (result == InputControlUtils.TouchResult.DROPPED) {
-            // 窗口刚可见（游戏还在加载）时 dispatcher 会判「该坐标无可触摸窗口」并丢掉 DOWN，
-            // 一个 40ms 的延迟重试就能覆盖这个窗口；仍丢也照旧返回 true，不改 ADB 控制器的语义
             SystemClock.sleep(40);
             result = InputControlUtils.down(x, y, contact, displayId);
         }
-        if (result == InputControlUtils.TouchResult.DELIVERED) {
-            downAt.put(contact, SystemClock.uptimeMillis());
-            moved.remove(contact);
+        if (result == InputControlUtils.TouchResult.DELIVERED && InputControlUtils.hasActiveSlot(contact)) {
+            attempt.acceptedDown = true;
+            attempt.downUptimeMs = SystemClock.uptimeMillis();
+            return true;
         }
-        return result != InputControlUtils.TouchResult.FAILED;
+        attempt.acceptedDown = false;
+        attempt.failed = true;
+        Ln.w(TAG + String.format(Locale.US,
+                ": touchDown not delivered contact=%d at=(%d,%d) result=%s display=%d",
+                contact, x, y, result.name(), displayId));
+        return false;
     }
 
     public static boolean touchMove(int x, int y, int contact, int displayId) {
-        moved.put(contact, Boolean.TRUE);
-        return InputControlUtils.move(x, y, contact, displayId);
+        TouchAttempt attempt = attempts.get(contact);
+        if (attempt == null) {
+            // Preserve legacy no-DOWN hover move compatibility when no attempt is active.
+            InputControlUtils.TouchResult hover = InputControlUtils.moveResult(x, y, contact, displayId);
+            return hover == InputControlUtils.TouchResult.DELIVERED || hover == InputControlUtils.TouchResult.NOOP;
+        }
+        if (attempt.failed || !attempt.acceptedDown || !InputControlUtils.hasActiveSlot(contact)) {
+            attempt.failed = true;
+            return false;
+        }
+        InputControlUtils.TouchResult result = InputControlUtils.moveResult(x, y, contact, displayId);
+        if (result == InputControlUtils.TouchResult.DELIVERED) {
+            attempt.acceptedMoves++;
+            return true;
+        }
+        attempt.failed = true;
+        return false;
     }
 
     /**
-     * 抬起前补足最短按住时长：低帧率下按下与抬起落进同一帧间隙，游戏会整个吞掉这次点击
-     *
-     * 每次都记一行，用来实测按住时长、帧率与漏点的关系，参数定下来后再收
+     * Pad hold duration before lift and emit the touchUp log strictly after InputControlUtils.upResult returns.
      */
     public static boolean touchUp(int x, int y, int contact, int displayId) {
-        Long down = downAt.remove(contact);
-        boolean swipe = moved.remove(contact) != null;
-        if (down != null) {
-            long held = SystemClock.uptimeMillis() - down;
-            float fps = GameFpsMonitor.currentFps();
-            long minHold = TapHoldPolicy.minHoldMs(fps);
-            long pad = TapHoldPolicy.padMs(held, fps);
-            if (pad > 0) {
-                SystemClock.sleep(pad);
-            }
-            Ln.i(TAG + String.format(Locale.US,
-                    ": touchUp %s contact=%d at=(%d,%d) held=%dms fps=%.1f minHold=%dms pad=%dms display=%d",
-                    swipe ? "swipe" : "tap", contact, x, y, held, fps, minHold, pad, displayId));
+        TouchAttempt attempt = attempts.remove(contact);
+        if (attempt == null) {
+            // Preserve bare UP compatibility when no prior touchDown attempt exists.
+            InputControlUtils.TouchResult bare = InputControlUtils.upResult(x, y, contact, displayId);
+            return bare == InputControlUtils.TouchResult.DELIVERED || bare == InputControlUtils.TouchResult.NOOP;
         }
-        return InputControlUtils.up(x, y, contact, displayId);
+        if (!attempt.acceptedDown) {
+            return false;
+        }
+        long held = SystemClock.uptimeMillis() - attempt.downUptimeMs;
+        float fps = GameFpsMonitor.currentFps();
+        long minHold = TapHoldPolicy.minHoldMs(fps);
+        long pad = TapHoldPolicy.padMs(held, fps);
+        if (pad > 0) {
+            SystemClock.sleep(pad);
+        }
+        InputControlUtils.TouchResult result = InputControlUtils.upResult(x, y, contact, displayId);
+        boolean delivered = result == InputControlUtils.TouchResult.DELIVERED;
+        boolean swipe = attempt.acceptedMoves > 0;
+        Ln.i(TAG + String.format(Locale.US,
+                ": touchUp %s contact=%d at=(%d,%d) held=%dms fps=%.1f minHold=%dms pad=%dms display=%d delivered=%b moves=%d",
+                swipe ? "swipe" : "tap", contact, x, y, held, fps, minHold, pad, displayId, delivered, attempt.acceptedMoves));
+        return delivered && !attempt.failed;
     }
 
     public static boolean keyDown(int keyCode, int displayId) {

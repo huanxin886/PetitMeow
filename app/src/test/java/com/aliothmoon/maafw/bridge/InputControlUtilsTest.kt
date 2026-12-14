@@ -15,6 +15,8 @@ import io.mockk.unmockkStatic
 import io.mockk.verify
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -38,6 +40,9 @@ class InputControlUtilsTest {
 
         mockkStatic(Ln::class, SystemClock::class)
         every { SystemClock.elapsedRealtimeNanos() } returns 1_000_000L
+        every { SystemClock.uptimeMillis() } returns 5_000L
+        every { SystemClock.sleep(any()) } just runs
+        every { Ln.i(any<String>()) } just runs
         every { Ln.w(any<String>()) } just runs
         every { Ln.w(any<String>(), any()) } just runs
 
@@ -48,13 +53,24 @@ class InputControlUtilsTest {
             override fun displaySnapshot(displayId: Int): String = " displays=[0,2]"
             override fun eventDisplayIdForLog(event: InputEvent): String = "2"
         }
+        InputControlUtils.eventFactory = InputControlUtils.EventFactory { _, _, action, _, _, coords ->
+            mockk(relaxed = true) {
+                every { getX(any()) } returns coords[0].x
+                every { getY(any()) } returns coords[0].y
+                every { actionMasked } returns (action and MotionEvent.ACTION_MASK)
+                every { getPointerId(any()) } returns 0
+            }
+        }
+        DriverClass.resetForTest()
         InputControlUtils.setTouchCallback(callback)
     }
 
     @After
     fun tearDown() {
+        DriverClass.resetForTest()
         InputControlUtils.manager = null
         InputControlUtils.displayBridge = InputControlUtils.DEFAULT_DISPLAY_BRIDGE
+        InputControlUtils.eventFactory = InputControlUtils.DEFAULT_EVENT_FACTORY
         InputControlUtils.setTouchCallback(null)
         unmockkStatic(Ln::class, SystemClock::class)
     }
@@ -143,5 +159,79 @@ class InputControlUtilsTest {
         verify(exactly = 0) { inputManager.injectInputEvent(any(), any()) }
         verify(exactly = 0) { callback.onCallback(any(), any(), any(), any()) }
         verify(exactly = 1) { event.recycle() }
+    }
+
+    @Test
+    fun `twice dropped touchDown returns false and subsequent move and up return false with zero extra injections`() {
+        every { inputManager.injectInputEvent(any(), any()) } returns false
+        displayPresent = true
+
+        assertFalse(DriverClass.touchDown(500, 300, 0, 2))
+        assertFalse(InputControlUtils.hasActiveSlot(0))
+        assertFalse(DriverClass.touchMove(600, 300, 0, 2))
+        assertFalse(DriverClass.touchUp(600, 300, 0, 2))
+
+        // Only the initial DOWN + 1 retry were injected; MOVE and UP never fabricated success.
+        verify(exactly = 2) { inputManager.injectInputEvent(any(), any()) }
+        verify(exactly = 0) { Ln.i(match { it.contains("touchUp") }) }
+    }
+
+    @Test
+    fun `single dropped DOWN followed by delivered retry succeeds and logs touchUp only after inject returns`() {
+        val eventsOrder = mutableListOf<String>()
+        var call = 0
+        every { inputManager.injectInputEvent(any(), any()) } answers {
+            call++
+            eventsOrder += "inject#$call"
+            call != 1 // 1st DOWN dropped, 2nd DOWN + MOVE + UP delivered
+        }
+        every { Ln.i(any<String>()) } answers {
+            val msg = firstArg<String>()
+            if (msg.contains("touchUp")) eventsOrder += "log_touchUp"
+        }
+
+        assertTrue(DriverClass.touchDown(100, 200, 0, 0)) // PRIMARY displayId == 0
+        assertTrue(InputControlUtils.hasActiveSlot(0))
+        assertTrue(DriverClass.touchMove(300, 200, 0, 0))
+        assertTrue(DriverClass.touchUp(300, 200, 0, 0))
+        assertFalse(InputControlUtils.hasActiveSlot(0))
+
+        assertEquals(listOf("inject#1", "inject#2", "inject#3", "inject#4", "log_touchUp"), eventsOrder)
+    }
+
+    @Test
+    fun `no-slot moveResult and upResult return NOOP instead of DELIVERED while legacy hover and bare up keep compat`() {
+        assertEquals(InputControlUtils.TouchResult.NOOP, InputControlUtils.moveResult(10, 20, 0, 2))
+        assertEquals(InputControlUtils.TouchResult.NOOP, InputControlUtils.upResult(10, 20, 0, 2))
+        assertFalse(InputControlUtils.move(10, 20, 0, 2))
+        assertFalse(InputControlUtils.up(10, 20, 0, 2))
+
+        // Without any prior touchDown attempt, DriverClass preserves legacy hover move and bare up compat.
+        assertTrue(DriverClass.touchMove(10, 20, 0, 2))
+        assertTrue(DriverClass.touchUp(10, 20, 0, 2))
+        verify(exactly = 0) { inputManager.injectInputEvent(any(), any()) }
+    }
+
+    @Test
+    fun `dropped mid-swipe move marks attempt failed does not count move and still lifts active slot on up`() {
+        var call = 0
+        every { inputManager.injectInputEvent(any(), any()) } answers {
+            call++
+            call != 2 // 1st DOWN ok, 2nd MOVE dropped, 3rd UP ok
+        }
+        val upLogs = mutableListOf<String>()
+        every { Ln.i(any<String>()) } answers {
+            val msg = firstArg<String>()
+            if (msg.contains("touchUp")) upLogs += msg
+        }
+
+        assertTrue(DriverClass.touchDown(100, 100, 0, 2))
+        assertFalse(DriverClass.touchMove(200, 100, 0, 2))
+        assertFalse(DriverClass.touchMove(300, 100, 0, 2))
+        // UP still lifts the active slot so the finger never sticks, but returns false because swipe failed.
+        assertFalse(DriverClass.touchUp(300, 100, 0, 2))
+        assertFalse(InputControlUtils.hasActiveSlot(0))
+        assertEquals(1, upLogs.size)
+        assertTrue("Failed move must not be counted as swipe, log=${upLogs.single()}", upLogs.single().contains("moves=0"))
     }
 }

@@ -36,10 +36,31 @@ public final class InputControlUtils {
     private static final String STAGE_INJECT = "INJECT_INPUT_EVENT";
 
     /**
-     * DROPPED：目标 display 还在，系统却没收下事件，多是目标窗口这一刻不收触摸（加载、联网遮罩）；
-     * FAILED：注入通路本身不可用（display 已回收、设不上 displayId、contact 越界）
+     * DELIVERED: MotionEvent injected and accepted by InputManager;
+     * DROPPED: target display is alive, but InputManager rejected the event;
+     * FAILED: injection path failed (display gone, setDisplayId failed, invalid contact);
+     * NOOP: no MotionEvent emitted because the contact has no active slot.
      */
-    public enum TouchResult { DELIVERED, DROPPED, FAILED }
+    public enum TouchResult { DELIVERED, DROPPED, FAILED, NOOP }
+
+    interface EventFactory {
+        MotionEvent obtain(long downTime, long eventTime, int action, int pointerCount,
+                           MotionEvent.PointerProperties[] props, MotionEvent.PointerCoords[] coords);
+    }
+
+    static final EventFactory DEFAULT_EVENT_FACTORY = new EventFactory() {
+        @Override
+        public MotionEvent obtain(long downTime, long eventTime, int action, int pointerCount,
+                                  MotionEvent.PointerProperties[] props, MotionEvent.PointerCoords[] coords) {
+            return MotionEvent.obtain(
+                    downTime, eventTime, action,
+                    pointerCount, props, coords,
+                    0, 0,
+                    1.0f, 1.0f,
+                    DEFAULT_DEVICE_ID, 0, DEFAULT_SOURCE, 0
+            );
+        }
+    };
 
     interface DisplayBridge {
         boolean setDisplayId(InputEvent event, int displayId);
@@ -72,6 +93,7 @@ public final class InputControlUtils {
 
     static InputManager manager;
     static DisplayBridge displayBridge = DEFAULT_DISPLAY_BRIDGE;
+    static EventFactory eventFactory = DEFAULT_EVENT_FACTORY;
     private static volatile ITouchEventCallback touchCallback;
     /**
      * 在场手指；只整体换引用，注入失败时保持与系统侧一致
@@ -123,12 +145,9 @@ public final class InputControlUtils {
         // 单指走与 shell `input` 完全同构的构造。
         // 注意：不能在这写 `if (n == 1)` 调 14 参单指针重载——本工程 javac 开了 -Werror，
         // 那个重载在部分 SDK 上会因参数类型推断报 lossy conversion 而中断构建。
-        return MotionEvent.obtain(
+        return eventFactory.obtain(
                 gestureDownTime, eventTime, action,
-                n, POINTER_PROPERTIES, POINTER_COORDS,
-                0, 0,
-                1.0f, 1.0f,
-                DEFAULT_DEVICE_ID, 0, DEFAULT_SOURCE, 0
+                n, POINTER_PROPERTIES, POINTER_COORDS
         );
     }
 
@@ -277,21 +296,43 @@ public final class InputControlUtils {
             return TouchResult.FAILED;
         }
         if (step.getNoop()) {
-            return TouchResult.DELIVERED;
+            return TouchResult.NOOP;
         }
         return injectStep(step, displayId);
+    }
+
+    public static synchronized boolean hasActiveSlot(int contact) {
+        for (TouchPointerSequence.Pointer p : slots) {
+            if (p.getContact() == contact) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static synchronized void resetForTest() {
+        slots = Collections.emptyList();
+        gestureDownTime = 0;
     }
 
     public static TouchResult down(int x, int y, int contact, int displayId) {
         return apply(TouchPointerSequence.Kind.Down, x, y, contact, displayId);
     }
 
+    public static TouchResult moveResult(int x, int y, int contact, int displayId) {
+        return apply(TouchPointerSequence.Kind.Move, x, y, contact, displayId);
+    }
+
+    public static TouchResult upResult(int x, int y, int contact, int displayId) {
+        return apply(TouchPointerSequence.Kind.Up, x, y, contact, displayId);
+    }
+
     public static boolean move(int x, int y, int contact, int displayId) {
-        return apply(TouchPointerSequence.Kind.Move, x, y, contact, displayId) == TouchResult.DELIVERED;
+        return moveResult(x, y, contact, displayId) == TouchResult.DELIVERED;
     }
 
     public static boolean up(int x, int y, int contact, int displayId) {
-        return apply(TouchPointerSequence.Kind.Up, x, y, contact, displayId) == TouchResult.DELIVERED;
+        return upResult(x, y, contact, displayId) == TouchResult.DELIVERED;
     }
 
     public static boolean keyDown(int keyCode, int displayId) {
