@@ -121,7 +121,7 @@ struct UnstuckResult {
     bool attempted = false;
     bool recovered = false;
     bool exited_dock_to_coast = false;
-    int tier_used = 0; // 0=未触发, 1=游戏菜单脱离卡死, 2=拜访星球回家
+    int tier_used = 0; // 0=未触发, 2=拜访星球回家并出码头朝海
     std::string message;
 };
 

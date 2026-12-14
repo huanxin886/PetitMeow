@@ -10,6 +10,7 @@
 #include "petit/image.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/tasks.hpp"
+#include "petit/tasks_v2.hpp"
 #include "petit/touch_guard.hpp"
 #include "petit/virtual_joystick.hpp"
 
@@ -448,4 +449,62 @@ PETIT_TEST(DockUnstuckRejectsFalseSuccessWhenStillOnFriendPlanet) {
     const auto res = petit::try_unstuck_recovery(ctx, nullptr, nullptr, cfg, st);
     EXPECT_TRUE(res.attempted);
     EXPECT_FALSE(res.recovered); // 滞留好友星球绝不假报脱卡成功
+}
+
+PETIT_TEST(CoastalLegacyEnableMenuUnstuckIgnoredAndNeverOpensSettings) {
+    // 1. 历史配置 JSON 残留 enable_menu_unstuck: true/false（甚至非法旧值）时，海钓与赶海均静默兼容不报错。
+    const std::string legacy_coastal_json = R"({
+        "max_catches": 12,
+        "patrol_minutes": 10,
+        "enable_menu_unstuck": true,
+        "enable_visit_unstuck": false
+    })";
+    const auto fish_cfg = petit::PatrolFishingConfig::from_json(legacy_coastal_json);
+    EXPECT_EQ(fish_cfg.max_catches, 12);
+    EXPECT_FALSE(fish_cfg.enable_visit_unstuck);
+
+    const auto validated = petit::parse_and_validate_patrol_fishing_config(
+        legacy_coastal_json, 55.0, "PetitCoastalFishing");
+    EXPECT_TRUE(validated.ok);
+    EXPECT_TRUE(validated.reject_code.empty());
+    EXPECT_EQ(validated.config.max_catches, 12);
+    EXPECT_FALSE(validated.config.enable_visit_unstuck);
+
+    const std::string legacy_pickup_json = R"({
+        "patrol_minutes": 8,
+        "enable_menu_unstuck": true,
+        "enable_visit_unstuck": false
+    })";
+    const auto pickup_cfg = petit::CoastalPickupConfig::from_json(legacy_pickup_json);
+    EXPECT_NEAR(pickup_cfg.patrol_minutes, 8.0, 1e-6);
+    EXPECT_FALSE(pickup_cfg.enable_visit_unstuck);
+
+    // 2. 即使处于主世界且未启用拜访脱卡，try_unstuck_recovery 必须零点击，绝不打开手机或设置页点击「脱离卡死」。
+    DockFakeClock clk;
+    DockMockTouch tb;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    DockScriptFrames frames{[](int) { return make_sand_frame(0); }};
+    DockScriptOcr ocr{[](const petit::Rect&) {
+        return std::vector<petit::OcrHit>{
+            {"设置", {200, 650, 40, 20}, 0.99},
+            {"脱离卡死", {500, 300, 80, 24}, 0.99},
+        };
+    }};
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.ocr = &ocr;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    petit::nav::UnstuckConfig ucfg{};
+    ucfg.enable_visit_unstuck = validated.config.enable_visit_unstuck;
+    petit::nav::UnstuckState ust{};
+    const auto ur = petit::try_unstuck_recovery(ctx, nullptr, nullptr, ucfg, ust);
+    EXPECT_FALSE(ur.attempted);
+    EXPECT_FALSE(ur.recovered);
+    EXPECT_EQ(ur.tier_used, 0);
+    EXPECT_EQ(static_cast<int>(tb.clicks.size()), 0);
 }

@@ -4381,7 +4381,6 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     nav::NavSessionOptions nav_opt{};
     nav_opt.use_cached_map = eff_use_cached_map;
     nav_opt.island_id = cfg.island_id;
-    nav_opt.unstuck.enable_menu_unstuck = cfg.enable_menu_unstuck;
     nav_opt.unstuck.enable_visit_unstuck = cfg.enable_visit_unstuck;
     nav_opt.unstuck.visit_star_code = cfg.visit_star_code;
     // 纯海岸视觉模式（use_map=false）严禁接入大地图/缓存定位，保证全过程零开图。
@@ -4841,7 +4840,6 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                    "），本段共享 1 次复位额度，上鱼后恢复……");
 
         nav::UnstuckConfig vcfg{};
-        vcfg.enable_menu_unstuck = false;
         vcfg.enable_visit_unstuck = true;
         vcfg.visit_star_code = cfg.visit_star_code;
         vcfg.max_attempts = 1;

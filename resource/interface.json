@@ -318,7 +318,6 @@
         "CoastalFish_RadiantScreenshot",
         "CoastalFish_GentleRedline",
         "CoastalFish_UseOnnx",
-        "CoastalFish_MenuUnstuck",
         "CoastalFish_VisitUnstuck",
         "CoastalFish_VisitStarCode"
       ]
@@ -424,7 +423,6 @@
         "CoastalPickup_MaxCycles",
         "CoastalPickup_EnableTongs",
         "CoastalPickup_AutoEat",
-        "CoastalPickup_MenuUnstuck",
         "CoastalPickup_VisitUnstuck",
         "CoastalPickup_VisitStarCode"
       ]
@@ -5827,40 +5825,10 @@
         }
       ]
     },
-    "CoastalFish_MenuUnstuck": {
-      "type": "switch",
-      "label": "卡死自动脱卡（游戏菜单）",
-      "description": "持续卡死在角落或障碍处时，自动打开游戏设置菜单点击「脱离卡死」并验证坐标脱离（默认开启，零打扰）。",
-      "default_case": "on",
-      "cases": [
-        {
-          "name": "on",
-          "label": "开启（推荐）",
-          "pipeline_override": {
-            "PetitCoastalFishing": {
-              "custom_action_param": {
-                "enable_menu_unstuck": true
-              }
-            }
-          }
-        },
-        {
-          "name": "off",
-          "label": "关闭",
-          "pipeline_override": {
-            "PetitCoastalFishing": {
-              "custom_action_param": {
-                "enable_menu_unstuck": false
-              }
-            }
-          }
-        }
-      ]
-    },
     "CoastalFish_VisitUnstuck": {
       "type": "switch",
       "label": "深度脱卡（拜访星球回家）",
-      "description": "一级菜单脱卡无效（如误进车站）或海岸巡逻寻岸失败/无鱼获超时时，拜访指定星空码或离线好友星球再回家重生续钓（每段共享 1 次额度，钓获后恢复，默认关闭）。",
+      "description": "持续卡死或海岸巡逻寻岸失败/无鱼获超时时，拜访指定星空码或好友星球后返航本岛码头，并自动走出码头留足缓冲朝海走回海岸线续钓（每段共享 1 次额度，钓获后恢复，默认关闭）。",
       "default_case": "off",
       "cases": [
         {
@@ -5907,40 +5875,10 @@
         }
       }
     },
-    "CoastalPickup_MenuUnstuck": {
-      "type": "switch",
-      "label": "卡死自动脱卡（游戏菜单）",
-      "description": "持续卡死在角落或障碍处时，自动打开游戏设置菜单点击「脱离卡死」并验证坐标脱离（默认开启，零打扰）。",
-      "default_case": "on",
-      "cases": [
-        {
-          "name": "on",
-          "label": "开启（推荐）",
-          "pipeline_override": {
-            "PetitCoastalPickup": {
-              "custom_action_param": {
-                "enable_menu_unstuck": true
-              }
-            }
-          }
-        },
-        {
-          "name": "off",
-          "label": "关闭",
-          "pipeline_override": {
-            "PetitCoastalPickup": {
-              "custom_action_param": {
-                "enable_menu_unstuck": false
-              }
-            }
-          }
-        }
-      ]
-    },
     "CoastalPickup_VisitUnstuck": {
       "type": "switch",
       "label": "深度脱卡（拜访星球回家）",
-      "description": "一级菜单脱卡无效（如误进车站）时，拜访指定星空码或离线好友星球再回家重生至星海车站（默认关闭）。",
+      "description": "持续卡死时，拜访指定星空码或好友星球后返航本岛码头，并自动走出码头留足缓冲朝海返回海岸线（默认关闭）。",
       "default_case": "off",
       "cases": [
         {

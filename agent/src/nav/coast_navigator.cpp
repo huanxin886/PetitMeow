@@ -1124,7 +1124,7 @@ CoastNavResult NavSession::navigate_to_coast(TaskContext& ctx,
                 }
                 stall_.reset();
                 if (stall_streak >= 5) {
-                    if ((options_.unstuck.enable_menu_unstuck || options_.unstuck.enable_visit_unstuck) &&
+                    if (options_.unstuck.enable_visit_unstuck &&
                         ctx.clock->now_s() + 6.0 < tier2_deadline && !ctx.should_stop()) {
                         const auto ur = ::petit::try_unstuck_recovery(
                             ctx, &joy, this, options_.unstuck, unstuck_state_);

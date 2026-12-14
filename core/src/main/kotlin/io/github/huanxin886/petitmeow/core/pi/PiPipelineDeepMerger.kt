@@ -172,7 +172,6 @@ object PiPipelineDeepMerger {
         "radiant_screenshot_mask_uid",
         "gentle_redline",
         "avoid_competition",
-        "enable_menu_unstuck",
         "enable_visit_unstuck",
     )
 

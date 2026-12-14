@@ -481,7 +481,6 @@ struct PatrolFishingConfig {
     bool use_cached_map = true;
     std::string island_id;
     bool auto_nav_to_coast = true; // 非海边开局时先自动寻路前往海边再开始巡海
-    bool enable_menu_unstuck = true;
     bool enable_visit_unstuck = false;
     std::string visit_star_code;
     // 海岸巡逻长时间无鱼获自动停止阈值（分钟，默认 5；0 关闭；纯巡逻模式不生效）。
@@ -788,7 +787,6 @@ struct CoastalPickupConfig {
     bool use_cached_map = true;
     std::string island_id;
     bool auto_nav_to_coast = true; // 非海边开局时先自动寻路前往海边再开始赶海
-    bool enable_menu_unstuck = true;
     bool enable_visit_unstuck = false;
     std::string visit_star_code;
 
