@@ -935,7 +935,8 @@ std::vector<CacheSnapshot> enumerate_valid_sets_impl(
     const fs::path& root,
     const MapKey& key,
     std::span<const std::string_view> required_layers,
-    std::vector<std::string>& rejected) {
+    std::vector<std::string>& rejected,
+    std::string_view only_uid = {}) {
     std::vector<CacheSnapshot> out;
     const fs::path nav_root = root / "Navmesh";
     const fs::path btid_root = root / "BlockTerrainInfo";
@@ -1010,6 +1011,7 @@ std::vector<CacheSnapshot> enumerate_valid_sets_impl(
             if (!entry.is_directory(entry_ec)) continue;
             std::string uid;
             if (!is_uid_dir_name(entry.path().filename().string(), uid)) continue;
+            if (!only_uid.empty() && uid != only_uid) continue;
             if (collect_uid_set(uid, entry.path(), btid_root / ("Uid_" + uid))) {
                 found_canonical_uids.insert(uid);
             }
@@ -1027,6 +1029,7 @@ std::vector<CacheSnapshot> enumerate_valid_sets_impl(
             if (!entry.is_directory(entry_ec)) continue;
             std::string uid;
             if (!is_uid_dir_name(entry.path().filename().string(), uid)) continue;
+            if (!only_uid.empty() && uid != only_uid) continue;
             if (found_canonical_uids.find(uid) != found_canonical_uids.end()) continue;
             const fs::path sub_nav = entry.path() / "Navmesh";
             if (!fs::is_directory(sub_nav, entry_ec)) continue;
@@ -1040,9 +1043,10 @@ std::vector<CacheSnapshot> enumerate_valid_sets_impl(
 
 std::vector<CacheSnapshot> enumerate_valid_sets(const fs::path& root,
                                                 const MapKey& key,
-                                                std::span<const std::string_view> required_layers) {
+                                                std::span<const std::string_view> required_layers,
+                                                std::string_view only_uid) {
     std::vector<std::string> rejected;
-    return enumerate_valid_sets_impl(root, key, required_layers, rejected);
+    return enumerate_valid_sets_impl(root, key, required_layers, rejected, only_uid);
 }
 
 namespace {
@@ -1075,6 +1079,92 @@ std::string sanitize_digits_uid(std::string_view raw) {
     return (out.size() >= 5u && out.size() <= 16u) ? out : std::string{};
 }
 
+bool has_unique_island_source(const std::vector<CacheSnapshot>& sets) noexcept {
+    if (sets.empty()) return false;
+    const std::string& first_uid = sets.front().uid;
+    for (std::size_t i = 1; i < sets.size(); ++i) {
+        // 同一 (uid, MapKey) 下可共存多个历史 .nav 文件，属于同一岛屿来源，不应误判冲突。
+        if (sets[i].uid != first_uid) return false;
+    }
+    return true;
+}
+
+std::vector<CacheSnapshot> select_valid_sets_for_uid(const std::vector<fs::path>& roots,
+                                                     const MapKey& key,
+                                                     std::string_view eff_uid,
+                                                     std::vector<std::string>& rejected,
+                                                     bool* out_used_relaxed) {
+    if (out_used_relaxed != nullptr) *out_used_relaxed = false;
+    std::vector<CacheSnapshot> out;
+    const auto relaxed = layers_without_farmland();
+    if (!eff_uid.empty()) {
+        // 指定账号时先跨全部候选目录枚举本账号 7 层，全空再跨全部候选目录退回本账号 6 层，
+        // 绝不让异账号 7 层（如 PC 残留缓存）淹没移动端本账号 6 层（缺 Farmland）。
+        for (const auto& root : roots) {
+            auto sets = enumerate_valid_sets_impl(root, key, kRequiredLayers, rejected, eff_uid);
+            out.insert(out.end(),
+                       std::make_move_iterator(sets.begin()),
+                       std::make_move_iterator(sets.end()));
+        }
+        if (out.empty()) {
+            for (const auto& root : roots) {
+                auto sets = enumerate_valid_sets_impl(root, key, relaxed, rejected, eff_uid);
+                if (!sets.empty()) {
+                    out.insert(out.end(),
+                               std::make_move_iterator(sets.begin()),
+                               std::make_move_iterator(sets.end()));
+                    if (out_used_relaxed != nullptr) *out_used_relaxed = true;
+                }
+            }
+        }
+        if (out.empty()) {
+            rejected.push_back("Uid_" + std::string(eff_uid) + ": 无匹配的 6/7 层缓存");
+        }
+    } else {
+        // 未指定账号时统一以 6 层（缺 Farmland 可接受）收集全部有效账号，
+        // 避免某异账号有 7 层而掩盖另一账号的 6 层导致误判“唯一来源”。
+        for (const auto& root : roots) {
+            auto sets = enumerate_valid_sets_impl(root, key, relaxed, rejected, {});
+            out.insert(out.end(),
+                       std::make_move_iterator(sets.begin()),
+                       std::make_move_iterator(sets.end()));
+        }
+        if (has_unique_island_source(out)) {
+            std::vector<CacheSnapshot> strict_only;
+            for (const auto& s : out) {
+                if (s.layer_paths.size() >= kRequiredLayers.size()) {
+                    strict_only.push_back(s);
+                }
+            }
+            if (!strict_only.empty()) {
+                out = std::move(strict_only);
+            } else if (!out.empty() && out_used_relaxed != nullptr) {
+                *out_used_relaxed = true;
+            }
+        } else if (!out.empty()) {
+            const bool any_strict = std::any_of(out.begin(), out.end(), [](const CacheSnapshot& s) {
+                return s.layer_paths.size() >= kRequiredLayers.size();
+            });
+            if (!any_strict && out_used_relaxed != nullptr) {
+                *out_used_relaxed = true;
+            }
+        }
+    }
+    std::stable_sort(out.begin(), out.end(),
+                     [&](const CacheSnapshot& a, const CacheSnapshot& b) {
+                         if (!eff_uid.empty()) {
+                             const bool ma = (a.uid == eff_uid);
+                             const bool mb = (b.uid == eff_uid);
+                             if (ma != mb) return ma;
+                         }
+                         if (a.layer_paths.size() != b.layer_paths.size()) {
+                             return a.layer_paths.size() > b.layer_paths.size();
+                         }
+                         return snapshot_max_mtime_ticks(a) > snapshot_max_mtime_ticks(b);
+                     });
+    return out;
+}
+
 } // namespace
 
 std::string parse_uid_from_sdk_prefs_xml(std::string_view xml_text) {
@@ -1101,37 +1191,8 @@ CacheDiscovery discover_cache_snapshots(const MapKey& key,
     CacheDiscovery result;
     result.candidate_roots = collect_candidate_cache_roots(game_path, android_package);
     std::vector<std::string> rejected;
-    for (const auto& root : result.candidate_roots) {
-        auto sets = enumerate_valid_sets_impl(root, key, kRequiredLayers, rejected);
-        result.snapshots.insert(result.snapshots.end(),
-                                std::make_move_iterator(sets.begin()),
-                                std::make_move_iterator(sets.end()));
-    }
-    if (result.snapshots.empty()) {
-        // 手机端实测只生成 6 层（无 Farmland）。严格 7 层零命中后，仅放宽 Farmland。
-        const auto relaxed = layers_without_farmland();
-        for (const auto& root : result.candidate_roots) {
-            auto sets = enumerate_valid_sets_impl(root, key, relaxed, rejected);
-            if (!sets.empty()) {
-                result.snapshots.insert(result.snapshots.end(),
-                                        std::make_move_iterator(sets.begin()),
-                                        std::make_move_iterator(sets.end()));
-                result.used_relaxed_farmland = true;
-            }
-        }
-    }
-    std::stable_sort(result.snapshots.begin(), result.snapshots.end(),
-                     [&](const CacheSnapshot& a, const CacheSnapshot& b) {
-                         if (!preferred_uid.empty()) {
-                             const bool ma = (a.uid == preferred_uid);
-                             const bool mb = (b.uid == preferred_uid);
-                             if (ma != mb) return ma;
-                         }
-                         if (a.layer_paths.size() != b.layer_paths.size()) {
-                             return a.layer_paths.size() > b.layer_paths.size();
-                         }
-                         return snapshot_max_mtime_ticks(a) > snapshot_max_mtime_ticks(b);
-                     });
+    result.snapshots = select_valid_sets_for_uid(
+        result.candidate_roots, key, preferred_uid, rejected, &result.used_relaxed_farmland);
     result.rejected = std::move(rejected);
     return result;
 }
@@ -1445,12 +1506,41 @@ bool write_snapshot_manifests_for_sets(const fs::path& destination_root,
     return any_written;
 }
 
+} // namespace
+
+bool finalize_synced_snapshot_manifests(const fs::path& destination_root,
+                                        const fs::path& source_root,
+                                        const MapKey& key,
+                                        std::string_view preferred_uid,
+                                        std::string_view android_package) {
+    std::error_code ec;
+    if (destination_root.empty() ||
+        !fs::is_directory(destination_root / "Navmesh", ec) ||
+        !fs::is_directory(destination_root / "BlockTerrainInfo", ec)) {
+        return false;
+    }
+    const std::string eff_uid = preferred_uid.empty()
+                                    ? resolve_active_account_uid(destination_root, {}, android_package)
+                                    : std::string(preferred_uid);
+    std::vector<std::string> rejected;
+    const std::vector<fs::path> single_root = {destination_root};
+    auto sets = select_valid_sets_for_uid(single_root, key, eff_uid, rejected, nullptr);
+    if (sets.empty()) return false;
+    if (eff_uid.empty() && !has_unique_island_source(sets)) {
+        return false;
+    }
+    return write_snapshot_manifests_for_sets(destination_root, source_root, key, sets);
+}
+
+namespace {
+
 // 无权限列出游戏缓存时，用 root 只拷贝当前 map 的 Navmesh + BTID 文件（并同步 SDK 登录 UID）；
 // cp -p -u 按源 mtime 增量，未更新的文件不会重拷。
 [[maybe_unused]] Result<bool> privileged_sync_tree(const fs::path& destination_root,
                                   const MapKey& key,
                                   const fs::path& game_path,
-                                  std::string_view android_package) {
+                                  std::string_view android_package,
+                                  std::string_view preferred_uid = {}) {
     std::vector<fs::path> roots;
     if (!game_path.empty()) {
         std::error_code ec;
@@ -1491,22 +1581,7 @@ bool write_snapshot_manifests_for_sets(const fs::path& destination_root,
         cmd << "chmod -R a+rX \"$D\" 2>/dev/null; true";
         auto res = run_su_shell(cmd.str());
         if (!res.ok()) continue;
-        std::error_code ec;
-        if (!fs::is_directory(destination_root / "Navmesh", ec) ||
-            !fs::is_directory(destination_root / "BlockTerrainInfo", ec)) {
-            continue;
-        }
-        std::vector<std::string> rejected;
-        auto sets = enumerate_valid_sets_impl(destination_root, key, kRequiredLayers, rejected);
-        if (sets.empty()) {
-            const auto relaxed = layers_without_farmland();
-            sets = enumerate_valid_sets_impl(destination_root, key, relaxed, rejected);
-        }
-        if (sets.empty()) continue;
-        std::stable_sort(sets.begin(), sets.end(), [&](const CacheSnapshot& a, const CacheSnapshot& b) {
-            return snapshot_max_mtime_ticks(a) > snapshot_max_mtime_ticks(b);
-        });
-        if (write_snapshot_manifests_for_sets(destination_root, root, key, sets)) {
+        if (finalize_synced_snapshot_manifests(destination_root, root, key, preferred_uid, android_package)) {
             return Result<bool>::success(true);
         }
     }
@@ -1674,33 +1749,36 @@ Result<CacheSnapshot> load_synced_snapshot_impl(const fs::path& destination_root
                          return a.path.filename().string() < b.path.filename().string();
                      });
 
-    // 1. 优先校验活跃 UID 对应的 manifest（未指定 UID 时按最新顺序逐个校验）。
-    for (const auto& cand : manifests) {
-        if (!eff_uid.empty() && !cand.uid_match) continue;
-        auto loaded = try_load_manifest_file(destination_root, key, cand.path);
-        if (loaded.ok()) return loaded;
+    // 1. 优先校验活跃 UID 对应的 manifest（未指定 UID 时仅在有效来源唯一时返回，拒绝多账号盲选）。
+    if (!eff_uid.empty()) {
+        for (const auto& cand : manifests) {
+            if (!cand.uid_match) continue;
+            auto loaded = try_load_manifest_file(destination_root, key, cand.path);
+            if (loaded.ok()) return loaded;
+        }
+    } else {
+        std::vector<CacheSnapshot> valid_loaded;
+        for (const auto& cand : manifests) {
+            auto loaded = try_load_manifest_file(destination_root, key, cand.path);
+            if (loaded.ok()) valid_loaded.push_back(std::move(loaded.value));
+        }
+        if (!valid_loaded.empty()) {
+            if (!has_unique_island_source(valid_loaded)) {
+                return Result<CacheSnapshot>::failure("地图来源不唯一：未指定 UID 且存在多个有效账号快照");
+            }
+            return Result<CacheSnapshot>::success(std::move(valid_loaded.front()));
+        }
     }
 
     // 2. 兼容无 manifest 或活跃 UID 尚未写 manifest 的已同步目录
-    //    （双布局枚举：规范 Navmesh/Uid_* 与历史 Uid_*/Navmesh）。
+    //    （双布局枚举 + 按 eff_uid 先 7 层后 6 层，防止异账号 7 层淹没本账号 6 层）。
     std::vector<std::string> rejected;
-    auto sets = enumerate_valid_sets_impl(destination_root, key, kRequiredLayers, rejected);
-    if (sets.empty()) {
-        const auto relaxed = layers_without_farmland();
-        sets = enumerate_valid_sets_impl(destination_root, key, relaxed, rejected);
-    }
+    const std::vector<fs::path> single_root = {destination_root};
+    auto sets = select_valid_sets_for_uid(single_root, key, eff_uid, rejected, nullptr);
     if (!sets.empty()) {
-        std::stable_sort(sets.begin(), sets.end(), [&](const CacheSnapshot& a, const CacheSnapshot& b) {
-            if (!eff_uid.empty()) {
-                const bool ma = (a.uid == eff_uid);
-                const bool mb = (b.uid == eff_uid);
-                if (ma != mb) return ma;
-            }
-            if (a.layer_paths.size() != b.layer_paths.size()) {
-                return a.layer_paths.size() > b.layer_paths.size();
-            }
-            return snapshot_max_mtime_ticks(a) > snapshot_max_mtime_ticks(b);
-        });
+        if (eff_uid.empty() && !has_unique_island_source(sets)) {
+            return Result<CacheSnapshot>::failure("地图来源不唯一：未指定 UID 且目录存在多个账号缓存");
+        }
         return Result<CacheSnapshot>::success(std::move(sets.front()));
     }
 
@@ -1747,7 +1825,7 @@ Result<CacheSnapshot> sync_read_only_snapshot_impl(const fs::path& destination_r
 #if defined(__ANDROID__)
         std::error_code ignore_ec;
         fs::create_directories(destination_root, ignore_ec);
-        if (privileged_sync_tree(destination_root, key, game_path, android_package).ok()) {
+        if (privileged_sync_tree(destination_root, key, game_path, android_package, eff_uid).ok()) {
             const std::string post_uid = eff_uid.empty()
                                              ? resolve_active_account_uid(destination_root, game_path, android_package)
                                              : eff_uid;
@@ -1768,6 +1846,10 @@ Result<CacheSnapshot> sync_read_only_snapshot_impl(const fs::path& destination_r
             }
         }
         return Result<CacheSnapshot>::failure(std::move(msg));
+    }
+    if (eff_uid.empty() && !has_unique_island_source(discovery.snapshots)) {
+        return Result<CacheSnapshot>::failure(
+            "地图来源不唯一：未识别当前账号 UID 且缓存中存在多个不同账号");
     }
     const CacheSnapshot& latest = discovery.snapshots.front();
     const fs::path dest_full = fs::absolute(destination_root).lexically_normal();

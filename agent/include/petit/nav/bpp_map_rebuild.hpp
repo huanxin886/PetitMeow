@@ -228,7 +228,16 @@ std::vector<std::filesystem::path> collect_candidate_cache_roots(
 std::vector<CacheSnapshot> enumerate_valid_sets(
     const std::filesystem::path& root,
     const MapKey& key,
-    std::span<const std::string_view> required_layers = kRequiredLayers);
+    std::span<const std::string_view> required_layers = kRequiredLayers,
+    std::string_view only_uid = {});
+
+// 对已同步到本地目录的 BPP 文件按活跃 UID（跨根优先本号 7 层，空再本号 6 层）筛选并写 manifest。
+bool finalize_synced_snapshot_manifests(
+    const std::filesystem::path& destination_root,
+    const std::filesystem::path& source_root,
+    const MapKey& key,
+    std::string_view preferred_uid = {},
+    std::string_view android_package = "com.miHoYo.Planet");
 
 CacheDiscovery discover_cache_snapshots(
     const MapKey& key = {},

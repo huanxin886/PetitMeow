@@ -139,6 +139,7 @@ std::string normalize_sweep_mode(std::string_view raw) {
 struct BppTerrainProbe {
     bool requested = false;
     bool available = false;
+    bool only_unbaked_templates = false;
     std::string error;
     bpp::CacheFusion fusion;
     std::vector<std::pair<bpp::MapKey, bpp::CacheFusion>> candidates;
@@ -312,8 +313,10 @@ BppTerrainProbe probe_bpp_terrain(TaskContext& ctx,
                         first_err = cand_fusion.error;
                     }
                 }
+                const bool fallback_to_unbaked = baked_loaded.empty() && !all_loaded.empty();
                 auto chosen = !baked_loaded.empty() ? std::move(baked_loaded) : std::move(all_loaded);
                 if (!chosen.empty()) {
+                    probe.only_unbaked_templates = fallback_to_unbaked;
                     probe.candidates = std::move(chosen);
                     matched_key = probe.candidates.front().first;
                     probe.fusion = probe.candidates.front().second;
@@ -1124,6 +1127,10 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
             cfg.game_cache_cell_px, /*enabled=*/true, /*ocr_uid=*/{}, cfg.package);
         if (!bpp_probe.available) {
             petit::detail::emit_err(ctx, "纯 B 档建图失败：未读到可用的 BPP 游戏缓存地形（" + bpp_probe.error + "）");
+            return false;
+        }
+        if (bpp_probe.only_unbaked_templates || bpp::is_unbaked_template_fusion(bpp_probe.fusion)) {
+            petit::detail::emit_err(ctx, "纯 B 档建图失败：仅检测到未烘焙矩形模板缓存，拒绝落盘为正式地形");
             return false;
         }
         const std::string planet_name =

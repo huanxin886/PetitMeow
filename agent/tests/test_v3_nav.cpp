@@ -1637,3 +1637,125 @@ PETIT_TEST(WoodLineStationFollowToEndSlideRecheckPassesH08) {
     EXPECT_TRUE(run_auto_woodcutting(ctx, cfg));
     EXPECT_EQ(guard.active_count(), 0);
 }
+
+// NAV-02：跨账号 6/7 层防串岛（含 privileged_sync_tree manifest 筛选与未烘焙模板拒落盘）。
+PETIT_TEST(BppNav02CrossAccountSixVsSevenLayerAndUnbakedTemplateGuard) {
+    namespace bpp = nav::bpp;
+    const bpp::MapKey key{2, 10000031};
+
+    // (a) 异账号 10001 完整 7 层 vs 本账号 20002 移动端 6 层（缺 Farmland）：
+    //     discover / finalize_synced_snapshot_manifests / load_synced_snapshot 均须命中 20002。
+    {
+        NavTempDir src_tmp("nav02_src");
+        NavTempDir dst_tmp("nav02_dst");
+        const fs::path src = src_tmp.path / "game_cache";
+        const fs::path dest = dst_tmp.path / "snapshot";
+
+        nav01_populate_cache_uid(src / "Navmesh" / "Uid_10001",
+                                 src / "BlockTerrainInfo" / "Uid_10001",
+                                 key, "navmesh_2_10000031_101.nav", {{416, 208}}, true);
+        nav01_populate_cache_uid(src / "Navmesh" / "Uid_20002",
+                                 src / "BlockTerrainInfo" / "Uid_20002",
+                                 key, "navmesh_2_10000031_202.nav", {{416, 208}, {417, 208}}, false);
+
+        const auto disc_20002 = bpp::discover_cache_snapshots(key, src, "", "20002");
+        EXPECT_EQ(disc_20002.snapshots.size(), std::size_t{1});
+        EXPECT_TRUE(disc_20002.used_relaxed_farmland);
+        EXPECT_EQ(disc_20002.snapshots.front().uid, std::string("20002"));
+        EXPECT_EQ(disc_20002.snapshots.front().layer_paths.size(), std::size_t{6});
+
+        // 仅存在 10001/20002 时请求第三账号 30003：绝不串岛返回其他账号。
+        const auto disc_missing = bpp::discover_cache_snapshots(key, src, "", "30003");
+        EXPECT_TRUE(disc_missing.snapshots.empty());
+
+        // 未指定 UID 且双账号共存时，sync_read_only_snapshot 拒绝含糊盲选。
+        const auto ambig_sync = bpp::sync_read_only_snapshot(dest, key, src, "", "");
+        EXPECT_FALSE(ambig_sync.ok());
+
+        // 模拟 privileged_sync_tree 将双账号树同步到 dest 后按本号 20002 写 manifest：
+        // 仅产出 20002 manifest，不把异账号 10001 7 层写入 manifest。
+        nav01_populate_cache_uid(dest / "Navmesh" / "Uid_10001",
+                                 dest / "BlockTerrainInfo" / "Uid_10001",
+                                 key, "navmesh_2_10000031_101.nav", {{416, 208}}, true);
+        nav01_populate_cache_uid(dest / "Navmesh" / "Uid_20002",
+                                 dest / "BlockTerrainInfo" / "Uid_20002",
+                                 key, "navmesh_2_10000031_202.nav", {{416, 208}, {417, 208}}, false);
+        EXPECT_TRUE(bpp::finalize_synced_snapshot_manifests(dest, src, key, "20002", ""));
+        EXPECT_TRUE(fs::is_regular_file(dest / "manifest_2_10000031_Uid_20002.txt"));
+        EXPECT_FALSE(fs::is_regular_file(dest / "manifest_2_10000031_Uid_10001.txt"));
+
+        // 即使删掉 20002 manifest 且写入 10001 manifest，load_synced_snapshot("20002")
+        // 仍应通过本号 6 层目录枚举命中 20002，绝不被 10001 7 层淹没。
+        fs::remove(dest / "manifest_2_10000031_Uid_20002.txt");
+        nav01_write_manifest(dest, key, "10001",
+                             "Navmesh/Uid_10001/navmesh_2_10000031_101.nav",
+                             "BlockTerrainInfo/Uid_10001", true);
+        const auto loaded_20002 = bpp::load_synced_snapshot(dest, key, "20002");
+        EXPECT_TRUE(loaded_20002.ok());
+        EXPECT_EQ(loaded_20002.value.uid, std::string("20002"));
+        EXPECT_EQ(loaded_20002.value.layer_paths.size(), std::size_t{6});
+
+        // 未指定 UID 且双账号均在 dest 中时，load_synced_snapshot 拒绝多账号歧义。
+        nav01_write_manifest(dest, key, "20002",
+                             "Navmesh/Uid_20002/navmesh_2_10000031_202.nav",
+                             "BlockTerrainInfo/Uid_20002", false);
+        const auto loaded_ambig = bpp::load_synced_snapshot(dest, key, "");
+        EXPECT_FALSE(loaded_ambig.ok());
+    }
+
+    // (b) 同账号 (uid, MapKey) 下存在多个 .nav 文件：必须视为唯一岛屿来源，绝不误判冲突。
+    {
+        NavTempDir src_tmp("nav02_multi_nav");
+        NavTempDir dst_tmp("nav02_multi_nav_dst");
+        const fs::path src = src_tmp.path / "game_cache";
+        const fs::path dest = dst_tmp.path / "snapshot";
+        nav01_populate_cache_uid(src / "Navmesh" / "Uid_55555",
+                                 src / "BlockTerrainInfo" / "Uid_55555",
+                                 key, "navmesh_2_10000031_1.nav", {{416, 208}}, false);
+        nav01_write_bytes(src / "Navmesh" / "Uid_55555" / "navmesh_2_10000031_2.nav",
+                          nav01_make_nvdb(key.map_id));
+
+        const auto synced = bpp::sync_read_only_snapshot(dest, key, src, "", "");
+        EXPECT_TRUE(synced.ok());
+        EXPECT_EQ(synced.value.uid, std::string("55555"));
+        EXPECT_TRUE(bpp::finalize_synced_snapshot_manifests(dest, src, key, "", ""));
+    }
+
+    // (c) 纯 B 建图仅命中未烘焙矩形模板缓存时，必须显式拒绝落盘为正式地形。
+    {
+        NavTempDir tmp("nav02_unbaked_b_only");
+        const fs::path src = tmp.path / "game_cache";
+        std::vector<std::pair<std::int16_t, std::int16_t>> rect_beach;
+        rect_beach.reserve(72 * 72);
+        for (int gz = 180; gz < 252; ++gz) {
+            for (int gx = 380; gx < 452; ++gx) {
+                rect_beach.emplace_back(static_cast<std::int16_t>(gx), static_cast<std::int16_t>(gz));
+            }
+        }
+        const bpp::MapKey tpl_key{2, 10000032};
+        nav01_populate_cache_uid(src / "Navmesh" / "Uid_88888",
+                                 src / "BlockTerrainInfo" / "Uid_88888",
+                                 tpl_key, "navmesh_2_10000032_1.nav", rect_beach, false);
+
+        NavMockTouch touch_be;
+        petit::TouchGuard tg(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        NavFakeClock clk;
+        petit::CoordMapper mapper(1280, 720);
+        NavScriptFrames frames([](int) { return petit::Image(1280, 720, petit::PixelFormat::BGR24, 0); });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &tg;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        nav::IslandMapInitConfig icfg{};
+        icfg.pi_root = tmp.path / "pi";
+        icfg.terrain_source = "b_only";
+        icfg.use_game_cache_terrain = true;
+        icfg.game_cache_root = src;
+        icfg.game_cache_scene = 2;
+        icfg.game_cache_map_id = 10000031;
+        EXPECT_FALSE(petit::run_island_map_init(ctx, icfg));
+        EXPECT_TRUE(nav::list_cached_island_ids(icfg.pi_root).empty());
+    }
+}
