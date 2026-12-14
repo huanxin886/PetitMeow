@@ -214,7 +214,7 @@ bool is_open_dialogue_speaker_compatible(const std::vector<OcrHit>& spk_hits, st
 ArrivalCheck check_arrival_state(TaskContext& ctx, const ImageView& fv, std::string_view target_name) {
     if (!ctx.mapper) return ArrivalCheck::None;
     if (DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper)) {
-        const Rect spk_roi = detail::map_720(*ctx.mapper, 330, 488, 250, 52);
+        const Rect spk_roi = detail::dialogue_speaker_roi(*ctx.mapper);
         const auto spk = detail::ocr_roi(ctx, fv, spk_roi);
         if (ctx.should_stop()) return ArrivalCheck::None;
         return is_open_dialogue_speaker_compatible(spk, target_name)
@@ -247,20 +247,6 @@ ArrivalCheck check_arrival_state(TaskContext& ctx, const ImageView& fv, std::str
         }
     }
     return ArrivalCheck::None;
-}
-
-bool is_already_tracking_on_hud(TaskContext& ctx, const ImageView& fv, std::string_view target_name) {
-    if (!ctx.mapper || fv.empty() || target_name.empty()) return false;
-    const Rect banner_roi = detail::map_720(*ctx.mapper, 15.0, 130.0, 280.0, 130.0);
-    const auto hits = detail::ocr_roi(ctx, fv, banner_roi);
-    if (ctx.should_stop() || hits.empty()) return false;
-    bool has_tracking_prefix = false;
-    std::string combined;
-    for (const auto& h : hits) {
-        if (h.text.find("正在寻找") != std::string::npos) has_tracking_prefix = true;
-        combined += trim_ascii_ws(h.text);
-    }
-    return has_tracking_prefix && matches_resident_name_fuzzy(combined, target_name);
 }
 
 // 检查移动端 M 图底部友邻头像槽是否包含头像而非纯色底条。
@@ -1114,6 +1100,24 @@ AutoNavigateConfig AutoNavigateConfig::from_json(std::string_view json_text) {
     return cfg;
 }
 
+namespace detail {
+
+bool is_already_tracking_on_hud(TaskContext& ctx, const ImageView& fv, std::string_view target_name) {
+    if (!ctx.mapper || fv.empty() || target_name.empty()) return false;
+    const Rect banner_roi = detail::map_720(*ctx.mapper, 15.0, 130.0, 280.0, 130.0);
+    const auto hits = detail::ocr_roi(ctx, fv, banner_roi);
+    if (ctx.should_stop() || hits.empty()) return false;
+    bool has_tracking_prefix = false;
+    std::string combined;
+    for (const auto& h : hits) {
+        if (h.text.find("正在寻找") != std::string::npos) has_tracking_prefix = true;
+        combined += trim_ascii_ws(h.text);
+    }
+    return has_tracking_prefix && matches_resident_name_fuzzy(combined, target_name);
+}
+
+} // namespace detail
+
 bool start_mobile_map_tracking(TaskContext& ctx, std::string_view target_name) {
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) return false;
     const std::string trimmed = trim_ascii_ws(target_name);
@@ -1129,7 +1133,7 @@ bool start_mobile_map_tracking(TaskContext& ctx, std::string_view target_name) {
         if (ctx.should_stop()) return false;
         if (!looks_like_map) return false;
     }
-    if (is_already_tracking_on_hud(ctx, init_fv, trimmed)) return true;
+    if (detail::is_already_tracking_on_hud(ctx, init_fv, trimmed)) return true;
     if (ctx.should_stop()) return false;
 
     if (!nav::open_mobile_map(ctx)) {
@@ -1233,7 +1237,7 @@ bool start_mobile_map_tracking(TaskContext& ctx, std::string_view target_name) {
         if (auto after_cap = ctx.frames->capture(); after_cap.ok()) {
             const ImageView afv = after_cap.value.view();
             const bool hud_back = (ctx.hud_probe && ctx.hud_probe->is_idle_hud(afv, *ctx.mapper)) ||
-                                  is_already_tracking_on_hud(ctx, afv, trimmed);
+                                  detail::is_already_tracking_on_hud(ctx, afv, trimmed);
             if (hud_back) {
                 map_guard.dismiss();
             }
@@ -1325,7 +1329,7 @@ AutoNavigateResult run_auto_navigate(TaskContext& ctx, const AutoNavigateConfig&
             const bool beacon_visible =
                 (ctx.vision && ctx.vision->beacon.has_template() &&
                  ctx.vision->beacon.detect(pfv, *ctx.mapper).has_value());
-            if (!beacon_visible && !is_already_tracking_on_hud(ctx, pfv, trimmed_target) && !ctx.should_stop()) {
+            if (!beacon_visible && !detail::is_already_tracking_on_hud(ctx, pfv, trimmed_target) && !ctx.should_stop()) {
                 (void)start_mobile_map_tracking(ctx, trimmed_target);
             }
         }

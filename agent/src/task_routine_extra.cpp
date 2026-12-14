@@ -1266,6 +1266,9 @@ NpcChatConfig NpcChatConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("island_id"); v && v->is_string()) {
         cfg.island_id = v->as_string();
     }
+    if (const auto* v = obj.find("reacquire_wait_s"); v && v->is_number()) {
+        cfg.reacquire_wait_s = std::clamp(v->as_double(2.5), 0.0, 15.0);
+    }
     return cfg;
 }
 
@@ -1280,6 +1283,8 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
     const std::string custom_trimmed = trim_ascii_ws(cfg.target_name);
     const std::string preset_trimmed = trim_ascii_ws(cfg.target_preset);
     const std::string effective_target = !custom_trimmed.empty() ? custom_trimmed : preset_trimmed;
+    const bool effective_nearby_only = (cfg.nav_mode == "nearby_only") || effective_target.empty();
+    const double reacquire_wait_s = std::clamp(cfg.reacquire_wait_s, 0.0, 15.0);
 
     // 严格隐私：目标名仅映射为进程内不透明 FNV-1a 键，绝不写入日志、METRIC 或 minimap_state.json。
     const std::uint64_t target_key =
@@ -1287,7 +1292,10 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
     detail::emit_info(ctx, "开始友邻聊天：目标=" +
                                std::string(effective_target.empty() ? "任意附近友邻" : "已指定目标") +
                                "，计划轮数=" + (cfg.rounds > 0 ? std::to_string(cfg.rounds) : std::string("持续")) +
-                               "，寻路模式=" + cfg.nav_mode);
+                               "，寻路模式=" +
+                               (effective_target.empty() && cfg.nav_mode == "auto"
+                                    ? std::string("nearby_only(空目标自动降级)")
+                                    : cfg.nav_mode));
 
     nav::NavSession nav;
     std::optional<VirtualJoystick> joy;
@@ -1335,6 +1343,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         const auto near_hits = detail::ocr_roi(ctx, frame_view, ctx.mapper->roi("pickup_prompt"));
         if (ctx.should_stop()) return std::nullopt;
         if (!effective_target.empty()) {
+            // 指定目标友邻时必须命中目标名或其别名，严禁凭泛用词「交谈/对话/聊天」盲搭话。
             for (const auto& h : near_hits) {
                 const ChatPillKind ck = classify_npc_choice(h.text, "");
                 if (ck == ChatPillKind::ChatEntry || ck == ChatPillKind::Submenu || ck == ChatPillKind::Exit) {
@@ -1342,11 +1351,6 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                 }
                 if (matches_resident_name_fuzzy(h.text, effective_target)) {
                     return h;
-                }
-            }
-            if (classify_dialogue_speaker(near_hits, effective_target) != SpeakerCheckResult::Other) {
-                if (auto generic_hit = detail::find_ocr_any(near_hits, {"交谈", "对话", "聊天"}); generic_hit.has_value()) {
-                    return generic_hit;
                 }
             }
         } else {
@@ -1384,10 +1388,6 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                 if (matches_resident_name_fuzzy(compact, effective_target)) {
                     return OcrHit{combined, pill, 1.0};
                 }
-                if (contains_any_kw(compact, {"交谈", "对话", "聊天"}) &&
-                    classify_dialogue_speaker(pill_hits, effective_target) != SpeakerCheckResult::Other) {
-                    return OcrHit{combined, pill, 1.0};
-                }
             } else if (contains_any_kw(compact, {"交谈", "对话", "聊天"})) {
                 return OcrHit{combined, pill, 1.0};
             }
@@ -1395,13 +1395,18 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         return std::nullopt;
     };
 
-    const Rect speaker_roi = detail::map_720(*ctx.mapper, 330, 488, 250, 52);
+    const Rect speaker_roi = detail::dialogue_speaker_roi(*ctx.mapper);
     const Rect choice_roi = ctx.mapper->roi("dialogue_choice");
     const Rect modal_btns_roi = ctx.mapper->map_roi({Anchor::Center, -260.0, 90.0, 520.0, 85.0});
     const Rect modal_title_roi = ctx.mapper->map_roi({Anchor::Center, -110.0, -215.0, 220.0, 95.0});
     const Point cont_pt = ctx.mapper->bottom_anchored_point("dialogue_continue");
+    const Point interact_fb = ctx.mapper->bottom_anchored_point("interact_button");
     const DialogueDetector fallback_dlg_det;
     constexpr double kMenuReclickCooldownS = 1.6;
+    constexpr double kPostInteractWaitS = 3.2;
+    constexpr double kPostInteractTransitionWaitS = 6.5;
+    constexpr double kInteractRetryCooldownS = 1.2;
+    constexpr int kMaxInteractClicks = 3;
 
     int nav_failures = 0;
     int empty_choice_streak = 0;
@@ -1413,6 +1418,8 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
     bool progressed_after_choice = false;
     bool submenu_clicked = false;
     bool submenu_entered = false;
+    bool skip_next_reacquire_wait = false;
+    bool just_arrived_from_nav = false;
     std::string last_reply_text;
     double last_reply_t = -1e9;
     double last_chat_click_t = -1e9;
@@ -1429,6 +1436,63 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         round_started = t_now;
         round_deadline = t_now + cfg.round_timeout_s;
         hard_round_deadline = t_now + 2.0 * cfg.round_timeout_s;
+    };
+
+    auto frame_has_dialogue_or_modal = [&](const ImageView& check_fv) -> bool {
+        if (check_fv.empty()) return false;
+        if (is_text_input_modal_open(check_fv, *ctx.mapper)) return true;
+        if (DialogueDetector::has_cream_bubble_body(check_fv, *ctx.mapper)) return true;
+        return (ctx.dialogue && ctx.dialogue->detect(check_fv, *ctx.mapper).has_value());
+    };
+
+    // 点击交互胶囊并等待进入对话：默认 3.2s，若点击前为主世界 HUD 且点击后 HUD 消失转场则延展至 6.5s；
+    // 未转场且仍见交互提示时，按 1.2s 冷却最多重试点击 3 次。
+    auto interact_and_wait_dialogue = [&](const ImageView& pre_fv, const OcrHit& initial_hit) -> bool {
+        const bool pre_click_hud = detail::is_main_world_hud(ctx, pre_fv);
+        if (ctx.should_stop()) return false;
+        pre_approached_session_anchor = false;
+        tried_building_tiles.clear();
+        wrong_speaker_exits = 0;
+        just_arrived_from_nav = false;
+        skip_next_reacquire_wait = false;
+        record_npc_anchor();
+
+        detail::click_hit_or(ctx, initial_hit, interact_fb);
+        int clicks_sent = 1;
+        double last_click_at = ctx.clock->now_s();
+        double wait_deadline = last_click_at + kPostInteractWaitS;
+        double ext_deadline = last_click_at + kPostInteractTransitionWaitS;
+        bool hud_vanished = false;
+
+        while (!ctx.should_stop()) {
+            ctx.clock->sleep_s(0.25);
+            if (ctx.should_stop()) return false;
+            auto wcap = ctx.frames->capture();
+            if (!wcap.ok()) return false;
+            const ImageView wfv = wcap.value.view();
+            if (frame_has_dialogue_or_modal(wfv)) {
+                return true;
+            }
+            const double wnow = ctx.clock->now_s();
+            if (pre_click_hud && !hud_vanished && !detail::is_main_world_hud(ctx, wfv)) {
+                hud_vanished = true;
+                wait_deadline = std::max(wait_deadline, ext_deadline);
+            }
+            if (wnow >= wait_deadline) {
+                break;
+            }
+            if (!hud_vanished && clicks_sent < kMaxInteractClicks &&
+                (wnow - last_click_at) >= kInteractRetryCooldownS) {
+                if (const auto retry_hit = detect_talk_prompt(wfv); retry_hit.has_value()) {
+                    detail::click_hit_or(ctx, retry_hit, interact_fb);
+                    ++clicks_sent;
+                    last_click_at = ctx.clock->now_s();
+                    wait_deadline = last_click_at + kPostInteractWaitS;
+                    ext_deadline = last_click_at + kPostInteractTransitionWaitS;
+                }
+            }
+        }
+        return false;
     };
 
     while (!ctx.should_stop()) {
@@ -1806,7 +1870,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
             no_dialogue_frames = 0;
         }
 
-        // 3. 尝试点击面前交互胶囊进入对话。
+        // 7. 尝试点击面前交互胶囊进入对话（含 3.2s / HUD 消失转场延展 6.5s 等待窗）。
         const std::optional<OcrHit> talk_hit = detect_talk_prompt(fv);
         if (ctx.should_stop()) break;
         if (talk_hit.has_value()) {
@@ -1814,6 +1878,8 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                 ++res.rounds_completed;
                 in_chat_round = false;
                 progressed_after_choice = false;
+                submenu_clicked = false;
+                submenu_entered = false;
                 no_dialogue_frames = 0;
                 reset_round_deadlines(now);
                 record_npc_anchor();
@@ -1823,20 +1889,86 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                     break;
                 }
             }
-            pre_approached_session_anchor = false;
-            tried_building_tiles.clear();
-            wrong_speaker_exits = 0;
-            record_npc_anchor();
-            detail::click_hit_or(ctx, talk_hit, ctx.mapper->point("interact_button"));
-            ctx.clock->sleep_s(0.65);
+            const bool entered = interact_and_wait_dialogue(fv, *talk_hit);
+            if (ctx.should_stop()) break;
+            if (entered) {
+                nav_failures = 0;
+            }
             continue;
         }
 
-        // 4. 附近未发现 NPC：nav_mode=="auto" 时优先做有界 A* 预接近，再回退信标寻路（连败 2 次终止）。
-        if (cfg.nav_mode == "nearby_only") {
-            res.message = "nearby_only 模式下附近未找到目标友邻";
+        // 8. 就近重获等待窗（reacquire_wait_s=2.5s）：防止一轮退场或刚到达后转场淡入尚未出现交互胶囊就误切开图寻路。
+        bool reacquired = false;
+        const bool should_wait_reacquire = !skip_next_reacquire_wait && reacquire_wait_s > 0.0;
+        skip_next_reacquire_wait = false;
+        if (should_wait_reacquire) {
+            const double reacquire_deadline = ctx.clock->now_s() + reacquire_wait_s;
+            while (!ctx.should_stop() && ctx.clock->now_s() < reacquire_deadline) {
+                ctx.clock->sleep_s(0.25);
+                if (ctx.should_stop()) break;
+                auto rcap = ctx.frames->capture();
+                if (!rcap.ok()) break;
+                const ImageView rfv = rcap.value.view();
+                if (frame_has_dialogue_or_modal(rfv)) {
+                    reacquired = true;
+                    break;
+                }
+                if (const auto rtalk = detect_talk_prompt(rfv); rtalk.has_value()) {
+                    (void)interact_and_wait_dialogue(rfv, *rtalk);
+                    reacquired = true;
+                    break;
+                }
+            }
+            if (ctx.should_stop()) break;
+            if (reacquired) {
+                nav_failures = 0;
+                just_arrived_from_nav = false;
+                continue;
+            }
+        }
+
+        if (just_arrived_from_nav) {
+            just_arrived_from_nav = false;
+            skip_next_reacquire_wait = true;
+            ++nav_failures;
+            detail::emit_warn(ctx, "寻路到达后未能点开目标友邻对话（连续失败 " +
+                                       std::to_string(nav_failures) + "/2）");
+            if (nav_failures >= 2) {
+                res.ok = false;
+                res.message = "连续 2 次寻路到达后未发现可交互目标友邻，已安全停止";
+                break;
+            }
+        }
+
+        // 9. 附近未发现 NPC：nearby_only 或空目标自动降级原地时安全结束；否则补检 1 帧 -> 有界 A* 预接近 -> 地图信标追踪寻路。
+        if (effective_nearby_only) {
+            if (res.rounds_completed > 0) {
+                res.message = "已完成 " + std::to_string(res.rounds_completed) + " 轮（附近已无可交互友邻）";
+            } else if (effective_target.empty() && cfg.nav_mode == "auto") {
+                res.message = "未指定目标友邻已降级原地模式，附近未找到可交互友邻（请先靠近友邻）";
+            } else {
+                res.message = "nearby_only 模式下附近未找到目标友邻";
+            }
             break;
         }
+
+        // PreNavRecheck：开图寻路前补检 1 帧，防止慢淡入误切开图。
+        if (!skip_next_reacquire_wait) {
+            if (auto ccap = ctx.frames->capture(); ccap.ok()) {
+                const ImageView cfv = ccap.value.view();
+                if (frame_has_dialogue_or_modal(cfv)) {
+                    continue;
+                }
+                if (const auto ctalk = detect_talk_prompt(cfv); ctalk.has_value()) {
+                    (void)interact_and_wait_dialogue(cfv, *ctalk);
+                    continue;
+                }
+                cap.value = std::move(ccap.value);
+            }
+            if (ctx.should_stop()) break;
+        }
+        const ImageView nav_fv = cap.value.view();
+
         if (nav.active() && joy.has_value()) {
             nav.poll_overrides();
             const nav::Pose2D pose = nav.pose();
@@ -1894,20 +2026,17 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                         break;
                     }
                     if (pre_talk.has_value()) {
-                        pre_approached_session_anchor = false;
-                        tried_building_tiles.clear();
-                        wrong_speaker_exits = 0;
-                        record_npc_anchor();
-                        detail::click_hit_or(ctx, pre_talk, ctx.mapper->point("interact_button"));
-                        ctx.clock->sleep_s(0.65);
+                        (void)interact_and_wait_dialogue(step_prev.view(), *pre_talk);
                         continue;
                     }
                     (void)nav.maybe_reprobe(ctx, nav.is_stalled(), /*target_missing=*/false);
+                    cap.value = std::move(step_prev);
                 }
             }
             if (ctx.should_stop()) break;
         }
 
+        const ImageView track_fv = cap.value.empty() ? nav_fv : cap.value.view();
         AutoNavigateConfig ncfg{};
         ncfg.target_type = "npc";
         ncfg.target_name = effective_target;
@@ -1917,17 +2046,50 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         ncfg.auto_open_map_track = true;
         ++res.nav_attempts;
         detail::emit_info(ctx, "附近未找到目标友邻，启动第 " + std::to_string(res.nav_attempts) + " 次信标寻路……");
-        if (nav.active() && !effective_target.empty() && ncfg.auto_open_map_track && !ctx.should_stop()) {
-            const bool has_beacon = (ctx.vision && ctx.vision->beacon.has_template() &&
-                                     ctx.vision->beacon.detect(fv, *ctx.mapper).has_value());
-            if (!has_beacon) {
-                (void)start_mobile_map_tracking(ctx, effective_target);
+
+        const bool has_beacon = (ctx.vision && ctx.vision->beacon.has_template() &&
+                                 ctx.vision->beacon.detect(track_fv, *ctx.mapper).has_value());
+        const bool already_tracking = detail::is_already_tracking_on_hud(ctx, track_fv, effective_target);
+        if (!has_beacon && !already_tracking && !effective_target.empty() && !ctx.should_stop()) {
+            const bool tracked = start_mobile_map_tracking(ctx, effective_target);
+            reset_round_deadlines(ctx.clock->now_s());
+            if (ctx.should_stop()) break;
+            if (!tracked) {
+                // 追踪失败先补检 1 帧是否已刚好进入对话或出现交互提示；否则直接短路，禁止空跑 65s 寻路。
+                if (auto fcap = ctx.frames->capture(); fcap.ok()) {
+                    const ImageView ffv = fcap.value.view();
+                    if (frame_has_dialogue_or_modal(ffv)) {
+                        continue;
+                    }
+                    if (const auto ftalk = detect_talk_prompt(ffv); ftalk.has_value()) {
+                        (void)interact_and_wait_dialogue(ffv, *ftalk);
+                        continue;
+                    }
+                }
+                ++nav_failures;
+                skip_next_reacquire_wait = true;
+                detail::emit_warn(ctx, "地图追踪未能定位目标友邻，已短路跳过空跑寻路（连续失败 " +
+                                           std::to_string(nav_failures) + "/2）");
+                if (nav_failures >= 2) {
+                    res.ok = false;
+                    res.message = "连续 2 次地图追踪定位失败（友邻可能在室内、不在本星或超出首屏 9 槽），已安全停止";
+                    break;
+                }
+                ctx.clock->sleep_s(0.4);
+                continue;
             }
+            ncfg.auto_open_map_track = false;
         }
+
         const auto nres = nav.active() ? run_auto_navigate_with_nav(ctx, ncfg, &nav)
                                        : run_auto_navigate(ctx, ncfg);
         reset_round_deadlines(ctx.clock->now_s()); // 寻路耗时不挤占单轮对话超时
         if (!nres.arrived) {
+            if (!ctx.should_stop()) {
+                if (auto fcap = ctx.frames->capture(); fcap.ok() && frame_has_dialogue_or_modal(fcap.value.view())) {
+                    continue;
+                }
+            }
             ++nav_failures;
             const bool msg_has_target = !effective_target.empty() &&
                                         nres.message.find(effective_target) != std::string::npos;
@@ -1935,13 +2097,14 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                                        (msg_has_target ? std::string{} : ("：" + nres.message)));
             if (nav_failures >= 2) {
                 res.ok = false;
-                res.message = "连续 2 次信标寻路未到达友邻附近，停止";
+                res.message = "连续 2 次信标寻路未到达友邻附近（友邻可能在室内、不在本星或超出首屏 9 槽），已安全停止";
                 break;
             }
         } else {
             nav_failures = 0;
             pre_approached_session_anchor = false;
             tried_building_tiles.clear();
+            just_arrived_from_nav = true;
         }
         ctx.clock->sleep_s(0.5);
     }

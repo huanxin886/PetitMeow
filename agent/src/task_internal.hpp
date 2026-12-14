@@ -160,6 +160,20 @@ inline Point map_pt_720(const CoordMapper& mapper, double x, double y) {
     return mapper.map_point({Anchor::TopLeft, x, y});
 }
 
+// 说话人名牌 ROI：BottomCenter 锚定 + 16:10 竖向底边缩放，与 bubble_interior 同源适配 16:10 / 21:9。
+inline Rect dialogue_speaker_roi(const CoordMapper& mapper) {
+    const Rect base = mapper.map_roi({Anchor::BottomCenter, -310.0, -232.0, 250.0, 52.0});
+    return CoordMapper::scale_bottom_anchored_roi(
+        base,
+        mapper.safe_rect().bottom(),
+        mapper.frame_height(),
+        mapper.vertical_scale(),
+        /*pad_y=*/0);
+}
+
+// 检查主世界左上角 HUD 是否已显示「正在寻找 <目标友邻>」（定义于 task_patrol_pickup.cpp）。
+bool is_already_tracking_on_hud(TaskContext& ctx, const ImageView& fv, std::string_view target_name);
+
 inline void click_hit_or(TaskContext& ctx, const std::optional<OcrHit>& hit, const Point& fallback) {
     if (!ctx.touch) return;
     const Point pt = (hit.has_value() && !hit->box.empty()) ? hit->box.center() : fallback;

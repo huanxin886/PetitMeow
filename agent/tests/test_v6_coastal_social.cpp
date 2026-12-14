@@ -2241,3 +2241,300 @@ PETIT_TEST(V6NpcChatChoicePillOcrDotsGateAndSubmenu) {
     }
 }
 
+PETIT_TEST(V6NpcChatReacquireHudTrackShortCircuitAndRoi) {
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Image world_frame = make_solid_bgr(1280, 720, 62, 118, 66);
+    const petit::Image dlg_frame = make_dialogue_bubble_frame(mapper);
+    const petit::Rect pickup_roi = mapper.roi("pickup_prompt");
+    const petit::Rect choice_roi = mapper.roi("dialogue_choice");
+    const petit::Rect top_right_roi = mapper.roi("top_right_hud");
+    const petit::Rect speaker_roi = mapper.map_roi({petit::Anchor::BottomCenter, -310.0, -232.0, 250.0, 52.0});
+
+    // 1. reacquire_wait_s=2.5：第 4 帧（~0.75s）才浮现交互胶囊，就近重获直接点击进对话，绝不切开图寻路。
+    {
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        int cap_idx = 0;
+        bool in_dlg = false;
+        const petit::Rect talk_box{760, 405, 120, 32};
+        const petit::Rect chat_box{880, 240, 140, 34};
+        const petit::Rect reply_box{880, 280, 140, 34};
+        V6SocialFrames frames([&](int) {
+            ++cap_idx;
+            if (!tb.clicks.empty()) in_dlg = true;
+            return in_dlg ? dlg_frame : world_frame;
+        });
+        V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (!in_dlg && cap_idx >= 4 && roi == pickup_roi) {
+                return {{"云果", talk_box, 0.99}};
+            }
+            if (in_dlg && rects_overlap(roi, speaker_roi)) {
+                return {{"云果", {360, 498, 70, 30}, 0.99}};
+            }
+            if (in_dlg && roi == choice_roi) {
+                if (tb.clicks.size() == 1u || tb.clicks.size() >= 3u) {
+                    return {{"找你聊天", chat_box, 0.99}};
+                }
+                return {{"今天天气真好", reply_box, 0.99}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::NpcChatConfig cfg{};
+        cfg.target_name = "云果";
+        cfg.rounds = 1;
+        cfg.nav_mode = "auto";
+        cfg.use_cached_map = false;
+        cfg.reacquire_wait_s = 2.5;
+        const auto res = petit::run_npc_chat(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 1);
+        EXPECT_EQ(res.nav_attempts, 0);
+        EXPECT_EQ(tb.phone_clicks, 0);
+    }
+
+    // 2. HUD 转场延展 3.2s -> 6.5s：点击前为主世界 HUD，点击后 HUD 消失转场 4.5s 才出气泡，期间绝不重点击且不切开图。
+    {
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        double first_click_t = -1.0;
+        const petit::Rect talk_box{760, 405, 120, 32};
+        const petit::Rect chat_box{880, 240, 140, 34};
+        const petit::Rect reply_box{880, 280, 140, 34};
+        V6SocialFrames frames([&](int) {
+            if (!tb.clicks.empty() && first_click_t < 0.0) first_click_t = clk.now_s();
+            if (first_click_t >= 0.0 && (clk.now_s() - first_click_t) >= 4.5) {
+                return dlg_frame;
+            }
+            return world_frame;
+        });
+        V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            const bool clicked = !tb.clicks.empty();
+            const bool bubble_ready = (first_click_t >= 0.0 && (clk.now_s() - first_click_t) >= 4.5);
+            if (!clicked && roi == top_right_roi) {
+                return {{"活动中心", {1020, 20, 80, 30}, 0.99}}; // 点击前处于主世界 HUD
+            }
+            if (!clicked && roi == pickup_roi) {
+                return {{"云果", talk_box, 0.99}};
+            }
+            if (bubble_ready && rects_overlap(roi, speaker_roi)) {
+                return {{"云果", {360, 498, 70, 30}, 0.99}};
+            }
+            if (bubble_ready && roi == choice_roi) {
+                if (tb.clicks.size() == 1u || tb.clicks.size() >= 3u) {
+                    return {{"找你聊天", chat_box, 0.99}};
+                }
+                return {{"风景很好", reply_box, 0.99}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::NpcChatConfig cfg{};
+        cfg.target_name = "云果";
+        cfg.rounds = 1;
+        cfg.nav_mode = "auto";
+        cfg.use_cached_map = false;
+        const auto res = petit::run_npc_chat(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 1);
+        EXPECT_EQ(res.nav_attempts, 0);
+        // 严格 3 次点击：1 次交互胶囊 + 1 次「找你聊天」+ 1 次回复（4.5s 转场中无重复交互点击）。
+        EXPECT_EQ(tb.clicks.size(), std::size_t{3});
+    }
+
+    // 3. start_mobile_map_tracking == false 短路：目标不在地图友邻栏时禁止空跑 65s 寻路，2 次失败后快速停机。
+    {
+        V6SocialClock clk;
+        const double t0 = clk.now_s();
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        V6SocialFrames frames([&](int) { return world_frame; });
+        V6SocialOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> {
+            return {}; // 既打不开地图也找不到目标 -> start_mobile_map_tracking 返回 false
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::NpcChatConfig cfg{};
+        cfg.target_name = "云果";
+        cfg.rounds = 1;
+        cfg.nav_mode = "auto";
+        cfg.nav_timeout_s = 65.0;
+        cfg.use_cached_map = false;
+        const auto res = petit::run_npc_chat(ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.rounds_completed, 0);
+        EXPECT_EQ(res.nav_attempts, 2);
+        // 短路跳过 65s x 2 = 130s 空跑寻路，实际虚拟耗时应远小于 30s。
+        EXPECT_TRUE((clk.now_s() - t0) < 30.0);
+    }
+
+    // 4. 空目标 auto 自动降级原地：绝不开地图也不触发寻路。
+    {
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        V6SocialFrames frames([&](int) { return world_frame; });
+        V6SocialOcr ocr([&](const petit::Rect&) -> std::vector<petit::OcrHit> { return {}; });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::NpcChatConfig cfg{};
+        cfg.target_name.clear();
+        cfg.target_preset.clear();
+        cfg.rounds = 1;
+        cfg.nav_mode = "auto";
+        cfg.use_cached_map = false;
+        const auto res = petit::run_npc_chat(ctx, cfg);
+        EXPECT_EQ(res.nav_attempts, 0);
+        EXPECT_EQ(tb.phone_clicks, 0);
+        EXPECT_TRUE(tb.clicks.empty());
+    }
+
+    // 5. 有目标名时禁用泛用词「交谈/对话/聊天」盲搭话；无目标名时允许「交谈」触发交互。
+    {
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        V6SocialFrames frames([&](int) { return world_frame; });
+        V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == pickup_roi) {
+                return {{"交谈", {760, 405, 90, 32}, 0.99}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::NpcChatConfig cfg_named{};
+        cfg_named.target_name = "云果";
+        cfg_named.rounds = 1;
+        cfg_named.nav_mode = "nearby_only";
+        cfg_named.use_cached_map = false;
+        const auto r_named = petit::run_npc_chat(ctx, cfg_named);
+        EXPECT_EQ(r_named.rounds_completed, 0);
+        EXPECT_TRUE(tb.clicks.empty()); // 指定了「云果」，绝不凭泛用「交谈」盲搭话
+
+        petit::NpcChatConfig cfg_any{};
+        cfg_any.target_name.clear();
+        cfg_any.rounds = 1;
+        cfg_any.nav_mode = "nearby_only";
+        cfg_any.use_cached_map = false;
+        int stop_ticks = 0;
+        ctx.is_stopping = [&]() { return !tb.clicks.empty() || ++stop_ticks >= 20; };
+        (void)petit::run_npc_chat(ctx, cfg_any);
+        EXPECT_FALSE(tb.clicks.empty()); // 空目标允许泛用「交谈」触发点击
+    }
+
+    // 6. 16:10 平板与 21:9 黑边屏下 BottomCenter speaker_roi 缩放与 Center 弹窗 ROI 对齐校验。
+    {
+        // 6a) 16:10 (1280x800, vertical_scale = 0.9)：speaker_roi 须落于底边缩放区间 (y≈568..620)，而非旧 TopLeft y=488。
+        petit::CoordMapper tablet_mapper(1280, 800);
+        EXPECT_NEAR(tablet_mapper.vertical_scale(), 0.9, 1e-3);
+        petit::Image tablet_dlg = make_solid_bgr(1280, 800, 62, 118, 66);
+        const petit::Rect tbi = tablet_mapper.bottom_anchored_roi("bubble_interior");
+        fill_rect(tablet_dlg, tbi.x, tbi.y, tbi.w, tbi.h, 212, 234, 236);
+        fill_rect(tablet_dlg, tbi.x + 12, tbi.y + 12, std::min(tbi.w - 24, 160), 10, 52, 52, 52);
+        EXPECT_TRUE(petit::DialogueDetector::has_cream_bubble_body(tablet_dlg.view(), tablet_mapper));
+        const petit::Rect expected_spk = petit::CoordMapper::scale_bottom_anchored_roi(
+            tablet_mapper.map_roi({petit::Anchor::BottomCenter, -310.0, -232.0, 250.0, 52.0}),
+            tablet_mapper.safe_rect().bottom(),
+            tablet_mapper.frame_height(),
+            tablet_mapper.vertical_scale(),
+            0);
+        EXPECT_TRUE(expected_spk.y >= 560 && expected_spk.bottom() <= 625);
+
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        V6SocialFrames frames([&](int) { return tablet_dlg; });
+        bool saw_scaled_spk_roi = false;
+        V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == expected_spk) {
+                saw_scaled_spk_roi = true;
+                return {{"莫白", {expected_spk.x + 10, expected_spk.y + 8, 70, 28}, 0.99}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &tablet_mapper;
+
+        petit::NpcChatConfig cfg{};
+        cfg.target_name = "云果";
+        cfg.rounds = 1;
+        cfg.nav_mode = "nearby_only";
+        cfg.use_cached_map = false;
+        const auto res = petit::run_npc_chat(ctx, cfg);
+        EXPECT_TRUE(saw_scaled_spk_roi);
+        EXPECT_FALSE(res.ok); // 精确识别出非目标「莫白」并中止
+        EXPECT_EQ(res.rounds_completed, 0);
+    }
+    {
+        // 6b) 21:9 带 160px 黑边 (1600x720, insets={160,0,160,0})：居中暖米白输入弹窗与双核按钮正确居中对齐。
+        petit::CoordMapper wide_mapper(1600, 720, petit::Insets{160, 0, 160, 0});
+        petit::Image wide_modal = make_solid_bgr(1600, 720, 10, 10, 10);
+        const petit::Rect center_box = wide_mapper.map_roi({petit::Anchor::Center, -230.0, -140.0, 460.0, 210.0});
+        EXPECT_EQ(center_box.x, 160 + 410);
+        fill_rect(wide_modal, center_box.x, center_box.y, center_box.w, center_box.h, 200, 232, 245);
+        const petit::Rect wide_btns = wide_mapper.map_roi({petit::Anchor::Center, -260.0, 90.0, 520.0, 85.0});
+        EXPECT_EQ(wide_btns.x, 160 + 380);
+        const petit::Rect cancel_box{wide_btns.x + 80, wide_btns.y + 20, 90, 36};
+
+        V6SocialClock clk;
+        V6SocialTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        V6SocialFrames frames([&](int) { return wide_modal; });
+        V6SocialOcr ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == wide_btns) {
+                return {{"取消", cancel_box, 0.99}, {"确定", {wide_btns.x + 340, wide_btns.y + 20, 90, 36}, 0.99}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &wide_mapper;
+
+        petit::NpcChatConfig cfg{};
+        cfg.rounds = 1;
+        cfg.nav_mode = "nearby_only";
+        cfg.use_cached_map = false;
+        const auto res = petit::run_npc_chat(ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.text_modals_cancelled, 3);
+        EXPECT_EQ(tb.clicks.front().x, cancel_box.center().x);
+    }
+}
+

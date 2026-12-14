@@ -163,6 +163,7 @@ struct NpcChatConfig {
     bool use_cached_map = true;
     std::string island_id;
     std::string target_preset; // 快捷预设友邻；target_name / custom_name 非空时优先生效
+    double reacquire_wait_s = 2.5; // 主世界未立见交互提示时的就近重获等待窗（防转场淡入误切开图）
 
     static NpcChatConfig from_json(std::string_view json_text);
 };
