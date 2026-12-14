@@ -37,6 +37,21 @@ using BobberDetectHookFn =
 void set_bobber_detect_test_hook(BobberDetectHookFn hook);
 void reset_reticle_aim_calib_for_test(double kx = 2.5, double ky = 2.5, int n = 0);
 std::tuple<double, double, int> get_reticle_aim_calib_for_test();
+petit::InlandNudgeBudget select_inland_nudge_budget_for_terrain(
+    bool use_contour_2d,
+    int quick_stall_streak,
+    double ocean_ratio,
+    double walk_time_s,
+    double last_inland_nudge_walk_s,
+    double ahead_corridor_water_ratio,
+    std::optional<double> player_ocean_dist_px_720,
+    bool on_tidal_flat,
+    bool boulder_deadend_stall,
+    double inland_grass_ratio,
+    double cooldown_s = 20.0);
+double compute_deep_bay_inland_carve_rad(petit::OceanSide side,
+                                         double eff_bearing_deg,
+                                         double ahead_corridor_water_ratio);
 } // namespace petit::detail
 
 namespace fs = std::filesystem;
@@ -4681,6 +4696,431 @@ PETIT_TEST(R18AnemoneTidalFlatNoOceanEarlyReturnAndInlandNegativesLR) {
             EXPECT_TRUE(sc.inland_grass_ratio >= nc.min_grass);
             if (nc.expect_comp_inland) {
                 EXPECT_TRUE(eval_comp_inland(img.view(), sc, side));
+            }
+        }
+    }
+}
+
+// 27. R19-A：晴天暖棕 3D 巨石双重门控识别（真实 R18 t0192s 原+镜稳出 det=1，开阔干沙滩/木码头 0 误报 + 合成 L/R 对称）。
+PETIT_TEST(R19WarmBrown3DBoulderRealOnnxAndNegativeSymmetry) {
+    // (1) 纯合成 L/R 对称正反例：带暗灰岩缝种子与 3D 棱面的暖棕巨石必出 det=1；平坦高暖干沙滩必出 det=0 且 area=0
+    {
+        petit::Image rock_l(1280, 720, petit::PixelFormat::BGR24, 0);
+        // 两侧为绿草崖与深海，无干沙滩绕行通道
+        rock_l.fill_rect_bgr({0, 0, 640, 720}, 44, 152, 58);
+        rock_l.fill_rect_bgr({640, 0, 640, 720}, 190, 130, 26);
+        // 正前方巨石主体：暖棕受光面 (H≈20, S≈88, V≈165, R-B≈55) + 多重陡峭棱面与暗灰岩缝 (V≈85, R-B≈10)
+        for (int y = 90; y < 370; ++y) {
+            std::uint8_t* row = rock_l.row(y);
+            for (int x = 380; x < 900; ++x) {
+                const bool crevice = ((x + y) % 28 < 7) || (y >= 260 && y <= 315 && ((x / 16) % 2 == 0));
+                if (crevice) {
+                    row[x * 3 + 0] = 78;
+                    row[x * 3 + 1] = 84;
+                    row[x * 3 + 2] = 88;
+                } else {
+                    const int facet = (((x / 18) ^ (y / 14)) & 1) ? 22 : -18;
+                    const int r = std::clamp(164 + facet, 100, 200);
+                    const int g = std::clamp(146 + facet, 92, 184);
+                    const int b = std::clamp(112 + facet, 72, 144);
+                    row[x * 3 + 0] = static_cast<std::uint8_t>(b);
+                    row[x * 3 + 1] = static_cast<std::uint8_t>(g);
+                    row[x * 3 + 2] = static_cast<std::uint8_t>(r);
+                }
+            }
+        }
+        const petit::Image rock_r = r17_flip_h(rock_l.view());
+        const petit::Image empty_mask(320, 180, 1, 0);
+        for (const bool mir : {false, true}) {
+            const auto b3d = petit::detect_close_3d_boulder_block(
+                (mir ? rock_r : rock_l).view(), empty_mask.view(), empty_mask.view());
+            EXPECT_TRUE(b3d.detected);
+            EXPECT_TRUE(b3d.area_px_720 >= 60000);
+            EXPECT_TRUE(b3d.center_rock >= 0.45);
+        }
+
+        // 反例：平坦暖干沙滩 + 明亮白浪浅灰边缘（无暗岩缝、低梯度）-> 严保 0 误报
+        petit::Image sand_l(1280, 720, petit::PixelFormat::BGR24, 0);
+        sand_l.fill_bgr(96, 152, 202); // 平坦晴天暖橙干沙滩（R-B=106）
+        sand_l.fill_rect_bgr({700, 0, 580, 720}, 190, 130, 26);
+        sand_l.fill_rect_bgr({675, 0, 35, 720}, 172, 178, 182); // 亮灰浪边（V=182）
+        const petit::Image sand_r = r17_flip_h(sand_l.view());
+        for (const bool mir : {false, true}) {
+            const auto b3d = petit::detect_close_3d_boulder_block(
+                (mir ? sand_r : sand_l).view(), empty_mask.view(), empty_mask.view());
+            EXPECT_FALSE(b3d.detected);
+            EXPECT_EQ(b3d.area_px_720, 0);
+        }
+    }
+
+    // (2) 真实 coastal_seg.onnx 回放：R18 t0192s 端点 A 暖棕巨石（原+镜）+ 开阔沙滩/木码头反例
+    const fs::path res_dir(PETIT_REPO_RESOURCE_DIR);
+    const fs::path seg_model = res_dir / "model" / "coastal" / "coastal_seg.onnx";
+    const fs::path preset_720 = res_dir / "presets" / "default_anchors.json";
+    const fs::path art_root = res_dir.parent_path().parent_path() / "artifacts" / "Next-Live-20261213";
+    const fs::path t0192 = art_root / "stage-g-720p-r18" / "frames" / "stage-g-720p-r18_t0192s_masked.png";
+    if (!fs::is_regular_file(seg_model) || !petit::OrtRuntime::instance().available() ||
+        !fs::is_regular_file(t0192)) {
+        return;
+    }
+
+    petit::CoastalAiBundle ai;
+    std::string err;
+    EXPECT_TRUE(ai.segmenter.load(seg_model, 2, &err));
+    petit::CoordMapper mapper(1280, 720);
+    EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+    auto run_b3d = [&](const fs::path& p, bool mir) {
+        auto loaded = petit::load_png_file(p);
+        EXPECT_TRUE(loaded.ok() && !loaded.value.empty());
+        const petit::Image img = mir ? r17_flip_h(loaded.value.view()) : std::move(loaded.value);
+        const auto sc = petit::segment_coastal_scene(img.view(), &ai.segmenter, &mapper, true);
+        EXPECT_TRUE(sc.used_coastal_seg_onnx);
+        petit::Image steer =
+            (sc.ocean.ocean_ratio >= 0.025)
+                ? petit::coastal::CoastalContourTracker::apply_mobile_hud_mask(
+                      petit::extend_ocean_with_surf(img.view(), sc.ocean.mask_small.view(),
+                                                    sc.pier_mask_small.view()).view(),
+                      &mapper)
+                : petit::coastal::CoastalContourTracker::apply_mobile_hud_mask(sc.ocean.mask_small.view(), &mapper);
+        return petit::detect_close_3d_boulder_block(img.view(), steer.view(), sc.pier_mask_small.view());
+    };
+
+    // 正例：t0192s 原图与水平镜像双侧均稳定检出 det=1
+    for (const bool mir : {false, true}) {
+        const auto b3d = run_b3d(t0192, mir);
+        EXPECT_TRUE(b3d.detected);
+        EXPECT_TRUE(b3d.area_px_720 >= 80000);
+        EXPECT_TRUE(b3d.center_rock >= 0.55);
+        EXPECT_TRUE(b3d.v_span >= 40.0);
+        EXPECT_TRUE(b3d.dark_share >= 0.15);
+    }
+
+    // 反例：开阔干沙滩白浪（r18 t0169s / t0204s）与木码头（r16 t0216s / t0666s）原+镜均 0 误报
+    const std::vector<fs::path> negs = {
+        art_root / "stage-g-720p-r18" / "frames" / "stage-g-720p-r18_t0169s_masked.png",
+        art_root / "stage-g-720p-r18" / "frames" / "stage-g-720p-r18_t0204s_masked.png",
+        art_root / "stage-g-720p-r16" / "frames" / "stage-g-720p-r16_t0216s_masked.png",
+        art_root / "stage-g-720p-r16" / "frames" / "stage-g-720p-r16_t0666s_masked.png",
+    };
+    for (const auto& np : negs) {
+        if (!fs::is_regular_file(np)) continue;
+        for (const bool mir : {false, true}) {
+            const auto b3d = run_b3d(np, mir);
+            EXPECT_FALSE(b3d.detected);
+            EXPECT_TRUE(b3d.area_px_720 < 22000);
+        }
+    }
+}
+
+// 28. R19-B：a4_hard_floor 5.2s + defer_sprint_confirm_or_bg 临崖禁放行 + place_history || 9.5s 淘汰防跨拍跳变 >10s。
+PETIT_TEST(R19StallA4HardFloor52sAndPlaceHistoryWallPrune) {
+    const fs::path preset_720 = fs::path(PETIT_REPO_RESOURCE_DIR) / "presets" / "default_anchors.json";
+    EXPECT_TRUE(fs::is_regular_file(preset_720));
+
+    struct Mark { int x, y, w, h; std::uint8_t b, g, r; };
+    static constexpr Mark kMarks[] = {
+        {640, 155, 38, 28, 76, 94, 118},  {725, 190, 50, 32, 62, 80, 104},
+        {815, 150, 32, 40, 88, 106, 130}, {895, 198, 52, 28, 56, 74, 98},
+        {665, 255, 44, 34, 70, 88, 112},  {760, 272, 30, 26, 94, 112, 136},
+        {845, 248, 46, 36, 60, 78, 102},  {930, 260, 34, 42, 82, 100, 124},
+        {635, 338, 50, 30, 66, 84, 108},  {730, 355, 38, 34, 90, 108, 132},
+        {820, 335, 32, 42, 54, 72, 96},   {905, 348, 44, 28, 74, 92, 116},
+        {675, 425, 40, 32, 80, 98, 122},  {780, 438, 52, 26, 64, 82, 106},
+        {875, 422, 34, 36, 86, 104, 128}, {705, 495, 42, 28, 58, 76, 100},
+    };
+
+    auto make_landmark_shore = [&](petit::OceanSide side, const petit::CoordMapper& mapper, bool sprint_lit,
+                                   bool with_landmarks, int f) {
+        petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+        const int shimmer = (f % 2 == 0) ? 10 : -10;
+        const std::uint8_t surf = static_cast<std::uint8_t>((f % 2 == 0) ? 246 : 196);
+        img.fill_bgr(static_cast<std::uint8_t>(164 + shimmer), static_cast<std::uint8_t>(184 + shimmer),
+                     static_cast<std::uint8_t>(202 + shimmer));
+        img.fill_rect_bgr({0, 0, 500, 720}, static_cast<std::uint8_t>((f % 2 == 0) ? 200 : 172),
+                          static_cast<std::uint8_t>((f % 2 == 0) ? 130 : 100), 20);
+        img.fill_rect_bgr({500, 0, 80, 720}, surf, surf, static_cast<std::uint8_t>(surf - 6));
+        if (with_landmarks) {
+            for (const auto& mk : kMarks) {
+                img.fill_rect_bgr({mk.x, mk.y, mk.w, mk.h}, mk.b, mk.g, mk.r);
+                img.fill_rect_bgr({mk.x + 6, mk.y + 5, mk.w / 3, mk.h / 3},
+                                  static_cast<std::uint8_t>(std::min(255, mk.b + 48)),
+                                  static_cast<std::uint8_t>(std::min(255, mk.g + 48)),
+                                  static_cast<std::uint8_t>(std::min(255, mk.r + 48)));
+            }
+        }
+        if (side == petit::OceanSide::Right) {
+            img = r17_flip_h(img.view());
+        }
+        r17_draw_sprint_button(img, mapper.point("sprint_button"), mapper.scale(), sprint_lit);
+        return img;
+    };
+
+    auto parse_stall_sec = [](std::string_view l) -> double {
+        const std::string_view key = "视觉地标持续未前进（";
+        const auto pos = l.find(key);
+        if (pos == std::string_view::npos) return -1.0;
+        return std::atof(std::string(l.substr(pos + key.size())).c_str());
+    };
+
+    // 子测 1：黄圈疾跑常亮且无巨石压境时，在 5.0..5.5s 临崖窗内首次命中 place_stag 即禁放行（首拍脱困、0 重按、停滞时长 < 7.0s）
+    for (const petit::OceanSide side : {petit::OceanSide::Left, petit::OceanSide::Right}) {
+        FakeClock clock;
+        petit::CoordMapper mapper(1280, 720);
+        EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+        struct Sim {
+            int frames = 0;
+            double walk_start_t = -1.0;
+            bool saw_stall_trigger = false;
+            bool saw_reseat = false;
+            double escape_el = -1.0;
+            double reported_stall_s = -1.0;
+        } sim;
+
+        struct StallTouch final : public petit::ITouchBackend {
+            StallTouch(Sim& s, const FakeClock& c) : sim_(s), clk_(c) {}
+            bool touch_down(int ct, int, int, int) override {
+                if (ct == petit::VirtualJoystick::kMoveContact && sim_.walk_start_t < 0.0) {
+                    sim_.walk_start_t = clk_.now_s();
+                }
+                return true;
+            }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            Sim& sim_;
+            const FakeClock& clk_;
+        } tb(sim, clock);
+
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        R17AlwaysIdleHud hud;
+        ScriptFrameSource frames{[&](int) {
+            const int f = sim.frames++;
+            const double el = (sim.walk_start_t > 0.0) ? (clock.now_s() - sim.walk_start_t) : 0.0;
+            // el < 1.5s 确保首样本入队 place_history；el∈[1.5, 6.4) 隐藏地标；el>=6.4s 恢复地标使首次命中时 wall≈5.1..5.5s
+            const bool show_lm = (el < 1.5) || (el >= 6.4);
+            return make_landmark_shore(side, mapper, /*sprint_lit=*/true, show_lm, f);
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view l) {
+            if (l.find("视觉地标持续未前进") != std::string_view::npos) {
+                sim.saw_stall_trigger = true;
+                if (sim.escape_el < 0.0 && sim.walk_start_t > 0.0) {
+                    sim.escape_el = clock.now_s() - sim.walk_start_t;
+                }
+                sim.reported_stall_s = std::max(sim.reported_stall_s, parse_stall_sec(l));
+            }
+            if (l.find("视觉地标检出原地零推进") != std::string_view::npos) {
+                sim.saw_reseat = true;
+            }
+        };
+        ctx.is_stopping = [&]() {
+            return sim.saw_stall_trigger || sim.frames >= 240 ||
+                   (sim.walk_start_t > 0.0 && (clock.now_s() - sim.walk_start_t) >= 12.0);
+        };
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_only = true;
+        cfg.use_map = false;
+        cfg.use_onnx = false;
+        cfg.auto_eat = false;
+        cfg.auto_claim_footprints = false;
+        cfg.continuous_sprint = true;
+        cfg.sprint_mode = petit::PatrolSprintMode::Always;
+        cfg.patrol_minutes = 2.0;
+        (void)petit::run_coastal_fishing(ctx, cfg);
+
+        EXPECT_TRUE(sim.walk_start_t > 0.0);
+        EXPECT_TRUE(sim.saw_stall_trigger);
+        EXPECT_FALSE(sim.saw_reseat);
+        // 临崖恢复地标（el=6.4s）后在 <0.5s 内首拍即脱困，绝不被 defer_sprint_confirm_or_bg 延误
+        EXPECT_TRUE(sim.escape_el >= 6.3 && sim.escape_el < 7.2);
+        EXPECT_TRUE(sim.reported_stall_s >= 4.2 && sim.reported_stall_s < 7.0);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+
+    // 子测 2：超过 9.5s 墙钟陈旧样本彻底淘汰/跳过（绝不出现 R18 L138 跨拍匹配 wall=135ds / dt=108ds）
+    {
+        FakeClock clock;
+        petit::CoordMapper mapper(1280, 720);
+        EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+        struct JumpSim {
+            int frames = 0;
+            double walk_start_t = -1.0;
+            bool jumped_wall = false;
+            double jump_done_t = -1.0;
+            bool saw_zombie_match_after_jump = false;
+            double max_reported_stall_s = 0.0;
+        } sim;
+
+        struct JumpTouch final : public petit::ITouchBackend {
+            JumpTouch(JumpSim& s, const FakeClock& c) : sim_(s), clk_(c) {}
+            bool touch_down(int ct, int, int, int) override {
+                if (ct == petit::VirtualJoystick::kMoveContact && sim_.walk_start_t < 0.0) {
+                    sim_.walk_start_t = clk_.now_s();
+                }
+                return true;
+            }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            JumpSim& sim_;
+            const FakeClock& clk_;
+        } tb(sim, clock);
+
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        R17AlwaysIdleHud hud;
+        ScriptFrameSource frames{[&](int) {
+            const int f = sim.frames++;
+            const double el = (sim.walk_start_t > 0.0) ? (clock.now_s() - sim.walk_start_t) : 0.0;
+            if (!sim.jumped_wall && sim.walk_start_t > 0.0 && el >= 1.8) {
+                // 在样本已入队后模拟长时间停顿/转镜导致墙钟跳增 10.5s（此时 walk_time 仅增 1.8s < 7.5s）
+                clock.sleep_s(10.5);
+                sim.jumped_wall = true;
+                sim.jump_done_t = clock.now_s();
+            }
+            return make_landmark_shore(petit::OceanSide::Left, mapper, /*sprint_lit=*/true, true, f);
+        }};
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view l) {
+            const double s = parse_stall_sec(l);
+            if (s > 0.0) {
+                sim.max_reported_stall_s = std::max(sim.max_reported_stall_s, s);
+                if (sim.jumped_wall && (clock.now_s() - sim.jump_done_t) < 1.2) {
+                    sim.saw_zombie_match_after_jump = true;
+                }
+            }
+        };
+        ctx.is_stopping = [&]() {
+            return sim.frames >= 220 || (sim.jumped_wall && (clock.now_s() - sim.jump_done_t) >= 5.0);
+        };
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_only = true;
+        cfg.use_map = false;
+        cfg.use_onnx = false;
+        cfg.auto_eat = false;
+        cfg.auto_claim_footprints = false;
+        cfg.continuous_sprint = true;
+        cfg.sprint_mode = petit::PatrolSprintMode::Smart;
+        cfg.patrol_minutes = 2.0;
+        (void)petit::run_coastal_fishing(ctx, cfg);
+
+        EXPECT_TRUE(sim.jumped_wall);
+        EXPECT_FALSE(sim.saw_zombie_match_after_jump);
+        EXPECT_TRUE(sim.max_reported_stall_s < 8.0);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+// 29. R19-C：海葵浅滩深水凹湾向内陆切弯（L/R 严格对称）+ 开阔浅滩轻绕预算放行 + 丢海第 3 拍前方高深水禁向海切。
+PETIT_TEST(R19TidalFlatConcaveBayCarveAndNudgeBudgetLR) {
+    // (1) select_inland_nudge_budget_for_terrain 白盒矩阵
+    {
+        // 开阔海葵浅滩即使 ocean_ratio<0.05 或 ahead_w<0.15 && dist>=95，首次卡滞放行 1 阶轻绕绕开凹湾
+        const auto b_low_oc = petit::detail::select_inland_nudge_budget_for_terrain(
+            true, 0, 0.03, 50.0, 0.0, 0.05, 110.0, /*on_tidal_flat=*/true, /*boulder=*/false, 0.02, 20.0);
+        EXPECT_EQ(b_low_oc.max_stages, 1);
+
+        const auto b_far_dist = petit::detail::select_inland_nudge_budget_for_terrain(
+            true, 0, 0.25, 50.0, 0.0, 0.08, 120.0, /*on_tidal_flat=*/true, /*boulder=*/false, 0.05, 20.0);
+        EXPECT_EQ(b_far_dist.max_stages, 1);
+
+        // 真实端点巨石死角 / 草坪内陆 / 短时连卡 / 冷却未过：严格保持 max_stages=0 直接掉头
+        const auto b_boulder = petit::detail::select_inland_nudge_budget_for_terrain(
+            true, 0, 0.03, 50.0, 0.0, 0.05, 110.0, /*on_tidal_flat=*/true, /*boulder=*/true, 0.02, 20.0);
+        EXPECT_EQ(b_boulder.max_stages, 0);
+
+        const auto b_grass = petit::detail::select_inland_nudge_budget_for_terrain(
+            true, 0, 0.03, 50.0, 0.0, 0.05, 110.0, /*on_tidal_flat=*/true, /*boulder=*/false, 0.22, 20.0);
+        EXPECT_EQ(b_grass.max_stages, 0);
+
+        const auto b_streak = petit::detail::select_inland_nudge_budget_for_terrain(
+            true, 1, 0.25, 50.0, 0.0, 0.08, 120.0, /*on_tidal_flat=*/true, /*boulder=*/false, 0.02, 20.0);
+        EXPECT_EQ(b_streak.max_stages, 0);
+
+        const auto b_cd = petit::detail::select_inland_nudge_budget_for_terrain(
+            true, 0, 0.03, 15.0, 0.0, 0.05, 110.0, /*on_tidal_flat=*/true, /*boulder=*/false, 0.02, 20.0);
+        EXPECT_EQ(b_cd.max_stages, 0);
+
+        // 非浅滩实心死角保持原有行为（max_stages=0）
+        const auto b_non_tidal = petit::detail::select_inland_nudge_budget_for_terrain(
+            true, 0, 0.25, 50.0, 0.0, 0.08, 120.0, /*on_tidal_flat=*/false, /*boulder=*/false, 0.02, 20.0);
+        EXPECT_EQ(b_non_tidal.max_stages, 0);
+    }
+
+    // (2) compute_deep_bay_inland_carve_rad 严格 L/R 对称白盒检验
+    {
+        const double l_bay = petit::detail::compute_deep_bay_inland_carve_rad(petit::OceanSide::Left, 54.0, 0.45);
+        const double r_bay = petit::detail::compute_deep_bay_inland_carve_rad(petit::OceanSide::Right, -54.0, 0.45);
+        EXPECT_TRUE(l_bay >= 0.55 && l_bay <= 0.88);
+        EXPECT_TRUE(std::abs(l_bay + r_bay) < 1e-9);
+
+        // 前方深水 < 0.30、内陆弯折角 < 35°、或向海侧弯折 -> 0.0
+        EXPECT_EQ(petit::detail::compute_deep_bay_inland_carve_rad(petit::OceanSide::Left, 54.0, 0.25), 0.0);
+        EXPECT_EQ(petit::detail::compute_deep_bay_inland_carve_rad(petit::OceanSide::Left, 30.0, 0.50), 0.0);
+        EXPECT_EQ(petit::detail::compute_deep_bay_inland_carve_rad(petit::OceanSide::Left, -60.0, 0.50), 0.0);
+        EXPECT_EQ(petit::detail::compute_deep_bay_inland_carve_rad(petit::OceanSide::Right, 60.0, 0.50), 0.0);
+    }
+
+    // (3) 真实 coastal_seg.onnx 复验 R18 t0111s / t0122s（原+镜）均触发强向内陆切弯且 L/R 镜像对称
+    const fs::path res_dir(PETIT_REPO_RESOURCE_DIR);
+    const fs::path seg_model = res_dir / "model" / "coastal" / "coastal_seg.onnx";
+    const fs::path preset_720 = res_dir / "presets" / "default_anchors.json";
+    const fs::path art_root = res_dir.parent_path().parent_path() / "artifacts" / "Next-Live-20261213";
+    const fs::path t0111 = art_root / "stage-g-720p-r18" / "frames" / "stage-g-720p-r18_t0111s_masked.png";
+    const fs::path t0122 = art_root / "stage-g-720p-r18" / "frames" / "stage-g-720p-r18_t0122s_masked.png";
+    if (fs::is_regular_file(seg_model) && petit::OrtRuntime::instance().available() &&
+        fs::is_regular_file(t0111) && fs::is_regular_file(t0122)) {
+        petit::CoastalAiBundle ai;
+        std::string err;
+        EXPECT_TRUE(ai.segmenter.load(seg_model, 2, &err));
+        petit::CoordMapper mapper(1280, 720);
+        EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+        for (const fs::path& fp : {t0111, t0122}) {
+            auto loaded = petit::load_png_file(fp);
+            EXPECT_TRUE(loaded.ok() && !loaded.value.empty());
+            for (const bool mir : {false, true}) {
+                const petit::Image img = mir ? r17_flip_h(loaded.value.view()) : loaded.value.clone();
+                const petit::OceanSide side = mir ? petit::OceanSide::Right : petit::OceanSide::Left;
+                const auto sc = petit::segment_coastal_scene(img.view(), &ai.segmenter, &mapper, true);
+                EXPECT_TRUE(sc.used_coastal_seg_onnx);
+                EXPECT_TRUE(sc.on_tidal_flat);
+                EXPECT_TRUE(sc.inland_grass_ratio < 0.05);
+                petit::Image steer = petit::coastal::CoastalContourTracker::apply_mobile_hud_mask(
+                    petit::extend_ocean_with_surf(img.view(), sc.ocean.mask_small.view(),
+                                                  sc.pier_mask_small.view()).view(),
+                    &mapper);
+                petit::coastal::CoastalContourTracker trk(petit::coastal::PatrolTrackerConfig::tight_shore());
+                trk.reset(side);
+                const auto dec = trk.step_from_scene(sc, steer.view(), {}, &mapper);
+                const auto plan = petit::plan_coastal_contour_2d(steer.view(), side, sc.pier_mask_small.view(), 55.0);
+                EXPECT_TRUE(plan.has_value());
+                EXPECT_TRUE(dec.coast.ahead_corridor_water_ratio >= 0.35);
+                const double carve = petit::detail::compute_deep_bay_inland_carve_rad(
+                    side, plan->bearing_deg, dec.coast.ahead_corridor_water_ratio);
+                if (!mir) {
+                    EXPECT_TRUE(carve >= 0.70);
+                } else {
+                    EXPECT_TRUE(carve <= -0.70);
+                }
             }
         }
     }

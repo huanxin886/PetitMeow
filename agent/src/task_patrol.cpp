@@ -24,6 +24,23 @@ namespace petit {
 
 namespace detail {
 
+InlandNudgeBudget select_inland_nudge_budget_for_terrain(
+    bool use_contour_2d,
+    int quick_stall_streak,
+    double ocean_ratio,
+    double walk_time_s,
+    double last_inland_nudge_walk_s,
+    double ahead_corridor_water_ratio,
+    std::optional<double> player_ocean_dist_px_720,
+    bool on_tidal_flat,
+    bool boulder_deadend_stall,
+    double inland_grass_ratio,
+    double cooldown_s = 20.0);
+
+double compute_deep_bay_inland_carve_rad(OceanSide side,
+                                         double eff_bearing_deg,
+                                         double ahead_corridor_water_ratio);
+
 bool should_abort_inland_bypass_for_terrain(const ImageView& frame_bgr,
                                             const CoastalSceneSegment& scene,
                                             double effective_ocean_ratio,
@@ -6582,7 +6599,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 (b3d.center_rock >= 0.45) &&
                 (b3d.bbox_w_720 >= 360) &&
                 (b3d.bbox_h_720 >= 200);
-            if (boulder_wall_hit || oblique_rock_nose_pressure) {
+            const bool center_rock_pressure =
+                (b3d.area_px_720 >= 22000) && (b3d.center_rock >= 0.20) &&
+                (b3d.bbox_w_720 >= 160) &&
+                (b3d.left_walkable < 0.65 && b3d.right_walkable < 0.65);
+            if (boulder_wall_hit || oblique_rock_nose_pressure || center_rock_pressure) {
                 last_boulder_pressure_t = now;
             }
             std::erase_if(beach_guard_history, [&](const BeachGuardEvent& ev) {
@@ -6831,9 +6852,14 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 stick.release_move(TouchReleaseReason::StaleFrame);
                 sync_sprint_rearm_on_stick_drop();
                 smoothed_bearing_deg.reset();
-                const double peek_sea_dx = (side == OceanSide::Left) ? -140.0 : 140.0;
-                (void)stick.drag_camera(peek_sea_dx, 0.0, 4, 0.012, false);
-                if (nav.active()) nav_trk.pending_cam_dx += peek_sea_dx;
+                // 浅滩前方已见高占比深水 (>=25%) 时严禁继续向深水侧偏头，改为向内陆侧偏转找回绕弯走廊（L/R 对称）。
+                const bool tidal_bay_ahead =
+                    scene.on_tidal_flat && (coast.ahead_corridor_water_ratio >= 0.25);
+                const double peek_dx = tidal_bay_ahead
+                                           ? ((side == OceanSide::Left) ? 140.0 : -140.0)
+                                           : ((side == OceanSide::Left) ? -140.0 : 140.0);
+                (void)stick.drag_camera(peek_dx, 0.0, 4, 0.012, false);
+                if (nav.active()) nav_trk.pending_cam_dx += peek_dx;
                 ctx.clock->sleep_s(0.05);
                 continue;
             }
@@ -6844,7 +6870,25 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 stick.release_move(TouchReleaseReason::StaleFrame);
                 sync_sprint_rearm_on_stick_drop();
                 nav_trk.flush_yaw();
-                // 若角色本就踩在宽浅滩上 (scene.on_tidal_flat)，只需向深水侧横移贴近并微回正，绝不直接触发无海面掉头。
+                // 浅滩前方已见高占比深水 (>=25%) 时，说明角色正顶向深水凹湾边缘而非远离海岸，
+                // 严禁执行 return_seaward_after_bypass 往深水里切，改为向内陆侧偏转并斜步脱离深水凹湾（L/R 对称）。
+                if (scene.on_tidal_flat && coast.ahead_corridor_water_ratio >= 0.25) {
+                    detail::emit_info(ctx, "浅滩前方已见高占比深水凹湾，改为向内陆侧偏转脱离深水边界……");
+                    const double away_dx = (side == OceanSide::Left) ? 185.0 : -185.0;
+                    (void)stick.drag_camera(away_dx, 0.0, 4, 0.014, false);
+                    nav::record_cam_drag_yaw(nav, away_dx);
+                    const double step_inland_diag =
+                        (side == OceanSide::Left) ? (-VirtualJoystick::kPi * 0.25) : (-VirtualJoystick::kPi * 0.75);
+                    (void)stick.step_move(step_inland_diag, 0.92, 0.45, /*release_after=*/true);
+                    nav::record_kinematic_step(nav, step_inland_diag, 0.92, 0.45);
+                    lost_coast_streak = 0;
+                    smoothed_bearing_deg.reset();
+                    prev_raw_bearing_deg.reset();
+                    prev_frame = {};
+                    nav_trk.reset(ctx.clock->now_s());
+                    continue;
+                }
+                // 若角色本就踩在宽浅滩上 (scene.on_tidal_flat) 且前方无深水阻挡，向深水侧横移贴近并微回正。
                 detail::emit_info(ctx, scene.on_tidal_flat
                                            ? "宽浅滩外侧深水线暂出视野，向深水侧轻切重锁水线……"
                                            : "干沙滩暂时偏离水线，主动向海侧/浅滩切入重锁海岸……");
@@ -7518,6 +7562,19 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     desired_walk_angle =
                         (side == OceanSide::Left) ? (kFwdAngle + inland_nudge_rad) : (kFwdAngle - inland_nudge_rad);
                 }
+                // 前方高占比深水凹湾 (>=30%) 且等高线明显向内陆弯折 (>=35°)：主动斜向内陆切弯，绝不死推 12 点顶深水空气墙（L/R 对称）。
+                const double bay_inland_carve_rad =
+                    (!pier_first_tick_evade && !pier_any_nearby && !boulder_ahead)
+                        ? detail::compute_deep_bay_inland_carve_rad(side, eff_b, coast.ahead_corridor_water_ratio)
+                        : 0.0;
+                const bool deep_bay_inland_carve = (std::abs(bay_inland_carve_rad) > 1e-6);
+                if (deep_bay_inland_carve) {
+                    const double existing_inland_rad =
+                        (side == OceanSide::Left) ? (desired_walk_angle - kFwdAngle) : (kFwdAngle - desired_walk_angle);
+                    const double eff_inland_rad = std::max(existing_inland_rad, std::abs(bay_inland_carve_rad));
+                    desired_walk_angle =
+                        (side == OceanSide::Left) ? (kFwdAngle + eff_inland_rad) : (kFwdAngle - eff_inland_rad);
+                }
                 if (!pier_first_tick_evade && (surf_shore_close || pier_early_warning) && side != OceanSide::None) {
                     // 硬不变量：近岸保护区或前方木码头初露端倪时，绝不允许任何残留向海侧偏角分量（L/R 严格对称）。
                     if (side == OceanSide::Left && desired_walk_angle < kFwdAngle) {
@@ -7609,7 +7666,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 cruise_opts.sprint_requested =
                     cfg.effective_continuous_sprint() && sprint_state.last_visual_sprinting && !pier_early_warning;
                 stick.set_motion_intent(
-                    (use_s3_shore_angle || need_curve_sea_carve) ? "shore_converge_cruise" : "coastal_cruise");
+                    (use_s3_shore_angle || need_curve_sea_carve || deep_bay_inland_carve)
+                        ? "shore_converge_cruise"
+                        : "coastal_cruise");
                 if (stick.drive_cruise(desired_walk_angle, throttle, cruise_opts)) {
                     commanded_walk = true;
                     walk_angle = desired_walk_angle;
@@ -7648,25 +7707,31 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         }
                     );
                 }
-                if (st.dx != 0) {
+                if (st.dx != 0 || deep_bay_inland_carve) {
                     // 移动端触控转屏灵敏度 (~0.112°/px) 较低且视野较窄：
                     // 直岸常规跟线维持 1.20x / 185px 保高帧率且不画龙；仅在真正向海凸弯（近远端同向外拐）、
-                    // 实测外扩漂移或疾跑入弯时抬升至 1.48x / 215px（<=220px 零分段停顿）迅速追上岸线。
+                    // 前方高占比深水凹湾向内陆切弯、实测外扩漂移或疾跑入弯时抬升至 1.48x / 215px（<=220px 零分段停顿）。
                     const bool urgent_sea_track =
                         !pier_early_warning &&
                         ((seaward_bearing >= 26.0 && seaward_preview >= 24.0) ||
+                         deep_bay_inland_carve ||
                          drifting_outward ||
                          (sprint_state.last_visual_sprinting && same_sign_curve && abs_b >= 28.0 && abs_pb >= 24.0));
+                    const double base_dx =
+                        (deep_bay_inland_carve &&
+                         ((side == OceanSide::Left && st.dx < 90) || (side == OceanSide::Right && st.dx > -90)))
+                            ? ((side == OceanSide::Left) ? 130.0 : -130.0)
+                            : static_cast<double>(st.dx);
                     const double mult_cap =
                         (abs_b > 36.0 || urgent_sea_track) ? 215.0 : ((abs_b > 18.0) ? 185.0 : 145.0);
                     const double mult_gain =
-                        bearing_converging
+                        (bearing_converging && !deep_bay_inland_carve)
                             ? 0.85
                             : (urgent_sea_track ? 1.48 : ((abs_b > 24.0) ? 1.38 : 1.20));
                     const double smooth_dx =
                         stick.is_multitouch()
-                            ? std::clamp(std::round(static_cast<double>(st.dx) * mult_gain), -mult_cap, mult_cap)
-                            : std::clamp(std::round(static_cast<double>(st.dx) * 1.15), -210.0, 210.0);
+                            ? std::clamp(std::round(base_dx * mult_gain), -mult_cap, mult_cap)
+                            : std::clamp(std::round(base_dx * 1.15), -210.0, 210.0);
                     if (std::abs(smooth_dx) >= 8.0) {
                         if (stick.is_multitouch()) {
                             // S4 连续镜头指平滑动：小幅同向修正合并在同一次 contact 1 接触内，边界仅重置镜头指不断移动指。
@@ -7927,6 +7992,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     const double dt_w = walk_time_s - old_s.walk_time;
                     const double dt_wall = now - old_s.wall_time;
                     if (dt_w < 1.5 && dt_wall < 2.2) continue;
+                    if (dt_w > 7.5 || dt_wall > 9.5) continue;
                     const ShoreMatchResult sm = match_shore_progress(old_s.feat, curr_feat);
                     if (!sm.matched) continue;
                     const double fwd_px =
@@ -7963,7 +8029,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     const double fwd_wall_rate = stag_fwd_px / safe_wall_dt;
                     const double abs_dy_wall_rate = std::abs(stag_m.dy_1280) / safe_wall_dt;
                     // 速率兜底 + 岩壁加速兜底 + A.4 真实墙钟硬底线：
-                    // 直接同时受真实墙钟 stag_wall_dt >= 6.0s 约束（结合低前向净位移 <= 12 px/s），死守 <8.0s 脱困。
+                    // 直接同时受真实墙钟 stag_wall_dt >= 5.2s 约束（结合低前向净位移 <= 12 px/s），死守 <7.0s 脱困。
                     const bool rate_pinned =
                         (stag_dt >= 3.5 && stag_m.inliers >= 8 && fwd_rate <= 14.0 && abs_dy_rate <= 14.0);
                     const bool boulder_rate_pinned =
@@ -7971,8 +8037,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         (fwd_rate <= 14.0 || abs_dy_rate <= 12.0);
                     const bool a4_hard_floor =
                         (stag_m.inliers >= 6) &&
-                        ((stag_dt >= 6.0 && abs_dy_rate <= 12.0) ||
-                         (stag_wall_dt >= 6.0 && abs_dy_wall_rate <= 12.0 && fwd_wall_rate <= 14.0));
+                        ((stag_dt >= 5.2 && abs_dy_rate <= 12.0) ||
+                         (stag_wall_dt >= 5.2 && abs_dy_wall_rate <= 12.0 && fwd_wall_rate <= 14.0));
                     const bool hard_pinned =
                         (stag_m.inliers >= 10 && std::abs(stag_m.dy_1280) <= 14.0 && std::abs(stag_m.dx_1280) <= 20.0) ||
                         (stag_dt >= 2.2 && stag_m.inliers >= 8 &&
@@ -7996,9 +8062,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                             vis_sprinting_now && cfg.effective_continuous_sprint();
                         const bool defer_sprint_confirm_or_bg =
                             sprint_proves_stick_alive && !boulder_blocking_front && !a4_hard_floor &&
+                            (stag_wall_dt < 5.0) &&
                             (!place_warned ||
                              (!beach_guard_history.empty() &&
-                              (now - beach_guard_history.back().wall_time) < 6.2 && stag_dt < 5.8));
+                              (now - beach_guard_history.back().wall_time) < 6.2 && stag_dt < 4.5));
                         if (defer_sprint_confirm_or_bg) {
                             place_warned = true;
                         } else if (!place_reseated_since_progress && !boulder_blocking_front &&
@@ -8072,7 +8139,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 if (!trigger_stall && !skip_place_push_this_tick) {
                     place_history.push_back({walk_time_s, now, std::move(curr_feat)});
                     std::erase_if(place_history, [&](const PlaceHistorySample& item) {
-                        return (walk_time_s - item.walk_time) > 7.5 && (now - item.wall_time) > 12.0;
+                        return (walk_time_s - item.walk_time) > 7.5 || (now - item.wall_time) > 9.5;
                     });
                     last_place_sample_walk = walk_time_s;
                 }
@@ -8389,18 +8456,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 }
             }
 
-            const InlandNudgeBudget budget = select_inland_nudge_budget(
-                use_contour_2d,
-                quick_stall_streak,
-                coast.ocean_ratio,
-                walk_time_s,
-                last_inland_nudge_walk_s,
-                coast.ahead_corridor_water_ratio,
-                contour_plan.has_value()
-                    ? std::optional<double>(contour_plan->player_ocean_dist_px)
-                    : std::nullopt);
             // 实心死角/峭壁 max_stages==0、正前巨石死角（内陆侧无可走干滩）或短时连卡时不浪费时间轻绕，直接 S-curve 掉头；
-            // 仅在首次偶发卡滞且允许内陆轻绕（且非木码头/巨石死角）时试跳 + 阶梯绕障。
+            // 开阔海葵浅滩卡滞于深水凹湾时放行 1 阶内陆轻绕（跳过无端 191° 中途折返）。
             const double inland_lane_walkable =
                 (side == OceanSide::Left) ? b3d.right_walkable : b3d.left_walkable;
             const bool boulder_deadend_stall =
@@ -8409,6 +8466,19 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 (b3d.area_px_720 >= 22000 && b3d.center_rock >= 0.20 && inland_lane_walkable < 0.18) ||
                 (b3d.area_px_720 >= 28000 && b3d.left_walkable < 0.18 && b3d.right_walkable < 0.18 &&
                  b3d.v_span >= 36.0);
+            const InlandNudgeBudget budget = detail::select_inland_nudge_budget_for_terrain(
+                use_contour_2d,
+                quick_stall_streak,
+                coast.ocean_ratio,
+                walk_time_s,
+                last_inland_nudge_walk_s,
+                coast.ahead_corridor_water_ratio,
+                contour_plan.has_value()
+                    ? std::optional<double>(contour_plan->player_ocean_dist_px)
+                    : std::nullopt,
+                scene.on_tidal_flat,
+                boulder_deadend_stall,
+                scene.inland_grass_ratio);
             const bool force_turn_quick_stall = ((quick_stall_streak >= 1 || boulder_deadend_stall) && !one_way);
             if (!force_turn_quick_stall && budget.max_stages > 0 && quick_stall_streak == 0 && !ctx.should_stop()) {
                 (void)stick.tap_slot("jump_button", 0.04, stick.is_multitouch());

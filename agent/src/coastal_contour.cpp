@@ -1196,6 +1196,57 @@ InlandNudgeBudget select_inland_nudge_budget(
     return {3, 0.12};
 }
 
+namespace detail {
+
+InlandNudgeBudget select_inland_nudge_budget_for_terrain(
+    bool use_contour_2d,
+    int quick_stall_streak,
+    double ocean_ratio,
+    double walk_time_s,
+    double last_inland_nudge_walk_s,
+    double ahead_corridor_water_ratio,
+    std::optional<double> player_ocean_dist_px_720,
+    bool on_tidal_flat,
+    bool boulder_deadend_stall,
+    double inland_grass_ratio,
+    double cooldown_s) {
+    const InlandNudgeBudget base = select_inland_nudge_budget(
+        use_contour_2d, quick_stall_streak, ocean_ratio, walk_time_s,
+        last_inland_nudge_walk_s, ahead_corridor_water_ratio,
+        player_ocean_dist_px_720, cooldown_s);
+    if (base.max_stages > 0) {
+        return base;
+    }
+    // 开阔海葵浅滩（非巨石死角、非草坪内陆、首次卡滞且冷却已过）在深水凹湾边缘因海面占比瞬低或离水 >=95px 卡滞时，
+    // 放行 1 阶内陆轻绕绕开凹湾，绝不直接 191° 中途折返；真实端点巨石/草坪死角仍保持 max_stages=0 立即掉头。
+    const bool cooldown_ok = (walk_time_s - last_inland_nudge_walk_s) >= cooldown_s;
+    if (use_contour_2d && cooldown_ok && on_tidal_flat && !boulder_deadend_stall &&
+        quick_stall_streak == 0 && inland_grass_ratio < 0.15) {
+        return {1, 0.14};
+    }
+    return base;
+}
+
+double compute_deep_bay_inland_carve_rad(OceanSide side,
+                                         double eff_bearing_deg,
+                                         double ahead_corridor_water_ratio) {
+    if (side == OceanSide::None || ahead_corridor_water_ratio < 0.30) {
+        return 0.0;
+    }
+    // 严格 L/R 对称：Left 海在左、向内陆（右）弯折为 bearing>0；Right 海在右、向内陆（左）弯折为 bearing<0。
+    const double inland_bearing = (side == OceanSide::Left) ? eff_bearing_deg : (-eff_bearing_deg);
+    if (inland_bearing < 35.0) {
+        return 0.0;
+    }
+    const double mag = std::clamp(
+        0.36 + (ahead_corridor_water_ratio - 0.30) * 0.80 + (inland_bearing - 35.0) * 0.008,
+        0.38, 0.88);
+    // 屏幕坐标系正前为 -pi/2：Left 向内陆（右）切为 +mag，Right 向内陆（左）切为 -mag。
+    return (side == OceanSide::Left) ? mag : (-mag);
+}
+
+} // namespace detail
+
 // ---- 纯 C++20 木码头视觉分割、障碍分析与归岸移交判定 ----
 
 Image segment_wooden_pier(const ImageView& bgr_frame, const ImageView& ocean_mask_small) {

@@ -641,6 +641,7 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
     const Image crop = resize(to_bgr24(frame_bgr.subview(roi)).view(), kSubW, kSubH, InterpMode::Area);
     Image gray(kSubW, kSubH, 1, 0);
     Image raw_rock(kSubW, kSubH, 1, 0);
+    Image warm_rock_cand(kSubW, kSubH, 1, 0);
     Image walkable_base(kSubW, kSubH, 1, 0);
     Image cool_sand_cand(kSubW, kSubH, 1, 0);
     std::array<std::uint8_t, kSubW * kSubH> v_grid{};
@@ -653,6 +654,7 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
         const std::uint8_t* prow = crop.row(y);
         std::uint8_t* grow = gray.row(y);
         std::uint8_t* rrow = raw_rock.row(y);
+        std::uint8_t* wrmrow = warm_rock_cand.row(y);
         std::uint8_t* wrow = walkable_base.row(y);
         std::uint8_t* crow = cool_sand_cand.row(y);
         const int oy = has_ocean ? std::clamp((ry0 + (y * rh) / kSubH) * ocean_mask_small.height() / fh,
@@ -726,6 +728,15 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
                 if (walkable_sand || walkable_dry) {
                     wrow[x] = 255;
                 }
+                // 晴天暖棕 3D 巨石受光岩面候选（实测 R18 t0192s / R17 t0087s 端点 A 巨石
+                // H∈[15,32], S∈[35,106], V∈[65,212], R-B∈[22,80]，而同帧平坦暖橙干沙滩 H≈11, S≈133..153, R-B≈86..130）：
+                // 绝不单凭颜色直判，须经下方「与真实暗灰岩缝种子 8-连通贴合 + 自身具备 3D 棱面梯度」双重门控才移入 raw_rock。
+                const bool warm_brown_rock =
+                    (h >= 15 && h <= 32 && sat >= 35 && sat <= 106 && v >= 65 && v <= 212 &&
+                     (r - b) >= 22 && (r - b) <= 80 && r >= g - 4 && g >= b + 4);
+                if (warm_brown_rock) {
+                    wrmrow[x] = 255;
+                }
             }
         }
     }
@@ -745,6 +756,138 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
                            2 * static_cast<int>(r2[x]) + static_cast<int>(r2[x + 1]);
             gmag[static_cast<std::size_t>(y * kSubW + x)] =
                 static_cast<float>(std::hypot(static_cast<double>(gx) * 0.25, static_cast<double>(gy) * 0.25));
+        }
+    }
+
+    // 晴天暖棕 3D 岩面双重门控合并（L/R 严格对称）：
+    // 1) 从既有中性灰/暗岩缝核心（raw_rock 且非冷夜滩候选）筛选足够面积的真实岩缝锚点（>=24px）；
+    // 2) 对 warm_rock_cand 逐 8-连通块校验：必须紧贴暗灰岩缝锚点（接触 >=14 像素）且块内部具备
+    //    真实 3D 岩石棱面梯度（p75>=3.8 && g>=6 占 >=14%，严格排除低梯度平坦干沙滩与偶发阴影沙带）；
+    // 3) 仅将通过双重门控的暖棕岩面移入 raw_rock 并同步从 walkable_base 剔除。
+    {
+        std::vector<std::uint8_t> anchor_seed(static_cast<std::size_t>(kSubW * kSubH), 0);
+        std::vector<std::uint8_t> seed_vis(static_cast<std::size_t>(kSubW * kSubH), 0);
+        std::vector<int> q;
+        q.reserve(1024);
+        for (int y = 0; y < kSubH; ++y) {
+            const std::uint8_t* rrow = raw_rock.row(y);
+            const std::uint8_t* crow = cool_sand_cand.row(y);
+            for (int x = 0; x < kSubW; ++x) {
+                const int idx = y * kSubW + x;
+                if (rrow[x] == 0 || crow[x] != 0 || seed_vis[static_cast<std::size_t>(idx)] != 0) continue;
+                q.clear();
+                q.push_back(idx);
+                seed_vis[static_cast<std::size_t>(idx)] = 1;
+                int dark_seed_cnt = 0;
+                for (std::size_t hi = 0; hi < q.size(); ++hi) {
+                    const int cur = q[hi];
+                    if (v_grid[static_cast<std::size_t>(cur)] <= 135) {
+                        ++dark_seed_cnt;
+                    }
+                    const int cx = cur % kSubW;
+                    const int cy = cur / kSubW;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        const int ny = cy + dy;
+                        if (ny < 0 || ny >= kSubH) continue;
+                        const std::uint8_t* nr = raw_rock.row(ny);
+                        const std::uint8_t* nc = cool_sand_cand.row(ny);
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if (dx == 0 && dy == 0) continue;
+                            const int nx = cx + dx;
+                            if (nx < 0 || nx >= kSubW) continue;
+                            const int ni = ny * kSubW + nx;
+                            if (seed_vis[static_cast<std::size_t>(ni)] != 0 || nr[nx] == 0 || nc[nx] != 0) continue;
+                            seed_vis[static_cast<std::size_t>(ni)] = 1;
+                            q.push_back(ni);
+                        }
+                    }
+                }
+                // 要求锚点块包含足够真实暗岩缝阴影（dark_seed_cnt>=16 且占 >=30%），彻底隔离明亮白浪边缘浅灰湿沙。
+                if (static_cast<int>(q.size()) >= 24 && dark_seed_cnt >= 16 &&
+                    dark_seed_cnt * 10 >= static_cast<int>(q.size()) * 3) {
+                    for (int pi : q) {
+                        anchor_seed[static_cast<std::size_t>(pi)] = 1;
+                    }
+                }
+            }
+        }
+
+        std::vector<std::uint8_t> warm_vis(static_cast<std::size_t>(kSubW * kSubH), 0);
+        std::vector<float> warm_grads;
+        warm_grads.reserve(1024);
+        for (int y = 0; y < kSubH; ++y) {
+            const std::uint8_t* wrm = warm_rock_cand.row(y);
+            for (int x = 0; x < kSubW; ++x) {
+                const int start = y * kSubW + x;
+                if (wrm[x] == 0 || warm_vis[static_cast<std::size_t>(start)] != 0) continue;
+                q.clear();
+                q.push_back(start);
+                warm_vis[static_cast<std::size_t>(start)] = 1;
+                int seed_contacts = 0;
+                for (std::size_t hi = 0; hi < q.size(); ++hi) {
+                    const int cur = q[hi];
+                    const int cx = cur % kSubW;
+                    const int cy = cur / kSubW;
+                    bool touches_seed = false;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        const int ny = cy + dy;
+                        if (ny < 0 || ny >= kSubH) continue;
+                        const std::uint8_t* nw = warm_rock_cand.row(ny);
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if (dx == 0 && dy == 0) continue;
+                            const int nx = cx + dx;
+                            if (nx < 0 || nx >= kSubW) continue;
+                            const int ni = ny * kSubW + nx;
+                            if (anchor_seed[static_cast<std::size_t>(ni)] != 0) {
+                                touches_seed = true;
+                            }
+                            if (warm_vis[static_cast<std::size_t>(ni)] == 0 && nw[nx] != 0) {
+                                warm_vis[static_cast<std::size_t>(ni)] = 1;
+                                q.push_back(ni);
+                            }
+                        }
+                    }
+                    if (touches_seed) ++seed_contacts;
+                }
+                if (seed_contacts < 14 || static_cast<int>(q.size()) < 40) continue;
+
+                warm_grads.clear();
+                int warm_g6 = 0;
+                for (int pi : q) {
+                    const int px = pi % kSubW;
+                    const int py = pi / kSubW;
+                    if (px <= 0 || px >= kSubW - 1 || py <= 0 || py >= kSubH - 1) continue;
+                    // 仅采 warm_rock_cand 自身 3x3 严格内部像素梯度，彻底隔离散落小暗石/贝壳与平滑沙滩之间的边界跳变。
+                    bool all_inside = true;
+                    for (int dy = -1; dy <= 1 && all_inside; ++dy) {
+                        const std::uint8_t* ww = warm_rock_cand.row(py + dy);
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if (ww[px + dx] == 0) {
+                                all_inside = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (!all_inside) continue;
+                    const float gv = gmag[static_cast<std::size_t>(pi)];
+                    warm_grads.push_back(gv);
+                    if (gv >= 6.0f) ++warm_g6;
+                }
+                if (warm_grads.size() < 20) continue;
+                std::sort(warm_grads.begin(), warm_grads.end());
+                const std::size_t wn = warm_grads.size();
+                const float wp75 = warm_grads[std::min(
+                    wn - 1, static_cast<std::size_t>(std::lround(0.75 * static_cast<double>(wn - 1))))];
+                const double wg6_ratio = static_cast<double>(warm_g6) / static_cast<double>(wn);
+                if (wp75 >= 3.8f && wg6_ratio >= 0.14) {
+                    for (int pi : q) {
+                        const int px = pi % kSubW;
+                        const int py = pi / kSubW;
+                        raw_rock.row(py)[px] = 255;
+                        walkable_base.row(py)[px] = 0;
+                    }
+                }
+            }
         }
     }
 
@@ -981,14 +1124,20 @@ Close3DBoulderHit detect_close_3d_boulder_block(const ImageView& frame_bgr,
     // 八重立体巨石死角门槛（全天候实拍海岸尽头巨石堆 + 单测验证）：
     // 1..5 排沙滩/雪地/低矮小礁石/海面/木码头 + 平滑冷蓝灰夜间平滩与无局部棱面梯度平面；
     // 6. 正前居中走廊 x=520..760 岩石遮挡 >= 24%；
-    // 7. 关键防误掉头守卫：左右两侧近前走廊 (440..640 与 640..840) 均无宽阔可通行干滩/平滩 (<18%)！
+    // 7. 关键防误掉头守卫：左右两侧近前走廊 (440..640 与 640..840) 均无宽阔可通行干滩/平滩 (<18%)；
+    //    若为超级贴脸宽巨石正脸（area>=75k, bbox_w>=360, center_rock>=55%），允许靠海侧脚下极窄细滩最高 28%（严格 L/R 对称）。
+    const bool corridors_blocked =
+        (out.left_walkable < 0.18 && out.right_walkable < 0.18) ||
+        (out.area_px_720 >= 75000 && out.bbox_w_720 >= 360 && out.center_rock >= 0.55 &&
+         std::min(out.left_walkable, out.right_walkable) < 0.18 &&
+         std::max(out.left_walkable, out.right_walkable) < 0.28);
     out.detected = (out.area_px_720 >= 32000) &&
                    (out.bbox_w_720 >= 210) &&
                    (out.bbox_h_720 >= 152) &&
                    (bot_y_720 >= 276) &&
                    (top_y_720 <= 252) &&
                    (out.center_rock >= 0.24) &&
-                   (out.left_walkable < 0.18 && out.right_walkable < 0.18) &&
+                   corridors_blocked &&
                    (out.v_span >= 24.0) &&
                    (out.dark_share >= 0.15 && out.dark_share <= 0.94);
     return out;
