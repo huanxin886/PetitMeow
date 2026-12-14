@@ -424,48 +424,51 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
     }
 
     const double s = std::max(0.25, ctx.mapper->scale());
+    const double poll_s = std::clamp(cfg.poll_interval_s, 0.2, 2.0);
+    const int max_polls = std::clamp(cfg.max_page_polls, 2, 20);
     const Rect header_roi = detail::map_720(*ctx.mapper, 30, 15, 260, 75);
     const Rect top_tabs_roi = detail::map_720(*ctx.mapper, 25, 10, 495, 76);
-    const Rect perm_tab_badge_roi = detail::map_720(*ctx.mapper, 215, 4, 95, 52);
-    const Rect daily_tab_badge_roi = detail::map_720(*ctx.mapper, 420, 4, 118, 62);
-    // 实机 720p 下「每日足迹行为」与「今日已走过星球 X圈」位于 y≈108..162（旧 y=175 彻底漏扫导致切页超时退出！）。
+    // 实机标定独立双页签紧缩 ROI（720P 逻辑坐标并按分辨率缩放）：
+    // 常驻角标 [249,13,24,24] -> [242,6,38,38]；每日角标 [474,13,24,24] -> [467,6,38,38]，彻底避开选中态黄色胶囊底色串色。
+    const Rect perm_tab_badge_roi = detail::map_720(*ctx.mapper, 242, 6, 38, 38);
+    const Rect daily_tab_badge_roi = detail::map_720(*ctx.mapper, 467, 6, 38, 38);
+    // 实机 720p 下「每日足迹行为」与「今日已走过星球 X圈」位于 y≈108..162。
     const Rect daily_banner_roi = detail::map_720(*ctx.mapper, 20, 92, 960, 198);
+    const Rect left_behavior_roi = detail::map_720(*ctx.mapper, 130, 145, 235, 300);
+    const Rect left_toast_roi = detail::map_720(*ctx.mapper, 0, 340, 320, 210);
     const Rect cards_roi = detail::map_720(*ctx.mapper, 140, 100, 1030, 610);
     const Rect jump_up_roi = detail::map_720(*ctx.mapper, 1130, 140, 125, 110);
     const Rect jump_down_roi = detail::map_720(*ctx.mapper, 1130, 585, 125, 120);
     const Rect sidebar_roi = detail::map_720(*ctx.mapper, 20, 68, 135, 640);
 
     auto has_orange_gift_cue = [&](const ImageView& fv, const Rect& roi) -> bool {
-        if (ctx.vision && !ctx.vision->claim.find_gift_badges(fv, roi, s, 0.56).empty()) {
-            return true;
-        }
-        const Rect cr = roi.clamped(fv.width(), fv.height());
-        if (cr.empty() || fv.channels() < 3) return false;
-        const int ch = fv.channels();
-        int orange_px = 0;
-        int white_px = 0;
-        for (int y = cr.y; y < cr.bottom(); ++y) {
-            const std::uint8_t* row = fv.ptr(0, y);
-            for (int x = cr.x; x < cr.right(); ++x) {
-                const std::uint8_t* px = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
-                const int b = px[0];
-                const int g = px[1];
-                const int r = px[2];
-                const int mx = std::max({r, g, b});
-                const int mn = std::min({r, g, b});
-                if (r >= 175 && g >= 42 && g <= 190 && b <= 110 && (r - b) >= 82) {
-                    ++orange_px;
-                } else if (mx > 210 && (mx - mn) < 50) {
-                    ++white_px;
+        const ClaimVision* cv = ctx.vision ? &ctx.vision->claim : nullptr;
+        return ClaimVision::has_footprints_tab_gift_badge(cv, fv, roi, s, 0.56);
+    };
+
+    auto in_fp_header = [&](const ImageView& fv) {
+        return detail::find_ocr_roi(ctx, fv, header_roi, {"足迹手册", "络米足迹", "常驻"}).has_value();
+    };
+    auto on_daily_page = [&](const ImageView& fv) {
+        return detail::find_ocr_roi(ctx, fv, daily_banner_roi, {"每日足迹行为", "今日已走过星球"}).has_value();
+    };
+    auto in_fp = [&](const ImageView& fv) {
+        return in_fp_header(fv) || on_daily_page(fv);
+    };
+    auto has_left_reward_toast = [&](const ImageView& fv) -> bool {
+        if (!ctx.ocr) return false;
+        return ClaimVision::is_footprints_reward_toast_texts(detail::ocr_roi(ctx, fv, left_toast_roi));
+    };
+    auto has_daily_pending_infusion_plus = [&](const ImageView& fv) -> bool {
+        if (!ctx.ocr) return false;
+        for (const auto& h : detail::ocr_roi(ctx, fv, left_behavior_roi)) {
+            if (h.text.find('+') != std::string::npos) {
+                for (char ch : h.text) {
+                    if (ch >= '0' && ch <= '9') return true;
                 }
             }
         }
-        return orange_px >= std::max(22, static_cast<int>(std::lround(42.0 * s * s))) &&
-               white_px >= std::max(8, static_cast<int>(std::lround(14.0 * s * s)));
-    };
-
-    auto in_fp = [&](const ImageView& fv) {
-        return detail::find_ocr_roi(ctx, fv, header_roi, {"足迹手册", "络米足迹", "常驻"}).has_value();
+        return false;
     };
 
     NetworkReconnectGuard net_guard{};
@@ -473,9 +476,6 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
     if (!cap.ok()) { res.ok = false; return res; }
     for (int enter_try = 0; enter_try < 2 && !in_fp(cap.value.view()); ++enter_try) {
         auto hud_hit = detail::find_ocr_roi(ctx, cap.value.view(), ctx.mapper->roi("top_right_hud"), {"络米足迹"});
-        // 手册加载时间不固定：首次打开、网络抖动、设备繁忙时都能超过 1 秒，
-        // 原来固定 sleep 0.75s 再单次判帧，慢一拍就直接失败（实测两次一败一成）。
-        // 改成 0.35s 一轮轮询，最多等 6 秒，并把真实耗时打出来便于后续校准。
         const double enter_t0 = ctx.clock->now_s();
         bool entered = false;
         if (hud_hit.has_value()) {
@@ -489,14 +489,14 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                 }
             }
         }
-        const double enter_deadline = ctx.clock->now_s() + 6.0;
         Image last_enter_frame;
-        while (!entered && ctx.clock->now_s() < enter_deadline && !ctx.should_stop()) {
-            ctx.clock->sleep_s(0.35);
+        for (int poll = 0; poll < max_polls && !entered && !ctx.should_stop(); ++poll) {
+            ctx.clock->sleep_s(poll_s);
             auto c = ctx.frames->capture();
             if (c.ok() && !c.value.empty()) {
                 if (in_fp(c.value.view())) {
                     entered = true;
+                    cap = std::move(c);
                     detail::emit_info(ctx, "络米足迹手册已打开（等待 " +
                                                std::to_string(static_cast<int>(std::lround(
                                                    (ctx.clock->now_s() - enter_t0) * 1000.0))) +
@@ -518,79 +518,70 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                 }
             }
             res.ok = false;
-            res.message = "未能进入络米足迹手册（等待 " +
-                          std::to_string(static_cast<int>(std::lround(
-                              (ctx.clock->now_s() - enter_t0) * 1000.0))) +
-                          "ms 仍未出现手册页）";
-            return res;
-        }
-        cap = ctx.frames->capture();
-        if (!cap.ok() || !in_fp(cap.value.view())) {
-            res.ok = false;
-            res.message = "未能进入络米足迹手册";
+            res.message = "未能进入络米足迹手册（轮询 " + std::to_string(max_polls) + " 次仍未出现手册页）";
             return res;
         }
     }
 
-    // 标题出现不等于页面渲染完：卡片区还在渐入时就判定角标会全落空。
-    // 用识别确认卡片区/页签已出现再动手，而不是靠一个固定 sleep 去赌加载时长。
-    // 手机端手册页有本地缓存，首次进入或缓存回写时首帧可能是空壳，
-    // 因此给到 6s，并且每轮都重新抓帧，不能拿进页那一帧当结果。
+    // 页面渲染就绪动态轮询（按 0.8s 周期检查，严禁固定盲等）：确认卡片区/页签/每日标语已渲染。
     {
-        const double ready_deadline = ctx.clock->now_s() + 6.0;
-        bool cards_ready = false;
+        bool page_ready = false;
         const double ready_t0 = ctx.clock->now_s();
-        while (!cards_ready && ctx.clock->now_s() < ready_deadline && !ctx.should_stop()) {
+        for (int poll = 0; poll < max_polls && !page_ready && !ctx.should_stop(); ++poll) {
             auto rc = ctx.frames->capture();
             if (rc.ok() && !rc.value.empty()) {
                 const ImageView rv = rc.value.view();
-                cards_ready =
+                page_ready =
+                    on_daily_page(rv) ||
                     !ClaimVision::find_footprints_yellow_cards(rv, cards_roi, s).empty() ||
                     detail::find_ocr_roi(ctx, rv, cards_roi, {"领取"}, /*exact=*/true).has_value() ||
                     detail::find_ocr_roi(ctx, rv, top_tabs_roi, {"常驻", "每日"}).has_value() ||
-                    has_orange_gift_cue(rv, jump_down_roi) || has_orange_gift_cue(rv, jump_up_roi);
+                    has_orange_gift_cue(rv, perm_tab_badge_roi) ||
+                    has_orange_gift_cue(rv, daily_tab_badge_roi) ||
+                    has_orange_gift_cue(rv, jump_down_roi) ||
+                    has_orange_gift_cue(rv, jump_up_roi);
+                if (page_ready) {
+                    cap = std::move(rc);
+                    break;
+                }
             }
-            if (!cards_ready) ctx.clock->sleep_s(0.25);
+            ctx.clock->sleep_s(poll_s);
         }
-        if (cards_ready) {
-            // 就绪后必须刷新 cap：否则后面判角标用的还是进页那一帧，
-            // 会出现「页面确实有奖励却报无可领」的假阴性。
-            if (auto fresh = ctx.frames->capture(); fresh.ok() && !fresh.value.empty()) {
-                cap = std::move(fresh);
-            }
+        if (page_ready) {
             detail::emit_info(ctx, "络米足迹手册页已就绪（等待 " +
                                        std::to_string(static_cast<int>(std::lround(
                                            (ctx.clock->now_s() - ready_t0) * 1000.0))) +
                                        "ms）");
         } else {
             res.ok = false;
-            res.message = "络米足迹手册页面未就绪（6s 内未见卡片区或页签）";
+            res.message = "络米足迹手册页面未就绪（动态轮询超时）";
             return res;
         }
     }
 
-    // 快捷常驻领奖闭环：优先点击右下角/右上角橙色礼包跳转按钮直达已达成的亮黄色成就卡，
-    // 0-OCR 定位点击黄色整卡（并辅以「领取」OCR 兜底）-> 清弹窗 -> 检查顶栏/右下角礼包角标是否消失，循环直至清空。
-    // 绝不盲滑列表、绝不重复回点顶部已激活大类角标，避免在 UI 上浪费时间或卡死。
+    // ---- 1. 常驻页签领奖闭环（仅在 !cfg.daily_only 时执行） ----
     if (!cfg.daily_only && !ctx.should_stop()) {
-        const bool on_daily_now =
-            detail::find_ocr_roi(ctx, cap.value.view(), daily_banner_roi, {"每日足迹行为", "今日已走过星球"}).has_value();
-        // 不再用角标预判常驻页是否要扫：手机端页签角标非常小、又有渐入，
-        // 预判一漏就整段跳过，表现就是「页面明明有奖励却报无可领」。
-        // 已进入手册页就直接逐页签硬扫，让黄色卡片/「领取」自己说话。
-        const bool perm_has_badge = true;
-        (void)perm_has_badge;
-        if (perm_has_badge) {
-            if (on_daily_now) {
-                if (auto perm = detail::find_ocr_roi(ctx, cap.value.view(), top_tabs_roi, {"常驻"}); perm) {
-                    detail::click_hit_or(ctx, perm, perm->box.center());
-                    ctx.clock->sleep_s(0.5);
-                } else {
-                    const Point pp = detail::map_pt_720(*ctx.mapper, 155, 50);
-                    (void)ctx.touch->click(pp.x, pp.y);
-                    ctx.clock->sleep_s(0.5);
+        bool perm_page_ready = !on_daily_page(cap.value.view());
+        if (!perm_page_ready) {
+            if (auto perm = detail::find_ocr_roi(ctx, cap.value.view(), top_tabs_roi, {"常驻"}); perm) {
+                detail::click_hit_or(ctx, perm, perm->box.center());
+            } else {
+                const Point pp = detail::map_pt_720(*ctx.mapper, 155, 50);
+                (void)ctx.touch->click(pp.x, pp.y);
+            }
+            for (int poll = 0; poll < max_polls && !ctx.should_stop(); ++poll) {
+                ctx.clock->sleep_s(poll_s);
+                auto pc = ctx.frames->capture();
+                if (!pc.ok() || pc.value.empty()) continue;
+                if (in_fp_header(pc.value.view()) && !on_daily_page(pc.value.view())) {
+                    perm_page_ready = true;
+                    cap = std::move(pc);
+                    break;
                 }
             }
+        }
+
+        if (perm_page_ready) {
             int jump_clicks = 0;
             int stall_count = 0;
             Image last_jump_sig;
@@ -599,85 +590,143 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
             for (int round = 0; round < max_rounds; ++round) {
                 if (ctx.should_stop()) break;
                 auto fc = ctx.frames->capture();
-                if (!fc.ok()) break;
+                if (!fc.ok() || fc.value.empty()) break;
                 const ImageView fv = fc.value.view();
+                if (!in_fp(fv)) break;
 
-                // ① 0-OCR 秒检亮金黄色可领成就卡（并辅以精确 OCR「领取」兜底），点完即刻核验弹窗/卡片变化与角标是否消失。
+                // ① 双重就绪确认：同时校验存在礼盒角标线索（页签/跳转/侧栏）且卡片具备亮金黄色可点击领取状态。
+                const bool perm_badge_present =
+                    has_orange_gift_cue(fv, perm_tab_badge_roi) ||
+                    ClaimVision::has_orange_jump_arrow(fv, jump_down_roi, s) ||
+                    ClaimVision::has_orange_jump_arrow(fv, jump_up_roi, s) ||
+                    has_orange_gift_cue(fv, jump_down_roi) ||
+                    has_orange_gift_cue(fv, jump_up_roi) ||
+                    (ctx.vision != nullptr && !ctx.vision->claim.find_gift_badges(fv, sidebar_roi, s, 0.62).empty());
+
                 std::optional<Point> claim_pt;
+                std::optional<Rect> matched_card_rect;
                 bool matched_yellow_card = false;
                 const auto yellow_cards = ClaimVision::find_footprints_yellow_cards(fv, cards_roi, s);
-                if (!yellow_cards.empty()) {
-                    claim_pt = yellow_cards.front().center();
-                    matched_yellow_card = true;
-                } else if (auto claim_hit = detail::find_ocr_roi(ctx, fv, cards_roi, {"领取"}, /*exact=*/true);
-                           claim_hit.has_value()) {
-                    claim_pt = claim_hit->box.center();
+                if (!yellow_cards.empty() && perm_badge_present) {
+                    for (const auto& yc : yellow_cards) {
+                        if (ctx.ocr != nullptr) {
+                            const auto card_hits = detail::ocr_roi(ctx, fv, yc);
+                            bool blocked_done = false;
+                            std::optional<Point> exact_btn;
+                            for (const auto& h : card_hits) {
+                                if (h.text.find("已领") != std::string::npos ||
+                                    h.text.find("不可领") != std::string::npos ||
+                                    h.text.find("已完成") != std::string::npos) {
+                                    blocked_done = true;
+                                    break;
+                                }
+                                if (ClaimVision::is_safe_claim_text(h.text)) {
+                                    exact_btn = h.box.center();
+                                }
+                            }
+                            if (blocked_done) continue;
+                            claim_pt = exact_btn.value_or(yc.center());
+                        } else {
+                            claim_pt = yc.center();
+                        }
+                        matched_card_rect = yc;
+                        matched_yellow_card = true;
+                        break;
+                    }
+                } else if (perm_badge_present && ctx.ocr != nullptr) {
+                    if (auto claim_hit = detail::find_ocr_roi(ctx, fv, cards_roi, {"领取"}, /*exact=*/true);
+                        claim_hit.has_value() &&
+                        ClaimVision::is_safe_claim_text(claim_hit->text) &&
+                        ClaimVision::has_yellow_claim_highlight_near(fv, claim_hit->box.center(), s)) {
+                        claim_pt = claim_hit->box.center();
+                    }
                 }
 
                 if (claim_pt.has_value()) {
                     const Point pt = *claim_pt;
+                    const bool had_perm_badge_before = has_orange_gift_cue(fv, perm_tab_badge_roi);
+                    const Image before_card_sig =
+                        matched_card_rect.has_value() ? ClaimVision::header_signature(fv, *matched_card_rect) : Image{};
                     (void)ctx.touch->click(pt.x, pt.y);
-                    // 领取后不靠固定 sleep：奖励弹窗有展现动画，固定 0.45s 常在动画中
-                    // 就被 dismiss 跳过，随后又被下一帧的弹窗挡住，表现就是「点了没领到」。
-                    // 改成轮询——看到弹窗就关，看到卡片/「领取」变化就算成功。
+
+                    // 领后复核确认已领取（每 0.8s 轮询，最多 4 轮）：
+                    // 必须确认黄卡消失/「领取」按钮消失/非阻塞领奖 Toast 且状态变化/模态弹窗清除，绝不盲目计入成功！
                     const int tol = std::max(18, static_cast<int>(std::lround(45.0 * s)));
-                    auto claim_looks_done = [&](const ImageView& vfv) -> bool {
-                        if (!in_fp(vfv)) return false;
-                        if (matched_yellow_card) {
-                            for (const auto& yc : ClaimVision::find_footprints_yellow_cards(vfv, cards_roi, s)) {
-                                if (std::hypot(static_cast<double>(yc.center().x - pt.x),
-                                               static_cast<double>(yc.center().y - pt.y)) <= tol) {
-                                    return false;
-                                }
-                            }
-                            return true;
-                        }
-                        const int ttol = std::max(6, static_cast<int>(std::lround(12.0 * s)));
-                        for (const auto& h : detail::ocr_roi(ctx, vfv, cards_roi)) {
-                            if (h.text == "领取" && std::abs(h.box.center().x - pt.x) <= ttol &&
-                                std::abs(h.box.center().y - pt.y) <= ttol) {
-                                return false;
+                    auto yellow_card_still_present = [&](const ImageView& vfv) -> bool {
+                        const Point ref = matched_card_rect.has_value() ? matched_card_rect->center() : pt;
+                        for (const auto& yc : ClaimVision::find_footprints_yellow_cards(vfv, cards_roi, s)) {
+                            const bool pt_inside =
+                                pt.x >= yc.x && pt.x < yc.right() && pt.y >= yc.y && pt.y < yc.bottom();
+                            if (pt_inside ||
+                                std::hypot(static_cast<double>(yc.center().x - ref.x),
+                                           static_cast<double>(yc.center().y - ref.y)) <= tol) {
+                                return true;
                             }
                         }
-                        return true;
+                        return false;
                     };
+                    auto claim_text_still_present = [&](const ImageView& vfv) -> bool {
+                        if (!ctx.ocr) return false;
+                        const int ttol = std::max(12, static_cast<int>(std::lround(28.0 * s)));
+                        for (const auto& h : detail::ocr_roi(ctx, vfv, cards_roi)) {
+                            if (ClaimVision::is_safe_claim_text(h.text) &&
+                                std::abs(h.box.center().x - pt.x) <= ttol &&
+                                std::abs(h.box.center().y - pt.y) <= ttol) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    };
+
                     int dismissed = 0;
                     bool verified = false;
                     bool left_fp = false;
-                    const double claim_deadline = ctx.clock->now_s() + 2.2;
-                    while (!ctx.should_stop() && ctx.clock->now_s() < claim_deadline) {
-                        ctx.clock->sleep_s(0.22);
-                        dismissed += detail::dismiss_reward_popup(ctx, 2);
-                        if (dismissed > 0) {
-                            verified = true;
-                            break;
-                        }
+                    for (int vpoll = 0; vpoll < 4 && !ctx.should_stop(); ++vpoll) {
+                        ctx.clock->sleep_s(poll_s);
+                        const int pop_now = detail::dismiss_reward_popup(ctx, 2);
+                        dismissed += pop_now;
                         auto vc = ctx.frames->capture();
                         if (!vc.ok() || vc.value.empty()) continue;
                         const ImageView vfv = vc.value.view();
                         if (!in_fp(vfv)) {
-                            left_fp = true;
+                            if (pop_now > 0) {
+                                verified = true;
+                            } else {
+                                left_fp = true;
+                            }
                             break;
                         }
-                        if (claim_looks_done(vfv)) {
+                        const bool card_gone = matched_yellow_card
+                                                   ? !yellow_card_still_present(vfv)
+                                                   : !claim_text_still_present(vfv);
+                        const bool card_content_changed =
+                            matched_card_rect.has_value() && !before_card_sig.empty() &&
+                            !ClaimVision::is_same_header(before_card_sig.view(),
+                                                         ClaimVision::header_signature(vfv, *matched_card_rect).view());
+                        const bool tab_badge_cleared =
+                            had_perm_badge_before && !has_orange_gift_cue(vfv, perm_tab_badge_roi);
+                        const bool toast_hit = has_left_reward_toast(vfv);
+                        const bool state_changed =
+                            card_gone || tab_badge_cleared ||
+                            (matched_yellow_card ? card_content_changed : !claim_text_still_present(vfv));
+                        if (card_gone || (toast_hit && state_changed)) {
                             verified = true;
                             break;
                         }
                     }
                     res.popups_dismissed += dismissed;
                     if (left_fp && !verified) {
-                        // 意外退出足迹页时严禁误计为领奖成功。
+                        res.claim_unverified = true;
                         break;
                     }
-                    auto vcap = ctx.frames->capture();
                     if (verified) {
                         ++res.claimed_count;
+                        ++res.perm_claimed_count;
                         jump_clicks = 0;
                         stall_count = 0;
                         last_jump_sig = Image{};
                         visited_sidebar.clear();
-                        // 领完立刻检查顶栏「常驻」角标、右下/右上礼包跳转钮与黄色卡片是否全部消失，消失即秒退！
-                        if (vcap.ok()) {
+                        if (auto vcap = ctx.frames->capture(); vcap.ok() && !vcap.value.empty()) {
                             const ImageView vfv = vcap.value.view();
                             const bool still_perm =
                                 has_orange_gift_cue(vfv, perm_tab_badge_roi) ||
@@ -690,11 +739,15 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                         }
                         continue;
                     }
-                    if (++stall_count >= 2) break;
+                    detail::emit_warn(ctx, "常驻成就点击领取后界面状态未变化，按未成功处理并重试保护");
+                    if (++stall_count >= 2) {
+                        res.claim_unverified = true;
+                        break;
+                    }
                     continue;
                 }
 
-                // ② 核心快捷导航：点击右下角/右上角橙色礼包跳转钮 (1176,638)/(1176,185)，一键直达已达成的黄色成就卡。
+                // ② 快捷跳转：点击右下/右上橙色礼包跳转钮直达已达成成就卡。
                 const bool has_down =
                     ClaimVision::has_orange_jump_arrow(fv, jump_down_roi, s) || has_orange_gift_cue(fv, jump_down_roi);
                 const bool has_up =
@@ -708,17 +761,16 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                     last_jump_sig = cur_cards_sig.clone();
                     (void)ctx.touch->click(p.x, p.y);
                     ++jump_clicks;
-                    ctx.clock->sleep_s(0.55);
+                    ctx.clock->sleep_s(poll_s);
                     continue;
                 }
 
-                // ③ 若常驻页签角标已消失，立刻结束常驻循环。
+                // ③ 若独立紧缩常驻页签角标已消失，立即结束常驻循环。
                 if (!has_orange_gift_cue(fv, perm_tab_badge_roi)) {
                     break;
                 }
 
-                // ④ 仅当右下/右上跳转钮不可见但顶栏「常驻」角标仍在（说明待领项在其它折叠大类）时，
-                // 切往未访问过的侧栏角标（子类优先、严禁重复点击已激活顶部大类，且须画面实际变化）。
+                // ④ 切往未访问过的侧栏角标。
                 bool clicked_tab = false;
                 if (ctx.vision) {
                     auto badges = ctx.vision->claim.find_gift_badges(fv, sidebar_roi, s, 0.62);
@@ -746,7 +798,7 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                         };
                         (void)ctx.touch->click(click_pt.x, click_pt.y);
                         ++res.tabs_visited;
-                        ctx.clock->sleep_s(0.45);
+                        ctx.clock->sleep_s(poll_s);
                         auto ac = ctx.frames->capture();
                         if (ac.ok() && !ClaimVision::is_same_header(cur_cards_sig.view(),
                                                                     ClaimVision::header_signature(ac.value.view(), cards_roi).view())) {
@@ -763,14 +815,14 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
         }
     }
 
-    // 每日绕圈页签奖励：
-    // 先校验「每日」页签角标（未亮起直接跳过省去多余切页），领奖后强制核验弹窗/角标消失/画面变化，连续 2 拍无变化立刻收手！
-    if (auto fc = ctx.frames->capture(); fc.ok() && !ctx.should_stop()) {
-        const bool already_on_daily =
-            detail::find_ocr_roi(ctx, fc.value.view(), daily_banner_roi, {"每日足迹行为", "今日已走过星球"}).has_value();
-        const bool daily_has_badge = already_on_daily || has_orange_gift_cue(fc.value.view(), daily_tab_badge_roi);
+    // ---- 2. 每日绕圈页签奖励（0.8s 动态轮询 + 双重就绪确认 + 领后状态确认） ----
+    if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty() && !ctx.should_stop()) {
+        const bool already_on_daily = on_daily_page(fc.value.view());
+        const bool daily_has_badge =
+            already_on_daily || cfg.daily_only || has_orange_gift_cue(fc.value.view(), daily_tab_badge_roi);
         if (daily_has_badge) {
             bool switched_daily = already_on_daily;
+            Image prev_daily_frame = already_on_daily ? fc.value.clone() : Image{};
             if (!already_on_daily) {
                 if (auto daily_tab = detail::find_ocr_roi(ctx, fc.value.view(), top_tabs_roi, {"每日"}); daily_tab) {
                     detail::click_hit_or(ctx, daily_tab, daily_tab->box.center());
@@ -778,187 +830,188 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
                     const Point dp = detail::map_pt_720(*ctx.mapper, 384, 50);
                     (void)ctx.touch->click(dp.x, dp.y);
                 }
-                // 每日页有渐入动画，固定 0.75s 往往还没刷出来。旧代码在这一拍判 false
-                // 就直接跳出，随后流程继续点其它东西/退出页面，
-                // 用户看到的就是「点了每日又立刻退出」。
-                // 改为轮询等待就绪，期间绝不点任何按钮。
-                for (int w = 0; w < 10 && !ctx.should_stop(); ++w) {
-                    ctx.clock->sleep_s(0.40);
+                // 严禁固定 sleep(2.5s)：改为每 0.8s 动态轮询确认进入「每日」页，超时安全退出。
+                for (int w = 0; w < max_polls && !ctx.should_stop(); ++w) {
+                    ctx.clock->sleep_s(poll_s);
                     auto dchk = ctx.frames->capture();
                     if (!dchk.ok() || dchk.value.empty()) continue;
-                    if (detail::find_ocr_roi(ctx, dchk.value.view(), daily_banner_roi,
-                                             {"每日足迹行为", "今日已走过星球"})
-                            .has_value()) {
+                    if (on_daily_page(dchk.value.view())) {
                         switched_daily = true;
+                        prev_daily_frame = std::move(dchk.value);
                         break;
                     }
                 }
                 if (!switched_daily) {
-                    detail::emit_info(ctx, "「每日」页签 4s 内未就绪，本轮不领奖以免误点退出");
+                    detail::emit_warn(ctx, "「每日」页签动态轮询超时未就绪，本轮不盲点领奖");
                 }
             }
+
             if (switched_daily && ctx.vision != nullptr) {
                 const Rect reward_roi = detail::map_720(*ctx.mapper, 830, 385, 425, 265);
-                const int rx_min = std::max(0, reward_roi.x);
-                const int ry_max = std::max(0, reward_roi.bottom() - static_cast<int>(std::lround(12.0 * s)));
 
-                // 三级每日奖励球定位：
-                // 1) 去角圆形掩膜红礼物标模板匹配 (#169)；
-                // 2) 金色奖励圆泡 + 右上红橙礼盒标连通域定位；
-                // 3) 奖励数字 OCR（400/200/100/50/25/20/10）+ 局部金色底兜底。
-                auto locate_daily_reward_target = [&](const ImageView& fv) -> std::optional<Point> {
-                    const auto badges = ctx.vision->claim.find_gift_badges(fv, reward_roi, s, 0.55);
-                    if (!badges.empty()) {
-                        const Point b = badges.front().center;
-                        return Point{
-                            std::max(rx_min, b.x - static_cast<int>(std::lround(44.0 * s))),
-                            std::min(ry_max, b.y + static_cast<int>(std::lround(36.0 * s))),
-                        };
-                    }
-                    if (const auto bubble_pt = ClaimVision::find_daily_reward_bubble(fv, reward_roi, s);
-                        bubble_pt.has_value()) {
-                        return bubble_pt;
-                    }
-                    if (ctx.ocr != nullptr) {
-                        if (const auto nh = detail::find_ocr_roi(
-                                ctx, fv, reward_roi,
-                                {"400", "300", "200", "150", "100", "50", "30", "25", "20", "15", "10"},
-                                /*exact=*/true);
-                            nh.has_value() && has_orange_gift_cue(fv, reward_roi)) {
-                            return Point{
-                                nh->box.center().x,
-                                std::max(reward_roi.y + 12, nh->box.y - static_cast<int>(std::lround(24.0 * s))),
-                            };
-                        }
-                    }
-                    return std::nullopt;
-                };
-
-                // 仅在右下 reward_roi 内检测动效落稳（避开画面中央小屋上方持续扇翅飞舞的蝴蝶导致永远 animating=true！）。
-                auto wait_daily_badge_settled = [&](double max_wait_s, Image& out_frame) -> std::optional<Point> {
-                    const double wait_deadline = ctx.clock->now_s() + max_wait_s;
-                    Image prev_rew_gray;
-                    int quiet_polls = 0;
-                    while (!ctx.should_stop()) {
+                // 每 0.8s 动态轮询等待灌注动画落稳，并同时确认「礼盒角标 + 黄色可点击奖励泡」双重就绪。
+                auto wait_daily_double_confirmed = [&](Image& prev_ref,
+                                                       Image& out_frame,
+                                                       DailyRewardReadyStatus& out_ready) -> bool {
+                    out_ready = {};
+                    int quiet_no_reward_polls = 0;
+                    for (int poll = 0; poll < max_polls && !ctx.should_stop(); ++poll) {
+                        ctx.clock->sleep_s(poll_s);
                         auto cf = ctx.frames->capture();
-                        if (!cf.ok() || cf.value.empty()) return std::nullopt;
-                        const Image cur_rew_gray = to_gray8(cf.value.subview(reward_roi));
-                        const bool animating =
-                            prev_rew_gray.empty() ||
-                            (cur_rew_gray.width() == prev_rew_gray.width() &&
-                             cur_rew_gray.height() == prev_rew_gray.height() &&
-                             mean_absdiff_gray(prev_rew_gray.view(), cur_rew_gray.view()) > 2.5);
-                        prev_rew_gray = cur_rew_gray.clone();
+                        if (!cf.ok() || cf.value.empty()) return false;
+                        const ImageView fv = cf.value.view();
+                        if (!on_daily_page(fv)) {
+                            prev_ref = Image{};
+                            continue;
+                        }
+                        const bool settled =
+                            !prev_ref.empty() &&
+                            ClaimVision::is_daily_footprints_settled(prev_ref.view(), fv, *ctx.mapper) &&
+                            !has_daily_pending_infusion_plus(fv);
+                        const DailyRewardReadyStatus ready =
+                            ctx.vision->claim.inspect_daily_reward_ready(fv, reward_roi, s, 0.56);
 
-                        if (!animating) {
-                            if (auto target_pt = locate_daily_reward_target(cf.value.view()); target_pt.has_value()) {
-                                ctx.clock->sleep_s(0.35);
-                                if (ctx.should_stop()) return std::nullopt;
-                                auto cf2 = ctx.frames->capture();
-                                if (cf2.ok() && !cf2.value.empty()) {
-                                    if (auto target_pt2 = locate_daily_reward_target(cf2.value.view());
-                                        target_pt2.has_value()) {
-                                        out_frame = std::move(cf2.value);
-                                        return target_pt2;
-                                    }
-                                }
-                                out_frame = std::move(cf.value);
-                                return target_pt;
-                            }
+                        if (settled && ready.is_ready()) {
+                            out_ready = ready;
+                            out_frame = std::move(cf.value);
+                            prev_ref = out_frame.clone();
+                            return true;
                         }
 
-                        const bool tab_still_badged = has_orange_gift_cue(cf.value.view(), daily_tab_badge_roi);
-                        if (animating || tab_still_badged) {
-                            quiet_polls = 0;
-                        } else if (++quiet_polls >= 2) {
+                        const bool tab_badged = has_orange_gift_cue(fv, daily_tab_badge_roi);
+                        if (!settled || tab_badged || ready.has_gift_badge || ready.has_yellow_bubble) {
+                            quiet_no_reward_polls = 0;
+                        } else if (++quiet_no_reward_polls >= 2) {
                             out_frame = std::move(cf.value);
-                            return std::nullopt;
+                            prev_ref = out_frame.clone();
+                            return false;
                         }
-                        if (ctx.clock->now_s() >= wait_deadline) {
-                            out_frame = std::move(cf.value);
-                            return locate_daily_reward_target(out_frame.view());
-                        }
-                        ctx.clock->sleep_s(0.32);
+                        prev_ref = std::move(cf.value);
                     }
-                    return std::nullopt;
+                    return false;
                 };
 
                 int stall_count = 0;
                 for (int r = 0; r < 8 && !ctx.should_stop(); ++r) {
                     Image settled_frame;
-                    const auto tp_opt = wait_daily_badge_settled((r == 0) ? 4.5 : 2.4, settled_frame);
-                    if (!tp_opt.has_value() || settled_frame.empty()) break;
-                    const Point tp = *tp_opt;
+                    DailyRewardReadyStatus ready_before{};
+                    if (!wait_daily_double_confirmed(prev_daily_frame, settled_frame, ready_before)) {
+                        break;
+                    }
+                    const Point tp = *ready_before.click_point;
+                    const bool had_daily_tab_badge = has_orange_gift_cue(settled_frame.view(), daily_tab_badge_roi);
                     (void)ctx.touch->click(tp.x, tp.y);
 
-                    // 点击领取后轮询等待至多 2.4s 让奖励弹窗完整展开并消掉，绝不抢跑直接关页。
-                    ctx.clock->sleep_s(0.65);
+                    // 领后复核确认已领取（每 0.8s 轮询，最多 4 轮）：
+                    // 确认礼盒角标消失 + 黄色可点态消失 / 顶栏每日角标消失 / 非阻塞领奖 Toast 命中且状态改变 / 弹窗清除。
                     int dismissed = 0;
                     bool verified = false;
                     bool left_fp = false;
-                    const double claim_deadline = ctx.clock->now_s() + 2.4;
-                    while (!ctx.should_stop() && ctx.clock->now_s() < claim_deadline) {
-                        dismissed += detail::dismiss_reward_popup(ctx, 2);
-                        if (dismissed > 0) {
-                            verified = true;
-                            ctx.clock->sleep_s(0.35);
-                            dismissed += detail::dismiss_reward_popup(ctx, 2);
-                            break;
-                        }
+                    Image last_after_frame;
+                    for (int vpoll = 0; vpoll < 4 && !ctx.should_stop(); ++vpoll) {
+                        ctx.clock->sleep_s(poll_s);
+                        const int pop_now = detail::dismiss_reward_popup(ctx, 2);
+                        dismissed += pop_now;
                         auto after_c = ctx.frames->capture();
                         if (!after_c.ok() || after_c.value.empty()) break;
                         const ImageView afv = after_c.value.view();
-                        if (!in_fp(afv) &&
-                            !detail::find_ocr_roi(ctx, afv, daily_banner_roi, {"每日足迹行为", "今日已走过星球"}).has_value()) {
-                            left_fp = true;
+                        if (!in_fp(afv)) {
+                            if (pop_now > 0) {
+                                verified = true;
+                            } else {
+                                left_fp = true;
+                            }
                             break;
                         }
-                        const auto after_tp = locate_daily_reward_target(afv);
-                        const double roi_diff = mean_absdiff_gray(
-                            to_gray8(settled_frame.subview(reward_roi)).view(),
-                            to_gray8(after_c.value.subview(reward_roi)).view());
-                        if (!after_tp.has_value() || roi_diff >= 5.0) {
+                        const DailyRewardReadyStatus after_st =
+                            ctx.vision->claim.inspect_daily_reward_ready(afv, reward_roi, s, 0.56);
+                        const bool bubble_and_badge_cleared =
+                            !after_st.has_gift_badge && !after_st.has_yellow_bubble;
+                        const bool tab_badge_cleared =
+                            had_daily_tab_badge && !has_orange_gift_cue(afv, daily_tab_badge_roi);
+                        const bool toast_hit = has_left_reward_toast(afv);
+                        const bool roi_changed =
+                            mean_absdiff_gray(to_gray8(settled_frame.subview(reward_roi)).view(),
+                                              to_gray8(after_c.value.subview(reward_roi)).view()) >= 6.0;
+                        if (bubble_and_badge_cleared || tab_badge_cleared ||
+                            (toast_hit && (!after_st.is_ready() || roi_changed)) ||
+                            (pop_now > 0 && !after_st.is_ready())) {
                             verified = true;
+                            last_after_frame = std::move(after_c.value);
                             break;
                         }
-                        ctx.clock->sleep_s(0.25);
+                        last_after_frame = std::move(after_c.value);
                     }
                     res.popups_dismissed += dismissed;
+                    if (!last_after_frame.empty()) {
+                        prev_daily_frame = std::move(last_after_frame);
+                    }
                     if (left_fp && !verified) {
+                        res.claim_unverified = true;
                         break;
                     }
                     if (verified) {
                         ++res.claimed_count;
+                        ++res.daily_claimed_count;
                         stall_count = 0;
                     } else {
-                        if (++stall_count >= 2) break;
+                        detail::emit_warn(ctx, "每日足迹点击领取后礼盒角标与黄色状态未消失，按未成功处理");
+                        if (++stall_count >= 2) {
+                            res.claim_unverified = true;
+                            break;
+                        }
                     }
                 }
             }
         }
     }
 
+    // ---- 3. 退出手册并正向确认返回大世界 HUD（彻底根治 #546 盲点退出与未确认回报成功漏洞） ----
+    auto is_confirmed_world_hud = [&](const ImageView& fv) -> bool {
+        if (in_fp(fv)) return false;
+        return detail::is_main_world_hud(ctx, fv);
+    };
     if (!ctx.should_stop()) {
         (void)detail::dismiss_reward_popup(ctx, 2);
-        if (auto ec = ctx.frames->capture(); ec.ok() && !ec.value.empty()) {
+        for (int attempt = 0; attempt < 4 && !ctx.should_stop(); ++attempt) {
+            auto ec = ctx.frames->capture();
+            if (!ec.ok() || ec.value.empty()) break;
             const ImageView efv = ec.value.view();
-            const bool still_in_fp =
-                in_fp(efv) ||
-                detail::find_ocr_roi(ctx, efv, daily_banner_roi, {"每日足迹行为", "今日已走过星球"}).has_value();
-            if (still_in_fp) {
-                detail::click_close_x_or_fallback(ctx, efv);
-                ctx.clock->sleep_s(0.75);
-            } else if (ctx.vision != nullptr) {
-                if (const auto close_pt = ctx.vision->claim.find_close_x(efv, *ctx.mapper, 0.78); close_pt.has_value()) {
+            if (is_confirmed_world_hud(efv)) {
+                res.exited_to_hud = true;
+                break;
+            }
+            if (detail::dismiss_reward_popup(ctx, 2) > 0) {
+                ctx.clock->sleep_s(poll_s);
+                continue;
+            }
+            // 防误点主世界「背包」：仅在视觉模板明确命中 close_x 或确认仍在足迹手册内时才点击关闭。
+            bool clicked_close = false;
+            if (ctx.vision != nullptr) {
+                if (const auto close_pt = ctx.vision->claim.find_close_x(efv, *ctx.mapper, 0.78);
+                    close_pt.has_value()) {
                     (void)ctx.touch->click(close_pt->x, close_pt->y);
-                    ctx.clock->sleep_s(0.75);
+                    clicked_close = true;
                 }
+            }
+            if (!clicked_close && in_fp(efv)) {
+                const Point fb = ctx.mapper->point("close_button");
+                (void)ctx.touch->click(fb.x, fb.y);
+            }
+            ctx.clock->sleep_s(poll_s);
+        }
+        if (!res.exited_to_hud && !ctx.should_stop()) {
+            if (auto fc_end = ctx.frames->capture(); fc_end.ok() && !fc_end.value.empty()) {
+                res.exited_to_hud = is_confirmed_world_hud(fc_end.value.view());
             }
         }
     }
+
     if (ctx.should_stop()) {
         res.ok = false;
         res.message = "已手动停止";
+    } else if (res.claim_unverified && res.claimed_count == 0) {
+        res.message = "络米足迹点击领取未确认状态变更";
     } else {
         res.message = "络米足迹手册领取完成";
     }
@@ -967,39 +1020,21 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
 
 namespace detail {
 
-HudFootprintsClaimResult maybe_claim_hud_footprints(TaskContext& ctx,
-                                                    const ImageView& frame,
-                                                    HudFootprintsClaimState& state,
-                                                    double after_claim_cooldown_s,
-                                                    double zero_claim_cooldown_s,
-                                                    double open_fail_cooldown_s,
-                                                    double settle_wait_s) {
-    HudFootprintsClaimResult out{};
-    if (ctx.should_stop() || !ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper ||
-        !ctx.vision || frame.empty()) {
-        out.reason = "not_ready";
-        return out;
-    }
+namespace {
 
-    const double now = ctx.clock->now_s();
-    if (now < state.cooldown_until) {
-        out.reason = "cooldown";
-        return out;
-    }
+struct HudBadgeScanResult {
+    std::optional<Point> entry_pt;
+    bool any_badge = false;
+};
 
+HudBadgeScanResult locate_hud_footprints_badge_entry(TaskContext& ctx, const ImageView& frame) {
+    HudBadgeScanResult scan{};
     const int fw = frame.width();
     const int fh = frame.height();
     const double s = std::max(0.25, ctx.mapper->scale());
-    if (fh < 90 || fw < 420) {
-        out.reason = "frame_too_small";
-        return out;
-    }
-
-    // 阶段 1：零 OCR 极速预检右上角角标条（适配手机端实测 0.648 分值 -> 阈值 0.56 + 橙底白礼盒颜色兜底）。
     const Rect badge_roi = ctx.mapper->map_roi({Anchor::TopRight, -420.0, 0.0, 420.0, 62.0});
     auto badges = ctx.vision->claim.find_gift_badges(frame, badge_roi, s, 0.62);
     if (badges.empty()) {
-        // 手机端右上角「络米足迹」橙色圆形礼物角标 (1162,22) 实测 orange_px≈356 + white_inner≈183，未亮起时≈0。
         const Rect fp_corner = ctx.mapper->map_roi({Anchor::TopRight, -138.0, 6.0, 40.0, 36.0})
                                    .clamped(fw, fh);
         if (!fp_corner.empty() && frame.channels() >= 3) {
@@ -1030,25 +1065,17 @@ HudFootprintsClaimResult maybe_claim_hud_footprints(TaskContext& ctx,
         }
     }
     if (badges.empty()) {
-        out.reason = "no_badge";
-        return out;
+        return scan;
     }
+    scan.any_badge = true;
 
-    // 阶段 2：仅对命中角标正下方窄标签区做轻 OCR 核验，严格排除「活动中心 / 街市导览 / 星湾 / 背包」。
     static const std::initializer_list<std::string_view> kEntryKws = {
         "络米足迹", "足迹", "足跡", "Footprints", "Loomi",
     };
     static const std::vector<std::string_view> kForbidKws = {
         "街市导览", "导览", "活动中心", "活动", "星海唤舟", "星湾", "星球建设", "背包",
     };
-    static const std::initializer_list<std::string_view> kHeaderKws = {
-        "足迹手册", "络米足迹", "常驻",
-    };
-    static const std::initializer_list<std::string_view> kMainHudKws = {
-        "星湾", "络米足迹", "背包", "街市导览", "Footprints", "Backpack",
-    };
 
-    std::optional<Point> entry_pt;
     for (const auto& b : badges) {
         const int lx = std::clamp(b.center.x - static_cast<int>(std::lround(66.0 * s)), 0, std::max(0, fw - 1));
         const int ly = std::clamp(b.center.y + static_cast<int>(std::lround(22.0 * s)), 0, std::max(0, fh - 1));
@@ -1061,117 +1088,307 @@ HudFootprintsClaimResult maybe_claim_hud_footprints(TaskContext& ctx,
         if (contains_any_keyword(one_text, kForbidKws)) continue;
         const int cx = std::clamp(b.center.x - static_cast<int>(std::lround(26.0 * s)), 20, std::max(20, fw - 20));
         const int cy = std::clamp(b.center.y + static_cast<int>(std::lround(20.0 * s)), 20, std::max(20, fh - 20));
-        entry_pt = Point{cx, cy};
-        break;
+        scan.entry_pt = Point{cx, cy};
+        return scan;
     }
-    if (!entry_pt.has_value()) {
-        out.reason = "not_footprints_badge";
+    return scan;
+}
+
+std::optional<Point> locate_hud_footprints_text_entry(TaskContext& ctx, const ImageView& frame) {
+    static const std::initializer_list<std::string_view> kEntryKws = {
+        "络米足迹", "足迹", "足跡", "Footprints", "Loomi",
+    };
+    static const std::vector<std::string_view> kForbidKws = {
+        "街市导览", "导览", "活动中心", "活动", "星海唤舟", "星湾", "星球建设", "背包",
+    };
+    const Rect hud_roi = ctx.mapper->map_roi({Anchor::TopRight, -380.0, 0.0, 380.0, 100.0});
+    const auto hit = find_ocr_roi(ctx, frame, hud_roi, kEntryKws);
+    if (!hit.has_value()) return std::nullopt;
+    std::vector<std::string> one_text = {hit->text};
+    if (contains_any_keyword(one_text, kForbidKws)) return std::nullopt;
+    return hit->box.center();
+}
+
+HudFootprintsClaimResult execute_hud_footprints_claim(TaskContext& ctx,
+                                                      const ImageView& frame,
+                                                      HudFootprintsClaimState& state,
+                                                      bool force_open_without_badge,
+                                                      bool daily_only,
+                                                      bool is_scheduled_run,
+                                                      double settle_wait_s) {
+    HudFootprintsClaimResult out{};
+    const int fw = frame.width();
+    const int fh = frame.height();
+    if (fh < 90 || fw < 420) {
+        out.reason = "frame_too_small";
         return out;
+    }
+
+    // 阶段 1：零 OCR 预检右上角角标条（单次扫描同时返回入口坐标与是否存在角标）；若为定点兜底未见角标，再通过右上 HUD 文字直定位。
+    const HudBadgeScanResult badge_scan = locate_hud_footprints_badge_entry(ctx, frame);
+    std::optional<Point> entry_pt = badge_scan.entry_pt;
+    const bool had_badge_candidate = entry_pt.has_value();
+    if (!entry_pt.has_value() && !force_open_without_badge) {
+        out.reason = badge_scan.any_badge ? "not_footprints_badge" : "no_badge";
+        return out;
+    }
+    if (!entry_pt.has_value() && force_open_without_badge) {
+        entry_pt = locate_hud_footprints_text_entry(ctx, frame);
+        if (!entry_pt.has_value()) {
+            // 零触控未定位到入口：未发生任何屏幕点击，绝不置 triggered=true 触发调用方“未回主世界强停钓鱼”；
+            // 由上层调度器单独计入定时重试失败并在冷却（120s）后重试。
+            out.triggered = false;
+            out.opened = false;
+            out.returned_to_hud = true;
+            out.reason = "entry_not_found";
+            return out;
+        }
     }
 
     ctx.touch->release_all();
     ++state.attempts;
     out.triggered = true;
 
-    // 停步等待 2 秒让右上角完成提示动效完全落稳后再点击进入，防止点击被弹窗吞掉。
     if (settle_wait_s > 0.05 && !ctx.should_stop()) {
-        emit_info(ctx, "检测到右上角「络米足迹」礼包角标亮起，停步等待 2 秒后打开领取奖励……");
-        ctx.clock->sleep_s(std::clamp(settle_wait_s, 0.2, 4.0));
+        emit_info(ctx, is_scheduled_run
+                           ? "已到达每日定点领取窗口，准备打开「络米足迹」核查奖励……"
+                           : (had_badge_candidate ? "检测到右上角「络米足迹」礼包角标，准备打开领取奖励……"
+                                                  : "到达「络米足迹」检查周期，准备打开领取奖励……"));
+        ctx.clock->sleep_s(std::clamp(settle_wait_s, 0.2, 1.5));
         if (ctx.should_stop()) {
+            out.returned_to_hud = false;
             out.reason = "stopped";
             return out;
         }
     }
 
-    const Rect header_roi = map_720(*ctx.mapper, 30, 15, 260, 75);
-    const Rect hud_roi = ctx.mapper->map_roi({Anchor::TopRight, -380.0, 0.0, 380.0, 100.0});
-    auto is_in_fp = [&](const ImageView& fv) {
-        return find_ocr_roi(ctx, fv, header_roi, kHeaderKws).has_value();
+    static const std::initializer_list<std::string_view> kHeaderKws = {
+        "足迹手册", "络米足迹", "常驻",
     };
-    const Rect daily_hint_roi = map_720(*ctx.mapper, 28, 92, 520, 96);
+    const Rect header_roi = map_720(*ctx.mapper, 30, 15, 260, 75);
+    const Rect daily_hint_roi = map_720(*ctx.mapper, 20, 92, 960, 198);
     auto is_still_in_fp = [&](const ImageView& fv) {
-        return is_in_fp(fv) ||
+        return find_ocr_roi(ctx, fv, header_roi, kHeaderKws).has_value() ||
                find_ocr_roi(ctx, fv, daily_hint_roi, {"每日足迹行为", "今日已走过星球"}).has_value();
     };
-    auto is_main_hud = [&](const ImageView& fv) {
+    auto is_world_hud = [&](const ImageView& fv) {
         if (is_still_in_fp(fv)) return false;
-        if (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper)) return true;
-        return find_ocr_roi(ctx, fv, hud_roi, kMainHudKws).has_value();
+        return is_main_world_hud(ctx, fv);
     };
     auto close_to_main_hud = [&]() -> bool {
+        constexpr double kClosePollS = 0.8;
         for (int attempt = 0; attempt < 4 && !ctx.should_stop(); ++attempt) {
             auto fc = ctx.frames->capture();
             if (!fc.ok() || fc.value.empty()) return false;
             const ImageView fv = fc.value.view();
             if (dismiss_reward_popup(ctx, 2) > 0) {
-                ctx.clock->sleep_s(0.35);
+                ctx.clock->sleep_s(kClosePollS);
                 continue;
             }
-            if (is_main_hud(fv)) {
+            if (is_world_hud(fv)) {
                 return true;
             }
-            // 防误点「背包」护栏：close_button 兜底点 (-68,46) 在主世界 HUD 正好落在最右侧「背包」图标上！
-            // 仅当确认仍停留在足迹界面，或视觉模板明确匹配到右上角关闭 X 时才点击，过渡黑屏/渐隐帧只静候不盲点。
+            // 防误点「背包」护栏：仅当模板匹配到右上角 close_x 或确认仍在足迹页时才点击关闭。
             if (ctx.vision != nullptr) {
                 if (const auto x_pt = ctx.vision->claim.find_close_x(fv, *ctx.mapper, 0.78); x_pt.has_value()) {
                     (void)ctx.touch->click(x_pt->x, x_pt->y);
-                    ctx.clock->sleep_s(0.75);
+                    ctx.clock->sleep_s(kClosePollS);
                     continue;
                 }
             }
             if (is_still_in_fp(fv)) {
                 const Point fb = ctx.mapper->point("close_button");
                 (void)ctx.touch->click(fb.x, fb.y);
-                ctx.clock->sleep_s(0.75);
-            } else {
-                ctx.clock->sleep_s(0.45);
             }
+            ctx.clock->sleep_s(kClosePollS);
         }
         auto fc = ctx.frames->capture();
-        return fc.ok() && !fc.value.empty() && is_main_hud(fc.value.view());
+        return fc.ok() && !fc.value.empty() && is_world_hud(fc.value.view());
     };
 
-    // 移动端纯触控直接点击右上角「络米足迹」入口，等待至多 2.5s 确认打开手册页。
+    // 点击入口后改为每 0.8s 动态轮询确认进入手册页（最多 6 次 = 4.8s）。
     (void)ctx.touch->click(entry_pt->x, entry_pt->y);
-    ctx.clock->sleep_s(0.85);
     bool opened = false;
-    const double open_deadline = ctx.clock->now_s() + 2.5;
-    while (ctx.clock->now_s() <= open_deadline && !ctx.should_stop()) {
+    for (int poll = 0; poll < 6 && !ctx.should_stop(); ++poll) {
+        ctx.clock->sleep_s(0.8);
         auto fc = ctx.frames->capture();
-        if (fc.ok() && !fc.value.empty() && is_in_fp(fc.value.view())) {
+        if (fc.ok() && !fc.value.empty() && is_still_in_fp(fc.value.view())) {
             opened = true;
             break;
         }
-        ctx.clock->sleep_s(0.25);
     }
 
     if (!opened) {
+        out.opened = false;
         out.returned_to_hud = !ctx.should_stop() && close_to_main_hud();
-        state.cooldown_until = ctx.clock->now_s() + open_fail_cooldown_s;
-        out.reason = "open_failed";
-        emit_warn(ctx, "检测到右上角「络米足迹」角标但未能打开界面，已跳过并暂缓 3 分钟检测");
+        out.reason = ctx.should_stop() ? "stopped" : "open_failed";
         return out;
     }
 
-    // 钓鱼中顺手领奖：通过右下角橙色礼包跳转钮 + 0-OCR 亮黄成就卡快捷清完「常驻」与「每日」全部待领项，
-    // 彻底熄灭主世界右上角「络米足迹」角标，避免常驻未领导致顶栏角标常亮干扰后续判断。
+    out.opened = true;
     ClaimFootprintsConfig fp_cfg{};
     fp_cfg.max_rounds = 18;
-    fp_cfg.daily_only = false;
+    fp_cfg.daily_only = daily_only;
+    fp_cfg.poll_interval_s = 0.8;
+    fp_cfg.max_page_polls = 10;
     const ClaimTaskResult fp_res = run_claim_footprints(ctx, fp_cfg);
     out.claimed = fp_res.claimed_count;
-    out.returned_to_hud = !ctx.should_stop() && close_to_main_hud();
-    state.total_claimed += out.claimed;
+    out.claimed_perm = fp_res.perm_claimed_count;
+    out.claimed_daily = fp_res.daily_claimed_count;
+    out.claim_unverified = fp_res.claim_unverified;
+    out.returned_to_hud = !ctx.should_stop() && (fp_res.exited_to_hud || close_to_main_hud());
 
+    state.total_claimed += out.claimed;
+    state.total_claimed_perm += out.claimed_perm;
+    state.total_claimed_daily += out.claimed_daily;
+
+    if (ctx.should_stop()) {
+        out.reason = "stopped";
+    } else if (!out.returned_to_hud) {
+        out.reason = "close_failed";
+    } else if (out.claim_unverified && out.claimed == 0) {
+        out.reason = "claim_unverified";
+    } else if (out.claimed > 0) {
+        out.reason = "claimed";
+    } else {
+        out.reason = "nothing_claimed";
+    }
+    return out;
+}
+
+} // namespace
+
+HudFootprintsClaimResult maybe_claim_hud_footprints(TaskContext& ctx,
+                                                    const ImageView& frame,
+                                                    HudFootprintsClaimState& state,
+                                                    double after_claim_cooldown_s,
+                                                    double zero_claim_cooldown_s,
+                                                    double open_fail_cooldown_s,
+                                                    double settle_wait_s) {
+    HudFootprintsClaimResult out{};
+    if (ctx.should_stop() || !ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper ||
+        !ctx.vision || frame.empty()) {
+        out.reason = "not_ready";
+        return out;
+    }
+
+    const double now = ctx.clock->now_s();
+    if (now < state.cooldown_until) {
+        out.reason = "cooldown";
+        return out;
+    }
+
+    out = execute_hud_footprints_claim(ctx, frame, state,
+                                       /*force_open_without_badge=*/false,
+                                       /*daily_only=*/false,
+                                       /*is_scheduled_run=*/false,
+                                       settle_wait_s);
+    if (!out.triggered) {
+        return out;
+    }
+    if (!out.opened) {
+        state.cooldown_until = ctx.clock->now_s() + open_fail_cooldown_s;
+        emit_warn(ctx, "检测到右上角「络米足迹」角标但未能打开界面，已跳过并暂缓检测");
+        return out;
+    }
+    if (!out.returned_to_hud) {
+        state.cooldown_until = ctx.clock->now_s() + open_fail_cooldown_s;
+        emit_warn(ctx, "「络米足迹」领奖后未能确认返回主世界 HUD，不报告恢复成功");
+        return out;
+    }
     if (out.claimed > 0) {
         state.cooldown_until = ctx.clock->now_s() + after_claim_cooldown_s;
-        out.reason = "claimed";
-        emit_ok(ctx, "检测到右上角「络米足迹」可领奖，已快捷领取奖励 " +
-                         std::to_string(out.claimed) + " 项并熄灭角标，继续钓鱼");
+        emit_ok(ctx, "「络米足迹」已快捷领取奖励 " + std::to_string(out.claimed) +
+                         " 项并确认返回主世界，继续钓鱼");
     } else {
         state.cooldown_until = ctx.clock->now_s() + zero_claim_cooldown_s;
-        out.reason = "nothing_claimed";
-        emit_info(ctx, "「络米足迹」当前无可领奖励，已立刻返回继续钓鱼（5 分钟内不重复打扰）");
+        emit_info(ctx, "「络米足迹」当前无可领奖励，已返回继续钓鱼");
+    }
+    return out;
+}
+
+HudFootprintsClaimResult maybe_claim_hud_footprints_scheduled(TaskContext& ctx,
+                                                              const ImageView& frame,
+                                                              HudFootprintsClaimState& state,
+                                                              FootprintsBoundaryKind boundary,
+                                                              const WallLocalTime* wall_override) {
+    HudFootprintsClaimResult out{};
+    if (ctx.should_stop() || !ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper ||
+        !ctx.vision || frame.empty()) {
+        out.reason = "not_ready";
+        return out;
+    }
+
+    const double now_s = ctx.clock->now_s();
+    if (!state.scheduler_initialized) {
+        state.scheduler.start_session(now_s);
+        state.scheduler_initialized = true;
+    }
+    if (state.scheduler.consume_invalid_time_warning()) {
+        emit_warn(ctx, "定时领取络米足迹时间配置无效（" + state.scheduler.config().schedule_time +
+                           "），已自动回退使用默认时间 05:50");
+    }
+
+    const WallLocalTime local_now = (wall_override != nullptr) ? *wall_override : WallLocalTime::now_local();
+    const FootprintsDecision dec = state.scheduler.evaluate(now_s, local_now, boundary);
+    if (!dec.should_check) {
+        out.reason = dec.reason;
+        return out;
+    }
+
+    out = execute_hud_footprints_claim(ctx, frame, state,
+                                       dec.force_open_without_badge,
+                                       dec.daily_only,
+                                       dec.is_scheduled_run,
+                                       /*settle_wait_s=*/0.8);
+
+    FootprintsAttemptOutcome outcome{};
+    // 定时窗口内零触控未定位到入口（entry_not_found）不置 out.triggered 以免误杀整夜挂机钓鱼，
+    // 但仍需向调度器上报一次定点尝试失败，以触发退避冷却（120s）与有限重试而不误标本日完成。
+    const bool scheduled_entry_miss = dec.is_scheduled_run && out.reason == "entry_not_found";
+    outcome.triggered = out.triggered || scheduled_entry_miss;
+    outcome.opened = out.opened;
+    outcome.returned_to_hud = out.returned_to_hud;
+    outcome.claim_unverified = out.claim_unverified;
+    outcome.claimed_count = out.claimed;
+    outcome.is_scheduled_run = dec.is_scheduled_run;
+    outcome.reason = out.reason;
+
+    const WallLocalTime end_local = (wall_override != nullptr) ? *wall_override : WallLocalTime::now_local();
+    state.scheduler.record_attempt_result(outcome, ctx.clock->now_s(), end_local);
+
+    if (!out.triggered) {
+        if (scheduled_entry_miss) {
+            emit_warn(ctx, "每日定点领取「络米足迹」本帧未定位到右上入口（未触屏），已跳过并将在冷却后重试");
+        }
+        return out;
+    }
+    if (!out.opened) {
+        emit_warn(ctx, dec.is_scheduled_run
+                           ? "每日定点领取「络米足迹」未能打开手册，未标记本日完成，将在冷却后重试"
+                           : "检测到「络米足迹」角标但未能打开手册，已跳过并暂缓检测");
+        return out;
+    }
+    if (!out.returned_to_hud) {
+        emit_warn(ctx, dec.is_scheduled_run
+                           ? "每日定点领取「络米足迹」后未能确认返回主世界 HUD，未标记本日完成"
+                           : "「络米足迹」领奖后未能确认返回主世界 HUD");
+        return out;
+    }
+    if (out.claim_unverified && out.claimed == 0) {
+        emit_warn(ctx, "「络米足迹」领取点击后未确认状态变化，未标记成功/完成");
+        return out;
+    }
+    if (out.claimed > 0) {
+        emit_ok(ctx, (dec.is_scheduled_run ? std::string("每日定点领取「络米足迹」完成：")
+                                           : std::string("顺手领取「络米足迹」完成：")) +
+                         "共 " + std::to_string(out.claimed) + " 项（常驻 " +
+                         std::to_string(out.claimed_perm) + " / 每日 " +
+                         std::to_string(out.claimed_daily) + "），已确认返回继续钓鱼");
+    } else if (dec.is_scheduled_run) {
+        emit_info(ctx, "每日定点检查「络米足迹」当前无可领奖励，已确认返回，本日不再重复打开");
+    } else {
+        emit_info(ctx, "「络米足迹」当前无可领奖励，已确认返回继续钓鱼");
     }
     return out;
 }

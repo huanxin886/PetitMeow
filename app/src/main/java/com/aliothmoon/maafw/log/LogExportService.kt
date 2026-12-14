@@ -348,10 +348,17 @@ class LogExportService(
                         includeLegacyFallback = true,
                     ).orEmpty()
                 } else {
-                    store?.queryStructured(
-                        StructuredEventFilter(limit = 2_000),
-                        includeLegacyFallback = false,
-                    ).orEmpty()
+                    // Astra 03-07：无 executionId 时严禁回退无过滤全表查询以免混入历史旧会话，
+                    // 仅在存在有效 appSessionId 时导出本进程启动/授权作用域内事件。
+                    val appId = targetSnapshot.appSessionId.takeIf { it.isNotBlank() && it != OBSERVABILITY_UNKNOWN }
+                    if (appId != null) {
+                        store?.queryStructured(
+                            StructuredEventFilter(appSessionId = appId, limit = 2_000),
+                            includeLegacyFallback = false,
+                        ).orEmpty().filter { it.executionId == null || it.stage in AUTH_BOOT_STAGES }
+                    } else {
+                        emptyList()
+                    }
                 }
             }
         }

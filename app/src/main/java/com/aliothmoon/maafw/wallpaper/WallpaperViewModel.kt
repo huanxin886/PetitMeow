@@ -44,5 +44,5 @@ class WallpaperViewModel(
 
     suspend fun saveCropped(bitmap: Bitmap): Boolean = store.saveCropped(bitmap)
 
-    fun discardSource() = store.clearSourceCache()
+    fun discardSource(path: String? = null) = store.clearSourceCache(path)
 }

@@ -245,4 +245,71 @@ class AutoOpsAndZeroTutorialUiTest {
         )
         assertEquals(uiTextOf(R.string.schedule_countdown_hours_minutes, 2L, 15L), countdown)
     }
+
+    @Test
+    fun `AutoOpsGuardHook emits throttle warning even when device starts already hot above 42C`() = runBlocking {
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val runner = StubRunnerPort(
+                scope = workerScope,
+                scenario = StubRunnerScenario(prepareDelayMillis = 20_000L, taskDelayMillis = 20_000L),
+            )
+            val execId = "thermal-preheated-01"
+            val plan = testPlan()
+            assertEquals(RunnerCommandResult.Accepted, runner.start(plan, execId))
+
+            val rows = mutableListOf<LogEvent>()
+            val logStore = SingleWriterLogStore(
+                backend = object : SqliteLogBackend {
+                    override fun initializeSchema() = Unit
+                    override fun insertBatch(events: List<LogEvent>) {
+                        synchronized(rows) { rows += events }
+                    }
+                    override fun query(filter: LogQueryFilter): List<LogEvent> = synchronized(rows) { rows.toList() }
+                    override fun pruneOldestBeyond(maxRows: Int): Int = 0
+                    override fun countAll(): Int = synchronized(rows) { rows.size }
+                    override fun close() = Unit
+                },
+            )
+
+            // 开局即持续处于 43.2C（Astra 03-16：启动前预刷新不得消耗主策略 tierChanged，且日志不得虚假宣称已生效切换跳帧）
+            val hook = AutoOpsGuardHook(
+                settings = FakeAppSettingsGateway(),
+                runnerPort = runner,
+                logStore = logStore,
+                notifications = null,
+                thermalReader = { 43.2f },
+                scope = workerScope,
+                pollIntervalMs = 25L,
+            )
+
+            val ctx = RunContext(
+                trigger = RunTrigger.Manual,
+                runMode = RunMode.BACKGROUND,
+                plan = plan,
+                journal = DiscardingRunJournal,
+                executionId = execId,
+            )
+            val engaged = hook.engage(ctx) as EngageResult.Engaged
+            for (attempt in 0 until 40) {
+                val hasWarn = synchronized(rows) {
+                    rows.any { it.module == AutoOpsGuardHook.MODULE_THERMAL_GUARD && it.level == LogLevel.WARN }
+                }
+                if (hasWarn) break
+                delay(20L)
+            }
+            engaged.release.invoke(RunEndReason.Ran(ExecutionResult.Cancelled(emptyList())))
+
+            val warnEvents = synchronized(rows) {
+                rows.filter { it.module == AutoOpsGuardHook.MODULE_THERMAL_GUARD && it.level == LogLevel.WARN }
+            }
+            assertTrue("Expected thermal throttle advisory warning on preheated start", warnEvents.isNotEmpty())
+            assertTrue(
+                "Warning must describe advisory state honestly rather than claiming active frame-skip switch",
+                warnEvents.none { "switched to 3x" in it.message },
+            )
+        } finally {
+            workerScope.cancel()
+        }
+    }
 }

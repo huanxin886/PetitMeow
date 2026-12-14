@@ -589,6 +589,7 @@ FixedFishingConfig FixedFishingConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("auto_claim_footprints"); v && v->is_bool()) {
         cfg.auto_claim_footprints = v->as_bool();
     }
+    parse_footprints_schedule_json(obj, cfg.footprints_schedule);
     if (const auto* v = obj.find("custom_stop"); v && v->is_bool()) {
         cfg.custom_stop = v->as_bool();
     }

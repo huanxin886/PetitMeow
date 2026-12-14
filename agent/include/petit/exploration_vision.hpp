@@ -276,6 +276,20 @@ struct BadgeHit {
     double score = 0.0;
 };
 
+// 「络米足迹·每日」右下奖励气泡双重就绪核验结果：
+// 必须同时具备礼盒角标与亮金黄可点击云朵底泡，才允许点击领取。
+struct DailyRewardReadyStatus {
+    bool has_gift_badge = false;
+    bool has_yellow_bubble = false;
+    std::optional<Point> click_point;
+    int yellow_bubble_pixels = 0;
+    double badge_score = 0.0;
+
+    bool is_ready() const noexcept {
+        return has_gift_badge && has_yellow_bubble && click_point.has_value();
+    }
+};
+
 class ClaimVision {
 public:
     static constexpr int kRedDotMinPixels720 = 24;
@@ -304,6 +318,27 @@ public:
     static std::optional<Point> find_daily_reward_bubble(const ImageView& frame_bgr,
                                                          const Rect& roi,
                                                          double ui_scale = 1.0);
+    // 双重确认每日页右下奖励气泡是否就绪：同时校验礼盒角标 + 亮金黄色可点击云朵气泡。
+    DailyRewardReadyStatus inspect_daily_reward_ready(const ImageView& frame_bgr,
+                                                      const Rect& reward_roi,
+                                                      double ui_scale = 1.0,
+                                                      double badge_threshold = 0.56) const;
+    // 紧缩独立顶栏页签/跳转钮红橙礼盒角标检测（严控 H<=18 避开选中态亮黄胶囊底色串色）。
+    static bool has_footprints_tab_gift_badge(const ClaimVision* vision,
+                                              const ImageView& frame_bgr,
+                                              const Rect& tab_badge_roi,
+                                              double ui_scale = 1.0,
+                                              double threshold = 0.56);
+    // 校验每日页灌注动画是否已稳定（采样左侧灌注数值、顶部轨道与右下奖励区，避开中央小屋蝴蝶飞行区）。
+    static bool is_daily_footprints_settled(const ImageView& prev_bgr,
+                                            const ImageView& curr_bgr,
+                                            const CoordMapper& mapper);
+    // 校验坐标附近是否具有亮金黄色可点击领取卡片/按钮高亮底色。
+    static bool has_yellow_claim_highlight_near(const ImageView& frame_bgr,
+                                                const Point& pt,
+                                                double ui_scale = 1.0);
+    // 识别左侧非阻塞足迹领奖 Toast（如「足迹 × 400」「露芽 × 25」「露卡」）。
+    static bool is_footprints_reward_toast_texts(const std::vector<OcrHit>& hits);
     static bool has_redeem_inline_error_red(const ImageView& frame_bgr, const Rect& roi, double ui_scale = 1.0);
 
     std::vector<BadgeHit> find_gift_badges(const ImageView& frame_bgr,

@@ -1,11 +1,21 @@
 package com.aliothmoon.maafw.log
 
 import android.content.Context
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import com.aliothmoon.maafw.MaaDispatchers
+import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
+import io.github.huanxin886.petitmeow.core.logging.DiagnosticsHealth
+import io.github.huanxin886.petitmeow.core.logging.EventOutcome
+import io.github.huanxin886.petitmeow.core.logging.SessionLifecyclePhase
+import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
+import io.github.huanxin886.petitmeow.core.logging.SingleWriterLogStore
+import io.github.huanxin886.petitmeow.core.logging.StructuredEventFilter
+import io.github.huanxin886.petitmeow.core.logging.StructuredLogEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -206,6 +216,79 @@ class LogExportServiceTest {
             val categories = root["categories"]!!.jsonObject
             assertEquals(1, categories["framework_logs"]!!.jsonPrimitive.int)
             assertEquals(1, categories["images"]!!.jsonPrimitive.int)
+        }
+    }
+
+    @Test
+    fun `latest failure export without executionId does not fall back to unfiltered full-table scan`() = runTest {
+        val capturedFilters = mutableListOf<StructuredEventFilter>()
+        val fakeStore = mockk<SingleWriterLogStore>(relaxed = true)
+        coEvery { fakeStore.queryLatestSnapshot(any(), any()) } returns null
+        coEvery { fakeStore.queryStructured(any(), any()) } answers {
+            val f = firstArg<StructuredEventFilter>()
+            capturedFilters += f
+            listOf(
+                StructuredLogEvent(
+                    appSessionId = "app-session-current",
+                    executionId = null,
+                    eventId = "evt-boot-current",
+                    source = "app",
+                    wallTime = "2026-12-15T00:00:01Z",
+                    wallTimeEpochMs = 1_000L,
+                    stage = "auth",
+                    event = "app.boot",
+                    outcome = EventOutcome.SUCCEEDED,
+                ),
+                StructuredLogEvent(
+                    appSessionId = "app-session-current",
+                    executionId = "exec-old-999",
+                    eventId = "evt-old-exec-should-be-filtered",
+                    source = "agent",
+                    wallTime = "2026-12-15T00:00:02Z",
+                    wallTimeEpochMs = 2_000L,
+                    stage = "fishing",
+                    event = "fish.catch",
+                    outcome = EventOutcome.SUCCEEDED,
+                ),
+            )
+        }
+
+        val authOnlySnapshot = AuthoritativeRunSnapshot(
+            appSessionId = "app-session-current",
+            executionId = null,
+            sessionPhase = SessionLifecyclePhase.ENDED,
+            sessionOutcome = SessionOutcome.FAILED,
+            diagnosticsHealth = DiagnosticsHealth(),
+            updatedAtEpochMs = 3_000L,
+        )
+
+        val svc = LogExportService(
+            context = mockk<Context>(),
+            baseDir = { base },
+            roots = { listOf(File(base, "log")) },
+            debugMode = { false },
+            deviceInfo = { "device snapshot" },
+            secrets = { emptyList() },
+            structuredLogStore = { fakeStore },
+            authoritativeSnapshotProvider = { authOnlySnapshot },
+            bootEventsProvider = { emptyList() },
+            bootFilesProvider = { emptyList() },
+        )
+
+        val zip = svc.exportDiagnosticBundle(scope = DiagnosticExportScope.LatestFailure)
+        assertNotNull(zip)
+        // Astra 03-07：必须携带 appSessionId 过滤，绝不以空 filter 全表扫描历史旧记录！
+        assertTrue(capturedFilters.isNotEmpty())
+        assertTrue(capturedFilters.all { it.appSessionId == "app-session-current" })
+        ZipFile(zip!!).use { archive ->
+            val eventsEntry = archive.getEntry("events.jsonl")
+            assertNotNull(eventsEntry)
+            val body = archive.getInputStream(eventsEntry).readBytes().decodeToString()
+            assertTrue("evt-boot-current" in body)
+            assertFalse(
+                "Unrelated executionId events must not leak into auth-only failure export",
+                "evt-old-exec-should-be-filtered" in body,
+            )
         }
     }
 

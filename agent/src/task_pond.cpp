@@ -6,6 +6,7 @@
 #include <numbers>
 
 #include "petit/dialogue_detector.hpp"
+#include "petit/fishing_funnel.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/task_nav_actions.hpp"
@@ -928,6 +929,10 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
         cfg.error = "invalid_config";
         return cfg;
     }
+    if (const auto* acf = root.value.find("auto_claim_footprints"); acf != nullptr && acf->is_bool()) {
+        cfg.fishing.auto_claim_footprints = acf->as_bool();
+    }
+    parse_footprints_schedule_json(root.value, cfg.fishing.footprints_schedule);
     const auto timeout = [&](std::string_view key, int lo, int hi, double& dest) {
         const auto* v = root.value.find(key);
         if (!v) return true;
@@ -1096,6 +1101,11 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     detail::PondPivotLockState pivot_lock{};
     detail::PondPopupGuardState popup_state{};
     popup_state.last_call_check_s = start_s;
+    detail::HudFootprintsClaimState fp_state{};
+    fp_state.configure_scheduler(cfg.fishing.footprints_schedule, start_s);
+    FishingFunnel funnel{};
+    bool pond_startup_fp_checked = false;
+    double last_pond_fp_poll_s = -1e9;
 
     auto release_sprint_hold = [&](TouchReleaseReason reason) {
         if (stick.is_move_held() || stick.is_camera_held()) {
@@ -1138,9 +1148,11 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             out.message = "达到鱼塘钓鱼数量上限";
             break;
         }
+        const double cap_t0 = ctx.clock->now_s();
         auto cap = after.value.empty() ? ctx.frames->capture() : std::move(after);
         after = {};
         if (ctx.should_stop()) break;
+        funnel.record_stage_s(FunnelStage::Capture, std::max(0.0, ctx.clock->now_s() - cap_t0));
         if (!cap.ok() || !frame_geometry_ok(ctx, cap.value.view(), geometry, safe)) {
             fail("pond_capture", "鱼塘截屏失败或显示区域发生变化");
             break;
@@ -1874,6 +1886,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     auto reel = detail::PondReelOutcome::Miss;
                     if (aim.cast_released && aim.hit_fish && release_verified) {
                         ++out.casts_attempted;
+                        funnel.record_cast();
+                        const double pond_cast_t0 = ctx.clock->now_s();
+                        const int esc_before = escaped;
+                        const int to_before = timeouts;
                         std::optional<Point> real_float;
                         std::optional<Point> candidate;
                         const auto pre_release = aim.last_frame.view();
@@ -1933,8 +1949,27 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                                           last_call_check_s, deadline, *real_float,
                                                           tracked.is_gold, session.session_id(),
                                                           start_s, escaped, timeouts);
+                            if (reel == detail::PondReelOutcome::Caught) {
+                                funnel.record_catch();
+                            } else if (reel == detail::PondReelOutcome::Miss) {
+                                if (escaped > esc_before) {
+                                    funnel.record_pre_bite_escape();
+                                } else if (timeouts > to_before) {
+                                    funnel.record_empty_cast();
+                                } else {
+                                    funnel.record_hooked_lost();
+                                }
+                            }
+                            funnel.record_stage_s(FunnelStage::Cycle,
+                                                  std::max(0.0, ctx.clock->now_s() - pond_cast_t0));
+                            if (funnel.should_emit_periodic(10)) {
+                                funnel.mark_periodic_emitted();
+                                detail::emit_info(ctx, funnel.format_periodic_cn(ctx.clock->now_s() - start_s));
+                            }
                         } else if (reel != detail::PondReelOutcome::CaptureFailed &&
                                    !ctx.should_stop() && !elapsed(ctx, deadline)) {
+                            funnel.record_verify_reject();
+                            funnel.record_empty_cast();
                             // 修复 [H-04]：单次未确认浮漂时先安全收竿防挂线并记 Miss，连续 3 次未确认再报错停机。
                             if (!last_poll_frame.empty() &&
                                 frame_geometry_ok(ctx, last_poll_frame.view(), geometry, safe)) {
@@ -1980,6 +2015,19 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             break;
                         }
                     }
+                    if (reel == detail::PondReelOutcome::Caught && cfg.fishing.auto_claim_footprints &&
+                        !ctx.should_stop() && !elapsed(ctx, deadline) &&
+                        (catch_limit <= 0 || out.total_catches < catch_limit)) {
+                        if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
+                            const auto fp_r = detail::maybe_claim_hud_footprints_scheduled(
+                                ctx, fc.value.view(), fp_state, FootprintsBoundaryKind::AfterCatch);
+                            out.footprints_claimed = fp_state.total_claimed;
+                            if (fp_r.triggered && !fp_r.returned_to_hud && !ctx.should_stop()) {
+                                fail("pond_footprints_unclosed", "钓获后足迹领奖未能确认返回主世界 HUD，停止鱼塘钓鱼");
+                                break;
+                            }
+                        }
+                    }
                     continue;
                 }
             }
@@ -2004,6 +2052,26 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         if (!ctx.hud_probe->is_rod_equipped(step_frame, *ctx.mapper)) {
             release_sprint_hold(TouchReleaseReason::Interact);
             continue;
+        }
+        if (cfg.fishing.auto_claim_footprints && !ctx.should_stop() && !elapsed(ctx, deadline)) {
+            const double fp_now = ctx.clock->now_s();
+            if (!pond_startup_fp_checked || (fp_now - last_pond_fp_poll_s) >= 3.0) {
+                const FootprintsBoundaryKind boundary =
+                    pond_startup_fp_checked ? FootprintsBoundaryKind::PatrolGap : FootprintsBoundaryKind::Startup;
+                pond_startup_fp_checked = true;
+                last_pond_fp_poll_s = fp_now;
+                const auto fp_r = detail::maybe_claim_hud_footprints_scheduled(ctx, step_frame, fp_state, boundary);
+                out.footprints_claimed = fp_state.total_claimed;
+                if (fp_r.triggered && !ctx.should_stop()) {
+                    release_sprint_hold(TouchReleaseReason::Interact);
+                    if (!fp_r.returned_to_hud) {
+                        fail("pond_footprints_unclosed", "足迹领奖后未能确认返回主世界 HUD，停止鱼塘钓鱼");
+                        break;
+                    }
+                    before_step = {};
+                    continue;
+                }
+            }
         }
 
         const auto water = after.value.empty() ? scene.water.mask_small.view() : after_scene.water.mask_small.view();
@@ -2114,9 +2182,17 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         fail("pond_interrupted", "鱼塘钓鱼提前结束");
     }
 
+    out.footprints_claimed = fp_state.total_claimed;
     out.summary = format_harvest_summary(out.harvest_counts, out.total_catches);
     if (out.radiant_catches > 0) {
         out.summary += "｜焕彩 ×" + std::to_string(out.radiant_catches);
+    }
+    if (out.footprints_claimed > 0) {
+        if (!out.summary.empty()) out.summary += "｜";
+        out.summary += "顺手领足迹 " + std::to_string(out.footprints_claimed) + " 项";
+    }
+    if (funnel.casts() > 0 || funnel.verify_rejects() > 0) {
+        detail::emit_info(ctx, funnel.format_summary_cn(ctx.clock->now_s() - start_s));
     }
     const std::string_view pond_status =
         frames.failed() ? "interrupted"

@@ -89,6 +89,8 @@ add_library(petit_core STATIC
     src/crafting_vision.cpp
     src/shop_vision.cpp
     src/claim_vision.cpp
+    src/footprints_scheduler.cpp
+    src/fishing_funnel.cpp
     src/rhythm_vision.cpp
     src/probe_runner.cpp
     src/probe_vision_ops.cpp
@@ -388,4 +390,17 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_p0_pond_whiteline_fix PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_p0_pond_whiteline_fix COMMAND test_p0_pond_whiteline_fix)
+
+    # P1-5 络米足迹动态轮询双确认、细分化足迹调度器与 #563 钓鱼漏斗独立离线单测
+    add_executable(test_p1_footprints_and_funnel tests/test_p1_footprints_and_funnel.cpp)
+    target_link_libraries(test_p1_footprints_and_funnel PRIVATE petit_core)
+    target_include_directories(test_p1_footprints_and_funnel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_definitions(test_p1_footprints_and_funnel PRIVATE PETIT_REPO_RESOURCE_DIR="${PETIT_REPO_RESOURCE_DIR}")
+    if (NOT MSVC)
+        target_compile_options(test_p1_footprints_and_funnel PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_p1_footprints_and_funnel PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_p1_footprints_and_funnel COMMAND test_p1_footprints_and_funnel)
 endif()

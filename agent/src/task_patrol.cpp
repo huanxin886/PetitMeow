@@ -14,6 +14,7 @@
 #include "petit/coastal/coastal_contour_tracker.hpp"
 #include "petit/coastal/coastal_obstacle_avoidance.hpp"
 #include "petit/coastal_contour.hpp"
+#include "petit/fishing_funnel.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/nav_session.hpp"
@@ -4395,6 +4396,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     IlluminantCache illum(IlluminantCache::kDefaultRefreshIntervalS);
     detail::HudFootprintsClaimState fp_state{};
     const double start_t = ctx.clock->now_s();
+    fp_state.configure_scheduler(cfg.footprints_schedule, start_t);
+    FishingFunnel funnel{};
     const bool use_custom_stop = cfg.custom_stop;
     const int eff_max_catches = cfg.effective_max_catches();
     const double eff_patrol_minutes =
@@ -4471,7 +4474,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                                : (cfg.effective_sprint_mode() == PatrolSprintMode::Always
                                                       ? "持续疾跑"
                                                       : "不疾跑")) +
-                               (cfg.effective_auto_claim_footprints() ? " + 自动领足迹=开" : " + 自动领足迹=关") +
+                               (cfg.effective_auto_claim_footprints()
+                                    ? (" + 自动领足迹=" + fp_state.scheduler.describe_policy_cn())
+                                    : " + 自动领足迹=关") +
                                (cfg.effective_no_catch_stop_seconds() > 0
                                     ? (" + 无鱼获停止=" + std::to_string(cfg.no_catch_stop_minutes) + "min")
                                     : std::string()));
@@ -6061,37 +6066,25 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 continue;
             }
         }
+        if (is_map_overlay_frame(fv)) {
+            stick.release_move();
+            detail::emit_warn(ctx, "巡海主循环检测到残留大地图界面，立即关闭返回主世界");
+            (void)recover_from_accidental_dialogue(ctx, &stick, 6.0, /*relock_pitch_after=*/false, &fv);
+            prev_frame = {};
+            if (nav.active()) nav_trk.reset(ctx.clock->now_s());
+            continue;
+        }
         if (cfg.effective_auto_claim_footprints() && !ctx.should_stop() && ctx.clock->now_s() < deadline &&
             (!startup_fp_checked || (now - last_fp_poll_t) >= 3.0)) {
+            const FootprintsBoundaryKind boundary =
+                startup_fp_checked ? FootprintsBoundaryKind::PatrolGap : FootprintsBoundaryKind::Startup;
             startup_fp_checked = true;
             last_fp_poll_t = now;
-            const auto fp_r = detail::maybe_claim_hud_footprints(ctx, fv, fp_state);
+            const auto fp_r = detail::maybe_claim_hud_footprints_scheduled(ctx, fv, fp_state, boundary);
             res.footprints_claimed = fp_state.total_claimed;
             if (fp_r.triggered && !ctx.should_stop()) {
                 stick.release_move();
-                bool back_on_hud = fp_r.returned_to_hud;
-                for (int r = 0; r < 3 && !back_on_hud && !ctx.should_stop(); ++r) {
-                    if (auto fc2 = ctx.frames->capture(); fc2.ok() && !fc2.value.empty()) {
-                        if (ctx.hud_probe && ctx.hud_probe->is_idle_hud(fc2.value.view(), *ctx.mapper)) {
-                            back_on_hud = true;
-                            break;
-                        }
-                        if (ctx.vision != nullptr) {
-                            if (const auto x_pt = ctx.vision->claim.find_close_x(fc2.value.view(), *ctx.mapper, 0.78);
-                                x_pt.has_value()) {
-                                (void)ctx.touch->click(x_pt->x, x_pt->y);
-                            }
-                        }
-                        ctx.clock->sleep_s(0.55);
-                    }
-                }
-                if (!back_on_hud && !ctx.should_stop()) {
-                    if (auto fc3 = ctx.frames->capture(); fc3.ok() && !fc3.value.empty() &&
-                        ctx.hud_probe && ctx.hud_probe->is_idle_hud(fc3.value.view(), *ctx.mapper)) {
-                        back_on_hud = true;
-                    }
-                }
-                if (!back_on_hud) {
+                if (!fp_r.returned_to_hud) {
                     res.message = "足迹领奖后未能确认返回主世界 HUD，安全停止巡海防界面误操作";
                     session_interrupted = true;
                     detail::emit_warn(ctx, res.message);
@@ -6107,16 +6100,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             }
         }
 
-        if (is_map_overlay_frame(fv)) {
-            stick.release_move();
-            detail::emit_warn(ctx, "巡海主循环检测到残留大地图界面，立即关闭返回主世界");
-            (void)recover_from_accidental_dialogue(ctx, &stick, 6.0, /*relock_pitch_after=*/false, &fv);
-            prev_frame = {};
-            if (nav.active()) nav_trk.reset(ctx.clock->now_s());
-            continue;
-        }
-
+        const double seg_t0 = ctx.clock->now_s();
         const CoastalSceneSegment scene = segment_coastal_scene(fv, seg_ai, ctx.mapper, cfg.use_onnx, resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
+        funnel.record_stage_s(FunnelStage::Recognition, std::max(0.0, ctx.clock->now_s() - seg_t0));
         if (!logged_seg_source) {
             logged_seg_source = true;
             detail::emit_info(ctx, std::string("海岸分割后端：coastal_seg=") +
@@ -6995,6 +6981,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     if (cast_prof.cap_coastal_onnx_bite_timeout && scene.from_onnx) {
                         eff_fish_cfg.bite_timeout_s = std::min(cfg.bite_timeout_s, 11.2);
                     }
+                    const double coastal_cycle_t0 = ctx.clock->now_s();
+                    const int casts_before = res.casts_attempted;
+                    const int escaped_before = session_stats.escaped;
+                    const int timeouts_before = session_stats.timeouts;
                     const auto f_res = attempt_fish_with_stamina_retry(
                         ctx, stick, eff_fish_cfg, illum, res, last_call_check_t, target,
                         /*strict_hit=*/(ctx.vision && ctx.vision->bobber.has_templates()),
@@ -7002,6 +6992,30 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         /*guard_competitor=*/false, {}, deadline, &pre_aim_cam_dx,
                         aim_detect_fn, refresh_cached_scene, coast_water_mask_fn, &session_stats,
                         has_pre_aim_body_heading ? std::optional<double>(pre_aim_body_heading_deg) : std::nullopt);
+                    const int delta_casts = std::max(0, res.casts_attempted - casts_before);
+                    for (int dc = 0; dc < delta_casts; ++dc) funnel.record_cast();
+                    if (f_res == FishAttemptResult::Caught) {
+                        funnel.record_catch();
+                    } else if (f_res == FishAttemptResult::CastRejected) {
+                        funnel.record_verify_reject();
+                    } else if (f_res == FishAttemptResult::Missed) {
+                        const int d_esc = std::max(0, session_stats.escaped - escaped_before);
+                        const int d_to = std::max(0, session_stats.timeouts - timeouts_before);
+                        if (d_esc > 0) {
+                            for (int i = 0; i < d_esc; ++i) funnel.record_pre_bite_escape();
+                        } else if (d_to > 0) {
+                            for (int i = 0; i < d_to; ++i) funnel.record_empty_cast();
+                        } else if (delta_casts > 0) {
+                            funnel.record_hooked_lost();
+                        } else {
+                            funnel.record_aim_cancel();
+                        }
+                    }
+                    funnel.record_stage_s(FunnelStage::Cycle, std::max(0.0, ctx.clock->now_s() - coastal_cycle_t0));
+                    if (funnel.should_emit_periodic(10)) {
+                        funnel.mark_periodic_emitted();
+                        detail::emit_info(ctx, funnel.format_periodic_cn(ctx.clock->now_s() - start_t));
+                    }
                     if (coast_patrol_use_map_nav && std::abs(pre_aim_cam_dx - cam_before_attempt) >= 1.0) {
                         nav::record_cam_drag_yaw(nav, pre_aim_cam_dx - cam_before_attempt);
                     }
@@ -7149,32 +7163,16 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                                    " cruise_s=" + std::to_string(static_cast<int>(std::lround(std::max(0.0, dbg_sess_s - dbg_total_fish_s)))) +
                                                    " => rate=" + std::to_string(dbg_rate_fph) + " 条/h");
                         );
-                        // 成功收竿回到主界面后每 5 条检查一次右上角「络米足迹」角标并顺手领奖，减少高频 OCR 耗时。
-                        if (f_res == FishAttemptResult::Caught && cfg.auto_claim_footprints &&
-                            (res.total_catches % 5 == 0) &&
+                        // 成功收竿回到主界面后交由 FootprintsScheduler 按用户细分化策略评估是否顺手领奖。
+                        if (f_res == FishAttemptResult::Caught && cfg.effective_auto_claim_footprints() &&
                             !ctx.should_stop() && ctx.clock->now_s() < deadline &&
                             (eff_max_catches <= 0 || res.total_catches < eff_max_catches)) {
                             if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
-                                const auto fp_r = detail::maybe_claim_hud_footprints(ctx, fc.value.view(), fp_state);
+                                const auto fp_r = detail::maybe_claim_hud_footprints_scheduled(
+                                    ctx, fc.value.view(), fp_state, FootprintsBoundaryKind::AfterCatch);
                                 res.footprints_claimed = fp_state.total_claimed;
                                 if (fp_r.triggered && !ctx.should_stop()) {
-                                    bool back_on_hud = fp_r.returned_to_hud;
-                                    for (int r = 0; r < 3 && !back_on_hud && !ctx.should_stop(); ++r) {
-                                        if (auto fc2 = ctx.frames->capture(); fc2.ok() && !fc2.value.empty()) {
-                                            if (ctx.hud_probe && ctx.hud_probe->is_idle_hud(fc2.value.view(), *ctx.mapper)) {
-                                                back_on_hud = true;
-                                                break;
-                                            }
-                                            if (ctx.vision != nullptr) {
-                                                if (const auto x_pt = ctx.vision->claim.find_close_x(fc2.value.view(), *ctx.mapper, 0.78);
-                                                    x_pt.has_value()) {
-                                                    (void)ctx.touch->click(x_pt->x, x_pt->y);
-                                                }
-                                            }
-                                            ctx.clock->sleep_s(0.55);
-                                        }
-                                    }
-                                    if (back_on_hud) {
+                                    if (fp_r.returned_to_hud) {
                                         (void)lock_top_down_pitch(ctx, stick, 4);
                                         last_pitch_t = ctx.clock->now_s();
                                     } else {
@@ -9546,6 +9544,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     }
     res.footprints_claimed = fp_state.total_claimed;
     append_radiant_summary(res);
+    if (!cfg.patrol_only && (funnel.casts() > 0 || funnel.verify_rejects() > 0)) {
+        detail::emit_info(ctx, funnel.format_summary_cn(ctx.clock->now_s() - start_t));
+    }
     const bool manual_stopped = ctx.should_stop() && !network_fatal_triggered;
     if (manual_stopped) {
         res.ok = false;
@@ -9617,6 +9618,11 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
     IlluminantCache illum(IlluminantCache::kDefaultRefreshIntervalS);
     TemporalIlluminantEMA ema(0.08, 0.15);
     const double start_t = ctx.clock->now_s();
+    detail::HudFootprintsClaimState fp_state{};
+    fp_state.configure_scheduler(cfg.footprints_schedule, start_t);
+    FishingFunnel funnel{};
+    bool river_startup_fp_checked = false;
+    double last_river_fp_poll_t = -1e9;
     const double deadline = start_t + std::max(1.0, cfg.patrol_minutes * 60.0);
     const bool one_way = (cfg.patrol_mode == "one_way" || cfg.patrol_mode == "single_pass");
     double last_hb_t = start_t;
@@ -9740,6 +9746,29 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                 continue;
             }
         }
+        if (cfg.auto_claim_footprints && !ctx.should_stop() && ctx.clock->now_s() < deadline &&
+            (!river_startup_fp_checked || (now - last_river_fp_poll_t) >= 3.0)) {
+            const FootprintsBoundaryKind boundary =
+                river_startup_fp_checked ? FootprintsBoundaryKind::PatrolGap : FootprintsBoundaryKind::Startup;
+            river_startup_fp_checked = true;
+            last_river_fp_poll_t = now;
+            const auto fp_r = detail::maybe_claim_hud_footprints_scheduled(ctx, fv, fp_state, boundary);
+            res.footprints_claimed = fp_state.total_claimed;
+            if (fp_r.triggered && !ctx.should_stop()) {
+                stick.release_move();
+                if (!fp_r.returned_to_hud) {
+                    res.message = "足迹领奖后未能确认返回主世界 HUD，安全停止河流巡逻";
+                    session_interrupted = true;
+                    detail::emit_warn(ctx, res.message);
+                    break;
+                }
+                (void)lock_top_down_pitch(ctx, stick, 3);
+                last_pitch_t = ctx.clock->now_s();
+                prev_frame = {};
+                nav_trk.reset(last_pitch_t);
+                continue;
+            }
+        }
         if (now - last_hb_t >= 15.0) {
             last_hb_t = now;
             detail::emit_info(ctx, "沿河巡逻中（" + std::to_string(static_cast<int>(std::lround(now - start_t))) +
@@ -9844,12 +9873,40 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                                                std::to_string(est_river_dist) + "px，瞄准鱼身 (" +
                                                std::to_string(river_target.cx) + "," +
                                                std::to_string(river_target.cy) + ")……");
+                    const double river_cycle_t0 = ctx.clock->now_s();
+                    const int r_casts_before = res.casts_attempted;
+                    const int r_esc_before = session_stats.escaped;
+                    const int r_to_before = session_stats.timeouts;
                     const auto f_res = attempt_fish_with_stamina_retry(
                         ctx, stick, cfg, illum, res, last_call_check_t, river_target,
                         /*strict_hit=*/(ctx.vision && ctx.vision->bobber.has_templates()),
                         /*cancel_down=*/false, side, reacquire_fn,
                         /*guard_competitor=*/false, {}, 1e18, &river_aim_cam_dx,
                         {}, {}, river_water_mask_fn, &session_stats);
+                    const int r_delta_casts = std::max(0, res.casts_attempted - r_casts_before);
+                    for (int dc = 0; dc < r_delta_casts; ++dc) funnel.record_cast();
+                    if (f_res == FishAttemptResult::Caught) {
+                        funnel.record_catch();
+                    } else if (f_res == FishAttemptResult::CastRejected) {
+                        funnel.record_verify_reject();
+                    } else if (f_res == FishAttemptResult::Missed) {
+                        const int d_esc = std::max(0, session_stats.escaped - r_esc_before);
+                        const int d_to = std::max(0, session_stats.timeouts - r_to_before);
+                        if (d_esc > 0) {
+                            for (int i = 0; i < d_esc; ++i) funnel.record_pre_bite_escape();
+                        } else if (d_to > 0) {
+                            for (int i = 0; i < d_to; ++i) funnel.record_empty_cast();
+                        } else if (r_delta_casts > 0) {
+                            funnel.record_hooked_lost();
+                        } else {
+                            funnel.record_aim_cancel();
+                        }
+                    }
+                    funnel.record_stage_s(FunnelStage::Cycle, std::max(0.0, ctx.clock->now_s() - river_cycle_t0));
+                    if (funnel.should_emit_periodic(10)) {
+                        funnel.mark_periodic_emitted();
+                        detail::emit_info(ctx, funnel.format_periodic_cn(ctx.clock->now_s() - start_t));
+                    }
                     if (f_res == FishAttemptResult::StaminaStop) {
                         res.message = "河钓体力耗尽且无法自动补食，安全停止";
                         session_interrupted = true;
@@ -9898,6 +9955,26 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                         (void)recover_from_accidental_dialogue(ctx, &stick, 6.0, /*relock_pitch_after=*/false);
                         (void)lock_top_down_pitch(ctx, stick, 3);
                         last_pitch_t = ctx.clock->now_s();
+                        if (f_res == FishAttemptResult::Caught && cfg.auto_claim_footprints &&
+                            !ctx.should_stop() && ctx.clock->now_s() < deadline &&
+                            (cfg.max_catches <= 0 || res.total_catches < cfg.max_catches)) {
+                            if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
+                                const auto fp_r = detail::maybe_claim_hud_footprints_scheduled(
+                                    ctx, fc.value.view(), fp_state, FootprintsBoundaryKind::AfterCatch);
+                                res.footprints_claimed = fp_state.total_claimed;
+                                if (fp_r.triggered && !ctx.should_stop()) {
+                                    if (fp_r.returned_to_hud) {
+                                        (void)lock_top_down_pitch(ctx, stick, 3);
+                                        last_pitch_t = ctx.clock->now_s();
+                                    } else {
+                                        res.message = "钓获后足迹领奖未能确认返回主世界 HUD，安全停止河流巡逻";
+                                        session_interrupted = true;
+                                        detail::emit_warn(ctx, res.message);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                     }
                     last_hb_t = ctx.clock->now_s();
                     prev_frame = {};
@@ -10040,7 +10117,11 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
 
     nav_trk.flush_final(ctx.clock->now_s());
     stick.release_all();
+    res.footprints_claimed = fp_state.total_claimed;
     append_radiant_summary(res);
+    if (funnel.casts() > 0 || funnel.verify_rejects() > 0) {
+        detail::emit_info(ctx, funnel.format_summary_cn(ctx.clock->now_s() - start_t));
+    }
     const bool manual_stopped = ctx.should_stop() && !network_fatal_triggered;
     if (manual_stopped) {
         res.ok = false;

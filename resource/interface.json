@@ -185,6 +185,7 @@
       ],
       "default_check": false,
       "option": [
+        "Footprints_Scope",
         "Footprints_MaxRounds"
       ]
     },
@@ -342,6 +343,7 @@
         "RiverFish_CastStrategy",
         "RiverFish_UseCachedMap",
         "RiverFish_AutoEat",
+        "RiverFish_AutoClaimFootprints",
         "RiverFish_OcrCatchName",
         "RiverFish_RadiantScreenshot",
         "RiverFish_GentleRedline",
@@ -371,6 +373,7 @@
         "PondFish_BiteTimeoutS",
         "PondFish_ReelTimeoutS",
         "PondFish_AutoEat",
+        "PondFish_AutoClaimFootprints",
         "PondFish_OcrCatchName",
         "PondFish_RadiantScreenshot",
         "PondFish_GentleRedline",
@@ -1217,6 +1220,36 @@
           }
         }
       }
+    },
+    "Footprints_Scope": {
+      "type": "select",
+      "label": "领取范围",
+      "description": "选择领取常驻成就与每日活跃全部奖励，或仅领取每日活跃奖励。",
+      "default_case": "all",
+      "cases": [
+        {
+          "name": "all",
+          "label": "常驻 + 每日全部领取（默认）",
+          "pipeline_override": {
+            "PetitClaimFootprints": {
+              "custom_action_param": {
+                "daily_only": false
+              }
+            }
+          }
+        },
+        {
+          "name": "daily_only",
+          "label": "仅领每日活跃奖励",
+          "pipeline_override": {
+            "PetitClaimFootprints": {
+              "custom_action_param": {
+                "daily_only": true
+              }
+            }
+          }
+        }
+      ]
     },
     "Footprints_MaxRounds": {
       "type": "input",
@@ -2087,12 +2120,17 @@
     "Fishing_AutoClaimFootprints": {
       "type": "switch",
       "label": "钓鱼顺手自动领「络米足迹」",
-      "description": "开局与每次成功收竿后零 OCR 预检右上角「络米足迹」橙色礼物角标，出现可领奖时自动进入手册领完常驻与每日奖励并返回继续钓鱼。",
-      "default_case": "on",
+      "description": "默认关闭（关闭时隐藏全部子设置）；开启后按策略在安全空闲边界顺手领取络米足迹并返回继续钓鱼。",
+      "default_case": "off",
       "cases": [
         {
           "name": "on",
           "label": "开启",
+          "option": [
+            "Fishing_FootprintsTriggerMode",
+            "Fishing_FootprintsIdlePolicy",
+            "Fishing_FootprintsScope"
+          ],
           "pipeline_override": {
             "PetitFixedFishing": {
               "custom_action_param": {
@@ -2103,11 +2141,229 @@
         },
         {
           "name": "off",
-          "label": "关闭",
+          "label": "关闭（隐藏子项）",
           "pipeline_override": {
             "PetitFixedFishing": {
               "custom_action_param": {
                 "auto_claim_footprints": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Fishing_FootprintsTriggerMode": {
+      "type": "select",
+      "label": "领取触发策略",
+      "description": "选择何时检查并领取络米足迹：默认按间隔顺便领取，兼顾收益与钓鱼效率。",
+      "default_case": "interval",
+      "cases": [
+        {
+          "name": "interval",
+          "label": "按间隔顺便领取（推荐）",
+          "option": [
+            "Fishing_FootprintsIntervalMin"
+          ],
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "interval"
+              }
+            }
+          }
+        },
+        {
+          "name": "scheduled",
+          "label": "每日定点集中领取",
+          "option": [
+            "Fishing_FootprintsScheduleTime"
+          ],
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "scheduled"
+              }
+            }
+          }
+        },
+        {
+          "name": "hybrid",
+          "label": "间隔领取 + 每日定点兜底",
+          "option": [
+            "Fishing_FootprintsIntervalMin",
+            "Fishing_FootprintsScheduleTime"
+          ],
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "hybrid"
+              }
+            }
+          }
+        },
+        {
+          "name": "realtime",
+          "label": "出现角标即时触发",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "realtime"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Fishing_FootprintsIntervalMin": {
+      "type": "select",
+      "label": "顺便领取间隔（分钟）",
+      "description": "间隔模式下每隔多久在空闲边界检查一次右上角络米足迹角标，默认 30 分钟。",
+      "default_case": "30",
+      "cases": [
+        {
+          "name": "15",
+          "label": "15 分钟",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 15
+              }
+            }
+          }
+        },
+        {
+          "name": "30",
+          "label": "30 分钟（推荐）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 30
+              }
+            }
+          }
+        },
+        {
+          "name": "45",
+          "label": "45 分钟",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 45
+              }
+            }
+          }
+        },
+        {
+          "name": "60",
+          "label": "60 分钟",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "90",
+          "label": "90 分钟",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 90
+              }
+            }
+          }
+        },
+        {
+          "name": "120",
+          "label": "120 分钟",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 120
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Fishing_FootprintsScheduleTime": {
+      "type": "input",
+      "label": "每日定点领取时间",
+      "description": "每日 06:00 游戏日重置前集中领取的本地 24 小时制时间（HH:MM），默认 05:50。",
+      "inputs": [
+        {
+          "name": "schedule_time",
+          "label": "领取时间（HH:MM）",
+          "pipeline_type": "string",
+          "default": "05:50",
+          "verify": "^([01]?[0-9]|2[0-3]):[0-5][0-9]$",
+          "pattern_msg": "请输入有效的 24 小时制时间，例如 05:50 或 23:30"
+        }
+      ],
+      "pipeline_override": {
+        "PetitFixedFishing": {
+          "custom_action_param": {
+            "footprints_schedule_time": "{schedule_time}"
+          }
+        }
+      }
+    },
+    "Fishing_FootprintsIdlePolicy": {
+      "type": "select",
+      "label": "钓鱼时机避让",
+      "description": "严禁在咬钩、收线或刚抛竿瞬间打断；可选择收竿后/空隙检查，或仅在巡逻换位无鱼空隙检查。",
+      "default_case": "after_catch_or_gap",
+      "cases": [
+        {
+          "name": "after_catch_or_gap",
+          "label": "收竿后或巡逻无鱼空隙（推荐）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_idle_policy": "after_catch_or_gap"
+              }
+            }
+          }
+        },
+        {
+          "name": "patrol_gap_only",
+          "label": "仅巡逻换位无鱼空隙",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_idle_policy": "patrol_gap_only"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Fishing_FootprintsScope": {
+      "type": "select",
+      "label": "领取范围",
+      "description": "默认仅领「每日」活跃奖励，耗时最短少占钓鱼时间；需要清理成就可切为全部领取。",
+      "default_case": "daily_only",
+      "cases": [
+        {
+          "name": "daily_only",
+          "label": "仅领每日活跃奖励（推荐）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_scope": "daily_only"
+              }
+            }
+          }
+        },
+        {
+          "name": "all",
+          "label": "常驻 + 每日全部领取",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "footprints_scope": "all"
               }
             }
           }
@@ -2823,12 +3079,17 @@
     "CoastalFish_AutoClaimFootprints": {
       "type": "switch",
       "label": "海钓顺手自动领「络米足迹」",
-      "description": "开局与每次成功收竿后零 OCR 预检右上角「络米足迹」橙色礼物角标，出现可领奖时自动领取常驻与每日奖励，返回后重锁俯视角继续巡海。",
-      "default_case": "on",
+      "description": "默认关闭（关闭时隐藏全部子设置）；开启后按策略在安全空闲边界顺手领取络米足迹，返回后重锁俯视角继续巡海。",
+      "default_case": "off",
       "cases": [
         {
           "name": "on",
           "label": "开启",
+          "option": [
+            "CoastalFish_FootprintsTriggerMode",
+            "CoastalFish_FootprintsIdlePolicy",
+            "CoastalFish_FootprintsScope"
+          ],
           "pipeline_override": {
             "PetitCoastalFishing": {
               "custom_action_param": {
@@ -2839,11 +3100,229 @@
         },
         {
           "name": "off",
-          "label": "关闭",
+          "label": "关闭（隐藏子项）",
           "pipeline_override": {
             "PetitCoastalFishing": {
               "custom_action_param": {
                 "auto_claim_footprints": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFish_FootprintsTriggerMode": {
+      "type": "select",
+      "label": "领取触发策略",
+      "description": "选择何时检查并领取络米足迹：默认按间隔顺便领取，兼顾收益与钓鱼效率。",
+      "default_case": "interval",
+      "cases": [
+        {
+          "name": "interval",
+          "label": "按间隔顺便领取（推荐）",
+          "option": [
+            "CoastalFish_FootprintsIntervalMin"
+          ],
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "interval"
+              }
+            }
+          }
+        },
+        {
+          "name": "scheduled",
+          "label": "每日定点集中领取",
+          "option": [
+            "CoastalFish_FootprintsScheduleTime"
+          ],
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "scheduled"
+              }
+            }
+          }
+        },
+        {
+          "name": "hybrid",
+          "label": "间隔领取 + 每日定点兜底",
+          "option": [
+            "CoastalFish_FootprintsIntervalMin",
+            "CoastalFish_FootprintsScheduleTime"
+          ],
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "hybrid"
+              }
+            }
+          }
+        },
+        {
+          "name": "realtime",
+          "label": "出现角标即时触发",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "realtime"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFish_FootprintsIntervalMin": {
+      "type": "select",
+      "label": "顺便领取间隔（分钟）",
+      "description": "间隔模式下每隔多久在空闲边界检查一次右上角络米足迹角标，默认 30 分钟。",
+      "default_case": "30",
+      "cases": [
+        {
+          "name": "15",
+          "label": "15 分钟",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 15
+              }
+            }
+          }
+        },
+        {
+          "name": "30",
+          "label": "30 分钟（推荐）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 30
+              }
+            }
+          }
+        },
+        {
+          "name": "45",
+          "label": "45 分钟",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 45
+              }
+            }
+          }
+        },
+        {
+          "name": "60",
+          "label": "60 分钟",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "90",
+          "label": "90 分钟",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 90
+              }
+            }
+          }
+        },
+        {
+          "name": "120",
+          "label": "120 分钟",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 120
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFish_FootprintsScheduleTime": {
+      "type": "input",
+      "label": "每日定点领取时间",
+      "description": "每日 06:00 游戏日重置前集中领取的本地 24 小时制时间（HH:MM），默认 05:50。",
+      "inputs": [
+        {
+          "name": "schedule_time",
+          "label": "领取时间（HH:MM）",
+          "pipeline_type": "string",
+          "default": "05:50",
+          "verify": "^([01]?[0-9]|2[0-3]):[0-5][0-9]$",
+          "pattern_msg": "请输入有效的 24 小时制时间，例如 05:50 或 23:30"
+        }
+      ],
+      "pipeline_override": {
+        "PetitCoastalFishing": {
+          "custom_action_param": {
+            "footprints_schedule_time": "{schedule_time}"
+          }
+        }
+      }
+    },
+    "CoastalFish_FootprintsIdlePolicy": {
+      "type": "select",
+      "label": "钓鱼时机避让",
+      "description": "严禁在咬钩、收线或刚抛竿瞬间打断；可选择收竿后/空隙检查，或仅在巡逻换位无鱼空隙检查。",
+      "default_case": "after_catch_or_gap",
+      "cases": [
+        {
+          "name": "after_catch_or_gap",
+          "label": "收竿后或巡逻无鱼空隙（推荐）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_idle_policy": "after_catch_or_gap"
+              }
+            }
+          }
+        },
+        {
+          "name": "patrol_gap_only",
+          "label": "仅巡逻换位无鱼空隙",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_idle_policy": "patrol_gap_only"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFish_FootprintsScope": {
+      "type": "select",
+      "label": "领取范围",
+      "description": "默认仅领「每日」活跃奖励，耗时最短少占钓鱼时间；需要清理成就可切为全部领取。",
+      "default_case": "daily_only",
+      "cases": [
+        {
+          "name": "daily_only",
+          "label": "仅领每日活跃奖励（推荐）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_scope": "daily_only"
+              }
+            }
+          }
+        },
+        {
+          "name": "all",
+          "label": "常驻 + 每日全部领取",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "footprints_scope": "all"
               }
             }
           }
@@ -3174,6 +3653,259 @@
             "PetitRiverFishing": {
               "custom_action_param": {
                 "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFish_AutoClaimFootprints": {
+      "type": "switch",
+      "label": "河钓顺手自动领「络米足迹」",
+      "description": "默认关闭（关闭时隐藏全部子设置）；开启后按策略在安全空闲边界顺手领取络米足迹，返回后重锁俯视角继续沿河巡逻。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启",
+          "option": [
+            "RiverFish_FootprintsTriggerMode",
+            "RiverFish_FootprintsIdlePolicy",
+            "RiverFish_FootprintsScope"
+          ],
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "auto_claim_footprints": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（隐藏子项）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "auto_claim_footprints": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFish_FootprintsTriggerMode": {
+      "type": "select",
+      "label": "领取触发策略",
+      "description": "选择何时检查并领取络米足迹：默认按间隔顺便领取，兼顾收益与钓鱼效率。",
+      "default_case": "interval",
+      "cases": [
+        {
+          "name": "interval",
+          "label": "按间隔顺便领取（推荐）",
+          "option": [
+            "RiverFish_FootprintsIntervalMin"
+          ],
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "interval"
+              }
+            }
+          }
+        },
+        {
+          "name": "scheduled",
+          "label": "每日定点集中领取",
+          "option": [
+            "RiverFish_FootprintsScheduleTime"
+          ],
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "scheduled"
+              }
+            }
+          }
+        },
+        {
+          "name": "hybrid",
+          "label": "间隔领取 + 每日定点兜底",
+          "option": [
+            "RiverFish_FootprintsIntervalMin",
+            "RiverFish_FootprintsScheduleTime"
+          ],
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "hybrid"
+              }
+            }
+          }
+        },
+        {
+          "name": "realtime",
+          "label": "出现角标即时触发",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "realtime"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFish_FootprintsIntervalMin": {
+      "type": "select",
+      "label": "顺便领取间隔（分钟）",
+      "description": "间隔模式下每隔多久在空闲边界检查一次右上角络米足迹角标，默认 30 分钟。",
+      "default_case": "30",
+      "cases": [
+        {
+          "name": "15",
+          "label": "15 分钟",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 15
+              }
+            }
+          }
+        },
+        {
+          "name": "30",
+          "label": "30 分钟（推荐）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 30
+              }
+            }
+          }
+        },
+        {
+          "name": "45",
+          "label": "45 分钟",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 45
+              }
+            }
+          }
+        },
+        {
+          "name": "60",
+          "label": "60 分钟",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "90",
+          "label": "90 分钟",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 90
+              }
+            }
+          }
+        },
+        {
+          "name": "120",
+          "label": "120 分钟",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 120
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFish_FootprintsScheduleTime": {
+      "type": "input",
+      "label": "每日定点领取时间",
+      "description": "每日 06:00 游戏日重置前集中领取的本地 24 小时制时间（HH:MM），默认 05:50。",
+      "inputs": [
+        {
+          "name": "schedule_time",
+          "label": "领取时间（HH:MM）",
+          "pipeline_type": "string",
+          "default": "05:50",
+          "verify": "^([01]?[0-9]|2[0-3]):[0-5][0-9]$",
+          "pattern_msg": "请输入有效的 24 小时制时间，例如 05:50 或 23:30"
+        }
+      ],
+      "pipeline_override": {
+        "PetitRiverFishing": {
+          "custom_action_param": {
+            "footprints_schedule_time": "{schedule_time}"
+          }
+        }
+      }
+    },
+    "RiverFish_FootprintsIdlePolicy": {
+      "type": "select",
+      "label": "钓鱼时机避让",
+      "description": "严禁在咬钩、收线或刚抛竿瞬间打断；可选择收竿后/空隙检查，或仅在巡逻换位无鱼空隙检查。",
+      "default_case": "after_catch_or_gap",
+      "cases": [
+        {
+          "name": "after_catch_or_gap",
+          "label": "收竿后或巡逻无鱼空隙（推荐）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_idle_policy": "after_catch_or_gap"
+              }
+            }
+          }
+        },
+        {
+          "name": "patrol_gap_only",
+          "label": "仅巡逻换位无鱼空隙",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_idle_policy": "patrol_gap_only"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFish_FootprintsScope": {
+      "type": "select",
+      "label": "领取范围",
+      "description": "默认仅领「每日」活跃奖励，耗时最短少占钓鱼时间；需要清理成就可切为全部领取。",
+      "default_case": "daily_only",
+      "cases": [
+        {
+          "name": "daily_only",
+          "label": "仅领每日活跃奖励（推荐）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_scope": "daily_only"
+              }
+            }
+          }
+        },
+        {
+          "name": "all",
+          "label": "常驻 + 每日全部领取",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "footprints_scope": "all"
               }
             }
           }
@@ -7186,6 +7918,259 @@
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "auto_eat": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_AutoClaimFootprints": {
+      "type": "switch",
+      "label": "鱼塘顺手自动领「络米足迹」",
+      "description": "默认关闭（关闭时隐藏全部子设置）；开启后按策略在安全空闲边界顺手领取络米足迹并确认返回主世界后继续沿线钓鱼。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启",
+          "option": [
+            "PondFish_FootprintsTriggerMode",
+            "PondFish_FootprintsIdlePolicy",
+            "PondFish_FootprintsScope"
+          ],
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "auto_claim_footprints": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭（隐藏子项）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "auto_claim_footprints": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_FootprintsTriggerMode": {
+      "type": "select",
+      "label": "领取触发策略",
+      "description": "选择何时检查并领取络米足迹：默认按间隔顺便领取，兼顾收益与钓鱼效率。",
+      "default_case": "interval",
+      "cases": [
+        {
+          "name": "interval",
+          "label": "按间隔顺便领取（推荐）",
+          "option": [
+            "PondFish_FootprintsIntervalMin"
+          ],
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "interval"
+              }
+            }
+          }
+        },
+        {
+          "name": "scheduled",
+          "label": "每日定点集中领取",
+          "option": [
+            "PondFish_FootprintsScheduleTime"
+          ],
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "scheduled"
+              }
+            }
+          }
+        },
+        {
+          "name": "hybrid",
+          "label": "间隔领取 + 每日定点兜底",
+          "option": [
+            "PondFish_FootprintsIntervalMin",
+            "PondFish_FootprintsScheduleTime"
+          ],
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "hybrid"
+              }
+            }
+          }
+        },
+        {
+          "name": "realtime",
+          "label": "出现角标即时触发",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_trigger_mode": "realtime"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_FootprintsIntervalMin": {
+      "type": "select",
+      "label": "顺便领取间隔（分钟）",
+      "description": "间隔模式下每隔多久在空闲边界检查一次右上角络米足迹角标，默认 30 分钟。",
+      "default_case": "30",
+      "cases": [
+        {
+          "name": "15",
+          "label": "15 分钟",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 15
+              }
+            }
+          }
+        },
+        {
+          "name": "30",
+          "label": "30 分钟（推荐）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 30
+              }
+            }
+          }
+        },
+        {
+          "name": "45",
+          "label": "45 分钟",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 45
+              }
+            }
+          }
+        },
+        {
+          "name": "60",
+          "label": "60 分钟",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "90",
+          "label": "90 分钟",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 90
+              }
+            }
+          }
+        },
+        {
+          "name": "120",
+          "label": "120 分钟",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_interval_min": 120
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_FootprintsScheduleTime": {
+      "type": "input",
+      "label": "每日定点领取时间",
+      "description": "每日 06:00 游戏日重置前集中领取的本地 24 小时制时间（HH:MM），默认 05:50。",
+      "inputs": [
+        {
+          "name": "schedule_time",
+          "label": "领取时间（HH:MM）",
+          "pipeline_type": "string",
+          "default": "05:50",
+          "verify": "^([01]?[0-9]|2[0-3]):[0-5][0-9]$",
+          "pattern_msg": "请输入有效的 24 小时制时间，例如 05:50 或 23:30"
+        }
+      ],
+      "pipeline_override": {
+        "PetitInlandLakeFishing": {
+          "custom_action_param": {
+            "footprints_schedule_time": "{schedule_time}"
+          }
+        }
+      }
+    },
+    "PondFish_FootprintsIdlePolicy": {
+      "type": "select",
+      "label": "钓鱼时机避让",
+      "description": "严禁在咬钩、收线或刚抛竿瞬间打断；可选择收竿后/空隙检查，或仅在巡逻换位无鱼空隙检查。",
+      "default_case": "after_catch_or_gap",
+      "cases": [
+        {
+          "name": "after_catch_or_gap",
+          "label": "收竿后或巡逻无鱼空隙（推荐）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_idle_policy": "after_catch_or_gap"
+              }
+            }
+          }
+        },
+        {
+          "name": "patrol_gap_only",
+          "label": "仅巡逻换位无鱼空隙",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_idle_policy": "patrol_gap_only"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_FootprintsScope": {
+      "type": "select",
+      "label": "领取范围",
+      "description": "默认仅领「每日」活跃奖励，耗时最短少占钓鱼时间；需要清理成就可切为全部领取。",
+      "default_case": "daily_only",
+      "cases": [
+        {
+          "name": "daily_only",
+          "label": "仅领每日活跃奖励（推荐）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_scope": "daily_only"
+              }
+            }
+          }
+        },
+        {
+          "name": "all",
+          "label": "常驻 + 每日全部领取",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "footprints_scope": "all"
               }
             }
           }

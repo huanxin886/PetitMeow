@@ -22,7 +22,8 @@
     "action": "Custom",
     "custom_action": "PetitClaimFootprints",
     "custom_action_param": {
-      "max_rounds": 40
+      "max_rounds": 40,
+      "daily_only": false
     },
     "timeout": 900000
   },

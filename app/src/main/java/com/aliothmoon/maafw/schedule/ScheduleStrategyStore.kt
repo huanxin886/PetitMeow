@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.decodeFromJsonElement
 import timber.log.Timber
 import java.io.IOException
 
@@ -108,17 +110,10 @@ class ScheduleStrategyStore(private val context: Context) {
         }
     }
 
-    /** 解析失败按空列表算：宁可用户重建规则，也不让开机广播因一条脏数据整批不注册 */
-    private fun decode(raw: String?): List<ScheduleStrategy> {
-        if (raw.isNullOrEmpty()) return emptyList()
-        return runCatching { json.decodeFromString<List<ScheduleStrategy>>(raw) }
-            .getOrElse {
-                Timber.w(it, "Failed to parse schedule rules; treating as empty")
-                emptyList()
-            }
-    }
+    /** 逐条容错解码：跳过个别损坏规则并保留其余有效规则，防止单条坏数据清空全部闹钟 */
+    private fun decode(raw: String?): List<ScheduleStrategy> = decodeStrategiesLenient(raw, json)
 
-    private companion object {
+    internal companion object {
         // 文件坏了不兜就抛 CorruptionException，读盘协程没人接，进程每次启动、每次闹钟都崩；
         // 与 [decode] 同一取舍：清空重建，好过整个 app 起不来
         val Context.store: DataStore<Preferences> by preferencesDataStore(
@@ -130,5 +125,24 @@ class ScheduleStrategyStore(private val context: Context) {
         )
         val STRATEGIES_KEY = stringPreferencesKey("strategies")
         const val READ_RETRY_DELAY_MS = 30_000L
+
+        internal fun decodeStrategiesLenient(
+            raw: String?,
+            json: Json = Json { ignoreUnknownKeys = true },
+        ): List<ScheduleStrategy> {
+            if (raw.isNullOrBlank()) return emptyList()
+            val array = runCatching { json.parseToJsonElement(raw) as? JsonArray }
+                .onFailure { Timber.w(it, "Failed to parse schedule rules array; treating as empty") }
+                .getOrNull() ?: return emptyList()
+            val valid = ArrayList<ScheduleStrategy>(array.size)
+            array.forEachIndexed { index, element ->
+                runCatching { json.decodeFromJsonElement<ScheduleStrategy>(element) }
+                    .onSuccess { valid += it }
+                    .onFailure {
+                        Timber.w(it, "Skipping corrupted schedule rule at index=%d to preserve valid rules", index)
+                    }
+            }
+            return valid
+        }
     }
 }

@@ -26,6 +26,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
+import java.util.UUID
 
 /** 自定义背景的设置项；百分比都已夹在 0–100 */
 data class WallpaperSettings(
@@ -59,6 +60,7 @@ class WallpaperStore(
 
     private val directory: File get() = File(context.filesDir, DIR_NAME)
     private val file: File get() = File(directory, FILE_NAME)
+    private val sourceCacheDir: File get() = File(context.cacheDir, SOURCE_CACHE_DIR)
 
     val settings: StateFlow<WallpaperSettings> = appSettings.wallpaper
 
@@ -72,7 +74,10 @@ class WallpaperStore(
 
     suspend fun prepareSource(uri: Uri): String? = withContext(MaaDispatchers.IO) {
         runCatching {
-            val source = File(context.cacheDir, SOURCE_TMP_NAME)
+            // Astra U08：每次选图写入专属子目录下的会话 UUID 文件，避免旧裁剪协程异步清理误删新选原图。
+            pruneExpiredOrphansLocked()
+            sourceCacheDir.mkdirs()
+            val source = File(sourceCacheDir, "$SOURCE_FILE_PREFIX${UUID.randomUUID()}.tmp")
             context.contentResolver.openInputStream(uri)?.use { input ->
                 source.outputStream().use { input.copyTo(it) }
             } ?: return@runCatching null
@@ -96,8 +101,40 @@ class WallpaperStore(
         }.onFailure { Timber.e(it, "Failed to decode the picked wallpaper") }.getOrNull()
     }
 
-    fun clearSourceCache() {
-        scope.launch { runCatching { File(context.cacheDir, SOURCE_TMP_NAME).delete() } }
+    fun clearSourceCache(path: String? = null) {
+        scope.launch {
+            runCatching {
+                if (path != null) {
+                    deleteSessionSourceFile(path)
+                } else {
+                    pruneExpiredOrphansLocked()
+                }
+            }
+        }
+    }
+
+    internal fun deleteSessionSourceFile(path: String): Boolean {
+        val target = File(path).canonicalFile
+        val cacheRoot = sourceCacheDir.canonicalFile
+        // 仅允许删除 wallpaper_sources 专属子目录下的会话文件，杜绝路径穿越或误删新选原图。
+        val isUnderSessionDir = target.parentFile == cacheRoot && target.name.startsWith(SOURCE_FILE_PREFIX)
+        val isLegacyTmp = target == File(context.cacheDir, SOURCE_TMP_NAME).canonicalFile
+        if (!isUnderSessionDir && !isLegacyTmp) return false
+        return target.delete()
+    }
+
+    internal fun pruneExpiredOrphansLocked(
+        nowMs: Long = System.currentTimeMillis(),
+        maxAgeMs: Long = SOURCE_ORPHAN_TTL_MS,
+    ) {
+        runCatching { File(context.cacheDir, SOURCE_TMP_NAME).delete() }
+        val files = sourceCacheDir.listFiles() ?: return
+        for (candidate in files) {
+            if (!candidate.isFile || !candidate.name.startsWith(SOURCE_FILE_PREFIX)) continue
+            if (nowMs - candidate.lastModified() >= maxAgeMs) {
+                runCatching { candidate.delete() }
+            }
+        }
     }
 
     suspend fun saveCropped(bitmap: Bitmap): Boolean = withContext(NonCancellable + MaaDispatchers.IO) {
@@ -152,6 +189,9 @@ class WallpaperStore(
         const val DIR_NAME = "backgrounds"
         const val FILE_NAME = "bg.jpg"
         const val SOURCE_TMP_NAME = "bg_source_tmp"
+        const val SOURCE_CACHE_DIR = "wallpaper_sources"
+        const val SOURCE_FILE_PREFIX = "bg_src_"
+        const val SOURCE_ORPHAN_TTL_MS = 60L * 60L * 1000L
         const val MAX_SOURCE_SIDE = 2400
     }
 }
