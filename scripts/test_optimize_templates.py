@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import struct
 import sys
 import tempfile
@@ -304,9 +305,11 @@ class OptimizeTemplatesTest(unittest.TestCase):
         self.assertEqual(np_cands, py_cands)
 
     def test_cli_dry_run_check_apply_and_default_scope(self) -> None:
-        # 校验默认扫描范围：精确覆盖 720P + 1080P 共 74 张，严禁包含 icon.png
+        # 校验默认扫描范围：与 resource/manifest.json 模板数量（720P + 1080P 双份）一致，严禁包含 icon.png
+        manifest = json.loads((mod.REPO_ROOT / "resource" / "manifest.json").read_text(encoding="utf-8"))
+        expected_total = int(manifest["templates"]["count"]) * 2
         defaults = mod.collect_png_paths(None)
-        self.assertEqual(len(defaults), 74)
+        self.assertEqual(len(defaults), expected_total)
         self.assertFalse(any(p.name == "icon.png" for p in defaults))
 
         w, h = 24, 16
