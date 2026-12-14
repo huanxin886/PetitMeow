@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -15,6 +16,12 @@ class DeviceConfigEvaluatorTest {
         supportedAbis = listOf("arm64-v8a"),
         missingX8664ForIoApp = false,
         realCpuCores = 8,
+        maxCoreFreqMhz = 3_302,
+        avgCoreFreqMhz = 2_720,
+        highPerfCoreCount = 8,
+        readableFreqCoreCount = 8,
+        cpuFreqClusterSummary = "1×3.30GHz + 3×3.15GHz + 4×2.27GHz",
+        socModel = "SM8650",
         totalRamMb = 11_400L,
         availRamMb = 3_800L,
         systemLowMemory = false,
@@ -48,6 +55,7 @@ class DeviceConfigEvaluatorTest {
                 apiLevel = 31,
                 supportedAbis = listOf("x86_64"),
                 realCpuCores = 8,
+                maxCoreFreqMhz = 2_800,
                 totalRamMb = 9_216L,
                 availRamMb = 2_560L,
                 freeStorageMb = 6_144L,
@@ -139,26 +147,91 @@ class DeviceConfigEvaluatorTest {
     }
 
     @Test
-    fun `total RAM boundaries align with Android kernel carveout thresholds`() {
-        val lowUnusable = DeviceConfigEvaluator.evaluate(optimalBaseline().copy(totalRamMb = 2_559L))
-        assertEquals(DeviceConfigTier.UNUSABLE, lowUnusable.tier)
-        assertEquals(listOf(DeviceConfigIssueCode.CRITICALLY_LOW_TOTAL_RAM), lowUnusable.issues.map { it.code })
+    fun `cpu frequency boundaries enforce blocking, warning, high-IPC OPTIMAL, and SELinux anti-false-positive`() {
+        // < 1600 MHz -> BLOCKING UNUSABLE
+        for (freq in listOf(1, 1_200, 1_599)) {
+            val crit = DeviceConfigEvaluator.evaluate(optimalBaseline().copy(maxCoreFreqMhz = freq))
+            assertEquals("freq=$freq", DeviceConfigTier.UNUSABLE, crit.tier)
+            assertEquals("freq=$freq", listOf(DeviceConfigIssueCode.CRITICALLY_LOW_CPU_FREQ), crit.issues.map { it.code })
+            assertTrue(crit.requiresPreStartWarning)
+        }
 
-        val tightMin = DeviceConfigEvaluator.evaluate(optimalBaseline().copy(totalRamMb = 2_560L))
-        assertEquals(DeviceConfigTier.MAY_HAVE_ISSUES, tightMin.tier)
-        assertEquals(listOf(DeviceConfigIssueCode.TIGHT_TOTAL_RAM), tightMin.issues.map { it.code })
+        // 1600..2199 MHz -> WARNING MAY_HAVE_ISSUES
+        for (freq in listOf(1_600, 1_950, 2_199)) {
+            val low = DeviceConfigEvaluator.evaluate(optimalBaseline().copy(maxCoreFreqMhz = freq))
+            assertEquals("freq=$freq", DeviceConfigTier.MAY_HAVE_ISSUES, low.tier)
+            assertEquals("freq=$freq", listOf(DeviceConfigIssueCode.LOW_CPU_FREQ), low.issues.map { it.code })
+            assertTrue(low.requiresPreStartWarning)
+        }
 
-        val tightMax = DeviceConfigEvaluator.evaluate(optimalBaseline().copy(totalRamMb = 5_119L))
-        assertEquals(DeviceConfigTier.MAY_HAVE_ISSUES, tightMax.tier)
-        assertEquals(listOf(DeviceConfigIssueCode.TIGHT_TOTAL_RAM), tightMax.issues.map { it.code })
+        // 8 核 2200..2799 MHz -> RECOMMENDED（阻止 8 核全小核混进 OPTIMAL）
+        for (freq in listOf(2_200, 2_400, 2_799)) {
+            val rec = DeviceConfigEvaluator.evaluate(optimalBaseline().copy(realCpuCores = 8, maxCoreFreqMhz = freq))
+            assertEquals("freq=$freq", DeviceConfigTier.RECOMMENDED, rec.tier)
+            assertTrue(rec.issues.isEmpty())
+            assertFalse(rec.requiresPreStartWarning)
+        }
 
-        // 6 GB (~5600 MiB) / 8 GB (~7400 MiB) 实测内核总内存稳定归入 RECOMMENDED
-        for (ramMb in listOf(5_120L, 5_600L, 7_400L, 9_215L)) {
+        // 8 核 >= 2800 MHz -> OPTIMAL
+        val opt8 = DeviceConfigEvaluator.evaluate(optimalBaseline().copy(realCpuCores = 8, maxCoreFreqMhz = 2_800))
+        assertEquals(DeviceConfigTier.OPTIMAL, opt8.tier)
+        assertTrue(opt8.issues.isEmpty())
+
+        // 麒麟 9010/9020 等 12 线程低频高 IPC 旗舰: >= 12 核且 >= 2300 MHz -> OPTIMAL
+        val kirin9010 = DeviceConfigEvaluator.evaluate(optimalBaseline().copy(realCpuCores = 12, maxCoreFreqMhz = 2_300))
+        assertEquals(DeviceConfigTier.OPTIMAL, kirin9010.tier)
+        assertTrue(kirin9010.issues.isEmpty())
+
+        val kirinBelowCutoff = DeviceConfigEvaluator.evaluate(optimalBaseline().copy(realCpuCores = 12, maxCoreFreqMhz = 2_299))
+        assertEquals(DeviceConfigTier.RECOMMENDED, kirinBelowCutoff.tier)
+        assertTrue(kirinBelowCutoff.issues.isEmpty())
+
+        val tenCores2300 = DeviceConfigEvaluator.evaluate(optimalBaseline().copy(realCpuCores = 10, maxCoreFreqMhz = 2_300))
+        assertEquals(DeviceConfigTier.RECOMMENDED, tenCores2300.tier)
+        assertTrue(tenCores2300.issues.isEmpty())
+
+        // 防误杀红线：SELinux 限制读不到主频（<= 0）绝不触发 UNUSABLE 或 MAY_HAVE_ISSUES，仅封顶 RECOMMENDED
+        for (restricted in listOf(-1, 0)) {
+            val capped = DeviceConfigEvaluator.evaluate(
+                optimalBaseline().copy(
+                    maxCoreFreqMhz = restricted,
+                    avgCoreFreqMhz = -1,
+                    highPerfCoreCount = 0,
+                    readableFreqCoreCount = 0,
+                    cpuFreqClusterSummary = "",
+                ),
+            )
+            assertEquals("restricted=$restricted", DeviceConfigTier.RECOMMENDED, capped.tier)
+            assertTrue("restricted=$restricted should have zero issues", capped.issues.isEmpty())
+            assertFalse(capped.requiresPreStartWarning)
+            assertFalse(capped.snapshot.hasReadableCpuFreq)
+        }
+    }
+
+    @Test
+    fun `total RAM boundaries align with Petit Planet official specs and Android kernel carveout`() {
+        // <= 4 GB 标称（实测 < 4608 MiB，低于游戏官方 6 GB 最低线）-> UNUSABLE
+        for (ramMb in listOf(0L, 3_700L, 4_607L)) {
+            val lowUnusable = DeviceConfigEvaluator.evaluate(optimalBaseline().copy(totalRamMb = ramMb))
+            assertEquals("ramMb=$ramMb", DeviceConfigTier.UNUSABLE, lowUnusable.tier)
+            assertEquals("ramMb=$ramMb", listOf(DeviceConfigIssueCode.CRITICALLY_LOW_TOTAL_RAM), lowUnusable.issues.map { it.code })
+        }
+
+        // 6 GB 标称（实测 4608..6655 MiB，仅达游戏官方最低线易杀后台）-> MAY_HAVE_ISSUES
+        for (ramMb in listOf(4_608L, 5_600L, 6_655L)) {
+            val tight = DeviceConfigEvaluator.evaluate(optimalBaseline().copy(totalRamMb = ramMb))
+            assertEquals("ramMb=$ramMb", DeviceConfigTier.MAY_HAVE_ISSUES, tight.tier)
+            assertEquals("ramMb=$ramMb", listOf(DeviceConfigIssueCode.TIGHT_TOTAL_RAM), tight.issues.map { it.code })
+        }
+
+        // 8 GB 标称（实测 6656..9215 MiB，达官方推荐线稳跑基准）-> RECOMMENDED
+        for (ramMb in listOf(6_656L, 7_400L, 9_215L)) {
             val rec = DeviceConfigEvaluator.evaluate(optimalBaseline().copy(totalRamMb = ramMb))
             assertEquals("ramMb=$ramMb", DeviceConfigTier.RECOMMENDED, rec.tier)
             assertTrue(rec.issues.isEmpty())
         }
 
+        // 12 GB+ 标称（>= 9216 MiB）-> OPTIMAL
         val opt = DeviceConfigEvaluator.evaluate(optimalBaseline().copy(totalRamMb = 9_216L))
         assertEquals(DeviceConfigTier.OPTIMAL, opt.tier)
     }
@@ -285,7 +358,8 @@ class DeviceConfigEvaluatorTest {
             optimalBaseline().copy(
                 apiLevel = 27,
                 supportedAbis = listOf("armeabi-v7a"),
-                totalRamMb = 3_800L,
+                maxCoreFreqMhz = 1_400,
+                totalRamMb = 5_600L,
                 availRamMb = 768L,
                 configuredBackend = RemoteBackend.ACCESSIBILITY,
                 totalManagedModels = 3,
@@ -298,6 +372,7 @@ class DeviceConfigEvaluatorTest {
             listOf(
                 DeviceConfigIssueCode.API_BELOW_MIN,
                 DeviceConfigIssueCode.UNSUPPORTED_32BIT_ABI,
+                DeviceConfigIssueCode.CRITICALLY_LOW_CPU_FREQ,
             ),
             report.blockingIssues.map { it.code },
         )
@@ -314,5 +389,13 @@ class DeviceConfigEvaluatorTest {
         val firstWarningIdx = report.issues.indexOfFirst { it.severity == DeviceConfigIssueSeverity.WARNING }
         val lastBlockingIdx = report.issues.indexOfLast { it.severity == DeviceConfigIssueSeverity.BLOCKING }
         assertTrue(lastBlockingIdx >= 0 && firstWarningIdx > lastBlockingIdx)
+    }
+
+    @Test
+    fun `OPTIMAL_DEFAULT probe evaluates to OPTIMAL with zero issues`() = runBlocking {
+        val report = DeviceConfigProbe.OPTIMAL_DEFAULT.inspect()
+        assertEquals(DeviceConfigTier.OPTIMAL, report.tier)
+        assertTrue(report.issues.isEmpty())
+        assertFalse(report.requiresPreStartWarning)
     }
 }

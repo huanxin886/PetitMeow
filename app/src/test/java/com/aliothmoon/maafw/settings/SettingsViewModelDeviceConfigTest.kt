@@ -68,12 +68,18 @@ class SettingsViewModelDeviceConfigTest {
     private fun snapshot(
         backend: RemoteBackend = RemoteBackend.SHIZUKU,
         availRamMb: Long = 3_500L,
+        maxCoreFreqMhz: Int = 3_200,
     ) = DeviceConfigEvaluator.evaluate(
         DeviceConfigSnapshot(
             apiLevel = 34,
             androidRelease = "14",
             supportedAbis = listOf("arm64-v8a"),
             realCpuCores = 8,
+            maxCoreFreqMhz = maxCoreFreqMhz,
+            avgCoreFreqMhz = if (maxCoreFreqMhz > 0) 2_600 else -1,
+            highPerfCoreCount = if (maxCoreFreqMhz >= 2_200) 8 else 0,
+            readableFreqCoreCount = if (maxCoreFreqMhz > 0) 8 else 0,
+            cpuFreqClusterSummary = if (maxCoreFreqMhz > 0) "1×3.20GHz + 7×2.40GHz" else "",
             totalRamMb = 11_200L,
             availRamMb = availRamMb,
             freeStorageMb = 10_000L,

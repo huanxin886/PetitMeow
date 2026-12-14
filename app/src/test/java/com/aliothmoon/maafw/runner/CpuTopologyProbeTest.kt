@@ -93,4 +93,98 @@ class CpuTopologyProbeTest {
         assertTrue(bounds4.supportsParallelDualModel)
         assertTrue(bounds8.supportsParallelDualModel)
     }
+
+    @Test
+    fun `detects flagship tri-cluster and Kirin 12-thread cpu frequencies with pure non-CJK summary`() {
+        // Snapdragon 8 Gen 3 典型三丛集: 1×3.30GHz + 3×3.15GHz + 4×2.27GHz
+        val sdDir = temp.newFolder("sys_cpu_sd8g3")
+        File(sdDir, "possible").writeText("0-7\n")
+        val sdKhz = listOf(
+            2_265_600, 2_265_600, 2_265_600, 2_265_600,
+            3_148_800, 3_148_800, 3_148_800,
+            3_302_400,
+        )
+        sdKhz.forEachIndexed { idx, khz ->
+            val freqDir = File(sdDir, "cpu$idx/cpufreq").apply { mkdirs() }
+            File(freqDir, "cpuinfo_max_freq").writeText("$khz\n")
+        }
+        val sdProfile = CpuTopologyProbe.detectFrequencyProfile(sysCpuDir = sdDir)
+        assertTrue(sdProfile.isReadable)
+        assertEquals(3_302, sdProfile.maxCoreFreqMhz)
+        assertEquals((sdKhz.sumOf { (it / 1_000).toLong() } / sdKhz.size).toInt(), sdProfile.avgCoreFreqMhz)
+        assertEquals(8, sdProfile.highPerfCoreCount)
+        assertEquals(8, sdProfile.readableCoreCount)
+        assertEquals("1×3.30GHz + 3×3.15GHz + 4×2.27GHz", sdProfile.clusterSummary)
+        assertFalse(sdProfile.clusterSummary.any { it.code >= 0x3000 })
+
+        // Kirin 9010 12 线程低频高 IPC 拓扑: 2×2.30GHz + 6×2.18GHz + 4×1.55GHz
+        val kirinDir = temp.newFolder("sys_cpu_kirin9010")
+        File(kirinDir, "possible").writeText("0-11\n")
+        val kirinKhz = listOf(
+            1_550_000, 1_550_000, 1_550_000, 1_550_000,
+            2_180_000, 2_180_000, 2_180_000, 2_180_000, 2_180_000, 2_180_000,
+            2_300_000, 2_300_000,
+        )
+        kirinKhz.forEachIndexed { idx, khz ->
+            val freqDir = File(kirinDir, "cpu$idx/cpufreq").apply { mkdirs() }
+            File(freqDir, "cpuinfo_max_freq").writeText("$khz\n")
+        }
+        val kirinProfile = CpuTopologyProbe.detectFrequencyProfile(sysCpuDir = kirinDir)
+        assertTrue(kirinProfile.isReadable)
+        assertEquals(2_300, kirinProfile.maxCoreFreqMhz)
+        assertEquals(2, kirinProfile.highPerfCoreCount)
+        assertEquals(12, kirinProfile.readableCoreCount)
+        assertEquals("2×2.30GHz + 6×2.18GHz + 4×1.55GHz", kirinProfile.clusterSummary)
+    }
+
+    @Test
+    fun `falls back from cpuinfo_max_freq to scaling_max_freq and returns safe empty profile when unreadable`() {
+        val fallbackDir = temp.newFolder("sys_cpu_freq_fallback")
+        File(fallbackDir, "possible").writeText("0-3\n")
+        // cpu0 仅 scaling_max_freq 存在；cpu1 cpuinfo 损坏回退 scaling；cpu2 全无效忽略；cpu3 缺失
+        File(fallbackDir, "cpu0/cpufreq").mkdirs()
+        File(fallbackDir, "cpu0/cpufreq/scaling_max_freq").writeText("2400000\n")
+
+        File(fallbackDir, "cpu1/cpufreq").mkdirs()
+        File(fallbackDir, "cpu1/cpufreq/cpuinfo_max_freq").writeText("0\n")
+        File(fallbackDir, "cpu1/cpufreq/scaling_max_freq").writeText("1800000\n")
+
+        File(fallbackDir, "cpu2/cpufreq").mkdirs()
+        File(fallbackDir, "cpu2/cpufreq/cpuinfo_max_freq").writeText("not-a-freq\n")
+        File(fallbackDir, "cpu2/cpufreq/scaling_max_freq").writeText("99999999999\n")
+
+        val partial = CpuTopologyProbe.detectFrequencyProfile(sysCpuDir = fallbackDir)
+        assertTrue(partial.isReadable)
+        assertEquals(2_400, partial.maxCoreFreqMhz)
+        assertEquals(2_100, partial.avgCoreFreqMhz)
+        assertEquals(1, partial.highPerfCoreCount)
+        assertEquals(2, partial.readableCoreCount)
+        assertEquals("1×2.40GHz + 1×1.80GHz", partial.clusterSummary)
+
+        // SELinux 不可读或空目录时绝不抛异常，返回 -1 / readableCoreCount=0
+        val restrictedDir = temp.newFolder("sys_cpu_restricted")
+        File(restrictedDir, "possible").writeText("0-7\n")
+        val restricted = CpuTopologyProbe.detectFrequencyProfile(sysCpuDir = restrictedDir)
+        assertFalse(restricted.isReadable)
+        assertEquals(-1, restricted.maxCoreFreqMhz)
+        assertEquals(-1, restricted.avgCoreFreqMhz)
+        assertEquals(0, restricted.highPerfCoreCount)
+        assertEquals(0, restricted.readableCoreCount)
+        assertEquals("", restricted.clusterSummary)
+    }
+
+    @Test
+    fun `formatFreqMhz prevents upward rounding across evaluation boundaries`() {
+        assertEquals("900 MHz", CpuTopologyProbe.formatFreqMhz(900))
+        assertEquals("900MHz", CpuTopologyProbe.formatFreqMhz(900, spaceBeforeUnit = false))
+        assertEquals("1.59 GHz", CpuTopologyProbe.formatFreqMhz(1_599))
+        assertEquals("1.60 GHz", CpuTopologyProbe.formatFreqMhz(1_600))
+        assertEquals("2.19 GHz", CpuTopologyProbe.formatFreqMhz(2_199))
+        assertEquals("2.20 GHz", CpuTopologyProbe.formatFreqMhz(2_200))
+        assertEquals("2.29 GHz", CpuTopologyProbe.formatFreqMhz(2_299))
+        assertEquals("2.30 GHz", CpuTopologyProbe.formatFreqMhz(2_300))
+        assertEquals("2.79 GHz", CpuTopologyProbe.formatFreqMhz(2_799))
+        assertEquals("2.80 GHz", CpuTopologyProbe.formatFreqMhz(2_800))
+        assertEquals("3.30 GHz", CpuTopologyProbe.formatFreqMhz(3_302))
+    }
 }

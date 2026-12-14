@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.runner
 
 import java.io.File
+import java.util.Locale
 
 /**
  * 设备真实 CPU 总核数与本地 ORT 推理线程硬上限探测结果。
@@ -18,6 +19,27 @@ data class CpuInferenceBounds(
 }
 
 /**
+ * 设备各 CPU 核心最高主频拓扑只读探测结果（纯数字/ASCII，严禁含中文以守住 i18n 边界）。
+ *
+ * - [maxCoreFreqMhz] / [avgCoreFreqMhz] 为 `-1` 且 [readableCoreCount] 为 `0` 表示
+ *   `cpufreq` sysfs 节点受 SELinux 或内核策略限制未能读取。
+ * - [highPerfCoreCount] 统计最高主频 `>= 2200 MHz` 的性能核数量。
+ * - [clusterSummary] 为按主频降序排列的频簇摘要（例如 `"1×3.30GHz + 3×3.15GHz + 4×2.27GHz"`），
+ *   不可读时为空字符串。
+ */
+data class CpuFrequencyProfile(
+    val maxCoreFreqMhz: Int = -1,
+    val avgCoreFreqMhz: Int = -1,
+    val highPerfCoreCount: Int = 0,
+    val readableCoreCount: Int = 0,
+    val clusterSummary: String = "",
+) {
+    /** 是否至少成功读取到 1 颗核心的有效主频。 */
+    val isReadable: Boolean
+        get() = readableCoreCount > 0 && maxCoreFreqMhz > 0
+}
+
+/**
  * 真实 CPU 核数探测器（与 C++ `probe_real_cpu_cores_from_dir` 保持同一套逐级回退规则）。
  *
  * 不能直接依赖 `Runtime.getRuntime().availableProcessors()`：Android big.LITTLE / 温控降频时
@@ -25,8 +47,12 @@ data class CpuInferenceBounds(
  */
 object CpuTopologyProbe {
 
+    const val HIGH_PERF_CORE_MIN_MHZ = 2_200
+
     private const val MAX_SUPPORTED_CPU_INDEX = 255
     private const val MAX_SUPPORTED_CORES = 256
+    private const val MIN_VALID_FREQ_KHZ = 100_000L
+    private const val MAX_VALID_FREQ_KHZ = 20_000_000L
     private val DEFAULT_SYS_CPU_DIR = File("/sys/devices/system/cpu")
     private val CPU_DIR_REGEX = Regex("^cpu[0-9]+$")
 
@@ -124,6 +150,78 @@ object CpuTopologyProbe {
             realCores = cores,
             maxAllowedThreads = maxAllowedThreads(cores),
         )
+    }
+
+    /**
+     * 遍历 `cpu0..cpu(N-1)` 只读探测核心最高主频（优先 `cpufreq/cpuinfo_max_freq`，回退 `scaling_max_freq`）。
+     *
+     * 所有 sysfs 访问均兜底捕获异常，SELinux 拦截或路径不可读时返回默认 `maxCoreFreqMhz = -1`、
+     * `readableCoreCount = 0` 的安全空画像，绝不崩溃。
+     */
+    fun detectFrequencyProfile(
+        realCores: Int? = null,
+        sysCpuDir: File = DEFAULT_SYS_CPU_DIR,
+        fallbackAvailableProcessors: () -> Int = { Runtime.getRuntime().availableProcessors() },
+    ): CpuFrequencyProfile {
+        val coreCount = (realCores ?: detectRealCores(sysCpuDir, fallbackAvailableProcessors))
+            .coerceIn(1, MAX_SUPPORTED_CORES)
+        val freqsMhz = ArrayList<Int>(coreCount)
+        for (cpuIdx in 0 until coreCount) {
+            val cpufreqDir = File(sysCpuDir, "cpu$cpuIdx/cpufreq")
+            val khz = readFreqKhzOrNull(File(cpufreqDir, "cpuinfo_max_freq"))
+                ?: readFreqKhzOrNull(File(cpufreqDir, "scaling_max_freq"))
+            if (khz != null) {
+                freqsMhz += (khz / 1_000L).toInt()
+            }
+        }
+        if (freqsMhz.isEmpty()) return CpuFrequencyProfile()
+
+        val maxMhz = freqsMhz.max()
+        val avgMhz = (freqsMhz.sumOf { it.toLong() } / freqsMhz.size).toInt()
+        val highPerfCores = freqsMhz.count { it >= HIGH_PERF_CORE_MIN_MHZ }
+
+        val clusters = LinkedHashMap<String, Int>()
+        for (mhz in freqsMhz.sortedDescending()) {
+            val label = formatFreqMhz(mhz, spaceBeforeUnit = false)
+            clusters[label] = (clusters[label] ?: 0) + 1
+        }
+        val summary = clusters.entries.joinToString(" + ") { (label, count) ->
+            "${count}×$label"
+        }
+
+        return CpuFrequencyProfile(
+            maxCoreFreqMhz = maxMhz,
+            avgCoreFreqMhz = avgMhz,
+            highPerfCoreCount = highPerfCores,
+            readableCoreCount = freqsMhz.size,
+            clusterSummary = summary,
+        )
+    }
+
+    /**
+     * 将正整数 MHz 格式化为纯 ASCII 主频字符串（例如 `3.30GHz` / `3.30 GHz` / `900MHz`）。
+     *
+     * 在 `1600 / 2200 / 2300 / 2800 MHz` 评估边界下方禁止向上进位，避免 `1599 MHz` 显示成
+     * `1.60 GHz` 与 `< 1.6 GHz` 提示自相矛盾。
+     */
+    fun formatFreqMhz(freqMhz: Int, spaceBeforeUnit: Boolean = true): String {
+        val safeMhz = freqMhz.coerceAtLeast(0)
+        val sep = if (spaceBeforeUnit) " " else ""
+        if (safeMhz < 1_000) return "${safeMhz}${sep}MHz"
+        val ghzCenti = when {
+            safeMhz in 1_595 until 1_600 -> 159
+            safeMhz in 2_195 until 2_200 -> 219
+            safeMhz in 2_295 until 2_300 -> 229
+            safeMhz in 2_795 until 2_800 -> 279
+            else -> (safeMhz + 5) / 10
+        }
+        return String.format(Locale.US, "%d.%02d%sGHz", ghzCenti / 100, ghzCenti % 100, sep)
+    }
+
+    private fun readFreqKhzOrNull(file: File): Long? {
+        val raw = readSmallTextOrNull(file)?.trim() ?: return null
+        val khz = raw.toLongOrNull() ?: return null
+        return khz.takeIf { it in MIN_VALID_FREQ_KHZ..MAX_VALID_FREQ_KHZ }
     }
 
     private fun parseBoundedUint(token: String): Int? {

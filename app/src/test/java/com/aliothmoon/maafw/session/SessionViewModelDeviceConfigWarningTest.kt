@@ -132,6 +132,7 @@ class SessionViewModelDeviceConfigWarningTest {
         apiLevel: Int = 34,
         abis: List<String> = listOf("arm64-v8a"),
         cores: Int = 8,
+        maxCoreFreqMhz: Int = 3_200,
         totalRamMb: Long = 11_000L,
         availRamMb: Long = 3_500L,
         freeStorageMb: Long = 10_000L,
@@ -143,6 +144,11 @@ class SessionViewModelDeviceConfigWarningTest {
             androidRelease = "14",
             supportedAbis = abis,
             realCpuCores = cores,
+            maxCoreFreqMhz = maxCoreFreqMhz,
+            avgCoreFreqMhz = if (maxCoreFreqMhz > 0) 2_600 else -1,
+            highPerfCoreCount = if (maxCoreFreqMhz >= 2_200) cores else 0,
+            readableFreqCoreCount = if (maxCoreFreqMhz > 0) cores else 0,
+            cpuFreqClusterSummary = if (maxCoreFreqMhz > 0) "${cores}×3.20GHz" else "",
             totalRamMb = totalRamMb,
             availRamMb = availRamMb,
             freeStorageMb = freeStorageMb,
@@ -248,6 +254,15 @@ class SessionViewModelDeviceConfigWarningTest {
         recVm.onIntent(SessionIntent.Start(TaskSurface.InApp))
         assertNull(recVm.uiState.value.pendingDeviceConfigWarning)
         assertTrue(recRunner.state.value.phase != RunnerPhase.Idle)
+
+        // SELinux 受限读取不到主频 -> 封顶 RECOMMENDED 且不触发启动前风险弹窗
+        val restrictedFreqReport = snapshotFor(maxCoreFreqMhz = -1)
+        assertEquals(DeviceConfigTier.RECOMMENDED, restrictedFreqReport.tier)
+        assertTrue(restrictedFreqReport.issues.isEmpty())
+        val (rfVm, rfRunner) = buildVm(reportProvider = { restrictedFreqReport })
+        rfVm.onIntent(SessionIntent.Start(TaskSurface.InApp))
+        assertNull(rfVm.uiState.value.pendingDeviceConfigWarning)
+        assertTrue(rfRunner.state.value.phase != RunnerPhase.Idle)
     }
 
     @Test
@@ -277,7 +292,7 @@ class SessionViewModelDeviceConfigWarningTest {
     @Test
     fun `ConfirmDeviceConfigWarning resumes once without double prompt and persists suppress when checked`() =
         runTest(mainDispatcher) {
-            val degraded = snapshotFor(totalRamMb = 3_800L)
+            val degraded = snapshotFor(totalRamMb = 5_600L)
             assertEquals(DeviceConfigTier.MAY_HAVE_ISSUES, degraded.tier)
             val settings = FakeAppSettingsGateway()
             var probeCount = 0

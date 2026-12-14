@@ -24,10 +24,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PhonelinkSetup
@@ -53,22 +53,19 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.RemoteBackend
-import com.aliothmoon.maafw.runner.DeviceConfigIssue
-import com.aliothmoon.maafw.runner.DeviceConfigIssueCode
-import com.aliothmoon.maafw.runner.DeviceConfigIssueSeverity
+import com.aliothmoon.maafw.runner.CpuTopologyProbe
+import com.aliothmoon.maafw.runner.DeviceConfigEvaluator
 import com.aliothmoon.maafw.runner.DeviceConfigReport
 import com.aliothmoon.maafw.runner.DeviceConfigSnapshot
 import com.aliothmoon.maafw.runner.DeviceConfigTier
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaTheme
-import com.aliothmoon.maafw.theme.MaaTone
 import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.theme.cardBorderOf
 import com.aliothmoon.maafw.ui.components.MaaButton
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaToneBadge
 import com.aliothmoon.maafw.ui.components.noticeLazyScrollbar
-import java.util.Locale
 
 private val CheckDialogCorner = 24.dp
 private val CheckDialogMaxWidth = 520.dp
@@ -81,128 +78,6 @@ private val AccentBarWidth = 4.dp
 private val TierAccentBarWidth = 3.5.dp
 private val MetricRowGap = 8.dp
 private val ScrimColor = Color.Black.copy(alpha = 0.62f)
-
-@Composable
-internal fun deviceTierTone(tier: DeviceConfigTier): MaaTone = when (tier) {
-    DeviceConfigTier.OPTIMAL -> MaaTheme.palette.success
-    DeviceConfigTier.RECOMMENDED -> MaaTheme.palette.info
-    DeviceConfigTier.MAY_HAVE_ISSUES -> MaaTheme.palette.warning
-    DeviceConfigTier.UNUSABLE -> MaaTone(
-        content = MaterialTheme.colorScheme.error,
-        container = MaterialTheme.colorScheme.errorContainer,
-    )
-}
-
-@Composable
-internal fun deviceTierLabel(tier: DeviceConfigTier): String = stringResource(
-    when (tier) {
-        DeviceConfigTier.OPTIMAL -> R.string.device_tier_optimal
-        DeviceConfigTier.RECOMMENDED -> R.string.device_tier_recommended
-        DeviceConfigTier.MAY_HAVE_ISSUES -> R.string.device_tier_may_have_issues
-        DeviceConfigTier.UNUSABLE -> R.string.device_tier_unusable
-    },
-)
-
-@Composable
-internal fun deviceTierSummary(tier: DeviceConfigTier): String = stringResource(
-    when (tier) {
-        DeviceConfigTier.OPTIMAL -> R.string.device_tier_optimal_summary
-        DeviceConfigTier.RECOMMENDED -> R.string.device_tier_recommended_summary
-        DeviceConfigTier.MAY_HAVE_ISSUES -> R.string.device_tier_may_have_issues_summary
-        DeviceConfigTier.UNUSABLE -> R.string.device_tier_unusable_summary
-    },
-)
-
-@Composable
-internal fun deviceTierCriteria(tier: DeviceConfigTier): String = stringResource(
-    when (tier) {
-        DeviceConfigTier.OPTIMAL -> R.string.device_tier_criteria_optimal
-        DeviceConfigTier.RECOMMENDED -> R.string.device_tier_criteria_recommended
-        DeviceConfigTier.MAY_HAVE_ISSUES -> R.string.device_tier_criteria_may_have_issues
-        DeviceConfigTier.UNUSABLE -> R.string.device_tier_criteria_unusable
-    },
-)
-
-@Composable
-internal fun formatDeviceMiB(mb: Long): String = when {
-    mb < 0L -> stringResource(R.string.device_check_metric_unknown)
-    mb < 1_024L -> "$mb MiB"
-    else -> String.format(Locale.US, "%.1f GiB", mb / 1024.0)
-}
-
-@Composable
-internal fun deviceBackendDisplayName(backend: RemoteBackend): String = stringResource(
-    when (backend) {
-        RemoteBackend.SHIZUKU -> R.string.backend_shizuku
-        RemoteBackend.ROOT -> R.string.backend_root
-        RemoteBackend.ACCESSIBILITY -> R.string.backend_accessibility
-    },
-)
-
-@Composable
-internal fun deviceBackendStatusText(snapshot: DeviceConfigSnapshot): String {
-    if (snapshot.configuredBackend == RemoteBackend.ACCESSIBILITY) {
-        return stringResource(R.string.device_check_backend_accessibility)
-    }
-    val name = deviceBackendDisplayName(snapshot.configuredBackend)
-    return when {
-        !snapshot.backendAvailable -> stringResource(R.string.device_check_backend_unavailable, name)
-        snapshot.backendGranted || snapshot.serviceConnected -> stringResource(R.string.device_check_backend_ready, name)
-        else -> stringResource(R.string.device_check_backend_installed_ungranted, name)
-    }
-}
-
-@Composable
-internal fun deviceIssueText(issue: DeviceConfigIssue, snapshot: DeviceConfigSnapshot): String = when (issue.code) {
-    DeviceConfigIssueCode.API_BELOW_MIN ->
-        stringResource(R.string.device_issue_api_below_min, snapshot.apiLevel)
-    DeviceConfigIssueCode.UNSUPPORTED_32BIT_ABI ->
-        stringResource(
-            R.string.device_issue_abi_32bit,
-            snapshot.supportedAbis.joinToString(", ").ifBlank { stringResource(R.string.device_check_metric_unknown) },
-        )
-    DeviceConfigIssueCode.EMULATOR_MISSING_X86_64_LIBS ->
-        stringResource(R.string.device_issue_emulator_x86_64)
-    DeviceConfigIssueCode.SINGLE_CORE_CPU ->
-        stringResource(R.string.device_issue_single_core, snapshot.realCpuCores)
-    DeviceConfigIssueCode.CRITICALLY_LOW_TOTAL_RAM ->
-        stringResource(R.string.device_issue_ram_unusable, formatDeviceMiB(snapshot.totalRamMb))
-    DeviceConfigIssueCode.CRITICALLY_LOW_STORAGE ->
-        stringResource(R.string.device_issue_storage_unusable, formatDeviceMiB(snapshot.freeStorageMb))
-    DeviceConfigIssueCode.RESOURCE_PACK_FAILED ->
-        stringResource(R.string.device_issue_resource_broken)
-    DeviceConfigIssueCode.API_NO_VIRTUAL_DISPLAY ->
-        stringResource(R.string.device_issue_api_no_vd)
-    DeviceConfigIssueCode.LOW_CPU_CORES_SERIAL_ONLY ->
-        stringResource(R.string.device_issue_low_cores_serial, snapshot.realCpuCores)
-    DeviceConfigIssueCode.TIGHT_TOTAL_RAM ->
-        stringResource(R.string.device_issue_ram_tight, formatDeviceMiB(snapshot.totalRamMb))
-    DeviceConfigIssueCode.LOW_AVAILABLE_RAM ->
-        stringResource(R.string.device_issue_avail_ram_low, formatDeviceMiB(snapshot.availRamMb))
-    DeviceConfigIssueCode.LOW_STORAGE_HEADROOM ->
-        stringResource(R.string.device_issue_storage_tight, formatDeviceMiB(snapshot.freeStorageMb))
-    DeviceConfigIssueCode.HARDWARE_PROBE_INCOMPLETE ->
-        stringResource(R.string.device_issue_probe_incomplete)
-    DeviceConfigIssueCode.ACCESSIBILITY_BACKEND_DEGRADED ->
-        stringResource(R.string.device_issue_accessibility_degraded)
-    DeviceConfigIssueCode.PRIVILEGED_BACKEND_UNAVAILABLE ->
-        stringResource(R.string.device_issue_privileged_unavailable, deviceBackendDisplayName(snapshot.configuredBackend))
-    DeviceConfigIssueCode.RESOURCE_PACK_INITIALIZING ->
-        stringResource(R.string.device_issue_resource_initializing)
-    DeviceConfigIssueCode.VISION_MODELS_MISSING ->
-        stringResource(
-            R.string.device_issue_models_missing,
-            snapshot.installedModelsCount,
-            snapshot.totalManagedModels,
-        )
-}
-
-@Composable
-internal fun dialogSubtleDividerColor(): Color {
-    val scheme = MaterialTheme.colorScheme
-    val isDark = scheme.surface.luminance() < 0.5f
-    return scheme.onSurfaceVariant.copy(alpha = if (isDark) 0.22f else 0.16f)
-}
 
 /**
  * 设置页「检查本机配置」实测详情与四档硬件标准弹窗。
@@ -345,6 +220,9 @@ internal fun DeviceConfigCheckDialog(
                                             modifier = Modifier.padding(top = 2.dp),
                                         )
                                     }
+                                    item(key = "official_baseline") {
+                                        OfficialGameBaselineNoteCard()
+                                    }
                                     items(
                                         count = ALL_TIERS_ORDERED.size,
                                         key = { idx -> "tier_${ALL_TIERS_ORDERED[idx].name}" },
@@ -476,6 +354,27 @@ private fun DeviceTierOverviewCard(report: DeviceConfigReport) {
                             color = colorScheme.onSurface,
                         )
                     }
+                    if (!report.snapshot.hasReadableCpuFreq) {
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = null,
+                                tint = MaaTheme.palette.info.content,
+                                modifier = Modifier
+                                    .padding(top = 1.dp)
+                                    .size(16.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.device_check_freq_restricted_cap_note),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 } else {
                     Text(
                         text = stringResource(R.string.device_check_section_issues),
@@ -520,6 +419,26 @@ private fun DeviceMeasuredMetricsCard(snapshot: DeviceConfigSnapshot) {
         snapshot.realCpuCores,
         snapshot.maxAllowedThreads,
     )
+    val cpuFreqText = if (snapshot.hasReadableCpuFreq) {
+        val peak = CpuTopologyProbe.formatFreqMhz(snapshot.maxCoreFreqMhz)
+        val headline = if (snapshot.socModel.isNotBlank()) {
+            stringResource(R.string.device_check_metric_cpu_freq_with_soc_fmt, snapshot.socModel, peak)
+        } else {
+            stringResource(R.string.device_check_metric_cpu_freq_fmt, peak)
+        }
+        if (snapshot.cpuFreqClusterSummary.isNotBlank()) {
+            "$headline\n${snapshot.cpuFreqClusterSummary}"
+        } else {
+            headline
+        }
+    } else {
+        val restricted = stringResource(R.string.device_check_metric_freq_restricted)
+        if (snapshot.socModel.isNotBlank()) {
+            "${snapshot.socModel}\n$restricted"
+        } else {
+            restricted
+        }
+    }
     val ramText = if (snapshot.totalRamMb < 0L && snapshot.availRamMb < 0L) {
         stringResource(R.string.device_check_metric_unknown)
     } else {
@@ -546,24 +465,37 @@ private fun DeviceMeasuredMetricsCard(snapshot: DeviceConfigSnapshot) {
     }
 
     val rows = listOf(
-        Triple(stringResource(R.string.device_check_metric_os), osText, snapshot.apiLevel <= 28),
+        Triple(
+            stringResource(R.string.device_check_metric_os),
+            osText,
+            snapshot.apiLevel < DeviceConfigEvaluator.MIN_VIRTUAL_DISPLAY_API,
+        ),
         Triple(
             stringResource(R.string.device_check_metric_abi),
             abiText,
             !snapshot.has64BitAbi || snapshot.missingX8664ForIoApp,
         ),
-        Triple(stringResource(R.string.device_check_metric_cpu), cpuText, snapshot.realCpuCores <= 3),
+        Triple(
+            stringResource(R.string.device_check_metric_cpu),
+            cpuText,
+            snapshot.realCpuCores < DeviceConfigEvaluator.MIN_DUAL_MODEL_CORES,
+        ),
+        Triple(
+            stringResource(R.string.device_check_metric_cpu_freq),
+            cpuFreqText,
+            snapshot.maxCoreFreqMhz in 1 until DeviceConfigEvaluator.RECOMMENDED_MIN_CPU_FREQ_MHZ,
+        ),
         Triple(
             stringResource(R.string.device_check_metric_ram),
             ramText,
-            snapshot.totalRamMb in 0L until 5_120L ||
-                snapshot.availRamMb in 0L until 1_024L ||
+            snapshot.totalRamMb in 0L until DeviceConfigEvaluator.RECOMMENDED_MIN_TOTAL_RAM_MB ||
+                snapshot.availRamMb in 0L until DeviceConfigEvaluator.RECOMMENDED_MIN_AVAIL_RAM_MB ||
                 snapshot.systemLowMemory,
         ),
         Triple(
             stringResource(R.string.device_check_metric_storage),
             storageText,
-            snapshot.freeStorageMb in 0L until 2_048L,
+            snapshot.freeStorageMb in 0L until DeviceConfigEvaluator.RECOMMENDED_MIN_STORAGE_MB,
         ),
         Triple(
             stringResource(R.string.device_check_metric_backend),
@@ -759,33 +691,44 @@ private fun TierReferenceCard(
 }
 
 @Composable
-internal fun DeviceIssueBulletRow(
-    issue: DeviceConfigIssue,
-    snapshot: DeviceConfigSnapshot,
-) {
-    val dotColor = if (issue.severity == DeviceConfigIssueSeverity.BLOCKING) {
-        MaterialTheme.colorScheme.error
-    } else {
-        MaaTheme.palette.warning.content
-    }
-    Row(
+private fun OfficialGameBaselineNoteCard() {
+    val colorScheme = MaterialTheme.colorScheme
+    val cardShape = RoundedCornerShape(MaaTheme.style.radii.inner)
+
+    Surface(
+        shape = cardShape,
+        color = colorScheme.surfaceContainerLow,
+        border = cardBorderOf(colorScheme, MaaTheme.style),
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.Top,
     ) {
-        Box(
+        Column(
             modifier = Modifier
-                .padding(top = 6.dp)
-                .size(MaaDesignTokens.IconSize.dotSm)
-                .clip(CircleShape)
-                .background(dotColor),
-        )
-        Text(
-            text = deviceIssueText(issue = issue, snapshot = snapshot),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
-        )
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Info,
+                    contentDescription = null,
+                    tint = colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = stringResource(R.string.device_check_official_baseline_title),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colorScheme.onSurface,
+                )
+            }
+            Text(
+                text = stringResource(R.string.device_check_official_baseline_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

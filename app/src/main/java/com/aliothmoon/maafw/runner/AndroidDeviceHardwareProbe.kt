@@ -40,6 +40,9 @@ class AndroidDeviceHardwareProbe(
 
         val cpuBounds = runCatching { CpuTopologyProbe.detectBounds() }
             .getOrElse { CpuInferenceBounds(realCores = 1, maxAllowedThreads = 1) }
+        val cpuFreq = runCatching { CpuTopologyProbe.detectFrequencyProfile(realCores = cpuBounds.realCores) }
+            .getOrDefault(CpuFrequencyProfile())
+        val socModel = probeSocModel()
 
         val mem = probeMemory()
         val freeStorageMb = probeFreeStorageMb()
@@ -76,6 +79,12 @@ class AndroidDeviceHardwareProbe(
             supportedAbis = supportedAbis,
             missingX8664ForIoApp = missingX8664,
             realCpuCores = cpuBounds.realCores,
+            maxCoreFreqMhz = cpuFreq.maxCoreFreqMhz,
+            avgCoreFreqMhz = cpuFreq.avgCoreFreqMhz,
+            highPerfCoreCount = cpuFreq.highPerfCoreCount,
+            readableFreqCoreCount = cpuFreq.readableCoreCount,
+            cpuFreqClusterSummary = cpuFreq.clusterSummary,
+            socModel = socModel,
             totalRamMb = mem.totalRamMb,
             availRamMb = mem.availRamMb,
             systemLowMemory = mem.lowMemory,
@@ -93,6 +102,16 @@ class AndroidDeviceHardwareProbe(
         )
         return DeviceConfigEvaluator.evaluate(snapshot)
     }
+
+    private fun probeSocModel(): String = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Build.SOC_MODEL.orEmpty().trim().takeUnless {
+                it.isBlank() || it.equals(Build.UNKNOWN, ignoreCase = true)
+            }.orEmpty()
+        } else {
+            ""
+        }
+    }.getOrDefault("")
 
     private fun probeMemory(): MemorySnapshot = runCatching {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager

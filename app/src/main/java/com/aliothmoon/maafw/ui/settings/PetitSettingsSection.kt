@@ -239,14 +239,28 @@ internal fun PerformanceAndOpsSection(
         val deviceReport = settingsState.deviceConfigReport
         val deviceSummary = if (deviceReport != null) {
             val snap = deviceReport.snapshot
-            stringResource(
-                R.string.settings_device_config_summary_fmt,
-                snap.apiLevel,
-                snap.primaryAbi.ifBlank { stringResource(R.string.device_check_metric_unknown) },
-                snap.realCpuCores,
-                snap.maxAllowedThreads,
-                formatDeviceMiB(snap.totalRamMb),
-            )
+            val primaryAbi = snap.primaryAbi.ifBlank { stringResource(R.string.device_check_metric_unknown) }
+            val totalRam = formatDeviceMiB(snap.totalRamMb)
+            if (snap.hasReadableCpuFreq) {
+                stringResource(
+                    R.string.settings_device_config_summary_with_freq_fmt,
+                    snap.apiLevel,
+                    primaryAbi,
+                    snap.realCpuCores,
+                    formatDeviceCpuFreq(snap.maxCoreFreqMhz),
+                    snap.maxAllowedThreads,
+                    totalRam,
+                )
+            } else {
+                stringResource(
+                    R.string.settings_device_config_summary_fmt,
+                    snap.apiLevel,
+                    primaryAbi,
+                    snap.realCpuCores,
+                    snap.maxAllowedThreads,
+                    totalRam,
+                )
+            }
         } else {
             stringResource(R.string.settings_device_config_check_desc)
         }

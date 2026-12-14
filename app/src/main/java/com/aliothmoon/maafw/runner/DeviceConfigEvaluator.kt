@@ -41,6 +41,7 @@ enum class DeviceConfigIssueCode(val severity: DeviceConfigIssueSeverity) {
     UNSUPPORTED_32BIT_ABI(DeviceConfigIssueSeverity.BLOCKING),
     EMULATOR_MISSING_X86_64_LIBS(DeviceConfigIssueSeverity.BLOCKING),
     SINGLE_CORE_CPU(DeviceConfigIssueSeverity.BLOCKING),
+    CRITICALLY_LOW_CPU_FREQ(DeviceConfigIssueSeverity.BLOCKING),
     CRITICALLY_LOW_TOTAL_RAM(DeviceConfigIssueSeverity.BLOCKING),
     CRITICALLY_LOW_STORAGE(DeviceConfigIssueSeverity.BLOCKING),
     RESOURCE_PACK_FAILED(DeviceConfigIssueSeverity.BLOCKING),
@@ -48,6 +49,7 @@ enum class DeviceConfigIssueCode(val severity: DeviceConfigIssueSeverity) {
     // 风险 / 降级（未触发阻断且任意 1 项命中即归入 MAY_HAVE_ISSUES）
     API_NO_VIRTUAL_DISPLAY(DeviceConfigIssueSeverity.WARNING),
     LOW_CPU_CORES_SERIAL_ONLY(DeviceConfigIssueSeverity.WARNING),
+    LOW_CPU_FREQ(DeviceConfigIssueSeverity.WARNING),
     TIGHT_TOTAL_RAM(DeviceConfigIssueSeverity.WARNING),
     LOW_AVAILABLE_RAM(DeviceConfigIssueSeverity.WARNING),
     LOW_STORAGE_HEADROOM(DeviceConfigIssueSeverity.WARNING),
@@ -69,8 +71,10 @@ data class DeviceConfigIssue(
 /**
  * 本机硬件与运行环境采集快照（纯 Kotlin 值对象，零 Android 依赖）。
  *
- * [totalRamMb]、[availRamMb]、[freeStorageMb] 为负值表示系统服务读取受限，
- * 评估器会将其标为 [DeviceConfigIssueCode.HARDWARE_PROBE_INCOMPLETE] 而非误判为 UNUSABLE。
+ * - [totalRamMb]、[availRamMb]、[freeStorageMb] 为负值表示系统服务读取受限，
+ *   评估器会将其标为 [DeviceConfigIssueCode.HARDWARE_PROBE_INCOMPLETE] 而非误判为 UNUSABLE。
+ * - [maxCoreFreqMhz] / [avgCoreFreqMhz] 为 `<= 0` 表示 `cpufreq` 受 SELinux 限制不可读；
+ *   此时绝不触发阻断或风险启动警告，仅阻止晋升至 [DeviceConfigTier.OPTIMAL]。
  */
 data class DeviceConfigSnapshot(
     val apiLevel: Int,
@@ -78,6 +82,12 @@ data class DeviceConfigSnapshot(
     val supportedAbis: List<String>,
     val missingX8664ForIoApp: Boolean = false,
     val realCpuCores: Int,
+    val maxCoreFreqMhz: Int = -1,
+    val avgCoreFreqMhz: Int = -1,
+    val highPerfCoreCount: Int = 0,
+    val readableFreqCoreCount: Int = 0,
+    val cpuFreqClusterSummary: String = "",
+    val socModel: String = "",
     val totalRamMb: Long,
     val availRamMb: Long,
     val systemLowMemory: Boolean = false,
@@ -98,6 +108,10 @@ data class DeviceConfigSnapshot(
 
     val has64BitAbi: Boolean
         get() = supportedAbis.any { it == ABI_ARM64_V8A || it == ABI_X86_64 }
+
+    /** 是否成功读取到有效 CPU 最高主频（SELinux 限制时为 `false`）。 */
+    val hasReadableCpuFreq: Boolean
+        get() = maxCoreFreqMhz > 0
 
     /** 严格派生自 [realCpuCores] 的 `<=50%` 线程硬上限，杜绝 copy 时与核数失配。 */
     val maxAllowedThreads: Int
@@ -143,6 +157,11 @@ fun interface DeviceConfigProbe {
                     androidRelease = "12",
                     supportedAbis = listOf(DeviceConfigSnapshot.ABI_ARM64_V8A),
                     realCpuCores = DeviceConfigEvaluator.OPTIMAL_MIN_CORES,
+                    maxCoreFreqMhz = DeviceConfigEvaluator.OPTIMAL_MIN_CPU_FREQ_MHZ,
+                    avgCoreFreqMhz = 2_400,
+                    highPerfCoreCount = DeviceConfigEvaluator.OPTIMAL_MIN_CORES,
+                    readableFreqCoreCount = DeviceConfigEvaluator.OPTIMAL_MIN_CORES,
+                    cpuFreqClusterSummary = "8×2.80GHz",
                     totalRamMb = DeviceConfigEvaluator.OPTIMAL_MIN_TOTAL_RAM_MB,
                     availRamMb = DeviceConfigEvaluator.OPTIMAL_MIN_AVAIL_RAM_MB,
                     freeStorageMb = DeviceConfigEvaluator.OPTIMAL_MIN_STORAGE_MB,
@@ -160,11 +179,18 @@ fun interface DeviceConfigProbe {
 /**
  * 纯 Kotlin 四档本机配置评估引擎（零 Android 依赖、100% JVM 可单测）。
  *
- * 内存阈值针对 Android 内核 `ActivityManager.MemoryInfo.totalMem` 实测读数校准（扣除 Modem/GPU carveout）：
- * - `< 2560 MiB`（<= 3 GB 标称）：[DeviceConfigTier.UNUSABLE]
- * - `2560..5119 MiB`（~4 GB 标称）：[DeviceConfigTier.MAY_HAVE_ISSUES]
- * - `5120..9215 MiB`（6–8 GB 标称）：[DeviceConfigTier.RECOMMENDED] 基线
- * - `>= 9216 MiB`（12 GB+ 标称）：[DeviceConfigTier.OPTIMAL] 候选
+ * 结合《星布谷地》官方安卓最低/推荐基线（最低 6 GB RAM / Android 9 / 骁龙 855 档；
+ * 推荐 8 GB+ RAM / Android 16 / 骁龙 8 Gen 1 / 麒麟 9010 档；游戏另需预留 ≥ 12 GB 存储）
+ * 与 PetitMeow 后台虚拟屏 + 本地多模型视觉推理开销校准：
+ * - CPU 主频：`< 1.6 GHz` 阻断；`1.6–2.2 GHz` 风险；`≥ 2.2 GHz` 推荐；
+ *   最优档需 `(≥ 8 核 && ≥ 2.8 GHz)` 或 `(≥ 12 线程 && ≥ 2.3 GHz)`（兼容低频高 IPC 旗舰）；
+ *   SELinux 限制读不到主频（`<= 0`）时不触发任何风险警告，仅封顶至 `RECOMMENDED`。
+ * - 物理内存（扣除 Android 内核 Modem/GPU carveout）：
+ *   `< 4608 MiB`（≤ 4 GB 标称，低于游戏 6 GB 最低线）-> [DeviceConfigTier.UNUSABLE]；
+ *   `4608..6655 MiB`（6 GB 标称，仅达游戏最低线易杀后台）-> [DeviceConfigTier.MAY_HAVE_ISSUES]；
+ *   `6656..9215 MiB`（8 GB 标称，达官方推荐线）-> [DeviceConfigTier.RECOMMENDED]；
+ *   `>= 9216 MiB`（12 GB+ 标称旗舰充裕）-> [DeviceConfigTier.OPTIMAL] 候选。
+ * - 系统版本：沿用本工具虚拟屏实机门槛（API 29+ 推荐、API 31+ 最优，不误杀 Android 12–15 旗舰）。
  */
 object DeviceConfigEvaluator {
 
@@ -174,9 +200,15 @@ object DeviceConfigEvaluator {
 
     const val MIN_DUAL_MODEL_CORES = 4
     const val OPTIMAL_MIN_CORES = 8
+    const val OPTIMAL_HIGH_IPC_MIN_CORES = 12
 
-    const val UNUSABLE_TOTAL_RAM_MB = 2_560L
-    const val RECOMMENDED_MIN_TOTAL_RAM_MB = 5_120L
+    const val UNUSABLE_CPU_FREQ_MHZ = 1_600
+    const val RECOMMENDED_MIN_CPU_FREQ_MHZ = 2_200
+    const val OPTIMAL_MIN_CPU_FREQ_MHZ = 2_800
+    const val OPTIMAL_HIGH_IPC_MIN_CPU_FREQ_MHZ = 2_300
+
+    const val UNUSABLE_TOTAL_RAM_MB = 4_608L
+    const val RECOMMENDED_MIN_TOTAL_RAM_MB = 6_656L
     const val OPTIMAL_MIN_TOTAL_RAM_MB = 9_216L
 
     const val RECOMMENDED_MIN_AVAIL_RAM_MB = 1_024L
@@ -203,6 +235,9 @@ object DeviceConfigEvaluator {
         if (snapshot.realCpuCores <= 1) {
             blocking += DeviceConfigIssue(DeviceConfigIssueCode.SINGLE_CORE_CPU)
         }
+        if (snapshot.maxCoreFreqMhz in 1 until UNUSABLE_CPU_FREQ_MHZ) {
+            blocking += DeviceConfigIssue(DeviceConfigIssueCode.CRITICALLY_LOW_CPU_FREQ)
+        }
         if (snapshot.totalRamMb in 0L until UNUSABLE_TOTAL_RAM_MB) {
             blocking += DeviceConfigIssue(DeviceConfigIssueCode.CRITICALLY_LOW_TOTAL_RAM)
         }
@@ -219,6 +254,10 @@ object DeviceConfigEvaluator {
         }
         if (snapshot.realCpuCores in 2 until MIN_DUAL_MODEL_CORES) {
             warnings += DeviceConfigIssue(DeviceConfigIssueCode.LOW_CPU_CORES_SERIAL_ONLY)
+        }
+        // 仅在读到有效主频时判定频率偏低；SELinux 限制导致 <= 0 绝不误报风险弹窗
+        if (snapshot.maxCoreFreqMhz in UNUSABLE_CPU_FREQ_MHZ until RECOMMENDED_MIN_CPU_FREQ_MHZ) {
+            warnings += DeviceConfigIssue(DeviceConfigIssueCode.LOW_CPU_FREQ)
         }
         if (snapshot.totalRamMb in UNUSABLE_TOTAL_RAM_MB until RECOMMENDED_MIN_TOTAL_RAM_MB) {
             warnings += DeviceConfigIssue(DeviceConfigIssueCode.TIGHT_TOTAL_RAM)
@@ -267,11 +306,18 @@ object DeviceConfigEvaluator {
         )
     }
 
+    private fun meetsOptimalCpuCriteria(snapshot: DeviceConfigSnapshot): Boolean =
+        (snapshot.realCpuCores >= OPTIMAL_MIN_CORES && snapshot.maxCoreFreqMhz >= OPTIMAL_MIN_CPU_FREQ_MHZ) ||
+            (
+                snapshot.realCpuCores >= OPTIMAL_HIGH_IPC_MIN_CORES &&
+                    snapshot.maxCoreFreqMhz >= OPTIMAL_HIGH_IPC_MIN_CPU_FREQ_MHZ
+            )
+
     private fun meetsOptimalCriteria(snapshot: DeviceConfigSnapshot): Boolean =
         snapshot.apiLevel >= OPTIMAL_MIN_API &&
             snapshot.has64BitAbi &&
             !snapshot.missingX8664ForIoApp &&
-            snapshot.realCpuCores >= OPTIMAL_MIN_CORES &&
+            meetsOptimalCpuCriteria(snapshot) &&
             snapshot.totalRamMb >= OPTIMAL_MIN_TOTAL_RAM_MB &&
             snapshot.availRamMb >= OPTIMAL_MIN_AVAIL_RAM_MB &&
             !snapshot.systemLowMemory &&
