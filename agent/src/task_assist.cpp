@@ -483,8 +483,32 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             }
         }
 
+        // 优先级 9a：手工制作辅助（仅在观察到「确认制作」详情页后武装，绝不误跳剧情动画；
+        // 与优先级 9b 自动烹饪共享 cook_skip_icon.png，处于制作序列或菜单门禁期时接管跳过，防止同帧双点）。
+        bool craft_acted = false;
+        if (cfg.enable_crafting && craft_vision.ready()) {
+            const bool craft_ui_visible =
+                craft_vision.detect_confirm_button(fv, *ctx.mapper).has_value() ||
+                craft_vision.detect_complete(fv, *ctx.mapper).has_value() ||
+                craft_vision.detect_done_accept_only(fv, *ctx.mapper).has_value();
+            const bool craft_dialogue_active =
+                dlg_was_active ||
+                (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) ||
+                (!craft_ui_visible && DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper));
+            const auto cdec = craft_ctrl.step(fv, *ctx.mapper, now, hud_idle, craft_dialogue_active);
+            if (cdec.action != CraftingActionKind::None && now >= craft_cooldown_until) {
+                (void)ctx.touch->click(cdec.click_point.x, cdec.click_point.y);
+                craft_ctrl.on_acted(cdec, now);
+                ++res.craft_actions;
+                craft_cooldown_until = now + cdec.cooldown_s;
+                craft_acted = true;
+            }
+        }
+        const bool craft_owns_scene =
+            craft_acted || (cfg.enable_crafting && (craft_ctrl.active() || craft_ctrl.is_menu_armed(now)));
+
         // 优先级 9：自动烹饪（15s 武装窗，Stage 2/3 点击安全空白点 (590,660)，绝不发 keyevent 4）。
-        if (cfg.enable_cooking && ctx.vision && !hud_idle) {
+        if (cfg.enable_cooking && ctx.vision && !hud_idle && !craft_owns_scene) {
             const bool armed = (now <= cook_armed_until);
             if (auto ch = ctx.vision->cooking.detect(fv, *ctx.mapper, armed); ch.has_value()) {
                 const double cd = (ch->stage == CookStage::ShowcaseLeaves) ? 0.22 : 0.40;
@@ -499,17 +523,6 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
                         cook_armed_until = now + 15.0;
                     }
                 }
-            }
-        }
-
-        // 优先级 9b：手工制作辅助（仅在观察到「确认制作」详情页后武装，绝不误跳剧情动画）。
-        if (cfg.enable_crafting && craft_vision.ready()) {
-            const auto cdec = craft_ctrl.step(fv, *ctx.mapper, now, hud_idle, /*dialogue_active=*/false);
-            if (cdec.action != CraftingActionKind::None && now >= craft_cooldown_until) {
-                (void)ctx.touch->click(cdec.click_point.x, cdec.click_point.y);
-                craft_ctrl.on_acted(cdec, now);
-                ++res.craft_actions;
-                craft_cooldown_until = now + cdec.cooldown_s;
             }
         }
 

@@ -815,7 +815,7 @@ bool ShopVision::has_warm_preview_plate(const ImageView& frame_bgr, const Rect& 
     const Rect proi = Rect{pcx - prx, pcy - pry, 2 * prx, 2 * pry}.clamped(frame_bgr.width(), frame_bgr.height());
     if (proi.empty()) return false;
 
-    // 移动端实机圆盘底色为暖米灰 BGR≈[173,193,198]（PC 青蓝 teal_ratio=0，此处严禁使用 teal 门禁）。
+    // 移动端实机圆盘底色为暖米灰 BGR≈[173,193,198]（旧基线青蓝 teal_ratio=0，此处严禁使用 teal 门禁）。
     int warm_ok = 0;
     const int total = proi.w * proi.h;
     for (int y = proi.y; y < proi.bottom(); ++y) {
@@ -1018,8 +1018,12 @@ ShopModalValidation ShopVision::validate_modal_ocr(const ImageView& frame_bgr,
             }
         }
 
-        if (rect_contains(modal.total_cost_roi, c) &&
-            norm.find("合计") == std::string::npos &&
+        const bool in_cost_box = rect_contains(modal.total_cost_roi, c);
+        const bool is_merged_total_row =
+            norm.find("合计") != std::string::npos &&
+            c.y >= modal.total_cost_roi.y && c.y <= modal.total_cost_roi.bottom() &&
+            c.x >= x0 + static_cast<int>(std::lround(0.35 * mw));
+        if ((in_cost_box || is_merged_total_row) &&
             norm.find("购买数量") == std::string::npos) {
             if (auto p = parse_shop_price_or_coin(h.text); p.has_value() && *p > 0) {
                 out.total_cost = *p;
@@ -1056,6 +1060,42 @@ ShopModalValidation ShopVision::validate_modal_ocr(const ImageView& frame_bgr,
 
     out.status = ShopModalCheckStatus::Valid;
     return out;
+}
+
+bool ShopVision::is_plus_button_disabled(const ImageView& frame_bgr, const ShopPurchaseModal& modal) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 || modal.cream_bbox.empty()) {
+        return false;
+    }
+    const int fw = frame_bgr.width();
+    const int fh = frame_bgr.height();
+    const int x0 = modal.cream_bbox.x;
+    const int y0 = modal.cream_bbox.y;
+    const int mw = modal.cream_bbox.w;
+    const int mh = modal.cream_bbox.h;
+
+    const Rect plus = Rect{
+        static_cast<int>(std::lround(x0 + 0.845 * mw)),
+        static_cast<int>(std::lround(y0 + 0.50 * mh)),
+        std::max(10, static_cast<int>(std::lround(0.052 * mw))),
+        std::max(8, static_cast<int>(std::lround(0.09 * mh))),
+    }.clamped(fw, fh);
+    if (plus.empty()) return false;
+
+    int plus_dark = 0;
+    int plus_grey = 0;
+    const int plus_total = plus.w * plus.h;
+    for (int y = plus.y; y < plus.bottom(); ++y) {
+        const std::uint8_t* row = frame_bgr.row(y);
+        for (int x = plus.x; x < plus.right(); ++x) {
+            const std::uint8_t* p = row + x * frame_bgr.channels();
+            const int b = p[0], g = p[1], r = p[2];
+            if (r < 85 && g < 85 && b < 85) ++plus_dark;
+            if (r >= 100 && r <= 185 && std::abs(r - g) <= 20 && std::abs(r - b) <= 20) ++plus_grey;
+        }
+    }
+    const double plus_dark_ratio = static_cast<double>(plus_dark) / static_cast<double>(plus_total);
+    const double plus_grey_ratio = static_cast<double>(plus_grey) / static_cast<double>(plus_total);
+    return plus_dark_ratio < 0.08 && plus_grey_ratio >= 0.15;
 }
 
 bool ShopVision::is_slider_at_max(const ImageView& frame_bgr, const ShopPurchaseModal& modal) {
@@ -1097,29 +1137,7 @@ bool ShopVision::is_slider_at_max(const ImageView& frame_bgr, const ShopPurchase
     }
 
     // 2. 检查 [+] 按钮已变为置灰禁用态（实机 5 份上限与 20 份上限均精确满足此判据）。
-    const Rect plus = Rect{
-        static_cast<int>(std::lround(x0 + 0.845 * mw)),
-        static_cast<int>(std::lround(y0 + 0.50 * mh)),
-        std::max(10, static_cast<int>(std::lround(0.052 * mw))),
-        std::max(8, static_cast<int>(std::lround(0.09 * mh))),
-    }.clamped(fw, fh);
-    if (plus.empty()) return false;
-
-    int plus_dark = 0;
-    int plus_grey = 0;
-    const int plus_total = plus.w * plus.h;
-    for (int y = plus.y; y < plus.bottom(); ++y) {
-        const std::uint8_t* row = frame_bgr.row(y);
-        for (int x = plus.x; x < plus.right(); ++x) {
-            const std::uint8_t* p = row + x * frame_bgr.channels();
-            const int b = p[0], g = p[1], r = p[2];
-            if (r < 85 && g < 85 && b < 85) ++plus_dark;
-            if (r >= 100 && r <= 185 && std::abs(r - g) <= 20 && std::abs(r - b) <= 20) ++plus_grey;
-        }
-    }
-    const double plus_dark_ratio = static_cast<double>(plus_dark) / static_cast<double>(plus_total);
-    const double plus_grey_ratio = static_cast<double>(plus_grey) / static_cast<double>(plus_total);
-    return plus_dark_ratio < 0.08 && plus_grey_ratio >= 0.15;
+    return is_plus_button_disabled(frame_bgr, modal);
 }
 
 bool ShopVision::is_reward_overlay(const ImageView& frame_bgr,

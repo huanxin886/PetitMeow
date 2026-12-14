@@ -50,20 +50,78 @@ ShopTab infer_builtin_tab_for_item(std::string_view item_name) {
     return ShopTab::All;
 }
 
+constexpr std::size_t kMaxShopItemNameCodepoints = 40;
+
 std::string sanitize_item_name(std::string_view raw) {
     std::string out;
     out.reserve(raw.size());
-    for (char c : raw) {
-        const unsigned char u = static_cast<unsigned char>(c);
-        if (u < 0x20u || u == 0x7Fu) continue;
-        if (c == ',' || c == ';' || c == '|' || c == '"' || c == '\'' || c == '\\') continue;
-        out.push_back(c);
+    std::size_t codepoints = 0;
+    bool prev_space = false;
+
+    std::size_t i = 0;
+    while (i < raw.size() && codepoints < kMaxShopItemNameCodepoints) {
+        const unsigned char b0 = static_cast<unsigned char>(raw[i]);
+        if (b0 < 0x80u) {
+            ++i;
+            if (b0 < 0x20u || b0 == 0x7Fu) continue;
+            const char c = static_cast<char>(b0);
+            if (c == ',' || c == ';' || c == '|' || c == ':' || c == '"' || c == '\'' ||
+                c == '\\' || c == '<' || c == '>' || c == '{' || c == '}' || c == '[' ||
+                c == ']' || c == '`') {
+                continue;
+            }
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                if (!prev_space && !out.empty()) {
+                    out.push_back(' ');
+                    ++codepoints;
+                    prev_space = true;
+                }
+                continue;
+            }
+            out.push_back(c);
+            ++codepoints;
+            prev_space = false;
+            continue;
+        }
+
+        // 按 UTF-8 码点边界解码并截断至 <=40 字符（对齐移动端 MAX_SHOP_ITEM_NAME_LENGTH），严禁切半截码点。
+        std::size_t seq_len = 0;
+        if ((b0 & 0xE0u) == 0xC0u) seq_len = 2;
+        else if ((b0 & 0xF0u) == 0xE0u) seq_len = 3;
+        else if ((b0 & 0xF8u) == 0xF0u) seq_len = 4;
+        else {
+            ++i;
+            continue;
+        }
+        if (i + seq_len > raw.size()) break;
+        bool valid_seq = true;
+        for (std::size_t k = 1; k < seq_len; ++k) {
+            if ((static_cast<unsigned char>(raw[i + k]) & 0xC0u) != 0x80u) {
+                valid_seq = false;
+                break;
+            }
+        }
+        if (!valid_seq) {
+            ++i;
+            continue;
+        }
+        const std::string_view cp = raw.substr(i, seq_len);
+        i += seq_len;
+        if (cp == "\xEF\xBC\x9A") continue; // 全角冒号
+        if (cp == "\xE3\x80\x80") {         // 全角空格
+            if (!prev_space && !out.empty()) {
+                out.push_back(' ');
+                ++codepoints;
+                prev_space = true;
+            }
+            continue;
+        }
+        out.append(cp);
+        ++codepoints;
+        prev_space = false;
     }
-    out = trim_ascii(out);
-    if (out.size() > 96) {
-        out.resize(96);
-    }
-    return out;
+
+    return trim_ascii(out);
 }
 
 void push_unique_target(std::vector<ShopBuyItemTarget>& dst,
@@ -412,7 +470,7 @@ ShopBulkBuyConfig ShopBulkBuyConfig::from_json(std::string_view json_text) {
                 }
             }
         } else if (v3->is_object()) {
-            // 兼容电脑端 legacy {"meat":true,"egg":true,"milk":false} 载荷。
+            // 兼容遗留协议 {"meat":true,"egg":true,"milk":false} 载荷。
             static constexpr std::array<std::pair<const char*, const char*>, 3> kLegacy = {
                 {{"meat", "肉"}, {"egg", "蛋"}, {"milk", "奶"}}};
             for (const auto& [k, cn] : kLegacy) {
@@ -843,10 +901,14 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
             }
             if (skip_this_item) break;
 
-            // 动态限购滑块拉满（171px 行程自适应各商品 5/10/20 独立上限，绝不写死 99）
+            // 动态限购滑块拉满（171px 行程自适应各商品 5/10/20 独立上限，绝不写死 99；
+            // 单件限购或仅余 1 份商品打开时 [+] 已呈置灰禁用态，无需拖滑块直接放行购买）。
             ShopPurchaseModal post_modal = *modal;
             Image post_slider_frame = modal_frame;
-            if (cfg.max_batch && !ShopVision::is_slider_at_max(modal_frame.view(), *modal)) {
+            const bool already_at_cap =
+                ShopVision::is_slider_at_max(modal_frame.view(), *modal) ||
+                (ShopVision::is_plus_button_disabled(modal_frame.view(), *modal) && val.buy_qty.value_or(1) <= 1);
+            if (cfg.max_batch && !already_at_cap) {
                 const double s = std::max(0.25, ctx.mapper->scale());
                 const int drag_end_x = std::min(
                     modal->cream_bbox.right() - 8,
@@ -873,7 +935,8 @@ ShopBulkBuyResult run_shop_bulk_buy(TaskContext& ctx, const ShopBulkBuyConfig& c
                         auto pm = ShopVision::detect_purchase_modal(post_slider_frame.view(), *ctx.mapper);
                         if (pm.has_value()) {
                             post_modal = *pm;
-                            if (ShopVision::is_slider_at_max(post_slider_frame.view(), post_modal)) {
+                            if (ShopVision::is_slider_at_max(post_slider_frame.view(), post_modal) ||
+                                ShopVision::is_plus_button_disabled(post_slider_frame.view(), post_modal)) {
                                 slider_ok = true;
                                 break;
                             }

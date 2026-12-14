@@ -212,7 +212,7 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
 // ============================================================================
 // 2. 商店批量采购视觉与状态机（PetitShopBulkBuy）
 //    - 移动端 100% PP-OCR 商品名识别 + 4 页签严格下划线边界防碰撞
-//    - 绝不用 PC teal_ratio；以结构 + 暖米灰圆盘 + OCR 校验弹窗与价格/金币
+//    - 绝不用旧基线 teal_ratio；以结构 + 暖米灰圆盘 + OCR 校验弹窗与价格/金币
 //    - 滑块按实机 171px 动态拉满各商品独立限购上限（绝不写死 99）
 //    - 支持自定义多商品列表与安全 4 步退出链回大世界
 // ============================================================================
@@ -358,7 +358,7 @@ public:
                                                       int max_h_720 = 650);
     static bool has_two_separated_buttons(const ImageView& frame_bgr, const Rect& bbox);
     static bool has_header_wings(const ImageView& frame_bgr, const Rect& bbox);
-    // 移动端左侧圆盘为暖米灰 BGR≈[173,193,198]（PC 的 teal_ratio=0），用于辅助确认而非硬拒绝。
+    // 移动端左侧圆盘为暖米灰 BGR≈[173,193,198]（旧基线 teal_ratio=0），用于辅助确认而非硬拒绝。
     static bool has_warm_preview_plate(const ImageView& frame_bgr, const Rect& bbox);
 
     static std::optional<ShopPurchaseModal> detect_purchase_modal(const ImageView& frame_bgr,
@@ -372,6 +372,7 @@ public:
                                                   const std::vector<OcrHit>& modal_ocr_hits,
                                                   std::string_view target_name,
                                                   std::optional<int> coin_balance = std::nullopt);
+    static bool is_plus_button_disabled(const ImageView& frame_bgr, const ShopPurchaseModal& modal);
     static bool is_slider_at_max(const ImageView& frame_bgr, const ShopPurchaseModal& modal);
     static bool is_reward_overlay(const ImageView& frame_bgr,
                                   const CoordMapper& mapper,

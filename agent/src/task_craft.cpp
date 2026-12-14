@@ -153,9 +153,17 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
         const double t = ctx.clock->now_s();
 
         const bool hud_idle = (ctx.hud_probe != nullptr) && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper);
-        const bool dialogue_active = (ctx.dialogue != nullptr) &&
-                                     (ctx.dialogue->detect(fv, *ctx.mapper).has_value() ||
-                                      DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper));
+        // 实机 craft_02_detail/craft_04_done 底部为工作台暖奶油面板，会命中纯色 has_cream_bubble_body，
+        // 但 DialogueDetector::detect 为空；仅在非工作台详情/完成页时启用奶油气泡兜底，避免冻结制作流程。
+        const bool confirmed_dialogue =
+            (ctx.dialogue != nullptr) && ctx.dialogue->detect(fv, *ctx.mapper).has_value();
+        const bool craft_ui_visible =
+            vision->detect_confirm_button(fv, *ctx.mapper).has_value() ||
+            vision->detect_complete(fv, *ctx.mapper).has_value() ||
+            vision->detect_done_accept_only(fv, *ctx.mapper).has_value();
+        const bool dialogue_active =
+            confirmed_dialogue ||
+            (!craft_ui_visible && DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper));
 
         if (assist_only) {
             const auto dec = controller.step(fv, *ctx.mapper, t, hud_idle, dialogue_active);

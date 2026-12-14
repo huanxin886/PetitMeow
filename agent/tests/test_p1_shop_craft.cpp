@@ -414,12 +414,16 @@ PETIT_TEST(craft_task_config_and_auto_max_batch_5x_loop) {
         return make_blank_720();
     });
 
+    petit::DialogueDetector dialogue_detector;
+    dialogue_detector.load_from_resolver(resolver);
+
     petit::TaskContext ctx{};
     ctx.frames = &frames;
     ctx.touch = &sim_touch;
     ctx.clock = &clock;
     ctx.mapper = &mapper;
     ctx.resolver = &resolver;
+    ctx.dialogue = &dialogue_detector;
 
     const auto res = petit::run_assist_crafting(ctx, cfg, &vision);
     EXPECT_TRUE(res.ok);
@@ -481,7 +485,7 @@ PETIT_TEST(shop_tab_underline_never_collides_with_row1_card_top_edge) {
     petit::CoordMapper mapper(1280, 720);
     petit::Image frame = make_blank_720(52, 58, 62); // 深色商店顶栏背景
 
-    // 在 y=161 精确绘制 Row-1 奶油色商品卡片顶边（PC 上游 dy=+36 会扫到 y=164 触发假阳性！）
+    // 在 y=161 精确绘制 Row-1 奶油色商品卡片顶边（旧基线 dy=+36 会扫到 y=164 触发假阳性！）
     frame.fill_rect_bgr({491, 161, 169, 199}, 223, 243, 253);
     frame.fill_rect_bgr({675, 161, 169, 199}, 223, 243, 253);
     frame.fill_rect_bgr({859, 161, 169, 199}, 223, 243, 253);
@@ -816,6 +820,271 @@ PETIT_TEST(exploration_assist_enable_crafting_wires_menu_gated_craft) {
     const auto res = petit::run_exploration_assist(ctx, run_cfg);
     EXPECT_TRUE(res.ok);
     EXPECT_TRUE(res.craft_actions >= 2); // 跳过动画 + 继续制作
+}
+
+PETIT_TEST(shop_sanitize_utf8_40_codepoints_preserves_chinese_and_boundary) {
+    // 40 个完整汉字（120 UTF-8 字节）必须完整保留，不可在 96 字节处截断。
+    std::string cn40;
+    for (int i = 0; i < 40; ++i) {
+        cn40 += "花";
+    }
+    EXPECT_EQ(cn40.size(), std::size_t{120});
+    const auto parsed40 = petit::ShopBulkBuyConfig::parse_items_spec("groceries:" + cn40);
+    EXPECT_EQ(parsed40.size(), std::size_t{1});
+    EXPECT_EQ(parsed40[0].name, cn40);
+    EXPECT_EQ(parsed40[0].name.size(), std::size_t{120});
+
+    // 45 个汉字截断至精确 40 个合法 UTF-8 码点（120 字节），零半截多字节残留。
+    std::string cn45 = cn40 + "种子草木石";
+    const auto parsed45 = petit::ShopBulkBuyConfig::parse_items_spec("garden:" + cn45);
+    EXPECT_EQ(parsed45.size(), std::size_t{1});
+    EXPECT_EQ(parsed45[0].name, cn40);
+    EXPECT_EQ(parsed45[0].name.size(), std::size_t{120});
+
+    // 校验所有输出字节均为合法完整 UTF-8 码点且清理非法符号（与 Kotlin 端一致）。
+    const auto parsed_dirty = petit::ShopBulkBuyConfig::parse_items_spec("fashion:<蓝色>{拼花}[瓷]`浴缸`");
+    EXPECT_EQ(parsed_dirty.size(), std::size_t{1});
+    EXPECT_EQ(parsed_dirty[0].name, std::string("蓝色拼花瓷浴缸"));
+}
+
+PETIT_TEST(shop_modal_merged_total_cost_and_single_unit_cap_purchase) {
+    petit::CoordMapper mapper(1280, 720);
+
+    // 1) PP-OCR 将「合计：100」合并为单框（含宽合框与偏左窄合框）时仍须正确解析 total_cost 并校验余额。
+    const petit::Image modal_max = make_mobile_shop_modal_frame(/*slider_max=*/true);
+    const auto modal = petit::ShopVision::detect_purchase_modal(modal_max.view(), mapper);
+    EXPECT_TRUE(modal.has_value());
+
+    const std::vector<petit::OcrHit> merged_wide_hits = {
+        {"购买物品", {592, 144, 95, 29}, 0.99},
+        {"色彩罐头", {568, 208, 108, 34}, 0.99},
+        {"购买数量：5", {709, 357, 118, 24}, 0.99},
+        {"合计：100", {592, 450, 341, 34}, 0.99},
+        {"取消", {500, 526, 60, 34}, 1.0},
+        {"购买", {758, 527, 60, 33}, 1.0},
+    };
+    const auto v_insuff = petit::ShopVision::validate_modal_ocr(modal_max.view(), *modal, merged_wide_hits, "色彩罐头", 50);
+    EXPECT_TRUE(v_insuff.status == petit::ShopModalCheckStatus::InsufficientCoins);
+    EXPECT_TRUE(v_insuff.total_cost.has_value() && *v_insuff.total_cost == 100);
+
+    const std::vector<petit::OcrHit> merged_left_hits = {
+        {"购买物品", {592, 144, 95, 29}, 0.99},
+        {"色彩罐头", {568, 208, 108, 34}, 0.99},
+        {"购买数量：5", {709, 357, 118, 24}, 0.99},
+        {"合计：100", {592, 450, 140, 34}, 0.99},
+        {"取消", {500, 526, 60, 34}, 1.0},
+        {"购买", {758, 527, 60, 33}, 1.0},
+    };
+    const auto v_ok = petit::ShopVision::validate_modal_ocr(modal_max.view(), *modal, merged_left_hits, "色彩罐头", 532);
+    EXPECT_TRUE(v_ok.status == petit::ShopModalCheckStatus::Valid);
+    EXPECT_TRUE(v_ok.total_cost.has_value() && *v_ok.total_cost == 100);
+
+    // 2) 单件限购弹窗（滑块未黄填但 [+] 已置灰禁用）：is_plus_button_disabled=true、is_slider_at_max=false，
+    //    在 max_batch=true 下应免拖动直接完成购买而非误取消跳过。
+    petit::Image single_cap_modal = make_mobile_shop_modal_frame(/*slider_max=*/false);
+    single_cap_modal.fill_rect_bgr({873, 383, 41, 42}, 150, 152, 155); // [+] 置灰禁用
+    EXPECT_FALSE(petit::ShopVision::is_slider_at_max(single_cap_modal.view(), *modal));
+    EXPECT_TRUE(petit::ShopVision::is_plus_button_disabled(single_cap_modal.view(), *modal));
+
+    enum class SingleScreen { List, ModalCap1, Reward };
+    SingleScreen screen = SingleScreen::List;
+    int swipes = 0;
+    int cancels = 0;
+
+    class SingleCapTouch final : public petit::ITouchBackend {
+    public:
+        SingleScreen& screen;
+        int& swipes;
+        int& cancels;
+        SingleCapTouch(SingleScreen& s, int& sw, int& c) : screen(s), swipes(sw), cancels(c) {}
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override {
+            ++swipes;
+            return true;
+        }
+        bool click(int x, int y, int, int) override {
+            if (screen == SingleScreen::List && x >= 490 && x <= 660 && y >= 160 && y <= 360) {
+                screen = SingleScreen::ModalCap1;
+            } else if (screen == SingleScreen::ModalCap1) {
+                if (x < 640 && y >= 500) {
+                    ++cancels;
+                    screen = SingleScreen::List;
+                } else if (x >= 640 && y >= 500) {
+                    screen = SingleScreen::Reward;
+                }
+            } else if (screen == SingleScreen::Reward) {
+                screen = SingleScreen::List;
+            }
+            return true;
+        }
+    } touch_backend(screen, swipes, cancels);
+
+    petit::TouchGuard touch(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    SimClock clock;
+    FixedHudProbe hud_probe;
+
+    FnFrameSource frames([&]() {
+        if (screen == SingleScreen::ModalCap1) return single_cap_modal.clone();
+        if (screen == SingleScreen::Reward) return make_reward_overlay_frame();
+        petit::Image img = make_blank_720(52, 58, 62);
+        img.fill_rect_bgr({1045, 133, 110, 12}, 228, 242, 250); // 服饰家居选中
+        img.fill_rect_bgr({491, 161, 169, 199}, 223, 243, 253);
+        return img;
+    });
+
+    FnOcrProvider ocr([&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+        if (screen == SingleScreen::List) {
+            if (roi.y <= 90 && roi.h <= 90) {
+                if (roi.x < 350) return {{"格连商店", {66, 29, 109, 40}, 0.99}};
+                if (roi.x >= 950) return {{"500", {1059, 30, 61, 35}, 0.99}};
+                return {
+                    {"备忘所需", {537, 96, 94, 32}, 0.99},
+                    {"杂货小物", {712, 96, 94, 32}, 0.99},
+                    {"缤纷园艺", {880, 96, 94, 32}, 0.99},
+                    {"服饰家居", {1052, 96, 94, 32}, 0.99},
+                };
+            }
+            return {{"蓝色拼花瓷浴缸", {515, 296, 120, 28}, 0.99}};
+        }
+        if (screen == SingleScreen::ModalCap1) {
+            return {
+                {"购买物品", {592, 144, 95, 29}, 0.99},
+                {"蓝色拼花瓷浴缸", {568, 208, 138, 34}, 0.99},
+                {"购买数量：1", {709, 357, 118, 24}, 0.99},
+                {"合计：120", {592, 450, 341, 34}, 0.99},
+                {"取消", {500, 526, 60, 34}, 1.0},
+                {"购买", {758, 527, 60, 33}, 1.0},
+            };
+        }
+        return {{"获得物品", {580, 120, 120, 32}, 0.99}};
+    });
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch;
+    ctx.ocr = &ocr;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud_probe;
+
+    const auto cfg = petit::ShopBulkBuyConfig::from_json(
+        R"({"items_list":"fashion:蓝色拼花瓷浴缸","max_batch":true,"loops":1,"auto_close":false})");
+    const auto res = petit::run_shop_bulk_buy(ctx, cfg);
+    EXPECT_TRUE(res.ok);
+    EXPECT_EQ(res.total_deals, 1);
+    EXPECT_EQ(res.item_deals.at("蓝色拼花瓷浴缸"), 1);
+    EXPECT_EQ(swipes, 0);
+    EXPECT_EQ(cancels, 0);
+}
+
+PETIT_TEST(exploration_assist_craft_and_cook_no_double_click_and_dialogue_guard) {
+    const auto resolver = repo_resolver();
+    const auto img_confirm = petit::load_png_file(*resolver.resolve_image("exploration/craft_confirm_btn.png")).value;
+    const auto img_skip = petit::load_png_file(*resolver.resolve_image("exploration/cook_skip_icon.png")).value;
+    const auto img_title = petit::load_png_file(*resolver.resolve_image("exploration/craft_done_title.png")).value;
+    const auto img_cont = petit::load_png_file(*resolver.resolve_image("exploration/craft_continue_btn.png")).value;
+
+    petit::VisionBundle vb;
+    vb.load_from_resolver(resolver);
+    petit::CoordMapper mapper(1280, 720);
+
+    // 1) 同时开启 enable_cooking=true 与 enable_crafting=true：
+    //    共享 cook_skip_icon.png 帧及冷却期内必须严格仅点击右上角跳过 1 次，且 cook_actions == 0。
+    {
+        auto cfg = petit::ExplorationAssistConfig::from_json(
+            R"({"enable_rhythm":false,"enable_dialogue":false,"enable_auto_eat":false,"enable_auto_reel":false,"enable_pickup":false,"enable_auto_jump":false,"enable_tongs":false,"enable_bug_catch":false,"enable_cooking":true,"enable_crafting":true})");
+        cfg.max_ticks = 7;
+
+        int step_idx = 0;
+        FnFrameSource frames([&]() {
+            const int idx = step_idx++;
+            if (idx == 0) {
+                petit::Image f = make_blank_720();
+                blit_image(f, img_confirm, 950, 631);
+                return f;
+            }
+            if (idx == 1 || idx == 2) {
+                // 连续两帧展示同一跳过图标（第二帧位于 crafting 0.65s 冷却窗口内），验证 cooking 绝不抢点。
+                petit::Image f = make_blank_720(70, 90, 100);
+                blit_image(f, img_skip, 1222, 36);
+                return f;
+            }
+            if (idx >= 3 && idx <= 5) {
+                petit::Image f = make_blank_720();
+                blit_image(f, img_title, 142, 110);
+                blit_image(f, img_cont, 742, 605);
+                return f;
+            }
+            return make_blank_720();
+        });
+
+        RecordingTouch touch_backend;
+        petit::TouchGuard touch(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        SimClock clock;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.resolver = &resolver;
+        ctx.vision = &vb;
+
+        const auto res = petit::run_exploration_assist(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.cook_actions, 0);
+        EXPECT_TRUE(res.craft_actions >= 2);
+        int skip_clicks = 0;
+        for (const auto& ev : touch_backend.events) {
+            if (ev.op == "click" && ev.x1 >= 1180 && ev.y1 <= 85) {
+                ++skip_clicks;
+            }
+        }
+        EXPECT_EQ(skip_clicks, 1);
+    }
+
+    // 2) enable_dialogue=false 且画面弹出底部奶油对话气泡时：手工制作跳过必须安全暂停，零误点。
+    {
+        auto cfg = petit::ExplorationAssistConfig::from_json(
+            R"({"enable_rhythm":false,"enable_dialogue":false,"enable_auto_eat":false,"enable_auto_reel":false,"enable_pickup":false,"enable_auto_jump":false,"enable_tongs":false,"enable_bug_catch":false,"enable_cooking":false,"enable_crafting":true})");
+        cfg.max_ticks = 4;
+
+        const petit::Rect bubble_roi = mapper.bottom_anchored_roi("bubble_interior", 0).clamped(1280, 720);
+        int step_idx = 0;
+        FnFrameSource frames([&]() {
+            const int idx = step_idx++;
+            if (idx == 0) {
+                petit::Image f = make_blank_720();
+                blit_image(f, img_confirm, 950, 631);
+                return f;
+            }
+            petit::Image f = make_blank_720(70, 90, 100);
+            blit_image(f, img_skip, 1222, 36);
+            // 绘制实机暖奶油对话气泡 + 深色字条，触发 DialogueDetector::has_cream_bubble_body == true
+            f.fill_rect_bgr(bubble_roi, 212, 234, 236);
+            f.fill_rect_bgr({bubble_roi.x + 20, bubble_roi.y + 10, std::max(40, bubble_roi.w / 3),
+                             std::max(10, bubble_roi.h / 4)},
+                            45, 50, 55);
+            return f;
+        });
+
+        RecordingTouch touch_backend;
+        petit::TouchGuard touch(touch_backend, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        SimClock clock;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.resolver = &resolver;
+        ctx.vision = &vb;
+
+        const auto res = petit::run_exploration_assist(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.craft_actions, 0);
+        EXPECT_TRUE(touch_backend.events.empty());
+    }
 }
 
 int main() {
