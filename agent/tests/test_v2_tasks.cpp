@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "petit/cast_strategy.hpp"
+#include "petit/coastal/coastal_contour_tracker.hpp"
 #include "petit/coastal_ai.hpp"
 #include "petit/coastal_contour.hpp"
 #include "petit/coord_mapper.hpp"
@@ -4468,5 +4469,219 @@ PETIT_TEST(R17SprintDarkTapBlindWindowEarlyWarnNoRecoverAndAhead6kGateLR) {
 
         EXPECT_FALSE(saw_bypass);
         EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+// 26. R18：无深海锚点时的晴天宽海葵浅滩（含阳光泛黄海藻斑块 H∈[34,39]）延迟草地早退 + 全量真实内陆反例零误豁免（L/R 对称）。
+PETIT_TEST(R18AnemoneTidalFlatNoOceanEarlyReturnAndInlandNegativesLR) {
+    const fs::path res_dir(PETIT_REPO_RESOURCE_DIR);
+    const fs::path preset_720 = res_dir / "presets" / "default_anchors.json";
+    EXPECT_TRUE(fs::is_regular_file(preset_720));
+
+    petit::CoordMapper mapper(1280, 720);
+    EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+
+    auto eval_comp_inland = [&](const petit::ImageView& img, const petit::CoastalSceneSegment& sc,
+                                petit::OceanSide side) {
+        petit::Image steer =
+            (sc.ocean.ocean_ratio >= 0.025)
+                ? petit::coastal::CoastalContourTracker::apply_mobile_hud_mask(
+                      petit::extend_ocean_with_surf(img, sc.ocean.mask_small.view(), sc.pier_mask_small.view()).view(),
+                      &mapper)
+                : petit::coastal::CoastalContourTracker::apply_mobile_hud_mask(sc.ocean.mask_small.view(), &mapper);
+        petit::coastal::CoastalContourTracker trk(petit::coastal::PatrolTrackerConfig::tight_shore());
+        trk.reset(side);
+        const auto dec = trk.step_from_scene(sc, steer.view(), {}, &mapper);
+        return petit::should_trigger_completely_inland_uturn(
+            dec.ocean_lost_reason == petit::coastal::CoastalOceanLostReason::InlandNoWater,
+            sc.raw_deep_ocean_ratio, sc.ocean.ocean_ratio, dec.coast.horizon_ocean_ratio,
+            sc.beach_sand_ratio, sc.inland_grass_ratio, sc.inland_snow_ratio,
+            sc.on_tidal_flat, sc.tidal_ratio);
+    };
+
+    // (1) 合成正例（无深海蓝，仅贴边大片绿松石浅水 + 冷翡翠藻带 + 阳光亮翠绿/泛黄高光海葵浅滩，L/R 镜像对称）
+    {
+        petit::Image flat_l(1280, 720, petit::PixelFormat::BGR24, 0);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = flat_l.row(y);
+            for (int x = 0; x < 1280; ++x) {
+                std::uint8_t b = 74, g = 172, r = 84; // 阳光海藻浅滩主体（H≈55）
+                if (x < 220) {
+                    b = 165; g = 186; r = 46;         // 贴边绿松石浅水带（~17%，无深海蓝）
+                } else if (x < 390) {
+                    b = 112; g = 178; r = 62;         // 冷翡翠过渡带（~13%）
+                }
+                row[x * 3 + 0] = b;
+                row[x * 3 + 1] = g;
+                row[x * 3 + 2] = r;
+            }
+        }
+        // 点缀阳光泛黄高光斑块（H≈37..39，BGR=(125,193,172)）与粉橙海葵，模拟实机 t0653s
+        for (int gy = 140; gy <= 620; gy += 80) {
+            for (int gx = 440; gx <= 1160; gx += 110) {
+                flat_l.fill_rect_bgr({gx, gy, 24, 20}, 125, 193, 172);
+                flat_l.fill_rect_bgr({gx + 40, gy + 24, 16, 16}, 58, 134, 218);
+            }
+        }
+        const petit::Image flat_r = r17_flip_h(flat_l.view());
+
+        for (const bool mir : {false, true}) {
+            const petit::Image& img = mir ? flat_r : flat_l;
+            const petit::OceanSide side = mir ? petit::OceanSide::Right : petit::OceanSide::Left;
+            const auto sc = petit::segment_coastal_scene(img.view(), nullptr, &mapper, false);
+            EXPECT_TRUE(sc.raw_deep_ocean_ratio < 0.01);
+            EXPECT_TRUE(sc.on_tidal_flat);
+            EXPECT_TRUE(sc.tidal_ratio >= 0.30);
+            EXPECT_TRUE(sc.inland_grass_ratio < 0.05);
+            EXPECT_FALSE(eval_comp_inland(img.view(), sc, side));
+        }
+    }
+
+    // (2) 合成反例 A：纯白天内陆草坪 + 小块非贴边青绿房屋屋顶（<8% 且无冷翠过渡），L/R 均 0 误豁免
+    {
+        petit::Image lawn_l(1280, 720, petit::PixelFormat::BGR24, 0);
+        lawn_l.fill_bgr(46, 154, 62);
+        lawn_l.fill_rect_bgr({460, 180, 180, 130}, 162, 184, 52); // 房屋青绿屋顶（居中不贴边）
+        lawn_l.fill_rect_bgr({10, 260, 90, 120}, 162, 184, 52);   // 贴边极小青色装饰（<2%）
+        const petit::Image lawn_r = r17_flip_h(lawn_l.view());
+
+        for (const bool mir : {false, true}) {
+            const petit::Image& img = mir ? lawn_r : lawn_l;
+            const petit::OceanSide side = mir ? petit::OceanSide::Right : petit::OceanSide::Left;
+            const auto sc = petit::segment_coastal_scene(img.view(), nullptr, &mapper, false);
+            EXPECT_FALSE(sc.on_tidal_flat);
+            EXPECT_TRUE(sc.tidal_ratio < 0.01);
+            EXPECT_TRUE(sc.inland_grass_ratio >= 0.45);
+            EXPECT_TRUE(eval_comp_inland(img.view(), sc, side));
+        }
+    }
+
+    // (3) 合成反例 B：无深海贴边青色条带 + 宽暖干沙滩隔离带 + 背后大片白天内陆草坪，暖干沙彻底阻断泛洪（含 6 步高光补齐）
+    {
+        petit::Image sand_sep_l(1280, 720, petit::PixelFormat::BGR24, 0);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = sand_sep_l.row(y);
+            for (int x = 0; x < 1280; ++x) {
+                std::uint8_t b = 46, g = 154, r = 62; // 干沙背后的真内陆草坪
+                if (x < 180) {
+                    b = 165; g = 186; r = 46;         // 贴边青蓝浅水
+                } else if (x < 360) {
+                    b = 148; g = 188; r = 216;        // 宽暖干沙滩隔离带
+                }
+                row[x * 3 + 0] = b;
+                row[x * 3 + 1] = g;
+                row[x * 3 + 2] = r;
+            }
+        }
+        const petit::Image sand_sep_r = r17_flip_h(sand_sep_l.view());
+
+        for (const bool mir : {false, true}) {
+            const petit::Image& img = mir ? sand_sep_r : sand_sep_l;
+            const auto sc = petit::segment_coastal_scene(img.view(), nullptr, &mapper, false);
+            EXPECT_FALSE(sc.on_tidal_flat);
+            EXPECT_TRUE(sc.tidal_ratio < 0.01);
+            EXPECT_TRUE(sc.inland_grass_ratio >= 0.45);
+        }
+    }
+
+    // (4) 合成反例 C：无深海夜间青绿星草内陆，前置星草守卫严格拦截（L/R 对称）
+    {
+        petit::Image star_l(1280, 720, petit::PixelFormat::BGR24, 0);
+        star_l.fill_bgr(94, 92, 48); // 实测夜间青绿星草底色（H≈94, B=94, G=92, R=48）
+        const int star_xs[] = {240, 420, 560, 720, 860, 1040};
+        const int star_ys[] = {210, 320, 440, 530};
+        for (int sy : star_ys) {
+            for (int sx : star_xs) {
+                star_l.fill_rect_bgr({sx - 18, sy - 14, 36, 28}, 42, 188, 225);
+            }
+        }
+        const petit::Image star_r = r17_flip_h(star_l.view());
+
+        for (const bool mir : {false, true}) {
+            const petit::Image& img = mir ? star_r : star_l;
+            const petit::OceanSide side = mir ? petit::OceanSide::Right : petit::OceanSide::Left;
+            const auto sc = petit::segment_coastal_scene(img.view(), nullptr, &mapper, false);
+            EXPECT_FALSE(sc.on_tidal_flat);
+            EXPECT_TRUE(sc.tidal_ratio < 0.01);
+            EXPECT_TRUE(sc.inland_grass_ratio >= 0.30);
+            EXPECT_TRUE(eval_comp_inland(img.view(), sc, side));
+        }
+    }
+
+    // (5) 真实 coastal_seg.onnx 离线回放：R17 t0653s/t0270s 正例 + 全部历史内陆反例（L/R 原+镜双侧校验）
+    const fs::path seg_model = res_dir / "model" / "coastal" / "coastal_seg.onnx";
+    const fs::path art_root = res_dir.parent_path().parent_path() / "artifacts" / "Next-Live-20261213";
+    const fs::path r17_t0653 = art_root / "stage-g-720p-r17" / "frames" / "stage-g-720p-r17_t0653s_masked.png";
+    if (!fs::is_regular_file(seg_model) || !petit::OrtRuntime::instance().available() ||
+        !fs::is_regular_file(r17_t0653)) {
+        return;
+    }
+
+    petit::CoastalAiBundle ai;
+    std::string err;
+    EXPECT_TRUE(ai.segmenter.load(seg_model, 2, &err));
+    EXPECT_TRUE(ai.segmenter.ready());
+
+    auto load_720 = [](const fs::path& p, bool mir) {
+        auto loaded = petit::load_png_file(p);
+        EXPECT_TRUE(loaded.ok() && !loaded.value.empty());
+        petit::Image f720 =
+            (loaded.value.width() == 1280 && loaded.value.height() == 720)
+                ? std::move(loaded.value)
+                : petit::resize(loaded.value.view(), 1280, 720, petit::InterpMode::Area);
+        return mir ? r17_flip_h(f720.view()) : std::move(f720);
+    };
+
+    // 5a) 真实正例：R17 t0653s（及 t0270s）原图 + 镜像
+    const std::vector<std::pair<fs::path, petit::OceanSide>> real_pos = {
+        {r17_t0653, petit::OceanSide::Left},
+        {art_root / "stage-g-720p-r17" / "frames" / "stage-g-720p-r17_t0270s_masked.png", petit::OceanSide::Right},
+    };
+    for (const auto& [path, base_side] : real_pos) {
+        if (!fs::is_regular_file(path)) continue;
+        for (const bool mir : {false, true}) {
+            const petit::Image img = load_720(path, mir);
+            const petit::OceanSide side =
+                mir ? (base_side == petit::OceanSide::Left ? petit::OceanSide::Right : petit::OceanSide::Left)
+                    : base_side;
+            const auto sc = petit::segment_coastal_scene(img.view(), &ai.segmenter, &mapper, true);
+            EXPECT_TRUE(sc.used_coastal_seg_onnx);
+            EXPECT_TRUE(sc.on_tidal_flat);
+            EXPECT_TRUE(sc.tidal_ratio >= 0.30);
+            EXPECT_TRUE(sc.inland_grass_ratio < 0.05);
+            EXPECT_FALSE(eval_comp_inland(img.view(), sc, side));
+        }
+    }
+
+    // 5b) 真实反例：全部历史内陆草坪/夜间星草/村庄/广场（原图 + 镜像）零误豁免
+    struct RealNegCase {
+        fs::path path;
+        double min_grass;
+        bool expect_comp_inland;
+    };
+    const std::vector<RealNegCase> real_negs = {
+        {art_root / "stage-g-1080p-r1" / "frames" / "stage-g-1080p-r1_t0193s_masked.png", 0.18, true},
+        {art_root / "stage-g-1080p-r1" / "frames" / "stage-g-1080p-r1_t0206s_masked.png", 0.50, true},
+        {art_root / "stage-g-1080p-r1" / "frames" / "stage-g-1080p-r1_t0245s_masked.png", 0.60, true},
+        {art_root / "stage-g-1080p-r1" / "frames" / "stage-g-1080p-r1_t0384s_masked.png", 0.40, true},
+        {art_root / "stage-g-1080p-r2" / "03a-prerestart-first-frame-masked.png", 0.15, true},
+        {art_root / "stage-g-720p" / "frames" / "stage-g-720p_t0288s_masked.png", 0.65, false},
+        {art_root / "stage-g-720p" / "frames" / "stage-g-720p_t0342s_masked.png", 0.60, true},
+        {art_root / "stage-g-720p-r16" / "03a-prerestart-first-frame-masked.png", 0.50, true},
+    };
+    for (const auto& nc : real_negs) {
+        if (!fs::is_regular_file(nc.path)) continue;
+        for (const bool mir : {false, true}) {
+            const petit::Image img = load_720(nc.path, mir);
+            const petit::OceanSide side = mir ? petit::OceanSide::Right : petit::OceanSide::Left;
+            const auto sc = petit::segment_coastal_scene(img.view(), &ai.segmenter, &mapper, true);
+            EXPECT_TRUE(sc.used_coastal_seg_onnx);
+            EXPECT_FALSE(sc.on_tidal_flat);
+            EXPECT_TRUE(sc.tidal_ratio < 0.01);
+            EXPECT_TRUE(sc.inland_grass_ratio >= nc.min_grass);
+            if (nc.expect_comp_inland) {
+                EXPECT_TRUE(eval_comp_inland(img.view(), sc, side));
+            }
+        }
     }
 }

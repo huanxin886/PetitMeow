@@ -1074,7 +1074,7 @@ void detect_connected_tidal_flat(const ImageView& small,
                                 out.pier_mask_small.height() == kWorkH);
     const int ocean_px = has_ocean_mask ? count_nonzero(out.ocean.mask_small.view()) : 0;
     const bool has_ocean_already = (ocean_px >= area_from_720(6000));
-    if ((!has_ocean_already && grass_r >= 0.24) || cool_snow_r >= 0.35) {
+    if (cool_snow_r >= 0.35) {
         return;
     }
     if (out.raw_deep_ocean_ratio < 0.015 &&
@@ -1084,6 +1084,7 @@ void detect_connected_tidal_flat(const ImageView& small,
                                    out.raw_deep_ocean_ratio)) {
         return;
     }
+    const bool high_grass_without_ocean = (!has_ocean_already && grass_r >= 0.24);
 
     // ONNX 只读路径使用严格左右对称的观测掩膜（仅屏蔽顶部 12% 顶栏），避免左侧非对称 HUD 挖空割裂左海与绿松石浅滩的连通性；
     // 真实 UI 图标本身呈白/灰/暖棕色，不会落入冷绿松石浅水色域。
@@ -1173,6 +1174,12 @@ void detect_connected_tidal_flat(const ImageView& small,
     }
 
     const double turq_ratio = static_cast<double>(turq_px) / static_cast<double>(obs_total_valid);
+    // 无深海锚点且绿色占比高 (>=24%) 时（如晴天宽海葵浅滩深海暂滑出画外），必须确认存在贴屏边大片强青蓝浅水种子
+    // (>=10k 且占比 >=8%) 才允许进入阶段 2 冷翠过渡带泛洪；纯内陆草坪/村庄在此早退，零误豁免。
+    if (high_grass_without_ocean && turq_ratio < 0.08) {
+        return;
+    }
+    int main_grown_flat_px = 0;
     int grown_flat_px = 0;
 
     // 阶段 2：当存在与海面连通的宽绿松石浅水带 (>=8%) 且存在冷翡翠藻类过渡带 (>=3.2%，或超宽浅水带 >=16% 且 >=2.5%) 时，
@@ -1261,11 +1268,84 @@ void detect_connected_tidal_flat(const ImageView& small,
                 for (int x = 0; x < kWorkW; ++x) {
                     if (visited[static_cast<std::size_t>(y * kWorkW + x)] != 0 && trow[x] == 0) {
                         trow[x] = 255;
-                        ++grown_flat_px;
+                        ++main_grown_flat_px;
+                    }
+                }
+            }
+            grown_flat_px = main_grown_flat_px;
+
+            // 阳光直射下的海藻浅滩常夹杂少量泛黄高光斑块（H∈[34,39]，刚好落在 is_seaweed_flat 下限 H=40 与
+            // is_grass 下限 H=34 之间）。仅当主测地泛洪已确认连通海藻浅滩（main_grown_flat_px >= 6000px@720p）后，
+            // 从已泛洪浅滩边界做严格有界（<=6 步）的 8-连通补齐吸收，消除浅滩内残余斑块导致的虚高
+            // inland_grass_ratio；同时保留 g>=r+8 && g>=b+10 暖干沙硬断路与步数封顶，杜绝跨沙蔓延至内陆草坪。
+            if (main_grown_flat_px >= area_from_720(6000)) {
+                constexpr int kMaxSunlitHaloSteps = 6;
+                std::vector<int> halo_dist(static_cast<std::size_t>(kWorkW * kWorkH), -1);
+                std::vector<int> halo_q;
+                halo_q.reserve(static_cast<std::size_t>(kWorkW * kWorkH / 8));
+                for (int y = 0; y < kWorkH; ++y) {
+                    const std::uint8_t* trow = tidal_clean.row(y);
+                    for (int x = 0; x < kWorkW; ++x) {
+                        if (trow[x] != 0) {
+                            const int idx = y * kWorkW + x;
+                            halo_dist[static_cast<std::size_t>(idx)] = 0;
+                            halo_q.push_back(idx);
+                        }
+                    }
+                }
+                for (std::size_t head = 0; head < halo_q.size(); ++head) {
+                    const int idx = halo_q[head];
+                    const int d = halo_dist[static_cast<std::size_t>(idx)];
+                    if (d >= kMaxSunlitHaloSteps) continue;
+                    const int cx = idx % kWorkW;
+                    const int cy = idx / kWorkW;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        const int ny = cy + dy;
+                        if (ny < 0 || ny >= kWorkH) continue;
+                        const std::uint8_t* vr = obs_valid.row(ny);
+                        const std::uint8_t* br = small.row(ny);
+                        const std::uint8_t* hr = hsv.row(ny);
+                        const std::uint8_t* orow = has_ocean_mask ? out.ocean.mask_small.row(ny) : nullptr;
+                        const std::uint8_t* prow = has_pier_mask ? out.pier_mask_small.row(ny) : nullptr;
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if (dx == 0 && dy == 0) continue;
+                            const int nx = cx + dx;
+                            if (nx < 0 || nx >= kWorkW) continue;
+                            const int nidx = ny * kWorkW + nx;
+                            if (halo_dist[static_cast<std::size_t>(nidx)] >= 0) continue;
+                            if (vr[nx] == 0) continue;
+                            if (orow != nullptr && orow[nx] != 0) continue;
+                            if (prow != nullptr && prow[nx] != 0) continue;
+                            const int nb = br[nx * 3 + 0];
+                            const int ng = br[nx * 3 + 1];
+                            const int nr = br[nx * 3 + 2];
+                            const int nh = hr[nx * 3 + 0];
+                            const int ns = hr[nx * 3 + 1];
+                            const int nv = hr[nx * 3 + 2];
+                            const bool is_sunlit_seaweed =
+                                (nh >= 34 && nh <= 72 && ns >= 55 && nv >= 68 &&
+                                 ng >= nr + 8 && ng >= nb + 10);
+                            if (!is_sunlit_seaweed) continue;
+                            halo_dist[static_cast<std::size_t>(nidx)] = d + 1;
+                            halo_q.push_back(nidx);
+                        }
+                    }
+                }
+                for (int y = 0; y < kWorkH; ++y) {
+                    std::uint8_t* trow = tidal_clean.row(y);
+                    for (int x = 0; x < kWorkW; ++x) {
+                        if (halo_dist[static_cast<std::size_t>(y * kWorkW + x)] > 0 && trow[x] == 0) {
+                            trow[x] = 255;
+                            ++grown_flat_px;
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (high_grass_without_ocean && main_grown_flat_px < area_from_720(6000)) {
+        return;
     }
 
     // ONNX 只读路径下从最终浅滩掩膜中扣除已属模型海面的像素，避免 ocean_ratio 与 tidal_ratio 重叠双计。
