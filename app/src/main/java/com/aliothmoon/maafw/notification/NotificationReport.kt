@@ -126,7 +126,24 @@ data class ReportLabels(
     val colonSeparator: String = ": ",
     val footerBrand: String = "MaaFwApp",
     val attachmentHint: String = "Completion screenshot attached below",
+    private val localizedRenderer: ((UiText) -> String)? = null,
 ) {
+    fun formatMore(count: Int): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.notification_report_label_more_fmt, count),
+    ) ?: NotificationReport.safeFormatCount(labelMoreFormat, count)
+
+    fun formatUnpriced(count: Int): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.notification_report_label_unpriced_fmt, count),
+    ) ?: NotificationReport.safeFormatCount(labelUnpricedFormat, count)
+
+    fun formatRadiantKept(count: Int): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.notification_report_label_radiant_kept_fmt, count),
+    ) ?: NotificationReport.safeFormatCount(labelRadiantKeptFormat, count)
+
+    fun formatQmsgHeader(text: String): String = localizedRenderer?.invoke(
+        uiTextOf(R.string.notification_report_qmsg_header_fmt, text),
+    ) ?: NotificationReport.safeFormatString(qmsgHeaderFormat, text)
+
     companion object {
         fun resolve(renderText: (UiText) -> String): ReportLabels = ReportLabels(
             sectionOverview = renderText(uiTextOf(R.string.notification_report_section_overview)),
@@ -175,15 +192,12 @@ data class ReportLabels(
             labelTimeouts = renderText(uiTextOf(R.string.notification_report_label_timeouts)),
             labelEats = renderText(uiTextOf(R.string.notification_report_label_eats)),
             labelCatchRate = renderText(uiTextOf(R.string.notification_report_label_catch_rate)),
-            labelMoreFormat = renderText(uiTextOf(R.string.notification_report_label_more_fmt)),
-            labelUnpricedFormat = renderText(uiTextOf(R.string.notification_report_label_unpriced_fmt)),
-            labelRadiantKeptFormat = renderText(uiTextOf(R.string.notification_report_label_radiant_kept_fmt)),
             defaultProfitDisclaimer = renderText(uiTextOf(R.string.notification_report_profit_disclaimer)),
-            qmsgHeaderFormat = renderText(uiTextOf(R.string.notification_report_qmsg_header_fmt)),
             listSeparator = renderText(uiTextOf(R.string.common_list_separator)),
             colonSeparator = renderText(uiTextOf(R.string.notification_report_colon_sep)),
             footerBrand = "MaaFwApp",
             attachmentHint = renderText(uiTextOf(R.string.notification_report_attachment_hint)),
+            localizedRenderer = renderText,
         )
 
         fun statusLabel(status: NotificationReportStatus, renderText: (UiText) -> String): String = when (status) {
@@ -273,7 +287,7 @@ data class NotificationReport(
                         appendLine()
                     }
                     if (ts.items.size > MAX_PLAIN_TASK_ITEMS) {
-                        append("  ").append(safeFormatCount(labels.labelMoreFormat, ts.items.size - MAX_PLAIN_TASK_ITEMS)).appendLine()
+                        append("  ").append(labels.formatMore(ts.items.size - MAX_PLAIN_TASK_ITEMS)).appendLine()
                     }
                 }
             }
@@ -470,7 +484,7 @@ data class NotificationReport(
                 val rareText = buildString {
                     append(shown.joinToString(labels.listSeparator))
                     if (overflow > 0) {
-                        append(' ').append(safeFormatCount(labels.labelMoreFormat, overflow))
+                        append(' ').append(labels.formatMore(overflow))
                     }
                 }
                 add("${labels.fieldFishingRareList}${labels.colonSeparator}$rareText")
@@ -487,8 +501,8 @@ data class NotificationReport(
                 }
                 add("${labels.sectionProfit}${labels.colonSeparator}${profitParts.joinToString(" / ")}")
                 val noteParts = buildList {
-                    if (profit.unpricedCount > 0) add(safeFormatCount(labels.labelUnpricedFormat, profit.unpricedCount))
-                    if (profit.excludedRadiantCount > 0) add(safeFormatCount(labels.labelRadiantKeptFormat, profit.excludedRadiantCount))
+                    if (profit.unpricedCount > 0) add(labels.formatUnpriced(profit.unpricedCount))
+                    if (profit.excludedRadiantCount > 0) add(labels.formatRadiantKept(profit.excludedRadiantCount))
                     val disclaimer = profit.disclaimer?.takeIf(String::isNotBlank) ?: labels.defaultProfitDisclaimer
                     add(NotificationTextSanitizer.sanitizeInline(disclaimer, 140))
                 }
@@ -511,6 +525,9 @@ data class NotificationReport(
 
         internal fun safeFormatCount(pattern: String, count: Int): String =
             runCatching { String.format(Locale.US, pattern, count) }.getOrElse { "$pattern $count" }
+
+        internal fun safeFormatString(pattern: String, arg: String): String =
+            runCatching { String.format(Locale.US, pattern, arg) }.getOrElse { "[$arg]" }
     }
 }
 

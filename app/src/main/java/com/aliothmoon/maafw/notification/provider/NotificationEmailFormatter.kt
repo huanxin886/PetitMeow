@@ -104,7 +104,7 @@ object NotificationEmailFormatter {
                         )
                     }
                     if (ts.items.size > MAX_EMAIL_TASK_ITEMS) {
-                        val more = e(NotificationReport.safeFormatCount(labels.labelMoreFormat, ts.items.size - MAX_EMAIL_TASK_ITEMS))
+                        val more = e(labels.formatMore(ts.items.size - MAX_EMAIL_TASK_ITEMS))
                         append("""<tr><td colspan="2" style="padding:6px 0;color:#6b7280;font-size:12px;">$more</td></tr>""")
                     }
                     append("</table>")

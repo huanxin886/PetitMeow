@@ -121,7 +121,7 @@ object NotificationChannelFormatters {
                         add("$mark $name$detail")
                     }
                     if (ts.items.size > MAX_TASK_ITEMS) {
-                        add("<i>${e(NotificationReport.safeFormatCount(labels.labelMoreFormat, ts.items.size - MAX_TASK_ITEMS))}</i>")
+                        add("<i>${e(labels.formatMore(ts.items.size - MAX_TASK_ITEMS))}</i>")
                     }
                 }
             }
@@ -340,7 +340,7 @@ object NotificationChannelFormatters {
             "${labels.footerBrand} \u00B7 ${buildConciseTitle(report, includePrefix = false)}",
             90,
         )
-        val header = safeFormatString(labels.qmsgHeaderFormat, headerInner)
+        val header = labels.formatQmsgHeader(headerInner)
 
         val sections = mutableListOf<String>()
         val topLines = buildList {
@@ -361,7 +361,7 @@ object NotificationChannelFormatters {
 
         report.tasks?.let { ts ->
             val taskLines = buildList {
-                add(safeFormatString(labels.qmsgHeaderFormat, labels.sectionTasks))
+                add(labels.formatQmsgHeader(labels.sectionTasks))
                 add("\u2022 ${NotificationReport.formatTaskCountLine(ts, labels)}")
                 if (!report.compact) {
                     ts.items.take(8).forEach { item ->
@@ -372,7 +372,7 @@ object NotificationChannelFormatters {
                         add("  $mark ${NotificationTextSanitizer.sanitizeInline(item.name, 60)}$detail")
                     }
                     if (ts.items.size > 8) {
-                        add("  ${NotificationReport.safeFormatCount(labels.labelMoreFormat, ts.items.size - 8)}")
+                        add("  ${labels.formatMore(ts.items.size - 8)}")
                     }
                 }
             }
@@ -381,7 +381,7 @@ object NotificationChannelFormatters {
 
         report.fishingSummary?.let { fish ->
             val fishLines = buildList {
-                add(safeFormatString(labels.qmsgHeaderFormat, labels.sectionFishing))
+                add(labels.formatQmsgHeader(labels.sectionFishing))
                 NotificationReport.formatFishingLines(fish, labels, report.compact)
                     .forEach { add("\u2022 $it") }
             }
@@ -395,7 +395,7 @@ object NotificationChannelFormatters {
         var message = joinBlocksWithinCharBudget(sections, QMSG_MAX_MSG_LENGTH)
         val logs = effectiveLogTail(report)
         if (logs.isNotEmpty()) {
-            val logHeader = "\n\n${safeFormatString(labels.qmsgHeaderFormat, labels.sectionLogs)}\n"
+            val logHeader = "\n\n${labels.formatQmsgHeader(labels.sectionLogs)}\n"
             val remaining = QMSG_MAX_MSG_LENGTH - message.length - logHeader.length
             if (remaining > TRUNCATED_LINE.length + 16) {
                 val fitted = fitLogTailLines(
@@ -511,7 +511,7 @@ object NotificationChannelFormatters {
                         add("- $mark ${escape(NotificationTextSanitizer.sanitizeInline(item.name, 80))}$detail")
                     }
                     if (ts.items.size > MAX_TASK_ITEMS) {
-                        add("- ${escape(NotificationReport.safeFormatCount(labels.labelMoreFormat, ts.items.size - MAX_TASK_ITEMS))}")
+                        add("- ${escape(labels.formatMore(ts.items.size - MAX_TASK_ITEMS))}")
                     }
                 }
             }
@@ -628,7 +628,4 @@ object NotificationChannelFormatters {
         }
         append(NotificationTextSanitizer.sanitizeInline(report.title, 80))
     }
-
-    private fun safeFormatString(pattern: String, arg: String): String =
-        runCatching { String.format(Locale.US, pattern, arg) }.getOrElse { "[$arg]" }
 }

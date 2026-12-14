@@ -118,7 +118,7 @@ object NotificationCardFormatters {
                         }
                     }
                     if (ts.items.size > MAX_TASK_ITEMS) {
-                        append('\n').append(e(NotificationReport.safeFormatCount(labels.labelMoreFormat, ts.items.size - MAX_TASK_ITEMS)))
+                        append('\n').append(e(labels.formatMore(ts.items.size - MAX_TASK_ITEMS)))
                     }
                 }
             }
@@ -256,7 +256,7 @@ object NotificationCardFormatters {
                         add("$mark ${e(NotificationTextSanitizer.sanitizeInline(item.name, 70))}$detail")
                     }
                     if (ts.items.size > MAX_TASK_ITEMS) {
-                        add(e(NotificationReport.safeFormatCount(labels.labelMoreFormat, ts.items.size - MAX_TASK_ITEMS)))
+                        add(e(labels.formatMore(ts.items.size - MAX_TASK_ITEMS)))
                     }
                 }
             }
