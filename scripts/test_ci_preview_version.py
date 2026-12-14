@@ -150,6 +150,8 @@ class CiPreviewVersionTest(unittest.TestCase):
 
     def test_is_build_relevant_path_filters_ci_and_docs(self) -> None:
         self.assertTrue(mod.is_build_relevant_path("app/src/main/java/Foo.kt"))
+        self.assertTrue(mod.is_build_relevant_path("core/src/main/kotlin/Foo.kt"))
+        self.assertTrue(mod.is_build_relevant_path("core\\src\\main\\kotlin\\Bar.kt"))
         self.assertTrue(mod.is_build_relevant_path("agent\\src\\nav\\route_planner.cpp"))
         self.assertTrue(mod.is_build_relevant_path("./resource/manifest.json"))
         self.assertTrue(mod.is_build_relevant_path("gradle.properties"))
@@ -282,6 +284,58 @@ class CiPreviewVersionTest(unittest.TestCase):
             self.assertEqual(kv4["has_build_changes"], "true")
             self.assertEqual(kv4["should_build"], "true")
             self.assertEqual(kv4["preview_tag"], f"v0.3.1-preview.20261208.{mod.VERSION_CODE_OFFSET + 3}")
+
+    def test_main_triggers_build_on_core_only_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git_repo(root)
+            sha1 = _git_commit(root, "resource/manifest.json", '{"version": "0.3.0"}\n', "chore(release): prepare v0.3.0")
+            subprocess.run(["git", "tag", "v0.3.0", sha1], cwd=str(root), check=True, capture_output=True)
+
+            releases_file = root / "releases.json"
+            releases_file.write_text(
+                json.dumps(
+                    [
+                        {
+                            "tag_name": "v0.3.0",
+                            "draft": False,
+                            "prerelease": False,
+                            "published_at": "2026-12-08T04:00:00Z",
+                            "body": f"<!-- petitmeow-commit: {sha1} -->",
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            _git_commit(
+                root,
+                "core/src/main/kotlin/io/github/huanxin886/petitmeow/core/Sample.kt",
+                "object Sample\n",
+                "fix(core): sample change",
+            )
+            out = root / "out_core.txt"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).resolve().parent / "ci_preview_version.py"),
+                    "--repo",
+                    str(root),
+                    "--releases-json",
+                    str(releases_file),
+                    "--date",
+                    "20261208",
+                    "--github-output",
+                    str(out),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            kv = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines() if "=" in line)
+            self.assertEqual(kv["has_changes"], "true")
+            self.assertEqual(kv["has_build_changes"], "true")
+            self.assertEqual(kv["should_build"], "true")
 
 
 if __name__ == "__main__":

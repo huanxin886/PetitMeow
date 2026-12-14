@@ -39,6 +39,7 @@ VERSION_CODE_OFFSET = 560
 # 仅修改 `.github/`、`docs/`、README、CI 辅助脚本或基准脚本时，不需要重编 APK 或发布新预览版。
 BUILD_RELEVANT_PREFIXES = (
     "app/",
+    "core/",
     "agent/",
     "modules/",
     "resource/",
