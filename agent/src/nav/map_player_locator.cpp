@@ -1257,7 +1257,9 @@ std::optional<MapPlayerDetection> select_primary_detection(
         std::size_t best_idx = 0;
         double best_sim = -1.0;
         double best_sc = -1.0;
+        bool any_named_candidate = false;
         for (std::size_t i = 0; i < detections.size(); ++i) {
+            if (!detections[i].name_text.empty()) any_named_candidate = true;
             const double sim = pl_detail::fuzzy_name_sim(detections[i].name_text, clean_target);
             const double sc = detections[i].confidence +
                               (detections[i].state == MapPlayerLocateState::InView ? 0.08 : 0.0);
@@ -1268,8 +1270,20 @@ std::optional<MapPlayerDetection> select_primary_detection(
             }
         }
         if (best_sim >= 0.45) {
-            return detections[best_idx];
+            MapPlayerDetection chosen = detections[best_idx];
+            chosen.identity_confirmed = true;
+            return chosen;
         }
+        // 防雷分流：
+        // - 显式异名冲突（检出他人名牌）或多候选无法确证身份 -> 强制拒识，绝不锁他人；
+        // - 单候选且无异名冲突（单人岛偶发名牌遮挡/OCR 漏识或 global_orange_fallback）->
+        //   允许降级返回用于引导，但标记 identity_confirmed=false，禁止写入持久化 calibration.json。
+        if (any_named_candidate || detections.size() >= 2u) {
+            return std::nullopt;
+        }
+        MapPlayerDetection fallback = detections.front();
+        fallback.identity_confirmed = false;
+        return fallback;
     }
 
     auto rank_det = [](const MapPlayerDetection& d) {

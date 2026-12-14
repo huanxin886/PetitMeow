@@ -449,6 +449,10 @@ bool NavSession::maybe_reprobe(TaskContext& ctx, bool stalled, bool target_missi
     double metric_speed_ratio = 1.0;
 
     if (hit.has_value()) {
+        // 已配置本机昵称但本次为单人 OCR 漏识降级定位（identity_confirmed=false）时，
+        // 允许当轮引导，但禁止写入 calibration.json 持久化速度/拉镜标定，防止误污染长期参数。
+        const bool identity_ok_for_calib =
+            calib_.self_player_name.empty() || hit->identity_confirmed;
         hit->matched_name.clear();
         const Vec2d real_t = meta_.px_to_tile(hit->foot_px.x, hit->foot_px.y);
         const bool had_stall = reprobe_had_stall_ || stalled || stall_.is_stalled();
@@ -461,7 +465,7 @@ bool NavSession::maybe_reprobe(TaskContext& ctx, bool stalled, bool target_missi
         const bool eff_new_yaw_known =
             pose_.last_yaw_inferred() || (!pose_.last_yaw_locked() && hit->yaw_known && pose_.pose().yaw_known);
 
-        if (reprobe_has_anchor_) {
+        if (reprobe_has_anchor_ && identity_ok_for_calib) {
             const double dist_actual = std::hypot(real_t.x - reprobe_anchor_x_, real_t.y - reprobe_anchor_y_);
             metric_actual_dist = dist_actual;
             const double pred_dist = reprobe_pred_dist_tiles_;

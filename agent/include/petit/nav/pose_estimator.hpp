@@ -59,6 +59,7 @@ struct PlayerArrowHit {
     std::string matched_name;
     PlayerLocateTier tier = PlayerLocateTier::Arrow;
     bool yaw_known = true;
+    bool identity_confirmed = false;
 };
 
 // 全画幅自适应玩家定位统一返回结果（含三级在屏候选与四向离屏小箭头）。
@@ -69,6 +70,7 @@ struct AdaptivePlayerLocateResult {
     PlayerArrowHit player{};
     std::vector<PlayerArrowHit> candidates;
     std::vector<OffscreenArrowHit> offscreen_hits;
+    std::optional<std::size_t> identity_match_index;
 };
 
 // 好友岛多人场景：对箭头上方白字描边名字 ROI 执行 OCR 的可选回调。

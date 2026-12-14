@@ -77,6 +77,7 @@ struct MapPlayerDetection {
     std::string source = "nameplate_anchor";
     bool is_near_viewport_edge = false;
     bool has_character_cube = false;
+    bool identity_confirmed = false;
 };
 
 struct MapPlayerLocateFrameResult {

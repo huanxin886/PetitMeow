@@ -1377,6 +1377,7 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
             ph.bbox_px = det.orange_arrow.has_value() ? det.orange_arrow->bbox : det.nameplate_bbox.value_or(Rect{});
             ph.matched_name = det.name_text;
             ph.tier = PlayerLocateTier::Arrow;
+            ph.identity_confirmed = det.identity_confirmed;
             if (auto proj = project_map_hit_to_pano_px(closed.frame.view(), ph, pano_bgr, meta, pred_pano_px);
                 proj.has_value()) {
                 return proj;
@@ -1474,6 +1475,20 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
         return project_map_hit_to_pano_px(fr.view(), res.player, pano_bgr, meta, pred_pano_px);
     };
 
+    // 选取离屏跟随方向：优先使用经昵称确认的 identity_match_index，防止多玩家离屏时顺他人高置信首项滑偏。
+    auto pick_offscreen_dir = [&](const AdaptivePlayerLocateResult& r) -> std::optional<Vec2d> {
+        if (!r.offscreen || r.offscreen_hits.empty()) return std::nullopt;
+        if (r.identity_match_index.has_value() && *r.identity_match_index < r.offscreen_hits.size()) {
+            return r.offscreen_hits[*r.identity_match_index].dir_xy;
+        }
+        if (!calib.self_player_name.empty()) {
+            if (r.offscreen_hits.size() != 1u || !r.offscreen_hits.front().matched_name.empty()) {
+                return std::nullopt;
+            }
+        }
+        return r.offscreen_hits.front().dir_xy;
+    };
+
     // 顺着名字旁边的白色离屏小箭头持续滑向名字（最大放大 '+' 下跨度更大，步数提升至 14 步），直到名字进入屏幕内部露出小方块。
     auto follow_offscreen = [&](Vec2d init_dir) -> std::optional<PlayerArrowHit> {
         Vec2d cur_dir = init_dir;
@@ -1497,9 +1512,10 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
                     return hit;
                 }
             }
-            if (!res.offscreen || res.offscreen_hits.empty()) break;
+            const auto next_dir = pick_offscreen_dir(res);
+            if (!next_dir.has_value()) break;
             prev_dir = cur_dir;
-            cur_dir = res.offscreen_hits.front().dir_xy;
+            cur_dir = *next_dir;
         }
         for (auto it = executed.rbegin(); it != executed.rend() && !timed_out(); ++it) {
             drag_map_controlled(it->to.x, it->to.y, it->from.x, it->from.y, 260);
@@ -1521,8 +1537,8 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
                     return hit;
                 }
             }
-            if (res.offscreen && !res.offscreen_hits.empty() && !timed_out()) {
-                if (auto hit = follow_offscreen(res.offscreen_hits.front().dir_xy); hit.has_value()) {
+            if (const auto off_dir = pick_offscreen_dir(res); off_dir.has_value() && !timed_out()) {
+                if (auto hit = follow_offscreen(*off_dir); hit.has_value()) {
                     return hit;
                 }
             }
@@ -1537,8 +1553,8 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
             return hit;
         }
     }
-    if (res0.offscreen && !res0.offscreen_hits.empty()) {
-        if (auto hit = follow_offscreen(res0.offscreen_hits.front().dir_xy); hit.has_value()) {
+    if (const auto off_dir0 = pick_offscreen_dir(res0); off_dir0.has_value()) {
+        if (auto hit = follow_offscreen(*off_dir0); hit.has_value()) {
             return hit;
         }
     }

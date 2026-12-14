@@ -584,17 +584,30 @@ AdaptivePlayerLocateResult locate_player_adaptive(
     out.candidates = cands;
     out.offscreen_hits = offscreens;
 
-    // 若最高置信离屏命中（带白色小箭头）的昵称与本机昵称强一致（或尚无本机昵称但检出明确离屏白箭头而场上无带名在屏玩家），
-    // 优先标记 offscreen 触发顺箭头滑进屏幕内侧，绝不把边框停靠态误当在屏。
-    if (!offscreens.empty()) {
-        if (!target.empty()) {
-            for (const auto& o : offscreens) {
-                if (!o.matched_name.empty() && fuzzy_name_sim(o.matched_name, target) >= 0.78) {
-                    out.offscreen = true;
-                    out.tier = PlayerLocateTier::Offscreen;
-                    return out;
-                }
+    // 若离屏命中（带白色小箭头）的昵称与本机昵称强一致，将其置首并记录 identity_match_index，
+    // 优先标记 offscreen 触发顺本人箭头滑进屏幕内侧，绝不因置信度次位而误跟他人方向。
+    if (!offscreens.empty() && !target.empty()) {
+        std::optional<std::size_t> best_off_idx;
+        double best_off_sim = 0.0;
+        for (std::size_t i = 0; i < offscreens.size(); ++i) {
+            if (offscreens[i].matched_name.empty()) continue;
+            const double sim = fuzzy_name_sim(offscreens[i].matched_name, target);
+            if (sim >= 0.78 &&
+                (!best_off_idx.has_value() || sim > best_off_sim + 1e-6 ||
+                 (std::abs(sim - best_off_sim) <= 1e-6 &&
+                  offscreens[i].confidence > offscreens[*best_off_idx].confidence))) {
+                best_off_sim = sim;
+                best_off_idx = i;
             }
+        }
+        if (best_off_idx.has_value()) {
+            if (*best_off_idx != 0u) {
+                std::swap(out.offscreen_hits[0], out.offscreen_hits[*best_off_idx]);
+            }
+            out.identity_match_index = 0u;
+            out.offscreen = true;
+            out.tier = PlayerLocateTier::Offscreen;
+            return out;
         }
     }
 
@@ -602,51 +615,90 @@ AdaptivePlayerLocateResult locate_player_adaptive(
         if (!target.empty()) {
             std::optional<std::size_t> best_i;
             double best_sim = 0.0;
+            bool any_named = false;
             for (std::size_t i = 0; i < cands.size(); ++i) {
                 if (cands[i].matched_name.empty()) continue;
+                any_named = true;
                 const double sim = fuzzy_name_sim(cands[i].matched_name, target);
-                if (sim > best_sim || (std::abs(sim - best_sim) <= 1e-6 && best_i.has_value() &&
-                                       cands[i].confidence > cands[*best_i].confidence)) {
+                if (sim > best_sim + 1e-6 || (std::abs(sim - best_sim) <= 1e-6 && best_i.has_value() &&
+                                              cands[i].confidence > cands[*best_i].confidence)) {
                     best_sim = sim;
                     best_i = i;
                 }
             }
             if (best_i.has_value() && best_sim >= 0.50) {
                 out.found = true;
-                out.tier = cands[*best_i].tier;
                 out.player = cands[*best_i];
+                out.player.identity_confirmed = true;
+                out.tier = out.player.tier;
                 return out;
             }
-        }
-
-        if (predicted_px.has_value() && cands.size() >= 2u) {
-            std::sort(cands.begin(), cands.end(), [&](const PlayerArrowHit& a, const PlayerArrowHit& b) {
-                const double da = std::hypot(a.foot_px.x - predicted_px->x, a.foot_px.y - predicted_px->y);
-                const double db = std::hypot(b.foot_px.x - predicted_px->x, b.foot_px.y - predicted_px->y);
-                return (std::abs(da - db) > 1e-3) ? (da < db) : (a.confidence > b.confidence);
-            });
+            // 防雷分流：仅在单候选且无异名冲突（OCR 漏识）时保留降级定位且标记 identity_confirmed=false；
+            // 若检出明确异名候选或多候选均未命中本人，强制拒识，绝不回退锁定他人！
+            if (!any_named && cands.size() == 1u) {
+                out.found = true;
+                out.player = cands.front();
+                out.player.identity_confirmed = false;
+                out.tier = out.player.tier;
+                return out;
+            }
         } else {
-            auto tier_rank = [](PlayerLocateTier t) {
-                if (t == PlayerLocateTier::Arrow) return 3;
-                if (t == PlayerLocateTier::MicroOrange) return 2;
-                if (t == PlayerLocateTier::NameOnly) return 1;
-                return 0;
-            };
-            std::sort(cands.begin(), cands.end(), [&](const PlayerArrowHit& a, const PlayerArrowHit& b) {
-                const int ra = tier_rank(a.tier);
-                const int rb = tier_rank(b.tier);
-                return (ra != rb) ? (ra > rb) : (a.confidence > b.confidence);
-            });
+            if (predicted_px.has_value() && cands.size() >= 2u) {
+                std::sort(cands.begin(), cands.end(), [&](const PlayerArrowHit& a, const PlayerArrowHit& b) {
+                    const double da = std::hypot(a.foot_px.x - predicted_px->x, a.foot_px.y - predicted_px->y);
+                    const double db = std::hypot(b.foot_px.x - predicted_px->x, b.foot_px.y - predicted_px->y);
+                    return (std::abs(da - db) > 1e-3) ? (da < db) : (a.confidence > b.confidence);
+                });
+            } else {
+                auto tier_rank = [](PlayerLocateTier t) {
+                    if (t == PlayerLocateTier::Arrow) return 3;
+                    if (t == PlayerLocateTier::MicroOrange) return 2;
+                    if (t == PlayerLocateTier::NameOnly) return 1;
+                    return 0;
+                };
+                std::sort(cands.begin(), cands.end(), [&](const PlayerArrowHit& a, const PlayerArrowHit& b) {
+                    const int ra = tier_rank(a.tier);
+                    const int rb = tier_rank(b.tier);
+                    return (ra != rb) ? (ra > rb) : (a.confidence > b.confidence);
+                });
+            }
+            out.found = true;
+            out.tier = cands.front().tier;
+            out.player = cands.front();
+            return out;
         }
-        out.found = true;
-        out.tier = cands.front().tier;
-        out.player = cands.front();
-        return out;
     }
 
     if (!offscreens.empty()) {
-        out.offscreen = true;
-        out.tier = PlayerLocateTier::Offscreen;
+        if (!target.empty()) {
+            std::optional<std::size_t> best_off_idx;
+            double best_off_sim = 0.0;
+            bool any_named_off = false;
+            for (std::size_t i = 0; i < out.offscreen_hits.size(); ++i) {
+                if (out.offscreen_hits[i].matched_name.empty()) continue;
+                any_named_off = true;
+                const double sim = fuzzy_name_sim(out.offscreen_hits[i].matched_name, target);
+                if (sim >= 0.50 && (!best_off_idx.has_value() || sim > best_off_sim + 1e-6)) {
+                    best_off_sim = sim;
+                    best_off_idx = i;
+                }
+            }
+            if (best_off_idx.has_value()) {
+                if (*best_off_idx != 0u) {
+                    std::swap(out.offscreen_hits[0], out.offscreen_hits[*best_off_idx]);
+                }
+                out.identity_match_index = 0u;
+                out.offscreen = true;
+                out.tier = PlayerLocateTier::Offscreen;
+            } else if (!any_named_off && out.offscreen_hits.size() == 1u) {
+                // 单人岛离屏 OCR 漏识：允许单无名离屏箭头引导。
+                out.offscreen = true;
+                out.tier = PlayerLocateTier::Offscreen;
+            }
+        } else {
+            out.offscreen = true;
+            out.tier = PlayerLocateTier::Offscreen;
+        }
     }
     return out;
 }

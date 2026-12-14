@@ -1365,3 +1365,223 @@ PETIT_TEST(MaxZoomGridProjectionOffCenterAndAmbiguity) {
     EXPECT_FALSE(project_map_hit_to_pano_px(frame.view(), hit, pano.view(), m).has_value());
     EXPECT_FALSE(project_map_hit_to_pano_px(frame.view(), hit, ImageView{}, m).has_value());
 }
+
+// NAV-07：多人/异名严拒防锁他人、离屏本人非首项置首并传索引、单人 OCR 漏识与 global_orange_fallback 兼容且禁写持久化标定。
+PETIT_TEST(Nav07IdentityMismatchRejectSingleOcrFallbackAndOffscreenIndex) {
+    // (a) 显式异名冲突拒识：仅存在 "FriendAlpha"，请求 "SelfPlayer" 时三路定位均须拒识。
+    {
+        petit::Image frame(1600, 720, 3, 0);
+        frame.fill_rect_bgr({160, 0, 1280, 720}, 78, 125, 48);
+        const petit::Rect other_box{820, 230, 88, 18};
+        stamp_floating_name_badge(frame, other_box);
+        stamp_orange_arrow_triangle(frame, 864, 260, /*North=*/0);
+        frame.fill_rect_bgr({856, 274, 16, 18}, 68, 128, 186);
+
+        auto name_ocr = [&](const petit::ImageView&, const petit::Rect&) -> std::string {
+            return "FriendAlpha";
+        };
+        auto full_ocr = [&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            return {{"FriendAlpha", other_box, 0.96}};
+        };
+
+        const auto ad = petit::nav::locate_player_adaptive(
+            frame.view(), name_ocr, full_ocr, "SelfPlayer", "Home", 18.0);
+        EXPECT_FALSE(ad.found);
+
+        const auto mp = petit::nav::locate_map_player(
+            frame.view(), "SelfPlayer", name_ocr, true, std::nullopt, "Home");
+        EXPECT_FALSE(mp.primary.has_value());
+
+        const auto det = petit::nav::detect_map_player_arrow(
+            frame.view(), name_ocr, "SelfPlayer", 18.0);
+        EXPECT_FALSE(det.has_value());
+    }
+
+    // (b) 多候选同屏无匹配拒识：2 个无名橙箭头请求 "SelfPlayer" 时全部拒识，绝不盲选。
+    {
+        petit::Image frame(1280, 720, 3, 0);
+        frame.fill_bgr(78, 125, 48);
+        stamp_orange_arrow_triangle(frame, 420, 300, /*North=*/0);
+        stamp_orange_arrow_triangle(frame, 820, 320, /*East=*/1);
+        auto empty_ocr = [](const petit::ImageView&, const petit::Rect&) -> std::string { return {}; };
+        auto empty_full = [](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> { return {}; };
+
+        EXPECT_FALSE(petit::nav::locate_player_adaptive(
+                         frame.view(), empty_ocr, empty_full, "SelfPlayer", "Home", 18.0)
+                         .found);
+        EXPECT_FALSE(petit::nav::locate_map_player(
+                         frame.view(), "SelfPlayer", empty_ocr, true, std::nullopt, "Home")
+                         .primary.has_value());
+        EXPECT_FALSE(petit::nav::detect_map_player_arrow(
+                         frame.view(), empty_ocr, "SelfPlayer", 18.0)
+                         .has_value());
+    }
+
+    // (c) 【防雷回归】单人岛偶发 OCR 漏识 + global_orange_fallback 兼容：
+    //     已设 self_player_name 但画面仅 1 个无名橙箭头且 OCR 空，须兼容返回并标 identity_confirmed=false。
+    {
+        petit::Image frame(1280, 720, 3, 0);
+        frame.fill_bgr(78, 125, 48);
+        stamp_orange_arrow_triangle(frame, 640, 320, /*North=*/0);
+        auto empty_ocr = [](const petit::ImageView&, const petit::Rect&) -> std::string { return {}; };
+        auto empty_full = [](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> { return {}; };
+
+        const auto ad = petit::nav::locate_player_adaptive(
+            frame.view(), empty_ocr, empty_full, "SelfPlayer", "Home", 18.0);
+        EXPECT_TRUE(ad.found);
+        EXPECT_FALSE(ad.player.identity_confirmed);
+
+        const auto mp = petit::nav::locate_map_player(
+            frame.view(), "SelfPlayer", empty_ocr, true, std::nullopt, "Home");
+        EXPECT_TRUE(mp.primary.has_value());
+        EXPECT_EQ(mp.primary->source, std::string("global_orange_fallback"));
+        EXPECT_FALSE(mp.primary->identity_confirmed);
+
+        const auto det = petit::nav::detect_map_player_arrow(
+            frame.view(), empty_ocr, "SelfPlayer", 18.0);
+        EXPECT_TRUE(det.has_value());
+        EXPECT_FALSE(det->identity_confirmed);
+    }
+
+    // (d) 离屏多玩家：东边他人 "FriendAlpha" 置信更高，西边本人 "SelfPlayer" 次位 ->
+    //     必须将本人置首并设 identity_match_index=0，绝不顺他人方向滑屏；若仅他人离屏须拒滑。
+    {
+        petit::Image frame(1600, 720, 3, 0);
+        frame.fill_rect_bgr({160, 0, 1280, 720}, 78, 125, 48);
+
+        // 东边他人 "FriendAlpha ▶"
+        const petit::Rect east_box{1246, 296, 58, 18};
+        stamp_floating_name_badge(frame, east_box);
+        frame.fill_rect_bgr({1307, 297, 12, 16}, 28, 38, 30);
+        for (int dx = 0; dx < 6; ++dx) {
+            for (int dy = -(5 - dx); dy <= (5 - dx); ++dy) {
+                frame.set_bgr(1310 + dx, 305 + dy, 245, 248, 250);
+            }
+        }
+        // 西边本人 "◀ SelfPlayer"
+        const petit::Rect west_box{236, 296, 58, 18};
+        stamp_floating_name_badge(frame, west_box);
+        frame.fill_rect_bgr({221, 297, 12, 16}, 28, 38, 30);
+        for (int dx = 0; dx < 6; ++dx) {
+            for (int dy = -(5 - dx); dy <= (5 - dx); ++dy) {
+                frame.set_bgr(230 - dx, 305 + dy, 245, 248, 250);
+            }
+        }
+
+        auto both_ocr = [&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            return {{"FriendAlpha", east_box, 0.99}, {"SelfPlayer", west_box, 0.85}};
+        };
+        const auto res = petit::nav::locate_player_adaptive(
+            frame.view(), {}, both_ocr, "SelfPlayer", "Home", 18.0);
+        EXPECT_FALSE(res.found);
+        EXPECT_TRUE(res.offscreen);
+        EXPECT_TRUE(res.identity_match_index.has_value());
+        EXPECT_EQ(*res.identity_match_index, std::size_t{0});
+        EXPECT_FALSE(res.offscreen_hits.empty());
+        EXPECT_EQ(res.offscreen_hits.front().matched_name, std::string("SelfPlayer"));
+        EXPECT_TRUE(res.offscreen_hits.front().dir_xy.x < -0.5);
+
+        // 仅存在他人离屏时，不得返回 offscreen=true 导致顺他人滑屏。
+        auto only_other_ocr = [&](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            return {{"FriendAlpha", east_box, 0.99}};
+        };
+        const auto res_other = petit::nav::locate_player_adaptive(
+            frame.view(), {}, only_other_ocr, "SelfPlayer", "Home", 18.0);
+        EXPECT_FALSE(res_other.found);
+        EXPECT_FALSE(res_other.offscreen);
+    }
+
+    // (e) NavSession：已设 self_player_name 但单人 OCR 漏识（identity_confirmed=false）时，
+    //     允许当轮定位引导，但严禁写入 calibration.json 污染持久化速度标定！
+    {
+        namespace fs = std::filesystem;
+        const fs::path tmp_root = fs::temp_directory_path() / "petit_nav07_calib_guard";
+        std::error_code ec;
+        fs::remove_all(tmp_root, ec);
+        const std::string island_id = "isle_nav07";
+        const fs::path idir = petit::nav::island_dir_path(tmp_root, island_id).value;
+        fs::create_directories(idir);
+
+        petit::nav::GridData grid{};
+        grid.width = 40;
+        grid.height = 22;
+        grid.tile_size_px = 32.0;
+        grid.cells.assign(static_cast<std::size_t>(grid.width * grid.height),
+                          static_cast<std::uint8_t>(petit::nav::GridCellKind::Walkable));
+        petit::nav::IslandMeta meta{};
+        meta.island_id = island_id;
+        meta.display_name = "Home";
+        meta.grid_w = grid.width;
+        meta.grid_h = grid.height;
+        meta.tile_size_px = 32.0;
+        meta.pano_w = 1280;
+        meta.pano_h = 720;
+        petit::nav::CalibrationData calib{};
+        calib.v_walk = 2.0;
+        calib.arrow_foot_offset_px = 0.0;
+        calib.speed_calibrated = false;
+        calib.self_player_name = "SelfPlayer";
+
+        EXPECT_TRUE(petit::nav::save_island_meta(idir / "pano_meta.json", meta).ok());
+        EXPECT_TRUE(petit::nav::save_grid_bin(idir / "grid.bin", grid, true).ok());
+        EXPECT_TRUE(petit::nav::save_calibration(idir / "calibration.json", calib).ok());
+        EXPECT_TRUE(petit::nav::save_map_objects(idir / "objects.json", {}).ok());
+        petit::nav::UserMapOverrides ov{};
+        ov.island_id = island_id;
+        EXPECT_TRUE(petit::nav::save_user_overrides(idir / "user_overrides.json", ov).ok());
+
+        auto make_arrow = [](int cx, int cy) {
+            petit::Image img(1280, 720, 3, 0);
+            img.fill_bgr(78, 125, 48);
+            stamp_orange_arrow_triangle(img, cx, cy, /*East=*/1);
+            return img;
+        };
+
+        class Nav07Touch final : public petit::ITouchBackend {
+        public:
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        };
+        class Nav07Frames final : public petit::IFrameSource {
+        public:
+            petit::Image cur;
+            petit::Result<petit::Image> capture() override {
+                return petit::Result<petit::Image>::success(cur.clone());
+            }
+        };
+
+        V8Clock clk;
+        Nav07Touch tb;
+        petit::TouchGuard tg(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        Nav07Frames frames;
+        frames.cur = make_arrow(320, 320);
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &tg;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        // 故意不提供 OCR（模拟单人偶发 OCR 漏识）
+
+        petit::nav::NavSession session;
+        petit::nav::NavSessionOptions opt{};
+        opt.pi_root = tmp_root;
+        opt.island_id = island_id;
+        opt.allow_initial_map_open = true;
+        EXPECT_TRUE(session.try_attach(ctx, "woodcutting", opt));
+
+        // 模拟直走 2s 后在 (544, 320)（移动 7 格，远高于测速门槛），重定位应成功引导但不写 calibration.json。
+        petit::nav::MotionCommand cmd{2.0, true, false, 0.0, 1.0, 0.0};
+        (void)session.record_motion({}, {}, cmd);
+        frames.cur = make_arrow(544, 320);
+        EXPECT_TRUE(session.maybe_reprobe(ctx, false, false, /*force=*/true));
+        EXPECT_FALSE(session.calibration().speed_calibrated);
+        EXPECT_NEAR(session.calibration().v_walk, 2.0, 1e-6);
+
+        fs::remove_all(tmp_root, ec);
+    }
+}

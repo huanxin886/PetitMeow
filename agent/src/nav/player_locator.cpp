@@ -783,28 +783,46 @@ std::optional<PlayerArrowHit> detect_map_player_arrow(
                 hits[0].matched_name = clean_name_token(name_ocr_cb(map_bgr, roi), {}, /*allow_single_char=*/true);
             }
         }
+        if (!target_name.empty()) {
+            if (!hits[0].matched_name.empty()) {
+                if (fuzzy_name_sim(hits[0].matched_name, target_name) >= 0.50) {
+                    hits[0].identity_confirmed = true;
+                } else {
+                    // 单候选显式读出他人名牌：直接拒识，严禁锁到他人。
+                    return std::nullopt;
+                }
+            } else {
+                // 单人岛偶发名牌遮挡/OCR 漏识：允许降级定位，但明确未确证身份（禁写持久化标定）。
+                hits[0].identity_confirmed = false;
+            }
+        }
         return hits[0];
     }
 
-    if (name_ocr_cb && !target_name.empty()) {
+    if (!target_name.empty()) {
         std::optional<PlayerArrowHit> best_named;
         double best_sim = 0.0;
-        for (auto& h : hits) {
-            const Rect& b = h.bbox_px;
-            const Rect roi = Rect{b.x - 60, b.y - 56, b.w + 120, 48}
-                                 .clamped(map_bgr.width(), map_bgr.height());
-            if (roi.empty()) continue;
-            const std::string got = clean_name_token(name_ocr_cb(map_bgr, roi), {}, /*allow_single_char=*/true);
-            h.matched_name = got;
-            const double sim = fuzzy_name_sim(got, target_name);
-            if (sim > best_sim) {
-                best_sim = sim;
-                best_named = h;
+        if (name_ocr_cb) {
+            for (auto& h : hits) {
+                const Rect& b = h.bbox_px;
+                const Rect roi = Rect{b.x - 60, b.y - 56, b.w + 120, 48}
+                                     .clamped(map_bgr.width(), map_bgr.height());
+                if (roi.empty()) continue;
+                const std::string got = clean_name_token(name_ocr_cb(map_bgr, roi), {}, /*allow_single_char=*/true);
+                h.matched_name = got;
+                const double sim = fuzzy_name_sim(got, target_name);
+                if (sim > best_sim) {
+                    best_sim = sim;
+                    best_named = h;
+                }
             }
         }
         if (best_named.has_value() && best_sim >= 0.50) {
+            best_named->identity_confirmed = true;
             return best_named;
         }
+        // 多候选同屏且指定昵称未能确证本人：强制拒识，绝不退回按距离/置信度误锁他人。
+        return std::nullopt;
     }
 
     if (predicted_px.has_value()) {
