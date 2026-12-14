@@ -1585,3 +1585,318 @@ PETIT_TEST(Nav07IdentityMismatchRejectSingleOcrFallbackAndOffscreenIndex) {
         fs::remove_all(tmp_root, ec);
     }
 }
+
+// 02-18：一级脱卡缺确认/无位移/重定位失败绝不假报成功；二级脱卡输入失败不跌入离线好友且须实证返航。
+PETIT_TEST(Astra0218UnstuckTier1AndTier2RequireVerifiedOutcome) {
+    enum class UiPage { WorldA, WorldB, PhoneMenu, Settings, ConfirmDlg, Friends, CodeInput, VisitConfirm, HomeReturn, HomeConfirm };
+
+    class UnstuckTouch final : public petit::ITouchBackend {
+    public:
+        UiPage* page = nullptr;
+        bool has_confirm = true;
+        bool has_home = true;
+        bool moved_after_confirm = true;
+        int offline_clicks = 0;
+
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+        bool click(int x, int y, int, int) override {
+            if (!page) return true;
+            if (*page == UiPage::WorldA && std::abs(x - 62) <= 20 && std::abs(y - 34) <= 20) {
+                *page = UiPage::PhoneMenu;
+                return true;
+            }
+            if (*page == UiPage::PhoneMenu) {
+                if (std::abs(x - 200) <= 30 && std::abs(y - 653) <= 30) {
+                    *page = UiPage::Settings;
+                    return true;
+                }
+                if (std::abs(x - 300) <= 30 && std::abs(y - 300) <= 30) {
+                    *page = UiPage::Friends;
+                    return true;
+                }
+                if (std::abs(x - 600) <= 30 && std::abs(y - 300) <= 30) {
+                    *page = UiPage::HomeConfirm;
+                    return true;
+                }
+                if (std::abs(x - 83) <= 20 && std::abs(y - 71) <= 20) {
+                    *page = UiPage::WorldA;
+                    return true;
+                }
+            }
+            if (*page == UiPage::Settings) {
+                if (std::abs(x - 500) <= 30 && std::abs(y - 300) <= 30) {
+                    if (has_confirm) *page = UiPage::ConfirmDlg;
+                    return true;
+                }
+                if (std::abs(x - 1212) <= 20 && std::abs(y - 54) <= 20) {
+                    *page = UiPage::WorldA;
+                    return true;
+                }
+            }
+            if (*page == UiPage::ConfirmDlg) {
+                if (std::abs(x - 600) <= 30 && std::abs(y - 380) <= 30) {
+                    *page = moved_after_confirm ? UiPage::WorldB : UiPage::WorldA;
+                    return true;
+                }
+            }
+            if (*page == UiPage::Friends) {
+                if (std::abs(x - 400) <= 30 && std::abs(y - 250) <= 30) {
+                    *page = UiPage::CodeInput;
+                    return true;
+                }
+                if (std::abs(x - 400) <= 30 && std::abs(y - 400) <= 30) {
+                    ++offline_clicks;
+                    return true;
+                }
+            }
+            if (*page == UiPage::CodeInput) {
+                if (std::abs(x - 700) <= 30 && std::abs(y - 250) <= 30) {
+                    *page = has_home ? UiPage::HomeReturn : UiPage::WorldA;
+                    return true;
+                }
+            }
+            if (*page == UiPage::HomeReturn && std::abs(x - 62) <= 20 && std::abs(y - 34) <= 20) {
+                *page = UiPage::PhoneMenu;
+                return true;
+            }
+            if (*page == UiPage::HomeConfirm) {
+                if (std::abs(x - 640) <= 30 && std::abs(y - 360) <= 30) {
+                    *page = UiPage::WorldB;
+                    return true;
+                }
+            }
+            return true;
+        }
+    };
+
+    class UnstuckOcr final : public petit::IOcrProvider {
+    public:
+        UiPage* page = nullptr;
+        bool offer_home = false;
+        std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+            if (!page) return {};
+            auto in_roi = [&](int x, int y) {
+                return x >= roi.x && x < roi.right() && y >= roi.y && y < roi.bottom();
+            };
+            std::vector<petit::OcrHit> out;
+            auto add = [&](const char* txt, int x, int y) {
+                if (in_roi(x, y)) out.push_back({txt, {x - 20, y - 10, 40, 20}, 0.96});
+            };
+            switch (*page) {
+                case UiPage::PhoneMenu:
+                    add("友呼", 300, 300);
+                    add("设置", 200, 653);
+                    if (offer_home) add("回家", 600, 300);
+                    break;
+                case UiPage::Settings:
+                    add("设置", 100, 40);
+                    add("脱离卡死", 500, 300);
+                    break;
+                case UiPage::ConfirmDlg:
+                    add("确定", 600, 380);
+                    break;
+                case UiPage::Friends:
+                    add("好友", 100, 40);
+                    add("星空码", 400, 250);
+                    add("好友A 2小时前", 400, 400);
+                    break;
+                case UiPage::CodeInput:
+                    add("前往", 700, 250);
+                    break;
+                case UiPage::HomeConfirm:
+                    add("确认", 640, 360);
+                    break;
+                default:
+                    break;
+            }
+            return out;
+        }
+    };
+
+    class UnstuckFrames final : public petit::IFrameSource {
+    public:
+        UiPage* page = nullptr;
+        petit::Image world_a;
+        petit::Image world_b;
+        petit::Result<petit::Image> capture() override {
+            if (page && *page == UiPage::WorldB) return petit::Result<petit::Image>::success(world_b.clone());
+            return petit::Result<petit::Image>::success(world_a.clone());
+        }
+    };
+
+    class UnstuckTextInput final : public petit::IInputTextProvider {
+    public:
+        bool allow = true;
+        int calls = 0;
+        bool input_text(std::string_view) override {
+            ++calls;
+            return allow;
+        }
+    };
+
+    petit::Image img_a(1280, 720, 3, 0);
+    img_a.fill_bgr(40, 90, 50);
+    petit::Image img_b(1280, 720, 3, 0);
+    img_b.fill_bgr(200, 175, 110); // MAD 远高于 12.0
+
+    // (a) 一级脱卡：点击「脱离卡死」后无确认弹窗且仍停在设置页 -> 不得假报成功。
+    {
+        UiPage page = UiPage::WorldA;
+        V8Clock clk;
+        UnstuckTouch tb;
+        tb.page = &page;
+        tb.has_confirm = false;
+        petit::TouchGuard tg(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        UnstuckFrames frames;
+        frames.page = &page;
+        frames.world_a = img_a.clone();
+        frames.world_b = img_b.clone();
+        UnstuckOcr ocr;
+        ocr.page = &page;
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &tg;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::nav::UnstuckConfig cfg{};
+        cfg.enable_menu_unstuck = true;
+        cfg.enable_visit_unstuck = false;
+        petit::nav::UnstuckState st{};
+        const auto r = petit::try_unstuck_recovery(ctx, nullptr, nullptr, cfg, st);
+        EXPECT_TRUE(r.attempted);
+        EXPECT_FALSE(r.recovered);
+    }
+
+    // (b) 一级脱卡（无导航纯视觉）：确认后原地静止（MAD=0）-> 拒绝假报；画面显著变化 -> 成功！
+    {
+        UiPage page = UiPage::WorldA;
+        V8Clock clk;
+        UnstuckTouch tb;
+        tb.page = &page;
+        tb.has_confirm = true;
+        tb.moved_after_confirm = false;
+        petit::TouchGuard tg(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        UnstuckFrames frames;
+        frames.page = &page;
+        frames.world_a = img_a.clone();
+        frames.world_b = img_b.clone();
+        UnstuckOcr ocr;
+        ocr.page = &page;
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &tg;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        petit::nav::UnstuckConfig cfg{};
+        cfg.enable_menu_unstuck = true;
+        cfg.enable_visit_unstuck = false;
+        cfg.cooldown_s = 0.0;
+        petit::nav::UnstuckState st{};
+        const auto r_still = petit::try_unstuck_recovery(ctx, nullptr, nullptr, cfg, st);
+        EXPECT_FALSE(r_still.recovered);
+
+        page = UiPage::WorldA;
+        tb.moved_after_confirm = true;
+        const auto r_moved = petit::try_unstuck_recovery(ctx, nullptr, nullptr, cfg, st);
+        EXPECT_TRUE(r_moved.recovered);
+        EXPECT_EQ(r_moved.tier_used, 1);
+    }
+
+    // (c) 二级脱卡：显式配置 visit_star_code 但 text_input 缺失或失败 -> 绝不转点离线好友！
+    {
+        UiPage page = UiPage::WorldA;
+        V8Clock clk;
+        UnstuckTouch tb;
+        tb.page = &page;
+        petit::TouchGuard tg(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        UnstuckFrames frames;
+        frames.page = &page;
+        frames.world_a = img_a.clone();
+        frames.world_b = img_b.clone();
+        UnstuckOcr ocr;
+        ocr.page = &page;
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &tg;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.text_input = nullptr;
+
+        petit::nav::UnstuckConfig cfg{};
+        cfg.enable_menu_unstuck = false;
+        cfg.enable_visit_unstuck = true;
+        cfg.visit_star_code = "STAR999";
+        cfg.cooldown_s = 0.0;
+        petit::nav::UnstuckState st{};
+        const auto r_no_input = petit::try_unstuck_recovery(ctx, nullptr, nullptr, cfg, st);
+        EXPECT_FALSE(r_no_input.recovered);
+        EXPECT_EQ(tb.offline_clicks, 0);
+
+        UnstuckTextInput tin;
+        tin.allow = false;
+        ctx.text_input = &tin;
+        page = UiPage::WorldA;
+        const auto r_fail_input = petit::try_unstuck_recovery(ctx, nullptr, nullptr, cfg, st);
+        EXPECT_FALSE(r_fail_input.recovered);
+        EXPECT_EQ(tin.calls, 1);
+        EXPECT_EQ(tb.offline_clicks, 0);
+    }
+
+    // (d) 二级脱卡：已出发拜访但找不到「回家」入口 -> 拒绝假报成功；有「回家」+ 确认返回原岛 -> 成功！
+    {
+        UiPage page = UiPage::WorldA;
+        V8Clock clk;
+        UnstuckTouch tb;
+        tb.page = &page;
+        tb.has_home = true;
+        petit::TouchGuard tg(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        UnstuckFrames frames;
+        frames.page = &page;
+        frames.world_a = img_a.clone();
+        frames.world_b = img_b.clone();
+        UnstuckOcr ocr;
+        ocr.page = &page;
+        ocr.offer_home = false; // 故意缺失「回家」按钮
+        UnstuckTextInput tin;
+        tin.allow = true;
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &tg;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.text_input = &tin;
+
+        petit::nav::UnstuckConfig cfg{};
+        cfg.enable_menu_unstuck = false;
+        cfg.enable_visit_unstuck = true;
+        cfg.visit_star_code = "STAR999";
+        cfg.cooldown_s = 0.0;
+        petit::nav::UnstuckState st{};
+        const auto r_stranded = petit::try_unstuck_recovery(ctx, nullptr, nullptr, cfg, st);
+        EXPECT_FALSE(r_stranded.recovered);
+
+        // 放行「回家」与二次确认 -> 返航到 WorldB，实证脱卡成功！
+        page = UiPage::WorldA;
+        ocr.offer_home = true;
+        const auto r_home_ok = petit::try_unstuck_recovery(ctx, nullptr, nullptr, cfg, st);
+        EXPECT_TRUE(r_home_ok.recovered);
+        EXPECT_EQ(r_home_ok.tier_used, 2);
+    }
+}
