@@ -21,7 +21,7 @@
     "rois": 33
   },
   "templates": {
-    "count": 37,
+    "count": 41,
     "excluded_pc_keycaps": [
       "fishing/tool_tab.png",
       "exploration/food_z_key.png",
