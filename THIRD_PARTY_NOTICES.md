@@ -18,6 +18,7 @@
 | **PaddleOCR** | [PaddlePaddle/PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) | `Apache-2.0` | [licenses/PaddleOCR-Apache-2.0.txt](licenses/PaddleOCR-Apache-2.0.txt) | `PP-OCRv6 small` 模型上游权重与词典来源 |
 | **ONNX Runtime C API Header** | [microsoft/onnxruntime](https://github.com/microsoft/onnxruntime) `v1.17.3` (`onnxruntime_c_api.h`) | `MIT` | [licenses/OnnxRuntime-MIT.txt](licenses/OnnxRuntime-MIT.txt) | 仅作为 C++ Agent 动态调用运行时 `libonnxruntime.so`（`GetApi(17)`）的 ABI 头文件声明 |
 | **sentry-android-core** | [getsentry/sentry-java](https://github.com/getsentry/sentry-java) `8.58.0` | `MIT` | [licenses/Sentry-MIT.txt](licenses/Sentry-MIT.txt) | 可选匿名崩溃与脱敏失败诊断上报 SDK（默认关闭 opt-in，禁用 `auto-init`，默认零截图与零附件；仅在额外单独开启二级故障截图开关后附带最多 1 张涂黑右下角 UID 且 `<= 250 KiB` 的 JPEG，兼容自建 GlitchTip；与 `AGPL-3.0-only` 兼容） |
+| **种星手帐（loomix.fun）** | [loomix.fun](https://loomix.fun)（数据集 `20261208-g1.0.0-f43-r001` / 游戏版本 `1.0.0`） | `CC BY-NC-SA 4.0` | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) | 离线渔获收益测算使用的纯数值水生鱼种 1/2/3 星碎钱回收价与时鱼汤入锅标记（仅提取纯数值至 `app/src/main/assets/data/fish_prices.json`，零图片、零图标、零学名与描述文案；独立于程序源码 `AGPL-3.0-only`，本数据表及其修改仅限非商业用途并须以相同 `CC BY-NC-SA 4.0` 协议共享） |
 
 > 注：上游 `MaaPetit` 桌面客户端使用的 `MistEO/MXU` **未被** PetitMeow 引入，因此本仓库未复制 `MXU-AGPL-3.0.txt`。
 
@@ -48,6 +49,7 @@
 | `resource/model/detect/beachcombing/beachcombing_det_crop_int8.onnx` | 赶海局部裁窗复核检测 INT8 量化模型（静态 QDQ U8S8 INT8） | 否（可选） | `3831738` | `98b0ebdaeb59eb239e54ebcfc2ffbbc4b21ad92bd8835f10eb4f90f4d241d197` | 基于 `beachcombing_det_crop.onnx` 量化衍生（`AGPL-3.0-only`） |
 | `resource/data/redeem_codes.json` | 内置公测兑换码清单（11 项，更新于 `2026-12-04`） | 是（兑换任务） | `235` | `d5548256f305be9e16d9627c19ee8bcf07a146cc7c8691050d48a96f7909a9bf` | 只读复制自 `architect9331/MaaPetit` `resource/data/redeem_codes.json`（`AGPL-3.0-only`，仅本地离线读取） |
 | `resource/icon.png` | 默认应用与 PI 图标 | 否 | `290787` | `fdb35309fe19b5539bef3c0ce018caf1ebddddd4e365204eca9b3957055cdbda` | 本项目手绘粗蜡笔风缇卡图标（保留《星布谷地》原角色及相关权利人权益） |
+| `app/src/main/assets/data/fish_prices.json` | 离线渔获收益估算纯数值鱼价表（139 种水生生物 1/2/3 星碎钱回收价与时鱼汤标记，APK 内置资产） | 否（收益估算） | `11591` | `a70647fb0058c61ef5aded25b9b8cbb0a3b87620ca9086152adb56fd2bd7ddc5` | 仅提取自种星手帐 [loomix.fun](https://loomix.fun) `20261208-g1.0.0-f43-r001` 纯数值字段（`CC BY-NC-SA 4.0`，独立于程序源码 `AGPL-3.0-only`，仅限非商用并同协议共享） |
 
 ---
 

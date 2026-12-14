@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.stats
 
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.pow
@@ -53,6 +54,19 @@ fun serverGameDayKey(
     .minusHours(GAME_DAY_RESET_HOUR)
     .toLocalDate()
     .format(DateTimeFormatter.ISO_LOCAL_DATE)
+
+/**
+ * 计算指定游戏日键（`YYYY-MM-DD`）当日 06:00 的本地起始时间戳（毫秒）。
+ * 通过 [ZoneId] 解析当地时刻，避免夏令时切换导致 23/25 小时偏移误差。
+ */
+fun gameDayStartEpochMs(
+    dayKey: String,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): Long = LocalDate.parse(dayKey)
+    .atTime(GAME_DAY_RESET_HOUR.toInt(), 0)
+    .atZone(zoneId)
+    .toInstant()
+    .toEpochMilli()
 
 /** 每分钟钓获数；钓获 <= 0 或时长不足 10 秒时返回 0.0，避免启动初期尖峰失真。 */
 fun calcCatchesPerMinute(catches: Int, durationSecs: Long): Double {
@@ -122,6 +136,10 @@ data class FishingSessionRecord(
     val fishCounts: Map<String, Int> = emptyMap(),
     val radiantFishCounts: Map<String, Int> = emptyMap(),
     val fishRarityHints: Map<String, String> = emptyMap(),
+    /** 标记该切片因跨 06:00 游戏日自动切分封口，供 UI 与汇总区分正常跨日与异常中断。 */
+    val rolloverSplit: Boolean = false,
+    /** 跨日切分时保存原始 C++ `session_id`，便于同轮多片关联追踪与汇总去重。 */
+    val parentSessionId: String? = null,
 ) {
     val fishingMode: FishingMode get() = FishingMode.fromWire(mode)
     val catchesPerMinute: Double get() = calcCatchesPerMinute(catches, durationSecs)
@@ -263,6 +281,49 @@ data class FishingLedgerFile(
     val updatedAtMs: Long = 0L,
     val sessions: List<FishingSessionRecord> = emptyList(),
 )
+
+/**
+ * 面向通知汇报与外部模块消费的只读渔获六项小结快照。
+ *
+ * 涵盖：① 用时与效率、② 场次/抛竿/上鱼/脱钩/超时/补食、③ 品质与特殊计数、
+ * ④ 稀有鱼（金/紫）与全量鱼种明细、⑤ 末次状态/中断原因及跨日切分标记、⑥ 覆盖游戏日列表。
+ */
+@Serializable
+data class FishingSummarySnapshot(
+    val dayKeys: List<String> = emptyList(),
+    val sessions: Int = 0,
+    val durationSecs: Long = 0L,
+    val casts: Int = 0,
+    val catches: Int = 0,
+    val escaped: Int = 0,
+    val timeouts: Int = 0,
+    val eats: Int = 0,
+    val redEvents: Int = 0,
+    val goldRarityCatches: Int = 0,
+    val purpleRarityCatches: Int = 0,
+    val normalRarityCatches: Int = 0,
+    val unknownRarityCatches: Int = 0,
+    val goldShadowCatches: Int = 0,
+    val radiantCatches: Int = 0,
+    val newCatches: Int = 0,
+    val unidentifiedCatches: Int = 0,
+    val catchesPerMinute: Double = 0.0,
+    val estimatedCatchesPerHour: Double = 0.0,
+    val catchRatePct: Double = 0.0,
+    val rareSpecies: List<SpeciesStatItem> = emptyList(),
+    val speciesBreakdown: List<SpeciesStatItem> = emptyList(),
+    val fishCounts: Map<String, Int> = emptyMap(),
+    val radiantFishCounts: Map<String, Int> = emptyMap(),
+    val latestStatus: String? = null,
+    val latestInterruptReason: String? = null,
+    val hasRolloverSplit: Boolean = false,
+) {
+    val isEmpty: Boolean get() = sessions == 0 && catches == 0 && casts == 0
+
+    companion object {
+        val EMPTY = FishingSummarySnapshot()
+    }
+}
 
 /**
  * 鱼获统计聚合器：支持无筛选全局汇总，以及按「全部/本月/今日/单日/模式/鱼种」实时重算
@@ -475,7 +536,89 @@ object FishingStatsAggregator {
             fishCounts = cleanFish,
             radiantFishCounts = cleanRadiantFish,
             fishRarityHints = cleanHints,
+            parentSessionId = session.parentSessionId?.trim()?.takeIf(String::isNotEmpty),
         )
+    }
+
+    /** 将给定场次集合汇总为只读六项小结，供通知推送与跨模块查询复用。 */
+    fun summarizeSessions(sessions: List<FishingSessionRecord>): FishingSummarySnapshot {
+        if (sessions.isEmpty()) return FishingSummarySnapshot.EMPTY
+        val sanitized = sessions.map(::sanitizeSession)
+        val snap = aggregateSessions(sanitized)
+        if (snap.totalSessions == 0) return FishingSummarySnapshot.EMPTY
+
+        val fishCounts = LinkedHashMap<String, Int>()
+        val radiantFishCounts = LinkedHashMap<String, Int>()
+        var hasRolloverSplit = false
+        for (rec in sanitized) {
+            if (rec.rolloverSplit) hasRolloverSplit = true
+            for ((name, qty) in rec.fishCounts) {
+                fishCounts[name] = (fishCounts[name] ?: 0) + qty
+            }
+            for ((name, qty) in rec.radiantFishCounts) {
+                radiantFishCounts[name] = (radiantFishCounts[name] ?: 0) + qty
+            }
+        }
+
+        val latest = sanitized.maxWithOrNull(
+            compareBy<FishingSessionRecord> { it.endedAtMs ?: it.updatedAtMs }
+                .thenBy { it.startedAtMs },
+        )
+        val rareSpecies = snap.speciesBreakdown
+            .filter { it.rarity == FishRarity.GOLD || it.rarity == FishRarity.PURPLE }
+            .sortedWith(
+                compareBy<SpeciesStatItem> { it.rarity.sortRank }
+                    .thenByDescending { it.count }
+                    .thenByDescending { it.radiantCount }
+                    .thenBy { it.name },
+            )
+
+        return FishingSummarySnapshot(
+            dayKeys = snap.days.keys.toList(),
+            sessions = snap.totalSessions,
+            durationSecs = snap.totalDurationSecs,
+            casts = snap.totalCasts,
+            catches = snap.totalCatches,
+            escaped = snap.totalEscaped,
+            timeouts = snap.totalTimeouts,
+            eats = snap.totalEats,
+            redEvents = snap.totalRedEvents,
+            goldRarityCatches = snap.goldRarityCatches,
+            purpleRarityCatches = snap.purpleRarityCatches,
+            normalRarityCatches = snap.normalRarityCatches,
+            unknownRarityCatches = snap.unknownRarityCatches,
+            goldShadowCatches = snap.goldShadowCatches,
+            radiantCatches = snap.radiantCatches,
+            newCatches = snap.newCatches,
+            unidentifiedCatches = snap.unidentifiedCatches,
+            catchesPerMinute = snap.catchesPerMinute,
+            estimatedCatchesPerHour = snap.estimatedCatchesPerHour,
+            catchRatePct = snap.catchRatePct,
+            rareSpecies = rareSpecies,
+            speciesBreakdown = snap.speciesBreakdown,
+            fishCounts = fishCounts,
+            radiantFishCounts = radiantFishCounts,
+            latestStatus = latest?.status,
+            latestInterruptReason = latest?.interruptReason,
+            hasRolloverSplit = hasRolloverSplit,
+        )
+    }
+
+    /** 按时间窗筛选与单轮运行相交的场次并汇总六项小结；允许 [toleranceMs] 对齐时钟边界。 */
+    fun summarizeWindow(
+        sessions: List<FishingSessionRecord>,
+        windowStartMs: Long,
+        windowEndMs: Long = Long.MAX_VALUE,
+        toleranceMs: Long = 2_000L,
+    ): FishingSummarySnapshot {
+        if (sessions.isEmpty()) return FishingSummarySnapshot.EMPTY
+        val effectiveStart = (windowStartMs - toleranceMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+        val effectiveEnd = windowEndMs.coerceAtLeast(effectiveStart)
+        val matched = sessions.filter { rec ->
+            val recEnd = rec.endedAtMs ?: rec.updatedAtMs
+            recEnd >= effectiveStart && rec.startedAtMs <= effectiveEnd
+        }
+        return summarizeSessions(matched)
     }
 
     /** 按单鱼种投影场次：保留时长与抛竿投入，将钓获与品质聚焦到目标鱼种以便重算单鱼效率。 */

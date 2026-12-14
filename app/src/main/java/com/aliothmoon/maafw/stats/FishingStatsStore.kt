@@ -5,7 +5,9 @@ import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlin.math.roundToLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,7 +27,30 @@ class FishingStatsStore(
     private val ledgerFile = File(storageDir, LEDGER_FILE_NAME)
     private val sessionsById = LinkedHashMap<String, FishingSessionRecord>()
     private val suppressedSessionIds = mutableSetOf<String>()
+    private val activeSliceByRawId = LinkedHashMap<String, ActiveSliceState>()
     private var activeFallbackSessionId: String? = null
+
+    /**
+     * 追踪单个 C++ `rawSessionId` 跨 06:00 拆分后的当前活动切片与累计基线。
+     *
+     * C++ `FishSessionMetricGuard` 在单场钓鱼内持续发送单调累计值；每次跨游戏日封口旧片后
+     * 将旧片累计值写入基线，使后续切片严格只记录边界之后的增量，确保全局汇总守恒。
+     */
+    private data class ActiveSliceState(
+        val rawSessionId: String,
+        var currentSliceId: String,
+        var dayKey: String,
+        var sliceIndex: Int = 0,
+        var baseCasts: Int = 0,
+        var baseCatches: Int = 0,
+        var baseRadiant: Int = 0,
+        var baseNew: Int = 0,
+        var baseRedEvents: Int = 0,
+        var baseEats: Int = 0,
+        var baseEscaped: Int = 0,
+        var baseTimeouts: Int = 0,
+        var baseDurationSecs: Long = 0L,
+    )
 
     private val _state = MutableStateFlow(FishingLedgerSnapshot.EMPTY)
     val state: StateFlow<FishingLedgerSnapshot> = _state.asStateFlow()
@@ -36,10 +61,85 @@ class FishingStatsStore(
 
     fun snapshot(): FishingLedgerSnapshot = synchronized(lock) { _state.value }
 
+    /** 只读查询指定游戏日（默认今日）的渔获六项小结，供通知推送等下游模块消费。 */
+    fun queryDaySummary(dayKey: String = serverGameDayKey(clock(), zoneId)): FishingSummarySnapshot =
+        synchronized(lock) {
+            val target = dayKey.trim()
+            if (target.isEmpty()) return FishingSummarySnapshot.EMPTY
+            val daySessions = sessionsById.values.filter { it.dayKey == target }
+            FishingStatsAggregator.summarizeSessions(daySessions)
+        }
+
+    /** 只读查询当前游戏日的渔获六项小结。 */
+    fun queryTodaySummary(): FishingSummarySnapshot =
+        queryDaySummary(serverGameDayKey(clock(), zoneId))
+
+    /** 只读查询指定游戏日的渔获六项小结与合规估算收益快照。 */
+    fun queryDaySummaryWithProfit(
+        dayKey: String = serverGameDayKey(clock(), zoneId),
+        estimator: FishProfitEstimator,
+        options: FishProfitOptions = FishProfitOptions.DEFAULT,
+    ): FishingSummaryWithProfit {
+        val summary = queryDaySummary(dayKey)
+        return FishingSummaryWithProfit(
+            summary = summary,
+            profit = estimator.estimateSummary(summary, options),
+        )
+    }
+
+    /** 只读查询当前游戏日的渔获六项小结与合规估算收益快照。 */
+    fun queryTodaySummaryWithProfit(
+        estimator: FishProfitEstimator,
+        options: FishProfitOptions = FishProfitOptions.DEFAULT,
+    ): FishingSummaryWithProfit = queryDaySummaryWithProfit(
+        dayKey = serverGameDayKey(clock(), zoneId),
+        estimator = estimator,
+        options = options,
+    )
+
+    /** 只读查询与单轮运行时间窗相交的渔获六项小结（自动囊括跨 06:00 切分出的前后切片）。 */
+    fun queryRunSummary(
+        windowStartMs: Long,
+        windowEndMs: Long = clock(),
+        toleranceMs: Long = 2_000L,
+    ): FishingSummarySnapshot = synchronized(lock) {
+        FishingStatsAggregator.summarizeWindow(
+            sessions = sessionsById.values.toList(),
+            windowStartMs = windowStartMs,
+            windowEndMs = windowEndMs,
+            toleranceMs = toleranceMs,
+        )
+    }
+
+    /** 只读查询单轮运行时间窗内的渔获六项小结与合规估算收益快照。 */
+    fun queryRunSummaryWithProfit(
+        windowStartMs: Long,
+        windowEndMs: Long = clock(),
+        estimator: FishProfitEstimator,
+        options: FishProfitOptions = FishProfitOptions.DEFAULT,
+        toleranceMs: Long = 2_000L,
+    ): FishingSummaryWithProfit {
+        val summary = queryRunSummary(windowStartMs, windowEndMs, toleranceMs)
+        return FishingSummaryWithProfit(
+            summary = summary,
+            profit = estimator.estimateSummary(summary, options),
+        )
+    }
+
+    /** 只读查询同一原始 `session_id` 跨日切分出的全部有序切片（按开局时间升序）。 */
+    fun querySessionFamily(rawSessionId: String): List<FishingSessionRecord> = synchronized(lock) {
+        val target = rawSessionId.trim()
+        if (target.isEmpty()) return emptyList()
+        sessionsById.values
+            .filter { it.sessionId == target || it.parentSessionId == target }
+            .sortedWith(compareBy<FishingSessionRecord> { it.startedAtMs }.thenBy { it.updatedAtMs })
+    }
+
     /** 从 `<storageDir>/ledger.json` 重新加载；主文件损坏或缺失时自动回退 `.bak` 备份，仍失败才降级为空账本。 */
     fun reload() {
         synchronized(lock) {
             sessionsById.clear()
+            activeSliceByRawId.clear()
             activeFallbackSessionId = null
             val bakFile = File(storageDir, "$LEDGER_FILE_NAME.bak")
             val parsed = readLedgerFileOrNull(ledgerFile) ?: readLedgerFileOrNull(bakFile)
@@ -69,19 +169,27 @@ class FishingStatsStore(
         synchronized(lock) {
             val prevSessions = LinkedHashMap(sessionsById)
             val prevSuppressed = HashSet(suppressedSessionIds)
+            val prevSlices = snapshotActiveSlicesLocked()
             val prevFallback = activeFallbackSessionId
             for ((sid, rec) in sessionsById) {
                 if (rec.status == FishingSessionRecord.STATUS_RUNNING) {
                     suppressedSessionIds.add(sid)
+                    rec.parentSessionId?.let(suppressedSessionIds::add)
                 }
             }
+            for ((rawSid, slice) in activeSliceByRawId) {
+                suppressedSessionIds.add(rawSid)
+                suppressedSessionIds.add(slice.currentSliceId)
+            }
             sessionsById.clear()
+            activeSliceByRawId.clear()
             activeFallbackSessionId = null
             if (!persistLocked(nowMs = clock())) {
                 sessionsById.clear()
                 sessionsById.putAll(prevSessions)
                 suppressedSessionIds.clear()
                 suppressedSessionIds.addAll(prevSuppressed)
+                restoreActiveSlicesLocked(prevSlices)
                 activeFallbackSessionId = prevFallback
                 publishLocked()
                 return false
@@ -100,14 +208,30 @@ class FishingStatsStore(
             if (toRemove.isEmpty()) return false
             val prevSessions = LinkedHashMap(sessionsById)
             val prevSuppressed = HashSet(suppressedSessionIds)
+            val prevSlices = snapshotActiveSlicesLocked()
             val prevFallback = activeFallbackSessionId
+            val removedIds = HashSet<String>(toRemove.size)
             for (rec in toRemove) {
+                removedIds.add(rec.sessionId)
                 if (rec.status == FishingSessionRecord.STATUS_RUNNING) {
                     suppressedSessionIds.add(rec.sessionId)
+                    rec.parentSessionId?.let(suppressedSessionIds::add)
                 }
                 sessionsById.remove(rec.sessionId)
             }
-            if (activeFallbackSessionId != null && activeFallbackSessionId !in sessionsById) {
+            val sliceIt = activeSliceByRawId.entries.iterator()
+            while (sliceIt.hasNext()) {
+                val (rawSid, slice) = sliceIt.next()
+                if (slice.currentSliceId in removedIds || slice.dayKey == target) {
+                    suppressedSessionIds.add(rawSid)
+                    suppressedSessionIds.add(slice.currentSliceId)
+                    sliceIt.remove()
+                }
+            }
+            if (activeFallbackSessionId != null &&
+                activeFallbackSessionId !in sessionsById &&
+                activeFallbackSessionId !in activeSliceByRawId
+            ) {
                 activeFallbackSessionId = null
             }
             if (!persistLocked(nowMs = clock())) {
@@ -115,6 +239,7 @@ class FishingStatsStore(
                 sessionsById.putAll(prevSessions)
                 suppressedSessionIds.clear()
                 suppressedSessionIds.addAll(prevSuppressed)
+                restoreActiveSlicesLocked(prevSlices)
                 activeFallbackSessionId = prevFallback
                 publishLocked()
                 return false
@@ -150,9 +275,10 @@ class FishingStatsStore(
         }
         suppressedSessionIds.remove(sessionId)
 
+        val currentSliceId = activeSliceByRawId[sessionId]?.currentSliceId ?: sessionId
         // 单进程同时只执行一个钓鱼任务；若上一场未收到 end 仍停留在 running，自动封口为 interrupted
         for ((id, rec) in sessionsById.entries.toList()) {
-            if (id != sessionId && rec.status == FishingSessionRecord.STATUS_RUNNING) {
+            if (id != currentSliceId && rec.status == FishingSessionRecord.STATUS_RUNNING) {
                 sessionsById[id] = rec.copy(
                     status = FishingSessionRecord.STATUS_INTERRUPTED,
                     endedAtMs = rec.endedAtMs ?: nowMs,
@@ -160,20 +286,26 @@ class FishingStatsStore(
                 )
             }
         }
+        activeSliceByRawId.keys.retainAll(setOf(sessionId))
 
-        val existing = sessionsById[sessionId]
+        val existing = sessionsById[currentSliceId]
         if (existing != null) {
-            sessionsById[sessionId] = existing.copy(
+            val resumed = existing.copy(
                 mode = mode.wire,
                 status = FishingSessionRecord.STATUS_RUNNING,
                 updatedAtMs = nowMs,
             )
+            sessionsById[currentSliceId] = resumed
+            if (sessionId !in activeSliceByRawId) {
+                activeSliceByRawId[sessionId] = recoverSliceStateLocked(sessionId, resumed)
+            }
             return
         }
 
-        sessionsById[sessionId] = FishingSessionRecord(
+        val dayKey = serverGameDayKey(nowMs, zoneId)
+        val created = FishingSessionRecord(
             sessionId = sessionId,
-            dayKey = serverGameDayKey(nowMs, zoneId),
+            dayKey = dayKey,
             mode = mode.wire,
             startedAtMs = nowMs,
             updatedAtMs = nowMs,
@@ -181,28 +313,31 @@ class FishingStatsStore(
             durationSecs = 0L,
             status = FishingSessionRecord.STATUS_RUNNING,
         )
+        sessionsById[sessionId] = created
+        activeSliceByRawId[sessionId] = ActiveSliceState(
+            rawSessionId = sessionId,
+            currentSliceId = sessionId,
+            dayKey = dayKey,
+        )
     }
 
     private fun handleCatchLocked(payload: ParsedMetricPayload, nowMs: Long) {
         val mode = resolveMode(payload)
         val durationFromPayload = counterDurationSecs(payload)
-        val sessionId = resolveSessionIdLocked(payload, mode, nowMs)
-        if (sessionId in suppressedSessionIds) return
-        val existing = sessionsById[sessionId] ?: run {
-            val estimatedStart = if (durationFromPayload != null && durationFromPayload > 0L) {
-                (nowMs - durationFromPayload * 1000L).coerceAtLeast(0L)
-            } else {
-                nowMs
-            }
-            FishingSessionRecord(
-                sessionId = sessionId,
-                dayKey = serverGameDayKey(estimatedStart, zoneId),
-                mode = mode.wire,
-                startedAtMs = estimatedStart,
-                updatedAtMs = nowMs,
-                status = FishingSessionRecord.STATUS_RUNNING,
-            )
-        }
+        val rawSid = resolveRawSessionIdLocked(payload, mode, nowMs)
+        if (rawSid in suppressedSessionIds) return
+
+        val (slice, existingInitial) = ensureActiveSliceLocked(rawSid, mode, nowMs, durationFromPayload)
+        if (slice.currentSliceId in suppressedSessionIds) return
+
+        val existing = rolloverIfNeededLocked(
+            slice = slice,
+            existing = existingInitial,
+            nowMs = nowMs,
+            incomingDurationSecs = durationFromPayload,
+            requirePostBoundaryActivity = false,
+            endPayload = null,
+        )
 
         val rawFishName = payload.extras["fish_name"]
         val canonicalName = FishRarityCatalog.canonicalDisplayName(rawFishName)
@@ -233,12 +368,22 @@ class FishingStatsStore(
             }
         }
 
-        val nextCatches = maxOf(existing.catches + 1, counterInt(payload, "catches") ?: 0)
-        val nextCasts = maxOf(existing.casts, counterInt(payload, "casts") ?: 0)
-        val nextRed = maxOf(existing.redEvents, counterInt(payload, "red_events") ?: 0)
-        val nextEats = maxOf(existing.eats, counterInt(payload, "eats") ?: 0)
-        val nextEscaped = maxOf(existing.escaped, counterInt(payload, "escaped") ?: 0)
-        val nextTimeouts = maxOf(existing.timeouts, counterInt(payload, "timeouts") ?: 0)
+        val deltaCatches = counterInt(payload, "catches")?.let { (it - slice.baseCatches).coerceAtLeast(0) } ?: 0
+        val deltaCasts = counterInt(payload, "casts")?.let { (it - slice.baseCasts).coerceAtLeast(0) } ?: 0
+        val deltaRed = counterInt(payload, "red_events")?.let { (it - slice.baseRedEvents).coerceAtLeast(0) } ?: 0
+        val deltaEats = counterInt(payload, "eats")?.let { (it - slice.baseEats).coerceAtLeast(0) } ?: 0
+        val deltaEscaped = counterInt(payload, "escaped")?.let { (it - slice.baseEscaped).coerceAtLeast(0) } ?: 0
+        val deltaTimeouts = counterInt(payload, "timeouts")?.let { (it - slice.baseTimeouts).coerceAtLeast(0) } ?: 0
+        val deltaRadiant = counterInt(payload, "radiant_catches")?.let { (it - slice.baseRadiant).coerceAtLeast(0) } ?: 0
+        val deltaNew = counterInt(payload, "new_catches")?.let { (it - slice.baseNew).coerceAtLeast(0) } ?: 0
+        val deltaDuration = durationFromPayload?.let { (it - slice.baseDurationSecs).coerceAtLeast(0L) }
+
+        val nextCatches = maxOf(existing.catches + 1, deltaCatches)
+        val nextCasts = maxOf(existing.casts, deltaCasts)
+        val nextRed = maxOf(existing.redEvents, deltaRed)
+        val nextEats = maxOf(existing.eats, deltaEats)
+        val nextEscaped = maxOf(existing.escaped, deltaEscaped)
+        val nextTimeouts = maxOf(existing.timeouts, deltaTimeouts)
 
         val nextGoldRarity = existing.goldRarityCatches + if (resolvedRarity == FishRarity.GOLD) 1 else 0
         val nextPurpleRarity = existing.purpleRarityCatches + if (resolvedRarity == FishRarity.PURPLE) 1 else 0
@@ -246,16 +391,10 @@ class FishingStatsStore(
         val nextUnknownRarity = existing.unknownRarityCatches + if (resolvedRarity == FishRarity.UNKNOWN) 1 else 0
 
         val nextGoldShadow = existing.goldShadowCatches + if (isGoldShadow) 1 else 0
-        val nextRadiant = maxOf(
-            existing.radiantCatches + if (isRadiant) 1 else 0,
-            counterInt(payload, "radiant_catches") ?: 0,
-        )
-        val nextNew = maxOf(
-            existing.newCatches + if (isNew) 1 else 0,
-            counterInt(payload, "new_catches") ?: 0,
-        )
+        val nextRadiant = maxOf(existing.radiantCatches + if (isRadiant) 1 else 0, deltaRadiant)
+        val nextNew = maxOf(existing.newCatches + if (isNew) 1 else 0, deltaNew)
         val elapsedFallback = ((nowMs - existing.startedAtMs) / 1000L).coerceAtLeast(0L)
-        val nextDuration = maxOf(existing.durationSecs, durationFromPayload ?: elapsedFallback)
+        val nextDuration = maxOf(existing.durationSecs, deltaDuration ?: elapsedFallback)
 
         val updated = existing.copy(
             mode = mode.wire,
@@ -279,34 +418,36 @@ class FishingStatsStore(
             radiantFishCounts = nextRadiantFish,
             fishRarityHints = nextHints,
         )
-        sessionsById[sessionId] = FishingStatsAggregator.sanitizeSession(updated)
+        sessionsById[slice.currentSliceId] = FishingStatsAggregator.sanitizeSession(updated)
     }
 
     private fun handleSessionEndLocked(payload: ParsedMetricPayload, nowMs: Long) {
         val mode = resolveMode(payload)
         val durationFromPayload = counterDurationSecs(payload)
-        val rawSid = payload.extras["session_id"]?.trim().orEmpty()
-        val sessionId = rawSid.ifEmpty {
-            activeFallbackSessionId
-                ?: sessionsById.values.lastOrNull { it.status == FishingSessionRecord.STATUS_RUNNING }?.sessionId
-                ?: "${mode.wire}_$nowMs"
+        val rawSid = resolveRawSessionIdLocked(payload, mode, nowMs)
+        if (suppressedSessionIds.remove(rawSid)) {
+            activeSliceByRawId.remove(rawSid)?.let { suppressedSessionIds.remove(it.currentSliceId) }
+            if (rawSid == activeFallbackSessionId) activeFallbackSessionId = null
+            return
         }
-        if (suppressedSessionIds.remove(sessionId)) return
 
-        val existing = sessionsById[sessionId] ?: run {
-            val estimatedStart = if (durationFromPayload != null && durationFromPayload > 0L) {
-                (nowMs - durationFromPayload * 1000L).coerceAtLeast(0L)
-            } else {
-                nowMs
+        val (slice, existingInitial) = ensureActiveSliceLocked(rawSid, mode, nowMs, durationFromPayload)
+        if (suppressedSessionIds.remove(slice.currentSliceId)) {
+            activeSliceByRawId.remove(rawSid)
+            if (rawSid == activeFallbackSessionId || slice.currentSliceId == activeFallbackSessionId) {
+                activeFallbackSessionId = null
             }
-            FishingSessionRecord(
-                sessionId = sessionId,
-                dayKey = serverGameDayKey(estimatedStart, zoneId),
-                mode = mode.wire,
-                startedAtMs = estimatedStart,
-                updatedAtMs = nowMs,
-            )
+            return
         }
+
+        val existing = rolloverIfNeededLocked(
+            slice = slice,
+            existing = existingInitial,
+            nowMs = nowMs,
+            incomingDurationSecs = durationFromPayload,
+            requirePostBoundaryActivity = true,
+            endPayload = payload,
+        )
 
         val finalStatus = normalizeEndStatus(payload.extras["status"])
         val rawInterruptReason = (payload.extras["interrupt_reason"] ?: payload.extras["stop_reason"])
@@ -317,16 +458,27 @@ class FishingStatsStore(
         } else {
             null
         }
-        val finalCasts = maxOf(existing.casts, counterInt(payload, "casts") ?: 0)
-        val finalCatches = maxOf(existing.catches, counterInt(payload, "catches") ?: 0)
-        val finalRadiant = maxOf(existing.radiantCatches, counterInt(payload, "radiant_catches") ?: 0)
-        val finalNew = maxOf(existing.newCatches, counterInt(payload, "new_catches") ?: 0)
-        val finalRed = maxOf(existing.redEvents, counterInt(payload, "red_events") ?: 0)
-        val finalEats = maxOf(existing.eats, counterInt(payload, "eats") ?: 0)
-        val finalEscaped = maxOf(existing.escaped, counterInt(payload, "escaped") ?: 0)
-        val finalTimeouts = maxOf(existing.timeouts, counterInt(payload, "timeouts") ?: 0)
+
+        val deltaCasts = counterInt(payload, "casts")?.let { (it - slice.baseCasts).coerceAtLeast(0) } ?: 0
+        val deltaCatches = counterInt(payload, "catches")?.let { (it - slice.baseCatches).coerceAtLeast(0) } ?: 0
+        val deltaRadiant = counterInt(payload, "radiant_catches")?.let { (it - slice.baseRadiant).coerceAtLeast(0) } ?: 0
+        val deltaNew = counterInt(payload, "new_catches")?.let { (it - slice.baseNew).coerceAtLeast(0) } ?: 0
+        val deltaRed = counterInt(payload, "red_events")?.let { (it - slice.baseRedEvents).coerceAtLeast(0) } ?: 0
+        val deltaEats = counterInt(payload, "eats")?.let { (it - slice.baseEats).coerceAtLeast(0) } ?: 0
+        val deltaEscaped = counterInt(payload, "escaped")?.let { (it - slice.baseEscaped).coerceAtLeast(0) } ?: 0
+        val deltaTimeouts = counterInt(payload, "timeouts")?.let { (it - slice.baseTimeouts).coerceAtLeast(0) } ?: 0
+        val deltaDuration = durationFromPayload?.let { (it - slice.baseDurationSecs).coerceAtLeast(0L) }
+
+        val finalCasts = maxOf(existing.casts, deltaCasts)
+        val finalCatches = maxOf(existing.catches, deltaCatches)
+        val finalRadiant = maxOf(existing.radiantCatches, deltaRadiant)
+        val finalNew = maxOf(existing.newCatches, deltaNew)
+        val finalRed = maxOf(existing.redEvents, deltaRed)
+        val finalEats = maxOf(existing.eats, deltaEats)
+        val finalEscaped = maxOf(existing.escaped, deltaEscaped)
+        val finalTimeouts = maxOf(existing.timeouts, deltaTimeouts)
         val elapsedFallback = ((nowMs - existing.startedAtMs) / 1000L).coerceAtLeast(0L)
-        val finalDuration = maxOf(existing.durationSecs, durationFromPayload ?: elapsedFallback)
+        val finalDuration = maxOf(existing.durationSecs, deltaDuration ?: elapsedFallback)
 
         val updated = existing.copy(
             mode = mode.wire,
@@ -345,13 +497,246 @@ class FishingStatsStore(
             timeouts = finalTimeouts,
             redEvents = finalRed,
         )
-        sessionsById[sessionId] = FishingStatsAggregator.sanitizeSession(updated)
-        if (sessionId == activeFallbackSessionId) {
+        sessionsById[slice.currentSliceId] = FishingStatsAggregator.sanitizeSession(updated)
+        activeSliceByRawId.remove(rawSid)
+        if (rawSid == activeFallbackSessionId || slice.currentSliceId == activeFallbackSessionId) {
             activeFallbackSessionId = null
         }
     }
 
-    private fun resolveSessionIdLocked(
+    /**
+     * 按本地时区 06:00 边界决定是否将当前运行中场次切分到新游戏日。
+     *
+     * 关键约束：
+     * 1. 若发生系统时钟回拨（`targetDayKey <= slice.dayKey`），保持原片不动；
+     * 2. 若旧片尚无实质活动（0 抛竿/0 钓获/0 补食/0 脱钩/0 超时/0 红线），直接原地迁移 `dayKey` 与
+     *    `startedAtMs`，避免产生空幽灵片；
+     * 3. 跨越 >24h 多日时，旧片在次日 06:00 封口、新片在 `targetDayKey` 06:00 开启，中间空日不建空片；
+     * 4. 被切走的旧片置 `STATUS_COMPLETED + rolloverSplit = true + interruptReason = null`，避免被
+     *    [FishingStatsAggregator.sanitizeSession] 与 UI 误判为异常中断，真实中断原因仅落入末片。
+     */
+    private fun rolloverIfNeededLocked(
+        slice: ActiveSliceState,
+        existing: FishingSessionRecord,
+        nowMs: Long,
+        incomingDurationSecs: Long?,
+        requirePostBoundaryActivity: Boolean,
+        endPayload: ParsedMetricPayload?,
+    ): FishingSessionRecord {
+        val targetDayKey = serverGameDayKey(nowMs, zoneId)
+        if (targetDayKey <= slice.dayKey) return existing
+
+        val targetDayStartMs = gameDayStartEpochMs(targetDayKey, zoneId)
+        if (!hasSubstantialActivity(existing)) {
+            val migrated = existing.copy(
+                dayKey = targetDayKey,
+                startedAtMs = targetDayStartMs,
+                updatedAtMs = nowMs,
+            )
+            slice.dayKey = targetDayKey
+            sessionsById[slice.currentSliceId] = migrated
+            return migrated
+        }
+
+        val prevDayNextKey = LocalDate.parse(slice.dayKey)
+            .plusDays(1)
+            .format(DateTimeFormatter.ISO_LOCAL_DATE)
+        val prevDayEndMs = gameDayStartEpochMs(prevDayNextKey, zoneId)
+        val wallToPrevDayEnd = ((prevDayEndMs - existing.startedAtMs) / 1000L).coerceAtLeast(0L)
+        val remainingIncoming = incomingDurationSecs?.let { (it - slice.baseDurationSecs).coerceAtLeast(0L) }
+        val prevFinalDuration = if (remainingIncoming != null) {
+            maxOf(existing.durationSecs, wallToPrevDayEnd)
+                .coerceAtMost(maxOf(existing.durationSecs, remainingIncoming))
+        } else {
+            maxOf(existing.durationSecs, wallToPrevDayEnd)
+        }
+
+        if (requirePostBoundaryActivity) {
+            val hasCounterDelta = endPayload != null && (
+                (counterInt(endPayload, "casts") ?: 0) > slice.baseCasts + existing.casts ||
+                    (counterInt(endPayload, "catches") ?: 0) > slice.baseCatches + existing.catches ||
+                    (counterInt(endPayload, "eats") ?: 0) > slice.baseEats + existing.eats ||
+                    (counterInt(endPayload, "escaped") ?: 0) > slice.baseEscaped + existing.escaped ||
+                    (counterInt(endPayload, "timeouts") ?: 0) > slice.baseTimeouts + existing.timeouts ||
+                    (counterInt(endPayload, "red_events") ?: 0) > slice.baseRedEvents + existing.redEvents
+                )
+            val hasDurationDelta = nowMs > targetDayStartMs ||
+                (incomingDurationSecs != null && incomingDurationSecs > slice.baseDurationSecs + prevFinalDuration)
+            if (!hasCounterDelta && !hasDurationDelta) {
+                return existing
+            }
+        }
+
+        val sealedPrev = FishingStatsAggregator.sanitizeSession(
+            existing.copy(
+                status = FishingSessionRecord.STATUS_COMPLETED,
+                interruptReason = null,
+                rolloverSplit = true,
+                parentSessionId = existing.parentSessionId ?: slice.rawSessionId,
+                endedAtMs = prevDayEndMs,
+                updatedAtMs = prevDayEndMs,
+                durationSecs = prevFinalDuration,
+            ),
+        )
+        sessionsById[slice.currentSliceId] = sealedPrev
+
+        slice.baseCasts += sealedPrev.casts
+        slice.baseCatches += sealedPrev.catches
+        slice.baseRadiant += sealedPrev.radiantCatches
+        slice.baseNew += sealedPrev.newCatches
+        slice.baseRedEvents += sealedPrev.redEvents
+        slice.baseEats += sealedPrev.eats
+        slice.baseEscaped += sealedPrev.escaped
+        slice.baseTimeouts += sealedPrev.timeouts
+        slice.baseDurationSecs += sealedPrev.durationSecs
+
+        val nextSliceId = allocateSliceIdLocked(slice.rawSessionId, targetDayKey)
+        slice.sliceIndex += 1
+        slice.currentSliceId = nextSliceId
+        slice.dayKey = targetDayKey
+
+        val fresh = FishingSessionRecord(
+            sessionId = nextSliceId,
+            dayKey = targetDayKey,
+            mode = sealedPrev.mode,
+            startedAtMs = targetDayStartMs,
+            updatedAtMs = nowMs,
+            endedAtMs = null,
+            durationSecs = 0L,
+            status = FishingSessionRecord.STATUS_RUNNING,
+            rolloverSplit = false,
+            parentSessionId = slice.rawSessionId,
+        )
+        sessionsById[nextSliceId] = fresh
+        return fresh
+    }
+
+    private fun ensureActiveSliceLocked(
+        rawSid: String,
+        mode: FishingMode,
+        nowMs: Long,
+        durationFromPayload: Long?,
+    ): Pair<ActiveSliceState, FishingSessionRecord> {
+        activeSliceByRawId[rawSid]?.let { slice ->
+            sessionsById[slice.currentSliceId]?.let { rec -> return slice to rec }
+        }
+
+        val recoveredRec = sessionsById.values
+            .lastOrNull {
+                (it.sessionId == rawSid || it.parentSessionId == rawSid) &&
+                    it.status == FishingSessionRecord.STATUS_RUNNING
+            }
+            ?: sessionsById[rawSid]
+
+        if (recoveredRec != null) {
+            val state = recoverSliceStateLocked(rawSid, recoveredRec)
+            activeSliceByRawId[rawSid] = state
+            return state to recoveredRec
+        }
+
+        val estimatedStart = if (durationFromPayload != null && durationFromPayload > 0L) {
+            (nowMs - durationFromPayload * 1000L).coerceAtLeast(0L)
+        } else {
+            nowMs
+        }
+        val initialDayKey = serverGameDayKey(estimatedStart, zoneId)
+        val created = FishingSessionRecord(
+            sessionId = rawSid,
+            dayKey = initialDayKey,
+            mode = mode.wire,
+            startedAtMs = estimatedStart,
+            updatedAtMs = nowMs,
+            status = FishingSessionRecord.STATUS_RUNNING,
+        )
+        val state = ActiveSliceState(
+            rawSessionId = rawSid,
+            currentSliceId = rawSid,
+            dayKey = initialDayKey,
+        )
+        activeSliceByRawId[rawSid] = state
+        return state to created
+    }
+
+    /** 进程重载或孤立事件到达时，依据已落盘的同族旧片重建基线，避免重复计入历史切片计数。 */
+    private fun recoverSliceStateLocked(
+        rawSid: String,
+        currentRec: FishingSessionRecord,
+    ): ActiveSliceState {
+        var baseCasts = 0
+        var baseCatches = 0
+        var baseRadiant = 0
+        var baseNew = 0
+        var baseRed = 0
+        var baseEats = 0
+        var baseEscaped = 0
+        var baseTimeouts = 0
+        var baseDuration = 0L
+        var siblingCount = 0
+        for (rec in sessionsById.values) {
+            if (rec.sessionId == currentRec.sessionId) continue
+            if (rec.sessionId != rawSid && rec.parentSessionId != rawSid) continue
+            siblingCount += 1
+            baseCasts += rec.casts
+            baseCatches += rec.catches
+            baseRadiant += rec.radiantCatches
+            baseNew += rec.newCatches
+            baseRed += rec.redEvents
+            baseEats += rec.eats
+            baseEscaped += rec.escaped
+            baseTimeouts += rec.timeouts
+            baseDuration += rec.durationSecs
+        }
+        return ActiveSliceState(
+            rawSessionId = rawSid,
+            currentSliceId = currentRec.sessionId,
+            dayKey = currentRec.dayKey,
+            sliceIndex = siblingCount,
+            baseCasts = baseCasts,
+            baseCatches = baseCatches,
+            baseRadiant = baseRadiant,
+            baseNew = baseNew,
+            baseRedEvents = baseRed,
+            baseEats = baseEats,
+            baseEscaped = baseEscaped,
+            baseTimeouts = baseTimeouts,
+            baseDurationSecs = baseDuration,
+        )
+    }
+
+    private fun allocateSliceIdLocked(rawSid: String, targetDayKey: String): String {
+        val base = "${rawSid}__$targetDayKey"
+        if (base !in sessionsById) return base
+        var seq = 2
+        while ("${base}_$seq" in sessionsById) {
+            seq += 1
+        }
+        return "${base}_$seq"
+    }
+
+    private fun hasSubstantialActivity(rec: FishingSessionRecord): Boolean =
+        rec.casts > 0 ||
+            rec.catches > 0 ||
+            rec.eats > 0 ||
+            rec.escaped > 0 ||
+            rec.timeouts > 0 ||
+            rec.redEvents > 0
+
+    private fun snapshotActiveSlicesLocked(): LinkedHashMap<String, ActiveSliceState> {
+        val copy = LinkedHashMap<String, ActiveSliceState>(activeSliceByRawId.size)
+        for ((k, v) in activeSliceByRawId) {
+            copy[k] = v.copy()
+        }
+        return copy
+    }
+
+    private fun restoreActiveSlicesLocked(snapshot: Map<String, ActiveSliceState>) {
+        activeSliceByRawId.clear()
+        for ((k, v) in snapshot) {
+            activeSliceByRawId[k] = v.copy()
+        }
+    }
+
+    private fun resolveRawSessionIdLocked(
         payload: ParsedMetricPayload,
         mode: FishingMode,
         nowMs: Long,
@@ -359,8 +744,9 @@ class FishingStatsStore(
         val raw = payload.extras["session_id"]?.trim().orEmpty()
         if (raw.isNotEmpty()) return raw
         activeFallbackSessionId?.let { return it }
+        activeSliceByRawId.values.lastOrNull()?.let { return it.rawSessionId }
         sessionsById.values.lastOrNull { it.status == FishingSessionRecord.STATUS_RUNNING }?.let {
-            return it.sessionId
+            return it.parentSessionId ?: it.sessionId
         }
         return "${mode.wire}_$nowMs".also { activeFallbackSessionId = it }
     }
@@ -578,6 +964,50 @@ object FishingStatsBus {
     }
 
     fun currentStore(): FishingStatsStore? = synchronized(lock) { store }
+
+    /** 只读查询指定游戏日（`YYYY-MM-DD`）的渔获六项小结；账本尚未初始化时返回空快照。 */
+    fun queryDaySummary(dayKey: String): FishingSummarySnapshot = synchronized(lock) {
+        store?.queryDaySummary(dayKey) ?: FishingSummarySnapshot.EMPTY
+    }
+
+    /** 只读查询当前游戏日的渔获六项小结。 */
+    fun queryTodaySummary(): FishingSummarySnapshot = synchronized(lock) {
+        store?.queryTodaySummary() ?: FishingSummarySnapshot.EMPTY
+    }
+
+    /** 只读查询当前游戏日的渔获六项小结与合规估算收益快照。 */
+    fun queryTodaySummaryWithProfit(
+        estimator: FishProfitEstimator,
+        options: FishProfitOptions = FishProfitOptions.DEFAULT,
+    ): FishingSummaryWithProfit = synchronized(lock) {
+        store?.queryTodaySummaryWithProfit(estimator, options) ?: FishingSummaryWithProfit()
+    }
+
+    /** 只读查询单轮运行时间窗内的渔获六项小结（自动囊括跨 06:00 切分切片）。 */
+    fun queryRunSummary(
+        windowStartMs: Long,
+        windowEndMs: Long = System.currentTimeMillis(),
+        toleranceMs: Long = 2_000L,
+    ): FishingSummarySnapshot = synchronized(lock) {
+        store?.queryRunSummary(windowStartMs, windowEndMs, toleranceMs) ?: FishingSummarySnapshot.EMPTY
+    }
+
+    /** 只读查询单轮运行时间窗内的渔获六项小结与合规估算收益快照。 */
+    fun queryRunSummaryWithProfit(
+        windowStartMs: Long,
+        windowEndMs: Long = System.currentTimeMillis(),
+        estimator: FishProfitEstimator,
+        options: FishProfitOptions = FishProfitOptions.DEFAULT,
+        toleranceMs: Long = 2_000L,
+    ): FishingSummaryWithProfit = synchronized(lock) {
+        store?.queryRunSummaryWithProfit(windowStartMs, windowEndMs, estimator, options, toleranceMs)
+            ?: FishingSummaryWithProfit()
+    }
+
+    /** 只读查询同一原始 `session_id` 切分出的全部有序切片。 */
+    fun querySessionFamily(rawSessionId: String): List<FishingSessionRecord> = synchronized(lock) {
+        store?.querySessionFamily(rawSessionId).orEmpty()
+    }
 
     internal fun resetForTest() {
         synchronized(lock) {

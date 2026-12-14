@@ -2342,4 +2342,35 @@
     <string name="tasks_detail_redeem_sync_title">Online Redeem Sync &amp; History</string>
     <string name="tasks_detail_redeem_sync_desc">Sync latest codes on demand, review expiry filtering, or manage hashed per-account skip records</string>
     <string name="tasks_detail_redeem_sync_action">Manage Codes</string>
+
+    <!-- stats-profit -->
+    <string name="fishing_stats_session_status_rollover_split">Day rollover</string>
+    <string name="fishing_stats_profit_title">Estimated Profit</string>
+    <string name="fishing_stats_profit_badge_estimate">Estimate only</string>
+    <string name="fishing_stats_profit_unit_coins">Coins</string>
+    <string name="fishing_stats_profit_main_label">Est. Coins</string>
+    <string name="fishing_stats_profit_direct_sell_fmt">Direct sell %1$s</string>
+    <string name="fishing_stats_profit_range_fmt">1★–3★ range %1$s</string>
+    <string name="fishing_stats_profit_soup_title">Fish Soup Bonus</string>
+    <string name="fishing_stats_profit_soup_pots_fmt">%1$d pots (%2$d/%3$d soup-eligible)</string>
+    <string name="fishing_stats_profit_soup_bonus_fmt">+%1$s coins vs direct sell</string>
+    <string name="fishing_stats_profit_soup_none">Fewer than 2 soup-eligible fish in scope</string>
+    <string name="fishing_stats_profit_priced_pill_fmt">Priced %1$d</string>
+    <string name="fishing_stats_profit_unpriced_pill_fmt">Unpriced %1$d</string>
+    <string name="fishing_stats_profit_radiant_kept_pill_fmt">Kept radiant %1$d</string>
+    <string name="fishing_stats_profit_radiant_sold_pill_fmt">Radiant 3★ %1$d</string>
+    <string name="fishing_stats_profit_empty_priced">No priced fish in current scope (placeholder, extra, or unidentified catches)</string>
+    <string name="fishing_stats_profit_options_toggle_show">Options</string>
+    <string name="fishing_stats_profit_options_toggle_hide">Hide</string>
+    <string name="fishing_stats_profit_star_weights_label">Star weights</string>
+    <string name="fishing_stats_profit_weight_default">Default 65/30/5</string>
+    <string name="fishing_stats_profit_weight_equal">Equal 1/2/3★</string>
+    <string name="fishing_stats_profit_weight_conservative">1★ floor</string>
+    <string name="fishing_stats_profit_weight_high">High 50/35/15</string>
+    <string name="fishing_stats_profit_soup_tier_label">Soup proficiency</string>
+    <string name="fishing_stats_profit_soup_scope_normal">Normal fish soup</string>
+    <string name="fishing_stats_profit_soup_scope_all">All eligible soup</string>
+    <string name="fishing_stats_profit_radiant_keep">Keep radiant</string>
+    <string name="fishing_stats_profit_radiant_sell3">Sell radiant 3★</string>
+    <string name="fishing_stats_profit_disclaimer">Estimates are for reference only (weighted by 1/2/3-star tiers, not actual in-game settlement); unidentified and unpriced fish are counted separately as unpriced. Numeric prices from loomix.fun (CC BY-NC-SA 4.0, non-commercial use only).</string>
 </resources>
