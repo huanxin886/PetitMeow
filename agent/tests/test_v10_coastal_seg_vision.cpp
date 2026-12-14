@@ -10,9 +10,13 @@
 #include "petit/coastal_ai.hpp"
 #include "petit/coastal_contour.hpp"
 #include "petit/coord_mapper.hpp"
+#include "petit/exploration_vision.hpp"
 #include "petit/image.hpp"
 #include "petit/ort_session.hpp"
 #include "petit/resource_resolver.hpp"
+#include "petit/tasks_v2.hpp"
+#include "petit/touch_guard.hpp"
+#include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
 
 namespace fs = std::filesystem;
@@ -521,4 +525,212 @@ PETIT_TEST(v10_s3_step_from_scene_auto_hud_mask_contract) {
     EXPECT_TRUE(dec.ocean_lost);
     EXPECT_EQ(dec.ocean_side, petit::OceanSide::None);
     EXPECT_NEAR(dec.ocean_ratio, 0.0, 1e-6);
+}
+
+// 9. [09-I] CoastalContourTracker 直道疾跑严格依赖 walking=true（防 prev_tick_walked 清零后恒 false）。
+PETIT_TEST(v10_09i_coastal_tracker_walking_true_straight_sprint_gate) {
+    const auto tight_cfg = petit::coastal::PatrolTrackerConfig::tight_shore();
+    petit::Image straight_ocean = make_solid_mask(320, 180, 0);
+    // 右海直岸（x_small=180 -> x_720=720，距角色 80px，走廊占水 0.10<0.18，航向角 <12°）。
+    fill_mask_rect(straight_ocean, 180, 0, 320, 180, 255);
+
+    // 9a. 2D 等高线模式：walking=false 时即使连续 7 拍直道也恒定禁止疾跑且摇杆幅值为 0。
+    {
+        petit::coastal::CoastalContourTracker tracker(tight_cfg);
+        tracker.reset(petit::OceanSide::Right);
+        petit::coastal::CoastalPatrolContext ctx{};
+        ctx.walking = false;
+        for (int tick = 1; tick <= 7; ++tick) {
+            const auto dec = tracker.step_from_masks(straight_ocean.view(), {}, ctx);
+            EXPECT_FALSE(dec.ocean_lost);
+            EXPECT_TRUE(dec.used_contour_2d);
+            EXPECT_EQ(dec.straight_patrol_ticks, tick);
+            EXPECT_FALSE(dec.sprinting);
+            EXPECT_NEAR(dec.joystick_magnitude, 0.0, 1e-6);
+        }
+    }
+
+    // 9b. 2D 等高线模式：walking=true 时前 4 拍蓄势，第 5 拍起激活直道智能疾跑；
+    //     一旦 walking 切回 false 或出现鱼影候选立即退跑。
+    {
+        petit::coastal::CoastalContourTracker tracker(tight_cfg);
+        tracker.reset(petit::OceanSide::Right);
+        petit::coastal::CoastalPatrolContext ctx{};
+        ctx.walking = true;
+        for (int tick = 1; tick <= 6; ++tick) {
+            const auto dec = tracker.step_from_masks(straight_ocean.view(), {}, ctx);
+            EXPECT_FALSE(dec.ocean_lost);
+            EXPECT_TRUE(dec.used_contour_2d);
+            EXPECT_EQ(dec.straight_patrol_ticks, tick);
+            EXPECT_EQ(dec.sprinting, tick >= 5);
+            EXPECT_TRUE(dec.joystick_magnitude >= 0.95);
+        }
+
+        ctx.has_fish_candidate = true;
+        const auto fish_dec = tracker.step_from_masks(straight_ocean.view(), {}, ctx);
+        EXPECT_FALSE(fish_dec.sprinting);
+
+        ctx.has_fish_candidate = false;
+        ctx.walking = false;
+        const auto stop_dec = tracker.step_from_masks(straight_ocean.view(), {}, ctx);
+        EXPECT_FALSE(stop_dec.sprinting);
+        EXPECT_NEAR(stop_dec.joystick_magnitude, 0.0, 1e-6);
+    }
+
+    // 9c. Legacy 1D 模式：walking=true 在第 3 拍激活直道疾跑，walking=false 始终为 false。
+    {
+        auto legacy_cfg = tight_cfg;
+        legacy_cfg.use_contour_2d = false;
+        petit::coastal::CoastalContourTracker tracker(legacy_cfg);
+        tracker.reset(petit::OceanSide::Right);
+        petit::coastal::CoastalPatrolContext ctx{};
+        ctx.walking = false;
+        for (int tick = 1; tick <= 4; ++tick) {
+            const auto dec = tracker.step_from_masks(straight_ocean.view(), {}, ctx);
+            EXPECT_FALSE(dec.sprinting);
+        }
+        tracker.reset(petit::OceanSide::Right);
+        ctx.walking = true;
+        for (int tick = 1; tick <= 4; ++tick) {
+            const auto dec = tracker.step_from_masks(straight_ocean.view(), {}, ctx);
+            EXPECT_FALSE(dec.used_contour_2d);
+            EXPECT_EQ(dec.sprinting, tick >= 3);
+        }
+    }
+}
+
+// 10. [02-30] 20:9 宽屏（2400x1080, scale=1.5, cx_mid=1200）海鱼初筛必须以安全区中心折算横向偏移，
+//     精准剔除脚后跟正后方鱼影（cx=1200, cy_720=500），同时保留左侧海面鱼影（cx=960 -> fx_720=640, cy_720=500）。
+PETIT_TEST(v10_0230_widescreen_20_9_fish_prefilter_uses_safe_center) {
+    struct TestClock final : public petit::IClock {
+        double t = 100.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override {
+            if (s > 0.0) t += s;
+        }
+    };
+    struct NullTouch final : public petit::ITouchBackend {
+        bool click(int, int, int, int) override { return true; }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+    };
+    struct IdleHud final : public petit::IHudProbe {
+        bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+        bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+    };
+    struct RepeatingFrame final : public petit::IFrameSource {
+        petit::Image img;
+        int calls = 0;
+        explicit RepeatingFrame(petit::Image f) : img(std::move(f)) {}
+        petit::Result<petit::Image> capture() override {
+            ++calls;
+            return petit::Result<petit::Image>::success(img.clone());
+        }
+    };
+
+    const fs::path preset_720 = fs::path(PETIT_REPO_RESOURCE_DIR) / "presets" / "default_anchors.json";
+    EXPECT_TRUE(fs::exists(preset_720));
+
+    // 20:9 2400x1080: scale=1.5, safe_rect={0,0,2400,1080}, cx_mid_pre=1200.0。
+    petit::CoordMapper mapper(2400, 1080);
+    EXPECT_TRUE(mapper.apply_profile_file(preset_720).ok());
+    EXPECT_NEAR(mapper.scale(), 1.5, 1e-6);
+
+    // 构造带左海面与指定像素坐标深暗鱼影的 20:9 帧（x < ocean_right_x 为深蓝海，右侧为暖沙滩）。
+    auto make_widescreen_fish_frame = [](int ocean_right_x, int fish_cx, int fish_cy) {
+        petit::Image img(2400, 1080, petit::PixelFormat::BGR24, 0);
+        for (int y = 0; y < 1080; ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = 0; x < 2400; ++x) {
+                if (x < ocean_right_x) {
+                    row[x * 3 + 0] = 204;
+                    row[x * 3 + 1] = 132;
+                    row[x * 3 + 2] = 22;
+                } else {
+                    row[x * 3 + 0] = 152;
+                    row[x * 3 + 1] = 186;
+                    row[x * 3 + 2] = 212;
+                }
+            }
+        }
+        // 在指定位置绘制暗蓝鱼影（触发 m_dark 主分支：H≈112, 高对比度且 320x180 面积落入合法区间）。
+        const int rx = 72;
+        const int ry = 36;
+        for (int y = std::max(0, fish_cy - ry); y <= std::min(1079, fish_cy + ry); ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = std::max(0, fish_cx - rx); x <= std::min(2399, fish_cx + rx); ++x) {
+                const double nx = static_cast<double>(x - fish_cx) / static_cast<double>(rx);
+                const double ny = static_cast<double>(y - fish_cy) / static_cast<double>(ry);
+                if (nx * nx + ny * ny <= 1.0) {
+                    row[x * 3 + 0] = 115;
+                    row[x * 3 + 1] = 38;
+                    row[x * 3 + 2] = 12;
+                }
+            }
+        }
+        return img;
+    };
+
+    auto run_probe = [&](const petit::Image& frame) {
+        TestClock clk;
+        NullTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        IdleHud hud;
+        RepeatingFrame src(frame);
+        petit::VisionBundle vb;
+        petit::Image bobber_tpl(24, 24, petit::PixelFormat::BGR24, 220);
+        vb.bobber.set_templates(bobber_tpl, {});
+
+        petit::TaskContext ctx{};
+        ctx.frames = &src;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vb;
+        ctx.is_stopping = [&]() { return src.calls >= 4; };
+
+        return petit::run_coastal_fishing_from_json(
+            ctx,
+            R"({"patrol_only":false,"use_map":false,"use_onnx":false,"sprint_mode":"off","shore_mode":"contour_2d","patrol_mode":"loop","patrol_minutes":1.0})");
+    };
+
+    // 10a. 正中脚后跟盲区：cx=1200 (|1200-1200|/1.5 = 0 < 140), cy=750 (cy_720=500 > 465)。
+    //      原始检测必见鱼影，但 20:9 中线初筛必须剔除，避免旧公式 |800-640|=160 或混用坐标 |800-1200|=400 放行。
+    {
+        const petit::Image center_behind = make_widescreen_fish_frame(/*ocean_right_x=*/1360, /*fish_cx=*/1200, /*fish_cy=*/750);
+        const auto sc = petit::segment_coastal_scene(center_behind.view(), nullptr, &mapper, false);
+        const auto raw_fishes = petit::detect_fish_shadows(
+            center_behind.view(), mapper, &sc.ocean, nullptr, false, std::nullopt, "all", nullptr, {});
+        EXPECT_TRUE(!raw_fishes.empty());
+        EXPECT_NEAR(raw_fishes.front().cx, 1200, 18);
+        EXPECT_NEAR(raw_fishes.front().cy, 750, 18);
+
+        const auto res = run_probe(center_behind);
+        EXPECT_EQ(res.fish_sighted, 0);
+    }
+
+    // 10b. 左侧海面近岸鱼影：cx=960 (fx_720=640, 但 |960-1200|/1.5 = 160 >= 140), cy=750 (cy_720=500 <= 555)。
+    //      旧公式 |640-640|=0 会误判为脚后跟并剔除；修复后必须放行并计入 fish_sighted。
+    {
+        const petit::Image left_side = make_widescreen_fish_frame(/*ocean_right_x=*/1140, /*fish_cx=*/960, /*fish_cy=*/750);
+        const auto sc = petit::segment_coastal_scene(left_side.view(), nullptr, &mapper, false);
+        const auto raw_fishes = petit::detect_fish_shadows(
+            left_side.view(), mapper, &sc.ocean, nullptr, false, std::nullopt, "all", nullptr, {});
+        EXPECT_TRUE(!raw_fishes.empty());
+        EXPECT_NEAR(raw_fishes.front().cx, 960, 18);
+        EXPECT_NEAR(raw_fishes.front().cy, 750, 18);
+
+        const auto res = run_probe(left_side);
+        EXPECT_TRUE(res.fish_sighted >= 1);
+    }
+
+    // 10c. 20:9 底边 UI 剔除区：cx=960 (侧海面), cy=846 (cy_720=564 > 555) 必须剔除。
+    {
+        const petit::Image bottom_ui = make_widescreen_fish_frame(/*ocean_right_x=*/1140, /*fish_cx=*/960, /*fish_cy=*/846);
+        const auto res = run_probe(bottom_ui);
+        EXPECT_EQ(res.fish_sighted, 0);
+    }
 }

@@ -6564,7 +6564,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             coastal_tracker.reset(side);
         }
         petit::coastal::CoastalPatrolContext tracker_ctx{};
-        tracker_ctx.walking = prev_tick_walked;
+        // 复用拍初保存的上一拍步行态（prev_tick_walked 已在拍初清零），确保直道智能疾跑状态机正常推进。
+        tracker_ctx.walking = walked_prev_tick;
         tracker_ctx.has_fish_candidate = (!cfg.patrol_only && coastal_fish_confirm_streak > 0);
         tracker_ctx.fish_confirm_streak = coastal_fish_confirm_streak;
         tracker_ctx.pier_seen_ticks = pier_seen_ticks;
@@ -6691,9 +6692,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             // 位于左右侧海面 (|dx_720|>=140, cy_720<=555) 的近岸鱼影转屏后即落入正前方抛竿区。
             if (has_bobber_tpl) {
                 fishes.erase(std::remove_if(fishes.begin(), fishes.end(), [&](const FishShadow& f) {
-                    const double fx_720 = static_cast<double>(f.cx - safe_pre.x) / s_cf_pre;
                     const double cy_720 = static_cast<double>(f.cy - safe_pre.y) / s_cf_pre;
-                    const bool side_ocean_fish = std::abs(fx_720 - 640.0) >= 140.0;
+                    // 以实际安全区中心 cx_mid_pre 折算 720p 横向偏移，避免 20:9 等宽屏以 640 错判中线。
+                    const bool side_ocean_fish =
+                        std::abs(static_cast<double>(f.cx) - cx_mid_pre) / s_cf_pre >= 140.0;
                     return cy_720 > (side_ocean_fish ? 555.0 : 465.0);
                 }), fishes.end());
             }
