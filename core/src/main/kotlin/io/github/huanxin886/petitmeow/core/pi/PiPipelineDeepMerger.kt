@@ -115,6 +115,8 @@ object PiPipelineDeepMerger {
     private const val MAX_CATCHES_MAX = 200
     private const val CUSTOM_CATCHES_MIN = 0
     private const val CUSTOM_CATCHES_MAX = 999
+    private const val NO_CATCH_STOP_MIN = 0
+    private const val NO_CATCH_STOP_MAX = 999
     private const val PATROL_MINUTES_MIN = 0.1
     private const val PATROL_MINUTES_MAX = 180.0
     private const val CUSTOM_DURATION_MINUTES_MIN = 0.0
@@ -326,6 +328,24 @@ object PiPipelineDeepMerger {
             ) ?: return rejectedIntResult(requestedClean["custom_target_catches"], "custom_target_catches", CUSTOM_CATCHES_MIN, CUSTOM_CATCHES_MAX, action, requestedClean)
         } else {
             0
+        }
+
+        if ("no_catch_stop_minutes" in requestedClean) {
+            parseStrictIntInRange(
+                element = requestedClean["no_catch_stop_minutes"],
+                field = "no_catch_stop_minutes",
+                min = NO_CATCH_STOP_MIN,
+                max = NO_CATCH_STOP_MAX,
+                action = action,
+                requestedClean = requestedClean,
+            ) ?: return rejectedIntResult(
+                requestedClean["no_catch_stop_minutes"],
+                "no_catch_stop_minutes",
+                NO_CATCH_STOP_MIN,
+                NO_CATCH_STOP_MAX,
+                action,
+                requestedClean,
+            )
         }
 
         val patrolMinutes = if ("patrol_minutes" in requestedClean) {

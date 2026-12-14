@@ -40,6 +40,7 @@
       "custom_stop": false,
       "custom_target_catches": 0,
       "custom_max_duration_minutes": 0,
+      "no_catch_stop_minutes": 5,
       "ocr_catch_name": true,
       "auto_radiant_screenshot": false,
       "radiant_screenshot_dir": "",

@@ -385,6 +385,7 @@ class GameServerSelectorAndWhitelistTest {
         )!!
         assertEquals("20", effective["max_catches"]!!.jsonPrimitive.content)
         assertEquals("15", effective["patrol_minutes"]!!.jsonPrimitive.content)
+        assertEquals("5", effective["no_catch_stop_minutes"]!!.jsonPrimitive.content)
         val normalized = PiPipelineDeepMerger.normalizeAndValidateActionParam(coastalItem.entry, effective)
         assertTrue("Expected Valid S1 config for PetitCoastalFishing, got $normalized", normalized is PiNormalizedConfigResult.Valid)
     }
@@ -440,6 +441,60 @@ class GameServerSelectorAndWhitelistTest {
             assertEquals("v034_classic", effective["cast_strategy"]!!.jsonPrimitive.content)
             val normalized = PiPipelineDeepMerger.normalizeAndValidateActionParam(item.entry, effective)
             assertTrue("Expected Valid S1 config for $taskName gold_priority, got $normalized", normalized is PiNormalizedConfigResult.Valid)
+        }
+    }
+
+    @Test
+    fun coastalNoCatchStopMinOptionDefaultsToFiveAndPreservesS1GoldenContract() {
+        val piRoot = repoPiRoot()
+        val loaded = ProjectLoader(DirectoryProjectSource(piRoot)).load()
+        assertTrue("Expected ProjectLoadResult.Ready, got $loaded", loaded is ProjectLoadResult.Ready)
+        val def = (loaded as ProjectLoadResult.Ready).definition
+        val baseNodes = PiPipelineDeepMerger.loadBasePipelineNodes(listOf(File(piRoot, "resource")))
+
+        // 仅 PetitCoastalFishing 暴露 CoastalFish_NoCatchStopMin
+        val coastalTask = def.task("PetitCoastalFishing")!!
+        assertTrue("CoastalFish_NoCatchStopMin" in coastalTask.optionNames)
+        for (other in listOf("PetitFixedFishing", "PetitRiverFishing", "PetitBazaarBridgeFishing", "PetitInlandLakeFishing")) {
+            val t = def.task(other)
+            assertTrue("$other must not bind CoastalFish_NoCatchStopMin", t != null && "CoastalFish_NoCatchStopMin" !in t.optionNames)
+        }
+
+        val opt = def.options["CoastalFish_NoCatchStopMin"] as? OptionDefinition.Select
+        assertTrue("CoastalFish_NoCatchStopMin should be Select", opt != null)
+        opt!!
+        assertEquals("5", opt.defaultCase)
+        assertEquals(listOf("0", "3", "5", "8", "10", "15"), opt.cases.map { it.name })
+
+        val baseParam = baseNodes["PetitCoastalFishing"]!!.jsonObject["custom_action_param"]!!.jsonObject
+        assertEquals(5, baseParam["no_catch_stop_minutes"]!!.jsonPrimitive.int)
+
+        // 合法档位校验通过且不改变 16 键黄金语义哈希
+        val baseValid = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+            PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+            Json.parseToJsonElement("""{"patrol_only":true,"use_map":false}""").jsonObject,
+        ) as PiNormalizedConfigResult.Valid
+        for (mins in listOf(0, 3, 5, 8, 10, 15)) {
+            val res = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+                PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+                Json.parseToJsonElement("""{"patrol_only":true,"use_map":false,"no_catch_stop_minutes":$mins}""").jsonObject,
+            )
+            assertTrue("Expected Valid for no_catch_stop_minutes=$mins, got $res", res is PiNormalizedConfigResult.Valid)
+            assertEquals(baseValid.semanticHash, (res as PiNormalizedConfigResult.Valid).semanticHash)
+        }
+
+        // 非法类型与越界值必须硬拒绝
+        for (badJson in listOf(
+            """{"no_catch_stop_minutes":"5"}""",
+            """{"no_catch_stop_minutes":true}""",
+            """{"no_catch_stop_minutes":-1}""",
+            """{"no_catch_stop_minutes":1000}""",
+        )) {
+            val res = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+                PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+                Json.parseToJsonElement(badJson).jsonObject,
+            )
+            assertTrue("Expected Rejected for $badJson, got $res", res is PiNormalizedConfigResult.Rejected)
         }
     }
 }

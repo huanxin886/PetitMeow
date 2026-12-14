@@ -309,6 +309,14 @@ class FishingStatsStore(
         }
 
         val finalStatus = normalizeEndStatus(payload.extras["status"])
+        val rawInterruptReason = (payload.extras["interrupt_reason"] ?: payload.extras["stop_reason"])
+            ?.trim()
+            ?.takeIf(String::isNotEmpty)
+        val finalInterruptReason = if (finalStatus == FishingSessionRecord.STATUS_INTERRUPTED) {
+            rawInterruptReason ?: existing.interruptReason
+        } else {
+            null
+        }
         val finalCasts = maxOf(existing.casts, counterInt(payload, "casts") ?: 0)
         val finalCatches = maxOf(existing.catches, counterInt(payload, "catches") ?: 0)
         val finalRadiant = maxOf(existing.radiantCatches, counterInt(payload, "radiant_catches") ?: 0)
@@ -326,6 +334,7 @@ class FishingStatsStore(
             endedAtMs = nowMs,
             durationSecs = finalDuration,
             status = finalStatus,
+            interruptReason = finalInterruptReason,
             casts = finalCasts,
             catches = finalCatches,
             radiantCatches = finalRadiant,

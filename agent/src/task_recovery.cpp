@@ -11,6 +11,7 @@
 #include "petit/dialogue_detector.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/nav/task_nav_actions.hpp"
+#include "petit/route_metrics.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
 #include "task_internal.hpp"
@@ -1471,6 +1472,8 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
     state.attempts += 1;
     state.last_attempt_s = now_s;
     res.attempted = true;
+    // 脱卡过程计入活跃时钟暂停，自动从 RouteMetrics 与海岸无鱼获计时器中剔除。
+    auto route_pause = RouteMetrics::pause_active(ctx);
 
     const bool has_nav = (nav != nullptr && nav->active());
     const bool before_has_anchor = has_nav && nav->has_map_anchor();

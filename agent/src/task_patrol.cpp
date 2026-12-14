@@ -4468,13 +4468,21 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                                : (cfg.effective_sprint_mode() == PatrolSprintMode::Always
                                                       ? "持续疾跑"
                                                       : "不疾跑")) +
-                               (cfg.effective_auto_claim_footprints() ? " + 自动领足迹=开" : " + 自动领足迹=关"));
+                               (cfg.effective_auto_claim_footprints() ? " + 自动领足迹=开" : " + 自动领足迹=关") +
+                               (cfg.effective_no_catch_stop_seconds() > 0
+                                    ? (" + 无鱼获停止=" + std::to_string(cfg.no_catch_stop_minutes) + "min")
+                                    : std::string()));
 
     PatrolSessionStats session_stats{"coastal_fishing", "coastal", {}, start_t, 0, 0};
     bool session_interrupted = false;
+    const int eff_no_catch_s = cfg.effective_no_catch_stop_seconds();
+    CoastalNoCatchTimer no_catch_timer;
+    no_catch_timer.start(start_t, static_cast<double>(eff_no_catch_s));
+    bool visit_reset_used_since_catch = false;
     detail::FishSessionMetricGuard session_guard(
         ctx, "coastal_fishing", "coastal", start_t, [&]() {
             detail::FishSessionEndMetric m{};
+            m.interrupt_reason = res.interrupt_reason;
             m.casts = res.casts_attempted;
             m.catches = res.total_catches;
             m.radiant_catches = res.radiant_catches;
@@ -4748,6 +4756,245 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                                     : MapCoastNavOutcome::RanNotArrived;
         record_map_nav_outcome(outcome);
         return outcome;
+    };
+
+    // 轻量加载/过场黑屏白屏判定：仅在非主世界 HUD 时用于从无鱼获计时器中剔除加载耗时。
+    auto is_loading_transition_frame = [](const ImageView& fv) -> bool {
+        if (fv.empty() || fv.width() <= 0 || fv.height() <= 0) return true;
+        const int step = std::max(4, std::min(fv.width(), fv.height()) / 60);
+        const int ch = fv.channels();
+        int total = 0;
+        int black_cnt = 0;
+        int white_cnt = 0;
+        for (int y = 0; y < fv.height(); y += step) {
+            const std::uint8_t* row = fv.row(y);
+            for (int x = 0; x < fv.width(); x += step) {
+                const std::uint8_t* p = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(ch);
+                if (ch >= 3) {
+                    if (p[0] <= 18 && p[1] <= 18 && p[2] <= 18) ++black_cnt;
+                    if (p[0] >= 238 && p[1] >= 238 && p[2] >= 238) ++white_cnt;
+                } else {
+                    if (p[0] <= 18) ++black_cnt;
+                    if (p[0] >= 238) ++white_cnt;
+                }
+                ++total;
+            }
+        }
+        if (total <= 0) return true;
+        const double b_ratio = static_cast<double>(black_cnt) / static_cast<double>(total);
+        const double w_ratio = static_cast<double>(white_cnt) / static_cast<double>(total);
+        return b_ratio >= 0.72 || w_ratio >= 0.72;
+    };
+
+    auto safe_stow_rod_for_abort = [&](const ImageView* latest_frame = nullptr) {
+        stop_cruise_timing();
+        stick.release_all(TouchReleaseReason::Interact);
+        if (cfg.patrol_only || ctx.should_stop()) return;
+        if (latest_frame != nullptr && !latest_frame->empty()) {
+            (void)detail::stow_rod_if_equipped(ctx, *latest_frame);
+            return;
+        }
+        if (auto c = ctx.frames->capture(); c.ok() && !c.value.empty()) {
+            (void)detail::stow_rod_if_equipped(ctx, c.value.view());
+        }
+    };
+
+    enum class CoastalVisitResetOutcome {
+        Unavailable,
+        QuotaExhausted,
+        Stopped,
+        GoalReached,
+        RecoveryFailed,
+        CoastNotFoundAfterReset,
+        RecoveredToCoast,
+    };
+
+    // 开局寻岸失败、巡逻中丢海与无鱼获超时共享本段 1 次 VisitUnstuck 拜访回家复位额度（成功上鱼后恢复）。
+    auto try_coastal_visit_reset = [&](const char* trigger_label,
+                                       bool reset_no_catch_after) -> CoastalVisitResetOutcome {
+        if (!cfg.patrol_only && eff_max_catches > 0 && res.total_catches >= eff_max_catches) {
+            return CoastalVisitResetOutcome::GoalReached;
+        }
+        if (ctx.clock->now_s() >= deadline) {
+            return CoastalVisitResetOutcome::GoalReached;
+        }
+        if (ctx.should_stop()) {
+            return CoastalVisitResetOutcome::Stopped;
+        }
+        if (cfg.patrol_only || !cfg.enable_visit_unstuck) {
+            return CoastalVisitResetOutcome::Unavailable;
+        }
+        if (visit_reset_used_since_catch) {
+            return CoastalVisitResetOutcome::QuotaExhausted;
+        }
+
+        visit_reset_used_since_catch = true;
+        auto nc_pause = no_catch_timer.pause_scope(ctx.clock);
+        stop_cruise_timing();
+        stick.release_all(TouchReleaseReason::Interact);
+        nav_trk.flush_yaw();
+        detail::emit_warn(ctx, std::string("海岸巡逻触发深度脱卡拜访回家复位（原因：") + trigger_label +
+                                   "），本段共享 1 次复位额度，上鱼后恢复……");
+
+        nav::UnstuckConfig vcfg{};
+        vcfg.enable_menu_unstuck = false;
+        vcfg.enable_visit_unstuck = true;
+        vcfg.visit_star_code = cfg.visit_star_code;
+        vcfg.max_attempts = 1;
+        vcfg.cooldown_s = 0.0;
+        nav::UnstuckState vstate{};
+        const UnstuckResult ur =
+            try_unstuck_recovery(ctx, &stick, nav.active() ? &nav : nullptr, vcfg, vstate);
+
+        if (ctx.should_stop()) {
+            return CoastalVisitResetOutcome::Stopped;
+        }
+        if (ctx.clock->now_s() >= deadline) {
+            return CoastalVisitResetOutcome::GoalReached;
+        }
+        if (!ur.recovered) {
+            detail::emit_warn(ctx, "拜访回家复位未能完成：" + ur.message);
+            return CoastalVisitResetOutcome::RecoveryFailed;
+        }
+
+        // 拜访回家重生后重新锁俯视、清空旧追踪状态并重新寻岸（必要时再走一次地图返海）。
+        (void)lock_top_down_pitch(ctx, stick, 4);
+        side = OceanSide::None;
+        unknown_side_scan_fails = 0;
+        unknown_side_first_lost_t = -1e9;
+        lost_coast_streak = 0;
+        map_nav_disabled = !use_map_enabled;
+        map_nav_fail_streak = 0;
+        hud_missing_since = -1.0;
+        prev_frame = {};
+        place_history.clear();
+        beach_guard_history.clear();
+        prev_ahead_x.reset();
+        smoothed_bearing_deg.reset();
+
+        if (!ctx.should_stop() && ctx.clock->now_s() < deadline) {
+            if (auto pc = ctx.frames->capture(); pc.ok() && !pc.value.empty()) {
+                const ImageView pfv = pc.value.view();
+                if (ctx.hud_probe && !ctx.hud_probe->is_rod_equipped(pfv, *ctx.mapper)) {
+                    (void)detail::ensure_rod_equipped(ctx, pfv);
+                }
+                const CoastalSceneSegment psc = segment_coastal_scene(
+                    pfv, seg_ai, ctx.mapper, cfg.use_onnx,
+                    resolve_patrol_beach_seg(ctx, seg_ai, cfg.use_onnx), false);
+                const ImageView p_deep = psc.raw_deep_mask_small.empty()
+                                             ? psc.ocean.mask_small.view()
+                                             : psc.raw_deep_mask_small.view();
+                if (psc.ocean.ocean_ratio >= 0.06 || psc.raw_deep_ocean_ratio >= 0.045) {
+                    side = detect_ocean_side(p_deep);
+                    if (side == OceanSide::None) {
+                        side = detect_ocean_side(psc.ocean.mask_small.view());
+                    }
+                }
+            }
+        }
+        if (side == OceanSide::None && !ctx.should_stop() && ctx.clock->now_s() < deadline) {
+            OceanSide scanned = OceanSide::None;
+            if (scan_360_in_place(ctx, stick, nav, deadline, /*raised=*/false, scanned, coast_track_offset, seg_ai) ||
+                (!ctx.should_stop() && ctx.clock->now_s() < deadline &&
+                 scan_360_in_place(ctx, stick, nav, deadline, /*raised=*/true, scanned, coast_track_offset, seg_ai))) {
+                side = scanned;
+            }
+        }
+        if (side == OceanSide::None && use_map_enabled && eff_auto_nav_to_coast &&
+            !ctx.should_stop() && ctx.clock->now_s() < deadline) {
+            (void)run_map_nav_to_coast("拜访回家复位后使用地图寻路返回海岸……", /*ignore_cooldown=*/true);
+            if (side == OceanSide::None && !ctx.should_stop() && ctx.clock->now_s() < deadline) {
+                OceanSide scanned = OceanSide::None;
+                if (scan_360_in_place(ctx, stick, nav, deadline, /*raised=*/true, scanned, coast_track_offset, seg_ai)) {
+                    side = scanned;
+                }
+            }
+        }
+
+        if (ctx.should_stop()) {
+            return CoastalVisitResetOutcome::Stopped;
+        }
+        if (ctx.clock->now_s() >= deadline) {
+            return CoastalVisitResetOutcome::GoalReached;
+        }
+        if (side == OceanSide::None) {
+            detail::emit_warn(ctx, "拜访回家复位后仍未重新定位到海岸");
+            return CoastalVisitResetOutcome::CoastNotFoundAfterReset;
+        }
+
+        const double recovered_t = ctx.clock->now_s();
+        last_known_side = side;
+        coastal_tracker.reset(side);
+        coast_patrol_use_map_nav = false;
+        last_pitch_t = recovered_t;
+        stall_grace_until = recovered_t + 2.0;
+        if (nav.active()) nav_trk.reset(recovered_t);
+        nc_pause.resume(recovered_t);
+        no_catch_timer.sync_external_paused_total(route_metrics.paused_s());
+        if (reset_no_catch_after || no_catch_timer.expired(recovered_t)) {
+            no_catch_timer.reset(recovered_t);
+            detail::emit_info(ctx, std::string("拜访回家复位并重新锁定海岸（海面在") + side_cn(side) +
+                                       "），无鱼获计时已重置，继续巡海钓鱼");
+        } else {
+            detail::emit_info(ctx, std::string("拜访回家复位并重新锁定海岸（海面在") + side_cn(side) +
+                                       "），继续巡海钓鱼");
+        }
+        return CoastalVisitResetOutcome::RecoveredToCoast;
+    };
+
+    enum class NoCatchCheckOutcome { Continue, Recovered, StopGoal, StopAbort };
+
+    auto check_no_catch_timeout = [&](const ImageView* latest_frame = nullptr) -> NoCatchCheckOutcome {
+        no_catch_timer.sync_external_paused_total(route_metrics.paused_s());
+        if (cfg.patrol_only || !no_catch_timer.enabled()) {
+            return NoCatchCheckOutcome::Continue;
+        }
+        // 目标优先原则：达到目标上鱼数或总时长时优先按正常完成收尾，绝不误判为无鱼获异常失败。
+        if (eff_max_catches > 0 && res.total_catches >= eff_max_catches) {
+            res.message = "已达目标上鱼数（" + std::to_string(res.total_catches) + " 条）";
+            detail::emit_info(ctx, "已满足停止条件（" + res.message + "），海岸巡海钓鱼安全收尾");
+            return NoCatchCheckOutcome::StopGoal;
+        }
+        const double now_nc = ctx.clock->now_s();
+        if (now_nc >= deadline) {
+            return NoCatchCheckOutcome::StopGoal;
+        }
+        if (!no_catch_timer.expired(now_nc)) {
+            return NoCatchCheckOutcome::Continue;
+        }
+
+        const auto vr = try_coastal_visit_reset("连续无鱼获超时", /*reset_no_catch_after=*/true);
+        if (vr == CoastalVisitResetOutcome::RecoveredToCoast) {
+            return NoCatchCheckOutcome::Recovered;
+        }
+        if (vr == CoastalVisitResetOutcome::GoalReached) {
+            return NoCatchCheckOutcome::StopGoal;
+        }
+        if (vr == CoastalVisitResetOutcome::Stopped) {
+            return NoCatchCheckOutcome::StopAbort;
+        }
+
+        safe_stow_rod_for_abort(latest_frame);
+        res.ok = false;
+        session_interrupted = true;
+        if (vr == CoastalVisitResetOutcome::RecoveryFailed) {
+            res.error_code = "VISIT_RECOVERY_FAILED";
+            res.interrupt_reason = "visit_recovery_failed";
+            res.message = "海岸巡逻自动钓鱼异常停止：连续 " + std::to_string(cfg.no_catch_stop_minutes) +
+                          " 分钟未有鱼获且拜访回家复位失败";
+        } else if (vr == CoastalVisitResetOutcome::CoastNotFoundAfterReset) {
+            res.error_code = "COAST_SEARCH_FAILED";
+            res.interrupt_reason = "coast_search_failed";
+            res.message = "海岸巡逻自动钓鱼异常停止：连续 " + std::to_string(cfg.no_catch_stop_minutes) +
+                          " 分钟未有鱼获，拜访回家复位后未找到海岸";
+        } else {
+            res.error_code = "NO_CATCH_TIMEOUT";
+            res.interrupt_reason = "no_catch_timeout";
+            res.message = "海岸巡逻自动钓鱼异常停止：连续 " + std::to_string(cfg.no_catch_stop_minutes) +
+                          " 分钟未有鱼获" + (visit_reset_used_since_catch ? "（已复位一次）" : "");
+        }
+        detail::emit_warn(ctx, res.message);
+        return NoCatchCheckOutcome::StopAbort;
     };
 
     auto do_turn_around = [&](bool force_inland_180 = false) -> bool {
@@ -5663,6 +5910,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             detail::emit_info(ctx, "已满足停止条件（" + res.message + "），海岸巡海钓鱼安全收尾");
             break;
         }
+        if (const auto nc_rc = check_no_catch_timeout(nullptr);
+            nc_rc == NoCatchCheckOutcome::StopGoal || nc_rc == NoCatchCheckOutcome::StopAbort) {
+            break;
+        } else if (nc_rc == NoCatchCheckOutcome::Recovered) {
+            continue;
+        }
 
         auto cap = ctx.frames->capture();
         if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; break; }
@@ -5713,10 +5966,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             !nr.ok_to_continue()) {
             res.ok = false;
             res.error_code = nr.error_code;
+            res.interrupt_reason = "network_fatal";
             res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
             session_interrupted = true;
             break;
         } else if (nr.recovered()) {
+            no_catch_timer.sync_external_paused_total(route_metrics.paused_s());
             hud_missing_since = -1.0;
             lost_coast_streak = 0;
             unknown_side_scan_fails = 0;
@@ -5751,6 +6006,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             last_pitch_t = now;
         }
         if (!cfg.patrol_only && check_bag_full(ctx, fv)) {
+            res.interrupt_reason = "bag_full";
             res.message = "背包已满或工具损坏，停止海岸巡海钓鱼";
             session_interrupted = true;
             detail::emit_warn(ctx, res.message);
@@ -5758,6 +6014,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         }
         bool ate_now = false;
         if (!cfg.patrol_only && !ensure_stamina_ok(ctx, stick, fv, cfg.auto_eat, res.eat_attempts, &ate_now)) {
+            res.interrupt_reason = "stamina_empty";
             res.message = "体力不足且无法自动补食，停止海岸巡海";
             session_interrupted = true;
             detail::emit_warn(ctx, res.message);
@@ -5866,6 +6123,11 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         // 重启/掉线时截图仍成功，只能靠「无主世界 HUD + 无深海」持续超时判定；4s 起先走居中断线重连守卫，90s 兜底交回队列。
         if (ctx.hud_probe != nullptr && ctx.mapper != nullptr) {
             const bool hud_ready = ctx.hud_probe->is_idle_hud(fv, *ctx.mapper);
+            const bool loading_frame = !hud_ready && is_loading_transition_frame(fv);
+            if (loading_frame) {
+                // 过场黑屏/白屏加载期不计入无鱼获时长。
+                no_catch_timer.deduct(std::clamp(frame_age_s, 0.0, 10.0));
+            }
             if (!hud_ready && scene.raw_deep_ocean_ratio <= 0.0) {
                 if (hud_missing_since < 0.0) hud_missing_since = now;
                 if ((now - hud_missing_since) >= 4.0 && (now - last_hud_net_check_t) >= 5.0) {
@@ -5874,11 +6136,13 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     if (!nr.ok_to_continue()) {
                         res.ok = false;
                         res.error_code = nr.error_code;
+                        res.interrupt_reason = "network_fatal";
                         res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
                         session_interrupted = true;
                         break;
                     }
                     if (nr.recovered()) {
+                        no_catch_timer.sync_external_paused_total(route_metrics.paused_s());
                         hud_missing_since = -1.0;
                         lost_coast_streak = 0;
                         unknown_side_scan_fails = 0;
@@ -5894,9 +6158,20 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 if ((now - hud_missing_since) >= 90.0) {
                     map_nav_fatal = true;
                     res.ok = false;
+                    res.interrupt_reason = "hud_lost";
                     res.message = "游戏重启/掉线，交回队列重跑 PetitStartApp";
                     detail::emit_warn(ctx, "连续 90s 无主世界 HUD 且视野无深海，判定游戏重启/掉线，交回队列重跑 PetitStartApp");
                     break;
+                }
+                if (loading_frame) {
+                    // 加载黑/白过场帧严禁执行海岸转向或累计失海计数，松杆短暂等待加载结束。
+                    stop_cruise_timing();
+                    stick.release_move();
+                    prev_frame = {};
+                    const double load_sleep_t0 = ctx.clock->now_s();
+                    ctx.clock->sleep_s(0.25);
+                    no_catch_timer.deduct(std::max(0.0, ctx.clock->now_s() - load_sleep_t0));
+                    continue;
                 }
             } else {
                 hud_missing_since = -1.0;
@@ -5997,6 +6272,45 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     coastal_tracker.reset(side);
                     detail::emit_info(ctx, std::string("开局 360° 扫海锁定海岸：海面在") + side_cn(side) +
                                                "，切回纯视觉+ONNX 贴岸巡海");
+                } else if (!cfg.patrol_only && !ctx.should_stop()) {
+                    if (ctx.clock->now_s() >= deadline) {
+                        break;
+                    }
+                    const auto vr = try_coastal_visit_reset("开局未检测到海岸", /*reset_no_catch_after=*/false);
+                    if (vr == CoastalVisitResetOutcome::RecoveredToCoast) {
+                        continue;
+                    }
+                    if (vr == CoastalVisitResetOutcome::GoalReached || vr == CoastalVisitResetOutcome::Stopped) {
+                        break;
+                    }
+                    if (vr == CoastalVisitResetOutcome::RecoveryFailed ||
+                        vr == CoastalVisitResetOutcome::CoastNotFoundAfterReset) {
+                        safe_stow_rod_for_abort(&fv);
+                        res.ok = false;
+                        session_interrupted = true;
+                        if (vr == CoastalVisitResetOutcome::RecoveryFailed) {
+                            res.error_code = "VISIT_RECOVERY_FAILED";
+                            res.interrupt_reason = "visit_recovery_failed";
+                            res.message = "开局寻岸失败且拜访回家复位未能完成，海岸巡逻安全停止";
+                        } else {
+                            res.error_code = "COAST_SEARCH_FAILED";
+                            res.interrupt_reason = "coast_search_failed";
+                            res.message = "开局拜访回家复位后仍未找到海岸，海岸巡逻安全停止";
+                        }
+                        detail::emit_warn(ctx, res.message);
+                        break;
+                    }
+                    // 未开启拜访脱卡且仍有充足剩余时长时，记录明确寻岸失败中断归因（#571）。
+                    if (cfg.patrol_minutes >= 0.10 && ctx.clock->now_s() < deadline) {
+                        safe_stow_rod_for_abort(&fv);
+                        res.ok = false;
+                        res.error_code = "COAST_SEARCH_FAILED";
+                        res.interrupt_reason = "coast_search_failed";
+                        res.message = "开局附近未检测到海岸，海岸巡逻安全停止";
+                        session_interrupted = true;
+                        detail::emit_warn(ctx, res.message);
+                        break;
+                    }
                 }
                 prev_frame = {};
                 if (nav.active()) nav_trk.reset(ctx.clock->now_s());
@@ -6055,12 +6369,96 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         if (unknown_side_scan_fails >= 2 &&
                             run_map_nav_to_coast("连续原地扫海仍未找到海面，启用地图寻路返回海边……",
                                                  /*ignore_cooldown=*/true) != MapCoastNavOutcome::NotRun) {
+                            if (side != OceanSide::None || !map_nav_disabled) {
+                                continue;
+                            }
+                            // 地图返海连续失败并已停用本局地图：若有 VisitUnstuck 额度先尝试一次拜访回家复位续钓。
+                            if (!cfg.patrol_only && !ctx.should_stop()) {
+                                const auto vr = try_coastal_visit_reset(
+                                    "巡逻丢海且扫海与地图返海均失败", /*reset_no_catch_after=*/false);
+                                if (vr == CoastalVisitResetOutcome::RecoveredToCoast) {
+                                    continue;
+                                }
+                                if (vr == CoastalVisitResetOutcome::GoalReached ||
+                                    vr == CoastalVisitResetOutcome::Stopped) {
+                                    break;
+                                }
+                                if (vr == CoastalVisitResetOutcome::RecoveryFailed ||
+                                    vr == CoastalVisitResetOutcome::CoastNotFoundAfterReset) {
+                                    safe_stow_rod_for_abort(&fv);
+                                    res.ok = false;
+                                    session_interrupted = true;
+                                    res.error_code = (vr == CoastalVisitResetOutcome::RecoveryFailed)
+                                                         ? "VISIT_RECOVERY_FAILED"
+                                                         : "COAST_SEARCH_FAILED";
+                                    res.interrupt_reason = (vr == CoastalVisitResetOutcome::RecoveryFailed)
+                                                               ? "visit_recovery_failed"
+                                                               : "coast_search_failed";
+                                    res.message = (vr == CoastalVisitResetOutcome::RecoveryFailed)
+                                                      ? "巡逻丢海且拜访回家复位失败，海岸巡逻安全停止"
+                                                      : "巡逻丢海后拜访回家复位仍未找到海岸，海岸巡逻安全停止";
+                                    detail::emit_warn(ctx, res.message);
+                                    break;
+                                }
+                            }
                             continue;
+                        }
+                        if (use_map_enabled && map_nav_disabled && unknown_side_scan_fails >= 2 &&
+                            !cfg.patrol_only && !ctx.should_stop()) {
+                            if (ctx.clock->now_s() >= deadline) {
+                                break;
+                            }
+                            const auto vr = try_coastal_visit_reset(
+                                "巡逻丢海且扫海与地图返海均失败", /*reset_no_catch_after=*/false);
+                            if (vr == CoastalVisitResetOutcome::RecoveredToCoast) {
+                                continue;
+                            }
+                            if (vr == CoastalVisitResetOutcome::GoalReached ||
+                                vr == CoastalVisitResetOutcome::Stopped) {
+                                break;
+                            }
+                            safe_stow_rod_for_abort(&fv);
+                            res.ok = false;
+                            session_interrupted = true;
+                            if (vr == CoastalVisitResetOutcome::RecoveryFailed) {
+                                res.error_code = "VISIT_RECOVERY_FAILED";
+                                res.interrupt_reason = "visit_recovery_failed";
+                                res.message = "巡逻丢海且拜访回家复位失败，海岸巡逻安全停止";
+                            } else {
+                                res.error_code = "COAST_SEARCH_FAILED";
+                                res.interrupt_reason = "coast_search_failed";
+                                res.message = std::string("巡逻丢失海岸且扫海与地图返海均失败，海岸巡逻安全停止") +
+                                              (visit_reset_used_since_catch ? "（已复位一次）" : "");
+                            }
+                            detail::emit_warn(ctx, res.message);
+                            break;
                         }
                         const double lost_elapsed_s = ctx.clock->now_s() - unknown_side_first_lost_t;
                         if (!use_map_enabled &&
                             (unknown_side_scan_fails >= 4 ||
                              (unknown_side_scan_fails >= 2 && lost_elapsed_s >= 90.0))) {
+                            if (!cfg.patrol_only && !ctx.should_stop() && ctx.clock->now_s() < deadline) {
+                                const auto vr = try_coastal_visit_reset(
+                                    "纯视觉巡逻连续丢海", /*reset_no_catch_after=*/false);
+                                if (vr == CoastalVisitResetOutcome::RecoveredToCoast) {
+                                    continue;
+                                }
+                                if (vr == CoastalVisitResetOutcome::GoalReached ||
+                                    vr == CoastalVisitResetOutcome::Stopped) {
+                                    break;
+                                }
+                                if (vr == CoastalVisitResetOutcome::RecoveryFailed) {
+                                    safe_stow_rod_for_abort(&fv);
+                                    res.ok = false;
+                                    res.error_code = "VISIT_RECOVERY_FAILED";
+                                    res.interrupt_reason = "visit_recovery_failed";
+                                    res.message = "纯视觉巡逻丢海且拜访回家复位失败，海岸巡逻安全停止";
+                                    session_interrupted = true;
+                                    detail::emit_warn(ctx, res.message);
+                                    break;
+                                }
+                            }
+                            safe_stow_rod_for_abort(&fv);
                             detail::emit_warn(ctx, "纯海岸视觉模式连续 " +
                                                        std::to_string(unknown_side_scan_fails) +
                                                        " 轮原地扫海与折返探海均未发现海面（失海 " +
@@ -6068,6 +6466,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                                        "s），优雅停止巡海防无限空转");
                             res.ok = false;
                             res.error_code = "COAST_LOST_NO_MAP";
+                            res.interrupt_reason = "coast_search_failed";
                             res.message = "纯海岸视觉模式连续多轮扫海与折返探海均未发现海面，已安全停止";
                             session_interrupted = true;
                             break;
@@ -6586,6 +6985,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         nav::record_cam_drag_yaw(nav, pre_aim_cam_dx - cam_before_attempt);
                     }
                     if (f_res == FishAttemptResult::StaminaStop) {
+                        res.interrupt_reason = "stamina_empty";
                         res.message = "抛竿中体力耗尽且无法自动补食，停止海岸巡海";
                         session_interrupted = true;
                         detail::emit_warn(ctx, res.message);
@@ -6597,6 +6997,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                 const auto nr =
                                     net_guard.check_and_recover(ctx, ac.value.view(), &stick, false);
                                 if (nr.recovered()) {
+                                    no_catch_timer.sync_external_paused_total(route_metrics.paused_s());
                                     hud_missing_since = -1.0;
                                     (void)lock_top_down_pitch(ctx, stick, 4);
                                     last_pitch_t = ctx.clock->now_s();
@@ -6607,6 +7008,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                 if (!nr.ok_to_continue()) {
                                     res.ok = false;
                                     res.error_code = nr.error_code;
+                                    res.interrupt_reason = "network_fatal";
                                     res.message = nr.error_code.empty()
                                                       ? nr.message
                                                       : ("[" + nr.error_code + "] " + nr.message);
@@ -6619,6 +7021,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         break;
                     }
                     if (f_res == FishAttemptResult::Caught) {
+                        // 仅真正成功钓获上鱼才重置有效无鱼获计时器并恢复本段 VisitUnstuck 复位额度。
+                        no_catch_timer.sync_external_paused_total(route_metrics.paused_s());
+                        no_catch_timer.reset(ctx.clock->now_s());
+                        visit_reset_used_since_catch = false;
                         exclude_xy.reset();
                         shallow_reject_streak = 0;
                         shallow_patrol_sec = 0.0;
@@ -6754,6 +7160,15 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                         break;
                                     }
                                 }
+                            }
+                        }
+                        if (f_res != FishAttemptResult::Caught && !ctx.should_stop()) {
+                            const auto nc_rc = check_no_catch_timeout(nullptr);
+                            if (nc_rc == NoCatchCheckOutcome::StopGoal || nc_rc == NoCatchCheckOutcome::StopAbort) {
+                                break;
+                            }
+                            if (nc_rc == NoCatchCheckOutcome::Recovered) {
+                                continue;
                             }
                         }
                     }
@@ -9109,11 +9524,15 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     append_radiant_summary(res);
     if (ctx.should_stop()) {
         res.ok = false;
+        res.interrupt_reason.clear();
         res.message = "已手动停止";
     } else if (res.message.empty()) {
         res.message = use_custom_stop ? "已达自定义最长时长" : "巡海时长到期";
     }
-    session_guard.finish(ctx.should_stop() ? "stopped" : ((!res.ok || session_interrupted) ? "interrupted" : "completed"));
+    const std::string_view final_status =
+        ctx.should_stop() ? "stopped" : ((!res.ok || session_interrupted) ? "interrupted" : "completed");
+    session_guard.finish(final_status,
+                         (final_status == "interrupted") ? std::string_view(res.interrupt_reason) : std::string_view{});
     return res;
 }
 

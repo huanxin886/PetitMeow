@@ -763,6 +763,7 @@ struct FishSessionEndMetric {
     std::string_view mode;
     std::string_view session_id;
     std::string_view status = "completed"; // "completed" | "stopped" | "interrupted"
+    std::string_view interrupt_reason;     // 可选异常中断归因码，如 no_catch_timeout / coast_search_failed
     int casts = 0;
     int catches = 0;
     int radiant_catches = 0;
@@ -782,6 +783,9 @@ inline void emit_fish_session_end(TaskContext& ctx, const FishSessionEndMetric& 
     obj.set("mode", std::string(m.mode));
     obj.set("session_id", std::string(m.session_id));
     obj.set("status", std::string(m.status));
+    if (!m.interrupt_reason.empty()) {
+        obj.set("interrupt_reason", std::string(m.interrupt_reason));
+    }
     obj.set("casts", m.casts);
     obj.set("catches", m.catches);
     obj.set("radiant_catches", m.radiant_catches);
@@ -843,7 +847,7 @@ public:
         return ctx_.clock ? std::max(0.0, ctx_.clock->now_s() - start_t_) : 0.0;
     }
 
-    void finish(std::string_view status) {
+    void finish(std::string_view status, std::string_view interrupt_reason = {}) {
         if (emitted_) return;
         emitted_ = true;
         FishSessionEndMetric m = snapshot_fn_ ? snapshot_fn_() : FishSessionEndMetric{};
@@ -851,6 +855,9 @@ public:
         m.mode = mode_;
         m.session_id = session_id_;
         m.status = status;
+        if (!interrupt_reason.empty()) {
+            m.interrupt_reason = interrupt_reason;
+        }
         m.duration_s = elapsed_s();
         emit_fish_session_end(ctx_, m);
     }

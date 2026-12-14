@@ -8,6 +8,7 @@
 
 #include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/route_metrics.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "task_internal.hpp"
@@ -974,6 +975,8 @@ NetworkRecoveryResult NetworkReconnectGuard::check_and_recover(TaskContext& ctx,
 
     retry_timestamps_.push_back(now);
     int attempt_no = static_cast<int>(retry_timestamps_.size());
+    // 重连等待计入活跃时钟暂停，确保不计入 RouteMetrics 停滞与海岸无鱼获计时。
+    auto route_pause = RouteMetrics::pause_active(ctx);
     const double deadline = now + max_wait_s;
     const double min_settle_s = std::min(1.2, max_wait_s * 0.20);
     const double ready_interval_s = std::min(0.5, max_wait_s * 0.08);

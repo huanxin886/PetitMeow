@@ -104,6 +104,7 @@ data class FishingSessionRecord(
     val endedAtMs: Long? = null,
     val durationSecs: Long = 0L,
     val status: String = STATUS_RUNNING,
+    val interruptReason: String? = null,
     val casts: Int = 0,
     val catches: Int = 0,
     val goldRarityCatches: Int = 0,
@@ -132,6 +133,14 @@ data class FishingSessionRecord(
         const val STATUS_COMPLETED = "completed"
         const val STATUS_STOPPED = "stopped"
         const val STATUS_INTERRUPTED = "interrupted"
+
+        const val REASON_NO_CATCH_TIMEOUT = "no_catch_timeout"
+        const val REASON_COAST_SEARCH_FAILED = "coast_search_failed"
+        const val REASON_VISIT_RECOVERY_FAILED = "visit_recovery_failed"
+        const val REASON_NETWORK_FATAL = "network_fatal"
+        const val REASON_BAG_FULL = "bag_full"
+        const val REASON_STAMINA_EMPTY = "stamina_empty"
+        const val REASON_HUD_LOST = "hud_lost"
 
         val VALID_STATUSES: Set<String> = setOf(
             STATUS_RUNNING,
@@ -439,11 +448,16 @@ object FishingStatsAggregator {
         val safeStatus = session.status.trim().lowercase().let {
             if (it in FishingSessionRecord.VALID_STATUSES) it else FishingSessionRecord.STATUS_COMPLETED
         }
+        val safeInterruptReason = session.interruptReason
+            ?.trim()
+            ?.takeIf(String::isNotEmpty)
+            ?.takeIf { safeStatus == FishingSessionRecord.STATUS_INTERRUPTED }
 
         return session.copy(
             mode = FishingMode.fromWire(session.mode).wire,
             durationSecs = session.durationSecs.coerceAtLeast(0L),
             status = safeStatus,
+            interruptReason = safeInterruptReason,
             casts = session.casts.coerceAtLeast(0),
             catches = safeCatches,
             goldRarityCatches = gold,

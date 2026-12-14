@@ -484,6 +484,8 @@ struct PatrolFishingConfig {
     bool enable_menu_unstuck = true;
     bool enable_visit_unstuck = false;
     std::string visit_star_code;
+    // 海岸巡逻长时间无鱼获自动停止阈值（分钟，默认 5；0 关闭；纯巡逻模式不生效）。
+    int no_catch_stop_minutes = 5;
 
     bool effective_use_map() const { return use_map; }
     PatrolSprintMode effective_sprint_mode() const {
@@ -511,8 +513,157 @@ struct PatrolFishingConfig {
         if (sec > 86400) return 86400;
         return static_cast<int>(sec);
     }
+    int effective_no_catch_stop_seconds() const {
+        if (patrol_only || no_catch_stop_minutes <= 0) return 0;
+        const int clamped = (no_catch_stop_minutes > 999) ? 999 : no_catch_stop_minutes;
+        return clamped * 60;
+    }
 
     static PatrolFishingConfig from_json(std::string_view json_text, double default_offset = 165.0);
+};
+
+// 海岸巡逻有效无鱼获计时器：
+// - 自动剔除暂停、加载、脱卡、重连等非有效钓鱼耗时（支持嵌套暂停作用域与外部累计暂停同步）；
+// - 仅在真正成功钓获上鱼（或深度脱卡重新锁岸）后 reset；发现鱼影、空竿、逃脱均不重置。
+class CoastalNoCatchTimer {
+public:
+    class ScopedPause {
+    public:
+        ScopedPause() = default;
+        ScopedPause(CoastalNoCatchTimer& timer, double now_s, const IClock* clk = nullptr) noexcept
+            : timer_(&timer), clock_(clk) {
+            timer_->pause(now_s);
+        }
+        ~ScopedPause() noexcept { resume(); }
+        ScopedPause(ScopedPause&& o) noexcept : timer_(o.timer_), clock_(o.clock_) {
+            o.timer_ = nullptr;
+            o.clock_ = nullptr;
+        }
+        ScopedPause& operator=(ScopedPause&& o) noexcept {
+            if (this != &o) {
+                resume();
+                timer_ = o.timer_;
+                clock_ = o.clock_;
+                o.timer_ = nullptr;
+                o.clock_ = nullptr;
+            }
+            return *this;
+        }
+        ScopedPause(const ScopedPause&) = delete;
+        ScopedPause& operator=(const ScopedPause&) = delete;
+
+        void resume(double now_s) noexcept {
+            if (timer_ != nullptr) {
+                timer_->resume(now_s);
+                timer_ = nullptr;
+                clock_ = nullptr;
+            }
+        }
+        void resume() noexcept {
+            if (timer_ != nullptr) {
+                const double t = (clock_ != nullptr) ? clock_->now_s() : timer_->pause_started_s_;
+                timer_->resume(t);
+                timer_ = nullptr;
+                clock_ = nullptr;
+            }
+        }
+
+    private:
+        CoastalNoCatchTimer* timer_ = nullptr;
+        const IClock* clock_ = nullptr;
+    };
+
+    void start(double now_s, double timeout_s) noexcept {
+        started_ = true;
+        timeout_s_ = (timeout_s > 0.0) ? timeout_s : 0.0;
+        anchor_s_ = now_s;
+        excluded_s_ = 0.0;
+        pause_depth_ = 0;
+        pause_started_s_ = now_s;
+    }
+
+    void reset(double now_s) noexcept {
+        if (!started_) return;
+        anchor_s_ = now_s;
+        excluded_s_ = 0.0;
+        if (pause_depth_ > 0) {
+            pause_started_s_ = now_s;
+        }
+    }
+
+    void pause(double now_s) noexcept {
+        if (!started_) return;
+        if (pause_depth_ == 0) {
+            pause_started_s_ = now_s;
+        }
+        ++pause_depth_;
+    }
+
+    void resume(double now_s) noexcept {
+        if (!started_ || pause_depth_ == 0) return;
+        --pause_depth_;
+        if (pause_depth_ == 0) {
+            const double delta = now_s - pause_started_s_;
+            if (delta > 0.0) {
+                excluded_s_ += delta;
+            }
+        }
+    }
+
+    void deduct(double delta_s) noexcept {
+        if (!started_ || delta_s <= 0.0) return;
+        if (pause_depth_ == 0) {
+            excluded_s_ += delta_s;
+        }
+    }
+
+    // 同步外部单调累计暂停秒数（如 RouteMetrics::paused_s()），仅扣减增量且在本地暂停期间不重复叠加。
+    void sync_external_paused_total(double external_paused_total_s) noexcept {
+        if (!started_ || external_paused_total_s <= last_external_paused_total_s_) return;
+        const double delta = external_paused_total_s - last_external_paused_total_s_;
+        last_external_paused_total_s_ = external_paused_total_s;
+        if (pause_depth_ == 0 && delta > 0.0) {
+            excluded_s_ += delta;
+        }
+    }
+
+    ScopedPause pause_scope(const IClock* clk) noexcept {
+        const double now_s = (clk != nullptr) ? clk->now_s() : pause_started_s_;
+        return ScopedPause(*this, now_s, clk);
+    }
+
+    bool enabled() const noexcept { return started_ && timeout_s_ > 0.0; }
+    bool is_paused() const noexcept { return pause_depth_ > 0; }
+    double timeout_s() const noexcept { return timeout_s_; }
+
+    double excluded_s(double now_s) const noexcept {
+        if (!started_) return 0.0;
+        double total = excluded_s_;
+        if (pause_depth_ > 0 && now_s > pause_started_s_) {
+            total += (now_s - pause_started_s_);
+        }
+        return total;
+    }
+
+    double elapsed_s(double now_s) const noexcept {
+        if (!started_) return 0.0;
+        const double raw = now_s - anchor_s_;
+        const double eff = raw - excluded_s(now_s);
+        return (eff > 0.0) ? eff : 0.0;
+    }
+
+    bool expired(double now_s) const noexcept {
+        return enabled() && elapsed_s(now_s) >= timeout_s_;
+    }
+
+private:
+    bool started_ = false;
+    double timeout_s_ = 0.0;
+    double anchor_s_ = 0.0;
+    double excluded_s_ = 0.0;
+    double pause_started_s_ = 0.0;
+    unsigned pause_depth_ = 0;
+    double last_external_paused_total_s_ = 0.0;
 };
 
 struct PatrolFishingResult {
@@ -531,6 +682,7 @@ struct PatrolFishingResult {
     std::map<std::string, int> harvest_counts;
     std::string summary;
     std::string error_code;
+    std::string interrupt_reason;
     std::string message;
     int radiant_catches = 0;
 };

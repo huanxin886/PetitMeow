@@ -2355,6 +2355,9 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
     if (const auto* v = obj.find("custom_max_duration_minutes")) {
         cfg.custom_max_duration_minutes = std::clamp(parse_non_neg_double(v), 0.0, 1440.0);
     }
+    if (const auto* v = obj.find("no_catch_stop_minutes")) {
+        cfg.no_catch_stop_minutes = std::clamp(static_cast<int>(std::lround(parse_non_neg_double(v))), 0, 999);
+    }
     if (const auto* v = obj.find("ocr_catch_name"); v && v->is_bool()) cfg.ocr_catch_name = v->as_bool();
     if (const auto* v = obj.find("auto_radiant_screenshot"); v && v->is_bool()) {
         cfg.radiant_screenshot.enabled = v->as_bool();
@@ -2511,6 +2514,7 @@ PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(std::strin
         !read_strict_double("patrol_minutes", 0.1, 180.0, res.config.patrol_minutes) ||
         !read_strict_int("custom_target_catches", 0, 999, res.config.custom_target_catches) ||
         !read_strict_double("custom_max_duration_minutes", 0.0, 1440.0, res.config.custom_max_duration_minutes) ||
+        !read_strict_int("no_catch_stop_minutes", 0, 999, res.config.no_catch_stop_minutes) ||
         !read_strict_double("contour_offset_px", 45.0, 220.0, res.config.contour_offset_px_720) ||
         !read_strict_bool("avoid_competition", res.config.avoid_competition) ||
         !read_strict_bool("auto_eat", res.config.auto_eat) ||

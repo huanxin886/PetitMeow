@@ -1955,6 +1955,13 @@
     <string name="fishing_stats_session_status_completed">已完成</string>
     <string name="fishing_stats_session_status_stopped">已停止</string>
     <string name="fishing_stats_session_status_interrupted">已中断</string>
+    <string name="fishing_stats_interrupt_no_catch_timeout">无鱼获超时</string>
+    <string name="fishing_stats_interrupt_coast_search_failed">寻岸失败</string>
+    <string name="fishing_stats_interrupt_visit_recovery_failed">拜访复位失败</string>
+    <string name="fishing_stats_interrupt_network_fatal">断线熔断</string>
+    <string name="fishing_stats_interrupt_bag_full">背包已满</string>
+    <string name="fishing_stats_interrupt_stamina_empty">体力耗尽</string>
+    <string name="fishing_stats_interrupt_hud_lost">脱离主世界</string>
     <string name="fishing_stats_session_rate_line">%1$s 条/分 · 预计 %2$s 条/时 · 抛竿 %3$d（%4$s%%）</string>
     <string name="fishing_stats_empty_title">暂无鱼获记录</string>
     <string name="fishing_stats_empty_hint">在任务页启动任意钓鱼任务后，每次收竿都会自动统计品质、鱼种与效率</string>

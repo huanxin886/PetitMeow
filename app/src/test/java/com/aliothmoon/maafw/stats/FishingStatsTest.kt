@@ -413,4 +413,79 @@ class FishingStatsTest {
         val afterClearReload = FishingStatsStore(statsDir, clock = { nowMs }, zoneId = zone)
         assertEquals(0, afterClearReload.state.value.totalSessions)
     }
+
+    @Test
+    fun interruptedSessionRecordsAndPersistsAttributionAndLegacyLedgerLoadsCleanly() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        var nowMs = ZonedDateTime.of(2026, 4, 12, 10, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val statsDir = File(tempFolder.root, "interrupt_attribution")
+        val store = FishingStatsStore(statsDir, clock = { nowMs }, zoneId = zone)
+
+        fun emit(body: String) {
+            val payload = parsePetitMetricLine("@@PETIT:METRIC@@ $body")
+            assertNotNull("Failed to parse metric: $body", payload)
+            store.onMetric(payload!!)
+        }
+
+        // 1. no_catch_timeout 中断落账
+        emit("""{"task":"coastal_fishing","phase":"fish_session_start","mode":"coastal","session_id":"c_nc"}""")
+        nowMs += 300_000L
+        emit("""{"task":"coastal_fishing","phase":"fish_session_end","mode":"coastal","session_id":"c_nc","status":"interrupted","interrupt_reason":"no_catch_timeout","casts":3,"catches":0,"duration_s":300.0}""")
+
+        // 2. coast_search_failed 中断落账
+        nowMs += 10_000L
+        emit("""{"task":"coastal_fishing","phase":"fish_session_start","mode":"coastal","session_id":"c_csf"}""")
+        nowMs += 25_000L
+        emit("""{"task":"coastal_fishing","phase":"fish_session_end","mode":"coastal","session_id":"c_csf","status":"interrupted","interrupt_reason":"coast_search_failed","casts":0,"catches":0,"duration_s":25.0}""")
+
+        // 3. 手动停止优先：即便携带残留 stop_reason 也不落为 interruptReason
+        nowMs += 10_000L
+        emit("""{"task":"coastal_fishing","phase":"fish_session_start","mode":"coastal","session_id":"c_stop"}""")
+        nowMs += 15_000L
+        emit("""{"task":"coastal_fishing","phase":"fish_session_end","mode":"coastal","session_id":"c_stop","status":"stopped","stop_reason":"coast_search_failed","casts":1,"catches":0,"duration_s":15.0}""")
+
+        val reloaded = FishingStatsStore(statsDir, clock = { nowMs }, zoneId = zone).state.value
+        val byId = reloaded.allSessions.associateBy { it.sessionId }
+        assertEquals(FishingSessionRecord.STATUS_INTERRUPTED, byId["c_nc"]?.status)
+        assertEquals(FishingSessionRecord.REASON_NO_CATCH_TIMEOUT, byId["c_nc"]?.interruptReason)
+        assertEquals(FishingSessionRecord.STATUS_INTERRUPTED, byId["c_csf"]?.status)
+        assertEquals(FishingSessionRecord.REASON_COAST_SEARCH_FAILED, byId["c_csf"]?.interruptReason)
+        assertEquals(FishingSessionRecord.STATUS_STOPPED, byId["c_stop"]?.status)
+        assertNull(byId["c_stop"]?.interruptReason)
+
+        // 4. 向后兼容：不含 interruptReason 字段的旧版 ledger.json 必须无损反序列化
+        val legacyDir = File(tempFolder.root, "legacy_ledger")
+        legacyDir.mkdirs()
+        File(legacyDir, FishingStatsStore.LEDGER_FILE_NAME).writeText(
+            """
+            {
+              "schemaVersion": 1,
+              "updatedAtMs": $nowMs,
+              "sessions": [
+                {
+                  "sessionId": "legacy_01",
+                  "dayKey": "2026-04-12",
+                  "mode": "coastal",
+                  "startedAtMs": ${nowMs - 120_000L},
+                  "updatedAtMs": $nowMs,
+                  "endedAtMs": $nowMs,
+                  "durationSecs": 120,
+                  "status": "interrupted",
+                  "casts": 4,
+                  "catches": 1,
+                  "fishCounts": {"草鱼": 1}
+                }
+              ]
+            }
+            """.trimIndent(),
+            Charsets.UTF_8,
+        )
+        val legacyStore = FishingStatsStore(legacyDir, clock = { nowMs }, zoneId = zone).state.value
+        assertEquals(1, legacyStore.totalSessions)
+        assertEquals(1, legacyStore.totalCatches)
+        val legacyRec = legacyStore.allSessions.single()
+        assertEquals("legacy_01", legacyRec.sessionId)
+        assertEquals(FishingSessionRecord.STATUS_INTERRUPTED, legacyRec.status)
+        assertNull(legacyRec.interruptReason)
+    }
 }

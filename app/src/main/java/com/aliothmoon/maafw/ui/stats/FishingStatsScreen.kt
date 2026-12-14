@@ -1898,7 +1898,19 @@ private fun SessionRecordTile(
     val (statusRes, statusTone) = when (session.status) {
         FishingSessionRecord.STATUS_RUNNING -> R.string.fishing_stats_session_status_running to palette.success
         FishingSessionRecord.STATUS_STOPPED -> R.string.fishing_stats_session_status_stopped to palette.warning
-        FishingSessionRecord.STATUS_INTERRUPTED -> R.string.fishing_stats_session_status_interrupted to palette.neutral
+        FishingSessionRecord.STATUS_INTERRUPTED -> {
+            val reasonRes = when (session.interruptReason?.lowercase()) {
+                FishingSessionRecord.REASON_NO_CATCH_TIMEOUT -> R.string.fishing_stats_interrupt_no_catch_timeout
+                FishingSessionRecord.REASON_COAST_SEARCH_FAILED -> R.string.fishing_stats_interrupt_coast_search_failed
+                FishingSessionRecord.REASON_VISIT_RECOVERY_FAILED -> R.string.fishing_stats_interrupt_visit_recovery_failed
+                FishingSessionRecord.REASON_NETWORK_FATAL -> R.string.fishing_stats_interrupt_network_fatal
+                FishingSessionRecord.REASON_BAG_FULL -> R.string.fishing_stats_interrupt_bag_full
+                FishingSessionRecord.REASON_STAMINA_EMPTY -> R.string.fishing_stats_interrupt_stamina_empty
+                FishingSessionRecord.REASON_HUD_LOST -> R.string.fishing_stats_interrupt_hud_lost
+                else -> R.string.fishing_stats_session_status_interrupted
+            }
+            reasonRes to palette.neutral
+        }
         else -> R.string.fishing_stats_session_status_completed to palette.info
     }
     val fishList = remember(session.fishCounts, session.fishRarityHints) {

@@ -1969,6 +1969,13 @@
     <string name="fishing_stats_session_status_completed">Completed</string>
     <string name="fishing_stats_session_status_stopped">Stopped</string>
     <string name="fishing_stats_session_status_interrupted">Interrupted</string>
+    <string name="fishing_stats_interrupt_no_catch_timeout">No-catch timeout</string>
+    <string name="fishing_stats_interrupt_coast_search_failed">Coast search failed</string>
+    <string name="fishing_stats_interrupt_visit_recovery_failed">Visit reset failed</string>
+    <string name="fishing_stats_interrupt_network_fatal">Network fatal</string>
+    <string name="fishing_stats_interrupt_bag_full">Bag full</string>
+    <string name="fishing_stats_interrupt_stamina_empty">Out of stamina</string>
+    <string name="fishing_stats_interrupt_hud_lost">Lost main HUD</string>
     <string name="fishing_stats_session_rate_line">%1$s/min · Est. %2$s/hr · %3$d casts (%4$s%%)</string>
     <string name="fishing_stats_empty_title">No Fishing Records Yet</string>
     <string name="fishing_stats_empty_hint">Start any fishing task to automatically track catches, rarities, species, and hourly efficiency</string>
