@@ -1,6 +1,7 @@
 #include "bridge_preview.h"
 
 #include "bridge_frame_buffer.h"
+#include "preview_pacer.h"
 #include "preview_telemetry.h"
 
 #include <android/hardware_buffer.h>
@@ -110,7 +111,7 @@ jobject g_previewSurfaceObj = nullptr;
 std::mutex g_previewMutex;
 std::atomic<bool> g_hasPreview{false};
 
-// Session / epoch tracking (all default OFF for debug features).
+// Session / epoch tracking (all debug features default strictly OFF).
 std::atomic<uint64_t> g_runId{0};
 std::atomic<int64_t> g_displayGeneration{0};
 std::atomic<uint64_t> g_surfaceEpoch{0};
@@ -125,6 +126,9 @@ std::thread g_renderThread;
 std::queue<QueuedPreviewItem> g_renderQueue;
 std::mutex g_renderMutex;
 std::condition_variable g_renderCv;
+// Incremented under g_renderMutex on every enqueue, overwrite, control, touch, or config event
+// so any interruptible pacing wait wakes immediately without relying on a future VSync tick.
+uint64_t g_controlRevision = 0;
 std::atomic<bool> g_renderThreadRunning{false};
 ANativeWindow *g_pendingWindow = nullptr;
 bool g_pendingDetach = false;
@@ -158,7 +162,28 @@ void ReleasePreviewImage(AImage *image) {
     GetPreviewTelemetry().OnImageReleased();
 }
 
-void SyncTelemetryStateLocked(bool surfaceAttached) {
+FrameIdentity CurrentActiveEpoch() {
+    FrameIdentity epoch{};
+    epoch.run_id = g_runId.load(std::memory_order_acquire);
+    epoch.display_generation = g_displayGeneration.load(std::memory_order_acquire);
+    epoch.surface_epoch = g_surfaceEpoch.load(std::memory_order_acquire);
+    epoch.capture_seq = kUnknownInt64;
+    epoch.mode_epoch = g_modeEpoch.load(std::memory_order_acquire);
+    return epoch;
+}
+
+PacerConfig BuildCurrentPacerConfig() {
+    PacerConfig cfg{};
+    cfg.enabled = g_pacingDebugEnabled.load(std::memory_order_acquire);
+    const int32_t milliHz = g_displayRefreshMilliHz.load(std::memory_order_acquire);
+    cfg.display_refresh_hz = (milliHz > 0) ? (static_cast<double>(milliHz) / 1000.0) : 0.0;
+    cfg.display_period_ns = kUnknownInt64;
+    return cfg;
+}
+
+void SyncTelemetryStateLocked(bool surfaceAttached,
+                              PreviewMode effectiveMode,
+                              ActiveModeReason effectiveReason) {
     auto &telemetry = GetPreviewTelemetry();
     const uint64_t modeEpoch = g_modeEpoch.load(std::memory_order_acquire);
     telemetry.SetIdentityEpochs(
@@ -170,14 +195,36 @@ void SyncTelemetryStateLocked(bool surfaceAttached) {
     const PreviewMode requested = g_pacingDebugEnabled.load(std::memory_order_acquire)
             ? PreviewMode::kRealFramePacing
             : PreviewMode::kPassthroughOff;
-    ActiveModeReason reason = ActiveModeReason::kDefaultOff;
     if (!surfaceAttached) {
-        reason = ActiveModeReason::kSurfaceDetached;
-    } else if (g_touchActive.load(std::memory_order_acquire)) {
-        reason = ActiveModeReason::kTouchPreempted;
+        telemetry.SetModeState(requested, PreviewMode::kPassthroughOff,
+                               ActiveModeReason::kSurfaceDetached, modeEpoch);
+        return;
     }
-    // P0 baseline keeps effective mode strictly at kPassthroughOff until P1 pacer wiring.
-    telemetry.SetModeState(requested, PreviewMode::kPassthroughOff, reason, modeEpoch);
+    telemetry.SetModeState(requested, effectiveMode, effectiveReason, modeEpoch);
+}
+
+void SyncTelemetryDefaultLocked(bool surfaceAttached) {
+    const bool pacingRequested = g_pacingDebugEnabled.load(std::memory_order_acquire);
+    if (!surfaceAttached) {
+        SyncTelemetryStateLocked(false, PreviewMode::kPassthroughOff, ActiveModeReason::kSurfaceDetached);
+        return;
+    }
+    if (!pacingRequested) {
+        SyncTelemetryStateLocked(true, PreviewMode::kPassthroughOff, ActiveModeReason::kDefaultOff);
+        return;
+    }
+    if (g_touchActive.load(std::memory_order_acquire)) {
+        SyncTelemetryStateLocked(true, PreviewMode::kPassthroughOff, ActiveModeReason::kTouchPreempted);
+        return;
+    }
+    const int32_t milliHz = g_displayRefreshMilliHz.load(std::memory_order_acquire);
+    if (milliHz <= 0) {
+        SyncTelemetryStateLocked(true, PreviewMode::kPassthroughOff,
+                                 ActiveModeReason::kRefreshRateUnsupported);
+        return;
+    }
+    SyncTelemetryStateLocked(true, PreviewMode::kRealFramePacing,
+                             ActiveModeReason::kDebugSwitchEnabled);
 }
 
 void FlushPendingTimestampsAsUnknown() {
@@ -245,7 +292,6 @@ bool EnqueuePendingTimestamp(EGLuint64KHR frameId, const PreviewFrameRecord &rec
             return true;
         }
     }
-    // Bounded ring full: retire slot 0 as unknown present time to avoid unbounded growth.
     auto &telemetry = GetPreviewTelemetry();
     if (telemetry.IsEnabled()) {
         g_pendingTimestamps[0].record.actual_present_monotonic_ns = kUnknownInt64;
@@ -622,11 +668,29 @@ void RenderLoop() {
     ANativeWindow *window = nullptr;
     auto &telemetry = GetPreviewTelemetry();
 
+    // Render-thread-owned pure C++17 pacer (strictly disabled by default).
+    RealFramePacer pacer(BuildCurrentPacerConfig());
+    bool lastPacingEnabled = g_pacingDebugEnabled.load(std::memory_order_acquire);
+    int32_t lastRefreshMilliHz = g_displayRefreshMilliHz.load(std::memory_order_acquire);
+
     while (g_renderThreadRunning.load(std::memory_order_acquire)) {
+        const bool pacingEnabled = g_pacingDebugEnabled.load(std::memory_order_acquire);
+        const int32_t refreshMilliHz = g_displayRefreshMilliHz.load(std::memory_order_acquire);
+        if (pacingEnabled != lastPacingEnabled || refreshMilliHz != lastRefreshMilliHz) {
+            pacer.SetConfig(BuildCurrentPacerConfig());
+            lastPacingEnabled = pacingEnabled;
+            lastRefreshMilliHz = refreshMilliHz;
+        }
+
         QueuedPreviewItem item{};
+        QueuedPreviewItem droppedItem{};
+        DropReason droppedReason = DropReason::kNone;
+        CandidateFrameMeta presentedMeta{};
+        bool notifyPacerPresented = false;
         ANativeWindow *nextWindow = nullptr;
         bool detach = false;
         bool blank = false;
+
         {
             std::unique_lock<std::mutex> lock(g_renderMutex);
             g_renderCv.wait(lock, [] {
@@ -639,6 +703,15 @@ void RenderLoop() {
                 break;
             }
 
+            // Re-sync pacer config after waking in case debug switch or refresh changed while idle.
+            const bool wakePacing = g_pacingDebugEnabled.load(std::memory_order_acquire);
+            const int32_t wakeRefresh = g_displayRefreshMilliHz.load(std::memory_order_acquire);
+            if (wakePacing != lastPacingEnabled || wakeRefresh != lastRefreshMilliHz) {
+                pacer.SetConfig(BuildCurrentPacerConfig());
+                lastPacingEnabled = wakePacing;
+                lastRefreshMilliHz = wakeRefresh;
+            }
+
             detach = g_pendingDetach;
             g_pendingDetach = false;
             nextWindow = g_pendingWindow;
@@ -646,11 +719,90 @@ void RenderLoop() {
             blank = g_pendingBlank;
             g_pendingBlank = false;
 
-            if (!g_renderQueue.empty()) {
+            if (detach || nextWindow) {
+                pacer.Reset(ResetTrigger::kSurfaceDetachOrSwap,
+                            PreviewTelemetryCollector::MonotonicNowNs());
+            }
+            if (blank) {
+                pacer.Reset(ResetTrigger::kBlank, PreviewTelemetryCollector::MonotonicNowNs());
+            }
+
+            if (!detach && !nextWindow && !blank && !g_renderQueue.empty()) {
+                if (!wakePacing) {
+                    // Default OFF path: immediate latest-wins passthrough with zero pacing overhead.
+                    item = g_renderQueue.front();
+                    g_renderQueue.pop();
+                    g_renderingImage = item.image;
+                } else {
+                    // P1 pacing path: peek metadata WITHOUT dequeuing AImage until presentation time.
+                    const QueuedPreviewItem &front = g_renderQueue.front();
+                    const int64_t nowNs = PreviewTelemetryCollector::MonotonicNowNs();
+                    PacerInput input{};
+                    input.now_monotonic_ns = nowNs;
+                    input.last_vsync_monotonic_ns = kUnknownInt64;
+                    input.next_vsync_monotonic_ns = kUnknownInt64;
+                    input.has_candidate = true;
+                    input.candidate.id = front.record.id;
+                    input.candidate.source_timestamp_ns = front.record.source_timestamp_ns;
+                    input.candidate.acquire_monotonic_ns = front.record.acquire_monotonic_ns;
+                    input.candidate.enqueue_monotonic_ns = front.record.enqueue_monotonic_ns;
+                    input.candidate.valid = true;
+                    input.touch_active = g_touchActive.load(std::memory_order_acquire);
+                    input.blank_pending = g_pendingBlank;
+                    input.detach_or_stop_pending = g_pendingDetach || g_pendingWindow != nullptr ||
+                                                   !g_renderThreadRunning.load(std::memory_order_acquire);
+                    input.active_epoch = CurrentActiveEpoch();
+
+                    const PacerDecision decision = pacer.Evaluate(input);
+                    SyncTelemetryStateLocked(g_hasPreview.load(std::memory_order_acquire),
+                                             decision.effective_mode,
+                                             decision.effective_reason);
+
+                    if (decision.action == PacerAction::kPresentNow) {
+                        item = g_renderQueue.front();
+                        g_renderQueue.pop();
+                        g_renderingImage = item.image;
+                        item.record.target_deadline_monotonic_ns = decision.target_present_monotonic_ns;
+                        presentedMeta = input.candidate;
+                        notifyPacerPresented = true;
+                    } else if (decision.action == PacerAction::kWaitUntilDeadline) {
+                        // AImage remains in 1-slot queue so overwrite, drain, stop, blank,
+                        // detach, generation change, or touch preempt cancels immediately.
+                        const int64_t deltaNs = decision.wait_until_monotonic_ns - nowNs;
+                        if (deltaNs > 0) {
+                            const uint64_t observedRev = g_controlRevision;
+                            const auto wakePoint = std::chrono::steady_clock::now() +
+                                                   std::chrono::nanoseconds(deltaNs);
+                            g_renderCv.wait_until(lock, wakePoint, [&] {
+                                return g_controlRevision != observedRev ||
+                                       !g_renderThreadRunning.load(std::memory_order_acquire);
+                            });
+                        }
+                        continue;
+                    } else if (decision.action == PacerAction::kDropCandidate) {
+                        droppedItem = g_renderQueue.front();
+                        g_renderQueue.pop();
+                        droppedReason = decision.drop_reason;
+                    } else {
+                        // kWaitForFrame / kReset: never repeat swap; re-evaluate next iteration.
+                        continue;
+                    }
+                }
+            } else if (!g_renderQueue.empty() && !wakePacing) {
                 item = g_renderQueue.front();
                 g_renderQueue.pop();
                 g_renderingImage = item.image;
             }
+        }
+
+        if (droppedItem.image) {
+            if (telemetry.IsEnabled() && droppedItem.hasRecord) {
+                droppedItem.record.drop_reason = droppedReason;
+                telemetry.OnPreviewDropped(droppedReason);
+                telemetry.RecordFrame(droppedItem.record);
+            }
+            ReleasePreviewImage(droppedItem.image);
+            continue;
         }
 
         if (detach || nextWindow) {
@@ -699,6 +851,12 @@ void RenderLoop() {
                 if (AImage_getHardwareBuffer(item.image, &hb) == AMEDIA_OK && hb) {
                     EGLuint64KHR frameId = 0;
                     const RenderResult res = RenderPreview(hb, telemetryOn, &frameId);
+                    if (res.submitted && notifyPacerPresented) {
+                        const int64_t presentedNs = (res.swapEndNs != kUnknownInt64)
+                                ? res.swapEndNs
+                                : PreviewTelemetryCollector::MonotonicNowNs();
+                        pacer.NotifyPresented(presentedMeta, presentedNs);
+                    }
                     if (telemetryOn) {
                         item.record.swap_start_monotonic_ns = res.swapStartNs;
                         item.record.swap_end_monotonic_ns = res.swapEndNs;
@@ -733,6 +891,7 @@ void RenderLoop() {
         }
     }
 
+    pacer.Reset(ResetTrigger::kShutdown, PreviewTelemetryCollector::MonotonicNowNs());
     RenderBlank();
     DetachWindow();
     if (window) {
@@ -777,7 +936,8 @@ void SetPreviewSurface(JNIEnv *env, jobject jSurface) {
         }
         g_pendingWindow = window;
         g_pendingDetach = true;
-        SyncTelemetryStateLocked(hasPreview);
+        ++g_controlRevision;
+        SyncTelemetryDefaultLocked(hasPreview);
     }
 
     if (window && !g_renderThreadRunning.load(std::memory_order_acquire)) {
@@ -806,6 +966,7 @@ void ShutdownPreview(JNIEnv *env) {
             ANativeWindow_release(g_pendingWindow);
             g_pendingWindow = nullptr;
         }
+        ++g_controlRevision;
         GetPreviewTelemetry().SetModeState(
                 PreviewMode::kPassthroughOff,
                 PreviewMode::kPassthroughOff,
@@ -838,6 +999,7 @@ bool DispatchPreview(AImage *image, const PreviewFrameRecord &record) {
 
     auto &telemetry = GetPreviewTelemetry();
     const bool telemetryOn = telemetry.IsEnabled();
+    const bool pacingOn = g_pacingDebugEnabled.load(std::memory_order_acquire);
 
     QueuedPreviewItem incoming{};
     incoming.image = image;
@@ -846,7 +1008,7 @@ bool DispatchPreview(AImage *image, const PreviewFrameRecord &record) {
     incoming.record.id.run_id = g_runId.load(std::memory_order_acquire);
     incoming.record.id.surface_epoch = g_surfaceEpoch.load(std::memory_order_acquire);
     incoming.record.id.mode_epoch = g_modeEpoch.load(std::memory_order_acquire);
-    if (telemetryOn) {
+    if (telemetryOn || pacingOn) {
         incoming.record.enqueue_monotonic_ns = PreviewTelemetryCollector::MonotonicNowNs();
     }
 
@@ -861,6 +1023,7 @@ bool DispatchPreview(AImage *image, const PreviewFrameRecord &record) {
             g_renderQueue.pop();
         }
         g_renderQueue.push(incoming);
+        ++g_controlRevision;
     }
 
     if (telemetryOn) {
@@ -881,6 +1044,8 @@ bool DispatchPreview(AImage *image, const PreviewFrameRecord &record) {
 bool DrainPreviewQueue(int timeoutMs) {
     std::unique_lock<std::mutex> lock(g_renderMutex);
     DrainPreviewQueueLocked(DropReason::kDrainOrShutdown);
+    ++g_controlRevision;
+    g_renderCv.notify_all();
     return g_renderDoneCv.wait_for(lock, std::chrono::milliseconds(timeoutMs),
                                    [] { return g_renderingImage == nullptr; });
 }
@@ -896,6 +1061,7 @@ void BlankPreview(int64_t expectedFrameCount) {
         }
         DrainPreviewQueueLocked(DropReason::kBlankRequested);
         g_pendingBlank = true;
+        ++g_controlRevision;
     }
     g_renderCv.notify_one();
 }
@@ -903,7 +1069,8 @@ void BlankPreview(int64_t expectedFrameCount) {
 void SetPreviewRunId(uint64_t runId) {
     g_runId.store(runId, std::memory_order_release);
     std::lock_guard<std::mutex> lock(g_renderMutex);
-    SyncTelemetryStateLocked(g_hasPreview.load(std::memory_order_acquire));
+    ++g_controlRevision;
+    SyncTelemetryDefaultLocked(g_hasPreview.load(std::memory_order_acquire));
 }
 
 void NotifyPreviewDisplayGenerationChanged(int64_t generation) {
@@ -915,7 +1082,8 @@ void NotifyPreviewDisplayGenerationChanged(int64_t generation) {
     {
         std::lock_guard<std::mutex> lock(g_renderMutex);
         DrainPreviewQueueLocked(DropReason::kStaleGeneration);
-        SyncTelemetryStateLocked(g_hasPreview.load(std::memory_order_acquire));
+        ++g_controlRevision;
+        SyncTelemetryDefaultLocked(g_hasPreview.load(std::memory_order_acquire));
     }
     g_renderCv.notify_all();
 }
@@ -925,7 +1093,7 @@ void SetPreviewTelemetryDebugEnabled(bool enabled) {
     telemetry.SetIsRealDevice(true);
     telemetry.SetEnabled(enabled);
     std::lock_guard<std::mutex> lock(g_renderMutex);
-    SyncTelemetryStateLocked(g_hasPreview.load(std::memory_order_acquire));
+    SyncTelemetryDefaultLocked(g_hasPreview.load(std::memory_order_acquire));
 }
 
 bool IsPreviewTelemetryDebugEnabled() {
@@ -947,7 +1115,8 @@ void SetPreviewPacingDebugEnabled(bool enabled) {
     }
     {
         std::lock_guard<std::mutex> lock(g_renderMutex);
-        SyncTelemetryStateLocked(g_hasPreview.load(std::memory_order_acquire));
+        ++g_controlRevision;
+        SyncTelemetryDefaultLocked(g_hasPreview.load(std::memory_order_acquire));
     }
     g_renderCv.notify_all();
 }
@@ -962,6 +1131,11 @@ void NotifyPreviewTouchActive(bool active) {
         GetPreviewTelemetry().OnPreviewTouchPreempted();
     }
     if (prev != active) {
+        {
+            std::lock_guard<std::mutex> lock(g_renderMutex);
+            ++g_controlRevision;
+            SyncTelemetryDefaultLocked(g_hasPreview.load(std::memory_order_acquire));
+        }
         g_renderCv.notify_all();
     }
 }
@@ -972,5 +1146,10 @@ void SetPreviewDisplayRefreshRateHz(float refreshHz) {
             : 0;
     g_displayRefreshMilliHz.store(milliHz, std::memory_order_release);
     GetPreviewTelemetry().SetDisplayRefreshHz(static_cast<double>(milliHz) / 1000.0);
+    {
+        std::lock_guard<std::mutex> lock(g_renderMutex);
+        ++g_controlRevision;
+        SyncTelemetryDefaultLocked(g_hasPreview.load(std::memory_order_acquire));
+    }
     g_renderCv.notify_all();
 }

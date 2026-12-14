@@ -36,3 +36,12 @@ if (EXISTS "${NATIVE_DIR}/preview_pacer.cpp" AND EXISTS "${CMAKE_CURRENT_SOURCE_
     )
     configure_preview_test(test_preview_pacer)
 endif ()
+
+if (EXISTS "${NATIVE_DIR}/preview_pacer.cpp" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_preview_p1_wiring.cpp")
+    add_executable(test_preview_p1_wiring
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_preview_p1_wiring.cpp"
+        "${NATIVE_DIR}/preview_pacer.cpp"
+        "${NATIVE_DIR}/preview_telemetry.cpp"
+    )
+    configure_preview_test(test_preview_p1_wiring)
+endif ()

@@ -15,6 +15,8 @@ add_library(bridge SHARED
         preview_contract.h
         preview_telemetry.h
         preview_telemetry.cpp
+        preview_pacer.h
+        preview_pacer.cpp
         bridge_frame_buffer.h
         bridge_frame_buffer.cpp
         bridge_preview.h
@@ -27,6 +29,7 @@ add_library(bridge SHARED
 set_source_files_properties(
         bridge.cpp
         preview_telemetry.cpp
+        preview_pacer.cpp
         bridge_frame_buffer.cpp
         bridge_preview.cpp
         bridge_capture.cpp

@@ -129,13 +129,16 @@ static void ConsumeLatestImage(AImageReader *reader) {
     record.id.display_generation = GetCaptureDisplayGeneration();
     record.frame_type = TelemetryFrameType::kReal;
 
-    if (telemetryOn) {
+    const bool pacingOn = IsPreviewPacingDebugEnabled();
+    if (telemetryOn || pacingOn) {
         record.acquire_monotonic_ns = PreviewTelemetryCollector::MonotonicNowNs();
-        record.held_images_at_acquire = heldAtAcquire;
         int64_t sourceTsNs = kUnknownInt64;
         if (AImage_getTimestamp(image, &sourceTsNs) == AMEDIA_OK && sourceTsNs > 0) {
             record.source_timestamp_ns = sourceTsNs;
         }
+    }
+    if (telemetryOn) {
+        record.held_images_at_acquire = heldAtAcquire;
         const auto &mediaApi = GetOptionalMediaApi();
         if (mediaApi.getDataSpace) {
             int32_t dataspace = 0;
