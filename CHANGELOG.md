@@ -15,8 +15,11 @@
 ### ✨ 新功能
 
 - **多服包名全局选择（官服 / B 服 / 国际服 / 自定义）**：新增全局选项 `Game_ClientServer`（`GameServerPackageResolver` 单一事实源），支持 `official`（`com.miHoYo.Planet`）、`bilibili`（`com.miHoYo.Planet.bilibili`）、`global`（`com.HoYoverse.Planet`）与 `custom`（`Game_CustomPackage`），自动联动启动/停止游戏及岛屿/蓝图相关任务（单任务仍可独立覆盖）。
-- **鱼影主模型升级 `fish_det` v6 FP32 + INT8 双精度并移除旧 `fish_n_640.onnx`**：升级 `fish_det.onnx` 至 v6 FP32（`dataset_v6_pond_fast`、`12,706,988 B`），新增静态 QDQ U8S8 INT8 量化变体 `fish_det_int8.onnx`（`3,917,404 B`），同步 `coastal_seg.onnx`（`@3754c25`）与 `reticle_cls.onnx`（`@a326d64`），并彻底移除旧版 `fish_n_640.onnx`；配套新增 `scripts/quantize_onnx_models.py` 统一量化 CLI 与单测。
-- **设置页分模型精度动态切换与 `<=50%` 真实 CPU 核数硬上限**：新增 `CpuTopologyProbe`（解析 `/sys/devices/system/cpu/{possible,present,cpu[0-9]+}` 屏蔽大小核在线抖动）与 C++ `compute_ort_hard_cap`，双端强制 ORT 线程上限 `max(1, (realCores * 50) / 100)`（上限为 1 核时锁定低占串行保护）；「分模型精度」升级为默认折叠的响应式列式模型卡列表（动态遍历受管模型，按内置与 `overrides/` 实际变体切换 `FP32` / `INT8` 精度）。
+- **7 套视觉模型全量内置 + 全套静态 INT8 QDQ 双精度变体（共 14 份非 OCR `.onnx`）**：彻底移除旧 `fish_n_640.onnx`，全量打包 `fish_det`（v6 FP32 `12,706,988 B`）、`coastal_seg`（`@3754c25`）、`reticle_cls`（`@a326d64`）、`inland_seg`、`beach_seg`、`beachcombing_det`、`beachcombing_det_crop` 以及全部 7 项静态 QDQ U8S8 INT8 量化变体（`*_int8.onnx`），配套统一量化脚本 `scripts/quantize_onnx_models.py`、兼容目录回退解析及 `--probe inspect_coastal_ai` 7 模型全量诊断。
+- **内陆 `inland_seg` 白线鱼塘钓鱼集成**：为 `PetitInlandLakeFishing`（`task_pond.cpp` / `line_route.cpp` / `water_fish_vision.cpp`）集成 `inland_seg`（FP32/INT8）3 类内陆水域与白线语义分割（白线严禁开运算、仅水域做 `3×3` 椭圆开运算），结合 7 种路面材质提升内陆鱼塘沿线巡航与水域判定稳定性。
+- **默认启用 `beach_seg` 四步安全双模协同与浅滩导航隔离**：海岸分割默认开启 `beach_seg` 与 `coastal_seg` 四步安全双模协同（Step 1 木码头与 HUD 盲区擦除、Step 2a 真绿草/夜星草防内陆草坡误报、Step 3 夕阳反光海面双模互证、Step 2b/4 浅滩拓扑过滤与沙滩愈合），并严格将可涉水浅滩隔离出导航深海墙 `ocean.mask_small`（独立写入 `beach_shoal_mask_small` 并并入 `tidal_mask_small`）。
+- **15 类赶海检测双模型（`beachcombing_det` + `beachcombing_det_crop`）**：新增 `beach_vision.{hpp,cpp}` 接入 15 类全图赶海检测与 `512×512` 远距螯龙虾裁窗二次复核，内置分层置信度门控、干沙滩装饰贝壳抑制、`{6, 9}` 举钳警戒有界停等守卫（上限 `4.5s` + `3.0s` 冷却绕离）与 class 14 `reef_rock` `4px` 深海掩膜擦除；缺模型时无缝回退既有 LAB 显著度检测。
+- **设置页 7 模型折叠列式精度切换与 `<=50%` 真实 CPU 核数硬上限**：新增 `CpuTopologyProbe`（解析 `/sys/devices/system/cpu/{possible,present,cpu[0-9]+}` 屏蔽大小核在线抖动）与 C++ `compute_ort_hard_cap`，双端强制 ORT 线程上限 `max(1, (realCores * 50) / 100)`（上限为 1 核时锁定低占串行保护）；「分模型精度」升级为默认折叠的响应式列式模型卡列表（覆盖全部 7 个受管模型，按内置与 `overrides/` 实际变体动态切换 `FP32` / `INT8` 精度，且不进入便携导出白名单）。
 - **四档本机配置实时检测、启动前风险拦截与 MAA 左边栏公告弹窗**：新增纯 Kotlin 四档评估引擎 `DeviceConfigEvaluator`（严格优先级 `UNUSABLE > MAY_HAVE_ISSUES > OPTIMAL > RECOMMENDED`）与 `AndroidDeviceHardwareProbe`，在设置页「性能与温控守卫」新增「检查本机配置」入口与详情弹窗（展示 7 项实测指标、完整四档标准与一键恢复启动提醒）；手动启动任务命中风险档位时在主界面弹窗或悬浮窗内嵌遮罩卡提醒（支持不入导出白名单的「永不提示」，定时任务与 MCP 天然豁免）；同步将 `MaaAnnouncementDialog` 改造为 MAA 同款左侧竖向导航栏与圆角强调条样式。
 - **4 套统一抛竿策略与 196 点标定抛竿扇区（Issue `#712`）**：全量 5 种钓鱼任务统一支持 4 套抛竿策略——`v034_classic`（默认 0.3.4 经典算法）、`mobile_refined`（严格鱼心护栏与双次收心）、`center_recheck`（松手前全帧复核微调）与 `flick_cast`（甩枪直达）；引入 196 点真机标定常量（摇杆圆心 `(1132, 526)@720P`、`R_max=120 px`、Anti-Windup `114 px`、`>=260ms` 静止门槛避开 Unity 250ms 误转镜、身体锁定扇区 `[173, 510] px × [±55°]`、按竿前身体预对准 `|Δθ| <= 45°`、`t=0.30s` 红球像素早停与 DPI 逆增益 `K_inv`）。
 - **恒定像素速度转镜与 DPI 补偿（Issue `#10`）**：离散开环转镜硬封顶 `<= 650 px/s` 避开 Fling Boost 拐点（`720P` 巡航 `540 px720/s`、`1080P` 巡航 `420 px720/s` / 物理 `630 px/s`），统一在线标定与 DPI 补偿斜率优先级（`720P@240dpi: 0.215 deg/px720`、`1080P@280dpi: 0.264 deg/px720`）。
@@ -31,6 +34,7 @@
 
 ### 🚀 优化与修复
 
+- **1080P 物理短边 `PETIT_DISPLAY_SHORT_SIDE` DPI 修复**：通过 `PetitAgentEnv` 透传前台与虚拟屏真实物理短边像素 `PETIT_DISPLAY_SHORT_SIDE` 至 C++ `VirtualJoystick` 与 `cast_strategy`，修复框架 720P 截帧下 1080P 高分设备 DPI 补偿灵敏度与转镜/抛竿速度上限按截帧高度误算的问题。
 - **钓后保持持竿不再反复开工具栏**：修复海钓全 4 套抛竿策略在每次钓鱼尝试结束后主动打开工具栏收竿的问题（已持钓竿可直接巡海移动），同步修正收线兜底最新帧传入。
 - **温控与风控保护现状同步**：`:core` 的 `ThermalGuardPolicy`（`42°C` 触发 3× 降载抽帧、`45°C` 暂停冷却、迟滞恢复 `41.5°C` / `40.5°C`）与 `RiskPopupCircuitBreaker`（`@@PETIT:RISK@@` 异地顶号/人机验证码/账号风险立即停机熔断）及设置页温控开关（默认开启）均为当前生效保护机制。
 - **海岸巡逻、栈桥绕行与运行可靠性加固**：持续优化木码头包络冷却与急刹、黎明/黄昏粉沙与潮滩误判过滤、巨石死锁脱困、单调时钟帧等待、执行 ID 绑定停机确认、无障碍独立运行态隔离、前台服务停止限时保障、地图切换回滚守护、配置解析错误回滚、宽屏黑边过滤与启动协议弹窗防误点；优化任务页布局（精简冗余顶栏）。

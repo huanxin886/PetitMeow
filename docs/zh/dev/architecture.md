@@ -2,7 +2,7 @@
 
 **简体中文** · [English](../../en/dev/architecture.md) | [返回首页](../../../README.md) · [用户手册](../user/manual.md) · [构建指南](../../../BUILDING.md)
 
-本文档概述 PetitMeow（星布喵）的分层架构、Gradle 多模块职责、解耦的 MCP / BYOK AI 边界、自包含 C++20 Native Agent（三会话直连 ORT 推理 + 线程硬上限）、P0/P1 预览稳帧、S0.5 脱敏诊断与 PI V2 资源目录结构。
+本文档概述 PetitMeow（星布喵）的分层架构、Gradle 多模块职责、解耦的 MCP / BYOK AI 边界、自包含 C++20 Native Agent（7 模型直连 ORT 双精度推理 + `<=50%` 线程硬上限）、P0/P1 预览稳帧、S0.5 脱敏诊断与 PI V2 资源目录结构。
 
 ---
 
@@ -27,7 +27,7 @@ flowchart LR
     Cap --> Runner["MaaFramework v5.16.1 Runner"]
     Runner --> Priv["Shizuku / Root (MaaAndroidNativeController + 720P/1080P 虚拟屏与主屏迁移)"]
     Runner --> A11y["无障碍 + MediaProjection (MaaCustomController JNI)"]
-    Runner -->|"IPC"| Agent["agent/ libpetit_agent.so (C++20, 30 动作, 3 ORT 会话 <=50% 核数)"]
+    Runner -->|"IPC"| Agent["agent/ libpetit_agent.so (C++20, 30 动作, 7 模型直连 ORT <=50% 核数)"]
     Cap -->|"--probe 8 ops"| Agent
 
     subgraph PIV2["三层 PI V2 资源解析"]
@@ -43,16 +43,16 @@ flowchart LR
    - `com.aliothmoon.maafw.capability` 封装全部无协议业务能力（任务配置原子读写、日志脱敏读取、S0.5 6 件诊断包 `export_diagnostic_bundle`、资源管理 `inspect_resources`/`manage_resources`、蓝图包只读与管理 `BlueprintTools`、离线 OCR、UID 遮黑、`AgentProbeBridge`、虚拟屏生命周期与受限触控）。
    - `mcp/` 与 `ai/` **零互相依赖**、**均默认关闭**、各自持久化到独立 `SharedPreferences`（`petit_mcp_settings` / `petit_ai_settings`），均不进入便携配置导出，且被 Android 云备份与换机迁移排除。
 2. **双控后端统一抽象与显示/预览架构**
-   - **Shizuku / Root**：经特权进程桥接 `MaaAndroidNativeController`，支持 Android 10+ 后台虚拟屏（`MaaFwVirtualDisplay`，`720P` `1280×720 @ 240dpi` / `1080P` `1920×1080 @ 280dpi`）、主屏前台与虚拟屏动态迁移及最多 5 触点并发多指；全局渠道解析由 `GameServerPackageResolver`（`official`/`bilibili`/`global`/`custom`）统一提供。
+   - **Shizuku / Root**：经特权进程桥接 `MaaAndroidNativeController`，支持 Android 10+ 后台虚拟屏（`MaaFwVirtualDisplay`，`720P` `1280×720 @ 240dpi` / `1080P` `1920×1080 @ 280dpi`）、主屏前台与虚拟屏动态迁移及最多 5 触点并发多指；透传真实物理短边 `PETIT_DISPLAY_SHORT_SIDE` 与 `PETIT_DISPLAY_DPI`，保障 1080P 设备在框架 720P 截帧下仍按真实物理短边换算 DPI 灵敏度与速度上限；全局渠道解析由 `GameServerPackageResolver`（`official`/`bilibili`/`global`/`custom`）统一提供。
    - **无障碍 + MediaProjection**：通过 `app/src/main/native/custom_controller.cpp` 注册 `MaaCustomController` JNI 回调，调用 `AccessibilityService.dispatchGesture()` 与分段续接笔画；Agent 自动降级为前台单指与保守红线脉冲（`85ms / 195ms`），独立隔离无障碍运行状态。
    - **预览 P0/P1 观测与稳帧（`preview_contract.h` / `preview_pacer.h` / `bridge_preview.cpp`）**：默认严格保持 **`PreviewMode::kPassthroughOff`**（零额外帧队列开销）；仅在调试开关启用后开启 P0 逐帧观测与纯 C++17 P1 `RealFramePacer` 稳帧（支持触控抢占立即取消等待、单帧去重、Epoch 隔离与惰性 BGR24 转换），配套离线校验脚本 `scripts/preview_quality_validator.py`。
-3. **自包含 C++20 Native Agent（`agent/`）与受控三会话 ORT 推理**
-   - 静态核心库 `petit_core` 零 OpenCV 依赖，提供 **30 个 C++ 自定义动作**（对应 `interface.json` 除 `PetitStartApp`/`PetitStopApp` 外的 28 个任务动作，外加 `PetitStartGame` 与 `PetitCoastalMicroStep`）、整数积分图（SAT）+ 零漂移方差 + ARMv8-A NEON + `2×` 金字塔模板匹配（`image_match.cpp`）、Issue `#10` 恒定像素速度转镜与 DPI 补偿、Issue `#712` 196 点标定抛竿扇区与 4 套统一抛竿策略（含钓后保持持竿不再反复开工具栏）、Issue `#482` `ReelBackgroundModel` 相位对齐背景差分、白线砍树 `#427` / 标定铺路 `#470` / 独立鱼塘 `#473`、`nav/` 全景建图与寻路、`blueprint/` B0/B1 离线校验与 `dry_run` 拓扑预演、RAII `TouchGuard` 与分阶段采样帧率控制。
-   - **ONNX 双路径分离与 `<=50%` 真实 CPU 核数硬上限**：`CoastalAiBundle` 为 `fish_det`（v6 FP32 + `fish_det_int8` QDQ U8S8 INT8）、`coastal_seg.onnx` 与 `reticle_cls.onnx` 分别管理 **3 个独立直连 ONNX Runtime 会话**（旧 `fish_n_640.onnx` 已彻底移除，缺模型自动平滑回退纯视觉）；MaaFramework 的 `InferenceEp`（`auto/cpu/ncnn`）独立控制 OCR 等框架托管推理。App 端 `CpuTopologyProbe`（读取 `/sys/devices/system/cpu/{possible,present,cpu[0-9]+}` 屏蔽大小核在线抖动）与 C++ `compute_ort_hard_cap` 共同强制 `maxAllowedThreads = max(1, (realCores * 50) / 100)`，上限为 1 核时锁定低占串行保护并禁止双模型并发推理；设置页支持按 `overrides/` 与内置变体动态切换分模型 `FP32` / `INT8` 精度。
+3. **自包含 C++20 Native Agent（`agent/`）与受控 7 模型直连 ORT 推理**
+   - 静态核心库 `petit_core` 零 OpenCV 依赖，提供 **30 个 C++ 自定义动作**（对应 `interface.json` 除 `PetitStartApp`/`PetitStopApp` 外的 28 个任务动作，外加 `PetitStartGame` 与 `PetitCoastalMicroStep`）、整数积分图（SAT）+ 零漂移方差 + ARMv8-A NEON + `2×` 金字塔模板匹配（`image_match.cpp`）、Issue `#10` 恒定像素速度转镜与 `PETIT_DISPLAY_SHORT_SIDE` 物理短边 DPI 补偿、Issue `#712` 196 点标定抛竿扇区与 4 套统一抛竿策略（含钓后保持持竿不再反复开工具栏）、Issue `#482` `ReelBackgroundModel` 相位对齐背景差分、白线砍树 `#427` / 标定铺路 `#470` / 独立鱼塘 `inland_seg` 白线钓鱼 `#473`、默认启用 `beach_seg` 四步安全双模协同（浅滩隔离出导航 `ocean.mask_small`）、15 类 `beachcombing_det*` 赶海分层检测（`beach_vision.cpp`）、`nav/` 全景建图与寻路、`blueprint/` B0/B1 离线校验与 `dry_run` 拓扑预演、RAII `TouchGuard` 与分阶段采样帧率控制。
+   - **ONNX 7 模型全套双精度与 `<=50%` 真实 CPU 核数硬上限**：`CoastalAiBundle` 统一托管 **7 套直连 ONNX Runtime 视觉模型**（每套均内置原版 FP32/FP16 与静态 QDQ U8S8 `*_int8.onnx` 变体，共 **14 份非 OCR `.onnx`**；旧 `fish_n_640.onnx` 已彻底移除，缺模型自动平滑回退纯视觉）：`coastal_seg`（海岸/木码头）、`fish_det`（v6 鱼影/金鱼）、`reticle_cls`（抛竿圈四分类）、`inland_seg`（内陆水域与白线 3 类分割）、`beach_seg`（沙滩/浅滩 4 类分割，默认启用与 `coastal_seg` 四步安全双模协同并保持导航深海掩膜无浅滩污染）、`beachcombing_det`（15 类全图赶海检测）与 `beachcombing_det_crop`（远距螯龙虾 `512×512` 裁窗复核，配合 `{6, 9}` 警戒有界停等与 class 14 礁岩 4px 深海擦除）。MaaFramework 的 `InferenceEp`（`auto/cpu/ncnn`）独立控制 OCR 等框架托管推理。App 端 `CpuTopologyProbe`（读取 `/sys/devices/system/cpu/{possible,present,cpu[0-9]+}` 屏蔽大小核在线抖动）与 C++ `compute_ort_hard_cap` 共同强制 `maxAllowedThreads = max(1, (realCores * 50) / 100)`，上限为 1 核时锁定低占串行保护并禁止双模型并发推理；设置页以默认折叠的响应式列式卡片展示全部 7 模型精度并按 `overrides/` 与内置变体动态切换，同步内置四档本机配置体检（`DeviceConfigEvaluator` / `AndroidDeviceHardwareProbe`）、风险启动前提醒与 MAA 左边栏样式公告弹窗。
    - 可执行目标 `libpetit_agent.so`（支持 Android **`arm64-v8a` 与 `x86_64`**，强制 **16 KB `0x4000` ELF `PT_LOAD` 段对齐**）**仅动态链接 `libMaaAgentServer.so`**（及系统库 `log` / `z` / `dl`），运行时按需 `dlopen` 加载 `libonnxruntime.so`。
    - 内置离线 **`--probe` 协议**（同时提供宿主机 `petit_probe` 可执行文件），开放 **8 项纯离线视觉探针操作**：
-     - `inspect_water_vision`：海岸/河道分割、鱼影与海滩采集物检测
-     - `inspect_coastal_ai`：海岸 ONNX 三模型（`coastal_seg` / `fish_det` / `reticle_cls`）独立离线推理诊断
+     - `inspect_water_vision`：海岸/河道分割（含 `beach_seg` 协同与浅滩隔离）、鱼影与海滩采集物检测
+     - `inspect_coastal_ai`：全部 7 套视觉 ONNX 模型（14 份变体：`coastal_seg` / `fish_det` / `reticle_cls` / `inland_seg` / `beach_seg` / `beachcombing_det` / `beachcombing_det_crop`）独立离线推理诊断
      - `match_template_region`：多尺度模板匹配（`CCoeffNormed` + `1-SqDiffNormed`）
      - `sample_region_colors`：ROI 的 BGR/HSV 统计、奶油气泡与炭棕胶囊占比
      - `detect_incoming_call`：右上角友邻来电红绿连通域检测
@@ -103,34 +103,36 @@ PetitMeow/
 │       │   ├── privileged/       # Shizuku / Root 生命周期、权限网关与守护
 │       │   ├── project/          # PI V2 解析、三层资源加载、模型变体扫描与 ETag 描述拉取
 │       │   ├── root/             # Root UserService 启动引导
-│       │   ├── runner/           # MaaFramework 任务/队列调度器、CpuTopologyProbe 与 LiveRunMetrics（@@PETIT:METRIC@@）
+│       │   ├── runner/           # MaaFramework 任务/队列调度器、CpuTopologyProbe、DeviceConfigEvaluator、PetitAgentEnv 与 LiveRunMetrics
 │       │   ├── schedule/         # 定时任务与健康检查
 │       │   ├── telemetry/        # 双 Opt-in Sentry 上报、S0.5 6 件诊断包导出、TelemetryScrubber 与 RunDiagnosticsStore
-│       │   ├── ui/               # Compose 页面（主页/任务/蓝图包管理/校准/日志/定时/设置含精度与线程限制及动态贡献者列表）
+│       │   ├── ui/               # Compose 页面（主页/任务/蓝图/校准/日志/定时/MAA 左栏公告/四档体检与折叠 7 模型精度设置）
 │       │   └── update/           # GitHub Releases / Mirror酱更新与 SemVer 2.0.0 ABI 挑包
 │       ├── native/               # JNI 层（custom_controller.cpp、bridge_*.cpp、bridge_preview.cpp、preview_pacer.h、agent_exec.c）
 │       └── res/xml/              # backup_rules.xml / data_extraction_rules.xml 等安全配置
 ├── core/                         # 共享纯 JVM/Android 核心模块（ThermalGuardPolicy、RiskPopupCircuitBreaker、PI 合并与日志）
 ├── agent/                        # 自包含 C++20 Native Agent（CMake + Ninja + CTest）
 │   ├── CMakeLists.txt            # petit_core / libpetit_agent.so / petit_agent_tests / petit_probe
-│   ├── include/petit/            # 公共头文件（cast_strategy / reel_background / virtual_joystick / runtime_shot / nav/ / blueprint/）
-│   ├── src/                      # 30 个自定义动作、视觉算子、CoastalAiBundle 三会话 ORT、paving / task_pond 与 --probe（8 ops）
+│   ├── include/petit/            # 公共头文件（cast_strategy / beach_vision / reel_background / virtual_joystick / runtime_shot / nav/ / blueprint/）
+│   ├── src/                      # 30 个自定义动作、视觉算子、CoastalAiBundle 7 模型 ORT、beach_vision / paving / task_pond 与 --probe（8 ops）
 │   │   ├── nav/                  # 全景拼接、岛屿缓存、位姿估计、A*/TSP、白线砍树（task_woodcutting.cpp）与导航动作
 │   │   └── blueprint/            # B0/B1 离线蓝图校验、拓扑分批与 dry_run 只读规划预演
 │   └── tests/                    # 宿主机离线单元测试与 probe_main.cpp
 ├── resource/                     # PI V2 资源根目录（打包为 assets/pi.zip 与独立资源包）
 │   ├── interface.json            # 30 任务 / 6 分组 / 8 预设 / 184 选项声明（含全局 Game_ClientServer）
-│   ├── manifest.json             # 版本、模板计数与模型 SHA-256 清单
+│   ├── manifest.json             # 版本、模板计数与 17 项模型/OCR SHA-256 清单
 │   ├── LICENSE & THIRD_PARTY_NOTICES.md
 │   ├── resource_1080p/           # 1080P 原生高分资源覆写层（38 文件）
 │   └── resource/
-│       ├── data/redeem_codes.json            # 内置 11 个国服公测兑换码
+│       ├── data/redeem_codes.json                             # 内置 11 个国服公测兑换码
 │       ├── image/{dialogue,exploration,fishing,nav,rhythm,ui}/  # 37 张触屏视觉模板
-│       ├── model/ocr/{det.onnx,rec.onnx,keys.txt}               # PP-OCRv6 small（必需）
-│       ├── model/coastal/{coastal_seg,reticle_cls}.onnx         # MaaPetit@3754c25 / @a326d64
-│       ├── model/detect/fishing/{fish_det,fish_det_int8}.onnx   # fish_det v6 FP32 + 静态 QDQ U8S8 INT8
-│       ├── pipeline/*.json                   # 10 份 MaaFramework Pipeline 入口定义（含 nav_map.json、blueprint.json）
-│       └── presets/default_anchors.json      # 18 点位 + 33 ROI 默认安全区锚点
+│       ├── model/ocr/{det.onnx,rec.onnx,keys.txt}             # PP-OCRv6 small（必需）
+│       ├── model/coastal/{coastal_seg,reticle_cls,beach_seg}[_int8].onnx  # 海岸/抛竿圈/沙滩浅滩 3 组双精度
+│       ├── model/inland/{inland_seg,inland_seg_int8}.onnx     # 内陆水域与白线分割双精度
+│       ├── model/detect/fishing/{fish_det,fish_det_int8}.onnx # fish_det v6 FP32 + 静态 QDQ U8S8 INT8
+│       ├── model/detect/beachcombing/beachcombing_det[_crop][_int8].onnx  # 15 类赶海全图与局部复核双精度
+│       ├── pipeline/*.json                                    # 10 份 MaaFramework Pipeline 入口定义（含 nav_map.json、blueprint.json）
+│       └── presets/default_anchors.json                       # 18 点位 + 33 ROI 默认安全区锚点
 ├── ai/skills/petitmeow-setup/    # 面向外部 AI 客户端的 MCP 接入 Skill（SKILL.md）
 ├── scripts/                      # 构建、校验、贡献者同步、量化、预览稳帧、视觉基准与 MCP 代理脚本
 │   ├── build-agent.ps1           # 交叉编译 arm64-v8a / x86_64 libpetit_agent.so（16KB 校验）与宿主机 ctest
@@ -196,8 +198,8 @@ C++ `island_cache` 与 Kotlin `IslandMapRepository` 共享同一原子落盘目�
 
 - **已落地（M1–M4 + `v0.3.5` 视觉/推理/诊断/多服全栈升级）**：
   - **M1–M4 视觉热路径、全景建图与统一导航**：`image_match.cpp` 整数 SAT + NEON + `2×` 金字塔与 `scripts/vision_benchmark.py`（`0 FP` 门禁）；`flat_grid` 最大放大建图 + BPP 208×144 地形融合 + `NavSession` 统一迁移；双模交互小地图、重构校准面板与单帧四角自校准。
-  - **钓鱼与路线全栈升级**：彻底移除旧 `fish_n_640.onnx`，升级 `fish_det` v6 FP32 + INT8 双精度、设置页精度切换与 `<=50%` 真实 CPU 核数硬上限；落地 Issue `#10` 恒速转镜与 DPI 补偿、`#712` 196 点抛竿扇区与 4 套抛竿策略（含钓后保持持竿）、`#482` 相位对齐背景差分、焕彩截图、3 档海钓疾跑、白线砍树 `#427`、标定铺路 `#470`（7 种路面材质）与独立鱼塘钓鱼 `#473`。
-  - **系统观测、多服与蓝图只读底座**：落地 `GameServerPackageResolver`（官服/B 服/国际服/自定义）、前台/虚拟屏迁移、P0/P1 默认关闭预览稳帧、S0.5 6 件脱敏诊断包、6 类涂黑诊断抓图包、`ThermalGuardPolicy` + `RiskPopupCircuitBreaker` 保护、星球蓝图 B0/B1 只读包管理与 `dry_run` 预演，以及 **62 个 MCP 工具 + 6 个只读资源 + 8 项 `--probe`**。
+  - **7 模型视觉生态、钓鱼与赶海全栈升级**：彻底移除旧 `fish_n_640.onnx`，全量内置 **7 套视觉模型 × 原版 + 静态 QDQ U8S8 INT8 变体（共 14 份非 OCR `.onnx`）**，配套设置页折叠列式精度切换与 `<=50%` 真实 CPU 核数硬上限；落地内陆 `inland_seg` 白线鱼塘钓鱼 `#473`、默认启用 `beach_seg` 四步安全双模协同（浅滩严隔于导航 `ocean.mask_small` 之外）、15 类 `beachcombing_det` + `beachcombing_det_crop` 赶海分层检测（含 `{6, 9}` 有界停等与 class 14 礁岩 4px 擦除）、`PETIT_DISPLAY_SHORT_SIDE` 1080P 物理短边 DPI 修复、Issue `#10` 恒速转镜、`#712` 196 点抛竿扇区与 4 套抛竿策略（含钓后保持持竿）、`#482` 相位对齐背景差分、焕彩截图、3 档海钓疾跑、白线砍树 `#427` 与标定铺路 `#470`（7 种路面材质）。
+  - **四档本机配置体检、观测与多服蓝图底座**：落地四档本机配置实时体检（`DeviceConfigEvaluator` / `AndroidDeviceHardwareProbe`）、风险启动前提醒（可本机「永不提示」且不入导出白名单）与 MAA 左边栏样式公告弹窗；落地 `GameServerPackageResolver`（官服/B 服/国际服/自定义）、前台/虚拟屏迁移、P0/P1 默认关闭预览稳帧、S0.5 6 件脱敏诊断包、6 类涂黑诊断抓图包、`ThermalGuardPolicy` + `RiskPopupCircuitBreaker` 保护、星球蓝图 B0/B1 只读包管理与 `dry_run` 预演，以及 **62 个 MCP 工具 + 6 个只读资源 + 8 项 `--probe`**。
 - **下一步**：
   - **星球蓝图实机标定门禁（B1/B3）**：在补齐真机放置坐标与状态验证门禁前，`verified_batch` 保持只读 fail-closed 拦截。
   - **M5 门控模板与多类轻量模型**：继续补采剩余 20/37 张场景门控手机原生模板并推进多类轻量模型迭代（详见 [移动端图标资产与寻路索引](mobile-asset-and-nav-index.md)）。

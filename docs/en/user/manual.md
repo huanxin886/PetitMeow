@@ -100,7 +100,7 @@ PetitMeow includes a live 4-tier hardware and runtime evaluator following the st
 - **Live Telemetry Strip (`@@PETIT:METRIC@@`)**: Displays real-time **FPS (`cur / P50 / P95`)**, steps, targets, and match score while a task runs.
 - **Compact Live Minimap Card (`LiveMinimapCard`)**: Embedded on the Tasks screen to show live pose and planned route over the cached island panorama; tap to open the full interactive **Island Map Editor (`IslandMapEditorScreen`)**.
 - **Bottom Docked Run Log**: Streams live execution phases, detection hits, catch/pickup counters, and warnings directly at the bottom of the home screen, with quick access to **`RunDiagnosticsSheet`** for run reports and redacted screenshots.
-- **Floating Announcement Dialog**: Surfaces version notes and usage notices on first launch or after a resource pack update; accessible again anytime from settings/about.
+- **MAA-Style Left-Sidebar Announcement Dialog**: Displays multi-section version notes and usage notices on first launch or after resource pack updates using an MAA-style left vertical sidebar with rounded accent indicator; accessible again anytime from Settings/About.
 - **Schedules & Foreground Warning**: Schedule tabs to start automatically at configured times. Built-in health checks verify battery optimization whitelist status and display a **foreground warning** when using a foreground-only backend (such as Accessibility), since unattended scheduled runs cannot operate behind a locked screen—use Shizuku / Root virtual display for unattended schedules.
 - **Overlay Ball & Transparent Floating Minimap (`FloatingX`)**: Provides a draggable edge-snapping bubble for starting/stopping tasks and launching calibration. During **Shizuku / Root background virtual-display** runs (hard guard `(shizuku|root) && activeVirtualDisplayId > 0`), you can also show a transparent floating minimap on primary `Display #0` (click-through run mode ↔ quick edit mode; auto-dismissed at process level on Accessibility).
 
@@ -156,15 +156,15 @@ The `periodic` group includes **5 fishing tasks** and **1 scheduled coastal pick
 | Task ID | Label | Scenario & Starting Position | Defaults & Highlights |
 | :--- | :--- | :--- | :--- |
 | `PetitFixedFishing` | **Fixed Spot Fishing** | Rivers, ponds, or fixed shore spots; stand facing water holding a rod | Default `20` casts, 4 cast strategies (default `v034_classic`), `fish_det` v6 FP32/INT8 fusion, background-subtracted reeling, radiant screenshot (UID-masked) & auto-eat |
-| `PetitCoastalFishing` | **Coastal Patrol Fishing** | Home planet or island shore | Normal fishing by default (`PatrolOnly = off`); `loop` / `one_way`, **3-tier sprint** (`smart` default / `always` / `off`), 4 cast strategies, constant-speed yaw, two-tier unstuck, radiant screenshots & **keeps rod equipped after casts without repeatedly opening the toolbar** |
+| `PetitCoastalFishing` | **Coastal Patrol Fishing** | Home planet or island shore | Normal fishing by default (`PatrolOnly = off`); default-on `beach_seg` + `coastal_seg` 4-step safety dual-model synergy (isolating walkable shoals out of navigable deep-ocean mask); `loop` / `one_way`, **3-tier sprint** (`smart` default / `always` / `off`), 4 cast strategies, constant-speed yaw, two-tier unstuck, radiant screenshots & **keeps rod equipped after casts without repeatedly opening the toolbar** |
 | `PetitRiverFishing` | **River Patrol Fishing** | Freshwater riverbanks | Default `20` catches / `15` min; `loop` or `one_way`, 4 cast strategies, radiant screenshots; filters out map overlay frames |
-| `PetitInlandLakeFishing` | **Inland Lake Fishing** | Home-planet pond routes (Issue `#473`) | 13 options; supports `PondFish_RouteMaterial` **7 road materials** (`white_line` / `urban_asphalt` / `retro_street` / `square_stone` / `fan_stone` / `multi_road` / `custom`), 4 cast strategies (default `v034_classic`), bobber-splash polling, bounded return-to-road & no-sprint safety |
+| `PetitInlandLakeFishing` | **Inland Lake Fishing** | Home-planet pond routes (Issue `#473`) | 13 options; integrates `inland_seg` (FP32/INT8) 3-class inland water & white-line segmentation alongside `PondFish_RouteMaterial` **7 road materials** (`white_line` / `urban_asphalt` / `retro_street` / `square_stone` / `fan_stone` / `multi_road` / `custom`), 4 cast strategies (default `v034_classic`), bobber-splash polling, bounded return-to-road & no-sprint safety |
 | `PetitBazaarBridgeFishing` | **Bazaar Bridge Fishing** | Galactic Bazaar canal arch bridge | 4 cast strategies & `BazaarFish_AvoidCompetition` (default `on`, yields when another player fishes the same spot); uses conventional timed bridge patrol |
-| `PetitCoastalPickup` | **Scheduled Coastal Pickup** | Timed beach gathering + clamming tongs | **Dual-lane anti-wade offset**; default `shell_coral` filter, **snowball block (`on`)**, **tongs integration (`on`)**, cached-map calibration & two-tier unstuck; default `5` min patrol, `30` min interval, `1` cycle |
+| `PetitCoastalPickup` | **Scheduled Coastal Pickup** | Timed beach gathering + clamming tongs | **Dual-lane anti-wade offset** paired with 15-class `beachcombing_det` + `beachcombing_det_crop` detection (512×512 distant clawed-lobster crop verification, bounded `{6, 9}` warning pause guard & class-14 `reef_rock` 4px deep-ocean mask erasure; smooth LAB fallback when absent); default `shell_coral` filter, **snowball block (`on`)**, **tongs integration (`on`)**, cached-map calibration & two-tier unstuck; default `5` min patrol, `30` min interval, `1` cycle |
 
 ### Mobile Touch, Vision & Inference Mechanics
 
-- **Constant-Pixel-Speed Yaw & DPI Compensation (Issue `#10`)**: Caps discrete open-loop camera turns at `<= 650 px/s` (below the Fling Boost knee) with `720P`/`1080P` cruise budgets and DPI-compensated slope precedence (session online calibration > global calibration cache > DPI formula).
+- **Constant-Pixel-Speed Yaw & 1080P Physical Short-Side DPI Compensation (Issue `#10`)**: Caps discrete open-loop camera turns at `<= 650 px/s` (below the Fling Boost knee) with `720P`/`1080P` cruise budgets, DPI-compensated slope precedence (session online calibration > global calibration cache > DPI formula), and `PETIT_DISPLAY_SHORT_SIDE` pass-through so 1080P devices keep accurate DPI scaling even when frames capture at 720P.
 - **196-Point Calibrated Cast Sector & 4 Unified Cast Strategies (Issue `#712`)**: All 5 fishing tasks support switching between 4 unified cast strategies:
   - **`v034_classic` (Default)**: Classic 0.3.4 gentle turn & smooth approach with immediate hold on bite;
   - **`mobile_refined`**: Strict fish-center distance guard, dual center-refine, and stall shoreline re-approach;
@@ -172,7 +172,7 @@ The `periodic` group includes **5 fishing tasks** and **1 scheduled coastal pick
   - **`flick_cast`**: Direct flick ray to outer circle + steady observation & release.
   Includes pre-cast body alignment (`|Δθ| <= 45°`), Anti-Windup clamping, `>=260ms` stationary anti-turn hold, `t=0.30s` red-knob early abort, and **keeping the rod equipped after coastal casts without repeatedly opening the toolbar**.
 - **Phase-Aligned Background Subtraction (Issue `#482`) & Red-Line Tension Control**: `ReelBackgroundModel` subtracts static red wooden piers, lamp posts, and pink sand; with `*_GentleRedline` enabled, Shizuku / Root runs `45ms / 115ms` pulses while Accessibility degrades safely to `85ms / 195ms`.
-- **Dual-Precision ONNX, Settings Switch & `<=50%` CPU Core Cap**: Legacy `fish_n_640.onnx` has been completely removed in favor of `fish_det.onnx` (v6 FP32) + `fish_det_int8.onnx` (static QDQ U8S8 INT8), `coastal_seg.onnx`, and `reticle_cls.onnx` (smooth pure-vision fallback when absent). Switch per-model `FP32` / `INT8` precision in **Settings**, bounded by a hard `<= 50%` real CPU core thread cap (`min 1`).
+- **7-Model Dual-Precision ONNX, Settings Switch & `<=50%` CPU Core Cap**: Legacy `fish_n_640.onnx` has been completely removed in favor of **all 7 vision models × base + static QDQ U8S8 INT8 variants (14 non-OCR `.onnx` files)**: `coastal_seg`, `fish_det` v6, `reticle_cls`, `inland_seg`, `beach_seg`, `beachcombing_det`, and `beachcombing_det_crop` (smooth pure-vision fallback when absent). Switch per-model precision inside the collapsible columnar **Settings → Performance & Thermal Guard → Per-Model Precision** drawer, bounded by a hard `<= 50%` real CPU core thread cap (`min 1`).
 - **Radiant Catch Auto-Screenshots, Call Hangup & Auto-Eat**: All 4 primary fishing tasks support `*_RadiantScreenshot` (with `*_RadiantScreenshotMaskUid` enabled by default to black out the bottom-right UID), 1.5s-throttled incoming-call hangup, monthly-card overlay guard, auto-eat, and the local fishing statistics ledger.
 
 ---
@@ -258,7 +258,7 @@ Templates, anchor profiles, models, and pipelines resolve in strict priority ord
 
 | Variant | Contents | How Built / Best For |
 | :--- | :--- | :--- |
-| **Full Pack (`.zip`)** | `interface.json`, `manifest.json`, 720P + 1080P dual resolution layers, 37 templates, 10 pipelines, redeem codes, **PP-OCRv6 small** (`det.onnx`, `rec.onnx`, `keys.txt`), and **`fish_det.onnx` v6 FP32 + `fish_det_int8.onnx` INT8 + `coastal_seg.onnx` + `reticle_cls.onnx`** | Default build; complete offline installation or full update |
+| **Full Pack (`.zip`)** | `interface.json`, `manifest.json`, 720P + 1080P dual resolution layers, 37 templates, 10 pipelines, redeem codes, **PP-OCRv6 small** (`det.onnx`, `rec.onnx`, `keys.txt`), and **all 7 dual-precision vision models (14 non-OCR `.onnx` files)** (`fish_det`, `coastal_seg`, `reticle_cls`, `inland_seg`, `beach_seg`, `beachcombing_det`, `beachcombing_det_crop` + matching `*_int8.onnx`) | Default build; complete offline installation or full update |
 | **Lite Pack (`*-lite.zip`)** | Excludes `resource/model/**/*.onnx` while keeping scripts, templates, anchors, dictionary, and data | `scripts/build-resource-pack.ps1 -NoModels` or Gradle `-PbundleModels=false`; smaller download with automatic pure-vision fallback |
 
 ### Live Calibration Mode (Overhauled Vertical Panel + 3 Capture Modes + 51 Slots)
@@ -394,15 +394,19 @@ Check **Phone → Settings → Graphics (`画面`) → `UI缩进` (UI Inset)** i
 2. Enable notifications on Android 13+ so the Foreground Service (FGS) stays visible.
 3. On aggressive vendor ROMs (HyperOS / MIUI, ColorOS, OriginOS), lock PetitMeow in Recents and enable auto-start.
 
-### 9. Where do fishing & coastal ONNX models live, and does the `-lite` pack still work?
+### 9. Where do fishing, inland & beachcombing ONNX models live, and does the `-lite` pack still work?
 
-Legacy `fish_n_640.onnx` has been completely removed. The current optional fishing and coastal models live relative to `<piRoot>/resource/`:
+Legacy `fish_n_640.onnx` has been completely removed. All **7 optional vision models × base + static QDQ U8S8 INT8 variants (14 non-OCR `.onnx` files)** live relative to `<piRoot>/resource/`:
 
-- `model/detect/fishing/fish_det.onnx` (v6 FP32 fish-shadow detector) and `model/detect/fishing/fish_det_int8.onnx` (v6 static INT8 variant, switchable in Settings)
-- `model/coastal/coastal_seg.onnx` (coastal water & wooden-pier segmentation)
-- `model/coastal/reticle_cls.onnx` (4-class cast reticle classifier)
+- `model/detect/fishing/fish_det.onnx` & `fish_det_int8.onnx` (v6 fish & goldfish detector)
+- `model/coastal/coastal_seg.onnx` & `coastal_seg_int8.onnx` (coastal water & wooden-pier segmentation)
+- `model/coastal/reticle_cls.onnx` & `reticle_cls_int8.onnx` (4-class cast reticle classifier)
+- `model/coastal/beach_seg.onnx` & `beach_seg_int8.onnx` (4-class beach & shoal segmentation, default-on synergy with `coastal_seg`)
+- `model/inland/inland_seg.onnx` & `inland_seg_int8.onnx` (3-class inland water & white-line segmentation)
+- `model/detect/beachcombing/beachcombing_det.onnx` & `beachcombing_det_int8.onnx` (15-class full-frame beachcombing detector)
+- `model/detect/beachcombing/beachcombing_det_crop.onnx` & `beachcombing_det_crop_int8.onnx` (512×512 distant clawed-lobster crop verifier)
 
-All of these models are **optional**—if you import a `*-lite.zip` pack or omit them, fishing and patrol tasks fall back smoothly to multi-illuminant classical vision. To enable dual-precision model inference, import the full resource pack or place custom variants under `<piRoot>/overrides/model/`. Required offline OCR files live under `model/ocr/{det.onnx, rec.onnx, keys.txt}`.
+All of these models are **optional**—if you import a `*-lite.zip` pack or omit any of them, fishing, patrol, and beachcombing tasks fall back smoothly to classical vision. To enable dual-precision model inference, import the full resource pack or place custom variants under `<piRoot>/overrides/model/`, and toggle per-model precision inside the collapsible **Per-Model Precision** drawer in Settings. Required offline OCR files live under `model/ocr/{det.onnx, rec.onnx, keys.txt}`.
 
 ### 10. Are there official QQ groups for discussion or development?
 

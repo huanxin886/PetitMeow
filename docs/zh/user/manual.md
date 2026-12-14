@@ -101,7 +101,7 @@
 - **实时遥测指标条（`@@PETIT:METRIC@@`）**：运行期间顶部/任务页实时展示 **FPS（当前 / P50 / P95）**、已执行步数、目标进度与模板匹配分。
 - **紧凑实时小地图卡片（`LiveMinimapCard`）**：任务页内嵌当前缓存岛屿的缩略实时位姿与路径视图，点击即可进入全屏交互式 **岛屿地图编辑器（`IslandMapEditorScreen`）**。
 - **底部停靠运行日志**：主界面底部实时展示当前阶段、识别命中、钓获/拾取计数与异常告警，可随时展开排查，或打开 **运行诊断面板（`RunDiagnosticsSheet`）** 查看历史报告与脱敏截图。
-- **浮动公告弹窗**：首次加载或资源包版本更新时以浮动弹窗呈现说明与注意事项，确认后可随时在设置/关于页重看。
+- **MAA 风格左栏公告弹窗**：首次加载或资源包版本更新时以 MAA 同款左侧竖向导航栏与圆角强调条样式呈现多节说明与注意事项，确认后可随时在设置/关于页重看。
 - **定时任务与前台提醒**：定时页支持按时间计划自动启动指定配置页。系统会检查电池优化白名单等健康项；若当前处于**仅前台模式**（例如无障碍后端），会显示提醒——锁屏或未处于游戏前台时无法无人值守操作，建议定时挂机搭配 Shizuku / Root 后台虚拟屏使用。
 - **悬浮球与透明悬浮小地图（`FloatingX`）**：提供可拖拽吸边悬浮球用于启停任务与一键进入校准；在 **Shizuku / Root 后台虚拟屏** 运行时（硬守卫 `(shizuku|root) && activeVirtualDisplayId > 0`），还可在主屏 `Display #0` 上开启透明悬浮小地图（支持点击穿透运行 ↔ 快捷编辑切换；无障碍模式下进程级自动隐藏）。
 
@@ -157,15 +157,15 @@ PetitMeow 支持 **三种截屏与触控后端**，可在 **设置 → 运行后
 | 任务 ID | 中文名称 | 适用场景与站位 | 默认参数与特点 |
 | :--- | :--- | :--- | :--- |
 | `PetitFixedFishing` | **定点自动钓鱼** | 河塘、水池或固定海边钓点；面向水面持竿启动 | 默认 `20` 竿、4 套抛竿策略（默认 `v034_classic`）、`fish_det` v6 FP32/INT8 融合、背景差分收线、焕彩截图（默认遮黑 UID）与自动补食 |
-| `PetitCoastalFishing` | **海岸巡逻海钓** | 本星或海岛沙滩、浅滩 | 默认正常钓鱼（`PatrolOnly = off`），支持 `loop` / `one_way`、**3 档疾跑**（`smart` 智能降速 / `always` / `off`）、4 套抛竿策略、恒速转镜、二级脱卡、焕彩截图与**钓后保持持竿不再反复开工具栏** |
+| `PetitCoastalFishing` | **海岸巡逻海钓** | 本星或海岛沙滩、浅滩 | 默认正常钓鱼（`PatrolOnly = off`），默认启用 `beach_seg` 与 `coastal_seg` 四步安全双模协同（可涉水浅滩严隔于导航深海掩膜外），支持 `loop` / `one_way`、**3 档疾跑**（`smart` 智能降速 / `always` / `off`）、4 套抛竿策略、恒速转镜、二级脱卡、焕彩截图与**钓后保持持竿不再反复开工具栏** |
 | `PetitRiverFishing` | **河道巡逻钓鱼** | 淡水河岸沿线巡逻钓河鱼 | 默认 `20` 条 / `15` 分钟；支持 `loop` / `one_way`、4 套抛竿策略、焕彩截图，自动过滤地图覆盖帧避免误判水面 |
-| `PetitInlandLakeFishing` | **鱼塘沿线钓鱼** | 本星内陆鱼塘沿路巡航钓鱼（Issue `#473`） | 13 项选项，支持 `PondFish_RouteMaterial` **7 种路面材质**（`white_line` / `urban_asphalt` / `retro_street` / `square_stone` / `fan_stone` / `multi_road` / `custom`）、4 套抛竿策略（默认 `v034_classic`）、浮漂落水轮询确认、偏离有界回线与防涉水禁疾跑 |
+| `PetitInlandLakeFishing` | **鱼塘沿线钓鱼** | 本星内陆鱼塘沿路巡航钓鱼（Issue `#473`） | 13 项选项，集成 `inland_seg`（FP32/INT8）内陆水域与白线 3 类分割并支持 `PondFish_RouteMaterial` **7 种路面材质**（`white_line` / `urban_asphalt` / `retro_street` / `square_stone` / `fan_stone` / `multi_road` / `custom`）、4 套抛竿策略（默认 `v034_classic`）、浮漂落水轮询确认、偏离有界回线与防涉水禁疾跑 |
 | `PetitBazaarBridgeFishing` | **星空街市绕桥钓鱼** | 星空街市运河拱桥附近 | 支持 4 套抛竿策略与 `BazaarFish_AvoidCompetition`（默认 `on`，检测到同点位抢鱼时避让）；当前仍以常规定时路线巡航为主 |
-| `PetitCoastalPickup` | **定时自动赶海** | 沙滩定时巡逻拾取与钳子赶海 | **双道防涉水偏移**；默认 `shell_coral` 仅捡贝壳与珊瑚枝、**屏蔽雪球（`on`）**、**联动钳子赶海（`on`）**、缓存地图校准与二级脱卡；默认巡逻 `5` 分钟、轮次间隔 `30` 分钟、循环 `1` 轮 |
+| `PetitCoastalPickup` | **定时自动赶海** | 沙滩定时巡逻拾取与钳子赶海 | **双道防涉水偏移**，集成 15 类 `beachcombing_det` + `beachcombing_det_crop` 赶海检测（远距螯龙虾 `512×512` 裁窗复核、`{6, 9}` 警戒有界停等与 class 14 礁岩 4px 深海擦除，缺模型无缝回退 LAB 显著度）；默认 `shell_coral` 仅捡贝壳与珊瑚枝、**屏蔽雪球（`on`）**、**联动钳子赶海（`on`）**、缓存地图校准与二级脱卡；默认巡逻 `5` 分钟、轮次间隔 `30` 分钟、循环 `1` 轮 |
 
 ### 手机端核心触控、视觉与推理机制
 
-- **恒定像素速度转镜与 DPI 补偿（Issue `#10`）**：离散开环转镜硬封顶 `<= 650 px/s`（避开 Fling Boost 拐点），支持 `720P` / `1080P` 巡航限速与 DPI 斜率自动补偿（会话在线标定 > 全域标定缓存 > DPI 公式）。
+- **恒定像素速度转镜与 1080P 物理短边 DPI 补偿（Issue `#10`）**：离散开环转镜硬封顶 `<= 650 px/s`（避开 Fling Boost 拐点），支持 `720P` / `1080P` 巡航限速与 DPI 斜率自动补偿（会话在线标定 > 全域标定缓存 > DPI 公式），并透传真实物理短边 `PETIT_DISPLAY_SHORT_SIDE`，保障 1080P 设备在框架 720P 截帧下灵敏度与速度上限依然精准。
 - **196 点标定抛竿扇区与 4 套统一抛竿策略（Issue `#712`）**：全 5 种钓鱼任务均可在选项中切换 4 套抛竿策略：
   - **`v034_classic`（默认）**：0.3.4 经典轻转柔靠、咬钩立即长按起竿；
   - **`mobile_refined`**：严格鱼心距离护栏、双次偏心收心与停滞重靠岸；
@@ -173,7 +173,7 @@ PetitMeow 支持 **三种截屏与触控后端**，可在 **设置 → 运行后
   - **`flick_cast`**：甩枪直达 + 稳态观测复核松手。
   内置按竿前身体预对准（`|Δθ| <= 45°`）、Anti-Windup 限幅、`>=260ms` 静止防误转镜、`t=0.30s` 红球早停中止朝陆起手，以及**钓后保持持竿不再反复打开工具栏收竿**。
 - **相位对齐静态红度背景差分（Issue `#482`）与红线控线**：`ReelBackgroundModel` 自动扣除静态红木栈桥/红灯柱/粉沙滩干扰；开启 `*_GentleRedline` 后 Shizuku / Root 执行 `45ms / 115ms` 温和点按，无障碍自动降级为 `85ms / 195ms`。
-- **双精度 ONNX、设置页动态切换与 `<=50%` CPU 线程上限**：彻底移除旧 `fish_n_640.onnx`，统一使用 `fish_det.onnx`（v6 FP32）+ `fish_det_int8.onnx`（QDQ U8S8 INT8）、`coastal_seg.onnx` 与 `reticle_cls.onnx`（缺模型平滑回退纯视觉）。可在 **设置页** 按实际安装变体切换分模型 `FP32` / `INT8` 精度，并受真实 CPU 总核数 `<= 50%`（最少 1 核）硬上限保护，避免挂机过热与卡顿。
+- **7 模型全双精度 ONNX、设置页动态切换与 `<=50%` CPU 线程上限**：彻底移除旧 `fish_n_640.onnx`，全量内置 **7 套视觉模型 × 原版 + 静态 QDQ U8S8 INT8 变体（共 14 份非 OCR `.onnx`）**：`coastal_seg`、`fish_det` v6、`reticle_cls`、`inland_seg`、`beach_seg`、`beachcombing_det`、`beachcombing_det_crop`（缺任意模型均平滑回退纯视觉）。可在 **设置 → 性能与温控守卫 → 分模型精度**（默认折叠列式卡片）按实际安装变体切换各模型精度，并受真实 CPU 总核数 `<= 50%`（最少 1 核）硬上限保护，避免挂机过热与卡顿。
 - **焕彩渔获自动截图、来电挂断与零饥饿补食**：4 项主钓鱼任务（定点/海岸/河道/鱼塘）支持开启 `*_RadiantScreenshot` 自动保存焕彩渔获截图（默认开启 `*_RadiantScreenshotMaskUid` 涂黑右下角 UID）；同步内置 1.5s 节流来电自动挂断、月卡弹窗护栏、零饥饿自动补食与本地钓鱼统计账本。
 
 ---
@@ -259,7 +259,7 @@ Native Agent 与客户端按以下顺序解析图像模板、锚点配置、模�
 
 | 资源包类型 | 包含内容 | 构建方式 / 适用场景 |
 | :--- | :--- | :--- |
-| **完整包（`.zip`）** | `interface.json`、`manifest.json`、720P + 1080P 双层资源、37 张模板、10 份 Pipeline、兑换码、**PP-OCRv6 small 模型**（`det.onnx`、`rec.onnx`、`keys.txt`）与 **`fish_det.onnx` v6 FP32 + `fish_det_int8.onnx` INT8 + `coastal_seg.onnx` + `reticle_cls.onnx`** | 默认打包；适合首次安装或离线完整热更新 |
+| **完整包（`.zip`）** | `interface.json`、`manifest.json`、720P + 1080P 双层资源、37 张模板、10 份 Pipeline、兑换码、**PP-OCRv6 small 模型**（`det.onnx`、`rec.onnx`、`keys.txt`）与 **7 套视觉模型全双精度（14 份非 OCR `.onnx`）**（`fish_det`、`coastal_seg`、`reticle_cls`、`inland_seg`、`beach_seg`、`beachcombing_det`、`beachcombing_det_crop` 及对应 `*_int8.onnx`） | 默认打包；适合首次安装或离线完整热更新 |
 | **精简包（`*-lite.zip`）** | 排除 `resource/model/**/*.onnx`，保留脚本、模板、锚点、词典与数据文件 | `scripts/build-resource-pack.ps1 -NoModels` 或 Gradle `-PbundleModels=false`；体积更小，缺模型时自动纯视觉回退 |
 
 ### 实机校准模式（重构竖向面板 + 3 种抓拍 + 51 个槽位）
@@ -395,15 +395,19 @@ Native Agent 与客户端按以下顺序解析图像模板、锚点配置、模�
 2. 允许 PetitMeow 发送通知（Android 13+），保证前台保活服务（FGS）持续可见。
 3. 在国产 ROM（如 HyperOS / MIUI、ColorOS、OriginOS）中，建议同时在多任务界面锁定 PetitMeow 卡片并开启自启动权限。
 
-### 9. 钓鱼与海岸 ONNX 模型放在哪里？使用精简包能正常钓鱼吗？
+### 9. 钓鱼、内陆与赶海 ONNX 模型放在哪里？使用精简包能正常运行吗？
 
-当前版本已彻底移除旧版 `fish_n_640.onnx`，统一使用以下可选钓鱼/海岸模型（相对 `<piRoot>/resource/` 路径）：
+当前版本已彻底移除旧版 `fish_n_640.onnx`，全量内置 **7 套可选视觉模型 × 原版 + 静态 QDQ U8S8 INT8 变体（共 14 份非 OCR `.onnx`）**，相对 `<piRoot>/resource/` 路径如下：
 
-- `model/detect/fishing/fish_det.onnx`（v6 FP32 鱼影主检测）与 `model/detect/fishing/fish_det_int8.onnx`（v6 静态 INT8 量化变体，可在设置页动态切换精度）
-- `model/coastal/coastal_seg.onnx`（海岸水体与木码头语义分割）
-- `model/coastal/reticle_cls.onnx`（抛竿圈四分类）
+- `model/detect/fishing/fish_det.onnx` & `fish_det_int8.onnx`（v6 鱼影与金鱼主检测）
+- `model/coastal/coastal_seg.onnx` & `coastal_seg_int8.onnx`（海岸水体与木码头语义分割）
+- `model/coastal/reticle_cls.onnx` & `reticle_cls_int8.onnx`（抛竿圈四分类）
+- `model/coastal/beach_seg.onnx` & `beach_seg_int8.onnx`（沙滩与浅滩 4 类语义分割，默认与 `coastal_seg` 协同）
+- `model/inland/inland_seg.onnx` & `inland_seg_int8.onnx`（内陆水域与白线 3 类语义分割）
+- `model/detect/beachcombing/beachcombing_det.onnx` & `beachcombing_det_int8.onnx`（赶海 15 类全图目标检测）
+- `model/detect/beachcombing/beachcombing_det_crop.onnx` & `beachcombing_det_crop_int8.onnx`（赶海远距螯龙虾 `512×512` 局部复核检测）
 
-以上模型均为**可选项**：若导入 `*-lite.zip` 精简包或缺少任意模型文件，钓鱼与巡海任务会自动平滑回退到多光照传统纯视觉算法正常运行；如需启用双精度模型推理，请导入完整版资源包或在 `<piRoot>/overrides/model/` 中按对应路径放置自定义变体。离线文字识别必需文件位于 `model/ocr/{det.onnx, rec.onnx, keys.txt}`。
+以上模型均为**可选项**：若导入 `*-lite.zip` 精简包或缺少任意模型文件，钓鱼、巡海与赶海任务均会自动平滑回退到传统纯视觉算法正常运行；如需启用双精度模型推理，请导入完整版资源包或在 `<piRoot>/overrides/model/` 中按对应路径放置自定义变体，并在设置页「分模型精度」折叠抽屉中自由切换。离线文字识别必需文件位于 `model/ocr/{det.onnx, rec.onnx, keys.txt}`。
 
 ### 10. 有官方 QQ 交流群或开发群吗？
 

@@ -2,7 +2,7 @@
 
 [简体中文](../../zh/dev/architecture.md) · **English** | [Home](../../../README.en.md) · [User Manual](../user/manual.md) · [Build Guide](../../../BUILDING.en.md)
 
-This document summarizes PetitMeow's layered architecture, Gradle submodules, decoupled MCP / BYOK AI boundaries, self-contained C++20 Native Agent (3-session direct ORT inference with hard CPU thread cap), P0/P1 preview pacing, S0.5 redacted diagnostics, and Project Interface V2 resource layout.
+This document summarizes PetitMeow's layered architecture, Gradle submodules, decoupled MCP / BYOK AI boundaries, self-contained C++20 Native Agent (7-model dual-precision direct ORT inference with `<=50%` CPU thread hard cap), P0/P1 preview pacing, S0.5 redacted diagnostics, and Project Interface V2 resource layout.
 
 ---
 
@@ -27,7 +27,7 @@ flowchart LR
     Cap --> Runner["MaaFramework v5.16.1 Runner"]
     Runner --> Priv["Shizuku / Root (MaaAndroidNativeController + 720P/1080P VD & Primary Migration)"]
     Runner --> A11y["Accessibility + MediaProjection (MaaCustomController JNI)"]
-    Runner -->|"IPC"| Agent["agent/ libpetit_agent.so (C++20, 30 actions, 3 ORT sessions <=50% cores)"]
+    Runner -->|"IPC"| Agent["agent/ libpetit_agent.so (C++20, 30 actions, 7-model direct ORT <=50% cores)"]
     Cap -->|"--probe 8 ops"| Agent
 
     subgraph PIV2["3-Layer PI V2 Resource Resolution"]
@@ -43,16 +43,16 @@ flowchart LR
    - `com.aliothmoon.maafw.capability` implements all shared operations: atomic task config mutations, scrubbed log reads, S0.5 6-file diagnostic bundle export (`export_diagnostic_bundle`), resource management (`inspect_resources` / `manage_resources`), read-only & pack-management `BlueprintTools`, offline OCR, UID masking, `AgentProbeBridge`, virtual display lifecycle, and guarded touch input.
    - `mcp/` and `ai/` have **zero mutual dependency**, are **both off by default**, persist settings in separate `SharedPreferences` files (`petit_mcp_settings` and `petit_ai_settings`), are excluded from portable config exports, and are blocked from Android cloud backup and device transfer.
 2. **Unified Dual Control Backends, Display Migration & Preview Pacing**
-   - **Shizuku / Root**: Bridges privileged processes to `MaaAndroidNativeController`, enabling Android 10+ background virtual displays (`MaaFwVirtualDisplay`, `720P` `1280×720 @ 240dpi` / `1080P` `1920×1080 @ 280dpi`), dynamic foreground/primary-display migration, and up to 5 concurrent touch contacts. Global target package selection is centralized in `GameServerPackageResolver` (`official` / `bilibili` / `global` / `custom`).
+   - **Shizuku / Root**: Bridges privileged processes to `MaaAndroidNativeController`, enabling Android 10+ background virtual displays (`MaaFwVirtualDisplay`, `720P` `1280×720 @ 240dpi` / `1080P` `1920×1080 @ 280dpi`), dynamic foreground/primary-display migration, and up to 5 concurrent touch contacts. Passes physical short-side `PETIT_DISPLAY_SHORT_SIDE` alongside `PETIT_DISPLAY_DPI` so 1080P devices keep accurate DPI yaw/cast scaling even when frames capture at 720P. Global target package selection is centralized in `GameServerPackageResolver` (`official` / `bilibili` / `global` / `custom`).
    - **Accessibility + MediaProjection**: Registers `MaaCustomController` JNI callbacks via `app/src/main/native/custom_controller.cpp`, dispatching strokes through `AccessibilityService.dispatchGesture()` with API 26+ `willContinue` continuation and isolated Accessibility run state. The agent automatically degrades to foreground single-touch moves and conservative red-line pulses (`85ms / 195ms`).
    - **Preview P0/P1 Telemetry & Pacing (`preview_contract.h`, `preview_pacer.h`, `bridge_preview.cpp`)**: Defaults strictly to **`PreviewMode::kPassthroughOff`** (zero extra frame queue overhead). When debug-gated via `setPreviewPacingDebugEnabled`, enables P0 per-frame telemetry and pure C++17 P1 `RealFramePacer` (touch preemption cancel, frame dedup, epoch isolation, lazy BGR24 conversion), validated offline by `scripts/preview_quality_validator.py`.
-3. **Self-Contained C++20 Native Agent (`agent/`) & Bounded 3-Session ORT Runtime**
-   - The static core library `petit_core` has zero OpenCV dependency and provides **30 C++ custom actions** (all 28 task actions beyond MAA's standard `StartApp`/`StopApp`, plus `PetitStartGame` and `PetitCoastalMicroStep`), exact integer SAT + zero-drift variance + ARMv8-A NEON + `2×` pyramid template matching (`image_match.cpp`), Issue `#10` constant-pixel-speed yaw & DPI compensation, Issue `#712` 196-point calibrated cast sector & 4 unified cast strategies (keeping the rod equipped after coastal casts without repeatedly opening the toolbar), Issue `#482` `ReelBackgroundModel` phase-aligned background subtraction, white-line woodcutting `#427` / calibrated paving `#470` / inland pond fishing `#473`, `nav/` panorama mapping & navigation, `blueprint/` B0/B1 offline validation & `dry_run` topological preview, RAII `TouchGuard`, and phase-based frame-rate pacing.
-   - **Dual-Path ONNX Separation & `<=50%` Real CPU Core Hard Cap**: `CoastalAiBundle` manages **3 independent direct ONNX Runtime sessions** for `fish_det` (v6 FP32 + static QDQ U8S8 INT8 `fish_det_int8.onnx`), `coastal_seg.onnx`, and `reticle_cls.onnx` (legacy `fish_n_640.onnx` has been completely removed; missing models fall back cleanly to pure vision). MaaFramework's `InferenceEp` (`auto/cpu/ncnn`) separately controls framework-managed inference such as OCR. `CpuTopologyProbe` (reading `/sys/devices/system/cpu/{possible,present,cpu[0-9]+}` to ignore big.LITTLE online-core jitter) and C++ `compute_ort_hard_cap` enforce `maxAllowedThreads = max(1, (realCores * 50) / 100)`, locking serial single-thread protection when capped at 1; Settings dynamically exposes per-model `FP32` / `INT8` switching based on installed bundled + `overrides/` variants.
+3. **Self-Contained C++20 Native Agent (`agent/`) & Bounded 7-Model Direct ORT Runtime**
+   - The static core library `petit_core` has zero OpenCV dependency and provides **30 C++ custom actions** (all 28 task actions beyond MAA's standard `StartApp`/`StopApp`, plus `PetitStartGame` and `PetitCoastalMicroStep`), exact integer SAT + zero-drift variance + ARMv8-A NEON + `2×` pyramid template matching (`image_match.cpp`), Issue `#10` constant-pixel-speed yaw & `PETIT_DISPLAY_SHORT_SIDE` physical short-side DPI compensation, Issue `#712` 196-point calibrated cast sector & 4 unified cast strategies (keeping the rod equipped after coastal casts without repeatedly opening the toolbar), Issue `#482` `ReelBackgroundModel` phase-aligned background subtraction, white-line woodcutting `#427` / calibrated paving `#470` / `inland_seg` white-line pond fishing `#473`, default-on `beach_seg` 4-step safety dual-model synergy (strictly isolating shoals out of navigable `ocean.mask_small`), 15-class `beachcombing_det*` tiered detection (`beach_vision.cpp`), `nav/` panorama mapping & navigation, `blueprint/` B0/B1 offline validation & `dry_run` topological preview, RAII `TouchGuard`, and phase-based frame-rate pacing.
+   - **7-Model Dual-Precision ONNX Ecosystem & `<=50%` Real CPU Core Hard Cap**: `CoastalAiBundle` manages **7 direct ONNX Runtime vision models** (all 7 shipped with base FP32/FP16 + static QDQ U8S8 `*_int8.onnx` variants, totaling **14 non-OCR `.onnx` files**; legacy `fish_n_640.onnx` removed; missing models fall back cleanly to pure vision): `coastal_seg` (coast & wooden pier), `fish_det` (v6 fish & goldfish), `reticle_cls` (4-class cast reticle), `inland_seg` (3-class inland water & white-line segmentation), `beach_seg` (4-class beach & shoal segmentation, default-on 4-step safety synergy with `coastal_seg` while keeping navigable `ocean.mask_small` pure deep ocean), `beachcombing_det` (15-class full-frame beachcombing detector), and `beachcombing_det_crop` (512×512 distant clawed-lobster crop verifier with bounded `{6, 9}` warning pause guard & class-14 `reef_rock` 4px deep-ocean mask erasure). MaaFramework's `InferenceEp` (`auto/cpu/ncnn`) separately controls framework-managed inference such as OCR. `CpuTopologyProbe` (reading `/sys/devices/system/cpu/{possible,present,cpu[0-9]+}` to ignore big.LITTLE online-core jitter) and C++ `compute_ort_hard_cap` enforce `maxAllowedThreads = max(1, (realCores * 50) / 100)`, locking serial single-thread protection when capped at 1. Settings exposes a collapsible responsive columnar per-model precision drawer for all 7 models, paired with the 4-tier live device config check (`DeviceConfigEvaluator` / `AndroidDeviceHardwareProbe`), pre-start risk warning, and MAA-style left-sidebar announcement dialog.
    - The `libpetit_agent.so` binary (supporting both Android **`arm64-v8a` and `x86_64`** with enforced **16 KB `0x4000` ELF `PT_LOAD` alignment**) **dynamically links only `libMaaAgentServer.so`** (plus standard Android `log` / `z` / `dl`) and dynamically loads `libonnxruntime.so` via `dlopen` at runtime.
    - Exposes an offline **`--probe` protocol** (also built as host binary `petit_probe`) supporting **8 offline vision operations**:
-     - `inspect_water_vision`: Coastal/river segmentation, fish shadow, and beach pickup detection
-     - `inspect_coastal_ai`: Offline inference diagnostics for the 3 coastal ONNX models (`coastal_seg` / `fish_det` / `reticle_cls`)
+     - `inspect_water_vision`: Coastal/river segmentation (with `beach_seg` synergy & shoal isolation), fish shadow, and beach pickup detection
+     - `inspect_coastal_ai`: Offline inference diagnostics for all 7 vision ONNX models (14 variants: `coastal_seg` / `fish_det` / `reticle_cls` / `inland_seg` / `beach_seg` / `beachcombing_det` / `beachcombing_det_crop`)
      - `match_template_region`: Multi-scale template matching (`CCoeffNormed` + `1-SqDiffNormed`)
      - `sample_region_colors`: ROI BGR/HSV statistics, cream bubble, and dark-capsule ratios
      - `detect_incoming_call`: Top-right neighbor incoming-call red/green blob detection
@@ -103,34 +103,36 @@ PetitMeow/
 │       │   ├── privileged/       # Shizuku / Root lifecycle, permission gateway, watchdog
 │       │   ├── project/          # PI V2 parsing, 3-layer loader, model variant scan, ETag description fetcher
 │       │   ├── root/             # Root UserService bootstrap
-│       │   ├── runner/           # MaaFramework task/queue runner, CpuTopologyProbe & LiveRunMetrics (@@PETIT:METRIC@@)
+│       │   ├── runner/           # MaaFramework runner, CpuTopologyProbe, DeviceConfigEvaluator, PetitAgentEnv & LiveRunMetrics
 │       │   ├── schedule/         # Scheduled execution & health checks
 │       │   ├── telemetry/        # Dual-opt-in Sentry, S0.5 6-file bundle export, TelemetryScrubber & RunDiagnosticsStore
-│       │   ├── ui/               # Compose screens (home, tasks, blueprint packs, calibration, logs, schedules, settings incl. precision/threads & dynamic contributors)
+│       │   ├── ui/               # Compose screens (home, tasks, blueprints, calibration, logs, schedules, MAA left-sidebar notices, 4-tier device check & folded 7-model precision)
 │       │   └── update/           # GitHub Releases / MirrorChyan updater & SemVer 2.0.0 ABI asset matching
 │       ├── native/               # JNI layer (custom_controller.cpp, bridge_*.cpp, bridge_preview.cpp, preview_pacer.h, agent_exec.c)
 │       └── res/xml/              # backup_rules.xml, data_extraction_rules.xml, accessibility XML
 ├── core/                         # Shared core module (ThermalGuardPolicy, RiskPopupCircuitBreaker, PI merge & logs)
 ├── agent/                        # Self-contained C++20 Native Agent (CMake + Ninja + CTest)
 │   ├── CMakeLists.txt            # petit_core / libpetit_agent.so / petit_agent_tests / petit_probe
-│   ├── include/petit/            # Public headers (cast_strategy / reel_background / virtual_joystick / runtime_shot / nav/ / blueprint/)
-│   ├── src/                      # 30 custom actions, vision kernels, CoastalAiBundle 3-session ORT, paving / task_pond & --probe (8 ops)
+│   ├── include/petit/            # Public headers (cast_strategy / beach_vision / reel_background / virtual_joystick / runtime_shot / nav/ / blueprint/)
+│   ├── src/                      # 30 custom actions, vision kernels, CoastalAiBundle 7-model ORT, beach_vision / paving / task_pond & --probe (8 ops)
 │   │   ├── nav/                  # Panorama stitch, island cache, pose estimator, A*/TSP, white-line woodcutting (task_woodcutting.cpp) & nav actions
 │   │   └── blueprint/            # B0/B1 offline blueprint validation, topological batching & dry_run read-only preview
 │   └── tests/                    # Host unit tests & probe_main.cpp
 ├── resource/                     # PI V2 resource root (packaged into assets/pi.zip & standalone zips)
 │   ├── interface.json            # 30 tasks / 6 groups / 8 presets / 184 options schema (incl. global Game_ClientServer)
-│   ├── manifest.json             # Version, template counts & model SHA-256 manifest
+│   ├── manifest.json             # Version, template counts & 17-entry model/OCR SHA-256 manifest
 │   ├── LICENSE & THIRD_PARTY_NOTICES.md
 │   ├── resource_1080p/           # 1080P native high-res override layer (38 files)
 │   └── resource/
-│       ├── data/redeem_codes.json            # 11 built-in CN beta redeem codes
+│       ├── data/redeem_codes.json                             # 11 built-in CN beta redeem codes
 │       ├── image/{dialogue,exploration,fishing,nav,rhythm,ui}/  # 37 touch visual templates
-│       ├── model/ocr/{det.onnx,rec.onnx,keys.txt}               # PP-OCRv6 small (required)
-│       ├── model/coastal/{coastal_seg,reticle_cls}.onnx         # MaaPetit@3754c25 / @a326d64
-│       ├── model/detect/fishing/{fish_det,fish_det_int8}.onnx   # fish_det v6 FP32 + static QDQ U8S8 INT8
-│       ├── pipeline/*.json                   # 10 MaaFramework pipeline definitions (incl. nav_map.json, blueprint.json)
-│       └── presets/default_anchors.json      # 18 points + 33 ROIs default safe-area anchors
+│       ├── model/ocr/{det.onnx,rec.onnx,keys.txt}             # PP-OCRv6 small (required)
+│       ├── model/coastal/{coastal_seg,reticle_cls,beach_seg}[_int8].onnx  # Coast/reticle/beach dual precision
+│       ├── model/inland/{inland_seg,inland_seg_int8}.onnx     # Inland water & white-line dual precision
+│       ├── model/detect/fishing/{fish_det,fish_det_int8}.onnx # fish_det v6 FP32 + static QDQ U8S8 INT8
+│       ├── model/detect/beachcombing/beachcombing_det[_crop][_int8].onnx  # 15-class beachcombing full + crop dual precision
+│       ├── pipeline/*.json                                    # 10 MaaFramework pipeline definitions (incl. nav_map.json, blueprint.json)
+│       └── presets/default_anchors.json                       # 18 points + 33 ROIs default safe-area anchors
 ├── ai/skills/petitmeow-setup/    # Setup skill (SKILL.md) for external AI MCP clients
 ├── scripts/                      # Build, validation, contributors sync, quantization, preview pacing, benchmark & MCP proxy scripts
 │   ├── build-agent.ps1           # Cross-compile arm64-v8a / x86_64 libpetit_agent.so (16KB check) & run host ctest
@@ -196,8 +198,8 @@ C++ `island_cache` and Kotlin `IslandMapRepository` share one atomic on-disk dir
 
 - **Landed (M1–M4 + `v0.3.5` Vision / Inference / Diagnostics / Multi-Server Upgrade)**:
   - **M1–M4 Vision Hot Path, Panorama Mapping & Unified Navigation**: Exact integer SAT + NEON + `2×` pyramid in `image_match.cpp` & `scripts/vision_benchmark.py` (`0 FP` gate); max-zoom `flat_grid` stitching + BPP 208×144 terrain fusion + unified `NavSession` migration; dual-mode interactive minimap, overhauled calibration panel, and 1-frame 4-corner auto-calibration.
-  - **Fishing & Route Full-Stack Upgrade**: Removed legacy `fish_n_640.onnx`, upgraded to `fish_det` v6 FP32 + INT8 dual precision, added Settings per-model precision switching & `<=50%` real CPU core hard cap; landed Issues `#10` constant-speed yaw + DPI compensation, `#712` 196-point cast sector + 4 cast strategies (keeping rod equipped after coastal casts), `#482` phase-aligned background subtraction, radiant catch screenshots, 3-tier coastal sprint, white-line woodcutting `#427`, calibrated paving `#470` (7 road materials), and dedicated inland pond fishing `#473`.
-  - **Observability, Multi-Server & Blueprint Read-Only Foundation**: Added `GameServerPackageResolver` (Official/Bilibili/Global/Custom), foreground/virtual-display migration, default-off P0/P1 preview pacing, S0.5 6-file redacted diagnostic bundle, 6-category masked diagnostic shot pack, active `ThermalGuardPolicy` + `RiskPopupCircuitBreaker`, B0/B1 read-only blueprint management & `dry_run` preview, plus **62 MCP tools + 6 read-only resources + 8 `--probe` ops**.
+  - **7-Model Vision Ecosystem, Fishing & Beachcombing Upgrade**: Removed legacy `fish_n_640.onnx` and bundled **all 7 vision models × base + static QDQ U8S8 INT8 variants (14 non-OCR `.onnx` files)** with collapsible columnar per-model precision UI & `<=50%` real CPU core hard cap; landed `inland_seg` white-line pond fishing `#473`, default-on `beach_seg` 4-step safety dual-model synergy (isolating shoals out of navigable `ocean.mask_small`), 15-class `beachcombing_det` + `beachcombing_det_crop` beachcombing detectors (with bounded `{6, 9}` pause guard & class-14 `reef_rock` 4px erasure), `PETIT_DISPLAY_SHORT_SIDE` 1080P physical short-side DPI fix, Issues `#10` constant-speed yaw, `#712` 196-point cast sector + 4 cast strategies (keeping rod equipped after coastal casts), `#482` phase-aligned background subtraction, radiant catch screenshots, 3-tier coastal sprint, white-line woodcutting `#427`, and calibrated paving `#470` (7 road materials).
+  - **4-Tier Device Config Check, Observability, Multi-Server & Blueprint Read-Only Foundation**: Added the 4-tier live device config check (`DeviceConfigEvaluator` / `AndroidDeviceHardwareProbe`), pre-start risk warning (local-only suppression excluded from portable backups), and MAA-style left-sidebar announcement dialog; added `GameServerPackageResolver` (Official/Bilibili/Global/Custom), foreground/virtual-display migration, default-off P0/P1 preview pacing, S0.5 6-file redacted diagnostic bundle, 6-category masked diagnostic shot pack, active `ThermalGuardPolicy` + `RiskPopupCircuitBreaker`, B0/B1 read-only blueprint management & `dry_run` preview, plus **62 MCP tools + 6 read-only resources + 8 `--probe` ops**.
 - **Next Steps**:
   - **Blueprint Real-Device Calibration Gate (B1/B3)**: Keep `verified_batch` fail-closed blocked until real-device placement coordinate & state-verification gates are calibrated and proven safe.
   - **M5 Gated Templates & Multi-Class Lightweight Models**: Capture the remaining 20/37 scene-gated native mobile templates and iterate on lightweight multi-class ONNX models (tracked in [Mobile Asset & Navigation Index](mobile-asset-and-nav-index.md)).

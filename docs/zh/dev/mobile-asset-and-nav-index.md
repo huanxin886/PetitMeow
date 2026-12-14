@@ -18,9 +18,10 @@
 | **合计** | **37** | **17**（45.9%） | **20**（54.1%） | **2** |
 
 - **故意剔除的 PC 键帽模板（4 张，Android 无键盘键帽）**：`exploration/cook_skip_esc.png`、`exploration/food_z_key.png`、`exploration/interact_f.png`（手机端由炭棕交互胶囊快速检测器 `detect_dark_interact_pills` 替代）、`fishing/tool_tab.png`。
-- **模型与数据文件**：
-  - 已有：`model/detect/fishing/fish_det.onnx`（v6 FP32，`12,706,988 B`）、`model/detect/fishing/fish_det_int8.onnx`（v6 静态 INT8 QDQ，`3,917,404 B`）、`model/coastal/coastal_seg.onnx`（`7,650,710 B`）、`model/coastal/reticle_cls.onnx`（`224,536 B`）、`model/ocr/det.onnx`（`9,893,172 B`）、`model/ocr/rec.onnx`（`21,146,753 B`）、`model/ocr/keys.txt`、`icon.png`（`512×512 RGBA`）。
-  - 待后续扩展的数据/模型文件：`model/inland/inland_seg.onnx`、`model/coastal/beach_seg.onnx`、`model/detect/beachcombing/beachcombing_det*.onnx`。
+- **模型与数据文件（7 视觉模型 × 双精度 = 14 份非 OCR `.onnx` + 3 份 OCR 资产，全部内置就绪）**：
+  - 钓鱼与海岸：`model/detect/fishing/fish_det.onnx`（v6 FP32，`12,706,988 B`）+ `fish_det_int8.onnx`（`3,917,404 B`）、`model/coastal/coastal_seg.onnx`（`7,650,710 B`）+ `coastal_seg_int8.onnx`（`2,349,824 B`）、`model/coastal/reticle_cls.onnx`（`224,536 B`）+ `reticle_cls_int8.onnx`（`71,470 B`）、`model/coastal/beach_seg.onnx`（`8,089,795 B`）+ `beach_seg_int8.onnx`（`2,463,175 B`）。
+  - 内陆与赶海：`model/inland/inland_seg.onnx`（`7,650,710 B`）+ `inland_seg_int8.onnx`（`2,597,763 B`）、`model/detect/beachcombing/beachcombing_det.onnx`（`6,424,825 B`）+ `beachcombing_det_int8.onnx`（`3,985,498 B`）、`model/detect/beachcombing/beachcombing_det_crop.onnx`（`6,347,959 B`）+ `beachcombing_det_crop_int8.onnx`（`3,831,738 B`）。
+  - 必需 OCR 与图标：`model/ocr/det.onnx`（`9,893,172 B`）、`model/ocr/rec.onnx`（`21,146,753 B`）、`model/ocr/keys.txt`（`74,947 B`）、`icon.png`（`512×512 RGBA`）。
 
 ---
 
@@ -155,16 +156,16 @@
 | **大地图定位 (`map_player_loc`)** | `MapViewSession` 开关图、海岸进度、`detect_map_player_arrow` 橙色三角、4 向扫图、`IslandPanoramaCache`、`CoastDeadReckoner`、240s 死路记忆 | **M2–M4 已落地**：`flat_grid` 最大放大拼接 + BPP 208×144 地形融合 + `IslandPanoramaCache` + `PoseEstimator2D` + 连通分量 2-opt TSP / 加权 A*，并通过统一 `NavSession` 接入海岸巡钓、赶海、捕虫、NPC 寻路与砍树 | **M2–M4 已落地** |
 | **小地图 / 朝向** | 游戏无角落小地图，靠大地图箭头 + 信标 | 游戏本身无小地图；**M3 已落地客户端双模实时小地图**（应用内 `LiveMinimapCard` / `IslandMapEditorScreen` + 虚拟屏 `FloatingMinimapController` 透明悬浮窗，硬守卫 `(shizuku\|root) && activeVirtualDisplayId > 0`） | **M3 已落地** |
 | **任务追踪信标 (`beacon_bullseye`)** | `start_map_tracking` 开图点亮 + `BeaconNavigator` + `SPRINT_GLOW_ROI` 金边闭环 + 海侧 `flank` | 已通过 `NavSession` 集成 `BeaconDetector`、`run_auto_navigate_with_nav`、`navigate_to_coast` 自动寻海与 3 级返海兜底 | **M4 已落地** |
-| **白线砍树 / 标定铺路 / 鱼塘钓鱼** | 上游 `#427` 白线砍树、`#470` 铺路材质识别、`#473` 鱼塘沿线钓鱼 | **v0.3.5 已落地**：`task_woodcutting.cpp` 支持白线直采 + 全景缓存双轨；`paving.cpp` 识别 7 种昼夜路面材质；`task_pond.cpp`（`PetitInlandLakeFishing`）落地独立鱼塘钓鱼 | **v0.3.5 已落地** |
+| **白线砍树 / 标定铺路 / 鱼塘钓鱼** | 上游 `#427` 白线砍树、`#470` 铺路材质识别、`#473` 鱼塘沿线钓鱼 + `inland_seg` | **v0.3.5 已落地**：`task_woodcutting.cpp` 支持白线直采 + 全景缓存双轨；`paving.cpp` 识别 7 种昼夜路面材质；`task_pond.cpp` / `line_route.cpp` 集成 `inland_seg`（FP32/INT8）3 类内陆水域与白线分割（白线禁开运算、水体 3×3 椭圆开运算） | **v0.3.5 已落地** |
 | **手机端大地图入口与实测坐标** | PC `M` 键 | 左上手机 `(62,34)` → 第 4 行第 2 列地图 `(282,570)`（展开过渡 >1.2s，建议等 `2.0s`）；页签「友邻 `(152,497)` / 设施 `(302,497)` / 房屋 `(448,497)`」；设施 #2「港口一级」码头 `(242,602)`（仅居中定位，无传送）；NPC 卡片「寻找」`(1101,499)`（点击后自动退回手机菜单）；关闭 `X` `(1212,46)` | **已完成手机端测绘** |
-| **摇杆移动 / 跳跃 / 转镜与抛竿标定** | Win32 `WASD` + 鼠标相对移动 | `VirtualJoystick`（3 槽位 + 单指无障碍降级）；Issue `#10` 恒定像素速度转镜（硬封顶 `<=650 px/s` + DPI 补偿斜率）；Issue `#712` 196 点抛竿扇区（`(1132,526)@720P`、`R_max=120 px`、Anti-Windup `114 px`、身体预对准 `|Δθ|<=45°`、`t=0.30s` 红球早停、4 套抛竿策略与钓后保持持竿） | **v0.3.5 已落地** |
-| **卡死脱困与巡钓状态机** | 光流 + ORB 里程计 + 遮阳伞折返 + 桥钓 `BazaarBridgeLocalizer` IPM+SIFT | 海岸巡钓落地 `contour_2d` 距离场巡海、木码头包络绕行、二级脱离卡死与 `#482` 相位对齐背景差分收线；桥钓仍以定时路线/巡航为主 | **海岸已强化；桥钓常规巡航** |
+| **摇杆移动 / 跳跃 / 转镜与抛竿标定** | Win32 `WASD` + 鼠标相对移动 | `VirtualJoystick`（3 槽位 + 单指无障碍降级）；Issue `#10` 恒定像素速度转镜（硬封顶 `<=650 px/s` + `PETIT_DISPLAY_SHORT_SIDE` 1080P 物理短边 DPI 补偿斜率）；Issue `#712` 196 点抛竿扇区（`(1132,526)@720P`、`R_max=120 px`、Anti-Windup `114 px`、身体预对准 `|Δθ|<=45°`、`t=0.30s` 红球早停、4 套抛竿策略与钓后保持持竿） | **v0.3.5 已落地** |
+| **卡死脱困与巡钓/赶海状态机** | 光流 + ORB 里程计 + 遮阳伞折返 + 桥钓 `BazaarBridgeLocalizer` IPM+SIFT | 海岸巡钓落地 `contour_2d` 距离场巡海、默认启用 `beach_seg` 四步安全双模协同（可涉水浅滩严隔于导航 `ocean.mask_small` 之外）、15 类 `beachcombing_det*` 赶海分层检测（含 `{6, 9}` 有界停等与 class 14 礁岩 4px 深海擦除）、木码头包络绕行、二级脱离卡死与 `#482` 相位对齐背景差分收线；桥钓仍以定时路线/巡航为主 | **海岸/赶海已强化；桥钓常规巡航** |
 | **星球蓝图建设 (`PetitPlanetBlueprintBuild`)** | — | **B0/B1 只读底座已落地**：`BlueprintPackManagerSheet`、`BlueprintDiffService`、8 个 MCP 蓝图工具、`petitmeow://blueprints/active` 与零触控 `dry_run` 预演；`verified_batch` 实机自动施工受 B1/B3 标定门禁拦截 | **实验性 / 只读预演** |
-| **语义分割 / 多类检测模型** | `fish_det.onnx` + `coastal_seg.onnx` + `reticle_cls.onnx` | **v0.3.5 已落地并移除旧 `fish_n_640.onnx`**：`fish_det.onnx`（v6 FP32）+ `fish_det_int8.onnx`（QDQ U8S8 INT8）+ `coastal_seg.onnx` + `reticle_cls.onnx` 三会话直连 ORT，受 `<=50%` 真实 CPU 核数硬上限管控，支持设置页分模型精度切换与 `--probe inspect_coastal_ai` | **已落地（双精度）** |
+| **语义分割 / 多类检测模型** | 7 模型生态（`fish_det` / `coastal_seg` / `reticle_cls` / `inland_seg` / `beach_seg` / `beachcombing_det*`） | **v0.3.5 全量落地（旧 `fish_n_640.onnx` 已移除）**：全部 **7 套模型 × 原版 + 静态 QDQ U8S8 INT8（14 份非 OCR `.onnx`）** 直连 ORT，受 `<=50%` 真实 CPU 核数硬上限管控，支持设置页折叠列式分模型精度切换与 `--probe inspect_coastal_ai` | **7 模型全双精度落地** |
 
 ## 5. 分阶段演进路线
 
 - **P0 / P0.5（`v0.2` 已落地）**：单指浮标瞄准与下滑取消；`ensure_rod_equipped` 帧差护栏；`bite_icon` 手机原生 + 外圈金环双保险；`0.42s` 赶海钳/捕虫网；炭棕交互胶囊 + OCR；`17/37`（`45.9%`）原生手机模板与 `bubble_quote`/`dialogue_text` ROI 同步；`detect_incoming_call` 自动挂断。
 - **`v0.3.0 – v0.3.4` M1–M4（已落地）**：NEON / 整数 SAT 热路径与 `scripts/vision_benchmark.py`（`0 FP` 门禁）；`flat_grid` 最大放大建图 + BPP 208×144 地形融合 + `NavSession` 统一导航迁移；双模小地图与交互编辑器、`AutoCornerCalibrator`、本地钓鱼统计账本、二级脱离卡死与浅滩深海隔离。
-- **`v0.3.5`（当前基线已落地）**：彻底移除旧 `fish_n_640.onnx`，升级 `fish_det` v6 FP32 + INT8 双精度、设置页精度切换与 `<=50%` 真实 CPU 核数硬上限；落地 `#10` 恒速转镜与 DPI 补偿、`#712` 196 点抛竿扇区与 4 套抛竿策略（含钓后保持持竿）、`#482` 背景差分收线、`#427` 白线砍树、`#470` 7 材质铺路与 `#473` 独立鱼塘钓鱼；扩充至 **30 任务 / 8 预设 / 184 选项 / 62 MCP 工具 + 6 资源 / 8 `--probe`（新增 `inspect_coastal_ai`）**，并落地星球蓝图 B0/B1 只读包管理与 `dry_run` 预演（自动施工仍受 B1/B3 标定门禁拦截）。
-- **M5（持续推进）**：补齐蓝图 B1/B3 实机标定门禁评估，并择机补采剩余 **20/37** 张时间/事件门控手机原生模板（`continue_dots.png`、`gift_badge.png`、`food_*`、`cook_*`、`rhythm/*`）及后续内陆/赶海专用轻量模型。
+- **`v0.3.5`（当前正式版全量落地）**：彻底移除旧 `fish_n_640.onnx`，全量内置 **7 套视觉模型 × 原版 + 静态 INT8 QDQ 双精度（14 份非 OCR `.onnx`）**，配套设置页折叠列式精度切换、`<=50%` 真实 CPU 核数硬上限、四档本机配置体检/启动前风险提醒与 MAA 左栏公告；落地内陆 `inland_seg` 白线鱼塘钓鱼 `#473`、默认启用 `beach_seg` 四步安全双模协同（浅滩严隔于导航深海掩膜外）、15 类 `beachcombing_det*` 赶海分层检测、`PETIT_DISPLAY_SHORT_SIDE` 1080P 物理短边 DPI 修复、`#10` 恒速转镜、`#712` 196 点抛竿扇区与 4 套抛竿策略（含钓后保持持竿）、`#482` 背景差分收线、`#427` 白线砍树与 `#470` 7 材质铺路；扩充至 **30 任务 / 8 预设 / 184 选项 / 62 MCP 工具 + 6 资源 / 8 `--probe`（新增 `inspect_coastal_ai`）**，并落地星球蓝图 B0/B1 只读包管理与 `dry_run` 预演（自动施工仍受 B1/B3 标定门禁拦截）。
+- **M5（持续推进）**：补齐蓝图 B1/B3 实机标定门禁评估，并择机补采剩余 **20/37** 张时间/事件门控手机原生模板（`continue_dots.png`、`gift_badge.png`、`food_*`、`cook_*`、`rhythm/*`）。
