@@ -360,6 +360,7 @@ struct AutoReelConfig {
     int max_catches = 0; // [0, 200], 0=持续监听直至停止
     bool auto_eat = true;
     bool ocr_catch_name = true;
+    RadiantScreenshotConfig radiant_screenshot{};
     bool gentle_redline = true;
     double reel_timeout_s = 45.0;
     double max_idle_s = 0.0; // 单测可用，0=无上限
@@ -424,6 +425,7 @@ struct PatrolFishingConfig {
     int custom_target_catches = 0;            // 0 = 不限
     double custom_max_duration_minutes = 0.0; // 0 = 不限
     bool ocr_catch_name = true;
+    RadiantScreenshotConfig radiant_screenshot{};
     bool gentle_redline = true;
     bool use_onnx = true;
     bool patrol_only = false;          // 仅执行海岸来回巡逻绕障测试，不掏竿也不钓鱼

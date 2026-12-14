@@ -166,6 +166,8 @@ object PiPipelineDeepMerger {
         "use_onnx",
         "auto_eat",
         "ocr_catch_name",
+        "auto_radiant_screenshot",
+        "radiant_screenshot_mask_uid",
         "gentle_redline",
         "avoid_competition",
         "enable_menu_unstuck",
@@ -452,6 +454,17 @@ object PiPipelineDeepMerger {
                     requestedClean,
                 )
             }
+        }
+
+        // 焕彩截图目录为增量可选键：存在时严格校验为字符串且不含路径遍历/非法字符，不改动 16 键黄金语义子集
+        if ("radiant_screenshot_dir" in requestedClean) {
+            parseStrictString(requestedClean["radiant_screenshot_dir"])
+                ?: return rejected(
+                    action,
+                    PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+                    "field 'radiant_screenshot_dir' must be string, got ${requestedClean["radiant_screenshot_dir"]}",
+                    requestedClean,
+                )
         }
 
         // 跑步模式为增量可选键：存在时严格校验类型与白名单（大小写不敏感归一小写），

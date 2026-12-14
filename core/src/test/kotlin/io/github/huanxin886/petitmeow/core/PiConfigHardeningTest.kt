@@ -684,4 +684,52 @@ class PiConfigHardeningTest {
             smartStamp.configHash != alwaysStamp.configHash,
         )
     }
+
+    @Test
+    fun `radiant screenshot fields validate strictly and keep s1 golden semantic hash invariant`() {
+        val goldenSprintOnHash = "06e55a4655a42b4724c583efde8e68dc747c5d605abec04c2bcf418d8aa65679"
+        val validParam = Json.parseToJsonElement(
+            """
+            {
+              "patrol_only": true,
+              "use_map": false,
+              "auto_nav_to_coast": true,
+              "use_cached_map": true,
+              "auto_claim_footprints": true,
+              "max_catches": 20,
+              "patrol_minutes": 15,
+              "patrol_mode": "loop",
+              "shore_mode": "contour_2d",
+              "use_onnx": true,
+              "auto_radiant_screenshot": true,
+              "radiant_screenshot_dir": "overrides/fishing_screenshots",
+              "radiant_screenshot_mask_uid": false
+            }
+            """.trimIndent(),
+        ) as JsonObject
+        val okRes = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+            action = PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+            customActionParam = validParam,
+            requirePatrolOnly = true,
+        )
+        assertTrue("Expected Valid result, got $okRes", okRes is PiNormalizedConfigResult.Valid)
+        assertEquals(goldenSprintOnHash, (okRes as PiNormalizedConfigResult.Valid).semanticHash)
+
+        for (badJson in listOf(
+            """{"auto_radiant_screenshot":"true"}""",
+            """{"radiant_screenshot_mask_uid":1}""",
+            """{"radiant_screenshot_dir":123}""",
+            """{"radiant_screenshot_dir":true}""",
+        )) {
+            val badRes = PiPipelineDeepMerger.normalizeAndValidateActionParam(
+                action = PiPipelineDeepMerger.ACTION_COASTAL_FISHING,
+                customActionParam = Json.parseToJsonElement(badJson) as JsonObject,
+            )
+            assertTrue("Expected Rejected for $badJson, got $badRes", badRes is PiNormalizedConfigResult.Rejected)
+            assertEquals(
+                PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
+                (badRes as PiNormalizedConfigResult.Rejected).errorCode,
+            )
+        }
+    }
 }

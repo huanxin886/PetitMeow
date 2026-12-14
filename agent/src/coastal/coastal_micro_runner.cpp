@@ -790,8 +790,32 @@ CoastalMicroResult run_coastal_micro_slice(TaskContext& ctx,
                 if (!vcap.ok() || vcap.value.empty()) {
                     break;
                 }
-                const auto vraw = detect_fish_shadows(vcap.value.view(), *ctx.mapper, nullptr, ctx.nn_detect,
-                                                      ctx.fish_detector, cfg.use_onnx, std::nullopt, cfg.target_quality);
+                const FishDetectorOnnx* verify_fish_ai =
+                    (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
+                        ? &ctx.coastal_ai->fish
+                        : nullptr;
+                OceanSegmentResult verify_ocean{};
+                Image verify_pier;
+                const OceanSegmentResult* verify_ocean_ptr = nullptr;
+                if (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->segmenter.ready()) {
+                    const CoastalSceneSegment vscene =
+                        segment_coastal_scene(vcap.value.view(), &ctx.coastal_ai->segmenter, ctx.mapper);
+                    verify_ocean = vscene.ocean;
+                    verify_ocean.mask_small =
+                        CoastalContourTracker::apply_mobile_hud_mask(verify_ocean.mask_small.view(), ctx.mapper);
+                    verify_pier = vscene.pier_mask_small;
+                    verify_ocean_ptr = &verify_ocean;
+                }
+                const auto vraw = detect_fish_shadows(vcap.value.view(),
+                                                      *ctx.mapper,
+                                                      verify_ocean_ptr,
+                                                      ctx.nn_detect,
+                                                      ctx.fish_detector,
+                                                      cfg.use_onnx,
+                                                      std::nullopt,
+                                                      cfg.target_quality,
+                                                      verify_fish_ai,
+                                                      verify_pier.view());
                 std::vector<FishShadow> vf720;
                 for (const auto& f : vraw) {
                     vf720.push_back(to_fish_720(f, *ctx.mapper));

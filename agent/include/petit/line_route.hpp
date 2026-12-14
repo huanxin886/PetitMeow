@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string_view>
 
 #include "petit/tasks.hpp"
@@ -49,6 +50,40 @@ LineObservation observe_route(const ImageView& frame,
                               int sunset = 960,
                               bool wood_stations = true,
                               bool returning = false);
+
+struct GuideBackConfig {
+    // 挂线半径之外仍允许朝最近路线走回去（对齐上游 PR #517 guide_back_to_line）。
+    double max_dist_px_720 = 420.0;
+    // 已经贴着线时不抢原始规划器分支，避免干扰正常终点停步与过弯。
+    double min_off_px_720 = 45.0;
+    // 过滤零星反光噪点的最小连通域面积（720P 归一化像素）。
+    int min_area_px_720 = 120;
+};
+
+struct GuideBackPlan {
+    bool found = false;
+    Point target{};             // 最近可信路线像素（输入帧坐标）
+    double dist_px = 0.0;       // 脚下到 target 的像素距离
+    double angle = 0.0;         // 屏幕弧度，+Y 向下（指向 target 的回线方向）
+    LineObservation synthetic{}; // 合成 Follow 观察结果（保留原 heading，bend=true）
+};
+
+// 当鱼塘抛竿/退岸后偏离白线或铺路导致 observe_route 失锁（Lost / 抛竿后误判 End）时，
+// 在宽窗内寻找最近可信路线连通域并生成朝向该点的合成回线规划，防止原地 180° 来回折返死循环。
+// - 若 current_obs 已为 Follow 或 Ambiguous，返回 std::nullopt；
+// - 若距线过近 (< min_off_px_720) 或过远 (> max_dist_px_720) 或无线，返回 std::nullopt；
+// - 保留 current_heading 不被横向回线角覆写，回到线上后继续沿原巡逻方向前行。
+std::optional<GuideBackPlan> guide_back_to_line(const ImageView& frame,
+                                                const CoordMapper& mapper,
+                                                const LineObservation& current_obs,
+                                                double current_heading,
+                                                std::string_view material = "white_line",
+                                                std::string_view custom_hsv = {},
+                                                int server_minute = -1,
+                                                int sunrise = 420,
+                                                int sunset = 960,
+                                                const ImageView& precomputed_line_mask = {},
+                                                const GuideBackConfig& cfg = {});
 
 bool route_step(TaskContext& ctx, VirtualJoystick& joy, const LineObservation& route);
 bool route_frame_changed(const ImageView& prev, const ImageView& cur);

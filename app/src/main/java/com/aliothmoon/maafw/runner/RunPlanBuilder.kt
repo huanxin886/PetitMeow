@@ -657,7 +657,11 @@ object RunPlanBuilder {
                     for (field in option.fields) {
                         val raw = inputValues[field.name] ?: field.default
                         val customHsvValid = name != "PondFish_CustomHSV" || isValidCustomHsvSpec(raw)
-                        if (!customHsvValid || !validateInputCandidate(field.pipelineType, field.verify, raw)) {
+                        val screenshotDirValid =
+                            field.name != "radiant_screenshot_dir" || isValidRadiantScreenshotDirSpec(raw)
+                        if (!customHsvValid || !screenshotDirValid ||
+                            !validateInputCandidate(field.pipelineType, field.verify, raw)
+                        ) {
                             diagnostics += runtimeError(
                                 scopeLabel,
                                 DiagnosticMessages.invalidInput(
@@ -806,6 +810,31 @@ object RunPlanBuilder {
                 if (lower !in 0..maxLimit || upper !in 0..maxLimit) return@all false
                 idx == 0 || lower <= upper
             }
+        }
+    }
+
+    // 与 C++ is_safe_radiant_screenshot_dir_spec 保持一致：留空走默认目录；拒绝路径遍历、控制字符、通配符与系统敏感路径。
+    internal fun isValidRadiantScreenshotDirSpec(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return true
+        if (trimmed.length > 240) return false
+        if (trimmed.startsWith("\\\\") || trimmed.startsWith("//")) return false
+        for (idx in trimmed.indices) {
+            val c = trimmed[idx]
+            if (c.code < 0x20 || c.code == 0x7F) return false
+            if (c in "*?\"<>|") return false
+            if (c == ':' && !(idx == 1 && trimmed[0].isLetter())) return false
+        }
+        val slashNorm = trimmed.replace('\\', '/')
+        if (slashNorm.split('/').any { it == ".." }) return false
+        val lower = slashNorm.lowercase(Locale.ROOT).trimEnd('/').ifEmpty { "/" }
+        val blocked = listOf(
+            "/", "c:", "c:/", "/system", "/vendor", "/product", "/apex",
+            "/proc", "/sys", "/dev", "/etc", "/bin", "/sbin", "/root", "/boot",
+            "c:/windows", "c:/program files",
+        )
+        return blocked.none { pref ->
+            lower == pref || (pref != "/" && lower.startsWith("$pref/"))
         }
     }
 

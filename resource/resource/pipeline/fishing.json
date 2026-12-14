@@ -18,6 +18,9 @@
       "custom_target_catches": 0,
       "custom_max_duration_minutes": 0,
       "ocr_catch_name": true,
+      "auto_radiant_screenshot": false,
+      "radiant_screenshot_dir": "",
+      "radiant_screenshot_mask_uid": true,
       "gentle_redline": true
     },
     "timeout": 7200000
@@ -38,6 +41,9 @@
       "custom_target_catches": 0,
       "custom_max_duration_minutes": 0,
       "ocr_catch_name": true,
+      "auto_radiant_screenshot": false,
+      "radiant_screenshot_dir": "",
+      "radiant_screenshot_mask_uid": true,
       "gentle_redline": true,
       "use_onnx": true,
       "patrol_only": false,
@@ -58,6 +64,9 @@
       "cast_strategy": "v034_classic",
       "auto_eat": true,
       "ocr_catch_name": true,
+      "auto_radiant_screenshot": false,
+      "radiant_screenshot_dir": "",
+      "radiant_screenshot_mask_uid": true,
       "gentle_redline": true,
       "use_onnx": true
     },
@@ -106,6 +115,9 @@
       "reel_timeout_s": 45,
       "auto_eat": true,
       "ocr_catch_name": true,
+      "auto_radiant_screenshot": false,
+      "radiant_screenshot_dir": "",
+      "radiant_screenshot_mask_uid": true,
       "gentle_redline": true,
       "use_onnx": true
     },

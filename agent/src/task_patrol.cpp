@@ -938,7 +938,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                                   ? std::min(cfg.reel_timeout_s, std::max(0.0, deadline_s - ctx.clock->now_s()))
                                   : cfg.reel_timeout_s;
         fcfg.gentle_redline = cfg.gentle_redline;
-        fcfg.ocr_catch_name = cfg.ocr_catch_name || strict_pond_result;
+        fcfg.ocr_catch_name = cfg.ocr_catch_name || strict_pond_result || cfg.radiant_screenshot.enabled;
+        fcfg.radiant_screenshot = cfg.radiant_screenshot;
         fcfg.cast_strategy = cfg.cast_strategy;
         rr = run_reel_loop(ctx, fcfg, illum_cache);
         out.red_events += rr.red_events;
@@ -1019,8 +1020,10 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         return CastReelOutcome::Miss;
     }
 
+    const bool need_catch_ocr = cfg.ocr_catch_name || cfg.radiant_screenshot.enabled;
     std::optional<std::string> fish_name;
     bool caught_radiant = false;
+    Image radiant_live_frame;
     if (strict_pond_result) {
         const bool dialogue = (rr.outcome == ReelOutcome::NewCatch);
         const ImageView frame = dialogue ? rr.dialogue_frame.view() : rr.end_frame.view();
@@ -1059,7 +1062,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
     } else if (rr.outcome == ReelOutcome::NewCatch) {
         ++out.total_catches;
         ++out.new_catches;
-        if (cfg.ocr_catch_name && !rr.dialogue_frame.empty()) {
+        if (need_catch_ocr && !rr.dialogue_frame.empty()) {
             std::vector<std::string> texts;
             for (const auto& h : detail::ocr_roi(ctx, rr.dialogue_frame.view(),
                                                  ctx.mapper->bottom_anchored_roi("dialogue_text", 4))) {
@@ -1092,8 +1095,10 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                 }
                 const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
                 caught_radiant = caught_radiant || info.is_radiant;
-                if (info.name.has_value()) {
+                if (info.name.has_value() && !fish_name.has_value()) {
                     fish_name = info.name;
+                }
+                if (fish_name.has_value() && (!cfg.radiant_screenshot.enabled || caught_radiant)) {
                     return;
                 }
             }
@@ -1107,27 +1112,30 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                 }
                 const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
                 caught_radiant = caught_radiant || info.is_radiant;
-                if (info.name.has_value()) {
+                if (info.name.has_value() && !fish_name.has_value()) {
                     fish_name = info.name;
                 }
             }
         };
-        if (cfg.ocr_catch_name && !fish_name.has_value()) {
+        if (need_catch_ocr && (!fish_name.has_value() || (cfg.radiant_screenshot.enabled && !caught_radiant))) {
             ocr_buffered_toasts();
-            if (!fish_name.has_value()) {
+            if (!fish_name.has_value() || (cfg.radiant_screenshot.enabled && !caught_radiant)) {
                 if (auto c = ctx.frames->capture(); c.ok()) {
                     std::vector<std::string> texts;
                     for (const auto& h : detail::ocr_roi(ctx, c.value.view(), ctx.mapper->roi("catch_toast"))) {
                         texts.push_back(h.text);
                     }
                     const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
-                    fish_name = info.name;
+                    if (!fish_name.has_value()) fish_name = info.name;
+                    if (info.is_radiant && !caught_radiant) {
+                        radiant_live_frame = std::move(c.value);
+                    }
                     caught_radiant = caught_radiant || info.is_radiant;
                 }
             }
         }
     } else {
-        if (cfg.ocr_catch_name) {
+        if (need_catch_ocr) {
             const Rect primary_roi = ctx.mapper->roi("catch_toast");
             const Rect wide_roi{
                 std::max(0, primary_roi.x - primary_roi.w / 6),
@@ -1143,12 +1151,15 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                 }
                 const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
                 caught_radiant = caught_radiant || info.is_radiant;
-                if (info.name.has_value()) {
+                if (info.name.has_value() && !fish_name.has_value()) {
                     fish_name = info.name;
+                }
+                if (fish_name.has_value() && (!cfg.radiant_screenshot.enabled || caught_radiant)) {
                     break;
                 }
             }
-            if (!fish_name.has_value() && !rr.catch_toast_frames.empty() && !rr.catch_toast_frames.front().empty()) {
+            if ((!fish_name.has_value() || (cfg.radiant_screenshot.enabled && !caught_radiant)) &&
+                !rr.catch_toast_frames.empty() && !rr.catch_toast_frames.front().empty()) {
                 std::vector<std::string> texts;
                 for (const auto& h : detail::ocr_roi(
                          ctx,
@@ -1158,7 +1169,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                 }
                 const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
                 caught_radiant = caught_radiant || info.is_radiant;
-                if (info.name.has_value()) {
+                if (info.name.has_value() && !fish_name.has_value()) {
                     fish_name = info.name;
                 }
             }
@@ -1171,13 +1182,14 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             }
             // 收线结束帧已经过 idle_hud 双帧确认（距左侧弹窗出现已逾 1.5s），无需再 sleep 0.55s 空等已消散弹窗；
             // 仅在 buffered toast 未命中且 end_frame 非空时零延时补检一次 end_frame 即可。
-            if (!fish_name.has_value() && !rr.end_frame.empty() && !ctx.should_stop()) {
+            if ((!fish_name.has_value() || (cfg.radiant_screenshot.enabled && !caught_radiant)) &&
+                !rr.end_frame.empty() && !ctx.should_stop()) {
                 std::vector<std::string> texts;
                 for (const auto& h : detail::ocr_roi(ctx, rr.end_frame.view(), primary_roi)) {
                     texts.push_back(h.text);
                 }
                 const auto info = extract_catch_info(texts, /*dialogue_only=*/false);
-                fish_name = info.name;
+                if (!fish_name.has_value()) fish_name = info.name;
                 caught_radiant = caught_radiant || info.is_radiant;
             }
         }
@@ -1192,14 +1204,33 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         }
         ++out.total_catches;
     }
-    if (fish_name.has_value() && (cfg.ocr_catch_name || !strict_pond_result)) {
-        out.harvest_counts[*fish_name] += 1;
+    const std::optional<std::string> recorded_name = cfg.ocr_catch_name ? fish_name : std::nullopt;
+    if (recorded_name.has_value()) {
+        out.harvest_counts[*recorded_name] += 1;
     }
     if (caught_radiant) {
         ++out.radiant_catches;
+        if (cfg.radiant_screenshot.enabled) {
+            const ImageView primary_shot =
+                (rr.outcome == ReelOutcome::NewCatch && !rr.dialogue_frame.empty())
+                    ? rr.dialogue_frame.view()
+                    : (!radiant_live_frame.empty()
+                           ? radiant_live_frame.view()
+                           : (!rr.best_toast_full_frame.empty() ? rr.best_toast_full_frame.view()
+                                                                : rr.end_frame.view()));
+            const ImageView fallback_shot =
+                !rr.end_frame.empty() ? rr.end_frame.view() : rr.dialogue_frame.view();
+            const std::string_view mode_tag =
+                (session_stats != nullptr && !session_stats->mode.empty())
+                    ? std::string_view(session_stats->mode)
+                    : (strict_pond_result ? std::string_view("pond") : std::string_view("patrol"));
+            (void)save_radiant_catch_screenshot(
+                ctx, cfg.radiant_screenshot, primary_shot, fallback_shot,
+                recorded_name.value_or(""), mode_tag);
+        }
     }
     const bool is_new_catch = (rr.outcome == ReelOutcome::NewCatch);
-    detail::emit_ok(ctx, "巡逻上鱼：" + fish_name.value_or("未知渔获") +
+    detail::emit_ok(ctx, "巡逻上鱼：" + recorded_name.value_or("未知渔获") +
                              (caught_radiant ? "【焕彩】" : "") +
                              (is_new_catch ? "（新图鉴！）" : "") +
                              "｜累计上鱼 " + std::to_string(out.total_catches) +
@@ -1211,7 +1242,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         cm.task = session_stats->task;
         cm.mode = session_stats->mode;
         cm.session_id = session_stats->session_id;
-        cm.fish_name = fish_name.value_or("");
+        cm.fish_name = recorded_name.value_or("");
         cm.is_radiant = caught_radiant;
         cm.is_new = is_new_catch;
         cm.is_gold_shadow = is_gold_shadow;

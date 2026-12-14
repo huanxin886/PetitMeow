@@ -595,6 +595,15 @@ FixedFishingConfig FixedFishingConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("ocr_catch_name"); v && v->is_bool()) {
         cfg.ocr_catch_name = v->as_bool();
     }
+    if (const auto* v = obj.find("auto_radiant_screenshot"); v && v->is_bool()) {
+        cfg.radiant_screenshot.enabled = v->as_bool();
+    }
+    if (const auto* v = obj.find("radiant_screenshot_dir"); v && v->is_string()) {
+        cfg.radiant_screenshot.dir = v->as_string();
+    }
+    if (const auto* v = obj.find("radiant_screenshot_mask_uid"); v && v->is_bool()) {
+        cfg.radiant_screenshot.mask_uid = v->as_bool();
+    }
     if (const auto* v = obj.find("gentle_redline"); v && v->is_bool()) {
         cfg.gentle_redline = v->as_bool();
     }

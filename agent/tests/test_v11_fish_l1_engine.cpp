@@ -12,11 +12,13 @@
 #include <string>
 #include <vector>
 
+#include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/coastal_ai.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/exploration_vision.hpp"
 #include "petit/fish_tracker.hpp"
 #include "petit/image.hpp"
+#include "petit/ort_fish_engine.hpp"
 #include "petit/ort_session.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/tasks.hpp"
@@ -924,4 +926,71 @@ PETIT_TEST(V11DualModelParallel2Plus2AndRealOnnxBenchmark) {
     // 并行单帧墙钟耗时必须明显低于双模型串行总和（宽松容差防 CI 宿主机抖动，同时验证真并发收益）。
     EXPECT_TRUE(med_parallel_roi < med_serial_full * 0.95);
     EXPECT_TRUE(med_cached < med_serial_full * 0.85);
+}
+
+// 6. 回归：coastal_micro_runner 多角度复核调用 detect_fish_shadows 必须透传 fish_onnx，
+//    严禁漏传第 9 参导致误退化调用旧 INeuralDetectProvider (fish_n_640.onnx)。
+PETIT_TEST(V11CoastalMicroRunnerMultiAngleVerifyUsesFishDetOnnxNotLegacy) {
+    struct LegacyNnSpy final : public petit::INeuralDetectProvider {
+        int calls = 0;
+        bool is_available() const override { return true; }
+        std::vector<petit::FishDetection> detect_fish(const petit::ImageView&, const petit::Rect&, double) override {
+            ++calls;
+            return {{860.0, 340.0, 920.0, 380.0, 0.92, 0}};
+        }
+    };
+
+    const fs::path repo_res = resolve_repo_resource_dir_v11();
+    const fs::path fish_model = repo_res / "model/detect/fishing/fish_det.onnx";
+    if (!petit::OrtRuntime::instance().available() || !fs::is_regular_file(fish_model)) {
+        std::cout << "  [V11] ORT or fish_det.onnx unavailable, skipping micro_runner fish_onnx regression\n";
+        return;
+    }
+
+    petit::CoastalAiBundle bundle;
+    EXPECT_TRUE(bundle.fish.load(fish_model, /*intra_threads=*/2));
+    EXPECT_TRUE(bundle.fish.ready());
+
+    // 构造右海鱼影场景：x>=560 为纯深蓝海面，鱼位于 (900, 360) 落在可抛范围内。
+    const petit::Image scene = make_coastal_fish_scene_1280x720({{900, 360}}, false, false);
+    petit::CoordMapper mapper(1280, 720);
+    LegacyNnSpy legacy_spy;
+
+    // 6a. 反证基线：若像修复前漏传第 9 参 (fish_onnx=nullptr)，detect_fish_shadows 必会误触旧 nn_detect！
+    const auto old_bug_fish = petit::detect_fish_shadows(
+        scene.view(), mapper, nullptr, &legacy_spy, nullptr, true, std::nullopt, "all", nullptr);
+    EXPECT_TRUE(!old_bug_fish.empty());
+    EXPECT_TRUE(legacy_spy.calls >= 1);
+    legacy_spy.calls = 0;
+
+    // 6b. 正证回归：run_coastal_micro_slice 第 1 tick 锁右海，第 2 tick 进入 MultiAngleFishVerifier
+    //     多角度复核循环（含 WaitAndCaptureSettle + YawTowardOceanAndCapture）；
+    //     全程均应命中 fish_det.onnx，0 次误触旧 nn_detect！
+    V11ScriptFrames frames([&](int) { return scene.clone(); });
+    V11NoopTouch touch_hw;
+    petit::TouchGuard touch(touch_hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    V11FakeClock clock;
+
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.coastal_ai = &bundle;
+    ctx.nn_detect = &legacy_spy;
+
+    petit::coastal::CoastalMicroConfig cfg{};
+    cfg.mode = petit::coastal::CoastalMicroMode::FishingSlice;
+    cfg.patrol_only = false;
+    cfg.use_onnx = true;
+    cfg.enable_tongs = false;
+    cfg.max_ticks = 4;
+    cfg.max_slice_s = 12.0;
+    cfg.target_quality = "all";
+
+    const auto res = petit::coastal::run_coastal_micro_slice(ctx, cfg);
+    EXPECT_TRUE(res.ok);
+    // 确认确实进入了 MultiAngleFishVerifier 多角度复核（初检帧 + 至少 2 帧复核抓图）
+    EXPECT_TRUE(frames.idx >= 4);
+    EXPECT_EQ(legacy_spy.calls, 0);
 }

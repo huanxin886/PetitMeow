@@ -283,6 +283,7 @@
         "Fishing_AutoEat",
         "Fishing_AutoClaimFootprints",
         "Fishing_OcrCatchName",
+        "Fishing_RadiantScreenshot",
         "Fishing_GentleRedline"
       ]
     },
@@ -314,6 +315,7 @@
         "CoastalFish_AutoEat",
         "CoastalFish_AutoClaimFootprints",
         "CoastalFish_OcrCatchName",
+        "CoastalFish_RadiantScreenshot",
         "CoastalFish_GentleRedline",
         "CoastalFish_UseOnnx",
         "CoastalFish_MenuUnstuck",
@@ -341,6 +343,7 @@
         "RiverFish_UseCachedMap",
         "RiverFish_AutoEat",
         "RiverFish_OcrCatchName",
+        "RiverFish_RadiantScreenshot",
         "RiverFish_GentleRedline",
         "RiverFish_UseOnnx"
       ]
@@ -368,6 +371,7 @@
         "PondFish_ReelTimeoutS",
         "PondFish_AutoEat",
         "PondFish_OcrCatchName",
+        "PondFish_RadiantScreenshot",
         "PondFish_GentleRedline",
         "PondFish_UseOnnx"
       ]
@@ -2031,6 +2035,90 @@
         }
       ]
     },
+    "Fishing_RadiantScreenshot": {
+      "type": "switch",
+      "label": "焕彩鱼获自动截图",
+      "description": "识别到焕彩个体鱼获时自动保存一张防覆盖 PNG 截图（独立于鱼种名称统计，默认关闭）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启",
+          "option": [
+            "Fishing_RadiantScreenshotDir",
+            "Fishing_RadiantScreenshotMaskUid"
+          ],
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "auto_radiant_screenshot": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "auto_radiant_screenshot": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Fishing_RadiantScreenshotDir": {
+      "type": "input",
+      "label": "焕彩截图保存目录（可选）",
+      "description": "留空默认保存在 overrides/fishing_screenshots，支持安全相对子目录，禁止包含 .. 路径遍历。",
+      "inputs": [
+        {
+          "name": "radiant_screenshot_dir",
+          "label": "保存目录（可留空）",
+          "pipeline_type": "string",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "PetitFixedFishing": {
+          "custom_action_param": {
+            "radiant_screenshot_dir": "{radiant_screenshot_dir}"
+          }
+        }
+      }
+    },
+    "Fishing_RadiantScreenshotMaskUid": {
+      "type": "switch",
+      "label": "遮挡截图中的 UID",
+      "description": "保存焕彩鱼获截图时自动涂黑右下角玩家 UID 水印（默认开启）。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "radiant_screenshot_mask_uid": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "radiant_screenshot_mask_uid": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "Fishing_GentleRedline": {
       "type": "switch",
       "label": "红线温和脉冲防断线",
@@ -2598,6 +2686,90 @@
         }
       ]
     },
+    "CoastalFish_RadiantScreenshot": {
+      "type": "switch",
+      "label": "焕彩鱼获自动截图",
+      "description": "识别到焕彩个体鱼获时自动保存一张防覆盖 PNG 截图（独立于鱼种名称统计，默认关闭）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启",
+          "option": [
+            "CoastalFish_RadiantScreenshotDir",
+            "CoastalFish_RadiantScreenshotMaskUid"
+          ],
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "auto_radiant_screenshot": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "auto_radiant_screenshot": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CoastalFish_RadiantScreenshotDir": {
+      "type": "input",
+      "label": "焕彩截图保存目录（可选）",
+      "description": "留空默认保存在 overrides/fishing_screenshots，支持安全相对子目录，禁止包含 .. 路径遍历。",
+      "inputs": [
+        {
+          "name": "radiant_screenshot_dir",
+          "label": "保存目录（可留空）",
+          "pipeline_type": "string",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "PetitCoastalFishing": {
+          "custom_action_param": {
+            "radiant_screenshot_dir": "{radiant_screenshot_dir}"
+          }
+        }
+      }
+    },
+    "CoastalFish_RadiantScreenshotMaskUid": {
+      "type": "switch",
+      "label": "遮挡截图中的 UID",
+      "description": "保存焕彩鱼获截图时自动涂黑右下角玩家 UID 水印（默认开启）。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "radiant_screenshot_mask_uid": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitCoastalFishing": {
+              "custom_action_param": {
+                "radiant_screenshot_mask_uid": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "CoastalFish_GentleRedline": {
       "type": "switch",
       "label": "红线温和脉冲防断线",
@@ -2838,6 +3010,90 @@
             "PetitRiverFishing": {
               "custom_action_param": {
                 "ocr_catch_name": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFish_RadiantScreenshot": {
+      "type": "switch",
+      "label": "焕彩鱼获自动截图",
+      "description": "识别到焕彩个体鱼获时自动保存一张防覆盖 PNG 截图（独立于鱼种名称统计，默认关闭）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启",
+          "option": [
+            "RiverFish_RadiantScreenshotDir",
+            "RiverFish_RadiantScreenshotMaskUid"
+          ],
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "auto_radiant_screenshot": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "auto_radiant_screenshot": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RiverFish_RadiantScreenshotDir": {
+      "type": "input",
+      "label": "焕彩截图保存目录（可选）",
+      "description": "留空默认保存在 overrides/fishing_screenshots，支持安全相对子目录，禁止包含 .. 路径遍历。",
+      "inputs": [
+        {
+          "name": "radiant_screenshot_dir",
+          "label": "保存目录（可留空）",
+          "pipeline_type": "string",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "PetitRiverFishing": {
+          "custom_action_param": {
+            "radiant_screenshot_dir": "{radiant_screenshot_dir}"
+          }
+        }
+      }
+    },
+    "RiverFish_RadiantScreenshotMaskUid": {
+      "type": "switch",
+      "label": "遮挡截图中的 UID",
+      "description": "保存焕彩鱼获截图时自动涂黑右下角玩家 UID 水印（默认开启）。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "radiant_screenshot_mask_uid": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitRiverFishing": {
+              "custom_action_param": {
+                "radiant_screenshot_mask_uid": false
               }
             }
           }
@@ -5999,6 +6255,90 @@
             "PetitInlandLakeFishing": {
               "custom_action_param": {
                 "ocr_catch_name": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_RadiantScreenshot": {
+      "type": "switch",
+      "label": "焕彩鱼获自动截图",
+      "description": "识别到焕彩个体鱼获时自动保存一张防覆盖 PNG 截图（独立于鱼种名称统计，默认关闭）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启",
+          "option": [
+            "PondFish_RadiantScreenshotDir",
+            "PondFish_RadiantScreenshotMaskUid"
+          ],
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "auto_radiant_screenshot": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "auto_radiant_screenshot": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "PondFish_RadiantScreenshotDir": {
+      "type": "input",
+      "label": "焕彩截图保存目录（可选）",
+      "description": "留空默认保存在 overrides/fishing_screenshots，支持安全相对子目录，禁止包含 .. 路径遍历。",
+      "inputs": [
+        {
+          "name": "radiant_screenshot_dir",
+          "label": "保存目录（可留空）",
+          "pipeline_type": "string",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "PetitInlandLakeFishing": {
+          "custom_action_param": {
+            "radiant_screenshot_dir": "{radiant_screenshot_dir}"
+          }
+        }
+      }
+    },
+    "PondFish_RadiantScreenshotMaskUid": {
+      "type": "switch",
+      "label": "遮挡截图中的 UID",
+      "description": "保存焕彩鱼获截图时自动涂黑右下角玩家 UID 水印（默认开启）。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "radiant_screenshot_mask_uid": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitInlandLakeFishing": {
+              "custom_action_param": {
+                "radiant_screenshot_mask_uid": false
               }
             }
           }

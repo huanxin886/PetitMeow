@@ -248,7 +248,8 @@ std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
                                                          const Rect& roi,
                                                          const IlluminantEstimate& illum,
                                                          double scale,
-                                                         bool from_lock) {
+                                                         bool from_lock,
+                                                         const AlignedReelBackground* aligned_bg) {
     if (frame.empty() || frame.channels() < 3) {
         return std::nullopt;
     }
@@ -268,6 +269,18 @@ std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
     const RednessMaps rmaps = compute_signed_redness_tophat(crop, tophat_k);
     constexpr int kMinTophat = 28;
 
+    const bool use_aligned_bg =
+        aligned_bg != nullptr && !aligned_bg->bg_red.empty() && !aligned_bg->bg_rg.empty() &&
+        rc.x >= aligned_bg->bounds.x && rc.y >= aligned_bg->bounds.y &&
+        rc.right() <= aligned_bg->bounds.right() && rc.bottom() <= aligned_bg->bounds.bottom() &&
+        aligned_bg->bg_red.width() == aligned_bg->bounds.w &&
+        aligned_bg->bg_red.height() == aligned_bg->bounds.h &&
+        aligned_bg->bg_rg.width() == aligned_bg->bounds.w &&
+        aligned_bg->bg_rg.height() == aligned_bg->bounds.h;
+    const int bg_ox = use_aligned_bg ? (rc.x - aligned_bg->bounds.x) : 0;
+    const int bg_oy = use_aligned_bg ? (rc.y - aligned_bg->bounds.y) : 0;
+    const int min_delta_red = use_aligned_bg ? aligned_bg->min_delta_red : ReelBackgroundModel::kMinDeltaRed;
+
     Image red_mask(rw, rh, 1, 0);
     int red_count = 0;
     std::vector<Point> red_pts;
@@ -276,6 +289,8 @@ std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
         const std::uint8_t* srow = crop.row(y);
         const std::int16_t* trow = rmaps.tophat.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rw);
         std::uint8_t* mrow = red_mask.row(y);
+        const std::uint8_t* bg_red_row = use_aligned_bg ? (aligned_bg->bg_red.row(bg_oy + y) + bg_ox) : nullptr;
+        const std::uint8_t* bg_rg_row = use_aligned_bg ? (aligned_bg->bg_rg.row(bg_oy + y) + bg_ox) : nullptr;
         for (int x = 0; x < rw; ++x) {
             if (static_cast<int>(trow[x]) < kMinTophat) {
                 continue;
@@ -287,11 +302,23 @@ std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
             }
             std::uint8_t hv = 0, sv = 0, vv = 0;
             bgr_to_hsv_pixel(p[0], p[1], p[2], hv, sv, vv);
-            if (is_red_pixel_hsv(hv, sv, vv, illum.is_strong_sunset)) {
-                mrow[x] = 255;
-                ++red_count;
-                red_pts.push_back({x, y});
+            if (!is_red_pixel_hsv(hv, sv, vv, illum.is_strong_sunset)) {
+                continue;
             }
+            if (use_aligned_bg) {
+                const int red_pos = std::max(0, rv - std::max(gv, bv));
+                bool delta_ok = (red_pos - static_cast<int>(bg_red_row[x])) >= min_delta_red;
+                if (!delta_ok && !illum.is_strong_sunset && hv >= 150 && hv <= 165 && sv >= 85 && vv >= 150) {
+                    const int rg_pos = std::max(0, rv - gv);
+                    delta_ok = (rg_pos - static_cast<int>(bg_rg_row[x])) >= min_delta_red;
+                }
+                if (!delta_ok) {
+                    continue;
+                }
+            }
+            mrow[x] = 255;
+            ++red_count;
+            red_pts.push_back({x, y});
         }
     }
 
@@ -494,13 +521,20 @@ std::optional<RedLineHit> RedLineDetector::detect_in_roi(const ImageView& frame,
 std::optional<RedLineHit> RedLineDetector::detect(const ImageView& frame,
                                                   const CoordMapper& mapper,
                                                   const IlluminantEstimate& illum,
-                                                  RoundLineLock* lock) {
+                                                  RoundLineLock* lock,
+                                                  ReelBackgroundModel* bg_model) {
     const Rect full_roi = mapper.roi("red_line").clamped(frame.width(), frame.height());
     const double s = std::max(0.25, mapper.scale());
+    std::optional<AlignedReelBackground> aligned_bg;
+    if (bg_model != nullptr) {
+        bg_model->set_bounds(full_roi, s);
+        aligned_bg = bg_model->aligned_bg(frame);
+    }
+    const AlignedReelBackground* bg_ptr = aligned_bg.has_value() ? &(*aligned_bg) : nullptr;
     if (lock != nullptr) {
         lock->set_bounds(full_roi, s);
         if (const auto locked = lock->region(); locked.has_value()) {
-            if (auto hit = detect_in_roi(frame, *locked, illum, s, true); hit.has_value()) {
+            if (auto hit = detect_in_roi(frame, *locked, illum, s, true, bg_ptr); hit.has_value()) {
                 // 锁定命中后随活跃线段动态平移窗口，持续跟踪移动鱼线。
                 (void)lock->observe(hit->segment);
                 return hit;
@@ -509,7 +543,7 @@ std::optional<RedLineHit> RedLineDetector::detect(const ImageView& frame,
             lock->reset();
         }
     }
-    auto hit = detect_in_roi(frame, full_roi, illum, s, false);
+    auto hit = detect_in_roi(frame, full_roi, illum, s, false, bg_ptr);
     if (lock != nullptr && hit.has_value()) {
         (void)lock->observe(hit->segment);
     }

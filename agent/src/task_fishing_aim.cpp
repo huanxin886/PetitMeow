@@ -1666,6 +1666,15 @@ AutoReelConfig AutoReelConfig::from_json(std::string_view json_text) {
     }
     if (const auto* v = obj.find("auto_eat"); v && v->is_bool()) cfg.auto_eat = v->as_bool();
     if (const auto* v = obj.find("ocr_catch_name"); v && v->is_bool()) cfg.ocr_catch_name = v->as_bool();
+    if (const auto* v = obj.find("auto_radiant_screenshot"); v && v->is_bool()) {
+        cfg.radiant_screenshot.enabled = v->as_bool();
+    }
+    if (const auto* v = obj.find("radiant_screenshot_dir"); v && v->is_string()) {
+        cfg.radiant_screenshot.dir = v->as_string();
+    }
+    if (const auto* v = obj.find("radiant_screenshot_mask_uid"); v && v->is_bool()) {
+        cfg.radiant_screenshot.mask_uid = v->as_bool();
+    }
     if (const auto* v = obj.find("gentle_redline"); v && v->is_bool()) cfg.gentle_redline = v->as_bool();
     if (const auto* v = obj.find("reel_timeout_s"); v && v->is_number()) {
         cfg.reel_timeout_s = std::clamp(v->as_double(45.0), 15.0, 60.0);
@@ -2191,6 +2200,15 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
         cfg.custom_max_duration_minutes = std::clamp(parse_non_neg_double(v), 0.0, 1440.0);
     }
     if (const auto* v = obj.find("ocr_catch_name"); v && v->is_bool()) cfg.ocr_catch_name = v->as_bool();
+    if (const auto* v = obj.find("auto_radiant_screenshot"); v && v->is_bool()) {
+        cfg.radiant_screenshot.enabled = v->as_bool();
+    }
+    if (const auto* v = obj.find("radiant_screenshot_dir"); v && v->is_string()) {
+        cfg.radiant_screenshot.dir = v->as_string();
+    }
+    if (const auto* v = obj.find("radiant_screenshot_mask_uid"); v && v->is_bool()) {
+        cfg.radiant_screenshot.mask_uid = v->as_bool();
+    }
     if (const auto* v = obj.find("gentle_redline"); v && v->is_bool()) cfg.gentle_redline = v->as_bool();
     if (const auto* v = obj.find("use_onnx"); v && v->is_bool()) cfg.use_onnx = v->as_bool();
     if (const auto* v = obj.find("patrol_only"); v && v->is_bool()) cfg.patrol_only = v->as_bool();
@@ -2343,6 +2361,8 @@ PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(std::strin
         !read_strict_bool("auto_claim_footprints", res.config.auto_claim_footprints) ||
         !read_strict_bool("custom_stop", res.config.custom_stop) ||
         !read_strict_bool("ocr_catch_name", res.config.ocr_catch_name) ||
+        !read_strict_bool("auto_radiant_screenshot", res.config.radiant_screenshot.enabled) ||
+        !read_strict_bool("radiant_screenshot_mask_uid", res.config.radiant_screenshot.mask_uid) ||
         !read_strict_bool("gentle_redline", res.config.gentle_redline) ||
         !read_strict_bool("use_onnx", res.config.use_onnx) ||
         !read_strict_bool("patrol_only", res.config.patrol_only) ||
@@ -2439,6 +2459,10 @@ PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(std::strin
     if (const JsonValue* v = obj.find("visit_star_code"); v != nullptr) {
         if (!v->is_string()) return reject("CONFIG_TYPE_MISMATCH", "字段 visit_star_code 必须为字符串");
         res.config.visit_star_code = v->as_string();
+    }
+    if (const JsonValue* v = obj.find("radiant_screenshot_dir"); v != nullptr) {
+        if (!v->is_string()) return reject("CONFIG_TYPE_MISMATCH", "字段 radiant_screenshot_dir 必须为字符串");
+        res.config.radiant_screenshot.dir = v->as_string();
     }
 
     res.canonical_actual_values_json = format_patrol_semantic_values_json(res.config, action_name);

@@ -2145,4 +2145,10 @@
     <string name="tasks_detail_blueprint_desc">Upload JSON/ZIP blueprint packs, review AI/MCP plans, switch the active pack, and inspect 8-state diff previews.</string>
     <string name="map_action_blueprint_packs">Manage / Upload Blueprint Packs</string>
     <string name="fishing_stats_mode_pond">Pond fishing</string>
+    <string name="fishing_radiant_screenshot_label">Auto-save Radiant Catch Screenshots</string>
+    <string name="fishing_radiant_screenshot_desc">Automatically save a non-overwriting PNG screenshot when a Radiant catch is detected (independent of species logging, off by default)</string>
+    <string name="fishing_radiant_screenshot_dir_label">Radiant Screenshot Folder</string>
+    <string name="fishing_radiant_screenshot_dir_desc">Leave blank to save under overrides/fishing_screenshots; safe relative subfolders allowed, path traversal rejected</string>
+    <string name="fishing_radiant_screenshot_mask_uid_label">Mask UID in Screenshots</string>
+    <string name="fishing_radiant_screenshot_mask_uid_desc">Automatically mask the bottom-right player UID watermark when saving Radiant catch screenshots (on by default)</string>
 </resources>

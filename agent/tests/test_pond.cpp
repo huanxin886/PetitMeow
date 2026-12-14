@@ -1,6 +1,7 @@
 #include "test_framework.hpp"
 
 #include <cmath>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
@@ -9,7 +10,9 @@
 #include "petit/json_lite.hpp"
 #include "petit/line_route.hpp"
 #include "petit/ort_fish_engine.hpp"
+#include "petit/png_loader.hpp"
 #include "petit/pond.hpp"
+#include "petit/radiant_screenshot.hpp"
 
 namespace {
 using namespace petit;
@@ -500,4 +503,346 @@ PETIT_TEST(PondEntryFollowsEachCalibratedRoadSurface) {
         EXPECT_EQ(r.error_code, "pond_frame_unverified");
         EXPECT_EQ(f.backend.operations, 1);
     }
+}
+
+PETIT_TEST(PondGuideBackToLineSteersTowardRightLeftSlateAndPaving) {
+    const CoordMapper mapper(1280, 720);
+    const Point feet = route_feet(mapper);
+    const double heading = -VirtualJoystick::kPi / 2.0;
+
+    auto make_soil_white_line = [&](int line_cx) {
+        Image img(1280, 720, PixelFormat::BGR24, 0);
+        img.fill_bgr(55, 168, 72);
+        img.fill_rect_bgr({line_cx - 38, 40, 76, 640}, 43, 85, 132);
+        img.fill_rect_bgr({line_cx - 5, 40, 10, 640}, 235, 235, 235);
+        return img;
+    };
+
+    LineObservation lost_obs{};
+    lost_obs.status = RouteStatus::Lost;
+
+    // 1. 白线在右侧 130px：observe_route 挂不上线，guide_back_to_line 引导向右回线且保留原巡逻航向。
+    {
+        const Image right_line = make_soil_white_line(feet.x + 130);
+        const auto obs = observe_route(right_line.view(), mapper, heading, "white_line", {}, 720, 420, 960, false);
+        EXPECT_EQ(obs.status, RouteStatus::Lost);
+        const auto gb = guide_back_to_line(right_line.view(), mapper, obs, heading, "white_line", {}, 720, 420, 960);
+        EXPECT_TRUE(gb.has_value());
+        EXPECT_TRUE(gb->found);
+        EXPECT_EQ(gb->synthetic.status, RouteStatus::Follow);
+        EXPECT_TRUE(gb->synthetic.bend);
+        EXPECT_NEAR(gb->synthetic.heading, heading, 1e-6);
+        EXPECT_TRUE(std::cos(gb->angle) > 0.7);
+        EXPECT_NEAR(gb->dist_px, 125.0, 20.0);
+    }
+
+    // 2. 白线在左侧 140px：引导向左回线。
+    {
+        const Image left_line = make_soil_white_line(feet.x - 140);
+        const auto gb = guide_back_to_line(left_line.view(), mapper, lost_obs, heading, "white_line", {}, 720, 420, 960);
+        EXPECT_TRUE(gb.has_value());
+        EXPECT_TRUE(std::cos(gb->angle) < -0.7);
+        EXPECT_NEAR(gb->synthetic.heading, heading, 1e-6);
+    }
+
+    // 3. 上游 PR #517 雪原石板路 + 路中淡蓝白线场景（右侧）：兜底检测成功回线。
+    {
+        Image slate(1280, 720, PixelFormat::BGR24, 0);
+        slate.fill_bgr(250, 246, 240); // 雪地
+        slate.fill_rect_bgr({710, 40, 120, 640}, 168, 170, 175); // 米黄/藕灰石板路
+        slate.fill_rect_bgr({760, 40, 18, 640}, 255, 228, 205);  // 淡蓝白线
+        const auto gb = guide_back_to_line(slate.view(), mapper, lost_obs, heading, "white_line", {}, 720, 420, 960);
+        EXPECT_TRUE(gb.has_value());
+        EXPECT_TRUE(std::cos(gb->angle) > 0.7);
+    }
+
+    // 4. 铺路材质（urban_asphalt）偏离右侧 130px：宽种子搜索成功回线。
+    {
+        Image asphalt(1280, 720, PixelFormat::BGR24, 0);
+        asphalt.fill_bgr(55, 168, 72);
+        asphalt.fill_rect_bgr({feet.x + 92, 60, 76, 600}, 86, 84, 82);
+        const auto gb = guide_back_to_line(asphalt.view(), mapper, lost_obs, heading, "urban_asphalt");
+        EXPECT_TRUE(gb.has_value());
+        EXPECT_TRUE(std::cos(gb->angle) > 0.7);
+    }
+
+    // 5. 门禁校验：Follow/Ambiguous 不抢分支；无线/超距/已贴线均返回 nullopt。
+    {
+        const Image right_line = make_soil_white_line(feet.x + 130);
+        LineObservation follow_obs{};
+        follow_obs.status = RouteStatus::Follow;
+        EXPECT_FALSE(guide_back_to_line(right_line.view(), mapper, follow_obs, heading).has_value());
+
+        LineObservation amb_obs{};
+        amb_obs.status = RouteStatus::Ambiguous;
+        EXPECT_FALSE(guide_back_to_line(right_line.view(), mapper, amb_obs, heading).has_value());
+
+        Image empty_grass(1280, 720, PixelFormat::BGR24, 0);
+        empty_grass.fill_bgr(55, 168, 72);
+        EXPECT_FALSE(guide_back_to_line(empty_grass.view(), mapper, lost_obs, heading).has_value());
+
+        GuideBackConfig tight_cfg{};
+        tight_cfg.max_dist_px_720 = 60.0;
+        EXPECT_FALSE(guide_back_to_line(right_line.view(), mapper, lost_obs, heading,
+                                        "white_line", {}, 720, 420, 960, {}, tight_cfg).has_value());
+
+        // 脚下已贴在白线上：dist < min_off_px_720 -> 返回 nullopt，不抢原始规划器。
+        const Image on_line = make_soil_white_line(feet.x);
+        EXPECT_FALSE(guide_back_to_line(on_line.view(), mapper, lost_obs, heading,
+                                        "white_line", {}, 720, 420, 960).has_value());
+    }
+}
+
+PETIT_TEST(PondRunRecoversOffLineAndBlocks180ReversalLoop) {
+    // 1. 抛竿退岸偏离白线 130px 后，分步平稳走回主线并恢复正常巡逻，不触发 pond_route_lost。
+    {
+        PondFixture f;
+        const Point feet = route_feet(f.mapper);
+        auto make_shifted = [&](int offset_x, int marker_step) {
+            Image img(1280, 720, PixelFormat::BGR24, 0);
+            img.fill_bgr(55, 168, 72);
+            const int cx = feet.x + offset_x;
+            img.fill_rect_bgr({cx - 38, 40, 76, 640}, 43, 85, 132);
+            img.fill_rect_bgr({cx - 5, 40, 10, 640}, 235, 235, 235);
+            // 变化标记确保 route_frame_changed=true
+            img.fill_rect_bgr({320, 140 + (marker_step % 6) * 40, 18, 18}, 140, 145, 150);
+            return img;
+        };
+
+        std::vector<std::string> logs;
+        f.ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+        f.frames.hook = [&](int call_idx) -> Result<Image> {
+            // 帧 1: 偏离 +130px -> 回线第 1 步；帧 2: 偏离 +72px -> 回线第 2 步；帧 3+: 回到 0px 恢复正常 Follow
+            const int off = (call_idx == 1) ? 130 : ((call_idx == 2) ? 72 : 0);
+            if (call_idx >= 5) {
+                f.clock.time += 1200.0;
+            }
+            return Result<Image>::success(make_shifted(off, call_idx));
+        };
+        const auto res = run_pond_fishing(f.ctx, PondFishingConfig::from_json(R"({"patrol_minutes":5,"use_onnx":false})"));
+        EXPECT_TRUE(res.ok);
+        EXPECT_TRUE(f.backend.operations >= 3);
+        bool saw_guide_back_log = false;
+        for (const auto& l : logs) {
+            if (l.find("安全回线引导") != std::string::npos) {
+                saw_guide_back_log = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(saw_guide_back_log);
+    }
+
+    // 2. 防 180° 折返死循环：白线在左右两侧交替跳变时，第 2 步即识别 180° 反向震荡并拒收，安全停机不死循环。
+    {
+        PondFixture f;
+        const Point feet = route_feet(f.mapper);
+        f.frames.hook = [&](int call_idx) -> Result<Image> {
+            Image img(1280, 720, PixelFormat::BGR24, 0);
+            img.fill_bgr(55, 168, 72);
+            const int cx = feet.x + ((call_idx == 1) ? 130 : -130);
+            img.fill_rect_bgr({cx - 38, 40, 76, 640}, 43, 85, 132);
+            img.fill_rect_bgr({cx - 5, 40, 10, 640}, 235, 235, 235);
+            img.fill_rect_bgr({320, 140 + (call_idx % 6) * 40, 18, 18}, 140, 145, 150);
+            return Result<Image>::success(std::move(img));
+        };
+        const auto res = run_pond_fishing(f.ctx, PondFishingConfig::from_json(R"({"patrol_minutes":5,"use_onnx":false})"));
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.error_code, "pond_route_lost");
+        // 仅允许第 1 步迈出，第 2 步起反向被 180° 门禁直接阻断，绝不来回震荡！
+        EXPECT_EQ(f.backend.operations, 1);
+    }
+}
+
+PETIT_TEST(RadiantScreenshotPathSafetyMaskUidAndUniqueNaming) {
+    namespace fs = std::filesystem;
+    struct ScopedTmpDir {
+        fs::path path;
+        ScopedTmpDir() {
+            path = fs::temp_directory_path() / "petit_b4_radiant_shot_test";
+            std::error_code ec;
+            fs::remove_all(path, ec);
+            fs::create_directories(path, ec);
+        }
+        ~ScopedTmpDir() {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    } tmp;
+
+    // 1. 路径安全合规校验：允许空与安全相对/自定义路径，拒绝遍历、非法字符与受限系统目录。
+    EXPECT_TRUE(is_safe_radiant_screenshot_dir_spec(""));
+    EXPECT_TRUE(is_safe_radiant_screenshot_dir_spec("   "));
+    EXPECT_TRUE(is_safe_radiant_screenshot_dir_spec("overrides/fishing_screenshots"));
+    EXPECT_TRUE(is_safe_radiant_screenshot_dir_spec("custom_shots/pond"));
+    EXPECT_TRUE(is_safe_radiant_screenshot_dir_spec(tmp.path.string()));
+
+    EXPECT_FALSE(is_safe_radiant_screenshot_dir_spec("../escape"));
+    EXPECT_FALSE(is_safe_radiant_screenshot_dir_spec("overrides/../../etc"));
+    EXPECT_FALSE(is_safe_radiant_screenshot_dir_spec("/system/bin"));
+    EXPECT_FALSE(is_safe_radiant_screenshot_dir_spec("/etc"));
+    EXPECT_FALSE(is_safe_radiant_screenshot_dir_spec("C:\\Windows\\System32"));
+    EXPECT_FALSE(is_safe_radiant_screenshot_dir_spec("\\\\server\\share"));
+    EXPECT_FALSE(is_safe_radiant_screenshot_dir_spec("bad*name"));
+    EXPECT_FALSE(is_safe_radiant_screenshot_dir_spec("bad\nline"));
+
+    PondFixture f;
+    f.ctx.debug_root = tmp.path;
+    std::vector<std::string> logs;
+    f.ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+    const auto def_dir = resolve_radiant_screenshot_dir(f.ctx, "");
+    EXPECT_TRUE(def_dir.ok());
+    EXPECT_EQ(def_dir.value, (tmp.path / "overrides" / "fishing_screenshots").lexically_normal());
+    EXPECT_FALSE(resolve_radiant_screenshot_dir(f.ctx, "../escape").ok());
+
+    // 2. 构造测试帧（右下角 UID 处填充亮白 240,240,240，左上角填充特征蓝 200,120,40）
+    Image frame(1280, 720, PixelFormat::BGR24, 0);
+    frame.fill_bgr(200, 120, 40);
+    frame.fill_rect_bgr({1040, 685, 220, 30}, 240, 240, 240);
+
+    // 2a. 默认开启 UID 遮挡：右下角 UID 区域涂黑，左上角保留原色，连续两次保存不互相覆盖。
+    RadiantScreenshotConfig cfg_mask{};
+    cfg_mask.enabled = true;
+    cfg_mask.mask_uid = true;
+    const auto s1 = save_radiant_catch_screenshot(f.ctx, cfg_mask, frame.view(), {}, "青鱼", "pond");
+    const auto s2 = save_radiant_catch_screenshot(f.ctx, cfg_mask, frame.view(), {}, "青鱼", "pond");
+    EXPECT_TRUE(s1.saved);
+    EXPECT_TRUE(s2.saved);
+    EXPECT_TRUE(s1.path != s2.path);
+    EXPECT_TRUE(fs::is_regular_file(s1.path));
+    EXPECT_TRUE(fs::is_regular_file(s2.path));
+
+    const auto loaded1 = load_png_file(s1.path);
+    EXPECT_TRUE(loaded1.ok());
+    EXPECT_EQ(loaded1.value.width(), 1280);
+    EXPECT_EQ(loaded1.value.height(), 720);
+    const auto* uid_px = loaded1.value.ptr(1150, 700);
+    EXPECT_EQ(static_cast<int>(uid_px[0]), 0);
+    EXPECT_EQ(static_cast<int>(uid_px[1]), 0);
+    EXPECT_EQ(static_cast<int>(uid_px[2]), 0);
+    const auto* corner_px = loaded1.value.ptr(40, 40);
+    EXPECT_EQ(static_cast<int>(corner_px[0]), 200);
+    EXPECT_EQ(static_cast<int>(corner_px[1]), 120);
+    EXPECT_EQ(static_cast<int>(corner_px[2]), 40);
+
+    // 2b. 关闭 UID 遮挡 + 自定义安全相对子目录：右下角像素完整保留。
+    RadiantScreenshotConfig cfg_raw{};
+    cfg_raw.enabled = true;
+    cfg_raw.dir = "my_radiant_album";
+    cfg_raw.mask_uid = false;
+    const auto s3 = save_radiant_catch_screenshot(f.ctx, cfg_raw, frame.view(), {}, "锦鲤", "coastal");
+    EXPECT_TRUE(s3.saved);
+    EXPECT_EQ(s3.path.parent_path(), (tmp.path / "my_radiant_album").lexically_normal());
+    const auto loaded3 = load_png_file(s3.path);
+    EXPECT_TRUE(loaded3.ok());
+    const auto* uid_raw_px = loaded3.value.ptr(1150, 700);
+    EXPECT_EQ(static_cast<int>(uid_raw_px[0]), 240);
+    EXPECT_EQ(static_cast<int>(uid_raw_px[1]), 240);
+    EXPECT_EQ(static_cast<int>(uid_raw_px[2]), 240);
+
+    // 2c. 非法目录不崩溃、不中断，记警告并跳过保存。
+    RadiantScreenshotConfig cfg_bad{};
+    cfg_bad.enabled = true;
+    cfg_bad.dir = "../outside_forbidden";
+    const auto s_bad = save_radiant_catch_screenshot(f.ctx, cfg_bad, frame.view(), {}, "锦鲤", "pond");
+    EXPECT_TRUE(s_bad.attempted);
+    EXPECT_FALSE(s_bad.saved);
+}
+
+PETIT_TEST(RadiantScreenshotEndToEndPondConfigAndS1Validation) {
+    namespace fs = std::filesystem;
+    struct ScopedTmpDir {
+        fs::path path;
+        ScopedTmpDir() {
+            path = fs::temp_directory_path() / "petit_b4_radiant_e2e_test";
+            std::error_code ec;
+            fs::remove_all(path, ec);
+            fs::create_directories(path, ec);
+        }
+        ~ScopedTmpDir() {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    } tmp;
+
+    // 1. 解析 Fixed/Patrol/Pond 焕彩截图配置及 S1 严格校验（不改动 16 键黄金哈希）。
+    const auto fcfg = FixedFishingConfig::from_json(
+        R"({"auto_radiant_screenshot":true,"radiant_screenshot_dir":"fixed_shots","radiant_screenshot_mask_uid":false})");
+    EXPECT_TRUE(fcfg.radiant_screenshot.enabled);
+    EXPECT_EQ(fcfg.radiant_screenshot.dir, "fixed_shots");
+    EXPECT_FALSE(fcfg.radiant_screenshot.mask_uid);
+
+    const auto pcfg = PondFishingConfig::from_json(
+        R"({"auto_radiant_screenshot":true,"radiant_screenshot_dir":"pond_shots","radiant_screenshot_mask_uid":true,"ocr_catch_name":false})");
+    EXPECT_TRUE(pcfg.error.empty());
+    EXPECT_TRUE(pcfg.fishing.radiant_screenshot.enabled);
+    EXPECT_EQ(pcfg.fishing.radiant_screenshot.dir, "pond_shots");
+    EXPECT_TRUE(pcfg.fishing.radiant_screenshot.mask_uid);
+    EXPECT_FALSE(pcfg.fishing.ocr_catch_name);
+
+    const auto val_ok = parse_and_validate_patrol_fishing_config(
+        R"({"patrol_only":true,"use_map":false,"auto_radiant_screenshot":true,"radiant_screenshot_dir":"coastal_shots","radiant_screenshot_mask_uid":false})",
+        165.0, "PetitCoastalFishing");
+    EXPECT_TRUE(val_ok.ok);
+    EXPECT_TRUE(val_ok.config.radiant_screenshot.enabled);
+    EXPECT_EQ(val_ok.config.radiant_screenshot.dir, "coastal_shots");
+    EXPECT_FALSE(val_ok.config.radiant_screenshot.mask_uid);
+    const auto val_base = parse_and_validate_patrol_fishing_config(
+        R"({"patrol_only":true,"use_map":false})", 165.0, "PetitCoastalFishing");
+    EXPECT_TRUE(val_base.ok);
+    EXPECT_EQ(val_ok.semantic_hash, val_base.semantic_hash);
+
+    const auto val_bad = parse_and_validate_patrol_fishing_config(
+        R"({"auto_radiant_screenshot":"yes"})", 165.0, "PetitCoastalFishing");
+    EXPECT_FALSE(val_bad.ok);
+    EXPECT_EQ(val_bad.reject_code, "CONFIG_TYPE_MISMATCH");
+
+    // 2. 鱼塘 reel_pond_cast 端到端闭环：ocr_catch_name=false 且 auto_radiant_screenshot=true，
+    //    早到新图鉴/焕彩气泡触发自动截图（遮挡右下角 UID）且 harvest_counts 保持为空（独立于鱼名统计）。
+    PondFixture f;
+    f.ctx.debug_root = tmp.path;
+    DialogueDetector dlg;
+    f.ctx.dialogue = &dlg;
+    f.hud.idle = false;
+
+    const Rect bubble_roi = f.mapper.bottom_anchored_roi("bubble_interior", 0);
+    f.frames.frame = Image(1280, 720, PixelFormat::BGR24, 0);
+    f.frames.frame.fill_bgr(110, 150, 90);
+    f.frames.frame.fill_rect_bgr({1040, 685, 220, 30}, 245, 245, 245); // UID 亮块
+    f.frames.frame.fill_rect_bgr(bubble_roi, 212, 234, 236);            // 奶油气泡底色
+    f.frames.frame.fill_rect_bgr({bubble_roi.x + 24, bubble_roi.y + 18, 96, 18}, 45, 45, 45); // 文字墨迹
+
+    const Rect text_roi = f.mapper.bottom_anchored_roi("dialogue_text", 4);
+    f.ocr.fn = [&](const Rect& roi) -> std::vector<OcrHit> {
+        if (roi == text_roi) {
+            return {OcrHit{"钓到了少见的【焕彩】锦鲤", {text_roi.x + 12, text_roi.y + 10, 180, 28}, 0.98}};
+        }
+        return {};
+    };
+
+    IlluminantCache illum;
+    PatrolFishingResult out{};
+    double last_call = 0.0;
+    int escaped = 0, timeouts = 0;
+    const auto outcome = detail::reel_pond_cast(
+        f.ctx, pcfg.fishing, illum, out, last_call, 60.0, {480, 260}, false, "pond-rad-1", 0.0, escaped, timeouts);
+    EXPECT_EQ(outcome, detail::PondReelOutcome::Caught);
+    EXPECT_EQ(out.total_catches, 1);
+    EXPECT_EQ(out.radiant_catches, 1);
+    EXPECT_TRUE(out.harvest_counts.empty()); // 关闭鱼名统计时不写入鱼名榜，但焕彩截图独立生效！
+
+    const fs::path shot_dir = tmp.path / "pond_shots";
+    EXPECT_TRUE(fs::is_directory(shot_dir));
+    int png_count = 0;
+    fs::path png_file;
+    for (const auto& ent : fs::directory_iterator(shot_dir)) {
+        if (ent.is_regular_file() && ent.path().extension() == ".png") {
+            ++png_count;
+            png_file = ent.path();
+        }
+    }
+    EXPECT_EQ(png_count, 1);
+    const auto loaded_pond = load_png_file(png_file);
+    EXPECT_TRUE(loaded_pond.ok());
+    EXPECT_EQ(static_cast<int>(loaded_pond.value.ptr(1150, 700)[0]), 0);
 }

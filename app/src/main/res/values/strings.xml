@@ -2131,4 +2131,10 @@
     <string name="tasks_detail_blueprint_desc">导入 JSON / ZIP 蓝图包、查看 AI·MCP 生成的方案、切换当前激活包并查看 8 态差分预演。</string>
     <string name="map_action_blueprint_packs">管理 / 上传蓝图包</string>
     <string name="fishing_stats_mode_pond">鱼塘钓鱼</string>
+    <string name="fishing_radiant_screenshot_label">焕彩鱼获自动截图</string>
+    <string name="fishing_radiant_screenshot_desc">识别到焕彩个体鱼获时自动保存防覆盖 PNG 截图（独立于鱼种名称统计，默认关闭）</string>
+    <string name="fishing_radiant_screenshot_dir_label">焕彩截图保存目录</string>
+    <string name="fishing_radiant_screenshot_dir_desc">留空默认保存在 overrides/fishing_screenshots，支持安全相对子目录，禁止路径遍历</string>
+    <string name="fishing_radiant_screenshot_mask_uid_label">遮挡截图中的 UID</string>
+    <string name="fishing_radiant_screenshot_mask_uid_desc">保存焕彩鱼获截图时自动涂黑右下角玩家 UID 水印（默认开启）</string>
 </resources>

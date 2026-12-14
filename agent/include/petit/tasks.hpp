@@ -17,6 +17,7 @@
 #include "petit/food_vision.hpp"
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
+#include "petit/radiant_screenshot.hpp"
 #include "petit/redline_detector.hpp"
 #include "petit/resource_resolver.hpp"
 #include "petit/touch_guard.hpp"
@@ -236,6 +237,7 @@ struct FixedFishingConfig {
     int custom_target_catches = 0;            // 0 = 不限
     double custom_max_duration_minutes = 0.0; // 0 = 不限
     bool ocr_catch_name = true;
+    RadiantScreenshotConfig radiant_screenshot{};
     bool gentle_redline = true;
     bool auto_aim = false;            // 兼容 v0.1 单测直抛默认；from_json 按 #19 默认 true
     std::string target_quality = "all";
@@ -312,6 +314,7 @@ struct ReelResult {
     int pulse_taps = 0;
     Image dialogue_frame;
     Image end_frame;
+    Image best_toast_full_frame; // 仅在开启焕彩鱼获自动截图时记录高分弹窗对应的全帧，默认为空零开销
     std::vector<CatchToastFrame> catch_toast_frames;
 };
 

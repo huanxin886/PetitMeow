@@ -5,6 +5,7 @@
 #include "petit/coord_mapper.hpp"
 #include "petit/illuminant.hpp"
 #include "petit/image.hpp"
+#include "petit/reel_background.hpp"
 #include "petit/touch_guard.hpp"
 #include "petit/types.hpp"
 
@@ -59,13 +60,16 @@ public:
                                                    const Rect& roi,
                                                    const IlluminantEstimate& illum,
                                                    double scale = 1.0,
-                                                   bool from_lock = false);
+                                                   bool from_lock = false,
+                                                   const AlignedReelBackground* aligned_bg = nullptr);
 
     // 若 lock 已锁定则优先在锁定区检测；漏检时当帧自动回退 full ROI 并重置 lock。
+    // 可选传入 bg_model 以执行相机对齐静态红度背景差分（低置信或无基线时自动 fail-open）。
     static std::optional<RedLineHit> detect(const ImageView& frame,
                                             const CoordMapper& mapper,
                                             const IlluminantEstimate& illum,
-                                            RoundLineLock* lock = nullptr);
+                                            RoundLineLock* lock = nullptr,
+                                            ReelBackgroundModel* bg_model = nullptr);
 };
 
 // 红线脉冲控线状态机：保证每次抓帧期间全程保持松键，避免抓帧延迟导致拉断鱼线。

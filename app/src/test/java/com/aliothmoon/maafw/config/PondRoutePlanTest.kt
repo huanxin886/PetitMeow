@@ -121,4 +121,64 @@ class PondRoutePlanTest {
         val invalidRoute = mapOf(key to OptionValue.SingleCase("unknown"))
         assertTrue(pondPlan(invalidRoute, hd = false) is RunPlanResult.Invalid)
     }
+
+    @Test
+    fun radiantScreenshotOptionsWireAcrossAllFishingTasksAndRejectUnsafePaths() {
+        val taskPrefixPairs = listOf(
+            "PetitInlandLakeFishing" to "PondFish",
+            "PetitCoastalFishing" to "CoastalFish",
+            "PetitRiverFishing" to "RiverFish",
+            "PetitFixedFishing" to "Fishing",
+        )
+        for ((taskName, prefix) in taskPrefixPairs) {
+            val toggleKey = "${prefix}_RadiantScreenshot"
+            val dirKey = "${prefix}_RadiantScreenshotDir"
+            val maskKey = "${prefix}_RadiantScreenshotMaskUid"
+
+            val defTask = checkNotNull(definition.task(taskName))
+            assertTrue("Task $taskName must bind $toggleKey", toggleKey in defTask.optionNames)
+
+            // 1. 默认关闭，且下发 auto_radiant_screenshot=false
+            val defaultTask = ConfiguredTask(taskName, true, emptyMap(), instanceId = "default-$taskName")
+            val defaultRes = plan(RunConfiguration(RunConfigurationId("d-$taskName"), "Default", listOf(defaultTask)), hd = false)
+            assertTrue("Default plan should succeed for $taskName: $defaultRes", defaultRes is RunPlanResult.Success)
+            val defaultParam = (defaultRes as RunPlanResult.Success).plan.tasks.single()
+                .pipelineOverrides.single().getValue(taskName).jsonObject.getValue("custom_action_param").jsonObject
+            assertEquals("false", defaultParam.getValue("auto_radiant_screenshot").jsonPrimitive.content)
+
+            // 2. 开启并配置安全相对目录与关闭 UID 遮挡
+            val enabledTask = ConfiguredTask(
+                taskName = taskName,
+                enabled = true,
+                optionValues = mapOf(
+                    toggleKey to OptionValue.SingleCase("on"),
+                    dirKey to OptionValue.Inputs(mapOf("radiant_screenshot_dir" to "overrides/custom_radiant")),
+                    maskKey to OptionValue.SingleCase("off"),
+                ),
+                instanceId = "enabled-$taskName",
+            )
+            val enabledRes = plan(RunConfiguration(RunConfigurationId("e-$taskName"), "Enabled", listOf(enabledTask)), hd = true)
+            assertTrue("Enabled plan should succeed for $taskName: $enabledRes", enabledRes is RunPlanResult.Success)
+            val enabledParam = (enabledRes as RunPlanResult.Success).plan.tasks.single()
+                .pipelineOverrides.single().getValue(taskName).jsonObject.getValue("custom_action_param").jsonObject
+            assertEquals("true", enabledParam.getValue("auto_radiant_screenshot").jsonPrimitive.content)
+            assertEquals("overrides/custom_radiant", enabledParam.getValue("radiant_screenshot_dir").jsonPrimitive.content)
+            assertEquals("false", enabledParam.getValue("radiant_screenshot_mask_uid").jsonPrimitive.content)
+
+            // 3. 拦截路径遍历、受限系统目录与非法通配符
+            for (badDir in listOf("../escape", "overrides/../../etc", "/system/bin", "bad*glob", "line1\nline2")) {
+                val badTask = ConfiguredTask(
+                    taskName = taskName,
+                    enabled = true,
+                    optionValues = mapOf(
+                        toggleKey to OptionValue.SingleCase("on"),
+                        dirKey to OptionValue.Inputs(mapOf("radiant_screenshot_dir" to badDir)),
+                    ),
+                    instanceId = "bad-$taskName",
+                )
+                val badRes = plan(RunConfiguration(RunConfigurationId("b-$taskName"), "Bad", listOf(badTask)), hd = false)
+                assertTrue("Unsafe path '$badDir' must be rejected for $taskName", badRes is RunPlanResult.Invalid)
+            }
+        }
+    }
 }

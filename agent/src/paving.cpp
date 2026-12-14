@@ -463,7 +463,8 @@ Image detect_paving(const ImageView& bgr,
                     Point feet,
                     std::string_view material,
                     std::string_view custom_hsv,
-                    Image* road_mask) {
+                    Image* road_mask,
+                    double seed_radius_px_720) {
     const ParsedConfig cfg = parse_config(material, custom_hsv);
     if (!cfg.valid() || bgr.empty() || (bgr.channels() != 3 && bgr.channels() != 4) ||
         bgr.stride() / bgr.channels() < bgr.width() ||
@@ -486,7 +487,14 @@ Image detect_paving(const ImageView& bgr,
     const double unit = std::min(bgr.width(), bgr.height()) / 240.0;
     if (unit < 0.25) return result;
     const auto px = [unit](int n) { return static_cast<int>(std::lround(n * unit)); };
-    const Rect roi = Rect{feet.x - px(108), feet.y - px(132), px(216), px(220)}
+    const bool wide_seed = std::isfinite(seed_radius_px_720) && seed_radius_px_720 > 30.5;
+    const int seed_grid_rad =
+        wide_seed ? std::clamp(static_cast<int>(std::lround(seed_radius_px_720 / 3.0)), 10, 160) : 10;
+    const int roi_half_x = wide_seed ? std::max(108, seed_grid_rad + 24) : 108;
+    const int roi_up_y = wide_seed ? std::max(132, seed_grid_rad + 24) : 132;
+    const int roi_down_y = wide_seed ? std::max(88, seed_grid_rad + 24) : 88;
+    const Rect roi = Rect{feet.x - px(roi_half_x), feet.y - px(roi_up_y),
+                          px(roi_half_x * 2), px(roi_up_y + roi_down_y)}
                          .clamped(bgr.width(), bgr.height());
     const int w = std::max(1, static_cast<int>(std::lround(roi.w / unit)));
     const int h = std::max(1, static_cast<int>(std::lround(roi.h / unit)));
@@ -573,10 +581,10 @@ Image detect_paving(const ImageView& bgr,
         }
     };
 
-    int nearest = 10 * 10 + 1;
+    int nearest = seed_grid_rad * seed_grid_rad + 1;
     Point seed{};
-    for (int y = std::max(1, foot.y - 10); y <= std::min(h, foot.y + 10); ++y) {
-        for (int x = std::max(1, foot.x - 10); x <= std::min(w, foot.x + 10); ++x) {
+    for (int y = std::max(1, foot.y - seed_grid_rad); y <= std::min(h, foot.y + seed_grid_rad); ++y) {
+        for (int x = std::max(1, foot.x - seed_grid_rad); x <= std::min(w, foot.x + seed_grid_rad); ++x) {
             const int d = (x - foot.x) * (x - foot.x) + (y - foot.y) * (y - foot.y);
             if (mask.row(y)[x] && d < nearest) {
                 nearest = d;
@@ -599,12 +607,14 @@ Image detect_paving(const ImageView& bgr,
         return result;
     }
 
-    const double near_border = std::sqrt(static_cast<double>(nearest)) + 1.0;
-    for (int y = std::max(1, foot.y - 11); y <= std::min(h, foot.y + 11); ++y) {
-        for (int x = std::max(1, foot.x - 11); x <= std::min(w, foot.x + 11); ++x) {
-            if (mask.row(y)[x] && !road.row(y)[x] &&
-                std::hypot(x - foot.x, y - foot.y) <= near_border) {
-                return result;
+    if (!wide_seed) {
+        const double near_border = std::sqrt(static_cast<double>(nearest)) + 1.0;
+        for (int y = std::max(1, foot.y - 11); y <= std::min(h, foot.y + 11); ++y) {
+            for (int x = std::max(1, foot.x - 11); x <= std::min(w, foot.x + 11); ++x) {
+                if (mask.row(y)[x] && !road.row(y)[x] &&
+                    std::hypot(x - foot.x, y - foot.y) <= near_border) {
+                    return result;
+                }
             }
         }
     }

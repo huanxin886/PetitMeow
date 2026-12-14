@@ -937,6 +937,149 @@ void find_station(LineObservation& out,
     }
 }
 
+// PR #517 雪原/浅色石板路淡蓝白线兜底提取（仅在主白线检测像素不足时触发）。
+Image extract_snow_slate_white_line(const ImageView& frame, Rect roi, double scale) {
+    Image out(frame.width(), frame.height(), PixelFormat::Gray8, 0);
+    if (frame.empty() || frame.channels() < 3 || roi.w < 32 || roi.h < 32) {
+        return out;
+    }
+    const double work_scale = std::min(1.0, 640.0 / static_cast<double>(std::max(1, frame.width())));
+    const int ww = std::max(16, px(static_cast<double>(roi.w) * work_scale));
+    const int wh = std::max(16, px(static_cast<double>(roi.h) * work_scale));
+    const Image bgr_w = (roi.w == ww && roi.h == wh && frame.channels() == 3)
+                            ? Image::from_view(frame.subview(roi))
+                            : resize(to_bgr24(frame.subview(roi)).view(), ww, wh, InterpMode::Area);
+    if (bgr_w.empty()) return out;
+
+    Image road(ww, wh, PixelFormat::Gray8, 0);
+    Image pale(ww, wh, PixelFormat::Gray8, 0);
+    for (int y = 0; y < wh; ++y) {
+        const auto* src = bgr_w.row(y);
+        auto* rrow = road.row(y);
+        auto* prow = pale.row(y);
+        for (int x = 0; x < ww; ++x) {
+            const int b = src[x * 3 + 0];
+            const int g = src[x * 3 + 1];
+            const int r = src[x * 3 + 2];
+            std::uint8_t hh = 0, ss = 0, vv = 0;
+            bgr_to_hsv_pixel(static_cast<std::uint8_t>(b), static_cast<std::uint8_t>(g),
+                             static_cast<std::uint8_t>(r), hh, ss, vv);
+            const int bd = b - r;
+            if (bd <= 45 && vv >= 95 && vv <= 228 && ss <= 135 && g >= r - 8) {
+                rrow[x] = 255;
+            }
+            if (vv >= 226 && bd >= 15) {
+                prow[x] = 255;
+            }
+        }
+    }
+    road = morph_close_binary(road.view(), 5);
+    if (count_nonzero(road.view()) < 400) {
+        return out;
+    }
+
+    const int close_k = std::max(15, px(static_cast<double>(ww) * 0.03) | 1);
+    const Image filled = morph_close_binary(road.view(), close_k);
+    Image hole(ww, wh, PixelFormat::Gray8, 0);
+    for (int y = 0; y < wh; ++y) {
+        const auto* fr = filled.row(y);
+        const auto* rr = road.row(y);
+        const auto* pr = pale.row(y);
+        auto* hr = hole.row(y);
+        for (int x = 0; x < ww; ++x) {
+            if (fr[x] && !rr[x] && pr[x]) {
+                hr[x] = 255;
+            }
+        }
+    }
+    hole = morph_close_binary(hole.view(), 5);
+    hole = morph_open_binary(hole.view(), 3);
+
+    // 包围度检验：仅保留两侧被路面包裹 (>=55%) 且具线状跨度的连通域，排除雪地边缘反光。
+    const std::size_t n = static_cast<std::size_t>(ww) * static_cast<std::size_t>(wh);
+    std::vector<std::uint8_t> visited(n, 0);
+    std::vector<Point> comp;
+    Image keep(ww, wh, PixelFormat::Gray8, 0);
+    for (int y = 0; y < wh; ++y) {
+        for (int x = 0; x < ww; ++x) {
+            const std::size_t idx = static_cast<std::size_t>(y) * static_cast<std::size_t>(ww) + x;
+            if (!hole.row(y)[x] || visited[idx]) continue;
+            comp.clear();
+            comp.push_back({x, y});
+            visited[idx] = 1;
+            int x0 = x, x1 = x, y0 = y, y1 = y;
+            for (std::size_t qi = 0; qi < comp.size(); ++qi) {
+                const Point q = comp[qi];
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        const int nx = q.x + dx;
+                        const int ny = q.y + dy;
+                        if (nx < 0 || nx >= ww || ny < 0 || ny >= wh) continue;
+                        const std::size_t ni = static_cast<std::size_t>(ny) * static_cast<std::size_t>(ww) + nx;
+                        if (!hole.row(ny)[nx] || visited[ni]) continue;
+                        visited[ni] = 1;
+                        comp.push_back({nx, ny});
+                        x0 = std::min(x0, nx);
+                        x1 = std::max(x1, nx);
+                        y0 = std::min(y0, ny);
+                        y1 = std::max(y1, ny);
+                    }
+                }
+            }
+            const int area = static_cast<int>(comp.size());
+            const int bw = x1 - x0 + 1;
+            const int bh = y1 - y0 + 1;
+            if (area < 45 || std::max(bw, bh) < std::max(14, px(0.05 * ww))) {
+                continue;
+            }
+            // 局部外圈（±5px 十字/对角采样）路面包围度检验
+            int ring_total = 0;
+            int ring_road = 0;
+            static constexpr std::array<Point, 8> kRingDirs{{
+                {5, 0}, {-5, 0}, {0, 5}, {0, -5}, {4, 4}, {4, -4}, {-4, 4}, {-4, -4}
+            }};
+            for (const Point& pt : comp) {
+                for (const Point& d : kRingDirs) {
+                    const int rx = pt.x + d.x;
+                    const int ry = pt.y + d.y;
+                    if (rx < 0 || rx >= ww || ry < 0 || ry >= wh) continue;
+                    if (hole.row(ry)[rx]) continue;
+                    ++ring_total;
+                    if (road.row(ry)[rx]) ++ring_road;
+                }
+            }
+            if (ring_total == 0 || static_cast<double>(ring_road) / static_cast<double>(ring_total) < 0.55) {
+                continue;
+            }
+            for (const Point& pt : comp) {
+                keep.row(pt.y)[pt.x] = 255;
+            }
+        }
+    }
+    if (count_nonzero(keep.view()) == 0) {
+        return out;
+    }
+
+    const double sx = static_cast<double>(roi.w) / static_cast<double>(ww);
+    const double sy = static_cast<double>(roi.h) / static_cast<double>(wh);
+    (void)scale;
+    for (int y = 0; y < wh; ++y) {
+        const auto* krow = keep.row(y);
+        const int dy0 = std::clamp(roi.y + static_cast<int>(std::floor(y * sy)), 0, frame.height());
+        const int dy1 = std::clamp(roi.y + static_cast<int>(std::ceil((y + 1) * sy)), dy0, frame.height());
+        for (int x = 0; x < ww; ++x) {
+            if (!krow[x]) continue;
+            const int dx0 = std::clamp(roi.x + static_cast<int>(std::floor(x * sx)), 0, frame.width());
+            const int dx1 = std::clamp(roi.x + static_cast<int>(std::ceil((x + 1) * sx)), dx0, frame.width());
+            for (int yy = dy0; yy < dy1; ++yy) {
+                std::fill_n(out.row(yy) + dx0, dx1 - dx0, static_cast<std::uint8_t>(255));
+            }
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 Point route_feet(const CoordMapper& mapper) {
@@ -1062,6 +1205,163 @@ LineObservation observe_route(const ImageView& frame,
         find_station(out, painted_scene, tangent, light);
     }
     return out;
+}
+
+std::optional<GuideBackPlan> guide_back_to_line(const ImageView& frame,
+                                                const CoordMapper& mapper,
+                                                const LineObservation& current_obs,
+                                                double current_heading,
+                                                std::string_view material,
+                                                std::string_view custom_hsv,
+                                                int server_minute,
+                                                int sunrise,
+                                                int sunset,
+                                                const ImageView& precomputed_line_mask,
+                                                const GuideBackConfig& cfg) {
+    // 已有明确跟踪方向或处于分叉歧义态时绝不抢占原始规划器分支。
+    if (current_obs.status == RouteStatus::Follow || current_obs.status == RouteStatus::Ambiguous) {
+        return std::nullopt;
+    }
+    if (frame.empty() || frame.channels() < 3 || frame.width() != mapper.frame_width() ||
+        frame.height() != mapper.frame_height() || !std::isfinite(current_heading)) {
+        return std::nullopt;
+    }
+
+    const Point feet = route_feet(mapper);
+    const Rect safe = mapper.safe_rect().clamped(frame.width(), frame.height());
+    if (safe.w < 64 || safe.h < 64) {
+        return std::nullopt;
+    }
+    const double scale = std::max(0.25, static_cast<double>(safe.h) / 720.0);
+    const double max_dist_px = std::max(40.0 * scale, cfg.max_dist_px_720 * scale);
+    const double min_off_px = std::max(0.0, cfg.min_off_px_720 * scale);
+    const int min_area_px = std::max(16, px(static_cast<double>(cfg.min_area_px_720) * scale * scale));
+
+    Image line_mask;
+    Image road_mask;
+    if (!precomputed_line_mask.empty() && precomputed_line_mask.channels() == 1 &&
+        precomputed_line_mask.width() == frame.width() && precomputed_line_mask.height() == frame.height()) {
+        line_mask = Image::from_view(precomputed_line_mask);
+    } else {
+        const int search_r = px(max_dist_px + 60.0 * scale);
+        const int rx0 = std::max(safe.x, feet.x - search_r);
+        const int ry0 = std::max(safe.y, feet.y - search_r);
+        const Rect wide_roi{
+            rx0,
+            ry0,
+            std::min(safe.right(), feet.x + search_r) - rx0,
+            std::min(safe.bottom(), feet.y + search_r) - ry0,
+        };
+        if (wide_roi.w < 32 || wide_roi.h < 32) {
+            return std::nullopt;
+        }
+        if (material == "white_line") {
+            const LineLight light = LineLight::from_clock(server_minute, sunrise, sunset);
+            WhiteLineScene scene = extract_white_line_scene(frame, wide_roi, light, scale);
+            line_mask = std::move(scene.line_full);
+            road_mask = std::move(scene.road_full);
+            if (count_nonzero(line_mask.view()) < min_area_px) {
+                Image slate = extract_snow_slate_white_line(frame, wide_roi, scale);
+                if (count_nonzero(slate.view()) >= min_area_px) {
+                    line_mask = std::move(slate);
+                }
+            }
+        } else {
+            line_mask = detect_paving(frame, feet, material, custom_hsv, &road_mask, cfg.max_dist_px_720);
+        }
+    }
+    if (line_mask.empty() || count_nonzero(line_mask.view()) < min_area_px) {
+        return std::nullopt;
+    }
+
+    // 屏蔽四周 HUD 边缘与角色身体区域，避免把角色白色服饰或 HUD 图标误当成回线目标。
+    const int hud_l = safe.x + px(safe.w * 0.06);
+    const int hud_r = safe.right() - px(safe.w * 0.08);
+    const int hud_t = safe.y + px(safe.h * 0.08);
+    const int hud_b = safe.bottom() - px(safe.h * 0.08);
+    const int body_x0 = feet.x - px(30.0 * scale);
+    const int body_x1 = feet.x + px(30.0 * scale);
+    const int body_y0 = feet.y - px(68.0 * scale);
+    const int body_y1 = feet.y + px(16.0 * scale);
+    for (int y = 0; y < line_mask.height(); ++y) {
+        auto* row = line_mask.row(y);
+        if (y < hud_t || y >= hud_b) {
+            std::fill_n(row, line_mask.width(), std::uint8_t{0});
+            continue;
+        }
+        for (int x = 0; x < line_mask.width(); ++x) {
+            if (x < hud_l || x >= hud_r ||
+                (x >= body_x0 && x <= body_x1 && y >= body_y0 && y <= body_y1)) {
+                row[x] = 0;
+            }
+        }
+    }
+
+    // 8-连通域过滤面积 < min_area_px 的零星反光，寻找最近可信路线像素。
+    const int w = line_mask.width();
+    const int h = line_mask.height();
+    std::vector<std::uint8_t> visited(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), 0);
+    std::vector<Point> comp;
+    bool found_any = false;
+    double best_d = std::numeric_limits<double>::infinity();
+    Point best_pt{};
+
+    for (int y = hud_t; y < hud_b; ++y) {
+        for (int x = hud_l; x < hud_r; ++x) {
+            const std::size_t idx = static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + x;
+            if (!line_mask.row(y)[x] || visited[idx]) continue;
+            comp.clear();
+            comp.push_back({x, y});
+            visited[idx] = 1;
+            double comp_best_d = std::numeric_limits<double>::infinity();
+            Point comp_best_pt{};
+            for (std::size_t qi = 0; qi < comp.size(); ++qi) {
+                const Point q = comp[qi];
+                const double d = distance(feet, q);
+                if (d < comp_best_d) {
+                    comp_best_d = d;
+                    comp_best_pt = q;
+                }
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        const int nx = q.x + dx;
+                        const int ny = q.y + dy;
+                        if (nx < hud_l || nx >= hud_r || ny < hud_t || ny >= hud_b) continue;
+                        const std::size_t ni = static_cast<std::size_t>(ny) * static_cast<std::size_t>(w) + nx;
+                        if (!line_mask.row(ny)[nx] || visited[ni]) continue;
+                        visited[ni] = 1;
+                        comp.push_back({nx, ny});
+                    }
+                }
+            }
+            if (static_cast<int>(comp.size()) < min_area_px) continue;
+            if (comp_best_d <= max_dist_px && comp_best_d < best_d) {
+                best_d = comp_best_d;
+                best_pt = comp_best_pt;
+                found_any = true;
+            }
+        }
+    }
+
+    if (!found_any || best_d < min_off_px || best_d > max_dist_px) {
+        return std::nullopt;
+    }
+
+    GuideBackPlan plan{};
+    plan.found = true;
+    plan.target = best_pt;
+    plan.dist_px = best_d;
+    plan.angle = angle(feet, best_pt);
+    plan.synthetic.status = RouteStatus::Follow;
+    plan.synthetic.feet = feet;
+    plan.synthetic.nearest = best_pt;
+    plan.synthetic.angle = plan.angle;
+    plan.synthetic.bend = true;
+    // 关键防 180° 死循环约束：回线只调整摇杆走回方向，严禁把主巡逻航向覆盖为横向/反向角。
+    plan.synthetic.heading = current_heading;
+    plan.synthetic.mask = std::move(road_mask);
+    return plan;
 }
 
 bool route_step(TaskContext& ctx, VirtualJoystick& joy, const LineObservation& route) {

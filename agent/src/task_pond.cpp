@@ -15,6 +15,9 @@ namespace petit {
 namespace {
 
 constexpr int kMaxLostFrames = 3;
+// 抛竿/退岸偏离路线时的有界回线步数上限与防 180° 折返震荡夹角阈值（约 135°）。
+constexpr int kMaxGuideBackSteps = 6;
+constexpr double kGuideBackMaxReversalRad = 2.35;
 // 低纹理水面/土路 VO 返回 Unknown 时允许按路线连续跟进兜底的有界上限 ([H-05])。
 constexpr int kMaxLowTextureFallbackSteps = 8;
 // 鱼塘抛竿落水浮漂确认：跳过 0.35s 抬竿帧后再轮询 10×0.14s ≈ 1.75s，连续 3 次未确认才停机 ([H-04])。
@@ -417,6 +420,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     Image before_step;
     bool fishing_last_tick = false;
     bool skip_search_once = false;
+    int guide_back_steps = 0;
+    int guide_back_no_improve = 0;
+    std::optional<double> last_guide_back_angle;
+    double last_guide_back_dist = std::numeric_limits<double>::infinity();
 
     detail::emit_info(ctx, "鱼塘沿线视觉钓鱼：不开地图、不疾跑；丢失路线或鱼影时停止触控");
     while (!ctx.should_stop() && !elapsed(ctx, deadline)) {
@@ -478,7 +485,55 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         }
         ui_blocked_frames = 0;
 
-        const auto route = observe_pond_route(frame, heading);
+        LineObservation route = observe_pond_route(frame, heading);
+        bool guiding_back = false;
+        if (route.status == RouteStatus::Follow) {
+            guide_back_steps = 0;
+            guide_back_no_improve = 0;
+            last_guide_back_angle.reset();
+            last_guide_back_dist = std::numeric_limits<double>::infinity();
+        } else if ((route.status == RouteStatus::Lost ||
+                    (route.status == RouteStatus::End && (fishing_last_tick || guide_back_steps > 0))) &&
+                   guide_back_steps < kMaxGuideBackSteps) {
+            // 上游 PR #517：抛竿退岸后若站在水边距路线超出正常挂线半径，先尝试朝最近可信路线走回去，
+            // 配合步数上限、禁止近似 180° 反向折返、距离收敛与前方涉水校验，彻底避免来回死循环。
+            if (auto gb = guide_back_to_line(frame, *ctx.mapper, route, heading, cfg.route_material,
+                                             cfg.custom_hsv, server_minute, cfg.sunrise, cfg.sunset);
+                gb.has_value()) {
+                const bool reversal =
+                    last_guide_back_angle.has_value() &&
+                    std::abs(std::remainder(gb->angle - *last_guide_back_angle, 2.0 * std::numbers::pi)) >
+                        kGuideBackMaxReversalRad;
+                const bool stalled_dist =
+                    guide_back_steps > 0 && gb->dist_px >= last_guide_back_dist - 3.0 * ctx.mapper->scale();
+                const int next_no_improve = stalled_dist ? (guide_back_no_improve + 1) : 0;
+                const auto gb_water = segment_river_water(frame);
+                const auto gb_look = [&](double d) {
+                    return Point{
+                        gb->synthetic.feet.x +
+                            static_cast<int>(std::lround(std::cos(gb->angle) * d * ctx.mapper->scale())),
+                        gb->synthetic.feet.y +
+                            static_cast<int>(std::lround(std::sin(gb->angle) * d * ctx.mapper->scale())),
+                    };
+                };
+                const bool wet_ahead =
+                    water_valid(gb_water) &&
+                    (mask_at(gb_water.mask_small.view(), geometry, gb_look(14.0)) ||
+                     mask_at(gb_water.mask_small.view(), geometry, gb_look(27.0)));
+                if (!reversal && next_no_improve < 2 && !wet_ahead) {
+                    route = std::move(gb->synthetic);
+                    guiding_back = true;
+                    ++guide_back_steps;
+                    guide_back_no_improve = next_no_improve;
+                    last_guide_back_angle = gb->angle;
+                    last_guide_back_dist = gb->dist_px;
+                    detail::emit_info(ctx, "偏离鱼塘路线，启动安全回线引导（距线约 " +
+                                               std::to_string(static_cast<int>(std::lround(gb->dist_px))) +
+                                               "px，第 " + std::to_string(guide_back_steps) + "/" +
+                                               std::to_string(kMaxGuideBackSteps) + " 步）");
+                }
+            }
+        }
         if (route.status != RouteStatus::Follow) {
             reliable_still = 0;
             if (++route_lost_frames < kMaxLostFrames) {
@@ -494,7 +549,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             break;
         }
         route_lost_frames = 0;
-        fishing_last_tick = false;
+        if (!guiding_back) {
+            fishing_last_tick = false;
+        }
 
         if (pending_low_texture_verify) {
             const double scale = ctx.mapper->scale();
@@ -528,7 +585,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         rod_select_attempted = false;
 
         const auto scene = segment_pond(frame, *ctx.mapper);
-        auto candidates = !skip_search_once && !route.bend
+        auto candidates = !guiding_back && !skip_search_once && !route.bend
                               ? pond_fish(ctx, cfg, frame, scene, route.feet, route.mask.view())
                               : std::vector<FishShadow>{};
         skip_search_once = false;
