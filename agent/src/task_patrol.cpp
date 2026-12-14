@@ -17,6 +17,7 @@
 #include "petit/json_lite.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/nav_session.hpp"
+#include "petit/network_recovery.hpp"
 #include "petit/pond.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/runtime_shot.hpp"
@@ -4293,10 +4294,12 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         detail::emit_warn(ctx, "已启用自定义停止条件但未设置阈值，按不限执行（最长 1440 分钟）");
     }
 
+    NetworkReconnectGuard net_guard{};
     // 入口只做 2 帧快速判定：不在主世界时绝不先推摇杆，否则登录/加载界面会被误触。
     {
         const double hud_deadline = ctx.clock->now_s() + 3.0;
         bool hud_ok = false;
+        Image last_entry_frame;
         for (int i = 0; i < 2 && !hud_ok; ++i) {
             if (ctx.should_stop()) {
                 res.ok = false;
@@ -4305,6 +4308,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             }
             auto cap = ctx.frames->capture();
             if (cap.ok() && !cap.value.empty()) {
+                last_entry_frame = cap.value.clone();
                 const ImageView fv = cap.value.view();
                 // 入口先清理角落「跳过」（如沐雪季引导遮罩，右上角 HUD 会透出但触控被遮罩吞掉）与每日播报气泡。
                 if (const auto skip_pt = find_corner_skip_button(ctx, fv); skip_pt.has_value()) {
@@ -4335,6 +4339,17 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             }
             if (i == 0 && ctx.clock->now_s() < hud_deadline) {
                 ctx.clock->sleep_s(std::min(0.35, hud_deadline - ctx.clock->now_s()));
+            }
+        }
+        if (!hud_ok && !last_entry_frame.empty() && !ctx.should_stop()) {
+            const auto nr = net_guard.check_and_recover(ctx, last_entry_frame.view(), nullptr, false);
+            if (nr.recovered()) {
+                hud_ok = true;
+            } else if (!nr.ok_to_continue()) {
+                res.ok = false;
+                res.error_code = nr.error_code;
+                res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+                return res;
             }
         }
         if (!hud_ok) {
@@ -4597,6 +4612,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     bool map_nav_disabled = !use_map_enabled;
     bool map_nav_fatal = false;
     double hud_missing_since = -1.0;
+    double last_hud_net_check_t = -1e9;
 
     enum class MapCoastNavOutcome { NotRun, RanNotArrived, RanArrived };
     // 统一地图返海寻路：当周围视野确实找不到海面时（而非仅轻度拐弯），直接调用离线岛图 A* + 实时 M 图外海方位兜底
@@ -5693,6 +5709,25 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         if (detail::dismiss_incoming_call_if_present(ctx, fv, last_call_check_t, 1.5) && !stick.is_multitouch()) {
             stick.release_move();
         }
+        if (const auto nr = net_guard.check_throttled(ctx, fv, &stick, 2.0, /*require_visual_hint=*/true);
+            !nr.ok_to_continue()) {
+            res.ok = false;
+            res.error_code = nr.error_code;
+            res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+            session_interrupted = true;
+            break;
+        } else if (nr.recovered()) {
+            hud_missing_since = -1.0;
+            lost_coast_streak = 0;
+            unknown_side_scan_fails = 0;
+            (void)lock_top_down_pitch(ctx, stick, 4);
+            last_pitch_t = ctx.clock->now_s();
+            prev_frame = {};
+            place_history.clear();
+            stall_grace_until = last_pitch_t + 2.0;
+            if (nav.active()) nav_trk.reset(last_pitch_t);
+            continue;
+        }
         if (detail::dismiss_friend_summary_if_present(ctx, fv, last_friend_popup_t, 1.2)) {
             stick.release_move();
             (void)lock_top_down_pitch(ctx, stick, 4);
@@ -5828,11 +5863,34 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         }
         const OceanSegmentResult& ocean = scene.ocean;
         const Image& pier_mask = scene.pier_mask_small;
-        // 重启/掉线时截图仍成功，只能靠「无主世界 HUD + 无深海」持续超时判定；90s 已越过登录/热更/加载的正常窗口。
+        // 重启/掉线时截图仍成功，只能靠「无主世界 HUD + 无深海」持续超时判定；4s 起先走居中断线重连守卫，90s 兜底交回队列。
         if (ctx.hud_probe != nullptr && ctx.mapper != nullptr) {
             const bool hud_ready = ctx.hud_probe->is_idle_hud(fv, *ctx.mapper);
             if (!hud_ready && scene.raw_deep_ocean_ratio <= 0.0) {
                 if (hud_missing_since < 0.0) hud_missing_since = now;
+                if ((now - hud_missing_since) >= 4.0 && (now - last_hud_net_check_t) >= 5.0) {
+                    last_hud_net_check_t = now;
+                    const auto nr = net_guard.check_and_recover(ctx, fv, &stick, /*require_visual_hint=*/false);
+                    if (!nr.ok_to_continue()) {
+                        res.ok = false;
+                        res.error_code = nr.error_code;
+                        res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+                        session_interrupted = true;
+                        break;
+                    }
+                    if (nr.recovered()) {
+                        hud_missing_since = -1.0;
+                        lost_coast_streak = 0;
+                        unknown_side_scan_fails = 0;
+                        (void)lock_top_down_pitch(ctx, stick, 4);
+                        last_pitch_t = ctx.clock->now_s();
+                        prev_frame = {};
+                        place_history.clear();
+                        stall_grace_until = last_pitch_t + 2.0;
+                        if (nav.active()) nav_trk.reset(last_pitch_t);
+                        continue;
+                    }
+                }
                 if ((now - hud_missing_since) >= 90.0) {
                     map_nav_fatal = true;
                     res.ok = false;
@@ -6534,6 +6592,27 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         break;
                     }
                     if (f_res == FishAttemptResult::Aborted) {
+                        if (!ctx.should_stop()) {
+                            if (auto ac = ctx.frames->capture(); ac.ok() && !ac.value.empty()) {
+                                const auto nr =
+                                    net_guard.check_and_recover(ctx, ac.value.view(), &stick, false);
+                                if (nr.recovered()) {
+                                    hud_missing_since = -1.0;
+                                    (void)lock_top_down_pitch(ctx, stick, 4);
+                                    last_pitch_t = ctx.clock->now_s();
+                                    prev_frame = {};
+                                    if (nav.active()) nav_trk.reset(last_pitch_t);
+                                    continue;
+                                }
+                                if (!nr.ok_to_continue()) {
+                                    res.ok = false;
+                                    res.error_code = nr.error_code;
+                                    res.message = nr.error_code.empty()
+                                                      ? nr.message
+                                                      : ("[" + nr.error_code + "] " + nr.message);
+                                }
+                            }
+                        }
                         if (!res.ok || (!ctx.should_stop() && ctx.clock->now_s() < deadline)) {
                             session_interrupted = true;
                         }
@@ -9101,6 +9180,7 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
     double last_friend_popup_t = -1e9;
     double last_dlg_check_t = -1e9;
     bool river_rod_checked = false;
+    NetworkReconnectGuard net_guard{};
     detail::emit_info(ctx, "开始河流巡逻钓鱼（步行禁疾跑）：模式=" + std::string(one_way ? "单程" : "往返") +
                                "，时长=" + std::to_string(static_cast<int>(std::lround(cfg.patrol_minutes))) +
                                "分钟，目标=" + (cfg.max_catches > 0 ? (std::to_string(cfg.max_catches) + "条") : std::string("不限")));
@@ -9152,6 +9232,22 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
 
         if (detail::dismiss_incoming_call_if_present(ctx, fv, last_call_check_t, 1.5) && !stick.is_multitouch()) {
             stick.release_move();
+        }
+        if (const auto nr = net_guard.check_throttled(ctx, fv, &stick, 2.0, /*require_visual_hint=*/true);
+            !nr.ok_to_continue()) {
+            res.ok = false;
+            res.error_code = nr.error_code;
+            res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+            session_interrupted = true;
+            break;
+        } else if (nr.recovered()) {
+            (void)lock_top_down_pitch(ctx, stick, 3);
+            last_pitch_t = ctx.clock->now_s();
+            prev_frame = {};
+            lost_streak = 0;
+            stall_ticks = 0;
+            nav_trk.reset(last_pitch_t);
+            continue;
         }
         if (detail::dismiss_friend_summary_if_present(ctx, fv, last_friend_popup_t, 1.2)) {
             stick.release_move();
@@ -9311,6 +9407,28 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                         break;
                     }
                     if (f_res == FishAttemptResult::Aborted) {
+                        if (!ctx.should_stop()) {
+                            if (auto ac = ctx.frames->capture(); ac.ok() && !ac.value.empty()) {
+                                const auto nr =
+                                    net_guard.check_and_recover(ctx, ac.value.view(), &stick, false);
+                                if (nr.recovered()) {
+                                    lost_streak = 0;
+                                    stall_ticks = 0;
+                                    (void)lock_top_down_pitch(ctx, stick, 3);
+                                    last_pitch_t = ctx.clock->now_s();
+                                    prev_frame = {};
+                                    if (nav.active()) nav_trk.reset(last_pitch_t);
+                                    continue;
+                                }
+                                if (!nr.ok_to_continue()) {
+                                    res.ok = false;
+                                    res.error_code = nr.error_code;
+                                    res.message = nr.error_code.empty()
+                                                      ? nr.message
+                                                      : ("[" + nr.error_code + "] " + nr.message);
+                                }
+                            }
+                        }
                         if (!res.ok || (!ctx.should_stop() && ctx.clock->now_s() < deadline)) {
                             session_interrupted = true;
                         }
@@ -9365,6 +9483,25 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
             }
         } else {
             ++lost_streak;
+            if (lost_streak == 6) {
+                const auto nr = net_guard.check_and_recover(ctx, fv, &stick, /*require_visual_hint=*/false);
+                if (!nr.ok_to_continue()) {
+                    res.ok = false;
+                    res.error_code = nr.error_code;
+                    res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+                    session_interrupted = true;
+                    break;
+                }
+                if (nr.recovered()) {
+                    (void)lock_top_down_pitch(ctx, stick, 3);
+                    last_pitch_t = ctx.clock->now_s();
+                    lost_streak = 0;
+                    stall_ticks = 0;
+                    prev_frame = {};
+                    nav_trk.reset(last_pitch_t);
+                    continue;
+                }
+            }
             if (nav.active() && !did_nav_recovery && lost_streak >= 6 &&
                 now >= nav_trk.recovery_cooldown_until) {
                 did_nav_recovery = true;
@@ -9521,6 +9658,7 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
     double last_friend_popup_t = -1e9;
     double last_dlg_check_t = start_t;
     bool bazaar_rod_checked = false;
+    NetworkReconnectGuard net_guard{};
 
     auto step_and_rec = [&](double angle, double mag, double dur) {
         auto navigation_timing = route_metrics.measure(RoutePhase::Navigation);
@@ -9573,6 +9711,18 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
         if (detail::dismiss_incoming_call_if_present(ctx, fv, last_call_check_t, 1.5) && !stick.is_multitouch()) {
             stick.release_move();
         }
+        if (const auto nr = net_guard.check_throttled(ctx, fv, &stick, 2.0, /*require_visual_hint=*/true);
+            !nr.ok_to_continue()) {
+            res.ok = false;
+            res.error_code = nr.error_code;
+            res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+            session_interrupted = true;
+            break;
+        } else if (nr.recovered()) {
+            (void)lock_top_down_pitch(ctx, stick, 3);
+            misses_at_spot = 0;
+            continue;
+        }
         if (detail::dismiss_friend_summary_if_present(ctx, fv, last_friend_popup_t, 1.2)) {
             stick.release_move();
             (void)lock_top_down_pitch(ctx, stick, 3);
@@ -9609,6 +9759,19 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
         double ratio = 0.0;
         const Image canal = segment_bazaar_canal(fv, &ratio);
         if (ratio < 0.04) {
+            const auto nr = net_guard.check_and_recover(ctx, fv, &stick, /*require_visual_hint=*/false);
+            if (!nr.ok_to_continue()) {
+                res.ok = false;
+                res.error_code = nr.error_code;
+                res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+                session_interrupted = true;
+                break;
+            }
+            if (nr.recovered()) {
+                (void)lock_top_down_pitch(ctx, stick, 3);
+                misses_at_spot = 0;
+                continue;
+            }
             advance_spot();
             continue;
         }

@@ -82,6 +82,7 @@ inline const char* fishing_stop_reason_cn(FishingStopReason reason) {
     case FishingStopReason::RejectCastSpot: return "当前位置无法钓鱼";
     case FishingStopReason::CaptureFailed: return "截屏失败";
     case FishingStopReason::LoopLimitReached: return "达到安全循环上限";
+    case FishingStopReason::NetworkFatal: return "网络断线重连失败";
     default: return "已结束";
     }
 }

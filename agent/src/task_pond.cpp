@@ -9,6 +9,7 @@
 #include "petit/json_lite.hpp"
 #include "petit/line_route.hpp"
 #include "petit/nav/task_nav_actions.hpp"
+#include "petit/network_recovery.hpp"
 #include "petit/paving.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
@@ -897,6 +898,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
     VirtualJoystick stick(*ctx.touch, *ctx.mapper, *ctx.clock);
     stick.set_external_stop_probe([&] { return ctx.should_stop() || elapsed(ctx, deadline); });
     IlluminantCache illuminant;
+    NetworkReconnectGuard net_guard{};
     double last_call_check_s = ctx.clock->now_s();
     double heading = kHeadingForward;
 
@@ -953,6 +955,30 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         }
         if (ctx.should_stop() || elapsed(ctx, deadline)) break;
         const auto frame = cap.value.view();
+        auto handle_net_boundary = [&](bool require_visual_hint) -> int {
+            const auto nr = require_visual_hint
+                                ? net_guard.check_throttled(ctx, frame, &stick, 2.0, true)
+                                : net_guard.check_and_recover(ctx, frame, &stick, false);
+            if (nr.outcome == NetworkRecoveryOutcome::Ok) return 0;
+            if (nr.recovered()) {
+                release_sprint_hold(TouchReleaseReason::Interact);
+                before_step = {};
+                ui_blocked_frames = 0;
+                route_lost_frames = 0;
+                dead_end_ticks = 0;
+                unchanged_moves = 0;
+                reliable_still = 0;
+                rod_select_attempted = false;
+                return 1;
+            }
+            fail(nr.error_code.empty() ? "network_fatal" : nr.error_code, nr.message);
+            return -1;
+        };
+        if (const int rc = handle_net_boundary(/*require_visual_hint=*/true); rc < 0) {
+            break;
+        } else if (rc > 0) {
+            continue;
+        }
 
         bool pending_low_texture_verify = false;
         if (!before_step.empty()) {
@@ -961,6 +987,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 release_sprint_hold(TouchReleaseReason::StaleFrame);
                 reliable_still = 0;
                 if (++unchanged_moves >= kMaxLostFrames) {
+                    const int rc = handle_net_boundary(/*require_visual_hint=*/false);
+                    if (rc < 0) break;
+                    if (rc > 0) continue;
                     fail("pond_frame_unverified", "移动后未能确认画面更新，已松开摇杆");
                     break;
                 }
@@ -1014,6 +1043,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
             release_sprint_hold(TouchReleaseReason::Interact);
             reliable_still = 0;
             if (++ui_blocked_frames >= kMaxLostFrames) {
+                const int rc = handle_net_boundary(/*require_visual_hint=*/false);
+                if (rc < 0) break;
+                if (rc > 0) continue;
                 fail("pond_ui_blocked", "主世界界面被遮挡或有活动鱼线，停止沿线移动");
                 break;
             }
@@ -1155,6 +1187,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     ctx.clock->sleep_s(0.13);
                     continue;
                 }
+                const int rc = handle_net_boundary(/*require_visual_hint=*/false);
+                if (rc < 0) break;
+                if (rc > 0) continue;
                 if (moved && !fishing_last_tick) {
                     out.message = "白线/铺路尽头，已停步";
                 } else {
@@ -1167,6 +1202,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                 ctx.clock->sleep_s(0.13);
                 continue;
             }
+            const int rc = handle_net_boundary(/*require_visual_hint=*/false);
+            if (rc < 0) break;
+            if (rc > 0) continue;
             fail(route.status == RouteStatus::Ambiguous ? "pond_route_ambiguous" : "pond_route_lost",
                  "未能重新确认脚下路线，请站上路线并对准前方后重试");
             break;

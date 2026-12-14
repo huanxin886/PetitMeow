@@ -809,7 +809,8 @@ DEFINE_ACTION(act_fixed_fishing, "PetitFixedFishing", true, {
     const auto r = petit::run_fixed_fishing(ctx, petit::FixedFishingConfig::from_json(p));
     const bool stopped = (r.reason == petit::FishingStopReason::Stopped);
     const bool failed = (r.reason == petit::FishingStopReason::CaptureFailed ||
-                         r.reason == petit::FishingStopReason::InvalidCustomStop);
+                         r.reason == petit::FishingStopReason::InvalidCustomStop ||
+                         r.reason == petit::FishingStopReason::NetworkFatal);
     log_user(failed ? "ERR" : (stopped ? "WARN" : "OK"), format_fishing_summary_cn("定点钓鱼", r));
     return !failed && !ctx.should_stop();
 })
@@ -904,7 +905,8 @@ DEFINE_ACTION(act_auto_rhythm, "PetitAutoRhythm", true, {
 DEFINE_ACTION(act_auto_reel, "PetitAutoReel", false, {
     const auto r = petit::run_auto_reel(ctx, petit::AutoReelConfig::from_json(p));
     const bool stopped = (r.reason == petit::FishingStopReason::Stopped);
-    const bool failed = (r.reason == petit::FishingStopReason::CaptureFailed);
+    const bool failed = (r.reason == petit::FishingStopReason::CaptureFailed ||
+                         r.reason == petit::FishingStopReason::NetworkFatal);
     log_user(failed ? "ERR" : (stopped ? "WARN" : "OK"), format_fishing_summary_cn("自动提竿收线", r));
     return !failed && !ctx.should_stop();
 })

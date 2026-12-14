@@ -9,6 +9,7 @@
 
 #include "petit/fish_tracker.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/network_recovery.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/water_vision.hpp"
 
@@ -1093,6 +1094,28 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
     const Point cont_pt = ctx.mapper->point("dialogue_continue");
     IlluminantCache illum_cache(IlluminantCache::kDefaultRefreshIntervalS);
     detail::HudFootprintsClaimState fp_state{};
+    NetworkReconnectGuard net_guard{};
+    auto check_fixed_network = [&](const ImageView& frame, bool require_visual_hint) -> int {
+        if (frame.empty() || ctx.should_stop()) return 0;
+        const auto nr = require_visual_hint
+                            ? net_guard.check_throttled(ctx, frame, nullptr, 2.0, true)
+                            : net_guard.check_and_recover(ctx, frame, nullptr, false);
+        if (nr.outcome == NetworkRecoveryOutcome::Ok) return 0;
+        if (nr.recovered()) {
+            if (!nr.last_frame.empty()) {
+                ensure_rod_equipped(ctx, nr.last_frame.view());
+            }
+            return 1;
+        }
+        if (nr.outcome == NetworkRecoveryOutcome::Stopped || ctx.should_stop()) {
+            res.reason = FishingStopReason::Stopped;
+        } else {
+            res.reason = FishingStopReason::NetworkFatal;
+            res.error_code = nr.error_code;
+        }
+        res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+        return -1;
+    };
     int consecutive_eat_failures = 0;
     int radiant_catches = 0;
     int escaped_count = 0;
@@ -1367,8 +1390,13 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         const double fv_cap_t = ctx.clock->now_s();
         const ImageView fv = cap.value.view();
 
-        // Pre-cast 0：节流挂断右上角「友邻来电」浮窗，防止遮挡 HUD 与干扰抛竿。
+        // Pre-cast 0：节流挂断右上角「友邻来电」浮窗，并做低开销断线弹窗视觉预检。
         if (detail::dismiss_incoming_call_if_present(ctx, fv, last_call_check_t, 1.5)) {
+            continue;
+        }
+        if (const int net_rc = check_fixed_network(fv, /*require_visual_hint=*/true); net_rc < 0) {
+            break;
+        } else if (net_rc > 0) {
             continue;
         }
 
@@ -1388,10 +1416,17 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             }
         }
 
-        // Pre-cast 3：非空闲 HUD 时尝试关闭安全奖励/月卡遮挡弹窗。
+        // Pre-cast 3：非空闲 HUD 时先核查断线弹窗，再尝试关闭安全奖励/月卡遮挡弹窗。
         bool idle_now = is_idle_hud(ctx, fv);
-        if (!idle_now && detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
-            continue;
+        if (!idle_now) {
+            if (const int net_rc = check_fixed_network(fv, /*require_visual_hint=*/false); net_rc < 0) {
+                break;
+            } else if (net_rc > 0) {
+                continue;
+            }
+            if (detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
+                continue;
+            }
         }
 
         // Pre-cast 4：首次抛竿前确认手持鱼竿、清理左侧备忘录追踪，并在开启时检查右上角「络米足迹」角标。
@@ -1739,6 +1774,11 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 auto after = ctx.frames->capture();
                 if (after.ok()) {
                     const ImageView av = after.value.view();
+                    if (const int net_rc = check_fixed_network(av, /*require_visual_hint=*/false); net_rc < 0) {
+                        break;
+                    } else if (net_rc > 0) {
+                        continue;
+                    }
                     if (recover_from_accidental_dialogue(ctx, nullptr, 12.0, /*relock_pitch_after=*/false, &av).was_blocked) {
                         continue;
                     }
@@ -1879,6 +1919,11 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             auto c = ctx.frames->capture();
             if (c.ok()) {
                 const ImageView cv = c.value.view();
+                if (const int net_rc = check_fixed_network(cv, /*require_visual_hint=*/false); net_rc < 0) {
+                    break;
+                } else if (net_rc > 0) {
+                    continue;
+                }
                 if (recover_from_accidental_dialogue(ctx, nullptr, 12.0, /*relock_pitch_after=*/false, &cv).was_blocked) {
                     continue;
                 }
@@ -1933,6 +1978,14 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             continue;
         }
         if (!got_bite) {
+            if (auto tc = ctx.frames->capture(); tc.ok() && !tc.value.empty()) {
+                if (const int net_rc = check_fixed_network(tc.value.view(), /*require_visual_hint=*/false);
+                    net_rc < 0) {
+                    break;
+                } else if (net_rc > 0) {
+                    continue;
+                }
+            }
             ++res.bite_timeouts;
             ++timeout_count;
             detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +
@@ -1957,6 +2010,14 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             break;
         }
         if (rr.outcome == ReelOutcome::Timeout) {
+            if (!rr.end_frame.empty()) {
+                if (const int net_rc = check_fixed_network(rr.end_frame.view(), /*require_visual_hint=*/false);
+                    net_rc < 0) {
+                    break;
+                } else if (net_rc > 0) {
+                    continue;
+                }
+            }
             ++res.reel_timeouts;
             ++timeout_count;
             detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +

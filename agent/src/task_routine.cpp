@@ -10,10 +10,26 @@
 
 #include "petit/dialogue_detector.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/network_recovery.hpp"
 
 namespace petit {
 
 namespace {
+
+// 日常任务外层异常/超时边界统一断线守卫：0=无断线，1=已自动重连恢复，-1=致命止损或已停止。
+int check_routine_network_boundary(TaskContext& ctx,
+                                   NetworkReconnectGuard& guard,
+                                   const ImageView& fv,
+                                   ClaimTaskResult& res,
+                                   bool require_visual_hint) {
+    if (fv.empty() || ctx.should_stop()) return 0;
+    const auto nr = guard.check_and_recover(ctx, fv, nullptr, require_visual_hint);
+    if (nr.outcome == NetworkRecoveryOutcome::Ok) return 0;
+    if (nr.outcome == NetworkRecoveryOutcome::Recovered) return 1;
+    res.ok = false;
+    res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+    return -1;
+}
 
 bool is_encyclopedia_top_tab_selected(const ImageView& frame_bgr, const CoordMapper& mapper, int center_x) {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
@@ -109,6 +125,7 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
         return res;
     }
 
+    NetworkReconnectGuard net_guard{};
     auto cap = ctx.frames->capture();
     if (!cap.ok()) {
         res.ok = false;
@@ -120,8 +137,17 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
         return detail::find_ocr_roi(ctx, fv, header_roi, {"飞件箱", "日常飞件", "系统飞件"}).has_value();
     };
 
-    if (!in_mail(cap.value.view())) {
+    for (int enter_try = 0; enter_try < 2 && !in_mail(cap.value.view()); ++enter_try) {
         if (!detail::open_phone_menu(ctx)) {
+            if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
+                const int net_rc = check_routine_network_boundary(ctx, net_guard, fc.value.view(), res, false);
+                if (net_rc < 0) return res;
+                if (net_rc > 0 && enter_try == 0) {
+                    cap = ctx.frames->capture();
+                    if (!cap.ok()) { res.ok = false; res.message = cap.error; return res; }
+                    continue;
+                }
+            }
             res.ok = false;
             res.message = "未能打开手机菜单进入飞件箱";
             return res;
@@ -146,6 +172,15 @@ ClaimTaskResult run_claim_mail(TaskContext& ctx, const ClaimMailConfig& cfg) {
             }
         }
         if (!opened) {
+            if (cap.ok() && !cap.value.empty()) {
+                const int net_rc = check_routine_network_boundary(ctx, net_guard, cap.value.view(), res, false);
+                if (net_rc < 0) return res;
+                if (net_rc > 0 && enter_try == 0) {
+                    cap = ctx.frames->capture();
+                    if (!cap.ok()) { res.ok = false; res.message = cap.error; return res; }
+                    continue;
+                }
+            }
             res.ok = false;
             res.message = "点击飞件箱后未检测到飞件箱页头";
             return res;
@@ -248,9 +283,10 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
         return detail::find_ocr_roi(ctx, fv, header_roi, {"活动中心"}).has_value();
     };
 
+    NetworkReconnectGuard net_guard{};
     auto cap = ctx.frames->capture();
     if (!cap.ok()) { res.ok = false; res.message = cap.error; return res; }
-    if (!in_events(cap.value.view())) {
+    for (int enter_try = 0; enter_try < 2 && !in_events(cap.value.view()); ++enter_try) {
         if (auto top_ev = detail::find_ocr_roi(ctx, cap.value.view(), ctx.mapper->roi("top_right_hud"), {"活动中心"});
             top_ev.has_value()) {
             detail::click_hit_or(ctx, top_ev, top_ev->box.center());
@@ -267,6 +303,15 @@ ClaimTaskResult run_claim_events(TaskContext& ctx, const ClaimEventsConfig& cfg)
         }
         cap = ctx.frames->capture();
         if (!cap.ok() || !in_events(cap.value.view())) {
+            if (cap.ok() && !cap.value.empty()) {
+                const int net_rc = check_routine_network_boundary(ctx, net_guard, cap.value.view(), res, false);
+                if (net_rc < 0) return res;
+                if (net_rc > 0 && enter_try == 0) {
+                    cap = ctx.frames->capture();
+                    if (!cap.ok()) { res.ok = false; res.message = cap.error; return res; }
+                    continue;
+                }
+            }
             res.ok = false;
             res.message = "未能进入活动中心";
             return res;
@@ -423,9 +468,10 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
         return detail::find_ocr_roi(ctx, fv, header_roi, {"足迹手册", "络米足迹", "常驻"}).has_value();
     };
 
+    NetworkReconnectGuard net_guard{};
     auto cap = ctx.frames->capture();
     if (!cap.ok()) { res.ok = false; return res; }
-    if (!in_fp(cap.value.view())) {
+    for (int enter_try = 0; enter_try < 2 && !in_fp(cap.value.view()); ++enter_try) {
         auto hud_hit = detail::find_ocr_roi(ctx, cap.value.view(), ctx.mapper->roi("top_right_hud"), {"络米足迹"});
         // 手册加载时间不固定：首次打开、网络抖动、设备繁忙时都能超过 1 秒，
         // 原来固定 sleep 0.75s 再单次判帧，慢一拍就直接失败（实测两次一败一成）。
@@ -444,18 +490,33 @@ ClaimTaskResult run_claim_footprints(TaskContext& ctx, const ClaimFootprintsConf
             }
         }
         const double enter_deadline = ctx.clock->now_s() + 6.0;
+        Image last_enter_frame;
         while (!entered && ctx.clock->now_s() < enter_deadline && !ctx.should_stop()) {
             ctx.clock->sleep_s(0.35);
             auto c = ctx.frames->capture();
-            if (c.ok() && in_fp(c.value.view())) {
-                entered = true;
-                detail::emit_info(ctx, "络米足迹手册已打开（等待 " +
-                                           std::to_string(static_cast<int>(std::lround(
-                                               (ctx.clock->now_s() - enter_t0) * 1000.0))) +
-                                           "ms）");
+            if (c.ok() && !c.value.empty()) {
+                if (in_fp(c.value.view())) {
+                    entered = true;
+                    detail::emit_info(ctx, "络米足迹手册已打开（等待 " +
+                                               std::to_string(static_cast<int>(std::lround(
+                                                   (ctx.clock->now_s() - enter_t0) * 1000.0))) +
+                                               "ms）");
+                } else {
+                    last_enter_frame = std::move(c.value);
+                }
             }
         }
         if (!entered) {
+            if (!last_enter_frame.empty()) {
+                const int net_rc =
+                    check_routine_network_boundary(ctx, net_guard, last_enter_frame.view(), res, false);
+                if (net_rc < 0) return res;
+                if (net_rc > 0 && enter_try == 0) {
+                    cap = ctx.frames->capture();
+                    if (!cap.ok()) { res.ok = false; return res; }
+                    continue;
+                }
+            }
             res.ok = false;
             res.message = "未能进入络米足迹手册（等待 " +
                           std::to_string(static_cast<int>(std::lround(
@@ -1405,7 +1466,12 @@ Image settle_encyclopedia_value_intro(TaskContext& ctx, ClaimTaskResult& res, do
 }
 
 // 领取「当前收藏值 / 万象收藏值」子页全部档位：含新增记录跳过、标题先于卡片淡入等待与离页防穿透护栏（对齐上游 #322/#409）。
-void claim_encyclopedia_value_page(TaskContext& ctx, ClaimTaskResult& res, double s, int max_steps) {
+// 返回 false 表示触发网络致命止损，调用方需直接返回 res。
+bool claim_encyclopedia_value_page(TaskContext& ctx,
+                                   ClaimTaskResult& res,
+                                   NetworkReconnectGuard& net_guard,
+                                   double s,
+                                   int max_steps) {
     const Rect confirm_roi = detail::map_720(*ctx.mapper, 860, 610, 360, 100);
     const Rect skip_roi = detail::map_720(*ctx.mapper, 1080, 0, 200, 90);
     const Rect card_roi = detail::map_720(*ctx.mapper, 500, 350, 380, 260);
@@ -1431,6 +1497,16 @@ void claim_encyclopedia_value_page(TaskContext& ctx, ClaimTaskResult& res, doubl
         }
         if (frame.empty()) break;
         const ImageView fv = frame.view();
+        if (const auto nr = net_guard.check_throttled(ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true);
+            !nr.ok_to_continue()) {
+            res.ok = false;
+            res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+            return false;
+        } else if (nr.recovered()) {
+            prev_frame = {};
+            quiet_empty_polls = 0;
+            continue;
+        }
         if (is_encyclopedia_main_desk_frame(ctx, fv)) {
             left_page = true;
             break;
@@ -1536,6 +1612,7 @@ void claim_encyclopedia_value_page(TaskContext& ctx, ClaimTaskResult& res, doubl
             ctx.clock->sleep_s(0.5);
         }
     }
+    return true;
 }
 
 bool point_in_tried(const Point& pt, const std::vector<Point>& tried, double min_dist) {
@@ -1546,7 +1623,12 @@ bool point_in_tried(const Point& pt, const std::vector<Point>& tried, double min
 }
 
 // 领取 6 分类子页：使用滚动内容区签名比对（修复 header_roi 静止 2 步停滞 Bug）并覆盖双列/全网格卡片角标 + 右侧大礼盒/悬浮跳转按钮（#342）。
-void claim_encyclopedia_category_page(TaskContext& ctx, ClaimTaskResult& res, double s, int max_steps) {
+// 返回 false 表示触发网络致命止损，调用方需直接返回 res。
+bool claim_encyclopedia_category_page(TaskContext& ctx,
+                                      ClaimTaskResult& res,
+                                      NetworkReconnectGuard& net_guard,
+                                      double s,
+                                      int max_steps) {
     const Rect milestone_roi = detail::map_720(*ctx.mapper, 280, 608, 940, 98);
     const Rect capsule_roi = detail::map_720(*ctx.mapper, 50, 605, 315, 95);
     const Rect content_gift_roi = detail::map_720(*ctx.mapper, 60, 82, 1165, 526);
@@ -1572,6 +1654,16 @@ void claim_encyclopedia_category_page(TaskContext& ctx, ClaimTaskResult& res, do
         auto fc = ctx.frames->capture();
         if (!fc.ok()) break;
         const ImageView fv = fc.value.view();
+        if (const auto nr = net_guard.check_throttled(ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true);
+            !nr.ok_to_continue()) {
+            res.ok = false;
+            res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+            return false;
+        } else if (nr.recovered()) {
+            stall_count = 0;
+            stalled_scroll_sig = {};
+            continue;
+        }
         if (is_encyclopedia_main_desk_frame(ctx, fv)) break;
         if (is_encyclopedia_reward_popup_frame(ctx, fv)) {
             res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
@@ -1743,6 +1835,13 @@ void claim_encyclopedia_category_page(TaskContext& ctx, ClaimTaskResult& res, do
             ClaimVision::is_same_header(cur_scroll_sig.view(), stalled_scroll_sig.view())) {
             ++stall_count;
             if (stall_count >= 2) {
+                const int net_rc = check_routine_network_boundary(ctx, net_guard, fv, res, false);
+                if (net_rc < 0) return false;
+                if (net_rc > 0) {
+                    stall_count = 0;
+                    stalled_scroll_sig = {};
+                    continue;
+                }
                 scroll_stalled = true;
             }
         } else {
@@ -1782,6 +1881,7 @@ void claim_encyclopedia_category_page(TaskContext& ctx, ClaimTaskResult& res, do
             ctx.clock->sleep_s(0.50);
         }
     }
+    return true;
 }
 
 // 自动传送至星空街市（地图追踪 → 艾莎莎尼 → 对话选择去星空街市 → 等待传送落地，对齐上游 claim_tasks.py / beacon_nav.py）。
@@ -1929,10 +2029,11 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
         !in_main && !in_value &&
         detail::find_ocr_roi(ctx, init_fv, sub_header_roi, {"生物", "植物", "杂物", "家具", "服饰", "菜肴"}).has_value();
 
+    NetworkReconnectGuard net_guard{};
     if (in_value) {
-        claim_encyclopedia_value_page(ctx, res, s, max_rounds);
+        if (!claim_encyclopedia_value_page(ctx, res, net_guard, s, max_rounds)) return res;
     } else if (in_category) {
-        claim_encyclopedia_category_page(ctx, res, s, max_rounds);
+        if (!claim_encyclopedia_category_page(ctx, res, net_guard, s, max_rounds)) return res;
     } else if (!in_main) {
         if (detail::open_phone_menu(ctx)) {
             auto pc = ctx.frames->capture();
@@ -1952,13 +2053,21 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
         auto fc = ctx.frames->capture();
         if (!fc.ok()) break;
         const ImageView fv = fc.value.view();
+        if (const auto nr = net_guard.check_throttled(ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true);
+            !nr.ok_to_continue()) {
+            res.ok = false;
+            res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+            return res;
+        } else if (nr.recovered()) {
+            continue;
+        }
         if (!is_encyclopedia_main_desk_frame(ctx, fv)) {
             if (is_encyclopedia_value_header_frame(ctx, fv)) {
-                claim_encyclopedia_value_page(ctx, res, s, max_rounds);
+                if (!claim_encyclopedia_value_page(ctx, res, net_guard, s, max_rounds)) return res;
                 continue;
             }
             if (detail::find_ocr_roi(ctx, fv, sub_header_roi, {"生物", "植物", "杂物", "家具", "服饰", "菜肴"}).has_value()) {
-                claim_encyclopedia_category_page(ctx, res, s, max_rounds);
+                if (!claim_encyclopedia_category_page(ctx, res, net_guard, s, max_rounds)) return res;
                 continue;
             }
             break;
@@ -1982,9 +2091,9 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
         ++res.tabs_visited;
         ctx.clock->sleep_s(0.65);
         if (tgt->name == "当前收藏值") {
-            claim_encyclopedia_value_page(ctx, res, s, max_rounds);
+            if (!claim_encyclopedia_value_page(ctx, res, net_guard, s, max_rounds)) return res;
         } else {
-            claim_encyclopedia_category_page(ctx, res, s, max_rounds);
+            if (!claim_encyclopedia_category_page(ctx, res, net_guard, s, max_rounds)) return res;
         }
     }
 
@@ -2014,10 +2123,11 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
     const Rect cards_roi = detail::map_720(*ctx.mapper, 160, 320, 960, 330);
     const Rect cap_roi = detail::map_720(*ctx.mapper, 750, 15, 340, 65);
 
+    NetworkReconnectGuard net_guard{};
     auto cap = ctx.frames->capture();
     if (!cap.ok()) { res.ok = false; return res; }
     bool in_guide = detail::find_ocr_roi(ctx, cap.value.view(), header_roi, {"街市导览", "每日交游"}).has_value();
-    if (!in_guide) {
+    for (int enter_try = 0; enter_try < 2 && !in_guide; ++enter_try) {
         // 若上一任务残留手机菜单，先关闭回到 3D 主世界再检测「街市导览」。
         if (detail::is_phone_menu_open(ctx, cap.value.view())) {
             (void)detail::close_phone_menu(ctx);
@@ -2026,6 +2136,14 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
         }
         auto btn = detail::find_ocr_roi(ctx, cap.value.view(), hud_roi, {"街市导览"});
         if (!btn.has_value()) {
+            const int net_rc = check_routine_network_boundary(ctx, net_guard, cap.value.view(), res, false);
+            if (net_rc < 0) return res;
+            if (net_rc > 0 && enter_try == 0) {
+                cap = ctx.frames->capture();
+                if (!cap.ok()) { res.ok = false; return res; }
+                in_guide = detail::find_ocr_roi(ctx, cap.value.view(), header_roi, {"街市导览", "每日交游"}).has_value();
+                continue;
+            }
             if (travel_to_bazaar(ctx)) {
                 cap = ctx.frames->capture();
                 if (cap.ok()) {
@@ -2038,6 +2156,16 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
         }
         if (!in_guide) {
             if (!btn.has_value()) {
+                if (cap.ok() && !cap.value.empty()) {
+                    const int net_rc = check_routine_network_boundary(ctx, net_guard, cap.value.view(), res, false);
+                    if (net_rc < 0) return res;
+                    if (net_rc > 0 && enter_try == 0) {
+                        cap = ctx.frames->capture();
+                        if (!cap.ok()) { res.ok = false; return res; }
+                        in_guide = detail::find_ocr_roi(ctx, cap.value.view(), header_roi, {"街市导览", "每日交游"}).has_value();
+                        continue;
+                    }
+                }
                 res.ok = false;
                 res.message = ctx.should_stop()
                                   ? "已手动停止"
@@ -2045,15 +2173,30 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
                 return res;
             }
             detail::click_hit_or(ctx, btn, btn->box.center());
+            Image last_poll_frame;
             for (int poll = 0; poll < 6 && !ctx.should_stop(); ++poll) {
                 ctx.clock->sleep_s(0.40);
                 auto gc = ctx.frames->capture();
-                if (gc.ok() && detail::find_ocr_roi(ctx, gc.value.view(), header_roi, {"街市导览", "每日交游"}).has_value()) {
-                    in_guide = true;
-                    break;
+                if (gc.ok() && !gc.value.empty()) {
+                    if (detail::find_ocr_roi(ctx, gc.value.view(), header_roi, {"街市导览", "每日交游"}).has_value()) {
+                        in_guide = true;
+                        break;
+                    }
+                    last_poll_frame = std::move(gc.value);
                 }
             }
             if (!in_guide) {
+                if (!last_poll_frame.empty()) {
+                    const int net_rc =
+                        check_routine_network_boundary(ctx, net_guard, last_poll_frame.view(), res, false);
+                    if (net_rc < 0) return res;
+                    if (net_rc > 0 && enter_try == 0) {
+                        cap = ctx.frames->capture();
+                        if (!cap.ok()) { res.ok = false; return res; }
+                        in_guide = detail::find_ocr_roi(ctx, cap.value.view(), header_roi, {"街市导览", "每日交游"}).has_value();
+                        continue;
+                    }
+                }
                 res.ok = false;
                 res.message = ctx.should_stop() ? "已手动停止" : "点击「街市导览」后未能打开街市导览界面";
                 return res;

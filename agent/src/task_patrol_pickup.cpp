@@ -15,6 +15,7 @@
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/nav/resident_catalog.hpp"
+#include "petit/network_recovery.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
@@ -378,6 +379,7 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
     double last_call_check_t = -1e9;
     double last_dlg_check_t = -1e9;
     double last_pitch_t = ctx.clock->now_s();
+    NetworkReconnectGuard net_guard{};
     detail::emit_info(ctx, "开始海岸巡海赶海：模式=" + std::string(one_way ? "单程" : "往返") +
                                "，计划轮次=" + (target_cycles > 0 ? std::to_string(target_cycles) : std::string("持续")) +
                                "，每轮 " + std::to_string(static_cast<int>(std::lround(cfg.patrol_minutes))) +
@@ -531,6 +533,21 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             }
             if (detail::dismiss_incoming_call_if_present(ctx, fv, last_call_check_t, 1.5) && !stick.is_multitouch()) {
                 stick.release_move();
+            }
+            if (const auto nr = net_guard.check_throttled(ctx, fv, &stick, 2.0, /*require_visual_hint=*/true);
+                !nr.ok_to_continue()) {
+                res.ok = false;
+                res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+                cycle_interrupted = true;
+                break;
+            } else if (nr.recovered()) {
+                (void)lock_top_down_pitch(ctx, stick);
+                last_pitch_t = ctx.clock->now_s();
+                prev_frame = {};
+                stall_ticks = 0;
+                lost_streak = 0;
+                if (nav.active()) reset_nav_track();
+                continue;
             }
             if ((now - last_dlg_check_t) >= 3.0) {
                 last_dlg_check_t = now;
@@ -959,6 +976,24 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 }
             } else {
                 ++lost_streak;
+                if (lost_streak == 4) {
+                    const auto nr = net_guard.check_and_recover(ctx, fv, &stick, /*require_visual_hint=*/false);
+                    if (!nr.ok_to_continue()) {
+                        res.ok = false;
+                        res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+                        cycle_interrupted = true;
+                        break;
+                    }
+                    if (nr.recovered()) {
+                        (void)lock_top_down_pitch(ctx, stick);
+                        last_pitch_t = ctx.clock->now_s();
+                        lost_streak = 0;
+                        stall_ticks = 0;
+                        prev_frame = {};
+                        if (nav.active()) reset_nav_track();
+                        continue;
+                    }
+                }
                 if (nav.active() && !did_nav_recovery && lost_streak >= 4 && now >= nav_recovery_cooldown_until) {
                     did_nav_recovery = true;
                     flush_pending_yaw();
@@ -1006,6 +1041,22 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             if (!prev_frame.empty() && (now - last_motion_t) >= 0.40) {
                 if (coastal_scene_motion(prev_frame.view(), fv, side) < 1.8) {
                     if (++stall_ticks >= 5) {
+                        const auto nr = net_guard.check_and_recover(ctx, fv, &stick, /*require_visual_hint=*/false);
+                        if (!nr.ok_to_continue()) {
+                            res.ok = false;
+                            res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+                            cycle_interrupted = true;
+                            break;
+                        }
+                        if (nr.recovered()) {
+                            (void)lock_top_down_pitch(ctx, stick);
+                            last_pitch_t = ctx.clock->now_s();
+                            stall_ticks = 0;
+                            lost_streak = 0;
+                            prev_frame = {};
+                            if (nav.active()) reset_nav_track();
+                            continue;
+                        }
                         const auto rec = recover_from_accidental_dialogue(
                             ctx, &stick, 12.0, /*relock_pitch_after=*/true, &fv);
                         if (rec.was_blocked) {
@@ -1462,6 +1513,7 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
     double nav_move_mag = 0.0;
     double nav_pending_cam_dx = 0.0;
     double last_vo_stall_reprobe_t = -1e9;
+    NetworkReconnectGuard net_guard{};
 
     auto flush_pending_yaw = [&]() {
         if (has_nav && nav_pending_cam_dx != 0.0) {
@@ -1531,6 +1583,17 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
         if (!cap.ok()) { res.ok = false; res.message = cap.error; break; }
         const ImageView fv = cap.value.view();
         const double now = ctx.clock->now_s();
+        if (const auto nr = net_guard.check_throttled(ctx, fv, &stick, 2.0, /*require_visual_hint=*/true);
+            !nr.ok_to_continue()) {
+            res.ok = false;
+            res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+            break;
+        } else if (nr.recovered()) {
+            prev_frame = {};
+            stall_ticks = 0;
+            reset_nav_track();
+            continue;
+        }
         bool nav_did_discrete_step = false;
         bool commanded_walk = false;
         double walk_angle = -VirtualJoystick::kPi * 0.5;

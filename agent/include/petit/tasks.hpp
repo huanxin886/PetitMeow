@@ -263,6 +263,7 @@ enum class FishingStopReason {
     Stopped,
     LoopLimitReached,
     CaptureFailed,
+    NetworkFatal,
 };
 
 enum class ReelOutcome {
@@ -331,6 +332,7 @@ struct FixedFishingResult {
     std::map<std::string, int> harvest_counts;
     std::string summary;
     std::string message;
+    std::string error_code;
 };
 
 ReelResult run_reel_loop(TaskContext& ctx,

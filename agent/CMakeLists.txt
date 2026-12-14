@@ -101,6 +101,7 @@ add_library(petit_core STATIC
     src/task_patrol_pickup.cpp
     src/task_assist.cpp
     src/task_recovery.cpp
+    src/network_recovery.cpp
     src/runtime_shot.cpp
     src/nav/homography_stitch.cpp
     src/nav/spherical_stitch.cpp
@@ -243,6 +244,7 @@ if (PETIT_BUILD_TESTS)
         tests/test_beach_detector.cpp
         tests/test_route_metrics.cpp
         tests/test_user_log.cpp
+        tests/test_network_recovery.cpp
     )
     target_link_libraries(petit_agent_tests PRIVATE petit_core)
     target_include_directories(petit_agent_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
