@@ -193,8 +193,18 @@ class IslandMapRepositoryAndFilterTest {
         val tmpFile = File(repo.islandDirOrNull("home_c0ffee"), "user_overrides.json.tmp")
         assertFalse("Temp file must not remain after atomic replace", tmpFile.exists())
 
-        // 即使传入较低的 revision（如并发旧快照），磁盘 revision 仍严格单调递增
-        val saved2 = repo.saveOverrides("home_c0ffee", saved1.copy(revision = 0L))
+        // U05 乐观锁：传入落后于磁盘基线的旧快照必须抛 OverrideRevisionConflictException，绝不以递增修订号掩盖回退
+        try {
+            repo.saveOverrides("home_c0ffee", saved1.copy(revision = 0L, excludedIds = emptyList()))
+            fail("Expected OverrideRevisionConflictException for stale revision")
+        } catch (conflict: OverrideRevisionConflictException) {
+            assertEquals(0L, conflict.expectedRevision)
+            assertEquals(1L, conflict.actualRevision)
+            assertEquals(listOf("tree_014"), conflict.latestOverrides.excludedIds)
+        }
+
+        // 基于最新磁盘 revision 提交则正常单调递增至 2
+        val saved2 = repo.saveOverrides("home_c0ffee", saved1)
         assertEquals(2L, saved2.revision)
 
         val reloaded = repo.loadOverrides("home_c0ffee")

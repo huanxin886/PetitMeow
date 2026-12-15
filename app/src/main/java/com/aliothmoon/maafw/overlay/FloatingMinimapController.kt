@@ -96,6 +96,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
 /** 浮窗小地图尺寸档位。 */
@@ -159,6 +160,7 @@ class FloatingMinimapController(
     private val viewModelOwner = OverlayViewModelOwner()
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val saveMutex = Mutex()
+    private val pendingSaves = AtomicInteger(0)
 
     private val _isShowing = MutableStateFlow(false)
     val isShowing: StateFlow<Boolean> = _isShowing.asStateFlow()
@@ -613,7 +615,9 @@ class FloatingMinimapController(
         val diskOverrides = poll.diskOverrides
         _state.update { cur ->
             if (cur.islandId != id) return@update cur
-            val overrideUpdated = diskOverrides.revision > cur.overrides.revision && !saveMutex.isLocked
+            val overrideUpdated = diskOverrides.revision > cur.overrides.revision &&
+                !saveMutex.isLocked &&
+                pendingSaves.get() == 0
             val nextOverrides = if (overrideUpdated) diskOverrides else cur.overrides
             val nextMerged = if (overrideUpdated) {
                 IslandTargetFilter.mergeObjects(cur.rawObjects, nextOverrides)
@@ -762,24 +766,73 @@ class FloatingMinimapController(
     }
 
     private fun mutateOverrides(transform: (UserMapOverrides) -> UserMapOverrides) {
-        val id = _state.value.islandId ?: return
-        val next = transform(_state.value.overrides)
+        val currentState = _state.value
+        val id = currentState.islandId ?: return
+        val expectedBaseRev = currentState.overrides.revision
+        val next = transform(currentState.overrides)
+        if (next == currentState.overrides) return
         _state.update { cur ->
+            if (cur.islandId != id) return@update cur
             val merged = IslandTargetFilter.mergeObjects(cur.rawObjects, next)
             val evaluated = IslandTargetFilter.evaluate(cur.rawObjects, next, completedIds = cur.completedIds)
             cur.copy(overrides = next, mergedObjects = merged, evaluated = evaluated)
         }
+        pendingSaves.incrementAndGet()
         scope.launch {
-            saveMutex.withLock {
-                runCatching {
-                    withContext(Dispatchers.IO) { repository.saveOverrides(id, next) }
-                }.onSuccess { saved ->
-                    _state.update { cur ->
-                        if (cur.islandId == id) cur.copy(overrides = cur.overrides.copy(revision = saved.revision)) else cur
+            try {
+                saveMutex.withLock {
+                    val result = runCatching {
+                        withContext(Dispatchers.IO) {
+                            repository.updateOverridesOptimistically(
+                                islandId = id,
+                                expectedRevision = expectedBaseRev,
+                                optimisticSnapshot = next,
+                                transform = transform,
+                            )
+                        }
                     }
-                }.onFailure { err ->
-                    Timber.w(err, "Failed to save quick floating minimap overrides")
+                    val remainingPending = pendingSaves.get() - 1
+                    result.onSuccess { saved ->
+                        _state.update { cur ->
+                            if (cur.islandId != id) return@update cur
+                            val effective = if (remainingPending == 0) {
+                                saved
+                            } else {
+                                cur.overrides.copy(revision = saved.revision)
+                            }
+                            val merged = if (remainingPending == 0) {
+                                IslandTargetFilter.mergeObjects(cur.rawObjects, effective)
+                            } else {
+                                cur.mergedObjects
+                            }
+                            val evaluated = if (remainingPending == 0) {
+                                IslandTargetFilter.evaluate(cur.rawObjects, effective, completedIds = cur.completedIds)
+                            } else {
+                                cur.evaluated
+                            }
+                            cur.copy(overrides = effective, mergedObjects = merged, evaluated = evaluated)
+                        }
+                    }.onFailure { err ->
+                        Timber.w(err, "Failed to save quick floating minimap overrides")
+                        val authoritative = withContext(Dispatchers.IO) {
+                            runCatching { repository.loadOverrides(id) }.getOrNull()
+                        }
+                        if (authoritative != null && remainingPending == 0) {
+                            _state.update { cur ->
+                                if (cur.islandId != id) return@update cur
+                                val merged = IslandTargetFilter.mergeObjects(cur.rawObjects, authoritative)
+                                val evaluated = IslandTargetFilter.evaluate(
+                                    cur.rawObjects,
+                                    authoritative,
+                                    completedIds = cur.completedIds,
+                                )
+                                cur.copy(overrides = authoritative, mergedObjects = merged, evaluated = evaluated)
+                            }
+                        }
+                    }
                 }
+            } finally {
+                pendingSaves.decrementAndGet()
             }
         }
     }

@@ -42,6 +42,16 @@ data class ImportedIslandResult(
     val importedFiles: List<String>,
 )
 
+/** 覆写并发保存时的基线版本冲突异常（乐观锁保护），附带磁盘最新快照供调用方重放合并或提示冲突。 */
+class OverrideRevisionConflictException(
+    val islandId: String,
+    val expectedRevision: Long,
+    val actualRevision: Long,
+    val latestOverrides: UserMapOverrides,
+) : IOException(
+    "Overrides revision conflict for island '$islandId': expected $expectedRevision, actual $actualRevision",
+)
+
 /**
  * 岛屿全景缓存轻量校验戳（仅读取 `pano_meta.json` 与 `pano_rect.png` 文件元信息，不解码像素）。
  */
@@ -396,11 +406,16 @@ class IslandMapRepository(
 
     /**
      * 原子写入 `<piRoot>/cache/islands/<island_id>/user_overrides.json`。
-     * 自动将 `revision` 单调递增为 `max(diskRevision, overrides.revision) + 1`，
-     * 先写入同目录 `user_overrides.json.tmp` 并 `fsync`，再原子替换目标文件。
+     * 默认以 `expectedRevision = overrides.revision` 做基线乐观锁校验：若磁盘版本与基线不符，
+     * 抛 [OverrideRevisionConflictException] 拒绝以旧快照静默覆写较新版本；校验通过后将 `revision`
+     * 单调递增为 `diskRevision + 1`，先写入同目录 `user_overrides.json.tmp` 并 `fsync`，再原子替换目标文件。
      */
     @Throws(IOException::class)
-    fun saveOverrides(islandId: String, overrides: UserMapOverrides): UserMapOverrides {
+    fun saveOverrides(
+        islandId: String,
+        overrides: UserMapOverrides,
+        expectedRevision: Long? = overrides.revision.coerceAtLeast(0L),
+    ): UserMapOverrides {
         require(isSafeIslandId(islandId)) { "Unsafe island_id rejected: $islandId" }
         val root = islandsRootOrNull()
             ?: throw IOException("PI root directory is not initialized")
@@ -410,12 +425,21 @@ class IslandMapRepository(
                 throw IOException("Failed to create island cache directory: ${dir.name}")
             }
             val target = File(dir, FILE_USER_OVERRIDES)
-            val diskRevision = if (target.isFile) {
-                readOverridesFile(target, fallbackId = islandId).revision
+            val currentDisk = if (target.isFile) {
+                readOverridesFile(target, fallbackId = islandId)
             } else {
-                0L
+                UserMapOverrides(islandId = islandId, revision = 0L)
             }
-            val nextRevision = max(diskRevision, overrides.revision.coerceAtLeast(0L)) + 1L
+            val diskRevision = currentDisk.revision.coerceAtLeast(0L)
+            if (expectedRevision != null && diskRevision != expectedRevision) {
+                throw OverrideRevisionConflictException(
+                    islandId = islandId,
+                    expectedRevision = expectedRevision,
+                    actualRevision = diskRevision,
+                    latestOverrides = currentDisk,
+                )
+            }
+            val nextRevision = diskRevision + 1L
             val sanitized = overrides.copy(
                 schemaVersion = MapFilterConstants.SCHEMA_VERSION,
                 revision = nextRevision,
@@ -439,6 +463,34 @@ class IslandMapRepository(
             atomicWriteBytes(target, payload)
             return sanitized
         }
+    }
+
+    /**
+     * 基于 [expectedRevision] 乐观锁原子提交增量变更：若磁盘版本与期望一致则直接写入；
+     * 若并发编辑导致版本推进，则基于最新磁盘快照重放 [transform] 并重试（最多 [maxRetries] 次），
+     * 合并编辑器与 250ms 浮窗轮询间的非冲突修改。
+     */
+    @Throws(IOException::class)
+    fun updateOverridesOptimistically(
+        islandId: String,
+        expectedRevision: Long,
+        optimisticSnapshot: UserMapOverrides,
+        maxRetries: Int = 3,
+        transform: (UserMapOverrides) -> UserMapOverrides,
+    ): UserMapOverrides {
+        var attemptBaseRev = expectedRevision.coerceAtLeast(0L)
+        var candidate = optimisticSnapshot
+        var lastConflict: OverrideRevisionConflictException? = null
+        repeat(maxRetries.coerceAtLeast(1)) {
+            try {
+                return saveOverrides(islandId, candidate, expectedRevision = attemptBaseRev)
+            } catch (conflict: OverrideRevisionConflictException) {
+                lastConflict = conflict
+                attemptBaseRev = conflict.actualRevision
+                candidate = transform(conflict.latestOverrides)
+            }
+        }
+        throw lastConflict ?: IOException("Failed to persist overrides for island $islandId")
     }
 
     /** 离线导出单个岛屿缓存为 `.zip`（仅打包 [ALLOWED_ISLAND_FILES] 白名单文件）。 */

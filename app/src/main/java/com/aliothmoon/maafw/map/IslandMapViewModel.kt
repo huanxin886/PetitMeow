@@ -23,6 +23,7 @@ import timber.log.Timber
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 /** 地图编辑器交互模式。 */
 enum class MapEditMode {
@@ -114,6 +115,7 @@ class IslandMapViewModel(
 
     private val undoStack = ArrayDeque<UserMapOverrides>(MAX_UNDO_SNAPSHOTS)
     private val saveMutex = Mutex()
+    private val pendingSaves = AtomicInteger(0)
     private val panoCacheTracker = PanoCacheTracker(maxSidePx = IslandMapRepository.MAX_PANO_SIDE_PX)
     private var loadJob: Job? = null
     private var pollJob: Job? = null
@@ -368,7 +370,8 @@ class IslandMapViewModel(
             val liveChanged = live != cur.minimapState
             val progressChanged = progress != cur.dailyProgress
             val externalOverrideChanged = diskOverrides.revision > cur.lastSavedRevision &&
-                !saveMutex.isLocked
+                !saveMutex.isLocked &&
+                pendingSaves.get() == 0
             if (!liveChanged && !progressChanged && !externalOverrideChanged) {
                 return@update cur
             }
@@ -645,8 +648,8 @@ class IslandMapViewModel(
         h: Float,
         defaultLabel: String,
     ) {
-        val raw = MapZone(
-            id = nextZoneId("inc", _uiState.value.overrides.includeZones),
+        val probe = MapZone(
+            id = "inc_001",
             label = defaultLabel,
             x = round2(x),
             y = round2(y),
@@ -654,8 +657,15 @@ class IslandMapViewModel(
             h = round2(h),
             tasks = listOf(_uiState.value.activeTaskTag),
         ).normalized()
-        if (raw.w < MIN_ZONE_SIZE_TILES && raw.h < MIN_ZONE_SIZE_TILES) return
-        mutateOverrides { cur -> cur.copy(includeZones = cur.includeZones + raw) }
+        if (probe.w < MIN_ZONE_SIZE_TILES && probe.h < MIN_ZONE_SIZE_TILES) return
+        val taskTag = _uiState.value.activeTaskTag
+        mutateOverrides { cur ->
+            val raw = probe.copy(
+                id = nextZoneId("inc", cur.includeZones),
+                tasks = listOf(taskTag),
+            )
+            cur.copy(includeZones = cur.includeZones + raw)
+        }
     }
 
     fun addExcludeZone(
@@ -665,8 +675,8 @@ class IslandMapViewModel(
         h: Float,
         defaultLabel: String,
     ) {
-        val raw = MapZone(
-            id = nextZoneId("exc", _uiState.value.overrides.excludeZones),
+        val probe = MapZone(
+            id = "exc_001",
             label = defaultLabel,
             x = round2(x),
             y = round2(y),
@@ -674,8 +684,15 @@ class IslandMapViewModel(
             h = round2(h),
             tasks = listOf(_uiState.value.activeTaskTag),
         ).normalized()
-        if (raw.w < MIN_ZONE_SIZE_TILES && raw.h < MIN_ZONE_SIZE_TILES) return
-        mutateOverrides { cur -> cur.copy(excludeZones = cur.excludeZones + raw) }
+        if (probe.w < MIN_ZONE_SIZE_TILES && probe.h < MIN_ZONE_SIZE_TILES) return
+        val taskTag = _uiState.value.activeTaskTag
+        mutateOverrides { cur ->
+            val raw = probe.copy(
+                id = nextZoneId("exc", cur.excludeZones),
+                tasks = listOf(taskTag),
+            )
+            cur.copy(excludeZones = cur.excludeZones + raw)
+        }
     }
 
     fun renameZone(isInclude: Boolean, zoneId: String, newLabel: String) {
@@ -807,7 +824,9 @@ class IslandMapViewModel(
         applyAndPersistOverrides(
             islandId = islandId,
             expectedGeneration = state.publishedGeneration,
-            next = previous.copy(revision = state.overrides.revision),
+            expectedBaseRevision = state.lastSavedRevision,
+            next = previous.copy(revision = state.lastSavedRevision),
+            rebaseTransform = null,
             customSuccessResId = R.string.map_msg_undone,
         )
     }
@@ -866,13 +885,22 @@ class IslandMapViewModel(
             undoStack.removeFirst()
         }
         undoStack.addLast(before)
-        applyAndPersistOverrides(islandId, state.publishedGeneration, after, successResId)
+        applyAndPersistOverrides(
+            islandId = islandId,
+            expectedGeneration = state.publishedGeneration,
+            expectedBaseRevision = state.lastSavedRevision,
+            next = after,
+            rebaseTransform = transform,
+            customSuccessResId = successResId,
+        )
     }
 
     private fun applyAndPersistOverrides(
         islandId: String,
         expectedGeneration: Long,
+        expectedBaseRevision: Long,
         next: UserMapOverrides,
+        rebaseTransform: ((UserMapOverrides) -> UserMapOverrides)?,
         @StringRes customSuccessResId: Int? = null,
     ) {
         _uiState.update { cur ->
@@ -893,44 +921,118 @@ class IslandMapViewModel(
                 undoDepth = undoStack.size,
             )
         }
+        pendingSaves.incrementAndGet()
         viewModelScope.launch {
-            saveMutex.withLock {
-                val savedResult = withContext(ioDispatcher) {
-                    runCatching { repository.saveOverrides(islandId, next) }
-                }
-                savedResult.onSuccess { saved ->
-                    _uiState.update { cur ->
-                        if (cur.selectedIslandId != islandId || cur.publishedGeneration != expectedGeneration) {
-                            return@update cur
-                        }
-                        val updatedList = cur.islands.map { summary ->
-                            if (summary.islandId == islandId) {
-                                summary.copy(
-                                    overrideRevision = saved.revision,
-                                    includeZoneCount = saved.includeZones.size,
-                                    excludeZoneCount = saved.excludeZones.size,
-                                    objectCount = cur.mergedObjects.size,
-                                    treeCount = cur.evaluated.totalTrees,
+            try {
+                saveMutex.withLock {
+                    val savedResult = withContext(ioDispatcher) {
+                        runCatching {
+                            if (rebaseTransform != null) {
+                                repository.updateOverridesOptimistically(
+                                    islandId = islandId,
+                                    expectedRevision = expectedBaseRevision,
+                                    optimisticSnapshot = next,
+                                    transform = rebaseTransform,
                                 )
                             } else {
-                                summary
+                                // undo 属于整份快照回退，严禁覆盖外部（如浮窗）新提交的版本；冲突时显式回读
+                                repository.saveOverrides(
+                                    islandId = islandId,
+                                    overrides = next,
+                                    expectedRevision = expectedBaseRevision,
+                                )
                             }
                         }
-                        cur.copy(
-                            islands = updatedList,
-                            overrides = cur.overrides.copy(revision = saved.revision),
-                            lastSavedRevision = saved.revision,
-                        )
                     }
-                    if (customSuccessResId != null) {
-                        postMessage(customSuccessResId)
-                    } else {
-                        postMessage(R.string.map_msg_saved_rev, listOf(saved.revision))
+                    val remainingPending = pendingSaves.get() - 1
+                    savedResult.onSuccess { saved ->
+                        _uiState.update { cur ->
+                            if (cur.selectedIslandId != islandId || cur.publishedGeneration != expectedGeneration) {
+                                return@update cur
+                            }
+                            // 若无更晚的本地乐观队列，直接同步权威 saved（包含重放合并后的浮窗修改）
+                            val effectiveOverrides = if (remainingPending == 0) {
+                                saved
+                            } else {
+                                cur.overrides.copy(revision = saved.revision)
+                            }
+                            val merged = if (remainingPending == 0) {
+                                IslandTargetFilter.mergeObjects(cur.rawObjects, effectiveOverrides)
+                            } else {
+                                cur.mergedObjects
+                            }
+                            val evaluated = if (remainingPending == 0) {
+                                IslandTargetFilter.evaluate(
+                                    objects = cur.rawObjects,
+                                    overrides = effectiveOverrides,
+                                    taskTag = cur.activeTaskTag,
+                                    completedIds = cur.dailyProgress.completedIds,
+                                )
+                            } else {
+                                cur.evaluated
+                            }
+                            val updatedList = cur.islands.map { summary ->
+                                if (summary.islandId == islandId) {
+                                    summary.copy(
+                                        overrideRevision = saved.revision,
+                                        includeZoneCount = saved.includeZones.size,
+                                        excludeZoneCount = saved.excludeZones.size,
+                                        objectCount = merged.size,
+                                        treeCount = evaluated.totalTrees,
+                                    )
+                                } else {
+                                    summary
+                                }
+                            }
+                            cur.copy(
+                                islands = updatedList,
+                                overrides = effectiveOverrides,
+                                mergedObjects = merged,
+                                evaluated = evaluated,
+                                lastSavedRevision = saved.revision,
+                            )
+                        }
+                        if (customSuccessResId != null) {
+                            postMessage(customSuccessResId)
+                        } else {
+                            postMessage(R.string.map_msg_saved_rev, listOf(saved.revision))
+                        }
+                    }.onFailure { err ->
+                        Timber.e(err, "Failed to persist overrides for island %s", islandId)
+                        // 落盘失败或整快照版本冲突时回读磁盘权威快照，绝不把未落盘修改伪装成已保存
+                        val authoritative = (err as? OverrideRevisionConflictException)?.latestOverrides
+                            ?: withContext(ioDispatcher) {
+                                runCatching { repository.loadOverrides(islandId) }.getOrNull()
+                            }
+                        if (authoritative != null && remainingPending == 0) {
+                            if (rebaseTransform != null && undoStack.isNotEmpty()) {
+                                undoStack.removeLastOrNull()
+                            }
+                            _uiState.update { cur ->
+                                if (cur.selectedIslandId != islandId || cur.publishedGeneration != expectedGeneration) {
+                                    return@update cur
+                                }
+                                val merged = IslandTargetFilter.mergeObjects(cur.rawObjects, authoritative)
+                                val evaluated = IslandTargetFilter.evaluate(
+                                    objects = cur.rawObjects,
+                                    overrides = authoritative,
+                                    taskTag = cur.activeTaskTag,
+                                    completedIds = cur.dailyProgress.completedIds,
+                                )
+                                cur.copy(
+                                    overrides = authoritative,
+                                    mergedObjects = merged,
+                                    evaluated = evaluated,
+                                    undoDepth = undoStack.size,
+                                    lastSavedRevision = authoritative.revision,
+                                )
+                            }
+                        }
+                        postMessage(R.string.map_msg_save_failed, isError = true)
                     }
-                }.onFailure { err ->
-                    Timber.e(err, "Failed to persist overrides for island %s", islandId)
-                    postMessage(R.string.map_msg_save_failed, isError = true)
                 }
+            } finally {
+                pendingSaves.decrementAndGet()
             }
         }
     }
