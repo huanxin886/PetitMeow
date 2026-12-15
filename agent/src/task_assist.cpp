@@ -33,12 +33,17 @@ std::string sanitize_tag(std::string_view tag) {
     return out.empty() ? std::string("manual") : out;
 }
 
-bool run_single_rhythm_session(TaskContext& ctx,
-                               double replay_bias_s,
-                               int& bars_replayed,
-                               int& notes_played,
-                               bool* out_capture_failed = nullptr) {
-    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || !ctx.vision) return false;
+} // namespace
+
+namespace detail {
+
+RhythmSessionEnd run_single_rhythm_session(TaskContext& ctx,
+                                           double replay_bias_s,
+                                           int& bars_replayed,
+                                           int& notes_played) {
+    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || !ctx.vision) {
+        return RhythmSessionEnd::NotEntered;
+    }
     auto& rd = ctx.vision->rhythm;
     RhythmBanner phase = RhythmBanner::None;
     double phase_t = ctx.clock->now_s();
@@ -71,11 +76,18 @@ bool run_single_rhythm_session(TaskContext& ctx,
                 while (ctx.clock->now_s() < fire_t && !ctx.should_stop()) {
                     ctx.clock->sleep_s(0.001);
                 }
+                // 等待循环退出后立即复查停止信号，防止停止后仍多打一拍或虚增计数。
+                if (ctx.should_stop()) {
+                    return RhythmSessionEnd::Stopped;
+                }
                 const Point pt = key_point(nt.key);
-                (void)ctx.touch->down(0, pt.x, pt.y);
-                ctx.clock->sleep_s(RhythmDetector::kKeyHoldS);
-                (void)ctx.touch->up(0);
-                ++notes_played;
+                if (ctx.touch->down(0, pt.x, pt.y)) {
+                    ctx.clock->sleep_s(RhythmDetector::kKeyHoldS);
+                    const bool up_ok = ctx.touch->up(0);
+                    if (up_ok) {
+                        ++notes_played;
+                    }
+                }
                 ++next_note_idx;
                 continue;
             }
@@ -83,8 +95,10 @@ bool run_single_rhythm_session(TaskContext& ctx,
 
         auto cap = ctx.frames->capture();
         if (!cap.ok()) {
-            if (out_capture_failed) *out_capture_failed = true;
-            return false;
+            return RhythmSessionEnd::CaptureFailed;
+        }
+        if (ctx.should_stop()) {
+            return RhythmSessionEnd::Stopped;
         }
         const ImageView fv = cap.value.view();
         const double t = ctx.clock->now_s();
@@ -113,8 +127,10 @@ bool run_single_rhythm_session(TaskContext& ctx,
                 phase = b;
                 phase_t = t;
             }
-        } else if (!entered || (t - last_banner_t) >= RhythmDetector::kNoBannerExitS) {
-            break;
+        } else if (!entered) {
+            return RhythmSessionEnd::NotEntered;
+        } else if ((t - last_banner_t) >= RhythmDetector::kNoBannerExitS) {
+            return ctx.should_stop() ? RhythmSessionEnd::Stopped : RhythmSessionEnd::Completed;
         }
 
         if (phase == RhythmBanner::Listen && rd.has_host_templates()) {
@@ -131,8 +147,12 @@ bool run_single_rhythm_session(TaskContext& ctx,
 
         ctx.clock->sleep_s(0.015);
     }
-    return entered;
+    return RhythmSessionEnd::Stopped;
 }
+
+} // namespace detail
+
+namespace {
 
 // #375 拾取触发模式执行器（tap 点按 / hold 长按采集花卉 / step_forward 向前一步砍树拾取）。
 bool execute_pickup_trigger(TaskContext& ctx, const Point& tap_pt, PickupTriggerMode mode) {
@@ -317,8 +337,16 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
         if (cfg.enable_rhythm && ctx.vision && (now - last_rhythm_t) >= 2.0) {
             if (ctx.vision->rhythm.detect_banner_confirmed(fv, *ctx.mapper) != RhythmBanner::None) {
                 int bars = 0, notes = 0;
-                if (run_single_rhythm_session(ctx, RhythmDetector::kDefaultReplayBiasS, bars, notes)) {
+                const auto rhythm_end =
+                    detail::run_single_rhythm_session(ctx, RhythmDetector::kDefaultReplayBiasS, bars, notes);
+                if (rhythm_end == detail::RhythmSessionEnd::Completed) {
                     ++res.rhythm_songs;
+                } else if (rhythm_end == detail::RhythmSessionEnd::CaptureFailed) {
+                    res.ok = false;
+                    res.message = "节拍演奏截屏失败";
+                    break;
+                } else if (rhythm_end == detail::RhythmSessionEnd::Stopped) {
+                    break;
                 }
                 last_rhythm_t = ctx.clock->now_s();
                 continue;
@@ -1158,16 +1186,21 @@ AutoRhythmResult run_auto_rhythm(TaskContext& ctx, const AutoRhythmConfig& cfg) 
         if (cfg.max_songs > 0 && res.songs_completed >= cfg.max_songs) break;
         if (cfg.max_wait_s > 0.0 && (ctx.clock->now_s() - started) >= cfg.max_wait_s) break;
 
-        bool cap_failed = false;
-        if (run_single_rhythm_session(ctx, bias_s, res.bars_replayed, res.notes_played, &cap_failed)) {
+        const auto rhythm_end = detail::run_single_rhythm_session(
+            ctx, bias_s, res.bars_replayed, res.notes_played);
+        if (rhythm_end == detail::RhythmSessionEnd::Completed) {
             ++res.songs_completed;
             detail::emit_ok(ctx, "完成第 " + std::to_string(res.songs_completed) + " 曲（累计小节 " +
                                      std::to_string(res.bars_replayed) + " / 音符 " +
                                      std::to_string(res.notes_played) + "）");
-            ctx.clock->sleep_s(1.0);
-        } else if (cap_failed) {
+            if (!ctx.should_stop()) {
+                ctx.clock->sleep_s(1.0);
+            }
+        } else if (rhythm_end == detail::RhythmSessionEnd::CaptureFailed) {
             res.ok = false;
             res.message = "节拍演奏截屏失败";
+            break;
+        } else if (rhythm_end == detail::RhythmSessionEnd::Stopped) {
             break;
         } else {
             ctx.clock->sleep_s(0.10);

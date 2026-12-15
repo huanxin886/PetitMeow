@@ -892,4 +892,17 @@ private:
     bool emitted_ = false;
 };
 
+// 节拍演奏单场会话结束原因：严格区分正常完成、未进入、手动停止与截屏失败，避免中途停止误计为整曲完成。
+enum class RhythmSessionEnd {
+    NotEntered,
+    Completed,
+    Stopped,
+    CaptureFailed,
+};
+
+RhythmSessionEnd run_single_rhythm_session(TaskContext& ctx,
+                                           double replay_bias_s,
+                                           int& bars_replayed,
+                                           int& notes_played);
+
 } // namespace petit::detail
