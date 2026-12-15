@@ -692,6 +692,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     int hit_confirm_streak = 0;
     int miss_center_streak = 0;
     int static_rock_miss_streak = 0;
+    int ai_dashed_center_streak = 0;
+    bool dashed_cancel_abort = false;
     int near_miss_streak = 0;
     [[maybe_unused]] double last_d_body_720 = 1e9;
     double hit_refine_started_s = -1.0;
@@ -1188,42 +1190,84 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         constexpr double kRefineFallbackDist720 = 36.0;
         constexpr double kHitRefineBudgetS = 0.35;
         const double p_solid_now = bh.ai_probs[static_cast<std::size_t>(ReticleClass::Solid)];
+        const double p_miss_now = bh.ai_probs[static_cast<std::size_t>(ReticleClass::Miss)];
+        const double eff_p_solid_now =
+            (bh.ai_label == ReticleClass::Solid) ? std::max(p_solid_now, bh.ai_confidence) : p_solid_now;
         last_d_body_720 = d_body_720;
 
-        // 静止假鱼影（海底礁石/珊瑚/水草暗斑）快速甄别：仅 MobileRefined 策略开启，v034_classic 不提前取消。
+        // 统一实线框确认门禁：
+        // - AI 可用时若分类器明确判为虚线/非实线或实线置信显著偏低，严禁 centered_now / refined_close_enough 绕过抛竿；
+        // - 纯几何路径（无 AI）同样必须通过实线覆盖率与连续性校验，杜绝虚线框假 Hit 盲抛。
+        auto is_verified_solid_reticle = [](const BobberHit& h) -> bool {
+            if (h.state != BobberState::Hit) return false;
+            if (h.ai_used) {
+                const double p_sol = h.ai_probs[static_cast<std::size_t>(ReticleClass::Solid)];
+                const double p_ms = h.ai_probs[static_cast<std::size_t>(ReticleClass::Miss)];
+                const double eff_sol =
+                    (h.ai_label == ReticleClass::Solid) ? std::max(p_sol, h.ai_confidence) : p_sol;
+                if (h.ai_label != ReticleClass::Solid && p_sol < 0.72) return false;
+                if (eff_sol < 0.55) return false;
+                if (h.ai_label != ReticleClass::Solid && p_ms >= 0.40) return false;
+                return true;
+            }
+            return (h.ring_cov >= 0.50) && (h.ring_transitions <= 10);
+        };
+        const bool reticle_solid_verified = is_verified_solid_reticle(bh);
+
+        // 静止假鱼影（海底礁石/珊瑚/水草/空水误报）快速甄别：
+        // - MobileRefined 保持 6 帧快取消；
+        // - v034_classic 在 AI 明确连续 10 帧居中判虚线（p_solid<15%）时同样安全取消，杜绝空水误报盲抛或死等。
         if (prof.enable_static_rock_fast_miss) {
             const bool static_rock_miss =
                 (bh.state == BobberState::Miss) && bh.ai_used && (d_body_720 <= 22.0) &&
-                (fish_sp_720 < 14.0) && (p_solid_now < 0.08);
+                (fish_sp_720 < 14.0) && (eff_p_solid_now < 0.08);
             static_rock_miss_streak = static_rock_miss ? (static_rock_miss_streak + 1) : 0;
             if (static_rock_miss_streak >= 6) {
+                dashed_cancel_abort = true;
                 detail::emit_info(ctx, "静止阴影中心持续无亮圈（dist=" +
                                            std::to_string(static_cast<int>(std::lround(d_body_720))) +
-                                           "px solid=" + std::to_string(static_cast<int>(std::lround(p_solid_now * 100.0))) +
+                                           "px solid=" + std::to_string(static_cast<int>(std::lround(eff_p_solid_now * 100.0))) +
                                            "%），判定海底礁石/水草误报并取消抛竿");
                 break;
             }
+            ai_dashed_center_streak = 0;
         } else {
             static_rock_miss_streak = 0;
+            const bool ai_confirmed_dashed_center =
+                bh.ai_used && !reticle_solid_verified && (d_body_720 <= 24.0) &&
+                (fish_sp_720 < 14.0) && (bh.ai_label == ReticleClass::Miss) && (eff_p_solid_now < 0.15);
+            ai_dashed_center_streak = ai_confirmed_dashed_center ? (ai_dashed_center_streak + 1) : 0;
+            if (ai_dashed_center_streak >= 10) {
+                dashed_cancel_abort = true;
+                detail::emit_info(ctx, "准星居中持续为虚线框未转实线（dist=" +
+                                           std::to_string(static_cast<int>(std::lround(d_body_720))) +
+                                           "px solid=" + std::to_string(static_cast<int>(std::lround(eff_p_solid_now * 100.0))) +
+                                           "%），判定鱼影误报并取消抛竿");
+                break;
+            }
         }
 
-        // 深色鱼身上分类器偶发输出 miss 时的几何居中兜底（verify_fish_before_release 策略下关闭几何盲抛）。
+        // 深色鱼身上极窄几何实线兜底：
+        // 严禁在 AI 判 Miss、p_solid 偏低或几何呈虚线断环时靠中心模板分 bh.score 绕过盲抛虚线框！
+        const bool geom_strong_solid_ring = (bh.ring_cov >= 0.68) && (bh.ring_transitions <= 8);
+        const bool ai_allows_geom_solid =
+            bh.ai_used && (bh.ai_label != ReticleClass::Miss) &&
+            (p_solid_now >= 0.55) && (p_solid_now > p_miss_now);
         const bool geometric_candidate =
-            !prof.verify_fish_before_release && (bh.state == BobberState::Miss) && bh.ai_used &&
-            (prof.strict_geometric_candidate
-                 ? ((d_body_720 <= 18.0) && (p_solid_now >= 0.35 || (fish_sp_720 >= 18.0 && d_body_720 <= 16.0)))
-                 : ((d_body_720 <= 20.0) && (p_solid_now >= 0.5 || bh.score >= 0.6)));
+            !prof.verify_fish_before_release && (bh.state == BobberState::Miss) &&
+            geom_strong_solid_ring && ai_allows_geom_solid &&
+            (d_body_720 <= (prof.strict_geometric_candidate ? 18.0 : 20.0));
         miss_center_streak = geometric_candidate ? (miss_center_streak + 1) : 0;
         const bool geometric_hit = geometric_candidate && (miss_center_streak >= 2);
         if (geometric_hit) {
-            detail::emit_info(ctx, "抛竿圈几何居中但分类器持续 miss（dist=" +
+            detail::emit_info(ctx, "抛竿圈几何连续实线居中（dist=" +
                                        std::to_string(static_cast<int>(std::lround(d_body_720))) +
-                                       "px score=" + std::to_string(static_cast<int>(std::lround(bh.score * 100.0))) +
+                                       "px cov=" + std::to_string(static_cast<int>(std::lround(bh.ring_cov * 100.0))) +
                                        "% solid=" + std::to_string(static_cast<int>(std::lround(p_solid_now * 100.0))) +
-                                       "%），连续 2 帧几何确认松手抛竿");
+                                       "%），连续 2 帧确认松手抛竿");
             return finish_hit_cast(bh.center, std::move(cap.value));
         }
-        if (bh.state == BobberState::Hit) {
+        if (bh.state == BobberState::Hit && reticle_solid_verified) {
             // 一旦进入 Hit 态即关闭首段甩枪，后续走常规微调或落点复核。
             direct_pending = false;
 
@@ -1256,7 +1300,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                         last_sent_dy = 0.0;
                         break;
                     }
-                    if (rbh.state != BobberState::Hit) {
+                    if (rbh.state != BobberState::Hit || !is_verified_solid_reticle(rbh)) {
                         const Point ref_pt = (rbh.state == BobberState::Miss) ? rbh.center : anchor_bobber;
                         if (rbh.state == BobberState::Miss) {
                             prev_bobber = rbh.center;
@@ -1503,12 +1547,12 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                     (d_body_720 <= 56.0) || solid_occluding_fish ||
                     (hit_refine_ticks >= 4 && d_body_720 <= 72.0);
                 const bool ai_solid_confirmed =
-                    bh.ai_used && close_enough_for_ai_solid &&
+                    bh.ai_used && reticle_solid_verified && close_enough_for_ai_solid &&
                     (!has_live_fish_fn || fish_miss_ticks <= 2 || solid_occluding_fish) &&
                     (p_solid_now >= 0.85 ||
                      (bh.ai_label == ReticleClass::Solid && bh.ai_confidence >= 0.90));
 
-                if (!mirage_far_empty &&
+                if (!mirage_far_empty && reticle_solid_verified &&
                     (ai_solid_confirmed || centered_now || refined_close_enough)) {
                     // 递增必须在内层：放到外层会在第一帧递增后又清零，永远等不到第 2 帧
                     if (ai_solid_confirmed || ++hit_confirm_streak >= 2) {
@@ -1740,7 +1784,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         cancel_cast();
         res.cast_rejected = true;
         res.status = AimCastStatus::CastRejected;
-    } else if (strict_hit ||
+    } else if (strict_hit || dashed_cancel_abort ||
                (has_live_fish_fn &&
                 (fish_miss_ticks >= 6 || (ctx.clock->now_s() - last_real_fish_obs_t) > 2.2))) {
         cancel_cast();
