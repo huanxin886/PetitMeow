@@ -100,7 +100,8 @@ constexpr std::array<std::string_view, 4> kPureExitModalKeywords = {
 };
 
 // 硬阻断词表 3：人工登录 / 扫码 / 密码 / 验证码 / 异地顶号 / 账号风控词。
-constexpr std::array<std::string_view, 7> kRemoteLoginRiskKeywords = {
+// 所有英文项均以小写存储，匹配前对 OCR 合并串做 ASCII 转小写（UTF-8 中文原样保留）。
+constexpr std::array<std::string_view, 31> kRemoteLoginRiskKeywords = {
     "异地登录",
     "顶号",
     "其他设备登录",
@@ -108,6 +109,30 @@ constexpr std::array<std::string_view, 7> kRemoteLoginRiskKeywords = {
     "登录状态已失效",
     "您的账号已在其他设备",
     "被迫下线",
+    "别处登录",
+    "在别处登录",
+    "其他地点登录",
+    "其他地方登录",
+    "另一台设备",
+    "另一设备",
+    "其他客户端",
+    "其他终端",
+    "同一账号",
+    "重复登录",
+    "强制下线",
+    "被踢下线",
+    "账号已下线",
+    "已下线",
+    "登录已失效",
+    "登录失效",
+    "登录已过期",
+    "登录过期",
+    "登录凭证",
+    "会话已失效",
+    "logged in on another",
+    "logged in elsewhere",
+    "kicked",
+    "session expired",
 };
 
 constexpr std::array<std::string_view, 6> kHardSecurityCaptchaKeywords = {
@@ -209,6 +234,16 @@ std::string trim_copy(std::string_view sv) {
     return std::string(sv);
 }
 
+std::string ascii_lower_copy(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (char c : sv) {
+        const auto uc = static_cast<unsigned char>(c);
+        out.push_back((uc >= 'A' && uc <= 'Z') ? static_cast<char>(uc - 'A' + 'a') : c);
+    }
+    return out;
+}
+
 // 仅保留 UTF-8 常用汉字（U+4E00..U+9FFF），用于「确定/确认」纯按钮文本精确比对。
 std::string extract_cjk_only(std::string_view text) {
     std::string out;
@@ -253,18 +288,21 @@ double clamp_vscale(double vscale) noexcept {
     return std::clamp(vscale, 0.65, 1.35);
 }
 
-// 围绕 720p 中心 (640, 360) 做竖向缩放并经 CoordMapper 映射到当前移动端动态安全区。
+// 围绕 720p 中心 (640, 360) 做双向缩放并经 CoordMapper 映射到当前移动端动态安全区。
+// 16:10 平板场景下 Unity 可能按 MatchWidth(xy 同缩 base_vscale) 或 MatchHeight(xy=1.0) 渲染弹窗。
 Rect map_centered_modal_rect(const CoordMapper& mapper,
                              double x1_720,
                              double y1_720,
                              double x2_720,
                              double y2_720,
-                             double vscale) {
-    const double vs = clamp_vscale(vscale);
-    const double dx = x1_720 - kModalCenterX720;
-    const double dy = (y1_720 - kModalCenterY720) * vs;
-    const double w = std::max(1.0, x2_720 - x1_720);
-    const double h = std::max(1.0, (y2_720 - y1_720) * vs);
+                             double xscale,
+                             double yscale) {
+    const double xs = clamp_vscale(xscale);
+    const double ys = clamp_vscale(yscale);
+    const double dx = (x1_720 - kModalCenterX720) * xs;
+    const double dy = (y1_720 - kModalCenterY720) * ys;
+    const double w = std::max(1.0, (x2_720 - x1_720) * xs);
+    const double h = std::max(1.0, (y2_720 - y1_720) * ys);
     return mapper.map_roi({Anchor::Center, dx, dy, w, h});
 }
 
@@ -279,9 +317,11 @@ struct BandPixelStats {
     double mean_gray = 0.0;
     double std_gray = 0.0;
     double median_gray = 0.0;
+    double pass_std_gray = 0.0;
+    double pass_median_gray = 0.0;
 };
 
-// 采样 1~2 个矩形条带并计算灰度均值、标准差、中位数与颜色条件命中率。
+// 采样 1~2 个矩形条带并计算全像素与命中像素各自的灰度统计（pass_std_gray 抗多行深色文字笔画干扰）。
 template <typename Pred>
 BandPixelStats sample_modal_bands(const ImageView& bgr,
                                   const std::vector<Rect>& rects,
@@ -292,8 +332,11 @@ BandPixelStats sample_modal_bands(const ImageView& bgr,
     const int s = std::max(1, step);
     const int ch = bgr.channels();
     std::vector<double> grays;
+    std::vector<double> pass_grays;
     double sum = 0.0;
     double sq = 0.0;
+    double pass_sum = 0.0;
+    double pass_sq = 0.0;
     for (const Rect& raw_r : rects) {
         const Rect r = raw_r.clamped(bgr.width(), bgr.height());
         if (r.empty()) continue;
@@ -305,10 +348,13 @@ BandPixelStats sample_modal_bands(const ImageView& bgr,
                 const int g = p[1];
                 const int rv = p[2];
                 const int gray = (b + 2 * g + rv) / 4;
+                const double gd = static_cast<double>(gray);
                 if (pred(b, g, rv, gray)) {
                     ++out.pass_count;
+                    pass_grays.push_back(gd);
+                    pass_sum += gd;
+                    pass_sq += gd * gd;
                 }
-                const double gd = static_cast<double>(gray);
                 grays.push_back(gd);
                 sum += gd;
                 sq += gd * gd;
@@ -321,30 +367,39 @@ BandPixelStats sample_modal_bands(const ImageView& bgr,
     const double var = std::max(0.0, sq / static_cast<double>(out.count) - out.mean_gray * out.mean_gray);
     out.std_gray = std::sqrt(var);
     out.median_gray = percentile(std::move(grays), 50.0);
+    if (!pass_grays.empty()) {
+        const double pmean = pass_sum / static_cast<double>(pass_grays.size());
+        const double pvar = std::max(0.0, pass_sq / static_cast<double>(pass_grays.size()) - pmean * pmean);
+        out.pass_std_gray = std::sqrt(pvar);
+        out.pass_median_gray = percentile(std::move(pass_grays), 50.0);
+    }
     return out;
 }
 
-bool detect_center_prompt_modal_at_scale(const ImageView& bgr, const CoordMapper& mapper, double vscale) {
+bool detect_center_prompt_modal_at_scale(const ImageView& bgr,
+                                         const CoordMapper& mapper,
+                                         double xscale,
+                                         double yscale) {
     const double sc = std::max(0.25, mapper.scale());
     const int step3 = std::max(1, static_cast<int>(std::lround(3.0 * sc)));
     const int step2 = std::max(1, static_cast<int>(std::lround(2.0 * sc)));
 
-    // 1. 正文上下两条均匀暖米白带（避开中间文字行）。
-    const Rect c1 = map_centered_modal_rect(mapper, 415.0, 232.0, 865.0, 292.0, vscale);
-    const Rect c2 = map_centered_modal_rect(mapper, 415.0, 376.0, 865.0, 412.0, vscale);
+    // 1. 正文上下两条暖米白带：改用通过像素的标准差与占比，容忍 2~3 行深色正文文字落入采样带。
+    const Rect c1 = map_centered_modal_rect(mapper, 415.0, 232.0, 865.0, 292.0, xscale, yscale);
+    const Rect c2 = map_centered_modal_rect(mapper, 415.0, 376.0, 865.0, 412.0, xscale, yscale);
     const auto cream = sample_modal_bands(bgr, {c1, c2}, step3, [](int b, int g, int r, int) {
         const int mx = std::max({b, g, r});
         const int mn = std::min({b, g, r});
         const int sat = (mx > 0) ? ((mx - mn) * 255 / mx) : 0;
         return mx >= 145 && sat <= 60 && r >= (b - 4) && (r - b) <= 55;
     });
-    if (cream.count <= 0) return false;
-    if (static_cast<double>(cream.pass_count) / static_cast<double>(cream.count) < 0.88) return false;
-    if (cream.std_gray > 14.0) return false;
+    if (cream.count <= 0 || cream.pass_count <= 0) return false;
+    if (static_cast<double>(cream.pass_count) / static_cast<double>(cream.count) < 0.62) return false;
+    if (cream.pass_std_gray > 16.0) return false;
 
     // 2. 顶部深炭色标题栏左右翼（避开居中白色「提示」字样）。
-    const Rect h1 = map_centered_modal_rect(mapper, 420.0, 178.0, 565.0, 208.0, vscale);
-    const Rect h2 = map_centered_modal_rect(mapper, 715.0, 178.0, 860.0, 208.0, vscale);
+    const Rect h1 = map_centered_modal_rect(mapper, 420.0, 178.0, 565.0, 208.0, xscale, yscale);
+    const Rect h2 = map_centered_modal_rect(mapper, 715.0, 178.0, 860.0, 208.0, xscale, yscale);
     const auto hdr = sample_modal_bands(bgr, {h1, h2}, step2, [](int b, int g, int r, int gray) {
         const int mx = std::max({b, g, r});
         const int mn = std::min({b, g, r});
@@ -354,23 +409,72 @@ bool detect_center_prompt_modal_at_scale(const ImageView& bgr, const CoordMapper
     if (hdr.count <= 0) return false;
     if (static_cast<double>(hdr.pass_count) / static_cast<double>(hdr.count) < 0.82) return false;
     if (hdr.std_gray > 20.0) return false;
-    if ((cream.median_gray - hdr.median_gray) < 75.0) return false;
+    if ((cream.pass_median_gray - hdr.median_gray) < 75.0) return false;
 
-    // 3. 弹窗底部深色按钮胶囊带。
-    const Rect btn = map_centered_modal_rect(mapper, 435.0, 434.0, 845.0, 474.0, vscale);
-    const double dark_thr = std::min(125.0, cream.median_gray - 70.0);
+    // 3. 弹窗底部深色按钮胶囊带（兼容单窄按钮占比 ~20% 以上，不再要求双宽按钮 >= 30%）。
+    const Rect btn = map_centered_modal_rect(mapper, 435.0, 434.0, 845.0, 474.0, xscale, yscale);
+    const double dark_thr = std::min(125.0, cream.pass_median_gray - 70.0);
     const auto btn_stats = sample_modal_bands(bgr, {btn}, step2, [dark_thr](int, int, int, int gray) {
         return static_cast<double>(gray) <= dark_thr;
     });
     if (btn_stats.count <= 0) return false;
-    return (static_cast<double>(btn_stats.pass_count) / static_cast<double>(btn_stats.count)) >= 0.30;
+    return (static_cast<double>(btn_stats.pass_count) / static_cast<double>(btn_stats.count)) >= 0.18;
+}
+
+bool detect_warm_card_modal_at_scale(const ImageView& bgr,
+                                     const CoordMapper& mapper,
+                                     double xscale,
+                                     double yscale) {
+    const double sc = std::max(0.25, mapper.scale());
+    const int step4 = std::max(1, static_cast<int>(std::lround(4.0 * sc)));
+    auto is_warm_or_light_card = [](int b, int g, int r, int) {
+        const int mx = std::max({b, g, r});
+        const int mn = std::min({b, g, r});
+        const int sat = (mx > 0) ? ((mx - mn) * 255 / mx) : 0;
+        return mx >= 165 && sat <= 55 && r >= (b - 8) && (r - b) <= 55;
+    };
+
+    // 居中核心卡片区 Center(-220, -130, 440, 210) -> 720p (420..860, 230..440)。
+    const Rect card_roi = map_centered_modal_rect(mapper, 420.0, 230.0, 860.0, 440.0, xscale, yscale);
+    const auto card = sample_modal_bands(bgr, {card_roi}, step4, is_warm_or_light_card);
+    if (card.count <= 0 || card.pass_count <= 0) return false;
+    const double card_ratio = static_cast<double>(card.pass_count) / static_cast<double>(card.count);
+    if (card_ratio < 0.50 || card.pass_std_gray > 18.0) return false;
+
+    // 排除整屏纯白/雪地/过场画面：四角不可大面积呈现同样浅白底色。
+    const Rect tl = mapper.map_roi({Anchor::TopLeft, 20.0, 20.0, 100.0, 100.0});
+    const Rect tr = mapper.map_roi({Anchor::TopRight, -120.0, 20.0, 100.0, 100.0});
+    const Rect bl = mapper.map_roi({Anchor::BottomLeft, 20.0, -120.0, 100.0, 100.0});
+    const Rect br = mapper.map_roi({Anchor::BottomRight, -120.0, -120.0, 100.0, 100.0});
+    const auto top_corners = sample_modal_bands(bgr, {tl, tr}, step4, is_warm_or_light_card);
+    const auto all_corners = sample_modal_bands(bgr, {tl, tr, bl, br}, step4, is_warm_or_light_card);
+    if (top_corners.count > 0 &&
+        static_cast<double>(top_corners.pass_count) / static_cast<double>(top_corners.count) >= 0.70) {
+        return false;
+    }
+    if (all_corners.count > 0 &&
+        static_cast<double>(all_corners.pass_count) / static_cast<double>(all_corners.count) >= 0.65) {
+        return false;
+    }
+
+    // 确认弹窗卡片与外部背景存在明显亮度反差，或卡片内部/底部存在深色文字/按钮对比区。
+    if (all_corners.count > 0 && (card.pass_median_gray - all_corners.mean_gray) >= 35.0) {
+        return true;
+    }
+    const Rect contrast_roi = map_centered_modal_rect(mapper, 420.0, 240.0, 860.0, 480.0, xscale, yscale);
+    const double dark_thr = card.pass_median_gray - 55.0;
+    const auto contrast = sample_modal_bands(bgr, {contrast_roi}, step4, [dark_thr](int, int, int, int gray) {
+        return static_cast<double>(gray) <= dark_thr;
+    });
+    return contrast.count > 0 &&
+           (static_cast<double>(contrast.pass_count) / static_cast<double>(contrast.count)) >= 0.015;
 }
 
 bool has_dark_right_pill(const ImageView& bgr, const CoordMapper& mapper, double vscale) {
     if (bgr.empty() || bgr.channels() < 3) return false;
     const double sc = std::max(0.25, mapper.scale());
     const int step2 = std::max(1, static_cast<int>(std::lround(2.0 * sc)));
-    const Rect pill = map_centered_modal_rect(mapper, 655.0, 434.0, 850.0, 474.0, vscale);
+    const Rect pill = map_centered_modal_rect(mapper, 655.0, 434.0, 850.0, 474.0, 1.0, vscale);
     const auto stats = sample_modal_bands(bgr, {pill}, step2, [](int, int, int, int gray) {
         return gray <= 125;
     });
@@ -433,42 +537,43 @@ struct HardBlockMatch {
     std::string matched_text;
 };
 
-// 三类安全硬阻断统一判定（无条件前置拦截，严禁被任何欢迎横幅或按钮词豁免）。
+// 三类安全硬阻断统一判定（无条件前置拦截，严禁被任何欢迎横幅、按钮词或「请重新登录」豁免）。
 HardBlockMatch match_hard_block_keywords(std::string_view joined) {
     HardBlockMatch m{};
     if (joined.empty()) return m;
     const std::string summary = truncate_utf8(joined, 160);
-    if (contains_any_kw(joined, kRemoteLoginRiskKeywords)) {
+    const std::string lower_joined = ascii_lower_copy(joined);
+    if (contains_any_kw(lower_joined, kRemoteLoginRiskKeywords)) {
         m.kind = NetworkModalKind::BlockedManualLogin;
         m.risk_category = "remote_login";
         m.matched_text = summary;
         return m;
     }
-    if (contains_any_kw(joined, kAccountRestrictKeywords)) {
+    if (contains_any_kw(lower_joined, kAccountRestrictKeywords)) {
         m.kind = NetworkModalKind::BlockedManualLogin;
         m.risk_category = "account_restricted";
         m.matched_text = summary;
         return m;
     }
-    if (contains_any_kw(joined, kHardSecurityCaptchaKeywords)) {
+    if (contains_any_kw(lower_joined, kHardSecurityCaptchaKeywords)) {
         m.kind = NetworkModalKind::BlockedManualLogin;
         m.risk_category = "security_captcha";
         m.matched_text = summary;
         return m;
     }
-    if (contains_any_kw(joined, kSoftManualLoginKeywords)) {
+    if (contains_any_kw(lower_joined, kSoftManualLoginKeywords)) {
         m.kind = NetworkModalKind::BlockedManualLogin;
         m.risk_category =
-            (joined.find("验证码") != std::string_view::npos) ? "security_captcha" : "manual_login";
+            (lower_joined.find("验证码") != std::string::npos) ? "security_captcha" : "manual_login";
         m.matched_text = summary;
         return m;
     }
-    if (contains_any_kw(joined, kPaymentKeywords)) {
+    if (contains_any_kw(lower_joined, kPaymentKeywords)) {
         m.kind = NetworkModalKind::BlockedPayment;
         m.matched_text = summary;
         return m;
     }
-    if (contains_any_kw(joined, kPureExitModalKeywords)) {
+    if (contains_any_kw(lower_joined, kPureExitModalKeywords)) {
         m.kind = NetworkModalKind::BlockedPureExit;
         m.matched_text = summary;
         return m;
@@ -656,7 +761,7 @@ const char* network_fatal_reason_to_code(NetworkFatalReason reason) noexcept {
 
 Rect network_modal_roi(const CoordMapper& mapper) {
     const double vscale = clamp_vscale(mapper.vertical_scale());
-    return map_centered_modal_rect(mapper, 340.0, 160.0, 940.0, 520.0, vscale);
+    return map_centered_modal_rect(mapper, 340.0, 160.0, 940.0, 520.0, 1.0, vscale);
 }
 
 Rect center_dialog_roi(const CoordMapper& mapper) {
@@ -666,6 +771,19 @@ Rect center_dialog_roi(const CoordMapper& mapper) {
     return mapper.map_roi({Anchor::Center, -320.0, -180.0, 640.0, 380.0});
 }
 
+Rect network_modal_scan_roi(const CoordMapper& mapper) {
+    const Rect a = network_modal_roi(mapper);
+    const Rect b = center_dialog_roi(mapper);
+    if (a.empty()) return b;
+    if (b.empty()) return a;
+    const int x1 = std::min(a.x, b.x);
+    const int y1 = std::min(a.y, b.y);
+    const int x2 = std::max(a.right(), b.right());
+    const int y2 = std::max(a.bottom(), b.bottom());
+    return Rect{x1, y1, std::max(0, x2 - x1), std::max(0, y2 - y1)}.clamped(
+        mapper.frame_width(), mapper.frame_height());
+}
+
 bool detect_center_prompt_modal(const ImageView& frame_bgr,
                                 const CoordMapper& mapper,
                                 std::optional<double> vscale_override) {
@@ -673,23 +791,46 @@ bool detect_center_prompt_modal(const ImageView& frame_bgr,
     if (frame_bgr.width() < 640 || frame_bgr.height() < 360) return false;
 
     if (vscale_override.has_value()) {
-        return detect_center_prompt_modal_at_scale(frame_bgr, mapper, clamp_vscale(*vscale_override));
+        const double ov = clamp_vscale(*vscale_override);
+        return detect_center_prompt_modal_at_scale(frame_bgr, mapper, 1.0, ov) ||
+               (std::abs(ov - 1.0) > 0.02 && detect_center_prompt_modal_at_scale(frame_bgr, mapper, ov, ov));
     }
 
     const double base_vscale = clamp_vscale(mapper.vertical_scale());
-    if (detect_center_prompt_modal_at_scale(frame_bgr, mapper, base_vscale)) {
+    if (detect_center_prompt_modal_at_scale(frame_bgr, mapper, 1.0, base_vscale)) {
         return true;
     }
 
-    // 仅当默认 1.0 未命中且内层暖米白带高度平整明亮时，补充探测 16:10 平板比例 (0.9)。
-    if (std::abs(base_vscale - 1.0) <= 0.02) {
-        const double sc = std::max(0.25, mapper.scale());
-        const int step4 = std::max(1, static_cast<int>(std::lround(4.0 * sc)));
-        const Rect probe = map_centered_modal_rect(mapper, 430.0, 250.0, 850.0, 290.0, 1.0);
-        const auto stats = sample_modal_bands(frame_bgr, {probe}, step4, [](int, int, int, int) { return true; });
-        if (stats.count > 0 && stats.median_gray >= 145.0 && stats.std_gray <= 14.0) {
-            return detect_center_prompt_modal_at_scale(frame_bgr, mapper, 0.9);
+    // 16:10 / 异形屏双向多尺度候选探测：覆盖 Unity MatchWidth (base_vscale, base_vscale) 与 MatchHeight (1.0, 1.0)。
+    if (std::abs(base_vscale - 1.0) > 0.02) {
+        if (detect_center_prompt_modal_at_scale(frame_bgr, mapper, base_vscale, base_vscale)) {
+            return true;
         }
+        return detect_center_prompt_modal_at_scale(frame_bgr, mapper, 1.0, 1.0);
+    }
+
+    // 16:9 / 宽屏回退探测 0.9 缩放比（覆盖部分等比缩放或异形安全区 UI）。
+    return detect_center_prompt_modal_at_scale(frame_bgr, mapper, 1.0, 0.9) ||
+           detect_center_prompt_modal_at_scale(frame_bgr, mapper, 0.9, 0.9);
+}
+
+bool detect_center_modal_visual_cue(const ImageView& frame_bgr, const CoordMapper& mapper) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) return false;
+    if (frame_bgr.width() < 640 || frame_bgr.height() < 360) return false;
+
+    if (detect_center_prompt_modal(frame_bgr, mapper)) {
+        return true;
+    }
+
+    const double base_vscale = clamp_vscale(mapper.vertical_scale());
+    if (detect_warm_card_modal_at_scale(frame_bgr, mapper, 1.0, base_vscale)) {
+        return true;
+    }
+    if (std::abs(base_vscale - 1.0) > 0.02) {
+        if (detect_warm_card_modal_at_scale(frame_bgr, mapper, base_vscale, base_vscale)) {
+            return true;
+        }
+        return detect_warm_card_modal_at_scale(frame_bgr, mapper, 1.0, 1.0);
     }
     return false;
 }
@@ -913,16 +1054,32 @@ NetworkRecoveryResult NetworkReconnectGuard::check_throttled(TaskContext& ctx,
                                                              const ImageView& frame_bgr,
                                                              VirtualJoystick* stick,
                                                              double min_interval_s,
-                                                             bool require_visual_hint) {
+                                                             bool require_visual_hint,
+                                                             double unconditional_ocr_interval_s) {
     if (!ctx.clock || frame_bgr.empty()) {
         return {};
     }
     const double now = ctx.clock->now_s();
-    if ((now - last_visual_check_s_) < std::max(0.0, min_interval_s)) {
+    const bool enable_unconditional =
+        require_visual_hint && std::isfinite(unconditional_ocr_interval_s) && unconditional_ocr_interval_s > 0.0;
+    bool force_ocr = false;
+    if (enable_unconditional) {
+        if (last_unconditional_ocr_s_ < -1e8) {
+            // 首次调用初始化基线时钟，避免正常启动首帧即触发无条件 OCR；满周期后必做一次兜底核验。
+            last_unconditional_ocr_s_ = now;
+        } else if ((now - last_unconditional_ocr_s_) >= unconditional_ocr_interval_s) {
+            force_ocr = true;
+        }
+    }
+    if (!force_ocr && (now - last_visual_check_s_) < std::max(0.0, min_interval_s)) {
         return {};
     }
     last_visual_check_s_ = now;
-    return check_and_recover(ctx, frame_bgr, stick, require_visual_hint, /*handback_on_update=*/false);
+    const bool effective_require_visual = require_visual_hint && !force_ocr;
+    if (!effective_require_visual) {
+        last_unconditional_ocr_s_ = now;
+    }
+    return check_and_recover(ctx, frame_bgr, stick, effective_require_visual, /*handback_on_update=*/false);
 }
 
 NetworkRecoveryResult NetworkReconnectGuard::check_and_recover(TaskContext& ctx,
@@ -938,13 +1095,14 @@ NetworkRecoveryResult NetworkReconnectGuard::check_and_recover(TaskContext& ctx,
     const double start_t = ctx.clock->now_s();
 
     auto inspect_frame = [&](const ImageView& fv, bool use_visual_hint) -> NetworkModalDecision {
-        if (use_visual_hint && !detect_center_prompt_modal(fv, *ctx.mapper)) {
+        if (use_visual_hint && !detect_center_modal_visual_cue(fv, *ctx.mapper)) {
             return {};
         }
         if (!ctx.ocr) {
             return {};
         }
-        const auto hits = detail::ocr_roi(ctx, fv, network_modal_roi(*ctx.mapper));
+        last_unconditional_ocr_s_ = ctx.clock->now_s();
+        const auto hits = detail::ocr_roi(ctx, fv, network_modal_scan_roi(*ctx.mapper));
         return classify_network_disconnect_hits(hits, *ctx.mapper, &fv, false);
     };
 

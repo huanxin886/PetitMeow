@@ -82,12 +82,18 @@ struct NetworkRecoveryResult {
 Rect network_modal_roi(const CoordMapper& mapper);
 // 基于 CoordMapper 动态映射居中通用弹窗检查 ROI（720p 基线 (320, 180, 640, 380)）。
 Rect center_dialog_roi(const CoordMapper& mapper);
+// 返回 network_modal_roi 与 center_dialog_roi 的包围并集，用于单次 OCR 同时覆盖网络弹窗与居中大号登录/顶号框。
+Rect network_modal_scan_roi(const CoordMapper& mapper);
 
 // 极速纯视觉检测居中深炭顶栏 + 暖米白主体 + 底部深色胶囊弹窗（<0.3ms，无 OCR 开销）。
-// 用于正常热路径低开销预检：即使弹窗后高斯模糊的底层 HUD 仍可被识别，也强制触发 OCR 核验且绝不盲点。
+// 支持 16:10 / 异形屏双向多尺度探测与多行正文文字抗干扰，仅作 OCR 触发器且绝不盲点。
 bool detect_center_prompt_modal(const ImageView& frame_bgr,
                                 const CoordMapper& mapper,
                                 std::optional<double> vscale_override = std::nullopt);
+
+// 中心暖白/浅灰模态卡片快速视觉门控（先试标准深炭顶栏弹窗，再试无深炭顶栏/单按钮居中卡片并排除全屏雪地/白屏）。
+// 安全约束：绝不直接点击，仅作热路径触发 OCR 核验的前置视觉门控。
+bool detect_center_modal_visual_cue(const ImageView& frame_bgr, const CoordMapper& mapper);
 
 // 居中弹窗 OCR 分类器：
 // 1) 无条件前置硬阻断：人工登录/扫码/密码/验证码/异地顶号词、支付/充值词、纯退出确认弹窗词 100% 拒绝；
@@ -115,6 +121,7 @@ public:
     void reset() noexcept {
         retry_timestamps_.clear();
         last_visual_check_s_ = -1e9;
+        last_unconditional_ocr_s_ = -1e9;
     }
 
     int retries_in_window(double now_s) const;
@@ -126,12 +133,15 @@ public:
                                             bool handback_on_update = false,
                                             std::optional<double> max_wait_override_s = std::nullopt);
 
-    // 正常热路径节流预检：min_interval_s 内直接零开销返回 Ok，到期默认先走纯视觉预检。
+    // 正常热路径节流预检：min_interval_s 内零开销返回 Ok，到期默认先走快速视觉预检；
+    // 当 require_visual_hint=true 且 unconditional_ocr_interval_s > 0 时，即使视觉预检一直未命中，
+    // 至多间隔 unconditional_ocr_interval_s（默认 8.0s）必强制对并集弹窗 ROI 执行一次轻量 OCR 兜底核验。
     NetworkRecoveryResult check_throttled(TaskContext& ctx,
                                           const ImageView& frame_bgr,
                                           VirtualJoystick* stick = nullptr,
                                           double min_interval_s = 2.0,
-                                          bool require_visual_hint = true);
+                                          bool require_visual_hint = true,
+                                          double unconditional_ocr_interval_s = 8.0);
 
 private:
     void prune_window(double now_s);
@@ -147,6 +157,7 @@ private:
     NetworkReconnectConfig cfg_{};
     std::vector<double> retry_timestamps_;
     double last_visual_check_s_ = -1e9;
+    double last_unconditional_ocr_s_ = -1e9;
 };
 
 } // namespace petit

@@ -46,6 +46,10 @@ int check_routine_network_boundary(TaskContext& ctx,
     if (nr.outcome == NetworkRecoveryOutcome::Ok) return 0;
     if (nr.outcome == NetworkRecoveryOutcome::Recovered) return 1;
     res.ok = false;
+    res.error_code = nr.error_code;
+    if (nr.is_fatal()) {
+        res.interrupt_reason = "network_fatal";
+    }
     res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
     return -1;
 }
@@ -1990,9 +1994,14 @@ bool claim_encyclopedia_value_page(TaskContext& ctx,
             return false;
         }
         const ImageView fv = frame.view();
-        if (const auto nr = net_guard.check_throttled(ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true);
+        if (const auto nr = net_guard.check_throttled(
+                ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
             !nr.ok_to_continue()) {
             res.ok = false;
+            res.error_code = nr.error_code;
+            if (nr.is_fatal()) {
+                res.interrupt_reason = "network_fatal";
+            }
             res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
             return false;
         } else if (nr.recovered()) {
@@ -2205,9 +2214,14 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
             return false;
         }
         const ImageView fv = fc.value.view();
-        if (const auto nr = net_guard.check_throttled(ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true);
+        if (const auto nr = net_guard.check_throttled(
+                ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
             !nr.ok_to_continue()) {
             res.ok = false;
+            res.error_code = nr.error_code;
+            if (nr.is_fatal()) {
+                res.interrupt_reason = "network_fatal";
+            }
             res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
             return false;
         } else if (nr.recovered()) {
@@ -2545,7 +2559,7 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
 }
 
 // 自动传送至星空街市（地图追踪 → 艾莎莎尼 → 对话选择去星空街市 → 等待传送落地，对齐上游 claim_tasks.py / beacon_nav.py）。
-bool travel_to_bazaar(TaskContext& ctx, double nav_timeout_s = 70.0) {
+bool travel_to_bazaar(TaskContext& ctx, double nav_timeout_s = 70.0, ClaimTaskResult* out_fatal = nullptr) {
     const Rect hud_roi = detail::map_720(*ctx.mapper, 1060, 0, 180, 100);
     const Rect header_roi = detail::map_720(*ctx.mapper, 20, 15, 420, 260);
     const Rect choice_roi = ctx.mapper->roi("dialogue_choice");
@@ -2591,6 +2605,15 @@ bool travel_to_bazaar(TaskContext& ctx, double nav_timeout_s = 70.0) {
         nav_cfg.auto_open_map_track = false;
         nav_cfg.use_cached_map = true;
         const auto nav_res = run_auto_navigate(ctx, nav_cfg);
+        if (nav_res.interrupt_reason == "network_fatal") {
+            if (out_fatal != nullptr) {
+                out_fatal->ok = false;
+                out_fatal->error_code = nav_res.error_code;
+                out_fatal->interrupt_reason = nav_res.interrupt_reason;
+                out_fatal->message = nav_res.message;
+            }
+            return false;
+        }
         if (!nav_res.arrived || ctx.should_stop()) {
             detail::emit_warn(ctx, "自动寻路未能靠近「艾莎莎尼」，请检查地形或位置");
             return false;
@@ -2605,11 +2628,27 @@ bool travel_to_bazaar(TaskContext& ctx, double nav_timeout_s = 70.0) {
         }
     }
 
+    NetworkReconnectGuard travel_net_guard{};
     bool selected_bazaar = false;
     for (int step = 0; step < 16 && !ctx.should_stop(); ++step) {
         auto fc = ctx.frames->capture();
         if (!fc.ok()) break;
         const ImageView fv = fc.value.view();
+        if (const auto nr = travel_net_guard.check_throttled(
+                ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
+            !nr.ok_to_continue()) {
+            if (out_fatal != nullptr) {
+                out_fatal->ok = false;
+                out_fatal->error_code = nr.error_code;
+                if (nr.is_fatal()) {
+                    out_fatal->interrupt_reason = "network_fatal";
+                }
+                out_fatal->message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+            }
+            return false;
+        } else if (nr.recovered()) {
+            continue;
+        }
         if (in_bazaar_now(fv)) {
             detail::emit_ok(ctx, "已成功传送到达星空街市");
             return true;
@@ -2721,9 +2760,14 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
             break;
         }
         const ImageView fv = fc.value.view();
-        if (const auto nr = net_guard.check_throttled(ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true);
+        if (const auto nr = net_guard.check_throttled(
+                ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
             !nr.ok_to_continue()) {
             res.ok = false;
+            res.error_code = nr.error_code;
+            if (nr.is_fatal()) {
+                res.interrupt_reason = "network_fatal";
+            }
             res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
             return res;
         } else if (nr.recovered()) {
@@ -2835,7 +2879,7 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
                 in_guide = detail::find_ocr_roi(ctx, cap.value.view(), header_roi, {"街市导览", "每日交游"}).has_value();
                 continue;
             }
-            if (travel_to_bazaar(ctx)) {
+            if (travel_to_bazaar(ctx, 70.0, &res)) {
                 cap = ctx.frames->capture();
                 if (cap.ok()) {
                     in_guide = detail::find_ocr_roi(ctx, cap.value.view(), header_roi, {"街市导览", "每日交游"}).has_value();
@@ -2843,6 +2887,8 @@ ClaimTaskResult run_claim_bazaar_daily(TaskContext& ctx, const ClaimBazaarDailyC
                         btn = detail::find_ocr_roi(ctx, cap.value.view(), hud_roi, {"街市导览"});
                     }
                 }
+            } else if (res.interrupt_reason == "network_fatal") {
+                return res;
             }
         }
         if (!in_guide) {

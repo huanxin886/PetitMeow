@@ -19,6 +19,7 @@
 #include "petit/json_lite.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/nav/resident_catalog.hpp"
+#include "petit/network_recovery.hpp"
 #include "petit/task_recovery.hpp"
 #include "petit/virtual_joystick.hpp"
 
@@ -1104,10 +1105,30 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
 
     bool opened_from_phone = false;
     bool opened_from_settings = false;
+    NetworkReconnectGuard net_guard{};
+    bool network_fatal_triggered = false;
+    auto check_redeem_net = [&](const ImageView& fv, bool require_visual_hint) -> int {
+        const auto nr = require_visual_hint
+                            ? net_guard.check_throttled(ctx, fv, nullptr, 2.0, true, 8.0)
+                            : net_guard.check_and_recover(ctx, fv, nullptr, false);
+        if (nr.outcome == NetworkRecoveryOutcome::Ok) return 0;
+        if (nr.recovered()) return 1;
+        res.ok = false;
+        res.error_code = nr.error_code;
+        if (nr.is_fatal()) {
+            network_fatal_triggered = true;
+            res.interrupt_reason = "network_fatal";
+        }
+        res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+        return -1;
+    };
 
     // 导航至兑换码弹窗：手机 -> 设置 -> 账号 -> 前往兑换。
     auto cap = ctx.frames->capture();
     if (!cap.ok()) { res.ok = false; res.message = "截屏失败: " + cap.error; return res; }
+    if (check_redeem_net(cap.value.view(), /*require_visual_hint=*/true) < 0) {
+        return res;
+    }
     std::optional<std::string> detected_account = detect_hashed_account_key(ctx, cap.value.view());
     if (detected_account.has_value()) {
         res.account_hash = *detected_account;
@@ -1300,6 +1321,9 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
                 break;
             }
             const ImageView sfv = sc.value.view();
+            if (check_redeem_net(sfv, /*require_visual_hint=*/true) < 0) {
+                break;
+            }
             if (is_modal_open(sfv)) {
                 modal_seen_while_waiting = true;
                 bool any_submit_text = false;
@@ -1338,6 +1362,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
             }
             ctx.clock->sleep_s(0.35);
         }
+        if (network_fatal_triggered || !res.ok) break;
         if (ctx.should_stop()) { stopped_by_user = true; break; }
         // 等待超时、截屏失败、弹窗丢失或按钮定位框为空时安全跳过，严禁盲点固定坐标。
         if (submit_capture_failed || !submit_hit.has_value() || submit_hit->box.empty()) {
@@ -1388,9 +1413,16 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
                 break;
             }
             const ImageView fv = rc.value.view();
+            if (check_redeem_net(fv, /*require_visual_hint=*/true) < 0) {
+                break;
+            }
 
             const auto dlg_hits = detail::ocr_roi(ctx, fv, result_dlg_roi);
             if (detail::find_ocr_any(dlg_hits, {"兑换提示", "确认", "确定", "兑换成功"}).has_value()) {
+                // 提交兑换码后的首次结果轮询可能落入 2.0s 节流窗内；点击确认前必须非节流复核顶号/断线弹窗。
+                if (const int net_rc = check_redeem_net(fv, /*require_visual_hint=*/false); net_rc != 0) {
+                    break;
+                }
                 std::string combined;
                 for (const auto& h : detail::ocr_roi(ctx, fv, result_txt_roi)) {
                     combined += h.text;
@@ -1414,6 +1446,7 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
                 break;
             }
         }
+        if (network_fatal_triggered || !res.ok) break;
         if (ctx.should_stop() && status == RedeemStatus::Unknown) {
             stopped_by_user = true;
             break;
@@ -1482,6 +1515,9 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
         }
     }
 
+    if (network_fatal_triggered) {
+        return res;
+    }
     const int remaining = std::max(0, total_codes - res.total_attempted);
     std::string head = "批量兑换完成";
     if (stopped_by_user || ctx.should_stop()) {
@@ -1776,6 +1812,25 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         return false;
     };
 
+    NetworkReconnectGuard net_guard{};
+    bool network_fatal_triggered = false;
+    auto check_npc_net = [&](const ImageView& fv, bool require_visual_hint) -> int {
+        const auto nr = require_visual_hint
+                            ? net_guard.check_throttled(
+                                  ctx, fv, joy.has_value() ? &(*joy) : nullptr, 2.0, true, 8.0)
+                            : net_guard.check_and_recover(ctx, fv, joy.has_value() ? &(*joy) : nullptr, false);
+        if (nr.outcome == NetworkRecoveryOutcome::Ok) return 0;
+        if (nr.recovered()) return 1;
+        res.ok = false;
+        res.error_code = nr.error_code;
+        if (nr.is_fatal()) {
+            network_fatal_triggered = true;
+            res.interrupt_reason = "network_fatal";
+        }
+        res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+        return -1;
+    };
+
     while (!ctx.should_stop()) {
         if (cfg.rounds > 0 && res.rounds_completed >= cfg.rounds) {
             break;
@@ -1791,6 +1846,12 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         if (!cap.ok()) { res.ok = false; res.message = cap.error; break; }
         const ImageView fv = cap.value.view();
         const double now = ctx.clock->now_s();
+        if (const int net_rc = check_npc_net(fv, /*require_visual_hint=*/true); net_rc < 0) {
+            break;
+        } else if (net_rc > 0) {
+            reset_round_deadlines(ctx.clock->now_s());
+            continue;
+        }
 
         // 1. 拦截自由文本输入弹窗：双核校验后点「取消」并把 12s 内刚点的回复加入避让表；不重置单轮超时且连点 3 次未关即止。
         if (is_text_input_modal_open(fv, *ctx.mapper)) {
@@ -2190,6 +2251,12 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                 auto rcap = ctx.frames->capture();
                 if (!rcap.ok()) break;
                 const ImageView rfv = rcap.value.view();
+                if (const int net_rc = check_npc_net(rfv, /*require_visual_hint=*/true); net_rc < 0) {
+                    break;
+                } else if (net_rc > 0) {
+                    reset_round_deadlines(ctx.clock->now_s());
+                    continue;
+                }
                 if (frame_has_dialogue_or_modal(rfv)) {
                     reacquired = true;
                     break;
@@ -2200,7 +2267,7 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
                     break;
                 }
             }
-            if (ctx.should_stop()) break;
+            if (network_fatal_triggered || !res.ok || ctx.should_stop()) break;
             if (reacquired) {
                 nav_failures = 0;
                 just_arrived_from_nav = false;
@@ -2365,6 +2432,14 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         const auto nres = nav.active() ? run_auto_navigate_with_nav(ctx, ncfg, &nav)
                                        : run_auto_navigate(ctx, ncfg);
         reset_round_deadlines(ctx.clock->now_s()); // 寻路耗时不挤占单轮对话超时
+        if (nres.interrupt_reason == "network_fatal") {
+            network_fatal_triggered = true;
+            res.ok = false;
+            res.error_code = nres.error_code;
+            res.interrupt_reason = nres.interrupt_reason;
+            res.message = nres.message;
+            break;
+        }
         if (!nres.arrived) {
             if (!ctx.should_stop()) {
                 if (auto fcap = ctx.frames->capture(); fcap.ok() && frame_has_dialogue_or_modal(fcap.value.view())) {
@@ -2390,6 +2465,9 @@ NpcChatResult run_npc_chat(TaskContext& ctx, const NpcChatConfig& cfg) {
         ctx.clock->sleep_s(0.5);
     }
 
+    if (network_fatal_triggered) {
+        return res;
+    }
     if (ctx.should_stop()) {
         res.ok = (cfg.rounds == 0 && res.rounds_completed > 0);
         res.message = "已手动停止，完成 " + std::to_string(res.rounds_completed) + " 轮";

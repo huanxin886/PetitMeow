@@ -5,6 +5,7 @@
 #include <string>
 
 #include "petit/json_lite.hpp"
+#include "petit/network_recovery.hpp"
 
 namespace petit {
 
@@ -119,6 +120,7 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
     bool round_saw_complete_action = false;
     double round_started_t = 0.0;
     int ticks = 0;
+    NetworkReconnectGuard net_guard{};
 
     while (!ctx.should_stop()) {
         if (cfg.max_rounds > 0 && res.rounds_completed >= cfg.max_rounds) {
@@ -147,6 +149,23 @@ AssistCraftingResult run_assist_crafting(TaskContext& ctx,
         Image cur_frame = std::move(cap.value);
         const ImageView fv = cur_frame.view();
         const double t = ctx.clock->now_s();
+        if (const auto nr = net_guard.check_throttled(
+                ctx, fv, nullptr, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
+            !nr.ok_to_continue()) {
+            res.ok = false;
+            res.error_code = nr.error_code;
+            if (nr.is_fatal()) {
+                res.stop_reason = "network_fatal";
+                res.interrupt_reason = "network_fatal";
+            } else {
+                res.stop_reason = "stopped";
+            }
+            res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+            break;
+        } else if (nr.recovered()) {
+            last_activity_t = ctx.clock->now_s();
+            continue;
+        }
 
         const bool hud_idle = (ctx.hud_probe != nullptr) && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper);
         // 实机 craft_02_detail/craft_04_done 底部为工作台暖奶油面板，会命中纯色 has_cream_bubble_body，

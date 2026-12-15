@@ -532,9 +532,14 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
             if (detail::dismiss_incoming_call_if_present(ctx, fv, last_call_check_t, 1.5) && !stick.is_multitouch()) {
                 stick.release_move();
             }
-            if (const auto nr = net_guard.check_throttled(ctx, fv, &stick, 2.0, /*require_visual_hint=*/true);
+            if (const auto nr = net_guard.check_throttled(
+                    ctx, fv, &stick, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
                 !nr.ok_to_continue()) {
                 res.ok = false;
+                res.error_code = nr.error_code;
+                if (nr.is_fatal()) {
+                    res.interrupt_reason = "network_fatal";
+                }
                 res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
                 cycle_interrupted = true;
                 break;
@@ -978,6 +983,10 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                     const auto nr = net_guard.check_and_recover(ctx, fv, &stick, /*require_visual_hint=*/false);
                     if (!nr.ok_to_continue()) {
                         res.ok = false;
+                        res.error_code = nr.error_code;
+                        if (nr.is_fatal()) {
+                            res.interrupt_reason = "network_fatal";
+                        }
                         res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
                         cycle_interrupted = true;
                         break;
@@ -1042,6 +1051,10 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                         const auto nr = net_guard.check_and_recover(ctx, fv, &stick, /*require_visual_hint=*/false);
                         if (!nr.ok_to_continue()) {
                             res.ok = false;
+                            res.error_code = nr.error_code;
+                            if (nr.is_fatal()) {
+                                res.interrupt_reason = "network_fatal";
+                            }
                             res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
                             cycle_interrupted = true;
                             break;
@@ -1396,11 +1409,22 @@ AutoNavigateResult run_auto_navigate(TaskContext& ctx, const AutoNavigateConfig&
     nav::NavSession nav;
     bool auto_map_init_tried = false;
     bool already_checked_probe = false;
+    NetworkReconnectGuard entry_net_guard{};
 
     if (!trimmed_target.empty() && !ctx.should_stop()) {
         if (auto probe_cap = ctx.frames->capture(); probe_cap.ok()) {
             already_checked_probe = true;
             const ImageView pfv = probe_cap.value.view();
+            if (const auto nr = entry_net_guard.check_and_recover(ctx, pfv, nullptr, /*require_visual_hint=*/true);
+                !nr.ok_to_continue()) {
+                res.ok = false;
+                res.error_code = nr.error_code;
+                if (nr.is_fatal()) {
+                    res.interrupt_reason = "network_fatal";
+                }
+                res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+                return res;
+            }
             const ArrivalCheck arr = check_arrival_state(ctx, pfv, trimmed_target);
             if (arr == ArrivalCheck::Arrived) {
                 res.arrived = true;
@@ -1429,6 +1453,16 @@ AutoNavigateResult run_auto_navigate(TaskContext& ctx, const AutoNavigateConfig&
     if (!trimmed_target.empty() && cfg.auto_open_map_track && !ctx.should_stop()) {
         if (auto probe_cap = ctx.frames->capture(); probe_cap.ok()) {
             const ImageView pfv = probe_cap.value.view();
+            if (const auto nr = entry_net_guard.check_and_recover(ctx, pfv, nullptr, /*require_visual_hint=*/true);
+                !nr.ok_to_continue()) {
+                res.ok = false;
+                res.error_code = nr.error_code;
+                if (nr.is_fatal()) {
+                    res.interrupt_reason = "network_fatal";
+                }
+                res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
+                return res;
+            }
             const ArrivalCheck arr = check_arrival_state(ctx, pfv, trimmed_target);
             if (arr == ArrivalCheck::Arrived) {
                 res.arrived = true;
@@ -1580,9 +1614,14 @@ AutoNavigateResult run_auto_navigate_with_nav(TaskContext& ctx,
         if (!cap.ok()) { res.ok = false; res.message = cap.error; break; }
         const ImageView fv = cap.value.view();
         const double now = ctx.clock->now_s();
-        if (const auto nr = net_guard.check_throttled(ctx, fv, &stick, 2.0, /*require_visual_hint=*/true);
+        if (const auto nr = net_guard.check_throttled(
+                ctx, fv, &stick, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
             !nr.ok_to_continue()) {
             res.ok = false;
+            res.error_code = nr.error_code;
+            if (nr.is_fatal()) {
+                res.interrupt_reason = "network_fatal";
+            }
             res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
             break;
         } else if (nr.recovered()) {

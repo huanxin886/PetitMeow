@@ -100,6 +100,8 @@ struct AutoCookTaskResult {
     int miracle_feast_detected = 0;
     int miracle_feast_screenshots = 0;
     std::string stop_reason;
+    std::string error_code;
+    std::string interrupt_reason;
     std::string message;
 };
 
