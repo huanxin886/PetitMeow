@@ -261,6 +261,12 @@ public final class DriverClass {
             return false;
         }
         if (attempt.shellFallback) {
+            if (attempt.failed || isBusinessInputBlocked(displayId, "touchUp")) {
+                Ln.w(TAG + String.format(Locale.US,
+                        ": touchUp shell_fallback aborted contact=%d failed=%b display=%d",
+                        contact, attempt.failed, displayId));
+                return false;
+            }
             long held = Math.max(0L, SystemClock.uptimeMillis() - attempt.downUptimeMs);
             VirtualDisplayManager.DisplayConfig cfg = VirtualDisplayManager.INSTANCE.getConfig();
             VirtualDisplayManager.DisplayConfirmationResult confirm = VirtualDisplayManager.INSTANCE.getLastConfirmation();

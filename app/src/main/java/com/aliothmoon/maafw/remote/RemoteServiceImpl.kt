@@ -647,24 +647,32 @@ class RemoteServiceImpl : RemoteService.Stub() {
             return
         }
 
-        // 预览 detach 时先立刻释放滞留触控；对保活与 FPS 施加短时防抖，消除全屏/小窗 SurfaceView 重建抖动
+        // 预览 detach 时先立刻释放滞留触控；非自动任务期即刻归还主屏 Display #0 焦点消除 3 秒失焦窗，
+        // 仅对保活与 FPS 施加短时防抖，消除全屏/小窗 SurfaceView 重建抖动
         releaseStrandedPreviewTouches()
+        if (!isTaskKeepAlive()) {
+            VirtualDisplayManager.restoreMainDisplayFocusIfNeeded()
+        }
+        var scheduled = false
         val detachToken = synchronized(keepAliveLock) {
             previewSurfaceAttached = false
             pendingDetachFuture?.cancel(false)
+            pendingDetachFuture = null
             val nextSeq = ++previewDetachSeq
             if (!destroyed.get()) {
-                pendingDetachFuture = runCatching {
+                val future = runCatching {
                     previewDetachExecutor.schedule(
                         { commitDebouncedPreviewDetach(nextSeq) },
                         PREVIEW_DETACH_DEBOUNCE_MS,
                         TimeUnit.MILLISECONDS,
                     )
                 }.getOrNull()
+                pendingDetachFuture = future
+                scheduled = future != null
             }
             nextSeq
         }
-        if (destroyed.get()) {
+        if (!scheduled) {
             commitDebouncedPreviewDetach(detachToken)
         }
     }
@@ -863,6 +871,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
                     if (!PowerController.ensureDisplayAwake(vdId)) {
                         Ln.w("$TAG: startRun found sleeping VD $vdId that could not be woken in-place")
                     }
+                }
+            },
+            onRunStartedBackground = {
+                backgroundDisplayId()?.let { vdId ->
                     VirtualDisplayManager.applyFocusBoostIfEnabled(vdId)
                 }
             },
@@ -1969,6 +1981,7 @@ internal fun executeStartRun(
     syncKeepAlive: () -> Unit,
     syncBgrConsumerOnReject: () -> Unit,
     ensureDisplayAwake: () -> Unit = {},
+    onRunStartedBackground: () -> Unit = {},
 ): Boolean {
     val isBackground = displayMode == DisplayMode.BACKGROUND
     setBgrConsumerActive(true)
@@ -1976,9 +1989,15 @@ internal fun executeStartRun(
         ensureDisplayAwake()
         blankIfVacant()
     }
-    val started = startRunner()
+    val started = try {
+        startRunner()
+    } catch (t: Throwable) {
+        syncBgrConsumerOnReject()
+        throw t
+    }
     if (started) {
         if (isBackground) {
+            onRunStartedBackground()
             startWatchdog()
             startStaleFrameGuard()
         }

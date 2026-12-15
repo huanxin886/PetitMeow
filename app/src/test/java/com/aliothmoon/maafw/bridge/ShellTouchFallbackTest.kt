@@ -8,7 +8,10 @@ import com.aliothmoon.maafw.remote.PreviewShellGestureTracker
 import com.aliothmoon.maafw.remote.executePreviewTouchDown
 import com.aliothmoon.maafw.remote.executePreviewTouchMove
 import com.aliothmoon.maafw.remote.executePreviewTouchUp
+import com.aliothmoon.maafw.remote.internal.FrameHealthSample
+import com.aliothmoon.maafw.remote.internal.FrameHealthTriage
 import com.aliothmoon.maafw.remote.internal.InputLeaseManager
+import com.aliothmoon.maafw.remote.internal.StaleFrameGuard
 import com.aliothmoon.maafw.third.Ln
 import com.aliothmoon.maafw.third.wrappers.InputManager
 import io.mockk.every
@@ -244,5 +247,81 @@ class ShellTouchFallbackTest {
         )
         assertFalse(rejectedDuringRun)
         assertFalse(directOrFallbackCalled)
+    }
+
+    @Test
+    fun `DriverClass shellFallback touchUp aborts without dispatching when attempt failed or StaleFrameGuard blocks`() {
+        var shellDispatches = 0
+        ShellTouchFallback.setExecutorForTest { _, _ ->
+            shellDispatches++
+            ShellTouchFallback.ExecResult(true, false, 0, "")
+        }
+        every { inputManager.injectInputEvent(any(), any()) } returns false
+        every { inputManager.lastFailureKind } returns InputManager.InjectionFailureKind.SECURITY_EXCEPTION
+        every { inputManager.lastFailureReason } returns "SECURITY_EXCEPTION_INJECT_EVENTS"
+
+        try {
+            // 1. touchDown 进入 shellFallback 后，StaleFrameGuard 判定错屏阻断业务输入
+            assertTrue(DriverClass.touchDown(200, 200, 0, 5))
+            StaleFrameGuard.evaluateSampleForTest(
+                triage = FrameHealthTriage(),
+                sample = FrameHealthSample(
+                    nowElapsedMs = 2_000L,
+                    displayModeBackground = true,
+                    displayId = 5,
+                    expectedDisplayGeneration = 1L,
+                    observedDisplayGeneration = 2L,
+                    targetOnExpectedDisplay = true,
+                    targetObservedDisplayId = 5,
+                    producedFrameSeq = 10L,
+                    lastNewFrameElapsedMs = 1_900L,
+                    bufferReadCount = 10L,
+                    isSolidWhite = false,
+                    isSolidBlack = false,
+                    isBlankSeeded = false,
+                    lumaMin = 10,
+                    lumaMax = 200,
+                    lumaMean = 100,
+                    contentHash = 0x1L,
+                    targetProcessAlive = true,
+                ),
+            )
+            // touchMove 被 StaleFrameGuard 阻断并标记 attempt.failed = true，touchUp 绝不得再发全新 shell 点击/滑动
+            assertFalse(DriverClass.touchMove(400, 200, 0, 5))
+            assertFalse(DriverClass.touchUp(400, 200, 0, 5))
+            assertEquals("Aborted shellFallback gesture must emit zero shell commands", 0, shellDispatches)
+            verify(exactly = 0) { callback.onCallback(any(), any(), any(), any()) }
+
+            // 2. 无 touchMove 的单击在 touchDown -> touchUp 之间进入 StaleFrameGuard 阻断态时，touchUp 同样必须拦截
+            StaleFrameGuard.resetForTest()
+            assertTrue(DriverClass.touchDown(300, 300, 0, 5))
+            StaleFrameGuard.evaluateSampleForTest(
+                triage = FrameHealthTriage(),
+                sample = FrameHealthSample(
+                    nowElapsedMs = 3_000L,
+                    displayModeBackground = true,
+                    displayId = 5,
+                    expectedDisplayGeneration = 1L,
+                    observedDisplayGeneration = 2L,
+                    targetOnExpectedDisplay = true,
+                    targetObservedDisplayId = 5,
+                    producedFrameSeq = 10L,
+                    lastNewFrameElapsedMs = 2_900L,
+                    bufferReadCount = 10L,
+                    isSolidWhite = false,
+                    isSolidBlack = false,
+                    isBlankSeeded = false,
+                    lumaMin = 10,
+                    lumaMax = 200,
+                    lumaMean = 100,
+                    contentHash = 0x2L,
+                    targetProcessAlive = true,
+                ),
+            )
+            assertFalse(DriverClass.touchUp(300, 300, 0, 5))
+            assertEquals("Blocked tap touchUp must emit zero shell commands", 0, shellDispatches)
+        } finally {
+            StaleFrameGuard.resetForTest()
+        }
     }
 }

@@ -55,6 +55,8 @@ public final class ShellTouchFallback {
         ExecResult execute(List<String> argv, long timeoutMs);
     }
 
+    private static final long REAP_TIMEOUT_MS = 200L;
+
     private static final CommandExecutor DEFAULT_EXECUTOR = new CommandExecutor() {
         @Override
         public ExecResult execute(List<String> argv, long timeoutMs) {
@@ -65,7 +67,7 @@ public final class ShellTouchFallback {
                         .start();
                 boolean finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
                 if (!finished) {
-                    process.destroyForcibly();
+                    destroyAndReap(process);
                     return new ExecResult(false, true, -1, "timeout");
                 }
                 int exitCode = process.exitValue();
@@ -73,22 +75,54 @@ public final class ShellTouchFallback {
                 return new ExecResult(exitCode == 0, false, exitCode, snippet);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                if (process != null) {
-                    process.destroyForcibly();
-                }
+                destroyAndReap(process);
                 return new ExecResult(false, false, -1, "interrupted");
             } catch (IOException | RuntimeException e) {
-                if (process != null) {
-                    process.destroyForcibly();
-                }
+                destroyAndReap(process);
                 String msg = e.getMessage();
                 String snippet = (msg == null || msg.isEmpty())
                         ? e.getClass().getSimpleName()
                         : e.getClass().getSimpleName() + ": " + msg;
                 return new ExecResult(false, false, -1, truncateSnippet(snippet));
+            } finally {
+                closeProcessStreams(process);
             }
         }
     };
+
+    private static void destroyAndReap(Process process) {
+        if (process == null) {
+            return;
+        }
+        try {
+            process.destroyForcibly();
+            process.waitFor(REAP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (RuntimeException ignored) {
+            // 收割兜底绝不再抛异常
+        }
+    }
+
+    private static void closeProcessStreams(Process process) {
+        if (process == null) {
+            return;
+        }
+        closeQuietly(process.getInputStream());
+        closeQuietly(process.getOutputStream());
+        closeQuietly(process.getErrorStream());
+    }
+
+    private static void closeQuietly(java.io.Closeable closeable) {
+        if (closeable == null) {
+            return;
+        }
+        try {
+            closeable.close();
+        } catch (IOException | RuntimeException ignored) {
+            // 忽略已关闭或断管流异常
+        }
+    }
 
     private static volatile CommandExecutor executor = DEFAULT_EXECUTOR;
     private static final AtomicInteger stickyDisplayId = new AtomicInteger(-1);

@@ -111,6 +111,46 @@ class Fps15WakeDebounceAndFocusBoostTest {
         )
         assertTrue(startedPrimary)
         assertFalse("PRIMARY mode must never invoke VD wake-up", "ensure_awake" in primaryEvents)
+
+        // 起跑被拒或抛异常时绝不触发 onRunStartedBackground（避免主屏 Display #0 焦点永久泄漏）
+        val rejectEvents = mutableListOf<String>()
+        val rejected = executeStartRun(
+            displayMode = DisplayMode.BACKGROUND,
+            setBgrConsumerActive = { rejectEvents += "bgr:$it" },
+            ensureDisplayAwake = { rejectEvents += "ensure_awake" },
+            onRunStartedBackground = { rejectEvents += "focus_boost" },
+            blankIfVacant = { rejectEvents += "blank" },
+            startRunner = {
+                rejectEvents += "runner_reject"
+                false
+            },
+            startWatchdog = { rejectEvents += "watchdog" },
+            startStaleFrameGuard = { rejectEvents += "stale" },
+            syncKeepAlive = { rejectEvents += "keepalive" },
+            syncBgrConsumerOnReject = { rejectEvents += "sync_reject" },
+        )
+        assertFalse(rejected)
+        assertFalse("Rejected startRun must never apply focus boost", "focus_boost" in rejectEvents)
+        assertEquals(listOf("bgr:true", "ensure_awake", "blank", "runner_reject", "sync_reject"), rejectEvents)
+
+        val throwEvents = mutableListOf<String>()
+        val thrown = runCatching {
+            executeStartRun(
+                displayMode = DisplayMode.BACKGROUND,
+                setBgrConsumerActive = { throwEvents += "bgr:$it" },
+                ensureDisplayAwake = { throwEvents += "ensure_awake" },
+                onRunStartedBackground = { throwEvents += "focus_boost" },
+                blankIfVacant = { throwEvents += "blank" },
+                startRunner = { throw IllegalStateException("boom") },
+                startWatchdog = { throwEvents += "watchdog" },
+                startStaleFrameGuard = { throwEvents += "stale" },
+                syncKeepAlive = { throwEvents += "keepalive" },
+                syncBgrConsumerOnReject = { throwEvents += "sync_reject" },
+            )
+        }.exceptionOrNull()
+        assertTrue(thrown is IllegalStateException)
+        assertFalse("Throwing startRunner must never apply focus boost", "focus_boost" in throwEvents)
+        assertTrue("Throwing startRunner must still restore BGR consumer", "sync_reject" in throwEvents)
     }
 
     @Test

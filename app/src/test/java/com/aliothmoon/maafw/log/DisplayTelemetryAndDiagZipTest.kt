@@ -278,4 +278,45 @@ class DisplayTelemetryAndDiagZipTest {
             assertFalse("Dynamic secret must be scrubbed from app_tail.log", "mySecretPin9876" in tailBody)
         }
     }
+
+    @Test
+    fun `collectLatestRunReport and exportDiagnosticBundle strictly prevent cross-run report contamination`() = runTest {
+        val debugDir = File(base, "debug").apply { mkdirs() }
+        val otherRunDir = File(debugDir, "runs/exec-ok-2").apply { mkdirs() }
+        File(otherRunDir, "report.json").writeText("""{"runId":"exec-ok-2","status":"ok"}""")
+
+        // 无 runId 或目标轮次 exec-fail-1 无 report.json 时，绝不可串包塞入 exec-ok-2 的报告
+        assertNull(LogExportCollector.collectLatestRunReport(listOf(debugDir), null))
+        assertNull(LogExportCollector.collectLatestRunReport(listOf(debugDir), ""))
+        assertNull(LogExportCollector.collectLatestRunReport(listOf(debugDir), "exec-fail-1"))
+        assertNotNull(LogExportCollector.collectLatestRunReport(listOf(debugDir), "exec-ok-2"))
+
+        val failedWithoutReport = AuthoritativeRunSnapshot(
+            appSessionId = "app-session-1",
+            executionId = "exec-fail-1",
+            sessionPhase = SessionLifecyclePhase.ENDED,
+            sessionOutcome = SessionOutcome.FAILED,
+            diagnosticsHealth = DiagnosticsHealth(),
+            updatedAtEpochMs = 10_000L,
+        )
+        val svc = LogExportService(
+            context = mockk<Context>(),
+            baseDir = { base },
+            roots = { listOf(debugDir) },
+            debugMode = { false },
+            deviceInfo = { "device=test" },
+            secrets = { emptyList() },
+            authoritativeSnapshotProvider = { failedWithoutReport },
+            bootEventsProvider = { emptyList() },
+            bootFilesProvider = { emptyList() },
+        )
+        val zip = svc.exportDiagnosticBundle(scope = DiagnosticExportScope.LatestFailure)
+        assertNotNull(zip)
+        ZipFile(zip!!).use { archive ->
+            assertNull(
+                "Must not contaminate exec-fail-1 ZIP with exec-ok-2 report.json",
+                archive.getEntry("runs/report.json"),
+            )
+        }
+    }
 }

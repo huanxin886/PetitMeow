@@ -319,9 +319,19 @@ public final class DisplayManager {
         return createVirtualDisplayWithRefreshRateFallback(
                 Build.VERSION.SDK_INT,
                 safeRate,
-                () -> {
-                    try {
-                        return createVirtualDisplayViaConfigReflection(
+                () -> createVirtualDisplayViaConfigReflection(
+                        dm,
+                        VIRTUAL_DISPLAY_CONFIG_CLASS,
+                        VIRTUAL_DISPLAY_CONFIG_BUILDER_CLASS,
+                        name,
+                        width,
+                        height,
+                        dpi,
+                        surface,
+                        flags,
+                        safeRate),
+                safeRate > VD_REQUESTED_REFRESH_RATE_HZ
+                        ? () -> createVirtualDisplayViaConfigReflection(
                                 dm,
                                 VIRTUAL_DISPLAY_CONFIG_CLASS,
                                 VIRTUAL_DISPLAY_CONFIG_BUILDER_CLASS,
@@ -331,27 +341,8 @@ public final class DisplayManager {
                                 dpi,
                                 surface,
                                 flags,
-                                safeRate);
-                    } catch (Throwable highRateError) {
-                        if (safeRate > VD_REQUESTED_REFRESH_RATE_HZ) {
-                            Ln.w("VirtualDisplayConfig.Builder(" + safeRate + "Hz) failed ("
-                                    + formatFailureReason(unwrapInvocationTarget(highRateError))
-                                    + "), retrying 60Hz");
-                            return createVirtualDisplayViaConfigReflection(
-                                    dm,
-                                    VIRTUAL_DISPLAY_CONFIG_CLASS,
-                                    VIRTUAL_DISPLAY_CONFIG_BUILDER_CLASS,
-                                    name,
-                                    width,
-                                    height,
-                                    dpi,
-                                    surface,
-                                    flags,
-                                    VD_REQUESTED_REFRESH_RATE_HZ);
-                        }
-                        throw highRateError;
-                    }
-                },
+                                VD_REQUESTED_REFRESH_RATE_HZ)
+                        : null,
                 () -> dm.createVirtualDisplay(name, width, height, dpi, surface, flags));
     }
 
@@ -389,37 +380,72 @@ public final class DisplayManager {
             float requestedRefreshRate,
             VirtualDisplayCreator configCreator,
             VirtualDisplayCreator legacyCreator) throws Exception {
+        return createVirtualDisplayWithRefreshRateFallback(
+                sdkInt, requestedRefreshRate, configCreator, null, legacyCreator);
+    }
+
+    static VirtualDisplayCreationResult createVirtualDisplayWithRefreshRateFallback(
+            int sdkInt,
+            float requestedRefreshRate,
+            VirtualDisplayCreator configCreator,
+            VirtualDisplayCreator fallback60HzCreator,
+            VirtualDisplayCreator legacyCreator) throws Exception {
         String fallbackReason;
         if (sdkInt >= AndroidVersions.API_34_ANDROID_14 && requestedRefreshRate > 0f) {
             try {
                 VirtualDisplay vd = configCreator.create();
                 if (vd != null) {
-                    String createPath = Math.round(requestedRefreshRate) == Math.round(VD_REQUESTED_REFRESH_RATE_HZ)
-                            ? VD_CREATE_PATH_CONFIG_BUILDER_60HZ
-                            : ("config_builder_" + Math.round(requestedRefreshRate) + "hz");
                     return new VirtualDisplayCreationResult(
                             vd,
-                            createPath,
+                            creationPathForRefreshRate(requestedRefreshRate),
                             requestedRefreshRate,
                             null);
                 }
                 fallbackReason = "config_builder_returned_null";
-                Ln.w("VirtualDisplayConfig.Builder(60Hz) returned null, falling back to legacy 6-arg createVirtualDisplay");
+                Ln.w("VirtualDisplayConfig.Builder(" + requestedRefreshRate
+                        + "Hz) returned null, falling back");
             } catch (Throwable t) {
                 Throwable root = unwrapInvocationTarget(t);
-                if (root instanceof LinkageError
-                        || root instanceof ReflectiveOperationException
-                        || root instanceof SecurityException
-                        || root instanceof RuntimeException) {
+                if (isRecoverableConfigFailure(root)) {
                     fallbackReason = formatFailureReason(root);
-                    Ln.w("VirtualDisplayConfig.Builder(60Hz) failed (" + fallbackReason
-                            + "), falling back to legacy 6-arg createVirtualDisplay");
+                    Ln.w("VirtualDisplayConfig.Builder(" + requestedRefreshRate + "Hz) failed ("
+                            + fallbackReason + "), falling back");
                 } else if (root instanceof Error) {
                     throw (Error) root;
                 } else if (root instanceof Exception) {
                     throw (Exception) root;
                 } else {
                     throw new RuntimeException(root);
+                }
+            }
+
+            // 高刷（>60Hz）建屏失败时降级重试 60Hz，并如实记录实际生效路径与降级原因，绝不伪报高刷
+            if (requestedRefreshRate > VD_REQUESTED_REFRESH_RATE_HZ && fallback60HzCreator != null) {
+                String highRateFailure = fallbackReason;
+                try {
+                    VirtualDisplay vd60 = fallback60HzCreator.create();
+                    if (vd60 != null) {
+                        return new VirtualDisplayCreationResult(
+                                vd60,
+                                VD_CREATE_PATH_CONFIG_BUILDER_60HZ,
+                                VD_REQUESTED_REFRESH_RATE_HZ,
+                                "downgraded_from_" + Math.round(requestedRefreshRate) + "hz:" + highRateFailure);
+                    }
+                    fallbackReason = "config_builder_60hz_returned_null";
+                    Ln.w("VirtualDisplayConfig.Builder(60Hz) fallback returned null, falling back to legacy 6-arg");
+                } catch (Throwable t60) {
+                    Throwable root60 = unwrapInvocationTarget(t60);
+                    if (isRecoverableConfigFailure(root60)) {
+                        fallbackReason = formatFailureReason(root60);
+                        Ln.w("VirtualDisplayConfig.Builder(60Hz) fallback failed (" + fallbackReason
+                                + "), falling back to legacy 6-arg createVirtualDisplay");
+                    } else if (root60 instanceof Error) {
+                        throw (Error) root60;
+                    } else if (root60 instanceof Exception) {
+                        throw (Exception) root60;
+                    } else {
+                        throw new RuntimeException(root60);
+                    }
                 }
             }
         } else {
@@ -445,6 +471,19 @@ public final class DisplayManager {
             }
             throw new RuntimeException(root);
         }
+    }
+
+    private static String creationPathForRefreshRate(float requestedRefreshRate) {
+        return Math.round(requestedRefreshRate) == Math.round(VD_REQUESTED_REFRESH_RATE_HZ)
+                ? VD_CREATE_PATH_CONFIG_BUILDER_60HZ
+                : ("config_builder_" + Math.round(requestedRefreshRate) + "hz");
+    }
+
+    private static boolean isRecoverableConfigFailure(Throwable root) {
+        return root instanceof LinkageError
+                || root instanceof ReflectiveOperationException
+                || root instanceof SecurityException
+                || root instanceof RuntimeException;
     }
 
     private static Throwable unwrapInvocationTarget(Throwable t) {

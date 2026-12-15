@@ -165,12 +165,13 @@ object LogExportCollector {
     }
 
     /**
-     * 定位与当前或最近运行关联的 `runs/<runId>/report.json` 摘要报告：
-     * 优先精确匹配 `runId`，未命中时取最近修改的 `report.json`（排除 export/ 目录）。
+     * 按明确 [runId] 精确匹配 `runs/<runId>/report.json` 摘要报告（排除 export/ 目录）。
+     * 严守作用域隔离（Astra 03-07）：`runId` 为空直接返回 null；非空时仅接受精确匹配该轮次的报告，
+     * 绝不回退混入其他轮次的 `report.json` 造成跨轮次串包污染。
      */
-    fun collectLatestRunReport(roots: List<File>, runId: String? = null): File? {
+    fun collectLatestRunReport(roots: List<File>, runId: String?): File? {
+        val targetRunId = runId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val exact = mutableListOf<File>()
-        val fallback = mutableListOf<File>()
         val seen = HashSet<String>()
         for (root in roots) {
             if (!root.isDirectory) continue
@@ -178,21 +179,15 @@ object LogExportCollector {
                 .filter { it.isFile && it.name.equals("report.json", ignoreCase = true) }
                 .filter { file ->
                     val p = file.invariantSeparatorsPath
-                    !p.contains("/$EXPORT_DIR_NAME/") && p.contains("/$RUN_DIAGNOSTICS_DIR_NAME/")
+                    !p.contains("/$EXPORT_DIR_NAME/") &&
+                        p.contains("/$RUN_DIAGNOSTICS_DIR_NAME/$targetRunId/")
                 }
                 .forEach { file ->
                     val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
-                    if (!seen.add(key)) return@forEach
-                    val p = file.invariantSeparatorsPath
-                    if (!runId.isNullOrBlank() && p.contains("/$RUN_DIAGNOSTICS_DIR_NAME/$runId/")) {
-                        exact += file
-                    } else {
-                        fallback += file
-                    }
+                    if (seen.add(key)) exact += file
                 }
         }
         return exact.maxByOrNull { it.lastModified() }
-            ?: fallback.maxByOrNull { it.lastModified() }
     }
 
     /** 定位最近的 `app.log`（用于脱敏尾部关键事件打包，排除 export/ 目录）。 */

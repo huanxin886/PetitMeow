@@ -573,10 +573,15 @@ class LogExportService(
                 }
             }
 
-            // current_run / latest_failure 诊断包在存在时附带最近运行摘要报告与脱敏 app.log 尾部关键事件
+            // current_run / latest_failure 诊断包在存在明确 executionId 时精确附带对应轮次摘要，并附脱敏 app.log 尾部
             if (scope == DiagnosticExportScope.CurrentRun || scope == DiagnosticExportScope.LatestFailure) {
                 val rootDirs = roots()
-                val runReport = LogExportCollector.collectLatestRunReport(rootDirs, snapshot.executionId)
+                val scopedExecId = snapshot.executionId?.trim()?.takeIf { it.isNotEmpty() }
+                val runReport = if (scopedExecId != null) {
+                    LogExportCollector.collectLatestRunReport(rootDirs, scopedExecId)
+                } else {
+                    null
+                }
                 if (runReport != null) {
                     val entryName = "runs/report.json"
                     val estimated = (runReport.length() * DEFAULT_TEXT_RATIO * RATIO_MARGIN).toLong()
