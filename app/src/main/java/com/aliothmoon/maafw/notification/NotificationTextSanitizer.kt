@@ -14,8 +14,9 @@ import kotlinx.serialization.json.JsonPrimitive
 object NotificationTextSanitizer {
 
     private val BEARER_PATTERN = Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}""")
+    private val QQBOT_AUTH_PATTERN = Regex("""(?i)\bQQBot\s+[A-Za-z0-9._~+/=-]{8,}""")
     private val KEY_VALUE_SECRET_PATTERN = Regex(
-        """(?i)\b(token|access_token|bot_token|api_key|apikey|secret|password|passwd|sendkey|send_key|device_key)\s*([=:])\s*([^\s&,"'}{;]{4,})""",
+        """(?i)\b(token|access_token|bot_token|api_key|apikey|app_secret|appsecret|client_secret|clientsecret|secret|password|passwd|sendkey|send_key|device_key)\s*([=:])\s*([^\s&,"'}{;]{4,})""",
     )
     private val URL_CREDENTIALS_PATTERN = Regex("""(https?://)([^:@/\s]+):([^@/\s]+)@""")
     private val TELEGRAM_BOT_TOKEN_PATTERN = Regex("""\bbot\d{6,}:[A-Za-z0-9_-]{20,}\b""")
@@ -25,6 +26,7 @@ object NotificationTextSanitizer {
     fun redactSecrets(text: String): String {
         if (text.isEmpty()) return text
         var result = BEARER_PATTERN.replace(text, "Bearer [REDACTED]")
+        result = QQBOT_AUTH_PATTERN.replace(result, "QQBot [REDACTED]")
         result = TELEGRAM_BOT_TOKEN_PATTERN.replace(result, "bot[REDACTED]")
         result = URL_CREDENTIALS_PATTERN.replace(result, "$1[REDACTED]:[REDACTED]@")
         result = KEY_VALUE_SECRET_PATTERN.replace(result) { match ->

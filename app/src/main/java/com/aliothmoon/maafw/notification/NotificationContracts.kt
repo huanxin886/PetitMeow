@@ -5,6 +5,7 @@ import com.aliothmoon.maafw.domain.EventNotificationLevel
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.notification.live.LiveBackend
 import com.aliothmoon.maafw.notification.live.LiveCapability
+import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayState
 
 /**
  * 通知设置页的聚合态
@@ -23,6 +24,10 @@ data class NotificationUiState(
     val live: LiveCapability? = null,
     /** 运行通知：用户选的方式；null 是没选过 */
     val livePreference: LiveBackend? = null,
+    /** QQ 官方 Bot 是否已保存加密 AppSecret（绝不向 UI 暴露明文密钥） */
+    val qqBotHasSecret: Boolean = false,
+    /** QQ 官方 Bot 私聊指令 WebSocket 网关实时状态 */
+    val qqBotGatewayState: QqBotGatewayState = QqBotGatewayState(),
 )
 
 sealed interface NotificationIntent {
@@ -50,6 +55,15 @@ sealed interface NotificationIntent {
 
     /** 按当前生效的方式发一条假进度 */
     data class SendLiveTest(val title: String, val body: String) : NotificationIntent
+
+    /** 保存并加密 QQ Bot AppSecret（绝不落明文 DataStore） */
+    data class SaveQqBotSecret(val secret: String) : NotificationIntent
+
+    /** 清除已保存的 QQ Bot 加密 AppSecret 并清理内存 Token */
+    data object ClearQqBotSecret : NotificationIntent
+
+    /** 手动触发 QQ Bot 网关重连 */
+    data object RetryQqBotGateway : NotificationIntent
 }
 
 sealed interface NotificationEffect {

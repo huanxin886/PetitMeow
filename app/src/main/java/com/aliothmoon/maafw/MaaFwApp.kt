@@ -26,6 +26,8 @@ import com.aliothmoon.maafw.log.ProcessForensics
 import com.aliothmoon.maafw.mcp.McpControlBridgeService
 import com.aliothmoon.maafw.mcp.McpServerManager
 import com.aliothmoon.maafw.mcp.mcpModule
+import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayManager
+import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayService
 import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.service.RunForegroundService
 import com.aliothmoon.maafw.overlay.FloatingMinimapController
@@ -167,12 +169,19 @@ class MaaFwApp : Application() {
         // 外部 MCP 控制桥默认关闭，setup() 仅订阅设置变更，未开启时不监听端口也不起 FGS
         val mcpServerManager = koin.get<McpServerManager>()
         mcpServerManager.setup()
-        registerShutdownHooks(koin, mcpServerManager)
+        // QQ 官方 Bot 私聊指令监听默认关闭，setup() 仅订阅设置流，未开启时严格零联网
+        val qqBotGatewayManager = koin.get<QqBotGatewayManager>()
+        qqBotGatewayManager.setup()
+        registerShutdownHooks(koin, mcpServerManager, qqBotGatewayManager)
         // 进程级守护透明小地图浮窗隔离：切回无障碍或虚拟屏停止时（即使 Activity 在后台）立即撤窗
         observeFloatingMinimapIsolation(koin)
     }
 
-    private fun registerShutdownHooks(koin: Koin, mcpServerManager: McpServerManager) {
+    private fun registerShutdownHooks(
+        koin: Koin,
+        mcpServerManager: McpServerManager,
+        qqBotGatewayManager: QqBotGatewayManager,
+    ) {
         val runnerPort = koin.get<RunnerPort>()
         val overlayController = koin.get<OverlayController>()
         val screenSaver = koin.get<ScreenSaverOverlayManager>()
@@ -185,6 +194,7 @@ class MaaFwApp : Application() {
                 },
                 stopMcpRuntime = {
                     mcpServerManager.shutdownRuntime()
+                    qqBotGatewayManager.shutdownRuntime()
                 },
                 shutdownRemote = { budgetMs ->
                     RemoteServiceManager.shutdownAndUnbind(budgetMs)
@@ -199,6 +209,7 @@ class MaaFwApp : Application() {
                 },
                 stopForegroundServices = {
                     McpControlBridgeService.stop(this)
+                    QqBotGatewayService.stop(this)
                     RunForegroundService.stop(this)
                 },
             ),

@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.di
 
+import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
 import com.aliothmoon.maafw.i18n.UiText
@@ -28,9 +29,21 @@ import com.aliothmoon.maafw.notification.provider.GotifyProvider
 import com.aliothmoon.maafw.notification.provider.KookProvider
 import com.aliothmoon.maafw.notification.provider.QmsgProvider
 import com.aliothmoon.maafw.notification.provider.QmsgV3Provider
+import com.aliothmoon.maafw.notification.provider.QqBotProvider
 import com.aliothmoon.maafw.notification.provider.ServerChanProvider
 import com.aliothmoon.maafw.notification.provider.SmtpProvider
 import com.aliothmoon.maafw.notification.provider.TelegramProvider
+import com.aliothmoon.maafw.notification.qqbot.AndroidQqBotGatewayForegroundBridge
+import com.aliothmoon.maafw.notification.qqbot.OkHttpQqBotWebSocketConnector
+import com.aliothmoon.maafw.notification.qqbot.QqBotApiClient
+import com.aliothmoon.maafw.notification.qqbot.QqBotApiEndpoints
+import com.aliothmoon.maafw.notification.qqbot.QqBotCommandHandler
+import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayForegroundBridge
+import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayManager
+import com.aliothmoon.maafw.notification.qqbot.QqBotSecretStore
+import com.aliothmoon.maafw.notification.qqbot.QqBotStatusSnapshotProvider
+import com.aliothmoon.maafw.notification.qqbot.QqBotTokenManager
+import com.aliothmoon.maafw.notification.qqbot.QqBotWebSocketConnector
 import com.aliothmoon.maafw.util.HttpClientHelper
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.qualifier.named
@@ -48,9 +61,50 @@ val notificationModule = module {
     single { XmsfNetworkGate(androidContext(), get(), get(named<AppCoroutineScope>())) }
     single { RunNotificationTester(androidContext(), get(), get(), get(), get(named<AppCoroutineScope>())) }
 
+    // QQ 官方 Bot 加密凭据、API v2 客户端与私聊指令 WebSocket 网关
+    single { QqBotSecretStore.create(androidContext()) }
+    single { QqBotTokenManager(get()) }
+    single { QqBotApiClient(httpClient = get(), tokenManager = get()) }
+    single {
+        QqBotStatusSnapshotProvider.create(
+            progressAggregator = get(),
+            runnerPort = get(),
+            servicePort = get(),
+            configurationStore = get(),
+            projectRepository = get(),
+            appSettingsManager = get(),
+        )
+    }
+    single<QqBotWebSocketConnector> { OkHttpQqBotWebSocketConnector(get()) }
+    single<QqBotGatewayForegroundBridge> { AndroidQqBotGatewayForegroundBridge(androidContext()) }
+    single {
+        val renderer = get<LocalizedTextRenderer>()
+        QqBotCommandHandler(
+            apiClient = get(),
+            statusSnapshotProvider = get(),
+            appVersion = BuildConfig.VERSION_NAME,
+            renderText = renderer::render,
+            isGatewayOnline = { get<QqBotGatewayManager>().state.value.isOnline },
+        )
+    }
+    single {
+        QqBotGatewayManager(
+            settingsManager = get(),
+            secretStore = get(),
+            tokenManager = get(),
+            apiClient = get(),
+            commandHandler = get(),
+            wsConnector = get(),
+            foregroundBridge = get(),
+            appScope = get(named<AppCoroutineScope>()),
+        )
+    }
+
     single {
         val http = get<HttpClientHelper>()
         val settings = get<NotificationSettingsManager>()
+        val qqBotSecretStore = get<QqBotSecretStore>()
+        val renderer = get<LocalizedTextRenderer>()
         ExternalNotificationService(
             settingsManager = settings,
             providerList = listOf(
@@ -66,8 +120,21 @@ val notificationModule = module {
                 QmsgV3Provider(http, settings),
                 GotifyProvider(http, settings),
                 CustomWebhookProvider(http, settings),
+                QqBotProvider(
+                    apiClient = get(),
+                    settingsManager = settings,
+                    secretStore = qqBotSecretStore,
+                    renderText = renderer::render,
+                ),
             ),
             scope = get(named<AppCoroutineScope>()),
+            secretFingerprintProvider = { providerId ->
+                if (providerId == QqBotApiEndpoints.PROVIDER_ID) {
+                    qqBotSecretStore.secretFingerprint()
+                } else {
+                    ""
+                }
+            },
         )
     }
 

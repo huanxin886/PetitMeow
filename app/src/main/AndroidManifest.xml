@@ -135,6 +135,16 @@
                 android:value="Keeps the local MCP Streamable HTTP control bridge alive when explicitly enabled by the user" />
         </service>
 
+        <!-- QQ 官方 Bot 私聊指令监听保活前台服务（默认关闭，仅用户显式启用 QQ Bot 私聊监听时运行） -->
+        <service
+            android:name=".notification.qqbot.QqBotGatewayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the QQ Official Bot WebSocket command gateway alive when explicitly enabled by the user" />
+        </service>
+
         <!-- 过滤音量键组合，并在 InputText 时写入输入框；用途见 AccessibilityHelperService -->
         <service
             android:name=".service.AccessibilityHelperService"

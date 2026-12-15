@@ -75,4 +75,13 @@ data class NotificationSettings(
     @PrefKey(default = "") val customWebhookUrl: String = "",
     @PrefKey(default = "") val customWebhookHeaders: String = "",
     @PrefKey(default = "") val customWebhookBody: String = "",
+    // QQ 官方 Bot 配置（AppSecret 走独立 Keystore 加密存储，不落明文 DataStore）
+    @PrefKey(default = "") val qqBotAppId: String = "",
+    @PrefKey(default = "") val qqBotOwnerOpenId: String = "",
+    @PrefKey(default = "false") val qqBotSandbox: String = "false",
+    /** "auto" | "plain" | "template" */
+    @PrefKey(default = "auto") val qqBotMarkdownMode: String = "auto",
+    @PrefKey(default = "") val qqBotMarkdownTemplateId: String = "",
+    /** 私聊 WebSocket 指令监听总开关：默认关闭，严守零静默联网红线 */
+    @PrefKey(default = "false") val qqBotCommandListenerEnabled: String = "false",
 )

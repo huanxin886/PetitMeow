@@ -3,8 +3,13 @@ package com.aliothmoon.maafw.notification
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aliothmoon.maafw.MaaDispatchers
+import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.notification.live.LiveCapabilityProbe
 import com.aliothmoon.maafw.notification.live.RunNotificationTester
+import com.aliothmoon.maafw.notification.qqbot.QqBotGatewayManager
+import com.aliothmoon.maafw.notification.qqbot.QqBotSecretStore
+import com.aliothmoon.maafw.notification.qqbot.QqBotTokenManager
 import com.aliothmoon.maafw.settings.AppSettingsManager
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -29,6 +34,9 @@ class NotificationSettingsViewModel(
     private val eventNotifier: RunEventNotifier,
     private val liveProbe: LiveCapabilityProbe,
     private val liveTester: RunNotificationTester,
+    private val qqBotSecretStore: QqBotSecretStore,
+    private val qqBotGatewayManager: QqBotGatewayManager,
+    private val qqBotTokenManager: QqBotTokenManager,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(NotificationUiState())
@@ -71,6 +79,16 @@ class NotificationSettingsViewModel(
                         it
                     )
                 )
+            }
+        }
+        viewModelScope.launch {
+            qqBotSecretStore.hasAppSecret.collect { hasSecret ->
+                _uiState.update { it.copy(qqBotHasSecret = hasSecret) }
+            }
+        }
+        viewModelScope.launch {
+            qqBotGatewayManager.state.collect { gwState ->
+                _uiState.update { it.copy(qqBotGatewayState = gwState) }
             }
         }
     }
@@ -122,6 +140,37 @@ class NotificationSettingsViewModel(
             NotificationIntent.RefreshLiveCapability -> viewModelScope.launch { refreshLive() }
 
             is NotificationIntent.SendLiveTest -> liveTester.send(intent.title, intent.body)
+
+            is NotificationIntent.SaveQqBotSecret -> viewModelScope.launch {
+                val ok = withContext(MaaDispatchers.IO) {
+                    runCatching {
+                        qqBotSecretStore.setAppSecret(intent.secret)
+                        qqBotTokenManager.clear()
+                    }.isSuccess
+                }
+                _effects.tryEmit(
+                    NotificationEffect.ShowMessage(
+                        uiTextOf(
+                            if (ok) R.string.qqbot_secret_saved_toast
+                            else R.string.qqbot_secret_save_failed_toast,
+                        ),
+                    ),
+                )
+            }
+
+            NotificationIntent.ClearQqBotSecret -> viewModelScope.launch {
+                withContext(MaaDispatchers.IO) {
+                    runCatching {
+                        qqBotSecretStore.clearAppSecret()
+                        qqBotTokenManager.clear()
+                    }
+                }
+                _effects.tryEmit(
+                    NotificationEffect.ShowMessage(uiTextOf(R.string.qqbot_secret_cleared_toast)),
+                )
+            }
+
+            NotificationIntent.RetryQqBotGateway -> qqBotGatewayManager.retryNow()
         }
     }
 

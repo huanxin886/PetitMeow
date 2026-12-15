@@ -11,9 +11,12 @@ import com.aliothmoon.maafw.util.HttpClientHelper
 import com.aliothmoon.maafw.notification.provider.NotificationProvider
 import com.aliothmoon.maafw.notification.provider.QmsgProvider
 import com.aliothmoon.maafw.notification.provider.QmsgV3Provider
+import com.aliothmoon.maafw.notification.provider.QqBotProvider
 import com.aliothmoon.maafw.notification.provider.ServerChanProvider
 import com.aliothmoon.maafw.notification.provider.SmtpProvider
 import com.aliothmoon.maafw.notification.provider.TelegramProvider
+import com.aliothmoon.maafw.notification.qqbot.QqBotApiClient
+import com.aliothmoon.maafw.notification.qqbot.QqBotSecretStore
 import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -28,6 +31,8 @@ class NotificationProviderCatalogTest {
 
     private val http = mockk<HttpClientHelper>()
     private val settings = mockk<NotificationSettingsManager>()
+    private val qqBotApiClient = mockk<QqBotApiClient>()
+    private val qqBotSecretStore = mockk<QqBotSecretStore>(relaxed = true)
 
     private val allProviders: List<NotificationProvider> = listOf(
         ServerChanProvider(http, settings),
@@ -42,6 +47,7 @@ class NotificationProviderCatalogTest {
         QmsgV3Provider(http, settings),
         GotifyProvider(http, settings),
         CustomWebhookProvider(http, settings),
+        QqBotProvider(qqBotApiClient, settings, qqBotSecretStore),
     )
 
     @Test
