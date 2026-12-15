@@ -18,6 +18,24 @@
 
 namespace petit::detail {
 RedeemStatus classify_redeem_inline_error_status(std::string_view err_text);
+
+enum class WorldProbeVerdict {
+    NotReady,
+    BlankSplash,
+    LoadingScreen,
+    BlockingOverlay,
+    ReadyOcrHud,
+    ReadyIconHud,
+};
+
+struct WorldProbeClassification {
+    WorldProbeVerdict verdict = WorldProbeVerdict::NotReady;
+    StartGameStage observed_stage = StartGameStage::WaitingLaunch;
+    bool login_guard = false;
+    std::string detail;
+};
+
+WorldProbeClassification classify_world_ready_probe_frame(TaskContext& ctx, const ImageView& fv);
 } // namespace petit::detail
 
 namespace {
@@ -1122,6 +1140,182 @@ PETIT_TEST(Astra0220RoutineCaptureFailureAndNextFrameVerify) {
         EXPECT_TRUE(res.ok);
         EXPECT_EQ(res.claimed_count, 0);
         EXPECT_TRUE(res.claim_unverified);
+    }
+}
+
+// ============================================================================
+// Astra 02-27：probe_world_ready 在走 detect_ocr_main_hud 之前必须补齐只读黑/白屏、
+// kLoadingKeywords 加载页与弹窗/对话/登录/协议遮挡过滤，且全程严格只读、零点击。
+// ============================================================================
+PETIT_TEST(Astra0227ProbeWorldReadyReadonlyFilters) {
+    petit::CoordMapper mapper(1280, 720);
+
+    auto make_probe_cfg = []() {
+        petit::StartGameConfig cfg{};
+        cfg.probe_only = true;
+        cfg.timeout_s = 0.6;
+        cfg.poll_interval_s = 0.1;
+        cfg.hud_confirm_frames = 1;
+        return cfg;
+    };
+
+    auto make_textured_world = []() {
+        petit::Image img(1280, 720, 3);
+        for (int y = 0; y < 720; ++y) {
+            for (int x = 0; x < 1280; ++x) {
+                const bool odd = (((x / 32) + (y / 32)) % 2) == 0;
+                img.set_bgr(x, y, odd ? 70 : 145, odd ? 115 : 180, odd ? 85 : 155);
+            }
+        }
+        return img;
+    };
+
+    // 1. 反例：纯黑过场帧即使右上角 HUD OCR 残留误命中「背包」，也必须被黑屏守卫拦截（零点击）。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptResultFrames frames([](int) { return petit::Result<petit::Image>::success(make_solid_frame(4, 4, 4)); });
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("top_right_hud")) return {{"背包", {1120, 20, 60, 26}, 0.99}};
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        const auto cls = petit::detail::classify_world_ready_probe_frame(ctx, make_solid_frame(4, 4, 4).view());
+        EXPECT_EQ(cls.verdict, petit::detail::WorldProbeVerdict::BlankSplash);
+
+        const auto res = petit::probe_world_ready(ctx, make_probe_cfg());
+        EXPECT_FALSE(res.success);
+        EXPECT_FALSE(res.world_ready);
+        EXPECT_EQ(res.error_code, std::string("WORLD_NOT_READY"));
+        EXPECT_EQ(touch_be.click_calls, 0);
+        EXPECT_EQ(touch_be.down_calls, 0);
+    }
+
+    // 2. 反例：右上角透出 HUD「活动中心」，同时中央/底部存在 kLoadingKeywords（如「加载中」/「健康游戏忠告」），
+    //    必须拦截为未就绪且严格零点击。
+    for (const bool bottom_loading : {false, true}) {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        const petit::Image world = make_textured_world();
+        ScriptResultFrames frames([&](int) { return petit::Result<petit::Image>::success(world); });
+        const petit::Rect bottom_roi = mapper.map_roi({petit::Anchor::BottomCenter, -340.0, -160.0, 680.0, 140.0});
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("top_right_hud")) return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
+            if (!bottom_loading && roi == mapper.roi("center_dialog")) {
+                return {{"健康游戏忠告", {520, 310, 240, 36}, 0.99}};
+            }
+            if (bottom_loading && roi == bottom_roi) {
+                return {{"资源加载中...", {540, 620, 180, 30}, 0.99}};
+            }
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        const auto cls = petit::detail::classify_world_ready_probe_frame(ctx, world.view());
+        EXPECT_EQ(cls.verdict, petit::detail::WorldProbeVerdict::LoadingScreen);
+
+        const auto res = petit::probe_world_ready(ctx, make_probe_cfg());
+        EXPECT_FALSE(res.success);
+        EXPECT_FALSE(res.world_ready);
+        EXPECT_EQ(res.error_code, std::string("WORLD_NOT_READY"));
+        EXPECT_EQ(touch_be.click_calls, 0);
+        EXPECT_EQ(touch_be.down_calls, 0);
+    }
+
+    // 3. 反例：右上角透出 HUD，同时叠加遮挡弹窗（奖励弹窗 / 种星月卡 / 登录弹窗 / 隐私协议 / 每日星光播报），
+    //    probe_world_ready 必须全部拦截且严格零点击。
+    {
+        struct BlockerCase {
+            petit::Rect roi;
+            std::string text;
+            petit::StartGameStage expected_stage;
+        };
+        const std::vector<BlockerCase> cases = {
+            {mapper.roi("reward_prompt"), "点击空白处继续", petit::StartGameStage::PostEntryPopup},
+            {mapper.roi("blocking_modal"), "种星月卡每日福利", petit::StartGameStage::PostEntryPopup},
+            {mapper.roi("center_dialog"), "验证码登录", petit::StartGameStage::ManualLoginGuard},
+            {mapper.roi("center_dialog"), "隐私政策与用户协议", petit::StartGameStage::ManualPolicyGuard},
+        };
+        const petit::Image world = make_textured_world();
+        for (const auto& bc : cases) {
+            HookClock clock;
+            HookTouch touch_be(&clock);
+            petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+            ScriptResultFrames frames([&](int) { return petit::Result<petit::Image>::success(world); });
+            LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+                if (roi == mapper.roi("top_right_hud")) return {{"络米足迹", {1010, 20, 90, 30}, 0.99}};
+                if (roi == bc.roi) return {{bc.text, {bc.roi.x + 20, bc.roi.y + 20, 180, 32}, 0.99}};
+                return {};
+            });
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.ocr = &ocr;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+
+            const auto cls = petit::detail::classify_world_ready_probe_frame(ctx, world.view());
+            EXPECT_EQ(cls.verdict, petit::detail::WorldProbeVerdict::BlockingOverlay);
+            EXPECT_EQ(cls.observed_stage, bc.expected_stage);
+
+            const auto res = petit::probe_world_ready(ctx, make_probe_cfg());
+            EXPECT_FALSE(res.success);
+            EXPECT_FALSE(res.world_ready);
+            EXPECT_EQ(res.last_observed_stage, bc.expected_stage);
+            EXPECT_EQ(touch_be.click_calls, 0);
+            EXPECT_EQ(touch_be.down_calls, 0);
+        }
+    }
+
+    // 4. 正例：无黑/白屏、无加载词、无遮挡弹窗的干净主世界（OCR HUD 与纯图标 HUD 双路径）准确放行且零点击。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        const petit::Image world = make_textured_world();
+        ScriptResultFrames frames([&](int) { return petit::Result<petit::Image>::success(world); });
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi == mapper.roi("top_right_hud")) return {{"活动中心", {1020, 20, 80, 30}, 0.99}};
+            return {};
+        });
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        const auto res = petit::probe_world_ready(ctx, make_probe_cfg());
+        EXPECT_TRUE(res.success);
+        EXPECT_TRUE(res.world_ready);
+        EXPECT_TRUE(res.hud_confirmed);
+        EXPECT_EQ(res.last_stage, petit::StartGameStage::ReadyHud);
+        EXPECT_EQ(touch_be.click_calls, 0);
+        EXPECT_EQ(touch_be.down_calls, 0);
+
+        // 纯图标 HUD 路径（无 OCR，有纹理 + idle hud probe）
+        FixedHudProbe hud;
+        hud.idle = true;
+        ctx.ocr = nullptr;
+        ctx.hud_probe = &hud;
+        const auto icon_res = petit::probe_world_ready(ctx, make_probe_cfg());
+        EXPECT_TRUE(icon_res.success);
+        EXPECT_TRUE(icon_res.world_ready);
+        EXPECT_EQ(touch_be.click_calls, 0);
+        EXPECT_EQ(touch_be.down_calls, 0);
     }
 }
 
