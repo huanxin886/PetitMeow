@@ -487,6 +487,30 @@ std::vector<int64_t> OrtSession::input_shape(std::size_t index) const {
     return dims;
 }
 
+std::string OrtSession::input_name(std::size_t index) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!impl_ || impl_->session == nullptr || impl_->api == nullptr) {
+        return {};
+    }
+    const ::OrtApi* api = impl_->api;
+    if (api->GetAllocatorWithDefaultOptions == nullptr || api->SessionGetInputName == nullptr ||
+        api->AllocatorFree == nullptr) {
+        return {};
+    }
+    ::OrtAllocator* allocator = nullptr;
+    if (!consume_status(api, api->GetAllocatorWithDefaultOptions(&allocator), nullptr) || allocator == nullptr) {
+        return {};
+    }
+    char* raw_name = nullptr;
+    if (!consume_status(api, api->SessionGetInputName(impl_->session, index, allocator, &raw_name), nullptr) ||
+        raw_name == nullptr) {
+        return {};
+    }
+    std::string name(raw_name);
+    (void)consume_status(api, api->AllocatorFree(allocator, raw_name), nullptr);
+    return name;
+}
+
 bool OrtSession::load(const std::filesystem::path& model_path,
                       int intra_threads,
                       std::string* err_out) {

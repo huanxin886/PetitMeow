@@ -1979,7 +1979,7 @@
     <!-- 温控、风控熔断与零教程引导文案 -->
     <string name="auto_ops_risk_circuit_breaker_alert">风控硬熔断：%1$s（已强制停机保护账号）</string>
     <string name="auto_ops_thermal_pause_alert">高温保护停机：设备温度达 %1$s°C（&gt;=45°C），已自动停止任务降温</string>
-    <string name="auto_ops_thermal_throttle_warn">温控降载：设备温度 %1$s°C（&gt;=42°C），已切换至 3 倍抽帧控温档</string>
+    <string name="auto_ops_thermal_throttle_warn">温控预警：设备温度 %1$s°C（&gt;=42°C），建议适当散热；达到 45°C 将自动停机降温</string>
     <string name="run_log_risk_circuit_breaker">风控硬熔断：%1$s</string>
     <string name="schedule_action_new_rule">新建定时规则</string>
     <string name="schedule_action_wake_unlock">熄屏唤醒解锁</string>
@@ -2004,9 +2004,9 @@
     <string name="schedule_next_trigger_with_countdown">%1$s（%2$s）</string>
     <string name="settings_section_performance_guard">性能与温控守卫</string>
     <string name="settings_thermal_guard_title">智能温控与风控硬熔断</string>
-    <string name="settings_thermal_guard_desc_base">42°C 自动抽帧控温 · 45°C 暂停降温 · 顶号/验证码立即停机熔断</string>
+    <string name="settings_thermal_guard_desc_base">42°C 温控预警 · 45°C 暂停降温 · 顶号/验证码立即停机熔断</string>
     <string name="settings_thermal_tier_normal">温度正常</string>
-    <string name="settings_thermal_tier_throttle">3x 降载控温中</string>
+    <string name="settings_thermal_tier_throttle">高温预警中</string>
     <string name="settings_thermal_tier_critical">高温冷却保护中</string>
     <string name="settings_thermal_guard_desc_live">当前 %1$s°C（%2$s）｜%3$s</string>
     <string name="settings_section_developer_mode">开发者模式</string>

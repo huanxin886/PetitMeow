@@ -581,8 +581,18 @@ def verify_with_onnxruntime(
             x = rng.standard_normal((1, 3, 128, 128), dtype=np.float32)
             y0 = s0.run(None, {in_name: x})[0]
             y1 = s1.run(None, {in_name: x})[0]
+            if not (np.all(np.isfinite(y0)) and np.all(np.isfinite(y1))):
+                raise OcrFp16ConversionError("det.onnx FP16-B 随机输入校验出现 NaN/Inf")
             max_diff = float(np.max(np.abs(y0 - y1)))
-            return {"role": "det", "samples": 1, "max_abs_diff": max_diff, "min_iou": 1.0}
+            m0 = y0 > 0.3
+            m1 = y1 > 0.3
+            union = int(np.sum(m0 | m1))
+            synth_iou = float(np.sum(m0 & m1) / union) if union > 0 else 1.0
+            if synth_iou < det_min_iou or max_diff > 5e-2:
+                raise OcrFp16ConversionError(
+                    f"det.onnx FP16-B 随机输入门禁失败：iou={synth_iou:.6f}, max_diff={max_diff:.6f}"
+                )
+            return {"role": "det", "samples": 1, "max_abs_diff": max_diff, "min_iou": synth_iou}
 
         ious: list[float] = []
         max_diffs: list[float] = []
@@ -659,7 +669,22 @@ def verify_with_onnxruntime(
         x = rng.standard_normal((1, 3, 48, 160), dtype=np.float32)
         y0 = s0.run(None, {in_name: x})[0]
         y1 = s1.run(None, {in_name: x})[0]
-        return {"role": "rec", "samples": 1, "exact_matches": 1, "max_conf_diff": 0.0, "max_logit_diff": float(np.max(np.abs(y0 - y1)))}
+        if not (np.all(np.isfinite(y0)) and np.all(np.isfinite(y1))):
+            raise OcrFp16ConversionError("rec.onnx FP16-B 随机输入校验出现 NaN/Inf")
+        t0, c0 = _ctc(y0)
+        t1, c1 = _ctc(y1)
+        max_logit_diff = float(np.max(np.abs(y0 - y1)))
+        if t0 != t1 or max_logit_diff > 5e-2:
+            raise OcrFp16ConversionError(
+                f"rec.onnx FP16-B 随机输入门禁失败：ctc_match={t0 == t1}, max_logit_diff={max_logit_diff:.6f}"
+            )
+        return {
+            "role": "rec",
+            "samples": 1,
+            "exact_matches": 1,
+            "max_conf_diff": abs(c0 - c1),
+            "max_logit_diff": max_logit_diff,
+        }
 
     exact = 0
     max_conf_diff = 0.0

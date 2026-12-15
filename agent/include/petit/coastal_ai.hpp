@@ -207,6 +207,7 @@ private:
     int default_input_h_ = kInputH;
     int input_w_ = kInputW;
     int input_h_ = kInputH;
+    std::string input_tensor_name_ = "input";
 };
 
 // ---- 2c. 沙滩 + 浅滩 + 深海 4 类语义分割（beach_seg.onnx, [1,3,192,320] -> [1,4,192,320]） ----
@@ -614,8 +615,8 @@ struct CoastalAiBundle {
     // 经典 3 类轻量白线模型 v4（320x192），默认不随进程启动预加载，仅用户切至 line_model=v4 时按需懒加载。
     mutable InlandSegmenterAI inland_seg_v4{InlandSegmenterAI::kV4InputW, InlandSegmenterAI::kV4InputH};
     BeachSegmenterAI beach_seg;
-    BeachDetectorAI beach_det{BeachDetectorAI::kDefaultFullW, BeachDetectorAI::kDefaultFullH};
-    BeachDetectorAI beach_crop_det{BeachDetectorAI::kDefaultCropInputW, BeachDetectorAI::kDefaultCropInputH};
+    mutable BeachDetectorAI beach_det{BeachDetectorAI::kDefaultFullW, BeachDetectorAI::kDefaultFullH};
+    mutable BeachDetectorAI beach_crop_det{BeachDetectorAI::kDefaultCropInputW, BeachDetectorAI::kDefaultCropInputH};
 
     bool load_from_resolver(const ResourceResolver& resolver, int intra_threads = 2);
     // 专模专用核数绑定加载（显式分核接口，保留向后兼容）。
@@ -627,9 +628,9 @@ struct CoastalAiBundle {
     bool load_from_resolver_with_options(const ResourceResolver& resolver,
                                          const CoastalAiLoadOptions& opts,
                                          std::vector<std::string>* diag_warnings = nullptr);
-    // 按需懒加载赶海双检测器（load_beachcombing_detectors=false 初始化后首次进入赶海时调用，严守同一 effective_budget）。
+    // 按需线程安全懒加载赶海双检测器（load_beachcombing_detectors=false 初始化后首次进入赶海时调用，严守同一 effective_budget）。
     bool ensure_beachcombing_detectors_loaded(const ResourceResolver& resolver,
-                                              std::vector<std::string>* diag_warnings = nullptr);
+                                              std::vector<std::string>* diag_warnings = nullptr) const;
     // 按需线程安全懒加载经典 3 类轻量 v4 内陆分割模型（复用 inland_seg 精度偏好与核数预算）。
     bool ensure_inland_seg_v4_loaded(const ResourceResolver& resolver,
                                      std::vector<std::string>* diag_warnings = nullptr) const;
@@ -655,6 +656,7 @@ private:
     mutable CoastalAiLoadReport load_report_{};
     mutable std::unique_ptr<std::mutex> lazy_inland_v4_mu_ = std::make_unique<std::mutex>();
     mutable bool inland_seg_v4_load_attempted_ = false;
+    mutable std::unique_ptr<std::mutex> lazy_beach_det_mu_ = std::make_unique<std::mutex>();
     std::string deferred_inland_seg_precision_ = "auto";
     int deferred_inland_seg_threads_ = 1;
     std::string deferred_beach_det_precision_ = "auto";

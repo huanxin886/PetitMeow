@@ -174,6 +174,13 @@ class CoordMathTest {
                 )
             }
         }
+        assertEquals("fishing/bite_icon.png", roiByKey.getValue("bite_search").defaultTemplateRelPath)
+        assertEquals("fishing/rod_action_icon.png", roiByKey.getValue("rod_action").defaultTemplateRelPath)
+        assertEquals("exploration/food_zero_mask.png", roiByKey.getValue("hunger_zero").defaultTemplateRelPath)
+        assertEquals("exploration/food_empty.png", roiByKey.getValue("food_slot").defaultTemplateRelPath)
+        assertEquals("exploration/food_no_stamina.png", roiByKey.getValue("low_stamina_strip").defaultTemplateRelPath)
+        assertEquals("dialogue/continue_dots.png", roiByKey.getValue("dialogue_dots").defaultTemplateRelPath)
+        assertEquals("dialogue/continue_cream.png", roiByKey.getValue("dialogue_arrow").defaultTemplateRelPath)
         assertEquals("ui/close_x.png", roiByKey.getValue("close_x").defaultTemplateRelPath)
         assertEquals("exploration/tongs_catch_icon.png", roiByKey.getValue("catch_search").defaultTemplateRelPath)
         assertEquals("exploration/pickup_text.png", roiByKey.getValue("pickup_prompt").defaultTemplateRelPath)

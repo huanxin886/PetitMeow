@@ -139,6 +139,9 @@ def canonicalize_fp16_model_to_fp32(model: Any) -> Tuple[Any, bool]:
 
     del model.graph.node[:]
     model.graph.node.extend(kept_nodes)
+    for vi in list(model.graph.input) + list(model.graph.output):
+        if vi.type.HasField("tensor_type") and vi.type.tensor_type.elem_type == TensorProto.FLOAT16:
+            vi.type.tensor_type.elem_type = TensorProto.FLOAT
     del model.graph.value_info[:]
     return model, True
 
@@ -456,6 +459,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--match-iou", type=float, default=0.50, help="检测匹配 IoU 阈值")
     p.add_argument("--seed", type=int, default=42, help="确定性抽样随机种子")
     p.add_argument("--auto-tune", action="store_true", help="精度未达门禁时按敏感层梯度自动收紧并择优落盘")
+    p.add_argument("--strict-gate", action="store_true", help="验证集未通过精度门禁时返回非零退出码")
     p.add_argument("--report-json", type=Path, default=None, help="输出完整 JSON 报告路径")
     p.add_argument("--dry-run", action="store_true", help="仅校验参数、规格、依赖与抽样数量，不执行量化")
     return p
@@ -651,11 +655,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             nms_iou=args.nms_iou,
             match_iou=args.match_iou,
         )
+        gate_passed, gate_score = meets_parity_gate(spec.family, result["parity"])
+        result["parity_gate_passed"] = gate_passed
+        result["parity_gate_score"] = gate_score
 
     out_txt = json.dumps(result, indent=2, ensure_ascii=False)
     if args.report_json is not None:
         qfd._atomic_write_text_lf(args.report_json, out_txt + "\n")
     print(out_txt)
+    if args.strict_gate and eval_entries and not result.get("parity_gate_passed", False):
+        print(
+            f"error: parity gate failed for {spec.model_id} (score={result.get('parity_gate_score')})",
+            file=sys.stderr,
+        )
+        return 3
     return 0
 
 

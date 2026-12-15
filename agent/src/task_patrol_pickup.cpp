@@ -590,6 +590,14 @@ CoastalPickupResult run_coastal_pickup(TaskContext& ctx, const CoastalPickupConf
                 (ctx.coastal_ai && ctx.coastal_ai->segmenter.ready()) ? &ctx.coastal_ai->segmenter : nullptr;
             const BeachSegmenterAI* beach_seg_ai =
                 (ctx.coastal_ai && ctx.coastal_ai->beach_seg.ready()) ? &ctx.coastal_ai->beach_seg : nullptr;
+            // 11e P1b：首次进入赶海循环时按需懒加载 15 类全图/裁窗双检测器（失败后本轮不再重复扫盘）。
+            if (ctx.coastal_ai != nullptr && ctx.resolver != nullptr &&
+                (!ctx.coastal_ai->beach_det.ready() || !ctx.coastal_ai->beach_crop_det.ready())) {
+                if (ctx.coastal_ai->load_report().beachcombing_det.filename.empty() &&
+                    ctx.coastal_ai->load_report().beachcombing_det.fallback_reason.empty()) {
+                    (void)ctx.coastal_ai->ensure_beachcombing_detectors_loaded(*ctx.resolver);
+                }
+            }
             const BeachDetectorAI* beach_det_ai =
                 (ctx.coastal_ai && ctx.coastal_ai->beach_det.ready()) ? &ctx.coastal_ai->beach_det : nullptr;
             const BeachDetectorAI* beach_crop_ai =

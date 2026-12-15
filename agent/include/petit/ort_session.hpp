@@ -124,6 +124,8 @@ public:
     int intra_threads() const noexcept;
     // 动态查询第 index 个输入张量的静态维度（如 [1,3,544,960] 或 [1,3,384,384]）；未加载或失败返回空。
     std::vector<int64_t> input_shape(std::size_t index = 0) const;
+    // 动态查询第 index 个输入张量名称（如 "input" 或 "images"）；未加载或失败返回空串。
+    std::string input_name(std::size_t index = 0) const;
 
     bool run_float(const char* input_name,
                    const float* input_data,

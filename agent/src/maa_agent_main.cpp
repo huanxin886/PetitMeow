@@ -309,7 +309,8 @@ std::string fetch_reco_detail_json(MaaTasker* tasker, MaaRecoId rid) {
     return detail_json;
 }
 
-MaaImageBuffer* make_cv8uc3_buffer(const petit::Image& bgr) {
+MaaImageBuffer* make_cv8uc3_buffer(const petit::ImageView& bgr) {
+    if (bgr.empty() || bgr.channels() != 3 || bgr.stride() != bgr.width() * 3) return nullptr;
     MaaImageBuffer* img_buf = MaaImageBufferCreate();
     if (!img_buf) return nullptr;
     constexpr int32_t kCv8UC3 = 16;
@@ -333,8 +334,14 @@ public:
         // 否则裁剪图上算出的负 x 会被反向定位到完全不相干的位置
         const petit::Rect region = roi.clamped(frame.width(), frame.height());
         if (region.empty()) return out;
-        const petit::Image bgr = petit::to_bgr24(frame);
-        MaaImageBuffer* img_buf = make_cv8uc3_buffer(bgr);
+        // 11d T01 步骤 1：紧凑 BGR24 帧零拷贝直传 MaaImageBufferSetRawData，避免同帧多次 OCR 重复整帧 memcpy。
+        petit::Image bgr_owned;
+        petit::ImageView bgr_view = frame;
+        if (frame.channels() != 3 || frame.stride() != frame.width() * 3) {
+            bgr_owned = petit::to_bgr24(frame);
+            bgr_view = bgr_owned.view();
+        }
+        MaaImageBuffer* img_buf = make_cv8uc3_buffer(bgr_view);
         if (!img_buf) return out;
 
         petit::JsonValue roi_arr = petit::JsonValue::array();
@@ -494,7 +501,9 @@ struct AgentRuntime {
         }
 
         const auto ort = petit::probe_onnxruntime_library("libonnxruntime.so");
-        const auto ai_load_opts = petit::CoastalAiLoadOptions::from_env();
+        auto ai_load_opts = petit::CoastalAiLoadOptions::from_env();
+        // 11e P1b：启动期按需懒加载赶海双检测器（7.8 MB），仅在进入赶海动作时加载，减少非赶海任务冷启动与常驻内存。
+        ai_load_opts.load_beachcombing_detectors = false;
         std::vector<std::string> ai_warnings;
         (void)coastal_ai.load_from_resolver_with_options(resolver, ai_load_opts, &ai_warnings);
         for (const auto& warn : ai_warnings) {

@@ -423,6 +423,7 @@ bool InlandSegmenterAI::load(const std::filesystem::path& model_path,
     if (!session_.load(model_path, intra_threads, err_out)) {
         input_w_ = default_input_w_;
         input_h_ = default_input_h_;
+        input_tensor_name_ = "input";
         return false;
     }
     input_w_ = default_input_w_;
@@ -433,6 +434,9 @@ bool InlandSegmenterAI::load(const std::filesystem::path& model_path,
         input_h_ = static_cast<int>(shape[2]);
         input_w_ = static_cast<int>(shape[3]);
     }
+    // 11e P1c：加载期一次性探测唯一输入张量名（"input" 或旧版 "images"），运行期不再因异常无脑重试错误名。
+    const std::string probed_name = session_.input_name(0);
+    input_tensor_name_ = probed_name.empty() ? std::string("input") : probed_name;
     return true;
 }
 
@@ -606,9 +610,9 @@ std::optional<InlandSegResult> InlandSegmenterAI::segment(const ImageView& bgr_f
     const std::vector<int64_t> in_shape = {1, 3, input_h_, input_w_};
     std::vector<float> out_data;
     std::vector<int64_t> out_shape;
-    // v6 4 类模型输入张量名为 "input"，旧版 3 类自定义覆盖模型可能使用 "images"，按新优先回退兼容。
-    if (!session_.run_float("input", input.data(), in_shape, "logits", out_data, out_shape) &&
-        !session_.run_float("images", input.data(), in_shape, "logits", out_data, out_shape)) {
+    // 11e P1c：使用 load() 期探测到的确定输入张量名，避免失败时无脑二次尝试错误张量名。
+    const char* in_name = input_tensor_name_.empty() ? "input" : input_tensor_name_.c_str();
+    if (!session_.run_float(in_name, input.data(), in_shape, "logits", out_data, out_shape)) {
         return std::nullopt;
     }
 
@@ -2318,7 +2322,11 @@ bool CoastalAiBundle::load_from_resolver_with_options(const ResourceResolver& re
 }
 
 bool CoastalAiBundle::ensure_beachcombing_detectors_loaded(const ResourceResolver& resolver,
-                                                           std::vector<std::string>* diag_warnings) {
+                                                           std::vector<std::string>* diag_warnings) const {
+    if (lazy_beach_det_mu_ == nullptr) {
+        lazy_beach_det_mu_ = std::make_unique<std::mutex>();
+    }
+    std::lock_guard<std::mutex> lock(*lazy_beach_det_mu_);
     const int threads = std::max(1, load_report_.inference.effective_budget());
     bool any_ready = beach_det.ready() || beach_crop_det.ready();
     if (!beach_det.ready()) {

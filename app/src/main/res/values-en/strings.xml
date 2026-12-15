@@ -1993,7 +1993,7 @@
     <!-- Thermal, risk circuit breaker, and zero-tutorial UI strings -->
     <string name="auto_ops_risk_circuit_breaker_alert">Risk circuit breaker tripped: %1$s (stopped to protect account)</string>
     <string name="auto_ops_thermal_pause_alert">Overheat protection stop: device reached %1$s°C (&gt;=45°C), task stopped to cool down</string>
-    <string name="auto_ops_thermal_throttle_warn">Thermal throttling: device at %1$s°C (&gt;=42°C), switched to 3x frame-skip cooling mode</string>
+    <string name="auto_ops_thermal_throttle_warn">Thermal warning: device at %1$s°C (&gt;=42°C); auto-pause will trigger at 45°C</string>
     <string name="run_log_risk_circuit_breaker">Risk circuit breaker: %1$s</string>
     <string name="schedule_action_new_rule">New Schedule</string>
     <string name="schedule_action_wake_unlock">Wake &amp; Unlock</string>
@@ -2018,9 +2018,9 @@
     <string name="schedule_next_trigger_with_countdown">%1$s (%2$s)</string>
     <string name="settings_section_performance_guard">Performance &amp; Thermal Guard</string>
     <string name="settings_thermal_guard_title">Thermal &amp; Risk Circuit Breaker</string>
-    <string name="settings_thermal_guard_desc_base">Throttle at 42°C · Pause at 45°C · Instant stop on takeover or CAPTCHA</string>
+    <string name="settings_thermal_guard_desc_base">Warn at 42°C · Pause at 45°C · Instant stop on takeover or CAPTCHA</string>
     <string name="settings_thermal_tier_normal">Normal</string>
-    <string name="settings_thermal_tier_throttle">3x Throttling</string>
+    <string name="settings_thermal_tier_throttle">Thermal Warning</string>
     <string name="settings_thermal_tier_critical">Overheat Cooldown</string>
     <string name="settings_thermal_guard_desc_live">Current %1$s°C (%2$s) | %3$s</string>
     <string name="settings_section_developer_mode">Developer Mode</string>
