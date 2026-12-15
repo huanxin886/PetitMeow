@@ -553,18 +553,23 @@ private fun SummaryMetricsTab(
                 )
             }
             itemsIndexed(report.tasks, key = { idx, t -> "${idx}_${t.taskId}" }) { _, task ->
-                val statusEnum = when (task.status) {
-                    RunTaskDiagnostic.STATUS_OK -> RunLogTaskStatus.Succeeded
-                    RunTaskDiagnostic.STATUS_FAILED -> RunLogTaskStatus.Failed
-                    RunTaskDiagnostic.STATUS_RUNNING -> RunLogTaskStatus.Running
-                    else -> RunLogTaskStatus.Interrupted
+                val isFailed = task.status == RunTaskDiagnostic.STATUS_FAILED
+                val (statusLabel, fg, bg) = when (task.status) {
+                    RunTaskDiagnostic.STATUS_OK -> taskStatusBadgeStyle(RunLogTaskStatus.Succeeded)
+                    RunTaskDiagnostic.STATUS_FAILED -> taskStatusBadgeStyle(RunLogTaskStatus.Failed)
+                    RunTaskDiagnostic.STATUS_RUNNING -> taskStatusBadgeStyle(RunLogTaskStatus.Running)
+                    RunTaskDiagnostic.STATUS_PLANNED -> Triple(
+                        stringResource(R.string.diag_task_status_planned),
+                        scheme.onSurfaceVariant,
+                        scheme.surfaceContainerHighest,
+                    )
+                    else -> taskStatusBadgeStyle(RunLogTaskStatus.Interrupted)
                 }
-                val (statusLabel, fg, bg) = taskStatusBadgeStyle(statusEnum)
                 MaaCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(
-                            if (statusEnum == RunLogTaskStatus.Failed) {
+                            if (isFailed) {
                                 Modifier.clickable(onClick = onInspectError)
                             } else {
                                 Modifier

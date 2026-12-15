@@ -1654,6 +1654,7 @@
     <string name="diag_empty_runs_title">No diagnostic runs yet</string>
     <string name="diag_empty_runs_hint">Run a task to record timing, FPS, and per-task diagnostics</string>
     <string name="diag_task_steps_fmt">%1$d steps</string>
+    <string name="diag_task_status_planned">Planned</string>
     <string name="diag_errors_none_title">No errors detected</string>
     <string name="diag_errors_none_hint">No failed tasks or abnormal exits were recorded in this run</string>
     <string name="diag_error_code_fmt">%1$s</string>

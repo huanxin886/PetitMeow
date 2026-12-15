@@ -193,4 +193,18 @@ class LogExportCollectorTest {
         // 点号按字面量匹配
         assertFalse(LogExportCollector.globToRegex("a.log").matches("aXlog"))
     }
+
+    @Test
+    fun `collector stays strictly read-only and skips hidden transient directories inside log root`() {
+        write("log/maafw.log")
+        write("log/.run-results/r1.json")
+        write("log/.rotate_staging/tmp.log")
+
+        val beforeEntries = File(base, "log").walkTopDown().map { it.invariantSeparatorsPath }.sorted().toList()
+        val kept = collect()
+        val afterEntries = File(base, "log").walkTopDown().map { it.invariantSeparatorsPath }.sorted().toList()
+
+        assertEquals(listOf("log/maafw.log"), kept)
+        assertEquals("Collector must never create or delete directories/files inside maafw.log dir (#631)", beforeEntries, afterEntries)
+    }
 }

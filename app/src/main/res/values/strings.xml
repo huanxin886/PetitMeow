@@ -1640,6 +1640,7 @@
     <string name="diag_empty_runs_title">暂无结构化运行记录</string>
     <string name="diag_empty_runs_hint">执行一次任务后，此处将自动记录耗时、帧率与任务明细</string>
     <string name="diag_task_steps_fmt">%1$d 步</string>
+    <string name="diag_task_status_planned">未开始</string>
     <string name="diag_errors_none_title">未检测到任务报错</string>
     <string name="diag_errors_none_hint">本轮没有失败任务或异常退出记录</string>
     <string name="diag_error_code_fmt">%1$s</string>

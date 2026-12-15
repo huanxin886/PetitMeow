@@ -55,6 +55,7 @@ data class RunTaskDiagnostic(
         const val STATUS_FAILED = "failed"
         const val STATUS_CANCELLED = "cancelled"
         const val STATUS_RUNNING = "running"
+        const val STATUS_PLANNED = "planned"
         const val STATUS_BLOCKED = "blocked"
         const val STATUS_SKIPPED = "skipped"
     }
@@ -142,7 +143,8 @@ data class RunDiagnosticReport(
                     TaskLifecycleStatus.CANCELLED -> RunTaskDiagnostic.STATUS_CANCELLED
                     TaskLifecycleStatus.BLOCKED -> RunTaskDiagnostic.STATUS_BLOCKED
                     TaskLifecycleStatus.SKIPPED -> RunTaskDiagnostic.STATUS_SKIPPED
-                    TaskLifecycleStatus.RUNNING, TaskLifecycleStatus.PLANNED -> RunTaskDiagnostic.STATUS_RUNNING
+                    TaskLifecycleStatus.RUNNING -> RunTaskDiagnostic.STATUS_RUNNING
+                    TaskLifecycleStatus.PLANNED -> RunTaskDiagnostic.STATUS_PLANNED
                 }
                 RunTaskDiagnostic(
                     taskId = t.taskName,
@@ -211,7 +213,12 @@ data class RunDiagnosticReport(
             tasks
         } else {
             projected.tasks.mapIndexed { idx, authTask ->
-                val local = if (authTask.status == RunTaskDiagnostic.STATUS_BLOCKED) null else {
+                val local = if (
+                    authTask.status == RunTaskDiagnostic.STATUS_BLOCKED ||
+                    authTask.status == RunTaskDiagnostic.STATUS_PLANNED
+                ) {
+                    null
+                } else {
                     val exact = authTask.taskInstanceId?.let { id ->
                         localByInstance[id to (authTask.taskAttempt ?: 1)]?.takeIf { it.taskId == authTask.taskId }
                     }

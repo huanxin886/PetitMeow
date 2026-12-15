@@ -158,7 +158,7 @@ class RunSessionLogStore {
                 val stamp = Instant.ofEpochMilli(startedAt)
                     .atZone(ZoneId.systemDefault())
                     .format(FILE_STAMP)
-                val dir = sessionDir()
+                val dir = sessionDir(create = true)
                 var file = File(dir, "$PREFIX$stamp${SEPARATOR}${tasks.size}$SUFFIX")
                 // 同一秒里开两轮会撞名（被拒的那轮也开文件），追加写会把两轮混进一个文件
                 var collision = 0
@@ -188,7 +188,9 @@ class RunSessionLogStore {
 
     suspend fun list(): List<RunSessionLogFile> = withContext(MaaDispatchers.IO) {
         runCatching {
-            sessionDir().listFiles()
+            val dir = sessionDir(create = false)
+            if (!dir.isDirectory) return@withContext emptyList()
+            dir.listFiles()
                 ?.filter { it.isFile && it.name.startsWith(PREFIX) && it.name.endsWith(SUFFIX) }
                 ?.map(::describe)
                 ?.sortedByDescending { it.startedAt }
@@ -205,8 +207,8 @@ class RunSessionLogStore {
 
     /** 读取会话记录并附带坏行数、schemaVersion 与未闭合会话检测（Header 无 Footer 视为未闭合）。 */
     suspend fun readWithHealth(fileName: String): DecodedSessionLog = withContext(MaaDispatchers.IO) {
-        val file = File(sessionDir(), fileName)
-        if (!file.exists()) {
+        val file = resolveSafeSessionFile(fileName)
+        if (file == null || !file.isFile) {
             return@withContext DecodedSessionLog(emptyList(), 0, false, LEGACY_SCHEMA_VERSION)
         }
         runCatching {
@@ -370,11 +372,18 @@ class RunSessionLogStore {
         return out
     }
 
+    /**
+     * 仅允许删除 `log/run/` 下的单个常规会话文件；严禁在 `maafw.log` 目录树内创建或删除任何子目录
+     * （防范上游 #631：MaaFramework `Logger::start_logging` detached 线程无 `error_code` 遍历目录触发 SIGABRT）。
+     */
     suspend fun delete(fileName: String): Boolean = withContext(MaaDispatchers.IO) {
-        runCatching { File(sessionDir(), fileName).delete() }.getOrDefault(false)
+        runCatching {
+            val target = resolveSafeSessionFile(fileName) ?: return@withContext false
+            target.isFile && target.delete()
+        }.getOrDefault(false)
     }
 
-    /** 返回删掉的份数 */
+    /** 返回删掉的份数（仅删除过期常规 `.jsonl` 文件，绝不删除或重建 `log/` 下任何子目录） */
     suspend fun cleanup(keepDays: Int = KEEP_DAYS): Int = withContext(MaaDispatchers.IO) {
         val cutoff = System.currentTimeMillis() - keepDays * MS_PER_DAY
         list().count { it.startedAt < cutoff && delete(it.fileName) }
@@ -401,7 +410,23 @@ class RunSessionLogStore {
         )
     }
 
-    private fun sessionDir(): File = File(AppPaths.LOG_DIR, DIR_NAME).apply { mkdirs() }
+    /**
+     * 仅在真正打开写入会话文件时按需建 `run/` 目录；只读列表、读取与清理绝不在 `AppPaths.LOG_DIR` 内触发目录变更（#631）。
+     */
+    private fun sessionDir(create: Boolean = false): File {
+        val dir = File(AppPaths.LOG_DIR, DIR_NAME)
+        if (create) dir.mkdirs()
+        return dir
+    }
+
+    private fun resolveSafeSessionFile(fileName: String): File? {
+        if (fileName.isBlank() || fileName == "." || fileName == "..") return null
+        if ('/' in fileName || '\\' in fileName || ".." in fileName || '\u0000' in fileName) return null
+        val dir = sessionDir(create = false)
+        if (!dir.isDirectory) return null
+        val target = File(dir, fileName)
+        return target.takeIf { it.parentFile == dir }
+    }
 
     private companion object {
         const val DIR_NAME = "run"

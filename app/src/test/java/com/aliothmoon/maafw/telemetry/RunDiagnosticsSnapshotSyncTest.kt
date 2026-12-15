@@ -170,4 +170,56 @@ class RunDiagnosticsSnapshotSyncTest {
         assertEquals(RunTaskDiagnostic.STATUS_FAILED, reconciled.tasks[0].status)
         assertEquals(RunTaskDiagnostic.STATUS_BLOCKED, reconciled.tasks[1].status)
     }
+
+    @Test
+    fun `unstarted PLANNED tasks map to STATUS_PLANNED rather than STATUS_RUNNING and never borrow local metrics`() {
+        var now = 1_765_526_500_000L
+        val aggregator = RunProgressAggregator(appSessionId = "app-planned-1", clock = { now += 1_000L; now })
+        aggregator.beginRun(
+            executionId = "run-planned-1",
+            attemptId = "att-planned-1",
+            plannedTasks = listOf(
+                PlannedTaskSpec("start-1", "PetitStartApp", "Start Game", providesWorldReady = true),
+                PlannedTaskSpec("reel-2", "PetitAutoReel", "Auto Reel"),
+            ),
+        )
+        aggregator.onTaskStarted("run-planned-1", "start-1", taskAttempt = 1)
+        aggregator.onTaskSettled(
+            executionId = "run-planned-1",
+            taskInstanceId = "start-1",
+            taskAttempt = 1,
+            status = TaskLifecycleStatus.CANCELLED,
+            eventId = "ev-user-cancel",
+            stage = "running",
+            errorCode = "TASK_CANCELLED",
+        )
+        // 第二项 PetitAutoReel 从未启动（保持 PLANNED, taskAttempt = 0），整轮因用户取消结束
+        val finalSnap = aggregator.endRun("run-planned-1", SessionOutcome.CANCELLED)
+
+        val projected = RunDiagnosticReport.fromAuthoritativeSnapshot(finalSnap, backend = "ROOT", displayMode = "FOREGROUND")
+        assertEquals(RunDiagnosticReport.OUTCOME_CANCELLED, projected.outcome)
+        assertEquals(RunTaskDiagnostic.STATUS_CANCELLED, projected.tasks[0].status)
+        assertEquals(RunTaskDiagnostic.STATUS_PLANNED, projected.tasks[1].status)
+        assertEquals(0, projected.tasks[1].taskAttempt)
+
+        // 即使本地报告误填了同名任务的步数，reconciledWithAuthoritativeSnapshot 对 PLANNED 任务也不得借用
+        val localWithStaleSecond = RunDiagnosticReport(
+            runId = "run-planned-1",
+            startedAtMs = 1_765_526_500_000L,
+            outcome = RunDiagnosticReport.OUTCOME_CANCELLED,
+            tasks = listOf(
+                RunTaskDiagnostic(taskId = "PetitStartApp", status = RunTaskDiagnostic.STATUS_CANCELLED, stepCount = 5),
+                RunTaskDiagnostic(taskId = "PetitAutoReel", status = RunTaskDiagnostic.STATUS_RUNNING, stepCount = 99),
+            ),
+        )
+        val reconciled = localWithStaleSecond.reconciledWithAuthoritativeSnapshot(finalSnap)
+        assertEquals(RunTaskDiagnostic.STATUS_PLANNED, reconciled.tasks[1].status)
+        assertEquals(0, reconciled.tasks[1].stepCount)
+
+        // 持久化回读后仍精确保持 "planned"
+        val store = RunDiagnosticsStore(File(tempDir, "runs-planned"))
+        store.saveReport(reconciled)
+        val loaded = store.loadReport("run-planned-1")!!
+        assertEquals(RunTaskDiagnostic.STATUS_PLANNED, loaded.tasks[1].status)
+    }
 }
