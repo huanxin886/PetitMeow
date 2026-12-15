@@ -262,7 +262,7 @@ PETIT_TEST(FixedFishingFullFlowWithRedlineReleaseInvariant) {
     ctx.hud_probe = &hud;
 
     auto cfg = petit::FixedFishingConfig::from_json(
-        R"({"max_casts":1,"cast_hold_ms":350,"bite_timeout_s":18,"reel_timeout_s":45,"auto_eat":true,"ocr_catch_name":true,"gentle_redline":true})");
+        R"({"max_casts":1,"cast_hold_ms":350,"bite_timeout_s":18,"reel_timeout_s":45,"auto_aim":false,"auto_eat":true,"ocr_catch_name":true,"gentle_redline":true})");
     const auto res = petit::run_fixed_fishing(ctx, cfg);
 
     EXPECT_EQ(res.reason, petit::FishingStopReason::CompletedMaxCasts);

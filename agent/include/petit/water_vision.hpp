@@ -247,11 +247,44 @@ Image extend_ocean_with_surf(const ImageView& bgr_frame,
                              const ImageView& ocean_mask,
                              const ImageView& pier_mask = {});
 
-// ---- 河道与星空街市运河分割 ----
+// ---- 河道、内陆鱼塘与星空街市运河分割 ----
 bool is_map_overlay_frame(const ImageView& frame_bgr);
 bool is_coastal_beach_scene(const ImageView& frame_bgr);
 RiverSegmentResult segment_river_water(const ImageView& frame_bgr,
                                        const Vec3f* temporal_ref_bgr = nullptr);
+
+// 内陆河流/鱼塘统一场景分割结果：优先消费 4 类 inland_seg.onnx，不足或未加载时回退 segment_river_water。
+struct InlandWaterSceneSegment {
+    Image white_line_mask;      // 原图尺寸白线掩膜（模型未就绪时为空）
+    Image soil_mask;            // 原图尺寸耕种土路掩膜（4 类模型产出，3 类/纯 CV 时为空）
+    RiverSegmentResult water;   // 统一水域结果（mask_small 为 320x180）
+    Image hud_valid;            // 320x180 HUD 有效区掩膜
+    Size size{};                // 原始帧尺寸
+    bool from_onnx = false;
+    int water_px = 0;           // 原图尺度有效水域像素数
+    int soil_px = 0;            // 原图尺度耕种土路非零像素数
+    bool valid = false;         // 是否满足最小可用水域门限
+};
+
+InlandWaterSceneSegment segment_inland_water_scene(const ImageView& frame_bgr,
+                                                   const CoordMapper* mapper = nullptr,
+                                                   const InlandSegmenterAI* inland_seg = nullptr,
+                                                   bool allow_onnx = true);
+
+// 320x180 水域掩膜有效占比与前向加权质心（供定点钓鱼场景判别与钓后视角回正共享）。
+struct WaterMaskMetrics {
+    double water_ratio = 0.0;      // 排除 HUD 与遮挡后水面占比 [0, 1]
+    double centroid_x_norm = 0.5;  // 前向加权质心 X [0, 1]
+    double centroid_y_norm = 0.35; // 前向加权质心 Y [0, 1]
+    int valid_water_px = 0;        // 320x180 有效水面像素数
+    int hud_valid_px = 0;          // 320x180 有效 HUD 像素数
+};
+
+WaterMaskMetrics compute_water_mask_metrics(const ImageView& water_mask_small,
+                                            const CoordMapper* mapper = nullptr,
+                                            bool bazaar_layout = false,
+                                            const ImageView& exclude_mask_a = {},
+                                            const ImageView& exclude_mask_b = {});
 
 Image segment_bazaar_canal(const ImageView& frame_bgr, double* out_ratio = nullptr,
                            double* out_med_h = nullptr, double* out_med_s = nullptr,
