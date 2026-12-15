@@ -1,6 +1,5 @@
 package com.aliothmoon.maafw.ui.tasks
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -58,7 +57,6 @@ import com.aliothmoon.maafw.runner.RunLogTaskStatus
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaMotion
 import com.aliothmoon.maafw.theme.MaaTheme
-import com.aliothmoon.maafw.theme.ThemeStyle
 import com.aliothmoon.maafw.ui.components.MaaCard
 import com.aliothmoon.maafw.ui.components.MaaCheckbox
 import com.aliothmoon.maafw.ui.components.MaaPiIcon
@@ -135,23 +133,8 @@ internal fun TaskRow(
         animationSpec = MaaMotion.enter(),
         label = "dragElevation",
     )
-    val isRunning = lastRunInfo?.status == RunLogTaskStatus.Running
     val isFailed = lastRunInfo?.status == RunLogTaskStatus.Failed
     val showMetaRow = groupMeta != null || lastRunInfo != null
-    val themeStyle = MaaTheme.themeStyle
-    val isFlagship = themeStyle != ThemeStyle.DEFAULT && themeStyle != ThemeStyle.SEMI_DESIGN
-    val accentBarTarget = when {
-        isFlagship && isRunning -> MaaTheme.palette.info.content
-        isFlagship && isFailed -> MaterialTheme.colorScheme.error
-        themeStyle == ThemeStyle.LINEAR_STUDIO && task.effectiveEnabled ->
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-        else -> Color.Transparent
-    }
-    val accentBarColor by animateColorAsState(
-        targetValue = accentBarTarget,
-        animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
-        label = "taskAccentBar",
-    )
 
     MaaCard(
         modifier = modifier
@@ -175,16 +158,6 @@ internal fun TaskRow(
                 ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (isFlagship && (accentBarTarget != Color.Transparent || accentBarColor.alpha > 0.01f)) {
-                Box(
-                    modifier = Modifier
-                        .padding(start = 2.dp)
-                        .width(2.5.dp)
-                        .height(22.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(accentBarColor),
-                )
-            }
             MaaCheckbox(
                 checked = task.checkedForDisplay,
                 onCheckedChange = onToggle,
@@ -327,7 +300,52 @@ internal fun TaskInlineBadge(
     monospace: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
-    val badgeShape = RoundedCornerShape((MaaTheme.style.radii.inner * 0.75f).coerceIn(3.dp, 10.dp))
+    val style = MaaTheme.style
+    if (style.isArcFlatLedger) {
+        // Arc 模式下淘汰 10.5sp 彩色方块胶囊，改用 12sp tnum 轻量行内元信息（仅可点错误项保留浅底可点态）
+        val chipShape = RoundedCornerShape(style.radii.segment)
+        Row(
+            modifier = modifier
+                .then(
+                    if (onClick != null) {
+                        Modifier
+                            .clip(chipShape)
+                            .background(containerColor.copy(alpha = 0.72f))
+                            .maaClickable(shape = chipShape, onClick = onClick)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    } else {
+                        Modifier.padding(vertical = 1.dp)
+                    },
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (showDot) {
+                Box(
+                    modifier = Modifier
+                        .size(MaaDesignTokens.IconSize.dotSm)
+                        .clip(CircleShape)
+                        .background(contentColor),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = if (onClick != null) FontWeight.Medium else FontWeight.Normal,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = if (showDot && onClick == null) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    contentColor
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        return
+    }
+    val badgeShape = RoundedCornerShape((style.radii.inner * 0.75f).coerceIn(3.dp, 10.dp))
     Surface(
         modifier = modifier
             .clip(badgeShape)

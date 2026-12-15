@@ -1,8 +1,12 @@
 package com.aliothmoon.maafw.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -34,6 +38,7 @@ import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -55,9 +60,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
@@ -75,6 +80,7 @@ import androidx.compose.ui.unit.offset
 import com.aliothmoon.maafw.domain.Diagnostic
 import com.aliothmoon.maafw.domain.DiagnosticSeverity
 import com.aliothmoon.maafw.i18n.asString
+import com.aliothmoon.maafw.theme.LocalReduceMotion
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.theme.MaaMotion
@@ -96,6 +102,101 @@ internal val CardCollapse = shrinkVertically(
     animationSpec = MaaMotion.exit(MaaMotion.DURATION_SHORT),
     shrinkTowards = Alignment.Top,
 ) + fadeOut(MaaMotion.exit(MaaMotion.DURATION_SHORT))
+
+/** 遵循全局 [LocalReduceMotion] 与当前 [MaaTheme.style] 的展开过渡（减动效时退化为纯淡入） */
+@Composable
+internal fun cardExpandTransition(): EnterTransition {
+    val reduceMotion = LocalReduceMotion.current
+    val style = MaaTheme.style
+    return remember(reduceMotion, style) {
+        when {
+            reduceMotion -> fadeIn(MaaMotion.reduceMotionFade())
+            style.isArcFlatLedger ->
+                expandVertically(MaaMotion.styleEnter(style), expandFrom = Alignment.Top) +
+                    fadeIn(MaaMotion.styleEnter(style))
+            else -> CardExpand
+        }
+    }
+}
+
+/** 遵循全局 [LocalReduceMotion] 与当前 [MaaTheme.style] 的收起过渡（减动效时退化为纯淡出） */
+@Composable
+internal fun cardCollapseTransition(): ExitTransition {
+    val reduceMotion = LocalReduceMotion.current
+    val style = MaaTheme.style
+    return remember(reduceMotion, style) {
+        when {
+            reduceMotion -> fadeOut(MaaMotion.reduceMotionFade())
+            style.isArcFlatLedger ->
+                shrinkVertically(MaaMotion.styleExit(style), shrinkTowards = Alignment.Top) +
+                    fadeOut(MaaMotion.styleExit(style))
+            else -> CardCollapse
+        }
+    }
+}
+
+/**
+ * Arc 平铺账本区块：直接铺在页面底色上，无卡片外框与阴影，靠 0.5dp 横线与留白分层；
+ * 当启用自定义壁纸玻璃态（background 透明）时自动回退 [MaaCard] 保障前景文字可读性
+ */
+@Composable
+fun MaaFlatLedgerSection(
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    showTopDivider: Boolean = false,
+    showBottomDivider: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val style = MaaTheme.style
+    if (scheme.background == Color.Transparent) {
+        MaaCard(
+            modifier = modifier,
+            title = title,
+            leading = leading,
+            trailing = trailing,
+            content = content,
+        )
+        return
+    }
+    val hairlineColor = scheme.outline
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(style.layout.itemSpacing),
+    ) {
+        if (showTopDivider) {
+            HorizontalDivider(
+                thickness = style.layout.hairlineThickness,
+                color = hairlineColor,
+            )
+        }
+        if (title != null || trailing != null) {
+            MaaLabeledControlRow(
+                label = title.orEmpty(),
+                labelStyle = MaterialTheme.typography.titleMedium,
+                labelColor = scheme.onBackground,
+                leading = leading,
+                trailing = { trailing?.invoke() },
+            )
+        }
+        CompositionLocalProvider(LocalCardRowBleed provides 0.dp) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(style.layout.itemSpacing),
+                content = content,
+            )
+        }
+        if (showBottomDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(top = MaaDesignTokens.Spacing.xs),
+                thickness = style.layout.hairlineThickness,
+                color = hairlineColor,
+            )
+        }
+    }
+}
 
 /**
  * [collapsible] 要求有 [title]：折叠靠点标题行，没标题就没有可点的表头
@@ -223,7 +324,11 @@ fun MaaCard(
                     }
                 }
                 if (canCollapse) {
-                    AnimatedVisibility(visible = expanded, enter = CardExpand, exit = CardCollapse) {
+                    AnimatedVisibility(
+                        visible = expanded,
+                        enter = cardExpandTransition(),
+                        exit = cardCollapseTransition(),
+                    ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
                             content = content,
@@ -329,9 +434,17 @@ fun MaaOutlinedButton(
     shape: Shape = RoundedCornerShape(MaaTheme.style.radii.button),
     colors: ButtonColors = ButtonDefaults.outlinedButtonColors(),
     border: BorderStroke? = BorderStroke(
-        width = MaaTheme.style.cardBorderWidth.coerceAtLeast(MaaDesignTokens.Separator.thickness),
+        width = if (MaaTheme.style.isArcFlatLedger) {
+            MaaTheme.style.layout.hairlineThickness
+        } else {
+            MaaTheme.style.cardBorderWidth.coerceAtLeast(MaaDesignTokens.Separator.thickness)
+        },
         color = MaterialTheme.colorScheme.outline.copy(
-            alpha = if (enabled) MaaTheme.style.cardBorderAlpha.coerceAtLeast(0.75f) else 0.38f,
+            alpha = if (enabled) {
+                if (MaaTheme.style.isArcFlatLedger) 0.9f else MaaTheme.style.cardBorderAlpha.coerceAtLeast(0.75f)
+            } else {
+                0.38f
+            },
         ),
     ),
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
@@ -652,6 +765,8 @@ fun MaaFieldLabel(text: String, modifier: Modifier = Modifier) {
 
 @Composable
 fun MaaInfoRow(label: String, value: String) {
+    val isArc = MaaTheme.style.isArcFlatLedger
+    val scheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.lg),
@@ -661,11 +776,12 @@ fun MaaInfoRow(label: String, value: String) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = if (isArc) scheme.onSurfaceVariant else scheme.onSurface,
         )
         Text(
             text = value,
             style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+            color = scheme.onSurface,
             textAlign = TextAlign.End,
             modifier = Modifier.weight(1f),
         )
@@ -731,12 +847,18 @@ fun MaaToneBadge(
     }
 }
 
-/** 折叠区块的展开箭头：收起朝下，展开转 180° */
+/** 折叠区块的展开箭头：收起朝下，展开转 180°（graphicsLayer 旋转零 relayout，支持减动效） */
 @Composable
 fun MaaExpandChevron(expanded: Boolean, modifier: Modifier = Modifier) {
+    val reduceMotion = LocalReduceMotion.current
+    val style = MaaTheme.style
     val rotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = MaaMotion.enter(MaaMotion.DURATION_SHORT),
+        animationSpec = when {
+            reduceMotion -> snap()
+            style.isArcFlatLedger -> tween(durationMillis = 180, easing = MaaMotion.ArcEaseOut)
+            else -> MaaMotion.enter(MaaMotion.DURATION_SHORT)
+        },
         label = "chevron",
     )
     Icon(
@@ -745,6 +867,6 @@ fun MaaExpandChevron(expanded: Boolean, modifier: Modifier = Modifier) {
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier
             .size(MaaDesignTokens.IconSize.sm)
-            .rotate(rotation),
+            .graphicsLayer { rotationZ = rotation },
     )
 }

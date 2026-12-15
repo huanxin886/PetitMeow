@@ -556,11 +556,13 @@ private fun LocalVisionInferenceRows(
                                     )
                                 }
                             }
-                            displayModels.forEach { item ->
+                            val isArc = MaaTheme.style.isArcFlatLedger
+                            displayModels.forEachIndexed { index, item ->
                                 ModelPrecisionEntryCard(
                                     item = item,
                                     wideColumns = wideColumns,
                                     locked = locked,
+                                    showBottomDivider = isArc && index < displayModels.lastIndex,
                                     onSelectPrecision = { precision ->
                                         onSettingsIntent(
                                             SettingsIntent.SetModelPrecision(
@@ -591,8 +593,10 @@ private fun ModelPrecisionEntryCard(
     wideColumns: Boolean,
     locked: Boolean,
     onSelectPrecision: (ModelPrecision) -> Unit,
+    showBottomDivider: Boolean = false,
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val style = MaaTheme.style
     val isDark = colorScheme.surface.luminance() < 0.5f
     val dividerColor = colorScheme.onSurfaceVariant.copy(alpha = if (isDark) 0.22f else 0.16f)
     val labelRes = when (item.modelId) {
@@ -627,19 +631,15 @@ private fun ModelPrecisionEntryCard(
         else -> MaaTheme.palette.success
     }
 
-    Surface(
-        shape = cardShape,
-        color = colorScheme.surfaceContainerLow,
-        border = cardBorderOf(colorScheme, MaaTheme.style),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(cardShape),
-    ) {
+    val bodyContent: @Composable () -> Unit = {
         if (wideColumns) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(
+                        horizontal = if (style.isArcFlatLedger) 0.dp else 12.dp,
+                        vertical = 10.dp,
+                    ),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -706,7 +706,10 @@ private fun ModelPrecisionEntryCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(
+                        horizontal = if (style.isArcFlatLedger) 0.dp else 12.dp,
+                        vertical = 10.dp,
+                    ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
@@ -737,12 +740,14 @@ private fun ModelPrecisionEntryCard(
                         color = colorScheme.onSurfaceVariant.copy(alpha = textAlpha),
                     )
                     item.isSwitchable -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(0.5.dp)
-                                .background(dividerColor),
-                        )
+                        if (!style.isArcFlatLedger) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(0.5.dp)
+                                    .background(dividerColor),
+                            )
+                        }
                         val options = item.availablePrecisions.map { p -> p to precisionLabel(p) }
                         val selected = item.effectivePrecision ?: item.availablePrecisions.first()
                         MaaSingleChoiceFlow(
@@ -770,6 +775,32 @@ private fun ModelPrecisionEntryCard(
                     )
                 }
             }
+        }
+    }
+
+    if (style.isArcFlatLedger) {
+        // Arc 模式下消除「SettingsSection 卡片 -> 描边子卡片 -> Chip」三层套盒，改用 0.5dp 横线平铺行
+        Column(modifier = Modifier.fillMaxWidth()) {
+            bodyContent()
+            if (showBottomDivider) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(style.layout.hairlineThickness)
+                        .background(colorScheme.outlineVariant),
+                )
+            }
+        }
+    } else {
+        Surface(
+            shape = cardShape,
+            color = colorScheme.surfaceContainerLow,
+            border = cardBorderOf(colorScheme, style),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(cardShape),
+        ) {
+            bodyContent()
         }
     }
 }

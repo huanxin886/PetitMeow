@@ -208,7 +208,6 @@ dependencies {
 
     implementation(project(":annotation-api"))
     ksp(project(":ksp-processor"))
-    implementation(project(":semi-icons"))
     // Baseline Profile 的生产者；采集用例在那个模块里
     baselineProfile(project(":macrobenchmark"))
 

@@ -14,12 +14,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -74,6 +74,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
@@ -137,6 +138,7 @@ import com.aliothmoon.maafw.session.TaskSurface
 import com.aliothmoon.maafw.settings.SettingsIntent
 import com.aliothmoon.maafw.settings.SettingsEffect
 import com.aliothmoon.maafw.settings.SettingsViewModel
+import com.aliothmoon.maafw.theme.LocalReduceMotion
 import com.aliothmoon.maafw.theme.LocalWallpaperBackdrop
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaFwTheme
@@ -815,15 +817,44 @@ fun AppRoot(
                 .then(if (onSubPage) Modifier.subPageOverlayInput() else Modifier)
                 .imePadding(),
         ) {
+            val navStyle = MaaTheme.style
+            val reduceMotion = LocalReduceMotion.current
             NavHost(
                 navController = navController,
                 startDestination = Routes.HOME,
                 modifier = Modifier.fillMaxSize(),
-                // 共享轴 X 前进转场，对齐 MaaMeow：推进右进左出、返回左进右出
-                enterTransition = { slideInHorizontally { it } + fadeIn() },
-                exitTransition = { slideOutHorizontally { -it } + fadeOut() },
-                popEnterTransition = { slideInHorizontally { -it } + fadeIn() },
-                popExitTransition = { slideOutHorizontally { it } + fadeOut() },
+                enterTransition = {
+                    when {
+                        reduceMotion -> fadeIn(MaaMotion.reduceMotionFade())
+                        navStyle.isArcFlatLedger ->
+                            slideInHorizontally(tween(220, easing = MaaMotion.ArcEaseOut)) { it / 6 } +
+                                fadeIn(MaaMotion.styleEnter(navStyle))
+                        else -> slideInHorizontally { it } + fadeIn()
+                    }
+                },
+                exitTransition = {
+                    when {
+                        reduceMotion -> fadeOut(MaaMotion.reduceMotionFade())
+                        navStyle.isArcFlatLedger -> fadeOut(MaaMotion.styleExit(navStyle))
+                        else -> slideOutHorizontally { -it } + fadeOut()
+                    }
+                },
+                popEnterTransition = {
+                    when {
+                        reduceMotion -> fadeIn(MaaMotion.reduceMotionFade())
+                        navStyle.isArcFlatLedger -> fadeIn(tween(180, easing = MaaMotion.ArcEaseOut))
+                        else -> slideInHorizontally { -it } + fadeIn()
+                    }
+                },
+                popExitTransition = {
+                    when {
+                        reduceMotion -> fadeOut(MaaMotion.reduceMotionFade())
+                        navStyle.isArcFlatLedger ->
+                            slideOutHorizontally(tween(180, easing = MaaMotion.ArcEaseOut)) { it / 6 } +
+                                fadeOut(MaaMotion.styleExit(navStyle))
+                        else -> slideOutHorizontally { it } + fadeOut()
+                    }
+                },
             ) {
                 // 主 tab 路由空占位：真实内容由上面的 HorizontalPager 渲染
                 composable(Routes.HOME) {}
@@ -1176,13 +1207,8 @@ fun AppRoot(
 private const val TASK_ISLAND_MAP_INIT = "PetitIslandMapInit"
 private const val TASK_ISLAND_MAP_UPDATE = "PetitIslandMapUpdate"
 
-private val FloatingDockHeight = 60.dp
-private val FloatingDockMaxWidth = 460.dp
-private val ExpressiveBarHeight = 64.dp
-private val ExpressivePillWidth = 56.dp
-private val ExpressivePillHeight = 32.dp
-private val ConsoleIndicatorWidth = 32.dp
-private val ConsoleIndicatorHeight = 2.dp
+private val ArcRailIndicatorWidth = 20.dp
+private val ArcRailIndicatorHeight = 2.dp
 
 /**
  * 随 [MaaTheme.style.navBarStyle] 切换的底部导航栏：
@@ -1195,6 +1221,7 @@ private fun MaaBottomNavBar(
 ) {
     val style = MaaTheme.style
     val scheme = MaterialTheme.colorScheme
+    val reduceMotion = LocalReduceMotion.current
     val isPureBlack = scheme.isPureBlackSurface()
     val isGlass = LocalWallpaperBackdrop.current != null
 
@@ -1256,229 +1283,49 @@ private fun MaaBottomNavBar(
             }
         }
 
-        MaaNavBarStyle.FLOATING_CAPSULE -> {
-            val dockShape = RoundedCornerShape(style.radii.navPill)
-            val dockColor = when {
-                isPureBlack -> scheme.surfaceContainer
+        MaaNavBarStyle.ARC_RAIL -> {
+            // Arc 精密平铺底栏：0.5dp 极细顶线 + 激活项顶部 2dp×20dp 蓝条（纯 graphicsLayer 缩放零 relayout）
+            val barColor = when {
                 isGlass -> scheme.surface
-                else -> scheme.surface.copy(alpha = 0.96f)
+                isPureBlack -> Color.Black
+                else -> scheme.background
             }
-            val dockBorder = BorderStroke(
-                width = 0.5.dp,
-                color = scheme.outline.copy(alpha = if (isPureBlack) 0.78f else 0.55f),
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(if (isGlass) Color.Transparent else scheme.background)
-                    .navigationBarsPadding()
-                    .padding(horizontal = MaaDesignTokens.Spacing.lg, vertical = MaaDesignTokens.Spacing.sm),
-                contentAlignment = Alignment.Center,
-            ) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = FloatingDockMaxWidth)
-                        .height(FloatingDockHeight),
-                    shape = dockShape,
-                    color = dockColor,
-                    border = dockBorder,
-                    shadowElevation = if (isGlass || isPureBlack) 0.dp else 6.dp,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 6.dp, vertical = 5.dp)
-                            .selectableGroup(),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TopDestination.entries.forEachIndexed { index, destination ->
-                            val selected = currentPage == index
-                            val interactionSource = remember { MutableInteractionSource() }
-                            val pillColor by animateColorAsState(
-                                targetValue = if (selected) scheme.primary.copy(alpha = 0.14f) else Color.Transparent,
-                                animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
-                                label = "capsuleTabPill",
-                            )
-                            val tint by animateColorAsState(
-                                targetValue = if (selected) scheme.primary else scheme.onSurfaceVariant,
-                                animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
-                                label = "capsuleTabTint",
-                            )
-                            val label = stringResource(destination.labelRes)
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .maaPressScale(interactionSource)
-                                    .clip(CircleShape)
-                                    .background(pillColor)
-                                    .selectable(
-                                        selected = selected,
-                                        interactionSource = interactionSource,
-                                        indication = MaaPressIndication(CircleShape),
-                                        role = Role.Tab,
-                                        onClick = { onSelectPage(index) },
-                                    ),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                Icon(
-                                    imageVector = destination.icon(selected),
-                                    contentDescription = label,
-                                    tint = tint,
-                                    modifier = Modifier.size(21.dp),
-                                )
-                                Spacer(Modifier.height(1.dp))
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    ),
-                                    color = tint,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        MaaNavBarStyle.EXPRESSIVE_PILL -> {
-            Column {
-                if (isPureBlack) {
-                    HorizontalDivider(
-                        thickness = MaaDesignTokens.Separator.thickness,
-                        color = scheme.outline.copy(alpha = 0.6f),
-                    )
-                }
-                Surface(
-                    color = if (isPureBlack) scheme.surfaceContainer else scheme.surfaceContainerLow,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .height(ExpressiveBarHeight)
-                            .padding(horizontal = MaaDesignTokens.Spacing.sm)
-                            .selectableGroup(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TopDestination.entries.forEachIndexed { index, destination ->
-                            val selected = currentPage == index
-                            val interactionSource = remember { MutableInteractionSource() }
-                            val pillWidth by animateDpAsState(
-                                targetValue = if (selected) ExpressivePillWidth else 24.dp,
-                                animationSpec = MaaMotion.styleSpring(style),
-                                label = "expressivePillWidth",
-                            )
-                            val pillBg by animateColorAsState(
-                                targetValue = if (selected) scheme.primaryContainer else Color.Transparent,
-                                animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
-                                label = "expressivePillBg",
-                            )
-                            val iconTint by animateColorAsState(
-                                targetValue = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
-                                animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
-                                label = "expressiveIconTint",
-                            )
-                            val labelTint by animateColorAsState(
-                                targetValue = if (selected) scheme.onSurface else scheme.onSurfaceVariant,
-                                animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
-                                label = "expressiveLabelTint",
-                            )
-                            val label = stringResource(destination.labelRes)
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .maaPressScale(interactionSource)
-                                    .selectable(
-                                        selected = selected,
-                                        interactionSource = interactionSource,
-                                        indication = MaaPressIndication(RoundedCornerShape(16.dp)),
-                                        role = Role.Tab,
-                                        onClick = { onSelectPage(index) },
-                                    ),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(ExpressivePillWidth)
-                                        .height(ExpressivePillHeight),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(pillWidth)
-                                            .height(ExpressivePillHeight)
-                                            .clip(CircleShape)
-                                            .background(pillBg),
-                                    )
-                                    Icon(
-                                        imageVector = destination.icon(selected),
-                                        contentDescription = label,
-                                        tint = iconTint,
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                }
-                                Spacer(Modifier.height(MaaDesignTokens.Spacing.xxs))
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    ),
-                                    color = labelTint,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        MaaNavBarStyle.HAIRLINE_CONSOLE -> {
-            val activePillShape = RoundedCornerShape(style.radii.navPill)
+            val dividerColor = if (isPureBlack) scheme.outline else scheme.outline.copy(alpha = 0.85f)
             Column {
                 HorizontalDivider(
-                    thickness = style.cardBorderWidth.coerceAtLeast(1.dp),
-                    color = scheme.outline.copy(alpha = if (isPureBlack) 0.9f else style.cardBorderAlpha),
+                    thickness = style.layout.hairlineThickness,
+                    color = dividerColor,
                 )
-                Surface(color = scheme.surface) {
+                Surface(color = barColor) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
                             .height(BottomBarHeight)
-                            .padding(horizontal = MaaDesignTokens.Spacing.xs)
                             .selectableGroup(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TopDestination.entries.forEachIndexed { index, destination ->
                             val selected = currentPage == index
                             val interactionSource = remember { MutableInteractionSource() }
-                            val indicatorWidth by animateDpAsState(
-                                targetValue = if (selected) ConsoleIndicatorWidth else 0.dp,
-                                animationSpec = MaaMotion.styleSpring(style),
-                                label = "consoleTopBarWidth",
+                            val indicatorProgress by animateFloatAsState(
+                                targetValue = if (selected) 1f else 0f,
+                                animationSpec = if (reduceMotion) {
+                                    MaaMotion.reduceMotionFade()
+                                } else {
+                                    tween(durationMillis = 180, easing = MaaMotion.ArcEaseOut)
+                                },
+                                label = "arcRailIndicator",
                             )
-                            val highlightBg by animateColorAsState(
-                                targetValue = if (selected) scheme.primary.copy(alpha = 0.12f) else Color.Transparent,
-                                animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
-                                label = "consoleHighlightBg",
-                            )
+                            // onPrimaryContainer 在 ArcLight 为 #304CF0、ArcDark 为 #A6C9F5，均达 AA/AAA 对比度
                             val tint by animateColorAsState(
-                                targetValue = if (selected) scheme.primary else scheme.onSurfaceVariant,
-                                animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),
-                                label = "consoleTabTint",
+                                targetValue = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                                animationSpec = if (reduceMotion) {
+                                    MaaMotion.reduceMotionFade()
+                                } else {
+                                    tween(durationMillis = 150, easing = MaaMotion.ArcEaseOut)
+                                },
+                                label = "arcRailTabTint",
                             )
                             val label = stringResource(destination.labelRes)
                             Box(
@@ -1489,28 +1336,24 @@ private fun MaaBottomNavBar(
                                     .selectable(
                                         selected = selected,
                                         interactionSource = interactionSource,
-                                        indication = MaaPressIndication(activePillShape),
+                                        indication = MaaPressIndication(RoundedCornerShape(style.radii.navPill)),
                                         role = Role.Tab,
                                         onClick = { onSelectPage(index) },
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (indicatorWidth > 0.dp) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopCenter)
-                                            .width(indicatorWidth)
-                                            .height(ConsoleIndicatorHeight)
-                                            .clip(RoundedCornerShape(bottomStart = 2.dp, bottomEnd = 2.dp))
-                                            .background(scheme.primary),
-                                    )
-                                }
-                                Column(
+                                Box(
                                     modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(horizontal = 4.dp, vertical = 5.dp)
-                                        .clip(activePillShape)
-                                        .background(highlightBg),
+                                        .align(Alignment.TopCenter)
+                                        .width(ArcRailIndicatorWidth)
+                                        .height(ArcRailIndicatorHeight)
+                                        .graphicsLayer {
+                                            scaleX = if (reduceMotion) 1f else indicatorProgress
+                                            alpha = indicatorProgress
+                                        }
+                                        .background(scheme.primary),
+                                )
+                                Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center,
                                 ) {
@@ -1518,13 +1361,13 @@ private fun MaaBottomNavBar(
                                         imageVector = destination.icon(selected),
                                         contentDescription = label,
                                         tint = tint,
-                                        modifier = Modifier.size(20.dp),
+                                        modifier = Modifier.size(MaaDesignTokens.IconSize.md),
                                     )
-                                    Spacer(Modifier.height(1.dp))
+                                    Spacer(Modifier.height(MaaDesignTokens.Spacing.xxs))
                                     Text(
                                         text = label,
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                                         ),
                                         color = tint,
                                         maxLines = 1,

@@ -94,7 +94,7 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                     debugMode to AppSettings::debugMode,
                     runLogLevels to AppSettings::runLogLevels,
                     saveOnError to AppSettings::saveOnError,
-                    themeStyle to AppSettings::themeStyle,
+                    themeStyle to { resolveThemeStyle(it.themeStyle).name },
                     uiScale to AppSettings::uiScale,
                     wallpaperImageAlpha to AppSettings::wallpaperImageAlpha,
                     wallpaperScrim to AppSettings::wallpaperScrim,
@@ -122,6 +122,17 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         /** 暴露可跨设备导出白名单键名集合，供离线单测校验本机硬件配置（如 aiInferenceThreads）绝不被导出。 */
         internal fun portableSettingKeyNames(): Set<String> =
             PORTABLE_SETTINGS.map { it.first.name }.toSet()
+
+        /** 磁盘存在已下线或无效样式名时返回待写回的规范名；有效或空串返回 null */
+        internal fun themeStyleSelfHealTarget(stored: String): String? {
+            if (stored.isEmpty()) return null
+            val resolved = resolveThemeStyle(stored).name
+            return resolved.takeIf { it != stored }
+        }
+
+        /** 便携导入写盘前的泛化净化，避免把已下线样式名带入新设备 DataStore */
+        internal fun sanitizePortableImportValue(key: Preferences.Key<String>, raw: String): String =
+            if (key == AppSettingsSchema.themeStyle) resolveThemeStyle(raw).name else raw
     }
 
     val settings: Flow<AppSettings> = with(AppSettingsSchema) { context.dataStore.flow }
@@ -328,7 +339,22 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _runLogVisibility.value = RunLogVisibility.decode(s.runLogLevels, s.debugMode.toBoolean())
                 _debugMode.value = s.debugMode.toBoolean()
                 _saveOnError.value = s.saveOnError.toBoolean()
-                _themeStyle.value = parseThemeStyle(s.themeStyle)
+                val resolvedThemeStyle = parseThemeStyle(s.themeStyle)
+                _themeStyle.value = resolvedThemeStyle
+                themeStyleSelfHealTarget(s.themeStyle)?.let { healed ->
+                    // 异步自愈清理已下线或无效的持久化样式值；I/O 失败仅告警，绝不让启动回退崩掉进程
+                    scope.launch {
+                        runCatching {
+                            context.dataStore.edit { prefs ->
+                                if (prefs[AppSettingsSchema.themeStyle] == s.themeStyle) {
+                                    prefs[AppSettingsSchema.themeStyle] = healed
+                                }
+                            }
+                        }.onFailure {
+                            Timber.w(it, "Failed to self-heal retired themeStyle")
+                        }
+                    }
+                }
                 _uiScale.value = UiScale.parse(s.uiScale)
                 _wallpaper.value = parseWallpaper(s)
                 _eventNotificationLevel.value = parseEventNotificationLevel(s.eventNotificationLevel)
@@ -688,7 +714,11 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
      */
     suspend fun importPortableSettings(values: Map<String, String>) {
         context.dataStore.edit { prefs ->
-            PORTABLE_SETTINGS.forEach { (key, _) -> values[key.name]?.let { prefs[key] = it } }
+            PORTABLE_SETTINGS.forEach { (key, _) ->
+                values[key.name]?.let { raw ->
+                    prefs[key] = sanitizePortableImportValue(key, raw)
+                }
+            }
         }
     }
 

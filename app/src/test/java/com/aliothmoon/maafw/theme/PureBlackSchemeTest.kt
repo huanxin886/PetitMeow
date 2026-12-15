@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.theme
 import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 
 class PureBlackSchemeTest {
@@ -11,13 +12,20 @@ class PureBlackSchemeTest {
     fun `pure black flattens page and card surfaces in both styles`() {
         ThemeStyle.entries.forEach { style ->
             val scheme = colorSchemeOf(style, dark = true, pureBlack = true)
+            val tokens = styleTokensOf(style)
             assertEquals(Color.Black, scheme.background)
             assertEquals(Color.Black, scheme.surface)
             assertEquals(Color.Black, scheme.surfaceContainerLow)
             // 卡片描边与对话框底色不跟着压黑，否则分不出层
             assertNotEquals(Color.Black, scheme.outline)
             assertNotEquals(Color.Black, scheme.surfaceContainerHigh)
+            assertNotEquals(Color.Black, scheme.surfaceContainer)
+            assertNotNull("PureDark must retain a card border fallback for $style", cardBorderOf(scheme, tokens))
         }
+        val arcPureDark = colorSchemeOf(ThemeStyle.ARC, dark = true, pureBlack = true)
+        val arcTokens = styleTokensOf(ThemeStyle.ARC)
+        assertNotEquals(Color.Black, cardContainerColorOf(arcPureDark, arcTokens))
+        assertNotEquals(arcPureDark.surfaceContainer, arcPureDark.outline)
     }
 
     @Test

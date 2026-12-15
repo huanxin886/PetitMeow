@@ -1789,21 +1789,15 @@
     <string name="cal_auto_apply_save">应用并保存</string>
     <string name="cal_auto_msg_applied">已应用四角自动校准并保存：%1$s</string>
     <!-- UI Theme Style Presets -->
-    <string name="ui_style_picker_hint">即时切换全应用配色、圆角、描边层级、底栏形态与按压动效</string>
-    <string name="ui_style_drawer_expanded">已展开</string>
-    <string name="ui_style_drawer_collapsed">已收起</string>
-    <string name="ui_style_search_keywords">原生星布 飞书简约 极简液态 苹果风 质感跃动 谷歌风 精密工坊 控制台 主题 样式 Semi Cupertino Apple Material Expressive Linear Studio</string>
+    <string name="ui_style_picker_hint">跟随亮暗模式，点击即刻全应用生效</string>
+    <string name="ui_style_search_keywords">原生星布 Arc 精密视界 风格 主题 样式 外观 平铺账本 Classic Arc Studio</string>
     <string name="ui_style_active_badge">当前</string>
     <string name="ui_style_default_name">原生星布</string>
-    <string name="ui_style_default_desc">暖石纸感底色与钴蓝强调，轻盈均衡</string>
-    <string name="ui_style_semi_name">飞书简约</string>
-    <string name="ui_style_semi_desc">冷灰平面与 Semi 线性图标，清爽克制</string>
-    <string name="ui_style_apple_hig_name">极简液态</string>
-    <string name="ui_style_apple_hig_desc">苹果风分组圆角、极细描边与悬浮胶囊底栏</string>
-    <string name="ui_style_material_expressive_name">质感跃动</string>
-    <string name="ui_style_material_expressive_desc">谷歌风青翠色阶分层，无框胶囊与弹性反馈</string>
-    <string name="ui_style_linear_studio_name">精密工坊</string>
-    <string name="ui_style_linear_studio_desc">控制台高密度锐利框线、靛蓝高光与等宽数字</string>
+    <string name="ui_style_default_desc">暖石纸感卡片 · 均衡圆角</string>
+    <string name="ui_style_arc_name">Arc 精密视界</string>
+    <string name="ui_style_arc_desc">克制单蓝 · 平铺账本 · 零弹动效</string>
+    <string name="ui_style_preview_metric_label">今日鱼获</string>
+    <string name="ui_style_preview_cta">开始任务</string>
     <!-- Debug Log Console -->
     <string name="log_console_severity_all">全部</string>
     <string name="log_console_severity_info">信息 %1$d</string>

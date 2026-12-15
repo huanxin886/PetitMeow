@@ -89,6 +89,7 @@ import com.aliothmoon.maafw.theme.isPureBlackSurface
 import com.aliothmoon.maafw.ui.components.MaaCard
 import com.aliothmoon.maafw.ui.components.MaaChoiceChip
 import com.aliothmoon.maafw.ui.components.MaaEmptyState
+import com.aliothmoon.maafw.ui.components.MaaFlatLedgerSection
 import com.aliothmoon.maafw.ui.components.MaaIconButton
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaPromptDialog
@@ -404,8 +405,8 @@ fun FishingStatsScreen(
                 .fillMaxSize()
                 .padding(padding),
             contentPadding = PaddingValues(
-                start = MaaDesignTokens.Spacing.lg,
-                end = MaaDesignTokens.Spacing.lg,
+                start = MaaTheme.style.layout.pageHorizontalPadding,
+                end = MaaTheme.style.layout.pageHorizontalPadding,
                 top = MaaDesignTokens.Spacing.xs,
                 bottom = MaaDesignTokens.Spacing.xxl,
             ),
@@ -724,6 +725,14 @@ private fun KpiMetricsGrid(
     val style = MaaTheme.style
     val radiantTone = radiantTone()
 
+    if (style.isArcFlatLedger) {
+        ArcKpiMetricsGrid(
+            snapshot = snapshot,
+            onSelectTopSpecies = onSelectTopSpecies,
+        )
+        return
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm)) {
         // 第一行：钓获总数与品质拆解 + 实时效率估算（重点突出）
         Row(
@@ -1016,10 +1025,308 @@ private fun KpiMetricsGrid(
     }
 }
 
+/** Arc 账本模式 2×2 主 KPI 网格：平铺无边框微差底色块 + Light tnum 主角数字 + 消除 10sp 微缩彩丸 */
+@Composable
+private fun ArcKpiMetricsGrid(
+    snapshot: FishingLedgerSnapshot,
+    onSelectTopSpecies: (String) -> Unit,
+) {
+    val palette = MaaTheme.palette
+    val scheme = MaterialTheme.colorScheme
+    val style = MaaTheme.style
+    val tileShape = RoundedCornerShape(style.radii.inner)
+    val tileBg = innerTileContainerColor()
+    val tileBorder = innerTileBorder()
+    val accentText = scheme.onPrimaryContainer
+
+    val raritySummary = buildList {
+        add("${stringResource(R.string.fishing_stats_rarity_gold_short)} ${snapshot.goldRarityCatches}")
+        add("${stringResource(R.string.fishing_stats_rarity_purple_short)} ${snapshot.purpleRarityCatches}")
+        add("${stringResource(R.string.fishing_stats_rarity_normal_short)} ${snapshot.normalRarityCatches}")
+        if (snapshot.radiantCatches > 0) {
+            add("${stringResource(R.string.fishing_stats_radiant_label)} ${snapshot.radiantCatches}")
+        }
+    }.joinToString(" · ")
+
+    Column(verticalArrangement = Arrangement.spacedBy(style.layout.itemSpacing)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(style.layout.itemSpacing),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                shape = tileShape,
+                color = tileBg,
+                border = tileBorder,
+            ) {
+                Column(
+                    modifier = Modifier.padding(MaaDesignTokens.Spacing.md),
+                    verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                ) {
+                    Text(
+                        text = stringResource(R.string.fishing_stats_kpi_catches_title),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                    ) {
+                        Text(
+                            text = snapshot.totalCatches.toString(),
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = scheme.onSurface,
+                        )
+                        Text(
+                            text = stringResource(R.string.fishing_stats_unit_fish),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 3.dp),
+                        )
+                    }
+                    Text(
+                        text = raritySummary,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                shape = tileShape,
+                color = scheme.primaryContainer.copy(alpha = if (isDarkSurface()) 0.42f else 0.55f),
+                border = tileBorder,
+            ) {
+                Column(
+                    modifier = Modifier.padding(MaaDesignTokens.Spacing.md),
+                    verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.fishing_stats_kpi_rate_title),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = accentText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val (sampleLabelRes, sampleTone) = when {
+                            snapshot.totalCatches == 0 || snapshot.totalDurationSecs == 0L ->
+                                R.string.fishing_stats_sample_empty to palette.neutral
+                            snapshot.totalDurationSecs < STABLE_SAMPLE_SECS ->
+                                R.string.fishing_stats_sample_short to palette.warning
+                            else ->
+                                R.string.fishing_stats_sample_stable to palette.success
+                        }
+                        Text(
+                            text = stringResource(sampleLabelRes),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = sampleTone.content,
+                            maxLines = 1,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                    ) {
+                        Text(
+                            text = formatRate2(snapshot.catchesPerMinute),
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = scheme.onSurface,
+                        )
+                        Text(
+                            text = stringResource(R.string.fishing_stats_rate_per_min_unit),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 3.dp),
+                        )
+                    }
+                    Text(
+                        text = stringResource(
+                            R.string.fishing_stats_est_per_hour,
+                            formatRate1(snapshot.estimatedCatchesPerHour),
+                        ),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = accentText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.fishing_stats_peak_per_hour,
+                            formatRate1(snapshot.bestCatchesPerHour),
+                        ),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(style.layout.itemSpacing),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                shape = tileShape,
+                color = tileBg,
+                border = tileBorder,
+            ) {
+                Column(
+                    modifier = Modifier.padding(MaaDesignTokens.Spacing.md),
+                    verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                ) {
+                    Text(
+                        text = stringResource(R.string.fishing_stats_kpi_casts_title),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${formatRate1(snapshot.catchRatePct)}%",
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontWeight = FontWeight.Light,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = scheme.onSurface,
+                    )
+                    Text(
+                        text = stringResource(R.string.fishing_stats_casts_total, snapshot.totalCasts),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = scheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.fishing_stats_casts_detail,
+                            snapshot.totalEscaped,
+                            snapshot.totalTimeouts,
+                            snapshot.totalEats,
+                        ),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                shape = tileShape,
+                color = tileBg,
+                border = tileBorder,
+            ) {
+                Column(
+                    modifier = Modifier.padding(MaaDesignTokens.Spacing.md),
+                    verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                ) {
+                    Text(
+                        text = stringResource(R.string.fishing_stats_kpi_duration_title),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = formatDuration(snapshot.totalDurationSecs),
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontWeight = FontWeight.Light,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = scheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.fishing_stats_active_days_sessions,
+                            snapshot.activeDays,
+                            snapshot.totalSessions,
+                        ),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val topFish = snapshot.speciesBreakdown.firstOrNull()
+                    if (topFish != null) {
+                        val tone = rarityTone(topFish.rarity)
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(style.radii.segment))
+                                .maaClickable(
+                                    shape = RoundedCornerShape(style.radii.segment),
+                                    onClick = { onSelectTopSpecies(topFish.name) },
+                                )
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(MaaDesignTokens.IconSize.dotSm)
+                                    .clip(CircleShape)
+                                    .background(tone.content),
+                            )
+                            Text(
+                                text = topFish.name,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Text(
+                                text = "×${topFish.count}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = accentText,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = stringResource(R.string.fishing_stats_top_species_empty),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun RarityDistributionCard(snapshot: FishingLedgerSnapshot) {
     val palette = MaaTheme.palette
     val scheme = MaterialTheme.colorScheme
+    val isArc = MaaTheme.style.isArcFlatLedger
     val total = snapshot.totalCatches
     val segments = listOf(
         Triple(R.string.fishing_stats_rarity_gold, snapshot.goldRarityCatches, palette.warning),
@@ -1027,13 +1334,12 @@ private fun RarityDistributionCard(snapshot: FishingLedgerSnapshot) {
         Triple(R.string.fishing_stats_rarity_normal, snapshot.normalRarityCatches, palette.info),
         Triple(R.string.fishing_stats_rarity_unknown, snapshot.unknownRarityCatches, palette.neutral),
     )
-
-    MaaCard(title = stringResource(R.string.fishing_stats_rarity_title)) {
+    val content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
         // 横向比例堆叠条
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(12.dp)
+                .height(if (isArc) 6.dp else 12.dp)
                 .clip(CircleShape)
                 .background(scheme.surfaceVariant),
             horizontalArrangement = Arrangement.spacedBy(1.5.dp),
@@ -1067,7 +1373,7 @@ private fun RarityDistributionCard(snapshot: FishingLedgerSnapshot) {
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(MaaDesignTokens.IconSize.dotMd)
+                                    .size(if (isArc) MaaDesignTokens.IconSize.dotSm else MaaDesignTokens.IconSize.dotMd)
                                     .clip(CircleShape)
                                     .background(tone.content),
                             )
@@ -1082,7 +1388,7 @@ private fun RarityDistributionCard(snapshot: FishingLedgerSnapshot) {
                             Text(
                                 text = "$count (${formatRate1(pct)}%)",
                                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = if (isArc) FontWeight.Medium else FontWeight.SemiBold,
                                 color = scheme.onSurface,
                                 maxLines = 1,
                             )
@@ -1103,6 +1409,17 @@ private fun RarityDistributionCard(snapshot: FishingLedgerSnapshot) {
                 color = scheme.onSurfaceVariant,
             )
         }
+    }
+
+    if (isArc) {
+        MaaFlatLedgerSection(
+            title = stringResource(R.string.fishing_stats_rarity_title),
+            showTopDivider = true,
+            showBottomDivider = true,
+            content = content,
+        )
+    } else {
+        MaaCard(title = stringResource(R.string.fishing_stats_rarity_title), content = content)
     }
 }
 
@@ -1142,7 +1459,9 @@ private fun ProfitEstimateCard(
                 ) {
                     Text(
                         text = stringResource(R.string.fishing_stats_profit_badge_estimate),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = if (style.isArcFlatLedger) 12.sp else 10.sp,
+                        ),
                         fontWeight = FontWeight.SemiBold,
                         color = palette.info.content,
                         maxLines = 1,
@@ -1185,10 +1504,14 @@ private fun ProfitEstimateCard(
                         .fillMaxHeight(),
                     shape = tileShape,
                     color = scheme.primaryContainer.copy(alpha = if (isDarkSurface()) 0.36f else 0.45f),
-                    border = BorderStroke(
-                        width = MaaDesignTokens.Separator.thickness,
-                        color = scheme.primary.copy(alpha = 0.35f),
-                    ),
+                    border = if (style.isArcFlatLedger) {
+                        innerTileBorder()
+                    } else {
+                        BorderStroke(
+                            width = MaaDesignTokens.Separator.thickness,
+                            color = scheme.primary.copy(alpha = 0.35f),
+                        )
+                    },
                 ) {
                     Column(
                         modifier = Modifier.padding(MaaDesignTokens.Spacing.md),
@@ -2547,6 +2870,7 @@ private fun innerTileContainerColor(): Color {
     val style = MaaTheme.style
     return when {
         scheme.isPureBlackSurface() -> scheme.surfaceContainer
+        style.isArcFlatLedger -> scheme.surfaceContainer
         style.useTonalElevationOnly -> scheme.surfaceContainerLow
         else -> scheme.surfaceVariant.copy(alpha = if (isDarkSurface()) 0.45f else 0.65f)
     }

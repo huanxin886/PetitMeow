@@ -245,4 +245,29 @@ class SettingSearchTest {
 
         assertEquals(titles.size, titles.toSet().size)
     }
+
+    @Test
+    fun `theme style search keywords include Arc and Classic without retired style names`() {
+        assertTrue(
+            "THEME_STYLE must remain indexed in staticEntries",
+            SettingSearchIndex.staticEntries.any { it.anchor == SettingAnchors.THEME_STYLE },
+        )
+        val zhXml = File("src/main/res/values/strings.xml").readText(Charsets.UTF_8)
+        val enXml = File("src/main/res/values-en/strings.xml").readText(Charsets.UTF_8)
+        val zhKeywords = Regex("""<string name="ui_style_search_keywords">([^<]+)</string>""")
+            .find(zhXml)?.groupValues?.get(1).orEmpty()
+        val enKeywords = Regex("""<string name="ui_style_search_keywords">([^<]+)</string>""")
+            .find(enXml)?.groupValues?.get(1).orEmpty()
+
+        assertTrue("zh keywords must include Arc", zhKeywords.contains("Arc", ignoreCase = true))
+        assertTrue("zh keywords must include 原生星布", zhKeywords.contains("原生星布"))
+        assertTrue("en keywords must include Arc Studio", enKeywords.contains("Arc Studio", ignoreCase = true))
+        assertTrue("en keywords must include Classic", enKeywords.contains("Classic", ignoreCase = true))
+
+        val retiredNames = listOf("Semi", "Cupertino", "Material Expressive", "Linear Studio")
+        for (retired in retiredNames) {
+            assertFalse("zh keywords must not contain retired name $retired", zhKeywords.contains(retired, ignoreCase = true))
+            assertFalse("en keywords must not contain retired name $retired", enKeywords.contains(retired, ignoreCase = true))
+        }
+    }
 }

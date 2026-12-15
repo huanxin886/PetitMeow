@@ -1,7 +1,5 @@
 package com.aliothmoon.maafw.ui.components
 
-import android.content.Context
-import android.provider.Settings
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.InteractionSource
@@ -24,21 +22,15 @@ import androidx.compose.ui.node.SemanticsModifierNode
 import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.invalidateSemantics
 import androidx.compose.ui.platform.InspectorInfo
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.unit.Constraints
 import com.aliothmoon.maafw.theme.LocalMaaStyleTokens
+import com.aliothmoon.maafw.theme.LocalReduceMotion
 import com.aliothmoon.maafw.theme.MaaMotion
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-
-/** 系统关闭动画（开发者选项动画时长缩放为 0）时跳过按压缩放与位移动效 */
-internal fun isReduceMotionEnabled(context: Context): Boolean =
-    runCatching {
-        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-    }.getOrDefault(false)
 
 /**
  * 卡片与行的统一点击手感：按下高亮（[MaaPressIndication]）+ 随 [LocalMaaStyleTokens] 变化的按压缩放
@@ -96,11 +88,9 @@ private class MaaPressScaleNode(
     CompositionLocalConsumerModifierNode {
 
     private var scale = Animatable(1f)
-    private var reduceMotion = false
     private var collectJob: Job? = null
 
     override fun onAttach() {
-        reduceMotion = isReduceMotionEnabled(currentValueOf(LocalContext))
         startCollecting()
     }
 
@@ -136,12 +126,12 @@ private class MaaPressScaleNode(
                     is PressInteraction.Cancel -> presses -= interaction.press
                     else -> return@collect
                 }
-                if (reduceMotion) return@collect
+                if (currentValueOf(LocalReduceMotion)) return@collect
                 val pressed = enabled && presses.isNotEmpty()
                 val tokens = currentValueOf(LocalMaaStyleTokens)
                 launch {
                     if (pressed) {
-                        scale.animateTo(tokens.pressScale, MaaMotion.press())
+                        scale.animateTo(tokens.pressScale, MaaMotion.stylePress(tokens))
                     } else {
                         scale.animateTo(1f, MaaMotion.styleSpring(tokens))
                     }
@@ -196,7 +186,6 @@ private class MaaClickableNode(
 
     private val interactionSource = MutableInteractionSource()
     private var scale = Animatable(1f)
-    private var reduceMotion = false
 
     /** 未配对 Release/Cancel 的按下；节点被复用时残留会让按下高亮出现在另一张卡上 */
     private var pendingPress: PressInteraction.Press? = null
@@ -208,7 +197,6 @@ private class MaaClickableNode(
     private var indicationNode: DelegatableNode? = null
 
     override fun onAttach() {
-        reduceMotion = isReduceMotionEnabled(currentValueOf(LocalContext))
         syncPointerNode()
         syncIndication()
     }
@@ -267,11 +255,12 @@ private class MaaClickableNode(
                 val press = PressInteraction.Press(offset)
                 pendingPress = press
                 val tokens = currentValueOf(LocalMaaStyleTokens)
+                val reduceMotion = currentValueOf(LocalReduceMotion)
                 // 一律另起协程：emit 与动画都会挂起，卡在这里就来不及等 tryAwaitRelease，
                 // 快速点击会被吞掉
                 coroutineScope.launch { interactionSource.emit(press) }
                 if (pressScale && !reduceMotion) {
-                    coroutineScope.launch { scale.animateTo(tokens.pressScale, MaaMotion.press()) }
+                    coroutineScope.launch { scale.animateTo(tokens.pressScale, MaaMotion.stylePress(tokens)) }
                 }
                 val released = tryAwaitRelease()
                 // 先清标记再补发：onDetach 抢在前面时由它 tryEmit Cancel，不能两边都发
