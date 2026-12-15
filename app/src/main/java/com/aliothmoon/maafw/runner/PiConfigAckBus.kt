@@ -113,6 +113,7 @@ object PiConfigAckBus {
         val sessionId: String,
         initialStamps: List<PiRunConfigStamp>,
         val onEvent: (PiConfigAckEvent) -> Unit,
+        val onStampsSynced: ((List<PiRunConfigStamp>) -> Unit)? = null,
         val legacyOnAck: ((PiRunConfigStamp, PiConfigAck) -> Unit)? = null,
     ) {
         val lock = Any()
@@ -190,6 +191,7 @@ object PiConfigAckBus {
         stamps: List<PiRunConfigStamp>,
         onEvent: (PiConfigAckEvent) -> Unit,
         onHardReject: ((PiConfigAckEvent) -> Unit)? = null,
+        onStampsSynced: ((List<PiRunConfigStamp>) -> Unit)? = null,
         legacyOnAck: ((PiRunConfigStamp, PiConfigAck) -> Unit)? = null,
     ) {
         if (stamps.isEmpty()) return
@@ -197,6 +199,7 @@ object PiConfigAckBus {
             sessionId = sessionId,
             initialStamps = stamps,
             onEvent = onEvent,
+            onStampsSynced = onStampsSynced,
             legacyOnAck = legacyOnAck,
         )
         if (onHardReject != null) {
@@ -234,6 +237,12 @@ object PiConfigAckBus {
 
     fun hasSession(sessionId: String): Boolean = sessions.containsKey(sessionId)
 
+    /** 读取会话当前权威戳记列表，供 Hook 动态查询最新 `expectsAck` 集合，避免被旧闭包锁住。 */
+    fun currentStamps(sessionId: String): List<PiRunConfigStamp> {
+        val existing = sessions[sessionId] ?: return emptyList()
+        return synchronized(existing.lock) { existing.stamps }
+    }
+
     /** 派发层结合 `basePipelineNodes` 算完最终注戳清单后同步 `expectsAck` 与语义戳记，保持与实际注戳逐项同源。 */
     fun syncSessionStamps(sessionId: String, stamps: List<PiRunConfigStamp>) {
         if (stamps.isEmpty()) return
@@ -241,6 +250,7 @@ object PiConfigAckBus {
         synchronized(existing.lock) {
             existing.rebuildIndexesLocked(stamps)
         }
+        existing.onStampsSynced?.invoke(stamps)
     }
 
     fun unregisterSession(sessionId: String) {

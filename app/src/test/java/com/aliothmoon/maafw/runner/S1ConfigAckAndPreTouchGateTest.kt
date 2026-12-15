@@ -105,6 +105,10 @@ class S1ConfigAckAndPreTouchGateTest {
                 latestResult = ExecutionResult.Completed(emptyList()),
             )
         }
+
+        fun emitEvent(envelope: RunnerEventEnvelope) {
+            _events.tryEmit(envelope)
+        }
     }
 
     private fun fakeLogStore(scheduler: TestCoroutineScheduler): Pair<SingleWriterLogStore, MutableList<LogEvent>> {
@@ -1266,5 +1270,242 @@ class S1ConfigAckAndPreTouchGateTest {
         val badMsg = ((badOutcome as RunLaunchResult.Invalid).diagnostics.first().message as UiText.Verbatim).value
         assertTrue(badMsg.contains(PiConfigErrorCode.CONFIG_INVALID_ENUM))
         assertEquals(0, badRunner.startedPlans.size)
+    }
+
+    @Test
+    fun sqliteTelemetryHookDynamicallyReadsSyncedStampsWithoutStaleClosure() = runTest(testDispatcher) {
+        val baseDef = coastalDefinition()
+        val defWithBaseActionTask = baseDef.copy(
+            tasks = baseDef.tasks + TaskDefinition(
+                name = "BaseOnlyCustom",
+                entry = "BaseOnlyCustomEntry",
+                label = "仅基础流水线含自定义动作",
+                description = null,
+                groups = emptyList(),
+                optionNames = emptyList(),
+                // 任务自身 pipelineOverride 不声明 custom_action，全靠 syncSessionStamps 后才识别 expectsAck=true
+                pipelineOverride = JsonObject(emptyMap()),
+                controllers = listOf("petit_android"),
+                resources = emptyList(),
+                defaultCheck = true,
+            ),
+        )
+        val cfgId = RunConfigurationId("sync-stamps-cfg")
+        val store = InMemoryUserConfigurationStore(
+            UserConfiguration(
+                initialized = true,
+                configurations = listOf(
+                    RunConfiguration(
+                        id = cfgId,
+                        name = "动态戳记刷新",
+                        tasks = listOf(
+                            ConfiguredTask(
+                                taskName = "PetitCoastalFishing",
+                                enabled = true,
+                                optionValues = mapOf(
+                                    "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
+                                    "CoastalFish_UseMap" to OptionValue.SingleCase("off"),
+                                ),
+                                instanceId = "inst-1",
+                            ),
+                            ConfiguredTask(
+                                taskName = "BaseOnlyCustom",
+                                enabled = true,
+                                instanceId = "inst-2",
+                            ),
+                        ),
+                    ),
+                ),
+                activeConfigurationId = cfgId,
+            ),
+        )
+        val runner = CapturingRunnerPort()
+        val (logStore, _) = fakeLogStore(testScheduler)
+        val hook = SqliteRunTelemetryHook(
+            logStore = logStore,
+            scope = backgroundScope,
+            clock = { 1_700_000_000_000L },
+            ackTimeoutMs = 100L,
+        )
+        val launcher = RunLauncher(
+            projectRepository = FakeProjectRepository(ProjectState.Ready(defWithBaseActionTask, emptyList())),
+            configurationStore = store,
+            runnerPort = runner,
+            prechecks = emptyList(),
+            hooks = listOf(hook),
+            runMode = { RunMode.BACKGROUND },
+            scope = backgroundScope,
+            journal = DiscardingRunJournal,
+            renderText = { (it as? UiText.Verbatim)?.value ?: "<res>" },
+            releaseDispatcher = testDispatcher,
+            requirePatrolOnlyLock = { true },
+        )
+        assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Manual))
+        val (execId, dispatchedPlan) = runner.startedPlans.single()
+
+        // 模拟 basePipelineNodes 在 syncSessionStamps 阶段把 inst-2 标记为 expectsAck=true
+        val baseNodes = mapOf(
+            "BaseOnlyCustomEntry" to (Json.parseToJsonElement(
+                """{"action":"Custom","custom_action":"BaseOnlyCustomAction","custom_action_param":{"mode":"x"}}""",
+            ) as JsonObject),
+        )
+        val syncedStamps = RunPlanBuilder.buildTaskConfigStamps(
+            sessionId = execId,
+            plan = dispatchedPlan,
+            basePipelineNodes = baseNodes,
+        )
+        assertTrue(syncedStamps[0].expectsAck)
+        assertTrue(syncedStamps[1].expectsAck)
+        PiConfigAckBus.syncSessionStamps(execId, syncedStamps)
+
+        // 先让 inst-1 收到合法 ACK：Hook 必须动态读取最新 syncedStamps 并为 inst-2 武装超时
+        val stamp1 = syncedStamps[0]
+        val ack1 = PiConfigAck(
+            schemaVersion = 2,
+            sessionId = execId,
+            taskInstanceId = stamp1.taskInstanceId,
+            taskName = stamp1.taskName,
+            action = stamp1.action,
+            sequence = stamp1.sequence,
+            appliedConfigHash = stamp1.configHash,
+            semanticHash = stamp1.semanticHash,
+            accepted = true,
+            actualValues = Json.parseToJsonElement(stamp1.expectedSemanticJson) as JsonObject,
+            appliedSummary = "ok",
+        )
+        assertTrue(PiConfigAckBus.onAckLine(buildAckLine(ack1), sourceExecutionId = execId))
+        runCurrent()
+        assertEquals(0, runner.failureStops.size)
+
+        // 推进超过 100ms 而 inst-2 仍无 ACK -> 必须触发 CONFIG_ACK_TIMEOUT
+        advanceTimeBy(120L)
+        runCurrent()
+        assertEquals(1, runner.failureStops.size)
+        assertEquals(PiConfigErrorCode.CONFIG_ACK_TIMEOUT, runner.failureStops.single().first)
+        assertTrue(runner.failureStops.single().second.contains("inst-2"))
+    }
+
+    @Test
+    fun sqliteTelemetryHookWithRunnerPortArmsTimeoutPerTaskStartAvoidingLongPredecessorFalseTimeout() = runTest(testDispatcher) {
+        val def = coastalDefinition()
+        val cfgId = RunConfigurationId("runner-port-ack-cfg")
+        val store = InMemoryUserConfigurationStore(
+            UserConfiguration(
+                initialized = true,
+                configurations = listOf(
+                    RunConfiguration(
+                        id = cfgId,
+                        name = "生产按任务起跑武装超时",
+                        tasks = listOf(
+                            ConfiguredTask(
+                                taskName = "PetitCoastalFishing",
+                                enabled = true,
+                                optionValues = mapOf(
+                                    "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
+                                    "CoastalFish_UseMap" to OptionValue.SingleCase("off"),
+                                ),
+                                instanceId = "inst-long-1",
+                            ),
+                            ConfiguredTask(
+                                taskName = "PetitCoastalFishing",
+                                enabled = true,
+                                optionValues = mapOf(
+                                    "CoastalFish_PatrolOnly" to OptionValue.SingleCase("on"),
+                                    "CoastalFish_UseMap" to OptionValue.SingleCase("off"),
+                                ),
+                                instanceId = "inst-next-2",
+                            ),
+                        ),
+                    ),
+                ),
+                activeConfigurationId = cfgId,
+            ),
+        )
+        val runner = CapturingRunnerPort()
+        val (logStore, _) = fakeLogStore(testScheduler)
+        val hook = SqliteRunTelemetryHook(
+            logStore = logStore,
+            scope = backgroundScope,
+            clock = { 1_700_000_000_000L },
+            ackTimeoutMs = 100L,
+            runnerPort = runner,
+        )
+        val launcher = RunLauncher(
+            projectRepository = FakeProjectRepository(ProjectState.Ready(def, emptyList())),
+            configurationStore = store,
+            runnerPort = runner,
+            prechecks = emptyList(),
+            hooks = listOf(hook),
+            runMode = { RunMode.BACKGROUND },
+            scope = backgroundScope,
+            journal = DiscardingRunJournal,
+            renderText = { (it as? UiText.Verbatim)?.value ?: "<res>" },
+            releaseDispatcher = testDispatcher,
+            requirePatrolOnlyLock = { true },
+        )
+        assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Manual))
+        val (execId, _) = runner.startedPlans.single()
+        val stamps = PiConfigAckBus.currentStamps(execId)
+        assertEquals(2, stamps.size)
+
+        // 任务 1 启动并很快回执 ACK
+        runner.emitEvent(
+            RunnerEventEnvelope(
+                executionId = execId,
+                taskLabel = "Task 1",
+                event = RunnerEvent.Progress(
+                    taskName = "PetitCoastalFishing",
+                    completed = 0,
+                    total = 2,
+                    taskInstanceId = "inst-long-1",
+                ),
+            ),
+        )
+        runCurrent()
+        val stamp1 = stamps[0]
+        assertTrue(
+            PiConfigAckBus.onAckLine(
+                buildAckLine(
+                    PiConfigAck(
+                        schemaVersion = 2,
+                        sessionId = execId,
+                        taskInstanceId = stamp1.taskInstanceId,
+                        taskName = stamp1.taskName,
+                        action = stamp1.action,
+                        sequence = stamp1.sequence,
+                        appliedConfigHash = stamp1.configHash,
+                        semanticHash = stamp1.semanticHash,
+                        accepted = true,
+                        actualValues = Json.parseToJsonElement(stamp1.expectedSemanticJson) as JsonObject,
+                        appliedSummary = "ok",
+                    ),
+                ),
+                sourceExecutionId = execId,
+            ),
+        )
+        // 任务 1 持续执行 500ms（5 倍于 ackTimeoutMs）：绝不能对尚未启动的任务 2 误报超时
+        advanceTimeBy(500L)
+        runCurrent()
+        assertEquals(0, runner.failureStops.size)
+
+        // 任务 2 真正起跑后 120ms 未收到 ACK -> 精准触发任务 2 的 CONFIG_ACK_TIMEOUT
+        runner.emitEvent(
+            RunnerEventEnvelope(
+                executionId = execId,
+                taskLabel = "Task 2",
+                event = RunnerEvent.Progress(
+                    taskName = "PetitCoastalFishing",
+                    completed = 1,
+                    total = 2,
+                    taskInstanceId = "inst-next-2",
+                ),
+            ),
+        )
+        runCurrent()
+        advanceTimeBy(120L)
+        runCurrent()
+        assertEquals(1, runner.failureStops.size)
+        assertEquals(PiConfigErrorCode.CONFIG_ACK_TIMEOUT, runner.failureStops.single().first)
+        assertTrue(runner.failureStops.single().second.contains("inst-next-2"))
     }
 }
