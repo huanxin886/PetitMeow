@@ -3,8 +3,8 @@ package com.aliothmoon.maafw.dataset
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.aliothmoon.maafw.capability.UidMasker
+import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.runner.PetitShot
-import com.aliothmoon.maafw.telemetry.RunDiagnosticsStore
 import com.aliothmoon.maafw.telemetry.TelemetryScrubber
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -12,16 +12,13 @@ import java.io.FileOutputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
-import java.util.zip.Deflater
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
+import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -35,16 +32,19 @@ import kotlinx.serialization.json.put
 import timber.log.Timber
 
 /**
- * 运行期 6 类脱敏截图落盘与单轮 ZIP 压缩打包存储：`files/datasets/pending/<runId>/<event>/<seq>_<tag>.jpg`
+ * 运行期 6 类脱敏截图的内存内涂黑强压缩与本地导出缓存存储：`files/datasets/pending/<runId>/<event>/<seq>_<tag>.jpg`
  *
  * 硬约束（统一在存储层闭环，调用方不需要各自判重或脱敏）：
- * 1. **先涂黑再落盘**：原始帧只写入私有临时暂存区 `.staging/`，经 `UidMasker` 永久涂黑右下角 UID
- *    并压缩为受控体积 JPEG（`<= 250 KiB`）后才落入 `pending/`；`finally` 必删暂存原图，严禁留存未涂黑帧。
+ * 1. **内存内涂黑强压缩、绝不在 `.staging/` 落盘未涂黑原图**：原始截帧直接进内存（跨进程 IPC
+ *    需要文件路径中转时仅在持久化目录外的瞬时文件停留，读入内存后 `finally` 立即销毁），在内存内完成
+ *    `UidMasker.maskBottomRightUid` 100% 涂黑 → 等比缩放（最长边 `<= 960px`）→ 阶梯高压缩 JPEG
+ *    （`78 -> 66 -> 54 -> 42`，目标 `<= 112 KiB`，严格小于后端 `512 KiB` 上限）；仅把已涂黑压缩字节
+ *    交付给单图连续直传队列与用户显式本地导出缓存。
  * 2. **分级限频与单轮上限**：同一 `event+tag` 在 [throttleWindowMs] 内只留 1 帧；单类上限 [maxPerCategoryPerRun]
  *    防止高频鱼影挤占掉头/过桥/卡住名额；单轮总上限 [maxPerRun]（默认 32 张）。
- * 3. **防爆盘 FIFO 配额（Astra U03）**：全局严格 `<= maxTotalBytes`（默认 128 MiB），每次落盘与轮末均执行
- *    FIFO 淘汰（优先回收已上传/已导出目录，仍超限时按修改时间淘汰最旧轮次），杜绝无限积压。
- * 4. **元信息零敏感泄露**：写入 `run_meta.jsonl`、`index.jsonl` 与 ZIP `manifest.json` 前均剥离 UID / Token / IP / 路径。
+ * 3. **防爆盘 FIFO 配额**：全局严格 `<= maxTotalBytes`（默认 128 MiB），每次落盘与轮末均执行
+ *    FIFO 淘汰（优先回收已导出/已结算目录，仍超限时按修改时间淘汰最旧轮次），杜绝无限积压。
+ * 4. **元信息零敏感泄露**：写入 `run_meta.jsonl`、`index.jsonl` 与请求头元信息前均剥离 UID / Token / IP / 路径。
  */
 class DatasetCaptureStore(
     private val rootDir: File,
@@ -54,13 +54,16 @@ class DatasetCaptureStore(
     private val maxPerCategoryPerRun: Int = MAX_PER_CATEGORY_PER_RUN,
     private val maxTotalBytes: Long = MAX_TOTAL_BYTES,
     private val maxFrameBytes: Int = MAX_FRAME_BYTES,
-    /** 读取原始暂存文件 → 右下角 UID 涂黑并压缩输出到目标文件；返回 false 时丢弃该帧 */
-    private val maskAndCompress: (rawFile: File, maskedOutFile: File) -> Boolean = { raw, out ->
-        defaultMaskAndCompressToJpeg(raw, out, maxFrameBytes)
+    private val maxLongSidePx: Int = MAX_LONG_SIDE_PX,
+    /** 内存内接收原始帧字节 → 100% 右下角 UID 涂黑 + 缩放 + 阶梯高压缩输出 JPEG 字节；返回 null/空/超限时丢弃该帧 */
+    private val maskAndCompressBytes: (rawBytes: ByteArray) -> ByteArray? = { raw ->
+        defaultMaskAndCompressBytesToJpeg(raw, maxFrameBytes, maxLongSidePx)
     },
+    /** 仅在对接需要路径的跨进程 IPC 回调时用于毫秒级中转，严禁落入 `rootDir/.staging/` 或 `maafw.log` 目录 */
+    private val ephemeralDirProvider: () -> File = ::defaultEphemeralFrameDir,
 ) {
     private val pendingDir = File(rootDir, PENDING_DIR)
-    private val stagingDir = File(rootDir, STAGING_DIR)
+    private val legacyStagingDir = File(rootDir, STAGING_DIR)
     private val indexFile = File(rootDir, INDEX_FILE)
     private val lastCaptureAt = HashMap<String, Long>()
     private val perRunCount = HashMap<String, Int>()
@@ -86,21 +89,63 @@ class DatasetCaptureStore(
     }
 
     /**
-     * 为一次运行期事件留存 1 张已涂黑右下角 UID 的压缩图。
-     * 被节流/配额挡下、截帧失败或涂黑压缩失败时返回 null，且保证不在磁盘残留未涂黑原图。
+     * 为一次运行期事件留存 1 张已涂黑右下角 UID 的强压缩图（兼容仅关心落盘文件的调用方）。
+     * 被节流/配额挡下、截帧失败或涂黑压缩失败时返回 null，且绝不在 `.staging/` 创建或残留未涂黑原图。
      */
     suspend fun capture(
         runId: String,
         shot: PetitShot,
         saveCurrentFrame: suspend (String) -> Boolean,
         dynamicSecrets: Collection<String> = emptyList(),
-    ): File? {
+    ): File? = captureFrame(runId, shot, saveCurrentFrame, dynamicSecrets)?.file
+
+    /**
+     * 通过 RunnerPort 回调采集原始帧并立即读入内存，销毁瞬时中转文件后在内存内完成 UID 涂黑与强压缩，
+     * 返回包含已涂黑 JPEG 字节与 SHA-256 的 [CapturedFrame] 供单图连续直传，同时原子写入本地导出缓存。
+     */
+    suspend fun captureFrame(
+        runId: String,
+        shot: PetitShot,
+        saveCurrentFrame: suspend (String) -> Boolean,
+        dynamicSecrets: Collection<String> = emptyList(),
+    ): CapturedFrame? = captureInternal(
+        runId = runId,
+        shot = shot,
+        rawBytesProvider = { acquireRawBytes(saveCurrentFrame) },
+        dynamicSecrets = dynamicSecrets,
+    )
+
+    /**
+     * 纯内存入口：直接接收原始帧字节，零原图磁盘写入，内存内完成 UID 涂黑与强压缩后再落本地导出缓存并返回 [CapturedFrame]。
+     */
+    suspend fun captureFromBytes(
+        runId: String,
+        shot: PetitShot,
+        rawBytes: ByteArray,
+        dynamicSecrets: Collection<String> = emptyList(),
+    ): CapturedFrame? {
+        if (rawBytes.isEmpty()) return null
+        return captureInternal(
+            runId = runId,
+            shot = shot,
+            rawBytesProvider = { rawBytes },
+            dynamicSecrets = dynamicSecrets,
+        )
+    }
+
+    private suspend fun captureInternal(
+        runId: String,
+        shot: PetitShot,
+        rawBytesProvider: suspend () -> ByteArray?,
+        dynamicSecrets: Collection<String>,
+    ): CapturedFrame? {
         val now = clock()
         val safeRun = safeSegment(runId)
         val canonicalEvent = shot.category?.wireName ?: safeSegment(shot.event)
         val safeTag = safeSegment(shot.tag)
         val throttleKey = "$safeRun|$canonicalEvent|$safeTag"
         val categoryKey = "$safeRun|$canonicalEvent"
+        val effectiveFrameLimit = maxFrameBytes.coerceIn(1, BACKEND_MAX_FRAME_BYTES)
 
         val seq = lock.withLock {
             val prev = lastCaptureAt[throttleKey]
@@ -118,39 +163,33 @@ class DatasetCaptureStore(
             next
         }
 
-        stagingDir.mkdirs()
         val nonce = UUID.randomUUID().toString().take(8)
-        // U04: 原始帧与遮罩压缩产物全部先落在私有 .staging/ 隐藏临时文件，完成后再原子移入 pending/，
-        // 彻底杜绝并发导出/打包读到未遮罩原图或半成品 JPEG。
-        val rawTemp = File(
-            stagingDir,
-            String.format(Locale.US, ".raw_%s_%04d_%s_%s.png.tmp", safeRun, seq, safeTag, nonce),
-        )
-        val maskedTemp = File(
-            stagingDir,
-            String.format(Locale.US, ".masked_%s_%04d_%s_%s.jpg.tmp", safeRun, seq, safeTag, nonce),
-        )
         var target: File? = null
+        var atomicTmp: File? = null
         var committed = false
+        var compressedBytes: ByteArray? = null
         try {
-            if (!saveCurrentFrame(rawTemp.absolutePath) || !rawTemp.isFile || rawTemp.length() <= 0L) {
-                return null
-            }
-            if (!maskAndCompress(rawTemp, maskedTemp) || !maskedTemp.isFile || maskedTemp.length() <= 0L) {
-                return null
-            }
+            val rawBytes = rawBytesProvider() ?: return null
+            if (rawBytes.isEmpty()) return null
+
+            val encoded = runCatching { maskAndCompressBytes(rawBytes) }.getOrNull() ?: return null
+            if (encoded.isEmpty() || encoded.size > effectiveFrameLimit) return null
+            compressedBytes = encoded
+
+            // 仅把内存内已完成 100% UID 涂黑与强压缩的字节原子落入 pending/ 供本地手动导出；绝不创建 .staging/
             val targetDir = File(pendingDir, "$safeRun/$canonicalEvent").apply { mkdirs() }
             val dest = File(targetDir, String.format(Locale.US, "%04d_%s.jpg", seq, safeTag))
+            val tmp = File(targetDir, String.format(Locale.US, ".masked_%04d_%s_%s.jpg.tmp", seq, safeTag, nonce))
             target = dest
-            if (!moveAtomically(maskedTemp, dest) || !dest.isFile || dest.length() <= 0L) {
+            atomicTmp = tmp
+            FileOutputStream(tmp).use { it.write(encoded) }
+            if (!moveAtomically(tmp, dest) || !dest.isFile || dest.length() <= 0L) {
                 return null
             }
             committed = true
         } finally {
-            // 任何分支都必须立即删除未涂黑暂存原图与残留临时产物
-            runCatching { rawTemp.delete() }
             if (!committed) {
-                runCatching { maskedTemp.delete() }
+                runCatching { atomicTmp?.delete() }
                 runCatching { target?.delete() }
                 lock.withLock {
                     perRunCount[safeRun] = ((perRunCount[safeRun] ?: 1) - 1).coerceAtLeast(0)
@@ -159,9 +198,42 @@ class DatasetCaptureStore(
             }
         }
 
-        appendMetadata(safeRun, canonicalEvent, target, shot, now, dynamicSecrets)
+        val finalTarget = target ?: return null
+        val finalBytes = compressedBytes ?: return null
+        val scrubbedStage = scrubCaptureText(shot.stage, dynamicSecrets)
+        val scrubbedTag = scrubCaptureText(shot.tag, dynamicSecrets)
+        appendMetadata(safeRun, canonicalEvent, finalTarget, shot, scrubbedStage, scrubbedTag, now, dynamicSecrets)
         sweepQuota(protectRunId = safeRun)
-        return if (target.isFile) target else null
+        if (!finalTarget.isFile) return null
+        return CapturedFrame(
+            runId = safeRun,
+            category = shot.category?.wireName.orEmpty(),
+            stage = scrubbedStage,
+            tag = scrubbedTag,
+            contentType = CONTENT_TYPE_JPEG,
+            jpegBytes = finalBytes,
+            sha256 = sha256Hex(finalBytes),
+            capturedAtMs = now,
+            file = finalTarget,
+        )
+    }
+
+    /**
+     * 跨进程 IPC 仅接受文件路径时，使用独立于 `datasets/` 与 `log/` 的瞬时文件接收原图，
+     * 立即读入内存并在 `finally` 中同步删除，避免在持久化目录留下未涂黑原图。
+     */
+    private suspend fun acquireRawBytes(saveCurrentFrame: suspend (String) -> Boolean): ByteArray? {
+        val tmpDir = ephemeralDirProvider().apply { mkdirs() }
+        val tmpFile = File(tmpDir, ".cap_${UUID.randomUUID().toString().take(12)}.tmp")
+        return try {
+            if (!saveCurrentFrame(tmpFile.absolutePath) || !tmpFile.isFile || tmpFile.length() <= 0L) {
+                null
+            } else {
+                tmpFile.readBytes().takeIf { it.isNotEmpty() }
+            }
+        } finally {
+            runCatching { tmpFile.delete() }
+        }
     }
 
     /** 上传或手动导出成功后打标，供下次启动或配额紧张时优先回收 */
@@ -185,13 +257,22 @@ class DatasetCaptureStore(
         return File(dir, EXPORTED_MARKER).exists() || File(dir, UPLOAD_SETTLED_MARKER).exists()
     }
 
-    /** 清理残留暂存文件（防止异常退出遗留未涂黑原图） */
+    /** 清理历史遗留的 `.staging/` 目录及异常退出可能残留的瞬时中转文件（本版本永不创建 `.staging/`） */
     fun purgeStaging(): Int {
-        if (!stagingDir.isDirectory) return 0
-        val files = stagingDir.listFiles().orEmpty()
         var removed = 0
-        for (f in files) {
-            if (f.deleteRecursively()) removed++
+        if (legacyStagingDir.exists()) {
+            val count = legacyStagingDir.listFiles()?.size ?: 1
+            if (legacyStagingDir.deleteRecursively()) {
+                removed += count.coerceAtLeast(1)
+            }
+        }
+        val ephemeral = runCatching { ephemeralDirProvider() }.getOrNull()
+        if (ephemeral != null && ephemeral.isDirectory) {
+            ephemeral.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.startsWith(".cap_") && f.delete()) {
+                    removed++
+                }
+            }
         }
         return removed
     }
@@ -211,7 +292,7 @@ class DatasetCaptureStore(
 
     /**
      * 严格 FIFO 磁盘配额兜底（默认 `<= 128 MiB`）：
-     * 1) 先清理 `.staging/` 孤儿原图；
+     * 1) 顺手清理旧版遗留 `.staging/` 与异常残留瞬时文件；
      * 2) 超配额时先按最后修改时间从旧到新删已导出 / 已结算目录；
      * 3) 仍超配额时按 FIFO 删除最旧未导出目录（优先跳过 [protectRunId]）；
      * 4) 若单轮自身超过总配额，按文件名从旧到新裁剪该轮最旧帧直至满足配额。
@@ -261,7 +342,7 @@ class DatasetCaptureStore(
         return totalBytes()
     }
 
-    /** 撤回同意或用户主动清空时调用：立即删除所有暂存原图、待传轮次与索引 */
+    /** 撤回同意或用户主动清空时调用：立即删除所有遗留暂存文件、待导出轮次与索引 */
     fun clearAllPending(): Int {
         purgeStaging()
         val dirs = pendingDir.listFiles()?.filter { it.isDirectory }.orEmpty()
@@ -277,111 +358,6 @@ class DatasetCaptureStore(
     }
 
     fun totalBytes(): Long = dirSize(pendingDir) + if (indexFile.isFile) indexFile.length() else 0L
-
-    /**
-     * 轮末把单轮全部已涂黑帧与脱敏 `manifest.json` 打包为单个受控体积 ZIP，供受控遥测通道上传。
-     * 无有效帧时返回 null；超出 [maxZipBytes] 时在配额内截断，严禁构造超大包。
-     */
-    suspend fun packRunToZip(
-        runId: String,
-        maxZipBytes: Long = MAX_UPLOAD_ZIP_BYTES,
-        dynamicSecrets: Collection<String> = emptyList(),
-        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-        maxFrames: Int = MAX_UPLOAD_FRAMES,
-    ): RuntimeCaptureZipBundle? = withContext(ioDispatcher) {
-        val safeRun = safeSegment(runId)
-        val dir = File(pendingDir, safeRun)
-        if (!dir.isDirectory) return@withContext null
-
-        val frameFiles = listMaskedImageFiles(dir).sortedBy { it.relativeTo(dir).invariantSeparatorsPath }
-        if (frameFiles.isEmpty()) return@withContext null
-
-        val metaByRelPath = loadRunMetaMap(dir)
-        val included = mutableListOf<Pair<File, String>>()
-        val categoryCounts = LinkedHashMap<String, Int>()
-        val manifestFrames = mutableListOf<JsonObject>()
-
-        val frameBudget = (maxZipBytes - MANIFEST_RESERVE_BYTES).coerceAtLeast(1024L)
-        var estimatedBytes = 0L
-
-        val frameLimit = maxFrames.coerceAtLeast(1)
-        for (file in frameFiles) {
-            if (included.size >= frameLimit) break
-            val len = file.length()
-            if (len <= 0L || len > maxFrameBytes) continue
-            if (estimatedBytes + len > frameBudget && included.isNotEmpty()) break
-            if (estimatedBytes + len > frameBudget) continue
-
-            val relUnderRun = file.relativeTo(dir).invariantSeparatorsPath
-            val category = relUnderRun.substringBefore('/', missingDelimiterValue = "stuck")
-            val zipEntryPath = "frames/$relUnderRun"
-            included += file to zipEntryPath
-            estimatedBytes += len
-            categoryCounts[category] = (categoryCounts[category] ?: 0) + 1
-
-            val storedMeta = metaByRelPath[relUnderRun]
-            val frameObj = buildJsonObject {
-                put("file", zipEntryPath)
-                put("category", category)
-                put("stage", scrubCaptureText(storedMeta?.get("stage")?.asStringOrEmpty() ?: "", dynamicSecrets))
-                put("tag", scrubCaptureText(storedMeta?.get("tag")?.asStringOrEmpty() ?: file.nameWithoutExtension, dynamicSecrets))
-                put("ts_ms", storedMeta?.get("ts")?.asLongOrZero() ?: file.lastModified())
-                put("bytes", len)
-                storedMeta?.get("meta")?.let { rawMeta ->
-                    put("meta", scrubJsonElement(rawMeta, dynamicSecrets))
-                }
-            }
-            manifestFrames += frameObj
-        }
-
-        if (included.isEmpty()) return@withContext null
-
-        val manifestJson = buildJsonObject {
-            put("schema_version", BUNDLE_SCHEMA_VERSION)
-            put("run_id", safeRun)
-            put("created_at_ms", clock())
-            put("uid_masked", true)
-            put("frame_count", included.size)
-            put(
-                "categories",
-                buildJsonObject {
-                    categoryCounts.forEach { (k, v) -> put(k, v) }
-                },
-            )
-            put(
-                "frames",
-                buildJsonArray {
-                    manifestFrames.forEach { add(it) }
-                },
-            )
-        }.toString()
-
-        val scrubbedManifest = scrubCaptureText(manifestJson, dynamicSecrets)
-        val zipBytes = ByteArrayOutputStream().use { baos ->
-            ZipOutputStream(baos).use { zip ->
-                zip.setLevel(Deflater.DEFAULT_COMPRESSION)
-                zip.putNextEntry(ZipEntry(MANIFEST_FILE))
-                zip.write(scrubbedManifest.toByteArray(Charsets.UTF_8))
-                zip.closeEntry()
-
-                for ((file, entryPath) in included) {
-                    zip.putNextEntry(ZipEntry(entryPath))
-                    file.inputStream().buffered().use { it.copyTo(zip) }
-                    zip.closeEntry()
-                }
-            }
-            baos.toByteArray()
-        }
-
-        if (zipBytes.isEmpty() || zipBytes.size > maxZipBytes) return@withContext null
-        RuntimeCaptureZipBundle(
-            runId = safeRun,
-            filename = "$BUNDLE_FILENAME_PREFIX$safeRun.zip",
-            zipBytes = zipBytes,
-            frameCount = included.size,
-            categoryCounts = categoryCounts.toMap(),
-        )
-    }
 
     fun pendingRuns(): List<PendingRun> {
         val dirs = pendingDir.listFiles()?.filter { it.isDirectory } ?: return emptyList()
@@ -401,14 +377,14 @@ class DatasetCaptureStore(
         canonicalEvent: String,
         file: File,
         shot: PetitShot,
+        scrubbedStage: String,
+        scrubbedTag: String,
         at: Long,
         dynamicSecrets: Collection<String>,
     ) {
         val runDirFile = File(pendingDir, safeRun)
         val relUnderRoot = file.relativeTo(rootDir).invariantSeparatorsPath
         val relUnderRun = file.relativeTo(runDirFile).invariantSeparatorsPath
-        val scrubbedStage = scrubCaptureText(shot.stage, dynamicSecrets)
-        val scrubbedTag = scrubCaptureText(shot.tag, dynamicSecrets)
         val scrubbedMeta = shot.meta?.let { scrubJsonElement(it, dynamicSecrets) as? JsonObject }
 
         val entryJson = buildJsonObject {
@@ -430,21 +406,6 @@ class DatasetCaptureStore(
                 File(runDirFile, RUN_META_FILE).appendText(entryJson + "\n", Charsets.UTF_8)
             }.onFailure { Timber.w(it, "DatasetCapture: metadata append failed") }
         }
-    }
-
-    private fun loadRunMetaMap(runDir: File): Map<String, JsonObject> {
-        val metaFile = File(runDir, RUN_META_FILE)
-        if (!metaFile.isFile) return emptyMap()
-        val out = LinkedHashMap<String, JsonObject>()
-        runCatching {
-            metaFile.forEachLine(Charsets.UTF_8) { line ->
-                if (line.isBlank()) return@forEachLine
-                val obj = runCatching { META_JSON.parseToJsonElement(line).jsonObject }.getOrNull() ?: return@forEachLine
-                val rel = obj["rel"]?.asStringOrEmpty().orEmpty()
-                if (rel.isNotEmpty()) out[rel] = obj
-            }
-        }
-        return out
     }
 
     private fun pruneOrphanIndexEntries() {
@@ -488,30 +449,42 @@ class DatasetCaptureStore(
 
     data class CaptureStats(val saved: Int, val limit: Int)
 
-    /** 轮末压缩打包完成的单轮运行期脱敏截图 ZIP */
-    data class RuntimeCaptureZipBundle(
+    /** 内存内已完成 UID 涂黑与强压缩的单帧运行期样本，可直接交由通道 3 单图连续直传 */
+    data class CapturedFrame(
         val runId: String,
-        val filename: String,
-        val zipBytes: ByteArray,
-        val frameCount: Int,
-        val categoryCounts: Map<String, Int>,
+        val category: String,
+        val stage: String,
+        val tag: String,
+        val contentType: String,
+        val jpegBytes: ByteArray,
+        val sha256: String,
+        val capturedAtMs: Long,
+        val file: File,
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
-            if (other !is RuntimeCaptureZipBundle) return false
+            if (other !is CapturedFrame) return false
             return runId == other.runId &&
-                filename == other.filename &&
-                zipBytes.contentEquals(other.zipBytes) &&
-                frameCount == other.frameCount &&
-                categoryCounts == other.categoryCounts
+                category == other.category &&
+                stage == other.stage &&
+                tag == other.tag &&
+                contentType == other.contentType &&
+                jpegBytes.contentEquals(other.jpegBytes) &&
+                sha256 == other.sha256 &&
+                capturedAtMs == other.capturedAtMs &&
+                file == other.file
         }
 
         override fun hashCode(): Int {
             var result = runId.hashCode()
-            result = 31 * result + filename.hashCode()
-            result = 31 * result + zipBytes.contentHashCode()
-            result = 31 * result + frameCount
-            result = 31 * result + categoryCounts.hashCode()
+            result = 31 * result + category.hashCode()
+            result = 31 * result + stage.hashCode()
+            result = 31 * result + tag.hashCode()
+            result = 31 * result + contentType.hashCode()
+            result = 31 * result + jpegBytes.contentHashCode()
+            result = 31 * result + sha256.hashCode()
+            result = 31 * result + capturedAtMs.hashCode()
+            result = 31 * result + file.hashCode()
             return result
         }
     }
@@ -529,11 +502,9 @@ class DatasetCaptureStore(
         const val STAGING_DIR = ".staging"
         const val INDEX_FILE = "index.jsonl"
         const val RUN_META_FILE = "run_meta.jsonl"
-        const val MANIFEST_FILE = "manifest.json"
         const val EXPORTED_MARKER = ".exported"
         const val UPLOAD_SETTLED_MARKER = ".upload_settled"
-        const val BUNDLE_FILENAME_PREFIX = "runtime_capture_pack_"
-        const val BUNDLE_SCHEMA_VERSION = 1
+        const val CONTENT_TYPE_JPEG = "image/jpeg"
 
         /** 同 event+tag 采样限频窗口（10s）：避免卡住/鱼影连续刷屏 */
         const val THROTTLE_WINDOW_MS = 10_000L
@@ -544,24 +515,30 @@ class DatasetCaptureStore(
         /** 单类事件单轮最大帧数：防止高频鱼影挤占卡住/掉头/过桥名额 */
         const val MAX_PER_CATEGORY_PER_RUN = 8
 
-        /** 全局严格磁盘配额（128 MiB FIFO 淘汰，替代旧版 2 GiB，根治 Astra U03 爆盘风险） */
+        /** 全局严格磁盘配额（128 MiB FIFO 淘汰，杜绝无限积压） */
         const val MAX_TOTAL_BYTES = 128L * 1024 * 1024
 
-        /** 单张涂黑压缩 JPEG 上限（250 KiB） */
-        const val MAX_FRAME_BYTES = RunDiagnosticsStore.MAX_SCREENSHOT_BYTES
+        /** 轻量化单图最长边上限（960px，等比缩放保持视觉特征清晰且大幅降载） */
+        const val MAX_LONG_SIDE_PX = 960
 
-        /** 单轮上传 ZIP 上限（8 MiB，远低于单事件 20 MiB 限制） */
-        const val MAX_UPLOAD_ZIP_BYTES = 8L * 1024 * 1024
+        /** 单张涂黑强压缩目标硬上限（112 KiB，落于 80..120 KiB 目标区间且远低于后端 512 KiB 限制） */
+        const val MAX_FRAME_BYTES = 112 * 1024
 
-        /** 单轮上传 ZIP 帧数硬上限（32 帧，对齐自建后端 media.rs MAX_SAMPLE_FRAMES） */
-        const val MAX_UPLOAD_FRAMES = 32
+        /** 自建后端 `/ingest/v1/optimize-images` 协议允许的单图硬上限（512 KiB） */
+        const val BACKEND_MAX_FRAME_BYTES = 512 * 1024
+
+        /** 轻量化阶梯 JPEG 压缩画质档位 */
+        val LIGHT_JPEG_QUALITY_STEPS = intArrayOf(78, 66, 54, 42)
+        private val EMERGENCY_JPEG_QUALITY_STEPS = intArrayOf(36, 30)
+        private const val MIN_DOWNSCALE_SIDE_PX = 320
+        private const val DOWNSCALE_FACTOR = 0.75
+        private const val MAX_DOWNSCALE_ROUNDS = 5
 
         const val REDACTED_IP = "[REDACTED_IP]"
 
-        private const val MANIFEST_RESERVE_BYTES = 64L * 1024
         private const val MAX_INDEX_BYTES = 1L * 1024 * 1024
         private const val MAX_INDEX_LINES = 2000
-        private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png")
+        private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
 
         private val META_JSON = Json { ignoreUnknownKeys = true; isLenient = true }
         private val IPV4_RE = Regex(
@@ -576,6 +553,69 @@ class DatasetCaptureStore(
                 .joinToString("")
                 .take(48)
                 .ifEmpty { "shot" }
+
+        /** 计算字节数组的小写十六进制 SHA-256 摘要，供单图上传器做近期去重 */
+        fun sha256Hex(bytes: ByteArray): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            val hex = CharArray(digest.size * 2)
+            val table = "0123456789abcdef"
+            for (i in digest.indices) {
+                val v = digest[i].toInt() and 0xFF
+                hex[i * 2] = table[v ushr 4]
+                hex[i * 2 + 1] = table[v and 0x0F]
+            }
+            return String(hex)
+        }
+
+        /** 按最长边 [maxLongSidePx]（默认 960px）等比缩放尺寸，保持原始宽高比 */
+        internal fun scaleDimensionsToMaxLongSide(
+            width: Int,
+            height: Int,
+            maxLongSidePx: Int = MAX_LONG_SIDE_PX,
+        ): Pair<Int, Int> {
+            if (width <= 0 || height <= 0) return 0 to 0
+            val safeMax = maxLongSidePx.coerceAtLeast(1)
+            val longSide = max(width, height)
+            if (longSide <= safeMax) return width to height
+            val scale = safeMax.toDouble() / longSide.toDouble()
+            return max(1, (width * scale).roundToInt()) to max(1, (height * scale).roundToInt())
+        }
+
+        /**
+         * 纯 JVM 可单测的轻量化阶梯压缩选择器：
+         * 先将最长边等比缩放到 `<= maxLongSidePx`（960px），再沿 `78 -> 66 -> 54 -> 42` 压到
+         * `<= targetMaxBytes`（默认 112 KiB，且恒 `<= 512 KiB`）；仍超限时按 `0.75x` 逐轮降分辨率并尝试兜底档，
+         * 仍无法达标时返回 null 安全丢弃。
+         */
+        internal fun selectLightCompressedPayload(
+            width: Int,
+            height: Int,
+            targetMaxBytes: Int = MAX_FRAME_BYTES,
+            maxLongSidePx: Int = MAX_LONG_SIDE_PX,
+            encode: (targetW: Int, targetH: Int, quality: Int) -> ByteArray?,
+        ): ByteArray? {
+            val cap = targetMaxBytes.coerceAtMost(BACKEND_MAX_FRAME_BYTES)
+            if (width <= 0 || height <= 0 || cap <= 0) return null
+            var (curW, curH) = scaleDimensionsToMaxLongSide(width, height, maxLongSidePx)
+            if (curW <= 0 || curH <= 0) return null
+            for (round in 0..MAX_DOWNSCALE_ROUNDS) {
+                for (q in LIGHT_JPEG_QUALITY_STEPS) {
+                    val bytes = encode(curW, curH, q) ?: continue
+                    if (bytes.isNotEmpty() && bytes.size <= cap) return bytes
+                }
+                if (minOf(curW, curH) <= MIN_DOWNSCALE_SIDE_PX) break
+                val nextW = max(1, (curW * DOWNSCALE_FACTOR).roundToInt())
+                val nextH = max(1, (curH * DOWNSCALE_FACTOR).roundToInt())
+                if (nextW == curW && nextH == curH) break
+                curW = nextW
+                curH = nextH
+            }
+            for (q in EMERGENCY_JPEG_QUALITY_STEPS) {
+                val bytes = encode(curW, curH, q) ?: continue
+                if (bytes.isNotEmpty() && bytes.size <= cap) return bytes
+            }
+            return null
+        }
 
         /** 对采集元信息文本执行脱敏：叠加 TelemetryScrubber + IPv4/IPv6 剥离，保证 0 UID/Token/IP */
         fun scrubCaptureText(input: String, dynamicSecrets: Collection<String> = emptyList()): String {
@@ -623,6 +663,18 @@ class DatasetCaptureStore(
     }
 }
 
+private fun defaultEphemeralFrameDir(): File {
+    val externalRoot = runCatching { AppPaths.ROOT }.getOrNull()
+    if (externalRoot != null) {
+        // 落在外部私有根的独立隐藏目录：特权 shell(uid=2000) 与主进程均可读写，且彻底避开 log/（防 #631）与 debug/（防导出扫入）
+        val candidate = File(externalRoot, ".ephemeral_frame")
+        if (candidate.isDirectory || candidate.mkdirs()) {
+            return candidate
+        }
+    }
+    return File(System.getProperty("java.io.tmpdir") ?: ".", "petit_ephemeral_frame")
+}
+
 private fun moveAtomically(src: File, dst: File): Boolean = runCatching {
     dst.parentFile?.mkdirs()
     try {
@@ -639,50 +691,75 @@ private fun moveAtomically(src: File, dst: File): Boolean = runCatching {
 private fun JsonElement.asStringOrEmpty(): String =
     (this as? JsonPrimitive)?.content.orEmpty()
 
-private fun JsonElement.asLongOrZero(): Long =
-    (this as? JsonPrimitive)?.content?.toLongOrNull() ?: 0L
-
 /**
- * 生产默认管线：解码暂存帧 → 100% 经 [UidMasker.maskBottomRightUid] 涂黑右下角 UID →
- * 沿画质/分辨率阶梯压缩为受控体积 JPEG（`<= maxBytes`）再写入持久化目录。
+ * 生产默认纯内存管线：直接解码原始字节 → 100% 经 [UidMasker.maskBottomRightUid] 涂黑右下角 UID →
+ * 等比缩放至最长边 `<= maxLongSidePx`（缩放后再次补涂黑防止双线性插值边缘渗漏）→
+ * 按阶梯画质 `78 -> 66 -> 54 -> 42` 压缩至 `<= targetMaxBytes`（目标 112 KiB，严守 `< 512 KiB`）。
  */
-private fun defaultMaskAndCompressToJpeg(rawFile: File, maskedOutFile: File, maxBytes: Int): Boolean =
-    runCatching {
-        val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
-        val decoded = BitmapFactory.decodeFile(rawFile.absolutePath, opts) ?: return false
-        val masked = UidMasker.maskBottomRightUid(decoded)
-        try {
-            val encoded = RunDiagnosticsStore.selectCompressedPayload(
-                width = masked.width,
-                height = masked.height,
-                maxBytes = maxBytes,
-            ) { targetW, targetH, quality ->
-                val working = if (targetW == masked.width && targetH == masked.height) {
-                    masked
-                } else {
-                    Bitmap.createScaledBitmap(masked, targetW, targetH, true)
-                }
-                try {
-                    ByteArrayOutputStream().use { out ->
-                        if (!working.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
-                            ByteArray(0)
-                        } else {
-                            out.toByteArray()
-                        }
-                    }
-                } finally {
-                    if (working !== masked) working.recycle()
-                }
-            } ?: return false
-            if (encoded.isEmpty() || encoded.size > maxBytes) return false
-            maskedOutFile.parentFile?.mkdirs()
-            FileOutputStream(maskedOutFile).use { it.write(encoded) }
-            true
-        } finally {
-            if (masked !== decoded) masked.recycle()
-            decoded.recycle()
-        }
-    }.getOrElse {
-        Timber.w(it, "DatasetCapture: mask/compress failed for %s", maskedOutFile.name)
-        false
+private fun defaultMaskAndCompressBytesToJpeg(
+    rawBytes: ByteArray,
+    targetMaxBytes: Int,
+    maxLongSidePx: Int,
+): ByteArray? = runCatching {
+    if (rawBytes.isEmpty()) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+    val rawW = bounds.outWidth
+    val rawH = bounds.outHeight
+    if (rawW <= 0 || rawH <= 0) return null
+
+    // 先按 2 倍目标长边做 OOM 安全采样解码，避免超高分屏整帧直接爆内存
+    val decodeCap = maxLongSidePx.coerceAtLeast(320) * 2
+    var sampleSize = 1
+    while (max(rawW / sampleSize, rawH / sampleSize) > decodeCap) {
+        sampleSize *= 2
     }
+    val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inMutable = true
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return null
+    val masked = UidMasker.maskBottomRightUid(decoded)
+    var cachedScaleW = masked.width
+    var cachedScaleH = masked.height
+    var cachedScaled: Bitmap? = null
+    try {
+        DatasetCaptureStore.selectLightCompressedPayload(
+            width = masked.width,
+            height = masked.height,
+            targetMaxBytes = targetMaxBytes,
+            maxLongSidePx = maxLongSidePx,
+        ) { targetW, targetH, quality ->
+            val target = if (targetW == masked.width && targetH == masked.height) {
+                masked
+            } else {
+                if (cachedScaled == null || cachedScaleW != targetW || cachedScaleH != targetH) {
+                    cachedScaled?.recycle()
+                    val scaled = Bitmap.createScaledBitmap(masked, targetW, targetH, true)
+                    // 缩放后复涂黑，消除双线性滤波沿 UID 边界引入的非黑像素
+                    val reMasked = UidMasker.maskBottomRightUid(scaled)
+                    if (reMasked !== scaled) scaled.recycle()
+                    cachedScaled = reMasked
+                    cachedScaleW = targetW
+                    cachedScaleH = targetH
+                }
+                cachedScaled ?: return@selectLightCompressedPayload null
+            }
+            ByteArrayOutputStream(minOf(targetMaxBytes, 64 * 1024)).use { out ->
+                if (!target.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                    null
+                } else {
+                    out.toByteArray()
+                }
+            }
+        }
+    } finally {
+        cachedScaled?.recycle()
+        if (masked !== decoded) masked.recycle()
+        decoded.recycle()
+    }
+}.getOrElse {
+    Timber.w(it, "DatasetCapture: in-memory mask/compress failed")
+    null
+}

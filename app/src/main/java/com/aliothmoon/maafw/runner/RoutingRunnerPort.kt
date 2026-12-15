@@ -94,4 +94,19 @@ class RoutingRunnerPort(
         }
         return target.stopForFailure(expectedExecutionId, errorCode, reason, stopOrigin)
     }
+
+    /**
+     * 安全委派当前活跃执行器导出缓存帧（配合 [com.aliothmoon.maafw.dataset.DatasetCaptureStore] 的内存内 UID 涂黑强压缩链路）。
+     * 空路径或无活跃执行器时直接返回 false，绝不向空闲后端发起误采。
+     */
+    override suspend fun saveCurrentFrame(path: String): Boolean {
+        if (path.isBlank()) return false
+        val target = activeDelegate.get()
+            ?: when {
+                accessibility.state.value.phase.isBusy -> accessibility
+                privileged.state.value.phase.isBusy -> privileged
+                else -> return false
+            }
+        return target.saveCurrentFrame(path)
+    }
 }

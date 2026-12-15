@@ -1,0 +1,434 @@
+package com.aliothmoon.maafw.telemetry
+
+import com.aliothmoon.maafw.dataset.DatasetCaptureStore
+import com.aliothmoon.maafw.util.HttpClientHelper
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import timber.log.Timber
+
+/**
+ * 通道 3 单张涂黑优化图连续直传项（对齐 `POST /ingest/v1/optimize-images` 协议）。
+ */
+internal data class OptimizeImageItem(
+    val runId: String,
+    val category: String,
+    val stage: String = "",
+    val tag: String = "",
+    val contentType: String = DatasetCaptureStore.CONTENT_TYPE_JPEG,
+    val imageBytes: ByteArray,
+    val sha256: String = DatasetCaptureStore.sha256Hex(imageBytes),
+    val uidMasked: Boolean = true,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is OptimizeImageItem) return false
+        return runId == other.runId &&
+            category == other.category &&
+            stage == other.stage &&
+            tag == other.tag &&
+            contentType == other.contentType &&
+            imageBytes.contentEquals(other.imageBytes) &&
+            sha256 == other.sha256 &&
+            uidMasked == other.uidMasked
+    }
+
+    override fun hashCode(): Int {
+        var result = runId.hashCode()
+        result = 31 * result + category.hashCode()
+        result = 31 * result + stage.hashCode()
+        result = 31 * result + tag.hashCode()
+        result = 31 * result + contentType.hashCode()
+        result = 31 * result + imageBytes.contentHashCode()
+        result = 31 * result + sha256.hashCode()
+        result = 31 * result + uidMasked.hashCode()
+        return result
+    }
+}
+
+/**
+ * 通道 3 轻量连续单图直传器（`POST /ingest/v1/optimize-images`，纯内存有界 FIFO，绝不打包大 ZIP）。
+ *
+ * 设计约束（对齐 `PetitMeow-telemetry/docs/PROTOCOL.md` §2.3 与后端 `ingest_optimize_images` 限流桶）：
+ * 1. **严格双重门控**：仅在 `activate(active)` 且 `active.attachMaskedScreenshot && active.endpoint != null`
+ *    时接收与发送；任一开关关闭调用 [deactivateAndClear] 后，立即递增同意代次、取消在途 OkHttp `Call`
+ *    与发送协程并清空内存队列及去重表；
+ * 2. **有界内存预算**：队列硬上限 [maxQueueFrames]（默认 `<= 16` 帧）与总字节上限 [maxQueueBytes]
+ *    （默认 `<= 2 MiB`），超限自动丢弃最旧帧；单张图严格 `<= maxImageBytes`（默认 `<= 512 KiB`）；
+ * 3. **白名单与脱敏头校验**：仅放行 6 类白名单（`stuck|fishing|fish|cast|turnaround|pier_bypass`）
+ *    与 `uidMasked == true`；所有可选文本头先经 [TelemetryScrubber.scrubText] 脱敏并清洗为安全 ASCII；
+ * 4. **平滑节流与有界容错**：按 `sha256` 客户端近期去重，最小发送间隔 [minSendIntervalMs]（默认 1.5s，
+ *    避开后端 `0.8 req/s` 令牌桶）；`202/2xx` 成功，`400/401/403/413` 不重试，`429/5xx`/网络异常最多
+ *    重试 1 次后退避丢弃，绝不抛未捕获异常阻塞挂机，且始终遵守系统 HTTP 代理设置。
+ */
+internal class OptimizeImageUploader(
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val transport: suspend (
+        url: String,
+        contentType: String,
+        headers: Map<String, String>,
+        body: ByteArray,
+    ) -> Int,
+    private val anonIdProvider: () -> String,
+    private val secretsProvider: () -> Collection<String> = { emptyList() },
+    private val baseUrlOverride: String? = null,
+    private val minSendIntervalMs: Long = DEFAULT_MIN_SEND_INTERVAL_MS,
+    private val retryDelayMs: Long = DEFAULT_RETRY_DELAY_MS,
+    private val maxQueueFrames: Int = MAX_QUEUE_FRAMES,
+    private val maxQueueBytes: Int = MAX_QUEUE_BYTES,
+    private val maxImageBytes: Int = MAX_IMAGE_BYTES,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val onFrameAccepted: (OptimizeImageItem) -> Unit = {},
+) {
+    private val lock = Any()
+    private val queue = ArrayDeque<OptimizeImageItem>(maxQueueFrames.coerceAtLeast(1))
+    private val recentHashes = LinkedHashSet<String>()
+    private var queuedBytes: Int = 0
+    private var activeTelemetry: ActiveTelemetry? = null
+    private var generation: Long = 0L
+    private var drainJob: Job? = null
+    private var lastSendAtMs: Long = 0L
+
+    fun activate(telemetry: ActiveTelemetry) {
+        if (!telemetry.attachMaskedScreenshot || telemetry.endpoint == null) {
+            deactivateAndClear()
+            return
+        }
+        synchronized(lock) {
+            val prev = activeTelemetry
+            if (prev == null || prev.dsn != telemetry.dsn || !prev.attachMaskedScreenshot) {
+                generation++
+            }
+            activeTelemetry = telemetry
+        }
+    }
+
+    /** 任一遥测开关关闭或切换接收端时立即取消在途 OkHttp `Call` 与发送协程，并清空队列与去重表。 */
+    fun deactivateAndClear() {
+        val jobToCancel = synchronized(lock) {
+            generation++
+            activeTelemetry = null
+            queue.clear()
+            queuedBytes = 0
+            recentHashes.clear()
+            lastSendAtMs = 0L
+            drainJob.also { drainJob = null }
+        }
+        jobToCancel?.cancel()
+    }
+
+    fun enqueue(frame: DatasetCaptureStore.CapturedFrame, triggerFlush: Boolean = true): Boolean =
+        enqueue(
+            OptimizeImageItem(
+                runId = frame.runId,
+                category = frame.category,
+                stage = frame.stage,
+                tag = frame.tag,
+                contentType = frame.contentType,
+                imageBytes = frame.jpegBytes,
+                sha256 = frame.sha256,
+                uidMasked = true,
+            ),
+            triggerFlush = triggerFlush,
+        )
+
+    fun enqueue(item: OptimizeImageItem, triggerFlush: Boolean = true): Boolean {
+        if (!item.uidMasked) return false
+        val normalizedCategory = item.category.trim().lowercase(Locale.ROOT)
+        if (normalizedCategory !in VALID_CATEGORIES) return false
+        val normalizedContentType = item.contentType.trim().lowercase(Locale.ROOT)
+        if (normalizedContentType !in VALID_CONTENT_TYPES) return false
+        val sizeCap = minOf(maxImageBytes, maxQueueBytes).coerceAtLeast(1)
+        if (item.imageBytes.isEmpty() || item.imageBytes.size > sizeCap) return false
+
+        val hash = item.sha256.trim().lowercase(Locale.ROOT)
+            .ifEmpty { DatasetCaptureStore.sha256Hex(item.imageBytes) }
+        val normalizedItem = item.copy(
+            category = normalizedCategory,
+            contentType = normalizedContentType,
+            sha256 = hash,
+        )
+
+        val shouldStart = synchronized(lock) {
+            val current = activeTelemetry
+            if (current == null || !current.attachMaskedScreenshot || current.endpoint == null) {
+                return false
+            }
+            if (hash in recentHashes) {
+                return false
+            }
+            val frameLimit = maxQueueFrames.coerceAtLeast(1)
+            val bytesLimit = maxQueueBytes.coerceAtLeast(1)
+            while (queue.isNotEmpty() && (queue.size >= frameLimit || queuedBytes + normalizedItem.imageBytes.size > bytesLimit)) {
+                val dropped = queue.removeFirst()
+                queuedBytes = (queuedBytes - dropped.imageBytes.size).coerceAtLeast(0)
+            }
+            queue.addLast(normalizedItem)
+            queuedBytes += normalizedItem.imageBytes.size
+            rememberHashLocked(hash)
+            triggerFlush && drainJob?.isActive != true
+        }
+        if (shouldStart) {
+            launchDrainLocked()
+        }
+        return true
+    }
+
+    fun flushAsync() {
+        val shouldStart = synchronized(lock) {
+            val current = activeTelemetry
+            current != null &&
+                current.attachMaskedScreenshot &&
+                queue.isNotEmpty() &&
+                drainJob?.isActive != true
+        }
+        if (shouldStart) {
+            launchDrainLocked()
+        }
+    }
+
+    internal fun pendingCount(): Int = synchronized(lock) { queue.size }
+
+    internal fun pendingBytes(): Int = synchronized(lock) { queuedBytes }
+
+    internal fun hasActiveUpload(): Boolean = synchronized(lock) { drainJob?.isActive == true }
+
+    private fun rememberHashLocked(hash: String) {
+        recentHashes.add(hash)
+        while (recentHashes.size > MAX_RECENT_HASHES) {
+            val oldest = recentHashes.iterator().next()
+            recentHashes.remove(oldest)
+        }
+    }
+
+    private fun launchDrainLocked() {
+        val jobToStart = synchronized(lock) {
+            val current = activeTelemetry
+            if (current == null || !current.attachMaskedScreenshot || queue.isEmpty()) return
+            if (drainJob?.isActive == true) return
+            scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
+                val self = coroutineContext[Job]
+                try {
+                    drainLoop()
+                } finally {
+                    val restart = synchronized(lock) {
+                        if (drainJob === self) {
+                            drainJob = null
+                        }
+                        val act = activeTelemetry
+                        drainJob == null && act != null && act.attachMaskedScreenshot && queue.isNotEmpty()
+                    }
+                    if (restart) {
+                        launchDrainLocked()
+                    }
+                }
+            }.also { drainJob = it }
+        }
+        jobToStart.start()
+    }
+
+    private suspend fun drainLoop() {
+        while (true) {
+            val popped = synchronized(lock) {
+                val current = activeTelemetry?.takeIf { it.attachMaskedScreenshot && it.endpoint != null } ?: return
+                if (queue.isEmpty()) return
+                val next = queue.removeFirst()
+                queuedBytes = (queuedBytes - next.imageBytes.size).coerceAtLeast(0)
+                PoppedItem(
+                    telemetry = current,
+                    generation = generation,
+                    item = next,
+                    lastSendAtMs = lastSendAtMs,
+                )
+            }
+
+            if (minSendIntervalMs > 0L && popped.lastSendAtMs > 0L) {
+                val elapsed = (clock() - popped.lastSendAtMs).coerceAtLeast(0L)
+                val waitMs = minSendIntervalMs - elapsed
+                if (waitMs > 0L) {
+                    delay(waitMs)
+                }
+            }
+            if (!isGenerationStillAuthorized(popped.generation)) return
+
+            val endpoint = popped.telemetry.endpoint ?: continue
+            val base = (baseUrlOverride ?: endpoint.baseUrl).trimEnd('/')
+            if (base.isEmpty()) continue
+            val url = "$base$OPTIMIZE_IMAGE_PATH"
+
+            val secrets = runCatching { secretsProvider() }.getOrDefault(emptyList())
+            val anonId = runCatching { anonIdProvider() }.getOrDefault("")
+            val headers = buildHeaders(
+                ingestKey = endpoint.ingestKey,
+                appVersion = popped.telemetry.appVersion,
+                anonId = anonId,
+                item = popped.item,
+                dynamicSecrets = secrets,
+            )
+
+            sendWithSingleRetry(
+                url = url,
+                headers = headers,
+                item = popped.item,
+                expectedGeneration = popped.generation,
+            )
+        }
+    }
+
+    private suspend fun sendWithSingleRetry(
+        url: String,
+        headers: Map<String, String>,
+        item: OptimizeImageItem,
+        expectedGeneration: Long,
+    ) {
+        var attempt = 0
+        while (attempt <= MAX_RETRIES) {
+            if (!isGenerationStillAuthorized(expectedGeneration)) return
+            val statusCode = try {
+                transport(url, item.contentType, headers, item.imageBytes)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (attempt < MAX_RETRIES && isGenerationStillAuthorized(expectedGeneration)) {
+                    attempt++
+                    if (retryDelayMs > 0L) delay(retryDelayMs)
+                    continue
+                }
+                Timber.w(
+                    "[telemetry] optimize-image transport error category=%s bytes=%d err=%s",
+                    item.category,
+                    item.imageBytes.size,
+                    e.javaClass.simpleName,
+                )
+                return
+            }
+
+            synchronized(lock) {
+                if (generation == expectedGeneration) {
+                    lastSendAtMs = clock()
+                }
+            }
+
+            if (statusCode in 200..299) {
+                runCatching { onFrameAccepted(item) }
+                return
+            }
+            if (statusCode in NON_RETRYABLE_STATUSES) {
+                Timber.w(
+                    "[telemetry] optimize-image dropped status=%d category=%s bytes=%d",
+                    statusCode,
+                    item.category,
+                    item.imageBytes.size,
+                )
+                return
+            }
+            val retryable = statusCode == 429 || statusCode in 500..599
+            if (retryable && attempt < MAX_RETRIES && isGenerationStillAuthorized(expectedGeneration)) {
+                attempt++
+                if (retryDelayMs > 0L) delay(retryDelayMs)
+                continue
+            }
+            Timber.w(
+                "[telemetry] optimize-image gave up status=%d category=%s attempts=%d",
+                statusCode,
+                item.category,
+                attempt + 1,
+            )
+            return
+        }
+    }
+
+    private fun isGenerationStillAuthorized(expectedGeneration: Long): Boolean =
+        synchronized(lock) {
+            generation == expectedGeneration && activeTelemetry?.attachMaskedScreenshot == true
+        }
+
+    private data class PoppedItem(
+        val telemetry: ActiveTelemetry,
+        val generation: Long,
+        val item: OptimizeImageItem,
+        val lastSendAtMs: Long,
+    )
+
+    companion object {
+        const val OPTIMIZE_IMAGE_PATH = "/ingest/v1/optimize-images"
+        const val MAX_QUEUE_FRAMES = 16
+        const val MAX_QUEUE_BYTES = 2 * 1024 * 1024
+        const val MAX_IMAGE_BYTES = DatasetCaptureStore.BACKEND_MAX_FRAME_BYTES
+        const val MAX_RECENT_HASHES = 128
+        const val MAX_RETRIES = 1
+        const val DEFAULT_MIN_SEND_INTERVAL_MS = 1_500L
+        const val DEFAULT_RETRY_DELAY_MS = 2_000L
+
+        val VALID_CATEGORIES: Set<String> = setOf(
+            "stuck",
+            "fishing",
+            "fish",
+            "cast",
+            "turnaround",
+            "pier_bypass",
+        )
+
+        val VALID_CONTENT_TYPES: Set<String> = setOf(
+            "image/jpeg",
+            "image/webp",
+            "image/png",
+        )
+
+        private val NON_RETRYABLE_STATUSES = setOf(400, 401, 403, 413)
+
+        fun defaultHttpTransport(
+            httpClient: HttpClientHelper,
+        ): suspend (String, String, Map<String, String>, ByteArray) -> Int =
+            { url, contentType, headers, body ->
+                httpClient.postBytes(
+                    url = url,
+                    bytes = body,
+                    mediaType = contentType.toMediaType(),
+                    headers = headers,
+                ).use { response ->
+                    response.code
+                }
+            }
+
+        /** 对可选文本请求头先经 [TelemetryScrubber.scrubText] 脱敏再过滤为纯安全可打印 ASCII，杜绝 OkHttp 校验异常或敏感泄漏。 */
+        internal fun sanitizeHeaderValue(
+            raw: String?,
+            maxLen: Int,
+            dynamicSecrets: Collection<String> = emptyList(),
+        ): String? {
+            val trimmed = raw?.trim()?.takeIf(String::isNotEmpty) ?: return null
+            val scrubbed = TelemetryScrubber.scrubText(trimmed, dynamicSecrets)
+            val ascii = buildString(scrubbed.length) {
+                for (ch in scrubbed) {
+                    if (ch in ' '..'~') append(ch)
+                }
+            }.trim()
+            return ascii.takeIf(String::isNotEmpty)?.take(maxLen)
+        }
+
+        internal fun buildHeaders(
+            ingestKey: String,
+            appVersion: String,
+            anonId: String,
+            item: OptimizeImageItem,
+            dynamicSecrets: Collection<String> = emptyList(),
+        ): Map<String, String> = buildMap {
+            put("X-Ingest-Key", ingestKey.trim())
+            put("X-Uid-Masked", "true")
+            put("X-Sample-Category", item.category)
+            sanitizeHeaderValue(item.runId, 96, dynamicSecrets)?.let { put("X-Run-Id", it) }
+            sanitizeHeaderValue(appVersion, 64, dynamicSecrets)?.let { put("X-App-Version", it) }
+            sanitizeHeaderValue(anonId, 128, dynamicSecrets)?.let { put("X-Client-Anon-Id", it) }
+            sanitizeHeaderValue(item.stage, 64, dynamicSecrets)?.let { put("X-Sample-Stage", it) }
+            sanitizeHeaderValue(item.tag, 64, dynamicSecrets)?.let { put("X-Sample-Tag", it) }
+        }
+    }
+}

@@ -42,7 +42,6 @@ import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
 import io.github.huanxin886.petitmeow.core.logging.SessionLifecyclePhase
 import io.sentry.NoOpSpan
 import io.sentry.SentryEvent
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -53,7 +52,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
-import okhttp3.MediaType.Companion.toMediaType
 import timber.log.Timber
 import java.io.File
 import java.util.Locale
@@ -69,8 +67,9 @@ import java.util.Locale
  * 3. 用户关闭开关后立即取消排队中的诊断采集，执行 `Sentry.endSession()` + `Sentry.close()`；
  * 4. 二级优化开关 `telemetryAttachScreenshots`（「帮助我们优化……」，严格受主开关门控且默认关闭）：
  *    - 关闭态：零截图、零附件、零采集；
- *    - 开启态：允许运行期 6 类场景（stuck/fishing/fish/cast/turnaround/pier_bypass）先经 `UidMasker` 涂黑
- *      右下角 UID 后压缩落盘并在轮末打单轮 ZIP 经受控遥测通道上传，同时允许失败事件附带最多 1 张 UID 涂黑 JPEG；
+ *    - 开启态：允许运行期 6 类场景（stuck/fishing/fish/cast/turnaround/pier_bypass）在内存内经 `UidMasker` 涂黑
+ *      右下角 UID、缩放（最长边 `<= 960px`）并阶梯高压缩（目标 `<= 112 KiB`）后逐帧轻量连续直传通道 3
+ *      （`POST /ingest/v1/optimize-images`），同时允许失败事件附带最多 1 张 UID 涂黑 JPEG；
  *    - [M-01] 切换二级开关时仅动态切换采集/上传授权态，绝不关闭或重启主 Sentry SDK；
  *      关闭/撤回二级开关或主开关立即停止采集、取消在途上传并清理待传队列；
  * 5. `beforeSend` / `beforeBreadcrumb` / `beforeSendLog` 全出口走 [TelemetryScrubber] 本地脱敏。
@@ -105,6 +104,8 @@ class TelemetryController internal constructor(
     },
     private val ingestBaseUrlOverride: String? = null,
     private val runsRetryDelayMs: Long = RunsTelemetryReporter.DEFAULT_RETRY_DELAY_MS,
+    private val optimizeMinSendIntervalMs: Long = OptimizeImageUploader.DEFAULT_MIN_SEND_INTERVAL_MS,
+    private val optimizeRetryDelayMs: Long = OptimizeImageUploader.DEFAULT_RETRY_DELAY_MS,
 ) {
     /** 保持与 Koin `RunnerModule` 既有接线一致的公开构造函数，支持注入共享 [HttpClientHelper] 与权威快照源 */
     constructor(
@@ -175,69 +176,45 @@ class TelemetryController internal constructor(
         )
     }
 
+    private val optimizeImageUploader: OptimizeImageUploader? = httpClient?.let { client ->
+        OptimizeImageUploader(
+            scope = scope,
+            ioDispatcher = ioDispatcher,
+            transport = OptimizeImageUploader.defaultHttpTransport(client),
+            anonIdProvider = anonIdProvider,
+            secretsProvider = { cachedSecrets },
+            baseUrlOverride = ingestBaseUrlOverride,
+            minSendIntervalMs = optimizeMinSendIntervalMs,
+            retryDelayMs = optimizeRetryDelayMs,
+            clock = clock,
+        )
+    }
+
     init {
-        // 运行期 6 类脱敏截图包受主遥测 + 二级优化开关双重门控，直传独立通道 3
+        // 运行期 6 类脱敏单图受主遥测 + 二级优化开关双重门控，内存涂黑压缩后逐帧直传独立通道 3
         DatasetCaptureBus.consentProvider = { synchronized(lock) { active?.attachMaskedScreenshot == true } }
-        DatasetCaptureBus.uploader = ::uploadRuntimeCapturePack
+        DatasetCaptureBus.frameUploader = ::enqueueOptimizeImage
+        DatasetCaptureBus.onRevoke = { optimizeImageUploader?.deactivateAndClear() }
         DatasetCaptureBus.secretsProvider = ::loadAndCacheSecrets
     }
 
     /**
-     * 通道 3：将单轮已涂黑脱敏截图 ZIP 包直传自建端点 `POST /ingest/v1/optimize-images/pack`。
+     * 通道 3：将单帧内存涂黑压缩图送入轻量连续直传队列（`POST /ingest/v1/optimize-images`）。
      * 主遥测或二级优化开关任一关闭时直接拒绝并返回 false，绝不触碰 `TelemetryUserId` 或网络。
      */
-    internal suspend fun uploadRuntimeCapturePack(
-        bundle: DatasetCaptureStore.RuntimeCaptureZipBundle,
-    ): Boolean {
-        val current = synchronized(lock) { active?.takeIf { it.attachMaskedScreenshot } } ?: return false
-        if (bundle.zipBytes.isEmpty() || bundle.zipBytes.size > DatasetCaptureStore.MAX_UPLOAD_ZIP_BYTES) {
-            return false
-        }
-        val client = httpClient ?: return false
-        val endpoint = current.endpoint ?: return false
-        val baseUrl = (ingestBaseUrlOverride ?: endpoint.baseUrl).trimEnd('/')
-        if (baseUrl.isEmpty()) return false
-        val url = "$baseUrl$OPTIMIZE_PACK_PATH"
-        val anonId = runCatching { anonIdProvider() }.getOrDefault("")
-        val headers = buildMap {
-            put("X-Ingest-Key", endpoint.ingestKey)
-            put("X-Uid-Masked", "true")
-            put("X-App-Version", current.appVersion)
-            if (anonId.isNotBlank()) {
-                put("X-Client-Anon-Id", anonId)
-            }
-        }
-        return try {
-            client.postBytes(
-                url = url,
-                bytes = bundle.zipBytes,
-                mediaType = ZIP_MEDIA_TYPE,
-                headers = headers,
-            ).use { response ->
-                val code = response.code
-                if (code in 200..299) {
-                    true
-                } else {
-                    Timber.w(
-                        "[telemetry] optimize-images pack rejected status=%d run=%s frames=%d",
-                        code,
-                        bundle.runId,
-                        bundle.frameCount,
-                    )
-                    false
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Timber.w(
-                "[telemetry] optimize-images pack upload failed run=%s err=%s",
-                bundle.runId,
-                e.javaClass.simpleName,
-            )
-            false
-        }
+    internal fun enqueueOptimizeImage(frame: DatasetCaptureStore.CapturedFrame): Boolean {
+        if (synchronized(lock) { active?.attachMaskedScreenshot != true }) return false
+        return optimizeImageUploader?.enqueue(frame) ?: false
     }
+
+    internal fun enqueueOptimizeImage(item: OptimizeImageItem): Boolean {
+        if (synchronized(lock) { active?.attachMaskedScreenshot != true }) return false
+        return optimizeImageUploader?.enqueue(item) ?: false
+    }
+
+    internal fun pendingOptimizeImagesCount(): Int = optimizeImageUploader?.pendingCount() ?: 0
+
+    internal fun hasActiveOptimizeImageUpload(): Boolean = optimizeImageUploader?.hasActiveUpload() == true
 
     /** 供同步 `beforeSend` / `beforeBreadcrumb` / `beforeSendLog` 回调读取的动态密钥快照 */
     @Volatile
@@ -1052,17 +1029,18 @@ class TelemetryController internal constructor(
             runsReporter?.activate(telemetry)
             runCatching { runtime.setSecondaryCaptureEnabled(telemetry.attachMaskedScreenshot) }
                 .onFailure { Timber.w(it, "Failed to update secondary capture state") }
-            if (!telemetry.attachMaskedScreenshot) {
+            if (telemetry.attachMaskedScreenshot) {
+                optimizeImageUploader?.activate(telemetry)
+            } else {
+                optimizeImageUploader?.deactivateAndClear()
                 DatasetCaptureBus.revokeAndClearQueue()
             }
             return
         }
 
-        if (telemetry == null || !telemetry.attachMaskedScreenshot) {
-            DatasetCaptureBus.revokeAndClearQueue()
-        }
-
-        // 主开关关闭或切换会话时立即取消通道 1 在途请求并清空纯内存待传队列
+        // 关闭主开关或切换接收端会话时，一律先撤销单图上传队列、采集队列与通道 1 在途请求
+        optimizeImageUploader?.deactivateAndClear()
+        DatasetCaptureBus.revokeAndClearQueue()
         runsReporter?.deactivateAndClear()
 
         val previous = synchronized(lock) {
@@ -1092,6 +1070,9 @@ class TelemetryController internal constructor(
             .onSuccess {
                 synchronized(lock) { active = telemetry }
                 runsReporter?.activate(telemetry)
+                if (telemetry.attachMaskedScreenshot) {
+                    optimizeImageUploader?.activate(telemetry)
+                }
                 scope.launch(ioDispatcher) { loadAndCacheSecrets() }
             }
     }
@@ -1107,13 +1088,11 @@ class TelemetryController internal constructor(
         const val MAX_RECENT_LOGS = 80
         const val MAX_STDERR_LINES = 60
         const val MAX_CACHED_FINISHED_REPORTS = 4
-        const val OPTIMIZE_PACK_PATH = "/ingest/v1/optimize-images/pack"
         const val OUTCOME_COMPLETED = "completed"
         const val OUTCOME_FAILED = "failed"
         const val OUTCOME_STOPPED = "stopped"
         const val OUTCOME_INTERRUPTED = "interrupted"
 
-        val ZIP_MEDIA_TYPE = "application/zip".toMediaType()
         val INTERRUPT_ERROR_CODES = setOf(
             RunErrorCode.DISPLAY_GENERATION_STALE,
             RunErrorCode.DISPLAY_NOT_READY,

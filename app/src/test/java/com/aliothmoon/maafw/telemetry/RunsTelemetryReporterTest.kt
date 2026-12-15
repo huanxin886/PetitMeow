@@ -253,21 +253,22 @@ class RunsTelemetryReporterTest {
             events.emit(RunnerEventEnvelope("run-off", "Fish", RunnerEvent.Progress("PetitCoastalFishing", 0, 1)))
             events.emit(RunnerEventEnvelope("run-off", "Fish", RunnerEvent.TaskFinished(0, success = true)))
             events.emit(RunnerEventEnvelope("run-off", "Fish", RunnerEvent.ExecutionFinished(ExecutionResult.Completed(emptyList()))))
-            val packOk = controller.uploadRuntimeCapturePack(
-                DatasetCaptureStore.RuntimeCaptureZipBundle(
+            val imgOk = controller.enqueueOptimizeImage(
+                OptimizeImageItem(
                     runId = "run-off",
-                    filename = "runtime_capture_pack_run-off.zip",
-                    zipBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04),
-                    frameCount = 1,
-                    categoryCounts = mapOf("fishing" to 1),
+                    category = "fishing",
+                    stage = "bite",
+                    tag = "bite_1",
+                    imageBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0x01),
                 ),
             )
             Thread.sleep(150L)
 
-            assertFalse(packOk)
+            assertFalse(imgOk)
             assertEquals("Zero network requests when telemetry is off", 0, server.requests.size)
             assertEquals("Zero TelemetryUserId reads when telemetry is off", 0, anonCalls.get())
             assertEquals(0, controller.pendingRunsCount())
+            assertEquals(0, controller.pendingOptimizeImagesCount())
         } finally {
             scope.cancel()
             server.close()
@@ -571,11 +572,11 @@ class RunsTelemetryReporterTest {
     }
 
     @Test
-    fun `channel 3 optimize-images pack requires dual opt-in and enforces 32-frame zip cap`() = runBlocking {
+    fun `channel 3 single-image optimize-images stream requires dual opt-in and sends exact headers`() = runBlocking {
         val statusToReturn = AtomicInteger(202)
-        val server = LoopbackServer { _, _ -> statusToReturn.get() to """{"ok":true,"run_id":"r1","ingested":1,"duplicates":0}""" }
+        val server = LoopbackServer { _, _ -> statusToReturn.get() to """{"ok":true,"sample_id":1,"sha256":"abc","duplicate":false,"category":"fishing"}""" }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val tempDir = createTempDirectory("pack-cap-test").toFile()
+        val tempDir = createTempDirectory("opt-img-stream-test").toFile()
         val anonCalls = AtomicInteger(0)
         try {
             val settings = FakeAppSettingsGateway().apply {
@@ -600,52 +601,64 @@ class RunsTelemetryReporterTest {
                     fakeAnonId
                 },
                 ingestBaseUrlOverride = server.baseUrl,
+                optimizeMinSendIntervalMs = 0L,
+                optimizeRetryDelayMs = 10L,
             )
             controller.setup()
             assertTrue(awaitCondition { controller.currentActive() != null })
 
-            val sampleBundle = DatasetCaptureStore.RuntimeCaptureZipBundle(
-                runId = "pack-run-1",
-                filename = "runtime_capture_pack_pack-run-1.zip",
-                zipBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x01, 0x02),
-                frameCount = 2,
-                categoryCounts = mapOf("fishing" to 2),
+            val sampleImage = OptimizeImageItem(
+                runId = "stream-run-1",
+                category = "fishing",
+                stage = "hooked",
+                tag = "bite_1",
+                contentType = DatasetCaptureStore.CONTENT_TYPE_JPEG,
+                imageBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0x01, 0x02, 0x03),
             )
 
-            // 仅主开关开启、二级优化开关关闭 -> 拒绝直传
-            assertFalse(controller.uploadRuntimeCapturePack(sampleBundle))
+            // 仅主开关开启、二级优化开关关闭 -> 拒绝入队直传，不读 anonId
+            assertFalse(controller.enqueueOptimizeImage(sampleImage))
             assertEquals(0, server.requests.size)
             assertEquals(0, anonCalls.get())
 
-            // 双开关均开启 -> 走 POST /ingest/v1/optimize-images/pack
+            // 双开关均开启 -> 逐帧直传 POST /ingest/v1/optimize-images
             settings.setTelemetryAttachScreenshots(true)
             assertTrue(awaitCondition { controller.currentActive()?.attachMaskedScreenshot == true })
 
-            assertTrue(controller.uploadRuntimeCapturePack(sampleBundle))
-            assertEquals(1, server.requests.size)
+            assertTrue(controller.enqueueOptimizeImage(sampleImage))
+            assertTrue(server.awaitRequests(1))
             val req = server.requests.single()
             assertEquals("POST", req.method)
-            assertEquals("/ingest/v1/optimize-images/pack", req.path)
+            assertEquals("/ingest/v1/optimize-images", req.path)
             assertEquals(fakePmkKey, req.headers["x-ingest-key"])
             assertEquals("true", req.headers["x-uid-masked"])
-            assertEquals("application/zip", req.headers["content-type"])
+            assertEquals("fishing", req.headers["x-sample-category"])
+            assertEquals("image/jpeg", req.headers["content-type"])
+            assertEquals("stream-run-1", req.headers["x-run-id"])
+            assertEquals("hooked", req.headers["x-sample-stage"])
+            assertEquals("bite_1", req.headers["x-sample-tag"])
             assertEquals(fakeAnonId, req.headers["x-client-anon-id"])
             assertTrue(req.headers["x-app-version"].orEmpty().isNotBlank())
-            assertTrue(sampleBundle.zipBytes.contentEquals(req.rawBody))
+            assertTrue(sampleImage.imageBytes.contentEquals(req.rawBody))
 
-            // 服务端拒收 401 -> 返回 false，不抛异常
+            // 服务端拒收 401 -> 静默丢弃不重试，不抛异常
+            server.requests.clear()
             statusToReturn.set(401)
-            assertFalse(controller.uploadRuntimeCapturePack(sampleBundle))
+            val secondImage = sampleImage.copy(
+                tag = "bite_2",
+                imageBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0x04, 0x05, 0x06),
+                sha256 = "",
+            )
+            assertTrue(controller.enqueueOptimizeImage(secondImage))
+            assertTrue(server.awaitRequests(1))
+            Thread.sleep(80L)
+            assertEquals("401 must not retry", 1, server.requests.size)
 
-            // 验证 DatasetCaptureStore.packRunToZip 超过 32 帧时截断为 MAX_UPLOAD_FRAMES = 32
-            val store = DatasetCaptureStore(rootDir = File(tempDir, "ds"))
-            val runDir = File(tempDir, "ds/${DatasetCaptureStore.PENDING_DIR}/run-many/fishing").apply { mkdirs() }
-            repeat(40) { idx ->
-                File(runDir, "frame_%02d.jpg".format(idx)).writeBytes(ByteArray(128) { 0x42 })
-            }
-            val packed = store.packRunToZip("run-many")
-            assertNotNull(packed)
-            assertEquals(DatasetCaptureStore.MAX_UPLOAD_FRAMES, packed!!.frameCount)
+            // 关闭二级开关后立即拒绝入队并清空状态
+            settings.setTelemetryAttachScreenshots(false)
+            assertTrue(awaitCondition { controller.currentActive()?.attachMaskedScreenshot == false })
+            assertEquals(0, controller.pendingOptimizeImagesCount())
+            assertFalse(controller.enqueueOptimizeImage(secondImage.copy(imageBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x07), sha256 = "")))
         } finally {
             scope.cancel()
             server.close()

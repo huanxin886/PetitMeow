@@ -1,0 +1,345 @@
+package com.aliothmoon.maafw.telemetry
+
+import com.aliothmoon.maafw.dataset.DatasetCaptureStore
+import com.aliothmoon.maafw.util.HttpClientHelper
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OptimizeImageUploaderTest {
+
+    private val fakePmkKey = "pmk_0123456789abcdef0123456789abcdef"
+    private val fakeDsn = "https://$fakePmkKey@telemetry.petitmeow.cn/1"
+    private val fakeAnonId = "b".repeat(64)
+
+    private data class CapturedImageRequest(
+        val method: String,
+        val path: String,
+        val headers: Map<String, String>,
+        val body: ByteArray,
+    )
+
+    private class LoopbackImageServer(
+        private val handler: (HttpExchange, CapturedImageRequest) -> Pair<Int, String>,
+    ) {
+        val requests = CopyOnWriteArrayList<CapturedImageRequest>()
+        private val executor = Executors.newCachedThreadPool()
+        private val server: HttpServer = HttpServer.create(
+            InetSocketAddress(InetAddress.getLoopbackAddress(), 0),
+            0,
+        ).apply {
+            this.executor = this@LoopbackImageServer.executor
+            createContext("/") { exchange ->
+                val rawBody = exchange.requestBody.use { it.readBytes() }
+                val headers = exchange.requestHeaders.entries.associate { (k, v) ->
+                    k.lowercase() to v.joinToString(",")
+                }
+                val captured = CapturedImageRequest(
+                    method = exchange.requestMethod,
+                    path = exchange.requestURI.rawPath,
+                    headers = headers,
+                    body = rawBody,
+                )
+                requests += captured
+                val (status, respBody) = handler(exchange, captured)
+                val outBytes = respBody.toByteArray(Charsets.UTF_8)
+                exchange.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+                exchange.sendResponseHeaders(status, outBytes.size.toLong())
+                exchange.responseBody.use { it.write(outBytes) }
+            }
+            start()
+        }
+
+        val baseUrl: String get() = "http://127.0.0.1:${server.address.port}"
+
+        fun awaitRequests(minCount: Int, timeoutMs: Long = 5_000L): Boolean {
+            val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+            while (requests.size < minCount && System.nanoTime() < deadline) {
+                Thread.sleep(15L)
+            }
+            return requests.size >= minCount
+        }
+
+        fun close() {
+            server.stop(0)
+            executor.shutdownNow()
+        }
+    }
+
+    private fun newHttpClient(): HttpClientHelper = HttpClientHelper(
+        OkHttpClient.Builder()
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(2, TimeUnit.SECONDS)
+            .writeTimeout(2, TimeUnit.SECONDS)
+            .build(),
+    )
+
+    private fun dualOptInActive(attachScreenshots: Boolean = true): ActiveTelemetry =
+        ActiveTelemetry(
+            dsn = fakeDsn,
+            tracing = false,
+            tracesSampleRate = 0.0,
+            appName = "PetitMeow",
+            appVersion = "v0.3.7-beta.4",
+            environment = "beta",
+            attachMaskedScreenshot = attachScreenshots,
+        )
+
+    private fun jpegPayload(seed: Int, size: Int = 256): ByteArray =
+        ByteArray(size) { idx ->
+            when (idx) {
+                0 -> 0xFF.toByte()
+                1 -> 0xD8.toByte()
+                2 -> 0xFF.toByte()
+                else -> ((idx + seed * 31) and 0xFF).toByte()
+            }
+        }
+
+    @Test
+    fun `streams single masked jpeg to optimize-images with exact protocol headers, scrubbed ASCII metadata, and sha256 dedup`() =
+        runBlocking {
+            val server = LoopbackImageServer { _, req ->
+                val cat = req.headers["x-sample-category"].orEmpty()
+                202 to """{"ok":true,"sample_id":1,"sha256":"abc","duplicate":false,"category":"$cat"}"""
+            }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val anonCalls = AtomicInteger(0)
+            try {
+                val uploader = OptimizeImageUploader(
+                    scope = scope,
+                    ioDispatcher = Dispatchers.IO,
+                    transport = OptimizeImageUploader.defaultHttpTransport(newHttpClient()),
+                    anonIdProvider = {
+                        anonCalls.incrementAndGet()
+                        fakeAnonId
+                    },
+                    secretsProvider = { listOf("UltraDynSecret99") },
+                    baseUrlOverride = server.baseUrl,
+                    minSendIntervalMs = 0L,
+                    retryDelayMs = 10L,
+                )
+
+                val body1 = jpegPayload(1)
+
+                // 未激活或仅主开（二级关）绝不接收、绝不触碰 anonIdProvider、零联网
+                assertFalse(uploader.enqueue(OptimizeImageItem("run-1", "fishing", "hook", "t1", imageBytes = body1)))
+                uploader.activate(dualOptInActive(attachScreenshots = false))
+                assertFalse(uploader.enqueue(OptimizeImageItem("run-1", "fishing", "hook", "t1", imageBytes = body1)))
+                assertEquals(0, server.requests.size)
+                assertEquals(0, anonCalls.get())
+
+                // 双开关开启 -> 校验白名单、uidMasked、大小上限与 SHA-256 去重
+                uploader.activate(dualOptInActive(attachScreenshots = true))
+                assertFalse(
+                    "Unmasked image must be rejected",
+                    uploader.enqueue(OptimizeImageItem("run-1", "fishing", imageBytes = body1, uidMasked = false)),
+                )
+                assertFalse(
+                    "Non-whitelisted category must be rejected",
+                    uploader.enqueue(OptimizeImageItem("run-1", "chat_popup", imageBytes = body1)),
+                )
+                assertFalse(
+                    "Image exceeding 512 KiB backend cap must be rejected",
+                    uploader.enqueue(
+                        OptimizeImageItem(
+                            runId = "run-1",
+                            category = "stuck",
+                            imageBytes = ByteArray(OptimizeImageUploader.MAX_IMAGE_BYTES + 1) { 0x11 },
+                        ),
+                    ),
+                )
+
+                val dirtyItem = OptimizeImageItem(
+                    runId = "run-1 UID:12345678",
+                    category = "pier_bypass",
+                    stage = "bypass_enter\r\n\u4E2D\u6587 token=tok_secret_77",
+                    tag = "pier UltraDynSecret99",
+                    contentType = DatasetCaptureStore.CONTENT_TYPE_JPEG,
+                    imageBytes = body1,
+                )
+                assertTrue(uploader.enqueue(dirtyItem))
+                // 相同 SHA-256 的重复帧立即去重
+                assertFalse(
+                    "Duplicate sha256 frame must be deduplicated client-side",
+                    uploader.enqueue(dirtyItem.copy(tag = "different_tag")),
+                )
+
+                assertTrue(server.awaitRequests(1))
+                Thread.sleep(80L)
+                assertEquals(1, server.requests.size)
+
+                val req = server.requests.single()
+                assertEquals("POST", req.method)
+                assertEquals("/ingest/v1/optimize-images", req.path)
+                assertEquals(fakePmkKey, req.headers["x-ingest-key"])
+                assertEquals("image/jpeg", req.headers["content-type"])
+                assertEquals("true", req.headers["x-uid-masked"])
+                assertEquals("pier_bypass", req.headers["x-sample-category"])
+                assertEquals("v0.3.7-beta.4", req.headers["x-app-version"])
+                assertEquals(fakeAnonId, req.headers["x-client-anon-id"])
+                assertArrayEquals(body1, req.body)
+
+                // 所有可选文本头必须已脱敏且纯安全 ASCII
+                val allOptionalHeaders = listOfNotNull(
+                    req.headers["x-run-id"],
+                    req.headers["x-sample-stage"],
+                    req.headers["x-sample-tag"],
+                ).joinToString(" | ")
+                listOf("12345678", "tok_secret_77", "UltraDynSecret99", "\r", "\n").forEach { leaked ->
+                    assertFalse("Sensitive or control chars leaked in header: $leaked -> $allOptionalHeaders", allOptionalHeaders.contains(leaked))
+                }
+                assertTrue(allOptionalHeaders.all { it in ' '..'~' })
+            } finally {
+                scope.cancel()
+                server.close()
+            }
+        }
+
+    @Test
+    fun `enforces 16-frame and 2 MiB memory queue bounds, retries once on 429 or 5xx, drops 400-413 without retry, and cancels immediately on revoke`() =
+        runBlocking {
+            val statusCode = AtomicInteger(202)
+            val requestEntered = CountDownLatch(1)
+            val releaseServer = CountDownLatch(1)
+            val blockFirst = AtomicInteger(0)
+            val server = LoopbackImageServer { _, _ ->
+                if (blockFirst.compareAndSet(1, 2)) {
+                    requestEntered.countDown()
+                    releaseServer.await(3, TimeUnit.SECONDS)
+                }
+                statusCode.get() to """{"ok":true}"""
+            }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val fakeClock = AtomicLong(10_000L)
+            try {
+                val uploader = OptimizeImageUploader(
+                    scope = scope,
+                    ioDispatcher = Dispatchers.IO,
+                    transport = OptimizeImageUploader.defaultHttpTransport(newHttpClient()),
+                    anonIdProvider = { fakeAnonId },
+                    baseUrlOverride = server.baseUrl,
+                    minSendIntervalMs = 0L,
+                    retryDelayMs = 15L,
+                    maxQueueFrames = 16,
+                    maxQueueBytes = 2 * 1024 * 1024,
+                    clock = { fakeClock.get() },
+                )
+                uploader.activate(dualOptInActive(true))
+
+                // 1) 400 / 401 / 403 / 413 绝不重试
+                for ((idx, nonRetryStatus) in listOf(400, 401, 403, 413).withIndex()) {
+                    server.requests.clear()
+                    statusCode.set(nonRetryStatus)
+                    assertTrue(uploader.enqueue(OptimizeImageItem("r-nr-$idx", "stuck", imageBytes = jpegPayload(10 + idx))))
+                    assertTrue(server.awaitRequests(1))
+                    Thread.sleep(70L)
+                    assertEquals("HTTP $nonRetryStatus must not retry", 1, server.requests.size)
+                }
+
+                // 2) 429 与 503 最多重试 1 次（总计 2 次请求）
+                for ((idx, retryStatus) in listOf(429, 503).withIndex()) {
+                    server.requests.clear()
+                    statusCode.set(retryStatus)
+                    assertTrue(uploader.enqueue(OptimizeImageItem("r-rt-$idx", "fish", imageBytes = jpegPayload(30 + idx))))
+                    assertTrue(server.awaitRequests(2))
+                    Thread.sleep(80L)
+                    assertEquals("HTTP $retryStatus must retry at most once", 2, server.requests.size)
+                }
+
+                // 3) 有界队列：最多 16 帧（连续压入 20 帧不 flush，淘汰最旧 4 帧）
+                server.requests.clear()
+                statusCode.set(202)
+                repeat(20) { i ->
+                    assertTrue(
+                        uploader.enqueue(
+                            OptimizeImageItem("r-cap", "cast", tag = "t$i", imageBytes = jpegPayload(100 + i, size = 1024)),
+                            triggerFlush = false,
+                        ),
+                    )
+                }
+                assertEquals(16, uploader.pendingCount())
+                assertEquals(16 * 1024, uploader.pendingBytes())
+                uploader.flushAsync()
+                assertTrue(server.awaitRequests(16))
+                assertEquals((4 until 20).map { "t$it" }, server.requests.map { it.headers["x-sample-tag"] })
+
+                // 4) 总内存预算上限（2 MiB）：每帧 400 KiB 压入 6 帧 -> 最多留 5 帧（2000 KiB <= 2048 KiB）
+                uploader.deactivateAndClear()
+                uploader.activate(dualOptInActive(true))
+                repeat(6) { i ->
+                    assertTrue(
+                        uploader.enqueue(
+                            OptimizeImageItem("r-mem", "turnaround", tag = "m$i", imageBytes = jpegPayload(200 + i, size = 400 * 1024)),
+                            triggerFlush = false,
+                        ),
+                    )
+                }
+                assertEquals(5, uploader.pendingCount())
+                assertTrue(uploader.pendingBytes() <= OptimizeImageUploader.MAX_QUEUE_BYTES)
+                uploader.deactivateAndClear()
+                assertEquals(0, uploader.pendingCount())
+                assertEquals(0, uploader.pendingBytes())
+
+                // 5) 关闭开关秒撤：立即取消在途 OkHttp Call 并清空后续排队帧
+                server.requests.clear()
+                blockFirst.set(1)
+                uploader.activate(dualOptInActive(true))
+                assertTrue(uploader.enqueue(OptimizeImageItem("r-cancel", "fishing", tag = "c0", imageBytes = jpegPayload(300))))
+                assertTrue("First request should reach server", requestEntered.await(3, TimeUnit.SECONDS))
+                assertTrue(uploader.enqueue(OptimizeImageItem("r-cancel", "fishing", tag = "c1", imageBytes = jpegPayload(301))))
+                assertEquals(1, uploader.pendingCount())
+
+                uploader.deactivateAndClear()
+                assertEquals(0, uploader.pendingCount())
+                assertEquals(0, uploader.pendingBytes())
+                assertFalse(uploader.hasActiveUpload())
+
+                releaseServer.countDown()
+                Thread.sleep(100L)
+                assertEquals("Queued frame c1 must never be uploaded after deactivateAndClear", 1, server.requests.size)
+
+                // 6) 最小发送节流间隔：连发 2 帧须满足 minSendIntervalMs 间隔平滑发送
+                server.requests.clear()
+                statusCode.set(202)
+                val throttledUploader = OptimizeImageUploader(
+                    scope = scope,
+                    ioDispatcher = Dispatchers.IO,
+                    transport = OptimizeImageUploader.defaultHttpTransport(newHttpClient()),
+                    anonIdProvider = { fakeAnonId },
+                    baseUrlOverride = server.baseUrl,
+                    minSendIntervalMs = 120L,
+                    retryDelayMs = 10L,
+                )
+                throttledUploader.activate(dualOptInActive(true))
+                val t0 = System.currentTimeMillis()
+                assertTrue(throttledUploader.enqueue(OptimizeImageItem("r-thr", "fishing", tag = "th1", imageBytes = jpegPayload(401))))
+                assertTrue(throttledUploader.enqueue(OptimizeImageItem("r-thr", "fishing", tag = "th2", imageBytes = jpegPayload(402))))
+                assertTrue(server.awaitRequests(2))
+                val elapsed = System.currentTimeMillis() - t0
+                assertTrue("Expected throttled interval >= 90ms, got ${elapsed}ms", elapsed >= 90L)
+                throttledUploader.deactivateAndClear()
+            } finally {
+                releaseServer.countDown()
+                scope.cancel()
+                server.close()
+            }
+        }
+}

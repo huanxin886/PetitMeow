@@ -15,11 +15,11 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipInputStream
 import kotlin.io.path.createTempDirectory
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -28,8 +28,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.int
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -46,29 +44,28 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class DatasetCaptureStoreTest {
     private lateinit var root: File
+    private lateinit var ephemeralRoot: File
 
     @Before
     fun setUp() {
         root = createTempDirectory("dataset-capture").toFile()
+        ephemeralRoot = createTempDirectory("dataset-ephemeral").toFile()
     }
 
     @After
     fun tearDown() {
         root.deleteRecursively()
+        ephemeralRoot.deleteRecursively()
     }
 
-    /** 纯 JVM 模拟：将暂存原始字节按给定尺寸执行真实右下角 UID 像素涂黑后再写入目标文件 */
     private fun store(
         windowMs: Long = 10_000L,
         maxPerRun: Int = DatasetCaptureStore.MAX_PER_RUN,
         maxPerCategory: Int = DatasetCaptureStore.MAX_PER_CATEGORY_PER_RUN,
         maxTotalBytes: Long = DatasetCaptureStore.MAX_TOTAL_BYTES,
+        maxFrameBytes: Int = DatasetCaptureStore.MAX_FRAME_BYTES,
         now: () -> Long = { 1_000L },
-        maskAndCompress: (File, File) -> Boolean = { raw, out ->
-            out.parentFile?.mkdirs()
-            out.writeBytes(raw.readBytes())
-            true
-        },
+        maskAndCompressBytes: (ByteArray) -> ByteArray? = { raw -> raw.copyOf() },
     ) = DatasetCaptureStore(
         rootDir = root,
         clock = now,
@@ -76,7 +73,9 @@ class DatasetCaptureStoreTest {
         maxPerRun = maxPerRun,
         maxPerCategoryPerRun = maxPerCategory,
         maxTotalBytes = maxTotalBytes,
-        maskAndCompress = maskAndCompress,
+        maxFrameBytes = maxFrameBytes,
+        maskAndCompressBytes = maskAndCompressBytes,
+        ephemeralDirProvider = { ephemeralRoot },
     )
 
     private fun shot(
@@ -121,43 +120,45 @@ class DatasetCaptureStoreTest {
     }
 
     @Test
-    fun `enforces mandatory bottom-right UID blackout before persistence and leaves zero raw staging files`() = runTest {
+    fun `enforces in-memory bottom-right UID blackout without ever creating dot-staging raw files`() = runTest {
         val width = 128
         val height = 72
         val white = 0xFFFFFFFF.toInt()
         val black = 0xFF000000.toInt()
+        val rawPixelsBuf = ByteBuffer.allocate(width * height * 4).apply {
+            repeat(width * height) { putInt(white) }
+        }.array()
 
-        val rawFrameWriter: suspend (String) -> Boolean = { rawPath ->
-            val buf = ByteBuffer.allocate(width * height * 4)
-            repeat(width * height) { buf.putInt(white) }
-            File(rawPath).apply { parentFile?.mkdirs() }.writeBytes(buf.array())
-            true
-        }
-
-        val uidMaskingProcessor: (File, File) -> Boolean = { rawFile, maskedOut ->
-            val rawBytes = rawFile.readBytes()
+        val uidMaskingProcessor: (ByteArray) -> ByteArray? = { rawBytes ->
+            // 内存涂黑期间，datasets/.staging 与 pending 均不得出现任何原图文件
+            assertFalse(
+                "Legacy .staging dir must NEVER be created",
+                File(root, DatasetCaptureStore.STAGING_DIR).exists(),
+            )
+            assertTrue(
+                "Ephemeral IPC temp file must already be deleted before masking starts",
+                ephemeralRoot.listFiles().orEmpty().isEmpty(),
+            )
             val pixels = IntArray(width * height)
             val inBuf = ByteBuffer.wrap(rawBytes)
             for (i in pixels.indices) pixels[i] = inBuf.getInt()
             val masked = RunDiagnosticsStore.maskPixelsBottomRightUid(pixels, width, height)
             val outBuf = ByteBuffer.allocate(masked.size * 4)
             for (px in masked) outBuf.putInt(px)
-            maskedOut.parentFile?.mkdirs()
-            maskedOut.writeBytes(outBuf.array())
-            true
+            outBuf.array()
         }
 
-        val s = store(windowMs = 0L, maskAndCompress = uidMaskingProcessor)
-        val saved = s.capture("run_uid", shot(event = "turnaround", tag = "u1"), rawFrameWriter)
-        assertNotNull(saved)
+        // 1) 纯内存路径：零临时文件、100% 内存涂黑后才落盘
+        val s = store(windowMs = 0L, maskAndCompressBytes = uidMaskingProcessor)
+        val frame = s.captureFromBytes("run_mem", shot(event = "turnaround", tag = "u1"), rawPixelsBuf)
+        assertNotNull(frame)
+        assertEquals("turnaround", frame!!.category)
+        assertEquals(DatasetCaptureStore.CONTENT_TYPE_JPEG, frame.contentType)
+        assertEquals(64, frame.sha256.length)
+        assertFalse(File(root, DatasetCaptureStore.STAGING_DIR).exists())
 
-        // Staging dir must have ZERO leftover unmasked files
-        val staging = File(root, DatasetCaptureStore.STAGING_DIR)
-        assertTrue("Staging directory must not retain raw unmasked files", staging.listFiles().orEmpty().isEmpty())
-
-        // Verify exact UID rectangle pixels in persisted file are 100% blacked out
         val rect = UidMasker.uidRectPx(width, height) // [x, y, w, h]
-        val savedBuf = ByteBuffer.wrap(saved!!.readBytes())
+        val savedBuf = ByteBuffer.wrap(frame.jpegBytes)
         val persistedPixels = IntArray(width * height) { savedBuf.getInt() }
         for (y in rect[1] until height) {
             for (x in rect[0] until width) {
@@ -165,14 +166,73 @@ class DatasetCaptureStoreTest {
             }
         }
         assertEquals("Non-UID pixel (0,0) remains intact", white, persistedPixels[0])
+        assertArrayEquals(frame.jpegBytes, frame.file.readBytes())
 
-        // If masking fails, NO file may remain in pending/ or .staging/ and quota must not be consumed
-        val failingMaskStore = store(windowMs = 0L, maxPerRun = 1, maskAndCompress = { _, _ -> false })
-        assertNull(failingMaskStore.capture("run_fail_mask", shot(event = "cast", tag = "c1"), rawFrameWriter))
+        // 2) IPC 回调路径：瞬时中转文件位于 datasets 外，读入内存后立即销毁，datasets/.staging 永不创建
+        val ipcFrame = s.captureFrame("run_ipc", shot(event = "cast", tag = "c1"), { path ->
+            assertFalse("IPC exchange file must not live under datasets/.staging", path.contains(".staging"))
+            File(path).apply { parentFile?.mkdirs() }.writeBytes(rawPixelsBuf)
+            true
+        })
+        assertNotNull(ipcFrame)
+        assertFalse(File(root, DatasetCaptureStore.STAGING_DIR).exists())
+        assertTrue(ephemeralRoot.listFiles().orEmpty().isEmpty())
+
+        // 3) 涂黑失败或体积超限时安全丢弃，不占配额且不留任何文件
+        val failingMaskStore = store(windowMs = 0L, maxPerRun = 1, maskAndCompressBytes = { null })
+        assertNull(failingMaskStore.captureFromBytes("run_fail_mask", shot(event = "cast", tag = "c2"), rawPixelsBuf))
         assertEquals(0, failingMaskStore.stats("run_fail_mask").saved)
-        assertTrue(File(root, DatasetCaptureStore.STAGING_DIR).listFiles().orEmpty().isEmpty())
+        assertFalse(File(root, DatasetCaptureStore.STAGING_DIR).exists())
         val pendingFailDir = File(root, "${DatasetCaptureStore.PENDING_DIR}/run_fail_mask")
         assertTrue(pendingFailDir.walkTopDown().none { it.isFile })
+
+        val oversizedStore = store(
+            windowMs = 0L,
+            maxFrameBytes = 64,
+            maskAndCompressBytes = { ByteArray(65) { 0x33 } },
+        )
+        assertNull(oversizedStore.captureFromBytes("run_over", shot(event = "fish", tag = "f1"), rawPixelsBuf))
+        assertEquals(0, oversizedStore.stats("run_over").saved)
+    }
+
+    @Test
+    fun `lightweight compression caps longest side to 960px, walks quality 78-66-54-42, and stays within target cap`() {
+        assertEquals(960 to 540, DatasetCaptureStore.scaleDimensionsToMaxLongSide(1920, 1080))
+        assertEquals(436 to 960, DatasetCaptureStore.scaleDimensionsToMaxLongSide(720, 1584))
+        assertEquals(640 to 360, DatasetCaptureStore.scaleDimensionsToMaxLongSide(640, 360))
+
+        val attempts = mutableListOf<Triple<Int, Int, Int>>()
+        val targetBytes = DatasetCaptureStore.MAX_FRAME_BYTES // 112 KiB
+        assertTrue(targetBytes in (80 * 1024)..(120 * 1024))
+        assertTrue(targetBytes < DatasetCaptureStore.BACKEND_MAX_FRAME_BYTES)
+
+        val encoded = DatasetCaptureStore.selectLightCompressedPayload(
+            width = 1920,
+            height = 1080,
+            targetMaxBytes = targetBytes,
+        ) { w, h, q ->
+            attempts += Triple(w, h, q)
+            // 首次降分辨率（720x405）在 q=54 时压到 112 KiB 以内
+            val simulated = ((w.toLong() * h * q) / 150L).toInt()
+            ByteArray(simulated)
+        }
+        assertNotNull(encoded)
+        assertTrue("Encoded bytes (${encoded!!.size}) must stay <= $targetBytes", encoded.size <= targetBytes)
+        assertEquals(Triple(960, 540, 78), attempts[0])
+        assertEquals(Triple(960, 540, 66), attempts[1])
+        assertEquals(Triple(960, 540, 54), attempts[2])
+        assertEquals(Triple(960, 540, 42), attempts[3])
+        assertEquals(Triple(720, 405, 78), attempts[4])
+
+        // 实在压不下时安全返回 null 丢弃，绝不超限发送
+        val dropped = DatasetCaptureStore.selectLightCompressedPayload(
+            width = 1280,
+            height = 720,
+            targetMaxBytes = targetBytes,
+        ) { _, _, _ ->
+            ByteArray(targetBytes + 1)
+        }
+        assertNull(dropped)
     }
 
     @Test
@@ -199,7 +259,7 @@ class DatasetCaptureStoreTest {
     }
 
     @Test
-    fun `packRunToZip packages all 6 categories with scrubbed manifest containing zero UID, token, or IP`() = runTest {
+    fun `captures all 6 categories with scrubbed metadata and exports clean local SAF ZIP`() = runTest {
         val s = store(windowMs = 0L, now = { 5_000L })
         val dirtyMeta = buildJsonObject {
             put("note", "UID: 12345678 token=tok_secret_999 from 192.168.10.25 path=/sdcard/secret.png MySuperSecret42")
@@ -215,21 +275,23 @@ class DatasetCaptureStoreTest {
             shot("turnaround", "inland_180", "turn_1", dirtyMeta),
             shot("pier_bypass", "bypass_enter", "pier_1", dirtyMeta),
         )
-        for (item in sixShots) {
-            assertNotNull(s.capture("run_six", item, writeBytesFrame(128), dynamicSecrets = listOf("MySuperSecret42")))
+        val captured = sixShots.map { item ->
+            s.captureFrame("run_six", item, writeBytesFrame(128), dynamicSecrets = listOf("MySuperSecret42"))!!
         }
-
-        val bundle = s.packRunToZip("run_six", dynamicSecrets = listOf("MySuperSecret42"))
-        assertNotNull(bundle)
-        assertEquals("runtime_capture_pack_run_six.zip", bundle!!.filename)
-        assertEquals(6, bundle.frameCount)
         assertEquals(
             setOf("stuck", "fishing", "fish", "cast", "turnaround", "pier_bypass"),
-            bundle.categoryCounts.keys,
+            captured.map { it.category }.toSet(),
         )
 
+        // Manual SAF ZIP export still packs all 6 masked images + scrubbed run_meta.jsonl & index.jsonl
+        val exportOut = ByteArrayOutputStream()
+        val exportRes = DatasetExport.exportToStream(root, exportOut)
+        assertNotNull(exportRes)
+        assertEquals(6, exportRes!!.files)
+        assertTrue(exportOut.size() > 0)
+
         val entries = LinkedHashMap<String, ByteArray>()
-        ZipInputStream(ByteArrayInputStream(bundle.zipBytes)).use { zis ->
+        ZipInputStream(ByteArrayInputStream(exportOut.toByteArray())).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
                 entries[entry.name] = zis.readBytes()
@@ -237,29 +299,13 @@ class DatasetCaptureStoreTest {
                 entry = zis.nextEntry
             }
         }
-
-        assertTrue("ZIP must contain manifest.json", DatasetCaptureStore.MANIFEST_FILE in entries)
-        val frameEntries = entries.keys.filter { it.startsWith("frames/") && it.endsWith(".jpg") }
-        assertEquals(6, frameEntries.size)
-
-        val manifestText = entries[DatasetCaptureStore.MANIFEST_FILE]!!.toString(Charsets.UTF_8)
-        // Strict 0 UID / 0 Token / 0 IP / 0 Path / 0 Dynamic Secret verification
+        val indexText = entries[DatasetCaptureStore.INDEX_FILE]!!.toString(Charsets.UTF_8)
         listOf("12345678", "99887766", "tok_secret_999", "192.168.10.25", "10.0.0.8", "/sdcard/secret.png", "MySuperSecret42")
             .forEach { secret ->
-                assertFalse("Sensitive string leaked in ZIP manifest: $secret", manifestText.contains(secret))
+                assertFalse("Sensitive string leaked in index.jsonl: $secret", indexText.contains(secret))
             }
-
-        val manifestObj = Json.parseToJsonElement(manifestText).jsonObject
-        assertTrue(manifestObj["uid_masked"]!!.jsonPrimitive.boolean)
-        assertEquals(6, manifestObj["frame_count"]!!.jsonPrimitive.int)
-        assertEquals(6, manifestObj["frames"]!!.jsonArray.size)
-
-        // Manual SAF ZIP export also succeeds cleanly and marks exported
-        val exportOut = ByteArrayOutputStream()
-        val exportRes = DatasetExport.exportToStream(root, exportOut)
-        assertNotNull(exportRes)
-        assertEquals(6, exportRes!!.files)
-        assertTrue(exportOut.size() > 0)
+        val firstLineObj = Json.parseToJsonElement(indexText.lineSequence().first { it.isNotBlank() }).jsonObject
+        assertTrue(firstLineObj["uid_masked"]!!.jsonPrimitive.boolean)
         assertEquals(1, s.cleanupExported())
     }
 
@@ -272,7 +318,6 @@ class DatasetCaptureStoreTest {
         val quotaBytes = 1_800L
         val s = store(windowMs = 0L, maxTotalBytes = quotaBytes, now = { now })
 
-        // Write 4 runs of 600 bytes each; FIFO must evict oldest runs to keep totalBytes <= quotaBytes
         for (i in 1..4) {
             now += 1_000L
             val runId = "run_0$i"
@@ -287,12 +332,11 @@ class DatasetCaptureStoreTest {
     }
 
     @Test
-    fun `bus enforces consent, bounded retries, and immediate cancellation plus queue clear on revoke`() =
+    fun `bus streams each captured frame immediately and revokes plus clears queue on opt-out`() =
         runTest(UnconfinedTestDispatcher()) {
             val consent = AtomicBoolean(false)
-            val uploadCalls = AtomicInteger(0)
-            val uploadStarted = CompletableDeferred<Unit>()
-            val uploadGate = CompletableDeferred<Boolean>()
+            val streamedFrames = CopyOnWriteArrayList<DatasetCaptureStore.CapturedFrame>()
+            val revokeCalls = AtomicInteger(0)
 
             DatasetCaptureBus.resetForTest(
                 testRootDir = root,
@@ -302,136 +346,63 @@ class DatasetCaptureStoreTest {
                     DatasetCaptureStore(
                         rootDir = dir,
                         throttleWindowMs = 0L,
-                        maskAndCompress = { raw, out ->
-                            out.parentFile?.mkdirs()
-                            out.writeBytes(raw.readBytes())
-                            true
-                        },
+                        maskAndCompressBytes = { raw -> raw.copyOf() },
+                        ephemeralDirProvider = { ephemeralRoot },
                     )
                 },
-                testMaxUploadAttempts = 2,
-                testRetryBackoffMs = 0L,
             )
             DatasetCaptureBus.consentProvider = { consent.get() }
-            DatasetCaptureBus.uploader = {
-                uploadCalls.incrementAndGet()
-                uploadStarted.complete(Unit)
-                uploadGate.await()
+            DatasetCaptureBus.frameUploader = { frame ->
+                streamedFrames += frame
+                true
+            }
+            DatasetCaptureBus.onRevoke = {
+                revokeCalls.incrementAndGet()
             }
 
-            // 1) Consent OFF -> begin & onShotLine capture nothing and upload nothing
+            // 1) Consent OFF -> begin & onShotLine capture nothing and stream nothing
             DatasetCaptureBus.begin("run_off", writeBytesFrame(64))
             assertTrue(DatasetCaptureBus.onShotLine("""@@PETIT:SHOT@@ {"event":"turnaround","stage":"s","tag":"t"}"""))
             DatasetCaptureBus.end()
             advanceUntilIdle()
-            assertEquals(0, uploadCalls.get())
+            assertTrue(streamedFrames.isEmpty())
             assertTrue(DatasetCaptureStore(root).pendingRuns().isEmpty())
 
-            // 2) Consent ON -> capture & start in-flight upload -> revoke cancels in-flight upload and clears queue
+            // 2) Consent ON -> frame streams IMMEDIATELY before end() is even called
             consent.set(true)
-            DatasetCaptureBus.begin("run_revoke", writeBytesFrame(64))
+            DatasetCaptureBus.begin("run_stream", writeBytesFrame(96))
             assertTrue(DatasetCaptureBus.onShotLine("""@@PETIT:SHOT@@ {"event":"pier_bypass","stage":"bypass_enter","tag":"pb"}"""))
-            DatasetCaptureBus.end()
-            uploadStarted.await()
-            assertTrue("Upload job should be active while waiting on gate", DatasetCaptureBus.hasActiveUpload())
+            advanceUntilIdle()
+            assertEquals("Frame must be streamed immediately on capture without waiting for end()", 1, streamedFrames.size)
+            assertEquals("pier_bypass", streamedFrames.single().category)
+            assertEquals("run_stream", streamedFrames.single().runId)
+            assertEquals(96, streamedFrames.single().jpegBytes.size)
+            assertFalse(File(root, DatasetCaptureStore.STAGING_DIR).exists())
 
-            // Revoke immediately
+            // 3) Revoke immediately invokes onRevoke and clears all pending local files
             consent.set(false)
             DatasetCaptureBus.revokeAndClearQueue()
             advanceUntilIdle()
 
-            assertFalse("In-flight upload must be cancelled immediately on revoke", DatasetCaptureBus.hasActiveUpload())
+            assertEquals(1, revokeCalls.get())
             assertTrue("Pending queue must be cleared on revoke", DatasetCaptureStore(root).pendingRuns().isEmpty())
-            assertTrue("Staging dir must be empty on revoke", File(root, DatasetCaptureStore.STAGING_DIR).listFiles().orEmpty().isEmpty())
-
-            // 3) Bounded retry test: failing uploader retries at most maxUploadAttempts (=2) and settles
-            val failingAttempts = AtomicInteger(0)
-            DatasetCaptureBus.uploader = {
-                failingAttempts.incrementAndGet()
-                false
-            }
-            consent.set(true)
-            DatasetCaptureBus.begin("run_retry", writeBytesFrame(64))
-            assertTrue(DatasetCaptureBus.onShotLine("""@@PETIT:SHOT@@ {"event":"cast","stage":"released","tag":"c1"}"""))
-            DatasetCaptureBus.end()
-            advanceUntilIdle()
-
-            assertEquals("Must stop at bounded maxUploadAttempts=2", 2, failingAttempts.get())
-            assertTrue("Run must be marked settled after bounded retries", DatasetCaptureStore(root).isUploadSettled("run_retry"))
+            assertFalse(File(root, DatasetCaptureStore.STAGING_DIR).exists())
+            assertTrue(ephemeralRoot.listFiles().orEmpty().isEmpty())
         }
 
     @Test
-    fun `event names are sanitized into safe path segments`() = runTest {
+    fun `event names are sanitized into safe path segments and legacy staging dirs are purged`() = runTest {
+        val legacyStaging = File(root, DatasetCaptureStore.STAGING_DIR).apply { mkdirs() }
+        File(legacyStaging, ".raw_legacy.png.tmp").writeBytes(byteArrayOf(1, 2, 3))
+
         val s = store(now = { 1_000L })
-        val file = s.capture("run1", shot(event = "../evil name"), writeBytesFrame())
-        assertNotNull(file)
-        val rel = file!!.relativeTo(root).invariantSeparatorsPath
+        val frame = s.captureFrame("run1", shot(event = "../evil name"), writeBytesFrame())
+        assertNotNull(frame)
+        val rel = frame!!.file.relativeTo(root).invariantSeparatorsPath
         assertFalse("Event name must not traverse directories", rel.contains(".."))
         assertTrue(rel.contains("pending/run1/"))
-    }
-
-    @Test
-    fun `raw frame is staged outside pending until UID masking succeeds and then moved atomically`() = runTest {
-        val rawBytes = "RAW-WITH-UID".toByteArray()
-        val maskedBytes = "MASKED-SAFE-JPG".toByteArray()
-        var pendingFilesDuringSave = -1
-        var pendingFilesDuringMask = -1
-        var stagedRawPathObserved = ""
-        var stagedOutPathObserved = ""
-
-        val store = DatasetCaptureStore(
-            rootDir = root,
-            clock = { 1_000L },
-            maskAndCompress = { rawFile, maskedOutFile ->
-                stagedRawPathObserved = rawFile.relativeTo(root).invariantSeparatorsPath
-                stagedOutPathObserved = maskedOutFile.relativeTo(root).invariantSeparatorsPath
-                pendingFilesDuringMask = File(root, DatasetCaptureStore.PENDING_DIR)
-                    .walkTopDown().count { it.isFile }
-                maskedOutFile.parentFile?.mkdirs()
-                maskedOutFile.writeBytes(maskedBytes)
-                true
-            },
-        )
-
-        val published = store.capture(
-            runId = "run_u04",
-            shot = shot(tag = "fish"),
-            saveCurrentFrame = { path ->
-                File(path).apply { parentFile?.mkdirs() }.writeBytes(rawBytes)
-                pendingFilesDuringSave = File(root, DatasetCaptureStore.PENDING_DIR)
-                    .walkTopDown().count { it.isFile }
-                true
-            },
-        )
-
-        assertNotNull(published)
-        assertTrue("Staged raw path must live under .staging/, got $stagedRawPathObserved", stagedRawPathObserved.startsWith(".staging/.raw_"))
-        assertTrue("Staged masked output must live under .staging/ before atomic move, got $stagedOutPathObserved", stagedOutPathObserved.startsWith(".staging/.masked_"))
-        assertEquals("pending/ must contain zero files while raw frame is being saved", 0, pendingFilesDuringSave)
-        assertEquals("pending/ must contain zero files while frame is being masked", 0, pendingFilesDuringMask)
-        assertArrayEquals("Published file must contain masked bytes", maskedBytes, published!!.readBytes())
-        assertTrue(
-            "Staging temp file must be moved away after publish",
-            File(root, DatasetCaptureStore.STAGING_DIR).listFiles().orEmpty().isEmpty(),
-        )
-    }
-
-    @Test
-    fun `mask failure removes staged file and never publishes to pending`() = runTest {
-        val store = DatasetCaptureStore(
-            rootDir = root,
-            clock = { 1_000L },
-            maskAndCompress = { _, _ -> false },
-        )
-
-        val published = store.capture("run_fail", shot(tag = "fish"), writeBytesFrame())
-        assertNull(published)
-        assertEquals(0, store.stats("run_fail").saved)
-        assertEquals(0, File(root, DatasetCaptureStore.PENDING_DIR).walkTopDown().count { it.isFile })
-        assertTrue(
-            "Failed mask must clean up staged temp file",
-            File(root, DatasetCaptureStore.STAGING_DIR).listFiles().orEmpty().isEmpty(),
-        )
+        assertEquals("Non-whitelisted event must have empty wire category", "", frame.category)
+        assertFalse("Legacy .staging dir must be swept away", legacyStaging.exists())
     }
 
     @Test
@@ -451,20 +422,20 @@ class DatasetCaptureStoreTest {
         val context = mockk<Context>()
         every { context.contentResolver } returns resolver
 
-        val result = DatasetExport.export(context, root, uri, io = Dispatchers.Unconfined)
+        val result = DatasetExport.export(context, root, uri, Dispatchers.Unconfined)
         assertNotNull(result)
         assertEquals(1, result!!.files)
+        assertEquals(1, result.runs)
 
-        val entries = mutableListOf<String>()
+        val names = mutableListOf<String>()
         ZipInputStream(ByteArrayInputStream(zipBytes.toByteArray())).use { zis ->
-            while (true) {
-                val entry = zis.nextEntry ?: break
-                entries += entry.name
+            var e = zis.nextEntry
+            while (e != null) {
+                names += e.name
+                e = zis.nextEntry
             }
         }
-        assertTrue(entries.any { it.endsWith(".jpg") })
-        assertTrue(entries.contains(DatasetCaptureStore.INDEX_FILE))
-        assertFalse("Export must never pack .exported marker", entries.any { it.endsWith(DatasetCaptureStore.EXPORTED_MARKER) })
-        assertFalse("Export must never pack hidden .tmp files", entries.any { it.contains(".inprogress") })
+        assertTrue(names.any { it.endsWith(".jpg") && !it.substringAfterLast('/').startsWith(".") })
+        assertTrue(names.none { it.contains(".inprogress") || it.contains(".exported") })
     }
 }
