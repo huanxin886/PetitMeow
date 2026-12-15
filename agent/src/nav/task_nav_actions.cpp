@@ -1229,12 +1229,13 @@ bool run_island_map_init(TaskContext& ctx) {
 
 bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) {
     using namespace nav;
-    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
-        petit::detail::emit_err(ctx, "岛屿地图初始化失败：TaskContext 缺少核心依赖");
+    if (!ctx.clock) {
+        petit::detail::emit_err(ctx, "岛屿地图初始化失败：TaskContext 缺少时钟依赖");
         return false;
     }
     const double t0 = ctx.clock->now_s();
     if (cfg.terrain_source == "b_only") {
+        if (ctx.should_stop()) return false;
         const std::filesystem::path pi_root = resolve_pi_root(ctx, cfg.pi_root);
         petit::detail::emit_info(ctx, "开始岛屿地图初始化/重建（档位=B 纯游戏缓存）：直接解析 NVDB + BTID 地形……");
         BppTerrainProbe bpp_probe = probe_bpp_terrain(
@@ -1274,6 +1275,10 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
         petit::detail::emit_ok(ctx, "岛屿地图初始化完成：key=" + opaque_tag +
                                         "，档位=B（纯游戏缓存 208x144），B=" + bpp_source_summary(bpp_probe));
         return true;
+    }
+    if (!ctx.frames || !ctx.touch || !ctx.mapper) {
+        petit::detail::emit_err(ctx, "岛屿地图初始化失败：TaskContext 缺少核心依赖");
+        return false;
     }
     std::string sweep_mode = normalize_sweep_mode(cfg.sweep_mode);
     petit::detail::emit_info(ctx, "开始岛屿地图初始化/重建（模式=" + sweep_mode + "）：打开移动端大地图……");
@@ -1633,12 +1638,156 @@ bool run_island_map_update(TaskContext& ctx) {
 
 bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& cfg) {
     using namespace nav;
-    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
-        petit::detail::emit_err(ctx, "岛屿地图更新失败：TaskContext 缺少核心依赖");
+    if (!ctx.clock) {
+        petit::detail::emit_err(ctx, "岛屿地图更新失败：TaskContext 缺少时钟依赖");
         return false;
     }
     const double t0 = ctx.clock->now_s();
     const std::filesystem::path pi_root = resolve_pi_root(ctx, cfg.pi_root);
+
+    // NAV-14：terrain_source="b_only" 走真实离线纯 B 地形增量更新与原子发布，零开图零触控，
+    // 并严守 NAV-03 视觉岛保护红线（绝不覆盖任何已有 A/A+B 视觉地图目录）。
+    if (cfg.terrain_source == "b_only") {
+        if (ctx.should_stop()) return false;
+        petit::detail::emit_info(ctx, "开始岛屿地图增量更新（档位=B 纯游戏缓存）：离线解析 NVDB + BTID 地形……");
+        BppTerrainProbe bpp_probe = probe_bpp_terrain(
+            ctx, pi_root, cfg.game_cache_root, cfg.game_cache_scene, cfg.game_cache_map_id,
+            cfg.game_cache_cell_px, /*enabled=*/true, /*ocr_uid=*/{}, cfg.package);
+        if (!bpp_probe.available) {
+            petit::detail::emit_err(ctx, "纯 B 档增量更新失败：未读到可用的 BPP 游戏缓存地形（" + bpp_probe.error + "）");
+            return false;
+        }
+        if (bpp_probe.only_unbaked_templates || bpp::is_unbaked_template_fusion(bpp_probe.fusion)) {
+            petit::detail::emit_err(ctx, "纯 B 档增量更新失败：仅检测到未烘焙矩形模板缓存，拒绝落盘为正式地形");
+            return false;
+        }
+
+        const std::string nav_name = bpp_probe.fusion.snapshot.navmesh_path.filename().string();
+        const std::string terrain_identity =
+            "bpp_b_only_v1|" + bpp_probe.fusion.snapshot.uid + "|" + nav_name + "|" +
+            std::to_string(bpp_probe.fusion.model.cols) + "x" +
+            std::to_string(bpp_probe.fusion.model.rows);
+        const std::string synth_hash = dhash64_to_hex(hash_target_key_fnv1a(terrain_identity));
+
+        std::string island_id;
+        std::filesystem::path island_dir;
+        std::string display_name = "island";
+
+        auto has_visual_artifacts = [](const std::filesystem::path& dir) -> bool {
+            std::error_code ec;
+            for (const char* name : {"pano_rect.png", "objects.json", "center_thumb.png"}) {
+                if (std::filesystem::exists(dir / name, ec) || ec) return true;
+            }
+            return false;
+        };
+
+        if (!cfg.island_id.empty()) {
+            auto dir_res = island_dir_path(pi_root, cfg.island_id);
+            if (!dir_res.ok()) {
+                petit::detail::emit_err(ctx, dir_res.error);
+                return false;
+            }
+            std::error_code ec;
+            if (!std::filesystem::exists(dir_res.value / "pano_meta.json", ec) || ec) {
+                petit::detail::emit_err(ctx, "未找到可更新的纯 B 岛屿缓存，请先执行 PetitIslandMapInit");
+                return false;
+            }
+            if (has_visual_artifacts(dir_res.value)) {
+                petit::detail::emit_err(
+                    ctx, "纯 B 增量更新拒绝覆盖已有视觉岛屿目录（含 pano_rect/objects），请改用 A+B 或 A 档");
+                return false;
+            }
+            auto existing = load_island_meta(dir_res.value / "pano_meta.json");
+            if (!existing.ok() || !existing.value.terrain_only) {
+                petit::detail::emit_err(
+                    ctx, "纯 B 增量更新拒绝覆盖非纯地形岛屿（terrain_only=false），请改用 A+B 或 A 档");
+                return false;
+            }
+            if (!existing.value.bpp_uid.empty() && !bpp_probe.fusion.snapshot.uid.empty() &&
+                existing.value.bpp_uid != bpp_probe.fusion.snapshot.uid) {
+                petit::detail::emit_err(ctx, "纯 B 增量更新拒绝跨账号 UID 覆盖既有地形缓存");
+                return false;
+            }
+            island_id = cfg.island_id;
+            island_dir = dir_res.value;
+            if (!existing.value.display_name.empty()) {
+                display_name = existing.value.display_name;
+            }
+        } else {
+            // 未指定 island_id 时优先复用同身份（UID + navmesh + 尺寸 或 center_dhash）的既有纯 B 目录，
+            // 严禁触碰任何含视觉产物的 A / A+B 岛屿目录。
+            for (const std::string& cand_id : list_cached_island_ids(pi_root)) {
+                auto cand_dir_res = island_dir_path(pi_root, cand_id);
+                if (!cand_dir_res.ok()) continue;
+                const std::filesystem::path& cand_dir = cand_dir_res.value;
+                if (has_visual_artifacts(cand_dir)) continue;
+                auto cand_meta = load_island_meta(cand_dir / "pano_meta.json");
+                if (!cand_meta.ok() || !cand_meta.value.terrain_only) continue;
+                const bool hash_match = (cand_meta.value.center_dhash == synth_hash);
+                const bool identity_match =
+                    !bpp_probe.fusion.snapshot.uid.empty() &&
+                    cand_meta.value.bpp_uid == bpp_probe.fusion.snapshot.uid &&
+                    cand_meta.value.bpp_navmesh == nav_name &&
+                    cand_meta.value.grid_w == bpp_probe.fusion.model.cols &&
+                    cand_meta.value.grid_h == bpp_probe.fusion.model.rows;
+                if (hash_match || identity_match) {
+                    island_id = cand_id;
+                    island_dir = cand_dir;
+                    if (!cand_meta.value.display_name.empty()) {
+                        display_name = cand_meta.value.display_name;
+                    }
+                    break;
+                }
+            }
+            if (island_id.empty()) {
+                island_id = make_island_id("island_terrain", synth_hash);
+                auto dir_res = island_dir_path(pi_root, island_id);
+                if (!dir_res.ok()) {
+                    petit::detail::emit_err(ctx, dir_res.error);
+                    return false;
+                }
+                island_dir = dir_res.value;
+            }
+        }
+
+        auto saved = bpp::save_terrain_only_island(
+            island_dir, bpp_probe.fusion, island_id, display_name, synth_hash, "map_update:terrain_source=b_only");
+        if (!saved.ok()) {
+            petit::detail::emit_err(ctx, "纯 B 档增量更新写盘失败：" + saved.error);
+            return false;
+        }
+
+        UserMapOverrides ov{};
+        if (auto ov_res = load_user_overrides(island_dir / "user_overrides.json"); ov_res.ok()) {
+            ov = std::move(ov_res.value);
+        }
+        MinimapStateSnapshot snap{};
+        snap.island_id = island_id;
+        snap.revision = ov.revision;
+        snap.targets_total = 0;
+        snap.targets_done = 0;
+        snap.pano_w = 0;
+        snap.pano_h = 0;
+        snap.pano_updated_at = current_epoch_sec();
+        snap.phase = "ready";
+        snap.status = "ready";
+        snap.updated_at_ms = current_epoch_ms();
+        (void)save_minimap_state(island_dir / "minimap_state.json", snap);
+
+        const std::string opaque_tag = make_opaque_island_tag(island_id);
+        const double elapsed = std::max(1e-3, ctx.clock->now_s() - t0);
+        emit_nav_metric(ctx, opaque_tag, ov.revision, 0, 0,
+                        static_cast<int>(ov.include_zones.size() + ov.exclude_zones.size()),
+                        0.0, 0, 1.0 / elapsed);
+        petit::detail::emit_ok(ctx, "岛屿地图增量更新完成：key=" + opaque_tag +
+                                        "，档位=B（纯游戏缓存离线更新），B=" + bpp_source_summary(bpp_probe));
+        return true;
+    }
+
+    if (!ctx.frames || !ctx.touch || !ctx.mapper) {
+        petit::detail::emit_err(ctx, "岛屿地图更新失败：TaskContext 缺少核心依赖");
+        return false;
+    }
     const std::string sweep_mode = normalize_sweep_mode(cfg.sweep_mode);
 
     if (!open_mobile_map(ctx)) {

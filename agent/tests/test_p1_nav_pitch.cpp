@@ -1,8 +1,10 @@
 #include "test_framework.hpp"
 
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -827,6 +829,211 @@ PETIT_TEST(Nav12TurnAccountingSlowWalkAndOriginReset) {
         EXPECT_NEAR(full_calib.v_sprint, 4.2, 0.65);
         EXPECT_NEAR(full_calib.v_slow_walk, 1.4, 0.35);
     }
+}
+
+PETIT_TEST(Nav14OfflineBOnlyMapUpdateProtectsVisualIslands) {
+    namespace nav = petit::nav;
+    namespace bpp = petit::nav::bpp;
+
+    struct FakeClock final : public petit::IClock {
+        double t = 50.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override {
+            if (s > 0.0) t += s;
+        }
+    };
+    struct ZeroTouch final : public petit::ITouchBackend {
+        int ops = 0;
+        bool touch_down(int, int, int, int) override { ++ops; return true; }
+        bool touch_move(int, int, int, int) override { ++ops; return true; }
+        bool touch_up(int) override { ++ops; return true; }
+        bool click(int, int, int, int) override { ++ops; return true; }
+        bool swipe(int, int, int, int, int, int, int) override { ++ops; return true; }
+    };
+    struct ZeroFrames final : public petit::IFrameSource {
+        int calls = 0;
+        petit::Result<petit::Image> capture() override {
+            ++calls;
+            return petit::Result<petit::Image>::failure("must not capture in offline b_only update");
+        }
+    };
+
+    auto put_le16 = [](std::vector<std::uint8_t>& out, std::uint16_t v) {
+        out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+        out.push_back(static_cast<std::uint8_t>((v >> 8) & 0xFFu));
+    };
+    auto put_le32 = [](std::vector<std::uint8_t>& out, std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) out.push_back(static_cast<std::uint8_t>((v >> (i * 8)) & 0xFFu));
+    };
+    auto put_f32 = [&](std::vector<std::uint8_t>& out, float v) {
+        std::uint32_t u = 0;
+        std::memcpy(&u, &v, sizeof(u));
+        put_le32(out, u);
+    };
+    auto make_btid = [&](int scene, int map_id, const std::vector<std::pair<std::int16_t, std::int16_t>>& cells) {
+        std::vector<std::uint8_t> out{'B', 'T', 'I', 'D'};
+        put_le32(out, 2);
+        put_le32(out, static_cast<std::uint32_t>(scene));
+        put_le32(out, static_cast<std::uint32_t>(map_id));
+        put_le32(out, 0);
+        put_le32(out, 1);
+        for (int i = 0; i < 20; ++i) out.push_back(0);
+        put_le32(out, static_cast<std::uint32_t>(cells.size()));
+        for (const auto& [gx, gz] : cells) {
+            put_le16(out, static_cast<std::uint16_t>(gx));
+            put_le16(out, static_cast<std::uint16_t>(gz));
+        }
+        return out;
+    };
+    auto make_nvdb = [&](int map_id, float y_height) {
+        const std::array<std::array<float, 3>, 4> verts = {{
+            {-6.0f, y_height, -6.0f},
+            {6.0f, y_height, -6.0f},
+            {6.0f, y_height, 6.0f},
+            {-6.0f, y_height, 6.0f},
+        }};
+        const std::array<std::array<std::uint16_t, 3>, 2> polys = {{{0, 1, 2}, {0, 2, 3}}};
+        std::vector<std::uint8_t> tile{'V', 'A', 'N', 'D'};
+        put_le32(tile, 16);
+        for (int i = 0; i < 12; ++i) tile.push_back(0);
+        put_le32(tile, static_cast<std::uint32_t>(polys.size()));
+        put_le32(tile, static_cast<std::uint32_t>(verts.size()));
+        for (int i = 28; i < 72; ++i) tile.push_back(0);
+        for (const auto& v : verts) {
+            put_f32(tile, v[0]);
+            put_f32(tile, v[1]);
+            put_f32(tile, v[2]);
+        }
+        for (const auto& p : polys) {
+            const std::size_t start = tile.size();
+            for (std::uint16_t idx : p) put_le16(tile, idx);
+            tile.resize(start + 24, 0);
+            put_le16(tile, 1);
+            tile.resize(start + 27, 0);
+            tile.push_back(0);
+            tile.push_back(static_cast<std::uint8_t>(p.size()));
+            tile.resize(start + 32, 0);
+        }
+        std::vector<std::uint8_t> surface_tiles;
+        put_le32(surface_tiles, 1);
+        put_le32(surface_tiles, static_cast<std::uint32_t>(tile.size()));
+        surface_tiles.insert(surface_tiles.end(), tile.begin(), tile.end());
+        for (int i = 0; i < 16; ++i) surface_tiles.push_back(0);
+        const std::string sname = "NavmeshSurface_0";
+        std::vector<std::uint8_t> surface;
+        put_le32(surface, static_cast<std::uint32_t>(4 + sname.size() + surface_tiles.size()));
+        put_le32(surface, static_cast<std::uint32_t>(sname.size()));
+        surface.insert(surface.end(), sname.begin(), sname.end());
+        surface.insert(surface.end(), surface_tiles.begin(), surface_tiles.end());
+        std::vector<std::uint8_t> out{'N', 'V', 'D', 'B'};
+        put_le32(out, static_cast<std::uint32_t>(map_id));
+        put_le32(out, 0x11223344u);
+        put_le32(out, 0x55667788u);
+        put_le32(out, 1);
+        out.insert(out.end(), surface.begin(), surface.end());
+        return out;
+    };
+    auto write_bytes = [](const fs::path& p, const std::vector<std::uint8_t>& b) {
+        fs::create_directories(p.parent_path());
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+    };
+
+    TempDir tmp("nav14_b_only");
+    const fs::path pi_root = tmp.path / "pi";
+    const fs::path game_root = tmp.path / "game_cache";
+    const fs::path nav_dir = game_root / "Navmesh" / "Uid_7001";
+    const fs::path btid_dir = game_root / "BlockTerrainInfo" / "Uid_7001";
+
+    std::vector<std::pair<std::int16_t, std::int16_t>> open_cells;
+    for (std::int16_t z = -4; z <= 4; ++z) {
+        for (std::int16_t x = -4; x <= 4; ++x) open_cells.push_back({x, z});
+    }
+    write_bytes(nav_dir / "navmesh_2_10000031_99.nav", make_nvdb(10000031, 1.0f));
+    for (const auto ly : bpp::kRequiredLayers) {
+        const auto cells = (ly == "OpenArea")
+                               ? open_cells
+                               : std::vector<std::pair<std::int16_t, std::int16_t>>{{10, 10}};
+        write_bytes(btid_dir / ("2_10000031_" + std::string(ly) + ".bin"), make_btid(2, 10000031, cells));
+    }
+
+    FakeClock clk;
+    ZeroTouch tb;
+    ZeroFrames frames;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    // 1. 先离线 Init 一份纯 B 岛屿，确认 0 触控 0 截帧并生成 generation.json + elevation.bin
+    nav::IslandMapInitConfig icfg = nav::IslandMapInitConfig::from_json(R"({"terrain_source":"b_only"})");
+    icfg.pi_root = pi_root;
+    icfg.game_cache_root = game_root;
+    icfg.package = "com.miHoYo.Planet";
+    EXPECT_TRUE(petit::run_island_map_init(ctx, icfg));
+    EXPECT_EQ(tb.ops, 0);
+    EXPECT_EQ(frames.calls, 0);
+
+    // 找到生成的纯 B 目录
+    const auto ids_after_init = nav::list_cached_island_ids(pi_root);
+    EXPECT_EQ(static_cast<int>(ids_after_init.size()), 1);
+    const std::string b_island_id = ids_after_init.front();
+    auto b_dir_res = nav::island_dir_path(pi_root, b_island_id);
+    EXPECT_TRUE(b_dir_res.ok());
+    const fs::path b_island_dir = b_dir_res.value;
+    nav::IslandGenerationManifest gen_before{};
+    EXPECT_TRUE(nav::verify_island_generation(b_island_dir, &gen_before).ok());
+    EXPECT_FALSE(gen_before.generation_id.empty());
+
+    // 2. 同时在 pi_root 缓存下放一个已有视觉岛（terrain_only=false + pano_rect.png）验证绝不被 b_only 更新覆盖
+    const std::string visual_id = "visual_island_guard";
+    auto v_dir_res = nav::island_dir_path(pi_root, visual_id);
+    EXPECT_TRUE(v_dir_res.ok());
+    const fs::path visual_dir = v_dir_res.value;
+    fs::create_directories(visual_dir);
+    nav::IslandMeta vmeta{};
+    vmeta.island_id = visual_id;
+    vmeta.display_name = "视觉岛";
+    vmeta.terrain_only = false;
+    vmeta.bpp_uid = "7001";
+    vmeta.bpp_navmesh = "navmesh_2_10000031_99.nav";
+    vmeta.grid_w = 208;
+    vmeta.grid_h = 144;
+    EXPECT_TRUE(nav::save_island_meta(visual_dir / "pano_meta.json", vmeta).ok());
+    write_bytes(visual_dir / "pano_rect.png", {0x89, 0x50, 0x4E, 0x47});
+
+    // 3. 修改源 BPP 缓存（抬高高程并新增一个 Beach 格），调用 run_island_map_update(terrain_source="b_only")
+    write_bytes(nav_dir / "navmesh_2_10000031_99.nav", make_nvdb(10000031, 4.2f));
+    write_bytes(btid_dir / "2_10000031_Beach.bin", make_btid(2, 10000031, {{10, 10}, {11, 10}, {12, 10}}));
+
+    nav::IslandMapUpdateConfig ucfg = nav::IslandMapUpdateConfig::from_json(R"({"terrain_source":"b_only"})");
+    ucfg.pi_root = pi_root;
+    ucfg.game_cache_root = game_root;
+    ucfg.package = "com.miHoYo.Planet";
+    EXPECT_TRUE(petit::run_island_map_update(ctx, ucfg));
+    // 严格验证：零开图、零触控、零截帧！
+    EXPECT_EQ(tb.ops, 0);
+    EXPECT_EQ(frames.calls, 0);
+
+    // 验证原子代次推进、elevation.bin 落盘且视觉岛完好无损
+    nav::IslandGenerationManifest gen_after{};
+    EXPECT_TRUE(nav::verify_island_generation(b_island_dir, &gen_after).ok());
+    EXPECT_FALSE(gen_after.generation_id.empty());
+    EXPECT_TRUE(gen_after.generation_id != gen_before.generation_id);
+    EXPECT_TRUE(fs::is_regular_file(b_island_dir / "elevation.bin"));
+    EXPECT_TRUE(fs::is_regular_file(visual_dir / "pano_rect.png"));
+
+    // 4. 显式指定视觉岛 island_id 执行 b_only 更新：必须硬拒绝，绝不覆盖视觉岛！
+    ucfg.island_id = visual_id;
+    EXPECT_FALSE(petit::run_island_map_update(ctx, ucfg));
+    EXPECT_EQ(tb.ops, 0);
+    EXPECT_EQ(frames.calls, 0);
+    auto vmeta_after = nav::load_island_meta(visual_dir / "pano_meta.json");
+    EXPECT_TRUE(vmeta_after.ok());
+    EXPECT_FALSE(vmeta_after.value.terrain_only);
 }
 
 int main() {
