@@ -24,6 +24,19 @@ if (NOT MSVC)
     add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
 endif()
 
+# Android Release 专属包体优化（-Os + ThinLTO + 隐藏内部符号可见性），严禁作用于宿主机 MinGW 单测构建。
+# 使用 -Os 替代默认 -O2/-O3 防止跨 TU 过度内联与循环展开反向撑大 .text。
+function(petit_apply_android_release_lto target_name)
+    if (ANDROID AND CMAKE_BUILD_TYPE STREQUAL "Release")
+        target_compile_options("${target_name}" PRIVATE
+            -Os
+            -flto=thin
+            -fvisibility=hidden
+            -fvisibility-inlines-hidden
+        )
+    endif()
+endfunction()
+
 option(PETIT_BUILD_AGENT_BIN "Build libpetit_agent.so executable linked against MaaAgentServer" ON)
 option(PETIT_BUILD_TESTS "Build offline host unit tests" ON)
 option(PETIT_DEBUG_PACKAGE "Compile debug-only diagnostic fishing/patrol telemetry (enabled only for debug APK packaging)" OFF)
@@ -46,6 +59,7 @@ else()
         target_compile_options(petit_json_lite PRIVATE -O2 -ffunction-sections -fdata-sections)
     endif()
 endif()
+petit_apply_android_release_lto(petit_json_lite)
 
 # 星球蓝图隔离静态库（坐标、只读 BPP 快照与 PetitPlanetBlueprintBuild 动作），Android 与宿主机共享零侵入生产导航路径。
 add_library(petit_blueprint_b0 STATIC
@@ -66,6 +80,7 @@ else()
         target_compile_options(petit_blueprint_b0 PRIVATE -O2 -ffunction-sections -fdata-sections)
     endif()
 endif()
+petit_apply_android_release_lto(petit_blueprint_b0)
 
 add_library(petit_core STATIC
     src/axe_probe.cpp
@@ -177,6 +192,7 @@ else()
         target_compile_options(petit_core PRIVATE -O2 -ffunction-sections -fdata-sections)
     endif()
 endif()
+petit_apply_android_release_lto(petit_core)
 
 # Android NDK 原生自带 libz 与 libdl；宿主机若检测到 zlib 则优先使用，否则启用内置 DEFLATE 解压。
 if (ANDROID)
@@ -221,7 +237,11 @@ if (PETIT_BUILD_AGENT_BIN)
     target_link_libraries(petit_agent PRIVATE petit_core "${MAA_AGENT_SERVER_LIB}")
     if (NOT MSVC)
         target_compile_options(petit_agent PRIVATE -Wall -Wextra -Wpedantic)
+        if (CMAKE_BUILD_TYPE STREQUAL "Release")
+            target_compile_options(petit_agent PRIVATE -O2 -ffunction-sections -fdata-sections)
+        endif()
     endif()
+    petit_apply_android_release_lto(petit_agent)
 
     if (ANDROID)
         target_link_libraries(petit_agent PRIVATE log)
@@ -232,8 +252,14 @@ if (PETIT_BUILD_AGENT_BIN)
             -Wl,--gc-sections
         )
         if (CMAKE_BUILD_TYPE STREQUAL "Release")
-            # 仅剥离 DWARF debug_info，保留 .dynsym/.symtab 以便 tombstone 可直接用 llvm-addr2line 符号化定位。
-            target_link_options(petit_agent PRIVATE -Wl,--strip-debug)
+            # 开启 -Os ThinLTO、安全 ICF 折叠与隐藏静态库符号导出；仅剥离 DWARF debug_info，保留 .dynsym/.symtab 供 llvm-addr2line 符号化定位。
+            target_link_options(petit_agent PRIVATE
+                -Os
+                -flto=thin
+                -Wl,--icf=safe
+                -Wl,--exclude-libs,ALL
+                -Wl,--strip-debug
+            )
         endif()
     endif()
 endif()
