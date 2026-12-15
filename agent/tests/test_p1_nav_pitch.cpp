@@ -12,6 +12,7 @@
 
 #include "petit/nav/bpp_map_rebuild.hpp"
 #include "petit/nav/island_cache.hpp"
+#include "petit/nav/map_player_locator.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/nav/nav_types.hpp"
 #include "petit/nav/pose_estimator.hpp"
@@ -1034,6 +1035,251 @@ PETIT_TEST(Nav14OfflineBOnlyMapUpdateProtectsVisualIslands) {
     auto vmeta_after = nav::load_island_meta(visual_dir / "pano_meta.json");
     EXPECT_TRUE(vmeta_after.ok());
     EXPECT_FALSE(vmeta_after.value.terrain_only);
+}
+
+PETIT_TEST(Nav15DeadlinePropagationZoomCheckAndWideFovFirstOrder) {
+    namespace nav = petit::nav;
+
+    struct FakeClock final : public petit::IClock {
+        double t = 200.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override {
+            if (s > 0.0) t += s;
+        }
+    };
+
+    auto make_map_canvas = [](int w, int h) {
+        petit::Image img(w, h, petit::PixelFormat::BGR24, 0);
+        for (int y = 0; y < h; ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = 0; x < w; ++x) {
+                const double fx = static_cast<double>(x);
+                const double fy = static_cast<double>(y);
+                const double wave = 196.0 + 18.0 * std::sin(fx * 0.041 + fy * 0.033) +
+                                    14.0 * std::cos(fx * 0.073 - fy * 0.059);
+                const int b = static_cast<int>(std::clamp(wave + 10.0, 168.0, 244.0));
+                const int g = static_cast<int>(std::clamp(wave + 12.0, 170.0, 246.0));
+                const int r = static_cast<int>(std::clamp(wave - 8.0, 160.0, 230.0));
+                row[x * 3 + 0] = static_cast<std::uint8_t>(b);
+                row[x * 3 + 1] = static_cast<std::uint8_t>(g);
+                row[x * 3 + 2] = static_cast<std::uint8_t>(r);
+            }
+        }
+        return img;
+    };
+
+    auto draw_centered_arrow = [](petit::Image& img, double cx, double cy) {
+        constexpr double kTip = 18.0;
+        constexpr double kBack = 9.0;
+        constexpr double kHalfBase = 9.0;
+        const nav::Vec2d v0{cx, cy - kTip};
+        const nav::Vec2d v1{cx + kHalfBase, cy + kBack};
+        const nav::Vec2d v2{cx - kHalfBase, cy + kBack};
+        auto cross = [](nav::Vec2d a, nav::Vec2d c, nav::Vec2d p) {
+            return (c.x - a.x) * (p.y - a.y) - (c.y - a.y) * (p.x - a.x);
+        };
+        for (int y = static_cast<int>(cy - 22); y <= static_cast<int>(cy + 16); ++y) {
+            for (int x = static_cast<int>(cx - 14); x <= static_cast<int>(cx + 14); ++x) {
+                if (x < 0 || y < 0 || x >= img.width() || y >= img.height()) continue;
+                const nav::Vec2d p{static_cast<double>(x), static_cast<double>(y)};
+                const double c1 = cross(v0, v1, p);
+                const double c2 = cross(v1, v2, p);
+                const double c3 = cross(v2, v0, p);
+                if (!((c1 < 0.0 || c2 < 0.0 || c3 < 0.0) && (c1 > 0.0 || c2 > 0.0 || c3 > 0.0))) {
+                    img.set_bgr(x, y, 15, 128, 255);
+                }
+            }
+        }
+    };
+
+    const petit::Image base_map = make_map_canvas(1280, 720);
+    petit::Image map_with_arrow = base_map.clone();
+    draw_centered_arrow(map_with_arrow, 640.0, 320.0);
+
+    // 1. 严守 PR #54 红线 1：先宽视野定位再发 '+' 最大放大点击！
+    {
+        struct OrderTouch final : public petit::ITouchBackend {
+            std::vector<std::string>* events = nullptr;
+            int zoom_in_clicks = 0;
+            bool fail_zoom_click = false;
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                if (std::abs(x - 54) <= 25 && std::abs(y - 205) <= 25) {
+                    if (events) events->push_back("zoom_in");
+                    if (fail_zoom_click) return false;
+                    ++zoom_in_clicks;
+                }
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        };
+        struct OrderFrames final : public petit::IFrameSource {
+            const petit::Image* frame = nullptr;
+            std::vector<std::string>* events = nullptr;
+            petit::Result<petit::Image> capture() override {
+                if (events) events->push_back("capture");
+                return petit::Result<petit::Image>::success(frame->clone());
+            }
+        };
+
+        FakeClock clk;
+        petit::CoordMapper mapper(1280, 720);
+        std::vector<std::string> events;
+        OrderTouch tb;
+        tb.events = &events;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        OrderFrames frames;
+        frames.frame = &map_with_arrow;
+        frames.events = &events;
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        const auto sum = nav::locate_player_on_map_closed_loop(
+            ctx, "", 6, /*ensure_map_open=*/false, /*close_on_finish=*/false,
+            /*enable_ocr=*/false, 0.10, /*zoom_max_after_found=*/true, "", clk.now_s() + 14.0);
+        EXPECT_TRUE(sum.succeeded);
+        EXPECT_EQ(tb.zoom_in_clicks, 8);
+        // 严格次序校验：首帧宽视野 capture 必须先于第 1 次 '+' 放大点击，放大后还需二次复核 capture！
+        EXPECT_FALSE(events.empty());
+        EXPECT_EQ(events.front(), std::string("capture"));
+        EXPECT_EQ(events.back(), std::string("capture"));
+
+        // 2. ensure_max_map_zoom 失败（触控返回 false）时绝不假报最大倍率定位成功！
+        events.clear();
+        tb.zoom_in_clicks = 0;
+        tb.fail_zoom_click = true;
+        const auto fail_sum = nav::locate_player_on_map_closed_loop(
+            ctx, "", 6, false, false, false, 0.10, true, "", clk.now_s() + 14.0);
+        EXPECT_FALSE(fail_sum.succeeded);
+        EXPECT_EQ(fail_sum.message, std::string("zoom_max_failed"));
+
+        // 2b. 直接校验 locate_player_on_map_closed_loop 的单调 deadline_s 提前超时退出
+        struct SlowBlankFrames final : public petit::IFrameSource {
+            FakeClock* clk = nullptr;
+            const petit::Image* blank = nullptr;
+            petit::Result<petit::Image> capture() override {
+                clk->sleep_s(1.2);
+                return petit::Result<petit::Image>::success(blank->clone());
+            }
+        };
+        SlowBlankFrames slow_frames;
+        slow_frames.clk = &clk;
+        slow_frames.blank = &base_map;
+        petit::TaskContext ctx_to = ctx;
+        ctx_to.frames = &slow_frames;
+        tb.fail_zoom_click = false;
+        const auto to_sum = nav::locate_player_on_map_closed_loop(
+            ctx_to, "", 14, false, false, false, 0.24, true, "", clk.now_s() + 5.0);
+        EXPECT_FALSE(to_sum.succeeded);
+        EXPECT_EQ(to_sum.message, std::string("timeout"));
+        EXPECT_TRUE(to_sum.elapsed_seconds < 7.0);
+    }
+
+    // 3. reprobe_player_on_map 统一 14s 单调 deadline 包住前置闭环搜索与缩放，超时不进兜底螺旋并洁净关图！
+    {
+        struct TimedTouch final : public petit::ITouchBackend {
+            bool map_open = false;
+            int map_close_clicks = 0;
+            int zoom_in_clicks = 0;
+            int drag_ops = 0;
+            bool touch_down(int, int, int, int) override { ++drag_ops; return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                if (std::abs(x - 62) <= 35 && std::abs(y - 34) <= 35) {
+                    map_open = true;
+                } else if (std::abs(x - 1212) <= 35 && std::abs(y - 54) <= 35) {
+                    map_open = false;
+                    ++map_close_clicks;
+                } else if (std::abs(x - 80) <= 35 && std::abs(y - 69) <= 35) {
+                    map_open = false;
+                } else if (std::abs(x - 54) <= 25 && std::abs(y - 205) <= 25) {
+                    ++zoom_in_clicks;
+                }
+                return true;
+            }
+            bool swipe(int, int, int, int, int, int, int) override { ++drag_ops; return true; }
+        };
+        struct SlowNoArrowFrames final : public petit::IFrameSource {
+            FakeClock* clk = nullptr;
+            const petit::Image* blank_map = nullptr;
+            const bool* map_open = nullptr;
+            int map_captures = 0;
+            petit::Result<petit::Image> capture() override {
+                if (*map_open) {
+                    ++map_captures;
+                    // 模拟慢速截帧/OCR：每帧推进 1.5s，若未透传 14s deadline 会跑满 14 步闭环 (~50s+) 并进入兜底缩放与螺旋扫图。
+                    if (map_captures >= 2) clk->sleep_s(1.5);
+                    return petit::Result<petit::Image>::success(blank_map->clone());
+                }
+                petit::Image world(1280, 720, petit::PixelFormat::BGR24, 0);
+                world.fill_bgr(90, 140, 110);
+                return petit::Result<petit::Image>::success(std::move(world));
+            }
+        };
+        struct MapAppOcr final : public petit::IOcrProvider {
+            const bool* map_open = nullptr;
+            petit::Rect phone_roi{};
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                if (*map_open && roi == phone_roi) {
+                    return {{"地图", {300, 395, 60, 28}, 0.98}};
+                }
+                return {};
+            }
+        };
+
+        FakeClock clk;
+        petit::CoordMapper mapper(1280, 720);
+        TimedTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        SlowNoArrowFrames frames;
+        frames.clk = &clk;
+        frames.blank_map = &base_map;
+        frames.map_open = &tb.map_open;
+        MapAppOcr ocr;
+        ocr.map_open = &tb.map_open;
+        ocr.phone_roi = mapper.roi("phone_apps");
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        nav::IslandMeta meta{};
+        meta.island_id = "nav15_timeout";
+        meta.tile_size_px = 32.0;
+        meta.grid_w = 40;
+        meta.grid_h = 22;
+        meta.pano_w = 1280;
+        meta.pano_h = 720;
+        meta.flat_max_zoom = true;
+        meta.use_spherical_unwarp = false;
+
+        nav::CalibrationData calib{};
+        nav::Pose2D pred{20.0, 11.0, 0.0};
+        bool map_opened = false;
+        const double t_start = clk.now_s();
+        const auto hit = nav::reprobe_player_on_map(
+            ctx, meta, pred, calib, true, 0.0, &map_opened, base_map.view());
+        const double elapsed_s = clk.now_s() - t_start;
+
+        EXPECT_TRUE(map_opened);
+        EXPECT_FALSE(hit.has_value());
+        // 必须在单调 14s 预算内及时退出（含开图 ~4s + 14s 预算 + 关图 ~3.5s <= 25s，绝不跑满 55s+ 且零兜底放大点击！）。
+        EXPECT_TRUE(elapsed_s < 25.0);
+        EXPECT_TRUE(frames.map_captures <= 16);
+        EXPECT_EQ(tb.zoom_in_clicks, 0);
+        EXPECT_FALSE(tb.map_open);
+        EXPECT_TRUE(tb.map_close_clicks >= 1);
+    }
 }
 
 int main() {

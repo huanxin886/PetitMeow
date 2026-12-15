@@ -87,7 +87,7 @@ bool close_mobile_map(TaskContext& ctx, double settle_s = 0.45);
 bool ensure_min_map_zoom(TaskContext& ctx,
                          bool assume_min_zoom = false,
                          double manual_zoom_grace_s = 8.0);
-bool ensure_max_map_zoom(TaskContext& ctx);
+bool ensure_max_map_zoom(TaskContext& ctx, double deadline_s = 0.0);
 bool set_mobile_region_load_grid(TaskContext& ctx, bool enable);
 
 // 读取大地图标题栏 OCR（隐私红线：调用方严禁将原始名称写入日志、METRIC 或 minimap_state.json）。

@@ -478,20 +478,41 @@ bool ensure_min_map_zoom(TaskContext& ctx,
     return !ctx.should_stop();
 }
 
-bool ensure_max_map_zoom(TaskContext& ctx) {
-    if (!ctx.touch || !ctx.clock || !ctx.mapper) return false;
+bool ensure_max_map_zoom(TaskContext& ctx, double deadline_s) {
+    if (!ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) return false;
+    auto expired = [&]() -> bool {
+        return ctx.should_stop() || (deadline_s > 0.0 && ctx.clock->now_s() >= deadline_s);
+    };
+    auto sleep_bounded = [&](double sec) -> bool {
+        if (sec <= 0.0) return !expired();
+        const double target = ctx.clock->now_s() + sec;
+        const double dl = (deadline_s > 0.0) ? std::min(target, deadline_s) : target;
+        while (!expired()) {
+            const double rem = dl - ctx.clock->now_s();
+            if (rem <= 1e-4) break;
+            ctx.clock->sleep_s(std::min(0.10, rem));
+        }
+        return !expired();
+    };
+    if (expired()) return false;
+
     const Point zoom_in_pt = petit::detail::map_pt_720(*ctx.mapper, kMobileMapZoomInX, kMobileMapZoomInY);
     // 对齐 BPP EnsureMapAndGridOpenAsync：连点 8 次 '+' (间隔 180ms + 末尾 250ms 稳定)，确保从最低缩放档也能 100% 推满最大倍率。
     constexpr int kZoomInClicks = 8;
     constexpr double kZoomInGapS = 0.18;
-    for (int i = 0; i < kZoomInClicks && !ctx.should_stop(); ++i) {
-        (void)ctx.touch->click(zoom_in_pt.x, zoom_in_pt.y);
-        sleep_interruptible(ctx, kZoomInGapS);
+    for (int i = 0; i < kZoomInClicks; ++i) {
+        if (expired()) return false;
+        if (!ctx.touch->click(zoom_in_pt.x, zoom_in_pt.y)) {
+            return false;
+        }
+        if (!sleep_bounded(kZoomInGapS)) {
+            return false;
+        }
     }
-    if (!ctx.should_stop()) {
-        sleep_interruptible(ctx, 0.25);
+    if (!sleep_bounded(0.25)) {
+        return false;
     }
-    return !ctx.should_stop();
+    return !expired();
 }
 
 bool set_mobile_region_load_grid(TaskContext& ctx, bool enable) {
@@ -1391,6 +1412,13 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
     if (out_map_opened != nullptr) *out_map_opened = true;
     MapOverlayGuard close_guard(ctx);
 
+    // NAV-15 统一单调硬超时护栏（14s）：包住前置宽视野闭环搜索、最大放大与兜底螺旋搜索全程，
+    // 同时严守 PR #54 先宽视野定位再最大放大次序！
+    const double reprobe_deadline = ctx.clock ? (ctx.clock->now_s() + 14.0) : 1e18;
+    auto timed_out = [&]() -> bool {
+        return ctx.should_stop() || (ctx.clock != nullptr && ctx.clock->now_s() >= reprobe_deadline);
+    };
+
     const Vec2d pred_pano_px = meta.tile_to_px(predicted_pose.x, predicted_pose.y);
     if (meta.flat_max_zoom) {
         // PR #54 (commit 43f43a5)：先在默认宽视野下找到并居中角色，再连点 8 次 '+' 放大至最大平面倍率做二次微调与配准，
@@ -1398,7 +1426,7 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
         const auto closed = locate_player_on_map_closed_loop(
             ctx, calib.self_player_name, 14, /*ensure_map_open=*/false, /*close_on_finish=*/false,
             /*enable_ocr=*/!calib.self_player_name.empty(), 0.24, /*zoom_max_after_found=*/true,
-            meta.display_name);
+            meta.display_name, reprobe_deadline);
         if (closed.succeeded && closed.detection.has_value() && !closed.frame.empty()) {
             const auto& det = *closed.detection;
             PlayerArrowHit ph{};
@@ -1420,19 +1448,16 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
                 return proj;
             }
         }
-        if (!ensure_max_map_zoom(ctx)) return std::nullopt;
+        if (timed_out()) return std::nullopt;
+        if (!ensure_max_map_zoom(ctx, reprobe_deadline) || timed_out()) return std::nullopt;
     } else {
-        if (!ensure_min_map_zoom(ctx, assume_min_zoom, grace_s)) return std::nullopt;
+        if (timed_out()) return std::nullopt;
+        if (!ensure_min_map_zoom(ctx, assume_min_zoom, grace_s) || timed_out()) return std::nullopt;
     }
     const auto name_cb = make_name_ocr_cb(ctx);
     const auto full_cb = make_full_ocr_cb(ctx);
     const int fw = ctx.mapper->frame_width();
     const int fh = ctx.mapper->frame_height();
-    // 硬超时护栏（14s）：防止最大放大平面图下螺旋扫图+全屏OCR耗尽 150s 拖垮导航。
-    const double reprobe_deadline = ctx.clock ? (ctx.clock->now_s() + 14.0) : 1e18;
-    auto timed_out = [&]() -> bool {
-        return ctx.should_stop() || (ctx.clock != nullptr && ctx.clock->now_s() >= reprobe_deadline);
-    };
 
     auto drag_map_controlled = [&](int x0, int y0, int x1, int y1, int dur_ms) {
         if (!ctx.touch || !ctx.clock || ctx.should_stop()) return;
