@@ -102,8 +102,10 @@ public:
     int up_calls = 0;
     int click_calls = 0;
     std::vector<petit::Point> clicks;
+    std::vector<petit::Point> attempted_clicks;
     std::vector<petit::Point> downs;
     std::vector<HoldEvent> holds;
+    std::function<bool(int, int)> click_filter;
     std::function<void(int, int)> on_click;
     std::function<void(int, int, int)> on_down;
     std::function<void(int)> on_up;
@@ -135,7 +137,8 @@ public:
 
     bool click(int x, int y, int, int) override {
         ++click_calls;
-        if (!allow_click) return false;
+        attempted_clicks.push_back({x, y});
+        if (!allow_click || (click_filter && !click_filter(x, y))) return false;
         clicks.push_back({x, y});
         if (on_click) on_click(x, y);
         return true;
@@ -1551,26 +1554,51 @@ PETIT_TEST(Astra0220FootprintsAndEncyclopediaEdgeGuards) {
     // 6. run_claim_encyclopedia 分类页分组礼盒二次弹窗：
     //    (6a) 二次弹窗点击失败或按钮原地不变时绝不计入 claimed_count；
     //    (6b) 点击成功且次帧二次按钮消失时准确计入 claimed_count=1。
-    petit::ResourceResolver rr(PETIT_REPO_RESOURCE_DIR, "");
-    if (auto gp = rr.resolve_image("claim/gift_badge.png"); gp.has_value()) {
+    {
+        petit::ResourceResolver rr(PETIT_REPO_RESOURCE_DIR, "");
+        const auto gp = rr.resolve_image("ui/gift_badge.png");
+        EXPECT_TRUE(gp.has_value());
         auto gtpl = petit::load_png_file(*gp);
         EXPECT_TRUE(gtpl.ok());
         const petit::Image big_gift = petit::resize(
             gtpl.value.view(), gtpl.value.width() * 2, gtpl.value.height() * 2, petit::InterpMode::Bilinear);
+
+        petit::VisionBundle vb_check;
+        vb_check.claim.set_gift_badge(gtpl.value);
+        petit::Image check_frame = make_solid_frame(42, 46, 54);
+        blit_patch(check_frame, big_gift, 1140, 220);
+        const auto pre_small = vb_check.claim.find_gift_badges(
+            check_frame.view(), petit::detail::map_720(mapper, 60, 82, 1165, 526), 1.0);
+        const auto pre_group = vb_check.claim.find_encyclopedia_group_gifts(
+            check_frame.view(), petit::detail::map_720(mapper, 1100, 82, 130, 540), 1.0);
+        EXPECT_TRUE(pre_small.empty());
+        EXPECT_FALSE(pre_group.empty());
+        const petit::Point expected_group_center = pre_group.front().center;
 
         for (const int mode : {0, 1, 2}) {
             // mode=0: 二次弹窗点击失败；mode=1: 点击成功但按钮原地不变；mode=2: 点击成功且次帧按钮消失（正例）
             HookClock clock;
             HookTouch touch_be(&clock);
             bool group_clicked = false;
+            bool group_clicked_exact = false;
+            int popup_click_attempts = 0;
             bool popup_claimed = false;
             bool exited = false;
+            touch_be.click_filter = [&](int x, int y) {
+                if (group_clicked && x >= 500 && x <= 740 && y >= 340 && y <= 460) {
+                    ++popup_click_attempts;
+                    if (mode == 0) {
+                        return false;
+                    }
+                }
+                return true;
+            };
             touch_be.on_click = [&](int x, int y) {
                 if (!group_clicked && x >= 1100 && x <= 1230 && y >= 180 && y <= 320) {
                     group_clicked = true;
-                    if (mode == 0) {
-                        touch_be.allow_click = false;
-                    }
+                    group_clicked_exact =
+                        (std::abs(x - expected_group_center.x) <= 2 &&
+                         std::abs(y - expected_group_center.y) <= 2);
                 } else if (group_clicked && x >= 500 && x <= 740 && y >= 340 && y <= 460) {
                     if (mode == 2) {
                         popup_claimed = true;
@@ -1614,8 +1642,12 @@ PETIT_TEST(Astra0220FootprintsAndEncyclopediaEdgeGuards) {
             const auto res = petit::run_claim_encyclopedia(ctx, petit::ClaimEncyclopediaConfig{6});
             EXPECT_TRUE(res.ok);
             EXPECT_TRUE(group_clicked);
+            EXPECT_TRUE(group_clicked_exact);
+            EXPECT_TRUE(popup_click_attempts >= 1);
+            EXPECT_TRUE(exited);
             if (mode == 2) {
                 EXPECT_EQ(res.claimed_count, 1);
+                EXPECT_FALSE(res.claim_unverified);
             } else {
                 EXPECT_EQ(res.claimed_count, 0);
                 EXPECT_TRUE(res.claim_unverified);
