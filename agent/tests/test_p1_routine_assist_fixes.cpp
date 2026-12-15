@@ -2103,6 +2103,180 @@ PETIT_TEST(LiveDiagEncyclopediaWaitsDeskAfterSubpageAndTransition) {
     }
 }
 
+// ============================================================================
+// RMX3888 实机诊断 #971-3a：兑换码深色主题/第三方软键盘遮挡收起兜底
+// 1) 深色输入条（非纯白条）右侧「完成」收起并正常提交；
+// 2) 第三方无确定字软键盘遮挡 submit_roi -> 点击弹窗上方安全空白 (640,115) 收起并提交；
+// 3) 若空白点击后仍被遮挡 -> 超时安全跳过入 retryable_codes，绝不盲点 submit_fb 或退出设置。
+// ============================================================================
+PETIT_TEST(LiveDiagRedeemDarkKeyboardAndSafeBlankFallback) {
+    petit::CoordMapper mapper(1280, 720);
+
+    // 1. 深色主题中部暗灰输入条 + 右侧「完成」按钮（非纯白条，原实现必漏检）。
+    {
+        bool dark_kb_open = false;
+        bool submitted = false;
+        int dark_done_clicks = 0;
+
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        touch_be.on_click = [&](int x, int y) {
+            if (x >= 440 && x <= 730 && y >= 285 && y <= 340) {
+                dark_kb_open = true;
+            } else if (dark_kb_open && x >= 1100 && y >= 310 && y <= 410) {
+                dark_kb_open = false;
+                ++dark_done_clicks;
+            } else if (!dark_kb_open && x >= 550 && x <= 730 && y >= 420 && y <= 490) {
+                submitted = true;
+            }
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        RecordingTextInput input;
+        ScriptResultFrames frames([&](int) {
+            petit::Image img = make_solid_frame(145, 150, 160);
+            if (dark_kb_open) {
+                // 中部深色主题输入条（RGB≈42,44,48）+ 下方深色软键盘区域
+                img.fill_rect_bgr({0, 324, 1280, 64}, 48, 44, 42);
+            }
+            if (submitted) {
+                img.fill_rect_bgr({543, 239, 194, 38}, 72, 100, 201);
+            }
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y == 140 && roi.h == 105) return {{"请输入兑换码", {576, 162, 128, 23}, 0.99}};
+            if (dark_kb_open && roi.x >= 1060 && roi.y <= 360 && roi.bottom() >= 350) {
+                return {{"完成", {1155, 342, 66, 28}, 0.99}};
+            }
+            if (!dark_kb_open && roi.y == 405 && roi.h == 95) {
+                return {{"兑换", {615, 440, 50, 24}, 0.99}};
+            }
+            if (submitted && roi.y == 225 && roi.h == 68) {
+                return {{"无效的兑换码", {568, 247, 144, 21}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.text_input = &input;
+
+        petit::RedeemCodesConfig cfg{};
+        cfg.use_builtin = false;
+        cfg.custom_codes = "DARKKB001";
+        const auto res = petit::run_redeem_codes(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(dark_done_clicks, 1);
+        EXPECT_TRUE(submitted);
+        EXPECT_EQ(res.already_or_invalid, 1);
+    }
+
+    // 2. 第三方软键盘无右侧「确定/完成」文字且遮挡 submit_roi -> 点击弹窗上方安全空白 (640, 115) 收起后成功提交。
+    {
+        bool third_party_kb_open = false;
+        bool submitted = false;
+        int safe_blank_clicks = 0;
+
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        touch_be.on_click = [&](int x, int y) {
+            if (x >= 440 && x <= 730 && y >= 285 && y <= 340) {
+                third_party_kb_open = true;
+            } else if (third_party_kb_open && x >= 580 && x <= 700 && y >= 90 && y <= 138) {
+                third_party_kb_open = false;
+                ++safe_blank_clicks;
+            } else if (!third_party_kb_open && x >= 550 && x <= 730 && y >= 420 && y <= 490) {
+                submitted = true;
+            }
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        RecordingTextInput input;
+        ScriptResultFrames frames([&](int) {
+            petit::Image img = make_solid_frame(145, 150, 160);
+            if (submitted) {
+                img.fill_rect_bgr({543, 239, 194, 38}, 72, 100, 201);
+            }
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y == 140 && roi.h == 105) return {{"请输入兑换码", {576, 162, 128, 23}, 0.99}};
+            if (!third_party_kb_open && roi.y == 405 && roi.h == 95) {
+                return {{"兑换", {615, 440, 50, 24}, 0.99}};
+            }
+            if (submitted && roi.y == 225 && roi.h == 68) {
+                return {{"该兑换码已被使用", {568, 247, 144, 21}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.text_input = &input;
+
+        petit::RedeemCodesConfig cfg{};
+        cfg.use_builtin = false;
+        cfg.custom_codes = "THIRDPARTYKB02";
+        const auto res = petit::run_redeem_codes(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(safe_blank_clicks, 1);
+        EXPECT_TRUE(submitted);
+        EXPECT_EQ(res.already_or_invalid, 1);
+        // 严禁误点左上返回或右上关闭 X
+        for (const auto& pt : touch_be.clicks) {
+            EXPECT_FALSE(pt.x <= 120 && pt.y <= 100);
+            EXPECT_FALSE(pt.x >= 1150 && pt.y <= 100);
+        }
+    }
+
+    // 3. 反例：即使点过 1 次安全空白仍被遮挡无法看到 submit_roi -> 只试 1 次空白，绝不盲点 submit_fb，安全归入 retryable。
+    {
+        int safe_blank_clicks = 0;
+        int submit_clicks = 0;
+
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        touch_be.on_click = [&](int x, int y) {
+            if (x >= 580 && x <= 700 && y >= 90 && y <= 138) ++safe_blank_clicks;
+            if (x >= 550 && x <= 730 && y >= 420 && y <= 490) ++submit_clicks;
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        RecordingTextInput input;
+        ScriptResultFrames frames([](int) {
+            return petit::Result<petit::Image>::success(make_solid_frame(145, 150, 160));
+        });
+        LambdaOcr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y == 140 && roi.h == 105) return {{"请输入兑换码", {576, 162, 128, 23}, 0.99}};
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.text_input = &input;
+
+        petit::RedeemCodesConfig cfg{};
+        cfg.use_builtin = false;
+        cfg.custom_codes = "STILLBLOCKED03";
+        const auto res = petit::run_redeem_codes(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(safe_blank_clicks, 1);
+        EXPECT_EQ(submit_clicks, 0);
+        EXPECT_EQ(res.retryable_errors, 1);
+        EXPECT_EQ(res.retryable_codes.size(), std::size_t{1});
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;
