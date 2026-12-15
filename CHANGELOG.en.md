@@ -8,6 +8,22 @@
 
 ## [Unreleased]
 
+## [0.3.7-beta.3] - 2026-12-15
+
+> Builds on `v0.3.7-beta.2` with a **51.9% APK size reduction** (standard offline `arm64-v8a` shrunk from `121.44 MiB` to `58.38 MiB`), a new ultra-compact **`arm64-nomodel` APK (`30.94 MiB`)** and optional `FP32` addon pack, complete cloud-phone API 29 touch fallback and virtual-display 15 FPS exit/wake fixes with 20+ new diagnostic telemetry fields, all four P1 stability hardening tracks, 11-round real-device daily-routine hotfixes, actionable world-probe failure guidance, and automatic obsolete-config pruning.
+
+### ✨ Features & Release Packaging
+
+- **51.9% APK Shrink, `arm64-nomodel` & Optional FP32 Pack**: Enabled Release resource/locale/DEX shrinking, dropped 6 unreferenced native libraries, compressed app icon to 8-bit indexed PNG, converted PaddleOCR `det`/`rec` weights to lossless `FP16-B` (11/11 exact text match), shipped INT8 primary vision models in standard APKs, and enabled Android Release ThinLTO (`arm64-v8a` `libpetit_agent.so` down to `5.23 MB` with 16KB page alignment); CI now publishes `PetitMeow-<ver>-arm64-nomodel.apk` and optional `PetitMeow-models-fp32-v<ver>.zip` with order-independent updater isolation so standard users are never downgraded to nomodel builds.
+- **Cloud-Phone Touch Fallback, Preserve-Root Mode & 15 FPS Telemetry**: Added argv-only `ShellTouchFallback` strictly gated to `displayId > 0` (aborting cleanly under `StaleFrameGuard` blocks) to resolve total touch failure on API 29 cloud phones; added opt-in "Preserve Root" compatibility mode (default off, allowing only UID `0`/`2000`); fixed missing background wake on run start, added 3s detach debounce, 120s own-group grace, and opt-in virtual-display focus boost (guaranteeing immediate Display `#0` focus restoration on reject/detach); added 20+ honest `display.json` telemetry fields (`null` when unobserved), double-redacted `app_tail.log`, and strict `executionId`-scoped `report.json` bundling.
+- **Actionable World-Probe Guidance & Auto-Pruning Configs**: Replaced cryptic `PetitStartGame` failure logs during implicit readiness probes with clear guidance ("switch to game world or enable Start Game") and forwarded `primaryErrorCode` into `ExecutionResult.Failed` (fixing `primaryFailure: null` in `progress.json`); removed obsolete business-layer config aliases in favor of automatic load-time pruning.
+
+### 🚀 Stability, Navigation & Daily-Routine Fixes
+
+- **Fishing & Coastal Patrol Hardening (P1-4)**: Added `#536` 2-overshoot downgrade, `#603` isolated `CastCalibrationStore` & `RouteRecast` (keeping `v034_classic` default across all 5 fishing tasks), `#382` `52px` pier clearance, `#468` `1.5s` backoff recovery, and 12 coastal/touch state-machine fixes.
+- **Mapping Navigation & Pitch Control (P1-6)**: Preserved `elevation.bin` jump costs, atomic cache generation publish/reload protection, offline `b_only` island safety, pure C++20 `#414` optical-flow pitch stabilization, and `#385` post-home movement steps.
+- **Android Shell, Real-Device Daily-Routine Hotfixes & Build Speedups (P1-7A/B)**: Added `InputLeaseManager` multi-touch isolation (0 AIDL changes), session-epoch stale-frame guard, and 20 shell/routine fixes; landed 11-round live daily-routine hotfixes (phone sub-app return to world, 2.5s encyclopedia desk wait, dark keyboard redeem fallback, broadcast-aware auto-dialogue with dual-channel payment forbid guard); added shared `ccache`, parallel Gradle test forks, 16-shard CTest, and `preBuild` asset decoupling.
+
 ## [0.3.7-beta.2] - 2026-12-15
 
 > Builds on `v0.3.7-beta.1` with active 5x AutoCook, 5x Assist Crafting, 4-tab custom multi-item Shop Bulk Buy, cross-`06:00` session splitting & compliant profit estimation, 12-channel protocol-native formatted notifications, `0.8s` dynamic-polling Loomi Footprints with nested fishing schedules, full root-cause fixes for inland white-line fishing and 15 FPS virtual-display manual control, real-device 3/3 verified friend-visit dock-exit recovery (removing the in-menu unstuck button from coastal tasks), and 100 lossless mobile-native templates. The PI V2 resource pack now provides **32 tasks · 6 groups · 8 presets · 240 options · 50 pairs (100 lossless 720P/1080P) visual templates**.
