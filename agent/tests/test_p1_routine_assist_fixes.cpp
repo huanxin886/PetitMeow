@@ -2477,6 +2477,39 @@ PETIT_TEST(LiveDiagAutoDialogueBroadcastAndTransientQuoteGuard) {
         EXPECT_EQ(res.reason, petit::DialogueStopReason::Completed);
         EXPECT_EQ(res.taps, 3);
     }
+
+    // 5. 反例：静态底部暗色框持续命中 has_dark_broadcast_box（无播报词、无禁词）->
+    //    在默认 clear_confirm_frames=2 下必须严格熔断于 3 次点击并 Completed 退出，绝不重置计数器打满 max_steps。
+    {
+        petit::DialogueDetector dd;
+        dd.set_quote_template(quote_tpl, "synth_quote.png");
+
+        petit::Image dark_frame = make_solid_frame(165, 185, 175);
+        dark_frame.fill_rect_bgr({250, 560, 780, 120}, 32, 34, 38);
+        dark_frame.fill_rect_bgr({480, 612, 180, 18}, 235, 235, 235);
+        EXPECT_TRUE(petit::DialogueDetector::has_dark_broadcast_box(dark_frame.view(), mapper));
+
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptResultFrames frames([&](int) {
+            return petit::Result<petit::Image>::success(dark_frame.clone());
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        petit::AutoDialogueConfig cfg{};
+        cfg.max_steps = 30;
+        cfg.clear_confirm_frames = 2;
+        const auto res = petit::run_auto_dialogue(ctx, cfg);
+        EXPECT_EQ(res.reason, petit::DialogueStopReason::Completed);
+        EXPECT_EQ(res.taps, 3);
+    }
 }
 
 int main() {

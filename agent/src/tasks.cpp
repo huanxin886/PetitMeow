@@ -1424,7 +1424,9 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
             } else {
                 cream_miss_streak = 0;
                 pure_cream_fallback_clicks = 0;
-                pure_dark_bcast_clicks = 0;
+                if (!has_dark_bcast || bcast_scan.has_forbid) {
+                    pure_dark_bcast_clicks = 0;
+                }
                 last_cream_fallback_sig = {};
             }
             rebound_guard.on_bubble_absent(now);
