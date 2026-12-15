@@ -27,13 +27,17 @@ import io.sentry.ISpan
 import io.sentry.NoOpSpan
 import io.sentry.SentryEvent
 import io.sentry.SentryLogLevel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -932,6 +936,124 @@ class RunsTelemetryReporterTest {
         } finally {
             scope.cancel()
             server.close()
+        }
+    }
+
+    @Test
+    fun `rapid off-on-off toggle preserves new flushJob identity and cancels it cleanly`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val callIndex = AtomicInteger(0)
+        val job1Started = CountDownLatch(1)
+        val job1Cancelled = CountDownLatch(1)
+        val releaseJob1Exit = CountDownLatch(1)
+        val job1Exited = CountDownLatch(1)
+        val job2Started = CountDownLatch(1)
+        val job2Cancelled = CountDownLatch(1)
+        val inFlightNow = AtomicInteger(0)
+        val maxConcurrentAfterJob1 = AtomicInteger(0)
+        try {
+            val active = ActiveTelemetry(
+                dsn = fakeDsn,
+                tracing = false,
+                tracesSampleRate = 0.0,
+                appName = "PetitMeow",
+                appVersion = "v0.3.7",
+                environment = "production",
+            )
+            val reporter = RunsTelemetryReporter(
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+                transport = { _, _, _ ->
+                    val idx = callIndex.incrementAndGet()
+                    if (idx == 1) {
+                        job1Started.countDown()
+                        try {
+                            delay(60_000L)
+                            202
+                        } catch (e: CancellationException) {
+                            job1Cancelled.countDown()
+                            withContext(NonCancellable) {
+                                releaseJob1Exit.await(3, TimeUnit.SECONDS)
+                                job1Exited.countDown()
+                            }
+                            throw e
+                        }
+                    } else {
+                        val activeCalls = inFlightNow.incrementAndGet()
+                        maxConcurrentAfterJob1.updateAndGet { prev -> maxOf(prev, activeCalls) }
+                        job2Started.countDown()
+                        try {
+                            delay(60_000L)
+                            202
+                        } catch (e: CancellationException) {
+                            job2Cancelled.countDown()
+                            throw e
+                        } finally {
+                            inFlightNow.decrementAndGet()
+                        }
+                    }
+                },
+                clientMetaProvider = {
+                    RunsTelemetryReporter.buildClientMeta(
+                        anonId = fakeAnonId,
+                        appVersion = "v0.3.7",
+                        buildType = "release",
+                        channel = "stable",
+                        hardware = TelemetryHardware.collectMeta(null),
+                    )
+                },
+                retryDelayMs = 10L,
+            )
+
+            fun sampleItem(id: String) = RunItemDto(
+                runId = id,
+                task = "PetitAutoWoodcutting",
+                taskGroup = "mapping",
+                preset = "",
+                outcome = "completed",
+                startedAtMs = 1_797_292_800_000L,
+                durationMs = 1_000L,
+                stepCount = 1,
+                stopReason = "normal",
+                backend = "shizuku",
+                displayMode = "virtual",
+                resolution = "1280x720",
+            )
+
+            // 1) 开启并拉起 job1
+            reporter.activate(active)
+            reporter.enqueue(sampleItem("toggle#1"))
+            assertTrue("job1 should enter transport", job1Started.await(3, TimeUnit.SECONDS))
+
+            // 2) 关闭：触发 job1 取消，但 job1 尚未走出 finally
+            reporter.deactivateAndClear()
+            assertTrue("job1 should observe cancellation", job1Cancelled.await(3, TimeUnit.SECONDS))
+
+            // 3) 在 job1 跑完 finally 前立刻重新开启并拉起 job2
+            reporter.activate(active)
+            reporter.enqueue(sampleItem("toggle#2"))
+            assertTrue("job2 should enter transport", job2Started.await(3, TimeUnit.SECONDS))
+
+            // 4) 放行 job1 跑完 finally：必须不能把 job2 的 flushJob 指针清掉
+            releaseJob1Exit.countDown()
+            assertTrue("job1 should finish teardown", job1Exited.await(3, TimeUnit.SECONDS))
+            Thread.sleep(60L)
+            assertTrue("job1 finally must not clobber job2 flushJob", reporter.hasActiveFlush())
+
+            // 5) 在开启态再入队一条，不得拉起并发 job3
+            reporter.enqueue(sampleItem("toggle#3"))
+            Thread.sleep(60L)
+            assertEquals("Single-flight drain must not launch concurrent job3", 1, maxConcurrentAfterJob1.get())
+            assertEquals(1, reporter.pendingCount())
+
+            // 6) 再次关闭：必须立刻取消在途 job2 并清空队列
+            reporter.deactivateAndClear()
+            assertTrue("job2 must be cancelled immediately on second deactivate", job2Cancelled.await(3, TimeUnit.SECONDS))
+            assertFalse(reporter.hasActiveFlush())
+            assertEquals(0, reporter.pendingCount())
+        } finally {
+            releaseJob1Exit.countDown()
+            scope.cancel()
         }
     }
 }

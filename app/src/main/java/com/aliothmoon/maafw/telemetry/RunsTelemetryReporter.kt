@@ -6,6 +6,7 @@ import com.aliothmoon.maafw.util.HttpClientHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -158,23 +159,27 @@ internal class RunsTelemetryReporter(
     internal fun hasActiveFlush(): Boolean = synchronized(lock) { flushJob?.isActive == true }
 
     private fun launchFlushLocked() {
-        synchronized(lock) {
+        val jobToStart = synchronized(lock) {
             if (activeTelemetry == null || queue.isEmpty()) return
             if (flushJob?.isActive == true) return
-            flushJob = scope.launch(ioDispatcher) {
+            scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
+                val self = coroutineContext[Job]
                 try {
                     drainLoop()
                 } finally {
                     val restart = synchronized(lock) {
-                        flushJob = null
-                        activeTelemetry != null && queue.isNotEmpty()
+                        if (flushJob === self) {
+                            flushJob = null
+                        }
+                        flushJob == null && activeTelemetry != null && queue.isNotEmpty()
                     }
                     if (restart) {
                         launchFlushLocked()
                     }
                 }
-            }
+            }.also { flushJob = it }
         }
+        jobToStart.start()
     }
 
     private suspend fun drainLoop() {

@@ -162,9 +162,11 @@ function Assert-ValidTelemetryBlock {
                     $dsnHost = $Matches[2].ToLowerInvariant()
                     $dsnPort = $Matches[3]
                     if ($dsnHost -eq "localhost" -or $dsnHost.EndsWith(".localhost") -or
-                        $dsnHost -eq "0.0.0.0" -or $dsnHost.StartsWith("127.") -or
+                        $dsnHost.StartsWith("0.") -or $dsnHost.StartsWith("127.") -or
                         $dsnHost.StartsWith("169.254.") -or $dsnHost.StartsWith("10.") -or
-                        $dsnHost.StartsWith("192.168.") -or $dsnHost -match '^172\.(1[6-9]|2\d|3[01])\.' -or
+                        $dsnHost.StartsWith("192.168.") -or
+                        $dsnHost -match '^172\.(1[6-9]|2\d|3[01])\.' -or
+                        $dsnHost -match '^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.' -or
                         $dsnHost.StartsWith(".") -or $dsnHost.EndsWith(".") -or $dsnHost.Contains("..")) {
                         throw "interface.json 字段 telemetry.sentry.dsn 禁止指向回环、内网或非法主机名。"
                     }
