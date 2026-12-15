@@ -69,6 +69,8 @@ class NotificationChannelFormattersTest {
         labelRadiant = "焕彩",
         labelNewSpecies = "新图鉴",
         labelEscaped = "脱钩",
+        labelBiteTimeouts = "等咬超时",
+        labelReelTimeouts = "收线超时",
         labelTimeouts = "超时",
         labelEats = "补食",
         labelCatchRate = "收竿率",
@@ -438,6 +440,51 @@ class NotificationChannelFormattersTest {
         assertFalse(smtp.htmlBody.contains("<pre"))
         assertTrue(tg.text.contains("86"))
         assertTrue(qmsg.contains("86"))
+    }
+
+    @Test
+    fun fishingReportSplitsBiteAndReelTimeoutsInTextAndWebhookJson() {
+        val base = sampleReport()
+        val baseSummary = requireNotNull(base.fishingSummary)
+        val splitSummary = baseSummary.copy(
+            escaped = 3,
+            biteTimeouts = 2,
+            reelTimeouts = 1,
+            timeouts = 3,
+        )
+        val splitReport = base.copy(fishingSummary = splitSummary)
+
+        val (_, plainBody) = splitReport.toPlainText(zone)
+        assertTrue(plainBody.contains("脱钩 3"))
+        assertTrue(plainBody.contains("等咬超时 2"))
+        assertTrue(plainBody.contains("收线超时 1"))
+        assertFalse(plainBody.contains("· 超时 "))
+
+        val webhookJson = NotificationChannelFormatters.renderCustomWebhookBody(
+            template = """{"report":{report_json}}""",
+            report = splitReport,
+            zoneId = zone,
+        )
+        val fishingObj = Json.parseToJsonElement(webhookJson).jsonObject["report"]!!
+            .jsonObject["fishing"]!!.jsonObject
+        assertEquals(3, fishingObj["escaped"]!!.jsonPrimitive.int)
+        assertEquals(2, fishingObj["bite_timeouts"]!!.jsonPrimitive.int)
+        assertEquals(1, fishingObj["reel_timeouts"]!!.jsonPrimitive.int)
+        assertEquals(3, fishingObj["timeouts"]!!.jsonPrimitive.int)
+
+        // 历史仅含聚合 timeouts 时优雅回退显示「超时 N」
+        val legacyReport = base.copy(
+            fishingSummary = baseSummary.copy(
+                escaped = 1,
+                biteTimeouts = 0,
+                reelTimeouts = 0,
+                timeouts = 4,
+            ),
+        )
+        val (_, legacyBody) = legacyReport.toPlainText(zone)
+        assertTrue(legacyBody.contains("超时 4"))
+        assertFalse(legacyBody.contains("等咬超时"))
+        assertFalse(legacyBody.contains("收线超时"))
     }
 
     private fun countOccurrences(haystack: String, needle: String): Int {

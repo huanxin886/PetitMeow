@@ -435,12 +435,25 @@ PETIT_TEST(V6BobberTophatSunsetRedRingCookingAndRadiant) {
     EXPECT_EQ(cont_pt.x, 590);
     EXPECT_EQ(cont_pt.y, 660);
 
-    // 4. 【焕彩】个体解析绝不把「薄荷炫彩灯鱼」误判为焕彩。
+    // 4. 【焕彩】个体解析绝不把「薄荷炫彩灯鱼」误判为焕彩，且前缀【焕彩】绝不截断其后鱼名。
     EXPECT_TRUE(petit::is_radiant_catch_text({"获得了【焕彩】锦鲤"}));
     EXPECT_FALSE(petit::is_radiant_catch_text({"获得了薄荷炫彩灯鱼"}));
     EXPECT_FALSE(petit::is_radiant_catch_text({"薄荷炫彩灯鱼"}));
     const auto info_rad = petit::extract_catch_info({"钓到了【焕彩】薄荷炫彩灯鱼"});
     EXPECT_TRUE(info_rad.is_radiant);
+    EXPECT_EQ(info_rad.name.value_or(""), std::string("薄荷炫彩灯鱼"));
+
+    const auto info_stingray_prefix = petit::extract_catch_info({"【焕彩】花尾燕魟"}, /*dialogue_only=*/false);
+    EXPECT_TRUE(info_stingray_prefix.is_radiant);
+    EXPECT_EQ(info_stingray_prefix.name.value_or(""), std::string("花尾燕魟"));
+
+    const auto info_stingray_dlg = petit::extract_catch_info({"钓到了【焕彩】花尾燕缸"}, /*dialogue_only=*/true);
+    EXPECT_TRUE(info_stingray_dlg.is_radiant);
+    EXPECT_EQ(info_stingray_dlg.name.value_or(""), std::string("花尾燕魟"));
+
+    const auto info_rare_koi = petit::extract_catch_info({"钓到了少见的【焕彩】锦鲤"}, /*dialogue_only=*/true);
+    EXPECT_TRUE(info_rare_koi.is_radiant);
+    EXPECT_EQ(info_rare_koi.name.value_or(""), std::string("锦鲤"));
 }
 
 // ============================================================================

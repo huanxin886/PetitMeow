@@ -180,6 +180,9 @@ BobberState BobberDetector::classify_ring(const ImageView& bgr,
     int best_tr = 72;
     double best_p50 = 0.0;
     Point best_center = center;
+    std::array<double, 72> best_contrasts{};
+    std::array<double, 72> best_bilateral{};
+    std::array<double, 72> best_v_ons{};
 
     // 真实游戏模板浮标图标位于水面椭圆环心上方 ~8*s*vs px；同时测试 0 偏移兼容居中合成单测环。
     const double y_offsets[2] = {8.0 * s * vs, 0.0};
@@ -198,6 +201,8 @@ BobberState BobberDetector::classify_ring(const ImageView& bgr,
                 const double ar = ar_base * vs;
                 const double ry = rx * ar;
                 std::uint8_t on[72]{};
+                std::array<double, 72> cur_bi{};
+                std::array<double, 72> cur_von{};
                 contrasts.clear();
                 double sum_ct = 0.0;
                 int hits = 0;
@@ -210,11 +215,20 @@ BobberState BobberDetector::classify_ring(const ImageView& bgr,
                                                            cy_ring + (ry + dr * s * ar) * sa);
                         if (cur > v_on) v_on = cur;
                     }
-                    // 以环内 0.72*rx 纯水面为局部背景，避免外侧浪花干扰。
+                    // 以环内 0.72*rx 纯水面为主局部背景，并额外记录环外 1.24*rx 双翼峰度，
+                    // 抑制亮水面反光/波纹填补虚线间隙造成的假实线。
                     const double v_bg = sample_ring_val(center.x + rx * 0.72 * ca,
                                                         cy_ring + ry * 0.72 * sa);
+                    const double ox = center.x + rx * 1.24 * ca;
+                    const double oy = cy_ring + ry * 1.24 * sa;
+                    const double v_out = (ox >= 0.0 && ox < static_cast<double>(w) &&
+                                          oy >= 0.0 && oy < static_cast<double>(h))
+                                             ? sample_ring_val(ox, oy)
+                                             : v_bg;
                     const double ct = v_on - v_bg;
                     contrasts.push_back(ct);
+                    cur_bi[static_cast<std::size_t>(i)] = std::min(ct, v_on - v_out);
+                    cur_von[static_cast<std::size_t>(i)] = v_on;
                     sum_ct += ct;
                     if (ct >= 32.0 && v_on >= 145.0) {
                         on[i] = 1;
@@ -233,6 +247,11 @@ BobberState BobberDetector::classify_ring(const ImageView& bgr,
                     best_tr = tr;
                     best_p50 = median(contrasts);
                     best_center = {center.x, std::clamp(static_cast<int>(std::lround(cy_ring)), 0, h - 1)};
+                    for (int i = 0; i < 72; ++i) {
+                        best_contrasts[static_cast<std::size_t>(i)] = contrasts[static_cast<std::size_t>(i)];
+                        best_bilateral[static_cast<std::size_t>(i)] = cur_bi[static_cast<std::size_t>(i)];
+                        best_v_ons[static_cast<std::size_t>(i)] = cur_von[static_cast<std::size_t>(i)];
+                    }
                 }
             }
         }
@@ -247,6 +266,50 @@ BobberState BobberDetector::classify_ring(const ImageView& bgr,
         return BobberState::None;
     }
 
+    // 自适应相对对比度 + 周期性暗隙特征校验：
+    // 亮水面/波纹可能抬高虚线间隙绝对亮度（超过固定 32），但虚线亮弧与暗隙之间仍存在显著相对落差与高频周期断口；
+    // 实线环即便单侧被浪花/阴影遮挡一段，仍表现为少暗隙段数与长连续亮弧。
+    std::array<double, 72> sorted_ct = best_contrasts;
+    std::array<double, 72> sorted_bi = best_bilateral;
+    std::sort(sorted_ct.begin(), sorted_ct.end());
+    std::sort(sorted_bi.begin(), sorted_bi.end());
+    const double p85_ct = sorted_ct[61];
+    const double p85_bi = sorted_bi[61];
+    const double adapt_th = std::max(32.0, 0.45 * p85_ct);
+    const double bi_th = (p85_bi >= 40.0) ? std::max(16.0, 0.28 * p85_bi) : -1e9;
+
+    std::uint8_t on_adapt[72]{};
+    int adapt_hits = 0;
+    for (int i = 0; i < 72; ++i) {
+        const auto idx = static_cast<std::size_t>(i);
+        if (best_contrasts[idx] >= adapt_th &&
+            best_v_ons[idx] >= 145.0 &&
+            best_bilateral[idx] >= bi_th) {
+            on_adapt[i] = 1;
+            ++adapt_hits;
+        }
+    }
+    int adapt_tr = 0;
+    for (int i = 0; i < 72; ++i) {
+        if (on_adapt[i] != on_adapt[(i + 1) % 72]) ++adapt_tr;
+    }
+    int longest_adapt_arc = 0;
+    int cur_arc = 0;
+    for (int i = 0; i < 144; ++i) {
+        if (on_adapt[i % 72] != 0) {
+            ++cur_arc;
+            longest_adapt_arc = std::max(longest_adapt_arc, std::min(72, cur_arc));
+        } else {
+            cur_arc = 0;
+        }
+    }
+    const int dark_gap_runs = (adapt_hits == 72) ? 0 : ((adapt_hits == 0) ? 1 : (adapt_tr / 2));
+    const double adapt_cov = static_cast<double>(adapt_hits) / 72.0;
+    const double eff_cov = std::min(best_cov, adapt_cov);
+    const int eff_tr = std::max(best_tr, adapt_tr);
+    if (out_cov) *out_cov = eff_cov;
+    if (out_trans) *out_trans = eff_tr;
+
     int inner_bright = 0;
     const int r_in = std::max(4, static_cast<int>(std::lround(12.0 * s)));
     for (int y = std::max(0, center.y - r_in); y <= std::min(h - 1, center.y + r_in); ++y) {
@@ -259,9 +322,12 @@ BobberState BobberDetector::classify_ring(const ImageView& bgr,
     }
     const double inner_720 = static_cast<double>(inner_bright) / (s * s);
 
-    if ((best_cov >= 0.58 && best_tr <= 10) ||
-        (best_cov >= 0.50 && best_tr <= 6) ||
-        (best_tr <= 10 && inner_720 >= 170.0 * vs && best_p50 >= 65.0)) {
+    // 存在高频周期暗隙或最大连续亮弧过短（<110°）时明确判定为虚线 Miss，严禁被中心亮图标误推成 Hit。
+    const bool has_dashed_gaps = (eff_tr >= 12) || (dark_gap_runs >= 6) || (longest_adapt_arc < 22);
+    if (!has_dashed_gaps &&
+        ((eff_cov >= 0.58 && eff_tr <= 10) ||
+         (eff_cov >= 0.50 && eff_tr <= 6) ||
+         (eff_cov >= 0.45 && eff_tr <= 8 && inner_720 >= 170.0 * vs && best_p50 >= 65.0))) {
         return BobberState::Hit;
     }
     return BobberState::Miss;
@@ -763,13 +829,16 @@ BobberHit BobberDetector::detect(const ImageView& frame_bgr,
                 if (p_none >= 0.80) {
                     resolved = BobberState::None;
                 } else if (ring_st != BobberState::None) {
-                    if (p_solid >= 0.72) {
-                        resolved = BobberState::Hit;
-                    } else if (p_miss >= 0.50) {
-                        resolved = BobberState::Miss;
-                    } else if (p_red >= 0.78) {
+                    if (p_red >= 0.78) {
                         resolved = BobberState::Red;
                         cand.score = p_red;
+                    } else if (p_solid >= 0.72 && p_solid > p_miss) {
+                        resolved = BobberState::Hit;
+                    } else if (p_miss >= 0.45 ||
+                               (cls->label == ReticleClass::Miss && p_solid < 0.50) ||
+                               (ring_st == BobberState::Hit && (p_solid < 0.50 || p_miss >= p_solid))) {
+                        // AI 判虚线或实线置信显著不足时强制降级 Miss，杜绝灰色地带几何假实线蒙混过关。
+                        resolved = BobberState::Miss;
                     }
                 } else {
                     // 亮浅水/强反光或阴影低对比度环时的 AI 兜底（已要求模板分 >= 0.72）。

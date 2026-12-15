@@ -197,21 +197,27 @@ bool retract_cast_and_wait(TaskContext& ctx) {
 
 std::string strip_radiant_markers(std::string_view raw) {
     std::string s(raw);
-    static constexpr std::array<std::string_view, 12> kMarkers = {
-        "的焕彩个体", "焕彩个体", "（焕彩）", "(焕彩)", "【焕彩】", "[焕彩]",
-        "（焕彩", "(焕彩", "【焕彩", "[焕彩", "·焕彩", "•焕彩",
-    };
-    std::size_t cut = s.size();
-    for (std::string_view mk : kMarkers) {
-        if (const std::size_t pos = s.find(mk); pos != std::string::npos && pos < cut) {
-            cut = pos;
+    auto erase_all = [&](std::string_view mk) {
+        std::size_t pos = 0;
+        while ((pos = s.find(mk, pos)) != std::string::npos) {
+            s.erase(pos, mk.size());
         }
+    };
+    // 精准擦除前缀/中缀/后缀焕彩标签，禁止 resize(cut) 误砍前缀【焕彩】之后的鱼名，且绝不触碰「炫彩」。
+    static constexpr std::array<std::string_view, 16> kTagMarkers = {
+        "（焕彩个体）", "(焕彩个体)", "【焕彩个体】", "[焕彩个体]",
+        "（焕彩）", "(焕彩)", "【焕彩】", "[焕彩]",
+        "·焕彩", "•焕彩",
+        "（焕彩", "(焕彩", "【焕彩", "[焕彩",
+        "的焕彩个体", "焕彩个体",
+    };
+    for (std::string_view mk : kTagMarkers) {
+        erase_all(mk);
     }
-    // 兜底剥离尾部裸「焕彩」（如 "青鱼 焕彩" / "青鱼焕彩"），但绝不触碰「炫彩」。
-    if (const std::size_t pos = s.find("焕彩"); pos != std::string::npos && pos < cut) {
-        cut = pos;
+    erase_all("焕彩");
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) {
+        s.erase(s.begin());
     }
-    s.resize(cut);
     while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) {
         s.pop_back();
     }
@@ -679,9 +685,38 @@ bool has_explicit_catch_verb_texts(const std::vector<std::string>& texts) {
     if (texts.empty() || is_line_snap_texts(texts)) {
         return false;
     }
+    // 10c C2：通用动词「获得」不再单独放行无鱼名渔获结算（防「获得经验/获得物品」误计），
+    // 带真实鱼名的「获得 虹鳟鱼 x1」仍由 extract_catch_info 产出 fish_name 走快速放行。
     for (const auto& t : texts) {
         if (t.find("钓到") != std::string::npos || t.find("钓上") != std::string::npos ||
-            t.find("捕获") != std::string::npos || t.find("获得") != std::string::npos) {
+            t.find("捕获") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_non_choice_dialogue(const DialogueDetector* dlg,
+                            const ImageView& frame,
+                            const CoordMapper& mapper) {
+    if (dlg == nullptr || frame.empty()) {
+        return false;
+    }
+    const auto hit = dlg->detect(frame, mapper);
+    // 10c C1：普通选项气泡（DialogueKind::Choice）绝不视为新图鉴渔获对话。
+    return hit.has_value() && hit->kind != DialogueKind::Choice;
+}
+
+bool has_new_catch_dialogue_evidence(const std::vector<std::string>& texts) {
+    if (texts.empty() || is_line_snap_texts(texts)) {
+        return false;
+    }
+    for (const auto& t : texts) {
+        if (t.find("钓到") != std::string::npos || t.find("钓上") != std::string::npos ||
+            t.find("捕获") != std::string::npos || t.find("新图鉴") != std::string::npos ||
+            t.find("图鉴") != std::string::npos || t.find("新纪录") != std::string::npos ||
+            t.find("新记录") != std::string::npos || t.find("焕彩") != std::string::npos ||
+            t.find("少见的") != std::string::npos || t.find("第一次") != std::string::npos) {
             return true;
         }
     }
@@ -853,11 +888,14 @@ ReelResult run_reel_loop(TaskContext& ctx,
         double t_s = 0.0;
         CatchToastFrame frame;
     };
+    constexpr double kToastWindowS = 6.0;      // 长拉锯期仅保留最近 6s 候选帧，防前期浪花噪点占死 3 槽
+    constexpr double kToastFreshCutoffS = 4.0; // 若 3 槽均老于 4s，仍附加末段 recent_reel_frames 兜底
     std::vector<ToastCand> toast_buf;
     toast_buf.reserve(4);
     std::vector<std::pair<double, CatchToastFrame>> recent_reel_frames;
     recent_reel_frames.reserve(6);
     double best_toast_full_score = 0.0;
+    double best_toast_full_t_s = -1e9;
     Image best_toast_full_frame;
     const bool track_catch_toasts = cfg.ocr_catch_name || cfg.radiant_screenshot.enabled;
     // 基线捕获：记录起竿初期（无渔获弹窗期）的 catch_toast 视觉状态，避免把常驻左栏备忘录当成新弹出战利品横幅。
@@ -891,18 +929,26 @@ ReelResult run_reel_loop(TaskContext& ctx,
     };
     double last_recent_reel_t = start_s - 1.0;
     auto finalize_toasts = [&]() {
+        const double end_t = ctx.clock->now_s();
+        toast_buf.erase(
+            std::remove_if(toast_buf.begin(), toast_buf.end(),
+                           [&](const ToastCand& tc) { return (end_t - tc.t_s) > kToastWindowS; }),
+            toast_buf.end());
         std::sort(toast_buf.begin(), toast_buf.end(),
                   [](const ToastCand& a, const ToastCand& b) { return a.score > b.score; });
         const double best_ts = toast_buf.empty() ? 0.0 : toast_buf.front().score;
         (void)best_ts;
+        bool has_fresh_toast = false;
         res.catch_toast_frames.clear();
         for (auto& tc : toast_buf) {
+            if ((end_t - tc.t_s) <= kToastFreshCutoffS) {
+                has_fresh_toast = true;
+            }
             res.catch_toast_frames.push_back(std::move(tc.frame));
         }
-        // 兜底：若高分弹窗帧为空（例如极快上鱼或亮背景压低暗底占比），补 1 帧收尾前 ~1.4s 历史帧供 OCR 兜底；
+        // 兜底：若高分弹窗帧为空或全部早于 4s（长拉锯前期背景残留），补 1 帧收尾前 ~1.4s 历史帧供 OCR 兜底；
         // 注意：此盲兜底帧绝不置位 saw_toast_visual_pop_in，确保下游严格区分真弹出与盲历史帧（Issue #16）。
-        if (res.catch_toast_frames.empty() && !recent_reel_frames.empty()) {
-            const double end_t = ctx.clock->now_s();
+        if ((res.catch_toast_frames.empty() || !has_fresh_toast) && !recent_reel_frames.empty()) {
             const double target_t = end_t - 1.4;
             std::size_t best_idx = 0;
             double best_dt = 1e9;
@@ -950,6 +996,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
             ensure_release();
         }
 
+        const double pre_cap_s = ctx.clock->now_s();
         auto cap = ctx.frames->capture();
         if (!cap.ok()) {
             ensure_release();
@@ -959,6 +1006,7 @@ ReelResult run_reel_loop(TaskContext& ctx,
         }
         const ImageView fv = cap.value.view();
         const double post_cap_s = ctx.clock->now_s();
+        const double cap_cost_s = std::clamp(post_cap_s - pre_cap_s, 0.0, 0.08);
         const double post_elapsed = post_cap_s - start_s;
 
         // 起竿首帧记录左栏 catch_toast 视觉基线（排除已有常驻备忘录；若配置 idle_confirm_min_s==0 且首帧已回空闲则不污染基线）。
@@ -988,8 +1036,14 @@ ReelResult run_reel_loop(TaskContext& ctx,
                     }
                 }
                 if (ts > 0.0) {
-                    if (cfg.radiant_screenshot.enabled && ts > best_toast_full_score) {
+                    toast_buf.erase(
+                        std::remove_if(toast_buf.begin(), toast_buf.end(),
+                                       [&](const ToastCand& tc) { return (post_cap_s - tc.t_s) > kToastWindowS; }),
+                        toast_buf.end());
+                    if (cfg.radiant_screenshot.enabled &&
+                        (ts > best_toast_full_score || (post_cap_s - best_toast_full_t_s) > kToastWindowS)) {
                         best_toast_full_score = ts;
+                        best_toast_full_t_s = post_cap_s;
                         best_toast_full_frame = cap.value.clone();
                     }
                     bool merged_recent = false;
@@ -1022,8 +1076,8 @@ ReelResult run_reel_loop(TaskContext& ctx,
             }
         }
 
-        // 优先级 1：新图鉴/特殊渔获对话气泡。
-        if (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) {
+        // 优先级 1：新图鉴/特殊渔获对话气泡（排除 DialogueKind::Choice 普通选项气泡）。
+        if (is_non_choice_dialogue(ctx.dialogue, fv, *ctx.mapper)) {
             ensure_release();
             finalize_toasts();
             res.outcome = ReelOutcome::NewCatch;
@@ -1208,16 +1262,32 @@ ReelResult run_reel_loop(TaskContext& ctx,
                 ensure_hold();
             } else if (act == PulseAction::ReleaseAndWait) {
                 ensure_release();
+                // 仍在红线脉冲松手冷却窗口内时按精确剩余时长唤醒，避免叠睡整帧 38.46ms 拉低占空比。
+                if (pulser.in_red_mode() && pulser.clear_streak() == 0) {
+                    const double remain_s = pulser.next_tap_at() - ctx.clock->now_s();
+                    if (remain_s > 0.0) {
+                        const double wait_s = std::clamp(
+                            remain_s - cap_cost_s, 0.005, base_frame_interval_s(ActivityPhase::Reel));
+                        ctx.clock->sleep_s(wait_s);
+                        continue;
+                    }
+                }
             } else if (act == PulseAction::PulseTapNow) {
                 // 高占空比控线（~155ms 稳拉后松开，远低于 0.80s 断线阈值），彻底消除 45ms 微点导致的反复甩杆感。
-                // 按住时长直接取自后端能力，不再用 max() 另调下限：
-                // 保持状态机周期与实际执行时长一致。
+                // 按住时长与松线冷却直接取自后端能力并跳过尾部多余的 base_frame_interval_s(Reel) (~38.46ms) 叠加休眠：
+                // 严格保留 should_be_released_for_capture() 与 red_release_s 防断线松手下限，恢复设计占空比。
                 const double steady_pull_s = pulser.pulse_duration_s();
                 ensure_hold();
                 ctx.clock->sleep_s(steady_pull_s);
                 ensure_release();
-                pulser.mark_pulse_finished(ctx.clock->now_s());
+                const double finish_t = ctx.clock->now_s();
+                pulser.mark_pulse_finished(finish_t);
                 ++res.pulse_taps;
+                const double pre_release_wait_s = std::max(0.0, pulser.release_duration_s() - cap_cost_s);
+                if (pre_release_wait_s > 0.0) {
+                    ctx.clock->sleep_s(pre_release_wait_s);
+                }
+                continue;
             }
         } else {
             ensure_hold();
@@ -1280,8 +1350,22 @@ CatchOcrInfo strict_pond_extract_ocr(TaskContext& ctx,
     if (verified.empty()) {
         return info;
     }
-    info.name = extract_catch_name(verified, roi, dialogue);
-    info.is_radiant = info.name.has_value() && is_radiant_catch_text(texts);
+    // 复用与 catch_ocr_hit_usable 一致的边界过滤后，统一交由 extract_catch_info 剥离【焕彩】与形容词修饰句。
+    std::vector<std::string> usable_texts;
+    usable_texts.reserve(verified.size());
+    for (const auto& h : verified) {
+        if (roi.w > 0 && roi.h > 0) {
+            if (h.box.w >= roi.w * 9 / 10 && h.box.h >= roi.h * 9 / 10) continue;
+            if (h.box.x - roi.x <= 4) continue;
+        }
+        usable_texts.push_back(h.text);
+    }
+    if (usable_texts.empty()) {
+        return info;
+    }
+    const CatchOcrInfo parsed = extract_catch_info(usable_texts, dialogue);
+    info.name = parsed.name;
+    info.is_radiant = info.name.has_value() && (parsed.is_radiant || is_radiant_catch_text(texts));
     return info;
 }
 
@@ -1392,41 +1476,57 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
 
     auto settle_as_new_catch_dialogue = [&](const ImageView& dlg_view) -> SettleReelResult {
         SettleReelResult nc{};
-        // 复核新图鉴对话帧不含断线词，防断线弹窗被误判为新图鉴。
-        if (ctx.ocr != nullptr && !dlg_view.empty()) {
-            const Rect droi = ctx.mapper->bottom_anchored_roi("dialogue_text", 4);
-            std::vector<std::string> dtexts;
-            for (const auto& h : ocr_roi(ctx, dlg_view, droi)) {
-                if (!h.text.empty()) dtexts.push_back(h.text);
-            }
-            if (is_line_snap_texts(dtexts) || is_line_snap_in_frame(ctx, dlg_view)) {
-                nc.outcome = SettledReelOutcome::Escaped;
-                nc.confirmed_by_line_snap_ocr = true;
-                return nc;
-            }
-            if (opts.strict_pond_result) {
-                bool saw_snap = false;
-                const CatchOcrInfo sinfo = strict_pond_extract_ocr(ctx, dlg_view, droi, /*dialogue=*/true, saw_snap);
-                if (saw_snap || !sinfo.name.has_value()) {
-                    nc.outcome = SettledReelOutcome::Escaped;
-                    nc.confirmed_by_line_snap_ocr = saw_snap;
-                    return nc;
-                }
-                nc.outcome = SettledReelOutcome::Caught;
-                nc.is_new_catch = true;
-                nc.fish_name = sinfo.name;
-                nc.is_radiant = sinfo.is_radiant;
-                dismiss_new_catch_dialogue_loop(ctx, opts, can_run);
-                return nc;
-            }
-            if (need_ocr) {
-                const CatchOcrInfo info = extract_catch_info(dtexts, /*dialogue_only=*/true);
-                nc.fish_name = info.name;
-                nc.is_radiant = info.is_radiant;
-            }
-        } else if (opts.strict_pond_result) {
+        // 10c C1：防御选项气泡（Choice）与空帧/无 OCR 空证被误结算为新图鉴上鱼并误点选项。
+        if (dlg_view.empty()) {
             nc.outcome = SettledReelOutcome::Escaped;
             return nc;
+        }
+        if (ctx.dialogue != nullptr) {
+            if (const auto dhit = ctx.dialogue->detect(dlg_view, *ctx.mapper);
+                dhit.has_value() && dhit->kind == DialogueKind::Choice) {
+                nc.outcome = SettledReelOutcome::Escaped;
+                return nc;
+            }
+        }
+        if (ctx.ocr == nullptr) {
+            nc.outcome = SettledReelOutcome::Escaped;
+            return nc;
+        }
+
+        // 复核新图鉴对话帧不含断线词，且具备正向渔获/新图鉴证据，禁止非严格空证直接判 Caught。
+        const Rect droi = ctx.mapper->bottom_anchored_roi("dialogue_text", 4);
+        std::vector<std::string> dtexts;
+        for (const auto& h : ocr_roi(ctx, dlg_view, droi)) {
+            if (!h.text.empty()) dtexts.push_back(h.text);
+        }
+        if (is_line_snap_texts(dtexts) || is_line_snap_in_frame(ctx, dlg_view)) {
+            nc.outcome = SettledReelOutcome::Escaped;
+            nc.confirmed_by_line_snap_ocr = true;
+            return nc;
+        }
+        if (opts.strict_pond_result) {
+            bool saw_snap = false;
+            const CatchOcrInfo sinfo = strict_pond_extract_ocr(ctx, dlg_view, droi, /*dialogue=*/true, saw_snap);
+            if (saw_snap || !sinfo.name.has_value()) {
+                nc.outcome = SettledReelOutcome::Escaped;
+                nc.confirmed_by_line_snap_ocr = saw_snap;
+                return nc;
+            }
+            nc.outcome = SettledReelOutcome::Caught;
+            nc.is_new_catch = true;
+            nc.fish_name = sinfo.name;
+            nc.is_radiant = sinfo.is_radiant;
+            dismiss_new_catch_dialogue_loop(ctx, opts, can_run);
+            return nc;
+        }
+        const CatchOcrInfo info = extract_catch_info(dtexts, /*dialogue_only=*/true);
+        if (!info.name.has_value() && !has_new_catch_dialogue_evidence(dtexts)) {
+            nc.outcome = SettledReelOutcome::Escaped;
+            return nc;
+        }
+        if (need_ocr) {
+            nc.fish_name = info.name;
+            nc.is_radiant = info.is_radiant;
         }
 
         nc.outcome = SettledReelOutcome::Caught;
@@ -1551,8 +1651,8 @@ SettleReelResult settle_reel_outcome(TaskContext& ctx,
         if (!cap.ok() || cap.value.empty()) break;
         const ImageView lv = cap.value.view();
 
-        // 4a. 延迟弹出的新图鉴对话气泡。
-        if (ctx.dialogue != nullptr && ctx.dialogue->detect(lv, *ctx.mapper).has_value()) {
+        // 4a. 延迟弹出的新图鉴对话气泡（排除 DialogueKind::Choice 普通选项气泡）。
+        if (is_non_choice_dialogue(ctx.dialogue, lv, *ctx.mapper)) {
             return settle_as_new_catch_dialogue(lv);
         }
 
@@ -1677,8 +1777,6 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
     };
     int consecutive_eat_failures = 0;
     int radiant_catches = 0;
-    int escaped_count = 0;
-    int timeout_count = 0;
     double last_call_check_t = -1e9;
     std::string target_note = "目标 " + std::to_string(max_casts) + " 竿";
     if (use_custom_stop) {
@@ -1759,8 +1857,10 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             m.new_catches = res.new_catches;
             m.red_events = res.red_events;
             m.eats = res.eat_attempts;
-            m.escaped = escaped_count;
-            m.timeouts = timeout_count;
+            m.escaped = res.escaped;
+            m.bite_timeouts = res.bite_timeouts;
+            m.reel_timeouts = res.reel_timeouts;
+            m.timeouts = res.bite_timeouts + res.reel_timeouts;
             return m;
         });
 
@@ -1834,8 +1934,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             return false;
         }
         if (settled.outcome != detail::SettledReelOutcome::Caught) {
-            ++res.reel_timeouts;
-            ++escaped_count;
+            ++res.escaped;
             detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +
                                        (settled.confirmed_by_line_snap_ocr
                                             ? " 竿检测到断线/脱钩提示，不计入钓获条数"
@@ -1878,8 +1977,9 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                  (use_custom_stop ? std::string() : ("/" + std::to_string(max_casts))) +
                                  " 竿上鱼：" + fname + tag_rad + tag_new + "｜累计上鱼 " +
                                  std::to_string(res.total_catches) +
-                                 " / 咬钩超时 " + std::to_string(res.bite_timeouts) +
-                                 " / 脱钩超时 " + std::to_string(res.reel_timeouts) +
+                                 " / 等咬超时 " + std::to_string(res.bite_timeouts) +
+                                 " / 收线超时 " + std::to_string(res.reel_timeouts) +
+                                 " / 断线脱钩 " + std::to_string(res.escaped) +
                                  " / 红线 " + std::to_string(res.red_events) +
                                  " / 补食 " + std::to_string(res.eat_attempts));
         detail::FishCatchMetric cm{};
@@ -1894,8 +1994,10 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         cm.catches = res.total_catches;
         cm.red_events = res.red_events;
         cm.eats = res.eat_attempts;
-        cm.escaped = escaped_count;
-        cm.timeouts = timeout_count;
+        cm.escaped = res.escaped;
+        cm.bite_timeouts = res.bite_timeouts;
+        cm.reel_timeouts = res.reel_timeouts;
+        cm.timeouts = res.bite_timeouts + res.reel_timeouts;
         cm.duration_s = session_guard.elapsed_s();
         detail::emit_fish_catch(ctx, cm);
         return true;
@@ -2540,7 +2642,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                       btn.candidate || gate.bobber_triggered,
                                       safety_refine);
             }
-            if (ctx.dialogue != nullptr && ctx.dialogue->detect(wv, *ctx.mapper).has_value()) {
+            if (is_non_choice_dialogue(ctx.dialogue, wv, *ctx.mapper)) {
                 got_early_dialogue = true;
                 early_dialogue_frame = std::move(c.value);
                 break;
@@ -2670,7 +2772,6 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 }
             }
             ++res.bite_timeouts;
-            ++timeout_count;
             funnel.record_empty_cast();
             funnel.record_stage_s(FunnelStage::Cycle, std::max(0.0, ctx.clock->now_s() - cast_cycle_t0));
             if (funnel.should_emit_periodic(10)) {
@@ -2678,7 +2779,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 detail::emit_info(ctx, funnel.format_periodic_cn(ctx.clock->now_s() - start_t));
             }
             detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +
-                                       " 竿等待咬钩超时，收竿重试（累计咬钩超时 " +
+                                       " 竿抛钩等咬超时（未亮黄圈），收竿重试（累计等咬超时 " +
                                        std::to_string(res.bite_timeouts) + " 次）");
             (void)retract_cast_and_wait(ctx);
             maybe_recenter_water(session_aim_cam_dx);
@@ -2712,7 +2813,6 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 }
             }
             ++res.reel_timeouts;
-            ++timeout_count;
             funnel.record_hooked_lost();
             funnel.record_stage_s(FunnelStage::Cycle, std::max(0.0, ctx.clock->now_s() - cast_cycle_t0));
             if (funnel.should_emit_periodic(10)) {
@@ -2720,7 +2820,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 detail::emit_info(ctx, funnel.format_periodic_cn(ctx.clock->now_s() - start_t));
             }
             detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +
-                                       " 竿收线超时脱钩（累计脱钩 " + std::to_string(res.reel_timeouts) +
+                                       " 竿收线拉鱼超时，鱼已脱钩（累计收线超时 " + std::to_string(res.reel_timeouts) +
                                        " 次，成功 " + std::to_string(res.total_catches) + " 条）");
             maybe_recenter_water(session_aim_cam_dx);
             continue;

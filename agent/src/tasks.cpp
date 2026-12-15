@@ -399,19 +399,38 @@ std::optional<std::string> extract_catch_name(const std::vector<std::string>& te
             std::size_t cp_len = 0;
             bool has_cjk = false;
             const std::string cand = filter_name_chars(codepoints_to_utf8(inner), cp_len, has_cjk);
+            // 跳过纯状态标记括号（如「【焕彩】花尾燕魟」中的【焕彩】），避免抢占真实鱼种名。
+            if (cand == "焕彩" || cand == "焕彩个体") {
+                continue;
+            }
             if (cp_len >= min_cp_len && cp_len <= 10 && has_cjk && !has_harvest_ignore_substring(cand)) {
                 return normalize_fish_name(cand);
             }
         }
     }
 
-    // 2. 逐行剥离前缀与数量后缀。
+    // 2. 逐行剥离焕彩状态标签、前缀与数量后缀。
+    auto strip_inline_radiant_tags = [](std::string s) {
+        static constexpr std::string_view kTags[] = {
+            "（焕彩个体）", "(焕彩个体)", "【焕彩个体】", "[焕彩个体]",
+            "（焕彩）", "(焕彩)", "【焕彩】", "[焕彩]",
+            "·焕彩", "•焕彩", "的焕彩个体", "焕彩个体",
+        };
+        for (std::string_view tag : kTags) {
+            std::size_t pos = 0;
+            while ((pos = s.find(tag, pos)) != std::string::npos) {
+                s.erase(pos, tag.size());
+            }
+        }
+        return s;
+    };
     for (const std::string& raw : lines) {
         if (has_progress_ratio_pattern(raw)) {
             continue;
         }
+        const std::string detagged = strip_inline_radiant_tags(raw);
         bool had_prefix = false;
-        std::string cleaned = strip_leading_catch_prefix(raw, had_prefix);
+        std::string cleaned = strip_leading_catch_prefix(detagged, had_prefix);
         if (dialogue_only && !had_prefix) {
             continue;
         }
@@ -491,11 +510,15 @@ const std::map<std::uint32_t, std::uint32_t>& trad_to_simp_table() {
     return kTable;
 }
 
+// 全部 8 种魟鱼（含扩展图鉴满天星黑白魟）× 8 类 ppocr 高频形近错字尾字白名单前缀归一化，零误改非魟鱼名。
+constexpr std::string_view kStingrayStems[] = {
+    "赤", "花尾燕", "豹纹", "鞭尾", "黑斑条尾", "蓝斑条尾", "多鳞沙粒", "满天星黑白",
+};
+constexpr std::string_view kStingrayConfusableTails[] = {
+    "红", "虹", "缸", "杠", "扛", "肛", "江", "工",
+};
+
 constexpr std::pair<std::string_view, std::string_view> kOcrAliases[] = {
-    // 魟鱼类：OCR 把它读成形近的「红」
-    {"赤红", "赤魟"}, {"花尾燕红", "花尾燕魟"}, {"豹纹红", "豹纹魟"},
-    {"鞭尾红", "鞭尾魟"}, {"黑斑条尾红", "黑斑条尾魟"}, {"蓝斑条尾红", "蓝斑条尾魟"},
-    {"多鳞沙粒红", "多鳞沙粒魟"},
     // 鲀鱼类：繁简混用把「鲀」读成「豚」
     {"虎河豚", "虎河鲀"}, {"翻车豚", "翻车鲀"}, {"金球豚", "金球鲀"},
     {"箱豚", "箱鲀"}, {"斑腰单孔豚", "斑腰单孔鲀"}, {"真多棘鳞豚", "真多棘鳞鲀"},
@@ -521,6 +544,16 @@ std::string normalize_fish_name(std::string_view raw) {
         out.push_back(it == table.end() ? cp : it->second);
     }
     const std::string simplified = codepoints_to_utf8(out);
+    for (std::string_view stem : kStingrayStems) {
+        if (simplified.size() > stem.size() && simplified.compare(0, stem.size(), stem) == 0) {
+            const std::string_view tail = std::string_view(simplified).substr(stem.size());
+            for (std::string_view bad_tail : kStingrayConfusableTails) {
+                if (tail == bad_tail) {
+                    return std::string(stem) + "魟";
+                }
+            }
+        }
+    }
     for (const auto& [from, to] : kOcrAliases) {
         if (simplified == from) return std::string(to);
     }
@@ -611,7 +644,7 @@ FixedFishingConfig FixedFishingConfig::from_json(std::string_view json_text) {
         cfg.bite_timeout_s = std::clamp(v->as_double(), 8.0, 40.0);
     }
     if (const auto* v = obj.find("reel_timeout_s"); v && v->is_number()) {
-        cfg.reel_timeout_s = std::clamp(v->as_double(), 15.0, 60.0);
+        cfg.reel_timeout_s = std::clamp(v->as_double(), 15.0, 120.0);
     }
     if (const auto* v = obj.find("auto_eat"); v && v->is_bool()) {
         cfg.auto_eat = v->as_bool();

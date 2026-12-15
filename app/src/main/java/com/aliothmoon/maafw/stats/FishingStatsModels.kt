@@ -131,6 +131,8 @@ data class FishingSessionRecord(
     val unidentifiedCatches: Int = 0,
     val eats: Int = 0,
     val escaped: Int = 0,
+    val biteTimeouts: Int = 0,
+    val reelTimeouts: Int = 0,
     val timeouts: Int = 0,
     val redEvents: Int = 0,
     val fishCounts: Map<String, Int> = emptyMap(),
@@ -181,6 +183,8 @@ data class FishingModeStats(
     val newCatches: Int = 0,
     val eats: Int = 0,
     val escaped: Int = 0,
+    val biteTimeouts: Int = 0,
+    val reelTimeouts: Int = 0,
     val timeouts: Int = 0,
     val durationSecs: Long = 0L,
     val catchesPerMinute: Double = 0.0,
@@ -214,6 +218,8 @@ data class FishingDaySummary(
     val unidentifiedCatches: Int = 0,
     val eats: Int = 0,
     val escaped: Int = 0,
+    val biteTimeouts: Int = 0,
+    val reelTimeouts: Int = 0,
     val timeouts: Int = 0,
     val redEvents: Int = 0,
     val durationSecs: Long = 0L,
@@ -243,6 +249,8 @@ data class FishingLedgerSnapshot(
     val unidentifiedCatches: Int = 0,
     val totalEats: Int = 0,
     val totalEscaped: Int = 0,
+    val totalBiteTimeouts: Int = 0,
+    val totalReelTimeouts: Int = 0,
     val totalTimeouts: Int = 0,
     val totalRedEvents: Int = 0,
     val totalDurationSecs: Long = 0L,
@@ -296,6 +304,8 @@ data class FishingSummarySnapshot(
     val casts: Int = 0,
     val catches: Int = 0,
     val escaped: Int = 0,
+    val biteTimeouts: Int = 0,
+    val reelTimeouts: Int = 0,
     val timeouts: Int = 0,
     val eats: Int = 0,
     val redEvents: Int = 0,
@@ -383,6 +393,8 @@ object FishingStatsAggregator {
         var unidentified = 0
         var totalEats = 0
         var totalEscaped = 0
+        var totalBiteTimeouts = 0
+        var totalReelTimeouts = 0
         var totalTimeouts = 0
         var totalRedEvents = 0
         var totalDurationSecs = 0L
@@ -408,6 +420,8 @@ object FishingStatsAggregator {
             unidentified += session.unidentifiedCatches
             totalEats += session.eats
             totalEscaped += session.escaped
+            totalBiteTimeouts += session.biteTimeouts
+            totalReelTimeouts += session.reelTimeouts
             totalTimeouts += session.timeouts
             totalRedEvents += session.redEvents
             totalDurationSecs += session.durationSecs
@@ -447,6 +461,8 @@ object FishingStatsAggregator {
             unidentifiedCatches = unidentified,
             totalEats = totalEats,
             totalEscaped = totalEscaped,
+            totalBiteTimeouts = totalBiteTimeouts,
+            totalReelTimeouts = totalReelTimeouts,
             totalTimeouts = totalTimeouts,
             totalRedEvents = totalRedEvents,
             totalDurationSecs = totalDurationSecs,
@@ -514,6 +530,10 @@ object FishingStatsAggregator {
             ?.takeIf(String::isNotEmpty)
             ?.takeIf { safeStatus == FishingSessionRecord.STATUS_INTERRUPTED }
 
+        val safeBiteTimeouts = session.biteTimeouts.coerceAtLeast(0)
+        val safeReelTimeouts = session.reelTimeouts.coerceAtLeast(0)
+        val safeTimeouts = maxOf(session.timeouts.coerceAtLeast(0), safeBiteTimeouts + safeReelTimeouts)
+
         return session.copy(
             mode = FishingMode.fromWire(session.mode).wire,
             durationSecs = session.durationSecs.coerceAtLeast(0L),
@@ -531,7 +551,9 @@ object FishingStatsAggregator {
             unidentifiedCatches = unid,
             eats = session.eats.coerceAtLeast(0),
             escaped = session.escaped.coerceAtLeast(0),
-            timeouts = session.timeouts.coerceAtLeast(0),
+            biteTimeouts = safeBiteTimeouts,
+            reelTimeouts = safeReelTimeouts,
+            timeouts = safeTimeouts,
             redEvents = session.redEvents.coerceAtLeast(0),
             fishCounts = cleanFish,
             radiantFishCounts = cleanRadiantFish,
@@ -580,6 +602,8 @@ object FishingStatsAggregator {
             casts = snap.totalCasts,
             catches = snap.totalCatches,
             escaped = snap.totalEscaped,
+            biteTimeouts = snap.totalBiteTimeouts,
+            reelTimeouts = snap.totalReelTimeouts,
             timeouts = snap.totalTimeouts,
             eats = snap.totalEats,
             redEvents = snap.totalRedEvents,
@@ -676,6 +700,8 @@ object FishingStatsAggregator {
                     unidentifiedCatches = slices.sumOf { it.unidentifiedCatches },
                     eats = slices.sumOf { it.eats },
                     escaped = slices.sumOf { it.escaped },
+                    biteTimeouts = slices.sumOf { it.biteTimeouts },
+                    reelTimeouts = slices.sumOf { it.reelTimeouts },
                     timeouts = slices.sumOf { it.timeouts },
                     redEvents = slices.sumOf { it.redEvents },
                     fishCounts = mergedFish,
@@ -748,6 +774,8 @@ object FishingStatsAggregator {
         var unid = 0
         var eats = 0
         var escaped = 0
+        var biteTimeouts = 0
+        var reelTimeouts = 0
         var timeouts = 0
         var redEvents = 0
         var durationSecs = 0L
@@ -770,6 +798,8 @@ object FishingStatsAggregator {
             unid += session.unidentifiedCatches
             eats += session.eats
             escaped += session.escaped
+            biteTimeouts += session.biteTimeouts
+            reelTimeouts += session.reelTimeouts
             timeouts += session.timeouts
             redEvents += session.redEvents
             durationSecs += session.durationSecs
@@ -799,6 +829,8 @@ object FishingStatsAggregator {
             unidentifiedCatches = unid,
             eats = eats,
             escaped = escaped,
+            biteTimeouts = biteTimeouts,
+            reelTimeouts = reelTimeouts,
             timeouts = timeouts,
             redEvents = redEvents,
             durationSecs = durationSecs,
@@ -828,6 +860,8 @@ object FishingStatsAggregator {
         bucket.newCatches += session.newCatches
         bucket.eats += session.eats
         bucket.escaped += session.escaped
+        bucket.biteTimeouts += session.biteTimeouts
+        bucket.reelTimeouts += session.reelTimeouts
         bucket.timeouts += session.timeouts
         bucket.durationSecs += session.durationSecs
     }
@@ -849,6 +883,8 @@ object FishingStatsAggregator {
                 newCatches = b.newCatches,
                 eats = b.eats,
                 escaped = b.escaped,
+                biteTimeouts = b.biteTimeouts,
+                reelTimeouts = b.reelTimeouts,
                 timeouts = b.timeouts,
                 durationSecs = b.durationSecs,
                 catchesPerMinute = calcCatchesPerMinute(b.catches, b.durationSecs),
@@ -950,6 +986,8 @@ object FishingStatsAggregator {
         var newCatches: Int = 0
         var eats: Int = 0
         var escaped: Int = 0
+        var biteTimeouts: Int = 0
+        var reelTimeouts: Int = 0
         var timeouts: Int = 0
         var durationSecs: Long = 0L
     }

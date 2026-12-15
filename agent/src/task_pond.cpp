@@ -922,7 +922,7 @@ PondFishingConfig PondFishingConfig::from_json(std::string_view json) {
         return true;
     };
     if (!timeout("bite_timeout_s", 8, 40, cfg.fishing.bite_timeout_s) ||
-        !timeout("reel_timeout_s", 15, 60, cfg.fishing.reel_timeout_s)) {
+        !timeout("reel_timeout_s", 15, 120, cfg.fishing.reel_timeout_s)) {
         cfg.error = "invalid_pond_timeout";
         return cfg;
     }
@@ -987,7 +987,9 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
         report.red_events = out.red_events;
         report.eats = out.eat_attempts;
         report.escaped = escaped;
-        report.timeouts = timeouts;
+        report.bite_timeouts = out.bite_timeouts;
+        report.reel_timeouts = out.reel_timeouts;
+        report.timeouts = std::max(timeouts, out.bite_timeouts + out.reel_timeouts);
         return report;
     });
 
@@ -1867,7 +1869,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         funnel.record_cast();
                         const double pond_cast_t0 = ctx.clock->now_s();
                         const int esc_before = escaped;
-                        const int to_before = timeouts;
+                        const int bite_to_before = out.bite_timeouts;
+                        const int reel_to_before = out.reel_timeouts;
                         std::optional<Point> real_float;
                         std::optional<Point> candidate;
                         const auto pre_release = aim.last_frame.view();
@@ -1954,9 +1957,10 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             if (reel == detail::PondReelOutcome::Caught) {
                                 funnel.record_catch();
                             } else if (reel == detail::PondReelOutcome::Miss) {
-                                if (escaped > esc_before) {
+                                // 断线脱钩与收线拉鱼超时均归为咬钩后脱钩（hooked_lost），仅等咬超时计为空竿。
+                                if (escaped > esc_before || out.reel_timeouts > reel_to_before) {
                                     funnel.record_hooked_lost();
-                                } else if (timeouts > to_before) {
+                                } else if (out.bite_timeouts > bite_to_before) {
                                     funnel.record_empty_cast();
                                 } else {
                                     funnel.record_hooked_lost();
@@ -2121,7 +2125,8 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                     sprint_state.last_hold_gen = cur_gen;
                     sprint_state.same_gen_dark_taps = 0;
                 }
-                const bool visual_sprinting = detect_is_sprinting(step_frame, *ctx.mapper);
+                // [NF-01] 上方已执行 after = {} 释放旧帧内存，此处严禁再读悬垂视图 step_frame，改为生命周期安全的 before_step.view()。
+                const bool visual_sprinting = detect_is_sprinting(before_step.view(), *ctx.mapper);
                 if (visual_sprinting) {
                     sprint_state.last_visual_sprinting = true;
                     sprint_state.same_gen_dark_taps = 0;

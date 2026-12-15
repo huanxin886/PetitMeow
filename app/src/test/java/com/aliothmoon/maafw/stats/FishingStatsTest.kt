@@ -34,7 +34,7 @@ class FishingStatsTest {
         assertEquals(41, FishRarityCatalog.EXTRA_FISH_NAMES.size)
         assertEquals(142, FishRarityCatalog.GOLD_FISH_NAMES.size + FishRarityCatalog.PURPLE_FISH_NAMES.size + FishRarityCatalog.NORMAL_FISH_NAMES.size)
         assertEquals(183, FishRarityCatalog.ALL_KNOWN_FISH_NAMES.size)
-        assertEquals(22, FishRarityCatalog.OCR_FISH_ALIASES.size)
+        assertEquals(79, FishRarityCatalog.OCR_FISH_ALIASES.size)
 
         assertTrue((FishRarityCatalog.GOLD_FISH_NAMES intersect FishRarityCatalog.PURPLE_FISH_NAMES).isEmpty())
         assertTrue((FishRarityCatalog.GOLD_FISH_NAMES intersect FishRarityCatalog.NORMAL_FISH_NAMES).isEmpty())
@@ -63,11 +63,16 @@ class FishingStatsTest {
         assertEquals("银龙鱼", FishRarityCatalog.canonicalDisplayName("銀龍魚"))
         assertEquals(FishRarity.GOLD, FishRarityCatalog.resolveRarity("鰉魚"))
 
-        // 全部 22 个 OCR 错别字别名都能归一化到标准官方鱼名并命中固有品质
+        // 全部 79 个 OCR 错别字别名都能归一化到标准官方鱼名并命中已知图鉴（核心图鉴命中固有品质）
         for ((alias, canonical) in FishRarityCatalog.OCR_FISH_ALIASES) {
             assertEquals("alias=$alias", canonical, FishRarityCatalog.normalizeFishName(alias))
             assertEquals("alias=$alias", canonical, FishRarityCatalog.canonicalDisplayName(alias))
-            assertNotNull("alias=$alias should resolve core rarity", FishRarityCatalog.lookupSpeciesRarity(alias))
+            assertTrue("alias=$alias should be known species", FishRarityCatalog.isKnownSpecies(alias))
+            if (canonical in FishRarityCatalog.EXTRA_FISH_NAMES) {
+                assertNull("extra alias=$alias should not force core rarity", FishRarityCatalog.lookupSpeciesRarity(alias))
+            } else {
+                assertNotNull("alias=$alias should resolve core rarity", FishRarityCatalog.lookupSpeciesRarity(alias))
+            }
         }
         assertFalse("金黄突额隆头鱼" in FishRarityCatalog.EXTRA_FISH_NAMES)
         assertEquals("黄金突额隆头鱼", FishRarityCatalog.normalizeFishName("金黄突额隆头鱼"))
@@ -487,5 +492,24 @@ class FishingStatsTest {
         assertEquals("legacy_01", legacyRec.sessionId)
         assertEquals(FishingSessionRecord.STATUS_INTERRUPTED, legacyRec.status)
         assertNull(legacyRec.interruptReason)
+    }
+
+    @Test
+    fun stingrayEightSpeciesEightConfusableCharsNormalizeToCanonical() {
+        val stems = listOf("赤", "花尾燕", "豹纹", "鞭尾", "黑斑条尾", "蓝斑条尾", "多鳞沙粒", "满天星黑白")
+        val tails = listOf("红", "虹", "缸", "杠", "扛", "肛", "江", "工")
+        for (stem in stems) {
+            val expected = "${stem}魟"
+            for (tail in tails) {
+                val noisy = "$stem$tail"
+                assertEquals(expected, FishRarityCatalog.normalizeFishName(noisy))
+                assertEquals(expected, FishRarityCatalog.OCR_FISH_ALIASES[noisy])
+            }
+        }
+        assertEquals(FishRarity.GOLD, FishRarityCatalog.resolveRarity("花尾燕缸"))
+        assertEquals(FishRarity.GOLD, FishRarityCatalog.resolveRarity("花尾燕虹"))
+        assertEquals(FishRarity.GOLD, FishRarityCatalog.resolveRarity("花尾燕杠"))
+        assertEquals("红衫鱼", FishRarityCatalog.normalizeFishName("红衫鱼"))
+        assertEquals("红绿灯鱼", FishRarityCatalog.normalizeFishName("红绿灯鱼"))
     }
 }

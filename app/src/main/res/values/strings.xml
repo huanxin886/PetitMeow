@@ -2427,6 +2427,8 @@
     <string name="notification_report_label_radiant">焕彩</string>
     <string name="notification_report_label_new">新图鉴</string>
     <string name="notification_report_label_escaped">脱钩</string>
+    <string name="notification_report_label_bite_timeouts">等咬超时</string>
+    <string name="notification_report_label_reel_timeouts">收线超时</string>
     <string name="notification_report_label_timeouts">超时</string>
     <string name="notification_report_label_eats">补食</string>
     <string name="notification_report_label_catch_rate">收竿率</string>

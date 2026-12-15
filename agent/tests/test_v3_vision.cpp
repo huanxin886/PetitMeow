@@ -1056,3 +1056,87 @@ PETIT_TEST(V3BobberShadowDimRedReticleAndZeroSunsetSandFp) {
         }
     }
 }
+
+// 亮水面波纹叠加虚线环：即使波纹抬高暗隙对比度（>32），自适应相对阈值 + 双翼背景 + 周期暗隙仍须判 Miss，
+// 同时局部单侧被浪花遮挡 60° 的真鱼实线环仍稳定判 Hit。
+PETIT_TEST(BobberVisionBrightRippleDashedRingRejectedAndSolidAccepted) {
+    constexpr double kPi = 3.14159265358979323846;
+    petit::CoordMapper m720(1280, 720);
+
+    petit::Image hit_tpl(24, 30, 3);
+    hit_tpl.fill_bgr(190, 120, 20);
+    hit_tpl.fill_rect_bgr({9, 5, 6, 20}, 248, 248, 248);
+    hit_tpl.fill_rect_bgr({6, 11, 12, 8}, 252, 252, 252);
+
+    auto blit_bgr = [](petit::Image& dst, const petit::Image& src, int ox, int oy) {
+        for (int y = 0; y < src.height(); ++y) {
+            const int dy = oy + y;
+            if (dy < 0 || dy >= dst.height()) continue;
+            for (int x = 0; x < src.width(); ++x) {
+                const int dx = ox + x;
+                if (dx < 0 || dx >= dst.width()) continue;
+                const std::uint8_t* p = src.ptr(x, y);
+                dst.set_bgr(dx, dy, p[0], p[1], p[2]);
+            }
+        }
+    };
+
+    petit::BobberDetector det;
+    det.set_templates(hit_tpl, {});
+
+    const int cx = 640;
+    const int cy = 320;
+
+    // 1. 亮波纹覆在虚线环外圈：环内 0.72*rx 偏暗（如深水/礁石阴影），环上与环外呈亮水面反光（ct≈55 > 32），
+    //    白虚线弧段更亮（ct≈145）。旧固定阈值 32 会把暗隙全判亮并误判 Hit；加固后必须精准判 Miss！
+    {
+        petit::Image ripple_dashed(1280, 720, 3);
+        ripple_dashed.fill_bgr(175, 165, 145); // 亮反光水面（高 V、低 S）
+        // 环内暗水/礁石底影（覆盖 0.72*rx 采样区，制造单侧对比度虚高）
+        for (int y = cy - 40; y <= cy + 50; ++y) {
+            for (int x = cx - 50; x <= cx + 50; ++x) {
+                const double nx = static_cast<double>(x - cx) / 46.0;
+                const double ny = static_cast<double>(y - (cy + 8)) / 30.0;
+                if (nx * nx + ny * ny <= 1.0) {
+                    ripple_dashed.set_bgr(x, y, 130, 85, 25);
+                }
+            }
+        }
+        blit_bgr(ripple_dashed, hit_tpl, cx - hit_tpl.width() / 2, cy - hit_tpl.height() / 2);
+        for (int a = 0; a < 360; ++a) {
+            if ((a / 15) % 2 == 1) continue; // 12 段白色虚线
+            const double rad = static_cast<double>(a) * kPi / 180.0;
+            const double ca = std::cos(rad);
+            const double sa = std::sin(rad);
+            for (int t = -2; t <= 2; ++t) {
+                const int px = static_cast<int>(std::lround(cx + (56.0 + t) * ca));
+                const int py = static_cast<int>(std::lround(cy + 8 + (36.0 + t * (36.0 / 56.0)) * sa));
+                ripple_dashed.set_bgr(px, py, 252, 252, 252);
+            }
+        }
+        const petit::BobberHit bh = det.detect(ripple_dashed.view(), m720);
+        EXPECT_EQ(bh.state, petit::BobberState::Miss);
+        EXPECT_TRUE(bh.ring_transitions >= 12);
+    }
+
+    // 2. 真实实线环即便单侧 60° 弧段被浪花遮断，仍保持长连续亮弧与极少暗隙 -> 稳稳判 Hit！
+    {
+        petit::Image partial_solid(1280, 720, 3);
+        partial_solid.fill_bgr(185, 120, 22);
+        blit_bgr(partial_solid, hit_tpl, cx - hit_tpl.width() / 2, cy - hit_tpl.height() / 2);
+        for (int a = 0; a < 360; ++a) {
+            if (a >= 30 && a < 90) continue; // 模拟单侧 60° 遮挡
+            const double rad = static_cast<double>(a) * kPi / 180.0;
+            const double ca = std::cos(rad);
+            const double sa = std::sin(rad);
+            for (int t = -2; t <= 2; ++t) {
+                const int px = static_cast<int>(std::lround(cx + (56.0 + t) * ca));
+                const int py = static_cast<int>(std::lround(cy + 8 + (36.0 + t * (36.0 / 56.0)) * sa));
+                partial_solid.set_bgr(px, py, 250, 250, 250);
+            }
+        }
+        const petit::BobberHit sh = det.detect(partial_solid.view(), m720);
+        EXPECT_EQ(sh.state, petit::BobberState::Hit);
+        EXPECT_TRUE(sh.ring_transitions <= 4);
+    }
+}

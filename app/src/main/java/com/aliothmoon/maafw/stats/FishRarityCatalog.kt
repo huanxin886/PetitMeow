@@ -285,31 +285,52 @@ object FishRarityCatalog {
         '鱣' to '鳣',
     )
 
-    /** 实测日志中确定的 22 组 OCR 错别字 / 异体字映射。 */
-    val OCR_FISH_ALIASES: Map<String, String> = mapOf(
-        "赤红" to "赤魟",
-        "花尾燕红" to "花尾燕魟",
-        "豹纹红" to "豹纹魟",
-        "鞭尾红" to "鞭尾魟",
-        "黑斑条尾红" to "黑斑条尾魟",
-        "蓝斑条尾红" to "蓝斑条尾魟",
-        "多鳞沙粒红" to "多鳞沙粒魟",
-        "虎河豚" to "虎河鲀",
-        "翻车豚" to "翻车鲀",
-        "金球豚" to "金球鲀",
-        "箱豚" to "箱鲀",
-        "斑腰单孔豚" to "斑腰单孔鲀",
-        "真多棘鳞豚" to "真多棘鳞鲀",
-        "暗纹东方豚" to "暗纹东方鲀",
-        "角扳机豚" to "角扳机鲀",
-        "潜水艇河豚" to "潜水艇河鲀",
-        "松球鱼" to "松毬鱼",
-        "黑珍珠鳉" to "黑珍珠鱂",
-        "红杉鱼" to "红衫鱼",
-        "玫瑰䰾" to "玫瑰鿕",
-        "玫瑰鲃" to "玫瑰鿕",
-        "金黄突额隆头鱼" to "黄金突额隆头鱼",
+    private val STINGRAY_STEMS: List<String> = listOf(
+        "赤",
+        "花尾燕",
+        "豹纹",
+        "鞭尾",
+        "黑斑条尾",
+        "蓝斑条尾",
+        "多鳞沙粒",
+        "满天星黑白",
     )
+
+    private val STINGRAY_CONFUSABLE_TAILS: List<String> = listOf(
+        "红",
+        "虹",
+        "缸",
+        "杠",
+        "扛",
+        "肛",
+        "江",
+        "工",
+    )
+
+    /** 实测日志与形近字审计确定的 OCR 错别字 / 异体字映射（含全部 8 种魟鱼 × 8 类形近尾字）。 */
+    val OCR_FISH_ALIASES: Map<String, String> = buildMap {
+        for (stem in STINGRAY_STEMS) {
+            val canonical = "${stem}魟"
+            for (tail in STINGRAY_CONFUSABLE_TAILS) {
+                put("$stem$tail", canonical)
+            }
+        }
+        put("虎河豚", "虎河鲀")
+        put("翻车豚", "翻车鲀")
+        put("金球豚", "金球鲀")
+        put("箱豚", "箱鲀")
+        put("斑腰单孔豚", "斑腰单孔鲀")
+        put("真多棘鳞豚", "真多棘鳞鲀")
+        put("暗纹东方豚", "暗纹东方鲀")
+        put("角扳机豚", "角扳机鲀")
+        put("潜水艇河豚", "潜水艇河鲀")
+        put("松球鱼", "松毬鱼")
+        put("黑珍珠鳉", "黑珍珠鱂")
+        put("红杉鱼", "红衫鱼")
+        put("玫瑰䰾", "玫瑰鿕")
+        put("玫瑰鲃", "玫瑰鿕")
+        put("金黄突额隆头鱼", "黄金突额隆头鱼")
+    }
 
     /** 将原始鱼名规范化为查表键（去空白、繁转简、OCR 错别字修正）。 */
     fun normalizeFishName(raw: String?): String {

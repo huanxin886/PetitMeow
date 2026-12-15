@@ -224,6 +224,8 @@ object NotificationWebhookFormatter {
                 put("casts", fish.casts)
                 put("catches", fish.catches)
                 put("escaped", fish.escaped)
+                put("bite_timeouts", fish.biteTimeouts)
+                put("reel_timeouts", fish.reelTimeouts)
                 put("timeouts", fish.timeouts)
                 put("eats", fish.eats)
                 put("catches_per_hour", fish.catchesPerHour)

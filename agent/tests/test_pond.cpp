@@ -188,8 +188,17 @@ PETIT_TEST(PondConfigClearsSprintModeAndParsesSunHoursM02) {
     EXPECT_EQ(defaults.sunrise, 420);
     EXPECT_EQ(defaults.sunset, 960);
     EXPECT_EQ(defaults.fishing.cast_strategy, CastStrategy::V034Classic);
+    EXPECT_NEAR(defaults.fishing.bite_timeout_s, 20.0, 1e-9);
+    EXPECT_NEAR(defaults.fishing.reel_timeout_s, 60.0, 1e-9);
     EXPECT_EQ(defaults.fishing.effective_sprint_mode(), PatrolSprintMode::Off);
     EXPECT_FALSE(defaults.fishing.effective_continuous_sprint());
+
+    const auto wide_timeout = PondFishingConfig::from_json(R"({"bite_timeout_s":40,"reel_timeout_s":120})");
+    EXPECT_TRUE(wide_timeout.error.empty());
+    EXPECT_NEAR(wide_timeout.fishing.bite_timeout_s, 40.0, 1e-9);
+    EXPECT_NEAR(wide_timeout.fishing.reel_timeout_s, 120.0, 1e-9);
+    EXPECT_EQ(PondFishingConfig::from_json(R"({"reel_timeout_s":121})").error, "invalid_pond_timeout");
+    EXPECT_EQ(PondFishingConfig::from_json(R"({"bite_timeout_s":7})").error, "invalid_pond_timeout");
 
     for (const auto* strategy : {"v034_classic", "mobile_refined", "center_recheck", "flick_cast"}) {
         const auto cfg = PondFishingConfig::from_json(
@@ -1798,6 +1807,39 @@ PETIT_TEST(PondBlurredModalOcclusionRecoveryAndSprintOption) {
             };
             const auto off_cfg = PondFishingConfig::from_json(R"({"enable_sprint":false,"patrol_minutes":5,"use_onnx":false})");
             const auto res = run_pond_fishing(f.ctx, off_cfg);
+            EXPECT_TRUE(res.ok);
+            int c2_down_count = 0;
+            for (const auto& ev : f.backend.events) {
+                if (ev.contact == 2 && ev.kind == 'D') ++c2_down_count;
+            }
+            EXPECT_EQ(c2_down_count, 0);
+        }
+
+        // 3d. [NF-01] 回归：首帧见候选鱼影但 confirm 复核帧鱼影消失 -> 走 after = std::move(confirm) 后释放 after = {}，
+        //     随后 enable_sprint=true 读取 before_step.view() 识别疾跑黄光（零悬垂视图 UAF，不误点 contact 2）。
+        {
+            PondFixture f;
+            TouchGuard multi_touch(f.backend, capability_for_backend(BackendMode::Shizuku));
+            f.ctx.touch = &multi_touch;
+            auto make_pond_water_and_road = [&](int call_idx, bool draw_transient_fish, bool with_yellow_glow) {
+                Image img = make_moving_road(f.mapper, call_idx, with_yellow_glow);
+                // 右侧添加足够大且深青的鱼塘水面以触发 pond_fish 检测
+                img.fill_rect_bgr({720, 120, 420, 360}, 168, 128, 38);
+                if (draw_transient_fish) {
+                    img.fill_rect_bgr({880, 260, 48, 28}, 95, 55, 14);
+                }
+                return img;
+            };
+            f.frames.hook = [&](int call_idx) -> Result<Image> {
+                if (call_idx >= 10) {
+                    f.clock.time += 1200.0;
+                }
+                // 奇数帧短暂出现候选鱼影，紧随其后的 confirm 帧鱼影消失且带疾跑黄光 -> 必走 after = std::move(confirm) + after = {} 分支
+                const bool transient_fish = (call_idx % 2 == 1);
+                return Result<Image>::success(
+                    make_pond_water_and_road(call_idx, transient_fish, /*with_yellow_glow=*/true));
+            };
+            const auto res = run_pond_fishing(f.ctx, on_cfg);
             EXPECT_TRUE(res.ok);
             int c2_down_count = 0;
             for (const auto& ev : f.backend.events) {

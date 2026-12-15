@@ -114,6 +114,8 @@ data class ReportLabels(
     val labelRadiant: String = "Radiant",
     val labelNewSpecies: String = "New",
     val labelEscaped: String = "Escaped",
+    val labelBiteTimeouts: String = "Bite Timeouts",
+    val labelReelTimeouts: String = "Reel Timeouts",
     val labelTimeouts: String = "Timeouts",
     val labelEats: String = "Bait/Food",
     val labelCatchRate: String = "Catch Rate",
@@ -189,6 +191,8 @@ data class ReportLabels(
             labelRadiant = renderText(uiTextOf(R.string.notification_report_label_radiant)),
             labelNewSpecies = renderText(uiTextOf(R.string.notification_report_label_new)),
             labelEscaped = renderText(uiTextOf(R.string.notification_report_label_escaped)),
+            labelBiteTimeouts = renderText(uiTextOf(R.string.notification_report_label_bite_timeouts)),
+            labelReelTimeouts = renderText(uiTextOf(R.string.notification_report_label_reel_timeouts)),
             labelTimeouts = renderText(uiTextOf(R.string.notification_report_label_timeouts)),
             labelEats = renderText(uiTextOf(R.string.notification_report_label_eats)),
             labelCatchRate = renderText(uiTextOf(R.string.notification_report_label_catch_rate)),
@@ -359,6 +363,8 @@ data class NotificationReport(
         val casts: Int = 0,
         val catches: Int = 0,
         val escaped: Int = 0,
+        val biteTimeouts: Int = 0,
+        val reelTimeouts: Int = 0,
         val timeouts: Int = 0,
         val eats: Int = 0,
         val catchesPerHour: Double = 0.0,
@@ -447,7 +453,14 @@ data class NotificationReport(
 
             val events = buildList {
                 if (fish.escaped > 0) add("${labels.labelEscaped} ${fish.escaped}")
-                if (fish.timeouts > 0) add("${labels.labelTimeouts} ${fish.timeouts}")
+                if (fish.biteTimeouts > 0 || fish.reelTimeouts > 0) {
+                    if (fish.biteTimeouts > 0) add("${labels.labelBiteTimeouts} ${fish.biteTimeouts}")
+                    if (fish.reelTimeouts > 0) add("${labels.labelReelTimeouts} ${fish.reelTimeouts}")
+                    val uncategorized = (fish.timeouts - fish.biteTimeouts - fish.reelTimeouts).coerceAtLeast(0)
+                    if (uncategorized > 0) add("${labels.labelTimeouts} $uncategorized")
+                } else if (fish.timeouts > 0) {
+                    add("${labels.labelTimeouts} ${fish.timeouts}")
+                }
                 if (fish.eats > 0) add("${labels.labelEats} ${fish.eats}")
             }
             if (events.isNotEmpty() && !compact) {
@@ -578,6 +591,8 @@ object FishingReportSummaryCollector {
             casts = agg.totalCasts,
             catches = agg.totalCatches,
             escaped = agg.totalEscaped,
+            biteTimeouts = agg.totalBiteTimeouts,
+            reelTimeouts = agg.totalReelTimeouts,
             timeouts = agg.totalTimeouts,
             eats = agg.totalEats,
             catchesPerHour = agg.estimatedCatchesPerHour,
