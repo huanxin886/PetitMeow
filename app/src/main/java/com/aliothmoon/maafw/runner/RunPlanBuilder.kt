@@ -679,8 +679,8 @@ object RunPlanBuilder {
             if (!option.applicability.matches(controllerName, resourceName)) return
             when (option) {
                 is OptionDefinition.Choice -> {
-                    // 存的 case 失效与未设值同样回落，与 Resolver 同源（先做历史选项值透明兼容归一）
-                    val case = option.selectedCase(ConfigurationResolver.normalizeOptionValue(option, values[name]))
+                    // 存的 case 失效与未设值同样回落，与 Resolver 同源
+                    val case = option.selectedCase(values[name])
                     if (case == null) {
                         diagnostics += runtimeError(
                             scopeLabel,

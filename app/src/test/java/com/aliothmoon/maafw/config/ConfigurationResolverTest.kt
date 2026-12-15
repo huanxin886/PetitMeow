@@ -495,7 +495,7 @@ class ConfigurationResolverTest {
     }
 
     @Test
-    fun `coastal sprint option maps legacy on to always, preserves off, resolves three modes, and isolates remembered values`() {
+    fun `coastal sprint option falls back stale case to default, resolves three modes, and isolates remembered values`() {
         val smartPatch = Json.parseToJsonElement(
             """{"PetitCoastalFishing":{"custom_action_param":{"sprint_mode":"smart","continuous_sprint":true}}}""",
         ) as JsonObject
@@ -571,9 +571,6 @@ class ConfigurationResolverTest {
             val editor = resolved.activeConfiguration!!.tasks.single().options.single()
             assertEquals(OptionKind.Select, editor.kind)
             assertEquals(listOf(expectedCase), editor.activeCases.map { it.name })
-            if (savedCase == "on") {
-                assertEquals(OptionValue.SingleCase("always"), editor.value)
-            }
 
             val built = RunPlanBuilder.build(def, userCfg)
             assertTrue("Expected RunPlanResult.Success for savedCase=$savedCase, got $built", built is RunPlanResult.Success)
@@ -587,12 +584,18 @@ class ConfigurationResolverTest {
             assertEquals(expectedCase, telemetry[ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT])
         }
 
-        // 历史 "on" 透明映射为 "always"，"off" 保持 "off"，三态与未设值均准确对齐
-        verifyCase(savedCase = "on", expectedCase = "always", expectedSprintMode = "always", expectedContinuous = true)
+        // 不在可选集合中的失效 case 由 Choice.selectedCase 自动回落默认 "smart"，不再硬编码特判映射
+        verifyCase(savedCase = "on", expectedCase = "smart", expectedSprintMode = "smart", expectedContinuous = true)
         verifyCase(savedCase = "off", expectedCase = "off", expectedSprintMode = "off", expectedContinuous = false)
         verifyCase(savedCase = "smart", expectedCase = "smart", expectedSprintMode = "smart", expectedContinuous = true)
         verifyCase(savedCase = "always", expectedCase = "always", expectedSprintMode = "always", expectedContinuous = true)
         verifyCase(savedCase = null, expectedCase = "smart", expectedSprintMode = "smart", expectedContinuous = true)
+
+        // 静态枚举遇未知值时由 coerceInputValues 自动回落默认，不抛 CorruptionException
+        val decodedUnknownEnum = UserConfigurationSerializer.decodeEnvelopeText(
+            """{"schemaVersion":1,"config":{"initialized":true,"themeMode":"ObsoleteTheme"}}""",
+        )
+        assertEquals(com.aliothmoon.maafw.domain.ThemeMode.System, decodedUnknownEnum.themeMode)
 
         // NON_INHERITED_REMEMBERED_OPTIONS 隔离历史记忆（含 "off" 与 "always"），新建任务显式锚定默认 "smart"
         assertTrue(ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT in ConfigurationResolver.NON_INHERITED_REMEMBERED_OPTIONS)
@@ -610,16 +613,16 @@ class ConfigurationResolverTest {
             OptionValue.SingleCase("smart"),
             created.tasks.single().optionValues[ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT],
         )
-        // 若模板显式携带旧值 "on"，也透明归一为 "always"
-        val explicitMigrated = ConfigurationResolver.initialOptionsForNewTask(
+        // 模板显式声明的合法值 "always" 覆盖默认 "smart"
+        val explicitAlways = ConfigurationResolver.initialOptionsForNewTask(
             definition = def,
             taskName = "PetitCoastalFishing",
             rememberedTaskOptions = remembered,
-            explicitOptions = mapOf(ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT to OptionValue.SingleCase("on")),
+            explicitOptions = mapOf(ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT to OptionValue.SingleCase("always")),
         )
         assertEquals(
             OptionValue.SingleCase("always"),
-            explicitMigrated[ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT],
+            explicitAlways[ConfigurationResolver.OPTION_COASTAL_CONTINUOUS_SPRINT],
         )
     }
 }

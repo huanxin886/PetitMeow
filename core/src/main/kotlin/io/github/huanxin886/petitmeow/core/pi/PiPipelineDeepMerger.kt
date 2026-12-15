@@ -175,9 +175,8 @@ object PiPipelineDeepMerger {
         "enable_visit_unstuck",
     )
 
-    private val VALID_PATROL_MODES = setOf("loop", "one_way", "single_pass")
-    private val LEGACY_SHORE_MODES = setOf("legacy_1d", "current", "no_sprint", "v0118", "v0117")
-    private val VALID_SHORE_MODES = LEGACY_SHORE_MODES + setOf("contour_2d", "contour_2d_walk")
+    private val VALID_PATROL_MODES = setOf("loop", "one_way")
+    private val VALID_SHORE_MODES = setOf("legacy_1d", "contour_2d")
     private val VALID_TARGET_QUALITIES = setOf("all", "gold_priority", "small", "medium", "large", "golden")
     private val VALID_CAST_STRATEGIES = setOf("v034_classic", "mobile_refined", "center_recheck", "flick_cast")
     private val VALID_SPRINT_MODES = setOf("smart", "always", "off")
@@ -406,34 +405,28 @@ object PiPipelineDeepMerger {
                     requestedClean,
                 )
             }
-            if (raw == "single_pass") "one_way" else raw
+            raw
         } else {
             "loop"
         }
 
-        val shoreRawKey = when {
-            "shore_mode" in requestedClean -> "shore_mode"
-            "contour_mode" in requestedClean -> "contour_mode"
-            "patrol_profile" in requestedClean -> "patrol_profile"
-            else -> null
-        }
-        val shoreMode = if (shoreRawKey != null) {
-            val raw = parseStrictString(requestedClean[shoreRawKey])
+        val shoreMode = if ("shore_mode" in requestedClean) {
+            val raw = parseStrictString(requestedClean["shore_mode"])
                 ?: return rejected(
                     action,
                     PiConfigErrorCode.CONFIG_TYPE_MISMATCH,
-                    "field '$shoreRawKey' must be string, got ${requestedClean[shoreRawKey]}",
+                    "field 'shore_mode' must be string, got ${requestedClean["shore_mode"]}",
                     requestedClean,
                 )
             if (raw !in VALID_SHORE_MODES) {
                 return rejected(
                     action,
                     PiConfigErrorCode.CONFIG_INVALID_ENUM,
-                    "unsupported $shoreRawKey '$raw'",
+                    "unsupported shore_mode '$raw'",
                     requestedClean,
                 )
             }
-            if (raw in LEGACY_SHORE_MODES) "legacy_1d" else "contour_2d"
+            raw
         } else {
             "contour_2d"
         }

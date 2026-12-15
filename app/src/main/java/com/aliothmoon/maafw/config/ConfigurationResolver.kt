@@ -48,30 +48,10 @@ object ConfigurationResolver {
     const val SPRINT_CASE_SMART = "smart"
     const val SPRINT_CASE_ALWAYS = "always"
     const val SPRINT_CASE_OFF = "off"
-    private const val LEGACY_SPRINT_CASE_ON = "on"
     val NON_INHERITED_REMEMBERED_OPTIONS: Set<String> = setOf(
         OPTION_COASTAL_PATROL_ONLY,
         OPTION_COASTAL_CONTINUOUS_SPRINT,
     )
-
-    /**
-     * 解析阶段历史选项值透明兼容归一（纯函数，不改写落盘原件；Resolver、RunPlanBuilder 与 TelemetrySummary 共用）：
-     * `CoastalFish_ContinuousSprint` 由二态 switch（`on`/`off`）升级为三态 select（`smart`/`always`/`off`）后，
-     * 当当前 PI 定义已切到三态（含 `always` 且不再含 `on`）时，将历史已保存的 `"on"` 透明映射为 `"always"`，
-     * `"off"` 保持 `"off"`；若定义仍为旧二态（含 `"on"` case）则原样保留。
-     */
-    fun normalizeOptionValue(option: OptionDefinition, value: OptionValue?): OptionValue? {
-        if (option is OptionDefinition.Choice &&
-            option.name == OPTION_COASTAL_CONTINUOUS_SPRINT &&
-            value is OptionValue.SingleCase &&
-            value.case == LEGACY_SPRINT_CASE_ON &&
-            option.cases.none { it.name == LEGACY_SPRINT_CASE_ON } &&
-            option.cases.any { it.name == SPRINT_CASE_ALWAYS }
-        ) {
-            return OptionValue.SingleCase(SPRINT_CASE_ALWAYS)
-        }
-        return value
-    }
 
     fun resolve(definition: ProjectDefinition, config: UserConfiguration): ResolvedProjectSession {
         val diagnostics = mutableListOf<Diagnostic>()
@@ -193,20 +173,16 @@ object ConfigurationResolver {
         val sanitizedRemembered = rememberedTaskOptions[taskName]
             .orEmpty()
             .filterKeys { it !in NON_INHERITED_REMEMBERED_OPTIONS }
-        val normalizedExplicit = explicitOptions.mapValues { (optionName, value) ->
-            val option = definition.options[optionName]
-            if (option != null) normalizeOptionValue(option, value) ?: value else value
-        }
         val explicitDefaults = buildMap<String, OptionValue> {
             val task = definition.task(taskName) ?: return@buildMap
             for (optionName in task.optionNames) {
-                if (optionName !in NON_INHERITED_REMEMBERED_OPTIONS || optionName in normalizedExplicit) continue
+                if (optionName !in NON_INHERITED_REMEMBERED_OPTIONS || optionName in explicitOptions) continue
                 val choice = definition.options[optionName] as? OptionDefinition.Choice ?: continue
                 val defaultCase = choice.defaultCase?.takeIf(String::isNotBlank) ?: continue
                 put(optionName, OptionValue.SingleCase(defaultCase))
             }
         }
-        return sanitizedRemembered + explicitDefaults + normalizedExplicit
+        return sanitizedRemembered + explicitDefaults + explicitOptions
     }
 
     /**
@@ -418,7 +394,7 @@ object ConfigurationResolver {
         depth: Int,
         visited: Set<String>,
     ): OptionEditorState {
-        val value = normalizeOptionValue(option, values[option.name])
+        val value = values[option.name]
         return when (option) {
             is OptionDefinition.Choice -> {
                 val selected = option.selectedCase(value)?.name
