@@ -1521,7 +1521,7 @@ PETIT_TEST(CoastNavigatorUsesCoastalSegmenterAiAndRejectsColdBlueSnow) {
     }
 
     // 2. 当本机存在 ORT 与 coastal_seg.onnx 时，验证 coast_navigator 优先走 ONNX 语义分割而非绕过回退纯 C++。
-    const fs::path repo_res = fs::path(__FILE__).parent_path().parent_path().parent_path() / "resource/resource";
+    const fs::path repo_res(PETIT_REPO_RESOURCE_DIR);
     const fs::path seg_model = repo_res / "model/coastal/coastal_seg.onnx";
     if (petit::OrtRuntime::instance().available() && fs::is_regular_file(seg_model)) {
         petit::CoastalAiBundle bundle;

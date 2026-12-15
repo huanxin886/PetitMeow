@@ -131,9 +131,21 @@ class PiAssetsConventionPlugin : Plugin<Project> {
                     dependsOn(verifyPiAssets, packPiArchive)
                 }
 
-            // 仅约束执行顺序而不增加依赖：当同一命令显式联跑 verifyPiAssets 与单测时，确保 pi/ 落盘后再跑单测。
+            // 仅约束执行顺序而不增加依赖：当同一命令显式联跑 verifyPiAssets 与单测时，确保 pi/ 落盘后再跑单测；
+            // 同时向单测注入已解析的 PI 源码目录与轻量 JSON 输入指纹，使单跑 :app:testDebugUnitTest 在干净环境/CI
+            // 下无需 syncPiAssets / packPiArchive 即可实时校验最新 PI 契约且绝不误读陈旧快照。
             tasks.withType<Test>().configureEach {
                 mustRunAfter(syncPiAssets)
+                if (assetsSourceDir != null) {
+                    val piSourceFile = file(assetsSourceDir)
+                    systemProperty("petit.pi.sourceDir", piSourceFile.absolutePath)
+                    inputs.files(
+                        fileTree(piSourceFile) {
+                            include("interface.json", "manifest.json", "**/*.json")
+                            exclude(".git/**", "node_modules/**", ".venv/**", "__pycache__/**")
+                        },
+                    ).withPathSensitivity(PathSensitivity.RELATIVE)
+                }
             }
         }
     }

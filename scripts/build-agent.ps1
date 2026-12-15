@@ -310,12 +310,18 @@ $ninja = Assert-Tool "ninja"
 $ccache = $null
 $ccacheCmakeArgs = @()
 if ($NoCcache) {
-    $ccacheCmakeArgs += "-DPETIT_USE_CCACHE=OFF"
+    # 显式清空已有 CMakeCache 中的 compiler launcher，确保不带 -Clean 重配时立刻停用 ccache。
+    $ccacheCmakeArgs += @(
+        "-DPETIT_USE_CCACHE=OFF",
+        "-DCMAKE_CXX_COMPILER_LAUNCHER=",
+        "-DCMAKE_C_COMPILER_LAUNCHER="
+    )
 } else {
     $ccacheCmd = Get-Command "ccache" -ErrorAction SilentlyContinue
     if ($ccacheCmd) {
         $ccache = ($ccacheCmd.Source -replace '\\', '/')
         $ccacheCmakeArgs += @(
+            "-DPETIT_USE_CCACHE=ON",
             "-DCMAKE_CXX_COMPILER_LAUNCHER=$ccache",
             "-DCMAKE_C_COMPILER_LAUNCHER=$ccache"
         )
@@ -378,7 +384,9 @@ if (-not $HostOnly) {
 
         Write-Host "[petit-agent] 配置 Android $targetAbi 交叉编译 (NDK=$resolvedNdk, API=$ApiLevel, variant=$AgentVariant, PETIT_DEBUG_PACKAGE=$debugPkgFlag) ..."
         $androidCcacheArgs = @($ccacheCmakeArgs)
-        if ($ccache) {
+        if ($NoCcache) {
+            $androidCcacheArgs += "-DANDROID_CCACHE="
+        } elseif ($ccache) {
             $androidCcacheArgs += "-DANDROID_CCACHE=$ccache"
         }
         & $cmake -S $AgentSrc -B $androidBuildDir -G Ninja `
