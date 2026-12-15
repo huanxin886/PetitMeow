@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw.remote.internal
 
+import com.aliothmoon.maafw.bridge.DriverClass
 import com.aliothmoon.maafw.runner.DisplayErrorCodes
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -228,5 +230,42 @@ class FrameHealthTriageTest {
         assertEquals(FrameHealthStatus.CAPTURE_STALE, third.status)
         assertEquals(DisplayErrorCodes.CAPTURE_STALE, third.errorCode)
         assertFalse(third.allowBusinessInput)
+    }
+
+    @After
+    fun resetStaleFrameGuard() {
+        StaleFrameGuard.resetForTest()
+    }
+
+    @Test
+    fun `05-02 expectedDisplayGeneration 失配经 onVerdict 触发并阻断 DriverClass 虚拟屏业务输入`() {
+        val triage = FrameHealthTriage()
+        val verdicts = mutableListOf<FrameHealthVerdict>()
+
+        // 正常同代允许业务输入
+        StaleFrameGuard.evaluateSampleForTest(
+            triage = triage,
+            sample = baseSample(nowMs = 1_000L, expectedGen = 5L, observedGen = 5L),
+            onVerdict = { verdicts += it },
+        )
+        assertTrue(StaleFrameGuard.isBusinessInputAllowed())
+
+        // 本轮绑定代次 5 与观测代次 6 失配 -> onVerdict 触发且 isBusinessInputAllowed 置 false
+        val mismatch = StaleFrameGuard.evaluateSampleForTest(
+            triage = triage,
+            sample = baseSample(nowMs = 2_000L, expectedGen = 5L, observedGen = 6L),
+            onVerdict = { verdicts += it },
+        )
+        assertEquals(FrameHealthStatus.DISPLAY_TARGET_MISMATCH, mismatch.status)
+        assertEquals(2, verdicts.size)
+        assertFalse(StaleFrameGuard.isBusinessInputAllowed())
+
+        // DriverClass 虚拟屏业务输入必须立刻被阻断返回 false，而停机后门禁恢复放行
+        assertFalse(DriverClass.touchDown(100, 100, 0, 2))
+        assertFalse(DriverClass.touchMove(120, 100, 0, 2))
+        assertFalse(DriverClass.keyDown(4, 2))
+
+        StaleFrameGuard.stop()
+        assertTrue(StaleFrameGuard.isBusinessInputAllowed())
     }
 }

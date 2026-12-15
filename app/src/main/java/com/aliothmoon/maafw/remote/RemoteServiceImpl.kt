@@ -16,9 +16,11 @@ import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.remote.internal.ActivityUtils
 import com.aliothmoon.maafw.remote.internal.DisplayLifecycle
 import com.aliothmoon.maafw.remote.internal.AppWatchdog
+import com.aliothmoon.maafw.remote.internal.FrameHealthVerdict
 import com.aliothmoon.maafw.remote.internal.GameFpsMonitor
 import com.aliothmoon.maafw.remote.internal.GestureRecorder
 import com.aliothmoon.maafw.remote.internal.PermissionGrantHelper
+import com.aliothmoon.maafw.remote.internal.RecoveryAction
 import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.remote.internal.PowerController
 import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager
@@ -618,6 +620,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     override fun startRun(runPlanJson: String?): Boolean {
         if (runPlanJson.isNullOrBlank()) return false
+        val expectedDisplayGen = VirtualDisplayManager.getDisplayGeneration()
         return executeStartRun(
             displayMode = virtualDisplayMode.get(),
             setBgrConsumerActive = NativeBridgeLib::setBgrConsumerActive,
@@ -626,11 +629,28 @@ class RemoteServiceImpl : RemoteService.Stub() {
             startWatchdog = { AppWatchdog.startWatching(runner::isRunning) },
             startStaleFrameGuard = {
                 staleFrameGuardActive.set(true)
-                StaleFrameGuard.start(runner::isRunning)
+                StaleFrameGuard.start(
+                    isRunActive = runner::isRunning,
+                    expectedDisplayGeneration = { expectedDisplayGen },
+                    targetPackageProvider = { AppWatchdog.targetPackage },
+                    onVerdict = ::handleStaleFrameVerdict,
+                )
             },
             syncKeepAlive = ::syncUserActivityKeepAlive,
             syncBgrConsumerOnReject = ::syncBgrConsumerActive,
         )
+    }
+
+    private fun handleStaleFrameVerdict(verdict: FrameHealthVerdict) {
+        if (verdict.allowBusinessInput) return
+        // 过期帧/错屏/持续白屏阻断业务输入时，立即释放已按下触控防卡键；超恢复上限则业务熔断停机
+        runCatching { cancelTouches() }
+        if (verdict.recoveryAction == RecoveryAction.STOP_AND_DIAGNOSE && runner.isRunning()) {
+            runner.stopForFailure(
+                errorCode = verdict.errorCode ?: com.aliothmoon.maafw.runner.DisplayErrorCodes.CAPTURE_STALE,
+                reason = verdict.detail,
+            )
+        }
     }
 
     override fun stopRun(): Boolean {

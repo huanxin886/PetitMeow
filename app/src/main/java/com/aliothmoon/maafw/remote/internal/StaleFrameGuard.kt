@@ -43,6 +43,9 @@ object StaleFrameGuard {
     @Volatile
     private var lastMetrics: NativeFrameHealthMetrics? = null
 
+    @Volatile
+    private var guardActive: Boolean = false
+
     /** 读取原生帧健康快照；原生库未加载或异常时退回最小帧号视图 */
     fun readNativeHealthMetrics(): NativeFrameHealthMetrics {
         val raw = if (NativeBridgeLib.LOADED) {
@@ -82,15 +85,19 @@ object StaleFrameGuard {
 
     fun latestMetrics(): NativeFrameHealthMetrics? = lastMetrics
 
-    /** 最近一次分诊是否允许后台业务输入；尚未产生异常裁决时不额外拦截 */
-    fun isBusinessInputAllowed(): Boolean = lastVerdict?.allowBusinessInput ?: true
+    /** 最近一次分诊是否允许后台业务输入；未运行或尚未产生异常裁决时不额外拦截 */
+    fun isBusinessInputAllowed(): Boolean {
+        if (!guardActive) return true
+        return lastVerdict?.allowBusinessInput ?: true
+    }
 
-    /** [isRunActive] 返回 false 后自己收摊：一轮自然跑完没有人来调 [stop] */
+    /** [isRunActive] 返回 false 后自己收摊：冻结调用时刻的虚拟屏代次，避免与实时值自比 */
     @Synchronized
     fun start(isRunActive: () -> Boolean) {
+        val capturedGeneration = VirtualDisplayManager.getDisplayGeneration()
         start(
             isRunActive = isRunActive,
-            expectedDisplayGeneration = { VirtualDisplayManager.getDisplayGeneration() },
+            expectedDisplayGeneration = { capturedGeneration },
             targetPackageProvider = { AppWatchdog.targetPackage },
             policy = FrameHealthPolicy(),
             onVerdict = null,
@@ -107,21 +114,42 @@ object StaleFrameGuard {
     ) {
         job?.cancel()
         lastVerdict = null
+        guardActive = true
         job = scope.launch {
             val detector = StaleFrameDetector()
             val triage = FrameHealthTriage(policy)
             livenessCheckedMs = 0L
-            while (isActive && isRunActive()) {
-                delay(TICK_MS)
-                tick(detector, triage, expectedDisplayGeneration, targetPackageProvider, onVerdict)
+            try {
+                while (isActive && isRunActive()) {
+                    delay(TICK_MS)
+                    tick(detector, triage, expectedDisplayGeneration, targetPackageProvider, onVerdict)
+                }
+            } finally {
+                guardActive = false
             }
         }
     }
 
     @Synchronized
     fun stop() {
+        guardActive = false
         job?.cancel()
         job = null
+    }
+
+    internal fun evaluateSampleForTest(
+        triage: FrameHealthTriage,
+        sample: FrameHealthSample,
+        onVerdict: ((FrameHealthVerdict) -> Unit)? = null,
+    ): FrameHealthVerdict {
+        guardActive = true
+        return applyVerdict(triage.evaluate(sample), onVerdict)
+    }
+
+    internal fun resetForTest() {
+        guardActive = false
+        lastVerdict = null
+        lastMetrics = null
     }
 
     private fun tick(
@@ -142,9 +170,15 @@ object StaleFrameGuard {
             Ln.w("StaleFrameGuard: nothing draws display $displayId anymore, frame buffer blanked")
         }
 
-        // 2. VD-01 帧健康分诊：仅在具备原生时间戳或发生归属异常时记录完整分诊
+        // 2. VD-01 帧健康分诊：用本轮绑定的 expectedDisplayGeneration 核对实时屏代次与原生帧缓冲代次
         val expectedGen = expectedDisplayGeneration()
-        val observedGen = VirtualDisplayManager.getDisplayGeneration()
+        val liveGen = VirtualDisplayManager.getDisplayGeneration()
+        val frameGen = metrics.displayGeneration
+        val observedGen = when {
+            expectedGen > 0L && liveGen != expectedGen -> liveGen
+            expectedGen > 0L && frameGen > 0L && frameGen != expectedGen -> frameGen
+            else -> liveGen
+        }
         val targetPkg = targetPackageProvider()
         val windowCheck = if (!targetPkg.isNullOrBlank()) {
             ActivityUtils.verifyTargetWindow(targetPkg, displayId, includeDumpsysFallback = false)
@@ -185,6 +219,13 @@ object StaleFrameGuard {
                 targetProcessAlive = alive,
             ),
         )
+        applyVerdict(verdict, onVerdict)
+    }
+
+    private fun applyVerdict(
+        verdict: FrameHealthVerdict,
+        onVerdict: ((FrameHealthVerdict) -> Unit)?,
+    ): FrameHealthVerdict {
         val prevStatus = lastVerdict?.status
         lastVerdict = verdict
         if (verdict.status != prevStatus && verdict.status != FrameHealthStatus.OK) {
@@ -195,6 +236,7 @@ object StaleFrameGuard {
             )
         }
         onVerdict?.invoke(verdict)
+        return verdict
     }
 
     private fun observe(displayId: Int): Observation? =
