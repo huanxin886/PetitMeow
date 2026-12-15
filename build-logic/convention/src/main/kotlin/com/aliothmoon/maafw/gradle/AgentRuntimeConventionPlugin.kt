@@ -212,6 +212,12 @@ class AgentRuntimeConventionPlugin : Plugin<Project> {
                         .withPathSensitivity(PathSensitivity.RELATIVE)
                     dependsOn(verifyAgentRuntimes, syncAgentJniLibs)
                 }
+
+            // Gradle 9 要求读取 variant.sources.assets / jniLibs 的 Lint 任务声明显式顺序边。
+            tasks.matching { it.name.contains("lint", ignoreCase = true) }
+                .configureEach {
+                    mustRunAfter(syncAgentAssets, syncAgentJniLibs)
+                }
         }
     }
 }

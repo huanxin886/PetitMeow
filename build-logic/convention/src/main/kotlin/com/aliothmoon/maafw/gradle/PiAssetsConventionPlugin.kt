@@ -131,6 +131,13 @@ class PiAssetsConventionPlugin : Plugin<Project> {
                     dependsOn(verifyPiAssets, packPiArchive)
                 }
 
+            // Gradle 9 要求读取 variant.sources.assets 的 Lint 任务声明显式顺序边；
+            // 使用 mustRunAfter 消除 assembleRelease 下 LintModelWriterTask 隐式依赖报错，且不影响纯单测跳过重资产。
+            tasks.matching { it.name.contains("lint", ignoreCase = true) }
+                .configureEach {
+                    mustRunAfter(packPiArchive)
+                }
+
             // 仅约束执行顺序而不增加依赖：当同一命令显式联跑 verifyPiAssets 与单测时，确保 pi/ 落盘后再跑单测；
             // 同时向单测注入已解析的 PI 源码目录与轻量 JSON 输入指纹，使单跑 :app:testDebugUnitTest 在干净环境/CI
             // 下无需 syncPiAssets / packPiArchive 即可实时校验最新 PI 契约且绝不误读陈旧快照。
