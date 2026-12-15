@@ -9,11 +9,13 @@
 #include <string>
 #include <vector>
 
+#include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/coastal_ai.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/task_nav_actions.hpp"
+#include "petit/network_recovery.hpp"
 #include "petit/pitch_control.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/virtual_joystick.hpp"
@@ -48,6 +50,70 @@ bool contains_any(std::string_view compact, const std::initializer_list<std::str
         }
     }
     return false;
+}
+
+bool is_game_exit_button_text(std::string_view raw) {
+    const std::string c = compact_ws(raw);
+    return c.find("退出游戏") != std::string::npos || c.find("关闭游戏") != std::string::npos;
+}
+
+enum class ModalSafetyVerdict {
+    Safe,
+    RiskStopped,
+    DeferToNetworkGuard,
+};
+
+// 对暖白/居中模态框做任何点击前必须先排除顶号/风控/支付/纯退出/断线弹窗，
+// 严禁把「退出游戏」当普通文本输入弹窗取消按钮点击，也严禁落入 (500, 485) 兜底盲点。
+ModalSafetyVerdict evaluate_modal_safety_before_click(TaskContext& ctx,
+                                                      const ImageView& fv,
+                                                      VirtualJoystick* stick,
+                                                      const std::vector<OcrHit>& extra_hits) {
+    if (!ctx.mapper || fv.empty() || !ctx.ocr) {
+        return ModalSafetyVerdict::Safe;
+    }
+    std::vector<OcrHit> combined = detail::ocr_roi(ctx, fv, network_modal_scan_roi(*ctx.mapper));
+    if (ctx.should_stop()) {
+        return ModalSafetyVerdict::RiskStopped;
+    }
+    combined.insert(combined.end(), extra_hits.begin(), extra_hits.end());
+
+    const auto dec = classify_network_disconnect_hits(combined, *ctx.mapper, &fv, false);
+    if (dec.kind == NetworkModalKind::BlockedManualLogin) {
+        if (stick != nullptr) {
+            stick->release_all(TouchReleaseReason::UserStop);
+        } else if (ctx.touch != nullptr) {
+            ctx.touch->release_all();
+        }
+        const std::string_view cat =
+            dec.risk_category.empty() ? std::string_view("remote_login") : std::string_view(dec.risk_category);
+        petit::coastal::emit_risk_circuit_breaker(
+            ctx,
+            cat,
+            "MANUAL_LOGIN_REQUIRED 对话自愈检测到账号登录/安全验证/异地顶号弹窗，严禁点击「退出游戏」或兜底坐标，任务已立即熔断停止。");
+        return ModalSafetyVerdict::RiskStopped;
+    }
+    if (dec.kind == NetworkModalKind::BlockedPayment || dec.kind == NetworkModalKind::BlockedPureExit) {
+        if (stick != nullptr) {
+            stick->release_all(TouchReleaseReason::UserStop);
+        } else if (ctx.touch != nullptr) {
+            ctx.touch->release_all();
+        }
+        detail::emit_err(ctx, "[BLOCKED_MODAL] 对话自愈检测到支付/充值或纯退出确认弹窗，已零点击中止自愈并停止任务。");
+        ctx.post_stop();
+        return ModalSafetyVerdict::RiskStopped;
+    }
+    if (dec.kind == NetworkModalKind::NetworkDisconnect) {
+        detail::emit_warn(ctx, "对话自愈检测到网络断线弹窗，零点击跳过并交由 NetworkReconnectGuard 处理");
+        return ModalSafetyVerdict::DeferToNetworkGuard;
+    }
+    for (const auto& h : combined) {
+        if (is_game_exit_button_text(h.text)) {
+            detail::emit_warn(ctx, "暖白模态框包含「退出游戏/关闭游戏」系统按钮，严禁对话自愈误点，立即零点击退出自愈");
+            return ModalSafetyVerdict::DeferToNetworkGuard;
+        }
+    }
+    return ModalSafetyVerdict::Safe;
 }
 
 bool is_map_track_cancel_text(std::string_view compact) {
@@ -684,7 +750,8 @@ FrameBlockState inspect_blocking_state(TaskContext& ctx, const ImageView& fv) {
     }
     st.pills = DialogueDetector::find_choice_pills(fv, *ctx.mapper);
     const bool idle_hud = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
-    const bool raw_modal = !idle_hud && is_text_input_modal_open(fv, *ctx.mapper);
+    const bool raw_modal =
+        !idle_hud && (is_text_input_modal_open(fv, *ctx.mapper) || detect_center_prompt_modal(fv, *ctx.mapper));
     // 冬季雪地/浅色广场在未手持钓竿（idle_hud=false）时，纯视觉奶油底色、暖白弹窗、右侧大块浅色面板
     // 均可误触发；惰性校验主世界右上角 HUD（不含易与背包标题混淆的“背包”），命中则确认处于正常主世界。
     bool main_world_checked = idle_hud;
@@ -1342,6 +1409,17 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
             st = inspect_blocking_state(ctx, fv);
         }
 
+        // 0) 最高优安全前置隔离：只要存在暖白居中模态框或中心弹窗视觉线索，先排除顶号/风控/支付/纯退出/断线弹窗，
+        //    命中任意阻断项立即零点击交由风险熔断停机或断线守卫，杜绝后续任意分支误点「退出游戏」或兜底点。
+        if (st.has_modal || detect_center_modal_visual_cue(fv, *ctx.mapper)) {
+            const auto safety = evaluate_modal_safety_before_click(ctx, fv, stick, {});
+            if (safety != ModalSafetyVerdict::Safe) {
+                res.was_blocked = false;
+                res.recovered = false;
+                break;
+            }
+        }
+
         // a) 友邻来电 -> 立即挂断。
         if (st.incoming_call.has_value()) {
             absent_streak = 0;
@@ -1438,7 +1516,7 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
             continue;
         }
 
-        // d) 暖白模态弹窗（文本输入/救援确认弹窗）-> 优先 OCR 点「取消」。
+        // d) 暖白模态弹窗（文本输入/救援确认弹窗）-> 先核验排除顶号/风控/支付/退游弹窗，再优先 OCR 点「取消」。
         if (st.has_modal) {
             absent_streak = 0;
             auto modal_hits = detail::ocr_roi(ctx, fv, modal_btns_roi);
@@ -1447,8 +1525,17 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
                 modal_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("center_dialog"));
                 if (ctx.should_stop()) break;
             }
+            if (evaluate_modal_safety_before_click(ctx, fv, stick, modal_hits) != ModalSafetyVerdict::Safe) {
+                res.was_blocked = false;
+                res.recovered = false;
+                break;
+            }
             std::optional<OcrHit> cancel_hit;
             for (const auto& h : modal_hits) {
+                if (is_game_exit_button_text(h.text)) {
+                    cancel_hit.reset();
+                    break;
+                }
                 if (is_explicit_exit_text(h.text)) {
                     cancel_hit = h;
                     if (compact_ws(h.text).find("取消") != std::string::npos) {

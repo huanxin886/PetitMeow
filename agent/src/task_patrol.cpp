@@ -4841,6 +4841,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     bool map_nav_disabled = !use_map_enabled;
     bool map_nav_fatal = false;
     double hud_missing_since = -1.0;
+    double hud_no_ocean_since = -1.0;
     double last_hud_net_check_t = -1e9;
 
     enum class MapCoastNavOutcome { NotRun, RanNotArrived, RanArrived };
@@ -5086,6 +5087,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         map_nav_disabled = !use_map_enabled;
         map_nav_fail_streak = 0;
         hud_missing_since = -1.0;
+        hud_no_ocean_since = -1.0;
         prev_frame = {};
         place_history.clear();
         beach_guard_history.clear();
@@ -6301,7 +6303,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         if (detail::dismiss_incoming_call_if_present(ctx, fv, last_call_check_t, 1.5) && !stick.is_multitouch()) {
             stick.release_move();
         }
-        if (const auto nr = net_guard.check_throttled(ctx, fv, &stick, 2.0, /*require_visual_hint=*/true);
+        if (const auto nr = net_guard.check_throttled(
+                ctx, fv, &stick, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
             !nr.ok_to_continue()) {
             res.ok = false;
             res.error_code = nr.error_code;
@@ -6315,6 +6318,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         } else if (nr.recovered()) {
             no_catch_timer.sync_external_paused_total(route_metrics.paused_s());
             hud_missing_since = -1.0;
+            hud_no_ocean_since = -1.0;
             lost_coast_streak = 0;
             unknown_side_scan_fails = 0;
             (void)lock_top_down_pitch(ctx, stick, 4);
@@ -6443,7 +6447,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
         }
         const OceanSegmentResult& ocean = scene.ocean;
         const Image& pier_mask = scene.pier_mask_small;
-        // 重启/掉线时截图仍成功，只能靠「无主世界 HUD + 无深海」持续超时判定；4s 起先走居中断线重连守卫，90s 兜底交回队列。
+        // 顶号/断线弹窗仅遮挡屏幕中央、周边海域仍可见，因此 4s 无视觉门控复查必须与 raw_deep_ocean_ratio 解耦；
+        // 仅 90s 无 HUD 交回重启队列与加载过场跳过继续要求无深海，避免海面正常巡航误判。
         if (ctx.hud_probe != nullptr && ctx.mapper != nullptr) {
             const bool hud_ready = ctx.hud_probe->is_idle_hud(fv, *ctx.mapper);
             const bool loading_frame = !hud_ready && is_loading_transition_frame(fv);
@@ -6451,7 +6456,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 // 过场黑屏/白屏加载期不计入无鱼获时长。
                 no_catch_timer.deduct(std::clamp(frame_age_s, 0.0, 10.0));
             }
-            if (!hud_ready && scene.raw_deep_ocean_ratio <= 0.0) {
+            if (!hud_ready) {
                 if (hud_missing_since < 0.0) hud_missing_since = now;
                 if ((now - hud_missing_since) >= 4.0 && (now - last_hud_net_check_t) >= 5.0) {
                     last_hud_net_check_t = now;
@@ -6470,6 +6475,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     if (nr.recovered()) {
                         no_catch_timer.sync_external_paused_total(route_metrics.paused_s());
                         hud_missing_since = -1.0;
+                        hud_no_ocean_since = -1.0;
                         lost_coast_streak = 0;
                         unknown_side_scan_fails = 0;
                         (void)lock_top_down_pitch(ctx, stick, 4);
@@ -6481,28 +6487,34 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         continue;
                     }
                 }
-                if ((now - hud_missing_since) >= 90.0) {
-                    map_nav_fatal = true;
-                    res.ok = false;
-                    res.interrupt_reason = "hud_lost";
-                    res.message = "游戏重启/掉线，交回队列重跑 PetitStartApp";
-                    detail::emit_warn(ctx, "连续 90s 无主世界 HUD 且视野无深海，判定游戏重启/掉线，交回队列重跑 PetitStartApp");
-                    break;
-                }
-                if (loading_frame) {
-                    // 加载黑/白过场帧严禁执行海岸转向或累计失海计数，松杆短暂等待加载结束并同步基准时间戳防重复扣减。
-                    stop_cruise_timing();
-                    stick.release_move();
-                    prev_frame = {};
-                    const double load_sleep_t0 = ctx.clock->now_s();
-                    ctx.clock->sleep_s(0.25);
-                    const double load_sleep_t1 = ctx.clock->now_s();
-                    no_catch_timer.deduct(std::max(0.0, load_sleep_t1 - load_sleep_t0));
-                    prev_tick_t = load_sleep_t1;
-                    continue;
+                if (scene.raw_deep_ocean_ratio <= 0.0) {
+                    if (hud_no_ocean_since < 0.0) hud_no_ocean_since = now;
+                    if ((now - hud_no_ocean_since) >= 90.0) {
+                        map_nav_fatal = true;
+                        res.ok = false;
+                        res.interrupt_reason = "hud_lost";
+                        res.message = "游戏重启/掉线，交回队列重跑 PetitStartApp";
+                        detail::emit_warn(ctx, "连续 90s 无主世界 HUD 且视野无深海，判定游戏重启/掉线，交回队列重跑 PetitStartApp");
+                        break;
+                    }
+                    if (loading_frame) {
+                        // 加载黑/白过场帧严禁执行海岸转向或累计失海计数，松杆短暂等待加载结束并同步基准时间戳防重复扣减。
+                        stop_cruise_timing();
+                        stick.release_move();
+                        prev_frame = {};
+                        const double load_sleep_t0 = ctx.clock->now_s();
+                        ctx.clock->sleep_s(0.25);
+                        const double load_sleep_t1 = ctx.clock->now_s();
+                        no_catch_timer.deduct(std::max(0.0, load_sleep_t1 - load_sleep_t0));
+                        prev_tick_t = load_sleep_t1;
+                        continue;
+                    }
+                } else {
+                    hud_no_ocean_since = -1.0;
                 }
             } else {
                 hud_missing_since = -1.0;
+                hud_no_ocean_since = -1.0;
             }
         }
         // 首帧若位于内陆（无明显海面）：先做一次快速原地 360° 扫海，避免「人已在海边只是背对大海」却盲目开地图；
@@ -7411,6 +7423,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                 if (nr.recovered()) {
                                     no_catch_timer.sync_external_paused_total(route_metrics.paused_s());
                                     hud_missing_since = -1.0;
+                                    hud_no_ocean_since = -1.0;
                                     (void)lock_top_down_pitch(ctx, stick, 4);
                                     last_pitch_t = ctx.clock->now_s();
                                     prev_frame = {};
@@ -10116,7 +10129,8 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
             }
             clear_river_fish_confirm();
         }
-        if (const auto nr = net_guard.check_throttled(ctx, fv, &stick, 2.0, /*require_visual_hint=*/true);
+        if (const auto nr = net_guard.check_throttled(
+                ctx, fv, &stick, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
             !nr.ok_to_continue()) {
             res.ok = false;
             res.error_code = nr.error_code;
@@ -10713,7 +10727,8 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
         if (detail::dismiss_incoming_call_if_present(ctx, fv, last_call_check_t, 1.5) && !stick.is_multitouch()) {
             stick.release_move();
         }
-        if (const auto nr = net_guard.check_throttled(ctx, fv, &stick, 2.0, /*require_visual_hint=*/true);
+        if (const auto nr = net_guard.check_throttled(
+                ctx, fv, &stick, 2.0, /*require_visual_hint=*/true, /*unconditional_ocr_interval_s=*/8.0);
             !nr.ok_to_continue()) {
             res.ok = false;
             res.error_code = nr.error_code;
