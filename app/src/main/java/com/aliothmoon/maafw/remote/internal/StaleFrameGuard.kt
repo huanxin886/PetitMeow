@@ -13,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 后台虚拟屏帧健康看门与残影清理（VD-01）：
@@ -36,6 +37,8 @@ object StaleFrameGuard {
 
     private var job: Job? = null
     private var livenessCheckedMs = 0L
+    // 单调会话令牌：防止旧协程异步取消的 finally 覆写新会话的 guardActive 或写入过期裁决
+    private val activeSessionSeq = AtomicLong(0L)
 
     @Volatile
     private var lastVerdict: FrameHealthVerdict? = null
@@ -112,6 +115,7 @@ object StaleFrameGuard {
         policy: FrameHealthPolicy = FrameHealthPolicy(),
         onVerdict: ((FrameHealthVerdict) -> Unit)? = null,
     ) {
+        val sessionToken = activeSessionSeq.incrementAndGet()
         job?.cancel()
         lastVerdict = null
         guardActive = true
@@ -120,18 +124,23 @@ object StaleFrameGuard {
             val triage = FrameHealthTriage(policy)
             livenessCheckedMs = 0L
             try {
-                while (isActive && isRunActive()) {
+                while (isActive && activeSessionSeq.get() == sessionToken && isRunActive()) {
                     delay(TICK_MS)
-                    tick(detector, triage, expectedDisplayGeneration, targetPackageProvider, onVerdict)
+                    if (activeSessionSeq.get() != sessionToken) break
+                    tick(sessionToken, detector, triage, expectedDisplayGeneration, targetPackageProvider, onVerdict)
                 }
             } finally {
-                guardActive = false
+                // 仅当本协程仍归属当前活跃会话时才关闭守卫，绝不覆盖后续 restart/start 的 guardActive
+                if (activeSessionSeq.get() == sessionToken) {
+                    guardActive = false
+                }
             }
         }
     }
 
     @Synchronized
     fun stop() {
+        activeSessionSeq.incrementAndGet()
         guardActive = false
         job?.cancel()
         job = null
@@ -146,13 +155,30 @@ object StaleFrameGuard {
         return applyVerdict(triage.evaluate(sample), onVerdict)
     }
 
+    /** 仅写入裁决而不改写 [guardActive]，用于回归验证会话切换后守卫态未被旧协程 finally 误清。 */
+    internal fun applySampleWithoutTouchingGuardForTest(
+        triage: FrameHealthTriage,
+        sample: FrameHealthSample,
+        onVerdict: ((FrameHealthVerdict) -> Unit)? = null,
+    ): FrameHealthVerdict = applyVerdict(triage.evaluate(sample), onVerdict)
+
+    internal fun isGuardActiveForTest(): Boolean = guardActive
+
+    @Synchronized
+    internal fun currentJobForTest(): Job? = job
+
+    @Synchronized
     internal fun resetForTest() {
+        activeSessionSeq.incrementAndGet()
         guardActive = false
+        job?.cancel()
+        job = null
         lastVerdict = null
         lastMetrics = null
     }
 
     private fun tick(
+        sessionToken: Long,
         detector: StaleFrameDetector,
         triage: FrameHealthTriage,
         expectedDisplayGeneration: () -> Long,
@@ -219,6 +245,7 @@ object StaleFrameGuard {
                 targetProcessAlive = alive,
             ),
         )
+        if (activeSessionSeq.get() != sessionToken) return
         applyVerdict(verdict, onVerdict)
     }
 
