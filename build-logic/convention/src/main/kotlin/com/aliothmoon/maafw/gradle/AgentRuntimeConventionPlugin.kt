@@ -185,10 +185,8 @@ class AgentRuntimeConventionPlugin : Plugin<Project> {
                 }
             }
 
-            tasks.named("preBuild") {
-                dependsOn(syncAgentAssets, syncAgentJniLibs)
-            }
-
+            // 不挂接 preBuild，按需精准挂接到打包阶段的 merge*Assets 与 merge*JniLibFolders，
+            // 使纯 Kotlin 编译与 JVM 单元测试跳过 agent 资产与原生库同步。
             extensions.configure<ApplicationAndroidComponentsExtension> {
                 onVariants { variant ->
                     variant.sources.assets?.addStaticSourceDirectory(
@@ -206,12 +204,13 @@ class AgentRuntimeConventionPlugin : Plugin<Project> {
                         .withPathSensitivity(PathSensitivity.RELATIVE)
                     // Gates packaging only; preBuild leaves it out so compilation and unit tests are not
                     // held up by an unfinished agent dist
-                    dependsOn(verifyAgentRuntimes)
+                    dependsOn(verifyAgentRuntimes, syncAgentAssets)
                 }
             tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }
                 .configureEach {
                     inputs.files(agentJniLibsDir.map { it.asFileTree })
                         .withPathSensitivity(PathSensitivity.RELATIVE)
+                    dependsOn(verifyAgentRuntimes, syncAgentJniLibs)
                 }
         }
     }

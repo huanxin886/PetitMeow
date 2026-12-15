@@ -105,6 +105,11 @@ private val piRoot = File("build/generated/piAssets/pi")
 
 /** 未配置 pi.profile 时跳过：外壳不绑定任何具体项目 */
 internal fun syncedPiOrSkip(): ProjectSource {
-    assumeTrue("未同步 PI（未配置 pi.profile）", File(piRoot, "interface.json").isFile)
-    return DirectoryProjectSource(piRoot)
+    // 优先直读 Gradle 注入的实时 PI 源码目录，确保剥离 preBuild 后干净环境/CI 仍执行契约校验且不读陈旧快照。
+    val root = System.getProperty("petit.pi.sourceDir")
+        ?.takeIf { it.isNotBlank() }
+        ?.let(::File)
+        ?: piRoot
+    assumeTrue("未同步 PI（未配置 pi.profile）", File(root, "interface.json").isFile)
+    return DirectoryProjectSource(root)
 }

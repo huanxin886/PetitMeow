@@ -10,8 +10,10 @@ import org.gradle.api.Project
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.bundling.Zip
+import org.gradle.api.tasks.testing.Test
 import org.gradle.kotlin.dsl.configure
 import org.gradle.kotlin.dsl.register
+import org.gradle.kotlin.dsl.withType
 import java.io.File
 import java.security.MessageDigest
 import java.util.zip.ZipFile
@@ -110,10 +112,8 @@ class PiAssetsConventionPlugin : Plugin<Project> {
                 }
             }
 
-            tasks.named("preBuild") {
-                dependsOn(packPiArchive)
-            }
-
+            // 不挂接 preBuild，仅在打包 merge*Assets 时触发同步/校验/打包 88 MiB pi.zip，
+            // 使纯 :app:compileDebugKotlin 与 :app:testDebugUnitTest 彻底跳过重资产 I/O。
             packedDir.get().asFile.mkdirs()
 
             extensions.configure<ApplicationAndroidComponentsExtension> {
@@ -130,6 +130,23 @@ class PiAssetsConventionPlugin : Plugin<Project> {
                         .withPathSensitivity(PathSensitivity.RELATIVE)
                     dependsOn(verifyPiAssets, packPiArchive)
                 }
+
+            // 仅约束执行顺序而不增加依赖：当同一命令显式联跑 verifyPiAssets 与单测时，确保 pi/ 落盘后再跑单测；
+            // 同时向单测注入已解析的 PI 源码目录与轻量 JSON 输入指纹，使单跑 :app:testDebugUnitTest 在干净环境/CI
+            // 下无需 syncPiAssets / packPiArchive 即可实时校验最新 PI 契约且绝不误读陈旧快照。
+            tasks.withType<Test>().configureEach {
+                mustRunAfter(syncPiAssets)
+                if (assetsSourceDir != null) {
+                    val piSourceFile = file(assetsSourceDir)
+                    systemProperty("petit.pi.sourceDir", piSourceFile.absolutePath)
+                    inputs.files(
+                        fileTree(piSourceFile) {
+                            include("interface.json", "manifest.json", "**/*.json")
+                            exclude(".git/**", "node_modules/**", ".venv/**", "__pycache__/**")
+                        },
+                    ).withPathSensitivity(PathSensitivity.RELATIVE)
+                }
+            }
         }
     }
 }

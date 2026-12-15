@@ -24,6 +24,8 @@ param(
     [switch]$Clean,
     # 跳过 ctest：用于改一个常量就想装机验证的快速迭代，推送前必须带测试跑一遍
     [switch]$SkipTests,
+    # 显式禁用 ccache 编译缓存（默认自动检测并在存在时启用，未安装时自动静默跳过）
+    [switch]$NoCcache,
     # 仅在打 Debug 包时开启详细调试诊断日志宏 PETIT_DEBUG_LOG（Release 打包默认关闭，零体积/零开销）
     [switch]$DebugPackage,
     [ValidateSet("Release", "RelWithDebInfo", "Debug")]
@@ -305,6 +307,28 @@ function Ensure-MaaSdk([string]$Root, [string]$Version, [string]$TargetAbi) {
 $cmake = Assert-Tool "cmake"
 $ninja = Assert-Tool "ninja"
 
+$ccache = $null
+$ccacheCmakeArgs = @()
+if ($NoCcache) {
+    # 显式清空已有 CMakeCache 中的 compiler launcher，确保不带 -Clean 重配时立刻停用 ccache。
+    $ccacheCmakeArgs += @(
+        "-DPETIT_USE_CCACHE=OFF",
+        "-DCMAKE_CXX_COMPILER_LAUNCHER=",
+        "-DCMAKE_C_COMPILER_LAUNCHER="
+    )
+} else {
+    $ccacheCmd = Get-Command "ccache" -ErrorAction SilentlyContinue
+    if ($ccacheCmd) {
+        $ccache = ($ccacheCmd.Source -replace '\\', '/')
+        $ccacheCmakeArgs += @(
+            "-DPETIT_USE_CCACHE=ON",
+            "-DCMAKE_CXX_COMPILER_LAUNCHER=$ccache",
+            "-DCMAKE_C_COMPILER_LAUNCHER=$ccache"
+        )
+        Write-Host "[petit-agent] 已检测到 ccache，启用编译缓存：$ccache"
+    }
+}
+
 if (-not $AndroidOnly) {
     $null = Assert-Tool "g++"
     if ($Clean -and (Test-Path $HostBuildDir)) {
@@ -316,7 +340,8 @@ if (-not $AndroidOnly) {
         "-DCMAKE_BUILD_TYPE=$BuildType" `
         "-DPETIT_DEBUG_PACKAGE=$debugPkgFlag" `
         "-DPETIT_BUILD_AGENT_BIN=OFF" `
-        "-DPETIT_BUILD_TESTS=ON"
+        "-DPETIT_BUILD_TESTS=ON" `
+        @ccacheCmakeArgs
     if ($LASTEXITCODE -ne 0) { throw "宿主机 CMake 配置失败。" }
 
     Write-Host "[petit-agent] 编译宿主机核心库与离线单元测试 ..."
@@ -326,8 +351,9 @@ if (-not $AndroidOnly) {
     if ($SkipTests) {
         Write-Host "[petit-agent] 已指定 -SkipTests，跳过 ctest（推送前必须补跑一次）"
     } else {
-        Write-Host "[petit-agent] 运行 ctest 离线单元测试 ..."
-        & ctest --test-dir $HostBuildDir --output-on-failure
+        $ctestJobs = [Math]::Min(16, [Math]::Max(1, [Environment]::ProcessorCount))
+        Write-Host "[petit-agent] 运行 ctest 离线单元测试 (jobs=$ctestJobs) ..."
+        & ctest --test-dir $HostBuildDir -j $ctestJobs --output-on-failure
         if ($LASTEXITCODE -ne 0) { throw "离线单元测试未全部通过。" }
     }
 }
@@ -357,6 +383,12 @@ if (-not $HostOnly) {
         }
 
         Write-Host "[petit-agent] 配置 Android $targetAbi 交叉编译 (NDK=$resolvedNdk, API=$ApiLevel, variant=$AgentVariant, PETIT_DEBUG_PACKAGE=$debugPkgFlag) ..."
+        $androidCcacheArgs = @($ccacheCmakeArgs)
+        if ($NoCcache) {
+            $androidCcacheArgs += "-DANDROID_CCACHE="
+        } elseif ($ccache) {
+            $androidCcacheArgs += "-DANDROID_CCACHE=$ccache"
+        }
         & $cmake -S $AgentSrc -B $androidBuildDir -G Ninja `
             "-DCMAKE_MAKE_PROGRAM=$ninja" `
             "-DCMAKE_TOOLCHAIN_FILE=$toolchain" `
@@ -368,7 +400,8 @@ if (-not $HostOnly) {
             "-DPETIT_BUILD_AGENT_BIN=ON" `
             "-DPETIT_BUILD_TESTS=OFF" `
             "-DMAA_SDK_INCLUDE_DIR=$($maa.IncludeDir)" `
-            "-DMAA_SDK_LIB_DIR=$($maa.LibDir)"
+            "-DMAA_SDK_LIB_DIR=$($maa.LibDir)" `
+            @androidCcacheArgs
         if ($LASTEXITCODE -ne 0) { throw "Android CMake 配置失败（$targetAbi）。" }
 
         Write-Host "[petit-agent] 编译 libpetit_agent.so ($targetAbi) ..."

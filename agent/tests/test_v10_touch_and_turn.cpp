@@ -1,10 +1,13 @@
 #include "test_framework.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "petit/coastal/coastal_micro_runner.hpp"
@@ -137,33 +140,49 @@ private:
 
 // 生成可滚动沙滩纹理的 1280x720 合成直岸帧：
 // 右侧 x >= 728 为稳定深蓝海面，左侧沙滩带随帧滚动的沙纹，避免陆地帧差误触发卡死防堵。
+// 像素仅依赖 offset = (frame_idx * 17) % 64，且条带 ((y + offset) / 16) % 2 实际周期为 32；
+// 预构建 32 张只读原型帧（C++11 静态局部变量线程安全初始化），逐像素完全一致且支持多线程只读共享。
+const Image& cached_scrolling_right_coast_frame(int frame_idx) {
+    static const std::array<Image, 32> cache = []() {
+        std::array<Image, 32> frames{};
+        for (int slot = 0; slot < 32; ++slot) {
+            Image img(1280, 720, PixelFormat::BGR24, 0);
+            img.fill_bgr(182, 202, 214); // 干湿沙滩底色
+            // 滚动沙纹条带，提供清晰的前进光流运动信号
+            for (int y = 0; y < 720; ++y) {
+                const int band = ((y + slot) / 16) % 2;
+                if (band == 0) {
+                    continue;
+                }
+                std::uint8_t* row = img.row(y);
+                for (int x = 120; x < 700; ++x) {
+                    std::uint8_t* p = row + static_cast<std::size_t>(x) * 3u;
+                    p[0] = 160;
+                    p[1] = 180;
+                    p[2] = 194;
+                }
+            }
+            // 右侧 x in [728, 1280) 为开阔深海（与既有 segment_open_ocean / test_v2_tasks 蓝色口径一致）
+            img.fill_rect_bgr({728, 0, 1280 - 728, 720}, 195, 125, 18);
+            frames[static_cast<std::size_t>(slot)] = std::move(img);
+        }
+        return frames;
+    }();
+    const int offset = ((frame_idx * 17) % 64 + 64) % 64;
+    return cache[static_cast<std::size_t>(offset % 32)];
+}
+
 Image make_scrolling_right_coast_frame(int frame_idx) {
-    Image img(1280, 720, PixelFormat::BGR24, 0);
-    img.fill_bgr(182, 202, 214); // 干湿沙滩底色
-    // 滚动沙纹条带，提供清晰的前进光流运动信号
-    const int offset = (frame_idx * 17) % 64;
-    for (int y = 0; y < 720; ++y) {
-        const int band = ((y + offset) / 16) % 2;
-        if (band == 0) {
-            continue;
-        }
-        std::uint8_t* row = img.row(y);
-        for (int x = 120; x < 700; ++x) {
-            std::uint8_t* p = row + static_cast<std::size_t>(x) * 3u;
-            p[0] = 160;
-            p[1] = 180;
-            p[2] = 194;
-        }
-    }
-    // 右侧 x in [728, 1280) 为开阔深海（与既有 segment_open_ocean / test_v2_tasks 蓝色口径一致）
-    img.fill_rect_bgr({728, 0, 1280 - 728, 720}, 195, 125, 18);
-    return img;
+    return cached_scrolling_right_coast_frame(frame_idx);
 }
 
 Image make_inland_no_water_frame() {
-    Image img(1280, 720, PixelFormat::BGR24, 0);
-    img.fill_bgr(90, 125, 110);
-    return img;
+    static const Image cached = []() {
+        Image img(1280, 720, PixelFormat::BGR24, 0);
+        img.fill_bgr(90, 125, 110);
+        return img;
+    }();
+    return cached;
 }
 
 class LambdaFrameSource final : public IFrameSource {
@@ -188,118 +207,143 @@ private:
 // - 统一时间线观测完整记录帧龄、运动意图、pointer_id、中心/目标/实际/外圈半径与 NormalHold。
 PETIT_TEST(v10_s4_straight_cruise_and_slice_handoff_zero_unwanted_release) {
     const BackendMode backends[2] = {BackendMode::Shizuku, BackendMode::Root};
-    for (int b_idx = 0; b_idx < 2; ++b_idx) {
+    // 预热 32 帧只读周期表，随后将 2 backends × 3 runs 共 6 路彼此完全独立的 60s 仿真并行执行，
+    // 像素语义、12 切片过渡与全部断言 100% 等价不变，仅消除单线程串行阻塞整个 CTest 分片的长尾。
+    (void)cached_scrolling_right_coast_frame(0);
+
+    auto run_single_cruise = [&](int b_idx, int run_idx) {
         const BackendMode mode = backends[b_idx];
-        // 对每个多指后端连续验证 3 次各 60s 直岸巡航（每次拆分为 12 个 5s 同向微切片过渡）。
-        for (int run_idx = 0; run_idx < 3; ++run_idx) {
-            S4SimClock clock(1000.0 + run_idx * 100.0);
-            TimestampRecordingTouchBackend hw(clock);
-            TouchGuard guard(hw, capability_for_backend(mode));
-            CoordMapper mapper(1280, 720);
+        S4SimClock clock(1000.0 + run_idx * 100.0);
+        TimestampRecordingTouchBackend hw(clock);
+        TouchGuard guard(hw, capability_for_backend(mode));
+        CoordMapper mapper(1280, 720);
 
-            LambdaFrameSource frames([](int idx) {
-                return Result<Image>::success(make_scrolling_right_coast_frame(idx));
+        LambdaFrameSource frames([](int idx) {
+            return Result<Image>::success(make_scrolling_right_coast_frame(idx));
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+
+        CoastalSessionIdentity id{};
+        id.session_id = "sess-s4-cruise";
+        id.task_instance_id = "inst-" + std::to_string(b_idx) + "-" + std::to_string(run_idx);
+        id.run_id = "run-" + std::to_string(run_idx);
+        id.task_generation = static_cast<std::uint64_t>(run_idx + 1);
+        id.lease_timeout_s = 2.0;
+
+        std::vector<TouchTimelineSample> timeline;
+        const Point stick_center = mapper.point("joystick_center");
+        const double outer_r = VirtualJoystick::kDefaultRadius720 * mapper.scale();
+
+        {
+            CoastalTouchSession session(guard, mapper, clock, id);
+            session.joystick().set_timeline_sink([&](const TouchTimelineSample& s) {
+                timeline.push_back(s);
             });
+            session.joystick().set_frame_age_ms(18.0);
 
-            TaskContext ctx{};
-            ctx.frames = &frames;
-            ctx.touch = &guard;
-            ctx.clock = &clock;
-            ctx.mapper = &mapper;
+            CoastalMicroConfig cfg{};
+            cfg.mode = CoastalMicroMode::FishingSlice;
+            cfg.patrol_only = true;
+            cfg.enable_tongs = false;
+            cfg.use_onnx = false;
+            cfg.max_slice_s = 5.0; // 12 个切片 * 5.0s = 60.0s 连续巡航
+            cfg.tick_interval_s = 0.20;
+            cfg.initial_ocean_side = OceanSide::Right;
+            cfg.preserve_outer_ring_cruise = true;
 
-            CoastalSessionIdentity id{};
-            id.session_id = "sess-s4-cruise";
-            id.task_instance_id = "inst-" + std::to_string(b_idx) + "-" + std::to_string(run_idx);
-            id.run_id = "run-" + std::to_string(run_idx);
-            id.task_generation = static_cast<std::uint64_t>(run_idx + 1);
-            id.lease_timeout_s = 2.0;
-
-            std::vector<TouchTimelineSample> timeline;
-            const Point stick_center = mapper.point("joystick_center");
-            const double outer_r = VirtualJoystick::kDefaultRadius720 * mapper.scale();
-
-            {
-                CoastalTouchSession session(guard, mapper, clock, id);
-                session.joystick().set_timeline_sink([&](const TouchTimelineSample& s) {
-                    timeline.push_back(s);
-                });
-                session.joystick().set_frame_age_ms(18.0);
-
-                CoastalMicroConfig cfg{};
-                cfg.mode = CoastalMicroMode::FishingSlice;
-                cfg.patrol_only = true;
-                cfg.enable_tongs = false;
-                cfg.use_onnx = false;
-                cfg.max_slice_s = 5.0; // 12 个切片 * 5.0s = 60.0s 连续巡航
-                cfg.tick_interval_s = 0.20;
-                cfg.initial_ocean_side = OceanSide::Right;
-                cfg.preserve_outer_ring_cruise = true;
-
-                const double run_start_s = clock.now_s();
-                for (int slice = 0; slice < 12; ++slice) {
-                    const CoastalMicroResult r = run_coastal_micro_slice(ctx, cfg, session, &id);
-                    EXPECT_TRUE(r.ok);
-                    EXPECT_EQ(r.outcome, CoastalMicroOutcome::SlicePatrolled);
-                    EXPECT_TRUE(r.move_held_across_slice);
-                    EXPECT_TRUE(guard.is_pressed(VirtualJoystick::kMoveContact));
-                    // 模拟切片间极短管线调度耗时（远小于 lease_timeout_s）
-                    clock.advance_s(0.015);
-                }
-
-                const double run_elapsed_s = clock.now_s() - run_start_s;
-                EXPECT_TRUE(run_elapsed_s >= 60.0);
-                EXPECT_TRUE(session.slice_transitions() >= 12);
-
-                // 巡航 60s + 12 次同向切片过渡期间：contact 0 仅首拍 DOWN 1 次，0 次无故 UP！
-                EXPECT_EQ(hw.count_op(VirtualJoystick::kMoveContact, "down"), 1);
-                EXPECT_EQ(hw.count_op(VirtualJoystick::kMoveContact, "up"), 0);
-
-                // 核对全部 contact 0 MOVE 事件：0 次回中，且全部落在 >= 95% 外圈半径！
-                int c0_moves = 0;
-                for (const auto& ev : hw.events) {
-                    if (ev.contact == VirtualJoystick::kMoveContact && ev.op == "move") {
-                        ++c0_moves;
-                        const double dist = std::hypot(static_cast<double>(ev.x - stick_center.x),
-                                                       static_cast<double>(ev.y - stick_center.y));
-                        EXPECT_TRUE(dist >= outer_r * 0.95);
-                    }
-                }
-                EXPECT_TRUE(c0_moves >= 120);
-
-                // 校验时间线观测：统一 pointer_id 贯穿整个 60s，零 Cancel/Up，外圈半径 >= 95%。
-                int expected_ptr_id = 0;
-                int observed_c0_moves = 0;
-                bool saw_sprint_state = false;
-                for (const auto& s : timeline) {
-                    if (s.contact_id != VirtualJoystick::kMoveContact) {
-                        continue;
-                    }
-                    if (s.event_kind == TouchEventKind::Down) {
-                        EXPECT_TRUE(s.pointer_id > 0);
-                        expected_ptr_id = s.pointer_id;
-                    } else if (s.event_kind == TouchEventKind::Move) {
-                        ++observed_c0_moves;
-                        EXPECT_EQ(s.pointer_id, expected_ptr_id);
-                        EXPECT_NEAR(s.outer_radius_px, outer_r, 1e-3);
-                        EXPECT_TRUE(s.actual_radius_px >= s.outer_radius_px * 0.95);
-                        EXPECT_TRUE(s.target_radius_px >= s.outer_radius_px * 0.95);
-                        EXPECT_EQ(s.release_reason, TouchReleaseReason::NormalHold);
-                        EXPECT_NEAR(s.frame_age_ms, 18.0, 1e-3);
-                        EXPECT_FALSE(s.motion_intent.empty());
-                        if (s.sprinting) {
-                            saw_sprint_state = true;
-                        }
-                    } else {
-                        EXPECT_TRUE(false); // 巡航持杆期间严禁出现任何 UP / CANCEL
-                    }
-                }
-                EXPECT_TRUE(observed_c0_moves >= 120);
-                EXPECT_TRUE(saw_sprint_state);
+            const double run_start_s = clock.now_s();
+            for (int slice = 0; slice < 12; ++slice) {
+                const CoastalMicroResult r = run_coastal_micro_slice(ctx, cfg, session, &id);
+                EXPECT_TRUE(r.ok);
+                EXPECT_EQ(r.outcome, CoastalMicroOutcome::SlicePatrolled);
+                EXPECT_TRUE(r.move_held_across_slice);
+                EXPECT_TRUE(guard.is_pressed(VirtualJoystick::kMoveContact));
+                // 模拟切片间极短管线调度耗时（远小于 lease_timeout_s）
+                clock.advance_s(0.015);
             }
 
-            // CoastalTouchSession RAII 析构必须可靠释放全部触点（绝不裸留悬空触点）。
-            EXPECT_EQ(guard.active_count(), 0);
-            EXPECT_EQ(hw.count_op(VirtualJoystick::kMoveContact, "up"), 1);
+            const double run_elapsed_s = clock.now_s() - run_start_s;
+            EXPECT_TRUE(run_elapsed_s >= 60.0);
+            EXPECT_TRUE(session.slice_transitions() >= 12);
+
+            // 巡航 60s + 12 次同向切片过渡期间：contact 0 仅首拍 DOWN 1 次，0 次无故 UP！
+            EXPECT_EQ(hw.count_op(VirtualJoystick::kMoveContact, "down"), 1);
+            EXPECT_EQ(hw.count_op(VirtualJoystick::kMoveContact, "up"), 0);
+
+            // 核对全部 contact 0 MOVE 事件：0 次回中，且全部落在 >= 95% 外圈半径！
+            int c0_moves = 0;
+            for (const auto& ev : hw.events) {
+                if (ev.contact == VirtualJoystick::kMoveContact && ev.op == "move") {
+                    ++c0_moves;
+                    const double dist = std::hypot(static_cast<double>(ev.x - stick_center.x),
+                                                   static_cast<double>(ev.y - stick_center.y));
+                    EXPECT_TRUE(dist >= outer_r * 0.95);
+                }
+            }
+            EXPECT_TRUE(c0_moves >= 120);
+
+            // 校验时间线观测：统一 pointer_id 贯穿整个 60s，零 Cancel/Up，外圈半径 >= 95%。
+            int expected_ptr_id = 0;
+            int observed_c0_moves = 0;
+            bool saw_sprint_state = false;
+            for (const auto& s : timeline) {
+                if (s.contact_id != VirtualJoystick::kMoveContact) {
+                    continue;
+                }
+                if (s.event_kind == TouchEventKind::Down) {
+                    EXPECT_TRUE(s.pointer_id > 0);
+                    expected_ptr_id = s.pointer_id;
+                } else if (s.event_kind == TouchEventKind::Move) {
+                    ++observed_c0_moves;
+                    EXPECT_EQ(s.pointer_id, expected_ptr_id);
+                    EXPECT_NEAR(s.outer_radius_px, outer_r, 1e-3);
+                    EXPECT_TRUE(s.actual_radius_px >= s.outer_radius_px * 0.95);
+                    EXPECT_TRUE(s.target_radius_px >= s.outer_radius_px * 0.95);
+                    EXPECT_EQ(s.release_reason, TouchReleaseReason::NormalHold);
+                    EXPECT_NEAR(s.frame_age_ms, 18.0, 1e-3);
+                    EXPECT_FALSE(s.motion_intent.empty());
+                    if (s.sprinting) {
+                        saw_sprint_state = true;
+                    }
+                } else {
+                    EXPECT_TRUE(false); // 巡航持杆期间严禁出现任何 UP / CANCEL
+                }
+            }
+            EXPECT_TRUE(observed_c0_moves >= 120);
+            EXPECT_TRUE(saw_sprint_state);
+        }
+
+        // CoastalTouchSession RAII 析构必须可靠释放全部触点（绝不裸留悬空触点）。
+        EXPECT_EQ(guard.active_count(), 0);
+        EXPECT_EQ(hw.count_op(VirtualJoystick::kMoveContact, "up"), 1);
+    };
+
+    std::array<std::exception_ptr, 6> worker_errors{};
+    std::vector<std::thread> workers;
+    workers.reserve(6);
+    for (int b_idx = 0; b_idx < 2; ++b_idx) {
+        for (int run_idx = 0; run_idx < 3; ++run_idx) {
+            const std::size_t slot = static_cast<std::size_t>(b_idx * 3 + run_idx);
+            workers.emplace_back([&, b_idx, run_idx, slot]() {
+                try {
+                    run_single_cruise(b_idx, run_idx);
+                } catch (...) {
+                    worker_errors[slot] = std::current_exception();
+                }
+            });
+        }
+    }
+    for (std::thread& t : workers) {
+        t.join();
+    }
+    for (const std::exception_ptr& err : worker_errors) {
+        if (err) {
+            std::rethrow_exception(err);
         }
     }
 

@@ -814,7 +814,7 @@ PETIT_TEST(V3BobberDashedNoHitShortCircuitWide20x9AndCoastalSceneAiFallback) {
         }
 
         // 若本机存在 ORT 运行时与 repo 三大 ONNX 模型，实测端到端 from_onnx=true 与 FishDetectorOnnx 全部门控！
-        const fs::path repo_res = fs::path(__FILE__).parent_path().parent_path().parent_path() / "resource/resource";
+        const fs::path repo_res(PETIT_REPO_RESOURCE_DIR);
         const fs::path seg_model = repo_res / "model/coastal/coastal_seg.onnx";
         if (petit::OrtRuntime::instance().available() && fs::is_regular_file(seg_model)) {
             petit::CoastalAiBundle bundle;
@@ -1039,7 +1039,7 @@ PETIT_TEST(V3BobberShadowDimRedReticleAndZeroSunsetSandFp) {
         EXPECT_EQ(det.detect(neg->view(), m720).state, petit::BobberState::None);
     }
 
-    const fs::path repo_res = fs::path(__FILE__).parent_path().parent_path().parent_path() / "resource/resource";
+    const fs::path repo_res(PETIT_REPO_RESOURCE_DIR);
     const fs::path reticle_model = repo_res / "model/coastal/reticle_cls.onnx";
     if (petit::OrtRuntime::instance().available() && fs::is_regular_file(reticle_model)) {
         petit::ReticleClassifierAI reticle_ai;
