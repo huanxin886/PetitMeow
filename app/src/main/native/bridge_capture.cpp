@@ -66,6 +66,9 @@ struct NativeCapturer {
     bool bufferRemovedRegistered = false;
     int width = 0;
     int height = 0;
+    // 归属到单次 NativeCapturer 实例，超时隔离旧采集器后新实例不再受残留回调计数干扰
+    std::atomic<bool> closing{false};
+    std::atomic<int> callbacks_in_flight{0};
 };
 
 static NativeCapturer *g_capturer = nullptr;
@@ -89,10 +92,22 @@ static std::atomic<int> g_release_stage{RELEASE_IDLE};
 static std::atomic<int64_t> g_release_stage_since_ms{0};
 static std::atomic<uint64_t> g_capture_run_id{0};
 
-static std::atomic<bool> g_closing{false};
-static std::atomic<int> g_callbacks_in_flight{0};
-
+static constexpr int kCallbackDrainTimeoutMs = 500;
 static constexpr int kPreviewDrainTimeoutMs = 500;
+
+static bool WaitForCapturerCallbacks(NativeCapturer *capturer, int timeoutMs) {
+    if (!capturer) {
+        return true;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (capturer->callbacks_in_flight.load(std::memory_order_seq_cst) != 0) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
 
 static int64_t NowMs() {
     using namespace std::chrono;
@@ -183,14 +198,18 @@ static void ConsumeLatestImage(AImageReader *reader) {
 }
 
 static void onImageAvailable(void *context, AImageReader *reader) {
-    (void) context;
-    g_callbacks_in_flight.fetch_add(1);
-    if (!g_closing.load()) {
+    auto *capturer = static_cast<NativeCapturer *>(context);
+    if (!capturer) {
+        return;
+    }
+    // seq_cst 与 ReleaseNativeCapturer 的 closing=true / 读回调计数构成 Dekker 同步，防止收尾竞态
+    capturer->callbacks_in_flight.fetch_add(1, std::memory_order_seq_cst);
+    if (!capturer->closing.load(std::memory_order_seq_cst)) {
         ConsumeLatestImage(reader);
     } else {
         GetPreviewTelemetry().OnLateCallback();
     }
-    g_callbacks_in_flight.fetch_sub(1);
+    capturer->callbacks_in_flight.fetch_sub(1, std::memory_order_seq_cst);
 }
 
 void SetCaptureDisplayGeneration(int64_t generation) {
@@ -230,7 +249,7 @@ jobject SetupNativeCapturer(JNIEnv *env, int width, int height) {
     GetPreviewTelemetry().SetResolution(width, height);
     SetPreviewRunId(nextRunId);
 
-    g_closing.store(false);
+    g_capturer->closing.store(false, std::memory_order_seq_cst);
     g_capturer->listener.context = g_capturer;
     g_capturer->listener.onImageAvailable = onImageAvailable;
     status = AImageReader_setImageListener(g_capturer->reader, &g_capturer->listener);
@@ -256,12 +275,19 @@ jobject SetupNativeCapturer(JNIEnv *env, int width, int height) {
     if (status != AMEDIA_OK || !g_capturer->window) {
         LOGE("SetupNativeCapturer: AImageReader_getWindow failed: status=%d, window=%p",
              status, g_capturer->window);
+        g_capturer->closing.store(true, std::memory_order_seq_cst);
         if (g_capturer->bufferRemovedRegistered && mediaApi.setBufferRemovedListener) {
             mediaApi.setBufferRemovedListener(g_capturer->reader, nullptr);
+            g_capturer->bufferRemovedRegistered = false;
         }
         AImageReader_setImageListener(g_capturer->reader, nullptr);
-        AImageReader_delete(g_capturer->reader);
-        delete g_capturer;
+        if (WaitForCapturerCallbacks(g_capturer, kCallbackDrainTimeoutMs)) {
+            AImageReader_delete(g_capturer->reader);
+            delete g_capturer;
+        } else {
+            LOGE("SetupNativeCapturer: callback still in flight after %dms on rollback, isolating capturer",
+                 kCallbackDrainTimeoutMs);
+        }
         g_capturer = nullptr;
         ReleaseFrameBuffers();
         return nullptr;
@@ -271,8 +297,9 @@ jobject SetupNativeCapturer(JNIEnv *env, int width, int height) {
 }
 
 void ReleaseNativeCapturer() {
+    bool callbacksIdle = true;
     if (g_capturer && g_capturer->reader) {
-        g_closing.store(true);
+        g_capturer->closing.store(true, std::memory_order_seq_cst);
         EnterReleaseStage(RELEASE_DETACH_LISTENER);
         const auto &mediaApi = GetOptionalMediaApi();
         if (g_capturer->bufferRemovedRegistered && mediaApi.setBufferRemovedListener) {
@@ -281,8 +308,10 @@ void ReleaseNativeCapturer() {
         }
         AImageReader_setImageListener(g_capturer->reader, nullptr);
         EnterReleaseStage(RELEASE_WAIT_CALLBACK);
-        while (g_callbacks_in_flight.load() != 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        callbacksIdle = WaitForCapturerCallbacks(g_capturer, kCallbackDrainTimeoutMs);
+        if (!callbacksIdle) {
+            LOGE("ReleaseNativeCapturer: image callback still in flight after %dms, isolating capturer",
+                 kCallbackDrainTimeoutMs);
         }
     }
 
@@ -294,15 +323,20 @@ void ReleaseNativeCapturer() {
     }
 
     if (g_capturer) {
-        if (g_capturer->reader && previewIdle) {
+        if (g_capturer->reader && previewIdle && callbacksIdle) {
             EnterReleaseStage(RELEASE_DELETE_READER);
             AImageReader_delete(g_capturer->reader);
         } else if (g_capturer->reader) {
-            LOGE("ReleaseNativeCapturer: preview still rendering after %dms, leaking the reader",
-                 kPreviewDrainTimeoutMs);
+            LOGE("ReleaseNativeCapturer: reader still busy (callbacksIdle=%d previewIdle=%d), leaking reader to avoid UAF",
+                 callbacksIdle ? 1 : 0, previewIdle ? 1 : 0);
         }
 
-        delete g_capturer;
+        if (callbacksIdle) {
+            delete g_capturer;
+        } else {
+            // 回调仍可能访问 context，隔离旧对象防止 UAF；下次 Setup 将创建独立 NativeCapturer
+            LOGE("ReleaseNativeCapturer: isolating NativeCapturer while callback is still in flight");
+        }
         g_capturer = nullptr;
         LOGI("NativeCapturer released");
     }
