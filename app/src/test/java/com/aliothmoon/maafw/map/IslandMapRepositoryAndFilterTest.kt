@@ -36,6 +36,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.Deflater
@@ -298,6 +299,97 @@ class IslandMapRepositoryAndFilterTest {
         assertEquals(1, destRepo.loadObjects(srcId).size)
         assertEquals(listOf("tree_001"), destRepo.loadOverrides(srcId).excludedIds)
         assertFalse(File(destRepo.islandDirOrNull(srcId), IslandMapRepository.FILE_MINIMAP_STATE).exists())
+    }
+
+    @Test
+    fun `importIslandZip precheck rejects inconsistent archives and rolls back full directory on write failure`() {
+        val piRoot = tempFolder.newFolder("pi_u02")
+        val repo = IslandMapRepository(piRoot)
+        val islandId = "island_tx"
+        val dir = File(IslandMapRepository.islandsRoot(piRoot), islandId).apply { mkdirs() }
+        val origMeta = """{"island_id":"$islandId","display_name":"Orig","tile_size_px":32,"grid_w":32,"grid_h":32}"""
+        val origObjects = """[{"id":"tree_old","species":"fruit","x":5.0,"y":6.0}]"""
+        File(dir, IslandMapRepository.FILE_PANO_META).writeText(origMeta, Charsets.UTF_8)
+        File(dir, IslandMapRepository.FILE_OBJECTS).writeText(origObjects, Charsets.UTF_8)
+        repo.saveOverrides(islandId, UserMapOverrides(islandId = islandId, excludedIds = listOf("tree_old")))
+
+        fun buildZip(entries: Map<String, ByteArray>): ByteArray = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zip ->
+                for ((k, v) in entries) {
+                    zip.putNextEntry(ZipEntry(k))
+                    zip.write(v)
+                    zip.closeEntry()
+                }
+            }
+        }.toByteArray()
+
+        // 1. 缺 pano_meta.json 却含 objects.json 的残缺几何包必须在写盘前被拒绝
+        val partialZip = buildZip(
+            mapOf("$islandId/objects.json" to """[{"id":"tree_new","species":"fruit","x":1.0,"y":2.0}]""".toByteArray()),
+        )
+        try {
+            repo.importIslandZip(ByteArrayInputStream(partialZip))
+            fail("Expected IOException for geometry archive missing pano_meta.json")
+        } catch (_: IOException) {
+            // expected
+        }
+        assertEquals("tree_old", repo.loadObjects(islandId).single().id)
+
+        // 2. 文件夹名与 pano_meta.json 内 island_id 冲突必须拒绝
+        val mismatchZip = buildZip(
+            mapOf(
+                "$islandId/pano_meta.json" to """{"island_id":"other_island","display_name":"Bad"}""".toByteArray(),
+            ),
+        )
+        try {
+            repo.importIslandZip(ByteArrayInputStream(mismatchZip))
+            fail("Expected IOException for conflicting folder vs pano_meta island_id")
+        } catch (_: IOException) {
+            // expected
+        }
+
+        // 3. 损坏 PNG 头必须在写盘前拒绝
+        val badPngZip = buildZip(
+            mapOf(
+                "$islandId/pano_meta.json" to origMeta.toByteArray(),
+                "$islandId/pano_rect.png" to "not-a-png".toByteArray(),
+            ),
+        )
+        try {
+            repo.importIslandZip(ByteArrayInputStream(badPngZip))
+            fail("Expected IOException for corrupt pano_rect.png")
+        } catch (_: IOException) {
+            // expected
+        }
+
+        // 4. 整包合法但第 2 个文件写入抛 IOException：整岛必须完整回滚到旧版（绝不留半新半旧）
+        val newMeta = """{"island_id":"$islandId","display_name":"NewV2","tile_size_px":32,"grid_w":32,"grid_h":32}"""
+        val newObjects = """[{"id":"tree_new","species":"plain","x":9.0,"y":9.0}]"""
+        val validNewZip = buildZip(
+            mapOf(
+                "$islandId/pano_meta.json" to newMeta.toByteArray(),
+                "$islandId/objects.json" to newObjects.toByteArray(),
+                "$islandId/user_overrides.json" to """{"schema_version":1,"revision":5,"island_id":"$islandId","excluded_ids":["tree_new"]}""".toByteArray(),
+            ),
+        )
+        var writes = 0
+        try {
+            repo.importIslandZipInternal(ByteArrayInputStream(validNewZip)) { dest, data ->
+                writes++
+                if (writes == 2) throw IOException("simulated disk full on 2nd file")
+                dest.writeBytes(data)
+            }
+            fail("Expected IOException on 2nd file write")
+        } catch (_: IOException) {
+            // expected
+        }
+        assertEquals("Orig", repo.loadMeta(islandId)?.displayName)
+        assertEquals(listOf("tree_old"), repo.loadObjects(islandId).map { it.id })
+        assertEquals(listOf("tree_old"), repo.loadOverrides(islandId).excludedIds)
+        val leftoverBackups = IslandMapRepository.islandsRoot(piRoot)
+            .listFiles { f -> f.name.startsWith(".import_backup_") }
+            .orEmpty()
+        assertTrue("Clean rollback should clean backup dir", leftoverBackups.isEmpty())
     }
 
     @Test

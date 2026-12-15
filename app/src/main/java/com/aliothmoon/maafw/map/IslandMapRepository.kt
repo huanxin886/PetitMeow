@@ -481,11 +481,20 @@ class IslandMapRepository(
      * - 严格限制解压总量 `<= 64 MiB` 与条目数 `<= 64`
      * - 仅落地 [ALLOWED_ISLAND_FILES] 内的 7 个白名单文件
      * - 兼容扁平 zip 与单层 `<island_id>/...` 包裹布局
+     * - 落盘前执行整包一致性预检（JSON/grid.bin/PNG 头校验、island_id 一致性、含几何文件必带 pano_meta.json）
+     * - 覆写前完整备份原岛屿目录，任一写入失败整岛回滚不留半新半旧状态
      */
     @Throws(IOException::class)
     fun importIslandZip(
         input: InputStream,
         targetIslandIdOverride: String? = null,
+    ): ImportedIslandResult = importIslandZipInternal(input, targetIslandIdOverride, ::atomicWriteBytes)
+
+    @Throws(IOException::class)
+    internal fun importIslandZipInternal(
+        input: InputStream,
+        targetIslandIdOverride: String? = null,
+        writeFile: (File, ByteArray) -> Unit = ::atomicWriteBytes,
     ): ImportedIslandResult {
         if (targetIslandIdOverride != null && !isSafeIslandId(targetIslandIdOverride)) {
             throw IllegalArgumentException("Unsafe target island_id rejected: $targetIslandIdOverride")
@@ -564,46 +573,241 @@ class IslandMapRepository(
             }
 
             val sourceDir = if (topFolders.size == 1) File(canonStaging, topFolders[0]) else canonStaging
-            val metaCandidate = File(sourceDir, FILE_PANO_META)
-            val metaId = if (metaCandidate.isFile) {
-                readMetaFile(metaCandidate, fallbackId = "").islandId.trim()
-            } else {
-                ""
+            val stagedFiles = ALLOWED_ISLAND_FILES.sorted().mapNotNull { name ->
+                File(sourceDir, name).takeIf { it.isFile }?.let { name to it }
             }
-            val resolvedId = when {
-                targetIslandIdOverride != null -> targetIslandIdOverride
-                metaId.isNotEmpty() -> metaId
-                topFolders.size == 1 -> topFolders[0]
-                else -> throw IOException("Unable to determine island_id from archive")
+            if (stagedFiles.isEmpty()) {
+                throw IOException("No valid island cache files found in archive")
             }
-            if (!isSafeIslandId(resolvedId)) {
-                throw UnsafeZipEntryException("Unsafe island_id in archive metadata: $resolvedId")
-            }
+
+            // 整包一致性预检：在触碰任何目标目录文件前验证归属、完整性与全部文件格式
+            val resolvedId = precheckStagedIslandArchive(
+                sourceDir = sourceDir,
+                stagedNames = stagedFiles.mapTo(HashSet()) { it.first },
+                topFolder = topFolders.singleOrNull(),
+                targetIslandIdOverride = targetIslandIdOverride,
+            )
 
             val targetDir = resolveSafeIslandDir(root, resolvedId)
             val canonTargetDir = targetDir.canonicalFile
             val targetPrefix = canonTargetDir.path.trimEnd(File.separatorChar) + File.separator
-            if (!targetDir.exists() && !targetDir.mkdirs()) {
-                throw IOException("Failed to create destination island directory")
-            }
+            val stagedMap = stagedFiles.toMap()
+            val isFullMapReplace = FILE_PANO_META in stagedMap
 
             val imported = mutableListOf<String>()
             synchronized(saveLock) {
-                for (name in ALLOWED_ISLAND_FILES.sorted()) {
-                    val src = File(sourceDir, name)
-                    if (!src.isFile) continue
-                    val dest = File(canonTargetDir, name).canonicalFile
-                    if (!dest.path.startsWith(targetPrefix)) {
-                        throw UnsafeZipEntryException("Resolved import target escapes island directory: $name")
+                val targetExisted = canonTargetDir.isDirectory
+                val backupDir = File(root, ".import_backup_${UUID.randomUUID()}")
+                var mutationStarted = false
+                var committed = false
+                var rollbackSucceeded = false
+                try {
+                    if (targetExisted) {
+                        backupDir.mkdirs()
+                        canonTargetDir.listFiles().orEmpty().filter { it.isFile }.forEach { existing ->
+                            atomicWriteBytes(File(backupDir, existing.name), existing.readBytes())
+                        }
+                    } else if (!canonTargetDir.mkdirs() && !canonTargetDir.isDirectory) {
+                        throw IOException("Failed to create destination island directory")
                     }
-                    atomicWriteBytes(dest, src.readBytes())
-                    imported += name
+
+                    mutationStarted = true
+                    for ((name, src) in stagedFiles) {
+                        val dest = File(canonTargetDir, name).canonicalFile
+                        if (!dest.path.startsWith(targetPrefix)) {
+                            throw UnsafeZipEntryException("Resolved import target escapes island directory: $name")
+                        }
+                        writeFile(dest, src.readBytes())
+                        imported += name
+                    }
+                    // 完整地图包覆写时清理未包含的旧代次几何文件，避免新 pano_meta 混搭旧 grid/pano/objects
+                    if (isFullMapReplace) {
+                        for (baseFile in BASE_MAP_FILES) {
+                            if (baseFile !in stagedMap) {
+                                val obsolete = File(canonTargetDir, baseFile)
+                                if (obsolete.isFile && !obsolete.delete()) {
+                                    throw IOException("Failed to remove stale island file: $baseFile")
+                                }
+                            }
+                        }
+                    }
+                    committed = true
+                } catch (t: Throwable) {
+                    if (mutationStarted) {
+                        rollbackSucceeded = rollbackIslandDirectory(
+                            targetDir = canonTargetDir,
+                            backupDir = backupDir,
+                            targetExisted = targetExisted,
+                        )
+                    }
+                    throw if (t is IOException) t else IOException("Failed to import island archive: ${t.message}", t)
+                } finally {
+                    if (committed || !mutationStarted || rollbackSucceeded) {
+                        backupDir.deleteRecursively()
+                    } else {
+                        Timber.e("Island import rollback incomplete; preserving backup at %s", backupDir.absolutePath)
+                    }
                 }
             }
             return ImportedIslandResult(islandId = resolvedId, importedFiles = imported)
         } finally {
             staging.deleteRecursively()
         }
+    }
+
+    /** 整包一致性预检：任一白名单文件格式损坏、归属冲突或几何缺 pano_meta.json 即在落盘前拒绝。 */
+    @Throws(IOException::class)
+    private fun precheckStagedIslandArchive(
+        sourceDir: File,
+        stagedNames: Set<String>,
+        topFolder: String?,
+        targetIslandIdOverride: String?,
+    ): String {
+        val hasGeometryFiles = stagedNames.any { it in BASE_MAP_FILES }
+        if (hasGeometryFiles && FILE_PANO_META !in stagedNames) {
+            throw IOException("Incomplete island archive: geometry files require $FILE_PANO_META")
+        }
+
+        var parsedMeta: IslandMeta? = null
+        var metaId = ""
+        if (FILE_PANO_META in stagedNames) {
+            val metaFile = File(sourceDir, FILE_PANO_META)
+            val element = try {
+                json.parseToJsonElement(metaFile.readText(Charsets.UTF_8))
+            } catch (e: Exception) {
+                throw IOException("Corrupt $FILE_PANO_META in archive: ${e.message}", e)
+            }
+            if (element !is JsonObject) {
+                throw IOException("Invalid $FILE_PANO_META: expected JSON object")
+            }
+            metaId = (element["island_id"] as? JsonPrimitive)?.content?.trim().orEmpty()
+            if (metaId.isNotEmpty() && !isSafeIslandId(metaId)) {
+                throw UnsafeZipEntryException("Unsafe island_id in archive metadata: $metaId")
+            }
+            if (topFolder != null && metaId.isNotEmpty() && topFolder != metaId && targetIslandIdOverride == null) {
+                throw IOException("Archive folder '$topFolder' does not match $FILE_PANO_META island_id '$metaId'")
+            }
+            val gridW = (element["grid_w"] as? JsonPrimitive)?.intOrNull
+            val gridH = (element["grid_h"] as? JsonPrimitive)?.intOrNull
+            val tileSize = (element["tile_size_px"] as? JsonPrimitive)?.floatOrNull
+            if ((gridW != null && gridW <= 0) || (gridH != null && gridH <= 0) ||
+                (tileSize != null && (!tileSize.isFinite() || tileSize <= 0f))
+            ) {
+                throw IOException("Invalid geometry dimensions in $FILE_PANO_META")
+            }
+            parsedMeta = IslandMeta(
+                islandId = metaId,
+                displayName = (element["display_name"] as? JsonPrimitive)?.content.orEmpty(),
+                tileSizePx = tileSize ?: 32f,
+                gridW = gridW ?: 64,
+                gridH = gridH ?: 64,
+                panoW = (element["pano_w"] as? JsonPrimitive)?.intOrNull ?: 0,
+                panoH = (element["pano_h"] as? JsonPrimitive)?.intOrNull ?: 0,
+            )
+        }
+
+        val resolvedId = when {
+            targetIslandIdOverride != null -> targetIslandIdOverride
+            metaId.isNotEmpty() -> metaId
+            topFolder != null -> topFolder
+            else -> throw IOException("Unable to determine island_id from archive")
+        }
+        if (!isSafeIslandId(resolvedId)) {
+            throw UnsafeZipEntryException("Unsafe island_id in archive metadata: $resolvedId")
+        }
+
+        if (FILE_OBJECTS in stagedNames) {
+            val objectsFile = File(sourceDir, FILE_OBJECTS)
+            try {
+                val el = json.parseToJsonElement(objectsFile.readText(Charsets.UTF_8))
+                val arr = when (el) {
+                    is JsonArray -> el
+                    is JsonObject -> el["objects"] as? JsonArray
+                    else -> null
+                } ?: throw IOException("Invalid $FILE_OBJECTS: expected JSON array")
+                json.decodeFromJsonElement(ListSerializer(MapObject.serializer()), arr)
+            } catch (e: IOException) {
+                throw e
+            } catch (e: Exception) {
+                throw IOException("Corrupt $FILE_OBJECTS in archive: ${e.message}", e)
+            }
+        }
+
+        if (FILE_USER_OVERRIDES in stagedNames) {
+            val overridesFile = File(sourceDir, FILE_USER_OVERRIDES)
+            val decoded = try {
+                json.decodeFromString(UserMapOverrides.serializer(), overridesFile.readText(Charsets.UTF_8))
+            } catch (e: Exception) {
+                throw IOException("Corrupt $FILE_USER_OVERRIDES in archive: ${e.message}", e)
+            }
+            val overrideId = decoded.islandId.trim()
+            if (overrideId.isNotEmpty() && targetIslandIdOverride == null && overrideId != resolvedId) {
+                throw IOException("$FILE_USER_OVERRIDES island_id '$overrideId' does not match archive island_id '$resolvedId'")
+            }
+        }
+
+        if (FILE_CALIBRATION in stagedNames) {
+            validateJsonObjectFile(File(sourceDir, FILE_CALIBRATION), FILE_CALIBRATION)
+        }
+        if (FILE_DAILY_PROGRESS in stagedNames) {
+            validateJsonObjectFile(File(sourceDir, FILE_DAILY_PROGRESS), FILE_DAILY_PROGRESS)
+        }
+
+        if (FILE_GRID_BIN in stagedNames) {
+            val grid = parseGridBin(File(sourceDir, FILE_GRID_BIN).readBytes())
+                ?: throw IOException("Corrupt $FILE_GRID_BIN in archive")
+            if (parsedMeta != null && (grid.width != parsedMeta.gridW || grid.height != parsedMeta.gridH)) {
+                throw IOException(
+                    "$FILE_GRID_BIN dimensions (${grid.width}x${grid.height}) do not match $FILE_PANO_META (${parsedMeta.gridW}x${parsedMeta.gridH})",
+                )
+            }
+        }
+
+        if (FILE_PANO_RECT in stagedNames) {
+            val pngBytes = File(sourceDir, FILE_PANO_RECT).readBytes()
+            if (!isValidPngHeader(pngBytes)) {
+                throw IOException("Corrupt $FILE_PANO_RECT in archive: invalid PNG header")
+            }
+        }
+
+        return resolvedId
+    }
+
+    private fun validateJsonObjectFile(file: File, label: String) {
+        val element = try {
+            json.parseToJsonElement(file.readText(Charsets.UTF_8))
+        } catch (e: Exception) {
+            throw IOException("Corrupt $label in archive: ${e.message}", e)
+        }
+        if (element !is JsonObject) {
+            throw IOException("Invalid $label in archive: expected JSON object")
+        }
+    }
+
+    private fun rollbackIslandDirectory(
+        targetDir: File,
+        backupDir: File,
+        targetExisted: Boolean,
+    ): Boolean {
+        return runCatching {
+            if (!targetExisted) {
+                targetDir.deleteRecursively()
+            } else {
+                val backedUpFiles = backupDir.listFiles().orEmpty().filter { it.isFile }
+                val backedUpNames = backedUpFiles.mapTo(HashSet()) { it.name }
+                targetDir.listFiles().orEmpty().filter { it.isFile }.forEach { cur ->
+                    if (cur.name !in backedUpNames) {
+                        cur.delete()
+                    }
+                }
+                for (bak in backedUpFiles) {
+                    atomicWriteBytes(File(targetDir, bak.name), bak.readBytes())
+                }
+                true
+            }
+        }.onFailure { err ->
+            Timber.e(err, "Failed to rollback island directory %s", targetDir.name)
+        }.getOrDefault(false)
     }
 
     private fun readMetaFile(file: File, fallbackId: String): IslandMeta {
@@ -690,6 +894,37 @@ class IslandMapRepository(
             FILE_CALIBRATION,
             FILE_DAILY_PROGRESS,
         )
+
+        /** 依赖 pano_meta.json 坐标系定义的地图几何/底图文件，不允许脱离 pano_meta.json 单独覆写 */
+        private val BASE_MAP_FILES: Set<String> = setOf(
+            FILE_PANO_RECT,
+            FILE_GRID_BIN,
+            FILE_OBJECTS,
+            FILE_CALIBRATION,
+        )
+
+        private val PNG_MAGIC: ByteArray = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        )
+
+        internal fun isValidPngHeader(raw: ByteArray): Boolean {
+            // 8 字节 PNG 签名 + 4 字节 IHDR 长度 + 4 字节 "IHDR" + 4 字节宽 + 4 字节高 = 至少 24 字节
+            if (raw.size < 24) return false
+            for (i in PNG_MAGIC.indices) {
+                if (raw[i] != PNG_MAGIC[i]) return false
+            }
+            if (raw[12] != 'I'.code.toByte() ||
+                raw[13] != 'H'.code.toByte() ||
+                raw[14] != 'D'.code.toByte() ||
+                raw[15] != 'R'.code.toByte()
+            ) {
+                return false
+            }
+            val buf = ByteBuffer.wrap(raw, 16, 8).order(ByteOrder.BIG_ENDIAN)
+            val width = buf.int
+            val height = buf.int
+            return width > 0 && height > 0
+        }
 
         @OptIn(ExperimentalSerializationApi::class)
         val json: Json = Json {
