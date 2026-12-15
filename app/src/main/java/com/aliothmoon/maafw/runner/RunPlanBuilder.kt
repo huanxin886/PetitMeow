@@ -259,17 +259,8 @@ object RunPlanBuilder {
                 continue
             }
 
-            // 防止过期的已保存路线或检测器配置被静默回退为全部砍伐、错误材质或错误检测后端。
-            val routeControls = when (task.entry) {
-                "PetitAutoWoodcutting" -> listOf(
-                    "Wood_SpeciesMode" to "species_mode",
-                    "TreeChopping_LineDetector" to "line_detector",
-                )
-                "PetitInlandLakeFishing" -> listOf(
-                    "PondFish_RouteMaterial" to "route_material",
-                )
-                else -> emptyList()
-            }
+            // AR-041：防止过期的已保存路线或检测器配置被静默回退为全部砍伐、错误材质或错误检测后端。
+            val routeControls = ConfigurationResolver.protectedRouteControlsForEntry(task.entry)
             var routeControlInvalid = false
             for ((modeKey, parameter) in routeControls) {
                 val savedMode = configured.optionValues[modeKey]
@@ -286,7 +277,6 @@ object RunPlanBuilder {
                         ),
                     )
                     routeControlInvalid = true
-                    break
                 }
             }
             if (routeControlInvalid) continue

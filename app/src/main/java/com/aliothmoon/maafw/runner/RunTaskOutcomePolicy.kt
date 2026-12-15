@@ -261,6 +261,48 @@ class RunDispatchCoordinator(
 
     private fun normalizedDisplayGen(generation: Long): Long? = generation.takeIf { it > 0L }
 
+    private fun buildFailureBlockedDecision(
+        task: DispatchTaskSpec,
+        currentDisplayGeneration: Long,
+        frameworkStatusText: String? = null,
+        extraEvidence: Map<String, String> = emptyMap(),
+    ): DispatchDecision.BlockTask {
+        val (seq, eventId) = nextEventMeta()
+        val errCode = primaryErrorCode?.takeIf(String::isNotBlank) ?: RunErrorCode.FRAMEWORK_TASK_FAILED
+        val causeId = primaryCauseEventId ?: eventId
+        lockPrimaryFailure(
+            errCode,
+            causeId,
+            stopOrigin.takeIf { it != StopOrigin.NONE && it != StopOrigin.USER_CANCEL } ?: StopOrigin.BUSINESS_FAILURE,
+        )
+        val outcome = TaskOutcomeWire(
+            executionId = executionId,
+            taskInstanceId = task.taskInstanceId,
+            taskAttempt = 0,
+            index = task.index,
+            taskName = task.taskName,
+            outcome = TaskOutcome.BLOCKED.name,
+            success = false,
+            cancelled = false,
+            errorCode = errCode,
+            causeEventId = causeId,
+            eventId = eventId,
+            sourceSeq = seq,
+            frameworkStatus = frameworkStatusText,
+            businessConfirmed = false,
+            displayGeneration = normalizedDisplayGen(currentDisplayGeneration),
+            stopOrigin = stopOrigin.name,
+            message = failureStopReason?.takeIf(String::isNotBlank) ?: "blocked: $errCode",
+            evidence = buildMap {
+                put("primaryErrorCode", errCode)
+                put("stopOrigin", stopOrigin.name)
+                putAll(extraEvidence)
+            },
+        )
+        settledOutcomes += outcome
+        return DispatchDecision.BlockTask(outcome, needTouchCleanup = true)
+    }
+
     /**
      * 派发任务前的门控检查。若显示代次漂移，先作废旧就绪证据并阻断依赖/业务任务。
      */
@@ -270,34 +312,7 @@ class RunDispatchCoordinator(
     ): DispatchDecision {
         // 业务/配置硬拒收熔断优先于用户取消：零 PostTask、零触控直接标 BLOCKED 并延续首因错误码
         if (failureStopRequested.get()) {
-            val (seq, eventId) = nextEventMeta()
-            val errCode = primaryErrorCode?.takeIf(String::isNotBlank) ?: RunErrorCode.FRAMEWORK_TASK_FAILED
-            val causeId = primaryCauseEventId ?: eventId
-            lockPrimaryFailure(errCode, causeId, stopOrigin.takeIf { it != StopOrigin.NONE && it != StopOrigin.USER_CANCEL } ?: StopOrigin.BUSINESS_FAILURE)
-            val outcome = TaskOutcomeWire(
-                executionId = executionId,
-                taskInstanceId = task.taskInstanceId,
-                taskAttempt = 0,
-                index = task.index,
-                taskName = task.taskName,
-                outcome = TaskOutcome.BLOCKED.name,
-                success = false,
-                cancelled = false,
-                errorCode = errCode,
-                causeEventId = causeId,
-                eventId = eventId,
-                sourceSeq = seq,
-                businessConfirmed = false,
-                displayGeneration = normalizedDisplayGen(currentDisplayGeneration),
-                stopOrigin = stopOrigin.name,
-                message = failureStopReason?.takeIf(String::isNotBlank) ?: "blocked: $errCode",
-                evidence = buildMap {
-                    put("primaryErrorCode", errCode)
-                    put("stopOrigin", stopOrigin.name)
-                },
-            )
-            settledOutcomes += outcome
-            return DispatchDecision.BlockTask(outcome, needTouchCleanup = true)
+            return buildFailureBlockedDecision(task, currentDisplayGeneration)
         }
         if (userStopRequested.get()) {
             return DispatchDecision.CancelRun
@@ -402,6 +417,23 @@ class RunDispatchCoordinator(
         receipt: AgentTaskResultWire?,
         currentDisplayGeneration: Long = frozenDisplayGeneration,
     ): DispatchDecision {
+        // AR-067：世界探针阻塞执行期间可能收到外部业务失败熔断或用户取消，返回后必须先复查停止位，严禁放行 ExecuteTask。
+        if (failureStopRequested.get()) {
+            worldReadyConfirmed = false
+            worldReadyDisplayGeneration = null
+            return buildFailureBlockedDecision(
+                task = task,
+                currentDisplayGeneration = currentDisplayGeneration,
+                frameworkStatusText = statusText(frameworkStatus),
+                extraEvidence = mapOf("probeTaskInstanceId" to probeTaskInstanceId),
+            )
+        }
+        if (userStopRequested.get()) {
+            worldReadyConfirmed = false
+            worldReadyDisplayGeneration = null
+            return DispatchDecision.CancelRun
+        }
+
         val displayInvalid = strictDisplayGeneration &&
             (frozenDisplayGeneration <= 0L || currentDisplayGeneration <= 0L || currentDisplayGeneration != frozenDisplayGeneration)
         if (displayInvalid) {

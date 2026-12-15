@@ -6,6 +6,8 @@ import com.aliothmoon.maafw.domain.ControllerDefinition
 import com.aliothmoon.maafw.domain.ResourceDefinition
 import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.RunMode
+import com.aliothmoon.maafw.maa.MaaFrameworkLibrary
+import com.aliothmoon.maafw.maa.MaaStatus
 import com.aliothmoon.maafw.project.PiInstaller
 import com.sun.jna.Pointer
 import io.mockk.every
@@ -202,5 +204,89 @@ class LocalAccessibilityRunnerPortWatchdogTest {
         run.workerFinalizing.set(true)
         assertFalse(port.abortUnresponsive(run))
         assertSame(run, port.activeRunForTest())
+    }
+
+    @Test
+    fun `AR-068 watchdog abortUnresponsive seals worker executeTaskLoop against dispatching remaining tasks`() {
+        val port = newPort()
+        val twoTaskPlan = RunPlan(
+            projectName = "PetitMeow",
+            projectVersion = "0.3.7",
+            controller = ControllerDefinition(),
+            resource = ResourceDefinition("default", listOf("./resource")),
+            runConfigurationId = RunConfigurationId("cfg-watchdog-seal"),
+            tasks = listOf(
+                RuntimeTask(
+                    taskName = "PetitStartApp",
+                    entry = "PetitStartApp",
+                    pipelineOverrides = emptyList(),
+                    label = "启动游戏",
+                    taskInstanceId = "start-1",
+                    taskAttempt = 1,
+                    providesWorldReady = true,
+                    requiresWorldReady = false,
+                    taskCategory = TaskCategory.WORLD_PROVIDER,
+                ),
+                RuntimeTask(
+                    taskName = "PetitCoastalFishing",
+                    entry = "PetitCoastalFishing",
+                    pipelineOverrides = emptyList(),
+                    label = "海岸巡海",
+                    taskInstanceId = "fish-2",
+                    taskAttempt = 1,
+                    providesWorldReady = false,
+                    requiresWorldReady = true,
+                    taskCategory = TaskCategory.BUSINESS,
+                ),
+            ),
+            agents = emptyList(),
+        )
+
+        val run = port.tryAcquireRun(twoTaskPlan, "exec-ar068")!!
+        val coordinator = RunDispatchCoordinator("exec-ar068", frozenDisplayGeneration = 0L, strictDisplayGeneration = false)
+        synchronized(run.lock) {
+            run.coordinator = coordinator
+        }
+        val dummyTasker = Pointer(0x3003L)
+        val postedEntries = mutableListOf<String>()
+        val postStopCount = AtomicInteger(0)
+        val taskResultsOut = mutableListOf<TaskResult>()
+
+        val lib = mockk<MaaFrameworkLibrary>(relaxed = true) {
+            var nextId = 1L
+            every { MaaTaskerPostTask(dummyTasker, any(), any()) } answers {
+                postedEntries += secondArg<String>()
+                nextId++
+            }
+            every { MaaTaskerWait(dummyTasker, any()) } answers {
+                // 模拟 worker 卡在首个任务期间，看门狗触发 abortUnresponsive 逻辑终结。
+                assertTrue(port.abortUnresponsive(run))
+                MaaStatus.SUCCEEDED
+            }
+            every { MaaTaskerPostStop(dummyTasker) } answers {
+                postStopCount.incrementAndGet()
+                1L
+            }
+        }
+
+        val channel = AgentResultChannel(temp.newFolder("ar068-results"))
+        port.executeTaskLoop(
+            lib = lib,
+            tasker = dummyTasker,
+            plan = twoTaskPlan,
+            coordinator = coordinator,
+            resultChannel = channel,
+            hasAgents = false,
+            taskResultsOut = taskResultsOut,
+            receiptWaitMs = 20L,
+            runState = run,
+        )
+
+        // 看门狗逻辑终结后必须封口停止位与循环：绝不再派发第二个任务，且不向终结后会话补发伪造结果。
+        assertTrue(run.terminalCommitted.get())
+        assertTrue(run.failureStopRequested.get())
+        assertEquals(listOf("PetitStartApp"), postedEntries)
+        assertTrue(taskResultsOut.isEmpty())
+        assertTrue(postStopCount.get() >= 1)
     }
 }

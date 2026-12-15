@@ -262,6 +262,75 @@ class RunObservabilityIntegrationTest {
         assertFalse(recorder.authoritativeSnapshot.value.executionId.isNullOrBlank())
     }
 
+    @Test
+    fun `TaskFinished forwards task stage for executed failures and dispatch stage for blocked tasks to progressAggregator`() =
+        runTest(dispatcher) {
+            // 1. 已执行任务失败（FAILED）必须透传 stage="task" 至权威快照，与 events.jsonl 口径一致。
+            run {
+                val runner = RecordingEventRunnerPort()
+                val recorder = createRecorder(runner)
+                val plan = RunPlan(
+                    projectName = "PetitMeow",
+                    projectVersion = "0.3.7",
+                    controller = ControllerDefinition(),
+                    resource = ResourceDefinition("official", listOf("resource"), label = "official"),
+                    runConfigurationId = RunConfigurationId("cfg-stage-task"),
+                    tasks = listOf(
+                        RuntimeTask("PetitStartApp", "PetitStartApp", emptyList(), taskInstanceId = "start-1"),
+                        RuntimeTask("PetitCoastalFishing", "PetitCoastalFishing", emptyList(), taskInstanceId = "fish-1"),
+                    ),
+                )
+                recorder.begin(plan, "exec-stage-task")
+                runner.emit(
+                    RunnerEvent.TaskFinished(
+                        index = 0,
+                        success = false,
+                        taskInstanceId = "start-1",
+                        taskAttempt = 1,
+                        outcome = TaskOutcome.FAILED,
+                        errorCode = ObservabilityErrorCode.WORLD_HUD_TIMEOUT,
+                        eventId = "runner:2",
+                    ),
+                    "exec-stage-task",
+                )
+                val snap = recorder.authoritativeSnapshot.value
+                assertEquals("task", snap.primaryFailure?.stage)
+                assertEquals("runner:2", snap.primaryFailure?.eventId)
+            }
+
+            // 2. 派发前被阻断（BLOCKED）且作为首因时必须透传 stage="dispatch"。
+            run {
+                val runner = RecordingEventRunnerPort()
+                val recorder = createRecorder(runner)
+                val plan = RunPlan(
+                    projectName = "PetitMeow",
+                    projectVersion = "0.3.7",
+                    controller = ControllerDefinition(),
+                    resource = ResourceDefinition("official", listOf("resource"), label = "official"),
+                    runConfigurationId = RunConfigurationId("cfg-stage-dispatch"),
+                    tasks = listOf(
+                        RuntimeTask("PetitCoastalFishing", "PetitCoastalFishing", emptyList(), taskInstanceId = "fish-1"),
+                    ),
+                )
+                recorder.begin(plan, "exec-stage-dispatch")
+                runner.emit(
+                    RunnerEvent.TaskFinished(
+                        index = 0,
+                        success = false,
+                        taskInstanceId = "fish-1",
+                        taskAttempt = 0,
+                        outcome = TaskOutcome.BLOCKED,
+                        errorCode = ObservabilityErrorCode.DEPENDENCY_NOT_READY,
+                        eventId = "runner:1",
+                    ),
+                    "exec-stage-dispatch",
+                )
+                val snap = recorder.authoritativeSnapshot.value
+                assertEquals("dispatch", snap.primaryFailure?.stage)
+                assertEquals("runner:1", snap.primaryFailure?.eventId)
+            }
+        }
+
     private companion object {
         val EMPTY_DEF = ProjectDefinition(
             name = "PetitMeow",

@@ -817,4 +817,118 @@ class ConfigurationResolverTest {
         val prunedTwice = ConfigurationResolver.pruneObsoleteEntries(def, prunedOnce)
         assertTrue("Second prune must be a strict no-op returning same reference", prunedTwice === prunedOnce)
     }
+
+    @Test
+    fun `AR-041 pruneObsoleteEntries preserves invalid protected route controls instead of dropping them to defaults`() {
+        val woodSpecies = OptionDefinition.Select(
+            name = "Wood_SpeciesMode",
+            label = "树种",
+            description = null,
+            cases = listOf(
+                OptionCaseDefinition("all", "全部", null, emptyJson, emptyList()),
+                OptionCaseDefinition("birch", "白桦", null, emptyJson, emptyList()),
+            ),
+            defaultCase = "all",
+        )
+        val lineDetector = OptionDefinition.Select(
+            name = "TreeChopping_LineDetector",
+            label = "检测器",
+            description = null,
+            cases = listOf(
+                OptionCaseDefinition("auto", "自动", null, emptyJson, emptyList()),
+                OptionCaseDefinition("onnx", "ONNX", null, emptyJson, emptyList()),
+            ),
+            defaultCase = "auto",
+        )
+        val pondMaterial = OptionDefinition.Select(
+            name = "PondFish_RouteMaterial",
+            label = "路线材质",
+            description = null,
+            cases = listOf(
+                OptionCaseDefinition("stone", "石路", null, emptyJson, emptyList()),
+                OptionCaseDefinition("dirt", "土路", null, emptyJson, emptyList()),
+            ),
+            defaultCase = "stone",
+        )
+        val woodTask = TaskDefinition(
+            name = "PetitAutoWoodcutting",
+            entry = "PetitAutoWoodcutting",
+            label = "自动伐木",
+            description = null,
+            groups = emptyList(),
+            optionNames = listOf("Wood_SpeciesMode", "TreeChopping_LineDetector"),
+            pipelineOverride = emptyJson,
+            controllers = emptyList(),
+            resources = emptyList(),
+            defaultCheck = false,
+        )
+        val pondTask = TaskDefinition(
+            name = "PetitInlandLakeFishing",
+            entry = "PetitInlandLakeFishing",
+            label = "内陆湖钓鱼",
+            description = null,
+            groups = emptyList(),
+            optionNames = listOf("PondFish_RouteMaterial"),
+            pipelineOverride = emptyJson,
+            controllers = emptyList(),
+            resources = emptyList(),
+            defaultCheck = false,
+        )
+        val def = ProjectDefinition(
+            name = "petit",
+            version = "1",
+            controllers = listOf(ControllerDefinition(name = "Android")),
+            resources = listOf(ResourceDefinition(name = "官服", paths = listOf("./base"))),
+            tasks = listOf(woodTask, pondTask),
+            groups = listOf(TaskGroupDefinition(name = "ungrouped", isUngrouped = true)),
+            options = mapOf(
+                "Wood_SpeciesMode" to woodSpecies,
+                "TreeChopping_LineDetector" to lineDetector,
+                "PondFish_RouteMaterial" to pondMaterial,
+            ),
+            templates = emptyList(),
+        )
+        val cfgId = RunConfigurationId("cfg-route")
+        val dirtyConfig = UserConfiguration(
+            initialized = true,
+            activeResourceName = "官服",
+            configurations = listOf(
+                RunConfiguration(
+                    id = cfgId,
+                    name = "路线方案",
+                    tasks = listOf(
+                        ConfiguredTask(
+                            taskName = "PetitAutoWoodcutting",
+                            instanceId = "wood-1",
+                            optionValues = mapOf(
+                                "Wood_SpeciesMode" to OptionValue.SingleCase("legacy_pine_only"),
+                                "TreeChopping_LineDetector" to OptionValue.SingleCase("removed_hsv_v1"),
+                                "obsolete_key" to OptionValue.SingleCase("drop_me"),
+                            ),
+                        ),
+                        ConfiguredTask(
+                            taskName = "PetitInlandLakeFishing",
+                            instanceId = "pond-1",
+                            optionValues = mapOf(
+                                "PondFish_RouteMaterial" to OptionValue.SingleCase("removed_cobble"),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            activeConfigurationId = cfgId,
+        )
+
+        val prunedOnce = ConfigurationResolver.pruneObsoleteEntries(def, dirtyConfig)
+        val woodOpts = prunedOnce.configurations.single().tasks[0].optionValues
+        val pondOpts = prunedOnce.configurations.single().tasks[1].optionValues
+
+        assertEquals(OptionValue.SingleCase("legacy_pine_only"), woodOpts["Wood_SpeciesMode"])
+        assertEquals(OptionValue.SingleCase("removed_hsv_v1"), woodOpts["TreeChopping_LineDetector"])
+        assertFalse("Ordinary deleted option key must still be pruned", "obsolete_key" in woodOpts)
+        assertEquals(OptionValue.SingleCase("removed_cobble"), pondOpts["PondFish_RouteMaterial"])
+
+        val prunedTwice = ConfigurationResolver.pruneObsoleteEntries(def, prunedOnce)
+        assertTrue("Protected invalid route preservation must remain strictly idempotent", prunedTwice === prunedOnce)
+    }
 }

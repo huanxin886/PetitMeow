@@ -429,4 +429,107 @@ class RunPlanBuilderTest {
         assertEquals("ONLINE01", cap["skip_codes"]!!.jsonPrimitive.content)
         assertEquals("MANUAL01,manual02,STORE03", cap["custom_codes"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `AR-041 invalid route option survives pruneObsoleteEntries and fails RunPlanBuilder validation without default fallback`() {
+        val emptyObj = JsonObject(emptyMap())
+        val woodSpecies = OptionDefinition.Select(
+            name = "Wood_SpeciesMode",
+            label = "树种",
+            description = null,
+            cases = listOf(
+                OptionCaseDefinition("all", "全部", null, emptyObj, emptyList()),
+                OptionCaseDefinition("birch", "白桦", null, emptyObj, emptyList()),
+            ),
+            defaultCase = "all",
+        )
+        val lineDetector = OptionDefinition.Select(
+            name = "TreeChopping_LineDetector",
+            label = "检测器",
+            description = null,
+            cases = listOf(
+                OptionCaseDefinition("auto", "自动", null, emptyObj, emptyList()),
+                OptionCaseDefinition("onnx", "ONNX", null, emptyObj, emptyList()),
+            ),
+            defaultCase = "auto",
+        )
+        val pondMaterial = OptionDefinition.Select(
+            name = "PondFish_RouteMaterial",
+            label = "路线材质",
+            description = null,
+            cases = listOf(
+                OptionCaseDefinition("stone", "石路", null, emptyObj, emptyList()),
+                OptionCaseDefinition("dirt", "土路", null, emptyObj, emptyList()),
+            ),
+            defaultCase = "stone",
+        )
+        val baseTask = definition.task("启动游戏")!!
+        val woodTaskDef = baseTask.copy(
+            name = "PetitAutoWoodcutting",
+            entry = "PetitAutoWoodcutting",
+            optionNames = listOf("Wood_SpeciesMode", "TreeChopping_LineDetector"),
+            pipelineOverride = emptyObj,
+        )
+        val pondTaskDef = baseTask.copy(
+            name = "PetitInlandLakeFishing",
+            entry = "PetitInlandLakeFishing",
+            optionNames = listOf("PondFish_RouteMaterial"),
+            pipelineOverride = emptyObj,
+        )
+        val defWithRoutes = definition.copy(
+            tasks = definition.tasks + woodTaskDef + pondTaskDef,
+            options = definition.options + mapOf(
+                "Wood_SpeciesMode" to woodSpecies,
+                "TreeChopping_LineDetector" to lineDetector,
+                "PondFish_RouteMaterial" to pondMaterial,
+            ),
+        )
+
+        val invalidConfig = configWith(
+            ConfiguredTask(
+                taskName = "PetitAutoWoodcutting",
+                enabled = true,
+                optionValues = mapOf(
+                    "Wood_SpeciesMode" to OptionValue.SingleCase("expired_oak_route"),
+                    "TreeChopping_LineDetector" to OptionValue.SingleCase("expired_hsv"),
+                ),
+            ),
+            ConfiguredTask(
+                taskName = "PetitInlandLakeFishing",
+                enabled = true,
+                optionValues = mapOf(
+                    "PondFish_RouteMaterial" to OptionValue.SingleCase("expired_marble"),
+                ),
+            ),
+        )
+
+        // 先执行与 SessionViewModel 相同的自动清理，再编译执行计划：绝不得静默回退默认路线。
+        val pruned = ConfigurationResolver.pruneObsoleteEntries(defWithRoutes, invalidConfig)
+        val buildResult = RunPlanBuilder.build(defWithRoutes, pruned)
+        assertTrue("Invalid route config must remain rejected after prune: $buildResult", buildResult is RunPlanResult.Invalid)
+        val diagnostics = (buildResult as RunPlanResult.Invalid).diagnostics
+        assertTrue("Expected diagnostic for Wood_SpeciesMode", diagnostics.any { it.source == "task:PetitAutoWoodcutting" })
+        assertTrue("Expected diagnostic for PondFish_RouteMaterial", diagnostics.any { it.source == "task:PetitInlandLakeFishing" })
+        assertTrue("Expected all 3 invalid protected controls reported", diagnostics.size >= 3)
+
+        // 切换为合法路线值后应正常通过构建。
+        val validConfig = configWith(
+            ConfiguredTask(
+                taskName = "PetitAutoWoodcutting",
+                enabled = true,
+                optionValues = mapOf(
+                    "Wood_SpeciesMode" to OptionValue.SingleCase("birch"),
+                    "TreeChopping_LineDetector" to OptionValue.SingleCase("onnx"),
+                ),
+            ),
+            ConfiguredTask(
+                taskName = "PetitInlandLakeFishing",
+                enabled = true,
+                optionValues = mapOf(
+                    "PondFish_RouteMaterial" to OptionValue.SingleCase("dirt"),
+                ),
+            ),
+        )
+        assertTrue(RunPlanBuilder.build(defWithRoutes, validConfig) is RunPlanResult.Success)
+    }
 }

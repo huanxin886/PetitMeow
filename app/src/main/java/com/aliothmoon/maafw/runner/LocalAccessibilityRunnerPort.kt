@@ -118,6 +118,8 @@ class LocalAccessibilityRunnerPort(
 
         fun isAnyStopRequested(): Boolean = stopRequested.get() || failureStopRequested.get()
 
+        fun isTerminalOrStopped(): Boolean = terminalCommitted.get() || isAnyStopRequested()
+
         fun applyStopStateToCoordinator(target: RunDispatchCoordinator) {
             if (failureStopRequested.get()) {
                 target.markBusinessFailureStopRequested(
@@ -457,7 +459,7 @@ class LocalAccessibilityRunnerPort(
             val basePaths = plan.resourceBundlePaths().map { File(piRoot, it).absolutePath }
             val bundlePaths = PetitAgentEnv.appendOverridesLayer(piRoot, basePaths)
             for (path in bundlePaths) {
-                if (run.isAnyStopRequested()) {
+                if (run.isTerminalOrStopped()) {
                     finalResult = if (run.failureStopRequested.get()) {
                         ExecutionResult.CompletedWithFailures(
                             taskResults = emptyList(),
@@ -624,6 +626,9 @@ class LocalAccessibilityRunnerPort(
                 }
             }
 
+            if (run.terminalCommitted.get()) {
+                return
+            }
             _state.update { current ->
                 if (current.activeExecution?.executionId == executionId && current.phase == RunnerPhase.Preparing) {
                     current.copy(phase = RunnerPhase.Running)
@@ -795,6 +800,24 @@ class LocalAccessibilityRunnerPort(
     ): Boolean {
         if (!run.terminalCommitted.compareAndSet(false, true)) return false
         val wasActive = activeRun.compareAndSet(run, null)
+        // AR-068：逻辑终结提交后立即封口 runState 停止位与 coordinator，防止被看门狗中止的旧 worker 醒来后继续派发后续任务。
+        when (result) {
+            is ExecutionResult.Cancelled -> run.stopRequested.set(true)
+            is ExecutionResult.Failed, is ExecutionResult.CompletedWithFailures -> {
+                if (!run.stopRequested.get()) {
+                    run.failureStopRequested.set(true)
+                    run.failureStopCode.compareAndSet(null, result.errorCode ?: RunErrorCode.FRAMEWORK_TASK_FAILED)
+                    run.failureStopOrigin.set(
+                        result.stopOrigin.takeIf { it != StopOrigin.NONE && it != StopOrigin.USER_CANCEL }
+                            ?: StopOrigin.BUSINESS_FAILURE,
+                    )
+                }
+            }
+            is ExecutionResult.Completed -> Unit
+        }
+        synchronized(run.lock) {
+            run.coordinator?.let { run.applyStopStateToCoordinator(it) }
+        }
         run.watchdogJob?.cancel()
         run.watchdogJob = null
         if (cancelActivePlatformHandles && wasActive) {
@@ -869,7 +892,15 @@ class LocalAccessibilityRunnerPort(
             )
         }
 
+        fun isTerminated(): Boolean = runState?.terminalCommitted?.get() == true
+
         for ((index, task) in plan.tasks.withIndex()) {
+            // AR-068：看门狗或外部已逻辑终结本次运行时，旧 worker 必须立即封口退出，严禁继续 PostTask 或发触控。
+            if (isTerminated()) {
+                releaseTouchesSafely()
+                lib.MaaTaskerPostStop(tasker)
+                break
+            }
             runState?.applyStopStateToCoordinator(coordinator)
             val fallbackDep = PetitTaskDependencyRegistry.resolve(task.taskName, task.entry)
             val resolvedInstanceId = coordinator.resolveTaskInstanceId(index, task.taskInstanceId, task.taskName)
@@ -906,6 +937,13 @@ class LocalAccessibilityRunnerPort(
                 val probeId = lib.MaaTaskerPostTask(tasker, WORLD_PROBE_ENTRY, WORLD_PROBE_OVERRIDE_JSON)
                 val probeStatus = if (probeId == INVALID_ID) MaaStatus.FAILED else lib.MaaTaskerWait(tasker, probeId)
                 flushAgents()
+                // AR-067/068：世界探针返回后先检查逻辑终结并同步最新停止位到 coordinator，再裁决是否放行主任务。
+                if (isTerminated()) {
+                    releaseTouchesSafely()
+                    lib.MaaTaskerPostStop(tasker)
+                    break
+                }
+                runState?.applyStopStateToCoordinator(coordinator)
                 val probeReceipt = if (probeId == INVALID_ID) {
                     null
                 } else {
@@ -918,6 +956,12 @@ class LocalAccessibilityRunnerPort(
                         maxWaitMs = receiptWaitMs,
                     )
                 }
+                if (isTerminated()) {
+                    releaseTouchesSafely()
+                    lib.MaaTaskerPostStop(tasker)
+                    break
+                }
+                runState?.applyStopStateToCoordinator(coordinator)
                 decision = coordinator.recordLiveWorldProbeResult(
                     task = spec,
                     probeTaskInstanceId = probeInstanceId,
@@ -943,6 +987,12 @@ class LocalAccessibilityRunnerPort(
 
                 DispatchDecision.ExecuteTask -> Unit
                 DispatchDecision.RequireLiveWorldProbe -> Unit
+            }
+
+            if (isTerminated()) {
+                releaseTouchesSafely()
+                lib.MaaTaskerPostStop(tasker)
+                break
             }
 
             runState?.currentTaskLabel?.set(label)
@@ -977,6 +1027,11 @@ class LocalAccessibilityRunnerPort(
             val overrides = JsonArray(task.pipelineOverrides).toString()
             val taskId = lib.MaaTaskerPostTask(tasker, task.entry, overrides)
             if (taskId == INVALID_ID) {
+                if (isTerminated()) {
+                    releaseTouchesSafely()
+                    lib.MaaTaskerPostStop(tasker)
+                    break
+                }
                 runState?.applyStopStateToCoordinator(coordinator)
                 val settled = coordinator.settlePostTaskRejected(spec, 0L)
                 if (settled.needTouchCleanup) releaseTouchesSafely()
@@ -987,6 +1042,12 @@ class LocalAccessibilityRunnerPort(
 
             val status = lib.MaaTaskerWait(tasker, taskId)
             flushAgents()
+            if (isTerminated()) {
+                releaseTouchesSafely()
+                lib.MaaTaskerPostStop(tasker)
+                break
+            }
+            runState?.applyStopStateToCoordinator(coordinator)
             val receipt = resultChannel.readReceipt(
                 executionId = executionId,
                 taskInstanceId = resolvedInstanceId,
