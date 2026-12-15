@@ -230,11 +230,28 @@ object CalibrationStorage {
         return ZipSafety.zipDirectory(dir, output)
     }
 
-    /** 离线导入校准包 `.zip` 至 `<piRoot>/overrides/`（带 zip-slip 防护与暂存校验） */
+    /** 离线导入校准包 `.zip` 至 `<piRoot>/overrides/`（同卷暂存合并 + 原子切换，失败完整回滚不留半新半旧）。 */
     @Throws(IOException::class)
-    fun importCalibrationZip(piRoot: File, input: InputStream): Int {
+    fun importCalibrationZip(piRoot: File, input: InputStream): Int =
+        importCalibrationZipInternal(piRoot, input) { src, dst ->
+            dst.parentFile?.mkdirs()
+            src.copyTo(dst, overwrite = true)
+        }
+
+    @Throws(IOException::class)
+    internal fun importCalibrationZipInternal(
+        piRoot: File,
+        input: InputStream,
+        copyFile: (src: File, dst: File) -> Unit,
+    ): Int {
         val overrides = PetitAgentEnv.overridesDir(piRoot)
-        val staging = File(piRoot, "overrides.import.${System.currentTimeMillis()}")
+        val stamp = "${System.currentTimeMillis()}_${System.nanoTime()}"
+        val staging = File(piRoot, "overrides.import.$stamp")
+        val merged = File(piRoot, "overrides.merged.$stamp")
+        val backup = File(piRoot, "overrides.backup.$stamp")
+        var movedOldToBackup = false
+        var committed = false
+        var rollbackSucceeded = false
         try {
             val extracted = ZipSafety.extractSafely(
                 input = input,
@@ -250,18 +267,76 @@ object CalibrationStorage {
             } else {
                 staging
             }
-            overrides.mkdirs()
-            var copied = 0
-            sourceRoot.walkTopDown().filter { it.isFile }.forEach { src ->
+            val stagedFiles = sourceRoot.walkTopDown().filter { it.isFile }.toList()
+            if (stagedFiles.isEmpty()) return 0
+
+            // 预检所有路径安全性及校准 JSON 文件可读性，杜绝损坏包污染 overrides/
+            for (src in stagedFiles) {
                 val rel = src.relativeTo(sourceRoot).invariantSeparatorsPath
-                val dest = ZipSafety.resolveSafeTarget(overrides, rel)
+                ZipSafety.resolveSafeTarget(merged, rel)
+                if (rel.startsWith("calibration/", ignoreCase = true) && rel.endsWith(".json", ignoreCase = true)) {
+                    runCatching {
+                        json.parseToJsonElement(src.readText(Charsets.UTF_8))
+                    }.onFailure { err ->
+                        throw IOException("Corrupt calibration JSON '$rel': ${err.message}", err)
+                    }
+                }
+            }
+
+            // 同卷暂存合并：先复制旧 overrides/ 再覆盖导入文件；中途任意失败不触碰原 overrides/
+            merged.mkdirs()
+            if (overrides.isDirectory) {
+                overrides.walkTopDown().filter { it.isFile }.forEach { existing ->
+                    val rel = existing.relativeTo(overrides).invariantSeparatorsPath
+                    val dest = ZipSafety.resolveSafeTarget(merged, rel)
+                    dest.parentFile?.mkdirs()
+                    existing.copyTo(dest, overwrite = true)
+                }
+            }
+            var copied = 0
+            for (src in stagedFiles) {
+                val rel = src.relativeTo(sourceRoot).invariantSeparatorsPath
+                val dest = ZipSafety.resolveSafeTarget(merged, rel)
                 dest.parentFile?.mkdirs()
-                src.copyTo(dest, overwrite = true)
+                copyFile(src, dest)
                 copied++
+            }
+
+            // 原子切换：原 overrides -> backup，merged -> overrides；任一步失败完整恢复原 overrides/
+            val hadOverrides = overrides.exists()
+            try {
+                if (hadOverrides) {
+                    moveDirectorySameVolume(overrides, backup)
+                    movedOldToBackup = true
+                }
+                moveDirectorySameVolume(merged, overrides)
+                committed = true
+            } catch (t: Throwable) {
+                if (movedOldToBackup && !committed) {
+                    rollbackSucceeded = runCatching {
+                        if (overrides.exists()) overrides.deleteRecursively()
+                        moveDirectorySameVolume(backup, overrides)
+                        true
+                    }.getOrDefault(false)
+                }
+                throw if (t is IOException) t else IOException("Failed to swap overrides directory: ${t.message}", t)
             }
             return copied
         } finally {
             staging.deleteRecursively()
+            if (merged.exists()) merged.deleteRecursively()
+            if (committed || !movedOldToBackup || rollbackSucceeded) {
+                backup.deleteRecursively()
+            }
         }
+    }
+
+    private fun moveDirectorySameVolume(src: File, dst: File) {
+        if (dst.exists()) dst.deleteRecursively()
+        if (src.renameTo(dst)) return
+        if (!src.copyRecursively(dst, overwrite = true)) {
+            throw IOException("Failed to move directory ${src.name} -> ${dst.name}")
+        }
+        src.deleteRecursively()
     }
 }

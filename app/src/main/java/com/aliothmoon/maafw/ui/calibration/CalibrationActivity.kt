@@ -111,7 +111,11 @@ class CalibrationActivity : ComponentActivity() {
                     reloadProfileToken.intValue += 1
                     showToast(getString(R.string.cal_msg_imported, count))
                 },
-                onFailure = { e -> showToast(getString(R.string.cal_msg_error, e.message.orEmpty())) },
+                onFailure = { e ->
+                    // 导入失败回滚后同样递增重载 token，确保界面与磁盘 overrides/ 权威状态保持一致
+                    reloadProfileToken.intValue += 1
+                    showToast(getString(R.string.cal_msg_error, e.message.orEmpty()))
+                },
             )
         }
     }
