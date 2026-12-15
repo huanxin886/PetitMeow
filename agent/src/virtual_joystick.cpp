@@ -981,6 +981,27 @@ bool VirtualJoystick::calibrate_from_frame(const ImageView& frame_bgr) noexcept 
     return true;
 }
 
+void VirtualJoystick::set_move_start_dwell_s(double dwell_s) noexcept {
+    if (!std::isfinite(dwell_s) || dwell_s <= 0.0) {
+        move_start_dwell_override_s_ = 0.0;
+        return;
+    }
+    move_start_dwell_override_s_ = std::clamp(dwell_s, kMoveStartDwellS, kMoveStartDwellMaxS);
+}
+
+double VirtualJoystick::effective_move_start_dwell_s() const noexcept {
+    double dwell = kMoveStartDwellS;
+    if (reseat_dwell_level_ >= 2) {
+        dwell = std::max(dwell, kMoveStartDwellReseatStep2S);
+    } else if (reseat_dwell_level_ == 1) {
+        dwell = std::max(dwell, kMoveStartDwellReseatStep1S);
+    }
+    if (move_start_dwell_override_s_ > 0.0) {
+        dwell = std::max(dwell, move_start_dwell_override_s_);
+    }
+    return dwell;
+}
+
 bool VirtualJoystick::reseat(double angle_rad, double magnitude, double settle_s) {
     if (check_stop_and_cleanup()) {
         return false;
@@ -991,6 +1012,10 @@ bool VirtualJoystick::reseat(double angle_rad, double magnitude, double settle_s
     }
     if (settle_s > 0.0 && !sleep_guarded(std::clamp(settle_s, 0.01, 0.35))) {
         return false;
+    }
+    // 后台/低帧触发左摇杆空圈重按时阶梯抬升 DOWN->MOVE 驻留（18ms -> 75ms -> 90ms），跨过 15 FPS 66.7ms 帧窗防吞触。
+    if (reseat_dwell_level_ < 2) {
+        ++reseat_dwell_level_;
     }
     return push(angle_rad, magnitude);
 }
@@ -1089,8 +1114,8 @@ bool VirtualJoystick::push(double angle_rad, double magnitude) {
             moving_ = false;
             return false;
         }
-        // 给输入分发与游戏摇杆捕获预留短驻留，避免 0ms down->move 跨帧合并导致左摇杆空圈未推起。
-        if (!sleep_guarded(kMoveStartDwellS)) {
+        // 给输入分发与游戏摇杆捕获预留驻留，避免低帧下 down->move 同帧合并导致左摇杆空圈未推起。
+        if (!sleep_guarded(effective_move_start_dwell_s())) {
             release_move(TouchReleaseReason::UserStop);
             return false;
         }
@@ -1209,7 +1234,7 @@ bool VirtualJoystick::drive_cruise(double angle_rad, double magnitude, const Cru
             moving_ = false;
             return false;
         }
-        if (!sleep_guarded(kMoveStartDwellS)) {
+        if (!sleep_guarded(effective_move_start_dwell_s())) {
             release_move(TouchReleaseReason::UserStop);
             return false;
         }
@@ -1239,7 +1264,7 @@ bool VirtualJoystick::drive_cruise(double angle_rad, double magnitude, const Cru
             moving_ = false;
             return false;
         }
-        if (!sleep_guarded(kMoveStartDwellS)) {
+        if (!sleep_guarded(effective_move_start_dwell_s())) {
             release_move(TouchReleaseReason::UserStop);
             return false;
         }
@@ -1344,6 +1369,9 @@ void VirtualJoystick::release_move(TouchReleaseReason reason) noexcept {
         current_mag_ = 0.0;
         move_full_outer_since_s_ = -1.0;
         last_release_reason_ = reason;
+        if (reason == TouchReleaseReason::NormalHold && reseat_dwell_level_ > 0) {
+            --reseat_dwell_level_;
+        }
     } else {
         // 08-H: 抬指失败时保持真实按压态，避免上层误判已松杆。
         moving_ = touch_.is_pressed(kMoveContact);

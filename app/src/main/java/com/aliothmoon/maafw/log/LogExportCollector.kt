@@ -209,6 +209,101 @@ object LogExportCollector {
     }
 
     /**
+     * 收集 `debug/logcat/` 抓取文件（按子目录 `core/` 与 `app/` 轮流取最新，保留 7 天内文件），
+     * 避免 `CurrentRun` / `LatestFailure` 或 `debugMode=true` 导出时丢失虚拟屏建屏档位与系统日志现场。
+     */
+    fun collectDebugLogcatFiles(
+        roots: List<File>,
+        nowMs: Long,
+        windowStartMs: Long? = null,
+        windowEndMs: Long? = null,
+        limit: Int = DEFAULT_DEBUG_LOGCAT_LIMIT,
+    ): List<File> {
+        val rollingCutoff = nowMs - ROLLING_KEEP_DAYS * MS_PER_DAY
+        val minTs = windowStartMs?.let { (it - DEFAULT_LOGCAT_WINDOW_SLACK_MS).coerceAtLeast(rollingCutoff) } ?: rollingCutoff
+        val maxTs = windowEndMs?.let { it + DEFAULT_LOGCAT_WINDOW_SLACK_MS }
+        val seen = HashSet<String>()
+        val all = mutableListOf<File>()
+        for (root in roots) {
+            if (!root.isDirectory) continue
+            root.walkTopDown()
+                .filter { it.isFile && it.length() > 0L }
+                .filter { file ->
+                    val p = file.invariantSeparatorsPath
+                    !p.contains("/$EXPORT_DIR_NAME/") && p.contains("/logcat/")
+                }
+                .forEach { file ->
+                    val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+                    if (seen.add(key)) all += file
+                }
+        }
+        if (all.isEmpty()) return emptyList()
+        val recent = all.filter { it.lastModified() >= rollingCutoff }
+        if (recent.isEmpty()) return emptyList()
+        // 每个子目录（core/app）始终保留最新一份，防止运行前建屏阶段启动的 logcat 被窗口裁掉
+        val newestPerDir = recent.groupBy { it.parentFile }.values
+            .mapNotNull { group -> group.maxByOrNull { it.lastModified() } }
+            .toSet()
+        val windowed = recent.filter { file ->
+            if (file in newestPerDir) return@filter true
+            val mtime = file.lastModified()
+            mtime >= minTs && (maxTs == null || mtime <= maxTs)
+        }
+        return newestFirstAcrossDirs(windowed).take(limit.coerceAtLeast(1))
+    }
+
+    /** 计算 `debug/logcat/` 下的规范 ZIP 条目路径，防路径穿越。 */
+    fun debugLogcatEntryPath(file: File): String {
+        val path = file.invariantSeparatorsPath
+        val marker = "/logcat/"
+        val idx = path.lastIndexOf(marker)
+        val rawRel = if (idx >= 0) path.substring(idx + marker.length) else file.name
+        val safeRel = rawRel.split('/')
+            .filter { it.isNotBlank() && it != "." && it != ".." }
+            .joinToString("/")
+            .ifBlank { file.name }
+        return "debug/logcat/$safeRel"
+    }
+
+    /**
+     * 有界读取 logcat 文件：未超上限时全量读；超上限时保留首部（含 VD created/effective 建屏日志）+ 尾部（含故障现场）。
+     */
+    fun readBoundedHeadAndTail(
+        file: File,
+        maxBytes: Int = DEFAULT_DEBUG_LOGCAT_PER_FILE_MAX_BYTES,
+        headBytes: Int = DEFAULT_DEBUG_LOGCAT_HEAD_BYTES,
+    ): String {
+        val length = file.length()
+        if (length <= 0L) return ""
+        val cap = maxBytes.coerceAtLeast(1024)
+        if (length <= cap.toLong()) {
+            return file.readText(Charsets.UTF_8)
+        }
+        val safeHead = headBytes.coerceIn(512, cap / 2)
+        val safeTail = (cap - safeHead).coerceAtLeast(512)
+        val headBuf = ByteArray(safeHead)
+        val tailBuf = ByteArray(safeTail)
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            raf.seek(0L)
+            raf.readFully(headBuf)
+            raf.seek((length - safeTail).coerceAtLeast(0L))
+            raf.readFully(tailBuf)
+        }
+        val headLines = headBuf.toString(Charsets.UTF_8).lines().let {
+            if (it.size > 1) it.dropLast(1) else it
+        }
+        val tailLines = tailBuf.toString(Charsets.UTF_8).lines().let {
+            if (it.size > 1) it.drop(1) else it
+        }
+        val omitted = (length - safeHead - safeTail).coerceAtLeast(0L)
+        return buildString {
+            append(headLines.joinToString("\n"))
+            append("\n... [truncated ").append(omitted).append(" bytes] ...\n")
+            append(tailLines.joinToString("\n"))
+        }
+    }
+
+    /**
      * 有界读取日志文件尾部（最多 [maxBytes] 字节与 [maxLines] 行），防止大日志文件撑爆内存或导出包体积。
      */
     fun readBoundedTail(
@@ -242,8 +337,12 @@ object LogExportCollector {
     }
 
     private const val DEFAULT_FRAMEWORK_WINDOW_SLACK_MS = 5L * 60L * 1_000L
+    private const val DEFAULT_LOGCAT_WINDOW_SLACK_MS = 10L * 60L * 1_000L
     private const val DEFAULT_EVIDENCE_SLACK_MS = 2L * 60L * 1_000L
     private const val DEFAULT_EVIDENCE_LIMIT = 8
+    const val DEFAULT_DEBUG_LOGCAT_LIMIT = 6
+    const val DEFAULT_DEBUG_LOGCAT_PER_FILE_MAX_BYTES = 512 * 1024
+    const val DEFAULT_DEBUG_LOGCAT_HEAD_BYTES = 64 * 1024
     const val DEFAULT_APP_LOG_TAIL_LINES = 400
     const val DEFAULT_APP_LOG_TAIL_MAX_BYTES = 128 * 1024
 

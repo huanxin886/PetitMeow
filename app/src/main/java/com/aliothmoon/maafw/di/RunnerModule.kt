@@ -13,6 +13,7 @@ import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
 import com.aliothmoon.maafw.overlay.OverlayController
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
+import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.redeem.RedeemCodeSyncRepository
 import com.aliothmoon.maafw.runner.AndroidDeviceHardwareProbe
 import com.aliothmoon.maafw.runner.AppBlacklist
@@ -140,6 +141,7 @@ val runnerModule = module {
             backendProvider = settings.startupBackend::value,
             inferenceThreadsProvider = inferenceThreadsProvider,
             modelPrecisionsProvider = modelPrecisionsProvider,
+            onDisplaySummaryCaptured = { summary -> get<RunJournal>().updateDisplaySummary(summary) },
         )
         val local = LocalAccessibilityRunnerPort(
             context = context,
@@ -283,7 +285,24 @@ val runnerModule = module {
                         }
                     },
                 ),
-                SessionLogHook(get()),
+                SessionLogHook(
+                    journal = get(),
+                    captureDisplaySummary = { executionId ->
+                        val service = get<PrivilegedServicePort>().serviceOrNull()
+                        if (service == null) {
+                            null
+                        } else {
+                            val infoJson = runCatching { service.getVirtualDisplayInfo() }.getOrNull()
+                            val diagJson = runCatching { service.getDisplayDiagnosticsJson(executionId, null) }.getOrNull()
+                            val tier = runCatching { service.virtualDisplayFlagTier }.getOrNull()
+                            com.aliothmoon.maafw.runner.parseDisplaySnapshotSummary(
+                                virtualDisplayInfoJson = infoJson,
+                                diagnosticsJson = diagJson,
+                                fallbackFlagTier = tier,
+                            )
+                        }
+                    },
+                ),
                 SqliteRunTelemetryHook(
                     logStore = get(),
                     scope = get(named<AppCoroutineScope>()),

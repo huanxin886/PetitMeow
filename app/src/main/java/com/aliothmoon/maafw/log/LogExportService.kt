@@ -628,6 +628,43 @@ class LogExportService(
                 }
             }
 
+            // debugMode=true 或 CurrentRun / LatestFailure 时附带 debug/logcat/*（受独立体积预算与统一脱敏约束）
+            if (debugMode() || scope == DiagnosticExportScope.CurrentRun || scope == DiagnosticExportScope.LatestFailure) {
+                val logcatFiles = LogExportCollector.collectDebugLogcatFiles(
+                    roots = roots(),
+                    nowMs = nowMs,
+                    windowStartMs = snapshot.startedAtEpochMs,
+                    windowEndMs = snapshot.endedAtEpochMs,
+                )
+                val logcatBudgetBytes = minOf(MAX_UNIFIED_LOGCAT_BYTES, (maxZipBytes / 3L).coerceAtLeast(16L * 1024L))
+                var logcatPackedBytes = 0L
+                for (file in logcatFiles) {
+                    val entryName = LogExportCollector.debugLogcatEntryPath(file)
+                    val boundedRawSize = minOf(file.length(), LogExportCollector.DEFAULT_DEBUG_LOGCAT_PER_FILE_MAX_BYTES.toLong())
+                    val estimated = (boundedRawSize * DEFAULT_TEXT_RATIO * RATIO_MARGIN).toLong().coerceAtLeast(1L)
+                    if (logcatPackedBytes + estimated > logcatBudgetBytes || counter.count + estimated > maxZipBytes) {
+                        overBudgetCount++
+                        missingEntries += ExportManifestMissingEntry(entryName, OVER_BUDGET)
+                        continue
+                    }
+                    runCatching {
+                        val raw = LogExportCollector.readBoundedHeadAndTail(file)
+                        val clean = ObservabilityRedactor.redactText(
+                            SecretRedaction.redact(raw, dynamicSecrets),
+                            dynamicSecrets,
+                        )
+                        if (clean.isNotEmpty()) {
+                            val before = counter.count
+                            putTextEntry(entryName, clean, "debug_logcat")
+                            logcatPackedBytes += (counter.count - before).coerceAtLeast(0L)
+                        }
+                    }.onFailure {
+                        skippedUnreadableCount++
+                        missingEntries += ExportManifestMissingEntry(entryName, "unreadable:${it::class.simpleName}")
+                    }
+                }
+            }
+
             // 可选时间窗框架日志（maafw.log 与轮转 maafw.bak.*.log）
             if (includeFrameworkLogs) {
                 val frameworkFiles = LogExportCollector.collectTimeWindowedFrameworkLogs(
@@ -908,6 +945,7 @@ class LogExportService(
     private companion object {
         /** GitHub issue 附件上限 25MB，留一点给 zip 的中央目录 */
         const val MAX_ZIP_BYTES = 24L * 1024 * 1024
+        private const val MAX_UNIFIED_LOGCAT_BYTES = 2L * 1024 * 1024
         const val OVER_BUDGET = "over export size budget"
         const val MIN_RATIO_SAMPLE_BYTES = 64L * 1024
 

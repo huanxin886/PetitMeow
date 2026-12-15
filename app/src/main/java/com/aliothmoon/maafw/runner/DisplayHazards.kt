@@ -8,7 +8,15 @@ import com.aliothmoon.maafw.i18n.uiTextFormatted
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.util.EyeProtectionDetector
+import io.github.huanxin886.petitmeow.core.logging.DisplaySnapshotSummary
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import timber.log.Timber
 
 /** 会让识别或操作出错的设备设置（对齐 MaaMeow 的启动前检查） */
@@ -23,11 +31,136 @@ data class DisplayHazards(
      */
     val adbInputRestricted: Boolean = false,
     /**
-     * 后台虚拟屏建在兼容档：系统缺建屏所需权限（15 QPR2 的 Shell 没有 ADD_TRUSTED_DISPLAY），
-     * 屏留在主屏的显示组里，熄屏锁屏时任务暂停、主屏可能丢输入焦点。建屏之后才有，投递前恒为 false
+     * 后台虚拟屏处于锁屏兼容档（flagTier > 0、或静默落入 displayGroupId == 0、或缺少 ALWAYS_UNLOCKED）：
+     * 系统锁屏时任务会暂停、主屏可能丢输入焦点，应改用内置纯黑屏保。未建屏时为 false
      */
     val virtualDisplayCompat: Boolean = false,
+    /** 当前观测到的后台虚拟屏摘要（供 RunLogRecorder.updateDisplaySummary 落盘）。 */
+    val virtualDisplaySummary: DisplaySnapshotSummary? = null,
 )
+
+private val displaySummaryJson = Json { ignoreUnknownKeys = true }
+
+/**
+ * 判定后台虚拟屏是否存在系统锁屏兼容风险：
+ * - 未建虚拟屏（`displayId <= 0` 或无活跃屏且 `flagTier < 0`）返回 false；
+ * - 命中任意一条即判定兼容档不支持系统锁屏：
+ *   1. `flagTier > 0`（权限降档建屏）；
+ *   2. `displayGroupId == 0`（即便未抛异常也被 ROM 静默归入主屏显示组，随主屏锁屏休眠）；
+ *   3. `effectiveFlags` 已观测且不含 `ALWAYS_UNLOCKED`。
+ */
+internal fun isVirtualDisplayCompatLockscreenRisk(
+    flagTier: Int?,
+    displayGroupId: Int?,
+    effectiveFlags: String?,
+    displayId: Int? = null,
+): Boolean {
+    if (displayId != null && displayId <= 0) return false
+    if (displayId == null && (flagTier == null || flagTier < 0)) return false
+    if (flagTier != null && flagTier > 0) return true
+    if (displayGroupId == 0) return true
+    if (!effectiveFlags.isNullOrBlank() && !containsEffectiveDisplayFlag(effectiveFlags, "ALWAYS_UNLOCKED")) {
+        return true
+    }
+    return false
+}
+
+internal fun containsEffectiveDisplayFlag(effectiveFlags: String, flagName: String): Boolean {
+    val trimmed = effectiveFlags.trim().removePrefix("[").removeSuffix("]")
+    if (trimmed.isEmpty()) return false
+    return trimmed.split(',').any { it.trim().equals(flagName, ignoreCase = true) }
+}
+
+/** 从 `getVirtualDisplayInfo()` 或 `getDisplayDiagnosticsJson()` 解析结构化显示摘要。 */
+internal fun parseDisplaySnapshotSummary(
+    virtualDisplayInfoJson: String? = null,
+    diagnosticsJson: String? = null,
+    fallbackFlagTier: Int? = null,
+): DisplaySnapshotSummary? {
+    val infoObj = virtualDisplayInfoJson?.takeIf(String::isNotBlank)?.let { raw ->
+        runCatching { displaySummaryJson.parseToJsonElement(raw).jsonObject }.getOrNull()
+    }
+    val diagObj = diagnosticsJson?.takeIf(String::isNotBlank)?.let { raw ->
+        runCatching { displaySummaryJson.parseToJsonElement(raw).jsonObject }.getOrNull()
+    }
+    if (infoObj == null && diagObj == null && (fallbackFlagTier == null || fallbackFlagTier < 0)) {
+        return null
+    }
+
+    val diagDisplay = diagObj?.get("display") as? JsonObject
+    val diagRequested = diagObj?.get("requested") as? JsonObject
+    val diagCapture = diagObj?.get("capture") as? JsonObject
+    val diagFrameHealth = diagObj?.get("frameHealth") as? JsonObject
+
+    val displayId = (infoObj?.intField("displayId") ?: diagDisplay?.intField("id"))?.takeIf { it > 0 }
+    val displayGen = (infoObj?.longField("displayGeneration") ?: diagObj?.longField("displayGeneration"))
+        ?.takeIf { it > 0L }
+    val flagTier = (infoObj?.intField("flagTier")
+        ?: diagDisplay?.intField("flagTier")
+        ?: fallbackFlagTier)?.takeIf { it >= 0 }
+    val displayGroupId = (infoObj?.intField("displayGroupId") ?: diagObj?.intField("displayGroupId"))
+        ?.takeIf { it >= 0 }
+    val creationPath = infoObj?.stringField("creationPath") ?: diagObj?.stringField("creationPath")
+    val effectiveFlags = infoObj?.stringField("effectiveFlags") ?: diagDisplay?.stringField("flags")
+
+    val reqW = infoObj?.intField("width") ?: diagRequested?.intField("width")
+    val reqH = infoObj?.intField("height") ?: diagRequested?.intField("height")
+    val reqDpi = infoObj?.intField("dpi") ?: diagRequested?.intField("dpi")
+    val requestedSize = formatSizeTriple(reqW, reqH, reqDpi)
+
+    val actW = infoObj?.intField("actualWidth")?.takeIf { it > 0 } ?: diagDisplay?.intField("width")?.takeIf { it > 0 }
+    val actH = infoObj?.intField("actualHeight")?.takeIf { it > 0 } ?: diagDisplay?.intField("height")?.takeIf { it > 0 }
+    val actDpi = infoObj?.intField("actualDpi")?.takeIf { it > 0 } ?: diagDisplay?.intField("dpi")?.takeIf { it > 0 }
+    val actualSize = formatSizeTriple(actW, actH, actDpi)
+
+    val frameId = (infoObj?.longField("producedFrameSeq") ?: diagCapture?.longField("frameId"))?.takeIf { it >= 0L }
+    val frameAgeMs = (infoObj?.longField("frameAgeMs") ?: diagCapture?.longField("ageMs"))?.takeIf { it >= 0L }
+    val readyForInput = infoObj?.booleanField("readyForBusinessInput") ?: diagObj?.booleanField("readyForBusinessInput")
+    val errorCode = infoObj?.stringField("failureReason") ?: diagFrameHealth?.stringField("errorCode")
+    val unknownReason = diagObj?.stringField("unknownReason")
+
+    if (displayId == null && displayGen == null && flagTier == null && displayGroupId == null &&
+        creationPath == null && effectiveFlags == null
+    ) {
+        return null
+    }
+    return DisplaySnapshotSummary(
+        displayId = displayId,
+        displayGeneration = displayGen,
+        frameId = frameId,
+        frameAgeMs = frameAgeMs,
+        requestedSize = requestedSize,
+        actualSize = actualSize,
+        readyForBusinessInput = readyForInput,
+        errorCode = errorCode,
+        unknownReason = unknownReason,
+        flagTier = flagTier,
+        displayGroupId = displayGroupId,
+        creationPath = creationPath,
+        effectiveFlags = effectiveFlags,
+    )
+}
+
+private fun formatSizeTriple(w: Int?, h: Int?, dpi: Int?): String? {
+    if (w == null || h == null || w <= 0 || h <= 0) return null
+    return if (dpi != null && dpi > 0) "${w}x${h}@${dpi}" else "${w}x${h}"
+}
+
+private fun JsonObject.intField(key: String): Int? =
+    runCatching { this[key]?.jsonPrimitive?.intOrNull }.getOrNull()
+
+private fun JsonObject.longField(key: String): Long? =
+    runCatching { this[key]?.jsonPrimitive?.longOrNull }.getOrNull()
+
+private fun JsonObject.booleanField(key: String): Boolean? =
+    runCatching { this[key]?.jsonPrimitive?.booleanOrNull }.getOrNull()
+
+private fun JsonObject.stringField(key: String): String? =
+    runCatching {
+        val prim = this[key]?.jsonPrimitive ?: return@runCatching null
+        if (!prim.isString) return@runCatching null
+        prim.content.trim().takeIf { it.isNotEmpty() }
+    }.getOrNull()
 
 /** 现读，不缓存：两项用户随时会在系统设置里改 */
 fun interface DisplayHazardProbe {
@@ -54,12 +187,30 @@ class SystemDisplayHazardProbe(
             Timber.w(e, "isSmartResolutionEnabled failed")
             false
         }
-        val compatTier = runCatching { (service?.virtualDisplayFlagTier ?: 0) > 0 }.getOrDefault(false)
+        val flagTier = runCatching { service?.virtualDisplayFlagTier }.getOrNull()
+        val infoJson = runCatching { service?.getVirtualDisplayInfo() }.getOrNull()
+        val diagJson = if (infoJson.isNullOrBlank()) {
+            runCatching { service?.getDisplayDiagnosticsJson("", null) }.getOrNull()
+        } else {
+            null
+        }
+        val summary = parseDisplaySnapshotSummary(
+            virtualDisplayInfoJson = infoJson,
+            diagnosticsJson = diagJson,
+            fallbackFlagTier = flagTier,
+        )
+        val compatRisk = isVirtualDisplayCompatLockscreenRisk(
+            flagTier = summary?.flagTier ?: flagTier,
+            displayGroupId = summary?.displayGroupId,
+            effectiveFlags = summary?.effectiveFlags,
+            displayId = summary?.displayId,
+        )
         DisplayHazards(
-            smartResolution,
-            EyeProtectionDetector.detect(context),
-            XiaomiAdbInput.isRestricted(),
-            compatTier,
+            smartResolution = smartResolution,
+            eyeProtectionSource = EyeProtectionDetector.detect(context),
+            adbInputRestricted = XiaomiAdbInput.isRestricted(),
+            virtualDisplayCompat = compatRisk,
+            virtualDisplaySummary = summary,
         )
     }
 }
@@ -112,7 +263,7 @@ class DisplayHazardPrecheck(private val probe: DisplayHazardProbe) : RunPrecheck
 }
 
 /**
- * 开跑后把仍开着的显示设置记进本轮运行日志
+ * 开跑后把仍开着的显示设置记进本轮运行日志，并同步本轮建屏显示摘要到 [RunJournal]。
  *
  * 用户点过「仍然启动」也照记：识别出错时翻日志能直接看到原因。
  * 挂 [Anchor.AfterAccepted]：投递之前本轮的日志还没开
@@ -131,6 +282,7 @@ class DisplayHazardNoticeHook(
 
     override suspend fun engage(ctx: RunContext): EngageResult {
         val hazards = probe.read()
+        hazards.virtualDisplaySummary?.let(journal::updateDisplaySummary)
         val smartResolution = hazards.smartResolution && ctx.runMode == RunMode.BACKGROUND
         val compatDisplay = hazards.virtualDisplayCompat && ctx.runMode == RunMode.BACKGROUND
         if (!hazards.adbInputRestricted && !smartResolution && hazards.eyeProtectionSource == null && !compatDisplay) {

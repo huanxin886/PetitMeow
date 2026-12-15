@@ -191,10 +191,13 @@ public:
     static constexpr double kPi = 3.14159265358979323846;
 
     // 实机 1280x720 闭环验证的转镜防吞手势保护边界，严禁低于以下下限：
-    static constexpr double kCameraStartDwellS = 0.025; // 25ms 起手驻留
-    static constexpr double kCameraEndDwellS = 0.020;   // 20ms 尾驻留
-    static constexpr double kCameraSegmentGapS = 0.120; // 120ms 段间保护
-    static constexpr double kMoveStartDwellS = 0.018;   // 18ms 左摇杆落指驻留，避免 0ms down+move 被吞
+    static constexpr double kCameraStartDwellS = 0.025;          // 25ms 起手驻留
+    static constexpr double kCameraEndDwellS = 0.020;            // 20ms 尾驻留
+    static constexpr double kCameraSegmentGapS = 0.120;          // 120ms 段间保护
+    static constexpr double kMoveStartDwellS = 0.018;            // 18ms 默认左摇杆落指驻留（高帧稳态）
+    static constexpr double kMoveStartDwellReseatStep1S = 0.075; // 75ms 首次重按/低帧阶梯驻留（跨 15 FPS 66.7ms 帧窗）
+    static constexpr double kMoveStartDwellReseatStep2S = 0.090; // 90ms 连续重按阶梯驻留上限（跨 ~11 FPS 帧窗）
+    static constexpr double kMoveStartDwellMaxS = 0.250;         // 可配置低帧驻留硬上限
     static constexpr double kCameraDegPerPx720 = kCameraBaseDegPerPx720;
     static constexpr double kMaxCameraSegDx720 = 220.0;
     static constexpr double kMaxCameraSegDy720 = 130.0;
@@ -237,6 +240,11 @@ public:
     void set_motion_intent(std::string_view intent);
     void set_sprinting_state(bool sprinting) noexcept { sprinting_ = sprinting; }
     bool sprinting_state() const noexcept { return sprinting_; }
+    // 配置左摇杆低帧 DOWN->MOVE 最低驻留（<=0 表示自动按默认/重按阶梯推导，>0 钳位至 [kMoveStartDwellS, kMoveStartDwellMaxS]）。
+    void set_move_start_dwell_s(double dwell_s) noexcept;
+    double effective_move_start_dwell_s() const noexcept;
+    int reseat_dwell_level() const noexcept { return reseat_dwell_level_; }
+    void reset_reseat_dwell() noexcept { reseat_dwell_level_ = 0; }
     TouchReleaseReason last_release_reason() const noexcept { return last_release_reason_; }
     int active_pointer_id(int contact) const noexcept;
     void set_external_stop_probe(StopProbe probe);
@@ -353,6 +361,8 @@ private:
     double current_mag_ = 0.0;
     std::uint64_t move_hold_generation_ = 0;
     double move_full_outer_since_s_ = -1.0;
+    double move_start_dwell_override_s_ = 0.0;
+    int reseat_dwell_level_ = 0;
     std::optional<Point> calibrated_center_;
     std::optional<double> calibrated_deg_per_px_720_;
 

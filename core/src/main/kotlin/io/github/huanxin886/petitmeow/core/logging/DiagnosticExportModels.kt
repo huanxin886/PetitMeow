@@ -104,6 +104,14 @@ data class FallbackDisplayDiagnosticsJson(
     val unknownReason: String = "DISPLAY_DIAGNOSTICS_UNAVAILABLE",
     @EncodeDefault(EncodeDefault.Mode.ALWAYS)
     val readyForBusinessInput: Boolean? = null,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+    val flagTier: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+    val displayGroupId: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+    val creationPath: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+    val effectiveFlags: String? = null,
 )
 
 /**
@@ -150,6 +158,10 @@ object DiagnosticExportFormatter {
             displayGeneration = displaySummary?.displayGeneration,
             unknownReason = displaySummary?.unknownReason ?: unknownReason,
             readyForBusinessInput = displaySummary?.readyForBusinessInput,
+            flagTier = displaySummary?.flagTier,
+            displayGroupId = displaySummary?.displayGroupId,
+            creationPath = displaySummary?.creationPath,
+            effectiveFlags = displaySummary?.effectiveFlags,
         )
         return prettyJson.encodeToString(FallbackDisplayDiagnosticsJson.serializer(), payload) + "\n"
     }
@@ -243,6 +255,17 @@ object DiagnosticExportFormatter {
                     .append(auth.evidence.entries.joinToString(", ") { (k, v) -> "$k=$v" })
                     .append('\n')
             }
+        }
+
+        val disp = snapshot.displaySummary
+        if (disp != null) {
+            sb.append("\n[Display]\n")
+            sb.append("display_id: ").append(disp.displayId?.toString() ?: "null").append('\n')
+            sb.append("display_generation: ").append(disp.displayGeneration?.toString() ?: "null").append('\n')
+            sb.append("flag_tier: ").append(disp.flagTier?.toString() ?: "null").append('\n')
+            sb.append("display_group_id: ").append(disp.displayGroupId?.toString() ?: "null").append('\n')
+            sb.append("creation_path: ").append(disp.creationPath ?: "null").append('\n')
+            sb.append("effective_flags: ").append(disp.effectiveFlags ?: "null").append('\n')
         }
 
         val q = snapshot.queueSummary
