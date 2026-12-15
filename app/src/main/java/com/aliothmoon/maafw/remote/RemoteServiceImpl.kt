@@ -120,8 +120,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             Thread { runCatching(::cleanup) }.apply { name = "remote-shutdown-hook" }
         )
         startHeartbeatWatchdog()
-        // 上一实例可能断了 xmsf 的网没来得及恢复（被杀、崩溃），规则在 netd 里不随进程消失；
-        // 要跑 shell，挪到后台线程，构造函数不能拖
+        // 上一实例若曾由本应用断过 xmsf 的网且未及恢复（被杀、崩溃），按持久化归属标记清理，不覆写用户原断网策略
         Thread { runCatching(XmsfFirewall::ensureRestored) }.apply { name = "xmsf-boot-restore" }.start()
         RemoteBootTrace.mark("CTOR_DONE")
     }

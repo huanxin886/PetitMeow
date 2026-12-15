@@ -37,6 +37,9 @@ object ShellDirs {
     /** 强制分辨率状态标志，ScreenManager 跨进程读写 */
     val SCREEN_FLAG = File("$BASE/maa_screen_flag_$PKG")
 
+    /** xmsf 断网归属标志，XmsfFirewall 跨进程记录本应用接管的断网规则 */
+    val XMSF_FIREWALL_FLAG = File("$BASE/maa_xmsf_firewall_flag_$PKG")
+
     /** JNA 解压临时目录：app 私有目录 shell 身份写不进，指到 shell 可写位置 */
     const val JNA_TMPDIR = BASE
 }
