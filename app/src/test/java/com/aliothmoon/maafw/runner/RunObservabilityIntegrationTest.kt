@@ -11,16 +11,22 @@ import com.aliothmoon.maafw.project.FakeProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import io.github.huanxin886.petitmeow.core.logging.EventOutcome
 import io.github.huanxin886.petitmeow.core.logging.LEGACY_SCHEMA_VERSION
+import io.github.huanxin886.petitmeow.core.logging.LogEvent
+import io.github.huanxin886.petitmeow.core.logging.LogQueryFilter
 import io.github.huanxin886.petitmeow.core.logging.OBSERVABILITY_UNKNOWN
 import io.github.huanxin886.petitmeow.core.logging.ObservabilityErrorCode
 import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
 import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
+import io.github.huanxin886.petitmeow.core.logging.SingleWriterLogStore
+import io.github.huanxin886.petitmeow.core.logging.SqliteLogBackend
 import io.github.huanxin886.petitmeow.core.logging.StopSource
 import io.github.huanxin886.petitmeow.core.logging.TaskLifecycleStatus
 import io.mockk.every
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -67,6 +73,7 @@ class RunObservabilityIntegrationTest {
     private fun TestScope.createRecorder(
         runner: RunnerPort,
         aggregator: RunProgressAggregator = RunProgressAggregator("app-test", clock = { 10_000L }),
+        structuredStore: SingleWriterLogStore? = null,
     ): RunLogRecorder = RunLogRecorder(
         focusDispatcher = FocusDispatcher(
             projectRepository = FakeProjectRepository(ProjectState.Ready(EMPTY_DEF, emptyList())),
@@ -80,7 +87,24 @@ class RunObservabilityIntegrationTest {
         scope = backgroundScope,
         clock = { 10_000L },
         progressAggregator = aggregator,
+        structuredStore = structuredStore,
     )
+
+    private fun inMemoryStructuredStore(scheduler: TestCoroutineScheduler): SingleWriterLogStore {
+        val backend = object : SqliteLogBackend {
+            override fun initializeSchema() = Unit
+            override fun insertBatch(events: List<LogEvent>) = Unit
+            override fun query(filter: LogQueryFilter): List<LogEvent> = emptyList()
+            override fun pruneOldestBeyond(maxRows: Int): Int = 0
+            override fun countAll(): Int = 0
+            override fun close() = Unit
+        }
+        return SingleWriterLogStore(
+            backend = backend,
+            baseDispatcher = StandardTestDispatcher(scheduler),
+            appSessionId = "app-test",
+        )
+    }
 
     @Test
     fun `recorder obeys authoritative TaskFinished failure even when outer framework callback reports Tasker Task Succeeded`() =
@@ -265,10 +289,11 @@ class RunObservabilityIntegrationTest {
     @Test
     fun `TaskFinished forwards task stage for executed failures and dispatch stage for blocked tasks to progressAggregator`() =
         runTest(dispatcher) {
-            // 1. 已执行任务失败（FAILED）必须透传 stage="task" 至权威快照，与 events.jsonl 口径一致。
+            // 1. 已执行任务失败（FAILED）必须透传 stage="task" 至权威快照与结构化事件，与 events.jsonl 口径一致。
             run {
                 val runner = RecordingEventRunnerPort()
-                val recorder = createRecorder(runner)
+                val structuredStore = inMemoryStructuredStore(testScheduler)
+                val recorder = createRecorder(runner, structuredStore = structuredStore)
                 val plan = RunPlan(
                     projectName = "PetitMeow",
                     projectVersion = "0.3.7",
@@ -293,15 +318,21 @@ class RunObservabilityIntegrationTest {
                     ),
                     "exec-stage-task",
                 )
+                testScheduler.runCurrent()
                 val snap = recorder.authoritativeSnapshot.value
                 assertEquals("task", snap.primaryFailure?.stage)
                 assertEquals("runner:2", snap.primaryFailure?.eventId)
+                val failedFact = structuredStore.recentStructuredInMemorySnapshot().single { it.eventId == "runner:2" }
+                assertEquals("task_ended", failedFact.event)
+                assertEquals("task", failedFact.stage)
             }
 
-            // 2. 派发前被阻断（BLOCKED）且作为首因时必须透传 stage="dispatch"。
+            // 2. 派发前被阻断（BLOCKED）：RunProgressAggregator 规范不填 primaryFailure，任务状态为 BLOCKED，
+            //    且写入 events.jsonl 的结构化 task_blocked 事件携带 stage="dispatch"。
             run {
                 val runner = RecordingEventRunnerPort()
-                val recorder = createRecorder(runner)
+                val structuredStore = inMemoryStructuredStore(testScheduler)
+                val recorder = createRecorder(runner, structuredStore = structuredStore)
                 val plan = RunPlan(
                     projectName = "PetitMeow",
                     projectVersion = "0.3.7",
@@ -325,9 +356,55 @@ class RunObservabilityIntegrationTest {
                     ),
                     "exec-stage-dispatch",
                 )
+                testScheduler.runCurrent()
                 val snap = recorder.authoritativeSnapshot.value
-                assertEquals("dispatch", snap.primaryFailure?.stage)
-                assertEquals("runner:1", snap.primaryFailure?.eventId)
+                assertNull(snap.primaryFailure)
+                assertEquals(TaskLifecycleStatus.BLOCKED, snap.tasks.single().status)
+                val blockedFact = structuredStore.recentStructuredInMemorySnapshot().single { it.eventId == "runner:1" }
+                assertEquals("task_blocked", blockedFact.event)
+                assertEquals("dispatch", blockedFact.stage)
+            }
+
+            // 3. ExecutionFinished 触发 reconcileExecutionResult 兜底结算（FAILED 且 lastStage=null -> stage="task"）。
+            run {
+                val runner = RecordingEventRunnerPort()
+                val recorder = createRecorder(runner)
+                val plan = RunPlan(
+                    projectName = "PetitMeow",
+                    projectVersion = "0.3.7",
+                    controller = ControllerDefinition(),
+                    resource = ResourceDefinition("official", listOf("resource"), label = "official"),
+                    runConfigurationId = RunConfigurationId("cfg-reconcile-stage"),
+                    tasks = listOf(
+                        RuntimeTask("PetitStartApp", "PetitStartApp", emptyList(), taskInstanceId = "start-1"),
+                    ),
+                )
+                recorder.begin(plan, "exec-reconcile-stage")
+                runner.emit(
+                    RunnerEvent.ExecutionFinished(
+                        ExecutionResult.CompletedWithFailures(
+                            taskResults = listOf(
+                                TaskResult(
+                                    taskName = "PetitStartApp",
+                                    success = false,
+                                    taskInstanceId = "start-1",
+                                    taskAttempt = 1,
+                                    outcome = TaskOutcome.FAILED,
+                                    errorCode = ObservabilityErrorCode.WORLD_HUD_TIMEOUT,
+                                    eventId = "runner:9",
+                                    lastStage = null,
+                                ),
+                            ),
+                            errorCode = ObservabilityErrorCode.WORLD_HUD_TIMEOUT,
+                            stopOrigin = StopOrigin.BUSINESS_FAILURE,
+                        ),
+                    ),
+                    "exec-reconcile-stage",
+                )
+                val snap = recorder.authoritativeSnapshot.value
+                assertEquals(TaskLifecycleStatus.FAILED, snap.tasks.single().status)
+                assertEquals("task", snap.primaryFailure?.stage)
+                assertEquals("runner:9", snap.primaryFailure?.eventId)
             }
         }
 
