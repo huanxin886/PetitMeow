@@ -442,52 +442,12 @@ ShopBulkBuyConfig ShopBulkBuyConfig::from_json(std::string_view json_text) {
     if (!parsed.ok() || !parsed.value.is_object()) return cfg;
     const auto& o = parsed.value;
 
-    bool items_explicitly_set = false;
     if (const auto* v = o.find("items_list"); v && v->is_string()) {
-        items_explicitly_set = true;
         cfg.items = parse_items_spec(v->as_string());
-    } else if (const auto* v2 = o.find("items_json"); v2 && v2->is_string()) {
-        items_explicitly_set = true;
-        cfg.items = parse_items_spec(v2->as_string());
-    } else if (const auto* v3 = o.find("items"); v3 != nullptr) {
-        items_explicitly_set = true;
-        cfg.items.clear();
-        std::set<std::string> seen;
-        if (v3->is_string()) {
-            cfg.items = parse_items_spec(v3->as_string());
-        } else if (v3->is_array()) {
-            for (const auto& elem : v3->as_array()) {
-                if (elem.is_string()) {
-                    push_unique_target(cfg.items, seen, ShopTab::All, elem.as_string());
-                } else if (elem.is_object()) {
-                    const auto* n = elem.find("name");
-                    if (!n || !n->is_string()) continue;
-                    ShopTab t = ShopTab::All;
-                    if (const auto* tv = elem.find("tab"); tv && tv->is_string()) {
-                        t = parse_shop_tab(tv->as_string());
-                    }
-                    push_unique_target(cfg.items, seen, t, n->as_string());
-                }
-            }
-        } else if (v3->is_object()) {
-            // 兼容遗留协议 {"meat":true,"egg":true,"milk":false} 载荷。
-            static constexpr std::array<std::pair<const char*, const char*>, 3> kLegacy = {
-                {{"meat", "肉"}, {"egg", "蛋"}, {"milk", "奶"}}};
-            for (const auto& [k, cn] : kLegacy) {
-                if (const auto* f = v3->find(k); f && f->is_bool() && f->as_bool()) {
-                    push_unique_target(cfg.items, seen, ShopTab::Groceries, cn);
-                }
-            }
-        }
-    }
-    if (!items_explicitly_set && o.contains("from_ui") && o.find("from_ui")->as_bool(false)) {
-        cfg.items.clear();
     }
 
     if (const auto* v = o.find("max_batch"); v && v->is_bool()) {
         cfg.max_batch = v->as_bool();
-    } else if (const auto* v2 = o.find("auto_max_batch"); v2 && v2->is_bool()) {
-        cfg.max_batch = v2->as_bool();
     }
     if (const auto* v = o.find("use_custom_loops"); v && v->is_bool()) {
         cfg.use_custom_loops = v->as_bool();

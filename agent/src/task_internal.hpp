@@ -182,9 +182,9 @@ inline void click_hit_or(TaskContext& ctx, const std::optional<OcrHit>& hit, con
 }
 
 // 手机端赶海钳/捕虫网瞬点 (1136,546) 无法触发挥夹，需长按 ~0.42s 潜行蓄力再松手捕获；
-// 保持期间分段轮询 should_stop()，退出前始终保证释放 up(0)。
+// 保持期间分段轮询 should_stop()，退出前始终保证释放 up(0)；若按下失败、抬指失败或中途停控均返回 false。
 inline bool hold_click_action(TaskContext& ctx, const Point& pt, double hold_s = 0.42) {
-    if (!ctx.touch || !ctx.clock) return false;
+    if (!ctx.touch || !ctx.clock || ctx.should_stop()) return false;
     if (!ctx.touch->down(0, pt.x, pt.y)) return false;
     // 按下后补一次同点 move，让手势轨迹连续
     //
@@ -199,7 +199,9 @@ inline bool hold_click_action(TaskContext& ctx, const Point& pt, double hold_s =
         if (rem <= 1e-4) break;
         ctx.clock->sleep_s(std::min(0.05, rem));
     }
-    return ctx.touch->up(0);
+    const bool stopped_mid_hold = ctx.should_stop();
+    const bool up_ok = ctx.touch->up(0);
+    return up_ok && !stopped_mid_hold;
 }
 
 inline bool is_phone_menu_open(TaskContext& ctx, const ImageView& frame);
@@ -556,6 +558,58 @@ inline void click_close_x_or_fallback(TaskContext& ctx, const ImageView& frame, 
     (void)ctx.touch->click(fb.x, fb.y);
 }
 
+// 关闭手机子 App（飞件箱/活动中心/万象收藏/设置等）并清理退回后展开的手机菜单，防止残留手机阻断后续一条龙任务：
+// - 关子 App × 后轮询最长 wait_timeout_s（默认 2.0s），等待手机菜单淡入或直接回到主世界 HUD（修复 0.55s 过渡帧竞态）；
+// - 检测到手机菜单打开时调用 close_phone_menu(ctx)；若为静态/无动画 mock 环境则有界退出不卡死单测。
+template <typename StillInSubappFn>
+inline bool close_subapp_and_phone_to_world(TaskContext& ctx,
+                                            StillInSubappFn&& still_in_subapp,
+                                            bool close_phone_if_open = true,
+                                            double close_x_threshold = 0.78,
+                                            double wait_timeout_s = 2.0) {
+    if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) {
+        return false;
+    }
+    auto cap = ctx.frames->capture();
+    if (!cap.ok() || cap.value.empty()) return false;
+    const ImageView first_fv = cap.value.view();
+    if (is_main_world_hud(ctx, first_fv)) {
+        return true;
+    }
+    if (is_phone_menu_open(ctx, first_fv)) {
+        return close_phone_if_open ? close_phone_menu(ctx) : true;
+    }
+    bool closed_subapp = false;
+    if (still_in_subapp(first_fv)) {
+        click_close_x_or_fallback(ctx, first_fv, close_x_threshold);
+        closed_subapp = true;
+    } else if (!close_phone_if_open) {
+        return true;
+    }
+
+    const double start_t = ctx.clock->now_s();
+    const double deadline = start_t + std::clamp(wait_timeout_s, 0.25, 4.0);
+    bool retried_close_x = false;
+    while (!ctx.should_stop() && ctx.clock->now_s() < deadline) {
+        ctx.clock->sleep_s(0.25);
+        if (ctx.should_stop()) return false;
+        auto pc = ctx.frames->capture();
+        if (!pc.ok() || pc.value.empty()) return false;
+        const ImageView fv = pc.value.view();
+        if (is_phone_menu_open(ctx, fv)) {
+            return close_phone_if_open ? close_phone_menu(ctx) : true;
+        }
+        if (is_main_world_hud(ctx, fv)) {
+            return true;
+        }
+        if (closed_subapp && !retried_close_x && (ctx.clock->now_s() - start_t) >= 0.75 && still_in_subapp(fv)) {
+            retried_close_x = true;
+            click_close_x_or_fallback(ctx, fv, close_x_threshold);
+        }
+    }
+    return false;
+}
+
 // 闭环浮标瞄准抛竿（供定点/海岸/河流/街市钓鱼复用）。
 void ensure_rod_equipped(TaskContext& ctx, const ImageView& frame);
 // 确保钓竿已收起（空手）。举竿时角色无法移动，巡海走路前必须先调用。
@@ -891,5 +945,18 @@ private:
     std::function<FishSessionEndMetric()> snapshot_fn_;
     bool emitted_ = false;
 };
+
+// 节拍演奏单场会话结束原因：严格区分正常完成、未进入、手动停止与截屏失败，避免中途停止误计为整曲完成。
+enum class RhythmSessionEnd {
+    NotEntered,
+    Completed,
+    Stopped,
+    CaptureFailed,
+};
+
+RhythmSessionEnd run_single_rhythm_session(TaskContext& ctx,
+                                           double replay_bias_s,
+                                           int& bars_replayed,
+                                           int& notes_played);
 
 } // namespace petit::detail

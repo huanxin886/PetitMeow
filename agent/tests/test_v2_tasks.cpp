@@ -485,18 +485,38 @@ PETIT_TEST(ClaimMailAndEventsRespectForbiddenKeywords) {
 
     // 4a. Mail
     {
-        int mail_claims = 0;
+        int active_tab = 0;
+        bool tab_claimed[2] = {false, false};
+        struct MailTabTouch final : petit::ITouchBackend {
+            int* tab = nullptr;
+            bool* claimed = nullptr;
+            bool touch_down(int, int, int, int) override { return true; }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+            bool click(int x, int y, int, int) override {
+                if (y >= 60 && y <= 135) {
+                    *tab = (x >= 250) ? 1 : 0;
+                } else if (y >= 600 && x >= 240 && x <= 500) {
+                    claimed[*tab] = true;
+                }
+                return true;
+            }
+        } mail_touch_be;
+        mail_touch_be.tab = &active_tab;
+        mail_touch_be.claimed = tab_claimed;
+        petit::TouchGuard mail_guard(mail_touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
         ScriptFrameSource frames{[](int) { return blank_frame(); }};
         ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
             if (roi.y < 100 && roi.x < 100) return {{"飞件箱", {40, 30, 80, 30}, 0.99}};
-            if (roi.y >= 600 && roi.x >= 200 && mail_claims < 2) {
-                ++mail_claims;
+            if (roi.y >= 600 && roi.x >= 200 && !tab_claimed[active_tab]) {
                 return {{"领取全部", {280, 645, 90, 32}, 0.99}};
             }
             return {};
         }};
         petit::TaskContext ctx{};
-        ctx.frames = &frames; ctx.touch = &guard; ctx.ocr = &ocr; ctx.clock = &clock; ctx.mapper = &mapper;
+        ctx.frames = &frames; ctx.touch = &mail_guard; ctx.ocr = &ocr; ctx.clock = &clock; ctx.mapper = &mapper;
         const auto r = petit::run_claim_mail(ctx, petit::ClaimMailConfig{false});
         EXPECT_TRUE(r.ok);
         EXPECT_EQ(r.tabs_visited, 2);
@@ -1144,11 +1164,16 @@ PETIT_TEST(YellowCatchHoldTimingAndSingleFingerAimCancel) {
 
             ScriptFrameSource frames{[&](int) {
                 petit::Image img = blank_frame(60, 90, 60);
-                for (int y = 0; y < tpl.value.height(); ++y) {
-                    for (int x = 0; x < tpl.value.width(); ++x) {
-                        const auto* sp = tpl.value.ptr(x, y);
-                        if (tpl.value.channels() < 4 || sp[3] >= 128) {
-                            img.set_bgr(540 + x, 260 + y, sp[0], sp[1], sp[2]);
+                // 模拟真实捕获：完成 cast_button 长按抬指后黄标消失。
+                const bool held_catch = (tb.up_t > tb.down_t && (tb.up_t - tb.down_t) >= 0.40 &&
+                                         tb.down_pt == petit::Point{1136, 546});
+                if (!held_catch) {
+                    for (int y = 0; y < tpl.value.height(); ++y) {
+                        for (int x = 0; x < tpl.value.width(); ++x) {
+                            const auto* sp = tpl.value.ptr(x, y);
+                            if (tpl.value.channels() < 4 || sp[3] >= 128) {
+                                img.set_bgr(540 + x, 260 + y, sp[0], sp[1], sp[2]);
+                            }
                         }
                     }
                 }
@@ -6523,7 +6548,16 @@ PETIT_TEST(ClaimBazaarDailyAutoTravelsToBazaarAndClaims) {
         FakeClock clock;
         petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
         petit::CoordMapper mapper(1280, 720);
-        ScriptFrameSource frames{[](int) { return blank_frame(); }};
+        ScriptFrameSource frames{[&](int) {
+            petit::Image img = blank_frame();
+            // 模拟真实领奖后交游卡片列表状态变化（第 1 张领完后画面更新，第 2 张领完后消失）。
+            if (screen == Screen::BazaarGuide && claims_left == 2) {
+                img.fill_rect_bgr({220, 350, 760, 90}, 215, 225, 240);
+            } else if (screen == Screen::BazaarGuide && claims_left == 1) {
+                img.fill_rect_bgr({220, 490, 760, 90}, 190, 235, 210);
+            }
+            return img;
+        }};
         ScriptOcr ocr{[&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
             if (screen == Screen::HomeNearNpc && roi == mapper.roi("pickup_prompt")) {
                 return {{"艾莎莎尼", {880, 340, 120, 30}, 0.99}};

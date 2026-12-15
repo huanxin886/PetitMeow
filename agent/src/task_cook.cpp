@@ -650,22 +650,10 @@ bool is_slot_rarity_allowed(MobileCookSlotRarity rarity, CookMaxQuality max_qual
 }
 
 int AutoCookTaskConfig::effective_max_rounds() const {
-    if (has_explicit_max_rounds) {
-        return std::clamp(max_rounds, 0, 500);
-    }
-    if (has_explicit_max_dishes) {
-        return std::clamp(max_dishes, 0, 500);
-    }
     return std::clamp(max_rounds, 0, 500);
 }
 
 int AutoCookTaskConfig::effective_assist_max_dishes() const {
-    if (has_explicit_max_dishes) {
-        return std::clamp(max_dishes, 0, 500);
-    }
-    if (has_explicit_max_rounds) {
-        return std::clamp(max_rounds, 0, 500);
-    }
     return std::clamp(max_dishes, 0, 500);
 }
 

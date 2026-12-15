@@ -224,7 +224,6 @@ void parse_footprints_schedule_json(const JsonValue& obj, FootprintsScheduleConf
     if (!obj.is_object()) return;
 
     const JsonValue* mode_v = obj.find("footprints_trigger_mode");
-    if (!mode_v) mode_v = obj.find("auto_claim_footprints_mode");
     if (mode_v && mode_v->is_string() && !mode_v->as_string().empty()) {
         FootprintsTriggerMode parsed = out.trigger_mode;
         if (try_parse_footprints_trigger_mode(mode_v->as_string(), parsed)) {
@@ -238,7 +237,6 @@ void parse_footprints_schedule_json(const JsonValue& obj, FootprintsScheduleConf
     }
 
     const JsonValue* time_v = obj.find("footprints_schedule_time");
-    if (!time_v) time_v = obj.find("auto_claim_footprints_time");
     if (time_v != nullptr) {
         if (time_v->is_string()) {
             const std::string raw = trim_ascii(time_v->as_string());

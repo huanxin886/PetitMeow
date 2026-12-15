@@ -249,7 +249,230 @@ bool try_dismiss_start_world_blocker(TaskContext& ctx,
     return false;
 }
 
+bool is_start_loading_screen(TaskContext& ctx,
+                             const ImageView& fv,
+                             const std::vector<OcrHit>& dlg_hits) {
+    static constexpr std::initializer_list<std::string_view> kLoadingKeywords = {
+        "健康游戏忠告", "抵制不良游戏", "健康遊戲忠告", "适龄提示",
+        "正在进入", "正在進入", "加载中", "加載中", "正在加载",
+        "数据加载", "资源校验", "编译着色器", "着色器编译",
+    };
+    if (detail::find_ocr_any(dlg_hits, kLoadingKeywords).has_value()) {
+        return true;
+    }
+    const Rect loading_roi = ctx.mapper->map_roi({Anchor::BottomCenter, -340.0, -160.0, 680.0, 140.0});
+    return detail::find_ocr_roi(ctx, fv, loading_roi, kLoadingKeywords).has_value();
+}
+
+bool is_guide_modal_button_text(std::string_view raw) {
+    while (!raw.empty() && static_cast<unsigned char>(raw.front()) <= 0x20u) {
+        raw.remove_prefix(1);
+    }
+    while (!raw.empty() && static_cast<unsigned char>(raw.back()) <= 0x20u) {
+        raw.remove_suffix(1);
+    }
+    return raw == "学会了" || raw == "知道了" || raw == "我知道了" || raw == "明白了";
+}
+
+// 严格只读的主世界遮挡识别（绝不调用 ctx.touch）：供 probe_world_ready 过滤手机菜单、登录/协议、更新弹窗、
+// 引导跳过遮罩、播报/对话气泡及奖励/月卡/好友总结/教学弹窗。
+std::optional<std::string> detect_readonly_world_blocker(TaskContext& ctx,
+                                                         const ImageView& fv,
+                                                         const std::vector<OcrHit>& dlg_hits,
+                                                         StartGameStage& out_stage,
+                                                         bool& out_login_guard) {
+    if (!ctx.mapper || fv.empty()) {
+        return std::nullopt;
+    }
+    if (detail::is_phone_menu_open(ctx, fv)) {
+        return std::string("phone_menu");
+    }
+
+    const Rect login_toast_roi = ctx.mapper->map_roi({Anchor::TopCenter, -260.0, 70.0, 520.0, 140.0});
+    const bool is_login_modal =
+        detail::find_ocr_any(dlg_hits, {"验证码", "密码登录", "扫码登录"}).has_value() &&
+        !detail::find_ocr_roi(ctx, fv, login_toast_roi, {"欢迎进入游戏"}).has_value();
+    if (is_login_modal) {
+        out_stage = StartGameStage::ManualLoginGuard;
+        out_login_guard = true;
+        return std::string("manual_login");
+    }
+    if (detail::find_ocr_any(dlg_hits, {"隐私政策", "用户协议", "隐私保护", "服务协议", "儿童隐私"}).has_value()) {
+        out_stage = StartGameStage::ManualPolicyGuard;
+        return std::string("manual_policy");
+    }
+    if (detail::find_ocr_any(dlg_hits, {"重新启动", "重启游戏", "需要重启", "请重启"}).has_value()) {
+        out_stage = StartGameStage::RestartDialog;
+        return std::string("restart_dialog");
+    }
+    if (detail::find_ocr_any(dlg_hits, {"发现新版本", "资源更新", "需要更新", "下载更新", "更新资源"}).has_value()) {
+        out_stage = StartGameStage::HotUpdate;
+        return std::string("hot_update_dialog");
+    }
+    if (find_corner_skip_button(ctx, fv).has_value()) {
+        out_stage = StartGameStage::PostEntryPopup;
+        return std::string("corner_skip");
+    }
+    if (has_broadcast_ocr_keyword(ctx, fv)) {
+        out_stage = StartGameStage::PostEntryPopup;
+        return std::string("broadcast_ocr");
+    }
+
+    const bool has_dialogue =
+        DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper) ||
+        (ctx.dialogue != nullptr && ctx.dialogue->detect(fv, *ctx.mapper).has_value()) ||
+        (DialogueDetector::find_choice_pills(fv, *ctx.mapper).size() >= 2u);
+    if (has_dialogue) {
+        out_stage = StartGameStage::PostEntryPopup;
+        return std::string("dialogue_overlay");
+    }
+
+    const bool idle_hud = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
+    if (!idle_hud && DialogueDetector::has_dark_broadcast_box(fv, *ctx.mapper)) {
+        out_stage = StartGameStage::PostEntryPopup;
+        return std::string("dark_broadcast_box");
+    }
+
+    if (detect_friend_summary_popup(fv, *ctx.mapper).has_value()) {
+        if (ctx.ocr == nullptr) {
+            out_stage = StartGameStage::PostEntryPopup;
+            return std::string("friend_summary");
+        }
+        std::vector<std::string> title_texts;
+        for (const auto& h : detail::ocr_roi(ctx, fv, ctx.mapper->map_roi(kFriendSummaryTitleRoiSpec))) {
+            if (!h.text.empty()) title_texts.push_back(h.text);
+        }
+        if (contains_any_keyword(title_texts, friend_summary_keywords())) {
+            out_stage = StartGameStage::PostEntryPopup;
+            return std::string("friend_summary");
+        }
+    }
+
+    if (ctx.ocr != nullptr) {
+        const auto reward_prompt_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("reward_prompt"));
+        const auto reward_title_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("reward_title"));
+        if (ClaimVision::is_reward_popup_prompt(reward_prompt_hits) ||
+            ClaimVision::is_reward_popup_title(reward_title_hits)) {
+            out_stage = StartGameStage::PostEntryPopup;
+            return std::string("reward_popup");
+        }
+
+        const auto blocking_prompt_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("blocking_prompt"));
+        const auto blocking_modal_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("blocking_modal"));
+        std::vector<std::string> prompt_texts;
+        std::vector<std::string> modal_texts;
+        std::vector<std::string> combined;
+        for (const auto& h : blocking_prompt_hits) {
+            if (!h.text.empty()) {
+                prompt_texts.push_back(h.text);
+                combined.push_back(h.text);
+            }
+            if (is_guide_modal_button_text(h.text)) {
+                out_stage = StartGameStage::PostEntryPopup;
+                return std::string("guide_modal");
+            }
+        }
+        for (const auto& h : blocking_modal_hits) {
+            if (!h.text.empty()) {
+                modal_texts.push_back(h.text);
+                combined.push_back(h.text);
+            }
+            if (is_guide_modal_button_text(h.text)) {
+                out_stage = StartGameStage::PostEntryPopup;
+                return std::string("guide_modal");
+            }
+        }
+        for (const auto& h : reward_prompt_hits) {
+            if (!h.text.empty()) combined.push_back(h.text);
+        }
+        for (const auto& h : dlg_hits) {
+            if (!h.text.empty()) combined.push_back(h.text);
+        }
+        if (detail::is_monthly_card_overlay_texts(combined) ||
+            contains_any_keyword(combined, friend_summary_keywords()) ||
+            contains_any_keyword(prompt_texts, blocking_overlay_prompt_keywords()) ||
+            contains_any_keyword(modal_texts, blocking_overlay_title_keywords()) ||
+            contains_any_keyword(combined, {"点击空白处关闭"})) {
+            out_stage = StartGameStage::PostEntryPopup;
+            return std::string("blocking_overlay");
+        }
+    }
+
+    return std::nullopt;
+}
+
 } // namespace
+
+namespace detail {
+
+enum class WorldProbeVerdict {
+    NotReady,
+    BlankSplash,
+    LoadingScreen,
+    BlockingOverlay,
+    ReadyOcrHud,
+    ReadyIconHud,
+};
+
+struct WorldProbeClassification {
+    WorldProbeVerdict verdict = WorldProbeVerdict::NotReady;
+    StartGameStage observed_stage = StartGameStage::WaitingLaunch;
+    bool login_guard = false;
+    std::string detail;
+};
+
+// 严格只读的实景就绪帧分类：按 黑/白屏 -> 加载页关键词 -> 弹窗/对话/菜单遮挡 -> OCR HUD -> 图标 HUD 排序。
+WorldProbeClassification classify_world_ready_probe_frame(TaskContext& ctx, const ImageView& fv) {
+    WorldProbeClassification out{};
+    if (!ctx.mapper || fv.empty()) {
+        return out;
+    }
+    const SplashFrameStats stats = sample_splash_stats(fv);
+    const bool is_blank_splash = (stats.white_ratio >= 0.72 || stats.black_ratio >= 0.72);
+    if (is_blank_splash) {
+        out.verdict = WorldProbeVerdict::BlankSplash;
+        out.detail = (stats.black_ratio >= 0.72) ? "black_splash" : "white_splash";
+        return out;
+    }
+
+    const Rect dlg_roi = ctx.mapper->roi("center_dialog");
+    const auto dlg_hits = detail::ocr_roi(ctx, fv, dlg_roi);
+    if (is_start_loading_screen(ctx, fv, dlg_hits)) {
+        out.verdict = WorldProbeVerdict::LoadingScreen;
+        out.detail = "loading_keywords";
+        return out;
+    }
+
+    StartGameStage blocker_stage = StartGameStage::WaitingLaunch;
+    bool login_guard = false;
+    if (const auto blocker = detect_readonly_world_blocker(ctx, fv, dlg_hits, blocker_stage, login_guard);
+        blocker.has_value()) {
+        out.verdict = WorldProbeVerdict::BlockingOverlay;
+        out.observed_stage = blocker_stage;
+        out.login_guard = login_guard;
+        out.detail = *blocker;
+        return out;
+    }
+
+    if (const auto hud_reason = detect_ocr_main_hud(ctx, fv); hud_reason.has_value()) {
+        out.verdict = WorldProbeVerdict::ReadyOcrHud;
+        out.observed_stage = StartGameStage::ReadyHud;
+        out.detail = *hud_reason;
+        return out;
+    }
+
+    if (stats.center_std >= 18.0 &&
+        ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper)) {
+        out.verdict = WorldProbeVerdict::ReadyIconHud;
+        out.observed_stage = StartGameStage::ReadyHud;
+        out.detail = "mobile_icon_hud";
+        return out;
+    }
+
+    return out;
+}
+
+} // namespace detail
 
 const char* start_game_stage_to_string(StartGameStage stage) {
     switch (stage) {
@@ -286,8 +509,6 @@ StartGameConfig StartGameConfig::from_json(std::string_view json_text) {
     const double default_timeout = cfg.probe_only ? 3.0 : 300.0;
     if (const auto* v = obj.find("timeout_s"); v && v->is_number()) {
         cfg.timeout_s = std::clamp(v->as_double(default_timeout), min_timeout, max_timeout);
-    } else if (const auto* v2 = obj.find("timeout"); v2 && v2->is_number()) {
-        cfg.timeout_s = std::clamp(v2->as_double(default_timeout), min_timeout, max_timeout);
     } else if (cfg.probe_only) {
         cfg.timeout_s = default_timeout;
     }
@@ -360,10 +581,9 @@ StartGameResult probe_world_ready(TaskContext& ctx, const StartGameConfig& cfg) 
         }
         consecutive_cap_err = 0;
         const ImageView fv = cap.value.view();
-        const SplashFrameStats stats = sample_splash_stats(fv);
-        const bool is_blank_splash = (stats.white_ratio >= 0.72 || stats.black_ratio >= 0.72);
-
-        if (const auto hud_reason = detect_ocr_main_hud(ctx, fv); hud_reason.has_value()) {
+        const auto probe = detail::classify_world_ready_probe_frame(ctx, fv);
+        if (probe.verdict == detail::WorldProbeVerdict::ReadyOcrHud ||
+            probe.verdict == detail::WorldProbeVerdict::ReadyIconHud) {
             ++hud_streak;
             if (hud_streak >= needed_hud) {
                 res.success = true;
@@ -372,29 +592,20 @@ StartGameResult probe_world_ready(TaskContext& ctx, const StartGameConfig& cfg) 
                 res.last_stage = StartGameStage::ReadyHud;
                 res.last_observed_stage = StartGameStage::ReadyHud;
                 res.elapsed_s = ctx.clock->now_s() - started;
-                res.message = "实景检查已确认主世界 HUD（" + *hud_reason + "）";
+                res.message = (probe.verdict == detail::WorldProbeVerdict::ReadyOcrHud)
+                                  ? ("实景检查已确认主世界 HUD（" + probe.detail + "）")
+                                  : "实景检查已确认移动端主世界 HUD 图标";
                 return res;
             }
             ctx.clock->sleep_s(std::min(0.4, poll_s));
             continue;
         }
 
-        if (!is_blank_splash && stats.center_std >= 18.0 &&
-            !detail::is_phone_menu_open(ctx, fv) &&
-            ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper)) {
-            ++hud_streak;
-            if (hud_streak >= needed_hud) {
-                res.success = true;
-                res.world_ready = true;
-                res.hud_confirmed = true;
-                res.last_stage = StartGameStage::ReadyHud;
-                res.last_observed_stage = StartGameStage::ReadyHud;
-                res.elapsed_s = ctx.clock->now_s() - started;
-                res.message = "实景检查已确认移动端主世界 HUD 图标";
-                return res;
-            }
-            ctx.clock->sleep_s(std::min(0.4, poll_s));
-            continue;
+        if (probe.observed_stage != StartGameStage::WaitingLaunch) {
+            res.last_stage = probe.observed_stage;
+        }
+        if (probe.login_guard) {
+            res.login_guard_triggered = true;
         }
 
         hud_streak = 0;
@@ -496,15 +707,7 @@ StartGameResult run_start_game(TaskContext& ctx, const StartGameConfig& cfg) {
         const auto dlg_hits = detail::ocr_roi(ctx, fv, dlg_roi);
 
         // 0. 开屏健康忠告 / 加载过场明确拦截：绝不在加载过程中误判已进服。
-        const std::initializer_list<std::string_view> kLoadingKeywords = {
-            "健康游戏忠告", "抵制不良游戏", "健康遊戲忠告", "适龄提示",
-            "正在进入", "正在進入", "加载中", "加載中", "正在加载",
-            "数据加载", "资源校验", "编译着色器", "着色器编译",
-        };
-        const Rect loading_roi = ctx.mapper->map_roi({Anchor::BottomCenter, -340.0, -160.0, 680.0, 140.0});
-        const bool is_loading_text =
-            detail::find_ocr_any(dlg_hits, kLoadingKeywords).has_value() ||
-            detail::find_ocr_roi(ctx, fv, loading_roi, kLoadingKeywords).has_value();
+        const bool is_loading_text = is_start_loading_screen(ctx, fv, dlg_hits);
         if (is_loading_text) {
             hud_streak = 0;
             if (!loading_hint_logged) {

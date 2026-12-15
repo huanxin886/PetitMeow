@@ -331,7 +331,7 @@ PETIT_TEST(craft_task_config_and_auto_max_batch_5x_loop) {
     EXPECT_TRUE(cfg.auto_continue);
 
     const auto cfg_unlim = petit::AssistCraftingConfig::from_json(
-        R"({"mode":"assist_only","auto_max_batch":false,"max_rounds":"unlimited","complete_button":"accept"})");
+        R"({"mode":"assist_only","auto_max_batch":false,"max_rounds":"unlimited","prefer_accept":true})");
     EXPECT_EQ(cfg_unlim.mode, std::string("assist_only"));
     EXPECT_FALSE(cfg_unlim.auto_max_batch);
     EXPECT_EQ(cfg_unlim.max_rounds, 0);

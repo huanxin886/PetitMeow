@@ -39,48 +39,107 @@ bool is_submit_ready_text(std::string_view text) {
     return true;
 }
 
-// 收起 Android Unity TouchScreenKeyboard 全宽白色输入条（虚拟屏贴底 y=616..720，「确定」在 (1215, 668)；
-// 物理屏弹软键盘时会上移至键盘上方）。
-bool dismiss_unity_keyboard_bar_on_frame(TaskContext& ctx, const ImageView& fv) {
+// 收起 Android Unity TouchScreenKeyboard 输入条（虚拟屏贴底 y=616..720，「确定」在 (1215, 668)；
+// 物理屏弹软键盘时会上移至键盘上方；支持浅色纯白条、深色主题暗条及 submit 不可见时的右侧纵带「确定/完成」兜底）。
+bool dismiss_unity_keyboard_bar_on_frame(TaskContext& ctx,
+                                         const ImageView& fv,
+                                         bool allow_wide_right_scan = false) {
     if (!ctx.touch || !ctx.clock || !ctx.mapper || fv.empty()) return false;
 
     const Rect bottom_btn_roi = detail::map_720(*ctx.mapper, 1120, 600, 160, 120);
-    if (auto hit = detail::find_ocr_roi(ctx, fv, bottom_btn_roi, {"确定", "完成", "Done"}); hit.has_value()) {
+    if (auto hit = detail::find_ocr_roi(ctx, fv, bottom_btn_roi, {"确定", "完成", "Done"});
+        hit.has_value() && !hit->box.empty()) {
         (void)ctx.touch->click(hit->box.center().x, hit->box.center().y);
         ctx.clock->sleep_s(0.35);
         return true;
     }
 
-    // 物理屏有软键盘遮挡时，扫描中部全宽纯白横条并在其右侧找「确定/完成」。
+    // 物理屏有软键盘遮挡时，扫描中部全宽纯白横条或深色主题暗灰横条，并在其右侧找「确定/完成」。
     if (fv.channels() >= 3) {
+        const double sc = std::max(0.25, ctx.mapper->scale());
         const Rect scan = detail::map_720(*ctx.mapper, 100, 240, 960, 360).clamped(fv.width(), fv.height());
-        const int step_y = std::max(4, static_cast<int>(std::lround(12.0 * std::max(0.25, ctx.mapper->scale()))));
+        const int step_y = std::max(4, static_cast<int>(std::lround(12.0 * sc)));
         const int step_x = std::max(8, scan.w / 32);
-        int white_top = -1;
-        int white_bot = -1;
-        for (int y = scan.y; y < scan.bottom(); y += step_y) {
-            int total = 0, bright = 0;
-            for (int x = scan.x; x < scan.right(); x += step_x) {
-                const std::uint8_t* p = fv.ptr(x, y);
-                ++total;
-                if (p[0] >= 230 && p[1] >= 230 && p[2] >= 230) ++bright;
+        const int max_dark_bar_h = std::max(step_y * 4, static_cast<int>(std::lround(140.0 * sc)));
+
+        auto scan_horizontal_bar = [&](auto&& pixel_pred, int max_bar_h) -> std::pair<int, int> {
+            int bar_top = -1;
+            int bar_bot = -1;
+            for (int y = scan.y; y < scan.bottom(); y += step_y) {
+                int total = 0;
+                int matched = 0;
+                for (int x = scan.x; x < scan.right(); x += step_x) {
+                    const std::uint8_t* p = fv.ptr(x, y);
+                    ++total;
+                    if (pixel_pred(p[0], p[1], p[2])) ++matched;
+                }
+                if (total > 0 && matched * 4 >= total * 3) {
+                    if (bar_top < 0) bar_top = y;
+                    bar_bot = y + step_y;
+                } else if (bar_top >= 0 && (bar_bot - bar_top) >= step_y * 2) {
+                    if (max_bar_h <= 0 || (bar_bot - bar_top) <= max_bar_h) {
+                        return {bar_top, bar_bot};
+                    }
+                    bar_top = -1;
+                    bar_bot = -1;
+                } else {
+                    bar_top = -1;
+                    bar_bot = -1;
+                }
             }
-            if (total > 0 && bright * 4 >= total * 3) {
-                if (white_top < 0) white_top = y;
-                white_bot = y + step_y;
-            } else if (white_top >= 0 && (white_bot - white_top) >= step_y * 2) {
-                break;
-            } else {
-                white_top = -1;
-                white_bot = -1;
+            if (bar_top >= 0 && (bar_bot - bar_top) >= step_y * 2 &&
+                (max_bar_h <= 0 || (bar_bot - bar_top) <= max_bar_h)) {
+                return {bar_top, bar_bot};
             }
-        }
-        if (white_top >= 0 && (white_bot - white_top) >= step_y * 2) {
-            const Rect right_roi = detail::map_720(*ctx.mapper, 1100, 0, 180, 720);
-            const Rect bar_btn = Rect{right_roi.x, white_top - step_y, right_roi.w, (white_bot - white_top) + step_y * 2}
+            return {-1, -1};
+        };
+
+        auto try_click_bar_right = [&](int bar_top, int bar_bot) -> bool {
+            if (bar_top < 0 || (bar_bot - bar_top) < step_y * 2) return false;
+            const Rect right_roi = detail::map_720(*ctx.mapper, 1080, 0, 200, 720);
+            const Rect bar_btn = Rect{right_roi.x, bar_top - step_y, right_roi.w, (bar_bot - bar_top) + step_y * 2}
                                      .clamped(fv.width(), fv.height());
-            if (auto hit = detail::find_ocr_roi(ctx, fv, bar_btn, {"确定", "完成", "Done"}); hit.has_value()) {
+            if (auto hit = detail::find_ocr_roi(ctx, fv, bar_btn, {"确定", "完成", "Done"});
+                hit.has_value() && !hit->box.empty()) {
                 (void)ctx.touch->click(hit->box.center().x, hit->box.center().y);
+                ctx.clock->sleep_s(0.35);
+                return true;
+            }
+            return false;
+        };
+
+        const auto [white_top, white_bot] = scan_horizontal_bar(
+            [](std::uint8_t b, std::uint8_t g, std::uint8_t r) {
+                return b >= 230 && g >= 230 && r >= 230;
+            },
+            0);
+        if (try_click_bar_right(white_top, white_bot)) {
+            return true;
+        }
+
+        // 深色主题/第三方深色输入条（中性低饱和暗灰/深炭横条，排除纯黑整屏）。
+        const auto [dark_top, dark_bot] = scan_horizontal_bar(
+            [](std::uint8_t b, std::uint8_t g, std::uint8_t r) {
+                const int mx = std::max({static_cast<int>(b), static_cast<int>(g), static_cast<int>(r)});
+                const int mn = std::min({static_cast<int>(b), static_cast<int>(g), static_cast<int>(r)});
+                return mx >= 12 && mx <= 95 && (mx - mn) <= 24;
+            },
+            max_dark_bar_h);
+        if (try_click_bar_right(dark_top, dark_bot)) {
+            return true;
+        }
+    }
+
+    // 当调用方确认 submit_roi 不可见（非冷却态）时，放宽扫描右侧纵带查找精确「确定/完成/Done」按键。
+    if (allow_wide_right_scan) {
+        const Rect mid_right_roi = detail::map_720(*ctx.mapper, 1080, 180, 200, 440);
+        for (const auto& h : detail::ocr_roi(ctx, fv, mid_right_roi)) {
+            if (h.box.empty()) continue;
+            std::string_view sv(h.text);
+            while (!sv.empty() && static_cast<unsigned char>(sv.front()) <= 0x20u) sv.remove_prefix(1);
+            while (!sv.empty() && static_cast<unsigned char>(sv.back()) <= 0x20u) sv.remove_suffix(1);
+            if (sv == "确定" || sv == "完成" || sv == "Done" || sv == "DONE") {
+                (void)ctx.touch->click(h.box.center().x, h.box.center().y);
                 ctx.clock->sleep_s(0.35);
                 return true;
             }
@@ -829,6 +888,15 @@ bool parse_int_from_json_value(const JsonValue* v, int& out) {
 
 // ---- PetitRedeemCodes ----
 
+namespace detail {
+
+// 仅基于可识别文本归类兑换码内联红字结果；无法识别时保持 Unknown 归入可重试队列，绝不强判 TerminalFailed。
+RedeemStatus classify_redeem_inline_error_status(std::string_view err_text) {
+    return ClaimVision::classify_redeem_result(err_text);
+}
+
+} // namespace detail
+
 RedeemCodesConfig RedeemCodesConfig::from_json(std::string_view json_text) {
     RedeemCodesConfig cfg{};
     if (json_text.empty()) return cfg;
@@ -1175,10 +1243,10 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
 
     const Point clear_pt = detail::map_pt_720(*ctx.mapper, 750, 313);
     const Point input_pt = detail::map_pt_720(*ctx.mapper, 580, 313);
-    const Point submit_fb = detail::map_pt_720(*ctx.mapper, 640, 452);
     const Point confirm_fb = detail::map_pt_720(*ctx.mapper, 640, 458);
 
     bool stopped_by_user = false;
+    bool capture_failed_in_loop = false;
 
     for (std::size_t idx = 0; idx < codes.size(); ++idx) {
         if (ctx.should_stop()) { stopped_by_user = true; break; }
@@ -1216,37 +1284,109 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
         (void)dismiss_unity_keyboard_bar(ctx);
         if (ctx.should_stop()) { stopped_by_user = true; break; }
 
-        // 等待提交按钮无倒计时数字（最长 7.5s）。
+        // 等待兑换码弹窗仍在场且提交按钮无倒计时数字（最长 7.5s）。
         std::optional<OcrHit> submit_hit;
+        bool submit_capture_failed = false;
+        bool modal_seen_while_waiting = false;
         bool logged_cd = false;
-        const double wait_deadline = ctx.clock->now_s() + 7.5;
+        bool tried_blank_dismiss = false;
+        int submit_absent_polls = 0;
+        const double wait_start = ctx.clock->now_s();
+        const double wait_deadline = wait_start + 7.5;
         while (ctx.clock->now_s() <= wait_deadline && !ctx.should_stop()) {
             auto sc = ctx.frames->capture();
-            if (!sc.ok()) break;
-            for (const auto& h : detail::ocr_roi(ctx, sc.value.view(), submit_roi)) {
-                if (is_submit_ready_text(h.text)) {
-                    submit_hit = h;
-                    break;
+            if (!sc.ok() || sc.value.empty()) {
+                submit_capture_failed = true;
+                break;
+            }
+            const ImageView sfv = sc.value.view();
+            if (is_modal_open(sfv)) {
+                modal_seen_while_waiting = true;
+                bool any_submit_text = false;
+                for (const auto& h : detail::ocr_roi(ctx, sfv, submit_roi)) {
+                    if (h.text.find("兑换") != std::string::npos) {
+                        any_submit_text = true;
+                    }
+                    if (!h.box.empty() && is_submit_ready_text(h.text)) {
+                        submit_hit = h;
+                        break;
+                    }
+                    if (!logged_cd && h.text.find("兑换") != std::string::npos) {
+                        logged_cd = true;
+                        detail::emit_info(ctx, tag + code + " 等待冷却：" + h.text);
+                    }
                 }
-                if (!logged_cd && h.text.find("兑换") != std::string::npos) {
-                    logged_cd = true;
-                    detail::emit_info(ctx, tag + code + " 等待冷却：" + h.text);
+                if (submit_hit.has_value()) break;
+                if (!any_submit_text) {
+                    // submit_roi 不可见（非倒计时冷却）：优先用深色输入条/右侧纵带「确定/完成」收起软键盘，
+                    // 仍被遮挡时最多点击 1 次弹窗上方安全空白处重试（绝不误点返回退出设置弹窗）。
+                    ++submit_absent_polls;
+                    if (dismiss_unity_keyboard_bar_on_frame(ctx, sfv, /*allow_wide_right_scan=*/true)) {
+                        continue;
+                    }
+                    if (!tried_blank_dismiss && submit_absent_polls >= 2 && (ctx.clock->now_s() - wait_start) >= 0.70) {
+                        tried_blank_dismiss = true;
+                        const Point safe_blank = detail::map_pt_720(*ctx.mapper, 640, 115);
+                        detail::emit_info(ctx, tag + code + " 提交按钮疑似被软键盘遮挡，点击弹窗上方安全空白处收起软键盘");
+                        (void)ctx.touch->click(safe_blank.x, safe_blank.y);
+                        ctx.clock->sleep_s(0.35);
+                        continue;
+                    }
+                } else {
+                    submit_absent_polls = 0;
                 }
             }
-            if (submit_hit.has_value()) break;
             ctx.clock->sleep_s(0.35);
         }
         if (ctx.should_stop()) { stopped_by_user = true; break; }
-        detail::click_hit_or(ctx, submit_hit, submit_fb);
+        // 等待超时、截屏失败、弹窗丢失或按钮定位框为空时安全跳过，严禁盲点固定坐标。
+        if (submit_capture_failed || !submit_hit.has_value() || submit_hit->box.empty()) {
+            ++res.total_attempted;
+            ++res.retryable_errors;
+            res.retryable_codes.push_back(code);
+            const int rem = std::max(0, total_codes - res.total_attempted);
+            const std::string skip_reason =
+                submit_capture_failed
+                    ? "等待提交截屏失败（已跳过提交，待重试）"
+                    : (!modal_seen_while_waiting
+                           ? "兑换弹窗未就绪或已关闭（已跳过提交，待重试）"
+                           : "提交按钮冷却未结束或未识别（已跳过提交，待重试）");
+            detail::emit_warn(ctx, tag + code + " → " + skip_reason + "｜成功 " + std::to_string(res.succeeded) +
+                                       " / 已兑换或失效 " + std::to_string(res.already_or_invalid) +
+                                       " / 失败待重试 " + std::to_string(res.retryable_errors) +
+                                       " / 待兑换 " + std::to_string(rem));
+            if (submit_capture_failed) {
+                capture_failed_in_loop = true;
+                break;
+            }
+            continue;
+        }
+        const Point submit_pt = submit_hit->box.center();
+        if (!ctx.touch->click(submit_pt.x, submit_pt.y)) {
+            ++res.total_attempted;
+            ++res.retryable_errors;
+            res.retryable_codes.push_back(code);
+            const int rem = std::max(0, total_codes - res.total_attempted);
+            detail::emit_warn(ctx, tag + code + " → 提交按钮点击失败（待重试）｜成功 " + std::to_string(res.succeeded) +
+                                       " / 已兑换或失效 " + std::to_string(res.already_or_invalid) +
+                                       " / 失败待重试 " + std::to_string(res.retryable_errors) +
+                                       " / 待兑换 " + std::to_string(rem));
+            continue;
+        }
 
         // 轮询结果（最长 4.5s）：① 弹窗提示；② 内联红字提示。
         RedeemStatus status = RedeemStatus::Unknown;
         std::string detail_text;
+        bool result_capture_failed = false;
+        bool saw_unclassified_inline_red = false;
         const double res_deadline = ctx.clock->now_s() + 4.5;
         while (ctx.clock->now_s() <= res_deadline && !ctx.should_stop()) {
             ctx.clock->sleep_s(0.35);
             auto rc = ctx.frames->capture();
-            if (!rc.ok()) break;
+            if (!rc.ok() || rc.value.empty()) {
+                result_capture_failed = true;
+                break;
+            }
             const ImageView fv = rc.value.view();
 
             const auto dlg_hits = detail::ocr_roi(ctx, fv, result_dlg_roi);
@@ -1269,10 +1409,8 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
                     err_txt += h.text;
                 }
                 detail_text = err_txt;
-                status = ClaimVision::classify_redeem_result(err_txt);
-                if (status == RedeemStatus::Unknown) {
-                    status = RedeemStatus::TerminalFailed;
-                }
+                status = detail::classify_redeem_inline_error_status(err_txt);
+                saw_unclassified_inline_red = (status == RedeemStatus::Unknown);
                 break;
             }
         }
@@ -1306,14 +1444,23 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
         } else {
             ++res.retryable_errors;
             res.retryable_codes.push_back(code);
-            detail::emit_warn(ctx, tag + code + " → 失败/待重试" +
-                                       (detail_text.empty() ? "（未识别到结果提示）" : ("（" + detail_text + "）")) +
-                                       tally());
+            const std::string unk_note =
+                result_capture_failed
+                    ? "（结果轮询截屏失败）"
+                    : (saw_unclassified_inline_red
+                           ? (detail_text.empty() ? "（检测到红字提示但未能识别，归入待重试）"
+                                                  : ("（红字未分类：" + detail_text + "，归入待重试）"))
+                           : (detail_text.empty() ? "（未识别到结果提示）" : ("（" + detail_text + "）")));
+            detail::emit_warn(ctx, tag + code + " → 失败/待重试" + unk_note + tally());
+            if (result_capture_failed) {
+                capture_failed_in_loop = true;
+                break;
+            }
         }
     }
 
     // 清理关闭兑换码弹窗（手机 (900, 177)，未关闭时兼容 PC (859, 212)）。
-    if (!stopped_by_user) {
+    if (!stopped_by_user && !capture_failed_in_loop) {
         if (auto ec = ctx.frames->capture(); ec.ok() && is_modal_open(ec.value.view())) {
             const Point close_modal = detail::map_pt_720(*ctx.mapper, 900, 177);
             (void)ctx.touch->click(close_modal.x, close_modal.y);
@@ -1325,12 +1472,12 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
             }
         }
         if (opened_from_settings && !ctx.should_stop()) {
-            if (auto sc_exit = ctx.frames->capture(); sc_exit.ok() && is_in_settings(sc_exit.value.view())) {
-                detail::click_close_x_or_fallback(ctx, sc_exit.value.view(), 0.74);
-                ctx.clock->sleep_s(0.55);
-            }
-        }
-        if (opened_from_phone && !ctx.should_stop()) {
+            (void)detail::close_subapp_and_phone_to_world(
+                ctx,
+                is_in_settings,
+                /*close_phone_if_open=*/opened_from_phone,
+                /*close_x_threshold=*/0.74);
+        } else if (opened_from_phone && !ctx.should_stop()) {
             (void)detail::close_phone_menu(ctx);
         }
     }
@@ -1340,6 +1487,9 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
     if (stopped_by_user || ctx.should_stop()) {
         res.ok = false;
         head = "批量兑换已停止";
+    } else if (capture_failed_in_loop) {
+        res.ok = false;
+        head = "批量兑换因截屏失败中断";
     }
     res.message = head + "：总计 " + std::to_string(total_codes) +
                   "，已尝试 " + std::to_string(res.total_attempted) +
@@ -1372,22 +1522,10 @@ NpcChatConfig NpcChatConfig::from_json(std::string_view json_text) {
     if (const auto* v = obj.find("target_name"); v && v->is_string()) {
         explicit_target = trim_ascii_ws(v->as_string());
     }
-    if (explicit_target.empty()) {
-        if (const auto* v2 = obj.find("custom_name"); v2 && v2->is_string()) {
-            explicit_target = trim_ascii_ws(v2->as_string());
-        }
-    }
-    if (explicit_target.empty()) {
-        if (const auto* v3 = obj.find("npc_name"); v3 && v3->is_string()) {
-            explicit_target = trim_ascii_ws(v3->as_string());
-        }
-    }
     cfg.target_name = !explicit_target.empty() ? explicit_target : cfg.target_preset;
 
     int parsed_rounds = cfg.rounds;
     if (parse_int_from_json_value(obj.find("rounds"), parsed_rounds)) {
-        cfg.rounds = (parsed_rounds <= 0) ? 0 : std::min(parsed_rounds, 150);
-    } else if (parse_int_from_json_value(obj.find("max_rounds"), parsed_rounds)) {
         cfg.rounds = (parsed_rounds <= 0) ? 0 : std::min(parsed_rounds, 150);
     }
     if (const auto* v = obj.find("prefer_gold_choice"); v && v->is_bool()) {
