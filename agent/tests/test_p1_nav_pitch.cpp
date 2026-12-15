@@ -2077,6 +2077,222 @@ PETIT_TEST(PostHomeMovementStepsParseExecuteSprintClampAndStop) {
     }
 }
 
+PETIT_TEST(BroadcastQuekeNameplateAndCreamChoiceCrop) {
+    struct FakeClock final : public petit::IClock {
+        double t = 0.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override {
+            if (s > 0.0) t += s;
+        }
+    };
+    struct ClickRecTouch final : public petit::ITouchBackend {
+        std::vector<petit::Point> clicks;
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int x, int y, int, int) override {
+            clicks.push_back({x, y});
+            return true;
+        }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+    struct AlwaysIdleHud final : public petit::IHudProbe {
+        bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+        bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+    };
+
+    auto make_world = []() {
+        petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+        img.fill_bgr(72, 138, 86);
+        img.fill_rect_bgr({260, 120, 760, 240}, 178, 198, 212);
+        return img;
+    };
+    auto rect_contains_box = [](const petit::Rect& outer, const petit::Rect& inner) {
+        return inner.x >= outer.x && inner.y >= outer.y &&
+               inner.right() <= outer.right() && inner.bottom() <= outer.bottom();
+    };
+
+    petit::CoordMapper mapper(1280, 720);
+    const petit::Point advance_pt = mapper.point("dialogue_continue");
+
+    // 1. 底部暗色播报框 + 空闲 HUD 可见时，仅依赖 has_broadcast_ocr_keyword 放行：
+    //    实机 y=455 处的名牌「鹊可」及新增播报关键词必须被上扩至 y=445 的 bcast_roi 立即命中并点击推进点！
+    for (const char* kw : {"鹊可", "实习主播", "超短波趣闻", "奇迹花车", "今日趣闻", "播报完毕"}) {
+        FakeClock clk;
+        ClickRecTouch tb;
+        AlwaysIdleHud hud;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clk);
+
+        struct BcastFrames final : public petit::IFrameSource {
+            const ClickRecTouch* tb = nullptr;
+            decltype(make_world)* world_fn = nullptr;
+            petit::Result<petit::Image> capture() override {
+                petit::Image img = (*world_fn)();
+                if (tb->clicks.empty()) {
+                    img.fill_rect_bgr({220, 535, 840, 130}, 30, 34, 40);
+                    img.fill_rect_bgr({280, 565, 340, 18}, 236, 238, 242);
+                }
+                return petit::Result<petit::Image>::success(std::move(img));
+            }
+        } frames;
+        frames.tb = &tb;
+        frames.world_fn = &make_world;
+
+        // 模拟实机 y=455..490 处名牌/播报词：严格校验传入的 roi 覆盖该框（旧 y=520 ROI 绝无法覆盖）。
+        const petit::Rect nameplate_box{335, 455, 110, 35};
+        bool saw_upper_bcast_roi = false;
+        struct BcastOcr final : public petit::IOcrProvider {
+            const ClickRecTouch* tb = nullptr;
+            const char* keyword = nullptr;
+            petit::Rect box{};
+            bool* saw_upper = nullptr;
+            decltype(rect_contains_box)* contains_fn = nullptr;
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                if (tb->clicks.empty() && (*contains_fn)(roi, box) && roi.y <= 450 && roi.bottom() >= 660) {
+                    *saw_upper = true;
+                    return {{keyword, box, 0.98}};
+                }
+                return {};
+            }
+        } ocr;
+        ocr.tb = &tb;
+        ocr.keyword = kw;
+        ocr.box = nameplate_box;
+        ocr.saw_upper = &saw_upper_bcast_roi;
+        ocr.contains_fn = &rect_contains_box;
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 6.0, /*relock_pitch_after=*/false);
+        EXPECT_TRUE(saw_upper_bcast_roi);
+        EXPECT_TRUE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_EQ(tb.clicks.size(), std::size_t{1});
+        EXPECT_EQ(tb.clicks[0], advance_pt);
+    }
+
+    // 2. 奶油气泡可见时（如鹊可实机气泡 (281,468)-(1000,701)）：
+    //    (a) 无框 dialogue_choice 扫描区下界必须裁剪至 y<=460，绝不把气泡内 y=524/546 的正文误判为选项点击！
+    {
+        FakeClock clk;
+        ClickRecTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clk);
+
+        struct CreamFrames final : public petit::IFrameSource {
+            const ClickRecTouch* tb = nullptr;
+            decltype(make_world)* world_fn = nullptr;
+            petit::Result<petit::Image> capture() override {
+                petit::Image img = (*world_fn)();
+                if (tb->clicks.empty()) {
+                    // 复刻实机鹊可奶油气泡范围 (281,468)-(1000,701) 与深色正文行
+                    img.fill_rect_bgr({281, 468, 719, 233}, 212, 234, 236);
+                    img.fill_rect_bgr({650, 515, 253, 18}, 60, 75, 95);
+                    img.fill_rect_bgr({650, 538, 112, 18}, 60, 75, 95);
+                }
+                return petit::Result<petit::Image>::success(std::move(img));
+            }
+        } frames;
+        frames.tb = &tb;
+        frames.world_fn = &make_world;
+
+        std::vector<petit::Rect> choice_rois_seen;
+        struct CreamBodyOcr final : public petit::IOcrProvider {
+            const ClickRecTouch* tb = nullptr;
+            std::vector<petit::Rect>* seen = nullptr;
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                if (!tb->clicks.empty()) return {};
+                // 记录所有落在右侧选项区的扫描 ROI（x==650），并模拟气泡正文仅在 y=510..560 可见。
+                if (roi.x == 650 && roi.y == 80) {
+                    seen->push_back(roi);
+                    std::vector<petit::OcrHit> hits;
+                    if (roi.bottom() > 510) {
+                        hits.push_back({"本日晴天无云，大家上午", {650, 510, 253, 29}, 0.99});
+                        hits.push_back({"更多碎钱、", {650, 533, 112, 27}, 0.99});
+                    }
+                    return hits;
+                }
+                return {};
+            }
+        } ocr;
+        ocr.tb = &tb;
+        ocr.seen = &choice_rois_seen;
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 6.0, /*relock_pitch_after=*/false);
+        EXPECT_TRUE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_FALSE(choice_rois_seen.empty());
+        for (const auto& cr : choice_rois_seen) {
+            EXPECT_TRUE(cr.bottom() <= 460);
+        }
+        EXPECT_EQ(tb.clicks.size(), std::size_t{1});
+        // 必须点击安全底部推进点 (640, 620)，绝不是气泡正文 (776, 524) 或 (706, 546)！
+        EXPECT_EQ(tb.clicks[0], advance_pt);
+    }
+
+    //    (b) 奶油气泡上方（y=290..326，处于 y<=460 裁剪区内）的真实无框对话选项仍须正常命中点击！
+    {
+        FakeClock clk;
+        ClickRecTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clk);
+
+        struct CreamWithChoiceFrames final : public petit::IFrameSource {
+            const ClickRecTouch* tb = nullptr;
+            decltype(make_world)* world_fn = nullptr;
+            petit::Result<petit::Image> capture() override {
+                petit::Image img = (*world_fn)();
+                if (tb->clicks.empty()) {
+                    img.fill_rect_bgr({281, 468, 719, 233}, 212, 234, 236);
+                    img.fill_rect_bgr({420, 560, 180, 16}, 60, 75, 95);
+                }
+                return petit::Result<petit::Image>::success(std::move(img));
+            }
+        } frames;
+        frames.tb = &tb;
+        frames.world_fn = &make_world;
+
+        struct UpperChoiceOcr final : public petit::IOcrProvider {
+            const ClickRecTouch* tb = nullptr;
+            std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                if (!tb->clicks.empty()) return {};
+                if (roi.x == 650 && roi.y == 80 && roi.bottom() <= 460 && roi.bottom() >= 326) {
+                    return {{"取消", {780, 290, 120, 36}, 0.99}};
+                }
+                return {};
+            }
+        } ocr;
+        ocr.tb = &tb;
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        const auto r = petit::recover_from_accidental_dialogue(ctx, &stick, 6.0, /*relock_pitch_after=*/false);
+        EXPECT_TRUE(r.was_blocked);
+        EXPECT_TRUE(r.recovered);
+        EXPECT_EQ(tb.clicks.size(), std::size_t{1});
+        EXPECT_EQ(tb.clicks[0], (petit::Point{840, 308}));
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

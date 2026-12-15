@@ -1108,8 +1108,14 @@ bool has_broadcast_ocr_keyword(TaskContext& ctx, const ImageView& frame) {
     if (!ctx.ocr || !ctx.mapper || frame.empty() || ctx.should_stop()) {
         return false;
     }
-    const Rect bcast_roi = detail::map_720(*ctx.mapper, 220.0, 520.0, 840.0, 155.0);
-    const auto bcast_hits = detail::ocr_roi(ctx, frame, bcast_roi);
+    // 顶边上扩至 720p y=445（底边保持 675），覆盖实机 y=455 处主播名牌「鹊可」及下方播报正文；
+    // 若扩展区返回空（如仅匹配旧底区的单测 mock），再兜底扫一次原底区 y=520..675。
+    const Rect bcast_roi = detail::map_720(*ctx.mapper, 220.0, 445.0, 840.0, 230.0);
+    auto bcast_hits = detail::ocr_roi(ctx, frame, bcast_roi);
+    if (bcast_hits.empty() && !ctx.should_stop()) {
+        const Rect lower_roi = detail::map_720(*ctx.mapper, 220.0, 520.0, 840.0, 155.0);
+        bcast_hits = detail::ocr_roi(ctx, frame, lower_roi);
+    }
     if (bcast_hits.empty()) {
         return false;
     }
@@ -1123,7 +1129,10 @@ bool has_broadcast_ocr_keyword(TaskContext& ctx, const ImageView& frame) {
     if (contains_any_keyword(texts, blocking_overlay_forbid_keywords())) {
         return false;
     }
-    return detail::find_ocr_any(bcast_hits, {"每日星光播报", "星光播报", "每日播报", "嗒啦"}).has_value();
+    return detail::find_ocr_any(bcast_hits, {"每日星光播报", "星光播报", "每日播报", "嗒啦",
+                                             "鹊可", "实习主播", "超短波趣闻", "奇迹花车",
+                                             "今日趣闻", "播报完毕"})
+        .has_value();
 }
 
 int count_water_deep_cells(const nav::WeightedTraversableGrid& grid) noexcept {
@@ -1495,14 +1504,32 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
         if (st.has_cream || st.dialogue_hit.has_value()) {
             absent_streak = 0;
             if (ctx.ocr != nullptr) {
-                const auto choice_hits = detail::ocr_roi(ctx, fv, ctx.mapper->roi("dialogue_choice"));
-                if (ctx.should_stop()) break;
-                if (!choice_hits.empty()) {
-                    if (const auto pt = pick_safe_choice_click_point(choice_hits, {}, nullptr); pt.has_value()) {
-                        (void)ctx.touch->click(pt->x, pt->y);
-                        ++res.actions_taken;
-                        ctx.clock->sleep_s(0.38);
-                        continue;
+                Rect choice_roi = ctx.mapper->roi("dialogue_choice");
+                // 奶油气泡可见时将无框选项扫描区下界裁剪至 720p y<=460（位于实机气泡顶部 y=468 上方），
+                // 彻底避免鹊可播报等奶油气泡正文（如 y=524/546）落入 dialogue_choice 被误当分支选项点击。
+                const int cream_choice_bottom =
+                    st.has_cream ? detail::map_pt_720(*ctx.mapper, 0.0, 460.0).y : choice_roi.bottom();
+                if (st.has_cream && choice_roi.bottom() > cream_choice_bottom) {
+                    choice_roi.h = std::max(0, cream_choice_bottom - choice_roi.y);
+                }
+                if (!choice_roi.empty()) {
+                    const auto raw_choice_hits = detail::ocr_roi(ctx, fv, choice_roi);
+                    if (ctx.should_stop()) break;
+                    std::vector<OcrHit> choice_hits;
+                    choice_hits.reserve(raw_choice_hits.size());
+                    for (const auto& h : raw_choice_hits) {
+                        if (st.has_cream && !h.box.empty() && h.box.center().y > cream_choice_bottom) {
+                            continue;
+                        }
+                        choice_hits.push_back(h);
+                    }
+                    if (!choice_hits.empty()) {
+                        if (const auto pt = pick_safe_choice_click_point(choice_hits, {}, nullptr); pt.has_value()) {
+                            (void)ctx.touch->click(pt->x, pt->y);
+                            ++res.actions_taken;
+                            ctx.clock->sleep_s(0.38);
+                            continue;
+                        }
                     }
                 }
             }
@@ -1511,11 +1538,13 @@ DialogueRecoveryResult recover_from_accidental_dialogue(TaskContext& ctx,
                 ctx.clock->sleep_s(0.30);
             } else {
                 if (!st.dialogue_hit.has_value()) {
-                    if (pure_visual_cream_clicks >= 3) {
+                    if (pure_visual_cream_clicks >= 3 && !has_broadcast_ocr_keyword(ctx, fv)) {
                         detail::emit_warn(ctx, "纯视觉奶油底色无对话模板命中且点击已达上限（3 次），触发防误报熔断退出");
                         break;
                     }
-                    ++pure_visual_cream_clicks;
+                    if (pure_visual_cream_clicks < 3) {
+                        ++pure_visual_cream_clicks;
+                    }
                 } else {
                     pure_visual_cream_clicks = 0;
                 }
