@@ -9,9 +9,11 @@
 
 #include "petit/fish_tracker.hpp"
 #include "petit/fishing_funnel.hpp"
+#include "petit/fixed_fishing_helper.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/task_recovery.hpp"
+#include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
 
 namespace petit {
@@ -1691,7 +1693,10 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         target_note += ")";
     }
     detail::emit_info(ctx, "开始定点钓鱼：" + target_note + "，自动瞄准=" +
-                               std::string(cfg.auto_aim ? "开" : "关") + "，ONNX=" +
+                               std::string(cfg.auto_aim ? "开" : "关") + "，仅见鱼影=" +
+                               std::string((cfg.auto_aim && cfg.require_fish_shadow) ? "开" : "关") + "，钓后回正=" +
+                               std::string(cfg.recenter_water_after_catch ? "开" : "关") + "，策略=" +
+                               std::string(cast_strategy_to_string(cfg.cast_strategy)) + "，ONNX=" +
                                std::string((cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
                                                ? "就绪"
                                                : "纯视觉") +
@@ -1699,6 +1704,51 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                (cfg.auto_claim_footprints
                                     ? (" + 自动领足迹(" + fp_state.scheduler.describe_policy_cn() + ")")
                                     : ""));
+
+    // 定点钓鱼专用的纯镜头句柄：仅允许调用 drag_camera(..., resume_move=false) 与 release_camera，
+    // 全程严禁触发任何左摇杆位移（push / step_move / approach / ensure_body_facing_fish_before_cast）。
+    VirtualJoystick stick(*ctx.touch, *ctx.mapper, *ctx.clock);
+    if (ctx.is_stopping) {
+        stick.set_external_stop_probe(ctx.is_stopping);
+    }
+    struct FixedStickReleaseGuard {
+        VirtualJoystick& s;
+        ~FixedStickReleaseGuard() { s.release_camera(TouchReleaseReason::Interact); }
+    } stick_guard{stick};
+
+    const CastStrategyProfile cast_prof = resolve_cast_strategy_profile(cfg.cast_strategy);
+    FixedWaterAnchor water_anchor{};
+    FishShadowTracker fixed_fish_tracker;
+    std::vector<FixedAvoidSpot> avoid_spots;
+    FixedWaitFishState wait_state{};
+    wait_state.last_call_check_t = last_call_check_t;
+
+    if (cfg.auto_aim && cfg.require_fish_shadow && cfg.use_onnx &&
+        (ctx.coastal_ai == nullptr || !ctx.coastal_ai->fish.ready())) {
+        wait_state.warned_missing_model = true;
+        emit_fixed_missing_fish_model_warning(ctx);
+    }
+
+    auto maybe_recenter_water = [&](double aim_cam_dx_720) {
+        if (!cfg.recenter_water_after_catch || ctx.should_stop()) {
+            return;
+        }
+        const FixedRecenterResult rc = recenter_camera_on_water(
+            ctx, stick, water_anchor, aim_cam_dx_720, cfg.use_onnx, cfg.recenter_tol_norm);
+        if (rc.attempted) {
+            fixed_fish_tracker.reset();
+            if (rc.aligned) {
+                detail::emit_info(ctx, "钓后视角已对准水面（步数=" + std::to_string(rc.steps_taken) +
+                                           "，水面=" +
+                                           std::to_string(static_cast<int>(std::lround(rc.final_water_ratio * 100.0))) +
+                                           "%）");
+            }
+        }
+    };
+
+    auto prune_avoid_spots = [&](double now_s) {
+        std::erase_if(avoid_spots, [&](const FixedAvoidSpot& sp) { return sp.expire_at_s <= now_s; });
+    };
 
     detail::FishSessionMetricGuard session_guard(
         ctx, "fixed_fishing", "spot", start_t, [&]() {
@@ -1851,9 +1901,40 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         return true;
     };
 
-    FishShadowTracker fixed_fish_tracker;
-    bool fixed_startup_fp_checked = false;
-    double last_fp_poll_t = -1e9;
+    FixedWaitCallbacks wait_cbs{};
+    wait_cbs.check_network = [&](const ImageView& fv,
+                                 bool require_visual_hint,
+                                 FishingStopReason& out_reason,
+                                 std::string& out_code,
+                                 std::string& out_msg) -> int {
+        const int rc = check_fixed_network(fv, require_visual_hint);
+        if (rc < 0) {
+            out_reason = res.reason;
+            out_code = res.error_code;
+            out_msg = res.message;
+        }
+        return rc;
+    };
+    wait_cbs.try_eat = [&](bool force, const ImageView& ref_fv) -> std::optional<FishingStopReason> {
+        return try_fallback_eat(force, ref_fv);
+    };
+    wait_cbs.claim_footprints = [&](const ImageView& fv, bool is_startup) -> FixedWaitFootprintsStatus {
+        const FootprintsBoundaryKind boundary =
+            is_startup ? FootprintsBoundaryKind::Startup : FootprintsBoundaryKind::PatrolGap;
+        const auto fp_r = detail::maybe_claim_hud_footprints_scheduled(ctx, fv, fp_state, boundary);
+        res.footprints_claimed = fp_state.total_claimed;
+        if (!fp_r.triggered) {
+            return FixedWaitFootprintsStatus::NotTriggered;
+        }
+        return fp_r.returned_to_hud ? FixedWaitFootprintsStatus::ClaimedReturnedHud
+                                    : FixedWaitFootprintsStatus::FailedReturnHud;
+    };
+    wait_cbs.prepare_before_first_cast = [&](const ImageView& fv) -> bool {
+        if (res.casts_attempted != 0) return false;
+        ensure_rod_equipped(ctx, fv);
+        return !ctx.should_stop() && detail::maybe_untrack_left_memo(ctx, fv);
+    };
+
     for (int step = 0; step < max_loop_steps && (use_custom_stop || res.casts_attempted < max_casts); ++step) {
         if (ctx.should_stop()) {
             res.reason = FishingStopReason::Stopped;
@@ -1865,289 +1946,335 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             break;
         }
 
-        const double cap_t0 = ctx.clock->now_s();
-        auto cap = ctx.frames->capture();
-        if (!cap.ok()) {
-            res.reason = FishingStopReason::CaptureFailed;
-            res.message = cap.error;
-            break;
-        }
-        const double fv_cap_t = ctx.clock->now_s();
-        funnel.record_stage_s(FunnelStage::Capture, std::max(0.0, fv_cap_t - cap_t0));
-        const ImageView fv = cap.value.view();
+        const bool strict_shadow_mode = cfg.auto_aim && cfg.require_fish_shadow;
+        double session_aim_cam_dx = 0.0;
+        std::optional<Point> bobber_hint;
+        bool target_is_gold_shadow = false;
+        bool cast_confirmed = false;
+        std::optional<FishShadow> last_aimed_fish;
+        FixedWaterScene active_scene{};
 
-        // Pre-cast 0：节流挂断右上角「友邻来电」浮窗，并做低开销断线弹窗视觉预检。
-        if (detail::dismiss_incoming_call_if_present(ctx, fv, last_call_check_t, 1.5)) {
-            continue;
-        }
-        if (const int net_rc = check_fixed_network(fv, /*require_visual_hint=*/true); net_rc < 0) {
-            break;
-        } else if (net_rc > 0) {
-            continue;
-        }
+        if (strict_shadow_mode) {
+            // Stage 0：独立等鱼状态机（0.25s 周期，连续 2 帧 / 120ms 复检，不消耗 max_loop_steps，0 左摇杆）。
+            prune_avoid_spots(ctx.clock->now_s());
+            wait_state.last_call_check_t = last_call_check_t;
+            const FixedWaitFishResult wr = wait_for_fish_shadow(
+                ctx, cfg, stick, water_anchor, fixed_fish_tracker, avoid_spots,
+                use_custom_stop, custom_deadline, wait_state, wait_cbs);
+            last_call_check_t = wait_state.last_call_check_t;
 
-        // Pre-cast 1：背包满 / 工具损坏直接停机。
-        const auto center_texts = ocr_texts(ctx, fv, ctx.mapper->roi("center_toast"));
-        if (is_bag_full_texts(center_texts)) {
-            res.reason = FishingStopReason::BagFullOrToolBroken;
-            res.message = "检测到背包已满或鱼竿耐久/鱼饵不足";
-            break;
-        }
+            if (wr.status == FixedWaitStatus::Stopped) {
+                res.reason = FishingStopReason::Stopped;
+                if (!wr.message.empty()) {
+                    res.message = wr.message;
+                    detail::emit_warn(ctx, res.message);
+                }
+                break;
+            }
+            if (wr.status == FixedWaitStatus::CustomDurationReached) {
+                res.reason = FishingStopReason::CustomDurationReached;
+                res.message = "已达到 " + std::to_string(static_cast<int>(std::lround(eff_max_minutes))) + " 分钟";
+                detail::emit_info(ctx, "已满足自定义停止条件（" + res.message + "），定点自动钓鱼安全收尾");
+                break;
+            }
+            if (wr.status == FixedWaitStatus::BagFullOrToolBroken) {
+                res.reason = FishingStopReason::BagFullOrToolBroken;
+                res.message = wr.message;
+                break;
+            }
+            if (wr.status == FixedWaitStatus::OutOfStaminaNoFood) {
+                res.reason = FishingStopReason::OutOfStaminaNoFood;
+                break;
+            }
+            if (wr.status == FixedWaitStatus::EatCircuitBroken) {
+                res.reason = FishingStopReason::EatCircuitBroken;
+                break;
+            }
+            if (wr.status == FixedWaitStatus::NetworkFatal) {
+                res.reason = FishingStopReason::NetworkFatal;
+                res.error_code = wr.error_code;
+                res.message = wr.message;
+                break;
+            }
+            if (wr.status == FixedWaitStatus::CaptureFailed) {
+                res.reason = FishingStopReason::CaptureFailed;
+                res.message = wr.message;
+                break;
+            }
+            if (wr.status == FixedWaitStatus::AlreadyCast) {
+                cast_confirmed = true;
+            } else {
+                // Stage 1（严格鱼影门禁 + 复用海钓策略，绝不无鱼盲抛，0 左摇杆位移）。
+                active_scene = wr.scene;
+                FishShadow target_fish = wr.target_track.latest;
+                std::optional<std::pair<double, double>> init_vel =
+                    cast_prof.predictive_lead ? wr.init_vel : std::nullopt;
+                const int next_cast = res.casts_attempted + 1;
+                {
+                    JsonValue shot_meta = JsonValue::object();
+                    shot_meta.set("count", std::max(1, wr.visible_shadow_count));
+                    shot_meta.set("quality", std::string(fish_quality_to_string(target_fish.quality)));
+                    shot_meta.set("target", std::string(cfg.target_quality));
+                    shot_meta.set("water_kind", std::string(fixed_water_kind_to_string(active_scene.kind)));
+                    shot_meta.set("water_ratio", active_scene.water_ratio);
+                    detail::emit_shot(ctx, "fish", "shadow_seen", "shadow_seen", &shot_meta);
+                }
 
-        // Pre-cast 2：全局自愈清理残留对话 / 过饱弹窗 / 呼叫救援 / 来电 / 每日星光播报框。
-        {
-            const auto rec = recover_from_accidental_dialogue(ctx, nullptr, 12.0, /*relock_pitch_after=*/false, &fv);
-            if (rec.was_blocked) {
+                bool aimed_released = false;
+                bool fatal_abort = false;
+                bool clamped_retried = false;
+                bool stamina_retried = false;
+                const bool strict_hit_flag = has_effective_bobber_detector(ctx);
+                const bool guard_bazaar_comp = (active_scene.kind == FixedWaterKind::BazaarCanal);
+
+                while (!ctx.should_stop()) {
+                    const auto live_fish_fn =
+                        make_fixed_spot_live_fish_fn(ctx, active_scene, cfg.use_onnx, cfg.target_quality);
+                    const LocalFishDetectFn local_fish_fn =
+                        make_fixed_spot_local_fish_fn(ctx, active_scene, cfg.use_onnx, cfg.target_quality);
+                    detail::emit_info(ctx, "第 " + std::to_string(next_cast) +
+                                               (use_custom_stop ? std::string() : ("/" + std::to_string(max_casts))) +
+                                               " 竿：已双帧确认鱼影（水域=" +
+                                               std::string(fixed_water_kind_to_string(active_scene.kind)) +
+                                               "，策略=" + std::string(cast_strategy_to_string(cfg.cast_strategy)) +
+                                               "），瞄准 (" + std::to_string(target_fish.cx) + "," +
+                                               std::to_string(target_fish.cy) + ")……");
+
+                    const AimCastOutcome ar = aim_and_cast_reticle_guarded(
+                        ctx, {target_fish.cx, target_fish.cy},
+                        cfg.cast_hold_s, /*timeout_s=*/4.5,
+                        /*strict_hit=*/strict_hit_flag, /*cancel_down=*/true,
+                        OceanSide::None, /*guard_competitor=*/guard_bazaar_comp,
+                        guard_bazaar_comp ? active_scene.water_mask_small.view() : ImageView{},
+                        live_fish_fn, init_vel, cfg.cast_strategy, local_fish_fn,
+                        {}, cfg.use_onnx);
+
+                    if (ctx.should_stop() || ar.status == AimCastStatus::Stopped) {
+                        res.reason = FishingStopReason::Stopped;
+                        fatal_abort = true;
+                        break;
+                    }
+                    if (ar.status == AimCastStatus::CaptureFailed) {
+                        res.reason = FishingStopReason::CaptureFailed;
+                        res.message = "瞄准期间截屏失败，中止本轮抛竿";
+                        fatal_abort = true;
+                        break;
+                    }
+                    if (ar.status == AimCastStatus::CastRejected || ar.cast_rejected) {
+                        if (ar.invalid_knob_early_abort && !clamped_retried) {
+                            clamped_retried = true;
+                            avoid_spots.push_back({{target_fish.cx, target_fish.cy}, ctx.clock->now_s() + 3.0});
+                            funnel.record_aim_cancel();
+                            detail::emit_warn(ctx, "抛竿摇杆红球早停，暂避当前鱼影 3s 并继续等鱼（绝不移动站位）");
+                            break;
+                        }
+                        funnel.record_verify_reject();
+                        res.reason = FishingStopReason::RejectCastSpot;
+                        res.message = "当前位置无法钓鱼，已停机";
+                        detail::emit_warn(ctx, res.message);
+                        fatal_abort = true;
+                        break;
+                    }
+                    if (ar.status == AimCastStatus::StaminaExhausted || ar.stamina_exhausted) {
+                        if (const auto stop_r = try_fallback_eat(/*force=*/true, ar.last_frame.view());
+                            stop_r.has_value()) {
+                            res.reason = *stop_r;
+                            fatal_abort = true;
+                            break;
+                        }
+                        if (!stamina_retried && !ctx.should_stop()) {
+                            stamina_retried = true;
+                            if (const auto re = reacquire_nearby_fish(
+                                    ctx, target_fish, live_fish_fn, nullptr, kReacquireFishRadiusPx720, 3, 0.15);
+                                re.has_value()) {
+                                target_fish = re->fish;
+                                init_vel.reset();
+                                detail::emit_info(ctx, "补食后原地重锁邻近鱼影 (" + std::to_string(target_fish.cx) +
+                                                           "," + std::to_string(target_fish.cy) + ")，继续瞄准抛竿……");
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+                    if (ar.status == AimCastStatus::Clamped) {
+                        if (!clamped_retried && !ctx.should_stop()) {
+                            clamped_retried = true;
+                            if (ar.final_fish.x > 0 || ar.final_fish.y > 0) {
+                                target_fish.cx = ar.final_fish.x;
+                                target_fish.cy = ar.final_fish.y;
+                            }
+                            const double max_yaw = std::min(cast_prof.clamp_retry_cam_max_total_dx, 260.0);
+                            const int yaw_iters = std::min(cast_prof.clamp_retry_cam_max_iters, 2);
+                            center_camera_yaw_only(ctx, stick, target_fish, live_fish_fn, session_aim_cam_dx,
+                                                   max_yaw, yaw_iters, cfg.cast_strategy);
+                            if (auto rc_cap = ctx.frames->capture(); rc_cap.ok() && !rc_cap.value.empty()) {
+                                const FixedWaterScene refreshed = detect_fixed_spot_scene_only(
+                                    ctx, rc_cap.value.view(), cfg.use_onnx, water_anchor.anchor_kind);
+                                if (refreshed.kind != FixedWaterKind::Unknown) {
+                                    active_scene = refreshed;
+                                }
+                            }
+                            init_vel.reset();
+                            continue;
+                        }
+                        avoid_spots.push_back({{target_fish.cx, target_fish.cy}, ctx.clock->now_s() + 3.0});
+                        funnel.record_aim_cancel();
+                        detail::emit_info(ctx, "鱼影超距触限，暂避该坐标 3s 并继续等待更近鱼影（绝不盲抛）");
+                        break;
+                    }
+                    if (ar.cast_released) {
+                        aimed_released = true;
+                        last_aimed_fish = target_fish;
+                        target_is_gold_shadow = target_fish.is_gold;
+                        if (ar.final_bobber.x > 0 || ar.final_bobber.y > 0) {
+                            bobber_hint = ar.final_bobber;
+                        }
+                        detail::emit_info(ctx, "第 " + std::to_string(next_cast) + " 竿：浮标锁鱼抛竿");
+                        break;
+                    }
+
+                    // strict_hit 超时取消或竞钓中止：绝不滑落直抛，安全返回等鱼。
+                    funnel.record_aim_cancel();
+                    detail::emit_info(ctx, "第 " + std::to_string(next_cast) +
+                                               " 竿未锁中目标鱼影，已安全取消抛竿（绝不无鱼盲抛）");
+                    break;
+                }
+
+                if (fatal_abort) {
+                    break;
+                }
+                if (!aimed_released) {
+                    if (std::abs(session_aim_cam_dx) >= 12.0) {
+                        maybe_recenter_water(session_aim_cam_dx);
+                    }
+                    fixed_fish_tracker.reset();
+                    continue;
+                }
+            }
+        } else {
+            // 经典兼容模式（auto_aim=false 直抛，或 auto_aim=true && require_fish_shadow=false 兼容无鱼直抛）。
+            const double cap_t0 = ctx.clock->now_s();
+            auto cap = ctx.frames->capture();
+            if (!cap.ok()) {
+                res.reason = FishingStopReason::CaptureFailed;
+                res.message = cap.error;
+                break;
+            }
+            const double fv_cap_t = ctx.clock->now_s();
+            funnel.record_stage_s(FunnelStage::Capture, std::max(0.0, fv_cap_t - cap_t0));
+            const ImageView fv = cap.value.view();
+
+            if (detail::dismiss_incoming_call_if_present(ctx, fv, last_call_check_t, 1.5)) {
                 continue;
             }
-        }
-
-        // Pre-cast 3：非空闲 HUD 时先核查断线弹窗，再尝试关闭安全奖励/月卡遮挡弹窗。
-        bool idle_now = is_idle_hud(ctx, fv);
-        if (!idle_now) {
-            if (const int net_rc = check_fixed_network(fv, /*require_visual_hint=*/false); net_rc < 0) {
+            if (const int net_rc = check_fixed_network(fv, /*require_visual_hint=*/true); net_rc < 0) {
                 break;
             } else if (net_rc > 0) {
                 continue;
             }
-            if (detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
-                continue;
-            }
-        }
 
-        // Pre-cast 4：首次抛竿前确认手持鱼竿、清理左侧备忘录追踪。
-        if (res.casts_attempted == 0) {
-            ensure_rod_equipped(ctx, fv);
-            if (!ctx.should_stop() && detail::maybe_untrack_left_memo(ctx, fv)) {
-                continue;
+            const auto center_texts = ocr_texts(ctx, fv, ctx.mapper->roi("center_toast"));
+            if (is_bag_full_texts(center_texts)) {
+                res.reason = FishingStopReason::BagFullOrToolBroken;
+                res.message = "检测到背包已满或鱼竿耐久/鱼饵不足";
+                break;
             }
-        }
 
-        // Pre-cast 4b：抛竿前空闲安全边界（首轮 Startup，后续空竿/等待空窗 PatrolGap，3s 节流），绝不打断咬钩/收线。
-        if (cfg.auto_claim_footprints && idle_now && !ctx.should_stop() &&
-            (!fixed_startup_fp_checked || (fv_cap_t - last_fp_poll_t) >= 3.0)) {
-            const FootprintsBoundaryKind boundary =
-                fixed_startup_fp_checked ? FootprintsBoundaryKind::PatrolGap : FootprintsBoundaryKind::Startup;
-            fixed_startup_fp_checked = true;
-            last_fp_poll_t = fv_cap_t;
-            const auto fp_r = detail::maybe_claim_hud_footprints_scheduled(ctx, fv, fp_state, boundary);
-            res.footprints_claimed = fp_state.total_claimed;
-            if (fp_r.triggered) {
-                if (!fp_r.returned_to_hud) {
-                    res.reason = FishingStopReason::Stopped;
-                    res.message = "足迹领奖后未能确认返回主世界 HUD，安全停止定点钓鱼";
-                    detail::emit_warn(ctx, res.message);
+            {
+                const auto rec = recover_from_accidental_dialogue(ctx, nullptr, 12.0, /*relock_pitch_after=*/false, &fv);
+                if (rec.was_blocked) {
+                    continue;
+                }
+            }
+
+            const bool idle_now = is_idle_hud(ctx, fv);
+            if (!idle_now) {
+                if (const int net_rc = check_fixed_network(fv, /*require_visual_hint=*/false); net_rc < 0) {
                     break;
+                } else if (net_rc > 0) {
+                    continue;
                 }
-                continue;
+                if (detail::dismiss_blocking_overlay_if_safe(ctx, fv)) {
+                    continue;
+                }
             }
-        }
 
-        // Pre-cast 5：零饥饿/低体力检查与自动补食。
-        bool zero_stamina = false;
-        if (ctx.food != nullptr) {
-            const FoodStatus fst = ctx.food->inspect(fv, *ctx.mapper);
-            zero_stamina = fst.hunger_zero || fst.low_stamina_toast;
-            if (zero_stamina) {
-                if (const auto stop_r = try_fallback_eat(/*force=*/false); stop_r.has_value()) {
-                    res.reason = *stop_r;
-                    break;
+            if (res.casts_attempted == 0) {
+                ensure_rod_equipped(ctx, fv);
+                if (!ctx.should_stop() && detail::maybe_untrack_left_memo(ctx, fv)) {
+                    continue;
                 }
-                continue;
             }
-        }
 
-        // Stage 1：抛竿（若已在抛竿等待态且非零体力则直接续接 Stage 2）。
-        std::optional<Point> bobber_hint;
-        bool target_is_gold_shadow = false;
-        bool cast_confirmed = (!idle_now && !zero_stamina && ctx.hud_probe != nullptr);
-        if (!cast_confirmed) {
-            bool aimed_released = false;
-            const int next_cast = res.casts_attempted + 1;
-            if (cfg.auto_aim && ctx.vision != nullptr) {
-                const CoastalSegmenterAI* seg_ai =
-                    (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->segmenter.ready())
-                        ? &ctx.coastal_ai->segmenter
-                        : nullptr;
-                const BeachSegmenterAI* beach_seg_ai =
-                    (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->beach_seg.ready())
-                        ? &ctx.coastal_ai->beach_seg
-                        : nullptr;
-                const FishDetectorOnnx* fish_ai =
-                    (cfg.use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->fish.ready())
-                        ? &ctx.coastal_ai->fish
-                        : nullptr;
-                CoastalSceneSegment scene{};
-                std::vector<FishShadow> shadows;
-                if (seg_ai != nullptr && fish_ai != nullptr && ctx.coastal_ai != nullptr) {
-                    // 双模型均就绪时按预算并发/串行执行 coastal_seg + fish_det，汇合后再按快路规则串行补跑 beach_seg。
-                    CoastalParallelOptions par_opts{};
-                    par_opts.use_prev_mask_roi = false;
-                    par_opts.skip_seg_when_cached = false;
-                    const CoastalParallelResult par =
-                        ctx.coastal_ai->segment_and_detect_fish_parallel(fv, nullptr, par_opts);
-                    if (par.seg.has_value() && !par.seg->ocean_mask.empty() && !par.seg->pier_mask.empty()) {
-                        scene = build_coastal_scene_from_onnx_seg(fv, *par.seg, ctx.mapper);
-                        apply_beach_seg_synergy_if_needed(fv, scene, beach_seg_ai, ctx.mapper, /*force_beach_seg=*/false);
-                        if (scene.ocean.ocean_ratio >= 0.04) {
-                            shadows = filter_onnx_fish_boxes(
-                                fv, *ctx.mapper, par.fish_boxes, scene.ocean.mask_small.view(),
-                                scene.pier_mask_small.view(), std::nullopt, cfg.target_quality,
-                                /*min_y_720=*/55.0, /*max_y_720=*/585.0,
-                                /*water_tol_px_720=*/6.0, /*strict_water_inside=*/false,
-                                /*bazaar_layout=*/false, /*player_y_720=*/410.0);
-                        } else {
-                            shadows = detect_fish_shadows(fv, *ctx.mapper, nullptr,
-                                                          ctx.fish_detector, cfg.use_onnx,
-                                                          std::nullopt, cfg.target_quality,
-                                                          fish_ai, {});
-                            if (shadows.empty()) {
-                                shadows = detect_river_fish_shadows(fv, *ctx.mapper, nullptr,
-                                                                    ctx.fish_detector, cfg.use_onnx,
-                                                                    cfg.target_quality, fish_ai);
-                            }
-                        }
-                    } else {
-                        scene = segment_coastal_scene(fv, seg_ai, ctx.mapper, cfg.use_onnx, beach_seg_ai, false);
-                        if (scene.ocean.ocean_ratio >= 0.04) {
-                            shadows = detect_fish_shadows(fv, *ctx.mapper, &scene.ocean,
-                                                          ctx.fish_detector, cfg.use_onnx,
-                                                          std::nullopt, cfg.target_quality,
-                                                          fish_ai, scene.pier_mask_small.view());
-                        } else {
-                            shadows = detect_fish_shadows(fv, *ctx.mapper, nullptr,
-                                                          ctx.fish_detector, cfg.use_onnx,
-                                                          std::nullopt, cfg.target_quality,
-                                                          fish_ai, {});
-                            if (shadows.empty()) {
-                                shadows = detect_river_fish_shadows(fv, *ctx.mapper, nullptr,
-                                                                    ctx.fish_detector, cfg.use_onnx,
-                                                                    cfg.target_quality, fish_ai);
-                            }
-                        }
-                    }
-                } else {
-                    scene = segment_coastal_scene(fv, seg_ai, ctx.mapper, cfg.use_onnx, beach_seg_ai, false);
-                    if (scene.ocean.ocean_ratio >= 0.04) {
-                        shadows = detect_fish_shadows(fv, *ctx.mapper, &scene.ocean,
-                                                      ctx.fish_detector, cfg.use_onnx,
-                                                      std::nullopt, cfg.target_quality,
-                                                      fish_ai, scene.pier_mask_small.view());
-                    } else {
-                        shadows = detect_fish_shadows(fv, *ctx.mapper, nullptr,
-                                                      ctx.fish_detector, cfg.use_onnx,
-                                                      std::nullopt, cfg.target_quality,
-                                                      fish_ai, {});
-                        if (shadows.empty()) {
-                            shadows = detect_river_fish_shadows(fv, *ctx.mapper, nullptr,
-                                                                ctx.fish_detector, cfg.use_onnx,
-                                                                cfg.target_quality, fish_ai);
-                        }
-                    }
-                }
-                const double s = std::max(0.25, ctx.mapper->scale());
-                const ImageView track_water =
-                    (scene.ocean.ocean_ratio >= 0.04) ? scene.ocean.mask_small.view() : ImageView{};
-                (void)fixed_fish_tracker.update(fv_cap_t, shadows, s, track_water, fv.width(), fv.height());
-                const Rect safe_f = ctx.mapper->safe_rect();
-                const Point player_pt{
-                    static_cast<int>(std::lround(safe_f.x + safe_f.w * 0.5)),
-                    static_cast<int>(std::lround(safe_f.y + 410.0 * s)),
-                };
-                if (!shadows.empty() && ctx.vision->bobber.has_templates()) {
-                    FishShadow target_fish = shadows.front();
-                    if (const auto ranked_t0 = fixed_fish_tracker.select_best_track(
-                            player_pt, cfg.target_quality, /*require_confirmed=*/false,
-                            /*include_high_conf_first_frame=*/true, s);
-                        ranked_t0.has_value()) {
-                        target_fish = ranked_t0->latest;
-                    }
-                    {
-                        // 用户要的"鱼影截图"：带数量与质量，供后续重训检测器时对齐当前判据
-                        JsonValue shot_meta = JsonValue::object();
-                        shot_meta.set("count", static_cast<int>(shadows.size()));
-                        shot_meta.set("quality", std::string(fish_quality_to_string(target_fish.quality)));
-                        shot_meta.set("target", std::string(cfg.target_quality));
-                        shot_meta.set("ocean_ratio", scene.ocean.ocean_ratio);
-                        detail::emit_shot(ctx, "fish", "shadow_seen", "shadow_seen", &shot_meta);
-                    }
-                    // 定点钓鱼镜头静止：直接复用首帧 scene.ocean 与 pier_mask_small，瞄准期零次重跑 coastal_seg。
-                    auto fixed_live_fish_fn = [&](const ImageView& rf) -> std::vector<FishShadow> {
-                        if (scene.ocean.ocean_ratio >= 0.04) {
-                            return detect_fish_shadows(rf, *ctx.mapper, &scene.ocean,
-                                                       ctx.fish_detector, cfg.use_onnx,
-                                                       std::nullopt, cfg.target_quality,
-                                                       fish_ai, scene.pier_mask_small.view());
-                        }
-                        auto fs = detect_fish_shadows(rf, *ctx.mapper, nullptr,
-                                                      ctx.fish_detector, cfg.use_onnx,
-                                                      std::nullopt, cfg.target_quality,
-                                                      fish_ai, {});
-                        if (fs.empty()) {
-                            fs = detect_river_fish_shadows(rf, *ctx.mapper, nullptr,
-                                                           ctx.fish_detector, cfg.use_onnx,
-                                                           cfg.target_quality, fish_ai);
-                        }
-                        return fs;
-                    };
-                    const LocalFishDetectFn fixed_local_fish_fn =
-                        (scene.ocean.ocean_ratio >= 0.04)
-                            ? make_coastal_local_fish_detect_fn(*ctx.mapper, scene.ocean, fish_ai,
-                                                                cfg.target_quality, scene.pier_mask_small.view(), 6.0)
-                            : LocalFishDetectFn{};
-                    std::optional<std::pair<double, double>> init_vel;
-                    bool verified_target_alive = true;
-                    ctx.clock->sleep_s(0.12);
-                    if (!ctx.should_stop()) {
-                        if (auto c2 = ctx.frames->capture(); c2.ok() && !c2.value.empty()) {
-                            const double c2_t = ctx.clock->now_s();
-                            const double dt = c2_t - fv_cap_t;
-                            if (dt >= 0.04) {
-                                const auto f2s = fixed_live_fish_fn(c2.value.view());
-                                (void)fixed_fish_tracker.update(
-                                    c2_t, f2s, s, track_water, c2.value.width(), c2.value.height());
-                                const auto best_trk = fixed_fish_tracker.select_best_track(
-                                    player_pt, cfg.target_quality, /*require_confirmed=*/true,
-                                    /*include_high_conf_first_frame=*/true, s);
-                                if (best_trk.has_value()) {
-                                    const double match_r = 130.0 * s;
-                                    const double prev_d = std::hypot(
-                                        static_cast<double>(best_trk->latest.cx - target_fish.cx),
-                                        static_cast<double>(best_trk->latest.cy - target_fish.cy));
-                                    if (best_trk->has_reliable_velocity()) {
-                                        init_vel = std::make_pair(best_trk->vx, best_trk->vy);
-                                    } else if (prev_d <= match_r) {
-                                        const double vx = static_cast<double>(best_trk->latest.cx - target_fish.cx) / dt;
-                                        const double vy = static_cast<double>(best_trk->latest.cy - target_fish.cy) / dt;
-                                        const double sp = std::hypot(vx, vy);
-                                        if (sp >= 4.0 * s && sp <= 220.0 * s) {
-                                            init_vel = std::make_pair(vx, vy);
-                                        }
-                                    }
-                                    target_fish = best_trk->latest;
-                                } else if (f2s.empty() && target_fish.from_onnx &&
-                                           target_fish.score < fixed_fish_tracker.config().high_conf_instant_score) {
-                                    // 单帧低置信浪花闪斑在 120ms 复检中消失，跳过误抛避免空甩。
-                                    verified_target_alive = false;
-                                }
-                            }
-                        }
-                    }
-                    if (ctx.should_stop()) {
+            if (cfg.auto_claim_footprints && idle_now && !ctx.should_stop() &&
+                (!wait_state.startup_fp_checked || (fv_cap_t - wait_state.last_fp_poll_t) >= 3.0)) {
+                const FootprintsBoundaryKind boundary =
+                    wait_state.startup_fp_checked ? FootprintsBoundaryKind::PatrolGap : FootprintsBoundaryKind::Startup;
+                wait_state.startup_fp_checked = true;
+                wait_state.last_fp_poll_t = fv_cap_t;
+                const auto fp_r = detail::maybe_claim_hud_footprints_scheduled(ctx, fv, fp_state, boundary);
+                res.footprints_claimed = fp_state.total_claimed;
+                if (fp_r.triggered) {
+                    if (!fp_r.returned_to_hud) {
                         res.reason = FishingStopReason::Stopped;
+                        res.message = "足迹领奖后未能确认返回主世界 HUD，安全停止定点钓鱼";
+                        detail::emit_warn(ctx, res.message);
                         break;
                     }
-                    if (verified_target_alive) {
-                        detail::emit_info(ctx, "第 " + std::to_string(next_cast) + "/" + std::to_string(max_casts) +
-                                                   " 竿：发现 " + std::to_string(shadows.size()) +
-                                                   " 条鱼影，瞄准 (" + std::to_string(target_fish.cx) + "," +
-                                                   std::to_string(target_fish.cy) + ")……");
-                        const auto ar = aim_and_cast_reticle_guarded(
+                    continue;
+                }
+            }
+
+            bool zero_stamina = false;
+            if (ctx.food != nullptr) {
+                const FoodStatus fst = ctx.food->inspect(fv, *ctx.mapper);
+                zero_stamina = fst.hunger_zero || fst.low_stamina_toast;
+                if (zero_stamina) {
+                    if (const auto stop_r = try_fallback_eat(/*force=*/false); stop_r.has_value()) {
+                        res.reason = *stop_r;
+                        break;
+                    }
+                    continue;
+                }
+            }
+
+            cast_confirmed = (!idle_now && !zero_stamina && ctx.hud_probe != nullptr);
+            if (!cast_confirmed) {
+                bool aimed_released = false;
+                const int next_cast = res.casts_attempted + 1;
+                if (cfg.auto_aim && has_effective_bobber_detector(ctx)) {
+                    const FixedSpotDetection det = detect_fixed_spot_scene_and_fish(
+                        ctx, fv, cfg.use_onnx, cfg.target_quality, water_anchor.anchor_kind, false);
+                    active_scene = det.scene;
+                    if (!water_anchor.initialized && det.scene.water_ratio >= 0.05) {
+                        water_anchor = build_fixed_water_anchor(det.scene);
+                    }
+                    const double s = std::max(0.25, ctx.mapper->scale());
+                    (void)fixed_fish_tracker.update(
+                        fv_cap_t, det.shadows, s, det.scene.water_mask_small.view(), fv.width(), fv.height());
+                    const Rect safe_f = ctx.mapper->safe_rect();
+                    const Point player_pt{
+                        static_cast<int>(std::lround(safe_f.x + safe_f.w * 0.5)),
+                        static_cast<int>(std::lround(safe_f.y + 410.0 * s)),
+                    };
+                    if (!det.shadows.empty()) {
+                        FishShadow target_fish = det.shadows.front();
+                        if (const auto best = select_fixed_spot_target_fish(
+                                fixed_fish_tracker, player_pt, cfg.target_quality, s,
+                                /*require_confirmed=*/false, /*include_high_conf_first_frame=*/true);
+                            best.has_value()) {
+                            target_fish = best->latest;
+                        }
+                        const auto live_fish_fn =
+                            make_fixed_spot_live_fish_fn(ctx, active_scene, cfg.use_onnx, cfg.target_quality);
+                        const LocalFishDetectFn local_fish_fn =
+                            make_fixed_spot_local_fish_fn(ctx, active_scene, cfg.use_onnx, cfg.target_quality);
+                        const AimCastOutcome ar = aim_and_cast_reticle_guarded(
                             ctx, {target_fish.cx, target_fish.cy},
                             cfg.cast_hold_s, /*timeout_s=*/4.5,
                             /*strict_hit=*/false, /*cancel_down=*/true,
                             OceanSide::None, /*guard_competitor=*/false, {},
-                            fixed_live_fish_fn, init_vel, cfg.cast_strategy, fixed_local_fish_fn,
+                            live_fish_fn, std::nullopt, cfg.cast_strategy, local_fish_fn,
                             {}, cfg.use_onnx);
                         if (ctx.should_stop() || ar.status == AimCastStatus::Stopped) {
                             res.reason = FishingStopReason::Stopped;
@@ -2168,7 +2295,6 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                         aimed_released = ar.cast_released;
                         if (ar.cancelled && !aimed_released) {
                             funnel.record_aim_cancel();
-                            detail::emit_warn(ctx, "第 " + std::to_string(next_cast) + " 竿瞄准已中止/未确认离手，跳过补抛并重检状态");
                             continue;
                         }
                         if (aimed_released) {
@@ -2176,28 +2302,31 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                             if (ar.final_bobber.x > 0 || ar.final_bobber.y > 0) {
                                 bobber_hint = ar.final_bobber;
                             }
-                            detail::emit_info(ctx, "第 " + std::to_string(next_cast) + " 竿：" +
-                                                       std::string(ar.hit_fish ? "浮标锁鱼抛竿" : "瞄准超时直接落竿"));
                         }
                     } else {
-                        funnel.record_verify_reject();
                         detail::emit_info(ctx, "第 " + std::to_string(next_cast) + "/" + std::to_string(max_casts) +
-                                                   " 竿：首帧低置信鱼影复检消失（疑似浪花闪斑），默认方向直抛");
+                                                   " 竿：未发现目标鱼影，按兼容直抛模式抛竿");
                     }
                 } else {
                     detail::emit_info(ctx, "第 " + std::to_string(next_cast) + "/" + std::to_string(max_casts) +
-                                               " 竿：未发现目标鱼影，默认方向直抛");
+                                               " 竿：正在蓄力抛竿……");
+                    if (cfg.recenter_water_after_catch && !water_anchor.initialized) {
+                        const FixedWaterScene init_sc =
+                            detect_fixed_spot_scene_only(ctx, fv, cfg.use_onnx, water_anchor.anchor_kind);
+                        if (init_sc.water_ratio >= 0.05) {
+                            water_anchor = build_fixed_water_anchor(init_sc);
+                        }
+                    }
                 }
-            } else {
-                detail::emit_info(ctx, "第 " + std::to_string(next_cast) + "/" + std::to_string(max_casts) +
-                                           " 竿：正在蓄力抛竿……");
+                if (!aimed_released) {
+                    (void)ctx.touch->down(0, cast_pt.x, cast_pt.y);
+                    ctx.clock->sleep_s(cfg.cast_hold_s);
+                    (void)ctx.touch->up(0);
+                }
             }
-            if (!aimed_released) {
-                (void)ctx.touch->down(0, cast_pt.x, cast_pt.y);
-                ctx.clock->sleep_s(cfg.cast_hold_s);
-                (void)ctx.touch->up(0);
-            }
+        }
 
+        if (!cast_confirmed) {
             // auto_aim 释竿与直抛统一进入 0ms 首帧先查 !is_idle_hud 的极速确认窗：
             // 正常离手首帧零盲等、零 OCR 直接进入等咬；若遇满包/断竿/缺体仍停留在空闲态，则精准停机或补食。
             {
@@ -2300,6 +2429,9 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                             }
                         }
                     }
+                }
+                if (std::abs(session_aim_cam_dx) >= 12.0) {
+                    maybe_recenter_water(session_aim_cam_dx);
                 }
                 continue;
             }
@@ -2476,9 +2608,17 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                             res.reason = *stop_r;
                             break;
                         }
+                        if (last_aimed_fish.has_value() && active_scene.kind != FixedWaterKind::Unknown &&
+                            !ctx.should_stop()) {
+                            const auto live_fn = make_fixed_spot_live_fish_fn(
+                                ctx, active_scene, cfg.use_onnx, cfg.target_quality);
+                            (void)reacquire_nearby_fish(
+                                ctx, *last_aimed_fish, live_fn, nullptr, kReacquireFishRadiusPx720, 3, 0.15);
+                        }
                     }
                 }
             }
+            maybe_recenter_water(session_aim_cam_dx);
             continue;
         }
         if (got_early_dialogue) {
@@ -2498,11 +2638,6 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 detail::emit_info(ctx, funnel.format_periodic_cn(ctx.clock->now_s() - start_t));
             }
             consecutive_eat_failures = 0;
-            if (const auto stop_r = check_custom_stop(); stop_r.has_value()) {
-                res.reason = *stop_r;
-                detail::emit_info(ctx, "已满足自定义停止条件（" + res.message + "），定点自动钓鱼安全收尾");
-                break;
-            }
             if (caught_ok && cfg.auto_claim_footprints && !ctx.should_stop()) {
                 if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
                     const auto fp_r = detail::maybe_claim_hud_footprints_scheduled(
@@ -2515,6 +2650,12 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                         break;
                     }
                 }
+            }
+            maybe_recenter_water(session_aim_cam_dx);
+            if (const auto stop_r = check_custom_stop(); stop_r.has_value()) {
+                res.reason = *stop_r;
+                detail::emit_info(ctx, "已满足自定义停止条件（" + res.message + "），定点自动钓鱼安全收尾");
+                break;
             }
             continue;
         }
@@ -2540,6 +2681,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                        " 竿等待咬钩超时，收竿重试（累计咬钩超时 " +
                                        std::to_string(res.bite_timeouts) + " 次）");
             (void)retract_cast_and_wait(ctx);
+            maybe_recenter_water(session_aim_cam_dx);
             continue;
         }
 
@@ -2580,10 +2722,11 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +
                                        " 竿收线超时脱钩（累计脱钩 " + std::to_string(res.reel_timeouts) +
                                        " 次，成功 " + std::to_string(res.total_catches) + " 条）");
+            maybe_recenter_water(session_aim_cam_dx);
             continue;
         }
 
-        // Stage 4：新图鉴关闭、断线防误计、渔获名统计与顺手领足迹。
+        // Stage 4：新图鉴关闭、断线防误计、渔获名统计、顺手领足迹与钓后纯镜头回正对准水面。
         const bool caught_ok = record_catch(rr, target_is_gold_shadow);
         if (caught_ok) {
             funnel.record_catch();
@@ -2596,11 +2739,6 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             detail::emit_info(ctx, funnel.format_periodic_cn(ctx.clock->now_s() - start_t));
         }
         consecutive_eat_failures = 0;
-        if (const auto stop_r = check_custom_stop(); stop_r.has_value()) {
-            res.reason = *stop_r;
-            detail::emit_info(ctx, "已满足自定义停止条件（" + res.message + "），定点自动钓鱼安全收尾");
-            break;
-        }
         if (caught_ok && cfg.auto_claim_footprints && !ctx.should_stop()) {
             if (auto fc = ctx.frames->capture(); fc.ok() && !fc.value.empty()) {
                 const auto fp_r = detail::maybe_claim_hud_footprints_scheduled(
@@ -2613,6 +2751,12 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                     break;
                 }
             }
+        }
+        maybe_recenter_water(session_aim_cam_dx);
+        if (const auto stop_r = check_custom_stop(); stop_r.has_value()) {
+            res.reason = *stop_r;
+            detail::emit_info(ctx, "已满足自定义停止条件（" + res.message + "），定点自动钓鱼安全收尾");
+            break;
         }
     }
 

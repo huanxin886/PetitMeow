@@ -1844,6 +1844,10 @@
         {
           "name": "on",
           "label": "开启（推荐）",
+          "option": [
+            "Fishing_RequireFishShadow",
+            "Fishing_PostCatchRecenterWater"
+          ],
           "pipeline_override": {
             "PetitFixedFishing": {
               "custom_action_param": {
@@ -1859,6 +1863,66 @@
             "PetitFixedFishing": {
               "custom_action_param": {
                 "auto_aim": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Fishing_RequireFishShadow": {
+      "type": "switch",
+      "label": "仅见鱼影才抛竿",
+      "description": "在当前站位原地等待前方水域刷新并二次确认鱼影后再瞄准抛竿（绝不移动离开定点站位，也绝不无鱼盲抛）；关闭则兼容无鱼时仍按固定蓄力直抛。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "require_fish_shadow": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "require_fish_shadow": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Fishing_PostCatchRecenterWater": {
+      "type": "switch",
+      "label": "钓后修正视角对准水面",
+      "description": "每竿结束后仅通过右侧微调镜头，将偏离的水面重新平滑回正至视野前方可抛区（绝不触碰左摇杆移动站位）；关闭则保留当前视角构图。",
+      "default_case": "on",
+      "cases": [
+        {
+          "name": "on",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "recenter_water_after_catch": true
+              }
+            }
+          }
+        },
+        {
+          "name": "off",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitFixedFishing": {
+              "custom_action_param": {
+                "recenter_water_after_catch": false
               }
             }
           }
@@ -1994,7 +2058,7 @@
     "Fishing_UseOnnx": {
       "type": "switch",
       "label": "启用 ONNX 鱼影模型辅助",
-      "description": "优先融合内置 YOLO 鱼影检测模型与多光照纯视觉分割；精简包无模型时自动静默降级为纯视觉。",
+      "description": "优先融合内置 YOLO 鱼影检测模型与多光照水域分割；无模型时明确告警并降级为纯视觉水域与鱼影门控识别，启用「仅见鱼影才抛竿」时绝不无鱼盲抛。",
       "default_case": "on",
       "cases": [
         {
@@ -8930,6 +8994,8 @@
               "reel_timeout_s": "45"
             },
             "Fishing_AutoAim": "on",
+            "Fishing_RequireFishShadow": "on",
+            "Fishing_PostCatchRecenterWater": "on",
             "Fishing_CastStrategy": "v034_classic",
             "Fishing_TargetQuality": "all",
             "Fishing_UseOnnx": "on",

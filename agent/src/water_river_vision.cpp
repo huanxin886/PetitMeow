@@ -1440,4 +1440,128 @@ std::vector<BeachCollectible> detect_beach_collectibles(const ImageView& frame_b
     return out;
 }
 
+InlandWaterSceneSegment segment_inland_water_scene(const ImageView& frame_bgr,
+                                                   const CoordMapper* mapper,
+                                                   const InlandSegmenterAI* inland_seg,
+                                                   bool allow_onnx) {
+    InlandWaterSceneSegment out{};
+    if (frame_bgr.empty() || frame_bgr.channels() < 3) {
+        return out;
+    }
+    out.size = {frame_bgr.width(), frame_bgr.height()};
+    const int min_px = std::max(
+        2500,
+        static_cast<int>(std::lround(0.015 * static_cast<double>(out.size.width) *
+                                     static_cast<double>(out.size.height))));
+
+    // 1. 优先运行 4 类 inland_seg.onnx：同帧产出白线（类别 1）、内陆水域（类别 2）与耕种土路（类别 3）。
+    if (allow_onnx && inland_seg != nullptr && inland_seg->ready()) {
+        if (auto seg = inland_seg->segment(frame_bgr, frame_bgr.width(), frame_bgr.height()); seg.has_value()) {
+            out.white_line_mask = std::move(seg->white_line_mask);
+            out.soil_mask = std::move(seg->soil_mask);
+            out.soil_px = seg->soil_px;
+            if (seg->water_px >= min_px && !seg->water_mask_small.empty()) {
+                out.from_onnx = true;
+                out.valid = true;
+                out.water_px = seg->water_px;
+                out.water.mask_small = resize(seg->water_mask_small.view(), kWorkW, kWorkH, InterpMode::Nearest);
+                out.water.river_ratio = seg->water_ratio;
+                out.water.river_area_720 = static_cast<int>(std::lround(seg->water_ratio * 1280.0 * 720.0));
+                out.hud_valid = build_hud_valid_mask_small(
+                    out.water.mask_small.width(), out.water.mask_small.height(), false, mapper);
+                return out;
+            }
+        }
+    }
+
+    // 2. 未加载或水域像素未达标时回退 segment_river_water（兼容普通河岸、雪地青绿水与日落水色）。
+    out.water = segment_river_water(frame_bgr);
+    const bool river_ok = !out.water.rejected_map_overlay && !out.water.rejected_coastal_beach &&
+                          out.water.river_ratio >= 0.025 && !out.water.mask_small.empty();
+    if (river_ok) {
+        out.valid = true;
+        const double total_frame = static_cast<double>(frame_bgr.width()) * static_cast<double>(frame_bgr.height());
+        out.water_px = static_cast<int>(std::lround(out.water.river_ratio * total_frame));
+        out.hud_valid = build_hud_valid_mask_small(
+            out.water.mask_small.width(), out.water.mask_small.height(), false, mapper);
+    }
+    return out;
+}
+
+WaterMaskMetrics compute_water_mask_metrics(const ImageView& water_mask_small,
+                                            const CoordMapper* mapper,
+                                            bool bazaar_layout,
+                                            const ImageView& exclude_mask_a,
+                                            const ImageView& exclude_mask_b) {
+    WaterMaskMetrics out{};
+    if (water_mask_small.empty() || water_mask_small.channels() != 1) {
+        return out;
+    }
+
+    Image owned_mask;
+    ImageView mask = water_mask_small;
+    if (mask.width() != kWorkW || mask.height() != kWorkH) {
+        owned_mask = resize(mask, kWorkW, kWorkH, InterpMode::Nearest);
+        mask = owned_mask.view();
+    }
+
+    const int w = mask.width();
+    const int h = mask.height();
+    const Image hud_valid = build_hud_valid_mask_small(w, h, bazaar_layout, mapper);
+
+    auto sample_excluded = [](const ImageView& ex, int x, int y, int dst_w, int dst_h) -> bool {
+        if (ex.empty() || ex.channels() != 1) return false;
+        if (ex.width() == dst_w && ex.height() == dst_h) {
+            return ex.row(y)[x] != 0;
+        }
+        const int sx = std::clamp(static_cast<int>(static_cast<long long>(x) * ex.width() / dst_w), 0, ex.width() - 1);
+        const int sy = std::clamp(static_cast<int>(static_cast<long long>(y) * ex.height() / dst_h), 0, ex.height() - 1);
+        return ex.row(sy)[sx] != 0;
+    };
+
+    double sum_w = 0.0;
+    double sum_wx = 0.0;
+    double sum_wy = 0.0;
+    int hud_px = 0;
+    int water_px = 0;
+
+    for (int y = 0; y < h; ++y) {
+        const std::uint8_t* hr = hud_valid.row(y);
+        const std::uint8_t* mr = mask.row(y);
+        const double y_norm = (static_cast<double>(y) + 0.5) / static_cast<double>(h);
+        // 压低岸脚零散水渍（y_norm > 0.62 权重降至 0.25）与极顶地平线，突出前向抛竿带 [0.12, 0.58]。
+        double row_weight = 1.0;
+        if (y_norm > 0.62) {
+            row_weight = 0.25;
+        } else if (y_norm > 0.58) {
+            const double t = (y_norm - 0.58) / 0.04;
+            row_weight = 1.0 - 0.75 * t;
+        } else if (y_norm < 0.12) {
+            row_weight = 0.65;
+        }
+        for (int x = 0; x < w; ++x) {
+            if (hr[x] == 0) continue;
+            ++hud_px;
+            if (mr[x] == 0) continue;
+            if (sample_excluded(exclude_mask_a, x, y, w, h) || sample_excluded(exclude_mask_b, x, y, w, h)) {
+                continue;
+            }
+            ++water_px;
+            const double x_norm = (static_cast<double>(x) + 0.5) / static_cast<double>(w);
+            sum_w += row_weight;
+            sum_wx += row_weight * x_norm;
+            sum_wy += row_weight * y_norm;
+        }
+    }
+
+    out.hud_valid_px = hud_px;
+    out.valid_water_px = water_px;
+    out.water_ratio = (hud_px > 0) ? (static_cast<double>(water_px) / static_cast<double>(hud_px)) : 0.0;
+    if (sum_w > 1e-6) {
+        out.centroid_x_norm = std::clamp(sum_wx / sum_w, 0.0, 1.0);
+        out.centroid_y_norm = std::clamp(sum_wy / sum_w, 0.0, 1.0);
+    }
+    return out;
+}
+
 } // namespace petit

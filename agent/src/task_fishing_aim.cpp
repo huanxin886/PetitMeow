@@ -360,6 +360,28 @@ LocalFishDetectFn make_coastal_local_fish_detect_fn(const CoordMapper& mapper,
     };
 }
 
+LocalFishDetectFn make_water_mask_local_fish_detect_fn(const CoordMapper& mapper,
+                                                       const ImageView& water_mask_small,
+                                                       const FishDetectorOnnx* fish_onnx,
+                                                       std::string_view target_quality,
+                                                       const ImageView& pier_mask_small,
+                                                       double water_tol_px_720) {
+    if (fish_onnx == nullptr || !fish_onnx->ready() || water_mask_small.empty()) {
+        return {};
+    }
+    OceanSegmentResult wrapped{};
+    wrapped.mask_small = Image::from_view(water_mask_small);
+    return make_coastal_local_fish_detect_fn(
+        mapper, wrapped, fish_onnx, target_quality, pier_mask_small, water_tol_px_720);
+}
+
+bool has_effective_bobber_detector(const TaskContext& ctx) noexcept {
+    if (static_cast<bool>(g_bobber_detect_test_hook)) {
+        return true;
+    }
+    return ctx.vision != nullptr && ctx.vision->bobber.has_templates();
+}
+
 AimLocalCropMatchResult detect_aim_fish_coarse_to_fine(
     const ImageView& frame_bgr,
     Point pred_xy,
@@ -603,9 +625,14 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         return false;
     };
 
-    // 无浮标模板时退回稳定蓄力直抛；单指浮标摇杆仅占 contact 0，原生与无障碍模式均可闭环瞄准。
-    if (!ctx.vision || !ctx.vision->bobber.has_templates()) {
-        if (authorize_release) return res;
+    // 无浮标检测器时：strict_hit 严格拒绝空抛，非严格模式退回稳定蓄力直抛。
+    if (!has_effective_bobber_detector(ctx)) {
+        if (authorize_release || strict_hit) {
+            res.cancelled = true;
+            res.cast_released = false;
+            res.status = AimCastStatus::Cancelled;
+            return res;
+        }
         (void)ctx.touch->down(0, cast_pt.x, cast_pt.y);
         ctx.clock->sleep_s(std::clamp(fallback_hold_s, 0.12, 1.2));
         (void)ctx.touch->up(0);

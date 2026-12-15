@@ -592,11 +592,15 @@ AutoDialogueConfig AutoDialogueConfig::from_json(std::string_view json_text) {
 
 FixedFishingConfig FixedFishingConfig::from_json(std::string_view json_text) {
     FixedFishingConfig cfg{};
-    cfg.auto_aim = true; // 契约 #19 默认开启鱼影瞄准（无水域/无模板时自动退回直抛）。
+    cfg.auto_aim = true;                   // 契约 #19 默认开启鱼影瞄准
+    cfg.require_fish_shadow = true;        // 默认仅见确认鱼影才抛竿，杜绝无鱼盲抛
+    cfg.recenter_water_after_catch = true; // 默认钓后纯镜头平滑回正对准水面
     if (json_text.empty()) return cfg;
     auto parsed = parse_json(json_text);
     if (!parsed.ok() || !parsed.value.is_object()) return cfg;
     const auto& obj = parsed.value;
+    bool explicit_require_shadow = false;
+    bool explicit_recenter_water = false;
     if (const auto* v = obj.find("max_casts"); v && v->is_number()) {
         cfg.max_casts = std::clamp(v->as_int(20), 1, 200);
     }
@@ -650,6 +654,28 @@ FixedFishingConfig FixedFishingConfig::from_json(std::string_view json_text) {
     }
     if (const auto* v = obj.find("auto_aim"); v && v->is_bool()) {
         cfg.auto_aim = v->as_bool();
+    }
+    if (const auto* v = obj.find("require_fish_shadow"); v && v->is_bool()) {
+        cfg.require_fish_shadow = v->as_bool();
+        explicit_require_shadow = true;
+    }
+    if (const auto* v = obj.find("recenter_water_after_catch"); v && v->is_bool()) {
+        cfg.recenter_water_after_catch = v->as_bool();
+        explicit_recenter_water = true;
+    }
+    if (!cfg.auto_aim) {
+        if (!explicit_require_shadow) {
+            cfg.require_fish_shadow = false;
+        }
+        if (!explicit_recenter_water) {
+            cfg.recenter_water_after_catch = false;
+        }
+    }
+    if (const auto* v = obj.find("wait_fish_poll_s"); v && v->is_number()) {
+        cfg.wait_fish_poll_s = std::clamp(v->as_double(0.25), 0.05, 2.0);
+    }
+    if (const auto* v = obj.find("recenter_tol_norm"); v && v->is_number()) {
+        cfg.recenter_tol_norm = std::clamp(v->as_double(0.075), 0.02, 0.25);
     }
     if (const auto* v = obj.find("target_quality"); v && v->is_string() && !v->as_string().empty()) {
         cfg.target_quality = v->as_string();

@@ -72,7 +72,7 @@ add_library(petit_json_lite STATIC
 target_include_directories(petit_json_lite PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
-target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121504)
+target_compile_definitions(petit_json_lite PUBLIC PETIT_ABI_LAYOUT_REV=2026121505)
 if (MSVC)
     target_compile_options(petit_json_lite PRIVATE /W4 /utf-8)
 else()
@@ -93,7 +93,7 @@ target_include_directories(petit_blueprint_b0 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(petit_blueprint_b0 PUBLIC petit_json_lite)
-target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121504)
+target_compile_definitions(petit_blueprint_b0 PUBLIC PETIT_ABI_LAYOUT_REV=2026121505)
 if (MSVC)
     target_compile_options(petit_blueprint_b0 PRIVATE /W4 /utf-8)
 else()
@@ -156,6 +156,7 @@ add_library(petit_core STATIC
     src/cast_calibration.cpp
     src/task_fishing.cpp
     src/task_fishing_aim.cpp
+    src/fixed_fishing_helper.cpp
     src/task_start_game.cpp
     src/task_routine.cpp
     src/task_routine_extra.cpp
@@ -201,7 +202,7 @@ target_include_directories(petit_core SYSTEM PRIVATE
 )
 target_link_libraries(petit_core PUBLIC petit_json_lite petit_blueprint_b0)
 # 跨时区补丁解压防陈旧 .o ABI 错配：修改公共头文件结构体布局时递增该宏，强制 Ninja 全量重编所有编译单元。
-target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121504)
+target_compile_definitions(petit_core PUBLIC PETIT_ABI_LAYOUT_REV=2026121505)
 if (PETIT_DEBUG_PACKAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_definitions(petit_core PUBLIC PETIT_DEBUG_LOG=1)
 endif()
@@ -565,4 +566,17 @@ if (PETIT_BUILD_TESTS)
     endif()
     add_test(NAME test_p1_issue16_line_snap COMMAND test_p1_issue16_line_snap)
     petit_configure_test_env(test_p1_issue16_line_snap 40)
+
+    # 定点钓鱼鱼影模型识别、海钓策略复用与钓后纯镜头水面回正离线独立单测
+    add_executable(test_fixed_fishing_model_and_camera tests/test_fixed_fishing_model_and_camera.cpp)
+    target_link_libraries(test_fixed_fishing_model_and_camera PRIVATE petit_core)
+    target_include_directories(test_fixed_fishing_model_and_camera PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    if (NOT MSVC)
+        target_compile_options(test_fixed_fishing_model_and_camera PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_fixed_fishing_model_and_camera PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_fixed_fishing_model_and_camera COMMAND test_fixed_fishing_model_and_camera)
+    petit_configure_test_env(test_fixed_fishing_model_and_camera 40)
 endif()

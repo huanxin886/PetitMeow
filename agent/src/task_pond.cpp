@@ -391,41 +391,16 @@ detail::PondSceneSegment detail::segment_pond_scene(const ImageView& frame,
                                                     const CoordMapper& mapper,
                                                     const InlandSegmenterAI* inland_seg,
                                                     bool allow_onnx) {
+    InlandWaterSceneSegment shared = segment_inland_water_scene(frame, &mapper, inland_seg, allow_onnx);
     PondSceneSegment out{};
-    if (frame.empty() || frame.channels() < 3) {
-        return out;
-    }
-    out.size = {frame.width(), frame.height()};
-    const int min_px = min_inland_water_px(out.size);
-
-    // 1. 优先运行 4 类 inland_seg.onnx：同帧产出白线（类别 1）、内陆水域（类别 2）与耕种土路（类别 3）。
-    if (allow_onnx && inland_seg != nullptr && inland_seg->ready()) {
-        if (auto seg = inland_seg->segment(frame, frame.width(), frame.height()); seg.has_value()) {
-            out.white_line_mask = std::move(seg->white_line_mask);
-            out.soil_mask = std::move(seg->soil_mask);
-            out.soil_px = seg->soil_px;
-            if (seg->water_px >= min_px && !seg->water_mask_small.empty()) {
-                out.from_onnx = true;
-                out.water_px = seg->water_px;
-                out.water.mask_small = resize(seg->water_mask_small.view(), 320, 180, InterpMode::Nearest);
-                out.water.river_ratio = seg->water_ratio;
-                out.water.river_area_720 = static_cast<int>(std::lround(
-                    seg->water_ratio * 1280.0 * 720.0));
-                out.hud_valid = build_hud_valid_mask_small(
-                    out.water.mask_small.width(), out.water.mask_small.height(), false, &mapper);
-                return out;
-            }
-        }
-    }
-
-    // 2. 未加载或水域像素未达标时回退/融合 segment_river_water（保留青绿雪塘兜底）。
-    out.water = segment_river_water(frame);
-    if (water_valid(out.water)) {
-        const double total_frame = static_cast<double>(frame.width()) * static_cast<double>(frame.height());
-        out.water_px = static_cast<int>(std::lround(out.water.river_ratio * total_frame));
-        out.hud_valid = build_hud_valid_mask_small(
-            out.water.mask_small.width(), out.water.mask_small.height(), false, &mapper);
-    }
+    out.white_line_mask = std::move(shared.white_line_mask);
+    out.soil_mask = std::move(shared.soil_mask);
+    out.water = std::move(shared.water);
+    out.hud_valid = std::move(shared.hud_valid);
+    out.size = shared.size;
+    out.from_onnx = shared.from_onnx;
+    out.water_px = shared.water_px;
+    out.soil_px = shared.soil_px;
     return out;
 }
 
