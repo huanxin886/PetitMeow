@@ -11,8 +11,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import kotlinx.serialization.json.boolean
 import org.junit.Test
 import java.io.File
 
@@ -110,17 +111,26 @@ class TelemetryBoundaryTest {
     }
 
     @Test
-    fun `interface json configures zero-screenshot sentry telemetry and multi-pill welcome`() {
+    fun `interface json configures empty in-repo dsn, zero-screenshot sentry telemetry and multi-pill welcome`() {
         val raw = File(locateRepoRoot(), "resource/interface.json").readText(Charsets.UTF_8)
         val root = Json.parseToJsonElement(raw).jsonObject
 
-        val telemetry = PiParser.parseTelemetry(root)
-        assertNotNull("interface.json must declare telemetry.sentry", telemetry)
-        assertTrue("DSN must match Sentry/GlitchTip HTTPS allowlist", TelemetryPolicy.isValidDsn(telemetry!!.dsn))
-        assertFalse(telemetry.tracing)
-        assertEquals(0.0, telemetry.tracesSampleRate, 0.0)
-        assertEquals(0.0, telemetry.failureAttachmentsSampleRate, 0.0)
-        assertEquals("production", telemetry.environment)
+        // 仓内追踪的 interface.json 严禁残留旧第三方域名或任何硬编码 pmk_ 采集密钥
+        assertFalse("interface.json must not contain legacy sentry.io host", raw.contains("sentry.io", ignoreCase = true))
+        assertFalse("interface.json must not contain glitchtip.com host", raw.contains("glitchtip.com", ignoreCase = true))
+        assertFalse(
+            "interface.json must not contain hardcoded pmk_ ingest key",
+            Regex("""pmk_[0-9a-fA-F]{16,}""").containsMatchIn(raw),
+        )
+
+        val sentryObj = root["telemetry"]?.jsonObject?.get("sentry")?.jsonObject
+        assertTrue("interface.json must declare telemetry.sentry object", sentryObj != null)
+        assertEquals("in-repo telemetry.sentry.dsn must default to empty string", "", sentryObj!!["dsn"]?.jsonPrimitive?.content)
+        assertNull("empty dsn must cause PiParser.parseTelemetry to return null", PiParser.parseTelemetry(root))
+        assertFalse(sentryObj["tracing"]!!.jsonPrimitive.boolean)
+        assertEquals("0.0", sentryObj["traces_sample_rate"]!!.jsonPrimitive.content)
+        assertEquals("0.0", sentryObj["failure_attachments_sample_rate"]!!.jsonPrimitive.content)
+        assertEquals("production", sentryObj["environment"]!!.jsonPrimitive.content)
 
         // 保留 #28 与 #32 的顶层字段
         assertEquals("LICENSE", root["license"]?.jsonPrimitive?.content)

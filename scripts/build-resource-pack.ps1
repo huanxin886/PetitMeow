@@ -125,8 +125,8 @@ if ([int]$interfaceObj.interface_version -ne 2) {
     throw "interface.json 的 interface_version 必须为 2。"
 }
 $githubUrlPattern = '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
-# 兼容 Sentry SaaS 与自建 GlitchTip HTTPS DSN
-$sentryDsnPattern = '^https://[0-9a-fA-F]+@[A-Za-z0-9._-]+(?::\d+)?/\d+$'
+# 兼容自建遥测（pmk_<32位小写hex>）及标准 16..64 位 hex HTTPS DSN，严禁任意字符前缀与明文 HTTP
+$sentryDsnPattern = '^https://(pmk_[0-9a-f]{32}|[0-9a-fA-F]{16,64})@([A-Za-z0-9._-]+)(?::(\d+))?/(\d+)$'
 
 function Assert-ValidTelemetryBlock {
     param(
@@ -155,8 +155,25 @@ function Assert-ValidTelemetryBlock {
                     throw "interface.json 字段 telemetry.sentry.dsn 必须为字符串。"
                 }
                 $dsnVal = $sProp.Value.GetString()
-                if (-not [string]::IsNullOrEmpty($dsnVal) -and $dsnVal -notmatch $sentryDsnPattern) {
-                    throw "interface.json 字段 telemetry.sentry.dsn 仅允许标准 HTTPS Sentry / GlitchTip DSN 格式。"
+                if (-not [string]::IsNullOrEmpty($dsnVal)) {
+                    if ($dsnVal -notmatch $sentryDsnPattern) {
+                        throw "interface.json 字段 telemetry.sentry.dsn 仅允许标准 HTTPS 采集密钥（pmk_<32-hex> 或 16..64 hex）DSN 格式。"
+                    }
+                    $dsnHost = $Matches[2].ToLowerInvariant()
+                    $dsnPort = $Matches[3]
+                    if ($dsnHost -eq "localhost" -or $dsnHost.EndsWith(".localhost") -or
+                        $dsnHost -eq "0.0.0.0" -or $dsnHost.StartsWith("127.") -or
+                        $dsnHost.StartsWith("169.254.") -or $dsnHost.StartsWith("10.") -or
+                        $dsnHost.StartsWith("192.168.") -or $dsnHost -match '^172\.(1[6-9]|2\d|3[01])\.' -or
+                        $dsnHost.StartsWith(".") -or $dsnHost.EndsWith(".") -or $dsnHost.Contains("..")) {
+                        throw "interface.json 字段 telemetry.sentry.dsn 禁止指向回环、内网或非法主机名。"
+                    }
+                    if (-not [string]::IsNullOrEmpty($dsnPort)) {
+                        $portNum = [int]$dsnPort
+                        if ($portNum -lt 1 -or $portNum -gt 65535) {
+                            throw "interface.json 字段 telemetry.sentry.dsn 端口越界：$portNum"
+                        }
+                    }
                 }
                 continue
             }
