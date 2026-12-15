@@ -753,11 +753,15 @@ GridData choose_base_grid(const BppTerrainProbe& bpp,
     return base;
 }
 
-void save_bpp_sidecar(const BppTerrainProbe& bpp,
-                      const std::filesystem::path& island_dir,
-                      const IslandMeta& meta,
-                      TaskContext* ctx = nullptr) {
-    if (!bpp.available) return;
+void append_bpp_sidecar_staged(const BppTerrainProbe& bpp,
+                               const IslandMeta& meta,
+                               std::vector<StagedIslandFile>& batch,
+                               std::vector<std::string>& stale,
+                               TaskContext* ctx = nullptr) {
+    if (!bpp.available) {
+        stale.emplace_back("bpp_terrain.json");
+        return;
+    }
     try {
         bpp::PanoGridMapping m = bpp.mapping;
         m.tile_size_px = meta.tile_size_px;
@@ -765,19 +769,62 @@ void save_bpp_sidecar(const BppTerrainProbe& bpp,
         m.origin_px_y = meta.origin_px_y;
         if (m.scale_x <= 0.0) m.scale_x = meta.tile_size_px;
         if (m.scale_y <= 0.0) m.scale_y = meta.tile_size_px;
-        auto saved = bpp::save_terrain_model_sidecar(
-            island_dir, bpp.fusion.model, &bpp.fusion, m, meta.rebuild_tier, meta.terrain_only);
-        if (!saved.ok() && ctx != nullptr) {
-            petit::detail::emit_warn(*ctx, "BPP sidecar 写入失败（不影响 grid/objects）：" +
-                                               saved.error);
-        }
+        const std::string json = bpp::terrain_stats_json(
+            bpp.fusion.model, &bpp.fusion, &m, meta.rebuild_tier, meta.terrain_only);
+        batch.push_back({"bpp_terrain.json",
+                         std::vector<std::uint8_t>(json.begin(), json.end()),
+                         /*required=*/false});
     } catch (const std::exception& e) {
         if (ctx != nullptr) {
-            petit::detail::emit_warn(*ctx, std::string("BPP sidecar 写入异常：") + e.what());
+            petit::detail::emit_warn(*ctx, std::string("BPP sidecar 序列化异常：") + e.what());
         }
     } catch (...) {
-        if (ctx != nullptr) petit::detail::emit_warn(*ctx, "BPP sidecar 写入未知异常");
+        if (ctx != nullptr) petit::detail::emit_warn(*ctx, "BPP sidecar 序列化未知异常");
     }
+}
+
+Result<bool> commit_visual_island_generation(const std::filesystem::path& island_dir,
+                                             const ImageView& pano_bgr,
+                                             const ImageView& center_thumb,
+                                             const IslandMeta& meta,
+                                             const GridData& grid,
+                                             const std::vector<MapObject>& objects,
+                                             const BppTerrainProbe& bpp_probe,
+                                             TaskContext* ctx = nullptr) {
+    auto pano_bytes = encode_png_bytes(pano_bgr);
+    if (!pano_bytes.ok()) return Result<bool>::failure("编码 pano_rect.png 失败: " + pano_bytes.error);
+    auto grid_bytes = encode_grid_bin(grid, true);
+    if (!grid_bytes.ok()) return Result<bool>::failure("编码 grid.bin 失败: " + grid_bytes.error);
+
+    auto str_bytes = [](std::string_view sv) {
+        return std::vector<std::uint8_t>(sv.begin(), sv.end());
+    };
+    std::vector<StagedIslandFile> batch;
+    std::vector<std::string> stale = {"bpp_terrain_only.json"};
+    batch.push_back({"pano_rect.png", std::move(pano_bytes.value), true});
+    if (!center_thumb.empty()) {
+        auto thumb_bytes = encode_png_bytes(center_thumb);
+        if (!thumb_bytes.ok()) {
+            return Result<bool>::failure("编码 center_thumb.png 失败: " + thumb_bytes.error);
+        }
+        batch.push_back({"center_thumb.png", std::move(thumb_bytes.value), false});
+    }
+    batch.push_back({"pano_meta.json", str_bytes(encode_island_meta_json(meta)), true});
+    batch.push_back({"grid.bin", std::move(grid_bytes.value), true});
+    if (grid.has_elevation()) {
+        auto elev_bytes = encode_grid_elevation_bin(grid, true);
+        if (!elev_bytes.ok()) return Result<bool>::failure("编码 elevation.bin 失败: " + elev_bytes.error);
+        batch.push_back({"elevation.bin", std::move(elev_bytes.value), true});
+    } else {
+        stale.emplace_back("elevation.bin");
+    }
+    batch.push_back({"objects.json", str_bytes(encode_map_objects_json(objects)), true});
+    append_bpp_sidecar_staged(bpp_probe, meta, batch, stale, ctx);
+
+    auto committed = commit_island_generation(
+        island_dir, meta.island_id, meta.rebuild_tier, /*terrain_only=*/false, batch, stale);
+    if (!committed.ok()) return Result<bool>::failure(committed.error);
+    return Result<bool>::success(true);
 }
 
 bool has_nonempty_user_edits(const UserMapOverrides& ov) noexcept {
@@ -1535,25 +1582,19 @@ bool run_island_map_init(TaskContext& ctx, const nav::IslandMapInitConfig& cfg) 
         }
     }
 
-    auto sp = save_png_file(island_dir / "pano_rect.png", stitch_res.value.panorama_bgr.view());
-    (void)save_png_file(island_dir / "center_thumb.png", center_frame.view());
-    auto sm = save_island_meta(island_dir / "pano_meta.json", meta);
-    auto sg = save_grid_bin(island_dir / "grid.bin", wgrid.data(), true);
-    Result<bool> se = Result<bool>::success(true);
-    if (wgrid.data().has_elevation()) {
-        se = save_grid_elevation_bin(island_dir / "elevation.bin", wgrid.data(), true);
-    } else {
-        std::error_code rm_ec;
-        std::filesystem::remove(island_dir / "elevation.bin", rm_ec);
-    }
-    auto so = save_map_objects(island_dir / "objects.json", objects);
     auto sc = save_calibration(island_dir / "calibration.json", calib);
     auto su = save_user_overrides(island_dir / "user_overrides.json", ov);
-    if (!sp.ok() || !sm.ok() || !sg.ok() || !se.ok() || !so.ok() || !sc.ok() || !su.ok()) {
-        petit::detail::emit_err(ctx, "写入岛屿缓存文件失败");
+    if (!sc.ok() || !su.ok()) {
+        petit::detail::emit_err(ctx, "写入岛屿标定/用户配置失败");
         return false;
     }
-    save_bpp_sidecar(bpp_probe, island_dir, meta, &ctx);
+    auto committed = commit_visual_island_generation(
+        island_dir, stitch_res.value.panorama_bgr.view(), center_frame.view(), meta,
+        wgrid.data(), objects, bpp_probe, &ctx);
+    if (!committed.ok()) {
+        petit::detail::emit_err(ctx, "原子提交岛屿缓存代次失败：" + committed.error);
+        return false;
+    }
 
     MinimapStateSnapshot snap{};
     snap.island_id = island_id;
@@ -1880,23 +1921,13 @@ bool run_island_map_update(TaskContext& ctx, const nav::IslandMapUpdateConfig& c
     }
 
     // 保留已有 user_overrides.json 与 calibration.json，绝不覆盖用户手动排除/框选！
-    auto sp = save_png_file(island_dir / "pano_rect.png", aligned_pano.view());
-    (void)save_png_file(island_dir / "center_thumb.png", center_frame.view());
-    auto sm = save_island_meta(island_dir / "pano_meta.json", meta);
-    auto sg = save_grid_bin(island_dir / "grid.bin", wgrid.data(), true);
-    Result<bool> se = Result<bool>::success(true);
-    if (wgrid.data().has_elevation()) {
-        se = save_grid_elevation_bin(island_dir / "elevation.bin", wgrid.data(), true);
-    } else {
-        std::error_code rm_ec;
-        std::filesystem::remove(island_dir / "elevation.bin", rm_ec);
-    }
-    auto so = save_map_objects(island_dir / "objects.json", merged);
-    if (!sp.ok() || !sm.ok() || !sg.ok() || !se.ok() || !so.ok()) {
-        petit::detail::emit_err(ctx, "增量更新写盘失败");
+    auto committed = commit_visual_island_generation(
+        island_dir, aligned_pano.view(), center_frame.view(), meta,
+        wgrid.data(), merged, bpp_probe, &ctx);
+    if (!committed.ok()) {
+        petit::detail::emit_err(ctx, "增量更新原子提交失败：" + committed.error);
         return false;
     }
-    save_bpp_sidecar(bpp_probe, island_dir, meta, &ctx);
 
     std::int64_t rev = 0;
     int zones = 0;

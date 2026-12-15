@@ -13,6 +13,8 @@
 #include "petit/nav/nav_session.hpp"
 #include "petit/nav/nav_types.hpp"
 #include "petit/nav/route_planner.hpp"
+#include "petit/coord_mapper.hpp"
+#include "petit/touch_guard.hpp"
 
 namespace {
 
@@ -198,6 +200,176 @@ PETIT_TEST(ElevationJumpAndDetourRouteDecisions) {
         EXPECT_TRUE(std::isfinite(br2));
         EXPECT_FALSE(bridge_jump);
     }
+}
+
+namespace {
+
+class SimpleClock final : public petit::IClock {
+public:
+    double t = 10.0;
+    double now_s() const override { return t; }
+    void sleep_s(double s) override {
+        if (s > 0.0) t += s;
+    }
+};
+
+class SimpleTouch final : public petit::ITouchBackend {
+public:
+    bool touch_down(int, int, int, int) override { return true; }
+    bool touch_move(int, int, int, int) override { return true; }
+    bool touch_up(int) override { return true; }
+    bool click(int, int, int, int) override { return true; }
+    bool swipe(int, int, int, int, int, int, int) override { return true; }
+};
+
+class SolidFrameSource final : public petit::IFrameSource {
+public:
+    petit::Image img;
+    explicit SolidFrameSource(petit::Image im) : img(std::move(im)) {}
+    petit::Result<petit::Image> capture() override {
+        return petit::Result<petit::Image>::success(img.clone());
+    }
+};
+
+} // namespace
+
+PETIT_TEST(Nav04AtomicGenerationCommitVerifyAndBackwardCompat) {
+    namespace nav = petit::nav;
+    namespace bpp = petit::nav::bpp;
+    TempDir tmp("nav04");
+
+    // 1. 构造合法视觉岛屿缓存并原子提交 generation.json
+    const std::string island_id = "island_gen_a";
+    auto dir_res = nav::island_dir_path(tmp.path, island_id);
+    EXPECT_TRUE(dir_res.ok());
+    const fs::path idir = dir_res.value;
+
+    petit::Image pano(160, 120, petit::PixelFormat::BGR24, 0);
+    pano.fill_bgr(70, 150, 80);
+    nav::IslandMeta meta{};
+    meta.island_id = island_id;
+    meta.display_name = "gen_test";
+    meta.tile_size_px = 32.0;
+    meta.grid_w = 5;
+    meta.grid_h = 4;
+    meta.pano_w = 160;
+    meta.pano_h = 120;
+    meta.rebuild_tier = "A";
+    meta.terrain_only = false;
+
+    nav::GridData gd{};
+    gd.width = 5;
+    gd.height = 4;
+    gd.tile_size_px = 32.0;
+    gd.cells.assign(20, static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+    std::vector<nav::MapObject> objs;
+    nav::MapObject t{};
+    t.id = "tree_1";
+    t.species = "plain";
+    t.x = t.trunk_x = t.approach_x = 2.5;
+    t.y = t.trunk_y = t.approach_y = 2.5;
+    objs.push_back(t);
+
+    auto p_png = nav::encode_png_bytes(pano.view());
+    auto g_bin = nav::encode_grid_bin(gd, true);
+    EXPECT_TRUE(p_png.ok() && g_bin.ok());
+    auto to_vec = [](std::string_view s) { return std::vector<std::uint8_t>(s.begin(), s.end()); };
+    std::vector<nav::StagedIslandFile> gen1 = {
+        {"pano_rect.png", p_png.value, true},
+        {"pano_meta.json", to_vec(nav::encode_island_meta_json(meta)), true},
+        {"grid.bin", g_bin.value, true},
+        {"objects.json", to_vec(nav::encode_map_objects_json(objs)), true},
+    };
+    auto committed1 = nav::commit_island_generation(idir, island_id, "A", false, gen1);
+    EXPECT_TRUE(committed1.ok());
+    EXPECT_TRUE(fs::is_regular_file(idir / "generation.json"));
+
+    nav::IslandGenerationManifest loaded_gen{};
+    EXPECT_TRUE(nav::verify_island_generation(idir, &loaded_gen).ok());
+    EXPECT_EQ(loaded_gen.generation_id, committed1.value.generation_id);
+    EXPECT_EQ(loaded_gen.files.size(), std::size_t{4});
+
+    // 无效批次（非法文件名）必须在写任何正式文件前失败，保留上一代完好无损
+    std::vector<nav::StagedIslandFile> bad_gen = gen1;
+    bad_gen.push_back({"../escape.json", to_vec("{}"), true});
+    EXPECT_FALSE(nav::commit_island_generation(idir, island_id, "A", false, bad_gen).ok());
+    nav::IslandGenerationManifest after_bad{};
+    EXPECT_TRUE(nav::verify_island_generation(idir, &after_bad).ok());
+    EXPECT_EQ(after_bad.generation_id, committed1.value.generation_id);
+
+    // NavSession::try_attach 正常挂载完整代次
+    SimpleClock clk;
+    SimpleTouch tb;
+    petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+    petit::CoordMapper mapper(1280, 720);
+    SolidFrameSource frames(pano.clone());
+    petit::TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &guard;
+    ctx.clock = &clk;
+    ctx.mapper = &mapper;
+
+    nav::NavSessionOptions nopt{};
+    nopt.pi_root = tmp.path.string();
+    nopt.island_id = island_id;
+    nopt.allow_initial_map_open = false;
+
+    nav::NavSession sess_ok;
+    EXPECT_TRUE(sess_ok.try_attach(ctx, "woodcutting", nopt));
+
+    // 2. 模拟跨代混读/半写入：篡改 grid.bin 但未更新 generation.json -> 校验与挂载必须拒绝！
+    gd.set(1, 1, nav::GridCellKind::Blocked);
+    EXPECT_TRUE(nav::save_grid_bin(idir / "grid.bin", gd, true).ok());
+    EXPECT_FALSE(nav::verify_island_generation(idir).ok());
+    nav::NavSession sess_torn;
+    EXPECT_FALSE(sess_torn.try_attach(ctx, "woodcutting", nopt));
+
+    // 3. 缺失必需文件（删除 objects.json）-> 校验与挂载必须拒绝！
+    EXPECT_TRUE(nav::commit_island_generation(idir, island_id, "A", false, gen1).ok());
+    fs::remove(idir / "objects.json");
+    EXPECT_FALSE(nav::verify_island_generation(idir).ok());
+    nav::NavSession sess_missing;
+    EXPECT_FALSE(sess_missing.try_attach(ctx, "woodcutting", nopt));
+
+    // 4. 向后兼容：移除 generation.json 的旧缓存目录仍可平滑降级挂载！
+    EXPECT_TRUE(nav::commit_island_generation(idir, island_id, "A", false, gen1).ok());
+    fs::remove(idir / "generation.json");
+    EXPECT_TRUE(nav::verify_island_generation(idir).ok());
+    nav::NavSession sess_legacy;
+    EXPECT_TRUE(sess_legacy.try_attach(ctx, "woodcutting", nopt));
+
+    // 5. BPP 源快照 manifest 摘要校验：同长度篡改内容会被拒绝，V1 三列旧 manifest 保持兼容
+    const fs::path snap_root = tmp.path / "bpp_snap";
+    const fs::path src_root = tmp.path / "bpp_src";
+    const fs::path nav_dir = src_root / "Navmesh" / "Uid_99";
+    const fs::path btid_dir = src_root / "BlockTerrainInfo" / "Uid_99";
+    fs::create_directories(nav_dir);
+    fs::create_directories(btid_dir);
+    auto write_str = [](const fs::path& p, const std::string& s) {
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        ofs.write(s.data(), static_cast<std::streamsize>(s.size()));
+    };
+    write_str(nav_dir / "navmesh_2_10000031_1.nav", "NVDB_PAYLOAD_A");
+    for (const auto ly : bpp::kRequiredLayers) {
+        write_str(btid_dir / ("2_10000031_" + std::string(ly) + ".bin"), "BTID_PAYLOAD_A");
+    }
+    bpp::MapKey key{};
+    auto synced = bpp::sync_read_only_snapshot(snap_root, key, src_root, "com.miHoYo.Planet", "99");
+    EXPECT_TRUE(synced.ok());
+    auto loaded_snap = bpp::load_synced_snapshot(snap_root, key, "99");
+    EXPECT_TRUE(loaded_snap.ok());
+
+    // 同字节数篡改已同步的 navmesh 文件：带摘要的 manifest 必须直接拒绝读取该受损快照，
+    // 重新从 src_root 同步时必须识别摘要差异并修复该文件（不按相同 size+mtime 误判未变化）！
+    write_str(synced.value.navmesh_path, "NVDB_TAMPERED!");
+    EXPECT_FALSE(bpp::load_synced_snapshot(snap_root, key, "99").ok());
+    auto resynced = bpp::sync_read_only_snapshot(snap_root, key, src_root, "com.miHoYo.Planet", "99");
+    EXPECT_TRUE(resynced.ok());
+    EXPECT_TRUE(bpp::load_synced_snapshot(snap_root, key, "99").ok());
+    auto repaired_bytes = bpp::read_file_bytes(resynced.value.navmesh_path);
+    EXPECT_TRUE(repaired_bytes.ok());
+    EXPECT_EQ(std::string(repaired_bytes.value.begin(), repaired_bytes.value.end()),
+              std::string("NVDB_PAYLOAD_A"));
 }
 
 int main() {

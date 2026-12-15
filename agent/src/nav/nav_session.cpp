@@ -251,6 +251,10 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
     const auto dir_res = island_dir_path(pi_root, selected_id);
     if (!dir_res.ok()) return false;
     const fs::path island_dir = dir_res.value;
+    // 若存在原子代次清单 generation.json，挂载前严格校验整代文件齐备与摘要一致；旧无清单目录自动向后兼容。
+    if (auto gen_ok = verify_island_generation(island_dir); !gen_ok.ok()) {
+        return false;
+    }
     auto meta_res = load_island_meta(island_dir / "pano_meta.json");
     auto grid_res = load_grid_bin(island_dir / "grid.bin");
     if (!meta_res.ok() || !grid_res.ok() || grid_res.value.empty()) return false;
