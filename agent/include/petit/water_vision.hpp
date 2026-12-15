@@ -483,7 +483,8 @@ public:
     BobberHit detect(const ImageView& frame_bgr,
                      const CoordMapper& mapper,
                      std::optional<Point> predicted_xy = std::nullopt,
-                     const ReticleClassifierAI* reticle_ai = nullptr) const;
+                     const ReticleClassifierAI* reticle_ai = nullptr,
+                     bool use_onnx = true) const;
 
     static std::optional<BobberHit> detect_red_land_ring(
         const ImageView& frame_bgr,

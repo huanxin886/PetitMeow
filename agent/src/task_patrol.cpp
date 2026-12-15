@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "petit/cast_calibration.hpp"
 #include "petit/coastal/coastal_contour_tracker.hpp"
 #include "petit/coastal/coastal_obstacle_avoidance.hpp"
 #include "petit/coastal_contour.hpp"
@@ -1381,6 +1382,7 @@ bool check_bag_full(TaskContext& ctx, const ImageView& fv) {
 enum class FishAttemptResult {
     Caught,
     Missed,
+    OutOfRange,
     CastRejected,
     CompetitorAborted,
     StaminaStop,
@@ -2063,7 +2065,8 @@ FishAttemptResult attempt_fish_with_stamina_retry(
         }
         const AimCastOutcome ar = aim_and_cast_reticle_guarded(
             ctx, {target.cx, target.cy}, 0.35, 5.5, strict_hit, cancel_down,
-            side, guard_competitor, canal_mask_small, live_detect_fn, init_vel, cfg.cast_strategy);
+            side, guard_competitor, canal_mask_small, live_detect_fn, init_vel, cfg.cast_strategy,
+            {}, {}, cfg.use_onnx);
         if (ar.status == AimCastStatus::Stopped || ctx.should_stop()) {
             fishing_timing.finish(RouteResult::Cancelled);
             return FishAttemptResult::Aborted;
@@ -2138,7 +2141,7 @@ FishAttemptResult attempt_fish_with_stamina_retry(
         if (!hit_stamina) {
             if (!ar.cast_released) {
                 fishing_timing.finish(RouteResult::Failed);
-                return FishAttemptResult::Missed;
+                return (ar.status == AimCastStatus::Clamped) ? FishAttemptResult::OutOfRange : FishAttemptResult::Missed;
             }
             ++res.casts_attempted;
             const std::optional<Point> b_hint =
@@ -4622,6 +4625,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
     NavMotionTracker nav_trk;
     nav_trk.init(nav, start_t);
     std::optional<Point> exclude_xy;
+    RouteRecastTracker route_recast;
     double last_map_nav_coast_t = -1e9;
     // 地图返海连续失败是重启/掉线的硬信号；单次失败仍保留 20s 冷却恢复机会。
     int map_nav_fail_streak = 0;
@@ -5008,6 +5012,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
 
     auto do_turn_around = [&](bool force_inland_180 = false) -> bool {
         stop_cruise_timing();
+        route_recast.reset();
         // 运行期掉头观测点（纯日志发射，受节流窗限频，绝不阻塞或改变掉头控制律）。
         const char* turn_side_tag = (side == OceanSide::Left) ? "left"
                                   : ((side == OceanSide::Right) ? "right" : "none");
@@ -6683,15 +6688,36 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     return cy_720 > (side_ocean_fish ? 555.0 : 465.0);
                 }), fishes.end());
             }
+            bool retrying_route_recast = false;
+            if (route_recast.active()) {
+                if (route_recast.expired(walk_time_s, now)) {
+                    detail::emit_info(ctx, "沿岸小步接近后未能靠近原超距鱼影，结束本次越界补抛追踪");
+                    exclude_xy = Point{route_recast.target().cx, route_recast.target().cy};
+                    route_recast.reset();
+                    coastal_fish_confirm_streak = 0;
+                    coastal_fish_confirm_pt.reset();
+                    fishes.clear();
+                } else {
+                    const auto closer = route_recast.observe(
+                        fishes, s_cf_pre, walk_time_s,
+                        [&](const FishShadow& f) { return estimate_topdown_fish_dist_720(*ctx.mapper, {f.cx, f.cy}); });
+                    if (closer.has_value()) {
+                        fishes = {*closer};
+                        retrying_route_recast = true;
+                    } else {
+                        fishes.clear();
+                    }
+                }
+            }
             const double cand_dist_pre = fishes.empty()
                 ? 0.0
                 : estimate_topdown_fish_dist_720(*ctx.mapper, {fishes.front().cx, fishes.front().cy});
             const double cand_cy_720 = fishes.empty()
                 ? 0.0
                 : (static_cast<double>(fishes.front().cy - safe_pre.y) / s_cf_pre);
-            // 正前方过远鱼影继续沿海岸靠近后再停步瞄准（按所选抛竿策略读取远距延迟门限）。
+            // 正前方过远鱼影继续沿海岸靠近后再停步瞄准（按所选抛竿策略读取远距延迟门限；RouteRecast 已确认拉近时直接放行）。
             const bool fish_still_far_ahead =
-                has_bobber_tpl && !fishes.empty() &&
+                !retrying_route_recast && has_bobber_tpl && !fishes.empty() &&
                 (cand_dist_pre > cast_prof.far_ahead_dist_720 && cand_cy_720 < cast_prof.far_ahead_cy_720);
             PETIT_IF_DEBUG(
                 if (dbg_raw_fish_n > 0) {
@@ -6741,6 +6767,10 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     );
                     coastal_fish_confirm_streak = 0;
                     coastal_fish_confirm_pt.reset();
+                    if (retrying_route_recast) {
+                        detail::emit_info(ctx, "沿岸巡逻已靠近原越界鱼影，补抛一次……");
+                        route_recast.reset();
+                    }
                     res.fish_sighted += static_cast<int>(fishes.size());
                     pier_seen_ticks = 0;
                     // P0 必保修复：确认遇鱼停步掏竿前必须同步释放 contact 1 镜头指与移动指。
@@ -6996,7 +7026,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         funnel.record_catch();
                     } else if (f_res == FishAttemptResult::CastRejected) {
                         funnel.record_verify_reject();
-                    } else if (f_res == FishAttemptResult::Missed) {
+                    } else if (f_res == FishAttemptResult::Missed || f_res == FishAttemptResult::OutOfRange) {
                         const int d_esc = std::max(0, session_stats.escaped - escaped_before);
                         const int d_to = std::max(0, session_stats.timeouts - timeouts_before);
                         if (d_esc > 0) {
@@ -7062,14 +7092,23 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                         no_catch_timer.reset(ctx.clock->now_s());
                         visit_reset_used_since_catch = false;
                         exclude_xy.reset();
+                        route_recast.reset();
                         shallow_reject_streak = 0;
                         shallow_patrol_sec = 0.0;
                         if (coast_patrol_use_map_nav && nav.active()) nav.notify_event_completed();
+                    } else if (f_res == FishAttemptResult::OutOfRange && !retrying_route_recast) {
+                        // #603 首次超距取消不立即拉黑原鱼影，沿当前海岸巡逻路线小步接近后补抛 1 次。
+                        exclude_xy.reset();
+                        route_recast.arm(cand, cand_dist_pre, walk_time_s, ctx.clock->now_s());
+                        shallow_reject_streak = 0;
+                        detail::emit_info(ctx, "抛竿超距限位，继续沿海岸小步接近原鱼影后补抛一次");
                     } else if (f_res == FishAttemptResult::CastRejected) {
                         exclude_xy = Point{target.cx, target.cy};
+                        route_recast.reset();
                         ++shallow_reject_streak;
                     } else {
                         exclude_xy = Point{target.cx, target.cy};
+                        route_recast.reset();
                         shallow_reject_streak = 0;
                     }
                     if (!ctx.should_stop()) {
@@ -8606,8 +8645,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                 const bool sprint_curve_ok =
                     cfg.effective_smart_sprint() ? smart_sprint_track_ok : always_sprint_curve_ok;
                 const bool allow_sprint_now =
-                    !pier_any_nearby && !pier_early_warning && !boulder_ahead && stall_ticks == 0 &&
-                    coastal_fish_confirm_streak == 0 && sprint_ocean_ok &&
+                    !route_recast.active() && !pier_any_nearby && !pier_early_warning && !boulder_ahead &&
+                    stall_ticks == 0 && coastal_fish_confirm_streak == 0 && sprint_ocean_ok &&
                     coast.ahead_corridor_water_ratio < 0.22 && sprint_curve_ok;
                 CruiseControlOptions cruise_opts{};
                 cruise_opts.enforce_outer_ring = true;
@@ -8750,7 +8789,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     }
                 }
                 const bool allow_sprint_1d =
-                    !pier_ahead_1d && stall_ticks == 0 && coastal_fish_confirm_streak == 0 &&
+                    !route_recast.active() && !pier_ahead_1d && stall_ticks == 0 && coastal_fish_confirm_streak == 0 &&
                     coast.ocean_ratio >= 0.08 && coast.ahead_corridor_water_ratio < 0.22 && smart_1d_ok;
                 CruiseControlOptions cruise_opts{};
                 cruise_opts.enforce_outer_ring = true;
@@ -8815,7 +8854,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             }
             const bool smart_st_ok = !cfg.effective_smart_sprint() || (s3_dec.sprinting && !s3_dec.inland_boundary_risk);
             const bool allow_sprint_st =
-                !pier_ahead_st && stall_ticks == 0 && coastal_fish_confirm_streak == 0 &&
+                !route_recast.active() && !pier_ahead_st && stall_ticks == 0 && coastal_fish_confirm_streak == 0 &&
                 coast.ocean_ratio >= 0.08 && coast.ahead_corridor_water_ratio < 0.22 && smart_st_ok;
             CruiseControlOptions cruise_opts{};
             cruise_opts.enforce_outer_ring = true;
@@ -9887,7 +9926,7 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                         funnel.record_catch();
                     } else if (f_res == FishAttemptResult::CastRejected) {
                         funnel.record_verify_reject();
-                    } else if (f_res == FishAttemptResult::Missed) {
+                    } else if (f_res == FishAttemptResult::Missed || f_res == FishAttemptResult::OutOfRange) {
                         const int d_esc = std::max(0, session_stats.escaped - r_esc_before);
                         const int d_to = std::max(0, session_stats.timeouts - r_to_before);
                         if (d_esc > 0) {

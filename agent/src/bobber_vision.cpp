@@ -603,10 +603,12 @@ Rect BobberDetector::full_search_rect(const ImageView& frame_bgr, const CoordMap
 BobberHit BobberDetector::detect(const ImageView& frame_bgr,
                                  const CoordMapper& mapper,
                                  std::optional<Point> predicted_xy,
-                                 const ReticleClassifierAI* reticle_ai) const {
+                                 const ReticleClassifierAI* reticle_ai,
+                                 bool use_onnx) const {
     if (frame_bgr.empty() || frame_bgr.channels() < 3) return {};
 
-    const ReticleClassifierAI* active_ai = (reticle_ai != nullptr) ? reticle_ai : reticle_ai_;
+    const ReticleClassifierAI* active_ai =
+        use_onnx ? ((reticle_ai != nullptr) ? reticle_ai : reticle_ai_) : nullptr;
     const bool ai_ready = (active_ai != nullptr && active_ai->ready());
     const int fw = frame_bgr.width();
     const int fh = frame_bgr.height();

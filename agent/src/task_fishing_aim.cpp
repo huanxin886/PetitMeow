@@ -9,6 +9,7 @@
 #include <string>
 #include <tuple>
 
+#include "petit/cast_calibration.hpp"
 #include "petit/fish_tracker.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/virtual_joystick.hpp"
@@ -18,54 +19,9 @@ namespace petit {
 
 namespace {
 
-struct ReticleAimCalib {
-    double kx = 1.0 / kReticleBaseInvGain720; // 圈像素 / 手指像素，720p 基准（DPI 补偿默认 720P≈1.72, 1080P≈2.22）
-    double ky = 1.0 / kReticleBaseInvGain720;
-    double sxx = 0.0; // 滚动最小二乘累加项，保留用于长会话复核
-    double sxy = 0.0;
-    double syy = 0.0;
-    int n = 0;
-    int init_short_side = 0;
-    int init_dpi = 0;
-    bool explicit_test_override = false;
-
-    void ensure_dpi_default(int phys_short_side, int eff_dpi) {
-        if (explicit_test_override) {
-            return;
-        }
-        if (init_short_side != phys_short_side || init_dpi != eff_dpi) {
-            const double g = reticle_radial_gain_720(phys_short_side, eff_dpi);
-            kx = g;
-            ky = g;
-            sxx = 0.0;
-            sxy = 0.0;
-            syy = 0.0;
-            n = 0;
-            init_short_side = phys_short_side;
-            init_dpi = eff_dpi;
-        }
-    }
-
-    void observe(double sent_720, double observed_720, double& gain) {
-        // 小位移信噪比不足，反向位移通常来自丢圈跳变或另一目标，不能用来改模型。
-        if (std::abs(sent_720) < 6.0 || std::abs(observed_720) < 4.0 || sent_720 * observed_720 <= 0.0) {
-            return;
-        }
-        const double k_obs = observed_720 / sent_720;
-        if (k_obs < 1.0 || k_obs > 8.0) {
-            return;
-        }
-        gain = std::clamp(0.70 * gain + 0.30 * k_obs, 1.0, 8.0);
-        constexpr double kForget = 0.92;
-        sxx = kForget * sxx + sent_720 * sent_720;
-        sxy = kForget * sxy + sent_720 * observed_720;
-        syy = kForget * syy + observed_720 * observed_720;
-        if (n < 1000000) ++n;
-    }
-};
-
-// 必须跨抛竿/跨任务调用保留：首投测出的响应比如果随函数栈销毁，下一次仍会重复初始估计偏差。
-ReticleAimCalib g_reticle_aim_calib;
+// 必须跨抛竿/跨任务调用保留：内部严格隔离单竿临时倍率与 5-sample 滚动中位数稳定倍率，
+// 并按 (strategy, width, height) 持久化至可写 overrides 缓存目录。
+CastAdaptiveCalibrator g_reticle_aim_calib;
 
 using BobberDetectHookFn =
     std::function<BobberHit(const ImageView&, const CoordMapper&, std::optional<Point>, const ReticleClassifierAI*)>;
@@ -83,21 +39,17 @@ void set_bobber_detect_test_hook(BobberDetectHookFn hook) {
 }
 
 void reset_reticle_aim_calib_for_test(double kx, double ky, int n) {
-    g_reticle_aim_calib = ReticleAimCalib{};
-    if (kx > 0.0 && ky > 0.0) {
-        g_reticle_aim_calib.kx = kx;
-        g_reticle_aim_calib.ky = ky;
-        g_reticle_aim_calib.n = n;
-        g_reticle_aim_calib.explicit_test_override = true;
-    } else {
-        g_reticle_aim_calib.explicit_test_override = false;
-        g_reticle_aim_calib.init_short_side = 0;
-        g_reticle_aim_calib.init_dpi = 0;
-    }
+    g_reticle_aim_calib.reset_for_test(kx, ky, n);
 }
 
 std::tuple<double, double, int> get_reticle_aim_calib_for_test() {
-    return {g_reticle_aim_calib.kx, g_reticle_aim_calib.ky, g_reticle_aim_calib.n};
+    return {g_reticle_aim_calib.stable_kx(),
+            g_reticle_aim_calib.stable_ky(),
+            g_reticle_aim_calib.total_samples()};
+}
+
+int get_flick_overshoots_for_test() {
+    return g_reticle_aim_calib.flick_overshoots();
 }
 
 // 宿主机单测直接验证控制律，不依赖触控后端或真实帧。
@@ -579,7 +531,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     std::optional<std::pair<double, double>> initial_fish_velocity,
     CastStrategy cast_strategy,
     const LocalFishDetectFn& local_fish_detect_fn,
-    const std::function<bool(const ImageView&, Point)>& authorize_release) {
+    const std::function<bool(const ImageView&, Point)>& authorize_release,
+    bool use_onnx) {
     AimCastOutcome res{};
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) return res;
 
@@ -593,19 +546,39 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     const int frame_h = std::max(1, ctx.mapper->frame_height());
     const int phys_short_side = resolve_display_short_side(frame_h);
     const int eff_dpi = resolve_display_dpi(phys_short_side);
-    g_reticle_aim_calib.ensure_dpi_default(phys_short_side, eff_dpi);
+    const double default_gain = reticle_radial_gain_720(phys_short_side, eff_dpi);
+    const CastCalibrationKey calib_key = CastCalibrationKey::make(cast_strategy, frame_w, frame_h);
+    const CastCalibrationStore calib_store(CastCalibrationStore::resolve_cache_path(ctx));
+    const CastCalibrationStore* calib_store_ptr = calib_store.has_path() ? &calib_store : nullptr;
+    g_reticle_aim_calib.begin_cast(calib_key, default_gain, default_gain, calib_store_ptr);
+    bool trial_finalized = false;
+    auto finalize_trial = [&](bool hit_cast_success, std::string_view reason) {
+        if (trial_finalized) return;
+        trial_finalized = true;
+        (void)g_reticle_aim_calib.commit_cast(hit_cast_success, ctx.should_stop(), reason, calib_store_ptr);
+    };
+    struct TrialRollbackGuard {
+        std::function<void()> on_exit;
+        ~TrialRollbackGuard() noexcept {
+            if (on_exit) {
+                try { on_exit(); } catch (...) {}
+            }
+        }
+    } trial_guard{[&]() { finalize_trial(false, "uncommitted"); }};
     const Rect safe = ctx.mapper->safe_rect();
     const int safe_x0 = std::clamp(safe.x, 0, frame_w - 1);
     const int safe_y0 = std::clamp(safe.y, 0, frame_h - 1);
     const int safe_x1 = std::clamp(safe.right() - 1, safe_x0, frame_w - 1);
     const int safe_y1 = std::clamp(safe.bottom() - 1, safe_y0, frame_h - 1);
     const ReticleClassifierAI* reticle_ai =
-        (ctx.coastal_ai != nullptr && ctx.coastal_ai->reticle.ready()) ? &ctx.coastal_ai->reticle : nullptr;
+        (use_onnx && ctx.coastal_ai != nullptr && ctx.coastal_ai->reticle.ready())
+            ? &ctx.coastal_ai->reticle
+            : nullptr;
     auto detect_bobber_now = [&](const ImageView& fv, std::optional<Point> pred) -> BobberHit {
         if (g_bobber_detect_test_hook) {
             return g_bobber_detect_test_hook(fv, *ctx.mapper, pred, reticle_ai);
         }
-        return ctx.vision->bobber.detect(fv, *ctx.mapper, pred, reticle_ai);
+        return ctx.vision->bobber.detect(fv, *ctx.mapper, pred, reticle_ai, use_onnx);
     };
 
     auto check_aim_toasts = [&](const ImageView& fv, bool allow_ocr, bool* out_cast_rejected) -> bool {
@@ -671,16 +644,23 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     int edge_clamp_streak = 0;
     int dist_stall_streak = 0;
     double best_stall_dist_720 = 1e9;
-    // 按策略控制实线偏心收心次数与上游复核/甩枪状态（PR #229/#246/#429）。
+    // 按策略控制实线偏心收心次数与上游复核/甩枪状态（PR #229/#246/#429/#536/#603）。
     const bool has_live_fish_fn = static_cast<bool>(live_fish_detect_fn) || static_cast<bool>(local_fish_detect_fn);
     int solid_center_nudges = 0;
     bool direct_pending = prof.direct_first_move && has_live_fish_fn;
+    if (direct_pending && !g_reticle_aim_calib.consume_allow_flick()) {
+        direct_pending = false;
+        detail::emit_info(ctx, "连续两次首段过冲，本次降级改用分段瞄准");
+    }
     bool v034_first_miss_jump_done = false;
     bool direct_settling = false;
     bool last_step_was_direct = false;
     bool last_step_boundary_clipped = false;
     int direct_settle_samples = 0;
     std::optional<Point> direct_settle_prev_pt;
+    std::optional<double> direct_settle_prev_gap_720;
+    std::optional<Point> direct_start_bobber;
+    std::optional<Point> direct_target_pt;
     bool recheck_center_nudged = false;
     int hit_confirm_streak = 0;
     int miss_center_streak = 0;
@@ -804,14 +784,15 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         res.status = AimCastStatus::HitCast;
         res.final_bobber = bobber;
         res.last_frame = std::move(frame);
+        finalize_trial(true, "");
         PETIT_DBG_LOG(ctx, "[AIM] HitCast ms=" +
                                std::to_string(static_cast<int>(std::lround((ctx.clock->now_s() - started) * 1000.0))) +
                                " bob=(" + std::to_string(bobber.x) + "," + std::to_string(bobber.y) +
                                ") fish=(" + std::to_string(res.final_fish.x) + "," + std::to_string(res.final_fish.y) +
                                ") stick=(" + std::to_string(static_cast<int>(std::lround(stick_x))) + "," +
                                std::to_string(static_cast<int>(std::lround(stick_y))) +
-                               ") kx=" + std::to_string(static_cast<int>(std::lround(g_reticle_aim_calib.kx * 100.0))) +
-                               "% ky=" + std::to_string(static_cast<int>(std::lround(g_reticle_aim_calib.ky * 100.0))) + "%");
+                               ") kx=" + std::to_string(static_cast<int>(std::lround(g_reticle_aim_calib.stable_kx() * 100.0))) +
+                               "% ky=" + std::to_string(static_cast<int>(std::lround(g_reticle_aim_calib.stable_ky() * 100.0))) + "%");
         return res;
     };
 
@@ -908,6 +889,9 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             hit_refine_ticks = 0;
             direct_settling = false;
             direct_settle_prev_pt.reset();
+            direct_settle_prev_gap_720.reset();
+            direct_start_bobber.reset();
+            direct_target_pt.reset();
             direct_settle_samples = 0;
             last_step_was_direct = false;
             last_step_boundary_clipped = false;
@@ -922,32 +906,61 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         }
         none_streak = 0;
 
-        // FlickCast（PR #429）首段甩指后稳态观测：
-        // 等待浮标惯性停稳（帧间漂移 <= 8px）后再放行增益校准与微调；最多追加 2 次采样，仍未停稳则放弃本拍增益校准。
+        // FlickCast（PR #429/#536/#603）首段甩指后稳态观测：
+        // 等待浮标惯性停稳（帧间漂移 <= 8px）后再放行增益校准与微调；检测明显回弹与越过目标的过冲。
         if (direct_settling) {
             if (bh.state == BobberState::Hit || bh.state == BobberState::Red) {
+                if (bh.state == BobberState::Hit) {
+                    g_reticle_aim_calib.record_flick_result(/*overshot=*/false);
+                } else {
+                    g_reticle_aim_calib.reject_trial("red_ring");
+                }
                 direct_settling = false;
                 direct_settle_prev_pt.reset();
+                direct_settle_prev_gap_720.reset();
+                direct_start_bobber.reset();
+                direct_target_pt.reset();
             } else {
                 const bool has_prev_sample = direct_settle_prev_pt.has_value();
                 const double drift_720 = has_prev_sample
                     ? (std::hypot(static_cast<double>(bh.center.x - direct_settle_prev_pt->x),
                                   static_cast<double>(bh.center.y - direct_settle_prev_pt->y)) / s)
                     : 0.0;
+                const double gap_720 = std::hypot(
+                    static_cast<double>(bh.center.x - res.final_fish.x),
+                    static_cast<double>(bh.center.y - res.final_fish.y)) / s;
+                if (direct_settle_prev_gap_720.has_value()) {
+                    g_reticle_aim_calib.record_trial_rebound(*direct_settle_prev_gap_720, gap_720);
+                }
                 const bool moving = has_prev_sample && (drift_720 > kCastDirectDriftPx720);
                 if ((!has_prev_sample || moving) && direct_settle_samples < 2) {
                     direct_settle_prev_pt = bh.center;
+                    direct_settle_prev_gap_720 = gap_720;
                     ++direct_settle_samples;
-                    const double gap_720 = std::hypot(
-                        static_cast<double>(bh.center.x - res.final_fish.x),
-                        static_cast<double>(bh.center.y - res.final_fish.y)) / s;
                     ctx.clock->sleep_s((gap_720 <= 50.0 || moving) ? kCastDirectSlowGapS : kCastDirectSampleGapS);
                     continue;
                 }
                 direct_settling = false;
                 direct_settle_prev_pt.reset();
+                direct_settle_prev_gap_720.reset();
+                if (direct_start_bobber.has_value() && direct_target_pt.has_value()) {
+                    const double sx0 = static_cast<double>(direct_start_bobber->x);
+                    const double sy0 = static_cast<double>(direct_start_bobber->y);
+                    const double tx0 = static_cast<double>(direct_target_pt->x);
+                    const double ty0 = static_cast<double>(direct_target_pt->y);
+                    const double cx0 = static_cast<double>(bh.center.x);
+                    const double cy0 = static_cast<double>(bh.center.y);
+                    const bool crossed_x =
+                        ((sx0 - tx0) * (cx0 - tx0) < 0.0) && (std::abs(cx0 - tx0) > kCastDirectDriftPx720 * s);
+                    const bool crossed_y =
+                        ((sy0 - ty0) * (cy0 - ty0) < 0.0) && (std::abs(cy0 - ty0) > kCastDirectDriftPx720 * s);
+                    g_reticle_aim_calib.record_flick_result(crossed_x || crossed_y);
+                }
+                direct_start_bobber.reset();
+                direct_target_pt.reset();
                 if (moving) {
-                    // 连续 2 次观测后仍在大幅滑移：放弃本拍增益校准（防残余惯性污染 kx/ky），并重置移动历史。
+                    // 连续 2 次观测后仍在大幅滑移：拒绝本竿学习并重置移动历史，防残余惯性污染稳定倍率。
+                    g_reticle_aim_calib.reject_trial("unsettled_drift");
                     prev_bobber.reset();
                     prev_bobber_scale = 1.0;
                     last_sent_dx = 0.0;
@@ -958,7 +971,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             }
         }
 
-        // 自校准单指摇杆增益（仅在水面非限位态接受同号响应，防红圈边缘/限位态把增益拉飞）与卡限位检测。
+        // 自校准单指摇杆增益（仅写入本竿临时倍率，真正命中松手后再经滚动中位数 <=8% 限幅晋升稳定倍率）。
         if (prev_bobber.has_value()) {
             const double drx = (bh.center.x - prev_bobber->x) / s;
             const double dry = (bh.center.y - prev_bobber->y) / s;
@@ -969,21 +982,21 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                  std::abs(bh.scale / prev_bobber_scale - 1.0) <= 0.18);
             if (allow_gain_cal && scale_stable) {
                 if (last_step_was_direct) {
-                    // PR #429 直接位移校准护栏：半途限位或边界截断偏离预期 > max(8px, 40%) 时跳过更新增益，
+                    // PR #429/#536 直接位移校准护栏：半途限位或边界截断偏离预期 > max(8px, 40%) 时跳过更新增益，
                     // 但保留 prev_bobber 与 last_sent_dx/dy 使下方 motion_clamp_streak 仍能准确统计顶边限位。
-                    const double exp_x = last_sent_dx * g_reticle_aim_calib.kx;
-                    const double exp_y = last_sent_dy * g_reticle_aim_calib.ky;
+                    const double exp_x = last_sent_dx * g_reticle_aim_calib.live_kx();
+                    const double exp_y = last_sent_dy * g_reticle_aim_calib.live_ky();
                     const double tol_x = std::max(kCastDirectDriftPx720, std::abs(exp_x) * kCastDirectMaxTravelError);
                     const double tol_y = std::max(kCastDirectDriftPx720, std::abs(exp_y) * kCastDirectMaxTravelError);
                     const bool x_ok = (std::abs(drx - exp_x) <= tol_x);
                     const bool y_ok = (std::abs(dry - exp_y) <= tol_y);
                     if (!last_step_boundary_clipped && x_ok && y_ok) {
-                        g_reticle_aim_calib.observe(last_sent_dx, drx, g_reticle_aim_calib.kx);
-                        g_reticle_aim_calib.observe(last_sent_dy, dry, g_reticle_aim_calib.ky);
+                        g_reticle_aim_calib.observe_live_axis(0, last_sent_dx, drx);
+                        g_reticle_aim_calib.observe_live_axis(1, last_sent_dy, dry);
                     }
                 } else {
-                    g_reticle_aim_calib.observe(last_sent_dx, drx, g_reticle_aim_calib.kx);
-                    g_reticle_aim_calib.observe(last_sent_dy, dry, g_reticle_aim_calib.ky);
+                    g_reticle_aim_calib.observe_live_axis(0, last_sent_dx, drx);
+                    g_reticle_aim_calib.observe_live_axis(1, last_sent_dy, dry);
                 }
             }
             const double sent = std::hypot(last_sent_dx, last_sent_dy);
@@ -1295,14 +1308,15 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                             const double edge_dx_720 = static_cast<double>(nearby->cx - rbh.center.x) / s;
                             const double edge_dy_720 = static_cast<double>(nearby->cy - rbh.center.y) / s;
                             const double step_frac = std::min(kCastCenterMaxFrac, kCastCenterMaxStepPx720 / nearby_d_720);
-                            const double safe_kx = std::max(1.0, g_reticle_aim_calib.kx);
-                            const double safe_ky = std::max(1.0, g_reticle_aim_calib.ky);
+                            const double safe_kx = std::max(1.0, g_reticle_aim_calib.live_kx());
+                            const double safe_ky = std::max(1.0, g_reticle_aim_calib.live_ky());
                             const AntiWindupStickStep aw_step = compute_reticle_anti_windup_step(
                                 stick_x, stick_y,
                                 edge_dx_720 * step_frac, edge_dy_720 * step_frac,
                                 1.0 / safe_kx, 1.0 / safe_ky,
                                 kCastCenterMaxStepPx720, kMaxStickRadius720);
                             if (std::hypot(aw_step.delta_sx, aw_step.delta_sy) >= 1.5) {
+                                g_reticle_aim_calib.record_trial_motion(/*is_direct=*/false, /*is_probing=*/false, /*is_retry=*/false);
                                 last_sent_dx = aw_step.delta_sx;
                                 last_sent_dy = aw_step.delta_sy;
                                 stick_x = aw_step.next_sx;
@@ -1397,7 +1411,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 if (!mirage_far_empty) {
                     lost_hit_recover_tries = 0;
                     // 按策略执行实线偏心收心（v034_classic 最多 1 次 ±18dp，mobile_refined 最多 2 次 ±26dp）。
-                    if (solid_center_nudges < prof.max_solid_center_nudges && bh.ai_used && g_reticle_aim_calib.n >= 2) {
+                    if (solid_center_nudges < prof.max_solid_center_nudges && bh.ai_used &&
+                        g_reticle_aim_calib.total_samples() >= 2) {
                         const double edge_dx = (cur_fx - bh.center.x) / s;
                         const double edge_dy = (cur_fy - bh.center.y) / s;
                         const double edge_dist = std::hypot(edge_dx, edge_dy);
@@ -1408,8 +1423,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                             const AntiWindupStickStep aw_solid = compute_reticle_anti_windup_step(
                                 stick_x, stick_y,
                                 edge_dx * frac, edge_dy * frac,
-                                1.0 / std::max(1.0, g_reticle_aim_calib.kx),
-                                1.0 / std::max(1.0, g_reticle_aim_calib.ky),
+                                1.0 / std::max(1.0, g_reticle_aim_calib.live_kx()),
+                                1.0 / std::max(1.0, g_reticle_aim_calib.live_ky()),
                                 prof.solid_nudge_max_stick_step, kMaxStickRadius720);
                             const double nx = aw_solid.next_sx;
                             const double ny = aw_solid.next_sy;
@@ -1527,21 +1542,28 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         double ey = (aim_ty - active_bobber_center.y) / s;
         const double dist = std::hypot(ex, ey);
 
-        // FlickCast（PR #429）首段直达甩枪：首次实时同步鱼影完成且距离 >75px 时绕过 24dp 步长限制，
-        // 按射线-圆周保向公式一步推到位并进入 120ms 稳态观测。
+        // FlickCast（PR #429/#536）首段直达甩枪：首次实时同步鱼影完成且距离 >75px 时绕过 24dp 步长限制，
+        // 按分轴置信度比例与射线-圆周保向公式一步推到位并进入 120ms 稳态观测。
         if (direct_pending && !first_live_snap) {
             direct_pending = false;
             if (bh.state != BobberState::Hit && dist > kCastDirectMinDist720) {
-                const bool calib_ready = (g_reticle_aim_calib.n >= 2);
+                const double direct_frac = g_reticle_aim_calib.direct_fraction(ex, ey);
                 const MobileFlickStickTarget flick = compute_mobile_flick_stick_target(
-                    stick_x, stick_y, ex, ey,
-                    g_reticle_aim_calib.kx, g_reticle_aim_calib.ky,
-                    calib_ready, kMaxStickRadius720);
+                    stick_x, stick_y, ex * direct_frac, ey * direct_frac,
+                    g_reticle_aim_calib.live_kx(), g_reticle_aim_calib.live_ky(),
+                    /*calibrated=*/true, kMaxStickRadius720);
                 direct_settling = true;
                 direct_settle_samples = 0;
                 direct_settle_prev_pt.reset();
+                direct_settle_prev_gap_720.reset();
+                direct_start_bobber = active_bobber_center;
+                direct_target_pt = Point{
+                    static_cast<int>(std::lround(aim_tx)),
+                    static_cast<int>(std::lround(aim_ty)),
+                };
                 last_step_was_direct = true;
                 last_step_boundary_clipped = flick.boundary_clipped;
+                g_reticle_aim_calib.record_trial_motion(/*is_direct=*/true, /*is_probing=*/false, /*is_retry=*/false);
 
                 last_sent_dx = flick.delta_sx;
                 last_sent_dy = flick.delta_sy;
@@ -1554,7 +1576,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 cur_ax = ax;
                 cur_ay = ay;
                 detail::emit_info(ctx, "甩枪首段直达 [dist=" + std::to_string(static_cast<int>(std::lround(dist))) +
-                                           "px scale=" + std::to_string(static_cast<int>(std::lround(flick.scale_factor * 100.0))) +
+                                           "px scale=" + std::to_string(static_cast<int>(std::lround(direct_frac * 100.0))) +
                                            "% stick=(" + std::to_string(static_cast<int>(std::lround(stick_x))) + "," +
                                            std::to_string(static_cast<int>(std::lround(stick_y))) + ")" +
                                            (flick.boundary_clipped ? " clipped" : "") + "]");
@@ -1569,8 +1591,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
         if (cast_strategy == CastStrategy::V034Classic && !v034_first_miss_jump_done &&
             bh.state == BobberState::Miss && dist > 95.0) {
             v034_first_miss_jump_done = true;
-            const double safe_kx = std::max(1.0, g_reticle_aim_calib.kx);
-            const double safe_ky = std::max(1.0, g_reticle_aim_calib.ky);
+            const double safe_kx = std::max(1.0, g_reticle_aim_calib.live_kx());
+            const double safe_ky = std::max(1.0, g_reticle_aim_calib.live_ky());
             const AntiWindupStickStep jump = compute_reticle_anti_windup_step(
                 stick_x, stick_y, ex * 0.85, ey * 0.85,
                 1.0 / safe_kx, 1.0 / safe_ky,
@@ -1598,6 +1620,7 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             ctx.clock->sleep_s(0.06);
             continue;
         }
+        bool used_probing_sweep = false;
         if (near_miss) {
             if (prof.verify_fish_before_release && near_miss_streak >= 3) {
                 constexpr std::array<std::pair<double, double>, 6> kHexMicroSweep = {{
@@ -1608,12 +1631,14 @@ AimCastOutcome aim_and_cast_reticle_guarded(
                 ex += ox;
                 ey += oy;
                 ++micro_idx;
+                used_probing_sweep = true;
             } else {
                 const auto [ox, oy] = detail::reticle_near_miss_offset(dist, near_miss_streak, micro_idx);
                 if (ox != 0.0 || oy != 0.0) {
                     ex += ox;
                     ey += oy;
                     ++micro_idx;
+                    used_probing_sweep = true;
                 }
             }
         }
@@ -1630,10 +1655,11 @@ AimCastOutcome aim_and_cast_reticle_guarded(
             next_sx = best_hit_sx;
             next_sy = best_hit_sy;
         } else {
-            // deadbeat：按持久化响应比一次算出目标手指位置；首投 k 偏差由下一投自校准吸收。
-            next_sx = detail::reticle_deadbeat_axis(stick_x, ex, g_reticle_aim_calib.kx);
-            next_sy = detail::reticle_deadbeat_axis(stick_y, ey, g_reticle_aim_calib.ky);
+            // deadbeat：按单竿实时倍率算出目标手指位置；命中松手后才晋升至持久化稳定倍率。
+            next_sx = detail::reticle_deadbeat_axis(stick_x, ex, g_reticle_aim_calib.live_kx());
+            next_sy = detail::reticle_deadbeat_axis(stick_y, ey, g_reticle_aim_calib.live_ky());
         }
+        g_reticle_aim_calib.record_trial_motion(/*is_direct=*/false, used_probing_sweep, recover_lost_hit);
         const double next_len = std::hypot(next_sx, next_sy);
         if (next_len > kMaxStickRadius720) {
             // #712 Anti-Windup 射线-圆周保向裁剪至 <= 0.95*R_max (114px@720)：

@@ -378,7 +378,8 @@ AimCastOutcome aim_and_cast_reticle_guarded(
     std::optional<std::pair<double, double>> initial_fish_velocity = std::nullopt,
     CastStrategy cast_strategy = CastStrategy::V034Classic,
     const LocalFishDetectFn& local_fish_detect_fn = {},
-    const std::function<bool(const ImageView&, Point)>& authorize_release = {});
+    const std::function<bool(const ImageView&, Point)>& authorize_release = {},
+    bool use_onnx = true);
 
 inline constexpr double kReacquireFishRadiusPx720 = 145.0;
 

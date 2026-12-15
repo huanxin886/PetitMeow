@@ -96,6 +96,7 @@ add_library(petit_core STATIC
     src/probe_vision_ops.cpp
     src/route_metrics.cpp
     src/tasks.cpp
+    src/cast_calibration.cpp
     src/task_fishing.cpp
     src/task_fishing_aim.cpp
     src/task_start_game.cpp
@@ -404,4 +405,17 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_p1_footprints_and_funnel PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_p1_footprints_and_funnel COMMAND test_p1_footprints_and_funnel)
+
+    # P1-4 抛竿稳定化/持久化/RouteRecast、巡海绕码头与安全停自救、触控回执与 Astra 收口独立离线单测
+    add_executable(test_p1_cast_patrol tests/test_p1_cast_patrol.cpp)
+    target_link_libraries(test_p1_cast_patrol PRIVATE petit_core)
+    target_include_directories(test_p1_cast_patrol PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_definitions(test_p1_cast_patrol PRIVATE PETIT_REPO_RESOURCE_DIR="${PETIT_REPO_RESOURCE_DIR}")
+    if (NOT MSVC)
+        target_compile_options(test_p1_cast_patrol PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_p1_cast_patrol PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_p1_cast_patrol COMMAND test_p1_cast_patrol)
 endif()
