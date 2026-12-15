@@ -17,8 +17,13 @@ import com.aliothmoon.maafw.notification.provider.SmtpProvider
 import com.aliothmoon.maafw.notification.provider.TelegramProvider
 import io.mockk.coEvery
 import io.mockk.mockk
+import jakarta.mail.AuthenticationFailedException
+import jakarta.mail.MessagingException
+import java.io.IOException
+import javax.net.ssl.SSLHandshakeException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -259,5 +264,55 @@ class NotificationProviderConfigTest {
             ).send("t", "c"),
             R.string.notification_err_webhook_body_empty,
         )
+    }
+
+    @Test
+    fun smtpEnforcesServerIdentityCheckAndStarttlsRequired() = runBlocking {
+        val base = NotificationSettings(
+            smtpServer = "smtp.example.com",
+            smtpPort = "465",
+            smtpFrom = "a@example.com",
+            smtpTo = "b@example.com",
+            smtpRequireAuthentication = "true",
+            smtpUser = "user",
+            smtpPassword = "secret",
+        )
+        // 1. 隐式 SSL/TLS 模式：强制 checkserveridentity=true
+        val sslProvider = SmtpProvider(manager(base.copy(smtpUseSsl = "true")))
+        val sslProps = sslProvider.buildSessionProperties(base.copy(smtpUseSsl = "true"))
+        assertNotNull(sslProps)
+        assertEquals("true", sslProps!!.getProperty("mail.smtp.ssl.enable"))
+        assertEquals("true", sslProps.getProperty("mail.smtp.ssl.checkserveridentity"))
+        assertEquals("false", sslProps.getProperty("mail.smtp.starttls.enable"))
+
+        // 2. 非 SSL 模式：强制启用并要求 STARTTLS + checkserveridentity=true，杜绝明文降级
+        val starttlsSettings = base.copy(smtpPort = "587", smtpUseSsl = "false")
+        val starttlsProps = sslProvider.buildSessionProperties(starttlsSettings)
+        assertNotNull(starttlsProps)
+        assertEquals("false", starttlsProps!!.getProperty("mail.smtp.ssl.enable"))
+        assertEquals("true", starttlsProps.getProperty("mail.smtp.starttls.enable"))
+        assertEquals("true", starttlsProps.getProperty("mail.smtp.starttls.required"))
+        assertEquals("true", starttlsProps.getProperty("mail.smtp.ssl.checkserveridentity"))
+
+        // 3. 精准区分认证失败、TLS 证书失败、STARTTLS 协商失败与网络瞬态故障
+        val authRes = SmtpProvider(manager(starttlsSettings)) {
+            throw AuthenticationFailedException("535 auth failed")
+        }.send("t", "c")
+        assertFailed(authRes, R.string.notification_err_smtp_auth_failed)
+
+        val certRes = SmtpProvider(manager(starttlsSettings)) {
+            throw MessagingException("handshake failed", SSLHandshakeException("hostname mismatch"))
+        }.send("t", "c")
+        assertFailed(certRes, R.string.notification_err_smtp_tls_cert)
+
+        val tlsReqRes = SmtpProvider(manager(starttlsSettings)) {
+            throw MessagingException("STARTTLS is required but host does not support STARTTLS")
+        }.send("t", "c")
+        assertFailed(tlsReqRes, R.string.notification_err_smtp_tls_required)
+
+        val netRes = SmtpProvider(manager(starttlsSettings)) {
+            throw MessagingException("connect timed out", IOException("timeout"))
+        }.send("t", "c")
+        assertTrue("Expected Transient for network timeout, got $netRes", netRes is NotificationSendResult.Transient)
     }
 }

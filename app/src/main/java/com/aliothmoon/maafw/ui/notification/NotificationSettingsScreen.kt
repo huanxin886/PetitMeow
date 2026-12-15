@@ -430,6 +430,7 @@ private fun ProviderConfig(
         )
 
         "SMTP" -> {
+            val useSsl = settings.smtpUseSsl.toPrefBoolean()
             Field(
                 value = settings.smtpServer,
                 label = stringResource(R.string.notification_label_smtp_server),
@@ -439,13 +440,21 @@ private fun ProviderConfig(
             Field(
                 value = settings.smtpPort,
                 label = stringResource(R.string.notification_label_smtp_port),
-                placeholder = "465",
+                placeholder = if (useSsl) "465" else "587",
                 onValueChange = { v -> onIntent(NotificationIntent.UpdateSettings { copy(smtpPort = v) }) },
             )
             MaaSwitchRow(
                 label = stringResource(R.string.notification_use_ssl),
-                checked = settings.smtpUseSsl.toPrefBoolean(),
+                checked = useSsl,
                 onCheckedChange = { v -> onIntent(NotificationIntent.UpdateSettings { copy(smtpUseSsl = v.toString()) }) },
+            )
+            Text(
+                text = stringResource(
+                    if (useSsl) R.string.notification_smtp_tls_hint_ssl
+                    else R.string.notification_smtp_tls_hint_starttls,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             MaaSwitchRow(
                 label = stringResource(R.string.notification_requires_auth),
