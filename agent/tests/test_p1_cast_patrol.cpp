@@ -31,6 +31,34 @@ void set_bobber_detect_test_hook(BobberDetectHookFn hook);
 void reset_reticle_aim_calib_for_test(double kx = 2.5, double ky = 2.5, int n = 0);
 std::tuple<double, double, int> get_reticle_aim_calib_for_test();
 int get_flick_overshoots_for_test();
+
+struct PatrolGroundMotionEval {
+    bool had_cam_yaw = false;
+    double curved_prog_px = 0.0;
+    bool genuine_fwd_scroll = false;
+    bool curved_moving = false;
+    bool confirmed_fwd_this_step = false;
+    bool land_stationary = false;
+    bool pure_horiz_yaw_stall = false;
+};
+PatrolGroundMotionEval evaluate_patrol_ground_motion(bool commanded_walk,
+                                                     bool land_ok,
+                                                     double land_mad,
+                                                     double land_shift,
+                                                     double mot,
+                                                     double sdx,
+                                                     double sdy,
+                                                     double window_yaw_dx,
+                                                     double deg_per_px) noexcept;
+std::uint64_t compute_frame_scene_cache_hash(const ImageView& rf) noexcept;
+std::optional<FishShadow> update_river_fish_confirm_streak(int& streak,
+                                                           std::optional<Point>& last_pt,
+                                                           const std::vector<FishShadow>& fishes,
+                                                           double scale,
+                                                           double max_dist_720 = 160.0);
+std::pair<double, double> estimate_inland_shift_720_for_test(const ImageView& prev_bgr,
+                                                             const ImageView& cur_bgr,
+                                                             OceanSide side);
 } // namespace petit::detail
 
 namespace {
@@ -555,20 +583,38 @@ public:
     int click_calls = 0;
     int swipe_calls = 0;
     std::vector<int> down_contacts;
+    int last_cam_x = -1;
+    bool cam_moved_horiz_in_seg = false;
+    int cam_horiz_drags = 0;
 
-    bool touch_down(int contact, int, int, int) override {
+    bool touch_down(int contact, int x, int, int) override {
         ++down_calls;
         down_contacts.push_back(contact);
+        if (contact == petit::VirtualJoystick::kCameraContact) {
+            last_cam_x = x;
+            cam_moved_horiz_in_seg = false;
+        }
         return !fail_down;
     }
-    bool touch_move(int, int, int, int) override {
+    bool touch_move(int contact, int x, int, int) override {
         ++move_calls;
+        if (contact == petit::VirtualJoystick::kCameraContact && last_cam_x >= 0 && x != last_cam_x) {
+            cam_moved_horiz_in_seg = true;
+            last_cam_x = x;
+        }
         return !fail_move;
     }
     bool touch_up(int contact) override {
         ++up_calls;
         if (fail_up && (fail_up_contact < 0 || fail_up_contact == contact)) {
             return false;
+        }
+        if (contact == petit::VirtualJoystick::kCameraContact) {
+            if (cam_moved_horiz_in_seg) {
+                ++cam_horiz_drags;
+            }
+            cam_moved_horiz_in_seg = false;
+            last_cam_x = -1;
         }
         return true;
     }
@@ -751,6 +797,346 @@ PETIT_TEST(astra_02_02_smooth_turn_servo_revert_and_drag_failure_zero_yaw) {
     }
     EXPECT_TRUE(locked);
     EXPECT_TRUE(std::abs(servo.net_yaw_dx()) >= cfg.min_turn_dx);
+}
+
+PETIT_TEST(astra_02_01_09h_09k_ground_motion_land_ok_signed_sdy_and_yaw_phase) {
+    // 1. 无有效陆地样本 (land_ok=false, 默认返回 10.0) 严禁误判为真实前向推进或静止
+    {
+        const auto ev = petit::detail::evaluate_patrol_ground_motion(
+            /*commanded_walk=*/true, /*land_ok=*/false, /*land_mad=*/10.0,
+            /*land_shift=*/16.0, /*mot=*/5.0, /*sdx=*/0.0, /*sdy=*/16.0,
+            /*window_yaw_dx=*/0.0, /*deg_per_px=*/0.112);
+        EXPECT_FALSE(ev.confirmed_fwd_this_step);
+        EXPECT_FALSE(ev.land_stationary);
+    }
+
+    // 2. 有符号 sdy：负向 sdy=-16（后退/上晃）绝不视作前向滚动；横向摆镜+零纵向滚动 (|sdy|<8) 触发 pure_horiz_yaw_stall
+    {
+        const auto neg = petit::detail::evaluate_patrol_ground_motion(
+            true, true, 5.0, 18.0, 5.0, 12.0, -16.0, 0.0, 0.112);
+        EXPECT_FALSE(neg.genuine_fwd_scroll);
+        EXPECT_FALSE(neg.confirmed_fwd_this_step);
+        EXPECT_FALSE(neg.pure_horiz_yaw_stall);
+
+        const auto horiz = petit::detail::evaluate_patrol_ground_motion(
+            true, true, 5.0, 16.0, 5.0, 16.0, 0.0, 0.0, 0.112);
+        EXPECT_FALSE(horiz.genuine_fwd_scroll);
+        EXPECT_FALSE(horiz.confirmed_fwd_this_step);
+        EXPECT_TRUE(horiz.pure_horiz_yaw_stall);
+    }
+
+    // 3. 正向 sdy=+16 + 有效陆地样本 -> 确认真实前向推进
+    {
+        const auto pos = petit::detail::evaluate_patrol_ground_motion(
+            true, true, 4.5, 16.0, 4.5, 0.0, 16.0, 0.0, 0.112);
+        EXPECT_TRUE(pos.genuine_fwd_scroll);
+        EXPECT_TRUE(pos.confirmed_fwd_this_step);
+        EXPECT_FALSE(pos.land_stationary);
+        EXPECT_FALSE(pos.pure_horiz_yaw_stall);
+    }
+
+    // 4. 09-K 偏航相位对齐：未发转镜命令 (window_yaw_dx=0) 不计 had_cam_yaw；前一拍发出的转镜命令计入本窗
+    {
+        const auto no_yaw = petit::detail::evaluate_patrol_ground_motion(
+            true, true, 1.0, 16.0, 3.0, -40.0, 12.0, 0.0, 0.112);
+        EXPECT_FALSE(no_yaw.had_cam_yaw);
+        EXPECT_NEAR(no_yaw.curved_prog_px, 0.0, 1e-9);
+
+        const auto with_prev_yaw = petit::detail::evaluate_patrol_ground_motion(
+            true, true, 1.0, 42.0, 3.0, -40.0, 12.0, 120.0, 0.112);
+        EXPECT_TRUE(with_prev_yaw.had_cam_yaw);
+        EXPECT_TRUE(with_prev_yaw.genuine_fwd_scroll);
+        EXPECT_TRUE(with_prev_yaw.curved_moving);
+        EXPECT_TRUE(with_prev_yaw.confirmed_fwd_this_step);
+    }
+}
+
+PETIT_TEST(astra_02_31_river_fish_confirm_neighbor_pairing_and_reset) {
+    int streak = 0;
+    std::optional<petit::Point> last_pt;
+
+    auto mk_fish = [](int x, int y, double score = 0.8) {
+        petit::FishShadow f{};
+        f.cx = x;
+        f.cy = y;
+        f.score = score;
+        return f;
+    };
+
+    // 1. 远距离交替噪点 (280,200) -> (860,200) 必须重置 streak=1，绝不合并确认
+    EXPECT_FALSE(petit::detail::update_river_fish_confirm_streak(
+        streak, last_pt, {mk_fish(280, 200)}, 1.0).has_value());
+    EXPECT_EQ(streak, 1);
+    EXPECT_FALSE(petit::detail::update_river_fish_confirm_streak(
+        streak, last_pt, {mk_fish(860, 200)}, 1.0).has_value());
+    EXPECT_EQ(streak, 1);
+    EXPECT_TRUE(last_pt.has_value() && last_pt->x == 860 && last_pt->y == 200);
+
+    // 2. 同鱼邻域配对（多鱼中挑选距 (860,200) 最近的 (920,230)，dist≈67<=160）确认命中并返回该鱼
+    const auto matched = petit::detail::update_river_fish_confirm_streak(
+        streak, last_pt, {mk_fish(200, 180), mk_fish(920, 230)}, 1.0);
+    EXPECT_TRUE(matched.has_value());
+    EXPECT_EQ(matched->cx, 920);
+    EXPECT_EQ(matched->cy, 230);
+    EXPECT_EQ(streak, 2);
+
+    // 3. 空帧彻底清零 streak 与坐标
+    EXPECT_FALSE(petit::detail::update_river_fish_confirm_streak(
+        streak, last_pt, {}, 1.0).has_value());
+    EXPECT_EQ(streak, 0);
+    EXPECT_FALSE(last_pt.has_value());
+
+    // 4. 1080p (scale=1.5) 邻域半径同步缩放至 240px
+    EXPECT_FALSE(petit::detail::update_river_fish_confirm_streak(
+        streak, last_pt, {mk_fish(400, 300)}, 1.5).has_value());
+    EXPECT_FALSE(petit::detail::update_river_fish_confirm_streak(
+        streak, last_pt, {mk_fish(660, 300)}, 1.5).has_value()); // 260px > 240px -> 重置
+    EXPECT_EQ(streak, 1);
+    const auto matched_1080 = petit::detail::update_river_fish_confirm_streak(
+        streak, last_pt, {mk_fish(880, 300)}, 1.5); // 220px <= 240px -> 确认
+    EXPECT_TRUE(matched_1080.has_value());
+    EXPECT_EQ(matched_1080->cx, 880);
+}
+
+PETIT_TEST(astra_09l_frame_scene_cache_hash_immune_to_reused_buffer_pointer) {
+    petit::Image buf(320, 180, 3);
+    const std::uint8_t* fixed_ptr = buf.data();
+
+    // 帧 A：左侧海面 + 右侧沙滩
+    buf.fill_rect_bgr({0, 0, 160, 180}, 190, 120, 30);
+    buf.fill_rect_bgr({160, 0, 160, 180}, 140, 175, 205);
+    const std::uint64_t h_a1 = petit::detail::compute_frame_scene_cache_hash(buf.view());
+    const std::uint64_t h_a2 = petit::detail::compute_frame_scene_cache_hash(buf.view());
+    EXPECT_TRUE(h_a1 != 0u);
+    EXPECT_EQ(h_a1, h_a2);
+
+    // 在完全相同的堆地址原地覆写为帧 B（右侧海面 + 左侧沙滩），摘要必须改变
+    buf.fill_rect_bgr({0, 0, 160, 180}, 140, 175, 205);
+    buf.fill_rect_bgr({160, 0, 160, 180}, 190, 120, 30);
+    EXPECT_EQ(buf.data(), fixed_ptr);
+    const std::uint64_t h_b = petit::detail::compute_frame_scene_cache_hash(buf.view());
+    EXPECT_TRUE(h_b != h_a1);
+}
+
+PETIT_TEST(astra_02_03_09h_empty_frame_servo_guard_and_reseat_preserves_clean_state) {
+    struct AlwaysIdleHud final : public petit::IHudProbe {
+        bool is_idle_hud(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+        bool is_rod_equipped(const petit::ImageView&, const petit::CoordMapper&) override { return true; }
+    } hud;
+
+    // 1. 验证 02-03 纯陆地静止重按路径真实执行，退出零触点残留，且重按当拍不穿入同拍二次卡滞误触发。
+    {
+        StepClock clock;
+        clock.t = 50.0;
+        FaultInjectTouchBackend hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        // 构造带纹理的静态海岸帧（左侧清晰深海 + 右侧干沙滩，且左下非空圈以免先走空圈分支）
+        petit::Image coast_img(1280, 720, 3);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = coast_img.row(y);
+            for (int x = 0; x < 1280; ++x) {
+                if (x < 460) {
+                    row[x * 3 + 0] = 205;
+                    row[x * 3 + 1] = 148;
+                    row[x * 3 + 2] = 35;
+                } else {
+                    const int tex = ((x / 16 + y / 16) % 2 == 0) ? 10 : -10;
+                    row[x * 3 + 0] = static_cast<std::uint8_t>(142 + tex);
+                    row[x * 3 + 1] = static_cast<std::uint8_t>(178 + tex);
+                    row[x * 3 + 2] = static_cast<std::uint8_t>(208 + tex);
+                }
+            }
+        }
+
+        int cap_count = 0;
+        struct CoastSeqFrames final : public petit::IFrameSource {
+            petit::Image img;
+            int& count;
+            StepClock& clk;
+            CoastSeqFrames(petit::Image im, int& c, StepClock& k) : img(std::move(im)), count(c), clk(k) {}
+            petit::Result<petit::Image> capture() override {
+                ++count;
+                clk.t += 0.25;
+                if (count > 26) {
+                    return petit::Result<petit::Image>::failure("eof");
+                }
+                return petit::Result<petit::Image>::success(img.clone());
+            }
+        } frames(coast_img.clone(), cap_count, clock);
+
+        int pure_land_reseat_logs = 0;
+        int stall_turn_logs_on_reseat_cap = 0;
+        int reseat_cap_mark = -1;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view line) {
+            if (line.find("检测到连续推杆 1.2s 陆地零位移") != std::string::npos) {
+                ++pure_land_reseat_logs;
+                reseat_cap_mark = cap_count;
+            }
+            if (reseat_cap_mark > 0 && cap_count <= reseat_cap_mark + 1 &&
+                (line.find("触发绕障/掉头") != std::string::npos ||
+                 line.find("执行 S-curve 掉头") != std::string::npos)) {
+                ++stall_turn_logs_on_reseat_cap;
+            }
+        };
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_only = true;
+        cfg.use_map = false;
+        cfg.use_onnx = false;
+        cfg.continuous_sprint = false;
+        cfg.patrol_minutes = 5.0;
+        const auto res = petit::run_coastal_fishing(ctx, cfg);
+        EXPECT_FALSE(res.ok); // 最终因模拟截屏 eof 优雅停止
+        EXPECT_EQ(guard.active_count(), 0);
+        EXPECT_TRUE(cap_count > 26);
+        EXPECT_TRUE(pure_land_reseat_logs >= 1);
+        EXPECT_EQ(stall_turn_logs_on_reseat_cap, 0); // 02-03: 重按当拍绝不穿入二次卡滞/掉头
+    }
+
+    // 2. 验证 09-H: 进入 do_turn_around 时若截屏立即失败（iter==0 空帧），绝不盲驱 SmoothTurnServo 发出无观测转镜
+    {
+        StepClock clock;
+        clock.t = 100.0;
+        FaultInjectTouchBackend hw;
+        petit::TouchGuard guard(hw, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+
+        petit::Image coast_img(1280, 720, 3);
+        coast_img.fill_rect_bgr({0, 0, 460, 720}, 205, 148, 35);
+        coast_img.fill_rect_bgr({460, 0, 820, 720}, 142, 178, 208);
+
+        petit::Image grass_img(1280, 720, 3);
+        grass_img.fill_bgr(48, 148, 56);
+
+        int cap_idx = 0;
+        bool fail_now = false;
+        int horiz_drags_before_fail = 0;
+        struct TurnEmptyFrames final : public petit::IFrameSource {
+            petit::Image coast;
+            petit::Image grass;
+            int& idx;
+            bool& fail;
+            StepClock& clk;
+            TurnEmptyFrames(petit::Image c, petit::Image g, int& i, bool& f, StepClock& k)
+                : coast(std::move(c)), grass(std::move(g)), idx(i), fail(f), clk(k) {}
+            petit::Result<petit::Image> capture() override {
+                ++idx;
+                clk.t += 0.15;
+                if (fail) {
+                    return petit::Result<petit::Image>::failure("empty_turn_frame");
+                }
+                // 第 1 帧给 ensure_in_world，第 2-3 帧锁海岸，第 4 帧起给纯草地诱发无海面掉头
+                return petit::Result<petit::Image>::success(idx <= 3 ? coast.clone() : grass.clone());
+            }
+        } frames(coast_img.clone(), grass_img.clone(), cap_idx, fail_now, clock);
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.log = [&](std::string_view line) {
+            if (line.find("视野内彻底无海面") != std::string::npos) {
+                fail_now = true;
+                horiz_drags_before_fail = hw.cam_horiz_drags;
+            }
+        };
+
+        petit::PatrolFishingConfig cfg{};
+        cfg.patrol_only = true;
+        cfg.use_map = false;
+        cfg.use_onnx = false;
+        cfg.continuous_sprint = false;
+        cfg.patrol_minutes = 2.0;
+        const auto res = petit::run_coastal_fishing(ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_TRUE(fail_now);
+        EXPECT_EQ(res.turnarounds, 0); // 空帧下绝不伪报掉头成功
+        // 09-H: 截屏失败后 SmoothTurnServo iter==0 立即退出（0 次水平转镜），且 snap.valid=false 禁止盲驱 1600px，
+        // 仅允许后续扫海兜底最多 3 次探步发现截屏失败即中止（修复前会盲发 20+ 次水平转镜）。
+        const int horiz_drags_post = hw.cam_horiz_drags - horiz_drags_before_fail;
+        EXPECT_TRUE(horiz_drags_post <= 3);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
+PETIT_TEST(astra_02_01_inland_shift_sprint_range_backward_rejection_and_nyquist) {
+    // 1. 非周期地标地面：高速前滚 +72px (越过旧 ±48px 上限) 正确返回正值；真实后退 -24px 严格返回负值；静止微闪返回 (0,0)
+    auto make_textured_ground = [](int shift_y, int flicker) {
+        petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+        img.fill_rect_bgr({0, 0, 480, 720}, 190, 120, 20);
+        img.fill_rect_bgr({480, 0, 800, 720},
+                          static_cast<std::uint8_t>(145 + flicker),
+                          static_cast<std::uint8_t>(172 + flicker),
+                          static_cast<std::uint8_t>(198 + flicker));
+        for (int row_id = -6; row_id < 20; ++row_id) {
+            const int base_y = row_id * 68 + shift_y;
+            if (base_y < 40 || base_y > 640) continue;
+            for (int col = 0; col < 4; ++col) {
+                const unsigned int h = static_cast<unsigned int>((row_id + 31) * 2654435761u ^ (col + 7) * 977u);
+                const int mx = 680 + col * 92 + static_cast<int>(h % 20u);
+                const int my = base_y + static_cast<int>((h >> 5) % 16u);
+                if (my + 26 > 680 || mx + 32 > 1200) continue;
+                const std::uint8_t v = static_cast<std::uint8_t>(55 + (h >> 12) % 150u);
+                img.fill_rect_bgr({mx, my, 32, 26}, v, static_cast<std::uint8_t>(255 - v / 2), v);
+            }
+        }
+        return img;
+    };
+
+    const petit::Image g0 = make_textured_ground(0, 0);
+    const petit::Image g_fwd = make_textured_ground(72, 0);
+    const petit::Image g_back = make_textured_ground(-24, 0);
+    const petit::Image g_flicker = make_textured_ground(0, 9);
+
+    const auto [fx, fy] = petit::detail::estimate_inland_shift_720_for_test(g0.view(), g_fwd.view(), petit::OceanSide::Left);
+    EXPECT_TRUE(fy >= 64.0 && fy <= 80.0);
+    EXPECT_TRUE(std::abs(fx) <= 8.0);
+
+    const auto [bx, by] = petit::detail::estimate_inland_shift_720_for_test(g0.view(), g_back.view(), petit::OceanSide::Left);
+    EXPECT_TRUE(by <= -16.0);
+    EXPECT_FALSE(petit::detail::evaluate_patrol_ground_motion(true, true, 8.0, std::hypot(bx, by), 8.0, bx, by, 0.0, 0.112)
+                     .genuine_fwd_scroll);
+
+    const auto [sx, sy] = petit::detail::estimate_inland_shift_720_for_test(g0.view(), g_flicker.view(), petit::OceanSide::Left);
+    EXPECT_NEAR(sx, 0.0, 1e-9);
+    EXPECT_NEAR(sy, 0.0, 1e-9);
+
+    // 2. 周期 84px 浅滩波纹：跨半周期 +43px 前进不误选负别名；真实小步后退 -16px 严禁翻正
+    auto make_sine_wave = [](double phase_y) {
+        petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = img.row(y);
+            const double w = std::sin((static_cast<double>(y) - phase_y) * (2.0 * petit::VirtualJoystick::kPi / 84.0)) * 24.0;
+            const std::uint8_t v = static_cast<std::uint8_t>(std::clamp(150.0 + w, 80.0, 220.0));
+            for (int x = 0; x < 1280; ++x) {
+                row[x * 3 + 0] = v;
+                row[x * 3 + 1] = v;
+                row[x * 3 + 2] = 60;
+            }
+        }
+        return img;
+    };
+    const petit::Image w0 = make_sine_wave(0.0);
+    const petit::Image w_half_fwd = make_sine_wave(43.0);
+    const petit::Image w_small_back = make_sine_wave(-16.0);
+
+    const auto [hx, hy] = petit::detail::estimate_inland_shift_720_for_test(w0.view(), w_half_fwd.view(), petit::OceanSide::Left);
+    EXPECT_TRUE(hy >= 40.0 && hy <= 46.0);
+    EXPECT_NEAR(hx, 0.0, 1e-9);
+
+    const auto [nbx, nby] = petit::detail::estimate_inland_shift_720_for_test(w0.view(), w_small_back.view(), petit::OceanSide::Left);
+    EXPECT_TRUE(nby <= -12.0 && nby >= -20.0);
+    EXPECT_NEAR(nbx, 0.0, 1e-9);
 }
 
 int main() {
