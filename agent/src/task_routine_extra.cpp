@@ -829,6 +829,15 @@ bool parse_int_from_json_value(const JsonValue* v, int& out) {
 
 // ---- PetitRedeemCodes ----
 
+namespace detail {
+
+// 仅基于可识别文本归类兑换码内联红字结果；无法识别时保持 Unknown 归入可重试队列，绝不强判 TerminalFailed。
+RedeemStatus classify_redeem_inline_error_status(std::string_view err_text) {
+    return ClaimVision::classify_redeem_result(err_text);
+}
+
+} // namespace detail
+
 RedeemCodesConfig RedeemCodesConfig::from_json(std::string_view json_text) {
     RedeemCodesConfig cfg{};
     if (json_text.empty()) return cfg;
@@ -1175,10 +1184,10 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
 
     const Point clear_pt = detail::map_pt_720(*ctx.mapper, 750, 313);
     const Point input_pt = detail::map_pt_720(*ctx.mapper, 580, 313);
-    const Point submit_fb = detail::map_pt_720(*ctx.mapper, 640, 452);
     const Point confirm_fb = detail::map_pt_720(*ctx.mapper, 640, 458);
 
     bool stopped_by_user = false;
+    bool capture_failed_in_loop = false;
 
     for (std::size_t idx = 0; idx < codes.size(); ++idx) {
         if (ctx.should_stop()) { stopped_by_user = true; break; }
@@ -1216,37 +1225,84 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
         (void)dismiss_unity_keyboard_bar(ctx);
         if (ctx.should_stop()) { stopped_by_user = true; break; }
 
-        // 等待提交按钮无倒计时数字（最长 7.5s）。
+        // 等待兑换码弹窗仍在场且提交按钮无倒计时数字（最长 7.5s）。
         std::optional<OcrHit> submit_hit;
+        bool submit_capture_failed = false;
+        bool modal_seen_while_waiting = false;
         bool logged_cd = false;
         const double wait_deadline = ctx.clock->now_s() + 7.5;
         while (ctx.clock->now_s() <= wait_deadline && !ctx.should_stop()) {
             auto sc = ctx.frames->capture();
-            if (!sc.ok()) break;
-            for (const auto& h : detail::ocr_roi(ctx, sc.value.view(), submit_roi)) {
-                if (is_submit_ready_text(h.text)) {
-                    submit_hit = h;
-                    break;
-                }
-                if (!logged_cd && h.text.find("兑换") != std::string::npos) {
-                    logged_cd = true;
-                    detail::emit_info(ctx, tag + code + " 等待冷却：" + h.text);
-                }
+            if (!sc.ok() || sc.value.empty()) {
+                submit_capture_failed = true;
+                break;
             }
-            if (submit_hit.has_value()) break;
+            const ImageView sfv = sc.value.view();
+            if (is_modal_open(sfv)) {
+                modal_seen_while_waiting = true;
+                for (const auto& h : detail::ocr_roi(ctx, sfv, submit_roi)) {
+                    if (!h.box.empty() && is_submit_ready_text(h.text)) {
+                        submit_hit = h;
+                        break;
+                    }
+                    if (!logged_cd && h.text.find("兑换") != std::string::npos) {
+                        logged_cd = true;
+                        detail::emit_info(ctx, tag + code + " 等待冷却：" + h.text);
+                    }
+                }
+                if (submit_hit.has_value()) break;
+            }
             ctx.clock->sleep_s(0.35);
         }
         if (ctx.should_stop()) { stopped_by_user = true; break; }
-        detail::click_hit_or(ctx, submit_hit, submit_fb);
+        // 等待超时、截屏失败、弹窗丢失或按钮定位框为空时安全跳过，严禁盲点固定坐标。
+        if (submit_capture_failed || !submit_hit.has_value() || submit_hit->box.empty()) {
+            ++res.total_attempted;
+            ++res.retryable_errors;
+            res.retryable_codes.push_back(code);
+            const int rem = std::max(0, total_codes - res.total_attempted);
+            const std::string skip_reason =
+                submit_capture_failed
+                    ? "等待提交截屏失败（已跳过提交，待重试）"
+                    : (!modal_seen_while_waiting
+                           ? "兑换弹窗未就绪或已关闭（已跳过提交，待重试）"
+                           : "提交按钮冷却未结束或未识别（已跳过提交，待重试）");
+            detail::emit_warn(ctx, tag + code + " → " + skip_reason + "｜成功 " + std::to_string(res.succeeded) +
+                                       " / 已兑换或失效 " + std::to_string(res.already_or_invalid) +
+                                       " / 失败待重试 " + std::to_string(res.retryable_errors) +
+                                       " / 待兑换 " + std::to_string(rem));
+            if (submit_capture_failed) {
+                capture_failed_in_loop = true;
+                break;
+            }
+            continue;
+        }
+        const Point submit_pt = submit_hit->box.center();
+        if (!ctx.touch->click(submit_pt.x, submit_pt.y)) {
+            ++res.total_attempted;
+            ++res.retryable_errors;
+            res.retryable_codes.push_back(code);
+            const int rem = std::max(0, total_codes - res.total_attempted);
+            detail::emit_warn(ctx, tag + code + " → 提交按钮点击失败（待重试）｜成功 " + std::to_string(res.succeeded) +
+                                       " / 已兑换或失效 " + std::to_string(res.already_or_invalid) +
+                                       " / 失败待重试 " + std::to_string(res.retryable_errors) +
+                                       " / 待兑换 " + std::to_string(rem));
+            continue;
+        }
 
         // 轮询结果（最长 4.5s）：① 弹窗提示；② 内联红字提示。
         RedeemStatus status = RedeemStatus::Unknown;
         std::string detail_text;
+        bool result_capture_failed = false;
+        bool saw_unclassified_inline_red = false;
         const double res_deadline = ctx.clock->now_s() + 4.5;
         while (ctx.clock->now_s() <= res_deadline && !ctx.should_stop()) {
             ctx.clock->sleep_s(0.35);
             auto rc = ctx.frames->capture();
-            if (!rc.ok()) break;
+            if (!rc.ok() || rc.value.empty()) {
+                result_capture_failed = true;
+                break;
+            }
             const ImageView fv = rc.value.view();
 
             const auto dlg_hits = detail::ocr_roi(ctx, fv, result_dlg_roi);
@@ -1269,10 +1325,8 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
                     err_txt += h.text;
                 }
                 detail_text = err_txt;
-                status = ClaimVision::classify_redeem_result(err_txt);
-                if (status == RedeemStatus::Unknown) {
-                    status = RedeemStatus::TerminalFailed;
-                }
+                status = detail::classify_redeem_inline_error_status(err_txt);
+                saw_unclassified_inline_red = (status == RedeemStatus::Unknown);
                 break;
             }
         }
@@ -1306,14 +1360,23 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
         } else {
             ++res.retryable_errors;
             res.retryable_codes.push_back(code);
-            detail::emit_warn(ctx, tag + code + " → 失败/待重试" +
-                                       (detail_text.empty() ? "（未识别到结果提示）" : ("（" + detail_text + "）")) +
-                                       tally());
+            const std::string unk_note =
+                result_capture_failed
+                    ? "（结果轮询截屏失败）"
+                    : (saw_unclassified_inline_red
+                           ? (detail_text.empty() ? "（检测到红字提示但未能识别，归入待重试）"
+                                                  : ("（红字未分类：" + detail_text + "，归入待重试）"))
+                           : (detail_text.empty() ? "（未识别到结果提示）" : ("（" + detail_text + "）")));
+            detail::emit_warn(ctx, tag + code + " → 失败/待重试" + unk_note + tally());
+            if (result_capture_failed) {
+                capture_failed_in_loop = true;
+                break;
+            }
         }
     }
 
     // 清理关闭兑换码弹窗（手机 (900, 177)，未关闭时兼容 PC (859, 212)）。
-    if (!stopped_by_user) {
+    if (!stopped_by_user && !capture_failed_in_loop) {
         if (auto ec = ctx.frames->capture(); ec.ok() && is_modal_open(ec.value.view())) {
             const Point close_modal = detail::map_pt_720(*ctx.mapper, 900, 177);
             (void)ctx.touch->click(close_modal.x, close_modal.y);
@@ -1340,6 +1403,9 @@ RedeemCodesResult run_redeem_codes(TaskContext& ctx, const RedeemCodesConfig& cf
     if (stopped_by_user || ctx.should_stop()) {
         res.ok = false;
         head = "批量兑换已停止";
+    } else if (capture_failed_in_loop) {
+        res.ok = false;
+        head = "批量兑换因截屏失败中断";
     }
     res.message = head + "：总计 " + std::to_string(total_codes) +
                   "，已尝试 " + std::to_string(res.total_attempted) +

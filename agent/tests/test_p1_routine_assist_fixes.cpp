@@ -16,7 +16,21 @@
 #include "petit/touch_guard.hpp"
 #include "../src/task_internal.hpp"
 
+namespace petit::detail {
+RedeemStatus classify_redeem_inline_error_status(std::string_view err_text);
+} // namespace petit::detail
+
 namespace {
+
+class RecordingTextInput final : public petit::IInputTextProvider {
+public:
+    std::vector<std::string> texts;
+    bool allow = true;
+    bool input_text(std::string_view text) override {
+        texts.emplace_back(text);
+        return allow;
+    }
+};
 
 class HookClock final : public petit::IClock {
 public:
@@ -676,6 +690,218 @@ PETIT_TEST(Astra0205BugAndTongsEatRecaptureAndConfirm) {
         const auto res = petit::run_auto_tongs(ctx, cfg);
         EXPECT_TRUE(res.ok);
         EXPECT_EQ(res.tongs_caught, 1);
+    }
+}
+
+// ============================================================================
+// Astra 02-08：兑换码等待提交超时或截屏失败时严禁盲点固定坐标 submit_fb；
+// 内联红字无法识别返回 RedeemStatus::Unknown 时归入可重试队列而非强判 TerminalFailed。
+// ============================================================================
+PETIT_TEST(Astra0208RedeemSkipBlindSubmitAndUnknownRetry) {
+    petit::CoordMapper mapper(1280, 720);
+
+    // 0. 纯函数核验：空 OCR 与不可分类文案保持 Unknown，明确已兑换才判 TerminalFailed。
+    EXPECT_EQ(petit::detail::classify_redeem_inline_error_status(""), petit::RedeemStatus::Unknown);
+    EXPECT_EQ(petit::detail::classify_redeem_inline_error_status("网络抖动请稍候"), petit::RedeemStatus::Retryable);
+    EXPECT_EQ(petit::detail::classify_redeem_inline_error_status("神秘异常提示"), petit::RedeemStatus::Unknown);
+    EXPECT_EQ(petit::detail::classify_redeem_inline_error_status("该兑换码已被使用"), petit::RedeemStatus::TerminalFailed);
+
+    auto any_click_near_submit = [](const std::vector<petit::Point>& clicks) {
+        for (const auto& pt : clicks) {
+            if (pt.x >= 500 && pt.x <= 780 && pt.y >= 410 && pt.y <= 495) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // 1. 反例：提交按钮始终处于冷却倒计时直至 7.5s 超时 -> 严禁盲点 submit_fb，安全跳过入 retryable_codes。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        RecordingTextInput input;
+        ScriptResultFrames frames([](int) { return petit::Result<petit::Image>::success(make_solid_frame()); });
+        LambdaOcr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y == 140 && roi.h == 105) return {{"请输入兑换码", {576, 162, 128, 23}, 0.99}};
+            if (roi.y == 405 && roi.h == 95) return {{"兑换（5s）", {604, 440, 101, 24}, 0.99}};
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.text_input = &input;
+
+        petit::RedeemCodesConfig cfg{};
+        cfg.use_builtin = false;
+        cfg.custom_codes = "CODE_CD_TIMEOUT";
+        const auto res = petit::run_redeem_codes(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.total_attempted, 1);
+        EXPECT_EQ(res.succeeded, 0);
+        EXPECT_EQ(res.already_or_invalid, 0);
+        EXPECT_EQ(res.retryable_errors, 1);
+        EXPECT_EQ(res.terminal_codes.size(), std::size_t{0});
+        EXPECT_EQ(res.retryable_codes.size(), std::size_t{1});
+        EXPECT_EQ(res.retryable_codes[0], std::string("CODE_CD_TIMEOUT"));
+        EXPECT_FALSE(any_click_near_submit(touch_be.clicks));
+    }
+
+    // 2. 反例：进入提交按钮等待循环时截屏失败 -> 严禁盲点 submit_fb，返回 ok=false 且该码归入可重试。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        RecordingTextInput input;
+        ScriptResultFrames frames([&](int) {
+            if (!input.texts.empty()) {
+                return petit::Result<petit::Image>::failure("capture timeout");
+            }
+            return petit::Result<petit::Image>::success(make_solid_frame());
+        });
+        LambdaOcr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y == 140 && roi.h == 105) return {{"请输入兑换码", {576, 162, 128, 23}, 0.99}};
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.text_input = &input;
+
+        petit::RedeemCodesConfig cfg{};
+        cfg.use_builtin = false;
+        cfg.custom_codes = "CODE_CAP_FAIL";
+        const auto res = petit::run_redeem_codes(ctx, cfg);
+        EXPECT_FALSE(res.ok);
+        EXPECT_EQ(res.total_attempted, 1);
+        EXPECT_EQ(res.already_or_invalid, 0);
+        EXPECT_EQ(res.retryable_errors, 1);
+        EXPECT_EQ(res.retryable_codes.size(), std::size_t{1});
+        EXPECT_FALSE(any_click_near_submit(touch_be.clicks));
+    }
+
+    // 3. 反例：提交后出现珊瑚红内联红字，但 OCR 返回空（无法识别）-> 归入 retryable_codes，
+    //    绝不强判 TerminalFailed，绝不写入 terminal_codes 或发射终态 metric。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        bool submitted = false;
+        touch_be.on_click = [&](int x, int y) {
+            if (x >= 550 && x <= 730 && y >= 420 && y <= 480) {
+                submitted = true;
+            }
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        RecordingTextInput input;
+        std::vector<std::string> logs;
+
+        ScriptResultFrames frames([&](int) {
+            petit::Image img = make_solid_frame();
+            if (submitted) {
+                // BGR 珊瑚红内联错误气泡（对应 RGB≈(201, 100, 72)）
+                img.fill_rect_bgr({543, 239, 194, 38}, 72, 100, 201);
+            }
+            return petit::Result<petit::Image>::success(img);
+        });
+        LambdaOcr ocr([](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y == 140 && roi.h == 105) return {{"请输入兑换码", {576, 162, 128, 23}, 0.99}};
+            if (roi.y == 405 && roi.h == 95) return {{"兑换", {615, 440, 50, 24}, 0.99}};
+            // inline_err_roi 故意返回空，模拟红字 OCR 无法识别。
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.text_input = &input;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        petit::RedeemCodesConfig cfg{};
+        cfg.use_builtin = false;
+        cfg.custom_codes = "CODE_RED_UNREADABLE";
+        const auto res = petit::run_redeem_codes(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_TRUE(submitted);
+        EXPECT_EQ(res.total_attempted, 1);
+        EXPECT_EQ(res.succeeded, 0);
+        EXPECT_EQ(res.already_or_invalid, 0);
+        EXPECT_EQ(res.retryable_errors, 1);
+        EXPECT_EQ(res.terminal_codes.size(), std::size_t{0});
+        EXPECT_EQ(res.retryable_codes.size(), std::size_t{1});
+        EXPECT_EQ(res.retryable_codes[0], std::string("CODE_RED_UNREADABLE"));
+        for (const auto& line : logs) {
+            EXPECT_TRUE(line.find("\"redeem_outcome\"") == std::string::npos);
+        }
+    }
+
+    // 4. 正例：内联红字明确识别出「兑换码已被使用」-> 准确归入 terminal_codes 并写终态 metric。
+    {
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        bool submitted = false;
+        touch_be.on_click = [&](int x, int y) {
+            if (x >= 550 && x <= 730 && y >= 420 && y <= 480) {
+                submitted = true;
+            }
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        RecordingTextInput input;
+        std::vector<std::string> logs;
+
+        ScriptResultFrames frames([&](int) {
+            petit::Image img = make_solid_frame();
+            if (submitted) {
+                img.fill_rect_bgr({543, 239, 194, 38}, 72, 100, 201);
+            }
+            return petit::Result<petit::Image>::success(img);
+        });
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y == 140 && roi.h == 105) return {{"请输入兑换码", {576, 162, 128, 23}, 0.99}};
+            if (roi.y == 405 && roi.h == 95) return {{"兑换", {615, 440, 50, 24}, 0.99}};
+            if (submitted && roi.y == 225 && roi.h == 68) {
+                return {{"兑换码已被使用", {568, 247, 144, 21}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.text_input = &input;
+        ctx.log = [&](std::string_view m) { logs.emplace_back(m); };
+
+        petit::RedeemCodesConfig cfg{};
+        cfg.use_builtin = false;
+        cfg.custom_codes = "CODE_USED_EXACT";
+        const auto res = petit::run_redeem_codes(ctx, cfg);
+        EXPECT_TRUE(res.ok);
+        EXPECT_EQ(res.already_or_invalid, 1);
+        EXPECT_EQ(res.retryable_errors, 0);
+        EXPECT_EQ(res.terminal_codes.size(), std::size_t{1});
+        EXPECT_EQ(res.terminal_codes[0], std::string("CODE_USED_EXACT"));
+        bool saw_terminal_metric = false;
+        for (const auto& line : logs) {
+            if (line.find("\"redeem_outcome\"") != std::string::npos &&
+                line.find("\"CODE_USED_EXACT\"") != std::string::npos &&
+                line.find("\"redeemed\"") != std::string::npos) {
+                saw_terminal_metric = true;
+            }
+        }
+        EXPECT_TRUE(saw_terminal_metric);
     }
 }
 
