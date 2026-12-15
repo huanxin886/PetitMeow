@@ -131,4 +131,56 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
                                    const nav::UnstuckConfig& cfg,
                                    nav::UnstuckState& state);
 
+// ---- #385 出车站 / 回家后自定义步进解析与安全执行器（默认空步骤零侵入，不改动既有码头脱困闭环） ----
+
+enum class PostHomeMoveKind {
+    Forward,
+    Backward,
+    Left,
+    Right,
+    Angle,
+    Wait,
+    Off,
+};
+
+struct PostHomeMovementStep {
+    PostHomeMoveKind kind = PostHomeMoveKind::Off;
+    double duration_s = 0.0; // 有效范围 [0.01, 30.0]s
+    double angle_deg = 0.0;  // kind == Angle 时生效（0°=前, +90°=右, 180°=后, -90°=左）
+    bool sprint = false;     // 可选疾跑（仅移动类步骤生效）
+};
+
+struct PostHomeMovementResult {
+    bool ok = true;
+    int steps_executed = 0;
+    double total_duration_s = 0.0;
+    std::string message;
+};
+
+// 解析回家后自定义移动步骤：
+// 支持 #385 二元组列表 [["backward","2"],["right","0.7"],["wait","0.5"],["off","1"]]、
+// w/a/s/d 简写、对象数组 {"dir":"w"|"angle","duration_s":1.5,"angle_deg":45,"sprint":true}
+// 以及包装对象 {"custom_movement":true|false,"movements":...}；严格校验时长范围与数值合法性。
+Result<std::vector<PostHomeMovementStep>> parse_post_home_movement_steps(
+    std::string_view json_text,
+    double max_step_duration_s = 30.0);
+
+// 安全执行回家后自定义步进序列：长步进分片轮询 ctx.should_stop()、可选疾跑、
+// 退出或中断经 MoveReleaseGuard 确保释放全部触点；空步骤列表零触控直接返回成功。
+PostHomeMovementResult execute_post_home_movements(
+    TaskContext& ctx,
+    VirtualJoystick& stick,
+    const std::vector<PostHomeMovementStep>& steps,
+    double max_step_duration_s = 30.0);
+
+// 零侵入回家后扩展入口：post_home_steps 为空时与 try_unstuck_recovery 完全等价；
+// 非空且成功返航本岛时在回家后按序执行自定义步进。
+UnstuckResult try_unstuck_recovery_with_post_home_steps(
+    TaskContext& ctx,
+    VirtualJoystick* stick,
+    nav::NavSession* nav,
+    const nav::UnstuckConfig& cfg,
+    nav::UnstuckState& state,
+    const std::vector<PostHomeMovementStep>& post_home_steps);
+
 } // namespace petit

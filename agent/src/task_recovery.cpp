@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <optional>
@@ -11,6 +12,7 @@
 #include "petit/coastal_ai.hpp"
 #include "petit/dialogue_detector.hpp"
 #include "petit/food_vision.hpp"
+#include "petit/json_lite.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/pitch_control.hpp"
 #include "petit/route_metrics.hpp"
@@ -2249,6 +2251,419 @@ UnstuckResult try_unstuck_recovery(TaskContext& ctx,
     }
 
     res.message = "深度脱卡未能生效";
+    return res;
+}
+
+namespace {
+
+std::string to_lower_trimmed(std::string_view sv) {
+    std::size_t a = 0;
+    std::size_t b = sv.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(sv[a]))) ++a;
+    while (b > a && std::isspace(static_cast<unsigned char>(sv[b - 1]))) --b;
+    std::string out;
+    out.reserve(b - a);
+    for (std::size_t i = a; i < b; ++i) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(sv[i]))));
+    }
+    return out;
+}
+
+bool parse_post_home_kind(std::string_view raw, PostHomeMoveKind& out) noexcept {
+    const std::string key = to_lower_trimmed(raw);
+    if (key == "forward" || key == "w" || key == "up") {
+        out = PostHomeMoveKind::Forward;
+        return true;
+    }
+    if (key == "backward" || key == "s" || key == "down") {
+        out = PostHomeMoveKind::Backward;
+        return true;
+    }
+    if (key == "left" || key == "a") {
+        out = PostHomeMoveKind::Left;
+        return true;
+    }
+    if (key == "right" || key == "d") {
+        out = PostHomeMoveKind::Right;
+        return true;
+    }
+    if (key == "angle" || key == "deg") {
+        out = PostHomeMoveKind::Angle;
+        return true;
+    }
+    if (key == "wait" || key == "sleep" || key == "pause") {
+        out = PostHomeMoveKind::Wait;
+        return true;
+    }
+    if (key == "off" || key == "disabled" || key == "none") {
+        out = PostHomeMoveKind::Off;
+        return true;
+    }
+    return false;
+}
+
+bool parse_strict_step_duration(const JsonValue& val, double max_s, double& out_dur) noexcept {
+    constexpr double kMinDur = 0.01;
+    const double cap = std::clamp(max_s, kMinDur, 30.0);
+    double parsed = 0.0;
+    if (val.is_number()) {
+        parsed = val.as_double();
+        if (!std::isfinite(parsed)) return false;
+        // 校验最多两位小数（容忍 IEEE754 浮点舍入噪声）。
+        const double scaled = parsed * 100.0;
+        if (std::abs(scaled - std::round(scaled)) > 1e-4) return false;
+    } else if (val.is_string()) {
+        const std::string s = to_lower_trimmed(val.as_string());
+        if (s.empty() || s.size() > 8u) return false;
+        // 严格匹配 (?:0|[1-9][0-9]?)(?:[.][0-9]{1,2})?，拒绝 nan/inf/负数/三位小数/前导零。
+        std::size_t pos = 0;
+        if (s[pos] == '0') {
+            ++pos;
+            if (pos < s.size() && s[pos] != '.') return false;
+        } else if (s[pos] >= '1' && s[pos] <= '9') {
+            ++pos;
+            if (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') ++pos;
+            if (pos < s.size() && s[pos] != '.') return false;
+        } else {
+            return false;
+        }
+        if (pos < s.size()) {
+            if (s[pos] != '.') return false;
+            ++pos;
+            const std::size_t frac_start = pos;
+            while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') ++pos;
+            const std::size_t frac_len = pos - frac_start;
+            if (pos != s.size() || frac_len < 1u || frac_len > 2u) return false;
+        }
+        char* end_ptr = nullptr;
+        parsed = std::strtod(s.c_str(), &end_ptr);
+        if (end_ptr != s.c_str() + s.size() || !std::isfinite(parsed)) return false;
+    } else {
+        return false;
+    }
+    if (parsed < kMinDur - 1e-9 || parsed > cap + 1e-9) return false;
+    out_dur = std::clamp(parsed, kMinDur, cap);
+    return true;
+}
+
+bool parse_strict_angle(const JsonValue& val, double& out_deg) noexcept {
+    double parsed = 0.0;
+    if (val.is_number()) {
+        parsed = val.as_double();
+    } else if (val.is_string()) {
+        const std::string s = to_lower_trimmed(val.as_string());
+        if (s.empty()) return false;
+        char* end_ptr = nullptr;
+        parsed = std::strtod(s.c_str(), &end_ptr);
+        if (end_ptr != s.c_str() + s.size()) return false;
+    } else {
+        return false;
+    }
+    if (!std::isfinite(parsed)) return false;
+    out_deg = parsed;
+    return true;
+}
+
+double post_home_step_stick_angle_rad(const PostHomeMovementStep& step) noexcept {
+    switch (step.kind) {
+        case PostHomeMoveKind::Forward:
+            return -VirtualJoystick::kPi * 0.5;
+        case PostHomeMoveKind::Right:
+            return 0.0;
+        case PostHomeMoveKind::Backward:
+            return VirtualJoystick::kPi * 0.5;
+        case PostHomeMoveKind::Left:
+            return VirtualJoystick::kPi;
+        case PostHomeMoveKind::Angle:
+            return (-90.0 + step.angle_deg) * (VirtualJoystick::kPi / 180.0);
+        case PostHomeMoveKind::Wait:
+        case PostHomeMoveKind::Off:
+            break;
+    }
+    return -VirtualJoystick::kPi * 0.5;
+}
+
+} // namespace
+
+Result<std::vector<PostHomeMovementStep>> parse_post_home_movement_steps(
+    std::string_view json_text,
+    double max_step_duration_s) {
+    const double cap = std::clamp(max_step_duration_s, 0.01, 30.0);
+    const std::string trimmed = to_lower_trimmed(json_text);
+    if (trimmed.empty()) {
+        return Result<std::vector<PostHomeMovementStep>>::success({});
+    }
+
+    auto parsed = parse_json(json_text);
+    if (!parsed.ok()) {
+        return Result<std::vector<PostHomeMovementStep>>::failure("自定义回家移动步骤 JSON 解析失败：" + parsed.error);
+    }
+
+    const JsonValue* route_val = &parsed.value;
+    JsonValue nested_route_storage;
+    if (parsed.value.is_object()) {
+        if (const auto* en = parsed.value.find("custom_movement")) {
+            if (!en->is_bool()) {
+                return Result<std::vector<PostHomeMovementStep>>::failure("custom_movement 必须为布尔值");
+            }
+            if (!en->as_bool()) {
+                return Result<std::vector<PostHomeMovementStep>>::success({});
+            }
+        }
+        const JsonValue* mv = parsed.value.find("movements");
+        if (mv == nullptr) mv = parsed.value.find("steps");
+        if (mv == nullptr) {
+            return Result<std::vector<PostHomeMovementStep>>::success({});
+        }
+        if (mv->is_string()) {
+            auto sub = parse_json(mv->as_string());
+            if (!sub.ok() || !sub.value.is_array()) {
+                return Result<std::vector<PostHomeMovementStep>>::failure("movements 字符串必须是合法 JSON 数组");
+            }
+            nested_route_storage = std::move(sub.value);
+            route_val = &nested_route_storage;
+        } else {
+            route_val = mv;
+        }
+    }
+
+    if (!route_val->is_array()) {
+        return Result<std::vector<PostHomeMovementStep>>::failure("自定义回家移动步骤必须为 JSON 数组");
+    }
+
+    std::vector<PostHomeMovementStep> steps;
+    const auto& arr = route_val->as_array();
+    steps.reserve(arr.size());
+
+    for (std::size_t idx = 0; idx < arr.size(); ++idx) {
+        const JsonValue& item = arr[idx];
+        const std::string tag = "第 " + std::to_string(idx + 1) + " 步";
+        PostHomeMovementStep step{};
+
+        if (item.is_array()) {
+            const auto& tup = item.as_array();
+            if (tup.size() < 2u || tup.size() > 4u || !tup[0].is_string()) {
+                return Result<std::vector<PostHomeMovementStep>>::failure(tag + "二元组格式无效");
+            }
+            if (!parse_post_home_kind(tup[0].as_string(), step.kind)) {
+                return Result<std::vector<PostHomeMovementStep>>::failure(tag + "方向无效");
+            }
+            if (step.kind == PostHomeMoveKind::Off) {
+                continue;
+            }
+            if (!parse_strict_step_duration(tup[1], cap, step.duration_s)) {
+                return Result<std::vector<PostHomeMovementStep>>::failure(
+                    tag + "时长无效（需在 0.01~" + std::to_string(static_cast<int>(std::round(cap))) +
+                    " 秒内且最多两位小数）");
+            }
+            if (step.kind == PostHomeMoveKind::Angle) {
+                if (tup.size() < 3u || !parse_strict_angle(tup[2], step.angle_deg)) {
+                    return Result<std::vector<PostHomeMovementStep>>::failure(tag + "缺少有效角度值");
+                }
+                if (tup.size() >= 4u) {
+                    if (!tup[3].is_bool()) {
+                        return Result<std::vector<PostHomeMovementStep>>::failure(tag + "sprint 必须为布尔值");
+                    }
+                    step.sprint = tup[3].as_bool();
+                }
+            } else if (tup.size() >= 3u) {
+                if (!tup[2].is_bool()) {
+                    return Result<std::vector<PostHomeMovementStep>>::failure(tag + "sprint 必须为布尔值");
+                }
+                step.sprint = (step.kind != PostHomeMoveKind::Wait) && tup[2].as_bool();
+            }
+            steps.push_back(step);
+        } else if (item.is_object()) {
+            const JsonValue* df = item.find("dir");
+            if (df == nullptr) df = item.find("direction");
+            if (df == nullptr) df = item.find("action");
+            if (df == nullptr || !df->is_string() || !parse_post_home_kind(df->as_string(), step.kind)) {
+                return Result<std::vector<PostHomeMovementStep>>::failure(tag + "方向字段缺失或无效");
+            }
+            if (step.kind == PostHomeMoveKind::Off) {
+                continue;
+            }
+            const JsonValue* tf = item.find("duration_s");
+            if (tf == nullptr) tf = item.find("duration");
+            if (tf == nullptr) tf = item.find("seconds");
+            if (tf == nullptr || !parse_strict_step_duration(*tf, cap, step.duration_s)) {
+                return Result<std::vector<PostHomeMovementStep>>::failure(tag + "时长字段缺失或超出限制");
+            }
+            if (step.kind == PostHomeMoveKind::Angle) {
+                const JsonValue* af = item.find("angle_deg");
+                if (af == nullptr) af = item.find("angle");
+                if (af == nullptr || !parse_strict_angle(*af, step.angle_deg)) {
+                    return Result<std::vector<PostHomeMovementStep>>::failure(tag + "角度字段缺失或无效");
+                }
+            }
+            if (const auto* sf = item.find("sprint")) {
+                if (!sf->is_bool()) {
+                    return Result<std::vector<PostHomeMovementStep>>::failure(tag + "sprint 字段必须为布尔值");
+                }
+                step.sprint = (step.kind != PostHomeMoveKind::Wait) && sf->as_bool();
+            }
+            steps.push_back(step);
+        } else {
+            return Result<std::vector<PostHomeMovementStep>>::failure(tag + "格式必须为数组或对象");
+        }
+    }
+
+    return Result<std::vector<PostHomeMovementStep>>::success(std::move(steps));
+}
+
+PostHomeMovementResult execute_post_home_movements(TaskContext& ctx,
+                                                   VirtualJoystick& stick,
+                                                   const std::vector<PostHomeMovementStep>& steps,
+                                                   double max_step_duration_s) {
+    PostHomeMovementResult res{};
+    const double cap = std::clamp(max_step_duration_s, 0.01, 30.0);
+
+    bool has_active_step = false;
+    for (const auto& s : steps) {
+        if (s.kind != PostHomeMoveKind::Off) {
+            has_active_step = true;
+            break;
+        }
+    }
+    if (!has_active_step) {
+        res.ok = true;
+        res.message = "无自定义回家步进，保持原落地点";
+        return res;
+    }
+
+    if (!ctx.clock || ctx.should_stop()) {
+        res.ok = false;
+        res.message = ctx.should_stop() ? "任务已停止，未执行回家后自定义步进" : "缺少时钟依赖";
+        return res;
+    }
+
+    MoveReleaseGuard release_guard(&stick, /*release_all_contacts=*/true);
+
+    auto sleep_chunked = [&](double duration_s, double& out_slept) -> bool {
+        out_slept = 0.0;
+        const double t_start = ctx.clock->now_s();
+        const double deadline = t_start + duration_s;
+        while (!ctx.should_stop()) {
+            const double rem = deadline - ctx.clock->now_s();
+            if (rem <= 1e-4) break;
+            ctx.clock->sleep_s(std::min(0.10, rem));
+        }
+        out_slept = std::max(0.0, ctx.clock->now_s() - t_start);
+        return !ctx.should_stop();
+    };
+
+    for (const auto& step : steps) {
+        if (step.kind == PostHomeMoveKind::Off) {
+            continue;
+        }
+        if (ctx.should_stop()) {
+            res.ok = false;
+            res.message = "执行回家后自定义步进途中收到停止信号";
+            return res;
+        }
+        if (!std::isfinite(step.duration_s) || step.duration_s < 0.01) {
+            res.ok = false;
+            res.message = "回家后自定义步进存在非法时长";
+            return res;
+        }
+        const double dur = std::clamp(step.duration_s, 0.01, cap);
+
+        if (step.kind == PostHomeMoveKind::Wait) {
+            double slept = 0.0;
+            if (!sleep_chunked(dur, slept)) {
+                res.total_duration_s += slept;
+                res.ok = false;
+                res.message = "等待步骤途中收到停止信号";
+                return res;
+            }
+            res.total_duration_s += dur;
+            res.steps_executed += 1;
+            continue;
+        }
+
+        if (step.kind == PostHomeMoveKind::Angle && !std::isfinite(step.angle_deg)) {
+            res.ok = false;
+            res.message = "角度步进包含非有限角度值";
+            return res;
+        }
+        const double angle_rad = post_home_step_stick_angle_rad(step);
+
+        if (stick.is_multitouch()) {
+            // 多指模式：整段长步进保持单次持续按住左摇杆（可选长按冲刺钮），分片轮询停止信号，末端统一释放。
+            if (!stick.push(angle_rad, 1.0)) {
+                stick.release_all();
+                res.ok = false;
+                res.message = "左摇杆推杆失败，已中止回家后自定义步进";
+                return res;
+            }
+            if (step.sprint && ctx.touch && ctx.mapper) {
+                const Point sp = ctx.mapper->point("sprint_button");
+                (void)ctx.touch->down(VirtualJoystick::kActionContact, sp.x, sp.y);
+            }
+            double slept = 0.0;
+            const bool completed = sleep_chunked(dur, slept);
+            stick.release_all();
+            if (!completed) {
+                res.total_duration_s += slept;
+                res.ok = false;
+                res.message = "移动步骤途中收到停止信号，已释放全部触点";
+                return res;
+            }
+            res.total_duration_s += dur;
+            res.steps_executed += 1;
+        } else {
+            // 无障碍单指模式：按 <=0.45s 短步推进并随时响应停止。
+            if (step.sprint) {
+                (void)stick.tap_slot("sprint_button", 0.04, false);
+                if (ctx.should_stop()) {
+                    res.ok = false;
+                    res.message = "疾跑触发后收到停止信号";
+                    return res;
+                }
+            }
+            double rem = dur;
+            while (rem > 1e-4) {
+                if (ctx.should_stop()) {
+                    res.ok = false;
+                    res.message = "移动步骤途中收到停止信号";
+                    return res;
+                }
+                const double chunk = std::min(rem, 0.45);
+                if (!stick.step_move(angle_rad, 1.0, chunk, /*release_after=*/true)) {
+                    res.ok = false;
+                    res.message = "单指步进执行失败";
+                    return res;
+                }
+                res.total_duration_s += chunk;
+                rem -= chunk;
+            }
+            res.steps_executed += 1;
+        }
+    }
+
+    res.ok = !ctx.should_stop();
+    res.message = res.ok ? "已完成回家后自定义步进" : "回家后自定义步进被中止";
+    return res;
+}
+
+UnstuckResult try_unstuck_recovery_with_post_home_steps(
+    TaskContext& ctx,
+    VirtualJoystick* stick,
+    nav::NavSession* nav,
+    const nav::UnstuckConfig& cfg,
+    nav::UnstuckState& state,
+    const std::vector<PostHomeMovementStep>& post_home_steps) {
+    UnstuckResult res = try_unstuck_recovery(ctx, stick, nav, cfg, state);
+    if (post_home_steps.empty() || !res.recovered || stick == nullptr || ctx.should_stop()) {
+        return res;
+    }
+    const auto move_res = execute_post_home_movements(ctx, *stick, post_home_steps);
+    if (!move_res.ok) {
+        res.recovered = false;
+        res.message = "返航后自定义步进失败：" + move_res.message;
+    } else if (move_res.steps_executed > 0) {
+        res.message += "（已追加自定义步进 " + std::to_string(move_res.steps_executed) + " 步）";
+    }
     return res;
 }
 

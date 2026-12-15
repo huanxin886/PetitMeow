@@ -1602,6 +1602,171 @@ PETIT_TEST(PitchControllerCalibrateSetPitchPolarityCanopyAndLockFallback) {
     }
 }
 
+PETIT_TEST(PostHomeMovementStepsParseExecuteSprintClampAndStop) {
+    // 1. 解析 #385 二元组、w/a/s/d、angle、wait、off、sprint 及包装对象
+    {
+        auto r1 = petit::parse_post_home_movement_steps(
+            R"([["backward","2"],["right","0.7"],["off","bad"],["wait","0.01"],["w",1.25,true],["angle","1.5",45,true]])");
+        EXPECT_TRUE(r1.ok());
+        EXPECT_EQ(r1.value.size(), std::size_t{5});
+        EXPECT_EQ(r1.value[0].kind, petit::PostHomeMoveKind::Backward);
+        EXPECT_NEAR(r1.value[0].duration_s, 2.0, 1e-6);
+        EXPECT_EQ(r1.value[1].kind, petit::PostHomeMoveKind::Right);
+        EXPECT_NEAR(r1.value[1].duration_s, 0.7, 1e-6);
+        EXPECT_EQ(r1.value[2].kind, petit::PostHomeMoveKind::Wait);
+        EXPECT_NEAR(r1.value[2].duration_s, 0.01, 1e-6);
+        EXPECT_EQ(r1.value[3].kind, petit::PostHomeMoveKind::Forward);
+        EXPECT_NEAR(r1.value[3].duration_s, 1.25, 1e-6);
+        EXPECT_TRUE(r1.value[3].sprint);
+        EXPECT_EQ(r1.value[4].kind, petit::PostHomeMoveKind::Angle);
+        EXPECT_NEAR(r1.value[4].angle_deg, 45.0, 1e-6);
+        EXPECT_TRUE(r1.value[4].sprint);
+
+        // 对象数组格式（含 a/s/d/w）
+        auto r_obj = petit::parse_post_home_movement_steps(
+            R"([{"dir":"a","duration_s":2.5,"sprint":false},{"dir":"angle","duration_s":3.0,"angle_deg":-90,"sprint":true},{"dir":"off","duration_s":"invalid"}])");
+        EXPECT_TRUE(r_obj.ok());
+        EXPECT_EQ(r_obj.value.size(), std::size_t{2});
+        EXPECT_EQ(r_obj.value[0].kind, petit::PostHomeMoveKind::Left);
+        EXPECT_EQ(r_obj.value[1].kind, petit::PostHomeMoveKind::Angle);
+        EXPECT_NEAR(r_obj.value[1].angle_deg, -90.0, 1e-6);
+        EXPECT_TRUE(r_obj.value[1].sprint);
+
+        // custom_movement=false 时即使 movements 非法也平滑返回空步骤
+        auto r_off = petit::parse_post_home_movement_steps(
+            R"({"custom_movement":false,"movements":"not-json"})");
+        EXPECT_TRUE(r_off.ok());
+        EXPECT_TRUE(r_off.value.empty());
+
+        // 包装对象含 JSON 字符串 movements
+        auto r_wrap = petit::parse_post_home_movement_steps(
+            R"({"custom_movement":true,"movements":"[[\"forward\",\"30\"],[\"d\",\"0.5\"]]"})");
+        EXPECT_TRUE(r_wrap.ok());
+        EXPECT_EQ(r_wrap.value.size(), std::size_t{2});
+        EXPECT_NEAR(r_wrap.value[0].duration_s, 30.0, 1e-6);
+        EXPECT_EQ(r_wrap.value[1].kind, petit::PostHomeMoveKind::Right);
+
+        // 非法输入全拒绝：0 / 负数 / 3 位小数 / 超 30s / nan / inf / 未知方向 / 畸形 JSON / 非法开关
+        for (const char* bad : {
+                 R"([["forward","0"]])",
+                 R"([["forward","-1"]])",
+                 R"([["forward","0.001"]])",
+                 R"([["forward","30.01"]])",
+                 R"([["forward","nan"]])",
+                 R"([["forward","inf"]])",
+                 R"([["forward",true]])",
+                 R"([["forward",null]])",
+                 R"([["jump","1"]])",
+                 R"([["angle","1"]])",
+                 R"({"custom_movement":"false","movements":[]})",
+                 R"([{}])",
+                 R"({)",
+             }) {
+            EXPECT_FALSE(petit::parse_post_home_movement_steps(bad).ok());
+        }
+    }
+
+    // 2. 执行器验证：空列表零触控、长按单次不抬指 + 疾跑触点 + 角度映射 + 时长上限限幅 + 中途停止即时松杆
+    {
+        struct StepClock final : public petit::IClock {
+            double t = 0.0;
+            std::atomic<bool>* stop_flag = nullptr;
+            double stop_at_t = 1e9;
+            double now_s() const override { return t; }
+            void sleep_s(double s) override {
+                if (s > 0.0) t += s;
+                if (stop_flag != nullptr && t >= stop_at_t) {
+                    stop_flag->store(true);
+                }
+            }
+        };
+        struct StepTouch final : public petit::ITouchBackend {
+            int move_downs = 0;
+            int move_ups = 0;
+            int sprint_downs = 0;
+            int sprint_ups = 0;
+            int total_ops = 0;
+            std::vector<petit::Point> move_targets;
+            bool touch_down(int c, int, int, int) override {
+                ++total_ops;
+                if (c == petit::VirtualJoystick::kMoveContact) ++move_downs;
+                if (c == petit::VirtualJoystick::kActionContact) ++sprint_downs;
+                return true;
+            }
+            bool touch_move(int c, int x, int y, int) override {
+                ++total_ops;
+                if (c == petit::VirtualJoystick::kMoveContact) move_targets.push_back({x, y});
+                return true;
+            }
+            bool touch_up(int c) override {
+                ++total_ops;
+                if (c == petit::VirtualJoystick::kMoveContact) ++move_ups;
+                if (c == petit::VirtualJoystick::kActionContact) ++sprint_ups;
+                return true;
+            }
+            bool click(int, int, int, int) override { ++total_ops; return true; }
+            bool swipe(int, int, int, int, int, int, int) override { ++total_ops; return true; }
+        };
+
+        StepClock clk;
+        StepTouch tb;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::CoordMapper mapper(1280, 720);
+        petit::VirtualJoystick stick(guard, mapper, clk);
+        petit::TaskContext ctx{};
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        // (a) 空步骤与全 off 步骤：零触控零耗时成功返回
+        const auto r_empty = petit::execute_post_home_movements(ctx, stick, {});
+        EXPECT_TRUE(r_empty.ok);
+        EXPECT_EQ(r_empty.steps_executed, 0);
+        EXPECT_EQ(tb.total_ops, 0);
+        EXPECT_NEAR(clk.now_s(), 0.0, 1e-9);
+
+        // (b) 12s 长前移（带疾跑）+ 0.5s 等待 + 限幅超长步骤（99s 被钳制至 max_step_duration_s=2.0s）
+        const std::vector<petit::PostHomeMovementStep> plan = {
+            {petit::PostHomeMoveKind::Forward, 12.0, 0.0, /*sprint=*/true},
+            {petit::PostHomeMoveKind::Wait, 0.5, 0.0, false},
+            {petit::PostHomeMoveKind::Angle, 99.0, 90.0, false}, // 90°=正右 (+x)
+        };
+        const auto r_run = petit::execute_post_home_movements(ctx, stick, plan, /*max_step_duration_s=*/12.0);
+        EXPECT_TRUE(r_run.ok);
+        EXPECT_EQ(r_run.steps_executed, 3);
+        // 12s 长按保持单次按住不中途抬指；共 2 个移动步，第 1 步有疾跑、第 3 步被限幅至 12.0s。
+        EXPECT_EQ(tb.move_downs, 2);
+        EXPECT_EQ(tb.move_ups, 2);
+        EXPECT_EQ(tb.sprint_downs, 1);
+        EXPECT_EQ(tb.sprint_ups, 1);
+        EXPECT_NEAR(r_run.total_duration_s, 12.0 + 0.5 + 12.0, 1e-6);
+        EXPECT_EQ(guard.active_count(), 0);
+        // 最后一步 90°=正右，摇杆目标点 x 必须大于中心点 x！
+        EXPECT_FALSE(tb.move_targets.empty());
+        EXPECT_TRUE(tb.move_targets.back().x > stick.center().x + 80);
+
+        // (c) 中途收到 ctx.should_stop()：立即中止并释放全部触点（绝不走完 10s，绝不进入后续步）
+        std::atomic<bool> stop_flag{false};
+        ctx.is_stopping = [&stop_flag]() { return stop_flag.load(); };
+        clk.t = 0.0;
+        clk.stop_flag = &stop_flag;
+        clk.stop_at_t = 0.55;
+        tb.move_downs = 0;
+        tb.move_ups = 0;
+        const std::vector<petit::PostHomeMovementStep> abort_plan = {
+            {petit::PostHomeMoveKind::Backward, 10.0, 0.0, true},
+            {petit::PostHomeMoveKind::Left, 2.0, 0.0, false},
+        };
+        const auto r_stop = petit::execute_post_home_movements(ctx, stick, abort_plan);
+        EXPECT_FALSE(r_stop.ok);
+        EXPECT_EQ(r_stop.steps_executed, 0);
+        EXPECT_TRUE(clk.now_s() < 1.0);
+        EXPECT_EQ(tb.move_downs, 1);
+        EXPECT_EQ(tb.move_ups, 1);
+        EXPECT_EQ(guard.active_count(), 0);
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;
