@@ -2277,6 +2277,189 @@ PETIT_TEST(LiveDiagRedeemDarkKeyboardAndSafeBlankFallback) {
     }
 }
 
+// ============================================================================
+// RMX3888 实机诊断 #971-3b：独立 run_auto_dialogue 每日鹊可播报推进 + 防瞬时 quote 模板漏检误退守卫
+// ============================================================================
+PETIT_TEST(LiveDiagAutoDialogueBroadcastAndTransientQuoteGuard) {
+    petit::CoordMapper mapper(1280, 720);
+
+    // 构造一个特征明显的合成 quote 模板，便于精确控制「quote 命中 vs 瞬时漏检」。
+    auto make_quote_tpl = []() {
+        petit::Image tpl(28, 22, 3);
+        tpl.fill_bgr(212, 234, 236);
+        tpl.fill_rect_bgr({4, 4, 8, 14}, 45, 95, 195);
+        tpl.fill_rect_bgr({16, 4, 8, 14}, 45, 95, 195);
+        return tpl;
+    };
+    const petit::Image quote_tpl = make_quote_tpl();
+    const petit::Rect quote_roi = mapper.roi("bubble_quote");
+
+    auto make_cream_frame = [&](bool with_quote, int text_shift_px) {
+        petit::Image img = make_solid_frame(90, 110, 90);
+        img.fill_rect_bgr({320, 515, 640, 185}, 212, 234, 236);
+        img.fill_rect_bgr({420 + text_shift_px, 575, 170, 14}, 58, 72, 92);
+        if (with_quote) {
+            blit_patch(img, quote_tpl, quote_roi.x + 8, quote_roi.y + 8);
+        }
+        return img;
+    };
+
+    // 1. 每日鹊可播报端到端：暗色片头「嗒啦~」 -> 奶油气泡名牌「鹊可 / 超短波趣闻」(无 quote 命中) -> 「播报完毕」 -> 退出。
+    {
+        petit::DialogueDetector dd;
+        dd.set_quote_template(quote_tpl, "synth_quote.png");
+
+        int stage = 0;
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        touch_be.on_click = [&](int, int) {
+            ++stage;
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+        ScriptResultFrames frames([&](int) {
+            if (stage == 0) {
+                // 底部暗色半透明播报框（亮场景背景 + 底部低饱和深色半透明条，使 has_dark_broadcast_box 为真）
+                petit::Image img = make_solid_frame(165, 185, 175);
+                img.fill_rect_bgr({250, 560, 780, 120}, 32, 34, 38);
+                img.fill_rect_bgr({480, 612, 180, 18}, 235, 235, 235);
+                return petit::Result<petit::Image>::success(std::move(img));
+            }
+            if (stage == 1) return petit::Result<petit::Image>::success(make_cream_frame(false, 0));
+            if (stage == 2) return petit::Result<petit::Image>::success(make_cream_frame(false, 85));
+            return petit::Result<petit::Image>::success(make_solid_frame(90, 110, 90));
+        });
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (roi.y <= 455 && roi.bottom() >= 660) {
+                if (stage == 0) return {{"嗒啦~ 每日星光播报", {460, 600, 260, 30}, 0.99}};
+                if (stage == 1) return {{"鹊可", {335, 455, 59, 35}, 0.99}, {"超短波趣闻", {520, 560, 180, 30}, 0.99}};
+                if (stage == 2) return {{"播报完毕", {540, 580, 140, 30}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        petit::AutoDialogueConfig cfg{};
+        cfg.max_steps = 20;
+        cfg.clear_confirm_frames = 2;
+        const auto res = petit::run_auto_dialogue(ctx, cfg);
+        EXPECT_EQ(res.reason, petit::DialogueStopReason::Completed);
+        EXPECT_EQ(res.taps, 3);
+        EXPECT_EQ(stage, 3);
+    }
+
+    // 2. 反例：播报区混入付费禁词（「立即购买」+「鹊可」且无奶油气泡）-> 严禁点击推进。
+    {
+        petit::DialogueDetector dd;
+        dd.set_quote_template(quote_tpl, "synth_quote.png");
+
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptResultFrames frames([](int) {
+            return petit::Result<petit::Image>::success(make_solid_frame(90, 110, 90));
+        });
+        LambdaOcr ocr([](const petit::ImageView&, const petit::Rect&) -> std::vector<petit::OcrHit> {
+            return {{"鹊可", {335, 455, 59, 35}, 0.99}, {"立即购买", {560, 580, 120, 30}, 0.99}};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        petit::AutoDialogueConfig cfg{};
+        cfg.max_steps = 10;
+        cfg.clear_confirm_frames = 2;
+        const auto res = petit::run_auto_dialogue(ctx, cfg);
+        EXPECT_EQ(res.reason, petit::DialogueStopReason::Completed);
+        EXPECT_EQ(res.taps, 0);
+    }
+
+    // 3. 瞬时 quote 模板漏检防误退守卫：连续 2 帧（== clear_confirm_frames）引号漏检但奶油气泡仍在 ->
+    //    绝不提前退出，待第 3 帧引号恢复后继续推进完第二句再正常结束。
+    {
+        petit::DialogueDetector dd;
+        dd.set_quote_template(quote_tpl, "synth_quote.png");
+
+        int line_idx = 0;
+        int line1_miss_frames = 0;
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        touch_be.on_click = [&](int, int) {
+            ++line_idx;
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+        ScriptResultFrames frames([&](int) {
+            if (line_idx == 0) {
+                return petit::Result<petit::Image>::success(make_cream_frame(true, 0));
+            }
+            if (line_idx == 1) {
+                ++line1_miss_frames;
+                // 前 2 帧故意漏掉 quote 引号（等于 clear_confirm_frames=2），第 3 帧恢复。
+                const bool quote_ok = (line1_miss_frames >= 3);
+                return petit::Result<petit::Image>::success(make_cream_frame(quote_ok, 110));
+            }
+            return petit::Result<petit::Image>::success(make_solid_frame(90, 110, 90));
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        petit::AutoDialogueConfig cfg{};
+        cfg.max_steps = 20;
+        cfg.clear_confirm_frames = 2;
+        cfg.tap_while_typing = true;
+        const auto res = petit::run_auto_dialogue(ctx, cfg);
+        EXPECT_EQ(res.reason, petit::DialogueStopReason::Completed);
+        EXPECT_EQ(res.taps, 2);
+        EXPECT_EQ(line_idx, 2);
+        EXPECT_TRUE(line1_miss_frames >= 3);
+    }
+
+    // 4. 反例：静态米白非对话底图持续误触 has_cream 且墨迹永不变化 -> 兜底最多 3 次后熔断退出（不打满 max_steps）。
+    {
+        petit::DialogueDetector dd;
+        dd.set_quote_template(quote_tpl, "synth_quote.png");
+
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        ScriptResultFrames frames([&](int) {
+            return petit::Result<petit::Image>::success(make_cream_frame(false, 0));
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.dialogue = &dd;
+
+        petit::AutoDialogueConfig cfg{};
+        cfg.max_steps = 30;
+        cfg.clear_confirm_frames = 2;
+        const auto res = petit::run_auto_dialogue(ctx, cfg);
+        EXPECT_EQ(res.reason, petit::DialogueStopReason::Completed);
+        EXPECT_EQ(res.taps, 3);
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;

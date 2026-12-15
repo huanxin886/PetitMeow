@@ -1238,6 +1238,36 @@ AutoEatResult run_auto_eat(TaskContext& ctx, const AutoEatConfig& cfg, bool forc
     return res;
 }
 
+namespace {
+
+// 独立自动对话内的每日星光/鹊可播报关键词识别（顶边覆盖 y=445 主播名牌「鹊可」至底部播报区 y=675，严排付费禁词）。
+bool has_auto_dialogue_broadcast_keyword(TaskContext& ctx, const ImageView& fv) {
+    if (!ctx.ocr || !ctx.mapper || fv.empty() || ctx.should_stop()) {
+        return false;
+    }
+    const Rect bcast_roi = detail::map_720(*ctx.mapper, 220.0, 445.0, 840.0, 230.0);
+    const auto hits = detail::ocr_roi(ctx, fv, bcast_roi);
+    if (hits.empty()) {
+        return false;
+    }
+    std::vector<std::string> texts;
+    texts.reserve(hits.size());
+    for (const auto& h : hits) {
+        if (!h.text.empty()) {
+            texts.push_back(h.text);
+        }
+    }
+    if (contains_any_keyword(texts, blocking_overlay_forbid_keywords())) {
+        return false;
+    }
+    return detail::find_ocr_any(hits, {
+        "每日星光播报", "星光播报", "每日播报", "嗒啦",
+        "鹊可", "实习主播", "超短波趣闻", "奇迹花车", "今日趣闻", "播报完毕",
+    }).has_value();
+}
+
+} // namespace
+
 AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig& cfg) {
     AutoDialogueResult res{};
     if (ctx.frames == nullptr || ctx.touch == nullptr || ctx.clock == nullptr ||
@@ -1248,6 +1278,11 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
     }
 
     int clear_streak = 0;
+    int pure_dark_bcast_clicks = 0;
+    int cream_miss_streak = 0;
+    int pure_cream_fallback_clicks = 0;
+    double last_fallback_tap_s = -1e9;
+    BubbleInkSignature last_cream_fallback_sig{};
     DialogueReboundGuard rebound_guard{};
     std::vector<Rect> prev_choice_boxes;
     int choice_empty_ocr_streak = 0;
@@ -1275,10 +1310,11 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
         if (!hit.has_value()) {
             prev_choice_boxes.clear();
             choice_empty_ocr_streak = 0;
+            const bool has_cream = DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
             // 若奶油气泡仍在且命中的是三点波浪，视为演出等待而非对话结束。
-            if (DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper) &&
-                ctx.dialogue->has_waiting_dots(fv, *ctx.mapper)) {
+            if (has_cream && ctx.dialogue->has_waiting_dots(fv, *ctx.mapper)) {
                 clear_streak = 0;
+                cream_miss_streak = 0;
                 rebound_guard.on_waiting_dots(
                     now, DialogueDetector::compute_bubble_ink_signature(fv, *ctx.mapper));
                 ++res.waiting_dots_polls;
@@ -1286,6 +1322,99 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
                                                base_frame_interval_s(ActivityPhase::Dialogue));
                 ctx.clock->sleep_s(wait_s);
                 continue;
+            }
+            // 奶油气泡仍在且出现选项胶囊（即使 quote 模板漏检）：优先保护选项暂停与黑名单，绝不盲点推进。
+            if (has_cream) {
+                const auto raw_pills = DialogueDetector::find_choice_pills(fv, *ctx.mapper);
+                if (!raw_pills.empty()) {
+                    if (cfg.pause_on_choice) {
+                        res.reason = DialogueStopReason::PausedOnChoice;
+                        res.message = "检测到对话选项胶囊，已暂停等待玩家选择";
+                        return res;
+                    }
+                    if (!choice_blacklist.empty() && ctx.ocr != nullptr) {
+                        const Rect menu_roi = dialogue_choice_menu_roi(
+                            raw_pills, ctx.mapper->roi("dialogue_choice"), fv.width(), fv.height());
+                        const auto ocr_hits = detail::ocr_roi(ctx, fv, menu_roi);
+                        std::vector<std::string> texts;
+                        texts.reserve(ocr_hits.size());
+                        for (const auto& h : ocr_hits) {
+                            if (!h.text.empty()) texts.push_back(h.text);
+                        }
+                        if (const auto blocked = match_dialogue_choice_blacklist(texts, choice_blacklist);
+                            blocked.has_value()) {
+                            res.reason = DialogueStopReason::PausedOnChoice;
+                            res.message = "检测到敏感/功能对话选项（命中「" + *blocked + "」），已暂停自动选择等待手动操作";
+                            detail::emit_warn(ctx, res.message);
+                            return res;
+                        }
+                    }
+                }
+            }
+            // 每日星光/鹊可播报（暗色播报框或播报词）：推进 dialogue_continue 而不递增 clear_streak。
+            const bool has_bcast_kw = has_auto_dialogue_broadcast_keyword(ctx, fv);
+            const bool idle_hud = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
+            const bool has_dark_bcast = !has_cream && !idle_hud && DialogueDetector::has_dark_broadcast_box(fv, *ctx.mapper);
+            if (has_bcast_kw || (has_dark_bcast && pure_dark_bcast_clicks < 3)) {
+                clear_streak = 0;
+                cream_miss_streak = 0;
+                rebound_guard.on_bubble_visible(now);
+                if (has_bcast_kw) {
+                    pure_dark_bcast_clicks = 0;
+                    pure_cream_fallback_clicks = 0;
+                }
+                if (!rebound_guard.in_close_rebound_window(now) && (now - last_fallback_tap_s) >= 0.35) {
+                    const BubbleInkSignature sig = DialogueDetector::compute_bubble_ink_signature(fv, *ctx.mapper);
+                    if (ctx.touch->click(cont_pt.x, cont_pt.y)) {
+                        last_fallback_tap_s = ctx.clock->now_s();
+                        rebound_guard.on_advanced(DialogueKind::Teardrop, last_fallback_tap_s, sig);
+                        ++res.taps;
+                        if (!has_bcast_kw) {
+                            ++pure_dark_bcast_clicks;
+                        }
+                    }
+                }
+                const double delay = std::max(cfg.step_delay_s,
+                                              base_frame_interval_s(ActivityPhase::Dialogue));
+                ctx.clock->sleep_s(delay);
+                continue;
+            }
+            // 防瞬时 quote 模板漏检误退守卫：奶油气泡体仍在时前 2 帧短暂等待不计 clear_streak，
+            // 持续漏检则做有界（最多 3 次无变化熔断）推进，文本推进则刷新预算。
+            if (has_cream) {
+                const BubbleInkSignature sig = DialogueDetector::compute_bubble_ink_signature(fv, *ctx.mapper);
+                if (last_cream_fallback_sig.valid &&
+                    DialogueDetector::bubble_ink_changed(last_cream_fallback_sig, sig)) {
+                    pure_cream_fallback_clicks = 0;
+                }
+                ++cream_miss_streak;
+                if (cream_miss_streak <= 2) {
+                    clear_streak = 0;
+                    rebound_guard.on_bubble_visible(now);
+                    ctx.clock->sleep_s(std::max(cfg.clear_confirm_delay_s, 0.12));
+                    continue;
+                }
+                if (pure_cream_fallback_clicks < 3) {
+                    clear_streak = 0;
+                    rebound_guard.on_bubble_visible(now);
+                    if (!rebound_guard.in_close_rebound_window(now) && (now - last_fallback_tap_s) >= 0.35) {
+                        if (ctx.touch->click(cont_pt.x, cont_pt.y)) {
+                            last_fallback_tap_s = ctx.clock->now_s();
+                            last_cream_fallback_sig = sig;
+                            rebound_guard.on_advanced(DialogueKind::Teardrop, last_fallback_tap_s, sig);
+                            ++res.taps;
+                            ++pure_cream_fallback_clicks;
+                        }
+                    }
+                    const double delay = std::max(cfg.step_delay_s,
+                                                  base_frame_interval_s(ActivityPhase::Dialogue));
+                    ctx.clock->sleep_s(delay);
+                    continue;
+                }
+            } else {
+                cream_miss_streak = 0;
+                pure_cream_fallback_clicks = 0;
+                last_cream_fallback_sig = {};
             }
             rebound_guard.on_bubble_absent(now);
             ++clear_streak;
@@ -1299,6 +1428,10 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
         }
 
         clear_streak = 0;
+        cream_miss_streak = 0;
+        pure_cream_fallback_clicks = 0;
+        pure_dark_bcast_clicks = 0;
+        last_cream_fallback_sig = {};
         rebound_guard.on_bubble_visible(now);
         const BubbleInkSignature sig = DialogueDetector::compute_bubble_ink_signature(fv, *ctx.mapper);
         if (hit->kind == DialogueKind::Choice) {
