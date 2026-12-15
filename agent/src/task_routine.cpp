@@ -1909,6 +1909,39 @@ Image settle_encyclopedia_value_intro(TaskContext& ctx, ClaimTaskResult& res, do
     return frame;
 }
 
+// 子页点击右上关闭 × 后轮询等待「万象收藏」主桌恢复（最长 2.5s，兼容淡入动画超过 0.5s，
+// 防止主循环首帧误判离页直接 break 导致漏领后续分类礼盒与漏关主桌）。
+bool wait_encyclopedia_main_desk_after_close(TaskContext& ctx,
+                                             ClaimTaskResult& res,
+                                             double timeout_s = 2.5) {
+    if (!ctx.frames || !ctx.clock || !ctx.mapper || ctx.should_stop()) return false;
+    const double start_t = ctx.clock->now_s();
+    const double deadline = start_t + std::clamp(timeout_s, 0.5, 4.0);
+    bool retried_close_x = false;
+    const Rect sub_hdr_roi = detail::map_720(*ctx.mapper, 70, 15, 220, 75);
+    while (!ctx.should_stop() && ctx.clock->now_s() < deadline) {
+        ctx.clock->sleep_s(0.25);
+        if (ctx.should_stop()) return false;
+        auto pc = ctx.frames->capture();
+        if (!pc.ok() || pc.value.empty()) return false;
+        const ImageView fv = pc.value.view();
+        if (is_encyclopedia_main_desk_frame(ctx, fv)) {
+            return true;
+        }
+        if (is_encyclopedia_reward_popup_frame(ctx, fv)) {
+            res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
+            continue;
+        }
+        if (!retried_close_x && (ctx.clock->now_s() - start_t) >= 1.25 &&
+            (is_encyclopedia_value_header_frame(ctx, fv) ||
+             detail::find_ocr_roi(ctx, fv, sub_hdr_roi, {"生物", "植物", "杂物", "家具", "服饰", "菜肴"}).has_value())) {
+            retried_close_x = true;
+            detail::click_close_x_or_fallback(ctx, fv);
+        }
+    }
+    return false;
+}
+
 // 领取「当前收藏值 / 万象收藏值」子页全部档位：含新增记录跳过、标题先于卡片淡入等待与离页防穿透护栏（对齐上游 #322/#409）。
 // 返回 false 表示触发网络致命止损，调用方需直接返回 res。
 bool claim_encyclopedia_value_page(TaskContext& ctx,
@@ -2121,9 +2154,10 @@ bool claim_encyclopedia_value_page(TaskContext& ctx,
     }
 
     if (!left_page && !ctx.should_stop()) {
-        if (auto ec = ctx.frames->capture(); ec.ok() && !is_encyclopedia_main_desk_frame(ctx, ec.value.view())) {
+        if (auto ec = ctx.frames->capture();
+            ec.ok() && !ec.value.empty() && !is_encyclopedia_main_desk_frame(ctx, ec.value.view())) {
             detail::click_close_x_or_fallback(ctx, ec.value.view());
-            ctx.clock->sleep_s(0.5);
+            (void)wait_encyclopedia_main_desk_after_close(ctx, res, 2.5);
         }
     }
     return true;
@@ -2501,9 +2535,10 @@ bool claim_encyclopedia_category_page(TaskContext& ctx,
     }
 
     if (!ctx.should_stop()) {
-        if (auto ec = ctx.frames->capture(); ec.ok() && !is_encyclopedia_main_desk_frame(ctx, ec.value.view())) {
+        if (auto ec = ctx.frames->capture();
+            ec.ok() && !ec.value.empty() && !is_encyclopedia_main_desk_frame(ctx, ec.value.view())) {
             detail::click_close_x_or_fallback(ctx, ec.value.view());
-            ctx.clock->sleep_s(0.50);
+            (void)wait_encyclopedia_main_desk_after_close(ctx, res, 2.5);
         }
     }
     return true;
@@ -2677,6 +2712,8 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
     // 主桌路由：扫 gift_badge 映射到 7 个入口并分别完成领取（每个入口至多进入一次，防死循环）。
     std::set<std::string> tried_main_targets;
     const int main_loops = std::min(max_rounds, 8);
+    int transition_retries = 0;
+    int total_transition_waits = 0;
     for (int round = 0; round < main_loops && !ctx.should_stop() && res.ok; ++round) {
         auto fc = ctx.frames->capture();
         if (!fc.ok() || fc.value.empty()) {
@@ -2690,23 +2727,36 @@ ClaimTaskResult run_claim_encyclopedia(TaskContext& ctx, const ClaimEncyclopedia
             res.message = nr.error_code.empty() ? nr.message : ("[" + nr.error_code + "] " + nr.message);
             return res;
         } else if (nr.recovered()) {
+            transition_retries = 0;
             continue;
         }
         if (is_encyclopedia_reward_popup_frame(ctx, fv)) {
+            transition_retries = 0;
             res.popups_dismissed += detail::dismiss_reward_popup(ctx, 4);
             continue;
         }
         if (!is_encyclopedia_main_desk_frame(ctx, fv)) {
             if (is_encyclopedia_value_header_frame(ctx, fv)) {
+                transition_retries = 0;
                 if (!claim_encyclopedia_value_page(ctx, res, net_guard, s, max_rounds)) return res;
                 continue;
             }
             if (detail::find_ocr_roi(ctx, fv, sub_header_roi, {"生物", "植物", "杂物", "家具", "服饰", "菜肴"}).has_value()) {
+                transition_retries = 0;
                 if (!claim_encyclopedia_category_page(ctx, res, net_guard, s, max_rounds)) return res;
+                continue;
+            }
+            // 子页退回主桌或刚从手机切入的淡入过渡帧允许最多连续 3 次 0.35s 等待，防止提前 break 漏扫后续分类与漏关主桌。
+            if (transition_retries < 3 && total_transition_waits < 12) {
+                ++transition_retries;
+                ++total_transition_waits;
+                ctx.clock->sleep_s(0.35);
+                --round;
                 continue;
             }
             break;
         }
+        transition_retries = 0;
         if (!ctx.vision) break;
         const auto badges = ctx.vision->claim.find_gift_badges(fv, main_badge_roi, s, 0.76);
         std::optional<EncyclopediaMainTarget> tgt;

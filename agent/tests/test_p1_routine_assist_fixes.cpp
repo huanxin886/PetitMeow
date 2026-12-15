@@ -1912,6 +1912,197 @@ PETIT_TEST(LiveDiagSubappExitClosesPhoneAcrossTransition) {
     }
 }
 
+// ============================================================================
+// RMX3888 实机诊断 #971-2：万象收藏子页退出等待主桌轮询 + 主循环过渡帧容忍
+// 复现 05_claim_encyclopedia：收藏值子页退回主桌动画 >0.5s 不得漏领「生物」且必须关主桌与手机
+// ============================================================================
+PETIT_TEST(LiveDiagEncyclopediaWaitsDeskAfterSubpageAndTransition) {
+    petit::CoordMapper mapper(1280, 720);
+    petit::ResourceResolver rr(PETIT_REPO_RESOURCE_DIR, "");
+    const auto gp = rr.resolve_image("ui/gift_badge.png");
+    EXPECT_TRUE(gp.has_value());
+    auto gtpl = petit::load_png_file(*gp);
+    EXPECT_TRUE(gtpl.ok());
+
+    // 1. 收藏值领完点 X 后经历 1.2s（>0.5s）淡入动画才回主桌 -> 不提前 break，继续进「生物」领奖、再经 0.9s 回主桌、关主桌并关手机。
+    {
+        enum class Screen { MainDesk, ValuePage, ValueToDeskAnim, BioPage, BioToDeskAnim, DeskToPhoneAnim, PhoneOpen, WorldHud };
+        Screen screen = Screen::MainDesk;
+        double anim_t = 0.0;
+        bool value_claimed = false;
+        bool bio_claimed = false;
+        bool entered_value = false;
+        bool entered_bio = false;
+        int main_close_clicks = 0;
+        int phone_close_clicks = 0;
+
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        touch_be.on_click = [&](int x, int y) {
+            if (screen == Screen::MainDesk) {
+                if (x >= 100 && x <= 240 && y >= 590 && y <= 700) {
+                    entered_value = true;
+                    screen = Screen::ValuePage;
+                } else if (x >= 500 && x <= 740 && y >= 430 && y <= 620) {
+                    entered_bio = true;
+                    screen = Screen::BioPage;
+                } else if (x >= 1150 && y <= 100) {
+                    ++main_close_clicks;
+                    screen = Screen::DeskToPhoneAnim;
+                    anim_t = clock.now_s();
+                }
+            } else if (screen == Screen::ValuePage) {
+                if (!value_claimed && x >= 500 && x <= 780 && y >= 300 && y <= 460) {
+                    value_claimed = true;
+                } else if (x >= 1150 && y <= 100) {
+                    screen = Screen::ValueToDeskAnim;
+                    anim_t = clock.now_s();
+                }
+            } else if (screen == Screen::BioPage) {
+                if (!bio_claimed && x >= 340 && x <= 460 && y >= 240 && y <= 360) {
+                    bio_claimed = true;
+                } else if (x >= 1150 && y <= 100) {
+                    screen = Screen::BioToDeskAnim;
+                    anim_t = clock.now_s();
+                }
+            } else if (screen == Screen::PhoneOpen && x >= 50 && x <= 115 && y >= 40 && y <= 105) {
+                ++phone_close_clicks;
+                screen = Screen::WorldHud;
+            }
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb;
+        vb.claim.set_gift_badge(gtpl.value);
+
+        ScriptResultFrames frames([&](int) {
+            if (screen == Screen::ValueToDeskAnim && (clock.now_s() - anim_t) >= 1.20) {
+                screen = Screen::MainDesk;
+            } else if (screen == Screen::BioToDeskAnim && (clock.now_s() - anim_t) >= 0.90) {
+                screen = Screen::MainDesk;
+            } else if (screen == Screen::DeskToPhoneAnim && (clock.now_s() - anim_t) >= 0.70) {
+                screen = Screen::PhoneOpen;
+            }
+            petit::Image img = make_solid_frame(42, 46, 54);
+            if (screen == Screen::MainDesk) {
+                if (!value_claimed) blit_patch(img, gtpl.value, 185, 620); // 映射到「当前收藏值」
+                if (!bio_claimed) blit_patch(img, gtpl.value, 632, 516);   // 映射到「生物」(实机 643,527 附近)
+            } else if (screen == Screen::BioPage && !bio_claimed) {
+                blit_patch(img, gtpl.value, 400, 280);
+            }
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (screen == Screen::MainDesk) {
+                if (roi.x == 20 && roi.y == 15 && roi.w == 220) return {{"万象收藏", {40, 25, 110, 30}, 0.99}};
+            } else if (screen == Screen::ValuePage) {
+                if (roi.x == 20 && roi.y == 15 && roi.w == 280) return {{"万象收藏值", {40, 25, 160, 30}, 0.99}};
+                if (!value_claimed && roi.x == 100 && roi.y == 90) return {{"领取", {600, 380, 90, 36}, 0.99}};
+            } else if (screen == Screen::BioPage) {
+                if (roi.x == 70 && roi.y == 15 && roi.w == 220) return {{"生物", {90, 25, 60, 30}, 0.99}};
+            } else if (screen == Screen::PhoneOpen) {
+                if (roi == mapper.roi("phone_apps")) return {{"万象收藏", {320, 260, 90, 26}, 0.99}};
+            } else if (screen == Screen::WorldHud) {
+                if (roi == mapper.roi("top_right_hud")) return {{"活动中心", {1120, 24, 90, 26}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        const auto res = petit::run_claim_encyclopedia(ctx, petit::ClaimEncyclopediaConfig{20});
+        EXPECT_TRUE(res.ok);
+        EXPECT_TRUE(entered_value);
+        EXPECT_TRUE(entered_bio);
+        EXPECT_TRUE(value_claimed);
+        EXPECT_TRUE(bio_claimed);
+        EXPECT_EQ(res.claimed_count, 2);
+        EXPECT_EQ(main_close_clicks, 1);
+        EXPECT_EQ(phone_close_clicks, 1);
+        EXPECT_TRUE(screen == Screen::WorldHud);
+    }
+
+    // 2. 主循环首帧遇到 2 帧未知淡入过渡帧（总耗时 0.70s）后才显现主桌「生物」角标 -> 不提前 break，正常领奖。
+    {
+        enum class Screen { PhoneOpen, OpeningDeskAnim, MainDesk, BioPage, DeskClosedWorld };
+        Screen screen = Screen::PhoneOpen;
+        double anim_t = 0.0;
+        bool bio_claimed = false;
+
+        HookClock clock;
+        HookTouch touch_be(&clock);
+        touch_be.on_click = [&](int x, int y) {
+            if (screen == Screen::PhoneOpen && x >= 260 && x <= 440 && y >= 220 && y <= 320) {
+                screen = Screen::OpeningDeskAnim;
+                anim_t = clock.now_s();
+            } else if (screen == Screen::MainDesk) {
+                if (!bio_claimed && x >= 500 && x <= 740 && y >= 430 && y <= 620) {
+                    screen = Screen::BioPage;
+                } else if (x >= 1150 && y <= 100) {
+                    screen = Screen::DeskClosedWorld;
+                }
+            } else if (screen == Screen::BioPage) {
+                if (!bio_claimed && x >= 340 && x <= 460 && y >= 240 && y <= 360) {
+                    bio_claimed = true;
+                } else if (x >= 1150 && y <= 100) {
+                    screen = Screen::MainDesk;
+                }
+            }
+        };
+        petit::TouchGuard guard(touch_be, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VisionBundle vb;
+        vb.claim.set_gift_badge(gtpl.value);
+
+        ScriptResultFrames frames([&](int) {
+            // 超过入口固定 0.75s 后仍额外持续 0.65s 淡入，强行落入主循环过渡重试逻辑！
+            if (screen == Screen::OpeningDeskAnim && (clock.now_s() - anim_t) >= 1.40) {
+                screen = Screen::MainDesk;
+            }
+            petit::Image img = make_solid_frame(42, 46, 54);
+            if (screen == Screen::MainDesk && !bio_claimed) {
+                blit_patch(img, gtpl.value, 632, 516);
+            } else if (screen == Screen::BioPage && !bio_claimed) {
+                blit_patch(img, gtpl.value, 400, 280);
+            }
+            return petit::Result<petit::Image>::success(std::move(img));
+        });
+        LambdaOcr ocr([&](const petit::ImageView&, const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            if (screen == Screen::PhoneOpen && roi == mapper.roi("phone_apps")) {
+                return {{"万象收藏", {320, 260, 90, 26}, 0.99}};
+            }
+            if (screen == Screen::MainDesk && roi.x == 20 && roi.y == 15 && roi.w == 220) {
+                return {{"万象收藏", {40, 25, 110, 30}, 0.99}};
+            }
+            if (screen == Screen::BioPage && roi.x == 70 && roi.y == 15 && roi.w == 220) {
+                return {{"生物", {90, 25, 60, 30}, 0.99}};
+            }
+            if (screen == Screen::DeskClosedWorld && roi == mapper.roi("top_right_hud")) {
+                return {{"活动中心", {1120, 24, 90, 26}, 0.99}};
+            }
+            return {};
+        });
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.ocr = &ocr;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.vision = &vb;
+
+        const auto res = petit::run_claim_encyclopedia(ctx, petit::ClaimEncyclopediaConfig{12});
+        EXPECT_TRUE(res.ok);
+        EXPECT_TRUE(bio_claimed);
+        EXPECT_EQ(res.claimed_count, 1);
+        EXPECT_TRUE(screen == Screen::DeskClosedWorld);
+    }
+}
+
 int main() {
     int passed = 0;
     int failed = 0;
