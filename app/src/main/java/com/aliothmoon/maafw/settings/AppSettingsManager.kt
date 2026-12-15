@@ -365,8 +365,23 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _runDurationLimitEnabled.value = s.runDurationLimitEnabled.toBoolean()
                 _runDurationLimitMinutes.value = RunDurationLimit.parse(s.runDurationLimitMinutes)
                 val mainTelemetry = s.telemetryEnabled.toBoolean()
+                val rawAttachScreenshots = s.telemetryAttachScreenshots.toBoolean()
                 _telemetryEnabled.value = mainTelemetry
-                _telemetryAttachScreenshots.value = mainTelemetry && s.telemetryAttachScreenshots.toBoolean()
+                _telemetryAttachScreenshots.value = mainTelemetry && rawAttachScreenshots
+                if (!mainTelemetry && rawAttachScreenshots) {
+                    // NET-03: 自愈清理孤立的二级历史同意，避免后续开启主开关时静默复燃
+                    scope.launch {
+                        runCatching {
+                            context.dataStore.edit { prefs ->
+                                if (prefs[AppSettingsSchema.telemetryEnabled]?.toBoolean() != true) {
+                                    prefs[AppSettingsSchema.telemetryAttachScreenshots] = false.toString()
+                                }
+                            }
+                        }.onFailure {
+                            Timber.w(it, "Failed to self-heal orphaned secondary telemetry consent")
+                        }
+                    }
+                }
                 _autoCheckUpdate.value = s.autoCheckUpdate.toBoolean()
                 _autoDownloadUpdate.value = s.autoDownloadUpdate.toBoolean()
                 _updateChannel.value = parseUpdateChannel(s.updateChannel)

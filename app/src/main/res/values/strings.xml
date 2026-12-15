@@ -174,7 +174,7 @@
     <string name="settings_version_of">%1$s 版本</string>
     <string name="settings_framework">MaaFramework</string>
     <string name="settings_telemetry">遥测与隐私（匿名崩溃与失败诊断）</string>
-    <string name="settings_telemetry_desc">默认关闭；主动开启并同意后，仅匿名上报崩溃堆栈与脱敏失败摘要（默认零截图与零账号隐私）</string>
+    <string name="settings_telemetry_desc">默认关闭；主动开启并同意后，匿名上报崩溃堆栈、脱敏失败摘要及任务终态运行统计（含成功、失败、取消、中断与匿名钓鱼汇总，默认零截图与零账号隐私）</string>
     <string name="settings_telemetry_unavailable_desc">当前资源包未配置受信任的遥测 DSN，上报功能已置灰禁用</string>
     <string name="settings_telemetry_privacy_entry">查看遥测与隐私说明</string>
     <string name="settings_telemetry_privacy_entry_desc">随时查阅会上报、绝不上报的数据清单及脱敏规则</string>
@@ -1293,11 +1293,11 @@
     <string name="telemetry_dialog_status_disabled">当前状态：已关闭（未初始化 SDK）</string>
     <string name="telemetry_dialog_status_unavailable">当前状态：未配置受信任 DSN（已禁用）</string>
     <string name="telemetry_dialog_section_collect_title">会上报的内容</string>
-    <string name="telemetry_dialog_section_collect_body">• 应用崩溃堆栈、ANR 线程摘要与原生 Agent 异常退出码\n• 任务终态失败的节点名、失败阶段、耗时与基础选项摘要（自由文本与密码仅记「已填 / 未填」）\n• 经本地脱敏后的失败日志尾部摘要与任务步骤面包屑（写入标准事件字段，兼容 GlitchTip）\n• 匿名 SHA-256 设备 ID、应用 / 资源包 / 目标游戏版本号与基础硬件摘要（CPU、内存、系统、机型、ABI）</string>
+    <string name="telemetry_dialog_section_collect_body">• 应用崩溃堆栈、ANR 线程摘要与原生 Agent 异常退出码（不附带 ANR 线程转储或 Raw Tombstone 文件附件）\n• 任务每次结束后的匿名运行统计（含成功、失败、取消、中断、耗时、步数与去标识化钓鱼汇总）\n• 任务终态失败的节点名、失败阶段、耗时与基础选项摘要（自由文本与密码仅记「已填 / 未填」）\n• 经本地脱敏后的失败日志尾部摘要与任务步骤面包屑（写入标准事件字段，兼容 GlitchTip）\n• 匿名 SHA-256 设备 ID、应用 / 资源包 / 目标游戏版本号与基础硬件摘要（CPU、内存、系统、机型、ABI）</string>
     <string name="telemetry_dialog_section_never_title">绝不上报的内容</string>
     <string name="telemetry_dialog_section_never_body">• 仅开启主遥测开关时绝不上传任何截图或文件附件；永远禁用 SDK 自动截屏（未涂黑 UID）与界面层级（View Hierarchy）\n• 绝不留存或上传未涂黑右下角 UID 的原始截图；绝不上报游戏账号、UID、角色昵称、邮箱地址与 IP 地址（禁用默认 PII）\n• 绝不上报兑换码（XBGD / MWDX 等）、Mirror酱 CDK、密码、Token、Authorization 头、SMTP 凭证与解锁 PIN\n• 绝不上报本地绝对路径（/data、/sdcard、/storage、Windows 盘符路径）及 overrides 校准素材\n• 所有文本与打包元信息离开设备前均经过本地脱敏</string>
     <string name="telemetry_dialog_section_control_title">随时可关 · 零静默联网</string>
-    <string name="telemetry_dialog_section_control_body">• 已在 AndroidManifest 强制禁用自动初始化；未开启或未命中受信任域名白名单 DSN 时绝不初始化 SDK、不读取设备标识、不发起任何遥测请求\n• 关闭二级「帮助我们优化」开关会立即停采、取消在途上传并清理待传队列（不会重启主诊断会话）；关闭主开关则会同步撤回二级开关并立即关闭 Sentry</string>
+    <string name="telemetry_dialog_section_control_body">• 已在 AndroidManifest 强制禁用自动初始化；未开启或未命中受信任域名白名单 DSN 时绝不初始化 SDK、不读取设备标识、不发起任何遥测请求，且切到无受信任 DSN 的资源包会自动撤回历史同意\n• 关闭二级「帮助我们优化」开关会立即停采、取消在途单图直传、清空队列并清理离线信封缓存（不会重启主诊断会话）；关闭主开关则会同步撤回二级开关、清理离线缓存并立即关闭 Sentry</string>
     <string name="telemetry_dialog_agree">同意并开启</string>
     <string name="telemetry_dialog_decline">暂不开启</string>
 
@@ -1581,15 +1581,15 @@
 
     <!-- ui-telemetry (Wave 1 / Batch 2 unified secondary capture pack) -->
     <string name="settings_telemetry_attach_screenshots">帮助我们优化识别与巡航（运行期脱敏截图包）</string>
-    <string name="settings_telemetry_attach_screenshots_desc">默认关闭；仅在任务卡住、钓鱼/咬钩、鱼影、抛竿、掉头、过桥/绕码头 6 类场景采集右下角 UID 已涂黑的压缩图并轮末打 ZIP 上传（单轮 &lt;= 32 张，本地配额 &lt;= 128 MiB），失败时可附带单张涂黑图；关闭立即停采停传并清理待传队列</string>
+    <string name="settings_telemetry_attach_screenshots_desc">默认关闭；仅在任务卡住、钓鱼/咬钩、鱼影、抛竿、掉头、过桥/绕码头 6 类场景内存内完成右下角 UID 涂黑与强压缩（最长边 &lt;= 960px，目标 &lt;= 112 KiB）后逐帧连续轻量直传，失败时可附带同轮单张涂黑图；关闭立即取消在途请求并清空队列</string>
     <string name="settings_telemetry_attach_screenshots_requires_main">请先开启上方匿名诊断遥测总开关后，方可启用本优化开关</string>
-    <string name="telemetry_dialog_screenshot_consent_title">开启「帮助我们优化」运行期脱敏截图包？</string>
-    <string name="telemetry_dialog_screenshot_subtitle">该开关为独立二级 opt-in 选项（默认关闭）。仅在你明确同意后，才会在运行期 6 类关键场景采集经 UID 涂黑的压缩图并打单轮 ZIP 上报，用于持续改进识别与巡航稳定性。</string>
+    <string name="telemetry_dialog_screenshot_consent_title">开启「帮助我们优化」运行期脱敏截图直传？</string>
+    <string name="telemetry_dialog_screenshot_subtitle">该开关为独立二级 opt-in 选项（默认关闭）。仅在你明确同意后，才会在运行期 6 类关键场景于内存内涂黑右下角 UID 并强压缩后逐帧轻量直传，用于持续改进识别与巡航稳定性。</string>
     <string name="telemetry_dialog_screenshot_agree">同意并开启优化采集</string>
     <string name="telemetry_dialog_section_metrics_title">结构化脱敏运行指标</string>
     <string name="telemetry_dialog_section_metrics_body">• 帧率统计（平均 / P50 / P95）\n• 运行后端、显示模式（虚拟屏 / 前台）、分辨率与安全区边距\n• 任务分组、步骤计数、耗时、错误码、脱敏计数器与视觉匹配分值</string>
-    <string name="telemetry_dialog_section_screenshot_title">二级可选：6 类运行期 UID 涂黑截图 ZIP 与单张出错图</string>
-    <string name="telemetry_dialog_section_screenshot_body">• 默认关闭（零截图采集与上传）；仅覆盖 6 类场景：任务卡住、钓鱼/咬钩、鱼影、抛竿、掉头、过桥/绕码头\n• 每张图入盘与入包前均 100% 经 UidMasker 将基准 1280x720 右下角 UID 区域（1010..1280, 675..720）按比例永久涂黑并压缩（单张 &lt;= 250 KiB），单轮上限 32 张、全局严格 &lt;= 128 MiB FIFO 淘汰\n• 轮末在后台自动打包为单轮 ZIP（含脱敏元信息 JSON，0 UID/Token/IP）经受控遥测通道有界重试上传，失败事件亦可附带最多 1 张涂黑 JPEG；可在开关下方随时查看本地数量、导出 ZIP 或清空缓存\n• 注意：游戏画面其余区域（如场景、聊天气泡）仍可能可见，你可随时关闭撤回</string>
+    <string name="telemetry_dialog_section_screenshot_title">二级可选：6 类运行期 UID 涂黑轻量单图直传与单张出错图</string>
+    <string name="telemetry_dialog_section_screenshot_body">• 默认关闭（零截图采集与上传）；仅覆盖 6 类场景：任务卡住、钓鱼/咬钩、鱼影、抛竿、掉头、过桥/绕码头\n• 每张图均在内存内 100% 经 UidMasker 将基准 1280x720 右下角 UID 区域（1010..1280, 675..720）按比例永久涂黑、缩放（最长边 &lt;= 960px）并阶梯高压缩（目标 &lt;= 112 KiB），绝不落盘未涂黑原图；单轮上限 32 张、本地导出缓存严格 &lt;= 128 MiB FIFO 淘汰\n• 采集后通过有界内存队列（&lt;= 16 帧 / 2 MiB、SHA-256 去重与最小发送间隔）后台逐帧平滑直传，不再在轮末打包上传大 ZIP；失败事件仅在存在同轮且同意后生成的快照时附带最多 1 张涂黑 JPEG，否则自动降级纯文本；可在开关下方随时查看本地数量、导出 ZIP 或清空缓存\n• 注意：游戏画面其余区域（如场景、聊天气泡）仍可能可见，你可随时关闭撤回</string>
     <string name="telemetry_dialog_screenshot_never_body">• 永远禁用 Sentry 自动截屏（未涂黑 UID）、界面层级（View Hierarchy）与默认 PII\n• 严禁留存或上传未涂黑原图、超过配额的无限积压队列、完整录屏或任何 UID / Token / IP\n• 关闭本开关或主遥测开关都会立即停止采集、取消在途上传并清理待传队列</string>
     <string name="telemetry_dialog_status_screenshots_on">优化截图包：已开启</string>
     <string name="telemetry_dialog_status_screenshots_off">优化截图包：已关闭</string>
@@ -1640,6 +1640,7 @@
     <string name="diag_empty_runs_title">暂无结构化运行记录</string>
     <string name="diag_empty_runs_hint">执行一次任务后，此处将自动记录耗时、帧率与任务明细</string>
     <string name="diag_task_steps_fmt">%1$d 步</string>
+    <string name="diag_task_status_planned">未开始</string>
     <string name="diag_errors_none_title">未检测到任务报错</string>
     <string name="diag_errors_none_hint">本轮没有失败任务或异常退出记录</string>
     <string name="diag_error_code_fmt">%1$s</string>

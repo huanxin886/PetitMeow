@@ -3,7 +3,8 @@ package com.aliothmoon.maafw.log
 import java.io.File
 
 /**
- * 挑出要打进 zip 的文件；不删源、不写盘，纯函数好测
+ * 挑出要打进 zip 的文件；严格只读（不删源、不写盘、绝不在 `maafw.log` 目录内创建或删除任何临时子目录，
+ * 满足上游 #631 MaaFramework `Logger::start_logging` 遍历安全约束），纯函数好测。
  *
  * 我们的日志分在两棵目录下（`log/` 与 `debug/`），有意不归拢成一棵：`debug/` 那份的路径
  * 在特权进程侧是硬解析的（见 `RemoteBootTrace`），挪了要连着改两边
@@ -82,9 +83,17 @@ object LogExportCollector {
         val rollingCutoff = now - ROLLING_KEEP_DAYS * MS_PER_DAY
         val own = roots.asSequence()
             .filter { it.isDirectory }
-            .flatMap { it.walkTopDown() }
-            .filter { it.isFile }
-            .filter { shouldExport(it, rollingCutoff) }
+            .flatMap { root ->
+                root.walkTopDown()
+                    .onFail { _, _ -> }
+                    .filter { it.isFile }
+                    .filter { file ->
+                        // 跳过 root 内部运行期隐藏暂存/原子结果目录（如 .run-results / .rotate_staging），
+                        // 按相对路径判定，避免父级临时目录含点号时误伤正常日志（#631）
+                        val rel = file.relativeTo(root).invariantSeparatorsPath
+                        rel.split('/').none { it.startsWith(".") } && shouldExport(file, rollingCutoff)
+                    }
+            }
         val agents = piLogs?.let(::piLogFiles).orEmpty().filter { it.lastModified() >= rollingCutoff }
         return (own + agents).toList()
     }

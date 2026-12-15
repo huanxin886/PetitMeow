@@ -146,6 +146,23 @@ class RunSessionLogStoreTest {
     @Test
     fun `listing an untouched directory is empty rather than a failure`() = runBlocking {
         assertEquals(emptyList<RunSessionLogFile>(), store.list())
+        // #631: 只读列表与清理绝不在 AppPaths.LOG_DIR 内顺手新建子目录
+        assertFalse("list() must not create run/ dir inside LOG_DIR", File(logDir, "run").exists())
+        assertEquals(0, store.cleanup(keepDays = 30))
+        assertFalse("cleanup() on empty LOG_DIR must not create run/ dir", File(logDir, "run").exists())
+    }
+
+    @Test
+    fun `delete only removes regular session files and never deletes subdirectories or traversal targets`() = runBlocking {
+        checkNotNull(store.open(START, listOf("a"))).close()
+        val nestedDir = File(logDir, "run/nested_subdir").apply { mkdirs() }
+        val siblingLog = File(logDir, "maafw.log").apply { writeText("framework log") }
+
+        assertFalse("Must refuse to delete subdirectory inside LOG_DIR (#631)", store.delete("nested_subdir"))
+        assertFalse("Must refuse path traversal target", store.delete("../maafw.log"))
+        assertFalse("Must refuse dot entry", store.delete("."))
+        assertTrue("Nested directory must remain untouched", nestedDir.isDirectory)
+        assertTrue("Sibling maafw.log must remain untouched", siblingLog.isFile)
     }
 
     private companion object {

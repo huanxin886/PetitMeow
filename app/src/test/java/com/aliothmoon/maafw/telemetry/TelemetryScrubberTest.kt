@@ -266,11 +266,15 @@ class TelemetryScrubberTest {
         val hint = Hint().apply {
             screenshot = Attachment(byteArrayOf(1, 2, 3), "shot.png", "image/png")
             viewHierarchy = Attachment(byteArrayOf(4, 5), "vh.json", "application/json")
+            threadDump = Attachment(byteArrayOf(8, 9), "thread-dump.txt", "text/plain")
+            tombstone = Attachment(byteArrayOf(10, 11), "tombstone.bin", "application/octet-stream")
             addAttachment(Attachment(byteArrayOf(6, 7), "extra.zip", "application/zip"))
         }
         TelemetryScrubber.stripAttachments(hint)
         assertNull(hint.screenshot)
         assertNull(hint.viewHierarchy)
+        assertNull("NET-01: threadDump must be cleared", hint.threadDump)
+        assertNull("NET-01: tombstone must be cleared", hint.tombstone)
         assertTrue(hint.attachments.isEmpty())
     }
 
@@ -292,9 +296,13 @@ class TelemetryScrubberTest {
         assertTrue("ZIP packs must go via channel 3, never Sentry attachment", zipOnlyHint.attachments.isEmpty())
 
         val maskedShotHint = Hint().apply {
+            threadDump = Attachment(byteArrayOf(9, 9), "anr.txt", "text/plain")
+            tombstone = Attachment(byteArrayOf(8, 8), "tomb.pb", "application/octet-stream")
             addAttachment(Attachment(byteArrayOf(1, 2, 3), RunDiagnosticsStore.MASKED_ATTACHMENT_FILENAME, "image/jpeg"))
         }
         TelemetryScrubber.sanitizeAttachments(maskedShotHint, allowMaskedSnapshot = true)
+        assertNull("NET-01: threadDump must be cleared even when secondary capture is enabled", maskedShotHint.threadDump)
+        assertNull("NET-01: tombstone must be cleared even when secondary capture is enabled", maskedShotHint.tombstone)
         assertEquals(1, maskedShotHint.attachments.size)
         assertEquals(RunDiagnosticsStore.MASKED_ATTACHMENT_FILENAME, maskedShotHint.attachments.single().filename)
     }

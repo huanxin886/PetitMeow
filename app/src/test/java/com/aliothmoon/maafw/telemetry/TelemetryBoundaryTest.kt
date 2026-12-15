@@ -68,6 +68,8 @@ class TelemetryBoundaryTest {
         val forbiddenPatterns = listOf(
             "isAttachScreenshot = true",
             "isAttachViewHierarchy = true",
+            "isAttachAnrThreadDump = true",
+            "isAttachRawTombstone = true",
             "isSendDefaultPii = true",
             "import io.sentry.Attachment",
             "Hint.withAttachment",
@@ -90,6 +92,8 @@ class TelemetryBoundaryTest {
         assertTrue(policyCode.contains("options.isSendDefaultPii = false"))
         assertTrue(policyCode.contains("options.isAttachScreenshot = false"))
         assertTrue(policyCode.contains("options.isAttachViewHierarchy = false"))
+        assertTrue(policyCode.contains("options.isAttachAnrThreadDump = false"))
+        assertTrue(policyCode.contains("options.isAttachRawTombstone = false"))
         assertTrue(policyCode.contains("TelemetryScrubber.stripAttachments(hint)"))
         assertTrue(policyCode.contains("TelemetryScrubber.scrubEvent"))
         assertTrue(policyCode.contains("TelemetryScrubber.scrubBreadcrumb"))

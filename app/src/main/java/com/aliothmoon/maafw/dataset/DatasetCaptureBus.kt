@@ -6,25 +6,25 @@ import com.aliothmoon.maafw.runner.isPetitShotLine
 import com.aliothmoon.maafw.runner.parsePetitShotLine
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
 /**
- * 运行期 6 类脱敏截图采集与轮末压缩打包上传的进程级协调总线。
+ * 运行期 6 类脱敏截图采集与单帧轻量连续直传的进程级协调总线。
  *
  * 与遥测二级优化开关严格联动：
  * - 默认关闭（[consentProvider] 返回 `false`），未同时同意主遥测与二级开关时绝不截帧、不落盘、不上传；
  * - 采样走有界单消费者队列（容量 64），避免高频事件反压执行链；
- * - 轮末在后台 IO 线程自动压缩打包为单轮 ZIP（含脱敏 `manifest.json`，0 UID/Token/IP）并有界重试上传；
- * - 用户关闭或撤回授权时，[revokeAndClearQueue] 立即停采、取消在途打包/上传协程并清空待传队列。
+ * - 每采集 1 帧在内存内完成 UID 涂黑、等比缩放（最长边 `<= 960px`）与强压缩（`<= 112 KiB`）后，
+ *   立即交付 [frameUploader] 经独立通道 3（`POST /ingest/v1/optimize-images`）平滑连续直传，
+ *   不再攒到轮末打包上传大 ZIP；同时保留已涂黑压缩帧供用户显式 [DatasetExport] 本地导出；
+ * - 用户关闭或撤回授权时，[revokeAndClearQueue] 立即停采、触发 [onRevoke] 取消在途直传请求并清空待传缓存。
  */
 object DatasetCaptureBus {
     private data class Session(
@@ -40,7 +40,6 @@ object DatasetCaptureBus {
     }
 
     private val generation = AtomicLong(0L)
-    private val activeUploadJob = AtomicReference<Job?>(null)
     private var scope: CoroutineScope = CoroutineScope(SupervisorJob() + MaaDispatchers.IO)
     private var ioDispatcher: CoroutineDispatcher = MaaDispatchers.IO
     private var queue: Channel<Command> = Channel(capacity = QUEUE_CAPACITY)
@@ -56,23 +55,21 @@ object DatasetCaptureBus {
     @Volatile
     var consentProvider: () -> Boolean = { false }
 
-    /** 由 [com.aliothmoon.maafw.telemetry.TelemetryController] 注册：把单轮脱敏 ZIP 交给受控遥测通道 */
+    /** 由 [com.aliothmoon.maafw.telemetry.TelemetryController] 注册：将单帧已涂黑强压缩样本送入连续轻量上传队列 */
     @Volatile
-    var uploader: (suspend (DatasetCaptureStore.RuntimeCaptureZipBundle) -> Boolean)? = null
+    var frameUploader: ((DatasetCaptureStore.CapturedFrame) -> Boolean)? = null
 
-    /** 动态密钥快照，用于采集元信息 JSON 脱敏 */
+    /** 由 [com.aliothmoon.maafw.telemetry.TelemetryController] 注册：撤回授权时同步取消单图上传队列与在途 OkHttp 请求 */
+    @Volatile
+    var onRevoke: (() -> Unit)? = null
+
+    /** 动态密钥快照，用于采集元信息与可选请求头脱敏 */
     @Volatile
     var secretsProvider: suspend () -> Collection<String> = { emptyList() }
 
-    /** 生产环境使用默认工厂；单测可覆写以注入无 Android Bitmap 依赖的测试 store */
+    /** 生产环境使用默认工厂；单测可覆写以注入纯 JVM 测试 store */
     @Volatile
     internal var storeFactory: (File) -> DatasetCaptureStore = { dir -> DatasetCaptureStore(dir) }
-
-    @Volatile
-    internal var maxUploadAttempts: Int = DEFAULT_MAX_UPLOAD_ATTEMPTS
-
-    @Volatile
-    internal var retryBackoffMs: Long = DEFAULT_RETRY_BACKOFF_MS
 
     init {
         startConsumer()
@@ -81,7 +78,7 @@ object DatasetCaptureBus {
     private fun startConsumer() {
         consumerJob?.cancel()
         val channel = queue
-        consumerJob = scope.launch {
+        consumerJob = scope.launch(ioDispatcher) {
             for (cmd in channel) {
                 when (cmd) {
                     is Command.Capture -> handleCapture(cmd)
@@ -95,8 +92,8 @@ object DatasetCaptureBus {
         if (!isSessionAuthorized(cmd.session)) return
         val dynamicSecrets = runCatching { secretsProvider() }.getOrDefault(emptyList())
         if (!isSessionAuthorized(cmd.session)) return
-        val file = runCatching {
-            cmd.session.store.capture(
+        val frame = runCatching {
+            cmd.session.store.captureFrame(
                 runId = cmd.session.runId,
                 shot = cmd.shot,
                 saveCurrentFrame = { path ->
@@ -108,91 +105,32 @@ object DatasetCaptureBus {
             if (it is CancellationException) throw it
             Timber.w(it, "DatasetCapture: capture failed")
             null
-        }
-        // 截帧过程中若刚好被撤回，立刻清掉刚刚落盘的文件，杜绝竞态留存
-        if (file != null && !isSessionAuthorized(cmd.session)) {
-            runCatching { file.delete() }
+        } ?: return
+
+        // 截帧过程中若刚好被撤回，立刻清掉刚刚落盘的文件且绝不入队上传
+        if (!isSessionAuthorized(cmd.session)) {
+            runCatching { frame.file.delete() }
             return
         }
-        if (file != null) {
-            Timber.d("DatasetCapture: kept %s (%s)", file.name, cmd.shot.event)
-        }
+        val queued = runCatching { frameUploader?.invoke(frame) == true }.getOrDefault(false)
+        Timber.d(
+            "DatasetCapture: kept %s (%s, %d bytes, streamed=%s)",
+            frame.file.name,
+            cmd.shot.event,
+            frame.jpegBytes.size,
+            queued,
+        )
     }
 
     private fun handleEnd(cmd: Command.End) {
         if (!isSessionAuthorized(cmd.session)) return
-        val sink = uploader ?: return
-        val job = scope.launch(ioDispatcher) {
-            uploadRunWithBoundedRetries(cmd.session, sink)
-        }
-        activeUploadJob.getAndSet(job)?.cancel()
-        job.invokeOnCompletion {
-            activeUploadJob.compareAndSet(job, null)
-        }
-    }
-
-    private suspend fun uploadRunWithBoundedRetries(
-        ended: Session,
-        sink: suspend (DatasetCaptureStore.RuntimeCaptureZipBundle) -> Boolean,
-    ) {
-        if (!isSessionAuthorized(ended)) return
-        if (ended.store.isUploadSettled(ended.runId)) return
-
-        val dynamicSecrets = runCatching { secretsProvider() }.getOrDefault(emptyList())
-        if (!isSessionAuthorized(ended)) return
-
-        val bundle = runCatching {
-            ended.store.packRunToZip(
-                runId = ended.runId,
-                dynamicSecrets = dynamicSecrets,
-                ioDispatcher = ioDispatcher,
-            )
-        }.getOrElse {
-            if (it is CancellationException) throw it
-            Timber.w(it, "DatasetCapture: packRunToZip failed for %s", ended.runId)
-            return
-        } ?: return
-
-        val attempts = maxUploadAttempts.coerceAtLeast(1)
-        var uploaded = false
-        for (attempt in 1..attempts) {
-            if (!isSessionAuthorized(ended)) return
-            val ok = try {
-                sink(bundle)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                Timber.w(t, "DatasetCapture: upload attempt %d/%d failed (%s)", attempt, attempts, ended.runId)
-                false
-            }
-            if (ok) {
-                uploaded = true
-                break
-            }
-            if (attempt < attempts && retryBackoffMs > 0L) {
-                delay(retryBackoffMs)
-            }
-        }
-
-        if (!isSessionAuthorized(ended)) return
-        if (uploaded) {
-            ended.store.markExported(ended.runId)
-            Timber.i(
-                "DatasetCapture: uploaded zip %s (%d frames, %d bytes)",
-                bundle.filename,
-                bundle.frameCount,
-                bundle.zipBytes.size,
-            )
-        } else {
-            // 达重试上限即结算，严禁无限重试；受 128 MiB FIFO 配额约束
-            ended.store.markUploadSettled(ended.runId)
-            Timber.w("DatasetCapture: upload retries exhausted (%s), settled locally", ended.runId)
-        }
-        runCatching { ended.store.sweepQuota() }
+        // 单帧已在采集时实时流式直传，轮末仅执行磁盘 FIFO 配额兜底
+        runCatching { cmd.session.store.sweepQuota() }
     }
 
     private fun isSessionAuthorized(target: Session): Boolean =
         target.generation == generation.get() && consentProvider()
+
     /** Application 启动时调一次；未配置时 [begin] 直接跳过，采集静默不生效 */
     fun configure(filesDir: File) {
         rootDir = File(filesDir, DATASET_DIR).apply { mkdirs() }
@@ -200,7 +138,7 @@ object DatasetCaptureBus {
 
     /**
      * 一轮开始：仅当主遥测 + 二级优化开关均已同意时激活本轮采集会话。
-     * 启动前回收已上传/导出目录、清除异常残留原图并执行 128 MiB 配额兜底。
+     * 启动前回收已导出目录、清除异常残留瞬时文件并执行 128 MiB 配额兜底。
      */
     fun begin(runId: String, saveCurrentFrame: suspend (String) -> Boolean) {
         if (!consentProvider()) {
@@ -221,12 +159,11 @@ object DatasetCaptureBus {
         )
     }
 
-    /** 一轮结束：通过单消费者队列保证已入队截帧写完后再触发 ZIP 打包与受控上传 */
+    /** 一轮结束：通过单消费者队列保证已入队截帧处理完后再收尾配额 */
     fun end() {
         val current = session ?: return
         session = null
         if (!isSessionAuthorized(current)) return
-        // U04: 始终经单消费者队列排在已入队截帧之后再打包上传，避免队列满时抢跑并发读取未落盘帧
         val cmd = Command.End(current)
         if (!queue.trySend(cmd).isSuccess) {
             scope.launch { queue.send(cmd) }
@@ -236,8 +173,8 @@ object DatasetCaptureBus {
     /**
      * 关闭或撤回二级开关 / 主遥测开关时立即调用：
      * 1) 递增代际号并清空活跃 session，后续所有截帧行立刻失效；
-     * 2) 排空内存待采队列并取消在途打包/上传协程；
-     * 3) 清理本机暂存原图与待传队列目录，保证撤回后零残留、零补发。
+     * 2) 排空内存待采队列并通知上传器立即取消在途请求与清空上传队列；
+     * 3) 清理本机缓存样本目录与异常残留瞬时文件，保证撤回后零残留、零补发。
      */
     fun revokeAndClearQueue() {
         generation.incrementAndGet()
@@ -245,7 +182,8 @@ object DatasetCaptureBus {
         while (queue.tryReceive().isSuccess) {
             // drain queued commands immediately
         }
-        activeUploadJob.getAndSet(null)?.cancel()
+        runCatching { onRevoke?.invoke() }
+            .onFailure { Timber.w(it, "DatasetCapture: revoke uploader hook failed") }
         val dir = rootDir ?: return
         runCatching { storeFactory(dir).clearAllPending() }
             .onFailure { Timber.w(it, "DatasetCapture: revoke cleanup failed") }
@@ -254,9 +192,6 @@ object DatasetCaptureBus {
     /** 当前轮的统计；未开始采集时返回 null */
     fun stats(): DatasetCaptureStore.CaptureStats? =
         session?.let { it.store.stats(it.runId) }
-
-    /** 活跃上传协程是否在运行（便于单测断言撤回后立即取消） */
-    internal fun hasActiveUpload(): Boolean = activeUploadJob.get()?.isActive == true
 
     /**
      * 在 agent stdout 回调里同步调用。
@@ -280,12 +215,9 @@ object DatasetCaptureBus {
         testScope: CoroutineScope,
         testDispatcher: CoroutineDispatcher,
         testStoreFactory: (File) -> DatasetCaptureStore = { dir -> DatasetCaptureStore(dir) },
-        testMaxUploadAttempts: Int = DEFAULT_MAX_UPLOAD_ATTEMPTS,
-        testRetryBackoffMs: Long = 0L,
     ) {
         generation.incrementAndGet()
         session = null
-        activeUploadJob.getAndSet(null)?.cancel()
         consumerJob?.cancel()
         queue.close()
         queue = Channel(capacity = QUEUE_CAPACITY)
@@ -293,16 +225,13 @@ object DatasetCaptureBus {
         ioDispatcher = testDispatcher
         rootDir = testRootDir
         storeFactory = testStoreFactory
-        maxUploadAttempts = testMaxUploadAttempts
-        retryBackoffMs = testRetryBackoffMs
         consentProvider = { false }
-        uploader = null
+        frameUploader = null
+        onRevoke = null
         secretsProvider = { emptyList() }
         startConsumer()
     }
 
     private const val QUEUE_CAPACITY = 64
     private const val DATASET_DIR = "datasets"
-    private const val DEFAULT_MAX_UPLOAD_ATTEMPTS = 2
-    private const val DEFAULT_RETRY_BACKOFF_MS = 2_000L
 }

@@ -42,9 +42,10 @@ import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
 import io.github.huanxin886.petitmeow.core.logging.SessionLifecyclePhase
 import io.sentry.NoOpSpan
 import io.sentry.SentryEvent
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -53,7 +54,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
-import okhttp3.MediaType.Companion.toMediaType
 import timber.log.Timber
 import java.io.File
 import java.util.Locale
@@ -69,8 +69,9 @@ import java.util.Locale
  * 3. 用户关闭开关后立即取消排队中的诊断采集，执行 `Sentry.endSession()` + `Sentry.close()`；
  * 4. 二级优化开关 `telemetryAttachScreenshots`（「帮助我们优化……」，严格受主开关门控且默认关闭）：
  *    - 关闭态：零截图、零附件、零采集；
- *    - 开启态：允许运行期 6 类场景（stuck/fishing/fish/cast/turnaround/pier_bypass）先经 `UidMasker` 涂黑
- *      右下角 UID 后压缩落盘并在轮末打单轮 ZIP 经受控遥测通道上传，同时允许失败事件附带最多 1 张 UID 涂黑 JPEG；
+ *    - 开启态：允许运行期 6 类场景（stuck/fishing/fish/cast/turnaround/pier_bypass）在内存内经 `UidMasker` 涂黑
+ *      右下角 UID、缩放（最长边 `<= 960px`）并阶梯高压缩（目标 `<= 112 KiB`）后逐帧轻量连续直传通道 3
+ *      （`POST /ingest/v1/optimize-images`），同时允许失败事件附带最多 1 张 UID 涂黑 JPEG；
  *    - [M-01] 切换二级开关时仅动态切换采集/上传授权态，绝不关闭或重启主 Sentry SDK；
  *      关闭/撤回二级开关或主开关立即停止采集、取消在途上传并清理待传队列；
  * 5. `beforeSend` / `beforeBreadcrumb` / `beforeSendLog` 全出口走 [TelemetryScrubber] 本地脱敏。
@@ -105,6 +106,8 @@ class TelemetryController internal constructor(
     },
     private val ingestBaseUrlOverride: String? = null,
     private val runsRetryDelayMs: Long = RunsTelemetryReporter.DEFAULT_RETRY_DELAY_MS,
+    private val optimizeMinSendIntervalMs: Long = OptimizeImageUploader.DEFAULT_MIN_SEND_INTERVAL_MS,
+    private val optimizeRetryDelayMs: Long = OptimizeImageUploader.DEFAULT_RETRY_DELAY_MS,
 ) {
     /** 保持与 Koin `RunnerModule` 既有接线一致的公开构造函数，支持注入共享 [HttpClientHelper] 与权威快照源 */
     constructor(
@@ -153,6 +156,10 @@ class TelemetryController internal constructor(
 
     private val lock = Any()
     private var active: ActiveTelemetry? = null
+    private var consentGeneration: Long = 0L
+    private var secondaryConsentGeneration: Long = 0L
+    private var secondaryConsentGrantedAtMs: Long = 0L
+    private var agentExitSnapshotWorkers: Job = SupervisorJob()
     private var tracerMetricsOverride: RunTelemetryMetrics? = null
 
     private val runsReporter: RunsTelemetryReporter? = httpClient?.let { client ->
@@ -175,69 +182,45 @@ class TelemetryController internal constructor(
         )
     }
 
+    private val optimizeImageUploader: OptimizeImageUploader? = httpClient?.let { client ->
+        OptimizeImageUploader(
+            scope = scope,
+            ioDispatcher = ioDispatcher,
+            transport = OptimizeImageUploader.defaultHttpTransport(client),
+            anonIdProvider = anonIdProvider,
+            secretsProvider = { cachedSecrets },
+            baseUrlOverride = ingestBaseUrlOverride,
+            minSendIntervalMs = optimizeMinSendIntervalMs,
+            retryDelayMs = optimizeRetryDelayMs,
+            clock = clock,
+        )
+    }
+
     init {
-        // 运行期 6 类脱敏截图包受主遥测 + 二级优化开关双重门控，直传独立通道 3
+        // 运行期 6 类脱敏单图受主遥测 + 二级优化开关双重门控，内存涂黑压缩后逐帧直传独立通道 3
         DatasetCaptureBus.consentProvider = { synchronized(lock) { active?.attachMaskedScreenshot == true } }
-        DatasetCaptureBus.uploader = ::uploadRuntimeCapturePack
+        DatasetCaptureBus.frameUploader = ::enqueueOptimizeImage
+        DatasetCaptureBus.onRevoke = { optimizeImageUploader?.deactivateAndClear() }
         DatasetCaptureBus.secretsProvider = ::loadAndCacheSecrets
     }
 
     /**
-     * 通道 3：将单轮已涂黑脱敏截图 ZIP 包直传自建端点 `POST /ingest/v1/optimize-images/pack`。
+     * 通道 3：将单帧内存涂黑压缩图送入轻量连续直传队列（`POST /ingest/v1/optimize-images`）。
      * 主遥测或二级优化开关任一关闭时直接拒绝并返回 false，绝不触碰 `TelemetryUserId` 或网络。
      */
-    internal suspend fun uploadRuntimeCapturePack(
-        bundle: DatasetCaptureStore.RuntimeCaptureZipBundle,
-    ): Boolean {
-        val current = synchronized(lock) { active?.takeIf { it.attachMaskedScreenshot } } ?: return false
-        if (bundle.zipBytes.isEmpty() || bundle.zipBytes.size > DatasetCaptureStore.MAX_UPLOAD_ZIP_BYTES) {
-            return false
-        }
-        val client = httpClient ?: return false
-        val endpoint = current.endpoint ?: return false
-        val baseUrl = (ingestBaseUrlOverride ?: endpoint.baseUrl).trimEnd('/')
-        if (baseUrl.isEmpty()) return false
-        val url = "$baseUrl$OPTIMIZE_PACK_PATH"
-        val anonId = runCatching { anonIdProvider() }.getOrDefault("")
-        val headers = buildMap {
-            put("X-Ingest-Key", endpoint.ingestKey)
-            put("X-Uid-Masked", "true")
-            put("X-App-Version", current.appVersion)
-            if (anonId.isNotBlank()) {
-                put("X-Client-Anon-Id", anonId)
-            }
-        }
-        return try {
-            client.postBytes(
-                url = url,
-                bytes = bundle.zipBytes,
-                mediaType = ZIP_MEDIA_TYPE,
-                headers = headers,
-            ).use { response ->
-                val code = response.code
-                if (code in 200..299) {
-                    true
-                } else {
-                    Timber.w(
-                        "[telemetry] optimize-images pack rejected status=%d run=%s frames=%d",
-                        code,
-                        bundle.runId,
-                        bundle.frameCount,
-                    )
-                    false
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Timber.w(
-                "[telemetry] optimize-images pack upload failed run=%s err=%s",
-                bundle.runId,
-                e.javaClass.simpleName,
-            )
-            false
-        }
+    internal fun enqueueOptimizeImage(frame: DatasetCaptureStore.CapturedFrame): Boolean {
+        if (synchronized(lock) { active?.attachMaskedScreenshot != true }) return false
+        return optimizeImageUploader?.enqueue(frame) ?: false
     }
+
+    internal fun enqueueOptimizeImage(item: OptimizeImageItem): Boolean {
+        if (synchronized(lock) { active?.attachMaskedScreenshot != true }) return false
+        return optimizeImageUploader?.enqueue(item) ?: false
+    }
+
+    internal fun pendingOptimizeImagesCount(): Int = optimizeImageUploader?.pendingCount() ?: 0
+
+    internal fun hasActiveOptimizeImageUpload(): Boolean = optimizeImageUploader?.hasActiveUpload() == true
 
     /** 供同步 `beforeSend` / `beforeBreadcrumb` / `beforeSendLog` 回调读取的动态密钥快照 */
     @Volatile
@@ -353,8 +336,24 @@ class TelemetryController internal constructor(
         secrets = ::loadAndCacheSecrets,
         send = ::sendFailure,
         screenshotProvider = { failure ->
-            val allowed = synchronized(lock) { active?.attachMaskedScreenshot == true }
-            if (!allowed) null else maskedScreenshotProvider(failure)
+            val (allowed, capturedSecGen, consentAt) = synchronized(lock) {
+                Triple(
+                    active?.attachMaskedScreenshot == true,
+                    secondaryConsentGeneration,
+                    secondaryConsentGrantedAtMs,
+                )
+            }
+            // NET-04: 无匹配 runId、缺少有效起点或未在二级同意生效后产生时，直接降级纯文本
+            if (!allowed || failure.runId.isBlank() || failure.startedAtMs <= 0L || consentAt <= 0L) {
+                null
+            } else {
+                val bounded = failure.copy(startedAtMs = maxOf(failure.startedAtMs, consentAt))
+                val bytes = maskedScreenshotProvider(bounded)
+                val stillAuthorized = synchronized(lock) {
+                    active?.attachMaskedScreenshot == true && secondaryConsentGeneration == capturedSecGen
+                }
+                if (stillAuthorized) bytes else null
+            }
         },
     )
 
@@ -1001,23 +1000,46 @@ class TelemetryController internal constructor(
         )
     }
 
+    private data class AgentExitSnapshotContext(
+        val active: ActiveTelemetry,
+        val consentGen: Long,
+        val secondaryGen: Long,
+        val runId: String,
+        val startedAtMs: Long,
+        val consentGrantedAtMs: Long,
+        val workerParent: Job,
+    )
+
     private fun sendAgentExit(event: SentryEvent) {
-        val current = synchronized(lock) { active } ?: return
+        val ctx = synchronized(lock) {
+            val current = active ?: return
+            val tagRunId = event.getTag("run.id")?.trim().orEmpty()
+            val matchedStartedAt = localRun?.takeIf { it.runId == tagRunId }?.startedAtMs ?: 0L
+            AgentExitSnapshotContext(
+                active = current,
+                consentGen = consentGeneration,
+                secondaryGen = secondaryConsentGeneration,
+                runId = tagRunId,
+                startedAtMs = matchedStartedAt,
+                consentGrantedAtMs = secondaryConsentGrantedAtMs,
+                workerParent = agentExitSnapshotWorkers,
+            )
+        }
         val metrics = synchronized(lock) { buildCurrentRunTelemetryMetrics() }
         event.setRunMetricsContext(metrics)
         val scrubbed = TelemetryScrubber.scrubEvent(event, cachedSecrets)
-        if (!current.attachMaskedScreenshot) {
+        // NET-04: 无有效同轮 runId、无有效运行起点或未在二次同意生效后产生时，直接降级纯文本，严禁传 0L 捞取旧图
+        if (!ctx.active.attachMaskedScreenshot || ctx.runId.isBlank() || ctx.startedAtMs <= 0L || ctx.consentGrantedAtMs <= 0L) {
+            scrubbed.setExtra("attachment.status", ATTACHMENT_STATUS_DISABLED)
             val eventId = runtime.captureEvent(scrubbed)
             Timber.i("[telemetry] agent exit event_id=%s %s", eventId, scrubbed.message?.formatted)
             return
         }
-        val runId = scrubbed.getTag("run.id").orEmpty()
-        val startedAt = synchronized(lock) { localRun?.startedAtMs ?: 0L }
         val syntheticFailure = TaskFailure(
-            runId = runId,
+            runId = ctx.runId,
             task = "agent_exit",
             taskId = null,
-            startedAtMs = startedAt,
+            startedAtMs = maxOf(ctx.startedAtMs, ctx.consentGrantedAtMs),
             durationMs = 0L,
             failedNodes = 0,
             root = null,
@@ -1026,11 +1048,17 @@ class TelemetryController internal constructor(
             tags = emptyMap(),
             span = NoOpSpan.getInstance(),
         )
-        scope.launch(ioDispatcher) {
+        scope.launch(ctx.workerParent + ioDispatcher) {
             val jpeg = runCatching { maskedScreenshotProvider(syntheticFailure) }.getOrNull()
                 ?.takeIf { it.isNotEmpty() && it.size <= RunDiagnosticsStore.MAX_SCREENSHOT_BYTES }
-            val stillActive = synchronized(lock) { active } ?: return@launch
-            val attached = stillActive.attachMaskedScreenshot && jpeg != null
+            val (mainSameGen, secondarySameGen) = synchronized(lock) {
+                val act = active
+                val mainOk = act != null && consentGeneration == ctx.consentGen
+                val secOk = mainOk && act!!.attachMaskedScreenshot && secondaryConsentGeneration == ctx.secondaryGen
+                mainOk to secOk
+            }
+            if (!mainSameGen) return@launch
+            val attached = secondarySameGen && jpeg != null
             scrubbed.setExtra(
                 "attachment.status",
                 if (attached) ATTACHMENT_STATUS_MASKED_SNAPSHOT else ATTACHMENT_STATUS_DISABLED,
@@ -1048,33 +1076,58 @@ class TelemetryController internal constructor(
         val current = synchronized(lock) { active }
         // [M-01] 仅切换二级开关（主 DSN/采样率/环境未变）时，绝不关闭或重启主 Sentry SDK
         if (current != null && telemetry != null && current.sameCoreSessionAs(telemetry)) {
-            synchronized(lock) { active = telemetry }
+            val workerToCancel = synchronized(lock) {
+                active = telemetry
+                if (telemetry.attachMaskedScreenshot != current.attachMaskedScreenshot) {
+                    secondaryConsentGeneration++
+                    if (telemetry.attachMaskedScreenshot) {
+                        secondaryConsentGrantedAtMs = clock().coerceAtLeast(1L)
+                        null
+                    } else {
+                        secondaryConsentGrantedAtMs = 0L
+                        agentExitSnapshotWorkers.also { agentExitSnapshotWorkers = SupervisorJob() }
+                    }
+                } else {
+                    null
+                }
+            }
+            workerToCancel?.cancel()
             runsReporter?.activate(telemetry)
             runCatching { runtime.setSecondaryCaptureEnabled(telemetry.attachMaskedScreenshot) }
                 .onFailure { Timber.w(it, "Failed to update secondary capture state") }
-            if (!telemetry.attachMaskedScreenshot) {
+            if (telemetry.attachMaskedScreenshot) {
+                optimizeImageUploader?.activate(telemetry)
+            } else {
+                optimizeImageUploader?.deactivateAndClear()
                 DatasetCaptureBus.revokeAndClearQueue()
             }
             return
         }
 
-        if (telemetry == null || !telemetry.attachMaskedScreenshot) {
-            DatasetCaptureBus.revokeAndClearQueue()
-        }
-
-        // 主开关关闭或切换会话时立即取消通道 1 在途请求并清空纯内存待传队列
+        // 关闭主开关或切换接收端会话时，一律先撤销单图上传队列、采集队列与通道 1 在途请求
+        optimizeImageUploader?.deactivateAndClear()
+        DatasetCaptureBus.revokeAndClearQueue()
         runsReporter?.deactivateAndClear()
 
-        val previous = synchronized(lock) {
+        val (previous, workersToCancel) = synchronized(lock) {
+            consentGeneration++
+            secondaryConsentGeneration++
+            secondaryConsentGrantedAtMs = 0L
             tracer.reset()
             reporter.cancelAll()
             agentExits.cancelAll()
-            active.also { active = null }
+            val oldWorkers = agentExitSnapshotWorkers.also { agentExitSnapshotWorkers = SupervisorJob() }
+            active.also { active = null } to oldWorkers
         }
+        workersToCancel.cancel()
         if (previous != null) {
             runCatching { runtime.endSessionAndClose() }
                 .onFailure { Timber.w(it, "Failed to close telemetry runtime") }
             cachedSecrets = emptyList()
+        } else if (telemetry == null && settings.loaded.value) {
+            // NET-02: 冷启动处于禁用态时同样清扫残留离线信封缓存，防止旧缓存重放
+            runCatching { runtime.purgeOfflineCache() }
+                .onFailure { Timber.w(it, "Failed to purge offline telemetry cache") }
         }
         if (telemetry == null) return
 
@@ -1090,8 +1143,20 @@ class TelemetryController internal constructor(
         }
             .onFailure { Timber.w(it, "Failed to init telemetry") }
             .onSuccess {
-                synchronized(lock) { active = telemetry }
+                synchronized(lock) {
+                    active = telemetry
+                    consentGeneration++
+                    secondaryConsentGeneration++
+                    secondaryConsentGrantedAtMs = if (telemetry.attachMaskedScreenshot) {
+                        clock().coerceAtLeast(1L)
+                    } else {
+                        0L
+                    }
+                }
                 runsReporter?.activate(telemetry)
+                if (telemetry.attachMaskedScreenshot) {
+                    optimizeImageUploader?.activate(telemetry)
+                }
                 scope.launch(ioDispatcher) { loadAndCacheSecrets() }
             }
     }
@@ -1107,13 +1172,11 @@ class TelemetryController internal constructor(
         const val MAX_RECENT_LOGS = 80
         const val MAX_STDERR_LINES = 60
         const val MAX_CACHED_FINISHED_REPORTS = 4
-        const val OPTIMIZE_PACK_PATH = "/ingest/v1/optimize-images/pack"
         const val OUTCOME_COMPLETED = "completed"
         const val OUTCOME_FAILED = "failed"
         const val OUTCOME_STOPPED = "stopped"
         const val OUTCOME_INTERRUPTED = "interrupted"
 
-        val ZIP_MEDIA_TYPE = "application/zip".toMediaType()
         val INTERRUPT_ERROR_CODES = setOf(
             RunErrorCode.DISPLAY_GENERATION_STALE,
             RunErrorCode.DISPLAY_NOT_READY,

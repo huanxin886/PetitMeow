@@ -30,6 +30,7 @@ class RoutingRunnerPortTest {
         var nextResult: RunnerCommandResult = RunnerCommandResult.Accepted
         var stopCount: Int = 0
             private set
+        val savedFramePaths = mutableListOf<String>()
 
         fun setState(next: RunnerState) {
             _state.value = next
@@ -56,6 +57,11 @@ class RoutingRunnerPortTest {
         override suspend fun stop(): RunnerCommandResult {
             stopCount++
             return RunnerCommandResult.Accepted
+        }
+
+        override suspend fun saveCurrentFrame(path: String): Boolean {
+            savedFramePaths += path
+            return true
         }
     }
 
@@ -159,5 +165,40 @@ class RoutingRunnerPortTest {
         routing.stop()
         assertEquals(1, privileged.stopCount)
         assertEquals(0, accessibility.stopCount)
+    }
+
+    @Test
+    fun `saveCurrentFrame delegates to active delegate and rejects blank path or idle state`() = runTest {
+        val privileged = ImmediateStateRunnerPort()
+        val accessibility = ImmediateStateRunnerPort()
+        var backend = RemoteBackend.SHIZUKU
+        val routing = RoutingRunnerPort(
+            privileged = privileged,
+            accessibility = accessibility,
+            backendProvider = { backend },
+            scope = backgroundScope,
+        )
+
+        // 空闲态或空路径一律返回 false，绝不向空闲后端发起误采
+        assertFalse(routing.saveCurrentFrame("/tmp/idle.tmp"))
+        assertTrue(privileged.savedFramePaths.isEmpty())
+        assertTrue(accessibility.savedFramePaths.isEmpty())
+
+        // 启动特权后端后委派给 privileged
+        assertEquals(RunnerCommandResult.Accepted, routing.start(samplePlan(), "exec-frame-1"))
+        assertFalse(routing.saveCurrentFrame("   "))
+        assertTrue(routing.saveCurrentFrame("/tmp/priv.tmp"))
+        assertEquals(listOf("/tmp/priv.tmp"), privileged.savedFramePaths)
+        assertTrue(accessibility.savedFramePaths.isEmpty())
+
+        // 特权后端结束后切换到无障碍后端 -> 委派给 accessibility
+        privileged.setState(RunnerState(phase = RunnerPhase.Idle))
+        runCurrent()
+        assertFalse(routing.saveCurrentFrame("/tmp/after_idle.tmp"))
+
+        backend = RemoteBackend.ACCESSIBILITY
+        assertEquals(RunnerCommandResult.Accepted, routing.start(samplePlan(), "exec-frame-2"))
+        assertTrue(routing.saveCurrentFrame("/tmp/a11y.tmp"))
+        assertEquals(listOf("/tmp/a11y.tmp"), accessibility.savedFramePaths)
     }
 }

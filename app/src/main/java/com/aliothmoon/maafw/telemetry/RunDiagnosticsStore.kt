@@ -55,6 +55,7 @@ data class RunTaskDiagnostic(
         const val STATUS_FAILED = "failed"
         const val STATUS_CANCELLED = "cancelled"
         const val STATUS_RUNNING = "running"
+        const val STATUS_PLANNED = "planned"
         const val STATUS_BLOCKED = "blocked"
         const val STATUS_SKIPPED = "skipped"
     }
@@ -142,7 +143,8 @@ data class RunDiagnosticReport(
                     TaskLifecycleStatus.CANCELLED -> RunTaskDiagnostic.STATUS_CANCELLED
                     TaskLifecycleStatus.BLOCKED -> RunTaskDiagnostic.STATUS_BLOCKED
                     TaskLifecycleStatus.SKIPPED -> RunTaskDiagnostic.STATUS_SKIPPED
-                    TaskLifecycleStatus.RUNNING, TaskLifecycleStatus.PLANNED -> RunTaskDiagnostic.STATUS_RUNNING
+                    TaskLifecycleStatus.RUNNING -> RunTaskDiagnostic.STATUS_RUNNING
+                    TaskLifecycleStatus.PLANNED -> RunTaskDiagnostic.STATUS_PLANNED
                 }
                 RunTaskDiagnostic(
                     taskId = t.taskName,
@@ -211,7 +213,12 @@ data class RunDiagnosticReport(
             tasks
         } else {
             projected.tasks.mapIndexed { idx, authTask ->
-                val local = if (authTask.status == RunTaskDiagnostic.STATUS_BLOCKED) null else {
+                val local = if (
+                    authTask.status == RunTaskDiagnostic.STATUS_BLOCKED ||
+                    authTask.status == RunTaskDiagnostic.STATUS_PLANNED
+                ) {
+                    null
+                } else {
                     val exact = authTask.taskInstanceId?.let { id ->
                         localByInstance[id to (authTask.taskAttempt ?: 1)]?.takeIf { it.taskId == authTask.taskId }
                     }
@@ -514,27 +521,48 @@ class RunDiagnosticsStore(
     }
 
     /**
-     * Loads the newest error screenshot (preferring the active [runId] or recent `on_error/`),
-     * unconditionally re-masks the bottom-right UID via [UidMasker.maskBottomRightUid],
-     * and compresses to a JPEG strictly `<= maxBytes` (`250 KiB`).
+     * 仅选择严格归属 [runId] 且修改时间不早于 [minTimestampMs]（以及二级同意生效时间 [consentGrantedAtMs]）的
+     * `debug/runs/<runId>/` 故障快照；缺 `runId`、缺有效起点或无匹配同轮快照时返回 null，
+     * 严禁跨轮次捞取全局最近一张或读取无 `runId` 的 `on_error/` 旧图（NET-04）。
+     */
+    internal fun selectMatchedFaultSnapshot(
+        logDir: File,
+        piRoot: File? = null,
+        runId: String?,
+        minTimestampMs: Long,
+        consentGrantedAtMs: Long = 0L,
+    ): SnapshotItem? {
+        val targetRunId = runId?.trim()?.takeIf { it.isNotEmpty() && isSafeRunId(it) } ?: return null
+        if (minTimestampMs <= 0L) return null
+        val lowerBound = max(minTimestampMs, consentGrantedAtMs)
+        return scanAvailableSnapshots(logDir, piRoot, limit = 40)
+            .firstOrNull { item ->
+                item.source == SnapshotSource.RUN_DIAGNOSTICS &&
+                    item.runId == targetRunId &&
+                    item.modifiedAtMs >= lowerBound
+            }
+    }
+
+    /**
+     * 加载严格匹配当前 [runId] 且生成于有效运行起点与同意时间之后的最新故障快照，
+     * 经 [UidMasker.maskBottomRightUid] 涂黑并压缩为 `<= maxBytes`（`250 KiB`）JPEG；
+     * 无匹配同轮快照时返回 null（降级纯文本），严禁退回全局最近一张旧图（NET-04）。
      */
     fun prepareLatestMaskedAttachment(
         logDir: File,
         piRoot: File? = null,
         runId: String? = null,
         minTimestampMs: Long = 0L,
+        consentGrantedAtMs: Long = 0L,
         maxBytes: Int = MAX_SCREENSHOT_BYTES,
     ): ByteArray? {
-        val candidates = scanAvailableSnapshots(logDir, piRoot, limit = 20)
-            .filter { item ->
-                (minTimestampMs <= 0L || item.modifiedAtMs >= minTimestampMs - TIMESTAMP_SKEW_MS) &&
-                    (item.source == SnapshotSource.RUN_DIAGNOSTICS || item.source == SnapshotSource.ON_ERROR)
-            }
-        val preferred = if (!runId.isNullOrBlank()) {
-            candidates.firstOrNull { it.runId == runId } ?: candidates.firstOrNull()
-        } else {
-            candidates.firstOrNull()
-        } ?: return null
+        val preferred = selectMatchedFaultSnapshot(
+            logDir = logDir,
+            piRoot = piRoot,
+            runId = runId,
+            minTimestampMs = minTimestampMs,
+            consentGrantedAtMs = consentGrantedAtMs,
+        ) ?: return null
 
         val masked = decodeMaskedBitmap(preferred.file, maxSidePx = MAX_DECODE_SIDE_PX) ?: return null
         return try {
@@ -558,7 +586,6 @@ class RunDiagnosticsStore(
         private const val DOWNSCALE_FACTOR = 0.75
         private const val MAX_DOWNSCALE_ROUNDS = 5
         private const val DEFAULT_SNAPSHOT_LIMIT = 60
-        private const val TIMESTAMP_SKEW_MS = 10_000L
         private const val MAX_STORED_LOG_LINES = 80
         private const val MAX_STORED_STDERR_LINES = 60
         private const val OPAQUE_BLACK_ARGB = 0xFF000000.toInt()

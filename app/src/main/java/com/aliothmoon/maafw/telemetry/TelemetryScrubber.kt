@@ -177,19 +177,21 @@ object TelemetryScrubber {
         return text
     }
 
-    /** 兜底清空 Hint 中的截图、视图树与任何附件，从传输边界保证零截图 / 零附件 */
+    /** 兜底清空 Hint 中的截图、视图树、ANR 线程转储、Raw Tombstone 与所有附件，从传输边界保证零附件（NET-01） */
     fun stripAttachments(hint: Hint) {
         hint.screenshot = null
         hint.viewHierarchy = null
+        hint.threadDump = null
+        hint.tombstone = null
         hint.clearAttachments()
     }
 
     /**
      * 按二级开关净化 Hint 附件：
-     * - 始终清空 Sentry SDK 自动截屏（未涂黑 UID）与视图树；
+     * - 始终清空 Sentry SDK 自动截屏（未涂黑 UID）、视图树、ANR 线程转储与 Raw Tombstone 独立字段；
      * - `allowMaskedSnapshot == false`（默认）：调用 [stripAttachments] 清空全部附件；
      * - `allowMaskedSnapshot == true`：仅允许保留最多 1 份故障涂黑单图 `masked_error_snapshot.jpg`
-     *   （`image/jpeg` 且 `<= maxSnapshotBytes`）；运行期优化图包已走独立通道 3。
+     *   （`image/jpeg` 且 `<= maxSnapshotBytes`）；运行期单图采样已走独立通道 3。
      */
     fun sanitizeAttachments(
         hint: Hint,
@@ -202,6 +204,8 @@ object TelemetryScrubber {
         }
         hint.screenshot = null
         hint.viewHierarchy = null
+        hint.threadDump = null
+        hint.tombstone = null
         val allowed = hint.attachments.firstOrNull { attachment ->
             val bytes = attachment.bytes
             if (bytes == null || bytes.isEmpty()) return@firstOrNull false

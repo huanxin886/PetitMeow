@@ -15,12 +15,12 @@ import timber.log.Timber
 /**
  * 把本机已涂黑的运行期样本目录打成 ZIP 交给 SAF（用户手动导出，透明可控）。
  *
- * 仅打包 `pending/<runId>/` 下已完成 UID 涂黑的图片与脱敏 `index.jsonl` / `run_meta.jsonl`，
- * 绝不打包 `.staging/` 暂存目录。导出成功后对对应轮次打 `.exported` 标记，
+ * 仅打包 `pending/<runId>/` 下在内存内完成 UID 涂黑与强压缩的图片及脱敏 `index.jsonl` / `run_meta.jsonl`，
+ * 跳过一切隐藏标记与临时文件。导出成功后对对应轮次打 `.exported` 标记，
  * 下次启动运行或触发配额回收时优先释放空间。
  */
 object DatasetExport {
-    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png")
+    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
 
     data class Result(val files: Int, val bytes: Long, val runs: Int)
 
