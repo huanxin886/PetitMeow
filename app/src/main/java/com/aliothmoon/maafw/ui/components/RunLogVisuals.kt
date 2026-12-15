@@ -290,9 +290,8 @@ fun rememberRunLogCardStyle(): RunLogCardStyle {
 /**
  * 任务卡的一截：首截上方留组间距，首尾两截带圆角
  *
- * 底色与描边统一走 [cardContainerColorOf] / [cardBorderOf]（与 [MaaCard] 同口径）：
- * `MATERIAL_EXPRESSIVE` 在亮/暗态保持无框 tonal 分层、`PureDark` 抬升至 `surfaceContainer`，
- * `LINEAR_STUDIO` 呈现 `1.dp` 描边；中间几截的上下边伸到项外被裁掉，同组的行之间不出横线
+ * 底色与描边统一走 [cardContainerColorOf] / [cardBorderOf]（与 [MaaCard] 同口径）；
+ * 中间几截的上下边伸到项外被裁掉，同组的行之间不出横线
  */
 fun Modifier.runLogCardSegment(style: RunLogCardStyle, first: Boolean, last: Boolean): Modifier {
     val shape = when {

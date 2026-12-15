@@ -13,41 +13,9 @@ import org.junit.Test
 class ThemeStyleTokensTest {
 
     @Test
-    fun `all five flagship ThemeStyle entries exist with legacy names preserved`() {
-        assertEquals(
-            listOf(
-                ThemeStyle.DEFAULT,
-                ThemeStyle.SEMI_DESIGN,
-                ThemeStyle.APPLE_HIG,
-                ThemeStyle.MATERIAL_EXPRESSIVE,
-                ThemeStyle.LINEAR_STUDIO,
-            ),
-            ThemeStyle.entries,
-        )
+    fun `legacy styles are removed and DEFAULT stays canonical`() {
+        assertEquals(listOf(ThemeStyle.DEFAULT), ThemeStyle.entries)
         assertEquals("DEFAULT", ThemeStyle.DEFAULT.name)
-        assertEquals("SEMI_DESIGN", ThemeStyle.SEMI_DESIGN.name)
-    }
-
-    @Test
-    fun `colorSchemeOf yields distinct schemes and primaries for every preset across light dark and pure dark`() {
-        fun signature(s: androidx.compose.material3.ColorScheme) = listOf(
-            s.primary,
-            s.primaryContainer,
-            s.background,
-            s.surface,
-            s.surfaceContainer,
-            s.outline,
-        )
-        val lightSchemes = ThemeStyle.entries.map { colorSchemeOf(it, dark = false) }
-        val darkSchemes = ThemeStyle.entries.map { colorSchemeOf(it, dark = true) }
-        val pureDarkSchemes = ThemeStyle.entries.map { colorSchemeOf(it, dark = true, pureBlack = true) }
-
-        assertEquals(ThemeStyle.entries.size, lightSchemes.map(::signature).toSet().size)
-        assertEquals(ThemeStyle.entries.size, darkSchemes.map(::signature).toSet().size)
-        assertEquals(ThemeStyle.entries.size, pureDarkSchemes.map(::signature).toSet().size)
-        assertEquals(ThemeStyle.entries.size, lightSchemes.map { it.primary }.toSet().size)
-        assertEquals(ThemeStyle.entries.size, darkSchemes.map { it.primary }.toSet().size)
-        assertEquals(ThemeStyle.entries.size, pureDarkSchemes.map { it.primary }.toSet().size)
     }
 
     @Test
@@ -62,26 +30,17 @@ class ThemeStyleTokensTest {
             assertEquals(Color.Black, pureDark.surface)
             assertTrue(pureDark.isPureBlackSurface())
 
-            // Raised container tokens must never collapse into #000000
             assertNotEquals("surfaceContainer must stay raised for $style", Color.Black, pureDark.surfaceContainer)
             assertNotEquals("surfaceVariant must stay raised for $style", Color.Black, pureDark.surfaceVariant)
             assertNotEquals("surfaceContainerHigh must stay raised for $style", Color.Black, pureDark.surfaceContainerHigh)
             assertNotEquals("outline must stay legible for $style", Color.Black, pureDark.outline)
 
-            // Every style retains visible card framing in PureDark; tonal-only cards also lift their container fill
             assertNotNull("Card border fallback required in PureDark for $style", cardBorderOf(pureDark, tokens))
-            if (tokens.useTonalElevationOnly) {
-                assertNotEquals(
-                    "Tonal-only card fill must not melt into pure black for $style",
-                    Color.Black,
-                    cardContainerColorOf(pureDark, tokens),
-                )
-            }
         }
     }
 
     @Test
-    fun `cardBorderOf omits border only for tonal-elevation-only styles on opaque non-pure-black surfaces`() {
+    fun `cardBorderOf respects tonal elevation and glass fallback rules`() {
         ThemeStyle.entries.forEach { style ->
             val tokens = styleTokensOf(style)
             val light = colorSchemeOf(style, dark = false)
@@ -153,53 +112,23 @@ class ThemeStyleTokensTest {
         }
 
         assertEquals(MaaNavBarStyle.CLASSIC_FLAT, styleTokensOf(ThemeStyle.DEFAULT).navBarStyle)
-        assertEquals(MaaNavBarStyle.CLASSIC_FLAT, styleTokensOf(ThemeStyle.SEMI_DESIGN).navBarStyle)
-        assertEquals(MaaNavBarStyle.FLOATING_CAPSULE, styleTokensOf(ThemeStyle.APPLE_HIG).navBarStyle)
-        assertEquals(MaaNavBarStyle.EXPRESSIVE_PILL, styleTokensOf(ThemeStyle.MATERIAL_EXPRESSIVE).navBarStyle)
-        assertEquals(MaaNavBarStyle.HAIRLINE_CONSOLE, styleTokensOf(ThemeStyle.LINEAR_STUDIO).navBarStyle)
-
-        assertTrue(styleTokensOf(ThemeStyle.MATERIAL_EXPRESSIVE).useTonalElevationOnly)
-        assertEquals(0.dp, styleTokensOf(ThemeStyle.MATERIAL_EXPRESSIVE).cardBorderWidth)
         assertFalse(styleTokensOf(ThemeStyle.DEFAULT).useTonalElevationOnly)
-        assertTrue(styleTokensOf(ThemeStyle.LINEAR_STUDIO).useTabularFigures)
     }
 
     @Test
-    fun `parseThemeStyle accepts legacy and flagship values and falls back to DEFAULT`() {
+    fun `parseThemeStyle falls back unknown and retired values to DEFAULT without throwing`() {
         assertEquals(ThemeStyle.DEFAULT, parseThemeStyle("DEFAULT"))
-        assertEquals(ThemeStyle.SEMI_DESIGN, parseThemeStyle("SEMI_DESIGN"))
-        assertEquals(ThemeStyle.APPLE_HIG, parseThemeStyle("APPLE_HIG"))
-        assertEquals(ThemeStyle.MATERIAL_EXPRESSIVE, parseThemeStyle("MATERIAL_EXPRESSIVE"))
-        assertEquals(ThemeStyle.LINEAR_STUDIO, parseThemeStyle("LINEAR_STUDIO"))
-        assertEquals(ThemeStyle.APPLE_HIG, parseThemeStyle("  APPLE_HIG  "))
-
+        assertEquals(ThemeStyle.DEFAULT, parseThemeStyle("  DEFAULT  "))
         assertEquals(ThemeStyle.DEFAULT, parseThemeStyle(""))
         assertEquals(ThemeStyle.DEFAULT, parseThemeStyle("   "))
         assertEquals(ThemeStyle.DEFAULT, parseThemeStyle("UNKNOWN_STYLE"))
-        assertEquals(ThemeStyle.DEFAULT, parseThemeStyle("apple_hig"))
-        assertEquals(ThemeStyle.DEFAULT, parseThemeStyle("MATERIAL_YOU"))
+        assertEquals(ThemeStyle.DEFAULT, parseThemeStyle("RETIRED_PRESET"))
+        assertEquals(ThemeStyle.DEFAULT, parseThemeStyle("default"))
     }
 
     @Test
-    fun `typographyOf enables tabular figures for LINEAR_STUDIO and preserves valid scales`() {
-        val linear = typographyOf(ThemeStyle.LINEAR_STUDIO)
-        listOf(
-            linear.displayLarge,
-            linear.headlineMedium,
-            linear.titleMedium,
-            linear.titleSmall,
-            linear.bodyLarge,
-            linear.bodyMedium,
-            linear.bodySmall,
-            linear.labelLarge,
-            linear.labelMedium,
-            linear.labelSmall,
-        ).forEach { style ->
-            assertEquals("tnum", style.fontFeatureSettings)
-        }
-
+    fun `typographyOf preserves valid scales for DEFAULT`() {
         assertEquals(Typography, typographyOf(ThemeStyle.DEFAULT))
-        assertEquals(Typography, typographyOf(ThemeStyle.SEMI_DESIGN))
         ThemeStyle.entries.forEach { preset ->
             val typo = typographyOf(preset)
             assertTrue(typo.headlineMedium.fontSize.value > 0f)

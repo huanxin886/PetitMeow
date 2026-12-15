@@ -72,19 +72,11 @@ private val MiniPreviewHeight = 104.dp
 @StringRes
 fun themeStyleNameRes(style: ThemeStyle): Int = when (style) {
     ThemeStyle.DEFAULT -> R.string.ui_style_default_name
-    ThemeStyle.SEMI_DESIGN -> R.string.ui_style_semi_name
-    ThemeStyle.APPLE_HIG -> R.string.ui_style_apple_hig_name
-    ThemeStyle.MATERIAL_EXPRESSIVE -> R.string.ui_style_material_expressive_name
-    ThemeStyle.LINEAR_STUDIO -> R.string.ui_style_linear_studio_name
 }
 
 @StringRes
 fun themeStyleDescRes(style: ThemeStyle): Int = when (style) {
     ThemeStyle.DEFAULT -> R.string.ui_style_default_desc
-    ThemeStyle.SEMI_DESIGN -> R.string.ui_style_semi_desc
-    ThemeStyle.APPLE_HIG -> R.string.ui_style_apple_hig_desc
-    ThemeStyle.MATERIAL_EXPRESSIVE -> R.string.ui_style_material_expressive_desc
-    ThemeStyle.LINEAR_STUDIO -> R.string.ui_style_linear_studio_desc
 }
 
 /**
@@ -469,13 +461,7 @@ private fun MiniatureStyleWireframe(
                                     .width(10.dp)
                                     .height(3.dp)
                                     .clip(RoundedCornerShape(2.dp))
-                                    .background(
-                                        if (preset == ThemeStyle.MATERIAL_EXPRESSIVE) {
-                                            scheme.tertiary.copy(alpha = 0.75f)
-                                        } else {
-                                            palette.info.content.copy(alpha = 0.7f)
-                                        },
-                                    ),
+                                    .background(palette.info.content.copy(alpha = 0.7f)),
                             )
                         }
                     }
@@ -500,7 +486,7 @@ private fun MiniatureStyleWireframe(
                 }
             }
 
-            // 卡片 2：任务行（含 Linear 左侧强调条、勾选圆点与开关）
+            // 卡片 2：任务行（勾选圆点与开关）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -511,21 +497,12 @@ private fun MiniatureStyleWireframe(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (preset == ThemeStyle.LINEAR_STUDIO) {
-                    Box(
-                        modifier = Modifier
-                            .width(2.dp)
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(1.dp))
-                            .background(scheme.primary),
-                    )
-                }
                 Box(
                     modifier = Modifier
                         .size(7.dp)
-                        .clip(if (preset == ThemeStyle.SEMI_DESIGN) RoundedCornerShape(2.dp) else CircleShape)
+                        .clip(CircleShape)
                         .background(scheme.primaryContainer)
-                        .border(0.75.dp, scheme.primary, if (preset == ThemeStyle.SEMI_DESIGN) RoundedCornerShape(2.dp) else CircleShape),
+                        .border(0.75.dp, scheme.primary, CircleShape),
                 )
                 Box(
                     modifier = Modifier
@@ -564,7 +541,6 @@ private fun MiniatureNavBar(
     scheme: ColorScheme,
     tokens: MaaStyleTokens,
 ) {
-    val isPureBlack = scheme.isPureBlackSurface()
     when (tokens.navBarStyle) {
         MaaNavBarStyle.CLASSIC_FLAT -> {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -593,138 +569,6 @@ private fun MiniatureNavBar(
                                     if (active) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.35f),
                                 ),
                         )
-                    }
-                }
-            }
-        }
-
-        MaaNavBarStyle.FLOATING_CAPSULE -> {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(16.dp)
-                        .clip(CircleShape)
-                        .background(if (isPureBlack) scheme.surfaceContainer else scheme.surface)
-                        .border(0.5.dp, scheme.outline.copy(alpha = if (isPureBlack) 0.75f else 0.5f), CircleShape)
-                        .padding(horizontal = 3.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    repeat(4) { idx ->
-                        val active = idx == 0
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(11.dp)
-                                .clip(CircleShape)
-                                .background(if (active) scheme.primary.copy(alpha = 0.16f) else Color.Transparent),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(if (active) 5.dp else 3.5.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (active) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.38f),
-                                    ),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        MaaNavBarStyle.EXPRESSIVE_PILL -> {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(19.dp)
-                    .background(if (isPureBlack) scheme.surfaceContainer else scheme.surfaceContainerLow)
-                    .padding(horizontal = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                repeat(4) { idx ->
-                    val active = idx == 0
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .width(if (active) 18.dp else 10.dp)
-                            .height(10.dp)
-                            .clip(CircleShape)
-                            .background(if (active) scheme.primaryContainer else Color.Transparent),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(if (active) 4.5.dp else 3.5.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (active) scheme.onPrimaryContainer else scheme.onSurfaceVariant.copy(alpha = 0.38f),
-                                ),
-                        )
-                    }
-                }
-            }
-        }
-
-        MaaNavBarStyle.HAIRLINE_CONSOLE -> {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(scheme.outline.copy(alpha = 0.85f)),
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(17.dp)
-                        .background(scheme.surface)
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    repeat(4) { idx ->
-                        val active = idx == 0
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (active) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopCenter)
-                                        .width(12.dp)
-                                        .height(1.5.dp)
-                                        .background(scheme.primary),
-                                )
-                            }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .width(14.dp)
-                                    .height(10.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(if (active) scheme.primary.copy(alpha = 0.14f) else Color.Transparent),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(3.5.dp)
-                                        .clip(RoundedCornerShape(1.dp))
-                                        .background(
-                                            if (active) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.38f),
-                                        ),
-                                )
-                            }
-                        }
                     }
                 }
             }

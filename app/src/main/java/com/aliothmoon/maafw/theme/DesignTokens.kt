@@ -173,19 +173,12 @@ object MaaDesignTokens {
 
 /** 主页底部导航栏形态，随 [ThemeStyle] 切换 */
 enum class MaaNavBarStyle {
-    /** 经典通栏平铺 + 顶部分隔线（DEFAULT / SEMI_DESIGN） */
+    /** 经典通栏平铺 + 顶部分隔线（DEFAULT） */
     CLASSIC_FLAT,
-    /** 悬浮胶囊 dock + 柔和内胶囊高亮（APPLE_HIG） */
-    FLOATING_CAPSULE,
-    /** 无硬边框色阶底栏 + 横向展开胶囊指示器（MATERIAL_EXPRESSIVE） */
-    EXPRESSIVE_PILL,
-    /** 锐利 1dp 顶线控制台底栏 + 顶部 2dp 强调条（LINEAR_STUDIO） */
-    HAIRLINE_CONSOLE,
 }
 
 /**
  * 随 [ThemeStyle] 变化的圆角档；间距/触控节奏按风格度量放在 [MaaStyleTokens]
- * Semi 档位对应官方 token：small→button/inner，medium→card，large→large
  *
  * [navPill] 独立于 M3 `Shapes`：避免把大胶囊半径经 `Shapes.extraLarge` 漏进对话框把它压成椭圆
  */
@@ -196,7 +189,7 @@ data class MaaRadii(
     val inner: Dp,
     /** 分段按钮相邻侧；比 [inner] 更收 */
     val segment: Dp,
-    /** 大容器（sheet / 对话框 / 大面板）；Semi 的 border-radius-large */
+    /** 大容器（sheet / 对话框 / 大面板） */
     val large: Dp = card,
     /** 底栏指示胶囊 / 悬浮 dock 圆角 */
     val navPill: Dp = button,
@@ -206,10 +199,6 @@ data class MaaRadii(
  * 随 [ThemeStyle] 变化的表面、间距与物理动效度量
  *
  * - DEFAULT：暖石蓝 + 略圆 + 卡片 1dp 轻投影
- * - SEMI_DESIGN：对齐 Semi Design token（small 3 / medium 6 / large 12），0 投影靠描边分层
- * - APPLE_HIG：苹果风大圆角 + 0.5dp 极细描边 + 悬浮胶囊底栏 + 临界阻尼弹簧
- * - MATERIAL_EXPRESSIVE：无框色阶分层（tonal elevation）+ 胶囊按钮与底栏 + 轻弹反馈
- * - LINEAR_STUDIO：精密高密度锐利 1dp 描边 + 控制台底栏 + 等宽数字 + 干脆回弹
  */
 @Immutable
 data class MaaStyleTokens(
@@ -255,120 +244,6 @@ val DefaultStyleTokens = MaaStyleTokens(
     showSheetHandle = false,
 )
 
-/**
- * Semi Design 默认主题圆角（@douyinfe/semi-theme-default global.scss）
- * small=3 控件/chip；medium=6 菜单与卡片面；large=12 大容器
- * elevation 0 = 平面优先，层级靠 outline + surface 底色
- */
-val SemiStyleTokens = MaaStyleTokens(
-    radii = MaaRadii(
-        card = 6.dp,
-        button = 3.dp,
-        inner = 3.dp,
-        segment = 2.dp,
-        large = 12.dp,
-        navPill = 4.dp,
-    ),
-    cardElevation = 0.dp,
-    navBarStyle = MaaNavBarStyle.CLASSIC_FLAT,
-    cardBorderWidth = MaaDesignTokens.Separator.thickness,
-    cardBorderAlpha = 1f,
-    useTonalElevationOnly = false,
-    cardPaddingHorizontal = 16.dp,
-    cardPaddingVertical = 14.dp,
-    sectionSpacing = MaaDesignTokens.Spacing.md,
-    pressScale = 0.978f,
-    springDamping = 1.0f,
-    springStiffness = 500f,
-    useTabularFigures = false,
-    showSheetHandle = false,
-)
-
-/** Apple HIG / Cupertino 极简液态风：大方圆角、极细描边、舒展留白、悬浮胶囊底栏 */
-val AppleHigStyleTokens = MaaStyleTokens(
-    radii = MaaRadii(
-        card = 20.dp,
-        button = 14.dp,
-        inner = 12.dp,
-        segment = 10.dp,
-        large = 24.dp,
-        navPill = 999.dp,
-    ),
-    cardElevation = 0.dp,
-    dragElevation = 8.dp,
-    cardInnerPadding = 18.dp,
-    navBarStyle = MaaNavBarStyle.FLOATING_CAPSULE,
-    cardBorderWidth = 0.5.dp,
-    cardBorderAlpha = 0.45f,
-    useTonalElevationOnly = false,
-    cardPaddingHorizontal = 18.dp,
-    cardPaddingVertical = 16.dp,
-    sectionSpacing = 16.dp,
-    pressScale = 0.972f,
-    springDamping = 1.0f,
-    springStiffness = 420f,
-    useTabularFigures = false,
-    showSheetHandle = true,
-)
-
-/** Material Expressive 质感跃动风：无硬框线纯色阶分层、饱满胶囊圆角与受控轻弹 */
-val MaterialExpressiveStyleTokens = MaaStyleTokens(
-    radii = MaaRadii(
-        card = 22.dp,
-        button = 24.dp,
-        inner = 14.dp,
-        segment = 16.dp,
-        large = 28.dp,
-        navPill = 999.dp,
-    ),
-    cardElevation = 0.dp,
-    dragElevation = 6.dp,
-    cardInnerPadding = 18.dp,
-    navBarStyle = MaaNavBarStyle.EXPRESSIVE_PILL,
-    cardBorderWidth = 0.dp,
-    cardBorderAlpha = 0f,
-    useTonalElevationOnly = true,
-    cardPaddingHorizontal = 18.dp,
-    cardPaddingVertical = 16.dp,
-    sectionSpacing = 14.dp,
-    pressScale = 0.968f,
-    springDamping = 0.82f,
-    springStiffness = 380f,
-    useTabularFigures = false,
-    showSheetHandle = true,
-)
-
-/** Precision Studio 精密工坊风：高密度紧凑节奏、1dp 锐利框线、等宽数字与干脆阻尼 */
-val LinearStudioStyleTokens = MaaStyleTokens(
-    radii = MaaRadii(
-        card = 10.dp,
-        button = 8.dp,
-        inner = 6.dp,
-        segment = 6.dp,
-        large = 14.dp,
-        navPill = 8.dp,
-    ),
-    cardElevation = 0.dp,
-    dragElevation = 4.dp,
-    cardInnerPadding = 14.dp,
-    navBarStyle = MaaNavBarStyle.HAIRLINE_CONSOLE,
-    cardBorderWidth = 1.dp,
-    cardBorderAlpha = 0.85f,
-    useTonalElevationOnly = false,
-    cardPaddingHorizontal = 14.dp,
-    cardPaddingVertical = 12.dp,
-    sectionSpacing = 10.dp,
-    pressScale = 0.988f,
-    springDamping = 1.0f,
-    springStiffness = 560f,
-    useTabularFigures = true,
-    showSheetHandle = true,
-)
-
 fun styleTokensOf(style: ThemeStyle): MaaStyleTokens = when (style) {
     ThemeStyle.DEFAULT -> DefaultStyleTokens
-    ThemeStyle.SEMI_DESIGN -> SemiStyleTokens
-    ThemeStyle.APPLE_HIG -> AppleHigStyleTokens
-    ThemeStyle.MATERIAL_EXPRESSIVE -> MaterialExpressiveStyleTokens
-    ThemeStyle.LINEAR_STUDIO -> LinearStudioStyleTokens
 }

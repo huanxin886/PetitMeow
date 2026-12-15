@@ -382,7 +382,7 @@ private fun ThemeStyleDrawerSetting(
         colorSchemeOf(selected, dark = isDark, pureBlack = pureBlack)
     }
 
-    // 当 tertiary 与 primary 同色相（DEFAULT / SEMI_DESIGN）时回落 primaryContainer，保证三枚色点各有区分
+    // 当 tertiary 与 primary 同色相时回落 primaryContainer，保证三枚色点各有区分
     val primaryDot by animateColorAsState(
         targetValue = previewScheme.primary,
         animationSpec = MaaMotion.press(MaaMotion.DURATION_SHORT),

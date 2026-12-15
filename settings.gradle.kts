@@ -38,9 +38,6 @@ include(":annotation-api")
 project(":annotation-api").projectDir = file("modules/annotation-api")
 include(":ksp-processor")
 project(":ksp-processor").projectDir = file("modules/ksp-processor")
-// Semi Design 图标（vector drawable + SemiIconRes）
-include(":semi-icons")
-project(":semi-icons").projectDir = file("modules/semi-icons")
 // 真机性能测量；只有 benchmark 变体，跑的是 .benchmark 后缀那个包
 include(":macrobenchmark")
 project(":macrobenchmark").projectDir = file("modules/macrobenchmark")
