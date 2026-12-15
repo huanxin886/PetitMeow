@@ -87,7 +87,7 @@ bool close_mobile_map(TaskContext& ctx, double settle_s = 0.45);
 bool ensure_min_map_zoom(TaskContext& ctx,
                          bool assume_min_zoom = false,
                          double manual_zoom_grace_s = 8.0);
-bool ensure_max_map_zoom(TaskContext& ctx);
+bool ensure_max_map_zoom(TaskContext& ctx, double deadline_s = 0.0);
 bool set_mobile_region_load_grid(TaskContext& ctx, bool enable);
 
 // 读取大地图标题栏 OCR（隐私红线：调用方严禁将原始名称写入日志、METRIC 或 minimap_state.json）。
@@ -106,7 +106,7 @@ std::optional<std::pair<std::string, double>> locate_cached_island(
     std::string_view planet_name = {});
 
 // Project a player hit through the fitted grid camera, or the legacy spherical/translation path.
-// 未启用球面展平且尺寸与全景一致（或无全景图）时零偏移直通兼容；落点须通过 is_projected_pt_in_valid_pano 校验。
+// 缺全景图时严格返回 nullopt；同尺寸仍走高通子窗/相位相关真实配准；落点须通过 is_projected_pt_in_valid_pano 校验。
 std::optional<PlayerArrowHit> project_map_hit_to_pano_px(
     const ImageView& frame_bgr,
     const PlayerArrowHit& screen_hit,
@@ -147,7 +147,6 @@ void clear_session_anchors();
 // ---- 共享任务级地图导航会话 ----
 
 // 深度脱卡配置：拜访指定星空码或好友星球后返航本岛码头，自动走出码头、留足安全缓冲并朝海走至海岸线。
-// 手机设置菜单「脱离卡死」逻辑已从海钓/巡海路径彻底移除（旧配置 JSON 残留 enable_menu_unstuck 静默忽略）。
 struct UnstuckConfig {
     bool enable_visit_unstuck = false;
     std::string visit_star_code;
@@ -388,6 +387,7 @@ private:
     double reprobe_anchor_yaw_ = 0.0;
     bool reprobe_anchor_yaw_known_ = false;
     double reprobe_walk_s_ = 0.0;
+    double reprobe_slow_walk_s_ = 0.0;
     double reprobe_sprint_s_ = 0.0;
     double reprobe_pred_dist_tiles_ = 0.0;
     double reprobe_pred_dx_tiles_ = 0.0;

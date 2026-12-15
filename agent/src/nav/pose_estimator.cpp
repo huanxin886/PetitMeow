@@ -542,9 +542,9 @@ Pose2D PoseEstimator2D::predict_and_fuse(const MotionCommand& cmd,
     double step_kin = 0.0;
     const double mag = cmd.moving ? std::clamp(cmd.move_magnitude, 0.0, 1.0) : 0.0;
     if (cmd.moving && dt > 0.0 && mag > 0.0) {
-        const double speed = cmd.sprinting ? calib.v_sprint : calib.v_walk;
+        const double eff_speed_tiles_s = effective_motion_speed_tiles_s(calib, mag, cmd.sprinting);
         const double move_rad = (pose_.yaw_deg + cmd.move_rel_deg) * kDegToRad;
-        step_kin = speed * mag * dt;
+        step_kin = eff_speed_tiles_s * dt;
         // 0° 朝北 (-y)，+90° 朝东 (+x)。
         dx_kin = step_kin * std::sin(move_rad);
         dy_kin = -step_kin * std::cos(move_rad);

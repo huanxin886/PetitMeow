@@ -147,7 +147,8 @@ MapPanPlan plan_pan_direction(
 // 计算安全中心视口 SAFE_MAP_RECT 内的帧间平均绝对像素差（用于检测地图物理边界停滞）。
 double compute_safe_map_mad(const ImageView& frame_a, const ImageView& frame_b);
 
-// 移动端闭环推图居中角色（支持 zoom_max_after_found：先在宽视野下找到并居中角色，再连点 '+' 放大至最大平面倍率二次微调）。
+// 移动端闭环推图居中角色（支持 zoom_max_after_found：先在宽视野下找到并居中角色，再连点 '+' 放大至最大平面倍率二次微调；
+// 可选传入单调 deadline_s > 0 统一约束前置闭环与放大阶段总耗时）。
 MapPlayerLocateSummary locate_player_on_map_closed_loop(
     TaskContext& ctx,
     std::string_view target_name = {},
@@ -157,6 +158,7 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
     bool enable_ocr = false,
     double settle_s = kMapPostPanSettleS,
     bool zoom_max_after_found = false,
-    std::string_view planet_name = {});
+    std::string_view planet_name = {},
+    double deadline_s = 0.0);
 
 } // namespace petit::nav

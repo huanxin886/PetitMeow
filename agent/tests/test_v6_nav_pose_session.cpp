@@ -197,6 +197,30 @@ void draw_outlined_white_badge(petit::Image& img, const petit::Rect& box) {
     }
 }
 
+petit::Image make_textured_map_canvas(int w, int h) {
+    petit::Image img(w, h, petit::PixelFormat::BGR24, 0);
+    for (int y = 0; y < h; ++y) {
+        std::uint8_t* row = img.row(y);
+        for (int x = 0; x < w; ++x) {
+            const double fx = static_cast<double>(x);
+            const double fy = static_cast<double>(y);
+            const double wave = 128.0 + 36.0 * std::sin(fx * 0.043 + fy * 0.029) +
+                                28.0 * std::cos(fx * 0.089 - fy * 0.067) +
+                                18.0 * std::sin((fx + fy) * 0.13);
+            const std::uint32_t cell =
+                static_cast<std::uint32_t>((x / 23) * 73856093u ^ (y / 23) * 19349663u);
+            const double blk = static_cast<double>(cell % 37u) - 18.0;
+            const int g = static_cast<int>(std::clamp(wave + blk + 14.0, 40.0, 225.0));
+            const int b = static_cast<int>(std::clamp(wave - blk * 0.5 - 6.0, 35.0, 210.0));
+            const int r = static_cast<int>(std::clamp(wave - blk * 0.3 - 14.0, 30.0, 200.0));
+            row[x * 3 + 0] = static_cast<std::uint8_t>(b);
+            row[x * 3 + 1] = static_cast<std::uint8_t>(std::max(g, r + 12));
+            row[x * 3 + 2] = static_cast<std::uint8_t>(r);
+        }
+    }
+    return img;
+}
+
 fs::path write_synthetic_island(const fs::path& pi_root,
                                 const std::string& island_id,
                                 const nav::GridData& grid,
@@ -219,6 +243,8 @@ fs::path write_synthetic_island(const fs::path& pi_root,
     EXPECT_TRUE(nav::save_island_meta(idir / "pano_meta.json", meta).ok());
     EXPECT_TRUE(nav::save_grid_bin(idir / "grid.bin", grid, true).ok());
     EXPECT_TRUE(nav::save_calibration(idir / "calibration.json", calib).ok());
+    const petit::Image synth_pano = make_textured_map_canvas(meta.pano_w, meta.pano_h);
+    EXPECT_TRUE(nav::save_png_file(idir / "pano_rect.png", synth_pano.view()).ok());
     nav::MapObject tree{};
     tree.id = "tree_0001";
     tree.species = "plain";
@@ -458,7 +484,7 @@ PETIT_TEST(V6NavProfilesPatrolWaypointsAndCoastNav) {
 
     // 4b. NavSession::navigate_to_coast：内陆开局经缓存岛图外海 A* 抵达岸边并实拍见海确认。
     {
-        petit::Image map_frame = make_solid(1280, 720, 225, 225, 225);
+        petit::Image map_frame = make_textured_map_canvas(1280, 720);
         draw_orange_arrow(map_frame, 6.5 * 32.0, 6.5 * 32.0, 0.0);
         const petit::Image inland_frame = make_solid(1280, 720, 58, 128, 62);
         petit::Image shore_frame = make_solid(1280, 720, 115, 168, 200);
@@ -1031,7 +1057,7 @@ PETIT_TEST(V6NavSessionOnlineSpeedEmaConvergenceAndRejectGuards) {
         double cur_yaw_deg = 90.0; // 正东 (+x)
 
         auto make_map_frame = [&]() -> petit::Image {
-            petit::Image img = make_solid(1280, 720, 78, 142, 84);
+            petit::Image img = make_textured_map_canvas(1280, 720);
             draw_orange_arrow(img, cur_x_tiles * 32.0, cur_y_tiles * 32.0, cur_yaw_deg);
             return img;
         };
@@ -1147,7 +1173,7 @@ PETIT_TEST(V6NavSessionOnlineSpeedEmaConvergenceAndRejectGuards) {
         double cur_x = 10.5;
         double cur_y = 10.5;
         auto make_map_frame = [&]() -> petit::Image {
-            petit::Image img = make_solid(1280, 720, 78, 142, 84);
+            petit::Image img = make_textured_map_canvas(1280, 720);
             draw_orange_arrow(img, cur_x * 32.0, cur_y * 32.0, 90.0);
             return img;
         };
@@ -1580,7 +1606,7 @@ PETIT_TEST(CoastNavigatorRejectsBlindReachedAndFlatStallBlacklistsEdge) {
         const std::string island_id = "synth_blind_coast_01";
         (void)write_synthetic_island(tmp.path, island_id, grid, calib);
 
-        petit::Image map_frame = make_solid(1280, 720, 225, 225, 225);
+        petit::Image map_frame = make_textured_map_canvas(1280, 720);
         draw_orange_arrow(map_frame, 6.5 * 32.0, 6.5 * 32.0, 0.0);
         const petit::Image pure_inland = make_solid(1280, 720, 58, 128, 62);
 
@@ -1904,7 +1930,7 @@ PETIT_TEST(CameraYawDecouplingDijkstraShoreAndFailedShoreBlacklist) {
         nav::NavSession ns;
         V6ScriptFrames frames([&](int) {
             if (tb.map_open) {
-                petit::Image mf = make_solid(1280, 720, 225, 225, 225);
+                petit::Image mf = make_textured_map_canvas(1280, 720);
                 const double px = ns.active() ? std::clamp(ns.pose().x, 1.0, 20.0) : 11.5;
                 const double py = ns.active() ? std::clamp(ns.pose().y, 4.5, 15.5) : 8.5;
                 draw_orange_arrow(mf, px * 32.0, py * 32.0, 0.0);
@@ -2264,11 +2290,11 @@ PETIT_TEST(Nav06UnanchoredCenterDoesNotInferFakeYawAndProbeFailureAllowsRetry) {
         nav::UserMapOverrides ov{};
         ov.island_id = island_id;
         EXPECT_TRUE(nav::save_user_overrides(idir / "user_overrides.json", ov).ok());
+        const petit::Image nav06_pano = make_textured_map_canvas(1280, 720);
+        EXPECT_TRUE(nav::save_png_file(idir / "pano_rect.png", nav06_pano.view()).ok());
 
-        auto make_blank_map = []() {
-            petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
-            img.fill_bgr(110, 155, 110);
-            return img;
+        auto make_blank_map = [&]() {
+            return nav06_pano.clone();
         };
         auto draw_arrow_on_map = [&](double cx, double cy, double yaw_deg) {
             petit::Image img = make_blank_map();
@@ -2402,10 +2428,11 @@ PETIT_TEST(Nav06UnanchoredCenterDoesNotInferFakeYawAndProbeFailureAllowsRetry) {
         nav::UserMapOverrides ov{};
         ov.island_id = island_id;
         EXPECT_TRUE(nav::save_user_overrides(idir / "user_overrides.json", ov).ok());
+        const petit::Image nav06_turn_pano = make_textured_map_canvas(1280, 720);
+        EXPECT_TRUE(nav::save_png_file(idir / "pano_rect.png", nav06_turn_pano.view()).ok());
 
-        auto draw_arrow_turn = [](double cx, double cy, double yaw_deg) {
-            petit::Image img(1280, 720, petit::PixelFormat::BGR24, 0);
-            img.fill_bgr(110, 155, 110);
+        auto draw_arrow_turn = [&](double cx, double cy, double yaw_deg) {
+            petit::Image img = nav06_turn_pano.clone();
             const double rad = yaw_deg * (3.14159265358979323846 / 180.0);
             const double fx = std::sin(rad), fy = -std::cos(rad);
             const double rx = std::cos(rad), ry = std::sin(rad);

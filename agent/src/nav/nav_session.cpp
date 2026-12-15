@@ -177,6 +177,7 @@ void NavSession::reset_reprobe_calib_window(double anchor_x,
     reprobe_anchor_yaw_ = normalize_angle_deg(anchor_yaw_deg);
     reprobe_anchor_yaw_known_ = anchor_yaw_known;
     reprobe_walk_s_ = 0.0;
+    reprobe_slow_walk_s_ = 0.0;
     reprobe_sprint_s_ = 0.0;
     reprobe_pred_dist_tiles_ = 0.0;
     reprobe_pred_dx_tiles_ = 0.0;
@@ -251,9 +252,18 @@ bool NavSession::try_attach(TaskContext& ctx, std::string_view task_tag, const N
     const auto dir_res = island_dir_path(pi_root, selected_id);
     if (!dir_res.ok()) return false;
     const fs::path island_dir = dir_res.value;
+    // 若存在原子代次清单 generation.json，挂载前严格校验整代文件齐备与摘要一致；旧无清单目录自动向后兼容。
+    if (auto gen_ok = verify_island_generation(island_dir); !gen_ok.ok()) {
+        return false;
+    }
     auto meta_res = load_island_meta(island_dir / "pano_meta.json");
     auto grid_res = load_grid_bin(island_dir / "grid.bin");
     if (!meta_res.ok() || !grid_res.ok() || grid_res.value.empty()) return false;
+    if (auto elev_res = load_grid_elevation_bin(
+            island_dir / "elevation.bin", grid_res.value.width, grid_res.value.height);
+        elev_res.ok()) {
+        grid_res.value.elevation = std::move(elev_res.value);
+    }
 
     // 若本地无 calibration.json 且已知画幅高度，优先使用全域在线标定或 DPI 补偿默认斜率；
     // 若已加载 calibration.json 或无 mapper（离线单测），保留原样清洗逻辑确保完全向后兼容。
@@ -380,8 +390,17 @@ double NavSession::effective_deg_per_camera_px(int frame_height) const noexcept 
 
 bool NavSession::poll_overrides() {
     if (!active_ || !poll_overrides_if_updated(island_dir_, override_rev_, overrides_)) return false;
-    if (auto reloaded = load_grid_bin(island_dir_ / "grid.bin"); reloaded.ok() && !reloaded.value.empty()) {
-        base_grid_ = std::move(reloaded.value);
+    // 热重载栅格前先校验整代缓存完整性（NAV-04），避免半写/跨代混读；失败则保留原 base_grid_ 仅重贴覆写。
+    if (auto gen_ok = verify_island_generation(island_dir_); gen_ok.ok()) {
+        if (auto reloaded = load_grid_bin(island_dir_ / "grid.bin");
+            reloaded.ok() && !reloaded.value.empty()) {
+            if (auto elev_res = load_grid_elevation_bin(
+                    island_dir_ / "elevation.bin", reloaded.value.width, reloaded.value.height);
+                elev_res.ok()) {
+                reloaded.value.elevation = std::move(elev_res.value);
+            }
+            base_grid_ = std::move(reloaded.value);
+        }
     }
     grid_ = WeightedTraversableGrid(base_grid_);
     grid_.apply_cell_overrides(overrides_.cell_overrides);
@@ -426,18 +445,22 @@ Pose2D NavSession::record_motion(const Image& prev_frame, const Image& cur_frame
                                 vo_obs.texture_score >= 0.15 &&
                                 std::hypot(vo_obs.dx_px, vo_obs.dy_px) < 1.2;
     if (cmd.moving && dt > 0.0 && mag > 0.05 && !stalled_now && !vo_static_tick) {
-        const double speed = std::max(0.0, cmd.sprinting ? calib_.v_sprint : calib_.v_walk);
+        const double eff_speed = effective_motion_speed_tiles_s(calib_, mag, cmd.sprinting);
         const double post_yaw = normalize_angle_deg(prev_yaw + cam_dx * eff_dpp);
         const double rel_deg = std::isfinite(cmd.move_rel_deg) ? cmd.move_rel_deg : 0.0;
         const double move_rad = (post_yaw + rel_deg) * kDegToRad;
-        const double step_kin = speed * mag * dt;
+        const double step_kin = eff_speed * dt;
         reprobe_pred_dx_tiles_ += step_kin * std::sin(move_rad);
         reprobe_pred_dy_tiles_ += -step_kin * std::cos(move_rad);
         reprobe_pred_dist_tiles_ += step_kin;
         if (cmd.sprinting) {
             reprobe_sprint_s_ += dt * mag;
+        } else if (mag >= 0.85) {
+            // 仅满推步行段计入 v_walk 在线标定时长；半推慢走单独记账防止非线性慢走速度污染 calib_.v_walk。
+            const double v_walk = (std::isfinite(calib_.v_walk) && calib_.v_walk > 1e-6) ? calib_.v_walk : 0.0;
+            reprobe_walk_s_ += (v_walk > 0.0) ? ((eff_speed / v_walk) * dt) : (dt * mag);
         } else {
-            reprobe_walk_s_ += dt * mag;
+            reprobe_slow_walk_s_ += dt;
         }
     }
     (void)poll_overrides();
@@ -524,6 +547,7 @@ bool NavSession::maybe_reprobe(TaskContext& ctx, bool stalled, bool target_missi
             const bool valid_walk_sample =
                 !had_stall &&
                 reprobe_sprint_s_ <= 0.05 &&
+                reprobe_slow_walk_s_ <= 0.05 &&
                 dist_actual >= 1.0 &&
                 reprobe_walk_s_ >= 0.45 &&
                 straight_path &&
@@ -844,6 +868,7 @@ bool NavSession::verify_camera_yaw_by_forward_probe(TaskContext& ctx,
         (void)record_motion(f0, f1, mcmd);
         // 前探短步与遇阻转镜仅用于验证相机航向，不得写入在线步行速度或拉镜标定 EMA。
         reprobe_walk_s_ = 0.0;
+        reprobe_slow_walk_s_ = 0.0;
         reprobe_sprint_s_ = 0.0;
         reprobe_cam_drag_dx_ = 0.0;
         reprobe_cam_drag_abs_dx_ = 0.0;
@@ -857,12 +882,14 @@ bool NavSession::verify_camera_yaw_by_forward_probe(TaskContext& ctx,
 
     double moved = run_probe_leg();
     if (allow_turn_retry && moved >= 0.0 && moved < 0.35 && !ctx.should_stop()) {
-        // 正前方遇屋檐/障碍导致位移不足：平滑右转镜头 +90° 后再纯前探一次。
+        // 正前方遇屋檐/障碍导致位移不足：按当前灵敏度动态计算分段上限，确保 0.08°/px 低灵敏度也能完整右转 +90°。
         const double dpp = std::clamp(
             effective_deg_per_camera_px(ctx.mapper ? ctx.mapper->frame_height() : 0),
             0.08, 0.45);
         double rem_deg = 90.0;
-        for (int i = 0; i < 4 && rem_deg >= 6.0 && !ctx.should_stop(); ++i) {
+        const int max_turn_steps = std::clamp(
+            static_cast<int>(std::ceil(rem_deg / (180.0 * dpp))) + 2, 4, 12);
+        for (int i = 0; i < max_turn_steps && rem_deg >= 6.0 && !ctx.should_stop(); ++i) {
             const double step_px = std::clamp(rem_deg / dpp, 10.0, 180.0);
             if (!joy.drag_camera(step_px, 0.0, 8, 0.025, /*resume_move=*/false)) {
                 break;
@@ -870,7 +897,7 @@ bool NavSession::verify_camera_yaw_by_forward_probe(TaskContext& ctx,
             const double applied = step_px * dpp;
             (void)record_yaw_delta(static_cast<float>(applied));
             rem_deg -= applied;
-            if (!ctx.should_stop()) ctx.clock->sleep_s(0.12);
+            if (rem_deg >= 6.0 && !ctx.should_stop()) ctx.clock->sleep_s(0.12);
         }
         // 遇阻右转 +90° 属于前探转向，清零拉镜像素累计避免后续 maybe_reprobe 污染 deg_per_camera_px。
         reprobe_cam_drag_dx_ = 0.0;

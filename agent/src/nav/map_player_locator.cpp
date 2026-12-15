@@ -1567,7 +1567,8 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
     bool enable_ocr,
     double settle_s,
     bool zoom_max_after_found,
-    std::string_view planet_name) {
+    std::string_view planet_name,
+    double deadline_s) {
     MapPlayerLocateSummary summary{};
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
         summary.message = "TaskContext missing required dependencies.";
@@ -1576,6 +1577,9 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
 
     const double t0 = ctx.clock->now_s();
     max_steps = std::max(1, max_steps);
+    auto is_timed_out = [&]() -> bool {
+        return deadline_s > 0.0 && ctx.clock->now_s() >= deadline_s;
+    };
 
     if (ensure_map_open) {
         if (!open_mobile_map(ctx, 1.85)) {
@@ -1583,6 +1587,12 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
             summary.elapsed_seconds = ctx.clock->now_s() - t0;
             return summary;
         }
+    }
+    if (is_timed_out()) {
+        summary.elapsed_seconds = ctx.clock->now_s() - t0;
+        summary.message = "timeout";
+        if (close_on_finish) (void)close_mobile_map(ctx);
+        return summary;
     }
 
     MapCropOcrReader ocr_reader;
@@ -1617,14 +1627,14 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
             (void)ctx.touch->swipe(sw.from.x, sw.from.y, sw.to.x, sw.to.y, std::max(dur_ms, 340), 0);
             return;
         }
-        for (int s = 1; s <= kSteps && !ctx.should_stop(); ++s) {
+        for (int s = 1; s <= kSteps && !ctx.should_stop() && !is_timed_out(); ++s) {
             const double t = static_cast<double>(s) / static_cast<double>(kSteps);
             const int mx = static_cast<int>(std::lround(sw.from.x + (sw.to.x - sw.from.x) * t));
             const int my = static_cast<int>(std::lround(sw.from.y + (sw.to.y - sw.from.y) * t));
             (void)ctx.touch->move(0, mx, my);
             ctx.clock->sleep_s(step_s);
         }
-        if (!ctx.should_stop()) ctx.clock->sleep_s(0.07);
+        if (!ctx.should_stop() && !is_timed_out()) ctx.clock->sleep_s(0.07);
         (void)ctx.touch->up(0);
     };
 
@@ -1647,20 +1657,32 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
     MapPlayerLocateFrameResult last_result{};
 
     for (int step = 0; step < max_steps + 7; ++step) {
-        if (ctx.should_stop()) {
+        if (ctx.should_stop() || is_timed_out()) {
+            summary.succeeded = false;
             summary.final_state = last_result.state;
             summary.detection = last_result.primary;
             summary.pan_steps = pan_steps;
             summary.elapsed_seconds = ctx.clock->now_s() - t0;
             summary.reached_boundary = reached_boundary;
             summary.frame = std::move(last_frame);
-            summary.message = "Task stopped by user.";
+            summary.message = ctx.should_stop() ? "Task stopped by user." : "timeout";
             break;
         }
 
         auto cap = ctx.frames->capture();
         if (!cap.ok() || cap.value.empty()) break;
         last_frame = std::move(cap.value);
+        if (is_timed_out()) {
+            summary.succeeded = false;
+            summary.final_state = last_result.state;
+            summary.detection = last_result.primary;
+            summary.pan_steps = pan_steps;
+            summary.elapsed_seconds = ctx.clock->now_s() - t0;
+            summary.reached_boundary = reached_boundary;
+            summary.frame = std::move(last_frame);
+            summary.message = "timeout";
+            break;
+        }
         last_result = locate_map_player(last_frame.view(), target_name, ocr_reader, true, std::nullopt, planet_name);
 
         if (last_result.state == MapPlayerLocateState::NotFound) {
@@ -1677,12 +1699,26 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
             const bool succeeded =
                 (last_result.state == MapPlayerLocateState::InView && last_result.primary.has_value());
             // PR #54 (commit 43f43a5)：先在宽视野下找到并居中角色，再放大至最大平面倍率做二次微调，彻底避开球面畸变与盲搜！
+            // NAV-15：显式检查 ensure_max_map_zoom 返回值与统一超时截止，失败绝不假报最大倍率定位成功。
             if (succeeded && zoom_max_after_found && !zoomed_to_max) {
+                if (!ensure_max_map_zoom(ctx, deadline_s)) {
+                    summary.succeeded = false;
+                    summary.final_state = last_result.state;
+                    summary.detection = last_result.primary;
+                    summary.pan_steps = pan_steps;
+                    summary.elapsed_seconds = ctx.clock->now_s() - t0;
+                    summary.reached_boundary = reached_boundary;
+                    summary.frame = last_frame.clone();
+                    summary.message = is_timed_out()
+                                          ? "timeout"
+                                          : (ctx.should_stop() ? "Task stopped by user." : "zoom_max_failed");
+                    if (close_on_finish) (void)close_mobile_map(ctx);
+                    return summary;
+                }
                 zoomed_to_max = true;
                 stalled.clear();
                 stall_hits.clear();
                 last_dir.clear();
-                (void)ensure_max_map_zoom(ctx);
                 continue;
             }
             if (plan.reason == "boundary_stalled" || plan.reason == "centered_blurred_boundary" ||
@@ -1701,15 +1737,38 @@ MapPlayerLocateSummary locate_player_on_map_closed_loop(
             return summary;
         }
 
+        if (is_timed_out()) {
+            summary.succeeded = false;
+            summary.final_state = last_result.state;
+            summary.detection = last_result.primary;
+            summary.pan_steps = pan_steps;
+            summary.elapsed_seconds = ctx.clock->now_s() - t0;
+            summary.reached_boundary = reached_boundary;
+            summary.frame = std::move(last_frame);
+            summary.message = "timeout";
+            break;
+        }
         const Image before_pan = last_frame.clone();
         pan_mobile_map(plan.direction, plan.hold_ms);
         ++pan_steps;
         last_dir = plan.direction;
         if (settle_s > 0.0) {
-            const double dl = ctx.clock->now_s() + settle_s;
-            while (!ctx.should_stop() && ctx.clock->now_s() < dl) {
+            const double target_dl = ctx.clock->now_s() + settle_s;
+            const double dl = (deadline_s > 0.0) ? std::min(target_dl, deadline_s) : target_dl;
+            while (!ctx.should_stop() && !is_timed_out() && ctx.clock->now_s() < dl) {
                 ctx.clock->sleep_s(std::min(0.10, dl - ctx.clock->now_s()));
             }
+        }
+        if (ctx.should_stop() || is_timed_out()) {
+            summary.succeeded = false;
+            summary.final_state = last_result.state;
+            summary.detection = last_result.primary;
+            summary.pan_steps = pan_steps;
+            summary.elapsed_seconds = ctx.clock->now_s() - t0;
+            summary.reached_boundary = reached_boundary;
+            summary.frame = std::move(last_frame);
+            summary.message = ctx.should_stop() ? "Task stopped by user." : "timeout";
+            break;
         }
 
         auto after_cap = ctx.frames->capture();

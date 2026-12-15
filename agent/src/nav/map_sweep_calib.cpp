@@ -119,19 +119,29 @@ std::optional<PlayerArrowHit> detect_player_for_mask(const ImageView& frame,
     return loc.player;
 }
 
-void turn_camera_for_calib(TaskContext& ctx,
-                           VirtualJoystick& joy,
-                           double delta_deg,
-                           double deg_per_px) {
+} // namespace
+
+CalibTurnResult turn_camera_for_calib(TaskContext& ctx,
+                                      VirtualJoystick& joy,
+                                      double delta_deg,
+                                      double deg_per_px) {
+    CalibTurnResult res{};
     const double dpp = std::clamp(deg_per_px, 0.08, 0.45);
     double rem = normalize_angle_deg(delta_deg);
+    const int max_iters = std::clamp(
+        static_cast<int>(std::ceil(std::abs(rem) / (180.0 * dpp))) + 2, 8, 24);
     bool moved = false;
-    for (int i = 0; i < 8 && std::abs(rem) >= 3.0 && !ctx.should_stop(); ++i) {
+    for (int i = 0; i < max_iters && std::abs(rem) >= 3.0 && !ctx.should_stop(); ++i) {
         const double step = std::clamp(rem / dpp, -180.0, 180.0);
         if (std::abs(step) < 3.0) break;
-        (void)joy.drag_camera(step, 0.0, 8, 0.025, false);
+        if (!joy.drag_camera(step, 0.0, 8, 0.025, false)) {
+            break;
+        }
+        const double applied = step * dpp;
+        res.applied_deg += applied;
+        ++res.drags_succeeded;
         moved = true;
-        rem -= step * dpp;
+        rem -= applied;
         if (std::abs(rem) >= 3.0 && !ctx.should_stop()) {
             sleep_interruptible(ctx, 0.12);
         }
@@ -139,7 +149,12 @@ void turn_camera_for_calib(TaskContext& ctx,
     if (moved && !ctx.should_stop()) {
         sleep_interruptible(ctx, kCalibTurnSettleS);
     }
+    res.remaining_deg = rem;
+    res.completed = (!ctx.should_stop() && std::abs(rem) < 3.0);
+    return res;
 }
+
+namespace {
 
 bool walk_leg_guarded_calib(TaskContext& ctx,
                             VirtualJoystick& joy,
@@ -906,27 +921,38 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
             const auto path = plan_flat_calibration_path(grid, start_pt, goal_pt);
             if (path.found && !path.waypoints.empty()) {
                 petit::detail::emit_info(ctx, "原地标定直道不足，沿纯平无跳跃 A* 迁址至开阔平地");
+                bool moved_in_reloc = false;
                 // 从 i=0 开始遍历：未吸附起点会被 seg_d<0.35 自动跳过，建筑边吸附起点则先踏上 waypoints[0] 脱困格。
                 for (std::size_t i = 0; i < path.waypoints.size() && !ctx.should_stop(); ++i) {
                     const auto& wp = path.waypoints[i];
                     const double seg_d = std::hypot(wp.x - cur_xy.x, wp.y - cur_xy.y);
                     if (seg_d < 0.35) continue;
                     const double seg_yaw = normalize_angle_deg(std::atan2(wp.x - cur_xy.x, -(wp.y - cur_xy.y)) * kRadToDeg);
-                    turn_camera_for_calib(ctx, joy, angle_diff_deg(seg_yaw, cur_yaw), calib.deg_per_camera_px);
-                    cur_yaw = seg_yaw;
+                    const CalibTurnResult tr =
+                        turn_camera_for_calib(ctx, joy, angle_diff_deg(seg_yaw, cur_yaw), calib.deg_per_camera_px);
+                    cur_yaw = normalize_angle_deg(cur_yaw + tr.applied_deg);
+                    if (!tr.completed) break;
                     double el = 0.0;
                     const double walk_s = std::clamp(seg_d / std::max(0.8, calib.v_walk), 0.25, 2.8);
-                    if (walk_leg_guarded_calib(ctx, joy, walk_s, 1.0, false, el)) break;
+                    const bool stalled = walk_leg_guarded_calib(ctx, joy, walk_s, 1.0, false, el);
+                    if (el > 0.05) moved_in_reloc = true;
+                    if (stalled) break;
                     cur_xy = {wp.x, wp.y};
                 }
-                Pose2D pred{};
-                pred.x = spot->x;
-                pred.y = spot->y;
-                pred.yaw_deg = cur_yaw;
-                if (const auto rel = probe_calib_pose(ctx, meta, pred, calib, assume_min_zoom, grace_s, pano_bgr); rel.has_value()) {
-                    cur_xy = meta.px_to_tile(rel->foot_px.x, rel->foot_px.y);
-                    cur_yaw = rel->yaw_deg;
-                    cur_yk = rel->yaw_known;
+                joy.release_all();
+                if (moved_in_reloc) {
+                    Pose2D pred{};
+                    pred.x = spot->x;
+                    pred.y = spot->y;
+                    pred.yaw_deg = cur_yaw;
+                    if (const auto rel = probe_calib_pose(ctx, meta, pred, calib, assume_min_zoom, grace_s, pano_bgr); rel.has_value()) {
+                        cur_xy = meta.px_to_tile(rel->foot_px.x, rel->foot_px.y);
+                        cur_yaw = rel->yaw_deg;
+                        cur_yk = rel->yaw_known;
+                    } else {
+                        petit::detail::emit_warn(ctx, "平地标定迁址后定位失败，保留默认标定");
+                        return;
+                    }
                 }
                 corr = find_open_calibration_corridor(grid, cur_xy, obstacles, 1.8);
             }
@@ -938,29 +964,39 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
         return;
     }
 
-    // 初始航向未知时先短步前探 0.45s 反推真实朝向。
+    // 初始航向未知时先短步前探 0.45s 反推真实朝向；若试步后定位失败则中止，绝不沿用旧起点测速。
     if (!cur_yk && !ctx.should_stop()) {
         double el_h = 0.0;
         const bool st_h = walk_leg_guarded_calib(ctx, joy, 0.45, 1.0, false, el_h);
-        Pose2D pred{};
-        pred.x = cur_xy.x;
-        pred.y = cur_xy.y;
-        if (!st_h && el_h >= 0.20) {
+        joy.release_all();
+        if (el_h > 0.05 && !ctx.should_stop()) {
+            Pose2D pred{};
+            pred.x = cur_xy.x;
+            pred.y = cur_xy.y;
             if (const auto ph = probe_calib_pose(ctx, meta, pred, calib, assume_min_zoom, grace_s, pano_bgr); ph.has_value()) {
                 const Vec2d p1 = meta.px_to_tile(ph->foot_px.x, ph->foot_px.y);
-                if (std::hypot(p1.x - cur_xy.x, p1.y - cur_xy.y) >= 0.40) {
+                if (!st_h && el_h >= 0.20 && std::hypot(p1.x - cur_xy.x, p1.y - cur_xy.y) >= 0.40) {
                     cur_yaw = normalize_angle_deg(std::atan2(p1.x - cur_xy.x, -(p1.y - cur_xy.y)) * kRadToDeg);
                     cur_yk = true;
                 }
                 cur_xy = p1;
                 if (const auto c2 = find_open_calibration_corridor(grid, cur_xy, obstacles, 1.6); c2.valid) corr = c2;
+            } else {
+                petit::detail::emit_warn(ctx, "平地标定初始朝向试步后定位失败，保留默认标定");
+                return;
             }
         }
     }
 
     if (cur_yk && !ctx.should_stop()) {
-        turn_camera_for_calib(ctx, joy, angle_diff_deg(corr.heading_deg, cur_yaw), calib.deg_per_camera_px);
-        cur_yaw = corr.heading_deg;
+        const CalibTurnResult tr =
+            turn_camera_for_calib(ctx, joy, angle_diff_deg(corr.heading_deg, cur_yaw), calib.deg_per_camera_px);
+        cur_yaw = normalize_angle_deg(cur_yaw + tr.applied_deg);
+        if (!tr.completed) {
+            joy.release_all();
+            petit::detail::emit_warn(ctx, "平地标定对准直道转镜未完成，保留默认标定");
+            return;
+        }
     }
     joy.release_all();
     if (ctx.should_stop()) return;
@@ -973,10 +1009,13 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
                                 double& out_dist,
                                 double& out_el,
                                 bool& out_yaw_known,
-                                double& out_yaw_deg) -> bool {
+                                double& out_yaw_deg,
+                                bool& out_moved) -> bool {
         out_el = 0.0;
+        out_moved = false;
         const bool st = walk_leg_guarded_calib(ctx, joy, leg_dur_s, 1.0, false, out_el);
         joy.release_all();
+        out_moved = (out_el > 0.05);
         if (st || out_el < 0.35 || ctx.should_stop()) return false;
         Pose2D p_pred{};
         p_pred.x = origin_xy.x;
@@ -997,10 +1036,19 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
     double el_w = 0.0;
     bool w1_yk = false;
     double w1_yaw = cur_yaw;
-    if (!measure_walk_leg(walk_origin_xy, cur_yaw, 1.4, xy_w1, dist_w, el_w, w1_yk, w1_yaw)) {
+    bool w1_moved = false;
+    if (!measure_walk_leg(walk_origin_xy, cur_yaw, 1.4, xy_w1, dist_w, el_w, w1_yk, w1_yaw, w1_moved)) {
         petit::detail::emit_warn(ctx, "平地标定正常走阶段遇阻或定位失败，保留默认标定");
         return;
     }
+    bool origin_valid = true;
+    Vec2d latest_xy = xy_w1;
+    bool latest_yk = w1_yk;
+    double latest_yaw = w1_yaw;
+    double latest_brg = normalize_angle_deg(
+        std::atan2(xy_w1.x - walk_origin_xy.x, -(xy_w1.y - walk_origin_xy.y)) * kRadToDeg);
+    double latest_dist = dist_w;
+
     if (dist_w < 0.80 && !ctx.should_stop()) {
         char buf[160];
         std::snprintf(buf, sizeof(buf),
@@ -1014,14 +1062,27 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
         double el_w2 = 0.0;
         bool w2_yk = false;
         double w2_yaw = retry_yaw;
-        if (measure_walk_leg(retry_origin, retry_yaw, 2.0, xy_w2, dist_w2, el_w2, w2_yk, w2_yaw) &&
-            dist_w2 > dist_w) {
-            walk_origin_xy = retry_origin;
-            xy_w1 = xy_w2;
-            dist_w = dist_w2;
-            el_w = el_w2;
-            w1_yk = w2_yk;
-            w1_yaw = w2_yaw;
+        bool w2_moved = false;
+        if (measure_walk_leg(retry_origin, retry_yaw, 2.0, xy_w2, dist_w2, el_w2, w2_yk, w2_yaw, w2_moved)) {
+            latest_xy = xy_w2;
+            latest_yk = w2_yk;
+            latest_yaw = w2_yaw;
+            latest_dist = dist_w2;
+            if (dist_w2 >= 0.35) {
+                latest_brg = normalize_angle_deg(
+                    std::atan2(xy_w2.x - retry_origin.x, -(xy_w2.y - retry_origin.y)) * kRadToDeg);
+            }
+            if (dist_w2 > dist_w) {
+                walk_origin_xy = retry_origin;
+                xy_w1 = xy_w2;
+                dist_w = dist_w2;
+                el_w = el_w2;
+                w1_yk = w2_yk;
+                w1_yaw = w2_yaw;
+            }
+        } else if (w2_moved) {
+            origin_valid = false;
+            latest_dist = 0.0;
         }
     }
     const double v_walk_meas = dist_w / std::max(0.35, el_w);
@@ -1037,73 +1098,119 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
     double v_walk = v_walk_meas;
     double v_sprint = std::clamp(v_walk * 1.45, v_walk, 12.0);
     double v_slow = std::clamp(v_walk * 0.55, 0.25, v_walk);
-    double last_brg = normalize_angle_deg(
-        std::atan2(xy_w1.x - walk_origin_xy.x, -(xy_w1.y - walk_origin_xy.y)) * kRadToDeg);
-    double last_dist = dist_w;
-    cur_xy = xy_w1;
-    cur_yaw = w1_yk ? w1_yaw : last_brg;
+    bool walk_measured = true;
+    bool sprint_measured = false;
+    bool slow_measured = false;
+    double last_brg = latest_brg;
+    double last_dist = latest_dist;
+    cur_xy = latest_xy;
+    cur_yaw = latest_yk ? latest_yaw : last_brg;
+    bool cur_yaw_known = latest_yk || (last_dist >= 0.35);
     double active_dir = last_brg;
     Pose2D pred{};
     pred.x = cur_xy.x;
     pred.y = cur_xy.y;
     pred.yaw_deg = cur_yaw;
 
-    // (2) 冲刺 v_sprint 实测（折返 180° 复用洁净直道，起步已冲刺则自动互换）。
-    if (!ctx.should_stop()) {
-        turn_camera_for_calib(ctx, joy, 180.0, calib.deg_per_camera_px);
-        active_dir = normalize_angle_deg(active_dir + 180.0);
+    // 任一段移动后若漏测或定位失败，下一段测速/转镜前必须重测新鲜起点，严禁沿用旧起点算错距离。
+    auto ensure_fresh_origin = [&]() -> bool {
+        if (origin_valid) return true;
+        if (ctx.should_stop()) return false;
+        pred.x = cur_xy.x;
+        pred.y = cur_xy.y;
+        pred.yaw_deg = cur_yaw;
+        const auto re = probe_calib_pose(ctx, meta, pred, calib, assume_min_zoom, grace_s, pano_bgr);
+        if (!re.has_value()) {
+            return false;
+        }
+        cur_xy = meta.px_to_tile(re->foot_px.x, re->foot_px.y);
+        if (re->yaw_known) {
+            cur_yaw = re->yaw_deg;
+            cur_yaw_known = true;
+        }
         last_dist = 0.0;
-        double el_s = 0.0;
-        const bool st_s = walk_leg_guarded_calib(ctx, joy, 1.8, 1.0, true, el_s);
-        joy.release_all();
-        if (!st_s && el_s >= 0.30 && !ctx.should_stop()) {
-            pred.x = cur_xy.x;
-            pred.y = cur_xy.y;
-            if (const auto p_s1 = probe_calib_pose(ctx, meta, pred, calib, assume_min_zoom, grace_s, pano_bgr); p_s1.has_value()) {
-                const Vec2d xy_s1 = meta.px_to_tile(p_s1->foot_px.x, p_s1->foot_px.y);
-                const double dist_s = std::hypot(xy_s1.x - cur_xy.x, xy_s1.y - cur_xy.y);
-                const double v_s_meas = dist_s / std::max(0.30, el_s);
-                if (dist_s >= 0.40 && v_s_meas >= 0.5 && v_s_meas <= 12.0) {
-                    if (v_s_meas < v_walk * 0.90) {
-                        v_sprint = v_walk;
-                        v_walk = v_s_meas;
-                    } else {
-                        v_sprint = v_s_meas;
+        origin_valid = true;
+        return true;
+    };
+
+    // (2) 冲刺 v_sprint 实测（折返 180° 复用洁净直道，起步已冲刺则自动互换）。
+    if (!ctx.should_stop() && ensure_fresh_origin()) {
+        const CalibTurnResult tr = turn_camera_for_calib(ctx, joy, 180.0, calib.deg_per_camera_px);
+        cur_yaw = normalize_angle_deg(cur_yaw + tr.applied_deg);
+        active_dir = normalize_angle_deg(active_dir + tr.applied_deg);
+        last_dist = 0.0;
+        if (tr.completed) {
+            double el_s = 0.0;
+            const bool st_s = walk_leg_guarded_calib(ctx, joy, 1.8, 1.0, true, el_s);
+            joy.release_all();
+            if (el_s > 0.05) {
+                origin_valid = false;
+            }
+            if (!st_s && el_s >= 0.30 && !ctx.should_stop()) {
+                pred.x = cur_xy.x;
+                pred.y = cur_xy.y;
+                pred.yaw_deg = cur_yaw;
+                if (const auto p_s1 = probe_calib_pose(ctx, meta, pred, calib, assume_min_zoom, grace_s, pano_bgr); p_s1.has_value()) {
+                    const Vec2d xy_s1 = meta.px_to_tile(p_s1->foot_px.x, p_s1->foot_px.y);
+                    const double dist_s = std::hypot(xy_s1.x - cur_xy.x, xy_s1.y - cur_xy.y);
+                    const double v_s_meas = dist_s / std::max(0.30, el_s);
+                    if (dist_s >= 0.40 && v_s_meas >= 0.5 && v_s_meas <= 12.0) {
+                        if (v_s_meas < v_walk * 0.90) {
+                            v_sprint = v_walk;
+                            v_walk = v_s_meas;
+                        } else {
+                            v_sprint = v_s_meas;
+                        }
+                        sprint_measured = true;
+                        last_brg = normalize_angle_deg(std::atan2(xy_s1.x - cur_xy.x, -(xy_s1.y - cur_xy.y)) * kRadToDeg);
+                        last_dist = dist_s;
+                        active_dir = last_brg;
+                        cur_yaw_known = true;
                     }
-                    last_brg = normalize_angle_deg(std::atan2(xy_s1.x - cur_xy.x, -(xy_s1.y - cur_xy.y)) * kRadToDeg);
-                    last_dist = dist_s;
-                    active_dir = last_brg;
+                    cur_xy = xy_s1;
+                    cur_yaw = p_s1->yaw_known ? p_s1->yaw_deg : active_dir;
+                    if (p_s1->yaw_known) cur_yaw_known = true;
+                    origin_valid = true;
                 }
-                cur_xy = xy_s1;
-                cur_yaw = p_s1->yaw_known ? p_s1->yaw_deg : active_dir;
             }
         }
     }
 
-    // (3) 慢走 v_slow_walk 实测（移动端摇杆 0.50 半推幅度）。
-    if (!ctx.should_stop()) {
-        turn_camera_for_calib(ctx, joy, 180.0, calib.deg_per_camera_px);
-        active_dir = normalize_angle_deg(active_dir + 180.0);
+    // (3) 慢走 v_slow_walk 实测（移动端摇杆 0.45 半推幅度）。
+    if (!ctx.should_stop() && ensure_fresh_origin()) {
+        const CalibTurnResult tr = turn_camera_for_calib(ctx, joy, 180.0, calib.deg_per_camera_px);
+        cur_yaw = normalize_angle_deg(cur_yaw + tr.applied_deg);
+        active_dir = normalize_angle_deg(active_dir + tr.applied_deg);
         last_dist = 0.0;
-        double el_sl = 0.0;
-        const bool st_sl = walk_leg_guarded_calib(ctx, joy, 1.8, 0.45, false, el_sl);
-        joy.release_all();
-        if (!st_sl && el_sl >= 0.30 && !ctx.should_stop()) {
-            pred.x = cur_xy.x;
-            pred.y = cur_xy.y;
-            if (const auto p_sl1 = probe_calib_pose(ctx, meta, pred, calib, assume_min_zoom, grace_s, pano_bgr); p_sl1.has_value()) {
-                const Vec2d xy_sl1 = meta.px_to_tile(p_sl1->foot_px.x, p_sl1->foot_px.y);
-                const double dist_sl = std::hypot(xy_sl1.x - cur_xy.x, xy_sl1.y - cur_xy.y);
-                const double v_sl_meas = dist_sl / std::max(0.30, el_sl);
-                if (dist_sl >= 0.25 && v_sl_meas >= 0.25 && v_sl_meas <= v_walk) {
-                    v_slow = v_sl_meas;
+        if (tr.completed) {
+            double el_sl = 0.0;
+            const bool st_sl = walk_leg_guarded_calib(ctx, joy, 1.8, 0.45, false, el_sl);
+            joy.release_all();
+            if (el_sl > 0.05) {
+                origin_valid = false;
+            }
+            if (!st_sl && el_sl >= 0.30 && !ctx.should_stop()) {
+                pred.x = cur_xy.x;
+                pred.y = cur_xy.y;
+                pred.yaw_deg = cur_yaw;
+                if (const auto p_sl1 = probe_calib_pose(ctx, meta, pred, calib, assume_min_zoom, grace_s, pano_bgr); p_sl1.has_value()) {
+                    const Vec2d xy_sl1 = meta.px_to_tile(p_sl1->foot_px.x, p_sl1->foot_px.y);
+                    const double dist_sl = std::hypot(xy_sl1.x - cur_xy.x, xy_sl1.y - cur_xy.y);
+                    const double v_sl_meas = dist_sl / std::max(0.30, el_sl);
+                    if (dist_sl >= 0.25 && v_sl_meas >= 0.25 && v_sl_meas <= v_walk) {
+                        v_slow = v_sl_meas;
+                        slow_measured = true;
+                    }
+                    if (dist_sl >= 0.60) {
+                        last_brg = normalize_angle_deg(std::atan2(xy_sl1.x - cur_xy.x, -(xy_sl1.y - cur_xy.y)) * kRadToDeg);
+                        last_dist = dist_sl;
+                        cur_yaw_known = true;
+                    }
+                    cur_xy = xy_sl1;
+                    cur_yaw = p_sl1->yaw_known ? p_sl1->yaw_deg : last_brg;
+                    if (p_sl1->yaw_known) cur_yaw_known = true;
+                    origin_valid = true;
                 }
-                if (dist_sl >= 0.60) {
-                    last_brg = normalize_angle_deg(std::atan2(xy_sl1.x - cur_xy.x, -(xy_sl1.y - cur_xy.y)) * kRadToDeg);
-                    last_dist = dist_sl;
-                }
-                cur_xy = xy_sl1;
-                cur_yaw = p_sl1->yaw_known ? p_sl1->yaw_deg : last_brg;
             }
         }
     }
@@ -1116,38 +1223,79 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
         constexpr double kTurnDx720 = 140.0;
         SymmetricYawCalibrator yaw_cal;
         double ref_yaw = cur_yaw;
+        bool ref_yaw_known = cur_yaw_known;
         double ref_brg = last_brg;
         double ref_dist = last_dist;
         Vec2d ref_xy = cur_xy;
+        bool ref_origin_valid = origin_valid;
 
         auto run_calib_turn_leg = [&](double turn_dx) -> std::optional<double> {
-            (void)joy.drag_camera(turn_dx, 0.0, 8, 0.020, false);
+            if (!ref_origin_valid) {
+                if (ctx.should_stop()) return std::nullopt;
+                pred.x = ref_xy.x;
+                pred.y = ref_xy.y;
+                pred.yaw_deg = ref_yaw;
+                const auto re = probe_calib_pose(ctx, meta, pred, calib, assume_min_zoom, grace_s, pano_bgr);
+                if (!re.has_value()) return std::nullopt;
+                ref_xy = meta.px_to_tile(re->foot_px.x, re->foot_px.y);
+                if (re->yaw_known) {
+                    ref_yaw = re->yaw_deg;
+                    ref_yaw_known = true;
+                }
+                ref_dist = 0.0;
+                ref_origin_valid = true;
+            }
+            const double pre_turn_yaw = ref_yaw;
+            const bool pre_turn_yaw_known = ref_yaw_known;
+            const double pre_turn_brg = ref_brg;
+            const double pre_turn_dist = ref_dist;
+            if (!joy.drag_camera(turn_dx, 0.0, 8, 0.020, false)) {
+                return std::nullopt;
+            }
+            // 相机已实际旋转：立即作废转镜前参考朝向与位移方位角，防止本腿早退或低位移无朝向时把叠加转角污染下一腿。
+            ref_yaw_known = false;
+            ref_dist = 0.0;
             sleep_interruptible(ctx, 0.12);
             double el_t = 0.0;
             const bool st_t = walk_leg_guarded_calib(ctx, joy, 0.80, 1.0, false, el_t);
             joy.release_all();
+            if (st_t || el_t > 0.05) {
+                ref_origin_valid = false;
+            }
             if (st_t || el_t < 0.20 || ctx.should_stop()) {
+                ref_origin_valid = false;
                 return std::nullopt;
             }
             pred.x = ref_xy.x;
             pred.y = ref_xy.y;
+            pred.yaw_deg = normalize_angle_deg(pre_turn_yaw + turn_dx * dpp_est);
             const auto p_t1 = probe_calib_pose(ctx, meta, pred, calib, assume_min_zoom, grace_s, pano_bgr);
             if (!p_t1.has_value()) {
+                ref_origin_valid = false;
                 return std::nullopt;
             }
             const Vec2d xy_t1 = meta.px_to_tile(p_t1->foot_px.x, p_t1->foot_px.y);
             const double dist_t = std::hypot(xy_t1.x - ref_xy.x, xy_t1.y - ref_xy.y);
             const double brg_t = normalize_angle_deg(std::atan2(xy_t1.x - ref_xy.x, -(xy_t1.y - ref_xy.y)) * kRadToDeg);
-            const double signed_dyaw =
-                (ref_dist >= 0.60 && dist_t >= 0.60)
-                    ? angle_diff_deg(brg_t, ref_brg)
-                    : (p_t1->yaw_known ? angle_diff_deg(p_t1->yaw_deg, ref_yaw) : 0.0);
+            std::optional<double> signed_dyaw;
+            if (pre_turn_dist >= 0.60 && dist_t >= 0.60) {
+                signed_dyaw = angle_diff_deg(brg_t, pre_turn_brg);
+            } else if (p_t1->yaw_known && pre_turn_yaw_known) {
+                signed_dyaw = angle_diff_deg(p_t1->yaw_deg, pre_turn_yaw);
+            }
             ref_xy = xy_t1;
+            ref_origin_valid = true;
             if (dist_t >= 0.60) {
                 ref_brg = brg_t;
                 ref_dist = dist_t;
             }
-            ref_yaw = p_t1->yaw_known ? p_t1->yaw_deg : brg_t;
+            if (p_t1->yaw_known) {
+                ref_yaw = p_t1->yaw_deg;
+                ref_yaw_known = true;
+            } else if (dist_t >= 0.60) {
+                ref_yaw = brg_t;
+                ref_yaw_known = true;
+            }
             return signed_dyaw;
         };
 
@@ -1172,19 +1320,22 @@ void run_multi_speed_flat_calibration(TaskContext& ctx,
     }
 
     calib.v_walk = v_walk;
-    calib.v_sprint = v_sprint;
-    calib.v_slow_walk = v_slow;
+    calib.v_sprint = sprint_measured ? v_sprint : std::clamp(v_walk * 1.45, v_walk, 12.0);
+    calib.v_slow_walk = slow_measured ? v_slow : std::clamp(v_walk * 0.55, 0.25, v_walk);
     calib.deg_per_camera_px = dpp_est;
-    calib.speed_calibrated = true;
+    // 仅当步行/冲刺/慢走三段均取得真实有效实测且未中途停止时才置 speed_calibrated=true，绝不把合成倍率标成已标定。
+    calib.speed_calibrated = (!ctx.should_stop() && walk_measured && sprint_measured && slow_measured);
     sanitize_calibration(calib);
     if (calib.yaw_calibrated) {
         ::petit::set_global_calibrated_deg_per_camera_px720(calib.deg_per_camera_px);
     }
     {
-        char buf[180];
+        char buf[200];
         std::snprintf(buf, sizeof(buf),
-                      "平地多速度标定完成：v_walk=%.2f v_sprint=%.2f v_slow=%.2f deg_per_px=%.3f (yaw_cal=%s)",
+                      "平地多速度标定完成：v_walk=%.2f v_sprint=%.2f v_slow=%.2f deg_per_px=%.3f "
+                      "(speed_cal=%s yaw_cal=%s)",
                       calib.v_walk, calib.v_sprint, calib.v_slow_walk, calib.deg_per_camera_px,
+                      calib.speed_calibrated ? "true" : "false",
                       calib.yaw_calibrated ? "true" : "false");
         petit::detail::emit_ok(ctx, buf);
     }

@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <limits>
 #include <mutex>
+#include <set>
 #include <system_error>
 
 #ifdef PETIT_HAS_ZLIB
@@ -35,6 +37,7 @@ namespace fs = std::filesystem;
 
 constexpr std::uint8_t kPngSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
 constexpr std::uint8_t kGridMagic[4] = {'P', 'M', 'G', 'D'};
+constexpr std::uint8_t kElevMagic[4] = {'P', 'M', 'E', 'L'};
 constexpr std::size_t kGridHeaderBytes = 24;
 constexpr std::uint32_t kMaxGridDim = 8192;
 constexpr std::size_t kMaxGridCells = 16u * 1024u * 1024u;
@@ -642,7 +645,104 @@ Result<GridData> load_grid_bin(const fs::path& path) {
     return decode_grid_bin(raw.value.data(), raw.value.size());
 }
 
-Result<bool> save_island_meta(const fs::path& path, const IslandMeta& meta) {
+Result<std::vector<std::uint8_t>> encode_grid_elevation_bin(const GridData& grid, bool compress) {
+    if (!grid.has_elevation()) {
+        return Result<std::vector<std::uint8_t>>::failure("encode_grid_elevation_bin: 栅格缺少高程数据");
+    }
+    if (static_cast<std::uint32_t>(grid.width) > kMaxGridDim ||
+        static_cast<std::uint32_t>(grid.height) > kMaxGridDim ||
+        grid.elevation.size() > kMaxGridCells) {
+        return Result<std::vector<std::uint8_t>>::failure("encode_grid_elevation_bin: 高程尺寸超出安全上限");
+    }
+
+    std::uint16_t flags = 0;
+    std::vector<std::uint8_t> payload;
+    if (compress) {
+        auto zres = zlib_compress_buf(grid.elevation.data(), grid.elevation.size());
+        if (!zres.ok()) {
+            return Result<std::vector<std::uint8_t>>::failure(zres.error);
+        }
+        flags |= kGridBinFlagZlib;
+        payload = std::move(zres.value);
+    } else {
+        payload = grid.elevation;
+    }
+
+    std::vector<std::uint8_t> out;
+    out.reserve(kGridHeaderBytes + payload.size());
+    out.insert(out.end(), kElevMagic, kElevMagic + 4);
+    append_le16(out, kGridBinVersion);
+    append_le16(out, flags);
+    append_le32(out, static_cast<std::uint32_t>(grid.width));
+    append_le32(out, static_cast<std::uint32_t>(grid.height));
+    append_le32(out, 0u);
+    append_le32(out, static_cast<std::uint32_t>(payload.size()));
+    out.insert(out.end(), payload.begin(), payload.end());
+    return Result<std::vector<std::uint8_t>>::success(std::move(out));
+}
+
+Result<std::vector<std::uint8_t>> decode_grid_elevation_bin(const std::uint8_t* data,
+                                                            std::size_t size,
+                                                            int expected_width,
+                                                            int expected_height) {
+    if (data == nullptr || size < kGridHeaderBytes) {
+        return Result<std::vector<std::uint8_t>>::failure("decode_grid_elevation_bin: 文件头不足 24 字节");
+    }
+    if (std::memcmp(data, kElevMagic, 4) != 0) {
+        return Result<std::vector<std::uint8_t>>::failure("decode_grid_elevation_bin: magic 不是 PMEL");
+    }
+    const std::uint16_t ver = read_le16(data + 4);
+    if (ver != kGridBinVersion) {
+        return Result<std::vector<std::uint8_t>>::failure(
+            "decode_grid_elevation_bin: 不支持的版本 " + std::to_string(ver));
+    }
+    const std::uint16_t flags = read_le16(data + 6);
+    const std::uint32_t w = read_le32(data + 8);
+    const std::uint32_t h = read_le32(data + 12);
+    const std::uint32_t payload_sz = read_le32(data + 20);
+    if (w == 0 || h == 0 || w > kMaxGridDim || h > kMaxGridDim) {
+        return Result<std::vector<std::uint8_t>>::failure("decode_grid_elevation_bin: 高程宽高非法");
+    }
+    if ((expected_width > 0 && static_cast<int>(w) != expected_width) ||
+        (expected_height > 0 && static_cast<int>(h) != expected_height)) {
+        return Result<std::vector<std::uint8_t>>::failure("decode_grid_elevation_bin: 高程尺寸与栅格不匹配");
+    }
+    const std::size_t expected = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    if (expected > kMaxGridCells) {
+        return Result<std::vector<std::uint8_t>>::failure("decode_grid_elevation_bin: 高程总单元数超限");
+    }
+    if (kGridHeaderBytes + static_cast<std::size_t>(payload_sz) != size) {
+        return Result<std::vector<std::uint8_t>>::failure("decode_grid_elevation_bin: payload 长度与文件大小不符");
+    }
+    if ((flags & kGridBinFlagZlib) != 0u) {
+        return zlib_decompress_buf(data + kGridHeaderBytes, payload_sz, expected);
+    }
+    if (payload_sz != expected) {
+        return Result<std::vector<std::uint8_t>>::failure("decode_grid_elevation_bin: 未压缩 payload 长度不匹配");
+    }
+    return Result<std::vector<std::uint8_t>>::success(
+        std::vector<std::uint8_t>(data + kGridHeaderBytes, data + kGridHeaderBytes + payload_sz));
+}
+
+Result<bool> save_grid_elevation_bin(const fs::path& path, const GridData& grid, bool compress) {
+    auto encoded = encode_grid_elevation_bin(grid, compress);
+    if (!encoded.ok()) {
+        return Result<bool>::failure(encoded.error);
+    }
+    return atomic_write_bytes(path, encoded.value.data(), encoded.value.size());
+}
+
+Result<std::vector<std::uint8_t>> load_grid_elevation_bin(const fs::path& path,
+                                                          int expected_width,
+                                                          int expected_height) {
+    auto raw = read_binary_file(path);
+    if (!raw.ok()) {
+        return Result<std::vector<std::uint8_t>>::failure(raw.error);
+    }
+    return decode_grid_elevation_bin(raw.value.data(), raw.value.size(), expected_width, expected_height);
+}
+
+std::string encode_island_meta_json(const IslandMeta& meta) {
     JsonValue obj = JsonValue::object();
     obj.set("island_id", meta.island_id);
     obj.set("display_name", meta.display_name);
@@ -711,7 +811,11 @@ Result<bool> save_island_meta(const fs::path& path, const IslandMeta& meta) {
     } else {
         obj.set("updated_at", std::string());
     }
-    return atomic_write_text(path, obj.dump());
+    return obj.dump();
+}
+
+Result<bool> save_island_meta(const fs::path& path, const IslandMeta& meta) {
+    return atomic_write_text(path, encode_island_meta_json(meta));
 }
 
 Result<IslandMeta> load_island_meta(const fs::path& path) {
@@ -798,7 +902,7 @@ Result<IslandMeta> load_island_meta(const fs::path& path) {
     return Result<IslandMeta>::success(std::move(m));
 }
 
-Result<bool> save_map_objects(const fs::path& path, const std::vector<MapObject>& objects) {
+std::string encode_map_objects_json(const std::vector<MapObject>& objects) {
     JsonValue arr = JsonValue::array();
     for (const auto& obj : objects) {
         JsonValue item = JsonValue::object();
@@ -818,7 +922,11 @@ Result<bool> save_map_objects(const fs::path& path, const std::vector<MapObject>
         item.set("removed", obj.removed);
         arr.push_back(std::move(item));
     }
-    return atomic_write_text(path, arr.dump());
+    return arr.dump();
+}
+
+Result<bool> save_map_objects(const fs::path& path, const std::vector<MapObject>& objects) {
+    return atomic_write_text(path, encode_map_objects_json(objects));
 }
 
 Result<std::vector<MapObject>> load_map_objects(const fs::path& path) {
@@ -1282,6 +1390,439 @@ Result<bool> MinimapStateWriter::publish(const MinimapStateSnapshot& snap,
         *out_written = false;
     }
     return res;
+}
+
+Result<bool> atomic_replace_file(const fs::path& src, const fs::path& dst) {
+    std::error_code ec;
+    if (dst.has_parent_path()) {
+        fs::create_directories(dst.parent_path(), ec);
+    }
+#ifdef _WIN32
+    const std::wstring wsrc = src.wstring();
+    const std::wstring wdst = dst.wstring();
+    if (!MoveFileExW(wsrc.c_str(), wdst.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        const DWORD err = GetLastError();
+        return Result<bool>::failure("MoveFileExW 替换失败 (err=" + std::to_string(err) +
+                                     "): " + dst.string());
+    }
+#else
+    fs::rename(src, dst, ec);
+    if (ec) {
+        return Result<bool>::failure("rename 替换失败: " + dst.string() + " (" + ec.message() + ")");
+    }
+#endif
+    return Result<bool>::success(true);
+}
+
+namespace {
+
+std::atomic<std::uint64_t> g_gen_counter{1};
+
+bool is_safe_generation_filename(std::string_view name) {
+    if (name.empty() || name.size() > 128u || name == "." || name == ".." ||
+        name == "generation.json") {
+        return false;
+    }
+    if (name.find("..") != std::string_view::npos) {
+        return false;
+    }
+    for (char ch : name) {
+        const auto uc = static_cast<unsigned char>(ch);
+        if (ch == '/' || ch == '\\' || ch == ':' || ch == '\0' || uc < 0x20u || uc == 0x7Fu) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::int64_t now_epoch_ms_gen() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+} // namespace
+
+std::string compute_fnv1a64_hex(const std::uint8_t* data, std::size_t size) {
+    std::uint64_t h = 14695981039346656037ull;
+    if (data != nullptr) {
+        for (std::size_t i = 0; i < size; ++i) {
+            h ^= static_cast<std::uint64_t>(data[i]);
+            h *= 1099511628211ull;
+        }
+    }
+    char buf[17];
+    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
+    return std::string(buf, 16);
+}
+
+Result<std::string> compute_file_fnv1a64_hex(const fs::path& path, std::uint64_t* out_size) {
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs.is_open()) {
+        return Result<std::string>::failure("无法打开待校验文件: " + path.string());
+    }
+    std::uint64_t h = 14695981039346656037ull;
+    std::uint64_t total = 0;
+    std::array<std::uint8_t, 32 * 1024> buf{};
+    while (ifs.good()) {
+        ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+        const auto got = ifs.gcount();
+        if (got > 0) {
+            total += static_cast<std::uint64_t>(got);
+            for (std::streamsize i = 0; i < got; ++i) {
+                h ^= static_cast<std::uint64_t>(buf[static_cast<std::size_t>(i)]);
+                h *= 1099511628211ull;
+            }
+        }
+    }
+    if (!ifs.eof()) {
+        return Result<std::string>::failure("读取待校验文件失败: " + path.string());
+    }
+    if (out_size != nullptr) {
+        *out_size = total;
+    }
+    char hex[17];
+    std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(h));
+    return Result<std::string>::success(std::string(hex, 16));
+}
+
+Result<IslandGenerationManifest> load_island_generation(const fs::path& island_dir) {
+    if (island_dir.empty()) {
+        return Result<IslandGenerationManifest>::failure("岛屿目录为空");
+    }
+    auto txt = read_text_file(island_dir / "generation.json");
+    if (!txt.ok()) {
+        return Result<IslandGenerationManifest>::failure(txt.error);
+    }
+    auto parsed = parse_json(txt.value);
+    if (!parsed.ok() || !parsed.value.is_object()) {
+        return Result<IslandGenerationManifest>::failure("generation.json 解析失败: " + parsed.error);
+    }
+    const auto& o = parsed.value;
+    IslandGenerationManifest m{};
+    if (const auto* f = o.find("schema_version")) m.schema_version = f->as_int(0);
+    if (const auto* f = o.find("island_id")) m.island_id = f->as_string_or("");
+    if (const auto* f = o.find("generation_id")) m.generation_id = f->as_string_or("");
+    if (const auto* f = o.find("rebuild_tier")) m.rebuild_tier = f->as_string_or("");
+    if (const auto* f = o.find("terrain_only"); f != nullptr && f->is_bool()) {
+        m.terrain_only = f->as_bool(false);
+    }
+    if (const auto* f = o.find("committed_at_ms")) m.committed_at_ms = f->as_int64(0);
+    if (m.schema_version != 1 || m.generation_id.empty()) {
+        return Result<IslandGenerationManifest>::failure("generation.json 缺少合法 schema_version 或 generation_id");
+    }
+    const auto* files_node = o.find("files");
+    if (files_node == nullptr || !files_node->is_array() || files_node->as_array().empty()) {
+        return Result<IslandGenerationManifest>::failure("generation.json 缺少非空 files 列表");
+    }
+    for (const auto& item : files_node->as_array()) {
+        if (!item.is_object()) {
+            return Result<IslandGenerationManifest>::failure("generation.json files 条目格式非法");
+        }
+        IslandGenerationFile entry{};
+        if (const auto* f = item.find("name")) entry.name = f->as_string_or("");
+        if (const auto* f = item.find("size")) {
+            const std::int64_t sz = f->as_int64(-1);
+            if (sz < 0) {
+                return Result<IslandGenerationManifest>::failure("generation.json 文件长度非法");
+            }
+            entry.size = static_cast<std::uint64_t>(sz);
+        }
+        if (const auto* f = item.find("fnv1a64")) entry.fnv1a64 = f->as_string_or("");
+        if (const auto* f = item.find("required"); f != nullptr && f->is_bool()) {
+            entry.required = f->as_bool(true);
+        }
+        if (!is_safe_generation_filename(entry.name) || entry.fnv1a64.size() != 16u) {
+            return Result<IslandGenerationManifest>::failure(
+                "generation.json 文件名或摘要格式非法: " + entry.name);
+        }
+        m.files.push_back(std::move(entry));
+    }
+    return Result<IslandGenerationManifest>::success(std::move(m));
+}
+
+Result<bool> verify_island_generation(const fs::path& island_dir,
+                                      IslandGenerationManifest* out_manifest) {
+    if (island_dir.empty()) {
+        return Result<bool>::failure("岛屿目录为空");
+    }
+    const fs::path gen_path = island_dir / "generation.json";
+    std::error_code ec;
+    const bool exists = fs::exists(gen_path, ec);
+    if (ec) {
+        return Result<bool>::failure("无法核验 generation.json 状态: " + gen_path.string());
+    }
+    // 无代次清单的历史旧缓存目录向后兼容自动放行。
+    if (!exists) {
+        return Result<bool>::success(true);
+    }
+    auto loaded = load_island_generation(island_dir);
+    if (!loaded.ok()) {
+        return Result<bool>::failure(loaded.error);
+    }
+    const auto& manifest = loaded.value;
+    bool has_meta = false;
+    bool has_grid = false;
+    bool has_pano = false;
+    bool has_objects = false;
+    for (const auto& entry : manifest.files) {
+        if (entry.name == "pano_meta.json") has_meta = true;
+        if (entry.name == "grid.bin") has_grid = true;
+        if (entry.name == "pano_rect.png") has_pano = true;
+        if (entry.name == "objects.json") has_objects = true;
+
+        const fs::path fpath = island_dir / entry.name;
+        const bool file_ok = fs::is_regular_file(fpath, ec);
+        if (ec || !file_ok) {
+            if (!entry.required) {
+                continue;
+            }
+            return Result<bool>::failure("整代缓存缺少必需文件: " + entry.name);
+        }
+        std::uint64_t actual_size = 0;
+        auto digest = compute_file_fnv1a64_hex(fpath, &actual_size);
+        if (!digest.ok()) {
+            return Result<bool>::failure("整代缓存读取校验失败(" + entry.name + "): " + digest.error);
+        }
+        if (actual_size != entry.size || digest.value != entry.fnv1a64) {
+            return Result<bool>::failure("整代缓存文件与代次清单不一致(疑似跨代混读或半写入): " +
+                                         entry.name);
+        }
+    }
+    if (!has_meta || !has_grid) {
+        return Result<bool>::failure("generation.json 缺少核心产物声明(pano_meta.json/grid.bin)");
+    }
+    if (!manifest.terrain_only && (!has_pano || !has_objects)) {
+        return Result<bool>::failure("视觉代次 generation.json 缺少 pano_rect.png 或 objects.json 声明");
+    }
+    if (out_manifest != nullptr) {
+        *out_manifest = loaded.value;
+    }
+    return Result<bool>::success(true);
+}
+
+Result<IslandGenerationManifest> commit_island_generation(
+    const fs::path& island_dir,
+    std::string_view island_id,
+    std::string_view rebuild_tier,
+    bool terrain_only,
+    const std::vector<StagedIslandFile>& staged_files,
+    const std::vector<std::string>& remove_stale_files) {
+    if (island_dir.empty() || staged_files.empty()) {
+        return Result<IslandGenerationManifest>::failure("commit_island_generation: 目录或暂存文件集为空");
+    }
+    std::set<std::string> seen_names;
+    for (const auto& f : staged_files) {
+        if (!is_safe_generation_filename(f.name)) {
+            return Result<IslandGenerationManifest>::failure(
+                "commit_island_generation: 非法暂存文件名: " + f.name);
+        }
+        if (!seen_names.insert(f.name).second) {
+            return Result<IslandGenerationManifest>::failure(
+                "commit_island_generation: 重复暂存文件名: " + f.name);
+        }
+    }
+    std::vector<std::string> stale_clean;
+    stale_clean.reserve(remove_stale_files.size());
+    for (const auto& name : remove_stale_files) {
+        if (!is_safe_generation_filename(name)) {
+            return Result<IslandGenerationManifest>::failure(
+                "commit_island_generation: 非法待清理文件名: " + name);
+        }
+        if (seen_names.count(name) == 0u) {
+            stale_clean.push_back(name);
+        }
+    }
+
+    std::error_code ec;
+    fs::create_directories(island_dir, ec);
+    if (ec) {
+        return Result<IslandGenerationManifest>::failure("创建岛屿目录失败: " + island_dir.string());
+    }
+
+    const std::uint64_t seq = g_gen_counter.fetch_add(1, std::memory_order_relaxed);
+    const std::int64_t now_ms = now_epoch_ms_gen();
+    const std::string tag = ".gen." + std::to_string(seq);
+
+    IslandGenerationManifest manifest{};
+    manifest.schema_version = 1;
+    manifest.island_id = std::string(island_id);
+    manifest.generation_id = "gen_" + std::to_string(now_ms) + "_" + std::to_string(seq);
+    manifest.rebuild_tier = std::string(rebuild_tier);
+    manifest.terrain_only = terrain_only;
+    manifest.committed_at_ms = now_ms;
+    manifest.files.reserve(staged_files.size());
+
+    struct StagedEntry {
+        fs::path tmp_path;
+        fs::path dst_path;
+        fs::path bak_path;
+        bool had_backup = false;
+        bool committed = false;
+    };
+    std::vector<StagedEntry> staged;
+    staged.reserve(staged_files.size());
+
+    auto cleanup_tmps = [&]() {
+        std::error_code rm_ec;
+        for (const auto& s : staged) {
+            if (!s.committed) {
+                fs::remove(s.tmp_path, rm_ec);
+            }
+        }
+    };
+
+    // 阶段 1：全部文件先写同目录 .tmp 暂存落盘并计算摘要，任一失败立即中止且零污染现用目录。
+    for (const auto& f : staged_files) {
+        StagedEntry entry{};
+        entry.dst_path = island_dir / f.name;
+        entry.tmp_path = island_dir / (f.name + ".tmp" + tag);
+        entry.bak_path = island_dir / (f.name + ".bak" + tag);
+        {
+            std::ofstream ofs(entry.tmp_path, std::ios::binary | std::ios::trunc);
+            if (!ofs.is_open()) {
+                cleanup_tmps();
+                return Result<IslandGenerationManifest>::failure(
+                    "无法创建代次暂存文件: " + entry.tmp_path.string());
+            }
+            if (!f.bytes.empty()) {
+                ofs.write(reinterpret_cast<const char*>(f.bytes.data()),
+                          static_cast<std::streamsize>(f.bytes.size()));
+            }
+            ofs.flush();
+            if (!ofs.good()) {
+                ofs.close();
+                fs::remove(entry.tmp_path, ec);
+                cleanup_tmps();
+                return Result<IslandGenerationManifest>::failure(
+                    "写入代次暂存文件失败: " + entry.tmp_path.string());
+            }
+        }
+        IslandGenerationFile meta_f{};
+        meta_f.name = f.name;
+        meta_f.size = static_cast<std::uint64_t>(f.bytes.size());
+        meta_f.fnv1a64 = compute_fnv1a64_hex(f.bytes.data(), f.bytes.size());
+        meta_f.required = f.required;
+        manifest.files.push_back(std::move(meta_f));
+        staged.push_back(std::move(entry));
+    }
+
+    struct StaleEntry {
+        fs::path dst_path;
+        fs::path bak_path;
+        bool had_backup = false;
+        bool removed = false;
+    };
+    std::vector<StaleEntry> stale_entries;
+    stale_entries.reserve(stale_clean.size());
+    for (const auto& name : stale_clean) {
+        StaleEntry se{};
+        se.dst_path = island_dir / name;
+        se.bak_path = island_dir / (name + ".bak" + tag);
+        stale_entries.push_back(std::move(se));
+    }
+
+    auto rollback_all = [&]() {
+        std::error_code rb_ec;
+        for (const auto& s : staged) {
+            if (s.committed) {
+                if (s.had_backup) {
+                    (void)atomic_replace_file(s.bak_path, s.dst_path);
+                } else {
+                    fs::remove(s.dst_path, rb_ec);
+                }
+            }
+            fs::remove(s.tmp_path, rb_ec);
+            fs::remove(s.bak_path, rb_ec);
+        }
+        for (const auto& se : stale_entries) {
+            if (se.removed && se.had_backup) {
+                (void)atomic_replace_file(se.bak_path, se.dst_path);
+            }
+            fs::remove(se.bak_path, rb_ec);
+        }
+    };
+
+    // 阶段 2：备份将被替换/清理的旧文件副本，保证中途替换失败可完整回滚至上一代。
+    for (auto& s : staged) {
+        if (fs::is_regular_file(s.dst_path, ec) && !ec) {
+            fs::copy_file(s.dst_path, s.bak_path, fs::copy_options::overwrite_existing, ec);
+            if (ec) {
+                rollback_all();
+                return Result<IslandGenerationManifest>::failure(
+                    "备份上一代缓存文件失败: " + s.dst_path.string());
+            }
+            s.had_backup = true;
+        }
+    }
+    for (auto& se : stale_entries) {
+        if (fs::is_regular_file(se.dst_path, ec) && !ec) {
+            fs::copy_file(se.dst_path, se.bak_path, fs::copy_options::overwrite_existing, ec);
+            if (ec) {
+                rollback_all();
+                return Result<IslandGenerationManifest>::failure(
+                    "备份待清理旧文件失败: " + se.dst_path.string());
+            }
+            se.had_backup = true;
+        }
+    }
+
+    // 阶段 3：逐一原子替换目标产物并移除过时附属文件。
+    for (auto& s : staged) {
+        auto rep = atomic_replace_file(s.tmp_path, s.dst_path);
+        if (!rep.ok()) {
+            rollback_all();
+            return Result<IslandGenerationManifest>::failure(rep.error);
+        }
+        s.committed = true;
+    }
+    for (auto& se : stale_entries) {
+        if (se.had_backup) {
+            fs::remove(se.dst_path, ec);
+            if (ec) {
+                rollback_all();
+                return Result<IslandGenerationManifest>::failure(
+                    "清理过时附属文件失败: " + se.dst_path.string());
+            }
+            se.removed = true;
+        }
+    }
+
+    // 阶段 4：最后原子替换 generation.json，正式对外生效整代缓存。
+    JsonValue root = JsonValue::object();
+    root.set("schema_version", manifest.schema_version);
+    root.set("island_id", manifest.island_id);
+    root.set("generation_id", manifest.generation_id);
+    root.set("rebuild_tier", manifest.rebuild_tier);
+    root.set("terrain_only", manifest.terrain_only);
+    root.set("committed_at_ms", manifest.committed_at_ms);
+    JsonValue farr = JsonValue::array();
+    for (const auto& mf : manifest.files) {
+        JsonValue item = JsonValue::object();
+        item.set("name", mf.name);
+        item.set("size", static_cast<std::int64_t>(mf.size));
+        item.set("fnv1a64", mf.fnv1a64);
+        item.set("required", mf.required);
+        farr.push_back(std::move(item));
+    }
+    root.set("files", std::move(farr));
+
+    auto gen_saved = atomic_write_text(island_dir / "generation.json", root.dump());
+    if (!gen_saved.ok()) {
+        rollback_all();
+        return Result<IslandGenerationManifest>::failure(
+            "提交 generation.json 失败（已回滚上一代缓存）: " + gen_saved.error);
+    }
+
+    // 清理临时备份文件。
+    std::error_code clean_ec;
+    for (const auto& s : staged) {
+        if (s.had_backup) fs::remove(s.bak_path, clean_ec);
+    }
+    for (const auto& se : stale_entries) {
+        if (se.had_backup) fs::remove(se.bak_path, clean_ec);
+    }
+    return Result<IslandGenerationManifest>::success(std::move(manifest));
 }
 
 } // namespace petit::nav

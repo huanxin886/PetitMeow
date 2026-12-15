@@ -1276,9 +1276,12 @@ std::uint64_t file_size_u64(const fs::path& path) {
 struct ManifestEntry {
     std::uint64_t size = 0;
     std::uint64_t ticks = 0;
+    std::string fnv1a64;
 };
 
 using ManifestMap = std::map<std::string, ManifestEntry, std::less<>>;
+
+std::atomic<std::uint64_t> g_snap_sync_seq{1};
 
 fs::path manifest_path_for(const fs::path& dest_root,
                            const MapKey& key,
@@ -1296,6 +1299,7 @@ bool read_manifest(const fs::path& path,
     std::string line;
     bool first = true;
     while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         if (first) {
             first = false;
             if (line.rfind("PETIT_BPP_SNAPSHOT_V1", 0) != 0) return false;
@@ -1305,6 +1309,8 @@ bool read_manifest(const fs::path& path,
             uid = line.substr(4);
         } else if (line.rfind("source\t", 0) == 0) {
             source_root = line.substr(7);
+        } else if (line.rfind("generation\t", 0) == 0) {
+            continue;
         } else if (line.rfind("missing\t", 0) == 0) {
             missing_layers.clear();
             std::string rest = line.substr(8);
@@ -1321,10 +1327,17 @@ bool read_manifest(const fs::path& path,
             if (t1 == std::string::npos) continue;
             const std::size_t t2 = line.find('\t', t1 + 1);
             if (t2 == std::string::npos) continue;
+            const std::size_t t3 = line.find('\t', t2 + 1);
             ManifestEntry e{};
             e.size = static_cast<std::uint64_t>(std::strtoull(line.substr(0, t1).c_str(), nullptr, 10));
             e.ticks = static_cast<std::uint64_t>(std::strtoull(line.substr(t1 + 1, t2 - t1 - 1).c_str(), nullptr, 10));
-            entries[line.substr(t2 + 1)] = e;
+            const std::string rel = (t3 == std::string::npos)
+                                        ? line.substr(t2 + 1)
+                                        : line.substr(t2 + 1, t3 - t2 - 1);
+            if (t3 != std::string::npos) {
+                e.fnv1a64 = line.substr(t3 + 1);
+            }
+            entries[rel] = std::move(e);
         }
     }
     return !uid.empty();
@@ -1335,10 +1348,12 @@ Result<bool> write_manifest(const fs::path& path,
                             const fs::path& source_root,
                             const std::vector<std::string>& missing_layers,
                             const ManifestMap& entries) {
+    const std::uint64_t gen_seq = g_snap_sync_seq.fetch_add(1, std::memory_order_relaxed);
     std::ostringstream out;
     out << "PETIT_BPP_SNAPSHOT_V1\n";
     out << "uid\t" << uid << "\n";
     out << "source\t" << source_root.generic_string() << "\n";
+    out << "generation\tsnap_" << static_cast<long long>(std::time(nullptr)) << "_" << gen_seq << "\n";
     out << "missing\t";
     for (std::size_t i = 0; i < missing_layers.size(); ++i) {
         if (i != 0) out << ',';
@@ -1346,7 +1361,11 @@ Result<bool> write_manifest(const fs::path& path,
     }
     out << "\n";
     for (const auto& [rel, e] : entries) {
-        out << e.size << '\t' << e.ticks << '\t' << rel << "\n";
+        out << e.size << '\t' << e.ticks << '\t' << rel;
+        if (!e.fnv1a64.empty()) {
+            out << '\t' << e.fnv1a64;
+        }
+        out << "\n";
     }
     return atomic_write_text(path, out.str());
 }
@@ -1480,10 +1499,10 @@ bool write_snapshot_manifests_for_sets(const fs::path& destination_root,
         if (!seen_uids.insert(snap.uid).second) continue;
         ManifestMap entries;
         auto add_entry = [&](const fs::path& p, const std::string& rel) {
-            std::error_code size_ec;
-            const auto sz = fs::file_size(p, size_ec);
-            if (size_ec) return false;
-            entries[rel] = ManifestEntry{static_cast<std::uint64_t>(sz), file_mtime_ticks(p)};
+            std::uint64_t sz = 0;
+            auto dig = compute_file_fnv1a64_hex(p, &sz);
+            if (!dig.ok()) return false;
+            entries[rel] = ManifestEntry{sz, file_mtime_ticks(p), std::move(dig.value)};
             return true;
         };
         if (!add_entry(snap.navmesh_path,
@@ -1652,6 +1671,16 @@ Result<CacheSnapshot> try_load_manifest_file(const fs::path& destination_root,
     if (!read_manifest(manifest_path, uid, source_root, missing_layers, entries)) {
         return Result<CacheSnapshot>::failure("读取快照 manifest 失败");
     }
+    // 核验 manifest 文件名中的 UID 与正文 uid 字段一致，防止跨账号错绑。
+    const std::string mf_name = manifest_path.filename().string();
+    const std::string mf_prefix = "manifest_" + key.prefix() + "_Uid_";
+    if (mf_name.rfind(mf_prefix, 0) == 0 && mf_name.size() > mf_prefix.size() + 4u &&
+        mf_name.substr(mf_name.size() - 4u) == ".txt") {
+        const std::string file_uid = mf_name.substr(mf_prefix.size(), mf_name.size() - mf_prefix.size() - 4u);
+        if (!file_uid.empty() && file_uid != uid) {
+            return Result<CacheSnapshot>::failure("快照 manifest 文件名 UID 与正文不一致");
+        }
+    }
     CacheSnapshot snap{};
     snap.root = destination_root;
     snap.uid = uid;
@@ -1660,11 +1689,23 @@ Result<CacheSnapshot> try_load_manifest_file(const fs::path& destination_root,
     std::error_code ec;
     bool files_ok = true;
     for (const auto& [rel, meta] : entries) {
-        (void)meta;
         const fs::path p = destination_root / rel;
-        if (!fs::is_regular_file(p, ec)) {
+        if (!fs::is_regular_file(p, ec) || ec) {
             files_ok = false;
             break;
+        }
+        if (meta.size > 0 && file_size_u64(p) != meta.size) {
+            files_ok = false;
+            break;
+        }
+        if (!meta.fnv1a64.empty()) {
+            std::uint64_t actual_sz = 0;
+            auto dig = compute_file_fnv1a64_hex(p, &actual_sz);
+            if (!dig.ok() || dig.value != meta.fnv1a64 ||
+                (meta.size > 0 && actual_sz != meta.size)) {
+                files_ok = false;
+                break;
+            }
         }
         if (rel.find("/Navmesh/") != std::string::npos || rel.rfind("Navmesh/", 0) == 0) {
             if (navmesh_name_matches(p.filename().string(), key.prefix())) {
@@ -1750,13 +1791,20 @@ Result<CacheSnapshot> load_synced_snapshot_impl(const fs::path& destination_root
                      });
 
     // 1. 优先校验活跃 UID 对应的 manifest（未指定 UID 时仅在有效来源唯一时返回，拒绝多账号盲选）。
+    //    若目标 UID 已存在 manifest 但校验失败（摘要/长度/文件缺失），绝不退回裸目录枚举加载半写入副本！
+    bool saw_matching_uid_manifest = false;
     if (!eff_uid.empty()) {
         for (const auto& cand : manifests) {
             if (!cand.uid_match) continue;
+            saw_matching_uid_manifest = true;
             auto loaded = try_load_manifest_file(destination_root, key, cand.path);
             if (loaded.ok()) return loaded;
         }
-    } else {
+        if (saw_matching_uid_manifest) {
+            return Result<CacheSnapshot>::failure(
+                "已同步快照 manifest 校验失败（文件缺失或内容摘要不一致），拒绝降级读取未校验副本");
+        }
+    } else if (!manifests.empty()) {
         std::vector<CacheSnapshot> valid_loaded;
         for (const auto& cand : manifests) {
             auto loaded = try_load_manifest_file(destination_root, key, cand.path);
@@ -1768,6 +1816,8 @@ Result<CacheSnapshot> load_synced_snapshot_impl(const fs::path& destination_root
             }
             return Result<CacheSnapshot>::success(std::move(valid_loaded.front()));
         }
+        return Result<CacheSnapshot>::failure(
+            "已同步快照 manifest 校验失败（文件缺失或内容摘要不一致）");
     }
 
     // 2. 兼容无 manifest 或活跃 UID 尚未写 manifest 的已同步目录
@@ -1887,46 +1937,172 @@ Result<CacheSnapshot> sync_read_only_snapshot_impl(const fs::path& destination_r
     if (ec) {
         return Result<CacheSnapshot>::failure("创建快照根目录失败: " + dest_full.string());
     }
+    struct StagedSyncFile {
+        fs::path tmp;
+        fs::path dst;
+        fs::path bak;
+        bool had_backup = false;
+        bool committed = false;
+    };
+    const std::uint64_t sync_seq = g_snap_sync_seq.fetch_add(1, std::memory_order_relaxed);
+    const std::string sync_tag = ".sync." + std::to_string(sync_seq);
+    std::vector<StagedSyncFile> staged_sync;
+    auto cleanup_sync_tmps = [&]() {
+        std::error_code rm_ec;
+        for (const auto& sf : staged_sync) {
+            if (!sf.committed) fs::remove(sf.tmp, rm_ec);
+        }
+    };
+    auto move_replace_sync = [](const fs::path& src_p, const fs::path& dst_p) -> Result<bool> {
+        return atomic_replace_file(src_p, dst_p);
+    };
+    auto rollback_sync = [&]() {
+        std::error_code rb_ec;
+        for (const auto& sf : staged_sync) {
+            if (sf.committed) {
+                if (sf.had_backup) {
+                    (void)move_replace_sync(sf.bak, sf.dst);
+                } else {
+                    fs::remove(sf.dst, rb_ec);
+                }
+            }
+            fs::remove(sf.tmp, rb_ec);
+            fs::remove(sf.bak, rb_ec);
+        }
+    };
+
+    // 阶段 1：全部变动文件先暂存拷贝并校验源稳定性与摘要，任一失败零污染现用快照。
     ManifestMap current;
     for (std::size_t i = 0; i < input_paths.size(); ++i) {
         const fs::path& src = input_paths[i];
         const fs::path dst = dest_full / input_rels[i];
         const auto sz = fs::file_size(src, ec);
         if (ec) {
-            if (fs::is_regular_file(dst, ec) && previous.find(input_rels[i]) != previous.end()) {
-                current[input_rels[i]] = previous[input_rels[i]];
-                continue;
+            const bool same_source =
+                previous_source.empty() || previous_source == latest.source_root.generic_string();
+            const auto pit = previous.find(input_rels[i]);
+            std::error_code dst_ec;
+            if (same_source && pit != previous.end() && fs::is_regular_file(dst, dst_ec) && !dst_ec) {
+                std::uint64_t dst_sz = 0;
+                auto dst_dig = compute_file_fnv1a64_hex(dst, &dst_sz);
+                const bool size_ok = (pit->second.size > 0 && dst_sz == pit->second.size);
+                const bool digest_ok =
+                    pit->second.fnv1a64.empty() || (dst_dig.ok() && pit->second.fnv1a64 == dst_dig.value);
+                if (dst_dig.ok() && size_ok && digest_ok) {
+                    ManifestEntry reused = pit->second;
+                    if (reused.fnv1a64.empty()) {
+                        reused.fnv1a64 = std::move(dst_dig.value);
+                    }
+                    current[input_rels[i]] = std::move(reused);
+                    continue;
+                }
             }
-            auto copied = privileged_copy_file(src, dst);
-            if (!copied.ok()) return Result<CacheSnapshot>::failure(copied.error);
-            const auto now_sz = file_size_u64(dst);
-            current[input_rels[i]] = ManifestEntry{now_sz, 0};
+            StagedSyncFile sf{};
+            sf.dst = dst;
+            sf.tmp = dst;
+            sf.tmp += ".tmp" + sync_tag;
+            sf.bak = dst;
+            sf.bak += ".bak" + sync_tag;
+            auto copied = privileged_copy_file(src, sf.tmp);
+            if (!copied.ok()) {
+                cleanup_sync_tmps();
+                return Result<CacheSnapshot>::failure(copied.error);
+            }
+            std::uint64_t now_sz = 0;
+            auto dig = compute_file_fnv1a64_hex(sf.tmp, &now_sz);
+            if (!dig.ok()) {
+                fs::remove(sf.tmp, ec);
+                cleanup_sync_tmps();
+                return Result<CacheSnapshot>::failure(dig.error);
+            }
+            current[input_rels[i]] = ManifestEntry{now_sz, 0, std::move(dig.value)};
+            staged_sync.push_back(std::move(sf));
             continue;
         }
         const auto ticks = file_mtime_ticks(src);
-        ManifestEntry entry{static_cast<std::uint64_t>(sz), ticks};
+        ManifestEntry entry{static_cast<std::uint64_t>(sz), ticks, {}};
         const auto pit = previous.find(input_rels[i]);
         const bool same_source = previous_source.empty() || previous_source == latest.source_root.generic_string();
-        const bool unchanged = same_source && pit != previous.end() && pit->second.size == entry.size &&
-                               pit->second.ticks == entry.ticks &&
-                               fs::is_regular_file(dst, ec) &&
-                               file_size_u64(dst) == entry.size;
+        bool unchanged = same_source && pit != previous.end() && pit->second.size == entry.size &&
+                         pit->second.ticks == entry.ticks &&
+                         fs::is_regular_file(dst, ec) &&
+                         file_size_u64(dst) == entry.size;
+        if (unchanged) {
+            std::uint64_t src_sz = 0;
+            std::uint64_t dst_sz = 0;
+            auto src_dig = compute_file_fnv1a64_hex(src, &src_sz);
+            auto dst_dig = compute_file_fnv1a64_hex(dst, &dst_sz);
+            if (src_dig.ok() && dst_dig.ok() && src_sz == entry.size && dst_sz == entry.size &&
+                src_dig.value == dst_dig.value &&
+                (pit->second.fnv1a64.empty() || pit->second.fnv1a64 == dst_dig.value)) {
+                entry.fnv1a64 = std::move(dst_dig.value);
+            } else {
+                unchanged = false;
+            }
+        }
         if (!unchanged) {
-            auto copied = privileged_copy_file(src, dst);
-            if (!copied.ok()) return Result<CacheSnapshot>::failure(copied.error);
+            StagedSyncFile sf{};
+            sf.dst = dst;
+            sf.tmp = dst;
+            sf.tmp += ".tmp" + sync_tag;
+            sf.bak = dst;
+            sf.bak += ".bak" + sync_tag;
+            auto copied = privileged_copy_file(src, sf.tmp);
+            if (!copied.ok()) {
+                fs::remove(sf.tmp, ec);
+                cleanup_sync_tmps();
+                return Result<CacheSnapshot>::failure(copied.error);
+            }
             const auto after_sz = fs::file_size(src, ec);
             const auto after_ticks = file_mtime_ticks(src);
             if (ec || static_cast<std::uint64_t>(after_sz) != entry.size ||
                 after_ticks != entry.ticks) {
+                fs::remove(sf.tmp, ec);
+                cleanup_sync_tmps();
                 return Result<CacheSnapshot>::failure(
                     "拷贝过程中游戏缓存发生更新，请稍后重试");
             }
+            std::uint64_t staged_sz = 0;
+            auto dig = compute_file_fnv1a64_hex(sf.tmp, &staged_sz);
+            if (!dig.ok() || staged_sz != entry.size) {
+                fs::remove(sf.tmp, ec);
+                cleanup_sync_tmps();
+                return Result<CacheSnapshot>::failure("校验暂存快照文件摘要失败");
+            }
+            entry.fnv1a64 = std::move(dig.value);
+            staged_sync.push_back(std::move(sf));
         }
-        current[input_rels[i]] = entry;
+        current[input_rels[i]] = std::move(entry);
+    }
+
+    // 阶段 2：备份将被覆写的旧快照副本，批量原子替换后最后提交 manifest。
+    for (auto& sf : staged_sync) {
+        if (fs::is_regular_file(sf.dst, ec) && !ec) {
+            fs::copy_file(sf.dst, sf.bak, fs::copy_options::overwrite_existing, ec);
+            if (ec) {
+                rollback_sync();
+                return Result<CacheSnapshot>::failure("备份旧快照文件失败: " + sf.dst.string());
+            }
+            sf.had_backup = true;
+        }
+    }
+    for (auto& sf : staged_sync) {
+        auto rep = move_replace_sync(sf.tmp, sf.dst);
+        if (!rep.ok()) {
+            rollback_sync();
+            return Result<CacheSnapshot>::failure(rep.error);
+        }
+        sf.committed = true;
     }
     auto manifest_saved = write_manifest(manifest_path, latest.uid, latest.source_root,
                                          latest.missing_layers, current);
-    if (!manifest_saved.ok()) return Result<CacheSnapshot>::failure(manifest_saved.error);
+    if (!manifest_saved.ok()) {
+        rollback_sync();
+        return Result<CacheSnapshot>::failure(manifest_saved.error);
+    }
+    for (const auto& sf : staged_sync) {
+        if (sf.had_backup) fs::remove(sf.bak, ec);
+    }
 
     CacheSnapshot out{};
     out.root = dest_full;
@@ -2697,17 +2873,30 @@ GridData terrain_model_to_grid_data(const TerrainModel& model) {
     out.width = model.cols;
     out.height = model.rows;
     out.tile_size_px = static_cast<double>(model.cell_px);
-    out.cells.assign(static_cast<std::size_t>(model.cols) * static_cast<std::size_t>(model.rows),
-                     0);
+    const std::size_t total =
+        static_cast<std::size_t>(std::max(0, model.cols)) *
+        static_cast<std::size_t>(std::max(0, model.rows));
+    out.cells.assign(total, 0);
     if (model.empty()) return out;
+    const bool has_model_elev = (model.elevation.size() == total);
+    if (has_model_elev) {
+        out.elevation.assign(total, 0u);
+    }
     for (int r = 0; r < model.rows; ++r) {
         for (int c = 0; c < model.cols; ++c) {
+            const std::size_t idx = static_cast<std::size_t>(r) * static_cast<std::size_t>(model.cols) +
+                                    static_cast<std::size_t>(c);
             const int cls = model.at(c, r);
             const int walk = model.walkable_at(c, r);
             const int cliff = model.cliff_at(c, r);
+            const int elev = has_model_elev ? std::clamp(model.elevation[idx], 0, 255) : 0;
+            if (has_model_elev) {
+                out.elevation[idx] = static_cast<std::uint8_t>(elev);
+            }
             GridCellKind kind = GridCellKind::Walkable;
             if (cliff != 0 || cls == static_cast<int>(TerrainClass::CliffWall)) {
-                kind = GridCellKind::CliffHigh;
+                // 可通行低台崖边（elev<=2 且 walk!=0）映射为 Cliff1；其余不可通行崖墙保持 CliffHigh。
+                kind = (walk != 0 && elev <= 2) ? GridCellKind::Cliff1 : GridCellKind::CliffHigh;
             } else if (cls == static_cast<int>(TerrainClass::Obstacle)) {
                 kind = GridCellKind::Building;
             } else if (cls == static_cast<int>(TerrainClass::DeepOcean)) {
@@ -2717,8 +2906,7 @@ GridData terrain_model_to_grid_data(const TerrainModel& model) {
             } else if (cls == static_cast<int>(TerrainClass::Unknown) || walk == 0) {
                 kind = GridCellKind::Blocked;
             }
-            out.cells[static_cast<std::size_t>(r) * static_cast<std::size_t>(model.cols) +
-                      static_cast<std::size_t>(c)] = static_cast<std::uint8_t>(kind);
+            out.cells[idx] = static_cast<std::uint8_t>(kind);
         }
     }
     return out;
@@ -2896,7 +3084,13 @@ void apply_exact_cache_nav_fusion(GridData& base,
     const bool has_vis = (visual != nullptr && !visual->empty() &&
                           visual->width == gw && visual->height == gh);
 
-    // 3. 逐格应用 NVDB (coverage >= 0.19) + BTID 硬可行域与浅滩涉水放行。
+    // 3. 逐格应用 NVDB (coverage >= 0.19) + BTID 硬可行域与浅滩涉水放行，并同步传递 BPP 高程层。
+    if (fusion.model.elevation.size() == total) {
+        base.elevation.resize(total);
+        for (std::size_t i = 0; i < total; ++i) {
+            base.elevation[i] = static_cast<std::uint8_t>(std::clamp(fusion.model.elevation[i], 0, 255));
+        }
+    }
     base.soft_cost.assign(total, 0.0f);
     for (int r = 0; r < gh; ++r) {
         for (int c = 0; c < gw; ++c) {
@@ -4733,23 +4927,44 @@ Result<bool> save_terrain_only_island(const fs::path& island_dir,
     std::error_code ec;
     fs::create_directories(island_dir, ec);
     if (ec) return Result<bool>::failure("创建岛屿目录失败: " + island_dir.string());
-    auto grid_saved = save_grid_bin(island_dir / "grid.bin",
-                                    terrain_model_to_grid_data(fusion.model), true);
-    if (!grid_saved.ok()) return grid_saved;
-    auto meta_saved = save_island_meta(island_dir / "pano_meta.json", meta);
-    if (!meta_saved.ok()) return meta_saved;
-    auto sidecar = save_terrain_model_sidecar(
-        island_dir, fusion.model, &fusion, meta.tile_size_px, 0.0, 0.0,
-        rebuild_tier_name(RebuildTier::B), true);
-    if (!sidecar.ok()) return sidecar;
-    // 记录降级原因，便于现场排查（不参与 Kotlin schema）。
+
+    auto text_to_bytes = [](std::string_view s) {
+        return std::vector<std::uint8_t>(s.begin(), s.end());
+    };
+    const GridData terrain_grid = terrain_model_to_grid_data(fusion.model);
+    auto grid_bytes = encode_grid_bin(terrain_grid, true);
+    if (!grid_bytes.ok()) return Result<bool>::failure(grid_bytes.error);
+
+    std::vector<StagedIslandFile> batch;
+    batch.push_back({"grid.bin", std::move(grid_bytes.value), true});
+    std::vector<std::string> stale;
+    if (terrain_grid.has_elevation()) {
+        auto elev_bytes = encode_grid_elevation_bin(terrain_grid, true);
+        if (!elev_bytes.ok()) return Result<bool>::failure(elev_bytes.error);
+        batch.push_back({"elevation.bin", std::move(elev_bytes.value), true});
+    } else {
+        stale.emplace_back("elevation.bin");
+    }
+    batch.push_back({"pano_meta.json", text_to_bytes(encode_island_meta_json(meta)), true});
+    PanoGridMapping sidecar_map{};
+    sidecar_map.tile_size_px = meta.tile_size_px;
+    sidecar_map.scale_x = meta.tile_size_px;
+    sidecar_map.scale_y = meta.tile_size_px;
+    const std::string sidecar_json = terrain_stats_json(
+        fusion.model, &fusion, &sidecar_map, rebuild_tier_name(RebuildTier::B), true);
+    batch.push_back({"bpp_terrain.json", text_to_bytes(sidecar_json), true});
     if (!reason.empty()) {
         JsonValue why = JsonValue::object();
         why.set("reason", std::string(reason));
         why.set("terrain_only", true);
         why.set("rebuild_tier", std::string(rebuild_tier_name(RebuildTier::B)));
-        (void)atomic_write_text(island_dir / "bpp_terrain_only.json", why.dump());
+        batch.push_back({"bpp_terrain_only.json", text_to_bytes(why.dump()), false});
+    } else {
+        stale.emplace_back("bpp_terrain_only.json");
     }
+    auto committed = commit_island_generation(
+        island_dir, meta.island_id, meta.rebuild_tier, /*terrain_only=*/true, batch, stale);
+    if (!committed.ok()) return Result<bool>::failure(committed.error);
     return Result<bool>::success(true);
 }
 

@@ -11,7 +11,43 @@
 
 namespace petit {
 
+class VirtualJoystick;
+
 namespace nav {
+
+class WeightedTraversableGrid;
+struct IslandMeta;
+struct MapObject;
+struct PlayerArrowHit;
+struct CalibrationData;
+
+namespace detail {
+
+struct CalibTurnResult {
+    double applied_deg = 0.0;
+    double remaining_deg = 0.0;
+    int drags_succeeded = 0;
+    bool completed = false;
+};
+
+// 标定阶段受控水平转镜：按当前 deg_per_px 动态计算迭代上限，仅计入实际触控成功的转角。
+CalibTurnResult turn_camera_for_calib(TaskContext& ctx,
+                                      VirtualJoystick& joy,
+                                      double delta_deg,
+                                      double deg_per_px);
+
+// 多速度平地走廊自动标定（供建图与离线单测共享）。
+void run_multi_speed_flat_calibration(TaskContext& ctx,
+                                      const WeightedTraversableGrid& grid,
+                                      const IslandMeta& meta,
+                                      const std::vector<MapObject>& obstacles,
+                                      const PlayerArrowHit& before_arrow,
+                                      CalibrationData& calib,
+                                      bool assume_min_zoom,
+                                      double grace_s,
+                                      const ImageView& pano_bgr = {});
+
+} // namespace detail
 
 // 移动端 1280x720 已验证地图入口坐标（严禁发送 Android keyevent 4！）。
 inline constexpr double kMobilePhoneBtnX = 62.0;
@@ -70,7 +106,6 @@ struct IslandMapInitConfig {
     //   "a_plus_b" 截图扫图 + 缓存地形（寻路 + 树木图层 + 小地图）
     //   "a_only"   仅截图扫图（PR #54 区域负荷最大缩放逐格拼接）
     //   "b_only"   仅缓存地形（仅地形，无树木图层）
-    //   "original" 旧视觉 voxel 检测兜底
     std::string terrain_source = "a_plus_b";
     std::filesystem::path game_cache_root;
     int game_cache_scene = 2;

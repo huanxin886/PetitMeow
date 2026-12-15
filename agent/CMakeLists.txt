@@ -61,6 +61,7 @@ add_library(petit_core STATIC
     src/resource_resolver.cpp
     src/touch_guard.cpp
     src/virtual_joystick.cpp
+    src/pitch_control.cpp
     src/illuminant.cpp
     src/bite_detector.cpp
     src/reel_background.cpp
@@ -418,4 +419,17 @@ if (PETIT_BUILD_TESTS)
         target_link_options(test_p1_cast_patrol PRIVATE -static-libgcc -static-libstdc++ -static)
     endif()
     add_test(NAME test_p1_cast_patrol COMMAND test_p1_cast_patrol)
+
+    # P1-6 自研导航债（elevation/跳跃代价、NAV-04/08/12/14/15）、#414 光流俯仰控制器与 #385 回家自定义步进独立离线单测
+    add_executable(test_p1_nav_pitch tests/test_p1_nav_pitch.cpp)
+    target_link_libraries(test_p1_nav_pitch PRIVATE petit_core)
+    target_include_directories(test_p1_nav_pitch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_definitions(test_p1_nav_pitch PRIVATE PETIT_REPO_RESOURCE_DIR="${PETIT_REPO_RESOURCE_DIR}")
+    if (NOT MSVC)
+        target_compile_options(test_p1_nav_pitch PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if (MINGW)
+        target_link_options(test_p1_nav_pitch PRIVATE -static-libgcc -static-libstdc++ -static)
+    endif()
+    add_test(NAME test_p1_nav_pitch COMMAND test_p1_nav_pitch)
 endif()

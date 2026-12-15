@@ -32,6 +32,8 @@ Result<bool> atomic_write_bytes(const std::filesystem::path& path,
                                 const std::uint8_t* data,
                                 std::size_t size);
 Result<bool> atomic_write_text(const std::filesystem::path& path, std::string_view text);
+Result<bool> atomic_replace_file(const std::filesystem::path& src,
+                                 const std::filesystem::path& dst);
 
 // 纯自包含 C++20 PNG 编码器（支持 Gray8 / BGR24->RGB / BGRA32->RGBA；
 // 启用 PETIT_HAS_ZLIB 时走 zlib 压缩，否则回退标准 RFC 1950/1951 无压缩 stored block）。
@@ -46,13 +48,68 @@ Result<bool> save_grid_bin(const std::filesystem::path& path,
                            bool compress = true);
 Result<GridData> load_grid_bin(const std::filesystem::path& path);
 
+// elevation.bin 编解码（magic "PMEL", version 1；独立于 grid.bin 以保证 Kotlin 侧 100% 兼容）。
+Result<std::vector<std::uint8_t>> encode_grid_elevation_bin(const GridData& grid,
+                                                            bool compress = true);
+Result<std::vector<std::uint8_t>> decode_grid_elevation_bin(const std::uint8_t* data,
+                                                            std::size_t size,
+                                                            int expected_width = 0,
+                                                            int expected_height = 0);
+Result<bool> save_grid_elevation_bin(const std::filesystem::path& path,
+                                     const GridData& grid,
+                                     bool compress = true);
+Result<std::vector<std::uint8_t>> load_grid_elevation_bin(const std::filesystem::path& path,
+                                                          int expected_width = 0,
+                                                          int expected_height = 0);
+
 // JSON 文件读写（schema 与 Android Kotlin IslandMapModels.kt 严格保持一致）。
+std::string encode_island_meta_json(const IslandMeta& meta);
 Result<bool> save_island_meta(const std::filesystem::path& path, const IslandMeta& meta);
 Result<IslandMeta> load_island_meta(const std::filesystem::path& path);
 
+std::string encode_map_objects_json(const std::vector<MapObject>& objects);
 Result<bool> save_map_objects(const std::filesystem::path& path,
                               const std::vector<MapObject>& objects);
 Result<std::vector<MapObject>> load_map_objects(const std::filesystem::path& path);
+
+// 整代岛屿缓存原子代次协议（NAV-04）：全部生成产物先落盘暂存，再统一替换并最后原子提交 generation.json；
+// 读取端若检测到 generation.json 须验证整代文件齐备与摘要一致，无清单的旧目录自动向后兼容降级读取。
+struct IslandGenerationFile {
+    std::string name;
+    std::uint64_t size = 0;
+    std::string fnv1a64;
+    bool required = true;
+};
+
+struct IslandGenerationManifest {
+    int schema_version = 1;
+    std::string island_id;
+    std::string generation_id;
+    std::string rebuild_tier;
+    bool terrain_only = false;
+    std::int64_t committed_at_ms = 0;
+    std::vector<IslandGenerationFile> files;
+};
+
+struct StagedIslandFile {
+    std::string name;
+    std::vector<std::uint8_t> bytes;
+    bool required = true;
+};
+
+std::string compute_fnv1a64_hex(const std::uint8_t* data, std::size_t size);
+Result<std::string> compute_file_fnv1a64_hex(const std::filesystem::path& path,
+                                             std::uint64_t* out_size = nullptr);
+Result<IslandGenerationManifest> load_island_generation(const std::filesystem::path& island_dir);
+Result<bool> verify_island_generation(const std::filesystem::path& island_dir,
+                                      IslandGenerationManifest* out_manifest = nullptr);
+Result<IslandGenerationManifest> commit_island_generation(
+    const std::filesystem::path& island_dir,
+    std::string_view island_id,
+    std::string_view rebuild_tier,
+    bool terrain_only,
+    const std::vector<StagedIslandFile>& staged_files,
+    const std::vector<std::string>& remove_stale_files = {});
 
 Result<bool> save_user_overrides(const std::filesystem::path& path,
                                  const UserMapOverrides& overrides);

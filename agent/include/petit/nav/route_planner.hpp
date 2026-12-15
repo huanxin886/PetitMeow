@@ -35,6 +35,9 @@ public:
     const GridData& data() const { return data_; }
     GridCellKind cell_kind(int gx, int gy) const { return data_.get(gx, gy); }
     void set_cell_kind(int gx, int gy, GridCellKind kind) { data_.set(gx, gy, kind); }
+    bool has_elevation() const { return data_.has_elevation(); }
+    std::uint8_t elevation_at(int gx, int gy) const { return data_.elevation_at(gx, gy); }
+    void set_elevation(int gx, int gy, std::uint8_t level) { data_.set_elevation(gx, gy, level); }
 
     // Walkable 格附加 CliffHigh / WaterDeep 软绕行缓冲代价，其余地形保持基础代价。
     double cell_cost(int gx, int gy) const {

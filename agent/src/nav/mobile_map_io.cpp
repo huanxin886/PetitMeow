@@ -478,20 +478,41 @@ bool ensure_min_map_zoom(TaskContext& ctx,
     return !ctx.should_stop();
 }
 
-bool ensure_max_map_zoom(TaskContext& ctx) {
-    if (!ctx.touch || !ctx.clock || !ctx.mapper) return false;
+bool ensure_max_map_zoom(TaskContext& ctx, double deadline_s) {
+    if (!ctx.touch || !ctx.clock || !ctx.mapper || ctx.should_stop()) return false;
+    auto expired = [&]() -> bool {
+        return ctx.should_stop() || (deadline_s > 0.0 && ctx.clock->now_s() >= deadline_s);
+    };
+    auto sleep_bounded = [&](double sec) -> bool {
+        if (sec <= 0.0) return !expired();
+        const double target = ctx.clock->now_s() + sec;
+        const double dl = (deadline_s > 0.0) ? std::min(target, deadline_s) : target;
+        while (!expired()) {
+            const double rem = dl - ctx.clock->now_s();
+            if (rem <= 1e-4) break;
+            ctx.clock->sleep_s(std::min(0.10, rem));
+        }
+        return !expired();
+    };
+    if (expired()) return false;
+
     const Point zoom_in_pt = petit::detail::map_pt_720(*ctx.mapper, kMobileMapZoomInX, kMobileMapZoomInY);
     // 对齐 BPP EnsureMapAndGridOpenAsync：连点 8 次 '+' (间隔 180ms + 末尾 250ms 稳定)，确保从最低缩放档也能 100% 推满最大倍率。
     constexpr int kZoomInClicks = 8;
     constexpr double kZoomInGapS = 0.18;
-    for (int i = 0; i < kZoomInClicks && !ctx.should_stop(); ++i) {
-        (void)ctx.touch->click(zoom_in_pt.x, zoom_in_pt.y);
-        sleep_interruptible(ctx, kZoomInGapS);
+    for (int i = 0; i < kZoomInClicks; ++i) {
+        if (expired()) return false;
+        if (!ctx.touch->click(zoom_in_pt.x, zoom_in_pt.y)) {
+            return false;
+        }
+        if (!sleep_bounded(kZoomInGapS)) {
+            return false;
+        }
     }
-    if (!ctx.should_stop()) {
-        sleep_interruptible(ctx, 0.25);
+    if (!sleep_bounded(0.25)) {
+        return false;
     }
-    return !ctx.should_stop();
+    return !expired();
 }
 
 bool set_mobile_region_load_grid(TaskContext& ctx, bool enable) {
@@ -1160,11 +1181,9 @@ std::optional<PlayerArrowHit> project_map_hit_to_pano_px(const ImageView& frame_
     const int sw = strip_view.width();
     const int sh = strip_view.height();
 
-    // 纯 B 档 terrain_only 无视觉全景图时无法将 1280x720 屏幕像素直接当 208x144 世界格像素，必须显式返回 nullopt。
+    // 缺视觉全景图时（无论是否纯 B）均无配准证据，严禁将屏幕像素直接当全景点并返回 NCC=1.0。
     if (pano_bgr.empty()) {
-        if (meta.terrain_only) return std::nullopt;
-        if (out_reg_ncc != nullptr) *out_reg_ncc = 1.0;
-        return out_hit;
+        return std::nullopt;
     }
     Image pano_owned;
     ImageView pano_view = pano_bgr;
@@ -1174,10 +1193,6 @@ std::optional<PlayerArrowHit> project_map_hit_to_pano_px(const ImageView& frame_
     }
     const int pw = pano_view.width();
     const int ph = pano_view.height();
-    if (!do_unwarp && pw == sw && ph == sh) {
-        if (out_reg_ncc != nullptr) *out_reg_ncc = 1.0;
-        return out_hit;
-    }
 
     double ox = 0.0;
     double oy = 0.0;
@@ -1223,20 +1238,54 @@ std::optional<PlayerArrowHit> project_map_hit_to_pano_px(const ImageView& frame_
         const double ds = (std::max(sw, sh) >= 240) ? 0.5 : 1.0;
         const int dw_p = std::max(16, static_cast<int>(std::lround(pw * ds)));
         const int dh_p = std::max(16, static_cast<int>(std::lround(ph * ds)));
-        const int dw_s = std::clamp(static_cast<int>(std::lround(sw * ds)), 16, dw_p);
-        const int dh_s = std::clamp(static_cast<int>(std::lround(sh * ds)), 16, dh_p);
 
         const auto hp_pano_s = (ds < 0.99) ? detail::resize_f32_area(hp_pano.data(), pw, ph, dw_p, dh_p) : hp_pano;
         const auto vf_pano_s = (ds < 0.99) ? detail::resize_f32_area(pano_vf.data(), pw, ph, dw_p, dh_p) : pano_vf;
-        const auto hp_strip_s = (ds < 0.99) ? detail::resize_f32_area(hp_strip.data(), sw, sh, dw_s, dh_s) : hp_strip;
-
         const double sx = static_cast<double>(dw_p) / static_cast<double>(pw);
         const double sy = static_cast<double>(dh_p) / static_cast<double>(ph);
-        HighpassMatchHit hit{};
 
+        // 同尺寸（pw == sw && ph == sh）不再短路假返 NCC=1.0：取屏蔽玩家框后的中央核心子块做真实平移搜索，
+        // 既可识别 0 偏移同画布，也能精确检出同尺寸平移量，并在失配/空白图时返回 nullopt。
+        const bool same_dims = (pw == sw && ph == sh);
+        int tpl_x0 = 0;
+        int tpl_y0 = 0;
+        int tpl_w = sw;
+        int tpl_h = sh;
+        std::vector<float> hp_tpl;
+        const std::vector<float>* hp_tpl_ptr = &hp_strip;
+        if (same_dims && sw >= 32 && sh >= 32) {
+            tpl_w = std::max(16, static_cast<int>(std::floor(sw * 0.68)));
+            tpl_h = std::max(16, static_cast<int>(std::floor(sh * 0.68)));
+            tpl_x0 = (sw - tpl_w) / 2;
+            tpl_y0 = (sh - tpl_h) / 2;
+            hp_tpl.resize(static_cast<std::size_t>(tpl_w) * static_cast<std::size_t>(tpl_h));
+            for (int y = 0; y < tpl_h; ++y) {
+                const auto src_off =
+                    static_cast<std::size_t>(tpl_y0 + y) * static_cast<std::size_t>(sw) +
+                    static_cast<std::size_t>(tpl_x0);
+                const auto dst_off = static_cast<std::size_t>(y) * static_cast<std::size_t>(tpl_w);
+                std::copy_n(hp_strip.data() + src_off, tpl_w, hp_tpl.data() + dst_off);
+            }
+            if (detail::buf_std_f32(hp_tpl.data(), hp_tpl.size()) >= 1e-3) {
+                hp_tpl_ptr = &hp_tpl;
+            } else {
+                tpl_x0 = 0;
+                tpl_y0 = 0;
+                tpl_w = sw;
+                tpl_h = sh;
+            }
+        }
+
+        const int dw_s = std::clamp(static_cast<int>(std::lround(tpl_w * ds)), 16, dw_p);
+        const int dh_s = std::clamp(static_cast<int>(std::lround(tpl_h * ds)), 16, dh_p);
+        const auto hp_strip_s =
+            (ds < 0.99) ? detail::resize_f32_area(hp_tpl_ptr->data(), tpl_w, tpl_h, dw_s, dh_s)
+                        : *hp_tpl_ptr;
+
+        HighpassMatchHit hit{};
         if (predicted_pano_px.has_value()) {
-            const double exp_ox_s = (predicted_pano_px->x - out_hit.foot_px.x) * sx;
-            const double exp_oy_s = (predicted_pano_px->y - out_hit.foot_px.y) * sy;
+            const double exp_ox_s = (predicted_pano_px->x - out_hit.foot_px.x + static_cast<double>(tpl_x0)) * sx;
+            const double exp_oy_s = (predicted_pano_px->y - out_hit.foot_px.y + static_cast<double>(tpl_y0)) * sy;
             const int rad = std::max(80, std::min(dw_s, dh_s) / 2);
             const int rx0 = static_cast<int>(std::floor(exp_ox_s)) - rad;
             const int ry0 = static_cast<int>(std::floor(exp_oy_s)) - rad;
@@ -1252,25 +1301,34 @@ std::optional<PlayerArrowHit> project_map_hit_to_pano_px(const ImageView& frame_
                 hit = full_hit;
             }
         }
-        if (!hit.ok || hit.ncc < 0.25) return std::nullopt;
+        if (hit.ok && hit.ncc >= 0.25) {
+            ox = hit.ox / sx - static_cast<double>(tpl_x0);
+            oy = hit.oy / sy - static_cast<double>(tpl_y0);
+            best_ncc = hit.ncc;
 
-        ox = hit.ox / sx;
-        oy = hit.oy / sy;
-        best_ncc = hit.ncc;
-
-        // 0.5x 粗配准后在全分辨率 ±4px 局部窗做亚像素精修，消除降采样量化误差。
-        if (ds < 0.99 && pw > sw && ph > sh) {
-            constexpr int kRefRad = 4;
-            const int rx0 = static_cast<int>(std::lround(ox)) - kRefRad;
-            const int ry0 = static_cast<int>(std::lround(oy)) - kRefRad;
-            const auto fine = match_highpass_subwindow(hp_pano, pano_vf, pw, ph,
-                                                       hp_strip, sw, sh,
-                                                       rx0, ry0, sw + 2 * kRefRad, sh + 2 * kRefRad, 0.20);
-            if (fine.ok && fine.ncc >= 0.25) {
-                ox = fine.ox;
-                oy = fine.oy;
-                best_ncc = fine.ncc;
+            // 0.5x 粗配准后在全分辨率 ±4px 局部窗做亚像素精修，消除降采样量化误差。
+            if (ds < 0.99 && pw > tpl_w && ph > tpl_h) {
+                constexpr int kRefRad = 4;
+                const int rx0 = static_cast<int>(std::lround(ox + static_cast<double>(tpl_x0))) - kRefRad;
+                const int ry0 = static_cast<int>(std::lround(oy + static_cast<double>(tpl_y0))) - kRefRad;
+                const auto fine = match_highpass_subwindow(hp_pano, pano_vf, pw, ph,
+                                                           *hp_tpl_ptr, tpl_w, tpl_h,
+                                                           rx0, ry0, tpl_w + 2 * kRefRad, tpl_h + 2 * kRefRad, 0.20);
+                if (fine.ok && fine.ncc >= 0.25) {
+                    ox = fine.ox - static_cast<double>(tpl_x0);
+                    oy = fine.oy - static_cast<double>(tpl_y0);
+                    best_ncc = fine.ncc;
+                }
             }
+        } else if (same_dims) {
+            // 同尺寸大偏移超出核心块搜索范围时，补用相位相关+重叠 ZNCC 兜底校验（失配仍返 nullopt）。
+            const auto reg = register_tile_pair(pano_view, strip_view, {0.0, 0.0}, 32);
+            if (!reg.ok || reg.ncc < 0.25) return std::nullopt;
+            ox = reg.dx;
+            oy = reg.dy;
+            best_ncc = reg.ncc;
+        } else {
+            return std::nullopt;
         }
     }
 
@@ -1354,6 +1412,13 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
     if (out_map_opened != nullptr) *out_map_opened = true;
     MapOverlayGuard close_guard(ctx);
 
+    // NAV-15 统一单调硬超时护栏（14s）：包住前置宽视野闭环搜索、最大放大与兜底螺旋搜索全程，
+    // 同时严守 PR #54 先宽视野定位再最大放大次序！
+    const double reprobe_deadline = ctx.clock ? (ctx.clock->now_s() + 14.0) : 1e18;
+    auto timed_out = [&]() -> bool {
+        return ctx.should_stop() || (ctx.clock != nullptr && ctx.clock->now_s() >= reprobe_deadline);
+    };
+
     const Vec2d pred_pano_px = meta.tile_to_px(predicted_pose.x, predicted_pose.y);
     if (meta.flat_max_zoom) {
         // PR #54 (commit 43f43a5)：先在默认宽视野下找到并居中角色，再连点 8 次 '+' 放大至最大平面倍率做二次微调与配准，
@@ -1361,7 +1426,7 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
         const auto closed = locate_player_on_map_closed_loop(
             ctx, calib.self_player_name, 14, /*ensure_map_open=*/false, /*close_on_finish=*/false,
             /*enable_ocr=*/!calib.self_player_name.empty(), 0.24, /*zoom_max_after_found=*/true,
-            meta.display_name);
+            meta.display_name, reprobe_deadline);
         if (closed.succeeded && closed.detection.has_value() && !closed.frame.empty()) {
             const auto& det = *closed.detection;
             PlayerArrowHit ph{};
@@ -1383,19 +1448,16 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
                 return proj;
             }
         }
-        if (!ensure_max_map_zoom(ctx)) return std::nullopt;
+        if (timed_out()) return std::nullopt;
+        if (!ensure_max_map_zoom(ctx, reprobe_deadline) || timed_out()) return std::nullopt;
     } else {
-        if (!ensure_min_map_zoom(ctx, assume_min_zoom, grace_s)) return std::nullopt;
+        if (timed_out()) return std::nullopt;
+        if (!ensure_min_map_zoom(ctx, assume_min_zoom, grace_s) || timed_out()) return std::nullopt;
     }
     const auto name_cb = make_name_ocr_cb(ctx);
     const auto full_cb = make_full_ocr_cb(ctx);
     const int fw = ctx.mapper->frame_width();
     const int fh = ctx.mapper->frame_height();
-    // 硬超时护栏（14s）：防止最大放大平面图下螺旋扫图+全屏OCR耗尽 150s 拖垮导航。
-    const double reprobe_deadline = ctx.clock ? (ctx.clock->now_s() + 14.0) : 1e18;
-    auto timed_out = [&]() -> bool {
-        return ctx.should_stop() || (ctx.clock != nullptr && ctx.clock->now_s() >= reprobe_deadline);
-    };
 
     auto drag_map_controlled = [&](int x0, int y0, int x1, int y1, int dur_ms) {
         if (!ctx.touch || !ctx.clock || ctx.should_stop()) return;
@@ -1425,7 +1487,7 @@ std::optional<PlayerArrowHit> reprobe_player_on_map(TaskContext& ctx,
         if (!cap.ok() || cap.value.empty()) return {{}, {}};
         const bool same_frame_space =
             !is_panned && !meta.use_spherical_unwarp && !meta.flat_max_zoom && !meta.terrain_only &&
-            (pano_bgr.empty() || (pano_bgr.width() == cap.value.width() && pano_bgr.height() == cap.value.height()));
+            !pano_bgr.empty() && pano_bgr.width() == cap.value.width() && pano_bgr.height() == cap.value.height();
         const std::optional<Vec2d> screen_pred =
             same_frame_space ? std::optional<Vec2d>(pred_pano_px) : std::nullopt;
         auto res = locate_player_adaptive(cap.value.view(), name_cb, full_cb,

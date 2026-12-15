@@ -1530,9 +1530,24 @@ PETIT_TEST(Nav07IdentityMismatchRejectSingleOcrFallbackAndOffscreenIndex) {
         ov.island_id = island_id;
         EXPECT_TRUE(petit::nav::save_user_overrides(idir / "user_overrides.json", ov).ok());
 
-        auto make_arrow = [](int cx, int cy) {
-            petit::Image img(1280, 720, 3, 0);
-            img.fill_bgr(78, 125, 48);
+        petit::Image nav07_pano(1280, 720, petit::PixelFormat::BGR24, 0);
+        for (int y = 0; y < 720; ++y) {
+            std::uint8_t* row = nav07_pano.row(y);
+            for (int x = 0; x < 1280; ++x) {
+                const double wave = 126.0 + 34.0 * std::sin(x * 0.043 + y * 0.029) +
+                                    26.0 * std::cos(x * 0.089 - y * 0.067);
+                const int r = static_cast<int>(std::clamp(wave - 14.0, 30.0, 198.0));
+                const int g = static_cast<int>(std::clamp(wave + 16.0, 48.0, 224.0));
+                const int b = static_cast<int>(std::clamp(wave - 6.0, 35.0, 208.0));
+                row[x * 3 + 0] = static_cast<std::uint8_t>(b);
+                row[x * 3 + 1] = static_cast<std::uint8_t>(std::max(g, r + 12));
+                row[x * 3 + 2] = static_cast<std::uint8_t>(r);
+            }
+        }
+        EXPECT_TRUE(petit::nav::save_png_file(idir / "pano_rect.png", nav07_pano.view()).ok());
+
+        auto make_arrow = [&](int cx, int cy) {
+            petit::Image img = nav07_pano.clone();
             stamp_orange_arrow_triangle(img, cx, cy, /*East=*/1);
             return img;
         };

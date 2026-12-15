@@ -85,7 +85,7 @@ inline double angle_diff_deg(double target_deg, double source_deg) {
 enum class GridCellKind : std::uint8_t {
     Walkable = 0,    // 平地 / 道路 / 广场 (cost = 1.0)
     Bridge = 1,      // 木桥 (cost = 1.0)
-    Cliff1 = 2,      // 1 层矮悬崖边 (cost = 2.5, jump = true)
+    Cliff1 = 2,      // 1 层矮悬崖边 (cost = 4.0, jump = true；短绕行优先于盲跳)
     NarrowRiver = 3, // 可跳跃窄河 (cost = 3.5, jump = true)
     WaterDeep = 4,   // 深海 / 宽河 (INF)
     Building = 5,    // 建筑 / 绿顶屋 (INF)
@@ -100,7 +100,7 @@ inline double cell_base_cost(GridCellKind kind) {
     case GridCellKind::Bridge:
         return 1.0;
     case GridCellKind::Cliff1:
-        return 2.5;
+        return 4.0;
     case GridCellKind::NarrowRiver:
         return 3.5;
     case GridCellKind::WaterDeep:
@@ -111,6 +111,37 @@ inline double cell_base_cost(GridCellKind kind) {
     default:
         return kInfCost;
     }
+}
+
+// 按相邻两格高程档差 (dst_elev - src_elev) 评估附加转移代价与起跳需求：
+// - 0 <-> 1 对应沙滩与 1 层草地缓坡过渡（无需起跳，仅施加 0.2 微幅上坡偏置）；
+// - >=1 层的台地间 1 层上爬（1->2, 2->3）需起跳并附加 3.0 爬坡代价，使 <=3 格平路短绕行优先于起跳；
+// - 1 层下跳（2->1, 3->2）附加 1.2 代价，避免无谓跳下高台再绕远爬回；
+// - 跨 >=2 层（|dz| >= 2）视为陡崖不可直越（+INF）。
+inline double elevation_step_extra_cost(std::uint8_t src_elev,
+                                        std::uint8_t dst_elev,
+                                        bool* out_requires_jump = nullptr) {
+    if (out_requires_jump != nullptr) {
+        *out_requires_jump = false;
+    }
+    if (src_elev == dst_elev) {
+        return 0.0;
+    }
+    const int dz = static_cast<int>(dst_elev) - static_cast<int>(src_elev);
+    const int abs_dz = (dz >= 0) ? dz : -dz;
+    if (abs_dz >= 2) {
+        return kInfCost;
+    }
+    if (src_elev == 0u || dst_elev == 0u) {
+        return (dz > 0) ? 0.2 : 0.0;
+    }
+    if (dz > 0) {
+        if (out_requires_jump != nullptr) {
+            *out_requires_jump = true;
+        }
+        return 3.0;
+    }
+    return 1.2;
 }
 
 inline bool cell_requires_jump(GridCellKind kind) {
@@ -128,6 +159,9 @@ struct GridData {
     std::vector<std::uint8_t> cells;
     // 运行期软绕行附加代价（0 表示无额外代价，不写入 grid.bin 以保持 100% 磁盘兼容）。
     std::vector<float> soft_cost;
+    // BPP 逐格地形高程档位（0=水/沙滩, 1=低草地, 2=中台地, 3=高台地；空向量表示无高程数据，
+    // 持久化走独立 elevation.bin 以保持 grid.bin 与 Kotlin 侧 100% 兼容）。
+    std::vector<std::uint8_t> elevation;
 
     bool empty() const {
         return width <= 0 || height <= 0 ||
@@ -153,6 +187,31 @@ struct GridData {
         }
         cells[static_cast<std::size_t>(gy) * static_cast<std::size_t>(width) +
               static_cast<std::size_t>(gx)] = static_cast<std::uint8_t>(kind);
+    }
+
+    bool has_elevation() const {
+        return !empty() &&
+               elevation.size() == static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    }
+
+    std::uint8_t elevation_at(int gx, int gy) const {
+        if (!in_bounds(gx, gy) || !has_elevation()) {
+            return 0u;
+        }
+        return elevation[static_cast<std::size_t>(gy) * static_cast<std::size_t>(width) +
+                         static_cast<std::size_t>(gx)];
+    }
+
+    void set_elevation(int gx, int gy, std::uint8_t level) {
+        if (!in_bounds(gx, gy) || empty()) {
+            return;
+        }
+        const std::size_t n = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+        if (elevation.size() != n) {
+            elevation.assign(n, 0u);
+        }
+        elevation[static_cast<std::size_t>(gy) * static_cast<std::size_t>(width) +
+                  static_cast<std::size_t>(gx)] = level;
     }
 
     double soft_cost_at(int gx, int gy) const {
@@ -332,6 +391,33 @@ struct CalibrationData {
     bool speed_calibrated = false;
     std::string self_player_name;
 };
+
+// 按标定参数计算摇杆推幅 move_magnitude∈[0,1] 与冲刺态下的有效移速（tiles/s）：
+// 非冲刺半推（基准 0.45）按实测 v_slow_walk 分段线性插值，满推 (1.0) 精确落至 v_walk；
+// PoseEstimator2D::predict_and_fuse 与 NavSession::record_motion 共享本函数，消除预测位移偏离。
+inline double effective_motion_speed_tiles_s(const CalibrationData& calib,
+                                             double move_magnitude,
+                                             bool sprinting) noexcept {
+    const double mag = std::isfinite(move_magnitude) ? std::clamp(move_magnitude, 0.0, 1.0) : 0.0;
+    if (mag <= 0.0) {
+        return 0.0;
+    }
+    if (sprinting) {
+        const double v_sprint = (std::isfinite(calib.v_sprint) && calib.v_sprint > 0.0) ? calib.v_sprint : 0.0;
+        return v_sprint * mag;
+    }
+    constexpr double kSlowStickMag = 0.45;
+    const double v_walk = (std::isfinite(calib.v_walk) && calib.v_walk > 0.0) ? calib.v_walk : 0.0;
+    const double v_slow = (std::isfinite(calib.v_slow_walk) && calib.v_slow_walk > 0.0 &&
+                           calib.v_slow_walk <= v_walk)
+                              ? calib.v_slow_walk
+                              : (v_walk * kSlowStickMag);
+    if (mag <= kSlowStickMag) {
+        return v_slow * (mag / kSlowStickMag);
+    }
+    const double t = (mag - kSlowStickMag) / (1.0 - kSlowStickMag);
+    return v_slow + (v_walk - v_slow) * t;
+}
 
 // daily_progress.json（按 06:00 UTC+8 服务端日重置）。
 struct DailyProgress {
