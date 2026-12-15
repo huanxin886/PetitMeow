@@ -866,12 +866,14 @@ bool NavSession::verify_camera_yaw_by_forward_probe(TaskContext& ctx,
 
     double moved = run_probe_leg();
     if (allow_turn_retry && moved >= 0.0 && moved < 0.35 && !ctx.should_stop()) {
-        // 正前方遇屋檐/障碍导致位移不足：平滑右转镜头 +90° 后再纯前探一次。
+        // 正前方遇屋檐/障碍导致位移不足：按当前灵敏度动态计算分段上限，确保 0.08°/px 低灵敏度也能完整右转 +90°。
         const double dpp = std::clamp(
             effective_deg_per_camera_px(ctx.mapper ? ctx.mapper->frame_height() : 0),
             0.08, 0.45);
         double rem_deg = 90.0;
-        for (int i = 0; i < 4 && rem_deg >= 6.0 && !ctx.should_stop(); ++i) {
+        const int max_turn_steps = std::clamp(
+            static_cast<int>(std::ceil(rem_deg / (180.0 * dpp))) + 2, 4, 12);
+        for (int i = 0; i < max_turn_steps && rem_deg >= 6.0 && !ctx.should_stop(); ++i) {
             const double step_px = std::clamp(rem_deg / dpp, 10.0, 180.0);
             if (!joy.drag_camera(step_px, 0.0, 8, 0.025, /*resume_move=*/false)) {
                 break;
@@ -879,7 +881,7 @@ bool NavSession::verify_camera_yaw_by_forward_probe(TaskContext& ctx,
             const double applied = step_px * dpp;
             (void)record_yaw_delta(static_cast<float>(applied));
             rem_deg -= applied;
-            if (!ctx.should_stop()) ctx.clock->sleep_s(0.12);
+            if (rem_deg >= 6.0 && !ctx.should_stop()) ctx.clock->sleep_s(0.12);
         }
         // 遇阻右转 +90° 属于前探转向，清零拉镜像素累计避免后续 maybe_reprobe 污染 deg_per_camera_px。
         reprobe_cam_drag_dx_ = 0.0;

@@ -77,16 +77,6 @@ Result<StitchResult> stitch_island_tiles_with_retry(const std::vector<StitchTile
                                                     bool use_spherical_unwarp,
                                                     bool* out_used_spherical = nullptr);
 
-void run_multi_speed_flat_calibration(TaskContext& ctx,
-                                      const WeightedTraversableGrid& grid,
-                                      const IslandMeta& meta,
-                                      const std::vector<MapObject>& obstacles,
-                                      const PlayerArrowHit& before_arrow,
-                                      CalibrationData& calib,
-                                      bool assume_min_zoom,
-                                      double grace_s,
-                                      const ImageView& pano_bgr = {});
-
 Image align_panorama_to_prev_frame(const ImageView& prev_bgr,
                                    const ImageView& new_bgr,
                                    double reg_dx,

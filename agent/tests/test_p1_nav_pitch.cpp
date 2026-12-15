@@ -12,9 +12,12 @@
 #include "petit/nav/island_cache.hpp"
 #include "petit/nav/nav_session.hpp"
 #include "petit/nav/nav_types.hpp"
+#include "petit/nav/pose_estimator.hpp"
 #include "petit/nav/route_planner.hpp"
+#include "petit/nav/task_nav_actions.hpp"
 #include "petit/coord_mapper.hpp"
 #include "petit/touch_guard.hpp"
+#include "petit/virtual_joystick.hpp"
 
 namespace {
 
@@ -450,6 +453,380 @@ PETIT_TEST(Nav08RevokesEmptyPanoAndSameSizeZeroShiftShortcuts) {
     EXPECT_TRUE(ncc_same >= 0.75);
     EXPECT_NEAR(proj_same->foot_px.x, 140.0, 1.5);
     EXPECT_NEAR(proj_same->foot_px.y, 110.0, 1.5);
+}
+
+PETIT_TEST(Nav12TurnAccountingSlowWalkAndOriginReset) {
+    namespace nav = petit::nav;
+
+    struct FakeClock final : public petit::IClock {
+        double t = 100.0;
+        double now_s() const override { return t; }
+        void sleep_s(double s) override {
+            if (s > 0.0) t += s;
+        }
+    };
+
+    // 1. turn_camera_for_calib 低灵敏度 (0.08°/px) 可走完 180°，触控失败时严格按实际成功次数记账
+    {
+        struct FailAfterTouch final : public petit::ITouchBackend {
+            int max_camera_drags = 1000;
+            int camera_drags = 0;
+            bool touch_down(int c, int, int, int) override {
+                if (c == petit::VirtualJoystick::kCameraContact) {
+                    if (camera_drags >= max_camera_drags) return false;
+                    ++camera_drags;
+                }
+                return true;
+            }
+            bool touch_move(int, int, int, int) override { return true; }
+            bool touch_up(int) override { return true; }
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return false; }
+        };
+
+        FakeClock clk;
+        petit::CoordMapper mapper(1280, 720);
+
+        FailAfterTouch tb_full;
+        petit::TouchGuard guard_full(tb_full, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick joy_full(guard_full, mapper, clk);
+        petit::TaskContext ctx_full{};
+        ctx_full.touch = &guard_full;
+        ctx_full.clock = &clk;
+        ctx_full.mapper = &mapper;
+
+        const auto full_turn = nav::detail::turn_camera_for_calib(ctx_full, joy_full, 180.0, 0.08);
+        EXPECT_TRUE(full_turn.completed);
+        EXPECT_TRUE(full_turn.drags_succeeded >= 12);
+        EXPECT_NEAR(std::abs(full_turn.applied_deg), 180.0, 3.0);
+        EXPECT_TRUE(std::abs(full_turn.remaining_deg) < 3.0);
+
+        FailAfterTouch tb_partial;
+        tb_partial.max_camera_drags = 2;
+        petit::TouchGuard guard_partial(tb_partial, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick joy_partial(guard_partial, mapper, clk);
+        petit::TaskContext ctx_partial{};
+        ctx_partial.touch = &guard_partial;
+        ctx_partial.clock = &clk;
+        ctx_partial.mapper = &mapper;
+
+        const auto partial_turn = nav::detail::turn_camera_for_calib(ctx_partial, joy_partial, 170.0, 0.08);
+        EXPECT_FALSE(partial_turn.completed);
+        EXPECT_EQ(partial_turn.drags_succeeded, 2);
+        EXPECT_NEAR(partial_turn.applied_deg, 2.0 * 180.0 * 0.08, 1e-3);
+        EXPECT_NEAR(partial_turn.remaining_deg, 170.0 - partial_turn.applied_deg, 1e-3);
+    }
+
+    // 2. PoseEstimator2D::predict_and_fuse 在非冲刺半推 (mag=0.45) 消费 v_slow_walk，满推 (mag=1.0) 保持 v_walk
+    {
+        nav::CalibrationData c1{};
+        c1.v_walk = 3.0;
+        c1.v_sprint = 4.5;
+        c1.v_slow_walk = 0.9;
+        nav::CalibrationData c2 = c1;
+        c2.v_slow_walk = 1.8;
+
+        nav::PoseEstimator2D e1, e2;
+        e1.reset(10.0, 10.0, 0.0, 0.0, 0.0, true, true);
+        e2.reset(10.0, 10.0, 0.0, 0.0, 0.0, true, true);
+
+        nav::MotionCommand slow_cmd{};
+        slow_cmd.dt_s = 1.0;
+        slow_cmd.moving = true;
+        slow_cmd.sprinting = false;
+        slow_cmd.move_rel_deg = 0.0;
+        slow_cmd.move_magnitude = 0.45;
+        const auto p1 = e1.predict_and_fuse(slow_cmd, nullptr, c1);
+        const auto p2 = e2.predict_and_fuse(slow_cmd, nullptr, c2);
+        EXPECT_NEAR(10.0 - p1.y, 0.9, 1e-6);
+        EXPECT_NEAR(10.0 - p2.y, 1.8, 1e-6);
+
+        nav::MotionCommand full_cmd = slow_cmd;
+        full_cmd.move_magnitude = 1.0;
+        const auto p1_full = e1.predict_and_fuse(full_cmd, nullptr, c1);
+        const auto p2_full = e2.predict_and_fuse(full_cmd, nullptr, c2);
+        EXPECT_NEAR(p1.y - p1_full.y, 3.0, 1e-6);
+        EXPECT_NEAR(p2.y - p2_full.y, 3.0, 1e-6);
+    }
+
+    // 3. run_multi_speed_flat_calibration：冲刺段漏测后慢走段必须先重测新鲜起点且绝不置 speed_calibrated=true；
+    //    三段全测通时才置 speed_calibrated=true 且实测值吻合。
+    {
+        auto make_map_canvas = [](int w, int h) {
+            petit::Image img(w, h, petit::PixelFormat::BGR24, 0);
+            for (int y = 0; y < h; ++y) {
+                std::uint8_t* row = img.row(y);
+                for (int x = 0; x < w; ++x) {
+                    const double fx = static_cast<double>(x);
+                    const double fy = static_cast<double>(y);
+                    const double wave = 196.0 + 20.0 * std::sin(fx * 0.043 + fy * 0.031) +
+                                        16.0 * std::cos(fx * 0.079 - fy * 0.057);
+                    const std::uint32_t cell =
+                        static_cast<std::uint32_t>((x / 23) * 73856093u ^ (y / 23) * 19349663u);
+                    const double blk = static_cast<double>(cell % 29u) - 14.0;
+                    const int b = static_cast<int>(std::clamp(wave + blk * 0.6 + 8.0, 165.0, 245.0));
+                    const int g = static_cast<int>(std::clamp(wave + blk * 0.8 + 12.0, 170.0, 248.0));
+                    const int r = static_cast<int>(std::clamp(wave - blk * 0.4 - 6.0, 158.0, 232.0));
+                    row[x * 3 + 0] = static_cast<std::uint8_t>(b);
+                    row[x * 3 + 1] = static_cast<std::uint8_t>(g);
+                    row[x * 3 + 2] = static_cast<std::uint8_t>(r);
+                }
+            }
+            return img;
+        };
+
+        auto draw_arrow = [](petit::Image& img, double cx, double cy, double yaw_deg) {
+            constexpr double kTip = 16.0;
+            constexpr double kBack = 8.0;
+            constexpr double kHalfBase = 8.0;
+            const double rad = yaw_deg * nav::kDegToRad;
+            const double ux = std::sin(rad);
+            const double uy = -std::cos(rad);
+            const double px = -uy;
+            const double py = ux;
+            const nav::Vec2d v0{cx + ux * kTip, cy + uy * kTip};
+            const nav::Vec2d v1{cx - ux * kBack + px * kHalfBase, cy - uy * kBack + py * kHalfBase};
+            const nav::Vec2d v2{cx - ux * kBack - px * kHalfBase, cy - uy * kBack - py * kHalfBase};
+            auto cross = [](nav::Vec2d a, nav::Vec2d c, nav::Vec2d p) {
+                return (c.x - a.x) * (p.y - a.y) - (c.y - a.y) * (p.x - a.x);
+            };
+            const int x0 = std::max(0, static_cast<int>(std::floor(std::min({v0.x, v1.x, v2.x}))));
+            const int x1 = std::min(img.width() - 1, static_cast<int>(std::ceil(std::max({v0.x, v1.x, v2.x}))));
+            const int y0 = std::max(0, static_cast<int>(std::floor(std::min({v0.y, v1.y, v2.y}))));
+            const int y1 = std::min(img.height() - 1, static_cast<int>(std::ceil(std::max({v0.y, v1.y, v2.y}))));
+            for (int y = y0; y <= y1; ++y) {
+                for (int x = x0; x <= x1; ++x) {
+                    const nav::Vec2d p{static_cast<double>(x), static_cast<double>(y)};
+                    const double c1 = cross(v0, v1, p);
+                    const double c2 = cross(v1, v2, p);
+                    const double c3 = cross(v2, v0, p);
+                    if (!((c1 < 0.0 || c2 < 0.0 || c3 < 0.0) && (c1 > 0.0 || c2 > 0.0 || c3 > 0.0))) {
+                        img.set_bgr(x, y, 15, 128, 255);
+                    }
+                }
+            }
+        };
+
+        const petit::Image pano = make_map_canvas(1280, 720);
+        nav::GridData gd{};
+        gd.width = 40;
+        gd.height = 22;
+        gd.cells.assign(40 * 22, static_cast<std::uint8_t>(nav::GridCellKind::Walkable));
+        nav::WeightedTraversableGrid wgrid(gd);
+        nav::IslandMeta meta{};
+        meta.island_id = "nav12_calib";
+        meta.tile_size_px = 32.0;
+        meta.grid_w = 40;
+        meta.grid_h = 22;
+        meta.pano_w = 1280;
+        meta.pano_h = 720;
+        meta.use_spherical_unwarp = false;
+        meta.flat_max_zoom = false;
+
+        auto run_calib_scenario = [&](bool miss_sprint_probe) -> nav::CalibrationData {
+            FakeClock clk;
+            petit::CoordMapper mapper(1280, 720);
+
+            double sim_x = 20.0;
+            double sim_y = 11.0;
+            double sim_yaw = 0.0;
+            bool map_open = false;
+            int map_open_seq = 0;
+
+            struct SimTouch final : public petit::ITouchBackend {
+                FakeClock* clk = nullptr;
+                double* sim_x = nullptr;
+                double* sim_y = nullptr;
+                double* sim_yaw = nullptr;
+                bool* map_open = nullptr;
+                int* map_open_seq = nullptr;
+                bool move_down = false;
+                double move_start_t = 0.0;
+                int joy_x0 = 0;
+                int joy_y0 = 0;
+                double move_mag = 0.0;
+                bool sprint_down = false;
+                bool cam_down = false;
+                int cam_x0 = 0;
+                int cam_x1 = 0;
+
+                static bool near_pt(int x, int y, int tx, int ty, int tol = 45) {
+                    return std::abs(x - tx) <= tol && std::abs(y - ty) <= tol;
+                }
+
+                bool touch_down(int c, int x, int y, int) override {
+                    if (*map_open) return true;
+                    if (c == petit::VirtualJoystick::kMoveContact) {
+                        move_down = true;
+                        move_start_t = clk->now_s();
+                        joy_x0 = x;
+                        joy_y0 = y;
+                        move_mag = 0.0;
+                    } else if (c == petit::VirtualJoystick::kActionContact) {
+                        sprint_down = true;
+                    } else if (c == petit::VirtualJoystick::kCameraContact) {
+                        cam_down = true;
+                        cam_x0 = x;
+                        cam_x1 = x;
+                    }
+                    return true;
+                }
+                bool touch_move(int c, int x, int y, int) override {
+                    if (*map_open) return true;
+                    if (c == petit::VirtualJoystick::kMoveContact && move_down) {
+                        const double dist =
+                            std::hypot(static_cast<double>(x - joy_x0), static_cast<double>(y - joy_y0));
+                        move_mag = std::clamp(dist / petit::VirtualJoystick::kDefaultRadius720, 0.0, 1.0);
+                    } else if (c == petit::VirtualJoystick::kCameraContact && cam_down) {
+                        cam_x1 = x;
+                    }
+                    return true;
+                }
+                bool touch_up(int c) override {
+                    if (*map_open) return true;
+                    if (c == petit::VirtualJoystick::kMoveContact && move_down) {
+                        const double dt = std::max(0.0, clk->now_s() - move_start_t);
+                        const double v = sprint_down ? 4.2 : (move_mag <= 0.65 ? 1.4 : 2.6);
+                        const double rad = (*sim_yaw) * nav::kDegToRad;
+                        *sim_x = std::clamp(*sim_x + v * dt * std::sin(rad), 2.5, 37.5);
+                        *sim_y = std::clamp(*sim_y - v * dt * std::cos(rad), 2.5, 19.5);
+                        move_down = false;
+                        move_mag = 0.0;
+                    } else if (c == petit::VirtualJoystick::kActionContact) {
+                        sprint_down = false;
+                    } else if (c == petit::VirtualJoystick::kCameraContact && cam_down) {
+                        *sim_yaw = nav::normalize_angle_deg(*sim_yaw + static_cast<double>(cam_x1 - cam_x0) * 0.20);
+                        cam_down = false;
+                    }
+                    return true;
+                }
+                bool click(int x, int y, int, int) override {
+                    if (near_pt(x, y, 62, 34)) {
+                        *map_open = true;
+                        ++(*map_open_seq);
+                    } else if (near_pt(x, y, 1212, 54) || near_pt(x, y, 80, 69)) {
+                        *map_open = false;
+                    }
+                    return true;
+                }
+                bool swipe(int, int, int, int, int, int, int) override { return true; }
+            };
+
+            SimTouch tb;
+            tb.clk = &clk;
+            tb.sim_x = &sim_x;
+            tb.sim_y = &sim_y;
+            tb.sim_yaw = &sim_yaw;
+            tb.map_open = &map_open;
+            tb.map_open_seq = &map_open_seq;
+
+            petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+
+            struct SimFrames final : public petit::IFrameSource {
+                FakeClock* clk = nullptr;
+                const petit::Image* pano = nullptr;
+                const nav::IslandMeta* meta = nullptr;
+                const double* sim_x = nullptr;
+                const double* sim_y = nullptr;
+                const double* sim_yaw = nullptr;
+                const bool* map_open = nullptr;
+                const int* map_open_seq = nullptr;
+                double foot_offset_px = 18.0;
+                bool miss_sprint_probe = false;
+                decltype(draw_arrow)* painter = nullptr;
+                int world_tick = 0;
+
+                petit::Result<petit::Image> capture() override {
+                    if (*map_open) {
+                        petit::Image f = pano->clone();
+                        // 第 2 次开图是冲刺段终点探测；miss_sprint_probe=true 时故意省略箭头触发漏测。
+                        if (miss_sprint_probe && *map_open_seq == 2) {
+                            clk->sleep_s(4.0);
+                        } else {
+                            // 游戏中橙箭头位于角色落脚点正前方 arrow_foot_offset_px 处。
+                            const nav::Vec2d foot = meta->tile_to_px(*sim_x, *sim_y);
+                            const double rad = (*sim_yaw) * nav::kDegToRad;
+                            const double cx = foot.x + std::sin(rad) * foot_offset_px;
+                            const double cy = foot.y - std::cos(rad) * foot_offset_px;
+                            (*painter)(f, cx, cy, *sim_yaw);
+                        }
+                        return petit::Result<petit::Image>::success(std::move(f));
+                    }
+                    // 主世界滚动纹理帧，确保 walk_leg_guarded_calib 不会误触发静止卡滞。
+                    petit::Image wf(1280, 720, petit::PixelFormat::BGR24, 0);
+                    wf.fill_bgr(110, 155, 130);
+                    const int shift = (world_tick++ * 37) % 160;
+                    for (int x = shift; x < 1280; x += 160) {
+                        wf.fill_rect_bgr({x, 120, 60, 480}, 75, 120, 95);
+                    }
+                    return petit::Result<petit::Image>::success(std::move(wf));
+                }
+            };
+
+            SimFrames frames;
+            frames.clk = &clk;
+            frames.pano = &pano;
+            frames.meta = &meta;
+            frames.sim_x = &sim_x;
+            frames.sim_y = &sim_y;
+            frames.sim_yaw = &sim_yaw;
+            frames.map_open = &map_open;
+            frames.map_open_seq = &map_open_seq;
+            frames.miss_sprint_probe = miss_sprint_probe;
+            frames.painter = &draw_arrow;
+
+            struct MapOcr final : public petit::IOcrProvider {
+                const bool* map_open = nullptr;
+                std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                    if (*map_open && roi.x < 500 && roi.y > 200) {
+                        return {{"地图", {300, 395, 60, 28}, 0.98}};
+                    }
+                    return {};
+                }
+            };
+            MapOcr ocr;
+            ocr.map_open = &map_open;
+
+            petit::TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &guard;
+            ctx.ocr = &ocr;
+            ctx.clock = &clk;
+            ctx.mapper = &mapper;
+
+            nav::CalibrationData calib{};
+            calib.deg_per_camera_px = 0.20;
+            calib.speed_calibrated = false;
+            calib.yaw_calibrated = false;
+            nav::sanitize_calibration(calib);
+            frames.foot_offset_px = calib.arrow_foot_offset_px;
+
+            nav::PlayerArrowHit before{};
+            const nav::Vec2d start_foot = meta.tile_to_px(sim_x, sim_y);
+            before.foot_px = start_foot;
+            before.centroid_px = {start_foot.x, start_foot.y - calib.arrow_foot_offset_px};
+            before.apex_px = {start_foot.x, start_foot.y - calib.arrow_foot_offset_px - 12.0};
+            before.yaw_deg = 0.0;
+            before.yaw_known = true;
+            before.confidence = 0.95;
+
+            nav::detail::run_multi_speed_flat_calibration(
+                ctx, wgrid, meta, {}, before, calib, /*assume_min_zoom=*/true, /*grace_s=*/0.0, pano.view());
+            return calib;
+        };
+
+        const auto partial_calib = run_calib_scenario(/*miss_sprint_probe=*/true);
+        // 冲刺段漏测后绝不置 speed_calibrated=true；慢走段通过新鲜起点重测仍能准确测得 ~1.4 tiles/s。
+        EXPECT_FALSE(partial_calib.speed_calibrated);
+        EXPECT_NEAR(partial_calib.v_walk, 2.6, 0.45);
+        EXPECT_NEAR(partial_calib.v_slow_walk, 1.4, 0.35);
+
+        const auto full_calib = run_calib_scenario(/*miss_sprint_probe=*/false);
+        EXPECT_TRUE(full_calib.speed_calibrated);
+        EXPECT_NEAR(full_calib.v_walk, 2.6, 0.45);
+        EXPECT_NEAR(full_calib.v_sprint, 4.2, 0.65);
+        EXPECT_NEAR(full_calib.v_slow_walk, 1.4, 0.35);
+    }
 }
 
 int main() {
