@@ -61,6 +61,7 @@ add_library(petit_core STATIC
     src/resource_resolver.cpp
     src/touch_guard.cpp
     src/virtual_joystick.cpp
+    src/pitch_control.cpp
     src/illuminant.cpp
     src/bite_detector.cpp
     src/reel_background.cpp

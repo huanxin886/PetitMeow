@@ -19,6 +19,8 @@
 #include "petit/nav/route_planner.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/coord_mapper.hpp"
+#include "petit/pitch_control.hpp"
+#include "petit/task_recovery.hpp"
 #include "petit/touch_guard.hpp"
 #include "petit/virtual_joystick.hpp"
 
@@ -1279,6 +1281,324 @@ PETIT_TEST(Nav15DeadlinePropagationZoomCheckAndWideFovFirstOrder) {
         EXPECT_EQ(tb.zoom_in_clicks, 0);
         EXPECT_FALSE(tb.map_open);
         EXPECT_TRUE(tb.map_close_clicks >= 1);
+    }
+}
+
+PETIT_TEST(PitchOpticalFlowShiftMaskAndTextureGuard) {
+    // 构造多频 2D 纹理全景（含清晰横/纵细节），支持任意偏移裁切并叠印静态 HUD 与中央角色列。
+    auto make_panorama = [](int w, int h) {
+        petit::Image img(w, h, petit::PixelFormat::BGR24, 0);
+        for (int y = 0; y < h; ++y) {
+            std::uint8_t* row = img.row(y);
+            for (int x = 0; x < w; ++x) {
+                const double fx = static_cast<double>(x);
+                const double fy = static_cast<double>(y);
+                const double v1 = 128.0 + 46.0 * std::sin(fx * 0.067 + fy * 0.083) +
+                                  34.0 * std::cos(fx * 0.113 - fy * 0.129);
+                const std::uint32_t hcell =
+                    static_cast<std::uint32_t>((x / 24) * 2654435761u ^ (y / 24) * 2246822519u);
+                const double blk = static_cast<double>(hcell % 49u) - 24.0;
+                const int b = static_cast<int>(std::clamp(v1 - blk * 0.5, 18.0, 238.0));
+                const int g = static_cast<int>(std::clamp(v1 + blk * 0.8 + 8.0, 22.0, 245.0));
+                const int r = static_cast<int>(std::clamp(v1 + blk * 0.3 - 6.0, 18.0, 238.0));
+                row[x * 3 + 0] = static_cast<std::uint8_t>(b);
+                row[x * 3 + 1] = static_cast<std::uint8_t>(g);
+                row[x * 3 + 2] = static_cast<std::uint8_t>(r);
+            }
+        }
+        return img;
+    };
+
+    auto stamp_static_hud_and_char = [](petit::Image& fr) {
+        const int w = fr.width();
+        const int h = fr.height();
+        // 顶栏 HUD、底栏 HUD、右下按钮、中央静态角色立柱（必须被自动掩膜排除）。
+        fr.fill_rect_bgr({0, 0, w, static_cast<int>(h * 0.12)}, 24, 28, 34);
+        fr.fill_rect_bgr({0, static_cast<int>(h * 0.88), w, h - static_cast<int>(h * 0.88)}, 20, 24, 28);
+        fr.fill_rect_bgr({static_cast<int>(w * 0.40), static_cast<int>(h * 0.32),
+                          static_cast<int>(w * 0.20), static_cast<int>(h * 0.50)},
+                         190, 210, 225);
+    };
+
+    // 1. 16:9 (1280x720)：+48px（背景向下移 -> 镜头仰视）、-36px（背景向上移 -> 镜头俯视）、0px（静止）
+    {
+        const petit::Image pano = make_panorama(1280, 1440);
+        auto crop_at = [&](int y0) {
+            petit::Image f = pano.crop({0, y0, 1280, 720});
+            stamp_static_hud_and_char(f);
+            return f;
+        };
+        const petit::Image f0 = crop_at(360);
+        // 背景向下移 +48px => 视口向上移 48px (y0 = 360 - 48 = 312)
+        const petit::Image f_up = crop_at(312);
+        // 背景向上移 -36px => 视口向下移 36px (y0 = 360 + 36 = 396)
+        const petit::Image f_dn = crop_at(396);
+
+        const auto s_up = petit::measure_vertical_pitch_shift(f0.view(), f_up.view());
+        EXPECT_TRUE(s_up.usable());
+        EXPECT_EQ(s_up.method, std::string("patch_ncc"));
+        EXPECT_NEAR(s_up.dy_720, 48.0, 3.0);
+
+        const auto s_dn = petit::measure_vertical_pitch_shift(f0.view(), f_dn.view());
+        EXPECT_TRUE(s_dn.usable());
+        EXPECT_NEAR(s_dn.dy_720, -36.0, 3.0);
+
+        const auto s_still = petit::measure_vertical_pitch_shift(f0.view(), f0.view());
+        EXPECT_TRUE(s_still.usable());
+        EXPECT_NEAR(s_still.dy_720, 0.0, 1.5);
+    }
+
+    // 2. 16:10 (1280x800)：归一化到 720p 尺度一致（原图下移 40px -> 720p 应为 40 * 720/800 = 36px）
+    {
+        const petit::Image pano = make_panorama(1280, 1600);
+        petit::Image f0 = pano.crop({0, 400, 1280, 800});
+        petit::Image f1 = pano.crop({0, 360, 1280, 800});
+        stamp_static_hud_and_char(f0);
+        stamp_static_hud_and_char(f1);
+        const auto s1610 = petit::measure_vertical_pitch_shift(f0.view(), f1.view());
+        EXPECT_TRUE(s1610.usable());
+        EXPECT_NEAR(s1610.dy_720, 36.0, 3.5);
+    }
+
+    // 3. 纯色天空 / 纯竖条纹（缺垂直纹理）：必须识别为 low_texture，绝不乱报高置信位移
+    {
+        petit::Image sky(1280, 720, petit::PixelFormat::BGR24, 0);
+        sky.fill_bgr(230, 195, 145);
+        const auto s_sky = petit::measure_vertical_pitch_shift(sky.view(), sky.view());
+        EXPECT_FALSE(s_sky.usable());
+        EXPECT_EQ(s_sky.method, std::string("low_texture"));
+
+        petit::Image vbars(1280, 720, petit::PixelFormat::BGR24, 0);
+        vbars.fill_bgr(120, 175, 200);
+        for (int x = 0; x < 1280; x += 120) {
+            vbars.fill_rect_bgr({x, 0, 50, 720}, 85, 130, 155);
+        }
+        const auto s_bars = petit::measure_vertical_pitch_shift(vbars.view(), vbars.view());
+        EXPECT_FALSE(s_bars.usable());
+        EXPECT_EQ(s_bars.method, std::string("low_texture"));
+    }
+}
+
+PETIT_TEST(PitchControllerCalibrateSetPitchPolarityCanopyAndLockFallback) {
+    // 构建虚拟 3D 俯仰相机：u ∈ [0.0 (全俯视), 1.0 (全仰视)]，支持灵敏度、反相与树冠上视野反号视差。
+    petit::Image world_pano(640, 1200, petit::PixelFormat::BGR24, 0);
+    for (int y = 0; y < world_pano.height(); ++y) {
+        std::uint8_t* row = world_pano.row(y);
+        for (int x = 0; x < world_pano.width(); ++x) {
+            const double fx = static_cast<double>(x);
+            const double fy = static_cast<double>(y);
+            const double v = 128.0 + 44.0 * std::sin(fx * 0.085 + fy * 0.095) +
+                             32.0 * std::cos(fx * 0.141 - fy * 0.153);
+            const std::uint32_t c =
+                static_cast<std::uint32_t>((x / 16) * 73856093u ^ (y / 16) * 19349663u);
+            const double blk = static_cast<double>(c % 45u) - 22.0;
+            row[x * 3 + 0] = static_cast<std::uint8_t>(std::clamp(v - blk * 0.4, 20.0, 236.0));
+            row[x * 3 + 1] = static_cast<std::uint8_t>(std::clamp(v + blk * 0.7 + 6.0, 24.0, 244.0));
+            row[x * 3 + 2] = static_cast<std::uint8_t>(std::clamp(v + blk * 0.2 - 4.0, 20.0, 236.0));
+        }
+    }
+
+    struct VirtualPitchCam {
+        const petit::Image* pano = nullptr;
+        double u = 0.5;          // 当前真实归一化俯仰 [0, 1]
+        double span_px_360 = 240.0; // 在 640x360 分辨率下全行程像素（对应 720p 下 480px）
+        double gain_u_per_dy = 1.0 / 900.0; // +dy 压俯视 (u 减小) 时的灵敏度
+        int device_down_sign = +1; // +1: +dy -> u↓; -1: 反转 Y 轴
+        bool canopy_opposite_upper = false;
+        double now = 10.0;
+        bool stop_flag = false;
+
+        bool send_dy(double dy) {
+            if (stop_flag) return false;
+            const double du = -static_cast<double>(device_down_sign) * dy * gain_u_per_dy;
+            u = std::clamp(u + du, 0.0, 1.0);
+            return true;
+        }
+        petit::Image capture() const {
+            // u=0.0(全俯视) -> 视口位于全景下方 y_base + span；u=1.0(全仰视) -> 视口位于全景上方 y_base。
+            // 从而当 u 增大时视口上移 -> 画面背景向下移 (dy_720 > 0)，严格吻合真实 3D 俯仰光流符号！
+            const int y_ground = static_cast<int>(std::lround(420.0 + (1.0 - u) * span_px_360));
+            petit::Image frame = pano->crop({0, y_ground, 640, 360});
+            if (canopy_opposite_upper) {
+                // 上半视野 (y < 48%) 模拟近景头顶树冠反向视差（与地面光流反号）。
+                const int y_canopy = static_cast<int>(std::lround(420.0 + u * span_px_360));
+                const int upper_h = static_cast<int>(360 * 0.48);
+                for (int y = 0; y < upper_h; ++y) {
+                    std::copy_n(pano->row(y_canopy + y), static_cast<std::size_t>(640 * 3), frame.row(y));
+                }
+            }
+            return frame;
+        }
+        petit::PitchControlIO make_io() {
+            petit::PitchControlIO io{};
+            io.send_dy = [this](double dy) { return send_dy(dy); };
+            io.capture = [this]() -> std::optional<petit::Image> { return capture(); };
+            io.sleep_s = [this](double s) { if (s > 0.0) now += s; };
+            io.now_s = [this]() { return now; };
+            io.is_stopped = [this]() { return stop_flag; };
+            return io;
+        }
+    };
+
+    // 1. 正常极性 (+1) 全行程标定 + 多目标点定位（含 reanchor=true 与相对直跳 reanchor=false）
+    {
+        VirtualPitchCam cam{&world_pano, 0.55};
+        petit::PitchControlConfig cfg{};
+        cfg.step_dy = 90.0;
+        cfg.down_drag_sign = +1;
+        petit::PitchController ctrl(cam.make_io(), cfg);
+
+        const auto cal = ctrl.calibrate();
+        EXPECT_TRUE(cal.has_value());
+        EXPECT_TRUE(cal->valid);
+        EXPECT_EQ(cal->down_drag_sign, +1);
+        EXPECT_TRUE(cal->full_flow_px > 350.0);
+
+        const auto m1 = ctrl.set_pitch(0.35, /*reanchor=*/true);
+        EXPECT_TRUE(m1.succeeded);
+        EXPECT_NEAR(cam.u, 0.35, 0.08);
+
+        const auto m2 = ctrl.set_pitch(0.75, /*reanchor=*/false);
+        EXPECT_TRUE(m2.succeeded);
+        EXPECT_NEAR(cam.u, 0.75, 0.08);
+
+        const auto m3 = ctrl.set_pitch(0.0, /*reanchor=*/false);
+        EXPECT_TRUE(m3.succeeded);
+        EXPECT_NEAR(cam.u, 0.0, 0.02);
+
+        const auto m4 = ctrl.set_pitch(1.0, /*reanchor=*/false);
+        EXPECT_TRUE(m4.succeeded);
+        EXPECT_NEAR(cam.u, 1.0, 0.02);
+    }
+
+    // 2. 高/低灵敏度跨设备自适应步幅均准确收敛至 u = 0.50
+    for (double gain_mult : {2.4, 0.5}) {
+        VirtualPitchCam cam{&world_pano, 0.40};
+        cam.gain_u_per_dy = (1.0 / 900.0) * gain_mult;
+        petit::PitchControlConfig cfg{};
+        cfg.step_dy = 100.0;
+        cfg.max_limit_steps = 40;
+        cfg.max_elapsed_s = 12.0;
+        petit::PitchController ctrl(cam.make_io(), cfg);
+
+        const auto cal = ctrl.calibrate();
+        EXPECT_TRUE(cal.has_value());
+        const auto mv = ctrl.set_pitch(0.50, /*reanchor=*/true);
+        EXPECT_TRUE(mv.succeeded);
+        EXPECT_NEAR(cam.u, 0.50, 0.10);
+    }
+
+    // 3. 开启 auto_detect_polarity：反相 Y 轴准确检出 down_drag_sign=-1；密植树冠上视野反号绝不误翻！
+    {
+        VirtualPitchCam inv_cam{&world_pano, 0.5};
+        inv_cam.device_down_sign = -1;
+        petit::PitchControlConfig cfg{};
+        cfg.step_dy = 90.0;
+        cfg.auto_detect_polarity = true;
+        petit::PitchController inv_ctrl(inv_cam.make_io(), cfg);
+        const auto inv_cal = inv_ctrl.calibrate();
+        EXPECT_TRUE(inv_cal.has_value());
+        EXPECT_EQ(inv_cal->down_drag_sign, -1);
+        const auto inv_mv = inv_ctrl.set_pitch(0.40, true);
+        EXPECT_TRUE(inv_mv.succeeded);
+        EXPECT_NEAR(inv_cam.u, 0.40, 0.10);
+
+        VirtualPitchCam canopy_cam{&world_pano, 0.5};
+        canopy_cam.device_down_sign = +1;
+        canopy_cam.canopy_opposite_upper = true;
+        petit::PitchController canopy_ctrl(canopy_cam.make_io(), cfg);
+        const auto canopy_cal = canopy_ctrl.calibrate();
+        EXPECT_TRUE(canopy_cal.has_value());
+        // 下半区地面光流保护：密植树林头顶树冠反号视差绝不能误触发 Y 轴反转！
+        EXPECT_EQ(canopy_cal->down_drag_sign, +1);
+    }
+
+    // 4. lock_top_down_pitch 集成验证：
+    //    (a) 纹理场景下自动用光流驱动压底且全程严守移动端 +dy 极性；
+    //    (b) 低纹理/空帧安全回退固定 passes 次 +120px 下压。
+    {
+        struct PitchClock final : public petit::IClock {
+            double t = 0.0;
+            double now_s() const override { return t; }
+            void sleep_s(double s) override { if (s > 0.0) t += s; }
+        };
+        struct PitchTouch final : public petit::ITouchBackend {
+            VirtualPitchCam* cam = nullptr;
+            std::vector<double> dy_drags;
+            int y0 = 0;
+            int y1 = 0;
+            bool down = false;
+            bool touch_down(int c, int, int y, int) override {
+                if (c == petit::VirtualJoystick::kCameraContact) {
+                    down = true;
+                    y0 = y;
+                    y1 = y;
+                }
+                return true;
+            }
+            bool touch_move(int c, int, int y, int) override {
+                if (c == petit::VirtualJoystick::kCameraContact && down) y1 = y;
+                return true;
+            }
+            bool touch_up(int c) override {
+                if (c == petit::VirtualJoystick::kCameraContact && down) {
+                    const double dy = static_cast<double>(y1 - y0);
+                    dy_drags.push_back(dy);
+                    if (cam != nullptr) (void)cam->send_dy(dy);
+                    down = false;
+                }
+                return true;
+            }
+            bool click(int, int, int, int) override { return true; }
+            bool swipe(int, int, int, int, int, int, int) override { return true; }
+        };
+        struct PitchFrames final : public petit::IFrameSource {
+            VirtualPitchCam* cam = nullptr;
+            bool solid_mode = false;
+            petit::Result<petit::Image> capture() override {
+                if (solid_mode) {
+                    petit::Image blank(640, 360, petit::PixelFormat::BGR24, 0);
+                    blank.fill_bgr(140, 160, 150);
+                    return petit::Result<petit::Image>::success(std::move(blank));
+                }
+                return petit::Result<petit::Image>::success(cam->capture());
+            }
+        };
+
+        PitchClock clk;
+        petit::CoordMapper mapper(1280, 720);
+
+        // (a) 真实纹理场景：从 u=0.45 压至全俯视 u=0.0，所有拖拽严格为 +dy > 0 且自动饱和停步
+        VirtualPitchCam cam{&world_pano, 0.45};
+        cam.gain_u_per_dy = 1.0 / 700.0;
+        PitchTouch tb;
+        tb.cam = &cam;
+        petit::TouchGuard guard(tb, petit::capability_for_backend(petit::BackendMode::Shizuku));
+        petit::VirtualJoystick stick(guard, mapper, clk);
+        PitchFrames frames;
+        frames.cam = &cam;
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &guard;
+        ctx.clock = &clk;
+        ctx.mapper = &mapper;
+
+        EXPECT_TRUE(petit::lock_top_down_pitch(ctx, stick, 5));
+        EXPECT_NEAR(cam.u, 0.0, 0.02);
+        EXPECT_TRUE(tb.dy_drags.size() >= std::size_t{3});
+        for (double dy : tb.dy_drags) {
+            EXPECT_TRUE(dy > 100.0);
+        }
+
+        // (b) 纯色低纹理场景：平滑回退至固定 5 次 +120px 下压
+        tb.dy_drags.clear();
+        tb.cam = nullptr;
+        frames.solid_mode = true;
+        EXPECT_TRUE(petit::lock_top_down_pitch(ctx, stick, 5));
+        EXPECT_EQ(tb.dy_drags.size(), std::size_t{5});
+        for (double dy : tb.dy_drags) {
+            EXPECT_NEAR(dy, 120.0, 2.0);
+        }
     }
 }
 

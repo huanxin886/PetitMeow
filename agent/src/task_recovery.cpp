@@ -12,6 +12,7 @@
 #include "petit/dialogue_detector.hpp"
 #include "petit/food_vision.hpp"
 #include "petit/nav/task_nav_actions.hpp"
+#include "petit/pitch_control.hpp"
 #include "petit/route_metrics.hpp"
 #include "petit/virtual_joystick.hpp"
 #include "petit/water_vision.hpp"
@@ -1141,17 +1142,55 @@ bool lock_top_down_pitch(TaskContext& ctx, VirtualJoystick& stick, int passes) {
         return false;
     }
     const int n = std::clamp(passes, 1, 10);
-    for (int i = 0; i < n; ++i) {
-        if (ctx.should_stop()) {
-            return false;
+
+    auto run_fixed_passes = [&](int count) -> bool {
+        for (int i = 0; i < count; ++i) {
+            if (ctx.should_stop()) {
+                return false;
+            }
+            // 真机实测极性：+dy 压向顶部全俯视，-dy 抬向天空。
+            (void)stick.drag_camera(0.0, 120.0, 4, 0.012, /*resume_move=*/false);
+            if (i + 1 < count && !ctx.should_stop()) {
+                ctx.clock->sleep_s(0.02);
+            }
         }
-        // 真机实测极性：+dy 压向顶部全俯视，-dy 抬向天空。
-        (void)stick.drag_camera(0.0, 120.0, 4, 0.012, /*resume_move=*/false);
-        if (i + 1 < n && !ctx.should_stop()) {
-            ctx.clock->sleep_s(0.02);
+        return !ctx.should_stop();
+    };
+
+    // 优先使用无参照光流俯仰控制器（#414）：有真实背景纹理时按视觉饱和自动停步，
+    // 无帧/抓帧失败/纯色低纹理（含离线单测静态画布）自动平滑回退原有固定步数下压。
+    if (ctx.frames != nullptr) {
+        if (auto cap = ctx.frames->capture(); cap.ok() && !cap.value.empty()) {
+            double bg_std = 0.0;
+            double vgrad = 0.0;
+            inspect_pitch_background_texture(cap.value.view(), bg_std, vgrad, PitchZone::Full);
+            if (bg_std >= 8.0 && vgrad >= 2.0) {
+                PitchControlConfig pcfg{};
+                pcfg.step_dy = 120.0;
+                pcfg.down_drag_sign = +1; // 严守真机已验证 +dy 压向全俯视极性
+                pcfg.auto_detect_polarity = false;
+                pcfg.stop_confirm_steps = 2;
+                pcfg.max_limit_steps = std::max(n + 3, 8);
+                pcfg.max_elapsed_s = 3.5;
+                pcfg.step_settle_s = 0.03;
+
+                const ImageView init_view = cap.value.view();
+                PitchController ctrl = PitchController::for_task(ctx, stick, pcfg);
+                const auto drive = ctrl.drive_to_limit(PitchDirection::Down, &init_view);
+                if (drive.stopped || ctx.should_stop()) {
+                    return false;
+                }
+                if (drive.reached_limit || drive.valid_flow_steps > 0) {
+                    return !ctx.should_stop();
+                }
+                // 光流不可信/纹理不足时补齐剩余固定下压步数。
+                const int remain = std::max(0, n - drive.steps);
+                return (remain > 0) ? run_fixed_passes(remain) : !ctx.should_stop();
+            }
         }
     }
-    return !ctx.should_stop();
+
+    return run_fixed_passes(n);
 }
 
 std::optional<Point> find_corner_skip_button(TaskContext& ctx, const ImageView& fv) {
