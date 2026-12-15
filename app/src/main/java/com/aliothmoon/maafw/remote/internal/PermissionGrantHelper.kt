@@ -13,6 +13,7 @@ object PermissionGrantHelper {
     private const val MANAGE_STORAGE_OP_NAME = "MANAGE_EXTERNAL_STORAGE"
     /** 已列在 ENABLED_ACCESSIBILITY_SERVICES 但服务未绑定时，先移除再写回的触发重绑间隔 */
     private const val ACCESSIBILITY_REBIND_DELAY_MS = 150L
+    private val accessibilityGrantLock = Any()
     private val PACKAGE_NAME_REGEX = Regex("^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+$")
     private val APPOPS_ALLOW_REGEX =
         Regex("""(?im)(?:^|:\s*)MANAGE_EXTERNAL_STORAGE\s*:\s*allow\b""")
@@ -64,9 +65,10 @@ object PermissionGrantHelper {
 
     /**
      * 启用或自愈重绑无障碍服务（纯 JVM 可测）：
-     * - 严格按 `:` 分隔做精确项匹配，并核对 `ACCESSIBILITY_ENABLED == 1`；
-     * - 调用方仅在无障碍未连通时请求重授：若组件名已在列表中（含宿主被 ROM 强杀后系统断绑残留），
-     *   不再假启用短路跳过，而是先移除再短暂等待写回并置 `ACCESSIBILITY_ENABLED = 1` 触发系统重绑；
+     * - 严格按 `:` 分隔并按规范化全限定组件名等价匹配（兼容系统简写 `pkg/.sub.Service` 与全名 `pkg/pkg.sub.Service`），
+     *   并核对 `ACCESSIBILITY_ENABLED == 1`；
+     * - 若目标组件已在列表中，先移除所有等价项、等待后**重新读取最新列表**再合入目标组件并置 `ACCESSIBILITY_ENABLED = 1`，
+     *   避免并发覆盖其他无障碍服务或写入重复条目；
      * - 写后读回双重核验，写失败或未生效如实返回 `false`。
      */
     internal fun grantAccessibilityService(
@@ -77,48 +79,70 @@ object PermissionGrantHelper {
         writeAccessibilityEnabled: (Int) -> Boolean,
         sleepMs: (Long) -> Unit = { Thread.sleep(it) },
     ): Boolean {
-        val trimmed = serviceId.trim()
-        if (trimmed.isEmpty()) return false
+        return synchronized(accessibilityGrantLock) {
+            val trimmed = serviceId.trim()
+            if (trimmed.isEmpty()) return@synchronized false
 
-        val existingEntries = parseEnabledAccessibilityServices(readEnabledServices())
-        val alreadyListed = existingEntries.any { it == trimmed }
-        val wasEnabled = readAccessibilityEnabled() == 1
+            val existingEntries = parseEnabledAccessibilityServices(readEnabledServices())
+            val alreadyListed = existingEntries.any { isSameAccessibilityService(it, trimmed) }
+            val wasEnabled = readAccessibilityEnabled() == 1
 
-        val writeOk = if (alreadyListed) {
-            val withoutTarget = existingEntries.filterNot { it == trimmed }.joinToString(":")
-            val removedOk = writeEnabledServices(withoutTarget)
-            if (ACCESSIBILITY_REBIND_DELAY_MS > 0L) {
-                sleepMs(ACCESSIBILITY_REBIND_DELAY_MS)
-            }
-            val restored = if (withoutTarget.isEmpty()) trimmed else "$withoutTarget:$trimmed"
-            val readdedOk = writeEnabledServices(restored)
-            val enabledOk = writeAccessibilityEnabled(1)
-            removedOk && readdedOk && enabledOk
-        } else {
-            val newServices = (existingEntries + trimmed).joinToString(":")
-            val addedOk = writeEnabledServices(newServices)
-            val enabledOk = writeAccessibilityEnabled(1)
-            addedOk && enabledOk
-        }
-
-        val verifiedListed = parseEnabledAccessibilityServices(readEnabledServices()).any { it == trimmed }
-        val verifiedEnabled = readAccessibilityEnabled() == 1
-        val ok = writeOk && verifiedListed && verifiedEnabled
-        if (ok) {
-            if (alreadyListed) {
-                Ln.i("$TAG: Accessibility service rebind triggered: $trimmed (wasEnabled=$wasEnabled)")
+            val writeOk = if (alreadyListed) {
+                val withoutTarget = existingEntries
+                    .filterNot { isSameAccessibilityService(it, trimmed) }
+                    .joinToString(":")
+                val removedOk = writeEnabledServices(withoutTarget)
+                if (ACCESSIBILITY_REBIND_DELAY_MS > 0L) {
+                    sleepMs(ACCESSIBILITY_REBIND_DELAY_MS)
+                }
+                // 等待后重读最新系统配置再合入，防止覆盖等待窗口内其他无障碍服务的并发变更
+                val latestEntries = parseEnabledAccessibilityServices(readEnabledServices())
+                    .filterNot { isSameAccessibilityService(it, trimmed) }
+                val restored = (latestEntries + trimmed).joinToString(":")
+                val readdedOk = writeEnabledServices(restored)
+                val enabledOk = writeAccessibilityEnabled(1)
+                removedOk && readdedOk && enabledOk
             } else {
-                Ln.i("$TAG: Accessibility service enabled: $trimmed")
+                val newServices = (existingEntries + trimmed).joinToString(":")
+                val addedOk = writeEnabledServices(newServices)
+                val enabledOk = writeAccessibilityEnabled(1)
+                addedOk && enabledOk
             }
-        } else {
-            Ln.w(
-                "$TAG: Accessibility service enable/rebind failed: $trimmed " +
-                    "(alreadyListed=$alreadyListed, wasEnabled=$wasEnabled, writeOk=$writeOk, " +
-                    "verifiedListed=$verifiedListed, verifiedEnabled=$verifiedEnabled)",
-            )
+
+            val verifiedListed = parseEnabledAccessibilityServices(readEnabledServices())
+                .any { isSameAccessibilityService(it, trimmed) }
+            val verifiedEnabled = readAccessibilityEnabled() == 1
+            val ok = writeOk && verifiedListed && verifiedEnabled
+            if (ok) {
+                if (alreadyListed) {
+                    Ln.i("$TAG: Accessibility service rebind triggered: $trimmed (wasEnabled=$wasEnabled)")
+                } else {
+                    Ln.i("$TAG: Accessibility service enabled: $trimmed")
+                }
+            } else {
+                Ln.w(
+                    "$TAG: Accessibility service enable/rebind failed: $trimmed " +
+                        "(alreadyListed=$alreadyListed, wasEnabled=$wasEnabled, writeOk=$writeOk, " +
+                        "verifiedListed=$verifiedListed, verifiedEnabled=$verifiedEnabled)",
+                )
+            }
+            ok
         }
-        return ok
     }
+
+    /** 将 `pkg/.sub.Cls` 简写与 `pkg/pkg.sub.Cls` 全名统一规范化为全限定组件名。 */
+    internal fun canonicalAccessibilityServiceId(entry: String): String {
+        val trimmed = entry.trim()
+        val slash = trimmed.indexOf('/')
+        if (slash <= 0 || slash == trimmed.lastIndex) return trimmed
+        val pkg = trimmed.substring(0, slash)
+        val cls = trimmed.substring(slash + 1)
+        val fullCls = if (cls.startsWith('.')) "$pkg$cls" else cls
+        return "$pkg/$fullCls"
+    }
+
+    private fun isSameAccessibilityService(a: String, b: String): Boolean =
+        canonicalAccessibilityServiceId(a) == canonicalAccessibilityServiceId(b)
 
     private fun parseEnabledAccessibilityServices(raw: String): List<String> =
         raw.split(':').map { it.trim() }.filter { it.isNotEmpty() }

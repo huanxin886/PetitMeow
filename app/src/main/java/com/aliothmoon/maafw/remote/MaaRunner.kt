@@ -508,19 +508,12 @@ class MaaRunner(
         } finally {
             runCatching { awaitTaskerStopped() }
                 .onFailure { Ln.w("MaaRunner: waiting for tasker to stop aborted: $it") }
-            // 自动任务收尾兜底：无论正常结束、异常中断还是停控，释放归属本次自动化的触控槽后再解除 running 态
-            val cleanupDisplayId = resolveCleanupDisplayId(payload)
-            runCatching { onReleaseTouches(executionId, cleanupDisplayId) }
-                .onSuccess { released ->
-                    if (!released) {
-                        Ln.w("MaaRunner: final touch cleanup returned false (runId=$executionId, displayId=$cleanupDisplayId)")
-                    }
-                }
-                .onFailure { err -> Ln.w("MaaRunner: final touch cleanup failed: ${err.message}") }
-            val finalSummary = summary ?: coordinator.buildRunSummary(
-                fatalOutcome = RunOutcome.FAILED,
-                fatalReason = "run-summary-missing",
-                currentDisplayGeneration = currentDisplayGeneration(),
+            // 自动任务收尾兜底：无论正常结束、异常中断还是停控，释放归属本次自动化的触控槽，并将 false/异常传播进终态摘要
+            val finalSummary = finalizeRunCleanupAndSummary(
+                payload = payload,
+                coordinator = coordinator,
+                summary = summary,
+                currentDisplayGen = currentDisplayGeneration(),
             )
             val summaryJson = runPlanWireJson.encodeToString(finalSummary)
             storeRunSummary(executionId, summaryJson)
@@ -799,22 +792,72 @@ class MaaRunner(
             PrimaryDisplayManager.DISPLAY_ID
         } else {
             VirtualDisplayManager.getDisplayId().takeIf { it > PrimaryDisplayManager.DISPLAY_ID }
-                ?: boundDisplayId.takeIf { it > PrimaryDisplayManager.DISPLAY_ID }
+                ?: boundDisplayId?.takeIf { it > PrimaryDisplayManager.DISPLAY_ID }
                 ?: DefaultDisplayConfig.DISPLAY_NONE
         }
 
-    private fun releaseTouchesSafely(coordinator: RunDispatchCoordinator, displayId: Int) {
+    internal fun finalizeRunCleanupAndSummary(
+        payload: RunPlanPayload,
+        coordinator: RunDispatchCoordinator,
+        summary: RunSummaryWire?,
+        currentDisplayGen: Long,
+    ): RunSummaryWire {
+        val cleanupError = releaseTouchesSafely(coordinator, resolveCleanupDisplayId(payload))
+        val baseSummary = summary ?: coordinator.buildRunSummary(
+            fatalOutcome = RunOutcome.FAILED,
+            fatalReason = "run-summary-missing",
+            currentDisplayGeneration = currentDisplayGen,
+        )
+        return attachFinalCleanupError(baseSummary, cleanupError)
+    }
+
+    internal fun attachFinalCleanupError(
+        summary: RunSummaryWire,
+        cleanupError: String?,
+    ): RunSummaryWire {
+        val detail = cleanupError?.trim()?.takeIf(String::isNotEmpty) ?: return summary
+        if (summary.taskOutcomes.isNotEmpty()) {
+            val last = summary.taskOutcomes.last()
+            val existing = last.evidence["cleanupErrors"].orEmpty()
+            val merged = when {
+                existing.isBlank() -> detail
+                existing.contains(detail) -> existing
+                else -> "$existing; $detail"
+            }
+            val updatedLast = last.copy(
+                evidence = last.evidence + ("cleanupErrors" to merged),
+            )
+            return summary.copy(
+                taskOutcomes = summary.taskOutcomes.dropLast(1) + updatedLast,
+            )
+        }
+        // prepare 失败或无 taskOutcomes 时作为次要诊断附入 summary.reason，不覆盖首因
+        val mergedReason = when {
+            summary.reason.isBlank() -> detail
+            summary.reason.contains(detail) -> summary.reason
+            else -> "${summary.reason}; $detail"
+        }
+        return summary.copy(reason = mergedReason)
+    }
+
+    private fun releaseTouchesSafely(coordinator: RunDispatchCoordinator, displayId: Int): String? {
+        var recordedError: String? = null
         runCatching { onReleaseTouches(coordinator.executionId, displayId) }
             .onSuccess { released ->
                 if (!released) {
+                    val detail = "touchCleanup: returned false (displayId=$displayId)"
                     Ln.w("MaaRunner: touch cleanup returned false (runId=${coordinator.executionId}, displayId=$displayId)")
-                    coordinator.recordCleanupError("touchCleanup: returned false (displayId=$displayId)")
+                    coordinator.recordCleanupError(detail)
+                    recordedError = detail
                 }
             }
             .onFailure { err ->
+                val detail = "touchCleanup: ${err.message ?: err.javaClass.simpleName}"
                 Ln.w("MaaRunner: touch cleanup failed: ${err.message}")
-                coordinator.recordCleanupError("touchCleanup: ${err.message ?: err.javaClass.simpleName}")
+                coordinator.recordCleanupError(detail)
+                recordedError = detail
             }
+        return recordedError
     }
 
     private fun effectiveDisplayGeneration(payload: RunPlanPayload, strictDisplay: Boolean): Long {

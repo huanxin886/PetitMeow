@@ -481,7 +481,7 @@ class RemoteServicePrimaryIsolationTest {
     }
 
     @Test
-    fun `executeStaleFrameVerdict 真实落地 CONTROLLED_RECOVER（先 repin，必要时重建 VD 并更新期望代次）`() {
+    fun `executeStaleFrameVerdict 严格同代原地受控恢复，失败时标记下次重建并受控停机而不中途换屏`() {
         val recoverVerdict = FrameHealthVerdict(
             status = FrameHealthStatus.CAPTURE_STALE,
             errorCode = DisplayErrorCodes.CAPTURE_STALE,
@@ -495,8 +495,9 @@ class RemoteServicePrimaryIsolationTest {
             detail = "stalled",
         )
 
-        // 1. 虚拟屏正常存活且 repin 成功 -> 执行原地 repin 恢复，不触发重建也不触发熔断
+        // 1. 同 vdId / 同代次原地 wake + readback + repin 成功 -> 如实记录 executed=true，不触发停机也不标记重建
         val events1 = mutableListOf<String>()
+        var recreateMarked1 = false
         val outcome1 = executeStaleFrameVerdict(
             verdict = recoverVerdict,
             releaseAutomationTouches = { events1 += "release_auto_touches" },
@@ -514,21 +515,24 @@ class RemoteServicePrimaryIsolationTest {
                 events1 += "repin:$pkg@$vd"
                 true
             },
-            recreateVirtualDisplay = { throw AssertionError("in-place repin succeeded; must not recreate VD") },
-            onDisplayGenerationUpdated = { events1 += "gen:$it" },
+            markVirtualDisplayNeedsRecreate = { recreateMarked1 = true },
             reapplyFocusBoost = { events1 += "focus:$it" },
             syncKeepAlive = { events1 += "keepalive" },
-            onStopForFailure = { _, _ -> throw AssertionError("CONTROLLED_RECOVER must not immediately stop runner") },
+            onStopForFailure = { _, _ -> throw AssertionError("in-place recovery succeeded; must not stop runner") },
             logInfo = {},
             logWarn = {},
         )
         assertNotNull(outcome1)
         assertTrue(outcome1!!.executed)
-        assertEquals("repin_refresh", outcome1.action)
+        assertEquals("inplace_repin_refresh", outcome1.action)
+        assertEquals(1L, outcome1.displayGeneration)
+        assertFalse(recreateMarked1)
+        assertFalse(outcome1.escalatedToStop)
         assertEquals(listOf("release_auto_touches", "repin:com.miHoYo.Planet@2", "focus:2", "keepalive"), events1)
 
-        // 2. 原地 repin 失败 -> 受控重建虚拟屏、更新期望代次并重新 repin 至新屏
+        // 2. 原地 repin 失败 -> 严禁运行中 restart 换新 vdId；诚实记录 executed=false、标记下次启动前重建并受控停机
         val events2 = mutableListOf<String>()
+        val stopped2 = mutableListOf<Pair<String, String>>()
         val outcome2 = executeStaleFrameVerdict(
             verdict = recoverVerdict,
             releaseAutomationTouches = { events2 += "release_auto_touches" },
@@ -544,30 +548,31 @@ class RemoteServicePrimaryIsolationTest {
             refreshDisplayReadback = { true },
             repinAppToDisplay = { pkg, vd ->
                 events2 += "repin:$pkg@$vd"
-                vd == 3
+                false
             },
-            recreateVirtualDisplay = {
-                events2 += "recreate_vd"
-                3 to 2L
+            markVirtualDisplayNeedsRecreate = { events2 += "mark_recreate_next_start" },
+            onStopForFailure = { code, reason ->
+                events2 += "stop_for_failure:$code"
+                stopped2 += code to reason
             },
-            onDisplayGenerationUpdated = { events2 += "gen:$it" },
-            reapplyFocusBoost = { events2 += "focus:$it" },
-            syncKeepAlive = { events2 += "keepalive" },
-            onStopForFailure = { _, _ -> throw AssertionError("CONTROLLED_RECOVER must not stop runner") },
             logInfo = {},
             logWarn = {},
         )
         assertNotNull(outcome2)
-        assertTrue(outcome2!!.executed)
-        assertEquals("recreate_vd", outcome2.action)
-        assertEquals(1L, outcome2.fromGeneration)
-        assertEquals(2L, outcome2.toGeneration)
+        assertFalse(outcome2!!.executed)
+        assertEquals("inplace_repin_failed", outcome2.action)
+        assertTrue(outcome2.scheduledRecreateForNextStart)
+        assertTrue(outcome2.escalatedToStop)
+        assertEquals(1, stopped2.size)
+        assertEquals(DisplayErrorCodes.CAPTURE_STALE, stopped2.single().first)
         assertEquals(
-            listOf("release_auto_touches", "repin:com.miHoYo.Planet@2", "recreate_vd", "gen:2", "repin:com.miHoYo.Planet@3", "focus:3", "keepalive"),
+            listOf("release_auto_touches", "repin:com.miHoYo.Planet@2", "mark_recreate_next_start", "stop_for_failure:CAPTURE_STALE"),
             events2,
         )
 
-        // 3. 无活跃虚拟屏时如实记录 executed=false（不再空转假装已恢复）
+        // 3. 原虚拟屏已丢失 -> 标记下次重建并安全退化至受控停机，绝不让运行中的 MaaRunner 滞留无效屏
+        var recreateMarked3 = false
+        val stopped3 = mutableListOf<String>()
         val outcome3 = executeStaleFrameVerdict(
             verdict = recoverVerdict,
             releaseAutomationTouches = {},
@@ -582,18 +587,20 @@ class RemoteServicePrimaryIsolationTest {
             ensureDisplayAwake = { false },
             refreshDisplayReadback = { false },
             repinAppToDisplay = { _, _ -> false },
-            recreateVirtualDisplay = { -1 to 0L },
-            onDisplayGenerationUpdated = {},
-            onStopForFailure = { _, _ -> },
+            markVirtualDisplayNeedsRecreate = { recreateMarked3 = true },
+            onStopForFailure = { code, _ -> stopped3 += code },
             logInfo = {},
             logWarn = {},
         )
         assertNotNull(outcome3)
         assertFalse(outcome3!!.executed)
-        assertEquals("skipped_no_virtual_display", outcome3.action)
+        assertEquals("vd_lost_stop", outcome3.action)
+        assertTrue(recreateMarked3)
+        assertTrue(outcome3.escalatedToStop)
+        assertEquals(listOf(DisplayErrorCodes.CAPTURE_STALE), stopped3)
 
         // 4. STOP_AND_DIAGNOSE 正常触发业务熔断停机
-        val stopped = mutableListOf<Pair<String, String>>()
+        val stopped4 = mutableListOf<Pair<String, String>>()
         val stopOutcome = executeStaleFrameVerdict(
             verdict = recoverVerdict.copy(recoveryAction = RecoveryAction.STOP_AND_DIAGNOSE),
             releaseAutomationTouches = {},
@@ -608,13 +615,11 @@ class RemoteServicePrimaryIsolationTest {
             ensureDisplayAwake = { true },
             refreshDisplayReadback = { true },
             repinAppToDisplay = { _, _ -> false },
-            recreateVirtualDisplay = { -1 to 0L },
-            onDisplayGenerationUpdated = {},
-            onStopForFailure = { code, reason -> stopped += code to reason },
+            onStopForFailure = { code, reason -> stopped4 += code to reason },
             logInfo = {},
             logWarn = {},
         )
         assertNull(stopOutcome)
-        assertEquals(listOf(DisplayErrorCodes.CAPTURE_STALE to "stalled"), stopped)
+        assertEquals(listOf(DisplayErrorCodes.CAPTURE_STALE to "stalled"), stopped4)
     }
 }

@@ -126,8 +126,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
         Thread(runnable, "preview-detach-debounce").apply { isDaemon = true }
     }
     private val staleFrameGuardActive = AtomicBoolean(false)
-    // 当前运行轮期望的虚拟屏代次：受控恢复重建 VD 后可同步更新，避免下一拍误判 DISPLAY_GENERATION_STALE
-    private val activeExpectedDisplayGen = AtomicLong(0L)
+    // 原地受控恢复失败后标记下次启动前重建 VD，严禁在 MaaRunner 运行中途静默换新 vdId/代次
+    private val pendingVirtualDisplayRecreate = AtomicBoolean(false)
     private val staleRecoveryInProgress = AtomicBoolean(false)
     private val lastControlledRecoveryOutcome = AtomicReference<ControlledRecoveryOutcome?>(null)
     // 记录已发起停止请求：在 MaaTaskerPostStop 至 Agent 物理退出的窗口期阻断 shellFallback touchUp 补发点击
@@ -411,8 +411,9 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     private fun startBackgroundDisplay(): Int {
         val reused = VirtualDisplayManager.getDisplayId()
-        if (reused != DefaultDisplayConfig.DISPLAY_NONE && !PowerController.ensureDisplayAwake(reused)) {
-            Ln.w("$TAG: display $reused asleep, recreating")
+        val recreateRequested = pendingVirtualDisplayRecreate.getAndSet(false)
+        if (reused != DefaultDisplayConfig.DISPLAY_NONE && (recreateRequested || !PowerController.ensureDisplayAwake(reused))) {
+            Ln.w("$TAG: display $reused requires recreate (flagged=$recreateRequested), recreating")
             stopBackgroundDisplay()
         }
         val cfg = VirtualDisplayManager.getConfig()
@@ -446,6 +447,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     private fun stopBackgroundDisplay() {
+        pendingVirtualDisplayRecreate.set(false)
         staleFrameGuardActive.set(false)
         GameFpsMonitor.stop()
         StaleFrameGuard.stop()
@@ -947,12 +949,11 @@ class RemoteServiceImpl : RemoteService.Stub() {
             },
             startWatchdog = { AppWatchdog.startWatching(runner::isRunning) },
             startStaleFrameGuard = {
-                activeExpectedDisplayGen.set(expectedDisplayGen)
                 lastControlledRecoveryOutcome.set(null)
                 staleFrameGuardActive.set(true)
                 StaleFrameGuard.start(
                     isRunActive = runner::isRunning,
-                    expectedDisplayGeneration = { activeExpectedDisplayGen.get() },
+                    expectedDisplayGeneration = { expectedDisplayGen },
                     targetPackageProvider = { AppWatchdog.targetPackage },
                     isColdStartActive = { runner.isColdStartTaskActive() },
                     onVerdict = ::handleStaleFrameVerdict,
@@ -983,13 +984,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             ensureDisplayAwake = PowerController::ensureDisplayAwake,
             refreshDisplayReadback = { VirtualDisplayManager.refreshReadback(strictMatch = false)?.ok == true },
             repinAppToDisplay = ActivityUtils::repinAppToDisplay,
-            recreateVirtualDisplay = {
-                synchronized(DisplayLifecycle.lock) {
-                    VirtualDisplayManager.restart()
-                    VirtualDisplayManager.getDisplayId() to VirtualDisplayManager.getDisplayGeneration()
-                }
-            },
-            onDisplayGenerationUpdated = { newGen -> activeExpectedDisplayGen.set(newGen) },
+            markVirtualDisplayNeedsRecreate = { pendingVirtualDisplayRecreate.set(true) },
             reapplyFocusBoost = { vdId -> VirtualDisplayManager.applyFocusBoostIfEnabled(vdId) },
             syncKeepAlive = ::syncUserActivityKeepAlive,
             onStopForFailure = { errorCode, reason ->
@@ -2167,17 +2162,19 @@ internal data class ControlledRecoveryOutcome(
     val executed: Boolean,
     val action: String,
     val detail: String,
-    val fromGeneration: Long,
-    val toGeneration: Long,
+    val displayGeneration: Long,
+    val scheduledRecreateForNextStart: Boolean = false,
+    val escalatedToStop: Boolean = false,
 )
 
 /**
  * VD-01 `StaleFrameGuard` 分诊处置执行器（纯 JVM 可测）：
  * - 阻断输入时先释放自动化触控（绝不强杀活跃 `PREVIEW` 租约）；
- * - 收到 `CONTROLLED_RECOVER` 时执行真实受控恢复并如实记录 [ControlledRecoveryOutcome.executed]：
- *   1. 先唤醒虚拟屏、刷新只读几何回读并核验目标应用仍在目标虚拟屏，必要时触发 `repin` 拉回或促发重绘；
- *   2. 若虚拟屏已休眠不可唤醒、回读失效或原地 `repin` 无法恢复，则受控重建 VD 并递增更新期望代次后再 `repin`；
- *   3. 绝不空转记账，也绝不循环强杀目标应用；
+ * - 收到 `CONTROLLED_RECOVER` 时仅执行**严格同代次/同 `vdId` 原地受控恢复**（`wake` + `readback` + `verify` +
+ *   `repin` 聚焦回同一 `vdId`），严禁在 `MaaRunner` 运行中途静默 `restart()` 换新 `vdId`/代次导致原生控制器
+ *   固化旧 `display_id` 或与 `frozenDisplayGeneration` 脱节；
+ * - 若原 `vdId` 失效/休眠不可唤醒/代次漂移或原地 `repin` 失败，诚实记录 `executed = false`，通过
+ *   [markVirtualDisplayNeedsRecreate] 标记下次启动前重建 VD，并安全退化至 [onStopForFailure] 受控停机诊断；
  * - 收到 `STOP_AND_DIAGNOSE` 时直接调用 [onStopForFailure] 业务熔断停机。
  */
 internal fun executeStaleFrameVerdict(
@@ -2194,8 +2191,7 @@ internal fun executeStaleFrameVerdict(
     ensureDisplayAwake: (Int) -> Boolean,
     refreshDisplayReadback: () -> Boolean,
     repinAppToDisplay: (packageName: String, displayId: Int) -> Boolean,
-    recreateVirtualDisplay: () -> Pair<Int, Long>,
-    onDisplayGenerationUpdated: (Long) -> Unit,
+    markVirtualDisplayNeedsRecreate: () -> Unit = {},
     reapplyFocusBoost: (Int) -> Unit = {},
     syncKeepAlive: () -> Unit = {},
     onStopForFailure: (errorCode: String, reason: String) -> Unit,
@@ -2219,15 +2215,14 @@ internal fun executeStaleFrameVerdict(
         }
 
         RecoveryAction.CONTROLLED_RECOVER -> {
-            val fromGen = currentDisplayGeneration()
+            val liveGen = currentDisplayGeneration()
             if (isDestroyed() || !isBackgroundMode() || !isRunnerRunning()) {
                 val skipped = ControlledRecoveryOutcome(
                     attempted = true,
                     executed = false,
                     action = "skipped_inactive",
                     detail = "destroyed=${isDestroyed()} bg=${isBackgroundMode()} running=${isRunnerRunning()}",
-                    fromGeneration = fromGen,
-                    toGeneration = fromGen,
+                    displayGeneration = liveGen,
                 )
                 logWarn("${RemoteServiceImpl.TAG}: controlled recovery not executed: ${skipped.action} (${skipped.detail})")
                 return skipped
@@ -2238,29 +2233,35 @@ internal fun executeStaleFrameVerdict(
                     executed = false,
                     action = "skipped_in_progress",
                     detail = "another controlled recovery is already running",
-                    fromGeneration = fromGen,
-                    toGeneration = fromGen,
+                    displayGeneration = liveGen,
                 )
                 logInfo("${RemoteServiceImpl.TAG}: controlled recovery skipped: already in progress")
                 return busy
             }
             return try {
                 val vdId = activeVirtualDisplayId()
-                if (vdId <= Display.DEFAULT_DISPLAY) {
+                val errorCode = verdict.errorCode ?: DisplayErrorCodes.CAPTURE_STALE
+                if (vdId <= Display.DEFAULT_DISPLAY || liveGen <= 0L) {
+                    markVirtualDisplayNeedsRecreate()
+                    val reason = "controlled recovery failed: virtual display unavailable (vd=$vdId gen=$liveGen); ${verdict.detail}"
+                    onStopForFailure(errorCode, reason)
                     val noVd = ControlledRecoveryOutcome(
                         attempted = true,
                         executed = false,
-                        action = "skipped_no_virtual_display",
-                        detail = "activeVirtualDisplayId=$vdId",
-                        fromGeneration = fromGen,
-                        toGeneration = fromGen,
+                        action = "vd_lost_stop",
+                        detail = reason,
+                        displayGeneration = liveGen,
+                        scheduledRecreateForNextStart = true,
+                        escalatedToStop = true,
                     )
-                    logWarn("${RemoteServiceImpl.TAG}: controlled recovery not executed: no active virtual display ($vdId)")
+                    logWarn("${RemoteServiceImpl.TAG}: controlled recovery aborted and escalated to stop: $noVd")
                     return noVd
                 }
 
                 val awake = runCatching { ensureDisplayAwake(vdId) }.getOrDefault(false)
                 val readbackOk = runCatching { refreshDisplayReadback() }.getOrDefault(false)
+                val genAfterReadback = currentDisplayGeneration()
+                val sameGeneration = genAfterReadback == liveGen
                 val targetPkg = runCatching { resolveTargetPackage(vdId) }.getOrNull()?.takeIf(String::isNotBlank)
                 val onDisplayBefore = if (targetPkg != null) {
                     runCatching { isTargetOnDisplay(targetPkg, vdId) }.getOrDefault(false)
@@ -2269,74 +2270,46 @@ internal fun executeStaleFrameVerdict(
                 }
 
                 var repinOk = false
-                if (targetPkg != null && awake && readbackOk) {
+                if (awake && readbackOk && sameGeneration && targetPkg != null) {
                     repinOk = runCatching { repinAppToDisplay(targetPkg, vdId) }.getOrDefault(false)
                     if (repinOk) {
                         reapplyFocusBoost(vdId)
                         syncKeepAlive()
-                        val action = if (onDisplayBefore) "repin_refresh" else "repin_redrift"
+                        val action = if (onDisplayBefore) "inplace_repin_refresh" else "inplace_repin_redrift"
                         val outcome = ControlledRecoveryOutcome(
                             attempted = true,
                             executed = true,
                             action = action,
-                            detail = "status=${verdict.status} vd=$vdId pkg=$targetPkg onDisplayBefore=$onDisplayBefore",
-                            fromGeneration = fromGen,
-                            toGeneration = currentDisplayGeneration(),
+                            detail = "status=${verdict.status} vd=$vdId gen=$liveGen pkg=$targetPkg onDisplayBefore=$onDisplayBefore",
+                            displayGeneration = liveGen,
                         )
-                        logInfo("${RemoteServiceImpl.TAG}: controlled recovery executed: $outcome")
+                        logInfo("${RemoteServiceImpl.TAG}: controlled recovery executed in-place: $outcome")
                         return outcome
                     }
                 }
 
-                val shouldRecreate = !awake ||
-                    !readbackOk ||
-                    verdict.status == FrameHealthStatus.CAPTURE_STALE ||
-                    verdict.status == FrameHealthStatus.FRAME_WHITE_PERSISTENT
-                if (shouldRecreate) {
-                    val (newVdId, newGen) = runCatching { recreateVirtualDisplay() }
-                        .getOrDefault(DefaultDisplayConfig.DISPLAY_NONE to 0L)
-                    if (newVdId > Display.DEFAULT_DISPLAY && newGen > 0L) {
-                        onDisplayGenerationUpdated(newGen)
-                        val repinnedAfterRecreate = if (targetPkg != null) {
-                            runCatching { repinAppToDisplay(targetPkg, newVdId) }.getOrDefault(false)
-                        } else {
-                            false
-                        }
-                        reapplyFocusBoost(newVdId)
-                        syncKeepAlive()
-                        val outcome = ControlledRecoveryOutcome(
-                            attempted = true,
-                            executed = true,
-                            action = "recreate_vd",
-                            detail = "status=${verdict.status} vd=$vdId->$newVdId gen=$fromGen->$newGen pkg=$targetPkg repin=$repinnedAfterRecreate",
-                            fromGeneration = fromGen,
-                            toGeneration = newGen,
-                        )
-                        logInfo("${RemoteServiceImpl.TAG}: controlled recovery executed: $outcome")
-                        return outcome
-                    }
-                    val failedRecreate = ControlledRecoveryOutcome(
-                        attempted = true,
-                        executed = false,
-                        action = "recreate_vd_failed",
-                        detail = "status=${verdict.status} vd=$vdId newVd=$newVdId gen=$fromGen->$newGen pkg=$targetPkg",
-                        fromGeneration = fromGen,
-                        toGeneration = currentDisplayGeneration(),
-                    )
-                    logWarn("${RemoteServiceImpl.TAG}: controlled recovery failed: $failedRecreate")
-                    return failedRecreate
+                // 原地同代恢复失败：绝不在运行中换新 vdId/代次；标记下次启动前重建并安全退化至受控停机诊断
+                markVirtualDisplayNeedsRecreate()
+                val failureAction = when {
+                    !awake -> "inplace_failed_display_asleep"
+                    !readbackOk || !sameGeneration -> "inplace_failed_display_invalid"
+                    targetPkg == null -> "inplace_failed_no_target"
+                    else -> "inplace_repin_failed"
                 }
-
-                val notExecuted = ControlledRecoveryOutcome(
+                val failDetail = "status=${verdict.status} vd=$vdId gen=$liveGen->$genAfterReadback " +
+                    "awake=$awake readbackOk=$readbackOk sameGen=$sameGeneration pkg=$targetPkg repinOk=$repinOk"
+                onStopForFailure(errorCode, "$failureAction ($failDetail); ${verdict.detail}")
+                val failed = ControlledRecoveryOutcome(
                     attempted = true,
                     executed = false,
-                    action = "repin_failed",
-                    detail = "status=${verdict.status} vd=$vdId pkg=$targetPkg awake=$awake readbackOk=$readbackOk repinOk=$repinOk",
-                    fromGeneration = fromGen,
-                    toGeneration = currentDisplayGeneration(),
+                    action = failureAction,
+                    detail = failDetail,
+                    displayGeneration = genAfterReadback,
+                    scheduledRecreateForNextStart = true,
+                    escalatedToStop = true,
                 )
-                logWarn("${RemoteServiceImpl.TAG}: controlled recovery not executed: $notExecuted")
-                notExecuted
+                logWarn("${RemoteServiceImpl.TAG}: in-place controlled recovery failed, escalated to stop: $failed")
+                failed
             } finally {
                 recoveryInProgress.set(false)
             }

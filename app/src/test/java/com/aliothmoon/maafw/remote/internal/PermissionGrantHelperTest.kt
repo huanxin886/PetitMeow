@@ -302,4 +302,46 @@ class PermissionGrantHelperTest {
         assertTrue(infoLogs.none { it.contains("Phantom process killer disabled") })
         assertTrue(warnLogs.any { it.contains("max_phantom_processes(exit=255)") })
     }
+
+    @Test
+    fun grantAccessibilityService_matchesShorthandEntryAndPreservesConcurrentChangesDuringRebind() {
+        val fullId = "com.aliothmoon.maafw/com.aliothmoon.maafw.service.AccessibilityHelperService"
+        val shortId = "com.aliothmoon.maafw/.service.AccessibilityHelperService"
+        val otherExisting = "com.example.existing/.Svc"
+        val concurrentlyAdded = "com.example.concurrent/.Svc"
+
+        assertEquals(fullId, PermissionGrantHelper.canonicalAccessibilityServiceId(shortId))
+        assertEquals(fullId, PermissionGrantHelper.canonicalAccessibilityServiceId(fullId))
+
+        var storedServices = "$otherExisting:$shortId"
+        var storedEnabled = 1
+        val writes = mutableListOf<String>()
+
+        val ok = PermissionGrantHelper.grantAccessibilityService(
+            serviceId = fullId,
+            readEnabledServices = { storedServices },
+            writeEnabledServices = { value ->
+                writes += value
+                storedServices = value
+                true
+            },
+            readAccessibilityEnabled = { storedEnabled },
+            writeAccessibilityEnabled = { value ->
+                storedEnabled = value
+                true
+            },
+            sleepMs = {
+                // 模拟 150ms 等待窗口期间系统/用户并发新增另一个无障碍服务
+                storedServices = if (storedServices.isEmpty()) concurrentlyAdded else "$storedServices:$concurrentlyAdded"
+            },
+        )
+
+        assertTrue(ok)
+        // 识别到简写等价项并先移除，等待后重读保留 concurrentlyAdded，再合入单一全名条目（绝不留简写+全名双份）
+        assertEquals(
+            listOf(otherExisting, "$otherExisting:$concurrentlyAdded:$fullId"),
+            writes,
+        )
+        assertEquals("$otherExisting:$concurrentlyAdded:$fullId", storedServices)
+    }
 }

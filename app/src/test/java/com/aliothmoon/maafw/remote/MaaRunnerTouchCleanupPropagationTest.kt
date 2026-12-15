@@ -217,4 +217,66 @@ class MaaRunnerTouchCleanupPropagationTest {
         assertEquals("USER_CANCEL", userSignal.stopOrigin)
         assertEquals("TASK_CANCELLED", userSignal.errorCode)
     }
+
+    @Test
+    fun `finally 收尾触控清理返回 false 或抛异常时必须传播进最终 RunSummaryWire`() {
+        val resultDir = temp.newFolder("cleanup-err-finally")
+        val payload = twoTaskPayload("exec-finally-cleanup")
+
+        // 1. 正常完赛（双任务均成功，executeTaskQueue 期间未触发清理）但 finally 收尾清理返回 false -> 写入末任务 cleanupErrors
+        val allSucceedLib = mockk<MaaFrameworkLibrary>(relaxed = true) {
+            var nextId = 0L
+            every { MaaTaskerPostTask(dummyTasker, any(), any()) } answers { ++nextId }
+            every { MaaTaskerWait(dummyTasker, any()) } returns MaaStatus.SUCCEEDED
+        }
+        val falseRunner = MaaRunner(
+            agentHost = mockk(relaxed = true),
+            onReleaseTouches = { _, _ -> false },
+            currentDisplayGeneration = { 1L },
+        )
+        val coordFalse = RunDispatchCoordinator(payload.executionId, payload.displayGeneration, false)
+        val rawSummary = falseRunner.executeTaskQueue(
+            lib = allSucceedLib,
+            currentTasker = dummyTasker,
+            payload = payload,
+            coordinator = coordFalse,
+            resultChannel = AgentResultChannel(resultDir),
+            hasAgents = false,
+            receiptWaitMs = 20L,
+        )
+        assertNull(rawSummary.taskOutcomes.last().evidence["cleanupErrors"])
+
+        val finalizedFalse = falseRunner.finalizeRunCleanupAndSummary(
+            payload = payload,
+            coordinator = coordFalse,
+            summary = rawSummary,
+            currentDisplayGen = 1L,
+        )
+        val falseEvidence = finalizedFalse.taskOutcomes.last().evidence["cleanupErrors"].orEmpty()
+        assertTrue(
+            "finally false cleanup must propagate into final summary, got='$falseEvidence'",
+            falseEvidence.contains("touchCleanup: returned false (displayId=0)"),
+        )
+
+        // 2. prepare 失败（无 taskOutcomes）时 finally 抛异常 -> 附入 summary.reason 且保留原失败首因
+        val throwRunner = MaaRunner(
+            agentHost = mockk(relaxed = true),
+            onReleaseTouches = { _, _ -> throw IllegalStateException("finally_touch_boom") },
+            currentDisplayGeneration = { 1L },
+        )
+        val coordPrepare = RunDispatchCoordinator("exec-prepare-fail", 1L, false)
+        val prepareFailSummary = coordPrepare.buildRunSummary(
+            fatalOutcome = com.aliothmoon.maafw.runner.RunOutcome.PREPARE_FAILED,
+            fatalReason = "CAPTURE_NOT_STARTED",
+            currentDisplayGeneration = 1L,
+        )
+        val finalizedThrow = throwRunner.finalizeRunCleanupAndSummary(
+            payload = payload,
+            coordinator = coordPrepare,
+            summary = prepareFailSummary,
+            currentDisplayGen = 1L,
+        )
+        assertTrue(finalizedThrow.reason.contains("CAPTURE_NOT_STARTED"))
+        assertTrue(finalizedThrow.reason.contains("touchCleanup: finally_touch_boom"))
+    }
 }
