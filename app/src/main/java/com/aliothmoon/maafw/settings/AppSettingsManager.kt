@@ -342,12 +342,16 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 val resolvedThemeStyle = parseThemeStyle(s.themeStyle)
                 _themeStyle.value = resolvedThemeStyle
                 themeStyleSelfHealTarget(s.themeStyle)?.let { healed ->
-                    // 异步自愈清理已下线或无效的持久化样式值，避免每次启动反复回退
+                    // 异步自愈清理已下线或无效的持久化样式值；I/O 失败仅告警，绝不让启动回退崩掉进程
                     scope.launch {
-                        context.dataStore.edit { prefs ->
-                            if (prefs[AppSettingsSchema.themeStyle] == s.themeStyle) {
-                                prefs[AppSettingsSchema.themeStyle] = healed
+                        runCatching {
+                            context.dataStore.edit { prefs ->
+                                if (prefs[AppSettingsSchema.themeStyle] == s.themeStyle) {
+                                    prefs[AppSettingsSchema.themeStyle] = healed
+                                }
                             }
+                        }.onFailure {
+                            Timber.w(it, "Failed to self-heal retired themeStyle")
                         }
                     }
                 }

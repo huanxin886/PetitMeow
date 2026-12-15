@@ -8,6 +8,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -57,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -406,6 +408,7 @@ private fun FishingStatsHomeCard(onClick: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -1050,58 +1053,28 @@ private fun ArcServiceActionSection(state: SessionUiState, onIntent: (SessionInt
                     style = MaterialTheme.typography.labelLarge,
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
-            ) {
-                MaaOutlinedButton(
-                    onClick = {
-                        runCatching {
-                            projectionLauncher.launch(ScreenCaptureSession.createConsentIntent(context))
-                        }
-                    },
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.onSurface),
-                    contentPadding = PaddingValues(horizontal = MaaDesignTokens.Spacing.md),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(secondaryHeight),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ScreenShare,
-                        contentDescription = null,
-                        modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
-                    )
-                    Box(Modifier.size(MaaDesignTokens.Spacing.xs))
-                    Text(
-                        stringResource(
+            ArcSecondaryActionGroup(
+                actions = listOf(
+                    ArcSecondaryAction(
+                        icon = Icons.AutoMirrored.Outlined.ScreenShare,
+                        label = stringResource(
                             if (state.remoteAccess.accessibilityGranted) R.string.accessibility_capture_ready
                             else R.string.accessibility_grant_capture,
                         ),
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                    )
-                }
-                MaaOutlinedButton(
-                    onClick = { CalibrationActivity.launch(context) },
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.onSurface),
-                    contentPadding = PaddingValues(horizontal = MaaDesignTokens.Spacing.md),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(secondaryHeight),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.CropFree,
-                        contentDescription = null,
-                        modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
-                    )
-                    Box(Modifier.size(MaaDesignTokens.Spacing.xs))
-                    Text(
-                        stringResource(R.string.settings_calibration_mode),
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                    )
-                }
-            }
+                        onClick = {
+                            runCatching {
+                                projectionLauncher.launch(ScreenCaptureSession.createConsentIntent(context))
+                            }
+                        },
+                    ),
+                    ArcSecondaryAction(
+                        icon = Icons.Outlined.CropFree,
+                        label = stringResource(R.string.settings_calibration_mode),
+                        onClick = { CalibrationActivity.launch(context) },
+                    ),
+                ),
+                buttonHeight = secondaryHeight,
+            )
         } else {
             val connected = state.privilegedServiceConnected
             val connecting = state.privilegedService == PrivilegedServiceState.Connecting
@@ -1163,54 +1136,112 @@ private fun ArcServiceActionSection(state: SessionUiState, onIntent: (SessionInt
                     )
                 }
             }
+            val secondaryActions = buildList {
+                if (backend == RemoteBackend.SHIZUKU) {
+                    add(
+                        ArcSecondaryAction(
+                            icon = Icons.Outlined.Build,
+                            label = stringResource(R.string.permission_open_shizuku),
+                            onClick = { onIntent(SessionIntent.OpenShizuku) },
+                        ),
+                    )
+                }
+                add(
+                    ArcSecondaryAction(
+                        icon = Icons.Outlined.CropFree,
+                        label = stringResource(R.string.settings_calibration_mode),
+                        onClick = { CalibrationActivity.launch(context) },
+                    ),
+                )
+            }
+            ArcSecondaryActionGroup(
+                actions = secondaryActions,
+                buttonHeight = secondaryHeight,
+            )
+        }
+    }
+}
+
+private val ArcSecondarySideBySideCutoff = 440.dp
+
+private data class ArcSecondaryAction(
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val label: String,
+    val onClick: () -> Unit,
+)
+
+/**
+ * 窄屏手机（< 440dp）竖排全宽细线次按钮，避免「实机框选 / 采图校准模式」与英文长标签被硬裁切；
+ * 宽屏/横屏（>= 440dp）自动并排以节省纵向空间
+ */
+@Composable
+private fun ArcSecondaryActionGroup(
+    actions: List<ArcSecondaryAction>,
+    buttonHeight: androidx.compose.ui.unit.Dp,
+) {
+    if (actions.isEmpty()) return
+    val scheme = MaterialTheme.colorScheme
+    val compactHeight = 42.dp
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val sideBySide = actions.size >= 2 && maxWidth >= ArcSecondarySideBySideCutoff
+        if (sideBySide) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
             ) {
-                if (backend == RemoteBackend.SHIZUKU) {
-                    MaaOutlinedButton(
-                        onClick = { onIntent(SessionIntent.OpenShizuku) },
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.onSurface),
-                        contentPadding = PaddingValues(horizontal = MaaDesignTokens.Spacing.md),
+                actions.forEach { action ->
+                    ArcSecondaryActionButton(
+                        action = action,
+                        contentColor = scheme.onSurface,
                         modifier = Modifier
                             .weight(1f)
-                            .height(secondaryHeight),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Build,
-                            contentDescription = null,
-                            modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
-                        )
-                        Box(Modifier.size(MaaDesignTokens.Spacing.xs))
-                        Text(
-                            stringResource(R.string.permission_open_shizuku),
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                        )
-                    }
-                }
-                MaaOutlinedButton(
-                    onClick = { CalibrationActivity.launch(context) },
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.onSurface),
-                    contentPadding = PaddingValues(horizontal = MaaDesignTokens.Spacing.md),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(secondaryHeight),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.CropFree,
-                        contentDescription = null,
-                        modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
+                            .height(buttonHeight),
                     )
-                    Box(Modifier.size(MaaDesignTokens.Spacing.xs))
-                    Text(
-                        stringResource(R.string.settings_calibration_mode),
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+            ) {
+                actions.forEach { action ->
+                    ArcSecondaryActionButton(
+                        action = action,
+                        contentColor = scheme.onSurface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(compactHeight),
                     )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ArcSecondaryActionButton(
+    action: ArcSecondaryAction,
+    contentColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier,
+) {
+    MaaOutlinedButton(
+        onClick = action.onClick,
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = contentColor),
+        contentPadding = PaddingValues(horizontal = MaaDesignTokens.Spacing.md),
+        modifier = modifier,
+    ) {
+        Icon(
+            imageVector = action.icon,
+            contentDescription = null,
+            modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
+        )
+        Box(Modifier.size(MaaDesignTokens.Spacing.xs))
+        Text(
+            text = action.label,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1262,10 +1293,10 @@ private fun ProjectDiagnosticsCard(state: SessionUiState) {
                     collapseLabel = R.string.home_diagnostics_collapse,
                 )
                 AnimatedVisibility(
-            visible = expanded,
-            enter = cardExpandTransition(),
-            exit = cardCollapseTransition(),
-        ) {
+                    visible = expanded,
+                    enter = cardExpandTransition(),
+                    exit = cardCollapseTransition(),
+                ) {
                     MaaDiagnosticList(diagnostics, showSeverity = true)
                 }
             }

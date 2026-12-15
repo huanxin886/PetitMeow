@@ -1218,6 +1218,7 @@ private fun ArcKpiMetricsGrid(
                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         color = scheme.onSurface,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = stringResource(
@@ -1272,6 +1273,7 @@ private fun ArcKpiMetricsGrid(
                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         color = scheme.onSurfaceVariant,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     val topFish = snapshot.speciesBreakdown.firstOrNull()
                     if (topFish != null) {
