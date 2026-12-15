@@ -173,6 +173,11 @@ interface AppSettingsGateway {
         get() = DEFAULT_REDEEM_ACCOUNT_HASH_FLOW
     suspend fun setRedeemSelectedAccountHash(accountHash: String) = Unit
 
+    /** 云手机 Root 保权触控兼容开关（默认关闭）；仅 ROOT 后端生效，绝不跨机导入导出 */
+    val preserveRootPrivilege: StateFlow<Boolean>
+        get() = DEFAULT_PRESERVE_ROOT_PRIVILEGE_FLOW
+    suspend fun setPreserveRootPrivilege(enabled: Boolean) = Unit
+
     companion object {
         private val DEFAULT_THERMAL_GUARD_FLOW = MutableStateFlow(true)
         private val DEFAULT_DEV_MODE_FLOW = MutableStateFlow(false)
@@ -183,5 +188,6 @@ interface AppSettingsGateway {
         private val DEFAULT_SUPPRESS_DEVICE_CONFIG_WARNING_FLOW = MutableStateFlow(false)
         private val DEFAULT_REDEEM_AUTO_SYNC_FLOW = MutableStateFlow(false)
         private val DEFAULT_REDEEM_ACCOUNT_HASH_FLOW = MutableStateFlow("default")
+        private val DEFAULT_PRESERVE_ROOT_PRIVILEGE_FLOW = MutableStateFlow(false)
     }
 }

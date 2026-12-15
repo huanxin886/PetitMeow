@@ -19,8 +19,8 @@ class RootServiceBootstrapProvider : ContentProvider() {
             return super.call(method, arg, extras)
         }
         val callingUid = Binder.getCallingUid()
-        // launcher 两种后端都降到 shell，回投方只会是 2000
-        if (callingUid != Process.SHELL_UID) {
+        // 默认后端降到 shell(2000)；开启云手机 Root 保权兼容（--preserve-root）时回投方为 root(0)
+        if (!isAllowedBootstrapCallerUid(callingUid)) {
             Timber.w("Rejecting root bootstrap caller uid=%s", callingUid)
             return null
         }
@@ -61,4 +61,10 @@ class RootServiceBootstrapProvider : ContentProvider() {
         selection: String?,
         selectionArgs: Array<out String>?
     ): Int = 0
+
+    internal companion object {
+        /** 仅放行 shell(2000) 与 Root 保权兼容模式下的 root(0)，拒绝任意普通应用 UID 回投。 */
+        fun isAllowedBootstrapCallerUid(uid: Int): Boolean =
+            uid == Process.SHELL_UID || uid == Process.ROOT_UID
+    }
 }

@@ -280,4 +280,11 @@ data class AppSettings(
      */
     @PrefKey(default = "default")
     val redeemSelectedAccountHash: String = "default",
+
+    /**
+     * 云手机 Root 保权触控兼容开关：开启后仅 ROOT 后端通过 `--preserve-root` 保留 uid=0 启动特权进程，
+     * 规避云手机对 uid=2000 拦截 INJECT_EVENTS 权限；属于本机硬件/ROM 兼容项，严禁加入 PORTABLE_SETTINGS。
+     */
+    @PrefKey(default = "false")
+    val preserveRootPrivilege: String = "false",
 )

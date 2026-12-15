@@ -190,6 +190,16 @@ class PermissionManager internal constructor(
                 refresh()
             }
         }
+        // 云手机 Root 保权开关切换后，仅在当前使用 ROOT 后端时重建特权进程使其以新 uid 模式启动
+        scope.launch {
+            appSettings.preserveRootPrivilege.drop(1).distinctUntilChanged().collect {
+                if (appSettings.startupBackend.value == RemoteBackend.ROOT) {
+                    resetBindDispatchGuard()
+                    servicePort.unbind()
+                    refresh()
+                }
+            }
+        }
         // 授权状态变化：撤权/换后端时重置绑定守卫；获权时通过统一单次守卫触发绑定，避免与 onResume 重复 bind
         scope.launch {
             accessPort.state

@@ -829,6 +829,21 @@ private fun OtherSection(
                 },
             )
         }
+        SettingSearchTarget(SettingAnchors.PRESERVE_ROOT_PRIVILEGE) {
+            val isRootBackend = settingsState.remoteAccess.configuredBackend == RemoteBackend.ROOT
+            MaaSettingSwitchRow(
+                title = stringResource(R.string.settings_preserve_root_privilege),
+                icon = MaaIcons.Privileged,
+                description = if (isRootBackend) {
+                    stringResource(R.string.settings_preserve_root_privilege_desc)
+                } else {
+                    stringResource(R.string.settings_preserve_root_privilege_requires_root)
+                },
+                checked = settingsState.preserveRootPrivilege,
+                enabled = !locked && isRootBackend,
+                onCheckedChange = { onSettingsIntent(SettingsIntent.SetPreserveRootPrivilege(it)) },
+            )
+        }
         SettingSearchTarget(SettingAnchors.TELEMETRY) {
             val attachScreenshots = state.telemetryAttachScreenshots
             var screenshotConsentVisible by remember { mutableStateOf(false) }

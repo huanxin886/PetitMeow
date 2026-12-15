@@ -252,6 +252,8 @@ class SettingsViewModel(
         base.copy(redeemAutoSyncBeforeRun = autoSync)
     }.combine(appSettings.redeemSelectedAccountHash) { base, accountHash ->
         base.copy(redeemSelectedAccountHash = accountHash)
+    }.combine(appSettings.preserveRootPrivilege) { base, preserveRoot ->
+        base.copy(preserveRootPrivilege = preserveRoot)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -377,6 +379,10 @@ class SettingsViewModel(
 
             is SettingsIntent.SetRedeemSelectedAccountHash -> viewModelScope.launch {
                 appSettings.setRedeemSelectedAccountHash(intent.accountHash)
+            }
+
+            is SettingsIntent.SetPreserveRootPrivilege -> viewModelScope.launch {
+                appSettings.setPreserveRootPrivilege(intent.enabled)
             }
 
             SettingsIntent.CheckUpdate -> {

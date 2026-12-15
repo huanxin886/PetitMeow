@@ -2510,4 +2510,10 @@
     <string name="preview_low_fps_migrate_hint_generic">Low FPS on virtual display. Switch to main screen?</string>
     <string name="preview_low_fps_migrate_action">Main Screen</string>
     <string name="preview_low_fps_hint_dismiss">Dismiss hint</string>
+
+    <!-- cloudphone-touch-and-fps15 -->
+    <string name="settings_preserve_root_privilege">Cloudphone Root Preserve-UID Touch Compat</string>
+    <string name="settings_preserve_root_privilege_desc">Keep uid=0 in the privileged process under Root backend to bypass INJECT_EVENTS blocks on shell(uid=2000) in some cloudphones; keep off on normal devices</string>
+    <string name="settings_preserve_root_privilege_requires_root">Available only when the Root backend is selected</string>
+    <string name="search_keywords_preserve_root">cloudphone root preserve uid 0 touch inject INJECT_EVENTS</string>
 </resources>

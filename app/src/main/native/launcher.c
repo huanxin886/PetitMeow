@@ -59,6 +59,7 @@ typedef struct {
     const char *debug_name;
     const char *log_file;
     int uid;
+    bool preserve_root;
 } LauncherArgs;
 
 /* ── 文件日志 ── */
@@ -112,6 +113,7 @@ static bool parse_args(int argc, char **argv, LauncherArgs *out) {
         else if (starts_with(argv[i], "--class="))     out->service_class = argv[i] + 8;
         else if (starts_with(argv[i], "--debug-name=")) out->debug_name   = argv[i] + 13;
         else if (starts_with(argv[i], "--log-file="))  out->log_file      = argv[i] + 11;
+        else if (strcmp(argv[i], "--preserve-root") == 0) out->preserve_root = true;
         else if (starts_with(argv[i], "--uid=")) {
             if (!parse_int(argv[i] + 6, &out->uid)) {
                 LOGE("Invalid uid: %s", argv[i] + 6);
@@ -287,7 +289,13 @@ int main(int argc, char **argv) {
     }
 
     if (child == 0) {
-        /* 两种后端一律降到 shell：root 身份的注入、建屏与 shell 走的是两套权限，留 root 只会让两边行为分叉 */
+        if (args.preserve_root && getuid() == 0) {
+            LOGFI("preserve-root enabled, keeping uid=0 — exec app_process");
+            exec_app_process(&args);
+            _exit(1);
+        }
+
+        /* 两种后端默认一律降到 shell：root 身份的注入、建屏与 shell 走的是两套权限，留 root 只会让两边行为分叉 */
         apply_shell_groups();
 
         if (setresgid(kShellUid, kShellUid, kShellUid) != 0) {
