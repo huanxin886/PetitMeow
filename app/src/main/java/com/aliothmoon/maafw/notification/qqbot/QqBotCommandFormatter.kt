@@ -585,11 +585,58 @@ object QqBotCommandFormatter {
     ): String {
         val e = QqBotMessageFormatter::escapeQqMarkdown
         val lines = mutableListOf("### \uD83D\uDDA5\uFE0F ${e(labels.statusSectionDisplay)}")
-        val displayLine = formatDisplaySummaryText(snapshot, labels)
-        lines += "- **${e(labels.statusFieldDisplay)}**${e(labels.colonSep)}${e(displayLine)}"
-        val frameLine = formatFrameSummaryText(snapshot, labels)
-        lines += "- **${e(labels.statusFieldFrame)}**${e(labels.colonSep)}${e(frameLine)}"
+        val displayLine = formatDisplaySummaryMarkdown(snapshot, labels)
+        lines += "- **${e(labels.statusFieldDisplay)}**${e(labels.colonSep)}$displayLine"
+        val frameLine = formatFrameSummaryMarkdown(snapshot, labels)
+        lines += "- **${e(labels.statusFieldFrame)}**${e(labels.colonSep)}$frameLine"
         return lines.joinToString("\n")
+    }
+
+    private fun formatDisplaySummaryMarkdown(
+        snapshot: QqBotStatusSnapshot,
+        labels: QqBotCommandLabels,
+    ): String {
+        val e = QqBotMessageFormatter::escapeQqMarkdown
+        if (snapshot.effectiveRunMode == RunMode.FOREGROUND || snapshot.backend == RemoteBackend.ACCESSIBILITY) {
+            return e(labels.statusDisplayForegroundNone)
+        }
+        val d = snapshot.display
+        if (d == null) {
+            return if (snapshot.privilegedState != PrivilegedServiceState.Connected) {
+                e("${labels.statusDisplayDisconnected} (${privilegedStateLabel(snapshot.privilegedState, labels)})")
+            } else {
+                e(privilegedStateLabel(snapshot.privilegedState, labels))
+            }
+        }
+        val parts = buildList {
+            d.displayId?.let { add("`Display #$it`") }
+            d.resolution?.let { add("`${NotificationTextSanitizer.sanitizeInline(it, 24).replace('`', '\'')}`") }
+            d.readyForBusinessInput?.let { ready ->
+                add(if (ready) "${e(labels.statusDisplayInputReady)} \u2705" else "${e(labels.statusDisplayInputNotReady)} \u26A0\uFE0F")
+            }
+            d.frameAgeMs?.let { age -> add("`${labels.formatFrameAge(age)}`") }
+            d.errorCode?.takeIf(String::isNotBlank)?.let { add("`${NotificationTextSanitizer.sanitizeInline(it, 48).replace('`', '\'')}`") }
+        }
+        return if (parts.isNotEmpty()) {
+            parts.joinToString(" \u00B7 ")
+        } else {
+            e(privilegedStateLabel(snapshot.privilegedState, labels))
+        }
+    }
+
+    private fun formatFrameSummaryMarkdown(
+        snapshot: QqBotStatusSnapshot,
+        labels: QqBotCommandLabels,
+    ): String {
+        val e = QqBotMessageFormatter::escapeQqMarkdown
+        val fps = snapshot.liveFps ?: return e(labels.statusFpsNoSamples)
+        return e(
+            labels.formatFpsLine(
+                cur = formatOneDecimal(fps.current),
+                avg = formatOneDecimal(fps.avg),
+                p95 = formatOneDecimal(fps.p95),
+            ),
+        )
     }
 
     private fun buildFishingBlockMarkdown(

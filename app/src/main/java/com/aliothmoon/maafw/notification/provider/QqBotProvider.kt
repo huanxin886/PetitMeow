@@ -30,7 +30,7 @@ class QqBotProvider(
     private val apiClient: QqBotApiClient,
     private val settingsManager: NotificationSettingsManager,
     private val secretStore: QqBotSecretStore,
-    private val renderText: (UiText) -> String = UiText::toString,
+    private val renderText: ((UiText) -> String)? = null,
 ) : NotificationProvider {
 
     override val id: String = QqBotApiEndpoints.PROVIDER_ID
@@ -42,7 +42,7 @@ class QqBotProvider(
         val rendered = QqBotMessageFormatter.formatLegacy(
             title = title,
             content = content,
-            labels = QqBotLabels.resolve(renderText),
+            labels = renderText?.let(QqBotLabels::resolve) ?: QqBotLabels(),
         )
         return sendRendered(rendered = rendered, settings = settings)
     }
@@ -56,7 +56,7 @@ class QqBotProvider(
         val settings = frozenSettings ?: settingsManager.current()
         val rendered = QqBotMessageFormatter.formatReport(
             report = report,
-            labels = QqBotLabels.resolve(renderText),
+            labels = renderText?.let(QqBotLabels::resolve) ?: QqBotLabels(),
         )
         return sendRendered(rendered = rendered, settings = settings)
     }

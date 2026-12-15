@@ -92,7 +92,7 @@ class QqBotCommandHandler(
     private val apiClient: QqBotApiClient,
     private val statusSnapshotProvider: QqBotStatusSnapshotProvider,
     private val appVersion: String,
-    private val renderText: (UiText) -> String = UiText::toString,
+    private val renderText: ((UiText) -> String)? = null,
     private val deduplicator: C2CMessageDeduplicator = C2CMessageDeduplicator(),
     private val isGatewayOnline: () -> Boolean = { true },
     private val zoneId: ZoneId = ZoneId.systemDefault(),
@@ -116,7 +116,7 @@ class QqBotCommandHandler(
         val commandToken = extractCommandToken(event.content)
         val ownerOpenId = settings.qqBotOwnerOpenId.trim()
         val isBoundOwner = isAuthorizedSender(ownerOpenId, senderOpenId)
-        val labels = QqBotCommandLabels.resolve(renderText)
+        val labels = renderText?.let(QqBotCommandLabels::resolve) ?: QqBotCommandLabels()
 
         return when (commandToken) {
             CMD_INFO_EN, CMD_INFO_ZH -> {

@@ -114,12 +114,12 @@ object QqBotMessageFormatter {
         )
     }
 
-    /** 转义 QQ 原生 Markdown 敏感符号，防止配置名/任务名/错误文本破坏卡片结构。 */
+    /** 转义 QQ 原生 Markdown 敏感符号（保留普通括号以免英文/数值备注出现多余反斜杠）。 */
     fun escapeQqMarkdown(text: String): String {
         if (text.isEmpty()) return ""
         return buildString(text.length + 8) {
             for (ch in text) {
-                if (ch in "\\*_`[]()<>#~") append('\\')
+                if (ch in "\\*_`[]<>#~") append('\\')
                 append(ch)
             }
         }

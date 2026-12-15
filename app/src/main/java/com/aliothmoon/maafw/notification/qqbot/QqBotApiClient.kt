@@ -186,29 +186,31 @@ class QqBotApiClient(
             replyToMsgId = normalizedReplyId,
         )
 
-        val firstAttempt = postMessageWithTokenRetry(
-            credentials = credentials,
-            initialToken = token,
-            openId = openId,
-            sandbox = sandbox,
-            requestBuilder = { firstPayload },
-        )
+        val firstError = when (
+            val firstAttempt = postMessageWithTokenRetry(
+                credentials = credentials,
+                initialToken = token,
+                openId = openId,
+                sandbox = sandbox,
+                requestBuilder = { firstPayload },
+            )
+        ) {
+            is AttemptOutcome.Success ->
+                return QqBotSendResult.Success(messageId = firstAttempt.messageId, degradedToPlain = false)
 
-        if (firstAttempt is AttemptOutcome.Success) {
-            return QqBotSendResult.Success(messageId = firstAttempt.messageId, degradedToPlain = false)
+            is AttemptOutcome.Error -> firstAttempt
         }
 
         val shouldFallbackToPlain = firstPayload.msgType == QqBotApiEndpoints.MSG_TYPE_MARKDOWN &&
-            firstAttempt is AttemptOutcome.Error &&
-            firstAttempt.errCode in QqBotErrorCodes.MARKDOWN_FALLBACK_CODES
+            firstError.errCode in QqBotErrorCodes.MARKDOWN_FALLBACK_CODES
 
         if (!shouldFallbackToPlain) {
-            return firstAttempt.toSendResult()
+            return firstError.toSendResult()
         }
 
         Timber.i(
             "QqBotApiClient: markdown rejected (errCode=%s), auto-degrading to plain text card",
-            (firstAttempt as AttemptOutcome.Error).errCode,
+            firstError.errCode,
         )
 
         // 自动降级为 msg_type = 0 纯文本卡片；被动回复必须递增 msg_seq 避免 40054005 去重

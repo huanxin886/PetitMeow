@@ -337,7 +337,7 @@ private fun ProviderCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                ProviderConfig(id, state.settings, onIntent)
+                ProviderConfig(id, state, onIntent)
             }
         }
     }
@@ -346,9 +346,10 @@ private fun ProviderCard(
 @Composable
 private fun ProviderConfig(
     id: String,
-    settings: NotificationSettings,
+    state: NotificationUiState,
     onIntent: (NotificationIntent) -> Unit,
 ) {
+    val settings = state.settings
     when (id) {
         "ServerChan" -> Field(
             value = settings.serverChanSendKey,
@@ -581,6 +582,8 @@ private fun ProviderConfig(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+
+        "QQBot" -> QqBotConfigSection(state = state, onIntent = onIntent)
     }
 }
 
@@ -614,5 +617,6 @@ private fun providerNameRes(id: String): Int = when (id) {
     "Qmsg" -> R.string.notification_provider_qmsg
     "QmsgV3" -> R.string.notification_provider_qmsg_v3
     "Gotify" -> R.string.notification_provider_gotify
+    "QQBot" -> R.string.notification_provider_qq_bot
     else -> R.string.notification_provider_custom_webhook
 }

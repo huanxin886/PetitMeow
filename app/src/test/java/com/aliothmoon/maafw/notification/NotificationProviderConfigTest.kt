@@ -12,9 +12,14 @@ import com.aliothmoon.maafw.notification.provider.KookProvider
 import com.aliothmoon.maafw.util.HttpClientHelper
 import com.aliothmoon.maafw.notification.provider.NotificationSendResult
 import com.aliothmoon.maafw.notification.provider.QmsgProvider
+import com.aliothmoon.maafw.notification.provider.QqBotProvider
 import com.aliothmoon.maafw.notification.provider.ServerChanProvider
 import com.aliothmoon.maafw.notification.provider.SmtpProvider
 import com.aliothmoon.maafw.notification.provider.TelegramProvider
+import com.aliothmoon.maafw.notification.qqbot.InMemoryQqBotKeyValueStore
+import com.aliothmoon.maafw.notification.qqbot.QqBotApiClient
+import com.aliothmoon.maafw.notification.qqbot.QqBotSecretStore
+import com.aliothmoon.maafw.notification.qqbot.FakeSecretCipher
 import io.mockk.coEvery
 import io.mockk.mockk
 import jakarta.mail.AuthenticationFailedException
@@ -263,6 +268,34 @@ class NotificationProviderConfigTest {
                 manager(NotificationSettings(customWebhookUrl = "http://x")),
             ).send("t", "c"),
             R.string.notification_err_webhook_body_empty,
+        )
+    }
+
+    @Test
+    fun qqBotMissingCredentialsAndOpenIdFailBeforeNetwork() = runBlocking {
+        val apiClient = mockk<QqBotApiClient>()
+        val secretStore = QqBotSecretStore(InMemoryQqBotKeyValueStore(), FakeSecretCipher())
+
+        assertFailed(
+            QqBotProvider(apiClient, manager(), secretStore).send("t", "c"),
+            R.string.notification_err_qqbot_appid_empty,
+        )
+        assertFailed(
+            QqBotProvider(
+                apiClient,
+                manager(NotificationSettings(qqBotAppId = "102001")),
+                secretStore,
+            ).send("t", "c"),
+            R.string.notification_err_qqbot_secret_empty,
+        )
+        secretStore.setAppSecret("sec_test")
+        assertFailed(
+            QqBotProvider(
+                apiClient,
+                manager(NotificationSettings(qqBotAppId = "102001")),
+                secretStore,
+            ).send("t", "c"),
+            R.string.notification_err_qqbot_openid_empty,
         )
     }
 
