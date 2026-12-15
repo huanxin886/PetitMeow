@@ -604,6 +604,90 @@ object FishingStatsAggregator {
         )
     }
 
+    /**
+     * 按时间窗筛选与单轮任务相交的钓鱼会话列表，并按 `parentSessionId` 合并跨 06:00 游戏日切片，
+     * 供只读统计与匿名遥测汇总复用。
+     */
+    fun sessionsInWindow(
+        sessions: List<FishingSessionRecord>,
+        windowStartMs: Long,
+        windowEndMs: Long = Long.MAX_VALUE,
+        toleranceMs: Long = 2_000L,
+    ): List<FishingSessionRecord> {
+        if (sessions.isEmpty()) return emptyList()
+        val safeTol = toleranceMs.coerceAtLeast(0L)
+        val effectiveStart = (windowStartMs - safeTol).coerceAtLeast(0L)
+        val effectiveEnd = if (windowEndMs >= Long.MAX_VALUE - safeTol) {
+            Long.MAX_VALUE
+        } else {
+            (windowEndMs + safeTol).coerceAtLeast(effectiveStart)
+        }
+        val matched = sessions.asSequence()
+            .filter { rec ->
+                val recEnd = rec.endedAtMs ?: rec.updatedAtMs
+                recEnd >= effectiveStart && rec.startedAtMs <= effectiveEnd
+            }
+            .map(::sanitizeSession)
+            .toList()
+        if (matched.isEmpty()) return emptyList()
+
+        val grouped = LinkedHashMap<String, MutableList<FishingSessionRecord>>()
+        for (rec in matched) {
+            val rootKey = rec.parentSessionId?.takeIf(String::isNotBlank) ?: rec.sessionId
+            grouped.getOrPut(rootKey) { mutableListOf() }.add(rec)
+        }
+        return grouped.entries.map { (rootKey, rawSlices) ->
+            val slices = rawSlices.sortedWith(
+                compareBy<FishingSessionRecord> { it.startedAtMs }.thenBy { it.updatedAtMs },
+            )
+            if (slices.size == 1) {
+                slices.first()
+            } else {
+                val first = slices.first()
+                val last = slices.last()
+                val mergedFish = LinkedHashMap<String, Int>()
+                val mergedRadiant = LinkedHashMap<String, Int>()
+                val mergedHints = LinkedHashMap<String, String>()
+                for (slice in slices) {
+                    slice.fishCounts.forEach { (k, v) -> mergedFish[k] = (mergedFish[k] ?: 0) + v }
+                    slice.radiantFishCounts.forEach { (k, v) -> mergedRadiant[k] = (mergedRadiant[k] ?: 0) + v }
+                    slice.fishRarityHints.forEach { (k, v) -> mergedHints.putIfAbsent(k, v) }
+                }
+                FishingSessionRecord(
+                    sessionId = rootKey,
+                    dayKey = last.dayKey,
+                    mode = last.mode.ifBlank { first.mode },
+                    startedAtMs = first.startedAtMs,
+                    updatedAtMs = slices.maxOf { it.updatedAtMs },
+                    endedAtMs = last.endedAtMs,
+                    durationSecs = slices.sumOf { it.durationSecs },
+                    status = last.status,
+                    interruptReason = last.interruptReason
+                        ?: slices.lastOrNull { !it.interruptReason.isNullOrBlank() }?.interruptReason,
+                    casts = slices.sumOf { it.casts },
+                    catches = slices.sumOf { it.catches },
+                    goldRarityCatches = slices.sumOf { it.goldRarityCatches },
+                    purpleRarityCatches = slices.sumOf { it.purpleRarityCatches },
+                    normalRarityCatches = slices.sumOf { it.normalRarityCatches },
+                    unknownRarityCatches = slices.sumOf { it.unknownRarityCatches },
+                    goldShadowCatches = slices.sumOf { it.goldShadowCatches },
+                    radiantCatches = slices.sumOf { it.radiantCatches },
+                    newCatches = slices.sumOf { it.newCatches },
+                    unidentifiedCatches = slices.sumOf { it.unidentifiedCatches },
+                    eats = slices.sumOf { it.eats },
+                    escaped = slices.sumOf { it.escaped },
+                    timeouts = slices.sumOf { it.timeouts },
+                    redEvents = slices.sumOf { it.redEvents },
+                    fishCounts = mergedFish,
+                    radiantFishCounts = mergedRadiant,
+                    fishRarityHints = mergedHints,
+                    rolloverSplit = slices.any { it.rolloverSplit },
+                    parentSessionId = null,
+                )
+            }
+        }.sortedWith(compareBy<FishingSessionRecord> { it.startedAtMs }.thenBy { it.updatedAtMs })
+    }
+
     /** 按时间窗筛选与单轮运行相交的场次并汇总六项小结；允许 [toleranceMs] 对齐时钟边界。 */
     fun summarizeWindow(
         sessions: List<FishingSessionRecord>,

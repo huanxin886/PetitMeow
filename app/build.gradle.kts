@@ -142,9 +142,9 @@ android {
         buildConfigField("boolean", "MCP_DEBUG_DEFAULT_ALLOW_CONFIG_WRITE", "false")
         buildConfigField("boolean", "MCP_DEBUG_DEFAULT_ALLOW_VD_CONTROL", "false")
         buildConfigField("String", "MCP_DEBUG_DEFAULT_TOKEN", "\"\"")
-        // [M-05] 可配置遥测接收端域名白名单（支持官方 Sentry 与自建 GlitchTip 域名扩展，不硬死锁单一 DSN）
+        // [M-05] 可配置遥测接收端域名白名单（默认放行自建 petitmeow.cn 及官方 Sentry / GlitchTip，不硬死锁单一 DSN）
         val telemetryTrustedDomains = providers.gradleProperty("petitTelemetryTrustedDomains")
-            .orElse("sentry.io,glitchtip.com")
+            .orElse("petitmeow.cn,sentry.io,glitchtip.com")
             .get()
             .replace("\"", "")
         buildConfigField("String", "TELEMETRY_TRUSTED_DOMAINS", "\"$telemetryTrustedDomains\"")

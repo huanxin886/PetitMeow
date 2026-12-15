@@ -29,8 +29,12 @@ import java.io.File
 @OptIn(ExperimentalCoroutinesApi::class)
 class TelemetryPolicyAndControllerTest {
 
+    private val selfHostPmkDsn =
+        "https://pmk_0123456789abcdef0123456789abcdef@telemetry.petitmeow.cn/1"
+    private val selfHostHexDsn =
+        "https://0123456789abcdef0123456789abcdef@telemetry.petitmeow.cn/1"
     private val sentryDsn =
-        "https://f918cc826e6f0f7b75e2506cf5c30427@o4512555836047360.ingest.us.sentry.io/4512555853873152"
+        "https://0123456789abcdef0123456789abcdef@o4512555836047360.ingest.us.sentry.io/4512555853873152"
     private val glitchTipDsn = "https://0123456789abcdef@glitchtip.example.org:8443/7"
 
     private class RecordingRuntime : TelemetryRuntime {
@@ -110,17 +114,42 @@ class TelemetryPolicyAndControllerTest {
     )
 
     @Test
-    fun `dsn validator accepts Sentry and GlitchTip HTTPS DSNs and rejects others`() {
+    fun `dsn validator accepts self-host pmk and 16-64 hex HTTPS DSNs and rejects invalid ones`() {
+        assertTrue(TelemetryPolicy.isValidDsn(selfHostPmkDsn))
+        assertTrue(TelemetryPolicy.isValidDsn(selfHostHexDsn))
         assertTrue(TelemetryPolicy.isValidDsn(sentryDsn))
         assertTrue(TelemetryPolicy.isValidDsn(glitchTipDsn))
-        assertTrue(TelemetryPolicy.isValidDsn("https://ABCDEF01@errors.selfhost.local/12"))
+        assertTrue(TelemetryPolicy.isValidDsn("https://ABCDEF0123456789@errors.selfhost.local/12"))
+
+        val parsed = TelemetryPolicy.parseEndpoint(selfHostPmkDsn)
+        assertNotNull(parsed)
+        assertEquals("pmk_0123456789abcdef0123456789abcdef", parsed!!.ingestKey)
+        assertEquals("https://telemetry.petitmeow.cn", parsed.baseUrl)
+        assertEquals("telemetry.petitmeow.cn", parsed.host)
+        assertEquals("1", parsed.projectId)
+
+        val parsedWithPort = TelemetryPolicy.parseEndpoint(glitchTipDsn)
+        assertNotNull(parsedWithPort)
+        assertEquals("0123456789abcdef", parsedWithPort!!.ingestKey)
+        assertEquals("https://glitchtip.example.org:8443", parsedWithPort.baseUrl)
+        assertEquals("7", parsedWithPort.projectId)
 
         assertFalse(TelemetryPolicy.isValidDsn(null))
         assertFalse(TelemetryPolicy.isValidDsn(""))
         assertFalse(TelemetryPolicy.isValidDsn("   "))
+        assertFalse(TelemetryPolicy.isValidDsn("http://pmk_0123456789abcdef0123456789abcdef@telemetry.petitmeow.cn/1"))
         assertFalse(TelemetryPolicy.isValidDsn("http://0123456789abcdef@glitchtip.example.org/1"))
+        assertFalse(TelemetryPolicy.isValidDsn("https://ABCDEF01@errors.selfhost.local/12"))
+        assertFalse(TelemetryPolicy.isValidDsn("https://PMK_0123456789abcdef0123456789abcdef@telemetry.petitmeow.cn/1"))
+        assertFalse(TelemetryPolicy.isValidDsn("https://pmk_0123456789abcdef@telemetry.petitmeow.cn/1"))
+        assertFalse(TelemetryPolicy.isValidDsn("https://evil_0123456789abcdef0123456789abcdef@telemetry.petitmeow.cn/1"))
         assertFalse(TelemetryPolicy.isValidDsn("https://not-hex!@o1.ingest.sentry.io/1"))
         assertFalse(TelemetryPolicy.isValidDsn("https://0123456789abcdef@o1.ingest.sentry.io/abc"))
+        assertFalse(TelemetryPolicy.isValidDsn("https://pmk_0123456789abcdef0123456789abcdef@telemetry.petitmeow.cn/1?a=1"))
+        assertFalse(TelemetryPolicy.isValidDsn("https://pmk_0123456789abcdef0123456789abcdef@telemetry.petitmeow.cn/1#frag"))
+        assertFalse(TelemetryPolicy.isValidDsn("https://pmk_0123456789abcdef0123456789abcdef@10.0.0.1/1"))
+        assertFalse(TelemetryPolicy.isValidDsn("https://pmk_0123456789abcdef0123456789abcdef@192.168.1.1/1"))
+        assertFalse(TelemetryPolicy.isValidDsn("https://pmk_0123456789abcdef0123456789abcdef@172.16.0.1/1"))
         assertFalse(TelemetryPolicy.isValidDsn("https://github.com/huanxin886/PetitMeow"))
     }
 
@@ -323,21 +352,27 @@ class TelemetryPolicyAndControllerTest {
     }
 
     @Test
-    fun `M-05 trusted domain allowlist accepts Sentry and configured GlitchTip while rejecting untrusted or loopback DSNs`() {
+    fun `M-05 trusted domain allowlist accepts petitmeow, Sentry and GlitchTip while rejecting untrusted or loopback DSNs`() {
         val defaultDomains = TelemetryPolicy.DEFAULT_TRUSTED_DOMAINS
+        assertTrue(TelemetryPolicy.isTrustedDsn(selfHostPmkDsn, defaultDomains))
+        assertTrue(TelemetryPolicy.isTrustedDsn(selfHostHexDsn, defaultDomains))
         assertTrue(TelemetryPolicy.isTrustedDsn(sentryDsn, defaultDomains))
         assertTrue(TelemetryPolicy.isTrustedDsn("https://0123456789abcdef@app.glitchtip.com/42", defaultDomains))
         assertFalse(
             "Untrusted arbitrary third-party host must be rejected",
-            TelemetryPolicy.isTrustedDsn("https://0123456789abcdef@evil.untrusted.invalid/1", defaultDomains),
+            TelemetryPolicy.isTrustedDsn("https://pmk_0123456789abcdef0123456789abcdef@evil.untrusted.invalid/1", defaultDomains),
+        )
+        assertFalse(
+            "Suffix spoofed host must be rejected",
+            TelemetryPolicy.isTrustedDsn("https://pmk_0123456789abcdef0123456789abcdef@fakepetitmeow.cn/1", defaultDomains),
         )
         assertFalse(
             "Loopback DSN must be rejected",
-            TelemetryPolicy.isValidDsn("https://0123456789abcdef@127.0.0.1/1"),
+            TelemetryPolicy.isValidDsn("https://pmk_0123456789abcdef0123456789abcdef@127.0.0.1/1"),
         )
         assertFalse(
             "Localhost DSN must be rejected",
-            TelemetryPolicy.isValidDsn("https://0123456789abcdef@localhost/1"),
+            TelemetryPolicy.isValidDsn("https://pmk_0123456789abcdef0123456789abcdef@localhost/1"),
         )
 
         // Configurable allowlist enables switching to self-hosted GlitchTip without hardcoded single DSN
