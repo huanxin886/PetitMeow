@@ -455,6 +455,9 @@ class MaaRunner(
         } finally {
             runCatching { awaitTaskerStopped() }
                 .onFailure { Ln.w("MaaRunner: waiting for tasker to stop aborted: $it") }
+            // 自动任务收尾兜底：无论正常结束、异常中断还是停控，释放触控并清租约后再解除 running 态
+            runCatching(onReleaseTouches)
+                .onFailure { err -> Ln.w("MaaRunner: final touch cleanup failed: ${err.message}") }
             val finalSummary = summary ?: coordinator.buildRunSummary(
                 fatalOutcome = RunOutcome.FAILED,
                 fatalReason = "run-summary-missing",
