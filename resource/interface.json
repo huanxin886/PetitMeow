@@ -313,6 +313,8 @@
         "CoastalFish_UseCachedMap",
         "CoastalFish_TargetQuality",
         "CoastalFish_CastStrategy",
+        "CoastalFish_BiteTimeoutS",
+        "CoastalFish_ReelTimeoutS",
         "CoastalFish_AutoEat",
         "CoastalFish_AutoClaimFootprints",
         "CoastalFish_OcrCatchName",
@@ -340,6 +342,8 @@
         "RiverFish_PatrolMinutes",
         "RiverFish_PatrolMode",
         "RiverFish_CastStrategy",
+        "RiverFish_BiteTimeoutS",
+        "RiverFish_ReelTimeoutS",
         "RiverFish_UseCachedMap",
         "RiverFish_AutoEat",
         "RiverFish_AutoClaimFootprints",
@@ -396,6 +400,8 @@
         "BazaarFish_PatrolMinutes",
         "BazaarFish_AvoidCompetition",
         "BazaarFish_CastStrategy",
+        "BazaarFish_BiteTimeoutS",
+        "BazaarFish_ReelTimeoutS",
         "BazaarFish_UseCachedMap",
         "BazaarFish_AutoEat",
         "BazaarFish_OcrCatchName",
@@ -619,6 +625,7 @@
       "default_check": false,
       "option": [
         "AutoReel_MaxCatches",
+        "AutoReel_ReelTimeoutS",
         "AutoReel_AutoEat",
         "AutoReel_OcrCatchName",
         "AutoReel_GentleRedline"
@@ -1793,14 +1800,14 @@
     },
     "Fishing_BiteTimeoutS": {
       "type": "input",
-      "label": "等咬钩超时（秒）",
-      "description": "单次抛竿后等待鱼儿咬钩的最长秒数，范围 8–40，默认 18；超时后自动收竿重抛。",
+      "label": "抛钩等咬超时（秒）",
+      "description": "抛下钩子后等待黄圈/咬钩信号亮起的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿重抛。",
       "inputs": [
         {
           "name": "bite_timeout_s",
-          "label": "咬钩超时秒数（8–40）",
+          "label": "等咬超时秒数（8–40）",
           "pipeline_type": "int",
-          "default": "18",
+          "default": "20",
           "verify": "^([89]|[1-3][0-9]|40)$",
           "pattern_msg": "请输入 8 到 40 之间的整数"
         }
@@ -1815,16 +1822,16 @@
     },
     "Fishing_ReelTimeoutS": {
       "type": "input",
-      "label": "收竿超时（秒）",
-      "description": "单次咬钩后拉线收竿的最长秒数，范围 15–60，默认 45；超时自动松手防卡死。",
+      "label": "咬钩拉鱼超时（秒）",
+      "description": "触发咬钩进入拉鱼收线阶段后的最长秒数，范围 15–120，默认 60；钓花尾燕魟等大型金鱼时可适当调高至 75–100 秒，防止拉锯过久超时脱钩。",
       "inputs": [
         {
           "name": "reel_timeout_s",
-          "label": "收竿超时秒数（15–60）",
+          "label": "拉鱼超时秒数（15–120）",
           "pipeline_type": "int",
-          "default": "45",
-          "verify": "^(1[5-9]|[2-5][0-9]|60)$",
-          "pattern_msg": "请输入 15 到 60 之间的整数"
+          "default": "60",
+          "verify": "^(1[5-9]|[2-9][0-9]|1[01][0-9]|120)$",
+          "pattern_msg": "请输入 15 到 120 之间的整数"
         }
       ],
       "pipeline_override": {
@@ -2970,6 +2977,50 @@
         }
       ]
     },
+    "CoastalFish_BiteTimeoutS": {
+      "type": "input",
+      "label": "抛钩等咬超时（秒）",
+      "description": "抛下钩子后等待黄圈/咬钩信号亮起的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿继续巡逻。",
+      "inputs": [
+        {
+          "name": "bite_timeout_s",
+          "label": "等咬超时秒数（8–40）",
+          "pipeline_type": "int",
+          "default": "20",
+          "verify": "^([89]|[1-3][0-9]|40)$",
+          "pattern_msg": "请输入 8 到 40 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitCoastalFishing": {
+          "custom_action_param": {
+            "bite_timeout_s": "{bite_timeout_s}"
+          }
+        }
+      }
+    },
+    "CoastalFish_ReelTimeoutS": {
+      "type": "input",
+      "label": "咬钩拉鱼超时（秒）",
+      "description": "触发咬钩进入拉鱼收线阶段后的最长秒数，范围 15–120，默认 60；钓花尾燕魟等大型金鱼时可适当调高至 75–100 秒，防止拉锯过久超时脱钩。",
+      "inputs": [
+        {
+          "name": "reel_timeout_s",
+          "label": "拉鱼超时秒数（15–120）",
+          "pipeline_type": "int",
+          "default": "60",
+          "verify": "^(1[5-9]|[2-9][0-9]|1[01][0-9]|120)$",
+          "pattern_msg": "请输入 15 到 120 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitCoastalFishing": {
+          "custom_action_param": {
+            "reel_timeout_s": "{reel_timeout_s}"
+          }
+        }
+      }
+    },
     "CoastalFish_AutoEat": {
       "type": "switch",
       "label": "零饥饿自动吃食",
@@ -3691,6 +3742,50 @@
         }
       ]
     },
+    "RiverFish_BiteTimeoutS": {
+      "type": "input",
+      "label": "抛钩等咬超时（秒）",
+      "description": "抛下钩子后等待黄圈/咬钩信号亮起的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿继续巡逻。",
+      "inputs": [
+        {
+          "name": "bite_timeout_s",
+          "label": "等咬超时秒数（8–40）",
+          "pipeline_type": "int",
+          "default": "20",
+          "verify": "^([89]|[1-3][0-9]|40)$",
+          "pattern_msg": "请输入 8 到 40 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitRiverFishing": {
+          "custom_action_param": {
+            "bite_timeout_s": "{bite_timeout_s}"
+          }
+        }
+      }
+    },
+    "RiverFish_ReelTimeoutS": {
+      "type": "input",
+      "label": "咬钩拉鱼超时（秒）",
+      "description": "触发咬钩进入拉鱼收线阶段后的最长秒数，范围 15–120，默认 60；遇到高张力大型鱼时可适当调高至 75–100 秒，防止拉锯过久超时脱钩。",
+      "inputs": [
+        {
+          "name": "reel_timeout_s",
+          "label": "拉鱼超时秒数（15–120）",
+          "pipeline_type": "int",
+          "default": "60",
+          "verify": "^(1[5-9]|[2-9][0-9]|1[01][0-9]|120)$",
+          "pattern_msg": "请输入 15 到 120 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitRiverFishing": {
+          "custom_action_param": {
+            "reel_timeout_s": "{reel_timeout_s}"
+          }
+        }
+      }
+    },
     "RiverFish_AutoEat": {
       "type": "switch",
       "label": "零饥饿自动吃食",
@@ -4303,6 +4398,50 @@
           }
         }
       ]
+    },
+    "BazaarFish_BiteTimeoutS": {
+      "type": "input",
+      "label": "抛钩等咬超时（秒）",
+      "description": "抛下钩子后等待黄圈/咬钩信号亮起的最长秒数，范围 8–40，默认 20；超时判定为空竿并自动收竿继续巡逻。",
+      "inputs": [
+        {
+          "name": "bite_timeout_s",
+          "label": "等咬超时秒数（8–40）",
+          "pipeline_type": "int",
+          "default": "20",
+          "verify": "^([89]|[1-3][0-9]|40)$",
+          "pattern_msg": "请输入 8 到 40 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitBazaarBridgeFishing": {
+          "custom_action_param": {
+            "bite_timeout_s": "{bite_timeout_s}"
+          }
+        }
+      }
+    },
+    "BazaarFish_ReelTimeoutS": {
+      "type": "input",
+      "label": "咬钩拉鱼超时（秒）",
+      "description": "触发咬钩进入拉鱼收线阶段后的最长秒数，范围 15–120，默认 60；遇到高张力大型鱼时可适当调高至 75–100 秒，防止拉锯过久超时脱钩。",
+      "inputs": [
+        {
+          "name": "reel_timeout_s",
+          "label": "拉鱼超时秒数（15–120）",
+          "pipeline_type": "int",
+          "default": "60",
+          "verify": "^(1[5-9]|[2-9][0-9]|1[01][0-9]|120)$",
+          "pattern_msg": "请输入 15 到 120 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitBazaarBridgeFishing": {
+          "custom_action_param": {
+            "reel_timeout_s": "{reel_timeout_s}"
+          }
+        }
+      }
     },
     "BazaarFish_AutoEat": {
       "type": "switch",
@@ -6324,6 +6463,28 @@
         }
       }
     },
+    "AutoReel_ReelTimeoutS": {
+      "type": "input",
+      "label": "咬钩拉鱼超时（秒）",
+      "description": "检测到咬钩进入自动拉鱼收线阶段后的最长秒数，范围 15–120，默认 60；钓花尾燕魟等大型金鱼时可适当调高至 75–100 秒，防止拉锯过久超时脱钩。",
+      "inputs": [
+        {
+          "name": "reel_timeout_s",
+          "label": "拉鱼超时秒数（15–120）",
+          "pipeline_type": "int",
+          "default": "60",
+          "verify": "^(1[5-9]|[2-9][0-9]|1[01][0-9]|120)$",
+          "pattern_msg": "请输入 15 到 120 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitAutoReel": {
+          "custom_action_param": {
+            "reel_timeout_s": "{reel_timeout_s}"
+          }
+        }
+      }
+    },
     "AutoReel_AutoEat": {
       "type": "switch",
       "label": "零饥饿自动吃食",
@@ -7854,14 +8015,14 @@
     },
     "PondFish_BiteTimeoutS": {
       "type": "input",
-      "label": "等咬钩超时（秒）",
-      "description": "单次抛竿后等待鱼儿咬钩的最长秒数，范围 8–40，默认 18；超时后须重新确认路线和鱼影。",
+      "label": "抛钩等咬超时（秒）",
+      "description": "抛下钩子后等待黄圈/咬钩信号亮起的最长秒数，范围 8–40，默认 20；超时判定为空竿，收竿后重新确认路线与鱼影。",
       "inputs": [
         {
           "name": "bite_timeout_s",
-          "label": "咬钩超时秒数（8–40）",
+          "label": "等咬超时秒数（8–40）",
           "pipeline_type": "int",
-          "default": "18",
+          "default": "20",
           "verify": "^([89]|[1-3][0-9]|40)$",
           "pattern_msg": "请输入 8 到 40 之间的整数"
         }
@@ -7876,16 +8037,16 @@
     },
     "PondFish_ReelTimeoutS": {
       "type": "input",
-      "label": "收竿超时（秒）",
-      "description": "单次咬钩后拉线收竿的最长秒数，范围 15–60，默认 45；超时自动松手防卡死。",
+      "label": "咬钩拉鱼超时（秒）",
+      "description": "触发咬钩进入拉鱼收线阶段后的最长秒数，范围 15–120，默认 60；钓大型鱼时可适当调高至 75–100 秒，防止拉锯过久超时脱钩。",
       "inputs": [
         {
           "name": "reel_timeout_s",
-          "label": "收竿超时秒数（15–60）",
+          "label": "拉鱼超时秒数（15–120）",
           "pipeline_type": "int",
-          "default": "45",
-          "verify": "^(1[5-9]|[2-5][0-9]|60)$",
-          "pattern_msg": "请输入 15 到 60 之间的整数"
+          "default": "60",
+          "verify": "^(1[5-9]|[2-9][0-9]|1[01][0-9]|120)$",
+          "pattern_msg": "请输入 15 到 120 之间的整数"
         }
       ],
       "pipeline_override": {
@@ -8988,10 +9149,10 @@
               "cast_hold_ms": "350"
             },
             "Fishing_BiteTimeoutS": {
-              "bite_timeout_s": "18"
+              "bite_timeout_s": "20"
             },
             "Fishing_ReelTimeoutS": {
-              "reel_timeout_s": "45"
+              "reel_timeout_s": "60"
             },
             "Fishing_AutoAim": "on",
             "Fishing_RequireFishShadow": "on",

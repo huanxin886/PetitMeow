@@ -92,8 +92,9 @@ std::string format_fishing_summary_cn(const char* title, const petit::FixedFishi
                     "）：抛竿 " + std::to_string(r.casts_attempted) +
                     "，上鱼 " + std::to_string(r.total_catches) +
                     "（新图鉴 " + std::to_string(r.new_catches) + "）" +
-                    "，咬钩超时 " + std::to_string(r.bite_timeouts) +
-                    "，脱钩超时 " + std::to_string(r.reel_timeouts) +
+                    "，等咬超时 " + std::to_string(r.bite_timeouts) +
+                    "，收线超时 " + std::to_string(r.reel_timeouts) +
+                    "，断线脱钩 " + std::to_string(r.escaped) +
                     "，取消 " + std::to_string(r.cancelled_casts) +
                     "，红线 " + std::to_string(r.red_events) +
                     "，补食 " + std::to_string(r.eat_attempts);
@@ -109,6 +110,9 @@ std::string format_patrol_summary_cn(const char* title, const petit::PatrolFishi
                     "（新图鉴 " + std::to_string(r.new_catches) + "）" +
                     "，发现鱼影 " + std::to_string(r.fish_sighted) +
                     "，抛竿 " + std::to_string(r.casts_attempted) +
+                    "，等咬超时 " + std::to_string(r.bite_timeouts) +
+                    "，收线超时 " + std::to_string(r.reel_timeouts) +
+                    "，断线脱钩 " + std::to_string(r.escaped) +
                     "，掉头/换点 " + std::to_string(r.turnarounds) +
                     "，绕障 " + std::to_string(r.obstacle_bypasses) +
                     "，竞争避让 " + std::to_string(r.competitor_switches) +

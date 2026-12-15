@@ -266,7 +266,8 @@ PETIT_TEST(LineSnapDuringIdleTransitionDoesNotRecordUnknownCatch) {
 
         EXPECT_EQ(res.casts_attempted, 1);
         EXPECT_EQ(res.total_catches, 0);
-        EXPECT_EQ(res.reel_timeouts, 1);
+        EXPECT_EQ(res.escaped, 1);
+        EXPECT_EQ(res.reel_timeouts, 0);
         EXPECT_FALSE(logs_contain(logs, "未知渔获"));
         EXPECT_EQ(count_fish_catch_metrics(logs), 0);
     }
@@ -330,7 +331,8 @@ PETIT_TEST(LineSnapDuringIdleTransitionDoesNotRecordUnknownCatch) {
         const auto ar = petit::run_auto_reel(ctx, acfg);
 
         EXPECT_EQ(ar.total_catches, 0);
-        EXPECT_EQ(ar.reel_timeouts, 1);
+        EXPECT_EQ(ar.escaped, 1);
+        EXPECT_EQ(ar.reel_timeouts, 0);
         EXPECT_FALSE(logs_contain(logs, "未知渔获"));
         EXPECT_EQ(count_fish_catch_metrics(logs), 0);
     }
@@ -504,7 +506,8 @@ PETIT_TEST(LineSnapWithoutToastWhenOcrEmptyOrDisabledFailsClosed) {
 
         EXPECT_EQ(res.casts_attempted, 1);
         EXPECT_EQ(res.total_catches, 0);
-        EXPECT_EQ(res.reel_timeouts, 1);
+        EXPECT_EQ(res.escaped, 1);
+        EXPECT_EQ(res.reel_timeouts, 0);
         EXPECT_FALSE(logs_contain(logs, "未知渔获"));
         EXPECT_EQ(count_fish_catch_metrics(logs), 0);
     };
@@ -728,7 +731,8 @@ PETIT_TEST(Tablet16x10CenterToastBelow360AndMemoNoiseRejected) {
         const auto res = petit::run_fixed_fishing(ctx, cfg);
 
         EXPECT_EQ(res.total_catches, 0);
-        EXPECT_EQ(res.reel_timeouts, 1);
+        EXPECT_EQ(res.escaped, 1);
+        EXPECT_EQ(res.reel_timeouts, 0);
         EXPECT_FALSE(logs_contain(logs, "未知渔获"));
         EXPECT_EQ(count_fish_catch_metrics(logs), 0);
     }

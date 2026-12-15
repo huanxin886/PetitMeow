@@ -1675,3 +1675,62 @@ PETIT_TEST(V034ClassicReelImmediateHoldOnBite) {
     EXPECT_NEAR(mob_dt, 0.115, 1e-6);
     EXPECT_EQ(mob_ups, 1);
 }
+
+PETIT_TEST(FishingTimeoutSplit20s60sAndPatrolS1HashInvariance) {
+    // 1. 默认值统一对齐主人定稿：等咬 20s [8, 40]，拉鱼 60s [15, 120]，抛竿策略保持 v034_classic。
+    const petit::FixedFishingConfig f_def{};
+    EXPECT_NEAR(f_def.bite_timeout_s, 20.0, 1e-9);
+    EXPECT_NEAR(f_def.reel_timeout_s, 60.0, 1e-9);
+    EXPECT_EQ(f_def.cast_strategy, petit::CastStrategy::V034Classic);
+
+    const auto f_clamped = petit::FixedFishingConfig::from_json(R"({"bite_timeout_s":3,"reel_timeout_s":150})");
+    EXPECT_NEAR(f_clamped.bite_timeout_s, 8.0, 1e-9);
+    EXPECT_NEAR(f_clamped.reel_timeout_s, 120.0, 1e-9);
+
+    const auto f_mid = petit::FixedFishingConfig::from_json(R"({"bite_timeout_s":25,"reel_timeout_s":90})");
+    EXPECT_NEAR(f_mid.bite_timeout_s, 25.0, 1e-9);
+    EXPECT_NEAR(f_mid.reel_timeout_s, 90.0, 1e-9);
+
+    const petit::AutoReelConfig ar_def{};
+    EXPECT_NEAR(ar_def.reel_timeout_s, 60.0, 1e-9);
+    EXPECT_NEAR(petit::AutoReelConfig::from_json(R"({"reel_timeout_s":95})").reel_timeout_s, 95.0, 1e-9);
+    EXPECT_NEAR(petit::AutoReelConfig::from_json(R"({"reel_timeout_s":200})").reel_timeout_s, 120.0, 1e-9);
+    EXPECT_NEAR(petit::AutoReelConfig::from_json(R"({"reel_timeout_s":5})").reel_timeout_s, 15.0, 1e-9);
+
+    const petit::PatrolFishingConfig p_def{};
+    EXPECT_NEAR(p_def.bite_timeout_s, 20.0, 1e-9);
+    EXPECT_NEAR(p_def.reel_timeout_s, 60.0, 1e-9);
+    EXPECT_EQ(p_def.cast_strategy, petit::CastStrategy::V034Classic);
+
+    const auto p_parsed = petit::PatrolFishingConfig::from_json(R"({"bite_timeout_s":28,"reel_timeout_s":105})");
+    EXPECT_NEAR(p_parsed.bite_timeout_s, 28.0, 1e-9);
+    EXPECT_NEAR(p_parsed.reel_timeout_s, 105.0, 1e-9);
+
+    const auto p_clamped = petit::PatrolFishingConfig::from_json(R"({"bite_timeout_s":99,"reel_timeout_s":10})");
+    EXPECT_NEAR(p_clamped.bite_timeout_s, 40.0, 1e-9);
+    EXPECT_NEAR(p_clamped.reel_timeout_s, 15.0, 1e-9);
+
+    // 2. S1 校验：解析 bite_timeout_s / reel_timeout_s 时保持 16 键 semantic_hash 零漂移，越界/错类型严格拒收。
+    const auto base = petit::parse_and_validate_patrol_fishing_config(
+        R"({"patrol_only":false,"use_map":true,"use_onnx":true})", 165.0, "PetitCoastalFishing");
+    const auto with_timeouts = petit::parse_and_validate_patrol_fishing_config(
+        R"({"patrol_only":false,"use_map":true,"use_onnx":true,"bite_timeout_s":25,"reel_timeout_s":95})",
+        165.0, "PetitCoastalFishing");
+    EXPECT_TRUE(base.ok);
+    EXPECT_TRUE(with_timeouts.ok);
+    EXPECT_NEAR(with_timeouts.config.bite_timeout_s, 25.0, 1e-9);
+    EXPECT_NEAR(with_timeouts.config.reel_timeout_s, 95.0, 1e-9);
+    EXPECT_EQ(with_timeouts.semantic_hash, base.semantic_hash);
+
+    const auto bad_bite = petit::parse_and_validate_patrol_fishing_config(R"({"bite_timeout_s":41})");
+    EXPECT_FALSE(bad_bite.ok);
+    EXPECT_EQ(bad_bite.reject_code, std::string("CONFIG_OUT_OF_RANGE"));
+
+    const auto bad_reel = petit::parse_and_validate_patrol_fishing_config(R"({"reel_timeout_s":121})");
+    EXPECT_FALSE(bad_reel.ok);
+    EXPECT_EQ(bad_reel.reject_code, std::string("CONFIG_OUT_OF_RANGE"));
+
+    const auto bad_type = petit::parse_and_validate_patrol_fishing_config(R"({"reel_timeout_s":"60"})");
+    EXPECT_FALSE(bad_type.ok);
+    EXPECT_EQ(bad_type.reject_code, std::string("CONFIG_TYPE_MISMATCH"));
+}

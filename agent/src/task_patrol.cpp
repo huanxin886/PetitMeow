@@ -599,7 +599,10 @@ struct PatrolSessionStats {
     std::string_view session_id;
     double session_start_s = 0.0;
     int escaped = 0;
-    int timeouts = 0;
+    int bite_timeouts = 0;
+    int reel_timeouts = 0;
+
+    int timeouts() const noexcept { return bite_timeouts + reel_timeouts; }
 };
 
 enum class GuardWalkStatus {
@@ -1225,10 +1228,11 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         }
         if (rr.outcome != ReelOutcome::Caught && rr.outcome != ReelOutcome::NewCatch) {
             if (rr.outcome == ReelOutcome::Timeout) {
+                ++out.reel_timeouts;
                 if (session_stats != nullptr) {
-                    ++session_stats->timeouts;
+                    ++session_stats->reel_timeouts;
                 }
-                detail::emit_warn(ctx, "收线超时脱钩（累计上鱼 " + std::to_string(out.total_catches) + " 条）");
+                detail::emit_warn(ctx, "收线拉鱼超时，鱼已脱钩（累计上鱼 " + std::to_string(out.total_catches) + " 条）");
                 return CastReelOutcome::Escaped;
             }
             if (rr.outcome == ReelOutcome::CaptureFailed) {
@@ -1247,18 +1251,20 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             ctx.clock->sleep_s(0.6);
             return CastReelOutcome::Stopped;
         }
+        ++out.bite_timeouts;
         if (session_stats != nullptr) {
-            ++session_stats->timeouts;
+            ++session_stats->bite_timeouts;
         }
-        detail::emit_warn(ctx, "等待咬钩超时，收竿继续巡逻");
+        detail::emit_warn(ctx, "抛钩等咬超时（未亮黄圈），收竿继续巡逻");
         const Point cp = ctx.mapper->point("cast_button");
         (void)ctx.touch->click(cp.x, cp.y);
         ctx.clock->sleep_s(0.6);
         return CastReelOutcome::Miss;
     } else {
         // 仅鱼塘严格模式（strict_pond_result == true）：优先双帧复核活动浮漂，若仍处非空闲 HUD 也有界收竿防挂线。
+        ++out.bite_timeouts;
         if (session_stats != nullptr) {
-            ++session_stats->timeouts;
+            ++session_stats->bite_timeouts;
         }
         bool active_float = false;
         bool non_idle_hud = false;
@@ -1312,6 +1318,7 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         return CastReelOutcome::Stopped;
     }
     if (settled.outcome != detail::SettledReelOutcome::Caught) {
+        ++out.escaped;
         if (session_stats != nullptr) {
             ++session_stats->escaped;
         }
@@ -1381,7 +1388,9 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         cm.red_events = out.red_events;
         cm.eats = out.eat_attempts;
         cm.escaped = session_stats->escaped;
-        cm.timeouts = session_stats->timeouts;
+        cm.bite_timeouts = session_stats->bite_timeouts;
+        cm.reel_timeouts = session_stats->reel_timeouts;
+        cm.timeouts = session_stats->timeouts();
         cm.duration_s = ctx.clock ? std::max(0.0, ctx.clock->now_s() - session_stats->session_start_s) : 0.0;
         detail::emit_fish_catch(ctx, cm);
     }
@@ -4537,7 +4546,7 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                                     ? (" + 无鱼获停止=" + std::to_string(cfg.no_catch_stop_minutes) + "min")
                                     : std::string()));
 
-    PatrolSessionStats session_stats{"coastal_fishing", "coastal", {}, start_t, 0, 0};
+    PatrolSessionStats session_stats{"coastal_fishing", "coastal", {}, start_t, 0, 0, 0};
     bool session_interrupted = false;
     bool network_fatal_triggered = false;
     const int eff_no_catch_s = cfg.effective_no_catch_stop_seconds();
@@ -4555,7 +4564,9 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
             m.red_events = res.red_events;
             m.eats = res.eat_attempts;
             m.escaped = session_stats.escaped;
-            m.timeouts = session_stats.timeouts;
+            m.bite_timeouts = session_stats.bite_timeouts;
+            m.reel_timeouts = session_stats.reel_timeouts;
+            m.timeouts = session_stats.timeouts();
             return m;
         });
     session_stats.session_id = session_guard.session_id();
@@ -7220,7 +7231,8 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     const double coastal_cycle_t0 = ctx.clock->now_s();
                     const int casts_before = res.casts_attempted;
                     const int escaped_before = session_stats.escaped;
-                    const int timeouts_before = session_stats.timeouts;
+                    const int bite_to_before = session_stats.bite_timeouts;
+                    const int reel_to_before = session_stats.reel_timeouts;
                     const auto f_res = attempt_fish_with_stamina_retry(
                         ctx, stick, eff_fish_cfg, illum, res, last_call_check_t, target,
                         /*strict_hit=*/(ctx.vision && ctx.vision->bobber.has_templates()),
@@ -7235,12 +7247,13 @@ PatrolFishingResult run_coastal_fishing(TaskContext& ctx, const PatrolFishingCon
                     } else if (f_res == FishAttemptResult::CastRejected) {
                         funnel.record_verify_reject();
                     } else if (f_res == FishAttemptResult::Missed || f_res == FishAttemptResult::OutOfRange) {
-                        const int d_esc = std::max(0, session_stats.escaped - escaped_before);
-                        const int d_to = std::max(0, session_stats.timeouts - timeouts_before);
-                        if (d_esc > 0) {
-                            for (int i = 0; i < d_esc; ++i) funnel.record_hooked_lost();
-                        } else if (d_to > 0) {
-                            for (int i = 0; i < d_to; ++i) funnel.record_empty_cast();
+                        // 断线脱钩与收线超时均属咬钩后脱钩（hooked_lost），仅等咬超时计为空竿（empty_cast）。
+                        const int d_hooked_lost = std::max(0, session_stats.escaped - escaped_before) +
+                                                  std::max(0, session_stats.reel_timeouts - reel_to_before);
+                        const int d_bite_to = std::max(0, session_stats.bite_timeouts - bite_to_before);
+                        if (d_hooked_lost > 0 || d_bite_to > 0) {
+                            for (int i = 0; i < d_hooked_lost; ++i) funnel.record_hooked_lost();
+                            for (int i = 0; i < d_bite_to; ++i) funnel.record_empty_cast();
                         } else if (delta_casts > 0) {
                             funnel.record_hooked_lost();
                         } else {
@@ -9918,7 +9931,7 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                                "，时长=" + std::to_string(static_cast<int>(std::lround(cfg.patrol_minutes))) +
                                "分钟，目标=" + (cfg.max_catches > 0 ? (std::to_string(cfg.max_catches) + "条") : std::string("不限")));
 
-    PatrolSessionStats session_stats{"river_fishing", "river", {}, start_t, 0, 0};
+    PatrolSessionStats session_stats{"river_fishing", "river", {}, start_t, 0, 0, 0};
     bool session_interrupted = false;
     bool network_fatal_triggered = false;
     detail::FishSessionMetricGuard session_guard(
@@ -9932,7 +9945,9 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
             m.red_events = res.red_events;
             m.eats = res.eat_attempts;
             m.escaped = session_stats.escaped;
-            m.timeouts = session_stats.timeouts;
+            m.bite_timeouts = session_stats.bite_timeouts;
+            m.reel_timeouts = session_stats.reel_timeouts;
+            m.timeouts = session_stats.timeouts();
             return m;
         });
     session_stats.session_id = session_guard.session_id();
@@ -10189,7 +10204,8 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                     const double river_cycle_t0 = ctx.clock->now_s();
                     const int r_casts_before = res.casts_attempted;
                     const int r_esc_before = session_stats.escaped;
-                    const int r_to_before = session_stats.timeouts;
+                    const int r_bite_to_before = session_stats.bite_timeouts;
+                    const int r_reel_to_before = session_stats.reel_timeouts;
                     const auto f_res = attempt_fish_with_stamina_retry(
                         ctx, stick, cfg, illum, res, last_call_check_t, river_target,
                         /*strict_hit=*/(ctx.vision && ctx.vision->bobber.has_templates()),
@@ -10203,12 +10219,12 @@ PatrolFishingResult run_river_fishing(TaskContext& ctx, const PatrolFishingConfi
                     } else if (f_res == FishAttemptResult::CastRejected) {
                         funnel.record_verify_reject();
                     } else if (f_res == FishAttemptResult::Missed || f_res == FishAttemptResult::OutOfRange) {
-                        const int d_esc = std::max(0, session_stats.escaped - r_esc_before);
-                        const int d_to = std::max(0, session_stats.timeouts - r_to_before);
-                        if (d_esc > 0) {
-                            for (int i = 0; i < d_esc; ++i) funnel.record_hooked_lost();
-                        } else if (d_to > 0) {
-                            for (int i = 0; i < d_to; ++i) funnel.record_empty_cast();
+                        const int d_hooked_lost = std::max(0, session_stats.escaped - r_esc_before) +
+                                                  std::max(0, session_stats.reel_timeouts - r_reel_to_before);
+                        const int d_bite_to = std::max(0, session_stats.bite_timeouts - r_bite_to_before);
+                        if (d_hooked_lost > 0 || d_bite_to > 0) {
+                            for (int i = 0; i < d_hooked_lost; ++i) funnel.record_hooked_lost();
+                            for (int i = 0; i < d_bite_to; ++i) funnel.record_empty_cast();
                         } else if (r_delta_casts > 0) {
                             funnel.record_hooked_lost();
                         } else {
@@ -10495,7 +10511,7 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
                                std::to_string(static_cast<int>(std::lround(cfg.patrol_minutes))) +
                                "分钟，竞争避让=" + std::string(cfg.avoid_competition ? "开" : "关"));
 
-    PatrolSessionStats session_stats{"bazaar_bridge_fishing", "bazaar_bridge", {}, start_t, 0, 0};
+    PatrolSessionStats session_stats{"bazaar_bridge_fishing", "bazaar_bridge", {}, start_t, 0, 0, 0};
     bool session_interrupted = false;
     bool network_fatal_triggered = false;
     detail::FishSessionMetricGuard session_guard(
@@ -10509,7 +10525,9 @@ PatrolFishingResult run_bazaar_bridge_fishing(TaskContext& ctx, const PatrolFish
             m.red_events = res.red_events;
             m.eats = res.eat_attempts;
             m.escaped = session_stats.escaped;
-            m.timeouts = session_stats.timeouts;
+            m.bite_timeouts = session_stats.bite_timeouts;
+            m.reel_timeouts = session_stats.reel_timeouts;
+            m.timeouts = session_stats.timeouts();
             return m;
         });
     session_stats.session_id = session_guard.session_id();
@@ -10769,11 +10787,14 @@ detail::PondReelOutcome detail::reel_pond_cast(TaskContext& ctx,
                                                int& escaped,
                                                int& timeouts,
                                                bool already_bitten) {
-    PatrolSessionStats stats{"PetitInlandLakeFishing", "pond", session_id, session_start_s, escaped, timeouts};
+    PatrolSessionStats stats{
+        "PetitInlandLakeFishing", "pond", session_id, session_start_s,
+        escaped, result.bite_timeouts, result.reel_timeouts,
+    };
     const auto outcome = run_one_bite_and_reel(ctx, cfg, illuminant, result, last_call_check_s,
                                                nullptr, deadline, bobber, &stats, gold, true, already_bitten);
     escaped = stats.escaped;
-    timeouts = stats.timeouts;
+    timeouts = stats.timeouts();
     switch (outcome) {
     case CastReelOutcome::Caught: return PondReelOutcome::Caught;
     case CastReelOutcome::StaminaExhausted: return PondReelOutcome::Stamina;

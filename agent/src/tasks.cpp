@@ -611,7 +611,7 @@ FixedFishingConfig FixedFishingConfig::from_json(std::string_view json_text) {
         cfg.bite_timeout_s = std::clamp(v->as_double(), 8.0, 40.0);
     }
     if (const auto* v = obj.find("reel_timeout_s"); v && v->is_number()) {
-        cfg.reel_timeout_s = std::clamp(v->as_double(), 15.0, 60.0);
+        cfg.reel_timeout_s = std::clamp(v->as_double(), 15.0, 120.0);
     }
     if (const auto* v = obj.find("auto_eat"); v && v->is_bool()) {
         cfg.auto_eat = v->as_bool();

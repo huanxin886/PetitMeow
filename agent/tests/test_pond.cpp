@@ -188,8 +188,17 @@ PETIT_TEST(PondConfigClearsSprintModeAndParsesSunHoursM02) {
     EXPECT_EQ(defaults.sunrise, 420);
     EXPECT_EQ(defaults.sunset, 960);
     EXPECT_EQ(defaults.fishing.cast_strategy, CastStrategy::V034Classic);
+    EXPECT_NEAR(defaults.fishing.bite_timeout_s, 20.0, 1e-9);
+    EXPECT_NEAR(defaults.fishing.reel_timeout_s, 60.0, 1e-9);
     EXPECT_EQ(defaults.fishing.effective_sprint_mode(), PatrolSprintMode::Off);
     EXPECT_FALSE(defaults.fishing.effective_continuous_sprint());
+
+    const auto wide_timeout = PondFishingConfig::from_json(R"({"bite_timeout_s":40,"reel_timeout_s":120})");
+    EXPECT_TRUE(wide_timeout.error.empty());
+    EXPECT_NEAR(wide_timeout.fishing.bite_timeout_s, 40.0, 1e-9);
+    EXPECT_NEAR(wide_timeout.fishing.reel_timeout_s, 120.0, 1e-9);
+    EXPECT_EQ(PondFishingConfig::from_json(R"({"reel_timeout_s":121})").error, "invalid_pond_timeout");
+    EXPECT_EQ(PondFishingConfig::from_json(R"({"bite_timeout_s":7})").error, "invalid_pond_timeout");
 
     for (const auto* strategy : {"v034_classic", "mobile_refined", "center_recheck", "flick_cast"}) {
         const auto cfg = PondFishingConfig::from_json(

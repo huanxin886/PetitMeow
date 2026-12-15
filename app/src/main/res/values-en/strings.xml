@@ -2441,6 +2441,8 @@
     <string name="notification_report_label_radiant">Radiant</string>
     <string name="notification_report_label_new">New</string>
     <string name="notification_report_label_escaped">Escaped</string>
+    <string name="notification_report_label_bite_timeouts">Bite Timeouts</string>
+    <string name="notification_report_label_reel_timeouts">Reel Timeouts</string>
     <string name="notification_report_label_timeouts">Timeouts</string>
     <string name="notification_report_label_eats">Bait/Food</string>
     <string name="notification_report_label_catch_rate">Catch Rate</string>

@@ -423,7 +423,7 @@ struct AutoReelConfig {
     bool ocr_catch_name = true;
     RadiantScreenshotConfig radiant_screenshot{};
     bool gentle_redline = true;
-    double reel_timeout_s = 45.0;
+    double reel_timeout_s = 60.0; // [15.0, 120.0] 咬钩后拉鱼收线超时
     double max_idle_s = 0.0; // 单测可用，0=无上限
 
     static AutoReelConfig from_json(std::string_view json_text);
@@ -491,8 +491,8 @@ struct PatrolFishingConfig {
     bool gentle_redline = true;
     bool use_onnx = true;
     bool patrol_only = false;          // 仅执行海岸来回巡逻绕障测试，不掏竿也不钓鱼
-    double bite_timeout_s = 18.0;
-    double reel_timeout_s = 45.0;
+    double bite_timeout_s = 20.0;      // [8.0, 40.0] 抛钩等咬超时（黄圈亮起前）
+    double reel_timeout_s = 60.0;      // [15.0, 120.0] 咬钩后拉鱼收线超时
     double offset_px_720 = 165.0;
     double contour_offset_px_720 = 55.0; // 2D 等高线模式基准离岸距离（默认 55px，障碍撞击后 +65px）
     // false 时强制纯海岸视觉模式（全过程零开图，覆盖 use_cached_map 与 auto_nav_to_coast）；true 保留 S2 地图定位。
@@ -699,6 +699,9 @@ struct PatrolFishingResult {
     int new_catches = 0;
     int fish_sighted = 0;
     int casts_attempted = 0;
+    int bite_timeouts = 0; // 抛钩等咬超时（黄圈未亮）
+    int reel_timeouts = 0; // 咬钩后拉鱼收线超时
+    int escaped = 0;       // 断线或未确认渔获脱钩
     int turnarounds = 0;
     int obstacle_bypasses = 0;
     int obstacle_bypass_attempts = 0;

@@ -879,6 +879,8 @@ struct FishCatchMetric {
     int red_events = 0;
     int eats = 0;
     int escaped = 0;
+    int bite_timeouts = 0;
+    int reel_timeouts = 0;
     int timeouts = 0;
     double duration_s = 0.0;
 };
@@ -899,7 +901,9 @@ inline void emit_fish_catch(TaskContext& ctx, const FishCatchMetric& m) {
     obj.set("red_events", m.red_events);
     obj.set("eats", m.eats);
     obj.set("escaped", m.escaped);
-    obj.set("timeouts", m.timeouts);
+    obj.set("bite_timeouts", m.bite_timeouts);
+    obj.set("reel_timeouts", m.reel_timeouts);
+    obj.set("timeouts", std::max(m.timeouts, m.bite_timeouts + m.reel_timeouts));
     obj.set("duration_s", round_metric_1dp(m.duration_s));
     emit_metric_json(ctx, obj);
 }
@@ -917,6 +921,8 @@ struct FishSessionEndMetric {
     int red_events = 0;
     int eats = 0;
     int escaped = 0;
+    int bite_timeouts = 0;
+    int reel_timeouts = 0;
     int timeouts = 0;
     double duration_s = 0.0;
 };
@@ -939,7 +945,9 @@ inline void emit_fish_session_end(TaskContext& ctx, const FishSessionEndMetric& 
     obj.set("red_events", m.red_events);
     obj.set("eats", m.eats);
     obj.set("escaped", m.escaped);
-    obj.set("timeouts", m.timeouts);
+    obj.set("bite_timeouts", m.bite_timeouts);
+    obj.set("reel_timeouts", m.reel_timeouts);
+    obj.set("timeouts", std::max(m.timeouts, m.bite_timeouts + m.reel_timeouts));
     obj.set("duration_s", round_metric_1dp(m.duration_s));
     emit_metric_json(ctx, obj);
 }

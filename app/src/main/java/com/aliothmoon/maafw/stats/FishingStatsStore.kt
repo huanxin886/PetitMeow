@@ -48,6 +48,8 @@ class FishingStatsStore(
         var baseRedEvents: Int = 0,
         var baseEats: Int = 0,
         var baseEscaped: Int = 0,
+        var baseBiteTimeouts: Int = 0,
+        var baseReelTimeouts: Int = 0,
         var baseTimeouts: Int = 0,
         var baseDurationSecs: Long = 0L,
     )
@@ -387,6 +389,8 @@ class FishingStatsStore(
         val deltaRed = counterInt(payload, "red_events")?.let { (it - slice.baseRedEvents).coerceAtLeast(0) } ?: 0
         val deltaEats = counterInt(payload, "eats")?.let { (it - slice.baseEats).coerceAtLeast(0) } ?: 0
         val deltaEscaped = counterInt(payload, "escaped")?.let { (it - slice.baseEscaped).coerceAtLeast(0) } ?: 0
+        val deltaBiteTimeouts = counterInt(payload, "bite_timeouts")?.let { (it - slice.baseBiteTimeouts).coerceAtLeast(0) } ?: 0
+        val deltaReelTimeouts = counterInt(payload, "reel_timeouts")?.let { (it - slice.baseReelTimeouts).coerceAtLeast(0) } ?: 0
         val deltaTimeouts = counterInt(payload, "timeouts")?.let { (it - slice.baseTimeouts).coerceAtLeast(0) } ?: 0
         val deltaRadiant = counterInt(payload, "radiant_catches")?.let { (it - slice.baseRadiant).coerceAtLeast(0) } ?: 0
         val deltaNew = counterInt(payload, "new_catches")?.let { (it - slice.baseNew).coerceAtLeast(0) } ?: 0
@@ -397,7 +401,9 @@ class FishingStatsStore(
         val nextRed = maxOf(existing.redEvents, deltaRed)
         val nextEats = maxOf(existing.eats, deltaEats)
         val nextEscaped = maxOf(existing.escaped, deltaEscaped)
-        val nextTimeouts = maxOf(existing.timeouts, deltaTimeouts)
+        val nextBiteTimeouts = maxOf(existing.biteTimeouts, deltaBiteTimeouts)
+        val nextReelTimeouts = maxOf(existing.reelTimeouts, deltaReelTimeouts)
+        val nextTimeouts = maxOf(existing.timeouts, deltaTimeouts, nextBiteTimeouts + nextReelTimeouts)
 
         val nextGoldRarity = existing.goldRarityCatches + if (resolvedRarity == FishRarity.GOLD) 1 else 0
         val nextPurpleRarity = existing.purpleRarityCatches + if (resolvedRarity == FishRarity.PURPLE) 1 else 0
@@ -426,6 +432,8 @@ class FishingStatsStore(
             unidentifiedCatches = (nextCatches - nextFishCounts.values.sum()).coerceAtLeast(0),
             eats = nextEats,
             escaped = nextEscaped,
+            biteTimeouts = nextBiteTimeouts,
+            reelTimeouts = nextReelTimeouts,
             timeouts = nextTimeouts,
             redEvents = nextRed,
             fishCounts = nextFishCounts,
@@ -480,6 +488,8 @@ class FishingStatsStore(
         val deltaRed = counterInt(payload, "red_events")?.let { (it - slice.baseRedEvents).coerceAtLeast(0) } ?: 0
         val deltaEats = counterInt(payload, "eats")?.let { (it - slice.baseEats).coerceAtLeast(0) } ?: 0
         val deltaEscaped = counterInt(payload, "escaped")?.let { (it - slice.baseEscaped).coerceAtLeast(0) } ?: 0
+        val deltaBiteTimeouts = counterInt(payload, "bite_timeouts")?.let { (it - slice.baseBiteTimeouts).coerceAtLeast(0) } ?: 0
+        val deltaReelTimeouts = counterInt(payload, "reel_timeouts")?.let { (it - slice.baseReelTimeouts).coerceAtLeast(0) } ?: 0
         val deltaTimeouts = counterInt(payload, "timeouts")?.let { (it - slice.baseTimeouts).coerceAtLeast(0) } ?: 0
         val deltaDuration = durationFromPayload?.let { (it - slice.baseDurationSecs).coerceAtLeast(0L) }
 
@@ -490,7 +500,9 @@ class FishingStatsStore(
         val finalRed = maxOf(existing.redEvents, deltaRed)
         val finalEats = maxOf(existing.eats, deltaEats)
         val finalEscaped = maxOf(existing.escaped, deltaEscaped)
-        val finalTimeouts = maxOf(existing.timeouts, deltaTimeouts)
+        val finalBiteTimeouts = maxOf(existing.biteTimeouts, deltaBiteTimeouts)
+        val finalReelTimeouts = maxOf(existing.reelTimeouts, deltaReelTimeouts)
+        val finalTimeouts = maxOf(existing.timeouts, deltaTimeouts, finalBiteTimeouts + finalReelTimeouts)
         val elapsedFallback = ((nowMs - existing.startedAtMs) / 1000L).coerceAtLeast(0L)
         val finalDuration = maxOf(existing.durationSecs, deltaDuration ?: elapsedFallback)
 
@@ -508,6 +520,8 @@ class FishingStatsStore(
             unidentifiedCatches = (finalCatches - existing.fishCounts.values.sum()).coerceAtLeast(0),
             eats = finalEats,
             escaped = finalEscaped,
+            biteTimeouts = finalBiteTimeouts,
+            reelTimeouts = finalReelTimeouts,
             timeouts = finalTimeouts,
             redEvents = finalRed,
         )
@@ -571,6 +585,8 @@ class FishingStatsStore(
                     (counterInt(endPayload, "catches") ?: 0) > slice.baseCatches + existing.catches ||
                     (counterInt(endPayload, "eats") ?: 0) > slice.baseEats + existing.eats ||
                     (counterInt(endPayload, "escaped") ?: 0) > slice.baseEscaped + existing.escaped ||
+                    (counterInt(endPayload, "bite_timeouts") ?: 0) > slice.baseBiteTimeouts + existing.biteTimeouts ||
+                    (counterInt(endPayload, "reel_timeouts") ?: 0) > slice.baseReelTimeouts + existing.reelTimeouts ||
                     (counterInt(endPayload, "timeouts") ?: 0) > slice.baseTimeouts + existing.timeouts ||
                     (counterInt(endPayload, "red_events") ?: 0) > slice.baseRedEvents + existing.redEvents
                 )
@@ -601,6 +617,8 @@ class FishingStatsStore(
         slice.baseRedEvents += sealedPrev.redEvents
         slice.baseEats += sealedPrev.eats
         slice.baseEscaped += sealedPrev.escaped
+        slice.baseBiteTimeouts += sealedPrev.biteTimeouts
+        slice.baseReelTimeouts += sealedPrev.reelTimeouts
         slice.baseTimeouts += sealedPrev.timeouts
         slice.baseDurationSecs += sealedPrev.durationSecs
 
@@ -683,6 +701,8 @@ class FishingStatsStore(
         var baseRed = 0
         var baseEats = 0
         var baseEscaped = 0
+        var baseBiteTimeouts = 0
+        var baseReelTimeouts = 0
         var baseTimeouts = 0
         var baseDuration = 0L
         var siblingCount = 0
@@ -697,6 +717,8 @@ class FishingStatsStore(
             baseRed += rec.redEvents
             baseEats += rec.eats
             baseEscaped += rec.escaped
+            baseBiteTimeouts += rec.biteTimeouts
+            baseReelTimeouts += rec.reelTimeouts
             baseTimeouts += rec.timeouts
             baseDuration += rec.durationSecs
         }
@@ -712,6 +734,8 @@ class FishingStatsStore(
             baseRedEvents = baseRed,
             baseEats = baseEats,
             baseEscaped = baseEscaped,
+            baseBiteTimeouts = baseBiteTimeouts,
+            baseReelTimeouts = baseReelTimeouts,
             baseTimeouts = baseTimeouts,
             baseDurationSecs = baseDuration,
         )
@@ -732,6 +756,8 @@ class FishingStatsStore(
             rec.catches > 0 ||
             rec.eats > 0 ||
             rec.escaped > 0 ||
+            rec.biteTimeouts > 0 ||
+            rec.reelTimeouts > 0 ||
             rec.timeouts > 0 ||
             rec.redEvents > 0
 

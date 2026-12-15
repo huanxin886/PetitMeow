@@ -424,4 +424,69 @@ class FishingStatsStoreTest {
         assertEquals(2, snap.days.getValue("2026-12-10").casts)
         assertEquals(5, snap.days.getValue("2026-12-11").casts)
     }
+
+    @Test
+    fun threeLedgerTimeoutSplitPreservesConservationAcrossRolloverAndLegacyLedger() {
+        var nowMs = epoch(2026, 12, 11, 5, 52)
+        val runStartMs = nowMs
+        val dir = File(tempFolder.root, "three_ledger_rollover")
+        val store = FishingStatsStore(dir, clock = { nowMs }, zoneId = shanghai)
+
+        emit(store, """{"task":"coastal_fishing","phase":"fish_session_start","mode":"coastal","session_id":"c_3ledger"}""")
+        nowMs = epoch(2026, 12, 11, 5, 56)
+        emit(
+            store,
+            """{"task":"coastal_fishing","phase":"fish_catch","mode":"coastal","session_id":"c_3ledger","fish_name":"花尾燕魟","casts":4,"catches":1,"escaped":1,"bite_timeouts":2,"reel_timeouts":0,"timeouts":2,"duration_s":240.0}""",
+        )
+        nowMs = epoch(2026, 12, 11, 6, 8)
+        emit(
+            store,
+            """{"task":"coastal_fishing","phase":"fish_session_end","mode":"coastal","session_id":"c_3ledger","status":"completed","casts":9,"catches":1,"escaped":2,"bite_timeouts":3,"reel_timeouts":2,"timeouts":5,"duration_s":960.0}""",
+        )
+
+        val snap = store.snapshot()
+        assertEquals(2, snap.totalEscaped)
+        assertEquals(3, snap.totalBiteTimeouts)
+        assertEquals(2, snap.totalReelTimeouts)
+        assertEquals(5, snap.totalTimeouts)
+
+        val day1 = snap.days.getValue("2026-12-10")
+        assertEquals(1, day1.escaped)
+        assertEquals(2, day1.biteTimeouts)
+        assertEquals(0, day1.reelTimeouts)
+        assertEquals(2, day1.timeouts)
+
+        val day2 = snap.days.getValue("2026-12-11")
+        assertEquals(1, day2.escaped)
+        assertEquals(1, day2.biteTimeouts)
+        assertEquals(2, day2.reelTimeouts)
+        assertEquals(3, day2.timeouts)
+
+        val summary = store.queryRunSummary(windowStartMs = runStartMs, windowEndMs = nowMs)
+        assertEquals(2, summary.escaped)
+        assertEquals(3, summary.biteTimeouts)
+        assertEquals(2, summary.reelTimeouts)
+        assertEquals(5, summary.timeouts)
+
+        // 历史仅含 timeouts（不含 biteTimeouts / reelTimeouts）记录反序列化后默认子项为 0 且保留总 timeouts
+        val legacy = FishingStatsAggregator.sanitizeSession(
+            FishingSessionRecord(
+                sessionId = "legacy_1",
+                dayKey = "2026-12-09",
+                mode = FishingMode.SPOT.wire,
+                startedAtMs = 1_000L,
+                updatedAtMs = 61_000L,
+                endedAtMs = 61_000L,
+                durationSecs = 60L,
+                status = FishingSessionRecord.STATUS_COMPLETED,
+                casts = 5,
+                catches = 1,
+                escaped = 1,
+                timeouts = 3,
+            ),
+        )
+        assertEquals(0, legacy.biteTimeouts)
+        assertEquals(0, legacy.reelTimeouts)
+        assertEquals(3, legacy.timeouts)
+    }
 }

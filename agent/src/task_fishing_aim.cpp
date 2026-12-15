@@ -1886,7 +1886,7 @@ AutoReelConfig AutoReelConfig::from_json(std::string_view json_text) {
     }
     if (const auto* v = obj.find("gentle_redline"); v && v->is_bool()) cfg.gentle_redline = v->as_bool();
     if (const auto* v = obj.find("reel_timeout_s"); v && v->is_number()) {
-        cfg.reel_timeout_s = std::clamp(v->as_double(45.0), 15.0, 60.0);
+        cfg.reel_timeout_s = std::clamp(v->as_double(60.0), 15.0, 120.0);
     }
     return cfg;
 }
@@ -1905,8 +1905,6 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
     double last_hb = start_t;
     int wait_frame_idx = 0;
     int radiant_catches = 0;
-    int escaped_count = 0;
-    int timeout_count = 0;
     constexpr int kSafetyRefineStride = 6;
     CastButtonWatcher btn_watcher;
     detail::emit_info(ctx, "开始自动提竿收线监听（目标=" +
@@ -1922,8 +1920,10 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
             m.new_catches = res.new_catches;
             m.red_events = res.red_events;
             m.eats = res.eat_attempts;
-            m.escaped = escaped_count;
-            m.timeouts = timeout_count;
+            m.escaped = res.escaped;
+            m.bite_timeouts = 0;
+            m.reel_timeouts = res.reel_timeouts;
+            m.timeouts = res.reel_timeouts;
             return m;
         });
 
@@ -1944,7 +1944,8 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
         if (now_t - last_hb >= 20.0) {
             last_hb = now_t;
             detail::emit_info(ctx, "等待咬钩中（已上鱼 " + std::to_string(res.total_catches) +
-                                       " 条，脱钩超时 " + std::to_string(res.reel_timeouts) + " 次）……");
+                                       " 条，收线超时 " + std::to_string(res.reel_timeouts) +
+                                       " 次，断线脱钩 " + std::to_string(res.escaped) + " 次）……");
         }
         auto cap = ctx.frames->capture();
         if (!cap.ok()) {
@@ -2004,8 +2005,7 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                     break;
                 }
                 if (settled.outcome != detail::SettledReelOutcome::Caught) {
-                    ++res.reel_timeouts;
-                    ++escaped_count;
+                    ++res.escaped;
                     detail::emit_warn(ctx, settled.confirmed_by_line_snap_ocr
                                                ? "检测到断线/脱钩提示，不计入钓获条数"
                                                : "收竿未检测到有效渔获提示，按断线/脱钩处理不计入钓获条数");
@@ -2038,8 +2038,10 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                 cm.catches = res.total_catches;
                 cm.red_events = res.red_events;
                 cm.eats = res.eat_attempts;
-                cm.escaped = escaped_count;
-                cm.timeouts = timeout_count;
+                cm.escaped = res.escaped;
+                cm.bite_timeouts = 0;
+                cm.reel_timeouts = res.reel_timeouts;
+                cm.timeouts = res.reel_timeouts;
                 cm.duration_s = session_guard.elapsed_s();
                 detail::emit_fish_catch(ctx, cm);
             } else if (rr.outcome == ReelOutcome::Stopped) {
@@ -2052,8 +2054,7 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                 break;
             } else if (rr.outcome == ReelOutcome::Timeout) {
                 ++res.reel_timeouts;
-                ++timeout_count;
-                detail::emit_warn(ctx, "收线超时脱钩（累计脱钩 " + std::to_string(res.reel_timeouts) + " 次）");
+                detail::emit_warn(ctx, "收线拉鱼超时，鱼已脱钩（累计收线超时 " + std::to_string(res.reel_timeouts) + " 次）");
             }
             ctx.clock->sleep_s(0.35);
             continue;
@@ -2363,6 +2364,12 @@ PatrolFishingConfig PatrolFishingConfig::from_json(std::string_view json_text, d
         cfg.radiant_screenshot.mask_uid = v->as_bool();
     }
     if (const auto* v = obj.find("gentle_redline"); v && v->is_bool()) cfg.gentle_redline = v->as_bool();
+    if (const auto* v = obj.find("bite_timeout_s"); v && v->is_number()) {
+        cfg.bite_timeout_s = std::clamp(v->as_double(20.0), 8.0, 40.0);
+    }
+    if (const auto* v = obj.find("reel_timeout_s"); v && v->is_number()) {
+        cfg.reel_timeout_s = std::clamp(v->as_double(60.0), 15.0, 120.0);
+    }
     if (const auto* v = obj.find("use_onnx"); v && v->is_bool()) cfg.use_onnx = v->as_bool();
     if (const auto* v = obj.find("patrol_only"); v && v->is_bool()) cfg.patrol_only = v->as_bool();
     if (const auto* v = obj.find("use_map"); v && v->is_bool()) cfg.use_map = v->as_bool();
@@ -2508,6 +2515,8 @@ PatrolConfigValidationResult parse_and_validate_patrol_fishing_config(std::strin
         !read_strict_int("custom_target_catches", 0, 999, res.config.custom_target_catches) ||
         !read_strict_double("custom_max_duration_minutes", 0.0, 1440.0, res.config.custom_max_duration_minutes) ||
         !read_strict_int("no_catch_stop_minutes", 0, 999, res.config.no_catch_stop_minutes) ||
+        !read_strict_double("bite_timeout_s", 8.0, 40.0, res.config.bite_timeout_s) ||
+        !read_strict_double("reel_timeout_s", 15.0, 120.0, res.config.reel_timeout_s) ||
         !read_strict_double("contour_offset_px", 45.0, 220.0, res.config.contour_offset_px_720) ||
         !read_strict_bool("avoid_competition", res.config.avoid_competition) ||
         !read_strict_bool("auto_eat", res.config.auto_eat) ||

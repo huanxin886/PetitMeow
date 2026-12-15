@@ -1677,8 +1677,6 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
     };
     int consecutive_eat_failures = 0;
     int radiant_catches = 0;
-    int escaped_count = 0;
-    int timeout_count = 0;
     double last_call_check_t = -1e9;
     std::string target_note = "目标 " + std::to_string(max_casts) + " 竿";
     if (use_custom_stop) {
@@ -1759,8 +1757,10 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             m.new_catches = res.new_catches;
             m.red_events = res.red_events;
             m.eats = res.eat_attempts;
-            m.escaped = escaped_count;
-            m.timeouts = timeout_count;
+            m.escaped = res.escaped;
+            m.bite_timeouts = res.bite_timeouts;
+            m.reel_timeouts = res.reel_timeouts;
+            m.timeouts = res.bite_timeouts + res.reel_timeouts;
             return m;
         });
 
@@ -1834,8 +1834,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
             return false;
         }
         if (settled.outcome != detail::SettledReelOutcome::Caught) {
-            ++res.reel_timeouts;
-            ++escaped_count;
+            ++res.escaped;
             detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +
                                        (settled.confirmed_by_line_snap_ocr
                                             ? " 竿检测到断线/脱钩提示，不计入钓获条数"
@@ -1878,8 +1877,9 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                                  (use_custom_stop ? std::string() : ("/" + std::to_string(max_casts))) +
                                  " 竿上鱼：" + fname + tag_rad + tag_new + "｜累计上鱼 " +
                                  std::to_string(res.total_catches) +
-                                 " / 咬钩超时 " + std::to_string(res.bite_timeouts) +
-                                 " / 脱钩超时 " + std::to_string(res.reel_timeouts) +
+                                 " / 等咬超时 " + std::to_string(res.bite_timeouts) +
+                                 " / 收线超时 " + std::to_string(res.reel_timeouts) +
+                                 " / 断线脱钩 " + std::to_string(res.escaped) +
                                  " / 红线 " + std::to_string(res.red_events) +
                                  " / 补食 " + std::to_string(res.eat_attempts));
         detail::FishCatchMetric cm{};
@@ -1894,8 +1894,10 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         cm.catches = res.total_catches;
         cm.red_events = res.red_events;
         cm.eats = res.eat_attempts;
-        cm.escaped = escaped_count;
-        cm.timeouts = timeout_count;
+        cm.escaped = res.escaped;
+        cm.bite_timeouts = res.bite_timeouts;
+        cm.reel_timeouts = res.reel_timeouts;
+        cm.timeouts = res.bite_timeouts + res.reel_timeouts;
         cm.duration_s = session_guard.elapsed_s();
         detail::emit_fish_catch(ctx, cm);
         return true;
@@ -2670,7 +2672,6 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 }
             }
             ++res.bite_timeouts;
-            ++timeout_count;
             funnel.record_empty_cast();
             funnel.record_stage_s(FunnelStage::Cycle, std::max(0.0, ctx.clock->now_s() - cast_cycle_t0));
             if (funnel.should_emit_periodic(10)) {
@@ -2678,7 +2679,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 detail::emit_info(ctx, funnel.format_periodic_cn(ctx.clock->now_s() - start_t));
             }
             detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +
-                                       " 竿等待咬钩超时，收竿重试（累计咬钩超时 " +
+                                       " 竿抛钩等咬超时（未亮黄圈），收竿重试（累计等咬超时 " +
                                        std::to_string(res.bite_timeouts) + " 次）");
             (void)retract_cast_and_wait(ctx);
             maybe_recenter_water(session_aim_cam_dx);
@@ -2712,7 +2713,6 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 }
             }
             ++res.reel_timeouts;
-            ++timeout_count;
             funnel.record_hooked_lost();
             funnel.record_stage_s(FunnelStage::Cycle, std::max(0.0, ctx.clock->now_s() - cast_cycle_t0));
             if (funnel.should_emit_periodic(10)) {
@@ -2720,7 +2720,7 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 detail::emit_info(ctx, funnel.format_periodic_cn(ctx.clock->now_s() - start_t));
             }
             detail::emit_warn(ctx, "第 " + std::to_string(res.casts_attempted) +
-                                       " 竿收线超时脱钩（累计脱钩 " + std::to_string(res.reel_timeouts) +
+                                       " 竿收线拉鱼超时，鱼已脱钩（累计收线超时 " + std::to_string(res.reel_timeouts) +
                                        " 次，成功 " + std::to_string(res.total_catches) + " 条）");
             maybe_recenter_water(session_aim_cam_dx);
             continue;

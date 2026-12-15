@@ -246,8 +246,8 @@ AutoDialogueResult run_auto_dialogue(TaskContext& ctx, const AutoDialogueConfig&
 struct FixedFishingConfig {
     int max_casts = 20;           // [1, 200]
     double cast_hold_s = 0.35;    // [0.08, 1.5]
-    double bite_timeout_s = 18.0; // [8.0, 40.0]
-    double reel_timeout_s = 45.0; // [15.0, 60.0]
+    double bite_timeout_s = 20.0; // [8.0, 40.0] 抛钩等咬超时（黄圈亮起前）
+    double reel_timeout_s = 60.0; // [15.0, 120.0] 咬钩后拉鱼收线超时
     bool auto_eat = true;
     bool auto_claim_footprints = true;
     FootprintsScheduleConfig footprints_schedule{};
@@ -349,8 +349,9 @@ struct FixedFishingResult {
     int casts_attempted = 0;
     int total_catches = 0;
     int new_catches = 0;
-    int bite_timeouts = 0;
-    int reel_timeouts = 0;
+    int bite_timeouts = 0; // 抛钩等咬超时（黄圈未亮）
+    int reel_timeouts = 0; // 咬钩后拉鱼收线超时
+    int escaped = 0;       // 断线或未确认渔获脱钩
     int cancelled_casts = 0;
     int eat_attempts = 0;
     int red_events = 0;
