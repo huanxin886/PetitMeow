@@ -34,8 +34,8 @@
   },
   "icon": {
     "path": "resource/icon.png",
-    "size": 290787,
-    "sha256": "fdb35309fe19b5539bef3c0ce018caf1ebddddd4e365204eca9b3957055cdbda"
+    "size": 48288,
+    "sha256": "a165ada5fa0f477d34ba380c868b5f4a2804921ddb6101bbf8aed34a6194a991"
   },
   "data": [
     {
@@ -55,8 +55,8 @@
       "path": "resource/model/ocr/det.onnx",
       "role": "ocr_det",
       "required": true,
-      "size": 9893172,
-      "sha256": "66c0f34caaf432553710fd9973a7134d8cf924db7109310c3d2562dcc39b209d",
+      "size": 4999074,
+      "sha256": "6c19d45f5fd232647dca91ec4452ad6ca9470939b28aab0ae5189e9b174f4b72",
       "license": "MIT AND Apache-2.0",
       "source": "MaaXYZ/MaaCommonAssets@dabcd4681ac990dc4361de26416d986abd80e4aa (OCR/ppocr_v6/small)"
     },
@@ -64,8 +64,8 @@
       "path": "resource/model/ocr/rec.onnx",
       "role": "ocr_rec",
       "required": true,
-      "size": 21146753,
-      "sha256": "7dcf6298d77d2a6eb44c1ebeed990826ca895a9c68d955a3eace00763d052949",
+      "size": 10667565,
+      "sha256": "6482e1316d2e6dc2f4ced622cbd4207b5e7b7bd227d8803731c3391c15dc5dd1",
       "license": "MIT AND Apache-2.0",
       "source": "MaaXYZ/MaaCommonAssets@dabcd4681ac990dc4361de26416d986abd80e4aa (OCR/ppocr_v6/small)"
     },

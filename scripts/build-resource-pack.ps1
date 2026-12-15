@@ -12,11 +12,14 @@
     是否包含 ONNX 模型文件（默认 $true）。
 .PARAMETER NoModels
     生成精简版资源包（排除 resource/model/**/*.onnx，输出 *-lite.zip），优先级高于 -IncludeModels。
+.PARAMETER ModelsFp32
+    仅打包可选高精度 FP32/FP16 视觉模型扩展包（输出 PetitMeow-models-fp32-v<ver>.zip，内部按 overrides/model/... 组织；需手动解压合并至应用数据目录 pi/ 下，勿通过应用内“导入资源包”选择）。
 .PARAMETER VerifyOnly
     仅校验资产完整性、排除项与模型 SHA-256，不写出 zip 文件。
 .EXAMPLE
     pwsh -NoProfile -File scripts/build-resource-pack.ps1
     pwsh -NoProfile -File scripts/build-resource-pack.ps1 -NoModels
+    pwsh -NoProfile -File scripts/build-resource-pack.ps1 -ModelsFp32
     pwsh -NoProfile -File scripts/build-resource-pack.ps1 -OutDir dist -IncludeModels:$false
 #>
 [CmdletBinding()]
@@ -24,6 +27,7 @@ param(
     [string]$OutDir = "dist",
     [bool]$IncludeModels = $true,
     [switch]$NoModels,
+    [switch]$ModelsFp32,
     [ValidateSet("all", "720p", "1080p")]
     [string]$Baseline = "all",
     [switch]$VerifyOnly
@@ -37,7 +41,26 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
     throw "请使用 PowerShell 7+ (pwsh) 运行本脚本，当前版本为 $($PSVersionTable.PSVersion)。"
 }
 
-$withModels = $IncludeModels -and (-not $NoModels.IsPresent)
+if ($ModelsFp32.IsPresent -and $NoModels.IsPresent) {
+    throw "参数冲突：不能同时指定 -NoModels 与 -ModelsFp32。"
+}
+
+# 与 petitmeow.pi-profile.yaml exclude 保持严格一致：标准主力包仅内置 7 份 INT8 视觉 + 2 份 FP16-B OCR，
+# 下列 7 份可选高精度 FP32/FP16 视觉模型移至独立扩展包 PetitMeow-models-fp32-v<ver>.zip（手动解压合并至 pi/ 下生成 overrides/model/，勿经应用内「导入资源包」选择）
+$fp32VisualModels = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+foreach ($m in @(
+    "resource/model/coastal/coastal_seg.onnx",
+    "resource/model/coastal/beach_seg.onnx",
+    "resource/model/coastal/reticle_cls.onnx",
+    "resource/model/inland/inland_seg.onnx",
+    "resource/model/detect/fishing/fish_det.onnx",
+    "resource/model/detect/beachcombing/beachcombing_det.onnx",
+    "resource/model/detect/beachcombing/beachcombing_det_crop.onnx"
+)) {
+    [void]$fp32VisualModels.Add($m)
+}
+
+$withModels = $IncludeModels -and (-not $NoModels.IsPresent) -and (-not $ModelsFp32.IsPresent)
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $piRoot = Join-Path $repoRoot "resource"
 $manifestPath = Join-Path $piRoot "manifest.json"
@@ -202,11 +225,14 @@ try {
     $interfaceDoc.Dispose()
 }
 
-# 3. 校验 manifest.json 中记录的模型 SHA-256（含完整版必检与精简版字典校验）
+# 3. 校验 manifest.json 中记录的模型 SHA-256（含标准版/FP32扩展包必检与精简版字典校验）
 foreach ($model in $manifest.models) {
     $rel = [string]$model.path
     $isOnnx = $rel.EndsWith(".onnx", [StringComparison]::OrdinalIgnoreCase)
-    if ((-not $withModels) -and $isOnnx) {
+    if ((-not $withModels) -and (-not $ModelsFp32.IsPresent) -and $isOnnx) {
+        continue
+    }
+    if ($ModelsFp32.IsPresent -and (-not $fp32VisualModels.Contains($rel))) {
         continue
     }
     $full = Join-Path $piRoot ($rel -replace '/', [IO.Path]::DirectorySeparatorChar)
@@ -232,36 +258,56 @@ foreach ($name in @(".DS_Store", "Thumbs.db")) {
 
 $entries = [System.Collections.Generic.List[pscustomobject]]::new()
 
-$piFiles = Get-ChildItem -LiteralPath $piRoot -Recurse -File
-foreach ($file in $piFiles) {
-    $relPath = [IO.Path]::GetRelativePath($piRoot, $file.FullName).Replace('\', '/')
-    $segments = $relPath.Split('/')
-
-    $skip = $false
-    foreach ($seg in $segments) {
-        if ($excludedSegments.Contains($seg)) {
-            $skip = $true
-            break
+if ($ModelsFp32.IsPresent) {
+    # 可选高精度 FP32 视觉扩展包：映射至 overrides/model/<subpath>，手动解压合并至应用数据目录 pi/ 即生效且不覆盖内置包
+    foreach ($relModel in ($fp32VisualModels | Sort-Object)) {
+        $srcPath = Join-Path $piRoot ($relModel -replace '/', [IO.Path]::DirectorySeparatorChar)
+        if (-not (Test-Path -LiteralPath $srcPath -PathType Leaf)) {
+            throw "缺少 FP32 扩展包视觉模型文件：$srcPath"
         }
+        $overrideEntry = "overrides/" + $relModel.Substring("resource/".Length)
+        $entries.Add([pscustomobject]@{
+            EntryName  = $overrideEntry
+            SourcePath = $srcPath
+        })
     }
-    if ($skip -or $excludedNames.Contains($file.Name)) {
-        continue
-    }
+} else {
+    $piFiles = Get-ChildItem -LiteralPath $piRoot -Recurse -File
+    foreach ($file in $piFiles) {
+        $relPath = [IO.Path]::GetRelativePath($piRoot, $file.FullName).Replace('\', '/')
+        $segments = $relPath.Split('/')
 
-    # 按 -Baseline 过滤可选单基准包（默认 all 同时包含 720P 与 1080P 双基准资源层）
-    if ($Baseline -eq "720p" -and $relPath.StartsWith("resource_1080p/", [StringComparison]::OrdinalIgnoreCase)) {
-        continue
-    }
+        $skip = $false
+        foreach ($seg in $segments) {
+            if ($excludedSegments.Contains($seg)) {
+                $skip = $true
+                break
+            }
+        }
+        if ($skip -or $excludedNames.Contains($file.Name)) {
+            continue
+        }
 
-    # 精简版排除 resource/model/**/*.onnx，但保留 keys.txt 与全部模板/Pipeline/锚点
-    if ((-not $withModels) -and ($relPath -like "resource/model/*.onnx" -or $relPath -like "resource/model/*/*.onnx" -or ($relPath.StartsWith("resource/model/") -and $relPath.EndsWith(".onnx", [StringComparison]::OrdinalIgnoreCase)))) {
-        continue
-    }
+        # 按 -Baseline 过滤可选单基准包（默认 all 同时包含 720P 与 1080P 双基准资源层）
+        if ($Baseline -eq "720p" -and $relPath.StartsWith("resource_1080p/", [StringComparison]::OrdinalIgnoreCase)) {
+            continue
+        }
 
-    $entries.Add([pscustomobject]@{
-        EntryName  = $relPath
-        SourcePath = $file.FullName
-    })
+        # 标准主力包排除重复的 7 份 FP32/FP16 视觉大模型（与 petitmeow.pi-profile.yaml 保持同构）
+        if ($withModels -and $fp32VisualModels.Contains($relPath)) {
+            continue
+        }
+
+        # 精简版排除 resource/model/**/*.onnx，但保留 keys.txt 与全部模板/Pipeline/锚点
+        if ((-not $withModels) -and ($relPath -like "resource/model/*.onnx" -or $relPath -like "resource/model/*/*.onnx" -or ($relPath.StartsWith("resource/model/") -and $relPath.EndsWith(".onnx", [StringComparison]::OrdinalIgnoreCase)))) {
+            continue
+        }
+
+        $entries.Add([pscustomobject]@{
+            EntryName  = $relPath
+            SourcePath = $file.FullName
+        })
+    }
 }
 
 # 随独立资源包附带完整开源许可与第三方声明（满足 AGPL/LGPL/Apache-2.0/MIT 独立分发要求），
@@ -325,17 +371,22 @@ if ($sortedEntries.Count -eq 0) {
     throw "未收集到任何可打包的文件。"
 }
 
+$modeLabel = if ($ModelsFp32.IsPresent) { 'FP32高精度扩展包' } elseif ($withModels) { '标准主力版(INT8视觉+FP16-B OCR)' } else { '精简无模型版' }
 if ($VerifyOnly.IsPresent) {
-    Write-Host "[OK] 校验通过（模式：$(if ($withModels) { '完整版' } else { '精简版' })，共 $($sortedEntries.Count) 个条目）。"
+    Write-Host "[OK] 校验通过（模式：$modeLabel，共 $($sortedEntries.Count) 个条目）。"
     exit 0
 }
 
 $resolvedOutDir = if ([IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $repoRoot $OutDir }
 New-Item -ItemType Directory -Path $resolvedOutDir -Force | Out-Null
 
-$baseTag = if ($Baseline -eq "all") { "" } else { "-$Baseline" }
-$suffix = "$baseTag$(if ($withModels) { '' } else { '-lite' })"
-$zipName = "petitmeow-resource-v$version$suffix.zip"
+$zipName = if ($ModelsFp32.IsPresent) {
+    "PetitMeow-models-fp32-v$version.zip"
+} else {
+    $baseTag = if ($Baseline -eq "all") { "" } else { "-$Baseline" }
+    $suffix = "$baseTag$(if ($withModels) { '' } else { '-lite' })"
+    "petitmeow-resource-v$version$suffix.zip"
+}
 $zipPath = Join-Path $resolvedOutDir $zipName
 $shaPath = "$zipPath.sha256"
 

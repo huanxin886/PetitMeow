@@ -607,6 +607,35 @@ class WorkflowHardeningGuardrailTest(unittest.TestCase):
                 if caller_name == "release.yml":
                     self.assertIs((job.get("with") or {}).get("allow_ephemeral_signing"), False)
 
+    def test_release_workflow_ships_nomodel_apk_and_fp32_extension_pack(self) -> None:
+        reusable_text = (self.workflows_dir / "_build-and-check.yml").read_text(encoding="utf-8")
+        release_text = (self.workflows_dir / "release.yml").read_text(encoding="utf-8")
+
+        self.assertIn('"-PbundleModels=${BUNDLE_MODELS}"', reusable_text)
+        self.assertIn('if [[ "${label}" != *-nomodel ]]; then', reusable_text)
+        self.assertIn("PetitMeow-${RESOLVED_VERSION}-${label}.apk", reusable_text)
+        self.assertIn("-ModelsFp32 -OutDir ci-dist", reusable_text)
+        self.assertIn("-ModelsFp32 -VerifyOnly", reusable_text)
+        self.assertIn("scripts/test_convert_ocr_fp16.py", reusable_text)
+
+        self.assertIn("*-arm64-nomodel.apk)", release_text)
+        self.assertIn("PetitMeow-models-fp32-v${MANIFEST_VER}.zip", release_text)
+        self.assertIn("手动解压合并至应用数据目录", release_text)
+
+        reusable_doc = self._load_yaml("_build-and-check.yml")
+        release_doc = self._load_yaml("release.yml")
+        if reusable_doc is None or release_doc is None:
+            return
+        on_section = reusable_doc.get("on") or reusable_doc.get(True) or {}
+        inputs_cfg = (on_section.get("workflow_call") or {}).get("inputs", {})
+        self.assertIs(inputs_cfg.get("bundle_models", {}).get("default"), True)
+
+        matrix_inc = release_doc["jobs"]["build"]["strategy"]["matrix"]["include"]
+        nomodel_legs = [item for item in matrix_inc if item.get("bundle_models") is False]
+        self.assertEqual(len(nomodel_legs), 1)
+        self.assertEqual(nomodel_legs[0]["abi"], "arm64-v8a")
+        self.assertEqual(nomodel_legs[0]["label"], "arm64-nomodel")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

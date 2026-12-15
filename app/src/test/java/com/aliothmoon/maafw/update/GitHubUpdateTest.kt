@@ -505,6 +505,56 @@ class GitHubUpdateTest {
         )
     }
 
+    @Test
+    fun `resolve ignores nomodel apks regardless of asset ordering and when only nomodel is uploaded`() = runBlocking {
+        // 1) nomodel 排在资产数组最前（模拟重传或乱序返回）-> ARM64 仍必选标准 arm64-v8a，UNIVERSAL 仍必选 universal
+        val reversedAssets = releases(
+            release(
+                "v1.6.0",
+                assets = assets(
+                    asset("PetitMeow-1.6.0-arm64-nomodel.apk", "https://example.com/nomodel-arm64"),
+                    asset("PetitMeow-1.6.0-arm64-v8a-nomodel.apk", "https://example.com/nomodel-v8a"),
+                    asset("PetitMeow-1.6.0-arm64-v8a.apk", "https://example.com/std-arm64"),
+                    asset("PetitMeow-1.6.0-x86_64.apk", "https://example.com/std-x86_64"),
+                    asset("PetitMeow-1.6.0-universal.apk", "https://example.com/std-universal"),
+                ),
+            ),
+        )
+        assertEquals(
+            "https://example.com/PetitMeow-1.6.0-arm64-v8a.apk",
+            (client(RecordingHttpClientHelper(FakeHttpResponse(200, reversedAssets)))
+                .resolve(resolveRequest(abi = AndroidAbi.ARM64)) as UpdateResolveResult.Resolved)
+                .update.downloadUrl,
+        )
+        assertEquals(
+            "https://example.com/PetitMeow-1.6.0-universal.apk",
+            (client(RecordingHttpClientHelper(FakeHttpResponse(200, reversedAssets)))
+                .resolve(resolveRequest(abi = AndroidAbi.UNIVERSAL)) as UpdateResolveResult.Resolved)
+                .update.downloadUrl,
+        )
+
+        // 2) 若发布页仅有 nomodel 已上传（标准包仍 state="open" 上传中）-> 绝不误选 nomodel，报 NO_MATCHING_ASSET
+        val onlyNomodelUploaded = releases(
+            release(
+                "v1.6.0",
+                assets = assets(
+                    asset("PetitMeow-1.6.0-arm64-nomodel.apk", state = "uploaded"),
+                    asset("PetitMeow-1.6.0-arm64-v8a.apk", state = "open"),
+                ),
+            ),
+        )
+        assertEquals(
+            UpdateResolveResult.Failed(UpdateSource.GITHUB, UpdateCheckFailure.NO_MATCHING_ASSET),
+            client(RecordingHttpClientHelper(FakeHttpResponse(200, onlyNomodelUploaded)))
+                .resolve(resolveRequest(abi = AndroidAbi.ARM64)),
+        )
+        assertEquals(
+            UpdateResolveResult.Failed(UpdateSource.GITHUB, UpdateCheckFailure.NO_MATCHING_ASSET),
+            client(RecordingHttpClientHelper(FakeHttpResponse(200, onlyNomodelUploaded)))
+                .resolve(resolveRequest(abi = AndroidAbi.UNIVERSAL)),
+        )
+    }
+
     private fun releases(vararg values: String): String = "[${values.joinToString(",")}]"
 
     private fun release(

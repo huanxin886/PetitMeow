@@ -179,4 +179,56 @@ class ModelVariantScannerTest {
             )
         }
     }
+
+    @Test
+    fun `standard int8-only pack resolves to int8 seamlessly and auto prefers int8 when fp32 override exists`() {
+        val piRoot = temp.newFolder("pi_int8_only")
+        val int8RelPaths = listOf(
+            "resource/model/coastal/coastal_seg_int8.onnx",
+            "resource/model/coastal/reticle_cls_int8.onnx",
+            "resource/model/detect/fishing/fish_det_int8.onnx",
+            "resource/model/inland/inland_seg_int8.onnx",
+            "resource/model/coastal/beach_seg_int8.onnx",
+            "resource/model/detect/beachcombing/beachcombing_det_int8.onnx",
+            "resource/model/detect/beachcombing/beachcombing_det_crop_int8.onnx",
+        )
+        for (rel in int8RelPaths) {
+            writeModel(File(piRoot, rel))
+        }
+
+        val scanned = ModelVariantScanner.scanAll(piRoot)
+        assertEquals(7, scanned.size)
+        for (item in scanned) {
+            assertTrue("${item.spec.modelId} should be installed", item.isInstalled)
+            assertFalse("${item.spec.modelId} must not expose switch with single int8 precision", item.isSwitchable)
+            assertEquals(listOf(ModelPrecision.INT8), item.availablePrecisions)
+            assertEquals(
+                ModelPrecision.INT8,
+                ModelVariantScanner.resolveEffectivePrecision(ModelPrecision.AUTO, item.availablePrecisions),
+            )
+            assertEquals(
+                ModelPrecision.INT8,
+                ModelVariantScanner.resolveEffectivePrecision(ModelPrecision.FP32, item.availablePrecisions),
+            )
+            assertTrue(ModelVariantScanner.didFallback(ModelPrecision.FP32, item.availablePrecisions))
+        }
+
+        val envAuto = ModelVariantScanner.resolveEffectiveEnvMap(piRoot, emptyMap())
+        assertEquals(7, envAuto.size)
+        assertTrue(envAuto.values.all { it == "int8" })
+
+        // 用户按需导入高精度 FP32 扩展包至 overrides/model/ 后：变为可切换，AUTO 默认仍优先 INT8，显式 FP32 则生效 FP32
+        writeModel(File(piRoot, "overrides/model/detect/fishing/fish_det.onnx"))
+        val fishAfterExt = ModelVariantScanner.scanModel(piRoot, ModelVariantScanner.specFor(AiModelIds.FISH_DET)!!)
+        assertTrue(fishAfterExt.isSwitchable)
+        assertEquals(listOf(ModelPrecision.FP32, ModelPrecision.INT8), fishAfterExt.availablePrecisions)
+        assertEquals(
+            ModelPrecision.INT8,
+            ModelVariantScanner.resolveEffectivePrecision(ModelPrecision.AUTO, fishAfterExt.availablePrecisions),
+        )
+        assertEquals(
+            ModelPrecision.FP32,
+            ModelVariantScanner.resolveEffectivePrecision(ModelPrecision.FP32, fishAfterExt.availablePrecisions),
+        )
+    }
 }

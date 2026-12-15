@@ -12,7 +12,7 @@
 
 说明:
   - release 产物是 zip（`MAA-android-<arch>-<tag>.zip`），.so 在压缩包的 bin/ 下
-  - 默认排除 libc++_shared.so（使用 NDK 侧配置）；bin/plugins/ 示例插件默认不打包，要的话加 --with-plugins
+  - 默认排除 libc++_shared.so（使用 NDK 侧配置）及 6 个 Android 端零引用的 Maa 外围库；bin/plugins/ 示例插件默认不打包，要的话加 --with-plugins
   - 下载先写 .part，校验字节长度、GitHub Release SHA-256 digest（若有）及 zip CRC32 完整性后才落盘
   - 目标目录按逐文件 SHA-256 精确比对一致才跳过；否则将全部目标 ABI 统一解压暂存并复核 SHA-256 后，
     同卷两阶段原子切换，任意 ABI 失败时自动回滚已切换目录，绝不留下跨 ABI 半新半旧状态
@@ -50,8 +50,17 @@ ABI_MAP = {
     "android-x86_64": "x86_64",
 }
 
-# 排除上游 libc++_shared.so，与本仓库 NDK 构建配置保持一致
-EXCLUDE_SO: set[str] = {"libc++_shared.so"}
+# 排除上游 libc++_shared.so（与 NDK 配置一致）及 6 个 Android 端零引用、核心库 DT_NEEDED=0 的外围库
+# （本应用仅使用 libMaaAndroidNativeControlUnit.so 与 libMaaCustomControlUnit.so，其余控制器仅按需 dlopen）
+EXCLUDE_SO: set[str] = {
+    "libc++_shared.so",
+    "libMaaIOSControlUnit.so",
+    "libxdb_client.so",
+    "libMaaReplayControlUnit.so",
+    "libMaaRecordControlUnit.so",
+    "libMaaAdbControlUnit.so",
+    "libMaaToolkit.so",
+}
 
 # 示例插件，默认不打包
 PLUGIN_DIR_PART = "plugins"

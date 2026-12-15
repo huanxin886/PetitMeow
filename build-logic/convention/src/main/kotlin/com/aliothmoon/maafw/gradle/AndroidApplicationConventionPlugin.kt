@@ -105,7 +105,16 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
                 testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
             }
 
+            android.androidResources {
+                // 外壳仅支持中英双语（对齐 locales_config.xml / AppLocales.kt），裁掉依赖带入的多余语言资源
+                localeFilters += listOf("zh", "zh-rCN", "en")
+            }
+
             android.packaging {
+                dex {
+                    // 压缩 APK 内 classes*.dex 以显著减小分发包体，不影响 16KB 页对齐与运行逻辑
+                    useLegacyPackaging = true
+                }
                 jniLibs {
                     useLegacyPackaging = true
                 }
@@ -183,9 +192,9 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
                         abiFilters += releaseAbis
                     }
                     buildConfigField("String", "MAFW_PACKAGE_ABI", "\"${packageAbi(releaseAbis)}\"")
-                    // Resource shrinking stays off: it is a separate lever with its own
-                    // failure mode, and nothing here has measured it yet
                     isMinifyEnabled = true
+                    // 与 R8 协同裁剪未引用资源（semi-icons 未用矢量与 AppCompat 冗余 PNG 等）
+                    isShrinkResources = true
                     proguardFiles(
                         android.getDefaultProguardFile("proguard-android-optimize.txt"),
                         "proguard-rules.pro",
