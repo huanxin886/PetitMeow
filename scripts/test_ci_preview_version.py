@@ -612,13 +612,15 @@ class WorkflowHardeningGuardrailTest(unittest.TestCase):
         release_text = (self.workflows_dir / "release.yml").read_text(encoding="utf-8")
 
         self.assertIn('"-PbundleModels=${BUNDLE_MODELS}"', reusable_text)
-        self.assertIn("PetitMeow-v${RESOLVED_VERSION}-${label}.apk", reusable_text)
+        self.assertIn('if [[ "${label}" != *-nomodel ]]; then', reusable_text)
+        self.assertIn("PetitMeow-${RESOLVED_VERSION}-${label}.apk", reusable_text)
         self.assertIn("-ModelsFp32 -OutDir ci-dist", reusable_text)
         self.assertIn("-ModelsFp32 -VerifyOnly", reusable_text)
         self.assertIn("scripts/test_convert_ocr_fp16.py", reusable_text)
 
-        self.assertIn("*-arm64-v8a-nomodel.apk)", release_text)
+        self.assertIn("*-arm64-nomodel.apk)", release_text)
         self.assertIn("PetitMeow-models-fp32-v${MANIFEST_VER}.zip", release_text)
+        self.assertIn("手动解压合并至应用数据目录", release_text)
 
         reusable_doc = self._load_yaml("_build-and-check.yml")
         release_doc = self._load_yaml("release.yml")
@@ -632,7 +634,7 @@ class WorkflowHardeningGuardrailTest(unittest.TestCase):
         nomodel_legs = [item for item in matrix_inc if item.get("bundle_models") is False]
         self.assertEqual(len(nomodel_legs), 1)
         self.assertEqual(nomodel_legs[0]["abi"], "arm64-v8a")
-        self.assertEqual(nomodel_legs[0]["label"], "arm64-v8a-nomodel")
+        self.assertEqual(nomodel_legs[0]["label"], "arm64-nomodel")
 
 
 if __name__ == "__main__":

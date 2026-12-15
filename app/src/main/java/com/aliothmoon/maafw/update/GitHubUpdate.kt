@@ -113,10 +113,13 @@ internal class GitHubReleasesApi(
     /**
      * 单 ABI 包先挑同 ABI 的变体（标记按优先级排），没拆到再回退 universal；
      * universal 包只挑 universal（不带任何 ABI 标记的单个 apk），不换成单 ABI 包。
+     * 显式排除无模型精简包（`*-nomodel.apk`），防止标准包尚未上传完或资产重传时把普通用户误降级为 0-ONNX 包。
      * 都没有或 universal 歧义返回 null，交由上层报 NO_MATCHING_ASSET
      */
     fun selectAsset(assets: List<Asset>, abi: AndroidAbi): Asset? {
-        val apkAssets = assets.filter(Asset::isApk)
+        val apkAssets = assets
+            .filter(Asset::isApk)
+            .filterNot { NOMODEL_MARKER_PATTERN.containsMatchIn(it.name) }
         apkAssets
             .mapNotNull { asset ->
                 ABI_MARKERS[abi].orEmpty().indexOfFirst { asset.name.matchesAlias(it) }
@@ -206,6 +209,9 @@ internal class GitHubReleasesApi(
         private val ALIAS_PATTERNS: Map<String, Regex> = ALL_ABI_MARKERS.associateWith { alias ->
             Regex("""(^|[ _.\-/])${Regex.escape(alias)}($|[ _.\-/])""", RegexOption.IGNORE_CASE)
         }
+
+        /** 无模型精简包标记：自动更新绝不将标准离线用户静默切换至无模型包 */
+        private val NOMODEL_MARKER_PATTERN = Regex("""(^|[ _.\-/])nomodel($|[ _.\-/])""", RegexOption.IGNORE_CASE)
     }
 }
 

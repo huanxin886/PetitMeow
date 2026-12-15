@@ -176,9 +176,12 @@ jobs:
             label: universal
             bundle_models: true
             primary: false
-          # 无模型精简版（-PbundleModels=false）：仅发 arm64-v8a，避免第二个无 ABI 标记包破坏旧客户端 universal 更新匹配
+          # 无模型精简版（-PbundleModels=false）：
+          # 1) 仅发 arm64，避免第二个无 ABI 标记包破坏旧客户端 universal 回退；
+          # 2) 标签用 arm64-nomodel（而非 arm64-v8a-nomodel），在旧版 GitHubUpdate.kt 的 ABI_MARKERS[ARM64] 中
+          #    严格低于标准包 arm64-v8a（索引 1 > 0），任何 API 返回顺序或重传窗口均不会误下发给普通用户
           - abi: arm64-v8a
-            label: arm64-v8a-nomodel
+            label: arm64-nomodel
             bundle_models: false
             primary: false
     uses: ./.github/workflows/_build-and-check.yml
@@ -283,8 +286,8 @@ jobs:
               case "${apk}" in
                 *-universal.apk)
                   desc='多 ABI 通用包（`arm64-v8a` + `x86_64`，真机与模拟器都装这个也行，体积更大）' ;;
-                *-arm64-v8a-nomodel.apk)
-                  desc='Android `arm64-v8a` 无模型精简包（不含内置 ONNX 模型，极致小包体，需按需导入资源/模型包）' ;;
+                *-arm64-nomodel.apk)
+                  desc='Android `arm64-v8a` 无模型精简包（不含内置 ONNX 模型，极致小包体，需配合独立资源包使用）' ;;
                 *-arm64-v8a.apk)
                   desc='Android `arm64-v8a` 安装包（真机首选，内置主力 INT8 视觉 + FP16-B OCR 与 `libpetit_agent.so`）' ;;
                 *-x86_64.apk)
@@ -296,7 +299,7 @@ jobs:
             done < <(LC_ALL=C ls -1 release-assets/*.apk)
             echo "| \`petitmeow-resource-v${MANIFEST_VER}.zip\` | 独立 PI V2 标准资源包（主力 INT8 视觉 + FP16-B OCR） |"
             echo "| \`petitmeow-resource-v${MANIFEST_VER}-lite.zip\` | 独立 PI V2 精简资源包（不含 ONNX 模型） |"
-            echo "| \`PetitMeow-models-fp32-v${MANIFEST_VER}.zip\` | 可选高精度 FP32 视觉模型扩展包（按需导入 \`overrides/model/\`） |"
+            echo "| \`PetitMeow-models-fp32-v${MANIFEST_VER}.zip\` | 可选高精度 FP32 视觉模型扩展包（手动解压合并至应用数据目录 \`pi/\` 下生成 \`overrides/model/\`，勿通过应用内「导入资源包」选择） |"
             echo "| \`SHA256SUMS.txt\` | 全部产物 SHA-256 校验值 |"
             echo ""
             echo "> **装哪个包**：应用内「设置 → 更新检查」按已装包的 ABI 自动挑，装 `arm64-v8a` 的只会收到 `arm64-v8a`，装 `universal` 的只会收到 `universal`。同版本号、同签名时换包可直接覆盖安装；跨签名（如临时签名包）才需先卸载。"

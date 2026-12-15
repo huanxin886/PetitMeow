@@ -546,10 +546,12 @@ jobs:
                 echo "::error::bundle_models=false 时 assets/pi.zip 不得包含任何 .onnx 模型，实际检出：${onnx_in_pi}"
                 exit 1
               fi
-              apk_name="PetitMeow-v${RESOLVED_VERSION}-${label}.apk"
-            else
-              apk_name="PetitMeow-${RESOLVED_VERSION}-${label}.apk"
+              if [[ "${label}" != *-nomodel ]]; then
+                echo "::error::bundle_models=false 的 apk_label 必须以 -nomodel 结尾（避免与标准包冲突），实际：${label}"
+                exit 1
+              fi
             fi
+            apk_name="PetitMeow-${RESOLVED_VERSION}-${label}.apk"
             cp "${src_apk}" "ci-dist/${apk_name}"
             (cd ci-dist && sha256sum "${apk_name}" > "${apk_name}.sha256")
             echo "[OK] ${apk_name}  ABI: ${apk_abis}"

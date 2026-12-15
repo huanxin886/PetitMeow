@@ -13,7 +13,7 @@
 .PARAMETER NoModels
     生成精简版资源包（排除 resource/model/**/*.onnx，输出 *-lite.zip），优先级高于 -IncludeModels。
 .PARAMETER ModelsFp32
-    仅打包可选高精度 FP32/FP16 视觉模型扩展包（输出 PetitMeow-models-fp32-v<ver>.zip，内部按 overrides/model/... 组织，供高端机按需导入）。
+    仅打包可选高精度 FP32/FP16 视觉模型扩展包（输出 PetitMeow-models-fp32-v<ver>.zip，内部按 overrides/model/... 组织；需手动解压合并至应用数据目录 pi/ 下，勿通过应用内“导入资源包”选择）。
 .PARAMETER VerifyOnly
     仅校验资产完整性、排除项与模型 SHA-256，不写出 zip 文件。
 .EXAMPLE
@@ -46,7 +46,7 @@ if ($ModelsFp32.IsPresent -and $NoModels.IsPresent) {
 }
 
 # 与 petitmeow.pi-profile.yaml exclude 保持严格一致：标准主力包仅内置 7 份 INT8 视觉 + 2 份 FP16-B OCR，
-# 下列 7 份可选高精度 FP32/FP16 视觉模型移至独立扩展包 PetitMeow-models-fp32-v<ver>.zip 按需导入 overrides/model/
+# 下列 7 份可选高精度 FP32/FP16 视觉模型移至独立扩展包 PetitMeow-models-fp32-v<ver>.zip（手动解压合并至 pi/ 下生成 overrides/model/，勿经应用内「导入资源包」选择）
 $fp32VisualModels = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 foreach ($m in @(
     "resource/model/coastal/coastal_seg.onnx",
@@ -259,7 +259,7 @@ foreach ($name in @(".DS_Store", "Thumbs.db")) {
 $entries = [System.Collections.Generic.List[pscustomobject]]::new()
 
 if ($ModelsFp32.IsPresent) {
-    # 可选高精度 FP32 视觉扩展包：映射至 overrides/model/<subpath>，用户解压/导入 PI 根目录即刻生效且不覆盖内置包
+    # 可选高精度 FP32 视觉扩展包：映射至 overrides/model/<subpath>，手动解压合并至应用数据目录 pi/ 即生效且不覆盖内置包
     foreach ($relModel in ($fp32VisualModels | Sort-Object)) {
         $srcPath = Join-Path $piRoot ($relModel -replace '/', [IO.Path]::DirectorySeparatorChar)
         if (-not (Test-Path -LiteralPath $srcPath -PathType Leaf)) {
