@@ -643,6 +643,15 @@ inline bool has_center_guide_modal_cue(const ImageView& frame, const CoordMapper
     return total > 0 && (static_cast<double>(cream) / static_cast<double>(total)) >= 0.45;
 }
 
+// 30Hz Deadline 定频休眠：扣除本轮截屏与视觉计算耗时，贴紧下一游戏渲染帧。
+inline void sleep_until_deadline(IClock* clock, double next_deadline_s) {
+    if (!clock) return;
+    const double rem = next_deadline_s - clock->now_s();
+    if (rem > 1e-4) {
+        clock->sleep_s(rem);
+    }
+}
+
 // 直接在给定帧（如收竿结束当帧 ReelResult::end_frame）核查中央「鱼线断了/鱼跑了」提示，避免 sleep 期间提示淡出漏检（Issue #3）。
 inline bool is_line_snap_in_frame(TaskContext& ctx, const ImageView& fv) {
     if (!ctx.ocr || !ctx.mapper || fv.empty()) return false;

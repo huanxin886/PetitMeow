@@ -1076,7 +1076,8 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
                                       std::optional<Point> bobber_hint = std::nullopt,
                                       PatrolSessionStats* session_stats = nullptr,
                                       bool is_gold_shadow = false,
-                                      bool strict_pond_result = false) {
+                                      bool strict_pond_result = false,
+                                      bool already_bitten = false) {
     if (!ctx.bite || !ctx.frames || !ctx.clock || !ctx.mapper || !ctx.touch) {
         return CastReelOutcome::CaptureFailed;
     }
@@ -1086,24 +1087,28 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         pond_guard.emplace(*ctx.touch, can_start_pond);
     }
     constexpr int kSafetyRefineStride = 6;
+    constexpr int kIdleCheckStrideAfterGrace = 6;
+    CastButtonWatcher btn_watcher;
     auto bite_timing = RouteMetrics::measure_active(ctx, RoutePhase::BiteWait);
     const double wait_start = ctx.clock->now_s();
     double last_stamina_check_t = wait_start - 1.0;
     double last_stamina_ocr_t = wait_start;
     double last_friend_popup_t = wait_start;
     int wait_frame_idx = 0;
-    bool got_bite = false;
+    bool got_bite = already_bitten;
     bool got_early_dialogue = false;
     bool duration_expired = false;
     Image early_frame;
     int idle_streak = 0;
 
-    while ((ctx.clock->now_s() - wait_start) < cfg.bite_timeout_s) {
+    while (!got_bite && (ctx.clock->now_s() - wait_start) < cfg.bite_timeout_s) {
+        const double iter_start_s = ctx.clock->now_s();
+        const double next_tick_s = iter_start_s + kWaitBiteFastPollS;
         if (ctx.should_stop()) {
             bite_timing.finish(RouteResult::Cancelled);
             return CastReelOutcome::Stopped;
         }
-        if (ctx.clock->now_s() >= deadline_s) {
+        if (iter_start_s >= deadline_s) {
             duration_expired = true;
             break;
         }
@@ -1122,17 +1127,32 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
         }
         const ImageView fv = cap.value.view();
         const double now_t = ctx.clock->now_s();
-        const BiteGateResult gate = BiteDetector::evaluate_bite_gate(fv, *ctx.mapper, bobber_hint);
-        const bool safety_refine = ((wait_frame_idx % kSafetyRefineStride) == 0);
-        ++wait_frame_idx;
-        const bool idle_now = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
-        // 钓鱼按钮外圈金环亮起且非空闲态时毫秒级短路提竿，严禁先做 350ms 模板匹配或 OCR 拖慢响应。
-        const bool bite_by_ring = gate.ring_confirmed && !idle_now;
-        const bool bite_by_icon =
-            !bite_by_ring && (gate.triggered || safety_refine) && ctx.bite->detect(fv, *ctx.mapper).has_value();
+        const int cur_frame_idx = wait_frame_idx++;
+        const bool safety_refine = ((cur_frame_idx % kSafetyRefineStride) == 0);
+        const CastButtonWatchResult btn = btn_watcher.step(fv, *ctx.mapper, now_t);
+
+        bool idle_checked = false;
+        bool idle_now = false;
+        auto check_idle_once = [&]() -> bool {
+            if (!idle_checked) {
+                idle_checked = true;
+                idle_now = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
+            }
+            return idle_now;
+        };
+
+        // 按钮小 ROI 极速黄波/金环优先：命中候选时仅按需核查 1 次 !is_idle_hud() 即刻提竿。
+        const bool bite_by_ring = btn.triggered && !check_idle_once();
+        bool bite_by_icon = false;
+        if (!bite_by_ring && ctx.bite->ready()) {
+            const BiteGateResult gate = BiteDetector::evaluate_bite_gate(fv, *ctx.mapper, bobber_hint);
+            if (gate.bobber_triggered || btn.candidate || safety_refine) {
+                bite_by_icon = ctx.bite->detect(fv, *ctx.mapper).has_value();
+            }
+        }
         if (bite_by_ring || bite_by_icon) {
             if (bite_by_ring) {
-                detail::emit_info(ctx, "由主按钮外圈金环极速命中咬钩");
+                detail::emit_info(ctx, "由主按钮小 ROI 黄波极速命中咬钩");
             }
             got_bite = true;
             break;
@@ -1160,37 +1180,42 @@ CastReelOutcome run_one_bite_and_reel(TaskContext& ctx,
             idle_streak = 0;
             continue;
         }
-        if ((now_t - wait_start) >= 1.8 && idle_now) {
-            if (++idle_streak >= 3) {
-                if (ctx.food != nullptr && ctx.food->inspect(fv, *ctx.mapper).low_stamina_toast) {
-                    if (out_stamina_frame) *out_stamina_frame = std::move(cap.value);
-                    bite_timing.finish(RouteResult::Failed);
-                    return CastReelOutcome::StaminaExhausted;
-                }
-                if (ctx.ocr != nullptr) {
-                    std::vector<std::string> texts;
-                    for (const auto& h : detail::ocr_roi(ctx, fv, ctx.mapper->roi("center_toast"))) {
-                        texts.push_back(h.text);
-                    }
-                    if (is_no_stamina_texts(texts)) {
-                        if (out_stamina_frame) *out_stamina_frame = std::move(cap.value);
+        if ((now_t - wait_start) >= 1.8) {
+            if (idle_checked || idle_streak > 0 || (cur_frame_idx % kIdleCheckStrideAfterGrace) == 0) {
+                if (check_idle_once()) {
+                    if (++idle_streak >= 3) {
+                        if (ctx.food != nullptr && ctx.food->inspect(fv, *ctx.mapper).low_stamina_toast) {
+                            if (out_stamina_frame) *out_stamina_frame = std::move(cap.value);
+                            bite_timing.finish(RouteResult::Failed);
+                            return CastReelOutcome::StaminaExhausted;
+                        }
+                        if (ctx.ocr != nullptr) {
+                            std::vector<std::string> texts;
+                            for (const auto& h : detail::ocr_roi(ctx, fv, ctx.mapper->roi("center_toast"))) {
+                                texts.push_back(h.text);
+                            }
+                            if (is_no_stamina_texts(texts)) {
+                                if (out_stamina_frame) *out_stamina_frame = std::move(cap.value);
+                                bite_timing.finish(RouteResult::Failed);
+                                return CastReelOutcome::StaminaExhausted;
+                            }
+                            if (is_reject_cast_texts(texts)) {
+                                detail::emit_info(ctx, "检测到游戏提示当前位置无法钓鱼/离水面近一点");
+                                bite_timing.finish(RouteResult::Failed);
+                                return CastReelOutcome::CastRejected;
+                            }
+                        }
                         bite_timing.finish(RouteResult::Failed);
-                        return CastReelOutcome::StaminaExhausted;
+                        return CastReelOutcome::Miss;
                     }
-                    if (is_reject_cast_texts(texts)) {
-                        detail::emit_info(ctx, "检测到游戏提示当前位置无法钓鱼/离水面近一点");
-                        bite_timing.finish(RouteResult::Failed);
-                        return CastReelOutcome::CastRejected;
-                    }
+                } else {
+                    idle_streak = 0;
                 }
-                bite_timing.finish(RouteResult::Failed);
-                return CastReelOutcome::Miss;
             }
         } else {
             idle_streak = 0;
         }
-        const double poll_s = base_frame_interval_s(ActivityPhase::WaitBite);
-        ctx.clock->sleep_s(std::max(0.02, poll_s));
+        detail::sleep_until_deadline(ctx.clock, next_tick_s);
     }
     bite_timing.finish(got_bite || got_early_dialogue ? RouteResult::Ok
                                                       : (ctx.should_stop() ? RouteResult::Cancelled : RouteResult::Timeout));
@@ -10905,10 +10930,11 @@ detail::PondReelOutcome detail::reel_pond_cast(TaskContext& ctx,
                                                const std::string& session_id,
                                                double session_start_s,
                                                int& escaped,
-                                               int& timeouts) {
+                                               int& timeouts,
+                                               bool already_bitten) {
     PatrolSessionStats stats{"PetitInlandLakeFishing", "pond", session_id, session_start_s, escaped, timeouts};
     const auto outcome = run_one_bite_and_reel(ctx, cfg, illuminant, result, last_call_check_s,
-                                               nullptr, deadline, bobber, &stats, gold, true);
+                                               nullptr, deadline, bobber, &stats, gold, true, already_bitten);
     escaped = stats.escaped;
     timeouts = stats.timeouts;
     switch (outcome) {

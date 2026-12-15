@@ -30,8 +30,11 @@ constexpr int kMaxCanopyInertiaTicks = 6;
 constexpr int kMaxPondObstacleBypassSteps = 3;
 // 低纹理水面/土路 VO 返回 Unknown 时允许按路线连续跟进兜底的有界上限 ([H-05])。
 constexpr int kMaxLowTextureFallbackSteps = 8;
-// 鱼塘抛竿落水浮漂确认：跳过 0.35s 抬竿帧后再轮询 10×0.14s ≈ 1.75s，连续 3 次未确认才停机 ([H-04])。
-constexpr double kFloatPreSettleS = 0.35;
+// 鱼塘抛竿落水浮漂确认：仅跳过 0.08s 抬指瞬态后立即以 30Hz 并发监视按钮黄波早咬，
+// 同时保持 0.25s..1.75s 窗口内最多 10×0.14s 浮漂双帧确认（连续 3 次未确认才停机 [H-04]）。
+constexpr double kFloatPreSettleS = 0.08;
+constexpr double kFloatDetectStartS = 0.25;
+constexpr double kFloatConfirmWindowS = 1.75;
 constexpr int kFloatConfirmPolls = 10;
 constexpr double kFloatConfirmPollIntervalS = 0.14;
 constexpr int kMaxConsecutiveFloatUnverified = 3;
@@ -1902,15 +1905,20 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                         Image previous = aim.last_frame.clone();
                         Image last_poll_frame;
 
-                        // 修复 [H-04]：先跳过起手 0.35s 抬竿帧，再在最多 10×0.14s 窗内确认落水新浮漂。
+                        // 缩短前置抬竿盲等并在浮漂确认窗口并发运行按钮小 ROI 黄波监视，早咬钩可即时中断浮漂确认直接提竿。
+                        CastButtonWatcher pond_btn_watcher;
+                        bool early_bite_hit = false;
+                        const double confirm_start_s = ctx.clock->now_s();
                         if (pond_scene_water_valid(old_scene) && !ctx.should_stop() && !elapsed(ctx, deadline)) {
                             ctx.clock->sleep_s(kFloatPreSettleS);
                         }
-                        for (int i = 0; pond_scene_water_valid(old_scene) && i < kFloatConfirmPolls &&
-                                        !ctx.should_stop() && !elapsed(ctx, deadline);
-                             ++i) {
-                            ctx.clock->sleep_s(kFloatConfirmPollIntervalS);
-                            if (ctx.should_stop() || elapsed(ctx, deadline)) break;
+                        int float_polls = 0;
+                        double last_float_poll_s = confirm_start_s - kFloatConfirmPollIntervalS;
+                        while (pond_scene_water_valid(old_scene) && float_polls < kFloatConfirmPolls &&
+                               !ctx.should_stop() && !elapsed(ctx, deadline) &&
+                               (ctx.clock->now_s() - confirm_start_s) < kFloatConfirmWindowS) {
+                            const double tick_start_s = ctx.clock->now_s();
+                            const double next_tick_s = tick_start_s + kWaitBiteFastPollS;
                             auto cast_frame = ctx.frames->capture();
                             if (!cast_frame.ok()) {
                                 if (!ctx.should_stop() || frames.failed()) {
@@ -1919,28 +1927,47 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                                 break;
                             }
                             const auto cast_view = cast_frame.value.view();
+                            const double now_confirm_s = ctx.clock->now_s();
                             last_poll_frame = cast_frame.value.clone();
-                            if (!route_frame_changed(previous.view(), cast_view)) continue;
-                            const auto cast_scene = segment_frame(cast_view);
-                            const auto observed = pond_floats(cast_view, cast_scene, *ctx.mapper,
-                                                              confirmed_route.feet, aim.final_bobber);
-                            const double same_radius = 10.0 * ctx.mapper->scale();
-                            const bool unique_new =
-                                observed.size() == 1 &&
-                                !ctx.hud_probe->is_idle_hud(cast_view, *ctx.mapper) &&
-                                std::none_of(old_floats.begin(), old_floats.end(), [&](Point p) {
-                                    return distance(p, observed.front()) <= same_radius;
-                                });
-                            previous = std::move(cast_frame.value);
-                            if (!unique_new) {
-                                candidate.reset();
-                                continue;
-                            }
-                            if (candidate && distance(*candidate, observed.front()) <= same_radius) {
-                                real_float = observed.front();
+
+                            // 每帧并发运行 <0.05ms 按钮黄波检测，捕获抛竿后早期咬钩无需苦等 2 轮 inland_seg ONNX。
+                            const CastButtonWatchResult btn =
+                                pond_btn_watcher.step(cast_view, *ctx.mapper, now_confirm_s);
+                            if (btn.triggered && !ctx.hud_probe->is_idle_hud(cast_view, *ctx.mapper)) {
+                                early_bite_hit = true;
+                                real_float = aim.final_bobber;
+                                detail::emit_info(ctx, "鱼塘浮漂确认期捕获早期按钮黄波咬钩，直接提竿收线");
                                 break;
                             }
-                            candidate = observed.front();
+
+                            const double since_cast_s = now_confirm_s - confirm_start_s;
+                            if (since_cast_s >= kFloatDetectStartS &&
+                                (now_confirm_s - last_float_poll_s) >= kFloatConfirmPollIntervalS) {
+                                last_float_poll_s = now_confirm_s;
+                                ++float_polls;
+                                if (route_frame_changed(previous.view(), cast_view)) {
+                                    const auto cast_scene = segment_frame(cast_view);
+                                    const auto observed = pond_floats(cast_view, cast_scene, *ctx.mapper,
+                                                                      confirmed_route.feet, aim.final_bobber);
+                                    const double same_radius = 10.0 * ctx.mapper->scale();
+                                    const bool unique_new =
+                                        observed.size() == 1 &&
+                                        !ctx.hud_probe->is_idle_hud(cast_view, *ctx.mapper) &&
+                                        std::none_of(old_floats.begin(), old_floats.end(), [&](Point p) {
+                                            return distance(p, observed.front()) <= same_radius;
+                                        });
+                                    previous = std::move(cast_frame.value);
+                                    if (!unique_new) {
+                                        candidate.reset();
+                                    } else if (candidate && distance(*candidate, observed.front()) <= same_radius) {
+                                        real_float = observed.front();
+                                        break;
+                                    } else {
+                                        candidate = observed.front();
+                                    }
+                                }
+                            }
+                            detail::sleep_until_deadline(ctx.clock, next_tick_s);
                         }
 
                         if (real_float && !ctx.should_stop()) {
@@ -1948,7 +1975,7 @@ PatrolFishingResult run_pond_fishing(TaskContext& ctx, const PondFishingConfig& 
                             reel = detail::reel_pond_cast(ctx, cfg.fishing, illuminant, out,
                                                           last_call_check_s, deadline, *real_float,
                                                           tracked.is_gold, session.session_id(),
-                                                          start_s, escaped, timeouts);
+                                                          start_s, escaped, timeouts, early_bite_hit);
                             if (reel == detail::PondReelOutcome::Caught) {
                                 funnel.record_catch();
                             } else if (reel == detail::PondReelOutcome::Miss) {

@@ -347,6 +347,9 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
     double last_hb_t = start_t;
     double last_choice_log_t = -1e9;
     int ticks = 0;
+    CastButtonWatcher fish_btn_watcher;
+    bool assist_fish_active = false;
+    bool assist_last_hud_idle = true;
     detail::emit_info(ctx, "开始探索辅助监听（" +
                                (cfg.max_minutes > 0.0
                                     ? ("上限 " + std::to_string(static_cast<int>(std::lround(cfg.max_minutes))) + " 分钟")
@@ -573,25 +576,50 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             now = ctx.clock->now_s();
         }
         const bool in_eat_guard = (ctx.clock->now_s() < eat_guard_until);
-        const bool hud_idle = (ctx.hud_probe != nullptr) && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper);
+        bool hud_idle_checked = false;
+        bool hud_idle_val = false;
+        auto get_hud_idle = [&]() -> bool {
+            if (!hud_idle_checked) {
+                hud_idle_checked = true;
+                hud_idle_val = (ctx.hud_probe != nullptr) && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper);
+                assist_last_hud_idle = hud_idle_val;
+            }
+            return hud_idle_val;
+        };
 
-        // 优先级 4：钓鱼自动收线（冷却 0.80s，非进食保护；同步接入主按钮外圈金环优先短路 + HSV 门控）。
+        // 优先级 4：钓鱼自动收线（冷却 0.80s，非进食保护；接入 30Hz 按钮小 ROI 黄波极速直通 + 按需 is_idle_hud 校验）。
+        assist_fish_active = false;
         if (cfg.enable_auto_reel && ctx.bite && !in_eat_guard && (now - last_fish_t) >= 0.80) {
-            const BiteGateResult gate = BiteDetector::evaluate_bite_gate(fv, *ctx.mapper);
+            const CastButtonWatchResult btn = fish_btn_watcher.step(fv, *ctx.mapper, now);
             const bool safety_refine = (((ticks - 1) % 6) == 0);
-            const bool bite_by_ring = gate.ring_confirmed && !hud_idle;
-            const bool bite_by_icon =
-                !bite_by_ring && (gate.triggered || safety_refine) && ctx.bite->detect(fv, *ctx.mapper).has_value();
+            const bool bite_by_ring = btn.triggered && !get_hud_idle();
+            bool bite_by_icon = false;
+            if (!bite_by_ring && ctx.bite->ready()) {
+                const BiteGateResult gate = BiteDetector::evaluate_bite_gate(fv, *ctx.mapper);
+                if (gate.bobber_triggered || btn.candidate || safety_refine) {
+                    bite_by_icon = ctx.bite->detect(fv, *ctx.mapper).has_value();
+                }
+            }
             if (bite_by_ring || bite_by_icon) {
                 FixedFishingConfig fcfg{};
                 const auto rr = run_reel_loop(ctx, fcfg, illum);
+                fish_btn_watcher.reset();
                 if (rr.outcome == ReelOutcome::Caught || rr.outcome == ReelOutcome::NewCatch) {
                     ++res.fish_caught;
                 }
                 last_fish_t = ctx.clock->now_s();
                 continue;
             }
+            // 每 6 帧低频抽检一次持线非空闲态，持线活跃期自动切换 30Hz 极速等咬轮询。
+            if (safety_refine && ctx.hud_probe != nullptr) {
+                (void)get_hud_idle();
+            }
+            assist_fish_active = (ctx.hud_probe != nullptr) ? !assist_last_hud_idle : true;
         }
+        const bool need_hud_idle_later =
+            cfg.enable_crafting || (cfg.enable_cooking && ctx.vision != nullptr) ||
+            cfg.enable_footprints || (cfg.enable_encyclopedia && ctx.vision != nullptr);
+        const bool hud_idle = need_hud_idle_later ? get_hud_idle() : assist_last_hud_idle;
 
         // 优先级 5：自动拾取/采集（#375 tap/hold/step_forward + #251 细分开关/黑白名单 + 吃食/对话互斥冷却）。
         const double pickup_cd = (pickup_mode == PickupTriggerMode::Tap) ? 0.24 : 0.30;
@@ -849,7 +877,7 @@ ExplorationAssistResult run_exploration_assist(TaskContext& ctx, const Explorati
             }
         }
 
-        ctx.clock->sleep_s(0.10);
+        ctx.clock->sleep_s(assist_fish_active ? kWaitBiteFastPollS : 0.10);
     }
 
     if (res.message.empty()) {

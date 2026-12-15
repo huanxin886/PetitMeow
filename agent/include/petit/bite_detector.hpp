@@ -44,6 +44,129 @@ struct BiteGateResult {
     double elapsed_ms = 0.0;
 };
 
+// 抛竿后右下角主按钮小 ROI（230x230*s）极速黄波/金环检测配置。
+struct CastButtonWatchConfig {
+    double baseline_settle_min_s = 0.12;
+    double baseline_stable_l1_max = 12.0;
+    int baseline_stable_frames = 2;
+
+    double tier1_min_ratio = 0.58;
+    double tier1_transient_full_ratio = 0.72;
+    double tier1_max_inner_ratio = 0.25;
+    double tier2_min_ratio = 0.38;
+    double wave_min_ratio = 0.50;
+    double base_clean_ring_max = 0.20;
+    double delta_warm_min_ratio = 0.42;
+    double wave_delta_warm_min_ratio = 0.35;
+    double max_inner_ratio = 0.35;
+    double spool_white_reject_ratio = 0.40;
+    double env_warm_static_block_ratio = 0.30;
+    double env_shift_l1_threshold = 22.0;
+    int tier2_confirm_frames = 2;
+};
+
+enum class CastButtonWatchTier {
+    None = 0,
+    Tier2Pending = 1,
+    Tier2Confirmed = 2,
+    Tier1Instant = 3,
+};
+
+struct CastButtonWatchResult {
+    bool triggered = false; // Tier1Instant 或 Tier2Confirmed
+    bool candidate = false; // 任意 Tier >= Tier2Pending
+    CastButtonWatchTier tier = CastButtonWatchTier::None;
+    bool baseline_ready = false;
+    bool rejected_by_inner = false;
+    bool rejected_by_spool = false;
+    double ring_ratio = 0.0;
+    double wave_ratio = 0.0;
+    double delta_warm_ratio = 0.0;
+    double inner_gold_ratio = 0.0;
+    double spool_white_ratio = 0.0;
+    double env_warm_ratio = 0.0;
+    double env_delta_luma = 0.0;
+    int ring_quadrants = 0;
+    int wave_quadrants = 0;
+    int sampled_pixels = 0;
+    double elapsed_ms = 0.0;
+};
+
+// 零浮点预计算 LUT + 动态基线 + 四象限一致性按钮黄波极速监视器（单帧 <= 289 px / < 0.05 ms）。
+class CastButtonWatcher {
+public:
+    static constexpr int kRingBandCount = 5;
+    static constexpr int kWaveBandCount = 3;
+    static constexpr int kRingPtsPerBand = 32;
+    static constexpr int kWavePtsPerBand = 28;
+    static constexpr int kInnerGuardPts = 16;
+    static constexpr int kSpoolCorePts = 13;
+    static constexpr int kEnvRefPts = 16;
+    static constexpr int kMaxLutPixels =
+        kSpoolCorePts + kInnerGuardPts + kRingBandCount * kRingPtsPerBand +
+        kWaveBandCount * kWavePtsPerBand + kEnvRefPts; // 289 <= 290
+
+    explicit CastButtonWatcher(CastButtonWatchConfig cfg = {});
+
+    void reset();
+    CastButtonWatchResult step(const ImageView& frame_bgr,
+                               const CoordMapper& mapper,
+                               double now_s);
+
+    const CastButtonWatchConfig& config() const { return cfg_; }
+    bool baseline_ready() const { return baseline_ready_; }
+    int lut_pixel_count() const;
+
+private:
+    struct LutSample {
+        std::size_t byte_offset = 0;
+        std::uint8_t quadrant = 0;
+    };
+
+    struct CenterLut {
+        int cx = 0;
+        int cy = 0;
+        std::vector<LutSample> spool_pts;
+        std::vector<LutSample> inner_pts;
+        std::array<std::vector<LutSample>, kRingBandCount> ring_bands;
+        std::array<std::vector<LutSample>, kWaveBandCount> wave_bands;
+        std::vector<LutSample> env_pts;
+
+        std::vector<std::uint8_t> prev_ring_bgr;
+        std::vector<std::uint8_t> base_ring_bgr;
+        std::vector<std::uint8_t> prev_wave_bgr;
+        std::vector<std::uint8_t> base_wave_bgr;
+        std::vector<std::uint8_t> prev_env_bgr;
+        double base_ring_ratio = 0.0;
+        double base_wave_ratio = 0.0;
+        int base_env_luma = 0;
+        int total_pixels = 0;
+    };
+
+    struct LutKey {
+        int w = 0;
+        int h = 0;
+        std::size_t stride = 0;
+        int channels = 0;
+        int scale_milli = 0;
+        int vscale_milli = 0;
+        Point stick_pt{};
+        Point cast_pt{};
+        bool operator==(const LutKey& o) const = default;
+    };
+
+    void ensure_luts(const ImageView& frame_bgr, const CoordMapper& mapper);
+
+    CastButtonWatchConfig cfg_{};
+    LutKey lut_key_{};
+    std::vector<CenterLut> luts_;
+    bool initialized_ = false;
+    bool baseline_ready_ = false;
+    double start_s_ = 0.0;
+    int stable_streak_ = 0;
+    int tier2_streak_ = 0;
+};
+
 class BiteDetector {
 public:
     static constexpr double kCcThreshold = 0.78;

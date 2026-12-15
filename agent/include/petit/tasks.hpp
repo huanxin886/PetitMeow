@@ -38,6 +38,8 @@ inline constexpr double kFpsIdle = 2.5;
 inline constexpr double kFpsDialogue = 2.5;
 inline constexpr double kFpsWaitBite = 18.0;
 inline constexpr double kFpsReel = 26.0;
+// WaitBite 30Hz Deadline 极速轮询步长（保留 kFpsWaitBite=18.0 兼容既有遥测/单测契约）。
+inline constexpr double kWaitBiteFastPollS = 1.0 / 30.0;
 
 inline constexpr double base_fps(ActivityPhase phase) {
     switch (phase) {
@@ -254,7 +256,7 @@ struct FixedFishingConfig {
     double initial_lift_hold_s = 1.10;
     double idle_confirm_min_s = 0.80;
     double cast_confirm_timeout_s = 2.2;
-    double cast_confirm_poll_s = 0.12;
+    double cast_confirm_poll_s = 0.04;
     double bite_cancel_grace_s = 1.8;
 
     static FixedFishingConfig from_json(std::string_view json_text);

@@ -534,6 +534,57 @@ PETIT_TEST(PondFloatConfirmWindowAndRetryGuardH04) {
         EXPECT_TRUE(res.ok);
         EXPECT_EQ(res.casts_attempted, 1);
     }
+
+    // 3. 鱼塘抛竿后 0.15s 早咬钩：浮漂确认期并发按钮黄波监测在 < 0.25s 内直接中断浮漂等待并提竿，无需苦等 350ms + 2 轮 ONNX！
+    {
+        PondFixture f;
+        f.ctx.fish_detector = &f.fish_det;
+        f.nn_engine->detections = {{763, 351, 787, 371, 0.99, 0}};
+        f.hud.idle_fn = [&] { return f.backend.releases == 0; };
+        f.hud.rod_fn = [&] { return f.backend.releases == 0; };
+        const Image base = make_water_and_line();
+        const Point btn_c = f.mapper.cast_stick_center();
+        int frame_seq = 0;
+        double cast_release_t = -1.0;
+        double lift_t = -1.0;
+        int down_at_release = 0;
+        bool stop_early = false;
+        f.ctx.is_stopping = [&]() { return stop_early; };
+        f.frames.hook = [&](int) -> Result<Image> {
+            ++frame_seq;
+            Image cur = base.clone();
+            cur.fill_rect_bgr({515, 295, 26, 24}, (frame_seq % 2) ? 105 : 35, 96, 47);
+            if (f.backend.releases >= 1) {
+                if (cast_release_t < 0.0) {
+                    cast_release_t = f.clock.now_s();
+                    down_at_release = f.backend.down_count;
+                }
+                const double since_release = f.clock.now_s() - cast_release_t;
+                if (since_release >= 0.15) {
+                    // 绘制实机暗光咬钩双环（不画浮漂，验证未等浮漂确认即由早咬直通提竿）
+                    for (int y = btn_c.y - 110; y <= btn_c.y + 110; ++y) {
+                        for (int x = btn_c.x - 110; x <= btn_c.x + 110; ++x) {
+                            if (x < 0 || x >= 1280 || y < 0 || y >= 720) continue;
+                            const double d = std::hypot(x - btn_c.x, y - btn_c.y);
+                            if (d >= 58.0 && d <= 76.0) cur.set_bgr(x, y, 75, 164, 174);
+                            else if (d >= 100.0 && d <= 108.0) cur.set_bgr(x, y, 78, 144, 137);
+                        }
+                    }
+                }
+                if (f.backend.down_count > down_at_release && lift_t < 0.0) {
+                    lift_t = f.clock.now_s();
+                    stop_early = true;
+                }
+            }
+            return Result<Image>::success(std::move(cur));
+        };
+        const auto cfg = PondFishingConfig::from_json(
+            R"({"patrol_minutes":5,"bite_timeout_s":10,"use_onnx":true,"auto_eat":false})");
+        (void)run_pond_fishing(f.ctx, cfg);
+        EXPECT_TRUE(cast_release_t >= 0.0);
+        EXPECT_TRUE(lift_t >= cast_release_t + 0.15);
+        EXPECT_TRUE((lift_t - cast_release_t) <= 0.24);
+    }
 }
 
 PETIT_TEST(PondEntryFollowsEachCalibratedRoadSurface) {

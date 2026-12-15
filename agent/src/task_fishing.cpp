@@ -1721,61 +1721,83 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 (void)ctx.touch->up(0);
             }
 
-            const double confirm_deadline = ctx.clock->now_s() + cfg.cast_confirm_timeout_s;
-            bool need_retry_loop = false;
-            bool should_abort = false;
-            while (ctx.clock->now_s() <= confirm_deadline) {
-                if (ctx.should_stop()) {
-                    res.reason = FishingStopReason::Stopped;
-                    should_abort = true;
-                    break;
-                }
-                ctx.clock->sleep_s(cfg.cast_confirm_poll_s);
-                auto c = ctx.frames->capture();
-                if (!c.ok()) {
-                    res.reason = FishingStopReason::CaptureFailed;
-                    res.message = c.error;
-                    should_abort = true;
-                    break;
-                }
-                // 先用 2ms 的 is_idle_hud 判抛竿是否已离手生效，仅在仍停留在空闲态（或无 hud_probe）时才跑 350ms OCR 查拒抛/满包/缺体。
-                const bool left_idle_hud = (ctx.hud_probe != nullptr && !is_idle_hud(ctx, c.value.view()));
-                if (left_idle_hud) {
-                    cast_confirmed = true;
-                    break;
-                }
-                const auto ttexts = ocr_texts(ctx, c.value.view(), ctx.mapper->roi("center_toast"));
-                if (is_bag_full_texts(ttexts)) {
-                    res.reason = FishingStopReason::BagFullOrToolBroken;
-                    should_abort = true;
-                    break;
-                }
-                if (is_reject_cast_texts(ttexts)) {
-                    funnel.record_verify_reject();
-                    res.reason = FishingStopReason::RejectCastSpot;
-                    res.message = "当前位置无法钓鱼，已停机";
-                    should_abort = true;
-                    break;
-                }
-                if (is_no_stamina_texts(ttexts)) {
-                    if (const auto stop_r = try_fallback_eat(/*force=*/true, c.value.view()); stop_r.has_value()) {
-                        res.reason = *stop_r;
+            if (aimed_released) {
+                // auto_aim 已确认抛竿松手，直接携带动态基线进入 Stage 2 极速等咬，消除 120ms 前置盲等。
+                cast_confirmed = true;
+            } else {
+                const double confirm_start = ctx.clock->now_s();
+                const double confirm_deadline = confirm_start + cfg.cast_confirm_timeout_s;
+                bool need_retry_loop = false;
+                bool should_abort = false;
+                int confirm_poll_idx = 0;
+                while (ctx.clock->now_s() <= confirm_deadline) {
+                    if (ctx.should_stop()) {
+                        res.reason = FishingStopReason::Stopped;
                         should_abort = true;
-                    } else {
-                        need_retry_loop = true;
+                        break;
                     }
+                    // 首轮先抓帧判 !is_idle_hud 再决定是否休眠，彻底砍掉无条件前置 120ms 盲等。
+                    if (confirm_poll_idx > 0) {
+                        ctx.clock->sleep_s(cfg.cast_confirm_poll_s);
+                        if (ctx.should_stop()) {
+                            res.reason = FishingStopReason::Stopped;
+                            should_abort = true;
+                            break;
+                        }
+                    }
+                    ++confirm_poll_idx;
+                    auto c = ctx.frames->capture();
+                    if (!c.ok()) {
+                        res.reason = FishingStopReason::CaptureFailed;
+                        res.message = c.error;
+                        should_abort = true;
+                        break;
+                    }
+                    // 先用 is_idle_hud 判抛竿是否已离手生效；若松手首 1~2 帧处于 UI 淡出过渡期，先等 40ms 复检再跑 OCR，
+                    // 避免动画过渡帧误触发 350~580ms 同步 OCR 阻塞等咬钩。
+                    const bool left_idle_hud = (ctx.hud_probe != nullptr && !is_idle_hud(ctx, c.value.view()));
+                    if (left_idle_hud) {
+                        cast_confirmed = true;
+                        break;
+                    }
+                    const bool allow_confirm_ocr =
+                        (ctx.hud_probe == nullptr) || (confirm_poll_idx >= 3) ||
+                        ((ctx.clock->now_s() - confirm_start) >= 0.08);
+                    if (allow_confirm_ocr) {
+                        const auto ttexts = ocr_texts(ctx, c.value.view(), ctx.mapper->roi("center_toast"));
+                        if (is_bag_full_texts(ttexts)) {
+                            res.reason = FishingStopReason::BagFullOrToolBroken;
+                            should_abort = true;
+                            break;
+                        }
+                        if (is_reject_cast_texts(ttexts)) {
+                            funnel.record_verify_reject();
+                            res.reason = FishingStopReason::RejectCastSpot;
+                            res.message = "当前位置无法钓鱼，已停机";
+                            should_abort = true;
+                            break;
+                        }
+                        if (is_no_stamina_texts(ttexts)) {
+                            if (const auto stop_r = try_fallback_eat(/*force=*/true, c.value.view()); stop_r.has_value()) {
+                                res.reason = *stop_r;
+                                should_abort = true;
+                            } else {
+                                need_retry_loop = true;
+                            }
+                            break;
+                        }
+                        if (ctx.hud_probe == nullptr) {
+                            cast_confirmed = true;
+                            break;
+                        }
+                    }
+                }
+                if (should_abort) {
                     break;
                 }
-                if (ctx.hud_probe == nullptr) {
-                    cast_confirmed = true;
-                    break;
+                if (need_retry_loop) {
+                    continue;
                 }
-            }
-            if (should_abort) {
-                break;
-            }
-            if (need_retry_loop) {
-                continue;
             }
             if (!cast_confirmed) {
                 ++res.cancelled_casts;
@@ -1811,8 +1833,10 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         funnel.record_cast();
         const double cast_cycle_t0 = ctx.clock->now_s();
 
-        // Stage 2：等咬钩（18 FPS 超快 HSV 门控 + 尖峰即时精搜 + 每 6 帧 ~3 Hz 安全兜底精搜）。
+        // Stage 2：等咬钩（30Hz Deadline + 按钮小 ROI 零浮点 LUT 黄波极速检测 + 按需 is_idle_hud 校验 + 每 6 帧安全精搜）。
         constexpr int kSafetyRefineStride = 6;
+        constexpr int kIdleCheckStrideAfterGrace = 6;
+        CastButtonWatcher btn_watcher;
         const double wait_start = ctx.clock->now_s();
         double last_wait_metric_t = wait_start;
         double last_friend_popup_t = wait_start;
@@ -1826,12 +1850,14 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
         bool fatal_stop = false;
 
         while ((ctx.clock->now_s() - wait_start) < cfg.bite_timeout_s) {
+            const double iter_start_s = ctx.clock->now_s();
+            const double next_tick_s = iter_start_s + kWaitBiteFastPollS;
             if (ctx.should_stop()) {
                 res.reason = FishingStopReason::Stopped;
                 fatal_stop = true;
                 break;
             }
-            if (use_custom_stop && ctx.clock->now_s() >= custom_deadline) {
+            if (use_custom_stop && iter_start_s >= custom_deadline) {
                 duration_expired_waiting = true;
                 break;
             }
@@ -1843,33 +1869,48 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 break;
             }
             const ImageView wv = c.value.view();
-            const BiteGateResult gate = BiteDetector::evaluate_bite_gate(wv, *ctx.mapper, bobber_hint);
-            const bool safety_refine = ((wait_frame_idx % kSafetyRefineStride) == 0);
-            ++wait_frame_idx;
+            const double now_wait_t = ctx.clock->now_s();
+            const int cur_frame_idx = wait_frame_idx++;
+            const bool safety_refine = ((cur_frame_idx % kSafetyRefineStride) == 0);
+            const CastButtonWatchResult btn = btn_watcher.step(wv, *ctx.mapper, now_wait_t);
 
-            // 主按钮外圈金环已确认且不在空闲态时立即短路提竿（<3ms），避免再等 300~450ms 模板精搜错过咬钩窗口。
-            const bool idle_now = is_idle_hud(ctx, wv);
-            const bool bite_by_ring = gate.ring_confirmed && !idle_now;
+            bool idle_checked = false;
+            bool idle_now = false;
+            auto check_idle_once = [&]() -> bool {
+                if (!idle_checked) {
+                    idle_checked = true;
+                    idle_now = is_idle_hud(ctx, wv);
+                }
+                return idle_now;
+            };
+
+            // 按钮小 ROI 黄波/金环已确认时，仅按需校验 1 次 !is_idle_hud() 即刻提竿（<0.05ms），消除每帧 5 尺度空跑。
+            const bool bite_by_ring = btn.triggered && !check_idle_once();
+            BiteGateResult gate{};
             std::optional<BiteHit> bite_hit;
-            if (!bite_by_ring && (gate.triggered || safety_refine)) {
-                bite_hit = ctx.bite->detect(wv, *ctx.mapper);
+            if (!bite_by_ring && ctx.bite->ready()) {
+                gate = BiteDetector::evaluate_bite_gate(wv, *ctx.mapper, bobber_hint);
+                if (gate.bobber_triggered || btn.candidate || safety_refine) {
+                    bite_hit = ctx.bite->detect(wv, *ctx.mapper);
+                }
             }
             const bool bite_by_icon = bite_hit.has_value();
             const double cur_fps = base_fps(ActivityPhase::WaitBite);
-            const double now_wait_t = ctx.clock->now_s();
+            const double best_gold_ratio = std::max({btn.ring_ratio, btn.wave_ratio, gate.bobber_gold_ratio});
+            const double total_gate_ms = btn.elapsed_ms + gate.elapsed_ms;
             if (bite_by_icon || bite_by_ring) {
                 emit_wait_bite_metric(ctx,
-                                      gate.elapsed_ms,
-                                      std::max(gate.gold_ring_ratio, gate.bobber_gold_ratio),
+                                      total_gate_ms,
+                                      best_gold_ratio,
                                       bite_hit ? bite_hit->cc_score : 0.0,
                                       cur_fps,
-                                      gate.triggered,
+                                      btn.candidate || gate.bobber_triggered,
                                       safety_refine);
                 got_bite = true;
                 {
                     // 咬钩窗口是短瞬事件，错过就没了：带上命中方式与得分，便于后续校准检测器
                     JsonValue shot_meta = JsonValue::object();
-                    shot_meta.set("elapsed_ms", gate.elapsed_ms);
+                    shot_meta.set("elapsed_ms", total_gate_ms);
                     shot_meta.set("by_ring", bite_by_ring);
                     shot_meta.set("cc_score", bite_hit ? bite_hit->cc_score : 0.0);
                     shot_meta.set("cast", res.casts_attempted);
@@ -1877,18 +1918,18 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 }
                 if (bite_by_ring) {
                     detail::emit_info(ctx, "第 " + std::to_string(res.casts_attempted) +
-                                               " 竿由主按钮外圈金环兜底命中咬钩");
+                                               " 竿由主按钮小 ROI 黄波极速命中咬钩");
                 }
                 break;
             }
             if ((now_wait_t - last_wait_metric_t) >= 2.0) {
                 last_wait_metric_t = now_wait_t;
                 emit_wait_bite_metric(ctx,
-                                      gate.elapsed_ms,
-                                      std::max(gate.gold_ring_ratio, gate.bobber_gold_ratio),
+                                      total_gate_ms,
+                                      best_gold_ratio,
                                       0.0,
                                       cur_fps,
-                                      gate.triggered,
+                                      btn.candidate || gate.bobber_triggered,
                                       safety_refine);
             }
             if (ctx.dialogue != nullptr && ctx.dialogue->detect(wv, *ctx.mapper).has_value()) {
@@ -1901,18 +1942,23 @@ FixedFishingResult run_fixed_fishing(TaskContext& ctx, const FixedFishingConfig&
                 idle_reappear_streak = 0;
                 continue;
             }
-            if ((ctx.clock->now_s() - wait_start) >= cfg.bite_cancel_grace_s && idle_now) {
-                ++idle_reappear_streak;
-                if (idle_reappear_streak >= 3) {
-                    cast_cancelled = true;
-                    break;
+            if ((ctx.clock->now_s() - wait_start) >= cfg.bite_cancel_grace_s) {
+                if (idle_checked || idle_reappear_streak > 0 || (cur_frame_idx % kIdleCheckStrideAfterGrace) == 0) {
+                    if (check_idle_once()) {
+                        ++idle_reappear_streak;
+                        if (idle_reappear_streak >= 3) {
+                            cast_cancelled = true;
+                            break;
+                        }
+                    } else {
+                        idle_reappear_streak = 0;
+                    }
                 }
             } else {
                 idle_reappear_streak = 0;
             }
 
-            const double poll_s = base_frame_interval_s(ActivityPhase::WaitBite);
-            ctx.clock->sleep_s(std::max(0.02, poll_s));
+            detail::sleep_until_deadline(ctx.clock, next_tick_s);
         }
 
         if (fatal_stop) {

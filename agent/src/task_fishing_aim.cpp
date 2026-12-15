@@ -1882,6 +1882,7 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
     int timeout_count = 0;
     const Point cont_pt = ctx.mapper->point("dialogue_continue");
     constexpr int kSafetyRefineStride = 6;
+    CastButtonWatcher btn_watcher;
     detail::emit_info(ctx, "开始自动提竿收线监听（目标=" +
                                (cfg.max_catches > 0 ? (std::to_string(cfg.max_catches) + " 条") : std::string("持续")) +
                                "，请手动抛竿）");
@@ -1901,12 +1902,14 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
         });
 
     while (!ctx.should_stop()) {
+        const double iter_start_s = ctx.clock->now_s();
+        const double next_tick_s = iter_start_s + kWaitBiteFastPollS;
         if (cfg.max_catches > 0 && res.total_catches >= cfg.max_catches) {
             res.reason = FishingStopReason::CompletedMaxCasts;
             res.message = "已达目标上鱼数";
             break;
         }
-        const double now_t = ctx.clock->now_s();
+        const double now_t = iter_start_s;
         if (cfg.max_idle_s > 0.0 && (now_t - last_activity) >= cfg.max_idle_s) {
             res.reason = FishingStopReason::Stopped;
             res.message = "长时间未检测到咬钩，空闲自动结束";
@@ -1924,26 +1927,41 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
             break;
         }
         const ImageView fv = cap.value.view();
+        const double post_cap_t = ctx.clock->now_s();
         // 咬钩检测优先于补食，避免鱼已上钩时强行点食物槽既吞食又错过提竿；
-        // 与定点/巡海统一：主按钮外圈金环优先毫秒级短路 + HSV 门控精搜。
-        const BiteGateResult gate = BiteDetector::evaluate_bite_gate(fv, *ctx.mapper);
-        const bool safety_refine = ((wait_frame_idx % kSafetyRefineStride) == 0);
-        ++wait_frame_idx;
-        const bool idle_now = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
-        const bool bite_by_ring = gate.ring_confirmed && !idle_now;
-        const bool bite_by_icon =
-            !bite_by_ring && (gate.triggered || safety_refine) && ctx.bite->detect(fv, *ctx.mapper).has_value();
+        // 与定点/巡海统一：30Hz 按钮小 ROI 黄波极速直通 + 按需 is_idle_hud 校验 + HSV 门控精搜。
+        const int cur_frame_idx = wait_frame_idx++;
+        const bool safety_refine = ((cur_frame_idx % kSafetyRefineStride) == 0);
+        const CastButtonWatchResult btn = btn_watcher.step(fv, *ctx.mapper, post_cap_t);
+        bool idle_checked = false;
+        bool idle_now = false;
+        auto check_idle_once = [&]() -> bool {
+            if (!idle_checked) {
+                idle_checked = true;
+                idle_now = (ctx.hud_probe != nullptr && ctx.hud_probe->is_idle_hud(fv, *ctx.mapper));
+            }
+            return idle_now;
+        };
+        const bool bite_by_ring = btn.triggered && !check_idle_once();
+        bool bite_by_icon = false;
+        if (!bite_by_ring && ctx.bite->ready()) {
+            const BiteGateResult gate = BiteDetector::evaluate_bite_gate(fv, *ctx.mapper);
+            if (gate.bobber_triggered || btn.candidate || safety_refine) {
+                bite_by_icon = ctx.bite->detect(fv, *ctx.mapper).has_value();
+            }
+        }
         if (bite_by_ring || bite_by_icon) {
             ++res.casts_attempted;
             last_activity = ctx.clock->now_s();
             last_hb = last_activity;
-            detail::emit_info(ctx, bite_by_ring ? "主按钮外圈金环命中咬钩！开始自动收线控线……"
+            detail::emit_info(ctx, bite_by_ring ? "主按钮小 ROI 黄波命中咬钩！开始自动收线控线……"
                                                 : "检测到咬钩！开始自动收线控线……");
             FixedFishingConfig fcfg{};
             fcfg.reel_timeout_s = cfg.reel_timeout_s;
             fcfg.gentle_redline = cfg.gentle_redline;
             fcfg.ocr_catch_name = cfg.ocr_catch_name;
             ReelResult rr = run_reel_loop(ctx, fcfg, illum);
+            btn_watcher.reset();
             res.red_events += rr.red_events;
             res.pulse_taps += rr.pulse_taps;
             if (rr.outcome == ReelOutcome::Caught || rr.outcome == ReelOutcome::NewCatch) {
@@ -2079,7 +2097,8 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
             ctx.clock->sleep_s(0.35);
             continue;
         }
-        if (cfg.auto_eat && ctx.food && is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true)) {
+        if (cfg.auto_eat && ctx.food && (cur_frame_idx % kSafetyRefineStride) == 0 &&
+            is_pre_eat_hud_ready(ctx, fv, /*require_idle_hud=*/true)) {
             const auto fst = ctx.food->inspect(fv, *ctx.mapper);
             if (fst.hunger_zero || fst.low_stamina_toast) {
                 bool pre_blocked = false;
@@ -2109,8 +2128,7 @@ FixedFishingResult run_auto_reel(TaskContext& ctx, const AutoReelConfig& cfg) {
                 }
             }
         }
-        const double poll_s = base_frame_interval_s(ActivityPhase::WaitBite);
-        ctx.clock->sleep_s(std::max(0.02, poll_s));
+        detail::sleep_until_deadline(ctx.clock, next_tick_s);
     }
     if (ctx.should_stop()) {
         res.reason = FishingStopReason::Stopped;
