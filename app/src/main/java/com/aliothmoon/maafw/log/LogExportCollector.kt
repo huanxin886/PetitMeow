@@ -164,6 +164,78 @@ object LogExportCollector {
         return out.sortedByDescending { it.lastModified() }.take(limit.coerceAtLeast(1))
     }
 
+    /**
+     * 按明确 [runId] 精确匹配 `runs/<runId>/report.json` 摘要报告（排除 export/ 目录）。
+     * 严守作用域隔离（Astra 03-07）：`runId` 为空直接返回 null；非空时仅接受精确匹配该轮次的报告，
+     * 绝不回退混入其他轮次的 `report.json` 造成跨轮次串包污染。
+     */
+    fun collectLatestRunReport(roots: List<File>, runId: String?): File? {
+        val targetRunId = runId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val exact = mutableListOf<File>()
+        val seen = HashSet<String>()
+        for (root in roots) {
+            if (!root.isDirectory) continue
+            root.walkTopDown()
+                .filter { it.isFile && it.name.equals("report.json", ignoreCase = true) }
+                .filter { file ->
+                    val p = file.invariantSeparatorsPath
+                    !p.contains("/$EXPORT_DIR_NAME/") &&
+                        p.contains("/$RUN_DIAGNOSTICS_DIR_NAME/$targetRunId/")
+                }
+                .forEach { file ->
+                    val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+                    if (seen.add(key)) exact += file
+                }
+        }
+        return exact.maxByOrNull { it.lastModified() }
+    }
+
+    /** 定位最近的 `app.log`（用于脱敏尾部关键事件打包，排除 export/ 目录）。 */
+    fun collectAppLogFile(roots: List<File>): File? {
+        val candidates = mutableListOf<File>()
+        val seen = HashSet<String>()
+        for (root in roots) {
+            if (!root.isDirectory) continue
+            root.walkTopDown()
+                .maxDepth(3)
+                .filter { it.isFile && it.name.equals("app.log", ignoreCase = true) && it.length() > 0L }
+                .filter { !it.invariantSeparatorsPath.contains("/$EXPORT_DIR_NAME/") }
+                .forEach { file ->
+                    val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+                    if (seen.add(key)) candidates += file
+                }
+        }
+        return candidates.maxByOrNull { it.lastModified() }
+    }
+
+    /**
+     * 有界读取日志文件尾部（最多 [maxBytes] 字节与 [maxLines] 行），防止大日志文件撑爆内存或导出包体积。
+     */
+    fun readBoundedTail(
+        file: File,
+        maxLines: Int = DEFAULT_APP_LOG_TAIL_LINES,
+        maxBytes: Int = DEFAULT_APP_LOG_TAIL_MAX_BYTES,
+    ): String {
+        val length = file.length()
+        if (length <= 0L) return ""
+        val bytesToRead = minOf(length, maxBytes.toLong()).toInt()
+        val rawBytes = ByteArray(bytesToRead)
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            val startOffset = (length - bytesToRead).coerceAtLeast(0L)
+            raf.seek(startOffset)
+            raf.readFully(rawBytes)
+        }
+        val text = rawBytes.toString(Charsets.UTF_8)
+        val lines = text.lines()
+        val trimmed = if (length > bytesToRead && lines.size > 1) {
+            // 从中间截断的首行可能不完整（含半个多字节字符），丢弃首片避免乱码
+            lines.drop(1)
+        } else {
+            lines
+        }
+        return trimmed.takeLast(maxLines.coerceAtLeast(1)).joinToString("\n")
+    }
+
     private fun isFrameworkLogFile(file: File): Boolean {
         val name = file.name.lowercase()
         return name == "maafw.log" || name == "maa.log" || MAAFW_BACKUP.matches(file.name)
@@ -172,6 +244,8 @@ object LogExportCollector {
     private const val DEFAULT_FRAMEWORK_WINDOW_SLACK_MS = 5L * 60L * 1_000L
     private const val DEFAULT_EVIDENCE_SLACK_MS = 2L * 60L * 1_000L
     private const val DEFAULT_EVIDENCE_LIMIT = 8
+    const val DEFAULT_APP_LOG_TAIL_LINES = 400
+    const val DEFAULT_APP_LOG_TAIL_MAX_BYTES = 128 * 1024
 
     private fun shouldExport(file: File, rollingCutoff: Long): Boolean {
         val path = file.invariantSeparatorsPath

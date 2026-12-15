@@ -829,6 +829,36 @@ private fun OtherSection(
                 },
             )
         }
+        SettingSearchTarget(SettingAnchors.PRESERVE_ROOT_PRIVILEGE) {
+            val isRootBackend = settingsState.remoteAccess.configuredBackend == RemoteBackend.ROOT
+            MaaSettingSwitchRow(
+                title = stringResource(R.string.settings_preserve_root_privilege),
+                icon = MaaIcons.Privileged,
+                description = if (isRootBackend) {
+                    stringResource(R.string.settings_preserve_root_privilege_desc)
+                } else {
+                    stringResource(R.string.settings_preserve_root_privilege_requires_root)
+                },
+                checked = settingsState.preserveRootPrivilege,
+                enabled = !locked && isRootBackend,
+                onCheckedChange = { onSettingsIntent(SettingsIntent.SetPreserveRootPrivilege(it)) },
+            )
+        }
+        SettingSearchTarget(SettingAnchors.VIRTUAL_DISPLAY_FOCUS_BOOST) {
+            val isPrivilegedBackend = settingsState.remoteAccess.configuredBackend != RemoteBackend.ACCESSIBILITY
+            MaaSettingSwitchRow(
+                title = stringResource(R.string.settings_vd_focus_boost),
+                icon = MaaIcons.Privileged,
+                description = if (isPrivilegedBackend) {
+                    stringResource(R.string.settings_vd_focus_boost_desc)
+                } else {
+                    stringResource(R.string.settings_vd_focus_boost_requires_privileged)
+                },
+                checked = settingsState.virtualDisplayFocusBoost,
+                enabled = !locked && isPrivilegedBackend,
+                onCheckedChange = { onSettingsIntent(SettingsIntent.SetVirtualDisplayFocusBoost(it)) },
+            )
+        }
         SettingSearchTarget(SettingAnchors.TELEMETRY) {
             val attachScreenshots = state.telemetryAttachScreenshots
             var screenshotConsentVisible by remember { mutableStateOf(false) }

@@ -21,6 +21,7 @@ object PowerController {
     const val KEEP_ALIVE_MODE_NONE = "none"
     const val KEEP_ALIVE_MODE_TASK = "task"
     const val KEEP_ALIVE_MODE_OWN_GROUP_PREVIEW = "own_group_preview"
+    const val KEEP_ALIVE_MODE_OWN_GROUP_DETACH_GRACE = "own_group_detach_grace"
     const val KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE = "compat_manual_lease"
     const val NO_EXPIRY = Long.MAX_VALUE
 
@@ -70,7 +71,8 @@ object PowerController {
     /**
      * 解析当前是否需要为后台虚拟屏维持 userActivity 保活：
      * - 仅允许 `displayId > Display.DEFAULT_DISPLAY`，绝不触碰物理主屏 Display #0；
-     * - 独立电源组（`group > 0`）预览可常驻保活；
+     * - 独立电源组（`group > 0`）预览可常驻保活；退出预览后在有界宽限期内且主屏亮屏时维持短时保活，
+     *   避免退预览返回 App 首页短切瞬间让独立 DisplayGroup 休眠锁 15 帧；
      * - 兼容档（`flagTier >= 1` 或 ROM 落入 `group 0`）仅在活跃预览/手操租约期内、Android 12+
      *   （支持按 displayId 发送 userActivity）且主屏亮屏时短周期保活，租约到期/息屏/断预览立刻停机。
      */
@@ -81,19 +83,25 @@ object PowerController {
         manualControlActive: Boolean = false,
         manualLeaseExpiresAtMs: Long = NO_EXPIRY,
         sdkInt: Int = Build.VERSION.SDK_INT,
+        detachGraceExpiresAtMs: Long = 0L,
     ): KeepAliveDecision? {
         val validId = displayId?.takeIf { it > Display.DEFAULT_DISPLAY } ?: return null
         if (taskKeepAlive) {
             return KeepAliveDecision(validId, KEEP_ALIVE_MODE_TASK, NO_EXPIRY)
         }
-        if (!previewKeepAlive) return null
-        if (hasOwnPowerGroup(validId)) {
-            return KeepAliveDecision(validId, KEEP_ALIVE_MODE_OWN_GROUP_PREVIEW, NO_EXPIRY)
+        if (previewKeepAlive) {
+            if (hasOwnPowerGroup(validId)) {
+                return KeepAliveDecision(validId, KEEP_ALIVE_MODE_OWN_GROUP_PREVIEW, NO_EXPIRY)
+            }
+            if (!manualControlActive || sdkInt < AndroidVersions.API_31_ANDROID_12) return null
+            if (manualLeaseExpiresAtMs != NO_EXPIRY && elapsedRealtimeMs() >= manualLeaseExpiresAtMs) return null
+            if (!systemAwake()) return null
+            return KeepAliveDecision(validId, KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE, manualLeaseExpiresAtMs)
         }
-        if (!manualControlActive || sdkInt < AndroidVersions.API_31_ANDROID_12) return null
-        if (manualLeaseExpiresAtMs != NO_EXPIRY && elapsedRealtimeMs() >= manualLeaseExpiresAtMs) return null
-        if (!systemAwake()) return null
-        return KeepAliveDecision(validId, KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE, manualLeaseExpiresAtMs)
+        if (detachGraceExpiresAtMs > elapsedRealtimeMs() && hasOwnPowerGroup(validId) && systemAwake()) {
+            return KeepAliveDecision(validId, KEEP_ALIVE_MODE_OWN_GROUP_DETACH_GRACE, detachGraceExpiresAtMs)
+        }
+        return null
     }
 
     // 同主屏电源组时默认静置预览不续命，避免主屏无法自然息屏；活跃手操态走有界租约
@@ -217,14 +225,17 @@ object PowerController {
         }
         KeepAliveTick(
             displayId = id,
-            checkSystemAwake = keepAliveMode == KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE,
+            checkSystemAwake = isSleepBoundedMode(keepAliveMode),
         )
     }
 
-    // 锁外判定主屏已灭后，再在锁内复核仍处于 compat lease 才停机，避免竞态误停新切换的 task 保活
-    private fun stopCompatLeaseOnSleep(): Boolean = synchronized(keepAliveLock) {
-        if (keepAliveMode != KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE) return false
-        Ln.i("$TAG: system asleep during compat manual keep-alive, stopping displayId=$keepAliveDisplayId")
+    private fun isSleepBoundedMode(mode: String): Boolean =
+        mode == KEEP_ALIVE_MODE_COMPAT_MANUAL_LEASE || mode == KEEP_ALIVE_MODE_OWN_GROUP_DETACH_GRACE
+
+    // 锁外判定主屏已灭后，再在锁内复核仍处于受息屏约束模式才停机，避免竞态误停新切换的 task 保活
+    private fun stopBoundedKeepAliveOnSleep(): Boolean = synchronized(keepAliveLock) {
+        if (!isSleepBoundedMode(keepAliveMode)) return false
+        Ln.i("$TAG: system asleep during bounded keep-alive ($keepAliveMode), stopping displayId=$keepAliveDisplayId")
         keepAliveDisplayId = DefaultDisplayConfig.DISPLAY_NONE
         keepAliveExpiresAtMs = NO_EXPIRY
         keepAliveMode = KEEP_ALIVE_MODE_NONE
@@ -236,7 +247,7 @@ object PowerController {
         while (true) {
             val tick = nextKeepAliveTick() ?: break
             if (tick.checkSystemAwake && !systemAwake()) {
-                if (stopCompatLeaseOnSleep()) break
+                if (stopBoundedKeepAliveOnSleep()) break
                 continue
             }
             runCatching { powerManager().userActivity(tick.displayId) }
@@ -249,6 +260,23 @@ object PowerController {
     // 仅管独立电源组（同主屏组唤醒会点亮主屏）；14+ 可按屏查交互态，16+ 可按屏唤醒
     fun ensureDisplayAwake(displayId: Int): Boolean =
         ensureDisplayAwake(displayId, Build.VERSION.SDK_INT)
+
+    /**
+     * 只读查询虚拟屏唤醒状态（不唤醒屏幕、绝不触碰 Display #0）：
+     * 无法观测时如实返回 null，绝不伪造唤醒状态。
+     */
+    fun queryDisplayAwakeState(displayId: Int, sdkInt: Int = Build.VERSION.SDK_INT): String? {
+        if (displayId <= Display.DEFAULT_DISPLAY || sdkInt < AndroidVersions.API_34_ANDROID_14) return null
+        val on = runCatching { powerManager().isScreenOnOrNull(displayId) }.getOrNull() ?: return null
+        return if (on) "awake" else "asleep"
+    }
+
+    fun queryDisplayAwakeUnknownReason(displayId: Int, sdkInt: Int = Build.VERSION.SDK_INT): String? = when {
+        displayId <= Display.DEFAULT_DISPLAY -> "no_active_virtual_display"
+        sdkInt < AndroidVersions.API_34_ANDROID_14 -> "api_below_34_per_display_power_unavailable"
+        queryDisplayAwakeState(displayId, sdkInt) == null -> "power_manager_state_unavailable"
+        else -> null
+    }
 
     @VisibleForTesting
     internal fun ensureDisplayAwake(displayId: Int, sdkInt: Int): Boolean {

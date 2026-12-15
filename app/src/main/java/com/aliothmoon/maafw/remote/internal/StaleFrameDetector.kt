@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.remote.internal
 
+import com.aliothmoon.maafw.constant.AndroidVersions
 import com.aliothmoon.maafw.runner.DisplayErrorCodes
 
 /**
@@ -135,7 +136,19 @@ data class FrameHealthPolicy(
     val staticLoadingThresholdMs: Long = 8_000L,
     /** 首版受控恢复预算上限（最多 1 次） */
     val maxRecoveryAttempts: Int = 1,
-)
+) {
+    companion object {
+        /** API 29 云手机冷启动与首帧渲染更慢，放宽首帧超时至 30s 防误杀正常输入。 */
+        const val LEGACY_API29_NO_FIRST_FRAME_TIMEOUT_MS = 30_000L
+
+        fun forSdk(sdkInt: Int): FrameHealthPolicy =
+            if (sdkInt <= AndroidVersions.API_29_ANDROID_10) {
+                FrameHealthPolicy(noFirstFrameTimeoutMs = LEGACY_API29_NO_FIRST_FRAME_TIMEOUT_MS)
+            } else {
+                FrameHealthPolicy()
+            }
+    }
+}
 
 data class FrameHealthSample(
     val nowElapsedMs: Long,

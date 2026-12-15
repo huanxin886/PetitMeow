@@ -73,6 +73,8 @@ object SettingAnchors {
     const val AI_INFERENCE_PRECISION = "ai.inference_precision"
     const val FISHING_STATS = "petit.fishing_stats"
     const val BACKEND = "other.backend"
+    const val PRESERVE_ROOT_PRIVILEGE = "other.preserve_root_privilege"
+    const val VIRTUAL_DISPLAY_FOCUS_BOOST = "other.virtual_display_focus_boost"
     const val RESOLUTION = "other.resolution"
     const val PIP_ON_HOME = "other.pip"
     const val TELEMETRY = "other.telemetry"
@@ -241,6 +243,20 @@ object SettingSearchIndex {
         ),
         entry(R.string.fishing_stats_entry_title, fishingStatsPage, SettingAnchors.FISHING_STATS, R.string.fishing_stats_entry_desc, R.string.search_keywords_fishing_stats),
         entry(R.string.permission_backend, other, SettingAnchors.BACKEND, keywordsRes = R.string.search_keywords_backend),
+        entry(
+            R.string.settings_preserve_root_privilege,
+            other,
+            SettingAnchors.PRESERVE_ROOT_PRIVILEGE,
+            R.string.settings_preserve_root_privilege_desc,
+            R.string.search_keywords_preserve_root,
+        ),
+        entry(
+            R.string.settings_vd_focus_boost,
+            other,
+            SettingAnchors.VIRTUAL_DISPLAY_FOCUS_BOOST,
+            R.string.settings_vd_focus_boost_desc,
+            R.string.search_keywords_vd_focus_boost,
+        ),
         entry(R.string.settings_resolution, other, SettingAnchors.RESOLUTION, keywordsRes = R.string.search_keywords_resolution),
         entry(R.string.settings_pip_on_home, other, SettingAnchors.PIP_ON_HOME, R.string.settings_pip_on_home_desc, condition = SearchCondition.PIP_SUPPORTED),
         entry(R.string.settings_telemetry, other, SettingAnchors.TELEMETRY, R.string.settings_telemetry_desc, keywordsRes = R.string.search_keywords_telemetry),

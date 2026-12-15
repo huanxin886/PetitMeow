@@ -219,7 +219,14 @@ class LogExportService(
     suspend fun resolveDefaultScope(): DiagnosticExportScope {
         val live = authoritativeSnapshotProvider()
         if (live != null && !live.executionId.isNullOrBlank()) {
-            return DiagnosticExportScope.CurrentRun
+            return when (live.sessionOutcome) {
+                SessionOutcome.FAILED,
+                SessionOutcome.COMPLETED_WITH_FAILURES,
+                SessionOutcome.INTERRUPTED,
+                -> DiagnosticExportScope.LatestFailure
+
+                else -> DiagnosticExportScope.CurrentRun
+            }
         }
         val store = structuredLogStore()
         if (store != null) {
@@ -279,17 +286,24 @@ class LogExportService(
 
         val targetSnapshot: AuthoritativeRunSnapshot = when (scope) {
             DiagnosticExportScope.CurrentRun -> {
-                liveSnapshot
+                val liveRun = liveSnapshot?.takeIf { !it.executionId.isNullOrBlank() }
+                liveRun
                     ?: store?.queryLatestSnapshot()
+                    ?: liveSnapshot
                     ?: buildAuthOnlySnapshot(bootEvents, combinedHealth, nowMs)
             }
 
             DiagnosticExportScope.LatestFailure -> {
-                val liveFailed = liveSnapshot?.takeIf {
+                val liveFailedRun = liveSnapshot?.takeIf {
+                    !it.executionId.isNullOrBlank() &&
+                        (it.primaryFailure != null || it.sessionOutcome in FAILED_OUTCOMES)
+                }
+                val liveAuthFailed = liveSnapshot?.takeIf {
                     it.primaryFailure != null || it.sessionOutcome in FAILED_OUTCOMES
                 }
-                liveFailed
+                liveFailedRun
                     ?: store?.queryLatestSnapshot(onlyFailed = true)
+                    ?: liveAuthFailed
                     ?: buildAuthOnlySnapshot(bootEvents, combinedHealth, nowMs)
             }
 
@@ -556,6 +570,61 @@ class LogExportService(
                 }.onFailure {
                     skippedUnreadableCount++
                     missingEntries += ExportManifestMissingEntry(entryName, "unreadable:${it::class.simpleName}")
+                }
+            }
+
+            // current_run / latest_failure 诊断包在存在明确 executionId 时精确附带对应轮次摘要，并附脱敏 app.log 尾部
+            if (scope == DiagnosticExportScope.CurrentRun || scope == DiagnosticExportScope.LatestFailure) {
+                val rootDirs = roots()
+                val scopedExecId = snapshot.executionId?.trim()?.takeIf { it.isNotEmpty() }
+                val runReport = if (scopedExecId != null) {
+                    LogExportCollector.collectLatestRunReport(rootDirs, scopedExecId)
+                } else {
+                    null
+                }
+                if (runReport != null) {
+                    val entryName = "runs/report.json"
+                    val estimated = (runReport.length() * DEFAULT_TEXT_RATIO * RATIO_MARGIN).toLong()
+                    if (counter.count + estimated > maxZipBytes) {
+                        overBudgetCount++
+                        missingEntries += ExportManifestMissingEntry(entryName, OVER_BUDGET)
+                    } else {
+                        runCatching {
+                            val raw = runReport.readText(Charsets.UTF_8)
+                            val clean = ObservabilityRedactor.redactText(
+                                SecretRedaction.redact(raw, dynamicSecrets),
+                                dynamicSecrets,
+                            )
+                            putTextEntry(entryName, clean, "run_summary")
+                        }.onFailure {
+                            skippedUnreadableCount++
+                            missingEntries += ExportManifestMissingEntry(entryName, "unreadable:${it::class.simpleName}")
+                        }
+                    }
+                }
+                val appLog = LogExportCollector.collectAppLogFile(rootDirs)
+                if (appLog != null) {
+                    val entryName = "app/app_tail.log"
+                    val tailSize = minOf(appLog.length(), LogExportCollector.DEFAULT_APP_LOG_TAIL_MAX_BYTES.toLong())
+                    val estimated = (tailSize * DEFAULT_TEXT_RATIO * RATIO_MARGIN).toLong()
+                    if (counter.count + estimated > maxZipBytes) {
+                        overBudgetCount++
+                        missingEntries += ExportManifestMissingEntry(entryName, OVER_BUDGET)
+                    } else {
+                        runCatching {
+                            val rawTail = LogExportCollector.readBoundedTail(appLog)
+                            val cleanTail = ObservabilityRedactor.redactText(
+                                SecretRedaction.redact(rawTail, dynamicSecrets),
+                                dynamicSecrets,
+                            )
+                            if (cleanTail.isNotEmpty()) {
+                                putTextEntry(entryName, cleanTail, "app_log_tail")
+                            }
+                        }.onFailure {
+                            skippedUnreadableCount++
+                            missingEntries += ExportManifestMissingEntry(entryName, "unreadable:${it::class.simpleName}")
+                        }
+                    }
                 }
             }
 

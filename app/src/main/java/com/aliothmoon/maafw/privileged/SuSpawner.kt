@@ -14,7 +14,15 @@ object SuSpawner : ProcessSpawner {
      * 云手机 su 常运行在 u:r:kernel:s0 域，SELinux 会拦截 untrusted_app -> kernel 的 binder call/transfer；
      * 启动前自动检测 id -Z 并尝试 live 放行策略或切换域，避免云手机无法连接特权服务。
      */
-    override fun wrapCommand(launcherPath: String, invocation: String): String {
+    override fun wrapCommand(launcherPath: String, invocation: String): String =
+        wrapCommand(launcherPath, invocation, preserveRoot = false)
+
+    override fun wrapCommand(launcherPath: String, invocation: String, preserveRoot: Boolean): String {
+        val fallbackDomains = if (preserveRoot) {
+            "u:r:magisk:s0 u:r:su:s0"
+        } else {
+            "u:r:magisk:s0 u:r:su:s0 u:r:shell:s0"
+        }
         val seLinuxPrep =
             "ctx=\$(id -Z 2>/dev/null); run_prefix=''; " +
                 "case \"\$ctx\" in *:kernel:*) " +
@@ -27,7 +35,7 @@ object SuSpawner : ProcessSpawner {
                 "ksud sepolicy patch 'allow untrusted_app kernel binder { call transfer }' >/dev/null 2>&1 && " +
                 "ksud sepolicy patch 'allow kernel untrusted_app binder { call transfer }' >/dev/null 2>&1 && patched=1; fi; " +
                 "if [ \"\$patched\" = 0 ] && command -v runcon >/dev/null 2>&1; then " +
-                "for dom in u:r:magisk:s0 u:r:su:s0 u:r:shell:s0; do " +
+                "for dom in $fallbackDomains; do " +
                 "if runcon \$dom true 2>/dev/null; then run_prefix=\"runcon \$dom\"; break; fi; done; fi; " +
                 ";; esac; "
         return seLinuxPrep +

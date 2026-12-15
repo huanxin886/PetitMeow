@@ -32,6 +32,8 @@ public final class DisplayManager {
     public static final String VD_CREATE_PATH_CONFIG_BUILDER_60HZ = "config_builder_60hz";
     public static final String VD_CREATE_PATH_LEGACY_6ARG_FALLBACK = "legacy_6arg_fallback";
     public static final float VD_REQUESTED_REFRESH_RATE_HZ = 60f;
+    public static final float VD_MAX_BOOST_REFRESH_RATE_HZ = 120f;
+    private static final float HIGH_REFRESH_PANEL_MIN_HZ = 90f;
     private static final String VIRTUAL_DISPLAY_CONFIG_CLASS = "android.hardware.display.VirtualDisplayConfig";
     private static final String VIRTUAL_DISPLAY_CONFIG_BUILDER_CLASS =
             "android.hardware.display.VirtualDisplayConfig$Builder";
@@ -269,9 +271,24 @@ public final class DisplayManager {
     }
 
     /**
-     * API 34+ 优先通过 VirtualDisplayConfig.Builder 显式申报 60Hz 刷新率，规避旧 6 参接口
-     * `supportedRefreshRates=[]` 触发 OEM 省电降半频（30 -> 15 FPS）；任意反射/链接/安全/运行期异常
-     * 安全回退旧 6 参接口（若旧接口同样抛 SecurityException 则继续向上传播以触发 flagTier 降级）。
+     * 根据主屏刷新率与焦点增强开关推导 API 34+ VirtualDisplayConfig.Builder 请求刷新率：
+     * - 默认关闭增强时固定请求 60Hz（稳定省电）；
+     * - 开启焦点增强且主屏为 >=90Hz 高刷 LTPO 屏时，按主屏能力请求上限 120Hz，避免 VRR 后台降分频锁 15 帧。
+     */
+    public static float resolveRequestedRefreshRate(float primaryRefreshRateHz, boolean focusBoostEnabled) {
+        if (!focusBoostEnabled) {
+            return VD_REQUESTED_REFRESH_RATE_HZ;
+        }
+        if (Float.isFinite(primaryRefreshRateHz) && primaryRefreshRateHz >= HIGH_REFRESH_PANEL_MIN_HZ) {
+            return Math.min(primaryRefreshRateHz, VD_MAX_BOOST_REFRESH_RATE_HZ);
+        }
+        return VD_REQUESTED_REFRESH_RATE_HZ;
+    }
+
+    /**
+     * API 34+ 优先通过 VirtualDisplayConfig.Builder 显式申报刷新率（默认 60Hz，高刷焦点增强下可安全请求更高刷新率），
+     * 规避旧 6 参接口 `supportedRefreshRates=[]` 触发 OEM 省电降半频（30 -> 15 FPS）；任意反射/链接/安全/运行期异常
+     * 安全回退 60Hz 或旧 6 参接口（若旧接口同样抛 SecurityException 则继续向上传播以触发 flagTier 降级）。
      */
     public VirtualDisplayCreationResult createNewVirtualDisplayWithDiagnostics(
             String name,
@@ -280,13 +297,28 @@ public final class DisplayManager {
             int dpi,
             Surface surface,
             int flags) throws Exception {
+        return createNewVirtualDisplayWithDiagnostics(
+                name, width, height, dpi, surface, flags, VD_REQUESTED_REFRESH_RATE_HZ);
+    }
+
+    public VirtualDisplayCreationResult createNewVirtualDisplayWithDiagnostics(
+            String name,
+            int width,
+            int height,
+            int dpi,
+            Surface surface,
+            int flags,
+            float requestedRefreshRate) throws Exception {
         Constructor<android.hardware.display.DisplayManager> ctor =
                 android.hardware.display.DisplayManager.class.getDeclaredConstructor(Context.class);
         ctor.setAccessible(true);
         android.hardware.display.DisplayManager dm = ctor.newInstance(FakeContext.get());
+        float safeRate = (Float.isFinite(requestedRefreshRate) && requestedRefreshRate > 0f)
+                ? requestedRefreshRate
+                : VD_REQUESTED_REFRESH_RATE_HZ;
         return createVirtualDisplayWithRefreshRateFallback(
                 Build.VERSION.SDK_INT,
-                VD_REQUESTED_REFRESH_RATE_HZ,
+                safeRate,
                 () -> createVirtualDisplayViaConfigReflection(
                         dm,
                         VIRTUAL_DISPLAY_CONFIG_CLASS,
@@ -297,7 +329,20 @@ public final class DisplayManager {
                         dpi,
                         surface,
                         flags,
-                        VD_REQUESTED_REFRESH_RATE_HZ),
+                        safeRate),
+                safeRate > VD_REQUESTED_REFRESH_RATE_HZ
+                        ? () -> createVirtualDisplayViaConfigReflection(
+                                dm,
+                                VIRTUAL_DISPLAY_CONFIG_CLASS,
+                                VIRTUAL_DISPLAY_CONFIG_BUILDER_CLASS,
+                                name,
+                                width,
+                                height,
+                                dpi,
+                                surface,
+                                flags,
+                                VD_REQUESTED_REFRESH_RATE_HZ)
+                        : null,
                 () -> dm.createVirtualDisplay(name, width, height, dpi, surface, flags));
     }
 
@@ -335,6 +380,16 @@ public final class DisplayManager {
             float requestedRefreshRate,
             VirtualDisplayCreator configCreator,
             VirtualDisplayCreator legacyCreator) throws Exception {
+        return createVirtualDisplayWithRefreshRateFallback(
+                sdkInt, requestedRefreshRate, configCreator, null, legacyCreator);
+    }
+
+    static VirtualDisplayCreationResult createVirtualDisplayWithRefreshRateFallback(
+            int sdkInt,
+            float requestedRefreshRate,
+            VirtualDisplayCreator configCreator,
+            VirtualDisplayCreator fallback60HzCreator,
+            VirtualDisplayCreator legacyCreator) throws Exception {
         String fallbackReason;
         if (sdkInt >= AndroidVersions.API_34_ANDROID_14 && requestedRefreshRate > 0f) {
             try {
@@ -342,27 +397,55 @@ public final class DisplayManager {
                 if (vd != null) {
                     return new VirtualDisplayCreationResult(
                             vd,
-                            VD_CREATE_PATH_CONFIG_BUILDER_60HZ,
+                            creationPathForRefreshRate(requestedRefreshRate),
                             requestedRefreshRate,
                             null);
                 }
                 fallbackReason = "config_builder_returned_null";
-                Ln.w("VirtualDisplayConfig.Builder(60Hz) returned null, falling back to legacy 6-arg createVirtualDisplay");
+                Ln.w("VirtualDisplayConfig.Builder(" + requestedRefreshRate
+                        + "Hz) returned null, falling back");
             } catch (Throwable t) {
                 Throwable root = unwrapInvocationTarget(t);
-                if (root instanceof LinkageError
-                        || root instanceof ReflectiveOperationException
-                        || root instanceof SecurityException
-                        || root instanceof RuntimeException) {
+                if (isRecoverableConfigFailure(root)) {
                     fallbackReason = formatFailureReason(root);
-                    Ln.w("VirtualDisplayConfig.Builder(60Hz) failed (" + fallbackReason
-                            + "), falling back to legacy 6-arg createVirtualDisplay");
+                    Ln.w("VirtualDisplayConfig.Builder(" + requestedRefreshRate + "Hz) failed ("
+                            + fallbackReason + "), falling back");
                 } else if (root instanceof Error) {
                     throw (Error) root;
                 } else if (root instanceof Exception) {
                     throw (Exception) root;
                 } else {
                     throw new RuntimeException(root);
+                }
+            }
+
+            // 高刷（>60Hz）建屏失败时降级重试 60Hz，并如实记录实际生效路径与降级原因，绝不伪报高刷
+            if (requestedRefreshRate > VD_REQUESTED_REFRESH_RATE_HZ && fallback60HzCreator != null) {
+                String highRateFailure = fallbackReason;
+                try {
+                    VirtualDisplay vd60 = fallback60HzCreator.create();
+                    if (vd60 != null) {
+                        return new VirtualDisplayCreationResult(
+                                vd60,
+                                VD_CREATE_PATH_CONFIG_BUILDER_60HZ,
+                                VD_REQUESTED_REFRESH_RATE_HZ,
+                                "downgraded_from_" + Math.round(requestedRefreshRate) + "hz:" + highRateFailure);
+                    }
+                    fallbackReason = "config_builder_60hz_returned_null";
+                    Ln.w("VirtualDisplayConfig.Builder(60Hz) fallback returned null, falling back to legacy 6-arg");
+                } catch (Throwable t60) {
+                    Throwable root60 = unwrapInvocationTarget(t60);
+                    if (isRecoverableConfigFailure(root60)) {
+                        fallbackReason = formatFailureReason(root60);
+                        Ln.w("VirtualDisplayConfig.Builder(60Hz) fallback failed (" + fallbackReason
+                                + "), falling back to legacy 6-arg createVirtualDisplay");
+                    } else if (root60 instanceof Error) {
+                        throw (Error) root60;
+                    } else if (root60 instanceof Exception) {
+                        throw (Exception) root60;
+                    } else {
+                        throw new RuntimeException(root60);
+                    }
                 }
             }
         } else {
@@ -388,6 +471,19 @@ public final class DisplayManager {
             }
             throw new RuntimeException(root);
         }
+    }
+
+    private static String creationPathForRefreshRate(float requestedRefreshRate) {
+        return Math.round(requestedRefreshRate) == Math.round(VD_REQUESTED_REFRESH_RATE_HZ)
+                ? VD_CREATE_PATH_CONFIG_BUILDER_60HZ
+                : ("config_builder_" + Math.round(requestedRefreshRate) + "hz");
+    }
+
+    private static boolean isRecoverableConfigFailure(Throwable root) {
+        return root instanceof LinkageError
+                || root instanceof ReflectiveOperationException
+                || root instanceof SecurityException
+                || root instanceof RuntimeException;
     }
 
     private static Throwable unwrapInvocationTarget(Throwable t) {

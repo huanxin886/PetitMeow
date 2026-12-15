@@ -3,6 +3,7 @@ package com.aliothmoon.maafw.bridge;
 
 import android.content.pm.PackageInfo;
 import android.os.SystemClock;
+import android.view.MotionEvent;
 
 import com.aliothmoon.maafw.remote.internal.ActivityUtils;
 import com.aliothmoon.maafw.remote.internal.FrameHealthVerdict;
@@ -35,7 +36,12 @@ public final class DriverClass {
     private static final class TouchAttempt {
         boolean acceptedDown;
         boolean failed;
+        boolean shellFallback;
         long downUptimeMs;
+        int startX;
+        int startY;
+        int lastX;
+        int lastY;
         int acceptedMoves;
     }
 
@@ -141,19 +147,38 @@ public final class DriverClass {
     /* 热路径：一次 Swipe / MultiSwipe 会连发几十次。坐标由框架记，这里不打日志 */
 
     /**
-     * Retry a single transient DROPPED DOWN after 40ms; if still DROPPED or FAILED, mark the attempt failed
-     * and return false so callers never mistake an undelivered gesture for success.
+     * Retry a single transient DROPPED DOWN after 40ms; if still DROPPED or FAILED, switch to
+     * bounded virtual-display shell fallback only when INJECT_EVENTS is denied or consecutive drops
+     * cross the fallback threshold, and otherwise return false honestly.
      */
     public static boolean touchDown(int x, int y, int contact, int displayId) {
         TouchAttempt attempt = new TouchAttempt();
+        attempt.startX = x;
+        attempt.startY = y;
+        attempt.lastX = x;
+        attempt.lastY = y;
         attempts.put(contact, attempt);
         if (isBusinessInputBlocked(displayId, "touchDown")) {
             attempt.acceptedDown = false;
             attempt.failed = true;
             return false;
         }
+        // 已确认本虚拟屏直注入失效并进入粘性兜底时，单指直接走 shell 兜底，避免每次再白撞一次 IPC 失败
+        if (displayId > 0 && contact == 0 && ShellTouchFallback.isStickyForDisplay(displayId)) {
+            if (!InputControlUtils.isDisplayPresentForFallback(displayId)) {
+                attempt.acceptedDown = false;
+                attempt.failed = true;
+                return false;
+            }
+            attempt.acceptedDown = true;
+            attempt.shellFallback = true;
+            attempt.downUptimeMs = SystemClock.uptimeMillis();
+            return true;
+        }
         InputControlUtils.TouchResult result = InputControlUtils.down(x, y, contact, displayId);
-        if (result == InputControlUtils.TouchResult.DROPPED) {
+        // SecurityException("INJECT_EVENTS") 属于确定性权限拒绝，不再白等 40ms 重试直注入
+        if (result == InputControlUtils.TouchResult.DROPPED
+                && !InputControlUtils.wasLastDirectFailureSecurityException()) {
             SystemClock.sleep(40);
             result = InputControlUtils.down(x, y, contact, displayId);
         }
@@ -162,11 +187,26 @@ public final class DriverClass {
             attempt.downUptimeMs = SystemClock.uptimeMillis();
             return true;
         }
+        boolean secEx = InputControlUtils.wasLastDirectFailureSecurityException();
+        int consecutive = InputControlUtils.getConsecutiveDirectFailures();
+        if (result == InputControlUtils.TouchResult.DROPPED
+                && contact == 0
+                && ShellTouchFallback.shouldFallbackOnDirectFailure(displayId, secEx, consecutive)) {
+            attempt.acceptedDown = true;
+            attempt.shellFallback = true;
+            attempt.downUptimeMs = SystemClock.uptimeMillis();
+            Ln.w(TAG + String.format(Locale.US,
+                    ": touchDown switched to shell fallback contact=%d at=(%d,%d) display=%d reason=%s consecutive=%d",
+                    contact, x, y, displayId,
+                    InputControlUtils.getDiagnostics().lastRejectionReason, consecutive));
+            return true;
+        }
         attempt.acceptedDown = false;
         attempt.failed = true;
         Ln.w(TAG + String.format(Locale.US,
-                ": touchDown not delivered contact=%d at=(%d,%d) result=%s display=%d",
-                contact, x, y, result.name(), displayId));
+                ": touchDown not delivered contact=%d at=(%d,%d) result=%s reason=%s consecutive=%d display=%d",
+                contact, x, y, result.name(),
+                InputControlUtils.getDiagnostics().lastRejectionReason, consecutive, displayId));
         return false;
     }
 
@@ -183,6 +223,16 @@ public final class DriverClass {
             InputControlUtils.TouchResult hover = InputControlUtils.moveResult(x, y, contact, displayId);
             return hover == InputControlUtils.TouchResult.DELIVERED || hover == InputControlUtils.TouchResult.NOOP;
         }
+        if (attempt.shellFallback) {
+            if (attempt.failed || !attempt.acceptedDown) {
+                attempt.failed = true;
+                return false;
+            }
+            attempt.lastX = x;
+            attempt.lastY = y;
+            attempt.acceptedMoves++;
+            return true;
+        }
         if (attempt.failed || !attempt.acceptedDown || !InputControlUtils.hasActiveSlot(contact)) {
             attempt.failed = true;
             return false;
@@ -197,7 +247,8 @@ public final class DriverClass {
     }
 
     /**
-     * Pad hold duration before lift and emit the touchUp log strictly after InputControlUtils.upResult returns.
+     * Pad hold duration before lift and emit the touchUp log strictly after InputControlUtils.upResult
+     * or shell fallback returns.
      */
     public static boolean touchUp(int x, int y, int contact, int displayId) {
         TouchAttempt attempt = attempts.remove(contact);
@@ -208,6 +259,37 @@ public final class DriverClass {
         }
         if (!attempt.acceptedDown) {
             return false;
+        }
+        if (attempt.shellFallback) {
+            if (attempt.failed || isBusinessInputBlocked(displayId, "touchUp")) {
+                Ln.w(TAG + String.format(Locale.US,
+                        ": touchUp shell_fallback aborted contact=%d failed=%b display=%d",
+                        contact, attempt.failed, displayId));
+                return false;
+            }
+            long held = Math.max(0L, SystemClock.uptimeMillis() - attempt.downUptimeMs);
+            VirtualDisplayManager.DisplayConfig cfg = VirtualDisplayManager.INSTANCE.getConfig();
+            VirtualDisplayManager.DisplayConfirmationResult confirm = VirtualDisplayManager.INSTANCE.getLastConfirmation();
+            int maxW = (confirm != null && confirm.getActualWidth() > 0)
+                    ? confirm.getActualWidth()
+                    : (cfg != null ? cfg.getWidth() : 0);
+            int maxH = (confirm != null && confirm.getActualHeight() > 0)
+                    ? confirm.getActualHeight()
+                    : (cfg != null ? cfg.getHeight() : 0);
+            boolean swipe = attempt.acceptedMoves > 0 || attempt.startX != x || attempt.startY != y;
+            boolean delivered = swipe
+                    ? ShellTouchFallback.dispatchSwipe(displayId, attempt.startX, attempt.startY, x, y, held, maxW, maxH)
+                    : ShellTouchFallback.dispatchTap(displayId, x, y, held, maxW, maxH);
+            if (delivered) {
+                int clampedX = ShellTouchFallback.clampCoord(x, maxW);
+                int clampedY = ShellTouchFallback.clampCoord(y, maxH);
+                InputControlUtils.notifyDeliveredTouch(clampedX, clampedY, MotionEvent.ACTION_DOWN, 0);
+                InputControlUtils.notifyDeliveredTouch(clampedX, clampedY, MotionEvent.ACTION_UP, 0);
+            }
+            Ln.i(TAG + String.format(Locale.US,
+                    ": touchUp %s backend=shell_fallback contact=%d at=(%d,%d) held=%dms display=%d delivered=%b moves=%d",
+                    swipe ? "swipe" : "tap", contact, x, y, held, displayId, delivered, attempt.acceptedMoves));
+            return delivered && !attempt.failed;
         }
         long held = SystemClock.uptimeMillis() - attempt.downUptimeMs;
         float fps = GameFpsMonitor.currentFps();

@@ -141,10 +141,14 @@ abstract class ProcessServiceConnectorBackend(
         RemoteService.Stub.asInterface(binder)?.destroy()
     }
 
+    /** 仅 Root 后端且用户启用云手机 Root 保权兼容时返回 true，跳过 launcher 降权到 uid=2000。 */
+    protected open fun shouldPreserveRoot(): Boolean = false
+
     protected open fun buildStartCommand(token: String, logFile: File): String {
         val launcher = File(appContext.applicationInfo.nativeLibraryDir, "liblauncher.so")
         check(launcher.exists()) { "launcher not found: ${launcher.absolutePath}" }
         val appUid = Process.myUid()
+        val preserveRoot = shouldPreserveRoot()
         val invocation = buildString {
             append(shellQuote(launcher.absolutePath))
             append(" --apk=").append(shellQuote(appContext.applicationInfo.sourceDir))
@@ -155,16 +159,20 @@ abstract class ProcessServiceConnectorBackend(
             append(" --class=").append(shellQuote(serviceClass.name))
             append(" --uid=").append(appUid)
             append(" --log-file=").append(shellQuote(logFile.absolutePath))
+            if (preserveRoot) {
+                append(" --preserve-root")
+            }
             if (BuildConfig.DEBUG) {
                 append(" --debug-name=").append(shellQuote(processName))
             }
         }
-        // 两个后端都降到 shell；以前留 root 时在 /data/local/tmp 与外部私有目录写下的 uid 0 条目，每次拉起前修回
+        // 每次拉起前始终修复 /data/local/tmp 与外部私有目录下的 uid 0 遗留属主，
+        // 即使开启 Root 保权模式也能保证 App 侧可读可写可导出诊断文件
         return "${shellOwnershipRepairCommand(ShellDirs.AGENT_ROOT.absolutePath)}; " +
             "${shellOwnershipRepairCommand(ShellDirs.PI_MIRROR_ROOT.absolutePath)}; " +
             "${shellOwnershipRepairCommand(ShellDirs.LOG_FALLBACK_ROOT.absolutePath)}; " +
             "${externalFilesRepairCommand(AppPaths.ROOT.absolutePath, appContext.packageName, appUid)}; " +
-            spawner.wrapCommand(launcher.absolutePath, invocation)
+            spawner.wrapCommand(launcher.absolutePath, invocation, preserveRoot)
     }
 
     /** 取消会盖掉 await 的结果，回投是否已到还得看 deferred */

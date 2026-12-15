@@ -302,6 +302,12 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
     )
     override val redeemSelectedAccountHash: StateFlow<String> = _redeemSelectedAccountHash.asStateFlow()
 
+    private val _preserveRootPrivilege = MutableStateFlow(defaults.preserveRootPrivilege.toBoolean())
+    override val preserveRootPrivilege: StateFlow<Boolean> = _preserveRootPrivilege.asStateFlow()
+
+    private val _virtualDisplayFocusBoost = MutableStateFlow(defaults.virtualDisplayFocusBoost.toBoolean())
+    override val virtualDisplayFocusBoost: StateFlow<Boolean> = _virtualDisplayFocusBoost.asStateFlow()
+
     init {
         // 一处 collect 铺开到各字段，而不是每个字段各起一条 stateIn：
         // 那样 loaded 置位与各字段拿到首值是两件并发的事，早读的人仍可能读到默认值
@@ -357,6 +363,8 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
                 _redeemAutoSyncBeforeRun.value = s.redeemAutoSyncBeforeRun.toBoolean()
                 _redeemSelectedAccountHash.value =
                     RedeemCodeSyncRepository.sanitizeAccountHash(s.redeemSelectedAccountHash)
+                _preserveRootPrivilege.value = s.preserveRootPrivilege.toBoolean()
+                _virtualDisplayFocusBoost.value = s.virtualDisplayFocusBoost.toBoolean()
                 // 必须是最后一行：置位即宣告上面全部就位
                 _loaded.value = true
             }
@@ -655,6 +663,17 @@ class AppSettingsManager(private val context: Context) : AppSettingsGateway {
         val safeKey = RedeemCodeSyncRepository.sanitizeAccountHash(accountHash)
         context.dataStore.edit { it[redeemSelectedAccountHash] = safeKey }
         _redeemSelectedAccountHash.value = safeKey
+    }
+
+    override suspend fun setPreserveRootPrivilege(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[preserveRootPrivilege] = enabled.toString() }
+        // 落盘后立即同步内存快照，避免紧随其后的 Root 重连仍读到旧开关状态
+        _preserveRootPrivilege.value = enabled
+    }
+
+    override suspend fun setVirtualDisplayFocusBoost(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        context.dataStore.edit { it[virtualDisplayFocusBoost] = enabled.toString() }
+        _virtualDisplayFocusBoost.value = enabled
     }
 
     /** 导出配置带走的那几项，键是 DataStore 里的键名；没写过的项按默认值导出，文件里一眼看得全 */

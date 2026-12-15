@@ -280,4 +280,20 @@ data class AppSettings(
      */
     @PrefKey(default = "default")
     val redeemSelectedAccountHash: String = "default",
+
+    /**
+     * 云手机 Root 保权触控兼容开关：开启后仅 ROOT 后端通过 `--preserve-root` 保留 uid=0 启动特权进程，
+     * 规避云手机对 uid=2000 拦截 INJECT_EVENTS 权限；属于本机硬件/ROM 兼容项，严禁加入 PORTABLE_SETTINGS。
+     */
+    @PrefKey(default = "false")
+    val preserveRootPrivilege: String = "false",
+
+    /**
+     * 实验性「虚拟屏防降帧焦点增强」开关（默认关闭）：
+     * 针对 ColorOS / HyperOS 等 120Hz LTPO VRR 机型后台降分频锁 15 帧，开启后创建虚拟屏时尝试省略
+     * `STEAL_TOP_FOCUS_DISABLED`、请求更高刷新率并在活跃期切焦点至虚拟屏（退屏/停机必归还主屏 Display #0）。
+     * 属于本机 ROM 兼容项，严禁加入 PORTABLE_SETTINGS。
+     */
+    @PrefKey(default = "false")
+    val virtualDisplayFocusBoost: String = "false",
 )

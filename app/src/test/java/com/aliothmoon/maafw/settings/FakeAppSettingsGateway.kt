@@ -242,4 +242,16 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         redeemSelectedAccountHash.value =
             com.aliothmoon.maafw.redeem.RedeemCodeSyncRepository.sanitizeAccountHash(accountHash)
     }
+
+    override val preserveRootPrivilege = MutableStateFlow(false)
+
+    override suspend fun setPreserveRootPrivilege(enabled: Boolean) {
+        preserveRootPrivilege.value = enabled
+    }
+
+    override val virtualDisplayFocusBoost = MutableStateFlow(false)
+
+    override suspend fun setVirtualDisplayFocusBoost(enabled: Boolean) {
+        virtualDisplayFocusBoost.value = enabled
+    }
 }

@@ -13,8 +13,11 @@ public final class RootServiceBootstrapClient {
     private RootServiceBootstrapClient() {
     }
 
-    /** 握手结果：app 生命周期 binder 与 app 进程 pid */
-    public record BootstrapResult(IBinder lifecycleBinder, int appPid) {
+    /** 握手结果：app 生命周期 binder、app 进程 pid 与虚拟屏防降帧焦点增强开关 */
+    public record BootstrapResult(IBinder lifecycleBinder, int appPid, boolean vdFocusBoost) {
+        public BootstrapResult(IBinder lifecycleBinder, int appPid) {
+            this(lifecycleBinder, appPid, false);
+        }
     }
 
     public static BootstrapResult attachRemoteService(String packageName, int userId, String token, IBinder serviceBinder) {
@@ -64,8 +67,10 @@ public final class RootServiceBootstrapClient {
                 return null;
             }
             int appPid = reply.getInt(RootServiceBootstrapRegistry.KEY_APP_PID, 0);
-            System.err.println("[BootstrapClient] lifecycle binder received ok, appPid=" + appPid);
-            return new BootstrapResult(lifecycleBinder, appPid);
+            boolean vdFocusBoost = reply.getBoolean(RootServiceBootstrapRegistry.KEY_VD_FOCUS_BOOST, false);
+            System.err.println("[BootstrapClient] lifecycle binder received ok, appPid=" + appPid
+                    + " vdFocusBoost=" + vdFocusBoost);
+            return new BootstrapResult(lifecycleBinder, appPid, vdFocusBoost);
         } catch (Throwable tr) {
             Ln.e("Failed to send binder back to app", tr);
             System.err.println("[BootstrapClient] exception: " + tr);

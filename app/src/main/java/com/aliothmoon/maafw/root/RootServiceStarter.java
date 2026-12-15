@@ -6,6 +6,7 @@ import android.os.Looper;
 import android.os.Parcel;
 
 import com.aliothmoon.maafw.RemoteService;
+import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager;
 import com.aliothmoon.maafw.third.Ln;
 
 public final class RootServiceStarter {
@@ -79,6 +80,7 @@ public final class RootServiceStarter {
         }
 
         primeHeartbeat(createdService.service(), result.appPid());
+        applyBootstrapDisplayOptions(createdService.service(), result.vdFocusBoost());
 
         IBinder service = createdService.service();
         try {
@@ -112,6 +114,17 @@ public final class RootServiceStarter {
             }
         } catch (Throwable tr) {
             Ln.w(TAG + ": prime heartbeat failed", tr);
+        }
+    }
+
+    /** 仅对 RemoteService 主特权进程应用握手下发的虚拟屏焦点增强选项，logcat 子服务跳过。 */
+    private static void applyBootstrapDisplayOptions(IBinder service, boolean vdFocusBoost) {
+        try {
+            if (service.queryLocalInterface(RemoteService.class.getName()) instanceof RemoteService) {
+                VirtualDisplayManager.INSTANCE.setFocusBoostEnabled(vdFocusBoost);
+            }
+        } catch (Throwable tr) {
+            Ln.w(TAG + ": apply bootstrap display options failed", tr);
         }
     }
 

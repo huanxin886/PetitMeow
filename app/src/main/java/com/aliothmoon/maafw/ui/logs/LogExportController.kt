@@ -36,8 +36,10 @@ import io.github.huanxin886.petitmeow.core.logging.AuthoritativeRunSnapshot
 import io.github.huanxin886.petitmeow.core.logging.DiagnosticExportScope
 import io.github.huanxin886.petitmeow.core.logging.RunProgressAggregator
 import io.github.huanxin886.petitmeow.core.logging.SessionOutcome
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+import timber.log.Timber
 
 /**
  * 根据当前权威快照解析默认导出范围：
@@ -76,7 +78,7 @@ fun LogExportController(
     onDismiss: () -> Unit,
     onMessage: (String) -> Unit,
     service: LogExportService = koinInject(),
-    progressAggregator: RunProgressAggregator = koinInject(),
+    @Suppress("UNUSED_PARAMETER") progressAggregator: RunProgressAggregator = koinInject(),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -96,10 +98,18 @@ fun LogExportController(
             return@rememberLauncherForActivityResult
         }
         scope.launch {
-            val exportScope = resolveDefaultDiagnosticExportScope(progressAggregator.currentSnapshot())
-            val name = service.exportDiagnosticTo(uri, exportScope)
-            busy = false
-            onMessage(name?.let { savedFormat.format(it) } ?: failedText)
+            try {
+                val exportScope = service.resolveDefaultScope()
+                val name = service.exportDiagnosticTo(uri, exportScope)
+                onMessage(name?.let { savedFormat.format(it) } ?: failedText)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Timber.w(t, "save diagnostic archive failed")
+                onMessage(failedText)
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -117,11 +127,22 @@ fun LogExportController(
                     busy = true
                     onMessage(runningText)
                     scope.launch {
-                        val exportScope = resolveDefaultDiagnosticExportScope(progressAggregator.currentSnapshot())
-                        val intent = service.shareDiagnosticIntent(exportScope)
-                        busy = false
-                        if (intent == null) onMessage(failedText)
-                        else context.startActivity(Intent.createChooser(intent, chooserTitle))
+                        try {
+                            val exportScope = service.resolveDefaultScope()
+                            val intent = service.shareDiagnosticIntent(exportScope)
+                            if (intent == null) {
+                                onMessage(failedText)
+                            } else {
+                                context.startActivity(Intent.createChooser(intent, chooserTitle))
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            Timber.w(t, "share diagnostic archive failed")
+                            onMessage(failedText)
+                        } finally {
+                            busy = false
+                        }
                     }
                 },
             )
@@ -133,9 +154,20 @@ fun LogExportController(
                     if (busy) return@ExportAction
                     busy = true
                     onMessage(runningText)
-                    val exportScope = resolveDefaultDiagnosticExportScope(progressAggregator.currentSnapshot())
-                    // 打包推迟到用户选完位置：选一半退出去就白打了
-                    saveLauncher.launch(service.suggestedDiagnosticFileName(exportScope))
+                    scope.launch {
+                        try {
+                            val exportScope = service.resolveDefaultScope()
+                            // 打包推迟到用户选完位置：选一半退出去就白打了；无 SAF 处理器时兜底解锁 busy
+                            saveLauncher.launch(service.suggestedDiagnosticFileName(exportScope))
+                        } catch (e: CancellationException) {
+                            busy = false
+                            throw e
+                        } catch (t: Throwable) {
+                            Timber.w(t, "launch document picker for diagnostic export failed")
+                            busy = false
+                            onMessage(failedText)
+                        }
+                    }
                 },
             )
         }

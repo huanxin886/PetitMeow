@@ -20,6 +20,11 @@ object RootServiceBootstrapRegistry : BootstrapRegistry {
     const val KEY_SERVICE_BINDER = "service_binder"
     const val KEY_APP_BINDER = "app_binder"
     const val KEY_APP_PID = "app_pid"
+    const val KEY_VD_FOCUS_BOOST = "vd_focus_boost"
+
+    /** 零 AIDL 透传「虚拟屏防降帧焦点增强」开关至特权进程启动握手阶段，默认关闭。 */
+    @Volatile
+    var virtualDisplayFocusBoostProvider: () -> Boolean = { false }
 
     private val pendingBinders = ConcurrentHashMap<String, CompletableDeferred<IBinder>>()
     private val appLifecycleBinder = Binder()

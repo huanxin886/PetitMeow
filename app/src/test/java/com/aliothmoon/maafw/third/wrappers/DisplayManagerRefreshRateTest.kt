@@ -218,4 +218,28 @@ class DisplayManagerRefreshRateTest {
         assertEquals(-1f, DisplayManager.extractRenderFrameRate(DisplayInfoWithField(Float.NaN)), 0.001f)
         assertEquals(-1f, DisplayManager.extractRenderFrameRate(null), 0.001f)
     }
+
+    @Test
+    fun `120Hz config builder downgrade to 60Hz reports honest 60Hz creationPath requestedRefreshRate and fallbackReason`() {
+        val vd60 = mockk<VirtualDisplay>()
+        var legacyCalled = 0
+
+        val result = DisplayManager.createVirtualDisplayWithRefreshRateFallback(
+            AndroidVersions.API_35_ANDROID_15,
+            120f,
+            { throw IllegalArgumentException("120Hz unsupported") },
+            { vd60 },
+            {
+                legacyCalled++
+                mockk()
+            },
+        )
+
+        assertSame(vd60, result.virtualDisplay)
+        assertEquals(0, legacyCalled)
+        assertEquals(DisplayManager.VD_CREATE_PATH_CONFIG_BUILDER_60HZ, result.creationPath)
+        assertEquals(60f, result.requestedRefreshRate, 0.001f)
+        assertNotNull(result.fallbackReason)
+        assertTrue(result.fallbackReason!!.startsWith("downgraded_from_120hz:"))
+    }
 }

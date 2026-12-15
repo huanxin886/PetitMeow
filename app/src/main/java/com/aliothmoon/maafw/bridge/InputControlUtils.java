@@ -17,7 +17,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 
 /**
@@ -42,6 +45,51 @@ public final class InputControlUtils {
      * NOOP: no MotionEvent emitted because the contact has no active slot.
      */
     public enum TouchResult { DELIVERED, DROPPED, FAILED, NOOP }
+
+    public static final String BACKEND_INJECT = "inject";
+    public static final String BACKEND_SHELL_FALLBACK = "shell_fallback";
+
+    /**
+     * 触控注入实时诊断快照：暴露给日志与 display.json 遥测，明确区分直注入丢弃、INJECT_EVENTS 权限拒绝与 shell 兜底成败。
+     */
+    public static final class TouchDiagnostics {
+        public final String backend;
+        public final long injectDropCount;
+        public final long securityExceptionCount;
+        public final int consecutiveFailureCount;
+        public final String lastRejectionReason;
+        public final long shellFallbackAttemptCount;
+        public final long shellFallbackSuccessCount;
+        public final long shellFallbackFailureCount;
+        public final String lastShellFallbackOutcome;
+        public final String lastShellFallbackError;
+        public final boolean stickyShellFallbackActive;
+
+        public TouchDiagnostics(
+                String backend,
+                long injectDropCount,
+                long securityExceptionCount,
+                int consecutiveFailureCount,
+                String lastRejectionReason,
+                long shellFallbackAttemptCount,
+                long shellFallbackSuccessCount,
+                long shellFallbackFailureCount,
+                String lastShellFallbackOutcome,
+                String lastShellFallbackError,
+                boolean stickyShellFallbackActive) {
+            this.backend = backend;
+            this.injectDropCount = injectDropCount;
+            this.securityExceptionCount = securityExceptionCount;
+            this.consecutiveFailureCount = consecutiveFailureCount;
+            this.lastRejectionReason = lastRejectionReason;
+            this.shellFallbackAttemptCount = shellFallbackAttemptCount;
+            this.shellFallbackSuccessCount = shellFallbackSuccessCount;
+            this.shellFallbackFailureCount = shellFallbackFailureCount;
+            this.lastShellFallbackOutcome = lastShellFallbackOutcome;
+            this.lastShellFallbackError = lastShellFallbackError;
+            this.stickyShellFallbackActive = stickyShellFallbackActive;
+        }
+    }
 
     interface EventFactory {
         MotionEvent obtain(long downTime, long eventTime, int action, int pointerCount,
@@ -106,6 +154,12 @@ public final class InputControlUtils {
      */
     private static final AtomicInteger SENSITIVE_DEPTH = new AtomicInteger();
     private static final String REDACTED = "<redacted>";
+    private static final AtomicLong directDropCount = new AtomicLong(0L);
+    private static final AtomicLong directSecurityExceptionCount = new AtomicLong(0L);
+    private static final AtomicInteger consecutiveDirectFailures = new AtomicInteger(0);
+    private static final AtomicBoolean lastDirectFailureWasSecurityException = new AtomicBoolean(false);
+    private static final AtomicReference<String> lastRejectionReason = new AtomicReference<>(null);
+    private static final AtomicReference<String> activeTouchBackend = new AtomicReference<>(BACKEND_INJECT);
 
     static {
         for (int i = 0; i < TouchPointerSequence.MAX_CONTACTS; i++) {
@@ -158,19 +212,46 @@ public final class InputControlUtils {
                               int displayId, int mode, int reportIndex) {
         try {
             if (!setDisplayId(event, displayId)) {
+                int consecutive = consecutiveDirectFailures.incrementAndGet();
+                lastDirectFailureWasSecurityException.set(false);
+                lastRejectionReason.set("SET_DISPLAY_ID_FAILED");
                 logTouchFailure(event, pointers, reportIndex, displayId, mode, STAGE_SET_DISPLAY_ID, -1,
-                        TouchResult.FAILED);
+                        TouchResult.FAILED, InputManager.InjectionFailureKind.REFLECTION_ERROR,
+                        "SET_DISPLAY_ID_FAILED", consecutive);
                 return TouchResult.FAILED;
             }
             long start = SystemClock.elapsedRealtimeNanos();
-            if (getManager().injectInputEvent(event, mode)) {
+            InputManager mgr = getManager();
+            if (mgr.injectInputEvent(event, mode)) {
+                consecutiveDirectFailures.set(0);
+                lastDirectFailureWasSecurityException.set(false);
+                activeTouchBackend.set(BACKEND_INJECT);
+                lastRejectionReason.set(null);
                 // 仅在系统确认送达（DELIVERED）后再回调预览层，避免 DROPPED/FAILED 时画出“已点击”假圆点。
                 notifyTouchCallback(event, reportIndex);
                 return TouchResult.DELIVERED;
             }
             long injectNanos = SystemClock.elapsedRealtimeNanos() - start;
-            TouchResult result = isDisplayPresent(displayId) ? TouchResult.DROPPED : TouchResult.FAILED;
-            logTouchFailure(event, pointers, reportIndex, displayId, mode, STAGE_INJECT, injectNanos, result);
+            InputManager.InjectionFailureKind failureKind = mgr.getLastFailureKind();
+            String managerReason = mgr.getLastFailureReason();
+            boolean isSecurityException = failureKind == InputManager.InjectionFailureKind.SECURITY_EXCEPTION;
+            boolean displayPresent = isDisplayPresent(displayId);
+            TouchResult result = displayPresent ? TouchResult.DROPPED : TouchResult.FAILED;
+            if (isSecurityException) {
+                directSecurityExceptionCount.incrementAndGet();
+            } else if (result == TouchResult.DROPPED) {
+                directDropCount.incrementAndGet();
+            }
+            int consecutive = consecutiveDirectFailures.incrementAndGet();
+            lastDirectFailureWasSecurityException.set(isSecurityException);
+            String effectiveReason = (managerReason != null && !managerReason.isEmpty())
+                    ? managerReason
+                    : (isSecurityException
+                            ? "SECURITY_EXCEPTION_INJECT_EVENTS"
+                            : (displayPresent ? "DISPATCHER_DROPPED" : "DISPLAY_NOT_PRESENT"));
+            lastRejectionReason.set(effectiveReason);
+            logTouchFailure(event, pointers, reportIndex, displayId, mode, STAGE_INJECT, injectNanos, result,
+                    failureKind, effectiveReason, consecutive);
             return result;
         } finally {
             event.recycle();
@@ -205,17 +286,82 @@ public final class InputControlUtils {
     }
 
     private static void notifyTouchCallback(MotionEvent event, int index) {
+        notifyDeliveredTouch(
+                Math.round(event.getX(index)),
+                Math.round(event.getY(index)),
+                event.getActionMasked(),
+                event.getPointerId(index)
+        );
+    }
+
+    /** 仅在触控确认送达（含 shell 兜底成功）后上报预览反馈层，敏感输入期间静默。 */
+    public static void notifyDeliveredTouch(int x, int y, int actionMasked, int pointerId) {
         ITouchEventCallback callback = touchCallback;
         if (callback == null || isSensitiveInput()) {
             return;
         }
         try {
-            callback.onCallback(Math.round(event.getX(index)), Math.round(event.getY(index)),
-                    event.getActionMasked(), event.getPointerId(index));
+            callback.onCallback(x, y, actionMasked, pointerId);
         } catch (RemoteException | RuntimeException e) {
             touchCallback = null;
             Ln.w(TAG + ": touch callback failed, clearing registration", e);
         }
+    }
+
+    /** 记录 shell 兜底执行结果，同步更新活跃后端标识与最后错误原因。 */
+    public static void recordShellFallbackOutcome(boolean succeeded, String errorDetail) {
+        if (succeeded) {
+            activeTouchBackend.set(BACKEND_SHELL_FALLBACK);
+        } else if (errorDetail != null && !errorDetail.isEmpty()) {
+            lastRejectionReason.set(errorDetail);
+        }
+    }
+
+    public static boolean isDisplayPresentForFallback(int displayId) {
+        return displayId > 0 && isDisplayPresent(displayId);
+    }
+
+    public static int getConsecutiveDirectFailures() {
+        return consecutiveDirectFailures.get();
+    }
+
+    public static boolean wasLastDirectFailureSecurityException() {
+        return lastDirectFailureWasSecurityException.get();
+    }
+
+    /** 虚拟屏重建/销毁时清空旧 displayId 的粘性兜底与连续失败计数，保留累计遥测计数供诊断包导出。 */
+    public static void onVirtualDisplayReset() {
+        ShellTouchFallback.clearStickyDisplay();
+        consecutiveDirectFailures.set(0);
+        lastDirectFailureWasSecurityException.set(false);
+        activeTouchBackend.set(BACKEND_INJECT);
+    }
+
+    public static TouchDiagnostics getDiagnostics() {
+        InputManager mgr = manager;
+        long drops = directDropCount.get();
+        long secExceptions = directSecurityExceptionCount.get();
+        if (mgr != null) {
+            drops = Math.max(drops, mgr.getInjectDropCount());
+            secExceptions = Math.max(secExceptions, mgr.getSecurityExceptionCount());
+        }
+        String backend = activeTouchBackend.get();
+        if (backend == null) {
+            backend = BACKEND_INJECT;
+        }
+        return new TouchDiagnostics(
+                backend,
+                drops,
+                secExceptions,
+                consecutiveDirectFailures.get(),
+                lastRejectionReason.get(),
+                ShellTouchFallback.getAttemptCount(),
+                ShellTouchFallback.getSuccessCount(),
+                ShellTouchFallback.getFailureCount(),
+                ShellTouchFallback.getLastOutcome(),
+                ShellTouchFallback.getLastError(),
+                ShellTouchFallback.getSuccessCount() > 0L && BACKEND_SHELL_FALLBACK.equals(backend)
+        );
     }
 
     @SuppressWarnings("BooleanMethodIsAlwaysInverted")
@@ -313,6 +459,13 @@ public final class InputControlUtils {
     static synchronized void resetForTest() {
         slots = Collections.emptyList();
         gestureDownTime = 0;
+        directDropCount.set(0L);
+        directSecurityExceptionCount.set(0L);
+        consecutiveDirectFailures.set(0);
+        lastDirectFailureWasSecurityException.set(false);
+        lastRejectionReason.set(null);
+        activeTouchBackend.set(BACKEND_INJECT);
+        ShellTouchFallback.resetForTest();
     }
 
     public static TouchResult down(int x, int y, int contact, int displayId) {
@@ -353,15 +506,27 @@ public final class InputControlUtils {
             return false;
         }
         long start = SystemClock.elapsedRealtimeNanos();
-        boolean injected = getManager().injectInputEvent(keyEvent, mode);
+        InputManager mgr = getManager();
+        boolean injected = mgr.injectInputEvent(keyEvent, mode);
         if (!injected) {
-            logKeyFailure(keyEvent, displayId, mode, STAGE_INJECT, SystemClock.elapsedRealtimeNanos() - start);
+            InputManager.InjectionFailureKind failureKind = mgr.getLastFailureKind();
+            String managerReason = mgr.getLastFailureReason();
+            if (failureKind == InputManager.InjectionFailureKind.SECURITY_EXCEPTION) {
+                directSecurityExceptionCount.incrementAndGet();
+                lastDirectFailureWasSecurityException.set(true);
+            }
+            if (managerReason != null && !managerReason.isEmpty()) {
+                lastRejectionReason.set(managerReason);
+            }
+            logKeyFailure(keyEvent, displayId, mode, STAGE_INJECT, SystemClock.elapsedRealtimeNanos() - start,
+                    failureKind, managerReason);
         }
         return injected;
     }
 
     /** 最后一个事件等目标窗口处理完才返回，紧接着的点击不能抢在文字送达之前；失败日志不带键码，能拼回原文 */
     public static boolean injectTextKeys(KeyEvent[] events, int displayId) {
+        InputManager mgr = getManager();
         for (int i = 0; i < events.length; i++) {
             KeyEvent event = events[i];
             if (!setDisplayId(event, displayId)) {
@@ -372,10 +537,22 @@ public final class InputControlUtils {
             int mode = i == events.length - 1
                     ? InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH
                     : InputManager.INJECT_INPUT_EVENT_MODE_ASYNC;
-            if (!getManager().injectInputEvent(event, mode)) {
+            if (!mgr.injectInputEvent(event, mode)) {
+                InputManager.InjectionFailureKind failureKind = mgr.getLastFailureKind();
+                String managerReason = mgr.getLastFailureReason();
+                if (failureKind == InputManager.InjectionFailureKind.SECURITY_EXCEPTION) {
+                    directSecurityExceptionCount.incrementAndGet();
+                    lastDirectFailureWasSecurityException.set(true);
+                }
+                if (managerReason != null && !managerReason.isEmpty()) {
+                    lastRejectionReason.set(managerReason);
+                }
                 Ln.w(TAG + ": text key inject failed stage=" + STAGE_INJECT
                         + " index=" + i + "/" + events.length + " displayId=" + displayId
-                        + " mode=" + injectModeName(mode) + displaySnapshot(displayId));
+                        + " mode=" + injectModeName(mode)
+                        + " failureKind=" + (failureKind == null ? "UNKNOWN" : failureKind.name())
+                        + " reason=" + (managerReason == null ? "DISPATCHER_DROPPED" : managerReason)
+                        + displaySnapshot(displayId));
                 return false;
             }
         }
@@ -399,10 +576,16 @@ public final class InputControlUtils {
      */
     private static void logTouchFailure(MotionEvent event, List<TouchPointerSequence.Pointer> pointers,
                                         int reportIndex, int displayId, int mode, String stage,
-                                        long injectNanos, TouchResult result) {
+                                        long injectNanos, TouchResult result,
+                                        InputManager.InjectionFailureKind failureKind,
+                                        String reason, int consecutiveFailures) {
         Ln.w(TAG + ": touch inject failed"
                 + " result=" + result
                 + " stage=" + stage
+                + " failureKind=" + (failureKind == null ? "UNKNOWN" : failureKind.name())
+                + " reason=" + (reason == null ? "UNKNOWN" : reason)
+                + " consecutive=" + consecutiveFailures
+                + " backend=" + activeTouchBackend.get()
                 + " action=" + actionName(event.getActionMasked())
                 + " changingIndex=" + reportIndex
                 + " displayId=" + displayId
@@ -415,8 +598,15 @@ public final class InputControlUtils {
     }
 
     private static void logKeyFailure(KeyEvent event, int displayId, int mode, String stage, long injectNanos) {
+        logKeyFailure(event, displayId, mode, stage, injectNanos, null, null);
+    }
+
+    private static void logKeyFailure(KeyEvent event, int displayId, int mode, String stage, long injectNanos,
+                                      InputManager.InjectionFailureKind failureKind, String reason) {
         Ln.w(TAG + ": key inject failed"
                 + " stage=" + stage
+                + " failureKind=" + (failureKind == null ? "UNKNOWN" : failureKind.name())
+                + " reason=" + (reason == null || reason.isEmpty() ? "DISPATCHER_DROPPED" : reason)
                 + " action=" + (event.getAction() == KeyEvent.ACTION_DOWN ? "DOWN" : "UP")
                 + " keyCode=" + (isSensitiveInput() ? REDACTED : String.valueOf(event.getKeyCode()))
                 + " displayId=" + displayId

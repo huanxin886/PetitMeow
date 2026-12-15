@@ -3,8 +3,10 @@ package com.aliothmoon.maafw.remote.internal
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.os.Build
+import android.os.Process
 import android.view.Display
 import android.view.Surface
+import com.aliothmoon.maafw.bridge.InputControlUtils
 import com.aliothmoon.maafw.bridge.NativeBridgeLib
 import com.aliothmoon.maafw.constant.AndroidVersions
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
@@ -136,6 +138,7 @@ object VirtualDisplayManager {
         val failureDetail: String? = null,
         val imePolicyWarning: String? = null,
         val reused: Boolean = false,
+        val geometryMismatchReason: String? = null,
     )
 
     /** 虚拟屏建屏路径与刷新率只读运行期诊断元数据（不参与业务决策） */
@@ -156,6 +159,63 @@ object VirtualDisplayManager {
     private val lastConfirmation = AtomicReference<DisplayConfirmationResult?>()
     private val lastRuntimeDiagnostics = AtomicReference<VirtualDisplayRuntimeDiagnostics?>()
     private val imeUntrustedWarnedOnce = AtomicBoolean(false)
+    private val focusBoostEnabled = AtomicBoolean(false)
+    private val focusBoostApplied = AtomicBoolean(false)
+    private val focusBoostState = AtomicReference("off")
+
+    fun setFocusBoostEnabled(enabled: Boolean) {
+        val changed = focusBoostEnabled.getAndSet(enabled) != enabled
+        if (!enabled) {
+            restoreMainDisplayFocusIfNeeded()
+            focusBoostState.set("off")
+        } else if (focusBoostState.get() == "off") {
+            focusBoostState.set("armed")
+        }
+        if (changed) {
+            Ln.i("VirtualDisplayManager focusBoostEnabled=$enabled")
+        }
+    }
+
+    fun isFocusBoostEnabled(): Boolean = focusBoostEnabled.get()
+
+    fun getFocusBoostState(): String = focusBoostState.get()
+
+    /**
+     * 开启实验性「虚拟屏防降帧焦点增强」时，安全尝试将窗口/输入焦点临时切至活跃虚拟屏（仅 vdId > 0）；
+     * 全异常捕获回退，绝不抛异常阻断建屏或起跑。
+     */
+    fun applyFocusBoostIfEnabled(
+        vdId: Int,
+        setWindowFocus: (Int) -> Boolean = { id -> runCatching { ServiceManager.getWindowManager().setFocusedDisplay(id) }.getOrDefault(false) },
+        setInputFocus: (Int) -> Boolean = { id -> runCatching { ServiceManager.getInputManager().setFocusedDisplay(id) }.getOrDefault(false) },
+    ): Boolean {
+        if (!focusBoostEnabled.get() || vdId <= Display.DEFAULT_DISPLAY) {
+            return false
+        }
+        val wmOk = runCatching { setWindowFocus(vdId) }.getOrDefault(false)
+        val imOk = runCatching { setInputFocus(vdId) }.getOrDefault(false)
+        focusBoostApplied.set(true)
+        focusBoostState.set(if (wmOk || imOk) "focused_vd" else "flags_only")
+        Ln.i("VD focus boost applied displayId=$vdId wmOk=$wmOk imOk=$imOk state=${focusBoostState.get()}")
+        return wmOk || imOk
+    }
+
+    /**
+     * 退屏、任务结束、切主屏或虚拟屏销毁时无条件把焦点归还物理主屏 Display #0，杜绝主屏失焦死锁。
+     */
+    fun restoreMainDisplayFocusIfNeeded(
+        setWindowFocus: (Int) -> Boolean = { id -> runCatching { ServiceManager.getWindowManager().setFocusedDisplay(id) }.getOrDefault(false) },
+        setInputFocus: (Int) -> Boolean = { id -> runCatching { ServiceManager.getInputManager().setFocusedDisplay(id) }.getOrDefault(false) },
+    ): Boolean {
+        if (!focusBoostApplied.compareAndSet(true, false)) {
+            return false
+        }
+        val wmOk = runCatching { setWindowFocus(Display.DEFAULT_DISPLAY) }.getOrDefault(false)
+        val imOk = runCatching { setInputFocus(Display.DEFAULT_DISPLAY) }.getOrDefault(false)
+        focusBoostState.set(if (focusBoostEnabled.get()) "restored_main" else "off")
+        Ln.i("VD focus restored to main Display #0 wmOk=$wmOk imOk=$imOk")
+        return wmOk || imOk
+    }
 
     private fun notifyNativeGeneration(generation: Long) {
         if (!NativeBridgeLib.LOADED) return
@@ -447,6 +507,36 @@ object VirtualDisplayManager {
             imePolicyWarning = confirm?.imePolicyWarning,
         )
 
+        val runtimeDiag = lastRuntimeDiagnostics.get()
+        val fpsSnapshot = GameFpsMonitor.currentSnapshot()
+        val keepAliveMode = PowerController.activeKeepAliveMode()
+        val awakeState = PowerController.queryDisplayAwakeState(activeId)
+        val touchDiag = InputControlUtils.getDiagnostics()
+        val remoteUid = runCatching { Process.myUid() }.getOrNull()
+        val unknownReasons = linkedMapOf<String, String>()
+        if (runtimeDiag == null) {
+            unknownReasons["creationPath"] = "no_active_virtual_display"
+            unknownReasons["requestedRefreshRate"] = "no_active_virtual_display"
+            unknownReasons["displayGroupId"] = "no_active_virtual_display"
+            unknownReasons["renderFrameRate"] = "no_active_virtual_display"
+        } else {
+            if (runtimeDiag.requestedRefreshRate <= 0f) {
+                unknownReasons["requestedRefreshRate"] = runtimeDiag.fallbackReason ?: "legacy_path_no_refresh_rate"
+            }
+            if (runtimeDiag.displayGroupId < 0) {
+                unknownReasons["displayGroupId"] = "display_group_id_unavailable"
+            }
+            if (runtimeDiag.renderFrameRate <= 0f) {
+                unknownReasons["renderFrameRate"] = "render_frame_rate_unavailable"
+            }
+        }
+        if (DisplayDiagnosticsBuilder.normalizeFpsSource(fpsSnapshot.sourceKind.wire) == null) {
+            unknownReasons["fpsSource"] = fpsSnapshot.fallbackReason ?: "fps_monitor_inactive"
+        }
+        PowerController.queryDisplayAwakeUnknownReason(activeId)?.let {
+            unknownReasons["displayAwakeState"] = it
+        }
+
         return DisplayDiagnosticsBuilder.build(
             executionId = executionId,
             mode = mode,
@@ -461,6 +551,28 @@ object VirtualDisplayManager {
             frameHealth = frameHealthInfo,
             strictMatchRequested = strictMatchRequested,
             touchMappingVerifiedOverride = touchMappingVerifiedOverride,
+            creationPath = runtimeDiag?.creationPath,
+            requestedRefreshRate = runtimeDiag?.requestedRefreshRate?.toDouble(),
+            displayGroupId = runtimeDiag?.displayGroupId,
+            renderFrameRate = runtimeDiag?.renderFrameRate?.toDouble(),
+            fpsSource = fpsSnapshot.sourceKind.wire,
+            fpsSourceDetail = fpsSnapshot.sourceDetail,
+            observedFps = fpsSnapshot.fps.takeIf { it >= 0f && it.isFinite() }?.toDouble(),
+            keepAliveMode = keepAliveMode,
+            displayAwakeState = awakeState,
+            touchBackend = touchDiag.backend,
+            touchInjectDropCount = touchDiag.injectDropCount,
+            touchSecurityExceptionCount = touchDiag.securityExceptionCount,
+            touchConsecutiveFailureCount = touchDiag.consecutiveFailureCount,
+            touchLastRejectionReason = touchDiag.lastRejectionReason,
+            touchShellFallbackCount = touchDiag.shellFallbackAttemptCount,
+            touchShellFallbackSuccessCount = touchDiag.shellFallbackSuccessCount,
+            remoteUid = remoteUid,
+            remoteRole = DisplayDiagnosticsBuilder.remoteRoleForUid(remoteUid),
+            geometryMismatchReason = confirm?.geometryMismatchReason,
+            focusBoostEnabled = isFocusBoostEnabled(),
+            focusBoostState = getFocusBoostState(),
+            telemetryUnknownReasons = unknownReasons,
         )
     }
 
@@ -512,7 +624,8 @@ object VirtualDisplayManager {
     }
 
     private fun releaseResources() {
-        // 先让代次失效，拦截并发到达的过期触控与帧读数
+        // 先还原主屏焦点并让代次失效，避免退屏/拆屏后主屏失焦或残留过期触控
+        restoreMainDisplayFocusIfNeeded()
         generationTracker.deactivate()
         notifyNativeGeneration(0L)
         virtualDisplay.getAndSet(null)?.release()
@@ -520,6 +633,7 @@ object VirtualDisplayManager {
         displayId.set(DISPLAY_NONE)
         flagTier.set(FLAG_TIER_NONE)
         lastRuntimeDiagnostics.set(null)
+        InputControlUtils.onVirtualDisplayReset()
     }
 
     private fun createVirtualDisplay(
@@ -533,10 +647,22 @@ object VirtualDisplayManager {
         val physicalRotation = runCatching { wm.rotation }.getOrDefault(-1)
         Ln.i("Physical display rotation: $physicalRotation")
 
+        val boost = focusBoostEnabled.get()
+        val primaryHz = runCatching { dm.getDisplayRenderFrameRate(Display.DEFAULT_DISPLAY) }.getOrDefault(-1f)
+        val requestedRefreshRate = com.aliothmoon.maafw.third.wrappers.DisplayManager
+            .resolveRequestedRefreshRate(primaryHz, boost)
         val base = baseFlags()
-        val tiers = flagTiers(Build.VERSION.SDK_INT).map { tier -> tier.fold(base, Int::or) }
+        val tiers = flagTiers(Build.VERSION.SDK_INT, boost).map { tier -> tier.fold(base, Int::or) }
         val (tier, creation) = createWithFallback(tiers) { flags ->
-            dm.createNewVirtualDisplayWithDiagnostics(VD_NAME, cfg.width, cfg.height, cfg.dpi, surface, flags)
+            dm.createNewVirtualDisplayWithDiagnostics(
+                VD_NAME,
+                cfg.width,
+                cfg.height,
+                cfg.dpi,
+                surface,
+                flags,
+                requestedRefreshRate,
+            )
         }
         val vd = creation.virtualDisplay
         val flags = tiers[tier]
@@ -598,18 +724,21 @@ object VirtualDisplayManager {
             invokeSetHide = { wm.setDisplayImePolicy(vdId, WindowManager.DISPLAY_IME_POLICY_HIDE) },
         )
 
-        if (initialRotation != Surface.ROTATION_0) {
-            // 所有旋转非零的情况都先尝试 freezeRotation
-            runCatching {
-                wm.freezeRotation(vdId, Surface.ROTATION_0)
-                Ln.i("freezeRotation done, post-freeze rotation=${vd.display.rotation}")
-            }.onFailure { e -> Ln.w("freezeRotation failed: ${e.message}") }
+        val orientationSwapped = initialActualW == cfg.height && initialActualH == cfg.width && cfg.width != cfg.height
+        if (initialRotation != Surface.ROTATION_0 || orientationSwapped) {
+            if (initialRotation != Surface.ROTATION_0) {
+                // 所有旋转非零的情况都先尝试 freezeRotation
+                runCatching {
+                    wm.freezeRotation(vdId, Surface.ROTATION_0)
+                    Ln.i("freezeRotation done, post-freeze rotation=${vd.display.rotation}")
+                }.onFailure { e -> Ln.w("freezeRotation failed: ${e.message}") }
+            }
 
-            if (physicalRotation == Surface.ROTATION_0) {
-                // 物理屏处于自然方向（rotation=0）而 VD 却有旋转角（横屏原生设备典型特征）：
-                // 仅对当前独立虚拟屏 vdId 调 setForcedDisplaySize，绝不触碰主屏 0
+            if (orientationSwapped || physicalRotation == Surface.ROTATION_0) {
+                // 竖屏容器强制翻转宽高或横屏原生设备旋转非零时，仅对当前独立虚拟屏 vdId 调 setForcedDisplaySize，绝不触碰主屏 0
                 Ln.w(
-                    "Landscape-native device detected (physRot=0, vdRot=$initialRotation), " +
+                    "VD geometry/orientation anomaly detected (physRot=$physicalRotation, vdRot=$initialRotation, " +
+                        "actual=${initialActualW}x${initialActualH}, req=${cfg.width}x${cfg.height}), " +
                         "applying setForcedDisplaySize on virtual display $vdId",
                 )
                 runCatching {
@@ -708,7 +837,17 @@ object VirtualDisplayManager {
                 imePolicyWarning = imePolicyWarning,
             )
         }
-        val matched = actualWidth == requested.width && actualHeight == requested.height
+        val orientationSwapped =
+            actualWidth == requested.height && actualHeight == requested.width && requested.width != requested.height
+        val sizeMatched = actualWidth == requested.width && actualHeight == requested.height
+        val rotationMatched = rotation == Surface.ROTATION_0
+        val geometryMismatchReason = when {
+            orientationSwapped -> "ORIENTATION_SWAPPED"
+            !sizeMatched -> "SIZE_MISMATCH"
+            !rotationMatched -> "ROTATION_NON_ZERO"
+            else -> null
+        }
+        val matched = geometryMismatchReason == null
         if (strictMatch && !matched) {
             return DisplayConfirmationResult(
                 ok = false,
@@ -726,8 +865,9 @@ object VirtualDisplayManager {
                 effectiveFlagsDesc = flagsDesc,
                 configMatched = false,
                 failureCode = DisplayErrorCodes.DISPLAY_CONFIG_MISMATCH,
-                failureDetail = "requested=${requested.width}x${requested.height}@${requested.dpi}, actual=${actualWidth}x${actualHeight}@${actualDpi}",
+                failureDetail = "reason=$geometryMismatchReason, requested=${requested.width}x${requested.height}@${requested.dpi}, actual=${actualWidth}x${actualHeight}@${actualDpi}, rot=$rotation",
                 imePolicyWarning = imePolicyWarning,
+                geometryMismatchReason = geometryMismatchReason,
             )
         }
         return DisplayConfirmationResult(
@@ -748,6 +888,7 @@ object VirtualDisplayManager {
             failureCode = null,
             failureDetail = null,
             imePolicyWarning = imePolicyWarning,
+            geometryMismatchReason = geometryMismatchReason,
         )
     }
 
@@ -864,9 +1005,32 @@ object VirtualDisplayManager {
 
     /**
      * 只在 SecurityException 时降档。末档给 Shell 缺 ADD_TRUSTED_DISPLAY 的 15 QPR2（MuMu 15、redroid 15）：
-     * 留在 group 0，熄屏锁屏随主屏停，注入会抢主屏焦点
+     * 留在 group 0，熄屏锁屏随主屏停，注入会抢主屏焦点。
+     * 开启 [focusBoost] 时，API 34+ 首档尝试省略 `STEAL_TOP_FOCUS_DISABLED` 以规避 ColorOS/HyperOS VRR 后台降频，
+     * 被系统拒绝时自动回退至带 `STEAL_TOP_FOCUS_DISABLED` 的安全档位。
      */
-    internal fun flagTiers(sdkInt: Int): Array<IntArray> = when {
+    internal fun flagTiers(sdkInt: Int, focusBoost: Boolean = false): Array<IntArray> = when {
+        sdkInt >= AndroidVersions.API_34_ANDROID_14 && focusBoost -> arrayOf(
+            intArrayOf(
+                VIRTUAL_DISPLAY_FLAG_TRUSTED,
+                VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP,
+                VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED,
+                VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED,
+                VIRTUAL_DISPLAY_FLAG_OWN_FOCUS,
+                VIRTUAL_DISPLAY_FLAG_DEVICE_DISPLAY_GROUP,
+            ),
+            intArrayOf(
+                VIRTUAL_DISPLAY_FLAG_TRUSTED,
+                VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP,
+                VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED,
+                VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED,
+                VIRTUAL_DISPLAY_FLAG_OWN_FOCUS,
+                VIRTUAL_DISPLAY_FLAG_DEVICE_DISPLAY_GROUP,
+                VIRTUAL_DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED,
+            ),
+            intArrayOf(VIRTUAL_DISPLAY_FLAG_TOUCH_FEEDBACK_DISABLED),
+        )
+
         sdkInt >= AndroidVersions.API_34_ANDROID_14 -> arrayOf(
             intArrayOf(
                 VIRTUAL_DISPLAY_FLAG_TRUSTED,

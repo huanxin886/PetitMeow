@@ -8,6 +8,13 @@ interface ProcessSpawner {
     /** 包成完整 shell 命令：后台化（退出状态丢）或前台 exec（可探活） */
     fun wrapCommand(launcherPath: String, invocation: String): String
 
+    /**
+     * 含保权标志的重载：默认与双参一致；[SuSpawner] 在 `preserveRoot == true` 时保留 root SELinux 域，
+     * 不强降 `runcon u:r:shell:s0`，避免云手机二次丢掉 INJECT_EVENTS 权限。
+     */
+    fun wrapCommand(launcherPath: String, invocation: String, preserveRoot: Boolean): String =
+        wrapCommand(launcherPath, invocation)
+
     /** 执行拉起，失败抛异常；返回探活句柄，拉起方式不支持探活时返回 null */
     fun spawn(command: String): SpawnHandle?
 
